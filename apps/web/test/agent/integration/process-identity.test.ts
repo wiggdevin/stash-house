@@ -157,7 +157,7 @@ describe.each(["linux", "darwin"] as const)("records are checked before anything
       const files = recordsFile({ cli: { ...valid(procs).cli, start } });
       expect(states(files, sys)).toEqual([["cli", "unknown"]]);
       const guard = runGuard(() => [], () => ID, sys);
-      guard.track(files);
+      guard.track(files, () => undefined);
       await expect(guard.stop(0, 0)).rejects.toThrow(`did not signal ${CLI}: identity not proven`);
       expect([guard.leftovers(), kills, procs.has(CLI)]).toEqual([[CLI], [], true]);
     },
@@ -188,17 +188,37 @@ describe.each(["linux", "darwin"] as const)("records are checked before anything
     expect(probes).toEqual([]);
   });
 
-  it.each([["not JSON", "{\"cli\":"], ["empty", ""], ["an array", "[42]"], ["null", "null"], ["a number", "42"]])(
-    "a records file that is %s is one unprovable entry, never nothing recorded",
-    (_, text) => {
-      const { sys, probes, kills } = fakeSystem(platform, machine());
-      const files = recordsFile(text);
-      expect(states(files, sys)).toEqual([["file", "unknown"]]);
-      expect(notGone(files, ID, sys)).toEqual([`unreadable records ${files.pids}`]);
-      expect(killRecorded(files, ID, sys)).toEqual({ killed: [], unproven: [`unreadable records ${files.pids}`] });
-      expect([probes, kills]).toEqual([[], []]);
-    },
-  );
+  // Only `{cli}` or `{cli, mcp}` is what a CLI writes. Each other shape of an existing file hides what it may name, so
+  // it is one entry that cannot be proven: never "nothing recorded", never a clean stop, while the CLI and its server
+  // still run. (`live` below is the run's real CLI record, `exited` one of a CLI that is gone.)
+  const shapes = (procs: Map<number, FakeProc>): [string, unknown][] => {
+    const { cli, mcp } = valid(procs), exited = { pid: 4_000_000, start: startText(platform, procs.get(CLI)!), run: RUN };
+    return [
+      ["not JSON", "{\"cli\":"], ["empty", ""], ["an array", "[42]"], ["null", "null"], ["a number", "42"], ["a string", "\"cli\""],
+      ["an empty object", {}], ["a bare process record", cli], ["a bare record of the server", mcp],
+      ["a misspelled cli key", { clii: cli, mcp }], ["a cli key in another case", { CLI: cli, mcp }], ["a server without its CLI", { mcp }],
+      ["an exited CLI beside a misspelled server key", { cli: exited, mpc: mcp }], ["an extra key", { cli, mcp, note: "x" }],
+      ["a records list", { records: [cli, mcp] }], ["a __proto__ key", `{"cli":${JSON.stringify(cli)},"__proto__":${JSON.stringify(mcp)}}`],
+    ];
+  };
+  it.each(shapes(machine()).map(([name]) => name))("a records file that is %s is one unprovable entry: no probe, no signal, no clean stop", async (name) => {
+    const procs = machine(), { sys, probes, kills } = fakeSystem(platform, procs);
+    const files = recordsFile(shapes(procs).find(([n]) => n === name)![1]);
+    const entry = `malformed records ${files.pids}`;
+    expect(states(files, sys)).toEqual([["file", "unknown"]]);
+    expect(notGone(files, ID, sys)).toEqual([entry]);
+    expect(killRecorded(files, ID, sys)).toEqual({ killed: [], unproven: [entry] });
+    const guard = runGuard(() => [], () => ID, sys);
+    guard.track(files, () => undefined);
+    await expect(guard.stop(0, 0)).rejects.toThrow(`did not signal ${entry}: identity not proven`);
+    expect([guard.leftovers(), probes, kills, procs.has(CLI) && procs.has(MCP)]).toEqual([[entry], [], [], true]);
+  });
+
+  it("the shapes a CLI writes, {cli} and {cli, mcp}, are read as records", () => {
+    const procs = machine(), { sys } = fakeSystem(platform, procs), { cli, mcp } = valid(procs);
+    expect(states(recordsFile({ cli }), sys)).toEqual([["cli", "ours"]]);
+    expect(states(recordsFile({ mcp, cli }), sys)).toEqual([["cli", "ours"], ["mcp", "ours"]]);
+  });
 
   it("no records file yet is nothing recorded", () => {
     const { sys } = fakeSystem(platform, machine());
@@ -248,9 +268,9 @@ describe.each(["linux", "darwin"] as const)("records are checked before anything
     // An MCP server whose parent is not the proven CLI.
     procs.set(MCP, { ...procs.get(MCP)!, ppid: BYSTANDER });
     expect(states(recordsFile(rec), sys)).toEqual([["cli", "ours"], ["mcp", "unknown"]]);
-    // An MCP record without a CLI record.
+    // An MCP record without a CLI record is not a shape any CLI writes.
     procs.set(MCP, { ...procs.get(MCP)!, ppid: CLI });
-    expect(states(recordsFile({ mcp: rec.mcp }), sys)).toEqual([["mcp", "unknown"]]);
+    expect(states(recordsFile({ mcp: rec.mcp }), sys)).toEqual([["file", "unknown"]]);
   });
 
   it("an exited, unreaped process (a zombie) is gone and is not signalled", () => {
@@ -368,7 +388,7 @@ describe("teardown fails closed", () => {
     const procs = machine(), { sys, kills } = fakeSystem("linux", procs);
     const files = recordsFile({ cli: { pid: CLI, run: RUN }, mcp: { pid: MCP, start: null } });
     const guard = runGuard(() => [], () => ID, sys);
-    guard.track(files);
+    guard.track(files, () => undefined);
     await expect(guard.stop(50, 50)).rejects.toThrow(`did not signal ${MCP}, ${CLI}: identity not proven`);
     expect(guard.leftovers()).toEqual([CLI, MCP]);
     expect(kills).toEqual([]);
@@ -378,10 +398,71 @@ describe("teardown fails closed", () => {
     const procs = machine(), { sys, kills } = fakeSystem("linux", procs);
     const files = recordsFile({ cli: recordOf(CLI, sys), mcp: recordOf(MCP, sys) });
     const guard = runGuard(() => [], () => ID, sys);
-    guard.track(files);
+    guard.track(files, () => undefined);
     await expect(guard.stop(50, 1_000)).rejects.toThrow(`sent SIGKILL to its own ${MCP}, ${CLI}`);
     expect(kills).toEqual([[MCP, "SIGKILL"], [CLI, "SIGKILL"]]);
     expect([guard.leftovers(), procs.has(BYSTANDER)]).toEqual([[], true]);
+  });
+
+  it("never retires a run whose start has not settled, and takes it up again once its records appear", async () => {
+    const procs = machine(), { sys, kills } = fakeSystem("linux", procs);
+    const { files } = writeScript(dir, `identity-${++n}`, { calls: [] });
+    const guard = runGuard(() => [], () => ID, sys);
+    let answer!: (v: string) => void;
+    const { run, started } = guard.track(files, () => new Promise<string>((r) => { answer = r; }));
+    // Stopped while its request is still out and before its CLI recorded anything: not over, so it stays tracked.
+    await expect(guard.stop(0, 0)).rejects.toThrow("still not over, so still tracked: its start has not settled");
+    expect([guard.live, guard.leftovers(), run.startSettled]).toEqual([[run], [`run of ${files.script}: its start has not settled`], false]);
+    // Its CLI and MCP server record themselves (live), and its request answers.
+    writeFileSync(files.pids, JSON.stringify({ cli: { ...recordOf(CLI, sys), run: RUN }, mcp: recordOf(MCP, sys) }));
+    answer("started");
+    expect(await started).toBe("started");
+    expect([run.startSettled, guard.leftovers()]).toEqual([true, [CLI, MCP]]);
+    // The next stop takes it up: both proven ours and signalled, the server first; then it is over and let go.
+    await expect(guard.stop(0, 1_000)).rejects.toThrow(`sent SIGKILL to its own ${MCP}, ${CLI}`);
+    expect(kills).toEqual([[MCP, "SIGKILL"], [CLI, "SIGKILL"]]);
+    expect([guard.live, guard.leftovers()]).toEqual([[], []]);
+  });
+
+  it("does not retire a run whose id is not known while a live run that no other tracked run claims may be its own", async () => {
+    const { sys } = fakeSystem("linux", machine());
+    const liveIds = new Set(["run-a", "run-x"]);
+    const guard = runGuard(() => liveIds, () => ID, sys);
+    const a = guard.track(writeScript(dir, `identity-${++n}`, { calls: [] }).files, () => undefined).run;
+    a.runId = "run-a";
+    const b = guard.track(writeScript(dir, `identity-${++n}`, { calls: [] }).files, () => undefined).run;
+    await expect(guard.stop(0, 0)).rejects.toThrow(/its run run-a is live.*\|.*live run run-x may be its own/s);
+    expect(guard.live).toEqual([a, b]);
+    // run-x ends; run-a is a's, so b is over and let go, while a is not.
+    liveIds.delete("run-x");
+    await expect(guard.stop(0, 0)).rejects.toThrow("its run run-a is live");
+    expect(guard.live).toEqual([a]);
+    liveIds.delete("run-a");
+    await guard.stop(0, 0);
+    expect([guard.live, guard.leftovers()]).toEqual([[], []]);
+  });
+
+  it("ends a run whose request answered with a response nobody reads through that response's body", async () => {
+    const { sys } = fakeSystem("linux", machine());
+    const liveIds = new Set(["run-r"]);
+    let cancelled = 0;
+    const response = new Response(new ReadableStream({ cancel() { cancelled += 1; liveIds.delete("run-r"); } }));
+    const guard = runGuard(() => liveIds, () => ID, sys);
+    const { started } = guard.track(writeScript(dir, `identity-${++n}`, { calls: [] }).files, async () => response);
+    expect(await started).toBe(response);
+    await guard.stop(0, 0);
+    expect([cancelled, guard.live, guard.leftovers()]).toEqual([1, [], []]);
+  });
+
+  it("a start that failed, thrown or rejected, with nothing recorded and nothing live, is over", async () => {
+    const { sys } = fakeSystem("linux", machine());
+    const guard = runGuard(() => [], () => ID, sys);
+    const thrown = guard.track(writeScript(dir, `identity-${++n}`, { calls: [] }).files, () => { throw new Error("refused at once"); });
+    const rejected = guard.track(writeScript(dir, `identity-${++n}`, { calls: [] }).files, () => Promise.reject(new Error("refused later")));
+    await expect(thrown.started).rejects.toThrow("refused at once");
+    await expect(rejected.started).rejects.toThrow("refused later");
+    await guard.stop(0, 0);
+    expect([guard.live, guard.leftovers()]).toEqual([[], []]);
   });
 
   it("takes a recorded run id only when it is a non-empty string", () => {

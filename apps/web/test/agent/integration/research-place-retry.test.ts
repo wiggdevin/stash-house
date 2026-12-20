@@ -127,12 +127,12 @@ async function browserAck(e: Extract<ChatEvent, { type: "client_command" }>) {
 /** One agent turn on the home canvas, run to the end. */
 async function turn(name: string, calls: [string, Record<string, unknown>][], conversationId?: string) {
   const { message, files } = writeScript(dir, name, { calls, hold: false });
-  const tracked = guard.track(files);
   process.env.STASH_CLAUDE_BIN = scriptedCli(dir);
-  const res = await chat.POST(post(`${srv.origin}/api/agent/chat`, {
+  const { run: tracked, started } = guard.track(files, () => chat.POST(post(`${srv.origin}/api/agent/chat`, {
     scope: { type: "canvas", canvasId: HOME }, context: { surface: "canvas", selectedNodeIds: [], itemIds: [] }, message,
     ...(conversationId ? { conversationId } : {}),
-  }));
+  })));
+  const res = await started;
   expect(res.status).toBe(200);
   const stream = (tracked.stream = chatStream(res, browserAck));
   const start = await stream.first("start");

@@ -194,14 +194,16 @@ async function state(f: Fixture) { return { store: storeState(f), canvas: await 
 const stateVector = (f: Fixture) => withFixtureDoc(srv.sync.hocuspocus, f.canvasId, (d: Y.Doc) => Y.decodeStateVector(Y.encodeStateVector(d)));
 
 /**
- * Starts one autonomous agent run on the fixture's canvas. The guard knows the run before it starts and learns its
- * stream and id as they arrive, so whatever fails after this point, teardown can still end it.
+ * Starts one autonomous agent run on the fixture's canvas. The guard makes the request itself, so it knows the run
+ * before the request exists and when the request settles, and it learns the stream and id as they arrive: whatever
+ * fails after this point, teardown can still end the run, and it keeps the run tracked until the run is over.
  */
 async function startRun(f: Fixture, name: string, script: Script) {
   const { message, files } = writeScript(dir, name, script);
-  const tracked = guard.track(files);
   process.env.STASH_CLAUDE_BIN = scriptedCli(dir);
-  const res = await chat.POST(post(`${srv.origin}/api/agent/chat`, { scope: { type: "canvas", canvasId: f.canvasId }, context: AGENT_CTX, message, autonomous: true }));
+  const { run: tracked, started } = guard.track(files, () =>
+    chat.POST(post(`${srv.origin}/api/agent/chat`, { scope: { type: "canvas", canvasId: f.canvasId }, context: AGENT_CTX, message, autonomous: true })));
+  const res = await started;
   expect(res.status).toBe(200);
   const stream = (tracked.stream = chatStream(res, browserAck));
   const start = await stream.first("start");
@@ -426,7 +428,7 @@ describe("lane 8 S1: merge, move, delete a node, edit the toolbar, crash, restar
 
   it("ends only this file's own agent processes when a test fails early, and a held CLI never outlives its run", { timeout: 90_000 }, async () => {
     // A process this file started that is not an agent run: no cleanup below may touch it.
-    const bystander = helper(["-e", "setInterval(() => {}, 1000)"]);
+    const bystander = helper(idle());
     try {
       // 1. An assertion fails while the run waits at its hold, with its CLI and MCP server live and its writes recorded.
       const f = await seed("s1c");
@@ -498,13 +500,31 @@ describe("lane 8 S1: merge, move, delete a node, edit the toolbar, crash, restar
     });
   });
 
+  it("its idle helpers end by themselves: at their bound, and as soon as their parent is gone", { timeout: 30_000 }, async () => {
+    // 1. The bound: a helper given 300 ms exits by itself, code 0, and nothing signals it.
+    const bounded = helper(idle(300));
+    const exit = await new Promise<[number | null, NodeJS.Signals | null]>((r) => bounded.once("exit", (code, signal) => r([code, signal])));
+    expect(exit).toEqual([0, null]);
+    // 2. The parent: a stand-in for a worker that dies (this test's own child) starts a helper with a 60 s bound, gives
+    //    it its own output, says the helper's pid and exits at once. That output closes only once the helper has exited
+    //    too, so its close proves the helper ended by itself, long before its bound, with no signal from anyone.
+    const worker = spawn(process.execPath, ["-e", DYING_WORKER, IDLE_PROGRAM, "60000"], { stdio: ["ignore", "pipe", "ignore"] });
+    let said = "";
+    worker.stdout!.on("data", (d: Buffer) => { said += d.toString("utf8"); });
+    const closed = new Promise<number>((r) => worker.once("close", () => r(Date.now())));
+    const exited = new Promise<number>((r) => worker.once("exit", () => r(Date.now())));
+    const [workerGone, helperGone] = await Promise.all([exited, Promise.race([closed, sleep(10_000).then(() => Number.NaN)])]);
+    expect(Number(said.trim())).toBeGreaterThan(0);
+    expect(helperGone - workerGone).toBeLessThan(5_000);
+  });
+
   it("signals a recorded process only while it is proven the same one: a reused pid with matching names is never touched", { timeout: 60_000 }, async () => {
     // Every process here is this test's own: helpers, and a decoy run whose CLI (this file's CLI file, started by this
     // process, carrying a run id) and stand-in server (its arguments hold this checkout's MCP server file, its parent is
     // that CLI) match an agent run of this file by every name. No other process on the machine is read or signalled.
-    const bystander = helper(["-e", "setInterval(() => {}, 1000)", scriptedCli(dir), stashMcpBin()]);
+    const bystander = helper([...idle(), scriptedCli(dir), stashMcpBin()]);
     // The process a record was first taken from: it ran, was recorded, and exited before the decoy run started.
-    const previous = helper(["-e", "setInterval(() => {}, 1000)"]);
+    const previous = helper(idle());
     const earlier = recordOf(previous.pid!);
     expect(earlier.start).not.toBeNull();
     previous.kill("SIGKILL");
@@ -532,7 +552,8 @@ describe("lane 8 S1: merge, move, delete a node, edit the toolbar, crash, restar
     expect(states(reused, id)).toEqual([["cli", "gone"], ["mcp", "gone"]]);
     expect(killRecorded(reused, id)).toEqual({ killed: [], unproven: [] });
     const g1 = runGuard(() => [], AGENT);
-    g1.track(reused).runId = DECOY_RUN;
+    // The decoy run started before any guard knew it: its start has settled already.
+    g1.track(reused, () => undefined).run.runId = DECOY_RUN;
     await g1.stop(300);
     expect(g1.leftovers()).toEqual([]);
 
@@ -541,7 +562,7 @@ describe("lane 8 S1: merge, move, delete a node, edit the toolbar, crash, restar
     expect(states(blind, id)).toEqual([["cli", "unknown"], ["mcp", "unknown"]]);
     expect(killRecorded(blind, id)).toEqual({ killed: [], unproven: [mcp.pid, cli.pid] });
     const g2 = runGuard(() => [], AGENT);
-    g2.track(blind).runId = DECOY_RUN;
+    g2.track(blind, () => undefined).run.runId = DECOY_RUN;
     await expect(g2.stop(300)).rejects.toThrow(`did not signal ${mcp.pid}, ${cli.pid}: identity not proven`);
     expect(g2.leftovers()).toEqual([cli.pid, mcp.pid]);
 
@@ -559,7 +580,7 @@ describe("lane 8 S1: merge, move, delete a node, edit the toolbar, crash, restar
     // 4. The true records: forced teardown signals exactly these two, the server first, and still fails the run. The
     //    CLI waits at its hold on its own timers, so it is still there, proven, when its turn comes after the server's.
     const g3 = runGuard(() => [], AGENT);
-    g3.track(decoy.files).runId = DECOY_RUN;
+    g3.track(decoy.files, () => undefined).run.runId = DECOY_RUN;
     const forced = await g3.stop(300).then(() => "", (e: Error) => e.message);
     expect(forced).toContain(`sent SIGKILL to its own ${mcp.pid}, ${cli.pid}`);
     expect(forced).not.toContain("not proven");
@@ -663,6 +684,25 @@ async function stopDecoys() {
   await waitFor("this file's decoy runs to be gone", () => decoyLeftovers().length === 0, 5_000);
 }
 
+/** The longest an idle helper may live: longer than any test here that uses one (the longest timeout is 120 s). */
+const HELPER_LIFETIME_MS = 150_000;
+/**
+ * The program of an idle helper (a bystander, or the reuse test's earlier process), run as `node -e IDLE_PROGRAM <ms>
+ * <parent pid> [...]`. It does nothing, and it ends itself at the latest after <ms>, or as soon as its parent is not the
+ * process that started it (checked at once and then every 100 ms: the parent may be gone before the helper runs). So it
+ * needs no teardown to end: a worker that dies, or a teardown that never runs, leaves none behind.
+ */
+const IDLE_PROGRAM = [
+  "const [ms, parent] = process.argv.slice(1, 3).map(Number), orphaned = () => process.ppid !== parent;",
+  "if (orphaned()) process.exit(0);",
+  "setTimeout(() => process.exit(0), ms);",
+  "setInterval(() => { if (orphaned()) process.exit(0); }, 100);",
+].join("\n");
+/** The arguments of an idle helper this process starts: it lives at most `ms`, and only while this process does. */
+const idle = (ms = HELPER_LIFETIME_MS): string[] => ["-e", IDLE_PROGRAM, String(ms), String(process.pid)];
+/** A worker that dies: it starts the idle program with the bound it is given, hands it its output, says its pid and exits. */
+const DYING_WORKER = 'const c = require("node:child_process").spawn(process.execPath, ["-e", process.argv[1], process.argv[2], String(process.pid)], ' +
+  '{ stdio: ["ignore", "inherit", "ignore"] }); process.stdout.write(c.pid + "\\n", () => process.exit(0));';
 /** A plain helper process this file starts and owns by its handle (given `input` on stdin); teardown stops any left. */
 const helpers = new Set<ChildProcess>();
 function helper(args: string[], input?: string): ChildProcess {
@@ -686,7 +726,7 @@ async function stopHelpers() {
  * every start is cleaned up before this returns, and it fails if a cleanup failed or the bystander was touched.
  */
 async function orphanScenario(body: (start: typeof startOrphan, bystander: ChildProcess) => Promise<void>) {
-  const bystander = helper(["-e", "setInterval(() => {}, 1000)"]);
+  const bystander = helper(idle());
   const started: OrphanStart[] = [];
   let failure: unknown = null;
   try {

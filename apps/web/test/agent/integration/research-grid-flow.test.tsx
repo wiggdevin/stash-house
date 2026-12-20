@@ -229,12 +229,12 @@ describe("lane 8 S2 on the research grid: live, placed, retried, isolated, reloa
   it("renders the real research event as a grid and places eight of twenty with only the failed subset retried", { timeout: 120_000 }, async () => {
     // 1. The agent searches two named sources. The page renders the typed payload from the live stream.
     const { message, files } = writeScript(dir, "grid-search", { calls: [["research_web", { query: QUERY, sources: ["inspo", "awwwards"], limit: 20 }]], hold: false, answer: "Here are twenty references." });
-    guard.track(files);
     process.env.STASH_CLAUDE_BIN = scriptedCli(dir);
     __resetAgentStores();
     showThread();
     let end: string | undefined;
-    await act(async () => { end = await sendChat(LIBRARY, message, CTX); });
+    // The guard starts the turn itself, so it tracks the run from before its request exists until the run is over.
+    await act(async () => { end = await guard.track(files, () => sendChat(LIBRARY, message, CTX)).started; });
     expect(end).toBe("ended");
     const tool = scriptResults(files);
     expect(tool.map((t) => [t.name, t.isError])).toEqual([["research_web", false]]);

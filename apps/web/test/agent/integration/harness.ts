@@ -78,24 +78,35 @@ export const atHold = (files: ScriptFiles) => existsSync(`${files.hold}.at`);
 export interface ProcessRecord { pid: number; start: string | null; run?: string | null }
 export interface ScriptProcesses { cli?: ProcessRecord; mcp?: ProcessRecord }
 /**
- * The records file as written: {} when there is none yet, null when it exists but is not a JSON object (it is then
- * read as one record that cannot be proven, never as "nothing recorded").
+ * A records file as it is now:
+ * - none: there is no file yet (its CLI has not recorded itself: the run is starting, or never started);
+ * - recorded: exactly what a lane 8 CLI writes, atomically: a JSON object whose keys are `cli` alone, or `cli` and
+ *   `mcp`, and nothing else (each record is checked again on its own; see ownershipOf);
+ * - malformed: any other file that exists ({}, a bare process record, a misspelled, missing or extra key, an `mcp`
+ *   without its `cli`, not an object, not JSON, empty, unreadable). It is read as one record that cannot be proven,
+ *   never as "nothing recorded", so a live process it may name can never make teardown look clean.
  */
-function readRecords(files: ScriptFiles): Record<string, unknown> | null {
+export type RecordsFile = { state: "none" } | { state: "malformed" } | { state: "recorded"; cli: unknown; mcp?: unknown; hasMcp: boolean };
+export function readRecords(files: ScriptFiles): RecordsFile {
   let text: string;
-  try { text = readFileSync(files.pids, "utf8"); } catch (e) { return (e as NodeJS.ErrnoException).code === "ENOENT" ? {} : null; }
-  try {
-    const v: unknown = JSON.parse(text);
-    return v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
-  } catch { return null; }
+  try { text = readFileSync(files.pids, "utf8"); } catch (e) { return (e as NodeJS.ErrnoException)?.code === "ENOENT" ? { state: "none" } : { state: "malformed" }; }
+  let v: unknown;
+  try { v = JSON.parse(text); } catch { return { state: "malformed" }; }
+  if (v === null || typeof v !== "object" || Array.isArray(v)) return { state: "malformed" };
+  const keys = Object.keys(v).sort().join(",");
+  if (keys !== "cli" && keys !== "cli,mcp") return { state: "malformed" };
+  const { cli, mcp } = v as { cli: unknown; mcp?: unknown };
+  return { state: "recorded", cli, mcp, hasMcp: keys === "cli,mcp" };
 }
-/** What a script's CLI has recorded so far: nothing, its own process, or its own and its MCP server's (as written). */
+/** What a script's CLI has recorded so far: nothing, its own process, or its own and its MCP server's (as written; {} for a malformed file). */
 export function scriptProcesses(files: ScriptFiles): ScriptProcesses {
-  return (readRecords(files) ?? {}) as ScriptProcesses;
+  const r = readRecords(files);
+  return r.state === "recorded" ? ({ cli: r.cli, ...(r.hasMcp ? { mcp: r.mcp } : {}) } as ScriptProcesses) : {};
 }
-/** The run id the CLI recorded for itself, when it is a non-empty string. */
+/** The run id the CLI recorded for itself, when its records are well formed and it is a non-empty string. */
 function recordedRun(files: ScriptFiles): string | null {
-  const cli = readRecords(files)?.cli as { run?: unknown } | null | undefined;
+  const r = readRecords(files);
+  const cli = (r.state === "recorded" ? r.cli : null) as { run?: unknown } | null;
   return cli !== null && typeof cli === "object" && typeof cli.run === "string" && cli.run.length > 0 ? cli.run : null;
 }
 
@@ -204,23 +215,24 @@ function reusedSince(recorded: string, now: string, source: "linux" | "ps", sys:
 }
 /**
  * One entry of a records file and what it is now. `pid` is the recorded pid when it is a valid one, else null; `role`
- * "file" stands for a records file that exists but cannot be read as records at all.
+ * "file" stands for a records file that exists but is malformed (see readRecords).
  */
 export interface RecordedProcess { role: keyof ProcessIdentity | "file"; rec: unknown; pid: number | null; state: Ownership }
 /** How a leftover is named: its pid, or, for a record without a valid pid, what the record holds. */
 export type Leftover = number | string;
 const leftover = (p: RecordedProcess, files: ScriptFiles): Leftover =>
-  p.pid ?? (p.role === "file" ? `unreadable records ${files.pids}` : `${p.role} record ${JSON.stringify(p.rec) ?? String(p.rec)}`);
+  p.pid ?? (p.role === "file" ? `malformed records ${files.pids}` : `${p.role} record ${JSON.stringify(p.rec) ?? String(p.rec)}`);
 /** Each process a script's CLI recorded, CLI first, with what it is now. */
 export function recordedProcesses(files: ScriptFiles, id: ProcessIdentity, sys: IdentitySystem = SYSTEM): RecordedProcess[] {
   const records = readRecords(files);
-  if (records === null) return [{ role: "file", rec: null, pid: null, state: "unknown" }];
+  if (records.state === "none") return [];
+  if (records.state === "malformed") return [{ role: "file", rec: null, pid: null, state: "unknown" }];
   const entry = (role: keyof ProcessIdentity, rec: unknown, cli?: RecordedProcess): RecordedProcess => {
     const pid = rec !== null && typeof rec === "object" && isPid((rec as { pid?: unknown }).pid) ? (rec as { pid: number }).pid : null;
     return { role, rec, pid, state: ownershipOf(rec, id[role], cli, sys) };
   };
-  const c = "cli" in records ? entry("cli", records.cli) : undefined;
-  return [...(c ? [c] : []), ...("mcp" in records ? [entry("mcp", records.mcp, c)] : [])];
+  const c = entry("cli", records.cli);
+  return [c, ...(records.hasMcp ? [entry("mcp", records.mcp, c)] : [])];
 }
 /** Recorded processes not proven gone: ours, or not provable either way (named by pid, or by record when it has none). */
 export const notGone = (files: ScriptFiles, id: ProcessIdentity, sys: IdentitySystem = SYSTEM): Leftover[] =>
@@ -244,46 +256,100 @@ export function killRecorded(files: ScriptFiles, id: ProcessIdentity, sys: Ident
 
 export interface TrackedRun {
   files: ScriptFiles;
+  /** The run's id, once its start event arrives (the test sets it). */
   runId?: string;
+  /** The run's chat stream, once its request answered (the test sets it). */
   stream?: { cancel(): unknown; readonly ended: boolean };
+  /** Set by the guard: whether the request that starts the run has answered or failed. Until then it may start at any moment. */
+  readonly startSettled: boolean;
 }
 /**
- * The agent runs one test file started, so teardown can end them whatever state a failure left them in: register a
- * run with `track` before starting it and fill in its id and stream as they arrive. `stop` releases each run's hold,
- * cancels its stream (the runner then stops its process group), and waits until the run has left `liveRunIds`, its
- * stream has ended and its recorded CLI and MCP server are gone (`identity` says who they must be). A run that is still
- * not over after `graceMs` gets SIGKILL sent to those recorded processes proven "ours" just before the signal, and
- * `stop` then throws, so a hang fails the file instead of being swallowed. A recorded process whose identity cannot be
- * proven is never signalled and also fails `stop`. Nothing else is ever signalled.
+ * The agent runs one test file started, so teardown can end them whatever state a failure left them in. `track` starts
+ * a run: it calls `begin` (the request that starts it) itself, so the run is tracked from before that request exists,
+ * and it learns when the request settles. The test fills in the run's stream and id as they arrive.
+ *
+ * A run is over only when every part of its lifecycle is: its start settled; its stream ended (if it got one); its run
+ * left `liveRunIds` (by its id, the tracked one or the one its CLI recorded; while neither is known, no live run that
+ * no other tracked run claims may be left, since that one may be it); and its records file holds nothing not proven
+ * gone (none yet, after all that, means it never started a CLI; a malformed one is never proven).
+ *
+ * `stop` releases each live run's hold, cancels its stream, or, when its request answered with a response no stream
+ * reads yet, that response's body (the runner then stops its process group), and waits until the run is over. A run
+ * still not over after `graceMs` gets SIGKILL sent to those recorded processes proven "ours" just before the signal,
+ * and `stop` then throws, so a hang fails the file instead of being swallowed. A run stays tracked until it is proven
+ * over, so a later `stop` takes it up again (a start that settles late, records that appear late). A recorded process
+ * whose identity cannot be proven is never signalled and also fails `stop`. Nothing else is ever signalled.
  */
 export function runGuard(liveRunIds: () => Iterable<string>, identity: (run: TrackedRun) => ProcessIdentity, sys: IdentitySystem = SYSTEM) {
-  const live = new Set<TrackedRun>(), all = new Set<TrackedRun>();
-  const over = (r: TrackedRun) =>
-    notGone(r.files, identity(r), sys).length === 0 && (!r.stream || r.stream.ended) && (!r.runId || ![...liveRunIds()].includes(r.runId));
-  const settle = async (r: TrackedRun, ms: number) => {
+  type Run = { -readonly [K in keyof TrackedRun]: TrackedRun[K] } & { answer?: unknown; quieted?: "stream" | "body" };
+  const live = new Set<Run>(), all = new Set<Run>();
+  const idOf = (r: Run) => r.runId || recordedRun(r.files) || null;
+  /** What still keeps `r` from being over, in words; empty once it is over. */
+  const pending = (r: Run): string[] => {
+    const why: string[] = [];
+    if (!r.startSettled) why.push("its start has not settled");
+    if (r.stream && !r.stream.ended) why.push("its stream has not ended");
+    const id = idOf(r), liveIds = [...liveRunIds()];
+    if (id && liveIds.includes(id)) why.push(`its run ${id} is live`);
+    if (!id) {
+      const claimed = new Set([...all].filter((x) => x !== r).map(idOf));
+      const unclaimed = liveIds.filter((x) => !claimed.has(x));
+      if (unclaimed.length) why.push(`live run ${unclaimed.join(", ")} may be its own`);
+    }
+    const left = notGone(r.files, identity(r), sys);
+    if (left.length) why.push(`its recorded ${left.join(", ")} not proven gone`);
+    return why;
+  };
+  const over = (r: Run) => pending(r).length === 0;
+  /** Asks a stopping run to end: through its stream once it has one, else through the body of the response it got. */
+  const quiet = async (r: Run) => {
+    if (r.stream) { if (r.quieted !== "stream") { r.quieted = "stream"; await r.stream.cancel(); } return; }
+    const body = r.answer instanceof Response ? r.answer.body : null;
+    if (r.quieted || !body || body.locked) return;
+    r.quieted = "body";
+    await body.cancel().catch(() => undefined);
+  };
+  const settle = async (r: Run, ms: number) => {
     const end = Date.now() + ms;
-    while (!over(r) && Date.now() < end) await sleep(25);
-    return over(r);
+    for (;;) {
+      await quiet(r);
+      if (over(r) || Date.now() >= end) return over(r);
+      await sleep(25);
+    }
   };
   return {
-    track(files: ScriptFiles): TrackedRun { const r: TrackedRun = { files }; live.add(r); all.add(r); return r; },
-    /** The runs not yet stopped, in the order they were tracked. */
+    track<T>(files: ScriptFiles, begin: () => T | Promise<T>): { run: TrackedRun; started: Promise<T> } {
+      const r: Run = { files, startSettled: false };
+      live.add(r); all.add(r);
+      let started: Promise<T>;
+      try { started = Promise.resolve(begin()); } catch (e) { started = Promise.reject(e); }
+      // Registered before the caller can await `started`, so the run is settled by the time the caller resumes.
+      started.then((v) => { r.answer = v; r.startSettled = true; }, () => { r.startSettled = true; });
+      return { run: r, started };
+    },
+    /** The runs not yet proven over, in the order they were tracked. */
     get live(): TrackedRun[] { return [...live]; },
-    /** Recorded processes of any run this guard ever tracked not proven gone: fixtures stay while this is not empty. */
-    leftovers: (): Leftover[] => [...all].flatMap((r) => notGone(r.files, identity(r), sys)),
+    /**
+     * What any run this guard ever tracked may still have running: recorded processes not proven gone, and, for a run
+     * never proven over, what keeps it from being over. Fixtures stay while this is not empty.
+     */
+    leftovers: (): Leftover[] => [...all].flatMap((r) => {
+      const left = notGone(r.files, identity(r), sys);
+      if (left.length || !live.has(r) || over(r)) return left;
+      return [`run of ${r.files.script}: ${pending(r).join("; ")}`];
+    }),
     async stop(graceMs = 10_000, afterKillMs = 5_000): Promise<void> {
       const problems: string[] = [];
       for (const r of [...live]) {
-        live.delete(r);
         if (existsSync(dirname(r.files.hold))) writeFileSync(r.files.hold, "teardown");
-        await r.stream?.cancel();
-        if (await settle(r, graceMs)) continue;
+        if (await settle(r, graceMs)) { live.delete(r); continue; }
         const { killed, unproven } = killRecorded(r.files, identity(r), sys);
         const ended = await settle(r, afterKillMs);
-        problems.push(`run ${r.runId ?? "(not started)"} of ${r.files.script} was still going after ${graceMs} ms` +
+        if (ended) live.delete(r);
+        problems.push(`run ${idOf(r) ?? "(id not known)"} of ${r.files.script} was still going after ${graceMs} ms` +
           (killed.length ? `; sent SIGKILL to its own ${killed.join(", ")}` : "") +
           (unproven.length ? `; did not signal ${unproven.join(", ")}: identity not proven` : "") +
-          (ended ? "" : `; still not over: ${notGone(r.files, identity(r), sys).join(", ") || "its run or stream"}`));
+          (ended ? "" : `; still not over, so still tracked: ${pending(r).join("; ")}`));
       }
       if (problems.length) throw new Error(`agent teardown: ${problems.join(" | ")}`);
     },
