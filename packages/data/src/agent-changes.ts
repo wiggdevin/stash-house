@@ -1137,8 +1137,9 @@ function placeRestored(store: Store, entity: PlacedEntity, restored: ReadonlyMap
     const kept = rows.filter((r) => !isRestored(r)), back = rows.filter(isRestored);
     // The rows there now that were there before, grouped by the moment their key is from.
     const byMoment = new Map<number, { i: number; k: OrderKey }[]>();
+    const index = new Map(kept.map((r, i) => [r.rowKey, i]));
     for (const [rowKey, p] of readLastPlaces(store, entity, kept.map((r) => ({ ...r, group: groupId })), seq)) {
-      const i = kept.findIndex((r) => r.rowKey === rowKey), list = byMoment.get(p.at), x = { i, k: asKey(p.key) };
+      const i = index.get(rowKey)!, list = byMoment.get(p.at), x = { i, k: asKey(p.key) };
       if (list) list.push(x); else byMoment.set(p.at, [x]);
     }
     const frames = [...byMoment].map(([at, list]) => {
