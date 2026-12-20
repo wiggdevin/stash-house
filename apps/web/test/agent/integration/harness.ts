@@ -42,8 +42,17 @@ function installCli(dir: string, source: string, name: string): string {
   if (!existsSync(target)) { copyFileSync(join(FAKE_CLI, source), target); chmodSync(target, 0o755); }
   return target;
 }
-/** The scripted fake CLI, copied into `dir`: the path is unique to the test file that owns `dir`. */
-export const scriptedCli = (dir: string): string => installCli(dir, "scripted.mjs", "lane8-claude.mjs");
+/**
+ * The scripted fake CLI, copied into `dir`: the path is unique to the test file that owns `dir`. Next to it goes the
+ * pid of this process (`<path>.parent`): the runner, which runs in this process, starts the CLI and passes it no
+ * environment of its own, so that file is how the CLI learns who its parent must be. Another launcher names itself in
+ * LANE8_PARENT_PID instead, which wins (see fake-cli/scripted.mjs).
+ */
+export const scriptedCli = (dir: string): string => {
+  const cli = installCli(dir, "scripted.mjs", "lane8-claude.mjs"), parent = `${cli}.parent`;
+  if (!existsSync(parent) || readFileSync(parent, "utf8") !== String(process.pid)) writeFileSync(parent, String(process.pid));
+  return cli;
+};
 /** A stand-in CLI that records its own process and then hangs without starting an MCP server (orphan tests only). */
 export const hangingCli = (dir: string): string => installCli(dir, "hanging.mjs", "lane8-hanging-cli.mjs");
 

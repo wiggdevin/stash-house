@@ -14,10 +14,20 @@
 //            result and exits, so a test that never releases it cannot leave the CLI behind
 //   answer:  final assistant text
 // The CLI never contacts a model or the network; every write goes through the MCP server to the test's API routes.
-// It never outlives its run: on SIGTERM, SIGINT or SIGHUP, when its parent (the runner's process) goes away, or on any
-// exit, it stops its MCP server first. The runner starts it as a process-group leader, so the server shares its group.
+// It never outlives its run: on SIGTERM, SIGINT or SIGHUP, when its parent (the runner's process) goes away, at the end
+// of its lifetime, or on any exit, it stops its MCP server first. The runner starts it as a process-group leader, so the
+// server shares its group.
+//
+// Its parent is the process its launcher names, never whatever process.ppid is when this module runs: a parent that died
+// while the CLI was still starting (before this module was evaluated) has already handed it to another process, and
+// that one would pass for the parent forever. The launcher names it in LANE8_PARENT_PID; the runner passes no
+// environment of its own to the CLI, so for runner launches it is the pid the test process wrote next to its copy of
+// this file (`<file>.parent`, see installCli in ../harness.ts). With neither, the CLI exits at once. It checks the parent
+// before doing anything else and every 200 ms after, and it lives at most LANE8_LIFETIME_MS (120 s by default) counted
+// from its own process start, start-up included, so no stage (an MCP server that never answers included) can keep it.
 import { spawn } from "node:child_process";
-import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync, writeSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
 import { recordOf } from "./lane8-identity.mjs";
 
@@ -25,8 +35,25 @@ const SESSION = "0b6f6f4e-2c1d-4c1a-9a51-6f1e2d3c4b5a";
 const out = (o) => process.stdout.write(JSON.stringify(o) + "\n");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// Read before anything else, so a parent that dies while the CLI starts up is still noticed.
-const parent = process.ppid;
+/** The longest the CLI lives unless its launcher sets LANE8_LIFETIME_MS: past every test that runs it (120 s at most). */
+const LIFETIME_MS = 120_000;
+/** A positive decimal integer as written (no sign, no leading zero), else null. */
+const count = (text) => (typeof text === "string" && /^[1-9]\d{0,15}$/.test(text.trim()) && Number.isSafeInteger(Number(text)) ? Number(text) : null);
+/** The pid of the process that started this CLI, as its launcher named it; null when it named none. */
+function expectedParent() {
+  if (process.env.LANE8_PARENT_PID !== undefined) return count(process.env.LANE8_PARENT_PID);
+  try { return count(readFileSync(`${fileURLToPath(import.meta.url)}.parent`, "utf8")); } catch { return null; }
+}
+const parent = expectedParent();
+const lifetimeMs = count(process.env.LANE8_LIFETIME_MS) ?? LIFETIME_MS;
+/** Says why it stops, on stderr, synchronously (an exit right after cannot lose it). */
+const say = (why) => { try { writeSync(2, `lane8 scripted CLI: ${why}\n`); } catch { /* no stderr */ } };
+// Before anything else: a parent that is already gone, or one nobody named, ends the CLI before it reads or starts anything.
+const orphaned = () => parent === null || process.ppid !== parent;
+if (orphaned()) {
+  say(parent === null ? "no LANE8_PARENT_PID and no parent file: nobody to serve" : `parent ${parent} is gone (parent now ${process.ppid})`);
+  process.exit(parent === null ? 6 : 5);
+}
 let server = null, serverGone = Promise.resolve(), quitting = false;
 /** Stops the MCP server (SIGTERM, then the exit hook's SIGKILL after a second at most) and exits. Never returns. */
 async function quit(code) {
@@ -42,7 +69,13 @@ async function quit(code) {
 process.on("exit", () => { if (server && server.exitCode === null && server.signalCode === null) try { server.kill("SIGKILL"); } catch { /* gone */ } });
 for (const [sig, n] of [["SIGHUP", 1], ["SIGINT", 2], ["SIGTERM", 15]]) process.on(sig, () => void quit(128 + n));
 // The process that started the run went away (the CLI was re-parented): nothing will ever read this run again.
-setInterval(() => { if (process.ppid !== parent) void quit(5); }, 200).unref();
+setInterval(() => { if (orphaned()) { say(`parent ${parent} is gone`); void quit(5); } }, 200).unref();
+// The whole lifetime, counted from the process start (so time spent before this module ran counts too).
+setTimeout(() => {
+  say(`lifetime of ${lifetimeMs} ms is over`);
+  out({ type: "result", subtype: "error_during_execution", is_error: true, result: "The lane 8 scripted CLI ran past its lifetime.", session_id: SESSION });
+  void quit(7);
+}, Math.max(0, lifetimeMs - process.uptime() * 1000)).unref();
 
 const chunks = [];
 for await (const c of process.stdin) chunks.push(typeof c === "string" ? Buffer.from(c) : c);
