@@ -1,6 +1,6 @@
 "use client";
 import { cleanTitle } from "@stash/data/title";
-import { AGENT_DEFAULT_MODEL, appPath, itemGridIds, scopeKey, StoredAgentModelSchema, type AgentContext, type AgentModel, type AgentScope, type ChatEvent, type ChatMessage, type ChatRequest, type ClientCommand, type Conversation, type ConversationRef, type GenJob } from "@stash/schema";
+import { AGENT_DEFAULT_MODEL, appPath, itemGridIds, scopeKey, StoredAgentModelSchema, unscopedPath, type AgentContext, type AgentModel, type AgentScope, type ChatEvent, type ChatMessage, type ChatRequest, type ClientCommand, type Conversation, type ConversationRef, type GenJob } from "@stash/schema";
 import { useSyncExternalStore } from "react";
 import { notifyMotionRender } from "@/maker/motion/render-request";
 import { FRAME_SETTLING_MESSAGE } from "../frame-settling";
@@ -55,24 +55,265 @@ const THREAD_KEY = (scope: AgentScope) => {
   return base === "/" ? `stash.agent.thread.${scopeKey(scope)}` : `stash.agent.thread.${base}${scopeKey(scope)}`;
 };
 
-export type ClientCommandExecutor = (commandId: string, command: ClientCommand) => void | Promise<unknown>;
+/**
+ * Where a live UI command came from and how long it may run. `base` is the address base ("/" or "/w/<id>") of the
+ * page that started the run: acknowledgements and paths use it, never the base the tab shows later. `expiresAt` is a
+ * Date.now() time from the server's expiresInMs (null when an older server sent none). The workspace and canvas are
+ * the server's origin, or what this tab knew of the run when the server sent none.
+ */
+export interface ClientCommandMeta {
+  readonly base: string;
+  readonly expiresAt: number | null;
+  readonly workspaceId: string | null;
+  readonly canvasId: string | null;
+  /**
+   * Aborted the moment the run's stream is stopped or ends: the server has then settled its commands, so a command
+   * must not act, or be acknowledged, from then on, and one that has pushed a navigation discards it at once. Absent:
+   * never.
+   */
+  readonly signal?: AbortSignal;
+}
+export type ClientCommandRefusalReason = "expired" | "displaced" | "workspace_mismatch" | "unavailable";
+export interface ClientCommandRefusal { readonly reason: ClientCommandRefusalReason; readonly error: string }
+export type ClientCommandExecutor = (commandId: string, command: ClientCommand, meta: ClientCommandMeta) => void | Promise<unknown>;
+/** Acknowledges a command the tab refused before running it. Nothing of the command has run. */
+export type ClientCommandRefuser = (commandId: string, command: ClientCommand, refusal: ClientCommandRefusal, meta: ClientCommandMeta) => void;
+
+/**
+ * The chat stream that delivered a command. A stopped or finished stream's commands are dead: the server settled them.
+ * `ended` aborts when the run is stopped (its controller's signal) or its stream ends, whichever comes first.
+ * `offset` is the smallest (receipt - issuedAt) seen on it: transit and delay plus the difference between the clocks.
+ */
+interface CommandStream { readonly base: string; readonly scope: AgentScope; readonly ended: AbortController; offset: number | null }
+/** `refusal`: refused on receipt (the tab is keeping as many command ids as it can; see receiveClientCommand). */
+interface QueuedCommand { readonly commandId: string; readonly command: ClientCommand; readonly meta: ClientCommandMeta; readonly stream: CommandStream; readonly displaced?: boolean; readonly refusal?: ClientCommandRefusal }
+function commandStream(scope: AgentScope, signal: AbortSignal): CommandStream {
+  const ended = new AbortController();
+  // A stop reaches the commands in the same call: abort listeners run synchronously.
+  if (signal.aborted) ended.abort();
+  else signal.addEventListener("abort", () => ended.abort(), { once: true });
+  return { base: appPath("/"), scope, ended, offset: null };
+}
+const endCommandStream = (stream: CommandStream) => stream.ended.abort();
+
 const MAX_PENDING_CLIENT_COMMANDS = 16;
+/**
+ * The most command ids kept at once, of commands let run and, apart, of commands refused for want of room. None is
+ * forgotten to make room: past this, new commands are refused instead.
+ */
+const MAX_LIVE_COMMAND_IDS = 4096;
+/** How long after its deadline an id is still remembered, for a replay on a stream whose clock offset differs. */
+const REMEMBER_PAST_DEADLINE_MS = 60_000;
+/** How long an id without a deadline (an older server) is remembered. */
+const REMEMBER_WITHOUT_DEADLINE_MS = 30 * 60_000;
+const CANVAS_COMMANDS: ReadonlySet<ClientCommand["type"]> = new Set(["focus_nodes", "set_viewport", "open_inspector", "activate_action", "interact_preview"]);
 let clientCommandExecutor: ClientCommandExecutor | null = null;
-const pendingClientCommands: Array<{ commandId: string; command: ClientCommand }> = [];
-export function registerClientCommandExecutor(executor: ClientCommandExecutor | null): () => void {
+let clientCommandRefuser: ClientCommandRefuser | null = null;
+const pendingClientCommands: QueuedCommand[] = [];
+/** Commands pushed out of the full queue by newer ones; refused as displaced when a bridge mounts. */
+const displacedClientCommands: QueuedCommand[] = [];
+/** Command ids this tab has run or queued, each with the time after which it may be forgotten. */
+const seenCommandIds = new Map<string, number>();
+/** Command ids refused because seenCommandIds was full, kept the same way, so a replay of one is refused again. */
+const refusedCommandIds = new Map<string, number>();
+/** The ids of both by that time, soonest first (a binary heap), so forgetting costs O(log n) per id, never a scan. */
+const seenCommandExpiry: { readonly id: string; readonly until: number }[] = [];
+/**
+ * Only once refusedCommandIds is full too: until the last command refused without its id kept could no longer run,
+ * new commands are refused, since a replay of that one must not run either.
+ */
+let refuseNewCommandsUntil = -Infinity;
+
+const workspaceOfBase = (base: string) => /^\/w\/([A-Za-z0-9_-]+)$/.exec(base)?.[1] ?? null;
+function canvasOfPath(pathname: string): string | null {
+  const raw = /^\/canvas\/([^/?#]+)/.exec(unscopedPath(pathname))?.[1];
+  if (raw === undefined) return null;
+  try { return decodeURIComponent(raw); } catch { return raw; }
+}
+/** The canvas this tab shows: the mounted canvas view (also under an item modal), else the one in the address. */
+function shownCanvasId(): string | null {
+  const host = document.querySelector('[data-testid="canvas-host"]');
+  return host ? host.getAttribute("data-canvas-id") : canvasOfPath(window.location.pathname);
+}
+
+/**
+ * The deadline counts from when the server issued the command: issuedAt plus the budget, on the tab's clock. A
+ * positive (receipt - issuedAt) can be a command held up on the way (a suspended tab, a busy main thread) as much as a
+ * tab clock that runs ahead, and one command cannot tell them apart, so it never extends the deadline: a held-up
+ * command, the stream's first included, gets no fresh budget. A negative offset can only be a tab clock that runs
+ * behind, so the smallest one the stream has shown moves the deadline back by that much. A tab clock that runs ahead
+ * shortens every budget by its lead; past the budget, commands are refused as expired rather than run late.
+ */
+function deadlineOf(e: Extract<ChatEvent, { type: "client_command" }>, stream: CommandStream, receivedAt: number): number | null {
+  if (e.expiresInMs === undefined) return null;
+  const issued = e.issuedAt ? Date.parse(e.issuedAt) : NaN;
+  if (!Number.isFinite(issued)) return receivedAt + e.expiresInMs;
+  const offset = receivedAt - issued;
+  stream.offset = stream.offset === null ? offset : Math.min(stream.offset, offset);
+  return issued + Math.min(stream.offset, 0) + e.expiresInMs;
+}
+
+function commandMeta(e: Extract<ChatEvent, { type: "client_command" }>, stream: CommandStream): ClientCommandMeta {
+  return {
+    base: stream.base,
+    expiresAt: deadlineOf(e, stream, Date.now()),
+    workspaceId: e.origin ? e.origin.workspaceId : workspaceOfBase(stream.base),
+    canvasId: e.origin ? e.origin.canvasId : stream.scope.type === "canvas" ? stream.scope.canvasId : null,
+    signal: stream.ended.signal,
+  };
+}
+
+/**
+ * Why this tab must not run a command now, checked before anything of it runs: past its deadline, issued for another
+ * workspace or canvas than the tab shows, or pushed out of the queue by newer commands. Null: it may run.
+ */
+export function clientCommandRefusal(command: ClientCommand, meta: ClientCommandMeta, scope?: AgentScope): ClientCommandRefusal | null {
+  if (meta.expiresAt !== null && Date.now() >= meta.expiresAt) {
+    return { reason: "expired", error: "The command's deadline passed before this tab could run it." };
+  }
+  const baseWorkspace = workspaceOfBase(meta.base);
+  if (baseWorkspace !== null && meta.workspaceId !== baseWorkspace) {
+    return { reason: "workspace_mismatch", error: "The command was issued for another workspace than the page that started the run." };
+  }
+  if (typeof window !== "undefined" && appPath("/") !== meta.base) {
+    return { reason: "workspace_mismatch", error: "This tab has moved to another workspace since the command was issued." };
+  }
+  if (scope && (scope.type === "canvas" ? scope.canvasId : null) !== meta.canvasId) {
+    return { reason: "workspace_mismatch", error: "The command was issued for another canvas than the chat that received it." };
+  }
+  // A canvas command acts only on the canvas its run was issued for. A run with no canvas (a library chat) has no
+  // authority over a canvas the tab shows now; off a canvas, its preview and chrome commands still run.
+  if (CANVAS_COMMANDS.has(command.type) && typeof window !== "undefined" && shownCanvasId() !== meta.canvasId) {
+    return {
+      reason: "workspace_mismatch",
+      error: meta.canvasId === null
+        ? "The command was issued without a canvas, so it cannot act on the canvas this tab shows."
+        : "This tab no longer shows the canvas the command was issued for.",
+    };
+  }
+  return null;
+}
+
+function pushCommandExpiry(id: string, until: number): void {
+  const heap = seenCommandExpiry;
+  heap.push({ id, until });
+  for (let i = heap.length - 1; i > 0; ) {
+    const parent = (i - 1) >> 1;
+    if (heap[parent]!.until <= heap[i]!.until) break;
+    [heap[parent], heap[i]] = [heap[i]!, heap[parent]!];
+    i = parent;
+  }
+}
+
+function popCommandExpiry(): { readonly id: string; readonly until: number } {
+  const heap = seenCommandExpiry;
+  const top = heap[0]!;
+  const last = heap.pop()!;
+  if (heap.length > 0) {
+    heap[0] = last;
+    for (let i = 0; ; ) {
+      const left = 2 * i + 1;
+      let min = i;
+      if (left < heap.length && heap[left]!.until < heap[min]!.until) min = left;
+      if (left + 1 < heap.length && heap[left + 1]!.until < heap[min]!.until) min = left + 1;
+      if (min === i) break;
+      [heap[min], heap[i]] = [heap[i]!, heap[min]!];
+      i = min;
+    }
+  }
+  return top;
+}
+
+/** Forgets the ids whose time has passed: a replay of one is past its deadline, so it is refused as expired anyway. */
+function forgetPastCommandIds(now: number): void {
+  while (seenCommandExpiry.length > 0 && seenCommandExpiry[0]!.until <= now) {
+    const { id, until } = popCommandExpiry();
+    if (seenCommandIds.get(id) === until) seenCommandIds.delete(id);
+    if (refusedCommandIds.get(id) === until) refusedCommandIds.delete(id);
+  }
+}
+
+/** The run's stream was stopped or has ended, so the server has already settled its commands. */
+const streamCancelled = (stream: CommandStream) => stream.ended.signal.aborted;
+
+function runQueuedCommand(entry: QueuedCommand, executor: ClientCommandExecutor) {
+  // Cancelled: no run and no ack. The bridge checks the same again after any await before its command acts.
+  if (streamCancelled(entry.stream)) return;
+  const refusal = clientCommandRefusal(entry.command, entry.meta, entry.stream.scope)
+    ?? entry.refusal
+    ?? (entry.displaced ? { reason: "displaced" as const, error: "Newer commands took this command's place before this tab could run it." } : null);
+  if (refusal) {
+    try { clientCommandRefuser?.(entry.commandId, entry.command, refusal, entry.meta); } catch { /* the server times out instead */ }
+    return;
+  }
+  try {
+    void executor(entry.commandId, entry.command, entry.meta);
+  } catch {
+    // Keep draining remaining queued commands.
+  }
+}
+
+/**
+ * The tab's command bridge. Commands that arrived before it mounted are drained in order, each checked again first:
+ * a command from a stopped or ended run is dropped, and an expired, displaced or cross-workspace one is refused through
+ * `refuse` instead of run.
+ */
+export function registerClientCommandExecutor(executor: ClientCommandExecutor | null, refuse?: ClientCommandRefuser): () => void {
   clientCommandExecutor = executor;
-  if (executor && pendingClientCommands.length > 0) {
+  clientCommandRefuser = executor ? (refuse ?? null) : null;
+  if (executor) {
+    for (const item of displacedClientCommands.splice(0)) runQueuedCommand(item, executor);
     const queued = pendingClientCommands.splice(0, pendingClientCommands.length);
     for (const item of queued) {
       if (clientCommandExecutor !== executor) break;
-      try {
-        void executor(item.commandId, item.command);
-      } catch {
-        // Keep draining remaining queued commands.
-      }
+      runQueuedCommand(item, executor);
     }
   }
-  return () => { if (clientCommandExecutor === executor) clientCommandExecutor = null; };
+  return () => { if (clientCommandExecutor === executor) { clientCommandExecutor = null; clientCommandRefuser = null; } };
+}
+
+/**
+ * Takes a command off the stream. Its id is kept until a minute past its deadline (30 minutes for one without), so a
+ * replay is dropped while the command could still run; after that, a replay is refused as expired before it runs.
+ * A kept id is never forgotten early: once MAX_LIVE_COMMAND_IDS are kept, a new command is refused as unavailable
+ * instead, and its id is kept apart for as long, so a replay of it is refused again rather than run once there is room.
+ * New commands run again as soon as kept ids are past their time. Only if the refused ids fill up too is every new
+ * command refused until the last one refused without its id kept is past its own time.
+ */
+function receiveClientCommand(e: Extract<ChatEvent, { type: "client_command" }>, stream: CommandStream) {
+  // Replayed: a command id this tab has already run or queued never runs again while it could still run.
+  if (seenCommandIds.has(e.commandId)) return;
+  const now = Date.now();
+  forgetPastCommandIds(now);
+  const meta = commandMeta(e, stream);
+  // A deadline counted from receipt (no issuedAt) restarts on a replay, so such an id is kept as if it had none.
+  const expiresAt = e.issuedAt ? meta.expiresAt : null;
+  const until = (expiresAt ?? now + REMEMBER_WITHOUT_DEADLINE_MS) + REMEMBER_PAST_DEADLINE_MS;
+  let entry: QueuedCommand = { commandId: e.commandId, command: e.command, meta, stream };
+  const refusedBefore = refusedCommandIds.has(e.commandId);
+  if (!refusedBefore && seenCommandIds.size < MAX_LIVE_COMMAND_IDS && now >= refuseNewCommandsUntil) {
+    seenCommandIds.set(e.commandId, until);
+    pushCommandExpiry(e.commandId, until);
+  } else {
+    if (refusedBefore) {
+      // A replay of a command refused before: refused again, whatever room there is now.
+    } else if (refusedCommandIds.size < MAX_LIVE_COMMAND_IDS) {
+      refusedCommandIds.set(e.commandId, until);
+      pushCommandExpiry(e.commandId, until);
+    } else {
+      refuseNewCommandsUntil = Math.max(refuseNewCommandsUntil, until);
+    }
+    entry = { ...entry, refusal: { reason: "unavailable", error: "This tab is keeping track of as many live commands as it can, so it refused this one rather than forget one that could still be replayed." } };
+  }
+  if (clientCommandExecutor) {
+    runQueuedCommand(entry, clientCommandExecutor);
+    return;
+  }
+  if (pendingClientCommands.length >= MAX_PENDING_CLIENT_COMMANDS) {
+    displacedClientCommands.push({ ...pendingClientCommands.shift()!, displaced: true });
+    if (displacedClientCommands.length > MAX_PENDING_CLIENT_COMMANDS) displacedClientCommands.shift();
+  }
+  pendingClientCommands.push(entry);
 }
 
 const WORKSPACE_MUTATION_TOOLS: ReadonlySet<string> = new Set([
@@ -97,16 +338,9 @@ const WORKSPACE_MUTATION_TOOLS: ReadonlySet<string> = new Set([
   "undo_run",
 ]);
 
-function dispatchSideEffects(scope: AgentScope, e: ChatEvent) {
+function dispatchSideEffects(scope: AgentScope, e: ChatEvent, stream: CommandStream) {
   if (e.type === "client_command") {
-    if (clientCommandExecutor) {
-      void clientCommandExecutor(e.commandId, e.command);
-    } else {
-      if (pendingClientCommands.length >= MAX_PENDING_CLIENT_COMMANDS) {
-        pendingClientCommands.shift();
-      }
-      pendingClientCommands.push({ commandId: e.commandId, command: e.command });
-    }
+    receiveClientCommand(e, stream);
     return;
   }
   if (typeof window === "undefined" || e.type !== "tool_result" || !e.ok) return;
@@ -303,7 +537,7 @@ export const sendChat = (scope: AgentScope, message: string, context: AgentConte
   startChat(scope, message, context)?.then((r) => r.end) ?? Promise.resolve("refused");
 
 async function runChat(scope: AgentScope, req: ChatRequest, stale: boolean, was: ThreadState, userTurn: UserTurn, reply: AssistantTurn, ctl: AbortController, point?: SendTarget["point"]): Promise<SendResult> {
-  const key = scopeKey(scope), storageKey = THREAD_KEY(scope), runEpoch = epoch, mine = () => controllers.get(key) === ctl;
+  const key = scopeKey(scope), storageKey = THREAD_KEY(scope), runEpoch = epoch, mine = () => controllers.get(key) === ctl, commands = commandStream(scope, ctl.signal);
   const result = (end: SendResult["end"]): SendResult => ({ end, withdraw: () => update(scope, (x) => ({ ...x, turns: x.turns.filter((t) => t.id !== userTurn.id && t.id !== reply.id), unsent: x.unsent.filter((t) => t.user.id !== userTurn.id) })) });
   let thread = req.conversationId ?? null, accepted = false;
   const acceptThread = (id: string) => {
@@ -330,7 +564,7 @@ async function runChat(scope: AgentScope, req: ChatRequest, stale: boolean, was:
         for await (const e of streamChat(req, ctl.signal, acceptThread)) {
           if (!mine()) return result("ended");
           if (e.type === "start") acceptThread(e.conversationId);
-          dispatchSideEffects(scope, e);
+          dispatchSideEffects(scope, e, commands);
           if (scope.type === "canvas" && e.type === "tool_result" && e.name === "render_motion" && e.ok && e.motionRender) notifyMotionRender(scope.canvasId, e.motionRender.makeId);
           if (getSession(scope).conversationId !== thread) continue;
           if (e.type === "done") done = true;
@@ -359,6 +593,7 @@ async function runChat(scope: AgentScope, req: ChatRequest, stale: boolean, was:
     if (point && !accepted && refused) return { ...result("invalid"), notice: msg ?? "Point not sent.", refused };
     return { ...result("ended"), refused };
   } finally {
+    endCommandStream(commands);
     if (mine()) { controllers.delete(key); update(scope, (x) => ({ ...x, busy: false })); }
     if (accepted && thread && runEpoch === epoch) void refreshReferences(scope, thread);
     if ((thread || ctl.signal.aborted) && runEpoch === epoch) void refreshThreads(scope);
@@ -381,7 +616,7 @@ const CUT_OFF = "stash.agent.frame-timeout";
 export const interruptedFrame = (turn: Turn | undefined) => { const id = turn?.role === "assistant" && turn.cutOff && turn.runId ? (turn.interruptedFrameId ?? readEntry(CUT_OFF, turn.runId)) : null; return typeof id === "string" ? id : null; };
 
 async function sendFrame(scope: AgentScope, req: ChatRequest, target: SendTarget, user: UserTurn, reply: AssistantTurn): Promise<SendResult> {
-  const before = getSession(scope), frame = target.frame!, controller = new AbortController(), { signal } = controller, storage = THREAD_KEY(scope);
+  const before = getSession(scope), frame = target.frame!, controller = new AbortController(), { signal } = controller, storage = THREAD_KEY(scope), commands = commandStream(scope, signal);
   update(scope, (s) => ({ ...s, busy: true, frames: [...s.frames, { frame, controller, conversationId: null, turns: [], live: true, settling: false }] }));
   let thread: string | null = null, turns = req.conversationId ? before.turns : [], references = req.conversationId ? before.references : undefined;
   const current = () => target.epoch === epoch, ended: SendResult = { end: "ended", withdraw: () => {} };
@@ -400,7 +635,7 @@ async function sendFrame(scope: AgentScope, req: ChatRequest, target: SendTarget
         for await (const event of streamChat(req, signal, accept)) {
           if (!current() || signal.aborted) break;
           if (event.type === "start") accept(event.conversationId);
-          dispatchSideEffects(scope, event);
+          dispatchSideEffects(scope, event, commands);
           if (!thread) continue;
           reply = applyEvent(reply, event);
           if (reply.cutOff && reply.runId) { writeEntry(CUT_OFF, reply.runId, frame.id); reply = { ...reply, interruptedFrameId: frame.id }; }
@@ -429,6 +664,7 @@ async function sendFrame(scope: AgentScope, req: ChatRequest, target: SendTarget
     reply = finishTurn(reply, { error: notice });
     return ended;
   } finally {
+    endCommandStream(commands);
     if (current()) {
       publish();
       update(scope, (s) => { const frames = s.frames.flatMap((r) => (r.controller !== controller ? [r] : thread && thread !== s.conversationId ? [{ ...r, live: false }] : [])); return { ...s, frames, busy: frames.some((r) => r.live) }; });
@@ -445,7 +681,7 @@ export function resetAgentAuthority() {
   reads.clear(); for (const c of controllers.values()) c.abort();
   for (const s of sessions.get().values()) for (const r of s.frames) if (r.live) r.controller.abort();
   [controllers, stoppedAt, blanks, listReads].forEach((m) => m.clear()); epoch++; sessions.set(new Map()); libraryDock.set(DOCK_CLOSED); openItem.set(null);
-  pendingClientCommands.length = 0;
+  pendingClientCommands.length = 0; displacedClientCommands.length = 0; seenCommandIds.clear(); refusedCommandIds.clear(); seenCommandExpiry.length = 0; refuseNewCommandsUntil = -Infinity;
   autonomyHydrated = false; agentAutonomy.set(true);
 }
 export const __resetAgentStores = resetAgentAuthority;
