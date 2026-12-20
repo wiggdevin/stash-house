@@ -55,6 +55,7 @@ export function __resetClientBridge(): void {
   lastOtherNavigationSeq = 0;
   lastPersonSeq = 0;
   lastPersonNavigationSeq = 0;
+  lastPersonActivitySeq = 0;
   ownInput = 0;
   syntheticActivation = false;
   personIntents.length = 0;
@@ -454,7 +455,7 @@ interface InFlightNavigation {
    * Set when it went: whether what Next committed in its place was the person's own navigation (see replacedByPerson),
    * and when, so a command whose wait or deadline had already run out keeps that answer (review of 029034c, W1 and W2).
    */
-  gone?: { readonly byPerson: boolean; readonly at: number; readonly redirectedAt: string | null };
+  gone?: { readonly byPerson: boolean; readonly at: number; readonly redirectedAt: string | null; readonly afterInput?: boolean };
   /**
    * Where the server redirected this push's own page request (the response's final address, without `_rsc`), learned
    * from a request bound to this push alone (see noteNavigationRequest). Next commits the page there instead. The push
@@ -506,6 +507,14 @@ let lastPersonSeq = 0;
  */
 let lastPersonNavigationSeq = 0;
 /**
+ * The person's newest input that may start a navigation the bridge cannot see (navigationSeq's order): a trusted key
+ * other than a modifier alone, outside a text field or contenteditable, or a trusted primary press (pointerdown or
+ * click) outside the agent panel. A hotkey to a page Next has cached sends no request, so nothing else shows it. A push
+ * from before it can never succeed and is never discarded (see otherNavigationSince), and a commit after it is not
+ * credited to the push (see observeCommit). A false failure is the price.
+ */
+let lastPersonActivitySeq = 0;
+/**
  * The navigations the person has started by hand and Next has yet to request: a trusted primary click on a link to
  * this origin in this tab (Enter on a focused link sends one too; a key alone, Space included, is not an activation),
  * or a trusted GET form submit. Each holds
@@ -537,6 +546,30 @@ export function __asPersonEvent<E extends Event>(event: E): E {
 }
 const isPersonEvent = (e: Event) => ownInput === 0 && (e.isTrusted || (process.env.NODE_ENV === "test" && testPersonEvents.has(e)));
 const withModifier = (e: MouseEvent) => e.metaKey || e.ctrlKey || e.shiftKey || e.altKey;
+
+/** Keys that are a modifier alone: pressed by themselves they start nothing. */
+const MODIFIER_KEYS = new Set(["Shift", "Control", "Alt", "AltGraph", "Meta", "OS", "CapsLock", "Fn", "FnLock", "NumLock", "ScrollLock"]);
+/** The agent panel: input there is the person talking to the agent, not working the page. */
+const AGENT_PANEL = '[data-testid="agent-dock"], [data-agent-dock-root]';
+const TEXT_ENTRY = 'input, textarea, select, [contenteditable]:not([contenteditable="false"])';
+const elementOf = (t: EventTarget | null) => (typeof Element !== "undefined" && t instanceof Element ? t : null);
+
+function notePersonKey(event: Event): void {
+  if (!isPersonEvent(event)) return;
+  const e = event as KeyboardEvent;
+  if (MODIFIER_KEYS.has(e.key)) return;
+  const el = elementOf(e.target);
+  if (el !== null && (el.closest(TEXT_ENTRY) !== null || (el instanceof HTMLElement && el.isContentEditable))) return;
+  lastPersonActivitySeq = ++navigationSeq;
+}
+
+function notePersonPress(event: Event): void {
+  if (!isPersonEvent(event)) return;
+  const e = event as MouseEvent;
+  if (e.button !== 0) return;
+  if (elementOf(e.target)?.closest(AGENT_PANEL)) return;
+  lastPersonActivitySeq = ++navigationSeq;
+}
 
 /** The address a link starts a same-tab navigation to in this app, or null: another origin, a download, another window. */
 function linkTarget(from: EventTarget | null): URL | null {
@@ -804,6 +837,9 @@ function watchPage(): void {
   watchingPage = true;
   window.addEventListener("popstate", notePopstate, { capture: true, passive: true });
   window.addEventListener("click", notePersonClick, { capture: true, passive: true });
+  window.addEventListener("keydown", notePersonKey, { capture: true, passive: true });
+  window.addEventListener("pointerdown", notePersonPress, { capture: true, passive: true });
+  window.addEventListener("click", notePersonPress, { capture: true, passive: true });
   window.addEventListener("submit", notePersonSubmit, { capture: true, passive: true });
 }
 
@@ -1032,11 +1068,13 @@ function observeCommit(nav: InFlightNavigation, view: NextView): void {
     if (view.cause.seq >= nav.seq) goneFor(nav, view);
     return;
   }
-  if (lastPersonNavigationSeq > nav.seq) {
+  if (lastPersonNavigationSeq > nav.seq || lastPersonActivitySeq > nav.seq) {
+    const afterInput = !(lastPersonNavigationSeq > nav.seq);
     // Next started the person's navigation after the push and keeps only its newest: this commit is theirs (or newer),
-    // even at the push's address (review of 2fa60de, B1).
+    // even at the push's address (review of 2fa60de, B1). After a key or press of theirs it may be theirs too (a hotkey
+    // to a page Next has cached sends no request), so it is never credited to the push.
     nav.outcome = "gone";
-    nav.gone = { byPerson: true, at: Date.now(), redirectedAt: null };
+    nav.gone = { byPerson: true, at: Date.now(), redirectedAt: null, ...(afterInput ? { afterInput } : {}) };
     return;
   }
   if (hrefAt(view.href, nav.target)) {
@@ -1096,7 +1134,10 @@ function replacedByPerson(nav: InFlightNavigation, view: NextView): boolean {
  * one: what Next has pending may be that one, so nothing of `nav`'s is discarded (the bridge never cancels a navigation
  * that may be the person's), and `nav` can no longer succeed (see untouched).
  */
-const otherNavigationSince = (nav: InFlightNavigation) => lastOtherNavigationSeq > nav.seq || lastPersonSeq > nav.seq;
+const otherNavigationSince = (nav: InFlightNavigation) =>
+  lastOtherNavigationSeq > nav.seq || lastPersonSeq > nav.seq || lastPersonActivitySeq > nav.seq;
+/** A key or press of the person's since `nav` was pushed (see lastPersonActivitySeq). */
+const activitySince = (nav: InFlightNavigation) => lastPersonActivitySeq > nav.seq;
 /** Evidence of the person's own navigation since `nav` was pushed (see lastPersonSeq). */
 const personSince = (nav: InFlightNavigation) => lastPersonSeq > nav.seq;
 
@@ -1628,8 +1669,9 @@ function ownVerdict(own: InFlightNavigation, limits: VerifyLimits): VerifyOutcom
   if (own.outcome !== null && personSince(own)) return "dropped";
   // The push's own request was redirected and Next committed the page there: it cannot land (review of 2d841a9).
   if (own.outcome === "gone" && own.gone?.redirectedAt != null) return "redirected";
-  // It landed, but the page has moved to another address since: no later check can pass for it.
-  if (own.landed?.movedOn === true) return "drifted";
+  // It landed, but the page has moved to another address since: no later check can pass for it. After a key or press
+  // of the person's, that move may be theirs.
+  if (own.landed?.movedOn === true) return activitySince(own) ? "dropped" : "drifted";
   return null;
 }
 
@@ -1884,8 +1926,16 @@ function mountedItemView(id: string): "modal" | "page" | null {
 }
 
 /** The command's own push was dropped: Next committed the person's own navigation in its place (personReplaced). */
-function droppedFailure(what: string, expected: string | null, fate: PushFate | null): ClientCommandAckPayload {
+function droppedFailure(what: string, expected: string | null, fate: PushFate | null, nav: InFlightNavigation | null): ClientCommandAckPayload {
   const push = fate ?? "dropped";
+  if (nav?.gone?.afterInput === true || (push === "committed" && nav !== null && !personSince(nav))) {
+    // Only a key or press of the person's is known: the navigation that followed may be theirs or the push's.
+    return failure("superseded", `The person pressed a key or clicked while the push for ${what} was pending, and the page changed after; that may be their navigation, so the push is not confirmed. Check the page before you send it again.`, {
+      ...(expected !== null ? { expected } : {}),
+      actual: displayLocation(currentUrl()),
+      ...(fate !== null ? { push: fate } : {}),
+    });
+  }
   const sentence =
     push === "committed"
       ? `The person navigated after the push for ${what} landed, before it was confirmed.`
@@ -2350,7 +2400,7 @@ export async function executeClientCommand(
     const fate = await settleOwn(epoch, outcome, nav);
     if (outcome === "cancelled") return droppedPush(`showing the page at ${href}`, fate);
     if (outcome === "superseded") return finish(supersededFailure("closing the item", null));
-    if (outcome === "dropped") return finish(droppedFailure(`showing the page at ${href}`, href, fate));
+    if (outcome === "dropped") return finish(droppedFailure(`showing the page at ${href}`, href, fate, nav));
     if (outcome === "redirected") return finish(redirectedFailure(`showing the page at ${href}`, href, nav));
     if (outcome === "expired") return finish(expiredFailure("closing the item", null, fate));
     if (outcome === "timeout" || outcome === "drifted") {
@@ -2465,7 +2515,7 @@ export async function executeClientCommand(
         const fate = await settleOwn(epoch, outcome, pushed);
         if (outcome === "cancelled") return droppedPush(`the navigation to ${target}`, fate);
         if (outcome === "superseded") return finish(supersededFailure(what, target));
-        if (outcome === "dropped") return finish(droppedFailure(what, target, fate));
+        if (outcome === "dropped") return finish(droppedFailure(what, target, fate, pushed));
         if (outcome === "redirected") return finish(redirectedFailure(what, target, pushed));
         if (outcome === "expired") return finish(expiredFailure(what, target, fate));
         if (outcome === "timeout" || outcome === "drifted") {
@@ -2545,7 +2595,7 @@ export async function executeClientCommand(
         const fate = await settleOwn(epoch, outcome, pushed);
         if (outcome === "cancelled") return droppedPush("the filters", fate);
         if (outcome === "superseded") return finish(supersededFailure("the filters", target));
-        if (outcome === "dropped") return finish(droppedFailure("the filters", target, fate));
+        if (outcome === "dropped") return finish(droppedFailure("the filters", target, fate, pushed));
         if (outcome === "redirected") return finish(redirectedFailure("the filters", target, pushed));
         if (outcome === "expired") return finish(expiredFailure("the filters", target, fate));
         if (outcome === "timeout" || outcome === "drifted") {
@@ -2687,7 +2737,7 @@ export async function executeClientCommand(
         const fate = await settleOwn(epoch, outcome, pushed);
         if (outcome === "cancelled") return droppedPush(what, fate);
         if (outcome === "superseded") return finish(supersededFailure(what, target));
-        if (outcome === "dropped") return finish(droppedFailure(what, target, fate));
+        if (outcome === "dropped") return finish(droppedFailure(what, target, fate, pushed));
         if (outcome === "redirected") return finish(redirectedFailure(what, target, pushed));
         if (outcome === "expired") return finish(expiredFailure(what, target, fate));
         if (outcome === "timeout" || outcome === "drifted") {
@@ -2745,7 +2795,7 @@ export async function executeClientCommand(
           // Another navigation has started since the open was pushed: what Next has pending may be that one, which a
           // discard would cancel. Nothing is touched, and the close fails: the open may still land and show the item.
           return finish(
-            failure("modal_still_open", "An earlier open may still show the item: the person has started a navigation that discarding it would cancel.", {
+            failure("modal_still_open", "An earlier open may still show the item: since it was pushed, the person has acted or another navigation has started, which discarding it could cancel.", {
               closed: false,
               actual: displayLocation(here),
               pending: displayLocation(unlanded.target),

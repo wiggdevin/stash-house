@@ -1228,7 +1228,9 @@ describe("open_item and close_modal are verified", () => {
     otherNavigationRequest("/login");
     const ack = await pending;
     expect(rendered()).toBe("/login");
-    expect(ack).toMatchObject({ ok: false, result: { reason: "navigation_mismatch" } });
+    // Until 9a43c3d this was navigation_mismatch. The click may have started a navigation the bridge cannot see, and a
+    // navigation followed it, so the answer is superseded; never ok either way.
+    expect(ack).toMatchObject({ ok: false, result: { reason: "superseded" } });
   });
 
   it("(b) the canvas's own preview typing is not the person's input: the push's redirect leaves the slow answer", async () => {
@@ -1596,6 +1598,97 @@ describe("open_item and close_modal are verified", () => {
     expect(ack).toMatchObject({ ok: false, result: { reason: "redirected", location: "/b/dest", actual: "/b/other" } });
   });
 
+  // A navigation the bridge cannot see: a hotkey to a page Next has cached sends no request. Any key or press of the
+  // person's in the push's window means the push is never ok and never discarded (follow-up to the review of 2fa60de).
+  const pressKey = (key: string, on: EventTarget = document.body) =>
+    on.dispatchEvent(__asPersonEvent(new KeyboardEvent("keydown", { key, bubbles: true, shiftKey: key === "Shift" })));
+
+  it("a hotkey to a cached page at the push's own address, with no request, is never the push's success", async () => {
+    ackOk();
+    nextAt("/b/a");
+    const own = vi.fn();
+    const theirs = vi.fn();
+    const router = nextLikeRouter({ delayMs: 900, onLand: own });
+    const pending = runPushed({ type: "navigate", href: "/b/x" }, { router, navigationWaitMs: 300 });
+    pressKey("j");
+    fake.navigate("/b/x", "push", 20, theirs);
+    const ack = await pending;
+    expect(theirs).toHaveBeenCalledTimes(1);
+    expect(own).not.toHaveBeenCalled();
+    expect(router.restores).not.toHaveBeenCalled();
+    expect(ack).toMatchObject({ ok: false, result: { reason: "superseded" } });
+  });
+
+  it("a slow hotkey navigation to a cached page, with no request, is never cancelled with the push", async () => {
+    ackOk();
+    nextAt("/b/a");
+    const own = vi.fn();
+    const theirs = vi.fn();
+    const router = nextLikeRouter({ delayMs: 800, onLand: own });
+    const pending = runPushed({ type: "navigate", href: "/b/x" }, { router, navigationWaitMs: 120 });
+    await sleep(15);
+    pressKey("ArrowRight");
+    fake.navigate("/b/person", "push", 220, theirs);
+    const ack = await pending;
+    await sleep(200);
+    expect(ack).toMatchObject({ ok: false, result: { reason: "navigation_mismatch" } });
+    expect(router.restores).not.toHaveBeenCalled();
+    expect(own).not.toHaveBeenCalled();
+    expect(theirs).toHaveBeenCalledTimes(1);
+    expect(rendered()).toBe("/b/person");
+  });
+
+  it("a hotkey that moves the page after the push landed, with no request, is the person's: superseded", async () => {
+    ackOk();
+    nextAt("/b/a");
+    slowFrames(100);
+    const pending = runPushed({ type: "navigate", href: "/b/x" }, { router: nextLikeRouter({ delayMs: 10 }), navigationWaitMs: 600 });
+    await sleep(30);
+    expect(rendered()).toBe("/b/x");
+    pressKey("ArrowRight");
+    fake.navigate("/b/next", "push", 5);
+    const ack = await pending;
+    expect(rendered()).toBe("/b/next");
+    expect(ack).toMatchObject({ ok: false, result: { reason: "superseded" } });
+  });
+
+  it("a press in the page in the push's window, even one that starts nothing, means the push is never ok and never discarded", async () => {
+    ackOk();
+    nextAt("/b/a");
+    const router = nextLikeRouter({ delayMs: 800 });
+    const pending = runPushed({ type: "navigate", href: "/b/x" }, { router, navigationWaitMs: 120 });
+    clickControl("h1");
+    const ack = await pending;
+    expect(ack).toMatchObject({ ok: false, result: { reason: "navigation_mismatch" } });
+    expect(router.restores).not.toHaveBeenCalled();
+  });
+
+  it("Shift alone, typing in a text field or contenteditable, and a press in the agent panel change nothing", async () => {
+    ackOk();
+    nextAt("/b/a");
+    const field = document.createElement("input");
+    const editable = document.createElement("div");
+    editable.setAttribute("contenteditable", "true");
+    const dock = document.createElement("aside");
+    dock.setAttribute("data-testid", "agent-dock");
+    const send = document.createElement("button");
+    dock.appendChild(send);
+    document.body.append(field, editable, dock);
+    cleanups.push(() => [field, editable, dock].forEach((el) => el.remove()));
+    const router = routerTo({ delayMs: 30 });
+    const pending = runPushed({ type: "navigate", href: "/b/x" }, { router });
+    pressKey("Shift");
+    pressKey("j", field);
+    pressKey("Enter", field);
+    pressKey("k", editable);
+    pressKey("a", dock.appendChild(document.createElement("textarea")));
+    send.dispatchEvent(__asPersonEvent(new Event("pointerdown", { bubbles: true })));
+    send.dispatchEvent(__asPersonEvent(new MouseEvent("click", { bubbles: true, button: 0 })));
+    const ack = await pending;
+    expect(ack).toMatchObject({ ok: true });
+    expect(here()).toBe("/b/x");
+  });
+
   it("(g) a page that starts replacing its own address in the task its push commits in is never ok", async () => {
     ackOk();
     nextAt("/b/board-1");
@@ -1858,11 +1951,9 @@ describe("open_item and close_modal are verified", () => {
     ["navigate", "bare Shift", keydownOnBody("Shift", { shiftKey: true })],
     ["navigate", "bare Control", keydownOnBody("Control", { ctrlKey: true })],
     ["navigate", "Tab", keydownOnBody("Tab")],
-    ["navigate", "a click on a Copy image button", copyImageButton],
     ["apply_filters", "bare Shift", keydownOnBody("Shift", { shiftKey: true })],
     ["apply_filters", "bare Control", keydownOnBody("Control", { ctrlKey: true })],
     ["apply_filters", "Tab", keydownOnBody("Tab")],
-    ["apply_filters", "a click on a Copy image button", copyImageButton],
   ] as const)("a failed query-only %s is still discarded after %s, which starts no navigation", async (type, _, input) => {
     ackOk();
     nextAt("/search?q=cold");
@@ -1877,6 +1968,21 @@ describe("open_item and close_modal are verified", () => {
     expect(router.restores).toHaveBeenCalledTimes(1);
     await sleep(400);
     expect(here()).toBe("/search?q=cold");
+  });
+
+  // Until 9a43c3d a press that starts no navigation left the push to be discarded. A press of the person's may start a
+  // navigation the bridge cannot see (a hotkey to a cached page sends no request), so the push is now kept for Next.
+  it.each(["navigate", "apply_filters"] as const)("a failed query-only %s is kept, not discarded, after a click on a Copy image button", async (type) => {
+    ackOk();
+    nextAt("/search?q=cold");
+    mountSearchPage();
+    const router = nextLikeRouter({ delayMs: 350, onLand: mountSearchPage });
+    const command: ClientCommand = type === "navigate" ? { type, href: "/search?q=warm" } : { type, query: { q: "warm" } };
+    const pending = runPushed(command, { router, navigationWaitMs: 100 });
+    copyImageButton();
+    const ack = await pending;
+    expect(ack).toMatchObject({ ok: false, result: { reason: type === "navigate" ? "navigation_mismatch" : "filters_mismatch", mayStillLand: true } });
+    expect(router.restores).not.toHaveBeenCalled();
   });
 
   it.each<[string, () => void]>([
@@ -1972,7 +2078,9 @@ describe("open_item and close_modal are verified", () => {
     expect(here()).toBe("/search?q=cold");
   });
 
-  it("a click on a heading is not the person's navigation: a failed push is still discarded and cannot land later", async () => {
+  // Until 9a43c3d the push was discarded here. A press may start a navigation the bridge cannot see, so the bridge never
+  // cancels after one: the failed push is kept, says it may still land, and Next decides.
+  it("after a click on a heading, a failed push is kept for Next, not discarded", async () => {
     ackOk();
     nextAt("/search?q=cold");
     mountSearchPage();
@@ -1980,32 +2088,37 @@ describe("open_item and close_modal are verified", () => {
     const nav = runPushed({ type: "navigate", href: "/search?q=warm" }, { router, navigationWaitMs: 100 });
     clickControl("h1");
     const ack = await nav;
-    expect(ack).toMatchObject({ ok: false, result: { reason: "navigation_mismatch" } });
-    expect(ack.result).not.toHaveProperty("mayStillLand");
-    expect(router.restores).toHaveBeenCalledTimes(1);
+    expect(ack).toMatchObject({ ok: false, result: { reason: "navigation_mismatch", mayStillLand: true } });
+    expect(router.restores).not.toHaveBeenCalled();
     await sleep(350);
-    expect(here()).toBe("/search?q=cold");
+    expect(here()).toBe("/search?q=warm");
   });
 
-  it("after a click on the page, a close discards a pending open, and an expired open cannot show the item later", async () => {
+  // Until 9a43c3d a close discarded the pending open after a click, and an expired open was discarded. A press may start
+  // a navigation the bridge cannot see, so neither is touched now: the close fails, and the open is left to Next.
+  it("after a click on the page, a close leaves a pending open alone, and an expired open is not discarded", async () => {
     ackOk();
     nextAt("/b/board-1");
     const router = nextLikeRouter({ delayMs: 220, onLand: (dest) => dest.startsWith("/i/") && mountItem(dest.slice(3)) });
     const open = runPushed({ type: "open_item", id: "it_2" }, { router }, "cmd_open");
     clickControl("h1");
-    expect(await run({ type: "close_modal" }, { router }, "cmd_close")).toMatchObject({ ok: true, result: { closed: false, discarded: "/i/it_2" } });
+    expect(await run({ type: "close_modal" }, { router }, "cmd_close")).toMatchObject({
+      ok: false,
+      result: { reason: "modal_still_open", closed: false, pending: "/i/it_2", mayStillLand: true },
+    });
+    // Never ok: the open's page came after the person's click.
     expect(await open).toMatchObject({ ok: false, result: { reason: "superseded" } });
+    expect(here()).toBe("/i/it_2");
 
     const expiring = runPushed({ type: "open_item", id: "it_3" }, { router, origin: meta({ expiresAt: Date.now() + 80 }) }, "cmd_expiring");
     clickControl("h1");
     const ack = await expiring;
-    expect(ack).toMatchObject({ ok: false, result: { reason: "expired" } });
-    expect(ack.result).not.toHaveProperty("mayStillLand");
+    expect(ack).toMatchObject({ ok: false, result: { reason: "expired", mayStillLand: true } });
     await sleep(300);
-    expect(here()).toBe("/b/board-1");
-    expect(document.querySelector('[data-testid="item-modal"]')).toBeNull();
-    expect(router.restores).toHaveBeenCalledTimes(2);
+    expect(router.restores).not.toHaveBeenCalled();
+    expect(here()).toBe("/i/it_3");
   });
+
 
   it("compares a repeated key's values in order, and waits for that order to land", async () => {
     ackOk();
