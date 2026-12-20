@@ -220,6 +220,14 @@ export const KnownDependentsSchema = z.strictObject({
 });
 export type KnownDependents = z.infer<typeof KnownDependentsSchema>;
 
+/**
+ * A board a save undo puts back sits on, as the row instance it was when the change committed (`identity`). Undo puts a
+ * save back on a board only while the board under that id is that instance, or is the one the same undo puts back:
+ * a board deleted and made again under the same id since is another board (review of a50beea, B1).
+ */
+export const SaveBoardSchema = z.strictObject({ id: rowId, identity: RowIdentitySchema });
+export type SaveBoard = z.infer<typeof SaveBoardSchema>;
+
 /** Id of the durable media hold a change takes on the uploads its rows reference (`mh_` + 32 hex). */
 export const MediaHoldIdSchema = z.string().regex(/^mh_[0-9a-f]{32}$/);
 
@@ -267,6 +275,16 @@ export const MediaHoldIdSchema = z.string().regex(/^mh_[0-9a-f]{32}$/);
  * (put-backs only) lists what already depended on each item and board its revert deletes when the undo ran, so those
  * do not refuse it.
  *
+ * `saveBoards` is present when undo would put a save on a board (one it removed, or moved off a board): each board
+ * those saves sit on, with the row identity it had when the change committed (for a board the change removed, the one
+ * in its `rows.boards`). Undo refuses to put a save back on a board under that id that is another instance (deleted and
+ * made again since) and allows the instance the same undo puts back. A record without it that would put a save on a
+ * board (recorded before it existed) is refused as unsupported.
+ *
+ * A changed placement needs evidence on both sides: an edit that changed a row's order key, `ord`, board or parent
+ * must carry `placedBy` before and after (and, for a save, kit member or pick, its identity and the change's `seq`), or
+ * it is refused as unsupported. An edit that left the place alone needs none.
+ *
  * `arrivals` and `orderHistory` are read only from records of 3955844 to 19e6b47 (see above): a record with
  * `orderHistory` is refused as unsupported.
  */
@@ -285,6 +303,7 @@ export const StoreAgentChangeSchema = z.strictObject({
   arrivals: z.array(RowArrivalSchema).max(AGENT_CHANGE_ROWS_MAX * 2).optional(),
   orderHistory: z.array(OrderHistorySchema).max(AGENT_CHANGE_ROWS_MAX * 4).optional(),
   knownDependents: z.array(KnownDependentsSchema).max(AGENT_CHANGE_ROWS_MAX * 2).optional(),
+  saveBoards: z.array(SaveBoardSchema).max(AGENT_CHANGE_ROWS_MAX * 2).optional(),
 });
 export type StoreAgentChange = z.infer<typeof StoreAgentChangeSchema>;
 

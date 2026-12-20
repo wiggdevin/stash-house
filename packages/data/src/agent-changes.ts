@@ -3,7 +3,7 @@ import {
   AGENT_CHANGE_ROWS_MAX, CanvasChromeConfigSchema, MADE_BOARD_ID, PICKS_MAX, STORE_CHANGE_ACTIONS, StashItemSchema, StoreAgentChangeSchema, boardRowKey, chromeRowKey, emptyRowDiffSet, itemRowKey,
   membershipRowKey, pickRowKey, saveRowKey,
   type BoardRowSnapshot, type CanvasChromeConfig, type ChromeRowSnapshot, type DeletedCanvas, type ItemRowSnapshot, type KnownDependents, type MembershipRowSnapshot, type MergeBoardsInput, type MergeCopy, type MergeDuplicate,
-  type MergeImpact, type PickRowSnapshot, type RowDiff, type RowDiffSet, type RowEntity, type Save, type SaveRowSnapshot, type StashItem,
+  type MergeImpact, type PickRowSnapshot, type RowDiff, type RowDiffSet, type RowEntity, type Save, type SaveBoard, type SaveRowSnapshot, type StashItem,
   type StoreAgentChange, type StoreChangeAction, type UndoConflict, type UndoCounts, type Board, type DuplicateBoardInput, type DuplicateImpact, type PickRecord,
 } from "@stash/schema";
 import { MergeBoardsInputSchema } from "@stash/schema";
@@ -179,10 +179,11 @@ function storeChange(store: Store, seq: number, action: StoreChangeAction, rows:
   const largest = Math.max(...Object.values(full).map((d) => d.length), merge?.copies.length ?? 0, merge?.duplicates.length ?? 0);
   if (largest > AGENT_CHANGE_ROWS_MAX) throw new AgentChangeTooLargeError(action, largest);
   const missing = missingItemsOf(store, full), missingBoards = missingBoardsOf(store, full), deletedCanvases = deletedCanvasesOf(store, full);
+  const saveBoards = saveBoardsOf(store, full);
   const change = StoreAgentChangeSchema.parse({
     v: 2, kind: "store", action, rows: full, ...(merge ? { merge } : {}), at: nowIso(),
     ...(missing.length ? { missingItems: missing } : {}), ...(missingBoards.length ? { missingBoards } : {}), seq,
-    ...(deletedCanvases ? { deletedCanvases } : {}),
+    ...(deletedCanvases ? { deletedCanvases } : {}), ...(saveBoards ? { saveBoards } : {}),
   });
   const hold = holdMedia(store, uploadPathsOfChange(change));
   return hold ? { ...change, mediaHoldId: hold } : change;
@@ -224,6 +225,23 @@ function missingBoardsOf(store: Store, rows: RowDiffSet): string[] {
   const back = new Set(rows.boards.filter((d) => d.before !== null).map((d) => d.before!.id)), listed = new Set<string>();
   for (const d of rows.items) if (d.before) for (const b of readItem(d.before.json)?.boards ?? []) listed.add(b);
   return [...listed].filter((id) => !back.has(id) && !readBoardRow(store, id) && !boardOutsideStore(id)).sort();
+}
+/** Whether undo would put this save on its board: it puts the save back whole, or writes its board or slot back. */
+const putsSaveOnBoard = (d: RowDiff<SaveRowSnapshot>): boolean => d.before !== null && writesAny(written("save", d), "boardId", "itemId", "part");
+/**
+ * For a change whose undo would put saves on boards: each of those boards as the row instance it is right after the
+ * write (for a board the change removed, the instance its `rows.boards` records, which the undo puts back), so undo
+ * can tell a board made again under the same id since from it (review of a50beea, B1). Undefined when undo puts no
+ * save on a board.
+ */
+function saveBoardsOf(store: Store, rows: RowDiffSet): SaveBoard[] | undefined {
+  const ids = [...new Set(rows.saves.filter(putsSaveOnBoard).map((d) => d.before!.boardId))].sort();
+  if (!ids.length) return undefined;
+  const recorded = new Map(rows.boards.filter((d) => d.before !== null).map((d) => [d.before!.id, d.before!.identity]));
+  return ids.flatMap((id) => {
+    const identity = recorded.has(id) ? recorded.get(id) : readBoardRow(store, id)?.identity;
+    return identity ? [{ id, identity }] : [];
+  });
 }
 /** How many times a canvas was put back after a soft delete (Store.restoreCanvas counts each one). */
 function canvasRestores(store: Store, canvasId: string): number {
@@ -718,6 +736,7 @@ const UNSUPPORTED = {
   history: "this put-back was recorded by an earlier version (with an order history), so it cannot be applied safely",
   identity: (entity: RowEntity, id: string) => clip(`${label[entity]} ${id} was recorded before rows carried identities, so undo cannot tell it is still that row`),
   place: (entity: RowEntity, id: string) => clip(`${label[entity]} ${id} was recorded before rows carried the order change that placed them, so undo cannot tell where it goes back`),
+  board: (id: string) => clip(`save ${id} was recorded before changes named the board instance a save goes back to, so undo cannot tell its board is still that board`),
 };
 const identityUnknown = (d: RowDiff<Instanced>): boolean => d.after !== null && d.after.identity === undefined;
 /** Whether an edit changed where its row sits (its PLACE fields), whatever its `placedBy` says. */
@@ -759,6 +778,7 @@ export function putBackEvidenceProblem(raw: unknown): string | null {
       if (placeUnknown(set.entity, d, change.seq)) return UNSUPPORTED.place(set.entity, id);
     }
   }
+  if (change.saveBoards === undefined) { const d = change.rows.saves.find(putsSaveOnBoard); if (d) return UNSUPPORTED.board(d.before!.id); }
   return null;
 }
 
@@ -957,11 +977,20 @@ function planRevert(store: Store, change: StoreAgentChange): Plan {
   }
 
   const restoredSlots = new Map<string, string>();
+  // The board each save goes back on must be the instance it sat on (saveBoards), or the one this undo puts back: not
+  // one deleted and made again under its id since (review of a50beea, B1).
+  const saveBoardIdentity = new Map((change.saveBoards ?? []).map((b) => [b.id, b.identity]));
   for (const d of saves) {
     const s = d.before, fields = d.before ? written("save", d) : null;
     if (!s || !writesAny(fields, "boardId", "itemId", "part")) continue;
     if (fields === null) author("save", s.id, s.createdBy);
     if (!boardExistsAfter(s.boardId)) add({ entity: "save", id: s.id, code: "dependency_missing", message: `board ${s.boardId} of save ${s.id} is gone` });
+    else if (change.saveBoards === undefined) add({ entity: "save", id: s.id, code: "unsupported", message: UNSUPPORTED.board(s.id) });
+    else {
+      const willBe = boardsBack.has(s.boardId) ? boardsBack.get(s.boardId)!.identity : readBoardRow(store, s.boardId)?.identity;
+      const was = saveBoardIdentity.get(s.boardId);
+      if (was === undefined || willBe !== was) add({ entity: "save", id: s.id, code: "dependency_missing", message: `board ${s.boardId} of save ${s.id} was deleted and made again after this change` });
+    }
     if (!itemExistsAfter(s.itemId)) add({ entity: "save", id: s.id, code: "dependency_missing", message: `item ${s.itemId} of save ${s.id} is gone` });
     const slotKey = `${s.boardId}\u0000${slot(s)}`;
     if (restoredSlots.has(slotKey)) add({ entity: "save", id: s.id, code: "occupied", message: `save ${s.id} and ${restoredSlots.get(slotKey)} restore the same board slot` });
@@ -1340,9 +1369,11 @@ export function revertAgentChangeWithPutBack(store: Store, rawChange: StoreAgent
       k, (change.rows[k] as readonly unknown[]).map((_, i) => ({ before: before[k][i] ?? null, after: after[k][i] ?? null })).filter((d) => !sameSnapshot(d.before, d.after)),
     ])) as unknown as RowDiffSet;
     const missing = missingItemsOf(store, rows), missingBoards = missingBoardsOf(store, rows), deletedCanvases = deletedCanvasesOf(store, rows);
+    const saveBoards = saveBoardsOf(store, rows);
     const putBack = StoreAgentChangeSchema.parse({
       v: change.v, kind: change.kind, action: change.action, rows, ...(change.merge ? { merge: change.merge } : {}),
       ...(missing.length ? { missingItems: missing } : {}), ...(missingBoards.length ? { missingBoards } : {}), seq, ...(deletedCanvases ? { deletedCanvases } : {}),
+      ...(saveBoards ? { saveBoards } : {}),
     });
     const knownDependents = planRevert(store, putBack).dependents;
     return { counts, putBack: knownDependents.length ? StoreAgentChangeSchema.parse({ ...putBack, knownDependents }) : putBack };
