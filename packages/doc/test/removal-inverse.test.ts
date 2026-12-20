@@ -58,7 +58,7 @@ describe("removeNodesAutonomously inverse", () => {
     expect(inv.removed).toEqual(out.removed);
     expect(inv.cascaded.sort()).toEqual(out.cascaded.sort());
     expect(inv.nodes.map((s) => s.id).sort()).toEqual(before.map((s) => s.id).sort());
-    for (const s of inv.nodes) expect(s).toEqual(before.find((b) => b.id === s.id));
+    for (const s of inv.nodes) expect(s).toEqual({ ...before.find((b) => b.id === s.id), ref: expect.stringMatching(/^\d+:\d+$/) });
     expect(inv.unparented.map(({ id, sectionId, locked }) => ({ id, sectionId, locked })).sort((a, b) => a.id.localeCompare(b.id))).toEqual(
       [c.m1, c.m2, c.memberFrame].map((id) => ({ id, sectionId: c.group, locked: false })).sort((a, b) => a.id.localeCompare(b.id)));
     for (const u of inv.unparented) expect(u.box).toMatchObject({ left: art(c.doc, u.id)!.left, top: art(c.doc, u.id)!.top });
@@ -246,7 +246,8 @@ describe("restoreRemovedNodes", () => {
       [{ ...inv, unparented: [{ id: c.m1, sectionId: c.kit, locked: false }] }, /ref, sum or key is missing/],
       [{ ...inv, containers: [{ id: c.kit, map: "artboards", parentId: null, locked: false, ref: "1:2", sum: "0".repeat(14), key: "0".repeat(14), box: null, before: null, reach: null, reachBefore: null }] }, /listed twice/],
       [{ ...inv, containers: [{ id: c.kit, map: "artboards", locked: false }] }, /container entry is not/],
-      [JSON.parse(`{"kind":"canvas-node-removal","version":1,"removed":["a"],"cascaded":[],"nodes":[{"id":"a","map":"artboards","data":{"id":"a","__proto__":{}}}],"unparented":[],"containers":[],"groups":[],"sum":"00000000000000"}`), /__proto__/],
+      [{ ...inv, nodes: inv.nodes.map((s, i) => (i ? s : { id: s.id, map: s.map, data: s.data })) }, /ref is missing/],
+      [JSON.parse(`{"kind":"canvas-node-removal","version":1,"removed":["a"],"cascaded":[],"nodes":[{"id":"a","map":"artboards","data":{"id":"a","__proto__":{}},"ref":"1:1"}],"unparented":[],"containers":[],"groups":[],"sum":"00000000000000"}`), /__proto__/],
     ];
     for (const [value, why] of bad) {
       expect(nodeRemovalInverseProblem(value)).toMatch(why);
