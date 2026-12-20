@@ -327,6 +327,32 @@ describe("components (item 2)", () => {
     expect(components().get(made.id)?.code).toBe("<p>run</p>");
   });
 
+  it("a damaged component record that names another component anywhere is refused whole, and no component is written (Astra 1538ed1)", async () => {
+    const target = components().create({ title: uniq("Run edited"), runtime: "html", code: "<p>a</p>" });
+    const other = components().create({ title: uniq("Unrelated"), runtime: "html", code: "<p>other</p>" });
+    const otherBefore = components().get(other.id)!, targetBefore = components().get(target.id)!;
+    components().update(target.id, { code: "<p>run</p>" });
+    const after = components().get(target.id)!;
+    // A person edits the unrelated component since: its older state in a damaged record must never be written back.
+    components().update(other.id, { code: "<p>person</p>" });
+    const otherNow = components().get(other.id)!;
+    const cases = [
+      { action: "update_component", artifactId: target.id, before: otherBefore, after },
+      { action: "update_component", artifactId: target.id, before: { ...otherBefore, id: target.id }, after: otherNow },
+      { action: "create_component", artifactId: target.id, after: otherNow },
+    ];
+    for (const change of cases) {
+      const damaged = legacyReceipt([change]);
+      refused(await undo(damaged), damaged, { entity: "change", id: `${change.action}:${target.id}`, code: "unsupported" });
+      expect([components().get(other.id), components().get(target.id)]).toEqual([otherNow, after]);
+    }
+    // The same edit recorded whole still undoes exactly.
+    const whole = legacyReceipt([{ action: "update_component", artifactId: target.id, before: targetBefore, after }]);
+    expect((await undo(whole)).status).toBe(200);
+    expect(components().get(target.id)).toEqual(targetBefore);
+    expect(components().get(other.id)).toEqual(otherNow);
+  });
+
   it("a component put back from the trash keeps its version and stamps, so the run's records still check it exactly (Astra 256c1be item 1)", async () => {
     const base = components().create({ title: uniq("Trash round trip"), runtime: "html", code: "<p>a</p>" });
     const before = components().get(base.id)!;

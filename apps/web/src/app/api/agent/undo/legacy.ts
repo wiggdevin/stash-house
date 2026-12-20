@@ -40,6 +40,15 @@ const componentOf = (a: unknown): string =>
  * Refuses (nothing written) unless the component still holds exactly what the run left (`after`). Returns the
  * current artifact, or null when it is gone.
  */
+/**
+ * A component record names one component throughout: its artifactId, the id of the state the run left (`after`) and,
+ * for an edit, the id of the state before it. A record that names another anywhere is damaged and refused whole, so
+ * its undo never writes over an unrelated component.
+ */
+function sameComponent(action: string, artifactId: string, ...states: unknown[]): void {
+  if (states.every((s) => isRecord(s) && s.id === artifactId)) return;
+  throw refuse("change", `${action}:${artifactId}`, "unsupported", `this ${action.replaceAll("_", " ")} record names another component than ${artifactId}; it is damaged, so nothing was undone`);
+}
 function guardComponent(components: ComponentStore, id: string, after: unknown): ComponentArtifact | null {
   const cur = components.get(id);
   if (cur && componentOf(cur) !== componentOf(after)) throw refuse("change", `component:${id}`, "changed", `component ${id} was edited after the run`);
@@ -294,6 +303,7 @@ export function undoLegacyChange(store: Store, receipts: ReceiptStore, change: R
   // and its version alone cannot tell an untouched component (a trash restore once reset it to 1), so it is refused.
   if (action === "create_component" && typeof change.artifactId === "string") {
     if (!("after" in change)) throw tooOld(action, change.artifactId);
+    sameComponent(action, change.artifactId, change.after);
     const components = new ComponentStore(store);
     const cur = guardComponent(components, change.artifactId, change.after);
     if (!cur) return null;
@@ -303,6 +313,8 @@ export function undoLegacyChange(store: Store, receipts: ReceiptStore, change: R
     if (!("after" in change)) throw tooOld(action, change.artifactId);
     const prev = ComponentArtifactSchema.safeParse(change.before);
     if (!prev.success) throw tooOld(action, change.artifactId);
+    // Checked before anything is read or written: `before` is what gets written back, under its own id.
+    sameComponent(action, change.artifactId, change.after, prev.data);
     const components = new ComponentStore(store);
     const cur = guardComponent(components, change.artifactId, change.after);
     if (!cur) throw refuse("change", `component:${change.artifactId}`, "missing", `component ${change.artifactId} was deleted after the run`);

@@ -30,6 +30,11 @@ export const UndoPendingSchema = z.strictObject({
    * changed since the run). Checked as StoreAgentChanges when used. Absent: the store half is never put back.
    */
   putBack: z.array(z.record(z.string(), z.unknown())).max(AGENT_CHANGE_ROWS_MAX).optional(),
+  /**
+   * The trash entry this undo restored with its store half, if the request named one. A resume finishes the undo it
+   * began, so a request naming any other trash entry while this record stands is refused (route.ts), never ignored.
+   */
+  trashId: z.string().min(1).max(120).optional(),
 });
 export type UndoPending = z.infer<typeof UndoPendingSchema> & {
   /** Set only on a record this code cannot read: what was stored, so a replaced record still reads as another one. */
@@ -63,10 +68,11 @@ const MAX_IDS = 2000;
  */
 export function pendingOf(
   canvasId: string, update: Uint8Array, restored: readonly string[], reparented: readonly string[], putBack: readonly Record<string, unknown>[] | null,
+  trashId?: string,
 ): UndoPending {
   const base = UndoPendingSchema.parse({
     v: 1, at: new Date().toISOString(), canvasId, update: updateClocks(update),
-    restored: restored.slice(0, MAX_IDS), reparented: reparented.slice(0, MAX_IDS), exact: false,
+    restored: restored.slice(0, MAX_IDS), reparented: reparented.slice(0, MAX_IDS), exact: false, ...(trashId !== undefined ? { trashId } : {}),
   });
   if (putBack === null || putBack.length > AGENT_CHANGE_ROWS_MAX) return base;
   const full = UndoPendingSchema.parse({ ...base, exact: true, putBack });

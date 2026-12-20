@@ -9,7 +9,7 @@ import { createCanvasDoc, nodeRemovalInverseProblem, parseNodeRemovalInverse, re
 import { CanvasAgentChangeSchema, CanvasRemovalClocksSchema, parseAgentChange, type CanvasAgentChange, type UndoConflict, type UndoConflictCode } from "@stash/schema";
 import * as Y from "yjs";
 import { z } from "zod";
-import { CanvasPeerError, openCanvasPeerGrant, sessionCanvasPeerGrant, withCanvasPeer } from "@/agent-server/canvas-peer";
+import { CanvasPeerError, openCanvasPeerGrant, sessionCanvasPeerGrant, withCanvasPeer, type SyncExactMode } from "@/agent-server/canvas-peer";
 import { AgentHttpError, agentRunOf } from "@/agent-server/errors";
 import { cancelRunChangeOutcome, confirmRunChange, liveRun, liveRunForContext, preparedRunChange, prepareRunChange, runChangeRefusal, type LiveRun } from "@/agent-server/state";
 import { requestStoreScope } from "@/lib/api-kit";
@@ -191,7 +191,8 @@ const sameSet = (a: readonly string[], b: readonly string[]) => {
  * the change goes on the run's receipt. Same run checks as {record}. A repeat (the answer was lost) answers 200 again.
  * 404: the run holds no such prepared change (unknown, cancelled, or the run ended). 409 mismatch: `removed` is not
  * exactly the change's nodeIds, or the change is not a removal on this canvas. 503: the commit mark could not be
- * written. On any refusal the change stays off the receipt, and the caller puts its removed nodes back.
+ * written, or the run's journal failed, was set aside or was moved (lane 3's journal-unavailable). On any refusal the
+ * change stays off the receipt, and the caller puts its removed nodes back.
  */
 export function confirmCanvasRemoval(req: Request, body: ConfirmBody["confirm"]): Response {
   const refuse = refusal("confirmed");
@@ -338,10 +339,14 @@ function grantOrRefuse(mint: () => CanvasGrant): CanvasGrant {
   }
 }
 
-/** Opens the canvas with a fresh grant, runs `fn` on the synced document, and waits for the server to confirm. */
-export async function withGrantedCanvas<T>(grant: () => CanvasGrant, fn: (doc: Y.Doc) => T): Promise<T> {
+/**
+ * Opens the canvas with a fresh grant, runs `fn` on the synced document, and waits for the server to confirm. A restore
+ * opens it with `exact: "restores"`, so the sync server checks the restore against the state it was planned on and
+ * refuses it, storing nothing, when the canvas changed since; that rejects here as an unconfirmed write.
+ */
+export async function withGrantedCanvas<T>(grant: () => CanvasGrant, fn: (doc: Y.Doc) => T, opts: { exact?: SyncExactMode } = {}): Promise<T> {
   const g = grant();
-  try { return await withCanvasPeer(g.documentName, fn, { token: g.token }); }
+  try { return await withCanvasPeer(g.documentName, fn, { token: g.token, ...opts }); }
   catch (e) {
     if (e instanceof CanvasPeerError) throw new CanvasUnavailableError("canvas-unreachable", `the canvas did not confirm the restore (${e.message})`);
     throw e;
