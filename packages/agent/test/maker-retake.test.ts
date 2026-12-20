@@ -155,7 +155,7 @@ it.each([
 ] as const)("%s fails, and removes its frame, when the link it wrote never reached the server before the canvas was reloaded", async (_name, run) => {
   const r = reloadable(({ reload, lose }) => ({
     "POST /makes": (c) => (lose(), [201, { make: makeRow(c) }]),
-    [`POST /makes/${MAKE}/brand-kit`]: (c) => (reload(), c.body.action === "derive"
+    [`POST /makes/${MAKE}/brand-kit`]: (c) => c.body.action === "write" ? [200, { makeId: MAKE, rev: 2, outputs: [] }] : (reload(), c.body.action === "derive"
       ? [200, { makeId: MAKE, rev: 1, spec: brandSpec, madeFrom: [], plan: [{ slot: "brand.bg", type: "swatch", hex: "#f5f2ec", label: "Background", swatchRole: "background", x: 10, y: 10, width: 300, height: 60 }], notes: [] }]
       : [200, { makeId: MAKE, spec: adSpec, madeFrom: [], plan: [], notes: [] }]),
   }));
