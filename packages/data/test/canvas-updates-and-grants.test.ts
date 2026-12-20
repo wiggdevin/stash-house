@@ -3,10 +3,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AgentStore, CANVAS_UPDATE_SCHEMA, Store, WritePathError, canvasDbPath, checkSyncGrant, ensurePersonalOwner, mintSyncGrant, openIdentityStore, readStoredCanvasUpdates, releaseSyncGrant } from "../src";
+import {
+  AgentStore, CANVAS_UPDATES_READ_MAX_BYTES, CANVAS_UPDATE_SCHEMA, CanvasUpdatesTooLargeError, Store, WritePathError, canvasDbPath, checkSyncGrant,
+  ensurePersonalOwner, mintSyncGrant, openIdentityStore, readStoredCanvasUpdates, releaseSyncGrant,
+} from "../src";
 import { hex32, makeJob } from "./fixture-store";
 
 afterEach(() => { vi.unstubAllEnvs(); });
+
+/** What `fn` throws (fails the test when it returns). */
+const thrownBy = (fn: () => unknown): unknown => {
+  try { fn(); } catch (e) { return e; }
+  throw new Error("expected a throw");
+};
 
 describe("canvasDbPath", () => {
   it("reads STASH_CANVAS_DB, and refuses a path inside the read-only data home", () => {
@@ -37,14 +46,38 @@ describe("readStoredCanvasUpdates", () => {
     expect(readStoredCanvasUpdates("project:cv3", "w1", "cv3")).toEqual([]);
   });
 
-  it("throws when the canvas database cannot be read, and creates no file", () => {
+  it("throws SQLite's own error when the canvas database cannot be read, and creates no file", () => {
     const dir = mkdtempSync(join(tmpdir(), "canvas-")), missing = join(dir, "missing.db"), folder = join(dir, "folder.db");
     mkdirSync(folder);
-    for (const path of [missing, folder]) {
-      vi.stubEnv("STASH_CANVAS_DB", path);
-      expect(() => readStoredCanvasUpdates("project:cv1", "w1", "cv1")).toThrow();
-    }
+    vi.stubEnv("STASH_CANVAS_DB", missing);
+    expect(thrownBy(() => readStoredCanvasUpdates("project:cv1", "w1", "cv1"))).toMatchObject({ code: "ERR_SQLITE_ERROR", errcode: 14 }); // SQLITE_CANTOPEN
+    vi.stubEnv("STASH_CANVAS_DB", folder);
+    expect(thrownBy(() => readStoredCanvasUpdates("project:cv1", "w1", "cv1"))).toMatchObject({ code: "ERR_SQLITE_ERROR" });
     expect(existsSync(missing)).toBe(false);
+  });
+
+  it("reads at most its byte budget, and past it throws without returning any update", () => {
+    const path = join(mkdtempSync(join(tmpdir(), "canvas-")), "canvas.db"), db = new DatabaseSync(path);
+    db.exec(CANVAS_UPDATE_SCHEMA);
+    const add = db.prepare("INSERT INTO doc_updates(name,workspace_id,canvas_id,subdoc_guid,data,created_at) VALUES ('project:cv1','w1','cv1',NULL,?,0)");
+    for (const n of [3, 4, 5]) add.run(new Uint8Array(n).fill(n));
+    db.prepare("INSERT INTO doc_updates(name,workspace_id,canvas_id,subdoc_guid,data,created_at) VALUES ('project:cv2','w1','cv2',NULL,?,0)").run(new Uint8Array(100));
+    db.close();
+    vi.stubEnv("STASH_CANVAS_DB", path);
+    expect(CANVAS_UPDATES_READ_MAX_BYTES).toBe(64 * 1024 * 1024);
+    // 12 bytes in all: a budget of exactly that reads every update; a byte less reads none.
+    expect(readStoredCanvasUpdates("project:cv1", "w1", "cv1", 12).map((u) => u.length)).toEqual([3, 4, 5]);
+    expect(readStoredCanvasUpdates("project:cv1", "w1", "cv1").map((u) => u.length)).toEqual([3, 4, 5]);
+    for (const budget of [11, 6, 0]) {
+      const e = thrownBy(() => readStoredCanvasUpdates("project:cv1", "w1", "cv1", budget));
+      expect(e).toBeInstanceOf(CanvasUpdatesTooLargeError);
+      expect(e).toMatchObject({ code: "ERR_STASH_CANVAS_UPDATES_TOO_LARGE", status: 413, canvasId: "cv1", maxBytes: budget });
+    }
+    // Another canvas's updates count against nothing here, and one update alone past the budget is refused too.
+    expect(readStoredCanvasUpdates("project:cv1", "w1", "cv1", 12)).toHaveLength(3);
+    expect(thrownBy(() => readStoredCanvasUpdates("project:cv2", "w1", "cv2", 99))).toBeInstanceOf(CanvasUpdatesTooLargeError);
+    expect(readStoredCanvasUpdates("project:cv3", "w1", "cv3", 0)).toEqual([]);
+    for (const bad of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) expect(() => readStoredCanvasUpdates("project:cv1", "w1", "cv1", bad)).toThrow(RangeError);
   });
 });
 
