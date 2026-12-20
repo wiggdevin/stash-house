@@ -235,17 +235,20 @@ async function discover(pages) {
     for (const t of pages) {
       const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
       const page = await ctx.newPage();
-      const calls = new Set(), media = new Set();
+      const calls = new Set(), media = new Set(), other = new Map();
       page.on("request", (r) => {
         const u = new URL(r.url());
         if (r.method() !== "GET" || u.origin !== BASE) return;
         if (u.pathname.startsWith("/api/")) calls.add(u.pathname + u.search);
         else if (/^\/(media\/library|export\/font)\//.test(u.pathname)) media.add(u.pathname + u.search);
+        else if (!u.pathname.startsWith("/_next/") && u.pathname !== new URL(BASE + t.path).pathname) other.set(u.pathname.split("/")[1], (other.get(u.pathname.split("/")[1]) ?? 0) + 1);
       });
       await page.goto(BASE + t.path, { waitUntil: "networkidle", timeout: 30000 }).catch((e) => process.stderr.write(`speed-bench: ${t.name}: ${e.message.split("\n")[0]}\n`));
       await page.waitForTimeout(1500);
       found[t.name] = [...calls].sort();
       found[`media:${t.name}`] = [...media].sort();
+      // Other same-origin first-load GETs (not timed), by path prefix only, so a gap in coverage shows up.
+      if (other.size) found[`other:${t.name}`] = [...other].sort().map(([seg, n]) => `/${seg}/… ×${n}`);
       await ctx.close();
     }
   } finally { await browser.close(); }
@@ -300,7 +303,7 @@ async function cmdDiscover() {
     const targets = pageTargets(pages, ids);
     const found = await discover(targets);
     writeFileSync(join(RESULTS, "first-load-api.json"), JSON.stringify(found, null, 2));
-    for (const [k, v] of Object.entries(found)) console.log(`${k}: ${v.length} URL(s)`);
+    for (const [k, v] of Object.entries(found)) console.log(k.startsWith("other:") ? `${k}: ${v.join(", ")}` : `${k}: ${v.length} URL(s)`);
   });
 }
 
@@ -315,7 +318,7 @@ async function cmdRun() {
   await withServers(async ({ env, ready, saveLogs }) => {
     const ids = readIds(dirname(env.STASH_DB));
     const pageT = pageTargets(pages, ids);
-    const apiPaths = [...new Set(Object.entries(firstLoad).filter(([k]) => !k.startsWith("media:")).flatMap(([, v]) => v))].sort();
+    const apiPaths = [...new Set(Object.entries(firstLoad).filter(([k]) => !k.startsWith("media:") && !k.startsWith("other:")).flatMap(([, v]) => v))].sort();
     // One representative first-load media file and font file (the first seen of each); the rest serve the same handler.
     const mediaSeen = Object.entries(firstLoad).filter(([k]) => k.startsWith("media:")).flatMap(([, v]) => v);
     const mediaT = ["/media/library/", "/export/font/"].map((pre) => mediaSeen.find((p) => p.startsWith(pre))).filter(Boolean)
