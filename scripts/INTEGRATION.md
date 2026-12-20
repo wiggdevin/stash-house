@@ -39,6 +39,8 @@ behaviour:
   regression test in packages/data and packages/schema.
 - The #9 review findings on a1b7a09 (B2, W1, W2, W3 and the NITs) in the agent integration
   harness. The sync fixture now exports `FIXTURE_PORTS`, which the harness port check reads.
-- Two library-only tests that already failed on `main` now pass: `canvasDbPath` resolves the
-  default data home when `STASH_DATA_HOME` is unset, and `file-drop-sync-n1a` checks the
-  refused-update close by its reason, which is all the canvas client reads.
+- `canvasDbPath`'s test (from #11) assumed `STASH_DATA_HOME` was set; it now resolves the
+  default data home the way `canvasDbPath` does.
+- `file-drop-sync-n1a` (library-only) already failed on `main`. It now checks the
+  refused-update close by its reason. The Hocuspocus 4.9 provider reports an in-band close
+  with code 1000 whatever the server's code, and the canvas client reads only the reason.
