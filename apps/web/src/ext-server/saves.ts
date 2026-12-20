@@ -1,6 +1,6 @@
 import { HttpUrlSchema, ReferenceTypeSchema, UPLOAD_MAX_BYTES, unreviewedRights, type StashItem, type StoreScope } from "@stash/schema";
 import { buildUserItem, credentialBytesToday, getStore, releaseCredentialBytes, reserveCredentialBytes, saveUpload, sniffUpload, touchCredential, UploadError, type Credential } from "@stash/data";
-import { discardUploads } from "@/lib/cleanup";
+import { cleanupStep, discardUploads } from "@/lib/cleanup";
 import { z } from "zod";
 
 const EXT_SOURCE = "extension", IDEMPOTENT_MS = 24 * 60 * 60_000, SAVES_PER_MIN = 60, RATE_KEY = Symbol.for("stash.ext.save-rate");
@@ -59,7 +59,7 @@ export function saveFromExtension(scope: StoreScope, cred: Credential, meta: Sav
     return { item, saves: write(item), already: false };
   } catch (e) {
     if (written) discardUploads([written], store);
-    releaseCredentialBytes(store, cred.id, file.byteLength, new Date(now));
+    cleanupStep("give back the upload quota", () => releaseCredentialBytes(store, cred.id, file.byteLength, new Date(now)));
     if (e instanceof UploadError) throw new ExtSaveError(e.status, e.message);
     throw e;
   }

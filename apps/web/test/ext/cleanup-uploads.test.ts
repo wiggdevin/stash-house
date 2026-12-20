@@ -27,4 +27,15 @@ describe("upload cleanup", () => {
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("could not remove uploads u/ab/cleanup.png"), expect.any(Error));
     warn.mockRestore();
   });
+
+  it("reports the original error when giving back the quota fails as well (review of 6fa1183, W4)", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    m.release.mockImplementationOnce(() => { throw new Error("quota release failed"); });
+    const meta = { kind: "image", pageUrl: "https://example.test/p", pageTitle: "P", method: "menu", clientSaveId: crypto.randomUUID(), extVersion: "1.0.0" } as const;
+    expect(() => saveFromExtension("personal" as never, { id: "tok" } as never, meta, new Uint8Array([1, 2, 3]))).toThrow("build failed");
+    expect(warn.mock.calls.map(([text]) => String(text))).toEqual([
+      expect.stringContaining("could not remove uploads u/ab/cleanup.png"), expect.stringContaining("could not give back the upload quota"),
+    ]);
+    warn.mockRestore();
+  });
 });
