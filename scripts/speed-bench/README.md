@@ -33,7 +33,18 @@ node scripts/speed-bench/bench.mjs build              # next build, bench sync U
 node scripts/speed-bench/bench.mjs discover           # headless first load of each page, records GET /api calls
 node scripts/speed-bench/bench.mjs run --label base --vitals
 node scripts/speed-bench/bench.mjs diff base next     # p50/p95 deltas and API body equality
+node --test scripts/speed-bench/lib.test.mjs          # helper tests (synthetic data, no servers)
 ```
+
+A label is 1–64 letters, digits, `.`, `_` or `-`, starting with a letter or digit. Each run writes a new folder
+under `results/`: the script refuses a label that already has results and never deletes a results folder. It checks
+the label, discovery file, build and snapshot before it creates anything. The snapshot folder must hold both
+`stash.db` and `canvas.db`. If setup fails after the copy, the temp copy is removed.
+
+Every request a route makes counts toward its status: the cold hit, the warm-ups, the timed hits and the body
+capture. Any status outside 2xx, or a request curl could not complete, marks the route `FAIL` in the `ok` column
+whatever its latency, and `run` exits 1. The one allowed exception is `/connect-agents`, which must return 404
+when `STASH_ENABLE_BYOA` is not `1`.
 
 The web server runs on port 6120 and the sync server on 6121 (override with
 `STASH_BENCH_WEB_PORT` and `STASH_BENCH_SYNC_PORT`). The script stops if a port is busy and refuses
@@ -44,8 +55,11 @@ The web server runs on port 6120 and the sync server on 6121 (override with
 (`other:` keys), so coverage gaps are visible: link prefetches of page routes, store media and the site preview frame.
 `results.json` lists the GET route handlers that no first load calls under `notBenched`.
 
-`diff` compares API bodies byte for byte and page markup with `<script>` and `<link>` tags removed (scripts hold build IDs
-and the RSC payload). A page whose markup shows a clock-relative label, such as a board's age, can differ between runs.
+`diff` matches routes by kind and exact request path, query included, and shows only the redacted names. It exits 1
+when a route is in only one run, its status changed, or it failed in either run. It compares API and file bodies byte
+for byte (`same bytes`). For pages it compares markup with `<script>` and `<link>` tags removed (`same markup`),
+because those tags hold build IDs and the RSC payload. That is not full HTML byte equality. A page whose markup
+shows a clock-relative label, such as a board's age, can differ between runs.
 
 `STASH_ENABLE_BYOA` passes through to the servers. Build with `NEXT_PUBLIC_STASH_ENABLE_BYOA=1 STASH_ENABLE_BYOA=1`
 to time `/connect-agents` as a real page rather than a 404.
@@ -57,4 +71,4 @@ Output goes to `scripts/speed-bench/results/`, which Git ignores because it cont
 for `diff`. Route names in tables replace IDs and query values with placeholders.
 
 Auth runs in `open` mode on the snapshot's personal workspace. Without the flag above, `/connect-agents` returns 404,
-and the bench reports that status as it is.
+and the bench accepts that status for that route only.

@@ -13,13 +13,13 @@
  */
 import { spawn, execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import net from "node:net";
-import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
+import { allowedCodes, BenchError, createResultDir, diffReports, prepareSnapshot, r2, resultDir, summarize } from "./lib.mjs";
 import { promisify } from "node:util";
 
 const run = promisify(execFile);
@@ -42,7 +42,6 @@ const cmd = args[0];
 const flag = (name) => args.includes(`--${name}`);
 const opt = (name, dflt) => { const i = args.indexOf(`--${name}`); return i >= 0 ? args[i + 1] : dflt; };
 
-class BenchError extends Error {}
 /** Throws so withServers() always reaches its cleanup; the top level prints it and exits 2. */
 function die(msg) { throw new BenchError(msg); }
 
@@ -98,11 +97,13 @@ function readIds(dbDir) {
   const lib = JSON.parse(readFileSync(join(home, "library.json"), "utf8"));
   const db = new DatabaseSync(join(dbDir, "stash.db"), { readOnly: true });
   const one = (sql) => db.prepare(sql).get();
-  const userBoard = one("select board_id id from saves group by board_id order by count(*) desc limit 1")?.id;
-  const userItem = one("select id from items order by rowid desc limit 1")?.id;
-  const canvas = one("select c.id from canvases c left join makes m on m.canvas_id=c.id where c.deleted_at is null group by c.id order by count(m.id) desc limit 1")?.id;
-  const siteMake = one("select id from makes where make_type='site' order by rev desc limit 1")?.id;
-  db.close();
+  let userBoard, userItem, canvas, siteMake;
+  try {
+    userBoard = one("select board_id id from saves group by board_id order by count(*) desc limit 1")?.id;
+    userItem = one("select id from items order by rowid desc limit 1")?.id;
+    canvas = one("select c.id from canvases c left join makes m on m.canvas_id=c.id where c.deleted_at is null group by c.id order by count(m.id) desc limit 1")?.id;
+    siteMake = one("select id from makes where make_type='site' order by rev desc limit 1")?.id;
+  } finally { db.close(); }
   const libBoard = [...lib.boards].sort((a, b) => lib.items.filter((i) => i.boards?.includes(b.id)).length - lib.items.filter((i) => i.boards?.includes(a.id)).length)[0]?.id;
   const tags = new Map();
   for (const it of lib.items) for (const t of it.tags ?? []) tags.set(t, (tags.get(t) ?? 0) + 1);
@@ -136,18 +137,9 @@ const portFree = (port) => new Promise((ok) => {
 
 async function prepare() {
   for (const p of [WEB_PORT, SYNC_PORT]) if (!(await portFree(p))) die(`port ${p} is in use`);
-  const snap = process.env.STASH_BENCH_SNAPSHOT;
-  if (!snap || !existsSync(join(snap, "stash.db"))) die("set STASH_BENCH_SNAPSHOT to a snapshot folder with stash.db and canvas.db");
-  const tmp = mkdtempSync(join(tmpdir(), "stash-speed-"));
-  for (const f of ["stash.db", "canvas.db"]) if (existsSync(join(snap, f))) cpSync(join(snap, f), join(tmp, f));
-  // An empty media store with the layout marker the DB copy expects (packages/data/src/config.ts requireMediaLayout).
+  // Copies both DBs and adds an empty media store with its layout marker; removes the copy itself on any error.
   // Media files are not copied: the bench times HTML and JSON responses, not image bytes.
-  const db = new DatabaseSync(join(tmp, "stash.db"), { readOnly: true });
-  const digest = db.prepare("SELECT receipt_digest d FROM schema_migrations WHERE version='workspace-store-v1'").get()?.d;
-  db.close();
-  if (!digest) die("snapshot stash.db has no workspace-store-v1 migration");
-  mkdirSync(join(tmp, "store/workspaces/personal"), { recursive: true, mode: 0o700 });
-  writeFileSync(join(tmp, "store/workspaces/.stash-store-layout"), String(digest), { mode: 0o600 });
+  const tmp = prepareSnapshot(process.env.STASH_BENCH_SNAPSHOT);
   return { tmp, env: benchEnv({ STASH_DB: join(tmp, "stash.db"), STASH_CANVAS_DB: join(tmp, "canvas.db"), STASH_STORE_MEDIA: join(tmp, "store") }) };
 }
 
@@ -196,28 +188,31 @@ async function withServers(fn) {
 /* ---------------- measuring ---------------- */
 
 async function curlHit(path, bodyFile) {
-  const { stdout } = await run("curl", ["-s", "-o", bodyFile ?? "/dev/null", "-H", "accept: text/html,application/json", "-w", "%{http_code} %{time_starttransfer} %{time_total} %{size_download}", BASE + path]);
+  let stdout;
+  // A request curl cannot complete counts as status 0, which fails the route.
+  try { ({ stdout } = await run("curl", ["-s", "-o", bodyFile ?? "/dev/null", "-H", "accept: text/html,application/json", "-w", "%{http_code} %{time_starttransfer} %{time_total} %{size_download}", BASE + path])); }
+  catch (e) { stdout = e?.stdout || "0 0 0 0"; }
   const [code, ttfb, total, size] = stdout.trim().split(" ");
   return { code: Number(code), ttfb: Number(ttfb) * 1000, total: Number(total) * 1000, size: Number(size) };
 }
 
-const pct = (xs, p) => { const s = [...xs].sort((a, b) => a - b); return s[Math.min(s.length - 1, Math.max(0, Math.ceil((p / 100) * s.length) - 1))]; };
-const r2 = (x) => Math.round(x * 100) / 100;
-
-async function benchRoute(t, bodyDir) {
-  for (let i = 0; i < WARM; i++) await curlHit(t.path);
-  const ttfb = [], total = [];
-  let last;
-  for (let i = 0; i < HITS; i++) { last = await curlHit(t.path); ttfb.push(last.ttfb); total.push(last.total); }
+async function benchRoute(t, bodyDir, cold) {
+  const warm = [cold];
+  for (let i = 0; i < WARM; i++) warm.push(await curlHit(t.path));
+  const timed = [];
+  for (let i = 0; i < HITS; i++) timed.push(await curlHit(t.path));
+  const capture = [];
   let bodyHash = null;
   if (bodyDir) {
     const f = join(bodyDir, createHash("sha1").update(t.path).digest("hex").slice(0, 12) + ".body");
-    await curlHit(t.path, f);
-    // Pages: compare the visible markup only. Scripts carry build IDs and the RSC payload, which change per build.
+    capture.push(await curlHit(t.path, f));
+    // Pages: compare the visible markup only, not full HTML bytes. Scripts and link tags carry build IDs
+    // and the RSC payload, which change per build. API and file bodies are compared byte for byte.
     const body = t.kind === "page" ? readFileSync(f, "utf8").replace(/<script\b[\s\S]*?<\/script>/g, "").replace(/<link\b[^>]*>/g, "") : readFileSync(f);
     bodyHash = createHash("sha256").update(body).digest("hex");
   }
-  return { ...t, code: last.code, bytes: last.size, p50: r2(pct(ttfb, 50)), p95: r2(pct(ttfb, 95)), min: r2(Math.min(...ttfb)), max: r2(Math.max(...ttfb)), totalP50: r2(pct(total, 50)), samples: ttfb.map(r2), bodyHash };
+  // Every hit's status counts, the cold hit included: one unexpected status fails the route.
+  return { ...summarize(t, { warm, timed, capture }, allowedCodes(t.path, process.env)), bodyHash, cold: r2(cold.ttfb) };
 }
 
 /* ---------------- browser ---------------- */
@@ -308,13 +303,13 @@ async function cmdDiscover() {
 }
 
 async function cmdRun() {
-  const label = opt("label") ?? die("--label is required");
-  const dir = join(RESULTS, label);
-  rmSync(dir, { recursive: true, force: true });
-  mkdirSync(join(dir, "bodies"), { recursive: true });
+  // Validate everything before creating the results folder; an existing folder is never reused or removed.
+  const dir = resultDir(RESULTS, opt("label") ?? die("--label is required"));
+  const label = opt("label");
   const { pages, gets } = enumerateRoutes();
   const firstLoad = existsSync(join(RESULTS, "first-load-api.json")) ? JSON.parse(readFileSync(join(RESULTS, "first-load-api.json"), "utf8")) : die("run `bench.mjs discover` first");
   const only = opt("only");
+  let failed = [];
   await withServers(async ({ env, ready, saveLogs }) => {
     const ids = readIds(dirname(env.STASH_DB));
     const pageT = pageTargets(pages, ids);
@@ -335,30 +330,36 @@ async function cmdRun() {
     const isTimed = (g) => { const re = patternRe(g); return timed.some((p) => re.test(p)); };
     let targets = [...pageT, ...apiT, ...mediaT];
     if (only) targets = targets.filter((t) => t.name.includes(only) || t.path.includes(only));
+    createResultDir(dir);
     const cold = {};
-    for (const t of targets) cold[t.name] = r2((await curlHit(t.path)).ttfb);
+    for (const t of targets) cold[t.name] = await curlHit(t.path);
     const results = [];
-    for (const t of targets) { const r = await benchRoute(t, join(dir, "bodies")); r.cold = cold[t.name]; results.push(r); process.stdout.write(`${r.kind.padEnd(4)} ${r.name.padEnd(48)} ${String(r.code).padEnd(4)} p50 ${String(r.p50).padStart(8)}  p95 ${String(r.p95).padStart(8)}  cold ${r.cold}\n`); }
+    for (const t of targets) { const r = await benchRoute(t, join(dir, "bodies"), cold[t.name]); results.push(r); process.stdout.write(`${r.kind.padEnd(4)} ${r.name.padEnd(48)} ${String(r.code).padEnd(4)} p50 ${String(r.p50).padStart(8)}  p95 ${String(r.p95).padStart(8)}  cold ${r.cold}${r.failed ? `  FAILED ${r.failed} request(s) ${JSON.stringify(r.codes)}` : ""}\n`); }
+    failed = results.filter((r) => r.failed).map((r) => r.name);
     const vit = flag("vitals") ? await vitals(pageT.filter((t) => t.path === "/" || t.path.startsWith("/canvas/"))) : null;
     saveLogs(dir);
     const report = { label, at: new Date().toISOString(), node: process.version, warm: WARM, hits: HITS, serverReadyMs: ready, notBenched: gets.filter((g) => !isTimed(g)), results, vitals: vit };
     writeFileSync(join(dir, "results.json"), JSON.stringify(report, null, 2));
-    const md = table(results.map((r) => ({ ...r, route: r.name, ok: r.p50 < 15 ? "yes" : "no" })), ["kind", "route", "code", "p50", "p95", "cold", "totalP50", "bytes", "ok"]);
+    const md = table(results.map((r) => ({ ...r, route: r.name })), ["kind", "route", "code", "p50", "p95", "cold", "totalP50", "bytes", "ok"]);
     writeFileSync(join(dir, "table.md"), md);
     console.log("\n" + md);
     if (vit) console.log(table(vit, ["name", "ttfb", "fcp", "lcp", "jsFiles", "jsEncodedBytes", "jsDecodedBytes", "htmlEncodedBytes"]));
   });
+  if (failed.length) { process.stderr.write(`speed-bench: unexpected status on ${failed.length} route(s): ${failed.join(", ")}\n`); process.exitCode = 1; }
 }
 
 function cmdDiff() {
-  const [a, b] = [args[1], args[2]].map((l) => JSON.parse(readFileSync(join(RESULTS, l, "results.json"), "utf8")));
-  const byName = new Map(a.results.map((r) => [r.name, r]));
-  const rows = b.results.map((r) => {
-    const o = byName.get(r.name);
-    const d = o ? r.p50 - o.p50 : null;
-    return { route: r.name, [`${a.label} p50`]: o?.p50, [`${b.label} p50`]: r.p50, [`${a.label} p95`]: o?.p95, [`${b.label} p95`]: r.p95, "Δp50": d === null ? "" : r2(d), "Δ%": o ? r2((d / o.p50) * 100) : "", body: !o?.bodyHash || !r.bodyHash ? "" : o.bodyHash === r.bodyHash ? "same" : "DIFFERENT" };
-  });
-  console.log(table(rows, Object.keys(rows[0])));
+  const [a, b] = [args[1], args[2]].map((l) => JSON.parse(readFileSync(join(resultDirOf(l), "results.json"), "utf8")));
+  const { rows, problems, ok } = diffReports(a, b);
+  if (rows.length) console.log(table(rows, Object.keys(rows[0])));
+  if (!ok) { process.stderr.write(`speed-bench: runs do not compare cleanly:\n${problems.map((p) => `  ${p}`).join("\n")}\n`); process.exitCode = 1; }
+}
+
+/** Existing results folder for a label, with the same name rules as a new one. */
+function resultDirOf(label) {
+  if (!label) die("usage: bench.mjs diff A B");
+  try { resultDir(RESULTS, label); } catch (e) { if (!/already exist/.test(e.message)) throw e; return join(RESULTS, label); }
+  die(`no results for label ${JSON.stringify(label)}`);
 }
 
 try {
