@@ -13,8 +13,8 @@ import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import {
-  ComponentStore, ReceiptStore, addSavesWithChange, agentChangeMarks, clearAgentChangeMarks, getStore, mergeBoardsWithChange, moveSaveWithChange, readBoardRow,
-  readSaveRow, removeSavesWithChange, revertAgentChange, updateBoardWithChange,
+  ComponentStore, PickStore, ReceiptStore, addSavesWithChange, agentChangeMarks, clearAgentChangeMarks, getStore, mergeBoardsWithChange, moveSaveWithChange,
+  readBoardRow, readCanvasPickRows, readSaveRow, removeSavesWithChange, revertAgentChange, updateBoardWithChange, updatePicksWithChange,
 } from "@stash/data";
 import { addLayer, createCanvasDoc, createFrame, groupNodes, moveBy, placeItem, removeNodesAutonomously, restoreRemovedNodes, setBounds, setGroup, type NodeRemovalInverse, type NodeRestoreConflictCode } from "@stash/doc";
 import { FIXTURES } from "@stash/schema/fixtures";
@@ -1607,5 +1607,33 @@ describe("review of 99d86ba", () => {
       expect(receipts().get(receipt.id)?.undoneAt).toBeNull();
       expect(pendingOf(receipt.id)).toBeNull();
     } finally { clock.apart = false; }
+  });
+
+  it("warning B (review of #11 at 65dbc2c): a refused resume also puts back a pick the undo renumbered without the change naming it", async () => {
+    const { frame, layer } = frameWithLayer();
+    const [a, b, c, x] = ["a", "b", "c", "x"].map((k) => putImage(`fx-undo-pick-${k}`).id) as [string, string, string, string];
+    const picks = new PickStore(store());
+    picks.clear(CANVAS);
+    for (const id of [a, b, c]) picks.add(CANVAS, { itemId: id });
+    const order = () => readCanvasPickRows(store(), CANVAS).map((p) => [p.itemId, p.ord]);
+    const runId = nextRunId(), run = liveRunFor(runId);
+    expect(recordRunChange(runId, updatePicksWithChange(store(), CANVAS, (w) => { w.remove(b); w.remove(c); }).change, "Removed picks")).toBe(true);
+    expect((await record(runId, removeAsAgent([layer]))).status).toBe(200);
+    const receipt = flush(run);
+    // A person picks x after the run.
+    picks.add(CANVAS, { itemId: x });
+    expect(order()).toEqual([[a, 0], [x, 1]]);
+
+    peer.script = ["drop", "down"];
+    expect((await undo({ receiptId: receipt.id })).body).toMatchObject({ outcome: "pending", unconfirmedNodeIds: [layer] });
+    expect(order()).toEqual([[a, 0], [b, 1], [c, 2], [x, 3]]);
+    editDoc((d) => setBounds(d, frame, { left: leftOf(frame) + 30 }, "local-user"));
+
+    const res = await undo({ receiptId: receipt.id });
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ outcome: "refused", pending: false, undone: false });
+    expect(order()).toEqual([[a, 0], [x, 1]]);
+    expect(receipts().get(receipt.id)?.undoneAt).toBeNull();
+    picks.clear(CANVAS);
   });
 });
