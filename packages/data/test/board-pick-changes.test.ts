@@ -390,6 +390,48 @@ describe("pick order across several undos", () => {
     expect([order(s), ords(s)]).toEqual([[b, c, d, e, f], [0, 1, 2, 3, 4]]);
   });
 
+  /** A0 B1 C2 D3; c1 reorders D before C and removes B; c2 removes C and D; a person adds E; undo c2 renumbers D and C. */
+  function renumbered() {
+    const s = fixtureStore(), [a, b, c, d] = canvasOf(s, 4), e = userItem(s, "E");
+    const c1 = updatePicksWithChange(s, "cv1", (p) => { p.reorder([{ itemId: a! }, { itemId: b! }, { itemId: d! }, { itemId: c! }]); p.remove(b!); }).change;
+    const c2 = updatePicksWithChange(s, "cv1", (p) => { p.remove(c!); p.remove(d!); }).change;
+    new PickStore(s).add("cv1", { itemId: e });
+    revertAgentChange(s, c2);
+    expect([order(s), ords(s)]).toEqual([[a, d, c, e], [0, 1, 2, 3]]);
+    return { s, a: a!, b: b!, c: c!, d: d!, e, c1 };
+  }
+
+  it("keeps a renumbered pick's undo history when an agent removed it and added it again and that was undone", () => {
+    for (const sameMs of [false, true]) for (const oneChange of [false, true]) {
+      if (sameMs) oneMillisecond();
+      const { s, a, b, c, d, e, c1 } = renumbered(), listed = new PickStore(s).list("cv1");
+      if (oneChange) revertAgentChange(s, updatePicksWithChange(s, "cv1", (p) => { p.remove(d); p.add({ itemId: d }); }).change);
+      else {
+        const c3 = updatePicksWithChange(s, "cv1", (p) => p.remove(d)).change, c4 = updatePicksWithChange(s, "cv1", (p) => p.add({ itemId: d })).change;
+        for (const ch of [c4, c3]) revertAgentChange(s, ch);
+      }
+      expect(new PickStore(s).list("cv1")).toEqual(listed);
+      expect(checkAgentChangeRevert(s, c1)).toEqual([]);
+      revertAgentChange(s, c1);
+      expect(order(s)).toEqual([a, b, c, d, e]);
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not let a pick a person added again on the same key take over the earlier pick's undo history", () => {
+    const { s, a, b, c, d, e, c1 } = renumbered();
+    const c5 = updatePicksWithChange(s, "cv1", (p) => { p.remove(c); p.remove(d); p.remove(e); }).change;
+    new PickStore(s).add("cv1", { itemId: d }); // a person's D, on ord 1: where the renumber had put the earlier D
+    expect(ords(s)).toEqual([0, 1]);
+    expect(codes(checkAgentChangeRevert(s, c1))).toEqual([["pick", `cv1\u0000${c}\u0000`, "missing"], ["pick", `cv1\u0000${d}\u0000`, "changed"]]);
+    // Once that pick is gone and an undo puts the earlier D back, the earlier D's history counts again.
+    new PickStore(s).remove("cv1", d);
+    revertAgentChange(s, c5);
+    expect(checkAgentChangeRevert(s, c1)).toEqual([]);
+    revertAgentChange(s, c1);
+    expect(order(s)).toEqual([a, b, c, d, e]);
+  });
+
   it("ends a pick's undo history once a person's reorder moves it, as a person's save reorder does", () => {
     const s = fixtureStore(), [a, b, c, d] = canvasOf(s, 4), e = userItem(s, "E");
     const c1 = updatePicksWithChange(s, "cv1", (p) => { p.reorder([{ itemId: a! }, { itemId: b! }, { itemId: d! }, { itemId: c! }]); p.remove(b!); }).change;

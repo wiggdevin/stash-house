@@ -673,14 +673,18 @@ function planRevert(store: Store, change: StoreAgentChange): Plan {
    * newest first, each one off the key the next newer one started from: a move whose key the row had already left
    * (a reorder since, the agent's or a person's) breaks the chain. A person's reorder also deletes the row's moves,
    * and an undo that writes a row's key back deletes its moves numbered after that undo's change (order-history.ts).
-   * A move made before this change, or a change without a number, is never followed.
+   * A move made before this change, or a change without a number, is never followed, and neither is one made before
+   * the row arrived (agent_row_arrivals): that move was an earlier row's on the same key (a kit member or pick added
+   * again). An undo that puts the earlier row back gives it back its own arrival, so its moves count again.
    */
   const movesAfter = store.prepare(`SELECT from_key, to_key FROM agent_undo_key_moves WHERE workspace_id=:workspace AND entity=? AND row_key=? AND seq>? ORDER BY seq DESC LIMIT ${REKEY_CHAIN_MAX}`);
+  const arrivalOf = store.prepare("SELECT after_seq FROM agent_row_arrivals WHERE workspace_id=:workspace AND entity=? AND row_key=?");
   const asRekeyed = <T extends object>(entity: OrderEntity, rowKey: (r: T) => string, field: keyof T & string) => (current: T, target: T): T => {
     const want = str(target[field]);
     if (change.seq === undefined || str(current[field]) === want) return current;
+    const key = rowKey(current), arrived = arrivalOf.get(entity, key) as Row | undefined;
     let k = str(current[field]);
-    for (const m of movesAfter.all(entity, rowKey(current), change.seq) as Row[]) {
+    for (const m of movesAfter.all(entity, key, Math.max(change.seq, arrived ? Number(arrived.after_seq) : -1)) as Row[]) {
       if (str(m.to_key) !== k) return current;
       k = str(m.from_key);
       if (k === want) return { ...current, [field]: target[field] };
