@@ -151,7 +151,7 @@ async function withServers(fn) {
   const dist = benchDist(WEB);
   if (!existsSync(join(dist, "BUILD_ID"))) die("no production build; run `bench.mjs build` first");
   // next start writes into its build folder too; refuse anything it could write through.
-  checkTree(dist);
+  checkTree(dist, { packagesDir: join(ROOT, "node_modules") });
   const { tmp, env } = await prepare();
   const procs = [];
   let cleaned = false, logDir = null;

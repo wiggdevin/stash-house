@@ -1,12 +1,12 @@
 /**
  * Pure helpers for bench.mjs, kept apart so lib.test.mjs can exercise them without servers or library data.
  */
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { execFile, spawn } from "node:child_process";
 import net from "node:net";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 export class BenchError extends Error {}
@@ -143,12 +143,20 @@ export function benchDist(webDir, { create = false, fresh = false } = {}) {
 /**
  * Refuses a folder tree Next will write into if it holds anything Next could write through to a file
  * elsewhere: a symbolic link, a hard-linked file, or anything other than plain files and folders.
+ * The one exception is Next's own external-package links: an entry directly in `<dir>/node_modules/`
+ * that resolves to a folder inside `packagesDir` (the repo's node_modules). The walk never enters them.
  */
-export function checkTree(dir) {
+export function checkTree(dir, { packagesDir } = {}) {
+  const pkgRoot = packagesDir ? realpathSync(packagesDir) + sep : null;
+  const packageLink = (d, p) => {
+    if (!pkgRoot || d !== join(dir, "node_modules")) return false;
+    try { return realpathSync(p).startsWith(pkgRoot) && statSync(p).isDirectory(); } catch { return false; }
+  };
   const walk = (d) => {
     for (const name of readdirSync(d)) {
       const p = join(d, name);
       const st = lstatSync(p);
+      if (st.isSymbolicLink() && packageLink(d, p)) continue;
       if (st.isSymbolicLink()) fail(`${p} is a link; refusing to let Next write through it`);
       if (st.isDirectory()) walk(p);
       else if (!st.isFile()) fail(`${p} is not a plain file or folder`);

@@ -539,6 +539,18 @@ describe("fifth review", () => {
     mkdirSync(join(dist, "server"));
     writeFileSync(join(dist, "server", "a.js"), "");
     assert.equal(checkTree(dist), dist);
+    // Next's external-package links: allowed only directly in node_modules/ and only into the repo's packages.
+    const pkgs = join(scratch, "fresh", "node_modules");
+    mkdirSync(join(pkgs, ".pnpm", "pkg"), { recursive: true });
+    mkdirSync(join(dist, "node_modules"));
+    symlinkSync(join(pkgs, ".pnpm", "pkg"), join(dist, "node_modules", "pkg-123"));
+    assert.throws(() => checkTree(dist), /is a link/, "no exception without packagesDir");
+    assert.equal(checkTree(dist, { packagesDir: pkgs }), dist);
+    symlinkSync(outside, join(dist, "node_modules", "evil"));
+    assert.throws(() => checkTree(dist, { packagesDir: pkgs }), /evil is a link/);
+    rmSync(join(dist, "node_modules", "evil"));
+    symlinkSync(join(pkgs, ".pnpm", "pkg"), join(dist, "server", "pkg"));
+    assert.throws(() => checkTree(dist, { packagesDir: pkgs }), /server\/pkg is a link/, "only directly in node_modules/");
   });
 
   it("refuses a linked or hard-linked next-env.d.ts or tsconfig.json", () => {
