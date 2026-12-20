@@ -4,7 +4,7 @@ import type { Doc } from "yjs";
 import { ToolError } from "../errors";
 import { untrusted } from "../untrusted";
 import type { ToolContext, ToolHandlers } from "../tools";
-import { call, editRefusal, flushOk, freeSpotRight, linksOther, needCanvas, origin, post, refundMakerBudget, retake, takeMakerBudget } from "./http";
+import { call, cleanupLeft, currentCanvas, editRefusal, flushOk, freeSpotRight, linksOther, makeKept, needCanvas, origin, post, refundMakerBudget, retake, takeMakerBudget } from "./http";
 
 type Names = "make_app_screens" | "link_screens";
 type Json = Record<string, any>;
@@ -72,13 +72,17 @@ export const handlers: Pick<ToolHandlers, Names> = {
       await ctx.flush?.(doc);
       return untrusted({ makeId: make.id, frameIds, device, size: `${w}x${h}`, screens: out, next: "Fill each screen with add_elements (its shapes and texts in one or two calls), add_layer or layout_frame (keep clear of the status bar), then link buttons to screens with link_screens." });
     } catch (e) {
-      // undone on the copy current now: a node missing from a copy reloaded since is not on the canvas
-      // a screen that now links another make is someone else's work: it stays, with its charge
-      const now = needCanvas(ctx).doc, other = frameIds.filter((id) => linksOther(now, id, makeId));
+      // undone on the canvas as the sync server holds it now (a person may have locked or deleted a screen meanwhile):
+      // a node missing from a copy reloaded since is not on the canvas, and a screen that now links another make is
+      // someone else's work, which stays with its charge
+      const now = await currentCanvas(ctx).catch(() => needCanvas(ctx).doc), other = frameIds.filter((id) => linksOther(now, id, makeId));
       const made = [...cardIds, ...frameIds].filter((id) => (now === doc || get(now, "artboards", id)) && !other.includes(id));
       const gone = !other.length && !removeOwnNodes(now, made, o).refused.length, synced = await flushOk(ctx, now);
       if (gone && synced) refundMakerBudget(ctx, "nodes", taken);
-      if (synced && makeId) await ctx.api(`/makes/${encodeURIComponent(makeId)}`, { method: "DELETE" }).catch(() => undefined);
+      // the make goes only once no screen links it: a screen the cleanup could not take back keeps it
+      const kept = makeId ? makeKept(now, makeId, synced) : null;
+      if (kept) throw cleanupLeft(e, "The app screens could not be made.", kept);
+      if (makeId) await ctx.api(`/makes/${encodeURIComponent(makeId)}`, { method: "DELETE" }).catch(() => undefined);
       throw e;
     }
   },

@@ -1,8 +1,8 @@
-import { addLayer, addText, createFrame, frameChildren, getFrame, listFrames, makeFrames, setFrameMake } from "@stash/doc";
+import { addLayer, addText, createFrame, frameChildren, getFrame, listFrames, makeFrames, remove, setFrameMake, setLocked } from "@stash/doc";
 import { APP_MAKER_TOOL_INPUTS, MOTION_MAKER_TOOL_INPUTS, STORYBOARD_MAKER_TOOL_INPUTS } from "@stash/schema";
 import { beforeEach, expect, it } from "vitest";
 import * as Y from "yjs";
-import { CanvasWriteRefused } from "../src/errors";
+import { CanvasWriteRefused, ToolError } from "../src/errors";
 import { motionRenderWait } from "../src/maker/motion";
 import { TOOL_HANDLERS as H } from "../src/tools";
 import { noteWrite, writeMark } from "../src/write-marks";
@@ -300,4 +300,66 @@ it.each([
   expect(err?.message).toMatch(/lib-1 is not a font-family item/);
   expect(err?.message).toMatch(new RegExp(`make ${MAKE} was kept and frame ${frameId} still links it \\(the sync server refused its removal\\)\\.$`));
   for (const doc of [r.current(), r.server]) expect(getFrame(doc, frameId)?.makeId).toBe(MAKE);
+});
+
+// A failed maker call takes its frames back before it deletes its make. A frame it could not take back (a person locked
+// it while the call waited) keeps the make, and so does a cleanup the sync server did not confirm: the make is never
+// deleted while a frame may link it, and the call says what it kept.
+it("make_clip keeps its make, and says so, when its timeline is refused after a person locked its frame", async () => {
+  let frameId = "";
+  const r = reloadable(() => ({
+    "GET /items/lib-1": () => [200, { item: imageItem }],
+    "POST /makes": (c) => (frameId = c.body.frameId, [201, { make: makeRow(c) }]),
+    [`PUT /makes/${MAKE}/clip`]: () => (setLocked(r.current(), [frameId], true, "local-user"), [409, { error: "the clip changed since rev 0" }]),
+    [`DELETE /makes/${MAKE}`]: () => [200, {}],
+  }));
+  const err = await H.make_clip(r.ctx, { presetId: "clip-wide", segments: [{ itemId: "lib-1", durationS: 2 }] } as never).then(() => null, (e: Error) => e);
+  expect(err?.message).toBe(`the clip changed since rev 0. Cleanup was not complete: make ${MAKE} was kept: frame ${frameId} still links it.`);
+  expect(deletes(r.calls)).toEqual([]);
+  for (const doc of [r.current(), r.server]) expect(getFrame(doc, frameId)).toMatchObject({ makeId: MAKE, locked: true });
+  expect(r.ctx.budget.maker?.nodes).toBe(2); // the frame stays on the canvas
+});
+
+it("make_app_screens keeps its make, and says so, when its screens were not confirmed and a person locked them meanwhile", async () => {
+  const r = reloadable(() => ({ "POST /makes": (c) => [201, { make: makeRow(c) }], [`DELETE /makes/${MAKE}`]: () => [200, {}] }));
+  const flush = r.ctx.flush!, screens = () => makeFrames(r.current(), MAKE).map((f) => f.id);
+  let once = true;
+  r.ctx.flush = async (written) => {
+    if (once && screens().length === 2) { once = false; setLocked(r.current(), screens(), true, "local-user"); throw new ToolError("the sync server did not confirm the write"); }
+    return flush(written);
+  };
+  const err = await H.make_app_screens(r.ctx, APP_MAKER_TOOL_INPUTS.make_app_screens.parse({ title: "Flow", presetId: "app-iphone", screens: [{ name: "A" }, { name: "B" }] }) as never).then(() => null, (e: Error) => e);
+  expect(screens()).toHaveLength(2);
+  expect(err?.message).toBe(`the sync server did not confirm the write. Cleanup was not complete: make ${MAKE} was kept: frames ${screens().join(", ")} still link it.`);
+  expect(deletes(r.calls)).toEqual([]);
+  expect(makeFrames(r.server, MAKE)).toHaveLength(2);
+});
+
+it("make_clip keeps its make, and says so, when the sync server does not confirm the cleanup", async () => {
+  let frameId = "";
+  const r = reloadable(() => ({
+    "GET /items/lib-1": () => [200, { item: imageItem }],
+    "POST /makes": (c) => (frameId = c.body.frameId, [201, { make: makeRow(c) }]),
+    [`PUT /makes/${MAKE}/clip`]: () => { r.ctx.flush = async () => { throw new ToolError("the sync server did not confirm the write"); }; return [500, { error: "the timeline could not be saved" }]; },
+    [`DELETE /makes/${MAKE}`]: () => [200, {}],
+  }));
+  const err = await H.make_clip(r.ctx, { presetId: "clip-wide", segments: [{ itemId: "lib-1", durationS: 2 }] } as never).then(() => null, (e: Error) => e);
+  expect(err?.message).toBe(`the timeline could not be saved. Cleanup was not complete: make ${MAKE} was kept: the sync server did not confirm the cleanup, so a frame may still link it.`);
+  expect(getFrame(r.current(), frameId)).toBeNull(); // taken back on this copy, never confirmed
+  expect(deletes(r.calls)).toEqual([]);
+  expect(r.ctx.budget.maker?.nodes).toBe(2);
+});
+
+it.each([
+  ["make_brand_kit", (ctx: Parameters<typeof H.make_brand_kit>[0]) => H.make_brand_kit(ctx, { name: "Ember" } as never)],
+  ["compose_ad", (ctx: Parameters<typeof H.compose_ad>[0]) => H.compose_ad(ctx, { presetId: "ad-square", headline: "Hi" } as never)],
+] as const)("%s says no frame links its kept make when a person deleted its frame while it waited", async (_name, run) => {
+  let frameId = "";
+  const r = reloadable(() => ({
+    "POST /makes": (c) => (frameId = c.body.frameId, [201, { make: makeRow(c) }]),
+    [`POST /makes/${MAKE}/brand-kit`]: () => (remove(r.current(), [frameId], "local-user"), [400, { error: "lib-1 is not a font-family item" }]),
+  }));
+  const err = await run(r.ctx).then(() => null, (e: Error) => e);
+  expect(err?.message).toBe(`lib-1 is not a font-family item. make ${MAKE} was kept with no frame linking it.`);
+  for (const doc of [r.current(), r.server]) expect(getFrame(doc, frameId)).toBeNull();
 });

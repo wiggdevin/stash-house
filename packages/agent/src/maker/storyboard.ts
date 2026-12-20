@@ -4,7 +4,7 @@ import type { Doc } from "yjs";
 import { ToolError } from "../errors";
 import { untrusted } from "../untrusted";
 import type { ToolContext, ToolHandlers } from "../tools";
-import { apiFetch, call, editRefusal, flushOk, freeSpotRight, linksOther, needCanvas, origin, post, refundMakerBudget, retake, takeMakerBudget } from "./http";
+import { apiFetch, call, currentCanvas, editRefusal, flushOk, freeSpotRight, linksOther, needCanvas, origin, post, refundMakerBudget, retake, takeMakerBudget } from "./http";
 
 type Names = "make_storyboard";
 function shotRow(doc: Doc, n: number, w: number, h: number): { x: number; y: number }[] {
@@ -127,8 +127,9 @@ export const handlers: Pick<ToolHandlers, Names> = {
         totalS: Math.round(totalS * 100) / 100, ...(note ? { note } : {}),
       });
     } catch (e) {
-      // undone on the copy current now: what a reloaded copy lacks is not on the canvas
-      const now = needCanvas(ctx).doc, left = rollBack(now, o, { newFrames, created, reusedId: shotOne?.id ?? null, wrote, prev, makeId: callMake }), synced = await flushOk(ctx, now);
+      // undone on the canvas as the sync server holds it now: what it lacks is not on the canvas, and a person's change
+      // made while this call waited is seen before anything is rolled back
+      const now = await currentCanvas(ctx).catch(() => needCanvas(ctx).doc), left = rollBack(now, o, { newFrames, created, reusedId: shotOne?.id ?? null, wrote, prev, makeId: callMake }), synced = await flushOk(ctx, now);
       if (!left.length && synced) refundMakerBudget(ctx, "nodes", taken);
       const mk = madeMake as string | null;
       if (mk) {

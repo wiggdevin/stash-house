@@ -35,7 +35,7 @@ describe("maker node budget refunds & rollback sync", () => {
 
     let flushes = 0;
     const aFlush = ctxFor({ "POST /makes": (c) => [201, { make: makeRow(c) }], [`DELETE /makes/${MAKE}`]: () => [200, { deleted: MAKE }] }, { flush: () => (++flushes, syncDown()) });
-    await expect(H.make_app_screens(aFlush.ctx, APP_MAKER_TOOL_INPUTS.make_app_screens.parse({ title: "Flow", presetId: "app-iphone", screens: [{ name: "A" }, { name: "B" }] }) as never)).rejects.toThrow(/sync down/);
+    await expect(H.make_app_screens(aFlush.ctx, APP_MAKER_TOOL_INPUTS.make_app_screens.parse({ title: "Flow", presetId: "app-iphone", screens: [{ name: "A" }, { name: "B" }] }) as never)).rejects.toThrow(`The app screens could not be made. Cleanup was not complete: make ${MAKE} was kept: the sync server did not confirm the cleanup, so a frame may still link it.`);
     expect(flushes).toBe(2);
     expect(nodesUsed(aFlush.ctx)).toBeGreaterThan(0);
     expect(deletes(aFlush.calls)).toEqual([]);
@@ -68,7 +68,7 @@ describe("maker node budget refunds & rollback sync", () => {
     expect(nodesUsed(c2.ctx)).toBe(0);
 
     const cFlush = ctxFor({ "GET /items/lib-1": () => [200, { item: imageItem }], "POST /makes": (c) => [201, { make: makeRow(c) }], [`PUT /makes/${MAKE}/clip`]: () => [409, { error: "the clip changed" }], [`DELETE /makes/${MAKE}`]: () => [200, { deleted: MAKE }] }, { flush: syncDown });
-    await expect(H.make_clip(cFlush.ctx, clipIn)).rejects.toThrow(/clip changed/);
+    await expect(H.make_clip(cFlush.ctx, clipIn)).rejects.toThrow(`the clip changed. Cleanup was not complete: make ${MAKE} was kept: the sync server did not confirm the cleanup, so a frame may still link it.`);
     expect([nodesUsed(cFlush.ctx), deletes(cFlush.calls)]).toEqual([2, []]);
   });
 
@@ -94,7 +94,8 @@ describe("maker node budget refunds & rollback sync", () => {
     const cFlush = ctxFor({ "POST /makes": (x) => [201, { make: makeRow(x) }], [`POST /makes/${MAKE}/brand-kit`]: (x) => (x.body.action === "derive" ? [200, { makeId: MAKE, rev: 1, spec: brandSpec, madeFrom: [], plan: [], notes: [] }] : [200, { makeId: MAKE, rev: 2, outputs: [] }]) }, { flush: syncDown });
     const fErr = await H.make_brand_kit(cFlush.ctx, { name: "Ember" } as never).then(() => null, (e: Error) => e);
     expect(fErr?.message).toMatch(/^tool failed\. /);
-    expect(fErr?.message).toMatch(keptFree);
+    // the sync never answered, so the frame's removal is not known to have reached the canvas
+    expect(fErr?.message).toMatch(new RegExp(`make ${MAKE} was kept and frame \\S+ may still link it \\(the sync server did not confirm its removal\\)`));
     expect(deletes(cFlush.calls)).toEqual([]);
 
     for (const status of [201, 200]) {

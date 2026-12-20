@@ -14,23 +14,24 @@ export const applyPlan = (doc: Doc, frameId: string, prefix: "brand." | "ad.", b
 /**
  * Makes the frame and its make, then runs `fn`. A write after an await goes to the copy current then (retake), and only
  * once what the call wrote before it waited is on the sync server, and while the frame links no other make: `fn` gets
- * the copy its frame is on, and takes it again after its own awaits. Undoing works on the copy current at the end, and
- * says what links the kept make once the sync server answered.
+ * the copy its frame is on, and takes it again after its own awaits. Undoing works on the canvas as the sync server holds
+ * it at the end, and says what links the kept make once the sync server answered.
  */
 async function withNewMakeFrame<T>(ctx: ToolContext, makeType: MakeType, presetId: string, title: string, fn: (a: { doc: Doc; frameId: string; makeId: string }) => Promise<T>): Promise<T> {
   const { canvasId } = needCanvas(ctx), first = await currentCanvas(ctx), preset = framePreset(presetId)!, o = origin(ctx), at = freeSpotRight(first, preset.width, preset.height, FRAME_GAP, FRAME_GAP);
   takeMakerBudget(ctx, "nodes", 1);
   const frameId = createFrame(first, { makeType, presetId, x: at.x, y: at.y, name: title.slice(0, 200) }, o);
-  // Takes the frame back and says what links the make then. A frame missing from a copy the peer reloaded since `from`
-  // is not on the canvas; one that links another make now is someone else's and stays; and a removal the sync server
+  // Takes the frame back and says what links the make then. A frame missing from the server's canvas is not on the
+  // canvas; one that links another make now is someone else's and stays; and a removal the sync server
   // refuses (the frame changed first) leaves the frame on the canvas, so its link is read again from the reloaded copy.
-  const undo = async (from: Doc, makeId: string | null): Promise<string> => {
-    const now = needCanvas(ctx).doc, here = getFrame(now, frameId);
-    if (now !== from && !here) return "with no frame linking it";
+  const undo = async (makeId: string | null): Promise<string> => {
+    // read as the sync server holds it now: a person may have deleted, locked or relinked the frame meanwhile
+    const now = await currentCanvas(ctx).catch(() => needCanvas(ctx).doc), here = getFrame(now, frameId);
+    if (!here) return "with no frame linking it";
     if (here?.makeId && here.makeId !== makeId) return `with no frame linking it (frame ${frameId} links make ${here.makeId} now, so it was left)`;
     if (!removeOwnNodes(now, [frameId], o).removed.includes(frameId)) return `and frame ${frameId} still links it`;
     try { await ctx.flush?.(now); } catch (e) {
-      if (!(e instanceof CanvasWriteRefused)) return "with no frame linking it (the sync did not answer)";
+      if (!(e instanceof CanvasWriteRefused)) return `and frame ${frameId} may still link it (the sync server did not confirm its removal)`;
       const after = await currentCanvas(ctx).catch(() => null);
       if (!after) return `and frame ${frameId} may still link it (the sync server refused its removal, and the canvas could not be read again)`;
       return getFrame(after, frameId)?.makeId === makeId ? `and frame ${frameId} still links it (the sync server refused its removal)` : "with no frame linking it";
@@ -44,12 +45,12 @@ async function withNewMakeFrame<T>(ctx: ToolContext, makeType: MakeType, presetI
     doc = await retake(ctx, doc, [frameId], { [frameId]: [null, makeId] });
     setFrameMake(doc, frameId, makeId, o);
   } catch (e) {
-    const kept = await undo(doc, makeId ?? null);
+    const kept = await undo(makeId ?? null);
     if (makeId === undefined) throw e;
     throw new ToolError(`${e instanceof ToolError ? e.message : "tool failed"}. make ${makeId} was kept ${kept}.`, { cause: e });
   }
   try { return await fn({ doc, frameId, makeId }); } catch (e) {
-    const kept = await undo(doc, makeId);
+    const kept = await undo(makeId);
     throw new ToolError(`${e instanceof ToolError ? e.message : "tool failed"}. make ${makeId} was kept ${kept}.`, { cause: e });
   }
 }

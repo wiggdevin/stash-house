@@ -1,5 +1,5 @@
 import { HocuspocusProvider, MessageType } from "@hocuspocus/provider";
-import { addCard, agentPlaceItem, cardView, createCanvasDoc, frameChildren, get, getCard, getFrame, listItemNodes, LOCAL, moveBy, remove, removeCardRow, restoreRemovedNodes, setCardRow, setFrameMake } from "@stash/doc";
+import { addCard, agentPlaceItem, cardView, createCanvasDoc, createFrame, frameChildren, get, getCard, getFrame, listItemNodes, LOCAL, moveBy, remove, removeCardRow, restoreRemovedNodes, setCardRow, setFrameMake } from "@stash/doc";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -748,7 +748,7 @@ it("a placement the server acknowledged is confirmed while another call's later 
   });
 }, 30_000);
 
-it("a clip whose make link went out behind a removal the server refused fails, rather than report a make its frame does not link, and takes back its frame and make", async () => {
+it("a clip whose make arrives while a removal the server refuses is on its way links its frame on the reloaded copy, never on the copy the server drops: the make it reports is on the server", async () => {
   await withSync("clip-link-lost", async (env) => {
     const peer = await env.agent(), MAKE = "m_" + "d".repeat(32), route = undoRoute("clip-link-lost"), deleted: string[] = [];
     let frameId: string | null = null, answerMake = () => {}, answerPut = () => {};
@@ -774,26 +774,31 @@ it("a clip whose make link went out behind a removal the server refused fails, r
     const clip = H.make_clip(ctx, { presetId: "clip-wide", title: "Clip", segments: [{ itemId: "syn-clip", durationS: 2 }] } as never);
     await until(() => frameId !== null && !!env.storedDoc((d) => getFrame(d, frameId!)), "the clip's frame on the server");
 
-    // the person moves the panel; the agent's stale removal of it goes out and the server refuses it, but the agent
-    // hears of the refusal only after the make arrived and the clip wrote its link behind the removal
+    // the person moves the panel; the agent's stale removal of it goes out and the server refuses it. The make arrives
+    // before the agent hears of the refusal: the clip reads the canvas as the server holds it before it links its frame,
+    // so it writes nothing to the copy the server is about to drop, and links its frame on the reloaded one
     const release = holdIncoming(peer);
     moveBy(env.browser, [panelId], MOVE, 0, LOCAL);
     await until(() => env.storedDoc((d) => leftOf(d, panelId)) === x0 + MOVE, "the person's move on the server");
     const stale = peer.doc, removing = removeDirect(ctx, "panel", panelId);
     await pause(300);
     answerMake();
-    await until(() => getFrame(stale, frameId!)?.makeId === MAKE, "the link in the agent's copy");
-    await pause(200);
+    await pause(300);
+    expect(getFrame(stale, frameId!)?.makeId).toBeNull();
     release();
     await expect(removing).rejects.toThrow(REFUSED_DIRECT);
-    expect(ctx.canvas).not.toBe(stale); // reloaded while the clip waits for its timeline
-    expect(env.storedDoc((d) => getFrame(d, frameId!)?.makeId)).toBeNull(); // the server dropped the link
+    expect(ctx.canvas).not.toBe(stale);
 
     answerPut();
-    await expect(clip).rejects.toThrow("the change did not reach the canvas: the sync server refused a change that removed or replaced canvas entries, because the canvas changed first");
-    await until(() => !env.storedDoc((d) => getFrame(d, frameId!)) && !getFrame(env.browser, frameId!), "the clip's frame taken back");
-    expect(deleted).toEqual([`/makes/${MAKE}`]);
-    expect(ctx.budget.maker?.nodes).toBe(0);
+    const out = parseUntrusted(await clip);
+    expect(out).toMatchObject({ makeId: MAKE, frameId });
+    expect(getFrame(stale, frameId!)?.makeId).toBeNull();
+    expect(getFrame(ctx.canvas!, frameId!)?.makeId).toBe(MAKE);
+    // reported, so on the server (confirmed before the tool answered) and, through it, in the person's browser
+    expect(env.storedDoc((d) => getFrame(d, frameId!)?.makeId)).toBe(MAKE);
+    await until(() => getFrame(env.browser, frameId!)?.makeId === MAKE, "the frame's make in the browser");
+    expect(deleted).toEqual([]);
+    expect(ctx.budget.maker?.nodes).toBe(2);
   });
 }, 30_000);
 
@@ -1010,5 +1015,112 @@ it("a repeat save places the replacement when the person deleted the card, even 
       expect(again.placed.nodeId).not.toBe(card);
       expect(env.storedDoc((d) => itemsOf(d, SAVED.id))).toEqual([again.placed.nodeId]);
     } finally { release(); }
+  });
+}, 30_000);
+
+// A maker call reads the canvas as the sync server holds it just before the writes that rest on what it found before it
+// waited: a person's change made meanwhile stops it, even when the server's broadcast of that change has not reached the
+// agent and nothing made the peer reload its copy.
+function clipCall(env: Env, peer: CanvasPeer, canvasId: string, make: string, { poster = false } = {}) {
+  const deleted: string[] = [];
+  let frameId: string | null = null, answerPut = () => {};
+  const putAnswered = new Promise<void>((r) => { answerPut = r; });
+  const ctx = env.ctxFor(peer, async (path, init) => {
+    const method = init?.method ?? "GET", body = init?.body ? JSON.parse(String(init.body)) : null;
+    if (method === "POST" && path === "/makes") { frameId = body.frameId; return jsonRes(201, { make: { id: make, rev: 0, canvasId, frameId, makeType: "clip", title: body.title } }); }
+    if (method === "PUT" && path === `/makes/${make}/clip`) {
+      await putAnswered;
+      return jsonRes(200, { make: { id: make, rev: 1, canvasId, frameId, makeType: "clip", title: "Clip" }, timeline: body.timeline, sources: {}, problems: [], job: null, output: null });
+    }
+    if (method === "DELETE") { deleted.push(path); return jsonRes(200, {}); }
+    return jsonRes(404, { error: "not found" });
+  });
+  // the clip's first item, with a poster the clip lays on its frame once the timeline is saved, or without one
+  const library = ctx.api;
+  ctx.api = async (path, init) => path === "/items/syn-clip"
+    ? jsonRes(200, { item: { id: "syn-clip", kind: "image", title: "Clip", ...(poster ? { payload: { media: CLIP_MEDIA } } : {}) } })
+    : library(path, init);
+  const clip = H.make_clip(ctx, { presetId: "clip-wide", title: "Clip", segments: [{ itemId: "syn-clip", durationS: 2 }] } as never).then(parseUntrusted, (e: Error) => e);
+  const linked = () => until(() => frameId !== null && env.storedDoc((d) => getFrame(d, frameId!)?.makeId) === make && getFrame(env.browser, frameId!)?.makeId === make, "the clip's link on the server and in the browser");
+  return { ctx, clip, linked, answerPut, deleted, frame: () => frameId! };
+}
+
+it("a clip whose frame a person links to another make while the clip waits for its timeline stops before it lays its poster, even before the agent heard of the change and with no reload", async () => {
+  await withSync("clip-relink-unheard", async (env) => {
+    const peer = await env.agent(), MAKE = "m_" + "e".repeat(32), OTHER = "m_" + "f".repeat(32);
+    const c = clipCall(env, peer, "clip-relink-unheard", MAKE, { poster: true });
+    await c.linked();
+    const copy = peer.doc, release = holdBroadcasts(peer);
+    try {
+      setFrameMake(env.browser, c.frame(), OTHER, LOCAL);
+      await until(() => env.storedDoc((d) => getFrame(d, c.frame())?.makeId) === OTHER, "the person's link on the server");
+      await pause(100);
+      expect(getFrame(peer.doc, c.frame())?.makeId).toBe(MAKE); // the agent's copy has not heard of it
+      c.answerPut();
+      expect(((await c.clip) as Error).message).toBe(`frame ${c.frame()} links make ${OTHER} now: it changed while this call waited, so this call stopped and left the frame as it is`);
+    } finally { release(); }
+    await pause(300);
+    expect(peer.doc).toBe(copy); // nothing was refused: the copy was never reloaded
+    for (const read of [<T>(f: (d: Y.Doc) => T) => env.storedDoc(f), <T>(f: (d: Y.Doc) => T) => f(env.browser), <T>(f: (d: Y.Doc) => T) => f(peer.doc)]) {
+      expect(read((d) => getFrame(d, c.frame())?.makeId)).toBe(OTHER);
+      expect(read((d) => frameChildren(d, c.frame()).length)).toBe(0);
+    }
+    expect(c.deleted).toEqual([`/makes/${MAKE}`]);
+  });
+}, 30_000);
+
+it("a clip whose frame a person deletes while the clip waits for its timeline fails, with no poster to lay, and takes back its make, even before the agent heard of the deletion", async () => {
+  await withSync("clip-frame-deleted", async (env) => {
+    const peer = await env.agent(), MAKE = "m_" + "9".repeat(32);
+    const c = clipCall(env, peer, "clip-frame-deleted", MAKE);
+    await c.linked();
+    const release = holdBroadcasts(peer);
+    try {
+      remove(env.browser, [c.frame()], LOCAL);
+      await until(() => !env.storedDoc((d) => getFrame(d, c.frame())), "the person's deletion on the server");
+      await pause(100);
+      expect(getFrame(peer.doc, c.frame())).toBeDefined(); // the agent's copy has not heard of it
+      c.answerPut();
+      expect(((await c.clip) as Error).message).toBe(`frame ${c.frame()} is not on the canvas: it was removed while this call waited, so this call stopped`);
+    } finally { release(); }
+    expect(getFrame(peer.doc, c.frame())).toBeNull();
+    expect(env.storedDoc((d) => getFrame(d, c.frame()))).toBeNull();
+    expect(c.deleted).toEqual([`/makes/${MAKE}`]);
+    expect(c.ctx.budget.maker?.nodes).toBe(0);
+  });
+}, 30_000);
+
+it("render_motion starts no render when a person links the frame to another make while it reads the make's render state, even before the agent heard of the change", async () => {
+  await withSync("motion-relink-unheard", async (env) => {
+    const peer = await env.agent(), MAKE = "m_" + "8".repeat(32), OTHER = "m_" + "7".repeat(32), by = `agent:${AGENT}` as const;
+    const frameId = createFrame(peer.doc, { makeType: "motion", width: 640, height: 360, x: 0, y: 0, name: "Promo" }, by);
+    setFrameMake(peer.doc, frameId, MAKE, by);
+    await peer.flush();
+    await until(() => getFrame(env.browser, frameId)?.makeId === MAKE, "the motion frame in the browser");
+    const posted: string[] = [];
+    let reading = false, answerRead = () => {};
+    const readAnswered = new Promise<void>((r) => { answerRead = r; });
+    const state = { job: null, outputJobId: null, output: null, fingerprint: "abcd1234" };
+    const ctx = env.ctxFor(peer, async (path, init) => {
+      const method = init?.method ?? "GET";
+      if (method === "GET" && path === `/makes/${MAKE}`) return jsonRes(200, { make: { id: MAKE, canvasId: "motion-relink-unheard", frameId, makeType: "motion", title: "Promo", status: "draft", itemId: null, rev: 0, outputs: [], madeFrom: [], spec: null, createdAt: "t", updatedAt: "t" } });
+      if (method === "GET" && path === `/makes/${MAKE}/motion/render`) { reading = true; await readAnswered; return jsonRes(200, state); }
+      if (method === "POST") { posted.push(path); return jsonRes(200, { ...state, job: { id: "r_" + "1".repeat(32), makeId: MAKE, status: "running", progress: 0, error: null, createdAt: "t", updatedAt: "t" } }); }
+      return jsonRes(404, { error: "not found" });
+    });
+    const rendering = H.render_motion(ctx, { frameId } as never).then(parseUntrusted, (e: Error) => e);
+    await until(() => reading, "the read of the make's render state");
+    const release = holdBroadcasts(peer);
+    try {
+      setFrameMake(env.browser, frameId, OTHER, LOCAL);
+      await until(() => env.storedDoc((d) => getFrame(d, frameId)?.makeId) === OTHER, "the person's link on the server");
+      await pause(100);
+      expect(getFrame(peer.doc, frameId)?.makeId).toBe(MAKE); // the agent's copy has not heard of it
+      answerRead();
+      expect(((await rendering) as Error).message).toBe(`frame ${frameId} links make ${OTHER} now: it changed while this call waited, so this call stopped and left the frame as it is`);
+    } finally { release(); }
+    expect(posted).toEqual([]);
+    expect(ctx.budget.maker?.renders ?? 0).toBe(0);
+    expect(env.storedDoc((d) => getFrame(d, frameId)?.makeId)).toBe(OTHER);
   });
 }, 30_000);

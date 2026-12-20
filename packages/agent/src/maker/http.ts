@@ -1,4 +1,4 @@
-import { agentEditRefusal, findFreeCentre, getFrame, obstacles, PLACEMENT_GAP, type OpOrigin } from "@stash/doc";
+import { agentEditRefusal, findFreeCentre, getFrame, makeFrames, obstacles, PLACEMENT_GAP, type OpOrigin } from "@stash/doc";
 import { isRenderActive, MAKER_RUN_CAPS, mediaUrl, type MediaRef, type RenderStateResponse } from "@stash/schema";
 import type { Doc } from "yjs";
 import { ToolError } from "../errors";
@@ -28,10 +28,14 @@ export function needCanvas(ctx: ToolContext, msg = "this tool works only in a ca
   if (ctx.config.scope.type !== "canvas" || !ctx.canvas) throw new ToolError(msg);
   return { doc: ctx.canvas, canvasId: ctx.config.scope.canvasId };
 }
-/** The canvas copy current now, made ready first: a copy the peer stopped on is reloaded, so a write here can go out. */
+/**
+ * The canvas copy current now, holding everything the sync server holds (latest; where there is no sync server, made
+ * ready): a copy the peer stopped on is reloaded, so a write here can go out, and what others stored is on it even when
+ * the server's broadcast of it has not arrived yet, so a check made here sees a person's change made while a call waited.
+ */
 export async function currentCanvas(ctx: ToolContext): Promise<Doc> {
   needCanvas(ctx);
-  await ctx.ready?.();
+  await (ctx.latest ?? ctx.ready)?.();
   return needCanvas(ctx).doc;
 }
 /** What a frame must link after a wait: one make id, none (null), or any of a list. */
@@ -54,14 +58,15 @@ export function checkLinks(doc: Doc, links: Links): void {
 /** Whether frame `id` on `doc` now links a make other than `own` (the call's, or none): a cleanup leaves such a frame. */
 export const linksOther = (doc: Doc, id: string, own: string | null): boolean => { const m = getFrame(doc, id)?.makeId; return !!m && m !== own; };
 /**
- * The canvas copy a call writes to after it waited (on the web API, say). Another call's refused write can make the
- * peer reload its copy meanwhile, and a write to the dropped copy never reaches the canvas (peer.ts), so the call takes
- * the current copy (ready()) and goes on there. Before it does, what it wrote to the dropped copy must be on the sync
- * server (its flush of that copy confirms this from the reloaded one, or rejects): otherwise the call would go on as if
- * an earlier write of its, such as a frame's make link, had landed. And the current copy must hold `frameIds`, the
- * frames the call made or works on from before it waited: a reloaded copy came from the server, so a frame missing
- * there is not on the canvas. Each frame of `links` must still link the make the call expects (LinkChanged): a person
- * or another call may have linked it to another make while this one waited, on this copy or the reloaded one.
+ * The canvas copy a call writes to after it waited (on the web API, say), checked there just before the writes that
+ * depend on what it found before it waited. Another call's refused write can make the peer reload its copy meanwhile,
+ * and a write to the dropped copy never reaches the canvas (peer.ts), so the call takes the current copy, holding what
+ * the sync server holds (currentCanvas), and goes on there. Before it moves to another copy, what it wrote to the
+ * dropped one must be on the sync server (its flush of that copy confirms this from the reloaded one, or rejects):
+ * otherwise the call would go on as if an earlier write of its, such as a frame's make link, had landed. The current
+ * copy must hold `frameIds`, the frames the call made or works on from before it waited: a person may have deleted one
+ * meanwhile. Each frame of `links` must still link the make the call expects (LinkChanged): a person or another call
+ * may have linked it to another make while this one waited.
  */
 export async function retake(ctx: ToolContext, doc: Doc, frameIds: readonly string[], links: Links = {}): Promise<Doc> {
   let now = await currentCanvas(ctx);
@@ -69,12 +74,29 @@ export async function retake(ctx: ToolContext, doc: Doc, frameIds: readonly stri
     await ctx.flush?.(doc);
     now = await currentCanvas(ctx);
   }
-  if (now !== doc) {
-    const missing = frameIds.filter((id) => !getFrame(now, id));
-    if (missing.length) throw new ToolError(`the canvas was reloaded while this call waited (a change was refused), and frame ${missing.join(", ")} is not on it`);
+  const missing = frameIds.filter((id) => !getFrame(now, id));
+  if (missing.length) {
+    throw new ToolError(now !== doc
+      ? `the canvas was reloaded while this call waited (a change was refused), and frame ${missing.join(", ")} is not on it`
+      : `frame ${missing.join(", ")} is not on the canvas: it was removed while this call waited, so this call stopped`);
   }
   checkLinks(now, links);
   return now;
+}
+/**
+ * What a failed maker call's cleanup adds when it keeps make `makeId`, or null when the make can go: no frame on `doc`
+ * links it and the sync server confirmed the cleanup (`synced`). A frame the cleanup could not take back (a person locked
+ * it, say) keeps the make; so does a cleanup the server did not confirm, after which a frame may still link it.
+ */
+export function makeKept(doc: Doc, makeId: string, synced: boolean): string | null {
+  const linked = makeFrames(doc, makeId).map((f) => f.id);
+  if (linked.length) return `make ${makeId} was kept: ${linked.length > 1 ? `frames ${linked.join(", ")} still link it` : `frame ${linked[0]} still links it`}`;
+  return synced ? null : `make ${makeId} was kept: the sync server did not confirm the cleanup, so a frame may still link it`;
+}
+/** The error a failed maker call throws when its cleanup kept something: the call's own failure, then what was kept. */
+export function cleanupLeft(e: unknown, fallback: string, kept: string): ToolError {
+  const msg = e instanceof ToolError ? e.message : fallback;
+  return new ToolError(`${/[.!?]$/.test(msg) ? msg : `${msg}.`} Cleanup was not complete: ${kept}.`, { cause: e });
 }
 export function editRefusal(ctx: ToolContext, doc: Doc, id: string, grants?: { grantFrameIds?: readonly string[] }): string | null {
   return agentEditRefusal(doc, id, origin(ctx), ctx.config.context.selectedNodeIds, {

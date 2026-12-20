@@ -55,8 +55,10 @@ export const handlers: Pick<ToolHandlers, Names> = {
         const now = await retake(ctx, doc, [frame.id], { [frame.id]: [frame.makeId ?? null, make.id] });
         if (make.id !== getFrame(now, frame.id)?.makeId) setFrameMake(now, frame.id, make.id, origin(ctx));
         await ctx.flush?.(now);
-        const path = `/makes/${encodeURIComponent(make.id)}/motion/render`;
-        return { makeId: make.id, path, current: await call<RenderState>(ctx, path, undefined, on501) };
+        const path = `/makes/${encodeURIComponent(make.id)}/motion/render`, current = await call<RenderState>(ctx, path, undefined, on501);
+        // a render starts only for a frame that still links this make once its render state is read
+        await retake(ctx, now, [frame.id], { [frame.id]: make.id });
+        return { makeId: make.id, path, current };
       },
       on501, requireJobId: true, throwOnSuperseded: true,
       checkOutput: (state, jobId) => { if (state.outputJobId !== jobId || !state.output) throw new ToolError("the rendered MP4 is unavailable"); },
