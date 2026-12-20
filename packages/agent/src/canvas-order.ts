@@ -10,10 +10,15 @@ import type { Doc } from "yjs";
 const queues = new WeakMap<Doc, { tail: Promise<void>; active: number }>();
 const queueOf = (doc: Doc) => { const q = queues.get(doc) ?? { tail: Promise.resolve(), active: 0 }; queues.set(doc, q); return q; };
 
-export function inCanvasOrder<T>(doc: Doc, fn: () => Promise<T>): Promise<T> {
+/**
+ * Runs `fn` once the calls ahead of it on this canvas are done. `waited` tells it whether any were: the copy it was
+ * handed may then have been replaced by a reload (a refused write), so it takes the canvas again (ready()) before it
+ * reads or writes.
+ */
+export function inCanvasOrder<T>(doc: Doc, fn: (waited: boolean) => Promise<T>): Promise<T> {
   const q = queueOf(doc);
   // with nothing in flight the call starts in this turn, so what it reserves before its first await is visible at once
-  const run = q.active === 0 ? fn() : q.tail.then(fn);
+  const run = q.active === 0 ? fn(false) : q.tail.then(() => fn(true));
   q.active++;
   const done = () => { q.active--; };
   q.tail = run.then(done, done);

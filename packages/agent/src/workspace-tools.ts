@@ -995,7 +995,8 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
     const early = ctx.config.maxRemovals - ctx.budget.removals;
     if (early < 1) throw new ToolError(removalLimit(ctx, early));
     // in canvas order with the other removals, on the copy that is current once it is this call's turn
-    return inCanvasOrder(doc, async () => {
+    return inCanvasOrder(doc, async (waited) => {
+      if (waited) await ctx.ready?.();
       const now = needCanvas(ctx).doc, left = ctx.config.maxRemovals - ctx.budget.removals;
       if (!getLivePanel(now, input.panelId!)) throw new ToolError(`live panel ${input.panelId} not found`);
       if (left < 1) throw new ToolError(removalLimit(ctx, left));
