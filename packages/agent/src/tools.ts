@@ -43,6 +43,11 @@ export interface ToolContext {
   flush?: (written?: Doc) => Promise<void>;
   ready?: () => Promise<void>;
   /**
+   * Waits until the current canvas copy (`canvas`) holds everything the sync server holds now (CanvasPeer.latest): a
+   * call that must know what other writers stored with its own writes reads the canvas after this.
+   */
+  latest?: () => Promise<void>;
+  /**
    * The canvas peer's exact write (peer.ts applyExact): applies `update` to `doc`, the current canvas copy, as one update
    * message the sync server refuses whole when the nodes it removes changed there first. Without it the update is
    * applied as is.

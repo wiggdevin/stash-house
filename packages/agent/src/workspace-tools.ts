@@ -33,6 +33,10 @@ import { noteHeld } from "./write-marks";
 type Json = Record<string, any>;
 /** A node the call reports as already on the canvas is confirmed by the write that placed it there (write-marks.ts). */
 const holdsNode = (doc: Doc, id: string) => noteHeld(doc, doc.getMap<unknown>("artboards").get(id) as AbstractType<unknown> | undefined);
+type WriteId = { client: number; clock: number };
+/** Which write a node id's entry is now (the Yjs item the canvas keeps for that key, deleted or not), or undefined. */
+const entryWrite = (doc: Doc, id: string): WriteId | undefined =>
+  (doc.getMap<unknown>("artboards") as unknown as { _map: Map<string, { id: WriteId }> })._map.get(id)?.id;
 
 const safeDocOp = <T>(fn: () => T, fallback: string): T => {
   try { return fn(); } catch (e) { if (e instanceof ToolError) throw e; throw new ToolError(e instanceof Error ? e.message.slice(0, 500) : fallback); }
@@ -44,8 +48,11 @@ function resolveCanvasId(ctx: ToolContext, canvasId: string | undefined, toolNam
   return id;
 }
 
-/** A canvas a call works on: the copy it reads and writes, and a flush that confirms exactly that copy. */
-type TargetCanvas = { canvasId: string; doc: Doc; workspaceId?: string; flush: () => Promise<void> };
+/**
+ * A canvas a call works on: the copy it reads and writes, a flush that confirms exactly that copy, and the current copy
+ * once it holds everything the sync server holds (CanvasPeer.latest).
+ */
+type TargetCanvas = { canvasId: string; doc: Doc; workspaceId?: string; flush: () => Promise<void>; latest: () => Promise<Doc> };
 async function withTargetCanvas<T>(
   ctx: ToolContext,
   canvasId: string | undefined,
@@ -54,7 +61,12 @@ async function withTargetCanvas<T>(
 ): Promise<T> {
   const targetId = resolveCanvasId(ctx, canvasId, toolName);
   if (ctx.config.scope.type === "canvas" && targetId === ctx.config.scope.canvasId && ctx.canvas) {
-    const target = (doc: Doc): TargetCanvas => ({ canvasId: targetId, doc, workspaceId: ctx.workspaceId, flush: async () => { await ctx.flush?.(doc); } });
+    const latest = async () => {
+      await (ctx.latest ?? ctx.ready)?.();
+      if (!ctx.canvas) throw new ToolError(`canvas ${targetId} is no longer open in this run`);
+      return ctx.canvas;
+    };
+    const target = (doc: Doc): TargetCanvas => ({ canvasId: targetId, doc, workspaceId: ctx.workspaceId, flush: async () => { await ctx.flush?.(doc); }, latest });
     return fn({
       ...target(ctx.canvas),
       reacquire: async () => {
@@ -65,8 +77,8 @@ async function withTargetCanvas<T>(
     });
   }
   if (ctx.peerManager) {
-    return ctx.peerManager.withCanvas(targetId, ({ canvasId: cid, doc, workspaceId, flush, ready, current }) => {
-      const target = (d: Doc): TargetCanvas => ({ canvasId: cid, doc: d, workspaceId, flush: () => flush(d) });
+    return ctx.peerManager.withCanvas(targetId, ({ canvasId: cid, doc, workspaceId, flush, ready, current, latest }) => {
+      const target = (d: Doc): TargetCanvas => ({ canvasId: cid, doc: d, workspaceId, flush: () => flush(d), latest });
       return fn({ ...target(doc), reacquire: async () => { await ready(); return target(current()); } });
     });
   }
@@ -595,11 +607,19 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
     const o = origin(ctx);
 
     // the slots are read only after any removal on this canvas has settled, as in save_web_asset
-    return inTargetCanvasOrder(ctx, input.canvasId, "place_assets", async ({ canvasId, doc, workspaceId, flush }) => {
+    return inTargetCanvasOrder(ctx, input.canvasId, "place_assets", async ({ canvasId, doc, workspaceId, flush, latest }) => {
       const ctxForDraw = workspaceId && workspaceId !== ctx.workspaceId ? { ...ctx, workspaceId } : ctx;
       const slots = placementSlots(input, { canvasId, origin: o, runId: ctx.config.runId });
       const failed = new Map<number, PlaceAssetFailure>();
       const existing = new Map<number, { nodeId: string; x: number; y: number }>();
+      // whether node `n` is this entry's placement: this agent's card of the same item and part
+      const holdsEntry = (n: Json | undefined, index: number): boolean => {
+        const entry = input.items[index]!, got = fetched.get(entry.itemId)!;
+        return n?.type === "item" && createdByOrigin(n, o) && (n.part ?? null) === (entry.part ?? null)
+          && (n.itemId === entry.itemId || ("item" in got && n.itemId === got.item.id));
+      };
+      // the write that made each placed entry's node: what the canvas keeps at that id must be it (see below)
+      const wroteAs = new Map<number, WriteId>();
       const prepared: Array<{ index: number; entry: PlaceAssetsItemInput; nodeId: string; item: Json; cache: ReturnType<typeof cardDrawOf>; size: { width: number; height: number } }> = [];
       input.items.forEach((entry, index) => {
         const slot = slots[index]!, got = fetched.get(entry.itemId)!;
@@ -608,9 +628,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
         if (deletedNode(doc, slot.nodeId)) { failed.set(index, failure("slot_conflict", `the node for key ${slot.key} was deleted from the canvas, so it is not placed again; use a new operationId for a new copy`)); return; }
         if (hasNode(doc, slot.nodeId)) {
           const n = get<Json>(doc, "artboards", slot.nodeId);
-          const same = n?.type === "item" && createdByOrigin(n, o) && (n.part ?? null) === (entry.part ?? null)
-            && (n.itemId === entry.itemId || ("item" in got && n.itemId === got.item.id));
-          if (same) existing.set(index, { nodeId: slot.nodeId, x: n.left, y: n.top });
+          if (holdsEntry(n, index)) existing.set(index, { nodeId: slot.nodeId, x: n!.left, y: n!.top });
           else failed.set(index, failure("slot_conflict", `key ${slot.key} already holds a different node on this canvas`));
           return;
         }
@@ -698,6 +716,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
                           parts: p.item.canvas?.parts ?? [],
                         }, o);
                         if (!r.written) { writeFailures.set(p.index, failure("slot_conflict", `node ${p.nodeId} appeared while placing`)); return; }
+                        wroteAs.set(p.index, entryWrite(t, p.nodeId)!);
                         nodes.set(p.index, { nodeId: p.nodeId, itemId: p.item.id, part: p.entry.part ?? null, x: at.x, y: at.y });
                         if (sectionParent) intoSection.set(sectionParent, [...(intoSection.get(sectionParent) ?? []), p.nodeId]);
                         else if (!hasParent(p.entry)) loose.push(p.nodeId);
@@ -719,29 +738,55 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
       } finally { doc.off("update", onWrite); }
 
       for (const [index, f] of written.writeFailures) failed.set(index, f);
-      const outcomes: PlaceAssetOutcome[] = input.items.map((entry, index) => {
-        const base = { index, itemId: entry.itemId, part: entry.part ?? null };
-        const node = written.nodes.get(index);
-        if (node) return { ...base, status: "placed", nodeId: node.nodeId, x: node.x, y: node.y };
-        const had = existing.get(index);
-        if (had) return { ...base, status: "already_placed", nodeId: had.nodeId, x: had.x, y: had.y };
-        return { ...base, status: "failed", ...(failed.get(index) ?? failure("invalid_item", "the item was not placed")) };
-      });
-      const sectionId = written.sectionId;
-      const result = placementResult({
+      const resultNow = () => placementResult({
         input,
         canvasId,
         layout,
         slots,
-        outcomes,
+        outcomes: input.items.map((entry, index): PlaceAssetOutcome => {
+          const base = { index, itemId: entry.itemId, part: entry.part ?? null };
+          const node = written.nodes.get(index);
+          if (node) return { ...base, status: "placed", nodeId: node.nodeId, x: node.x, y: node.y };
+          const had = existing.get(index);
+          if (had) return { ...base, status: "already_placed", nodeId: had.nodeId, x: had.x, y: had.y };
+          return { ...base, status: "failed", ...(failed.get(index) ?? failure("invalid_item", "the item was not placed")) };
+        }),
         placed: input.items.flatMap((_, index) => written.nodes.get(index) ?? []),
-        ...(sectionId ? { sectionId } : {}),
+        ...(written.sectionId ? { sectionId: written.sectionId } : {}),
       });
+      let result = resultNow();
       // Confirm with the sync server whenever a node is reported as on the canvas: an already_placed slot may be one an
       // earlier call wrote locally whose sync was never confirmed, and success must not rest on that copy alone. Such a
       // slot is confirmed by the write that placed it, never held up by another call's later write.
       for (const had of existing.values()) holdsNode(doc, had.nodeId);
-      if (result.nodeIds.length) await confirmSync(flush, `place_assets on canvas ${canvasId}`);
+      if (result.nodeIds.length) {
+        await confirmSync(flush, `place_assets on canvas ${canvasId}`);
+      }
+      if (written.nodes.size) {
+        // Two calls that fill one slot at once (the same operation and key, on two peers) each write it while it is
+        // empty in their own copy, and the canvas keeps one of the two writes. So once the server confirmed this call,
+        // every slot it reports is read again, from a copy that holds what the server holds: a slot that no longer
+        // keeps this call's write is reported by what it holds (already_placed for this item, else slot_conflict).
+        // A call that wrote nothing (a repeat) decided its slots on writes confirmed before, and reads nothing again.
+        let now: Doc;
+        try { now = await latest(); } catch (e) {
+          throw new ToolError(`place_assets on canvas ${canvasId}: the sync server confirmed the placements, but the canvas could not be read again to check its slots (${clipError(e instanceof Error ? e.message : String(e))}); send the same call again in this run to check them; it writes nothing twice`);
+        }
+        for (const [index, node] of [...written.nodes]) {
+          const mine = wroteAs.get(index), kept = entryWrite(now, node.nodeId);
+          if (mine && kept && kept.client === mine.client && kept.clock === mine.clock) continue;
+          written.nodes.delete(index);
+          const n = get<Json>(now, "artboards", node.nodeId);
+          if (holdsEntry(n, index)) existing.set(index, { nodeId: node.nodeId, x: n!.left, y: n!.top });
+          else failed.set(index, failure("slot_conflict", `another placement filled key ${slots[index]!.key} at the same time with something else, and the canvas kept that; use a new operationId or key for this item`));
+        }
+        for (const [index, had] of [...existing]) {
+          if (holdsEntry(get<Json>(now, "artboards", had.nodeId), index)) continue;
+          existing.delete(index);
+          failed.set(index, failure("slot_conflict", `key ${slots[index]!.key} no longer holds this item on the canvas; use a new operationId or key for a new copy`));
+        }
+        result = resultNow();
+      }
       if (!result.nodeIds.length) {
         // nothing above writes on a call that places nothing; should anything have, it is confirmed or the error says so
         const unsynced = wrote ? await flush().then(() => null, (e: unknown) => clipError(e instanceof Error ? e.message : String(e))) : null;

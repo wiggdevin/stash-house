@@ -64,6 +64,7 @@ async function withSync(canvasId: string, fn: (env: Env) => Promise<void>) {
       // as mcp-main.ts wires a run: the canvas is read through the peer, which reloads it after a refused write
       ctxFor: (peer, api) => ({
         config, api: libraryThen(api), get canvas() { return peer.doc; }, flush: (written) => peer.flush(written), ready: () => peer.ready(),
+        latest: async () => { await peer.latest(); },
         applyExact: (doc, update, origin) => peer.applyExact(doc, update, origin), budget: { generations: 0, removals: 0 },
       }),
     });
@@ -811,5 +812,42 @@ it("a repeat of a placement the server acknowledged is confirmed by that placeme
     acks.release();
     const b = (await second) as { nodeId: string };
     expect(env.storedDoc((d) => [itemsOf(d, "syn-a"), itemsOf(d, "syn-b")])).toEqual([first.nodeIds, [b.nodeId]]);
+  });
+}, 30_000);
+
+/**
+ * The server's broadcast of other writers' updates to the agent waits; everything else goes through, the acknowledgement
+ * of the agent's own writes and the server's answers to its sync requests included.
+ */
+function holdBroadcasts(peer: CanvasPeer): () => void {
+  const provider = peer.provider, held: MessageEvent[] = [], deliver = provider.onMessage.bind(provider);
+  let holding = true;
+  const isUpdate = (e: MessageEvent) => { const b = new Uint8Array(e.data as ArrayBuffer), at = 1 + b[0]!; return b[at] === MessageType.Sync && b[at + 1] === 2; };
+  Object.assign(provider, { onMessage: (event: MessageEvent) => { if (holding && isUpdate(event)) held.push(event); else deliver(event); } });
+  return () => { holding = false; for (const e of held.splice(0)) deliver(e); };
+}
+
+it("two peers that fill one slot at once with different items (same operation and key) report it once: the write the canvas kept is placed, the other is a slot_conflict", async () => {
+  await withSync("slot-race", async (env) => {
+    const one = await env.agent({ timeoutMs: 3000 }), two = await env.agent({ timeoutMs: 3000 });
+    // Yjs keeps the higher client id's entry when two writers set one key at once
+    const [low, high] = one.doc.clientID < two.doc.clientID ? [one, two] : [two, one];
+    const api = async () => jsonRes(404, { error: "not found" });
+    const entry = (itemId: string) => ({ operationId: "op-race", items: [{ itemId, key: "hero", x: 0, y: 0 }] }) as never;
+    // the lower id hears of the other peer's placement late: after the server acknowledged its own
+    const release = holdBroadcasts(low);
+    try {
+      const won = (await H.place_assets(env.ctxFor(high, api), entry("syn-b"))) as { nodeIds: string[]; outcomes: { status: string }[] };
+      expect(won.outcomes.map((o) => o.status)).toEqual(["placed"]);
+      const slot = won.nodeIds[0]!;
+      expect(get(low.doc, "artboards", slot)).toBeUndefined(); // not seen yet: the slot is empty in its copy
+      const lost = await H.place_assets(env.ctxFor(low, api), entry("syn-a")).then(() => null, (e: Error) => e);
+      expect(lost?.message).toMatch(/^place_assets placed nothing on canvas slot-race: /);
+      expect(JSON.parse(lost!.message.slice(lost!.message.indexOf(": ") + 2)).outcomes).toEqual([
+        expect.objectContaining({ index: 0, itemId: "syn-a", status: "failed", code: "slot_conflict", retryable: false }),
+      ]);
+      // the canvas kept the higher id's write: syn-b at that id, syn-a nowhere
+      expect(env.storedDoc((d) => [itemsOf(d, "syn-b"), itemsOf(d, "syn-a")])).toEqual([[slot], []]);
+    } finally { release(); }
   });
 }, 30_000);

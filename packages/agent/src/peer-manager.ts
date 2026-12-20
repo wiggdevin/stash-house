@@ -12,6 +12,8 @@ export interface CanvasHandle {
   /** With `written`, confirms that exact copy (CanvasPeer.flush). */
   flush(written?: Y.Doc): Promise<void>;
   ready(): Promise<void>;
+  /** The current copy once it holds everything the sync server holds (CanvasPeer.latest); without, ready(). */
+  latest?(): Promise<Y.Doc>;
   live(): boolean;
   close(): void;
 }
@@ -102,7 +104,7 @@ export class CanvasPeerManager {
 
   async withCanvas<T>(
     canvasId: string,
-    fn: (canvas: { canvasId: string; doc: Y.Doc; workspaceId: string; flush: (written?: Y.Doc) => Promise<void>; ready: () => Promise<void>; current: () => Y.Doc }) => Promise<T> | T,
+    fn: (canvas: { canvasId: string; doc: Y.Doc; workspaceId: string; flush: (written?: Y.Doc) => Promise<void>; ready: () => Promise<void>; current: () => Y.Doc; latest: () => Promise<Y.Doc> }) => Promise<T> | T,
   ): Promise<T> {
     const peer = await this.open(canvasId);
     await peer.ready();
@@ -115,6 +117,7 @@ export class CanvasPeerManager {
       flush: (written?: Y.Doc) => peer.flush(written ?? doc),
       ready: () => peer.ready(),
       current: () => peer.doc,
+      latest: async () => (peer.latest ? peer.latest() : (await peer.ready(), peer.doc)),
     });
   }
 

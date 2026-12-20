@@ -3,30 +3,39 @@ import {
   canvasDocName, createCanvasDoc, EXACT_PARAM, EXACT_REMOVALS, exactBaseMessage, parseDocumentName, readExactConfirmed, snapshotBefore, STALE_REMOVAL_REASON,
   UPDATE_REFUSED_REASON,
 } from "@stash/doc";
-import { messageYjsSyncStep1 } from "y-protocols/sync";
+import { messageYjsSyncStep1, messageYjsSyncStep2 } from "y-protocols/sync";
 import * as Y from "yjs";
 import { carryCanvasOrder } from "./canvas-order";
 import { CanvasWriteRefused, ToolError } from "./errors";
 import { heldClock, noteWrite, writeMark, type WriteMark } from "./write-marks";
 
-type ProviderEvent = "synced" | "unsyncedChanges" | "authenticationFailed";
-const OBSERVE_QUERY = "?stash_access=observe", GRANT_TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
+type ProviderEvent = "synced" | "unsyncedChanges" | "authenticationFailed" | "serverState";
+const OBSERVE_PARAM = "stash_access", OBSERVE_QUERY = `?${OBSERVE_PARAM}=observe`, GRANT_TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
 /**
  * A writer peer asks the sync server for exact removals (@stash/doc exact-writes.ts): a write of its that removes a node
  * or group no longer as it saw it (a person removed or edited it first) is refused whole, with STALE_REMOVAL_REASON, and
- * the person's change stays. A server that checks says so on each connection before the peer is synced; a removal on a
- * connection the server did not confirm is never sent (UNCHECKED), because a server that does not know the check stores
- * it unchecked.
+ * the person's change stays. A server that checks says so on each connection before it starts the sync, and the peer
+ * settles that when the sync starts: a confirmation after it counts for nothing. A removal on a connection the server
+ * did not confirm is never sent (UNCHECKED), because a server that does not know the check stores it unchecked; nor
+ * one before the peer answered the server's sync (NOT_SYNCED), which must carry its unsent writes first.
  */
-const EXACT_QUERY = `${EXACT_PARAM}=${EXACT_REMOVALS}`;
+/** The sync URL with exactly one exact-removals parameter, whatever the configured URL carried. */
+function exactUrl(url: string): string {
+  const q = url.indexOf("?"), params = new URLSearchParams(q < 0 ? "" : url.slice(q + 1));
+  params.delete(EXACT_PARAM);
+  params.delete(OBSERVE_PARAM);
+  params.append(EXACT_PARAM, EXACT_REMOVALS);
+  return `${q < 0 ? url : url.slice(0, q)}?${params}`;
+}
 export { STALE_REMOVAL_REASON };
-const UNCHECKED = "exact removals not confirmed";
+const UNCHECKED = "exact removals not confirmed", NOT_SYNCED = "exact removals before the sync";
 const RELOADED = "this run's copy of the canvas is reloaded on its next call, so look at the canvas again";
 /** Why the peer stopped, by the reason the sync server closed it with, or the peer's own (UNCHECKED). */
 const CAUSES: Record<string, string> = {
   [STALE_REMOVAL_REASON]: "the sync server refused a removal because the canvas changed first (a person removed or edited the same nodes) and kept their change",
   [UPDATE_REFUSED_REASON]: "the sync server refused a change as invalid",
   [UNCHECKED]: "the sync server did not confirm that it checks this run's removals against the canvas, so the removal was not sent",
+  [NOT_SYNCED]: "the connection to the canvas had not finished its sync, so the removal was not sent",
 };
 const LOST = "connection lost", LOST_CAUSE = "the connection to the canvas dropped before the sync server confirmed a removal";
 const stopped = (reason: string) => new CanvasWriteRefused(reason, `${CAUSES[reason] ?? LOST_CAUSE}; ${RELOADED}`);
@@ -35,16 +44,19 @@ const ownClock = (copy: Y.Doc, client: number) => Y.decodeStateVector(Y.encodeSt
 type Ack = Pick<WriteMark, "epoch" | "at">;
 const STEP2 = 0;
 const LOST_WRITE: Ack & { lost: true } = { epoch: Infinity, at: STEP2, lost: true };
-/** Whether a message from the sync server is its sync step 1, which the provider answers with its own step 2 at once. */
-function isSyncStep1(data: unknown): boolean {
+/**
+ * Which sync message a message from the sync server is (y-protocols: step 1, which the provider answers with its own
+ * step 2 at once; step 2, the server's answer to the provider's step 1; an update), or -1 for any other message.
+ */
+function syncKind(data: unknown): number {
   const bytes = data instanceof ArrayBuffer ? new Uint8Array(data) : ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : null;
-  if (!bytes) return false;
+  if (!bytes) return -1;
   let pos = 0;
   const varUint = () => { let n = 0, shift = 0; for (;;) { const b = bytes[pos++]; if (b === undefined) return -1; n += (b & 0x7f) * 2 ** shift; shift += 7; if (b < 0x80) return n; } };
   const keyLength = varUint();
-  if (keyLength < 0) return false;
+  if (keyLength < 0) return -1;
   pos += keyLength; // the routing key (the document name)
-  return varUint() === MessageType.Sync && varUint() === messageYjsSyncStep1;
+  return varUint() === MessageType.Sync ? varUint() : -1;
 }
 class CanvasProvider extends HocuspocusProvider {
   /**
@@ -54,8 +66,15 @@ class CanvasProvider extends HocuspocusProvider {
    * next one, where the server would read it without the base it was made on.
    */
   onWithheldRemoval: ((reason: string) => void) | null = null;
-  /** Whether the sync server confirmed, on this connection, that it checks this peer's removals (exactConfirmedMessage). */
+  /**
+   * Whether the sync server confirmed, on this connection, that it checks this peer's removals (exactConfirmedMessage),
+   * settled at the connection's first sync message from the server: the server confirms before it syncs, so a
+   * confirmation after that is not one this connection was made with, and changes nothing.
+   */
   private exactOk = false;
+  private exactSettled = false;
+  /** The server's sync step 2 messages on this connection: each answers a sync step 1 of this provider, in order. */
+  private serverStates = 0;
   /**
    * The sync server acknowledges, in the order they were sent, each update message and the sync step 2 that answers its
    * step 1 (Hocuspocus SyncStatus). Per connection (`epoch`, counted at each sync), the peer counts those messages and
@@ -76,18 +95,24 @@ class CanvasProvider extends HocuspocusProvider {
   get socketOpen(): boolean { return this.configuration.websocketProvider.webSocket?.readyState === WebSocket.OPEN; }
   override send(message: ConstructableOutgoingMessage, args: unknown): void { if (this.socketOpen) super.send(message, args); }
   override startSync(): void {
-    this.epoch++; this.issued = 0; this.acks = 0; this.step2At = null; this.exactOk = false;
+    this.epoch++; this.issued = 0; this.acks = 0; this.step2At = null; this.exactOk = false; this.exactSettled = false; this.serverStates = 0;
     this.from = ownClock(this.document, this.document.clientID); this.after = [];
     super.startSync();
   }
   override onMessage(event: MessageEvent): void {
-    const step1 = isSyncStep1(event.data);
+    const kind = syncKind(event.data), step1 = kind === messageYjsSyncStep1;
+    if (step1 || kind === messageYjsSyncStep2) this.exactSettled = true;
+    // The provider answers the server's step 1 with a step 2 that carries every write of this copy the server lacks,
+    // those made while the connection was down included. On a connection that checks removals it goes right after the
+    // state it was made on, like a removal: taken now, as the provider answers in this same turn.
+    if (step1 && this.exactOk && this.socketOpen && !this.dead) this.sendStateless(exactBaseMessage(Y.snapshot(this.document)));
     super.onMessage(event);
     // the provider answered it with its sync step 2, which the server acknowledges in turn
     if (step1 && this.socketOpen) { this.step2At = ++this.issued; this.after.push(ownClock(this.document, this.document.clientID)); }
+    if (kind === messageYjsSyncStep2) { this.serverStates++; this.emit("serverState", {}); }
   }
   override receiveStateless(payload: string): void {
-    if (readExactConfirmed(payload) === EXACT_REMOVALS) this.exactOk = true;
+    if (!this.exactSettled && readExactConfirmed(payload) === EXACT_REMOVALS) this.exactOk = true;
     super.receiveStateless(payload);
   }
   override decrementUnsyncedChanges(): void {
@@ -100,10 +125,10 @@ class CanvasProvider extends HocuspocusProvider {
     const clock = ownClock(this.document, this.document.clientID);
     if (this.dead) return noteWrite(this.document, { clock, ...LOST_WRITE });
     const removal = !!tr && removesEntry(tr);
-    const live = this.isAuthenticated && this.socketOpen;
-    if (!live || (removal && !this.exactOk)) {
+    const live = this.isAuthenticated && this.socketOpen, held = removal ? this.removalBlock() : null;
+    if (!live || held) {
       noteWrite(this.document, { clock, ...this.unsent() });
-      if (removal) this.onWithheldRemoval?.(live ? UNCHECKED : LOST);
+      if (removal) this.onWithheldRemoval?.(held ?? LOST);
       return;
     }
     // a change of this peer that removes a canvas entry is sent right after the state it was made on (a snapshot: its
@@ -115,8 +140,28 @@ class CanvasProvider extends HocuspocusProvider {
     if (removal) this.removalAt = at;
     noteWrite(this.document, { clock, ...at });
   }
-  /** Whether a removal may go out now: the connection is live and the server confirmed it checks removals. */
-  get exactLive(): boolean { return this.isAuthenticated && this.socketOpen && this.exactOk; }
+  /**
+   * Why a removal may not go out now, or null when it may: the connection is live, its sync has started (so the
+   * provider's step 2 went out with the writes it lacked), and the server confirmed it checks removals.
+   */
+  removalBlock(): string | null {
+    if (!this.isAuthenticated || !this.socketOpen) return LOST;
+    if (!this.exactSettled || this.step2At === null) return NOT_SYNCED;
+    return this.exactOk ? null : UNCHECKED;
+  }
+  /**
+   * Asks the sync server for what it holds (a sync step 1) and returns how many of its step 2 messages answer that one:
+   * once that many arrived, this copy holds everything the server held when it answered.
+   */
+  requestServerState(): { epoch: number; want: number } {
+    const asked = { epoch: this.epoch, want: this.serverStates + 1 };
+    this.forceSync();
+    return asked;
+  }
+  /** Whether this copy holds what the server held when it answered `asked`: a later connection's sync counts too. */
+  answered(asked: { epoch: number; want: number }): boolean {
+    return asked.epoch === this.epoch ? this.serverStates >= asked.want : this.serverStates > 0;
+  }
   /** A write not sent now goes in the sync step 2 of this connection, if that is still to come, or of the next one. */
   private unsent(): Ack { return { epoch: this.step2At === null ? this.epoch : this.epoch + 1, at: STEP2 }; }
   /** The acknowledgement that covers everything this peer wrote so far. */
@@ -185,7 +230,7 @@ async function connect(o: OpenOptions, observe: boolean, timeoutMs: number): Pro
     const t = setTimeout(() => fail(new Error(`could not sync canvas ${o.canvasId} within ${timeoutMs} ms; is the sync server running?`)), timeoutMs);
     const Provider = observe ? ObserveProvider : CanvasProvider;
     provider = new Provider({
-      url: observe ? o.url.replace(/\/+$/, "") + OBSERVE_QUERY : o.url + (o.url.includes("?") ? "&" : "?") + EXACT_QUERY, ...(observe ? { awareness: null } : {}),
+      url: observe ? o.url.replace(/\/+$/, "") + OBSERVE_QUERY : exactUrl(o.url), ...(observe ? { awareness: null } : {}),
       name: o.documentName, token: o.token, document: doc,
       onSynced: ({ state }) => { if (!state) return; if (observe && provider.authorizedScope !== "readonly") return fail(new Error("the sync server did not admit the observer read only")); clearTimeout(t); resolve(); },
       onAuthenticationFailed: () => fail(new Error("the sync server refused the canvas")),
@@ -262,6 +307,26 @@ export class CanvasPeer {
   }
   live(): boolean { return !this.broken && this.provider.socketOpen && this.provider.synced; }
   /**
+   * The current copy once it holds everything the sync server holds now: a sync round trip on the live connection, or
+   * the copy reloaded after a refusal. A call reads this after the server confirmed its writes, to see the writes of
+   * others that the server stored before or with them: the server's broadcast of those can come after this run's
+   * acknowledgement, but its answer to a sync step 1 is read from the document it stores.
+   */
+  async latest(): Promise<Y.Doc> {
+    await this.ready();
+    const p = this.provider, asked = p.requestServerState();
+    await new Promise<void>((resolve, reject) => {
+      const broke = () => { this.onBreak.delete(broke); resolve(); }; // refused: ready() below reloads the copy
+      this.onBreak.add(broke);
+      waitFor(p, ["serverState"], () => p.answered(asked), this.timeoutMs, "the sync server did not answer a request for the canvas").then(
+        () => { this.onBreak.delete(broke); resolve(); },
+        (e) => { this.onBreak.delete(broke); reject(e); },
+      );
+    });
+    if (this.broken) await this.ready();
+    return this.doc;
+  }
+  /**
    * Applies an update the sync server checks as an exact removal: sent at once as its own update message, never in a
    * later sync step 2 (a dropped connection before the server confirms it breaks the peer instead). `doc` must be the
    * copy the update was made from.
@@ -271,7 +336,8 @@ export class CanvasPeer {
     if (doc !== this.doc) throw new ToolError("the canvas copy was reloaded while this change was prepared");
     const p = this.provider;
     if (this.broken || !p.socketOpen || !p.isAuthenticated) throw new ToolError("the connection to the canvas is not live");
-    if (!p.exactLive) throw new ToolError(`${CAUSES[UNCHECKED]}; nothing was removed`);
+    const held = p.removalBlock();
+    if (held) throw new ToolError(`${CAUSES[held] ?? LOST_CAUSE}; nothing was removed`);
     Y.applyUpdate(doc, update, origin);
     p.removalSent();
   }

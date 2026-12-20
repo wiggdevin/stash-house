@@ -19,7 +19,7 @@ export async function remoteMcp(req: Request, body: unknown, config: AgentMcpCon
   const effectiveConfig: AgentMcpConfig = config.scope.type === "library" ? { ...config, outsideAgent: true } : config;
   const server = buildServer({
     config: effectiveConfig, api: access?.api ?? ((path, init) => fetch(config.api + path, { ...init, redirect: "error" })),
-    get canvas() { return peer?.doc ?? null; }, ready: peer ? () => peer.ready() : undefined, flush: peer ? (written) => peer.flush(written) : undefined,
+    get canvas() { return peer?.doc ?? null; }, ready: peer ? () => peer.ready() : undefined, latest: peer ? async () => { await peer.latest(); } : undefined, flush: peer ? (written) => peer.flush(written) : undefined,
     applyExact: peer ? (doc, update, origin) => peer.applyExact(doc, update, origin) : undefined, budget,
   }, undefined, access);
   const names: string[] = registeredTools(effectiveConfig);
