@@ -56,10 +56,14 @@ export function __resetClientBridge(): void {
   ownPushes.length = 0;
   traversal = null;
   leftItem = null;
-  addressSeen = null;
-  committedAddress = null;
-  pushedFrom = null;
-  // As a mounted bridge does: every history write and popstate from here on is seen.
+  nextView = null;
+  viewSeq = 0;
+  nextMarks = false;
+  routes.clear();
+  pageBehind = null;
+  lastCommitData = null;
+  writeDepth = 0;
+  // As a mounted bridge does: the view Next has committed is read, and every history write and popstate from here on is seen.
   watchPage();
 }
 
@@ -345,9 +349,17 @@ const nextFrame = () =>
 // A navigation command is acknowledged as done only once the browser is really there. The wait stays under the
 // server's default 15 s timeout so the browser's own verdict, success or failure, reaches the agent first. A command
 // with a deadline (expiresInMs) never waits past it.
+//
+// Where the page is, and which navigation got it there, is judged by what Next has committed, which Next records itself
+// (see NextView): an address alone proves neither what Next rendered nor which navigation committed. A navigation a
+// command pushes is owned from its push until Next is seen to commit it or something else in its place (see
+// InFlightNavigation); one a command gives up on is discarded, and still owned until Next is seen to commit the view
+// the discard restored.
 const DEFAULT_NAVIGATION_VERIFY_MS = 8000;
 const MAX_NAVIGATION_VERIFY_MS = 60_000;
 const VERIFY_POLL_MS = 25;
+/** How long a failure's acknowledgement waits to see Next commit a discard before it says the push may still land. */
+const DISCARD_CONFIRM_MS = 1000;
 
 /** Bumped by every navigation-type command when it acts. A command that sees a newer epoch has been superseded. */
 let navigationEpoch = 0;
@@ -367,30 +379,30 @@ function act(turn: number): number {
 }
 
 /**
- * The newest navigation pushed by a command, until its command settles. Next keeps only the newest pending navigation.
- * `from`: the address when it was pushed. `itemId`: the item an item route shows in the modal, or null.
+ * The newest navigation pushed by a command (or a close's replace), from its push until Next is seen to commit it or
+ * something else. Next keeps only its newest navigation and commits nothing older, so the first commit Next makes after
+ * the push decides (see observeCommit): at the push's address it landed, anywhere else it is gone. Until then Next has it
+ * pending. A command that gives up on it discards it, and it stays tracked until the discard is seen to commit.
  */
 interface InFlightNavigation {
   readonly epoch: number;
+  /** The address pushed, fragment included. */
   readonly target: URL;
-  readonly from: URL | null;
+  /** The item an item route shows in the modal, or null. */
   readonly itemId: string | null;
   /** Its order among this tab's navigations (see navigationSeq). */
   readonly seq: number;
+  /** The newest commit when it was pushed (see viewSeq): only a later one is its own, or one that took its place. */
+  readonly startSeq: number;
+  /** Its command has already failed, but the push was kept because what Next has pending may be the person's (see settle). */
+  lingering?: boolean;
   /**
-   * A close's replace to the address the tab shows, to take down an item view Next shows there (see showAddress). Next
-   * may already have that address committed, so it has landed only once no item view is mounted.
+   * Set once the bridge has made Next drop it (see discardPendingNavigation). `key`: the tree of the view restored in
+   * its place, when known. `sure`: whether that view is known, so the discard cannot let this push render after all.
    */
-  readonly closesView?: boolean;
-  /** Its command has already failed, but the push was kept because it may be the person's turn (see settle). */
-  readonly lingering?: boolean;
-  /**
-   * Set once the page has shown something Next cannot show with this push still pending: the push landed, or another
-   * address was committed. It stays set, so a page that comes back to `from` afterwards does not make it pending again.
-   */
-  gone?: boolean;
-  /** Set once the page has shown the push's exact address, query included. */
-  reached?: boolean;
+  discard?: { readonly key: string | null; readonly sure: boolean };
+  /** "landed": Next committed it. "gone": Next committed something else first. Null while Next may still have it pending. */
+  outcome: "landed" | "gone" | null;
 }
 let inFlight: InFlightNavigation | null = null;
 
@@ -406,9 +418,9 @@ let inFlight: InFlightNavigation | null = null;
  */
 let lastOtherNavigationSeq = 0;
 /**
- * Orders the navigations this tab sees: each push by a command and each other navigation (every popstate, a close's own
- * traversal included) takes the next number. Clock time cannot order them: a traversal's popstate and the push it lets
- * go can share a millisecond.
+ * Orders the navigations this tab sees: each push by a command and each other navigation (every popstate with state, a
+ * close's own traversal included) takes the next number. Clock time cannot order them: a traversal's popstate and the
+ * push it lets go can share a millisecond.
  */
 let navigationSeq = 0;
 const noteOtherNavigation = () => {
@@ -424,9 +436,6 @@ let watchedFetch: typeof fetch | null = null;
 const ownPushes: { readonly target: URL; readonly at: number }[] = [];
 const OWN_PUSH_MAX = 16;
 const OWN_PUSH_REQUEST_MS = 5_000;
-
-/** The event workspace-context.ts dispatches after every history pushState and replaceState. */
-const LOCATION_CHANGE_EVENT = "stash:location-change";
 
 /** Headers that mark a request with `rsc` as something other than a navigation: a prefetch, a server action, HMR. */
 const NOT_NAVIGATION_HEADERS = ["next-router-prefetch", "next-router-segment-prefetch", "next-action", "next-hmr-refresh"];
@@ -462,14 +471,70 @@ function noteNavigationRequest(target: URL | null): void {
     return;
   }
   const nav = inFlight;
-  if (nav !== null && !nav.gone && at(nav.target)) return;
+  if (nav !== null && nav.outcome === null && at(nav.target)) return;
   if (at(currentUrl())) return;
   noteOtherNavigation();
 }
 
+// ---------- what Next has committed ----------
+/** Next's mark on the history entries its router writes, and the key under which it keeps the view's state there. */
+const NEXT_MARK = "__NA";
+const NEXT_STATE = "__PRIVATE_NEXTJS_INTERNALS_TREE";
+
 /**
- * Watches for navigations that are not the bridge's own and for every address the page commits (see observeAddress).
- * The listeners go on once per tab; the request watch goes back on whenever something has replaced fetch since.
+ * A view Next has committed. Next writes history on every commit it renders (its HistoryUpdater: pushState for a push
+ * to another address, replaceState otherwise), with its mark and the view's internal state ({tree, renderedSearch}) as
+ * a fresh object. That write is what says a navigation committed, and which one.
+ *
+ * Nothing else is a commit. A history write from the app (or the bridge) makes Next restore a view at the address
+ * written, and Next copies its mark and the current entry's state object into that write: it restores the tree in that
+ * state, or, at an entry without one (a fragment link made it), keeps the tree of its newest state, which may be a
+ * navigation still pending. Either way the restore commits afterwards, as a write of its own. A popstate is not one
+ * either: Next restores the entry (one it made) and commits that afterwards, or ignores it (an entry a fragment link
+ * made, even on another route). So the address a view shows content for (`route`) is not always the address it was
+ * committed at: a restore can commit one view's tree at another's address. The bridge knows the route of every tree
+ * it has seen Next navigate to (see routes).
+ *
+ * On a page without any mark of Next's (no Next router), each history write and each popstate with state is taken as
+ * the commit of its address, which is all there is to go by.
+ */
+interface NextView {
+  /** The address committed: path, query and fragment. */
+  readonly href: string;
+  /** The address whose content the view shows: path and query. */
+  readonly route: string;
+  /** Next's internal state of the view, as it wrote it; null when not known. */
+  readonly state: unknown;
+  /** Its order among commits (see viewSeq). */
+  readonly seq: number;
+}
+let nextView: NextView | null = null;
+/** Numbers the commits the bridge has seen, so a push can tell a commit after it from one before. */
+let viewSeq = 0;
+/** Whether the page has shown any mark of Next's: from then on only Next's own writes count as commits. */
+let nextMarks = false;
+/** The route of each tree Next has committed by navigating to it (where the address is the route), newest last. */
+const routes = new Map<string, string>();
+const ROUTES_MAX = 200;
+/**
+ * The page the current view was pushed over: the address of the entry Next's last push commit was pushed from
+ * (fragment included), or, when the view there was an item view too, the page that one was pushed over. A replace keeps
+ * it (the entry behind stays), a traversal loses it. Without the Navigation API, a close shows this page rather than go
+ * back (see Traversal).
+ */
+let pageBehind: string | null = null;
+/** The bridge's own writes that carry Next's mark (see discardPendingNavigation): never a commit. */
+const ownWrites = new WeakSet<object>();
+/** The last commit seen, so a commit seen by two of the bridge's wrappers counts once. */
+let lastCommitData: object | null = null;
+/** How many of the bridge's history wrappers are running: a write without Next's mark counts only at the outermost. */
+let writeDepth = 0;
+let watchedPush: History["pushState"] | null = null;
+let watchedReplace: History["replaceState"] | null = null;
+
+/**
+ * Watches for navigations that are not the bridge's own, and for every commit of Next's (see NextView). The listener
+ * goes on once per tab; the request and history watches go back on whenever something has replaced them since.
  */
 function watchPage(): void {
   if (typeof window === "undefined") return;
@@ -486,7 +551,6 @@ function watchPage(): void {
     watchedFetch = watched;
     globalThis.fetch = watched;
   }
-  // Every history write, the app's own and Next's: what Next has committed, and the entry a push left behind.
   if (window.history.pushState !== watchedPush) {
     watchedPush = watchHistoryWrite(window.history.pushState, true);
     window.history.pushState = watchedPush;
@@ -495,72 +559,141 @@ function watchPage(): void {
     watchedReplace = watchHistoryWrite(window.history.replaceState, false);
     window.history.replaceState = watchedReplace;
   }
-  if (committedAddress === null) committedAddress = locationAddress();
-  if (addressSeen === null) noteHistory();
+  initView();
   if (watchingPage) return;
   watchingPage = true;
   window.addEventListener("popstate", notePopstate, { capture: true, passive: true });
-  window.addEventListener("popstate", observeAddress, { capture: true, passive: true });
-  window.addEventListener(LOCATION_CHANGE_EVENT, observeAddress);
 }
 
 /** The address the tab shows: path and query, without the fragment. */
 const locationAddress = () => `${window.location.pathname}${window.location.search}`;
+/** The address the tab shows, fragment included. */
+const locationHref = () => `${window.location.pathname}${window.location.search}${window.location.hash}`;
 
-/** The address the tab showed at the last history write or popstate the bridge saw. */
-let addressSeen: string | null = null;
-/**
- * The address Next has committed: the one its view belongs to. Next writes history on every commit (its own pushState
- * or replaceState), and a history write from the app is synced to Next as a restore at that address, so every write
- * sets it; so does a popstate with state, which Next restores. A popstate without state does not: it reaches an entry a
- * fragment link made, which Next ignores (it acts only on entries it made), so after a traversal to such an entry on
- * another route the tab shows one address while Next still shows, and has pending, what it had before.
- */
-let committedAddress: string | null = null;
-/**
- * The address of the entry before the current one, known only from a history push until the next popstate: a push
- * leaves the entry the tab was on behind it, and only a traversal or a fragment link (both fire a popstate) changes
- * which entry is current. A replace changes the current entry, not the one behind.
- */
-let pushedFrom: string | null = null;
-let watchedPush: History["pushState"] | null = null;
-let watchedReplace: History["replaceState"] | null = null;
-function noteHistory(): void {
-  addressSeen = locationAddress();
+/** The view Next has committed when the bridge starts watching: the current entry's, as Next wrote it. */
+function initView(): void {
+  if (nextView !== null) return;
+  const state: unknown = window.history.state;
+  const marked = isRecord(state) && state[NEXT_MARK] === true;
+  if (marked) nextMarks = true;
+  const internals = marked ? (state[NEXT_STATE] ?? null) : null;
+  nextView = { href: locationHref(), route: routeOf(internals, false), state: internals, seq: viewSeq };
 }
-function watchHistoryWrite(inner: History["pushState"], adds: boolean): History["pushState"] {
+
+function watchHistoryWrite(inner: History["pushState"], pushes: boolean): History["pushState"] {
   return function watchedHistoryWrite(...args: Parameters<History["pushState"]>) {
-    const from = locationAddress();
-    const out = inner.apply(window.history, args);
+    let before: unknown = null;
+    let from = "";
     try {
-      noteHistory();
-      committedAddress = addressSeen;
-      if (adds) pushedFrom = from;
+      before = window.history.state;
+      from = locationHref();
+    } catch {
+      // Read for the watch only.
+    }
+    writeDepth++;
+    try {
+      inner.apply(window.history, args);
+    } finally {
+      writeDepth--;
+    }
+    try {
+      noteHistoryWrite(args[0], before, pushes, from);
     } catch {
       // Never let the watch break a history write.
     }
-    return out;
   };
 }
 
 /**
- * A popstate. Next acts only on one with state: it restores that entry, dropping whatever navigation it has pending, so
- * that is a navigation the bridge did not push (the bridge's own close going back included), and Next's view now
- * belongs to that address. One without state comes from an entry a fragment link made, which Next ignores: following
- * such a link, or a traversal to such an entry, even one on another route. It leaves Next's view and its pending
- * navigation as they were, so it does not count, and the committed address stays. Either way the entry behind the
- * current one is no longer known.
+ * Takes in a history write, just made. One with Next's mark is Next's commit unless it is the bridge's own, or Next only
+ * copied the current entry's state into a write of the app's (the state object is the entry's, `before`, not a fresh
+ * one). A write without the mark commits nothing on a page of Next's; on a page without Next it is all there is.
+ */
+function noteHistoryWrite(data: unknown, before: unknown, pushes: boolean, from: string): void {
+  if (isRecord(data) && data[NEXT_MARK] === true) {
+    if (ownWrites.has(data) || data === lastCommitData) return;
+    const internals = data[NEXT_STATE];
+    if (internals !== undefined && isRecord(before) && before[NEXT_STATE] === internals) return;
+    lastCommitData = data;
+    nextMarks = true;
+    noteCommit(pushes, internals ?? null, from);
+    return;
+  }
+  if (!nextMarks && writeDepth === 0) noteCommit(pushes, null, from);
+}
+
+/** A commit of Next's at the address the tab now shows; a push's was pushed from the entry at `from`. */
+function noteCommit(pushed: boolean, state: unknown, from: string): void {
+  const prev = nextView;
+  const view: NextView = { href: locationHref(), route: routeOf(state, pushed), state, seq: ++viewSeq };
+  if (pushed) pageBehind = prev === null || from === "" ? null : isItemAddress(prev.route) ? pageBehind : from;
+  nextView = view;
+  if (inFlight !== null) observeCommit(inFlight, view);
+}
+
+/**
+ * The route a view with this state shows, now that it is committed at the address the tab shows. A push commit is a
+ * navigation, so its route is that address, and it is learned for its tree. Any other commit may be a restore of a tree
+ * at another address (see NextView): it shows the route learned for that tree, if there is one; a tree not seen before
+ * is taken to be at the address the tab shows.
+ */
+function routeOf(state: unknown, navigated: boolean): string {
+  const here = locationAddress();
+  const key = treeKey(state);
+  if (key === null) return here;
+  const known = routes.get(key);
+  if (known !== undefined && !navigated) return known;
+  routes.delete(key);
+  routes.set(key, here);
+  if (routes.size > ROUTES_MAX) routes.delete(routes.keys().next().value!);
+  return here;
+}
+
+/** A view's tree and the query it was rendered with, from Next's internal state, as text; null when there is none. */
+function treeKey(state: unknown): string | null {
+  if (!isRecord(state) || state.tree === undefined) return null;
+  try {
+    return JSON.stringify([state.tree, state.renderedSearch ?? null]) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function isItemAddress(address: string): boolean {
+  const url = parseHref(address);
+  return url !== null && itemRouteId(url) !== null;
+}
+
+/**
+ * A popstate. One with state is a traversal to an entry Next made: Next restores it, dropping whatever navigation it
+ * has pending, so it is a navigation the bridge did not push (a close's own traversal included); Next's commit of it
+ * follows. One without state comes from an entry a fragment link made, which Next ignores: following such a link, or a
+ * traversal to such an entry, even one on another route. It leaves Next's view and its pending navigation as they were.
  */
 function notePopstate(event: Event): void {
   const state = (event as PopStateEvent).state as unknown;
-  const before = addressSeen;
-  noteHistory();
-  pushedFrom = null;
   if (state !== null && state !== undefined) {
-    committedAddress = addressSeen;
     noteOtherNavigation();
+    pageBehind = null;
+    if (!nextMarks) noteCommit(false, null, "");
   }
-  traversal?.onPopstate(state, before);
+  traversal?.onPopstate(state);
+}
+
+/** Whether Next's view shows the address the tab shows: false after a traversal or a write Next has not committed. */
+const shownIsCommitted = () => nextView === null || nextView.route === locationAddress();
+
+/**
+ * The first commit after a push decides it: at the push's address (fragment included) the push landed, anywhere else
+ * it is gone, since Next keeps only its newest navigation. After a discard, the commit of the view the discard restored
+ * is the discard's, even at the push's own address: Next restores at the address the tab shows, which may be that one.
+ */
+function observeCommit(nav: InFlightNavigation, view: NextView): void {
+  if (nav.outcome !== null || view.seq <= nav.startSeq) return;
+  const at = parseHref(view.href);
+  const atTarget = at !== null && samePath(at, nav.target) && sameQuery(at, nav.target) && at.hash === nav.target.hash;
+  const restored = nav.discard !== undefined && (nav.discard.key === null ? !nextMarks : nav.discard.key === treeKey(view.state));
+  nav.outcome = atTarget && !restored ? "landed" : "gone";
 }
 
 /** A navigation the bridge did not push has started since `nav` was pushed, so what Next has pending may be that one. */
@@ -570,24 +703,21 @@ const otherNavigationSince = (nav: InFlightNavigation) => lastOtherNavigationSeq
  * The history traversal a close_modal started, from then until Next has applied it. Next applies a traversal only when
  * its popstate arrives, a moment after it starts (39 ms in the browser, later on a busy tab), and the traversal drops
  * whatever navigation Next has pending then. So while one is outstanding, no command that navigates or closes acts:
- * each waits for it (traversalOver), and one whose own wait or deadline runs out first is refused with nothing
+ * each waits for it (earlierNavigationOver), and one whose own wait or deadline runs out first is refused with nothing
  * changed, since its push could be dropped.
  *
  * The traversal is owned apart from its command, which may have been answered long before (it timed out, or its run
  * was stopped). It ends only when it is known to have been applied, or known not to happen, never on a timer: a later
  * back would undo whatever had acted meanwhile.
- * - With the Navigation API (Chrome, Edge, Firefox 147 and Safari 26.2 on), the close goes by its key to the entry the
- *   item view was opened from (navigation.traverseTo): the nearest earlier one at another address, so an entry only a
- *   fragment change made is passed over. It is applied when that traversal commits there and its popstate has come;
- *   one that throws, is cancelled, or commits anywhere else, does not happen. Entries added meanwhile (a fragment
- *   change, say) change nothing: the key names the entry.
- * - Without it, a popstate does not say which entry it came from, so the close goes back only when it can see that back
- *   happen: when the entry behind is known (the item view was opened by a push, and no popstate has come since, see
- *   pushedFrom) and is at another address. It calls router.back() (one that throws does not happen), and the back is
- *   applied at the first popstate with state, or without state at another address. A popstate without state at the
- *   same address is never taken for it: following a fragment link fires one, with or without a new entry
- *   (location.replace, or a full history), and so would a back between two fragments of one page, which the close
- *   never makes. With the entry behind unknown, or at the same address, the close does not go back at all.
+ *
+ * A close goes back only with the Navigation API (Chrome, Edge, Firefox 147 and Safari 26.2 on), the one way to know
+ * which entry a traversal reached: by its key, to the entry the item view was opened from (navigation.traverseTo), the
+ * nearest earlier one at another address, so an entry only a fragment change made is passed over. It is applied when
+ * that traversal commits there and its popstate has come; one that throws, is cancelled, or commits anywhere else, does
+ * not happen. Entries added meanwhile (a fragment change, say) change nothing: the key names the entry. Without the API
+ * a popstate does not say which entry it came from, so a close never goes back: it shows the page the item view was
+ * opened over (see pageBehind), a navigation of its own that Next is seen to commit.
+ *
  * Once applied at an entry Next made, the item view the back left is remembered until it has unmounted (see leftItem),
  * so a later close never takes that view for one still open and goes back again. At an entry a fragment link made, Next
  * ignores the traversal and keeps showing the item view: the close then shows the page at that address instead (see
@@ -603,8 +733,8 @@ interface Traversal {
   reachedNextEntry: boolean;
   /** Resolves when ownership ends: applied, or known not to happen. */
   readonly done: Promise<TraversalOutcome>;
-  /** Called with each popstate while it is outstanding, and the address the tab showed just before it. */
-  readonly onPopstate: (state: unknown, before: string | null) => void;
+  /** Called with each popstate while it is outstanding. */
+  readonly onPopstate: (state: unknown) => void;
 }
 let traversal: Traversal | null = null;
 
@@ -617,14 +747,14 @@ let leftItem: string | null = null;
 
 /**
  * Whether the item view a close's back has left is still shown somewhere other than that item's own route. It is
- * forgotten once that view is gone (any later navigation by Next unmounts it), or once the address is that item's own
+ * forgotten once that view is gone (any later navigation by Next unmounts it), or once the tab shows that item's own
  * route (the back reached another entry of the same item, whose view stays). A navigation meanwhile does not forget
  * it: the view on screen is still the one going away.
  */
 function leftViewShown(): boolean {
   const item = leftItem;
   if (item === null) return false;
-  const here = currentUrl();
+  const here = parseHref(locationAddress());
   if (mountedItemView(item) !== "modal" || (here !== null && itemRouteId(here) === item)) {
     leftItem = null;
     return false;
@@ -635,9 +765,9 @@ function leftViewShown(): boolean {
 /**
  * Whether the item view shown belongs to another address than the one the tab shows: the modal shows an item, and the
  * address is not that item's route. Next commits an item view only at its item's route and unmounts it with any other
- * commit, so this means Next has not committed the address the tab shows: a traversal reached an entry a fragment link
- * made, which Next ignores. Going back from here would go back from that entry, not from the item view; showing the
- * page at the address the tab shows (a replace navigation there) closes the view instead.
+ * navigation, so this means Next has not committed the address the tab shows: a traversal reached an entry a fragment
+ * link made, which Next ignores. Going back from here would go back from that entry, not from the item view; showing
+ * the page at the address the tab shows (a replace navigation there) closes the view instead.
  */
 function viewBehindAddress(): boolean {
   const shown = modalItemId();
@@ -647,12 +777,13 @@ function viewBehindAddress(): boolean {
 }
 
 /**
- * What a close's applied back shows: "closed" once no item view is mounted, "open" once the address it reached shows
- * its own item view, null while the view it left is still going away.
+ * What a close's applied back shows, once Next has committed the entry it reached: "closed" when no item view is
+ * mounted, "open" when that entry is an item route showing its own item view, null while either is still to come.
  */
 function viewAfterBack(): "closed" | "open" | null {
+  if (!shownIsCommitted()) return null;
   if (!isItemModalOpen()) return "closed";
-  const here = currentUrl();
+  const here = parseHref(locationAddress());
   const id = here === null ? null : itemRouteId(here);
   return id !== null && mountedItemView(id) === "modal" ? "open" : null;
 }
@@ -696,20 +827,17 @@ function entryBefore(entries: readonly NavigationEntryLike[], current: Navigatio
   return undefined;
 }
 
-/**
- * Starts going back from the item view, and owns the traversal from now on. Nothing is started for "no_entry" (there is
- * no earlier entry of this document to go back to) or for "unverifiable" (without the Navigation API, the entry behind
- * is not known to be at another address, so the back could not be seen to happen: see Traversal).
- */
-function startTraversal(router: CommandRouterLike): Traversal | "no_entry" | "unverifiable" {
-  watchPage();
-  noteHistory();
-  const api = navigationApi();
-  const current = api?.currentEntry ?? null;
-  const target = api && current ? entryBefore(api.entries(), current) : undefined;
-  if (api && current && (!target || !target.sameDocument)) return "no_entry";
-  const viaApi = api !== null && current !== null && target !== undefined;
-  if (!viaApi && (pushedFrom === null || pushedFrom === locationAddress())) return "unverifiable";
+/** Whether two absolute addresses are the same, fragment included. */
+function sameEntryUrl(a: string, b: string): boolean {
+  try {
+    return new URL(a).href === new URL(b).href;
+  } catch {
+    return a === b;
+  }
+}
+
+/** Starts going back from the item view to `target`, and owns the traversal from now on (see Traversal). */
+function startTraversal(api: NavigationLike, target: NavigationEntryLike): Traversal {
   let resolve!: (outcome: TraversalOutcome) => void;
   const done = new Promise<TraversalOutcome>((r) => (resolve = r));
   let ended = false;
@@ -737,47 +865,33 @@ function startTraversal(router: CommandRouterLike): Traversal | "no_entry" | "un
     applied: false,
     reachedNextEntry: false,
     done,
-    onPopstate: (state, before) => {
-      if (viaApi) {
-        // The traversal's own popstate comes with its commit; whichever is seen second applies it.
-        popped = true;
-        poppedState = state;
-        if (committed) end("applied", state);
-        return;
-      }
-      // Without the Navigation API a popstate does not say which entry it came from. One with state is a traversal
-      // (Next made that entry). One without state that changed the address is a traversal too, since a fragment link
-      // keeps the address. One without state at the same address is never taken for the back (see Traversal). A
-      // person's own back or forward in that time is taken as the close's; the close then reports what the page shows.
-      if ((state !== null && state !== undefined) || (before !== null && locationAddress() !== before)) end("applied", state);
+    onPopstate: (state) => {
+      // The traversal's own popstate comes with its commit; whichever is seen second applies it. A popstate at another
+      // address is not its own: a fragment link followed meanwhile, which only changes the fragment of the item view's
+      // address, never reaches the entry the traversal is for, at another address (see entryBefore).
+      if (target.url !== null && !sameEntryUrl(window.location.href, target.url)) return;
+      popped = true;
+      poppedState = state;
+      if (committed) end("applied", state);
     },
   };
   traversal = t;
-  if (viaApi) {
-    let going: { committed: Promise<unknown>; finished: Promise<unknown> };
-    try {
-      going = api.traverseTo(target.key);
-    } catch {
-      end("not_applied");
-      return t;
-    }
-    void Promise.resolve(going.finished).catch(() => undefined);
-    void Promise.resolve(going.committed).then(
-      () => {
-        if (api.currentEntry?.key !== target.key) return end("not_applied");
-        committed = true;
-        if (popped) end("applied", poppedState);
-      },
-      () => end("not_applied"),
-    );
-  } else {
-    try {
-      router.back();
-    } catch {
-      // Nothing was started, so nothing is owned.
-      end("not_applied");
-    }
+  let going: { committed: Promise<unknown>; finished: Promise<unknown> };
+  try {
+    going = api.traverseTo(target.key);
+  } catch {
+    end("not_applied");
+    return t;
   }
+  void Promise.resolve(going.finished).catch(() => undefined);
+  void Promise.resolve(going.committed).then(
+    () => {
+      if (api.currentEntry?.key !== target.key) return end("not_applied");
+      committed = true;
+      if (popped) end("applied", poppedState);
+    },
+    () => end("not_applied"),
+  );
   return t;
 }
 
@@ -808,6 +922,39 @@ async function waitWhile(holds: () => boolean, limits: VerifyLimits): Promise<Tr
     if (pastDeadline(limits.expiresAt)) return "expired";
     if (Date.now() >= limits.waitUntil) return "timeout";
     await pause(VERIFY_POLL_MS, limits.signal);
+  }
+}
+
+/** What an earlier command still owns, which a command that navigates or closes waits out before it acts. */
+type EarlierNavigation = { readonly waited: TraversalWait; readonly on: "traversal" | "discard" | null };
+
+/** Whether an earlier command owns a navigation Next has yet to settle (see earlierNavigationOver). */
+const earlierNavigationOwned = () => traversal !== null || discardOutstanding();
+/**
+ * Nothing to wait for. A command that finds nothing owned goes on in the same task it was received in, never after an
+ * await: a close received just before another command starts its traversal before that one can act.
+ */
+const NOTHING_EARLIER: EarlierNavigation = { waited: "over", on: null };
+
+/**
+ * Waits until no earlier command owns a navigation Next has yet to settle: a close's traversal (see Traversal), or a
+ * discard Next has not been seen to commit (see discardPendingNavigation). Acting before then, the command's own push
+ * could be dropped by that traversal, or a commit of that discard taken for its push's.
+ */
+async function earlierNavigationOver(limits: VerifyLimits): Promise<EarlierNavigation> {
+  for (;;) {
+    const t = traversal;
+    if (t !== null) {
+      const waited = await traversalOver(t, limits);
+      if (waited !== "over") return { waited, on: "traversal" };
+      continue;
+    }
+    if (discardOutstanding()) {
+      const waited = await waitWhile(discardOutstanding, limits);
+      if (waited !== "over") return { waited, on: "discard" };
+      continue;
+    }
+    return { waited: "over", on: null };
   }
 }
 
@@ -849,13 +996,13 @@ function parseHref(href: string): URL | null {
 }
 
 /**
- * The address the page is at as far as Next is concerned: the one it has committed (see committedAddress), which is the
- * address the tab shows except after a traversal to an entry a fragment link made on another route. Arrival, a push
- * still pending or gone, and the board filters apply to are all judged by it.
+ * The page as far as Next is concerned: the route of the view it has committed (see NextView), which is the address the
+ * tab shows except after a traversal or a history write Next has not committed. Arrival and the board filters apply to
+ * are judged by it.
  */
 function currentUrl(): URL | null {
   if (typeof window === "undefined") return null;
-  return parseHref(committedAddress ?? locationAddress());
+  return parseHref(nextView?.route ?? locationAddress());
 }
 
 function displayLocation(url: URL | null): string | null {
@@ -864,7 +1011,7 @@ function displayLocation(url: URL | null): string | null {
 
 /** The tab's address with its fragment. */
 function displayAddress(): string | null {
-  return typeof window === "undefined" ? null : `${window.location.pathname}${window.location.search}${window.location.hash}`;
+  return typeof window === "undefined" ? null : locationHref();
 }
 
 function normalizePathname(pathname: string): string {
@@ -927,7 +1074,6 @@ const pastDeadline = (expiresAt: number | null) => expiresAt !== null && Date.no
 async function awaitState(matches: () => boolean, epoch: number, limits: VerifyLimits): Promise<VerifyOutcome> {
   await nextFrame();
   for (;;) {
-    observeAddress();
     if (epoch !== navigationEpoch) return "superseded";
     if (limits.signal?.aborted) return "cancelled";
     if (pastDeadline(limits.expiresAt)) return "expired";
@@ -966,154 +1112,154 @@ interface NavigationStart {
   readonly options?: { scroll?: boolean };
   /** Replace the current entry (router.replace) rather than push one. */
   readonly replace?: boolean;
-  /** See InFlightNavigation.closesView. */
-  readonly closesView?: boolean;
   /** The item the address shows in the modal; by default read from an item route. */
   readonly itemId?: string | null;
   /** The command's turn, when it claimed one before an await. */
   readonly turn?: number;
 }
 
-/** Pushes a command's navigation and makes it the newest one: older commands still waiting are superseded. */
+/**
+ * Pushes a command's navigation and makes it the newest one: older commands still waiting are superseded. A router call
+ * that throws has pushed nothing, so the command has not acted: everything is as it was, and the error goes to the
+ * command (a client_error), never past it.
+ */
 function startNavigation(router: CommandRouterLike, target: string, expected: URL, start: NavigationStart = {}): number {
   watchPage();
+  const before = { epoch: navigationEpoch, newestActed, inFlight, ownPushes: ownPushes.length };
   const epoch = act(start.turn ?? claimTurn());
-  inFlight = {
+  const nav: InFlightNavigation = {
     epoch,
     target: expected,
-    from: currentUrl(),
     itemId: start.itemId !== undefined ? start.itemId : itemRouteId(expected),
     seq: ++navigationSeq,
-    ...(start.closesView === true ? { closesView: true } : {}),
+    startSeq: viewSeq,
+    outcome: null,
   };
+  inFlight = nav;
   const requested = parseHref(target);
   if (requested !== null) {
     ownPushes.push({ target: requested, at: Date.now() });
     if (ownPushes.length > OWN_PUSH_MAX) ownPushes.shift();
   }
-  if (start.replace === true && router.replace) {
-    if (start.options) router.replace(target, start.options);
-    else router.replace(target);
-  } else if (start.options) router.push(target, start.options);
-  else router.push(target);
+  try {
+    if (start.replace === true && router.replace) {
+      if (start.options) router.replace(target, start.options);
+      else router.replace(target);
+    } else if (start.options) router.push(target, start.options);
+    else router.push(target);
+  } catch (err) {
+    navigationEpoch = before.epoch;
+    newestActed = before.newestActed;
+    if (inFlight === nav) inFlight = before.inFlight;
+    if (requested !== null && ownPushes.length > before.ownPushes) ownPushes.pop();
+    throw err;
+  }
   return epoch;
 }
 
 const sameAddress = (a: URL, b: URL) => samePath(a, b) && a.search === b.search;
 
+/** What became of a command's push when the command had its answer (see settle). */
+interface Settlement {
+  /** The push was kept, not discarded: what Next has pending may be another navigation's, so it may still land. */
+  readonly kept: boolean;
+  /** The push was discarded, and is still owned until Next commits the view restored in its place. */
+  readonly discarded: InFlightNavigation | null;
+}
+const SETTLED: Settlement = { kept: false, discarded: null };
+
 /**
- * The command that pushed `epoch` has its answer: its navigation no longer counts as pending. After a wait that failed
- * (timeout, expired, or the run stopped) with the page still where it was when the push was made, Next may still be
- * loading it (it has no navigation timeout), so the push is discarded: a command acknowledged as failed, or of a run
- * that was stopped, cannot land afterwards. A page that
- * moved anywhere since the push, to the target or elsewhere, has nothing of this command left pending, even if it has
- * come back since. A superseded command's entry is
- * already gone (a newer command replaced or cleared it), so this never touches a newer one.
+ * The command that pushed `epoch` has its answer: its navigation no longer counts as its own. After a wait that failed
+ * (timeout, expired, or the run stopped) with the push still pending, Next may still be loading it (it has no
+ * navigation timeout), so it is discarded at once: a command acknowledged as failed, or of a run that was stopped, cannot
+ * land afterwards. A push Next has already committed, or dropped for something else, has nothing left to discard. A
+ * superseded command's push is already a newer one's to settle, or gone.
  *
  * If another navigation has started since the push (the person followed a link, used a hotkey or form that navigates,
- * or went back), what Next has pending may be that one, so nothing is discarded. Returns true then: the failure ack
- * says the command's navigation may still land. A key or click that starts no navigation changes nothing here.
+ * or went back), what Next has pending may be that one, so nothing is discarded: the push is kept, still tracked, and
+ * the failure ack says it may still land. A key or click that starts no navigation changes nothing here.
  */
-function settle(epoch: number, outcome: VerifyOutcome): boolean {
-  if (inFlight?.epoch !== epoch) return false;
+function settle(epoch: number, outcome: VerifyOutcome): Settlement {
   const nav = inFlight;
-  inFlight = null;
-  if (outcome !== "timeout" && outcome !== "expired" && outcome !== "cancelled") return false;
-  const now = currentUrl();
-  if (!nav.from || !now || !stillPending(nav, now) || !sameAddress(now, nav.from)) return false;
+  if (nav === null || nav.epoch !== epoch) return SETTLED;
+  // Already handed over: discarded by a newer command, or kept.
+  if (nav.discard !== undefined || nav.lingering) return SETTLED;
+  if ((outcome !== "timeout" && outcome !== "expired" && outcome !== "cancelled") || nav.outcome !== null) {
+    inFlight = null;
+    return SETTLED;
+  }
   if (otherNavigationSince(nav)) {
     // Still tracked, so a later close or page open does not report a state this push may yet undo.
-    const kept: InFlightNavigation = { ...nav, lingering: true };
-    inFlight = kept;
-    forgetWhenSettled(kept);
-    return true;
+    nav.lingering = true;
+    forgetWhenSettled(nav);
+    return { kept: true, discarded: null };
   }
-  discardPendingNavigation();
-  return false;
+  discardPendingNavigation(nav);
+  forgetWhenSettled(nav);
+  return { kept: false, discarded: nav };
 }
 
+/**
+ * Whether a settled push may still land, once a failure is to be acknowledged: it was kept, or it was discarded and Next
+ * has not been seen to commit the restored view within a moment (or committed the push after all), or the view the
+ * discard restored was not known (see discardPendingNavigation).
+ */
+async function mayStillLandAfter(settled: Settlement, signal?: AbortSignal): Promise<boolean> {
+  if (settled.kept) return true;
+  const nav = settled.discarded;
+  if (nav === null) return false;
+  const until = Date.now() + DISCARD_CONFIRM_MS;
+  while (nav.outcome === null && Date.now() < until && !signal?.aborted) await pause(VERIFY_POLL_MS, signal);
+  return !discardSeen(nav);
+}
+
+/** A discard of `nav` that Next has committed, and that restored a known view in its place. */
+const discardSeen = (nav: InFlightNavigation) => nav.outcome === "gone" && nav.discard?.sure === true;
+
 const mayLand = (yes: boolean) => (yes ? { mayStillLand: true } : {});
+
+/** In a failure: the address the tab shows, where Next's view is at another (see shownIsCommitted). */
+const shownElsewhere = () => (typeof window === "undefined" || shownIsCommitted() ? {} : { shownAddress: locationHref() });
 
 function itemRouteId(url: URL): string | null {
   return /^\/i\/([^/]+)$/.exec(normalizePathname(unscopedPath(url.pathname)))?.[1] ?? null;
 }
 
 /**
- * A command's navigation that has not landed: Next has it pending. An item open has landed once its item shows in the
- * modal, not when the address matches: on a full item page the address is already the item's.
+ * A command's navigation that Next may still have pending: one it has not been seen to commit, or to drop for something
+ * else. A kept or discarded one that has settled since is forgotten here.
  */
-function pendingNavigation(here: URL | null): InFlightNavigation | null {
-  if (inFlight === null || here === null) return null;
-  if (!stillPending(inFlight, here)) {
-    if (inFlight.lingering) inFlight = null;
+function pendingNavigation(): InFlightNavigation | null {
+  const nav = inFlight;
+  if (nav === null) return null;
+  if (nav.outcome !== null) {
+    if (nav.lingering || nav.discard !== undefined) inFlight = null;
     return null;
   }
-  return inFlight;
-}
-
-/**
- * Whether Next may still have `nav` pending. Once the page has committed any address after the push, its own or
- * another, Next has dropped or landed it: Next keeps only the newest navigation and commits nothing older. Either one
- * marks the push gone for good, so the person going elsewhere and coming back to `from` does not make it pending again.
- */
-function stillPending(nav: InFlightNavigation, here: URL): boolean {
-  if (samePath(here, nav.target) && sameQuery(here, nav.target)) nav.reached = true;
-  if (nav.gone) return false;
-  if (!pendingAt(nav, here)) {
-    nav.gone = true;
-    return false;
-  }
-  return true;
-}
-
-/**
- * The address check behind stillPending. A push has landed only once its whole address shows, query included: from
- * /search?q=cold, a push to /search?q=warm is on the same route but has not landed, nor has one from /i/it_1?q=cold to
- * /i/it_1?q=warm while the modal already shows it_1. An item route has landed once its item also shows in the modal;
- * until then its address alone (on that item's full page, or while the modal mounts) keeps it pending. A close's
- * replace that takes an item view down has landed once no item view shows at its address.
- */
-function pendingAt(nav: InFlightNavigation, here: URL): boolean {
-  const atTarget = samePath(here, nav.target) && sameQuery(here, nav.target);
-  if (nav.itemId !== null) {
-    if (atTarget && mountedItemView(nav.itemId) === "modal") return false;
-    return nav.from === null || sameAddress(here, nav.from) || atTarget;
-  }
-  if (nav.closesView === true) {
-    if (atTarget && !isItemModalOpen()) return false;
-    return nav.from === null || sameAddress(here, nav.from) || atTarget;
-  }
-  if (atTarget) return false;
-  return nav.from === null || sameAddress(here, nav.from);
+  return nav;
 }
 
 /** The same query parameters with the same values, in any order. */
 const sameQuery = (a: URL, b: URL) => paramsInclude(a.searchParams, b.searchParams) && paramsInclude(b.searchParams, a.searchParams);
 
-/**
- * Checks the tracked push against the address the page shows now, so that an address shown only for a moment still
- * marks it gone. Runs on every poll of a command's wait, on each tick that tracks a kept push, and on every history
- * change (popstate, and workspace-context's event for pushState and replaceState).
- */
-function observeAddress(): void {
+/** A discard Next has not been seen to commit yet. */
+function discardOutstanding(): boolean {
   const nav = inFlight;
-  const here = nav === null ? null : currentUrl();
-  if (nav !== null && here !== null) stillPending(nav, here);
+  return nav !== null && nav.discard !== undefined && nav.outcome === null;
 }
 
-/** How long a push kept after its command failed is still tracked: past this, it is taken as gone. */
+/** How long a kept or discarded push is still tracked: past this, it is taken as gone. */
 const MAX_LINGER_MS = 60_000;
 
 /**
- * Watches a kept push until it lands or the page commits something else, and then stops tracking it, so a later
- * command never reports as pending a push that has since landed, even if the page has come back to its address.
+ * Tracks a kept or discarded push until Next is seen to commit it or something else, and then stops tracking it, so a
+ * later command never reports as pending a push that has settled.
  */
 function forgetWhenSettled(nav: InFlightNavigation): void {
   const until = Date.now() + MAX_LINGER_MS;
   const tick = () => {
     if (inFlight !== nav) return;
-    const here = currentUrl();
-    if (here === null || Date.now() >= until || !stillPending(nav, here)) {
+    if (nav.outcome !== null || Date.now() >= until) {
       inFlight = null;
       return;
     }
@@ -1123,14 +1269,36 @@ function forgetWhenSettled(nav: InFlightNavigation): void {
 }
 
 /**
- * Makes Next drop a navigation it has not committed. A history replace with the address the tab shows is a restore of
- * the current page from its own tree (Next syncs history.replaceState through ACTION_RESTORE): no request is made and
- * no route is intercepted, so it shows nothing new, even on a full item page, and the pending navigation is discarded.
- * It is always the address the tab shows, fragment included, even where Next's view belongs to another (see
- * committedAddress): the replace changes the current entry, and must not move it off the entry the person is on.
+ * Makes Next drop a navigation it has not committed, and keep the view it has. A history write from the app is synced
+ * to Next as a restore at the address written, which drops whatever Next has pending: Next restores the view whose
+ * state it finds in the current entry, but at an entry without one (a fragment link made it) it keeps the tree of its
+ * newest state, which is the pending navigation's, and so would still render that navigation, under the restored
+ * address. So the state of the view Next has committed is first written into the entry, with Next's mark, which makes
+ * Next leave that write alone; the replace that follows then restores exactly that view. Both writes keep the address
+ * the tab shows, fragment included: the person stays on the entry they are on. Next then commits the restored view,
+ * which settles `nav` (see observeCommit); until then the discard is still owned.
+ *
+ * Without a view of Next's known (no state of it seen), only the address is restored, and the discard is not sure.
  */
-function discardPendingNavigation(): void {
-  window.history.replaceState(null, "", `${locationAddress()}${window.location.hash}`);
+function discardPendingNavigation(nav: InFlightNavigation | null): void {
+  const href = locationHref();
+  const committed = nextMarks && nextView !== null && isRecord(nextView.state) ? nextView.state : null;
+  if (committed !== null) {
+    const own: Record<string, unknown> = { ...customHistoryState(), [NEXT_MARK]: true, [NEXT_STATE]: committed };
+    ownWrites.add(own);
+    window.history.replaceState(own, "", href);
+  }
+  if (nav !== null) nav.discard = { key: committed !== null ? treeKey(committed) : null, sure: committed !== null || !nextMarks };
+  window.history.replaceState(customHistoryState(), "", href);
+}
+
+/** The current entry's state without Next's part, which Next copies in again; null when nothing else is left. */
+function customHistoryState(): Record<string, unknown> | null {
+  const state: unknown = window.history.state;
+  if (!isRecord(state)) return null;
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(state)) if (key !== NEXT_MARK && key !== NEXT_STATE) out[key] = value;
+  return Object.keys(out).length > 0 ? out : null;
 }
 
 function isItemModalOpen(): boolean {
@@ -1520,93 +1688,116 @@ export async function executeClientCommand(
         : newestActed > turn
           ? finish(supersededFailure(what, target))
           : null;
-  /** A close's traversal was still outstanding when the command's wait ended: it does not act, since its push could be dropped. */
-  const traversalFailure = (waited: Exclude<TraversalWait, "over">, what: string, target: string | null) =>
-    waited === "cancelled"
+  /**
+   * An earlier command still owned a navigation Next had yet to settle when this command's wait ended (see
+   * earlierNavigationOver): it does not act, since its push could be dropped, or a commit of that one taken for its own.
+   */
+  const earlierFailure = (earlier: EarlierNavigation, what: string, target: string | null) =>
+    earlier.waited === "cancelled"
       ? dropped(`${what} did not run`)
-      : waited === "expired"
+      : earlier.waited === "expired"
         ? finish(expiredFailure(what, target))
         : finish(
-            failure("unavailable", `An earlier close is still going back in history, so ${what} did not run; nothing was changed.`, {
-              ...(target !== null ? { expected: target } : {}),
-              actual: displayLocation(currentUrl()),
-              backPending: true,
-            }),
+            failure(
+              "unavailable",
+              earlier.on === "discard"
+                ? `An earlier navigation is still being discarded, so ${what} did not run; nothing was changed.`
+                : `An earlier close is still going back in history, so ${what} did not run; nothing was changed.`,
+              {
+                ...(target !== null ? { expected: target } : {}),
+                actual: displayLocation(currentUrl()),
+                ...(earlier.on === "discard" ? { discardPending: true } : { backPending: true }),
+              },
+            ),
           );
 
   /**
-   * A close where Next shows an item view at an address that is not its own (see viewBehindAddress): it shows the page
-   * at the address the tab shows with a replace navigation, which makes Next render that page and gives the entry
-   * Next's own state. It adds no entry and goes nowhere else, so nothing is left to go back from. It is the close's own
-   * navigation, verified like one: a newer command supersedes it, and a stop discards it. The view is closed once Next
-   * has committed that address and no item view is mounted.
+   * A close that shows the page at `href` with a replace navigation: the page at the address the tab shows, where Next
+   * shows an item view over it (see viewBehindAddress), or, without the Navigation API, the page the item view was
+   * opened over (see pageBehind). It adds no entry, so nothing is left to go back from. It is the close's own navigation,
+   * verified like one: owned until Next commits it, superseded by a newer command, discarded by a stop. The view is
+   * closed once Next has committed it, at the address the tab shows, and no item view is mounted.
    */
-  const showAddress = async (beforeRev: number): Promise<ClientCommandOutcome> => {
-    const shown = `${locationAddress()}${window.location.hash}`;
-    const expected = isSafeInternalHref(shown) ? parseHref(shown) : null;
-    if (expected === null || typeof env.router.replace !== "function") {
-      return finish(
-        failure("modal_still_open", `The item view is open over ${shown}, and this tab cannot show the page there; nothing was changed.`, {
-          actual: displayLocation(currentUrl()),
-          shownAddress: shown,
-          viewBehindAddress: true,
-        }),
-      );
-    }
+  const closeTo = async (href: string, expected: URL, beforeRev: number, how: Record<string, unknown>): Promise<ClientCommandOutcome> => {
     const itemThere = itemRouteId(expected);
-    const epoch = startNavigation(env.router, shown, expected, {
-      options: { scroll: false },
-      replace: true,
-      itemId: itemThere,
-      closesView: itemThere === null,
-      turn,
-    });
+    const epoch = startNavigation(env.router, href, expected, { options: { scroll: false }, replace: true, itemId: itemThere, turn });
     ownPush = epoch;
+    const nav = inFlight;
     const there = () => {
       const now = currentUrl();
-      return now !== null && sameAddress(now, expected) && (itemThere === null ? !isItemModalOpen() : mountedItemView(itemThere) === "modal");
+      return (
+        nav?.outcome === "landed" &&
+        now !== null &&
+        sameAddress(now, expected) &&
+        shownIsCommitted() &&
+        (itemThere === null ? !isItemModalOpen() : mountedItemView(itemThere) === "modal")
+      );
     };
     const outcome = await confirmState(there, epoch, limits(), beforeRev, readRevision);
-    const mayStillLand = settleOwn(epoch, outcome);
-    if (outcome === "cancelled") return droppedPush(`showing the page at ${shown}`, mayStillLand);
+    const mayStillLand = await settleOwn(epoch, outcome);
+    if (outcome === "cancelled") return droppedPush(`showing the page at ${href}`, mayStillLand);
     if (outcome === "superseded") return finish(supersededFailure("closing the item", null));
     if (outcome === "expired") return finish(expiredFailure("closing the item", null, mayStillLand));
     if (outcome === "timeout" || outcome === "drifted") {
       return finish(
-        failure("modal_still_open", `The item view is still open: the page at ${shown} did not show.`, {
+        failure("modal_still_open", `The item view is still open: the page at ${href} did not show.`, {
           actual: displayLocation(currentUrl()),
-          shownAddress: shown,
-          viewBehindAddress: true,
+          shownAddress: href,
+          ...how,
           ...(outcome === "drifted" ? { drifted: true } : {}),
           ...mayLand(mayStillLand),
         }),
       );
     }
     if (isItemModalOpen()) {
-      return finish(failure("modal_still_open", `The page at ${shown} is another item's view.`, { actual: displayLocation(currentUrl()), shownAddress: shown }));
+      return finish(failure("modal_still_open", `The page at ${href} is another item's view.`, { actual: displayLocation(currentUrl()), shownAddress: href }));
     }
     return finish({ ok: true, result: { closed: true } });
+  };
+  /** The close that shows the page at the address the tab shows (see viewBehindAddress), or why it cannot. */
+  const closeToAddress = (beforeRev: number): Promise<ClientCommandOutcome> => {
+    const href = locationHref();
+    const expected = isSafeInternalHref(href) ? parseHref(href) : null;
+    if (expected === null || typeof env.router.replace !== "function") {
+      return finish(
+        failure("modal_still_open", `The item view is open over ${href}, and this tab cannot show the page there; nothing was changed.`, {
+          actual: displayLocation(currentUrl()),
+          shownAddress: href,
+          viewBehindAddress: true,
+        }),
+      );
+    }
+    return closeTo(href, expected, beforeRev, { viewBehindAddress: true });
   };
 
   // The navigation this command has pushed, until it settles. A stop discards it at once, before Next can commit it: a
   // poll would leave it time to land.
   let ownPush: number | null = null;
-  let settledOnStop: boolean | null = null;
+  let settledOnStop: Settlement | null = null;
   const onStop = () => {
     if (ownPush === null) return;
     settledOnStop = settle(ownPush, "cancelled");
     ownPush = null;
   };
-  const settleOwn = (epoch: number, outcome: VerifyOutcome): boolean => {
+  /**
+   * Settles this command's push once its wait has ended, and says whether it may still land. A stopped run's command
+   * answers nobody, so it does not wait for the discard to be seen; a failure to acknowledge does, for a moment.
+   */
+  const settleOwn = async (epoch: number, outcome: VerifyOutcome): Promise<boolean> => {
     ownPush = null;
-    return settledOnStop ?? settle(epoch, outcome);
+    const settled = settledOnStop ?? settle(epoch, outcome);
+    if (outcome === "cancelled") return settled.kept || (settled.discarded !== null && settled.discarded.discard?.sure !== true);
+    return mayStillLandAfter(settled, meta.signal);
   };
 
   const refusal = clientCommandRefusal(command, meta);
   if (refusal) return finish(refusalFailure(refusal, meta));
 
-  meta.signal?.addEventListener("abort", onStop, { once: true });
-  try {
+  /**
+   * The command itself. Every answer it returns, a promise included, settles inside the try below (it is awaited there),
+   * so the stop handler stays on until the command has its answer, and a throw anywhere becomes a client_error.
+   */
+  const run = async (): Promise<ClientCommandOutcome> => {
     switch (command.type) {
       case "navigate": {
         const resolved = navigationTarget(command.href, meta);
@@ -1620,10 +1811,8 @@ export async function executeClientCommand(
         if (!getFollowAgent()) return skipped();
         if (typeof window === "undefined") return finish(failure("unavailable", "Window is not available."));
         const what = `navigation to ${target}`;
-        for (let t = traversal; t !== null; t = traversal) {
-          const waited = await traversalOver(t, waitLimits);
-          if (waited !== "over") return traversalFailure(waited, what, target);
-        }
+        const earlier = earlierNavigationOwned() ? await earlierNavigationOver(waitLimits) : NOTHING_EARLIER;
+        if (earlier.waited !== "over") return earlierFailure(earlier, what, target);
         const stop = notToAct(what, target);
         if (stop) return stop;
         // Follow may have been turned off while the command waited.
@@ -1634,29 +1823,33 @@ export async function executeClientCommand(
         const itemId = itemRouteId(expected);
         const from = currentUrl();
         const needsModal = itemId !== null && from !== null && samePath(from, expected) && mountedItemView(itemId) === "page";
+        // A requested fragment is part of the address: the page is there only while the address ends in it.
+        const wantHash = expected.hash;
+        const hashShown = () => wantHash === "" || window.location.hash === wantHash;
+        // The page is there only once Next has committed this push. Or it was already: Next's view is exactly the
+        // requested address and the tab shows it too, so the push only renews it. From /search?q=cold&kind=image, a
+        // push to /search?q=cold has not landed yet; nor has one to the view Next kept while the tab shows another
+        // address (a traversal to an entry a fragment link made).
+        const alreadyThere = from !== null && samePath(from, expected) && sameQuery(from, expected) && shownIsCommitted() && hashShown() && !needsModal;
         const epoch = startNavigation(env.router, target, expected, { turn });
         ownPush = epoch;
         const pushed = inFlight;
-        // The page may add parameters once it has landed, but the unchanged starting address is not arrival unless it
-        // is exactly the requested one: from /search?q=cold&kind=image, a push to /search?q=cold has not landed yet.
-        const fromIsTarget = from !== null && samePath(from, expected) && sameQuery(from, expected);
-        const unmoved = (now: URL) => from !== null && !fromIsTarget && sameAddress(now, from) && !pushed?.reached;
-        // A requested fragment is part of the address: the page is there only while the address ends in it.
-        const wantHash = expected.hash;
         const shownAt = () => (wantHash === "" ? displayLocation(currentUrl()) : displayAddress());
+        // The page may add parameters once it has landed.
         const atTarget = () => {
           const now = currentUrl();
           return (
+            (alreadyThere || pushed?.outcome === "landed") &&
             now !== null &&
             samePath(now, expected) &&
             paramsInclude(now.searchParams, expected.searchParams) &&
-            (wantHash === "" || window.location.hash === wantHash) &&
-            !unmoved(now) &&
+            hashShown() &&
+            shownIsCommitted() &&
             (!needsModal || (itemId !== null && mountedItemView(itemId) === "modal"))
           );
         };
         const outcome = await confirmState(atTarget, epoch, limits(), beforeRev, readRevision);
-        const mayStillLand = settleOwn(epoch, outcome);
+        const mayStillLand = await settleOwn(epoch, outcome);
         if (outcome === "cancelled") return droppedPush(`the navigation to ${target}`, mayStillLand);
         if (outcome === "superseded") return finish(supersededFailure(what, target));
         if (outcome === "expired") return finish(expiredFailure(what, target, mayStillLand));
@@ -1666,6 +1859,7 @@ export async function executeClientCommand(
             failure("navigation_mismatch", `Navigation to ${target} was not confirmed; the page is at ${actual ?? "an unknown address"}.`, {
               expected: target,
               actual,
+              ...shownElsewhere(),
               ...(outcome === "drifted" ? { drifted: true } : {}),
               ...mayLand(mayStillLand),
             }),
@@ -1702,10 +1896,8 @@ export async function executeClientCommand(
             );
           }
         }
-        for (let t = traversal; t !== null; t = traversal) {
-          const waited = await traversalOver(t, waitLimits);
-          if (waited !== "over") return traversalFailure(waited, "the filters", firstTarget);
-        }
+        const earlier = earlierNavigationOwned() ? await earlierNavigationOver(waitLimits) : NOTHING_EARLIER;
+        if (earlier.waited !== "over") return earlierFailure(earlier, "the filters", firstTarget);
         const stop = notToAct("the filters", firstTarget);
         if (stop) return stop;
         // Planned again from the page it now acts on: a wait (the lookup, a close going back) can change the page, and
@@ -1715,20 +1907,26 @@ export async function executeClientCommand(
         const target = underBase(meta.base, plan.href);
         const expected = isSafeInternalHref(target) ? parseHref(target) : null;
         if (!expected) return finish(failure("invalid_href", "Filters did not produce an in-app address"));
-        const applied = () => {
+        /** The search page shows the requested query, as far as Next's view and the tab's address both go. */
+        const showsQuery = () => {
           const now = currentUrl();
           return (
             now !== null &&
             samePath(now, expected) &&
             JSON.stringify(effectiveQuery(searchParamsInput(now.searchParams))) === JSON.stringify(plan.query) &&
-            searchPageMounted()
+            searchPageMounted() &&
+            shownIsCommitted()
           );
         };
+        // Applied once Next has committed this push, or already: the page shows the query, and the push only renews it.
+        const alreadyApplied = showsQuery();
         const beforeRev = readRevision();
         const epoch = startNavigation(env.router, target, expected, { itemId: null, turn });
         ownPush = epoch;
+        const pushed = inFlight;
+        const applied = () => (alreadyApplied || pushed?.outcome === "landed") && showsQuery();
         const outcome = await confirmState(applied, epoch, limits(), beforeRev, readRevision);
-        const mayStillLand = settleOwn(epoch, outcome);
+        const mayStillLand = await settleOwn(epoch, outcome);
         if (outcome === "cancelled") return droppedPush("the filters", mayStillLand);
         if (outcome === "superseded") return finish(supersededFailure("the filters", target));
         if (outcome === "expired") return finish(expiredFailure("the filters", target, mayStillLand));
@@ -1741,6 +1939,7 @@ export async function executeClientCommand(
               expectedQuery: plan.query,
               actualQuery: now ? effectiveQuery(searchParamsInput(now.searchParams)) : null,
               searchPage: searchPageMounted(),
+              ...shownElsewhere(),
               ...(outcome === "drifted" ? { drifted: true } : {}),
               ...mayLand(mayStillLand),
             }),
@@ -1774,10 +1973,8 @@ export async function executeClientCommand(
         const expected = parseHref(target);
         if (!expected) return finish(failure("invalid_href", "Item address is not valid"));
         const what = `opening item ${command.id}`;
-        for (let t = traversal; t !== null; t = traversal) {
-          const waited = await traversalOver(t, waitLimits);
-          if (waited !== "over") return traversalFailure(waited, what, target);
-        }
+        const earlier = earlierNavigationOwned() ? await earlierNavigationOver(waitLimits) : NOTHING_EARLIER;
+        if (earlier.waited !== "over") return earlierFailure(earlier, what, target);
         const stop = notToAct(what, target);
         if (stop) return stop;
         if (presentation === "page") {
@@ -1798,7 +1995,7 @@ export async function executeClientCommand(
           // pending is discarded, so it cannot land afterwards and take the page away. If another navigation has
           // started since that one was pushed, what is pending may be that one: it is left alone, and the page open
           // fails, since that navigation may yet take the page away. The older command keeps its own answer.
-          const pending = pendingNavigation(here);
+          const pending = pendingNavigation();
           if (pending !== null && otherNavigationSince(pending)) {
             // Leaving it still takes precedence over older commands that have not acted yet (a filter lookup, say).
             newestActed = Math.max(newestActed, turn);
@@ -1814,23 +2011,35 @@ export async function executeClientCommand(
             );
           }
           const epoch = act(turn);
-          inFlight = null;
-          if (pending) discardPendingNavigation();
+          // Owned until Next is seen to commit the view the discard restored: only then can it no longer land.
+          if (pending !== null) {
+            discardPendingNavigation(pending);
+            forgetWhenSettled(pending);
+          }
           const beforeRev = readRevision();
-          const stays = () => mountedItemView(command.id) === "page" && samePath(currentUrl() ?? here, here);
+          const stays = () => mountedItemView(command.id) === "page" && samePath(currentUrl() ?? here, here) && (pending === null || discardSeen(pending));
           const outcome = await confirmState(stays, epoch, limits(), beforeRev, readRevision);
           if (outcome === "cancelled") return dropped(`showing item ${command.id} was not confirmed`);
           if (outcome === "superseded") return finish(supersededFailure(`showing item ${command.id}`, null));
-          if (outcome === "expired") return finish(expiredFailure(`showing item ${command.id}`, null));
+          const unseen = pending !== null && !discardSeen(pending);
+          if (outcome === "expired") return finish(expiredFailure(`showing item ${command.id}`, null, unseen));
           if (outcome !== "matched") {
+            const stillPage = mountedItemView(command.id) === "page";
             return finish(
-              failure("item_not_open", `Item ${command.id} is no longer shown; the page is at ${displayLocation(currentUrl()) ?? "an unknown address"}.`, {
-                id: command.id,
-                presentation,
-                shown: mountedItemView(command.id),
-                actual: displayLocation(currentUrl()),
-                drifted: true,
-              }),
+              failure(
+                "item_not_open",
+                stillPage && unseen
+                  ? `Item ${command.id} shows as a page, but the navigation it discarded has not been seen to go; it may still take the page away.`
+                  : `Item ${command.id} is no longer shown; the page is at ${displayLocation(currentUrl()) ?? "an unknown address"}.`,
+                {
+                  id: command.id,
+                  presentation,
+                  shown: mountedItemView(command.id),
+                  actual: displayLocation(currentUrl()),
+                  ...(stillPage && unseen ? { pending: displayLocation(pending.target) } : { drifted: true }),
+                  ...mayLand(unseen),
+                },
+              ),
             );
           }
           return finish({
@@ -1843,15 +2052,20 @@ export async function executeClientCommand(
             },
           });
         }
-        const shown = () => {
+        /** The modal shows the item at its route, as far as Next's view and the tab's address both go. */
+        const showsItem = () => {
           const now = currentUrl();
-          return now !== null && samePath(now, expected) && mountedItemView(command.id) === "modal";
+          return now !== null && samePath(now, expected) && mountedItemView(command.id) === "modal" && shownIsCommitted();
         };
+        // Open once Next has committed this push, or already: the modal shows the item, and the push only renews it.
+        const alreadyOpen = showsItem();
         const beforeRev = readRevision();
         const epoch = startNavigation(env.router, target, expected, { options: { scroll: false }, itemId: command.id, turn });
         ownPush = epoch;
+        const pushed = inFlight;
+        const shown = () => (alreadyOpen || pushed?.outcome === "landed") && showsItem();
         const outcome = await confirmState(shown, epoch, limits(), beforeRev, readRevision);
-        const mayStillLand = settleOwn(epoch, outcome);
+        const mayStillLand = await settleOwn(epoch, outcome);
         if (outcome === "cancelled") return droppedPush(what, mayStillLand);
         if (outcome === "superseded") return finish(supersededFailure(what, target));
         if (outcome === "expired") return finish(expiredFailure(what, target, mayStillLand));
@@ -1870,6 +2084,7 @@ export async function executeClientCommand(
                 expected: target,
                 actual: displayLocation(now),
                 shown: mountedItemView(command.id),
+                ...shownElsewhere(),
                 ...(outcome === "drifted" ? { drifted: true } : {}),
                 ...mayLand(mayStillLand),
               },
@@ -1882,10 +2097,8 @@ export async function executeClientCommand(
         // After an earlier close's traversal, the item may be closed already, or still going away: one close never goes
         // back twice. Waiting for the view to go may fail this close, but never lets it go back again.
         for (;;) {
-          for (let t = traversal; t !== null; t = traversal) {
-            const waited = await traversalOver(t, waitLimits);
-            if (waited !== "over") return traversalFailure(waited, "closing the item", null);
-          }
+          const earlier = earlierNavigationOwned() ? await earlierNavigationOver(waitLimits) : NOTHING_EARLIER;
+          if (earlier.waited !== "over") return earlierFailure(earlier, "closing the item", null);
           if (!leftViewShown()) break;
           const gone = await waitWhile(leftViewShown, waitLimits);
           if (gone === "cancelled") return dropped("closing the item did not run");
@@ -1904,7 +2117,7 @@ export async function executeClientCommand(
         const here = currentUrl();
         // An earlier open that has not landed yet. Another kind of pending navigation (a page, filters) is not an item
         // view, so a close leaves it alone.
-        const pending = pendingNavigation(here);
+        const pending = pendingNavigation();
         const unlanded = pending !== null && pending.itemId !== null ? pending : null;
         if (!unlanded && !isItemModalOpen()) return finish({ ok: true, result: { closed: false } });
         if (unlanded && !isItemModalOpen() && otherNavigationSince(unlanded)) {
@@ -1920,7 +2133,7 @@ export async function executeClientCommand(
           );
         }
         if (isItemModalOpen() && pending !== null && otherNavigationSince(pending)) {
-          // Going back would also drop what Next has pending, which may be the person's own navigation. Nothing is
+          // Closing would also drop what Next has pending, which may be the person's own navigation. Nothing is
           // touched: the modal stays open, and the ack says why.
           return finish(
             failure("modal_still_open", "The item view is still open: the person has started a navigation that closing now would cancel.", {
@@ -1930,51 +2143,78 @@ export async function executeClientCommand(
             }),
           );
         }
-        // The close acts, so it is the newest command: an older one still waiting is superseded.
-        const epoch = act(turn);
-        inFlight = null;
         const beforeRev = readRevision();
         if (unlanded && here && !isItemModalOpen()) {
-          // Nothing is open yet. Discarding the unlanded open means a late open cannot land after this close and
-          // leave the item open.
-          discardPendingNavigation();
+          // Nothing is open yet. Discarding the unlanded open means a late open cannot land after this close and leave
+          // the item open. The close acts, so it is the newest command: an older one still waiting is superseded. The
+          // open stays owned until Next is seen to commit the view the discard restored.
+          const epoch = act(turn);
+          discardPendingNavigation(unlanded);
+          forgetWhenSettled(unlanded);
           // No item view, and the page stays where it was (on a full item page that is the open's own address) or at
           // least away from the open's address.
           const stays = () => {
             const now = currentUrl() ?? here;
-            return !isItemModalOpen() && (sameAddress(now, here) || !samePath(now, unlanded.target));
+            return discardSeen(unlanded) && !isItemModalOpen() && (sameAddress(now, here) || !samePath(now, unlanded.target));
           };
           const outcome = await confirmState(stays, epoch, limits(), beforeRev, readRevision);
-          if (outcome === "cancelled") return dropped(`the open of ${displayLocation(unlanded.target)} was discarded`);
+          if (outcome === "cancelled") return dropped(`the open of ${displayLocation(unlanded.target)} was discarded`, mayLand(!discardSeen(unlanded)));
           if (outcome === "superseded") return finish(supersededFailure("closing the item", null));
-          if (outcome === "expired") return finish(expiredFailure("closing the item", null));
+          const unseen = !discardSeen(unlanded) && unlanded.outcome !== "landed";
+          if (outcome === "expired") return finish(expiredFailure("closing the item", null, unseen));
           if (outcome !== "matched") {
-            return finish(failure("modal_still_open", "An earlier navigation opened the item view after all.", { actual: displayLocation(currentUrl()) }));
+            return finish(
+              failure(
+                "modal_still_open",
+                unseen
+                  ? "An earlier open of the item was discarded, but Next has not been seen to drop it; it may still show the item."
+                  : "An earlier navigation opened the item view after all.",
+                { actual: displayLocation(currentUrl()), ...(unseen ? { pending: displayLocation(unlanded.target), mayStillLand: true } : {}) },
+              ),
+            );
           }
           return finish({ ok: true, result: { closed: false, discarded: displayLocation(unlanded.target) } });
         }
-        // An item view is open, but Next has not committed the address the tab shows: showing the page there closes it,
-        // where going back would leave that page instead.
-        if (viewBehindAddress()) return showAddress(beforeRev);
-        // An item is open. Going back closes it, and as the newest navigation it also discards one still pending. The
-        // traversal is owned until Next has applied it (see Traversal), so no later command acts before then.
-        const owned = startTraversal(env.router);
-        if (owned === "no_entry") {
+        // An item view is open. The close is planned before it acts, so one that cannot be done changes nothing: it
+        // supersedes no older command, and a navigation still pending stays its command's, which a stop still discards.
+        // Next shows the item view at an address that is not the tab's: showing the page there closes it, where going
+        // back would leave that page instead.
+        if (viewBehindAddress()) return await closeToAddress(beforeRev);
+        const api = navigationApi();
+        const current = api?.currentEntry ?? null;
+        if (api === null || current === null) {
+          // Without the Navigation API a back cannot be seen to reach a given entry (see Traversal): the close shows the
+          // page the item view was opened over instead, when that is known.
+          const behind = pageBehind;
+          const expected = behind !== null && isSafeInternalHref(behind) ? parseHref(behind) : null;
+          if (expected === null || itemRouteId(expected) !== null || typeof env.router.replace !== "function") {
+            return finish(
+              failure(
+                "modal_still_open",
+                "This browser cannot show which page going back would reach, and the page the item view was opened over is not known, so the close did not act; the item view is still open and nothing was changed.",
+                { actual: displayLocation(here), backUnverifiable: true },
+              ),
+            );
+          }
+          return await closeTo(behind!, expected, beforeRev, { pageBehind: behind });
+        }
+        const target = entryBefore(api.entries(), current);
+        if (!target || !target.sameDocument) {
           return finish(
             failure("modal_still_open", "There is no earlier page of this tab to go back to, so the item view is still open; nothing was changed.", {
               actual: displayLocation(here),
             }),
           );
         }
-        if (owned === "unverifiable") {
-          return finish(
-            failure(
-              "modal_still_open",
-              "This browser cannot show which page going back would reach, so the close did not go back; the item view is still open and nothing was changed.",
-              { actual: displayLocation(here), backUnverifiable: true },
-            ),
-          );
+        // Going back closes the item, as the newest command: an older one still waiting is superseded, and its push still
+        // pending is discarded first, since a back to an entry a fragment link made would leave it pending. The
+        // traversal is owned until Next has applied it (see Traversal), so no later command acts before then.
+        const epoch = act(turn);
+        if (pending !== null) {
+          discardPendingNavigation(pending);
+          forgetWhenSettled(pending);
         }
+        const owned = startTraversal(api, target);
         const closeLimits = limits();
         const waited = await traversalOver(owned, closeLimits);
         if (waited === "cancelled") return dropped("the close was not confirmed");
@@ -2002,9 +2242,10 @@ export async function executeClientCommand(
           if (cancelled()) return dropped("the close went back, but the page there was not shown");
           if (pastDeadline(meta.expiresAt)) return finish(expiredFailure("closing the item", null));
           if (newestActed > turn) return finish(supersededFailure("closing the item", null));
-          if (viewBehindAddress()) return showAddress(beforeRev);
+          if (viewBehindAddress()) return await closeToAddress(beforeRev);
         }
-        // Applied: the item view it left goes away, or the address it reached shows its own item view.
+        // Applied: once Next has committed the entry the back reached, the item view it left is gone, or that entry shows
+        // its own item view.
         let shown: "closed" | "open" | null = viewAfterBack();
         while (shown === null && !cancelled() && !pastDeadline(closeLimits.expiresAt) && Date.now() < closeLimits.waitUntil) {
           await pause(VERIFY_POLL_MS, closeLimits.signal);
@@ -2017,7 +2258,7 @@ export async function executeClientCommand(
             failure(
               "modal_still_open",
               shown === "open" ? "The item view is still open after going back." : "Going back has happened, but the item view is still going away.",
-              { actual: displayLocation(currentUrl()), ...(shown === null ? { unmounting: true } : {}) },
+              { actual: displayLocation(currentUrl()), ...(shown === null ? { unmounting: true } : {}), ...shownElsewhere() },
             ),
           );
         }
@@ -2088,13 +2329,18 @@ export async function executeClientCommand(
         return finish(response);
       }
     }
+    return finish(failure("client_error", "Unknown client command."));
+  };
+
+  meta.signal?.addEventListener("abort", onStop, { once: true });
+  try {
+    return await run();
   } catch (err) {
     const message = err instanceof Error ? err.message : "Client command failed.";
-    return finish(failure("client_error", message));
+    return await finish(failure("client_error", message));
   } finally {
     meta.signal?.removeEventListener("abort", onStop);
   }
-  return finish(failure("client_error", "Unknown client command."));
 }
 
 /** Acknowledges a command refused before it ran (expired, displaced, or for another workspace or canvas). */
