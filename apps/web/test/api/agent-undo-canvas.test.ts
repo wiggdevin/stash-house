@@ -1971,6 +1971,44 @@ describe("review of #5 at 2f8a86f (04:27)", () => {
     expect(store().getItem(id)).toBeNull();
   });
 
+  it("#11's put-back seq and history after: a pending put-back stored without either (an earlier #11 head) is never replayed", async () => {
+    const picks = () => new PickStore(store());
+    const order = () => readCanvasPickRows(store(), CANVAS).map((p) => [p.itemId, p.ord]);
+    for (const strip of ["seq", "after"] as const) {
+      const { frame, layer } = frameWithLayer();
+      const [a, b] = ["a", "b"].map((k) => putImage(`fx-undo-pre-seq-${strip}-${k}`).id) as [string, string];
+      picks().clear(CANVAS);
+      for (const id of [a, b]) picks().add(CANVAS, { itemId: id });
+      // The run removes A and a layer, and a person moves B to the front. Undoing the run puts A back there and moves B
+      // on, which it records, so the put-back gives B's order history back.
+      const runId = nextRunId(), run = liveRunFor(runId);
+      expect(recordRunChange(runId, updatePicksWithChange(store(), CANVAS, (w) => { w.remove(a); }).change, "Removed a pick")).toBe(true);
+      expect((await record(runId, removeAsAgent([layer]))).status).toBe(200);
+      const receipt = flush(run);
+      updatePicksWithChange(store(), CANVAS, (w) => w.reorder([{ itemId: b }]));
+      peer.script = ["drop", "down"];
+      expect((await undo({ receiptId: receipt.id })).body).toMatchObject({ outcome: "pending", unconfirmedNodeIds: [layer] });
+      const was = order();
+      const stored = pendingOf(receipt.id) as Record<string, unknown> & { putBack: (Record<string, unknown> & { orderHistory: Record<string, unknown>[] })[] };
+      expect(stored.putBack.some((c) => c.orderHistory.length > 0)).toBe(true);
+      expect(stored.putBack.every((c) => typeof c.seq === "number" && c.orderHistory.every((e) => e.after !== undefined))).toBe(true);
+      const old = {
+        ...stored,
+        putBack: stored.putBack.map((c) => strip === "seq"
+          ? Object.fromEntries(Object.entries(c).filter(([k]) => k !== "seq"))
+          : { ...c, orderHistory: c.orderHistory.map(({ after: _, ...e }) => e) }),
+      };
+      expect(receipts().beginUndo(receipt.id, old)).toBe(true);
+      editDoc((d) => setBounds(d, frame, { left: leftOf(frame) + 30 }, "local-user"));
+      const res = await undo({ receiptId: receipt.id });
+      expect(res.status).toBe(409);
+      expect(res.body).toMatchObject({ outcome: "refused-pending", pending: true, undone: false });
+      expect(order()).toEqual(was);
+      expect(pendingOf(receipt.id)).not.toBeNull();
+      picks().clear(CANVAS);
+    }
+  });
+
   it("warning: a board a person made since the undo, at the place in the order the put-back gives the run's board, refuses it; the undo stays pending", async () => {
     const { frame, layer, receipt } = await (async () => {
       const { frame: f, layer: l } = frameWithLayer();

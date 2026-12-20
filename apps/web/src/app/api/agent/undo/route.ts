@@ -149,7 +149,9 @@ function undoDataChanges(store: Store, receipts: ReceiptStore, changes: readonly
       try {
         // Lane 1's revert also returns the change that puts back exactly what it wrote: the rows the change names, the
         // picks it renumbered on their canvases without naming them, and a merge's target board, each from the row
-        // right after it back to the row right before. It carries no `seq` or `at`, so rows put back keep their keys.
+        // right after it back to the row right before, with the order history each listed row had before and after the
+        // undo. It carries its own `seq`, taken right after the undo, and no `at`: rows put back keep their keys, and
+        // its revert tells a row moved or added again since from the one it recorded. It is stored whole (pending.ts).
         const { counts, putBack: back } = revertAgentChangeWithPutBack(store, parsed.change);
         out.push({ action: parsed.change.action, restored: counts });
         // Reverted newest first, so put back oldest first. A put-back that writes no row may still give back order
@@ -254,10 +256,12 @@ function putStoreHalfBack(
   const typed: StoreAgentChange[] = [];
   for (const raw of putBack) {
     const parsed = StoreAgentChangeSchema.safeParse(raw);
-    // A put-back without its order history, or a record without the positions it found taken (refused below, since no
-    // digest is undefined), was written by an earlier build: it cannot be replayed exactly, so the store half stays undone.
-    if (!parsed.success || parsed.data.orderHistory === undefined) return no();
-    typed.push(parsed.data);
+    // A put-back without its order history, its own `seq` or the history each row had right after the undo (`after`),
+    // or a record without the positions it found taken (refused below, since no digest is undefined), was written by an
+    // earlier build: it cannot be replayed exactly, so the store half stays undone. Lane 1's revert refuses it too.
+    const c = parsed.success ? parsed.data : null;
+    if (!c || c.orderHistory === undefined || c.seq === undefined || c.orderHistory.some((e) => e.after === undefined)) return no();
+    typed.push(c);
   }
   try {
     return store.transaction(() => {
