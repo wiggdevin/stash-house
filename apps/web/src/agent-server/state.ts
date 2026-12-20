@@ -171,8 +171,9 @@ function awaitsConfirm(run: LiveRun, entry: NonNullable<LiveRun["changeMeta"]>[n
  * What cancelRunChangeOutcome did with prepared change n, so a caller can say exactly that:
  * - "cancelled": taken back for good, here and for recovery.
  * - "kept": it stays, here and on disk, exactly as before: the take-back reached nothing (the journal could be neither
- *   written, cut back nor set aside), and a change recovery would count (a kept one, or one that may hold a commit mark)
- *   then stays counted on both receipts, which agree. A later cancel may still work.
+ *   written, cut back nor set aside; or, for a kept change, the store could not certainly take its commit mark off,
+ *   being busy, say, or inside a transaction), and a change recovery would count (a kept one, or one that may hold a
+ *   commit mark) then stays counted on both receipts, which agree. A later cancel may still work.
  * - "uncertain": taken off here, and a restart does not count it either: it reads what the OS holds, the retract (or,
  *   when that was cut off mid-line, it replays none of the run's changes). But that could not be flushed to disk, so a
  *   power loss before the OS wrote it out could still bring it back on a recovered receipt. Cancelling again cannot
@@ -211,7 +212,18 @@ function takeBack(run: LiveRun, m: number): RetractOutcome {
   const meta = run.changeMeta!, entry = meta[m]!;
   let taken: RetractOutcome = "done";
   if (run.journal) {
-    const marked = !unmarked(run, entry.n);
+    const off = unmark(run, entry.n);
+    // From journal version 4 a kept change counts on a recovered receipt by its mark alone, so its cancel holds only
+    // once the mark is certainly off: a retract line is no proof of it, since a line lost exactly at a line boundary
+    // cannot be seen in the file. When the store could not take the mark off (busy, say), or took it off inside a
+    // transaction that may still roll back (it is put back there), nothing is written and the change stays: both
+    // receipts count it, and a later cancel outside a transaction, with the store working, can hold.
+    if (entry.keep && off !== "off") {
+      if (off === "failed") return "kept";
+      try { markAgentChange(getStore(run.storeScope), run.runId, entry.n); return "kept"; }
+      catch { /* its removal stands in the transaction: taken back through the journal as before */ }
+    }
+    const marked = off !== "off";
     taken = run.journal.retract(entry.n, entry.keep === true || marked, marked);
     // A kept change was marked when it was prepared, and from journal version 4 counts on a recovered receipt only while
     // that mark is there: with it off, the cancel holds even if its retract line is later lost from the file. When
@@ -282,11 +294,18 @@ export function retractRunChange(runId: string | null | undefined, change: Recor
  * so any mark for it was written in that transaction too, and no rollback can bring one back.
  */
 function unmarked(run: LiveRun, n: number, fresh = false): boolean {
+  return unmark(run, n, fresh) === "off";
+}
+/**
+ * unmarked, saying which way it is not: "off" (unmarked is true), "open" (taken off inside a transaction that may
+ * still roll back), or "failed" (the store could not be read or changed: the mark may still be there).
+ */
+function unmark(run: LiveRun, n: number, fresh = false): "off" | "open" | "failed" {
   try {
     const store = getStore(run.storeScope);
     if (agentChangeMarks(store, run.runId).has(n)) unmarkAgentChange(store, run.runId, n);
-    return fresh || !store.inTransaction;
-  } catch { return false; }
+    return fresh || !store.inTransaction ? "off" : "open";
+  } catch { return "failed"; }
 }
 
 function isJson(v: unknown): boolean {
