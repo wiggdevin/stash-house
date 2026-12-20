@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { CreateItemInputSchema, DEFAULT_CHROME_CONFIG, emptyRowDiffSet, type CanvasChromeConfig, type StoreAgentChange } from "@stash/schema";
 import { CREATE_INPUTS } from "@stash/schema/fixtures";
 import {
-  ChromeStore, ReceiptStore, UndoConflictError, addSavesWithChange, buildUserItem, checkAgentChangeRevert, deleteSavedItemsWithChange, moveSaveWithChange, previewDeleteSaves,
+  ChromeStore, ReceiptStore, UndoConflictError, addSavesWithChange, buildUserItem, checkAgentChangeRevert, deleteItemWithChange, deleteSavedItemsWithChange, moveSaveWithChange, previewDeleteSaves,
   readChromeRow, removeSavesWithChange, revertAgentChange, setChromeWithChange,
 } from "../src/index";
 import { fixtureStore, type FixtureStore } from "./fixture-store";
@@ -271,6 +271,21 @@ describe("undo after an earlier undo re-keyed a row", () => {
     const members = s.listMemberships(kit);
     expect(members.map((m) => m.itemId)).toEqual([o, r1, r2, n.itemId]);
     expect(new Set(members.map((m) => m.order)).size).toBe(4);
+  });
+
+  it("keeps a kit member's first arrival when its key was added again and removed before its undo", () => {
+    const s = fixtureStore(), kit = userItem(s, "Kit"), first = userItem(s, "First"), a = userItem(s, "A"), b = userItem(s, "B");
+    for (const itemId of [first, a, b]) s.addMembership({ kitId: kit, itemId, part: null, role: "member" });
+    const c1 = deleteItemWithChange(s, b)!.change;
+    const aItem = s.getItem(a)!, c2 = deleteItemWithChange(s, a)!.change;
+    expect(c2.arrivals).toEqual([{ entity: "membership", kitId: kit, itemId: a, part: null, afterSeq: 0 }]);
+    // A person puts A back, adds it to the kit again and deletes it again: its key's arrival is now that later one.
+    s.putItem(aItem);
+    s.addMembership({ kitId: kit, itemId: a, part: null, role: "member" });
+    s.deleteItem(a);
+    revertAgentChange(s, c2);
+    revertAgentChange(s, c1);
+    expect(s.listMemberships(kit).map((m) => m.itemId)).toEqual([first, a, b]);
   });
 
   it("keeps restored kit members together when members added since filled a gap below them", () => {
