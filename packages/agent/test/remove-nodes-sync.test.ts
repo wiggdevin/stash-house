@@ -36,8 +36,9 @@ async function withSync(canvasId: string, fn: (env: Env) => Promise<void>) {
   vi.stubEnv("STASH_SYNC_ORIGINS", "http://127.0.0.1:5330");
   const { startTestSync, fixtureGrant } = await import("../../../apps/sync/test/fixture");
   const { loadDocState } = await import("../../../apps/sync/src/store");
-  // syn-clip has a poster, so a clip test that reads the item with it can lay that poster on its frame
-  const sync = await startTestSync({ dbPath: join(dir, "canvas.db"), resolveItem: (id: string) => (id === "syn-clip" ? { id, kind: "image", payload: { media: CLIP_MEDIA } } : { id, kind: "image" }) });
+  // syn-clip has a poster, so a clip test that reads the item with it can lay that poster on its frame; syn-gone is an
+  // item the web API still answers for but the sync server does not find, so a card of it is refused as invalid
+  const sync = await startTestSync({ dbPath: join(dir, "canvas.db"), resolveItem: (id: string) => (id === "syn-gone" ? null : id === "syn-clip" ? { id, kind: "image", payload: { media: CLIP_MEDIA } } : { id, kind: "image" }) });
   const grant = fixtureGrant(canvasId), url = "ws://127.0.0.1:" + sync.port, browser = createCanvasDoc();
   const person = new HocuspocusProvider({ url, name: grant.name, token: grant.token, document: browser });
   const peers: CanvasPeer[] = [];
@@ -1407,6 +1408,24 @@ it("a batch the server refuses twice reports each entry as the server's canvas h
       expect(again.outcomes).toEqual([expect.objectContaining({ itemId: "syn-d", status: "placed" })]);
       expect(env.storedDoc((d) => itemsOf(d, "syn-d"))).toEqual(again.nodeIds);
     } finally { for (const r of releases) r(); }
+  });
+}, 30_000);
+
+it("a batch the server refuses as invalid is not placed again: each entry it wrote fails as invalid_item, not as a retryable slot conflict", async () => {
+  await withSync("slot-invalid", async (env) => {
+    const peer = await env.agent({ timeoutMs: 3000 }), ctx = env.ctxFor(peer, async () => jsonRes(404, { error: "not found" })), read = ctx.latest!;
+    let reads = 0;
+    ctx.latest = async () => { reads++; await read(); };
+    const batch = { operationId: "op-invalid", items: [{ itemId: "syn-a", key: "hero", x: 0, y: 0 }, { itemId: "syn-gone", key: "side", x: 600, y: 0 }] } as never;
+    const err = await H.place_assets(ctx, batch).then(() => null, (e: Error) => e);
+    expect(err?.message).toMatch(/^place_assets placed nothing on canvas slot-invalid; the sync server refused its placements as invalid: /);
+    const outcomes = (JSON.parse(err!.message.slice(err!.message.indexOf(": {") + 2)) as Placement & { retry?: unknown });
+    expect(outcomes.outcomes).toEqual([0, 1].map((index) => expect.objectContaining({
+      index, status: "failed", code: "invalid_item", retryable: false, error: expect.stringContaining("refused this call's placements as invalid, as one batch"),
+    })));
+    expect(outcomes.retry).toBeUndefined();
+    expect(reads).toBe(2); // one try (its read of the slots) and the read after the refusal: no second try
+    expect(env.storedDoc((d) => [itemsOf(d, "syn-a"), itemsOf(d, "syn-gone")])).toEqual([[], []]);
   });
 }, 30_000);
 

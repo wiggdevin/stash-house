@@ -2,8 +2,9 @@ import {
   agentEnsureSectionOnce, agentPlaceItemOnce, createdByOrigin, deletedNode, detach, duplicateNodes, findFreeCentre,
   frameScopeGrant, freeSpot, get, getFrame, getLivePanel, hasNode, LIVE_PANEL_SIZE, listLivePanels,
   obstacles, pinLivePanel, pinWidgetPanel, placedSize, PLACEMENT_GAP, removeNodesAutonomously,
-  rename, reorder, resizeFrame, setBounds, setDisplay, setGroup, setLivePanelState, setLocked,
-  sectionOnceProblem, setNodeTransform, setParent, setShot, setView, setVisible, slotNodeId, updateLivePanel, type OpOrigin,
+  rename, reorder, resizeFrame, RESTORE_REFUSED_REASON, setBounds, setDisplay, setGroup, setLivePanelState, setLocked,
+  sectionOnceProblem, setNodeTransform, setParent, setShot, setView, setVisible, slotNodeId, STALE_REMOVAL_REASON,
+  UPDATE_REFUSED_REASON, updateLivePanel, type OpOrigin,
 } from "@stash/doc";
 import {
   resolveChromeConfig, scopeKey, type CanvasChromeConfig, type CanvasToolDef, type ComponentArtifact,
@@ -121,6 +122,8 @@ async function confirmSync(flush: () => Promise<void>, what: string): Promise<vo
 }
 /** A place_assets write the sync server refused as a whole, on the call's first try: the call judges its slots again. */
 class PlaceAgain extends Error {}
+/** Whether the sync server refused a write because the canvas changed first, so a try on the canvas as it is now may land. */
+const changedFirst = (e: CanvasWriteRefused): boolean => e.reason === RESTORE_REFUSED_REASON || e.reason === STALE_REMOVAL_REASON;
 
 function assertLockEditable(ctx: ToolContext, doc: Doc, ids: readonly string[]): void {
   const me = origin(ctx), selected = ctx.config.context.selectedNodeIds;
@@ -774,15 +777,20 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
       for (const had of existing.values()) holdsNode(doc, had.nodeId);
       // A second refusal (the canvas changed where this try placed, again) writes nothing either: each entry is then
       // judged on the canvas as the server holds it, like a confirmed try, and one whose slot is still free fails alone
-      // as retryable, so `retry` places it again.
+      // as retryable, so `retry` places it again. A batch the server refused as invalid is not placed again, on this try
+      // or by `retry`: nothing of it was stored, and the same batch would be refused the same way, so each entry this
+      // call wrote fails as invalid_item. Any other refusal (the connection could not carry the write) leaves the
+      // outcome to a repeat of the call, as for an unconfirmed write.
       let refused: CanvasWriteRefused | null = null;
       if (result.nodeIds.length) {
         try { await flush(); } catch (e) {
-          if (first && e instanceof CanvasWriteRefused) throw new PlaceAgain();
-          if (!(e instanceof CanvasWriteRefused)) throw unconfirmed(`place_assets on canvas ${canvasId}`, e);
-          refused = e;
+          const again = e instanceof CanvasWriteRefused && changedFirst(e);
+          if (first && again) throw new PlaceAgain();
+          if (!again && !(e instanceof CanvasWriteRefused && e.reason === UPDATE_REFUSED_REASON)) throw unconfirmed(`place_assets on canvas ${canvasId}`, e);
+          refused = e as CanvasWriteRefused;
         }
       }
+      const invalid = refused?.reason === UPDATE_REFUSED_REASON;
       if (result.nodeIds.length) {
         // Two calls that fill one slot at once (the same operation and key, on two peers) each write it while it is
         // empty in their own copy, and the canvas keeps one of the two writes; a person can delete a card right after
@@ -797,9 +805,11 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
         }
         const lost = (index: number, nodeId: string, otherwise: string) => failed.set(index, deletedNode(now, nodeId)
           ? failure("slot_conflict", `the node for key ${slots[index]!.key} was deleted from the canvas, so it is not placed again; use a new operationId for a new copy`)
-          : refused && !hasNode(now, nodeId)
-            ? { ...failure("slot_conflict", `the sync server refused this placement twice, because the canvas changed where it goes while it was placed; key ${slots[index]!.key} is still free, so send retry back to place it`), retryable: true }
-            : failure("slot_conflict", otherwise));
+          : invalid && !hasNode(now, nodeId)
+            ? failure("invalid_item", `the sync server refused this call's placements as invalid, as one batch, so none of them was stored; it is not placed again by retry: check the item and part, then place it on its own`)
+            : refused && !hasNode(now, nodeId)
+              ? { ...failure("slot_conflict", `the sync server refused this placement twice, because the canvas changed where it goes while it was placed; key ${slots[index]!.key} is still free, so send retry back to place it`), retryable: true }
+              : failure("slot_conflict", otherwise));
         for (const [index, node] of [...written.nodes]) {
           const mine = wroteAs.get(index), kept = entryWrite(now, node.nodeId), n = get<Json>(now, "artboards", node.nodeId);
           const live = holdsEntry(n, index);
@@ -820,7 +830,8 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
       if (!result.nodeIds.length) {
         // nothing above writes on a call that places nothing; should anything have, it is confirmed or the error says so
         const unsynced = wrote && !refused ? await flush().then(() => null, (e: unknown) => clipError(e instanceof Error ? e.message : String(e))) : null;
-        const note = refused ? "; the sync server refused its placement twice, because the canvas changed where it goes"
+        const note = invalid ? "; the sync server refused its placements as invalid"
+          : refused ? "; the sync server refused its placement twice, because the canvas changed where it goes"
           : unsynced ? `; the canvas was changed and the sync server has not confirmed it (${unsynced})` : "";
         throw new ToolError(`place_assets placed nothing on canvas ${canvasId}${note}: ${JSON.stringify({ counts: result.counts, outcomes: result.outcomes, ...(result.retry ? { retry: result.retry } : {}) })}`);
       }
