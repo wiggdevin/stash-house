@@ -280,16 +280,24 @@ export function addSavesWithChange(store: Store, boardId: string, itemIds: strin
 /**
  * The rows a change touched as they are now, index-aligned with `change.rows` (null where the row is gone): what an
  * undo would overwrite, read in the caller's transaction so it can be kept before the undo writes.
+ *
+ * `canvasPicks`: every pick, as it is now, on each canvas the change has picks on, by canvas and then as listed. An
+ * undo may renumber picks it does not put back (placeRestoredPicks numbers the whole canvas when the restored picks
+ * would otherwise tie or interleave), so a caller that keeps rows to put an undo back keeps these too, and puts back
+ * each one whose row the undo changed. Saves and kit members need nothing more: undo re-keys only the rows it restores.
  */
 export function readChangeRows(store: Store, change: StoreAgentChange): {
   boards: (BoardRowSnapshot | null)[]; items: (ItemRowSnapshot | null)[]; saves: (SaveRowSnapshot | null)[];
   memberships: (MembershipRowSnapshot | null)[]; picks: (PickRowSnapshot | null)[]; chromes: (ChromeRowSnapshot | null)[];
+  canvasPicks: PickRowSnapshot[];
 } {
   const { boards, items, saves, memberships, picks, chromes } = change.rows, row = <T>(d: RowDiff<T>): T => (d.after ?? d.before)!;
+  const canvases = [...new Set(picks.map((d) => row(d).canvasId))].sort();
   return {
     boards: boards.map((d) => readBoardRow(store, row(d).id)), items: items.map((d) => readItemRow(store, row(d).id)),
     saves: saves.map((d) => readSaveRow(store, row(d).id)), memberships: memberships.map((d) => readMembershipRow(store, row(d))),
     picks: picks.map((d) => readPickRow(store, row(d))), chromes: chromes.map((d) => readChromeRow(store, row(d).scopeKey)),
+    canvasPicks: canvases.flatMap((id) => readCanvasPickRows(store, id)),
   };
 }
 
@@ -907,6 +915,29 @@ function writeFields(store: Store, table: string, columns: Record<string, string
 }
 
 /**
+ * The order an undo leaves a group in. The rows already there (`existing`, in their order now) keep that order, and
+ * the restored rows (`restored`, in the order of their keys `at`) keep theirs. Each restored row goes right after the
+ * last row, in the order now, that was there when the change was made (`wasThere`) and sat below it then (`then`
+ * below its `at`; on equal keys the restored row goes first), or first in the group when none did. So rows added
+ * since the change follow the restored rows next to them, and historical keys only choose where each restored row
+ * goes among rows whose order they never change.
+ */
+function insertRestored<T, K>(existing: readonly T[], restored: readonly T[], wasThere: (r: T) => boolean, then: (r: T) => K, at: (r: T) => K, cmp: (a: K, b: K) => number): T[] {
+  // The rows that were there, by key then: each restored row in turn has at least as many of them below it.
+  const there = existing.map((r, i) => ({ i, k: then(r) })).filter((x) => wasThere(existing[x.i]!)).sort((a, b) => cmp(a.k, b.k) || a.i - b.i);
+  const after = new Map<number, T[]>(); // index in `existing` (-1: the start) -> restored rows right after it
+  let j = 0, last = -1;
+  for (const r of restored) {
+    while (j < there.length && cmp(there[j]!.k, at(r)) < 0) last = Math.max(last, there[j++]!.i);
+    const list = after.get(last);
+    if (list) list.push(r); else after.set(last, [r]);
+  }
+  const out: T[] = [...(after.get(-1) ?? [])];
+  existing.forEach((r, i) => { out.push(r, ...(after.get(i) ?? [])); });
+  return out;
+}
+
+/**
  * One row of an ordered group (a board's saves, a kit's members) as placeRestored sees it: its key now (for a restored
  * row, the key the undo wrote back), and for a row that was there already, `then`: its key when the change was made,
  * where an undo since moved it (keysWhenMade).
@@ -926,20 +957,14 @@ interface OrderRow { id: string; key: string; restored: boolean; then?: string }
  * re-keyed. Returns only the keys that change; a run that cannot be re-keyed (no room between equal keys, or legacy
  * keys fractional-indexing cannot read) keeps its keys.
  *
- * A restored row's key is the one it had when the change was made, so it is placed against the rows that were there
- * already where they sat then (`then`): an earlier undo may have re-keyed them since (two undos in a row). Rows added
- * since are placed against those rows where they sit now.
+ * The rows already in the group keep their order (insertRestored): a person may have reordered them since. Each
+ * restored row goes after the last of them that sat below its key when the change was made (`then`: an earlier undo
+ * may have re-keyed it since, as in two undos in a row).
  */
 function placeRestored(rows: readonly OrderRow[], isNewer: (r: OrderRow) => boolean): Map<string, string> {
-  const late = (r: OrderRow) => !r.restored && isNewer(r);
-  const byKey = (a: string, b: string) => (a !== b ? (a < b ? -1 : 1) : 0), byId = (a: OrderRow, b: OrderRow) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-  const asMade = (a: OrderRow, b: OrderRow) => byKey(a.then ?? a.key, b.then ?? b.key) || (a.restored === b.restored ? 0 : a.restored ? -1 : 1) || byId(a, b);
-  const asNow = (a: OrderRow, b: OrderRow) => byKey(a.key, b.key) || byId(a, b);
-  const sorted = rows.filter((r) => !late(r)).sort(asMade), newer = rows.filter(late).sort(asNow), out: OrderRow[] = [];
-  let next = 0;
-  const flush = (limit: OrderRow | null) => { while (next < newer.length && (limit === null || asNow(newer[next]!, limit) < 0)) out.push(newer[next++]!); };
-  for (const r of sorted) { if (!r.restored) flush(r); out.push(r); }
-  flush(null);
+  const byKey = (a: string, b: string) => (a !== b ? (a < b ? -1 : 1) : 0);
+  const asNow = (a: OrderRow, b: OrderRow) => byKey(a.key, b.key) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  const out = insertRestored(rows.filter((r) => !r.restored).sort(asNow), rows.filter((r) => r.restored).sort(asNow), (r) => !isNewer(r), (r) => r.then ?? r.key, (r) => r.key, byKey);
   const keys = new Map<string, string>();
   const rekey = (run: OrderRow[], lo: string | null, hi: string | null) => {
     if (!run.length || (lo !== null && hi !== null && lo >= hi)) return;
@@ -1042,10 +1067,10 @@ function placeRestoredMembers(store: Store, restored: ReadonlyMap<string, string
 
 /**
  * Places the picks an undo wrote back on each canvas (re-inserted, or given an earlier `ord`). They go back to their
- * recorded `ord`s, placed against the picks that were there already where those sat when the change was made (an
- * earlier undo may have renumbered them: keysWhenMade), but picks that arrived on the canvas since the change
- * (agent_row_arrivals; without one, a pick created after `at`) follow the restored picks instead of falling between
- * them, as placeRestored does for saves.
+ * recorded `ord`s among the picks already there, which keep their order (insertRestored, as placeRestored does for
+ * saves): each goes after the last pick that sat below it when the change was made (an earlier undo may have
+ * renumbered it: keysWhenMade), and picks that arrived on the canvas since the change (agent_row_arrivals; without
+ * one, a pick created after `at`) follow the restored picks instead of falling between them.
  * Pick order is a plain integer with ties broken by creation time (and past that by nothing the store fixes), so unless
  * `ord` and creation time alone would list the canvas in that order, the whole canvas is numbered 0..n-1 in it (as
  * PickStore.reorder does); otherwise no other pick is written. Each pick renumbered is recorded as a key move, so a
@@ -1065,13 +1090,8 @@ function placeRestoredPicks(store: Store, restored: ReadonlyMap<string, string>,
     const then = keysWhenMade(store, "pick", change, rows.filter((r) => !r.restored && !r.newer).map((r) => ({ rowKey: r.id, key: String(r.ord) })));
     for (const r of rows) if (then.has(r.id)) r.then = Number(then.get(r.id));
     const byListing = (a: P, b: P) => a.ord - b.ord || (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-    // Restored picks against picks that were there already, as when the change was made; picks added since, as now.
-    const byPlace = (a: P, b: P) => a.then - b.then || (a.restored === b.restored ? 0 : a.restored ? -1 : 1) || byListing(a, b);
-    const late = (r: P) => !r.restored && r.newer, sorted = rows.filter((r) => !late(r)).sort(byPlace), newer = rows.filter(late).sort(byListing), out: P[] = [];
-    let next = 0;
-    const flush = (limit: P | null) => { while (next < newer.length && (limit === null || byListing(newer[next]!, limit) < 0)) out.push(newer[next++]!); };
-    for (const r of sorted) { if (!r.restored) flush(r); out.push(r); }
-    flush(null);
+    // The picks already there keep their order; each restored pick goes after the last one below it when the change was made.
+    const out = insertRestored(rows.filter((r) => !r.restored).sort(byListing), rows.filter((r) => r.restored).sort(byListing), (r) => !r.newer, (r) => r.then, (r) => r.ord, (a, b) => a - b);
     const listsAs = (a: P, b: P) => a.ord < b.ord || (a.ord === b.ord && a.createdAt < b.createdAt);
     if (out.every((r, i) => i === 0 || listsAs(out[i - 1]!, r))) continue;
     out.forEach((r, i) => { if (r.ord !== i) { setOrd.run(i, canvasId, r.itemId, r.part); recordMove("pick", r.id, String(r.ord), String(i)); } });
@@ -1192,6 +1212,45 @@ export function checkAgentChangeRevert(store: Store, change: StoreAgentChange): 
  * Throws UndoConflictError, writing nothing, when any touched row differs from `after` or a restore would collide;
  * throws StoreAccessError when the actor may not make the inverse writes.
  */
+/** Two row snapshots compared whole (every column, order keys and stamps included), key order aside. */
+const sameSnapshot = (a: unknown, b: unknown): boolean => {
+  const canonical = (v: unknown) => JSON.stringify(v ?? null, (_k, x: unknown) =>
+    (x !== null && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, (x as Record<string, unknown>)[k]])) : x));
+  return canonical(a) === canonical(b);
+};
+
+/**
+ * revertAgentChange, plus the change whose revert puts back exactly what this revert wrote (`putBack`), for a caller
+ * that must be able to compensate when the rest of its undo fails. Both are read in one transaction: each row from the
+ * row right after the revert (`after`) back to the row right before it (`before`), for every row the revert can write:
+ * the rows the change names, every pick on the canvases it has picks on (an undo may renumber picks it does not put
+ * back: placeRestoredPicks), and the board a merge undo touches. Rows the revert left as they were are left out.
+ * `putBack` has no `seq`, `at` or `mediaHoldId`, so its revert keeps the keys it writes back instead of placing them
+ * before rows that arrived since. Revert skips edits of stamps alone, so the merge target's `updated_at` stays as this
+ * revert set it. Throws as revertAgentChange does, writing nothing.
+ */
+export function revertAgentChangeWithPutBack(store: Store, rawChange: StoreAgentChange): { counts: UndoCounts; putBack: StoreAgentChange } {
+  const change = StoreAgentChangeSchema.parse(rawChange);
+  return store.transaction(() => {
+    store.ensureAgentFirstTables();
+    const target = change.merge?.targetId ?? null, targetNamed = change.rows.boards.some((d) => (d.after ?? d.before)!.id === target);
+    const read = () => ({ rows: readChangeRows(store, change), target: target && !targetNamed ? readBoardRow(store, target) : null });
+    const before = read(), counts = revertAgentChange(store, change), after = read();
+    const pair = <T>(b: T | null | undefined, a: T | null | undefined) => ({ before: b ?? null, after: a ?? null });
+    const rows = Object.fromEntries((Object.keys(change.rows) as (keyof RowDiffSet)[]).map((k) => [
+      k, (change.rows[k] as readonly unknown[]).map((_, i) => pair(before.rows[k][i], after.rows[k][i])),
+    ])) as unknown as Record<keyof RowDiffSet, { before: unknown; after: unknown }[]>;
+    const named = new Set(change.rows.picks.map((d) => pickRowKey((d.after ?? d.before)!)));
+    const others = (picks: readonly PickRowSnapshot[]) => new Map(picks.filter((p) => !named.has(pickRowKey(p))).map((p) => [pickRowKey(p), p]));
+    const was = others(before.rows.canvasPicks), now = others(after.rows.canvasPicks);
+    for (const k of new Set([...was.keys(), ...now.keys()])) rows.picks.push(pair(was.get(k), now.get(k)));
+    if (before.target || after.target) rows.boards.push(pair(before.target, after.target));
+    const { seq: _seq, at: _at, mediaHoldId: _hold, ...rest } = change;
+    const changed = Object.fromEntries(Object.entries(rows).map(([k, ds]) => [k, ds.filter((d) => !sameSnapshot(d.before, d.after))]));
+    return { counts, putBack: StoreAgentChangeSchema.parse({ ...rest, rows: changed }) };
+  });
+}
+
 export function revertAgentChange(store: Store, rawChange: StoreAgentChange): UndoCounts {
   const change = StoreAgentChangeSchema.parse(rawChange);
   if (!(STORE_CHANGE_ACTIONS as readonly string[]).includes(change.action)) throw new UndoConflictError([{ entity: "change", id: change.action, code: "unsupported", message: `cannot undo ${change.action}` }]);

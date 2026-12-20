@@ -25,6 +25,7 @@ export * from "./job-maintenance";
 
 export * from "./sync-grants";
 export * from "./canvas-schema";
+export * from "./canvas-updates";
 
 export * from "./workspace-setup";
 export * from "./agent-first-schema";

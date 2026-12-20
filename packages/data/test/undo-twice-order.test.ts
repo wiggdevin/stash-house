@@ -90,3 +90,51 @@ describe("where an undo reads the rows that were there already", () => {
     expect(boardOf(s, b.id)).toEqual({ ids: [c!.id, a!.id, bb!.id, x!.id], distinct: true });
   });
 });
+
+describe("an undo keeps the order a person set since", () => {
+  const boardOf = (s: FixtureStore, id: string) => {
+    const rows = s.db.prepare("SELECT id, ord FROM saves WHERE board_id=? ORDER BY ord, id").all(id).map((r) => ({ id: String(r.id), ord: String(r.ord) }));
+    return { ids: rows.map((r) => r.id), distinct: new Set(rows.map((r) => r.ord)).size === rows.length };
+  };
+
+  it("saves: A B C, remove B, remove C, add X, undo C, a person moves A between C and X, undo B: C A B X", () => {
+    const s = fixtureStore(), b = s.createBoard({ title: "B" }), [a, bb, c] = s.addSaves(b.id, ["lib_00", "lib_01", "lib_02"]);
+    const c1 = removeSavesWithChange(s, [bb!.id]).change, c2 = removeSavesWithChange(s, [c!.id]).change;
+    const [x] = s.addSaves(b.id, ["lib_03"]);
+    revertAgentChange(s, c2);
+    s.moveSave(a!.id, c!.id, x!.id);
+    expect(boardOf(s, b.id).ids).toEqual([c!.id, a!.id, x!.id]);
+    revertAgentChange(s, c1);
+    // C A X stays as the person left it; B goes back after A, the row before it when it was removed.
+    expect(boardOf(s, b.id)).toEqual({ ids: [c!.id, a!.id, bb!.id, x!.id], distinct: true });
+  });
+
+  it("saves: a restored row goes after every row that sat below it, wherever a person moved them since", () => {
+    // A B C D, remove D, remove B C, add X, undo B C, a person moves A between C and X, undo D: B C A D X.
+    const s = fixtureStore(), b = s.createBoard({ title: "B" }), [a, bb, c, d] = s.addSaves(b.id, ["lib_00", "lib_01", "lib_02", "lib_03"]);
+    const c1 = removeSavesWithChange(s, [d!.id]).change, c2 = removeSavesWithChange(s, [bb!.id, c!.id]).change;
+    const [x] = s.addSaves(b.id, ["lib_04"]);
+    revertAgentChange(s, c2);
+    s.moveSave(a!.id, c!.id, x!.id);
+    expect(boardOf(s, b.id).ids).toEqual([bb!.id, c!.id, a!.id, x!.id]);
+    revertAgentChange(s, c1);
+    expect(boardOf(s, b.id)).toEqual({ ids: [bb!.id, c!.id, a!.id, d!.id, x!.id], distinct: true });
+  });
+
+  it("picks: A B C D E, remove B C, remove D E, add X, undo D E, a person reorders to E D A X, undo B C: E B C D A X", () => {
+    const s = fixtureStore();
+    s.registerCanvas("cv1", "Canvas");
+    const [a, bb, c, d, e] = ["A", "B", "C", "D", "E"].map((t) => { const id = userItem(s, t); new PickStore(s).add("cv1", { itemId: id }); return id; });
+    const c1 = updatePicksWithChange(s, "cv1", (p) => { p.remove(bb!); p.remove(c!); }).change;
+    const c2 = updatePicksWithChange(s, "cv1", (p) => { p.remove(d!); p.remove(e!); }).change;
+    const x = userItem(s, "X");
+    new PickStore(s).add("cv1", { itemId: x });
+    revertAgentChange(s, c2);
+    new PickStore(s).reorder("cv1", [e!, d!, a!, x].map((itemId) => ({ itemId })));
+    revertAgentChange(s, c1);
+    // E D A X stays as the person left it; B and C go back together after E, the only pick still below them.
+    const picks = new PickStore(s).list("cv1");
+    expect(picks.map((p) => p.itemId)).toEqual([e, bb, c, d, a, x]);
+    expect(picks.map((p) => p.ord)).toEqual([0, 1, 2, 3, 4, 5]);
+  });
+});

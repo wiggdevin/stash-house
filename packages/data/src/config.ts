@@ -25,6 +25,8 @@ export function assertOutsideDataHome(path: string, label: string): string {
   return path;
 }
 export const defaultStorePath = (): string => assertOutsideDataHome(process.env.STASH_DB ?? join(/*turbopackIgnore: true*/ repoRoot(), "data", "stash.db"), "STASH_DB");
+/** The sync server's canvas database, resolved as apps/sync/src/config.ts does. */
+export const canvasDbPath = (): string => assertOutsideDataHome(process.env.STASH_CANVAS_DB ?? join(/*turbopackIgnore: true*/ repoRoot(), "data", "canvas.db"), "STASH_CANVAS_DB");
 export const storeMediaHome = (): string => assertOutsideDataHome(process.env.STASH_STORE_MEDIA ?? join(/*turbopackIgnore: true*/ repoRoot(), "data", "store"), "STASH_STORE_MEDIA");
 
 export function workspaceMediaPath(scope: { workspaceId: string }, name = ""): string {
