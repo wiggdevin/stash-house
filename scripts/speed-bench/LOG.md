@@ -7,3 +7,18 @@ with a fresh production build. Times are server TTFB in milliseconds (p50 / p95 
 
 Misses at p50: `/agent-log` 33.04 / 51.8 and `/api/facets?q=…` 19.45 / 19.99.
 Near the line: `/search?q=…` 12.76 / 15.45, `/b/[user board]` 11.75 / 14.25 and `/` 11.15 / 13.9.
+
+Noise floor (two A/A runs of the same build, `base-a` and `base-b`): API routes under 2 ms moved
+by up to 1.4 ms (35%), and pages moved by up to 4.9 ms when other jobs were running. Every API body was
+identical between runs. Page markup was identical except `/b/[user board]`, whose relative age label
+changes with the clock. Rule: rerun any apparent regression before counting it.
+Reference for the cycles: `base-c` (same build, markup hashes added).
+
+## Cycle 1: kept
+
+- Route: `/agent-log`, 29.66 / 41.9 → 13.3 / 19.54 (−55%). Markup is identical.
+- Profile: 11 ms per render in the page's `time()` helper. `Date#toLocaleString` with options builds a
+  new `Intl.DateTimeFormat` for each of up to 2000 calls.
+- Change: one module-level `Intl.DateTimeFormat`, plus a guard so an invalid date still prints "Invalid Date".
+- No route regressed. The machine was quieter during this run, so most small routes also read lower.
+- Checks: `@stash/web` typecheck passed. `@stash/web` tests: 200 files, 1446 passed, 4 skipped.
