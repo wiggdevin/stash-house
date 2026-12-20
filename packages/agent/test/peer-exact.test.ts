@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { messageYjsSyncStep1, messageYjsSyncStep2, messageYjsUpdate } from "y-protocols/sync";
 import * as Y from "yjs";
 import { CanvasWriteRefused } from "../src/errors";
-import { CanvasPeer, STALE_REMOVAL_REASON } from "../src/peer";
+import { CanvasPeer, PENDING_BASES_MAX, STALE_REMOVAL_REASON } from "../src/peer";
 import { noteHeld, withWriteMarks } from "../src/write-marks";
 
 // The agent's canvas peer asks for exact restores (every write checked against the state it was made on), sends a
@@ -721,7 +721,7 @@ it("keeps one base for any number of writes made while the connection is down: t
   vi.stubGlobal("WebSocket", MockSocket);
   const server = new Y.Doc();
   const peer = await openPeer(server, 0);
-  const pending = () => (peer.provider as unknown as { pending: unknown[] }).pending.length;
+  const pending = () => (peer.provider as unknown as { pending: { size: number } }).pending.size;
   try {
     const first = MockSocket.sockets[0]!;
     first.receive(MessageType.SyncStatus, 1); // the sync step 2
@@ -736,6 +736,39 @@ it("keeps one base for any number of writes made while the connection is down: t
     const base = second.sent.find((m) => "stateless" in m && m.stateless.startsWith("stash_exact_snapshot:"));
     expect(Y.equalSnapshots(readExactBase(base && "stateless" in base ? base.stateless : "")!, before)).toBe(true);
     second.receive(MessageType.SyncStatus, 1); // the step 2 that carried all 40
+    expect(pending()).toBe(0);
+  } finally { peer.close(); server.destroy(); }
+});
+
+// The #4 review of 8b00c76: the bases of sent writes the server has not acknowledged are bounded. Past
+// PENDING_BASES_MAX entries a write shares the newest entry, which keeps its older base until the server acknowledged
+// every write it stands for: a base that holds nothing the server lacks, only older than it could be.
+it("keeps at most PENDING_BASES_MAX bases for sent writes the server has not acknowledged: past it a write shares the newest entry, whose older base goes before the next sync step 2", async () => {
+  vi.stubGlobal("WebSocket", MockSocket);
+  const server = new Y.Doc();
+  const peer = await openPeer(server, 0);
+  const pending = () => (peer.provider as unknown as { pending: { size: number } }).pending.size;
+  try {
+    const first = MockSocket.sockets[0]!, ack = (n: number) => { for (let i = 0; i < n; i++) first.receive(MessageType.SyncStatus, 1); };
+    ack(1); // the sync step 2
+    const before: Y.Snapshot[] = [];
+    for (let i = 0; i < 200; i++) { before.push(Y.snapshot(peer.doc)); ops.placeItem(peer.doc, { itemId: `i${i}`, itemKind: "image", x: i * 600, y: 0 }, "agent:test"); }
+    expect(first.updates.filter((u) => u.type === messageYjsUpdate)).toHaveLength(200); // every write went out at once
+    expect(pending()).toBe(PENDING_BASES_MAX);
+    ack(10); // the first ten writes: their entries go, oldest first
+    expect(pending()).toBe(PENDING_BASES_MAX - 10);
+    ack(91); // up to write 100: only the shared entry (writes 63 to 199) is left, until write 199 is acknowledged
+    expect(pending()).toBe(1);
+    for (const u of first.updates.slice(1, 102)) Y.applyUpdate(server, u.update); // the server stored writes 0 to 100
+    first.close();
+    await vi.waitFor(() => expect(peer.provider.synced).toBe(false));
+    const second = await vi.waitFor(() => { expect(MockSocket.sockets[1]?.syncRequested).toBe(true); return MockSocket.sockets[1]!; }, { timeout: 2500 });
+    second.handshake(server);
+    await vi.waitFor(() => expect(second.frames).toContain("step2"));
+    const base = second.sent.find((m) => "stateless" in m && m.stateless.startsWith("stash_exact_snapshot:"));
+    const read = readExactBase(base && "stateless" in base ? base.stateless : "")!;
+    expect(Y.equalSnapshots(read, before[63]!)).toBe(true); // the shared entry's base: holds writes 0 to 62, all stored
+    second.receive(MessageType.SyncStatus, 1); // the step 2 that carried writes 101 to 199
     expect(pending()).toBe(0);
   } finally { peer.close(); server.destroy(); }
 });

@@ -66,6 +66,32 @@ function syncKind(data: unknown): number {
   pos += keyLength; // the routing key (the document name)
   return varUint() === MessageType.Sync ? varUint() : -1;
 }
+/** The base of a write of this copy that the sync server may not hold yet, with the message that carried it. */
+type Base = Ack & { snapshot: Y.Snapshot };
+/**
+ * The most entries CanvasProvider keeps for writes it sent at once and the server has not acknowledged. Past it, a
+ * new write shares the newest such entry (keepSent), so a server that stops acknowledging while the call writes on
+ * holds this many snapshots at most, not one per write.
+ */
+export const PENDING_BASES_MAX = 64;
+/**
+ * The bases of writes the sync server may not hold yet, oldest first. An array with a head index, compacted once the
+ * dropped part is at least half of it, so dropping the oldest never moves every entry behind it (no Array.shift).
+ */
+class BaseQueue {
+  private items: (Base | undefined)[] = [];
+  private head = 0;
+  get size(): number { return this.items.length - this.head; }
+  get first(): Base | undefined { return this.items[this.head]; }
+  get last(): Base | undefined { return this.size ? this.items[this.items.length - 1] : undefined; }
+  push(base: Base): void { this.items.push(base); }
+  /** Drops the oldest entries while `done` holds for them. */
+  dropWhile(done: (base: Base) => boolean): void {
+    while (this.size && done(this.first!)) this.items[this.head++] = undefined;
+    if (!this.size) { this.items = []; this.head = 0; }
+    else if (this.head >= 32 && this.head * 2 >= this.items.length) { this.items = this.items.slice(this.head); this.head = 0; }
+  }
+}
 class CanvasProvider extends HocuspocusProvider {
   /**
    * Told, with the reason, of a change of this peer that was not sent and must never go out unchecked: a removal while
@@ -108,15 +134,26 @@ class CanvasProvider extends HocuspocusProvider {
    * sent at once, which the next sync step 2 carries). An entry goes once the server acknowledged its message, or the
    * step 2 that carried it. The oldest is the base before a sync step 2: it never holds a write the server may lack.
    * Writes not sent at once share one acknowledgement (the step 2 covers them all), so only the oldest of a run of them
-   * is kept (hold()): however long the connection is down, they take one entry. A sent write keeps its own, until the
-   * server acknowledges the message that carried it.
+   * is kept (hold()): however long the connection is down, they take one entry. A sent write keeps its own until the
+   * server acknowledges the message that carried it, up to PENDING_BASES_MAX entries (keepSent).
    */
-  private pending: (Ack & { snapshot: Y.Snapshot })[] = [];
+  private pending = new BaseQueue();
   /** Notes a write not sent at once, made on `snapshot`, unless an older one that the same step 2 carries is noted. */
   private hold(unsent: Ack, snapshot: Y.Snapshot): void {
-    const last = this.pending.at(-1);
+    const last = this.pending.last;
     if (last && last.at === STEP2 && last.epoch === unsent.epoch) return;
     this.pending.push({ ...unsent, snapshot });
+  }
+  /**
+   * Notes a write sent at once in message `at`, made on `snapshot`. Past PENDING_BASES_MAX entries it shares the newest
+   * entry, when that one is a message of this connection: the entry keeps its older base and goes only once the server
+   * acknowledged `at` too (it acknowledges in order, so that covers both). An older base holds no write the server lacks
+   * either, so a step 2 sent after it is checked no less; it can only make the server refuse a write sooner.
+   */
+  private keepSent(at: Ack, snapshot: Y.Snapshot): void {
+    const last = this.pending.last;
+    if (this.pending.size >= PENDING_BASES_MAX && last && last.epoch === at.epoch && last.at !== STEP2) { last.at = at.at; return; }
+    this.pending.push({ ...at, snapshot });
   }
   /** The last removal of this peer that went out, until the server acknowledges it. */
   private removalAt: Ack | null = null;
@@ -138,13 +175,13 @@ class CanvasProvider extends HocuspocusProvider {
       this.exactSettled = true;
       // a sync that starts unconfirmed would carry this copy's writes the server lacks, unchecked, in the step 2 that
       // answers its step 1: the peer stops first, and sends nothing more on this provider
-      if (!this.exactOk && this.pending.length && !this.dead) this.onWithheld?.(UNCHECKED);
+      if (!this.exactOk && this.pending.size && !this.dead) this.onWithheld?.(UNCHECKED);
     }
     // The provider answers the server's step 1 with a step 2 that carries every write of this copy the server lacks,
     // those made while the connection was down included. On a connection that checks writes it goes right after the
     // state they were made on, like an update: the state before the oldest write the server has not acknowledged, or,
     // when it acknowledged every write of this copy, the copy as it is now, which then holds nothing the server lacks.
-    if (step1 && this.exactOk && this.socketOpen && !this.dead) this.sendStateless(exactBaseMessage(this.pending[0]?.snapshot ?? Y.snapshot(this.document)));
+    if (step1 && this.exactOk && this.socketOpen && !this.dead) this.sendStateless(exactBaseMessage(this.pending.first?.snapshot ?? Y.snapshot(this.document)));
     super.onMessage(event);
     // the provider answered it with its sync step 2, which the server acknowledges in turn
     // `step2At` is the connection's first step 2, which carried every write of this copy the server lacked: a later one
@@ -161,7 +198,7 @@ class CanvasProvider extends HocuspocusProvider {
     // the server holds what this acknowledgement covers: the writes its message carried and, once it covers this
     // connection's first sync step 2, every write that step carried (those not sent at once, or lost with a connection)
     // only the oldest still waiting is read (the base before a sync step 2), so the entries behind it can wait with it
-    while (this.pending.length && this.covers(this.pending[0]!)) this.pending.shift();
+    this.pending.dropWhile((base) => this.covers(base));
     super.decrementUnsyncedChanges();
   }
   override documentUpdateHandler(update: Uint8Array, origin: unknown, _doc?: Y.Doc, tr?: Y.Transaction): void {
@@ -190,7 +227,7 @@ class CanvasProvider extends HocuspocusProvider {
     if (this.exactOk) this.sendStateless(exactBaseMessage(before));
     super.documentUpdateHandler(update, origin);
     const at: Ack = { epoch: this.epoch, at: ++this.issued };
-    this.pending.push({ ...at, snapshot: before });
+    this.keepSent(at, before);
     this.after.push(clock);
     if (removal) this.removalAt = at;
     noteWrite(this.document, { clock, ...at });
