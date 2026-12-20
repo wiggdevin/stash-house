@@ -4,7 +4,7 @@ import type { Doc } from "yjs";
 import { CanvasWriteRefused, ToolError } from "../errors";
 import { untrusted } from "../untrusted";
 import type { ToolContext, ToolHandlers } from "../tools";
-import { call, currentCanvas, freeSpotRight, needCanvas, origin, post, retake, takeMakerBudget } from "./http";
+import { call, cleanupLeft, currentCanvas, freeSpotRight, needCanvas, origin, post, retake, takeMakerBudget } from "./http";
 
 type Names = "make_brand_kit" | "compose_ad";
 const FRAME_GAP = 160;
@@ -21,22 +21,41 @@ async function withNewMakeFrame<T>(ctx: ToolContext, makeType: MakeType, presetI
   const { canvasId } = needCanvas(ctx), first = await currentCanvas(ctx), preset = framePreset(presetId)!, o = origin(ctx), at = freeSpotRight(first, preset.width, preset.height, FRAME_GAP, FRAME_GAP);
   takeMakerBudget(ctx, "nodes", 1);
   const frameId = createFrame(first, { makeType, presetId, x: at.x, y: at.y, name: title.slice(0, 200) }, o);
-  // Takes the frame back and says what links the make then. A frame missing from the server's canvas is not on the
-  // canvas; one that links another make now is someone else's and stays; and a removal the sync server
-  // refuses (the frame changed first) leaves the frame on the canvas, so its link is read again from the reloaded copy.
-  const undo = async (makeId: string | null): Promise<string> => {
+  // Takes the frame back and says what links the make then (`kept`), and whether the frame was left (`left`). A frame
+  // missing from the server's canvas is not on the canvas; one that links another make now is someone else's and stays;
+  // and a removal the sync server refuses (the frame changed first) leaves the frame on the canvas, so its link is read
+  // again from the reloaded copy. A frame left that links no make (the call failed before it linked its make, or
+  // without one) is named as left, never as linking the make.
+  const undo = async (makeId: string | null): Promise<{ kept: string; left: string | null }> => {
+    const free = { kept: "with no frame linking it", left: null };
+    const other = (m: string) => ({ kept: `with no frame linking it (frame ${frameId} links make ${m} now, so it was left)`, left: null });
+    // the frame stays on the canvas: `links` says how it links the make when it does, `why` why it stays
+    const stays = (linked: boolean, why: string, links: string) => {
+      const left = `frame ${frameId} was left on the canvas: ${why}`;
+      return { kept: linked ? `and frame ${frameId} ${links}` : `with no frame linking it (${left})`, left };
+    };
     // read as the sync server holds it now: a person may have deleted, locked or relinked the frame meanwhile
     const now = await currentCanvas(ctx).catch(() => needCanvas(ctx).doc), here = getFrame(now, frameId);
-    if (!here) return "with no frame linking it";
-    if (here?.makeId && here.makeId !== makeId) return `with no frame linking it (frame ${frameId} links make ${here.makeId} now, so it was left)`;
-    if (!removeOwnNodes(now, [frameId], o).removed.includes(frameId)) return `and frame ${frameId} still links it`;
+    if (!here) return free;
+    if (here.makeId && here.makeId !== makeId) return other(here.makeId);
+    const linked = !!makeId && here.makeId === makeId;
+    if (!removeOwnNodes(now, [frameId], o).removed.includes(frameId)) return stays(linked, "it could not be taken back", "still links it");
     try { await ctx.flush?.(now); } catch (e) {
-      if (!(e instanceof CanvasWriteRefused)) return `and frame ${frameId} may still link it (the sync server did not confirm its removal)`;
+      if (!(e instanceof CanvasWriteRefused)) {
+        const why = "the sync server did not confirm its removal";
+        return stays(linked, why, `may still link it (${why})`);
+      }
       const after = await currentCanvas(ctx).catch(() => null);
-      if (!after) return `and frame ${frameId} may still link it (the sync server refused its removal, and the canvas could not be read again)`;
-      return getFrame(after, frameId)?.makeId === makeId ? `and frame ${frameId} still links it (the sync server refused its removal)` : "with no frame linking it";
+      if (!after) {
+        const why = "the sync server refused its removal, and the canvas could not be read again";
+        return stays(linked, why, `may still link it (${why})`);
+      }
+      const there = getFrame(after, frameId), why = "the sync server refused its removal";
+      if (!there) return free;
+      if (there.makeId && there.makeId !== makeId) return other(there.makeId);
+      return stays(!!makeId && there.makeId === makeId, why, `still links it (${why})`);
     }
-    return "with no frame linking it";
+    return free;
   };
   let makeId: string | undefined, doc = first;
   try {
@@ -45,12 +64,12 @@ async function withNewMakeFrame<T>(ctx: ToolContext, makeType: MakeType, presetI
     doc = await retake(ctx, doc, [frameId], { [frameId]: [null, makeId] });
     setFrameMake(doc, frameId, makeId, o);
   } catch (e) {
-    const kept = await undo(makeId ?? null);
-    if (makeId === undefined) throw e;
+    const { kept, left } = await undo(makeId ?? null);
+    if (makeId === undefined) { if (left) throw cleanupLeft(e, "tool failed", left); throw e; }
     throw new ToolError(`${e instanceof ToolError ? e.message : "tool failed"}. make ${makeId} was kept ${kept}.`, { cause: e });
   }
   try { return await fn({ doc, frameId, makeId }); } catch (e) {
-    const kept = await undo(makeId);
+    const { kept } = await undo(makeId);
     throw new ToolError(`${e instanceof ToolError ? e.message : "tool failed"}. make ${makeId} was kept ${kept}.`, { cause: e });
   }
 }

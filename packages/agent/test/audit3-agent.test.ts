@@ -72,6 +72,28 @@ describe("maker node budget refunds & rollback sync", () => {
     expect([nodesUsed(cFlush.ctx), deletes(cFlush.calls)]).toEqual([2, []]);
   });
 
+  it("make_brand_kit names a frame it could not take back that links no make as left on the canvas, never as linking the make", async () => {
+    // the person locks the new frame while the web API makes the make
+    let lockDoc!: Y.Doc;
+    const lockFrame = () => setLocked(lockDoc, listFrames(lockDoc).map((f) => f.id), true, "local-user");
+    const c = ctxFor({ "POST /makes": (x) => (lockFrame(), [201, { make: makeRow(x) }]) });
+    lockDoc = c.doc;
+    // then the canvas cannot be read before the call links its make, so the frame links none
+    let reads = 0;
+    c.ctx.latest = async () => { if (++reads === 2) throw new Error("the sync did not answer"); };
+    const err = await H.make_brand_kit(c.ctx, { name: "Ember" } as never).then(() => null, (e: Error) => e);
+    const frameId = listFrames(lockDoc)[0]!.id;
+    expect(getFrame(lockDoc, frameId)?.makeId ?? null).toBeNull();
+    expect(err?.message).toBe(`tool failed. make ${MAKE} was kept with no frame linking it (frame ${frameId} was left on the canvas: it could not be taken back).`);
+
+    // with no make at all (the web API refused it), a frame left on the canvas is named too
+    const c2 = ctxFor({ "POST /makes": () => (lockFrame(), [500, { error: "boom" }]) });
+    lockDoc = c2.doc;
+    const err2 = await H.make_brand_kit(c2.ctx, { name: "Ember" } as never).then(() => null, (e: Error) => e);
+    const frame2 = listFrames(lockDoc)[0]!.id;
+    expect(err2?.message).toMatch(new RegExp(`boom.*Cleanup was not complete: frame ${frame2} was left on the canvas: it could not be taken back\\.$`));
+  });
+
   it("make_brand_kit and compose_ad keep the make on failure, name it, and handle locked frames / flush errors", async () => {
     const brandSpec = { name: "Ember", palette: [{ name: "Background", hex: "#f5f2ec", role: "background" }, { name: "Text", hex: "#111111", role: "text" }], typefaces: [{ role: "display", family: "Geist", fontItemId: null, weights: [700] }], baseSize: 16, scaleRatio: 1.25, radius: 12, assets: [], voice: [], sourceItemIds: ["lib-1"] };
     const deriveFails: RouteFn = () => [400, { error: "img-1 is not a font-family item" }];

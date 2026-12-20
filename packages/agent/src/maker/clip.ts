@@ -7,11 +7,19 @@ import { call, callMade, cleanupLeft, currentCanvas, editRefusal, flushOk, jsonI
 
 type Names = "make_clip" | "render_clip" | "apply_recipe";
 type Json = Record<string, any>;
+/**
+ * The clip make `makeId`, once its frame, read on the canvas as the sync server holds it after the web API answered, is
+ * this run's or the person's choice and still links this make: a frame a person or another call relinked shows another
+ * make now, so rendering or changing this one would not change what the frame shows.
+ */
 async function editableClip(ctx: ToolContext, makeId: string): Promise<ClipStateResponse> {
-  const { doc } = needCanvas(ctx), state = await call<ClipStateResponse>(ctx, `/makes/${encodeURIComponent(makeId)}/clip`);
+  needCanvas(ctx);
+  const state = await call<ClipStateResponse>(ctx, `/makes/${encodeURIComponent(makeId)}/clip`);
   if (ctx.config.scope.type === "canvas" && state.make.canvasId !== ctx.config.scope.canvasId) throw new ToolError("that make belongs to another canvas");
-  const why = editRefusal(ctx, doc, state.make.frameId);
+  const doc = await currentCanvas(ctx), frameId = state.make.frameId, why = editRefusal(ctx, doc, frameId);
   if (why) throw new ToolError(`${why}. Work only on clips you made or the user selected.`);
+  const linked = getFrame(doc, frameId)?.makeId ?? null;
+  if (linked !== makeId) throw new ToolError(`frame ${frameId} links ${linked ? `make ${linked}` : "no make"} now, not make ${makeId}: someone relinked it, so this call left both makes as they are; work on the make the frame links now`);
   return state;
 }
 function posterOf(item: Json): { ref: MediaRef; kind: string } | null {
