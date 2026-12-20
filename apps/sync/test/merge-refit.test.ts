@@ -153,6 +153,43 @@ describe("sync server refits a group whose merged box misses its members", { tim
     expect(readStoredDoc(s.db, name, (d) => width(d, g))).toBe(5336);
   });
 
+  // Review of a1ec84c, finding 4: the server refit a group that an uncontested undo put back, so a size the person set by
+  // hand was lost, and a replay of the record then found the group changed (node-exists).
+  it.each([1300, 50])("keeps a group sized by hand to %i through an uncontested removal and restore, across a restart", async (size) => {
+    const dbPath = h.tempDb(), canvasId = `refit-hand-undo-${size}`, name = canvasDocName("personal", canvasId);
+    const s = await h.start({ dbPath });
+    const a = await h.synced(s.port, canvasId, { doc: client(61) });
+    const x = ops.placeItem(a.doc, { itemId: "x", itemKind: "image", x: 0, y: 0 }, U);
+    const z = ops.placeItem(a.doc, { itemId: "z", itemKind: "image", x: 1000, y: 0 }, U);
+    const g = groupNodes(a.doc, [x, z], "G", U);
+    expect(width(a.doc, g)).toBe(1336);
+    setBounds(a.doc, g, { width: size }, U);
+    await until(() => settled(a.provider) && holds(s, name, a.doc), "hand size stored");
+    expect(readStoredDoc(s.db, name, (d) => width(d, g))).toBe(size);
+
+    const inv = removeNodesAutonomously(a.doc, [g], A, { ownerAutonomy: true }).inverse;
+    await until(() => settled(a.provider) && holds(s, name, a.doc) && width(liveDoc(s, name)!, g) === undefined, "removal stored");
+    expect(restoreRemovedNodes(a.doc, inv, U).status).toBe("restored");
+    expect(width(a.doc, g)).toBe(size);
+    await until(() => settled(a.provider) && holds(s, name, a.doc), "restore stored");
+    expect(width(liveDoc(s, name)!, g)).toBe(size);
+    expect(readStoredDoc(s.db, name, (d) => width(d, g))).toBe(size);
+    expect(width(a.doc, g)).toBe(size);
+
+    a.provider.destroy();
+    await s.stop();
+    expect(readStoredDoc(dbPath, name, (d) => width(d, g))).toBe(size);
+    const again = await h.start({ dbPath }), fresh = await h.synced(again.port, canvasId);
+    expect(width(fresh.doc, g)).toBe(size);
+    expect(node(fresh.doc, x)).toMatchObject({ left: 0, parentId: g });
+    expect(node(fresh.doc, z)).toMatchObject({ left: 1000, parentId: g });
+    // The retry an interrupted undo makes, on the stored canvas: already restored, and it writes nothing.
+    const replay = client(81, fresh.doc), sv = Y.encodeStateVector(replay);
+    expect(previewRestoreRemovedNodes(replay, inv)).toEqual({ status: "already-restored" });
+    expect(restoreRemovedNodes(replay, inv, U)).toMatchObject({ status: "already-restored" });
+    expect(Y.encodeStateVector(replay)).toEqual(sv);
+  });
+
   it("never refits a locked group, even when a peer's raw write leaves a member outside it", async () => {
     const s = await h.start(), canvasId = "refit-locked", name = canvasDocName("personal", canvasId);
     const a = await h.synced(s.port, canvasId, { doc: client(70) });
