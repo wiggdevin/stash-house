@@ -35,3 +35,11 @@ Reference for the cycles: `base-c` (same build, markup hashes added).
   the load average was about 6. On the rerun those routes were back within the A/A noise (±0.4 ms on routes
   under 1.3 ms).
 - Checks: `@stash/web` typecheck passed. `@stash/web` tests: 200 files, 1446 passed, 4 skipped.
+
+## Stop
+
+The final run (`final`) has every route's p50 under 15 ms, so the loop stopped after cycle 2.
+Two routes still have p95 at 15 ms or above: `/agent-log` at 17.48 (it renders up to 1000 telemetry rows,
+about 750 KB of HTML) and `/search?q=…` at 16.91.
+Small routes also read 30–45% lower than in `base-c`. Most of that change is machine load, not code:
+compare the A/A spread above. Only `/agent-log`, `/api/facets?q=…` and `/search?q=…` changed because of this work.
