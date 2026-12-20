@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { ReceiptStore, getIdentityStore, getStore, removeSavesWithChange } from "@stash/data";
-import { addText, canvasDocName, createFrame, placeItem, removeNodesAutonomously, restoreRemovedNodes, setBounds, type NodeRemovalInverse } from "@stash/doc";
+import { addText, canvasDocName, createFrame, EXACT_CONFIRMED_PREFIX, placeItem, removeNodesAutonomously, restoreRemovedNodes, setBounds, type NodeRemovalInverse } from "@stash/doc";
 import { FIXTURES } from "@stash/schema/fixtures";
 import type { AgentReceipt, StashItem } from "@stash/schema";
 import { agentGlobals, recordRunChange, takeRunChanges, type LiveRun } from "@/agent-server/state";
@@ -55,16 +55,20 @@ const h = createHarness();
 let sync: Awaited<ReturnType<typeof h.start>>;
 
 /**
- * The sync server's confirmation of an exact connection's mode (agreed with lane 2 for #6: a stateless
- * "stash_exact_ok:<mode>" sent in beforeSync for sync step 1, so before the reply that syncs the peer). The server
- * merged here (a082946) does not send it yet, so this test-only extension, run before the server's own hooks, stands
- * in for it; with `server.confirms` false the server says nothing, as main's (which ignores the parameter) does.
+ * The sync server confirms an exact connection's mode itself (exactConfirmedMessage, sent in beforeSync for sync step
+ * 1, before the reply that syncs the peer). This test-only extension runs before the server's own hooks and, with
+ * `server.confirms` false, drops that confirmation, as main's server (which ignores the parameter) never sends one; with
+ * a mode, it confirms that mode instead of the one asked for.
  */
 const server = { confirms: true as boolean | string };
 const confirmation = {
   async beforeSync({ type, connection, context }: { type: number; connection: { sendStateless(payload: string): void }; context?: { exact?: string } }) {
-    if (type !== 0 || !context?.exact || server.confirms === false) return;
-    connection.sendStateless(`stash_exact_ok:${server.confirms === true ? context.exact : server.confirms}`);
+    if (type !== 0 || !context?.exact || server.confirms === true) return;
+    const send = connection.sendStateless.bind(connection), instead = server.confirms;
+    connection.sendStateless = (payload) => {
+      if (!payload.startsWith(EXACT_CONFIRMED_PREFIX)) send(payload);
+      else if (instead !== false) send(EXACT_CONFIRMED_PREFIX + instead);
+    };
   },
 };
 beforeAll(async () => {

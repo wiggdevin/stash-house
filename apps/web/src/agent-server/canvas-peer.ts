@@ -1,8 +1,9 @@
 import { HocuspocusProvider } from "@hocuspocus/provider";
 import { ensurePersonalOwner, getIdentityStore, liveAgentRun, mintSyncGrant } from "@stash/data";
-import { canvasDocName, createCanvasDoc, EXACT_PARAM, EXACT_REFUSED_CODE, exactBaseMessage, type EXACT_RESTORES, parseDocumentName } from "@stash/doc";
+import {
+  canvasDocName, createCanvasDoc, EXACT_PARAM, EXACT_REFUSED_CODE, exactBaseMessage, type EXACT_RESTORES, parseDocumentName, readExactConfirmed, snapshotBefore,
+} from "@stash/doc";
 import type { StoreScope } from "@stash/schema";
-import { encodeStateVector } from "yjs";
 import type * as Y from "yjs";
 
 const DEFAULT_SYNC_URL = "ws://127.0.0.1:5331";
@@ -52,14 +53,6 @@ export function openJobCanvasPeerGrant(scope: StoreScope, canvasId: string, jobI
 /** The exact-writer modes this peer may ask for: agent undo's restores (@stash/doc's exact-writes, lane 2's server check). */
 export type SyncExactMode = typeof EXACT_RESTORES;
 const exactUrl = (url: string, exact: SyncExactMode) => `${url}${url.includes("?") ? "&" : "?"}${EXACT_PARAM}=${exact}`;
-/**
- * LOCAL SHIM, until lane 2's next #6 head is merged: @stash/doc's exact-writes then exports these as
- * EXACT_CONFIRMED_PREFIX and readExactConfirmed (agreed with lane 2). A sync server that enforces an exact mode says so
- * with a stateless "stash_exact_ok:<mode>", sent in beforeSync for sync step 1, so before the reply that syncs this peer.
- */
-const EXACT_CONFIRMED_PREFIX_SHIM = "stash_exact_ok:";
-const readExactConfirmedShim = (payload: string): string | null =>
-  payload.startsWith(EXACT_CONFIRMED_PREFIX_SHIM) ? payload.slice(EXACT_CONFIRMED_PREFIX_SHIM.length) : null;
 /** Whether a transaction wrote anything (a new clock or a deletion). */
 const wrote = (tr: Y.Transaction) =>
   tr.deleteSet.clients.size > 0 || [...tr.afterState].some(([client, clock]) => (tr.beforeState.get(client) ?? 0) !== clock);
@@ -76,8 +69,8 @@ function withTimeout<T>(p: Promise<T>, ms: number, message: string): Promise<T> 
  * one made on an older canvas than it holds (for restores: a node restored or removed again since, or a frame or
  * group it goes back into changed), closing the connection and storing nothing. That rejects here like a lost
  * connection (CanvasPeerError): the write was not delivered. The server must also confirm the mode before the peer is
- * synced: one that does not (main's ignores the parameter) would take the write as an ordinary one, so `fn` never runs
- * and this rejects with nothing written.
+ * synced (exactConfirmedMessage, sent before its sync step 2 reply): one that does not (main's ignores the parameter)
+ * would take the write as an ordinary one, so `fn` never runs and this rejects with nothing written.
  */
 export async function withCanvasPeer<T>(
   documentName: string, fn: (doc: Y.Doc) => T, opts: { token?: string; timeoutMs?: number; syncUrl?: string; exact?: SyncExactMode } = {},
@@ -88,10 +81,11 @@ export async function withCanvasPeer<T>(
   const url = opts.syncUrl ?? serverSyncUrl();
   let provider: HocuspocusProvider | null = null;
   // Sent before the provider's own update handler runs (Yjs emits beforeObserverCalls before update), so the base
-  // always arrives right before the write it describes. Updates the provider received are not this peer's writes.
+  // always arrives right before the write it describes: the document as it was right before the write, deletions
+  // included (snapshotBefore). Updates the provider received are not this peer's writes.
   const base = (tr: Y.Transaction) => {
     const p = provider as HocuspocusProvider | null;
-    if (p && tr.origin !== p && wrote(tr)) p.sendStateless(exactBaseMessage(encodeStateVector(tr.beforeState)));
+    if (p && tr.origin !== p && wrote(tr)) p.sendStateless(exactBaseMessage(snapshotBefore(tr)));
   };
   if (opts.exact) doc.on("beforeObserverCalls", base);
   let confirmed = false;
@@ -99,7 +93,7 @@ export async function withCanvasPeer<T>(
     await withTimeout(new Promise<void>((resolve, reject) => {
       provider = new HocuspocusProvider({
         url: opts.exact ? exactUrl(url, opts.exact) : url, name: documentName, token: opts.token, document: doc,
-        onStateless: ({ payload }) => { if (opts.exact && readExactConfirmedShim(payload) === opts.exact) confirmed = true; },
+        onStateless: ({ payload }) => { if (opts.exact && readExactConfirmed(payload) === opts.exact) confirmed = true; },
         onSynced: ({ state }) => {
           if (!state) return;
           if (opts.exact && !confirmed) reject(new CanvasPeerError(`the sync server did not confirm exact ${opts.exact}, so it may not check them; nothing was written`));
