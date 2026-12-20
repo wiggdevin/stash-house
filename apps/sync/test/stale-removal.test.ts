@@ -33,6 +33,12 @@ function exactRemove(writer: { provider: HocuspocusProvider }, doc: Y.Doc, ids: 
   writer.provider.sendStateless(exactBaseMessage(Y.snapshot(doc)));
   remove(doc, ids, A);
 }
+/** Sends `base` right before the provider answers the server, so it goes ahead of a resumed sync step 2's unsent writes. */
+function baseBeforeStepTwo(provider: HocuspocusProvider, base: Y.Snapshot) {
+  const deliver = provider.onMessage.bind(provider);
+  let sent = false;
+  Object.assign(provider, { onMessage: (event: MessageEvent) => { if (!sent) { sent = true; provider.sendStateless(exactBaseMessage(base)); } deliver(event); } });
+}
 /** Incoming messages wait until the returned release is called, as if the network held them. */
 function holdIncoming(provider: HocuspocusProvider): () => void {
   const held: MessageEvent[] = [], deliver = provider.onMessage.bind(provider);
@@ -121,7 +127,7 @@ describe("sync server refuses an exact writer's stale removal", { timeout: 30_00
     expect(readStoredDoc(s.db, name, (d) => ops.listItemNodes(d).length)).toBe(0);
   });
 
-  it("checks a sync step 2 only for removals the server lacks: a writer that reconnects with a removal it already stored and an edit made offline is admitted", async () => {
+  it("checks a sync step 2 only for removals the server lacks: a writer that reconnects with a removal it already stored and an edit made offline, sending the state it made the edit on, is admitted", async () => {
     const s = await h.start(), canvasId = "stale-reconnect", name = canvasDocName("personal", canvasId);
     const doc = createCanvasDoc();
     const first = await h.synced(s.port, canvasId, { doc, query: EXACT });
@@ -130,8 +136,10 @@ describe("sync server refuses an exact writer's stale removal", { timeout: 30_00
     exactRemove(first, doc, [a]);
     await until(() => settled(first.provider), "the removal acknowledged");
     first.provider.destroy();
+    const base = Y.snapshot(doc); // the state the offline edit is made on; a resumed step 2 needs it (lane 2, a0f53ab)
     moveBy(doc, [b], 50, 0, A); // offline: sync step 2 carries this and the whole delete set, a's removal included
-    const again = await h.synced(s.port, canvasId, { doc, query: EXACT });
+    const again = h.connect(s.port, canvasId, { doc, query: EXACT });
+    baseBeforeStepTwo(again.provider, base);
     await until(() => settled(again.provider) && left(liveDoc(s, name), b) === 650, "the offline edit stored");
     expect(again.closes).toEqual([]);
   });
