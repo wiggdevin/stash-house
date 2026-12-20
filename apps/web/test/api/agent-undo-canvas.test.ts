@@ -1867,6 +1867,26 @@ describe("review of #5 at 2f8a86f (04:27)", () => {
     expect(pendingOf(receipt.id)).toBeNull();
   });
 
+  it("blocker 1: a record another worker replaced keeps the first worker's restore, so that restore's confirmation still finishes the undo", async () => {
+    const { layer, saveId, receipt } = await layerReceipt();
+    const others: Awaited<ReturnType<typeof undo>>[] = [];
+    peer.script = ["ok", "refused"];
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      peer.beforeDelivery = async () => {
+        vi.setSystemTime(Date.now() + ATTEMPT_LEASE_MS + 1);
+        others.push(await fromOtherWorker(() => undo({ receiptId: receipt.id })));
+      };
+      const first = await undo({ receiptId: receipt.id });
+      expect(outcomes(others)).toEqual([[503, "pending"]]);
+      expect(first).toMatchObject({ status: 200, body: { outcome: "undone", undone: true } });
+    } finally { vi.useRealTimers(); }
+    expect(store().getSave(saveId)).not.toBeNull();
+    expect(Object.keys(nodes().artboards)).toContain(layer);
+    expect(receipts().get(receipt.id)?.undoneAt).not.toBeNull();
+    expect(pendingOf(receipt.id)).toBeNull();
+  });
+
   it("blocker 1: a confirmation that arrives after another worker put the store half back marks nothing; the receipt is left whole", async () => {
     const { frame, layer, saveId, receipt } = await layerReceipt();
     const others: Awaited<ReturnType<typeof undo>>[] = [];

@@ -656,7 +656,9 @@ async function resumeUndo(u: CanvasUndo, pending: UndoPending, first: Committed 
       const step = st.step = store.transaction((): ResumeStep => {
         if (receipts.get(receipt.id)?.undoneAt != null) throw new AlreadyUndone();
         const now = readUndoPending(receipts, receipt.id);
-        if (!now || !samePending(now, pending) || (!u.preview && ownedElsewhere(now, u.attempt))) throw new Busy();
+        // The record this request read, owned by no other request when it read it (undoCanvasReceipt): since time only
+        // moves on, the same record is still not another's.
+        if (!now || !samePending(now, pending)) throw new Busy();
         if (delivered) {
           if (u.preview) throw new DryRun([], { ...pendingSummary(pending, u.canvasId), delivered: true });
           receipts.markUndone(receipt.id);
