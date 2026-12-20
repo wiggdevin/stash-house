@@ -213,7 +213,8 @@ export function recoverInterruptedRuns(now = Date.now(), read: (path: string) =>
       report.stopped += stopOrphanedAgent(h.runId, state.children);
       finishRun(state);
       removeJournal(path);
-      record((l) => l.finish(h.runId, "error"), h.workspaceId);
+      // The server stopped under the run, which is not the run failing: telemetry counts it as killed (review of 6fa1183, W1).
+      record((l) => l.finish(h.runId, "server_restart"), h.workspaceId);
       report.recovered.push(h.runId);
     } catch (e) {
       report.failed.push(h.runId);

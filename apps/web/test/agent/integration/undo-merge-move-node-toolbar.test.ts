@@ -27,7 +27,7 @@ let dir = "", lib = "";
 // runChat refuses the claude-cli runner without USER (cloud shells leave it empty); the fake CLI ignores it.
 process.env.USER ||= "lane8";
 
-const { getStore, ReceiptStore, ChromeStore, readBoardRow, readBoardSaveRows, readItemMembershipRows, readItemRow, readItemSaveRows } = await import("@stash/data");
+const { getIdentityStore, getStore, ReceiptStore, ChromeStore, readBoardRow, readBoardSaveRows, readItemMembershipRows, readItemRow, readItemSaveRows } = await import("@stash/data");
 const { createSection, placeItem, root, setLocked, setParent, LOCAL } = await import("@stash/doc");
 const { withFixtureDoc, FIXTURE_PORTS } = await import("../../../../sync/test/fixture");
 const { agentGlobals, agentStore, settleJobs } = await import("@/agent-server/state");
@@ -276,6 +276,8 @@ async function crashRestartRecover(run: Awaited<ReturnType<typeof runAgent>>) {
   expect(agentGlobals().runs.size).toBe(0);
   const report = recoverInterruptedRuns();
   expect(report).toMatchObject({ recovered: [run.runId], failed: [] });
+  // Telemetry counts the run as ended by the restart, not as an error (review of 6fa1183, W1).
+  expect(getIdentityStore().db.prepare("SELECT state, reason FROM telemetry_runs WHERE id=?").get(run.runId)).toEqual({ state: "killed", reason: "server_restart" });
   // The orphaned CLI and its MCP server were stopped, so they cannot write outside the receipt.
   await waitFor("the orphaned agent to stop", () => allGone(run.files, AGENT(run)), 10_000);
   // The crashed process's run ends once its agent is gone. Whatever it does on the way out stays in the old database.
