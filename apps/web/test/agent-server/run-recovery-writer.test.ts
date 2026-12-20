@@ -21,7 +21,7 @@ const dir = tempStore("run-recovery-writer");
 const { agentStore, settleJobs } = await import("@/agent-server/state");
 const recovery = await import("@/agent-server/recovery");
 const { openRunJournal, readRunJournal } = await import("@/agent-server/recovery/journal");
-const { agentChangeMarks, getStore, markAgentChange, ReceiptStore } = await import("@stash/data");
+const { agentChangeMarks, getStore, markAgentChange, ReceiptStore, unmarkAgentChange } = await import("@stash/data");
 
 const CTX: AgentContext = { surface: "library", selectedNodeIds: [], itemIds: [] };
 const processes: ChildProcess[] = [];
@@ -99,6 +99,11 @@ async function writer(c: ReturnType<typeof conversation>, recorded: (live: strin
   return { runId, child, path, send, exit: async () => { send("exit"); await exited; } };
 }
 const holds = (path: string, text: string) => existsSync(path) && readFileSync(path, "utf8").includes(text);
+/**
+ * The commit mark a live run writes for a kept change when it prepares it (journal version 4), and takes off first
+ * when it cancels it. The writers here use the journal alone, so the test writes the mark for them.
+ */
+const markKept = (c: ReturnType<typeof conversation>, runId: string, n: number) => markAgentChange(getStore(c.scope), runId, n);
 
 describe("ownership first, then the read (Astra blocker 1 on 8f4ef28)", () => {
   it("a kept removal the live writer takes back after recovery first looked is never stored", async () => {
@@ -106,11 +111,16 @@ describe("ownership first, then the read (Astra blocker 1 on 8f4ef28)", () => {
     quiet();
     w.send("kept n_back");
     await vi.waitFor(() => expect(readRunJournal(w.path)?.changes).toHaveLength(1), { timeout: 10_000 });
+    markKept(c, w.runId, 1);
     // Recovery looks at the file while the writer runs; right after that look the writer takes the removal back.
     let looked: JournalState | null = null;
     const read = (path: string) => {
       const state = readRunJournal(path);
-      if (path === w.path && !looked) { looked = state; w.send("retract 1"); until(() => holds(path, '"t":"retract"')); }
+      if (path === w.path && !looked) {
+        looked = state;
+        unmarkAgentChange(getStore(c.scope), w.runId, 1);
+        w.send("retract 1"); until(() => holds(path, '"t":"retract"'));
+      }
       return state;
     };
     const first = recovery.recoverInterruptedRuns(Date.now(), read);
@@ -130,7 +140,7 @@ describe("ownership first, then the read (Astra blocker 1 on 8f4ef28)", () => {
     let looked: JournalState | null = null;
     const read = (path: string) => {
       const state = readRunJournal(path);
-      if (path === w.path && !looked) { looked = state; w.send("kept n_late"); until(() => holds(path, '"n_late"')); }
+      if (path === w.path && !looked) { looked = state; w.send("kept n_late"); until(() => holds(path, '"n_late"')); markKept(c, w.runId, 1); }
       return state;
     };
     const first = recovery.recoverInterruptedRuns(Date.now(), read);
@@ -153,7 +163,10 @@ describe("ownership first, then the read (Astra blocker 1 on 8f4ef28)", () => {
     let reads = 0;
     const read = (path: string) => {
       const state = readRunJournal(path);
-      if (path === journal.path && ++reads === 1) appendFileSync(path, `${nextLine(path, { t: "change", n: 2, change: kept("n_last"), label: "Removed 1 node", keep: true })}\n`);
+      if (path === journal.path && ++reads === 1) {
+        appendFileSync(path, `${nextLine(path, { t: "change", n: 2, change: kept("n_last"), label: "Removed 1 node", keep: true })}\n`);
+        markAgentChange(store, runId, 2);
+      }
       return state;
     };
     expect(recovery.recoverInterruptedRuns(Date.now(), read).recovered).toEqual([runId]);
@@ -206,6 +219,7 @@ describe("a writer is taken for gone only on positive evidence (Astra blocker 1 
       quiet();
       w.send("kept n_alive");
       await vi.waitFor(() => expect(readRunJournal(w.path)?.changes).toHaveLength(1), { timeout: 10_000 });
+      markKept(c, w.runId, 1);
       const g = globalThis as typeof globalThis & { [OS_BOOT]?: string | null };
       if (fallBack) g[OS_BOOT] = T2;
       let first: ReturnType<typeof recovery.recoverInterruptedRuns>;
@@ -241,6 +255,7 @@ describe("a writer is taken for gone only on positive evidence (Astra blocker 1 
       await vi.waitFor(() => expect(replies).toHaveLength(1), { timeout: 10_000 });
       const path = replies[0] as string;
       await ask("kept");
+      markKept(c, runId, 1);
       expect(readRunJournal(path)).toMatchObject({ header: { pid: process.pid, start: header.start }, changes: [{ n: 1, keep: true }] });
       // Before: a journal with this process's pid and another boot id counted as a crashed earlier server's, so the
       // live worker's journal was stored and deleted.

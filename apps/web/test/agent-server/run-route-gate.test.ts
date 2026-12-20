@@ -1,11 +1,13 @@
 // @vitest-environment node
 // The #5 gate for every route that main records after its write has committed (Astra blocker 3 on 2906c9b): the
-// items, components and picks routes, as well as boards (run-changes.test.ts). A run that cannot take the change gets
-// nothing written. Two ways it cannot: its journal was set aside before the request (refused before the write), and the
-// journal write of the change fails inside the write's transaction (the write rolls back). On #10 alone these fail:
-// main's routes write, commit, and only then try to record, so the write stays with no journal line, no mark and no
-// receipt. #5's agentWrite checks first and records inside the transaction. These tests are not skipped, so #10 cannot
-// pass its check, or land, before it carries #5.
+// items, components and picks routes, as well as boards (run-changes.test.ts), and the agent research save (Devin's
+// blocker 3 on d41e07c). A run that cannot take the change gets nothing written. Two ways it cannot: its journal was set
+// aside before the request (refused before the write), and the journal write of the change fails inside the write's
+// transaction (the write rolls back). On #10 alone these fail: main's routes write, commit, and only then try to record,
+// so the write stays with no journal line, no mark and no receipt. #5's agentWrite checks first and records inside the
+// transaction; the research save moves onto it in #7 (lane 5, agreed with lane 4), so its cases pass only once #5 and
+// #7 are both in the tree. These tests are not skipped, so #10 cannot pass its check, or land, before it carries them.
+// The research save's fetch never leaves the process: DNS and fetch are stand-ins that serve one PNG.
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,8 +15,12 @@ import { dirname, join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import type { LiveRun } from "@/agent-server/state";
 import type { RunJournal } from "@/agent-server/recovery/journal";
+import { solidPng } from "@/agent-server/providers/mock";
 import { fixtureScope } from "../fixture-store";
 import { BASE, tempStore } from "../agent/server/helpers";
+
+const net = vi.hoisted(() => ({ lookup: vi.fn() }));
+vi.mock("node:dns/promises", () => ({ lookup: net.lookup }));
 
 const dir = tempStore("run-route-gate");
 // The routes look items up in the library too: an empty one of the test's own, never the real one.
@@ -28,11 +34,12 @@ const { agentChangeMarks, buildUserItem, ComponentStore, getStore, PickStore } =
 const items = await import("@/app/api/items/route");
 const components = await import("@/app/api/components/route");
 const picks = await import("@/app/api/picks/route");
+const research = await import("@/app/api/agent/research/route");
 
 const RUN_HEADER = "x-stash-agent-run";
 const made: string[] = [];
 afterEach(() => {
-  vi.restoreAllMocks();
+  vi.restoreAllMocks(); vi.unstubAllGlobals(); net.lookup.mockReset();
   for (const id of made.splice(0)) {
     const run = agentGlobals().runs.get(id);
     if (run) { if (typeof run.journal?.discard === "function") run.journal.discard(); closeRun(run); agentGlobals().runs.delete(id); }
@@ -141,6 +148,20 @@ describe("routes that write for an agent run commit nothing the run cannot recor
         await refused(await attempt(run.runId));
         expect([what, canvasPicks(canvasId), marks(run), changes(run)]).toEqual([what, before, [], []]);
       }
+    });
+
+    it(`agent research save POST: no item, no mark when the journal is ${how === "set aside" ? "set aside" : "failing"}`, async () => {
+      const run = liveRun(), store = getStore(run.storeScope), tag = how === "set aside" ? "aside" : "fails";
+      const before = store.listItems().map((i) => i.id);
+      // A public host serving one PNG of its own (no other test's bytes, so it is never a duplicate).
+      net.lookup.mockResolvedValue([{ address: "93.184.216.34", family: 4 }]);
+      const png = solidPng(16, 16, [20, 140, how === "set aside" ? 201 : 202]);
+      vi.stubGlobal("fetch", vi.fn(async () => new Response(new Uint8Array(png), { status: 200, headers: { "content-type": "image/png" } })));
+      fail(run, how);
+      // Before (main's route, and #5 alone): the item was saved and committed, then recording it for the run failed, so
+      // it stayed with no journal line, no mark and no receipt: 201.
+      await refused(await research.POST(request("/api/agent/research", "POST", { action: "save", url: `https://cdn.example/gate-${tag}.png`, title: `Gate research ${tag}` }, run.runId)));
+      expect([store.listItems().map((i) => i.id), marks(run), changes(run)]).toEqual([before, [], []]);
     });
   }
 });

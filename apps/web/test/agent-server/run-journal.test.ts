@@ -36,7 +36,7 @@ describe("run journal", () => {
     expect(JSON.stringify(changes[1]).length).toBeGreaterThan(1024 * 1024);
     const read = readRunJournal(journal.path)!;
     expect(read).toEqual({
-      header: { v: 3, t: "run", ...h, start: null }, replyId: "m_reply", children: [{ pid: 4242, start: null }, { pid: 4243, start: "proc:98765" }, { pid: 4244, start: null }], receipt: null, ended: false, attempts: 0, torn: false, damaged: false, uncertain: false, retracted: [],
+      header: { v: 4, t: "run", ...h, start: null }, replyId: "m_reply", children: [{ pid: 4242, start: null }, { pid: 4243, start: "proc:98765" }, { pid: 4244, start: null }], receipt: null, ended: false, attempts: 0, torn: false, damaged: false, uncertain: false, retracted: [],
       changes: [{ n: 1, change: changes[0], label: "Created board \"Mood\"" }, { n: 2, change: changes[1] }, { n: 3, change: changes[2], label: "Updated board \"Mood\"" }],
     });
     // Byte-identical to what the receipt store would store for the same change.
@@ -339,7 +339,7 @@ describe("run journal", () => {
       await new Promise((r) => child.once("exit", r));
     } finally { child.kill("SIGKILL"); }
     const read = readRunJournal(path)!;
-    expect(read.header).toEqual({ v: 3, t: "run", ...h, start: null });
+    expect(read.header).toEqual({ v: 4, t: "run", ...h, start: null });
     expect(read.changes.length).toBeGreaterThan(100);
     expect(read.changes.length).toBeLessThan(40000); // the kill landed while it was still writing
     read.changes.forEach((c, i) => expect(c).toEqual({ n: i + 1, change: { action: "create_board", boardId: `b_${i + 1}`, pad: "x".repeat(8192) }, label: `board ${i + 1}` }));

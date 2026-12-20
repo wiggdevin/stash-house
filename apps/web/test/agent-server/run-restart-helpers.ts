@@ -1,6 +1,6 @@
 // Shared by the run recovery tests (lane 3) and the cross-feature agent tests. Import it; change it only in lane 3.
 import { randomBytes } from "node:crypto";
-import { chmodSync, closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { crc32 } from "node:zlib";
 import { getIdentityStore } from "@stash/data";
@@ -153,6 +153,17 @@ export function detachJournal(path: string): void {
   const copy = join(dirname(path), `detach-${randomBytes(8).toString("hex")}.tmp`);
   writeFileSync(copy, readFileSync(path), { mode: 0o600, flag: "wx" });
   renameSync(copy, path);
+}
+
+/**
+ * Clears what recovery tests leave on purpose, between tests that share one workspace: every file in the journal
+ * folder (set aside or not) and every commit mark. A mark whose line is gone holds the workspace's upload sweep back
+ * (pendingRunChanges), so one test's kept mark must not reach the next.
+ */
+export function clearRunLeftovers(journalRoot: string): void {
+  if (existsSync(journalRoot)) for (const name of readdirSync(journalRoot)) rmSync(join(journalRoot, name), { force: true, recursive: true });
+  const db = getIdentityStore().db;
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_change_marks'").get()) db.exec("DELETE FROM agent_change_marks");
 }
 
 const PROC_FD = "/proc/self/fd";

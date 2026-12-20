@@ -18,14 +18,21 @@ const {
 } = await import("@/agent-server/state");
 const { listRunJournals, openRunJournal, readRunJournal, setJournalAside } = await import("@/agent-server/recovery/journal");
 const { ensureRunsRecovered, pendingRunChanges } = await import("@/agent-server/recovery");
-const { agentChangeMarks, deleteUploads, getIdentityStore, getStore, saveUpload, setPendingAgentChanges, uploadExists } = await import("@stash/data");
+const { agentChangeMarks, clearAgentChangeMarks, deleteUploads, getIdentityStore, getStore, saveUpload, setPendingAgentChanges, uploadExists } = await import("@stash/data");
 
 const cli = writeScriptedCli(dir);
 const LIB = { type: "library" } as const;
 const CTX: AgentContext = { surface: "library", selectedNodeIds: [], itemIds: [] };
 const made: string[] = [];
 const streams: Array<() => Promise<unknown>> = [];
-afterEach(() => { for (const id of made.splice(0)) { const run = agentGlobals().runs.get(id); if (run) { if (typeof run.journal?.discard === "function") run.journal.discard(); closeRun(run); agentGlobals().runs.delete(id); } } });
+afterEach(() => {
+  for (const id of made.splice(0)) {
+    const run = agentGlobals().runs.get(id);
+    if (run) { if (typeof run.journal?.discard === "function") run.journal.discard(); closeRun(run); agentGlobals().runs.delete(id); }
+    // A run's marks go with its journal, as its receipt takes them: one left without its line holds the sweep back.
+    getIdentityStore().db.prepare("DELETE FROM agent_change_marks WHERE run_id=?").run(id);
+  }
+});
 afterAll(async () => {
   for (const run of agentGlobals().runs.values()) run.shutdown?.();
   await Promise.all(streams.map((s) => s().catch(() => undefined)));
@@ -313,8 +320,9 @@ describe("uploads that recorded changes still name", () => {
     expect(deleteUploads([live, crashed, loose], store)).toBe(1);
     expect([uploadExists(live, store), uploadExists(crashed, store), uploadExists(loose, store)]).toEqual([true, true, false]);
 
-    // Once the run's receipt is stored and its journal gone (or retracted and discarded), the upload is free again.
-    takeRunChanges(run); run.journal!.discard();
+    // Once the run's receipt is stored (taking its marks) and its journal gone (or retracted and discarded), the upload
+    // is free again.
+    takeRunChanges(run); clearAgentChangeMarks(store, run.runId); run.journal!.discard();
     expect(deleteUploads([live], store)).toBe(1);
     rmSync(gone.path);
     expect(deleteUploads([crashed], store)).toBe(1);

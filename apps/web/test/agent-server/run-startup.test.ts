@@ -13,7 +13,7 @@ const dir = tempStore("run-startup");
 const { agentGlobals, agentStore, settleJobs } = await import("@/agent-server/state");
 const recovery = await import("@/agent-server/recovery");
 const { openRunJournal } = await import("@/agent-server/recovery/journal");
-const { deleteUploads, getStore, markAgentChange, ReceiptStore, saveUpload, setPendingAgentChanges, uploadExists } = await import("@stash/data");
+const { clearAgentChangeMarks, deleteUploads, getStore, markAgentChange, ReceiptStore, saveUpload, setPendingAgentChanges, uploadExists } = await import("@stash/data");
 const { sweepUploadsSometimes } = await import("@/library/server/upload-sweep");
 
 const STARTUP = Symbol.for("stash.agent.startup"), SWEPT = Symbol.for("stash.uploads.lastSweep");
@@ -50,6 +50,11 @@ function crashedRun(upload: string, pid = 2 ** 22 + 11) {
   markAgentChange(getStore(scope), runId, 1); // its write committed
   return { runId, path: journal.path, conversationId: conversation.id, change };
 }
+/**
+ * A crashed run's journal goes away the way a person settles it: the file and the run's commit marks together. A mark
+ * left without its line would hold the sweep back (pendingRunChanges).
+ */
+const forget = (run: ReturnType<typeof crashedRun>) => { rmSync(run.path); clearAgentChangeMarks(getStore(fixtureScope()), run.runId); };
 
 describe("the server startup hook recovers interrupted agent runs", () => {
   it("stores the crashed run's receipt and reply before serving, and registers its pending changes with the upload sweep", async () => {
@@ -91,7 +96,7 @@ describe("the server startup hook recovers interrupted agent runs", () => {
     setPendingAgentChanges(null);
     sweep();
     expect(uploadExists(bare, store)).toBe(false);
-    rmSync(unregistered.path);
+    forget(unregistered);
 
     // One journal's writer is gone, so the hook recovers it; the other's writer still runs, so it waits until that writer is gone.
     const [recovered, waiting] = [saveUpload(PNG_1X1, store).path, saveUpload(PNG_1X1, store).path];
@@ -101,7 +106,7 @@ describe("the server startup hook recovers interrupted agent runs", () => {
     sweep();
     // The receipt keeps the first; only the registration keeps the second, whose journal recovery left alone.
     expect([uploadExists(recovered, store), uploadExists(waiting, store)]).toEqual([true, true]);
-    rmSync(left.path);
+    forget(left);
     sweep();
     expect([uploadExists(recovered, store), uploadExists(waiting, store)]).toEqual([true, false]);
   });

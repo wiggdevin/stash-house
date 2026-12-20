@@ -3,7 +3,8 @@
 // sync server) counts only once its write is confirmed: a record whose write never happened (a person changed the
 // canvas first, a lost answer, a crash) never reaches a receipt, live or recovered, so undo cannot act on it.
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
@@ -12,7 +13,7 @@ import { CREATE_INPUTS } from "@stash/schema/fixtures";
 import type { LiveRun } from "@/agent-server/state";
 import { fixtureScope } from "../fixture-store";
 import { post, tempStore } from "../agent/server/helpers";
-import { breakJournal, canBreakJournal, detachJournal } from "./run-restart-helpers";
+import { breakJournal, canBreakJournal, detachJournal, lineStart } from "./run-restart-helpers";
 
 const dir = tempStore("run-prepared-changes");
 const {
@@ -192,11 +193,46 @@ describe("prepared changes count only once confirmed", () => {
     breakJournal(moved);
     expect(cancelRunChange(run.runId, 1)).toBe(false);
     expect(preparedRunChange(run.runId, 1)).toBe(k);
-    expect(takeRunChanges(run, () => false)).toEqual({ changes: [k], labels: ["Removed n_stuck"] });
+    // Its commit mark, taken off first, went back on when nothing reached the journal: both receipts still count it.
+    const marked = new Set(marks(run));
+    expect([...marked]).toEqual([1]);
+    expect(takeRunChanges(run, (n) => marked.has(n))).toEqual({ changes: [k], labels: ["Removed n_stuck"] });
     for (const d of [path, `${path}.failed`]) rmSync(d, { recursive: true });
     // What a restart would read from that file: the kept change, as the live receipt has it.
     renameSync(moved, path);
     expect(readRunJournal(path)!.changes).toEqual([{ n: 1, change: k, label: "Removed n_stuck", keep: true }]);
+  });
+
+  it("a cancelled kept removal stays off the recovered receipt when its retract line is lost from the file (Devin's warning A on d41e07c)", () => {
+    const run = liveRun(), board = { action: "create_board", boardId: "b_lost_retract" }, k = { ...removal("n_lost_retract"), clocks: { "4747": 1 } };
+    expect(recordRunChange(run.runId, board, "Created board")).toBe(true);
+    // A kept removal is marked when it is prepared, and a cancel takes the mark off before it writes the retract.
+    expect(prepareRunChange(run.runId, k, "Removed n_lost_retract", { keepUnconfirmed: true })).toBe(2);
+    expect(marks(run)).toEqual([1, 2]);
+    expect(cancelRunChange(run.runId, 2)).toBe(true);
+    expect(marks(run)).toEqual([1]);
+    const path = run.journal!.path;
+    crash(run);
+    // The file loses its last line, the retract, exactly at the newline before it: what is left reads as certain.
+    const text = readFileSync(path, "utf8");
+    writeFileSync(path, text.slice(0, lineStart(text, '"t":"retract","n":2,')));
+    expect(readRunJournal(path)).toMatchObject({ uncertain: false, changes: [{ n: 1 }, { n: 2, keep: true }], retracted: [] });
+    // Before: a kept change counted with no mark at all, so the cancelled removal went back on the recovered receipt.
+    expect(recovery.recoverInterruptedRuns().recovered).toEqual([run.runId]);
+    expect(new ReceiptStore(getStore(run.storeScope)).get(recovery.receiptIdFor(run.runId))!.changes).toEqual([board]);
+    expect(marks(run)).toEqual([]);
+  });
+
+  it("a kept removal whose commit mark cannot be written is refused at prepare, its line taken back", () => {
+    const run = liveRun(), k = { ...removal("n_unmarked"), clocks: { "4848": 1 } };
+    const prepare = DatabaseSync.prototype.prepare;
+    vi.spyOn(DatabaseSync.prototype, "prepare").mockImplementation(function (this: DatabaseSync, sql: string) {
+      if (sql.startsWith("INSERT OR IGNORE INTO agent_change_marks")) throw Object.assign(new Error("constraint failed"), { code: "ERR_SQLITE_ERROR", errcode: 19 });
+      return prepare.call(this, sql);
+    });
+    expect(prepareRunChange(run.runId, k, "Removed n_unmarked", { keepUnconfirmed: true })).toBeNull();
+    vi.restoreAllMocks();
+    expect([readRunJournal(run.journal!.path)!.changes, marks(run), run.changes ?? []]).toEqual([[], [], []]);
   });
 
   it("a mixed receipt replayed after a crash undoes the run's real changes and never one whose write did not happen", async () => {

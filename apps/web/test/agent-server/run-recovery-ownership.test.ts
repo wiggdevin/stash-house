@@ -11,7 +11,7 @@ import type { AgentContext, ChatEvent } from "@stash/schema";
 import type { JournalHeaderInput } from "@/agent-server/recovery/journal";
 import { fixtureScope } from "../fixture-store";
 import { alive, tempStore } from "../agent/server/helpers";
-import { lineStart } from "./run-restart-helpers";
+import { clearRunLeftovers, lineStart } from "./run-restart-helpers";
 
 const dir = tempStore("run-recovery-ownership");
 const { agentGlobals, agentStore, settleJobs } = await import("@/agent-server/state");
@@ -28,7 +28,10 @@ const restartError = { type: "error", code: "agent_error", message: recovery.RES
 const interrupted = { type: "error", code: "agent_error", message: recovery.INTERRUPTED_MESSAGE } as const;
 const sleepers: ChildProcess[] = [];
 
-afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); Reflect.deleteProperty(globalThis, OS_BOOT); });
+afterEach(() => {
+  vi.restoreAllMocks(); vi.unstubAllEnvs(); Reflect.deleteProperty(globalThis, OS_BOOT);
+  clearRunLeftovers(recovery.journalRoot());
+});
 afterAll(async () => { for (const p of sleepers) p.kill("SIGKILL"); await settleJobs(); rmSync(dir, { recursive: true, force: true }); });
 
 function conversation(title: string) {
