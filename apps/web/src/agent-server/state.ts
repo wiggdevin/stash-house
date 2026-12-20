@@ -232,7 +232,7 @@ function keepChange(runId: string | null | undefined, change: Record<string, unk
       // The caller does not commit after this refusal, so a mark written in its transaction rolls back with it. The
       // retract keeps the line off any receipt even when the store cannot say whether the mark is there.
       try { markAgentChange(getStore(run.storeScope), run.runId, n); }
-      catch { const marked = !unmarked(run, n); run.journal.retract(n, marked, marked); return null; }
+      catch { const marked = !unmarked(run, n, true); run.journal.retract(n, marked, marked); return null; }
     }
   } else {
     if (!isJson(change)) return null;
@@ -267,13 +267,14 @@ export function retractRunChange(runId: string | null | undefined, change: Recor
  * no mark (the usual case) writes nothing. Inside a transaction (the caller's, whoever opened it) the removal is part
  * of it and the transaction may still roll back, bringing a mark back: then it is false too, so the take-back goes
  * through the journal (a retract line, or the file set aside), never by the mark alone, and the live and recovered
- * receipts agree whichever way the transaction ends.
+ * receipts agree whichever way the transaction ends. `fresh`: change n was numbered in the caller's open transaction,
+ * so any mark for it was written in that transaction too, and no rollback can bring one back.
  */
-function unmarked(run: LiveRun, n: number): boolean {
+function unmarked(run: LiveRun, n: number, fresh = false): boolean {
   try {
     const store = getStore(run.storeScope);
     if (agentChangeMarks(store, run.runId).has(n)) unmarkAgentChange(store, run.runId, n);
-    return !store.inTransaction;
+    return fresh || !store.inTransaction;
   } catch { return false; }
 }
 

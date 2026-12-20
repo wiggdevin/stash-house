@@ -471,6 +471,28 @@ describe("a store transaction around a take-back or a confirm that rolls back (A
     expect([live, restart(run).changes]).toEqual([[first], [first]]);
   });
 
+  it("a change whose mark the store refused inside the caller's transaction, its retract write failing too, never sets the journal aside", () => {
+    const run = liveRun(), store = getStore(run.storeScope), first = board("b_fresh_1"), second = board("b_fresh_2");
+    quiet();
+    expect(recordRunChange(run.runId, first, "Created first")).toBe(true);
+    const real = store.transaction.bind(store), full = Object.assign(new Error("database or disk is full"), { code: "ERR_SQLITE_ERROR", errcode: 13 });
+    let depth = 0;
+    // The caller's own transaction runs; the mark's write inside it fails, and so does the retract that follows.
+    vi.spyOn(store, "transaction").mockImplementation(<T>(fn: () => T): T => {
+      if (depth > 0) { faults.write = "none"; throw full; }
+      depth++;
+      try { return real(fn); } finally { depth--; }
+    });
+    expect(() => store.transaction(() => { if (!recordRunChange(run.runId, second, "Created second")) throw new Error("refused"); })).toThrow("refused");
+    vi.restoreAllMocks();
+    disarm();
+    // Change 2 was numbered in that transaction, so no mark of it can come back: the failed retract does not matter,
+    // and the run's committed change is still recovered from the journal where it was.
+    expect([run.changes, run.journal!.failed, existsSync(run.journal!.path), run.journal!.path.endsWith(".jsonl")]).toEqual([[first], true, true, true]);
+    const live = liveReceipt(run);
+    expect([live, restart(run).changes]).toEqual([[first], [first]]);
+  });
+
   it("a confirm whose transaction rolls back is not reported as counted: the change waits for its confirm again, or can be cancelled", () => {
     const run = liveRun(), store = getStore(run.storeScope), a = removal("n_confirm_a"), b = removal("n_confirm_b");
     expect([prepareRunChange(run.runId, a, "Removed a"), prepareRunChange(run.runId, b, "Removed b")]).toEqual([1, 2]);
