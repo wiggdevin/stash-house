@@ -13,7 +13,7 @@
  */
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { fstatSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { agentChangeMarks, AgentStore, assertOutsideDataHome, clearAgentChangeMarks, defaultStorePath, getStore, ReceiptStore, setPendingAgentChanges } from "@stash/data";
 import type { AgentReceipt, ChatEvent, ChatMessage } from "@stash/schema";
@@ -166,7 +166,7 @@ export function recoverInterruptedRuns(now = Date.now(), read: (path: string) =>
     const h = state.header;
     // Another database's journal (or one that names none) is never read further: no orphan stop, no receipt, no delete.
     if (h.store !== store) { report.skipped.push(h.runId); continue; }
-    if (!abandoned(h)) {
+    if (!abandoned(h, path)) {
       report.skipped.push(h.runId);
       if (h.boot !== bootId() && !agentGlobals().runs.has(h.runId)) report.waiting.push(h.runId);
       continue;
@@ -242,17 +242,61 @@ function countAttempt(path: string): boolean {
 }
 
 /**
- * Written by an earlier process that is certainly gone: one with this process's pid but another boot id, a pid no
- * process has now, or a pid a later process took (its start identity is not the one the writer recorded). A pid that
- * is in use by the writer, or by a process that cannot be told apart from it, waits, even past the run's deadline: a
- * writer that still runs can still add a change or take one back, so nothing in its file is final yet.
+ * Written by a process that is certainly gone. Anything short of positive evidence waits, however long past the run's
+ * deadline: a writer that still runs can still add a change or take one back, so nothing in its file is final yet.
+ * - This process's pid: the writer may be another realm of this very process (a worker thread, or a copy of this
+ *   module with its own globals and boot id), so pid and start say nothing. It is gone only when the writer's recorded
+ *   start shows an earlier process, or when no file descriptor of this process holds the journal open (a live writer
+ *   keeps its file open until its run ends). Waits when that cannot be read.
+ * - Another pid: gone when no process has it, or when the process that has it now certainly is not the writer
+ *   (compareStarts says "other"). A start that is missing, or not comparable with the live one, waits.
  */
-function abandoned(h: JournalHeader): boolean {
+function abandoned(h: JournalHeader, path: string): boolean {
   if (h.boot === bootId() || agentGlobals().runs.has(h.runId)) return false;
-  if (h.pid === process.pid || !processAlive(h.pid)) return true;
-  if (!h.start) return false;
-  const live = processStartTime(h.pid);
-  return live !== null && live !== h.start;
+  if (h.pid === process.pid) return compareStarts(h.start, ownStart()) === "other" || heldOpenHere(path) === false;
+  if (!processAlive(h.pid)) return true;
+  return compareStarts(h.start, processStartTime(h.pid)) === "other";
+}
+
+/**
+ * Whether a file descriptor of this process (any thread or realm of it) has the file at `path` open, by device and
+ * inode: /dev/fd lists this process's descriptors on Linux and macOS. Null when that cannot be read.
+ */
+export function heldOpenHere(path: string): boolean | null {
+  let target, fds: string[];
+  try { target = lstatSync(path, { bigint: true }); fds = readdirSync("/dev/fd"); } catch { return null; }
+  for (const name of fds) {
+    if (!/^\d+$/.test(name)) continue;
+    try {
+      const s = fstatSync(Number(name), { bigint: true });
+      if (s.dev === target.dev && s.ino === target.ino) return true;
+    } catch { /* closed since it was listed (the listing's own), or not one to stat */ }
+  }
+  return false;
+}
+
+/** A start identity (processStartTime) split into its kind, its OS boot and the start within that boot. */
+function startParts(id: string): { kind: string; boot: string; stable: boolean; at: string } | null {
+  const linux = /^proc:([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}):(\d+)$/.exec(id);
+  if (linux) return { kind: "proc", boot: linux[1]!.toLowerCase(), stable: true, at: linux[2]! };
+  const ps = /^ps-utc:(session:[0-9a-f-]{36}|boottime:\d+\.\d+):(.+)$/.exec(id);
+  if (ps && LSTART_RE.test(ps[2]!)) return { kind: "ps-utc", boot: ps[1]!, stable: ps[1]!.startsWith("session:"), at: ps[2]! };
+  return null;
+}
+
+/**
+ * What two start identities of one pid (processStartTime: the one a journal recorded, and the live one) say about the
+ * process: "same", "other", or "unknown". "other" needs positive evidence: both of the same kind, read in the same OS
+ * boot, with different starts; or both with a stable boot id (Linux's boot id, macOS's boot session UUID) that differ,
+ * so the boot the first was read in is over. Anything else is "unknown": a missing or malformed identity, two kinds,
+ * or boots that cannot be compared (a boot time read as a fallback can move with the clock, and one process may have
+ * read the session UUID while another fell back to the boot time).
+ */
+export function compareStarts(recorded: string | null | undefined, live: string | null | undefined): "same" | "other" | "unknown" {
+  const a = recorded ? startParts(recorded) : null, b = live ? startParts(live) : null;
+  if (!a || !b || a.kind !== b.kind) return "unknown";
+  if (a.boot === b.boot) return a.at === b.at ? "same" : "other";
+  return a.stable && b.stable ? "other" : "unknown";
 }
 
 function processAlive(pid: number): boolean {
