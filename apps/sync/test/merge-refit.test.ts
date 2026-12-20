@@ -682,3 +682,58 @@ describe("review of e44987f: the stored size equals the single-client sequence",
     expect(await converged(s, name, n.g, [a.doc, b.doc], "the redo stored")).toEqual(all(redone, 2));
   });
 });
+
+// Integration review of #6 (at 639436f): an offline Undo of a size set by hand must not be lost when a membership change
+// of another group lands in between (a membership change in H turned G's manual width into a fit). Same rule as above:
+// the stored size equals the single-client sequence, here with H = {W, Q} next to G = {X, Z}.
+describe("integration: an Undo of a size set by hand across another group's membership change", { timeout: 70_000 }, () => {
+  const xzwqH: Build = (d, o) => { const n = xzwq(d, o); groupNodes(d, [n.w!, n.q!], "H", o); return n; };
+  const size = (d: Y.Doc | undefined, g: string) => { const m = d?.getMap("sections").get(g) as Y.Map<unknown> | undefined; return [m?.get("width"), m?.get("height")]; };
+  const MEMBERSHIP: { title: string; other: Op }[] = [
+    { title: "A takes Q out of H", other: (d, n, o) => setGroup(d, [n.q!], null, o) },
+    { title: "A moves Q into G", other: (d, n, o) => setGroup(d, [n.q!], n.g, o) },
+    { title: "A takes Q out of H and moves it", other: (d, n, o) => { setGroup(d, [n.q!], null, o); moveBy(d, [n.q!], 1000, 0, o); } },
+    // The reported numbers: G's fit after X moves to -1000 is 2336, the size set by hand 1300.
+    { title: "A moves X to -1000 and takes Q out of H", other: (d, n, o) => { moveBy(d, [n.x!], -1000, 0, o); setGroup(d, [n.q!], null, o); } },
+    { title: "A takes Q out of H, then moves X to -1000", other: (d, n, o) => { setGroup(d, [n.q!], null, o); moveBy(d, [n.x!], -1000, 0, o); } },
+  ];
+  const HAND: { title: string; hand: Op }[] = [
+    { title: "1300 wide", hand: (d, n, o) => setBounds(d, n.g, { width: 1300 }, o) },
+    { title: "50 wide", hand: (d, n, o) => setBounds(d, n.g, { width: 50 }, o) },
+    { title: "1300 wide after moving Q", hand: (d, n, o) => { moveBy(d, [n.q!], 1000, 0, o); setBounds(d, n.g, { width: 1300 }, o); } },
+  ];
+  /** G's size on one client: A builds, B sizes by hand at `handAt`, A changes membership, B undoes (the server's order). */
+  function reference(hand: Op, other: Op, handFirst: boolean) {
+    const one = client(1), n = xzwqH(one, A2), um = createUndoManager(one, U);
+    if (handFirst) { hand(one, n, U); um.stopCapturing(); other(one, n, A2); }
+    else { other(one, n, A2); hand(one, n, U); um.stopCapturing(); }
+    um.undo(); // null when A's fit replaced every key B set: on one client the Undo then has nothing to put back
+    um.destroy();
+    return { n, want: size(one, n.g) };
+  }
+  const CASES = MEMBERSHIP.flatMap((m) => HAND.flatMap((s) => (["delivered", "offline"] as const).flatMap((handSent) => (["offline", "online"] as const).map((wins) => [m.title, s.title, handSent, wins, m, s] as const))));
+  it.each(CASES)("%s while B's size (%s, %s before) is undone offline (the %s box wins the merge)", async (mt, st, handSent, wins, m, s) => {
+    const { want } = reference(s.hand, m.other, handSent === "delivered");
+    const sv = await h.start(), canvasId = `j-member-${MEMBERSHIP.indexOf(m)}-${HAND.indexOf(s)}-${handSent}-${wins}`, name = canvasDocName("personal", canvasId);
+    const [aId, bId] = wins === "offline" ? [70, 71] : [71, 70];
+    const a = await h.synced(sv.port, canvasId, { doc: client(aId) }), n = xzwqH(a.doc, U);
+    await until(() => settled(a.provider) && holds(sv, name, a.doc), "the groups stored");
+    const b = client(bId, a.doc), undo = createUndoManager(b, U);
+    h.track(() => undo.destroy());
+    s.hand(b, n, U);
+    undo.stopCapturing();
+    if (handSent === "delivered") {
+      const pb = await deliver(sv, canvasId, b);
+      await until(() => JSON.stringify(size(a.doc, n.g)) === JSON.stringify(size(b, n.g)), "the size at A");
+      pb.provider.destroy();
+    }
+    m.other(a.doc, n, U);
+    await until(() => settled(a.provider) && holds(sv, name, a.doc), "A's membership change stored");
+    expect(undo.undo()).not.toBeNull();
+    const p = await deliver(sv, canvasId, b);
+    h.track(() => p.provider.destroy());
+    await converged(sv, name, n.g, [a.doc, b], "the undo stored");
+    const title = `${mt}; ${st}; ${handSent}; ${wins}`;
+    expect([size(liveDoc(sv, name), n.g), readStoredDoc(sv.db, name, (d) => size(d, n.g)), size(a.doc, n.g), size(b, n.g)], title).toEqual(Array(4).fill(want));
+  });
+});
