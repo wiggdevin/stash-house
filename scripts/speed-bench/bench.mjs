@@ -327,7 +327,9 @@ async function cmdRun() {
       seen.set(base, n);
       return { kind: "api", name: n > 1 ? `${base} #${n}` : base, path: p };
     });
-    const known = new Set(apiPaths.map((p) => p.split("?")[0]));
+    const timed = [...apiPaths, ...mediaT.map((t) => t.path)].map((p) => p.split("?")[0]);
+    const patternRe = (g) => new RegExp("^" + g.replace(/\[\[\.\.\.[^\]]+\]\]/g, ".*").replace(/\[\.\.\.[^\]]+\]/g, ".+").replace(/\[[^\]]+\]/g, "[^/]+") + "$");
+    const isTimed = (g) => { const re = patternRe(g); return timed.some((p) => re.test(p)); };
     let targets = [...pageT, ...apiT, ...mediaT];
     if (only) targets = targets.filter((t) => t.name.includes(only) || t.path.includes(only));
     const cold = {};
@@ -336,7 +338,7 @@ async function cmdRun() {
     for (const t of targets) { const r = await benchRoute(t, join(dir, "bodies")); r.cold = cold[t.name]; results.push(r); process.stdout.write(`${r.kind.padEnd(4)} ${r.name.padEnd(48)} ${String(r.code).padEnd(4)} p50 ${String(r.p50).padStart(8)}  p95 ${String(r.p95).padStart(8)}  cold ${r.cold}\n`); }
     const vit = flag("vitals") ? await vitals(pageT.filter((t) => t.path === "/" || t.path.startsWith("/canvas/"))) : null;
     saveLogs(dir);
-    const report = { label, at: new Date().toISOString(), node: process.version, warm: WARM, hits: HITS, serverReadyMs: ready, notBenched: gets.filter((g) => !known.has(g)), results, vitals: vit };
+    const report = { label, at: new Date().toISOString(), node: process.version, warm: WARM, hits: HITS, serverReadyMs: ready, notBenched: gets.filter((g) => !isTimed(g)), results, vitals: vit };
     writeFileSync(join(dir, "results.json"), JSON.stringify(report, null, 2));
     const md = table(results.map((r) => ({ ...r, route: r.name, ok: r.p50 < 15 ? "yes" : "no" })), ["kind", "route", "code", "p50", "p95", "cold", "totalP50", "bytes", "ok"]);
     writeFileSync(join(dir, "table.md"), md);
