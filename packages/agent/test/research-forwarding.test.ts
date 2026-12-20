@@ -1,4 +1,5 @@
 import { createCanvasDoc, listItemNodes, LOCAL, remove } from "@stash/doc";
+import { ResearchSaveProvenanceSchema } from "@stash/schema";
 import { describe, expect, it } from "vitest";
 import { researchErrorText, retryableResearchSources } from "../src/research-errors";
 import { TOOL_HANDLERS as H } from "../src/tools";
@@ -244,6 +245,24 @@ describe("research failures reach the agent as the route reports them", () => {
     expect(calls.at(-1)!.body).toEqual({ action: "save", url: "https://example.com/z.png", resultId: "rr_00000000000000ff", provenance: mine });
     await H.save_web_asset(ctx, { url: "https://example.com/z.png" });
     expect(calls.at(-1)!.body).toEqual({ action: "save", url: "https://example.com/z.png" });
+  });
+
+  // The tool asks for a result's provenance whole and unchanged, which can carry alsoFoundIn. The pinned shared schema
+  // (packages/schema, the integrator's) refuses that field until #7 lands it, with a route that forwards resultId and
+  // provenance; this runs as soon as the schema accepts it.
+  it.skipIf(!("alsoFoundIn" in ResearchSaveProvenanceSchema.shape))("saves a research result with its whole provenance, alsoFoundIn included, as the tool asks", async () => {
+    const { ctx, calls } = makeTestCtx({
+      routes: {
+        "POST /agent/research": (c) => (c.body.action === "search"
+          ? [200, { results: [result], warnings: [] }]
+          : [201, { item: savedItem, deduplicated: false, provenance: { ...result.provenance, verified: true, evidence: "matched" } }]),
+      },
+    });
+    const found = parseUntrusted((await callMcpTool(ctx, "research_web", { query: "swiss poster" })).text).results[0];
+    const saved = await callMcpTool(ctx, "save_web_asset", { url: found.url, resultId: found.id, provenance: found.provenance });
+    expect(saved.isError).toBe(false);
+    expect(calls.at(-1)!.body).toEqual({ action: "save", url: result.url, resultId: result.id, provenance: result.provenance });
+    expect(parseUntrusted(saved.text).provenance).toMatchObject({ alsoFoundIn: ["web"], verified: true });
   });
 
   it("passes a save's evidence, verification and duplicate match through unchanged", async () => {
