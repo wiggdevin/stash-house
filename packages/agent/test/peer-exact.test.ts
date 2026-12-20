@@ -7,9 +7,10 @@ import { CanvasWriteRefused } from "../src/errors";
 import { CanvasPeer, STALE_REMOVAL_REASON } from "../src/peer";
 import { noteHeld, withWriteMarks } from "../src/write-marks";
 
-// The agent's canvas peer asks for exact removals, sends one only as its own update message on a live connection, and
-// when the server refuses a write, or the connection drops before an exact removal is confirmed, it stops: it never
-// resends that removal in a later sync step 2 (which the server does not check), and reloads a fresh copy on ready().
+// The agent's canvas peer asks for exact restores (every write checked against the state it was made on), sends a
+// removal only as its own update message on a live connection, and when the server refuses a write, or the connection
+// drops before an exact removal is confirmed, it stops: it never resends that removal in a later sync step 2 (which the
+// server does not check), and reloads a fresh copy on ready().
 
 const documentName = canvasDocName("personal", "exact");
 const header = [documentName.length, ...new TextEncoder().encode(documentName)];
@@ -57,13 +58,13 @@ class MockSocket extends EventTarget {
   handshake(server: Y.Doc, { unchecked = false } = {}) {
     const scope = new TextEncoder().encode("read-write");
     this.receive(MessageType.Auth, 2, scope.length, ...scope);
-    if (!unchecked) { const ok = new TextEncoder().encode(exactConfirmedMessage("removals")); this.receive(MessageType.Stateless, ...varUint(ok.length), ...ok); }
+    if (!unchecked) { const ok = new TextEncoder().encode(exactConfirmedMessage("restores")); this.receive(MessageType.Stateless, ...varUint(ok.length), ...ok); }
     const update = Y.encodeStateAsUpdate(server), vector = Y.encodeStateVector(server);
     this.receive(MessageType.Sync, messageYjsSyncStep2, ...varUint(update.length), ...update);
     this.receive(MessageType.Sync, messageYjsSyncStep1, ...varUint(vector.length), ...vector);
   }
   /** The server's confirmation that it checks this connection's removals (sent before it syncs, by an exact server). */
-  confirm() { const ok = new TextEncoder().encode(exactConfirmedMessage("removals")); this.receive(MessageType.Stateless, ...varUint(ok.length), ...ok); }
+  confirm() { const ok = new TextEncoder().encode(exactConfirmedMessage("restores")); this.receive(MessageType.Stateless, ...varUint(ok.length), ...ok); }
   /** The server closes this document's connection with `reason`, as Hocuspocus does when a hook refuses a message. */
   refuse(reason: string) { const r = new TextEncoder().encode(reason); this.receive(MessageType.CLOSE, r.length, ...r); }
 }
@@ -93,7 +94,7 @@ it("asks for exact removals and, refused, rejects its flush at once, stops, and 
   const server = new Y.Doc(), a = ops.placeItem(server, { itemId: "a", itemKind: "image", x: 0, y: 0 }, LOCAL);
   const peer = await openPeer(server, 0);
   try {
-    expect(urls[0]).toBe("ws://127.0.0.1:5831?stash_exact=removals");
+    expect(urls[0]).toBe("ws://127.0.0.1:5831?stash_exact=restores");
     const first = MockSocket.sockets[0]!, stale = peer.doc;
     peer.applyExact(stale, removalOf(stale, a), "agent:test");
     expect(first.updates.map((u) => u.type)).toContain(messageYjsUpdate); // sent at once, as its own update message
@@ -326,7 +327,7 @@ it("never confirms a tool call's write to a copy the peer stopped on or dropped,
     await ready;
     reloaded(); // the second writes b2 to the copy the reload dropped
 
-    const lost = /^the change did not reach the canvas: it was written to a copy of the canvas this run had already dropped \(the sync server refused a change that removed or replaced canvas entries, because the canvas changed first/;
+    const lost = /^the change did not reach the canvas: it was written to a copy of the canvas this run had already dropped \(the sync server refused a change because the canvas changed first/;
     await expect(stoppedCall).rejects.toThrow(lost);
     await expect(droppedCall).rejects.toThrow(lost);
     storeSent(server, MockSocket.sockets[1]!);
@@ -481,6 +482,36 @@ it("sends no removal on a confirmed connection before the server starts its sync
   } finally { peer.close(); server.destroy(); }
 });
 
+it("holds any write made before the server starts its sync, so it goes in the sync step 2 right after the state it was made on, never as an update without one", async () => {
+  vi.stubGlobal("WebSocket", MockSocket);
+  const server = new Y.Doc();
+  ops.placeItem(server, { itemId: "a", itemKind: "image", x: 0, y: 0 }, LOCAL);
+  const peer = await openPeer(server, 0);
+  try {
+    MockSocket.sockets[0]!.close(); // an ordinary drop: nothing unconfirmed, so the provider reconnects
+    const second = await vi.waitFor(() => { expect(MockSocket.sockets[1]?.syncRequested).toBe(true); return MockSocket.sockets[1]!; }, { timeout: 2500 });
+    const scope = new TextEncoder().encode("read-write");
+    second.receive(MessageType.Auth, 2, scope.length, ...scope);
+    second.confirm(); // confirmed, but the server has not started the sync: a write sent now would carry no base it reads
+    const copy = peer.doc, before = Y.snapshot(copy);
+    const b = ops.placeItem(copy, { itemId: "b", itemKind: "image", x: 600, y: 0 }, "agent:test");
+    expect(second.sent).toEqual([]);
+    const flushed = peer.flush();
+    const update = Y.encodeStateAsUpdate(server), vector = Y.encodeStateVector(server);
+    second.receive(MessageType.Sync, messageYjsSyncStep2, ...varUint(update.length), ...update);
+    second.receive(MessageType.Sync, messageYjsSyncStep1, ...varUint(vector.length), ...vector);
+    await vi.waitFor(() => expect(second.frames).toContain("step2"));
+    expect(second.frames).toEqual(["base", "step2"]);
+    const base = second.sent.find((m) => "stateless" in m && m.stateless.startsWith("stash_exact_snapshot:"));
+    expect(Y.equalSnapshots(readExactBase(base && "stateless" in base ? base.stateless : "")!, before)).toBe(true);
+    for (const u of second.updates) Y.applyUpdate(server, u.update);
+    expect(ops.listItemNodes(server).map((n) => n.id)).toContain(b);
+    second.receive(MessageType.SyncStatus, 1);
+    await flushed;
+    expect(peer.live()).toBe(true);
+  } finally { peer.close(); server.destroy(); }
+});
+
 it("answers the server's sync step 1 right after the state before the oldest write of the copy the server has not acknowledged, never a state that holds that write", async () => {
   vi.stubGlobal("WebSocket", MockSocket);
   const server = new Y.Doc();
@@ -571,7 +602,7 @@ it("after the server acknowledged some of a connection's writes, the base before
   } finally { peer.close(); server.destroy(); }
 });
 
-it("connects with exactly one exact-removals parameter, whatever the configured sync URL carries", async () => {
+it("connects with exactly one exact-writes parameter, asking for restores, whatever the configured sync URL carries", async () => {
   vi.stubGlobal("WebSocket", MockSocket);
   const server = new Y.Doc();
   const opening = CanvasPeer.open({ url: "ws://127.0.0.1:5831/sync?stash_exact=restores&stash_access=observe&region=a&stash_exact=removals", canvasId: "exact", documentName, token: "fixture", agentName: "test", timeoutMs: 4000 });
@@ -579,7 +610,7 @@ it("connects with exactly one exact-removals parameter, whatever the configured 
   socket.handshake(server);
   const peer = await opening;
   try {
-    expect(urls[0]).toBe("ws://127.0.0.1:5831/sync?region=a&stash_exact=removals");
+    expect(urls[0]).toBe("ws://127.0.0.1:5831/sync?region=a&stash_exact=restores");
   } finally { peer.close(); server.destroy(); }
 });
 

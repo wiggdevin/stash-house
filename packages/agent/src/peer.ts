@@ -1,7 +1,7 @@
 import { HocuspocusProvider, MessageType, type ConstructableOutgoingMessage } from "@hocuspocus/provider";
 import {
-  canvasDocName, createCanvasDoc, EXACT_PARAM, EXACT_REMOVALS, exactBaseMessage, parseDocumentName, readExactConfirmed, snapshotBefore, STALE_REMOVAL_REASON,
-  UPDATE_REFUSED_REASON,
+  canvasDocName, createCanvasDoc, EXACT_PARAM, EXACT_RESTORES, exactBaseMessage, parseDocumentName, readExactConfirmed, RESTORE_REFUSED_REASON,
+  snapshotBefore, STALE_REMOVAL_REASON, UPDATE_REFUSED_REASON,
 } from "@stash/doc";
 import { messageYjsSyncStep1, messageYjsSyncStep2 } from "y-protocols/sync";
 import * as Y from "yjs";
@@ -12,27 +12,34 @@ import { heldClock, noteWrite, writeMark, type WriteMark } from "./write-marks";
 type ProviderEvent = "synced" | "unsyncedChanges" | "authenticationFailed" | "serverState";
 const OBSERVE_PARAM = "stash_access", OBSERVE_QUERY = `?${OBSERVE_PARAM}=observe`, GRANT_TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
 /**
- * A writer peer asks the sync server for exact removals (@stash/doc exact-writes.ts): a write of its that removes a node
- * or group no longer as it saw it (a person removed or edited it first) is refused whole, with STALE_REMOVAL_REASON, and
- * the person's change stays. A server that checks says so on each connection before it starts the sync, and the peer
- * settles that when the sync starts: a confirmation after it counts for nothing. A removal on a connection the server
- * did not confirm is never sent (UNCHECKED), because a server that does not know the check stores it unchecked; nor
- * one before the peer answered the server's sync (NOT_SYNCED), which must carry its unsent writes first.
+ * A writer peer asks the sync server for exact restores (@stash/doc exact-writes.ts), the mode that checks every write
+ * against the state it was made on, not only removals: a write of its that removes a node or group no longer as it saw
+ * it, or that writes into, next to or under a node that changed past that state (a person removed, edited, moved or
+ * relinked the frame a poster, layer or make link rests on), is refused whole, with RESTORE_REFUSED_REASON, and the
+ * person's change stays. So a maker's dependent write (a frame's make link, its poster and other layers, storyboard and
+ * site children) never lands on a frame that changed after the run last read it. Each write goes right after the state
+ * it was made on. A server that checks says so on each connection before it starts the sync, and the peer settles that
+ * when the sync starts: a confirmation after it counts for nothing. A write made before then waits for the peer's sync
+ * step 2, which goes after its base. A removal on a connection the server did not confirm is never sent (UNCHECKED),
+ * because a server that does not know the check stores it unchecked; nor one before the peer answered the server's sync
+ * (NOT_SYNCED), which must carry its unsent writes first.
  */
-/** The sync URL with exactly one exact-removals parameter, whatever the configured URL carried. */
+/** The sync URL with exactly one exact-writes parameter, asking for restores, whatever the configured URL carried. */
 function exactUrl(url: string): string {
   const q = url.indexOf("?"), params = new URLSearchParams(q < 0 ? "" : url.slice(q + 1));
   params.delete(EXACT_PARAM);
   params.delete(OBSERVE_PARAM);
-  params.append(EXACT_PARAM, EXACT_REMOVALS);
+  params.append(EXACT_PARAM, EXACT_RESTORES);
   return `${q < 0 ? url : url.slice(0, q)}?${params}`;
 }
-export { STALE_REMOVAL_REASON };
+export { RESTORE_REFUSED_REASON, STALE_REMOVAL_REASON };
 const UNCHECKED = "exact removals not confirmed", NOT_SYNCED = "exact removals before the sync";
 const RELOADED = "this run's copy of the canvas is reloaded on its next call, so look at the canvas again";
 /** Why the peer stopped, by the reason the sync server closed it with, or the peer's own (UNCHECKED). */
+const CHANGED_FIRST = "the sync server refused a change because the canvas changed first (someone else removed, edited, moved, relinked or filled the entries it rests on) and kept that change";
 const CAUSES: Record<string, string> = {
-  [STALE_REMOVAL_REASON]: "the sync server refused a change that removed or replaced canvas entries, because the canvas changed first (someone else removed, edited or filled the same entries) and kept that change",
+  [RESTORE_REFUSED_REASON]: CHANGED_FIRST,
+  [STALE_REMOVAL_REASON]: CHANGED_FIRST,
   [UPDATE_REFUSED_REASON]: "the sync server refused a change as invalid",
   [UNCHECKED]: "the sync server did not confirm that it checks this run's removals against the canvas, so the removal was not sent",
   [NOT_SYNCED]: "the connection to the canvas had not finished its sync, so the removal was not sent",
@@ -67,7 +74,7 @@ class CanvasProvider extends HocuspocusProvider {
    */
   onWithheldRemoval: ((reason: string) => void) | null = null;
   /**
-   * Whether the sync server confirmed, on this connection, that it checks this peer's removals (exactConfirmedMessage),
+   * Whether the sync server confirmed, on this connection, that it checks this peer's writes (exactConfirmedMessage),
    * settled at the connection's first sync message from the server: the server confirms before it syncs, so a
    * confirmation after that is not one this connection was made with, and changes nothing.
    */
@@ -117,7 +124,7 @@ class CanvasProvider extends HocuspocusProvider {
     const kind = syncKind(event.data), step1 = kind === messageYjsSyncStep1;
     if (step1 || kind === messageYjsSyncStep2) this.exactSettled = true;
     // The provider answers the server's step 1 with a step 2 that carries every write of this copy the server lacks,
-    // those made while the connection was down included. On a connection that checks removals it goes right after the
+    // those made while the connection was down included. On a connection that checks writes it goes right after the
     // state they were made on, like an update: the state before the oldest write the server has not acknowledged, or,
     // when it acknowledged every write of this copy, the copy as it is now, which then holds nothing the server lacks.
     if (step1 && this.exactOk && this.socketOpen && !this.dead) this.sendStateless(exactBaseMessage(this.pending[0]?.snapshot ?? Y.snapshot(this.document)));
@@ -129,7 +136,7 @@ class CanvasProvider extends HocuspocusProvider {
     if (kind === messageYjsSyncStep2) { this.serverStates++; this.emit("serverState", {}); }
   }
   override receiveStateless(payload: string): void {
-    if (!this.exactSettled && readExactConfirmed(payload) === EXACT_REMOVALS) this.exactOk = true;
+    if (!this.exactSettled && readExactConfirmed(payload) === EXACT_RESTORES) this.exactOk = true;
     super.receiveStateless(payload);
   }
   override decrementUnsyncedChanges(): void {
@@ -146,7 +153,9 @@ class CanvasProvider extends HocuspocusProvider {
     const clock = ownClock(this.document, this.document.clientID);
     if (this.dead) return noteWrite(this.document, { clock, ...LOST_WRITE });
     const removal = !!tr && removesEntry(tr), before = tr ? snapshotBefore(tr) : Y.snapshot(this.document);
-    const live = this.isAuthenticated && this.socketOpen, held = removal ? this.removalBlock() : null;
+    // Before the sync settles the peer does not know yet whether the server checks its writes, which then need a base,
+    // so a write made then waits for the sync step 2, which goes right after the oldest base still waiting.
+    const live = this.isAuthenticated && this.socketOpen && this.exactSettled, held = removal ? this.removalBlock() : null;
     if (!live || held) {
       const unsent = this.unsent();
       this.pending.push({ ...unsent, snapshot: before });
@@ -156,7 +165,7 @@ class CanvasProvider extends HocuspocusProvider {
     }
     // On a connection that checks this peer's writes, each change is sent right after the state it was made on (a
     // snapshot: its state vector and its deletions, since a deletion advances no clock). The server reads a base for the
-    // next sync message only, and needs it for a change that removes a canvas entry; any other change gets one too.
+    // next sync message only, and in restores mode needs it for every change that writes a canvas entry.
     if (this.exactOk) this.sendStateless(exactBaseMessage(before));
     super.documentUpdateHandler(update, origin);
     const at: Ack = { epoch: this.epoch, at: ++this.issued };
@@ -167,7 +176,7 @@ class CanvasProvider extends HocuspocusProvider {
   }
   /**
    * Why a removal may not go out now, or null when it may: the connection is live, its sync has started (so the
-   * provider's step 2 went out with the writes it lacked), and the server confirmed it checks removals.
+   * provider's step 2 went out with the writes it lacked), and the server confirmed it checks this peer's writes.
    */
   removalBlock(): string | null {
     if (!this.isAuthenticated || !this.socketOpen) return LOST;

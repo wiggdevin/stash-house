@@ -272,7 +272,7 @@ it.each(["deletes it", "moves it from 0 to 100"] as const)(
 
       const ctx = env.ctxFor(peer, route.api), stale = peer.doc;
       await expect(H.remove_nodes(ctx, { nodeIds: [a] })).rejects.toThrow(
-        "nothing was removed: the sync server refused a change that removed or replaced canvas entries, because the canvas changed first (someone else removed, edited or filled the same entries) and kept that change; this run's copy of the canvas is reloaded on its next call, so look at the canvas again",
+        "nothing was removed: the sync server refused a change because the canvas changed first (someone else removed, edited, moved, relinked or filled the entries it rests on) and kept that change; this run's copy of the canvas is reloaded on its next call, so look at the canvas again",
       );
       expect(ctx.budget.removals).toBe(0);
       expect(route.kept).toHaveLength(1);
@@ -325,7 +325,7 @@ it.each([
 
     const ctx = env.ctxFor(peer, route.api);
     await expect(H.remove_nodes(ctx, { nodeIds: [card] })).rejects.toThrow(
-      "nothing was removed: the sync server refused a change that removed or replaced canvas entries, because the canvas changed first (someone else removed, edited or filled the same entries) and kept that change; this run's copy of the canvas is reloaded on its next call, so look at the canvas again",
+      "nothing was removed: the sync server refused a change because the canvas changed first (someone else removed, edited, moved, relinked or filled the entries it rests on) and kept that change; this run's copy of the canvas is reloaded on its next call, so look at the canvas again",
     );
     expect(ctx.budget.removals).toBe(0);
     expect(route.cancels).toEqual([1]); // sent, and lost: the record stays on the receipt
@@ -349,7 +349,7 @@ it.each([
   });
 }, 30_000);
 
-const STALE = "nothing was removed: the sync server refused a change that removed or replaced canvas entries, because the canvas changed first (someone else removed, edited or filled the same entries) and kept that change; this run's copy of the canvas is reloaded on its next call, so look at the canvas again";
+const STALE = "nothing was removed: the sync server refused a change because the canvas changed first (someone else removed, edited, moved, relinked or filled the entries it rests on) and kept that change; this run's copy of the canvas is reloaded on its next call, so look at the canvas again";
 
 it("calls that wait behind a removal the sync server refuses, or outlast the reload it causes, write to the reloaded copy: what they report placed is on the server and in a fresh peer", async () => {
   await withSync("remove-queued", async (env) => {
@@ -402,7 +402,7 @@ it("calls that wait behind a removal the sync server refuses, or outlast the rel
     agentPlaceItem(stale, { itemId: "syn-ghost", itemKind: "image", x: 900, y: 0 }, `agent:${AGENT}`);
     const ghost = peer.flush(stale);
     await expect(ghost).rejects.toBeInstanceOf(CanvasWriteRefused);
-    await expect(ghost).rejects.toThrow("the change did not reach the canvas: the sync server refused a change that removed or replaced canvas entries, because the canvas changed first (someone else removed, edited or filled the same entries) and kept that change; this run's copy of the canvas was reloaded, so look at the canvas again");
+    await expect(ghost).rejects.toThrow("the change did not reach the canvas: the sync server refused a change because the canvas changed first (someone else removed, edited, moved, relinked or filled the entries it rests on) and kept that change; this run's copy of the canvas was reloaded, so look at the canvas again");
     await pause(200);
     expect(env.stored().sort()).toEqual([a, ...made].sort());
   });
@@ -474,7 +474,7 @@ function holdThenDrop(peer: CanvasPeer): () => Promise<void> {
     passing = true; // a provider that reconnects hears the server again
   };
 }
-const REFUSED_DIRECT = "nothing was removed: the change did not reach the canvas: the sync server refused a change that removed or replaced canvas entries, because the canvas changed first (someone else removed, edited or filled the same entries) and kept that change; this run's copy of the canvas was reloaded, so look at the canvas again";
+const REFUSED_DIRECT = "nothing was removed: the change did not reach the canvas: the sync server refused a change because the canvas changed first (someone else removed, edited, moved, relinked or filled the entries it rests on) and kept that change; this run's copy of the canvas was reloaded, so look at the canvas again";
 const DROPPED_DIRECT = "nothing was removed: the change did not reach the canvas: the connection to the canvas dropped before the sync server confirmed a removal; this run's copy of the canvas was reloaded, so look at the canvas again";
 
 it.each(DIRECT)("%s that the server refuses, with the connection dropped before the refusal arrives, is never resent after a reconnect: nothing is removed or charged, and the person's move stays", async (_name, path) => {
@@ -1298,5 +1298,37 @@ it("render_motion starts no render when a person links the frame to another make
     expect(posted).toEqual([]);
     expect(ctx.budget.maker?.renders ?? 0).toBe(0);
     expect(env.storedDoc((d) => getFrame(d, frameId)?.makeId)).toBe(OTHER);
+  });
+}, 30_000);
+
+
+it("a clip whose frame a person relinks right after the clip's last read, before the agent heard of it, lays no poster there: the sync server refuses the poster, and the clip stops", async () => {
+  await withSync("clip-relink-after-read", async (env) => {
+    const peer = await env.agent({ timeoutMs: 3000 }), MAKE = "m_" + "4".repeat(32), OTHER = "m_" + "3".repeat(32);
+    const c = clipCall(env, peer, "clip-relink-after-read", MAKE, { poster: true });
+    await c.linked();
+    const copy = peer.doc, read = c.ctx.latest!;
+    let release: (() => void) | null = null;
+    // the read after the timeline is saved checks the link; the person relinks the frame right after it, and the agent
+    // hears of that only later, so it lays its poster on a frame that, on the server, links another make
+    c.ctx.latest = async () => {
+      await read();
+      if (release) return;
+      release = holdBroadcasts(peer);
+      setFrameMake(env.browser, c.frame(), OTHER, LOCAL);
+      await until(() => env.storedDoc((d) => getFrame(d, c.frame())?.makeId) === OTHER, "the person's link on the server");
+      expect(getFrame(peer.doc, c.frame())?.makeId).toBe(MAKE); // not heard of yet
+    };
+    c.answerPut();
+    try {
+      expect(((await c.clip) as Error).message).toBe(`frame ${c.frame()} links make ${OTHER} now: it changed while this call waited, so this call stopped and left the frame as it is`);
+    } finally { (release as (() => void) | null)?.(); }
+    expect(c.ctx.canvas).not.toBe(copy); // the server refused the poster, and the peer reloaded
+    await pause(300);
+    for (const look of [<T>(f: (d: Y.Doc) => T) => env.storedDoc(f), <T>(f: (d: Y.Doc) => T) => f(env.browser), <T>(f: (d: Y.Doc) => T) => f(c.ctx.canvas!)]) {
+      expect(look((d) => getFrame(d, c.frame())?.makeId)).toBe(OTHER);
+      expect(look((d) => frameChildren(d, c.frame()).length)).toBe(0);
+    }
+    expect(c.deleted).toEqual([`/makes/${MAKE}`]);
   });
 }, 30_000);

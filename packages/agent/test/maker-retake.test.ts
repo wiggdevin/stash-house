@@ -21,7 +21,7 @@ const adSpec = { templateId: "overlay", headline: "Hi", colors: { background: "#
 
 const SERVER = Symbol("server");
 const ownClock = (d: Y.Doc, client: number) => Y.decodeStateVector(Y.encodeStateVector(d)).get(client) ?? 0;
-const REFUSED = "the change did not reach the canvas: the sync server refused a change that removed or replaced canvas entries, because the canvas changed first (someone else removed, edited or filled the same entries) and kept that change; this run's copy of the canvas was reloaded, so look at the canvas again";
+const REFUSED = "the change did not reach the canvas: the sync server refused a change because the canvas changed first (someone else removed, edited, moved, relinked or filled the entries it rests on) and kept that change; this run's copy of the canvas was reloaded, so look at the canvas again";
 /**
  * A tool context whose canvas copy the test reloads, as the peer does. A stand-in sync server stores what the current
  * copy writes, until `lose` makes it drop the rest (as it does behind a write it refused); `reload` swaps in a fresh copy
