@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import {
-  canvasDocName, createCanvasDoc, createUndoManager, groupNodes, moveBy, ops, previewRestoreRemovedNodes, removeNodesAutonomously, rename, RESTORE_BASIS_KEY,
+  canvasDocName, createCanvasDoc, createSection, createUndoManager, groupNodes, moveBy, ops, previewRestoreRemovedNodes, removeNodesAutonomously, rename, RESTORE_BASIS_KEY,
   restoreRemovedNodes,
   setBounds, setGroup, setLocked, setParent,
 } from "@stash/doc";
@@ -455,6 +455,27 @@ describe("review of 268742e: an ordinary Undo keeps a size another person set", 
     expect(width(t.b.doc, t.g)).toBe(size);
     const want = page === "this page" ? size : 1326;
     expect(await widthsAfter(s, t.name, t.g, [t.a.doc, t.b.doc], "the undo stored")).toEqual({ live: want, stored: want, peers: [want, want] });
+  });
+
+  // What still counts in a group's own entry: the group made, or its fit settings. Here a peer's raw write turns on auto-fit
+  // (box unchanged) while a person, who saw it off, moves a member out of the box: the move writes no box, and the merge
+  // keeps an auto-fit box that misses the member, so the server fits it.
+  it("still fits a group whose auto-fit another peer turned on, when a person who saw it off moves a member out", async () => {
+    const s = await h.start(), canvasId = "refit-autofit-on", name = canvasDocName("personal", canvasId);
+    const a = await h.synced(s.port, canvasId, { doc: client(72) });
+    const [x, z] = [0, 1000].map((left, i) => ops.placeItem(a.doc, { itemId: "xz"[i]!, itemKind: "image", x: left, y: 0 }, U)) as [string, string];
+    const g = createSection(a.doc, { left: -100, top: -100, width: 2000, height: 1000, name: "S" }, U);
+    setGroup(a.doc, [x, z], g, U);
+    await until(() => settled(a.provider) && holds(s, name, a.doc), "the section stored");
+    const person = client(73, a.doc); // offline: it has the section with auto-fit off
+    moveBy(person, [x], -4000, 0, U);
+    expect(width(person, g)).toBe(2000);
+    a.doc.transact(() => (a.doc.getMap("sections").get(g) as Y.Map<unknown>).set("autoFitEnabled", true), U);
+    await until(() => settled(a.provider) && holds(s, name, a.doc), "auto-fit on, stored");
+    expect(readStoredDoc(s.db, name, (d) => width(d, g))).toBe(2000);
+    const p = await deliver(s, canvasId, person);
+    expect(await widthsAfter(s, name, g, [a.doc, person], "the move stored")).toEqual({ live: 5336, stored: 5336, peers: [5336, 5336] });
+    p.provider.destroy();
   });
 
   // Warning A, mixed versions: a restore from a page before a3426e5 names no state. In the rename race of a0f53ab's
