@@ -42,21 +42,21 @@ export const writeMark = (doc: Doc): WriteMark | undefined => calls.getStore()?.
  * placed: its confirmation then waits until the sync server holds this copy's own writes in it (peer.ts), and for no
  * other write. What other clients wrote there came from the server, so the server holds it already.
  */
-export function noteHeld(doc: Doc, type: Y.AbstractType<unknown> | undefined): void {
+export function noteHeld(doc: Doc, type: Y.AbstractType<any> | undefined): void {
   const held = calls.getStore()?.held;
   if (held && type) held.set(doc, Math.max(held.get(doc) ?? 0, ownReach(doc, type)));
 }
 /** The clock the running tool call's reports rest on in `doc` (noteHeld), or undefined when it noted none. */
 export const heldClock = (doc: Doc): number | undefined => calls.getStore()?.held.get(doc);
 /** One past the last struct `doc`'s own client wrote that `type` holds now: the type itself, its entries and theirs. */
-function ownReach(doc: Doc, type: Y.AbstractType<unknown>): number {
+function ownReach(doc: Doc, type: Y.AbstractType<any>): number {
   let reach = 0;
   const visit = (item: Y.Item | null): void => {
     if (!item || item.deleted) return;
     if (item.id.client === doc.clientID) reach = Math.max(reach, item.id.clock + item.length);
     if (item.content instanceof Y.ContentType) walk(item.content.type);
   };
-  const walk = (t: Y.AbstractType<unknown>): void => {
+  const walk = (t: Y.AbstractType<any>): void => {
     for (const item of t._map.values()) visit(item);
     for (let item = t._start; item; item = item.right) visit(item);
   };

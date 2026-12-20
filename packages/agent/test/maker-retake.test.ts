@@ -55,7 +55,12 @@ function reloadable(routes: (r: { reload: () => void; lose: () => void }) => Rec
   };
   return {
     ctx, calls, current: () => current, server,
-    /** Whether the tool wrote nothing to the dropped copy after the reload, and confirmed the current copy last. */
+    /** Whether the tool wrote nothing to the dropped copy after the reload. */
+    untouched: () => {
+      expect(dropped).not.toBeNull();
+      expect(Y.encodeStateAsUpdate(dropped!)).toEqual(droppedAt);
+    },
+    /** That, and the tool confirmed the current copy last. */
     clean: () => {
       expect(dropped).not.toBeNull();
       expect(Y.encodeStateAsUpdate(dropped!)).toEqual(droppedAt);
@@ -161,7 +166,7 @@ it.each([
   }));
   await expect(run(r.ctx)).rejects.toThrow(`${REFUSED}. make ${MAKE} was kept with no frame linking it.`);
   expect(listFrames(r.current())).toEqual([]);
-  r.clean();
+  r.untouched();
 });
 
 // Tools that wait on the web API before they write take the copy current then, and check their targets there.

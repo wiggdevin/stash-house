@@ -4,7 +4,7 @@ import type { Doc } from "yjs";
 import { ToolError } from "../errors";
 import { untrusted } from "../untrusted";
 import type { ToolContext, ToolHandlers } from "../tools";
-import { call, currentCanvas, flushOk, freeSpotRight, needCanvas, origin, post, retake, takeMakerBudget } from "./http";
+import { call, currentCanvas, freeSpotRight, needCanvas, origin, post, retake, takeMakerBudget } from "./http";
 
 type Names = "make_brand_kit" | "compose_ad";
 const FRAME_GAP = 160;
@@ -20,22 +20,16 @@ async function withNewMakeFrame<T>(ctx: ToolContext, makeType: MakeType, presetI
   const { canvasId } = needCanvas(ctx), first = await currentCanvas(ctx), preset = framePreset(presetId)!, o = origin(ctx), at = freeSpotRight(first, preset.width, preset.height, FRAME_GAP, FRAME_GAP);
   takeMakerBudget(ctx, "nodes", 1);
   const frameId = createFrame(first, { makeType, presetId, x: at.x, y: at.y, name: title.slice(0, 200) }, o);
-  // undone on the copy current now, and gone once the sync server confirms it: a frame missing from a copy the peer
-  // reloaded since `from` is not on the canvas, so there is nothing to undo
-  const undo = async (from: Doc): Promise<boolean> => {
-    let now: Doc;
-    try { now = await currentCanvas(ctx); } catch { return false; }
-    const gone = (now !== from && !getFrame(now, frameId)) || removeOwnNodes(now, [frameId], o).removed.includes(frameId);
-    return gone && (await flushOk(ctx, now));
-  };
+  // a frame missing from a copy the peer reloaded since `from` is not on the canvas, so there is nothing to undo
+  const undo = (from: Doc) => { const now = needCanvas(ctx).doc; return (now !== from && !getFrame(now, frameId)) || removeOwnNodes(now, [frameId], o).removed.includes(frameId); };
   let makeId: string, doc = first;
   try {
     makeId = MakeResponseSchema.parse(await postBrand(ctx, "/makes", { canvasId, frameId, makeType, title: title.slice(0, 200) })).make.id;
     doc = await retake(ctx, doc, [frameId]);
     setFrameMake(doc, frameId, makeId, o);
-  } catch (e) { await undo(doc); throw e; }
+  } catch (e) { undo(doc); throw e; }
   try { return await fn({ doc, frameId, makeId }); } catch (e) {
-    const gone = await undo(doc);
+    const gone = undo(doc);
     throw new ToolError(`${e instanceof ToolError ? e.message : "tool failed"}. make ${makeId} was kept ${gone ? "with no frame linking it" : `and frame ${frameId} still links it`}.`, { cause: e });
   }
 }
