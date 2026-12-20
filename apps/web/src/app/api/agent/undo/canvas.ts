@@ -93,7 +93,9 @@ const DOC_CONFLICT_CODES: Record<NodeRestoreConflictCode, UndoConflictCode> = {
   "node-exists": "occupied", "frame-full": "occupied", "parent-replaced": "occupied", "member-replaced": "occupied",
   "parent-missing": "dependency_missing", "member-missing": "missing",
   "parent-locked": "changed", "parent-changed": "changed", "member-moved": "changed", "member-locked": "changed", "member-changed": "changed", "group-changed": "changed",
-  "member-joined": "changed",
+  // The node came back after this removal and was removed again (Devin, with lane 2's a1ec84c): it is gone, and
+  // restoring it would undo that later removal.
+  "member-joined": "changed", "node-removed-again": "missing",
   invalid: "unsupported", rejected: "unsupported",
 };
 export const canvasConflict = (code: string, id: string, detail: string): UndoConflict => ({

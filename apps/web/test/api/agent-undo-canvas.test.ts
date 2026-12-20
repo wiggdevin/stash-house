@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { ComponentStore, ReceiptStore, addSavesWithChange, agentChangeMarks, clearAgentChangeMarks, getStore, readSaveRow, removeSavesWithChange, revertAgentChange } from "@stash/data";
-import { addLayer, createCanvasDoc, createFrame, groupNodes, moveBy, placeItem, removeNodesAutonomously, setBounds, setGroup, type NodeRemovalInverse, type NodeRestoreConflictCode } from "@stash/doc";
+import { addLayer, createCanvasDoc, createFrame, groupNodes, moveBy, placeItem, removeNodesAutonomously, restoreRemovedNodes, setBounds, setGroup, type NodeRemovalInverse, type NodeRestoreConflictCode } from "@stash/doc";
 import { FIXTURES } from "@stash/schema/fixtures";
 import { mediaUrl, parseAgentChange, type AgentReceipt, type StashItem, type StoreAgentChange } from "@stash/schema";
 import { agentGlobals, recordRunChange, takeRunChanges, type LiveRun } from "@/agent-server/state";
@@ -708,13 +708,39 @@ describe("@stash/doc restore conflicts on the shared undo codes", () => {
       "node-exists": "occupied", "frame-full": "occupied", "parent-replaced": "occupied", "member-replaced": "occupied",
       "parent-missing": "dependency_missing", "member-missing": "missing",
       "parent-locked": "changed", "parent-changed": "changed", "member-moved": "changed", "member-locked": "changed", "member-changed": "changed", "group-changed": "changed",
-      "member-joined": "changed",
+      "member-joined": "changed", "node-removed-again": "missing",
       invalid: "unsupported", rejected: "unsupported",
     };
     for (const [code, shared] of Object.entries(expected)) {
       expect(canvasConflict(code, "n1", "detail"), code).toEqual({ entity: "canvas_node", id: "n1", code: shared, message: `${code}: detail` });
     }
     expect(canvasConflict("some-new-code", "n1", "detail").code).toBe("unsupported");
+  });
+
+  it("a node that came back after the run's removal and was removed again stays removed: refused as missing, nothing written (lane 2's a1ec84c)", async () => {
+    const ids = seed();
+    const runId = nextRunId(), run = liveRunFor(runId);
+    const { saveId } = runRemovesSave(runId);
+    const inverse = removeAsAgent([ids.c]);
+    expect((await record(runId, inverse)).status).toBe(200);
+    const receipt = flush(run);
+    // A person brings node c back by other means, and then removes it again.
+    editDoc((d) => expect(restoreRemovedNodes(d, inverse, "local-user").status).toBe("restored"));
+    expect(Object.keys(nodes().artboards)).toContain(ids.c);
+    editDoc((d) => void removeNodesAutonomously(d, [ids.c], "local-user", { ownerAutonomy: true }));
+    const state = stateOf();
+
+    const preview = await undo({ receiptId: receipt.id }, "?preview=1");
+    expect(preview.body).toMatchObject({ preview: true, undoable: false });
+    const res = await undo({ receiptId: receipt.id });
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ outcome: "refused", undone: false });
+    expect(res.body.conflicts).toContainEqual(expect.objectContaining({ entity: "canvas_node", id: ids.c, code: "missing", message: expect.stringMatching(/^node-removed-again: /) }));
+    expect(Object.keys(nodes().artboards)).not.toContain(ids.c);
+    expect(stateOf()).toBe(state);
+    expect(store().getSave(saveId)).toBeNull();
+    expect(receipts().get(receipt.id)?.undoneAt).toBeNull();
+    expect(pendingOf(receipt.id)).toBeNull();
   });
 
   it("refuses with changed when a peer put a node in the removed group while it was removed (member-joined), writing nothing", async () => {
