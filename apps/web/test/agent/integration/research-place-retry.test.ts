@@ -13,8 +13,8 @@ import { ResearchResultItemSchema, type ChatEvent, type StashItem } from "@stash
 import { fixtureScope } from "../../fixture-store";
 import { post, tempStore } from "../server/helpers";
 import {
-  agentIdentity, apiPortProblems, apiRouter, chatStream, idRoute, plainRoute, runGuard, scriptedCli, scriptResults, startSyncHttpOwnPort, syntheticLibrary,
-  toolJson, writeScript, type RouteEntry,
+  agentIdentity, apiPortProblems, apiRouter, bounded, chatStream, hookBudget, idRoute, plainRoute, runGuard, scriptedCli, scriptResults, SERVER_STOP_MS,
+  SETTLE_JOBS_MS, startSyncHttpOwnPort, stopBudget, syntheticLibrary, toolJson, writeScript, type RouteEntry,
 } from "./harness";
 
 const mocks = vi.hoisted(() => ({ lookup: vi.fn(), searchInspo: vi.fn(), searchWebReferences: vi.fn(), searchComponents: vi.fn() }));
@@ -99,20 +99,22 @@ beforeAll(async () => {
 }, 65_000);
 // Every agent run this file starts, so a failure at any point still ends it and its two child processes.
 const guard = runGuard(() => agentGlobals().runs.keys(), agentIdentity(dir));
+const settle = () => bounded("this file's agent jobs to settle", SETTLE_JOBS_MS, settleJobs);
+// Each hook gets the time its whole cleanup may take, so a forced stop is never cut off by the hook timeout.
 afterEach(async () => {
-  try { await guard.stop(); } finally { await settleJobs(); }
-});
+  try { await guard.stop(); } finally { await settle(); }
+}, hookBudget(stopBudget(), SETTLE_JOBS_MS));
 afterAll(async () => {
   let failure: unknown;
-  try { await guard.stop(); await settleJobs(); } catch (e) { failure = e; }
+  try { await guard.stop(); await settle(); } catch (e) { failure = e; }
   vi.unstubAllGlobals();
-  await srv?.stop();
+  if (srv) await bounded("the sync server to stop", SERVER_STOP_MS, () => srv.stop());
   const left = guard.leftovers();
   if (left.length) throw new Error(`kept ${dir}: this file's agent processes ${left.join(", ")} still run`);
   rmSync(dir, { recursive: true, force: true });
   rmSync(lib, { recursive: true, force: true });
   if (failure) throw failure;
-});
+}, hookBudget(stopBudget(), SETTLE_JOBS_MS, SERVER_STOP_MS));
 
 function useFixtures() {
   vi.stubGlobal("fetch", fetchStub);

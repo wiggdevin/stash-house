@@ -29,8 +29,8 @@ vi.mock("@/inspo/twentyfirst", () => ({ searchComponents: mocks.searchComponents
 const { fixtureScope } = await import("../../fixture-store");
 const { tempStore } = await import("../server/helpers");
 const {
-  agentIdentity, apiPortProblems, apiRouter, idRoute, paramRoute, plainRoute, runGuard, scriptedCli, scriptResults, sleep, startSyncHttpOwnPort, syntheticLibrary,
-  toolJson, waitFor, writeScript,
+  agentIdentity, apiPortProblems, apiRouter, bounded, hookBudget, idRoute, paramRoute, plainRoute, runGuard, scriptedCli, scriptResults, SERVER_STOP_MS,
+  SETTLE_JOBS_MS, sleep, startSyncHttpOwnPort, stopBudget, syntheticLibrary, toolJson, waitFor, writeScript,
 } = await import("./harness");
 const { withFixtureDoc } = await import("../../../../sync/test/fixture");
 
@@ -211,21 +211,22 @@ function expectCard(r: ResearchResultItem, n: number) {
   expect(link.textContent).toContain(`${domainOf(r.url)} · ${r.source}`);
 }
 
+// The hook gets the time its whole cleanup may take, so a forced stop is never cut off by the hook timeout.
 afterAll(async () => {
   let failure: unknown;
-  try { await guard.stop(); await settleJobs(); } catch (e) { failure = e; }
+  try { await guard.stop(); await bounded("this file's agent jobs to settle", SETTLE_JOBS_MS, settleJobs); } catch (e) { failure = e; }
   cleanup();
   dom.teardown(globalThis);
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
-  await srv.stop();
+  await bounded("the sync server to stop", SERVER_STOP_MS, () => srv.stop());
   // The fixtures go only once no CLI or MCP server of this file can still read or write them.
   const left = guard.leftovers();
   if (left.length) throw new Error(`kept ${dir}: this file's agent processes ${left.join(", ")} still run`);
   rmSync(dir, { recursive: true, force: true });
   rmSync(lib, { recursive: true, force: true });
   if (failure) throw failure;
-});
+}, hookBudget(stopBudget(), SETTLE_JOBS_MS, SERVER_STOP_MS));
 
 describe("lane 8 S2 on the research grid: live, placed, retried, isolated, reloaded and replayed", () => {
   it("serves its app on a port of its own, so the unknown-route guard counts only this file's requests", () => {
