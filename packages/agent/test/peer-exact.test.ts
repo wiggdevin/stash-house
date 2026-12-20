@@ -185,3 +185,49 @@ it("sends the state each change that removes a canvas entry was made on right be
     expect(kinds()).toEqual(["base", "update"]);
   } finally { peer.close(); server.destroy(); }
 });
+
+it("never resends any removal of its own, made with or without applyExact, after the connection drops before the server confirmed it", async () => {
+  vi.stubGlobal("WebSocket", MockSocket);
+  const server = new Y.Doc(), a = ops.placeItem(server, { itemId: "a", itemKind: "image", x: 0, y: 0 }, LOCAL);
+  const peer = await openPeer(server, 0);
+  try {
+    // a live panel's removal or a paired agent's direct one goes straight through the canvas ops, not applyExact
+    remove(peer.doc, [a], "agent:test");
+    const flushing = peer.flush();
+    MockSocket.sockets[0]!.close(); // dropped before the server confirmed it (or before its refusal arrived)
+    const lost = await flushing.then(() => null, (e: unknown) => e);
+    expect(lost).toBeInstanceOf(CanvasWriteRefused);
+    expect((lost as Error).message).toMatch(/^the connection to the canvas dropped before the sync server confirmed a removal; /);
+    await new Promise((r) => setTimeout(r, 1500)); // longer than the provider's reconnect delay
+    expect(MockSocket.sockets).toHaveLength(1); // no reconnect, so no sync step 2 carrying the removal
+
+    const ready = peer.ready();
+    const second = await openPeerSocket(1, server);
+    await ready;
+    for (const u of second.updates) Y.applyUpdate(server, u.update);
+    expect(ops.listItemNodes(server).map((n) => n.id)).toEqual([a]);
+    expect(ops.listItemNodes(peer.doc).map((n) => n.id)).toEqual([a]);
+  } finally { peer.close(); server.destroy(); }
+});
+
+it("stops at once on a removal made while the connection is down, so it never goes out in the sync step 2 that follows a reconnect", async () => {
+  vi.stubGlobal("WebSocket", MockSocket);
+  const server = new Y.Doc(), a = ops.placeItem(server, { itemId: "a", itemKind: "image", x: 0, y: 0 }, LOCAL);
+  const peer = await openPeer(server, 0);
+  try {
+    MockSocket.sockets[0]!.close(); // an ordinary drop: nothing unconfirmed, so the provider would reconnect
+    await vi.waitFor(() => expect(peer.provider.synced).toBe(false));
+    remove(peer.doc, [a], "agent:test");
+    expect(peer.live()).toBe(false);
+    await expect(peer.flush()).rejects.toThrow(/^the connection to the canvas dropped before the sync server confirmed a removal; /);
+    await new Promise((r) => setTimeout(r, 1500));
+    expect(MockSocket.sockets).toHaveLength(1);
+
+    const ready = peer.ready();
+    const second = await openPeerSocket(1, server);
+    await ready;
+    for (const u of second.updates) Y.applyUpdate(server, u.update);
+    expect(ops.listItemNodes(server).map((n) => n.id)).toEqual([a]);
+    expect(ops.listItemNodes(peer.doc).map((n) => n.id)).toEqual([a]);
+  } finally { peer.close(); server.destroy(); }
+});

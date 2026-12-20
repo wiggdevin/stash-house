@@ -30,12 +30,23 @@ const ownClock = (copy: Y.Doc, client: number) => Y.decodeStateVector(Y.encodeSt
 const EXACT_BASE_PREFIX = "stash_exact_base:";
 export const exactBase = (stateVector: Uint8Array) => EXACT_BASE_PREFIX + Buffer.from(stateVector).toString("base64");
 class CanvasProvider extends HocuspocusProvider {
+  /**
+   * Told of each change of this peer that removes a canvas entry: `sent` when it went out now, as its own update message
+   * after the state it was made on, false when the connection was not live, so it went nowhere. Either way only that
+   * update message is checked by the sync server: the same removal carried by the sync step 2 that follows a reconnect
+   * is not, so the peer must never let it go that way (CanvasPeer.watch).
+   */
+  onRemoval: ((sent: boolean) => void) | null = null;
   get socketOpen(): boolean { return this.configuration.websocketProvider.webSocket?.readyState === WebSocket.OPEN; }
   override send(message: ConstructableOutgoingMessage, args: unknown): void { if (this.socketOpen) super.send(message, args); }
   override documentUpdateHandler(update: Uint8Array, origin: unknown, _doc?: Y.Doc, tr?: Y.Transaction): void {
-    if (!this.isAuthenticated || !this.socketOpen) return;
-    // a change of this peer that removes a canvas entry is sent right after the state it was made on
-    if (origin !== this && tr && removesEntry(tr)) this.sendStateless(exactBase(Y.encodeStateVector(tr.beforeState)));
+    const removal = origin !== this && !!tr && removesEntry(tr);
+    if (!this.isAuthenticated || !this.socketOpen) { if (removal) this.onRemoval?.(false); return; }
+    if (removal) {
+      this.onRemoval?.(true);
+      // a change of this peer that removes a canvas entry is sent right after the state it was made on
+      this.sendStateless(exactBase(Y.encodeStateVector(tr!.beforeState)));
+    }
     super.documentUpdateHandler(update, origin);
   }
 }
@@ -82,8 +93,9 @@ async function connect(o: OpenOptions, observe: boolean, timeoutMs: number): Pro
 
 export class CanvasPeer {
   private current: { doc: Y.Doc; provider: CanvasProvider };
-  /** Set when the server refused a write, or the connection dropped under an unconfirmed exact removal. */
+  /** Set when the server refused a write, or the connection dropped under an unconfirmed removal. */
   private broken: CanvasWriteRefused | null = null;
+  /** A removal of this peer went out and the sync server has not confirmed it yet (flush). */
   private exactPending = false;
   private reopening: Promise<void> | null = null;
   private readonly onBreak = new Set<() => void>();
@@ -108,17 +120,27 @@ export class CanvasPeer {
   get provider(): CanvasProvider { return this.current.provider; }
 
   private watch(provider: CanvasProvider): void {
+    // A dropped socket resends unconfirmed writes in its next sync step 2, which the server does not check as removals.
+    // So under an unconfirmed removal of this peer, whichever tool made it (remove_nodes, a live panel's removal, a
+    // paired agent's direct one), the peer stops instead and reloads its copy; and a removal made while the connection
+    // is down stops it at once, so nothing ever resends it.
+    provider.onRemoval = (sent) => {
+      if (provider !== this.current.provider) return;
+      if (sent) this.exactPending = true;
+      else this.stop(provider, LOST);
+    };
     provider.on("close", ({ event }: { event?: { reason?: unknown } }) => {
-      if (provider !== this.current.provider || this.broken) return;
       const reason = typeof event?.reason === "string" ? event.reason : "";
       const refused = Object.hasOwn(CAUSES, reason);
-      // a dropped socket resends unsent writes in its next sync step 2, which the server does not check for exact
-      // removals: under an unconfirmed one the peer stops here instead, and reloads its copy
-      if (!refused && !this.exactPending) return;
-      this.broken = stopped(refused ? reason : LOST);
-      for (const notify of [...this.onBreak]) notify();
-      setTimeout(() => { try { provider.destroy(); } catch { /* already gone */ } }, 0);
+      if (refused || this.exactPending) this.stop(provider, refused ? reason : LOST);
     });
+  }
+  /** Stops the peer on `provider`: its copy is reloaded on the next ready(), and nothing more is sent from this one. */
+  private stop(provider: CanvasProvider, reason: string): void {
+    if (provider !== this.current.provider || this.broken) return;
+    this.broken = stopped(reason);
+    for (const notify of [...this.onBreak]) notify();
+    setTimeout(() => { try { provider.destroy(); } catch { /* already gone */ } }, 0);
   }
   /** A fresh copy from the server after a refusal: whatever this peer wrote that the server did not store is dropped. */
   private reopen(): Promise<void> {
@@ -166,7 +188,12 @@ export class CanvasPeer {
       const broke = () => { this.onBreak.delete(broke); reject(this.broken); };
       this.onBreak.add(broke);
       waitFor(p, ["synced", "unsyncedChanges"], () => p.socketOpen && p.isAuthenticated && p.synced && !p.hasUnsyncedChanges, this.timeoutMs, "the sync server did not confirm the write").then(
-        () => { this.onBreak.delete(broke); if (this.broken) return reject(this.broken); this.exactPending = false; resolve(); },
+        () => {
+          this.onBreak.delete(broke);
+          if (this.broken) return reject(this.broken);
+          if (!p.hasUnsyncedChanges) this.exactPending = false; // everything sent so far, every removal included, is stored
+          resolve();
+        },
         (e) => { this.onBreak.delete(broke); reject(this.broken ?? e); },
       );
     });
