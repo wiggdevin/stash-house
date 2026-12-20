@@ -1,6 +1,5 @@
 import { generateKeyBetween } from "fractional-indexing";
 import { MADE_BOARD_ID, type DeletePreviewResponse, type Save, type StashItem } from "@stash/schema";
-import { noteArrivals } from "./order-history";
 import { StoreAccessError, type Store } from "./store";
 import { nowIso, sha256, strictWorkspace, uid } from "./util";
 
@@ -33,16 +32,15 @@ export const copyOrMoveSaves = (store: Store, input: { boardId: string; saveIds:
     if (input.move) assertOwnSaves(store, input.saveIds);
     const held = store.listSaves(input.destinationId), taken = new Set(held.map(slot)), now = nowIso();
     let prev = held.at(-1)?.order ?? null, added = 0, existing = 0;
+    store.ensureAgentFirstTables(); // row triggers: each new save is its own row instance (row-instances.ts)
     const insert = store.prepare("INSERT INTO saves (workspace_id,created_by,id,board_id,item_id,part,ord,note,saved_at) VALUES (:workspace,:actor,?,?,?,?,?,?,?)");
-    const arrived: string[] = [];
     for (const s of sources) {
       if (taken.has(slot(s))) { existing++; continue; }
       const ord = generateKeyBetween(prev, null), id = uid("s");
-      // A moved save keeps the time it was first saved; its arrival here is recorded apart from that.
+      // A moved save keeps the time it was first saved; it is a new row on this board all the same.
       insert.run(id, input.destinationId, s.itemId, s.part, ord, s.note, input.move ? s.savedAt : now);
-      taken.add(slot(s)); prev = ord; added++; arrived.push(id);
+      taken.add(slot(s)); prev = ord; added++;
     }
-    noteArrivals(store, "save", arrived);
     if (added) store.prepare("UPDATE boards SET updated_at=? WHERE workspace_id=:workspace AND id=?").run(now, input.destinationId);
     return { changed: input.move ? deleteSaveRows(store, input.saveIds) : added, existing };
   });

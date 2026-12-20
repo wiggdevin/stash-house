@@ -37,10 +37,12 @@ describe("deleteItemWithChange", () => {
     s.registerCanvas("cv1", "Canvas");
     for (const id of [a, "lib_00", x]) new PickStore(s).add("cv1", { itemId: id });
     s.db.prepare("UPDATE canvas_picks SET ord=1 WHERE item_id=?").run(x);
-    const was = tables(s), moves = () => s.db.prepare("SELECT * FROM agent_undo_key_moves").all();
+    // Neither the picks nor the undo bookkeeping (row records, position log, change counter) are written.
+    const books = () => ["agent_row_identities", "agent_row_positions", "agent_change_seq"].map((t) => s.db.prepare(`SELECT * FROM ${t}`).all().map((r) => JSON.stringify(r)).sort());
+    const was = tables(s), wasBooks = books();
     expect(deleteItemWithChange(s, "lib_00")).toBeNull();
     expect(deleteItemWithChange(s, "u_" + "0".repeat(32))).toBeNull();
-    expect([tables(s), moves()]).toEqual([was, []]);
+    expect([tables(s), books()]).toEqual([was, wasBooks]);
   });
 
   function setup() {

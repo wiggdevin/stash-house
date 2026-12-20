@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { instanceTriggers } from "./row-instances";
 
 export const AGENT_FIRST_SCHEMA = `
 CREATE TABLE IF NOT EXISTS canvas_picks (
@@ -85,47 +86,45 @@ CREATE TABLE IF NOT EXISTS agent_change_marks (
   PRIMARY KEY (workspace_id, run_id, n)
 ) WITHOUT ROWID;
 
--- A workspace's counter that orders its store changes and the undos that re-key rows (agent-changes.ts).
+-- A workspace's counter that orders its store changes and their put-backs (agent-changes.ts); the row position log is
+-- numbered with it.
 CREATE TABLE IF NOT EXISTS agent_change_seq (
   workspace_id TEXT NOT NULL PRIMARY KEY,
   n INTEGER NOT NULL
 ) WITHOUT ROWID;
 
--- Order keys an undo moved a save or kit member to, off the key it wrote back (placeRestored in agent-changes.ts),
--- numbered from agent_change_seq. Undoing a change numbered below seq reads the row at to_key as still at from_key,
--- but only along an unbroken chain from the row's newest move, so a row restored into a tie is not mistaken for one
--- changed since; a change made after the move never follows it. Written in the undo's transaction; a person's
--- reorder of the row, or a new row on its key, deletes the row's moves (order-history.ts).
-CREATE TABLE IF NOT EXISTS agent_undo_key_moves (
-  workspace_id TEXT NOT NULL,
-  entity TEXT NOT NULL,
-  row_key TEXT NOT NULL,
-  seq INTEGER NOT NULL,
-  to_key TEXT NOT NULL,
-  from_key TEXT NOT NULL,
-  PRIMARY KEY (workspace_id, entity, row_key, seq)
-) WITHOUT ROWID;
-
--- When a save or kit member arrived on its board or kit: the workspace's latest change number (agent_change_seq) at
--- the insert, so a row with after_seq >= a change's seq arrived after that change. Undo places the rows it restores
--- before those (agent-changes.ts). Rows an undo puts back keep the record of their first arrival.
-CREATE TABLE IF NOT EXISTS agent_row_arrivals (
-  workspace_id TEXT NOT NULL,
-  entity TEXT NOT NULL,
-  row_key TEXT NOT NULL,
-  after_seq INTEGER NOT NULL,
-  PRIMARY KEY (workspace_id, entity, row_key)
-) WITHOUT ROWID;
-
--- The identity of each kit member, canvas pick and favorite row (row-identity.ts): new for every row put on its key,
--- given back with the row by undo and put-back. Undo acts on a row only while it holds the identity its change
--- recorded, so a row removed and added again on the same key is never taken for the earlier one.
+-- Which row each board, item, save, kit member, canvas pick, toolbar config and favorite is (identity), and for
+-- ordered rows which order change placed it (placed_by): kept by triggers on those tables (row-instances.ts). Undo
+-- acts on a row only while it is the row its change recorded, and writes a row's place back only while nothing has
+-- placed it since.
 CREATE TABLE IF NOT EXISTS agent_row_identities (
   workspace_id TEXT NOT NULL,
   entity TEXT NOT NULL,
   row_key TEXT NOT NULL,
   identity TEXT NOT NULL,
+  placed_by TEXT,
   PRIMARY KEY (workspace_id, entity, row_key)
+) WITHOUT ROWID;
+
+-- Where each save, kit member and pick sat after each write (its board, kit or canvas: group_key; its order_key;
+-- identity NULL once it is gone), numbered with the workspace's change counter at the write (row-instances.ts). Undo
+-- reads the rows as they were right before a change from the entries numbered below it.
+CREATE TABLE IF NOT EXISTS agent_row_positions (
+  workspace_id TEXT NOT NULL,
+  entity TEXT NOT NULL,
+  row_key TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  identity TEXT,
+  placed_by TEXT,
+  group_key TEXT,
+  order_key,
+  PRIMARY KEY (workspace_id, entity, row_key, seq)
+) WITHOUT ROWID;
+
+-- Set while undo writes in a workspace (row-instances.ts, quietly): the row triggers then keep placed_by.
+CREATE TABLE IF NOT EXISTS agent_quiet_writes (
+  workspace_id TEXT NOT NULL PRIMARY KEY,
+  depth INTEGER NOT NULL
 ) WITHOUT ROWID;
 
 -- How many times each canvas was put back after a soft delete (Store.restoreCanvas, the only way back). A canvas
@@ -156,14 +155,22 @@ CREATE TABLE IF NOT EXISTS component_artifacts (
 CREATE INDEX IF NOT EXISTS component_artifacts_workspace ON component_artifacts(workspace_id, updated_at);
 `;
 
-export function ensureAgentFirstTables(db: DatabaseSync): void {
-  db.exec(AGENT_FIRST_SCHEMA);
-  const cols = db.prepare("PRAGMA table_info(boards)").all() as { name: string }[];
-  if (cols.length > 0 && !cols.some((c) => c.name.toLowerCase() === "ord")) {
+function addColumn(db: DatabaseSync, table: string, column: string, ddl: string): void {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+  if (cols.length > 0 && !cols.some((c) => c.name.toLowerCase() === column)) {
     try {
-      db.exec("ALTER TABLE boards ADD COLUMN ord INTEGER NOT NULL DEFAULT 0");
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${ddl}`);
     } catch (e) {
       if (!/duplicate column/i.test(String((e as Error).message))) throw e;
     }
   }
+}
+
+export function ensureAgentFirstTables(db: DatabaseSync): void {
+  db.exec(AGENT_FIRST_SCHEMA);
+  addColumn(db, "boards", "ord", "ord INTEGER NOT NULL DEFAULT 0");
+  // agent_row_identities from 1825ed0 to 19e6b47 had no placed_by.
+  addColumn(db, "agent_row_identities", "placed_by", "placed_by TEXT");
+  const tables = new Set((db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as { name: string }[]).map((r) => String(r.name)));
+  db.exec(instanceTriggers((name) => tables.has(name)));
 }
