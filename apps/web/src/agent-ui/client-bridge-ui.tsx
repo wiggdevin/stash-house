@@ -51,8 +51,8 @@ export function __resetClientBridge(): void {
   commandsStarted = 0;
   newestActed = 0;
   inFlight = null;
-  lastUserInputAt = -Infinity;
-  dispatchingOwnInput = false;
+  lastOtherNavigationAt = -Infinity;
+  ownPushes.length = 0;
 }
 
 /**
@@ -373,59 +373,98 @@ interface InFlightNavigation {
 let inFlight: InFlightNavigation | null = null;
 
 /**
- * When the person last did something in this tab that can start a navigation: a click on a link, button or other
- * control, any key outside a text field (the app's hotkeys navigate), Enter or Escape in one (Escape closes the item
- * modal), a form, a history traversal. A click on anything else (a heading, the page, an image) does not count, nor
- * does typing text, nor the events this bridge dispatches itself for interact_preview. A navigation the person starts
- * replaces the command's as the one Next has pending, so after that nothing a command left pending is discarded: the
- * discard would cancel theirs.
+ * When a navigation the bridge did not push last started in this tab: one Next requests from the server (a link, a
+ * router call from a button, hotkey or form, the app's own redirects), or a history traversal (back, forward, Escape
+ * closing the item modal). Next then has it pending in place of the command's push, so after that nothing a command
+ * left pending is discarded: the discard would cancel it. Input that starts no navigation counts for nothing: a
+ * modifier key, Tab, typing, a click on a heading or on a button that only copies or toggles.
+ *
+ * Requests are watched rather than router calls: Next's Link navigates without calling router.push, and useRouter
+ * hands each segment its own copy of the router's functions.
  */
-let lastUserInputAt = -Infinity;
-let watchingUserInput = false;
-let dispatchingOwnInput = false;
+let lastOtherNavigationAt = -Infinity;
+let watchingPage = false;
+let watchedFetch: typeof fetch | null = null;
 
-function isTextField(target: EventTarget | null): boolean {
-  return (
-    target instanceof HTMLElement &&
-    (target.isContentEditable || target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement)
-  );
-}
-
-/** What a click can start a navigation from: links, buttons and the other controls the app navigates from. */
-const CONTROL_SELECTOR = [
-  "a[href]", "area[href]", "button", "input", "select", "summary", "label",
-  ...["button", "link", "menuitem", "menuitemradio", "menuitemcheckbox", "option", "tab", "switch", "checkbox", "radio", "treeitem"].map((r) => `[role="${r}"]`),
-].join(", ");
-const NOT_TYPED_INPUTS = new Set(["checkbox", "radio", "button", "submit", "reset", "image", "file", "color", "range"]);
-
-/** A click there can start a navigation: it is on a control, and not on a field that only takes typing. */
-function clickStartsNavigation(target: EventTarget | null): boolean {
-  const control = target instanceof Element ? target.closest(CONTROL_SELECTOR) : null;
-  if (control === null) return false;
-  if (control instanceof HTMLInputElement) return NOT_TYPED_INPUTS.has(control.type);
-  return true;
-}
+/**
+ * The bridge's recent pushes whose request Next has not sent yet. Next sends it a moment after the push, so a newer
+ * command may already have replaced inFlight by then; that request is still a command's own, not someone else's.
+ */
+const ownPushes: { readonly target: URL; readonly at: number }[] = [];
+const OWN_PUSH_MAX = 16;
+const OWN_PUSH_REQUEST_MS = 5_000;
 
 /** The event workspace-context.ts dispatches after every history pushState and replaceState. */
 const LOCATION_CHANGE_EVENT = "stash:location-change";
 
-/** Watches, once per tab, for the person's input and for every address the page commits (see observeAddress). */
+/** Headers that mark a request with `rsc` as something other than a navigation: a prefetch, a server action, HMR. */
+const NOT_NAVIGATION_HEADERS = ["next-router-prefetch", "next-router-segment-prefetch", "next-action", "next-hmr-refresh"];
+
+/**
+ * The page a Next navigation request is for, or null when the request is not one. Next asks for a navigation's page
+ * with a GET at the page's address plus a `_rsc` parameter, an `rsc` header, and none of the headers that mark a
+ * prefetch, server action or HMR refresh; its prefetches also go at low priority, and its connectivity check is a HEAD.
+ */
+function navigationRequestTarget(input: RequestInfo | URL, init?: RequestInit): URL | null {
+  const request = typeof Request !== "undefined" && input instanceof Request ? input : null;
+  const headers = new Headers(init?.headers ?? request?.headers);
+  if (headers.get("rsc") !== "1" || NOT_NAVIGATION_HEADERS.some((h) => headers.has(h))) return null;
+  if ((init?.method ?? request?.method ?? "GET").toUpperCase() !== "GET" || init?.priority === "low") return null;
+  const url = parseHref(request ? request.url : input instanceof URL ? input.href : String(input));
+  if (url === null || url.origin !== locationOrigin()) return null;
+  url.searchParams.delete("_rsc");
+  return url;
+}
+
+/**
+ * Notes a navigation request that is someone else's: not for a command's own push, and not for the address the tab
+ * already shows (router.refresh asks for that page again, and a navigation to it would leave the page where it is).
+ */
+function noteNavigationRequest(target: URL | null): void {
+  if (target === null) return;
+  const at = (url: URL | null) => url !== null && samePath(target, url) && sameQuery(target, url);
+  const now = Date.now();
+  while (ownPushes.length > 0 && now - ownPushes[0]!.at > OWN_PUSH_REQUEST_MS) ownPushes.shift();
+  const own = ownPushes.findIndex((p) => at(p.target));
+  if (own !== -1) {
+    ownPushes.splice(own, 1);
+    return;
+  }
+  const nav = inFlight;
+  if (nav !== null && !nav.gone && at(nav.target)) return;
+  if (at(currentUrl())) return;
+  lastOtherNavigationAt = Date.now();
+}
+
+/**
+ * Watches for navigations that are not the bridge's own and for every address the page commits (see observeAddress).
+ * The listeners go on once per tab; the request watch goes back on whenever something has replaced fetch since.
+ */
 function watchPage(): void {
-  if (watchingUserInput || typeof window === "undefined") return;
-  watchingUserInput = true;
-  const note = (ev: Event) => {
-    if (dispatchingOwnInput) return;
-    if (ev instanceof KeyboardEvent && isTextField(ev.target) && ev.key !== "Enter" && ev.key !== "Escape") return;
-    if (ev.type === "click" && !clickStartsNavigation(ev.target)) return;
-    lastUserInputAt = Date.now();
-  };
-  for (const type of ["click", "keydown", "submit", "popstate"]) window.addEventListener(type, note, { capture: true, passive: true });
+  if (typeof window === "undefined") return;
+  if (typeof globalThis.fetch === "function" && globalThis.fetch !== watchedFetch) {
+    const inner = globalThis.fetch;
+    const watched = ((input: RequestInfo | URL, init?: RequestInit) => {
+      try {
+        noteNavigationRequest(navigationRequestTarget(input, init));
+      } catch {
+        // Never let the watch break a request.
+      }
+      return inner.call(globalThis, input, init);
+    }) as typeof fetch;
+    watchedFetch = watched;
+    globalThis.fetch = watched;
+  }
+  if (watchingPage) return;
+  watchingPage = true;
+  // A traversal (the bridge's own close_modal going back included) is the newest navigation from then on.
+  window.addEventListener("popstate", () => (lastOtherNavigationAt = Date.now()), { capture: true, passive: true });
   window.addEventListener("popstate", observeAddress, { capture: true, passive: true });
   window.addEventListener(LOCATION_CHANGE_EVENT, observeAddress);
 }
 
-/** The person has acted since `nav` was pushed, so what Next has pending may be their own navigation. */
-const personActedSince = (nav: InFlightNavigation) => lastUserInputAt >= nav.pushedAt;
+/** A navigation the bridge did not push has started since `nav` was pushed, so what Next has pending may be that one. */
+const otherNavigationSince = (nav: InFlightNavigation) => lastOtherNavigationAt >= nav.pushedAt;
 
 type VerifyOutcome = "matched" | "superseded" | "expired" | "timeout" | "drifted";
 interface VerifyLimits { readonly waitUntil: number; readonly expiresAt: number | null }
@@ -567,6 +606,11 @@ function startNavigation(router: CommandRouterLike, target: string, expected: UR
     itemId: start.itemId !== undefined ? start.itemId : itemRouteId(expected),
     pushedAt: Date.now(),
   };
+  const requested = parseHref(target);
+  if (requested !== null) {
+    ownPushes.push({ target: requested, at: Date.now() });
+    if (ownPushes.length > OWN_PUSH_MAX) ownPushes.shift();
+  }
   if (start.options) router.push(target, start.options);
   else router.push(target);
   return epoch;
@@ -582,8 +626,9 @@ const sameAddress = (a: URL, b: URL) => samePath(a, b) && a.search === b.search;
  * come back since. A superseded command's entry is
  * already gone (a newer command replaced or cleared it), so this never touches a newer one.
  *
- * If the person has pressed, typed or gone back since the push, what Next has pending may be their own navigation, so
- * nothing is discarded. Returns true then: the failure ack says the command's navigation may still land.
+ * If another navigation has started since the push (the person followed a link, used a hotkey or form that navigates,
+ * or went back), what Next has pending may be that one, so nothing is discarded. Returns true then: the failure ack
+ * says the command's navigation may still land. A key or click that starts no navigation changes nothing here.
  */
 function settle(epoch: number, outcome: VerifyOutcome): boolean {
   if (inFlight?.epoch !== epoch) return false;
@@ -592,7 +637,7 @@ function settle(epoch: number, outcome: VerifyOutcome): boolean {
   if (outcome !== "timeout" && outcome !== "expired") return false;
   const now = currentUrl();
   if (!nav.from || !now || !stillPending(nav, now) || !sameAddress(now, nav.from)) return false;
-  if (personActedSince(nav)) {
+  if (otherNavigationSince(nav)) {
     // Still tracked, so a later close or page open does not report a state this push may yet undo.
     const kept: InFlightNavigation = { ...nav, lingering: true };
     inFlight = kept;
@@ -823,17 +868,7 @@ function findNonCanvasPreview(targetId?: string): { container: HTMLElement; ifra
   return container ? { container, iframe: null } : null;
 }
 
-/** Runs a preview action; the events it dispatches are not the person's input. */
 function performNonCanvasDomAction(el: Element, cmd: InteractPreviewCommand): void {
-  dispatchingOwnInput = true;
-  try {
-    dispatchDomAction(el, cmd);
-  } finally {
-    dispatchingOwnInput = false;
-  }
-}
-
-function dispatchDomAction(el: Element, cmd: InteractPreviewCommand): void {
   const rect = typeof el.getBoundingClientRect === "function" ? el.getBoundingClientRect() : { left: 0, top: 0, width: 0, height: 0 };
   const clientX = cmd.x ?? rect.left + rect.width / 2;
   const clientY = cmd.y ?? rect.top + rect.height / 2;
@@ -1205,18 +1240,27 @@ export async function executeClientCommand(
             );
           }
           // The page is the newest request: an older command still waiting is superseded, and a navigation it left
-          // pending is discarded, so it cannot land afterwards and take the page away. If the person has acted since
-          // that navigation was pushed, what is pending may be theirs: it is left alone, the older command keeps its
-          // own answer, and the ack says a navigation may still land.
+          // pending is discarded, so it cannot land afterwards and take the page away. If another navigation has
+          // started since that one was pushed, what is pending may be that one: it is left alone, and the page open
+          // fails, since that navigation may yet take the page away. The older command keeps its own answer.
           const pending = pendingNavigation(here);
-          const leave = pending !== null && personActedSince(pending) ? pending : null;
-          // Leaving it still takes precedence over older commands that have not acted yet (a filter lookup, say).
-          if (leave) newestActed = Math.max(newestActed, claimTurn());
-          const epoch = leave ? navigationEpoch : act(claimTurn());
-          if (!leave) {
-            inFlight = null;
-            if (pending) discardPendingNavigation(here);
+          if (pending !== null && otherNavigationSince(pending)) {
+            // Leaving it still takes precedence over older commands that have not acted yet (a filter lookup, say).
+            newestActed = Math.max(newestActed, claimTurn());
+            return finish(
+              failure("item_not_open", `Item ${command.id} shows as a page, but a navigation started since may still take it away; nothing was changed.`, {
+                id: command.id,
+                presentation,
+                shown: mountedItemView(command.id),
+                actual: displayLocation(here),
+                pending: displayLocation(pending.target),
+                mayStillLand: true,
+              }),
+            );
           }
+          const epoch = act(claimTurn());
+          inFlight = null;
+          if (pending) discardPendingNavigation(here);
           const beforeRev = readRevision();
           const stays = () => mountedItemView(command.id) === "page" && samePath(currentUrl() ?? here, here);
           const outcome = await confirmState(stays, epoch, limits(), beforeRev, readRevision);
@@ -1239,8 +1283,7 @@ export async function executeClientCommand(
               id: command.id,
               presentation,
               href: displayLocation(here),
-              ...(pending && !leave ? { discarded: displayLocation(pending.target) } : {}),
-              ...(leave ? { pending: displayLocation(leave.target), mayStillLand: true } : {}),
+              ...(pending ? { discarded: displayLocation(pending.target) } : {}),
             },
           });
         }
@@ -1284,8 +1327,8 @@ export async function executeClientCommand(
         const pending = pendingNavigation(here);
         const unlanded = pending !== null && pending.itemId !== null ? pending : null;
         if (!unlanded && !isItemModalOpen()) return finish({ ok: true, result: { closed: false } });
-        if (unlanded && !isItemModalOpen() && personActedSince(unlanded)) {
-          // The person has acted since the open was pushed: what Next has pending may be their own navigation, which a
+        if (unlanded && !isItemModalOpen() && otherNavigationSince(unlanded)) {
+          // Another navigation has started since the open was pushed: what Next has pending may be that one, which a
           // discard would cancel. Nothing is touched, and the close fails: the open may still land and show the item.
           return finish(
             failure("modal_still_open", "An earlier open may still show the item: the person has started a navigation that discarding it would cancel.", {
@@ -1296,7 +1339,7 @@ export async function executeClientCommand(
             }),
           );
         }
-        if (isItemModalOpen() && pending !== null && personActedSince(pending)) {
+        if (isItemModalOpen() && pending !== null && otherNavigationSince(pending)) {
           // Going back would also drop what Next has pending, which may be the person's own navigation. Nothing is
           // touched: the modal stays open, and the ack says why.
           return finish(
@@ -1414,6 +1457,7 @@ export function ClientCommandBridge() {
   live.current = { router, pathname };
 
   useEffect(() => {
+    watchPage();
     // The store checks each command (replay, stopped run, deadline, workspace and canvas) before calling either one.
     const offExecutor = registerClientCommandExecutor(
       (commandId, command, meta) => {
