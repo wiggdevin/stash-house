@@ -4,6 +4,7 @@ import type { Doc } from "yjs";
 import { ToolError } from "../errors";
 import { isOwnerAutonomous } from "../room";
 import type { ToolContext } from "../tools";
+import { writeMark } from "../write-marks";
 
 export const MAX_VIEW_CALLS = 8;
 export const allowNonGrow = { allowOverCap: ({ beforeBytes, afterBytes }: { beforeBytes: number; afterBytes: number }) => afterBytes <= beforeBytes };
@@ -27,16 +28,28 @@ export function needCanvas(ctx: ToolContext, msg = "this tool works only in a ca
   if (ctx.config.scope.type !== "canvas" || !ctx.canvas) throw new ToolError(msg);
   return { doc: ctx.canvas, canvasId: ctx.config.scope.canvasId };
 }
+/** The canvas copy current now, made ready first: a copy the peer stopped on is reloaded, so a write here can go out. */
+export async function currentCanvas(ctx: ToolContext): Promise<Doc> {
+  needCanvas(ctx);
+  await ctx.ready?.();
+  return needCanvas(ctx).doc;
+}
 /**
  * The canvas copy a call writes to after it waited (on the web API, say). Another call's refused write can make the
  * peer reload its copy meanwhile, and a write to the dropped copy never reaches the canvas (peer.ts), so the call takes
- * the current copy (ready()) and goes on there, but only if that copy holds `frameIds`, the frames the call made or works
- * on from before it waited: a reloaded copy came from the sync server, so a frame missing there is not on the canvas.
+ * the current copy (ready()) and goes on there. Before it does, what it wrote to the dropped copy must be on the sync
+ * server (its flush of that copy confirms this from the reloaded one, or rejects): otherwise the call would go on as if
+ * an earlier write of its, such as a frame's make link, had landed. And the current copy must hold `frameIds`, the
+ * frames the call made or works on from before it waited: a reloaded copy came from the server, so a frame missing
+ * there is not on the canvas.
  */
 export async function retake(ctx: ToolContext, doc: Doc, frameIds: readonly string[]): Promise<Doc> {
-  await ctx.ready?.();
-  const now = needCanvas(ctx).doc;
+  let now = await currentCanvas(ctx);
   if (now === doc) return doc;
+  if (writeMark(doc)) {
+    await ctx.flush?.(doc);
+    now = await currentCanvas(ctx);
+  }
   const missing = frameIds.filter((id) => !getFrame(now, id));
   if (missing.length) throw new ToolError(`the canvas was reloaded while this call waited (a change was refused), and frame ${missing.join(", ")} is not on it`);
   return now;

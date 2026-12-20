@@ -1,14 +1,17 @@
-import { addText, createFrame, getFrame, listFrames, makeFrames } from "@stash/doc";
+import { addLayer, addText, createFrame, frameChildren, getFrame, listFrames, makeFrames } from "@stash/doc";
 import { APP_MAKER_TOOL_INPUTS, MOTION_MAKER_TOOL_INPUTS, STORYBOARD_MAKER_TOOL_INPUTS } from "@stash/schema";
 import { beforeEach, expect, it } from "vitest";
 import * as Y from "yjs";
+import { CanvasWriteRefused } from "../src/errors";
 import { motionRenderWait } from "../src/maker/motion";
 import { TOOL_HANDLERS as H } from "../src/tools";
-import { makeTestCtx, parseUntrusted as parse, type ApiCall, type RouteFn } from "./helpers";
+import { noteWrite, writeMark } from "../src/write-marks";
+import { MAKE_D, makeSiteFrame, makeTestCtx, parseUntrusted as parse, siteMake, siteState, siteVersion, type ApiCall, type RouteFn } from "./helpers";
 
-// A maker tool that made a frame and then waits on the web API can outlast this run's copy of the canvas: another
-// call's refused write makes the peer reload it from the sync server. The tool's later writes go to the reloaded copy,
-// which holds its frame, and the copy it confirms is that one: a write to the dropped copy never reaches the canvas.
+// A maker tool that waits on the web API can outlast this run's copy of the canvas: another call's refused write makes
+// the peer reload it from the sync server. The tool's later writes go to the reloaded copy, after it checked there what
+// it works on, and the copy it confirms is that one: a write to the dropped copy never reaches the canvas. What the tool
+// wrote to the dropped copy before it waited must be on the server, or the tool fails rather than go on without it.
 
 const MAKE = "m_" + "e".repeat(32), JOB = "r_" + "f".repeat(32), AGENT = "agent:chat" as const;
 const makeRow = (c: ApiCall) => ({ id: MAKE, canvasId: "main", frameId: c.body.frameId, makeType: c.body.makeType, title: c.body.title, status: "draft", itemId: null, rev: 0, outputs: [], madeFrom: [], spec: null, createdAt: "t", updatedAt: "t" });
@@ -16,30 +19,48 @@ const imageItem = { id: "lib-1", kind: "image", title: "x", cover: { media: { ro
 const brandSpec = { name: "Ember", palette: [{ name: "Background", hex: "#f5f2ec", role: "background" }, { name: "Text", hex: "#111111", role: "text" }], typefaces: [{ role: "display", family: "Geist", fontItemId: null, weights: [700] }], baseSize: 16, scaleRatio: 1.25, radius: 12, assets: [], voice: [], sourceItemIds: [] };
 const adSpec = { templateId: "overlay", headline: "Hi", colors: { background: "#111111", text: "#fdfdfd", accent: "#ff5500", onAccent: "#111111" }, font: { family: "Geist", fontItemId: null } };
 
+const SERVER = Symbol("server");
+const ownClock = (d: Y.Doc, client: number) => Y.decodeStateVector(Y.encodeStateVector(d)).get(client) ?? 0;
+const REFUSED = "the change did not reach the canvas: the sync server refused a removal because the canvas changed first (a person removed or edited the same nodes) and kept their change; this run's copy of the canvas was reloaded, so look at the canvas again";
 /**
- * A tool context whose canvas copy the test reloads, as the peer does: `reload` swaps in a fresh copy of what the
- * server holds (here, everything written so far) and keeps the dropped one, so the test can see nothing more lands there.
+ * A tool context whose canvas copy the test reloads, as the peer does. A stand-in sync server stores what the current
+ * copy writes, until `lose` makes it drop the rest (as it does behind a write it refused); `reload` swaps in a fresh copy
+ * of what it holds and keeps the dropped one, so the test can see nothing more lands there. As the peer does, each write
+ * is marked for the tool call that made it (write-marks.ts), and a flush of a dropped copy confirms the call's writes
+ * there from what the server holds, or rejects.
  */
-function reloadable(routes: (reload: () => void) => Record<string, RouteFn>, seed?: (doc: Y.Doc) => void) {
-  let current = new Y.Doc(), dropped: Y.Doc | null = null, droppedAt: Uint8Array | null = null;
+function reloadable(routes: (r: { reload: () => void; lose: () => void }) => Record<string, RouteFn>, seed?: (doc: Y.Doc) => void, opts: { selected?: string[] } = {}) {
+  const server = new Y.Doc(), flushed: Y.Doc[] = [];
+  let current = new Y.Doc(), dropped: Y.Doc | null = null, droppedAt: Uint8Array | null = null, losing = false;
   seed?.(current);
-  const flushed: Y.Doc[] = [];
+  Y.applyUpdate(server, Y.encodeStateAsUpdate(current));
+  const watch = (copy: Y.Doc) => copy.on("update", (u: Uint8Array, origin: unknown) => {
+    if (origin === SERVER) return;
+    noteWrite(copy, { clock: ownClock(copy, copy.clientID), epoch: 0, at: 0 });
+    if (copy === current && !losing) Y.applyUpdate(server, u, SERVER);
+  });
+  watch(current);
   const reload = () => {
     const copy = new Y.Doc();
-    Y.applyUpdate(copy, Y.encodeStateAsUpdate(current));
-    dropped = current; droppedAt = Y.encodeStateAsUpdate(current); current = copy;
+    Y.applyUpdate(copy, Y.encodeStateAsUpdate(server), SERVER);
+    watch(copy);
+    dropped = current; droppedAt = Y.encodeStateAsUpdate(current); current = copy; losing = false;
   };
-  const { ctx, calls } = makeTestCtx({ routes: routes(reload), ready: async () => {} });
+  const { ctx, calls } = makeTestCtx({ routes: routes({ reload, lose: () => { losing = true; } }), ready: async () => {}, selected: opts.selected ?? [] });
   Object.defineProperty(ctx, "canvas", { get: () => current });
-  ctx.flush = async (written) => { flushed.push(written ?? current); };
+  ctx.flush = async (written) => {
+    const copy = written ?? current, mark = writeMark(copy);
+    flushed.push(copy);
+    if (copy === current ? losing : !!mark && ownClock(server, copy.clientID) < mark.clock) throw new CanvasWriteRefused("Canvas removal refused", REFUSED);
+  };
   return {
-    ctx, calls, current: () => current,
-    /** Whether the tool wrote nothing to the dropped copy after the reload, and confirmed only the current copy. */
+    ctx, calls, current: () => current, server,
+    /** Whether the tool wrote nothing to the dropped copy after the reload, and confirmed the current copy last. */
     clean: () => {
       expect(dropped).not.toBeNull();
       expect(Y.encodeStateAsUpdate(dropped!)).toEqual(droppedAt);
-      expect(flushed.length).toBeGreaterThan(0);
-      for (const d of flushed) expect(d).toBe(current);
+      expect(flushed.at(-1)).toBe(current);
+      for (const d of flushed) expect([current, dropped]).toContain(d);
     },
   };
 }
@@ -48,7 +69,7 @@ beforeEach(() => { motionRenderWait.pollMs = 5; motionRenderWait.maxMs = 2_000; 
 
 it("make_clip links its frame and lays its poster on the copy reloaded while it waited for its make", async () => {
   let frameId = "";
-  const r = reloadable((reload) => ({
+  const r = reloadable(({ reload }) => ({
     "GET /items/lib-1": () => [200, { item: imageItem }],
     "POST /makes": (c) => (frameId = c.body.frameId, reload(), [201, { make: makeRow(c) }]),
     [`PUT /makes/${MAKE}/clip`]: (c) => [200, { make: { id: MAKE, title: "Clip", rev: 1, canvasId: "main", frameId, makeType: "clip" }, timeline: c.body.timeline, sources: {}, problems: [], job: null, output: null }],
@@ -62,14 +83,14 @@ it("make_clip links its frame and lays its poster on the copy reloaded while it 
 });
 
 it("make_app_screens links its first screen and makes the rest on the copy reloaded while it waited for its make", async () => {
-  const r = reloadable((reload) => ({ "POST /makes": (c) => (reload(), [201, { make: makeRow(c) }]) }));
+  const r = reloadable(({ reload }) => ({ "POST /makes": (c) => (reload(), [201, { make: makeRow(c) }]) }));
   const out = parse(await H.make_app_screens(r.ctx, APP_MAKER_TOOL_INPUTS.make_app_screens.parse({ title: "Flow", presetId: "app-iphone", screens: [{ name: "A" }, { name: "B" }] }) as never));
   expect(makeFrames(r.current(), MAKE).map((f) => f.id)).toEqual(out.frameIds);
   r.clean();
 });
 
 it.each(["its make", "its brand kit"] as const)("make_brand_kit writes to the copy reloaded while it waited for %s", async (when) => {
-  const r = reloadable((reload) => ({
+  const r = reloadable(({ reload }) => ({
     "POST /makes": (c) => (when === "its make" && reload(), [201, { make: makeRow(c) }]),
     [`POST /makes/${MAKE}/brand-kit`]: (c) => (c.body.action === "derive" ? (when === "its brand kit" && reload(), [200, { makeId: MAKE, rev: 1, spec: brandSpec, madeFrom: [], plan: [{ slot: "brand.bg", type: "swatch", hex: "#f5f2ec", label: "Background", swatchRole: "background", x: 10, y: 10, width: 300, height: 60 }], notes: [] }]) : [200, { makeId: MAKE, rev: 2, outputs: [] }]),
   }));
@@ -80,7 +101,7 @@ it.each(["its make", "its brand kit"] as const)("make_brand_kit writes to the co
 });
 
 it("compose_ad links its frame on the copy reloaded while it waited for its make", async () => {
-  const r = reloadable((reload) => ({
+  const r = reloadable(({ reload }) => ({
     "POST /makes": (c) => (reload(), [201, { make: makeRow(c) }]),
     [`POST /makes/${MAKE}/brand-kit`]: () => [200, { makeId: MAKE, spec: adSpec, madeFrom: [], plan: [], notes: [] }],
   }));
@@ -90,7 +111,7 @@ it("compose_ad links its frame on the copy reloaded while it waited for its make
 });
 
 it("make_storyboard links its first shot and makes the others on the copy reloaded while it waited for its make", async () => {
-  const r = reloadable((reload) => ({ "POST /makes": (c) => (reload(), [201, { make: makeRow(c) }]) }));
+  const r = reloadable(({ reload }) => ({ "POST /makes": (c) => (reload(), [201, { make: makeRow(c) }]) }));
   const out = parse(await H.make_storyboard(r.ctx, STORYBOARD_MAKER_TOOL_INPUTS.make_storyboard.parse({ title: "Board", presetId: "sb-wide", shots: [{ caption: "a" }, { caption: "b" }] }) as never));
   expect(makeFrames(r.current(), MAKE).map((f) => f.id)).toEqual(out.frameIds);
   r.clean();
@@ -99,7 +120,7 @@ it("make_storyboard links its first shot and makes the others on the copy reload
 it("render_motion links the make it made on the copy reloaded while it waited for it", async () => {
   let frameId = "";
   const done = { job: { id: JOB, makeId: MAKE, status: "done", progress: 1, error: null, createdAt: "t", updatedAt: "t" }, outputJobId: JOB, output: { url: "/m.mp4", width: 640, height: 360, bytes: 1 }, fingerprint: "abcd1234" };
-  const r = reloadable((reload) => ({
+  const r = reloadable(({ reload }) => ({
     "POST /makes": (c) => (reload(), [201, { make: { ...makeRow(c), makeType: "motion" } }]),
     [`GET /makes/${MAKE}/motion/render`]: () => [200, { job: null, outputJobId: null, output: null, fingerprint: "abcd1234" }],
     [`POST /makes/${MAKE}/motion/render`]: () => [202, done],
@@ -107,5 +128,91 @@ it("render_motion links the make it made on the copy reloaded while it waited fo
   const out = parse(await H.render_motion(r.ctx, MOTION_MAKER_TOOL_INPUTS.render_motion.parse({ frameId }) as never));
   expect(out).toMatchObject({ makeId: MAKE, frameId });
   expect(getFrame(r.current(), frameId)?.makeId).toBe(MAKE);
+  r.clean();
+});
+
+// The make link a tool wrote before it waited went out behind a write the server refused, so the server dropped it; the
+// peer reloads while the tool waits. Going on on the reloaded copy would report a make its frame does not link.
+it("make_clip fails, and takes back its frame and make, when the link it wrote never reached the server before the canvas was reloaded", async () => {
+  let frameId = "";
+  const r = reloadable(({ reload, lose }) => ({
+    "GET /items/lib-1": () => [200, { item: imageItem }],
+    "POST /makes": (c) => (frameId = c.body.frameId, lose(), [201, { make: makeRow(c) }]),
+    [`PUT /makes/${MAKE}/clip`]: (c) => (reload(), [200, { make: { id: MAKE, title: "Clip", rev: 1, canvasId: "main", frameId, makeType: "clip" }, timeline: c.body.timeline, sources: {}, problems: [], job: null, output: null }]),
+    [`DELETE /makes/${MAKE}`]: () => [200, {}],
+  }));
+  await expect(H.make_clip(r.ctx, { presetId: "clip-wide", segments: [{ itemId: "lib-1", durationS: 2 }] } as never)).rejects.toThrow(REFUSED);
+  expect(getFrame(r.server, frameId)).toBeNull();
+  expect(listFrames(r.current())).toEqual([]);
+  expect(r.calls.filter((c) => c.method === "DELETE").map((c) => c.path)).toEqual([`/makes/${MAKE}`]);
+  expect(r.ctx.budget.maker?.nodes).toBe(0);
+  r.clean();
+});
+
+it.each([
+  ["make_brand_kit", (ctx: Parameters<typeof H.make_brand_kit>[0]) => H.make_brand_kit(ctx, { name: "Ember" } as never)],
+  ["compose_ad", (ctx: Parameters<typeof H.compose_ad>[0]) => H.compose_ad(ctx, { presetId: "ad-square", headline: "Hi" } as never)],
+] as const)("%s fails, and removes its frame, when the link it wrote never reached the server before the canvas was reloaded", async (_name, run) => {
+  const r = reloadable(({ reload, lose }) => ({
+    "POST /makes": (c) => (lose(), [201, { make: makeRow(c) }]),
+    [`POST /makes/${MAKE}/brand-kit`]: (c) => (reload(), c.body.action === "derive"
+      ? [200, { makeId: MAKE, rev: 1, spec: brandSpec, madeFrom: [], plan: [{ slot: "brand.bg", type: "swatch", hex: "#f5f2ec", label: "Background", swatchRole: "background", x: 10, y: 10, width: 300, height: 60 }], notes: [] }]
+      : [200, { makeId: MAKE, spec: adSpec, madeFrom: [], plan: [], notes: [] }]),
+  }));
+  await expect(run(r.ctx)).rejects.toThrow(`${REFUSED}. make ${MAKE} was kept with no frame linking it.`);
+  expect(listFrames(r.current())).toEqual([]);
+  r.clean();
+});
+
+// Tools that wait on the web API before they write take the copy current then, and check their targets there.
+const fontItem = { id: "font-1", kind: "font-family", title: "Söhne", cover: null, assets: [], payload: { family: "Söhne", files: [{ label: "Regular", media: { root: "library", path: "f/s.woff2" }, style: "normal", format: "woff2", variable: false }] } };
+const paletteItem = { id: "pal-1", kind: "palette", title: "Dusk", cover: null, assets: [], payload: { swatches: [{ name: "a", hex: "#101820", role: null, usage: null }, { name: "b", hex: "#F2AA4C", role: null, usage: null }] } };
+const otherImage = { ...imageItem, id: "lib-2", title: "y" };
+type Seeded = { frameId: string; textId: string; layerId: string };
+function seedFrame(doc: Y.Doc, at: Seeded) {
+  at.frameId = createFrame(doc, { makeType: "ad", presetId: "ad-square", x: 0, y: 0, name: "Ad" }, AGENT);
+  at.textId = addText(doc, { frameId: at.frameId, text: "Headline", width: 400, height: 60, y: 40 }, AGENT);
+  at.layerId = addLayer(doc, { frameId: at.frameId, width: 400, height: 300, x: 0, y: 120, itemId: "lib-1", itemKind: "image", part: null, media: imageItem.payload.media as never, mediaKind: "image", item: imageItem as never, fit: "cover", role: null, name: "Photo" }, AGENT);
+}
+const reading = (reload: () => void, item: object): RouteFn => () => (reload(), [200, { item }]);
+it.each([
+  ["add_text", "font-1", fontItem, (ctx, s) => H.add_text(ctx, { frameId: s.frameId, text: "Sub", style: { fontItemId: "font-1", fontSize: 24 } }), (doc, s) => expect(frameChildren(doc, s.frameId).find((n) => n.type === "text" && n.text === "Sub")).toMatchObject({ fontFamily: "Söhne" })],
+  ["add_layer", "lib-2", otherImage, (ctx, s) => H.add_layer(ctx, { frameId: s.frameId, itemId: "lib-2" }), (doc, s) => expect(frameChildren(doc, s.frameId).filter((n) => n.type === "layer").map((n) => n.itemId)).toEqual(["lib-1", "lib-2"])],
+  ["add_elements", "font-1", fontItem, (ctx, s) => H.add_elements(ctx, { frameId: s.frameId, elements: [{ type: "text", text: "A", style: { fontItemId: "font-1" } }, { type: "shape", shape: "rect", x: 0, y: 0, width: 10, height: 10 }] } as never), (doc, s) => expect(frameChildren(doc, s.frameId).map((n) => n.type)).toEqual(["text", "layer", "text", "shape"])],
+  ["set_style", "font-1", fontItem, (ctx, s) => H.set_style(ctx, { nodeIds: [s.textId], style: { fontItemId: "font-1" } }), (doc, s) => expect(frameChildren(doc, s.frameId).find((n) => n.id === s.textId)).toMatchObject({ fontFamily: "Söhne", fontItemId: "font-1" })],
+  ["replace_image", "lib-2", otherImage, (ctx, s) => H.replace_image(ctx, { nodeId: s.layerId, itemId: "lib-2" }), (doc, s) => expect(frameChildren(doc, s.frameId).find((n) => n.id === s.layerId)).toMatchObject({ itemId: "lib-2" })],
+  ["apply_palette", "pal-1", paletteItem, (ctx, s) => H.apply_palette(ctx, { frameId: s.frameId, paletteItemId: "pal-1" }), (doc, s) => expect(getFrame(doc, s.frameId)?.background).toBe("#101820")],
+] as [string, string, object, (ctx: Parameters<typeof H.add_text>[0], s: Seeded) => Promise<unknown>, (doc: Y.Doc, s: Seeded) => void][])("%s writes to the copy reloaded while it read its item", async (_name, itemId, item, run, check) => {
+  const s: Seeded = { frameId: "", textId: "", layerId: "" };
+  const r = reloadable(({ reload }) => ({ [`GET /items/${itemId}`]: reading(reload, item) }), (doc) => seedFrame(doc, s));
+  await run(r.ctx, s);
+  check(r.current(), s);
+  check(r.server, s); // confirmed, so on the server
+  r.clean();
+});
+
+it("build_site links its frame on the copy reloaded while the site was built", async () => {
+  const r = reloadable(({ reload }) => ({
+    "POST /makes": (c) => [201, { make: siteMake(c.body.frameId) }],
+    [`POST /makes/${MAKE_D}/site/build`]: () => (reload(), [200, { state: siteState({ rev: 1 }), version: siteVersion(1) }]),
+  }));
+  const out = parse(await H.build_site(r.ctx, { title: "Drop", pages: [{ path: "index", title: "Home", sections: [{ html: "<section><h1>Hi</h1></section>" }] }] } as never));
+  expect(out).toMatchObject({ makeId: MAKE_D, frameCreated: true });
+  expect(getFrame(r.current(), out.frameId)?.makeId).toBe(MAKE_D);
+  expect(getFrame(r.server, out.frameId)?.makeId).toBe(MAKE_D);
+  r.clean();
+});
+
+it("duplicate_site places its copy on the copy of the canvas reloaded while the site was copied", async () => {
+  const COPY_FRAME = "0190a0a0-0000-7000-8000-000000000001";
+  let frame = "";
+  const r = reloadable(({ reload }) => ({
+    [`GET /makes/${MAKE_D}/site`]: () => [200, siteState({ rev: 3, frameId: frame })],
+    [`POST /makes/${MAKE_D}/site/duplicate`]: () => (reload(), [201, { state: siteState({ rev: 1, frameId: COPY_FRAME, makeId: MAKE }), version: siteVersion(1), sourceRev: 3 }]),
+  }), (doc) => { frame = makeSiteFrame(doc, MAKE_D, "Studio home", AGENT).frame; });
+  const out = parse(await H.duplicate_site(r.ctx, { frameId: frame }));
+  expect(out).toMatchObject({ frameId: COPY_FRAME, makeId: MAKE });
+  expect(getFrame(r.current(), COPY_FRAME)?.makeId).toBe(MAKE);
+  expect(getFrame(r.server, COPY_FRAME)?.makeId).toBe(MAKE);
   r.clean();
 });

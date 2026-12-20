@@ -1,7 +1,7 @@
 import { createFrame, findFreeCentre, FRAME_DUPLICATE_GAP, frameChildIds, getFrame, isSitePageView, removeOwnNodes, setFrameMake, sitePageViewRefusal } from "@stash/doc";
 import { SITE_REVIEW_VIEWS, expandSiteRows, framePreset, ItemKindSchema, SITE_SECTION_HTML_MAX, type SiteAgentWriteOp, type SiteWriteOp, MakeIdSchema, MakeResponseSchema, SITE_DIRECTION_PATTERN_MAX, SITE_DIRECTION_PATTERNS_MIN, SITE_DIRECTION_REFS_MAX, SITE_DIRECTION_SEQUENCE_MAX, SITE_DIRECTION_SKIP_MAX, SITE_DIRECTION_TYPE_MAX, SITE_READ_MAX_BYTES, SITE_SPEC_KEPT_WARNINGS, SiteDuplicateResponseSchema, SiteReadThemedSchema, SiteStateSchema, SiteWriteResponseSchema, type AgentToolInput, type SiteReadFragment, type SiteReadThemed, type SiteState } from "@stash/schema";
 import { z } from "zod";
-import { ToolError } from "../errors";
+import { CanvasWriteRefused, ToolError } from "../errors";
 import { bandOf } from "../placement";
 import type { Doc } from "yjs";
 import { isOutsideAgent, runWithCanvasCap } from "../room";
@@ -9,7 +9,7 @@ import { resolvedSelection } from "../seen";
 import { untrusted } from "../untrusted";
 import { EXACT_PALETTE_KINDS, paletteCopies, paletteCopyWarnings } from "./palette-copy";
 import type { ToolContext, ToolHandlers } from "../tools";
-import { apiFetch, editRefusal, flushOk, MAX_VIEW_CALLS, needCanvas, origin, post, refundMakerBudget, takeMakerBudget } from "./http";
+import { apiFetch, currentCanvas, editRefusal, flushOk, MAX_VIEW_CALLS, needCanvas, origin, post, refundMakerBudget, retake, takeMakerBudget } from "./http";
 
 type Names = "build_site" | "edit_site" | "rebuild_site_section" | "read_site" | "change_site" | "duplicate_site";
 export const SITE_CHANGE_BODY_MAX = 1 << 20;
@@ -165,15 +165,23 @@ export const handlers: Pick<ToolHandlers, Names> = {
     const sel = await selectedReferences(ctx), directionWarnings = checkDirection(input, sel);
     takeMakerBudget(ctx, "siteBuilds");
     let frame: ReturnType<typeof siteFrame> | undefined, makeId: string, makeCreated = false, expectRev: number | undefined;
+    // Each write goes to the copy current at that moment, taken after every wait (retake): another call's refused write
+    // can make the peer reload its copy while this one waits on the web API, and a write to the dropped copy never
+    // reaches the canvas. `doc` is the copy this call last wrote to or checked.
+    let doc = canvasOf(ctx).doc;
+    const take = async () => (doc = await retake(ctx, doc, []));
     const undo = async (): Promise<boolean> => {
       refundMakerBudget(ctx, "siteBuilds");
-      if (!frame?.created || !ctx.canvas) return true;
-      const written = ctx.canvas, gone = removeOwnNodes(written, [frame.id], origin(ctx)).removed.includes(frame.id), synced = await flushOk(ctx, written);
+      if (!frame?.created) return true;
+      let written: typeof doc;
+      try { written = await currentCanvas(ctx); } catch { return false; }
+      const gone = !getFrame(written, frame.id) || removeOwnNodes(written, [frame.id], origin(ctx)).removed.includes(frame.id), synced = await flushOk(ctx, written);
       if (gone && synced) refundMakerBudget(ctx, "nodes");
       return gone;
     };
     try {
       const { canvasId } = canvasOf(ctx), start = ctx.config.context.siteStart;
+      doc = await currentCanvas(ctx);
       frame = siteFrame(ctx, input);
       if (!frame.makeId) {
         const { data, status } = await apiWithStatus(ctx, "/makes", MakeResponseSchema, { canvasId, frameId: frame.id, makeType: "site", title: input.title });
@@ -188,8 +196,8 @@ export const handlers: Pick<ToolHandlers, Names> = {
         expectRev = start ? 0 : state.rev;
       }
     } catch (e) { await undo(); throw e; }
-    const { doc } = canvasOf(ctx);
     const link = async () => {
+      await take();
       const now = getFrame(doc, frame!.id);
       if (!now) throw new Error("gone");
       if (isSitePageView(now)) throw new ToolError(`the site was built (make ${makeId}) but frame ${frame!.id} became a page view meanwhile; ${sitePageViewRefusal(now)}`);
@@ -210,6 +218,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
       return new ToolError(`${why}. The site was built but linking it to frame ${frame!.id} would pass the canvas size limit: ${frameNote}, and make ${makeId} (rev ${rev}) was kept with no frame linking it${synced ? "" : " (the sync did not answer)"}.`);
     };
     const spec = { title: input.title, lang: "en", palette: input.palette ?? [], fontItemIds: input.fontItemIds ?? [], pages: input.pages, mode: input.mode ?? siteModeOf(input.pages), ...(input.header ? { header: input.header } : {}), ...(input.footer ? { footer: input.footer } : {}) };
+    try { await take(); } catch (e) { await undo(); await dropOwnDraft(); throw e; }
     const now = getFrame(doc, frame.id);
     if (!now || isSitePageView(now)) { await undo(); await dropOwnDraft(); throw new ToolError(now ? `${sitePageViewRefusal(now)}. Nothing was built.` : `frame ${frame.id} is gone from the canvas. Nothing was built.`); }
     if (now.makeId !== makeId) {
@@ -225,6 +234,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
       throw e;
     }
     try { await link(); } catch (e) {
+      if (e instanceof CanvasWriteRefused) throw new ToolError(`the site was built (make ${makeId}, rev ${out.version.rev}) but its link to frame ${frame.id} is not on the canvas: ${e.message}`);
       if (e instanceof ToolError) throw e;
       if (e instanceof LinkTooLarge) throw await unlinkable(e.message, out.version.rev);
       if (e instanceof LinkTaken) throw new ToolError(`the site was built (make ${makeId}, rev ${out.version.rev}) but another site was linked to frame ${frame.id} meanwhile (make ${e.makeId}); the frame keeps that one`);
@@ -277,11 +287,14 @@ export const handlers: Pick<ToolHandlers, Names> = {
       const saved = await ctx.api(`/makes/${copyId}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ title: input.title }) }).catch(() => null);
       if (!saved?.ok) return drop("The copy could not be named.");
     }
-    const now = getFrame(doc, src.id);
+    // placed on the copy current now: another call's refused write can make the peer reload its copy while this waits
+    let cur: typeof doc;
+    try { cur = await currentCanvas(ctx); } catch { return drop("the canvas could not be read again after the copy was made."); }
+    const now = getFrame(cur, src.id);
     if (!now || boundSiteMake(ctx, src.id) !== site.makeId) return drop(`frame ${src.id} changed while its site was copied.`);
-    const at = findFreeCentre(doc, { near: { x: now.left + now.width + FRAME_DUPLICATE_GAP, y: now.top }, width: now.width, height: now.height, gap: FRAME_DUPLICATE_GAP });
-    try { createFrame(doc, { id: frameId, makeType: "site", presetId: now.presetId, width: now.width, height: now.height, name: input.title ?? `${now.name} copy`.slice(0, 200), background: now.background, x: at.x, y: at.y, makeId: copyId }, origin(ctx)); } catch { return drop("the copy could not be placed on the canvas."); }
-    try { await ctx.flush?.(doc); } catch { throw new ToolError(`frame ${frameId} with site make ${copyId} was placed, but the canvas did not confirm it was saved; check the canvas before copying again.`); }
+    const at = findFreeCentre(cur, { near: { x: now.left + now.width + FRAME_DUPLICATE_GAP, y: now.top }, width: now.width, height: now.height, gap: FRAME_DUPLICATE_GAP });
+    try { createFrame(cur, { id: frameId, makeType: "site", presetId: now.presetId, width: now.width, height: now.height, name: input.title ?? `${now.name} copy`.slice(0, 200), background: now.background, x: at.x, y: at.y, makeId: copyId }, origin(ctx)); } catch { return drop("the copy could not be placed on the canvas."); }
+    try { await ctx.flush?.(cur); } catch { throw new ToolError(`frame ${frameId} with site make ${copyId} was placed, but the canvas did not confirm it was saved; check the canvas before copying again.`); }
     return untrusted({ frameId, makeId: copyId, rev: out.version.rev, sourceFrameId: src.id, sourceMakeId: site.makeId, sourceRev: out.sourceRev });
   },
   async read_site(ctx, input) {

@@ -52,7 +52,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
         const make = capped ? { id: frame.makeId! } : await ensureMake(ctx, canvasId, { id: frame.id, name: frame.name || "Motion", makeType: "motion", makeId: frame.makeId ?? null });
         // written to the copy current now: a refused write elsewhere can reload it while this waits
         const now = await retake(ctx, doc, [frame.id]);
-        if (make.id !== frame.makeId) setFrameMake(now, frame.id, make.id, origin(ctx));
+        if (make.id !== getFrame(now, frame.id)?.makeId) setFrameMake(now, frame.id, make.id, origin(ctx));
         await ctx.flush?.(now);
         const path = `/makes/${encodeURIComponent(make.id)}/motion/render`;
         return { makeId: make.id, path, current: await call<RenderState>(ctx, path, undefined, on501) };

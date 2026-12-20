@@ -739,3 +739,77 @@ it("a placement the server acknowledged is confirmed while another call's later 
     expect([itemsOf(ctx.canvas!, "syn-a"), itemsOf(ctx.canvas!, "syn-b")]).toEqual([[a!.nodeId], [b!.nodeId]]);
   });
 }, 30_000);
+
+it("a clip whose make link went out behind a removal the server refused fails, rather than report a make its frame does not link, and takes back its frame and make", async () => {
+  await withSync("clip-link-lost", async (env) => {
+    const peer = await env.agent(), MAKE = "m_" + "d".repeat(32), route = undoRoute("clip-link-lost"), deleted: string[] = [];
+    let frameId: string | null = null, answerMake = () => {}, answerPut = () => {};
+    const makeAnswered = new Promise<void>((r) => { answerMake = r; }), putAnswered = new Promise<void>((r) => { answerPut = r; });
+    const ctx = env.ctxFor(peer, async (path, init) => {
+      const method = init?.method ?? "GET", body = init?.body ? JSON.parse(String(init.body)) : null;
+      if (method === "POST" && path === "/makes") {
+        frameId = body.frameId;
+        await makeAnswered;
+        return jsonRes(201, { make: { id: MAKE, rev: 0, canvasId: "clip-link-lost", frameId, makeType: "clip", title: body.title } });
+      }
+      if (method === "PUT" && path === `/makes/${MAKE}/clip`) {
+        await putAnswered;
+        return jsonRes(200, { make: { id: MAKE, rev: 1, canvasId: "clip-link-lost", frameId, makeType: "clip", title: "Clip" }, timeline: body.timeline, sources: {}, problems: [], job: null, output: null });
+      }
+      if (method === "DELETE") { deleted.push(path); return jsonRes(200, {}); }
+      return route.api(path, init);
+    });
+    const panelId = await directTarget(env, peer, ctx, "panel"), x0 = leftOf(peer.doc, panelId)!;
+    await until(() => leftOf(env.browser, panelId) === x0, "the panel in the browser");
+
+    // the clip makes its frame, which the server stores, and waits on the web API for its make
+    const clip = H.make_clip(ctx, { presetId: "clip-wide", title: "Clip", segments: [{ itemId: "syn-clip", durationS: 2 }] } as never);
+    await until(() => frameId !== null && !!env.storedDoc((d) => getFrame(d, frameId!)), "the clip's frame on the server");
+
+    // the person moves the panel; the agent's stale removal of it goes out and the server refuses it, but the agent
+    // hears of the refusal only after the make arrived and the clip wrote its link behind the removal
+    const release = holdIncoming(peer);
+    moveBy(env.browser, [panelId], MOVE, 0, LOCAL);
+    await until(() => env.storedDoc((d) => leftOf(d, panelId)) === x0 + MOVE, "the person's move on the server");
+    const stale = peer.doc, removing = removeDirect(ctx, "panel", panelId);
+    await pause(300);
+    answerMake();
+    await until(() => getFrame(stale, frameId!)?.makeId === MAKE, "the link in the agent's copy");
+    await pause(200);
+    release();
+    await expect(removing).rejects.toThrow(REFUSED_DIRECT);
+    expect(ctx.canvas).not.toBe(stale); // reloaded while the clip waits for its timeline
+    expect(env.storedDoc((d) => getFrame(d, frameId!)?.makeId)).toBeNull(); // the server dropped the link
+
+    answerPut();
+    await expect(clip).rejects.toThrow("the change did not reach the canvas: the sync server refused a removal because the canvas changed first");
+    await until(() => !env.storedDoc((d) => getFrame(d, frameId!)) && !getFrame(env.browser, frameId!), "the clip's frame taken back");
+    expect(deleted).toEqual([`/makes/${MAKE}`]);
+    expect(ctx.budget.maker?.nodes).toBe(0);
+  });
+}, 30_000);
+
+it("a repeat of a placement the server acknowledged is confirmed by that placement while another call's later one still waits for its acknowledgement", async () => {
+  await withSync("ack-repeat", async (env) => {
+    const peer = await env.agent({ timeoutMs: 1500 });
+    const ctx = env.ctxFor(peer, async () => jsonRes(404, { error: "not found" }));
+    const op = { operationId: "op-a", items: [{ itemId: "syn-a", x: 0, y: 0 }] } as never;
+    const first = (await H.place_assets(ctx, op)) as { nodeIds: string[] };
+    await peer.flush(); // every acknowledgement from here is the next placement's
+    const acks = holdAcks(peer);
+    let bDone = false;
+    const second = H.place_item(ctx, { itemId: "syn-b", x: 600, y: 0 }).finally(() => { bDone = true; });
+    await until(() => env.storedDoc((d) => itemsOf(d, "syn-b")).length === 1, "the second placement on the server");
+    await pause(100);
+
+    // the repeat writes nothing: it rests on the first placement alone, which the server acknowledged
+    const repeat = (await H.place_assets(ctx, op)) as { nodeIds: string[]; outcomes: { status: string }[] };
+    expect(repeat.outcomes.map((o) => o.status)).toEqual(["already_placed"]);
+    expect(repeat.nodeIds).toEqual(first.nodeIds);
+    expect(bDone).toBe(false);
+    expect(acks.held()).toBeGreaterThan(0);
+    acks.release();
+    const b = (await second) as { nodeId: string };
+    expect(env.storedDoc((d) => [itemsOf(d, "syn-a"), itemsOf(d, "syn-b")])).toEqual([first.nodeIds, [b.nodeId]]);
+  });
+}, 30_000);

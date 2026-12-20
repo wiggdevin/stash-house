@@ -8,7 +8,7 @@ import { bandOf } from "../placement";
 import { isOutsideAgent, runWithCanvasCap } from "../room";
 import { untrusted } from "../untrusted";
 import type { ToolContext, ToolHandlers } from "../tools";
-import { allowNonGrow, apiFetch, assertEditableIds, editRefusal, flushed, needCanvas, origin } from "./http";
+import { allowNonGrow, apiFetch, assertEditableIds, currentCanvas, editRefusal, flushed, needCanvas, origin } from "./http";
 
 type Names = "create_frame" | "add_text" | "add_layer" | "add_shape" | "add_elements" | "reorder_layers" | "set_style" | "set_text" | "replace_image" | "apply_palette" | "layout_frame";
 const r = Math.round, CLIP = 200;
@@ -113,23 +113,29 @@ export const handlers: Pick<ToolHandlers, Names> = {
       return { frameId: id, makeType: input.makeType, presetId, width, height, x: r(at.x), y: r(at.y), note: "x/y is the frame centre in world units; layer x/y are frame-local px from its top-left." };
     }), doc);
   },
+  // A call that waits (on the web API, say) before it writes takes the copy current then and checks its targets there:
+  // another call's refused write can make the peer reload its copy meanwhile (peer.ts), and a write to the dropped copy
+  // never reaches the canvas.
   async add_text(ctx, input) {
-    const { doc } = needCanvas(ctx);
+    let doc = needCanvas(ctx).doc;
     editableFrame(ctx, doc, input.frameId);
-    return flushed(ctx, await withNodeBudget(ctx, 1, async () => {
+    const out = await withNodeBudget(ctx, 1, async () => {
       let style: StylePatch = { ...input.style, ...textStrokeAdjustment({}, input.style ?? {}) };
       const family = await fontFamilyOf(ctx, style.fontItemId);
       if (family && !style.fontFamily) style = { ...style, fontFamily: family };
+      doc = await currentCanvas(ctx);
       const frame = editableFrame(ctx, doc, input.frameId), box = textGeometry(doc, frame, input.text, style, input);
       return { nodeId: op(() => runWithCanvasCap(ctx, doc, (t) => addText(t, { frameId: frame.id, text: input.text, ...box, style }, origin(ctx)))), frameId: frame.id, ...box };
-    }), doc);
+    });
+    return flushed(ctx, out, doc);
   },
   async add_layer(ctx, input) {
-    const { doc } = needCanvas(ctx);
+    let doc = needCanvas(ctx).doc;
     editableFrame(ctx, doc, input.frameId);
-    return flushed(ctx, await withNodeBudget(ctx, 1, async () => {
+    const out = await withNodeBudget(ctx, 1, async () => {
       const item = await fetchItem(ctx, input.itemId), src = layerSourceFor(item, input.part ?? null);
       if (typeof src === "string") throw new ToolError(src);
+      doc = await currentCanvas(ctx);
       const frame = editableFrame(ctx, doc, input.frameId), cover = input.role === "background" && input.width === undefined && input.height === undefined;
       const box = cover ? { x: 0, y: 0, width: frame.width, height: frame.height } : fitLayerBox(frame, input.width ?? src.width, input.height ?? src.height);
       if (input.width !== undefined) box.width = r(input.width);
@@ -138,7 +144,8 @@ export const handlers: Pick<ToolHandlers, Names> = {
       if (input.y !== undefined) box.y = r(input.y);
       const id = op(() => runWithCanvasCap(ctx, doc, (t) => addLayer(t, { frameId: frame.id, itemId: item.id, itemKind: item.kind, part: src.part, media: src.media, mediaKind: src.mediaKind, item, fit: input.fit ?? "cover", role: input.role ?? null, ...box, name: (item.title ?? item.id).slice(0, 200) }, origin(ctx))));
       return untrusted({ nodeId: id, frameId: frame.id, itemId: item.id, title: (item.title ?? "").slice(0, 200), part: src.part, mediaKind: src.mediaKind, ...box });
-    }), doc);
+    });
+    return flushed(ctx, out, doc);
   },
   async add_shape(ctx, input) {
     const { doc } = needCanvas(ctx), frame = editableFrame(ctx, doc, input.frameId);
@@ -148,18 +155,20 @@ export const handlers: Pick<ToolHandlers, Names> = {
     }), doc);
   },
   async add_elements(ctx, input) {
-    const { doc } = needCanvas(ctx), n = input.elements.length;
+    let doc = needCanvas(ctx).doc;
+    const n = input.elements.length;
     editableFrame(ctx, doc, input.frameId);
     if (n < 1 || n > ADD_ELEMENTS_MAX) throw new ToolError(`add_elements takes 1 to ${ADD_ELEMENTS_MAX} elements, got ${n}; split the batch into smaller calls`);
     const chars = addElementsTextChars(input.elements);
     if (chars > ADD_ELEMENTS_TEXT_MAX) throw new ToolError(addElementsTextMessage(chars));
-    return flushed(ctx, await withNodeBudget(ctx, n, async () => {
+    const out = await withNodeBudget(ctx, n, async () => {
       const fonts = new Map<string, string | { problem: string }>();
       for (const el of input.elements) {
         const id = el.type === "text" ? el.style?.fontItemId : null;
         if (typeof id !== "string" || fonts.has(id)) continue;
         try { fonts.set(id, (await fontFamilyOf(ctx, id))!); } catch (e) { fonts.set(id, { problem: whyOf(e) }); }
       }
+      doc = await currentCanvas(ctx);
       const frame = editableFrame(ctx, doc, input.frameId), o = origin(ctx);
       type Plan = { problem: string } | ((target: Doc) => { nodeId: string; type: "shape" | "text"; x: number; y: number; width: number; height: number });
       const plans: Plan[] = input.elements.map((el) => {
@@ -182,7 +191,8 @@ export const handlers: Pick<ToolHandlers, Names> = {
       if (problems.length) throw new ToolError(`nothing was added: ${problems.length} of ${n} elements are invalid. ${problems.slice(0, 5).join("; ")}${problems.length > 5 ? `; and ${problems.length - 5} more` : ""}. Fix them and send the whole batch again.`);
       const nodes = op(() => runWithCanvasCap(ctx, doc, (t) => t.transact(() => plans.map((plan) => (plan as Exclude<Plan, { problem: string }>)(t)), o)));
       return { frameId: frame.id, added: nodes.length, nodes };
-    }, "elements"), doc);
+    }, "elements");
+    return flushed(ctx, out, doc);
   },
   async reorder_layers(ctx, { nodeId, where, siblingId }) {
     const { doc } = needCanvas(ctx);
@@ -191,7 +201,8 @@ export const handlers: Pick<ToolHandlers, Names> = {
     return flushed(ctx, { nodeId, where, siblingId }, doc);
   },
   async set_style(ctx, input) {
-    const { doc } = needCanvas(ctx), family = await fontFamilyOf(ctx, input.style.fontItemId);
+    needCanvas(ctx);
+    const family = await fontFamilyOf(ctx, input.style.fontItemId), doc = await currentCanvas(ctx);
     const style: StylePatch = family && !input.style.fontFamily ? { ...input.style, fontFamily: family } : input.style;
     assertInFence(ctx, doc, input.nodeIds);
     assertEditableIds(ctx, doc, input.nodeIds, "Style only nodes you made or the user selected.", { grantFrameIds: ctx.config.mode === "google" ? [] : (ctx.config.grantFrameIds ?? []) });
@@ -213,19 +224,20 @@ export const handlers: Pick<ToolHandlers, Names> = {
     return flushed(ctx, untrusted({ nodeId: input.nodeId, changed: "text", before: clipText(before), after: clipText(input.text) }), doc);
   },
   async replace_image(ctx, input) {
-    const { doc } = needCanvas(ctx);
-    assertLayerEditable(ctx, doc, input.nodeId, "layer");
-    const target = doc.getMap("artboards").get(input.nodeId) as { toJSON(): Record<string, unknown> } | undefined, was = bindingOf(target);
-    const item = await fetchItem(ctx, input.itemId);
+    const first = needCanvas(ctx).doc;
+    assertLayerEditable(ctx, first, input.nodeId, "layer");
+    const target = first.getMap("artboards").get(input.nodeId) as { toJSON(): Record<string, unknown> } | undefined, was = bindingOf(target);
+    const item = await fetchItem(ctx, input.itemId), doc = await currentCanvas(ctx);
     assertLayerEditable(ctx, doc, input.nodeId, "layer");
     const now = doc.getMap("artboards").get(input.nodeId) as typeof target;
-    if (now !== target || bindingOf(now) !== was) throw new ToolError(`layer ${input.nodeId} changed while item ${input.itemId} was read; look at it again before you replace its picture`);
+    // on a reloaded copy the layer is a new object: it is the same layer when it shows the same picture
+    if (!now || (doc === first && now !== target) || bindingOf(now) !== was) throw new ToolError(`layer ${input.nodeId} changed while item ${input.itemId} was read; look at it again before you replace its picture`);
     const card = { cache: cardDrawOf(ctx, item as never), parts: (item as { canvas?: { parts?: string[] } }).canvas?.parts ?? [] };
     const out = op(() => runWithCanvasCap(ctx, doc, (d) => replaceLayerItem(d, input.nodeId, { item, part: input.part ?? null, card }, origin(ctx)), allowNonGrow));
     return flushed(ctx, untrusted({ nodeId: out.nodeId, changed: "image", before: out.before, after: { ...out.after, title: (item.title ?? "").slice(0, CLIP) } }), doc);
   },
   async apply_palette(ctx, input) {
-    const { doc } = needCanvas(ctx);
+    let doc = needCanvas(ctx).doc;
     const checkTargets = (frameId: string) => { if (isOutsideAgent(ctx)) assertEditableIds(ctx, doc, frameChildren(doc, frameId).filter((n) => !n.locked && (n.type === "text" || n.type === "shape")).map((n) => n.id), "Recolour only nodes you made or the user selected."); };
     editableFrame(ctx, doc, input.frameId); checkTargets(input.frameId);
     if (!input.swatches?.length && !input.paletteItemId) throw new ToolError("give swatches (hex colours) or a paletteItemId");
@@ -236,6 +248,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
         const item = await fetchItem(ctx, input.paletteItemId);
         swatches = paletteOf(item); title = (item.title ?? "").slice(0, 200);
         if (!swatches.length) throw new ToolError(`item ${input.paletteItemId} has no colours`);
+        doc = await currentCanvas(ctx);
       }
       frame = editableFrame(ctx, doc, input.frameId); checkTargets(frame.id);
       res = op(() => runWithCanvasCap(ctx, doc, (t) => applyPalette(t, frame.id, swatches, { addSwatches: input.addSwatches }, origin(ctx)), { allowOverCap: ({ result, beforeBytes, afterBytes }) => result.added.length === 0 || afterBytes <= beforeBytes }));
