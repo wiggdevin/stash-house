@@ -201,6 +201,33 @@ function run(command: ClientCommand, env: Partial<Parameters<typeof executeClien
   return executeClientCommand(id, command, { pathname: window.location.pathname, navigationWaitMs: 400, ...env });
 }
 
+/**
+ * run() for a navigate, apply_filters or open_item that the test then acts on while its push is pending. The command
+ * pushes before run() returns (checked here), so the test acts at once: after a sleep instead, a busy event loop can run
+ * the command's wait out first (timers fire late, and in order of when they were due), and the person's action would
+ * then come after the command had answered.
+ */
+function runPushed(command: ClientCommand, env: Partial<Parameters<typeof executeClientCommand>[2]> & { router: CommandRouterLike }, id = "cmd_verify") {
+  const calls = () => vi.mocked(env.router.push).mock.calls.length + (env.router.replace ? vi.mocked(env.router.replace).mock.calls.length : 0);
+  const before = calls();
+  const answer = run(command, env, id);
+  expect(calls(), "the command has pushed before run() returns").toBe(before + 1);
+  return answer;
+}
+
+/** history.back() or forward() to an entry Next made, once Next has committed the view it restores there. */
+function traverseToNextEntry(move: "back" | "forward"): Promise<void> {
+  return new Promise((resolve) => {
+    const onRender = fake.onRender;
+    fake.onRender = (route, href) => {
+      onRender?.(route, href);
+      fake.onRender = onRender;
+      resolve();
+    };
+    window.history[move]();
+  });
+}
+
 beforeEach(() => {
   fake = installFakeNext("/");
   localStorage.clear();
@@ -883,8 +910,7 @@ describe("open_item and close_modal are verified", () => {
     ackOk();
     nextAt("/b/board-1");
     const router = nextLikeRouter({ delayMs: 300 });
-    const pending = run({ type: "navigate", href: "/b/board-2" }, { router, navigationWaitMs: 100 });
-    await sleep(30);
+    const pending = runPushed({ type: "navigate", href: "/b/board-2" }, { router, navigationWaitMs: 100 });
     // The person's link starts their own navigation, which Next now has pending in place of the command's.
     clickControl();
     router.push("/b/person");
@@ -897,8 +923,7 @@ describe("open_item and close_modal are verified", () => {
     // A request the bridge cannot tell from that one keeps the push the same way: it lands, as the ack warned.
     nextAt("/b/board-1");
     router.restores.mockClear();
-    const kept = run({ type: "navigate", href: "/b/board-2" }, { router, navigationWaitMs: 100 });
-    await sleep(30);
+    const kept = runPushed({ type: "navigate", href: "/b/board-2" }, { router, navigationWaitMs: 100 });
     otherNavigationRequest();
     expect(await kept).toMatchObject({ ok: false, result: { reason: "navigation_mismatch", mayStillLand: true } });
     expect(router.restores).not.toHaveBeenCalled();
@@ -910,8 +935,7 @@ describe("open_item and close_modal are verified", () => {
     const f = ackOk();
     nextAt("/b/board-1");
     const router = nextLikeRouter({ delayMs: 220, onLand: (dest) => dest.startsWith("/i/") && mountItem("it_2") });
-    const open = run({ type: "open_item", id: "it_2" }, { router }, "cmd_open");
-    await sleep(25);
+    const open = runPushed({ type: "open_item", id: "it_2" }, { router }, "cmd_open");
     // The person presses a link: their navigation replaces the open as the one Next has pending.
     clickControl();
     router.push("/b/person");
@@ -935,8 +959,7 @@ describe("open_item and close_modal are verified", () => {
     nextAt("/i/it_1");
     mountItem("it_1", "page");
     const router = nextLikeRouter({ delayMs: 220 });
-    const open = run({ type: "open_item", id: "it_2" }, { router }, "cmd_open");
-    await sleep(25);
+    const open = runPushed({ type: "open_item", id: "it_2" }, { router }, "cmd_open");
     clickControl();
     router.push("/b/person");
     const page = await run({ type: "open_item", id: "it_1", modal: false }, { router }, "cmd_page");
@@ -958,8 +981,7 @@ describe("open_item and close_modal are verified", () => {
     const field = document.createElement("textarea");
     document.body.appendChild(field);
     const router = nextLikeRouter({ delayMs: 300 });
-    const typed = run({ type: "navigate", href: "/b/board-2" }, { router, navigationWaitMs: 100 });
-    await sleep(30);
+    const typed = runPushed({ type: "navigate", href: "/b/board-2" }, { router, navigationWaitMs: 100 });
     for (const key of ["a", " ", "Enter", "Escape"]) field.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
     expect(await typed).toMatchObject({ ok: false, result: { reason: "navigation_mismatch" } });
     expect((await typed).result).not.toHaveProperty("mayStillLand");
@@ -968,8 +990,7 @@ describe("open_item and close_modal are verified", () => {
     expect(here()).toBe("/b/board-1");
 
     // Enter in the search field searches: that navigation is the person's, and stays.
-    const entered = run({ type: "navigate", href: "/b/board-3" }, { router, navigationWaitMs: 100 });
-    await sleep(30);
+    const entered = runPushed({ type: "navigate", href: "/b/board-3" }, { router, navigationWaitMs: 100 });
     field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     router.push("/search?q=typed");
     expect(await entered).toMatchObject({ ok: false, result: { reason: "navigation_mismatch", mayStillLand: true } });
@@ -978,8 +999,7 @@ describe("open_item and close_modal are verified", () => {
     expect(here()).toBe("/search?q=typed");
 
     // Escape that closes the item modal goes back: a traversal is the person's too.
-    const escaped = run({ type: "navigate", href: "/b/board-4" }, { router, navigationWaitMs: 100 });
-    await sleep(30);
+    const escaped = runPushed({ type: "navigate", href: "/b/board-4" }, { router, navigationWaitMs: 100 });
     field.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     window.dispatchEvent(new PopStateEvent("popstate", { state: {} }));
     expect(await escaped).toMatchObject({ ok: false, result: { mayStillLand: true } });
@@ -993,14 +1013,18 @@ describe("open_item and close_modal are verified", () => {
     const preview = document.createElement("div");
     preview.setAttribute("data-artifact-id", "a1");
     document.body.appendChild(preview);
+    const keys: string[] = [];
+    preview.addEventListener("keydown", (e) => keys.push(e.key));
     const router = nextLikeRouter({ delayMs: 300 });
-    const nav = run({ type: "navigate", href: "/b/board-2" }, { router, navigationWaitMs: 100 }, "cmd_nav");
-    await sleep(30);
+    const nav = runPushed({ type: "navigate", href: "/b/board-2" }, { router, navigationWaitMs: 100 }, "cmd_nav");
     // interact_preview types on a preview element outside any text field, ending with a Space.
-    expect(await run({ type: "interact_preview", action: "type", text: "a " }, { router, delegatedTimeoutMs: 200 }, "cmd_type")).toMatchObject({ ok: true });
+    const typed = run({ type: "interact_preview", action: "type", text: "a " }, { router, delegatedTimeoutMs: 200 }, "cmd_type");
     // The person presses Enter there, on a form that navigates.
     preview.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     router.push("/b/from-preview");
+    // The preview got the bridge's typing first (its Space), then the person's Enter, while the push was pending.
+    expect(keys).toEqual([" ", "Enter"]);
+    expect(await typed).toMatchObject({ ok: true });
     const ack = await nav;
     expect(ack).toMatchObject({ ok: false, result: { mayStillLand: true } });
     expect(router.restores).not.toHaveBeenCalled();
@@ -1009,8 +1033,7 @@ describe("open_item and close_modal are verified", () => {
 
     // Without the person's navigation, only the bridge's own events happened: the push is discarded.
     nextAt("/b/board-1");
-    const quiet = run({ type: "navigate", href: "/b/board-5" }, { router, navigationWaitMs: 100 });
-    await sleep(30);
+    const quiet = runPushed({ type: "navigate", href: "/b/board-5" }, { router, navigationWaitMs: 100 });
     await run({ type: "interact_preview", action: "type", text: "a " }, { router, delegatedTimeoutMs: 200 });
     expect(await quiet).toMatchObject({ ok: false, result: { reason: "navigation_mismatch" } });
     expect((await quiet).result).not.toHaveProperty("mayStillLand");
@@ -1022,8 +1045,7 @@ describe("open_item and close_modal are verified", () => {
     ackOk();
     nextAt("/b/board-1");
     const router = nextLikeRouter({ delayMs: 300, onLand: (dest) => dest.startsWith("/i/") && mountItem(dest.slice(3)) });
-    const open = run({ type: "open_item", id: "it_1" }, { router, navigationWaitMs: 100 }, "cmd_open");
-    await sleep(30);
+    const open = runPushed({ type: "open_item", id: "it_1" }, { router, navigationWaitMs: 100 }, "cmd_open");
     otherNavigationRequest();
     expect(await open).toMatchObject({ ok: false, result: { reason: "item_not_open", mayStillLand: true } });
     const close = await run({ type: "close_modal" }, { router }, "cmd_close");
@@ -1039,8 +1061,7 @@ describe("open_item and close_modal are verified", () => {
     ackOk();
     nextAt("/b/board-1");
     const router = nextLikeRouter({ delayMs: 200 });
-    const open = run({ type: "open_item", id: "it_1" }, { router, navigationWaitMs: 60 }, "cmd_open");
-    await sleep(20);
+    const open = runPushed({ type: "open_item", id: "it_1" }, { router, navigationWaitMs: 60 }, "cmd_open");
     clickControl();
     router.push("/b/person");
     expect(await open).toMatchObject({ ok: false, result: { mayStillLand: true } });
@@ -1056,8 +1077,7 @@ describe("open_item and close_modal are verified", () => {
     ackOk();
     nextAt("/b/board-1");
     const router = nextLikeRouter({ delayMs: 220, onLand: (dest) => dest.startsWith("/i/") && mountItem("it_2") });
-    const open = run({ type: "open_item", id: "it_2" }, { router }, "cmd_open");
-    await sleep(25);
+    const open = runPushed({ type: "open_item", id: "it_2" }, { router }, "cmd_open");
     // The Nav hotkey "b" goes to the boards page.
     document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "b", bubbles: true }));
     router.push("/boards");
@@ -1074,8 +1094,7 @@ describe("open_item and close_modal are verified", () => {
     nextAt("/i/it_1");
     mountItem("it_1");
     const router = nextLikeRouter({ delayMs: 200, onLand: (dest) => dest.startsWith("/i/") && mountItem(dest.slice(3)) });
-    const nav = run({ type: "navigate", href: "/b/x" }, { router }, "cmd_nav");
-    await sleep(20);
+    const nav = runPushed({ type: "navigate", href: "/b/x" }, { router }, "cmd_nav");
     // The person presses the modal's "next" button.
     clickControl("button");
     router.push("/i/it_3");
@@ -1095,8 +1114,7 @@ describe("open_item and close_modal are verified", () => {
     nextAt("/i/it_1");
     mountItem("it_1", "page");
     const router = nextLikeRouter({ delayMs: 200 });
-    const nav = run({ type: "navigate", href: "/b/x" }, { router }, "cmd_nav");
-    await sleep(20);
+    const nav = runPushed({ type: "navigate", href: "/b/x" }, { router }, "cmd_nav");
     otherNavigationRequest();
     const filters = run({ type: "apply_filters", query: { tab: "warm-tones" } }, { router }, "cmd_filters");
     const page = await run({ type: "open_item", id: "it_1", modal: false }, { router }, "cmd_page");
@@ -1112,8 +1130,7 @@ describe("open_item and close_modal are verified", () => {
     nextAt("/i/it_9");
     mountItem("it_9", "page");
     const router = nextLikeRouter({ delayMs: 150, onLand: () => mountItem("it_9") });
-    const open = run({ type: "open_item", id: "it_9" }, { router, navigationWaitMs: 60 }, "cmd_open");
-    await sleep(20);
+    const open = runPushed({ type: "open_item", id: "it_9" }, { router, navigationWaitMs: 60 }, "cmd_open");
     otherNavigationRequest();
     expect(await open).toMatchObject({ ok: false, result: { mayStillLand: true } });
     // The kept open lands and shows the modal; the person then closes it and is back on the full page.
@@ -1129,8 +1146,7 @@ describe("open_item and close_modal are verified", () => {
     ackOk();
     nextAt("/b/board-1");
     const router = nextLikeRouter({ delayMs: 100 });
-    const open = run({ type: "open_item", id: "it_2" }, { router }, "cmd_open");
-    await sleep(20);
+    const open = runPushed({ type: "open_item", id: "it_2" }, { router }, "cmd_open");
     clickControl();
     router.push("/b/person");
     await sleep(150);
@@ -1149,8 +1165,7 @@ describe("open_item and close_modal are verified", () => {
     const router = nextLikeRouter({ delayMs: 60, onLand: (dest) => dest.startsWith("/i/") && mountItem(dest.slice(3)) });
     // Next unmounts the item view when it renders a page that is not an item's.
     fake.onRender = (route) => !route.startsWith("/i/") && document.querySelector('[data-testid="item-modal"]')?.remove();
-    const nav = run({ type: "navigate", href: "/b/x" }, { router, navigationWaitMs: 300 }, "cmd_nav");
-    await sleep(20);
+    const nav = runPushed({ type: "navigate", href: "/b/x" }, { router, navigationWaitMs: 300 }, "cmd_nav");
     // In the modal the person presses ArrowRight: the next item replaces the agent's push. Then ArrowLeft.
     document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
     router.push("/i/it_2");
@@ -1172,8 +1187,7 @@ describe("open_item and close_modal are verified", () => {
     ackOk();
     nextAt("/b/board-1");
     const router = nextLikeRouter({ delayMs: 60, onLand: (dest) => dest.startsWith("/i/") && mountItem(dest.slice(3)) });
-    const open = run({ type: "open_item", id: "it_2" }, { router, navigationWaitMs: 300 }, "cmd_open");
-    await sleep(20);
+    const open = runPushed({ type: "open_item", id: "it_2" }, { router, navigationWaitMs: 300 }, "cmd_open");
     // The person opens another item, then presses Escape, which goes back.
     clickControl();
     router.push("/i/it_5");
@@ -1203,8 +1217,7 @@ describe("open_item and close_modal are verified", () => {
         if (dest === "/b/person") nextGo("/b/board-1");
       },
     });
-    const open = run({ type: "open_item", id: "it_1" }, { router, navigationWaitMs: 100 }, "cmd_open");
-    await sleep(30);
+    const open = runPushed({ type: "open_item", id: "it_1" }, { router, navigationWaitMs: 100 }, "cmd_open");
     otherNavigationRequest();
     expect(await open).toMatchObject({ ok: false, result: { reason: "item_not_open", mayStillLand: true } });
     // The person's link replaces the kept open.
@@ -1243,8 +1256,7 @@ describe("open_item and close_modal are verified", () => {
     nextAt("/search?q=cold");
     mountSearchPage();
     const router = nextLikeRouter({ delayMs: 350, onLand: mountSearchPage });
-    const pending = run(command, { router, navigationWaitMs: 100 });
-    await sleep(30);
+    const pending = runPushed(command, { router, navigationWaitMs: 100 });
     router.push("/search?q=mine");
     const ack = await pending;
     expect(ack).toMatchObject({ ok: false, result: { mayStillLand: true } });
@@ -1274,8 +1286,7 @@ describe("open_item and close_modal are verified", () => {
     nextAt("/i/it_1?q=cold");
     mountItem("it_1");
     const router = nextLikeRouter({ delayMs: 350, onLand: (dest) => mountItem(dest.slice(3).split("?")[0]!) });
-    const pending = run({ type: "navigate", href: "/i/it_1?q=warm" }, { router, navigationWaitMs: 100 });
-    await sleep(30);
+    const pending = runPushed({ type: "navigate", href: "/i/it_1?q=warm" }, { router, navigationWaitMs: 100 });
     // The person presses the modal's "next" button.
     clickControl("button");
     router.push("/i/it_2?q=cold");
@@ -1318,8 +1329,7 @@ describe("open_item and close_modal are verified", () => {
     const field = document.createElement("input");
     document.body.appendChild(field);
     const router = nextLikeRouter({ delayMs: 60, onLand: mountSearchPage });
-    const nav = run({ type: "navigate", href: "/search?q=warm" }, { router, navigationWaitMs: 300 });
-    await sleep(20);
+    const nav = runPushed({ type: "navigate", href: "/search?q=warm" }, { router, navigationWaitMs: 300 });
     field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     router.push("/search?q=mine");
     await vi.waitFor(() => expect(here()).toBe("/search?q=mine"));
@@ -1354,8 +1364,7 @@ describe("open_item and close_modal are verified", () => {
     mountSearchPage();
     const router = nextLikeRouter({ delayMs: 350, onLand: mountSearchPage });
     const command: ClientCommand = type === "navigate" ? { type, href: "/search?q=warm" } : { type, query: { q: "warm" } };
-    const pending = run(command, { router, navigationWaitMs: 100 });
-    await sleep(30);
+    const pending = runPushed(command, { router, navigationWaitMs: 100 });
     input();
     const ack = await pending;
     expect(ack).toMatchObject({ ok: false, result: { reason: type === "navigate" ? "navigation_mismatch" : "filters_mismatch", actual: "/search?q=cold" } });
@@ -1380,8 +1389,7 @@ describe("open_item and close_modal are verified", () => {
     nextAt("/search?q=cold");
     mountSearchPage();
     const router = nextLikeRouter({ delayMs: 350, onLand: mountSearchPage });
-    const pending = run({ type: "navigate", href: "/search?q=warm" }, { router, navigationWaitMs: 100 });
-    await sleep(30);
+    const pending = runPushed({ type: "navigate", href: "/search?q=warm" }, { router, navigationWaitMs: 100 });
     request();
     const ack = await pending;
     expect(ack).toMatchObject({ ok: false, result: { reason: "navigation_mismatch" } });
@@ -1411,8 +1419,7 @@ describe("open_item and close_modal are verified", () => {
     nextAt("/search?q=cold");
     mountSearchPage();
     const router = nextLikeRouter({ delayMs: 350, onLand: mountSearchPage });
-    const pending = run({ type: "navigate", href: "/search?q=warm" }, { router, navigationWaitMs: 100 });
-    await sleep(30);
+    const pending = runPushed({ type: "navigate", href: "/search?q=warm" }, { router, navigationWaitMs: 100 });
     input();
     router.push(dest);
     const ack = await pending;
@@ -1427,11 +1434,13 @@ describe("open_item and close_modal are verified", () => {
     nextAt("/search?q=cold");
     mountSearchPage();
     const router = nextLikeRouter({ delayMs: 350, onLand: mountSearchPage });
-    // The person presses Create canvas: the app creates it, and only then navigates to it.
+    // The person presses Create canvas: the app creates it, and only then navigates to it, here once the command has pushed.
     clickControl("button", undefined, "Create canvas");
-    const created = sleep(40).then(() => router.push("/canvas/new-canvas"));
+    let requestReturns!: () => void;
+    const created = new Promise<void>((resolve) => (requestReturns = resolve)).then(() => router.push("/canvas/new-canvas"));
     await sleep(10);
-    const pending = run({ type: "navigate", href: "/search?q=warm" }, { router, navigationWaitMs: 100 });
+    const pending = runPushed({ type: "navigate", href: "/search?q=warm" }, { router, navigationWaitMs: 100 });
+    requestReturns();
     await created;
     const ack = await pending;
     expect(ack).toMatchObject({ ok: false, result: { reason: "navigation_mismatch", mayStillLand: true } });
@@ -1463,8 +1472,7 @@ describe("open_item and close_modal are verified", () => {
     nextAt("/search?q=cold");
     mountSearchPage();
     const router = nextLikeRouter({ delayMs: 300, onLand: mountSearchPage });
-    const nav = run({ type: "navigate", href: "/search?q=warm" }, { router, navigationWaitMs: 100 });
-    await sleep(30);
+    const nav = runPushed({ type: "navigate", href: "/search?q=warm" }, { router, navigationWaitMs: 100 });
     clickControl("h1");
     const ack = await nav;
     expect(ack).toMatchObject({ ok: false, result: { reason: "navigation_mismatch" } });
@@ -1478,14 +1486,12 @@ describe("open_item and close_modal are verified", () => {
     ackOk();
     nextAt("/b/board-1");
     const router = nextLikeRouter({ delayMs: 220, onLand: (dest) => dest.startsWith("/i/") && mountItem(dest.slice(3)) });
-    const open = run({ type: "open_item", id: "it_2" }, { router }, "cmd_open");
-    await sleep(25);
+    const open = runPushed({ type: "open_item", id: "it_2" }, { router }, "cmd_open");
     clickControl("h1");
     expect(await run({ type: "close_modal" }, { router }, "cmd_close")).toMatchObject({ ok: true, result: { closed: false, discarded: "/i/it_2" } });
     expect(await open).toMatchObject({ ok: false, result: { reason: "superseded" } });
 
-    const expiring = run({ type: "open_item", id: "it_3" }, { router, origin: meta({ expiresAt: Date.now() + 80 }) }, "cmd_expiring");
-    await sleep(25);
+    const expiring = runPushed({ type: "open_item", id: "it_3" }, { router, origin: meta({ expiresAt: Date.now() + 80 }) }, "cmd_expiring");
     clickControl("h1");
     const ack = await expiring;
     expect(ack).toMatchObject({ ok: false, result: { reason: "expired" } });
@@ -2199,10 +2205,12 @@ describe("a traversal to an entry a fragment link made, which Next ignores", () 
     async (how) => {
       ackOk();
       nextAt("/b/board-1");
-      const router = nextLikeRouter({ delayMs: 60, backDelayMs: 1300, ...showRoute });
-      expect(await run({ type: "open_item", id: "it_1" }, { router }, "cmd_open")).toMatchObject({ ok: true });
+      // Each navigation takes 600 ms, so the close's replace is still pending after the fragment change, even when the
+      // test's timers run late.
+      const router = nextLikeRouter({ delayMs: 600, backDelayMs: 1300, ...showRoute });
+      expect(await run({ type: "open_item", id: "it_1" }, { router, navigationWaitMs: 2000 }, "cmd_open")).toMatchObject({ ok: true });
       const close = run({ type: "close_modal" }, { router, navigationWaitMs: 8000, origin: stoppedAtEnd() }, "cmd_close");
-      await sleep(30);
+      await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith("/b/board-1", { scroll: false }));
       // location.replace changes the entry the item view is on, keeping the number of entries; a link adds one.
       if (how === "location.replace") window.location.replace("#person");
       else window.location.hash = "person";
@@ -3379,14 +3387,16 @@ describe("a navigation is owned until Next commits it or its discard", () => {
     "fragment links followed while a close is pending never leave later commands waiting on it (%s)",
     async (mode) => {
       ackOk();
-      const api = mode === "the Navigation API" ? fakeNavigationApi(300) : null;
+      // The close's back or replace takes a second, so the fragment links come while it is pending, even when the
+      // test's timers run late.
+      const api = mode === "the Navigation API" ? fakeNavigationApi(1000) : null;
       nextAt("/b/board-1");
       nextGo("/i/it_1");
       mountItem("it_1");
       fake.onRender = (route) => !route.startsWith("/i/") && removeModal();
-      const router = nextLikeRouter({ delayMs: 300, backDelayMs: 300 });
-      const close = run({ type: "close_modal" }, { router, navigationWaitMs: 2000, origin: stoppedAtEnd() }, "cmd_close");
-      await sleep(30);
+      const router = nextLikeRouter({ delayMs: 1000, backDelayMs: 1000 });
+      const close = run({ type: "close_modal" }, { router, navigationWaitMs: 4000, origin: stoppedAtEnd() }, "cmd_close");
+      await vi.waitFor(() => expect(api ? api.traverseTo : router.replace).toHaveBeenCalled());
       window.location.hash = "one";
       window.location.hash = "two";
       await sleep(10);
@@ -3396,11 +3406,12 @@ describe("a navigation is owned until Next commits it or its discard", () => {
       expect(router.back).not.toHaveBeenCalled();
       expect(here()).toBe("/b/board-1");
       expect(itemShown("it_1")).toBe(false);
-      expect(await run({ type: "navigate", href: "/search?q=Last" }, { router, navigationWaitMs: 1000 }, "cmd_nav")).toMatchObject({
+      expect(await run({ type: "navigate", href: "/search?q=Last" }, { router, navigationWaitMs: 3000 }, "cmd_nav")).toMatchObject({
         ok: true,
         result: { location: "/search?q=Last" },
       });
     },
+    10_000,
   );
 });
 
@@ -3533,6 +3544,7 @@ describe("a view Next restores is known by what restored it, and a push is there
     const router = pacedRouter();
     const started = Date.now();
     const nav = run({ type: "navigate", href: "/slow?k=a#one" }, { router, navigationWaitMs: 2000 }, "cmd_same");
+    // After the bridge's first look at the page (a frame), while the push is pending for 700 ms.
     await sleep(20);
     window.location.hash = "mine";
     await sleep(10);
@@ -3548,8 +3560,7 @@ describe("a view Next restores is known by what restored it, and a push is there
     const commits = renderTrees();
     nextAt("/slow?k=a#one");
     const router = pacedRouter();
-    const nav = run({ type: "navigate", href: "/slow?k=a#one" }, { router, navigationWaitMs: 300 }, "cmd_same");
-    await sleep(20);
+    const nav = runPushed({ type: "navigate", href: "/slow?k=a#one" }, { router, navigationWaitMs: 300 }, "cmd_same");
     window.location.hash = "mine";
     await sleep(10);
     commits.length = 0;
@@ -3702,8 +3713,7 @@ describe("a view Next restores is known by what restored it, and a push is there
     expect(await run({ type: "close_modal" }, { router, navigationWaitMs: 3000 }, "cmd_close")).toMatchObject({ ok: true, result: { closed: true } });
     expect(router.replace).toHaveBeenCalledWith("/b/board-1", { scroll: false });
     for (const move of ["back", "forward"] as const) {
-      window.history[move]();
-      await sleep(30);
+      await traverseToNextEntry(move);
       expect(here()).toBe("/b/board-1");
       expect(rendered()).toBe("/b/board-1");
       expect(itemShown("it_1")).toBe(false);
