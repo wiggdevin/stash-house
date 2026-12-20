@@ -15,17 +15,20 @@ import { proxy } from "@/proxy";
 import { agentGlobals, takeRunChanges, type LiveRun } from "@/agent-server/state";
 import { googleReq, setupGoogleWorkspace } from "../auth/harness";
 
-const { docs, peer } = vi.hoisted(() => ({ docs: new Map<string, Uint8Array>(), peer: { opens: [] as string[] } }));
+const { docs, peer } = vi.hoisted(() => ({ docs: new Map<string, Uint8Array>(), peer: { opens: [] as string[], held: [] as unknown[] } }));
 vi.mock("@/agent-server/canvas-peer", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/agent-server/canvas-peer")>();
   const { createCanvasDoc: fresh } = await import("@stash/doc");
   const Yjs = await import("yjs");
+  const data = await import("@stash/data");
   return {
     ...real,
-    // Grants stay real (mintSyncGrant on the fixture identity store); only the sync server is in memory.
+    // Grants stay real (mintSyncGrant on the fixture identity store); only the sync server is in memory. Each
+    // connection notes the grant row it was opened with, as the sync server reads it while the connection is open.
     withCanvasPeer: async <T,>(name: string, fn: (doc: Y.Doc) => T, opts: { token?: string } = {}): Promise<T> => {
       if (!opts.token) throw new real.CanvasPeerError("explicit canvas grant required");
       peer.opens.push(name);
+      peer.held.push(data.getIdentityStore().db.prepare("SELECT purpose, run_id, session_id, canvas_id FROM sync_grants WHERE token_hash=?").get(data.hashCredentialToken(opts.token)) ?? null);
       const doc = fresh(), state = docs.get(name);
       if (state) Yjs.applyUpdate(doc, state);
       try { const out = fn(doc); docs.set(name, Yjs.encodeStateAsUpdate(doc)); return out; } finally { doc.destroy(); }
@@ -94,7 +97,7 @@ beforeEach(() => {
   ({ owner, member, ownerId, sessionId } = setupGoogleWorkspace("agent-undo-google"));
   agentGlobals().runs.clear();
   docs.clear();
-  peer.opens = [];
+  peer.opens = []; peer.held = [];
   const store = ownStore();
   store.registerCanvas("one", "Fixture"); store.registerCanvas("two", "Fixture");
   for (const id of ["fx-google-a", "fx-google-b"]) store.putItem({ ...FIXTURES.image, id, title: `Google undo ${id}` } as StashItem);
@@ -203,7 +206,9 @@ describe("undoing a canvas receipt in Google mode", () => {
     expect(res).toMatchObject({ status: 200, body: { ok: true, undone: true, canvas: { restored: [placed[1]] } } });
     expect(nodeIds()).toEqual([...placed].sort());
     expect(peer.opens.every((n) => n === docName())).toBe(true);
-    expect(grants().slice(before)).toEqual(peer.opens.map(() => ({ purpose: "browser", run_id: null, session_id: sessionId, canvas_id: "one" })));
+    expect(peer.held).toEqual(peer.opens.map(() => ({ purpose: "browser", run_id: null, session_id: sessionId, canvas_id: "one" })));
+    // Each grant went with its connection.
+    expect(grants().slice(before)).toEqual([]);
     expect(new ReceiptStore(ownStore()).get(receipt.id)?.undoneAt).not.toBeNull();
   });
 

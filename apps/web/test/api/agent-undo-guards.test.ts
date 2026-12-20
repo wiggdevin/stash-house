@@ -9,7 +9,8 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { ChromeStore, ComponentStore, PickStore, ReceiptStore, getStore, readBoardRow, readBoardSaveRows } from "@stash/data";
-import { createCanvasDoc, placeItem } from "@stash/doc";
+import { DatabaseSync } from "node:sqlite";
+import { canvasDocName, createCanvasDoc, placeItem } from "@stash/doc";
 import { FIXTURES } from "@stash/schema/fixtures";
 import type { AgentReceipt, StashItem } from "@stash/schema";
 import { agentGlobals, takeRunChanges, type LiveRun } from "@/agent-server/state";
@@ -564,5 +565,62 @@ describe("change envelopes (lane 1's version fix)", () => {
     const receipt = legacyReceipt([{ v: 3, kind: "store", action: "create_board", boardId: id }]);
     refused(await undo(receipt), receipt, { entity: "change", code: "unsupported" });
     expect(boardIds()).toContain(id);
+  });
+});
+
+describe("review of 99d86ba", () => {
+  /** Writes into the canvas database as the sync server stores an update it accepted (apps/sync store.ts appendUpdate). */
+  function storeOnServer(canvasId: string, update: Uint8Array | null) {
+    const db = new DatabaseSync(process.env.STASH_CANVAS_DB!), workspaceId = fixtureScope().workspaceId;
+    try {
+      if (update === null) db.prepare("DELETE FROM doc_updates WHERE canvas_id=?").run(canvasId);
+      else db.prepare("INSERT INTO doc_updates(name,workspace_id,canvas_id,subdoc_guid,data,created_at) VALUES (?,?,?,NULL,?,?)").run(canvasDocName(workspaceId, canvasId), workspaceId, canvasId, update, Date.now());
+    } finally { db.close(); }
+  }
+
+  it("finding 2: a created canvas's nodes are counted as the sync server stored them, in the undo's own transaction; a canvas that cannot be read so refuses as unavailable", async () => {
+    const id = uniq("cv_guard_stored").replace(/\W/g, "_");
+    const receipt = await asRun(async (r) => {
+      expect((await canvasesRoute.POST(req("/api/canvases", "POST", { id, title: "Run canvas" }, r))).status).toBe(201);
+    });
+    // The live document the route reads first is empty, but the server has stored a node since: refused, canvas kept.
+    const drawn = createCanvasDoc();
+    placeItem(drawn, { itemId: item(), itemKind: "image", x: 0, y: 0 }, "local-user");
+    storeOnServer(id, Y.encodeStateAsUpdate(drawn));
+    drawn.destroy();
+    const opens = peer.opens;
+    refused(await undo(receipt), receipt, { entity: "change", id: `canvas:${id}`, code: "dependents_added" });
+    expect(peer.opens).toBe(opens + 1);
+    expect(canvasIds()).toContain(id);
+    storeOnServer(id, null);
+
+    // The stored document is incomplete (an update whose earlier one is missing): it cannot tell, so it is unavailable.
+    const partial = createCanvasDoc();
+    placeItem(partial, { itemId: item(), itemKind: "image", x: 0, y: 0 }, "local-user");
+    const first = Y.encodeStateVector(partial);
+    placeItem(partial, { itemId: item(), itemKind: "image", x: 10, y: 0 }, "local-user");
+    storeOnServer(id, Y.encodeStateAsUpdate(partial, first));
+    partial.destroy();
+    const incomplete = await undo(receipt);
+    expect(incomplete.status).toBe(503);
+    expect(incomplete.body.errors[0]).toContain("the stored document is incomplete");
+    expect(canvasIds()).toContain(id);
+    storeOnServer(id, null);
+
+    // The canvas database cannot be read: nothing is undone or written, and it can be tried again.
+    const path = process.env.STASH_CANVAS_DB;
+    process.env.STASH_CANVAS_DB = join(dir, "missing", "canvas.db");
+    try {
+      const res = await undo(receipt);
+      expect(res.status).toBe(503);
+      expect(res.body).toMatchObject({ outcome: "unavailable", undone: false, retryable: true, canvasRestoreSent: false });
+      expect(res.body.errors[0]).toContain(`canvas ${id} could not be read as the sync server stored it`);
+      expect(receipts().get(receipt.id)?.undoneAt).toBeNull();
+      expect(canvasIds()).toContain(id);
+    } finally { process.env.STASH_CANVAS_DB = path; }
+
+    const res = await undo(receipt);
+    expect(res.status).toBe(200);
+    expect(canvasIds()).not.toContain(id);
   });
 });

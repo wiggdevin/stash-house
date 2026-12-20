@@ -4,7 +4,7 @@
 // confirms it. Undo restores through @stash/doc's guarded restore, checked against the sync server's own gate. The
 // canvas half of an undo is planned on a scratch copy first, so a refusal never writes to the document, and the real
 // document receives one update.
-import { getIdentityStore, getStore, hasCanvasDocument, type Store } from "@stash/data";
+import { getIdentityStore, getStore, hashCredentialToken, hasCanvasDocument, type Store } from "@stash/data";
 import { createCanvasDoc, nodeRemovalInverseProblem, parseNodeRemovalInverse, restoreRemovedNodes, SERVER, type LayerSourceItem, type NodeRemovalInverse, type NodeRestoreConflictCode, type UpdateCheckOptions } from "@stash/doc";
 import { CanvasAgentChangeSchema, CanvasRemovalClocksSchema, parseAgentChange, type CanvasAgentChange, type UndoConflict, type UndoConflictCode } from "@stash/schema";
 import * as Y from "yjs";
@@ -311,7 +311,8 @@ export function canvasRestoreGate(store: Store, canvasId: string): UpdateCheckOp
 }
 
 export class CanvasUnavailableError extends Error {
-  constructor(readonly code: "canvas-grant-unavailable" | "canvas-unreachable", message: string) { super(message); this.name = "CanvasUnavailableError"; }
+  /** `canvasId`: the canvas that could not be read, when it is not the receipt's own. */
+  constructor(readonly code: "canvas-grant-unavailable" | "canvas-unreachable", message: string, readonly canvasId?: string) { super(message); this.name = "CanvasUnavailableError"; }
 }
 
 export type CanvasGrant = { documentName: string; token: string };
@@ -342,7 +343,9 @@ function grantOrRefuse(mint: () => CanvasGrant): CanvasGrant {
 /**
  * Opens the canvas with a fresh grant, runs `fn` on the synced document, and waits for the server to confirm. A restore
  * opens it with `exact: "restores"`, so the sync server checks the restore against the state it was planned on and
- * refuses it, storing nothing, when the canvas changed since; that rejects here as an unconfirmed write.
+ * refuses it, storing nothing, when the canvas changed since; that rejects here as an unconfirmed write. A server that
+ * does not confirm it checks exact restores is sent nothing (canvas-peer.ts). The grant serves this one connection and
+ * is released once it is over, whatever the outcome, so a retried undo leaves no grants behind.
  */
 export async function withGrantedCanvas<T>(grant: () => CanvasGrant, fn: (doc: Y.Doc) => T, opts: { exact?: SyncExactMode } = {}): Promise<T> {
   const g = grant();
@@ -350,5 +353,15 @@ export async function withGrantedCanvas<T>(grant: () => CanvasGrant, fn: (doc: Y
   catch (e) {
     if (e instanceof CanvasPeerError) throw new CanvasUnavailableError("canvas-unreachable", `the canvas did not confirm the restore (${e.message})`);
     throw e;
-  }
+  } finally { releaseSyncGrantShim(g.token); }
+}
+
+/**
+ * LOCAL SHIM (Needs integrator): packages/data sync-grants.ts gets `releaseSyncGrant(store, token)`, which deletes the
+ * row of a grant whose one connection is over (mintSyncGrant stores its sha256 as token_hash; nothing references the
+ * row). A release that fails leaves the grant to expire with its five minutes; it never fails the undo.
+ */
+function releaseSyncGrantShim(token: string): void {
+  try { getIdentityStore().db.prepare("DELETE FROM sync_grants WHERE token_hash=?").run(hashCredentialToken(token)); }
+  catch { /* expires on its own */ }
 }

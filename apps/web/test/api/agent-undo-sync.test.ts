@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { ReceiptStore, getStore, removeSavesWithChange } from "@stash/data";
+import { ReceiptStore, getIdentityStore, getStore, removeSavesWithChange } from "@stash/data";
 import { addText, canvasDocName, createFrame, placeItem, removeNodesAutonomously, restoreRemovedNodes, setBounds, type NodeRemovalInverse } from "@stash/doc";
 import { FIXTURES } from "@stash/schema/fixtures";
 import type { AgentReceipt, StashItem } from "@stash/schema";
@@ -20,15 +20,18 @@ import { agentGlobals, recordRunChange, takeRunChanges, type LiveRun } from "@/a
 import { fixtureScope } from "../fixture-store";
 import { BASE, tempStore } from "../agent/server/helpers";
 
-const hooks = vi.hoisted(() => ({ afterTurn: null as null | (() => void), modes: [] as (string | null)[] }));
+const hooks = vi.hoisted(() => ({ afterTurn: null as null | (() => void), before: null as null | ((name: string) => Promise<void>), modes: [] as (string | null)[] }));
 vi.mock("@/agent-server/canvas-peer", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/agent-server/canvas-peer")>();
   return {
     ...real,
     // The real peer. The test only notes the mode each connection asks for, and runs its hook right after the route's
     // own turn on the synced document, once anything that turn wrote is on the socket.
-    withCanvasPeer: <T,>(name: string, fn: (doc: Y.Doc) => T, opts: Parameters<typeof real.withCanvasPeer>[2] = {}) => {
+    // `before` runs first, while nothing of this connection is open yet.
+    withCanvasPeer: async <T,>(name: string, fn: (doc: Y.Doc) => T, opts: Parameters<typeof real.withCanvasPeer>[2] = {}) => {
       hooks.modes.push(opts.exact ?? null);
+      const before = hooks.before;
+      if (before) await before(name);
       return real.withCanvasPeer(name, (doc) => {
         const out = fn(doc), after = hooks.afterTurn;
         hooks.afterTurn = null;
@@ -46,11 +49,27 @@ process.env.STASH_DATA_HOME = libDir;
 
 const { createHarness, setDefaultOrigins, settled, until } = await import("../../../sync/test/harness");
 const undoRoute = await import("@/app/api/agent/undo/route");
+const canvasesRoute = await import("@/app/api/canvases/route");
 setDefaultOrigins();
 const h = createHarness();
 let sync: Awaited<ReturnType<typeof h.start>>;
+
+/**
+ * The sync server's confirmation of an exact connection's mode (agreed with lane 2 for #6: a stateless
+ * "stash_exact_ok:<mode>" sent in beforeSync for sync step 1, so before the reply that syncs the peer). The server
+ * merged here (a082946) does not send it yet, so this test-only extension, run before the server's own hooks, stands
+ * in for it; with `server.confirms` false the server says nothing, as main's (which ignores the parameter) does.
+ */
+const server = { confirms: true as boolean | string };
+const confirmation = {
+  async beforeSync({ type, connection, context }: { type: number; connection: { sendStateless(payload: string): void }; context?: { exact?: string } }) {
+    if (type !== 0 || !context?.exact || server.confirms === false) return;
+    connection.sendStateless(`stash_exact_ok:${server.confirms === true ? context.exact : server.confirms}`);
+  },
+};
 beforeAll(async () => {
   sync = await h.start({ dbPath: join(dir, "canvas.db") });
+  (sync.hocuspocus.configuration.extensions as unknown[]).unshift(confirmation);
   process.env.STASH_SYNC_URL = `ws://127.0.0.1:${sync.port}`;
 }, 30_000);
 afterAll(async () => {
@@ -124,8 +143,11 @@ async function runRemoved(which: "item" | "layer") {
   return { canvasId, name, person, item, frame, layer, target, inverse: out.inverse as NodeRemovalInverse, saveId: save!.id, receipt: flush(run) };
 }
 
-beforeEach(() => { agentGlobals().runs.clear(); hooks.afterTurn = null; hooks.modes = []; });
-afterEach(() => { hooks.afterTurn = null; });
+beforeEach(() => { agentGlobals().runs.clear(); hooks.afterTurn = null; hooks.before = null; hooks.modes = []; server.confirms = true; });
+afterEach(() => { hooks.afterTurn = null; hooks.before = null; server.confirms = true; });
+
+/** Every sync grant row the store holds (the harness's own peers included). */
+const grantRows = () => (getIdentityStore().db.prepare("SELECT COUNT(*) AS n FROM sync_grants").get() as { n: number }).n;
 
 describe("agent undo through a real sync server's exact restores (Astra review of 1538ed1, blocker 3)", { timeout: 40_000 }, () => {
   it("an undisturbed restore arrives, and the receipt is undone", async () => {
@@ -182,5 +204,85 @@ describe("agent undo through a real sync server's exact restores (Astra review o
     expect([has(live(t.name), "artboards", t.layer), leftOf(live(t.name), t.frame)]).toEqual([false, left]);
     expect(store().getSave(t.saveId)).toBeNull();
     expect(receipts().get(t.receipt.id)?.undoneAt).toBeNull();
+  });
+});
+
+describe("review of 99d86ba", { timeout: 40_000 }, () => {
+  it("finding 1: a sync server that does not confirm exact restores (main's ignores the parameter) is sent nothing: 503, nothing undone, no grant left", async () => {
+    const t = await runRemoved("item");
+    const grants = grantRows(), state = sv(live(t.name));
+    let ran = 0;
+    // A server that says nothing, and one that confirms another mode than the one asked for.
+    for (const confirms of [false, "removals"]) {
+      server.confirms = confirms;
+      hooks.afterTurn = () => { ran++; };
+      const res = await post({ receiptId: t.receipt.id });
+      expect(res.status).toBe(503);
+      expect(res.body).toMatchObject({ outcome: "unavailable", undone: false, retryable: true, pending: false, canvasRestoreSent: false });
+      expect(res.body.errors[0]).toContain("the sync server did not confirm exact restores");
+    }
+    // The route's canvas turn never ran.
+    expect(ran).toBe(0);
+    expect(hooks.modes).toEqual(["restores", "restores"]);
+    expect(sv(live(t.name))).toBe(state);
+    expect(has(live(t.name), "artboards", t.item)).toBe(false);
+    expect(store().getSave(t.saveId)).toBeNull();
+    expect(receipts().get(t.receipt.id)?.undoneAt).toBeNull();
+    expect(receipts().undoPending(t.receipt.id)).toBeNull();
+    // The attempt's grant is gone with its connection.
+    expect(grantRows()).toBe(grants);
+
+    // A server that confirms: the same undo goes through, and leaves no grant either.
+    server.confirms = true;
+    hooks.afterTurn = null;
+    const again = await post({ receiptId: t.receipt.id });
+    expect(again.status).toBe(200);
+    expect(again.body).toMatchObject({ outcome: "undone", undone: true });
+    expect(has(live(t.name), "artboards", t.item)).toBe(true);
+    expect(store().getSave(t.saveId)).not.toBeNull();
+    expect(grantRows()).toBe(grants);
+  });
+
+  it("finding 2: a person's frame added to the first of two created canvases while the second is checked refuses the undo; both canvases and the frame stay", async () => {
+    const runId = nextRunId(), base = fixtureScope();
+    agentGlobals().runs.set(runId, { ...liveRunFor(runId, "unused"), scope: "library" });
+    const run = agentGlobals().runs.get(runId)!;
+    const [a, b] = [uniq("cv_undo_sync_made_a"), uniq("cv_undo_sync_made_b")].map((id) => id.replace(/\W/g, "_")) as [string, string];
+    for (const id of [a, b]) {
+      expect((await canvasesRoute.POST(req("/api/canvases", { id, title: "Run canvas" }, { "x-stash-agent-run": runId }))).status).toBe(201);
+    }
+    const receipt = flush(run);
+    expect(receipt.changes.map((c) => [c.action, c.canvasId])).toEqual([["create_canvas", a], ["create_canvas", b]]);
+    const nameA = canvasDocName(base.workspaceId, a), nameB = canvasDocName(base.workspaceId, b);
+    const person = await h.synced(sync.port, a, { docName: nameA });
+    let frame = "";
+    // The undo reads canvas a (empty), then canvas b; meanwhile the person draws a frame on a, and the server stores it.
+    hooks.before = async (name) => {
+      if (name !== nameB) return;
+      hooks.before = null;
+      frame = createFrame(person.doc, { makeType: "ad", presetId: "ad-square", x: 0, y: 0 }, PERSON);
+      await until(() => settled(person.provider) && has(live(nameA), "artboards", frame), "the person's frame stored");
+    };
+    const grants = grantRows();
+    const res = await post({ receiptId: receipt.id });
+    expect(frame).not.toBe("");
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ outcome: "refused", undone: false });
+    expect(res.body.conflicts).toContainEqual(expect.objectContaining({ entity: "change", id: `canvas:${a}`, code: "dependents_added" }));
+    expect(store().listCanvasSummaries().map((c) => c.id)).toEqual(expect.arrayContaining([a, b]));
+    expect(has(live(nameA), "artboards", frame)).toBe(true);
+    expect(receipts().get(receipt.id)?.undoneAt).toBeNull();
+    expect(grantRows()).toBe(grants);
+
+    // Once the person's frame is gone, both canvases go to the trash.
+    removeNodesAutonomously(person.doc, [frame], PERSON, own);
+    await until(() => settled(person.provider) && !has(live(nameA), "artboards", frame), "the frame removed");
+    const done = await post({ receiptId: receipt.id });
+    expect(done.status).toBe(200);
+    const left = store().listCanvasSummaries().map((c) => c.id);
+    expect([left.includes(a), left.includes(b)]).toEqual([false, false]);
+    // The sync server will not store the document of a canvas trashed while it was loaded (it stays in memory), so
+    // the canvases are put back before the server stops.
+    expect([store().restoreCanvas(a), store().restoreCanvas(b)]).toEqual([true, true]);
   });
 });

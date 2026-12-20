@@ -165,12 +165,37 @@ function undoDataChanges(store: Store, receipts: ReceiptStore, changes: readonly
       else errors.push(`could not undo ${labelOf(change)}`);
     } catch (e) {
       if (isUndoConflictError(e)) conflicts.push(...e.conflicts);
-      else if (isStoreAccessError(e)) throw e;
+      // A created canvas that cannot be read as the sync server stored it: unavailable, the whole undo rolled back.
+      else if (isStoreAccessError(e) || e instanceof CanvasUnavailableError) throw e;
       else errors.push(e instanceof Error ? e.message : `failed to undo ${labelOf(change)}`);
     }
   }
   if (errors.length > 0 || conflicts.length > 0) throw new UndoAbortedError(errors, conflicts.slice(0, 200));
-  return { restored: out, putBack: exact ? putBack : null };
+  return { restored: out, putBack: exact ? leftAsUndone(store, putBack) : null };
+}
+
+/**
+ * The put back chain with each row's `after`, on the first change (oldest first) that names it, set to the row as the
+ * whole undo left it: what putStoreHalfBack compares the store with. A revert can write a row that an earlier step
+ * named and its own change does not (undoing a merge stamps the target board again, after the step that reverted its
+ * rename), so that row is read once every change is reverted, never taken from the step that named it. The later
+ * changes that name a row keep their own `after`, which the replay checks the ordinary way, stamps aside.
+ */
+function leftAsUndone(store: Store, putBack: readonly StoreAgentChange[]): StoreAgentChange[] {
+  const seen = new Set<string>();
+  return putBack.map((change) => {
+    const now = rowsNow(store, change);
+    const rows = Object.fromEntries((Object.keys(change.rows) as (keyof RowDiffSet)[]).map((k) => {
+      const key = ROW_KEYS[k] as (row: unknown) => string;
+      return [k, change.rows[k].map((d, i) => {
+        const id = `${k}\u0000${key(d.after ?? d.before)}`;
+        if (seen.has(id)) return d;
+        seen.add(id);
+        return { ...d, after: now[k][i] ?? null };
+      })];
+    }));
+    return StoreAgentChangeSchema.parse({ ...change, rows });
+  });
 }
 
 /** Each table's row identity (@stash/schema), so a row touched by several changes of one chain is checked once. */
@@ -182,8 +207,8 @@ const ROW_KEYS: { [K in keyof RowDiffSet]: (row: NonNullable<RowDiffSet[K][numbe
  * Puts a reverted all-typed store half back from its pending record's `putBack`, oldest change first, in one
  * savepoint of the caller's transaction, so the receipt is whole and undoable again. Every change of the chain is
  * checked before any is replayed: each row any of them names must still be exactly what the undo left there, order key
- * and stamps included, which is the `after` of the first change (oldest first) that names it, since the undo wrote the
- * oldest change's rows last. A row a person changed since, even only moved, or put back by hand, refuses the whole put
+ * and stamps included, which is the `after` of the first change (oldest first) that names it (leftAsUndone read it once
+ * the whole undo was done). A row a person changed since, even only moved, or put back by hand, refuses the whole put
  * back: nothing is written, this returns false, and the store half stays undone and pending. Checking the whole chain
  * first means a row the chain moves through several states (a save moved, then deleted; a board renamed twice) is
  * judged by the one state people could see, never by a state in between. The replay then runs only the ordinary checks
@@ -275,6 +300,7 @@ async function undoReceipt(req: Request, store: Store, receipts: ReceiptStore, r
   } catch (e) {
     if (e instanceof DryRun) return previewOf(`Undo: ${receipt.summary}`, receipt.changes.length, null);
     if (e instanceof AlreadyUndone) return alreadyUndone(receipt.id);
+    if (e instanceof CanvasUnavailableError) return unavailable(preview, couldNot, receipt.changes.length, e.canvasId ?? receipt.id, e);
     if (!(e instanceof UndoAbortedError)) throw e;
     return preview ? previewOf(couldNot, receipt.changes.length, e) : refusal(e, couldNot);
   }
@@ -442,7 +468,7 @@ async function freshUndo(u: CanvasUndo): Promise<Response> {
     if (e instanceof Busy) return busy(u.couldNot);
     if (e instanceof UndoAbortedError) return u.preview ? previewOf(u.couldNot, count, e) : refusal(e, u.couldNot);
     const done = at.done;
-    if (!done) { if (e instanceof CanvasUnavailableError) return unavailable(u.preview, u.couldNot, count, u.canvasId, e); throw e; }
+    if (!done) { if (e instanceof CanvasUnavailableError) return unavailable(u.preview, u.couldNot, count, e.canvasId ?? u.canvasId, e); throw e; }
     // Nothing was sent: the receipt was marked in the transaction that committed.
     if (!done.pending) return undoneAnswer(u, done.data.restored, planSummary(u.canvasId, done.plan));
     // The store half and its pending record committed; the update may or may not have reached the server. Anything

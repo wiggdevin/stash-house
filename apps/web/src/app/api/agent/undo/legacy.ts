@@ -9,6 +9,7 @@ import {
   ChromeStore, ComponentStore, PickStore, UndoConflictError, readCanvasPickRows, readItemPickRows, readItemRow, type ReceiptStore, type Store, type TrashEntry,
 } from "@stash/data";
 import { CanvasChromeConfigSchema, ComponentArtifactSchema, ComponentRuntimeSchema, StashItemSchema, type ComponentArtifact, type UndoConflict } from "@stash/schema";
+import { storedCanvasNodeCount } from "./stored-canvas";
 
 const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
 /** JSON with object keys sorted, so two equal configs compare equal whatever their key order. */
@@ -245,9 +246,11 @@ function restorePayload(store: Store, entry: TrashEntry): unknown {
 /**
  * Undoes an agent's canvas create: the canvas goes to the trash (a soft delete, like the person's own delete, so its
  * id, document and makes stay and it can be put back exactly). Only for a canvas that holds nothing the run could
- * not account for: refused, with nothing written, when it was renamed since or holds makes or picks. Its document lives
- * on the sync server; the route reads it before this runs and refuses any canvas that holds a node (createdCanvases
- * in route.ts), since the store cannot tell the run's nodes from a person's.
+ * not account for: refused, with nothing written, when it was renamed since or holds makes, picks or any node, since
+ * the store cannot tell the run's nodes from a person's. Its nodes are counted here, in the caller's store transaction,
+ * as the sync server stored them (stored-canvas.ts), so the count holds through the delete: a node a person adds while
+ * the route checks another canvas is counted, and one added after the delete commits is refused by the server. The
+ * route's earlier read of the live document (createdCanvasCheck in route.ts) only answers sooner.
  */
 function undoCanvasCreate(store: Store, receipts: ReceiptStore, canvasId: string, title: string): unknown {
   const live = liveCanvas(store, canvasId);
@@ -257,6 +260,10 @@ function undoCanvasCreate(store: Store, receipts: ReceiptStore, canvasId: string
   if (live.makes + picks > 0) {
     const what = [live.makes && plural(live.makes, "make"), picks && plural(picks, "pick")].filter(Boolean).join(" and ");
     throw refuse("change", `canvas:${canvasId}`, "dependents_added", `canvas ${canvasId} has ${what} added after the run`);
+  }
+  const nodes = storedCanvasNodeCount(store.scope.workspaceId, canvasId);
+  if (nodes > 0) {
+    throw refuse("change", `canvas:${canvasId}`, "dependents_added", `canvas ${canvasId} holds ${plural(nodes, "node")}, and the run's own cannot be told from a person's, so its creation is not undone`);
   }
   if (!store.deleteCanvas(canvasId)) return null;
   const trash = receipts.trashEntity("canvas", canvasId, { id: live.id, title: live.title, createdAt: live.createdAt });

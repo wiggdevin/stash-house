@@ -13,8 +13,8 @@ import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import {
-  ComponentStore, ReceiptStore, addSavesWithChange, agentChangeMarks, clearAgentChangeMarks, getStore, moveSaveWithChange, readBoardRow, readSaveRow,
-  removeSavesWithChange, revertAgentChange, updateBoardWithChange,
+  ComponentStore, ReceiptStore, addSavesWithChange, agentChangeMarks, clearAgentChangeMarks, getStore, mergeBoardsWithChange, moveSaveWithChange, readBoardRow,
+  readSaveRow, removeSavesWithChange, revertAgentChange, updateBoardWithChange,
 } from "@stash/data";
 import { addLayer, createCanvasDoc, createFrame, groupNodes, moveBy, placeItem, removeNodesAutonomously, restoreRemovedNodes, setBounds, setGroup, type NodeRemovalInverse, type NodeRestoreConflictCode } from "@stash/doc";
 import { FIXTURES } from "@stash/schema/fixtures";
@@ -35,6 +35,21 @@ const { docs, peer } = vi.hoisted(() => ({
     modes: [] as (string | null)[],
   },
 }));
+/**
+ * With `apart` set, each store revert starts on a later millisecond than the last, as the second of two reverts does
+ * when the first is slow (a merge of 70 saves): the stamps each writes then differ.
+ */
+const clock = vi.hoisted(() => ({ apart: false }));
+vi.mock("@stash/data", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@stash/data")>();
+  return {
+    ...real,
+    revertAgentChange: (...args: Parameters<typeof real.revertAgentChange>) => {
+      if (clock.apart) { const t = Date.now(); while (Date.now() <= t) { /* the next millisecond */ } }
+      return real.revertAgentChange(...args);
+    },
+  };
+});
 vi.mock("@/agent-server/canvas-peer", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/agent-server/canvas-peer")>();
   const { createCanvasDoc: fresh } = await import("@stash/doc");
@@ -1557,4 +1572,40 @@ describe("Astra review of 853672e, item 4: a receipt that removed nodes from a c
       }
     });
   }
+});
+
+describe("review of 99d86ba", () => {
+  it("finding 3: a merge and then a rename of its target are put back whole after a refused resume; the merge revert's own restamp of the target is not a person's edit", async () => {
+    const { frame, layer } = frameWithLayer();
+    const ids = Array.from({ length: 70 }, (_, i) => `fx-undo-merge-${i}`);
+    for (const id of ids) putImage(id);
+    const target = store().createBoard({ title: uniq("Merge target") }).id, source = store().createBoard({ title: uniq("Merge source") }).id;
+    store().addSaves(source, ids);
+    const runId = nextRunId(), run = liveRunFor(runId), title = uniq("Merged and renamed");
+    expect(recordRunChange(runId, mergeBoardsWithChange(store(), target, { sourceIds: [source], deleteSources: true }).change, "Merged boards")).toBe(true);
+    expect(recordRunChange(runId, updateBoardWithChange(store(), target, { title })!.change, "Renamed a board")).toBe(true);
+    expect((await record(runId, removeAsAgent([layer]))).status).toBe(200);
+    const receipt = flush(run);
+    clock.apart = true;
+    try {
+      // The rename is reverted first, then the merge, which stamps the target once more.
+      peer.script = ["drop", "down"];
+      expect((await undo({ receiptId: receipt.id })).body).toMatchObject({ outcome: "pending", unconfirmedNodeIds: [layer] });
+      expect(store().listSaves(source)).toHaveLength(70);
+      expect(readBoardRow(store(), target)!.title).not.toBe(title);
+      editDoc((d) => setBounds(d, frame, { left: leftOf(frame) + 30 }, "local-user"));
+      const state = stateOf();
+
+      const res = await undo({ receiptId: receipt.id });
+      expect(res.status).toBe(409);
+      expect(res.body).toMatchObject({ outcome: "refused", pending: false, undone: false });
+      expect(res.body.conflicts[0]).toMatchObject({ id: layer, code: "changed" });
+      expect(readBoardRow(store(), target)!.title).toBe(title);
+      expect(readBoardRow(store(), source)).toBeNull();
+      expect(store().listSaves(target)).toHaveLength(70);
+      expect(stateOf()).toBe(state);
+      expect(receipts().get(receipt.id)?.undoneAt).toBeNull();
+      expect(pendingOf(receipt.id)).toBeNull();
+    } finally { clock.apart = false; }
+  });
 });
