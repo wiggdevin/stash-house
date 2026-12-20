@@ -30,7 +30,7 @@ const { fixtureScope } = await import("../../fixture-store");
 const { tempStore } = await import("../server/helpers");
 const {
   agentIdentity, apiPortProblems, apiRouter, bounded, hookBudget, idRoute, paramRoute, plainRoute, runGuard, scriptedCli, scriptResults, SERVER_STOP_MS,
-  SETTLE_JOBS_MS, sleep, startSyncHttpOwnPort, stopBudget, syntheticLibrary, toolJson, waitFor, writeScript,
+  SETTLE_JOBS_MS, startSyncHttpOwnPort, stopBudget, syntheticLibrary, toolJson, waitFor, writeScript,
 } = await import("./harness");
 const { withFixtureDoc } = await import("../../../../sync/test/fixture");
 
@@ -178,12 +178,13 @@ type Query = typeof import("@tanstack/react-query");
 type ChatStore = typeof import("@/agent-ui/store");
 let QueryClient!: Query["QueryClient"], QueryClientProvider!: Query["QueryClientProvider"];
 let act!: Rtl["act"], cleanup!: Rtl["cleanup"], fireEvent!: Rtl["fireEvent"], render!: Rtl["render"], screen!: Rtl["screen"], within!: Rtl["within"];
+let rtlWaitFor!: Rtl["waitFor"];
 let __resetAgentStores!: ChatStore["__resetAgentStores"], getSession!: ChatStore["getSession"], openThread!: ChatStore["openThread"];
 let sendChat!: ChatStore["sendChat"], useChatSession!: ChatStore["useChatSession"];
 let TurnView!: typeof import("@/agent-ui/ChatPanel")["TurnView"];
 async function loadPage() {
   ({ QueryClient, QueryClientProvider } = await import("@tanstack/react-query"));
-  ({ act, cleanup, fireEvent, render, screen, within } = await import("@testing-library/react"));
+  ({ act, cleanup, fireEvent, render, screen, within, waitFor: rtlWaitFor } = await import("@testing-library/react"));
   ({ __resetAgentStores, getSession, openThread, sendChat, useChatSession } = await import("@/agent-ui/store"));
   ({ TurnView } = await import("@/agent-ui/ChatPanel"));
 }
@@ -324,9 +325,11 @@ describe("lane 8 S2 on the research grid: live, placed, retried, isolated, reloa
     window.history.replaceState({}, "", "/w/lane8-other/");
     hold.release();
     await waitFor("the held save to land in the library", () => researchItems().some((i) => i.provenance.sourceUrl === A.url));
-    await act(async () => { await sleep(100); });
-    expect(within(grid()).queryByText("Working…")).toBeNull();
-    expect(within(grid()).getByText("0 selected")).toBeTruthy();
+    // The page drops the stale operation once the save answers: wait for that reset in the DOM, not for a set time.
+    await rtlWaitFor(() => {
+      expect(within(grid()).queryByText("Working…")).toBeNull();
+      expect(within(grid()).getByText("0 selected")).toBeTruthy();
+    });
     expect(within(grid()).queryByText("Placed")).toBeNull();
     expect(since(mark)).toEqual([]);
     expect(page.filter((r) => r.url.startsWith("/api/w/") || r.url.startsWith("/api/canvases"))).toEqual([]);
