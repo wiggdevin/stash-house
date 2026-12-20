@@ -72,12 +72,30 @@ behaviour:
   "isolated test ports unavailable". `reserveTestPort` now waits 90 s instead of 30 s.
 - The review of 97cc558 (four navigation warnings) and the Chromium recheck at 97cc558 (two
   more), each with a test that fails on 97cc558. Proof of the person's navigation is now only
-  a trusted press that starts one: a primary click without modifiers, or Enter or Space, on a
-  same-origin link in this tab, or a GET form submit, bound to the first navigation request
+  a trusted press that starts one: a primary click without modifiers on a same-origin link in
+  this tab (Enter on a link sends one), or a GET form submit, bound to the first navigation request
   to that address after the push (the press may come before it). Bare keys, clicks on other
   controls, hotkeys and every script-dispatched event (the bridge's and the canvas's preview
   input) count for nothing, so such cases keep the slow answer. Expiry outranks a newer
-  command. A push the server redirects lands at the redirect's address, and one whose page
-  replaces its own address on the same path has landed too: both ack `ok` at once with the
-  real location. The person's back or forward drops a pending push as it starts, not when
-  Next commits the restore.
+  command. The person's back or forward drops a pending push as it starts, not when Next
+  commits the restore.
+- The review of 2d841a9 (three blockers, three warnings), each fix with a test that fails at
+  2d841a9. The bridge never reports a success it cannot prove: a redirect or a rewrite is
+  never `ok`. A push whose own page request the server redirects, once Next commits the page
+  there, fails at once with the new reason `redirected` and the address it went to. The
+  response is bound to the push that sent the request; two pushes to one address with both
+  requests outstanding bind neither, and Next's replay of a redirected request (redirected
+  again or not) stays bound to its push. A landed push whose page then commits another
+  address before the check passes fails at once as `navigation_mismatch` with `drifted`; a
+  commit at the same address changes nothing. Fragment and modal checks apply to every
+  success. A key alone (Space) is no longer evidence of the person's navigation, and the
+  test-only `__asPersonEvent` does nothing outside `NODE_ENV=test`.
+- Known follow-up (review of 2d841a9, warning 4): after the person's back drops a push at
+  once, Next's restore is still pending, and the bridge keeps it as the next commit's cause.
+  Repro: /b/a, then /b/b, restore delay 400 ms; push /b/x with 1,200 ms latency; go back; as
+  the first ack arrives, navigate to /b/a with a 40 ms router and a 260 ms budget. Next shows
+  /b/a, but the bridge answers `navigation_mismatch` with the push `discarded` and makes one
+  discard write. Waiting for the restore first, or pushing /b/c, succeeds. Fix: retire the
+  pending restore when a newer navigation replaces it, or hold a same-address follow-up until
+  the restore commits. Left out because it changes restore bookkeeping beyond this review's
+  scope; it is a false failure, not a false success.
