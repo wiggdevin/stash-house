@@ -202,12 +202,13 @@ function runningJob(track: (fn: () => unknown) => void) {
 const LOOKUP_UNAVAILABLE = "Canvas item lookup unavailable";
 const imageAt = (id: string, path: string, more: Partial<LayerSourceItem> = {}): LayerSourceItem => ({ id, kind: "image", payload: { media: { root: "library", path } }, ...more });
 /** A frame with a layer of item `itemId` (its media at `path`) and an item node of the same item, in one update. */
-function layerAndNode(doc: Y.Doc, itemId: string, path: string) {
+function layerAndNode(doc: Y.Doc, itemId: string, path: string, first: "layer" | "node" = "layer") {
   let layer = "", node = "";
   doc.transact(() => {
+    if (first === "node") node = ops.placeItem(doc, { itemId, itemKind: "image", x: 2000, y: 0 }, U);
     const f = createFrame(doc, { makeType: "ad", presetId: "ad-square", x: 0, y: 0 }, U);
     layer = addLayer(doc, { frameId: f, itemId, itemKind: "image", media: { root: "library", path }, mediaKind: "image", x: 0, y: 0, width: 100, height: 100 }, U);
-    node = ops.placeItem(doc, { itemId, itemKind: "image", x: 2000, y: 0 }, U);
+    if (first === "layer") node = ops.placeItem(doc, { itemId, itemKind: "image", x: 2000, y: 0 }, U);
   }, U);
   return { layer, node };
 }
@@ -230,6 +231,22 @@ describe("review of e44987f: one read per item, compared where the update is sto
     const held = (d: Y.Doc | undefined) => [art(d, t.layer), art(d, t.node)];
     expect(held(liveDoc(s, name))).toEqual([undefined, undefined]);
     expect(readStoredDoc(s.db, name, held)).toEqual([undefined, undefined]);
+  });
+
+  // Each binding keeps what it read of the item, whichever the check reaches first: here the item node (it reads the
+  // kind) before the layer (it reads the media), and the media changes between the check and the store.
+  it("refuses a change to the layer's media when the check reaches the item node of the same item first", async () => {
+    const store = itemStore([imageAt("first", "media/a.jpg")]);
+    store.changeAfterRead.set("first", imageAt("first", "media/b.jpg"));
+    const s = await h.start({ resolveItem: store.resolveItem }), canvasId = "bound-node-first", name = canvasDocName("personal", canvasId);
+    const p = await h.synced(s.port, canvasId);
+    const t = layerAndNode(p.doc, "first", "media/a.jpg", "node");
+    await until(() => p.closes.length > 0, "the refusal");
+    p.provider.destroy();
+    expect(p.closes).toEqual([UPDATE_REFUSED_REASON]);
+    expect(store.reads.filter((r) => r.id === "first").map((r) => r.inTransaction)).toEqual([false, true]);
+    await pause(200);
+    expect(readStoredDoc(s.db, name, (d) => [art(d, t.layer), art(d, t.node)])).toEqual([undefined, undefined]);
   });
 
   // Warning 1: a change to a field no binding reads (the title, here) no longer refuses a valid placement.

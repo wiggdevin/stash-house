@@ -3,7 +3,7 @@ import { createDecoder, readVarString, readVarUint } from "lib0/decoding";
 import * as Y from "yjs";
 import {
   EXACT_BASE_PREFIX, EXACT_PARAM, EXACT_REFUSED_CODE, EXACT_REMOVALS, EXACT_RESTORES, RESTORE_REFUSED_REASON, STALE_REMOVAL_REASON,
-  BOX_KEYS, exactConfirmedMessage, groupIsFit, initDoc, parentIndex, readExactBase, readRestoreBasis, refitGroups, RESTORE_BASIS_KEY, updateProblem,
+  BOX_KEYS, exactConfirmedMessage, groupIsFit, initDoc, parentIndex, readExactBase, readRestoreBasis, refitGroups, RESTORE_BASIS_KEY, setGroupBox, updateProblem,
   itemUseView, parseDocumentName, UPDATE_REFUSED_REASON,
   type DocumentIdentity, type ExactWrites, type ItemUse, type LayerSourceItem,
 } from "@stash/doc";
@@ -947,19 +947,21 @@ function groupsAbove(docs: Y.Doc[], id: string): string[] {
  * neither. For an auto-fit, unlocked group of the merged canvas that is not exactly fit, the update refits it when:
  * - it moves or resizes a member and writes no box for the group: on one client that move fits the group (an older
  *   page's Undo, which writes no box, included); or
- * - it writes the group's box (a fit, a size set by hand, or the group made) and the group holds a change the writer had
- *   not seen (`known`, see beforeSync), and either the group was exactly fit before the update or the update also
- *   changes its members: the unseen edit then came first, and the writer's own edit, a fit, comes after it.
- * Otherwise the box the merge keeps is the one the sequence gives (a size set by hand and seen, or kept over a change of
- * members alone). The refit is made on a copy with the update applied, passes the same gate as any update, is stored
- * before the update is acknowledged and goes out to every connection after it. Null when no group needs it or anything
- * about it fails: the peer's update is never refused for it. The copy is made only when the update moves a member of a
- * group off an exact fit without its box, or writes a box while the canvas holds a change the writer had not seen.
+ * - it writes the group's box and changes or moves its members (a fit) while the group holds a change the writer had
+ *   not seen (`known`, see beforeSync): the unseen edit came first, and the writer's own edit, a fit, comes after it.
+ * An update that writes the group's box and nothing of its members is a size set by hand (or an Undo or Redo of one):
+ * where the group holds an unseen change, it comes after that change, so its values are written again wherever Yjs kept
+ * the other writer's value at the same key (setGroupBox); the group is not refit. Otherwise the box the merge keeps is
+ * the one the sequence gives (a size set by hand and seen, or kept over a change of members alone). The write is made
+ * on a copy with the update applied, passes the same gate as any update, is stored before the update is acknowledged
+ * and goes out to every connection after it. Null when no group needs it or anything about it fails: the peer's update
+ * is never refused for it. The copy is made only when the update moves a member of a group off an exact fit without
+ * its box, or writes a box while the canvas holds a change the writer had not seen.
  */
 function groupRefit(rt: Runtime, ctx: Context, live: Y.Doc, update: Uint8Array, decoded: Decoded, knownOf: () => Clocks): Uint8Array | null {
   if (ctx.observe === true || ctx.identity.subdocGuid !== null) return null;
   if ((!hasAutoFitGroup(live) && !mayAddAutoFit(live, decoded)) || !mayChangeGroup(live, decoded)) return null;
-  const w = canvasWrites(live, decoded), liveIndex = parentIndex(live), sections = live.getMap("sections");
+  const w = canvasWrites(live, decoded), liveIndex = parentIndex(live);
   const autoFit = (d: Y.Doc, sid: string) => { const g = d.getMap("sections").get(sid); return g instanceof Y.Map && g.get("autoFitEnabled") === true && g.get("locked") !== true; };
   // The first case, read on the canvas with the update's own values in place: a move inside the fit writes no box and
   // leaves the group fit, so a drag inside a group makes no copy.
@@ -997,12 +999,16 @@ function groupRefit(rt: Runtime, ctx: Context, live: Y.Doc, update: Uint8Array, 
       for (const e of unseenNow().keys()) for (const g of groupsAbove([merged, live], idOf(e))) heldBack.add(g);
       return heldBack;
     };
-    const liveFit = (g: string) => !autoFit(live, g) || !sections.has(g) || groupIsFit(live, g, liveIndex);
     const stale = [...touched].filter(([g, t]) => autoFit(merged, g) && !groupIsFit(merged, g, mergedIndex)
-      && ((t.geom && !t.box) || (t.box && unseenGroups().has(g) && (liveFit(g) || t.members)))).map(([g]) => g);
-    if (!stale.length) return null;
+      && ((t.geom && !t.box) || (t.box && t.members && unseenGroups().has(g)))).map(([g]) => g);
+    // A size set by hand (or its Undo or Redo): the update writes the group's box and nothing of its members. It comes
+    // after the unseen edit, so its values stand where Yjs kept the other writer's (a fit made at the same time).
+    const mergedSections = merged.getMap("sections");
+    const handSized = [...touched].filter(([g, t]) => t.box && !t.members && !t.geom && autoFit(merged, g) && unseenGroups().has(g)
+      && [...(w.box.get(`sections/${g}`) ?? [])].some(([k, v]) => (mergedSections.get(g) as Y.Map<unknown>).get(k) !== v)).map(([g]) => g);
+    if (!stale.length && !handSized.length) return null;
     Y.applyUpdate(work, Y.encodeStateAsUpdate(merged));
-    const { delta } = captureUpdates(work, () => refitGroups(work, "server", stale));
+    const { delta } = captureUpdates(work, () => { for (const g of handSized) setGroupBox(work, "server", g, w.box.get(`sections/${g}`)!); refitGroups(work, "server", stale); });
     if (!delta) return null;
     append(rt, ctx, delta, verifyUpdate(rt, ctx, merged, delta));
     return delta;

@@ -568,6 +568,7 @@ async function onlineThenOffline(s: SyncServerHandle, canvasId: string, build: B
 }
 type Race = { title: string; build: Build; online: [Who, Op]; offline: [Who, Op] };
 const xzy = row("xzy", [0, 1000, 5000], 3), xz = row("xz", [0, 1000], 2), xzw = row("xzw", [0, 1000, 3000], 2), xyz = row("xzy", [0, 1000, 500], 2);
+const xzwq = row("xzwq", [0, 1000, 3000, 6000], 2);
 const RACES_J: Race[] = [
   // Blocker 1: B offline moves X to -4000; A removes Y, or takes it out of the group.
   { title: "B offline moves X to -4000, A removes Y", build: xzy, online: ["A", (d, n, o) => ops.deleteNodes(d, [n.y!], o)], offline: ["B", (d, n, o) => moveBy(d, [n.x!], -4000, 0, o)] },
@@ -580,6 +581,15 @@ const RACES_J: Race[] = [
   { title: "B offline places a new item at 3000 in the group, A moves X to -1000", build: xz, online: ["A", (d, n, o) => moveBy(d, [n.x!], -1000, 0, o)], offline: ["B", (d, n, o) => setGroup(d, [ops.placeItem(d, { itemId: "w", itemKind: "image", x: 3000, y: 0 }, o)], n.g, o)] },
   { title: "B offline adds W at 3000, A sizes the group to 1300 by hand", build: xzw, online: ["A", (d, n, o) => setBounds(d, n.g, { width: 1300 }, o)], offline: ["B", (d, n, o) => setGroup(d, [n.w!], n.g, o)] },
   { title: "B offline adds W at 3000, A sizes the group to 50 by hand", build: xzw, online: ["A", (d, n, o) => setBounds(d, n.g, { width: 50 }, o)], offline: ["B", (d, n, o) => setGroup(d, [n.w!], n.g, o)] },
+  // A size set by hand offline while the other person moves a member, or sizes the group too: the size set last stands
+  // (found by round J's own mutation run: the server refit it away, or kept the other person's value when theirs won).
+  { title: "A moves X to -1000, B offline sizes the group to 1300 by hand", build: xz, online: ["A", (d, n, o) => moveBy(d, [n.x!], -1000, 0, o)], offline: ["B", (d, n, o) => setBounds(d, n.g, { width: 1300 }, o)] },
+  { title: "A moves X to -1000, B offline sizes the group to 50 by hand", build: xz, online: ["A", (d, n, o) => moveBy(d, [n.x!], -1000, 0, o)], offline: ["B", (d, n, o) => setBounds(d, n.g, { width: 50 }, o)] },
+  { title: "A sizes the group to 1300 by hand, B offline sizes it to 50", build: xz, online: ["A", (d, n, o) => setBounds(d, n.g, { width: 1300 }, o)], offline: ["B", (d, n, o) => setBounds(d, n.g, { width: 50 }, o)] },
+  // A change the writer had not seen outside the group does not refit it.
+  { title: "B offline adds W at 3000 and sizes the group to 1300 by hand, A moves an item outside the group", build: xzwq, online: ["A", (d, n, o) => moveBy(d, [n.q!], 1000, 0, o)], offline: ["B", (d, n, o) => { setGroup(d, [n.w!], n.g, o); setBounds(d, n.g, { width: 1300 }, o); }] },
+  // A member taken out while the other person moves it.
+  { title: "A moves X to -1000, B offline takes X out of the group", build: xzy, online: ["A", (d, n, o) => moveBy(d, [n.x!], -1000, 0, o)], offline: ["B", (d, n, o) => setGroup(d, [n.x!], null, o)] },
 ];
 
 describe("review of e44987f: the stored size equals the single-client sequence", { timeout: 70_000 }, () => {
