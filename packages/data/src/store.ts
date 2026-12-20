@@ -29,58 +29,144 @@ function markReady(db: DatabaseSync, ready: WeakSet<DatabaseSync>): void {
   PENDING_READY.set(db, [...(PENDING_READY.get(db) ?? []), { ready, depth }]);
 }
 
-/**
- * The error with which SQLite rolled back, on its own, a transaction this module opened (disk full: SQLITE_FULL, and
- * other I/O errors), noticed inside a nested level. The levels around it are still running; they end by throwing it.
- */
-const LOST = new WeakMap<DatabaseSync, unknown>();
+const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 /**
- * SQLite rolled the whole transaction back by itself under nested level `depth`. Whatever the levels around it still
- * run must not commit statement by statement, so they get a transaction again (with their savepoints) that only
- * rolls back: they end by throwing the error that lost the first one. Nothing made in the lost one exists any more.
+ * SQLite rolled back, by itself, a transaction runInTransaction opened (disk full or another I/O error, a trigger's
+ * RAISE(ROLLBACK)), and the error that did it never reached the wrapper: the code inside caught it. Nothing in the
+ * transaction was saved.
  */
-function holdLostTransaction(db: DatabaseSync, depth: number, error: unknown): void {
-  if (!LOST.has(db)) LOST.set(db, error);
-  try {
-    // Deferred: it takes no lock, so it cannot fail on a busy database, and it never commits anyway.
-    db.exec("BEGIN");
-    for (let d = 1; d < depth; d++) db.exec(`SAVEPOINT stash_sp_${d}`);
-  } catch { /* the levels around still throw the error instead of committing */ }
+export class TransactionLostError extends Error {
+  readonly code = "ERR_STASH_TRANSACTION_LOST";
+  constructor() {
+    super("SQLite rolled the transaction back before it ended (disk full, an I/O error or a trigger), so nothing in it was saved");
+    this.name = "TransactionLostError";
+  }
 }
 
 /**
- * Runs `fn` in a transaction, or in a savepoint inside one this module opened, and commits or releases it. When `fn`
- * throws, the transaction or savepoint rolls back and the error is thrown as it was. When SQLite has already rolled
- * the transaction back by itself (disk full), no second rollback runs (it would fail and hide that error). Inside a
- * nested level the levels around it then end by throwing that same error, even if they caught it, and nothing they
- * write after it commits.
+ * Rolling back a transaction or one of its levels failed twice. `cause` is the error that made it roll back, and
+ * `rollbackError` the rollback's own. Nothing in the transaction commits.
+ */
+export class TransactionRollbackError extends Error {
+  readonly code = "ERR_STASH_ROLLBACK_FAILED";
+  readonly rollbackError: unknown;
+  constructor(error: unknown, rollbackError: unknown) {
+    super(`rolling back failed (${messageOf(rollbackError)}) after: ${messageOf(error)}`, { cause: error });
+    this.name = "TransactionRollbackError";
+    this.rollbackError = rollbackError;
+  }
+}
+
+/**
+ * The error every running level of a transaction runInTransaction opened must end with, because nothing in that
+ * transaction may commit any more: SQLite rolled it back by itself, or a level's rollback failed. Set by whoever
+ * notices first, and cleared when the outermost level ends.
+ */
+const DOOMED = new WeakMap<DatabaseSync, unknown>();
+/** Connections whose failed transaction could not be rolled back: rolled back before anything else runs outside a level. */
+const STUCK = new WeakSet<DatabaseSync>();
+
+/**
+ * Nothing in the transaction the running levels opened may commit any more; they all end by throwing the first error
+ * recorded here. If SQLite already ended the transaction, the levels get a deferred one that only rolls back, so what
+ * they still write cannot commit statement by statement (deferred takes no lock, so it cannot fail on a busy database).
+ */
+function doom(db: DatabaseSync, error: unknown): unknown {
+  if (!DOOMED.has(db)) DOOMED.set(db, error);
+  PENDING_READY.delete(db);
+  if (!db.isTransaction) { try { db.exec("BEGIN"); } catch { /* the store's own statements still refuse to run */ } }
+  return DOOMED.get(db);
+}
+
+/**
+ * Before a statement or a new level: inside the levels runInTransaction runs, throws once their transaction is doomed
+ * or gone (SQLite rolled it back and the code that saw the error caught it). Outside them, first rolls back a
+ * transaction a failed rollback left open.
+ */
+function assertTransactionUsable(db: DatabaseSync): void {
+  if ((TX_DEPTH.get(db) ?? 0) === 0) {
+    if (STUCK.has(db)) { if (db.isTransaction) db.exec("ROLLBACK"); STUCK.delete(db); }
+    return;
+  }
+  if (DOOMED.has(db)) throw DOOMED.get(db);
+  if (!db.isTransaction) throw doom(db, new TransactionLostError());
+}
+
+/** Runs one statement of the store: refused in a doomed transaction, and one that loses the transaction dooms it with its own error. */
+function runStatement<T>(db: DatabaseSync, run: () => T): T {
+  assertTransactionUsable(db);
+  try { return run(); }
+  catch (e) { throw (TX_DEPTH.get(db) ?? 0) > 0 && !db.isTransaction ? doom(db, e) : e; }
+}
+
+/** Runs a rollback, once more if it fails while the transaction is still open. Returns the error of the second failure. */
+function rollBack(db: DatabaseSync, sql: string): unknown {
+  let error: unknown;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try { db.exec(sql); return undefined; } catch (e) { error = e; if (!db.isTransaction) return undefined; }
+  }
+  return error;
+}
+
+/** Level `depth` (1 and up) failed with `e`: rolls back its savepoint, or dooms the transaction. Returns the error to throw. */
+function endFailedLevel(db: DatabaseSync, depth: number, name: string, e: unknown): unknown {
+  if (!DOOMED.has(db)) {
+    if (!db.isTransaction) return doom(db, e);
+    const failed = rollBack(db, `ROLLBACK TO ${name}; RELEASE ${name}`);
+    if (!db.isTransaction) return doom(db, e);
+    if (failed !== undefined) return doom(db, new TransactionRollbackError(e, failed));
+  }
+  if (DOOMED.has(db)) return DOOMED.get(db);
+  // Tables made in the savepoint no longer exist.
+  const kept = (PENDING_READY.get(db) ?? []).filter((p) => p.depth <= depth);
+  if (kept.length) PENDING_READY.set(db, kept); else PENDING_READY.delete(db);
+  return e;
+}
+
+/** The outermost level failed with `e`: rolls the transaction back. Returns the error to throw. */
+function endFailedTransaction(db: DatabaseSync, e: unknown): unknown {
+  const error = DOOMED.has(db) ? DOOMED.get(db) : e;
+  PENDING_READY.delete(db);
+  if (!db.isTransaction) return error;
+  const failed = rollBack(db, "ROLLBACK");
+  if (failed === undefined || !db.isTransaction) return error;
+  STUCK.add(db);
+  return new TransactionRollbackError(error, failed);
+}
+
+/**
+ * Runs `fn` in a transaction, or in a savepoint inside one this module opened, and commits or releases it.
+ *
+ * - When `fn` throws, its level rolls back and the error is thrown as it was, so a storage error keeps its `errcode`.
+ * - A rollback that fails is run once more. If it fails again, the error is a TransactionRollbackError (its `cause` is
+ *   the original error). Nothing in the transaction commits: a level's failure dooms the transaction, and the
+ *   outermost level's leaves it open only until the next transaction or store statement rolls it back.
+ * - SQLite may roll the whole transaction back by itself (disk full). No second rollback runs then. Whoever notices
+ *   first (a level's end, a new level, a store statement) dooms the transaction: from then on every new level and
+ *   store statement inside it is refused, what is still written goes into a transaction that only rolls back, and
+ *   every level ends by throwing the error that lost it, even a level that caught it. When the code that saw that
+ *   error caught it, the error is a TransactionLostError instead.
+ * - Writes made straight on the connection, not through the store, between SQLite's rollback and the moment it is
+ *   noticed commit on their own: no wrapper sees them.
  */
 export function runInTransaction<T>(db: DatabaseSync, fn: () => T): T {
   const depth = TX_DEPTH.get(db) ?? 0, name = `stash_sp_${depth}`;
-  if (depth > 0 && LOST.has(db)) throw LOST.get(db);
+  assertTransactionUsable(db);
   db.exec(depth === 0 ? "BEGIN IMMEDIATE" : `SAVEPOINT ${name}`);
   TX_DEPTH.set(db, depth + 1);
   try {
     const out = fn();
     if (out instanceof Promise) throw new Error("transaction callbacks must be synchronous");
-    // `fn` caught the error that lost the transaction around it: what it wrote since must not commit either.
-    if (LOST.has(db)) throw LOST.get(db);
+    assertTransactionUsable(db);
     db.exec(depth === 0 ? "COMMIT" : `RELEASE ${name}`);
     if (depth === 0) { for (const p of PENDING_READY.get(db) ?? []) p.ready.add(db); PENDING_READY.delete(db); }
     return out;
   } catch (e) {
-    if (db.isTransaction) {
-      try { db.exec(depth === 0 ? "ROLLBACK" : `ROLLBACK TO ${name}; RELEASE ${name}`); } catch { /* the error that got here is the one to report */ }
-    } else if (depth > 0) holdLostTransaction(db, depth, e);
-    // Tables made in what rolled back no longer exist; all of them when SQLite rolled the whole transaction back.
-    const kept = db.isTransaction && !LOST.has(db) ? (PENDING_READY.get(db) ?? []).filter((p) => p.depth <= depth) : [];
-    if (kept.length) PENDING_READY.set(db, kept); else PENDING_READY.delete(db);
-    throw LOST.has(db) ? LOST.get(db) : e;
-  }
-  finally {
+    throw depth === 0 ? endFailedTransaction(db, e) : endFailedLevel(db, depth, name, e);
+  } finally {
     TX_DEPTH.set(db, depth);
-    if (depth === 0) LOST.delete(db);
+    if (depth === 0) DOOMED.delete(db);
   }
 }
 
@@ -192,8 +278,8 @@ export class Store {
   }
   // DDL run inside a transaction rolls back with it, so tables made there count as ready only until it ends, and for
   // good once it commits (markReady, runInTransaction).
-  ensureAssistantTables(): void { if (!isReady(this.#db, ASSISTANT_READY)) { this.assertActive(); this.#db.exec(ASSISTANT_SCHEMA); markReady(this.#db, ASSISTANT_READY); } }
-  ensureAgentFirstTables(): void { if (!isReady(this.#db, AGENT_FIRST_READY)) { this.assertActive(); ensureAgentFirstTables(this.#db); markReady(this.#db, AGENT_FIRST_READY); } }
+  ensureAssistantTables(): void { runStatement(this.#db, () => { if (!isReady(this.#db, ASSISTANT_READY)) { this.assertActive(); this.#db.exec(ASSISTANT_SCHEMA); markReady(this.#db, ASSISTANT_READY); } }); }
+  ensureAgentFirstTables(): void { runStatement(this.#db, () => { if (!isReady(this.#db, AGENT_FIRST_READY)) { this.assertActive(); ensureAgentFirstTables(this.#db); markReady(this.#db, AGENT_FIRST_READY); } }); }
   hasGenerationApproval(): boolean { this.assertActive(); return hasGenerationApprovalSchema(this.#db); }
   close(): void { this.#db.close(); this.onClose?.(); }
   private assertActive(): void {
@@ -209,8 +295,8 @@ export class Store {
     const statement = this.#db.prepare(sql), bindings: Record<string, SQLInputValue> = { ":workspace": this.scope.workspaceId };
     if (sql.includes(":actor")) bindings[":actor"] = this.scope.userId;
     return {
-      get: (...args: SQLInputValue[]) => { this.assertActive(); return statement.get(bindings, ...args); },
-      all: (...args: SQLInputValue[]) => { this.assertActive(); return statement.all(bindings, ...args); },
+      get: (...args: SQLInputValue[]) => runStatement(this.#db, () => { this.assertActive(); return statement.get(bindings, ...args); }),
+      all: (...args: SQLInputValue[]) => runStatement(this.#db, () => { this.assertActive(); return statement.all(bindings, ...args); }),
       run: (...args: SQLInputValue[]) => this.transaction(() => statement.run(bindings, ...args)),
     };
   }
