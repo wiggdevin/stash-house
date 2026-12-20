@@ -28,11 +28,12 @@ export interface AddPickInput {
 export class PickStore {
   constructor(readonly store: Store) {}
 
+  /** The canvas's picks in its one listing order: `ord`, then creation time, then item and part (undo places picks in the same order). */
   list(canvasId: string): PickRecord[] {
     this.store.ensureAgentFirstTables();
     const rows = this.store
       .prepare(
-        "SELECT canvas_id, item_id, part, role, ord, created_at FROM canvas_picks WHERE workspace_id = :workspace AND canvas_id = ? ORDER BY ord ASC, created_at ASC",
+        "SELECT canvas_id, item_id, part, role, ord, created_at FROM canvas_picks WHERE workspace_id = :workspace AND canvas_id = ? ORDER BY ord, created_at, item_id, part",
       )
       .all(canvasId) as Row[];
     return rows.map(toPick);
