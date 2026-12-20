@@ -5,11 +5,11 @@ import type { HocuspocusProvider } from "@hocuspocus/provider";
 import { exactBaseMessage, STALE_REMOVAL_REASON, staleRemovalProblem, type SyncServerHandle } from "../src/server";
 import { createHarness, pause, readStoredDoc, settled, setDefaultOrigins, until } from "./harness";
 
-// A writer that asks for exact removals (?stash_exact=removals, the agent's canvas peer) has an update refused when it
-// removes a node or group that a person already removed, or that holds an edit the writer never received. The person's
-// change stays, and the writer's clock never reaches the server, so an undo record that relies on it restores nothing.
-// Such a writer sends the state each removal was made on, a snapshot, right before it (exactBaseMessage), as the agent's peer does;
-// a removal without it is refused.
+// A writer that asks for exact removals (?stash_exact=removals) has an update refused when it removes a node or group
+// that a person already removed, or that holds an edit the writer never received. The person's change stays, and the
+// writer's clock never reaches the server, so an undo record that relies on it restores nothing. Such a writer sends the
+// state each removal was made on, a snapshot, right before it (exactBaseMessage); a removal without it is refused. The
+// agent's canvas peer asks for exact restores, which checks its removals the same way and its other writes too.
 
 setDefaultOrigins();
 const h = createHarness();
