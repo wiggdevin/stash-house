@@ -8,10 +8,10 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import {
-  journalLine, listRunJournals, MAX_JOURNAL_BYTES, noteRecoveryAttempt, openRunJournal, readRunJournal, scanJournalChanges, setJournalAside,
+  journalLine, journalSeal, listRunJournals, MAX_JOURNAL_BYTES, noteRecoveryAttempt, openRunJournal, readRunJournal, scanJournalChanges, setJournalAside,
   type JournalHeaderInput,
 } from "@/agent-server/recovery/journal";
-import { breakJournal, canBreakJournal } from "./run-restart-helpers";
+import { breakJournal, canBreakJournal, nextLine } from "./run-restart-helpers";
 
 const root = mkdtempSync(join(tmpdir(), "stash-run-journal-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -36,7 +36,7 @@ describe("run journal", () => {
     expect(JSON.stringify(changes[1]).length).toBeGreaterThan(1024 * 1024);
     const read = readRunJournal(journal.path)!;
     expect(read).toEqual({
-      header: { v: 1, t: "run", ...h }, replyId: "m_reply", children: [{ pid: 4242, start: null }, { pid: 4243, start: "proc:98765" }, { pid: 4244, start: null }], receipt: null, ended: false, attempts: 0, torn: false, damaged: false, uncertain: false, retracted: [],
+      header: { v: 2, t: "run", ...h, start: null }, replyId: "m_reply", children: [{ pid: 4242, start: null }, { pid: 4243, start: "proc:98765" }, { pid: 4244, start: null }], receipt: null, ended: false, attempts: 0, torn: false, damaged: false, uncertain: false, retracted: [],
       changes: [{ n: 1, change: changes[0], label: "Created board \"Mood\"" }, { n: 2, change: changes[1] }, { n: 3, change: changes[2], label: "Updated board \"Mood\"" }],
     });
     // Byte-identical to what the receipt store would store for the same change.
@@ -87,9 +87,11 @@ describe("run journal", () => {
     // though it parses. A gap in the sequence ends the read.
     const other = openRunJournal(dir, header());
     other.change({ action: "a" });
-    appendFileSync(other.path, journalLine({ t: "change", n: 2, change: { action: "b" } }));
+    appendFileSync(other.path, nextLine(other.path, { t: "change", n: 2, change: { action: "b" } }));
     expect(readRunJournal(other.path)).toMatchObject({ torn: true, changes: [{ change: { action: "a" } }] });
-    appendFileSync(other.path, `\n${journalLine({ t: "change", n: 9, change: { action: "skipped" } })}\n${journalLine({ t: "change", n: 3, change: { action: "after gap" } })}\n`);
+    appendFileSync(other.path, "\n");
+    appendFileSync(other.path, `${nextLine(other.path, { t: "change", n: 9, change: { action: "skipped" } })}\n`);
+    appendFileSync(other.path, `${nextLine(other.path, { t: "change", n: 3, change: { action: "after gap" } })}\n`);
     expect(readRunJournal(other.path)).toMatchObject({ torn: true, changes: [{ change: { action: "a" } }, { change: { action: "b" } }] });
 
     expect(listRunJournals(dir).sort()).toEqual([journal.path, other.path].sort());
@@ -100,13 +102,23 @@ describe("run journal", () => {
     expect(listRunJournals(dir)).toEqual([other.path]);
   });
 
-  it("caps journals below the longest string Node can read back, and leaves a bigger file alone", () => {
+  it("caps journals below the longest string Node can read back; a bigger file is never read, and holds the upload sweep back (Astra blocker 2 on 8f4ef28)", () => {
     expect(MAX_JOURNAL_BYTES).toBeLessThan(bufferConstants.MAX_STRING_LENGTH);
-    const dir = fresh(), journal = openRunJournal(dir, header());
+    const dir = fresh(), journal = openRunJournal(dir, header({ workspaceId: "ws_big" }));
     journal.change({ action: "delete_item", path: "uploads/big.png" });
     journal.keep();
+    expect(scanJournalChanges(dir, "ws_big")).toEqual([{ action: "delete_item", path: "uploads/big.png" }]);
+    // One byte over the cap it is not read at all. What it names, whose it is and which database it belongs to are
+    // unknown, so the scan refuses for every workspace and the sweep keeps every upload: never skipped as not ours.
     truncateSync(journal.path, MAX_JOURNAL_BYTES + 1); // sparse: no real disk use
     expect(readRunJournal(journal.path)).toBeNull();
+    for (const ws of [undefined, "ws_big", "ws_other"]) expect(() => scanJournalChanges(dir, ws, "stash.db")).toThrow(/cannot be inspected/);
+    setJournalAside(journal.path);
+    expect(() => scanJournalChanges(dir)).toThrow(/cannot be inspected/);
+    // So does anything named as a journal that is not a plain file.
+    rmSync(`${journal.path}.failed`); mkdirSync(journal.path);
+    expect(() => scanJournalChanges(dir)).toThrow(/cannot be inspected/);
+    rmSync(journal.path, { recursive: true });
     expect(scanJournalChanges(dir)).toEqual([]);
   });
 
@@ -229,7 +241,8 @@ describe("run journal", () => {
     expect([read.torn, read.changes.map((c) => [c.n, c.change.boardId, c.label])]).toEqual([false, [[1, "b_1", "made b_1"], [3, "b_3", "made b_3"], [4, "b_4", undefined]]]);
     expect(readFileSync(journal.path, "utf8").match(/"t":"retract"/g)).toHaveLength(1);
     // A retract of a change that is not there is damage: the read stops at it.
-    appendFileSync(journal.path, `${journalLine({ t: "retract", n: 2 })}\n${journalLine({ t: "change", n: 5, change: { action: "after" } })}\n`);
+    appendFileSync(journal.path, `${nextLine(journal.path, { t: "retract", n: 2 })}\n`);
+    appendFileSync(journal.path, `${nextLine(journal.path, { t: "change", n: 5, change: { action: "after" } })}\n`);
     expect(readRunJournal(journal.path)).toMatchObject({ torn: true, changes: [{ n: 1 }, { n: 3 }, { n: 4 }] });
     journal.discard();
   });
@@ -262,22 +275,22 @@ describe("run journal", () => {
     expect(() => scanJournalChanges(dir, "ws_b")).toThrow(/cannot be read/);
     // So does a change line whose payload is not an object, and a line that is not a journal line at all.
     const d2 = fresh(), e = openRunJournal(d2, header({ workspaceId: "ws_e" }));
-    appendFileSync(e.path, `${journalLine({ t: "change", n: 1, change: "uploads/e1.png" })}\n`);
+    appendFileSync(e.path, `${nextLine(e.path, { t: "change", n: 1, change: "uploads/e1.png" })}\n`);
     expect(() => scanJournalChanges(d2, "ws_e")).toThrow(/cannot be read/);
     const f = openRunJournal(d2, header({ workspaceId: "ws_f" }));
-    appendFileSync(f.path, `x${journalLine({ t: "change", n: 1, change: { path: "uploads/f1.png" } })}\n`);
+    appendFileSync(f.path, `x${nextLine(f.path, { t: "change", n: 1, change: { path: "uploads/f1.png" } })}\n`);
     expect(() => scanJournalChanges(d2, "ws_f")).toThrow(/cannot be read/);
     e.discard(); f.discard();
     // A whole line is judged by all of it, not by how it starts: two lines run together (a lost newline) can hide a
     // change behind a child line; a line of a type this server never writes may be a damaged change.
     for (const line of [
-      `${journalLine({ t: "child", pid: 5 })}${journalLine({ t: "change", n: 1, change: { path: "uploads/g1.png" } })}`,
-      journalLine({ t: "chnage", n: 1, change: { path: "uploads/g2.png" } }),
-      '{"t":"reply","replyId":"m_1"',
-      "[1,2]",
+      (path: string) => { const child = nextLine(path, { t: "child", pid: 5 }); return `${child}${journalLine({ t: "change", n: 1, change: { path: "uploads/g1.png" } }, journalSeal(`${child}\n`))}`; },
+      (path: string) => nextLine(path, { t: "chnage", n: 1, change: { path: "uploads/g2.png" } }),
+      () => '{"t":"reply","replyId":"m_1"',
+      () => "[1,2]",
     ]) {
       const g = openRunJournal(d2, header({ workspaceId: "ws_g" }));
-      appendFileSync(g.path, `${line}\n`);
+      appendFileSync(g.path, `${line(g.path)}\n`);
       expect(() => scanJournalChanges(d2, "ws_g")).toThrow(/cannot be read/);
       g.discard();
     }
@@ -308,7 +321,7 @@ describe("run journal", () => {
       await new Promise((r) => child.once("exit", r));
     } finally { child.kill("SIGKILL"); }
     const read = readRunJournal(path)!;
-    expect(read.header).toEqual({ v: 1, t: "run", ...h });
+    expect(read.header).toEqual({ v: 2, t: "run", ...h, start: null });
     expect(read.changes.length).toBeGreaterThan(100);
     expect(read.changes.length).toBeLessThan(40000); // the kill landed while it was still writing
     read.changes.forEach((c, i) => expect(c).toEqual({ n: i + 1, change: { action: "create_board", boardId: `b_${i + 1}`, pad: "x".repeat(8192) }, label: `board ${i + 1}` }));

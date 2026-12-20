@@ -1,7 +1,8 @@
 // Shared by the run recovery tests (lane 3) and the cross-feature agent tests. Import it; change it only in lane 3.
-import { chmodSync, closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { getIdentityStore } from "@stash/data";
+import { journalLine, journalSeal } from "@/agent-server/recovery/journal";
 
 const LAYER = Symbol.for("stash.agent-layer"), BOOT = Symbol.for("stash.agent-boot");
 type Globals = typeof globalThis & { [LAYER]?: unknown; [BOOT]?: unknown };
@@ -92,6 +93,12 @@ process.stdin.on("end", () => {
 
 /** The user message that makes writeScriptedCli follow `script`. */
 export const scripted = (text: string, script: Record<string, unknown>) => `${text} SCRIPT${JSON.stringify(script)}SCRIPT`;
+
+/**
+ * `line` as the journal's writer would append it to the file at `path` now: sealed, its seal chained to the file's last
+ * whole line. Without the newline, so a test can also leave it cut off.
+ */
+export const nextLine = (path: string, line: Record<string, unknown>): string => journalLine(line, journalSeal(readFileSync(path, "utf8")));
 
 const PROC_FD = "/proc/self/fd";
 /** Whether breakJournal can run here (it needs /proc, so Linux). Use it with it.skipIf. */

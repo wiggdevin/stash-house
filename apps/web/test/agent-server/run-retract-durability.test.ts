@@ -76,7 +76,7 @@ const {
   retractRunChange, runChangeRefusal, settleJobs, takeRunChanges,
 } = await import("@/agent-server/state");
 const recovery = await import("@/agent-server/recovery");
-const { journalLine, openRunJournal, readRunJournal } = await import("@/agent-server/recovery/journal");
+const { journalLine, journalSeal, openRunJournal, readRunJournal } = await import("@/agent-server/recovery/journal");
 const { agentChangeMarks, getStore, ReceiptStore } = await import("@stash/data");
 
 const CTX: AgentContext = { surface: "library", selectedNodeIds: [], itemIds: [] };
@@ -146,7 +146,8 @@ describe("a take-back written but not flushed", () => {
     // The file was neither moved nor deleted (deleting it would lose the run's committed changes): it is where recovery
     // reads it, and it holds the whole retract line the OS took before the flush failed.
     expect([run.journal!.path, existsSync(path), calls]).toEqual([path, true, ["rename"]]);
-    expect(readFileSync(path, "utf8").endsWith(`${journalLine({ t: "retract", n: 2 })}\n`)).toBe(true);
+    const text = readFileSync(path, "utf8"), before = text.slice(0, text.lastIndexOf("\n", text.length - 2) + 1);
+    expect(text).toBe(`${before}${journalLine({ t: "retract", n: 2 }, journalSeal(before))}\n`);
     expect(warn.mock.calls.map((c) => c[0])).toEqual(["[agent] run journal flush failed", "[agent] run journal could not be set aside"]);
     // Off the live run for good: cancelling again finds nothing, and the yes-or-no form says it is off.
     expect([preparedRunChange(run.runId, 2), cancelRunChangeOutcome(run.runId, 2), cancelRunChange(run.runId, 2)]).toEqual([null, "none", false]);

@@ -2,7 +2,8 @@
  * Recovery of agent runs that a server stop interrupted.
  *
  * While a run is live, ./journal.ts keeps its progress on disk. On the next start (the first chat after it, or the
- * startup hook) every journal left by an earlier process is finished here, once:
+ * startup hook) every journal left by an earlier process is finished here, once that process is certainly gone (until
+ * then it can still change the file, so nothing in it is read as final), and only once:
  *   1. the run's agent CLI, if it outlived the server, is stopped, so it cannot keep writing outside any receipt;
  *   2. the changes it recorded whose write committed (their commit mark is on the store) become its receipt, under an id
  *      derived from the run id, so it is never stored twice;
@@ -342,11 +343,6 @@ export function stopOrphanedAgent(runId: string, children: readonly JournalChild
 }
 
 /**
- * Stores the run's receipt and settles its reply, in one transaction on the run's own store. Only changes whose commit
- * mark is on the store go on the receipt: a journal line whose write never committed (the server stopped between the
- * line and the commit) has none. The marks are cleared in the same transaction.
- */
-/**
  * Throws unless the journal can be acted on: it is certain (a line that cannot be read may be a kept change, the only
  * evidence of its write, or a retract), and every change the store holds a commit mark for is in it. Otherwise the
  * whole run waits, journal, marks and media holds kept, its orphan left alone, and is set aside byte for byte after
@@ -359,6 +355,11 @@ function checkRun(state: JournalState, store = getStore({ workspaceId: state.hea
   return marked;
 }
 
+/**
+ * Stores the run's receipt and settles its reply, in one transaction on the run's own store. Only changes whose commit
+ * mark is on the store go on the receipt: a journal line whose write never committed (the server stopped between the
+ * line and the commit) has none. The marks are cleared in the same transaction.
+ */
 function finishRun(state: JournalState): void {
   const h = state.header, store = getStore({ workspaceId: h.workspaceId, userId: h.userId });
   const receipts = new ReceiptStore(store), agent = new AgentStore(store), receiptId = receiptIdFor(h.runId);

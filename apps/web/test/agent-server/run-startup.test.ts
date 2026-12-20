@@ -93,7 +93,7 @@ describe("the server startup hook recovers interrupted agent runs", () => {
     expect(uploadExists(bare, store)).toBe(false);
     rmSync(unregistered.path);
 
-    // One journal's writer is gone, so the hook recovers it; the other's writer still runs, so it waits for its deadline.
+    // One journal's writer is gone, so the hook recovers it; the other's writer still runs, so it waits until that writer is gone.
     const [recovered, waiting] = [saveUpload(PNG_1X1, store).path, saveUpload(PNG_1X1, store).path];
     const crashed = crashedRun(recovered), left = crashedRun(waiting, process.ppid);
     await boot();
