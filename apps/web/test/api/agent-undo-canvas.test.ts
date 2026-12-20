@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { ReceiptStore, addSavesWithChange, agentChangeMarks, clearAgentChangeMarks, getStore, readSaveRow, removeSavesWithChange, revertAgentChange } from "@stash/data";
+import { ComponentStore, ReceiptStore, addSavesWithChange, agentChangeMarks, clearAgentChangeMarks, getStore, readSaveRow, removeSavesWithChange, revertAgentChange } from "@stash/data";
 import { addLayer, createCanvasDoc, createFrame, groupNodes, moveBy, placeItem, removeNodesAutonomously, setBounds, setGroup, type NodeRemovalInverse, type NodeRestoreConflictCode } from "@stash/doc";
 import { FIXTURES } from "@stash/schema/fixtures";
 import { mediaUrl, parseAgentChange, type AgentReceipt, type StashItem, type StoreAgentChange } from "@stash/schema";
@@ -164,6 +164,9 @@ async function undo(body: Record<string, unknown>, query = "") {
   return { status: res.status, body: (await res.json()) as Record<string, any> };
 }
 const pendingOf = (receiptId: string) => receipts().undoPending(receiptId);
+const components = () => new ComponentStore(store());
+/** A component the run made, as the components route records it (create_component with the state it left). */
+const runMadeComponent = () => components().create({ title: uniq("Made by the run"), runtime: "html", code: "<div>run</div>" });
 /** A board frame holding one layer of image a, with the item's own media so the sync gate accepts its restore. */
 function frameWithLayer(): { frame: string; layer: string } {
   const item = putImage("fx-undo-a"), media = (item.payload as { media: { root: "store"; path: string } }).media;
@@ -358,12 +361,13 @@ describe("undoing a canvas removal", () => {
     const runId = nextRunId(), run = liveRunFor(runId);
     const { saveId } = runRemovesSave(runId);
     expect((await record(runId, removeAsAgent([ids.c]))).status).toBe(200);
-    expect(recordRunChange(runId, { action: "create_board", boardId: "b_never_existed" })).toBe(true);
+    // A component create whose component is gone: its undo finds nothing to delete, which fails the store half.
+    expect(recordRunChange(runId, { action: "create_component", artifactId: "cmp_never_existed" })).toBe(true);
     const receipt = flush(run);
     const state = stateOf();
     const res = await undo({ receiptId: receipt.id });
     expect(res.status).toBe(422);
-    expect(res.body).toMatchObject({ outcome: "failed", ok: false, undone: false, errors: ["could not undo create_board"] });
+    expect(res.body).toMatchObject({ outcome: "failed", ok: false, undone: false, errors: ["could not undo create_component"] });
     expect(stateOf()).toBe(state);
     expect(store().getSave(saveId)).toBeNull();
     expect(receipts().get(receipt.id)?.undoneAt).toBeNull();
@@ -541,12 +545,12 @@ describe("undoing a canvas removal", () => {
   });
 
   it("keeps a legacy store half undone and the receipt pending when neither delivery confirms, and finishes on retry", async () => {
-    // Review item 3: a legacy create_board cannot be put back exactly, so it stays undone; the receipt is never
-    // marked undone half way, and a later undo finishes the canvas half without undoing the board twice.
+    // Review item 3: a legacy (untyped) store change cannot be put back exactly, so it stays undone; the receipt is
+    // never marked undone half way, and a later undo finishes the canvas half without undoing the component twice.
     const { c } = seed();
-    const board = store().createBoard({ title: uniq("Made by the run") });
+    const made = runMadeComponent();
     const runId = nextRunId(), run = liveRunFor(runId);
-    expect(recordRunChange(runId, { action: "create_board", boardId: board.id })).toBe(true);
+    expect(recordRunChange(runId, { action: "create_component", artifactId: made.id, after: made })).toBe(true);
     expect((await record(runId, removeAsAgent([c]))).status).toBe(200);
     const receipt = flush(run);
     peer.script = ["drop", "down"];
@@ -554,7 +558,7 @@ describe("undoing a canvas removal", () => {
     expect(res.status).toBe(503);
     expect(res.body).toMatchObject({ outcome: "pending", ok: false, undone: false, pending: true, retryable: true, canvasConfirmed: false, unconfirmedNodeIds: [c] });
     expect(res.body.partial).toBeUndefined();
-    expect(store().getBoard(board.id)).toBeNull();
+    expect(components().get(made.id)).toBeNull();
     expect(receipts().get(receipt.id)?.undoneAt).toBeNull();
     expect(pendingOf(receipt.id)).toMatchObject({ exact: false });
 
@@ -567,9 +571,9 @@ describe("undoing a canvas removal", () => {
 
   it("keeps a legacy store half pending when the canvas refuses its restore (refused-pending), and finishes once the canvas is fixed", async () => {
     const { c } = seed();
-    const board = store().createBoard({ title: uniq("Made by the run") });
+    const made = runMadeComponent();
     const runId = nextRunId(), run = liveRunFor(runId);
-    expect(recordRunChange(runId, { action: "create_board", boardId: board.id })).toBe(true);
+    expect(recordRunChange(runId, { action: "create_component", artifactId: made.id, after: made })).toBe(true);
     expect((await record(runId, removeAsAgent([c]))).status).toBe(200);
     const receipt = flush(run);
     peer.script = ["drop", "down"];
@@ -582,7 +586,7 @@ describe("undoing a canvas removal", () => {
     expect(refused.status).toBe(409);
     expect(refused.body).toMatchObject({ outcome: "refused-pending", ok: false, undone: false, pending: true, retryable: false, unconfirmedNodeIds: [c] });
     expect(refused.body.conflicts[0]).toMatchObject({ entity: "canvas_node", id: c, code: "unsupported" });
-    expect(store().getBoard(board.id)).toBeNull();
+    expect(components().get(made.id)).toBeNull();
     expect(receipts().get(receipt.id)?.undoneAt).toBeNull();
     expect(pendingOf(receipt.id)).not.toBeNull();
 

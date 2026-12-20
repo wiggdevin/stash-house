@@ -6,7 +6,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import {
   PickStore, ReceiptStore, getStore, readBoardRow, readBoardSaveRows, readItemMembershipRows, readItemPickRows, readItemRow, readItemSaveRows,
   saveUpload, uploadExists,
@@ -376,66 +376,44 @@ describe("save receipts", () => {
       expect(readBoardSaveRows(store(), a)).toEqual([]);
     });
 
-    it("refuses an older record that names no saves whenever the item has any save, a pick or a cover, writing nothing", async () => {
+    it("refuses every older create_item record whole, whatever points at the item or was done to it, writing nothing", async () => {
+      // An older record names the item (and maybe its saves) but not the item as the run left it, so its undo cannot
+      // tell a person's later edit, save, pick or cover from the run's own: deleting could lose any of them (Devin's
+      // 00:03 finding for create_board, the same for items). Each is refused as unsupported and nothing is written.
       const a = board("Old created on"), b = board("Old saved later to");
-      const oldReceipt = (itemId: string) => new ReceiptStore(store()).record({ runId: nextRunId(), scope: "library", summary: "Saved web asset", changes: [{ action: "create_item", itemId }] });
       const fresh = (title: string) => store().putItem({ ...FIXTURES.image, id: uniq(title), title, createdAt: new Date().toISOString() } as StashItem).id;
-      const refusedWhole = async (itemId: string) => {
-        const receipt = oldReceipt(itemId), before = counts(itemId), cover = store().listBoards().map((x) => [x.id, x.cover]);
+      const refusedWhole = async (itemId: string, change: Record<string, unknown> = { action: "create_item", itemId }) => {
+        const receipt = new ReceiptStore(store()).record({ runId: nextRunId(), scope: "library", summary: "Saved web asset", changes: [change] });
+        const before = { ...counts(itemId), row: readItemRow(store(), itemId) }, cover = store().listBoards().map((x) => [x.id, x.cover]);
         const preview = await undo({ receiptId: receipt.id }, "?preview=1");
         expect(preview.body, itemId).toMatchObject({ preview: true, undoable: false });
         const res = await undo({ receiptId: receipt.id });
         expect(res.status, itemId).toBe(409);
-        expect(res.body, itemId).toMatchObject({ outcome: "refused", conflicts: [expect.objectContaining({ entity: "item", id: itemId, code: "dependents_added" })] });
-        expect(counts(itemId), itemId).toEqual(before);
+        expect(res.body, itemId).toMatchObject({ outcome: "refused", undone: false, conflicts: [expect.objectContaining({ entity: "change", id: `create_item:${itemId}`, code: "unsupported" })] });
+        expect({ ...counts(itemId), row: readItemRow(store(), itemId) }, itemId).toEqual(before);
         expect(store().listBoards().map((x) => [x.id, x.cover]), itemId).toEqual(cover);
         expect(undoneAt(receipt.id), itemId).toBeNull();
       };
 
-      // Devin's repro: the run made the item with no board save; a person's sole save follows within the first
-      // seconds (Date controlled at +0, +2000, +4999 and +5001 ms). Time proves nothing, so every one refuses.
-      vi.useFakeTimers({ toFake: ["Date"] });
-      try {
-        for (const after of [0, 2000, 4999, 5001]) {
-          vi.setSystemTime(new Date("2026-12-19T12:00:00.000Z"));
-          const id = fresh(`sole-${after}`);
-          vi.setSystemTime(new Date(Date.parse("2026-12-19T12:00:00.000Z") + after));
-          const saved = await json(await savesRoute.POST(req("/api/saves", "POST", { boardId: b, itemIds: [id] })));
-          expect(saved.status).toBe(201);
-          await refusedWhole(id);
-        }
-      } finally { vi.useRealTimers(); }
-
-      // Even the save written in the same write as the item: the record does not name it.
-      const own = fresh("own");
-      store().addSaves(a, [own]);
-      await refusedWhole(own);
-
+      // Nothing points at it and nobody touched it: still refused, since the record cannot show that.
+      await refusedWhole(fresh("bare"));
+      // A person renamed it after the run.
+      const renamed = fresh("renamed");
+      store().putItem({ ...store().getItem(renamed)!, title: "Renamed by owner" } as StashItem);
+      await refusedWhole(renamed);
+      // A person's save, the run's own save (named or not), a pick, a cover.
+      const saved = fresh("saved");
+      store().addSaves(b, [saved]);
+      await refusedWhole(saved);
+      const named = fresh("named");
+      const [ownSave] = store().addSaves(a, [named]);
+      await refusedWhole(named, { action: "create_item", itemId: named, saveIds: [ownSave!.id] });
       const picked = fresh("picked");
       new PickStore(store()).add("cv_dependents", { itemId: picked, part: null, role: null });
       await refusedWhole(picked);
-
       const cover = fresh("cover");
       store().updateBoard(b, { cover });
       await refusedWhole(cover);
-
-      // A legacy record that names its save is checked exactly: its own save undoes, a person's other save refuses.
-      const named = fresh("named");
-      const [ownSave] = store().addSaves(a, [named]);
-      const namedRecord = () => new ReceiptStore(store()).record({ runId: nextRunId(), scope: "library", summary: "Created item", changes: [{ action: "create_item", itemId: named, saveIds: [ownSave!.id] }] });
-      const [theirs] = store().addSaves(b, [named]);
-      const namedRefused = await undo({ receiptId: namedRecord().id });
-      expect(namedRefused.body).toMatchObject({ outcome: "refused", conflicts: [expect.objectContaining({ code: "dependents_added" })] });
-      expect(counts(named).saves).toEqual([a, b].sort());
-      expect(store().removeSaves([theirs!.id])).toBe(1);
-      expect((await undo({ receiptId: namedRecord().id })).body).toMatchObject({ outcome: "undone" });
-      expect(store().getItem(named)).toBeNull();
-
-      // Nothing points at it: the undo deletes the item.
-      const bare = fresh("bare");
-      const res = await undo({ receiptId: oldReceipt(bare).id });
-      expect(res).toMatchObject({ status: 200, body: { outcome: "undone", ok: true } });
-      expect(store().getItem(bare)).toBeNull();
     });
   });
 

@@ -245,6 +245,8 @@ function restoreTrashOnly(store: Store, receipts: ReceiptStore, trashId: string,
 async function undoReceipt(req: Request, store: Store, receipts: ReceiptStore, receipt: AgentReceipt, trashId: string | undefined, preview: boolean): Promise<Response> {
   const couldNot = `Could not undo: ${receipt.summary}`;
   if (receipt.changes.some(isCanvasChange)) return undoCanvasReceipt(req, store, receipts, receipt, trashId, preview);
+  const created = await createdCanvasRefusal(req, store, receipt, preview, couldNot);
+  if (created) return created;
   try {
     const restored = store.transaction(() => {
       // Re-read inside the transaction, so a receipt is never undone twice.
@@ -306,7 +308,10 @@ async function undoCanvasReceipt(req: Request, store: Store, receipts: ReceiptSt
   if (!preview) inFlight.add(receipt.id);
   try {
     const pending = readUndoPending(receipts, receipt.id);
-    return pending ? await resumeUndo(u, pending, null) : await freshUndo(u);
+    if (pending) return await resumeUndo(u, pending, null);
+    // A first undo only: a resumed one reverted its store half (and any canvas create in it) already.
+    const created = await createdCanvasRefusal(req, store, receipt, preview, couldNot);
+    return created ?? await freshUndo(u);
   } finally {
     if (!preview) inFlight.delete(receipt.id);
   }
@@ -328,6 +333,46 @@ function canvasLifecycleConflict(receipts: ReceiptStore, dataChanges: readonly R
   return hit
     ? { entity: "change", id: `canvas:${canvasId}`.slice(0, 400), code: "unsupported", message: `this run removed nodes from canvas ${canvasId} and also deleted or created that canvas; the two cannot be undone together, so nothing was changed`.slice(0, 500) }
     : null;
+}
+
+/**
+ * Undoing an agent's canvas create moves the canvas to the trash (legacy.ts), so each canvas a receipt created and that
+ * is still live must hold no node: the store cannot tell the run's nodes from a person's, so a canvas with any is
+ * refused (dependents_added) rather than taken away under them. Its document is read as the sync server holds it,
+ * before anything is written; a canvas that cannot be read refuses the undo as unavailable, with nothing written.
+ */
+type CreatedCanvasCheck = { conflicts: UndoConflict[] } | { unavailable: CanvasUnavailableError; canvasId: string };
+async function createdCanvasCheck(req: Request, store: Store, dataChanges: readonly Record<string, unknown>[]): Promise<CreatedCanvasCheck> {
+  const live = new Set(store.listCanvasSummaries().map((c) => c.id));
+  const ids = [...new Set(dataChanges.flatMap((c) => {
+    const p = parseAgentChange(c);
+    return p.version === 1 && c.action === "create_canvas" && typeof c.canvasId === "string" && live.has(c.canvasId) ? [c.canvasId] : [];
+  }))];
+  const conflicts: UndoConflict[] = [];
+  for (const canvasId of ids) {
+    let nodes: number;
+    try {
+      nodes = await withGrantedCanvas(receiptCanvasGrant(req, canvasId), (doc) => doc.getMap("artboards").size + doc.getMap("sections").size);
+    } catch (e) {
+      if (!(e instanceof CanvasUnavailableError)) throw e;
+      return { unavailable: new CanvasUnavailableError(e.code, `canvas ${canvasId} could not be read to check that it is empty (${e.message}); nothing was undone`), canvasId };
+    }
+    if (nodes > 0) {
+      conflicts.push({
+        entity: "change", id: `canvas:${canvasId}`.slice(0, 400), code: "dependents_added",
+        message: `canvas ${canvasId} holds ${nodes} node${nodes === 1 ? "" : "s"}, and the run's own cannot be told from a person's, so its creation is not undone`.slice(0, 500),
+      });
+    }
+  }
+  return { conflicts };
+}
+/** The answer when a receipt's created canvases refuse its undo, or null when they allow it. */
+async function createdCanvasRefusal(req: Request, store: Store, receipt: AgentReceipt, preview: boolean, couldNot: string): Promise<Response | null> {
+  const check = await createdCanvasCheck(req, store, receipt.changes.filter((c) => !isCanvasChange(c)));
+  if ("unavailable" in check) return unavailable(preview, couldNot, receipt.changes.length, check.canvasId, check.unavailable);
+  if (check.conflicts.length === 0) return null;
+  const e = new UndoAbortedError([], check.conflicts);
+  return preview ? previewOf(couldNot, receipt.changes.length, e) : refusal(e, couldNot);
 }
 
 /** The canvas could not be reached (or no grant exists) before anything changed. */

@@ -6,13 +6,37 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
+import * as Y from "yjs";
 import { ComponentStore, PickStore, ReceiptStore, getStore, readBoardRow, readBoardSaveRows } from "@stash/data";
+import { createCanvasDoc, placeItem } from "@stash/doc";
 import { FIXTURES } from "@stash/schema/fixtures";
 import type { AgentReceipt, StashItem } from "@stash/schema";
 import { agentGlobals, takeRunChanges, type LiveRun } from "@/agent-server/state";
 import { fixtureScope } from "../fixture-store";
 import { BASE, tempStore } from "../agent/server/helpers";
+
+// The sync server, as an in-memory peer: each canvas document is held as bytes, and a connection can be made to fail.
+const { docs, peer } = vi.hoisted(() => ({ docs: new Map<string, Uint8Array>(), peer: { down: false, opens: 0 } }));
+vi.mock("@/agent-server/canvas-peer", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/agent-server/canvas-peer")>();
+  const { createCanvasDoc: fresh } = await import("@stash/doc");
+  const Yjs = await import("yjs");
+  const grant = (canvasId: string) => ({ documentName: `test:${canvasId}`, token: "test-token" });
+  return {
+    ...real,
+    openCanvasPeerGrant: grant,
+    runCanvasPeerGrant: (_runId: string, canvasId: string) => grant(canvasId),
+    sessionCanvasPeerGrant: (_scope: unknown, canvasId: string) => grant(canvasId),
+    withCanvasPeer: async <T,>(name: string, fn: (doc: Y.Doc) => T): Promise<T> => {
+      peer.opens++;
+      if (peer.down) throw new real.CanvasPeerError("the sync server did not answer");
+      const doc = fresh(), state = docs.get(name);
+      if (state) Yjs.applyUpdate(doc, state);
+      try { return fn(doc); } finally { doc.destroy(); }
+    },
+  };
+});
 
 const dir = tempStore("undo-guards");
 const libDir = mkdtempSync(join(tmpdir(), "stash-undo-guards-lib-"));
@@ -103,11 +127,44 @@ describe("board writes (item 2)", () => {
     expect(boardIds()).not.toContain(made);
   });
 
-  it("create_board, older record: refuses a later sub-board or save instead of deleting it", async () => {
-    const made = board("Older run board"), child = board("Person's sub-board", made);
-    const receipt = legacyReceipt([{ action: "create_board", boardId: made }]);
-    refused(await undo(receipt), receipt, { entity: "board", id: made, code: "dependents_added" });
-    expect(boardIds()).toEqual(expect.arrayContaining([made, child]));
+  it("create_board, older record: refused whole as unsupported, renamed or not, and a typed sibling is not undone either (Devin 00:03)", async () => {
+    // A typed change of the run sits beside the older record, as in a receipt replayed after a crash.
+    let mine = "";
+    const typed = await asRun(async (r) => {
+      mine = (await json(await boardsRoute.POST(req("/api/boards", "POST", { title: uniq("Run board") }, r)))).body.board.id;
+    });
+    const confirmed = board("Older run board");
+    const receipt = () => receipts().record({ runId: nextRunId(), scope: "library", summary: "Replayed", changes: [...typed.changes, { action: "create_board", boardId: confirmed }] });
+    const first = receipt();
+    store().updateBoard(confirmed, { title: "Renamed by owner" });
+    refused(await undo(first), first, { entity: "change", id: `create_board:${confirmed}`, code: "unsupported" });
+    expect([readBoardRow(store(), confirmed)?.title, readBoardRow(store(), mine) !== null]).toEqual(["Renamed by owner", true]);
+    // Put back as it was, it still cannot be checked, so it is still refused.
+    store().updateBoard(confirmed, { title: "Older run board" });
+    const second = receipt();
+    refused(await undo(second), second, { code: "unsupported" });
+    expect(boardIds()).toEqual(expect.arrayContaining([mine, confirmed]));
+    // A sub-board under it is refused the same way.
+    const child = board("Person's sub-board", confirmed);
+    const third = legacyReceipt([{ action: "create_board", boardId: confirmed }]);
+    refused(await undo(third), third, { code: "unsupported" });
+    expect(boardIds()).toEqual(expect.arrayContaining([confirmed, child]));
+  });
+
+  it("older save records are refused as unsupported: removing or re-adding them could lose a later move or id", async () => {
+    const b = board("Older saves"), x = item(), y = item();
+    const [save, other] = store().addSaves(b, [x, y]);
+    store().moveSave(save!.id, other!.id, null);
+    const rows = () => readBoardSaveRows(store(), b);
+    const before = rows();
+    for (const change of [
+      { action: "add_saves", saveIds: [save!.id] }, { action: "add_saves", boardId: b, itemIds: [x] },
+      { action: "remove_saves", saves: [{ boardId: b, itemId: item(), part: null }] },
+    ]) {
+      const receipt = legacyReceipt([change]);
+      refused(await undo(receipt), receipt, { entity: "change", code: "unsupported" });
+    }
+    expect(rows()).toEqual(before);
   });
 
   it("update_board: refuses once a person edited the board again, and puts the run's edit back exactly otherwise", async () => {
@@ -308,7 +365,7 @@ describe("canvases (items 2 and 4)", () => {
     expect(canvasIds()).toEqual(before);
   });
 
-  it("create_canvas: is recorded, refuses once renamed or picked onto, and otherwise moves the canvas to the trash under its own id", async () => {
+  it("create_canvas: is recorded, refuses once renamed, picked onto or drawn on, and otherwise moves the empty canvas to the trash under its own id", async () => {
     const id = uniq("cv_guard_made").replace(/\W/g, "_");
     const receipt = await asRun(async (r) => {
       expect((await canvasesRoute.POST(req("/api/canvases", "POST", { id, title: "Run canvas" }, r))).status).toBe(201);
@@ -322,10 +379,31 @@ describe("canvases (items 2 and 4)", () => {
     new PickStore(store()).add(id, { itemId: x, part: null });
     refused(await undo(receipt), receipt, { code: "dependents_added" });
     expect(canvasIds()).toContain(id);
-
     new PickStore(store()).remove(id, x);
+
+    // A node on the canvas (the run's or a person's, the store cannot tell): refused, and the canvas stays live.
+    const drawn = createCanvasDoc();
+    placeItem(drawn, { itemId: x, itemKind: "image", x: 0, y: 0 }, "local-user");
+    docs.set(`test:${id}`, Y.encodeStateAsUpdate(drawn));
+    drawn.destroy();
+    refused(await undo(receipt), receipt, { entity: "change", id: `canvas:${id}`, code: "dependents_added" });
+    expect(canvasIds()).toContain(id);
+    docs.delete(`test:${id}`);
+
+    // The canvas cannot be read: nothing is undone or written, and it can be tried again.
+    peer.down = true;
+    try {
+      const res = await undo(receipt);
+      expect(res.status).toBe(503);
+      expect(res.body).toMatchObject({ outcome: "unavailable", undone: false, retryable: true, canvasRestoreSent: false });
+      expect(receipts().get(receipt.id)?.undoneAt).toBeNull();
+      expect(canvasIds()).toContain(id);
+    } finally { peer.down = false; }
+
+    const opens = peer.opens;
     const res = await undo(receipt);
     expect(res.status).toBe(200);
+    expect(peer.opens).toBe(opens + 1);
     expect(canvasIds()).not.toContain(id);
     // In the trash, so the same canvas (id, title, document) can be put back.
     const trashId = res.body.restored[0].trashId as string;

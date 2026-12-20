@@ -1,11 +1,12 @@
 // Undo for receipt changes that are not typed row changes (untyped `action` rows and trash entries): those recorded
-// before typed changes existed, and the component and canvas writes, which have no typed rows. Every inverse here
-// either checks that what it undoes is still exactly what the run left (and that nothing was added on top of it)
-// or refuses with a typed conflict before writing; a record too old to say what the run left is refused as
-// unsupported rather than overwriting whatever is there now. Board and pick writes record typed changes now.
+// before typed changes existed, and the component and canvas writes, which have no typed rows. An inverse here runs
+// only when it can check what it undoes: that the thing is still exactly what the run left, and that nothing was
+// added on top of it. Otherwise it refuses with a typed conflict before writing, and the whole receipt is refused.
+// A record that cannot say what the run left (board, save, item and pick records from before typed changes, a toolbar
+// record without `after`, a rename without its title) is refused as unsupported: undoing it could delete or overwrite
+// a later edit, and nothing here can tell. Board, save, item and pick writes record typed changes now.
 import {
-  ChromeStore, ComponentStore, PickStore, UndoConflictError, readBoardRow, readBoardSaveRows, readItemMembershipRows, readItemPickRows,
-  readItemRow, readItemSaveRows, type ReceiptStore, type Store, type TrashEntry,
+  ChromeStore, ComponentStore, PickStore, UndoConflictError, readItemPickRows, readItemRow, type ReceiptStore, type Store, type TrashEntry,
 } from "@stash/data";
 import { readCanvasPickRows } from "../../_store-change-shim";
 import { CanvasChromeConfigSchema, ComponentArtifactSchema, ComponentRuntimeSchema, StashItemSchema, type ComponentArtifact, type UndoConflict } from "@stash/schema";
@@ -22,7 +23,8 @@ const refuse = (entity: UndoConflict["entity"], id: string, code: UndoConflict["
   new UndoConflictError([{ entity, id: id.slice(0, 400), code, message: message.slice(0, 500) }]);
 /** A record from before this guard existed: it does not say what the run left, so its undo cannot check it. */
 const tooOld = (action: string, id: string): UndoConflictError =>
-  refuse("change", `${action}:${id}`, "unsupported", `this ${action.replaceAll("_", " ")} was recorded without the state it left, so undoing it could overwrite a later edit; undo it by hand`);
+  refuse("change", `${action}:${id}`, "unsupported", `this ${action.replaceAll("_", " ")} was recorded without the state it left, so its undo cannot check for later edits and could lose one; nothing was undone, change it by hand`);
+const idOf = (v: unknown): string => (typeof v === "string" ? v : "?");
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 
 /** A live canvas's summary, or null (deleted or never registered). */
@@ -51,26 +53,6 @@ export type RestoredResult = {
   restored?: unknown;
   alreadyRestored?: boolean;
 };
-
-/**
- * Undoing a legacy create_item deletes the item, and deleting an item removes everything that points at it. Refuses
- * the whole undo (nothing written) when anything the change does not name points at it now: a save the change does
- * not list in `saveIds`, a kit membership, a canvas pick or a board cover. Only a change that names its saves proves
- * they are the run's; an older record names none, so any save of the item refuses it (time cannot prove who saved).
- */
-function refuseItemDependentsAdded(store: Store, change: Record<string, unknown>, itemId: string): void {
-  const named = new Set(Array.isArray(change.saveIds) ? change.saveIds.filter((x): x is string => typeof x === "string") : []);
-  const extraSaves = readItemSaveRows(store, itemId).filter((s) => !named.has(s.id)).length;
-  const memberships = readItemMembershipRows(store, itemId).length, picks = readItemPickRows(store, itemId).length;
-  const covers = store.listBoards().filter((b) => b.cover === itemId).length;
-  if (extraSaves + memberships + picks + covers === 0) return;
-  const what = [
-    extraSaves && `${extraSaves} save${extraSaves === 1 ? "" : "s"}`, memberships && `${memberships} kit membership${memberships === 1 ? "" : "s"}`,
-    picks && `${picks} canvas pick${picks === 1 ? "" : "s"}`, covers && `${covers} board cover${covers === 1 ? "" : "s"}`,
-  ].filter(Boolean).join(", ");
-  const by = named.size ? "that this change did not make" : "this record cannot tell from saves people made";
-  throw new UndoConflictError([{ entity: "item", id: itemId.slice(0, 400), code: "dependents_added", message: `item ${itemId} has ${what} ${by}; deleting it would remove them`.slice(0, 500) }]);
-}
 
 export function restoreTrashEntry(store: Store, receipts: ReceiptStore, trashId: string): RestoredResult | null {
   const entry = receipts.getTrash(trashId);
@@ -106,6 +88,13 @@ function restorePayload(store: Store, entry: TrashEntry): unknown {
       : null;
     const item = direct.success ? direct.data : wrapped?.success ? wrapped.data : null;
     if (!item) throw new Error(`cannot restore ${entry.entityType} ${entry.entityId}: invalid payload`);
+    // Never over an item that exists again: the same one is left as it is, a different one is refused.
+    const now = readItemRow(store, item.id);
+    if (now) {
+      const held = StashItemSchema.safeParse(JSON.parse(now.json));
+      if (held.success && canonical(held.data) === canonical(item)) return held.data;
+      throw refuse("item", item.id, "occupied", `item ${item.id} exists again and differs from the deleted one; restoring it would overwrite it`);
+    }
     const put = store.putItem(item);
     const saves = payload && typeof payload === "object" && Array.isArray(payload.saves) ? payload.saves : [];
     for (const s of saves) {
@@ -135,11 +124,14 @@ function restorePayload(store: Store, entry: TrashEntry): unknown {
       const boardId = typeof src.id === "string" && src.id.trim() ? src.id : fallbackId;
       const title = typeof src.title === "string" && src.title.trim() ? src.title.trim() : null;
       if (!title) throw new Error(`cannot restore ${entry.entityType} ${entry.entityId}: invalid payload`);
+      // A board that exists again (restored already) is left exactly as it is: its saves are not added back over
+      // whatever was done to it since.
       const existing = boardId ? store.getBoard(boardId) : null;
+      if (existing) return existing;
       const parentId = typeof src.parentId === "string" && store.getBoard(src.parentId) ? src.parentId : null;
       const cover = typeof src.cover === "string" ? src.cover : null;
       const ord = typeof src.ord === "number" && Number.isInteger(src.ord) && src.ord >= 0 ? src.ord : undefined;
-      const board = existing ?? store.createBoard({
+      const board = store.createBoard({
         ...(boardId ? { id: boardId } : {}),
         title,
         description: typeof src.description === "string" ? src.description : null,
@@ -203,11 +195,26 @@ function restorePayload(store: Store, entry: TrashEntry): unknown {
   if (entry.entityType === "chrome" && payload && typeof payload === "object") {
     const scopeKey = typeof payload.scope === "string" ? payload.scope : "default";
     const parsed = CanvasChromeConfigSchema.safeParse("config" in payload ? payload.config : payload);
-    if (parsed.success) return new ChromeStore(store).set(parsed.data, scopeKey);
+    if (parsed.success) {
+      // Never over a toolbar set since: the same one is left as it is, a different one is refused.
+      const chrome = new ChromeStore(store), now = chrome.get(scopeKey);
+      if (now !== null) {
+        if (toolbarOf(now) === toolbarOf(parsed.data)) return now;
+        throw refuse("chrome", scopeKey, "changed", `the toolbar (${scopeKey}) was set again after it was reset; restoring would overwrite it`);
+      }
+      return chrome.set(parsed.data, scopeKey);
+    }
   }
 
   if (entry.entityType === "pick" && payload && typeof payload === "object") {
     if (typeof payload.canvasId === "string" && typeof payload.itemId === "string") {
+      // Never over a pick made again since: the same one is left as it is, one with another role is refused.
+      const part = typeof payload.part === "string" ? payload.part : null, role = typeof payload.role === "string" ? payload.role : null;
+      const now = readItemPickRows(store, payload.itemId).find((p) => p.canvasId === payload.canvasId && (p.part ?? null) === part);
+      if (now) {
+        if ((now.role ?? null) === role) return now;
+        throw refuse("pick", `${payload.canvasId}/${payload.itemId}/${part ?? ""}`, "changed", `the pick of item ${payload.itemId} on canvas ${payload.canvasId} was made again with another role; restoring would overwrite it`);
+      }
       return new PickStore(store).add(payload.canvasId, {
         itemId: payload.itemId,
         part: typeof payload.part === "string" ? payload.part : null,
@@ -221,9 +228,10 @@ function restorePayload(store: Store, entry: TrashEntry): unknown {
 
 /**
  * Undoes an agent's canvas create: the canvas goes to the trash (a soft delete, like the person's own delete, so its
- * id, document and makes stay and it can be put back exactly). Refused, with nothing written, when the canvas was
- * renamed since, or holds makes or picks, which a later person or run added on top of it. The document's content lives
- * on the sync server and cannot be read here; the soft delete keeps it, so nothing on it is lost.
+ * id, document and makes stay and it can be put back exactly). Only for a canvas that holds nothing the run could
+ * not account for: refused, with nothing written, when it was renamed since or holds makes or picks. Its document lives
+ * on the sync server; the route reads it before this runs and refuses any canvas that holds a node (createdCanvases
+ * in route.ts), since the store cannot tell the run's nodes from a person's.
  */
 function undoCanvasCreate(store: Store, receipts: ReceiptStore, canvasId: string, title: string): unknown {
   const live = liveCanvas(store, canvasId);
@@ -244,65 +252,13 @@ export function undoLegacyChange(store: Store, receipts: ReceiptStore, change: R
     return restoreTrashEntry(store, receipts, change.trashId);
   }
   const action = typeof change.action === "string" ? change.action : "";
-  if (action === "create_board" && typeof change.boardId === "string") {
-    // A record from before board writes were typed. It cannot say what the run left, so it checks what deleting the
-    // board would take with it: a sub-board or save on it now was added after the run (the run's own later saves in the
-    // same receipt are undone first, newest first), and deleting the board would remove them.
-    const board = readBoardRow(store, change.boardId);
-    if (!board) return null;
-    const children = store.listBoards().filter((b) => b.parentId === board.id).length, saves = readBoardSaveRows(store, board.id).length;
-    if (children + saves > 0) {
-      const what = [children && plural(children, "sub-board"), saves && plural(saves, "save")].filter(Boolean).join(" and ");
-      throw refuse("board", board.id, "dependents_added", `board ${board.id} has ${what} added after the run; deleting it would remove them`);
-    }
-    return store.deleteBoard(board.id) ? { deletedBoard: board.id } : null;
-  }
-  // Records from before board writes were typed hold only the state before: a board edited or moved since would be
-  // overwritten, so they are refused. Board writes record typed changes now, whose undo checks the rows they left.
-  if (action === "update_board") throw tooOld(action, typeof change.boardId === "string" ? change.boardId : "?");
+  // Records from before board, save and item writes were typed. None says what the run left: a board or item the run
+  // made may have been renamed or edited since, a save moved or annotated, and putting removed saves back would give
+  // them new ids. So none can be checked, and each is refused rather than deleting or overwriting a later edit.
+  if (action === "create_board" || action === "update_board") throw tooOld(action, idOf(change.boardId));
   if (action === "reorder_boards") throw tooOld(action, typeof change.parentId === "string" ? change.parentId : "root");
-  if (action === "add_saves") {
-    if (Array.isArray(change.saveIds)) {
-      const existingIds = change.saveIds.filter((x): x is string => typeof x === "string" && store.getSave(x) !== null);
-      if (existingIds.length === 0) return null;
-      const removed = store.removeSaves(existingIds);
-      return removed > 0 ? { removedSaves: removed, saveIds: existingIds } : null;
-    }
-    if (typeof change.boardId === "string" && Array.isArray(change.itemIds) && store.getBoard(change.boardId)) {
-      const wanted = new Set(change.itemIds.filter((x): x is string => typeof x === "string"));
-      const part = change.part === null || typeof change.part === "string" ? change.part : undefined;
-      const matched = store
-        .listSaves(change.boardId)
-        .filter((s) => wanted.has(s.itemId) && (part === undefined || s.part === part))
-        .map((s) => s.id);
-      if (matched.length === 0) return null;
-      const removed = store.removeSaves(matched);
-      return removed > 0 ? { removedSaves: removed, saveIds: matched } : null;
-    }
-    return null;
-  }
-  if (action === "remove_saves" && Array.isArray(change.saves)) {
-    const restoredSaves: unknown[] = [];
-    for (const raw of change.saves) {
-      if (!raw || typeof raw !== "object") continue;
-      const s = raw as Record<string, unknown>;
-      if (typeof s.boardId !== "string" || typeof s.itemId !== "string") continue;
-      if (!store.getBoard(s.boardId)) continue;
-      const part = typeof s.part === "string" ? s.part : null;
-      try {
-        const added = store.addSaves(s.boardId, [s.itemId], part);
-        restoredSaves.push(...added);
-      } catch {}
-    }
-    return restoredSaves.length > 0 ? { restoredSaves: restoredSaves.length, saves: restoredSaves } : null;
-  }
-  if (action === "create_item" && typeof change.itemId === "string") {
-    if (!readItemRow(store, change.itemId)) return null;
-    refuseItemDependentsAdded(store, change, change.itemId);
-    return store.deleteItem(change.itemId) !== null ? { deletedItem: change.itemId } : null;
-  }
-  // Item edits record typed changes now; an older record holds only the item before, so a later edit would be lost.
-  if (action === "update_item") throw tooOld(action, typeof change.itemId === "string" ? change.itemId : "?");
+  if (action === "add_saves" || action === "remove_saves") throw tooOld(action, idOf(change.boardId ?? (Array.isArray(change.saveIds) ? change.saveIds[0] : undefined)));
+  if (action === "create_item" || action === "update_item") throw tooOld(action, idOf(change.itemId));
   if (action === "rename_canvas" && typeof change.canvasId === "string" && typeof change.previousTitle === "string") {
     // `title`: the title the rename stored. Without it (an older record) a later rename cannot be told apart.
     if (typeof change.title !== "string") throw tooOld(action, change.canvasId);
@@ -317,9 +273,10 @@ export function undoLegacyChange(store: Store, receipts: ReceiptStore, change: R
   }
   if (action === "update_chrome" && typeof change.scope === "string") {
     const chrome = new ChromeStore(store);
-    // A change that also recorded `after` is guarded: a toolbar edited since the run is refused, never overwritten.
-    // Older receipts without `after` keep the unguarded restore they always had.
-    if ("after" in change && toolbarOf(chrome.get(change.scope)) !== toolbarOf(change.after ?? null)) {
+    // Guarded by `after`: a toolbar edited since the run is refused, never overwritten. A record without it cannot
+    // tell, so it is refused too.
+    if (!("after" in change)) throw tooOld(action, change.scope);
+    if (toolbarOf(chrome.get(change.scope)) !== toolbarOf(change.after ?? null)) {
       throw new UndoConflictError([{ entity: "change", id: `chrome:${change.scope}`.slice(0, 400), code: "changed", message: `the toolbar (${change.scope}) was edited after the run`.slice(0, 500) }]);
     }
     if (change.before === null) return { resetChrome: chrome.reset(change.scope) };

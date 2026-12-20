@@ -96,15 +96,18 @@ describe("toolbar chrome receipts", () => {
     expect(tools(chrome().get(scope))).toEqual(tools(before));
   });
 
-  it("records nothing without a run header, and keeps the old restore for changes stored without `after`", async () => {
+  it("records nothing without a run header, and refuses a change stored without `after` rather than overwrite a later toolbar", async () => {
     const scope = nextScope(), before = chrome().set(tool("Before"), scope);
     const run = liveRunFor(nextRunId());
     expect((await chromeRoute.PUT(req("/api/chrome", "PUT", { scope, config: tool("Plain") }))).status).toBe(200);
     expect(run.changes ?? []).toEqual([]);
 
     const legacy = new ReceiptStore(store()).record({ runId: nextRunId(), scope: "library", summary: "toolbar", changes: [{ action: "update_chrome", scope, before }] });
-    chrome().set(tool("Person"), scope);
-    expect((await undo(legacy.id)).status).toBe(200);
-    expect(tools(chrome().get(scope))).toEqual(tools(before));
+    const person = chrome().set(tool("Person"), scope);
+    const res = await undo(legacy.id);
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ outcome: "refused", undone: false, conflicts: [expect.objectContaining({ entity: "change", id: `update_chrome:${scope}`, code: "unsupported" })] });
+    expect(tools(chrome().get(scope))).toEqual(tools(person));
+    expect(new ReceiptStore(store()).get(legacy.id)?.undoneAt).toBeNull();
   });
 });
