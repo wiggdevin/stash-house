@@ -503,7 +503,8 @@ describe("teardown fails closed", () => {
       expect.stringContaining("still not over, so still tracked: its start has not settled"),
       expect.stringContaining("still not over, so still tracked: its stream has not ended"),
     ]);
-    expect(took).toBeGreaterThanOrEqual(800);
+    // Node timers can fire a millisecond or so before Date.now() reaches their deadline, so the floor allows 5 ms.
+    expect(took).toBeGreaterThanOrEqual(800 - 5);
     expect(took).toBeLessThan(800 + 700);
     expect(guard.live).toEqual([...hung, stuck]);
   });
