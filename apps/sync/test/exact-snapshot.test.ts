@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import {
-  addText, canvasDocName, createCanvasDoc, createFrame, createUndoManager, EXACT_BASE_PREFIX, groupNodes, ops, previewRestoreRemovedNodes, remove,
-  removeNodesAutonomously, restoreRemovedNodes, setBounds, setLocked, type NodeRemovalInverse,
+  addText, agentPlaceItemOnce, canvasDocName, createCanvasDoc, createFrame, createUndoManager, EXACT_BASE_PREFIX, groupNodes, ops,
+  previewRestoreRemovedNodes, remove, removeNodesAutonomously, restoreRemovedNodes, setBounds, setLocked, uuidv7, type NodeRemovalInverse,
 } from "@stash/doc";
 import type { HocuspocusProvider } from "@hocuspocus/provider";
 import {
@@ -43,9 +43,12 @@ async function restart(s: SyncServerHandle, dbPath: string, canvasId: string, pr
   const again = await h.start({ dbPath });
   return { again, fresh: await h.synced(again.port, canvasId) };
 }
-/** A write planned on a copy of `canvas`: the snapshot it was made on, the update, and the copy with it applied. */
-function plan(canvas: Y.Doc, write: (d: Y.Doc) => void) {
-  const copy = clone(canvas), base = Y.snapshot(copy), out: Uint8Array[] = [];
+/** A write planned on a copy of `canvas` (by `clientID`): the snapshot it was made on, the update, and the copy with it applied. */
+function plan(canvas: Y.Doc, write: (d: Y.Doc) => void, clientID?: number) {
+  const copy = createCanvasDoc();
+  if (clientID !== undefined) copy.clientID = clientID;
+  Y.applyUpdate(copy, Y.encodeStateAsUpdate(canvas));
+  const base = Y.snapshot(copy), out: Uint8Array[] = [];
   copy.on("update", (u: Uint8Array) => out.push(u));
   write(copy);
   return { base, update: Y.mergeUpdates(out), planned: copy };
@@ -369,13 +372,14 @@ describe("review of e812d5f, finding 2: a resumed sync step 2 needs a valid base
       expect(clockOf(fresh.doc, writer)).toBe(0);
     });
 
-  it.each(["with", "without"] as const)("an offline edit resumed on a canvas that holds removals: stored %s its base only when it has one", async (withBase) => {
+  // Every op replaces the canvas meta values, so a writer's step 2 always deletes some value already deleted here.
+  it.each(["with", "without"] as const)("an offline edit resumed in sync step 2 (%s its base): stored only with one", async (withBase) => {
     const s = await h.start(), canvasId = `step2-edit-${withBase}`, name = canvasDocName("personal", canvasId);
     const person = await h.synced(s.port, canvasId);
     const x = ops.placeItem(person.doc, { itemId: "x", itemKind: "image", x: 0, y: 0 }, U);
-    const v = ops.placeItem(person.doc, { itemId: "v", itemKind: "image", x: 9000, y: 0 }, U);
-    remove(person.doc, [v], U); // an older removal: every later step 2 carries its deletion
-    await until(() => settled(person.provider) && holds(liveDoc(s, name), person.doc) && art(liveDoc(s, name), v) === undefined, "the canvas stored");
+    ops.placeItem(person.doc, { itemId: "v", itemKind: "image", x: 9000, y: 0 }, U);
+    await until(() => settled(person.provider) && holds(liveDoc(s, name), person.doc), "the canvas stored");
+    expect(Y.snapshot(liveDoc(s, name)).ds.clients.size).toBeGreaterThan(0);
     const p = plan(liveDoc(s, name), (d) => ops.moveNodes(d, [x], 40, 0, A)), before = sv(liveDoc(s, name));
     const agent = sendInStepTwo(s, canvasId, REMOVALS, p, withBase === "with" ? {} : { base: false });
     if (withBase === "without") return refused(s, name, agent, STALE_REMOVAL_REASON, before);
@@ -459,6 +463,8 @@ describe("review of e812d5f, finding 4: an exact write is checked against this c
     expect(exactWriteProblem(doc, fresh.update, fresh.base, EXACT_RESTORES)).toBeNull();
     const extra = Y.createSnapshot(fresh.base.ds, new Map([...fresh.base.sv, [9, 12]]));
     expect(exactWriteProblem(doc, fresh.update, extra, EXACT_RESTORES)).toBe("the state this restore was made on holds changes this canvas does not");
+    // A base is from before its write: one that holds the write itself (taken after it) is not.
+    expect(exactWriteProblem(doc, fresh.update, Y.snapshot(fresh.planned), EXACT_RESTORES)).toBe("the state this restore was made on holds changes this canvas does not");
     const deleted = Y.createDeleteSet();
     deleted.clients.set(doc.clientID, [{ clock: clockOf(doc, doc.clientID), len: 1 }] as never);
     expect(exactWriteProblem(doc, fresh.update, Y.createSnapshot(deleted, fresh.base.sv), EXACT_RESTORES)).toBe("the state this restore was made on holds changes this canvas does not");
@@ -472,5 +478,44 @@ describe("review of e812d5f, finding 4: an exact write is checked against this c
     gap.on("update", (u: Uint8Array) => out.push(u));
     node(gap).set("label", "d");
     expect(exactWriteProblem(doc, out[0]!, Y.snapshot(doc), EXACT_REMOVALS)).toBe("this removal depends on changes this canvas does not hold");
+  });
+});
+
+// Lane 6's ask for #4 (blocker 1 of the #4 review at db7ef59): two agent peers that place into one stable slot each write
+// its key as empty. Yjs keeps the higher client id's node and hides the other without a deletion either writer made, so a
+// placement already reported as made could vanish. An exact write that sets a canvas key whose live node here it does not
+// build on is now refused, whichever node Yjs would keep, so the first one stored keeps the slot.
+describe("two exact writers fill one canvas key: the first one stored keeps it", { timeout: 40_000 }, () => {
+  it.each([[90, 91], [91, 90]] as const)("the later placement into a slot is refused (first client %i, then %i)", async (first, second) => {
+    const s = await h.start(), canvasId = `slot-${first}-${second}`, name = canvasDocName("personal", canvasId);
+    const person = await h.synced(s.port, canvasId);
+    ops.placeItem(person.doc, { itemId: "x", itemKind: "image", x: 0, y: 0 }, U);
+    await until(() => settled(person.provider) && holds(liveDoc(s, name), person.doc), "the canvas stored");
+    const slot = uuidv7(), canvas = liveDoc(s, name);
+    const place = (itemId: string, clientID: number) => plan(canvas, (d) => { agentPlaceItemOnce(d, slot, { itemId, itemKind: "image", x: 4000, y: 0 }, A); }, clientID);
+    const a = place("a", first), b = place("b", second);
+    const one = await sendAsUpdate(s, canvasId, REMOVALS, a, { raw: true });
+    await until(() => settled(one.provider) && art(liveDoc(s, name), slot)?.itemId === "a", "the first placement stored");
+    expect(one.closes).toEqual([]);
+    const before = sv(liveDoc(s, name));
+    await refused(s, name, await sendAsUpdate(s, canvasId, REMOVALS, b, { raw: true }), STALE_REMOVAL_REASON, before);
+    expect(art(liveDoc(s, name), slot)).toMatchObject({ itemId: "a" });
+    expect(readStoredDoc(s.db, name, (d) => art(d, slot)?.itemId)).toBe("a");
+    await until(() => art(person.doc, slot)?.itemId === "a", "the slot at the person");
+  });
+
+  it("lets an exact write set a key it builds on, and refuses one that does not, whichever client id is higher", () => {
+    const doc = createCanvasDoc(), x = ops.placeItem(doc, { itemId: "x", itemKind: "image", x: 0, y: 0 }, U);
+    const reset = (d: Y.Doc) => { const m = new Y.Map<unknown>(); d.getMap("artboards").set(x, m); m.set("id", x); }; // raw: the check alone
+    const over = plan(doc, reset);
+    expect(exactWriteProblem(doc, over.update, over.base, EXACT_RESTORES)).toBeNull();
+    for (const clientID of [1, 2 ** 31]) {
+      const blank = createCanvasDoc();
+      blank.clientID = clientID;
+      const out: Uint8Array[] = [];
+      blank.on("update", (u: Uint8Array) => out.push(u));
+      reset(blank); // never saw x: it writes the key as empty
+      expect(exactWriteProblem(doc, Y.mergeUpdates(out), Y.snapshot(createCanvasDoc()), EXACT_RESTORES)).toBe(`artboards/${x} holds a node this restore did not see`);
+    }
   });
 });

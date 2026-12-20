@@ -8,10 +8,12 @@ import { fromBase64, toBase64 } from "lib0/buffer";
  * server holds, in the nodes it touches and the groups, frames and members they depend on. Right before each update (and
  * before its sync step 2 reply on a resume) it sends the state it made that write on, as a stateless message
  * (exactBaseMessage): a Yjs snapshot, its state vector and its deletions, since a deletion leaves no clock. The server
- * keeps that base for the connection's next sync message only. The base must be one this canvas could have been in: no
- * clock past what the server holds and the write brings, and no deletion past its own state vector. A resumed sync step 2
- * that deletes anything already removed here needs one, and so does every write that removes (removals) or writes a
- * node (restores); an exact write that depends on anything the server lacks is refused, base or not.
+ * keeps that base for the connection's next sync message only. The base is a state of this canvas from before the write:
+ * no clock or deletion past what the server holds when the write arrives, and no deletion past its own state vector. On
+ * a resume, that is the state before the oldest write the server has not acknowledged. A resumed sync step 2 that
+ * deletes anything already removed here needs one, and so does every write that removes (removals) or writes a node
+ * (restores). Base or not, an exact write is refused when it depends on anything the server lacks, or when it sets a
+ * canvas key whose live node there it does not build on (two writers filling one key: the first one stored keeps it).
  *
  * A refusal stores nothing and closes the writer's document connection. Hocuspocus sends the peer only the reason, and
  * the provider reports it with code 1000, so the reason is the contract: STALE_REMOVAL_REASON or RESTORE_REFUSED_REASON.

@@ -153,26 +153,47 @@ function normalized(doc: Y.Doc, decoded: Decoded, base: ExactBase | null): Decod
   return { structs: decoded.structs, ds: { clients } };
 }
 /**
- * What this document holds, per client, once `decoded` is applied, or null when the update depends on anything neither
- * holds, which Yjs would keep pending and store unchecked: a struct past a clock of its client (a gap), a value next to or
- * inside one, or a deletion of one.
+ * Whether the update depends on anything neither this document nor the update holds, which Yjs would keep pending and
+ * store unchecked: a struct past a clock of its client (a gap), a value next to or inside one, or a deletion of one.
  */
-function heldWith(doc: Y.Doc, decoded: Decoded): Clocks | null {
+function unresolved(doc: Y.Doc, decoded: Decoded): boolean {
   const have = stateOf(doc), byClient = new Map<number, Decoded["structs"]>();
   for (const s of decoded.structs) { const list = byClient.get(s.id.client); if (list) list.push(s); else byClient.set(s.id.client, [s]); }
   for (const [client, list] of byClient) {
     let at = have.get(client) ?? 0;
     for (const s of [...list].sort((a, b) => a.id.clock - b.id.clock)) {
-      if (s.id.clock > at || (s instanceof Y.Skip && s.id.clock + s.length > at)) return null;
+      if (s.id.clock > at || (s instanceof Y.Skip && s.id.clock + s.length > at)) return true;
       if (!(s instanceof Y.Skip)) at = Math.max(at, s.id.clock + s.length);
     }
     have.set(client, at);
   }
   const holds = (id: Y.ID) => id.clock < (have.get(id.client) ?? 0);
   for (const s of decoded.structs)
-    if (s instanceof Y.Item) for (const ref of [s.origin, s.rightOrigin, s.parent instanceof Y.ID ? s.parent : null]) if (ref && !holds(ref)) return null;
-  for (const [client, ranges] of decoded.ds.clients) for (const r of ranges) if (r.clock + r.len > (have.get(client) ?? 0)) return null;
-  return have;
+    if (s instanceof Y.Item) for (const ref of [s.origin, s.rightOrigin, s.parent instanceof Y.ID ? s.parent : null]) if (ref && !holds(ref)) return true;
+  for (const [client, ranges] of decoded.ds.clients) for (const r of ranges) if (r.clock + r.len > (have.get(client) ?? 0)) return true;
+  return false;
+}
+/**
+ * The canvas entry the update sets at a key whose live node here it does not build on (its struct's origin is not that
+ * node), or null. Two peers that fill one key at once, such as two agents placing into one stable slot, each write it as
+ * empty, and Yjs keeps the higher client id's node and hides the other one without any deletion its writer made. A
+ * value set at a used key is encoded with its origin only, so the key is read through the origin.
+ */
+function shadowedEntry(doc: Y.Doc, decoded: Decoded): string | null {
+  for (const s of decoded.structs) {
+    if (!(s instanceof Y.Item)) continue;
+    let at: { name: RootName; key: string } | null = null;
+    if (typeof s.parent === "string") { if ((s.parent === "artboards" || s.parent === "sections") && s.parentSub !== null) at = { name: s.parent, key: s.parentSub }; }
+    else if (s.origin && s.parent === null) {
+      const t = structAt(doc, s.origin), place = t instanceof Y.Item ? placeOf(doc, t) : null;
+      if (place && place.path.length === 0) at = place;
+    }
+    const current = at ? doc.getMap(at.name)._map.get(at.key) : undefined;
+    if (!at || !current || current.deleted) continue;
+    const o = s.origin;
+    if (!o || o.client !== current.id.client || o.clock < current.id.clock || o.clock >= current.id.clock + current.length) return `${at.name}/${at.key}`;
+  }
+  return null;
 }
 /** Whether the update deletes anything deleted here already: in a sync step 2, only a base says whether that is news. */
 function deletesRemoved(doc: Y.Doc, decoded: Decoded): boolean {
@@ -424,8 +445,10 @@ function besideDeleted(doc: Y.Doc, decoded: Decoded): { id: Y.ID; where: string 
  * vector, and its deletions, since a deletion leaves no clock. The update's deletions are first narrowed to the ones
  * that are news here (normalized), so a sync step 2, which carries every deletion its writer saw, is checked like an
  * update. Before that, every exact write is checked whole:
- * - it may not depend on anything this canvas lacks (heldWith), and its base, if any, may not hold a clock or a
- *   deletion past what this canvas holds with the write applied: a base is one of this canvas;
+ * - it may not depend on anything this canvas lacks (unresolved), and its base, if any, may not hold a clock or a
+ *   deletion past what this canvas holds: a base is a state of this canvas from before the write;
+ * - it may not set a canvas key whose live node here it does not build on (shadowedEntry), so of two writers that fill
+ *   one key at once the first one stored keeps it;
  * - a sync step 2 that deletes anything removed here already must come with a base, which alone says whether its writer
  *   saw that removal (its deletions are kept) or made its own after it.
  * Then:
@@ -444,13 +467,14 @@ export function exactWriteProblem(
 ): string | null {
   const what = kind === EXACT_RESTORES ? "restore" : "removal", whole = decode(update);
   if (!whole) return null;
-  const have = heldWith(doc, whole);
-  if (!have) return `this ${what} depends on changes this canvas does not hold`;
+  if (unresolved(doc, whole)) return `this ${what} depends on changes this canvas does not hold`;
   if (snapshot) {
-    const past = (client: number, clock: number) => clock > (have.get(client) ?? 0);
+    const state = stateOf(doc), past = (client: number, clock: number) => clock > (state.get(client) ?? 0);
     if ([...snapshot.sv].some(([c, clock]) => past(c, clock)) || [...snapshot.ds.clients].some(([c, rs]) => rs.some((r) => past(c, r.clock + r.len))))
       return `the state this ${what} was made on holds changes this canvas does not`;
   } else if (opts.syncStep2 && deletesRemoved(doc, whole)) return `this ${what} came without the canvas state it was made on`;
+  const shadowed = shadowedEntry(doc, whole);
+  if (shadowed) return `${shadowed} holds a node this ${what} did not see`;
   const base = snapshot ? new ExactBase(snapshot) : null, decoded = normalized(doc, whole, base);
   const removal = inspectRemoval(doc, decoded);
   if (removal?.problem) return removal.problem;
