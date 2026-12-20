@@ -84,16 +84,21 @@ export function snapshotBefore(tr: Y.Transaction): Y.Snapshot {
 }
 
 /**
- * The canvas meta key a restore (restoreRemovedNodes) writes, in its own transaction, the state vector of the document it
- * was made on to: explicit causal state, read by the sync server from the restore's update. The structs alone may not
- * show what the writer held: every op writes the canvas meta next to the last meta value its writer held, but when two
- * other peers write the meta at once Yjs keeps one of them, and a write that builds on that one no longer points at the
- * other's ops. The server takes the state vector as held by the writer (bounded by what it holds itself), so a group
- * whose fit change the writer had seen keeps the box the restore wrote, a size set by hand included, rather than being
- * refit. It can only ever show that the writer held more, which can only skip a repair the writer did not need.
+ * The canvas meta key where a write names the state vector of the document it was made on: explicit causal state, read
+ * by the sync server. A restore (restoreRemovedNodes) writes it in the restore's own transaction; an Undo or Redo through
+ * createUndoManager in a transaction right before the step, because Yjs runs the step in a transaction of its own. The
+ * structs alone may not show what the writer held: every op writes the canvas meta next to the last meta value its
+ * writer held, but when two other peers write the meta at once Yjs keeps one of them, and a write that builds on that one
+ * no longer points at the other's ops; and a Yjs Undo or Redo writes no meta at all. The server takes the state vector as
+ * held by the writer (bounded by what it holds itself), so a group whose fit change the writer had seen keeps the box the
+ * write left, a size set by hand included, rather than being refit.
+ *
+ * It is the writer's claim, not checked: the server cannot see what a peer received. A false claim can only make the
+ * server skip a refit, and every box it then keeps still passes the gate, as any box a plain writer sets directly does.
+ * Where a validated exact base exists for the message, the server reads the base instead.
  */
 export const RESTORE_BASIS_KEY = "restoredOn";
-/** The value a restore writes at RESTORE_BASIS_KEY: the standard base64 of `doc`'s state vector now. */
+/** The value written at RESTORE_BASIS_KEY: the standard base64 of `doc`'s state vector now. */
 export const restoreBasis = (doc: Y.Doc): string => toBase64(Y.encodeStateVector(doc));
 /** The state vector a RESTORE_BASIS_KEY value carries, or null when it is not one exactly as restoreBasis writes it. */
 export function readRestoreBasis(value: unknown): Map<number, number> | null {
