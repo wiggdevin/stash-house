@@ -46,7 +46,7 @@ export function instanceTriggers(hasTable: (name: string) => boolean): string {
   const out: string[] = [];
   for (const [entity, e] of Object.entries(INSTANCE_ENTITIES) as [InstanceEntity, EntitySql][]) {
     if (!hasTable(e.table)) continue;
-    const name = `agent_instance_v1_${e.table}`, where = (r: string) => `workspace_id=${r}.workspace_id AND entity='${entity}' AND row_key=${e.key(r)}`;
+    const name = `agent_instance_v1_${e.table}`, name2 = `agent_instance_v2_${e.table}`, where = (r: string) => `workspace_id=${r}.workspace_id AND entity='${entity}' AND row_key=${e.key(r)}`;
     const log = (r: string) => (e.logged
       ? `INSERT OR REPLACE INTO agent_row_positions (workspace_id, entity, row_key, seq, identity, placed_by, group_key, order_key) SELECT workspace_id, entity, row_key, ${seqOf(`${r}.workspace_id`)}, identity, placed_by, ${r}.${e.group}, ${r}.ord FROM agent_row_identities WHERE ${where(r)};`
       : "");
@@ -63,9 +63,15 @@ END;`);
   ${log("NEW")}
 END;`);
     }
-    out.push(`CREATE TRIGGER IF NOT EXISTS ${name}_out AFTER DELETE ON ${e.table} BEGIN
+    // A removal is logged under the current change number. Before the workspace's first change (number 0) no change
+    // can ever read the row (every change reads entries numbered below its own, from 1), so its entry is dropped
+    // instead of kept as a removal record (review of a50beea, W1). Version 2: drops the version 1 trigger, which kept
+    // one record for every row removed at number 0.
+    out.push(`DROP TRIGGER IF EXISTS ${name}_out;
+CREATE TRIGGER IF NOT EXISTS ${name2}_out AFTER DELETE ON ${e.table} BEGIN
   DELETE FROM agent_row_identities WHERE ${where("OLD")};
-  ${e.logged ? `INSERT OR REPLACE INTO agent_row_positions (workspace_id, entity, row_key, seq, identity, placed_by, group_key, order_key) VALUES (OLD.workspace_id, '${entity}', ${e.key("OLD")}, ${seqOf("OLD.workspace_id")}, NULL, NULL, OLD.${e.group}, NULL);` : ""}
+  ${e.logged ? `DELETE FROM agent_row_positions WHERE ${where("OLD")} AND seq=0 AND ${seqOf("OLD.workspace_id")}=0;
+  INSERT OR REPLACE INTO agent_row_positions (workspace_id, entity, row_key, seq, identity, placed_by, group_key, order_key) SELECT OLD.workspace_id, '${entity}', ${e.key("OLD")}, ${seqOf("OLD.workspace_id")}, NULL, NULL, OLD.${e.group}, NULL WHERE ${seqOf("OLD.workspace_id")}>0;` : ""}
 END;`);
   }
   return out.join("\n");
