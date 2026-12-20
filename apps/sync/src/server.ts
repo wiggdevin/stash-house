@@ -3,11 +3,11 @@ import { createDecoder, readVarString, readVarUint } from "lib0/decoding";
 import * as Y from "yjs";
 import {
   EXACT_BASE_PREFIX, EXACT_PARAM, EXACT_REFUSED_CODE, EXACT_REMOVALS, EXACT_RESTORES, RESTORE_REFUSED_REASON, STALE_REMOVAL_REASON,
-  exactConfirmedMessage, initDoc, readExactBase, readRestoreBasis, refitStaleGroups, RESTORE_BASIS_KEY, staleGroupsAfterUpdate, updateProblem,
-  parseDocumentName, UPDATE_REFUSED_REASON,
-  type DocumentIdentity, type ExactWrites, type LayerSourceItem,
+  BOX_KEYS, exactConfirmedMessage, groupIsFit, initDoc, parentIndex, readExactBase, readRestoreBasis, refitGroups, RESTORE_BASIS_KEY, setGroupBox, updateProblem,
+  itemUseView, parseDocumentName, UPDATE_REFUSED_REASON,
+  type DocumentIdentity, type ExactWrites, type ItemUse, type LayerSourceItem,
 } from "@stash/doc";
-import { openPlaceProblem, readRemoteOpen, type RemoteOpen, type StoreScope } from "@stash/schema";
+import { openPlaceProblem, readRemoteOpen, StashItemSchema, type RemoteOpen, type StoreScope } from "@stash/schema";
 import { checkSyncGrant, recheckSyncGrant, getIdentityStore, getLibrary, hasCanvasDocument, requireCanvasPhase, runInTransaction, Store, type IdentityStore, type CheckedGrant, type SyncMode } from "@stash/data";
 import { appendUpdate, compactDoc, loadDocState, openCanvasDb, type CanvasDb } from "./store";
 
@@ -18,6 +18,8 @@ export interface SyncServerOptions {
 export interface SyncServerHandle { port: number; stop(): Promise<void>; hocuspocus: Hocuspocus; db: CanvasDb; }
 
 export const MAX_MESSAGE_BYTES = 4 * 1024 * 1024;
+/** How many items one store query reads (well under SQLite's bound on query parameters). */
+const ITEM_BATCH = 500;
 export const DEFAULT_ALLOWED_ORIGINS = ["http://127.0.0.1:5330", "http://localhost:5330"];
 export const OBSERVE_PARAM = "stash_access", OBSERVE_VALUE = "observe";
 /**
@@ -40,8 +42,17 @@ export function allowedOrigins(env: string | undefined = process.env.STASH_SYNC_
 }
 
 type Context = { grant: CheckedGrant; identity: DocumentIdentity; observe?: true; exact?: ExactWrites };
-/** `itemReader(scope)` reads items for one check, or one re-read under the store lock, through one store handle. */
-type Runtime = { identity: IdentityStore; mode: SyncMode; db: CanvasDb; gate: DocumentGate; itemReader: (scope: StoreScope) => (id: string) => LayerSourceItem | null };
+/**
+ * One read of an item: `same` tells two reads of an item that did not change apart from others without parsing it (the
+ * stored row's text, or the library's own object), and `item()` gives the item, parsed on first use.
+ */
+type ItemRead = { same: unknown; item: () => LayerSourceItem | null };
+/**
+ * `itemReader(scope)` reads items for one check, or for one re-read under the store lock, through one store handle: every
+ * id it is given at once, in as few queries as it can (review of e44987f: 20,000 reads one by one held the lock past the
+ * 200 ms the server waits for it).
+ */
+type Runtime = { identity: IdentityStore; mode: SyncMode; db: CanvasDb; gate: DocumentGate; itemReader: (scope: StoreScope) => (ids: readonly string[]) => Map<string, ItemRead> };
 const runtimes = new WeakMap<Hocuspocus, Runtime>();
 
 class DocumentGate {
@@ -621,23 +632,36 @@ function append(rt: Runtime, ctx: Context, update: Uint8Array, reads?: StoreRead
     checked(rt, ctx, ctx.identity.name);
     const moved = reads ? readsMoved(rt, ctx, reads) : null;
     if (moved) fail("invalid canvas update: " + moved, 4400, UPDATE_REFUSED_REASON);
-    if (reads?.reserved && !pendingJobItem(rt, ctx, reads.reserved)) return denied();
+    if (reads?.reserved && !lookup(reads, () => pendingJobItem(rt, ctx, reads.reserved!))) return denied();
     appendUpdate(rt.db, ctx.identity, update);
   });
 }
-/** What verifyUpdate read from the store: each item a binding names (an item node's, a layer's, a font), each subdocument, the reserved item. */
-type StoreReads = { items: Map<string, string>; subdocs: Map<string, boolean>; reserved?: string; unreadable: (cause: unknown) => never };
-const itemRead = (item: LayerSourceItem | null): string => JSON.stringify(item ?? null);
-/** The first of `reads` that the store no longer gives, as a refusal reason, or null. */
+/**
+ * What verifyUpdate read from the store: each item a binding names (an item node's, a layer's, a font), each subdocument,
+ * the reserved item. An item is read once per check, and every binding that names it is checked against that read
+ * (review of e44987f, blocker 3: a layer and an item node of the same item read it twice, and the store kept the second).
+ * With it, what each binding read of it (itemUseView), so the re-read compares only that: a change to the item's
+ * title does not refuse a placement.
+ */
+type StoreReads = {
+  items: Map<string, { read: ItemRead; views: Map<string, { use: ItemUse; view: string }> }>;
+  subdocs: Map<string, boolean>; reserved?: string; unreadable: (cause: unknown) => never;
+};
+/** A store lookup of a check or of its re-read: one that fails is answered as an item lookup that fails (1013). */
+const lookup = <T>(reads: Pick<StoreReads, "unreadable">, read: () => T): T => { try { return read(); } catch (cause) { return reads.unreadable(cause); } };
+/** The first of `reads` that the store no longer gives, as a refusal reason, or null. Every item in one read. */
 function readsMoved(rt: Runtime, ctx: Context, reads: StoreReads): string | null {
-  const read = rt.itemReader(ctx.grant);
-  for (const [id, was] of reads.items) {
-    let now: LayerSourceItem | null;
-    try { now = read(id); } catch (cause) { return reads.unreadable(cause); }
-    if (itemRead(now) !== was) return `item ${id} was ${now ? "changed" : "removed"} while this update was checked`;
+  if (reads.items.size) {
+    const now = lookup(reads, () => rt.itemReader(ctx.grant)([...reads.items.keys()]));
+    for (const [id, { read, views }] of reads.items) {
+      const again = now.get(id)!;
+      if (Object.is(again.same, read.same)) continue;
+      const item = lookup(reads, () => again.item());
+      for (const { use, view } of views.values()) if (itemUseView(item, use) !== view) return `item ${id} was ${item ? "changed" : "removed"} while this update was checked`;
+    }
   }
   for (const [guid, was] of reads.subdocs)
-    if (hasCanvasDocument(rt.identity, { ...ctx.identity, subdocGuid: guid }) !== was) return `subdocument ${guid} changed while this update was checked`;
+    if (lookup(reads, () => hasCanvasDocument(rt.identity, { ...ctx.identity, subdocGuid: guid })) !== was) return `subdocument ${guid} changed while this update was checked`;
   return null;
 }
 
@@ -667,14 +691,20 @@ function verifyUpdate(rt: Runtime, ctx: Context, doc: Y.Doc, update: Uint8Array,
   const reads: StoreReads = { items: new Map(), subdocs: new Map(), unreadable }, read = rt.itemReader(ctx.grant);
   const problem = updateProblem(doc, update, {
     allowMissingGeneratedItem: (id) => {
-      if ((reads.reserved !== undefined && reads.reserved !== id) || !pendingJobItem(rt, ctx, id)) return false;
+      if ((reads.reserved !== undefined && reads.reserved !== id) || !lookup(reads, () => pendingJobItem(rt, ctx, id))) return false;
       reads.reserved = id;
       return true;
     },
-    resolveItem: (id) => { const item = read(id); reads.items.set(id, itemRead(item)); return item; },
+    resolveItem: (id, use) => {
+      let r = reads.items.get(id);
+      if (!r) { r = { read: read([id]).get(id)!, views: new Map() }; reads.items.set(id, r); }
+      const item = r.read.item(), key = JSON.stringify(use ?? null);
+      if (!r.views.has(key)) r.views.set(key, { use, view: itemUseView(item, use) });
+      return item;
+    },
     onItemReadError: unreadable,
     mediaPathPrefix: rt.mode === "google" ? "/w/" + ctx.identity.workspaceId : "",
-    subdocExists: (guid) => { const there = hasCanvasDocument(rt.identity, { ...ctx.identity, subdocGuid: guid }); reads.subdocs.set(guid, there); return there; },
+    subdocExists: (guid) => { const there = lookup(reads, () => hasCanvasDocument(rt.identity, { ...ctx.identity, subdocGuid: guid })); reads.subdocs.set(guid, there); return there; },
   });
   if (problem) fail("invalid canvas update: " + problem, 4400, UPDATE_REFUSED_REASON);
   return reads;
@@ -748,7 +778,12 @@ const stateOf = (doc: Y.Doc): Clocks => {
  * only, so the key is read through the origin, here or earlier in the same update.
  */
 function declaredBasis(doc: Y.Doc, decoded: Decoded, into: Clocks): void {
-  const meta = doc.getMap("meta"), mine = new Map<string, Y.Item>(), state = stateOf(doc);
+  const state = stateOf(doc);
+  for (const value of namedStates(doc, decoded)) for (const [c, clock] of readRestoreBasis(value) ?? []) raise(into, c, Math.min(clock, state.get(c) ?? 0));
+}
+/** The values an update sets at the canvas meta's RESTORE_BASIS_KEY: a restore, Undo or Redo made it (none for others). */
+function namedStates(doc: Y.Doc, decoded: Decoded): unknown[] {
+  const meta = doc.getMap("meta"), mine = new Map<string, Y.Item>(), out: unknown[] = [];
   for (const s of decoded.structs) if (s instanceof Y.Item) mine.set(`${s.id.client}:${s.id.clock}`, s);
   const keyOf = (s: Y.Item): string | null => {
     for (let it: Y.Item | null = s, hops = 0; it !== null && hops < 64; hops++) {
@@ -761,10 +796,8 @@ function declaredBasis(doc: Y.Doc, decoded: Decoded, into: Clocks): void {
     }
     return null;
   };
-  for (const s of decoded.structs) {
-    if (!(s instanceof Y.Item) || !(s.content instanceof Y.ContentAny) || keyOf(s) !== RESTORE_BASIS_KEY) continue;
-    for (const value of s.content.arr) for (const [c, clock] of readRestoreBasis(value) ?? []) raise(into, c, Math.min(clock, state.get(c) ?? 0));
-  }
+  for (const s of decoded.structs) if (s instanceof Y.Item && s.content instanceof Y.ContentAny && keyOf(s) === RESTORE_BASIS_KEY) out.push(...s.content.arr);
+  return out;
 }
 /** declaredBasis of an update on its own (unit tests): the clocks it names as held, bounded by what `doc` holds. */
 export function basisNamedBy(doc: Y.Doc, update: Uint8Array): Map<number, number> {
@@ -809,11 +842,12 @@ function closeKnown(doc: Y.Doc, known: Clocks, walked: Clocks): void {
 }
 /** The values of a node or group that decide which members a group has and the space each takes (group-bounds.ts). */
 const GEOMETRY = new Set(["left", "top", "width", "height", "scaleX", "scaleY", "parentId", "type", "detachedFrom", "autoFitEnabled", "locked"]);
-/** A group's own box: what a size set by hand writes, and what a fit writes. */
-const OWN_BOX = new Set(["left", "top", "width", "height", "scaleX", "scaleY"]);
+/** The values that decide which members a group has, or whether it is fit (not where a member is: BOX_KEYS). */
+const MEMBERSHIP = new Set(["parentId", "type", "detachedFrom", "autoFitEnabled", "locked"]);
 /**
  * The canvas entries of `doc` made, or given a GEOMETRY value, past `known`, each with what was: "" for the entry made,
- * else the keys. A change to a group's fit that the writer had not seen, as far as the server knows.
+ * else the keys. A change the writer had not seen, as far as the server knows. A value another write replaced counts
+ * too: a write made at the same moment as the writer's own can lose to it in the merge and still be one it never saw.
  */
 function unseenEntries(doc: Y.Doc, known: Clocks): Map<string, Set<string>> {
   const out = new Map<string, Set<string>>();
@@ -822,7 +856,7 @@ function unseenEntries(doc: Y.Doc, known: Clocks): Map<string, Set<string>> {
     for (let i = structs.length - 1; i >= 0; i--) {
       const s = structs[i]!;
       if (s.id.clock + s.length <= clock) break;
-      const at = s instanceof Y.Item && !s.deleted ? placeOf(doc, s) : null;
+      const at = s instanceof Y.Item ? placeOf(doc, s) : null;
       if (!at || !(at.path.length === 0 || (at.path.length === 1 && GEOMETRY.has(at.path[0]!)))) continue;
       const keys = out.get(entryOf(at)) ?? new Set<string>();
       keys.add(at.path[0] ?? "");
@@ -831,49 +865,189 @@ function unseenEntries(doc: Y.Doc, known: Clocks): Map<string, Set<string>> {
   }
   return out;
 }
-/**
- * Whether group `sid`'s tree holds a change the writer had not seen that can make the merged box miss its members: a
- * member made, moved, resized, joined or left, a member's layers or parts, or the group itself made or its fit settings
- * changed. A change to the group's own box alone does not count. It is a size set by hand or another peer's fit of the
- * same members, so the box the merge keeps is one a person or a peer gave those members; and a writer's Yjs Undo, which
- * points at nothing it received since its own last write, took it as seen (review of 268742e).
- */
-function unseenIn(merged: Y.Doc, sid: string, unseen: Map<string, Set<string>>): boolean {
-  const own = `sections/${sid}`;
-  for (const e of entriesOf(dependencyTree([merged], [sid]))) {
-    const keys = unseen.get(e);
-    if (keys && (e !== own || [...keys].some((k) => !OWN_BOX.has(k)))) return true;
+/** What an update writes on a canvas, read from its own structs against the canvas before it, by entry ("artboards/<id>"). */
+interface Writes {
+  /** The BOX_KEYS values it sets in entries the canvas holds, by entry and key: the last one it sets. */
+  box: Map<string, Map<string, unknown>>;
+  /** Entries whose MEMBERSHIP values it sets, or that it deletes. */
+  members: Set<string>;
+  /** Entries it makes, or makes again (a map set at a top-level key). */
+  made: Set<string>;
+  /** Whether a box value it sets lands next to one it had not seen (a value of the same key written at the same time). */
+  concurrent: boolean;
+}
+function canvasWrites(live: Y.Doc, decoded: Decoded): Writes {
+  const w: Writes = { box: new Map(), members: new Set(), made: new Set(), concurrent: false };
+  const mine = new Map<string, Y.Item>();
+  for (const s of decoded.structs) if (s instanceof Y.Item) mine.set(`${s.id.client}:${s.id.clock}`, s);
+  const itemOf = (id: Y.ID): { item: Y.Item; live: boolean } | null => {
+    const t = structAt(live, id);
+    if (t instanceof Y.Item) return { item: t, live: true };
+    const m = mine.get(`${id.client}:${id.clock}`);
+    return m ? { item: m, live: false } : null;
+  };
+  // Where a struct of the update is set: the entry and the key in it ("" for the entry itself), with the map it is set in
+  // and the canvas's value it is set next to (null at a key the canvas has no value for); null for anything else.
+  type Where = { entry: string; key: string; map: Y.AbstractType<unknown> | null; next: Y.Item | null };
+  const locate = (s: Y.Item): Where | null => {
+    for (let it: Y.Item = s, hops = 0; hops < 64; hops++) {
+      if (typeof it.parent === "string") return (it.parent === "artboards" || it.parent === "sections") && it.parentSub !== null ? { entry: `${it.parent}/${it.parentSub}`, key: "", map: null, next: null } : null;
+      if (it.parent instanceof Y.ID) {
+        const p = itemOf(it.parent);
+        if (!p?.live || it.parentSub === null || !(p.item.content instanceof Y.ContentType)) return null; // inside a map the update makes: part of that entry
+        const at = placeOf(live, p.item);
+        return at && at.path.length === 0 ? { entry: entryOf(at), key: it.parentSub, map: p.item.content.type, next: null } : null;
+      }
+      const ref = it.origin ?? it.rightOrigin, t = ref ? itemOf(ref) : null;
+      if (!t) return null;
+      if (!t.live) { it = t.item; continue; }
+      const at = placeOf(live, t.item), map = t.item.parent instanceof Y.AbstractType ? t.item.parent : null;
+      if (!at) return null;
+      if (at.path.length === 0) return { entry: entryOf(at), key: "", map, next: t.item };
+      return at.path.length === 1 ? { entry: entryOf(at), key: at.path[0]!, map, next: t.item } : null;
+    }
+    return null;
+  };
+  for (const s of decoded.structs) {
+    if (!(s instanceof Y.Item)) continue;
+    const where = locate(s);
+    if (!where) continue;
+    if (where.key === "") { w.made.add(where.entry); continue; }
+    if (MEMBERSHIP.has(where.key)) w.members.add(where.entry);
+    if (!BOX_KEYS.has(where.key) || !(s.content instanceof Y.ContentAny)) continue;
+    const values = w.box.get(where.entry) ?? new Map<string, unknown>();
+    values.set(where.key, s.content.arr[s.content.arr.length - 1]);
+    w.box.set(where.entry, values);
+    // Yjs keeps it unless the canvas shows another value at the key than the one it was set next to: that value was set
+    // at the same time, and can win the merge.
+    if ((where.map?._map.get(where.key) ?? null) !== where.next) w.concurrent = true;
   }
-  return false;
+  for (const [client, ranges] of decoded.ds.clients) {
+    const structs = structsOf(live, client);
+    for (const r of ranges)
+      for (let i = structIndex(structs, r.clock); i < structs.length && structs[i]!.id.clock < r.clock + r.len; i++) {
+        const st = structs[i]!, at = st instanceof Y.Item ? placeOf(live, st) : null;
+        if (at && at.path.length === 0) w.members.add(entryOf(at));
+      }
+  }
+  return w;
+}
+/** The groups above node or group `id` in any of `docs`: itself for a group, else the group its parent chain ends in. */
+function groupsAbove(docs: Y.Doc[], id: string): string[] {
+  const out: string[] = [];
+  for (const d of docs) {
+    for (let at: string | null = id, seen = new Set<string>(); at !== null && !seen.has(at); seen.add(at), at = parentOf(d, at))
+      if (d.getMap("sections").has(at)) { if (!out.includes(at)) out.push(at); break; }
+  }
+  return out;
 }
 /**
- * The server's own write for a group that a peer's update leaves with a box that misses its members. Two peers that
- * change a group's members at once (an undo putting one back while another peer moves or adds one) each fit the group
- * to the members they saw, and Yjs keeps each box key from one of them, so the merged box can miss members. Only the
- * server sees the merge as it happens. So a group is refit only when the update changed its members and its tree (a
- * member, a member's layers or parts, the group made or its fit settings; not its own box alone, see unseenIn) holds a
- * change the update's writer had not seen (`known`: what the writer is known to have held, see beforeSync). A group the
- * writer saw whole keeps the box the writer left, a size set by hand included, as it does without the server. The refit is made on a copy with the update applied, passes the same
- * gate as any update, is stored before the update is acknowledged and goes out to every connection after the update is
- * applied. Null when no group needs it or anything about it fails: the peer's update is never refused for it. The copy
- * is made only when the update may change a group (mayChangeGroup) and the canvas holds a change the writer had not seen
- * (`knownOf` is read only then).
+ * The groups that nodes the update writes sat in for its writer, where their parent changed since, unseen by the writer
+ * (another person took a member out of a group, or moved it to another): the box the update writes for such a group is
+ * a fit of members the server no longer holds there, never a size set by hand. The parent the writer held is the newest
+ * `parentId` value it knew, read from the server's history (Yjs drops a replaced value). Where the history does not hold
+ * it (the server restarted since), every group whose box the update writes is taken as one.
+ */
+function formerGroups(live: Y.Doc, merged: Y.Doc, w: Writes, unseen: Map<string, Set<string>>, known: Clocks): Set<string> {
+  const out = new Set<string>(), history = histories.get(live), artboards = live.getMap("artboards");
+  for (const e of new Set([...w.box.keys(), ...w.members])) {
+    if (!e.startsWith("artboards/") || !unseen.get(e)?.has("parentId")) continue;
+    const node = artboards.get(idOf(e));
+    let it: Y.Item | null = node instanceof Y.Map ? node._map.get("parentId") ?? null : null;
+    while (it !== null && it.id.clock + it.length > (known.get(it.id.client) ?? 0)) it = it.left instanceof Y.Item ? it.left : null;
+    if (!it) continue; // the writer held no parent for it: it was made since
+    const last = it.id.clock + it.length - 1;
+    const held = !it.deleted && it.content instanceof Y.ContentAny ? { was: it.content.arr[it.content.arr.length - 1] } : history?.parentBefore(it.id.client, last);
+    if (!held) { for (const k of w.box.keys()) if (k.startsWith("sections/")) out.add(idOf(k)); continue; }
+    if (typeof held.was === "string") for (const g of groupsAbove([merged, live], held.was)) out.add(g);
+  }
+  return out;
+}
+/**
+ * The server's own write for a group whose merged box is not the box packages/doc's operations give the same edits
+ * one after another on a single client (review of e44987f: one reference for every case). On a single client every move
+ * or resize of a member, and every Undo or Redo that moves one (createUndoManager), fits the group exactly; a size set by
+ * hand stays until the next of those; a change of members alone (setParent, an Undo of an add) writes no box. Two people
+ * each fit the group to the members they saw, and Yjs keeps each box key from one of them, so the merged box can be
+ * neither. For an auto-fit, unlocked group of the merged canvas that is not exactly fit, the update refits it when:
+ * - it moves or resizes a member and writes no box for the group: on one client that move fits the group (an older
+ *   page's Undo, which writes no box, included); or
+ * - it writes the group's box and changes or moves its members (a fit) while the group holds a change the writer had
+ *   not seen (`known`, see beforeSync): the unseen edit came first, and the writer's own edit, a fit, comes after it.
+ * An update that writes the group's box and nothing of its members is a size set by hand (or an Undo or Redo of one):
+ * where the group holds an unseen change, it comes after that change, so its values are written again wherever Yjs kept
+ * the other writer's value at the same key (setGroupBox); the group is not refit. An Undo or Redo of one keeps instead the
+ * value another person wrote since at a key, as Yjs's undo does on one client. When a node the update writes sat in this
+ * group for the writer and left it unseen (formerGroups), the box is taken as a fit (the second rule above).
+ * Otherwise the box the merge keeps is the one the sequence gives (a size set by hand and seen, or kept over a change
+ * of members alone). The write is made on a copy with the update applied, passes the same gate as any update, is stored
+ * before the update is acknowledged and goes out to every connection after it. Null when no group needs it or anything
+ * about it fails: the peer's update is never refused for it. The copy is made only when the update moves a member of a
+ * group off an exact fit without its box, or writes a box while the canvas holds a change the writer had not seen.
  */
 function groupRefit(rt: Runtime, ctx: Context, live: Y.Doc, update: Uint8Array, decoded: Decoded, knownOf: () => Clocks): Uint8Array | null {
   if (ctx.observe === true || ctx.identity.subdocGuid !== null) return null;
   if ((!hasAutoFitGroup(live) && !mayAddAutoFit(live, decoded)) || !mayChangeGroup(live, decoded)) return null;
-  const known = knownOf();
-  if (unseenEntries(live, known).size === 0) return null;
+  const w = canvasWrites(live, decoded), liveIndex = parentIndex(live);
+  const autoFit = (d: Y.Doc, sid: string) => { const g = d.getMap("sections").get(sid); return g instanceof Y.Map && g.get("autoFitEnabled") === true && g.get("locked") !== true; };
+  // The first case, read on the canvas with the update's own values in place: a move inside the fit writes no box and
+  // leaves the group fit, so a drag inside a group makes no copy.
+  const moves = [...w.box.keys()].filter((e) => e.startsWith("artboards/") && !w.made.has(e));
+  let moved = moves.length > 0 && (w.concurrent || w.members.size > 0 || [...w.made].some((e) => e.startsWith("artboards/")));
+  if (moves.length && !moved) {
+    const over = new Map([...w.box].map(([e, v]) => [idOf(e), v] as const));
+    moved = moves.some((e) => groupsAbove([live], idOf(e)).some((g) => autoFit(live, g) && !w.box.has(`sections/${g}`) && !groupIsFit(live, g, liveIndex, over)));
+  }
+  const boxed = [...w.box.keys(), ...w.made].some((e) => e.startsWith("sections/"));
+  let unseen: Map<string, Set<string>> | null = null, known: Clocks | null = null;
+  const knownNow = () => (known ??= knownOf()), unseenNow = () => (unseen ??= unseenEntries(live, knownNow()));
+  if (!moved && (!boxed || unseenNow().size === 0)) return null;
   const merged = new Y.Doc(), work = new Y.Doc();
   try {
     Y.applyUpdate(merged, Y.encodeStateAsUpdate(live));
     Y.applyUpdate(merged, update);
     if (hasPending(merged)) return null;
-    const unseen = unseenEntries(merged, known);
-    const stale = staleGroupsAfterUpdate(live, merged).filter((sid) => unseenIn(merged, sid, unseen));
-    if (!stale.length) return null;
+    // What the update does to each group it touches: its box (or the group made), a member moved or resized, its members.
+    const touched = new Map<string, { box: boolean; geom: boolean; members: boolean }>();
+    for (const e of new Set([...w.box.keys(), ...w.members, ...w.made])) {
+      const own = e.startsWith("sections/");
+      for (const g of groupsAbove([merged, live], idOf(e))) {
+        const t = touched.get(g) ?? { box: false, geom: false, members: false };
+        if (own && g === idOf(e)) { t.box ||= w.box.has(e) || w.made.has(e); t.members ||= w.members.has(e); }
+        else { t.geom ||= w.box.has(e) && !w.made.has(e); t.members ||= w.members.has(e) || w.made.has(e) || w.box.has(e); }
+        touched.set(g, t);
+      }
+    }
+    const mergedIndex = parentIndex(merged);
+    let heldBack: Set<string> | null = null;
+    const unseenGroups = () => {
+      if (heldBack) return heldBack;
+      heldBack = new Set<string>();
+      for (const e of unseenNow().keys()) for (const g of groupsAbove([merged, live], idOf(e))) heldBack.add(g);
+      return heldBack;
+    };
+    const regrouped = formerGroups(live, merged, w, unseenNow(), knownNow());
+    const stale = [...touched].filter(([g, t]) => autoFit(merged, g) && !groupIsFit(merged, g, mergedIndex)
+      && ((t.geom && !t.box) || (t.box && (t.members || regrouped.has(g)) && unseenGroups().has(g)))).map(([g]) => g);
+    // A size set by hand (or its Undo or Redo): the update writes the group's box and nothing of its members. It comes
+    // after the unseen edit, so its values stand where Yjs kept the other writer's (a fit made at the same time). An Undo
+    // or Redo (it names the state it was made on) is the exception at a key another person wrote since: on one client
+    // Yjs's undo leaves that value, so the other person's value stands there.
+    const mergedSections = merged.getMap("sections"), liveSections = live.getMap("sections"), stepped = namedStates(live, decoded).length > 0;
+    const boxOf = (g: string): Map<string, unknown> => {
+      const out = new Map(w.box.get(`sections/${g}`) ?? []), was = liveSections.get(g);
+      if (stepped && was instanceof Y.Map)
+        for (const k of out.keys()) {
+          const it = was._map.get(k);
+          if (it && !it.deleted && it.content instanceof Y.ContentAny && it.id.clock >= (knownNow().get(it.id.client) ?? 0)) out.set(k, it.content.arr[it.content.arr.length - 1]);
+        }
+      return out;
+    };
+    const handSized = [...touched].filter(([g, t]) => t.box && !t.members && !t.geom && !regrouped.has(g) && autoFit(merged, g) && unseenGroups().has(g)
+      && [...boxOf(g)].some(([k, v]) => (mergedSections.get(g) as Y.Map<unknown>).get(k) !== v)).map(([g]) => g);
+    if (!stale.length && !handSized.length) return null;
     Y.applyUpdate(work, Y.encodeStateAsUpdate(merged));
-    const { delta } = captureUpdates(work, () => refitStaleGroups(work, "server", stale));
+    const { delta } = captureUpdates(work, () => { for (const g of handSized) setGroupBox(work, "server", g, boxOf(g)); refitGroups(work, "server", stale); });
     if (!delta) return null;
     append(rt, ctx, delta, verifyUpdate(rt, ctx, merged, delta));
     return delta;
@@ -915,10 +1089,22 @@ export async function startSyncServer(opts: SyncServerOptions): Promise<SyncServ
     identity, mode, db, gate: new DocumentGate(),
     itemReader: (scope) => {
       const resolve = opts.resolveItem;
-      if (resolve) return (id) => resolve(id, scope);
-      // One Store for every read of a check: its constructor checks the store, which costs more than the read itself.
+      if (resolve) return (ids) => new Map(ids.map((id) => { const item = resolve(id, scope); return [id, { same: JSON.stringify(item ?? null), item: () => item }] as const; }));
+      // One Store for every read of a check: its constructor checks the store, which costs more than the read itself. The
+      // rows come ITEM_BATCH at a time, as the stored text; an item is parsed (as Store.getItem does) only when asked for.
       let store: Store | undefined;
-      return (id) => ((store ??= new Store(scope, identity.db)).getItem(id) ?? getLibrary().item(id)) as LayerSourceItem | null;
+      return (ids) => {
+        const out = new Map<string, ItemRead>(), s = (store ??= new Store(scope, identity.db));
+        for (let i = 0; i < ids.length; i += ITEM_BATCH) {
+          const chunk = ids.slice(i, i + ITEM_BATCH);
+          for (const r of s.prepare(`SELECT id, json FROM items WHERE workspace_id = :workspace AND id IN (${chunk.map(() => "?").join(",")})`).all(...chunk) as { id: string; json: string }[]) {
+            let parsed: LayerSourceItem | undefined;
+            out.set(r.id, { same: r.json, item: () => (parsed ??= StashItemSchema.parse(JSON.parse(r.json)) as LayerSourceItem) });
+          }
+        }
+        for (const id of ids) if (!out.has(id)) { const lib = getLibrary().item(id) as LayerSourceItem | null; out.set(id, { same: lib ?? "missing", item: () => lib }); }
+        return out;
+      };
     },
   };
   const docIdentities = new WeakMap<Document, DocumentIdentity>(), releases = new WeakMap<Connection, () => void>();
