@@ -179,7 +179,7 @@ describe("run journal", () => {
       const results = [];
       for (let i = 1; i <= 50; i++) { const r = journal.change({ action: "create_board", boardId: "b_" + i, pad: "x".repeat(1500) }); results.push(r); if (r === "failed") break; }
       const last = results.filter((r) => typeof r === "number").at(-1);
-      journal.retract(last);
+      journal.retract(last, true, false); // counted (a kept change) but holding no commit mark: it may be cut back off
       process.stdout.write(JSON.stringify({ results, last, warns, path: journal.path }));`;
     // 16 KiB file size limit: the change that crosses it is written in part, then refused (Node ignores SIGXFSZ).
     const out = spawnSync("bash", ["-c", `ulimit -f 16; exec "$0" --input-type=module -e "$CODE" "$1" "$2"`, process.execPath, dir, JSON.stringify(h)],

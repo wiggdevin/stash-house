@@ -1,4 +1,4 @@
-import { agentChangeMarks, AgentStore, getStore, markAgentChange } from "@stash/data";
+import { agentChangeMarks, AgentStore, clearAgentChangeMarks, getStore, markAgentChange, type Store } from "@stash/data";
 import type { ChatEvent, RunContext, StoreScope } from "@stash/schema";
 import type { RetractOutcome, RunJournal } from "./recovery/journal";
 
@@ -123,13 +123,18 @@ export function prepareRunChange(runId: string | null | undefined, change: Recor
  * Counts prepared change `n` on the run's receipt: writes its commit mark. Call it only with proof that this run's own
  * write happened (it changed exactly what the change records). True when the change counts now, or already did (a
  * repeated confirm, after a lost answer, changes nothing). False when the run is no longer live, holds no change `n`,
- * or the mark could not be written: the change then stays off every receipt.
+ * its journal failed (it takes no more changes, as for recordRunChange; runChangeRefusal then says
+ * "journal-unavailable"), or the mark could not be written: the change then stays off every receipt. A journal that
+ * failed may have been set aside, where recovery never reads it, or may not hold the change's line safely on disk: a
+ * mark written then would count the change on the live receipt but on no recovered one, or, without its line, hold the
+ * whole run back from recovery.
  */
 export function confirmRunChange(runId: string | null | undefined, n: number): boolean {
   const run = liveRun(runId ?? undefined), entry = run?.changeMeta?.find((e) => e.n === n);
   if (!run || !entry) return false;
   if (!entry.pending) return true;
   if (run.journal) {
+    if (run.journal.failed) return false;
     try { markAgentChange(getStore(run.storeScope), run.runId, n); } catch { return false; }
   }
   delete entry.pending;
@@ -176,12 +181,18 @@ export function cancelRunChange(runId: string | null | undefined, n: number): bo
 }
 
 /**
- * Takes the run's held change at `m` (in changeMeta, kept in step with changes and labels) back, journal first: when
- * the journal says "kept" nothing is touched here either, so the live receipt keeps what a recovered one would.
+ * Takes the run's held change at `m` (in changeMeta, kept in step with changes and labels) back. Its commit mark goes
+ * first (the write it stands for did not happen), so recovery cannot count it by its mark whatever becomes of the
+ * journal's retract line; then the journal, and only then this run: when the journal says "kept" nothing is touched
+ * here, so the live receipt keeps what a recovered one would.
  */
 function takeBack(run: LiveRun, m: number): RetractOutcome {
   const meta = run.changeMeta!, entry = meta[m]!;
-  const taken = run.journal ? run.journal.retract(entry.n, entry.keep === true || markedNow(run, entry.n)) : "done";
+  let taken: RetractOutcome = "done";
+  if (run.journal) {
+    const marked = !unmarked(run, entry.n);
+    taken = run.journal.retract(entry.n, entry.keep === true || marked, marked);
+  }
   if (taken === "kept") return taken;
   meta.splice(m, 1);
   run.changes?.splice(m, 1);
@@ -203,7 +214,7 @@ function keepChange(runId: string | null | undefined, change: Record<string, unk
       // The caller does not commit after this refusal, so a mark written in its transaction rolls back with it. The
       // retract keeps the line off any receipt even when the store cannot say whether the mark is there.
       try { markAgentChange(getStore(run.storeScope), run.runId, n); }
-      catch { run.journal.retract(n, markedNow(run, n)); return null; }
+      catch { const marked = !unmarked(run, n); run.journal.retract(n, marked, marked); return null; }
     }
   } else {
     if (!isJson(change)) return null;
@@ -231,9 +242,29 @@ export function retractRunChange(runId: string | null | undefined, change: Recor
   return takeBack(run, m) !== "kept";
 }
 
-/** Whether change n of the run holds a commit mark now. Unknown (the store cannot say) counts as marked. */
-function markedNow(run: LiveRun, n: number): boolean {
-  try { return agentChangeMarks(getStore(run.storeScope), run.runId).has(n); } catch { return true; }
+/**
+ * Takes change n's commit mark off the run's store, for a change whose write did not happen. True when the store
+ * certainly holds no mark for it now (there was none, or it was taken off); false when the store cannot say or could
+ * not take it off, so recovery may still count it by its mark.
+ */
+function unmarked(run: LiveRun, n: number): boolean {
+  try { unmarkAgentChangeLocalShim(getStore(run.storeScope), run.runId, n); return true; } catch { return false; }
+}
+
+/**
+ * LOCAL SHIM until @stash/data has a per-change unmark (PR "Needs integrator": `unmarkAgentChange(store, runId, n)`, a
+ * DELETE of that one row of agent_change_marks; then this calls it). Takes change n's mark off using the run-wide
+ * calls, in one transaction: the run's other marks are cleared with it and written back. Reads first, so a change
+ * with no mark (the usual case) writes nothing, not even inside a caller's transaction. Throws when the store cannot.
+ */
+function unmarkAgentChangeLocalShim(store: Store, runId: string, n: number): void {
+  if (!agentChangeMarks(store, runId).has(n)) return;
+  store.transaction(() => {
+    const marks = agentChangeMarks(store, runId);
+    if (!marks.delete(n)) return;
+    clearAgentChangeMarks(store, runId);
+    for (const other of marks) markAgentChange(store, runId, other);
+  });
 }
 
 function isJson(v: unknown): boolean {

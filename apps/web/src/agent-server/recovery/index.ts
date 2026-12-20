@@ -28,7 +28,10 @@ export type { RunJournal } from "./journal";
 /** The placeholder a live reply carries until the run ends; a reply that still has it at the end was cut off. */
 export const INTERRUPTED_MESSAGE = "The reply was interrupted.";
 export const RESTART_MESSAGE = "The reply was interrupted when Stash House restarted. The work it saved so far is kept.";
-/** Failed recovery attempts before a journal is set aside instead of retried on every start. */
+/**
+ * Failed recovery attempts before a journal is set aside instead of retried on every start. Only failures that come
+ * from the journal count; one on storage that may work later (storageTrouble) is retried without counting.
+ */
 export const MAX_RECOVERY_ATTEMPTS = 3;
 
 type ErrorEvent = Extract<ChatEvent, { type: "error" }>;
@@ -101,7 +104,8 @@ export const wasCutOff = (m: Pick<ChatMessage, "role" | "events">): boolean =>
 /**
  * skipped: journals left alone (runs live here, runs of this process, journals of another store database, and the
  * waiting ones). waiting: journals a later pass in this process looks at again: runs of an earlier server that still
- * look live, and files that could not be read just now or are still getting their header.
+ * look live, files that could not be read just now or are still getting their header, and runs whose recovery failed
+ * on storage that may work later (a full disk, a busy database).
  */
 export interface RecoveryReport { recovered: string[]; skipped: string[]; waiting: string[]; failed: string[]; stopped: number }
 
@@ -140,9 +144,14 @@ export function recoverInterruptedRuns(now = Date.now(), read: (path: string) =>
       let pending: boolean;
       try { pending = journalHeaderPending(path, now, HEADER_GRACE_MS); } catch { later(id); continue; }
       if (pending) { later(id); continue; }
-      try { setJournalAside(path); } catch { /* gone */ }
-      warn("run journal unreadable; set aside");
-      continue;
+      // A writer may have finished its header between that read and the check (the file was empty, and now its first
+      // line is whole): read it again, and set it aside only if the whole header still does not read.
+      try { state = read(path); } catch { later(id); warn("run journal could not be read; retried later"); continue; }
+      if (!state) {
+        try { setJournalAside(path); } catch { /* gone */ }
+        warn("run journal unreadable; set aside");
+        continue;
+      }
     }
     const h = state.header;
     // Another database's journal (or one that names none) is never read further: no orphan stop, no receipt, no delete.
@@ -158,8 +167,11 @@ export function recoverInterruptedRuns(now = Date.now(), read: (path: string) =>
       removeJournal(path);
       record((l) => l.finish(h.runId, "error"), h.workspaceId);
       report.recovered.push(h.runId);
-    } catch {
+    } catch (e) {
       report.failed.push(h.runId);
+      // The store could not be used just now (full, busy, an I/O error): nothing is wrong with the journal, so it is not
+      // counted toward setting it aside, and the pass is not finished, so a later chat tries it again.
+      if (storageTrouble(e)) { report.waiting.push(h.runId); warn("run recovery failed on storage; attempt not counted; retried later"); continue; }
       try {
         if (state.attempts + 1 >= MAX_RECOVERY_ATTEMPTS) { setJournalAside(path); warn("run recovery failed; journal set aside"); }
         else if (countAttempt(path)) warn("run recovery failed; retried on the next start");
@@ -170,6 +182,23 @@ export function recoverInterruptedRuns(now = Date.now(), read: (path: string) =>
     }
   }
   return report;
+}
+
+/** SQLite primary result codes of a store that cannot be used just now: busy, locked, no memory, read-only, I/O, full, cannot open, protocol. */
+const STORAGE_SQLITE_CODES: ReadonlySet<number> = new Set([5, 6, 7, 8, 10, 13, 14, 15]);
+const STORAGE_SQLITE_NAMES = ["SQLITE_BUSY", "SQLITE_LOCKED", "SQLITE_NOMEM", "SQLITE_READONLY", "SQLITE_IOERR", "SQLITE_FULL", "SQLITE_CANTOPEN", "SQLITE_PROTOCOL"];
+const STORAGE_ERRNO: ReadonlySet<string> = new Set(["ENOSPC", "EDQUOT", "EIO", "EAGAIN", "EBUSY", "EMFILE", "ENFILE", "ENOMEM", "EROFS"]);
+/**
+ * Whether a recovery attempt failed on storage that may work later, not on the journal: node:sqlite's errcode (its
+ * primary code, the low byte), a SQLite code name, or a system error code, on the error or its causes.
+ */
+export function storageTrouble(e: unknown): boolean {
+  for (let x = e, depth = 0; x !== null && typeof x === "object" && depth < 5; x = (x as { cause?: unknown }).cause, depth++) {
+    const { code, errcode } = x as { code?: unknown; errcode?: unknown };
+    if (typeof errcode === "number" && STORAGE_SQLITE_CODES.has(errcode & 0xff)) return true;
+    if (typeof code === "string" && (STORAGE_ERRNO.has(code) || STORAGE_SQLITE_NAMES.some((name) => code === name || code.startsWith(`${name}_`)))) return true;
+  }
+  return false;
 }
 
 /**
@@ -320,11 +349,13 @@ function settleReply(agent: AgentStore, state: JournalState, receipt: AgentRecei
   const receiptEvent: ReceiptEvent | null = receipt
     ? { type: "receipt", receiptId: receipt.id, summary: receipt.summary, undoable: receipt.undoneAt === null, changeCount: receipt.changes.length }
     : null;
-  // The run's own reply: the one the journal names, else the one that starts with this run (the server can stop after
-  // the reply's first save and before its id reached the journal).
-  const own = state.replyId
-    ? messages.find((m) => m.id === state.replyId && m.role === "assistant")
-    : messages.find((m) => m.role === "assistant" && m.events.some((e) => e.type === "start" && e.runId === h.runId));
+  // The run's own reply is one that starts with this run, and with no other: the one the journal names when it is,
+  // else the one found by its start (the server can stop after the reply's first save and before its id reached the
+  // journal). A message the journal names that another run started, or that no run started, is never this run's.
+  const ownReply = (m: ChatMessage) => m.role === "assistant" && m.events.some((e) => e.type === "start" && e.runId === h.runId) &&
+    !m.events.some((e) => e.type === "start" && e.runId !== h.runId);
+  const named = state.replyId ? messages.find((m) => m.id === state.replyId) : undefined;
+  const own = named && ownReply(named) ? named : messages.find(ownReply);
   if (state.replyId || own) {
     // A reply the user deleted stays deleted; the receipt is still there for undo. Every save while the run is live
     // ends with the interrupted placeholder; only the run's final save does not. A reply without it was finished, even
@@ -337,7 +368,10 @@ function settleReply(agent: AgentStore, state: JournalState, receipt: AgentRecei
   if (at < 0) return;
   const next = messages[at + 1];
   if (!next) agent.appendMessage({ conversationId: h.conversationId, role: "assistant", text: "", events: settledEvents([], receiptEvent, false), context: null });
-  else if (next.role === "assistant" && next.events.some((e) => isErrorWith(e, RESTART_MESSAGE))) update(agent, h.conversationId, next, settledEvents(next.events, receiptEvent, true));
+  // A reply an earlier recovery appended for this run (no run started it); one that a run started is that run's.
+  else if (next.role === "assistant" && next.events.some((e) => isErrorWith(e, RESTART_MESSAGE)) && !next.events.some((e) => e.type === "start")) {
+    update(agent, h.conversationId, next, settledEvents(next.events, receiptEvent, true));
+  }
   // Otherwise the conversation went on without this run's reply: it is left as it is.
 }
 

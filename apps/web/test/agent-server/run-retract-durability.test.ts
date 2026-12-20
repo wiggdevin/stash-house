@@ -4,7 +4,7 @@
 // is not certain. Disk faults are stand-ins for node:fs calls on the journal that fail only while a test arms them:
 // no disk is filled, nothing outside the test's own folder is touched.
 import { randomBytes } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentContext } from "@stash/schema";
@@ -72,8 +72,8 @@ vi.mock("node:fs", async (importOriginal) => {
 
 const dir = tempStore("run-retract-durability");
 const {
-  agentGlobals, agentStore, cancelRunChange, cancelRunChangeOutcome, closeRun, preparedRunChange, prepareRunChange, recordRunChange,
-  retractRunChange, settleJobs, takeRunChanges,
+  agentGlobals, agentStore, cancelRunChange, cancelRunChangeOutcome, closeRun, confirmRunChange, preparedRunChange, prepareRunChange, recordRunChange,
+  retractRunChange, runChangeRefusal, settleJobs, takeRunChanges,
 } = await import("@/agent-server/state");
 const recovery = await import("@/agent-server/recovery");
 const { openRunJournal, readRunJournal } = await import("@/agent-server/recovery/journal");
@@ -261,18 +261,65 @@ describe("setting a journal aside", () => {
 });
 
 describe("retractRunChange", () => {
-  it("leaves a change on the live run when its take-back reached nothing and recovery still counts it", () => {
-    const run = liveRun(), first = board("b_r_first"), mid = board("b_r_mid"), last = board("b_r_last");
+  it("takes a marked change's mark off first, so even a take-back that reaches nothing in the journal is certain", () => {
+    const run = liveRun(), store = getStore(run.storeScope), first = board("b_r_first"), mid = board("b_r_mid"), last = board("b_r_last");
     quiet();
     for (const c of [first, mid, last]) expect(recordRunChange(run.runId, c, "Created board")).toBe(true);
-    // The mark of `mid` is on the store and cannot be rolled back, so recovery counts it unless the take-back lands.
+    // The mark of `mid` committed on its own. The retract write fails and the move fails, but the mark comes off the
+    // store, so recovery cannot count it: the file stays where recovery reads it, with the run's other changes.
+    Object.assign(faults, { write: "none", rename: true });
+    expect(retractRunChange(run.runId, mid)).toBe(true);
+    expect(faults.calls).toEqual([]);
+    disarm();
+    expect([run.changes, [...agentChangeMarks(store, run.runId)]]).toEqual([[first, last], [1, 3]]);
+    const live = liveReceipt(run);
+    expect([live, restart(run).changes]).toEqual([[first, last], [first, last]]);
+  });
+
+  it("leaves a change on the live run when its mark cannot come off and its take-back reached nothing", () => {
+    const run = liveRun(), store = getStore(run.storeScope), first = board("b_k_first"), mid = board("b_k_mid"), last = board("b_k_last");
+    quiet();
+    for (const c of [first, mid, last]) expect(recordRunChange(run.runId, c, "Created board")).toBe(true);
+    vi.spyOn(store, "transaction").mockImplementation(() => { throw Object.assign(new Error("database or disk is full"), { code: "ERR_SQLITE_ERROR", errcode: 13 }); });
     Object.assign(faults, { write: "none", rename: true });
     expect(retractRunChange(run.runId, mid)).toBe(false);
     disarm();
-    // Before: it was dropped here first, whatever the journal said, while a restart still counted it.
+    vi.restoreAllMocks();
+    // Before the journal-first take-back it was dropped here whatever the journal said, while a restart still counted it.
     expect(run.changes).toEqual([first, mid, last]);
     const live = liveReceipt(run);
     expect([live, restart(run).changes]).toEqual([[first, mid, last], [first, mid, last]]);
+  });
+
+  it("never cuts a change off the file while the store may still hold its mark: the run's other changes are not held back", () => {
+    // Astra case 3: two marked changes; the last one's retract is written but not flushed, and the cut that follows
+    // works. Before: the cut left mark 2 without its line, recovery read a committed change missing from the file,
+    // and after three attempts set the journal aside with change 1's receipt.
+    const run = liveRun(), store = getStore(run.storeScope), first = board("b_m_first"), second = board("b_m_second");
+    quiet();
+    for (const c of [first, second]) expect(recordRunChange(run.runId, c, "Created board")).toBe(true);
+    Object.assign(faults, { sync: 1 });
+    expect(retractRunChange(run.runId, second)).toBe(true);
+    disarm();
+    expect([[...agentChangeMarks(store, run.runId)], readRunJournal(run.journal!.path)!.retracted]).toEqual([[1], [2]]);
+    const live = liveReceipt(run), after = restart(run);
+    expect([live, after.report.recovered, after.report.failed, after.changes]).toEqual([[first], [run.runId], [], [first]]);
+  });
+
+  it("when the mark cannot come off either, the journal is set aside instead of cut, and nothing it cannot read is recovered", () => {
+    const run = liveRun(), store = getStore(run.storeScope), first = board("b_m2_first"), second = board("b_m2_second");
+    quiet();
+    for (const c of [first, second]) expect(recordRunChange(run.runId, c, "Created board")).toBe(true);
+    const path = run.journal!.path;
+    vi.spyOn(store, "transaction").mockImplementation(() => { throw Object.assign(new Error("database or disk is full"), { code: "ERR_SQLITE_ERROR", errcode: 13 }); });
+    Object.assign(faults, { sync: 1 });
+    expect(retractRunChange(run.runId, second)).toBe(true);
+    expect(faults.calls).toEqual(["rename", "folder-sync"]);
+    disarm();
+    vi.restoreAllMocks();
+    // Moved whole, the change line and its retract still in it: a person can see both. No cut left mark 2 without its line.
+    expect([run.journal!.path, existsSync(path), readRunJournal(`${path}.failed`)!.retracted]).toEqual([`${path}.failed`, false, [2]]);
+    expect(liveReceipt(run)).toEqual([first]);
   });
 
   it("drops it when the take-back is durable, and when it is uncertain (a restart reads it as taken back too)", () => {
@@ -286,5 +333,98 @@ describe("retractRunChange", () => {
     expect(run.changes).toEqual([b]);
     const live = liveReceipt(run);
     expect([live, restart(run).changes]).toEqual([[b], [b]]);
+  });
+});
+
+describe("a later take-back after a failed one (Astra cases 1 and 2)", () => {
+  it("a cut never erases an earlier cut-off retract: the earlier cancel stays a take-back after a restart", () => {
+    // Change 2's retract is cut off mid-line and can be neither cut back nor moved ("uncertain"). Once storage works
+    // again, cancelling change 3 (the last change line) used to cut the file back to before change 3, taking the
+    // cut-off retract of change 2 with it: both cancels answered 200, but a restart put removal 2 back on the receipt.
+    const run = liveRun(), first = board("b_t_first"), two = removal("n_t_two"), three = removal("n_t_three");
+    quiet();
+    expect(recordRunChange(run.runId, first, "Created first")).toBe(true);
+    expect(prepareRunChange(run.runId, two, "Removed a node", { keepUnconfirmed: true })).toBe(2);
+    expect(prepareRunChange(run.runId, three, "Removed a node", { keepUnconfirmed: true })).toBe(3);
+    const path = run.journal!.path;
+    Object.assign(faults, { write: "torn", cut: true, rename: true });
+    expect(cancelRunChangeOutcome(run.runId, 2)).toBe("uncertain");
+    disarm();
+    const torn = readFileSync(path, "utf8");
+    expect(torn.endsWith("\n")).toBe(false);
+    // Storage works again. Change 3 is not cut (that would erase the cut-off retract); the file is set aside whole.
+    expect(cancelRunChangeOutcome(run.runId, 3)).toBe("cancelled");
+    expect(faults.calls).toEqual(["rename", "folder-sync"]);
+    expect([run.journal!.path, readFileSync(`${path}.failed`, "utf8")]).toEqual([`${path}.failed`, torn]);
+    expect(liveReceipt(run)).toEqual([first]);
+    // Recovery never reads a set-aside journal: neither removal comes back on a receipt.
+    const after = restart(run);
+    expect([after.report.recovered, after.changes]).toEqual([[], null]);
+  });
+
+  it("the same, with the move failing too: the change stays and the journal stays uncertain, so a restart replays nothing", () => {
+    const run = liveRun(), first = board("b_t2_first"), two = removal("n_t2_two"), three = removal("n_t2_three");
+    quiet();
+    expect(recordRunChange(run.runId, first, "Created first")).toBe(true);
+    expect(prepareRunChange(run.runId, two, "Removed a node", { keepUnconfirmed: true })).toBe(2);
+    expect(prepareRunChange(run.runId, three, "Removed a node", { keepUnconfirmed: true })).toBe(3);
+    const path = run.journal!.path;
+    Object.assign(faults, { write: "torn", cut: true, rename: true });
+    expect(cancelRunChangeOutcome(run.runId, 2)).toBe("uncertain");
+    Object.assign(faults, { write: null, cut: false, rename: true });
+    const torn = readFileSync(path, "utf8");
+    expect(cancelRunChangeOutcome(run.runId, 3)).toBe("kept");
+    disarm();
+    expect(readFileSync(path, "utf8")).toBe(torn);
+    expect(readRunJournal(path)).toMatchObject({ uncertain: true });
+    expect(liveReceipt(run)).toEqual([first, three]);
+    const after = restart(run);
+    expect([after.report.failed, after.changes]).toEqual([[run.runId], null]);
+  });
+
+  it("no change is confirmed once the journal is set aside: a restart could never count it, and its mark would be left behind", () => {
+    // Change 2's retract is written but not flushed; the move works but the folder flush fails, so the file is in
+    // `.failed`. Before: confirming change 3 still answered true (HTTP 200 confirmed:true) and wrote mark 3, while a
+    // restart, which never reads a set-aside file, had no receipt, and marks 1 and 3 stayed on the store.
+    const run = liveRun(), store = getStore(run.storeScope), first = board("b_c_first"), two = removal("n_c_two"), three = removal("n_c_three");
+    quiet();
+    expect(recordRunChange(run.runId, first, "Created first")).toBe(true);
+    expect(prepareRunChange(run.runId, two, "Removed a node", { keepUnconfirmed: true })).toBe(2);
+    expect(prepareRunChange(run.runId, three, "Removed a node")).toBe(3);
+    Object.assign(faults, { sync: 1, folderSync: true });
+    expect(cancelRunChangeOutcome(run.runId, 2)).toBe("uncertain");
+    disarm();
+    expect(run.journal!.path.endsWith(".failed")).toBe(true);
+    expect([confirmRunChange(run.runId, 3), runChangeRefusal(run.runId)]).toEqual([false, "journal-unavailable"]);
+    expect([[...agentChangeMarks(store, run.runId)], preparedRunChange(run.runId, 3)]).toEqual([[1], three]);
+    expect(liveReceipt(run)).toEqual([first]);
+  });
+
+  it("nor once someone else moved the journal: the run records and confirms nothing more, since recovery would never read it", () => {
+    const run = liveRun(), store = getStore(run.storeScope), first = board("b_mv_first"), two = removal("n_mv_two");
+    const warn = quiet();
+    expect(recordRunChange(run.runId, first, "Created first")).toBe(true);
+    expect(prepareRunChange(run.runId, two, "Removed a node")).toBe(2);
+    const path = run.journal!.path;
+    renameSync(path, `${path}.failed`); // as recovery did to a live writer's file in Astra case 5
+    expect([runChangeRefusal(run.runId), recordRunChange(run.runId, board("b_mv_late")), confirmRunChange(run.runId, 2)]).toEqual(["journal-unavailable", false, false]);
+    expect([...agentChangeMarks(store, run.runId)]).toEqual([1]);
+    expect(warn.mock.calls.map((x) => x[0])).toEqual(["[agent] run journal is no longer where recovery reads it; it takes no more changes"]);
+    renameSync(`${path}.failed`, path);
+  });
+
+  it("nor once the journal failed where it is: the change it holds may not be on disk, and a mark without it would hold the run back", () => {
+    const run = liveRun(), store = getStore(run.storeScope), first = board("b_c2_first"), two = removal("n_c2_two");
+    quiet();
+    expect(recordRunChange(run.runId, first, "Created first")).toBe(true);
+    expect(prepareRunChange(run.runId, two, "Removed a node")).toBe(2);
+    Object.assign(faults, { sync: 1 });
+    run.journal!.child(4_000_002, null); // flushed at once: the flush fails, and the journal fails where it is
+    disarm();
+    expect([run.journal!.failed, run.journal!.path.endsWith(".jsonl")]).toEqual([true, true]);
+    expect(confirmRunChange(run.runId, 2)).toBe(false);
+    expect([...agentChangeMarks(store, run.runId)]).toEqual([1]);
+    const live = liveReceipt(run);
+    expect([live, restart(run).changes]).toEqual([[first], [first]]);
   });
 });

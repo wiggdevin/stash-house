@@ -218,14 +218,31 @@ describe("recording an agent run's changes (contract for the routes)", () => {
     rmSync(cPath); rmSync(`${dPath}.failed`);
   });
 
-  it.skipIf(!canBreakJournal)("a change marked on its own and taken back after its journal failed never reaches recovery, but its media stays protected", async () => {
-    const run = liveRun(), a = { action: "delete_item", media: { root: "store", path: "uploads/retracted.png" } };
+  it.skipIf(!canBreakJournal)("a change marked on its own and taken back after its journal failed loses its mark, so recovery never counts it, and its media stays protected", async () => {
+    const run = liveRun(), store = getStore(run.storeScope), a = { action: "delete_item", media: { root: "store", path: "uploads/retracted.png" } };
     expect(recordRunChange(run.runId, a)).toBe(true);
     const first = run.journal!.path;
     breakJournal(first);
     await new Promise((r) => setImmediate(r)); // the flush fails: the journal is failed
     expect(retractRunChange(run.runId, a)).toBe(true);
+    // The mark comes off the store first, so the file stays where recovery reads it (with the run's other changes),
+    // and recovery cannot count `a` whatever became of its retract line.
+    expect([run.changes, run.journal!.path, [...agentChangeMarks(store, run.runId)], listRunJournals(journalDir()).includes(first)]).toEqual([[], first, [], true]);
+    expect(pendingRunChanges().map((c) => JSON.stringify(c))).toContain(JSON.stringify(a));
+  });
+
+  it.skipIf(!canBreakJournal)("the same when the store cannot take the mark off: the journal is set aside, never cut, so no mark outlives its line", async () => {
+    const run = liveRun(), store = getStore(run.storeScope), a = { action: "delete_item", media: { root: "store", path: "uploads/retracted2.png" } };
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    expect(recordRunChange(run.runId, a)).toBe(true);
+    const first = run.journal!.path;
+    breakJournal(first);
+    await new Promise((r) => setImmediate(r));
+    vi.spyOn(store, "transaction").mockImplementation(() => { throw Object.assign(new Error("database or disk is full"), { code: "ERR_SQLITE_ERROR", errcode: 13 }); });
+    expect(retractRunChange(run.runId, a)).toBe(true);
+    vi.restoreAllMocks();
     expect([run.changes, run.journal!.path, existsSync(first), listRunJournals(journalDir()).includes(first)]).toEqual([[], `${first}.failed`, false, false]);
+    expect([...agentChangeMarks(store, run.runId)]).toEqual([1]);
     expect(pendingRunChanges().map((c) => JSON.stringify(c))).toContain(JSON.stringify(a));
   });
 

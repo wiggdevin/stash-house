@@ -107,8 +107,66 @@ describe("an uncertain journal is never replayed or deleted", () => {
   });
 });
 
+describe("a whole line that is blank or not UTF-8 is damage, never read as something else (Astra case 4)", () => {
+  it("a blank line where a retract was keeps the removal it took back off every receipt, and the file byte for byte", () => {
+    const c = conversation("Blank retract"), { runId, journal } = leftJournal(c);
+    quiet();
+    expect(journal.change({ action: "create_board", boardId: "b_blank" }, "Created board")).toBe(1);
+    markAgentChange(getStore(c.scope), runId, 1);
+    expect(journal.change(kept("n_blank"), "Removed 1 node", true)).toBe(2);
+    expect(journal.retract(2, true, false)).toBe("done");
+    journal.keep();
+    // The retract line's text is gone and its newline is left: a blank whole line, which this server never writes.
+    const text = readFileSync(journal.path, "utf8");
+    expect(text).toContain('{"t":"retract","n":2}\n');
+    writeFileSync(journal.path, text.replace('{"t":"retract","n":2}\n', "\n"));
+    // Before: the blank line was skipped, the read was certain, and the removal went back on the receipt.
+    expect(readRunJournal(journal.path)).toMatchObject({ damaged: true, uncertain: true });
+    failsClosed(c, runId, journal.path, [1]);
+    rmSync(`${journal.path}.failed`);
+  });
+
+  it("invalid UTF-8 in a committed change is never read as a replacement character, never replayed, and kept byte for byte", () => {
+    const c = conversation("Bad UTF-8"), { runId, journal } = leftJournal(c), ws = c.scope.workspaceId;
+    quiet();
+    expect(journal.change({ action: "create_board", boardId: "b_ABC" }, "ABC")).toBe(1);
+    markAgentChange(getStore(c.scope), runId, 1);
+    journal.keep();
+    expect(() => recovery.pendingRunChanges(ws)).not.toThrow();
+    const bytes = readFileSync(journal.path), at = bytes.indexOf("b_ABC");
+    bytes[at + 2] = 0xff; // the "A" becomes a byte that is never UTF-8
+    writeFileSync(journal.path, bytes);
+    // Before: read as "b_\uFFFDBC", stored so on the receipt, and the journal holding the original bytes was deleted.
+    expect(readRunJournal(journal.path)).toMatchObject({ damaged: true, uncertain: true, changes: [] });
+    expect(() => recovery.pendingRunChanges(ws)).toThrow(/cannot be read/);
+    for (const attempt of [1, 2, 3]) {
+      expect(recovery.recoverInterruptedRuns()).toMatchObject({ recovered: [], failed: [runId] });
+      expect([receiptOf(c, runId), [...agentChangeMarks(getStore(c.scope), runId)]]).toEqual([null, [1]]);
+      if (attempt < 3) expect(readFileSync(journal.path).equals(bytes)).toBe(true);
+    }
+    expect([existsSync(journal.path), readFileSync(`${journal.path}.failed`).equals(bytes)]).toEqual([false, true]);
+    // Set aside, it still holds the upload sweep back: what that line names is unknown.
+    expect(() => recovery.pendingRunChanges(ws)).toThrow(/cannot be read/);
+    rmSync(`${journal.path}.failed`);
+  });
+
+  it("reads valid UTF-8 exactly, and a change cut off inside a character is only a cut-off line", () => {
+    const c = conversation("Valid UTF-8"), { runId, journal } = leftJournal(c);
+    quiet();
+    const change = { action: "create_board", boardId: "b_cafe", title: "Café ☕ 𝄞" };
+    expect(journal.change(change, "Café ☕")).toBe(1);
+    markAgentChange(getStore(c.scope), runId, 1);
+    expect(readRunJournal(journal.path)).toMatchObject({ torn: false, uncertain: false, changes: [{ n: 1, change, label: "Café ☕" }] });
+    expect(journal.change({ action: "create_board", boardId: "b_cut", title: "☕☕" })).toBe(2);
+    const bytes = readFileSync(journal.path);
+    writeFileSync(journal.path, bytes.subarray(0, bytes.lastIndexOf(0xe2) + 1)); // stops after the first byte of a "☕"
+    expect(readRunJournal(journal.path)).toMatchObject({ torn: true, damaged: false, uncertain: true, changes: [{ n: 1, change }] });
+    journal.discard();
+  });
+});
+
 describe("a certain journal with a cut-off harmless line stays retryable, its bytes untouched", () => {
-  it("a whole marked change plus a cut-off child line survives one full store and is recovered on the retry", () => {
+  it("a whole marked change plus a cut-off child line survives one failed attempt and is recovered on the retry", () => {
     const c = conversation("Child cut off"), store = getStore(c.scope), { runId, journal } = leftJournal(c);
     const warn = quiet();
     expect(journal.change({ action: "create_board", boardId: "b_child_cut" }, "Created board")).toBe(1);
@@ -116,7 +174,8 @@ describe("a certain journal with a cut-off harmless line stays retryable, its by
     journal.child(4_000_001, "proc:boot:1");
     const bytes = cutLastNewline(journal.path);
     expect(readRunJournal(journal.path)).toMatchObject({ torn: true, damaged: false, uncertain: false, changes: [{ n: 1 }], children: [] });
-    vi.spyOn(ReceiptStore.prototype, "record").mockImplementationOnce(() => { throw Object.assign(new Error("SQLITE_FULL"), { code: "SQLITE_FULL" }); });
+    // A failure that counts: storage trouble (a full store) is retried without counting.
+    vi.spyOn(ReceiptStore.prototype, "record").mockImplementationOnce(() => { throw new Error("receipt rejected"); });
 
     // Before: counting the attempt could not be done after the cut-off line, so the file was set aside at once.
     expect(recovery.recoverInterruptedRuns()).toMatchObject({ recovered: [], failed: [runId] });

@@ -262,7 +262,11 @@ describe("interrupted agent runs are recovered on restart", () => {
     // The run stored its receipt and its final reply, then the server died before the journal was removed.
     const receipt = receipts().record({ id: receiptId, runId, scope: "library", summary: "Created board \"Finished\"", changes: [change] });
     const receiptEvent = { type: "receipt", receiptId, summary: receipt.summary, undoable: true, changeCount: 1 } as const;
-    const done: ChatEvent[] = [{ type: "tool_call", callId: "t1", name: "create_board", input: {} }, { type: "tool_result", callId: "t1", name: "create_board", ok: true, summary: "done", error: null }, receiptEvent];
+    // As the runner saves it: the run's start first, so recovery knows the reply as this run's own.
+    const done: ChatEvent[] = [
+      { type: "start", conversationId: conversation.id, runId, model: "claude-opus-5-5" },
+      { type: "tool_call", callId: "t1", name: "create_board", input: {} }, { type: "tool_result", callId: "t1", name: "create_board", ok: true, summary: "done", error: null }, receiptEvent,
+    ];
     const reply = store.appendMessage({ conversationId: conversation.id, role: "assistant", text: "Made it.", events: done, context: null });
     const journal = openRunJournal(journalDir(), {
       store: recovery.storeName(), runId, boot: randomBytes(16).toString("hex"), pid: 2 ** 22 + 5, startedAt: new Date().toISOString(), deadlineAt: Date.now() + 60_000,
@@ -279,7 +283,8 @@ describe("interrupted agent runs are recovered on restart", () => {
 
     // Same crash, but the receipt was not stored yet and the reply was only saved mid-run: one receipt, restart line.
     const runId2 = `r_${randomBytes(16).toString("hex")}`;
-    const mid = store.appendMessage({ conversationId: conversation.id, role: "assistant", text: "Working", events: [{ type: "error", code: "agent_error", message: recovery.INTERRUPTED_MESSAGE }], context: null });
+    const start2: ChatEvent = { type: "start", conversationId: conversation.id, runId: runId2, model: "claude-opus-5-5" };
+    const mid = store.appendMessage({ conversationId: conversation.id, role: "assistant", text: "Working", events: [start2, { type: "error", code: "agent_error", message: recovery.INTERRUPTED_MESSAGE }], context: null });
     const j2 = openRunJournal(journalDir(), {
       store: recovery.storeName(), runId: runId2, boot: randomBytes(16).toString("hex"), pid: 2 ** 22 + 5, startedAt: new Date().toISOString(), deadlineAt: Date.now() + 60_000,
       workspaceId: owner.workspaceId, userId: owner.userId, scope: "library", conversationId: conversation.id, userMessageId: userMessage.id,
@@ -288,7 +293,7 @@ describe("interrupted agent runs are recovered on restart", () => {
     expect(recovery.recoverInterruptedRuns()).toMatchObject({ recovered: [runId2] });
     expect(record).toHaveBeenCalledTimes(1);
     expect(store.listMessages(conversation.id).at(-1)?.events).toEqual([
-      { type: "receipt", receiptId: recovery.receiptIdFor(runId2), summary: "Created board \"Finished\"", undoable: true, changeCount: 1 }, restartError,
+      start2, { type: "receipt", receiptId: recovery.receiptIdFor(runId2), summary: "Created board \"Finished\"", undoable: true, changeCount: 1 }, restartError,
     ]);
     j2.discard();
   });
