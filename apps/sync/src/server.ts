@@ -4,10 +4,10 @@ import * as Y from "yjs";
 import {
   EXACT_BASE_PREFIX, EXACT_PARAM, EXACT_REFUSED_CODE, EXACT_REMOVALS, EXACT_RESTORES, RESTORE_REFUSED_REASON, STALE_REMOVAL_REASON,
   BOX_KEYS, exactConfirmedMessage, groupIsFit, initDoc, parentIndex, readExactBase, readRestoreBasis, refitGroups, RESTORE_BASIS_KEY, updateProblem,
-  parseDocumentName, UPDATE_REFUSED_REASON,
-  type DocumentIdentity, type ExactWrites, type LayerSourceItem,
+  itemUseView, parseDocumentName, UPDATE_REFUSED_REASON,
+  type DocumentIdentity, type ExactWrites, type ItemUse, type LayerSourceItem,
 } from "@stash/doc";
-import { openPlaceProblem, readRemoteOpen, type RemoteOpen, type StoreScope } from "@stash/schema";
+import { openPlaceProblem, readRemoteOpen, StashItemSchema, type RemoteOpen, type StoreScope } from "@stash/schema";
 import { checkSyncGrant, recheckSyncGrant, getIdentityStore, getLibrary, hasCanvasDocument, requireCanvasPhase, runInTransaction, Store, type IdentityStore, type CheckedGrant, type SyncMode } from "@stash/data";
 import { appendUpdate, compactDoc, loadDocState, openCanvasDb, type CanvasDb } from "./store";
 
@@ -18,6 +18,8 @@ export interface SyncServerOptions {
 export interface SyncServerHandle { port: number; stop(): Promise<void>; hocuspocus: Hocuspocus; db: CanvasDb; }
 
 export const MAX_MESSAGE_BYTES = 4 * 1024 * 1024;
+/** How many items one store query reads (well under SQLite's bound on query parameters). */
+const ITEM_BATCH = 500;
 export const DEFAULT_ALLOWED_ORIGINS = ["http://127.0.0.1:5330", "http://localhost:5330"];
 export const OBSERVE_PARAM = "stash_access", OBSERVE_VALUE = "observe";
 /**
@@ -40,8 +42,17 @@ export function allowedOrigins(env: string | undefined = process.env.STASH_SYNC_
 }
 
 type Context = { grant: CheckedGrant; identity: DocumentIdentity; observe?: true; exact?: ExactWrites };
-/** `itemReader(scope)` reads items for one check, or one re-read under the store lock, through one store handle. */
-type Runtime = { identity: IdentityStore; mode: SyncMode; db: CanvasDb; gate: DocumentGate; itemReader: (scope: StoreScope) => (id: string) => LayerSourceItem | null };
+/**
+ * One read of an item: `same` tells two reads of an item that did not change apart from others without parsing it (the
+ * stored row's text, or the library's own object), and `item()` gives the item, parsed on first use.
+ */
+type ItemRead = { same: unknown; item: () => LayerSourceItem | null };
+/**
+ * `itemReader(scope)` reads items for one check, or for one re-read under the store lock, through one store handle: every
+ * id it is given at once, in as few queries as it can (review of e44987f: 20,000 reads one by one held the lock past the
+ * 200 ms the server waits for it).
+ */
+type Runtime = { identity: IdentityStore; mode: SyncMode; db: CanvasDb; gate: DocumentGate; itemReader: (scope: StoreScope) => (ids: readonly string[]) => Map<string, ItemRead> };
 const runtimes = new WeakMap<Hocuspocus, Runtime>();
 
 class DocumentGate {
@@ -621,23 +632,36 @@ function append(rt: Runtime, ctx: Context, update: Uint8Array, reads?: StoreRead
     checked(rt, ctx, ctx.identity.name);
     const moved = reads ? readsMoved(rt, ctx, reads) : null;
     if (moved) fail("invalid canvas update: " + moved, 4400, UPDATE_REFUSED_REASON);
-    if (reads?.reserved && !pendingJobItem(rt, ctx, reads.reserved)) return denied();
+    if (reads?.reserved && !lookup(reads, () => pendingJobItem(rt, ctx, reads.reserved!))) return denied();
     appendUpdate(rt.db, ctx.identity, update);
   });
 }
-/** What verifyUpdate read from the store: each item a binding names (an item node's, a layer's, a font), each subdocument, the reserved item. */
-type StoreReads = { items: Map<string, string>; subdocs: Map<string, boolean>; reserved?: string; unreadable: (cause: unknown) => never };
-const itemRead = (item: LayerSourceItem | null): string => JSON.stringify(item ?? null);
-/** The first of `reads` that the store no longer gives, as a refusal reason, or null. */
+/**
+ * What verifyUpdate read from the store: each item a binding names (an item node's, a layer's, a font), each subdocument,
+ * the reserved item. An item is read once per check, and every binding that names it is checked against that read
+ * (review of e44987f, blocker 3: a layer and an item node of the same item read it twice, and the store kept the second).
+ * With it, what each binding read of it (itemUseView), so the re-read compares only that: a change to the item's
+ * title does not refuse a placement.
+ */
+type StoreReads = {
+  items: Map<string, { read: ItemRead; views: Map<string, { use: ItemUse; view: string }> }>;
+  subdocs: Map<string, boolean>; reserved?: string; unreadable: (cause: unknown) => never;
+};
+/** A store lookup of a check or of its re-read: one that fails is answered as an item lookup that fails (1013). */
+const lookup = <T>(reads: Pick<StoreReads, "unreadable">, read: () => T): T => { try { return read(); } catch (cause) { return reads.unreadable(cause); } };
+/** The first of `reads` that the store no longer gives, as a refusal reason, or null. Every item in one read. */
 function readsMoved(rt: Runtime, ctx: Context, reads: StoreReads): string | null {
-  const read = rt.itemReader(ctx.grant);
-  for (const [id, was] of reads.items) {
-    let now: LayerSourceItem | null;
-    try { now = read(id); } catch (cause) { return reads.unreadable(cause); }
-    if (itemRead(now) !== was) return `item ${id} was ${now ? "changed" : "removed"} while this update was checked`;
+  if (reads.items.size) {
+    const now = lookup(reads, () => rt.itemReader(ctx.grant)([...reads.items.keys()]));
+    for (const [id, { read, views }] of reads.items) {
+      const again = now.get(id)!;
+      if (Object.is(again.same, read.same)) continue;
+      const item = lookup(reads, () => again.item());
+      for (const { use, view } of views.values()) if (itemUseView(item, use) !== view) return `item ${id} was ${item ? "changed" : "removed"} while this update was checked`;
+    }
   }
   for (const [guid, was] of reads.subdocs)
-    if (hasCanvasDocument(rt.identity, { ...ctx.identity, subdocGuid: guid }) !== was) return `subdocument ${guid} changed while this update was checked`;
+    if (lookup(reads, () => hasCanvasDocument(rt.identity, { ...ctx.identity, subdocGuid: guid })) !== was) return `subdocument ${guid} changed while this update was checked`;
   return null;
 }
 
@@ -667,14 +691,20 @@ function verifyUpdate(rt: Runtime, ctx: Context, doc: Y.Doc, update: Uint8Array,
   const reads: StoreReads = { items: new Map(), subdocs: new Map(), unreadable }, read = rt.itemReader(ctx.grant);
   const problem = updateProblem(doc, update, {
     allowMissingGeneratedItem: (id) => {
-      if ((reads.reserved !== undefined && reads.reserved !== id) || !pendingJobItem(rt, ctx, id)) return false;
+      if ((reads.reserved !== undefined && reads.reserved !== id) || !lookup(reads, () => pendingJobItem(rt, ctx, id))) return false;
       reads.reserved = id;
       return true;
     },
-    resolveItem: (id) => { const item = read(id); reads.items.set(id, itemRead(item)); return item; },
+    resolveItem: (id, use) => {
+      let r = reads.items.get(id);
+      if (!r) { r = { read: read([id]).get(id)!, views: new Map() }; reads.items.set(id, r); }
+      const item = r.read.item(), key = JSON.stringify(use ?? null);
+      if (!r.views.has(key)) r.views.set(key, { use, view: itemUseView(item, use) });
+      return item;
+    },
     onItemReadError: unreadable,
     mediaPathPrefix: rt.mode === "google" ? "/w/" + ctx.identity.workspaceId : "",
-    subdocExists: (guid) => { const there = hasCanvasDocument(rt.identity, { ...ctx.identity, subdocGuid: guid }); reads.subdocs.set(guid, there); return there; },
+    subdocExists: (guid) => { const there = lookup(reads, () => hasCanvasDocument(rt.identity, { ...ctx.identity, subdocGuid: guid })); reads.subdocs.set(guid, there); return there; },
   });
   if (problem) fail("invalid canvas update: " + problem, 4400, UPDATE_REFUSED_REASON);
   return reads;
@@ -1014,10 +1044,22 @@ export async function startSyncServer(opts: SyncServerOptions): Promise<SyncServ
     identity, mode, db, gate: new DocumentGate(),
     itemReader: (scope) => {
       const resolve = opts.resolveItem;
-      if (resolve) return (id) => resolve(id, scope);
-      // One Store for every read of a check: its constructor checks the store, which costs more than the read itself.
+      if (resolve) return (ids) => new Map(ids.map((id) => { const item = resolve(id, scope); return [id, { same: JSON.stringify(item ?? null), item: () => item }] as const; }));
+      // One Store for every read of a check: its constructor checks the store, which costs more than the read itself. The
+      // rows come ITEM_BATCH at a time, as the stored text; an item is parsed (as Store.getItem does) only when asked for.
       let store: Store | undefined;
-      return (id) => ((store ??= new Store(scope, identity.db)).getItem(id) ?? getLibrary().item(id)) as LayerSourceItem | null;
+      return (ids) => {
+        const out = new Map<string, ItemRead>(), s = (store ??= new Store(scope, identity.db));
+        for (let i = 0; i < ids.length; i += ITEM_BATCH) {
+          const chunk = ids.slice(i, i + ITEM_BATCH);
+          for (const r of s.prepare(`SELECT id, json FROM items WHERE workspace_id = :workspace AND id IN (${chunk.map(() => "?").join(",")})`).all(...chunk) as { id: string; json: string }[]) {
+            let parsed: LayerSourceItem | undefined;
+            out.set(r.id, { same: r.json, item: () => (parsed ??= StashItemSchema.parse(JSON.parse(r.json)) as LayerSourceItem) });
+          }
+        }
+        for (const id of ids) if (!out.has(id)) { const lib = getLibrary().item(id) as LayerSourceItem | null; out.set(id, { same: lib ?? "missing", item: () => lib }); }
+        return out;
+      };
     },
   };
   const docIdentities = new WeakMap<Document, DocumentIdentity>(), releases = new WeakMap<Connection, () => void>();

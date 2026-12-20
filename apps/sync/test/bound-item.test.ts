@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
-import { UPDATE_REFUSED_REASON, addText, canvasDocName, createFrame, ops, placeGenerationPlaceholder, type LayerSourceItem } from "@stash/doc";
-import { AgentStore, getIdentityStore, mintSyncGrant, Store } from "@stash/data";
+import { UPDATE_REFUSED_REASON, addLayer, addText, canvasDocName, createFrame, ops, placeGenerationPlaceholder, type LayerSourceItem } from "@stash/doc";
+import { AgentStore, buildUserItem, getIdentityStore, mintSyncGrant, Store } from "@stash/data";
+import type { DatabaseSync } from "node:sqlite";
 import type { GenJob } from "@stash/schema";
 import type { SyncServerHandle } from "../src/server";
 import { createHarness, pause, readStoredDoc, seedGoogleIdentity, setDefaultOrigins, settled, until } from "./harness";
@@ -164,5 +165,168 @@ describe("review of #5 at e774078, blocker 2: a binding is read again where the 
     expect(p.closes).toEqual([]);
     expect(store.reads.filter((r) => r.id === "kept").map((r) => r.inTransaction)).toEqual([false, true]);
     expect(readStoredDoc(s.db, name, (d) => art(d, id)?.itemId)).toBe("kept");
+  });
+});
+
+/**
+ * Runs `hook(sql, inTransaction)` after each query `db` makes whose SQL matches `match`, and throws instead of running one
+ * when `fail(sql, inTransaction)` says so: another writer, or a store that cannot be read, at a given step.
+ */
+function watchQueries(track: (fn: () => unknown) => void, db: DatabaseSync, match: RegExp, o: { hook?: (sql: string, inTransaction: boolean) => void; fail?: (sql: string, inTransaction: boolean) => boolean }) {
+  const prepare = db.prepare;
+  const seen: { sql: string; inTransaction: boolean }[] = [];
+  db.prepare = function (this: DatabaseSync, sql: string) {
+    const st = prepare.call(db, sql);
+    if (!match.test(sql)) return st;
+    const wrap = <F extends (...a: never[]) => unknown>(f: F) => ((...a: Parameters<F>) => {
+      const inTransaction = db.isTransaction;
+      if (o.fail?.(sql, inTransaction)) throw new Error("the store cannot be read");
+      seen.push({ sql, inTransaction });
+      const out = f.apply(st, a);
+      o.hook?.(sql, inTransaction);
+      return out;
+    }) as F;
+    return Object.assign(Object.create(st), { get: wrap(st.get.bind(st) as never), all: wrap(st.all.bind(st) as never), run: st.run.bind(st) });
+  } as typeof db.prepare;
+  track(() => { db.prepare = prepare; });
+  return seen;
+}
+/** A running generation job of user A in W1 for canvas "same", and a job grant for it, as the generation worker has. */
+function runningJob(track: (fn: () => unknown) => void) {
+  const f = seedGoogleIdentity(track), scope = { workspaceId: "W1", userId: "A" }, t = new Date().toISOString();
+  const job: GenJob = { id: "g_" + "e".repeat(32), status: "in_progress", mode: "generate", provider: "mock", model: "fixture", prompt: "synthetic", sources: [], credits: 0, itemId: "u_" + "f".repeat(32), canvasId: "same", nodeId: null, requestedBy: "user", errorCode: null, createdAt: t, updatedAt: t };
+  new AgentStore(new Store(scope, f.db)).putJob(job);
+  const name = canvasDocName("W1", "same"), grant = mintSyncGrant(f.identity, { ...scope, sessionId: null, canvasId: "same", purpose: "job", jobId: job.id }, "google")!;
+  return { f, scope, job, name, grant, google: { identity: f.identity, mode: "google" as const, canonicalOrigin: "https://stash.example.test" } };
+}
+const LOOKUP_UNAVAILABLE = "Canvas item lookup unavailable";
+const imageAt = (id: string, path: string, more: Partial<LayerSourceItem> = {}): LayerSourceItem => ({ id, kind: "image", payload: { media: { root: "library", path } }, ...more });
+/** A frame with a layer of item `itemId` (its media at `path`) and an item node of the same item, in one update. */
+function layerAndNode(doc: Y.Doc, itemId: string, path: string) {
+  let layer = "", node = "";
+  doc.transact(() => {
+    const f = createFrame(doc, { makeType: "ad", presetId: "ad-square", x: 0, y: 0 }, U);
+    layer = addLayer(doc, { frameId: f, itemId, itemKind: "image", media: { root: "library", path }, mediaKind: "image", x: 0, y: 0, width: 100, height: 100 }, U);
+    node = ops.placeItem(doc, { itemId, itemKind: "image", x: 2000, y: 0 }, U);
+  }, U);
+  return { layer, node };
+}
+
+describe("review of e44987f: one read per item, compared where the update is stored for what each binding reads", { timeout: 40_000 }, () => {
+  // Blocker 3. The layer's lookup read the item first; another writer then changed its media, the item node's lookup read
+  // it again, and the store kept that second read, which the store transaction then matched: the layer was stored
+  // pointing at media the item no longer has. Every lookup of an item in one check now gets the first read.
+  it("refuses a layer and an item node of the same item whose media changed between their lookups, and stores neither", async () => {
+    const store = itemStore([imageAt("both", "media/a.jpg")]);
+    store.changeAfterRead.set("both", imageAt("both", "media/b.jpg"));
+    const s = await h.start({ resolveItem: store.resolveItem }), canvasId = "bound-twice", name = canvasDocName("personal", canvasId);
+    const p = await h.synced(s.port, canvasId);
+    const t = layerAndNode(p.doc, "both", "media/a.jpg");
+    await until(() => p.closes.length > 0, "the refusal");
+    p.provider.destroy();
+    expect(p.closes[0]).toBe(UPDATE_REFUSED_REASON);
+    expect(store.reads.filter((r) => r.id === "both").map((r) => r.inTransaction)).toEqual([false, true]); // one read for both bindings
+    await pause(200);
+    const held = (d: Y.Doc | undefined) => [art(d, t.layer), art(d, t.node)];
+    expect(held(liveDoc(s, name))).toEqual([undefined, undefined]);
+    expect(readStoredDoc(s.db, name, held)).toEqual([undefined, undefined]);
+  });
+
+  // Warning 1: a change to a field no binding reads (the title, here) no longer refuses a valid placement.
+  it.each([
+    ["its title", true, imageAt("calm", "media/a.jpg", { title: "Renamed" })],
+    ["a payload field no binding reads", true, { ...imageAt("calm", "media/a.jpg"), payload: { media: { root: "library", path: "media/a.jpg" }, width: 640 } }],
+    ["its cover", false, imageAt("calm", "media/a.jpg", { cover: { media: { root: "library", path: "media/c.jpg" }, width: 10, height: 10 } })],
+    ["the layer's media", false, imageAt("calm", "media/b.jpg")],
+    ["its kind", false, { ...imageAt("calm", "media/a.jpg"), kind: "video" as const }],
+  ] as const)("a change to %s between the check and the store (stored: %s)", async (what, stored, next) => {
+    // The layer has no part: it reads the item's id, kind, media, poster and cover. The item node shows no cover: it
+    // reads the kind. The cover row is refused for the layer's sake.
+    const store = itemStore([imageAt("calm", "media/a.jpg")]);
+    store.changeAfterRead.set("calm", next as LayerSourceItem);
+    const s = await h.start({ resolveItem: store.resolveItem }), canvasId = `bound-calm-${what.replace(/[^a-z]/g, "")}`, name = canvasDocName("personal", canvasId);
+    const p = await h.synced(s.port, canvasId);
+    const t = layerAndNode(p.doc, "calm", "media/a.jpg");
+    if (stored) await until(() => settled(p.provider) && art(liveDoc(s, name), t.node) !== undefined, "the update stored");
+    else await until(() => p.closes.length > 0, "the refusal");
+    p.provider.destroy();
+    expect(store.reads.filter((r) => r.id === "calm").map((r) => r.inTransaction)).toEqual([false, true]);
+    await pause(200);
+    const held = (d: Y.Doc | undefined) => [art(d, t.layer) !== undefined, art(d, t.node) !== undefined];
+    expect(readStoredDoc(s.db, name, held)).toEqual([stored, stored]);
+    expect(p.closes).toEqual(stored ? [] : [UPDATE_REFUSED_REASON]);
+  });
+
+  // Warning 2: a subdocument or reserved-job lookup that fails is answered as a failed item lookup (1013, the provider
+  // reconnects), in the check and inside the store transaction, and nothing is stored.
+  it.each([["in the check", false], ["inside the store transaction", true]] as const)("answers a subdocument lookup that fails %s with 1013", async (_when, inTx) => {
+    const store = itemStore([{ id: "carrier", kind: "image" }]);
+    const s = await h.start({ resolveItem: store.resolveItem }), canvasId = `bound-subdoc-fail-${inTx}`, name = canvasDocName("personal", canvasId);
+    const p = await h.synced(s.port, canvasId), db = getIdentityStore().db, guid = "subdocfail1";
+    db.prepare("INSERT OR IGNORE INTO canvas_subdocs VALUES (?,?,?)").run("personal", canvasId, guid);
+    watchQueries(h.track, db, /FROM canvas_subdocs/, { fail: (_sql, t) => t === inTx });
+    let id = "";
+    p.doc.transact(() => {
+      id = ops.placeItem(p.doc, { itemId: "carrier", itemKind: "image", x: 0, y: 0 }, U);
+      (p.doc.getMap("artboards").get(id) as Y.Map<unknown>).set("subdocGuid", guid);
+    }, U);
+    await until(() => p.closes.length > 0, "the close");
+    p.provider.destroy();
+    expect(p.closes[0]).toBe(LOOKUP_UNAVAILABLE);
+    await pause(200);
+    expect(readStoredDoc(s.db, name, (d) => art(d, id))).toBeUndefined();
+  });
+
+  it.each([["in the check", false], ["inside the store transaction", true]] as const)("answers a reserved job lookup that fails %s with 1013", async (_when, inTx) => {
+    const j = runningJob(h.track);
+    const s = await h.start({ ...j.google, dbPath: h.tempDb("bound-job-fail-"), resolveItem: () => null });
+    watchQueries(h.track, j.f.db, /FROM generation_jobs .*item_id=\?/, { fail: (_sql, t) => t === inTx });
+    const p = await h.synced(s.port, "same", { docName: j.name, token: j.grant.token }, 4000);
+    const id = placeGenerationPlaceholder(p.doc, { itemId: j.job.itemId, jobId: j.job.id, name: "Pending", width: 100, height: 100, x: 0, y: 0 }, "server");
+    await until(() => p.closes.length > 0, "the close");
+    p.provider.destroy();
+    expect(p.closes[0]).toBe(LOOKUP_UNAVAILABLE);
+    await pause(200);
+    expect(readStoredDoc(s.db, j.name, (d) => art(d, id))).toBeUndefined();
+  });
+
+  // Warning 4: the job stays running, but by the time the update is stored it is for another item. The grant check
+  // inside the transaction passes; the reserved item check refuses.
+  it("refuses a generation placeholder whose running job names another item by the time the update is stored", async () => {
+    const j = runningJob(h.track);
+    const s = await h.start({ ...j.google, dbPath: h.tempDb("bound-job-moved-"), resolveItem: () => null });
+    let moved = false;
+    watchQueries(h.track, j.f.db, /FROM generation_jobs .*item_id=\?/, { hook: (_sql, t) => { if (!t && !moved) { moved = true; j.f.db.prepare("UPDATE generation_jobs SET item_id=? WHERE id=?").run("u_" + "9".repeat(32), j.job.id); } } });
+    const p = await h.synced(s.port, "same", { docName: j.name, token: j.grant.token }, 4000);
+    const id = placeGenerationPlaceholder(p.doc, { itemId: j.job.itemId, jobId: j.job.id, name: "Pending", width: 100, height: 100, x: 0, y: 0 }, "server");
+    await until(() => !s.hocuspocus.documents.get(j.name)?.getConnectionsCount(), "the refusal", 5000);
+    p.provider.destroy();
+    expect(moved).toBe(true);
+    expect(j.f.db.prepare("SELECT status FROM generation_jobs WHERE id=?").get(j.job.id)?.status).toBe("in_progress");
+    await pause(200);
+    expect(readStoredDoc(s.db, j.name, (d) => art(d, id))).toBeUndefined();
+  });
+
+  // Warning 3: the store's own reader (no resolveItem). The check reads each item as a binding names it; the store
+  // transaction reads them all again 500 to a query, as the stored text, and parses only one whose text changed.
+  it("reads the items of an update again from the store in one query per 500, and compares only what the bindings read", async () => {
+    const j = runningJob(h.track), store = new Store(j.scope, j.f.db), n = 600;
+    const put = (id: string, title: string, path: string) => store.putItem(buildUserItem({ kind: "image", title, payload: { media: { root: "remote", url: `https://fixture.invalid/${path}` }, width: 100, height: 100 } }, { id }));
+    const ids = Array.from({ length: n }, (_, i) => `u_${String(i).padStart(32, "0")}`);
+    for (const id of ids) put(id, "Item", "a.png");
+    const s = await h.start({ ...j.google, dbPath: h.tempDb("bound-batch-"), resolveItem: undefined });
+    let renamed = false;
+    const seen = watchQueries(h.track, j.f.db, /FROM items WHERE workspace_id = :workspace AND id IN/, {
+      hook: (_sql, t) => { if (!t && !renamed) { renamed = true; put(ids[0]!, "Renamed in the gap", "a.png"); } },
+    });
+    const p = await h.synced(s.port, "same", { docName: j.name, token: j.grant.token }, 4000);
+    const placed: string[] = [];
+    p.doc.transact(() => { ids.forEach((id, i) => placed.push(ops.placeItem(p.doc, { itemId: id, itemKind: "image", x: (i % 30) * 300, y: Math.floor(i / 30) * 300 }, "server"))); }, "server");
+    await until(() => settled(p.provider) && readStoredDoc(s.db, j.name, (d) => art(d, placed[n - 1]!) !== undefined), "the update stored", 15_000);
+    expect(p.closes).toEqual([]);
+    expect(renamed).toBe(true);
+    expect(seen.filter((q) => !q.inTransaction)).toHaveLength(n); // the check: one lookup per item
+    expect(seen.filter((q) => q.inTransaction)).toHaveLength(2); // the store transaction: 500, then 100
+    p.provider.destroy();
   });
 });
