@@ -22,6 +22,7 @@ export * from "./frame-still.ts";
 export * from "./membership.ts";
 export * from "./group-ops.ts";
 export * from "./names.ts";
+export * from "./exact-writes.ts";
 
 export interface Viewport { x: number; y: number; zoom: number }
 export function createCanvasDoc(): Y.Doc {

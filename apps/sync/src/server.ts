@@ -2,7 +2,9 @@ import { MessageType, Server, type Hocuspocus, type Connection, type Document } 
 import { createDecoder, readVarString, readVarUint } from "lib0/decoding";
 import * as Y from "yjs";
 import {
-  initDoc, refitStaleGroups, staleGroupsAfterUpdate, updateProblem, parseDocumentName, UPDATE_REFUSED_REASON, type DocumentIdentity, type LayerSourceItem,
+  EXACT_BASE_PREFIX, EXACT_PARAM, EXACT_REFUSED_CODE, EXACT_REMOVALS, EXACT_RESTORES, RESTORE_REFUSED_REASON, STALE_REMOVAL_REASON,
+  exactConfirmedMessage, initDoc, readExactBase, refitStaleGroups, staleGroupsAfterUpdate, updateProblem, parseDocumentName, UPDATE_REFUSED_REASON,
+  type DocumentIdentity, type ExactWrites, type LayerSourceItem,
 } from "@stash/doc";
 import { openPlaceProblem, readRemoteOpen, type RemoteOpen, type StoreScope } from "@stash/schema";
 import { checkSyncGrant, recheckSyncGrant, getIdentityStore, getLibrary, hasCanvasDocument, requireCanvasPhase, runInTransaction, Store, type IdentityStore, type CheckedGrant, type SyncMode } from "@stash/data";
@@ -18,35 +20,25 @@ export const MAX_MESSAGE_BYTES = 4 * 1024 * 1024;
 export const DEFAULT_ALLOWED_ORIGINS = ["http://127.0.0.1:5330", "http://localhost:5330"];
 export const OBSERVE_PARAM = "stash_access", OBSERVE_VALUE = "observe";
 /**
- * A writer that sends `stash_exact=removals` (the agent's canvas peer) asks the server to refuse any update of its that
- * removes a canvas node or group which is no longer as the writer saw it: already removed by someone else, or holding
- * an edit the writer never received. The refusal closes the connection with STALE_REMOVAL_REASON and stores nothing.
+ * Exact writers (see @stash/doc exact-writes.ts). `stash_exact=removals` is the agent's canvas peer: each write of
+ * its that removes a canvas node or group is checked against its base. `stash_exact=restores` is the undo route's
+ * canvas peer: each write of its that writes a canvas node, group or member is checked against its base. Both are
+ * checked in updates and in sync step 2, and both are told so (exactConfirmedMessage) before their sync step 2 reply.
+ * A refusal closes the connection with 4409 and stores nothing. The names below stay for the tests and peers that
+ * import them from here.
  */
-export const EXACT_PARAM = "stash_exact", EXACT_VALUE = "removals", STALE_REMOVAL_REASON = "Canvas removal refused";
-/**
- * The evidence an exact writer gives for each update that removes canvas entries: a stateless message, sent right
- * before that update on the same connection, holding the state vector (base64) of the document the removal was made
- * on. The server keeps it for the connection's next sync message only. A removal without it is refused, and so is one
- * whose nodes, members or other writes changed in a way that state had not seen (a member a person added or locked).
- */
-export const EXACT_BASE_PREFIX = "stash_exact_base:";
-export const exactBaseMessage = (stateVector: Uint8Array): string => EXACT_BASE_PREFIX + Buffer.from(stateVector).toString("base64");
-const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
-/** The state vector an exact base message carries, or null when the payload is not one or does not decode. */
-export function readExactBase(payload: string): Uint8Array | null {
-  if (!payload.startsWith(EXACT_BASE_PREFIX)) return null;
-  const text = payload.slice(EXACT_BASE_PREFIX.length);
-  if (!text || !BASE64.test(text)) return null;
-  const sv = new Uint8Array(Buffer.from(text, "base64"));
-  try { Y.decodeStateVector(sv); return sv; } catch { return null; }
-}
+export {
+  EXACT_BASE_PREFIX, EXACT_CONFIRMED_PREFIX, EXACT_PARAM, EXACT_REMOVALS, EXACT_RESTORES, RESTORE_REFUSED_REASON, STALE_REMOVAL_REASON,
+  exactBaseMessage, exactConfirmedMessage, readExactBase, readExactConfirmed, snapshotBefore,
+} from "@stash/doc";
+export const EXACT_VALUE = EXACT_REMOVALS;
 
 export function allowedOrigins(env: string | undefined = process.env.STASH_SYNC_ORIGINS): string[] {
   const list = (env ?? "").split(",").map((s) => s.trim().replace(/\/+$/, "").toLowerCase()).filter(Boolean);
   return list.length ? list : DEFAULT_ALLOWED_ORIGINS;
 }
 
-type Context = { grant: CheckedGrant; identity: DocumentIdentity; observe?: true; exactRemovals?: true };
+type Context = { grant: CheckedGrant; identity: DocumentIdentity; observe?: true; exact?: ExactWrites };
 type Runtime = { identity: IdentityStore; mode: SyncMode; db: CanvasDb; gate: DocumentGate; resolveItem: (id: string, scope: StoreScope) => LayerSourceItem | null };
 const runtimes = new WeakMap<Hocuspocus, Runtime>();
 
@@ -72,7 +64,7 @@ function checked(rt: Runtime, ctx: Context | undefined, name: string): Context {
   const id = parseDocumentName(name);
   if (!ctx || !id || ctx.identity.name !== id.name || ctx.grant.workspaceId !== id.workspaceId ||
       ctx.grant.canvasId !== id.canvasId || !recheckSyncGrant(rt.identity, ctx.grant, rt.mode) || !hasCanvasDocument(rt.identity, id)) return denied();
-  return { grant: ctx.grant, identity: id, ...(ctx.observe === true ? { observe: true as const } : {}), ...(ctx.exactRemovals === true ? { exactRemovals: true as const } : {}) };
+  return { grant: ctx.grant, identity: id, ...(ctx.observe === true ? { observe: true as const } : {}), ...(ctx.exact ? { exact: ctx.exact } : {}) };
 }
 
 type Struct = Y.Item | Y.GC;
@@ -90,13 +82,14 @@ const structAt = (doc: Y.Doc, id: Y.ID): Struct | null => {
 };
 /** The canvas entry an item belongs to (its top-level key in artboards or sections) and its path in it, or null. */
 function placeOf(doc: Y.Doc, item: Y.Item): Place | null {
-  const path: string[] = [];
+  // Named first: in a document that has not named its roots yet, naming one gives its values a new parent.
+  const artboards = doc.getMap("artboards"), sections = doc.getMap("sections"), path: string[] = [];
   for (let it = item; ;) {
     const parent = it.parent;
     if (!(parent instanceof Y.AbstractType)) return null;
     const up = parent._item;
     if (up === null) {
-      const name = parent === doc.getMap("artboards") ? "artboards" : parent === doc.getMap("sections") ? "sections" : null;
+      const name = parent === artboards ? "artboards" : parent === sections ? "sections" : null;
       return name && it.parentSub !== null ? { name, key: it.parentSub, path: path.reverse() } : null;
     }
     path.push(it.parentSub ?? "[]");
@@ -104,6 +97,61 @@ function placeOf(doc: Y.Doc, item: Y.Item): Place | null {
   }
 }
 const entryOf = (p: Place) => `${p.name}/${p.key}`;
+type Decoded = { structs: ReturnType<typeof Y.decodeUpdate>["structs"]; ds: { clients: Map<number, { clock: number; len: number }[]> } };
+/** The update's structs and delete set, or null when it does not decode (updateProblem refuses such an update). */
+function decode(update: Uint8Array): Decoded | null {
+  try { const d = Y.decodeUpdate(update); return { structs: d.structs, ds: { clients: d.ds.clients } }; } catch { return null; }
+}
+/** What an exact writer's base says it held: every clock below its state vector, and which of those it held deleted. */
+export class ExactBase {
+  private readonly deleted = new Map<number, { clock: number; len: number }[]>();
+  constructor(readonly snapshot: Y.Snapshot) {
+    for (const [client, ranges] of snapshot.ds.clients) this.deleted.set(client, [...ranges].sort((a, b) => a.clock - b.clock));
+  }
+  get sv(): Map<number, number> { return this.snapshot.sv; }
+  knows(id: Y.ID): boolean { return id.clock < (this.snapshot.sv.get(id.client) ?? 0); }
+  /** The parts of [from, to) of `client` that the writer did not hold deleted. */
+  liveParts(client: number, from: number, to: number): { clock: number; len: number }[] {
+    const out: { clock: number; len: number }[] = [];
+    let at = from;
+    for (const r of this.deleted.get(client) ?? []) {
+      if (r.clock + r.len <= at) continue;
+      if (r.clock >= to) break;
+      if (r.clock > at) out.push({ clock: at, len: r.clock - at });
+      at = Math.max(at, r.clock + r.len);
+      if (at >= to) break;
+    }
+    if (at < to) out.push({ clock: at, len: to - at });
+    return out;
+  }
+  /** The writer knew `id` and held it live: a removal of it here is one the writer had not received. */
+  heldLive(id: Y.ID): boolean { return this.knows(id) && this.liveParts(id.client, id.clock, id.clock + 1).length === 1; }
+}
+/**
+ * The update's deletions that are news to this document. A deletion of something live here, or of something the update
+ * itself brings, always is. A deletion of something deleted here already is news only when its writer held it live: a
+ * writer removing what someone else removed first. With a base, the base says which those are. Without one, an update
+ * deletes only what its writer held live, so all of it counts, while a sync step 2 carries every deletion its writer
+ * ever saw, so none of it does.
+ */
+function normalized(doc: Y.Doc, decoded: Decoded, base: ExactBase | null, syncStep2: boolean): Decoded {
+  const clients = new Map<number, { clock: number; len: number }[]>();
+  for (const [client, ranges] of decoded.ds.clients) {
+    const structs = structsOf(doc, client), last = structs[structs.length - 1], state = last ? last.id.clock + last.length : 0, kept: { clock: number; len: number }[] = [];
+    for (const r of ranges) {
+      const end = r.clock + r.len;
+      for (let i = structIndex(structs, r.clock); i < structs.length && structs[i]!.id.clock < end; i++) {
+        const st = structs[i]!, from = Math.max(r.clock, st.id.clock), to = Math.min(end, st.id.clock + st.length);
+        if (st instanceof Y.Item && !st.deleted) kept.push({ clock: from, len: to - from });
+        else if (base) kept.push(...base.liveParts(client, from, to));
+        else if (!syncStep2) kept.push({ clock: from, len: to - from });
+      }
+      if (end > state) kept.push({ clock: Math.max(r.clock, state), len: end - Math.max(r.clock, state) });
+    }
+    if (kept.length) clients.set(client, kept);
+  }
+  return { structs: decoded.structs, ds: { clients } };
+}
 
 /**
  * What an update from an exact writer removes, and the first problem with it that the update alone shows. Null when it
@@ -117,9 +165,7 @@ const entryOf = (p: Place) => `${p.name}/${p.key}`;
  * a node a person removed first (its values are gone here). Structs count by every clock they span, because Yjs merges
  * adjacent structs of one client. `written` names the other entries the update writes to.
  */
-function inspectRemoval(doc: Y.Doc, update: Uint8Array): { problem: string | null; removed: string[]; written: Set<string> } | null {
-  let decoded: ReturnType<typeof Y.decodeUpdate>;
-  try { decoded = Y.decodeUpdate(update); } catch { return null; } // updateProblem refuses an update that does not decode
+function inspectRemoval(doc: Y.Doc, decoded: Decoded): { problem: string | null; removed: string[]; written: Set<string> } | null {
   const ds = decoded.ds;
   if (ds.clients.size === 0) return null;
   const ranges = new Map([...ds.clients].map(([client, items]) => [client, [...items].sort((a, b) => a.clock - b.clock)]));
@@ -200,37 +246,204 @@ function inspectRemoval(doc: Y.Doc, update: Uint8Array): { problem: string | nul
  * and leaves the writer's clock unseen.
  */
 export function staleRemovalProblem(doc: Y.Doc, update: Uint8Array): string | null {
-  return inspectRemoval(doc, update)?.problem ?? null;
+  const decoded = decode(update);
+  return decoded ? inspectRemoval(doc, decoded)?.problem ?? null : null;
+}
+
+const ROOTS = ["artboards", "sections"] as const;
+type RootName = (typeof ROOTS)[number];
+const rootName = (doc: Y.Doc, t: unknown): RootName | null => (t === doc.getMap("artboards") ? "artboards" : t === doc.getMap("sections") ? "sections" : null);
+const entriesOf = (ids: Iterable<string>): Set<string> => new Set([...ids].flatMap((id) => ROOTS.map((n) => `${n}/${id}`)));
+const idOf = (entry: string) => entry.slice(entry.indexOf("/") + 1);
+/** The last value written at a map key, read from the struct itself, so it works on a map deleted in this transaction. */
+function rawValue(type: Y.AbstractType<unknown>, key: string): unknown {
+  const it = type._map.get(key);
+  if (!it || !(it.content instanceof Y.ContentAny)) return undefined;
+  return it.content.arr[it.content.arr.length - 1];
+}
+/** The parentId of the entry last written at `id` (live, or deleted in the running transaction), or null. */
+function rawParentOf(doc: Y.Doc, id: string): string | null {
+  for (const name of ROOTS) {
+    const it = doc.getMap(name)._map.get(id);
+    if (it && it.content instanceof Y.ContentType) { const p = rawValue(it.content.type, "parentId"); if (typeof p === "string") return p; }
+  }
+  return null;
+}
+const parentOf = (doc: Y.Doc, id: string): string | null => {
+  for (const name of ROOTS) { const m = doc.getMap(name).get(id); if (m instanceof Y.Map) { const p = m.get("parentId"); return typeof p === "string" ? p : null; } }
+  return null;
+};
+
+/** A node or group removed from a loaded canvas: its entry and the parents it sat in then (its parent first). */
+interface Removal { entry: string; id: string; chain: string[] }
+const MAX_REMOVALS = 20_000;
+/**
+ * The nodes and groups removed from a canvas while this server held it loaded, by the Yjs id of the removed map, with
+ * the parents each sat in. Yjs drops a removed map's values, so this is how the server knows that a removed node lay
+ * under a node an exact write depends on. Kept in memory from load, at most MAX_REMOVALS (the oldest go first). A
+ * removal it does not hold (made before the canvas loaded here) is taken as one the write depends on.
+ */
+export class CanvasHistory {
+  private readonly removals = new Map<string, Removal>();
+  constructor(doc: Y.Doc) {
+    for (const name of ROOTS) doc.getMap(name); // named now, so a removed value's parent is the map rootName compares
+    doc.on("afterTransaction", (tr: Y.Transaction) => this.note(doc, tr));
+  }
+  private note(doc: Y.Doc, tr: Y.Transaction): void {
+    Y.iterateDeletedStructs(tr, tr.deleteSet, (s) => {
+      if (!(s instanceof Y.Item) || s.parentSub === null || !(s.content instanceof Y.ContentType)) return;
+      const name = rootName(doc, s.parent);
+      if (!name) return;
+      const chain: string[] = [];
+      for (let p = rawValue(s.content.type, "parentId"); typeof p === "string" && chain.length < 4 && !chain.includes(p); p = rawParentOf(doc, p)) chain.push(p);
+      this.removals.set(`${s.id.client}:${s.id.clock}`, { entry: `${name}/${s.parentSub}`, id: s.parentSub, chain });
+      if (this.removals.size > MAX_REMOVALS) this.removals.delete(this.removals.keys().next().value!);
+    });
+  }
+  removalOf(id: Y.ID): Removal | undefined { return this.removals.get(`${id.client}:${id.clock}`); }
+}
+const histories = new WeakMap<Y.Doc, CanvasHistory>();
+
+/** The entries an update writes inside (a value set or deleted under them) and the canvas keys it sets an entry at. */
+function writesOf(doc: Y.Doc, decoded: Decoded): { written: Set<string>; created: Place[] } {
+  const written = new Set<string>(), created: Place[] = [];
+  for (const [client, items] of decoded.ds.clients) {
+    const structs = structsOf(doc, client);
+    for (const r of items)
+      for (let i = structIndex(structs, r.clock); i < structs.length && structs[i]!.id.clock < r.clock + r.len; i++) {
+        const s = structs[i]!, at = s instanceof Y.Item ? placeOf(doc, s) : null;
+        if (at) written.add(entryOf(at));
+      }
+  }
+  for (const s of decoded.structs) {
+    if (!(s instanceof Y.Item)) continue;
+    if (typeof s.parent === "string") {
+      if ((s.parent === "artboards" || s.parent === "sections") && s.parentSub !== null) { created.push({ name: s.parent, key: s.parentSub, path: [] }); written.add(`${s.parent}/${s.parentSub}`); }
+      continue;
+    }
+    const ref = s.origin ?? s.rightOrigin ?? (s.parent instanceof Y.ID ? s.parent : null), t = ref ? structAt(doc, ref) : null;
+    const at = t instanceof Y.Item ? placeOf(doc, t) : null;
+    if (!at) continue;
+    written.add(entryOf(at));
+    // Next to a canvas entry (its origin or right origin): a value set at the same key, which Yjs encodes without its
+    // parent once the key held one before, as when a restore puts a node back where it was removed.
+    if (at.path.length === 0 && (s.origin !== null || s.rightOrigin !== null)) created.push(at);
+  }
+  return { written, created };
 }
 
 /**
- * staleRemovalProblem, then the writer's own evidence: `base` is the state vector of the document the removal was made
- * on (EXACT_BASE_PREFIX), required for every update that removes an entry. Nothing this server holds beyond that state
- * may sit in an entry the removal involves: one it removes, one it writes, or one whose parent it removes (a member a
- * person put in a removed group, even inside its box, or locked, while the writer was behind). A deletion leaves no
- * clock, so a person's removal shows only through what the update deletes, which staleRemovalProblem checks.
+ * The ids a write depends on: each seed, its parent and every ancestor up to its top (a group, or a node in none), and
+ * everything under those tops: a group's members, their frame layers and attached parts. A group's box is fitted to all
+ * of them, and an undo record keeps that box and the space each member takes, so a change to any of them that the
+ * writer had not seen makes its write, or the record it leaves, wrong. Read on every document given (the live one, and
+ * the one with the write applied, so a restored node's parent counts too).
  */
-export function exactRemovalProblem(doc: Y.Doc, update: Uint8Array, base: Uint8Array | null): string | null {
-  const found = inspectRemoval(doc, update);
-  if (!found) return null;
-  if (found.problem) return found.problem;
-  if (!base) return "this removal came without the canvas state it was made on";
-  const ids = new Set(found.removed.map((e) => e.slice(e.indexOf("/") + 1)));
-  const involved = new Set([...found.removed, ...found.written]);
-  for (const name of ["artboards", "sections"] as const)
-    for (const [key, m] of doc.getMap(name)) if (m instanceof Y.Map && typeof m.get("parentId") === "string" && ids.has(m.get("parentId") as string)) involved.add(`${name}/${key}`);
-  const seen = Y.decodeStateVector(base);
-  for (const [client, structs] of doc.store.clients) {
-    const clock = seen.get(client) ?? 0;
-    for (let i = structs.length - 1; i >= 0; i--) {
-      const s = structs[i]!;
-      if (s.id.clock + s.length <= clock) break;
-      if (!(s instanceof Y.Item) || s.deleted) continue;
-      const at = placeOf(doc, s);
-      if (at && involved.has(entryOf(at))) return `${entryOf(at)} has a change this removal did not see`;
+function dependencyTree(docs: Y.Doc[], seeds: Iterable<string>): Set<string> {
+  const ids = new Set<string>(), tops = new Set<string>();
+  for (const seed of seeds) {
+    ids.add(seed);
+    let at = seed;
+    const chain = new Set([seed]);
+    for (let i = 0; i < 4; i++) {
+      let up: string | null = null;
+      for (const d of docs) up ??= parentOf(d, at);
+      if (up === null || chain.has(up)) break;
+      chain.add(up);
+      ids.add(up);
+      at = up;
+    }
+    tops.add(at);
+  }
+  const children = new Map<string, Set<string>>();
+  for (const d of docs)
+    for (const name of ROOTS)
+      for (const [id, m] of d.getMap(name)) {
+        const p = m instanceof Y.Map ? m.get("parentId") : undefined;
+        if (typeof p === "string") { const set = children.get(p); if (set) set.add(id); else children.set(p, new Set([id])); }
+      }
+  const queue = [...tops], walked = new Set(tops);
+  while (queue.length) for (const c of children.get(queue.pop()!) ?? []) if (!walked.has(c)) { walked.add(c); ids.add(c); queue.push(c); }
+  return ids;
+}
+
+/** A struct of the update set next to, or inside, a value deleted here: the deleted struct's id and where it was. */
+function besideDeleted(doc: Y.Doc, decoded: Decoded): { id: Y.ID; where: string }[] {
+  const out: { id: Y.ID; where: string }[] = [];
+  for (const s of decoded.structs) {
+    if (!(s instanceof Y.Item)) continue;
+    for (const ref of [s.origin, s.rightOrigin, s.parent instanceof Y.ID ? s.parent : null]) {
+      const t = ref ? structAt(doc, ref) : null;
+      if (!ref || !t || (t instanceof Y.Item && !t.deleted)) continue;
+      const at = t instanceof Y.Item ? placeOf(doc, t) : null;
+      if (t instanceof Y.Item && !at) continue; // the document's meta: every op writes it, so it is never evidence
+      out.push({ id: ref, where: at ? (at.path.length ? `${entryOf(at)} at ${at.path.join(".")}` : entryOf(at)) : "a value" });
     }
   }
-  return null;
+  return out;
+}
+
+/**
+ * Why a write from an exact writer (see EXACT_PARAM) was made on a canvas older than the one this server holds, or null.
+ * `base` is the snapshot of the document the writer made it on, sent right before it (EXACT_BASE_PREFIX): its state
+ * vector, and its deletions, since a deletion leaves no clock. The update's deletions are first narrowed to the ones
+ * that are news here (normalized), so a sync step 2, which carries every deletion its writer saw, is checked like an
+ * update.
+ * - removals: an update that removes a node or group must pass staleRemovalProblem and come with a base.
+ * - restores: an update that writes any node, group or member must come with a base, and no key it sets a node at may
+ *   hold anything past the base, live or deleted (a peer put the node back and removed it again, or placed another).
+ * Then, for both:
+ * - nothing it writes next to or into may have been removed or replaced here while the writer held it live;
+ * - nothing may have changed past the base in the nodes it depends on (dependencyTree of what it removes, sets and
+ *   writes inside, with the ids each takes in both maps);
+ * - none of those nodes, nor any node removed under them, that the writer held live may be removed here. The parents of
+ *   a removed node come from `history`; a removal it does not hold counts, wherever it was.
+ */
+export function exactWriteProblem(
+  doc: Y.Doc, update: Uint8Array, snapshot: Y.Snapshot | null, kind: ExactWrites, history?: CanvasHistory, opts: { syncStep2?: boolean } = {},
+): string | null {
+  const what = kind === EXACT_RESTORES ? "restore" : "removal", whole = decode(update);
+  if (!whole) return null;
+  const base = snapshot ? new ExactBase(snapshot) : null, decoded = normalized(doc, whole, base, opts.syncStep2 === true);
+  const removal = inspectRemoval(doc, decoded);
+  if (removal?.problem) return removal.problem;
+  const writes = kind === EXACT_RESTORES ? writesOf(doc, decoded) : null, beside = besideDeleted(doc, decoded);
+  if (!removal && !(writes && writes.written.size) && !(kind === EXACT_RESTORES && beside.length)) return null;
+  if (!base) return `this ${what} came without the canvas state it was made on`;
+  for (const b of beside) if (base.heldLive(b.id)) return `${b.where} was removed or replaced here after the state this ${what} was made on`;
+  const past = (s: { id: Y.ID; length: number }) => s.id.clock + s.length > (base.sv.get(s.id.client) ?? 0);
+  for (const at of writes?.created ?? [])
+    for (let it: Y.Item | null = doc.getMap(at.name)._map.get(at.key) ?? null; it !== null; it = it.left instanceof Y.Item ? it.left : null)
+      if (past(it)) return `${entryOf(at)} was written here after the state this ${what} was made on`;
+  const seeds = new Set([...(removal?.removed ?? []), ...(removal?.written ?? []), ...(writes?.written ?? [])].map(idOf));
+  const merged = new Y.Doc();
+  try {
+    Y.applyUpdate(merged, Y.encodeStateAsUpdate(doc));
+    Y.applyUpdate(merged, update);
+    const ids = dependencyTree(hasPending(merged) ? [doc] : [doc, merged], seeds), involved = entriesOf(ids);
+    for (const [client, structs] of doc.store.clients) {
+      const clock = base.sv.get(client) ?? 0;
+      for (let i = structs.length - 1; i >= 0; i--) {
+        const s = structs[i]!;
+        if (s.id.clock + s.length <= clock) break;
+        if (!(s instanceof Y.Item) || s.deleted) continue;
+        const at = placeOf(doc, s);
+        if (at && involved.has(entryOf(at))) return `${entryOf(at)} has a change this ${what} did not see`;
+      }
+    }
+    for (const name of ROOTS)
+      for (const [key, last] of doc.getMap(name)._map)
+        for (let it: Y.Item | null = last; it !== null; it = it.left instanceof Y.Item ? it.left : null) {
+          if (!it.deleted || !base.heldLive(it.id)) continue;
+          const r = history?.removalOf(it.id);
+          if (!r || ids.has(r.id) || r.chain.some((p) => ids.has(p))) return `${name}/${key} was removed here after the state this ${what} was made on`;
+        }
+    return null;
+  } finally { merged.destroy(); }
+}
+/** exactWriteProblem for the agent's removals, without the server's history of the document (unit tests). */
+export function exactRemovalProblem(doc: Y.Doc, update: Uint8Array, base: Y.Snapshot | null, history?: CanvasHistory): string | null {
+  return exactWriteProblem(doc, update, base, EXACT_REMOVALS, history);
 }
 
 function pendingJobItem(rt: Runtime, ctx: Context, itemId: string): boolean {
@@ -292,10 +505,8 @@ const hasAutoFitGroup = (doc: Y.Doc) => [...doc.getMap("sections").values()].som
  * auto-fit turned on). A canvas with no auto-fit group before the update can still have one after it, such as the only
  * group put back by an undo while a peer moved one of its members. Unsure counts as yes.
  */
-function mayAddAutoFit(live: Y.Doc, update: Uint8Array): boolean {
-  let structs: ReturnType<typeof Y.decodeUpdate>["structs"];
-  try { structs = Y.decodeUpdate(update).structs; } catch { return true; }
-  for (const s of structs) {
+function mayAddAutoFit(live: Y.Doc, decoded: Decoded): boolean {
+  for (const s of decoded.structs) {
     if (!(s instanceof Y.Item) || !(s.content instanceof Y.ContentAny) || !s.content.arr.includes(true)) continue;
     let key = s.parentSub;
     if (key === null) {
@@ -307,22 +518,101 @@ function mayAddAutoFit(live: Y.Doc, update: Uint8Array): boolean {
   return false;
 }
 /**
+ * Whether an update may change which members a group has or the space one takes: it makes or puts back a canvas entry,
+ * writes in a group or in anything under one, or writes a node's parentId or type. Moving a node in no group does not.
+ * Unsure counts as yes. Read on the live document, before the update.
+ */
+function mayChangeGroup(live: Y.Doc, decoded: Decoded): boolean {
+  const sections = live.getMap("sections");
+  const inGroup = (id: string) => {
+    for (let at: string | null = id, i = 0; at !== null && i < 6; i++, at = parentOf(live, at)) if (sections.has(at)) return true;
+    return false;
+  };
+  const matters = (at: Place) => at.name === "sections" || inGroup(at.key) || (at.path.length === 1 && (at.path[0] === "parentId" || at.path[0] === "type"));
+  for (const [client, ranges] of decoded.ds.clients) {
+    const structs = structsOf(live, client);
+    for (const r of ranges)
+      for (let i = structIndex(structs, r.clock); i < structs.length && structs[i]!.id.clock < r.clock + r.len; i++) {
+        const s = structs[i]!, at = s instanceof Y.Item ? placeOf(live, s) : null;
+        if (at && matters(at)) return true;
+      }
+  }
+  for (const s of decoded.structs) {
+    if (!(s instanceof Y.Item)) continue;
+    if (typeof s.parent === "string") { if (s.parent === "artboards" || s.parent === "sections") return true; continue; }
+    const ref = s.origin ?? s.rightOrigin ?? (s.parent instanceof Y.ID ? s.parent : null), t = ref ? structAt(live, ref) : null;
+    if (ref && !(t instanceof Y.Item)) return true;
+    const at = t instanceof Y.Item ? placeOf(live, t) : null;
+    if (!at) continue;
+    if (matters(at)) return true;
+    // A value set straight in a node's map: its key is its own (parent given) or its origin's (the key's older value).
+    const key = s.parentSub !== null && at.path.length === 0 ? s.parentSub : at.path.length === 1 && s.origin !== null ? (t as Y.Item).parentSub : null;
+    if (key === "parentId" || key === "type") return true;
+  }
+  return false;
+}
+
+/** Per client, how many clocks a writer is known to have held (a state vector). */
+type Clocks = Map<number, number>;
+const raise = (into: Clocks, client: number, clock: number) => { if ((into.get(client) ?? 0) < clock) into.set(client, clock); };
+const stateOf = (doc: Y.Doc): Clocks => {
+  const out: Clocks = new Map();
+  for (const [client, structs] of doc.store.clients) { const last = structs[structs.length - 1]; if (last) out.set(client, last.id.clock + last.length); }
+  return out;
+};
+/**
+ * What an update shows its writer held: every struct it brings, deletes, or is written next to or inside, and with each
+ * every earlier clock of its client (Yjs holds a client's structs in order).
+ */
+function shownBy(decoded: Decoded, into: Clocks = new Map()): Clocks {
+  for (const s of decoded.structs) {
+    raise(into, s.id.client, s.id.clock + s.length);
+    if (s instanceof Y.Item) for (const ref of [s.origin, s.rightOrigin, s.parent instanceof Y.ID ? s.parent : null]) if (ref) raise(into, ref.client, ref.clock + 1);
+  }
+  for (const [client, ranges] of decoded.ds.clients) for (const r of ranges) raise(into, client, r.clock + r.len);
+  return into;
+}
+/** The values of a node or group that decide which members a group has and the space each takes (group-bounds.ts). */
+const GEOMETRY = new Set(["left", "top", "width", "height", "scaleX", "scaleY", "parentId", "type", "detachedFrom", "autoFitEnabled", "locked"]);
+/**
+ * The canvas entries of `doc` made, or given a GEOMETRY value, past `known`: a change to a group's fit that the writer
+ * had not seen, as far as the server knows.
+ */
+function unseenEntries(doc: Y.Doc, known: Clocks): Set<string> {
+  const out = new Set<string>();
+  for (const [client, structs] of doc.store.clients) {
+    const clock = known.get(client) ?? 0;
+    for (let i = structs.length - 1; i >= 0; i--) {
+      const s = structs[i]!;
+      if (s.id.clock + s.length <= clock) break;
+      const at = s instanceof Y.Item && !s.deleted ? placeOf(doc, s) : null;
+      if (at && (at.path.length === 0 || (at.path.length === 1 && GEOMETRY.has(at.path[0]!)))) out.add(entryOf(at));
+    }
+  }
+  return out;
+}
+/**
  * The server's own write for a group that a peer's update leaves with a box that misses its members. Two peers that
  * change a group's members at once (an undo putting one back while another peer moves or adds one) each fit the group
  * to the members they saw, and Yjs keeps each box key from one of them, so the merged box can miss members. Only the
- * server sees the merge as it happens. The refit is made on a copy with the update applied, for the groups whose
- * members this update moved (a box changed by hand is kept), and passes the same gate as any update; it is stored
- * before the update is acknowledged and goes out to every connection after the update is applied. Null when no group
- * needs it or anything about it fails: the peer's update is never refused for it.
+ * server sees the merge as it happens. So a group is refit only when the update changed its members and something in
+ * it (its box, a member, a member's layers or parts) holds a change the update's writer had not seen (`known`: what the
+ * writer is known to have held, see beforeSync). A group the writer saw whole keeps the box the writer left, a size set
+ * by hand included, as it does without the server. The refit is made on a copy with the update applied, passes the same
+ * gate as any update, is stored before the update is acknowledged and goes out to every connection after the update is
+ * applied. Null when no group needs it or anything about it fails: the peer's update is never refused for it. The copy
+ * is made only when the update may change a group (mayChangeGroup) and the canvas holds a change the writer had not seen.
  */
-function groupRefit(rt: Runtime, ctx: Context, live: Y.Doc, update: Uint8Array): Uint8Array | null {
-  if (ctx.observe === true || ctx.identity.subdocGuid !== null || (!hasAutoFitGroup(live) && !mayAddAutoFit(live, update))) return null;
+function groupRefit(rt: Runtime, ctx: Context, live: Y.Doc, update: Uint8Array, decoded: Decoded, known: Clocks): Uint8Array | null {
+  if (ctx.observe === true || ctx.identity.subdocGuid !== null || unseenEntries(live, known).size === 0) return null;
+  if ((!hasAutoFitGroup(live) && !mayAddAutoFit(live, decoded)) || !mayChangeGroup(live, decoded)) return null;
   const merged = new Y.Doc(), work = new Y.Doc();
   try {
     Y.applyUpdate(merged, Y.encodeStateAsUpdate(live));
     Y.applyUpdate(merged, update);
     if (hasPending(merged)) return null;
-    const stale = staleGroupsAfterUpdate(live, merged);
+    const unseen = unseenEntries(merged, known);
+    const stale = staleGroupsAfterUpdate(live, merged).filter((sid) => [...entriesOf(dependencyTree([merged], [sid]))].some((e) => unseen.has(e)));
     if (!stale.length) return null;
     Y.applyUpdate(work, Y.encodeStateAsUpdate(merged));
     const { delta } = captureUpdates(work, () => refitStaleGroups(work, "server", stale));
@@ -368,16 +658,19 @@ export async function startSyncServer(opts: SyncServerOptions): Promise<SyncServ
     resolveItem: opts.resolveItem ?? ((id, scope) => (new Store(scope, identity.db).getItem(id) ?? getLibrary().item(id)) as LayerSourceItem | null),
   };
   const docIdentities = new WeakMap<Document, DocumentIdentity>(), releases = new WeakMap<Connection, () => void>();
-  const refits = new WeakMap<Connection, { update: Uint8Array; refit: Uint8Array }>(), bases = new WeakMap<Connection, Uint8Array>();
+  const refits = new WeakMap<Connection, { update: Uint8Array; refit: Uint8Array }>(), bases = new WeakMap<Connection, Y.Snapshot>();
+  /** Per connection, what its peer is known to have held: `had` from its own messages, `sent` what the server synced it to. */
+  const peers = new WeakMap<Connection, { had: Clocks; sent: Clocks }>();
   const server: Server<Context> = new Server<Context>({
     port: opts.port, address: "127.0.0.1", quiet: true, stopOnSignals: false, debounce: 300, maxDebounce: 2000,
     websocketOptions: { maxPayload: MAX_MESSAGE_BYTES + 64 * 1024 },
     async onAuthenticate({ documentName, token, requestHeaders, requestParameters, connectionConfig }) {
       const vals = requestParameters.getAll(OBSERVE_PARAM), exact = requestParameters.getAll(EXACT_PARAM);
       const observe = vals.length === 0 ? false : vals.length === 1 && vals[0] === OBSERVE_VALUE ? true : denied();
-      const exactRemovals = exact.length === 0 ? false : exact.length === 1 && exact[0] === EXACT_VALUE && !observe ? true : denied();
+      const exactWrites: ExactWrites | null = exact.length === 0 ? null
+        : exact.length === 1 && (exact[0] === EXACT_REMOVALS || exact[0] === EXACT_RESTORES) && !observe ? exact[0] : denied();
       const admitted = admitCanvas(identity, mode, origin, origins, server.address.port, documentName, token, requestHeaders, remote);
-      if (exactRemovals) return { ...admitted, exactRemovals: true };
+      if (exactWrites) return { ...admitted, exact: exactWrites };
       if (!observe) return admitted;
       if (admitted.identity.subdocGuid !== null || initDelta(loadDocState(db, documentName))) return denied();
       connectionConfig.readOnly = true;
@@ -390,7 +683,7 @@ export async function startSyncServer(opts: SyncServerOptions): Promise<SyncServ
       try {
         checked(rt, context, documentName);
         if (!connection.document.hasConnection(connection)) return denied();
-        if (context?.exactRemovals === true) noteExactBase(connection, update);
+        if (context?.exact) noteExactBase(connection, update);
         releases.set(connection, release);
       } catch (e) { release(); throw e; }
     },
@@ -403,19 +696,42 @@ export async function startSyncServer(opts: SyncServerOptions): Promise<SyncServ
       } finally { releases.get(connection)?.(); releases.delete(connection); }
     },
     async beforeSync({ type, payload, document, documentName, context, connection }) {
-      const actor = checked(rt, context, documentName);
+      const actor = checked(rt, context, documentName), doc = asYDoc(document);
       if (!document.hasConnection(connection)) return denied();
+      if (type === 0) {
+        // Sync step 1. An exact writer is told that its writes are checked before the sync step 2 reply that makes its
+        // provider synced, so a peer that sees synced without it knows this server does not check them.
+        if (actor.exact) connection.sendStateless(exactConfirmedMessage(actor.exact));
+        const peer = peers.get(connection) ?? { had: new Map(), sent: new Map() };
+        try { for (const [c, clock] of Y.decodeStateVector(payload)) raise(peer.had, c, clock); } catch { /* updateProblem refuses what it carries */ }
+        for (const [c, clock] of stateOf(doc)) raise(peer.sent, c, clock);
+        peers.set(connection, peer);
+        return;
+      }
       // An exact base counts for the next sync message that can carry an update, and only that one.
       const base = type === 1 || type === 2 ? bases.get(connection) ?? null : null;
       if (type === 1 || type === 2) bases.delete(connection);
-      if ((type !== 1 && type !== 2) || updateAlreadyApplied(asYDoc(document), payload)) return;
+      if ((type !== 1 && type !== 2) || updateAlreadyApplied(doc, payload)) return;
       if (actor.observe === true) fail("observer connection is read only", 4403, "Canvas observer is read only");
-      if (type === 2 && actor.exactRemovals === true) {
-        const stale = exactRemovalProblem(asYDoc(document), payload, base);
-        if (stale) fail("stale canvas removal: " + stale, 4409, STALE_REMOVAL_REASON);
+      // Checked in updates and in sync step 2 alike: a writer that reconnects sends its unsent writes in step 2, and its
+      // deletions there are narrowed to the ones that are news here (normalized).
+      if (actor.exact) {
+        const stale = exactWriteProblem(doc, payload, base, actor.exact, histories.get(doc), { syncStep2: type === 1 });
+        if (stale && actor.exact === EXACT_RESTORES) fail("stale canvas restore: " + stale, EXACT_REFUSED_CODE, RESTORE_REFUSED_REASON);
+        if (stale) fail("stale canvas removal: " + stale, EXACT_REFUSED_CODE, STALE_REMOVAL_REASON);
       }
-      append(rt, actor, payload, verifyUpdate(rt, actor, asYDoc(document), payload, connection));
-      const refit = groupRefit(rt, actor, asYDoc(document), payload);
+      append(rt, actor, payload, verifyUpdate(rt, actor, doc, payload, connection));
+      const decoded = decode(payload);
+      if (!decoded) return;
+      // What the writer held when it wrote this: its base, what its messages showed, and for an update (not the step 2
+      // reply, which holds what it wrote before it synced) the state the server synced it to.
+      const peer = peers.get(connection) ?? { had: new Map(), sent: new Map() }, known: Clocks = new Map(peer.had);
+      if (type === 2) for (const [c, clock] of peer.sent) raise(known, c, clock);
+      if (base) for (const [c, clock] of base.sv) raise(known, c, clock);
+      shownBy(decoded, known);
+      shownBy(decoded, peer.had);
+      peers.set(connection, peer);
+      const refit = groupRefit(rt, actor, doc, payload, decoded, known);
       if (refit) refits.set(connection, { update: payload, refit });
     },
     async onLoadDocument({ document, documentName, context }) {
@@ -431,6 +747,7 @@ export async function startSyncServer(opts: SyncServerOptions): Promise<SyncServ
           Y.applyUpdate(asYDoc(document), delta);
         }
       }
+      if (!histories.has(asYDoc(document))) histories.set(asYDoc(document), new CanvasHistory(asYDoc(document)));
     },
     async onStoreDocument({ document }) {
       const doc = docIdentities.get(document);
