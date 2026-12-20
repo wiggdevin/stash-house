@@ -213,6 +213,24 @@ afterEach(() => {
 });
 
 describe("navigate is acknowledged only once the browser is there", () => {
+  it("acks a navigation to a fragment only while the address ends in it", async () => {
+    const f = ackOk();
+    window.history.replaceState({}, "", "/b/board-1");
+    const router = routerTo({ delayMs: 20 });
+    expect(await run({ type: "navigate", href: "/b/board-1#requested" }, { router }, "cmd_requested")).toMatchObject({
+      ok: true,
+      result: { location: "/b/board-1#requested" },
+    });
+    // The person's click moves the address to another fragment as the agent's lands.
+    const moved = routerTo({ delayMs: 20, onLand: () => window.history.pushState(null, "", "/b/board-1#person") });
+    const ack = await run({ type: "navigate", href: "/b/board-1#again" }, { router: moved }, "cmd_again");
+    expect(ack).toMatchObject({ ok: false, result: { reason: "navigation_mismatch", expected: "/b/board-1#again", actual: "/b/board-1#person" } });
+    expect(postedAcks(f).map((a) => [a.commandId, a.ok])).toEqual([
+      ["cmd_requested", true],
+      ["cmd_again", false],
+    ]);
+  });
+
   it("acks success after the address really changes, with the post-navigation location", async () => {
     const f = ackOk();
     const router = routerTo({ delayMs: 40 });
@@ -454,7 +472,13 @@ describe("success is revalidated after the revision settles", () => {
 
     const modal = mountItem("it_2");
     const router = routerTo();
-    router.back.mockImplementation(() => setTimeout(() => modal.remove(), 5));
+    // Like Next's router.back(): a history traversal, after which the item view unmounts.
+    router.back.mockImplementation(() =>
+      setTimeout(() => {
+        window.history.back();
+        modal.remove();
+      }, 5),
+    );
     const close = run({ type: "close_modal" }, { router, getRevision: () => 1 });
     await vi.waitFor(() => expect(document.querySelector('[data-testid="item-modal"]')).toBeNull());
     await new Promise((r) => setTimeout(r, 40));
@@ -713,7 +737,7 @@ describe("open_item and close_modal are verified", () => {
     const router = routerTo();
     router.back.mockImplementation(() => {
       setTimeout(() => {
-        window.history.replaceState({}, "", "/");
+        window.history.back();
         modal.remove();
       }, 30);
     });
@@ -1099,7 +1123,12 @@ describe("open_item and close_modal are verified", () => {
     window.history.replaceState({}, "", "/i/it_1");
     mountItem("it_1");
     const router = nextLikeRouter({ delayMs: 60, onLand: (dest) => dest.startsWith("/i/") && mountItem(dest.slice(3)) });
-    router.back.mockImplementation(() => setTimeout(() => document.querySelector('[data-testid="item-modal"]')?.remove(), 10));
+    router.back.mockImplementation(() =>
+      setTimeout(() => {
+        window.history.back();
+        document.querySelector('[data-testid="item-modal"]')?.remove();
+      }, 10),
+    );
     const nav = run({ type: "navigate", href: "/b/x" }, { router, navigationWaitMs: 300 }, "cmd_nav");
     await sleep(20);
     // In the modal the person presses ArrowRight: the next item replaces the agent's push. Then ArrowLeft.
@@ -1692,10 +1721,224 @@ describe("open_item and close_modal are verified", () => {
   it("a close after an open that has landed closes it with back()", async () => {
     ackOk();
     const router = routerTo({ onLand: () => mountItem("it_1") });
-    router.back.mockImplementation(() => setTimeout(() => document.querySelector('[data-testid="item-modal"]')?.remove(), 10));
+    router.back.mockImplementation(() =>
+      setTimeout(() => {
+        window.history.back();
+        document.querySelector('[data-testid="item-modal"]')?.remove();
+      }, 10),
+    );
     expect(await run({ type: "open_item", id: "it_1" }, { router }, "cmd_open")).toMatchObject({ ok: true });
     expect(await run({ type: "close_modal" }, { router }, "cmd_close")).toMatchObject({ ok: true, result: { closed: true } });
     expect(router.back).toHaveBeenCalledTimes(1);
+  });
+});
+
+/**
+ * The parts of the Navigation API the bridge uses, over jsdom's history (which has none): entries by key, the current
+ * one, and traverseTo, which goes to its entry `delayMs` later and commits when that traversal's popstate arrives.
+ * Installed before the test's own entries; the entry it starts on is k0.
+ */
+function fakeNavigationApi(delayMs: number) {
+  type Entry = { key: string; index: number; url: string | null; sameDocument: boolean };
+  let keys = 0;
+  const entries: Entry[] = [{ key: `k${keys++}`, index: 0, url: window.location.href, sameDocument: true }];
+  let current = 0;
+  // Replaces change the current entry's address; read it from the tab, as the browser does.
+  const fresh = () => {
+    entries[current] = { ...entries[current]!, url: window.location.href };
+  };
+  const push = window.history.pushState.bind(window.history);
+  vi.spyOn(window.history, "pushState").mockImplementation((data, unused, url) => {
+    fresh();
+    push(data, unused, url);
+    entries.splice(current + 1);
+    entries.push({ key: `k${keys++}`, index: current + 1, url: window.location.href, sameDocument: true });
+    current += 1;
+  });
+  let arriving: number | null = null;
+  const onPop = () => {
+    if (arriving === null) return;
+    current = arriving;
+    arriving = null;
+  };
+  window.addEventListener("popstate", onPop, { capture: true });
+  cleanups.push(() => window.removeEventListener("popstate", onPop, { capture: true }));
+  const traverseTo = vi.fn((key: string) => {
+    let commit!: () => void;
+    let fail!: (err: unknown) => void;
+    const committed = new Promise<void>((resolve, reject) => {
+      commit = resolve;
+      fail = reject;
+    });
+    setTimeout(() => {
+      fresh();
+      const target = entries.find((e) => e.key === key);
+      if (!target) return fail(new DOMException("The entry is gone.", "InvalidStateError"));
+      arriving = target.index;
+      const landed = () => {
+        window.removeEventListener("popstate", landed);
+        commit();
+      };
+      window.addEventListener("popstate", landed);
+      window.history.go(target.index - current);
+    }, delayMs);
+    return { committed, finished: committed };
+  });
+  const api = {
+    get currentEntry() {
+      fresh();
+      return entries[current] ?? null;
+    },
+    entries: () => {
+      fresh();
+      return entries.slice();
+    },
+    traverseTo,
+  };
+  vi.stubGlobal("navigation", api);
+  return api;
+}
+
+describe("a close's back is matched to the history entry it goes to", () => {
+  const removeModal = () => document.querySelector('[data-testid="item-modal"]')?.remove();
+
+  it("a stopped run's navigation is discarded at Stop even when it was pushed in the same millisecond as a close's back", async () => {
+    ackOk();
+    window.history.replaceState({}, "", "/b/board-1");
+    window.history.pushState({}, "", "/i/it_1");
+    mountItem("it_1");
+    // The clock stands still from the back's popstate until the next push, as when both fall in one millisecond.
+    const realNow = Date.now.bind(Date);
+    let frozenAt: number | null = null;
+    vi.spyOn(Date, "now").mockImplementation(() => frozenAt ?? realNow());
+    const next = nextLikeRouter({ delayMs: 300, backDelayMs: 100, onTraverse: () => !here().startsWith("/i/") && removeModal() });
+    const router = {
+      push: vi.fn((href: string) => {
+        frozenAt = null;
+        next.push(href);
+      }),
+      back: vi.fn(() =>
+        setTimeout(() => {
+          frozenAt = realNow();
+          window.history.back();
+        }, 100),
+      ),
+    };
+    // The person stops the close while its back is pending, then a new run navigates to a slow route.
+    const stopClose = new AbortController();
+    const close = run({ type: "close_modal" }, { router, origin: meta({ signal: stopClose.signal }) }, "cmd_close");
+    await sleep(20);
+    stopClose.abort();
+    expect(await close).toMatchObject({ ok: false, delivery: "not_sent", result: { reason: "run_ended" } });
+    const stopNav = new AbortController();
+    const nav = run({ type: "navigate", href: "/b/slow" }, { router, navigationWaitMs: 2000, origin: meta({ signal: stopNav.signal }) }, "cmd_slow");
+    await vi.waitFor(() => expect(router.push).toHaveBeenCalledWith("/b/slow"));
+    // The person stops that run too, before the route answers.
+    stopNav.abort();
+    expect(await nav).toMatchObject({ ok: false, delivery: "not_sent", result: { reason: "run_ended" } });
+    expect(next.restores).toHaveBeenCalledTimes(1);
+    await sleep(400);
+    expect(here()).toBe("/b/board-1");
+  });
+
+  it.each(["router.back()", "the Navigation API"])(
+    "a fragment change while a close's 2,150 ms back is pending is not taken for it, and the back never undoes a later navigation (%s)",
+    async (mode) => {
+      ackOk();
+      window.history.replaceState({}, "", "/b/board-1");
+      const api = mode === "the Navigation API" ? fakeNavigationApi(2150) : null;
+      // Like Next, a traversal shows the route of the entry it reaches: an item route shows the item view again.
+      const router = nextLikeRouter({
+        delayMs: 60,
+        backDelayMs: 2150,
+        onLand: (dest) => (dest.startsWith("/i/") ? mountItem(dest.slice(3)) : removeModal()),
+        onTraverse: () => (here().startsWith("/i/") ? mountItem(window.location.pathname.slice(3)) : removeModal()),
+      });
+      expect(await run({ type: "open_item", id: "it_1" }, { router }, "cmd_open")).toMatchObject({ ok: true });
+      const closeAt = Date.now();
+      const close = run({ type: "close_modal" }, { router, navigationWaitMs: 8000 }, "cmd_close");
+      await sleep(30);
+      // The person follows a link to a fragment of the item view: a new entry, and a popstate without state.
+      window.history.pushState(null, "", "/i/it_1#manual");
+      window.dispatchEvent(new PopStateEvent("popstate", { state: null }));
+      const nav = run({ type: "navigate", href: "/slow" }, { router, navigationWaitMs: 8000 }, "cmd_nav");
+      const closed = await close;
+      expect(await nav).toMatchObject({ ok: true, result: { navigated: "/slow", location: "/slow" } });
+      if (api) {
+        // Gone to the board's entry by its key, past the fragment's: the item view closed.
+        expect(api.traverseTo).toHaveBeenCalledWith("k0");
+        expect(router.back).not.toHaveBeenCalled();
+        expect(closed).toMatchObject({ ok: true, result: { closed: true } });
+      } else {
+        // One entry back is the item without the fragment, so the item view stays open, and the close says so.
+        expect(router.back).toHaveBeenCalledTimes(1);
+        expect(closed).toMatchObject({ ok: false, result: { reason: "modal_still_open" } });
+      }
+      // Past the time the back comes, whatever happened first.
+      await sleep(Math.max(300, closeAt + 2600 - Date.now()));
+      expect(here()).toBe("/slow");
+      expect(document.querySelector('[data-testid="item-modal"]')).toBeNull();
+    },
+    10_000,
+  );
+
+  it("a back that comes only after 61 s still holds every command until then, so it never reverses one acknowledged meanwhile", async () => {
+    vi.useFakeTimers();
+    try {
+      ackOk();
+      window.history.replaceState({}, "", "/b/board-1");
+      const router = nextLikeRouter({
+        delayMs: 60,
+        backDelayMs: 61_000,
+        onLand: (dest) => (dest.startsWith("/i/") ? mountItem(dest.slice(3)) : removeModal()),
+        onTraverse: () => !here().startsWith("/i/") && removeModal(),
+      });
+      const open = run({ type: "open_item", id: "it_1" }, { router }, "cmd_open");
+      await vi.advanceTimersByTimeAsync(300);
+      expect(await open).toMatchObject({ ok: true });
+      const close = run({ type: "close_modal" }, { router }, "cmd_close");
+      await vi.advanceTimersByTimeAsync(600);
+      expect(await close).toMatchObject({ ok: false, result: { reason: "modal_still_open", backPending: true } });
+      await vi.advanceTimersByTimeAsync(59_900);
+      // 60.8 s after the close: its back has still not happened.
+      const nav = run({ type: "navigate", href: "/search?q=Last" }, { router }, "cmd_nav");
+      await vi.advanceTimersByTimeAsync(600);
+      expect(await nav).toMatchObject({ ok: false, result: { reason: "unavailable", backPending: true } });
+      expect(router.push).toHaveBeenCalledTimes(1);
+      // The back comes at 61.3 s and closes the item view; then commands run again.
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(here()).toBe("/b/board-1");
+      expect(document.querySelector('[data-testid="item-modal"]')).toBeNull();
+      const after = run({ type: "navigate", href: "/search?q=Last" }, { router }, "cmd_nav_after");
+      await vi.advanceTimersByTimeAsync(300);
+      expect(await after).toMatchObject({ ok: true, result: { location: "/search?q=Last" } });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a second close, after the first was stopped, waits for the item view to unmount and does not go back past the board", async () => {
+    ackOk();
+    window.history.replaceState({}, "", "/earlier");
+    window.history.pushState({}, "", "/b/board-1");
+    // The item view takes 150 ms to unmount after the back.
+    const router = nextLikeRouter({
+      delayMs: 60,
+      backDelayMs: 39,
+      onLand: (dest) => (dest.startsWith("/i/") ? mountItem(dest.slice(3)) : removeModal()),
+      onTraverse: () => !here().startsWith("/i/") && setTimeout(removeModal, 150),
+    });
+    expect(await run({ type: "open_item", id: "it_1" }, { router }, "cmd_open")).toMatchObject({ ok: true });
+    const stop = new AbortController();
+    const first = run({ type: "close_modal" }, { router, origin: meta({ signal: stop.signal }) }, "cmd_close_1");
+    await sleep(10);
+    stop.abort();
+    expect(await first).toMatchObject({ ok: false, delivery: "not_sent", result: { reason: "run_ended" } });
+    const second = run({ type: "close_modal" }, { router }, "cmd_close_2");
+    expect(await second).toMatchObject({ ok: true, result: { closed: false } });
+    expect(router.back).toHaveBeenCalledTimes(1);
+    await sleep(300);
+    expect(here()).toBe("/b/board-1");
   });
 });
 
@@ -1706,6 +1949,26 @@ describe("delegated commands: failures, timeouts and stale replies", () => {
     ackOk();
     const ack = await run(focus, { router: routerTo(), delegatedTimeoutMs: 50 });
     expect(ack).toMatchObject({ ok: false, result: { reason: "no_handler" } });
+  });
+
+  it("a view's reply that comes past the deadline, before its timer has run, is acknowledged as expired, not ok", async () => {
+    const f = ackOk();
+    let reply: (() => void) | null = null;
+    const onCommand = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ respond: (res: unknown) => void }>).detail;
+      ev.preventDefault();
+      reply = () => detail.respond({ ok: true, result: { focused: 1 } });
+    };
+    window.addEventListener("stash:client-command", onCommand);
+    cleanups.push(() => window.removeEventListener("stash:client-command", onCommand));
+    const ack = run(focus, { router: routerTo(), origin: meta({ expiresAt: Date.now() + 1000 }), delegatedTimeoutMs: 4000 });
+    await vi.waitFor(() => expect(reply).not.toBeNull());
+    // A busy tab: the view answers 1.2 s on, and the deadline's timer has not run yet.
+    const realNow = Date.now.bind(Date);
+    vi.spyOn(Date, "now").mockImplementation(() => realNow() + 1200);
+    reply!();
+    expect(await ack).toMatchObject({ ok: false, result: { reason: "expired" } });
+    expect(postedAcks(f)).toMatchObject([{ ok: false, reason: "expired" }]);
   });
 
   it("reports handler_timeout when a view claims the command but never answers", async () => {
@@ -2137,6 +2400,37 @@ describe("the chat store refuses expired, displaced, cancelled and replayed comm
     expect(ran.mock.calls.filter((c) => c[0] === "cmd_nav")).toHaveLength(1);
     expect(ran).toHaveBeenCalledTimes(257);
     expect(refused).not.toHaveBeenCalled();
+    off();
+    await chat.end();
+  });
+
+  it("a command refused while the tab is full does not keep new ones refused once room comes back, and its replay never runs", async () => {
+    const ran = vi.fn();
+    const refused = vi.fn();
+    const off = registerClientCommandExecutor(ran, refused);
+    const chat = liveChat();
+    for (let i = 0; i < 4096; i++) chat.command(`cmd_live_${i}`, { type: "select_items", ids: [`it_${i}`] }, fresh(13_000));
+    await chat.flush();
+    const realNow = Date.now.bind(Date);
+    const clock = vi.spyOn(Date, "now");
+    const issuedNow = (budget: number) => ({ ...fresh(budget), issuedAt: new Date(Date.now()).toISOString() });
+    // 60 s on, every live id is still kept (until 73 s): a new command is refused.
+    clock.mockImplementation(() => realNow() + 60_000);
+    const refusedOne = issuedNow(30_000);
+    chat.command("cmd_refused", { type: "navigate", href: "/b/refused" }, refusedOne);
+    await chat.flush();
+    // 80 s on, those ids are past their time: a new command runs, and the refused one's replay (still in its deadline)
+    // is refused again.
+    clock.mockImplementation(() => realNow() + 80_000);
+    chat.command("cmd_after", { type: "navigate", href: "/b/after" }, issuedNow(13_000));
+    chat.command("cmd_refused", { type: "navigate", href: "/b/refused" }, refusedOne);
+    await chat.flush();
+    expect(ran.mock.calls.filter((c) => c[0] === "cmd_after")).toHaveLength(1);
+    expect(ran.mock.calls.filter((c) => c[0] === "cmd_refused")).toHaveLength(0);
+    expect(refused.mock.calls.map((c) => [c[0], (c[2] as { reason: string }).reason])).toEqual([
+      ["cmd_refused", "unavailable"],
+      ["cmd_refused", "unavailable"],
+    ]);
     off();
     await chat.end();
   });

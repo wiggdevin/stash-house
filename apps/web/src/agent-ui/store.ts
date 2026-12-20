@@ -97,7 +97,10 @@ function commandStream(scope: AgentScope, signal: AbortSignal): CommandStream {
 const endCommandStream = (stream: CommandStream) => stream.ended.abort();
 
 const MAX_PENDING_CLIENT_COMMANDS = 16;
-/** The most command ids kept at once. None is forgotten to make room: past this, new commands are refused instead. */
+/**
+ * The most command ids kept at once, of commands let run and, apart, of commands refused for want of room. None is
+ * forgotten to make room: past this, new commands are refused instead.
+ */
 const MAX_LIVE_COMMAND_IDS = 4096;
 /** How long after its deadline an id is still remembered, for a replay on a stream whose clock offset differs. */
 const REMEMBER_PAST_DEADLINE_MS = 60_000;
@@ -111,9 +114,14 @@ const pendingClientCommands: QueuedCommand[] = [];
 const displacedClientCommands: QueuedCommand[] = [];
 /** Command ids this tab has run or queued, each with the time after which it may be forgotten. */
 const seenCommandIds = new Map<string, number>();
-/** The same ids by that time, soonest first (a binary heap), so forgetting costs O(log n) per id, never a scan. */
+/** Command ids refused because seenCommandIds was full, kept the same way, so a replay of one is refused again. */
+const refusedCommandIds = new Map<string, number>();
+/** The ids of both by that time, soonest first (a binary heap), so forgetting costs O(log n) per id, never a scan. */
 const seenCommandExpiry: { readonly id: string; readonly until: number }[] = [];
-/** While the tab is full, and until the last command refused for that could no longer run, new commands are refused. */
+/**
+ * Only once refusedCommandIds is full too: until the last command refused without its id kept could no longer run,
+ * new commands are refused, since a replay of that one must not run either.
+ */
 let refuseNewCommandsUntil = -Infinity;
 
 const workspaceOfBase = (base: string) => /^\/w\/([A-Za-z0-9_-]+)$/.exec(base)?.[1] ?? null;
@@ -221,6 +229,7 @@ function forgetPastCommandIds(now: number): void {
   while (seenCommandExpiry.length > 0 && seenCommandExpiry[0]!.until <= now) {
     const { id, until } = popCommandExpiry();
     if (seenCommandIds.get(id) === until) seenCommandIds.delete(id);
+    if (refusedCommandIds.get(id) === until) refusedCommandIds.delete(id);
   }
 }
 
@@ -267,8 +276,9 @@ export function registerClientCommandExecutor(executor: ClientCommandExecutor | 
  * Takes a command off the stream. Its id is kept until a minute past its deadline (30 minutes for one without), so a
  * replay is dropped while the command could still run; after that, a replay is refused as expired before it runs.
  * A kept id is never forgotten early: once MAX_LIVE_COMMAND_IDS are kept, a new command is refused as unavailable
- * instead, and so is every one after it until the last refused one is past its own time, since a refused command's id
- * is not kept and its replay must not run either.
+ * instead, and its id is kept apart for as long, so a replay of it is refused again rather than run once there is room.
+ * New commands run again as soon as kept ids are past their time. Only if the refused ids fill up too is every new
+ * command refused until the last one refused without its id kept is past its own time.
  */
 function receiveClientCommand(e: Extract<ChatEvent, { type: "client_command" }>, stream: CommandStream) {
   // Replayed: a command id this tab has already run or queued never runs again while it could still run.
@@ -280,11 +290,19 @@ function receiveClientCommand(e: Extract<ChatEvent, { type: "client_command" }>,
   const expiresAt = e.issuedAt ? meta.expiresAt : null;
   const until = (expiresAt ?? now + REMEMBER_WITHOUT_DEADLINE_MS) + REMEMBER_PAST_DEADLINE_MS;
   let entry: QueuedCommand = { commandId: e.commandId, command: e.command, meta, stream };
-  if (seenCommandIds.size < MAX_LIVE_COMMAND_IDS && now >= refuseNewCommandsUntil) {
+  const refusedBefore = refusedCommandIds.has(e.commandId);
+  if (!refusedBefore && seenCommandIds.size < MAX_LIVE_COMMAND_IDS && now >= refuseNewCommandsUntil) {
     seenCommandIds.set(e.commandId, until);
     pushCommandExpiry(e.commandId, until);
   } else {
-    refuseNewCommandsUntil = Math.max(refuseNewCommandsUntil, until);
+    if (refusedBefore) {
+      // A replay of a command refused before: refused again, whatever room there is now.
+    } else if (refusedCommandIds.size < MAX_LIVE_COMMAND_IDS) {
+      refusedCommandIds.set(e.commandId, until);
+      pushCommandExpiry(e.commandId, until);
+    } else {
+      refuseNewCommandsUntil = Math.max(refuseNewCommandsUntil, until);
+    }
     entry = { ...entry, refusal: { reason: "unavailable", error: "This tab is keeping track of as many live commands as it can, so it refused this one rather than forget one that could still be replayed." } };
   }
   if (clientCommandExecutor) {
@@ -663,7 +681,7 @@ export function resetAgentAuthority() {
   reads.clear(); for (const c of controllers.values()) c.abort();
   for (const s of sessions.get().values()) for (const r of s.frames) if (r.live) r.controller.abort();
   [controllers, stoppedAt, blanks, listReads].forEach((m) => m.clear()); epoch++; sessions.set(new Map()); libraryDock.set(DOCK_CLOSED); openItem.set(null);
-  pendingClientCommands.length = 0; displacedClientCommands.length = 0; seenCommandIds.clear(); seenCommandExpiry.length = 0; refuseNewCommandsUntil = -Infinity;
+  pendingClientCommands.length = 0; displacedClientCommands.length = 0; seenCommandIds.clear(); refusedCommandIds.clear(); seenCommandExpiry.length = 0; refuseNewCommandsUntil = -Infinity;
   autonomyHydrated = false; agentAutonomy.set(true);
 }
 export const __resetAgentStores = resetAgentAuthority;
