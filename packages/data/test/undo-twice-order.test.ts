@@ -165,3 +165,23 @@ describe("an undo leaves no two picks on one ord", () => {
     });
   }
 });
+
+describe("picks are placed in the order the canvas lists them", () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("B and X tie on ord and creation time: the canvas lists them as undo places them, before and after an undo", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-20T12:00:00.000Z"));
+    const s = fixtureStore();
+    s.registerCanvas("cv1", "Canvas");
+    // X's id sorts before B's, but B is added first, so row order and id order disagree.
+    const [x, b] = ["P", "Q"].map((t) => userItem(s, t)).sort();
+    const a = userItem(s, "A");
+    for (const itemId of [a, b!, x!]) new PickStore(s).add("cv1", { itemId });
+    s.db.prepare("UPDATE canvas_picks SET ord=1 WHERE item_id=?").run(x!);
+    const order = () => new PickStore(s).list("cv1").map((p) => p.itemId);
+    expect(order()).toEqual([a, x, b]);
+    revertAgentChange(s, updatePicksWithChange(s, "cv1", (w) => w.remove(a)).change);
+    expect(order()).toEqual([a, x, b]);
+  });
+});
