@@ -20,7 +20,7 @@ import { agentGlobals } from "../state";
 import { record } from "../telemetry";
 import {
   journalHeaderPending, listRunJournals, noteRecoveryAttempt, openRunJournal, readRunJournal, removeJournal, scanJournalChanges, setJournalAside,
-  type JournalChild, type JournalHeaderInput, type JournalState, type RunJournal,
+  type JournalChild, type JournalHeader, type JournalHeaderInput, type JournalState, type RunJournal,
 } from "./journal";
 
 export type { RunJournal } from "./journal";
@@ -69,9 +69,16 @@ export function receiptSummary(labels: readonly string[], changeCount: number): 
  * Opens the run's journal. Null when it cannot be opened: the run still answers, but recordRunChange refuses its
  * changes, so routes do not commit writes that a crash would leave without a receipt.
  */
-export function openJournalFor(run: Omit<JournalHeaderInput, "boot" | "pid" | "store">): RunJournal | null {
-  try { return openRunJournal(journalRoot(), { ...run, boot: bootId(), pid: process.pid, store: storeName() }, warn); }
+export function openJournalFor(run: Omit<JournalHeaderInput, "boot" | "pid" | "start" | "store">): RunJournal | null {
+  try { return openRunJournal(journalRoot(), { ...run, boot: bootId(), pid: process.pid, start: ownStart(), store: storeName() }, warn); }
   catch { warn("run journal unavailable"); return null; }
+}
+
+const OWN_START = Symbol.for("stash.agent-own-start");
+/** This process's start identity (processStartTime), read once: it cannot change while the process runs. */
+function ownStart(): string | null {
+  const g = globalThis as typeof globalThis & { [OWN_START]?: string };
+  return (g[OWN_START] ??= processStartTime(process.pid) ?? undefined) ?? null;
 }
 
 const isErrorWith = (e: ChatEvent, message: string): e is ErrorEvent => e.type === "error" && e.code === "agent_error" && e.message === message;
@@ -138,6 +145,8 @@ export function recoverInterruptedRuns(now = Date.now(), read: (path: string) =>
   const later = (id: string) => { report.skipped.push(id); report.waiting.push(id); };
   for (const path of listRunJournals(journalRoot())) {
     const id = basename(path).replace(/\.jsonl$/, "");
+    // This first read only says whose the journal is. Nothing else in it is trusted until its writer is certainly
+    // gone: a live writer can still add a change, or take one back, after it.
     let state: JournalState | null;
     try { state = read(path); } catch { later(id); warn("run journal could not be read; retried later"); continue; }
     if (!state) {
@@ -156,12 +165,24 @@ export function recoverInterruptedRuns(now = Date.now(), read: (path: string) =>
     const h = state.header;
     // Another database's journal (or one that names none) is never read further: no orphan stop, no receipt, no delete.
     if (h.store !== store) { report.skipped.push(h.runId); continue; }
-    if (!abandoned(state, now)) {
+    if (!abandoned(h)) {
       report.skipped.push(h.runId);
       if (h.boot !== bootId() && !agentGlobals().runs.has(h.runId)) report.waiting.push(h.runId);
       continue;
     }
+    // The writer is gone, so the file is final now: read it again, and act only on what this read says.
+    try { state = read(path); } catch { later(h.runId); warn("run journal could not be read; retried later"); continue; }
+    if (!state || state.header.runId !== h.runId) {
+      try { setJournalAside(path); } catch { /* gone */ }
+      warn("run journal unreadable; set aside");
+      continue;
+    }
+    // Never inside a store transaction someone else opened: if it rolled back, the receipt would go with it while the
+    // journal was already deleted. The pass waits for a later chat instead.
+    if (getStore({ workspaceId: h.workspaceId, userId: h.userId }).inTransaction) { later(h.runId); continue; }
     try {
+      // The whole journal is checked before anything is done for it, the orphan stop included.
+      checkRun(state);
       report.stopped += stopOrphanedAgent(h.runId, state.children);
       finishRun(state);
       removeJournal(path);
@@ -209,12 +230,18 @@ function countAttempt(path: string): boolean {
   try { noteRecoveryAttempt(path); return true; } catch { return false; }
 }
 
-/** Written by an earlier process that is gone, or by any process past the run's hard deadline. */
-function abandoned(state: JournalState, now: number): boolean {
-  const h = state.header;
+/**
+ * Written by an earlier process that is certainly gone: one with this process's pid but another boot id, a pid no
+ * process has now, or a pid a later process took (its start identity is not the one the writer recorded). A pid that
+ * is in use by the writer, or by a process that cannot be told apart from it, waits, even past the run's deadline: a
+ * writer that still runs can still add a change or take one back, so nothing in its file is final yet.
+ */
+function abandoned(h: JournalHeader): boolean {
   if (h.boot === bootId() || agentGlobals().runs.has(h.runId)) return false;
-  if (h.pid === process.pid || now >= h.deadlineAt) return true;
-  return !processAlive(h.pid);
+  if (h.pid === process.pid || !processAlive(h.pid)) return true;
+  if (!h.start) return false;
+  const live = processStartTime(h.pid);
+  return live !== null && live !== h.start;
 }
 
 function processAlive(pid: number): boolean {
@@ -319,19 +346,26 @@ export function stopOrphanedAgent(runId: string, children: readonly JournalChild
  * mark is on the store go on the receipt: a journal line whose write never committed (the server stopped between the
  * line and the commit) has none. The marks are cleared in the same transaction.
  */
+/**
+ * Throws unless the journal can be acted on: it is certain (a line that cannot be read may be a kept change, the only
+ * evidence of its write, or a retract), and every change the store holds a commit mark for is in it. Otherwise the
+ * whole run waits, journal, marks and media holds kept, its orphan left alone, and is set aside byte for byte after
+ * the last attempt for a person to look at. Returns the marks.
+ */
+function checkRun(state: JournalState, store = getStore({ workspaceId: state.header.workspaceId, userId: state.header.userId })): Set<number> {
+  if (state.uncertain) throw new Error("run journal is not certain");
+  const marked = agentChangeMarks(store, state.header.runId), read = new Set([...state.changes.map((c) => c.n), ...state.retracted]);
+  if ([...marked].some((n) => !read.has(n))) throw new Error("run journal is missing committed changes");
+  return marked;
+}
+
 function finishRun(state: JournalState): void {
   const h = state.header, store = getStore({ workspaceId: h.workspaceId, userId: h.userId });
   const receipts = new ReceiptStore(store), agent = new AgentStore(store), receiptId = receiptIdFor(h.runId);
   store.transaction(() => {
-    // A prepared change kept unconfirmed (JournalChange.keep) goes on the receipt as it is, for the receipt's reader to
-    // settle; any other change only with its commit mark.
-    const marked = agentChangeMarks(store, h.runId), committed = state.changes.filter((c) => marked.has(c.n) || c.keep);
-    // Nothing is replayed from a journal that is not certain (a line that cannot be read may be a kept change, the only
-    // evidence of its write, or a retract), nor when a committed change is missing from it: the whole run waits,
-    // journal, marks and media holds kept, and is set aside byte for byte after the last attempt for a person to look at.
-    if (state.uncertain) throw new Error("run journal is not certain");
-    const read = new Set([...state.changes.map((c) => c.n), ...state.retracted]);
-    if ([...marked].some((n) => !read.has(n))) throw new Error("run journal is missing committed changes");
+    // Checked again inside the transaction. A prepared change kept unconfirmed (JournalChange.keep) goes on the receipt
+    // as it is, for the receipt's reader to settle; any other change only with its commit mark.
+    const marked = checkRun(state, store), committed = state.changes.filter((c) => marked.has(c.n) || c.keep);
     let receipt: AgentReceipt | null = receipts.get(receiptId);
     if (!receipt && committed.length) {
       const labels = committed.flatMap((c) => (c.label ? [c.label] : []));
