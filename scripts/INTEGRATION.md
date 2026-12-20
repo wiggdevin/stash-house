@@ -65,3 +65,7 @@ behaviour:
   the slow answer; expiry is checked first and is final; a kit or member made under an
   explicit id is guarded like a generated one (it has an item row). `main` at bd04405 (#14)
   is merged in.
+- `tools/check.sh` runs the packages that lease the sync fixture's ports (packages/agent,
+  apps/web, apps/sync) one after another, after the others run in parallel: under
+  `pnpm -r test` they raced for ports 5540-5545 and the full-library check failed with
+  "isolated test ports unavailable". `reserveTestPort` now waits 90 s instead of 30 s.
