@@ -6,6 +6,7 @@ import {
   VIEW_KEY_PATTERN, WORLD_LIMIT, cardSize, isCardRowKey, isNativeNodeType,
   type CanvasItemNode, type GenPanelState, type ItemKind, type LivePanelNode,
 } from "@stash/schema";
+import { RESTORE_BASIS_KEY, restoreBasis } from "./exact-writes.ts";
 import { slotNodeId, uuidv7 } from "./ids.ts";
 import { BEHAVIOUR, type ItemNode, type Section } from "./schema.ts";
 import { arts, clampWorld, containerLockProblem, groupAbove, parentIndex, refitAutoInPlace, refitGroupsOf, secs } from "./group-bounds.ts";
@@ -650,6 +651,14 @@ export function createUndoManager(doc: Y.Doc, origin: OpOrigin = LOCAL): Y.UndoM
   doc.on("afterTransaction", onTx); um.on("stack-item-added", onAdded as never);
   const destroy = um.destroy.bind(um);
   um.destroy = () => { doc.off("afterTransaction", onTx); um.off("stack-item-added", onAdded as never); destroy(); };
+  // A Yjs Undo or Redo writes no canvas meta, so nothing it writes points at what this peer received since its own last
+  // write. Each step first names the state it is taken on (RESTORE_BASIS_KEY), so the sync server counts what the person
+  // saw, such as a size another person set, as seen. Its own transaction, outside the manager's scope: the server reads a
+  // named state as held for every later message of the connection, and the step itself runs in a transaction of Yjs's.
+  const nameState = () => doc.transact(() => root(doc, "meta").set(RESTORE_BASIS_KEY, restoreBasis(doc)), origin);
+  const undo = um.undo.bind(um), redo = um.redo.bind(um);
+  um.undo = () => { if (um.canUndo()) nameState(); return undo(); };
+  um.redo = () => { if (um.canRedo()) nameState(); return redo(); };
   return um;
 }
 function cloneJsonRecord(value: unknown, what: string): Record<string, unknown> {

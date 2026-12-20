@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import {
-  canvasDocName, createCanvasDoc, groupNodes, moveBy, ops, previewRestoreRemovedNodes, removeNodesAutonomously, rename, RESTORE_BASIS_KEY, restoreRemovedNodes,
+  canvasDocName, createCanvasDoc, createSection, createUndoManager, groupNodes, moveBy, ops, previewRestoreRemovedNodes, removeNodesAutonomously, rename, RESTORE_BASIS_KEY,
+  restoreRemovedNodes,
   setBounds, setGroup, setLocked, setParent,
 } from "@stash/doc";
 import { basisNamedBy, type SyncServerHandle } from "../src/server";
@@ -389,5 +390,119 @@ describe("sync server refits a group whose merged box misses its members", { tim
     a.doc.transact(() => (a.doc.getMap("artboards").get(x) as Y.Map<unknown>).set("left", -4000), U);
     await until(() => settled(a.provider) && holds(s, name, a.doc), "raw move stored");
     readStoredDoc(s.db, name, (d) => { expect(width(d, g)).toBe(1336); expect(node(d, x)?.left).toBe(-4000); });
+  });
+});
+
+// Review of 268742e: a person's ordinary Undo of adding a member writes nothing that points at the size another person
+// set since (Yjs Undo does not write the canvas meta), so the server took that size as unseen and refit the group, which
+// main never does. An Undo or Redo through createUndoManager (the canvas page's) now names the state it is taken on, and
+// a change to a group's own box is never by itself a reason to refit that group. The second rule is what keeps the size
+// for a page from before this change, whose plain Y.UndoManager names nothing.
+type Page = "this page" | "an older page";
+const undoOn = (d: Y.Doc, page: Page): Y.UndoManager => page === "this page"
+  ? createUndoManager(d, U)
+  : new Y.UndoManager([d.getMap("artboards"), d.getMap("sections")], { trackedOrigins: new Set([U]), captureTimeout: 500 });
+/** A at 70 makes G of X and Z (1336 wide), with Y at 500 outside it; B at 71 joins, and adds Y to G with an Undo manager. */
+async function addedByB(s: SyncServerHandle, canvasId: string, page: Page) {
+  const name = canvasDocName("personal", canvasId), a = await h.synced(s.port, canvasId, { doc: client(70) });
+  const [x, y, z] = [0, 500, 1000].map((left, i) => ops.placeItem(a.doc, { itemId: "xyz"[i]!, itemKind: "image", x: left, y: 0 }, U)) as [string, string, string];
+  const g = groupNodes(a.doc, [x, z], "G", U);
+  await until(() => settled(a.provider) && holds(s, name, a.doc), "the group stored");
+  const b = await h.synced(s.port, canvasId, { doc: client(71) }), undo = undoOn(b.doc, page);
+  h.track(() => undo.destroy());
+  setGroup(b.doc, [y], g, U);
+  expect(width(b.doc, g)).toBe(1336); // Y sits inside the box, so adding it writes no box key
+  await until(() => settled(b.provider) && holds(s, name, b.doc) && node(a.doc, y)?.parentId === g, "B's add at A");
+  return { name, a, b, undo, x, y, z, g };
+}
+/** The width at the server, in its store and at every peer, once B's last write is stored. */
+async function widthsAfter(s: SyncServerHandle, name: string, g: string, docs: Y.Doc[], what: string) {
+  await until(() => docs.every((d) => holds(s, name, d)), what);
+  await pause(300);
+  return { live: width(liveDoc(s, name)!, g), stored: readStoredDoc(s.db, name, (d) => width(d, g)), peers: docs.map((d) => width(d, g)) };
+}
+
+describe("review of 268742e: an ordinary Undo keeps a size another person set", { timeout: 70_000 }, () => {
+  it.each([[1300, "this page"], [50, "this page"], [1300, "an older page"], [50, "an older page"]] as const)("keeps %i through a person's Undo and Redo of adding a member (%s)", async (size, page) => {
+    const dbPath = h.tempDb(), canvasId = `undo-hand-${size}-${page.split(" ")[0]}`;
+    const s = await h.start({ dbPath }), t = await addedByB(s, canvasId, page);
+    setBounds(t.a.doc, t.g, { width: size }, U);
+    await until(() => settled(t.a.provider) && width(t.b.doc, t.g) === size, "the size at B");
+    expect(t.undo.undo()).not.toBeNull();
+    expect(node(t.b.doc, t.y)?.parentId ?? null).toBeNull();
+    expect(width(t.b.doc, t.g)).toBe(size);
+    expect(await widthsAfter(s, t.name, t.g, [t.a.doc, t.b.doc], "the undo stored")).toEqual({ live: size, stored: size, peers: [size, size] });
+    expect(t.undo.redo()).not.toBeNull();
+    expect(node(t.b.doc, t.y)?.parentId).toBe(t.g);
+    expect(await widthsAfter(s, t.name, t.g, [t.a.doc, t.b.doc], "the redo stored")).toEqual({ live: size, stored: size, peers: [size, size] });
+
+    for (const p of [t.a.provider, t.b.provider]) p.destroy();
+    await s.stop();
+    const again = await h.start({ dbPath }), fresh = await h.synced(again.port, canvasId);
+    expect(width(fresh.doc, t.g)).toBe(size);
+    expect(node(fresh.doc, t.y)?.parentId).toBe(t.g);
+  });
+
+  // The same with a member move before the size: the move is a change to the group's members, so only the state an
+  // Undo names shows the server that B had it. An older page names none, so the server fits the group there (1326),
+  // as it did before; every peer and the store agree on that box.
+  it.each([[1300, "this page"], [50, "this page"], [1300, "an older page"], [50, "an older page"]] as const)("after a member move and a size of %i, a person's Undo of adding a member keeps what they saw (%s)", async (size, page) => {
+    const s = await h.start(), t = await addedByB(s, `undo-moved-hand-${size}-${page.split(" ")[0]}`, page);
+    moveBy(t.a.doc, [t.x], 10, 0, U);
+    setBounds(t.a.doc, t.g, { width: size }, U);
+    await until(() => settled(t.a.provider) && node(t.b.doc, t.x)?.left === 10 && width(t.b.doc, t.g) === size, "the move and the size at B");
+    expect(t.undo.undo()).not.toBeNull();
+    expect(width(t.b.doc, t.g)).toBe(size);
+    const want = page === "this page" ? size : 1326;
+    expect(await widthsAfter(s, t.name, t.g, [t.a.doc, t.b.doc], "the undo stored")).toEqual({ live: want, stored: want, peers: [want, want] });
+  });
+
+  // What still counts in a group's own entry: the group made, or its fit settings. Here a peer's raw write turns on auto-fit
+  // (box unchanged) while a person, who saw it off, moves a member out of the box: the move writes no box, and the merge
+  // keeps an auto-fit box that misses the member, so the server fits it.
+  it("still fits a group whose auto-fit another peer turned on, when a person who saw it off moves a member out", async () => {
+    const s = await h.start(), canvasId = "refit-autofit-on", name = canvasDocName("personal", canvasId);
+    const a = await h.synced(s.port, canvasId, { doc: client(72) });
+    const [x, z] = [0, 1000].map((left, i) => ops.placeItem(a.doc, { itemId: "xz"[i]!, itemKind: "image", x: left, y: 0 }, U)) as [string, string];
+    const g = createSection(a.doc, { left: -100, top: -100, width: 2000, height: 1000, name: "S" }, U);
+    setGroup(a.doc, [x, z], g, U);
+    await until(() => settled(a.provider) && holds(s, name, a.doc), "the section stored");
+    const person = client(73, a.doc); // offline: it has the section with auto-fit off
+    moveBy(person, [x], -4000, 0, U);
+    expect(width(person, g)).toBe(2000);
+    a.doc.transact(() => (a.doc.getMap("sections").get(g) as Y.Map<unknown>).set("autoFitEnabled", true), U);
+    await until(() => settled(a.provider) && holds(s, name, a.doc), "auto-fit on, stored");
+    expect(readStoredDoc(s.db, name, (d) => width(d, g))).toBe(2000);
+    const p = await deliver(s, canvasId, person);
+    expect(await widthsAfter(s, name, g, [a.doc, person], "the move stored")).toEqual({ live: 5336, stored: 5336, peers: [5336, 5336] });
+    p.provider.destroy();
+  });
+
+  // Warning A, mixed versions: a restore from a page before a3426e5 names no state. In the rename race of a0f53ab's
+  // finding 1, nothing it writes points at A's move, so the server fits the group (1326) as it did before; the store and
+  // every peer agree on that box. A page with a3426e5 keeps the size (the finding 1 cases above).
+  it.each([1300, 50])("an older page's restore in the rename race gets the fitted box everywhere (%i)", async (size) => {
+    const s = await h.start(), canvasId = `refit-older-restore-${size}`, name = canvasDocName("personal", canvasId);
+    const a = await h.synced(s.port, canvasId, { doc: client(67) });
+    const [x, z, u] = [0, 1000, 8000].map((left, i) => ops.placeItem(a.doc, { itemId: "xzu"[i]!, itemKind: "image", x: left, y: 0 }, U)) as [string, string, string];
+    const g = groupNodes(a.doc, [x, z], "G", U);
+    await until(() => settled(a.provider) && holds(s, name, a.doc), "the group stored");
+    const person = await h.synced(s.port, canvasId, { doc: client(68) }), other = await h.synced(s.port, canvasId, { doc: client(90) });
+    moveBy(a.doc, [x], 10, 0, U);
+    setBounds(a.doc, g, { width: size }, U);
+    rename(other.doc, u, "U", U);
+    expect(node(other.doc, x)?.left).toBe(0);
+    await until(() => settled(a.provider) && settled(other.provider) && holds(s, name, a.doc) && holds(s, name, other.doc), "both writes stored");
+    await until(() => node(person.doc, x)?.left === 10 && width(person.doc, g) === size && width(other.doc, g) === size, "both writes at both peers");
+    const inv = removeNodesAutonomously(other.doc, [g], A, { ownerAutonomy: true }).inverse;
+    await until(() => settled(other.provider) && width(person.doc, g) === undefined, "the removal at the person");
+    let status = "";
+    person.doc.transact(() => { // the same restore, as a page before a3426e5 writes it: without the state it was made on
+      status = restoreRemovedNodes(person.doc, inv, U).status;
+      person.doc.getMap("meta").delete(RESTORE_BASIS_KEY);
+    }, U);
+    expect(status).toBe("restored");
+    expect(person.doc.getMap("meta").has(RESTORE_BASIS_KEY)).toBe(false);
+    expect(await widthsAfter(s, name, g, [a.doc, person.doc, other.doc], "the undo stored")).toEqual({ live: 1326, stored: 1326, peers: [1326, 1326, 1326] });
   });
 });

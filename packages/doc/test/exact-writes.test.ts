@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   EXACT_BASE_PREFIX, EXACT_CONFIRMED_PREFIX, EXACT_PARAM, EXACT_REFUSED_CODE, EXACT_REMOVALS, EXACT_RESTORES, RESTORE_REFUSED_REASON,
   RESTORE_BASIS_KEY, STALE_REMOVAL_REASON, createCanvasDoc, exactBaseMessage, exactConfirmedMessage, placeItem, readExactBase, readExactConfirmed,
-  readRestoreBasis, remove, removeNodesAutonomously, restoreBasis, restoreRemovedNodes, snapshotBefore,
+  createUndoManager, readRestoreBasis, remove, removeNodesAutonomously, restoreBasis, restoreRemovedNodes, snapshotBefore, setBounds,
 } from "../src/index.ts";
 import { U } from "./helpers.ts";
 
@@ -104,5 +104,48 @@ describe("the state a restore names", () => {
     const two = new Uint8Array([2, 1, 5, 9, 3]); // two clients, the lower first: not how Yjs writes a state vector
     for (const bad of [undefined, null, 7, "", "!!!!", "AQ=", b64(new Uint8Array([1, 9])), b64(two), b64(Y.encodeSnapshot(Y.snapshot(doc)))])
       expect(readRestoreBasis(bad), String(bad)).toBeNull();
+  });
+});
+
+// Review of 268742e: a Yjs Undo or Redo writes no canvas meta, so nothing it writes points at what its peer received since
+// its own last write. Each step through createUndoManager first names the state it is taken on, in a transaction of its own.
+describe("the state an Undo or Redo names", () => {
+  it("names the state each step is taken on, right before the step, and nothing when there is nothing to take back", () => {
+    const doc = createCanvasDoc();
+    doc.clientID = 5;
+    const um = createUndoManager(doc, U), sent: Uint8Array[] = [], named = () => readRestoreBasis(doc.getMap("meta").get(RESTORE_BASIS_KEY));
+    doc.on("update", (u: Uint8Array) => sent.push(u));
+    expect(um.undo()).toBeNull();
+    expect(um.redo()).toBeNull();
+    expect(sent).toHaveLength(0);
+    const x = placeItem(doc, { itemId: "x", itemKind: "image", x: 0, y: 0 }, U);
+    um.stopCapturing();
+    setBounds(doc, x, { width: 500 }, U);
+    const other = createCanvasDoc(); // another peer's write, received: the step's own structs do not point at it
+    other.clientID = 9;
+    Y.applyUpdate(other, Y.encodeStateAsUpdate(doc));
+    placeItem(other, { itemId: "o", itemKind: "image", x: 4000, y: 0 }, U);
+    Y.applyUpdate(doc, Y.encodeStateAsUpdate(other, Y.encodeStateVector(doc)), "remote");
+
+    for (const step of ["undo", "redo"] as const) {
+      sent.length = 0;
+      const before = Y.encodeStateAsUpdate(doc), sv = Y.decodeStateVector(Y.encodeStateVector(doc)), stacks = [um.undoStack.length, um.redoStack.length];
+      expect(step === "undo" ? um.undo() : um.redo()).not.toBeNull();
+      expect(named()).toEqual(sv);
+      expect(sv.get(9)).toBeGreaterThan(0);
+      expect(sent).toHaveLength(2); // the named state, then the step
+      const replay = new Y.Doc(), was = new Y.Doc();
+      Y.applyUpdate(replay, before);
+      Y.applyUpdate(was, before);
+      Y.applyUpdate(replay, sent[0]!);
+      expect(readRestoreBasis(replay.getMap("meta").get(RESTORE_BASIS_KEY))).toEqual(sv);
+      expect(replay.getMap("artboards").toJSON()).toEqual(was.getMap("artboards").toJSON());
+      Y.applyUpdate(replay, sent[1]!);
+      expect(replay.getMap("artboards").toJSON()).toEqual(doc.getMap("artboards").toJSON());
+      // The named state is outside the manager's scope: the step moves between the stacks exactly as before.
+      expect([um.undoStack.length, um.redoStack.length]).toEqual(step === "undo" ? [stacks[0]! - 1, stacks[1]! + 1] : [stacks[0]! + 1, stacks[1]! - 1]);
+    }
+    expect((doc.getMap("artboards").get(x) as Y.Map<unknown>).get("width")).toBe(500);
+    um.destroy();
   });
 });
