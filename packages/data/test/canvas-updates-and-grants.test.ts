@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  AgentStore, CANVAS_UPDATES_READ_MAX_BYTES, CANVAS_UPDATE_SCHEMA, CanvasUpdatesTooLargeError, Store, WritePathError, canvasDbPath, checkSyncGrant,
+  AgentStore, CANVAS_UPDATES_READ_MAX_BYTES, CANVAS_UPDATE_SCHEMA, CanvasUpdatesTooLargeError, Store, WritePathError, canvasDbPath, checkSyncGrant, dataHome,
   ensurePersonalOwner, mintSyncGrant, openIdentityStore, readStoredCanvasRows, readStoredCanvasUpdates, releaseSyncGrant, storedCanvasRevisions,
 } from "../src";
 import { hex32, makeJob } from "./fixture-store";
@@ -22,7 +22,7 @@ describe("canvasDbPath", () => {
     const path = join(mkdtempSync(join(tmpdir(), "canvas-")), "canvas.db");
     vi.stubEnv("STASH_CANVAS_DB", path);
     expect(canvasDbPath()).toBe(path);
-    vi.stubEnv("STASH_CANVAS_DB", join(process.env.STASH_DATA_HOME!, "canvas.db"));
+    vi.stubEnv("STASH_CANVAS_DB", join(dataHome(), "canvas.db"));
     expect(() => canvasDbPath()).toThrow(WritePathError);
   });
 });
