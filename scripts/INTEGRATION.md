@@ -35,3 +35,7 @@ behaviour:
 - Research results in the agent UI are read with the shared result schema (agent-ui).
 - The deprecated `recordAgentChange` is removed (api).
 - `architecture/agent-research.md` describes the research route.
+- The #11 review findings on a50beea (B1, B2, B3, W1, W2 and the schema NIT), each with a
+  regression test in packages/data and packages/schema.
+- The #9 review findings on a1b7a09 (B2, W1, W2, W3 and the NITs) in the agent integration
+  harness. The sync fixture now exports `FIXTURE_PORTS`, which the harness port check reads.
