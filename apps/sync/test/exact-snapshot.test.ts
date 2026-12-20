@@ -560,6 +560,25 @@ describe("review of a0f53ab, finding 2: a member that left the group after the b
       expect(previewRestoreRemovedNodes(clone(liveDoc(s, name)), again)).toMatchObject({ status: "ready" });
     });
 
+  it("an agent removal of Z planned before a person took Y out of the group and then deleted it: refused", async () => {
+    const s = await h.start(), canvasId = "member-left-removed", name = canvasDocName("personal", canvasId);
+    const person = await h.synced(s.port, canvasId);
+    const [x, y, z] = [0, 500, 1000].map((left, i) => ops.placeItem(person.doc, { itemId: "xyz"[i]!, itemKind: "image", x: left, y: 0 }, U)) as [string, string, string];
+    const g = groupNodes(person.doc, [x, y, z], "G", U);
+    await until(() => settled(person.provider) && holds(liveDoc(s, name), person.doc), "the group stored");
+    const p = plan(liveDoc(s, name), (d) => { removeNodesAutonomously(d, [z], A, own); });
+    setGroup(person.doc, [y], null, U);
+    remove(person.doc, [y], U); // out of the group first, so at its removal it sat in none
+    await until(() => settled(person.provider) && art(liveDoc(s, name), y) === undefined, "Y taken out and deleted, stored");
+    expect(width(liveDoc(s, name), g)).toBe(1336);
+    const merged = clone(liveDoc(s, name));
+    Y.applyUpdate(merged, p.update);
+    expect(width(merged, g)).toBe(836); // what the refusal prevents: a box fitted to a member that is gone
+    const before = sv(liveDoc(s, name));
+    await refused(s, name, await sendAsUpdate(s, canvasId, REMOVALS, p), STALE_REMOVAL_REASON, before);
+    expect(art(liveDoc(s, name), z)).toBeDefined();
+  });
+
   it.each(["live", "restart"] as const)("a node that left another group after the base: stored live; after a restart, where it was is unknown, so refused until replanned (%s)", async (when) => {
     const dbPath = h.tempDb(), canvasId = `member-left-elsewhere-${when}`, name = canvasDocName("personal", canvasId);
     let s = await h.start({ dbPath });

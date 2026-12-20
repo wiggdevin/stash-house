@@ -334,8 +334,12 @@ const parentOf = (doc: Y.Doc, id: string): string | null => {
   return null;
 };
 
-/** A node or group removed from a loaded canvas: its entry and the parents it sat in then (its parent first). */
-interface Removal { entry: string; id: string; chain: string[] }
+/**
+ * A node or group removed from a loaded canvas: its entry, the parents it sat in then (its parent first), and the Yjs ids
+ * of every `parentId` value it had (the one at the removal and the ones replaced before), so a node that left a group
+ * and was removed after is still known to have sat there.
+ */
+interface Removal { entry: string; id: string; chain: string[]; parentIds: Y.ID[] }
 const MAX_REMOVALS = 20_000, MAX_PARENT_CHANGES = 20_000;
 /**
  * The nodes and groups removed from a canvas while this server held it loaded, by the Yjs id of the removed map, with
@@ -357,8 +361,8 @@ export class CanvasHistory {
     Y.iterateDeletedStructs(tr, tr.deleteSet, (s) => {
       if (s instanceof Y.Item && s.parentSub === "parentId" && s.content instanceof Y.ContentAny && s.parent instanceof Y.AbstractType) {
         const node = s.parent._item;
-        // A node removed in this transaction is in `removals`; its own values go with it.
-        if (node && !node.deleted && node.parentSub !== null && rootName(doc, node.parent)) {
+        // Kept for a node removed in this transaction too: its record names this value (Removal.parentIds).
+        if (node && node.parentSub !== null && rootName(doc, node.parent)) {
           const values = s.content.arr;
           for (let i = 0; i < values.length; i++) this.parents.set(`${s.id.client}:${s.id.clock + i}`, values[i]);
           while (this.parents.size > MAX_PARENT_CHANGES) this.parents.delete(this.parents.keys().next().value!);
@@ -371,7 +375,10 @@ export class CanvasHistory {
       // Every parent up the chain, however deep; a cycle (which no op writes) ends it.
       const chain = new Set<string>();
       for (let p = rawValue(s.content.type, "parentId"); typeof p === "string" && p !== s.parentSub && !chain.has(p); p = rawParentOf(doc, p)) chain.add(p);
-      this.removals.set(`${s.id.client}:${s.id.clock}`, { entry: `${name}/${s.parentSub}`, id: s.parentSub, chain: [...chain] });
+      const parentIds: Y.ID[] = [];
+      for (let it: Y.Item | null = s.content.type._map.get("parentId") ?? null; it !== null; it = it.left instanceof Y.Item ? it.left : null)
+        for (let clock = it.id.clock; clock < it.id.clock + it.length; clock++) parentIds.push(Y.createID(it.id.client, clock));
+      this.removals.set(`${s.id.client}:${s.id.clock}`, { entry: `${name}/${s.parentSub}`, id: s.parentSub, chain: [...chain], parentIds });
       if (this.removals.size > MAX_REMOVALS) this.removals.delete(this.removals.keys().next().value!);
     });
   }
@@ -535,7 +542,8 @@ export function exactWriteProblem(
         for (let it: Y.Item | null = last; it !== null; it = it.left instanceof Y.Item ? it.left : null) {
           if (!it.deleted || !base.heldLive(it.id)) continue;
           const r = history?.removalOf(it.id);
-          if (!r || ids.has(r.id) || r.chain.some((p) => ids.has(p))) return `${name}/${key} was removed here after the state this ${what} was made on`;
+          if (!r || ids.has(r.id) || r.chain.some((p) => ids.has(p)) || r.parentIds.some((p) => satIn(base, ids, history, p)))
+            return `${name}/${key} was removed here after the state this ${what} was made on`;
         }
     return null;
   } finally { merged.destroy(); }
@@ -555,14 +563,23 @@ function leftSince(doc: Y.Doc, base: ExactBase, ids: Set<string>, history?: Canv
       for (let it: Y.Item | null = entry.content.type._map.get("parentId") ?? null; it !== null; it = it.left instanceof Y.Item ? it.left : null) {
         if (!it.deleted) continue;
         for (let clock = it.id.clock; clock < it.id.clock + it.length; clock++) {
-          if (!base.heldLive(Y.createID(it.id.client, clock))) continue;
-          const before = history?.parentBefore(it.id.client, clock);
-          if (!before) return `${name}/${key} changed its parent here`;
-          if (typeof before.was === "string" && ids.has(before.was)) return `${name}/${key} left ${before.was} here`;
+          const id = Y.createID(it.id.client, clock);
+          if (!satIn(base, ids, history, id)) continue;
+          const was = history?.parentBefore(id.client, id.clock)?.was;
+          return typeof was === "string" ? `${name}/${key} left ${was} here` : `${name}/${key} changed its parent here`;
         }
       }
     }
   return null;
+}
+/**
+ * Whether the `parentId` value with Yjs id `id`, which the base held live, put its node in `ids`: its value names one of
+ * them, or the history does not hold it (the server restarted since), which counts wherever the node was.
+ */
+function satIn(base: ExactBase, ids: Set<string>, history: CanvasHistory | undefined, id: Y.ID): boolean {
+  if (!base.heldLive(id)) return false;
+  const before = history?.parentBefore(id.client, id.clock);
+  return !before || (typeof before.was === "string" && ids.has(before.was));
 }
 /** exactWriteProblem for the agent's removals, without the server's history of the document (unit tests). */
 export function exactRemovalProblem(doc: Y.Doc, update: Uint8Array, base: Y.Snapshot | null, history?: CanvasHistory): string | null {

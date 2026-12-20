@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import {
   canvasDocName, createCanvasDoc, groupNodes, moveBy, ops, previewRestoreRemovedNodes, removeNodesAutonomously, rename, RESTORE_BASIS_KEY, restoreRemovedNodes,
-  setBounds, setGroup, setLocked,
+  setBounds, setGroup, setLocked, setParent,
 } from "@stash/doc";
 import { basisNamedBy, type SyncServerHandle } from "../src/server";
 import { createHarness, pause, readStoredDoc, setDefaultOrigins, settled, until } from "./harness";
@@ -322,6 +322,30 @@ describe("sync server refits a group whose merged box misses its members", { tim
     expect(previewRestoreRemovedNodes(replay, inv)).toEqual({ status: "already-restored" });
     expect(restoreRemovedNodes(replay, inv, U)).toMatchObject({ status: "already-restored" });
     expect(Y.encodeStateVector(replay)).toEqual(sv);
+  });
+
+  // What the restore names covers restores. Any other write still counts as held what its structs depend on: here the
+  // person's write points only at a third peer's rename, which was made after A's size reached that peer.
+  it.each([1300, 50])("keeps the size a person saw through a third peer's later write, when the person takes a member out without a refit (%i)", async (size) => {
+    const s = await h.start(), canvasId = `refit-seen-through-${size}`, name = canvasDocName("personal", canvasId);
+    const a = await h.synced(s.port, canvasId, { doc: client(67) });
+    const [x, y, z] = [0, 500, 1000].map((left, i) => ops.placeItem(a.doc, { itemId: "xyz"[i]!, itemKind: "image", x: left, y: 0 }, U)) as [string, string, string];
+    const u = ops.placeItem(a.doc, { itemId: "u", itemKind: "image", x: 8000, y: 0 }, U);
+    const g = groupNodes(a.doc, [x, y, z], "G", U);
+    await until(() => settled(a.provider) && holds(s, name, a.doc), "the group stored");
+    const person = await h.synced(s.port, canvasId, { doc: client(68) }), other = await h.synced(s.port, canvasId, { doc: client(90) });
+    moveBy(a.doc, [x], 10, 0, U);
+    setBounds(a.doc, g, { width: size }, U);
+    await until(() => settled(a.provider) && width(other.doc, g) === size && width(person.doc, g) === size, "the size at both peers");
+    rename(other.doc, u, "U", U);
+    await until(() => settled(other.provider) && node(person.doc, u)?.name === "U", "the rename at the person");
+    setParent(person.doc, [y], null, U); // no refit: the box stays as the person saw it
+    expect(width(person.doc, g)).toBe(size);
+    await until(() => settled(person.provider) && holds(s, name, person.doc), "the person's write stored");
+    await pause(300);
+    expect(width(liveDoc(s, name)!, g)).toBe(size);
+    expect(readStoredDoc(s.db, name, (d) => width(d, g))).toBe(size);
+    for (const d of [a.doc, person.doc, other.doc]) expect(width(d, g)).toBe(size);
   });
 
   it("reads the state a restore names, at a fresh or a used meta key and for each restore one update carries, bounded by the canvas", () => {
