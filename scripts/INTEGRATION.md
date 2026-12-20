@@ -90,6 +90,35 @@ behaviour:
   commit at the same address changes nothing. Fragment and modal checks apply to every
   success. A key alone (Space) is no longer evidence of the person's navigation, and the
   test-only `__asPersonEvent` does nothing outside `NODE_ENV=test`.
+- The review of 2fa60de (three blockers) and the Chromium run at 2fa60de ((g), (h)), each with a
+  test that fails at 2fa60de. The invariant: the bridge only observes, and a command is `ok`
+  only when its own push committed the page in a window nothing else touched. From the push
+  until the ack, any navigation request the push did not make, any trusted link press or GET
+  form submit, any trusted back or forward, and any commit at another address make the answer
+  `ok: false`: `superseded` when the person's press or traversal is known, otherwise
+  `navigation_mismatch` (with `drifted` once the push had landed). A commit after the person's
+  navigation is theirs, never the push's, so their page at the push's address, or a modal or
+  parameter it shows, cannot confirm the command. Every success goes through one helper,
+  `succeed()`, which for a push checks that the push landed, the window is untouched and the
+  page shows what was asked; `finish()` turns any success it did not make into a failure,
+  and a test reads the bridge's source to list every success path and its proof. The bridge no
+  longer discards its push when anything else happened in the window, so it cannot cancel a
+  slower navigation of the person's (it still discards its own unlanded push on an untouched
+  window, as before). After a match the bridge waits a quiet window (two animation frames and
+  a macrotask, at most about 100 ms); a navigation that starts in it is waited for and answers
+  `navigation_mismatch` with `drifted`. The landing must match the requested path and query
+  exactly, ignoring only `_rsc` and parameter order. A redirect failure names the address the
+  server sent the page to (`location`) apart from where the page is now (`actual`), and the
+  agent hint says a repeat "may" be redirected the same way.
+- Tests the invariant overrides: "requires every requested query value but tolerates
+  parameters the page adds" now expects `navigation_mismatch` with `drifted` for a parameter
+  the page adds after landing (decision (h)); the review's rewrite-link probe, where the person
+  clicks a link that rewrites the address, now answers `superseded` instead of
+  `navigation_mismatch`, because the person's press is known.
+- Known limit: a navigation of the person's that the bridge cannot see (a hotkey to a route
+  Next has cached, which sends no request) is indistinguishable from the push's own commit, so
+  it can still be credited to the push or, on an otherwise untouched window, be discarded with
+  it.
 - Known follow-up (review of 2d841a9, warning 4): after the person's back drops a push at
   once, Next's restore is still pending, and the bridge keeps it as the next commit's cause.
   Repro: /b/a, then /b/b, restore delay 400 ms; push /b/x with 1,200 ms latency; go back; as
