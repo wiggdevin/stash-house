@@ -651,6 +651,30 @@ describe("a commit mark whose change line is gone holds the upload sweep back (D
     });
   }
 
+  it("a mark is held only by a line of its own workspace's run: a journal or live run of that id elsewhere holds nothing (Devin's nit on da6534a)", () => {
+    const c = conversation("Same run, other workspace"), store = getStore(c.scope), ws = c.scope.workspaceId, elsewhere = "ws_elsewhere_nit";
+    const { runId, journal } = leftJournal(c, { workspaceId: elsewhere });
+    const board = { action: "create_board", boardId: `b_${runId.slice(2, 10)}` };
+    expect(journal.change(board, "Created board")).toBe(1);
+    journal.keep();
+    // The mark is this workspace's; the only line 1 of that run id is in a journal of another workspace.
+    markAgentChange(store, runId, 1);
+    // Before: the check matched by run id alone, so the sweep of every workspace took the other workspace's line for it.
+    expect(() => recovery.pendingRunChanges()).toThrow(`committed change 1 of agent run ${runId} has no journal line`);
+    expect(() => recovery.pendingRunChanges(ws)).toThrow(`committed change 1 of agent run ${runId} has no journal line`);
+    expect(recovery.pendingRunChanges(elsewhere)).toEqual([board]);
+    // The same for a live run of that id in the other workspace.
+    rmSync(journal.path);
+    const run: LiveRun = {
+      runId, scope: "library", agentName: "chat", conversationId: c.id, storeScope: { ...c.scope, workspaceId: elsewhere },
+      allowGeneration: false, maxGenerations: 0, generations: 0, sourceItemIds: new Set(), push: () => undefined,
+      changes: [board], changeMeta: [{ change: board, n: 1, labelled: true }],
+    };
+    agentGlobals().runs.set(runId, run);
+    try { expect(() => recovery.pendingRunChanges()).toThrow(`committed change 1 of agent run ${runId} has no journal line`); }
+    finally { agentGlobals().runs.delete(runId); }
+  });
+
   it("a member who left, with a journal of no changes and no marks, never holds the workspace's sweep back (Devin's warning B on d6c5213)", () => {
     const c = conversation("Member left"), store = getStore(c.scope), ws = c.scope.workspaceId, left = `u_left_${randomBytes(6).toString("hex")}`;
     const db = getIdentityStore().db;
