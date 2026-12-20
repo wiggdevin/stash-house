@@ -13,7 +13,7 @@ import type { Store } from "./store";
  * - `agent_row_positions` logs where each save, kit member and pick sits: its identity, `placed_by` and order key
  *   after every write that adds, moves or removes it, under the workspace's change counter (agent_change_seq) at the
  *   write; the last write under one number wins. A change takes its number before it writes, so the entries numbered
- *   below it are the rows as they were right before it (readPlacesBefore): undo puts rows back among those.
+ *   below it are the rows as they were right before it (readLastPlaces): undo puts rows back among those.
  * - Undo writes in quiet mode (`quietly`): a row it re-keys only to keep its place among others keeps its `placed_by`,
  *   and a row it puts back takes the identity and `placed_by` it recorded (setInstances), never new ones.
  *
@@ -134,19 +134,40 @@ export function logPlacements(store: Store, entity: PlacedEntity, rowKeys: reado
 /**
  * Where each of these rows, as the instance it is now (its identity), last sat in its group (`group`: its board, kit or
  * canvas) before the change numbered `before`: its order key in its last log entry numbered below it with that
- * identity in that group. A row absent from the result was not there as this instance before the change (it was
- * added, moved in, or removed and added again, since). A row removed by an earlier change and put back by its undo is
- * the same instance, so it reads where it sat before that removal.
+ * identity in that group, and `at`, the last change number whose state that entry still gives: `before - 1` while the
+ * row stayed, or the number right before the change that next took it away (removed it, moved it to another group or
+ * replaced it), when that came before `before`. A row absent from the result was not there as this instance before
+ * the change (it was added, moved in, or removed and added again, since). A row removed by an earlier change and put
+ * back by its undo is the same instance, so it reads where it sat before that removal, as of right before it.
  */
-export function readPlacesBefore(store: Store, entity: PlacedEntity, rows: readonly { rowKey: string; identity: string | null; group: string }[], before: number): Map<string, string | number> {
-  const out = new Map<string, string | number>(), known = rows.filter((r) => r.identity !== null);
+export function readLastPlaces(store: Store, entity: PlacedEntity, rows: readonly { rowKey: string; identity: string | null; group: string }[], before: number): Map<string, { key: string | number; at: number }> {
+  const out = new Map<string, { key: string | number; at: number }>(), known = rows.filter((r) => r.identity !== null);
   if (!known.length) return out;
   store.ensureAgentFirstTables();
   const found = store.prepare(
-    "SELECT p.row_key, p.order_key FROM json_each(?) k JOIN agent_row_positions p ON p.workspace_id=:workspace AND p.entity=? AND p.row_key=k.value->>0 " +
+    "SELECT p.row_key, p.order_key, (SELECT min(n.seq) FROM agent_row_positions n WHERE n.workspace_id=:workspace AND n.entity=p.entity AND n.row_key=p.row_key AND n.seq>p.seq) AS next_seq " +
+    "FROM json_each(?) k JOIN agent_row_positions p ON p.workspace_id=:workspace AND p.entity=? AND p.row_key=k.value->>0 " +
     "AND p.seq=(SELECT max(q.seq) FROM agent_row_positions q WHERE q.workspace_id=:workspace AND q.entity=p.entity AND q.row_key=p.row_key AND q.seq<? AND q.identity=k.value->>1 AND q.group_key=k.value->>2)",
   ).all(JSON.stringify(known.map((r) => [r.rowKey, r.identity, r.group])), entity, before) as Record<string, unknown>[];
-  for (const r of found) if (r.order_key !== null && r.order_key !== undefined) out.set(String(r.row_key), r.order_key as string | number);
+  for (const r of found) {
+    if (r.order_key === null || r.order_key === undefined) continue;
+    const next = r.next_seq === null || r.next_seq === undefined ? null : Number(r.next_seq);
+    out.set(String(r.row_key), { key: r.order_key as string | number, at: next === null || next >= before ? before - 1 : next - 1 });
+  }
+  return out;
+}
+
+/** What the log says about each of these rows as of the end of the change numbered `at`: its last entry numbered `at` or below. */
+export function readStatesAt(store: Store, entity: PlacedEntity, rowKeys: readonly string[], at: number): Map<string, { identity: string | null; placedBy: string | null; group: string | null; key: string | number | null }> {
+  const out = new Map<string, { identity: string | null; placedBy: string | null; group: string | null; key: string | number | null }>();
+  if (!rowKeys.length) return out;
+  store.ensureAgentFirstTables();
+  const found = store.prepare(
+    "SELECT p.row_key, p.identity, p.placed_by, p.group_key, p.order_key FROM json_each(?) k JOIN agent_row_positions p ON p.workspace_id=:workspace AND p.entity=? AND p.row_key=k.value " +
+    "AND p.seq=(SELECT max(q.seq) FROM agent_row_positions q WHERE q.workspace_id=:workspace AND q.entity=p.entity AND q.row_key=p.row_key AND q.seq<=?)",
+  ).all(JSON.stringify([...new Set(rowKeys)]), entity, at) as Record<string, unknown>[];
+  const opt = (v: unknown) => (v === null || v === undefined ? null : String(v));
+  for (const r of found) out.set(String(r.row_key), { identity: opt(r.identity), placedBy: opt(r.placed_by), group: opt(r.group_key), key: r.order_key === null || r.order_key === undefined ? null : (r.order_key as string | number) });
   return out;
 }
 

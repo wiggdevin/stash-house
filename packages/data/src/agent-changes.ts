@@ -13,7 +13,7 @@ import { duplicateBoard, mergeBoards } from "./board-tools";
 import { PickStore, type AddPickInput } from "./picks-store";
 import { getLibrary } from "./library";
 import {
-  INSTANCE_ENTITIES, ensureInstances, instanceOf, logPlacements, quietly, readPlacesBefore, setInstances, withInstances, type Instance, type InstanceEntity, type PlacedEntity,
+  INSTANCE_ENTITIES, ensureInstances, instanceOf, logPlacements, quietly, readLastPlaces, readStatesAt, setInstances, withInstances, type Instance, type InstanceEntity, type PlacedEntity,
 } from "./row-instances";
 import { StoreAccessError, itemRefs, type Store } from "./store";
 import { holdMedia, uploadPathsOfChange } from "./uploads";
@@ -692,6 +692,47 @@ const tag = (kind: string, key: string, identity: string | null | undefined): st
 const tagged = (tags: readonly string[]) => (kind: string): string[] =>
   tags.filter((t) => t.startsWith(`${kind}:`)).map((t) => { const hash = t.lastIndexOf("#"); return t.slice(kind.length + 1, hash > kind.length ? hash : undefined); });
 
+/**
+ * What a record must carry for undo to act on it, read from the record alone (planRevert refuses the rest as
+ * unsupported, and putBackEvidenceProblem names it): no order history (records of 3955844 to 19e6b47); an identity on
+ * each row it left, so undo can tell it is still that row; and for a save, kit member or pick it puts back or moves
+ * back, the row's identity and order change (`placedBy`) and the change's number (`seq`), so undo can tell where it goes.
+ */
+const UNSUPPORTED = {
+  history: "this put-back was recorded by an earlier version (with an order history), so it cannot be applied safely",
+  identity: (entity: RowEntity, id: string) => `${label[entity]} ${id} was recorded before rows carried identities, so undo cannot tell it is still that row`,
+  place: (entity: RowEntity, id: string) => `${label[entity]} ${id} was recorded before rows carried the order change that placed them, so undo cannot tell where it goes back`,
+};
+const identityUnknown = (d: RowDiff<Instanced>): boolean => d.after !== null && d.after.identity === undefined;
+const placeUnknown = (entity: RowEntity, d: RowDiff<Instanced>, seq: number | undefined): boolean =>
+  LOGGED.has(entity) && d.before !== null && (kindOf(d) !== "edited" || movedBy(d)) && (d.before.placedBy === undefined || d.before.identity === undefined || seq === undefined);
+/** Each row set of a change, with the entity its rows are and how a row is keyed in messages. */
+const ROW_SETS: readonly { rows: keyof RowDiffSet; entity: RowEntity; key: (r: never) => string }[] = [
+  { rows: "boards", entity: "board", key: boardRowKey }, { rows: "items", entity: "item", key: itemRowKey }, { rows: "saves", entity: "save", key: saveRowKey },
+  { rows: "memberships", entity: "membership", key: membershipRowKey }, { rows: "picks", entity: "pick", key: pickRowKey }, { rows: "chromes", entity: "chrome", key: chromeRowKey },
+];
+
+/**
+ * Whether a stored change, a put-back above all, carries what undo needs to act on it (UNSUPPORTED), read from the
+ * record alone: null when it does; otherwise what it lacks, as the first "unsupported" conflict revertAgentChange
+ * would report for it. A record that passes can still be refused for what the store holds now, never for its format.
+ */
+export function putBackEvidenceProblem(raw: unknown): string | null {
+  const parsed = StoreAgentChangeSchema.safeParse(raw);
+  if (!parsed.success) return "it is not a change record this version can read";
+  const change = parsed.data;
+  if (!(STORE_CHANGE_ACTIONS as readonly string[]).includes(change.action)) return `cannot undo ${change.action}`;
+  if (change.orderHistory !== undefined) return UNSUPPORTED.history;
+  for (const set of ROW_SETS) {
+    for (const d of change.rows[set.rows] as readonly RowDiff<Instanced>[]) {
+      const id = set.key((d.after ?? d.before) as never);
+      if (identityUnknown(d)) return UNSUPPORTED.identity(set.entity, id);
+      if (placeUnknown(set.entity, d, change.seq)) return UNSUPPORTED.place(set.entity, id);
+    }
+  }
+  return null;
+}
+
 function stateConflict(entity: RowEntity, id: string, current: unknown, after: unknown): UndoConflict {
   if (after === null) return { entity, id, code: "occupied", message: `${label[entity]} ${id} exists again; undo would overwrite it` };
   if (current === null) return { entity, id, code: "missing", message: `${label[entity]} ${id} was removed after this change` };
@@ -717,7 +758,7 @@ function planRevert(store: Store, change: StoreAgentChange): Plan {
   };
   const { boards, items, saves, memberships, picks, chromes } = change.rows;
   if (change.orderHistory !== undefined) {
-    add({ entity: "change", id: change.action, code: "unsupported", message: "this put-back was recorded by an earlier version (with an order history), so it cannot be applied safely" });
+    add({ entity: "change", id: change.action, code: "unsupported", message: UNSUPPORTED.history });
   }
   let allBefore = true;
   /**
@@ -736,14 +777,12 @@ function planRevert(store: Store, change: StoreAgentChange): Plan {
         : d.before.identity === undefined || current === null || current.identity !== d.before.identity || !same(view(current), view(d.before))
           || (placed && (kind !== "edited" || moved) && current.placedBy !== d.before.placedBy)) allBefore = false;
       if (d.after !== null) {
-        if (d.after.identity === undefined) add({ entity, id, code: "unsupported", message: `${label[entity]} ${id} was recorded before rows carried identities, so undo cannot tell it is still that row` });
+        if (identityUnknown(d)) add({ entity, id, code: "unsupported", message: UNSUPPORTED.identity(entity, id) });
         else if (current === null || current.identity !== d.after.identity) add(stateConflict(entity, id, null, d.after));
         else if (moved && current.placedBy !== d.after.placedBy) add({ entity, id, code: "changed", message: `${label[entity]} ${id} was reordered after this change` });
         else if (!same(view(current), view(d.after))) add(stateConflict(entity, id, current, d.after));
       } else if (current !== null) add(stateConflict(entity, id, current, null));
-      if (LOGGED.has(entity) && d.before !== null && (kind !== "edited" || moved) && (d.before.placedBy === undefined || change.seq === undefined)) {
-        add({ entity, id, code: "unsupported", message: `${label[entity]} ${id} was recorded before rows carried the order change that placed them, so undo cannot tell where it goes back` });
-      }
+      if (placeUnknown(entity, d, change.seq)) add({ entity, id, code: "unsupported", message: UNSUPPORTED.place(entity, id) });
     }
   };
   check("board", boards, boardRowKey, (r) => readBoardRow(store, r.id));
@@ -978,19 +1017,29 @@ function writeFields(store: Store, table: string, columns: Record<string, string
 
 /**
  * The order an undo leaves a group in. The rows already there (`existing`, in their order now) keep that order, and
- * the restored rows (`restored`, in the order of their keys `at`) keep theirs. Each restored row goes right after the
- * last row, in the order now, that was there when the change was made (`wasThere`) and sat below it then (`then`
- * below its `at`; on equal keys the restored row goes first), or first in the group when none did. So rows added or
- * reordered since the change follow the restored rows next to them, and historical keys only choose where each
- * restored row goes among rows whose order they never change.
+ * the restored rows (`restored`, in their order) keep theirs. Each restored row goes right after the last row, in the
+ * order now, that sat below it at a moment when both were there as the instances they are now, or first in the group
+ * when none did. Each frame is one such moment: the existing rows whose keys it gives (`rows`: index in `existing` and
+ * key then) and each restored row's key then (`keyOf`, undefined when it was not there then as it is put back). On
+ * equal keys the restored row goes first. Keys are only ever compared within one frame.
  */
-function insertRestored<T, K>(existing: readonly T[], restored: readonly T[], wasThere: (r: T) => boolean, then: (r: T) => K, at: (r: T) => K, cmp: (a: K, b: K) => number): T[] {
-  // The rows that were there, by key then: each restored row in turn has at least as many of them below it.
-  const there = existing.map((r, i) => ({ i, k: then(r) })).filter((x) => wasThere(existing[x.i]!)).sort((a, b) => cmp(a.k, b.k) || a.i - b.i);
+function insertRestored<T, K>(existing: readonly T[], restored: readonly T[], frames: readonly { rows: readonly { i: number; k: K }[]; keyOf: (r: T) => K | undefined }[], cmp: (a: K, b: K) => number): T[] {
+  // Per frame: the rows by key then, and the furthest index now among each prefix of them.
+  const sorted = frames.map((f) => {
+    const rows = [...f.rows].sort((x, y) => cmp(x.k, y.k) || x.i - y.i);
+    let m = -1;
+    return { keys: rows.map((x) => x.k), upTo: rows.map((x) => (m = Math.max(m, x.i))), keyOf: f.keyOf };
+  });
   const after = new Map<number, T[]>(); // index in `existing` (-1: the start) -> restored rows right after it
-  let j = 0, last = -1;
+  let last = -1;
   for (const r of restored) {
-    while (j < there.length && cmp(there[j]!.k, at(r)) < 0) last = Math.max(last, there[j++]!.i);
+    for (const f of sorted) {
+      const k = f.keyOf(r);
+      if (k === undefined) continue;
+      let lo = 0, hi = f.keys.length; // how many rows sat strictly below it then
+      while (lo < hi) { const mid = (lo + hi) >> 1; if (cmp(f.keys[mid]!, k) < 0) lo = mid + 1; else hi = mid; }
+      if (lo > 0) last = Math.max(last, f.upTo[lo - 1]!);
+    }
     const list = after.get(last);
     if (list) list.push(r); else after.set(last, [r]);
   }
@@ -1010,16 +1059,17 @@ interface Placed { rowKey: string; key: OrderKey }
 const byKey = (a: OrderKey, b: OrderKey) => (a < b ? -1 : a > b ? 1 : 0);
 
 /**
- * Integer order (picks): unless every row in `out` has an `ord` above the one before it, each row whose `ord` the row
- * before it now reaches or passes moves to one past it; the rows before the first tie, and gaps, are left alone.
+ * Integer order (picks): unless every row in `out` has an `ord` above the one before it, the rows are numbered in that
+ * order: `dense` (an undo) 0..n-1, as PickStore.reorder numbers a canvas; otherwise each row whose `ord` the row
+ * before it now reaches or passes moves to one past it, and the rows before the first tie, and gaps, are left alone.
  * Returns the new `ord`s.
  */
-function numberUp(out: readonly Placed[]): Map<string, OrderKey> {
+function numberUp(out: readonly Placed[], dense = false): Map<string, OrderKey> {
   const keys = new Map<string, OrderKey>();
   if (out.every((r, i) => i === 0 || Number(out[i - 1]!.key) < Number(r.key))) return keys;
-  let prev = -Infinity;
+  let prev = dense ? -1 : -Infinity;
   for (const r of out) {
-    const next = Math.max(Number(r.key), prev + 1);
+    const next = dense ? prev + 1 : Math.max(Number(r.key), prev + 1);
     if (next !== Number(r.key)) keys.set(r.rowKey, next);
     prev = next;
   }
@@ -1056,15 +1106,20 @@ function keyRuns(out: readonly Placed[], restored: (r: Placed) => boolean): Map<
 /**
  * Puts the saves, kit members or picks an undo wrote back (`restored`: row key -> its board, kit or canvas) in their
  * places among the rows there now, as of the change numbered `seq`: the rows as they were right before it are the
- * position log's entries numbered below it (row-instances.ts, readPlacesBefore).
+ * position log's entries numbered below it (row-instances.ts).
  *
  * A row there now counts as one that was there then only while it is the same row instance (identity), never by its
- * key or values, which can come back by chance; its key then is its key in the log as that instance, right before the
- * change or, for a row an earlier change removed and its undo put back, right before that removal (readPlacesBefore),
- * wherever undos or a person moved it since. Each restored row goes after the last of those rows, in the order now,
- * that sat below it then (insertRestored); rows added since keep their order and follow the restored rows next to it. Undo then writes as few keys as keep that order: restored rows that no longer
- * fit (saves, kit members), or picks from the first tie on (numberUp). Every write runs in quiet mode, so a row
- * re-keyed only to keep its place keeps its `placed_by`. Returns the row keys it re-keyed.
+ * key or values, which can come back by chance. Its key then is its key in the log as that instance right before the
+ * change, or, for a row an earlier change took away and its undo put back, right before that earlier change
+ * (readLastPlaces), wherever undos or a person moved it since. Keys from different moments are never compared: a row
+ * read as of an earlier moment is compared with a restored row only when the log shows the restored row there at that
+ * moment as the instance and order change it is put back as (readStatesAt), with its key then. Each restored row goes
+ * after the last of the rows there now, in the order now, that sat below it so compared (insertRestored); rows added
+ * since, and rows it cannot be compared with, keep their order and follow the restored rows next to them. Undo then
+ * writes the keys that order needs: restored rows that no longer fit between their neighbours get new keys there
+ * (saves, kit members), and a canvas whose picks no longer rise in that order is numbered 0..n-1 in it (numberUp).
+ * Every write runs in quiet mode, so a row re-keyed only to keep its place keeps its `placed_by`. Returns the row keys
+ * it re-keyed.
  */
 function placeRestored(store: Store, entity: PlacedEntity, restored: ReadonlyMap<string, string>, seq: number): string[] {
   const g = GROUPS[entity], e = INSTANCE_ENTITIES[entity], rekeyed: string[] = [];
@@ -1074,10 +1129,24 @@ function placeRestored(store: Store, entity: PlacedEntity, restored: ReadonlyMap
   for (const groupId of new Set(restored.values())) {
     const rows = (read.all(groupId) as Row[]).map((r) => ({ rowKey: str(r.row_key), key: asKey(r.ord), identity: optStr(r.identity), placedBy: optStr(r.placed_by) }));
     const isRestored = (r: Placed) => restored.get(r.rowKey) === groupId;
-    const kept = rows.filter((r) => !isRestored(r));
-    const then = new Map([...readPlacesBefore(store, entity, kept.map((r) => ({ ...r, group: groupId })), seq)].map(([k, v]) => [k, asKey(v)]));
-    const out = insertRestored(kept, rows.filter(isRestored), (r) => then.has(r.rowKey), (r) => then.get(r.rowKey)!, (r) => r.key, byKey);
-    for (const [rowKey, key] of g.numeric ? numberUp(out) : keyRuns(out, isRestored)) { setKey.run(key, rowKey); rekeyed.push(rowKey); }
+    const kept = rows.filter((r) => !isRestored(r)), back = rows.filter(isRestored);
+    // The rows there now that were there before, grouped by the moment their key is from.
+    const byMoment = new Map<number, { i: number; k: OrderKey }[]>();
+    for (const [rowKey, p] of readLastPlaces(store, entity, kept.map((r) => ({ ...r, group: groupId })), seq)) {
+      const i = kept.findIndex((r) => r.rowKey === rowKey), list = byMoment.get(p.at), x = { i, k: asKey(p.key) };
+      if (list) list.push(x); else byMoment.set(p.at, [x]);
+    }
+    const frames = [...byMoment].map(([at, list]) => {
+      if (at === seq - 1) return { rows: list, keyOf: (r: (typeof back)[number]): OrderKey | undefined => r.key };
+      const states = readStatesAt(store, entity, back.map((r) => r.rowKey), at), keys = new Map<string, OrderKey>();
+      for (const r of back) {
+        const st = states.get(r.rowKey);
+        if (st && st.key !== null && st.identity === r.identity && st.placedBy === r.placedBy && st.group === groupId) keys.set(r.rowKey, asKey(st.key));
+      }
+      return { rows: list, keyOf: (r: (typeof back)[number]) => keys.get(r.rowKey) };
+    });
+    const out = insertRestored(kept, back, frames, byKey);
+    for (const [rowKey, key] of g.numeric ? numberUp(out, true) : keyRuns(out, isRestored)) { setKey.run(key, rowKey); rekeyed.push(rowKey); }
   }
   return rekeyed;
 }

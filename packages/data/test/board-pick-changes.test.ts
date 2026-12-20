@@ -292,14 +292,14 @@ describe("pick order across several undos", () => {
   }
   const oneMillisecond = () => { vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date("2026-12-19T12:00:00.000Z")); };
 
-  it("keeps a pick's first arrival when its key was added again and that was undone", () => {
+  it("keeps a pick's place when its key was added again and that was undone", () => {
     for (const sameMs of [false, true]) {
       if (sameMs) oneMillisecond();
       // Added again by a later change: undone in reverse order, A is not mistaken for a pick added since c1.
       let s = fixtureStore(), [a, b, c] = canvasOf(s, 3);
       const c1 = updatePicksWithChange(s, "cv1", (p) => p.remove(b!)).change;
       const c2 = updatePicksWithChange(s, "cv1", (p) => p.remove(a!)).change;
-      expect(c2.arrivals).toEqual([{ entity: "pick", canvasId: "cv1", itemId: a, part: null, afterSeq: 0 }]);
+      expect(c2.arrivals).toBeUndefined();
       const c3 = updatePicksWithChange(s, "cv1", (p) => p.add({ itemId: a! })).change;
       for (const ch of [c3, c2, c1]) revertAgentChange(s, ch);
       expect([order(s), ords(s)]).toEqual([[a, b, c], [0, 1, 2]]);
@@ -308,31 +308,32 @@ describe("pick order across several undos", () => {
       s = fixtureStore(); [a, b, c] = canvasOf(s, 3);
       const d1 = updatePicksWithChange(s, "cv1", (p) => p.remove(b!)).change;
       const d2 = updatePicksWithChange(s, "cv1", (p) => { p.remove(a!); p.add({ itemId: a! }); }).change;
-      expect(d2.arrivals).toEqual([{ entity: "pick", canvasId: "cv1", itemId: a, part: null, afterSeq: 0 }]);
+      // Another pick on A's key (a new identity), unless the write left it exactly as it was.
+      expect(d2.rows.picks.every((d) => d.before!.identity !== d.after!.identity)).toBe(true);
       for (const ch of [d2, d1]) revertAgentChange(s, ch);
       expect([order(s), ords(s)]).toEqual([[a, b, c], [0, 1, 2]]);
       vi.useRealTimers();
     }
   });
 
-  it("keeps the arrival of a pick an item deletion removed, and drops one a pick had none of", () => {
+  it("keeps the place of a pick an item deletion removed, and of one stored before picks had identities", () => {
     // An item deletion removes A's pick; a person puts A back, picks it and deletes it again before the undos.
     let s = fixtureStore(), [a, b, c] = canvasOf(s, 3);
     const c1 = updatePicksWithChange(s, "cv1", (p) => p.remove(b!)).change;
     const aItem = s.getItem(a!)!, c2 = deleteItemWithChange(s, a!)!.change;
-    expect(c2.arrivals).toEqual([{ entity: "pick", canvasId: "cv1", itemId: a, part: null, afterSeq: 0 }]);
+    expect([c2.arrivals, typeof c2.rows.picks[0]!.before!.identity]).toEqual([undefined, "string"]);
     s.putItem(aItem);
     new PickStore(s).add("cv1", { itemId: a! });
     s.deleteItem(a!);
     for (const ch of [c2, c1]) revertAgentChange(s, ch);
     expect(order(s)).toEqual([a, b, c]);
 
-    // A pick stored with no arrival record is put back with none (its creation time decides), not a later key's.
+    // A pick stored with no identity record (older data) gets one, logged where it sits, before the next change.
     s = fixtureStore(); [a, b, c] = canvasOf(s, 3);
-    s.db.prepare("DELETE FROM agent_row_arrivals WHERE entity='pick' AND row_key=?").run(`cv1\u0000${a}\u0000`);
+    s.db.prepare("DELETE FROM agent_row_identities WHERE entity='pick' AND row_key=?").run(`cv1\u0000${a}\u0000`);
     const d1 = updatePicksWithChange(s, "cv1", (p) => p.remove(b!)).change;
     const d2 = updatePicksWithChange(s, "cv1", (p) => p.remove(a!)).change;
-    expect(d2.arrivals).toEqual([{ entity: "pick", canvasId: "cv1", itemId: a, part: null, afterSeq: null }]);
+    expect(typeof d2.rows.picks[0]!.before!.identity).toBe("string");
     const d3 = updatePicksWithChange(s, "cv1", (p) => p.add({ itemId: a! })).change;
     for (const ch of [d3, d2, d1]) revertAgentChange(s, ch);
     expect(order(s)).toEqual([a, b, c]);

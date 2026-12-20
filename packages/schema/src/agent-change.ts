@@ -184,8 +184,8 @@ export type DeletedCanvas = z.infer<typeof DeletedCanvasSchema>;
 /**
  * Changes recorded by 3955844 to 19e6b47 (none on main) carry these: an arrival record (the workspace's change number
  * when a kit member or pick arrived), and on put-backs, each row's order history. Undo no longer keeps either: rows
- * are told apart by identity and order changes by `placedBy`. They still parse, so such a record is refused as
- * unsupported (orderHistory) or read without them (arrivals), never failed as corrupt.
+ * are told apart by identity and order changes by `placedBy`. They still parse (shape only), so such a record is
+ * refused as unsupported (orderHistory) or read without them (arrivals), never failed as corrupt.
  */
 const arrivalSeq = z.number().int().nonnegative().nullable();
 export const RowArrivalSchema = z.discriminatedUnion("entity", [
@@ -194,8 +194,7 @@ export const RowArrivalSchema = z.discriminatedUnion("entity", [
 ]);
 export type RowArrival = z.infer<typeof RowArrivalSchema>;
 
-const orderMoves = z.array(z.strictObject({ seq: z.number().int().nonnegative(), fromKey: orderKey, toKey: orderKey })).max(10_000)
-  .refine((ms) => ms.every((m, i) => i === 0 || ms[i - 1]!.seq < m.seq), "key moves are numbered in increasing order, each number once");
+const orderMoves = z.array(z.strictObject({ seq: z.number().int().nonnegative(), fromKey: orderKey, toKey: orderKey })).max(10_000);
 const arrivalRecord = z.number().int().nonnegative().nullable();
 
 export const OrderHistorySchema = z.strictObject({
@@ -244,10 +243,12 @@ export const MediaHoldIdSchema = z.string().regex(/^mh_[0-9a-f]{32}$/);
  * `seq` numbers the change among its workspace's changes (a counter the store keeps, taken before the change writes,
  * so it orders changes made in the same millisecond too). The store logs where each save, kit member and pick sits,
  * with its identity and `placedBy`, under the counter at each write (@stash/data row-instances.ts). Undo puts a row
- * back among the rows that were there right before `seq` and have not been reordered since (same identity and
- * `placedBy` as then), in their order then; rows added or reordered since follow the rows put back next to them. A
- * row put back on a board, in a kit or on a canvas needs `seq` and its `placedBy`: without them it is refused as
- * unsupported. A restored row never shares an order key (or `ord`) with a row undo did not write.
+ * back right after the last row there now, in the order now, that sat below it right before `seq` as the same row
+ * instance (or, for a row taken away and put back since, right before it was taken away, when the restored row was
+ * there then as it is put back); keys from different moments are never compared. Rows added since, and rows it cannot
+ * be compared with, keep their order and follow the rows put back next to them. A row put back on a board, in a kit
+ * or on a canvas needs `seq`, its identity and its `placedBy`: without them it is refused as unsupported. A restored
+ * row never shares an order key (or `ord`) with a row undo did not write.
  *
  * `deletedCanvases` is present when undo would put canvas picks back: the canvases of those picks that were already
  * soft-deleted when the change committed, each with its deletion stamp and restore count (empty when none was). Undo
@@ -284,17 +285,6 @@ export const StoreAgentChangeSchema = z.strictObject({
   arrivals: z.array(RowArrivalSchema).max(AGENT_CHANGE_ROWS_MAX * 2).optional(),
   orderHistory: z.array(OrderHistorySchema).max(AGENT_CHANGE_ROWS_MAX * 4).optional(),
   knownDependents: z.array(KnownDependentsSchema).max(AGENT_CHANGE_ROWS_MAX * 2).optional(),
-}).superRefine((c, ctx) => {
-  if (!c.orderHistory) return;
-  const seen = new Set<string>(), seq = c.seq;
-  c.orderHistory.forEach((e, i) => {
-    const row = `${e.entity}\u0000${e.rowKey}`;
-    if (seen.has(row)) ctx.addIssue({ code: "custom", path: ["orderHistory", i], message: "a put-back's order history lists each row once" });
-    seen.add(row);
-    if (seq !== undefined && [...e.moves, ...(e.after?.moves ?? [])].some((m) => m.seq > seq)) {
-      ctx.addIssue({ code: "custom", path: ["orderHistory", i], message: "a put-back's order history lists no key move numbered past the put-back itself" });
-    }
-  });
 });
 export type StoreAgentChange = z.infer<typeof StoreAgentChangeSchema>;
 
