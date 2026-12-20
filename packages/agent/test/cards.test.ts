@@ -2,9 +2,9 @@ import { addCard, createCanvasDoc, createSection, getCard, LOCAL, setLocked } fr
 import { cardRows } from "@stash/schema";
 import { describe, expect, it } from "vitest";
 import { TOOL_HANDLERS as H, type ToolContext } from "../src/tools";
-import { makeTestCtx, parseUntrusted as parse } from "./helpers";
+import { makeTestCtx, parseUntrusted as parse, UNDO_RECORD_ROUTES } from "./helpers";
 
-const ctxOf = (selected: string[] = [], canvas = createCanvasDoc()) => makeTestCtx({ canvas, selected }).ctx;
+const ctxOf = (selected: string[] = [], canvas = createCanvasDoc()) => makeTestCtx({ canvas, selected, routes: UNDO_RECORD_ROUTES }).ctx;
 const rows = (ctx: ToolContext, id: string) => cardRows(getCard(ctx.canvas!, id)!).map((r) => [r.text, r.done]);
 
 describe("agent card tools", () => {

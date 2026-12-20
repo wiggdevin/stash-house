@@ -1,10 +1,10 @@
-import { addShape, addText, agentPlaceItem, createFrame, FRAME_DUPLICATE_GAP, get, getFrame, joinMake, removeOwnNodes, setFrameMake, setLink, type OpOrigin } from "@stash/doc";
+import { addShape, addText, agentPlaceItem, createFrame, FRAME_DUPLICATE_GAP, get, getFrame, joinMake, setFrameMake, setLink, type OpOrigin } from "@stash/doc";
 import { APP_PRESET_IDS, MakeResponseSchema, framePreset, mediaUrl, type AppDevice } from "@stash/schema";
 import type { Doc } from "yjs";
-import { ToolError } from "../errors";
+import { CanvasWriteRefused, ToolError } from "../errors";
 import { untrusted } from "../untrusted";
 import type { ToolContext, ToolHandlers } from "../tools";
-import { call, editRefusal, flushOk, freeSpotRight, needCanvas, origin, post, refundMakerBudget, takeMakerBudget } from "./http";
+import { call, callMade, cleanupLeft, currentCanvas, editRefusal, flushOk, freeSpotRight, LinkChanged, linksOther, makeLeft, needCanvas, notFreshDraft, notMade, origin, post, refundMakerBudget, retake, takeBack, takeMakerBudget, unconfirmedRemoval } from "./http";
 
 type Names = "make_app_screens" | "link_screens";
 type Json = Record<string, any>;
@@ -31,21 +31,32 @@ function screenRow(doc: Doc, n: number, w: number, h: number, withCards: boolean
 
 export const handlers: Pick<ToolHandlers, Names> = {
   async make_app_screens(ctx, input) {
-    const { doc, canvasId } = needCanvas(ctx), preset = framePreset(input.presetId);
+    const { doc: start, canvasId } = needCanvas(ctx), preset = framePreset(input.presetId);
     if (!preset || preset.makeType !== "app-screen" || !(APP_PRESET_IDS as readonly string[]).includes(preset.id)) throw new ToolError("use app-iphone, app-android, app-tablet or app-desktop");
     const screens = input.screens, device = preset.id.slice(4) as AppDevice, cards = screens.filter((s) => s.referenceItemId).length;
     const taken = screens.length * (1 + (device === "desktop" ? 0 : STATUS_BAR_NODES)) + cards;
     takeMakerBudget(ctx, "nodes", taken);
     const refs = new Map<string, Json>();
-    try { for (const id of new Set(screens.flatMap((s) => (s.referenceItemId ? [s.referenceItemId] : [])))) refs.set(id, (await call(ctx, `/items/${encodeURIComponent(id)}?use=make`)).item as Json); }
-    catch (e) { refundMakerBudget(ctx, "nodes", taken); throw e; }
+    // each write goes to the copy current at that moment: a refused write elsewhere can reload it while this waits
+    let doc: Doc;
+    try {
+      for (const id of new Set(screens.flatMap((s) => (s.referenceItemId ? [s.referenceItemId] : [])))) refs.set(id, (await call(ctx, `/items/${encodeURIComponent(id)}?use=make`)).item as Json);
+      doc = await retake(ctx, start, []);
+    } catch (e) { refundMakerBudget(ctx, "nodes", taken); throw e; }
     const o = origin(ctx), { width: w, height: h } = preset, at = screenRow(doc, screens.length, w, h, cards > 0);
     const frameIds: string[] = [], cardIds: string[] = [];
-    let makeId: string | null = null;
+    let makeId: string | null = null, ownMake = false;
     try {
       frameIds.push(createFrame(doc, { makeType: "app-screen", presetId: preset.id, x: at[0]!.x, y: at[0]!.y, name: screens[0]!.name, background: "#ffffff" }, o));
-      const { make } = MakeResponseSchema.parse(await call(ctx, "/makes", post({ canvasId, frameId: frameIds[0], makeType: "app-screen", title: input.title.slice(0, 200) })));
-      makeId = make.id;
+      const created = await callMade(ctx, "/makes", post({ canvasId, frameId: frameIds[0], makeType: "app-screen", title: input.title.slice(0, 200) }));
+      const { make } = MakeResponseSchema.parse(created.body);
+      makeId = make.id; ownMake = created.made;
+      // a make the web API already had for the new screen (answered 200) was made by someone else meanwhile: this call
+      // joins its screens to it only when it is still a fresh draft of this screen
+      const taken = created.made ? null : notFreshDraft(make, { canvasId, frameId: frameIds[0]!, makeType: "app-screen" });
+      if (taken) throw new ToolError(`${taken}, so this call left it as it is`);
+      // the first screen must still link no make: another link is someone else's change, left as it is
+      doc = await retake(ctx, doc, [frameIds[0]!], { [frameIds[0]!]: [null, make.id] });
       setFrameMake(doc, frameIds[0]!, make.id, o);
       const out: { page: number; frameId: string; name: string; statusBar: string[]; referenceNodeId: string | null }[] = [];
       doc.transact(() => {
@@ -63,12 +74,24 @@ export const handlers: Pick<ToolHandlers, Names> = {
           out.push({ page: i, frameId, name: s.name, statusBar, referenceNodeId });
         });
       }, o);
-      await ctx.flush?.();
+      await ctx.flush?.(doc);
       return untrusted({ makeId: make.id, frameIds, device, size: `${w}x${h}`, screens: out, next: "Fill each screen with add_elements (its shapes and texts in one or two calls), add_layer or layout_frame (keep clear of the status bar), then link buttons to screens with link_screens." });
-    } catch (e) {
-      const gone = !removeOwnNodes(doc, [...cardIds, ...frameIds], o).refused.length, synced = await flushOk(ctx);
-      if (gone && synced) refundMakerBudget(ctx, "nodes", taken);
-      if (synced && makeId) await ctx.api(`/makes/${encodeURIComponent(makeId)}`, { method: "DELETE" }).catch(() => undefined);
+    } catch (err) {
+      // undone on the canvas as the sync server holds it now (a person may have locked, moved or deleted a screen
+      // meanwhile): a node missing from a copy reloaded since is not on the canvas, and a screen that now links another
+      // make, or a screen or card someone else changed, is theirs, and stays with their change (takeBack)
+      const now = await currentCanvas(ctx).catch(() => needCanvas(ctx).doc), other = frameIds.filter((id) => linksOther(now, id, makeId));
+      // a write the sync server refused while a screen now links another make: a person linked it right after this
+      // call's last check, and the server refused the write that rested on that check, so the call stops for that change
+      const e = other.length && err instanceof CanvasWriteRefused ? new LinkChanged(other[0]!, getFrame(now, other[0]!)?.makeId ?? null) : err;
+      // a screen this call wrote only to a copy dropped since never reached the canvas, so a node there with its id is not this call's
+      const made = [...cardIds, ...frameIds].filter((id) => now === doc || get(now, "artboards", id));
+      const { removed, left } = takeBack(ctx, now, made, makeId), synced = await flushOk(ctx, now);
+      if (!left.length && synced) refundMakerBudget(ctx, "nodes", taken);
+      if (removed.length && !synced) left.push(unconfirmedRemoval(removed));
+      // a run's cleanup never deletes a make (makeLeft); one the web API already had for the screen is not this call's
+      if (makeId) left.push(ownMake ? makeLeft(now, makeId, synced) : notMade(makeId));
+      if (left.length) throw cleanupLeft(e, "The app screens could not be made.", ...left);
       throw e;
     }
   },
@@ -88,7 +111,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
       if (to.locked || from.locked) throw new ToolError("a locked screen cannot change");
     }
     doc.transact(() => { for (const { nodeId, toFrameId } of input.links) setLink(doc, nodeId, toFrameId, o); }, o);
-    await ctx.flush?.();
+    await ctx.flush?.(doc);
     return untrusted({ linked: input.links.map(({ nodeId, toFrameId }) => ({ nodeId, toFrameId })) });
   },
 };

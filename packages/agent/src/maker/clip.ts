@@ -1,17 +1,25 @@
-import { addLayer, createFrame, findFreeCentre, PLACEMENT_GAP, removeOwnNodes, setFrameMake } from "@stash/doc";
+import { addLayer, createFrame, findFreeCentre, getFrame, PLACEMENT_GAP, setFrameMake } from "@stash/doc";
 import { ClipTimelineSchema, clipLayout, framePreset, type ApplyRecipeResponse, type ClipStateResponse, type Make, type MediaRef, type RenderStateResponse } from "@stash/schema";
-import { ToolError } from "../errors";
+import { CanvasWriteRefused, ToolError } from "../errors";
 import { untrusted } from "../untrusted";
 import type { ToolContext, ToolHandlers } from "../tools";
-import { call, editRefusal, flushOk, jsonInit, needCanvas, origin, pollRender, post, refundMakerBudget, takeMakerBudget } from "./http";
+import { call, callMade, cleanupLeft, currentCanvas, editRefusal, flushOk, jsonInit, LinkChanged, linksOther, makeLeft, needCanvas, notFreshDraft, notMade, origin, pollRender, post, refundMakerBudget, retake, takeBack, takeMakerBudget, unconfirmedRemoval } from "./http";
 
 type Names = "make_clip" | "render_clip" | "apply_recipe";
 type Json = Record<string, any>;
+/**
+ * The clip make `makeId`, once its frame, read on the canvas as the sync server holds it after the web API answered, is
+ * this run's or the person's choice and still links this make: a frame a person or another call relinked shows another
+ * make now, so rendering or changing this one would not change what the frame shows.
+ */
 async function editableClip(ctx: ToolContext, makeId: string): Promise<ClipStateResponse> {
-  const { doc } = needCanvas(ctx), state = await call<ClipStateResponse>(ctx, `/makes/${encodeURIComponent(makeId)}/clip`);
+  needCanvas(ctx);
+  const state = await call<ClipStateResponse>(ctx, `/makes/${encodeURIComponent(makeId)}/clip`);
   if (ctx.config.scope.type === "canvas" && state.make.canvasId !== ctx.config.scope.canvasId) throw new ToolError("that make belongs to another canvas");
-  const why = editRefusal(ctx, doc, state.make.frameId);
+  const doc = await currentCanvas(ctx), frameId = state.make.frameId, why = editRefusal(ctx, doc, frameId);
   if (why) throw new ToolError(`${why}. Work only on clips you made or the user selected.`);
+  const linked = getFrame(doc, frameId)?.makeId ?? null;
+  if (linked !== makeId) throw new ToolError(`frame ${frameId} links ${linked ? `make ${linked}` : "no make"} now, not make ${makeId}: someone relinked it, so this call left both makes as they are; work on the make the frame links now`);
   return state;
 }
 function posterOf(item: Json): { ref: MediaRef; kind: string } | null {
@@ -30,7 +38,7 @@ const leftRunning = new WeakMap<object, Map<string, string>>();
 
 export const handlers: Pick<ToolHandlers, Names> = {
   async make_clip(ctx, input) {
-    const { doc, canvasId } = needCanvas(ctx), preset = framePreset(input.presetId);
+    const { canvasId } = needCanvas(ctx), preset = framePreset(input.presetId);
     if (!preset || preset.makeType !== "clip") throw new ToolError("use clip-wide, clip-vertical or clip-square");
     const parsed = ClipTimelineSchema.safeParse({
       width: preset.width, height: preset.height, fps: 30, background: "#0e0e0e",
@@ -39,22 +47,41 @@ export const handlers: Pick<ToolHandlers, Names> = {
     });
     if (!parsed.success) throw new ToolError(`the timeline is not valid: ${parsed.error.issues[0]?.message ?? "bad input"}`);
     const timeline = parsed.data, title = input.title ?? "Clip", first = await call<{ item: Json }>(ctx, `/items/${encodeURIComponent(timeline.segments[0]!.itemId)}`).catch(() => null);
+    // each write goes to the copy current at that moment: a refused write elsewhere can reload it while this waits
+    let doc = await retake(ctx, needCanvas(ctx).doc, []);
     takeMakerBudget(ctx, "nodes", 2);
     const at = findFreeCentre(doc, { near: { x: 0, y: 0 }, width: preset.width, height: preset.height, gap: PLACEMENT_GAP });
     const frameId = createFrame(doc, { makeType: "clip", presetId: preset.id, name: title, x: at.x, y: at.y }, origin(ctx));
-    let makeId: string | null = null;
+    let makeId: string | null = null, ownMake = false;
     try {
-      const { make } = await call<{ make: Make }>(ctx, "/makes", post({ canvasId, frameId, makeType: "clip", title }));
-      makeId = make.id;
+      const { body: { make }, made: madeHere } = await callMade<{ make: Make }>(ctx, "/makes", post({ canvasId, frameId, makeType: "clip", title }));
+      makeId = make.id; ownMake = madeHere;
+      // a make the web API already had for the new frame (answered 200, not 201) was made by someone else meanwhile: this
+      // call writes to it only when it is still a fresh draft of this frame, never over someone's timeline
+      const taken = madeHere ? null : notFreshDraft(make, { canvasId, frameId, makeType: "clip" });
+      if (taken) throw new ToolError(`${taken}, so this call left it as it is`);
+      // the frame must still link no make, then this call's: anything else is someone else's change, left as it is
+      doc = await retake(ctx, doc, [frameId], { [frameId]: [null, make.id] });
       setFrameMake(doc, frameId, make.id, origin(ctx));
       const state = await call<ClipStateResponse>(ctx, `/makes/${make.id}/clip`, jsonInit("PUT", { rev: make.rev, timeline })), poster = first ? posterOf(first.item) : null;
+      doc = await retake(ctx, doc, [frameId], { [frameId]: make.id });
       if (poster) addLayer(doc, { frameId, width: preset.width, height: preset.height, itemId: timeline.segments[0]!.itemId, itemKind: poster.kind as never, part: null, media: poster.ref, mediaKind: "image", item: first!.item as never, fit: "cover", role: "background", name: "Clip poster" }, origin(ctx));
-      await ctx.flush?.();
+      await ctx.flush?.(doc);
       return untrusted({ ...timelineOut(state), next: "Call render_clip with this makeId to make the MP4." });
-    } catch (e) {
-      const gone = removeOwnNodes(doc, [frameId], origin(ctx)).removed.includes(frameId), synced = await flushOk(ctx);
-      if (gone && synced) refundMakerBudget(ctx, "nodes", 2);
-      if (synced && makeId) await ctx.api(`/makes/${encodeURIComponent(makeId)}`, { method: "DELETE" }).catch(() => undefined);
+    } catch (err) {
+      // undone on the canvas as the sync server holds it now (a person may have locked, moved or deleted the frame
+      // meanwhile): a frame missing there is not on the canvas, and one that now links another make, or that someone
+      // else changed, is theirs, and stays with their change (takeBack)
+      const now = await currentCanvas(ctx).catch(() => needCanvas(ctx).doc), other = linksOther(now, frameId, makeId);
+      // a write the sync server refused while the frame now links another make: a person linked it right after this
+      // call's last check, and the server refused the write that rested on that check, so the call stops for that change
+      const e = other && err instanceof CanvasWriteRefused ? new LinkChanged(frameId, getFrame(now, frameId)?.makeId ?? null) : err;
+      const { removed, left } = takeBack(ctx, now, [frameId], makeId), synced = await flushOk(ctx, now);
+      if (!left.length && synced) refundMakerBudget(ctx, "nodes", 2);
+      if (removed.length && !synced) left.push(unconfirmedRemoval(removed, "frame"));
+      // a run's cleanup never deletes a make (makeLeft); one the web API already had for the frame is not this call's
+      if (makeId) left.push(ownMake ? makeLeft(now, makeId, synced) : notMade(makeId));
+      if (left.length) throw cleanupLeft(e, "The clip could not be made.", ...left);
       throw e;
     }
   },

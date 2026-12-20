@@ -1,14 +1,17 @@
-import { addCard, addCardRow, agentCreateSection, agentPlaceItem, cardView, explode, frameChildren, generationTarget, getCard, getFrame, getNodeSnapshots, groupAbove, groupMemberIds, listCards, listFrames, listGroups, listItemNodes, listLivePanels, moveBy, obstacles, placedSize, PLACEMENT_GAP, referenceTargetProblem, removeCardRow, removeNodesAutonomously, removeOwnNodes, renameGroup, resizeNode, root, setCardFields, setCardRow, setGroup, setGroupProblem, setReference, type NodeSnapshot, type OpOrigin, type ReferencePatch } from "@stash/doc";
-import { frictionInstructions, MAKER_RUN_CAPS, MOTION_DEFAULTS, REFERENCE_NOTE_MAX, REFERENCE_ROLES, REFERENCE_RULE, type AgentToolInput, type AgentToolName, type CanvasItemNode, type GenJob } from "@stash/schema";
+import { addCard, addCardRow, agentCreateSection, agentPlaceItem, cardView, explode, frameChildren, generationTarget, getCard, getFrame, groupAbove, groupMemberIds, listCards, listFrames, listGroups, listItemNodes, listLivePanels, moveBy, obstacles, placedSize, PLACEMENT_GAP, referenceTargetProblem, removeCardRow, nodeRemovalInverseProblem, previewRestoreRemovedNodes, removeNodesAutonomously, renameGroup, resizeNode, root, setCardFields, setCardRow, setGroup, setGroupProblem, setReference, strandedByRemoval, type LayerSourceItem, type NodeRemovalInverse, type OpOrigin, type ReferencePatch, type UpdateCheckOptions } from "@stash/doc";
+import { frictionInstructions, MAKER_RUN_CAPS, mediaUrl, MOTION_DEFAULTS, REFERENCE_NOTE_MAX, REFERENCE_ROLES, REFERENCE_RULE, type AgentToolInput, type AgentToolName, type CanvasItemNode, type GenJob } from "@stash/schema";
 import * as Y from "yjs";
 import type { Doc } from "yjs";
 import { appGuide } from "./app-guide";
+import { inCanvasOrder } from "./canvas-order";
+import type { ResearchMemory } from "./research-provenance";
 import type { AgentMcpConfig } from "./config";
-import { ToolError } from "./errors";
+import { CanvasWriteRefused, ToolError } from "./errors";
 import * as makerApp from "./maker/app";
 import * as makerBrand from "./maker/brand";
 import * as makerCanvas from "./maker/canvas";
 import * as makerClip from "./maker/clip";
+import { clipError } from "./place-outcomes";
 import { allowNonGrow, apiFetch, assertEditableIds, editRefusal, flushed, MAX_VIEW_CALLS, mediaOut, needCanvas as needCanvasPair, origin, post, refundMakerBudget, takeMakerBudget } from "./maker/http";
 import * as makerLibrary from "./maker/library";
 import * as makerMotion from "./maker/motion";
@@ -17,10 +20,12 @@ import * as makerStoryboard from "./maker/storyboard";
 import * as makerWeb from "./maker/web";
 import type { CanvasPeerManager } from "./peer-manager";
 import { bandOf, placeInBand } from "./placement";
+import { cancelRemoval, clientsOf, confirmDirectRemoval, hasUnsettled, keepUnsettled, removalLimit, serverHolds, settleRemovals, unsyncedError } from "./removal-budget";
 import { isOutsideAgent, isOwnerAutonomous, runWithCanvasCap } from "./room";
 import { notViewed, notViewedFields, recordSeen, resolvedSelection, viewable } from "./seen";
 import { reportFriction, withTelemetry, type ToolLog } from "./telemetry";
 import { UNTRUSTED_PREFIX, untrusted } from "./untrusted";
+import { withWriteMarks } from "./write-marks";
 import * as workspaceTools from "./workspace-tools";
 
 export { MAX_VIEW_CALLS, mediaOut, refundMakerBudget, takeMakerBudget, ToolError, UNTRUSTED_PREFIX, untrusted };
@@ -30,10 +35,26 @@ export interface ToolContext {
   canvas: Doc | null;
   peerManager?: CanvasPeerManager;
   workspaceId?: string;
-  flush?: () => Promise<void>;
+  /**
+   * Waits for the sync server to confirm the canvas. Pass `written`, the copy a call wrote to, to confirm that exact copy:
+   * when a reload replaced it, the answer is read from the reloaded copy (peer.ts confirm), so a write made to a copy the
+   * peer dropped is reported as not on the canvas rather than confirmed by the new copy's sync.
+   */
+  flush?: (written?: Doc) => Promise<void>;
   ready?: () => Promise<void>;
+  /**
+   * Waits until the current canvas copy (`canvas`) holds everything the sync server holds now (CanvasPeer.latest): a
+   * call that must know what other writers stored with its own writes reads the canvas after this.
+   */
+  latest?: () => Promise<void>;
+  /**
+   * The canvas peer's exact write (peer.ts applyExact): applies `update` to `doc`, the current canvas copy, as one update
+   * message the sync server refuses whole when the nodes it removes changed there first. Without it the update is
+   * applied as is.
+   */
+  applyExact?: (doc: Doc, update: Uint8Array, origin: unknown) => void;
   viewSignal?: AbortSignal;
-  budget: { telemetry?: ToolLog; generations: number; removals: number; views?: number; siteViews?: number; reviewSites?: Map<string, string>; seen?: Set<string>; partialMotion?: Map<string, { itemId: string; part: string | null; coverage: string; resumeAtMs?: number; lastFrameMs?: number }>; viewing?: Set<string>; tried?: Set<string>; selection?: { ids: string[]; unreadable: number }; maker?: Partial<Record<keyof typeof MAKER_RUN_CAPS, number>> };
+  budget: { telemetry?: ToolLog; generations: number; removals: number; views?: number; siteViews?: number; reviewSites?: Map<string, string>; seen?: Set<string>; partialMotion?: Map<string, { itemId: string; part: string | null; coverage: string; resumeAtMs?: number; lastFrameMs?: number }>; viewing?: Set<string>; tried?: Set<string>; selection?: { ids: string[]; unreadable: number }; maker?: Partial<Record<keyof typeof MAKER_RUN_CAPS, number>>; research?: ResearchMemory };
   jobs?: Set<string>;
 }
 type ToolHandler<N extends AgentToolName> = (ctx: ToolContext, input: AgentToolInput<N>) => Promise<unknown>;
@@ -54,6 +75,31 @@ const mapJson = (doc: Doc, bag: "artboards" | "sections", id: string) => (root(d
 const artGet = (doc: Doc, id: string, key: string) => (root(doc, "artboards").get(id) as { get(k: string): unknown } | undefined)?.get(key);
 const allowShrink = (shrinking: boolean) => ({ kind: "cards" as const, allowOverCap: ({ result, beforeBytes, afterBytes }: { result: unknown; beforeBytes: number; afterBytes: number }) => !result || afterBytes <= beforeBytes || (shrinking && afterBytes <= beforeBytes + 64) });
 const needCanvas = (ctx: ToolContext): Doc => needCanvasPair(ctx).doc;
+const RECORD_ERROR_MAX = 300;
+/**
+ * The Yjs clocks one recorded removal writes under its own writer id (see rehearseRemoval). The canvas holds the
+ * removal exactly when its state vector reaches them, and no other write ever does, so the undo route restores a
+ * recorded removal only when the canvas holds them: a removal that was recorded but never applied is never undone.
+ */
+type RemovalClocks = Record<string, number>;
+type RecordAnswer = { refusal: string } | { refusal: null; changeId: number | null };
+/** Records a canvas removal on this run's undo list (POST /agent/undo) before the canvas changes. */
+async function recordRemoval(ctx: ToolContext, inverse: NodeRemovalInverse, clocks: RemovalClocks): Promise<RecordAnswer> {
+  if (ctx.config.scope.type !== "canvas") return { refusal: "not a canvas conversation" };
+  const n = inverse.removed.length;
+  let res: Response;
+  try {
+    res = await ctx.api("/agent/undo", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-stash-agent-run": ctx.config.runId },
+      body: JSON.stringify({ record: { action: "remove_nodes", canvasId: ctx.config.scope.canvasId, inverse, clocks, label: `Removed ${n} node${n === 1 ? "" : "s"}` } }),
+    });
+  } catch { return { refusal: "the Stash House web API is not reachable" }; }
+  const body: any = await res.json().catch(() => null);
+  if (res.ok && body?.recorded === true) return { refusal: null, changeId: Number.isSafeInteger(body.changeId) && body.changeId >= 1 ? body.changeId : null };
+  const why = typeof body?.error === "string" ? body.error.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, RECORD_ERROR_MAX) : "";
+  return { refusal: `${why || "the undo record was refused"}; HTTP ${res.status}` };
+}
 
 function clipDeep(value: unknown, maxString = 4000, maxArray = 100, depth = 0): unknown {
   if (depth > 12) return null;
@@ -218,7 +264,7 @@ const assertEditable = (ctx: ToolContext, doc: Doc, ids: readonly string[], inPl
   assertEditableIds(ctx, doc, ids, "Edit only nodes you placed or the user selected.", inPlace && ctx.config.mode !== "google" ? { grantFrameIds: ctx.config.grantFrameIds ?? [] } : {});
 const nodeExists = (doc: Doc, id: string) => root(doc, "artboards").has(id) || root(doc, "sections").has(id);
 function assertSectionParent(ctx: ToolContext, doc: Doc, parentId: string | null | undefined): void {
-  if (!parentId) return;
+  if (parentId === undefined || parentId === null) return;
   if (!root(doc, "sections").has(parentId)) throw new ToolError(`section ${parentId} not found`);
   assertEditable(ctx, doc, [parentId]);
 }
@@ -306,7 +352,235 @@ async function similarTo(ctx: ToolContext, seedId: string, limit: number | undef
   return untrusted({ similarTo: seedId, total: page.pageInfo?.total ?? page.items.length, items: page.items.map((s) => ({ ...searchRowOut(s), reasons: reasonsOf(s.id) })), nextCursor: null });
 }
 
-export const TOOL_HANDLERS: ToolHandlers = withTelemetry({
+/**
+ * Why a removal's undo would not work on the canvas the removal leaves behind, checked on a scratch copy before the
+ * live canvas changes: the record must pass the undo route's own check after a JSON round trip, and restoring it right
+ * after the removal must be possible, through the same gate the undo route plans its restore with (RestoreGate). null
+ * when it is.
+ */
+function undoProblem(after: Doc, inverse: NodeRemovalInverse, gate: UpdateCheckOptions): string | null {
+  const stored: unknown = JSON.parse(JSON.stringify(inverse));
+  const invalid = nodeRemovalInverseProblem(stored);
+  if (invalid) return clipError(invalid);
+  const back = previewRestoreRemovedNodes(after, stored as NodeRemovalInverse, { gate });
+  if (back.status === "ready") return null;
+  if (back.status === "already-restored") return "the removal record would restore nothing";
+  const listed = back.conflicts.slice(0, 3).map((c) => `${c.code} ${c.id}${c.code === "rejected" ? `: ${c.detail.replace(/^(?:artboards|sections)\/[^:]*:\s*/, "")}` : ""}`.slice(0, 160)).join("; ");
+  // a node left inside a removed node (an item placed on a card, or a part on that item) blocks the undo
+  const inside = back.conflicts.some((c) => c.code === "member-joined")
+    ? "; a node inside one of these is not removed with it, so add it to nodeIds to remove them together"
+    : "";
+  // the undo route puts a node back only when its library item is there: a deleted item, or a generation not saved yet
+  const missing = back.conflicts.some((c) => c.code === "rejected" && /item not found or wrong kind|font item not found|item behind this layer|item reference/.test(c.detail))
+    ? "; a node whose library item is gone or not made yet (a generation still running) cannot be put back, so it is left in place"
+    : "";
+  const legacy = back.conflicts.some((c) => c.code === "rejected" && /subdocument not registered/.test(c.detail))
+    ? "; a node with a legacy body is put back only when its body is registered for this canvas, which this agent cannot check, so it is left in place"
+    : "";
+  return `${listed}${inside}${missing}${legacy}`;
+}
+/**
+ * No route tells this agent whether a legacy body (a node's subdocGuid) is registered for this canvas: the undo route
+ * and the sync server check it in the identity store. So none counts as registered here, and a removal whose undo
+ * would put one back cannot be proven undoable and is refused, registered or not.
+ */
+const NO_SUBDOC: NonNullable<UpdateCheckOptions["subdocExists"]> = () => false;
+/**
+ * The undo route's restore gate (apps/web agent/undo canvas.ts canvasRestoreGate, which mirrors the sync server's):
+ * every library item a restored node shows must exist with the node's kind, and a cached cover must be the item's own
+ * cover under this workspace's media path. Items come from the library ahead of the synchronous check; an item the
+ * check asks for that was not read yet is noted in `missed`, read, and the check runs again.
+ */
+interface RestoreGate { gate: UpdateCheckOptions; items: Map<string, LayerSourceItem | null>; missed: Set<string> }
+const RESTORE_ITEM_READS_MAX = 500;
+function restoreGate(ctx: ToolContext): RestoreGate {
+  const probe = mediaUrl({ root: "store", path: "p" }, ctx.workspaceId ? { workspaceId: ctx.workspaceId } : undefined, ctx.config.mode);
+  const items = new Map<string, LayerSourceItem | null>(), missed = new Set<string>();
+  return {
+    items, missed,
+    gate: {
+      resolveItem: (id) => { if (items.has(id)) return items.get(id)!; missed.add(id); return null; },
+      // the prefix the agent writes covers under (cardDrawOf): /w/<workspaceId> in Google mode, none in open mode
+      mediaPathPrefix: probe.slice(0, probe.length - "/media/store/p".length),
+      subdocExists: NO_SUBDOC,
+    },
+  };
+}
+/** The library items the restore of `inverse` shows: every item and layer node it puts back, and their fonts. */
+function restoreItemIds(inverse: NodeRemovalInverse): string[] {
+  const ids = new Set<string>();
+  for (const n of inverse.nodes) {
+    if (n.map !== "artboards") continue;
+    if ((n.data.type === "item" || n.data.type === "layer") && typeof n.data.itemId === "string") ids.add(n.data.itemId);
+    if (typeof n.data.fontItemId === "string") ids.add(n.data.fontItemId);
+  }
+  return [...ids];
+}
+/** Reads items into the gate: 404 is an item that is not there; any other failure means the undo cannot be checked. */
+async function readRestoreItems(ctx: ToolContext, rg: RestoreGate, ids: readonly string[]): Promise<void> {
+  const todo = ids.filter((id) => !rg.items.has(id));
+  if (rg.items.size + todo.length > RESTORE_ITEM_READS_MAX) throw new ToolError(`nothing was removed: the removal's undo needs more than ${RESTORE_ITEM_READS_MAX} library items checked; remove fewer nodes at once`);
+  for (let i = 0; i < todo.length; i += 8) {
+    await Promise.all(todo.slice(i, i + 8).map(async (id) => {
+      const res = await apiFetch(ctx, `/items/${encodeURIComponent(id)}`);
+      if (res.status === 404) { rg.items.set(id, null); return; }
+      const body = (await res.json().catch(() => null)) as { item?: LayerSourceItem } | null;
+      if (!res.ok || !body?.item || typeof body.item.kind !== "string") {
+        throw new ToolError(`nothing was removed: the removal's undo could not be checked (item ${id.slice(0, 100)} could not be read: HTTP ${res.status}); try again`);
+      }
+      rg.items.set(id, body.item);
+    }));
+  }
+  rg.missed.clear();
+}
+type Removal = ReturnType<typeof removeNodesAutonomously>;
+type Rehearsal = { dry: Removal; undo: string | null; writer: number; clock: number; update: Uint8Array | null };
+/** A Yjs client id that has never written to this canvas, for one removal's writes only. */
+function freshWriter(doc: Doc): number {
+  const used = clientsOf(doc);
+  for (;;) {
+    const id = crypto.getRandomValues(new Uint32Array(1))[0]!;
+    if (!used.has(id) && id !== doc.clientID) return id;
+  }
+}
+/**
+ * What a removal would do, rehearsed on a scratch copy written by `writer`: the live canvas is not touched. Returns the
+ * clock the removal brings that writer to, and the exact update, which applied to the live canvas in the same turn
+ * is that removal.
+ */
+function rehearseRemoval(doc: Doc, doRemove: (target: Doc) => Removal, gate: UpdateCheckOptions | null, writer: number): Rehearsal {
+  const probe = new Y.Doc();
+  probe.clientID = writer;
+  try {
+    Y.applyUpdate(probe, Y.encodeStateAsUpdate(doc));
+    const updates: Uint8Array[] = [];
+    probe.on("update", (u: Uint8Array) => { updates.push(u); });
+    const dry = doRemove(probe);
+    // Yjs gives a doc a new id when a remote update already used it; the writer's clock only counts if it kept the id
+    const clock = probe.clientID === writer ? clientsOf(probe).get(writer) ?? 0 : 0;
+    return {
+      dry,
+      undo: gate && dry.removed.length ? undoProblem(probe, dry.inverse, gate) : null,
+      writer,
+      clock,
+      update: updates.length ? Y.mergeUpdates(updates) : null,
+    };
+  } finally { probe.destroy(); }
+}
+
+/**
+ * remove_nodes for one call, run in canvas order (canvas-order.ts). For an in-app run the undo record lands before the
+ * canvas changes, and it becomes undoable only through evidence on the canvas that this agent removed the nodes:
+ * - the removal is rehearsed on a scratch copy written under a fresh Yjs client id that nothing else ever uses;
+ * - its record carries the clocks that writer reaches (RemovalClocks), and is sent before anything changes;
+ * - once the record is accepted, the removal is rehearsed again in the same turn under the same writer, and only if it
+ *   still matches is that exact rehearsal applied to the live canvas.
+ * A refused or unanswered record, a peer edit while it was in flight, or a run that stops before the write leaves the
+ * canvas as it was and that writer unused, so the canvas never holds the record's clocks and undo restores nothing
+ * from it. A removal that reached the canvas holds them, even when the run stops before it hears back.
+ */
+async function removeNodesRecorded(ctx: ToolContext, doc: Doc, nodeIds: string[]) {
+  const left = ctx.config.maxRemovals - ctx.budget.removals, autonomous = isOwnerAutonomous(ctx), me = origin(ctx);
+  if (nodeIds.length > left) throw new ToolError(removalLimit(ctx, left));
+  // @stash/doc refuses an id whose removal would leave another node pointing at a deleted one; name what it holds
+  const stranding = strandedByRemoval(doc, nodeIds);
+  if (stranding.length) {
+    const held = stranding.slice(0, 3).map((s) => `${s.id} holds ${s.stranded.slice(0, 3).join(", ")}${s.stranded.length > 3 ? ` and ${s.stranded.length - 3} more` : ""}`.slice(0, 200)).join("; ");
+    throw new ToolError(`nothing was removed: ${held}; a node inside one of these is not removed with it, so add it to nodeIds to remove them together`);
+  }
+  // One rule set for both paths: ownership unless the owner granted autonomy, and nothing locked. The result
+  // carries the JSON inverse that undo restores from, also after a restart.
+  const doRemove = (target: Doc) => removeNodesAutonomously(target, nodeIds, me, { ownerAutonomy: autonomous });
+  // A paired outside agent has no run to hold receipts: it removes at once and keeps the inverse in its result only.
+  const recorded = !isOutsideAgent(ctx);
+  const writer = freshWriter(doc);
+  // first without the library: a removal whose undo fails on the canvas alone, or would put back a legacy body, is
+  // refused before anything is read
+  const first = rehearseRemoval(doc, doRemove, recorded ? { subdocExists: NO_SUBDOC } : null, writer);
+  const n = first.dry.removed.length + first.dry.cascaded.length;
+  if (n > left) throw new ToolError(`${removalLimit(ctx, left)}; these ids take ${n} with their layers and attached parts`);
+  const result = (out: Removal, withRecord: boolean) => ({
+    removed: out.removed,
+    refused: out.refused,
+    cascaded: out.cascaded,
+    snapshotCount: out.snapshots.length,
+    snapshotIds: out.snapshots.map((s) => s.id),
+    ...(withRecord ? { undoRecorded: true } : {}),
+    note: out.refused.length
+      ? autonomous
+        ? "refused: not found, locked, with a locked attached part or layer, or holding a node that is not removed with it"
+        : "refused: not found, locked, with a locked attached part, not created by this agent, or holding a node that is not removed with it"
+      : undefined,
+  });
+  if (!recorded || !first.dry.removed.length) {
+    // written straight to the canvas: charged only while the server may hold it (confirmDirectRemoval)
+    const before = clientsOf(doc).get(doc.clientID) ?? 0, out = doRemove(doc);
+    return confirmDirectRemoval(ctx, doc, before, out.removed.length + out.cascaded.length, result(out, false));
+  }
+  // a recorded removal must be one its undo can restore, and one the canvas can show it applied, or it is refused
+  // here with nothing changed
+  if (first.undo) throw new ToolError(`nothing was removed: the removal could not be undone (${first.undo})`);
+  // Reserved before the first await, so a call that starts while this one waits sees it.
+  ctx.budget.removals += n;
+  const refund = () => { ctx.budget.removals = Math.max(0, ctx.budget.removals - n); };
+  // The undo route restores through a gate that needs the library items the removed nodes show (restoreGate): read
+  // them, then rehearse again with that gate, so a removal its undo would refuse is refused now, before any write.
+  const rg = restoreGate(ctx);
+  let checked: Rehearsal;
+  try {
+    await readRestoreItems(ctx, rg, restoreItemIds(first.dry.inverse));
+    checked = rehearseRemoval(doc, doRemove, rg.gate, writer);
+    for (let pass = 0; rg.missed.size && pass < 2; pass++) {
+      await readRestoreItems(ctx, rg, [...rg.missed]);
+      checked = rehearseRemoval(doc, doRemove, rg.gate, writer);
+    }
+  } catch (e) { refund(); throw e; }
+  if (rg.missed.size) { refund(); throw new ToolError("nothing was removed: the removal's undo could not be checked (the nodes kept changing while their library items were read); look at them again before you remove them"); }
+  const { dry, undo, clock } = checked;
+  if (dry.inverse.sum !== first.dry.inverse.sum) {
+    refund();
+    throw new ToolError("nothing was removed: these nodes changed on the canvas while the removal was being checked, so they were left as they are; look at them again before you remove them");
+  }
+  if (undo) { refund(); throw new ToolError(`nothing was removed: the removal could not be undone (${undo})`); }
+  if (clock < 1) { refund(); throw new ToolError("nothing was removed: the removal could not be undone (it writes nothing the canvas can show it applied)"); }
+  const answer = await recordRemoval(ctx, dry.inverse, { [String(writer)]: clock });
+  if (answer.refusal !== null) { refund(); throw new ToolError(`nothing was removed: the removal could not be recorded for undo (${answer.refusal})`); }
+  // The record is accepted. The removal applied now must be the one it records: rehearsed again in this turn under
+  // the same writer, so a peer edit to these nodes while the record was in flight leaves them in place rather than
+  // remove something else, and the clocks the record carries are the ones this write reaches.
+  const now = rehearseRemoval(doc, doRemove, null, writer);
+  if (now.dry.inverse.sum !== dry.inverse.sum || now.clock !== clock || !now.update) {
+    refund();
+    await cancelRemoval(ctx, answer.changeId);
+    throw new ToolError("nothing was removed: these nodes changed on the canvas while the removal was being recorded, so they were left as they are; look at them again before you remove them");
+  }
+  const notRemoved = async (why: string) => {
+    refund();
+    await cancelRemoval(ctx, answer.changeId);
+    return new ToolError(`nothing was removed: ${why}`);
+  };
+  try {
+    if (ctx.applyExact) ctx.applyExact(doc, now.update, me);
+    else Y.applyUpdate(doc, now.update, me);
+  } catch (e) { throw await notRemoved(`${unsyncedError(e)}; try again`); }
+  try { await ctx.flush?.(); } catch (e) {
+    if (e instanceof CanvasWriteRefused) {
+      // The sync server refused a write of this run, or the connection dropped first. Whether this removal reached the
+      // canvas is read from the server's own copy, reloaded: only there does the writer's clock show it applied.
+      const reached = await serverHolds(ctx, writer, clock);
+      if (reached === false) throw await notRemoved(e.message);
+      if (reached === true) return result(now.dry, true);
+    }
+    // Neither confirmed nor refused yet, so the removal may still be stored or refused. Its charge and its record stay,
+    // and the next remove_nodes settles both from the server's copy before it counts the budget (settleRemovals).
+    keepUnsettled(ctx, { copy: doc, writer, clock, n, changeId: answer.changeId });
+    throw new ToolError(`the removal was sent and recorded for undo, but the sync server has neither confirmed nor refused it (${unsyncedError(e)}), so it may not be on the canvas; look at the canvas before you remove anything else. Until the canvas shows whether it applied, it counts against this run's removals`);
+  }
+  return result(now.dry, true);
+}
+
+// each call keeps its own write marks, so its sync confirmation is read against its own writes (write-marks.ts)
+export const TOOL_HANDLERS: ToolHandlers = withWriteMarks(withTelemetry({
   report_friction: reportFriction,
   async search_library(ctx, input) {
     if (input.similarTo !== undefined) return similarTo(ctx, input.similarTo, input.limit);
@@ -418,16 +692,19 @@ export const TOOL_HANDLERS: ToolHandlers = withTelemetry({
     return untrusted(fitSelection(out, items, offset, all.length));
   },
   async place_item(ctx, input) {
-    const doc = needCanvas(ctx), outside = isOutsideAgent(ctx);
-    if (outside) assertSectionParent(ctx, doc, input.parentId);
+    const outside = isOutsideAgent(ctx);
+    if (outside) assertSectionParent(ctx, needCanvas(ctx), input.parentId);
     const { item } = await call<{ item: Json }>(ctx, `/items/${encodeURIComponent(input.itemId)}`);
+    // the lookup can outlast this run's copy of the canvas (a refused write reloads it): place on the copy current now
+    await ctx.ready?.();
+    const doc = needCanvas(ctx);
     if (input.part && !(item.canvas?.parts ?? []).includes(input.part)) throw new ToolError(`item ${input.itemId} has no part ${input.part}`);
     if (outside) assertSectionParent(ctx, doc, input.parentId);
-    else if (input.parentId && !nodeExists(doc, input.parentId)) throw new ToolError(`parent ${input.parentId} not found`);
-    const cache = makerCanvas.cardDrawOf(ctx, item), band = input.x === undefined && input.y === undefined && !input.parentId ? bandOf(ctx.config.context.visible) : null;
+    else if (input.parentId !== undefined && input.parentId !== null && !nodeExists(doc, input.parentId)) throw new ToolError(`parent ${input.parentId} not found`);
+    const cache = makerCanvas.cardDrawOf(ctx, item), band = input.x === undefined && input.y === undefined && (input.parentId === undefined || input.parentId === null) ? bandOf(ctx.config.context.visible) : null;
     const at = band ? placeInBand(doc, band, placedSize({ cache })) : { x: input.x, y: input.y };
     const nodeId = runWithCanvasCap(ctx, doc, (t) => agentPlaceItem(t, { itemId: item.id, itemKind: item.kind, part: input.part ?? null, display: input.display, parentId: input.parentId ?? null, x: at.x, y: at.y, name: item.title, cache, parts: item.canvas?.parts ?? [] }, origin(ctx)));
-    return flushed(ctx, { nodeId, itemId: item.id });
+    return flushed(ctx, { nodeId, itemId: item.id }, doc);
   },
   async move_nodes(ctx, input) {
     const doc = needCanvas(ctx);
@@ -438,7 +715,7 @@ export const TOOL_HANDLERS: ToolHandlers = withTelemetry({
       assertEditable(ctx, doc, outsideMoveTargets(doc, input.nodeIds.filter((id) => !picked.has(id)), false), true);
     }
     moveBy(doc, input.nodeIds, input.dx, input.dy, origin(ctx));
-    return flushed(ctx, { moved: input.nodeIds });
+    return flushed(ctx, { moved: input.nodeIds }, doc);
   },
   async resize_node(ctx, input) {
     const doc = needCanvas(ctx);
@@ -447,7 +724,7 @@ export const TOOL_HANDLERS: ToolHandlers = withTelemetry({
       assertEditable(ctx, doc, typeof pid === "string" && !root(doc, "sections").has(pid) ? [input.nodeId, pid] : [input.nodeId], false);
     } else assertEditable(ctx, doc, [input.nodeId], true);
     resizeNode(doc, input.nodeId, input.width, input.height, origin(ctx));
-    return flushed(ctx, { resized: input.nodeId });
+    return flushed(ctx, { resized: input.nodeId }, doc);
   },
   async explode_node(ctx, input) {
     const doc = needCanvas(ctx);
@@ -456,7 +733,7 @@ export const TOOL_HANDLERS: ToolHandlers = withTelemetry({
     let parts: string[];
     try { parts = runWithCanvasCap(ctx, doc, (t) => explode(t, input.nodeId, origin(ctx)), allowNonGrow); }
     catch (e) { if (e instanceof ToolError) throw e; throw new ToolError(`node ${input.nodeId} cannot be exploded`); }
-    return flushed(ctx, { partNodeIds: parts });
+    return flushed(ctx, { partNodeIds: parts }, doc);
   },
   async create_section(ctx, input) {
     const doc = needCanvas(ctx);
@@ -465,7 +742,7 @@ export const TOOL_HANDLERS: ToolHandlers = withTelemetry({
       for (const id of input.nodeIds) { const pid = artGet(doc, id, "parentId"); if (typeof pid === "string" && (outside || root(doc, "sections").has(pid))) ids.push(pid); }
       assertEditable(ctx, doc, ids, false);
     }
-    return flushed(ctx, { sectionId: safeDocOp(() => runWithCanvasCap(ctx, doc, (t) => agentCreateSection(t, input, origin(ctx))), "could not create the section") });
+    return flushed(ctx, { sectionId: safeDocOp(() => runWithCanvasCap(ctx, doc, (t) => agentCreateSection(t, input, origin(ctx))), "could not create the section") }, doc);
   },
   async update_section(ctx, input) {
     const doc = needCanvas(ctx), sid = input.sectionId;
@@ -486,7 +763,7 @@ export const TOOL_HANDLERS: ToolHandlers = withTelemetry({
       if (remove.length) setGroup(t, remove, null, origin(ctx));
     }, origin(ctx)), allowNonGrow), "could not update the section");
     const all = groupMemberIds(doc, sid);
-    return flushed(ctx, { sectionId: sid, memberCount: all.length, memberIds: all.slice(0, SECTION_MEMBERS_SHOWN) });
+    return flushed(ctx, { sectionId: sid, memberCount: all.length, memberIds: all.slice(0, SECTION_MEMBERS_SHOWN) }, doc);
   },
   async get_canvas_history(ctx, input) {
     needCanvas(ctx);
@@ -520,41 +797,20 @@ export const TOOL_HANDLERS: ToolHandlers = withTelemetry({
     const patch: ReferencePatch = { ...(input.note !== undefined ? { referenceNote: input.note } : {}), ...(input.role !== undefined ? { referenceRole: input.role } : {}) };
     const wrote = safeDocOp(() => runWithCanvasCap(ctx, doc, (t) => setReference(t, input.nodeId, patch, origin(ctx)), allowNonGrow), "the note was refused");
     const n = mapJson(doc, "artboards", input.nodeId)!, out = { nodeId: input.nodeId, referenceRole: n.referenceRole ?? null, hasNote: typeof n.referenceNote === "string" };
-    return wrote ? flushed(ctx, out) : { ...out, unchanged: true };
+    return wrote ? flushed(ctx, out, doc) : { ...out, unchanged: true };
   },
   async remove_nodes(ctx, input) {
-    const doc = needCanvas(ctx), left = ctx.config.maxRemovals - ctx.budget.removals, autonomous = isOwnerAutonomous(ctx);
-    if (input.nodeIds.length > left) throw new ToolError(`this run may remove at most ${ctx.config.maxRemovals} nodes (${left} left)`);
-    const doRemove = (target: Doc) =>
-      autonomous
-        ? removeNodesAutonomously(target, input.nodeIds, origin(ctx), { ownerAutonomy: true })
-        : removeOwnNodes(target, input.nodeIds, origin(ctx));
-    const probe = new Y.Doc();
-    let probeRemovedIds: string[] = [];
-    try {
-      Y.applyUpdate(probe, Y.encodeStateAsUpdate(doc));
-      const dry = doRemove(probe), n = dry.removed.length + dry.cascaded.length;
-      if (n > left) throw new ToolError(`this run may remove at most ${ctx.config.maxRemovals} nodes (${left} left); these ids take ${n} with their layers and attached parts`);
-      probeRemovedIds = [...dry.removed, ...dry.cascaded];
-    } finally { probe.destroy(); }
-    const preSnapshots: NodeSnapshot[] = autonomous ? [] : getNodeSnapshots(doc, probeRemovedIds);
-    const out = doRemove(doc);
-    ctx.budget.removals += out.removed.length + out.cascaded.length;
-    const snapshots: readonly NodeSnapshot[] = "snapshots" in out ? (out.snapshots as readonly NodeSnapshot[]) : preSnapshots;
-    const summary = {
-      removed: out.removed,
-      refused: out.refused,
-      cascaded: out.cascaded,
-      snapshotCount: snapshots.length,
-      snapshotIds: snapshots.map((s) => s.id),
-    };
-    return flushed(ctx, {
-      ...summary,
-      note: out.refused.length
-        ? autonomous
-          ? "refused: not found, locked, or with a locked attached part or layer"
-          : "refused: not found, locked, with a locked attached part, or not created by this agent"
-        : undefined,
+    // a removal the sync server had not answered is settled first, from the server's copy, so the budget counts only
+    // what applied
+    if (hasUnsettled(ctx)) await settleRemovals(ctx);
+    const doc = needCanvas(ctx), early = ctx.config.maxRemovals - ctx.budget.removals;
+    // refused at once when the budget, counting removals still waiting on their undo record, cannot cover the ids
+    if (input.nodeIds.length > early) throw new ToolError(removalLimit(ctx, early));
+    // a removal that waited behind another may find the copy reloaded (that one was refused): it removes from the copy
+    // the server gave, never the dropped one
+    return inCanvasOrder(doc, async (waited) => {
+      if (waited) await ctx.ready?.();
+      return removeNodesRecorded(ctx, needCanvas(ctx), input.nodeIds);
     });
   },
   async get_card(ctx, input) {
@@ -571,7 +827,7 @@ export const TOOL_HANDLERS: ToolHandlers = withTelemetry({
     const band = input.x === undefined && input.y === undefined && !input.parentId ? bandOf(ctx.config.context.visible) : null;
     const at = band ? placeInBand(doc, band, { width: 280, height: input.cardKind === "note" ? 200 : 260 }) : { x: input.x, y: input.y };
     const nodeId = cardOp(() => runWithCanvasCap(ctx, doc, (t) => addCard(t, { ...input, x: at.x, y: at.y }, origin(ctx)), { kind: "cards" }));
-    return flushed(ctx, { nodeId, card: compactCard(getCard(doc, nodeId)!, origin(ctx)) });
+    return flushed(ctx, { nodeId, card: compactCard(getCard(doc, nodeId)!, origin(ctx)) }, doc);
   },
   async update_card(ctx, input) {
     const doc = needCanvas(ctx);
@@ -579,26 +835,26 @@ export const TOOL_HANDLERS: ToolHandlers = withTelemetry({
     const card = getCard(doc, input.nodeId)!, bLen = Buffer.byteLength;
     const dTitle = input.title !== undefined ? bLen(input.title) - bLen(card.title) : 0, dBody = input.body !== undefined && card.cardKind === "note" ? bLen(input.body) - bLen(card.body ?? "") : 0;
     const changed = cardOp(() => runWithCanvasCap(ctx, doc, (t) => setCardFields(t, input.nodeId, { title: input.title, body: input.body }, origin(ctx)), allowShrink(dTitle <= 0 && dBody <= 0 && (dTitle < 0 || dBody < 0))));
-    return flushed(ctx, { nodeId: input.nodeId, changed });
+    return flushed(ctx, { nodeId: input.nodeId, changed }, doc);
   },
   async set_card_row(ctx, input) {
     const doc = needCanvas(ctx);
     if (input.done === undefined && input.text === undefined) throw new ToolError("pass done, text or both");
     assertCard(ctx, doc, input.nodeId);
-    if (input.text === undefined) return flushed(ctx, { nodeId: input.nodeId, rowId: input.rowId, changed: cardOp(() => setCardRow(doc, input.nodeId, input.rowId, { done: input.done }, origin(ctx))) });
+    if (input.text === undefined) return flushed(ctx, { nodeId: input.nodeId, rowId: input.rowId, changed: cardOp(() => setCardRow(doc, input.nodeId, input.rowId, { done: input.done }, origin(ctx))) }, doc);
     const text = input.text, existing = cardView(getCard(doc, input.nodeId)!).rows.find((r) => r.id === input.rowId);
     const changed = cardOp(() => runWithCanvasCap(ctx, doc, (t) => setCardRow(t, input.nodeId, input.rowId, { done: input.done, text }, origin(ctx)), allowShrink(existing !== undefined && Buffer.byteLength(text) < Buffer.byteLength(existing.text))));
-    return flushed(ctx, { nodeId: input.nodeId, rowId: input.rowId, changed });
+    return flushed(ctx, { nodeId: input.nodeId, rowId: input.rowId, changed }, doc);
   },
   async add_card_row(ctx, input) {
     const doc = needCanvas(ctx);
     assertCard(ctx, doc, input.nodeId);
-    return flushed(ctx, { nodeId: input.nodeId, rowId: cardOp(() => runWithCanvasCap(ctx, doc, (t) => addCardRow(t, input.nodeId, { text: input.text, done: input.done }, origin(ctx)), { kind: "cards" })) });
+    return flushed(ctx, { nodeId: input.nodeId, rowId: cardOp(() => runWithCanvasCap(ctx, doc, (t) => addCardRow(t, input.nodeId, { text: input.text, done: input.done }, origin(ctx)), { kind: "cards" })) }, doc);
   },
   async remove_card_row(ctx, input) {
     const doc = needCanvas(ctx);
     assertCard(ctx, doc, input.nodeId);
-    return flushed(ctx, { nodeId: input.nodeId, rowId: input.rowId, removed: cardOp(() => removeCardRow(doc, input.nodeId, input.rowId, origin(ctx))) });
+    return flushed(ctx, { nodeId: input.nodeId, rowId: input.rowId, removed: cardOp(() => removeCardRow(doc, input.nodeId, input.rowId, origin(ctx))) }, doc);
   },
   async estimate_generation(ctx, input) {
     if (!input.frameId && !input.loose) {
@@ -708,7 +964,7 @@ export const TOOL_HANDLERS: ToolHandlers = withTelemetry({
     return { job: jobOut(job), ...placeholderNote(job) };
   },
   ...makerCanvas.handlers, ...makerLibrary.handlers, ...makerBrand.handlers, ...makerSite.handlers, ...makerClip.handlers, ...makerWeb.handlers, ...makerStoryboard.handlers, ...makerApp.handlers, ...makerMotion.handlers, ...workspaceTools.handlers,
-});
+}));
 
 export const TOOL_DESCRIPTIONS: Record<AgentToolName, string> = {
   report_friction: frictionInstructions,

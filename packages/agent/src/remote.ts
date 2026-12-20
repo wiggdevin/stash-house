@@ -11,6 +11,9 @@ import { untrusted } from "./untrusted";
 export type { ConnectionAccess } from "./connect-guide";
 export type RemoteBudget = ToolContext["budget"];
 
+/** The peer's copy once it holds what the sync server holds; a peer-like object without latest() (a test double) is made ready, as peer-manager.ts does. */
+const freshen = (p: { latest?: () => Promise<unknown>; ready: () => Promise<void> }): Promise<unknown> => (p.latest ? p.latest() : p.ready());
+
 export async function remoteMcp(req: Request, body: unknown, config: AgentMcpConfig, budget: RemoteBudget, live?: LiveReader, access?: ConnectionAccess): Promise<Response> {
   const rpc = body as { method?: unknown; params?: { name?: unknown } };
   const peer = config.scope.type === "canvas" && rpc?.method === "tools/call" && rpc.params?.name !== "get_connection"
@@ -19,7 +22,8 @@ export async function remoteMcp(req: Request, body: unknown, config: AgentMcpCon
   const effectiveConfig: AgentMcpConfig = config.scope.type === "library" ? { ...config, outsideAgent: true } : config;
   const server = buildServer({
     config: effectiveConfig, api: access?.api ?? ((path, init) => fetch(config.api + path, { ...init, redirect: "error" })),
-    canvas: peer?.doc ?? null, ready: peer ? () => peer.ready() : undefined, flush: peer ? () => peer.flush() : undefined, budget,
+    get canvas() { return peer?.doc ?? null; }, ready: peer ? () => peer.ready() : undefined, latest: peer ? async () => { await freshen(peer); } : undefined, flush: peer ? (written) => peer.flush(written) : undefined,
+    applyExact: peer ? (doc, update, origin) => peer.applyExact(doc, update, origin) : undefined, budget,
   }, undefined, access);
   const names: string[] = registeredTools(effectiveConfig);
   if (access?.describe && config.scope.type === "canvas") {

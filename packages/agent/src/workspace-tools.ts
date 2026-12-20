@@ -1,26 +1,43 @@
 import {
-  agentCreateSection, agentPlaceItem, createdByOrigin, detach, duplicateNodes, findFreeCentre,
+  agentEnsureSectionOnce, agentPlaceItemOnce, createdByOrigin, deletedNode, detach, duplicateNodes, findFreeCentre,
   frameScopeGrant, freeSpot, get, getFrame, getLivePanel, hasNode, LIVE_PANEL_SIZE, listLivePanels,
   obstacles, pinLivePanel, pinWidgetPanel, placedSize, PLACEMENT_GAP, removeNodesAutonomously,
-  rename, reorder, resizeFrame, root, setBounds, setDisplay, setLivePanelState, setLocked,
-  setNodeTransform, setParent, setShot, setView, setVisible, updateLivePanel, type OpOrigin,
+  rename, reorder, resizeFrame, RESTORE_REFUSED_REASON, setBounds, setDisplay, setGroup, setLivePanelState, setLocked,
+  sectionOnceProblem, setNodeTransform, setParent, setShot, setView, setVisible, slotNodeId, STALE_REMOVAL_REASON,
+  UPDATE_REFUSED_REASON, updateLivePanel, type OpOrigin,
 } from "@stash/doc";
 import {
   resolveChromeConfig, scopeKey, type CanvasChromeConfig, type CanvasToolDef, type ComponentArtifact,
-  type LivePanelNode, type WorkspaceAgentToolName,
+  type LivePanelNode, type PlaceAssetOutcome, type PlaceAssetsItemInput, type PlaceAssetsResult, type WorkspaceAgentToolName,
 } from "@stash/schema";
-import type { Doc } from "yjs";
-import { ToolError } from "./errors";
+import type { AbstractType, Doc } from "yjs";
+import { inCanvasOrder } from "./canvas-order";
+import { CanvasWriteRefused, ToolError } from "./errors";
+import { clientAckErrorText, clientAckProblem } from "./client-ack";
 import { cardDrawOf } from "./maker/canvas";
 import {
-  allowNonGrow, assertEditableIds, call, flushed, jsonInit, mediaOut, needCanvas, origin, post,
+  allowNonGrow, apiFetch, assertEditableIds, call, flushed, jsonInit, mediaOut, needCanvas, origin, post,
 } from "./maker/http";
+import {
+  clipError, failure, fetchPlaceableItem, isSection, parentProblem, placementResult, placementSectionId, placementSlots, type FetchedItem,
+  type PlaceAssetFailure, type PlacedNodeSummary,
+} from "./place-outcomes";
 import { bandOf, placeInBand } from "./placement";
-import { isOutsideAgent, isOwnerAutonomous, runWithCanvasCap } from "./room";
+import { researchErrorText, retryableResearchSources } from "./research-errors";
+import { clientsOf, confirmDirectRemoval, hasUnsettled, removalLimit, settleRemovals } from "./removal-budget";
+import { provenanceForSave, rememberResearchProvenance, researchMemory } from "./research-provenance";
+import { isOwnerAutonomous, runWithCanvasCap } from "./room";
 import type { ToolContext, ToolHandlers } from "./tools";
 import { untrusted } from "./untrusted";
+import { noteHeld } from "./write-marks";
 
 type Json = Record<string, any>;
+/** A node the call reports as already on the canvas is confirmed by the write that placed it there (write-marks.ts). */
+const holdsNode = (doc: Doc, id: string) => noteHeld(doc, doc.getMap<unknown>("artboards").get(id) as AbstractType<unknown> | undefined);
+type WriteId = { client: number; clock: number };
+/** Which write a node id's entry is now (the Yjs item the canvas keeps for that key, deleted or not), or undefined. */
+const entryWrite = (doc: Doc, id: string): WriteId | undefined =>
+  (doc.getMap<unknown>("artboards") as unknown as { _map: Map<string, { id: WriteId }> })._map.get(id)?.id;
 
 const safeDocOp = <T>(fn: () => T, fallback: string): T => {
   try { return fn(); } catch (e) { if (e instanceof ToolError) throw e; throw new ToolError(e instanceof Error ? e.message.slice(0, 500) : fallback); }
@@ -32,28 +49,81 @@ function resolveCanvasId(ctx: ToolContext, canvasId: string | undefined, toolNam
   return id;
 }
 
+/**
+ * A canvas a call works on: the copy it reads and writes, a flush that confirms exactly that copy, and the current copy
+ * once it holds everything the sync server holds (CanvasPeer.latest).
+ */
+type TargetCanvas = { canvasId: string; doc: Doc; workspaceId?: string; flush: () => Promise<void>; latest: () => Promise<Doc> };
 async function withTargetCanvas<T>(
   ctx: ToolContext,
   canvasId: string | undefined,
   toolName: string,
-  fn: (target: { canvasId: string; doc: Doc; workspaceId?: string; flush: () => Promise<void> }) => Promise<T> | T,
+  fn: (target: TargetCanvas & { reacquire: () => Promise<TargetCanvas>; refresh: () => Promise<TargetCanvas> }) => Promise<T> | T,
 ): Promise<T> {
   const targetId = resolveCanvasId(ctx, canvasId, toolName);
   if (ctx.config.scope.type === "canvas" && targetId === ctx.config.scope.canvasId && ctx.canvas) {
+    const latest = async () => {
+      await (ctx.latest ?? ctx.ready)?.();
+      if (!ctx.canvas) throw new ToolError(`canvas ${targetId} is no longer open in this run`);
+      return ctx.canvas;
+    };
+    const target = (doc: Doc): TargetCanvas => ({ canvasId: targetId, doc, workspaceId: ctx.workspaceId, flush: async () => { await ctx.flush?.(doc); }, latest });
     return fn({
-      canvasId: targetId,
-      doc: ctx.canvas,
-      workspaceId: ctx.workspaceId,
-      flush: async () => { await ctx.flush?.(); },
+      ...target(ctx.canvas),
+      reacquire: async () => {
+        await ctx.ready?.();
+        if (!ctx.canvas) throw new ToolError(`canvas ${targetId} is no longer open in this run`);
+        return target(ctx.canvas);
+      },
+      refresh: async () => target(await latest()),
     });
   }
   if (ctx.peerManager) {
-    return ctx.peerManager.withCanvas(targetId, ({ canvasId: cid, doc, workspaceId, flush }) =>
-      fn({ canvasId: cid, doc, workspaceId, flush }),
-    );
+    return ctx.peerManager.withCanvas(targetId, ({ canvasId: cid, doc, workspaceId, flush, ready, current, latest }) => {
+      const target = (d: Doc): TargetCanvas => ({ canvasId: cid, doc: d, workspaceId, flush: () => flush(d), latest });
+      return fn({ ...target(doc), reacquire: async () => { await ready(); return target(current()); }, refresh: async () => target(await latest()) });
+    });
   }
   throw new ToolError(`cannot open canvas ${targetId}: multi-canvas peer manager is not configured`);
 }
+/**
+ * withTargetCanvas for a call that takes its turn on the canvas (canvas-order.ts). The turn is queued on the copy at
+ * hand, and when it comes the peer is made ready and the call gets the copy that is current then: a call queued behind
+ * a removal the sync server refused works on the reloaded copy, never on the one the peer dropped, and its flush
+ * confirms the copy it wrote to. With `fresh`, that copy first holds everything the sync server holds (latest), so a
+ * call that judges what is already on the canvas sees what others stored that the server has not broadcast to it yet.
+ */
+function inTargetCanvasOrder<T>(ctx: ToolContext, canvasId: string | undefined, toolName: string, fn: (target: TargetCanvas & { refresh: () => Promise<TargetCanvas> }) => Promise<T>, { fresh = false } = {}): Promise<T> {
+  return withTargetCanvas(ctx, canvasId, toolName, (first) => inCanvasOrder(first.doc, async () => fn({ ...(await (fresh ? first.refresh() : first.reacquire())), refresh: first.refresh })));
+}
+/** The canvas `id` as a live card of item `itemId` placed by `o`, or undefined. */
+const liveCard = (doc: Doc, id: string, itemId: string, o: OpOrigin): Json | undefined => {
+  const n = get<Json>(doc, "artboards", id);
+  return n?.type === "item" && n.itemId === itemId && createdByOrigin(n, o) ? n : undefined;
+};
+
+/** How many stable card slots save_web_asset tries for one item per canvas and run: each deletion uses one up. */
+const SAVE_CARD_SLOTS = 32;
+
+/** POST /agent/research; a refusal keeps the route's message, code, retryable flag and remote status. */
+async function researchCall(ctx: ToolContext, tool: "research_web" | "save_web_asset", body: Json): Promise<Json> {
+  const res = await apiFetch(ctx, "/agent/research", post(body));
+  const out: unknown = await res.json().catch(() => null);
+  if (!res.ok) throw new ToolError(researchErrorText(tool, res.status, out));
+  return out && typeof out === "object" && !Array.isArray(out) ? (out as Json) : {};
+}
+
+/** The error of a call whose writes the sync server did not confirm: it names the call and says a repeat is safe. */
+const unconfirmed = (what: string, e: unknown): ToolError =>
+  new ToolError(`${what}: the sync server has not confirmed the canvas (${clipError(e instanceof Error ? e.message : String(e))}); send the same call again in this run to confirm it; it writes nothing twice`);
+/** Waits for the sync server to confirm this copy of the canvas; a refusal names the call and says a repeat is safe. */
+async function confirmSync(flush: () => Promise<void>, what: string): Promise<void> {
+  try { await flush(); } catch (e) { throw unconfirmed(what, e); }
+}
+/** A place_assets write the sync server refused as a whole, on the call's first try: the call judges its slots again. */
+class PlaceAgain extends Error {}
+/** Whether the sync server refused a write because the canvas changed first, so a try on the canvas as it is now may land. */
+const changedFirst = (e: CanvasWriteRefused): boolean => e.reason === RESTORE_REFUSED_REASON || e.reason === STALE_REMOVAL_REASON;
 
 function assertLockEditable(ctx: ToolContext, doc: Doc, ids: readonly string[]): void {
   const me = origin(ctx), selected = ctx.config.context.selectedNodeIds;
@@ -216,18 +286,92 @@ async function readEffectiveChrome(ctx: ToolContext, scope: string): Promise<{ c
   return fallback.config !== null ? { config: fallback.config, inheritedFrom: "default" } : { config: null };
 }
 
-async function notifyChromeRefresh(ctx: ToolContext, scope: string): Promise<void> {
+/**
+ * What each undo outcome means for the agent. Keyed on the route's `outcome`: only `undone` is a success. The others say
+ * whether anything changed, whether sending the same undo again can help, and which canvas nodes are not confirmed.
+ */
+const UNDO_OUTCOME_HINTS: Record<string, { lead: string; hint: string }> = {
+  refused: { lead: "did not undo", hint: "Nothing was changed: a later edit is in the way." },
+  "refused-pending": { lead: "only partly undid", hint: "The data changes were undone, but a later edit blocks restoring the canvas nodes listed; fix the canvas, then undo the same receipt again to finish." },
+  busy: { lead: "did not undo", hint: "Nothing was changed: this receipt is being undone already. Try again shortly." },
+  failed: { lead: "did not undo", hint: "Nothing was changed." },
+  unavailable: { lead: "did not undo", hint: "Nothing was changed: the canvas could not be reached. Try again later." },
+  pending: { lead: "only partly undid", hint: "The data changes were undone, but the canvas has not confirmed the restore of the nodes listed; undo the same receipt again to finish (the data is not undone twice)." },
+};
+/** A canvas node id as the change schema bounds it: any text of 1 to 100 UTF-16 units. */
+const isUndoNodeId = (id: unknown): id is string => typeof id === "string" && id.length >= 1 && id.length <= 100;
+/**
+ * JSON for an error detail the model reads: JSON.stringify already escapes quotes, control characters and lone
+ * surrogates; this also escapes C1 controls, line and paragraph separators and bidi marks, so an id stays the same
+ * value when parsed back but cannot break or reorder the text around it.
+ */
+const safeJson = (v: unknown): string =>
+  JSON.stringify(v).replace(/[\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+/** A parentId the call supplied, whatever its value: null alone means no parent. */
+const hasParent = (entry: { parentId?: string | null }): entry is { parentId: string } => entry.parentId !== undefined && entry.parentId !== null;
+
+/**
+ * POST /agent/undo for one receipt. Only a full undo is a success; every other answer is an error that says whether the
+ * data changes were undone, whether undoing the same receipt again can help, and which canvas nodes are not confirmed.
+ * A route without `outcome` is read by its older fields: `undone: true` on a failure is a partial undo. Conflicts are
+ * named by code, entity and id only.
+ */
+async function undoReceipt(ctx: ToolContext, receiptId: string): Promise<Json> {
+  const res = await apiFetch(ctx, "/agent/undo", post({ receiptId }));
+  const body: any = await res.json().catch(() => null);
+  const outcome = typeof body?.outcome === "string" ? body.outcome : null;
+  if (outcome === "undone" || (outcome === null && res.ok && body && body.ok !== false && body.undone !== false)) return body as Json;
+  const clean = (v: unknown, n: number) => (typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, n) : "");
+  const why = clean(body?.error, 300) || clean(body?.summary, 300)
+    || (Array.isArray(body?.errors) ? body.errors.map((e: unknown) => clean(e, 200)).filter(Boolean).slice(0, 3).join("; ") : "") || `HTTP ${res.status}`;
+  const conflicts = Array.isArray(body?.conflicts)
+    ? body.conflicts.slice(0, 5).map((c: any) => [clean(c?.code, 40), clean(c?.entity ?? c?.entityType, 40), clean(c?.id, 120)].filter(Boolean).join(" ")).filter(Boolean)
+    : [];
+  const listed = conflicts.length ? `; conflicts: ${conflicts.join("; ")}` : "";
+  const known = outcome ? UNDO_OUTCOME_HINTS[outcome] : undefined;
+  const retryable = body?.retryable === true;
+  // without a known outcome, a failure that still says undone: true undid the data but not (confirmed) the canvas
+  const partly = known ? known.lead === "only partly undid" : outcome !== "already-undone" && body?.undone === true;
+  if (outcome === "already-undone" || (!known && !partly && !retryable)) {
+    throw new ToolError(`undo_run did not undo receipt ${receiptId}: ${why}${body?.alreadyUndone || outcome === "already-undone" ? " (already undone)" : ""}${listed}`);
+  }
+  const hint = known?.hint ?? (partly
+    ? `The data changes were undone, but the canvas has not confirmed the restore of the nodes listed; ${retryable ? "undo the same receipt again to finish." : "check the canvas for them, since undoing this receipt again will not restore them."}`
+    : "Undo the same receipt again later.");
+  // every id the change schema allows is kept, whatever characters it holds; safeJson encodes it below
+  const ids: string[] = Array.isArray(body?.unconfirmedNodeIds) ? body.unconfirmedNodeIds.filter(isUndoNodeId) : [];
+  const detail = {
+    receiptId,
+    outcome,
+    status: res.status,
+    retryable,
+    pending: body?.pending === true,
+    dataUndone: partly,
+    ...(ids.length ? { unconfirmedNodeIds: ids.slice(0, 50), ...(ids.length > 50 ? { moreUnconfirmed: ids.length - 50 } : {}) } : {}),
+  };
+  throw new ToolError(`undo_run ${partly ? "only partly undid" : "did not undo"} receipt ${receiptId}: ${why.replace(/[.\s]+$/, "")}${listed}. ${hint} ${safeJson(detail)}`);
+}
+
+const CHROME_REFRESH_WAIT_MS = 1500;
+/** Best effort: no open tab is fine. Returns a warning only when a tab answered and refused the refresh. */
+async function notifyChromeRefresh(ctx: ToolContext, scope: string): Promise<string | null> {
   try {
-    const signal = typeof AbortSignal !== "undefined" && "timeout" in AbortSignal ? AbortSignal.timeout(1500) : undefined;
-    await ctx.api("/agent/client-command", {
+    // the server gives up after timeoutMs and answers; the fetch waits a little longer for that answer
+    const signal = typeof AbortSignal !== "undefined" && "timeout" in AbortSignal ? AbortSignal.timeout(CHROME_REFRESH_WAIT_MS + 1000) : undefined;
+    const res = await ctx.api("/agent/client-command", {
       ...post({
         runId: ctx.config.runId,
         command: { type: "activate_action", actionId: "chrome:refresh", payload: { scope } },
+        timeoutMs: CHROME_REFRESH_WAIT_MS,
       }),
       ...(signal ? { signal } : {}),
     });
+    const problem = clientAckProblem(res.status, await res.json().catch(() => null));
+    return problem?.status === "failed"
+      ? `the open tab did not refresh its toolbar (${problem.reason ?? "failed"}); reload the page to see the change`
+      : null;
   } catch {
-    // Best-effort notification when no browser tab is attached
+    return null; // no browser tab attached, or it did not answer within the short wait
   }
 }
 
@@ -462,92 +606,247 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
   },
 
   async place_assets(ctx, input) {
+    // One outcome per requested item. A missing item, part or parent fails only its own entry, and every entry has
+    // a stable node id (operationId or run, canvas, agent, key), so a repeat call reports what is already there as
+    // already_placed and writes only what is missing. Whole-call refusals (the canvas cannot open, the outside-agent
+    // size cap) still throw before anything is written.
     const uniqueIds = [...new Set(input.items.map((i) => i.itemId))];
-    const fetched = await Promise.all(
-      uniqueIds.map(async (id) => {
-        const { item } = await call<{ item: Json }>(ctx, `/items/${encodeURIComponent(id)}`);
-        return [id, item] as const;
-      }),
+    const fetched = new Map<string, FetchedItem>(
+      await Promise.all(uniqueIds.map(async (id) => [id, await fetchPlaceableItem(ctx, id)] as const)),
     );
-    const itemMap = new Map<string, Json>(fetched);
-    for (const entry of input.items) {
-      const item = itemMap.get(entry.itemId)!;
-      if (entry.part && !(item.canvas?.parts ?? []).includes(entry.part)) {
-        throw new ToolError(`item ${entry.itemId} has no part ${entry.part}`);
-      }
-    }
 
     const layout = input.layout ?? (input.items.some((i) => i.x !== undefined || i.y !== undefined) ? "free" : "grid");
     const gap = input.gap ?? PLACEMENT_GAP;
     const o = origin(ctx);
 
-    return withTargetCanvas(ctx, input.canvasId, "place_assets", async ({ canvasId, doc, workspaceId, flush }) => {
+    // One try judges every slot on `target` and writes what is missing there. The sync server refuses a placement update
+    // as a whole when one of its slots was filled first by a write this copy had not seen (the first exact writer it
+    // stored keeps a key), and the peer reloads. A refused first try writes nothing, so the call tries once more on the
+    // reloaded canvas, as a repeat would: the entries whose slots are free are placed, and the contested one fails alone.
+    const attempt = async ({ canvasId, doc, workspaceId, flush, latest }: TargetCanvas, first: boolean): Promise<PlaceAssetsResult> => {
       const ctxForDraw = workspaceId && workspaceId !== ctx.workspaceId ? { ...ctx, workspaceId } : ctx;
-      const prepared = input.items.map((entry) => {
-        const item = itemMap.get(entry.itemId)!;
-        const cache = cardDrawOf(ctxForDraw, item);
-        const size = placedSize({ cache, display: entry.display });
-        return { entry, item, cache, size };
+      const slots = placementSlots(input, { canvasId, origin: o, runId: ctx.config.runId });
+      const failed = new Map<number, PlaceAssetFailure>();
+      const existing = new Map<number, { nodeId: string; x: number; y: number }>();
+      // whether node `n` is this entry's placement: this agent's card of the same item and part
+      const holdsEntry = (n: Json | undefined, index: number): boolean => {
+        const entry = input.items[index]!, got = fetched.get(entry.itemId)!;
+        return n?.type === "item" && createdByOrigin(n, o) && (n.part ?? null) === (entry.part ?? null)
+          && (n.itemId === entry.itemId || ("item" in got && n.itemId === got.item.id));
+      };
+      // the write that made each placed entry's node: what the canvas keeps at that id must be it (see below)
+      const wroteAs = new Map<number, WriteId>();
+      const prepared: Array<{ index: number; entry: PlaceAssetsItemInput; nodeId: string; item: Json; cache: ReturnType<typeof cardDrawOf>; size: { width: number; height: number } }> = [];
+      input.items.forEach((entry, index) => {
+        const slot = slots[index]!, got = fetched.get(entry.itemId)!;
+        if (slot.duplicate) { failed.set(index, failure("slot_conflict", `key ${slot.key} is used by more than one item in this call`)); return; }
+        // a slot whose node was deleted stays empty: a repeat must not bring back what the person removed
+        if (deletedNode(doc, slot.nodeId)) { failed.set(index, failure("slot_conflict", `the node for key ${slot.key} was deleted from the canvas, so it is not placed again; use a new operationId for a new copy`)); return; }
+        if (hasNode(doc, slot.nodeId)) {
+          const n = get<Json>(doc, "artboards", slot.nodeId);
+          if (holdsEntry(n, index)) existing.set(index, { nodeId: slot.nodeId, x: n!.left, y: n!.top });
+          else failed.set(index, failure("slot_conflict", `key ${slot.key} already holds a different node on this canvas`));
+          return;
+        }
+        if (!("item" in got)) { failed.set(index, got); return; }
+        const item = got.item;
+        if (entry.part && !(item.canvas?.parts ?? []).includes(entry.part)) {
+          failed.set(index, failure("part_not_found", `item ${entry.itemId} has no part ${entry.part}`));
+          return;
+        }
+        // any parentId the call supplies is checked, an empty one too: it fails this entry alone, never the whole update
+        if (hasParent(entry)) {
+          const problem = parentProblem(ctx, doc, entry.parentId, { itemId: item.id, part: entry.part ?? null });
+          if (problem) { failed.set(index, problem); return; }
+        }
+        try {
+          const cache = cardDrawOf(ctxForDraw, item);
+          prepared.push({ index, entry, nodeId: slot.nodeId, item, cache, size: placedSize({ cache, display: entry.display }) });
+        } catch (e) {
+          failed.set(index, failure("invalid_item", e instanceof Error ? e.message : `item ${entry.itemId} cannot be drawn`));
+        }
       });
 
-      for (const { entry } of prepared) {
-        if (entry.parentId) {
-          if (!hasNode(doc, entry.parentId)) throw new ToolError(`parent ${entry.parentId} not found`);
-          if (isOutsideAgent(ctx)) {
-            if (!root(doc, "sections").has(entry.parentId)) throw new ToolError(`section ${entry.parentId} not found`);
-            assertEditableIds(ctx, doc, [entry.parentId], "Edit only sections you placed or the user selected.");
-          }
+      // A sectionName groups the new entries without a parentId into one group per operation and name, under a stable
+      // id: a retry, a restart and a second peer running the same operation all fill the same group. When that id is
+      // taken (by someone else's group, a locked group, a group the person deleted, or a node), those entries fail
+      // before anything is written rather than land outside the group they asked for.
+      const sectionSlot = input.sectionName
+        ? placementSectionId({ ...input, sectionName: input.sectionName }, { canvasId, origin: o, runId: ctx.config.runId })
+        : null;
+      const sectionBlock = sectionSlot ? sectionOnceProblem(doc, sectionSlot, o) : null;
+      const toPlace = sectionBlock ? prepared.filter((p) => hasParent(p.entry)) : prepared;
+      if (sectionBlock) {
+        for (const p of prepared) {
+          if (!hasParent(p.entry)) failed.set(p.index, failure("slot_conflict", `the group for this operation cannot take new items (${sectionBlock}); use a new operationId for a new group`));
         }
       }
 
-      const positions = layoutPositions(
-        ctx,
-        doc,
+      const positions = toPlace.length
+        ? layoutPositions(
+            ctx,
+            doc,
+            canvasId,
+            toPlace.map((p) => ({ width: p.size.width, height: p.size.height, x: p.entry.x, y: p.entry.y })),
+            layout,
+            gap,
+          )
+        : [];
+
+      const empty = { nodes: new Map<number, PlacedNodeSummary>(), writeFailures: new Map<number, PlaceAssetFailure>(), sectionId: undefined as string | undefined };
+      // An existing group of this operation is ensured even when nothing new joins it, so a repeat refits a group whose
+      // bounds came from another peer's half of the operation. Nodes already placed are never pulled back into it. A
+      // call that places nothing and finds nothing already placed is an error, so it leaves the group as it is: an
+      // error must not rest on a write the sync server never confirmed.
+      const sectionLive = !!sectionSlot && !sectionBlock && isSection(doc, sectionSlot);
+      let wrote = false;
+      const onWrite = () => { wrote = true; };
+      doc.on("update", onWrite);
+      let written: typeof empty;
+      try {
+        written = toPlace.length || (sectionLive && existing.size)
+          ? safeDocOp(
+              () =>
+                runWithCanvasCap(ctx, doc, (t) =>
+                  t.transact(() => {
+                    const nodes = new Map<number, PlacedNodeSummary>();
+                    const writeFailures = new Map<number, PlaceAssetFailure>();
+                    const intoSection = new Map<string, string[]>(), loose: string[] = [];
+                    toPlace.forEach((p, idx) => {
+                      const at = layout === "free"
+                        ? defaultSpot(ctx, t, canvasId, p.size.width, p.size.height, p.entry.x, p.entry.y)
+                        : positions[idx]!;
+                      // a section parent is joined through setGroup below so the section refits around its members
+                      const sectionParent = isSection(t, p.entry.parentId) ? p.entry.parentId : null;
+                      try {
+                        const r = agentPlaceItemOnce(t, p.nodeId, {
+                          itemId: p.item.id,
+                          itemKind: p.item.kind,
+                          part: p.entry.part ?? null,
+                          display: p.entry.display,
+                          parentId: sectionParent ? null : (p.entry.parentId ?? null),
+                          x: at.x,
+                          y: at.y,
+                          name: p.item.title,
+                          cache: p.cache,
+                          parts: p.item.canvas?.parts ?? [],
+                        }, o);
+                        if (!r.written) { writeFailures.set(p.index, failure("slot_conflict", `node ${p.nodeId} appeared while placing`)); return; }
+                        wroteAs.set(p.index, entryWrite(t, p.nodeId)!);
+                        nodes.set(p.index, { nodeId: p.nodeId, itemId: p.item.id, part: p.entry.part ?? null, x: at.x, y: at.y });
+                        if (sectionParent) intoSection.set(sectionParent, [...(intoSection.get(sectionParent) ?? []), p.nodeId]);
+                        else if (!hasParent(p.entry)) loose.push(p.nodeId);
+                      } catch (e) {
+                        // placement validates before it writes, so a refusal leaves nothing behind for this entry
+                        writeFailures.set(p.index, failure("invalid_item", e instanceof Error ? e.message : "the item could not be placed"));
+                      }
+                    });
+                    for (const [sid, ids] of intoSection) setGroup(t, ids, sid, o);
+                    const sectionId = sectionSlot && !sectionBlock && (loose.length || (isSection(t, sectionSlot) && (nodes.size || existing.size)))
+                      ? agentEnsureSectionOnce(t, sectionSlot, { name: input.sectionName!, nodeIds: loose }, o).id
+                      : undefined;
+                    return { nodes, writeFailures, sectionId };
+                  }, o),
+                ),
+              "could not place assets onto canvas",
+            )
+          : empty;
+      } finally { doc.off("update", onWrite); }
+
+      for (const [index, f] of written.writeFailures) failed.set(index, f);
+      const resultNow = () => placementResult({
+        input,
         canvasId,
-        prepared.map((p) => ({ width: p.size.width, height: p.size.height, x: p.entry.x, y: p.entry.y })),
         layout,
-        gap,
-      );
-
-      const { nodeIds, sectionId, placed } = safeDocOp(
-        () =>
-          runWithCanvasCap(ctx, doc, (t) =>
-            t.transact(() => {
-              const ids: string[] = [];
-              const summary: Array<{ nodeId: string; itemId: string; part: string | null; x: number; y: number }> = [];
-              prepared.forEach((p, idx) => {
-                const pos = positions[idx]!;
-                const at = layout === "free"
-                  ? defaultSpot(ctx, t, canvasId, p.size.width, p.size.height, p.entry.x, p.entry.y)
-                  : pos;
-                const nid = agentPlaceItem(t, {
-                  itemId: p.item.id,
-                  itemKind: p.item.kind,
-                  part: p.entry.part ?? null,
-                  display: p.entry.display,
-                  parentId: p.entry.parentId ?? null,
-                  x: at.x,
-                  y: at.y,
-                  name: p.item.title,
-                  cache: p.cache,
-                  parts: p.item.canvas?.parts ?? [],
-                }, o);
-                ids.push(nid);
-                summary.push({ nodeId: nid, itemId: p.item.id, part: p.entry.part ?? null, x: at.x, y: at.y });
-              });
-              let sid: string | undefined;
-              if (input.sectionName && ids.length) {
-                sid = agentCreateSection(t, { name: input.sectionName, nodeIds: ids }, o);
-              }
-              return { nodeIds: ids, sectionId: sid, placed: summary };
-            }, o),
-          ),
-        "could not place assets onto canvas",
-      );
-
-      await flush();
-      return { canvasId, layout, nodeIds, ...(sectionId ? { sectionId } : {}), placed };
-    });
+        slots,
+        outcomes: input.items.map((entry, index): PlaceAssetOutcome => {
+          const base = { index, itemId: entry.itemId, part: entry.part ?? null };
+          const node = written.nodes.get(index);
+          if (node) return { ...base, status: "placed", nodeId: node.nodeId, x: node.x, y: node.y };
+          const had = existing.get(index);
+          if (had) return { ...base, status: "already_placed", nodeId: had.nodeId, x: had.x, y: had.y };
+          return { ...base, status: "failed", ...(failed.get(index) ?? failure("invalid_item", "the item was not placed")) };
+        }),
+        placed: input.items.flatMap((_, index) => written.nodes.get(index) ?? []),
+        ...(written.sectionId ? { sectionId: written.sectionId } : {}),
+      });
+      let result = resultNow();
+      // Confirm with the sync server whenever a node is reported as on the canvas: an already_placed slot may be one an
+      // earlier call wrote locally whose sync was never confirmed, and success must not rest on that copy alone. Such a
+      // slot is confirmed by the write that placed it, never held up by another call's later write.
+      for (const had of existing.values()) holdsNode(doc, had.nodeId);
+      // A second refusal (the canvas changed where this try placed, again) writes nothing either: each entry is then
+      // judged on the canvas as the server holds it, like a confirmed try, and one whose slot is still free fails alone
+      // as retryable, so `retry` places it again. A batch the server refused as invalid is not placed again, on this try
+      // or by `retry`: nothing of it was stored, and the same batch would be refused the same way, so each entry this
+      // call wrote fails as invalid_item. Any other refusal (the connection could not carry the write) leaves the
+      // outcome to a repeat of the call, as for an unconfirmed write.
+      let refused: CanvasWriteRefused | null = null;
+      if (result.nodeIds.length) {
+        try { await flush(); } catch (e) {
+          const again = e instanceof CanvasWriteRefused && changedFirst(e);
+          if (first && again) throw new PlaceAgain();
+          if (!again && !(e instanceof CanvasWriteRefused && e.reason === UPDATE_REFUSED_REASON)) throw unconfirmed(`place_assets on canvas ${canvasId}`, e);
+          refused = e as CanvasWriteRefused;
+        }
+      }
+      const invalid = refused?.reason === UPDATE_REFUSED_REASON;
+      if (result.nodeIds.length) {
+        // Two calls that fill one slot at once (the same operation and key, on two peers) each write it while it is
+        // empty in their own copy, and the canvas keeps one of the two writes; a person can delete a card right after
+        // the server stored it, or move it. So once the server confirmed this call, every slot it reports is read again,
+        // from a copy that holds what the server holds, and only a live node of the entry's item counts: this call's own
+        // write is placed, another write of the same item is already_placed, and anything else fails the entry. Each
+        // reports where its card is on that copy.
+        let now: Doc;
+        try { now = await latest(); } catch (e) {
+          if (refused) throw unconfirmed(`place_assets on canvas ${canvasId}`, refused);
+          throw new ToolError(`place_assets on canvas ${canvasId}: the sync server confirmed the placements, but the canvas could not be read again to check its slots (${clipError(e instanceof Error ? e.message : String(e))}); send the same call again in this run to check them; it writes nothing twice`);
+        }
+        const lost = (index: number, nodeId: string, otherwise: string) => failed.set(index, deletedNode(now, nodeId)
+          ? failure("slot_conflict", `the node for key ${slots[index]!.key} was deleted from the canvas, so it is not placed again; use a new operationId for a new copy`)
+          : invalid && !hasNode(now, nodeId)
+            ? failure("invalid_item", `the sync server refused this call's placements as invalid, as one batch, so none of them was stored; it is not placed again by retry: check the item and part, then place it on its own`)
+            : refused && !hasNode(now, nodeId)
+              ? { ...failure("slot_conflict", `the sync server refused this placement twice, because the canvas changed where it goes while it was placed; key ${slots[index]!.key} is still free, so send retry back to place it`), retryable: true }
+              : failure("slot_conflict", otherwise));
+        for (const [index, node] of [...written.nodes]) {
+          const mine = wroteAs.get(index), kept = entryWrite(now, node.nodeId), n = get<Json>(now, "artboards", node.nodeId);
+          const live = holdsEntry(n, index);
+          if (live && mine && kept && kept.client === mine.client && kept.clock === mine.clock) { written.nodes.set(index, { ...node, x: n!.left, y: n!.top }); continue; }
+          written.nodes.delete(index);
+          if (live) existing.set(index, { nodeId: node.nodeId, x: n!.left, y: n!.top });
+          else lost(index, node.nodeId, `another placement filled key ${slots[index]!.key} at the same time with something else, and the canvas kept that; use a new operationId or key for this item`);
+        }
+        for (const [index, had] of [...existing]) {
+          const n = get<Json>(now, "artboards", had.nodeId);
+          if (holdsEntry(n, index)) { existing.set(index, { nodeId: had.nodeId, x: n!.left, y: n!.top }); continue; }
+          existing.delete(index);
+          lost(index, had.nodeId, `key ${slots[index]!.key} no longer holds this item on the canvas; use a new operationId or key for a new copy`);
+        }
+        if (written.sectionId && !isSection(now, written.sectionId)) written = { ...written, sectionId: undefined };
+        result = resultNow();
+      }
+      if (!result.nodeIds.length) {
+        // nothing above writes on a call that places nothing; should anything have, it is confirmed or the error says so
+        const unsynced = wrote && !refused ? await flush().then(() => null, (e: unknown) => clipError(e instanceof Error ? e.message : String(e))) : null;
+        const note = invalid ? "; the sync server refused its placements as invalid"
+          : refused ? "; the sync server refused its placement twice, because the canvas changed where it goes"
+          : unsynced ? `; the canvas was changed and the sync server has not confirmed it (${unsynced})` : "";
+        throw new ToolError(`place_assets placed nothing on canvas ${canvasId}${note}: ${JSON.stringify({ counts: result.counts, outcomes: result.outcomes, ...(result.retry ? { retry: result.retry } : {}) })}`);
+      }
+      return result;
+    };
+    // the slots are read only after any removal on this canvas has settled, as in save_web_asset, and on the canvas as
+    // the sync server holds it: a card someone deleted is judged deleted even before its deletion reached this copy
+    return inTargetCanvasOrder(ctx, input.canvasId, "place_assets", async (target) => {
+      try { return await attempt(target, true); } catch (e) {
+        if (!(e instanceof PlaceAgain)) throw e;
+        let again: TargetCanvas;
+        try { again = await target.refresh(); } catch (err) { throw unconfirmed(`place_assets on canvas ${target.canvasId}`, err); }
+        return attempt(again, false);
+      }
+    }, { fresh: true });
   },
 
   // === Complete Canvas Doc Parity (canvas-only) ===
@@ -556,7 +855,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
     if (!hasNode(doc, input.nodeId)) throw new ToolError(`node ${input.nodeId} not found`);
     assertEditableIds(ctx, doc, [input.nodeId], "Rename only nodes you placed or the user selected.");
     safeDocOp(() => runWithCanvasCap(ctx, doc, (t) => rename(t, input.nodeId, input.name, origin(ctx)), allowNonGrow), "could not rename node");
-    return flushed(ctx, { nodeId: input.nodeId, name: input.name });
+    return flushed(ctx, { nodeId: input.nodeId, name: input.name }, doc);
   },
 
   async duplicate_nodes(ctx, input) {
@@ -568,14 +867,14 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
       () => runWithCanvasCap(ctx, doc, (t) => duplicateNodes(t, input.nodeIds, origin(ctx), dx, dy)),
       "could not duplicate nodes",
     );
-    return flushed(ctx, { nodeIds: createdIds, sourceIds: input.nodeIds });
+    return flushed(ctx, { nodeIds: createdIds, sourceIds: input.nodeIds }, doc);
   },
 
   async set_node_lock(ctx, input) {
     const { doc } = needCanvas(ctx);
     assertLockEditable(ctx, doc, input.nodeIds);
     safeDocOp(() => runWithCanvasCap(ctx, doc, (t) => setLocked(t, input.nodeIds, input.locked, origin(ctx)), allowNonGrow), "could not update lock state");
-    return flushed(ctx, { nodeIds: input.nodeIds, locked: input.locked });
+    return flushed(ctx, { nodeIds: input.nodeIds, locked: input.locked }, doc);
   },
 
   async set_node_visibility(ctx, input) {
@@ -583,7 +882,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
     for (const id of input.nodeIds) if (!hasNode(doc, id)) throw new ToolError(`node ${id} not found`);
     assertEditableIds(ctx, doc, input.nodeIds, "Change visibility only on nodes you placed or the user selected.");
     safeDocOp(() => runWithCanvasCap(ctx, doc, (t) => setVisible(t, input.nodeIds, input.visible, origin(ctx)), allowNonGrow), "could not update visibility");
-    return flushed(ctx, { nodeIds: input.nodeIds, visible: input.visible });
+    return flushed(ctx, { nodeIds: input.nodeIds, visible: input.visible }, doc);
   },
 
   async transform_node(ctx, input) {
@@ -633,14 +932,14 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
       scaleY: updated?.scaleY,
       angle: updated?.angle,
       parentId: updated?.parentId ?? null,
-    });
+    }, doc);
   },
 
   async set_item_display(ctx, input) {
     const { doc } = needCanvas(ctx);
     assertEditableIds(ctx, doc, [input.nodeId], "Change display only on nodes you placed or the user selected.");
     safeDocOp(() => runWithCanvasCap(ctx, doc, (t) => setDisplay(t, input.nodeId, input.display, origin(ctx)), allowNonGrow), "could not change display");
-    return flushed(ctx, { nodeId: input.nodeId, display: input.display });
+    return flushed(ctx, { nodeId: input.nodeId, display: input.display }, doc);
   },
 
   async set_item_view(ctx, input) {
@@ -650,7 +949,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
       () => runWithCanvasCap(ctx, doc, (t) => setView(t, input.nodeId, input.view as Record<`view${string}`, unknown>, origin(ctx))),
       "could not update item view",
     );
-    return flushed(ctx, { nodeId: input.nodeId, keys: Object.keys(input.view) });
+    return flushed(ctx, { nodeId: input.nodeId, keys: Object.keys(input.view) }, doc);
   },
 
   async detach_node(ctx, input) {
@@ -660,7 +959,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
       () => runWithCanvasCap(ctx, doc, (t) => detach(t, input.nodeId, origin(ctx), input.embedded)),
       "could not detach node",
     );
-    return flushed(ctx, { nodeId: input.nodeId, copyId });
+    return flushed(ctx, { nodeId: input.nodeId, copyId }, doc);
   },
 
   async reorder_nodes(ctx, input) {
@@ -679,7 +978,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
         ),
       "could not reorder nodes",
     );
-    return flushed(ctx, { nodeIds: input.nodeIds, where: input.where });
+    return flushed(ctx, { nodeIds: input.nodeIds, where: input.where }, doc);
   },
 
   async resize_frame_preset(ctx, input) {
@@ -701,7 +1000,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
       "could not resize frame",
     );
     const updated = getFrame(doc, input.frameId)!;
-    return flushed(ctx, { frameId: input.frameId, presetId: updated.presetId, width: updated.width, height: updated.height });
+    return flushed(ctx, { frameId: input.frameId, presetId: updated.presetId, width: updated.width, height: updated.height }, doc);
   },
 
   async update_storyboard_shot(ctx, input) {
@@ -718,7 +1017,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
       shotCamera: updated.shotCamera ?? null,
       shotDurationS: updated.shotDurationS ?? null,
       shotTransition: updated.shotTransition ?? null,
-    });
+    }, doc);
   },
 
   async manage_live_panel(ctx, input) {
@@ -764,7 +1063,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
         "could not pin live panel",
       );
       const panel = getLivePanel(doc, panelId)!;
-      return flushed(ctx, { panelId, panel: compactLivePanel(panel, me) });
+      return flushed(ctx, { panelId, panel: compactLivePanel(panel, me) }, doc);
     }
     if (input.action === "update_state") {
       if (!getLivePanel(doc, input.panelId!)) throw new ToolError(`live panel ${input.panelId} not found`);
@@ -773,7 +1072,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
         () => runWithCanvasCap(ctx, doc, (t) => setLivePanelState(t, input.panelId!, input.state!, me)),
         "could not update live panel state",
       );
-      return flushed(ctx, { panelId: input.panelId, changed });
+      return flushed(ctx, { panelId: input.panelId, changed }, doc);
     }
     if (input.action === "update_props") {
       if (!getLivePanel(doc, input.panelId!)) throw new ToolError(`live panel ${input.panelId} not found`);
@@ -790,25 +1089,37 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
           ),
         "could not update live panel props",
       );
-      return flushed(ctx, { panelId: input.panelId, changed });
+      return flushed(ctx, { panelId: input.panelId, changed }, doc);
     }
-    // remove
+    // remove: a removal the sync server had not answered is settled first, so the budget counts only what applied
     if (!getLivePanel(doc, input.panelId!)) throw new ToolError(`live panel ${input.panelId} not found`);
-    const left = ctx.config.maxRemovals - ctx.budget.removals;
-    if (left < 1) throw new ToolError(`this run may remove at most ${ctx.config.maxRemovals} nodes (0 left)`);
-    const out = removeNodesAutonomously(doc, [input.panelId!], me, { ownerAutonomy: isOwnerAutonomous(ctx) });
-    if (out.refused.length) throw new ToolError(`live panel ${input.panelId} could not be removed (locked or not owned by this agent)`);
-    ctx.budget.removals += out.removed.length + out.cascaded.length;
-    return flushed(ctx, { panelId: input.panelId, removed: true });
+    if (hasUnsettled(ctx)) await settleRemovals(ctx);
+    const early = ctx.config.maxRemovals - ctx.budget.removals;
+    if (early < 1) throw new ToolError(removalLimit(ctx, early));
+    // in canvas order with the other removals, on the copy that is current once it is this call's turn
+    return inCanvasOrder(doc, async (waited) => {
+      if (waited) await ctx.ready?.();
+      const now = needCanvas(ctx).doc, left = ctx.config.maxRemovals - ctx.budget.removals;
+      if (!getLivePanel(now, input.panelId!)) throw new ToolError(`live panel ${input.panelId} not found`);
+      if (left < 1) throw new ToolError(removalLimit(ctx, left));
+      const before = clientsOf(now).get(now.clientID) ?? 0;
+      const out = removeNodesAutonomously(now, [input.panelId!], me, { ownerAutonomy: isOwnerAutonomous(ctx) });
+      if (out.refused.length) throw new ToolError(`live panel ${input.panelId} could not be removed (locked or not owned by this agent)`);
+      // written straight to the canvas: charged only while the server may hold it
+      return confirmDirectRemoval(ctx, now, before, out.removed.length + out.cascaded.length, { panelId: input.panelId, removed: true });
+    });
   },
 
   // === Client UI Bridge ===
   async ui_command(ctx, input) {
-    const res = await call<Json>(ctx, "/agent/client-command", post({
+    const res = await apiFetch(ctx, "/agent/client-command", post({
       runId: ctx.config.runId,
       command: input.command,
     }));
-    return untrusted(res);
+    const body: unknown = await res.json().catch(() => null);
+    const problem = clientAckProblem(res.status, body);
+    if (problem) throw new ToolError(clientAckErrorText(input.command.type, problem));
+    return untrusted(body);
   },
 
   // === Web Research & Ingestion ===
@@ -817,9 +1128,14 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
     if (input.query !== undefined) body.query = input.query;
     if (input.url !== undefined) body.url = input.url;
     if (input.mode !== undefined) body.mode = input.mode;
+    if (input.sources !== undefined) body.sources = input.sources;
     if (input.limit !== undefined) body.limit = input.limit;
-    const res = await call<Json>(ctx, "/agent/research", post(body));
-    return untrusted(res);
+    const res = await researchCall(ctx, "research_web", body);
+    rememberResearchProvenance(ctx.budget.research ??= researchMemory(), res);
+    // a partial failure names the sources that may work later; retry carries the same search limited to those
+    const again = retryableResearchSources(res);
+    const { action: _search, ...asked } = body;
+    return untrusted(again.length ? { ...res, retry: { ...asked, sources: again } } : res);
   },
 
   async save_web_asset(ctx, input) {
@@ -829,19 +1145,58 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
     if (input.summary !== undefined && input.summary !== null) body.notes = input.summary;
     if (input.tags !== undefined) body.tags = input.tags;
     if (input.boardId !== undefined && input.boardId !== null) body.boardId = input.boardId;
-    const res = await call<{ item?: Json; boardId?: string; deduplicated?: boolean }>(ctx, "/agent/research", post(body));
-    let placed: { canvasId: string; nodeId: string } | undefined;
+    if (input.resultId !== undefined) body.resultId = input.resultId;
+    // The caller's provenance goes as given; a field it leaves out is filled only from the one sighting of this result
+    // that fits it (research-provenance.ts), so a save the route can verify is never a different search than the one meant.
+    const provenance = provenanceForSave(ctx.budget.research, input.resultId, input.provenance);
+    if (provenance !== undefined) body.provenance = provenance;
+    const res = (await researchCall(ctx, "save_web_asset", body)) as { item?: Json; boardId?: string; deduplicated?: boolean };
+    let placed: { canvasId: string; nodeId: string; alreadyPlaced?: true } | undefined;
     if (input.placeOnCanvas && res.item && typeof res.item.id === "string") {
       const savedItem = res.item;
-      placed = await withTargetCanvas(ctx, input.canvasId, "save_web_asset", async ({ canvasId, doc, workspaceId, flush }) => {
+      const o = origin(ctx);
+      // the item is saved by now: every error from here names it, and the card it concerns, so the caller knows what
+      // the library holds whatever happened on the canvas
+      const saved = `save_web_asset saved item ${savedItem.id}${typeof res.boardId === "string" ? ` on board ${res.boardId}` : ""}`;
+      placed = await inTargetCanvasOrder(ctx, input.canvasId, "save_web_asset", async ({ canvasId, doc, workspaceId, flush, latest }) => {
+        // A repeat save of the same URL returns the same item, and in one run its card is placed once. The card's id
+        // comes from a short chain of stable slots: a slot whose card was deleted stays deleted and the next slot holds
+        // the replacement, so a retry of the replacement finds it there instead of adding another card. The slots are
+        // read only after any removal on this canvas has settled (recorded, or put back and confirmed), so a card that
+        // a refused removal brings back is found again rather than replaced, and on the canvas as the sync server holds
+        // it, so a card someone deleted is replaced even before its deletion reached this copy. Once the server confirmed
+        // the card, it is read again there: a card deleted right after it was placed is not reported as placed.
+        const scope = `save_web_asset\u0000${canvasId}\u0000${o}\u0000run:${ctx.config.runId}`;
+        const stillThere = async (id: string) => {
+          let now: Doc;
+          try { now = await latest(); } catch (e) {
+            throw new ToolError(`${saved}, and the sync server confirmed its card ${id} on canvas ${canvasId}, but the canvas could not be read again to check it (${clipError(e instanceof Error ? e.message : String(e))}); send the same call again to check it; it places nothing twice`);
+          }
+          if (!liveCard(now, id, savedItem.id, o)) {
+            throw new ToolError(`${saved}, but its card ${id} on canvas ${canvasId} was ${deletedNode(now, id) ? "deleted" : "replaced"} right after it was placed; send the same call again to place one replacement`);
+          }
+        };
+        let slotId: string | null = null;
+        for (let n = 0; n < SAVE_CARD_SLOTS && !slotId; n++) {
+          const id = slotNodeId(scope, savedItem.id, n);
+          if (liveCard(doc, id, savedItem.id, o)) {
+            holdsNode(doc, id);
+            await confirmSync(flush, `${saved}; its card ${id} on canvas ${canvasId}`);
+            await stillThere(id);
+            return { canvasId, nodeId: id, alreadyPlaced: true as const };
+          }
+          if (!get<Json>(doc, "artboards", id) && !deletedNode(doc, id)) slotId = id;
+        }
+        if (!slotId) throw new ToolError(`${saved}, but it was placed and deleted on canvas ${canvasId} too often in this run to place it again`);
+        const stableId = slotId;
         const ctxForDraw = workspaceId && workspaceId !== ctx.workspaceId ? { ...ctx, workspaceId } : ctx;
         const cache = cardDrawOf(ctxForDraw, savedItem);
         const size = placedSize({ cache });
         const at = defaultSpot(ctx, doc, canvasId, size.width, size.height);
         const nodeId = safeDocOp(
           () =>
-            runWithCanvasCap(ctx, doc, (t) =>
-              agentPlaceItem(t, {
+            runWithCanvasCap(ctx, doc, (t) => {
+              const spec = {
                 itemId: savedItem.id,
                 itemKind: savedItem.kind ?? "link",
                 part: null,
@@ -850,12 +1205,19 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
                 name: savedItem.title ?? input.title ?? input.url,
                 cache,
                 parts: savedItem.canvas?.parts ?? [],
-              }, origin(ctx)),
-            ),
+              };
+              return agentPlaceItemOnce(t, stableId, spec, o).id;
+            }),
           "could not place saved web asset on canvas",
         );
-        await flush();
+        await confirmSync(flush, `${saved}; its card ${nodeId} on canvas ${canvasId}`);
+        await stillThere(nodeId);
         return { canvasId, nodeId };
+      }, { fresh: true }).catch((e: unknown) => {
+        if (e instanceof ToolError && e.message.startsWith(`save_web_asset saved item ${savedItem.id}`)) throw e;
+        // a canvas that could not be reached or written: nothing names the item yet
+        const why = e instanceof ToolError ? e.message : "the card could not be placed";
+        throw new ToolError(`${saved}, but did not place its card on the canvas: ${why}`);
       });
     }
     return untrusted({
@@ -874,8 +1236,8 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
     }
     if (input.action === "reset") {
       const res = await call<Json>(ctx, `/chrome?scope=${encodeURIComponent(scope)}`, { method: "DELETE" });
-      await notifyChromeRefresh(ctx, scope);
-      return { scope, effective: true, reset: true, ...res };
+      const warning = await notifyChromeRefresh(ctx, scope);
+      return { scope, effective: true, reset: true, ...res, ...(warning ? { warnings: [warning] } : {}) };
     }
 
     const { config: currentConfig } = await readEffectiveChrome(ctx, scope);
@@ -912,8 +1274,8 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
       updatedAt: new Date().toISOString(),
     };
     const saved = await call<{ config: CanvasChromeConfig }>(ctx, "/chrome", jsonInit("PUT", { scope, config: nextConfig }));
-    await notifyChromeRefresh(ctx, scope);
-    return untrusted({ scope, effective: true, config: saved.config });
+    const warning = await notifyChromeRefresh(ctx, scope);
+    return untrusted({ scope, effective: true, config: saved.config, ...(warning ? { warnings: [warning] } : {}) });
   },
 
   // === Interactive Widgets, Components & MP4->Component ===
@@ -992,10 +1354,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
 
   // === Undo ===
   async undo_run(ctx, input) {
-    if (input.receiptId) {
-      const res = await call<Json>(ctx, "/agent/undo", post({ receiptId: input.receiptId }));
-      return untrusted(res);
-    }
+    if (input.receiptId) return untrusted(await undoReceipt(ctx, input.receiptId));
     const runId = input.runId!;
     const direct = await call<{ receipts: Json[] }>(ctx, `/agent/undo?runId=${encodeURIComponent(runId)}`);
     let match = direct.receipts.find((r) => r.runId === runId && !r.undoneAt);
@@ -1005,8 +1364,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
       match = scoped.receipts.find((r) => r.runId === runId && !r.undoneAt);
     }
     if (!match) throw new ToolError(`no undoable receipt found for run ${runId}`);
-    const res = await call<Json>(ctx, "/agent/undo", post({ receiptId: match.id }));
-    return untrusted({ ...res, receiptId: match.id, runId });
+    return untrusted({ ...await undoReceipt(ctx, match.id), receiptId: match.id, runId });
   },
 };
 
@@ -1030,7 +1388,7 @@ export const descriptions: Record<WorkspaceAgentToolName, string> = {
   create_canvas: "Create a new canvas with a title and optional custom id.",
   rename_canvas: "Rename an existing canvas by canvasId.",
   delete_canvas: "Delete a canvas by canvasId.",
-  place_assets: "Batch-place up to 100 library/user items onto any canvas (opening it on demand) in grid, row, column or free layout, optionally grouped in a named section.",
+  place_assets: "Batch-place up to 100 library/user items onto any canvas (opening it on demand) in grid, row, column or free layout, optionally grouped in a named section (one group per operationId and sectionName, so a retry or another peer fills the same group). Returns one outcome per item (placed, already_placed or failed with a code); a failed item never blocks the others. Repeating a call with the same operationId (default: this run) and keys writes only what is missing, so send `retry` back as-is to try the retryable failures again. For an extra copy of something already placed use duplicate_nodes or a new operationId.",
   rename_node: "Rename a node or section on this canvas.",
   duplicate_nodes: "Duplicate one or more canvas nodes with an optional dx/dy offset.",
   set_node_lock: "Lock or unlock one or more canvas nodes.",
@@ -1043,9 +1401,9 @@ export const descriptions: Record<WorkspaceAgentToolName, string> = {
   resize_frame_preset: "Resize a frame to a named presetId or explicit width and height.",
   update_storyboard_shot: "Update a storyboard shot frame's caption, shotType, shotCamera, shotDurationS or shotTransition.",
   manage_live_panel: "Pin, list, update state/props or remove interactive live panels and widgets on this canvas.",
-  ui_command: "Send a live UI command to the user's open browser tab (navigate, apply_filters, select_items, open_item, close_modal, focus_nodes, set_viewport, open_inspector, activate_action, interact_preview).",
-  research_web: "Search the web or inspect a URL for visual references, inspiration and metadata.",
-  save_web_asset: "Download or save a web URL into the library (optionally onto a board and placed on a canvas).",
+  ui_command: "Send a live UI command to the user's open browser tab (navigate, apply_filters, select_items, open_item, close_modal, focus_nodes, set_viewport, open_inspector, activate_action, interact_preview). Succeeds only when the browser confirms it; a refusal, timeout or failed check is an error.",
+  research_web: "Search the web or inspect a URL for visual references, inspiration and metadata. Pass sources to search only those (url, web, inspo, awwwards, 21st). When some sources fail, the result lists them in sources.failed and, if any may work later, carries `retry`: the same search limited to those sources. An error says whether the same call can work later (retryable); retry only then.",
+  save_web_asset: "Download or save a web URL into the library (optionally onto a board and placed on a canvas). Pass the research result's resultId and its provenance, whole and unchanged, to keep where it came from. Fields you leave out are filled from research_web's results in this run only when exactly one result fits what you pass; when the same result came back from more than one search, pass the provenance of the one you mean, or the save stays unverified. provenance.verified is true only when the claim matched what research saw (evidence: matched); an error with changed: false saved nothing. A repeat save returns the stored item (deduplicated, matchedBy) and its card is placed once per run; if the person deleted that card, a re-save places one replacement, which later repeats reuse. An error says whether the same call can work later (retryable).",
   manage_chrome: "Inspect, upsert, remove, reorder or reset declarative canvas chrome tools (optional scope or canvasId; defaults to the current canvas or 'default' from library scope).",
   list_components: "List saved interactive component/widget artifacts (metadata without code; optional limit up to 100).",
   get_component: "Fetch a saved interactive component/widget artifact in full by artifactId (code, CSS, propsSchema, defaultProps, interactionModel).",

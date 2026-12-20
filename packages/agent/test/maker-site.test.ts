@@ -86,14 +86,17 @@ describe("site maker: build, edit and section rebuild", () => {
     expect(later.calls.some((c) => c.path.endsWith("/site/build"))).toBe(false);
 
     const dR = createCanvasDoc(), fR = sf(dR, 0), stStart = { context: { siteStart: { frameId: fR, makeId: null } } };
-    for (const [mSt, bSt, bBody, gRev, expRe, expDel] of [
-      [200, 409, { error: "the site changed", rev: 1 }, null, /site changed/, false],
-      [201, 409, { error: "the site changed", rev: 1 }, 1, /site changed/, false],
-      [201, 422, { error: "bad html" }, 0, /bad html/, true],
+    // a run's cleanup never deletes a make: one this call made (201) is named as left behind, one it found is not named
+    for (const [mSt, bSt, bBody, gRev, expRe] of [
+      [200, 409, { error: "the site changed", rev: 1 }, null, /site changed/],
+      [201, 409, { error: "the site changed", rev: 1 }, 1, /site changed/],
+      [201, 422, { error: "bad html" }, 0, /bad html/],
     ] as const) {
       const c = siteCall(dR, fR, { "POST /makes": (x) => [mSt, { make: siteMake(x.body.frameId) }], [`POST /makes/${MAKE}/site/build`]: () => [bSt, bBody], ...(gRev !== null ? { [`GET /makes/${MAKE}/site`]: () => [200, siteState({ rev: gRev, frameId: fR })] } : {}) }, stStart);
-      await expect(site.build_site(c.ctx, { title: "Drop", pages } as never)).rejects.toThrow(expRe);
-      expect(c.calls.some((x) => x.method === "DELETE" && x.path === `/makes/${MAKE}`)).toBe(expDel);
+      const err = await site.build_site(c.ctx, { title: "Drop", pages } as never).then(() => null, (e: Error) => e);
+      expect(err?.message).toMatch(expRe);
+      expect(err?.message.endsWith(`Cleanup was not complete: make ${MAKE} was left behind with no frame linking it.`)).toBe(mSt === 201);
+      expect(c.calls.some((x) => x.method === "DELETE")).toBe(false);
     }
     const other = "m_" + "f".repeat(32);
     const linkRace = siteCall(dR, fR, { "POST /makes": (x) => [201, { make: siteMake(x.body.frameId) }], [`POST /makes/${MAKE}/site/build`]: () => (setFrameMake(dR, fR, other, LOCAL), [200, { state: siteState({ rev: 1, frameId: fR }), version: siteVersion(1) }]) }, stStart);
@@ -248,9 +251,9 @@ describe("get_selection site binding, page views and stale guards", () => {
     await expect(H.save_make(e2.ctx, { frameId: s2.owner })).rejects.toThrow(/page view/);
     expect(e2.calls.filter((c) => c.method !== "GET")).toEqual([]);
     const d4 = createCanvasDoc(), f4 = sf(d4, 0);
-    const e3 = siteCall(d4, f4, { "POST /makes": () => (becomeView(d4, f4), [201, { make: siteMake(f4) }]), [`GET /makes/${MAKE}/site`]: () => [200, siteState({ frameId: f4, rev: 0 })], [`DELETE /makes/${MAKE}`]: () => [200, {}] });
-    await expect(site.build_site(e3.ctx, { title: "Gym", frameId: f4, pages } as never)).rejects.toThrow(/page view/);
-    expect(e3.calls.filter((c) => c.method !== "GET").map((c) => `${c.method} ${c.path}`)).toEqual(["POST /makes", `DELETE /makes/${MAKE}`]);
+    const e3 = siteCall(d4, f4, { "POST /makes": () => (becomeView(d4, f4), [201, { make: siteMake(f4) }]), [`GET /makes/${MAKE}/site`]: () => [200, siteState({ frameId: f4, rev: 0 })] });
+    await expect(site.build_site(e3.ctx, { title: "Gym", frameId: f4, pages } as never)).rejects.toThrow(new RegExp(`page view[\\s\\S]*make ${MAKE} was left behind with no frame linking it\\.$`));
+    expect(e3.calls.filter((c) => c.method !== "GET").map((c) => `${c.method} ${c.path}`)).toEqual(["POST /makes"]);
     const d5 = createCanvasDoc(), f5 = sf(d5, 0);
     const e4 = siteCall(d5, f5, { "POST /makes": () => [201, { make: siteMake(f5) }], [`POST /makes/${MAKE}/site/build`]: () => (becomeView(d5, f5), [200, { state: siteState({ frameId: f5 }), version: siteVersion(1) }]) });
     await expect(site.build_site(e4.ctx, { title: "Gym", frameId: f5, pages } as never)).rejects.toThrow(/page view/);
@@ -262,7 +265,7 @@ describe("get_selection site binding, page views and stale guards", () => {
 
 describe("duplicate_site", () => {
   const COPY_FRAME = uuidv7();
-  const dupRoutes = (frame: string, rev = 3): Record<string, RouteFn> => ({ [`GET /makes/${MAKE}/site`]: () => [200, siteState({ rev, frameId: frame })], [`POST /makes/${MAKE}/site/duplicate`]: () => [201, { state: siteState({ rev: 1, frameId: COPY_FRAME, makeId: COPY }), version: siteVersion(1), sourceRev: rev }], [`DELETE /makes/${COPY}`]: () => [200, { deleted: COPY }] });
+  const dupRoutes = (frame: string, rev = 3): Record<string, RouteFn> => ({ [`GET /makes/${MAKE}/site`]: () => [200, siteState({ rev, frameId: frame })], [`POST /makes/${MAKE}/site/duplicate`]: () => [201, { state: siteState({ rev: 1, frameId: COPY_FRAME, makeId: COPY }), version: siteVersion(1), sourceRev: rev }] });
   const dupSite = (rev = 3) => { const s = makeSiteFrame(createCanvasDoc(), MAKE, "Studio home"); return { ...s, routes: dupRoutes(s.frame, rev) }; };
   const overlaps = (a: FrameNode, b: FrameNode) => a.left - a.width / 2 < b.left + b.width / 2 && b.left - b.width / 2 < a.left + a.width / 2 && a.top - a.height / 2 < b.top + b.height / 2 && b.top - b.height / 2 < a.top + a.height / 2;
   const snap = (doc: Doc, id: string) => JSON.parse(JSON.stringify(getFrame(doc, id)));
@@ -286,8 +289,9 @@ describe("duplicate_site", () => {
     expect(getFrame(titled.doc, parse(await site.duplicate_site(tCtx.ctx, { frameId: titled.frame, title: "Variant" })).frameId)?.name).toBe("Variant");
     expect(tCtx.calls.find((c) => c.method === "PATCH")?.body).toEqual({ title: "Variant" });
     const failName = dupSite(), fnCtx = siteCall(failName.doc, failName.frame, failName.routes);
-    await expect(site.duplicate_site(fnCtx.ctx, { frameId: failName.frame, title: "Variant" })).rejects.toThrow(/could not be named/);
-    expect(fnCtx.calls.at(-1)).toMatchObject({ method: "DELETE", path: `/makes/${COPY}` });
+    // a run's cleanup never deletes a make: the copy is left behind, named, and only the frame it did not place is refunded
+    await expect(site.duplicate_site(fnCtx.ctx, { frameId: failName.frame, title: "Variant" })).rejects.toThrow(`The copy could not be named. Cleanup was not complete: site make ${COPY} was copied and left behind with no frame linking it.`);
+    expect([fnCtx.calls.at(-1)?.method, fnCtx.calls.filter((c) => c.method === "DELETE"), fnCtx.ctx.budget.maker]).toEqual(["PATCH", [], expect.objectContaining({ siteBuilds: 1, nodes: 0 })]);
 
     const blk = dupSite(), bSrc = getFrame(blk.doc, blk.frame)!, blocker = sf(blk.doc, bSrc.left + bSrc.width + 80, { y: bSrc.top });
     const bOut = parse(await site.duplicate_site(siteCall(blk.doc, blk.frame, blk.routes).ctx, { frameId: blk.frame }));
@@ -314,8 +318,8 @@ describe("duplicate_site", () => {
     }
 
     const sLock = dupSite(), lCtx = siteCall(sLock.doc, sLock.frame, sLock.routes, { during: (c) => void (c.method === "POST" && setLocked(sLock.doc, [sLock.frame], true, LOCAL)) });
-    await expect(site.duplicate_site(lCtx.ctx, { frameId: sLock.frame })).rejects.toThrow(/Nothing was copied/);
-    expect(lCtx.calls.at(-1)).toMatchObject({ method: "DELETE", path: `/makes/${COPY}` });
+    await expect(site.duplicate_site(lCtx.ctx, { frameId: sLock.frame })).rejects.toThrow(`frame ${sLock.frame} changed while its site was copied. Cleanup was not complete: site make ${COPY} was copied and left behind with no frame linking it.`);
+    expect([lCtx.calls.filter((c) => c.method === "DELETE"), listFrames(sLock.doc).map((f) => f.id)]).toEqual([[], [sLock.frame]]);
 
     for (const bad of [siteState({ rev: 1, frameId: COPY_FRAME, makeId: MAKE }), siteState({ rev: 1, frameId: COPY_FRAME, makeId: COPY, canvasId: "other" })]) {
       const s = dupSite(); s.routes[`POST /makes/${MAKE}/site/duplicate`] = () => [201, { state: bad, version: siteVersion(1), sourceRev: 3 }];
@@ -324,13 +328,12 @@ describe("duplicate_site", () => {
       expect(err?.message).not.toMatch(/Nothing was copied/);
       expect([c.calls.filter((x) => x.method === "DELETE"), c.ctx.budget.maker?.siteBuilds]).toEqual([[], 1]);
     }
-    for (const mode of ["status", "reject"] as const) {
-      const s = dupSite(); if (mode === "status") s.routes[`DELETE /makes/${COPY}`] = () => [500, { error: "boom" }];
-      const c = siteCall(s.doc, s.frame, s.routes, { during: (x) => { if (x.method === "POST") setLocked(s.doc, [s.frame], true, LOCAL); if (x.method === "DELETE" && mode === "reject") throw new Error("reset"); } });
+    {
+      const s = dupSite(), c = siteCall(s.doc, s.frame, s.routes, { during: (x) => void (x.method === "POST" && setLocked(s.doc, [s.frame], true, LOCAL)) });
       const err = await site.duplicate_site(c.ctx, { frameId: s.frame }).then(() => null, (e: Error) => e);
       expect(err?.message).toContain(COPY);
       expect(err?.message).not.toMatch(/Nothing was copied/);
-      expect(c.ctx.budget.maker).toMatchObject({ siteBuilds: 1, nodes: 1 });
+      expect(c.ctx.budget.maker).toMatchObject({ siteBuilds: 1, nodes: 0 });
     }
     const sFlush = dupSite(), fCtx = siteCall(sFlush.doc, sFlush.frame, sFlush.routes, { flush: () => Promise.reject(new Error("timeout")) });
     const fErr = await site.duplicate_site(fCtx.ctx, { frameId: sFlush.frame }).then(() => null, (e: Error) => e);
@@ -338,8 +341,8 @@ describe("duplicate_site", () => {
 
     const sClash = dupSite(), clash = createFrame(sClash.doc, { id: COPY_FRAME, makeType: "ad", presetId: "ad-square", x: 9000, y: 0 }, LOCAL);
     const clCtx = siteCall(sClash.doc, sClash.frame, sClash.routes);
-    await expect(site.duplicate_site(clCtx.ctx, { frameId: sClash.frame })).rejects.toThrow(/Nothing was copied/);
-    expect([getFrame(sClash.doc, clash)?.makeType, clCtx.ctx.budget.maker?.siteBuilds ?? 0]).toEqual(["ad", 0]);
+    await expect(site.duplicate_site(clCtx.ctx, { frameId: sClash.frame })).rejects.toThrow(`the copy could not be placed on the canvas. Cleanup was not complete: site make ${COPY} was copied and left behind with no frame linking it.`);
+    expect([getFrame(sClash.doc, clash)?.makeType, clCtx.ctx.budget.maker?.siteBuilds ?? 0, clCtx.calls.filter((c) => c.method === "DELETE")]).toEqual(["ad", 1, []]);
 
     const sRef = dupSite(); sRef.routes[`POST /makes/${MAKE}/site/duplicate`] = () => [409, { error: "the site has not been built yet" }];
     const rCtx = siteCall(sRef.doc, sRef.frame, sRef.routes);
@@ -355,5 +358,54 @@ describe("duplicate_site", () => {
     expect([registeredTools(openCfg).includes("duplicate_site"), registeredTools({ ...openCfg, mode: "google" }).includes("duplicate_site")]).toEqual([true, false]);
     const sc = SITE_MAKER_TOOL_INPUTS.duplicate_site;
     expect([sc.safeParse({ frameId: "f" }).success, sc.safeParse({ frameId: "f", name: "x" }).success, sc.safeParse({}).success]).toEqual([true, false, false]);
+  });
+});
+
+// A frame build_site works on can be relinked to another site while the call waits on the web API: the call checks the
+// frame's link on the canvas as the sync server holds it right before it asks for the build, and builds nothing then.
+describe("build_site and a frame relinked while it waits", () => {
+  const OTHER = "m_" + "c".repeat(32);
+  const changed = (frame: string) => `frame ${frame} links make ${OTHER} now: it changed while this call waited, so this call stopped and left the frame as it is`;
+  const built = (frame: string): RouteFn => () => [200, { state: siteState({ rev: 3, frameId: frame }), version: siteVersion(3) }];
+  it("builds nothing on a frame whose site a person replaces with another while the call reads its site", async () => {
+    const { doc, frame } = makeSiteFrame(createCanvasDoc(), MAKE, "Drop", AGENT);
+    const c = siteCall(doc, frame, {
+      [`GET /makes/${MAKE}/site`]: () => (setFrameMake(doc, frame, OTHER, LOCAL), [200, siteState({ rev: 2, frameId: frame })]),
+      [`POST /makes/${MAKE}/site/build`]: built(frame),
+    });
+    const err = await site.build_site(c.ctx, { frameId: frame, title: "Drop", pages } as never).then(() => null, (e: Error) => e);
+    expect(err?.message).toBe(changed(frame));
+    expect(c.calls.filter((x) => x.method !== "GET")).toEqual([]);
+    expect([getFrame(doc, frame)?.makeId, c.ctx.budget.maker?.siteBuilds ?? 0]).toEqual([OTHER, 0]);
+  });
+  it("builds nothing on a frame with no site that a person links to another site while the call makes one, and leaves its own make behind", async () => {
+    const { doc, frame } = makeSiteFrame(createCanvasDoc(), null, "Drop", AGENT);
+    const c = siteCall(doc, frame, {
+      "POST /makes": () => (setFrameMake(doc, frame, OTHER, LOCAL), [201, { make: siteMake(frame) }]),
+      [`POST /makes/${MAKE}/site/build`]: built(frame),
+    });
+    const err = await site.build_site(c.ctx, { frameId: frame, title: "Drop", pages } as never).then(() => null, (e: Error) => e);
+    expect(err?.message).toBe(`${changed(frame)}. Cleanup was not complete: make ${MAKE} was left behind with no frame linking it.`);
+    expect(c.calls.filter((x) => x.method !== "GET").map((x) => `${x.method} ${x.path}`)).toEqual(["POST /makes"]);
+    expect([getFrame(doc, frame)?.makeId, c.ctx.budget.maker?.siteBuilds ?? 0]).toEqual([OTHER, 0]);
+  });
+});
+
+// The #4 review of 8b00c76: a build whose answer is lost may have run. The error names the make, the frame, what the
+// frame links now and that the build's outcome is unknown, so the next step reads the site before it builds again.
+describe("build_site whose build answer is lost", () => {
+  const OTHER = "m_" + "c".repeat(32), lost = () => { throw new Error("connection reset"); };
+  const unknown = (frame: string, state: string, read = "") => `the build of make ${MAKE} at rev 0 got no answer (the Stash House web API is not reachable), so whether the site was built is unknown; ${state}. Read the site${read} before building again: a rev above 0 means a build ran`;
+  it.each([
+    ["links the frame to the make, as for a build that ran", (_d: Doc, _f: string) => {}, (f: string) => [`frame ${f} links make ${MAKE}`, ` (read_site on frame ${f})`], MAKE],
+    ["keeps another make a person linked meanwhile", (d: Doc, f: string) => setFrameMake(d, f, OTHER, LOCAL), (f: string) => [`frame ${f} links make ${OTHER} now, which it keeps, so it does not link make ${MAKE}`, ""], OTHER],
+    ["says the frame is gone when a person removed it", (d: Doc, f: string) => remove(d, [f], LOCAL), (f: string) => [`frame ${f} is gone from the canvas, so it does not link make ${MAKE}`, ""], undefined],
+  ] as const)("%s", async (_name, meanwhile, says, links) => {
+    const { doc, frame } = makeSiteFrame(createCanvasDoc(), null, "Drop", AGENT);
+    const c = siteCall(doc, frame, { "POST /makes": () => [201, { make: siteMake(frame) }], [`POST /makes/${MAKE}/site/build`]: () => { meanwhile(doc, frame); return lost(); } });
+    const err = await site.build_site(c.ctx, { frameId: frame, title: "Drop", pages } as never).then(() => null, (e: Error) => e);
+    const [state, read] = says(frame);
+    expect(err?.message).toBe(unknown(frame, state!, read));
+    expect(getFrame(doc, frame)?.makeId).toBe(links);
   });
 });

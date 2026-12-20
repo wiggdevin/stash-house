@@ -15,7 +15,7 @@ import { findItem, findSummary, listItems } from "@/library/server/catalog";
 import { badInput, notFound, readJson, rejectForeignCaller, safeDecode } from "@/library/server/http";
 import { toSource } from "./sources";
 
-class RouteError extends Error { constructor(readonly status: number, message: string) { super(message); } }
+class RouteError extends Error { constructor(readonly status: number, message: string, readonly rev?: number) { super(message); } }
 
 function summaries(scope: StoreScope, ids: readonly string[]): ItemSummary[] {
   const store = getStore(scope), out: ItemSummary[] = [], missing: string[] = [];
@@ -63,7 +63,18 @@ async function composeForMake(req: Request, makes: MakeStore, input: AdComposeIn
   });
 }
 
-const routeErr = (e: unknown) => e instanceof RouteError ? Response.json({ error: e.message }, { status: e.status }) : e instanceof MakeRevConflict ? Response.json({ error: "the kit changed since you opened it", rev: e.current }, { status: 409 }) : errorResponse(e);
+const routeErr = (e: unknown) => e instanceof RouteError ? Response.json(e.rev === undefined ? { error: e.message } : { error: e.message, rev: e.rev }, { status: e.status }) : e instanceof MakeRevConflict ? Response.json({ error: "the kit changed since you opened it", rev: e.current }, { status: 409 }) : errorResponse(e);
+
+/** The refusal of a derive or compose-ad whose make is no longer at the rev its caller read: nothing was written. */
+const revChanged = (makeId: string, expectRev: number, current: number) =>
+  new RouteError(409, `make ${makeId} changed since this call read it at rev ${expectRev} (it is at rev ${current} now), so nothing was written to it`, current);
+/** Writes `patch` to make `make` and bumps its rev, checking in the update's own store transaction that the make is still at `expectRev` (when given). */
+function updateAt(makes: MakeStore, make: Make, expectRev: number | undefined, patch: Parameters<MakeStore["update"]>[1]): Make {
+  try { return makes.update(make.id, patch, { expectRev, bumpRev: true }); } catch (e) {
+    if (e instanceof MakeRevConflict && expectRev !== undefined) throw revChanged(make.id, expectRev, e.current);
+    throw e;
+  }
+}
 
 export async function adSpecsRoute(req: Request): Promise<Response> {
   const denied = rejectForeignCaller(req);
@@ -94,7 +105,11 @@ export async function brandKitRoute(req: Request, ctx: { params: Promise<{ makeI
   if (!parsed.success) return badInput(parsed.error.issues);
   const input = parsed.data, scope = requestStoreScope(req), store = getStore(scope), makes = new MakeStore(store), make = makes.get(makeId.data);
   if (!make) return notFound("unknown make");
+  // derive and compose-ad: the rev the caller read (the agent's, from POST /makes), checked now and again in the store
+  // transaction that writes, so a person's save made while the request was read or derived is never overwritten
+  const expectRev = input.expectRev;
   try {
+    if (expectRev !== undefined && input.action !== "write" && make.rev !== expectRev) throw revChanged(make.id, expectRev, make.rev);
     if (input.action === "derive") {
       needType(make, "brand-kit");
       const board = input.boardId ? listItems({ board: input.boardId, limit: 40 }, store).items : [], named = summaries(scope, [...input.sourceItemIds, ...(input.componentItemIds ?? [])]);
@@ -102,7 +117,7 @@ export async function brandKitRoute(req: Request, ctx: { params: Promise<{ makeI
       const run = await checkAgent(req, [...all.map((s) => s.id), ...explicitFonts.map((f) => f.itemId)]);
       const fonts = listItems({ kind: "font-family", limit: 200 }, store).items.map((s) => ({ itemId: s.id, family: s.title })).filter((f) => !run || run.sourceItemIds.has(f.itemId));
       const { spec, madeFrom, notes } = deriveBrandKit({ name: input.name, sources: all.map((s) => toSource(s, findItem(s.id, store))), palette: input.palette, fonts, explicitFonts, componentIds: input.componentItemIds });
-      const next = makes.update(make.id, { spec, madeFrom, title: spec.name }, { bumpRev: true });
+      const next = updateAt(makes, make, expectRev, { spec, madeFrom, title: spec.name });
       return Response.json({ makeId: make.id, rev: next.rev, spec, madeFrom, plan: brandKitPlan(spec, framePreset("brand-page")!).plan, notes });
     }
     if (input.action === "write") {
@@ -116,8 +131,9 @@ export async function brandKitRoute(req: Request, ctx: { params: Promise<{ makeI
       return Response.json({ makeId: make.id, rev: next.rev, outputs: [writeOutput(makes, make.id, `rev-${next.rev}/DESIGN.md`, "design-md", designMd(spec)), writeOutput(makes, make.id, `rev-${next.rev}/tokens.css`, "tokens-css", tokensCss(spec))] });
     }
     needType(make, "ad");
-    const { persist = true, action: _action, ...compose } = input, { spec, madeFrom, notes } = await composeForMake(req, makes, compose, req.headers.get("if-match"));
-    if (persist) makes.update(make.id, { spec, madeFrom }, { bumpRev: true });
+    const { persist = true, action: _action, expectRev: _rev, ...compose } = input, { spec, madeFrom, notes } = await composeForMake(req, makes, compose, req.headers.get("if-match"));
+    if (persist) updateAt(makes, make, expectRev, { spec, madeFrom });
+    else if (expectRev !== undefined) { const now = makes.get(make.id)?.rev ?? expectRev; if (now !== expectRev) throw revChanged(make.id, expectRev, now); }
     return Response.json({ makeId: make.id, spec, madeFrom, plan: composeAd(spec, compose).plan, notes });
   } catch (e) { return routeErr(e); }
 }

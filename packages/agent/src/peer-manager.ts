@@ -6,10 +6,14 @@ import { CanvasPeer, fetchOpenPeerGrant, fetchRunPeerGrant, freshGrantToken } fr
 
 export interface CanvasHandle {
   readonly canvasId: string;
+  /** The current copy of the canvas: a reload after a refused write replaces it. */
   readonly doc: Y.Doc;
   readonly workspaceId: string;
-  flush(): Promise<void>;
+  /** With `written`, confirms that exact copy (CanvasPeer.flush). */
+  flush(written?: Y.Doc): Promise<void>;
   ready(): Promise<void>;
+  /** The current copy once it holds everything the sync server holds (CanvasPeer.latest); without, ready(). */
+  latest?(): Promise<Y.Doc>;
   live(): boolean;
   close(): void;
 }
@@ -100,16 +104,20 @@ export class CanvasPeerManager {
 
   async withCanvas<T>(
     canvasId: string,
-    fn: (canvas: { canvasId: string; doc: Y.Doc; workspaceId: string; flush: () => Promise<void>; ready: () => Promise<void> }) => Promise<T> | T,
+    fn: (canvas: { canvasId: string; doc: Y.Doc; workspaceId: string; flush: (written?: Y.Doc) => Promise<void>; ready: () => Promise<void>; current: () => Y.Doc; latest: () => Promise<Y.Doc> }) => Promise<T> | T,
   ): Promise<T> {
     const peer = await this.open(canvasId);
     await peer.ready();
+    const doc = peer.doc;
     return fn({
       canvasId: peer.canvasId,
-      doc: peer.doc,
+      doc,
       workspaceId: peer.workspaceId,
-      flush: () => peer.flush(),
+      // the copy given here is the one confirmed, unless the caller names the copy it wrote to
+      flush: (written?: Y.Doc) => peer.flush(written ?? doc),
       ready: () => peer.ready(),
+      current: () => peer.doc,
+      latest: async () => (peer.latest ? peer.latest() : (await peer.ready(), peer.doc)),
     });
   }
 

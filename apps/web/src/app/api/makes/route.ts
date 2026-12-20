@@ -25,8 +25,14 @@ export const POST = jsonRoute(path, "POST", CreateMakeInputSchema, async (data, 
     catch { store.assertCanvasReference(data.canvasId); return Response.json({ error: "could not read the canvas to check the frame" }, { status: 503 }); }
     if (snap && isSitePageView(snap.frame)) return Response.json({ error: "this frame is a page view; select its site owner" }, { status: 409 });
   }
-  const makes = new MakeStore(store), existed = makes.byFrame(data.canvasId, data.frameId);
-  if (existed && existed.makeType !== data.makeType) return Response.json({ error: `this frame already has a ${existed.makeType} make` }, { status: 409 });
-  return Response.json(MakeResponseSchema.parse({ make: existed ?? makes.ensure(data) }), { status: existed ? 200 : 201 });
+  // The lookup and the insert are one store transaction (BEGIN IMMEDIATE), so 201 says this request inserted the make: a
+  // make another request made for the frame first, in this process or another, is that frame's, and answers 200.
+  const makes = new MakeStore(store);
+  const { make, made } = store.transaction(() => {
+    const existed = makes.byFrame(data.canvasId, data.frameId);
+    return existed ? { make: existed, made: false } : { make: makes.ensure(data), made: true };
+  });
+  if (!made && make.makeType !== data.makeType) return Response.json({ error: `this frame already has a ${make.makeType} make` }, { status: 409 });
+  return Response.json(MakeResponseSchema.parse({ make }), { status: made ? 201 : 200 });
 });
 export const OPTIONS = scopedOptions(path);
