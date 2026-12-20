@@ -40,7 +40,8 @@ export function allowedOrigins(env: string | undefined = process.env.STASH_SYNC_
 }
 
 type Context = { grant: CheckedGrant; identity: DocumentIdentity; observe?: true; exact?: ExactWrites };
-type Runtime = { identity: IdentityStore; mode: SyncMode; db: CanvasDb; gate: DocumentGate; resolveItem: (id: string, scope: StoreScope) => LayerSourceItem | null };
+/** `itemReader(scope)` reads items for one check, or one re-read under the store lock, through one store handle. */
+type Runtime = { identity: IdentityStore; mode: SyncMode; db: CanvasDb; gate: DocumentGate; itemReader: (scope: StoreScope) => (id: string) => LayerSourceItem | null };
 const runtimes = new WeakMap<Hocuspocus, Runtime>();
 
 class DocumentGate {
@@ -625,12 +626,14 @@ function append(rt: Runtime, ctx: Context, update: Uint8Array, reads?: StoreRead
   });
 }
 /** What verifyUpdate read from the store: each item a binding names (an item node's, a layer's, a font), each subdocument, the reserved item. */
-type StoreReads = { items: Map<string, string>; subdocs: Map<string, boolean>; reserved?: string };
+type StoreReads = { items: Map<string, string>; subdocs: Map<string, boolean>; reserved?: string; unreadable: (cause: unknown) => never };
 const itemRead = (item: LayerSourceItem | null): string => JSON.stringify(item ?? null);
 /** The first of `reads` that the store no longer gives, as a refusal reason, or null. */
 function readsMoved(rt: Runtime, ctx: Context, reads: StoreReads): string | null {
+  const read = rt.itemReader(ctx.grant);
   for (const [id, was] of reads.items) {
-    const now = rt.resolveItem(id, ctx.grant);
+    let now: LayerSourceItem | null;
+    try { now = read(id); } catch (cause) { return reads.unreadable(cause); }
     if (itemRead(now) !== was) return `item ${id} was ${now ? "changed" : "removed"} while this update was checked`;
   }
   for (const [guid, was] of reads.subdocs)
@@ -660,15 +663,16 @@ function verifyUpdate(rt: Runtime, ctx: Context, doc: Y.Doc, update: Uint8Array,
     try { Y.applyUpdate(scratch, Y.encodeStateAsUpdate(doc)); Y.applyUpdate(scratch, update); } finally { scratch.destroy(); }
     return;
   }
-  const reads: StoreReads = { items: new Map(), subdocs: new Map() };
+  const unreadable = (cause: unknown): never => { conn?.webSocket.close(1013, "Canvas item lookup unavailable"); throw new Error("canvas item lookup unavailable", { cause }); };
+  const reads: StoreReads = { items: new Map(), subdocs: new Map(), unreadable }, read = rt.itemReader(ctx.grant);
   const problem = updateProblem(doc, update, {
     allowMissingGeneratedItem: (id) => {
       if ((reads.reserved !== undefined && reads.reserved !== id) || !pendingJobItem(rt, ctx, id)) return false;
       reads.reserved = id;
       return true;
     },
-    resolveItem: (id) => { const item = rt.resolveItem(id, ctx.grant); reads.items.set(id, itemRead(item)); return item; },
-    onItemReadError: (cause) => { conn?.webSocket.close(1013, "Canvas item lookup unavailable"); throw new Error("canvas item lookup unavailable", { cause }); },
+    resolveItem: (id) => { const item = read(id); reads.items.set(id, itemRead(item)); return item; },
+    onItemReadError: unreadable,
     mediaPathPrefix: rt.mode === "google" ? "/w/" + ctx.identity.workspaceId : "",
     subdocExists: (guid) => { const there = hasCanvasDocument(rt.identity, { ...ctx.identity, subdocGuid: guid }); reads.subdocs.set(guid, there); return there; },
   });
@@ -909,7 +913,13 @@ export async function startSyncServer(opts: SyncServerOptions): Promise<SyncServ
   const db = openCanvasDb(opts.dbPath), origins = opts.allowedOrigins ?? allowedOrigins();
   const rt: Runtime = {
     identity, mode, db, gate: new DocumentGate(),
-    resolveItem: opts.resolveItem ?? ((id, scope) => (new Store(scope, identity.db).getItem(id) ?? getLibrary().item(id)) as LayerSourceItem | null),
+    itemReader: (scope) => {
+      const resolve = opts.resolveItem;
+      if (resolve) return (id) => resolve(id, scope);
+      // One Store for every read of a check: its constructor checks the store, which costs more than the read itself.
+      let store: Store | undefined;
+      return (id) => ((store ??= new Store(scope, identity.db)).getItem(id) ?? getLibrary().item(id)) as LayerSourceItem | null;
+    },
   };
   const docIdentities = new WeakMap<Document, DocumentIdentity>(), releases = new WeakMap<Connection, () => void>();
   const refits = new WeakMap<Connection, { update: Uint8Array; refit: Uint8Array }>(), bases = new WeakMap<Connection, Y.Snapshot>();
