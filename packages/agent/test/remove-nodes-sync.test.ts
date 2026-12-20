@@ -1332,3 +1332,67 @@ it("a clip whose frame a person relinks right after the clip's last read, before
     expect(c.deleted).toEqual([`/makes/${MAKE}`]);
   });
 }, 30_000);
+
+type Placement = { nodeIds: string[]; outcomes: { index: number; status: string; code?: string; retryable?: boolean; nodeId?: string; x?: number; y?: number }[]; placed: { nodeId: string; x: number; y: number }[]; retry?: unknown };
+
+it("a batch the server refuses twice reports each entry as the server's canvas holds it: a slot another peer filled with the same entry is already placed, and a free one fails alone as retryable", async () => {
+  await withSync("slot-race-twice", async (env) => {
+    const one = await env.agent({ timeoutMs: 3000 }), two = await env.agent({ timeoutMs: 3000 });
+    const [low, high] = one.doc.clientID < two.doc.clientID ? [one, two] : [two, one];
+    const api = async () => jsonRes(404, { error: "not found" });
+    const entry = (itemId: string, key: string, x: number) => ({ operationId: "op-twice", items: [{ itemId, key, x, y: 0 }] }) as never;
+    const ctx = env.ctxFor(low, api), read = ctx.latest!, releases: (() => void)[] = [];
+    let reads = 0, hero: string | null = null, side: string | null = null;
+    // the other peer fills a slot of this batch right after each of its first two reads, and this call hears of it only
+    // later: the first try writes hero over the other peer's card, the second side, and the server refuses both
+    ctx.latest = async () => {
+      await read();
+      reads++;
+      if (reads > 2) return;
+      releases.push(holdBroadcasts(low));
+      const out = (await H.place_assets(env.ctxFor(high, api), reads === 1 ? entry("syn-b", "hero", 0) : entry("syn-c", "side", 600))) as Placement;
+      if (reads === 1) hero = out.nodeIds[0]!; else side = out.nodeIds[0]!;
+      expect(get(low.doc, "artboards", out.nodeIds[0]!)).toBeUndefined(); // not heard of yet
+    };
+    try {
+      const batch = { operationId: "op-twice", items: [{ itemId: "syn-a", key: "hero", x: 0, y: 0 }, { itemId: "syn-c", key: "side", x: 600, y: 0 }, { itemId: "syn-d", key: "tail", x: 1200, y: 0 }] } as never;
+      const out = (await H.place_assets(ctx, batch)) as Placement;
+      expect(reads).toBe(3); // the first try, the second, and the read of the canvas after the second refusal
+      expect(out.outcomes).toEqual([
+        expect.objectContaining({ index: 0, itemId: "syn-a", status: "failed", code: "slot_conflict", retryable: false }),
+        expect.objectContaining({ index: 1, itemId: "syn-c", status: "already_placed", nodeId: side }),
+        expect.objectContaining({ index: 2, itemId: "syn-d", status: "failed", code: "slot_conflict", retryable: true, error: expect.stringContaining("key tail is still free, so send retry back to place it") }),
+      ]);
+      expect(out.nodeIds).toEqual([side]);
+      expect(out.retry).toEqual(expect.objectContaining({ operationId: "op-twice", items: [expect.objectContaining({ itemId: "syn-d", key: "tail" })] }));
+      expect(env.storedDoc((d) => [itemsOf(d, "syn-b"), itemsOf(d, "syn-a"), itemsOf(d, "syn-c"), itemsOf(d, "syn-d")])).toEqual([[hero], [], [side], []]);
+      // the retry places the free one, and only it
+      const again = (await H.place_assets(ctx, out.retry as never)) as Placement;
+      expect(again.outcomes).toEqual([expect.objectContaining({ itemId: "syn-d", status: "placed" })]);
+      expect(env.storedDoc((d) => itemsOf(d, "syn-d"))).toEqual(again.nodeIds);
+    } finally { for (const r of releases) r(); }
+  });
+}, 30_000);
+
+it("reports each card where the server's canvas holds it once it confirmed the call: a card the person moved before the call read the canvas again is reported where the person put it", async () => {
+  await withSync("placed-moved", async (env) => {
+    const peer = await env.agent({ timeoutMs: 3000 }), ctx = env.ctxFor(peer, async () => jsonRes(404, { error: "not found" })), read = ctx.latest!;
+    let reads = 0, from: number | undefined;
+    // the read after the server confirmed the placement: the person moves the card first
+    ctx.latest = async () => {
+      if (++reads === 2) {
+        await until(() => itemsOf(env.browser, "syn-a").length === 1, "the card in the browser");
+        const id = itemsOf(env.browser, "syn-a")[0]!;
+        from = leftOf(env.browser, id);
+        moveBy(env.browser, [id], 250, 40, LOCAL);
+        await until(() => env.storedDoc((d) => leftOf(d, id)) === from! + 250, "the person's move on the server");
+      }
+      await read();
+    };
+    const out = (await H.place_assets(ctx, { operationId: "op-moved", items: [{ itemId: "syn-a", key: "hero", x: 0, y: 0 }] } as never)) as Placement;
+    const id = out.nodeIds[0]!, at = env.storedDoc((d) => get<{ left: number; top: number }>(d, "artboards", id)!);
+    expect(at.left).toBe(from! + 250);
+    expect(out.outcomes).toEqual([expect.objectContaining({ status: "placed", nodeId: id, x: at.left, y: at.top })]);
+    expect(out.placed).toEqual([expect.objectContaining({ nodeId: id, x: at.left, y: at.top })]);
+  });
+}, 30_000);

@@ -772,41 +772,56 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
       // earlier call wrote locally whose sync was never confirmed, and success must not rest on that copy alone. Such a
       // slot is confirmed by the write that placed it, never held up by another call's later write.
       for (const had of existing.values()) holdsNode(doc, had.nodeId);
+      // A second refusal (the canvas changed where this try placed, again) writes nothing either: each entry is then
+      // judged on the canvas as the server holds it, like a confirmed try, and one whose slot is still free fails alone
+      // as retryable, so `retry` places it again.
+      let refused: CanvasWriteRefused | null = null;
       if (result.nodeIds.length) {
-        try { await flush(); } catch (e) { throw first && e instanceof CanvasWriteRefused ? new PlaceAgain() : unconfirmed(`place_assets on canvas ${canvasId}`, e); }
+        try { await flush(); } catch (e) {
+          if (first && e instanceof CanvasWriteRefused) throw new PlaceAgain();
+          if (!(e instanceof CanvasWriteRefused)) throw unconfirmed(`place_assets on canvas ${canvasId}`, e);
+          refused = e;
+        }
       }
       if (result.nodeIds.length) {
         // Two calls that fill one slot at once (the same operation and key, on two peers) each write it while it is
         // empty in their own copy, and the canvas keeps one of the two writes; a person can delete a card right after
-        // the server stored it. So once the server confirmed this call, every slot it reports is read again, from a
-        // copy that holds what the server holds, and only a live node of the entry's item counts: this call's own
-        // write is placed, another write of the same item is already_placed, and anything else fails the entry.
+        // the server stored it, or move it. So once the server confirmed this call, every slot it reports is read again,
+        // from a copy that holds what the server holds, and only a live node of the entry's item counts: this call's own
+        // write is placed, another write of the same item is already_placed, and anything else fails the entry. Each
+        // reports where its card is on that copy.
         let now: Doc;
         try { now = await latest(); } catch (e) {
+          if (refused) throw unconfirmed(`place_assets on canvas ${canvasId}`, refused);
           throw new ToolError(`place_assets on canvas ${canvasId}: the sync server confirmed the placements, but the canvas could not be read again to check its slots (${clipError(e instanceof Error ? e.message : String(e))}); send the same call again in this run to check them; it writes nothing twice`);
         }
-        const lost = (index: number, nodeId: string, otherwise: string) => failed.set(index, failure("slot_conflict", deletedNode(now, nodeId)
-          ? `the node for key ${slots[index]!.key} was deleted from the canvas, so it is not placed again; use a new operationId for a new copy`
-          : otherwise));
+        const lost = (index: number, nodeId: string, otherwise: string) => failed.set(index, deletedNode(now, nodeId)
+          ? failure("slot_conflict", `the node for key ${slots[index]!.key} was deleted from the canvas, so it is not placed again; use a new operationId for a new copy`)
+          : refused && !hasNode(now, nodeId)
+            ? { ...failure("slot_conflict", `the sync server refused this placement twice, because the canvas changed where it goes while it was placed; key ${slots[index]!.key} is still free, so send retry back to place it`), retryable: true }
+            : failure("slot_conflict", otherwise));
         for (const [index, node] of [...written.nodes]) {
           const mine = wroteAs.get(index), kept = entryWrite(now, node.nodeId), n = get<Json>(now, "artboards", node.nodeId);
           const live = holdsEntry(n, index);
-          if (live && mine && kept && kept.client === mine.client && kept.clock === mine.clock) continue;
+          if (live && mine && kept && kept.client === mine.client && kept.clock === mine.clock) { written.nodes.set(index, { ...node, x: n!.left, y: n!.top }); continue; }
           written.nodes.delete(index);
           if (live) existing.set(index, { nodeId: node.nodeId, x: n!.left, y: n!.top });
           else lost(index, node.nodeId, `another placement filled key ${slots[index]!.key} at the same time with something else, and the canvas kept that; use a new operationId or key for this item`);
         }
         for (const [index, had] of [...existing]) {
-          if (holdsEntry(get<Json>(now, "artboards", had.nodeId), index)) continue;
+          const n = get<Json>(now, "artboards", had.nodeId);
+          if (holdsEntry(n, index)) { existing.set(index, { nodeId: had.nodeId, x: n!.left, y: n!.top }); continue; }
           existing.delete(index);
           lost(index, had.nodeId, `key ${slots[index]!.key} no longer holds this item on the canvas; use a new operationId or key for a new copy`);
         }
+        if (written.sectionId && !isSection(now, written.sectionId)) written = { ...written, sectionId: undefined };
         result = resultNow();
       }
       if (!result.nodeIds.length) {
         // nothing above writes on a call that places nothing; should anything have, it is confirmed or the error says so
-        const unsynced = wrote ? await flush().then(() => null, (e: unknown) => clipError(e instanceof Error ? e.message : String(e))) : null;
-        const note = unsynced ? `; the canvas was changed and the sync server has not confirmed it (${unsynced})` : "";
+        const unsynced = wrote && !refused ? await flush().then(() => null, (e: unknown) => clipError(e instanceof Error ? e.message : String(e))) : null;
+        const note = refused ? "; the sync server refused its placement twice, because the canvas changed where it goes"
+          : unsynced ? `; the canvas was changed and the sync server has not confirmed it (${unsynced})` : "";
         throw new ToolError(`place_assets placed nothing on canvas ${canvasId}${note}: ${JSON.stringify({ counts: result.counts, outcomes: result.outcomes, ...(result.retry ? { retry: result.retry } : {}) })}`);
       }
       return result;
