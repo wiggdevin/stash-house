@@ -149,9 +149,12 @@ function undoDataChanges(store: Store, receipts: ReceiptStore, changes: readonly
       try {
         // Lane 1's revert also returns the change that puts back exactly what it wrote: the rows the change names, the
         // picks it renumbered on their canvases without naming them, and a merge's target board, each from the row
-        // right after it back to the row right before, with the order history each listed row had before and after the
-        // undo. It carries its own `seq`, taken right after the undo, and no `at`: rows put back keep their keys, and
-        // its revert tells a row moved or added again since from the one it recorded. It is stored whole (pending.ts).
+        // right after the undo back to the row right before it. Its `orderHistory` lists only the rows whose order
+        // history the undo changed, each with that history before the undo and `after` it. It carries its own `seq`,
+        // numbered after every move the undo recorded, so its revert reads later moves as re-keying those rows; no
+        // `at`, since rows put back keep their keys; and `knownDependents`, the dependents its items and boards had
+        // already, so only newer ones refuse it. It is stored whole (pending.ts), and one stored without `seq` or an
+        // entry's `after` is never replayed (putStoreHalfBack).
         const { counts, putBack: back } = revertAgentChangeWithPutBack(store, parsed.change);
         out.push({ action: parsed.change.action, restored: counts });
         // Reverted newest first, so put back oldest first. A put-back that writes no row may still give back order
