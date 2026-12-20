@@ -14,7 +14,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import {
   ComponentStore, PickStore, ReceiptStore, addSavesWithChange, agentChangeMarks, clearAgentChangeMarks, getStore, mergeBoardsWithChange, moveSaveWithChange,
-  readBoardRow, readCanvasPickRows, readSaveRow, removeSavesWithChange, revertAgentChange, updateBoardWithChange, updatePicksWithChange,
+  readBoardRow, readBoardSaveRows, readCanvasPickRows, readSaveRow, removeSavesWithChange, revertAgentChange, updateBoardWithChange, updatePicksWithChange,
 } from "@stash/data";
 import { addLayer, createCanvasDoc, createFrame, groupNodes, moveBy, placeItem, removeNodesAutonomously, restoreRemovedNodes, setBounds, setGroup, type NodeRemovalInverse, type NodeRestoreConflictCode } from "@stash/doc";
 import { FIXTURES } from "@stash/schema/fixtures";
@@ -1682,5 +1682,111 @@ describe("review of 99d86ba", () => {
     expect((await undo({ receiptId: third.id }, "?preview=1")).body).toMatchObject({ preview: true, ok: true, undoable: true, conflicts: [] });
     expect((await undo({ receiptId: third.id })).status).toBe(200);
     picks.clear(CANVAS);
+  });
+});
+
+describe("Devin's 03:25 notes for #5 (review of #11 at 07e45e5)", () => {
+  const picks = () => new PickStore(store());
+  const order = () => readCanvasPickRows(store(), CANVAS).map((p) => [p.itemId, p.ord]);
+  /** Every key move and arrival record the store keeps (lane 1's order-history.ts). */
+  const history = () => ({
+    moves: store().prepare("SELECT entity, row_key, seq, from_key, to_key FROM agent_undo_key_moves WHERE workspace_id=:workspace ORDER BY entity, row_key, seq").all(),
+    arrivals: store().prepare("SELECT entity, row_key, after_seq FROM agent_row_arrivals WHERE workspace_id=:workspace ORDER BY entity, row_key").all(),
+  });
+  /** Records `write`'s change and a layer removal on one run, and returns its receipt. */
+  async function runWith(write: () => StoreAgentChange, layer: string): Promise<AgentReceipt> {
+    const runId = nextRunId(), run = liveRunFor(runId);
+    expect(recordRunChange(runId, write(), "Changed")).toBe(true);
+    expect((await record(runId, removeAsAgent([layer]))).status).toBe(200);
+    return flush(run);
+  }
+  /** Undoes a receipt with its restore dropped and the canvas down, then moves the frame so the resume is refused. */
+  async function dropAndMove(receipt: AgentReceipt, frame: string, layer: string, between?: () => void) {
+    peer.script = ["drop", "down"];
+    expect((await undo({ receiptId: receipt.id })).body).toMatchObject({ outcome: "pending", unconfirmedNodeIds: [layer] });
+    between?.();
+    editDoc((d) => setBounds(d, frame, { left: leftOf(frame) + 30 }, "local-user"));
+    return undo({ receiptId: receipt.id });
+  }
+
+  it("a put-back that writes no row but gives back order history is kept, so the reorder it undid still undoes after a refused resume", async () => {
+    const { frame, layer } = frameWithLayer();
+    const [a, b] = ["a", "b"].map((k) => putImage(`fx-undo-hist-only-${k}`).id) as [string, string];
+    picks().clear(CANVAS);
+    for (const id of [a, b]) picks().add(CANVAS, { itemId: id });
+    // Run 1 removes A; run 2 moves B to 0 and removes a layer. Undoing run 1 puts A back and moves B on, which it
+    // records, so undoing run 2's reorder finds B where it goes and writes no row: it only gives that history back.
+    const runId = nextRunId(), run = liveRunFor(runId);
+    expect(recordRunChange(runId, updatePicksWithChange(store(), CANVAS, (w) => { w.remove(a); }).change, "Removed a pick")).toBe(true);
+    const first = flush(run);
+    const second = await runWith(() => updatePicksWithChange(store(), CANVAS, (w) => w.reorder([{ itemId: b }])).change, layer);
+    expect((await undo({ receiptId: first.id })).status).toBe(200);
+    const was = { order: order(), history: history() };
+    expect(was.order).toEqual([[a, 0], [b, 1]]);
+
+    const res = await dropAndMove(second, frame, layer);
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ outcome: "refused", pending: false, undone: false });
+    expect({ order: order(), history: history() }).toEqual(was);
+    expect(receipts().get(second.id)?.undoneAt).toBeNull();
+    picks().clear(CANVAS);
+  });
+
+  it("a person's pick placed since the undo in a position the put-back writes refuses the put-back; the undo stays pending and nothing is tied", async () => {
+    const { frame, layer } = frameWithLayer();
+    const [a, b, x] = ["a", "b", "x"].map((k) => putImage(`fx-undo-taken-${k}`).id) as [string, string, string];
+    picks().clear(CANVAS);
+    picks().add(CANVAS, { itemId: a });
+    // The run picks B (A0 B1). Its undo takes B off; a person then picks X, which goes to 1, where B goes back.
+    const receipt = await runWith(() => updatePicksWithChange(store(), CANVAS, (w) => { w.add({ itemId: b }); }).change, layer);
+    expect(order()).toEqual([[a, 0], [b, 1]]);
+    const res = await dropAndMove(receipt, frame, layer, () => {
+      expect(order()).toEqual([[a, 0]]);
+      picks().add(CANVAS, { itemId: x });
+      expect(order()).toEqual([[a, 0], [x, 1]]);
+    });
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ outcome: "refused-pending", pending: true, undone: false });
+    expect(order()).toEqual([[a, 0], [x, 1]]);
+    expect(pendingOf(receipt.id)).not.toBeNull();
+    picks().clear(CANVAS);
+  });
+
+  it("the same with saves: a person's save given the key a put-back writes refuses it", async () => {
+    const { frame, layer } = frameWithLayer();
+    for (const k of ["a", "b", "x"]) putImage(`fx-undo-taken-save-${k}`);
+    const boardId = store().createBoard({ title: uniq("Taken keys") }).id;
+    const [a] = store().addSaves(boardId, ["fx-undo-taken-save-a"]);
+    const listed = () => readBoardSaveRows(store(), boardId).map((r) => [r.itemId, r.order]);
+    const receipt = await runWith(() => addSavesWithChange(store(), boardId, ["fx-undo-taken-save-b"]).change, layer);
+    const bKey = listed()[1]![1];
+    const res = await dropAndMove(receipt, frame, layer, () => {
+      store().addSaves(boardId, ["fx-undo-taken-save-x"]);
+      expect(listed()).toEqual([[a!.itemId, a!.order], ["fx-undo-taken-save-x", bKey]]);
+    });
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ outcome: "refused-pending", pending: true, undone: false });
+    expect(listed()).toEqual([[a!.itemId, a!.order], ["fx-undo-taken-save-x", bKey]]);
+  });
+
+  it("a pending put-back written without its order history or taken positions (an earlier build) is never replayed", async () => {
+    for (const strip of ["orderHistory", "putBackTaken"] as const) {
+      const { frame, layer } = frameWithLayer();
+      const [a, b] = ["a", "b"].map((k) => putImage(`fx-undo-legacy-pb-${strip}-${k}`).id) as [string, string];
+      picks().clear(CANVAS);
+      picks().add(CANVAS, { itemId: a });
+      const receipt = await runWith(() => updatePicksWithChange(store(), CANVAS, (w) => { w.add({ itemId: b }); }).change, layer);
+      const res = await dropAndMove(receipt, frame, layer, () => {
+        const stored = pendingOf(receipt.id) as Record<string, unknown> & { putBack: Record<string, unknown>[] };
+        const old = strip === "putBackTaken"
+          ? Object.fromEntries(Object.entries(stored).filter(([k]) => k !== "putBackTaken"))
+          : { ...stored, putBack: stored.putBack.map(({ orderHistory: _, ...c }) => c) };
+        expect(receipts().beginUndo(receipt.id, old)).toBe(true);
+      });
+      expect(res.status).toBe(409);
+      expect(res.body).toMatchObject({ outcome: "refused-pending", pending: true, undone: false });
+      expect(order()).toEqual([[a, 0]]);
+      picks().clear(CANVAS);
+    }
   });
 });

@@ -1,4 +1,8 @@
-import { isStoreAccessError, isUndoConflictError, readChangeRows, ReceiptStore, revertAgentChange, revertAgentChangeWithPutBack, type Store } from "@stash/data";
+import { createHash } from "node:crypto";
+import {
+  isStoreAccessError, isUndoConflictError, readBoardSaveRows, readCanvasPickRows, readChangeRows, ReceiptStore, revertAgentChange, revertAgentChangeWithPutBack,
+  type Store,
+} from "@stash/data";
 import { EXACT_RESTORES, SERVER } from "@stash/doc";
 import {
   boardRowKey, chromeRowKey, itemRowKey, membershipRowKey, parseAgentChange, pickRowKey, saveRowKey, StoreAgentChangeSchema,
@@ -92,7 +96,9 @@ const labelOf = (change: Record<string, unknown>) =>
  * each row exactly as it was right before this undo, read from the store (a save a person moved since the run is put
  * back where the person left it, not where the run did).
  */
-interface DataOutcome { restored: unknown[]; putBack: StoreAgentChange[] | null }
+interface DataOutcome { restored: unknown[]; putBack: PutBack | null }
+/** A put-back chain, and where the rows it does not name sat right after the undo in the places it writes (takenPositions). */
+interface PutBack { changes: StoreAgentChange[]; taken: string }
 
 /** Every row a typed store change names, exactly as the store holds it now (null: absent), in the change's own order. */
 const rowsNow = readChangeRows;
@@ -137,8 +143,9 @@ function undoDataChanges(store: Store, receipts: ReceiptStore, changes: readonly
         // right after it back to the row right before. It carries no `seq` or `at`, so rows put back keep their keys.
         const { counts, putBack: back } = revertAgentChangeWithPutBack(store, parsed.change);
         out.push({ action: parsed.change.action, restored: counts });
-        // Reverted newest first, so put back oldest first.
-        if (Object.values(back.rows).some((d) => d.length > 0)) putBack.unshift(back);
+        // Reverted newest first, so put back oldest first. A put-back that writes no row may still give back order
+        // history (a reorder the undo found already in place), and is kept for that.
+        if (Object.values(back.rows).some((d) => d.length > 0) || (back.orderHistory?.length ?? 0) > 0) putBack.unshift(back);
       } catch (e) {
         if (isUndoConflictError(e)) conflicts.push(...e.conflicts);
         else if (isStoreAccessError(e)) throw e;
@@ -159,13 +166,55 @@ function undoDataChanges(store: Store, receipts: ReceiptStore, changes: readonly
     }
   }
   if (errors.length > 0 || conflicts.length > 0) throw new UndoAbortedError(errors, conflicts.slice(0, 200));
-  return { restored: out, putBack: exact ? putBack : null };
+  return { restored: out, putBack: exact ? { changes: putBack, taken: takenPositions(store, putBack) } : null };
 }
 
 /** Each table's row identity (@stash/schema), so a row touched by several changes of one chain is checked once. */
 const ROW_KEYS: { [K in keyof RowDiffSet]: (row: NonNullable<RowDiffSet[K][number]["before"]>) => string } = {
   boards: boardRowKey, items: itemRowKey, saves: saveRowKey, memberships: membershipRowKey, picks: pickRowKey, chromes: chromeRowKey,
 };
+
+/** The container a placed row sits in (a pick's canvas, a save's board, a member's kit) and its position there. */
+const PLACED = {
+  picks: (r: NonNullable<RowDiffSet["picks"][number]["before"]>) => ({ container: r.canvasId, at: String(r.ord) }),
+  saves: (r: NonNullable<RowDiffSet["saves"][number]["before"]>) => ({ container: r.boardId, at: r.order }),
+  memberships: (r: NonNullable<RowDiffSet["memberships"][number]["before"]>) => ({ container: r.kitId, at: r.order }),
+} as const;
+/**
+ * The rows a put-back chain does not name that sit in a position it writes back: in each canvas, board and kit its
+ * picks, saves and members are in, every row the chain does not name whose position (a pick's ord, a save's or
+ * member's order key) is one a named row ends at once the chain is replayed (the `before` of the newest change naming
+ * it). As one digest. Right after the undo these are only ties older data already had. A row a person placed or moved
+ * into such a position since would share it with the row put back, so a different digest refuses the put-back.
+ */
+function takenPositions(store: Store, chain: readonly StoreAgentChange[]): string {
+  const tables = Object.keys(PLACED) as (keyof typeof PLACED)[];
+  const named = new Set<string>(), ends = new Map<string, { table: keyof typeof PLACED; row: unknown }>();
+  const containers = new Map(tables.map((t) => [t, new Set<string>()]));
+  for (const change of chain) {
+    for (const t of tables) {
+      for (const d of change.rows[t] as readonly { before: unknown; after: unknown }[]) {
+        const key = `${t}\u0000${(ROW_KEYS[t] as (row: unknown) => string)(d.after ?? d.before)}`;
+        named.add(key);
+        ends.set(key, { table: t, row: d.before });
+        for (const r of [d.before, d.after]) if (r) containers.get(t)!.add((PLACED[t] as (row: unknown) => { container: string }) (r).container);
+      }
+    }
+  }
+  const held = new Set<string>();
+  for (const { table, row } of ends.values()) if (row) { const p = (PLACED[table] as (row: unknown) => { container: string; at: string })(row); held.add(`${table}\u0000${p.container}\u0000${p.at}`); }
+  const taken: string[] = [];
+  const check = (table: keyof typeof PLACED, rows: readonly unknown[]) => {
+    for (const row of rows) {
+      const key = `${table}\u0000${(ROW_KEYS[table] as (row: unknown) => string)(row)}`, p = (PLACED[table] as (row: unknown) => { container: string; at: string })(row);
+      if (!named.has(key) && held.has(`${table}\u0000${p.container}\u0000${p.at}`)) taken.push(`${key}\u0000${p.at}`);
+    }
+  };
+  for (const id of containers.get("picks")!) check("picks", readCanvasPickRows(store, id));
+  for (const id of containers.get("saves")!) check("saves", readBoardSaveRows(store, id));
+  for (const id of containers.get("memberships")!) check("memberships", store.listMemberships(id));
+  return createHash("sha256").update(JSON.stringify(taken.sort())).digest("base64url");
+}
 
 /**
  * Puts a reverted all-typed store half back from its pending record's `putBack`, oldest change first, in one
@@ -181,11 +230,13 @@ const ROW_KEYS: { [K in keyof RowDiffSet]: (row: NonNullable<RowDiffSet[K][numbe
  * still refuse a save or sub-board added on a row it would delete. Rows end as they were right before the undo, with
  * fresh stamps.
  */
-function putStoreHalfBack(store: Store, putBack: readonly Record<string, unknown>[]): boolean {
+function putStoreHalfBack(store: Store, putBack: readonly Record<string, unknown>[], taken: string | undefined): boolean {
   const typed: StoreAgentChange[] = [];
   for (const raw of putBack) {
     const parsed = StoreAgentChangeSchema.safeParse(raw);
-    if (!parsed.success) return false;
+    // A put-back without its order history, or a record without the positions it found taken (refused below, since no
+    // digest is undefined), was written by an earlier build: it cannot be replayed exactly, so the store half stays undone.
+    if (!parsed.success || parsed.data.orderHistory === undefined) return false;
     typed.push(parsed.data);
   }
   try {
@@ -203,6 +254,8 @@ function putStoreHalfBack(store: Store, putBack: readonly Record<string, unknown
         }
       }
       if ([...left.values()].some((r) => !sameRow(r.now, r.undo))) return false;
+      // A row the chain does not name, placed or moved since into a position the chain writes back, would end tied with it.
+      if (takenPositions(store, typed) !== taken) return false;
       for (const change of typed) revertAgentChange(store, change);
       return true;
     });
@@ -518,11 +571,12 @@ async function resumeUndo(u: CanvasUndo, pending: UndoPending, first: Committed 
         if (u.preview) throw plan.ok ? new DryRun([], planSummary(u.canvasId, plan)) : new UndoAbortedError([], plan.conflicts);
         if (plan.ok) {
           if (!plan.update) { receipts.markUndone(receipt.id); return { kind: "nothing", plan }; }
-          const next = pendingOf(u.canvasId, plan.update, plan.restored, plan.reparented, pending.exact && pending.putBack ? pending.putBack : null, pending.trashId);
+          const kept = pending.exact && pending.putBack && pending.putBackTaken !== undefined ? { changes: pending.putBack, taken: pending.putBackTaken } : null;
+          const next = pendingOf(u.canvasId, plan.update, plan.restored, plan.reparented, kept, pending.trashId);
           beginUndoPending(receipts, receipt.id, next);
           return { kind: "apply", plan: { ...plan, update: plan.update }, pending: next };
         }
-        if (pending.exact && pending.putBack && putStoreHalfBack(store, pending.putBack)) {
+        if (pending.exact && pending.putBack && putStoreHalfBack(store, pending.putBack, pending.putBackTaken)) {
           receipts.clearUndo(receipt.id);
           return { kind: "put-back", conflicts: plan.conflicts };
         }

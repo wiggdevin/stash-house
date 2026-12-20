@@ -31,6 +31,11 @@ export const UndoPendingSchema = z.strictObject({
    */
   putBack: z.array(z.record(z.string(), z.unknown())).max(AGENT_CHANGE_ROWS_MAX).optional(),
   /**
+   * With `putBack`: a digest of the rows it does not name that sat, right after the undo, in a position it writes back
+   * (route.ts takenPositions). The put-back is refused when they differ, so a row placed there since is never tied.
+   */
+  putBackTaken: z.string().min(1).max(100).optional(),
+  /**
    * The trash entry this undo restored with its store half, if the request named one. A resume finishes the undo it
    * began, so a request naming any other trash entry while this record stands is refused (route.ts), never ignored.
    */
@@ -67,15 +72,15 @@ const MAX_IDS = 2000;
  * than put back from rows a person may have changed since.
  */
 export function pendingOf(
-  canvasId: string, update: Uint8Array, restored: readonly string[], reparented: readonly string[], putBack: readonly Record<string, unknown>[] | null,
-  trashId?: string,
+  canvasId: string, update: Uint8Array, restored: readonly string[], reparented: readonly string[],
+  putBack: { changes: readonly Record<string, unknown>[]; taken: string } | null, trashId?: string,
 ): UndoPending {
   const base = UndoPendingSchema.parse({
     v: 1, at: new Date().toISOString(), canvasId, update: updateClocks(update),
     restored: restored.slice(0, MAX_IDS), reparented: reparented.slice(0, MAX_IDS), exact: false, ...(trashId !== undefined ? { trashId } : {}),
   });
-  if (putBack === null || putBack.length > AGENT_CHANGE_ROWS_MAX) return base;
-  const full = UndoPendingSchema.parse({ ...base, exact: true, putBack });
+  if (putBack === null || putBack.changes.length > AGENT_CHANGE_ROWS_MAX) return base;
+  const full = UndoPendingSchema.parse({ ...base, exact: true, putBack: putBack.changes, putBackTaken: putBack.taken });
   return JSON.stringify(full).length <= UNDO_PENDING_MAX ? full : base;
 }
 /**
