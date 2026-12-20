@@ -329,13 +329,17 @@ export function updatePicksWithChange<T>(store: Store, canvasId: string, write: 
       if (!open) throw new Error("updatePicksWithChange: pick writes are only valid while write runs");
       return fn(...args);
     };
-    const result = write({
-      canvasId, list: live(() => picks.list(canvasId)), add: live((input: AddPickInput) => picks.add(canvasId, input)),
-      remove: live((itemId: string, part?: string | null) => picks.remove(canvasId, itemId, part)),
-      setRole: live((itemId: string, role: string | null, part?: string | null) => picks.setRole(canvasId, itemId, role, part)),
-      reorder: live((items: readonly { itemId: string; part?: string | null }[]) => picks.reorder(canvasId, items)), clear: live(() => picks.clear(canvasId)),
-    });
-    open = false;
+    let result: T;
+    try {
+      result = write({
+        canvasId, list: live(() => picks.list(canvasId)), add: live((input: AddPickInput) => picks.add(canvasId, input)),
+        remove: live((itemId: string, part?: string | null) => picks.remove(canvasId, itemId, part)),
+        setRole: live((itemId: string, role: string | null, part?: string | null) => picks.setRole(canvasId, itemId, role, part)),
+        reorder: live((items: readonly { itemId: string; part?: string | null }[]) => picks.reorder(canvasId, items)), clear: live(() => picks.clear(canvasId)),
+      });
+    } finally {
+      open = false; // also when write throws: the transaction rolls back, and a write kept from it must not land later
+    }
     if (result !== null && typeof result === "object" && typeof (result as { then?: unknown }).then === "function") {
       (result as unknown as PromiseLike<unknown>).then(undefined, () => undefined);
       throw new TypeError("updatePicksWithChange needs a synchronous write; nothing was written");

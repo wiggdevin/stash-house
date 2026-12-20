@@ -315,6 +315,17 @@ describe("updatePicksWithChange writes only while write runs", () => {
     expect(() => kept.add({ itemId: a })).toThrow(/only valid while write runs/);
     expect(tables(s)).toEqual(before);
   });
+
+  it("stops the writes when write throws too: a write kept from it is refused and nothing lands", () => {
+    const s = fixtureStore(), a = userItem(s, "A"), b = userItem(s, "B");
+    s.registerCanvas("cv1", "Canvas");
+    const before = tables(s);
+    let keptAdd: (() => unknown) | undefined;
+    expect(() => updatePicksWithChange(s, "cv1", (p) => { keptAdd = () => p.add({ itemId: b }); p.add({ itemId: a }); throw new Error("boom"); })).toThrow("boom");
+    expect(tables(s)).toEqual(before); // A rolled back
+    expect(keptAdd).toThrow(/only valid while write runs/);
+    expect(tables(s)).toEqual(before); // and B never landed
+  });
 });
 
 describe("ComponentStore.put", () => {
