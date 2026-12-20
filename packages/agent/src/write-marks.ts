@@ -1,12 +1,21 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Doc } from "yjs";
 
-// Each tool call remembers, per canvas copy, how far its own writes took that copy's Yjs clock (the copy's own client
-// id). A copy's writes reach the sync server in clock order and each update is stored whole or not at all, so the call's
-// writes are on the server exactly when the server's copy reaches that mark. Calls that run side by side, or a later
-// write of the same call's copy by another call, then never change the verdict on this call's writes.
+// Each tool call remembers, per canvas copy, where its own last write there stands (peer.ts): the copy's own Yjs clock
+// right after it, and the sync server acknowledgement that covers it. The server acknowledges a connection's messages
+// in the order they were sent and stores each update whole or not at all, so the call's writes are on the server
+// exactly when that acknowledgement arrives, or, after a reload, when the server's copy reaches the clock. Calls that
+// run side by side, or a later write of the same copy by another call, then never change the verdict on this call's.
 
-const calls = new AsyncLocalStorage<Map<Doc, number>>();
+/**
+ * One tool call's last write to a canvas copy. `clock` is the copy's own clock right after it. `epoch` and `at` name the
+ * acknowledgement that covers it: the `at`-th message the server acknowledges on the `epoch`-th connection, or with `at`
+ * 0 the sync step 2 of that connection or a later one. `lost` marks a write made after the peer stopped or dropped the
+ * copy: it is never sent, so it never reaches the canvas.
+ */
+export interface WriteMark { clock: number; epoch: number; at: number; lost?: true }
+
+const calls = new AsyncLocalStorage<Map<Doc, WriteMark>>();
 
 /** Runs every handler of `handlers` as its own tool call, with its own write marks. */
 export function withWriteMarks<H extends object>(handlers: H): H {
@@ -17,9 +26,10 @@ export function withWriteMarks<H extends object>(handlers: H): H {
   }
   return handlers;
 }
-/** Notes that the running tool call wrote `doc` up to `clock`, the copy's own clock right after the write. */
-export function noteWrite(doc: Doc, clock: number): void {
-  calls.getStore()?.set(doc, clock);
+/** Notes the running tool call's latest write to `doc`. A lost write stays lost: nothing written after it sends it. */
+export function noteWrite(doc: Doc, mark: WriteMark): void {
+  const marks = calls.getStore();
+  if (marks && !marks.get(doc)?.lost) marks.set(doc, mark);
 }
-/** How far the running tool call's own writes took `doc`, or undefined when it wrote nothing there (or runs outside a call). */
-export const writeMark = (doc: Doc): number | undefined => calls.getStore()?.get(doc);
+/** The running tool call's last write to `doc`, or undefined when it wrote nothing there (or runs outside a call). */
+export const writeMark = (doc: Doc): WriteMark | undefined => calls.getStore()?.get(doc);

@@ -1,4 +1,4 @@
-import { HocuspocusProvider } from "@hocuspocus/provider";
+import { HocuspocusProvider, MessageType } from "@hocuspocus/provider";
 import { addCard, agentPlaceItem, cardView, createCanvasDoc, get, getCard, listItemNodes, LOCAL, moveBy, remove, removeCardRow, restoreRemovedNodes, setCardRow } from "@stash/doc";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -657,5 +657,41 @@ it("a removal that waits behind one the server refuses removes from the reloaded
     await until(() => !env.stored().includes(b) && !ids(env.browser).includes(b), "b's removal on the server");
     expect(env.storedDoc((d) => leftOf(d, a))).toBe(100);
     expect(undoReceipt(env, route.kept)).toEqual({ restored: [b], notApplied: [a] });
+  });
+}, 30_000);
+
+/** The agent's incoming messages wait; `next` hands over those up to and including the next acknowledgement. */
+function holdAcks(peer: CanvasPeer): { next: () => void; held: () => number; release: () => void } {
+  const provider = peer.provider, held: MessageEvent[] = [], deliver = provider.onMessage.bind(provider);
+  let holding = true;
+  Object.assign(provider, { onMessage: (event: MessageEvent) => { if (holding) held.push(event); else deliver(event); } });
+  // a message starts with the document name (one length byte for these short names), then its type
+  const isAck = (e: MessageEvent) => { const bytes = new Uint8Array(e.data as ArrayBuffer); return bytes[1 + bytes[0]!] === MessageType.SyncStatus; };
+  return {
+    next: () => { for (;;) { const e = held.shift(); if (!e) throw new Error("no acknowledgement held"); deliver(e); if (isAck(e)) return; } },
+    held: () => held.filter(isAck).length,
+    release: () => { holding = false; for (const e of held.splice(0)) deliver(e); },
+  };
+}
+
+it("a placement the server acknowledged is confirmed while another call's later one still waits for its acknowledgement, so neither is retried into a second copy", async () => {
+  await withSync("ack-per-call", async (env) => {
+    const peer = await env.agent({ timeoutMs: 1500 });
+    const ctx = env.ctxFor(peer, async () => jsonRes(404, { error: "not found" }));
+    await peer.flush(); // the peer's own sync is acknowledged: every acknowledgement from here is a placement's
+    const acks = holdAcks(peer), done: string[] = [];
+    const first = H.place_item(ctx, { itemId: "syn-a", x: 0, y: 0 }), second = H.place_item(ctx, { itemId: "syn-b", x: 600, y: 0 });
+    for (const [p, name] of [[first, "syn-a"], [second, "syn-b"]] as const) p.then(() => done.push(name), () => done.push(name + " failed"));
+    await until(() => env.storedDoc((d) => itemsOf(d, "syn-a").length + itemsOf(d, "syn-b").length) === 2, "both placements on the server");
+    await pause(100);
+
+    // the acknowledgements reach the agent one at a time: the first placement is confirmed while the second's is held
+    while (!done.length) { acks.next(); await pause(50); }
+    expect(done).toEqual(["syn-a"]);
+    expect(acks.held()).toBeGreaterThan(0);
+    acks.release();
+    const [a, b] = (await Promise.all([first, second])) as { nodeId: string }[];
+    expect(env.storedDoc((d) => [itemsOf(d, "syn-a"), itemsOf(d, "syn-b")])).toEqual([[a!.nodeId], [b!.nodeId]]);
+    expect([itemsOf(ctx.canvas!, "syn-a"), itemsOf(ctx.canvas!, "syn-b")]).toEqual([[a!.nodeId], [b!.nodeId]]);
   });
 }, 30_000);

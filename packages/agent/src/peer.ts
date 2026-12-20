@@ -1,9 +1,10 @@
-import { HocuspocusProvider, type ConstructableOutgoingMessage } from "@hocuspocus/provider";
+import { HocuspocusProvider, MessageType, type ConstructableOutgoingMessage } from "@hocuspocus/provider";
 import { canvasDocName, createCanvasDoc, parseDocumentName, UPDATE_REFUSED_REASON } from "@stash/doc";
+import { messageYjsSyncStep1 } from "y-protocols/sync";
 import * as Y from "yjs";
 import { carryCanvasOrder } from "./canvas-order";
 import { CanvasWriteRefused, ToolError } from "./errors";
-import { noteWrite, writeMark } from "./write-marks";
+import { noteWrite, writeMark, type WriteMark } from "./write-marks";
 
 type ProviderEvent = "synced" | "unsyncedChanges" | "authenticationFailed";
 const OBSERVE_QUERY = "?stash_access=observe", GRANT_TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
@@ -23,6 +24,21 @@ const CAUSES: Record<string, string> = {
 const LOST = "connection lost", LOST_CAUSE = "the connection to the canvas dropped before the sync server confirmed a removal";
 const stopped = (reason: string) => new CanvasWriteRefused(reason, `${CAUSES[reason] ?? LOST_CAUSE}; ${RELOADED}`);
 const ownClock = (copy: Y.Doc, client: number) => Y.decodeStateVector(Y.encodeStateVector(copy)).get(client) ?? 0;
+/** Where a write stands with the sync server (write-marks.ts): `at` 0 is the sync step 2 of connection `epoch` or later. */
+type Ack = Pick<WriteMark, "epoch" | "at">;
+const STEP2 = 0;
+const LOST_WRITE: Ack & { lost: true } = { epoch: Infinity, at: STEP2, lost: true };
+/** Whether a message from the sync server is its sync step 1, which the provider answers with its own step 2 at once. */
+function isSyncStep1(data: unknown): boolean {
+  const bytes = data instanceof ArrayBuffer ? new Uint8Array(data) : ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : null;
+  if (!bytes) return false;
+  let pos = 0;
+  const varUint = () => { let n = 0, shift = 0; for (;;) { const b = bytes[pos++]; if (b === undefined) return -1; n += (b & 0x7f) * 2 ** shift; shift += 7; if (b < 0x80) return n; } };
+  const keyLength = varUint();
+  if (keyLength < 0) return false;
+  pos += keyLength; // the routing key (the document name)
+  return varUint() === MessageType.Sync && varUint() === messageYjsSyncStep1;
+}
 /**
  * The state a writer's change was made on goes to the sync server right before the change, as a stateless message:
  * the server checks an exact writer's removal against it, and refuses one sent without it (apps/sync server.ts
@@ -32,26 +48,84 @@ const EXACT_BASE_PREFIX = "stash_exact_base:";
 export const exactBase = (stateVector: Uint8Array) => EXACT_BASE_PREFIX + Buffer.from(stateVector).toString("base64");
 class CanvasProvider extends HocuspocusProvider {
   /**
-   * Told of each change of this peer that removes a canvas entry: `sent` when it went out now, as its own update message
-   * after the state it was made on, false when the connection was not live, so it went nowhere. Either way only that
-   * update message is checked by the sync server: the same removal carried by the sync step 2 that follows a reconnect
-   * is not, so the peer must never let it go that way (CanvasPeer.watch).
+   * Told of a change of this peer that removes a canvas entry while the connection is not live, so it went nowhere. Only
+   * the update message a removal goes out in is checked by the sync server: the same removal carried by the sync step 2
+   * that follows a reconnect is not, so the peer must never let it go that way (CanvasPeer.watch).
    */
-  onRemoval: ((sent: boolean) => void) | null = null;
+  onUnsentRemoval: (() => void) | null = null;
+  /**
+   * The sync server acknowledges, in the order they were sent, each update message and the sync step 2 that answers its
+   * step 1 (Hocuspocus SyncStatus). Per connection (`epoch`, counted at each sync), the peer counts those messages and
+   * the acknowledgements, so a write is confirmed when the acknowledgement of the message that carried it arrives, never
+   * held up by a later write that is still on its way.
+   */
+  private epoch = 0;
+  private issued = 0;
+  private acks = 0;
+  private step2At: number | null = null;
+  /** The last removal of this peer that went out, until the server acknowledges it. */
+  private removalAt: Ack | null = null;
+  /** Set when the peer stops on this provider: a write after that is never sent, and is noted as lost. */
+  private dead = false;
   get socketOpen(): boolean { return this.configuration.websocketProvider.webSocket?.readyState === WebSocket.OPEN; }
   override send(message: ConstructableOutgoingMessage, args: unknown): void { if (this.socketOpen) super.send(message, args); }
+  override startSync(): void {
+    this.epoch++; this.issued = 0; this.acks = 0; this.step2At = null;
+    super.startSync();
+  }
+  override onMessage(event: MessageEvent): void {
+    const step1 = isSyncStep1(event.data);
+    super.onMessage(event);
+    // the provider answered it with its sync step 2, which the server acknowledges in turn
+    if (step1 && this.socketOpen) this.step2At = ++this.issued;
+  }
+  override decrementUnsyncedChanges(): void {
+    this.acks++;
+    super.decrementUnsyncedChanges();
+  }
   override documentUpdateHandler(update: Uint8Array, origin: unknown, _doc?: Y.Doc, tr?: Y.Transaction): void {
     if (origin === this) return super.documentUpdateHandler(update, origin);
-    // how far the running tool call's writes took this copy, sent or not: its confirmation is read against that
-    noteWrite(this.document, ownClock(this.document, this.document.clientID));
+    // where the running tool call's write stands, sent or not: its confirmation is read against that (write-marks.ts)
+    const clock = ownClock(this.document, this.document.clientID);
+    if (this.dead) return noteWrite(this.document, { clock, ...LOST_WRITE });
     const removal = !!tr && removesEntry(tr);
-    if (!this.isAuthenticated || !this.socketOpen) { if (removal) this.onRemoval?.(false); return; }
-    if (removal) {
-      this.onRemoval?.(true);
-      // a change of this peer that removes a canvas entry is sent right after the state it was made on
-      this.sendStateless(exactBase(Y.encodeStateVector(tr!.beforeState)));
+    if (!this.isAuthenticated || !this.socketOpen) {
+      noteWrite(this.document, { clock, ...this.unsent() });
+      if (removal) this.onUnsentRemoval?.();
+      return;
     }
+    // a change of this peer that removes a canvas entry is sent right after the state it was made on
+    if (removal) this.sendStateless(exactBase(Y.encodeStateVector(tr!.beforeState)));
     super.documentUpdateHandler(update, origin);
+    const at: Ack = { epoch: this.epoch, at: ++this.issued };
+    if (removal) this.removalAt = at;
+    noteWrite(this.document, { clock, ...at });
+  }
+  /** A write not sent now goes in the sync step 2 of this connection, if that is still to come, or of the next one. */
+  private unsent(): Ack { return { epoch: this.step2At === null ? this.epoch : this.epoch + 1, at: STEP2 }; }
+  /** The acknowledgement that covers everything this peer wrote so far. */
+  written(): Ack { return this.isAuthenticated && this.socketOpen && this.step2At !== null ? { epoch: this.epoch, at: this.issued } : this.unsent(); }
+  /** Whether the sync server acknowledged what `ack` stands for: then it holds that write. */
+  covers(ack: Ack): boolean {
+    if (ack.epoch === this.epoch && ack.at !== STEP2) return this.acks >= ack.at;
+    if (ack.epoch > this.epoch) return false;
+    // this connection's sync step 2 carried whatever the server lacked of this copy
+    return this.step2At !== null && this.acks >= this.step2At;
+  }
+  /** Notes a removal that went out through applyExact (the update handler notes those it sees itself). */
+  removalSent(): void { this.removalAt = this.written(); }
+  get removalPending(): boolean { return this.removalAt !== null && !this.covers(this.removalAt); }
+  /** The peer stopped on this provider: nothing more goes out, and a write to its copy is lost. */
+  retire(): void { this.dead = true; }
+  private destroyed = false;
+  override destroy(): void {
+    this.dead = true;
+    super.destroy();
+    if (this.destroyed) return;
+    this.destroyed = true;
+    // a write to this copy after now is never sent: note it as lost, so no call confirms it by an earlier write
+    const doc = this.document;
+    doc.on("update", (_u: Uint8Array, origin: unknown) => { if (origin !== this) noteWrite(doc, { clock: ownClock(doc, doc.clientID), ...LOST_WRITE }); });
   }
 }
 /** Whether a transaction deletes an entry of artboards or sections (a node or group, or a value set over one). */
@@ -99,8 +173,6 @@ export class CanvasPeer {
   private current: { doc: Y.Doc; provider: CanvasProvider };
   /** Set when the server refused a write, or the connection dropped under an unconfirmed removal. */
   private broken: CanvasWriteRefused | null = null;
-  /** A removal of this peer went out and the sync server has not confirmed it yet (flush). */
-  private exactPending = false;
   private reopening: Promise<void> | null = null;
   private readonly onBreak = new Set<() => void>();
   /** The copies a reload replaced, each with the reason the peer stopped. */
@@ -128,21 +200,18 @@ export class CanvasPeer {
     // So under an unconfirmed removal of this peer, whichever tool made it (remove_nodes, a live panel's removal, a
     // paired agent's direct one), the peer stops instead and reloads its copy; and a removal made while the connection
     // is down stops it at once, so nothing ever resends it.
-    provider.onRemoval = (sent) => {
-      if (provider !== this.current.provider) return;
-      if (sent) this.exactPending = true;
-      else this.stop(provider, LOST);
-    };
+    provider.onUnsentRemoval = () => this.stop(provider, LOST);
     provider.on("close", ({ event }: { event?: { reason?: unknown } }) => {
       const reason = typeof event?.reason === "string" ? event.reason : "";
       const refused = Object.hasOwn(CAUSES, reason);
-      if (refused || this.exactPending) this.stop(provider, refused ? reason : LOST);
+      if (refused || provider.removalPending) this.stop(provider, refused ? reason : LOST);
     });
   }
   /** Stops the peer on `provider`: its copy is reloaded on the next ready(), and nothing more is sent from this one. */
   private stop(provider: CanvasProvider, reason: string): void {
     if (provider !== this.current.provider || this.broken) return;
     this.broken = stopped(reason);
+    provider.retire();
     for (const notify of [...this.onBreak]) notify();
     setTimeout(() => { try { provider.destroy(); } catch { /* already gone */ } }, 0);
   }
@@ -157,8 +226,8 @@ export class CanvasPeer {
       carryCanvasOrder(old.doc, this.current.doc);
       this.watch(this.current.provider);
       this.broken = null;
-      this.exactPending = false;
-      old.doc.destroy();
+      // the old copy is not destroyed: a call that still holds it may write to it, and that write is noted as lost
+      // (CanvasProvider.destroy), never confirmed by what the call wrote there before
     })().catch((e) => { throw new ToolError(e instanceof Error ? e.message.slice(0, 300) : "could not reload the canvas"); }).finally(() => { this.reopening = null; }));
   }
   async ready(): Promise<void> {
@@ -176,53 +245,56 @@ export class CanvasPeer {
     if (doc !== this.doc) throw new ToolError("the canvas copy was reloaded while this change was prepared");
     const p = this.provider;
     if (this.broken || !p.socketOpen || !p.isAuthenticated) throw new ToolError("the connection to the canvas is not live");
-    this.exactPending = true;
     Y.applyUpdate(doc, update, origin);
+    p.removalSent();
   }
   /**
-   * Waits for the sync server to confirm this peer's writes. With `written`, the copy a call wrote to, it confirms that
-   * copy (confirm()); without, the current copy, and a refusal or a dropped exact removal rejects with CanvasWriteRefused.
+   * Waits for the sync server to confirm this peer's writes. With `written`, the copy a call wrote to, it confirms what
+   * the call wrote there (confirm()); without, everything written to the current copy so far, and a refusal or a dropped
+   * exact removal rejects with CanvasWriteRefused.
    */
   flush(written?: Y.Doc): Promise<void> {
     if (written) return this.confirm(written);
     if (this.observe) return Promise.reject(new ToolError("an observer cannot write to the canvas"));
+    return this.settle(this.provider, this.provider.written());
+  }
+  /** Waits for the sync server's acknowledgement `ack` on `p`, the current provider; a refusal rejects at once. */
+  private settle(p: CanvasProvider, ack: Ack): Promise<void> {
     if (this.broken) return Promise.reject(this.broken);
-    const p = this.provider;
     return new Promise<void>((resolve, reject) => {
       const broke = () => { this.onBreak.delete(broke); reject(this.broken); };
       this.onBreak.add(broke);
-      waitFor(p, ["synced", "unsyncedChanges"], () => p.socketOpen && p.isAuthenticated && p.synced && !p.hasUnsyncedChanges, this.timeoutMs, "the sync server did not confirm the write").then(
-        () => {
-          this.onBreak.delete(broke);
-          if (this.broken) return reject(this.broken);
-          if (!p.hasUnsyncedChanges) this.exactPending = false; // everything sent so far, every removal included, is stored
-          resolve();
-        },
+      waitFor(p, ["synced", "unsyncedChanges"], () => p.covers(ack), this.timeoutMs, "the sync server did not confirm the write").then(
+        () => { this.onBreak.delete(broke); resolve(); },
         (e) => { this.onBreak.delete(broke); reject(this.broken ?? e); },
       );
     });
   }
   /**
    * Waits until the sync server holds what the running tool call wrote in `written`, a copy of the canvas this peer gave
-   * out. While that copy is current and nothing is refused, this is flush(). When a reload replaced it, or the server
-   * refuses a write while this waits, the answer is read from the reloaded copy, which came from the server: the call's
-   * writes under the copy's own client id are there, or this rejects with CanvasWriteRefused and they never reached the
-   * canvas. A call that kept a copy across a reload, and wrote to it, thus never reports a write that went nowhere.
+   * out. While that copy is current and nothing is refused, that is the server's acknowledgement of the message that
+   * carried the call's last write there, so a later write still on its way, the call's or another's, does not hold it
+   * up. When a reload replaced the copy, or the server refuses a write while this waits, the answer is read from the
+   * reloaded copy, which came from the server: the call's writes under the copy's own client id are there, or this
+   * rejects with CanvasWriteRefused and they never reached the canvas. A write made to the copy after the peer stopped
+   * on it is never sent, so a call that made one is never confirmed, whatever it wrote there before.
    * What the call wrote is fixed before anything is awaited: its write mark (write-marks.ts), or outside a tool call
-   * the copy's clock now. A later write to the same copy, refused or never sent, does not change the verdict on it.
+   * everything written to the copy so far. A later write to the same copy, refused or never sent, does not change it.
    */
   private async confirm(written: Y.Doc): Promise<void> {
     if (this.observe) throw new ToolError("an observer cannot write to the canvas");
-    const own = writeMark(written) ?? ownClock(written, written.clientID);
-    if (written === this.current.doc && !this.broken) {
-      try { return await this.flush(); } catch (e) { if (!(e instanceof CanvasWriteRefused)) throw e; }
+    const live = written === this.current.doc ? this.current.provider : null;
+    const mark: WriteMark = writeMark(written) ?? { clock: ownClock(written, written.clientID), ...(live ? live.written() : { epoch: Infinity, at: STEP2 }) };
+    if (live && !this.broken && !mark.lost) {
+      try { return await this.settle(live, mark); } catch (e) { if (!(e instanceof CanvasWriteRefused)) throw e; }
     }
     const reason = this.retired.get(written) ?? (written === this.current.doc ? this.broken?.reason ?? LOST : undefined);
     await this.ready();
     // a reloaded copy is a new Yjs client, so the old copy's id counts only what the server stored from it
-    if (reason !== undefined && ownClock(this.current.doc, written.clientID) >= own) return;
+    if (reason !== undefined && !mark.lost && ownClock(this.current.doc, written.clientID) >= mark.clock) return;
     const cause = reason === undefined ? "the copy of the canvas it was made in is not this run's" : CAUSES[reason] ?? LOST_CAUSE;
-    throw new CanvasWriteRefused(reason ?? "unknown copy", `the change did not reach the canvas: ${cause}; this run's copy of the canvas was reloaded, so look at the canvas again`);
+    const what = mark.lost && reason !== undefined ? `it was written to a copy of the canvas this run had already dropped (${cause})` : cause;
+    throw new CanvasWriteRefused(reason ?? "unknown copy", `the change did not reach the canvas: ${what}; this run's copy of the canvas was reloaded, so look at the canvas again`);
   }
   close(): void {
     try { this.provider.destroy(); } catch { /* destroyed already after a refusal */ }
