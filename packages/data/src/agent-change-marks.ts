@@ -1,3 +1,4 @@
+import type { DatabaseSync } from "node:sqlite";
 import type { Store } from "./store";
 import { nowIso } from "./util";
 
@@ -57,4 +58,13 @@ export function clearAgentChangeMarks(store: Store, runId: string): number {
   checkRunId(runId);
   store.ensureAgentFirstTables();
   return Number(store.prepare("DELETE FROM agent_change_marks WHERE workspace_id=:workspace AND run_id=?").run(runId).changes);
+}
+
+/** Every commit mark no receipt has taken yet, of one workspace or of all, oldest run id first. None before the marks table exists. */
+export function outstandingAgentChangeMarks(db: DatabaseSync, workspaceId?: string): Array<{ workspaceId: string; runId: string; n: number }> {
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_change_marks'").get()) return [];
+  const rows = workspaceId === undefined
+    ? db.prepare("SELECT workspace_id, run_id, n FROM agent_change_marks ORDER BY run_id, n").all()
+    : db.prepare("SELECT workspace_id, run_id, n FROM agent_change_marks WHERE workspace_id=? ORDER BY run_id, n").all(workspaceId);
+  return rows.map((r) => ({ workspaceId: String(r.workspace_id), runId: String(r.run_id), n: Number(r.n) }));
 }
