@@ -18,6 +18,7 @@ import { FIXTURES } from "@stash/schema/fixtures";
 import { mediaUrl, parseAgentChange, type AgentReceipt, type StashItem, type StoreAgentChange } from "@stash/schema";
 import { agentGlobals, recordRunChange, takeRunChanges, type LiveRun } from "@/agent-server/state";
 import { openJournalFor, receiptIdFor, receiptSummary, recoverInterruptedRuns } from "@/agent-server/recovery";
+import { holdsUpdate, provesDelivery, UndoPendingSchema } from "@/app/api/agent/undo/pending";
 import { breakJournal, canBreakJournal, crashAndRestart } from "../agent-server/run-restart-helpers";
 import { fixtureScope } from "../fixture-store";
 import { BASE, tempStore } from "../agent/server/helpers";
@@ -362,7 +363,7 @@ describe("undoing a canvas removal", () => {
     const { saveId } = runRemovesSave(runId);
     expect((await record(runId, removeAsAgent([ids.c]))).status).toBe(200);
     // A component create whose component is gone: its undo finds nothing to delete, which fails the store half.
-    expect(recordRunChange(runId, { action: "create_component", artifactId: "cmp_never_existed" })).toBe(true);
+    expect(recordRunChange(runId, { action: "create_component", artifactId: "cmp_never_existed", after: { id: "cmp_never_existed" } })).toBe(true);
     const receipt = flush(run);
     const state = stateOf();
     const res = await undo({ receiptId: receipt.id });
@@ -1119,24 +1120,124 @@ describe("Astra review of 853672e", () => {
     }
   });
 
-  it("item 5: a pending record this code cannot read resumes safely: no 500, the store half is not reverted twice", async () => {
+  it("item 5 (Astra 256c1be, 3): an unreadable pending record never sends the restore again: refused, with the record kept", async () => {
     const { ids, saveId, receipt } = await saveAndNodeReceipt();
     peer.script = ["drop", "down"];
     expect((await undo({ receiptId: receipt.id })).body).toMatchObject({ outcome: "pending" });
     expect(store().getSave(saveId)).not.toBeNull();
     // Another version's record (or a damaged one) stands in its place.
     expect(receipts().beginUndo(receipt.id, { v: 9, at: "", canvasId: "" })).toBe(true);
+    const state = stateOf();
 
     const preview = await undo({ receiptId: receipt.id }, "?preview=1");
     expect(preview.status).toBe(200);
-    expect(preview.body).toMatchObject({ preview: true, undoable: true, pending: true, canvas: { restored: [ids.c] } });
+    expect(preview.body).toMatchObject({ preview: true, undoable: false, pending: true });
+    expect(preview.body.conflicts).toContainEqual(expect.objectContaining({ entity: "receipt", id: receipt.id, code: "unsupported" }));
     const res = await undo({ receiptId: receipt.id });
-    expect(res.status).toBe(200);
-    expect(res.body).toMatchObject({ outcome: "undone", canvas: { restored: [ids.c], resumed: true, redelivered: true } });
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ outcome: "refused-pending", pending: true, undone: false });
+    expect(res.body.conflicts).toContainEqual(expect.objectContaining({ entity: "receipt", id: receipt.id, code: "unsupported" }));
+    expect(stateOf()).toBe(state);
+    expect(Object.keys(nodes().artboards)).not.toContain(ids.c);
     const save = store().getSave(saveId)!;
     expect(store().listSaves(save.boardId).filter((x) => x.itemId === save.itemId)).toHaveLength(1);
+    expect(receipts().get(receipt.id)?.undoneAt).toBeNull();
+    expect(pendingOf(receipt.id)).toEqual({ v: 9, at: "", canvasId: "" });
+  });
+
+  it("Astra 256c1be, 3: a delivered restore whose node a person removed since is never brought back by an unreadable record", async () => {
+    const { ids, saveId, receipt } = await saveAndNodeReceipt();
+    peer.script = ["lost-ack", "down"];
+    expect((await undo({ receiptId: receipt.id })).body).toMatchObject({ outcome: "pending", unconfirmedNodeIds: [ids.c] });
+    editDoc((d) => void removeNodesAutonomously(d, [ids.c], "local-user", { ownerAutonomy: true }));
+    const newer = { ...pendingOf(receipt.id)!, v: 2 };
+    expect(receipts().beginUndo(receipt.id, newer)).toBe(true);
+    const state = stateOf();
+    const res = await undo({ receiptId: receipt.id });
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ outcome: "refused-pending", pending: true, undone: false });
+    expect(stateOf()).toBe(state);
+    expect(Object.keys(nodes().artboards)).not.toContain(ids.c);
+    expect(store().getSave(saveId)).not.toBeNull();
+    expect(receipts().get(receipt.id)?.undoneAt).toBeNull();
+    expect(pendingOf(receipt.id)).toEqual(newer);
+  });
+
+  it("an unreadable record finishes only on a canvas that holds everything its restore would put back, and sends nothing", async () => {
+    const { ids, saveId, receipt } = await saveAndNodeReceipt();
+    peer.script = ["lost-ack", "down"];
+    expect((await undo({ receiptId: receipt.id })).body).toMatchObject({ outcome: "pending" });
+    expect(receipts().beginUndo(receipt.id, { v: 9 })).toBe(true);
+    const state = stateOf();
+    const res = await undo({ receiptId: receipt.id });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ outcome: "undone", canvas: { resumed: true, redelivered: false } });
+    expect(stateOf()).toBe(state);
+    expect(Object.keys(nodes().artboards)).toContain(ids.c);
+    expect(store().getSave(saveId)).not.toBeNull();
     expect(receipts().get(receipt.id)?.undoneAt).not.toBeNull();
-    expect(pendingOf(receipt.id)).toBeNull();
+  });
+
+  it("Astra 256c1be, 4: clocks that prove nothing (a clock of 0, or none) never count as delivered", async () => {
+    const { ids, saveId, receipt } = await saveAndNodeReceipt();
+    peer.script = ["drop", "down"];
+    expect((await undo({ receiptId: receipt.id })).body).toMatchObject({ outcome: "pending" });
+    const record = pendingOf(receipt.id)!;
+    for (const update of [{ "123": 0 }, {}]) {
+      expect(receipts().beginUndo(receipt.id, { ...record, update })).toBe(true);
+      const state = stateOf();
+      const res = await undo({ receiptId: receipt.id });
+      expect(res.status).toBe(409);
+      expect(res.body).toMatchObject({ outcome: "refused-pending", pending: true, undone: false });
+      expect(stateOf()).toBe(state);
+      expect(Object.keys(nodes().artboards)).not.toContain(ids.c);
+      expect(store().getSave(saveId)).not.toBeNull();
+      expect(receipts().get(receipt.id)?.undoneAt).toBeNull();
+      expect(pendingOf(receipt.id)).toEqual({ ...record, update });
+    }
+    const d = loadDoc();
+    try {
+      expect([holdsUpdate(d, {}), holdsUpdate(d, { "123": 0 }), holdsUpdate(d, { [String(d.clientID)]: -1 })]).toEqual([false, false, false]);
+    } finally { d.destroy(); }
+    expect(UndoPendingSchema.safeParse({ ...record, update: { "123": 0 } }).success).toBe(false);
+    expect(UndoPendingSchema.safeParse({ ...record, update: {} }).success).toBe(false);
+    expect(UndoPendingSchema.safeParse(record).success).toBe(true);
+    // An update that writes nothing could prove nothing later, so it is never sent; one that writes can.
+    const empty = new Y.Doc(), wrote = createCanvasDoc();
+    try {
+      placeItem(wrote, { itemId: "fx-undo-a", itemKind: "image", x: 0, y: 0 }, "local-user");
+      expect([provesDelivery(Y.encodeStateAsUpdate(empty)), provesDelivery(Y.encodeStateAsUpdate(wrote))]).toEqual([false, true]);
+    } finally { empty.destroy(); wrote.destroy(); }
+  });
+
+  it("Astra 256c1be, 2: a refused resume never puts back a row a person touched since the undo, even only moved; the undo stays pending", async () => {
+    const { frame, layer } = frameWithLayer();
+    putImage("fx-undo-b");
+    const runId = nextRunId(), run = liveRunFor(runId);
+    const boardId = store().createBoard({ title: uniq("Undo canvas board") }).id;
+    const [mine, other] = store().addSaves(boardId, ["fx-undo-a", "fx-undo-b"]);
+    const { change } = removeSavesWithChange(store(), [mine!.id]);
+    expect(recordRunChange(runId, change, "Removed a save")).toBe(true);
+    expect((await record(runId, removeAsAgent([layer]))).status).toBe(200);
+    const receipt = flush(run);
+    peer.script = ["drop", "down"];
+    expect((await undo({ receiptId: receipt.id })).body).toMatchObject({ outcome: "pending", unconfirmedNodeIds: [layer] });
+    expect(store().listSaves(boardId).map((x) => x.id)).toEqual([mine!.id, other!.id]);
+    // The person moves the save the undo just put back (a0 to after the other), and then moves the frame.
+    store().moveSave(mine!.id, other!.id, null);
+    const moved = readSaveRow(store(), mine!.id)!;
+    editDoc((d) => setBounds(d, frame, { left: leftOf(frame) + 30 }, "local-user"));
+    const state = stateOf(), held = pendingOf(receipt.id);
+
+    const res = await undo({ receiptId: receipt.id });
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ outcome: "refused-pending", pending: true, undone: false });
+    expect(res.body.conflicts[0]).toMatchObject({ id: layer, code: "changed" });
+    expect(readSaveRow(store(), mine!.id)).toEqual(moved);
+    expect(store().listSaves(boardId).map((x) => x.id)).toEqual([other!.id, mine!.id]);
+    expect(stateOf()).toBe(state);
+    expect(receipts().get(receipt.id)?.undoneAt).toBeNull();
+    expect(pendingOf(receipt.id)).toEqual(held);
   });
 
   it("item 5: an unreadable pending record whose canvas changed stays pending and is never put back or reported undone", async () => {

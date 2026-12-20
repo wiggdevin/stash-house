@@ -1,11 +1,10 @@
-import { deleteBoardWithChange, isStoreAccessError } from "@stash/data";
+import { deleteBoardWithChange, isStoreAccessError, updateBoardWithChange } from "@stash/data";
 import { UpdateBoardInputSchema } from "@stash/schema";
 import { readAuthConfig } from "@/lib/auth/config";
 import { apiRoute, badInput, jsonRoute, notFound, safeDecode, scopedOptions, storeOf } from "@/lib/api-kit";
 import { childBoards, findBoard, itemExists } from "@/library/server/catalog";
 import { unavailableBoard } from "@/library/server/http";
-import { agentRunIdOf, agentWrite, commitAgentChange, isAgentChangeRefused } from "../../_agent-receipt";
-import { updateBoardWithChange } from "../../_store-change-shim";
+import { agentRunIdOf, agentWrite, changedRows, commitAgentChange, isAgentChangeRefused } from "../../_agent-receipt";
 
 const path = "/api/boards/[id]";
 type Ctx = { params: Promise<{ id: string }> };
@@ -26,7 +25,7 @@ export const PATCH = jsonRoute(path, "PATCH", UpdateBoardInputSchema, async (dat
     // A run's edit records every board row it changed, before and after (typed update_board): its undo refuses once a
     // person edited them since, and otherwise puts exactly the rows before back.
     const out = agentWrite(req, store, () => (agent ? updateBoardWithChange(store, id, data) : { board: store.updateBoard(id, data), change: null }),
-      (r) => (r?.board && r.change ? { change: r.change, label: `Updated board "${r.board.title}"` } : null));
+      (r) => { const c = changedRows(r?.change); return r?.board && c ? { change: c, label: `Updated board "${r.board.title}"` } : null; });
     const board = out?.board ?? null;
     if (!board) return unavailableBoard(id);
     return Response.json({ board });

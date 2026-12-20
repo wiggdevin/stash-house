@@ -13,8 +13,12 @@ export const UndoPendingSchema = z.strictObject({
   /** When the store half was reverted. */
   at: z.string().min(1).max(40),
   canvasId: z.string().min(1).max(128),
-  /** The Yjs clocks the restore update ends at (client id -> clock): proof of delivery on any later copy. */
-  update: z.record(z.string().regex(/^\d{1,12}$/), z.number().int().nonnegative()),
+  /**
+   * The Yjs clocks the restore update ends at (client id -> clock): proof of delivery on any later copy. An update
+   * that writes anything ends past clock 0 for each client it writes, so a clock of 0, or no clock at all, proves
+   * nothing: such a record does not read (it is unreadable, below).
+   */
+  update: z.record(z.string().regex(/^\d{1,12}$/), z.number().int().positive()).refine((c) => Object.keys(c).length > 0, "no clocks"),
   /** The nodes the restore puts back, and the nodes it regroups (for the answer while it is unconfirmed). */
   restored: z.array(z.string().min(1).max(200)),
   reparented: z.array(z.string().min(1).max(200)),
@@ -82,10 +86,15 @@ export function beginUndoPending(receipts: ReceiptStore, receiptId: string, pend
 export function updateClocks(update: Uint8Array): Record<string, number> {
   return Object.fromEntries([...Y.parseUpdateMeta(update).to].map(([client, clock]) => [String(client), clock]));
 }
-/** Whether `doc` already holds everything an update ending at these clocks wrote (the update was delivered). */
+/** Whether an update's clocks can later prove it arrived: it ends past clock 0 for at least one client. */
+export const provesDelivery = (update: Uint8Array): boolean => Object.values(updateClocks(update)).some((c) => c > 0);
+/**
+ * Whether `doc` already holds everything an update ending at these clocks wrote (the update was delivered). Clocks
+ * that prove nothing (none, or one at 0 or below) never count as delivered.
+ */
 export function holdsUpdate(doc: Y.Doc, clocks: Record<string, number>): boolean {
   const entries = Object.entries(clocks);
-  if (entries.length === 0) return false;
+  if (entries.length === 0 || entries.some(([, clock]) => !Number.isInteger(clock) || clock <= 0)) return false;
   const sv = Y.decodeStateVector(Y.encodeStateVector(doc));
   return entries.every(([client, clock]) => (sv.get(Number(client)) ?? 0) >= clock);
 }

@@ -1,7 +1,4 @@
-import {
-  isStoreAccessError, isUndoConflictError, readBoardRow, readChromeRow, readItemMembershipRows, readItemPickRows, readItemRow, readSaveRow, ReceiptStore,
-  revertAgentChange, type Store,
-} from "@stash/data";
+import { isStoreAccessError, isUndoConflictError, readChangeRows, ReceiptStore, revertAgentChange, type Store } from "@stash/data";
 import { SERVER } from "@stash/doc";
 import { parseAgentChange, StoreAgentChangeSchema, type AgentReceipt, type RowDiffSet, type StoreAgentChange, type UndoConflict } from "@stash/schema";
 import * as Y from "yjs";
@@ -16,7 +13,7 @@ import {
   type CanvasGrant, type CanvasPlan, type ParsedCanvasChange,
 } from "./canvas";
 import { restoreTrashEntry, undoLegacyChange } from "./legacy";
-import { beginUndoPending, holdsUpdate, pendingOf, readUndoPending, samePending, type UndoPending } from "./pending";
+import { beginUndoPending, holdsUpdate, pendingOf, provesDelivery, readUndoPending, samePending, type UndoPending } from "./pending";
 
 export const dynamic = "force-dynamic";
 const path = "/api/agent/undo";
@@ -93,27 +90,15 @@ const labelOf = (change: Record<string, unknown>) =>
  */
 interface DataOutcome { restored: unknown[]; putBack: StoreAgentChange[] | null }
 
-type RowNow = { [K in keyof RowDiffSet]: (RowDiffSet[K][number]["before"])[] };
-const sameRow = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 /** Every row a typed store change names, exactly as the store holds it now (null: absent), in the change's own order. */
-function rowsNow(store: Store, change: StoreAgentChange): RowNow {
-  const key = <T>(d: { before: T | null; after: T | null }): T => (d.after ?? d.before)!;
-  const r = change.rows;
-  return {
-    boards: r.boards.map((d) => readBoardRow(store, key(d).id)),
-    items: r.items.map((d) => readItemRow(store, key(d).id)),
-    saves: r.saves.map((d) => readSaveRow(store, key(d).id)),
-    memberships: r.memberships.map((d) => {
-      const k = key(d);
-      return readItemMembershipRows(store, k.itemId).find((m) => m.kitId === k.kitId && (m.part ?? null) === (k.part ?? null)) ?? null;
-    }),
-    picks: r.picks.map((d) => {
-      const k = key(d);
-      return readItemPickRows(store, k.itemId).find((p) => p.canvasId === k.canvasId && (p.part ?? null) === (k.part ?? null)) ?? null;
-    }),
-    chromes: r.chromes.map((d) => readChromeRow(store, key(d).scopeKey)),
-  };
-}
+type RowNow = ReturnType<typeof readChangeRows>;
+const rowsNow = readChangeRows;
+const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
+/** Two rows compared whole (every column, order keys and stamps included), key order aside. */
+const sameRow = (a: unknown, b: unknown) => {
+  const canonical = (v: unknown) => JSON.stringify(v ?? null, (_k, x: unknown) => (isRecord(x) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, x[k]])) : x));
+  return canonical(a) === canonical(b);
+};
 /**
  * The change whose revert puts back what reverting `change` did: each row from what the undo wrote (`after`) back to
  * what the store held right before it (`before`). It carries no `seq` or `at`, so restored rows keep the keys they
@@ -143,8 +128,9 @@ function undoDataChanges(store: Store, receipts: ReceiptStore, changes: readonly
       if (r) out.push(r);
       else errors.push(`trash entry ${trashId} not found`);
     } catch (e) {
-      if (isStoreAccessError(e)) throw e;
-      errors.push(e instanceof Error ? e.message : `failed to restore trash ${trashId}`);
+      if (isUndoConflictError(e)) conflicts.push(...e.conflicts);
+      else if (isStoreAccessError(e)) throw e;
+      else errors.push(e instanceof Error ? e.message : `failed to restore trash ${trashId}`);
     }
   }
   for (const change of [...changes].reverse()) {
@@ -186,8 +172,10 @@ function undoDataChanges(store: Store, receipts: ReceiptStore, changes: readonly
 /**
  * Puts a reverted all-typed store half back from its pending record's `putBack`, oldest change first, in one
  * savepoint of the caller's transaction, so the receipt is whole and undoable again and every row is as it was right
- * before the undo. Only while its rows still hold what the undo wrote (or already hold what was there before): a
- * person's edit since then wins, nothing is put back and this returns false.
+ * before the undo. Only while every row the undo wrote is still exactly what it wrote, order key and stamps included,
+ * or already back to what was there before: a row a person touched since (even only moved, which the ordinary undo
+ * check lets pass) wins, nothing is put back and this returns false, so the store half stays undone and pending.
+ * The ordinary checks of revertAgentChange (a save or sub-board added on a row it would delete) still apply on top.
  */
 function putStoreHalfBack(store: Store, putBack: readonly Record<string, unknown>[]): boolean {
   const typed: StoreAgentChange[] = [];
@@ -199,16 +187,23 @@ function putStoreHalfBack(store: Store, putBack: readonly Record<string, unknown
   try {
     store.transaction(() => {
       for (const change of typed) {
-        try { revertAgentChange(store, change); } catch (e) {
-          if (!(isUndoConflictError(e) && e.conflicts.every((c) => c.code === "already_undone"))) throw e;
-        }
+        const now = rowsNow(store, change), keys = Object.keys(change.rows) as (keyof RowDiffSet)[];
+        // Each row: still what the undo wrote (put back), already what was there before (left), or touched (refused).
+        const left = (k: keyof RowDiffSet, i: number) => sameRow(now[k][i], change.rows[k][i]!.before);
+        if (keys.some((k) => change.rows[k].some((d, i) => !sameRow(now[k][i], d.after) && !left(k, i)))) throw new PutBackRefused();
+        const rows = Object.fromEntries(keys.map((k) => [k, change.rows[k].filter((_, i) => !left(k, i))]));
+        if (keys.every((k) => rows[k]!.length === 0)) continue;
+        revertAgentChange(store, StoreAgentChangeSchema.parse({ ...change, rows }));
       }
     });
     return true;
   } catch (e) {
-    if (isUndoConflictError(e)) return false;
+    if (e instanceof PutBackRefused || isUndoConflictError(e)) return false;
     throw e;
   }
+}
+class PutBackRefused extends Error {
+  constructor() { super("a row the undo wrote was changed since"); this.name = "PutBackRefused"; }
 }
 
 function refusal(e: UndoAbortedError, summary: string, extra: Record<string, unknown> = {}): Response {
@@ -412,6 +407,7 @@ async function freshUndo(u: CanvasUndo): Promise<Response> {
         const data = undoDataChanges(store, receipts, u.dataChanges, u.trashId);
         const plan = planCanvasRestore(doc, u.changes, canvasRestoreGate(store, u.canvasId));
         if (!plan.ok) throw new UndoAbortedError([], plan.conflicts);
+        if (plan.update && !provesDelivery(plan.update)) throw new UndoAbortedError([], [unprovable(u.canvasId)]);
         if (u.preview) throw new DryRun(data.restored, planSummary(u.canvasId, plan));
         const pending = plan.update ? pendingOf(u.canvasId, plan.update, plan.restored, plan.reparented, data.putBack) : null;
         if (pending) beginUndoPending(receipts, receipt.id, pending);
@@ -439,6 +435,17 @@ async function freshUndo(u: CanvasUndo): Promise<Response> {
   if (done.pending) receipts.markUndone(receipt.id);
   return undoneAnswer(u, done.data.restored, planSummary(u.canvasId, done.plan));
 }
+
+/** A restore update whose clocks could prove nothing on a later copy is never sent (there is no such update in practice). */
+const unprovable = (canvasId: string): UndoConflict => ({
+  entity: "change", id: `canvas:${canvasId}`.slice(0, 400), code: "unsupported",
+  message: "the canvas restore carries no clocks to tell later whether it arrived, so it is not sent; nothing more was undone",
+});
+/** The pending record cannot be read, so whether its restore arrived cannot be told. */
+const undeliverable = (receiptId: string): UndoConflict => ({
+  entity: "receipt", id: receiptId.slice(0, 400), code: "unsupported",
+  message: "this undo's pending record cannot be read here, so whether its canvas restore arrived cannot be told, and sending it again could bring back nodes removed since; nothing was changed".slice(0, 500),
+});
 
 /** What a resumed undo did, decided in one transaction on a freshly synced canvas. */
 type ResumeStep =
@@ -476,6 +483,18 @@ async function resumeUndo(u: CanvasUndo, pending: UndoPending, first: Committed 
           return { kind: "delivered" };
         }
         const plan = planCanvasRestore(doc, u.changes, canvasRestoreGate(store, u.canvasId));
+        // A record this server cannot read holds no clocks to prove anything with: its restore may have arrived and a
+        // person removed or changed those nodes since, so it is never sent again. Only a canvas that already holds
+        // everything the restore would put back finishes; any other is refused with the record left as it is.
+        if (plan.ok && plan.update && pending.unreadable !== undefined) {
+          const conflicts = [undeliverable(receipt.id)];
+          if (u.preview) throw new UndoAbortedError([], conflicts);
+          return { kind: "refused-pending", conflicts };
+        }
+        if (plan.ok && plan.update && !provesDelivery(plan.update)) {
+          if (u.preview) throw new UndoAbortedError([], [unprovable(u.canvasId)]);
+          return { kind: "refused-pending", conflicts: [unprovable(u.canvasId)] };
+        }
         if (u.preview) throw plan.ok ? new DryRun([], planSummary(u.canvasId, plan)) : new UndoAbortedError([], plan.conflicts);
         if (plan.ok) {
           if (!plan.update) { receipts.markUndone(receipt.id); return { kind: "nothing", plan }; }

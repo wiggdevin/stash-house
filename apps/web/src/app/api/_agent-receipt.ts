@@ -1,7 +1,16 @@
 import { holdChangeMedia, isAgentChangeTooLargeError, type Store } from "@stash/data";
+import type { StoreAgentChange } from "@stash/schema";
 import { AGENT_RUN_HEADER } from "@/agent-server/errors";
 import { liveRun, MAX_RUN_CHANGES, recordRunChange, retractRunChange, runChangeRefusal } from "@/agent-server/state";
 import { requestStoreScope } from "@/lib/api-kit";
+
+/**
+ * A typed store change, or null when the write changed no row. @stash/data's wrappers return a change for every
+ * write, so a write that changed nothing (a rename to the same title, a pick that was there already) records nothing
+ * instead of an empty change on the run's receipt.
+ */
+export const changedRows = <C extends StoreAgentChange>(change: C | null | undefined): C | null =>
+  change && (Object.values(change.rows).some((d) => d.length > 0) || change.merge !== undefined) ? change : null;
 
 export function agentRunIdOf(req: Request): string | null {
   const raw = req.headers.get(AGENT_RUN_HEADER)?.trim();

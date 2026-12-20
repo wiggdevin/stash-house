@@ -1,5 +1,5 @@
 import { UpdateItemInputSchema, type StoreAgentChange } from "@stash/schema";
-import { PatchError, applyItemPatch, deleteItemWithChange, deleteUploads, getLibrary, uploadExists, uploadPathsOf, type Store } from "@stash/data";
+import { PatchError, applyItemPatch, deleteItemWithChange, deleteUploads, getLibrary, updateItemWithChange, uploadExists, uploadPathsOf, type Store } from "@stash/data";
 import { errorResponse } from "@/agent-server/errors";
 import { readAuthConfig } from "@/lib/auth/config";
 import { apiRoute, badInput, notFound, safeDecode, scopedOptions, storeOf } from "@/lib/api-kit";
@@ -7,8 +7,7 @@ import { findItem } from "@/library/server/catalog";
 import { checkSiteRunItems } from "@/maker/site/route-kit";
 import { uploadKindProblem } from "@/library/server/upload-kinds";
 import { readJson } from "@/library/server/http";
-import { agentRunIdOf, agentWrite, isAgentChangeRefused } from "../../_agent-receipt";
-import { updateItemWithChange } from "../../_item-change-shim";
+import { agentRunIdOf, agentWrite, changedRows, isAgentChangeRefused } from "../../_agent-receipt";
 
 const path = "/api/items/[id]";
 type Ctx = { params: Promise<{ id: string }> };
@@ -41,7 +40,7 @@ export const PATCH = apiRoute(path, "PATCH", async (req, ctx: Ctx) => {
     // A run's edit records the item row before and after it (a typed update_item), so its undo refuses when a person
     // edited the item since, instead of overwriting their edit with the pre-run version.
     agentWrite(req, store, (): StoreAgentChange | null => {
-      if (agent) return updateItemWithChange(store, next).change;
+      if (agent) return changedRows(updateItemWithChange(store, next).change);
       store.putItem(next);
       return null;
     }, (change) => (change ? { change, label: `Updated item "${next.title}"` } : null));

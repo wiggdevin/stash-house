@@ -282,43 +282,88 @@ describe("components (item 2)", () => {
     expect(components().get(other.id)).toBeNull();
   });
 
-  it("update_component: refuses once a person edited it again, and restores the run's before-state otherwise", async () => {
+  it("update_component: refuses once a person edited it again, even back to the run's code, and otherwise puts the before-state back exactly", async () => {
     const base = components().create({ title: uniq("Base"), runtime: "html", code: "<p>a</p>", defaultProps: { tone: "warm" } });
-    const receipt = await asRun(async (r) => {
+    const edit = () => asRun(async (r) => {
       expect((await componentByIdRoute.PATCH(req(`/api/components/${base.id}`, "PATCH", { code: "<p>run</p>" }, r), idCtx(base.id))).status).toBe(200);
     });
+    const receipt = await edit();
     components().update(base.id, { code: "<p>person</p>" });
     refused(await undo(receipt), receipt, { code: "changed" });
     expect(components().get(base.id)?.code).toBe("<p>person</p>");
-
+    // The person put the run's code back: still an edit since the run (the version moved on), so still refused.
     components().update(base.id, { code: "<p>run</p>" });
-    expect((await undo(receipt)).status).toBe(200);
-    expect(components().get(base.id)).toMatchObject({ code: "<p>a</p>", defaultProps: { tone: "warm" } });
+    refused(await undo(receipt), receipt, { entity: "change", id: `component:${base.id}`, code: "changed" });
+
+    const before = components().get(base.id)!;
+    const untouched = await edit();
+    expect((await undo(untouched)).status).toBe(200);
+    expect(components().get(base.id)).toEqual(before);
   });
 
-  it("update_component that added default props absent before: refused (the store cannot remove them yet), never left in place", async () => {
+  it("update_component that added default props absent before: undo takes them away again, version and stamps exact (Astra 853672e item 2)", async () => {
     const base = components().create({ title: uniq("No props"), runtime: "html", code: "<p>a</p>" });
+    const before = components().get(base.id)!;
     const receipt = await asRun(async (r) => {
       expect((await componentByIdRoute.PATCH(req(`/api/components/${base.id}`, "PATCH", { code: "<p>b</p>", defaultProps: { size: 2 } }, r), idCtx(base.id))).status).toBe(200);
     });
-    const after = components().get(base.id);
-    refused(await undo(receipt), receipt, { entity: "change", id: `component:${base.id}`, code: "unsupported" });
-    expect(components().get(base.id)).toEqual(after);
+    expect(components().get(base.id)?.defaultProps).toEqual({ size: 2 });
+    expect((await undo(receipt)).status).toBe(200);
+    const now = components().get(base.id)!;
+    expect(now).toEqual(before);
+    expect(now.defaultProps).toBeUndefined();
   });
 
-  it("older component records: guarded by version (a create is at 1 until edited, an edit leaves before + 1)", async () => {
+  it("older component records, without the state the run left, are refused as unsupported, untouched or not (Astra 256c1be item 1)", async () => {
     const made = components().create({ title: uniq("Older create"), runtime: "html", code: "<p>x</p>" });
-    components().update(made.id, { code: "<p>person</p>" });
     const olderCreate = legacyReceipt([{ action: "create_component", artifactId: made.id }]);
-    refused(await undo(olderCreate), olderCreate, { code: "changed" });
-    expect(components().get(made.id)).not.toBeNull();
+    refused(await undo(olderCreate), olderCreate, { entity: "change", id: `create_component:${made.id}`, code: "unsupported" });
+    expect(components().get(made.id)).toEqual(made);
 
     const before = components().get(made.id)!;
     components().update(made.id, { code: "<p>run</p>" });
-    components().update(made.id, { code: "<p>person again</p>" });
     const olderEdit = legacyReceipt([{ action: "update_component", artifactId: made.id, before }]);
-    refused(await undo(olderEdit), olderEdit, { code: "changed" });
-    expect(components().get(made.id)?.code).toBe("<p>person again</p>");
+    refused(await undo(olderEdit), olderEdit, { entity: "change", id: `update_component:${made.id}`, code: "unsupported" });
+    expect(components().get(made.id)?.code).toBe("<p>run</p>");
+  });
+
+  it("a component put back from the trash keeps its version and stamps, so the run's records still check it exactly (Astra 256c1be item 1)", async () => {
+    const base = components().create({ title: uniq("Trash round trip"), runtime: "html", code: "<p>a</p>" });
+    const before = components().get(base.id)!;
+    const receipt = await asRun(async (r) => {
+      expect((await componentByIdRoute.PATCH(req(`/api/components/${base.id}`, "PATCH", { code: "<p>run</p>" }, r), idCtx(base.id))).status).toBe(200);
+    });
+    const left = components().get(base.id)!;
+    expect(left.version).toBe(before.version + 1);
+    // A person edits it twice, deletes it, and puts it back from the trash: the edit is still there, version and all.
+    components().update(base.id, { code: "<p>person</p>" });
+    const edited = components().get(base.id)!;
+    const del = await json(await componentByIdRoute.DELETE(req(`/api/components/${base.id}`, "DELETE", undefined), idCtx(base.id)));
+    expect(del.status).toBe(200);
+    expect((await undoRoute.POST(req("/api/agent/undo", "POST", { trashId: del.body.trashId }))).status).toBe(200);
+    expect(components().get(base.id)).toEqual(edited);
+    refused(await undo(receipt), receipt, { entity: "change", id: `component:${base.id}`, code: "changed" });
+    expect(components().get(base.id)).toEqual(edited);
+
+    // Deleted and restored untouched, the run's edit still undoes exactly.
+    const untouched = components().create({ title: uniq("Untouched round trip"), runtime: "html", code: "<p>a</p>" });
+    const plain = components().get(untouched.id)!;
+    const run = await asRun(async (r) => {
+      expect((await componentByIdRoute.PATCH(req(`/api/components/${untouched.id}`, "PATCH", { code: "<p>run</p>" }, r), idCtx(untouched.id))).status).toBe(200);
+    });
+    const gone = await json(await componentByIdRoute.DELETE(req(`/api/components/${untouched.id}`, "DELETE", undefined), idCtx(untouched.id)));
+    expect((await undoRoute.POST(req("/api/agent/undo", "POST", { trashId: gone.body.trashId }))).status).toBe(200);
+    expect((await undo(run)).status).toBe(200);
+    expect(components().get(untouched.id)).toEqual(plain);
+  });
+
+  it("a component trash restore never overwrites one that exists again and differs", async () => {
+    const base = components().create({ title: uniq("Occupied"), runtime: "html", code: "<p>a</p>" });
+    const trash = receipts().trashEntity("component", base.id, { ...base, code: "<p>deleted</p>" });
+    const res = await json(await undoRoute.POST(req("/api/agent/undo", "POST", { trashId: trash.id })));
+    expect(res.status).toBe(409);
+    expect(res.body.conflicts).toContainEqual(expect.objectContaining({ entity: "change", id: `component:${base.id}`, code: "occupied" }));
+    expect([components().get(base.id)?.code, receipts().getTrash(trash.id)?.restoredAt]).toEqual(["<p>a</p>", null]);
   });
 });
 
@@ -443,6 +488,20 @@ describe("trash restores never overwrite (Devin 00:03)", () => {
     const same = receipts().trashEntity("item", id, { item: store().getItem(id) });
     expect((await restore(same.id)).status).toBe(200);
     expect(store().getItem(id)?.title).toBe(deleted.title);
+  });
+
+  it("with a receipt, an occupied trash entry refuses the whole undo with its typed conflict, not a bare failure (Astra 256c1be item 5)", async () => {
+    const id = item(), deleted = store().getItem(id)!;
+    const trash = receipts().trashEntity("item", id, { item: { ...deleted, title: "Deleted title" } });
+    let made = "";
+    const receipt = await asRun(async (r) => {
+      made = (await json(await boardsRoute.POST(req("/api/boards", "POST", { title: uniq("Run board") }, r)))).body.board.id;
+    });
+    const res = await json(await undoRoute.POST(req("/api/agent/undo", "POST", { receiptId: receipt.id, trashId: trash.id })));
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ outcome: "refused", undone: false });
+    expect(res.body.conflicts).toContainEqual(expect.objectContaining({ entity: "item", id, code: "occupied" }));
+    expect([store().getItem(id)?.title, restoredAt(trash.id), receipts().get(receipt.id)?.undoneAt, boardIds().includes(made)]).toEqual([deleted.title, null, null, true]);
   });
 
   it("a board that exists again keeps its saves as they are now: the deleted saves are not added back", async () => {

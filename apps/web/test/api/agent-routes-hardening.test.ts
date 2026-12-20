@@ -499,7 +499,7 @@ describe("API route hardening, receipt recording, and undo", () => {
         runId: "r_" + "9".repeat(32),
         scope: "library",
         summary: "Un-undoable action",
-        changes: [{ action: "create_component", artifactId: "cmp_does_not_exist" }],
+        changes: [{ action: "create_component", artifactId: "cmp_does_not_exist", after: { id: "cmp_does_not_exist" } }],
       });
 
       const res = await undoRoute.POST(jsonReq("/api/agent/undo", "POST", { receiptId: badReceipt.id }));
@@ -715,7 +715,7 @@ describe("API route hardening, receipt recording, and undo", () => {
         scope: "library",
         summary: "Partial failure receipt",
         changes: [
-          { action: "create_component", artifactId: "cmp_missing_partial_undo" },
+          { action: "create_component", artifactId: "cmp_missing_partial_undo", after: { id: "cmp_missing_partial_undo" } },
           { action: "create_component", artifactId: live.id, after: live },
         ],
       });

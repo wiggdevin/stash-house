@@ -6,9 +6,8 @@
 // record without `after`, a rename without its title) is refused as unsupported: undoing it could delete or overwrite
 // a later edit, and nothing here can tell. Board, save, item and pick writes record typed changes now.
 import {
-  ChromeStore, ComponentStore, PickStore, UndoConflictError, readItemPickRows, readItemRow, type ReceiptStore, type Store, type TrashEntry,
+  ChromeStore, ComponentStore, PickStore, UndoConflictError, readCanvasPickRows, readItemPickRows, readItemRow, type ReceiptStore, type Store, type TrashEntry,
 } from "@stash/data";
-import { readCanvasPickRows } from "../../_store-change-shim";
 import { CanvasChromeConfigSchema, ComponentArtifactSchema, ComponentRuntimeSchema, StashItemSchema, type ComponentArtifact, type UndoConflict } from "@stash/schema";
 
 const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -31,11 +30,12 @@ const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 const liveCanvas = (store: Store, canvasId: string) => store.listCanvasSummaries().find((c) => c.id === canvasId) ?? null;
 
 /**
- * A component as compared for undo: every field but its version and stamps (as typed row changes ignore stamps), key
- * order aside. A component put back from the trash starts again at version 1, so the version cannot tell an edit.
+ * A component as compared for undo: every field, its version included, but its stamps (as typed row changes ignore
+ * stamps), key order aside. Every edit bumps the version and a trash restore keeps it (ComponentStore.put), so an
+ * edit since the run shows in the version even when it put the same content back.
  */
 const componentOf = (a: unknown): string =>
-  canonical(isRecord(a) ? { ...a, version: undefined, createdAt: undefined, updatedAt: undefined } : a);
+  canonical(isRecord(a) ? { ...a, createdAt: undefined, updatedAt: undefined } : a);
 /**
  * Refuses (nothing written) unless the component still holds exactly what the run left (`after`). Returns the
  * current artifact, or null when it is gone.
@@ -176,8 +176,15 @@ function restorePayload(store: Store, entry: TrashEntry): unknown {
     const runtime = ComponentRuntimeSchema.safeParse(payload.runtime);
     if (typeof payload.title === "string" && typeof payload.code === "string" && runtime.success) {
       const components = new ComponentStore(store);
-      const existing = components.get(entry.entityId);
-      if (existing) return existing;
+      const existing = components.get(entry.entityId), exact = ComponentArtifactSchema.safeParse({ ...payload, id: entry.entityId });
+      // Never over a component that exists again: the same one is left as it is, a different one is refused.
+      if (existing) {
+        if (exact.success && componentOf(existing) === componentOf(exact.data)) return existing;
+        throw refuse("change", `component:${entry.entityId}`, "occupied", `component ${entry.entityId} exists again and differs from the deleted one; restoring it would overwrite it`);
+      }
+      // The deleted component exactly, version and stamps included, so a record of the run that made or edited it
+      // still compares by version after the restore. Only a payload too old to hold them is created afresh.
+      if (exact.success) { components.put(exact.data); return components.get(entry.entityId); }
       return components.create({
         id: entry.entityId,
         title: payload.title,
@@ -283,37 +290,26 @@ export function undoLegacyChange(store: Store, receipts: ReceiptStore, change: R
     const parsed = CanvasChromeConfigSchema.safeParse(change.before);
     if (parsed.success) return chrome.set(parsed.data, change.scope);
   }
+  // Component records undo only against `after`, the component exactly as the run left it. An older record has none,
+  // and its version alone cannot tell an untouched component (a trash restore once reset it to 1), so it is refused.
   if (action === "create_component" && typeof change.artifactId === "string") {
+    if (!("after" in change)) throw tooOld(action, change.artifactId);
     const components = new ComponentStore(store);
-    // `after`: the component as created. An older record has none, but a created component is at version 1 until
-    // its first edit, so that alone tells an untouched one.
-    const cur = "after" in change ? guardComponent(components, change.artifactId, change.after) : components.get(change.artifactId);
+    const cur = guardComponent(components, change.artifactId, change.after);
     if (!cur) return null;
-    if (!("after" in change) && cur.version !== 1) throw refuse("change", `component:${cur.id}`, "changed", `component ${cur.id} was edited after the run`);
     return components.delete(cur.id) ? { deletedComponent: cur.id } : null;
   }
   if (action === "update_component" && typeof change.artifactId === "string" && change.before && typeof change.before === "object") {
-    const components = new ComponentStore(store);
+    if (!("after" in change)) throw tooOld(action, change.artifactId);
     const prev = ComponentArtifactSchema.safeParse(change.before);
     if (!prev.success) throw tooOld(action, change.artifactId);
-    // `after`: the component as the edit left it. An older record has none, but every edit bumps the version by one,
-    // so the run's edit left exactly the version after `before`, and anything else was edited since.
-    const cur = "after" in change ? guardComponent(components, change.artifactId, change.after) : components.get(change.artifactId);
+    const components = new ComponentStore(store);
+    const cur = guardComponent(components, change.artifactId, change.after);
     if (!cur) throw refuse("change", `component:${change.artifactId}`, "missing", `component ${change.artifactId} was deleted after the run`);
-    if (!("after" in change) && cur.version !== prev.data.version + 1) throw refuse("change", `component:${cur.id}`, "changed", `component ${cur.id} was edited after the run`);
-    // The store's update keeps a props schema or default props it is not given, so one the run added (absent before)
-    // cannot be taken away yet: refused rather than left in place. (Needs integrator: an exact ComponentStore write.)
-    const absent = (["propsSchema", "defaultProps"] as const).filter((k) => prev.data[k] === undefined && cur[k] !== undefined);
-    if (absent.length) {
-      throw refuse("change", `component:${cur.id}`, "unsupported", `component ${cur.id} had no ${absent.join(" or ")} before the run, and the store cannot remove one yet`);
-    }
-    const p = prev.data;
-    return components.update(cur.id, {
-      title: p.title, runtime: p.runtime, code: p.code, css: p.css ?? "",
-      ...(p.propsSchema !== undefined ? { propsSchema: p.propsSchema } : {}),
-      ...(p.defaultProps !== undefined ? { defaultProps: p.defaultProps } : {}),
-      sourceItemId: p.sourceItemId ?? null, interactionModel: p.interactionModel ?? null,
-    });
+    // Written back exactly as it was before the edit: every field, version and stamps included, and a props schema
+    // or default props the edit added taken away again.
+    components.put(prev.data);
+    return components.get(cur.id);
   }
   // Pick writes record typed changes now; an older record cleared the canvas's picks and added the old ones back, which
   // would drop any pick added since.
