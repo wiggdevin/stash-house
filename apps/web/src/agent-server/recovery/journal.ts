@@ -553,10 +553,13 @@ export function scanJournalChanges(dir: string, workspaceId?: string, store?: st
   return scanJournalEvidence(dir, workspaceId, store).changes;
 }
 
+/** How scanJournalEvidence names a run: by its workspace and its id, as a commit mark does. */
+export const journalRunKey = (workspaceId: string, runId: string): string => `${workspaceId}\n${runId}`;
 /**
- * What scanJournalChanges reads, and for each counted journal whose header reads as its own file's, by its run id (a
- * pending file and a set-aside one together), the numbers of the change lines read in it, retracted ones included: so
- * a caller can check that every commit mark still has its line. A file whose header does not read names no run here.
+ * What scanJournalChanges reads, and for each counted journal whose header reads as its own file's, by its workspace
+ * and run id (journalRunKey; a pending file and a set-aside one together), the numbers of the change lines read in it,
+ * retracted ones included: so a caller can check that every commit mark still has its line. A file whose header does
+ * not read names no run here.
  */
 export function scanJournalEvidence(dir: string, workspaceId?: string, store?: string): { changes: Array<Record<string, unknown>>; numbers: Map<string, Set<number>> } {
   const out: Array<Record<string, unknown>> = [], numbers = new Map<string, Set<number>>();
@@ -600,8 +603,8 @@ export function scanJournalEvidence(dir: string, workspaceId?: string, store?: s
     if (unreadable) throw new Error(`run journal ${name} holds a change line that cannot be read`);
     out.push(...found);
     if (!validHeader(header) || header.runId !== runIdOfFile(name)) continue;
-    const had = numbers.get(header.runId);
-    if (had) for (const n of seen) had.add(n); else numbers.set(header.runId, seen);
+    const key = journalRunKey(header.workspaceId, header.runId), had = numbers.get(key);
+    if (had) for (const n of seen) had.add(n); else numbers.set(key, seen);
   }
   return { changes: out, numbers };
 }

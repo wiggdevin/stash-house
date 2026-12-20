@@ -23,7 +23,7 @@ import type { AgentReceipt, ChatEvent, ChatMessage } from "@stash/schema";
 import { agentGlobals } from "../state";
 import { record } from "../telemetry";
 import {
-  journalHeaderPending, listRunJournals, noteRecoveryAttempt, openRunJournal, readRunJournal, removeJournal, scanJournalEvidence, setJournalAside,
+  journalHeaderPending, journalRunKey, listRunJournals, noteRecoveryAttempt, openRunJournal, readRunJournal, removeJournal, scanJournalEvidence, setJournalAside,
   type JournalChild, type JournalHeader, type JournalHeaderInput, type JournalState, type RunJournal,
 } from "./journal";
 
@@ -105,8 +105,10 @@ export function pendingRunChanges(workspaceId?: string): Array<Record<string, un
   const marks = outstandingAgentChangeMarks(getIdentityStore().db, workspaceId);
   const runs = [...agentGlobals().runs.values()].filter((run) => workspaceId === undefined || run.storeScope.workspaceId === workspaceId);
   const scanned = scanJournalEvidence(journalRoot(), workspaceId, storeName());
-  const held = (m: { runId: string; n: number }) =>
-    scanned.numbers.get(m.runId)?.has(m.n) === true || runs.some((run) => run.runId === m.runId && run.changeMeta?.some((e) => e.n === m.n) === true);
+  // A mark is matched by its workspace, run id and change number, never by the run id alone.
+  const held = (m: { workspaceId: string; runId: string; n: number }) =>
+    scanned.numbers.get(journalRunKey(m.workspaceId, m.runId))?.has(m.n) === true ||
+    runs.some((run) => run.runId === m.runId && run.storeScope.workspaceId === m.workspaceId && run.changeMeta?.some((e) => e.n === m.n) === true);
   const lost = marks.find((m) => !held(m));
   if (lost) throw new Error(`committed change ${lost.n} of agent run ${lost.runId} has no journal line: what it names is unknown`);
   return [...runs.flatMap((run) => run.changes ?? []), ...scanned.changes];
