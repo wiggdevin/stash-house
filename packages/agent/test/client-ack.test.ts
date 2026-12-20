@@ -50,6 +50,7 @@ describe("client acknowledgements", () => {
       [[200, nack("failed", "filters_mismatch", "filters did not match", { result: { expected: { q: "a" }, actual: { q: "b" } } })], /^ui_command apply_filters was not applied: filters did not match \(filters_mismatch\)\. The browser did not apply it/],
       [[200, nack("timeout", "timeout", "Browser did not acknowledge client command in time")], /\(timeout\)\. The browser did not answer in time and may still apply it later/],
       [[200, nack("stale", "superseded", "a newer command replaced it")], /\(superseded\)\. A newer UI command or the person's own navigation replaced it before it was confirmed; check the page/],
+      [[200, nack("failed", "redirected", "The server redirected navigation to /b/x to /auth/sign-in")], /to \/auth\/sign-in \(redirected\)\. The server sent the page somewhere else .*redirected the same way\./],
       [[200, nack("cancelled", "run_ended", "Agent run ended")], /\(run_ended\)\. The run ended/],
       [[200, nack("rejected", "push_failed", "could not reach the tab")], /\(push_failed\)\. Nothing reached the browser/],
       [[200, { ok: false, commandId: "cmd_9", error: "legacy failure" }], /legacy failure \(failed\)/],

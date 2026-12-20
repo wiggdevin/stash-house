@@ -39,6 +39,13 @@ export function clientAckProblem(httpStatus: number, body: unknown): ClientAckPr
   return { status, ...(reason ? { reason } : {}), error };
 }
 
+/** Hints for reasons that say more than their status does. */
+const REASON_HINTS: Readonly<Record<string, string>> = {
+  redirected:
+    "The server sent the page somewhere else (to sign in, say); the error says where the page is now. Sending the same address again will be redirected the same way.",
+};
+
 export function clientAckErrorText(commandType: string, p: ClientAckProblem): string {
-  return `ui_command ${commandType} was not applied: ${p.error} (${p.reason ?? p.status}). ${HINTS[p.status]}`;
+  const hint = (p.reason !== undefined ? REASON_HINTS[p.reason] : undefined) ?? HINTS[p.status];
+  return `ui_command ${commandType} was not applied: ${p.error} (${p.reason ?? p.status}). ${hint}`;
 }

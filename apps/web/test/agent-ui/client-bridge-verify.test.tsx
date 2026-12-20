@@ -1328,11 +1328,16 @@ describe("open_item and close_modal are verified", () => {
 
   // Browser recheck of 97cc558: a push the server redirects, or whose page rewrites its own address, has landed; and a
   // back of the person's drops a pending push at once.
-  it("(e) a push the server redirects lands at the redirect's address: it is acknowledged at once, with that location", async () => {
-    const redirected = Object.assign(new Response("", { status: 200 }));
-    Object.defineProperty(redirected, "redirected", { value: true });
-    Object.defineProperty(redirected, "url", { value: `${window.location.origin}/b/motion?from=redir&_rsc=t` });
-    mockFetch({ "POST /api/agent/client-ack": () => json({ acked: true }), "GET /b/made": () => redirected });
+  /** A page response the server redirected to `to` (Next's own request adds `_rsc`). */
+  const redirectedTo = (to: string) => {
+    const res = new Response("", { status: 200 });
+    Object.defineProperty(res, "redirected", { value: true });
+    Object.defineProperty(res, "url", { value: `${window.location.origin}${to}${to.includes("?") ? "&" : "?"}_rsc=t` });
+    return res;
+  };
+
+  it("(e) a push the server redirects fails at once as redirected, with the address the page went to", async () => {
+    mockFetch({ "POST /api/agent/client-ack": () => json({ acked: true }), "GET /b/made": () => redirectedTo("/b/motion?from=redir") });
     nextAt("/b/board-1");
     const router = routerTo({ delayMs: 40, land: () => "/b/motion?from=redir" });
     const started = Date.now();
@@ -1340,11 +1345,11 @@ describe("open_item and close_modal are verified", () => {
     nextNavigationRequest("/b/made?redir=1");
     const ack = await pending;
     expect(rendered()).toBe("/b/motion?from=redir");
-    expect(ack).toMatchObject({ ok: true, result: { navigated: "/b/made?redir=1", location: "/b/motion?from=redir" } });
+    expect(ack).toMatchObject({ ok: false, result: { reason: "redirected", expected: "/b/made?redir=1", location: "/b/motion?from=redir" } });
     expect(Date.now() - started).toBeLessThan(1000);
   });
 
-  it("(e) a push whose page rewrites its own address once it has landed is acknowledged at once, with the new location", async () => {
+  it("(e) a push whose page rewrites its own address before the check passes fails at once as drifted, never ok", async () => {
     ackOk();
     nextAt("/b/board-1");
     // As the new-item page does: once it renders, it replaces its address with the kind it shows.
@@ -1352,8 +1357,91 @@ describe("open_item and close_modal are verified", () => {
     const started = Date.now();
     const ack = await runPushed({ type: "navigate", href: "/new?slow=1" }, { router, navigationWaitMs: 2000 });
     expect(rendered()).toBe("/new?kind=recipe");
-    expect(ack).toMatchObject({ ok: true, result: { navigated: "/new?slow=1", location: "/new?kind=recipe" } });
+    expect(ack).toMatchObject({ ok: false, result: { reason: "navigation_mismatch", drifted: true, actual: "/new?kind=recipe" } });
     expect(Date.now() - started).toBeLessThan(1000);
+  });
+
+  // Review of 2d841a9: a redirect or a rewrite never makes a command succeed.
+  it("blocker 1: the person's link to where the push is redirected, clicked before it commits, is theirs: never the agent's success", async () => {
+    const response = deferred<Response>();
+    mockFetch({ "POST /api/agent/client-ack": () => json({ acked: true }), "GET /b/x": () => response.promise });
+    nextAt("/b/a");
+    const router = nextLikeRouter({ delayMs: 90 });
+    const pending = runPushed({ type: "navigate", href: "/b/x" }, { router, navigationWaitMs: 450 });
+    clickControl("a", "/b/person");
+    router.push("/b/person");
+    response.resolve(redirectedTo("/b/person"));
+    const ack = await pending;
+    expect(rendered()).toBe("/b/person");
+    expect(ack).toMatchObject({ ok: false, result: { reason: "superseded" } });
+  });
+
+  it("blocker 2: a requested fragment the page drops, or a required modal that never shows, is never ok", async () => {
+    ackOk();
+    slowFrames(30);
+    nextAt("/b/board-1");
+    const router = routerTo({ delayMs: 20, onLand: () => fake.navigate("/new?kind=recipe", "replace", 15) });
+    const lost = await runPushed({ type: "navigate", href: "/new?kind=recipe#title" }, { router, navigationWaitMs: 600 });
+    expect(here()).toBe("/new?kind=recipe");
+    expect(lost).toMatchObject({ ok: false, result: { reason: "navigation_mismatch" } });
+
+    // On the item's full page, a navigate to it needs the modal; a same-address replace does not stand in for it.
+    nextGo("/i/it_1");
+    mountItem("it_1", "page");
+    const same = routerTo({ delayMs: 10, onLand: () => fake.navigate("/i/it_1", "replace", 5) });
+    const noModal = await runPushed({ type: "navigate", href: "/i/it_1" }, { router: same, navigationWaitMs: 300 }, "cmd_item");
+    expect(noModal).toMatchObject({ ok: false, result: { reason: "navigation_mismatch" } });
+  });
+
+  it("blocker 3: a late request of an earlier push to the same address never gives the newer one its redirect", async () => {
+    let calls = 0;
+    mockFetch({
+      "POST /api/agent/client-ack": () => json({ acked: true }),
+      "GET /b/x": () => (++calls === 1 ? redirectedTo("/b/y") : new Response("", { status: 200 })),
+    });
+    nextAt("/b/a");
+    const first = runPushed({ type: "navigate", href: "/b/x" }, { router: nextLikeRouter({ delayMs: 400, requestDelayMs: 25 }), navigationWaitMs: 400 }, "cmd_first");
+    const second = runPushed({ type: "navigate", href: "/b/x" }, { router: nextLikeRouter({ delayMs: 400, requestDelayMs: 55 }), navigationWaitMs: 400 }, "cmd_second");
+    later(() => nextLikeRouter({ delayMs: 20 }).push("/b/y"), 85);
+    expect(await first).toMatchObject({ ok: false, result: { reason: "superseded" } });
+    const ack = await second;
+    expect(rendered()).toBe("/b/y");
+    expect(ack.ok).toBe(false);
+    expect(ack).not.toMatchObject({ result: { reason: "redirected" } });
+  });
+
+  it("warning 5: a redirect on Next's replay of a redirected request is followed to the address the page went to", async () => {
+    mockFetch({
+      "POST /api/agent/client-ack": () => json({ acked: true }),
+      "GET /canvas/main": () => redirectedTo("/auth/sign-in"),
+      "GET /auth/sign-in": () => redirectedTo("/b/final"),
+    });
+    nextAt("/b/board-1");
+    const router = routerTo({ delayMs: 60, land: () => "/b/final" });
+    const started = Date.now();
+    const pending = runPushed({ type: "navigate", href: "/canvas/main" }, { router, navigationWaitMs: 1500 });
+    nextNavigationRequest("/canvas/main");
+    // Next replays the request at the address it was redirected to, and that one is redirected again.
+    later(() => nextNavigationRequest("/auth/sign-in"), 20);
+    const ack = await pending;
+    expect(rendered()).toBe("/b/final");
+    expect(ack).toMatchObject({ ok: false, result: { reason: "redirected", location: "/b/final" } });
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
+
+  it("warning 6: Space on a link, which does not follow it, is not the person's navigation", async () => {
+    ackOk();
+    nextAt("/b/a");
+    const link = document.createElement("a");
+    link.href = "/boards";
+    document.body.appendChild(link);
+    cleanups.push(() => link.remove());
+    link.dispatchEvent(__asPersonEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true })));
+    const pending = runPushed({ type: "navigate", href: "/b/x" }, { router: nextLikeRouter({ delayMs: 400 }), navigationWaitMs: 280 });
+    later(() => nextLikeRouter({ delayMs: 10 }).push("/boards"), 55);
+    const ack = await pending;
+    expect(rendered()).toBe("/boards");
+    expect(ack).toMatchObject({ ok: false, result: { reason: "navigation_mismatch" } });
   });
 
   it("(f) the person's back while a push is pending fails it at once, though Next commits the restore only later", async () => {

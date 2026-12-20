@@ -26,6 +26,8 @@ export const CLIENT_ACK_BROWSER_REASONS = [
   "displaced",
   /** the tab is now in another workspace (or canvas) than the one the command was issued for */
   "workspace_mismatch",
+  /** the server redirected the command's navigation (to sign in, say); the page is at the address it went to instead */
+  "redirected",
 ] as const;
 export const CLIENT_ACK_REASONS = [...CLIENT_ACK_SERVER_REASONS, ...CLIENT_ACK_BROWSER_REASONS] as const;
 export type KnownClientAckReason = (typeof CLIENT_ACK_REASONS)[number];
