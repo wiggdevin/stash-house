@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AGENT_CHANGE_MARK_RUN_ID_MAX, ReceiptStore, agentChangeMarks, clearAgentChangeMarks, markAgentChange } from "../src/index";
+import { AGENT_CHANGE_MARK_RUN_ID_MAX, ReceiptStore, agentChangeMarks, clearAgentChangeMarks, markAgentChange, unmarkAgentChange } from "../src/index";
 import { fixtureMember, fixtureStore } from "./fixture-store";
 import { Store } from "../src/store";
 
@@ -41,5 +41,39 @@ describe("agent change marks", () => {
     for (const runId of ["", "r".repeat(AGENT_CHANGE_MARK_RUN_ID_MAX + 1)]) expect(() => markAgentChange(s, runId, 1)).toThrow("run id");
     markAgentChange(s, "r".repeat(AGENT_CHANGE_MARK_RUN_ID_MAX), 1);
     expect([...agentChangeMarks(s, "r_3")]).toEqual([1]);
+  });
+
+  it("removes one change's mark, of that run in that workspace only, and rolls back with the transaction around it", () => {
+    const s = fixtureStore(), member = fixtureMember(s, "u_member");
+    s.db.prepare("INSERT INTO workspaces (id, name, created_at) VALUES ('ws_other', 'Other', 0)").run();
+    s.db.prepare("INSERT INTO workspace_members (workspace_id, user_id, role, joined_at, updated_at) VALUES ('ws_other', ?, 'owner', 0, 0)").run(member.scope.userId);
+    const other = new Store({ workspaceId: "ws_other", userId: member.scope.userId }, s.db);
+    for (const n of [1, 2, 3]) markAgentChange(s, "r_4", n);
+    markAgentChange(s, "r_5", 2); markAgentChange(other, "r_4", 2);
+    const marks = () => [[...agentChangeMarks(s, "r_4")], [...agentChangeMarks(s, "r_5")], [...agentChangeMarks(other, "r_4")]];
+
+    // Outside a transaction it commits alone, and a repeat removes nothing.
+    expect(unmarkAgentChange(s, "r_4", 2)).toBe(1);
+    expect(unmarkAgentChange(s, "r_4", 2)).toBe(0);
+    expect(marks()).toEqual([[1, 3], [2], [2]]);
+
+    // Inside a transaction that throws, or a nested one that rolls back, the mark stays.
+    expect(() => s.transaction(() => { expect(unmarkAgentChange(s, "r_4", 1)).toBe(1); throw new Error("rolled back"); })).toThrow("rolled back");
+    s.transaction(() => {
+      expect(() => s.transaction(() => { unmarkAgentChange(s, "r_4", 3); throw new Error("inner"); })).toThrow("inner");
+      expect(unmarkAgentChange(member, "r_4", 1)).toBe(1); // a member of the workspace, in the outer transaction: commits with it
+    });
+    expect(marks()).toEqual([[3], [2], [2]]);
+
+    // A store error throws and leaves every mark as it was.
+    s.db.exec("CREATE TEMP TRIGGER no_unmark BEFORE DELETE ON agent_change_marks BEGIN SELECT RAISE(ABORT, 'store refused'); END");
+    expect(() => unmarkAgentChange(s, "r_4", 3)).toThrow("store refused");
+    s.db.exec("DROP TRIGGER no_unmark");
+    expect(marks()).toEqual([[3], [2], [2]]);
+
+    // The same checks as markAgentChange, before anything is written.
+    for (const n of [0, -1, 1.5, Number.NaN, 2 ** 60]) expect(() => unmarkAgentChange(s, "r_4", n)).toThrow("positive integer");
+    for (const runId of ["", "r".repeat(AGENT_CHANGE_MARK_RUN_ID_MAX + 1)]) expect(() => unmarkAgentChange(s, runId, 3)).toThrow("run id");
+    expect(marks()).toEqual([[3], [2], [2]]);
   });
 });
