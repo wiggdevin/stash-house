@@ -124,7 +124,7 @@ describe("recovery finishes only what is certainly the run's own", () => {
     markAgentChange(store, runId, 1);
     journal.keep();
     // The file as an interrupted write leaves it: the change line whole but without its newline, nothing after it.
-    const full = readFileSync(journal.path, "utf8"), cut = full.slice(0, full.lastIndexOf('\n{"t":"end"}'));
+    const full = readFileSync(journal.path, "utf8"), cut = full.slice(0, full.lastIndexOf('\n{"t":"end",'));
     writeFileSync(journal.path, cut);
     expect(readRunJournal(journal.path)).toMatchObject({ torn: true, uncertain: true, changes: [], attempts: 0 });
     expect([...agentChangeMarks(store, runId)]).toEqual([1]);

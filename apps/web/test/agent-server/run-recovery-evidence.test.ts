@@ -14,7 +14,7 @@ import { tempStore } from "../agent/server/helpers";
 const dir = tempStore("run-recovery-evidence");
 const { agentStore, settleJobs } = await import("@/agent-server/state");
 const recovery = await import("@/agent-server/recovery");
-const { openRunJournal, readRunJournal } = await import("@/agent-server/recovery/journal");
+const { journalLine, openRunJournal, readRunJournal } = await import("@/agent-server/recovery/journal");
 const { agentChangeMarks, deleteUploads, getStore, markAgentChange, ReceiptStore, saveUpload, setPendingAgentChanges, uploadExists } = await import("@stash/data");
 
 const CTX: AgentContext = { surface: "library", selectedNodeIds: [], itemIds: [] };
@@ -118,8 +118,9 @@ describe("a whole line that is blank or not UTF-8 is damage, never read as somet
     journal.keep();
     // The retract line's text is gone and its newline is left: a blank whole line, which this server never writes.
     const text = readFileSync(journal.path, "utf8");
-    expect(text).toContain('{"t":"retract","n":2}\n');
-    writeFileSync(journal.path, text.replace('{"t":"retract","n":2}\n', "\n"));
+    const retract = `${journalLine({ t: "retract", n: 2 })}\n`;
+    expect(text).toContain(retract);
+    writeFileSync(journal.path, text.replace(retract, "\n"));
     // Before: the blank line was skipped, the read was certain, and the removal went back on the receipt.
     expect(readRunJournal(journal.path)).toMatchObject({ damaged: true, uncertain: true });
     failsClosed(c, runId, journal.path, [1]);
@@ -199,14 +200,133 @@ describe("a certain journal with a cut-off harmless line stays retryable, its by
       rmSync(journal.path);
       return !read.uncertain;
     };
-    expect(['{"t":"child","pid":12', '{"t":"chi', '{"t":"reply","replyId":"m_', '{"t":"rec', '{"t":"receipt","rec', '{"t":"e', '{"t":"end"}', '{"t":"child","pid":12}'].map(certain))
-      .toEqual([true, true, true, true, true, true, true, true]);
-    expect(['{"t":"change","n":1', '{"t":"c', '{"t":"retract","n":1}', '{"t":"re', '{"t":"', "{", "garbage"].map(certain))
+    const end = journalLine({ t: "end" }), child = journalLine({ t: "child", pid: 12 });
+    expect(['{"t":"child","pid":12', '{"t":"chi', '{"t":"reply","replyId":"m_', '{"t":"rec', '{"t":"receipt","rec', '{"t":"e', end, child, child.slice(0, -4)].map(certain))
+      .toEqual([true, true, true, true, true, true, true, true, true]);
+    expect(['{"t":"change","n":1', '{"t":"c', journalLine({ t: "retract", n: 1 }), '{"t":"re', '{"t":"', "{", "garbage"].map(certain))
       .toEqual([false, false, false, false, false, false, false]);
+    // A whole line that lost only its newline is read by its checksum: one that parses without it was changed on disk
+    // (no prefix of a sealed line is JSON), so even a harmless type may have been a retract.
+    const resealed = end.replace(/"c":"(.)/, (_, h: string) => `"c":"${h === "0" ? "1" : "0"}`); // one checksum digit changed
+    expect(['{"t":"end"}', '{"t":"child","pid":12}', resealed].map(certain)).toEqual([false, false, false]);
     // A tail is judged by all of it, not by how it starts: a harmless start followed by more (two lines run together,
     // a closed line with text after it, a control character) may hide a change or a retract.
     expect(['{"t":"child","pid":1}{"t":"retract","n":1', '{"t":"end"}{"t":"change","n":2', '{"t":"end"}x', '{"t":"child","pid":1\u0000']
       .map(certain)).toEqual([false, false, false, false]);
+  });
+});
+
+describe("a cut-off last line that is not whole UTF-8 is a cut-off line, never no line (Astra blocker 2 on 297c2e0)", () => {
+  for (const tail of [[0xe2], [0xe2, 0x82]]) {
+    const hex = Buffer.from(tail).toString("hex");
+    it(`a cancelled kept removal whose retract was cut off to ${hex} never goes back on a receipt, and the bytes are kept`, () => {
+      const c = conversation(`Tail ${hex}`), store = getStore(c.scope), { runId, journal } = leftJournal(c), ws = c.scope.workspaceId;
+      quiet();
+      expect(journal.change({ action: "create_board", boardId: `b_tail_${hex}` }, "Created board")).toBe(1);
+      markAgentChange(store, runId, 1);
+      expect(journal.change(kept(`n_tail_${hex}`), "Removed 1 node", true)).toBe(2);
+      expect(journal.retract(2, true, false)).toBe("done");
+      journal.keep();
+      // The write of the retract stopped after its first byte or two, and nothing after it reached the file.
+      const whole = readFileSync(journal.path), at = whole.indexOf(journalLine({ t: "retract", n: 2 }));
+      expect(at).toBeGreaterThan(0);
+      const bytes = Buffer.concat([whole.subarray(0, at), Buffer.from(tail)]);
+      writeFileSync(journal.path, bytes);
+      // Before: a streaming decode read the bytes as "", so the file seemed to end in a newline: certain, and the
+      // cancelled removal counted again.
+      expect(readRunJournal(journal.path)).toMatchObject({ torn: true, damaged: false, uncertain: true, changes: [{ n: 1 }, { n: 2, keep: true }], retracted: [] });
+      // What it may hold is unknown, so it holds the upload sweep back.
+      expect(() => recovery.pendingRunChanges(ws)).toThrow(/cannot be read/);
+      for (const attempt of [1, 2, 3]) {
+        expect(recovery.recoverInterruptedRuns()).toMatchObject({ recovered: [], failed: [runId] });
+        expect([receiptOf(c, runId), [...agentChangeMarks(store, runId)]]).toEqual([null, [1]]);
+        if (attempt < 3) expect([readFileSync(journal.path).equals(bytes), readRunJournal(journal.path)!.attempts]).toEqual([true, attempt]);
+      }
+      expect([existsSync(journal.path), readFileSync(`${journal.path}.failed`).equals(bytes)]).toEqual([false, true]);
+      expect(() => recovery.pendingRunChanges(ws)).toThrow(/cannot be read/);
+      rmSync(`${journal.path}.failed`);
+    });
+  }
+});
+
+describe("a journal is acted on only when its header is its file's own and every line reads as written (Astra blocker 3 on 297c2e0)", () => {
+  /** The run id with its last hex digit changed: another valid id. */
+  const otherRun = (id: string) => `${id.slice(0, -1)}${id.endsWith("0") ? "1" : "0"}`;
+  /** A whole line with its checksum taken off, as JSON. */
+  const unsealed = (line: string) => { const o = JSON.parse(line) as Record<string, unknown>; delete o.c; return o; };
+  function deleting(c: ReturnType<typeof conversation>) {
+    const store = getStore(c.scope), { runId, journal } = leftJournal(c);
+    setPendingAgentChanges(null);
+    recovery.registerPendingRunChanges();
+    const media = saveUpload(PNG_1X1, store).path;
+    const change = { action: "delete_item", itemId: `i_${runId.slice(2, 10)}`, media: { root: "store", path: media } };
+    expect(journal.change(change, "Deleted 1 item")).toBe(1);
+    markAgentChange(store, runId, 1);
+    journal.keep();
+    const text = readFileSync(journal.path, "utf8"), nl = text.indexOf("\n");
+    return { store, runId, journal, media, change, head: text.slice(0, nl), rest: text.slice(nl) };
+  }
+
+  for (const how of ["changed in place", "changed and sealed again"] as const) {
+    it(`a header whose run id differs from its file name by one hex digit (${how}) does nothing, is set aside byte for byte, and keeps its media`, () => {
+      const c = conversation(`Header ${how}`), { store, runId, journal, media, change, head, rest } = deleting(c);
+      const warn = quiet(), other = otherRun(runId);
+      const forged = how === "changed in place" ? head.replace(runId, other) : journalLine({ ...unsealed(head), runId: other });
+      expect(forged).not.toBe(head);
+      const bytes = `${forged}${rest}`;
+      writeFileSync(journal.path, bytes);
+      expect(readRunJournal(journal.path)).toBeNull();
+      // Before: recovered as the other run, its journal deleted, the real run's mark left behind and the upload free.
+      const report = recovery.recoverInterruptedRuns();
+      expect([report.recovered, report.failed, report.stopped]).toEqual([[], [], 0]);
+      expect(warn.mock.calls.at(-1)).toEqual(["[agent] run journal unreadable; set aside"]);
+      expect([receiptOf(c, runId), receiptOf(c, other), [...agentChangeMarks(store, runId)], [...agentChangeMarks(store, other)]]).toEqual([null, null, [1], []]);
+      expect([existsSync(journal.path), readFileSync(`${journal.path}.failed`, "utf8")]).toEqual([false, bytes]);
+      // Whose the file is cannot be told, so it holds the upload sweep back for every workspace.
+      if (how === "changed in place") expect(() => recovery.pendingRunChanges("ws_other")).toThrow(/cannot be read/);
+      else expect(recovery.pendingRunChanges("ws_other")).toContainEqual(change);
+      expect([deleteUploads([media], store), uploadExists(media, store)]).toEqual([0, true]);
+      rmSync(`${journal.path}.failed`);
+      setPendingAgentChanges(null);
+    });
+  }
+
+  it("a header whose workspace was changed on disk is unreadable, so the real workspace's upload stays held", () => {
+    const c = conversation("Header workspace"), { store, runId, journal, media, head, rest } = deleting(c);
+    quiet();
+    const ws = c.scope.workspaceId, forged = head.replace(`"workspaceId":"${ws}"`, '"workspaceId":"ws_elsewhere"');
+    expect(forged).not.toBe(head);
+    writeFileSync(journal.path, `${forged}${rest}`);
+    // Before: read as the other workspace's, so the scan for the real one passed over it and the upload could go.
+    expect(readRunJournal(journal.path)).toBeNull();
+    expect(() => recovery.pendingRunChanges(ws)).toThrow(/cannot be read/);
+    expect([deleteUploads([media], store), uploadExists(media, store)]).toEqual([0, true]);
+    expect(recovery.recoverInterruptedRuns()).toMatchObject({ recovered: [], failed: [] });
+    expect([receiptOf(c, runId), [...agentChangeMarks(store, runId)], existsSync(`${journal.path}.failed`)]).toEqual([null, [1], true]);
+    rmSync(`${journal.path}.failed`);
+    setPendingAgentChanges(null);
+  });
+
+  it("a change or retract line changed on disk is damage: never replayed, never read as the other change", () => {
+    const c = conversation("Line changed"), store = getStore(c.scope), { runId, journal } = leftJournal(c);
+    quiet();
+    expect(journal.change({ action: "create_board", boardId: "b_abc" }, "Created board")).toBe(1);
+    markAgentChange(store, runId, 1);
+    expect(journal.change(kept("n_line"), "Removed 1 node", true)).toBe(2);
+    expect(journal.retract(2, true, false)).toBe("done");
+    journal.keep();
+    const text = readFileSync(journal.path, "utf8");
+    // One character of the first change, then the number its retract names: each line still JSON, its checksum not.
+    for (const [from, to] of [['"boardId":"b_abc"', '"boardId":"b_abd"'], [journalLine({ t: "retract", n: 2 }), journalLine({ t: "retract", n: 2 }).replace('"n":2', '"n":1')]]) {
+      expect(text).toContain(from);
+      writeFileSync(journal.path, text.replace(from, to));
+      expect(readRunJournal(journal.path)).toMatchObject({ damaged: true, uncertain: true });
+    }
+    writeFileSync(journal.path, text.replace('"boardId":"b_abc"', '"boardId":"b_abd"'));
+    expect(readRunJournal(journal.path)).toMatchObject({ changes: [] });
+    failsClosed(c, runId, journal.path, [1]);
+    expect(readFileSync(`${journal.path}.failed`, "utf8")).toContain("b_abd");
+    rmSync(`${journal.path}.failed`);
   });
 });
 

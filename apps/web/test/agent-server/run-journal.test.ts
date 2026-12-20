@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import {
-  listRunJournals, MAX_JOURNAL_BYTES, noteRecoveryAttempt, openRunJournal, readRunJournal, scanJournalChanges, setJournalAside,
+  journalLine, listRunJournals, MAX_JOURNAL_BYTES, noteRecoveryAttempt, openRunJournal, readRunJournal, scanJournalChanges, setJournalAside,
   type JournalHeaderInput,
 } from "@/agent-server/recovery/journal";
 import { breakJournal, canBreakJournal } from "./run-restart-helpers";
@@ -87,9 +87,9 @@ describe("run journal", () => {
     // though it parses. A gap in the sequence ends the read.
     const other = openRunJournal(dir, header());
     other.change({ action: "a" });
-    appendFileSync(other.path, '{"t":"change","n":2,"change":{"action":"b"}}');
+    appendFileSync(other.path, journalLine({ t: "change", n: 2, change: { action: "b" } }));
     expect(readRunJournal(other.path)).toMatchObject({ torn: true, changes: [{ change: { action: "a" } }] });
-    appendFileSync(other.path, '\n{"t":"change","n":9,"change":{"action":"skipped"}}\n{"t":"change","n":3,"change":{"action":"after gap"}}\n');
+    appendFileSync(other.path, `\n${journalLine({ t: "change", n: 9, change: { action: "skipped" } })}\n${journalLine({ t: "change", n: 3, change: { action: "after gap" } })}\n`);
     expect(readRunJournal(other.path)).toMatchObject({ torn: true, changes: [{ change: { action: "a" } }, { change: { action: "b" } }] });
 
     expect(listRunJournals(dir).sort()).toEqual([journal.path, other.path].sort());
@@ -229,7 +229,7 @@ describe("run journal", () => {
     expect([read.torn, read.changes.map((c) => [c.n, c.change.boardId, c.label])]).toEqual([false, [[1, "b_1", "made b_1"], [3, "b_3", "made b_3"], [4, "b_4", undefined]]]);
     expect(readFileSync(journal.path, "utf8").match(/"t":"retract"/g)).toHaveLength(1);
     // A retract of a change that is not there is damage: the read stops at it.
-    appendFileSync(journal.path, '{"t":"retract","n":2}\n{"t":"change","n":5,"change":{"action":"after"}}\n');
+    appendFileSync(journal.path, `${journalLine({ t: "retract", n: 2 })}\n${journalLine({ t: "change", n: 5, change: { action: "after" } })}\n`);
     expect(readRunJournal(journal.path)).toMatchObject({ torn: true, changes: [{ n: 1 }, { n: 3 }, { n: 4 }] });
     journal.discard();
   });
@@ -245,7 +245,7 @@ describe("run journal", () => {
     b.keep(); setJournalAside(b.path);
     appendFileSync(a.path, '{"t":"change","n":3,"chan'); // cut off before its payload: it can name nothing
     // A header that is not a journal header names no workspace: the file counts for every workspace.
-    writeFileSync(join(dir, `r_${"c".repeat(32)}.jsonl`), '{"v":1,"t":"run"}\n{"t":"change","n":1,"change":{"action":"orphan","path":"uploads/c1.png"}}\n');
+    writeFileSync(join(dir, `r_${"c".repeat(32)}.jsonl`), `${journalLine({ v: 1, t: "run" })}\n${journalLine({ t: "change", n: 1, change: { action: "orphan", path: "uploads/c1.png" } })}\n`);
     writeFileSync(join(dir, "notes.txt"), '{"t":"change","n":1,"change":{"action":"ignored"}}\n');
     const paths = (ws?: string) => scanJournalChanges(dir, ws).map((c) => JSON.stringify(c).match(/uploads\/\w+\.png/)?.[0]).sort();
     expect(paths()).toEqual(["uploads/a1.png", "uploads/a2.png", "uploads/b1.png", "uploads/c1.png"]);
@@ -262,17 +262,17 @@ describe("run journal", () => {
     expect(() => scanJournalChanges(dir, "ws_b")).toThrow(/cannot be read/);
     // So does a change line whose payload is not an object, and a line that is not a journal line at all.
     const d2 = fresh(), e = openRunJournal(d2, header({ workspaceId: "ws_e" }));
-    appendFileSync(e.path, '{"t":"change","n":1,"change":"uploads/e1.png"}\n');
+    appendFileSync(e.path, `${journalLine({ t: "change", n: 1, change: "uploads/e1.png" })}\n`);
     expect(() => scanJournalChanges(d2, "ws_e")).toThrow(/cannot be read/);
     const f = openRunJournal(d2, header({ workspaceId: "ws_f" }));
-    appendFileSync(f.path, 'x{"t":"change","n":1,"change":{"path":"uploads/f1.png"}}\n');
+    appendFileSync(f.path, `x${journalLine({ t: "change", n: 1, change: { path: "uploads/f1.png" } })}\n`);
     expect(() => scanJournalChanges(d2, "ws_f")).toThrow(/cannot be read/);
     e.discard(); f.discard();
     // A whole line is judged by all of it, not by how it starts: two lines run together (a lost newline) can hide a
     // change behind a child line; a line of a type this server never writes may be a damaged change.
     for (const line of [
-      '{"t":"child","pid":5}{"t":"change","n":1,"change":{"path":"uploads/g1.png"}}',
-      '{"t":"chnage","n":1,"change":{"path":"uploads/g2.png"}}',
+      `${journalLine({ t: "child", pid: 5 })}${journalLine({ t: "change", n: 1, change: { path: "uploads/g1.png" } })}`,
+      journalLine({ t: "chnage", n: 1, change: { path: "uploads/g2.png" } }),
       '{"t":"reply","replyId":"m_1"',
       "[1,2]",
     ]) {
