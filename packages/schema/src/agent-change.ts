@@ -7,8 +7,25 @@ import { z } from "zod";
  * changes carry `v: 2`; anything else is a legacy (version 1) change and keeps its old, untyped undo path.
  *
  * Every v2 change is a set of exact before/after states. Undo reads the current state, refuses with typed conflicts
- * when it no longer equals `after`, and otherwise writes `before` back in one transaction: the same IDs, order keys,
- * parts, notes, timestamps and authors. A state of `null` means "absent".
+ * when it no longer matches `after`, and otherwise writes `before` back in one transaction. A state of `null` means
+ * "absent".
+ *
+ * What undo compares (field-level rules, @stash/data agent-changes.ts):
+ * - A row the change made, removed or put in place of another must be that very row (same `identity`), compared whole.
+ * - A row the change edited must be the same row, and only the content fields that edit changed are compared and
+ *   written back: a later edit to other fields of the row neither refuses the undo nor is overwritten by it.
+ *   `updatedAt` is never content, and a toolbar config's embedded `updatedAt` is ignored too.
+ * - Where an ordered row sits (order key or `ord`, board or parent) is not content: whether it moved since is told by
+ *   `placedBy` alone, and its place is written back only while `placedBy` is unchanged. An edit that changed the
+ *   place without `placedBy` on both sides is refused as unsupported.
+ *
+ * What undo writes back exactly: ids, parts, notes, authors, and for a row it puts back whole (one the change removed)
+ * its own timestamps. The exceptions:
+ * - An undone edit is an edit now: a board or item edit undone is stamped `updatedAt` = the time of the undo, a toolbar
+ *   config edit undone too (its embedded `updatedAt` as well), and a merge undone stamps its target board.
+ * - Order keys are placed, not copied: a save, kit member or pick put back goes among the rows there now (see `seq`
+ *   on StoreAgentChangeSchema), and when its recorded key no longer fits between its new neighbours it gets a new
+ *   fractional key there (saves, kit members), or the canvas's picks are numbered 0..n-1 (picks).
  */
 
 export const AGENT_CHANGE_VERSION = 2 as const;
