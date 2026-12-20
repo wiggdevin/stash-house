@@ -516,6 +516,12 @@ describe("lane 8 S1: merge, move, delete a node, edit the toolbar, crash, restar
     const [workerGone, helperGone] = await Promise.all([exited, Promise.race([closed, sleep(10_000).then(() => Number.NaN)])]);
     expect(Number(said.trim())).toBeGreaterThan(0);
     expect(helperGone - workerGone).toBeLessThan(5_000);
+    // 3. The stand-in CLI of the stuck-start case hangs only up to its bound (its script's holdMs), then exits by itself.
+    const { message, files } = writeScript(dir, "s1f-hang-bound", { calls: [], holdMs: 300 });
+    const hung = helper([hangingCli(dir)], message);
+    const hungExit = await new Promise<[number | null, NodeJS.Signals | null]>((r) => hung.once("exit", (code, signal) => r([code, signal])));
+    expect(hungExit).toEqual([0, null]);
+    expect(recordedProcesses(files, AGENT({ files })).map((p) => [p.role, p.state])).toEqual([["cli", "gone"]]);
   });
 
   it("signals a recorded process only while it is proven the same one: a reused pid with matching names is never touched", { timeout: 60_000 }, async () => {
