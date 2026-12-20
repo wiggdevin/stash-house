@@ -29,7 +29,11 @@ function markReady(db: DatabaseSync, ready: WeakSet<DatabaseSync>): void {
   PENDING_READY.set(db, [...(PENDING_READY.get(db) ?? []), { ready, depth }]);
 }
 
-const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+/** Text for any thrown value, never throwing itself (a value with no prototype, a message getter that throws). */
+function messageOf(e: unknown): string {
+  try { return e instanceof Error ? String(e.message) : String(e); } catch { /* fall through */ }
+  try { return Object.prototype.toString.call(e); } catch { return "a value that cannot be described"; }
+}
 
 /**
  * SQLite rolled back, by itself, a transaction runInTransaction opened (disk full or another I/O error, a trigger's
@@ -115,7 +119,11 @@ function endFailedLevel(db: DatabaseSync, depth: number, name: string, e: unknow
     if (!db.isTransaction) return doom(db, e);
     const failed = rollBack(db, `ROLLBACK TO ${name}; RELEASE ${name}`);
     if (!db.isTransaction) return doom(db, e);
-    if (failed !== undefined) return doom(db, new TransactionRollbackError(e, failed));
+    if (failed !== undefined) {
+      // Doomed before anything else runs, so nothing that could still throw lets the levels around commit.
+      doom(db, e);
+      DOOMED.set(db, new TransactionRollbackError(e, failed));
+    }
   }
   if (DOOMED.has(db)) return DOOMED.get(db);
   // Tables made in the savepoint no longer exist.
@@ -131,7 +139,7 @@ function endFailedTransaction(db: DatabaseSync, e: unknown): unknown {
   if (!db.isTransaction) return error;
   const failed = rollBack(db, "ROLLBACK");
   if (failed === undefined || !db.isTransaction) return error;
-  STUCK.add(db);
+  STUCK.add(db); // first: nothing below may keep it from being rolled back before anything else runs
   return new TransactionRollbackError(error, failed);
 }
 
@@ -332,7 +340,9 @@ export class Store {
     this.requireCanvasPhase();
     this.transaction(() => { this.prepare("INSERT INTO canvases(workspace_id,id,title,created_by,created_at) VALUES (:workspace,?,?,:actor,?) ON CONFLICT DO NOTHING").run(id, title, nowIso()); this.assertCanvasReference(id); });
   }
-  prepareSetupReceipts(now: number): void { this.assertActive(); this.#db.exec(SETUP_RECEIPT_SCHEMA); this.#db.prepare("DELETE FROM temp.workspace_setup_receipts WHERE expires <= ?").run(now); }
+  prepareSetupReceipts(now: number): void {
+    runStatement(this.#db, () => { this.assertActive(); this.#db.exec(SETUP_RECEIPT_SCHEMA); this.#db.prepare("DELETE FROM temp.workspace_setup_receipts WHERE expires <= ?").run(now); });
+  }
   listCanvases() { this.requireCanvasPhase(); return this.prepare("SELECT id,title FROM canvases WHERE workspace_id=:workspace AND deleted_at IS NULL ORDER BY id").all(); }
   listCanvasSummaries(): { id: string; title: string; createdAt: string; makes: number }[] {
     this.requireCanvasPhase();

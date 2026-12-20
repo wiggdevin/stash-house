@@ -144,6 +144,24 @@ describe("a rollback that fails", () => {
     expect([s.db.isTransaction, marks(s)]).toEqual([false, []]);
   });
 
+  it("dooms the transaction before it describes the error, even for a thrown value with no text", () => {
+    // No prototype, and a proxy that throws on every look (instanceof, toString, any property).
+    const hostile = new Proxy({}, { get() { throw new Error("no"); }, getPrototypeOf() { throw new Error("no"); }, has() { throw new Error("no"); } });
+    for (const bare of [Object.create(null) as object, hostile]) {
+      const s = fixtureStore();
+      s.ensureAgentFirstTables();
+      denyRollbacks(s, "savepoint", Infinity);
+      let inner: unknown;
+      const outer = caught(() => s.transaction(() => {
+        inner = caught(() => s.transaction(() => { markAgentChange(s, "r_1", 1); throw bare; }));
+      }));
+      s.db.setAuthorizer(null);
+      expect(inner).toBeInstanceOf(TransactionRollbackError);
+      expect([(inner as Error).cause === bare, outer === inner, typeof (inner as Error).message]).toEqual([true, true, "string"]);
+      expect([s.db.isTransaction, marks(s)]).toEqual([false, []]);
+    }
+  });
+
   it("rolls a whole transaction back on the second try, leaving none open, and throws the error that got there", () => {
     const s = fixtureStore();
     s.ensureAgentFirstTables();
@@ -216,6 +234,22 @@ describe("a transaction SQLite rolled back while the code inside caught the erro
     room(s, 40);
     const e = caught(() => s.transaction(() => { caught(() => s.db.prepare("INSERT INTO blobs VALUES (zeroblob(2000000))").run()); markAgentChange(s, "r_1", 1); }));
     expect([e instanceof TransactionLostError, s.db.isTransaction, has()]).toEqual([true, false, false]);
+  });
+
+  it("lets no expired setup receipt go after an INSERT OR ROLLBACK the code inside caught", () => {
+    const s = fixtureStore();
+    s.ensureAgentFirstTables();
+    s.prepareSetupReceipts(0);
+    s.db.prepare("INSERT INTO temp.workspace_setup_receipts VALUES (?, ?, 'q_1', 'digest', 1, 'b_1', 'cv_1', 0, 0)").run(s.scope.workspaceId, s.scope.userId);
+    s.db.exec("CREATE TABLE once(x INTEGER UNIQUE); INSERT INTO once VALUES (1)");
+    let swallowed: unknown, prepared: unknown;
+    const e = caught(() => s.transaction(() => {
+      markAgentChange(s, "r_1", 1);
+      swallowed = caught(() => s.db.exec("INSERT OR ROLLBACK INTO once VALUES (1)"));
+      prepared = caught(() => s.prepareSetupReceipts(100));
+    }));
+    expect([String(swallowed), prepared instanceof TransactionLostError, e]).toEqual([expect.stringContaining("UNIQUE"), true, prepared]);
+    expect([s.db.isTransaction, marks(s), s.db.prepare("SELECT request_id FROM temp.workspace_setup_receipts").all().map((r) => r.request_id)]).toEqual([false, [], ["q_1"]]);
   });
 
   it("keeps a trigger's RAISE(ROLLBACK) through a store read as the error every later step ends with", () => {
