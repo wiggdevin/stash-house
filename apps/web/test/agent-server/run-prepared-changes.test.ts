@@ -3,7 +3,8 @@
 // sync server) counts only once its write is confirmed: a record whose write never happened (a person changed the
 // canvas first, a lost answer, a crash) never reaches a receipt, live or recovered, so undo cannot act on it.
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
@@ -12,11 +13,11 @@ import { CREATE_INPUTS } from "@stash/schema/fixtures";
 import type { LiveRun } from "@/agent-server/state";
 import { fixtureScope } from "../fixture-store";
 import { post, tempStore } from "../agent/server/helpers";
-import { breakJournal, canBreakJournal } from "./run-restart-helpers";
+import { breakJournal, canBreakJournal, detachJournal, lineStart } from "./run-restart-helpers";
 
 const dir = tempStore("run-prepared-changes");
 const {
-  agentGlobals, agentStore, cancelRunChange, closeRun, confirmRunChange, MAX_RUN_CHANGES, preparedRunChange, prepareRunChange,
+  agentGlobals, agentStore, cancelRunChange, cancelRunChangeOutcome, closeRun, confirmRunChange, MAX_RUN_CHANGES, preparedRunChange, prepareRunChange,
   recordRunChange, runChangeRefusal, settleJobs, takeRunChanges,
 } = await import("@/agent-server/state");
 const recovery = await import("@/agent-server/recovery");
@@ -56,8 +57,11 @@ function liveRun(journal: "real" | "none" = "real"): LiveRun {
   return run;
 }
 const marks = (run: LiveRun) => [...agentChangeMarks(getStore(run.storeScope), run.runId)].sort();
-/** The server stops: the run is gone from memory, its journal stays as it is on disk. */
-const crash = (run: LiveRun) => { agentGlobals().runs.delete(run.runId); made.splice(made.indexOf(run.runId), 1); };
+/** The server stops: the run is gone from memory, and so is its journal's open descriptor; the file stays as it is on disk. */
+const crash = (run: LiveRun) => {
+  agentGlobals().runs.delete(run.runId); made.splice(made.indexOf(run.runId), 1);
+  if (run.journal) detachJournal(run.journal.path);
+};
 const removal = (id: string) => ({ v: 2, kind: "canvas", action: "remove_nodes", canvasId: "cv_1", nodeIds: [id] });
 /**
  * Whether this tree has lane 4's undo (PR 5 adds apps/web/src/app/api/agent/undo/legacy.ts): it undoes a typed change
@@ -189,11 +193,170 @@ describe("prepared changes count only once confirmed", () => {
     breakJournal(moved);
     expect(cancelRunChange(run.runId, 1)).toBe(false);
     expect(preparedRunChange(run.runId, 1)).toBe(k);
-    expect(takeRunChanges(run, () => false)).toEqual({ changes: [k], labels: ["Removed n_stuck"] });
+    // Its commit mark, taken off first, went back on when nothing reached the journal: both receipts still count it.
+    const marked = new Set(marks(run));
+    expect([...marked]).toEqual([1]);
+    expect(takeRunChanges(run, (n) => marked.has(n))).toEqual({ changes: [k], labels: ["Removed n_stuck"] });
     for (const d of [path, `${path}.failed`]) rmSync(d, { recursive: true });
     // What a restart would read from that file: the kept change, as the live receipt has it.
     renameSync(moved, path);
     expect(readRunJournal(path)!.changes).toEqual([{ n: 1, change: k, label: "Removed n_stuck", keep: true }]);
+  });
+
+  it("a cancelled kept removal stays off the recovered receipt when its retract line is lost from the file (Devin's warning A on d41e07c)", () => {
+    const run = liveRun(), board = { action: "create_board", boardId: "b_lost_retract" }, k = { ...removal("n_lost_retract"), clocks: { "4747": 1 } };
+    expect(recordRunChange(run.runId, board, "Created board")).toBe(true);
+    // A kept removal is marked when it is prepared, and a cancel takes the mark off before it writes the retract.
+    expect(prepareRunChange(run.runId, k, "Removed n_lost_retract", { keepUnconfirmed: true })).toBe(2);
+    expect(marks(run)).toEqual([1, 2]);
+    expect(cancelRunChange(run.runId, 2)).toBe(true);
+    expect(marks(run)).toEqual([1]);
+    const path = run.journal!.path;
+    crash(run);
+    // The file loses its last line, the retract, exactly at the newline before it: what is left reads as certain.
+    const text = readFileSync(path, "utf8");
+    writeFileSync(path, text.slice(0, lineStart(text, '"t":"retract","n":2,')));
+    expect(readRunJournal(path)).toMatchObject({ uncertain: false, changes: [{ n: 1 }, { n: 2, keep: true }], retracted: [] });
+    // Before: a kept change counted with no mark at all, so the cancelled removal went back on the recovered receipt.
+    expect(recovery.recoverInterruptedRuns().recovered).toEqual([run.runId]);
+    expect(new ReceiptStore(getStore(run.storeScope)).get(recovery.receiptIdFor(run.runId))!.changes).toEqual([board]);
+    expect(marks(run)).toEqual([]);
+  });
+
+  // The store refuses the mark's read, its removal, or every statement on the marks (putting one back too), as SQLite
+  // busy does.
+  const busy: Array<[string, (sql: string) => boolean]> = [
+    ["SELECT", (sql) => sql.startsWith("SELECT n FROM agent_change_marks")],
+    ["DELETE", (sql) => sql.startsWith("DELETE FROM agent_change_marks")],
+    ["every statement", (sql) => sql.includes("agent_change_marks")],
+  ];
+  for (const [statement, refused] of busy) {
+    it(`a kept removal whose mark the store cannot take off (${statement} busy) is not cancelled, so a lost last line cannot bring a cancel back (Devin's warning A on d6c5213)`, () => {
+      const run = liveRun(), board = { action: "create_board", boardId: "b_busy_unmark" }, k = { ...removal("n_busy_unmark"), clocks: { "5151": 1 } };
+      expect(recordRunChange(run.runId, board, "Created board")).toBe(true);
+      expect(prepareRunChange(run.runId, k, "Removed n_busy_unmark", { keepUnconfirmed: true })).toBe(2);
+      const path = run.journal!.path, before = readFileSync(path, "utf8"), prepare = DatabaseSync.prototype.prepare;
+      vi.spyOn(DatabaseSync.prototype, "prepare").mockImplementation(function (this: DatabaseSync, sql: string) {
+        if (refused(sql)) throw Object.assign(new Error("database is locked"), { code: "ERR_SQLITE_ERROR", errcode: 5 });
+        return prepare.call(this, sql);
+      });
+      // Before: the retract was written and the cancel answered "cancelled" with mark 2 still on the store, so a file
+      // that lost that last line at its newline put the cancelled removal back on the recovered receipt.
+      expect(cancelRunChangeOutcome(run.runId, 2)).toBe("kept");
+      vi.restoreAllMocks();
+      // Nothing was written: the change stays, marked, on both receipts alike.
+      expect([readFileSync(path, "utf8"), marks(run), preparedRunChange(run.runId, 2)]).toEqual([before, [1, 2], k]);
+      // With the store working again, the cancel holds by the store, whatever then happens to its retract line.
+      expect(cancelRunChangeOutcome(run.runId, 2)).toBe("cancelled");
+      expect(marks(run)).toEqual([1]);
+      crash(run);
+      const text = readFileSync(path, "utf8");
+      writeFileSync(path, text.slice(0, lineStart(text, '"t":"retract","n":2,')));
+      expect(recovery.recoverInterruptedRuns().recovered).toEqual([run.runId]);
+      expect(new ReceiptStore(getStore(run.storeScope)).get(recovery.receiptIdFor(run.runId))!.changes).toEqual([board]);
+    });
+  }
+
+  describe("a kept removal cancelled inside a store transaction is not cancelled, and neither the store nor the journal is touched (Devin's warning on da6534a)", () => {
+    /** Cancels change n inside a store transaction that commits or rolls back, noting every marks statement it prepares. */
+    function cancelInside(run: LiveRun, n: number, end: "commit" | "rollback", refuseInsert = false) {
+      const store = getStore(run.storeScope), prepare = DatabaseSync.prototype.prepare, touched: string[] = [];
+      vi.spyOn(DatabaseSync.prototype, "prepare").mockImplementation(function (this: DatabaseSync, sql: string) {
+        if (sql.includes("agent_change_marks")) {
+          touched.push(sql.split(" ")[0]!);
+          if (refuseInsert && sql.startsWith("INSERT")) throw Object.assign(new Error("constraint failed"), { code: "ERR_SQLITE_ERROR", errcode: 19 });
+        }
+        return prepare.call(this, sql);
+      });
+      let outcome: string | undefined;
+      // Asserted outside: inside a transaction that rolls back, a failed expect would be masked by the rollback's error.
+      const run_ = () => store.transaction(() => { outcome = cancelRunChangeOutcome(run.runId, n); if (end === "rollback") throw new Error("rolled back"); });
+      if (end === "rollback") expect(run_).toThrow("rolled back"); else run_();
+      vi.restoreAllMocks();
+      return { outcome, touched };
+    }
+
+    it("committed: the change stays, marked, and a cancel outside the transaction then holds", () => {
+      const run = liveRun(), k = { ...removal("n_cancel_in_tx"), clocks: { "5252": 1 } };
+      expect(prepareRunChange(run.runId, k, "Removed n_cancel_in_tx", { keepUnconfirmed: true })).toBe(1);
+      const before = readFileSync(run.journal!.path, "utf8");
+      expect(cancelInside(run, 1, "commit")).toEqual({ outcome: "kept", touched: [] });
+      expect([readFileSync(run.journal!.path, "utf8"), marks(run), preparedRunChange(run.runId, 1)]).toEqual([before, [1], k]);
+      expect(cancelRunChangeOutcome(run.runId, 1)).toBe("cancelled");
+      expect(marks(run)).toEqual([]);
+    });
+
+    it("rolled back, with putting a mark back refused: no retract and no cancelled removal that a lost last line could bring back", () => {
+      const run = liveRun(), board = { action: "create_board", boardId: "b_refused_remark" }, k = { ...removal("n_refused_remark"), clocks: { "5353": 1 } };
+      expect(recordRunChange(run.runId, board, "Created board")).toBe(true);
+      expect(prepareRunChange(run.runId, k, "Removed n_refused_remark", { keepUnconfirmed: true })).toBe(2);
+      const path = run.journal!.path, before = readFileSync(path, "utf8");
+      // Before: the mark's removal went through, putting it back was refused, so the cancel wrote a retract and said
+      // "cancelled"; the rollback then restored the mark, and a file that lost that retract line recovered the removal.
+      expect(cancelInside(run, 2, "rollback", true)).toEqual({ outcome: "kept", touched: [] });
+      expect([readFileSync(path, "utf8"), marks(run), preparedRunChange(run.runId, 2)]).toEqual([before, [1, 2], k]);
+      // Live and recovered receipts agree: both count the removal, which stayed.
+      crash(run);
+      expect(recovery.recoverInterruptedRuns().recovered).toEqual([run.runId]);
+      expect(new ReceiptStore(getStore(run.storeScope)).get(recovery.receiptIdFor(run.runId))!.changes).toEqual([board, k]);
+    });
+
+    it("after a prepare that rolled back, no mark is made where none was", () => {
+      const run = liveRun(), store = getStore(run.storeScope), k = { ...removal("n_no_mark"), clocks: { "5454": 1 } };
+      expect(() => store.transaction(() => {
+        expect(prepareRunChange(run.runId, k, "Removed n_no_mark", { keepUnconfirmed: true })).toBe(1);
+        throw new Error("rolled back");
+      })).toThrow("rolled back");
+      const before = readFileSync(run.journal!.path, "utf8");
+      expect(marks(run)).toEqual([]);
+      // Before: the cancel read no mark, took that for a removal that might roll back, and wrote one in.
+      expect(cancelInside(run, 1, "commit")).toEqual({ outcome: "kept", touched: [] });
+      expect([readFileSync(run.journal!.path, "utf8"), marks(run)]).toEqual([before, []]);
+    });
+
+    it("a store that cannot say whether a transaction is open is taken to have one: kept, nothing touched", () => {
+      const run = liveRun(), k = { ...removal("n_tx_unknown"), clocks: { "5555": 1 } };
+      expect(prepareRunChange(run.runId, k, "Removed n_tx_unknown", { keepUnconfirmed: true })).toBe(1);
+      const before = readFileSync(run.journal!.path, "utf8"), prepare = DatabaseSync.prototype.prepare, touched: string[] = [];
+      vi.spyOn(DatabaseSync.prototype, "prepare").mockImplementation(function (this: DatabaseSync, sql: string) {
+        if (sql.includes("agent_change_marks")) touched.push(sql.split(" ")[0]!);
+        return prepare.call(this, sql);
+      });
+      vi.spyOn(Object.getPrototypeOf(getStore(run.storeScope)), "inTransaction", "get").mockImplementation(() => { throw new Error("store closed"); });
+      // Taken as no transaction, the cancel would take mark 1 off for good, find it could not say whether that held,
+      // and answer kept: a kept change with no mark, which recovery of a version 4 journal does not count.
+      const outcome = cancelRunChangeOutcome(run.runId, 1);
+      vi.restoreAllMocks();
+      expect({ outcome, touched }).toEqual({ outcome: "kept", touched: [] });
+      expect([readFileSync(run.journal!.path, "utf8"), marks(run), preparedRunChange(run.runId, 1)]).toEqual([before, [1], k]);
+    });
+  });
+
+  it("a kept removal prepared in a store transaction that rolls back counts on neither receipt: its mark went with it", () => {
+    const run = liveRun(), store = getStore(run.storeScope), k = { ...removal("n_rolled"), clocks: { "4949": 1 } };
+    expect(() => store.transaction(() => {
+      expect(prepareRunChange(run.runId, k, "Removed n_rolled", { keepUnconfirmed: true })).toBe(1);
+      throw new Error("rolled back");
+    })).toThrow("rolled back");
+    expect([marks(run), readRunJournal(run.journal!.path)!.changes.map((c) => [c.n, c.keep])]).toEqual([[], [[1, true]]]);
+    const path = run.journal!.path, marked = new Set(marks(run));
+    // The live receipt goes by the marks, as a recovered one does: a kept change without its mark is on neither.
+    expect(takeRunChanges(run, (n) => marked.has(n))).toEqual({ changes: [], labels: [] });
+    crash(run);
+    expect(recovery.recoverInterruptedRuns().recovered).toEqual([run.runId]);
+    expect([new ReceiptStore(getStore(run.storeScope)).get(recovery.receiptIdFor(run.runId)), existsSync(path)]).toEqual([null, false]);
+  });
+
+  it("a kept removal whose commit mark cannot be written is refused at prepare, its line taken back", () => {
+    const run = liveRun(), k = { ...removal("n_unmarked"), clocks: { "4848": 1 } };
+    const prepare = DatabaseSync.prototype.prepare;
+    vi.spyOn(DatabaseSync.prototype, "prepare").mockImplementation(function (this: DatabaseSync, sql: string) {
+      if (sql.startsWith("INSERT OR IGNORE INTO agent_change_marks")) throw Object.assign(new Error("constraint failed"), { code: "ERR_SQLITE_ERROR", errcode: 19 });
+      return prepare.call(this, sql);
+    });
+    expect(prepareRunChange(run.runId, k, "Removed n_unmarked", { keepUnconfirmed: true })).toBeNull();
+    vi.restoreAllMocks();
+    expect([readRunJournal(run.journal!.path)!.changes, marks(run), run.changes ?? []]).toEqual([[], [], []]);
   });
 
   it("a mixed receipt replayed after a crash undoes the run's real changes and never one whose write did not happen", async () => {

@@ -13,13 +13,16 @@ const dir = tempStore("run-startup");
 const { agentGlobals, agentStore, settleJobs } = await import("@/agent-server/state");
 const recovery = await import("@/agent-server/recovery");
 const { openRunJournal } = await import("@/agent-server/recovery/journal");
-const { deleteUploads, getStore, markAgentChange, ReceiptStore, saveUpload, setPendingAgentChanges, uploadExists } = await import("@stash/data");
+const {
+  agentChangeMarks, clearAgentChangeMarks, deleteUploads, getIdentityStore, getStore, holdChangeMedia, markAgentChange, ReceiptStore, saveUpload,
+  setPendingAgentChanges, sweepWorkspaceUploads, uploadExists,
+} = await import("@stash/data");
 const { sweepUploadsSometimes } = await import("@/library/server/upload-sweep");
 
 const STARTUP = Symbol.for("stash.agent.startup"), SWEPT = Symbol.for("stash.uploads.lastSweep");
 const CTX: AgentContext = { surface: "library", selectedNodeIds: [], itemIds: [] };
 const journalDir = () => join(dirname(process.env.STASH_DB!), "agent-run-journal");
-afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); setPendingAgentChanges(null); });
+afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); vi.doUnmock("@/agent-server/recovery"); setPendingAgentChanges(null); });
 afterAll(async () => { await settleJobs(); rmSync(dir, { recursive: true, force: true }); });
 
 /** Runs the Next startup hook as a fresh server process would, then removes the exit and signal hooks it adds. */
@@ -50,6 +53,11 @@ function crashedRun(upload: string, pid = 2 ** 22 + 11) {
   markAgentChange(getStore(scope), runId, 1); // its write committed
   return { runId, path: journal.path, conversationId: conversation.id, change };
 }
+/**
+ * A crashed run's journal goes away the way a person settles it: the file and the run's commit marks together. A mark
+ * left without its line would hold the sweep back (pendingRunChanges).
+ */
+const forget = (run: ReturnType<typeof crashedRun>) => { rmSync(run.path); clearAgentChangeMarks(getStore(fixtureScope()), run.runId); };
 
 describe("the server startup hook recovers interrupted agent runs", () => {
   it("stores the crashed run's receipt and reply before serving, and registers its pending changes with the upload sweep", async () => {
@@ -91,9 +99,9 @@ describe("the server startup hook recovers interrupted agent runs", () => {
     setPendingAgentChanges(null);
     sweep();
     expect(uploadExists(bare, store)).toBe(false);
-    rmSync(unregistered.path);
+    forget(unregistered);
 
-    // One journal's writer is gone, so the hook recovers it; the other's writer still runs, so it waits for its deadline.
+    // One journal's writer is gone, so the hook recovers it; the other's writer still runs, so it waits until that writer is gone.
     const [recovered, waiting] = [saveUpload(PNG_1X1, store).path, saveUpload(PNG_1X1, store).path];
     const crashed = crashedRun(recovered), left = crashedRun(waiting, process.ppid);
     await boot();
@@ -101,7 +109,7 @@ describe("the server startup hook recovers interrupted agent runs", () => {
     sweep();
     // The receipt keeps the first; only the registration keeps the second, whose journal recovery left alone.
     expect([uploadExists(recovered, store), uploadExists(waiting, store)]).toEqual([true, true]);
-    rmSync(left.path);
+    forget(left);
     sweep();
     expect([uploadExists(recovered, store), uploadExists(waiting, store)]).toEqual([true, false]);
   });
@@ -128,6 +136,47 @@ describe("the server startup hook recovers interrupted agent runs", () => {
     delete agentGlobals().runsRecovered;
     await (await import("@/instrumentation")).register();
     expect([existsSync(crashed.path), new ReceiptStore(store).get(recovery.receiptIdFor(crashed.runId))]).toEqual([true, null]);
-    rmSync(crashed.path);
+    forget(crashed);
   });
+});
+
+describe("a startup whose run recovery cannot load holds every upload until it can (Devin's blocker on da6534a)", () => {
+  for (const journal of ["intact", "missing"] as const) {
+    it(`a committed deletion's upload outlives the media hold while mark 1 stands, its journal ${journal}`, async () => {
+      const store = getStore(fixtureScope()), ws = store.scope.workspaceId, upload = saveUpload(PNG_1X1, store).path, loose = saveUpload(PNG_1X1, store).path;
+      // The deletion as a route commits it: the upload held in the write's own transaction, the line journaled, the mark.
+      const hold = store.transaction(() => holdChangeMedia(store, { action: "delete_item", itemId: `i_${randomBytes(8).toString("hex")}`, media: { root: "store", path: upload } }));
+      expect(hold.mediaHoldId).toMatch(/^mh_/);
+      const crashed = crashedRun(upload);
+      if (journal === "missing") rmSync(crashed.path);
+      // A fresh server process: no source yet, and the recovery module fails to load while the hook runs.
+      setPendingAgentChanges(null);
+      vi.doMock("@/agent-server/recovery", () => { throw new Error("simulated: the recovery module failed to load"); });
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      await expect(boot()).resolves.toBeUndefined();
+      expect(warn.mock.calls.map((c) => c.join(" "))).toContain("[agent] run recovery deferred: Error");
+      vi.doUnmock("@/agent-server/recovery");
+      // Past the 30-day hold and the sweep's one-day grace for a fresh upload.
+      const day = 86_400_000, start = Date.now();
+      const swept = (days: number) => sweepWorkspaceUploads(getIdentityStore(), start + days * day).filter((g) => g.startsWith(`${ws}/`));
+      // Before: the hook warned and went on with no source at all, so the first sweep after the hold deleted the upload
+      // while mark 1 said its write had committed.
+      expect([swept(32), swept(33), deleteUploads([upload, loose], store), uploadExists(upload, store), uploadExists(loose, store)]).toEqual([[], [], 0, true, true]);
+      expect([...agentChangeMarks(store, crashed.runId)]).toEqual([1]);
+      // A later chat loads recovery, which puts its own reader in place.
+      recovery.ensureRunsRecovered();
+      if (journal === "intact") {
+        // The run is recovered: its receipt keeps the upload it names, and nothing holds the loose one any more.
+        expect([existsSync(crashed.path), new ReceiptStore(store).get(recovery.receiptIdFor(crashed.runId))?.runId]).toEqual([false, crashed.runId]);
+        const gone = swept(32);
+        expect([gone.includes(`${ws}/${loose}`), gone.includes(`${ws}/${upload}`)]).toEqual([true, false]);
+        expect([uploadExists(upload, store), uploadExists(loose, store)]).toEqual([true, false]);
+      } else {
+        // Mark 1 has no journal line anywhere: the sweep keeps everything until a person clears the run's marks.
+        expect([swept(32), uploadExists(upload, store), uploadExists(loose, store)]).toEqual([[], true, true]);
+        clearAgentChangeMarks(store, crashed.runId);
+        expect(swept(32)).toEqual(expect.arrayContaining([`${ws}/${upload}`, `${ws}/${loose}`]));
+      }
+    });
+  }
 });

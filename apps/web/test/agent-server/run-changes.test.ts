@@ -12,19 +12,27 @@ import { breakJournal, canBreakJournal, scripted, writeScriptedCli } from "./run
 
 const dir = tempStore("run-changes");
 const chat = await import("@/app/api/agent/chat/route");
+const boards = await import("@/app/api/boards/route");
 const {
   agentGlobals, closeRun, MAX_RUN_CHANGES, recordRunChange, retractRunChange, runChangeRefusal, settleJobs, takeRunChanges,
 } = await import("@/agent-server/state");
 const { listRunJournals, openRunJournal, readRunJournal, setJournalAside } = await import("@/agent-server/recovery/journal");
 const { ensureRunsRecovered, pendingRunChanges } = await import("@/agent-server/recovery");
-const { agentChangeMarks, deleteUploads, getIdentityStore, getStore, saveUpload, setPendingAgentChanges, uploadExists } = await import("@stash/data");
+const { agentChangeMarks, clearAgentChangeMarks, deleteUploads, getIdentityStore, getStore, saveUpload, setPendingAgentChanges, uploadExists } = await import("@stash/data");
 
 const cli = writeScriptedCli(dir);
 const LIB = { type: "library" } as const;
 const CTX: AgentContext = { surface: "library", selectedNodeIds: [], itemIds: [] };
 const made: string[] = [];
 const streams: Array<() => Promise<unknown>> = [];
-afterEach(() => { for (const id of made.splice(0)) { const run = agentGlobals().runs.get(id); if (run) { if (typeof run.journal?.discard === "function") run.journal.discard(); closeRun(run); agentGlobals().runs.delete(id); } } });
+afterEach(() => {
+  for (const id of made.splice(0)) {
+    const run = agentGlobals().runs.get(id);
+    if (run) { if (typeof run.journal?.discard === "function") run.journal.discard(); closeRun(run); agentGlobals().runs.delete(id); }
+    // A run's marks go with its journal, as its receipt takes them: one left without its line holds the sweep back.
+    getIdentityStore().db.prepare("DELETE FROM agent_change_marks WHERE run_id=?").run(id);
+  }
+});
 afterAll(async () => {
   for (const run of agentGlobals().runs.values()) run.shutdown?.();
   await Promise.all(streams.map((s) => s().catch(() => undefined)));
@@ -199,7 +207,7 @@ describe("recording an agent run's changes (contract for the routes)", () => {
     const journalOnly = (workspaceId: string, change: Record<string, unknown>) => {
       const j = openRunJournal(journalDir(), {
         runId: newRunId(), boot: randomBytes(16).toString("hex"), pid: 2 ** 22 + 3, startedAt: new Date().toISOString(), deadlineAt: Date.now() + 60_000,
-        workspaceId, userId: "u_x", scope: "library", conversationId: `c_${"a".repeat(32)}`, userMessageId: `m_${"b".repeat(32)}`,
+        workspaceId, userId: fixtureScope().userId, scope: "library", conversationId: `c_${"a".repeat(32)}`, userMessageId: `m_${"b".repeat(32)}`,
       });
       j.change(change); j.keep();
       return j.path;
@@ -218,14 +226,31 @@ describe("recording an agent run's changes (contract for the routes)", () => {
     rmSync(cPath); rmSync(`${dPath}.failed`);
   });
 
-  it.skipIf(!canBreakJournal)("a change marked on its own and taken back after its journal failed never reaches recovery, but its media stays protected", async () => {
-    const run = liveRun(), a = { action: "delete_item", media: { root: "store", path: "uploads/retracted.png" } };
+  it.skipIf(!canBreakJournal)("a change marked on its own and taken back after its journal failed loses its mark, so recovery never counts it, and its media stays protected", async () => {
+    const run = liveRun(), store = getStore(run.storeScope), a = { action: "delete_item", media: { root: "store", path: "uploads/retracted.png" } };
     expect(recordRunChange(run.runId, a)).toBe(true);
     const first = run.journal!.path;
     breakJournal(first);
     await new Promise((r) => setImmediate(r)); // the flush fails: the journal is failed
     expect(retractRunChange(run.runId, a)).toBe(true);
+    // The mark comes off the store first, so the file stays where recovery reads it (with the run's other changes),
+    // and recovery cannot count `a` whatever became of its retract line.
+    expect([run.changes, run.journal!.path, [...agentChangeMarks(store, run.runId)], listRunJournals(journalDir()).includes(first)]).toEqual([[], first, [], true]);
+    expect(pendingRunChanges().map((c) => JSON.stringify(c))).toContain(JSON.stringify(a));
+  });
+
+  it.skipIf(!canBreakJournal)("the same when the store cannot take the mark off: the journal is set aside, never cut, so no mark outlives its line", async () => {
+    const run = liveRun(), store = getStore(run.storeScope), a = { action: "delete_item", media: { root: "store", path: "uploads/retracted2.png" } };
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    expect(recordRunChange(run.runId, a)).toBe(true);
+    const first = run.journal!.path;
+    breakJournal(first);
+    await new Promise((r) => setImmediate(r));
+    vi.spyOn(store, "transaction").mockImplementation(() => { throw Object.assign(new Error("database or disk is full"), { code: "ERR_SQLITE_ERROR", errcode: 13 }); });
+    expect(retractRunChange(run.runId, a)).toBe(true);
+    vi.restoreAllMocks();
     expect([run.changes, run.journal!.path, existsSync(first), listRunJournals(journalDir()).includes(first)]).toEqual([[], `${first}.failed`, false, false]);
+    expect([...agentChangeMarks(store, run.runId)]).toEqual([1]);
     expect(pendingRunChanges().map((c) => JSON.stringify(c))).toContain(JSON.stringify(a));
   });
 
@@ -255,6 +280,26 @@ describe("recording an agent run's changes (contract for the routes)", () => {
   });
 });
 
+describe("a live run whose journal was set aside takes no write (Astra blocker 3 on 8f4ef28)", () => {
+  // This is the #5 dependency, and how #10 is gated on it: main's routes record a change only after their write has
+  // committed, so on #10 alone the board below is made with no journal line, no mark and no receipt (201). #5's
+  // commitAgentChange checks the run before the write and refuses. This test is not skipped: it fails on #10 until #10
+  // carries #5, so #10 cannot pass its check, and cannot land, before #5 has landed and #10 has merged it.
+  it("a board POST with the run's header is refused before anything is written: 503 journal-unavailable, no board, no mark", async () => {
+    const run = liveRun(), store = getStore(run.storeScope), path = run.journal!.path;
+    const titles = () => store.listBoards().map((b) => b.title);
+    const before = titles();
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    setJournalAside(path);
+    expect(runChangeRefusal(run.runId)).toBe("journal-unavailable");
+    try {
+      const res = await boards.POST(post("/api/boards", { title: "Board after set aside" }, { "x-stash-agent-run": run.runId }));
+      expect([res.status, await res.json()]).toEqual([503, expect.objectContaining({ reason: "journal-unavailable", changed: false })]);
+      expect([titles(), [...agentChangeMarks(store, run.runId)], run.changes ?? []]).toEqual([before, [], []]);
+    } finally { rmSync(`${path}.failed`, { force: true }); vi.restoreAllMocks(); }
+  });
+});
+
 describe("uploads that recorded changes still name", () => {
   it("after ensureRunsRecovered, an upload a live run's change or a crashed run's journal names is not deleted", () => {
     setPendingAgentChanges(null);
@@ -275,8 +320,9 @@ describe("uploads that recorded changes still name", () => {
     expect(deleteUploads([live, crashed, loose], store)).toBe(1);
     expect([uploadExists(live, store), uploadExists(crashed, store), uploadExists(loose, store)]).toEqual([true, true, false]);
 
-    // Once the run's receipt is stored and its journal gone (or retracted and discarded), the upload is free again.
-    takeRunChanges(run); run.journal!.discard();
+    // Once the run's receipt is stored (taking its marks) and its journal gone (or retracted and discarded), the upload
+    // is free again.
+    takeRunChanges(run); clearAgentChangeMarks(store, run.runId); run.journal!.discard();
     expect(deleteUploads([live], store)).toBe(1);
     rmSync(gone.path);
     expect(deleteUploads([crashed], store)).toBe(1);

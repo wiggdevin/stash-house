@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { AgentContext, ChatEvent, ChatMessage } from "@stash/schema";
 import { fixtureScope } from "../fixture-store";
 import { alive, BASE, ndjson, post, tempStore } from "../agent/server/helpers";
@@ -225,33 +225,77 @@ describe("interrupted agent runs are recovered on restart", () => {
     expect([agentChangeMarks(getStore(scope()), start.runId).size, journalFiles().filter((n) => n.startsWith(start.runId))]).toEqual([0, []]);
   }, 30_000);
 
-  it("leaves a journal whose writer is alive until its deadline, then recovers it; stops only the very process the run started", async () => {
+  it("leaves a journal whose writer is alive until it is gone, however long past its deadline, then recovers it; stops only the very process the run started", async () => {
     const owner = scope(), store = agentStore(owner), conversation = store.createConversation("library", "Elsewhere");
     const userMessage = store.appendMessage({ conversationId: conversation.id, role: "user", text: "hello", context: CTX });
-    // No start time and no run id on its command line; a start time that is not its own; its own start time (the
+    // The server process that wrote the journal (another server on the same database, still running); then its agent
+    // CLIs: no start time and no run id on its command line; a start time that is not its own; its own start time (the
     // agy driver's case: the run id is not on its command line).
-    const [sleeper, reused, started] = [0, 1, 2].map(() => spawn("sleep", ["30"], { detached: true, stdio: "ignore" }));
+    const [writer, sleeper, reused, started] = [0, 1, 2, 3].map(() => spawn("sleep", ["30"], { detached: true, stdio: "ignore" }));
+    const writerGone = new Promise((r) => writer!.once("exit", r));
     try {
-      const runId = `r_${randomBytes(16).toString("hex")}`, deadlineAt = Date.now() + 60_000;
+      const runId = `r_${randomBytes(16).toString("hex")}`, deadlineAt = Date.now() - 1;
       const journal = openRunJournal(journalDir(), {
-        store: recovery.storeName(), runId, boot: randomBytes(16).toString("hex"), pid: process.ppid, startedAt: new Date().toISOString(), deadlineAt,
-        workspaceId: owner.workspaceId, userId: owner.userId, scope: "library", conversationId: conversation.id, userMessageId: userMessage.id,
+        store: recovery.storeName(), runId, boot: randomBytes(16).toString("hex"), pid: writer!.pid!, start: recovery.processStartTime(writer!.pid!),
+        startedAt: new Date().toISOString(), deadlineAt, workspaceId: owner.workspaceId, userId: owner.userId, scope: "library",
+        conversationId: conversation.id, userMessageId: userMessage.id,
       });
+      // Its journal goes with it whatever happens below, so a failure here leaves nothing for the tests after it.
+      onTestFinished(() => { for (const p of [journal.path, `${journal.path}.failed`, `${journal.path}.attempts`]) rmSync(p, { force: true }); });
+      // The writer's start as this platform reads it: /proc on Linux, ps (in UTC) elsewhere.
+      expect(readRunJournal(journal.path)?.header.start).toMatch(process.platform === "linux" ? /^proc:/ : /^ps-utc:/);
       journal.change({ action: "create_board", boardId: "b_elsewhere" }, "Created board \"Elsewhere\"");
       markAgentChange(getStore(owner), runId, 1);
       journal.child(sleeper!.pid!);
       journal.child(reused!.pid!, "proc:1");
       journal.child(started!.pid!, recovery.processStartTime(started!.pid!));
-      const early = recovery.recoverInterruptedRuns();
-      expect([early.recovered, early.skipped]).toEqual([[], expect.arrayContaining([runId])]);
-      expect(recovery.recoverInterruptedRuns(deadlineAt + 1)).toMatchObject({ recovered: [runId], failed: [], stopped: 1 });
+      // Before: past its deadline the journal was taken while its writer still ran, and could still change it.
+      for (const now of [Date.now(), deadlineAt + 86_400_000]) {
+        const early = recovery.recoverInterruptedRuns(now);
+        expect([early.recovered, early.skipped, early.waiting, early.stopped]).toEqual([[], expect.arrayContaining([runId]), expect.arrayContaining([runId]), 0]);
+      }
+      expect([receipts().listByRun(runId), alive(started!.pid!)]).toEqual([[], true]);
+      writer!.kill("SIGKILL"); await writerGone;
+      expect(recovery.recoverInterruptedRuns()).toMatchObject({ recovered: [runId], failed: [], stopped: 1 });
       expect([alive(sleeper!.pid!), alive(reused!.pid!)]).toEqual([true, true]);
       await vi.waitFor(() => expect(alive(started!.pid!)).toBe(false), { timeout: 5000 });
       expect(store.listMessages(conversation.id).at(-1)?.events).toEqual([
         { type: "receipt", receiptId: recovery.receiptIdFor(runId), summary: "Created board \"Elsewhere\"", undoable: true, changeCount: 1 },
         restartError,
       ]);
-    } finally { for (const p of [sleeper, reused, started]) p!.kill("SIGKILL"); }
+    } finally { for (const p of [writer, sleeper, reused, started]) p!.kill("SIGKILL"); }
+  });
+
+  it("a writer pid that a later process took is not the writer: its journal is recovered at once; a writer that cannot be told apart waits", async () => {
+    const owner = scope(), store = agentStore(owner), conversation = store.createConversation("library", "Reused");
+    const userMessage = store.appendMessage({ conversationId: conversation.id, role: "user", text: "hello", context: CTX });
+    const taker = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
+    try {
+      const left = (start: string | null) => {
+        const runId = `r_${randomBytes(16).toString("hex")}`;
+        const journal = openRunJournal(journalDir(), {
+          store: recovery.storeName(), runId, boot: randomBytes(16).toString("hex"), pid: taker.pid!, start, startedAt: new Date().toISOString(),
+          deadlineAt: Date.now() + 600_000, workspaceId: owner.workspaceId, userId: owner.userId, scope: "library", conversationId: conversation.id,
+          userMessageId: userMessage.id,
+        });
+        journal.change({ action: "create_board", boardId: `b_${runId.slice(2, 12)}` }, "Created board");
+        markAgentChange(getStore(owner), runId, 1);
+        journal.keep();
+        return runId;
+      };
+      // The pid is in use, by a process that started at another time than the one that wrote the journal: its start as
+      // this platform reads it, in the same boot, with its last digit changed (Linux's start tick, or the year on macOS).
+      const live = recovery.processStartTime(taker.pid!)!;
+      const other = live.replace(/(\d)(\D*)$/, (_, d: string, rest: string) => `${(Number(d) + 1) % 10}${rest}`);
+      expect([live, other.length]).toEqual([expect.stringMatching(/^(proc|ps-utc):/), live.length]);
+      expect(recovery.compareStarts(other, live)).toBe("other");
+      const reusedPid = left(other), unknown = left(null);
+      const report = recovery.recoverInterruptedRuns();
+      expect([report.recovered, report.waiting]).toEqual([[reusedPid], expect.arrayContaining([unknown])]);
+      expect([receipts().listByRun(reusedPid).length, receipts().listByRun(unknown).length]).toEqual([1, 0]);
+      taker.kill("SIGKILL"); await new Promise((r) => taker.once("exit", r));
+      expect(recovery.recoverInterruptedRuns().recovered).toEqual([unknown]);
+    } finally { taker.kill("SIGKILL"); }
   });
 
   it("a reply the run finished stays finished when its journal outlived it, and a receipt already stored is not stored again", () => {
@@ -262,7 +306,11 @@ describe("interrupted agent runs are recovered on restart", () => {
     // The run stored its receipt and its final reply, then the server died before the journal was removed.
     const receipt = receipts().record({ id: receiptId, runId, scope: "library", summary: "Created board \"Finished\"", changes: [change] });
     const receiptEvent = { type: "receipt", receiptId, summary: receipt.summary, undoable: true, changeCount: 1 } as const;
-    const done: ChatEvent[] = [{ type: "tool_call", callId: "t1", name: "create_board", input: {} }, { type: "tool_result", callId: "t1", name: "create_board", ok: true, summary: "done", error: null }, receiptEvent];
+    // As the runner saves it: the run's start first, so recovery knows the reply as this run's own.
+    const done: ChatEvent[] = [
+      { type: "start", conversationId: conversation.id, runId, model: "claude-opus-5-5" },
+      { type: "tool_call", callId: "t1", name: "create_board", input: {} }, { type: "tool_result", callId: "t1", name: "create_board", ok: true, summary: "done", error: null }, receiptEvent,
+    ];
     const reply = store.appendMessage({ conversationId: conversation.id, role: "assistant", text: "Made it.", events: done, context: null });
     const journal = openRunJournal(journalDir(), {
       store: recovery.storeName(), runId, boot: randomBytes(16).toString("hex"), pid: 2 ** 22 + 5, startedAt: new Date().toISOString(), deadlineAt: Date.now() + 60_000,
@@ -279,7 +327,8 @@ describe("interrupted agent runs are recovered on restart", () => {
 
     // Same crash, but the receipt was not stored yet and the reply was only saved mid-run: one receipt, restart line.
     const runId2 = `r_${randomBytes(16).toString("hex")}`;
-    const mid = store.appendMessage({ conversationId: conversation.id, role: "assistant", text: "Working", events: [{ type: "error", code: "agent_error", message: recovery.INTERRUPTED_MESSAGE }], context: null });
+    const start2: ChatEvent = { type: "start", conversationId: conversation.id, runId: runId2, model: "claude-opus-5-5" };
+    const mid = store.appendMessage({ conversationId: conversation.id, role: "assistant", text: "Working", events: [start2, { type: "error", code: "agent_error", message: recovery.INTERRUPTED_MESSAGE }], context: null });
     const j2 = openRunJournal(journalDir(), {
       store: recovery.storeName(), runId: runId2, boot: randomBytes(16).toString("hex"), pid: 2 ** 22 + 5, startedAt: new Date().toISOString(), deadlineAt: Date.now() + 60_000,
       workspaceId: owner.workspaceId, userId: owner.userId, scope: "library", conversationId: conversation.id, userMessageId: userMessage.id,
@@ -288,7 +337,7 @@ describe("interrupted agent runs are recovered on restart", () => {
     expect(recovery.recoverInterruptedRuns()).toMatchObject({ recovered: [runId2] });
     expect(record).toHaveBeenCalledTimes(1);
     expect(store.listMessages(conversation.id).at(-1)?.events).toEqual([
-      { type: "receipt", receiptId: recovery.receiptIdFor(runId2), summary: "Created board \"Finished\"", undoable: true, changeCount: 1 }, restartError,
+      start2, { type: "receipt", receiptId: recovery.receiptIdFor(runId2), summary: "Created board \"Finished\"", undoable: true, changeCount: 1 }, restartError,
     ]);
     j2.discard();
   });
@@ -314,13 +363,13 @@ describe("interrupted agent runs are recovered on restart", () => {
     ]);
   });
 
-  it("a pass that cannot finish is run again by a later chat, at most once a minute, until one finishes; never fails a chat", () => {
+  it("a pass that cannot finish is run again by a later chat, at most once a minute, until one finishes; never fails a chat", async () => {
     const owner = scope(), store = agentStore(owner), conversation = store.createConversation("library", "Later");
     const userMessage = store.appendMessage({ conversationId: conversation.id, role: "user", text: "hi", context: CTX });
-    const leftBy = (pid: number, deadlineAt: number) => {
+    const leftBy = (pid: number, deadlineAt: number, start: string | null = null) => {
       const runId = `r_${randomBytes(16).toString("hex")}`;
       const j = openRunJournal(journalDir(), {
-        store: recovery.storeName(), runId, boot: randomBytes(16).toString("hex"), pid, startedAt: new Date().toISOString(), deadlineAt,
+        store: recovery.storeName(), runId, boot: randomBytes(16).toString("hex"), pid, start, startedAt: new Date().toISOString(), deadlineAt,
         workspaceId: owner.workspaceId, userId: owner.userId, scope: "library", conversationId: conversation.id, userMessageId: userMessage.id,
       });
       j.change({ action: "create_board", boardId: `b_${runId.slice(2, 12)}` }, "Created board");
@@ -330,8 +379,10 @@ describe("interrupted agent runs are recovered on restart", () => {
     };
     const recovered = (runId: string) => receipts().listByRun(runId).length;
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined), t = Date.now();
-    // One run's server is gone; the other's still runs (a server stopping slowly) until the run's deadline.
-    const gone = leftBy(2 ** 22 + 9, t + 600_000), draining = leftBy(process.ppid, t + 120_000);
+    // One run's server is gone; the other's still runs (a server stopping slowly), past the run's deadline.
+    const server = spawn("sleep", ["30"], { detached: true, stdio: "ignore" }), serverGone = new Promise((r) => server.once("exit", r));
+    onTestFinished(() => { server.kill("SIGKILL"); });
+    const gone = leftBy(2 ** 22 + 9, t + 600_000), draining = leftBy(server.pid!, t + 120_000, recovery.processStartTime(server.pid!));
     delete agentGlobals().runsRecovered;
     // At start the journal folder is unusable: the pass fails, and chats within the next minute do not run it again.
     chmodSync(journalDir(), 0o755);
@@ -343,8 +394,13 @@ describe("interrupted agent runs are recovered on restart", () => {
     // A chat a minute on runs it: the gone run is recovered; the draining one still looks live, so the pass is not done.
     recovery.ensureRunsRecovered(t + 60_000);
     expect([recovered(gone), recovered(draining), agentGlobals().runsRecovered]).toEqual([1, 0, t + 120_000]);
-    // At its deadline a later chat recovers it, and the pass is done: a journal left after that waits for the next start.
+    // Its deadline changes nothing while its server still runs: that server can still change the journal.
     recovery.ensureRunsRecovered(t + 120_000);
+    expect([recovered(draining), agentGlobals().runsRecovered]).toEqual([0, t + 180_000]);
+    // Once that server is gone a later chat recovers it, and the pass is done: a journal left after that waits for the
+    // next start.
+    server.kill("SIGKILL"); await serverGone;
+    recovery.ensureRunsRecovered(t + 180_000);
     expect([recovered(draining), agentGlobals().runsRecovered]).toEqual([1, true]);
     const late = leftBy(2 ** 22 + 9, t + 600_000);
     recovery.ensureRunsRecovered(t + 900_000);
