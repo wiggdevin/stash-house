@@ -210,10 +210,12 @@ async function benchRoute(t, bodyDir) {
   let last;
   for (let i = 0; i < HITS; i++) { last = await curlHit(t.path); ttfb.push(last.ttfb); total.push(last.total); }
   let bodyHash = null;
-  if (t.kind === "api" && bodyDir) {
+  if (bodyDir) {
     const f = join(bodyDir, createHash("sha1").update(t.path).digest("hex").slice(0, 12) + ".body");
     await curlHit(t.path, f);
-    bodyHash = createHash("sha256").update(readFileSync(f)).digest("hex");
+    // Pages: compare the visible markup only. Scripts carry build IDs and the RSC payload, which change per build.
+    const body = t.kind === "page" ? readFileSync(f, "utf8").replace(/<script\b[\s\S]*?<\/script>/g, "").replace(/<link\b[^>]*>/g, "") : readFileSync(f);
+    bodyHash = createHash("sha256").update(body).digest("hex");
   }
   return { ...t, code: last.code, bytes: last.size, p50: r2(pct(ttfb, 50)), p95: r2(pct(ttfb, 95)), min: r2(Math.min(...ttfb)), max: r2(Math.max(...ttfb)), totalP50: r2(pct(total, 50)), samples: ttfb.map(r2), bodyHash };
 }
@@ -349,7 +351,7 @@ function cmdDiff() {
   const rows = b.results.map((r) => {
     const o = byName.get(r.name);
     const d = o ? r.p50 - o.p50 : null;
-    return { route: r.name, [`${a.label} p50`]: o?.p50, [`${b.label} p50`]: r.p50, [`${a.label} p95`]: o?.p95, [`${b.label} p95`]: r.p95, "Δp50": d === null ? "" : r2(d), "Δ%": o ? r2((d / o.p50) * 100) : "", body: r.kind !== "api" ? "" : o?.bodyHash === r.bodyHash ? "same" : "DIFFERENT" };
+    return { route: r.name, [`${a.label} p50`]: o?.p50, [`${b.label} p50`]: r.p50, [`${a.label} p95`]: o?.p95, [`${b.label} p95`]: r.p95, "Δp50": d === null ? "" : r2(d), "Δ%": o ? r2((d / o.p50) * 100) : "", body: !o?.bodyHash || !r.bodyHash ? "" : o.bodyHash === r.bodyHash ? "same" : "DIFFERENT" };
   });
   console.log(table(rows, Object.keys(rows[0])));
 }
