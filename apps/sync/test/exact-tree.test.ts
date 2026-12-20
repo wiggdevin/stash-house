@@ -42,7 +42,7 @@ function holdIncoming(provider: HocuspocusProvider): () => void {
 type Peer = { provider: HocuspocusProvider; doc: Y.Doc };
 /** The agent peer's exact removal: the state it is made on goes first, then the removal itself. */
 const exactRemove = (agent: Peer, ids: string[]) => {
-  agent.provider.sendStateless(exactBaseMessage(sv(agent.doc)));
+  agent.provider.sendStateless(exactBaseMessage(Y.snapshot(agent.doc)));
   return removeNodesAutonomously(agent.doc, ids, A, own);
 };
 /** Restoring `inv` on `doc` writes nothing, whatever it answers: the record cannot put back what the server refused. */
