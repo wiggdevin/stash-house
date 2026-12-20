@@ -2,12 +2,14 @@ import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { addCard, addCardRow, canvasDocName, createCanvasDoc, moveBy, ops, remove, setCardRow } from "@stash/doc";
 import type { HocuspocusProvider } from "@hocuspocus/provider";
-import { STALE_REMOVAL_REASON, staleRemovalProblem, type SyncServerHandle } from "../src/server";
+import { exactBaseMessage, STALE_REMOVAL_REASON, staleRemovalProblem, type SyncServerHandle } from "../src/server";
 import { createHarness, pause, readStoredDoc, settled, setDefaultOrigins, until } from "./harness";
 
 // A writer that asks for exact removals (?stash_exact=removals, the agent's canvas peer) has an update refused when it
 // removes a node or group that a person already removed, or that holds an edit the writer never received. The person's
 // change stays, and the writer's clock never reaches the server, so an undo record that relies on it restores nothing.
+// Such a writer sends the state each removal was made on right before it (exactBaseMessage), as the agent's peer does;
+// a removal without it is refused.
 
 setDefaultOrigins();
 const h = createHarness();
@@ -25,6 +27,11 @@ function updateOf(doc: Y.Doc, edit: (d: Y.Doc) => void): Uint8Array {
   edit(copy);
   copy.destroy();
   return Y.mergeUpdates(out);
+}
+/** An exact writer's removal: the state it is made on goes first, then the removal, as the agent's peer sends them. */
+function exactRemove(writer: { provider: HocuspocusProvider }, doc: Y.Doc, ids: string[]) {
+  writer.provider.sendStateless(exactBaseMessage(Y.encodeStateVector(doc)));
+  remove(doc, ids, A);
 }
 /** Incoming messages wait until the returned release is called, as if the network held them. */
 function holdIncoming(provider: HocuspocusProvider): () => void {
@@ -76,7 +83,7 @@ describe("sync server refuses an exact writer's stale removal", { timeout: 30_00
     await until(() => settled(person.provider), "the person's change stored");
     const before = Y.encodeStateVector(liveDoc(s, name));
 
-    remove(agent.doc, [a], A); // the writer still sees the node as it was
+    exactRemove(agent, agent.doc, [a]); // the writer still sees the node as it was, and says so
     await pause(300);
     // nothing of the writer's update reached the server: not its deletion, not its clock
     expect(Y.encodeStateVector(liveDoc(s, name))).toEqual(before);
@@ -108,7 +115,7 @@ describe("sync server refuses an exact writer's stale removal", { timeout: 30_00
 
     const agent = await h.synced(s.port, canvasId, { query: EXACT });
     await until(() => ops.listItemNodes(agent.doc).length === 1, "the agent's copy");
-    remove(agent.doc, [b], A);
+    exactRemove(agent, agent.doc, [b]);
     await until(() => settled(agent.provider), "the agent's removal acknowledged");
     expect(agent.closes).toEqual([]);
     expect(readStoredDoc(s.db, name, (d) => ops.listItemNodes(d).length)).toBe(0);
@@ -120,13 +127,36 @@ describe("sync server refuses an exact writer's stale removal", { timeout: 30_00
     const first = await h.synced(s.port, canvasId, { doc, query: EXACT });
     const a = ops.placeItem(doc, { itemId: "a", itemKind: "image", x: 0, y: 0 }, A);
     const b = ops.placeItem(doc, { itemId: "b", itemKind: "image", x: 600, y: 0 }, A);
-    remove(doc, [a], A);
+    exactRemove(first, doc, [a]);
     await until(() => settled(first.provider), "the removal acknowledged");
     first.provider.destroy();
     moveBy(doc, [b], 50, 0, A); // offline: sync step 2 carries this and the whole delete set, a's removal included
     const again = await h.synced(s.port, canvasId, { doc, query: EXACT });
     await until(() => settled(again.provider) && left(liveDoc(s, name), b) === 650, "the offline edit stored");
     expect(again.closes).toEqual([]);
+  });
+
+  it("refuses an exact writer's removal sent without the state it was made on, stores nothing, and stores the same removal sent with it", async () => {
+    const s = await h.start(), canvasId = "stale-no-base", name = canvasDocName("personal", canvasId);
+    const person = await h.synced(s.port, canvasId);
+    const a = ops.placeItem(person.doc, { itemId: "a", itemKind: "image", x: 0, y: 0 }, U);
+    const agent = await h.synced(s.port, canvasId, { query: EXACT });
+    await until(() => left(agent.doc, a) === 0 && settled(person.provider), "the node on both");
+    const before = Y.encodeStateVector(liveDoc(s, name));
+
+    remove(agent.doc, [a], A); // fresh, but sent without its base
+    await until(() => agent.closes.includes(STALE_REMOVAL_REASON), "the refusal at the writer");
+    expect(Y.encodeStateVector(liveDoc(s, name))).toEqual(before);
+    expect(readStoredDoc(s.db, name, (d) => ops.listItemNodes(d).map((n) => n.id))).toEqual([a]);
+    agent.provider.destroy(); // a refused writer reloads rather than resend
+
+    const again = await h.synced(s.port, canvasId, { query: EXACT });
+    await until(() => left(again.doc, a) === 0, "the node in the reloaded copy");
+    exactRemove(again, again.doc, [a]);
+    await until(() => settled(again.provider) && ops.listItemNodes(liveDoc(s, name)).length === 0, "the removal stored");
+    expect(again.closes).toEqual([]);
+    await pause(200);
+    expect(ops.listItemNodes(person.doc)).toEqual([]);
   });
 
   it("admits stash_exact only as exactly removals, once, and never with an observer", async () => {
