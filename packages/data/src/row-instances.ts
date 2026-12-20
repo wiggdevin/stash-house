@@ -132,6 +132,21 @@ export function logPlacements(store: Store, entity: PlacedEntity, rowKeys: reado
 }
 
 /**
+ * The position-log reads below take their rows from the JSON list of keys: `CROSS JOIN` makes that list the outer loop
+ * (SQLite never reorders a CROSS JOIN), so each key is one primary-key lookup on agent_row_positions. With a plain JOIN
+ * the planner scanned every entry of the workspace and entity and, for each, the whole key list: undoing one move on a
+ * board of 10,000 saves took about 17 s inside the write transaction (review of a50beea, B3). Exported for the
+ * query-plan test.
+ */
+export const LAST_PLACES_SQL =
+  "SELECT p.row_key, p.order_key, (SELECT min(n.seq) FROM agent_row_positions n WHERE n.workspace_id=:workspace AND n.entity=p.entity AND n.row_key=p.row_key AND n.seq>p.seq) AS next_seq " +
+  "FROM json_each(?) k CROSS JOIN agent_row_positions p ON p.workspace_id=:workspace AND p.entity=? AND p.row_key=k.value->>0 " +
+  "AND p.seq=(SELECT max(q.seq) FROM agent_row_positions q WHERE q.workspace_id=:workspace AND q.entity=p.entity AND q.row_key=p.row_key AND q.seq<? AND q.identity=k.value->>1 AND q.group_key=k.value->>2)";
+export const STATES_AT_SQL =
+  "SELECT p.row_key, p.identity, p.placed_by, p.group_key, p.order_key FROM json_each(?) k CROSS JOIN agent_row_positions p ON p.workspace_id=:workspace AND p.entity=? AND p.row_key=k.value " +
+  "AND p.seq=(SELECT max(q.seq) FROM agent_row_positions q WHERE q.workspace_id=:workspace AND q.entity=p.entity AND q.row_key=p.row_key AND q.seq<=?)";
+
+/**
  * Where each of these rows, as the instance it is now (its identity), last sat in its group (`group`: its board, kit or
  * canvas) before the change numbered `before`: its order key in its last log entry numbered below it with that
  * identity in that group, and `at`, the last change number whose state that entry still gives: `before - 1` while the
@@ -144,11 +159,7 @@ export function readLastPlaces(store: Store, entity: PlacedEntity, rows: readonl
   const out = new Map<string, { key: string | number; at: number }>(), known = rows.filter((r) => r.identity !== null);
   if (!known.length) return out;
   store.ensureAgentFirstTables();
-  const found = store.prepare(
-    "SELECT p.row_key, p.order_key, (SELECT min(n.seq) FROM agent_row_positions n WHERE n.workspace_id=:workspace AND n.entity=p.entity AND n.row_key=p.row_key AND n.seq>p.seq) AS next_seq " +
-    "FROM json_each(?) k JOIN agent_row_positions p ON p.workspace_id=:workspace AND p.entity=? AND p.row_key=k.value->>0 " +
-    "AND p.seq=(SELECT max(q.seq) FROM agent_row_positions q WHERE q.workspace_id=:workspace AND q.entity=p.entity AND q.row_key=p.row_key AND q.seq<? AND q.identity=k.value->>1 AND q.group_key=k.value->>2)",
-  ).all(JSON.stringify(known.map((r) => [r.rowKey, r.identity, r.group])), entity, before) as Record<string, unknown>[];
+  const found = store.prepare(LAST_PLACES_SQL).all(JSON.stringify(known.map((r) => [r.rowKey, r.identity, r.group])), entity, before) as Record<string, unknown>[];
   for (const r of found) {
     if (r.order_key === null || r.order_key === undefined) continue;
     const next = r.next_seq === null || r.next_seq === undefined ? null : Number(r.next_seq);
@@ -162,10 +173,7 @@ export function readStatesAt(store: Store, entity: PlacedEntity, rowKeys: readon
   const out = new Map<string, { identity: string | null; placedBy: string | null; group: string | null; key: string | number | null }>();
   if (!rowKeys.length) return out;
   store.ensureAgentFirstTables();
-  const found = store.prepare(
-    "SELECT p.row_key, p.identity, p.placed_by, p.group_key, p.order_key FROM json_each(?) k JOIN agent_row_positions p ON p.workspace_id=:workspace AND p.entity=? AND p.row_key=k.value " +
-    "AND p.seq=(SELECT max(q.seq) FROM agent_row_positions q WHERE q.workspace_id=:workspace AND q.entity=p.entity AND q.row_key=p.row_key AND q.seq<=?)",
-  ).all(JSON.stringify([...new Set(rowKeys)]), entity, at) as Record<string, unknown>[];
+  const found = store.prepare(STATES_AT_SQL).all(JSON.stringify([...new Set(rowKeys)]), entity, at) as Record<string, unknown>[];
   const opt = (v: unknown) => (v === null || v === undefined ? null : String(v));
   for (const r of found) out.set(String(r.row_key), { identity: opt(r.identity), placedBy: opt(r.placed_by), group: opt(r.group_key), key: r.order_key === null || r.order_key === undefined ? null : (r.order_key as string | number) });
   return out;
