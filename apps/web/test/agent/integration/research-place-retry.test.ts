@@ -23,8 +23,9 @@ vi.mock("@/maker/web-refs/inspo", async (orig) => ({ ...(await orig<typeof impor
 vi.mock("@/maker/web-refs/service", () => ({ searchWebReferences: mocks.searchWebReferences }));
 vi.mock("@/inspo/twentyfirst", () => ({ searchComponents: mocks.searchComponents }));
 
-const dir = tempStore("lane8-s2");
-const lib = syntheticLibrary("s2");
+// This file's data folder and synthetic library: made by its beforeAll (so a run that filters out every test here makes
+// neither) and removed by its afterAll, or at once when setup fails part way.
+let dir = "", lib = "";
 process.env.USER ||= "lane8";
 
 const { getStore } = await import("@stash/data");
@@ -92,13 +93,24 @@ const routes: RouteEntry[] = [
 const unknownRoutes: string[] = [];
 let srv: Awaited<ReturnType<typeof startSyncHttpOwnPort>>;
 
+const stopServer = async () => { if (srv) await bounded("the sync server to stop", SERVER_STOP_MS, () => srv.stop()); };
+const removeFixtures = () => { for (const d of [dir, lib]) if (d) rmSync(d, { recursive: true, force: true }); dir = lib = ""; };
 beforeAll(async () => {
-  fixtureScope(HOME);
-  // The API is on a port of its own, off the shared fixture ports, so every request it cannot route is this file's own.
-  srv = await startSyncHttpOwnPort(dir, apiRouter(routes, unknownRoutes), { resolveItem: (id: string, s: never) => getStore(s).getItem(id) });
+  try {
+    dir = tempStore("lane8-s2");
+    lib = syntheticLibrary("s2");
+    fixtureScope(HOME);
+    // The API is on a port of its own, off the shared fixture ports, so every request it cannot route is this file's own.
+    srv = await startSyncHttpOwnPort(dir, apiRouter(routes, unknownRoutes), { resolveItem: (id: string, s: never) => getStore(s).getItem(id) });
+  } catch (e) {
+    // Nothing has run yet, so nothing can still use what was made: it all goes before the failure is reported.
+    await stopServer().catch(() => undefined);
+    removeFixtures();
+    throw e;
+  }
 }, 65_000);
 // Every agent run this file starts, so a failure at any point still ends it and its two child processes.
-const guard = runGuard(() => agentGlobals().runs.keys(), agentIdentity(dir));
+const guard = runGuard(() => agentGlobals().runs.keys(), (run) => agentIdentity(dir)(run));
 const settle = () => bounded("this file's agent jobs to settle", SETTLE_JOBS_MS, settleJobs);
 // Each hook gets the time its whole cleanup may take, so a forced stop is never cut off by the hook timeout.
 afterEach(async () => {
@@ -108,11 +120,10 @@ afterAll(async () => {
   let failure: unknown;
   try { await guard.stop(); await settle(); } catch (e) { failure = e; }
   vi.unstubAllGlobals();
-  if (srv) await bounded("the sync server to stop", SERVER_STOP_MS, () => srv.stop());
+  await stopServer();
   const left = guard.leftovers();
   if (left.length) throw new Error(`kept ${dir}: this file's agent processes ${left.join(", ")} still run`);
-  rmSync(dir, { recursive: true, force: true });
-  rmSync(lib, { recursive: true, force: true });
+  removeFixtures();
   if (failure) throw failure;
 }, hookBudget(stopBudget(), SETTLE_JOBS_MS, SERVER_STOP_MS));
 

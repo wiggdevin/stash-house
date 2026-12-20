@@ -21,8 +21,9 @@ import {
   type ProcessIdentity, type ProcessRecord, type RouteEntry, type Script, type ScriptFiles, type TrackedRun,
 } from "./harness";
 
-const dir = tempStore("lane8-s1");
-const lib = syntheticLibrary("s1");
+// This file's data folder and synthetic library: made by its beforeAll (so a run that filters out every test here makes
+// neither) and removed by its afterAll, or at once when setup fails part way.
+let dir = "", lib = "";
 // runChat refuses the claude-cli runner without USER (cloud shells leave it empty); the fake CLI ignores it.
 process.env.USER ||= "lane8";
 
@@ -60,7 +61,7 @@ const route = apiRouter(routes, unknownRoutes);
 
 let srv: Awaited<ReturnType<typeof startSyncHttpOwnPort>>;
 // The data folder of the current "process": the first one, then each restart's copy.
-let dataDir = dir;
+let dataDir = "";
 // Every stack, the first and each restart's, serves its API on a port of its own, off the shared fixture ports, so
 // every request the router cannot match is this file's own (other files' WebSocket attempts there arrive as "GET /").
 const startStack = async () => {
@@ -70,13 +71,27 @@ const startStack = async () => {
 // Every agent run this file starts, so a failure at any point still ends it and its two child processes. Who those are
 // is checked before any signal: this file's own CLI copy, started by this process and carrying the run's id, with the
 // start time it recorded; and its MCP server, this checkout's server file, child of that CLI, with its start time.
-const AGENT = agentIdentity(dir);
+const AGENT = (run: Parameters<ReturnType<typeof agentIdentity>>[0]) => agentIdentity(dir)(run);
 const guard = runGuard(() => agentGlobals().runs.keys(), AGENT);
 /** Each recorded process of a script, CLI first, as [role, what it is now]. */
 const states = (files: ScriptFiles, id: ProcessIdentity) => recordedProcesses(files, id).map((p) => [p.role, p.state] as const);
 /** True once a script recorded processes and every one of them is gone. */
 const allGone = (files: ScriptFiles, id: ProcessIdentity) => { const p = recordedProcesses(files, id); return p.length > 0 && p.every((x) => x.state === "gone"); };
-beforeAll(startStack, 65_000);
+const stopServer = async () => { if (srv) await bounded("the sync server to stop", SERVER_STOP_MS, () => srv.stop()); };
+const removeFixtures = () => { for (const d of [dir, lib]) if (d) rmSync(d, { recursive: true, force: true }); dir = lib = ""; };
+beforeAll(async () => {
+  try {
+    dir = tempStore("lane8-s1");
+    lib = syntheticLibrary("s1");
+    dataDir = dir;
+    await startStack();
+  } catch (e) {
+    // Nothing has run yet, so nothing can still use what was made: it all goes before the failure is reported.
+    await stopServer().catch(() => undefined);
+    removeFixtures();
+    throw e;
+  }
+}, 65_000);
 /** Runs every teardown step even when one fails, then fails with all of them. */
 async function teardown(steps: (() => Promise<unknown> | unknown)[]) {
   const errors: unknown[] = [];
@@ -96,12 +111,11 @@ afterEach(() => teardown(CLEANUP), CLEANUP_MS);
 afterAll(async () => {
   let failure: unknown;
   try { await teardown(CLEANUP); } catch (e) { failure = e; }
-  if (srv) await bounded("the sync server to stop", SERVER_STOP_MS, () => srv.stop());
+  await stopServer();
   // The fixtures go only once no process this file started can still read or write them.
   const left = [...guard.leftovers(), ...orphanLeftovers(), ...decoyLeftovers()];
   if (left.length) throw new Error(`kept ${dir}: this file's processes ${left.join(", ")} still run`);
-  rmSync(dir, { recursive: true, force: true });
-  rmSync(lib, { recursive: true, force: true });
+  removeFixtures();
   if (failure) throw failure;
 }, CLEANUP_MS + SERVER_STOP_MS);
 

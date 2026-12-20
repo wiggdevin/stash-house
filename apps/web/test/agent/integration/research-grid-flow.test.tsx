@@ -14,7 +14,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { rmSync } from "node:fs";
 import { createRequire } from "node:module";
-import { afterAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { builtinEnvironments } from "vitest/environments";
 import type * as Y from "yjs";
 import type { AgentContext, AgentScope, ChatEvent, ResearchResultItem, StashItem } from "@stash/schema";
@@ -34,8 +34,10 @@ const {
 } = await import("./harness");
 const { withFixtureDoc } = await import("../../../../sync/test/fixture");
 
-const dir = tempStore("lane8-grid");
-const lib = syntheticLibrary("grid");
+// This file's data folder and synthetic library: made by its beforeAll (so a run that filters out every test here makes
+// neither) and removed by its afterAll, or at once when setup fails part way. Everything below that needs them, or
+// needs the servers, the page globals or the page code, is set up there too, in the order it was always set up in.
+let dir = "", lib = "";
 // runChat refuses the claude-cli runner without USER (cloud shells leave it empty); the fake CLI ignores it.
 process.env.USER ||= "lane8";
 
@@ -44,7 +46,7 @@ const { ResearchResultItemSchema } = await import("@stash/schema");
 const { listItemNodes } = await import("@stash/doc");
 const { agentGlobals, agentStore, settleJobs } = await import("@/agent-server/state");
 // The agent run this file starts (through the page), so teardown can end it and its two child processes.
-const guard = runGuard(() => agentGlobals().runs.keys(), agentIdentity(dir));
+const guard = runGuard(() => agentGlobals().runs.keys(), (run) => agentIdentity(dir)(run));
 const { solidPng } = await import("@/agent-server/providers/mock");
 
 // --- the server side: real sync server and real route handlers ----------------------------------------------------
@@ -57,35 +59,42 @@ let dispatch: (req: Request) => Promise<Response | null> = async () => null;
 // code loads, so the canvas client reads the sync address. The app server listens on a port of its own, off the shared
 // fixture ports, so every request its router cannot match is this file's own.
 const pageOrigins: string[] = [];
-const srv = await startSyncHttpOwnPort(dir, (req) => onServer.run(true, () => dispatch(req)), {
-  allowedOrigins: pageOrigins, resolveItem: (id: string, s: never) => getStore(s).getItem(id),
-});
-const PAGE_ORIGIN = srv.origin;
-pageOrigins.push(PAGE_ORIGIN);
-process.env.NEXT_PUBLIC_STASH_SYNC_URL = process.env.STASH_SYNC_URL;
+let srv: Awaited<ReturnType<typeof startSyncHttpOwnPort>> | undefined;
+let PAGE_ORIGIN = "";
+async function startServer() {
+  srv = await startSyncHttpOwnPort(dir, (req) => onServer.run(true, () => dispatch(req)), {
+    allowedOrigins: pageOrigins, resolveItem: (id: string, s: never) => getStore(s).getItem(id),
+  });
+  PAGE_ORIGIN = srv.origin;
+  pageOrigins.push(PAGE_ORIGIN);
+  process.env.NEXT_PUBLIC_STASH_SYNC_URL = process.env.STASH_SYNC_URL;
+}
+const server = () => srv!;
 
-const itemRoute = await import("@/app/api/items/[id]/route");
 const itemBusyOnce = new Set<string>();
 const sourceUrlOf = (id: string) => getStore(fixtureScope()).getItem(id)?.provenance.sourceUrl ?? null;
-const routes: RouteEntry[] = [
-  plainRoute(/^\/api\/agent\/chat$/, await import("@/app/api/agent/chat/route")),
-  plainRoute(/^\/api\/agent\/research$/, await import("@/app/api/agent/research/route")),
-  plainRoute(/^\/api\/agent\/conversations$/, await import("@/app/api/agent/conversations/route")),
-  idRoute(/^\/api\/agent\/conversations\/([^/]+)$/, await import("@/app/api/agent/conversations/[id]/route")),
-  plainRoute(/^\/api\/agent\/client-command$/, await import("@/app/api/agent/client-command/route")),
-  plainRoute(/^\/api\/agent\/client-ack$/, await import("@/app/api/agent/client-ack/route")),
-  plainRoute(/^\/api\/canvases$/, await import("@/app/api/canvases/route")),
-  paramRoute(/^\/api\/canvases\/([^/]+)\/sync-grant$/, "canvasId", await import("@/app/api/canvases/[canvasId]/sync-grant/route")),
-  // The item read the canvas client makes before placing can be busy once for an item saved from a given URL.
-  idRoute(/^\/api\/items\/([^/]+)$/, {
-    GET: (req, ctx) => ctx.params.then(({ id }) => {
-      const url = sourceUrlOf(id);
-      return url && itemBusyOnce.delete(url) ? Response.json({ error: "busy" }, { status: 503 }) : itemRoute.GET(req, ctx);
-    }),
-  }),
-];
 const unknownRoutes: string[] = [];
-dispatch = apiRouter(routes, unknownRoutes);
+/** The app's routes, imported once the servers are up (as they always were). */
+async function routeTable(): Promise<RouteEntry[]> {
+  const itemRoute = await import("@/app/api/items/[id]/route");
+  return [
+    plainRoute(/^\/api\/agent\/chat$/, await import("@/app/api/agent/chat/route")),
+    plainRoute(/^\/api\/agent\/research$/, await import("@/app/api/agent/research/route")),
+    plainRoute(/^\/api\/agent\/conversations$/, await import("@/app/api/agent/conversations/route")),
+    idRoute(/^\/api\/agent\/conversations\/([^/]+)$/, await import("@/app/api/agent/conversations/[id]/route")),
+    plainRoute(/^\/api\/agent\/client-command$/, await import("@/app/api/agent/client-command/route")),
+    plainRoute(/^\/api\/agent\/client-ack$/, await import("@/app/api/agent/client-ack/route")),
+    plainRoute(/^\/api\/canvases$/, await import("@/app/api/canvases/route")),
+    paramRoute(/^\/api\/canvases\/([^/]+)\/sync-grant$/, "canvasId", await import("@/app/api/canvases/[canvasId]/sync-grant/route")),
+    // The item read the canvas client makes before placing can be busy once for an item saved from a given URL.
+    idRoute(/^\/api\/items\/([^/]+)$/, {
+      GET: (req, ctx) => ctx.params.then(({ id }) => {
+        const url = sourceUrlOf(id);
+        return url && itemBusyOnce.delete(url) ? Response.json({ error: "busy" }, { status: 503 }) : itemRoute.GET(req, ctx);
+      }),
+    }),
+  ];
+}
 
 // --- fixtures for the two chosen sources and the files the server downloads when a result is saved -----------------
 const QUERY = "quiet editorial interiors";
@@ -135,17 +144,19 @@ async function pageFetch(href: string, init?: RequestInit): Promise<Response> {
   const res = onServer.run(true, () => dispatch(req)).then((r) => r ?? Response.json({ error: "not found" }, { status: 404 }));
   return abortable(res, signal);
 }
-vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
-  const href = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-  return onServer.getStore() ? serverFetch(new URL(href)) : pageFetch(href, init);
-}));
-vi.stubEnv("TWENTYFIRST_API_KEY", "");
-mocks.lookup.mockResolvedValue([{ address: "93.184.216.34", family: 4 }]);
-mocks.searchInspo.mockReturnValue({ hits: Array.from({ length: 14 }, (_, i) => inspoHit(i)) });
-mocks.searchWebReferences.mockResolvedValue({ results: Array.from({ length: 12 }, (_, i) => awwwardsHit(i)) });
-mocks.searchComponents.mockResolvedValue({ mode: "results", query: "", results: [] });
+function stubFixtures() {
+  vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+    const href = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    return onServer.getStore() ? serverFetch(new URL(href)) : pageFetch(href, init);
+  }));
+  vi.stubEnv("TWENTYFIRST_API_KEY", "");
+  mocks.lookup.mockResolvedValue([{ address: "93.184.216.34", family: 4 }]);
+  mocks.searchInspo.mockReturnValue({ hits: Array.from({ length: 14 }, (_, i) => inspoHit(i)) });
+  mocks.searchWebReferences.mockResolvedValue({ results: Array.from({ length: 12 }, (_, i) => awwwardsHit(i)) });
+  mocks.searchComponents.mockResolvedValue({ mode: "results", query: "", results: [] });
+}
 // The page: vitest's own jsdom setup on these globals, after the server side is up; removed again after the test.
-const dom = await builtinEnvironments.jsdom.setup(globalThis, { jsdom: { url: `${PAGE_ORIGIN}/` } });
+let dom: Awaited<ReturnType<typeof builtinEnvironments.jsdom.setup>> | undefined;
 // Under these globals neither jsdom's WebSocket nor Node's can open: both build their events from the global Event,
 // which is now jsdom's, and dispatch them on Node's EventTarget. The page's canvas client gets the sync server's own
 // WebSocket client (apps/sync's declared ws dependency, no new one) and, like a browser tab, sends the page origin.
@@ -154,14 +165,54 @@ const SyncSocket = createRequire(new URL("../../../../sync/package.json", import
 class PageSocket extends SyncSocket {
   constructor(url: string | URL, protocols?: string | string[]) { super(url, protocols, { origin: PAGE_ORIGIN }); }
 }
-globalThis.WebSocket = PageSocket as unknown as typeof WebSocket;
-window.matchMedia ??= ((q: string) => ({ matches: false, media: q, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
+async function startPage() {
+  dom = await builtinEnvironments.jsdom.setup(globalThis, { jsdom: { url: `${PAGE_ORIGIN}/` } });
+  globalThis.WebSocket = PageSocket as unknown as typeof WebSocket;
+  window.matchMedia ??= ((q: string) => ({ matches: false, media: q, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
+}
 
 // --- the page: the real chat store, reducer and turn view, as ChatPanel renders them -------------------------------
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { act, cleanup, fireEvent, render, screen, within } = await import("@testing-library/react");
-const { __resetAgentStores, getSession, openThread, sendChat, useChatSession } = await import("@/agent-ui/store");
-const { TurnView } = await import("@/agent-ui/ChatPanel");
+// Page code loads only once the page globals and the sync address exist (see beforeAll).
+type Rtl = typeof import("@testing-library/react");
+type Query = typeof import("@tanstack/react-query");
+type ChatStore = typeof import("@/agent-ui/store");
+let QueryClient!: Query["QueryClient"], QueryClientProvider!: Query["QueryClientProvider"];
+let act!: Rtl["act"], cleanup!: Rtl["cleanup"], fireEvent!: Rtl["fireEvent"], render!: Rtl["render"], screen!: Rtl["screen"], within!: Rtl["within"];
+let __resetAgentStores!: ChatStore["__resetAgentStores"], getSession!: ChatStore["getSession"], openThread!: ChatStore["openThread"];
+let sendChat!: ChatStore["sendChat"], useChatSession!: ChatStore["useChatSession"];
+let TurnView!: typeof import("@/agent-ui/ChatPanel")["TurnView"];
+async function loadPage() {
+  ({ QueryClient, QueryClientProvider } = await import("@tanstack/react-query"));
+  ({ act, cleanup, fireEvent, render, screen, within } = await import("@testing-library/react"));
+  ({ __resetAgentStores, getSession, openThread, sendChat, useChatSession } = await import("@/agent-ui/store"));
+  ({ TurnView } = await import("@/agent-ui/ChatPanel"));
+}
+/** Unmounts the page and removes its globals and every stub, once; safe when setup stopped part way. */
+function stopPage() {
+  if (dom) { cleanup?.(); dom.teardown(globalThis); dom = undefined; }
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+}
+const stopServer = async () => { if (srv) await bounded("the sync server to stop", SERVER_STOP_MS, () => srv!.stop()); };
+const removeFixtures = () => { for (const d of [dir, lib]) if (d) rmSync(d, { recursive: true, force: true }); dir = lib = ""; };
+beforeAll(async () => {
+  try {
+    dir = tempStore("lane8-grid");
+    lib = syntheticLibrary("grid");
+    // The servers first (the sync server holds a shared fixture port), then the routes and stubs, then the page.
+    await startServer();
+    dispatch = apiRouter(await routeTable(), unknownRoutes);
+    stubFixtures();
+    await startPage();
+    await loadPage();
+  } catch (e) {
+    // Nothing has run yet, so nothing can still use what was made: it all goes before the failure is reported.
+    stopPage();
+    await stopServer().catch(() => undefined);
+    removeFixtures();
+    throw e;
+  }
+}, 65_000);
 const LIBRARY: AgentScope = { type: "library" };
 const CTX: AgentContext = { surface: "library", selectedNodeIds: [], itemIds: [] };
 function Thread() {
@@ -189,7 +240,7 @@ const domainOf = (url: string) => new URL(url).hostname.replace(/^www\./, "");
 const store = () => getStore(fixtureScope());
 const researchItems = () => store().listItems().filter((i: StashItem) => (i.provenance.sourceMeta as Record<string, unknown> | undefined)?.research !== undefined);
 const researchMeta = (i: StashItem) => (i.provenance.sourceMeta as { research: Record<string, unknown> }).research;
-const canvasNodes = (canvasId: string) => withFixtureDoc(srv.sync.hocuspocus, canvasId, (d: Y.Doc) => listItemNodes(d).map((n) => ({ id: n.id, itemId: n.itemId, part: n.part ?? null })));
+const canvasNodes = (canvasId: string) => withFixtureDoc(server().sync.hocuspocus, canvasId, (d: Y.Doc) => listItemNodes(d).map((n) => ({ id: n.id, itemId: n.itemId, part: n.part ?? null })));
 const since = (n: number) => page.slice(n).map((r) => `${r.method} ${r.url}`);
 
 /** Nothing in the document can load media: no image, frame, media element, src, srcset or CSS url(). */
@@ -215,22 +266,18 @@ function expectCard(r: ResearchResultItem, n: number) {
 afterAll(async () => {
   let failure: unknown;
   try { await guard.stop(); await bounded("this file's agent jobs to settle", SETTLE_JOBS_MS, settleJobs); } catch (e) { failure = e; }
-  cleanup();
-  dom.teardown(globalThis);
-  vi.unstubAllGlobals();
-  vi.unstubAllEnvs();
-  await bounded("the sync server to stop", SERVER_STOP_MS, () => srv.stop());
+  stopPage();
+  await stopServer();
   // The fixtures go only once no CLI or MCP server of this file can still read or write them.
   const left = guard.leftovers();
   if (left.length) throw new Error(`kept ${dir}: this file's agent processes ${left.join(", ")} still run`);
-  rmSync(dir, { recursive: true, force: true });
-  rmSync(lib, { recursive: true, force: true });
+  removeFixtures();
   if (failure) throw failure;
 }, hookBudget(stopBudget(), SETTLE_JOBS_MS, SERVER_STOP_MS));
 
 describe("lane 8 S2 on the research grid: live, placed, retried, isolated, reloaded and replayed", () => {
   it("serves its app on a port of its own, so the unknown-route guard counts only this file's requests", () => {
-    expect(apiPortProblems(srv.origin)).toEqual([]);
+    expect(apiPortProblems(server().origin)).toEqual([]);
   });
   it("renders the real research event as a grid and places eight of twenty with only the failed subset retried", { timeout: 120_000 }, async () => {
     // 1. The agent searches two named sources. The page renders the typed payload from the live stream.
