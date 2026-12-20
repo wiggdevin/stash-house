@@ -53,6 +53,15 @@ describe("AgentChange v2 contract", () => {
     for (const missingBoards of [[""], "b_1", [1], [null]]) expect(parseAgentChange({ ...change, missingBoards }).version).toBe("invalid");
   });
 
+  it("carries the board instances the saves undo would put back sit on", () => {
+    const change = { v: 2, kind: "store", action: "move_saves", rows: emptyRowDiffSet(), saveBoards: [{ id: "b_1", identity: "0".repeat(32) }] };
+    expect(parseAgentChange(change)).toEqual({ version: 2, change });
+    expect(parseAgentChange({ ...change, saveBoards: [] }).version).toBe(2);
+    for (const saveBoards of [[{ id: "b_1", identity: "0".repeat(31) }], [{ id: "b_1", identity: "G".repeat(32) }], [{ id: "", identity: "0".repeat(32) }], [{ id: "b_1" }], [{ id: "b_1", identity: "0".repeat(32), extra: 1 }], "b_1", [null]]) {
+      expect(parseAgentChange({ ...change, saveBoards }).version).toBe("invalid");
+    }
+  });
+
   it("carries the arrival records of the kit members and picks undo would put back, null for none", () => {
     const arrivals = [
       { entity: "membership", kitId: "u_kit", itemId: "u_a", part: null, afterSeq: 0 },
