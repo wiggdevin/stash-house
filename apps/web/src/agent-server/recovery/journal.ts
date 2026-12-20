@@ -553,14 +553,17 @@ export function scanJournalChanges(dir: string, workspaceId?: string, store?: st
   return scanJournalEvidence(dir, workspaceId, store).changes;
 }
 
+/** A counted journal's run, as scanJournalEvidence read it: whose it is, and the numbers of its change lines. */
+export interface ScannedRun { workspaceId: string; userId: string; numbers: Set<number> }
 /**
- * What scanJournalChanges reads, and the numbers of the change lines it read in each counted journal, by the run its
- * file is named for (retracted ones included), so a caller can check that every commit mark still has its line.
+ * What scanJournalChanges reads, and for each counted journal whose header reads, its run (by the id its file is
+ * named for, a pending file and a set-aside one together) with the numbers of the change lines read in it, retracted
+ * ones included: so a caller can check that every commit mark of the run still has its line.
  */
-export function scanJournalEvidence(dir: string, workspaceId?: string, store?: string): { changes: Array<Record<string, unknown>>; numbers: Map<string, Set<number>> } {
-  const out: Array<Record<string, unknown>> = [], numbers = new Map<string, Set<number>>();
+export function scanJournalEvidence(dir: string, workspaceId?: string, store?: string): { changes: Array<Record<string, unknown>>; runs: Map<string, ScannedRun> } {
+  const out: Array<Record<string, unknown>> = [], runs = new Map<string, ScannedRun>();
   try { assertJournalDir(dir); }
-  catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") return { changes: out, numbers }; throw e; }
+  catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") return { changes: out, runs }; throw e; }
   for (const name of readdirSync(dir).sort()) {
     if (!FILE_RE.test(name) && !(name.endsWith(FAILED_SUFFIX) && FILE_RE.test(name.slice(0, -FAILED_SUFFIX.length)))) continue;
     const path = join(dir, name), stat = lstatSync(path);
@@ -598,10 +601,12 @@ export function scanJournalEvidence(dir: string, workspaceId?: string, store?: s
     if (!counts) continue;
     if (unreadable) throw new Error(`run journal ${name} holds a change line that cannot be read`);
     out.push(...found);
-    const run = runIdOfFile(name)!, had = numbers.get(run);
-    if (had) for (const n of seen) had.add(n); else numbers.set(run, seen);
+    if (!validHeader(header) || header.runId !== runIdOfFile(name)) continue;
+    const had = runs.get(header.runId);
+    if (had) for (const n of seen) had.numbers.add(n);
+    else runs.set(header.runId, { workspaceId: header.workspaceId, userId: header.userId, numbers: seen });
   }
-  return { changes: out, numbers };
+  return { changes: out, runs };
 }
 
 /**

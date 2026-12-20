@@ -15,7 +15,7 @@ import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { fstatSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { agentChangeMarks, AgentStore, assertOutsideDataHome, clearAgentChangeMarks, defaultStorePath, getIdentityStore, getStore, ReceiptStore, setPendingAgentChanges } from "@stash/data";
+import { agentChangeMarks, AgentStore, assertOutsideDataHome, clearAgentChangeMarks, defaultStorePath, getStore, ReceiptStore, setPendingAgentChanges } from "@stash/data";
 import type { AgentReceipt, ChatEvent, ChatMessage } from "@stash/schema";
 import { agentGlobals } from "../state";
 import { record } from "../telemetry";
@@ -88,38 +88,31 @@ const isErrorWith = (e: ChatEvent, message: string): e is ErrorEvent => e.type =
  * change line in the journal folder, pending or set aside, retracted ones included. For the upload sweep, which must
  * keep the media they name. Journals of another store database in the folder are left out, and with a workspace id so
  * are journals of other workspaces (a journal whose header cannot be read counts for every workspace and database).
- * Throws when the journal folder cannot be read safely, and when a commit mark on the store (of that workspace, or of
- * any) has no change line to go with it, in a journal or a live run: that change committed, and what it names is
- * unknown (its line was cut off the file, the file was lost, or a person removed it without the run's marks). Either
- * way the sweep is skipped, set-aside journals included, until a person restores the file or clears the run's marks.
+ * Throws when the journal folder cannot be read safely, and when a journal's run holds a commit mark on the store
+ * whose change line is in neither its journal (pending or set aside) nor a live run: that change committed, and what
+ * it names is unknown (its line was cut off the file). Either way the sweep is skipped until a person restores the
+ * file, or removes it and clears the run's marks. Also when those marks cannot be read (the run's member is no longer
+ * active in its workspace, say), until a person removes the file. A journal file removed whole takes its run out of
+ * this check: the marks of a run with no journal are not looked for (that needs a list of every mark, PR #10's "Needs
+ * integrator").
  */
 export function pendingRunChanges(workspaceId?: string): Array<Record<string, unknown>> {
-  // Marks first. A run writes a change's mark only after its whole line is in the journal, and clears its marks (with
-  // its receipt) before its journal goes, so a mark read here whose line the reads below cannot find is a lost line,
-  // never a run still in progress. Another process ending a run in between can only make this throw once, keeping
-  // every upload for one pass.
-  const marks = outstandingChangeMarksShim(workspaceId);
   const runs = [...agentGlobals().runs.values()].filter((run) => workspaceId === undefined || run.storeScope.workspaceId === workspaceId);
   const scanned = scanJournalEvidence(journalRoot(), workspaceId, storeName());
-  const held = (runId: string, n: number) =>
-    scanned.numbers.get(runId)?.has(n) === true || runs.some((run) => run.runId === runId && run.changeMeta?.some((m) => m.n === n));
-  const lost = marks.find((m) => !held(m.runId, m.n));
-  if (lost) throw new Error(`committed change ${lost.n} of agent run ${lost.runId} has no journal line: what it names is unknown`);
+  // A run writes a change's mark only after its whole line is in the journal, and clears its marks (with its receipt)
+  // before its journal goes, so a mark read here whose line the scan did not find is a lost line, never a run in
+  // progress. A writer in another process that adds a line and its mark between the scan and this read can only make
+  // this throw once, keeping every upload for one pass.
+  for (const [runId, run] of scanned.runs) {
+    const live = runs.find((r) => r.runId === runId)?.changeMeta ?? [];
+    let marks: Set<number>;
+    // Read as the run's own member: one no longer active (removed, say) cannot be read, and holds back its workspace.
+    try { marks = agentChangeMarks(getStore({ workspaceId: run.workspaceId, userId: run.userId }), runId); }
+    catch (e) { throw new Error(`the commit marks of agent run ${runId} cannot be read, so whether a change of it lost its journal line is unknown`, { cause: e }); }
+    const lost = [...marks].find((n) => !run.numbers.has(n) && !live.some((m) => m.n === n));
+    if (lost !== undefined) throw new Error(`committed change ${lost} of agent run ${runId} has no journal line: what it names is unknown`);
+  }
   return [...runs.flatMap((run) => run.changes ?? []), ...scanned.changes];
-}
-
-/**
- * LOCAL SHIM, until @stash/data exports `outstandingAgentChangeMarks(db, workspaceId?)` (asked for under "Needs
- * integrator" in PR #10): every commit mark no receipt has taken yet, of one workspace or of all, read on the store
- * database's own connection. None when the marks table was never made. Throws when the store cannot be read.
- */
-function outstandingChangeMarksShim(workspaceId?: string): Array<{ runId: string; n: number }> {
-  const db = getIdentityStore().db;
-  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_change_marks'").get()) return [];
-  const rows = workspaceId === undefined
-    ? db.prepare("SELECT run_id, n FROM agent_change_marks ORDER BY run_id, n").all()
-    : db.prepare("SELECT run_id, n FROM agent_change_marks WHERE workspace_id=? ORDER BY run_id, n").all(workspaceId);
-  return rows.map((r) => ({ runId: String(r.run_id), n: Number(r.n) }));
 }
 
 /**
