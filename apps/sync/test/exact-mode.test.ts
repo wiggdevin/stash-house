@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { HocuspocusProvider } from "@hocuspocus/provider";
-import { EXACT_REMOVALS, EXACT_RESTORES, readExactConfirmed } from "../src/server";
+import { canvasDocName, EXACT_REFUSED_CODE, ops, remove, rename } from "@stash/doc";
+import * as Y from "yjs";
+import { EXACT_REMOVALS, EXACT_RESTORES, readExactConfirmed, RESTORE_REFUSED_REASON, STALE_REMOVAL_REASON } from "../src/server";
 import { createHarness, pause, settled, setDefaultOrigins, until } from "./harness";
 
 // Review of 99d86ba (#5, finding 1): an exact peer took ordinary sync as proof that this server checks its writes. The
@@ -50,5 +52,29 @@ describe("sync server confirms exact writes before an exact peer is synced", { t
       await pause(200);
       expect(peer.provider.isSynced).toBe(false);
       expect(heard).toEqual([]);
+    });
+});
+
+// Review of e812d5f, warning A: the server closes a refused writer's document with EXACT_REFUSED_CODE, but Hocuspocus
+// sends a peer only the reason, and the provider reports it with code 1000. The contract is the reason: a peer matches on
+// STALE_REMOVAL_REASON or RESTORE_REFUSED_REASON, never on the code.
+describe("an exact refusal reaches the peer as its reason", { timeout: 30_000 }, () => {
+  it.each([[EXACT_REMOVALS, STALE_REMOVAL_REASON], [EXACT_RESTORES, RESTORE_REFUSED_REASON]] as const)(
+    "a %s peer's write without its base: the provider sees code 1000 with the reason %s", async (mode, reason) => {
+      const s = await h.start(), canvasId = `refusal-${mode}`, name = canvasDocName("personal", canvasId);
+      const person = await h.synced(s.port, canvasId);
+      const x = ops.placeItem(person.doc, { itemId: "x", itemKind: "image", x: 0, y: 0 }, "local-user");
+      await until(() => settled(person.provider), "the item stored");
+      const peer = await h.synced(s.port, canvasId, { query: `?stash_exact=${mode}` });
+      await until(() => peer.doc.getMap("artboards").has(x), "the item at the peer");
+      const events: { code: number; reason: string }[] = [];
+      peer.provider.on("close", ({ event }: { event: { code: number; reason: string } }) => { events.push({ code: event.code, reason: event.reason }); });
+      const live = () => s.hocuspocus.documents.get(name) as unknown as Y.Doc, before = Y.encodeStateVector(live());
+      if (mode === EXACT_REMOVALS) remove(peer.doc, [x], "local-user"); else rename(peer.doc, x, "X", "local-user");
+      await until(() => events.length > 0, "the refusal");
+      peer.provider.destroy();
+      expect(events[0]).toEqual({ code: 1000, reason });
+      expect(events.map((e) => e.code)).not.toContain(EXACT_REFUSED_CODE);
+      expect(Y.encodeStateVector(live())).toEqual(before);
     });
 });

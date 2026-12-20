@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import {
-  addText, canvasDocName, createCanvasDoc, createFrame, createUndoManager, groupNodes, ops, remove, removeNodesAutonomously, restoreRemovedNodes,
-  setBounds, setLocked, type NodeRemovalInverse,
+  addText, canvasDocName, createCanvasDoc, createFrame, createUndoManager, EXACT_BASE_PREFIX, groupNodes, ops, previewRestoreRemovedNodes, remove,
+  removeNodesAutonomously, restoreRemovedNodes, setBounds, setLocked, type NodeRemovalInverse,
 } from "@stash/doc";
 import type { HocuspocusProvider } from "@hocuspocus/provider";
-import { EXACT_RESTORES, exactBaseMessage, exactWriteProblem, RESTORE_REFUSED_REASON, STALE_REMOVAL_REASON, type SyncServerHandle } from "../src/server";
+import {
+  EXACT_REMOVALS, EXACT_RESTORES, exactBaseMessage, exactWriteProblem, RESTORE_REFUSED_REASON, STALE_REMOVAL_REASON, type SyncServerHandle,
+} from "../src/server";
 import { createHarness, pause, readStoredDoc, settled, setDefaultOrigins, until } from "./harness";
 
 // Review of a082946. An exact writer's base is now the snapshot of the canvas it wrote on (its state vector and its
@@ -51,19 +53,31 @@ function plan(canvas: Y.Doc, write: (d: Y.Doc) => void) {
 type Plan = ReturnType<typeof plan>;
 const restorePlan = (canvas: Y.Doc, inv: NodeRemovalInverse) => plan(canvas, (d) => expect(restoreRemovedNodes(d, inv, R).status).toBe("restored"));
 const removalPlan = (canvas: Y.Doc, ids: string[]) => plan(canvas, (d) => { removeNodesAutonomously(d, ids, A, own); });
-/** An exact peer that syncs, then sends the plan's base and the plan as an update. */
-async function sendAsUpdate(s: SyncServerHandle, canvasId: string, query: string, p: Plan) {
+/**
+ * An exact peer that syncs, then sends the plan's base and the plan as an update. `raw` sends the update's bytes as they
+ * are, as a peer would send a write whose dependencies its own document lacks (applied there, it would wait unsent).
+ */
+async function sendAsUpdate(s: SyncServerHandle, canvasId: string, query: string, p: Plan, opts: { raw?: true } = {}) {
   const peer = await h.synced(s.port, canvasId, { query });
   peer.provider.sendStateless(exactBaseMessage(p.base));
-  Y.applyUpdate(peer.doc, p.update);
+  if (opts.raw) (peer.provider as unknown as { documentUpdateHandler(u: Uint8Array, o: unknown): void }).documentUpdateHandler(p.update, null);
+  else Y.applyUpdate(peer.doc, p.update);
   return peer;
 }
-/** An exact peer that holds the plan before it connects: it goes out in sync step 2, right after the base. */
-function sendInStepTwo(s: SyncServerHandle, canvasId: string, query: string, p: Plan, opts: { base?: false } = {}) {
-  const peer = h.connect(s.port, canvasId, { query, doc: clone(p.planned) });
+/**
+ * An exact peer that holds the plan before it connects (or holds `doc`): it goes out in sync step 2, right after the
+ * base. `base` false sends none; a string is sent in its place.
+ */
+function sendInStepTwo(s: SyncServerHandle, canvasId: string, query: string, p: Plan, opts: { base?: false | string; doc?: Y.Doc } = {}) {
+  const peer = h.connect(s.port, canvasId, { query, doc: opts.doc ?? clone(p.planned) });
   const deliver = peer.provider.onMessage.bind(peer.provider);
   let sent = opts.base === false;
-  Object.assign(peer.provider, { onMessage: (event: MessageEvent) => { if (!sent) { sent = true; peer.provider.sendStateless(exactBaseMessage(p.base)); } deliver(event); } });
+  Object.assign(peer.provider, {
+    onMessage: (event: MessageEvent) => {
+      if (!sent) { sent = true; peer.provider.sendStateless(typeof opts.base === "string" ? opts.base : exactBaseMessage(p.base)); }
+      deliver(event);
+    },
+  });
   return peer;
 }
 /** The peer saw `reason`, nothing of it reached the server, and the canvas is `before`. */
@@ -321,5 +335,142 @@ describe("finding 4: an ordinary Undo's deletion is in a base taken after it", {
     await pause(300);
     expect(agent.closes).toEqual([]);
     expect(art(liveDoc(s, name), t.l2)).toBeUndefined();
+  });
+});
+
+// Review of e812d5f. 2: a resumed sync step 2 carries every deletion its writer ever saw, so without a valid base the
+// server cannot tell a removal the writer saw from one made after it; it is refused, not narrowed. 3: a write depends on
+// every parent up its chain. 4: a base must be one of this canvas, and an exact write must not depend on what this canvas
+// lacks; both are checked before anything is stored.
+const rowsOf = (s: SyncServerHandle, name: string) => (s.db.prepare("SELECT COUNT(*) AS n FROM doc_updates WHERE name = ?").get(name) as { n: number }).n;
+const pendingIn = (d: Y.Doc) => d.store.pendingStructs !== null || d.store.pendingDs !== null;
+/** A valid snapshot that names a client this canvas never saw. */
+const foreignBase = () => Y.createSnapshot(Y.createDeleteSet(), new Map([[9, 12]]));
+
+describe("review of e812d5f, finding 2: a resumed sync step 2 needs a valid base to say which deletions are news", { timeout: 40_000 }, () => {
+  it.each(["no base", "an unreadable base", "a base of another canvas"] as const)(
+    "an offline agent removal of a node a person removed first, resumed with %s: refused, its clock not stored", async (kind) => {
+      const dbPath = h.tempDb(), canvasId = `step2-unclassified-${kind.split(" ").at(-1)}`, name = canvasDocName("personal", canvasId);
+      const s = await h.start({ dbPath }), person = await h.synced(s.port, canvasId);
+      const x = ops.placeItem(person.doc, { itemId: "x", itemKind: "image", x: 0, y: 0 }, U);
+      const w = ops.placeItem(person.doc, { itemId: "w", itemKind: "image", x: 5000, y: 0 }, U);
+      await until(() => settled(person.provider) && holds(liveDoc(s, name), person.doc), "the items stored");
+      const p = removalPlan(liveDoc(s, name), [x]), writer = p.planned.clientID;
+      expect(clockOf(p.planned, writer)).toBeGreaterThan(0);
+      remove(person.doc, [x], U);
+      await until(() => settled(person.provider) && art(liveDoc(s, name), x) === undefined, "the person's removal stored");
+      const before = sv(liveDoc(s, name)), rows = rowsOf(s, name);
+      const base = kind === "no base" ? false : kind === "an unreadable base" ? EXACT_BASE_PREFIX + "!!!!" : exactBaseMessage(foreignBase());
+      await refused(s, name, sendInStepTwo(s, canvasId, REMOVALS, p, { base }), STALE_REMOVAL_REASON, before);
+      expect(clockOf(liveDoc(s, name), writer)).toBe(0);
+      expect(rowsOf(s, name)).toBe(rows);
+      expect(art(liveDoc(s, name), w)).toBeDefined();
+      const { fresh } = await restart(s, dbPath, canvasId, [person.provider]);
+      expect(clockOf(fresh.doc, writer)).toBe(0);
+    });
+
+  it.each(["with", "without"] as const)("an offline edit resumed on a canvas that holds removals: stored %s its base only when it has one", async (withBase) => {
+    const s = await h.start(), canvasId = `step2-edit-${withBase}`, name = canvasDocName("personal", canvasId);
+    const person = await h.synced(s.port, canvasId);
+    const x = ops.placeItem(person.doc, { itemId: "x", itemKind: "image", x: 0, y: 0 }, U);
+    const v = ops.placeItem(person.doc, { itemId: "v", itemKind: "image", x: 9000, y: 0 }, U);
+    remove(person.doc, [v], U); // an older removal: every later step 2 carries its deletion
+    await until(() => settled(person.provider) && holds(liveDoc(s, name), person.doc) && art(liveDoc(s, name), v) === undefined, "the canvas stored");
+    const p = plan(liveDoc(s, name), (d) => ops.moveNodes(d, [x], 40, 0, A)), before = sv(liveDoc(s, name));
+    const agent = sendInStepTwo(s, canvasId, REMOVALS, p, withBase === "with" ? {} : { base: false });
+    if (withBase === "without") return refused(s, name, agent, STALE_REMOVAL_REASON, before);
+    await until(() => settled(agent.provider) && art(liveDoc(s, name), x)?.left === 40, "the move stored");
+    await pause(300);
+    expect(agent.closes).toEqual([]);
+  });
+});
+
+describe("review of e812d5f, finding 3: a write depends on every parent up its chain", { timeout: 40_000 }, () => {
+  const kits = (id: string) => ({ id, kind: id === "kit" ? ("design-kit" as const) : ("image" as const) });
+  /** A design kit and five parts, each attached to the one before: the last one sits under four parts and the kit. */
+  async function partChain(s: SyncServerHandle, canvasId: string, name: string) {
+    const person = await h.synced(s.port, canvasId);
+    const chain = [ops.placeItem(person.doc, { itemId: "kit", itemKind: "design-kit", x: 0, y: 0 }, U)];
+    for (const part of ["palette", "prompt", "typefaces[0]", "assets[0]", "assets[1]"])
+      chain.push(ops.placeItem(person.doc, { itemId: "kit", itemKind: "design-kit", part, parentId: chain.at(-1)!, x: 1600 * chain.length, y: 0 }, U));
+    await until(() => settled(person.provider) && holds(liveDoc(s, name), person.doc), "the chain stored");
+    return { person, kit: chain[0]!, leaf: chain.at(-1)!, chain };
+  }
+  const leafRemoval = (canvas: Y.Doc, leaf: string) => {
+    let inverse!: NodeRemovalInverse;
+    const p = plan(canvas, (d) => { inverse = removeNodesAutonomously(d, [leaf], A, own).inverse; });
+    return { ...p, inverse };
+  };
+
+  it.each(["update", "step 2"] as const)("a leaf removal planned before a person locked the outermost of its five parents: refused (%s)", async (via) => {
+    const s = await h.start({ resolveItem: kits }), canvasId = `chain-lock-${via.replace(" ", "")}`, name = canvasDocName("personal", canvasId);
+    const t = await partChain(s, canvasId, name);
+    const p = leafRemoval(liveDoc(s, name), t.leaf);
+    expect(art(p.planned, t.leaf)).toBeUndefined();
+    expect(p.inverse.containers.map((c) => c.id)).toEqual(expect.arrayContaining(t.chain.slice(0, -1)));
+    setLocked(t.person.doc, [t.kit], true, U);
+    await until(() => settled(t.person.provider) && art(liveDoc(s, name), t.kit)?.locked === true, "the lock stored");
+    // What the refusal prevents: with the removal stored, its record could no longer be undone.
+    const merged = clone(liveDoc(s, name));
+    Y.applyUpdate(merged, p.update);
+    expect(previewRestoreRemovedNodes(merged, p.inverse)).toMatchObject({ status: "refused", conflicts: [{ code: "parent-locked", id: t.leaf, detail: `${t.kit} was locked after the removal` }] });
+    const before = sv(liveDoc(s, name));
+    const agent = via === "update" ? await sendAsUpdate(s, canvasId, REMOVALS, p) : sendInStepTwo(s, canvasId, REMOVALS, p);
+    await refused(s, name, agent, STALE_REMOVAL_REASON, before);
+    expect(art(liveDoc(s, name), t.leaf)).toBeDefined();
+    // Planned on the locked canvas, the same removal is stored, and its record undoes it.
+    const again = leafRemoval(liveDoc(s, name), t.leaf), fresh = await sendAsUpdate(s, canvasId, REMOVALS, again);
+    await until(() => settled(fresh.provider) && art(liveDoc(s, name), t.leaf) === undefined, "the replanned removal stored");
+    expect(fresh.closes).toEqual([]);
+    expect(previewRestoreRemovedNodes(clone(liveDoc(s, name)), again.inverse)).toMatchObject({ status: "ready" });
+  });
+});
+
+describe("review of e812d5f, finding 4: an exact write is checked against this canvas only", { timeout: 40_000 }, () => {
+  it.each(["update", "step 2"] as const)("canvas A's base and restore sent to canvas B: refused, and B neither stores nor holds any of it (%s)", async (via) => {
+    const s = await h.start(), idA = `bound-a-${via.replace(" ", "")}`, idB = `bound-b-${via.replace(" ", "")}`;
+    const nameA = canvasDocName("personal", idA), nameB = canvasDocName("personal", idB);
+    const a = await h.synced(s.port, idA);
+    const x = ops.placeItem(a.doc, { itemId: "x", itemKind: "image", x: 0, y: 0 }, U);
+    await until(() => settled(a.provider) && holds(liveDoc(s, nameA), a.doc), "canvas A stored");
+    const { inverse } = await agentRemoves(s, idA, nameA, a.doc, [x]);
+    const p = restorePlan(liveDoc(s, nameA), inverse);
+    const b = await h.synced(s.port, idB);
+    ops.placeItem(b.doc, { itemId: "y", itemKind: "image", x: 0, y: 0 }, U);
+    await until(() => settled(b.provider) && holds(liveDoc(s, nameB), b.doc), "canvas B stored");
+    const before = sv(liveDoc(s, nameB)), rows = rowsOf(s, nameB);
+    const holding = createCanvasDoc();
+    Y.applyUpdate(holding, p.update);
+    expect(pendingIn(holding)).toBe(true); // the restore depends on canvas A
+    const undo = via === "update" ? await sendAsUpdate(s, idB, RESTORES, p, { raw: true }) : sendInStepTwo(s, idB, RESTORES, p, { doc: holding });
+    await refused(s, nameB, undo, RESTORE_REFUSED_REASON, before);
+    expect(pendingIn(liveDoc(s, nameB))).toBe(false);
+    expect(rowsOf(s, nameB)).toBe(rows);
+    expect(art(liveDoc(s, nameB), x)).toBeUndefined();
+    expect(readStoredDoc(s.db, nameB, (d) => pendingIn(d) || art(d, x) !== undefined)).toBe(false);
+    expect(art(liveDoc(s, nameA), x)).toBeUndefined();
+  });
+
+  it("refuses a base that holds clocks this canvas does not, and a write that depends on what this canvas lacks, before any other check", () => {
+    const doc = createCanvasDoc(), x = ops.placeItem(doc, { itemId: "x", itemKind: "image", x: 0, y: 0 }, U);
+    const node = (d: Y.Doc) => d.getMap("artboards").get(x) as Y.Map<unknown>;
+    const write = (d: Y.Doc) => node(d).set("note", "b"); // raw writes: the server check alone is under test
+    const fresh = plan(doc, write);
+    expect(exactWriteProblem(doc, fresh.update, fresh.base, EXACT_RESTORES)).toBeNull();
+    const extra = Y.createSnapshot(fresh.base.ds, new Map([...fresh.base.sv, [9, 12]]));
+    expect(exactWriteProblem(doc, fresh.update, extra, EXACT_RESTORES)).toBe("the state this restore was made on holds changes this canvas does not");
+    const deleted = Y.createDeleteSet();
+    deleted.clients.set(doc.clientID, [{ clock: clockOf(doc, doc.clientID), len: 1 }] as never);
+    expect(exactWriteProblem(doc, fresh.update, Y.createSnapshot(deleted, fresh.base.sv), EXACT_RESTORES)).toBe("the state this restore was made on holds changes this canvas does not");
+    const ahead = clone(doc);
+    node(ahead).set("note", "a"); // never sent: the next write depends on it
+    const later = plan(ahead, write);
+    expect(exactWriteProblem(doc, later.update, Y.snapshot(doc), EXACT_RESTORES)).toBe("this restore depends on changes this canvas does not hold");
+    expect(exactWriteProblem(doc, later.update, Y.snapshot(doc), EXACT_REMOVALS)).toBe("this removal depends on changes this canvas does not hold");
+    const gap = clone(doc), out: Uint8Array[] = [];
+    node(gap).set("tag", "c"); // never sent either: the next write starts past a clock of its writer this canvas lacks
+    gap.on("update", (u: Uint8Array) => out.push(u));
+    node(gap).set("label", "d");
+    expect(exactWriteProblem(doc, out[0]!, Y.snapshot(doc), EXACT_REMOVALS)).toBe("this removal depends on changes this canvas does not hold");
   });
 });
