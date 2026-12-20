@@ -44,8 +44,8 @@ passed in, so the tests run each mode's own code. The pass or fail rule lives in
 
 A label is 1–64 letters, digits, `.`, `_` or `-`, starting with a letter or digit. Each run writes a new folder
 under `results/`: the script refuses a label that already has results and never deletes a results folder. It checks
-the label, discovery file, build and snapshot before it creates anything. `results/` itself must be a real folder,
-not a link.
+the label, discovery file, build and snapshot before it creates anything. `results/` is created (one level only) on
+first use and must be a real folder, not a link.
 
 The snapshot folder must be a real folder holding `stash.db` and `canvas.db` as regular files. Links are refused, and
 so is a `-wal` or `-journal` file with unsaved changes. Each database is copied byte for byte into a new file in a fresh
@@ -64,8 +64,14 @@ The bench builds into its own folder, `apps/web/.tmp/next-bench`, never the shar
 An existing folder the bench did not make is refused and left untouched, and `discover` and `run` serve from that
 same checked folder. If you delete the folder, also delete the owner record before the next build.
 
-`next build` also rewrites `apps/web/next-env.d.ts`, a generated file Git ignores, to point at the bench folder's
-types. The public checks rewrite the same file for `.tmp/next-check`. Do not run a bench build and the public checks
+Every build starts from an empty folder: the bench removes its own checked folder (links inside it are removed, never
+followed), then creates it again with a new owner record, so nothing left in it can send Next's writes elsewhere.
+Before `next start`, `discover` and `run` walk the folder and refuse a link, a hard-linked file or anything other
+than plain files and folders.
+
+`next build` also rewrites `apps/web/next-env.d.ts` and may rewrite `apps/web/tsconfig.json`. The build refuses to
+start if either is a link or a file with more than one hard link. `next-env.d.ts` is a generated file Git ignores; the
+build points it at the bench folder's types. The public checks rewrite the same file for `.tmp/next-check`. Do not run a bench build and the public checks
 in the same checkout at once; use a separate checkout when you need them isolated.
 
 ## Pass or fail
@@ -78,16 +84,16 @@ problems), not from the stored `ok` or `failed` fields. Failure kinds:
 
 | Kind | What it means |
 |---|---|
-| `server-exit` | the web or sync server exited or did not start |
+| `server-exit` | the web or sync server exited at any point before the bench stopped it, or did not start |
 | `server-down` | at the end of the run, sync no longer accepts connections or web no longer answers |
-| `status` | a status outside 2xx (the one exception is below), for a curl hit or a browser page load |
+| `status` | a status outside 2xx (the one exception is below), for a curl hit or any document of a browser page load |
 | `mixed` | the hits of one route do not all share one status |
 | `transfer` | a nonzero curl exit (a timeout after 60 s included), or a body whose size differs from its `Content-Length` |
 | `capture` | the body capture failed, or no body was saved for a non-empty response |
 | `samples` | no valid timed samples, or a vitals load with no navigation timing |
 | `missing` | an expected route, page or vitals page has no record |
-| `navigation` | a browser load threw, or the browser did not start |
-| `redirect` | a browser load was redirected, by HTTP or by the page navigating itself elsewhere |
+| `navigation` | a browser load or its measurement threw, no document was recorded, or the browser did not start |
+| `redirect` | a browser load had more than one document (HTTP redirect, script redirect, reload) or moved itself elsewhere |
 | `duplicate` | one route recorded twice in a report |
 | `error` | an error while timing a route |
 | `compare` | (diff) a route is in only one run, or its status or set of statuses changed, or both runs are empty |
@@ -97,14 +103,22 @@ capture. A failed route is marked `FAIL` in the `ok` column, whatever its latenc
 still written. Partial bodies are never hashed. The one allowed exception is `/connect-agents`, which must return 404
 when `STASH_ENABLE_BYOA` is not `1`; new reports record that setting (`byoa`).
 
-Server health is checked once, after the last step of a run (vitals included) and before the servers are stopped:
-either process having exited, sync not accepting connections, or web not answering fails the run, and the report keeps
-the reason under `serverProblems`.
+Each server's exit is recorded the moment it happens. After the last step of a run (vitals included) the bench
+checks that sync accepts connections and web answers, then stops both servers and waits for them to exit (SIGKILL
+after 10 s). Only then does it read the results: any exit before the stop request, an exit with a crash code while
+being stopped, sync not accepting connections, or web not answering fails the run, and the report keeps the reason
+under `serverProblems`.
 
-Discovery and vitals use one navigation helper. It records every document response in the redirect chain, not only
-the last, and after the load compares the page's own URL with the one requested, so neither an HTTP redirect nor
-a script redirect is taken for the page. `--vitals` with no page to measure fails. A vitals load that fails keeps only its status, chain and error,
-not timings from an error page.
+Discovery and vitals use one navigation helper. It records every main-frame document request and response (`docs`)
+from before the first request until the last measurement: HTTP redirect hops, script or meta-refresh redirects and
+reloads, to the same URL too. A page passes only with exactly one document, answered with its expected status. A
+navigation still waiting for its response when measuring ends counts as a document with no status. The page's own
+URL is also compared with the one requested, so a client-side route change with no new document fails too.
+`--vitals` with no page to measure fails. A vitals load that fails keeps only its status, documents and error, not
+timings from an error page.
+
+curl runs with `-q` first (no `.curlrc`), without `CURL_HOME` or proxy variables, with `--noproxy '*'`, no redirect
+following and no URL globbing, so local configuration cannot change what is timed.
 
 ## Servers and options
 
