@@ -1,4 +1,4 @@
-import { addLayer, addText, createFrame, frameChildren, getFrame, listFrames, makeFrames, moveBy, remove, setFrameMake, setLocked } from "@stash/doc";
+import { addLayer, addText, createFrame, frameChildren, getFrame, listFrames, LOCAL, makeFrames, moveBy, remove, setFrameMake, setLocked } from "@stash/doc";
 import { APP_MAKER_TOOL_INPUTS, MOTION_MAKER_TOOL_INPUTS, STORYBOARD_MAKER_TOOL_INPUTS } from "@stash/schema";
 import { beforeEach, expect, it } from "vitest";
 import * as Y from "yjs";
@@ -119,6 +119,35 @@ it("compose_ad links its frame on the copy reloaded while it waited for its make
   const out = parse(await H.compose_ad(r.ctx, { presetId: "ad-square", headline: "Hi" } as never));
   expect(getFrame(r.current(), out.frameId)?.makeId).toBe(MAKE);
   r.clean();
+});
+
+// The #4 review of 8b00c76, blocker 2: a brand kit or an ad lays no plan on its frame once someone else changed it, and
+// its cleanup leaves a frame it saw changed even when the change is gone from the canvas by then (here a person adds a
+// layer while the call waits for the web API, and removes it again before the cleanup reads the canvas).
+it.each(["make_brand_kit", "compose_ad"] as const)("%s leaves a frame it saw someone else change, even when the change is gone by its cleanup", async (tool) => {
+  let frameId = "", layer = "", seen = false;
+  const broadcast = (doc: Y.Doc) => Y.applyUpdate(doc, Y.encodeStateAsUpdate(r.server, Y.encodeStateVector(doc)), SERVER);
+  const r = reloadable(() => ({
+    "POST /makes": (c) => { frameId = c.body.frameId; return [201, { make: makeRow(c) }]; },
+    [`POST /makes/${MAKE}/brand-kit`]: (c) => {
+      // the person's layer, which the server broadcasts to the call's copy
+      layer = addText(r.server, { frameId, text: "Theirs", width: 400, height: 60, y: 40 }, LOCAL);
+      broadcast(r.current());
+      return c.body.action === "derive"
+        ? [200, { makeId: MAKE, rev: 1, spec: brandSpec, madeFrom: [], plan: [{ slot: "brand.bg", type: "swatch", hex: "#f5f2ec", label: "Background", swatchRole: "background", x: 10, y: 10, width: 300, height: 60 }], notes: [] }]
+        : [200, { makeId: MAKE, spec: adSpec, madeFrom: [], plan: [], notes: [] }];
+    },
+  }));
+  // the read after the one that showed the call the layer: the person has removed it again
+  r.ctx.latest = async () => {
+    if (layer && seen) { remove(r.server, [layer], LOCAL); broadcast(r.current()); layer = ""; }
+    else if (layer) seen = true;
+  };
+  const err = await (tool === "make_brand_kit" ? H.make_brand_kit(r.ctx, { name: "Ember" } as never) : H.compose_ad(r.ctx, { presetId: "ad-square", headline: "Hi" } as never)).then(() => null, (e: Error) => e);
+  expect(err?.message).toBe(`frame ${frameId} was changed by someone else while this call waited, so this call wrote nothing more to it. Cleanup was not complete: frame ${frameId} was left on the canvas: someone else changed it while this call ran; make ${MAKE} was left behind: frame ${frameId} links it.`);
+  expect(seen && !layer).toBe(true); // the cleanup read the canvas with the layer gone
+  expect([getFrame(r.current(), frameId)?.makeId, frameChildren(r.current(), frameId).length]).toEqual([MAKE, 0]);
+  expect(r.calls.filter((c) => c.method === "POST" && c.path.endsWith("/brand-kit")).map((c) => c.body.action)).toEqual([tool === "make_brand_kit" ? "derive" : "compose-ad"]);
 });
 
 it("make_storyboard links its first shot and makes the others on the copy reloaded while it waited for its make", async () => {

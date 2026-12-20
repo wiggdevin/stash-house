@@ -1,5 +1,5 @@
 import { HocuspocusProvider, MessageType } from "@hocuspocus/provider";
-import { addCard, agentPlaceItem, cardView, createCanvasDoc, createFrame, frameChildren, get, getCard, getFrame, listItemNodes, LOCAL, moveBy, remove, removeCardRow, restoreRemovedNodes, setCardRow, setFrameMake } from "@stash/doc";
+import { addCard, agentPlaceItem, cardView, createCanvasDoc, createFrame, frameChildren, get, getCard, getFrame, listItemNodes, LOCAL, moveBy, remove, removeCardRow, restoreRemovedNodes, setCardRow, setFrameMake, setStyle } from "@stash/doc";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1449,5 +1449,57 @@ it("reports each card where the server's canvas holds it once it confirmed the c
     expect(at.left).toBe(from! + 250);
     expect(out.outcomes).toEqual([expect.objectContaining({ status: "placed", nodeId: id, x: at.left, y: at.top })]);
     expect(out.placed).toEqual([expect.objectContaining({ nodeId: id, x: at.left, y: at.top })]);
+  });
+}, 30_000);
+
+// A brand kit or an ad whose new frame a person restyles while the call waits for the web API (the #4 review of 8b00c76,
+// blocker 2). The call checks for other people's changes to the frame before it lays its plan there, which would set
+// the frame's background and so erase the person's: it writes nothing to the frame, and its cleanup leaves the frame
+// with the person's background and its own make behind, named. The kit's write would have been refused (409) too.
+const BRAND_SPEC = { name: "Ember", palette: [{ name: "Background", hex: "#f5f2ec", role: "background" }, { name: "Text", hex: "#111111", role: "text" }], typefaces: [{ role: "display", family: "Geist", fontItemId: null, weights: [700] }], baseSize: 16, scaleRatio: 1.25, radius: 12, assets: [], voice: [], sourceItemIds: [] };
+const AD_SPEC = { templateId: "overlay", headline: "Hi", colors: { background: "#111111", text: "#fdfdfd", accent: "#ff5500", onAccent: "#111111" }, font: { family: "Geist", fontItemId: null } };
+const SWATCH = (slot: string) => ({ slot, type: "swatch", hex: "#f5f2ec", label: "Background", swatchRole: "background", x: 10, y: 10, width: 300, height: 60 });
+function kitCall(env: Env, peer: CanvasPeer, canvasId: string, make: string, tool: "make_brand_kit" | "compose_ad") {
+  const posted: string[] = [], deleted: string[] = [];
+  let frameId: string | null = null, answer = () => {};
+  const answered = new Promise<void>((r) => { answer = r; });
+  const ctx = env.ctxFor(peer, async (path, init) => {
+    const method = init?.method ?? "GET", body = init?.body ? JSON.parse(String(init.body)) : null;
+    if (method === "POST" && path === "/makes") { frameId = body.frameId; return jsonRes(201, { make: { id: make, canvasId, frameId, makeType: body.makeType, title: body.title, status: "draft", itemId: null, rev: 0, outputs: [], madeFrom: [], spec: null, createdAt: "t", updatedAt: "t" } }); }
+    if (method === "POST" && path === `/makes/${make}/brand-kit`) {
+      posted.push(body.action);
+      if (body.action === "write") return jsonRes(409, { error: "the kit changed since you opened it", rev: 2 });
+      await answered;
+      return jsonRes(200, body.action === "derive"
+        ? { makeId: make, rev: 1, spec: BRAND_SPEC, madeFrom: [], plan: [SWATCH("brand.bg")], notes: [] }
+        : { makeId: make, spec: AD_SPEC, madeFrom: [], plan: [SWATCH("ad.bg")], notes: [] });
+    }
+    if (method === "DELETE") { deleted.push(path); return jsonRes(200, {}); }
+    return jsonRes(404, { error: "not found" });
+  });
+  const run = (tool === "make_brand_kit" ? H.make_brand_kit(ctx, { name: "Ember", palette: ["#111111", "#f5f2ec"] } as never) : H.compose_ad(ctx, { presetId: "ad-square", headline: "Hi" } as never)).then(parseUntrusted, (e: Error) => e);
+  const linked = () => until(() => frameId !== null && env.storedDoc((d) => getFrame(d, frameId!)?.makeId) === make && getFrame(env.browser, frameId!)?.makeId === make, "the frame's link on the server and in the browser");
+  return { ctx, run, linked, answer, posted, deleted, frame: () => frameId! };
+}
+
+it.each(["make_brand_kit", "compose_ad"] as const)("%s writes no plan over a frame a person restyled while it waited for the web API, and its cleanup leaves the frame with the person's background", async (tool) => {
+  const canvasId = `kit-restyled-${tool.replace(/_/g, "-")}`;
+  await withSync(canvasId, async (env) => {
+    const peer = await env.agent({ timeoutMs: 3000 }), MAKE = "m_" + "d".repeat(32);
+    const c = kitCall(env, peer, canvasId, MAKE, tool);
+    await c.linked();
+    setStyle(env.browser, [c.frame()], { background: "#123456" }, LOCAL);
+    await until(() => env.storedDoc((d) => getFrame(d, c.frame())?.background) === "#123456", "the person's background on the server");
+    c.answer();
+    const err = await c.run;
+    expect(err).toBeInstanceOf(Error);
+    const f = c.frame();
+    expect((err as Error).message).toBe(`frame ${f} was changed by someone else while this call waited, so this call wrote nothing more to it. Cleanup was not complete: frame ${f} was left on the canvas: someone else changed it while this call ran; make ${MAKE} was left behind: frame ${f} links it.`);
+    await pause(300);
+    for (const read of [<T>(r: (d: Y.Doc) => T) => env.storedDoc(r), <T>(r: (d: Y.Doc) => T) => r(env.browser), <T>(r: (d: Y.Doc) => T) => r(peer.doc)]) {
+      expect(read((d) => [getFrame(d, f)?.background, getFrame(d, f)?.makeId, frameChildren(d, f).length])).toEqual(["#123456", MAKE, 0]);
+    }
+    expect(c.posted).toEqual([tool === "make_brand_kit" ? "derive" : "compose-ad"]); // no kit write after it
+    expect(c.deleted).toEqual([]);
   });
 }, 30_000);

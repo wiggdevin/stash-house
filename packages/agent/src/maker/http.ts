@@ -118,16 +118,17 @@ export const changedNote = (id: string, what = "frame"): string => `${what} ${id
 /**
  * A failed maker call's cleanup of the nodes `ids` it made (frames, cards), on `doc` as the sync server holds it now:
  * what is gone needs nothing; a frame that links another make than `makeId` (the call's, or none) is someone else's
- * work, and a node someone else changed (changedByOthers) or that removeOwnNodes refuses (locked, or holding work the
- * call did not make) stays too. Each left node is named with why (`left`); `removed` are the ones it took back.
+ * work, and a node someone else changed (changedByOthers, or `changed`: the ones the call saw changed earlier, whose
+ * change may be gone from the canvas by now) or that removeOwnNodes refuses (locked, or holding work the call did not
+ * make) stays too. Each left node is named with why (`left`); `removed` are the ones it took back.
  */
-export function takeBack(ctx: ToolContext, doc: Doc, ids: readonly string[], makeId: string | null): { removed: string[]; left: string[] } {
+export function takeBack(ctx: ToolContext, doc: Doc, ids: readonly string[], makeId: string | null, changed: readonly string[] = []): { removed: string[]; left: string[] } {
   const left: string[] = [], go: string[] = [], what = (id: string) => (getFrame(doc, id) ? "frame" : "node");
   for (const id of new Set(ids)) {
     if (!get(doc, "artboards", id)) continue;
     const linked = getFrame(doc, id)?.makeId;
     if (linked && linked !== makeId) left.push(`frame ${id} was left on the canvas: it links make ${linked} now`);
-    else if (changedByOthers(doc, id)) left.push(changedNote(id, what(id)));
+    else if (changed.includes(id) || changedByOthers(doc, id)) left.push(changedNote(id, what(id)));
     else go.push(id);
   }
   const kinds = new Map(go.map((id) => [id, what(id)])), { removed, refused } = removeOwnNodes(doc, go, origin(ctx));
