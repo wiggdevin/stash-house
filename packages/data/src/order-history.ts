@@ -70,33 +70,52 @@ export function noteArrivals(store: Store, entity: OrderEntity, rowKeys: readonl
   ).run(entity, keysJson(rowKeys));
 }
 
+/**
+ * A favorite just made (setFavorite): numbered like the rows above, so a put-back that knew the favorite an item had
+ * at its undo tells it from one made again since (agent-changes.ts, knownDependents). The row key is
+ * `userId\0itemId`; the user is the store's actor.
+ */
+export function noteFavoriteArrival(store: Store, itemId: string): void {
+  store.ensureAgentFirstTables();
+  store.prepare(
+    "INSERT INTO agent_row_arrivals (workspace_id, entity, row_key, after_seq) " +
+    "VALUES (:workspace, 'favorite', :actor || char(0) || ?, COALESCE((SELECT n FROM agent_change_seq WHERE workspace_id=:workspace), 0)) " +
+    "ON CONFLICT(workspace_id, entity, row_key) DO UPDATE SET after_seq=excluded.after_seq",
+  ).run(itemId);
+}
+
 /** One row's order history: its key moves, oldest first, and its arrival record (null for none). */
 export interface RowOrderHistory { moves: { seq: number; fromKey: string; toKey: string }[]; arrival: number | null }
 
-/** The order history of these rows now, by row key (rows with neither moves nor an arrival record included, as empty). */
-export function readOrderHistory(store: Store, entity: OrderEntity, rowKeys: readonly string[]): Map<string, RowOrderHistory> {
+/**
+ * The order history of these rows now, by row key (rows with neither moves nor an arrival record included, as empty).
+ * With `upTo`, only the moves numbered up to it.
+ */
+export function readOrderHistory(store: Store, entity: OrderEntity, rowKeys: readonly string[], upTo?: number): Map<string, RowOrderHistory> {
   const out = new Map<string, RowOrderHistory>(rowKeys.map((k) => [k, { moves: [], arrival: null }]));
   if (!rowKeys.length) return out;
   store.ensureAgentFirstTables();
   const keys = keysJson(rowKeys);
-  for (const r of store.prepare("SELECT row_key, seq, from_key, to_key FROM agent_undo_key_moves WHERE workspace_id=:workspace AND entity=? AND row_key IN (SELECT value FROM json_each(?)) ORDER BY row_key, seq")
-    .all(entity, keys) as Record<string, unknown>[]) out.get(String(r.row_key))!.moves.push({ seq: Number(r.seq), fromKey: String(r.from_key), toKey: String(r.to_key) });
+  for (const r of store.prepare("SELECT row_key, seq, from_key, to_key FROM agent_undo_key_moves WHERE workspace_id=:workspace AND entity=? AND row_key IN (SELECT value FROM json_each(?)) AND seq<=? ORDER BY row_key, seq")
+    .all(entity, keys, upTo ?? Number.MAX_SAFE_INTEGER) as Record<string, unknown>[]) out.get(String(r.row_key))!.moves.push({ seq: Number(r.seq), fromKey: String(r.from_key), toKey: String(r.to_key) });
   for (const r of store.prepare("SELECT row_key, after_seq FROM agent_row_arrivals WHERE workspace_id=:workspace AND entity=? AND row_key IN (SELECT value FROM json_each(?))")
     .all(entity, keys) as Record<string, unknown>[]) out.get(String(r.row_key))!.arrival = Number(r.after_seq);
   return out;
 }
 
 /**
- * Gives each row exactly the order history listed for it (a put-back's `orderHistory`): its key moves are replaced
- * by these, and its arrival record is set to this one, or removed for null. One statement per table and kind of write.
+ * Gives each row the order history listed for it (a put-back's `orderHistory`): its key moves numbered up to `upTo`
+ * (all of them without it) are replaced by these, later ones kept, and its arrival record is set to this one, or
+ * removed for null. One statement per table and kind of write.
  */
-export function restoreOrderHistory(store: Store, entries: readonly ({ entity: OrderEntity; rowKey: string } & RowOrderHistory)[]): void {
+export function restoreOrderHistory(store: Store, entries: readonly ({ entity: OrderEntity; rowKey: string } & RowOrderHistory)[], upTo?: number): void {
   if (!entries.length) return;
   store.ensureAgentFirstTables();
   const all = JSON.stringify(entries.map((e) => [e.entity, e.rowKey]));
   const moves = JSON.stringify(entries.flatMap((e) => e.moves.map((m) => [e.entity, e.rowKey, m.seq, m.toKey, m.fromKey])));
   const arrivals = JSON.stringify(entries.filter((e) => e.arrival !== null).map((e) => [e.entity, e.rowKey, e.arrival]));
-  store.prepare("DELETE FROM agent_undo_key_moves WHERE workspace_id=:workspace AND (entity, row_key) IN (SELECT value->>0, value->>1 FROM json_each(?))").run(all);
+  store.prepare("DELETE FROM agent_undo_key_moves WHERE workspace_id=:workspace AND (entity, row_key) IN (SELECT value->>0, value->>1 FROM json_each(?)) AND seq<=?")
+    .run(all, upTo ?? Number.MAX_SAFE_INTEGER);
   store.prepare("INSERT INTO agent_undo_key_moves (workspace_id, entity, row_key, seq, to_key, from_key) SELECT :workspace, value->>0, value->>1, value->>2, value->>3, value->>4 FROM json_each(?)").run(moves);
   store.prepare("DELETE FROM agent_row_arrivals WHERE workspace_id=:workspace AND (entity, row_key) IN (SELECT value->>0, value->>1 FROM json_each(?))").run(all);
   store.prepare("INSERT INTO agent_row_arrivals (workspace_id, entity, row_key, after_seq) SELECT :workspace, value->>0, value->>1, value->>2 FROM json_each(?)").run(arrivals);

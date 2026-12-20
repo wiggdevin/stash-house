@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { AGENT_CHANGE_MARK_RUN_ID_MAX, ReceiptStore, agentChangeMarks, clearAgentChangeMarks, markAgentChange, unmarkAgentChange } from "../src/index";
+import { DatabaseSync } from "node:sqlite";
+import { AGENT_CHANGE_MARK_RUN_ID_MAX, ReceiptStore, agentChangeMarks, clearAgentChangeMarks, markAgentChange, outstandingAgentChangeMarks, unmarkAgentChange } from "../src/index";
 import { fixtureMember, fixtureStore } from "./fixture-store";
 import { Store } from "../src/store";
 
@@ -75,5 +76,57 @@ describe("agent change marks", () => {
     for (const n of [0, -1, 1.5, Number.NaN, 2 ** 60]) expect(() => unmarkAgentChange(s, "r_4", n)).toThrow("positive integer");
     for (const runId of ["", "r".repeat(AGENT_CHANGE_MARK_RUN_ID_MAX + 1)]) expect(() => unmarkAgentChange(s, runId, 3)).toThrow("run id");
     expect(marks()).toEqual([[3], [2], [2]]);
+  });
+});
+
+describe("outstandingAgentChangeMarks", () => {
+  /** The fixture's workspace plus a second one ("ws_other") whose owner is a member of the first. */
+  const twoWorkspaces = () => {
+    const s = fixtureStore(), member = fixtureMember(s, "u_member");
+    s.db.prepare("INSERT INTO workspaces (id, name, created_at) VALUES ('ws_other', 'Other', 0)").run();
+    s.db.prepare("INSERT INTO workspace_members (workspace_id, user_id, role, joined_at, updated_at) VALUES ('ws_other', ?, 'owner', 0, 0)").run(member.scope.userId);
+    return { s, other: new Store({ workspaceId: "ws_other", userId: member.scope.userId }, s.db) };
+  };
+
+  it("reads nothing before the marks table exists (and makes none) or before any mark", () => {
+    const db = new DatabaseSync(":memory:");
+    expect([outstandingAgentChangeMarks(db), outstandingAgentChangeMarks(db, "ws_any")]).toEqual([[], []]);
+    expect(db.prepare("SELECT name FROM sqlite_master WHERE name='agent_change_marks'").get()).toBeUndefined();
+    const s = fixtureStore();
+    expect([outstandingAgentChangeMarks(s.db), outstandingAgentChangeMarks(s.db, s.scope.workspaceId)]).toEqual([[], []]);
+  });
+
+  it("reads one workspace's marks with no store or member scope, and every workspace's without one", () => {
+    const { s, other } = twoWorkspaces(), ws = s.scope.workspaceId;
+    markAgentChange(s, "r_1", 2); markAgentChange(s, "r_1", 1); markAgentChange(other, "r_2", 1);
+    expect(outstandingAgentChangeMarks(s.db, ws)).toEqual([{ workspaceId: ws, runId: "r_1", n: 1 }, { workspaceId: ws, runId: "r_1", n: 2 }]);
+    expect(outstandingAgentChangeMarks(s.db, "ws_other")).toEqual([{ workspaceId: "ws_other", runId: "r_2", n: 1 }]);
+    expect(outstandingAgentChangeMarks(s.db, "ws_none")).toEqual([]);
+    expect(outstandingAgentChangeMarks(s.db)).toEqual([
+      { workspaceId: ws, runId: "r_1", n: 1 }, { workspaceId: ws, runId: "r_1", n: 2 }, { workspaceId: "ws_other", runId: "r_2", n: 1 },
+    ]);
+  });
+
+  it("leaves out marks a receipt has taken and marks taken back", () => {
+    const s = fixtureStore(), ws = s.scope.workspaceId;
+    markAgentChange(s, "r_1", 1); markAgentChange(s, "r_1", 2); markAgentChange(s, "r_2", 1); markAgentChange(s, "r_2", 2);
+    s.transaction(() => { new ReceiptStore(s).record({ runId: "r_1", scope: "library", summary: "x", changes: [] }); clearAgentChangeMarks(s, "r_1"); });
+    expect(unmarkAgentChange(s, "r_2", 1)).toBe(1);
+    expect(outstandingAgentChangeMarks(s.db, ws)).toEqual([{ workspaceId: ws, runId: "r_2", n: 2 }]);
+    expect(outstandingAgentChangeMarks(s.db)).toEqual([{ workspaceId: ws, runId: "r_2", n: 2 }]);
+    // A receipt's transaction that rolls back leaves its run's marks outstanding.
+    expect(() => s.transaction(() => { clearAgentChangeMarks(s, "r_2"); throw new Error("crash before commit"); })).toThrow("crash before commit");
+    expect(outstandingAgentChangeMarks(s.db, ws)).toEqual([{ workspaceId: ws, runId: "r_2", n: 2 }]);
+  });
+
+  it("lists the oldest run id first, then change numbers in order, across workspaces", () => {
+    const { s, other } = twoWorkspaces(), ws = s.scope.workspaceId;
+    // uuidv7-style run ids sort by when the run began; marks are written out of order on purpose.
+    const [first, second, third] = ["r_0193d1a0-0000-7000-8000-000000000003", "r_0193d1a0-0000-7000-8000-000000000001", "r_0193d1a0-0000-7000-8000-000000000002"].sort();
+    markAgentChange(other, third!, 1); markAgentChange(s, second!, 10); markAgentChange(s, first!, 3); markAgentChange(s, second!, 9); markAgentChange(other, first!, 1);
+    expect(outstandingAgentChangeMarks(s.db).map((m) => [m.workspaceId, m.runId, m.n])).toEqual([
+      ["ws_other", first, 1], [ws, first, 3], [ws, second, 9], [ws, second, 10], ["ws_other", third, 1],
+    ]);
+    expect(outstandingAgentChangeMarks(s.db, ws).map((m) => [m.runId, m.n])).toEqual([[first, 3], [second, 9], [second, 10]]);
   });
 });
