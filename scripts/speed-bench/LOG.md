@@ -43,3 +43,22 @@ Two routes still have p95 at 15 ms or above: `/agent-log` at 17.48 (it renders u
 about 750 KB of HTML) and `/search?q=…` at 16.91.
 Small routes also read 30–45% lower than in `base-c`. Most of that change is machine load, not code:
 compare the A/A spread above. Only `/agent-log`, `/api/facets?q=…` and `/search?q=…` changed because of this work.
+
+## Confirmation on HEAD
+
+| Run | Load (1 min) | `/agent-log` p50/p95 | `/search?q=…` p50/p95 | `/api/facets?q=…` p50/p95 | Routes with p50 ≥ 15 |
+|---|---|---|---|---|---|
+| `confirm-1` | 17–20 (another session's test run) | 28.45 / 40.71 | 18.44 / 23.17 | 13.25 / 15.95 | 5 pages |
+| `confirm-2` | 20–22 | 22.7 / 33.13 | 18.1 / 21.05 | 10.78 / 12.05 | 5 pages |
+| `confirm-3` | 5.3 | 12.43 / 18.75 | 9.76 / 11.07 | 5.99 / 6.64 | none |
+| `confirm-4` | 5.1 | 12.16 / 17.76 | 9.05 / 10.6 | 6.07 / 6.63 | none |
+
+Below load 6, every route stays under 15 ms p50 in three runs (`final`, `confirm-3`, `confirm-4`). Under load
+above 15, pages slow together, including pages that neither change touches (`/`, `/b/[user board]`, `/search`).
+
+The 10% regression gate was judged against the A/A noise floor. After cycle 2, `c2b` against `c1` showed +20–43% on
+about ten routes under 1.3 ms. Those are moves of 0.1–0.4 ms on handlers that never call `haystack`. The two
+same-build A/A runs moved such routes by up to 1.4 ms (35%).
+
+The four runs of the original code (`base-a` to `base-d`) put `/agent-log` at 26.78–29.66 p50 and
+`/api/facets?q=…` at 18.92–19.42.
