@@ -709,8 +709,21 @@ const UNSUPPORTED = {
   place: (entity: RowEntity, id: string) => `${label[entity]} ${id} was recorded before rows carried the order change that placed them, so undo cannot tell where it goes back`,
 };
 const identityUnknown = (d: RowDiff<Instanced>): boolean => d.after !== null && d.after.identity === undefined;
-const placeUnknown = (entity: RowEntity, d: RowDiff<Instanced>, seq: number | undefined): boolean =>
-  LOGGED.has(entity) && d.before !== null && (kindOf(d) !== "edited" || movedBy(d)) && (d.before.placedBy === undefined || d.before.identity === undefined || seq === undefined);
+/** Whether an edit changed where its row sits (its PLACE fields), whatever its `placedBy` says. */
+const placeChanged = (entity: RowEntity, d: RowDiff<Instanced>): boolean =>
+  kindOf(d) === "edited" && PLACE[entity].some((f) => !same((d.before as Content)[f], (d.after as Content)[f]));
+/**
+ * Whether undo cannot tell where a row goes back. A row it puts back, or moves back, among others (LOGGED) needs its
+ * identity, its `placedBy` and the change's number. An edit that changed the row's place needs `placedBy` on both sides
+ * whatever the entity: without them (picks and kit members recorded by 1825ed0 to 19e6b47) two absent values would read
+ * as "not moved", and undo would report success while leaving the row where the change put it (review of a50beea, B2).
+ * An edit that left the place alone needs neither.
+ */
+const placeUnknown = (entity: RowEntity, d: RowDiff<Instanced>, seq: number | undefined): boolean => {
+  if (d.before === null) return false;
+  if (placeChanged(entity, d) && (d.before.placedBy === undefined || d.after!.placedBy === undefined)) return true;
+  return LOGGED.has(entity) && (kindOf(d) !== "edited" || movedBy(d)) && (d.before.placedBy === undefined || d.before.identity === undefined || seq === undefined);
+};
 /** Each row set of a change, with the entity its rows are and how a row is keyed in messages. */
 const ROW_SETS: readonly { rows: keyof RowDiffSet; entity: RowEntity; key: (r: never) => string }[] = [
   { rows: "boards", entity: "board", key: boardRowKey }, { rows: "items", entity: "item", key: itemRowKey }, { rows: "saves", entity: "save", key: saveRowKey },
@@ -787,7 +800,9 @@ function planRevert(store: Store, change: StoreAgentChange): Plan {
         else if (moved && current.placedBy !== d.after.placedBy) add({ entity, id, code: "changed", message: `${label[entity]} ${id} was reordered after this change` });
         else if (!same(view(current), view(d.after))) add(stateConflict(entity, id, current, d.after));
       } else if (current !== null) add(stateConflict(entity, id, current, null));
-      if (placeUnknown(entity, d, change.seq)) add({ entity, id, code: "unsupported", message: UNSUPPORTED.place(entity, id) });
+      // A record that cannot say where the row goes cannot show it was undone already either. One that cannot say which
+      // row it is was refused for that above: one refusal per row.
+      if (placeUnknown(entity, d, change.seq)) { allBefore = false; if (!identityUnknown(d)) add({ entity, id, code: "unsupported", message: UNSUPPORTED.place(entity, id) }); }
     }
   };
   check("board", boards, boardRowKey, (r) => readBoardRow(store, r.id));
