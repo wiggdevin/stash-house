@@ -91,11 +91,13 @@ export interface ScriptProcesses { cli?: ProcessRecord; mcp?: ProcessRecord }
 /**
  * A records file as it is now:
  * - none: there is no file yet (its CLI has not recorded itself: the run is starting, or never started);
- * - recorded: exactly what a lane 8 CLI writes, atomically: a JSON object whose keys are `cli` alone, or `cli` and
- *   `mcp`, and nothing else (each record is checked again on its own; see ownershipOf);
+ * - recorded: exactly what a lane 8 CLI writes, atomically: a JSON object in the compact form JSON.stringify writes
+ *   (so no key appears twice), whose keys are `cli` alone, or `cli` and `mcp`, and nothing else (each record is checked
+ *   again on its own; see ownershipOf);
  * - malformed: any other file that exists ({}, a bare process record, a misspelled, missing or extra key, an `mcp`
- *   without its `cli`, not an object, not JSON, empty, unreadable). It is read as one record that cannot be proven,
- *   never as "nothing recorded", so a live process it may name can never make teardown look clean.
+ *   without its `cli`, a key given twice, not compact, not an object, not JSON, empty, unreadable). It is read as
+ *   one record that cannot be proven, never as "nothing recorded", so a live process it may name can never make
+ *   teardown look clean.
  */
 export type RecordsFile = { state: "none" } | { state: "malformed" } | { state: "recorded"; cli: unknown; mcp?: unknown; hasMcp: boolean };
 export function readRecords(files: ScriptFiles): RecordsFile {
@@ -104,6 +106,9 @@ export function readRecords(files: ScriptFiles): RecordsFile {
   let v: unknown;
   try { v = JSON.parse(text); } catch { return { state: "malformed" }; }
   if (v === null || typeof v !== "object" || Array.isArray(v)) return { state: "malformed" };
+  // Exactly the compact text a CLI writes (JSON.stringify of what it parses to), or nothing: JSON.parse keeps only the
+  // last of two equal keys, so a duplicate would drop a record (perhaps of a live process) before any check saw it.
+  if (JSON.stringify(v) !== text) return { state: "malformed" };
   const keys = Object.keys(v).sort().join(",");
   if (keys !== "cli" && keys !== "cli,mcp") return { state: "malformed" };
   const { cli, mcp } = v as { cli: unknown; mcp?: unknown };

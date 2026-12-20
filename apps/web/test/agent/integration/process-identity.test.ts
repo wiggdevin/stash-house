@@ -199,6 +199,12 @@ describe.each(["linux", "darwin"] as const)("records are checked before anything
       ["a misspelled cli key", { clii: cli, mcp }], ["a cli key in another case", { CLI: cli, mcp }], ["a server without its CLI", { mcp }],
       ["an exited CLI beside a misspelled server key", { cli: exited, mpc: mcp }], ["an extra key", { cli, mcp, note: "x" }],
       ["a records list", { records: [cli, mcp] }], ["a __proto__ key", `{"cli":${JSON.stringify(cli)},"__proto__":${JSON.stringify(mcp)}}`],
+      // JSON.parse keeps only the last of two equal keys, so a live process named first would vanish before any check.
+      ["two cli keys, the last of an exited CLI", `{"cli":${JSON.stringify(cli)},"cli":${JSON.stringify(exited)}}`],
+      ["two mcp keys, the last of an exited process", `{"cli":${JSON.stringify(cli)},"mcp":${JSON.stringify(mcp)},"mcp":${JSON.stringify({ ...exited, run: undefined })}}`],
+      // Not the compact form a CLI writes, whatever it holds.
+      ["indented", JSON.stringify({ cli, mcp }, null, 2)], ["followed by a newline", `${JSON.stringify({ cli, mcp })}\n`],
+      ["a key spelled with an escape", `{"\\u0063li":${JSON.stringify(cli)},"mcp":${JSON.stringify(mcp)}}`],
     ];
   };
   it.each(shapes(machine()).map(([name]) => name))("a records file that is %s is one unprovable entry: no probe, no signal, no clean stop", async (name) => {
@@ -212,6 +218,20 @@ describe.each(["linux", "darwin"] as const)("records are checked before anything
     guard.track(files, () => undefined);
     await expect(guard.stop(0, 0)).rejects.toThrow(`did not signal ${entry}: identity not proven`);
     expect([guard.leftovers(), probes, kills, procs.has(CLI) && procs.has(MCP)]).toEqual([[entry], [], [], true]);
+  });
+
+  it("duplicate keys never hide a live process: the first of two cli records is live, the last is gone", async () => {
+    // The review's case: live 42 named first, absent 43 last. Read as {cli: 43}, only 43 was probed and stop succeeded.
+    const procs = machine(), { sys, probes, kills } = fakeSystem(platform, procs);
+    procs.delete(MCP);
+    const live = { pid: CLI, start: startText(platform, procs.get(CLI)!) }, absent = { pid: MCP, start: startText(platform, { ppid: CLI, ticks: 5010, argv: [] }) };
+    const files = recordsFile(`{"cli":${JSON.stringify(live)},"cli":${JSON.stringify(absent)}}`);
+    const entry = `malformed records ${files.pids}`;
+    expect(states(files, sys)).toEqual([["file", "unknown"]]);
+    const guard = runGuard(() => [], () => ID, sys);
+    guard.track(files, () => undefined);
+    await expect(guard.stop(0, 0)).rejects.toThrow(`did not signal ${entry}: identity not proven`);
+    expect([guard.leftovers(), probes, kills, procs.has(CLI)]).toEqual([[entry], [], [], true]);
   });
 
   it("the shapes a CLI writes, {cli} and {cli, mcp}, are read as records", () => {
