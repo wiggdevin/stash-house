@@ -289,11 +289,11 @@ describe("navigate is acknowledged only once the browser is there", () => {
     expect(ack.ok).toBe(true);
   });
 
-  it("acks an already-current address as success", async () => {
+  it("acks an already-current address once Next has committed the push to it again", async () => {
     ackOk();
     nextAt("/b/board-1");
-    const ack = await run({ type: "navigate", href: "/b/board-1" }, { router: routerTo({ land: () => null }), navigationWaitMs: 0 });
-    expect(ack.ok).toBe(true);
+    const ack = await run({ type: "navigate", href: "/b/board-1" }, { router: routerTo({ delayMs: 30 }) });
+    expect(ack).toMatchObject({ ok: true, result: { navigated: "/b/board-1", location: "/b/board-1" } });
   });
 
   it("marks an older navigation as superseded when a newer one starts, and the newer one wins", async () => {
@@ -2170,23 +2170,22 @@ describe("a traversal to an entry a fragment link made, which Next ignores", () 
     expect(here()).toBe("/b/board-1");
   }, 10_000);
 
-  it("without the Navigation API, a close after the person's own back does not go back, since the entry before is unknown; a fragment link and a navigate after it stay", async () => {
+  it("without the Navigation API, a close after the person's own back to an item view does not go back: it shows the page that view's entry was opened over; a fragment link and a navigate after it stay", async () => {
     ackOk();
     nextAt("/b/board-1");
     const router = nextLikeRouter({ delayMs: 60, backDelayMs: 1300, ...showRoute });
     expect(await run({ type: "open_item", id: "it_1" }, { router }, "cmd_open_1")).toMatchObject({ ok: true });
     expect(await run({ type: "open_item", id: "it_2" }, { router }, "cmd_open_2")).toMatchObject({ ok: true });
-    // The person goes back to it_1's view, an entry Next made.
+    // The person goes back to it_1's view, an entry Next made, which was pushed over the board.
     window.history.back();
     await vi.waitFor(() => expect(itemShown("it_1")).toBe(true));
     expect(here()).toBe("/i/it_1");
-    expect(await run({ type: "close_modal" }, { router, origin: stoppedAtEnd() }, "cmd_close")).toMatchObject({
-      ok: false,
-      result: { reason: "modal_still_open", backUnverifiable: true, actual: "/i/it_1" },
-    });
+    expect(await run({ type: "close_modal" }, { router, origin: stoppedAtEnd() }, "cmd_close")).toMatchObject({ ok: true, result: { closed: true } });
     expect(router.back).not.toHaveBeenCalled();
-    // The person follows a link to a fragment of the item view; its entry takes the place of it_2's, so the number of
-    // entries stays the same.
+    expect(router.replace).toHaveBeenCalledWith("/b/board-1", { scroll: false });
+    expect(here()).toBe("/b/board-1");
+    expect(itemShown("it_1")).toBe(false);
+    // The person follows a link to a fragment of the board; a navigate after it lands and stays.
     window.location.hash = "person";
     await sleep(10);
     expect(await run({ type: "navigate", href: "/final" }, { router, origin: stoppedAtEnd() }, "cmd_final")).toMatchObject({ ok: true, result: { location: "/final" } });
