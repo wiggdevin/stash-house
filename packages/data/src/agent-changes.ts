@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { generateNKeysBetween } from "fractional-indexing";
 import {
   AGENT_CHANGE_ROWS_MAX, CanvasChromeConfigSchema, MADE_BOARD_ID, PICKS_MAX, STORE_CHANGE_ACTIONS, StashItemSchema, StoreAgentChangeSchema, boardRowKey, chromeRowKey, emptyRowDiffSet, itemRowKey,
@@ -679,6 +680,17 @@ const clip = (message: string): string => {
   const cut = message.slice(0, MESSAGE_MAX - 1);
   return `${/[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut}\u2026`;
 };
+/**
+ * The longest conflict id UndoConflictSchema takes. A kit membership or pick is named by its whole composite key, which
+ * can be longer: such an id keeps its start and ends in "…#" and 16 hex characters of the full key's SHA-256, so it still
+ * names one row and the refusal stays valid (review of 6fa1183, W3).
+ */
+const CONFLICT_ID_MAX = 400;
+function conflictId(id: string): string {
+  if (id.length <= CONFLICT_ID_MAX) return id;
+  const cut = id.slice(0, CONFLICT_ID_MAX - 18), hash = createHash("sha256").update(id).digest("hex").slice(0, 16);
+  return `${/[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut}\u2026#${hash}`;
+}
 const USER_ITEM_ID = /^u_[0-9a-f]{32}$/;
 const label: Record<RowEntity, string> = { board: "board", item: "item", save: "save", membership: "kit membership", pick: "canvas pick", chrome: "toolbar config" };
 
@@ -806,7 +818,7 @@ export function putBackEvidenceProblem(raw: unknown): string | null {
   if (change.parentBoards === undefined) { const d = change.rows.boards.find(putsParentBack); if (d) return UNSUPPORTED.parent(d.before!.id); }
   if (change.memberItems === undefined) {
     const d = change.rows.memberships.find((m) => putsMembershipBack(m) && userItemsOf(m.before!).length > 0);
-    if (d) return UNSUPPORTED.member(membershipRowKey(d.before!).replaceAll("\u0000", "/"));
+    if (d) return UNSUPPORTED.member(conflictId(membershipRowKey(d.before!).replaceAll("\u0000", "/")));
   }
   return null;
 }
@@ -819,7 +831,7 @@ function stateConflict(entity: RowEntity, id: string, current: unknown, after: u
 
 function planRevert(store: Store, change: StoreAgentChange): Plan {
   store.ensureAgentFirstTables();
-  const conflicts: UndoConflict[] = [], add = (c: UndoConflict) => { if (conflicts.length < CONFLICT_MAX) conflicts.push({ ...c, message: clip(c.message) }); };
+  const conflicts: UndoConflict[] = [], add = (c: UndoConflict) => { if (conflicts.length < CONFLICT_MAX) conflicts.push({ ...c, id: conflictId(c.id), message: clip(c.message) }); };
   /**
    * What depends on each item and board the revert deletes, as tagged rows with their identities (`dependents`, for
    * revertAgentChangeWithPutBack to record). `since` keeps only those not in the change's `knownDependents`: a put-back

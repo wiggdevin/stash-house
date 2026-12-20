@@ -1,5 +1,6 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { CreateItemInputSchema, type StoreAgentChange } from "@stash/schema";
+import { CreateItemInputSchema, UndoOutcomeSchema, type StoreAgentChange } from "@stash/schema";
 import { CREATE_INPUTS } from "@stash/schema/fixtures";
 import {
   UndoConflictError, buildUserItem, checkAgentChangeRevert, deleteItemWithChange, putBackEvidenceProblem, readBoardRow, revertAgentChange,
@@ -7,7 +8,7 @@ import {
 } from "../src/index";
 import { fixtureStore, type FixtureStore } from "./fixture-store";
 
-/** The review of 6fa1183 (PR #13): warning W2, failing on 6fa1183. */
+/** The review of 6fa1183 (PR #13): warnings W2 and W3, each failing on 6fa1183. */
 const refusal = (fn: () => unknown): { entity: string; id: string; code: string; message: string }[] => {
   try { fn(); } catch (e) { if (e instanceof UndoConflictError) return e.conflicts; throw e; }
   return [];
@@ -92,5 +93,23 @@ describe("W2: undo puts a kit membership back only between the item instances it
     const conflicts = refusal(() => revertAgentChange(s, older as StoreAgentChange));
     expect(conflicts.map((x) => [x.entity, x.code])).toEqual([["membership", "unsupported"]]);
     expect(putBackEvidenceProblem(older)).toBe(conflicts[0]!.message);
+  });
+});
+
+describe("W3: a conflict on a long composite key still fits its response schema", () => {
+  it("names a membership whose key is over 400 characters by a bounded id ending in the key's hash", () => {
+    const s = fixtureStore(), kit = "k".repeat(200), part = "p".repeat(200), member = userItem(s, "Member");
+    s.addMembership({ kitId: kit, itemId: member, part, role: "member" });
+    const item = s.getItem(member)!, { change } = deleteItemWithChange(s, member)!;
+    s.putItem(item);
+    s.addMembership({ kitId: kit, itemId: member, part, role: "member" });
+    const conflicts = checkAgentChangeRevert(s, change);
+    expect(UndoOutcomeSchema.safeParse({ ok: false, conflicts }).success).toBe(true);
+    const key = `${kit}\u0000${member}\u0000${part}`, occupied = conflicts.find((c) => c.entity === "membership" && c.code === "occupied")!;
+    expect(key.length).toBeGreaterThan(400);
+    expect(occupied.id.length).toBe(400);
+    expect(occupied.id).toBe(`${key.slice(0, 382)}\u2026#${createHash("sha256").update(key).digest("hex").slice(0, 16)}`);
+    expect(Math.max(...conflicts.map((c) => c.id.length))).toBeLessThanOrEqual(400);
+    expect(refusal(() => revertAgentChange(s, change)).map((c) => c.id)).toEqual(conflicts.map((c) => c.id));
   });
 });
