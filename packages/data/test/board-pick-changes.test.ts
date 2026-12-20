@@ -1,15 +1,15 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { CreateItemInputSchema, type ComponentArtifact, type StoreAgentChange } from "@stash/schema";
 import { CREATE_INPUTS } from "@stash/schema/fixtures";
 import {
-  ComponentStore, PickStore, Store, StoreAccessError, UndoConflictError, buildUserItem, checkAgentChangeRevert, createBoardWithChange,
+  ComponentStore, PickStore, Store, StoreAccessError, UndoConflictError, buildUserItem, checkAgentChangeRevert, createBoardWithChange, deleteItemWithChange,
   duplicateBoardWithChange, readBoardRow, readCanvasPickRows, readChangeRows, reorderBoardsWithChange, revertAgentChange, updateBoardWithChange,
   updatePicksWithChange,
 } from "../src/index";
 import { fixtureMember, fixtureStore, type FixtureStore } from "./fixture-store";
 
 const mode = process.env.STASH_AUTH_MODE;
-afterEach(() => { if (mode === undefined) delete process.env.STASH_AUTH_MODE; else process.env.STASH_AUTH_MODE = mode; });
+afterEach(() => { vi.useRealTimers(); if (mode === undefined) delete process.env.STASH_AUTH_MODE; else process.env.STASH_AUTH_MODE = mode; });
 
 /** Every row of every table these undos can touch, exactly as stored. */
 function tables(s: FixtureStore) {
@@ -207,6 +207,113 @@ describe("readChangeRows", () => {
     expect(now.boards[0]!.title).toBe("Renamed");
     expect(now.saves).toEqual([null, second]);
     expect([now.items, now.memberships, now.picks, now.chromes]).toEqual([[], [], [], []]);
+  });
+});
+
+describe("where a created board or pick sits does not count", () => {
+  it("undoes a created or duplicated board after a reorder only renumbered it", () => {
+    const s = fixtureStore(), a = s.createBoard({ title: "A" }), b = s.createBoard({ title: "B" });
+    s.deleteBoard(a.id); // B keeps ord 1, so the next board gets 2
+    const { board: x, change } = createBoardWithChange(s, { title: "X" });
+    s.reorderBoards([b.id, x.id]); // same order, renumbered 0 and 1
+    expect(readBoardRow(s, x.id)!.ord).toBe(1);
+    expect(checkAgentChangeRevert(s, change)).toEqual([]);
+    revertAgentChange(s, change);
+    expect(readBoardRow(s, x.id)).toBeNull();
+
+    s.addSaves(b.id, ["lib_00"]);
+    const dup = duplicateBoardWithChange(s, b.id, {});
+    s.reorderBoards([dup.boardId, b.id]);
+    expect(checkAgentChangeRevert(s, dup.change)).toEqual([]);
+    revertAgentChange(s, dup.change);
+    expect(readBoardRow(s, dup.boardId)).toBeNull();
+  });
+
+  it("undoes an added pick after a reorder only renumbered it", () => {
+    const s = fixtureStore(), a = userItem(s, "A"), b = userItem(s, "B"), c = userItem(s, "C");
+    s.registerCanvas("cv1", "Canvas");
+    new PickStore(s).add("cv1", { itemId: a });
+    new PickStore(s).add("cv1", { itemId: b });
+    new PickStore(s).remove("cv1", a); // B keeps ord 1
+    const { change } = updatePicksWithChange(s, "cv1", (p) => p.add({ itemId: c }));
+    new PickStore(s).reorder("cv1", [{ itemId: b }, { itemId: c }]); // same order, renumbered
+    expect(checkAgentChangeRevert(s, change)).toEqual([]);
+    revertAgentChange(s, change);
+    expect(new PickStore(s).list("cv1").map((p) => p.itemId)).toEqual([b]);
+  });
+});
+
+describe("picks an undo puts back stay together", () => {
+  const order = (s: FixtureStore) => new PickStore(s).list("cv1").map((p) => p.itemId);
+  function canvasOf(s: FixtureStore, n: number) {
+    s.registerCanvas("cv1", "Canvas");
+    return Array.from({ length: n }, (_, i) => { const id = userItem(s, `P${i}`); new PickStore(s).add("cv1", { itemId: id }); return id; });
+  }
+
+  it("puts cleared picks back before a pick added since, also when all of it happened in one millisecond", () => {
+    for (const oneMillisecond of [false, true]) {
+      if (oneMillisecond) { vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date("2026-12-19T12:00:00.000Z")); }
+      const s = fixtureStore(), [a, b] = canvasOf(s, 2), c = userItem(s, "C");
+      const { change } = updatePicksWithChange(s, "cv1", (p) => p.clear());
+      new PickStore(s).add("cv1", { itemId: c }); // gets ord 0, the cleared A's
+      revertAgentChange(s, change);
+      expect(order(s)).toEqual([a, b, c]);
+      expect(new PickStore(s).list("cv1").map((p) => p.ord)).toEqual([0, 1, 2]);
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not let a pick added since fall between picks a reorder undo moves back", () => {
+    const s = fixtureStore(), [a, x, y, b] = canvasOf(s, 4), d = userItem(s, "D");
+    new PickStore(s).remove("cv1", x!);
+    new PickStore(s).remove("cv1", y!); // A 0, B 3
+    const { change } = updatePicksWithChange(s, "cv1", (p) => p.reorder([{ itemId: b! }, { itemId: a! }])); // B 0, A 1
+    new PickStore(s).add("cv1", { itemId: d }); // D 2
+    revertAgentChange(s, change); // A and B go back to 0 and 3
+    expect(order(s)).toEqual([a, b, d]);
+  });
+
+  it("keeps a pick that was there all along between the restored ones, and writes no other pick", () => {
+    const s = fixtureStore(), [a, u, b] = canvasOf(s, 3);
+    const before = tables(s).picks;
+    const { change } = updatePicksWithChange(s, "cv1", (p) => { p.remove(a!); p.remove(b!); });
+    revertAgentChange(s, change);
+    expect(order(s)).toEqual([a, u, b]);
+    expect(tables(s).picks).toEqual(before);
+  });
+});
+
+describe("an item put back lists only boards that are there", () => {
+  it("refuses to put back an item listing a board an undo deleted since, and keeps one already gone at commit", () => {
+    const s = fixtureStore(), { board: x, change: created } = createBoardWithChange(s, { title: "X" });
+    const item = s.getItem(userItem(s, "Lists X"))!;
+    s.putItem({ ...item, boards: [x.id] });
+    const { change: removed } = deleteItemWithChange(s, item.id)!;
+    revertAgentChange(s, created); // the item is gone, so nothing lists X: undo deletes it
+    refused(s, removed, [["item", item.id, "dependency_missing"]]);
+    expect(conflictsOf(() => revertAgentChange(s, removed)).map((c) => c.message)).toEqual([`board ${x.id} that item ${item.id} lists is gone`]);
+
+    const y = s.createBoard({ title: "Y" }), other = s.getItem(userItem(s, "Lists Y"))!;
+    s.putItem({ ...other, boards: [y.id] });
+    s.deleteBoard(y.id); // a person deletes Y; the item still lists it
+    const { change } = deleteItemWithChange(s, other.id)!;
+    expect(change.missingBoards).toEqual([y.id]);
+    revertAgentChange(s, change);
+    expect(s.getItem(other.id)!.boards).toEqual([y.id]);
+  });
+});
+
+describe("updatePicksWithChange writes only while write runs", () => {
+  it("refuses an async write and a write kept for later, writing nothing", async () => {
+    const s = fixtureStore(), a = userItem(s, "A"), b = userItem(s, "B");
+    s.registerCanvas("cv1", "Canvas");
+    const before = tables(s);
+    expect(() => updatePicksWithChange(s, "cv1", async (p) => { p.add({ itemId: a }); await Promise.resolve(); p.add({ itemId: b }); })).toThrow(TypeError);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(tables(s)).toEqual(before);
+    const { result: kept } = updatePicksWithChange(s, "cv1", (p) => p);
+    expect(() => kept.add({ itemId: a })).toThrow(/only valid while write runs/);
+    expect(tables(s)).toEqual(before);
   });
 });
 
