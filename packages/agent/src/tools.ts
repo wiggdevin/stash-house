@@ -25,6 +25,7 @@ import { isOutsideAgent, isOwnerAutonomous, runWithCanvasCap } from "./room";
 import { notViewed, notViewedFields, recordSeen, resolvedSelection, viewable } from "./seen";
 import { reportFriction, withTelemetry, type ToolLog } from "./telemetry";
 import { UNTRUSTED_PREFIX, untrusted } from "./untrusted";
+import { withWriteMarks } from "./write-marks";
 import * as workspaceTools from "./workspace-tools";
 
 export { MAX_VIEW_CALLS, mediaOut, refundMakerBudget, takeMakerBudget, ToolError, UNTRUSTED_PREFIX, untrusted };
@@ -573,7 +574,8 @@ async function removeNodesRecorded(ctx: ToolContext, doc: Doc, nodeIds: string[]
   return result(now.dry, true);
 }
 
-export const TOOL_HANDLERS: ToolHandlers = withTelemetry({
+// each call keeps its own write marks, so its sync confirmation is read against its own writes (write-marks.ts)
+export const TOOL_HANDLERS: ToolHandlers = withWriteMarks(withTelemetry({
   report_friction: reportFriction,
   async search_library(ctx, input) {
     if (input.similarTo !== undefined) return similarTo(ctx, input.similarTo, input.limit);
@@ -799,7 +801,12 @@ export const TOOL_HANDLERS: ToolHandlers = withTelemetry({
     const doc = needCanvas(ctx), early = ctx.config.maxRemovals - ctx.budget.removals;
     // refused at once when the budget, counting removals still waiting on their undo record, cannot cover the ids
     if (input.nodeIds.length > early) throw new ToolError(removalLimit(ctx, early));
-    return inCanvasOrder(doc, () => removeNodesRecorded(ctx, doc, input.nodeIds));
+    // a removal that waited behind another may find the copy reloaded (that one was refused): it removes from the copy
+    // the server gave, never the dropped one
+    return inCanvasOrder(doc, async (waited) => {
+      if (waited) await ctx.ready?.();
+      return removeNodesRecorded(ctx, needCanvas(ctx), input.nodeIds);
+    });
   },
   async get_card(ctx, input) {
     const doc = needCanvas(ctx), card = getCard(doc, input.nodeId);
@@ -952,7 +959,7 @@ export const TOOL_HANDLERS: ToolHandlers = withTelemetry({
     return { job: jobOut(job), ...placeholderNote(job) };
   },
   ...makerCanvas.handlers, ...makerLibrary.handlers, ...makerBrand.handlers, ...makerSite.handlers, ...makerClip.handlers, ...makerWeb.handlers, ...makerStoryboard.handlers, ...makerApp.handlers, ...makerMotion.handlers, ...workspaceTools.handlers,
-});
+}));
 
 export const TOOL_DESCRIPTIONS: Record<AgentToolName, string> = {
   report_friction: frictionInstructions,

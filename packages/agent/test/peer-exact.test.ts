@@ -5,6 +5,7 @@ import { messageYjsSyncStep1, messageYjsSyncStep2, messageYjsUpdate } from "y-pr
 import * as Y from "yjs";
 import { CanvasWriteRefused } from "../src/errors";
 import { CanvasPeer, STALE_REMOVAL_REASON } from "../src/peer";
+import { withWriteMarks } from "../src/write-marks";
 
 // The agent's canvas peer asks for exact removals, sends one only as its own update message on a live connection, and
 // when the server refuses a write, or the connection drops before an exact removal is confirmed, it stops: it never
@@ -229,5 +230,56 @@ it("stops at once on a removal made while the connection is down, so it never go
     for (const u of second.updates) Y.applyUpdate(server, u.update);
     expect(ops.listItemNodes(server).map((n) => n.id)).toEqual([a]);
     expect(ops.listItemNodes(peer.doc).map((n) => n.id)).toEqual([a]);
+  } finally { peer.close(); server.destroy(); }
+});
+
+/** The server stores every update the agent sent on `socket`, as a server that never answered would have. */
+const storeSent = (server: Y.Doc, socket: MockSocket) => { for (const u of socket.updates) Y.applyUpdate(server, u.update); };
+
+it("confirms a write against the clock it reached when its confirmation was asked for: a later write that never left does not turn a stored one into a failure", async () => {
+  vi.stubGlobal("WebSocket", MockSocket);
+  const server = new Y.Doc(), a = ops.placeItem(server, { itemId: "a", itemKind: "image", x: 0, y: 0 }, LOCAL);
+  const peer = await openPeer(server, 0);
+  try {
+    const first = MockSocket.sockets[0]!, copy = peer.doc;
+    remove(copy, [a], "agent:test"); // sent, and stored; its acknowledgement never arrives
+    const stored = peer.flush(copy);
+    first.readyState = 3; // the socket is closing: a write now is never sent
+    const late = ops.placeItem(copy, { itemId: "late", itemKind: "image", x: 900, y: 0 }, "agent:test");
+    const lost = peer.flush(copy);
+    storeSent(server, first);
+    first.close();
+
+    const ready = peer.ready();
+    await openPeerSocket(1, server);
+    await ready;
+    await expect(stored).resolves.toBeUndefined(); // the removal is on the server
+    await expect(lost).rejects.toThrow(/^the change did not reach the canvas: the connection to the canvas dropped before the sync server confirmed a removal; /);
+    expect(ops.listItemNodes(peer.doc).map((n) => n.id)).toEqual([]);
+    expect(ops.listItemNodes(peer.doc).some((n) => n.id === late)).toBe(false);
+  } finally { peer.close(); server.destroy(); }
+});
+
+it("confirms a tool call's writes against its own write mark, also when another call wrote the same copy while it waited", async () => {
+  vi.stubGlobal("WebSocket", MockSocket);
+  const server = new Y.Doc(), a = ops.placeItem(server, { itemId: "a", itemKind: "image", x: 0, y: 0 }, LOCAL);
+  const peer = await openPeer(server, 0);
+  try {
+    const first = MockSocket.sockets[0]!, copy = peer.doc;
+    let go = () => {};
+    const gate = new Promise<void>((r) => { go = r; });
+    // a tool call removes a, then waits (on the web API, say) before it asks for its confirmation
+    const { run } = withWriteMarks({ run: async () => { remove(copy, [a], "agent:test"); await gate; return peer.flush(copy); } });
+    const stored = run();
+    first.readyState = 3;
+    ops.placeItem(copy, { itemId: "late", itemKind: "image", x: 900, y: 0 }, "agent:test"); // another call's write, never sent
+    go();
+    storeSent(server, first);
+    first.close();
+
+    const ready = peer.ready();
+    await openPeerSocket(1, server);
+    await ready;
+    await expect(stored).resolves.toBeUndefined();
   } finally { peer.close(); server.destroy(); }
 });

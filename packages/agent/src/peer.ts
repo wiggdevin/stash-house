@@ -3,6 +3,7 @@ import { canvasDocName, createCanvasDoc, parseDocumentName, UPDATE_REFUSED_REASO
 import * as Y from "yjs";
 import { carryCanvasOrder } from "./canvas-order";
 import { CanvasWriteRefused, ToolError } from "./errors";
+import { noteWrite, writeMark } from "./write-marks";
 
 type ProviderEvent = "synced" | "unsyncedChanges" | "authenticationFailed";
 const OBSERVE_QUERY = "?stash_access=observe", GRANT_TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
@@ -40,7 +41,10 @@ class CanvasProvider extends HocuspocusProvider {
   get socketOpen(): boolean { return this.configuration.websocketProvider.webSocket?.readyState === WebSocket.OPEN; }
   override send(message: ConstructableOutgoingMessage, args: unknown): void { if (this.socketOpen) super.send(message, args); }
   override documentUpdateHandler(update: Uint8Array, origin: unknown, _doc?: Y.Doc, tr?: Y.Transaction): void {
-    const removal = origin !== this && !!tr && removesEntry(tr);
+    if (origin === this) return super.documentUpdateHandler(update, origin);
+    // how far the running tool call's writes took this copy, sent or not: its confirmation is read against that
+    noteWrite(this.document, ownClock(this.document, this.document.clientID));
+    const removal = !!tr && removesEntry(tr);
     if (!this.isAuthenticated || !this.socketOpen) { if (removal) this.onRemoval?.(false); return; }
     if (removal) {
       this.onRemoval?.(true);
@@ -199,19 +203,21 @@ export class CanvasPeer {
     });
   }
   /**
-   * Waits until the sync server holds every change made in `written`, a copy of the canvas this peer gave out. While
-   * that copy is current and nothing is refused, this is flush(). When a reload replaced it, or the server refuses a
-   * write while this waits, the answer is read from the reloaded copy, which came from the server: everything `written`
-   * wrote under its own client id is there, or this rejects with CanvasWriteRefused and none of it reached the canvas
-   * after all. A call that kept a copy across a reload, and wrote to it, thus never reports a write that went nowhere.
+   * Waits until the sync server holds what the running tool call wrote in `written`, a copy of the canvas this peer gave
+   * out. While that copy is current and nothing is refused, this is flush(). When a reload replaced it, or the server
+   * refuses a write while this waits, the answer is read from the reloaded copy, which came from the server: the call's
+   * writes under the copy's own client id are there, or this rejects with CanvasWriteRefused and they never reached the
+   * canvas. A call that kept a copy across a reload, and wrote to it, thus never reports a write that went nowhere.
+   * What the call wrote is fixed before anything is awaited: its write mark (write-marks.ts), or outside a tool call
+   * the copy's clock now. A later write to the same copy, refused or never sent, does not change the verdict on it.
    */
   private async confirm(written: Y.Doc): Promise<void> {
     if (this.observe) throw new ToolError("an observer cannot write to the canvas");
+    const own = writeMark(written) ?? ownClock(written, written.clientID);
     if (written === this.current.doc && !this.broken) {
       try { return await this.flush(); } catch (e) { if (!(e instanceof CanvasWriteRefused)) throw e; }
     }
     const reason = this.retired.get(written) ?? (written === this.current.doc ? this.broken?.reason ?? LOST : undefined);
-    const own = ownClock(written, written.clientID);
     await this.ready();
     // a reloaded copy is a new Yjs client, so the old copy's id counts only what the server stored from it
     if (reason !== undefined && ownClock(this.current.doc, written.clientID) >= own) return;
