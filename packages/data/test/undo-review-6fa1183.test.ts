@@ -113,3 +113,32 @@ describe("W3: a conflict on a long composite key still fits its response schema"
     expect(refusal(() => revertAgentChange(s, change)).map((c) => c.id)).toEqual(conflicts.map((c) => c.id));
   });
 });
+
+describe("review of 029034c, W3: a kit made under an explicit id is guarded like a generated one", () => {
+  function removed() {
+    const s = fixtureStore(), kit = userItem(s, "Kit", "custom-kit"), member = userItem(s, "Member");
+    s.addMembership({ kitId: kit, itemId: member, part: null, role: "member" });
+    const { change } = deleteItemWithChange(s, member)!;
+    return { s, kit, member, change };
+  }
+
+  it("records the explicit-id kit's instance and refuses once it was deleted and made again under that id", () => {
+    const { s, kit, member, change } = removed();
+    expect(kit).toBe("custom-kit");
+    expect(change.memberItems?.map((i) => i.id)).toEqual([kit, member].sort());
+    s.deleteItem(kit);
+    userItem(s, "Another kit", kit);
+    const was = tables(s);
+    expect(checkAgentChangeRevert(s, change).map((c) => [c.entity, c.code])).toEqual([["membership", "dependency_missing"]]);
+    expect(refusal(() => revertAgentChange(s, change)).map((x) => [x.entity, x.code])).toEqual([["membership", "dependency_missing"]]);
+    expect(refusal(() => revertAgentChangeWithPutBack(s, change)).map((x) => x.code)).toEqual(["dependency_missing"]);
+    expect(tables(s)).toEqual(was);
+  });
+
+  it("puts the membership back while the explicit-id kit is the same instance", () => {
+    const { s, kit, member, change } = removed();
+    expect(checkAgentChangeRevert(s, change)).toEqual([]);
+    revertAgentChange(s, change);
+    expect(s.db.prepare("SELECT kit_id, item_id FROM memberships").all()).toEqual([{ kit_id: kit, item_id: member }]);
+  });
+});

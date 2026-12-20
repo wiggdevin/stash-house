@@ -249,7 +249,13 @@ function saveBoardsOf(store: Store, rows: RowDiffSet): SaveBoard[] | undefined {
 const putsParentBack = (d: RowDiff<BoardRowSnapshot>): boolean => d.before !== null && !!d.before.parentId && writesAny(written("board", d), "parentId");
 /** A kit membership the undo puts back (not one it only edits): its user items must be the instances it had. */
 const putsMembershipBack = (d: RowDiff<MembershipRowSnapshot>): boolean => d.before !== null && kindOf(d) !== "edited";
-const userItemsOf = (m: MembershipRowSnapshot): string[] => [m.kitId, m.itemId].filter((id) => USER_ITEM_ID.test(id));
+/**
+ * The kit and member of a membership that are user items: a generated id (u_<hex>), or any id `isRow` knows as a
+ * stored or snapshotted item row, since a user item may be made under an explicit id (review of 029034c, W3). Library
+ * references have no item row.
+ */
+const userItemsOf = (m: MembershipRowSnapshot, isRow: (id: string) => boolean = () => false): string[] =>
+  [m.kitId, m.itemId].filter((id) => USER_ITEM_ID.test(id) || isRow(id));
 /** Each id's identity: the one `recorded` (a row the change itself removed or wrote) or the row's as it is now. */
 function instancesOf(ids: string[], recorded: Map<string, string | undefined>, now: (id: string) => string | undefined): SaveBoard[] | undefined {
   if (!ids.length) return undefined;
@@ -263,9 +269,11 @@ const parentBoardsOf = (store: Store, rows: RowDiffSet): SaveBoard[] | undefined
   rows.boards.filter(putsParentBack).map((d) => d.before!.parentId!),
   new Map(rows.boards.filter((d) => d.before !== null).map((d) => [d.before!.id, d.before!.identity])), (id) => readBoardRow(store, id)?.identity);
 /** The item instance each user kit or member of a membership the undo puts back had at commit (review of 6fa1183, W2). */
-const memberItemsOf = (store: Store, rows: RowDiffSet): SaveBoard[] | undefined => instancesOf(
-  rows.memberships.filter(putsMembershipBack).flatMap((d) => userItemsOf(d.before!)),
-  new Map(rows.items.filter((d) => d.before !== null).map((d) => [d.before!.id, d.before!.identity])), (id) => readItemRow(store, id)?.identity);
+function memberItemsOf(store: Store, rows: RowDiffSet): SaveBoard[] | undefined {
+  const recorded = new Map(rows.items.filter((d) => d.before !== null).map((d) => [d.before!.id, d.before!.identity]));
+  const isRow = (id: string) => recorded.has(id) || readItemRow(store, id) !== null;
+  return instancesOf(rows.memberships.filter(putsMembershipBack).flatMap((d) => userItemsOf(d.before!, isRow)), recorded, (id) => readItemRow(store, id)?.identity);
+}
 /** How many times a canvas was put back after a soft delete (Store.restoreCanvas counts each one). */
 function canvasRestores(store: Store, canvasId: string): number {
   store.ensureAgentFirstTables();
@@ -817,7 +825,8 @@ export function putBackEvidenceProblem(raw: unknown): string | null {
   if (change.saveBoards === undefined) { const d = change.rows.saves.find(putsSaveOnBoard); if (d) return UNSUPPORTED.board(d.before!.id); }
   if (change.parentBoards === undefined) { const d = change.rows.boards.find(putsParentBack); if (d) return UNSUPPORTED.parent(d.before!.id); }
   if (change.memberItems === undefined) {
-    const d = change.rows.memberships.find((m) => putsMembershipBack(m) && userItemsOf(m.before!).length > 0);
+    const snapshotted = new Set(change.rows.items.filter((d) => d.before !== null).map((d) => d.before!.id));
+    const d = change.rows.memberships.find((m) => putsMembershipBack(m) && userItemsOf(m.before!, (id) => snapshotted.has(id)).length > 0);
     if (d) return UNSUPPORTED.member(conflictId(membershipRowKey(d.before!).replaceAll("\u0000", "/")));
   }
   return null;
@@ -1057,7 +1066,8 @@ function planRevert(store: Store, change: StoreAgentChange): Plan {
     if (!itemExistsAfter(b.kitId) || !itemExistsAfter(b.itemId)) { add({ entity: "membership", id, code: "dependency_missing", message: `kit ${b.kitId} or member ${b.itemId} is gone` }); continue; }
     // Its user kit and member must be the instances they were at commit, or the ones this undo puts back (review of
     // 6fa1183, W2). Ones already gone at commit are put back as the reference stood.
-    const refs = userItemsOf(b).filter((ref) => !missingBefore.has(ref));
+    const isRow = (ref: string) => memberItemIdentity.has(ref) || itemsBackIdentity.has(ref) || readItemRow(store, ref) !== null;
+    const refs = userItemsOf(b, isRow).filter((ref) => !missingBefore.has(ref));
     if (!refs.length) continue;
     if (change.memberItems === undefined) { add({ entity: "membership", id, code: "unsupported", message: UNSUPPORTED.member(id) }); continue; }
     const replaced = refs.filter((ref) => {
