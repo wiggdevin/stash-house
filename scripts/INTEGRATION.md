@@ -58,7 +58,8 @@ behaviour:
   `expired` although the modal closed. The bridge now takes in that popstate first.
 - The bridge fails a command as soon as the person's own navigation lands in place of its
   push (`superseded`, `push: "dropped"`) instead of waiting out the ~6 s verify time. A push
-  Next commits elsewhere without a navigation of the person's (an app redirect) still waits.
+  Next commits elsewhere without a navigation of the person's still waits (but see the review
+  of 97cc558 for server redirects).
 - The review of 029034c (three warnings), each with a test that fails without the fix: the
   early failure counts only proof that the person replaced the push (a back or forward of
   theirs, or a request after their input to the address Next committed), so redirects keep
@@ -69,3 +70,14 @@ behaviour:
   apps/web, apps/sync) one after another, after the others run in parallel: under
   `pnpm -r test` they raced for ports 5540-5545 and the full-library check failed with
   "isolated test ports unavailable". `reserveTestPort` now waits 90 s instead of 30 s.
+- The review of 97cc558 (four navigation warnings) and the Chromium recheck at 97cc558 (two
+  more), each with a test that fails on 97cc558. Proof of the person's navigation is now only
+  a trusted press that starts one: a primary click without modifiers, or Enter or Space, on a
+  same-origin link in this tab, or a GET form submit, bound to the first navigation request
+  to that address after the push (the press may come before it). Bare keys, clicks on other
+  controls, hotkeys and every script-dispatched event (the bridge's and the canvas's preview
+  input) count for nothing, so such cases keep the slow answer. Expiry outranks a newer
+  command. A push the server redirects lands at the redirect's address, and one whose page
+  replaces its own address on the same path has landed too: both ack `ok` at once with the
+  real location. The person's back or forward drops a pending push as it starts, not when
+  Next commits the restore.
