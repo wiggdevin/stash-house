@@ -3,7 +3,8 @@ import { createDecoder, readVarString, readVarUint } from "lib0/decoding";
 import * as Y from "yjs";
 import {
   EXACT_BASE_PREFIX, EXACT_PARAM, EXACT_REFUSED_CODE, EXACT_REMOVALS, EXACT_RESTORES, RESTORE_REFUSED_REASON, STALE_REMOVAL_REASON,
-  exactConfirmedMessage, initDoc, readExactBase, refitStaleGroups, staleGroupsAfterUpdate, updateProblem, parseDocumentName, UPDATE_REFUSED_REASON,
+  exactConfirmedMessage, initDoc, readExactBase, readRestoreBasis, refitStaleGroups, RESTORE_BASIS_KEY, staleGroupsAfterUpdate, updateProblem,
+  parseDocumentName, UPDATE_REFUSED_REASON,
   type DocumentIdentity, type ExactWrites, type LayerSourceItem,
 } from "@stash/doc";
 import { openPlaceProblem, readRemoteOpen, type RemoteOpen, type StoreScope } from "@stash/schema";
@@ -174,12 +175,15 @@ function unresolved(doc: Y.Doc, decoded: Decoded): boolean {
   return false;
 }
 /**
- * The canvas entry the update sets at a key whose live node here it does not build on (its struct's origin is not that
- * node), or null. Two peers that fill one key at once, such as two agents placing into one stable slot, each write it as
- * empty, and Yjs keeps the higher client id's node and hides the other one without any deletion its writer made. A
- * value set at a used key is encoded with its origin only, so the key is read through the origin.
+ * The canvas key the update sets without building on its latest value here (its struct's origin is not that value), and
+ * whether that value is a live node, or null. Two peers that fill one key at once, such as two agents placing into one
+ * stable slot, each write it as empty, and Yjs keeps the higher client id's node and hides the other one without any
+ * deletion its writer made. The latest value counts when it is a removed node too: a writer that never saw a slot filled
+ * and emptied again would fill it again (or, with the lower client id, have its write stored and hidden at once). A
+ * restore or a placement made after the removal holds that removed node and builds on it. A value set at a used key is
+ * encoded with its origin only, so the key is read through the origin.
  */
-function shadowedEntry(doc: Y.Doc, decoded: Decoded): string | null {
+function shadowedEntry(doc: Y.Doc, decoded: Decoded): { entry: string; live: boolean } | null {
   for (const s of decoded.structs) {
     if (!(s instanceof Y.Item)) continue;
     let at: { name: RootName; key: string } | null = null;
@@ -189,9 +193,10 @@ function shadowedEntry(doc: Y.Doc, decoded: Decoded): string | null {
       if (place && place.path.length === 0) at = place;
     }
     const current = at ? doc.getMap(at.name)._map.get(at.key) : undefined;
-    if (!at || !current || current.deleted) continue;
+    if (!at || !current) continue;
     const o = s.origin;
-    if (!o || o.client !== current.id.client || o.clock < current.id.clock || o.clock >= current.id.clock + current.length) return `${at.name}/${at.key}`;
+    if (!o || o.client !== current.id.client || o.clock < current.id.clock || o.clock >= current.id.clock + current.length)
+      return { entry: `${at.name}/${at.key}`, live: !current.deleted };
   }
   return null;
 }
@@ -331,21 +336,35 @@ const parentOf = (doc: Y.Doc, id: string): string | null => {
 
 /** A node or group removed from a loaded canvas: its entry and the parents it sat in then (its parent first). */
 interface Removal { entry: string; id: string; chain: string[] }
-const MAX_REMOVALS = 20_000;
+const MAX_REMOVALS = 20_000, MAX_PARENT_CHANGES = 20_000;
 /**
  * The nodes and groups removed from a canvas while this server held it loaded, by the Yjs id of the removed map, with
  * the parents each sat in. Yjs drops a removed map's values, so this is how the server knows that a removed node lay
  * under a node an exact write depends on. Kept in memory from load, at most MAX_REMOVALS (the oldest go first). A
  * removal it does not hold (made before the canvas loaded here) is taken as one the write depends on.
+ *
+ * It also keeps, by the Yjs id of the replaced value, the `parentId` a live node had before a peer changed it: where a
+ * node sat before it left a group or a frame. Yjs drops a replaced value's content too. At most MAX_PARENT_CHANGES.
  */
 export class CanvasHistory {
   private readonly removals = new Map<string, Removal>();
+  private readonly parents = new Map<string, unknown>();
   constructor(doc: Y.Doc) {
     for (const name of ROOTS) doc.getMap(name); // named now, so a removed value's parent is the map rootName compares
     doc.on("afterTransaction", (tr: Y.Transaction) => this.note(doc, tr));
   }
   private note(doc: Y.Doc, tr: Y.Transaction): void {
     Y.iterateDeletedStructs(tr, tr.deleteSet, (s) => {
+      if (s instanceof Y.Item && s.parentSub === "parentId" && s.content instanceof Y.ContentAny && s.parent instanceof Y.AbstractType) {
+        const node = s.parent._item;
+        // A node removed in this transaction is in `removals`; its own values go with it.
+        if (node && !node.deleted && node.parentSub !== null && rootName(doc, node.parent)) {
+          const values = s.content.arr;
+          for (let i = 0; i < values.length; i++) this.parents.set(`${s.id.client}:${s.id.clock + i}`, values[i]);
+          while (this.parents.size > MAX_PARENT_CHANGES) this.parents.delete(this.parents.keys().next().value!);
+        }
+        return;
+      }
       if (!(s instanceof Y.Item) || s.parentSub === null || !(s.content instanceof Y.ContentType)) return;
       const name = rootName(doc, s.parent);
       if (!name) return;
@@ -357,6 +376,11 @@ export class CanvasHistory {
     });
   }
   removalOf(id: Y.ID): Removal | undefined { return this.removals.get(`${id.client}:${id.clock}`); }
+  /** The `parentId` value the replaced value at `client:clock` held, or undefined when this history does not hold it. */
+  parentBefore(client: number, clock: number): { was: unknown } | undefined {
+    const key = `${client}:${clock}`;
+    return this.parents.has(key) ? { was: this.parents.get(key) } : undefined;
+  }
 }
 const histories = new WeakMap<Y.Doc, CanvasHistory>();
 
@@ -447,8 +471,8 @@ function besideDeleted(doc: Y.Doc, decoded: Decoded): { id: Y.ID; where: string 
  * update. Before that, every exact write is checked whole:
  * - it may not depend on anything this canvas lacks (unresolved), and its base, if any, may not hold a clock or a
  *   deletion past what this canvas holds: a base is a state of this canvas from before the write;
- * - it may not set a canvas key whose live node here it does not build on (shadowedEntry), so of two writers that fill
- *   one key at once the first one stored keeps it;
+ * - it may not set a canvas key without building on its latest value here, a live node or a removed one (shadowedEntry):
+ *   of two writers that fill one key at once the first one stored keeps it, and a key a person emptied stays empty;
  * - a sync step 2 that deletes anything removed here already must come with a base, which alone says whether its writer
  *   saw that removal (its deletions are kept) or made its own after it.
  * Then:
@@ -460,7 +484,9 @@ function besideDeleted(doc: Y.Doc, decoded: Decoded): { id: Y.ID; where: string 
  * - nothing may have changed past the base in the nodes it depends on (dependencyTree of what it removes, sets and
  *   writes inside, with the ids each takes in both maps);
  * - none of those nodes, nor any node removed under them, that the writer held live may be removed here. The parents of
- *   a removed node come from `history`; a removal it does not hold counts, wherever it was.
+ *   a removed node come from `history`; a removal it does not hold counts, wherever it was;
+ * - no live node may have left them since the base (leftSince): a member a peer took out of a group still counted in the
+ *   box the writer fitted and in its record.
  */
 export function exactWriteProblem(
   doc: Y.Doc, update: Uint8Array, snapshot: Y.Snapshot | null, kind: ExactWrites, history?: CanvasHistory, opts: { syncStep2?: boolean } = {},
@@ -474,7 +500,7 @@ export function exactWriteProblem(
       return `the state this ${what} was made on holds changes this canvas does not`;
   } else if (opts.syncStep2 && deletesRemoved(doc, whole)) return `this ${what} came without the canvas state it was made on`;
   const shadowed = shadowedEntry(doc, whole);
-  if (shadowed) return `${shadowed} holds a node this ${what} did not see`;
+  if (shadowed) return shadowed.live ? `${shadowed.entry} holds a node this ${what} did not see` : `${shadowed.entry} was removed here after the state this ${what} was made on`;
   const base = snapshot ? new ExactBase(snapshot) : null, decoded = normalized(doc, whole, base);
   const removal = inspectRemoval(doc, decoded);
   if (removal?.problem) return removal.problem;
@@ -492,6 +518,8 @@ export function exactWriteProblem(
     Y.applyUpdate(merged, Y.encodeStateAsUpdate(doc));
     Y.applyUpdate(merged, update);
     const ids = dependencyTree(hasPending(merged) ? [doc] : [doc, merged], seeds), involved = entriesOf(ids);
+    const left = leftSince(doc, base, ids, history);
+    if (left) return `${left} after the state this ${what} was made on`;
     for (const [client, structs] of doc.store.clients) {
       const clock = base.sv.get(client) ?? 0;
       for (let i = structs.length - 1; i >= 0; i--) {
@@ -511,6 +539,30 @@ export function exactWriteProblem(
         }
     return null;
   } finally { merged.destroy(); }
+}
+/**
+ * A live node outside `ids` that sat in one of them when the base was taken and has left it since, as "<entry> left
+ * <parent>" (or "<entry> changed its parent" when the history does not hold where it was), or null. The tree is read on
+ * the canvas as it is now, so a member a peer took out of a group (its `parentId` replaced or deleted) is not in it, yet
+ * the write was planned with it there: the box the writer fitted and the space its record keeps counted it. A `parentId`
+ * value the base held live and that is replaced here shows that; the history says what it was. A replaced value the
+ * history does not hold (the server restarted since) counts, wherever the node was.
+ */
+function leftSince(doc: Y.Doc, base: ExactBase, ids: Set<string>, history?: CanvasHistory): string | null {
+  for (const name of ROOTS)
+    for (const [key, entry] of doc.getMap(name)._map) {
+      if (entry.deleted || ids.has(key) || !(entry.content instanceof Y.ContentType)) continue;
+      for (let it: Y.Item | null = entry.content.type._map.get("parentId") ?? null; it !== null; it = it.left instanceof Y.Item ? it.left : null) {
+        if (!it.deleted) continue;
+        for (let clock = it.id.clock; clock < it.id.clock + it.length; clock++) {
+          if (!base.heldLive(Y.createID(it.id.client, clock))) continue;
+          const before = history?.parentBefore(it.id.client, clock);
+          if (!before) return `${name}/${key} changed its parent here`;
+          if (typeof before.was === "string" && ids.has(before.was)) return `${name}/${key} left ${before.was} here`;
+        }
+      }
+    }
+  return null;
 }
 /** exactWriteProblem for the agent's removals, without the server's history of the document (unit tests). */
 export function exactRemovalProblem(doc: Y.Doc, update: Uint8Array, base: Y.Snapshot | null, history?: CanvasHistory): string | null {
@@ -631,6 +683,36 @@ const stateOf = (doc: Y.Doc): Clocks => {
   for (const [client, structs] of doc.store.clients) { const last = structs[structs.length - 1]; if (last) out.set(client, last.id.clock + last.length); }
   return out;
 };
+/**
+ * The state a write names as the one it was made on (RESTORE_BASIS_KEY in the canvas meta, written by a restore), each
+ * clock bounded by what this document holds, raised into `into`. A value set at a used key is encoded with its origin
+ * only, so the key is read through the origin, here or earlier in the same update.
+ */
+function declaredBasis(doc: Y.Doc, decoded: Decoded, into: Clocks): void {
+  const meta = doc.getMap("meta"), mine = new Map<string, Y.Item>(), state = stateOf(doc);
+  for (const s of decoded.structs) if (s instanceof Y.Item) mine.set(`${s.id.client}:${s.id.clock}`, s);
+  const keyOf = (s: Y.Item): string | null => {
+    for (let it: Y.Item | null = s, hops = 0; it !== null && hops < 64; hops++) {
+      if (typeof it.parent === "string") return it.parent === "meta" ? it.parentSub : null;
+      if (it.parent instanceof Y.AbstractType) return it.parent === meta ? it.parentSub : null;
+      const o: Y.ID | null = it.origin;
+      if (!o) return null;
+      const t = structAt(doc, o);
+      it = t instanceof Y.Item ? t : mine.get(`${o.client}:${o.clock}`) ?? null;
+    }
+    return null;
+  };
+  for (const s of decoded.structs) {
+    if (!(s instanceof Y.Item) || !(s.content instanceof Y.ContentAny) || keyOf(s) !== RESTORE_BASIS_KEY) continue;
+    for (const value of s.content.arr) for (const [c, clock] of readRestoreBasis(value) ?? []) raise(into, c, Math.min(clock, state.get(c) ?? 0));
+  }
+}
+/** declaredBasis of an update on its own (unit tests): the clocks it names as held, bounded by what `doc` holds. */
+export function basisNamedBy(doc: Y.Doc, update: Uint8Array): Map<number, number> {
+  const out: Clocks = new Map(), decoded = decode(update);
+  if (decoded) declaredBasis(doc, decoded, out);
+  return out;
+}
 /**
  * What an update shows its writer held: every struct it brings, deletes, or is written next to or inside, and with each
  * every earlier clock of its client (Yjs holds a client's structs in order).
@@ -757,8 +839,9 @@ export async function startSyncServer(opts: SyncServerOptions): Promise<SyncServ
   const docIdentities = new WeakMap<Document, DocumentIdentity>(), releases = new WeakMap<Connection, () => void>();
   const refits = new WeakMap<Connection, { update: Uint8Array; refit: Uint8Array }>(), bases = new WeakMap<Connection, Y.Snapshot>();
   /**
-   * Per connection, what its peer is known to have held (`had`): the state vector of its sync step 1 and what its writes
-   * show and depend on (closeKnown), with how far `had` was read for that (`walked`).
+   * Per connection, what its peer is known to have held (`had`): the state vector of its sync step 1, the states its
+   * restores name (declaredBasis) and what its writes show and depend on (closeKnown), with how far `had` was read for
+   * that (`walked`).
    */
   const peers = new WeakMap<Connection, { had: Clocks; walked: Clocks }>();
   const server: Server<Context> = new Server<Context>({
@@ -823,10 +906,12 @@ export async function startSyncServer(opts: SyncServerOptions): Promise<SyncServ
       append(rt, actor, payload, verifyUpdate(rt, actor, doc, payload, connection));
       const decoded = decode(payload);
       if (!decoded) return;
-      // What the writer held when it wrote this: its sync step 1, what its messages showed, this write and its base, each
-      // with everything it depends on. Not what the server sent it: a write can be made before that arrives.
+      // What the writer held when it wrote this: its sync step 1, what its messages showed, the state a restore names
+      // (declaredBasis), this write and its base, each with everything it depends on. Not what the server sent it: a
+      // write can be made before that arrives.
       const peer = peers.get(connection) ?? { had: new Map(), walked: new Map() };
       shownBy(decoded, peer.had);
+      declaredBasis(doc, decoded, peer.had);
       peers.set(connection, peer);
       const refit = groupRefit(rt, actor, doc, payload, decoded, () => {
         closeKnown(doc, peer.had, peer.walked);
