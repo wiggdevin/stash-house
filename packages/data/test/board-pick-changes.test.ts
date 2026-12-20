@@ -3,8 +3,8 @@ import { CreateItemInputSchema, type ComponentArtifact, type StoreAgentChange } 
 import { CREATE_INPUTS } from "@stash/schema/fixtures";
 import {
   ComponentStore, PickStore, Store, StoreAccessError, UndoConflictError, buildUserItem, checkAgentChangeRevert, createBoardWithChange, deleteItemWithChange,
-  duplicateBoardWithChange, readBoardRow, readCanvasPickRows, readChangeRows, reorderBoardsWithChange, revertAgentChange, updateBoardWithChange,
-  updatePicksWithChange,
+  duplicateBoardWithChange, readBoardRow, readCanvasPickRows, readChangeRows, readItemRow, reorderBoardsWithChange, revertAgentChange, updateBoardWithChange,
+  updateItemWithChange, updatePicksWithChange,
 } from "../src/index";
 import { fixtureMember, fixtureStore, type FixtureStore } from "./fixture-store";
 
@@ -325,6 +325,40 @@ describe("updatePicksWithChange writes only while write runs", () => {
     expect(tables(s)).toEqual(before); // A rolled back
     expect(keptAdd).toThrow(/only valid while write runs/);
     expect(tables(s)).toEqual(before); // and B never landed
+  });
+});
+
+describe("updateItemWithChange", () => {
+  it("records the item row before and after, and undo writes the earlier text back exactly", () => {
+    const s = fixtureStore(), id = userItem(s, "Before"), row = readItemRow(s, id)!;
+    const { item, change } = updateItemWithChange(s, { ...s.getItem(id)!, title: "After", tags: ["new"] });
+    expect(item.title).toBe("After");
+    expect(change).toMatchObject({ v: 2, kind: "store", action: "update_item" });
+    expect(change.rows.items).toEqual([{ before: row, after: readItemRow(s, id) }]);
+    revertAgentChange(s, change);
+    expect(readItemRow(s, id)!.json).toBe(row.json);
+  });
+
+  it("refuses an undo once a person edited the item since, or once an item the earlier text named is gone", () => {
+    const s = fixtureStore(), id = userItem(s, "Before");
+    const { change } = updateItemWithChange(s, { ...s.getItem(id)!, title: "Agent title" });
+    s.putItem({ ...s.getItem(id)!, title: "A person's title" });
+    refused(s, change, [["item", id, "changed"]]);
+
+    const named = userItem(s, "Named"), recipe = buildUserItem(CreateItemInputSchema.parse(CREATE_INPUTS.recipe));
+    if (recipe.kind !== "recipe") throw new Error("expected a recipe");
+    const [first, ...rest] = recipe.payload.steps;
+    const withRef = s.putItem({ ...recipe, payload: { ...recipe.payload, steps: [{ ...first!, refs: [{ itemId: named, part: null }] }, ...rest] } });
+    if (withRef.kind !== "recipe") throw new Error("expected a recipe");
+    const { change: dropRef } = updateItemWithChange(s, { ...withRef, payload: { ...withRef.payload, steps: withRef.payload.steps.map((st) => ({ ...st, refs: [] })) } });
+    s.deleteItem(named);
+    refused(s, dropRef, [["item", withRef.id, "dependency_missing"]]);
+  });
+
+  it("refuses an item the store does not hold, writing nothing", () => {
+    const s = fixtureStore(), before = tables(s), item = buildUserItem(CreateItemInputSchema.parse({ ...CREATE_INPUTS.link, title: "Not there" }));
+    expect(() => updateItemWithChange(s, item)).toThrow(StoreAccessError);
+    expect(tables(s)).toEqual(before);
   });
 });
 

@@ -375,6 +375,20 @@ export function createItemWithChange(store: Store, item: StashItem, boardId?: st
   });
 }
 
+/**
+ * store.putItem of an edit to an item the store holds, plus the exact change: the item row before and after. One
+ * transaction; an item the store does not hold is refused (404) and nothing is written, since this is an edit, never
+ * a create (use createItemWithChange). Undo writes the earlier JSON back only while nobody edited the item since.
+ */
+export function updateItemWithChange(store: Store, item: StashItem): { item: StashItem; change: StoreAgentChange } {
+  return store.transaction(() => {
+    const before = readItemRow(store, item.id);
+    if (!before) throw new StoreAccessError(404);
+    const put = store.putItem(item);
+    return { item: put, change: storeChange(store, "update_item", { items: [{ before, after: readItemRow(store, item.id)! }] }) };
+  });
+}
+
 /** store.removeSaves plus the exact removed rows. */
 export function removeSavesWithChange(store: Store, saveIds: string[]): { removed: number; change: StoreAgentChange } {
   return store.transaction(() => {
