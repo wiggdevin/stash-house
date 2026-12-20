@@ -147,7 +147,8 @@ export function benchDist(webDir, { create = false, fresh = false } = {}) {
  * that resolves to a folder inside `packagesDir` (the repo's node_modules). The walk never enters them.
  */
 export function checkTree(dir, { packagesDir } = {}) {
-  const pkgRoot = packagesDir ? realpathSync(packagesDir) + sep : null;
+  let pkgRoot = null;
+  try { if (packagesDir) pkgRoot = realpathSync(packagesDir) + sep; } catch {}
   const packageLink = (d, p) => {
     if (!pkgRoot || d !== join(dir, "node_modules")) return false;
     try { return realpathSync(p).startsWith(pkgRoot) && statSync(p).isDirectory(); } catch { return false; }
