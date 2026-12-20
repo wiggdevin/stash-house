@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import {
-  isStoreAccessError, isStoreChangeEmpty, isUndoConflictError, readBoardSaveRows, readCanvasPickRows, readChangeRows, ReceiptStore, revertAgentChange, revertAgentChangeWithPutBack,
+  isStoreAccessError, isStoreChangeEmpty, isUndoConflictError, readBoardRow, readBoardSaveRows, readCanvasPickRows, readChangeRows, ReceiptStore, revertAgentChange,
+  revertAgentChangeWithPutBack,
   type Store,
 } from "@stash/data";
 import { EXACT_RESTORES, SERVER } from "@stash/doc";
@@ -20,7 +21,11 @@ import {
   type CanvasGrant, type CanvasPlan, type ParsedCanvasChange,
 } from "./canvas";
 import { restoreTrashEntry, undoLegacyChange } from "./legacy";
-import { beginUndoPending, holdsUpdate, pendingOf, provesDelivery, readUndoPending, samePending, type UndoPending } from "./pending";
+import {
+  beginUndoPending, EARLIER_ATTEMPTS_MAX, holdsUpdate, knowsAttempt, newAttemptId, ownedElsewhere, pendingOf, provesDelivery, readUndoPending, samePending,
+  sentClocks, type UndoPending,
+} from "./pending";
+import { nodesShowingItems, storedCanvasItemNodes } from "./stored-canvas";
 
 export const dynamic = "force-dynamic";
 const path = "/api/agent/undo";
@@ -51,7 +56,10 @@ class UndoAbortedError extends Error {
 class AlreadyUndone extends Error {
   constructor() { super("already undone"); this.name = "AlreadyUndone"; }
 }
-/** Another undo of the same receipt holds it (in this process, or it began or moved the receipt's pending record). */
+/**
+ * Another undo of the same receipt holds it: in this process, or in any worker that owns its pending record's attempt
+ * (pending.ts), or that began or moved the record since this one read it.
+ */
 class Busy extends Error {
   constructor() { super("this receipt is being undone already"); this.name = "Busy"; }
 }
@@ -68,7 +76,8 @@ class DryRun extends Error {
  * - refused-pending: the store half stays undone, but the canvas changed before its restore arrived and refused it.
  *   pending: true. Fix the canvas (or undo the conflicting edit) and undo again to finish. Also the answer, with
  *   nothing changed, to a request naming a trash entry the undo under way did not restore.
- * - busy: the same receipt is being undone right now; retryable.
+ * - busy: the same receipt is being undone right now (by this process or another worker that owns its pending
+ *   record's attempt), or another attempt took it over before this one's restore was confirmed; retryable.
  * - failed: an inverse failed; nothing changed.
  * - unavailable: the canvas could not be reached before anything changed; retryable, pending: false.
  * - pending: the store half is undone and the canvas restore was sent, but not confirmed. retryable, pending: true;
@@ -176,15 +185,17 @@ const ROW_KEYS: { [K in keyof RowDiffSet]: (row: NonNullable<RowDiffSet[K][numbe
 
 /** The container a placed row sits in (a pick's canvas, a save's board, a member's kit) and its position there. */
 const PLACED = {
+  // Every board of the workspace shares one order (Store.createBoard gives a new one the next ord after all of them).
+  boards: (r: NonNullable<RowDiffSet["boards"][number]["before"]>) => ({ container: "workspace", at: String(r.ord) }),
   picks: (r: NonNullable<RowDiffSet["picks"][number]["before"]>) => ({ container: r.canvasId, at: String(r.ord) }),
   saves: (r: NonNullable<RowDiffSet["saves"][number]["before"]>) => ({ container: r.boardId, at: r.order }),
   memberships: (r: NonNullable<RowDiffSet["memberships"][number]["before"]>) => ({ container: r.kitId, at: r.order }),
 } as const;
 /**
- * The rows a put-back chain does not name that sit in a position it writes back: in each canvas, board and kit its
- * picks, saves and members are in, every row the chain does not name whose position (a pick's ord, a save's or
- * member's order key) is one a named row ends at once the chain is replayed (the `before` of the newest change naming
- * it). As one digest. Right after the undo these are only ties older data already had. A row a person placed or moved
+ * The rows a put-back chain does not name that sit in a position it writes back: among the workspace's boards when it
+ * names a board, and in each canvas, board and kit its picks, saves and members are in, every row the chain does not
+ * name whose position (a board's or pick's ord, a save's or member's order key) is one a named row ends at once the
+ * chain is replayed (the `before` of the newest change naming it). As one digest. Right after the undo these are only ties older data already had. A row a person placed or moved
  * into such a position since would share it with the row put back, so a different digest refuses the put-back.
  */
 function takenPositions(store: Store, chain: readonly StoreAgentChange[]): string {
@@ -210,6 +221,7 @@ function takenPositions(store: Store, chain: readonly StoreAgentChange[]): strin
       if (!named.has(key) && held.has(`${table}\u0000${p.container}\u0000${p.at}`)) taken.push(`${key}\u0000${p.at}`);
     }
   };
+  if (containers.get("boards")!.size > 0) check("boards", store.listBoards().map((b) => readBoardRow(store, b.id)).filter((r) => r !== null));
   for (const id of containers.get("picks")!) check("picks", readCanvasPickRows(store, id));
   for (const id of containers.get("saves")!) check("saves", readBoardSaveRows(store, id));
   for (const id of containers.get("memberships")!) check("memberships", store.listMemberships(id));
@@ -229,14 +241,22 @@ function takenPositions(store: Store, chain: readonly StoreAgentChange[]): strin
  * the ordinary checks of revertAgentChange, which ignore stamps (each replayed step restamps the rows it writes) and
  * still refuse a save or sub-board added on a row it would delete. Rows end as they were right before the undo, with
  * fresh stamps.
+ *
+ * Nor is an item deleted under a canvas node that shows it: the canvas is not in the store, so lane 1's revert cannot
+ * see such a node. When the chain would delete an item that a node on the undo's canvas shows (one a person placed
+ * since the undo brought the item back, or a removed node someone restored), as `doc` holds it or as the sync server
+ * stored it, nothing is written and the node's item is named in `conflicts`.
  */
-function putStoreHalfBack(store: Store, putBack: readonly Record<string, unknown>[], taken: string | undefined): boolean {
+function putStoreHalfBack(
+  store: Store, putBack: readonly Record<string, unknown>[], taken: string | undefined, canvas: { doc: Y.Doc; canvasId: string },
+): { ok: true } | { ok: false; conflicts: UndoConflict[] } {
+  const no = (conflicts: UndoConflict[] = []) => ({ ok: false as const, conflicts });
   const typed: StoreAgentChange[] = [];
   for (const raw of putBack) {
     const parsed = StoreAgentChangeSchema.safeParse(raw);
     // A put-back without its order history, or a record without the positions it found taken (refused below, since no
     // digest is undefined), was written by an earlier build: it cannot be replayed exactly, so the store half stays undone.
-    if (!parsed.success || parsed.data.orderHistory === undefined) return false;
+    if (!parsed.success || parsed.data.orderHistory === undefined) return no();
     typed.push(parsed.data);
   }
   try {
@@ -253,16 +273,53 @@ function putStoreHalfBack(store: Store, putBack: readonly Record<string, unknown
           });
         }
       }
-      if ([...left.values()].some((r) => !sameRow(r.now, r.undo))) return false;
+      if ([...left.values()].some((r) => !sameRow(r.now, r.undo))) return no();
       // A row the chain does not name, placed or moved since into a position the chain writes back, would end tied with it.
-      if (takenPositions(store, typed) !== taken) return false;
+      if (takenPositions(store, typed) !== taken) return no();
+      const shown = itemsShownOnCanvas(store, itemsDeletedBy(typed), canvas);
+      if (shown.length > 0) return no(shown);
       for (const change of typed) revertAgentChange(store, change);
-      return true;
+      return { ok: true as const };
     });
   } catch (e) {
-    if (isUndoConflictError(e)) return false;
+    if (isUndoConflictError(e)) return no();
     throw e;
   }
+}
+
+/** The items a put-back chain deletes: each was there right after the undo (the oldest change naming it) and the chain ends without it. */
+function itemsDeletedBy(chain: readonly StoreAgentChange[]): Set<string> {
+  const left = new Map<string, boolean>(), end = new Map<string, boolean>();
+  for (const change of chain) {
+    for (const d of change.rows.items) {
+      const id = itemRowKey((d.after ?? d.before)!);
+      if (!left.has(id)) left.set(id, d.after !== null);
+      end.set(id, d.before !== null);
+    }
+  }
+  return new Set([...left].filter(([id, there]) => there && !end.get(id)).map(([id]) => id));
+}
+
+/**
+ * Every node on the undo's canvas that shows one of these items, as the document read on this connection holds it and
+ * as the sync server stored it (inside the caller's store transaction, so it holds until that commits), each as a
+ * conflict on its item. A stored canvas too large to read is one conflict on the canvas: it cannot be told.
+ */
+function itemsShownOnCanvas(store: Store, itemIds: ReadonlySet<string>, canvas: { doc: Y.Doc; canvasId: string }): UndoConflict[] {
+  if (itemIds.size === 0) return [];
+  const stored = storedCanvasItemNodes(store.scope.workspaceId, canvas.canvasId, itemIds);
+  if (stored === null) {
+    return [{
+      entity: "change", id: `canvas:${canvas.canvasId}`.slice(0, 400), code: "changed",
+      message: `canvas ${canvas.canvasId} holds more stored edits than an undo reads, so it cannot be told whether a node shows an item putting the run's changes back would delete; nothing was put back`.slice(0, 500),
+    }];
+  }
+  const seen = new Map<string, { node: string; itemId: string }>();
+  for (const n of [...nodesShowingItems(canvas.doc, itemIds), ...stored]) if (!seen.has(n.node)) seen.set(n.node, n);
+  return [...seen.values()].slice(0, 200).map(({ node, itemId }) => ({
+    entity: "item", id: itemId.slice(0, 400), code: "dependents_added",
+    message: `node ${node} on canvas ${canvas.canvasId} shows item ${itemId}, which putting the run's changes back would delete; nothing was put back`.slice(0, 500),
+  }));
 }
 
 function refusal(e: UndoAbortedError, summary: string, extra: Record<string, unknown> = {}): Response {
@@ -329,6 +386,8 @@ async function undoReceipt(req: Request, store: Store, receipts: ReceiptStore, r
 interface CanvasUndo {
   store: Store; receipts: ReceiptStore; receipt: AgentReceipt; trashId: string | undefined; preview: boolean;
   canvasId: string; changes: ParsedCanvasChange[]; dataChanges: Record<string, unknown>[]; grant: () => CanvasGrant; couldNot: string;
+  /** This request's own attempt id (pending.ts): the pending records it writes are owned by it until the request ends. */
+  attempt: string;
 }
 /** A fresh canvas undo whose store transaction committed: what it reverted, its plan, and its pending record. */
 interface Committed { data: DataOutcome; plan: CanvasPlan & { ok: true }; pending: UndoPending | null }
@@ -360,7 +419,7 @@ async function undoCanvasReceipt(req: Request, store: Store, receipts: ReceiptSt
     throw e;
   }
   const u: CanvasUndo = {
-    store, receipts, receipt, trashId, preview, couldNot, grant,
+    store, receipts, receipt, trashId, preview, couldNot, grant, attempt: newAttemptId(),
     canvasId: parsed.canvasId, changes: parsed.changes, dataChanges: receipt.changes.filter((c) => !isCanvasChange(c)),
   };
   const inFlight = undoing();
@@ -368,6 +427,9 @@ async function undoCanvasReceipt(req: Request, store: Store, receipts: ReceiptSt
   if (!preview) inFlight.add(receipt.id);
   try {
     const pending = readUndoPending(receipts, receipt.id);
+    // Another worker (another process, which this process's set does not see) is sending this undo's restore: busy,
+    // nothing read from the canvas or written, until its request ends or its attempt runs out.
+    if (pending && !preview && ownedElsewhere(pending, u.attempt)) return busy(couldNot);
     if (pending) {
       // A resume finishes the undo it began, whose store half (and the trash entry it named, if any) is reverted
       // already. A trash entry that undo did not restore is neither restored now nor passed over: refused, nothing written.
@@ -378,9 +440,44 @@ async function undoCanvasReceipt(req: Request, store: Store, receipts: ReceiptSt
     const created = await createdCanvasRefusal(req, store, receipt, preview, couldNot);
     return created ?? await freshUndo(u);
   } finally {
-    if (!preview) inFlight.delete(receipt.id);
+    if (!preview) { inFlight.delete(receipt.id); releaseAttempt(receipts, receipt.id, u.attempt); }
   }
 }
+
+/**
+ * Ends this request's ownership of the receipt's pending record, if it still owns it: its canvas connections are
+ * closed by now, so its updates can no longer arrive and another request may resume. A release that fails leaves the
+ * attempt to run out on its own (ATTEMPT_LEASE_MS).
+ */
+function releaseAttempt(receipts: ReceiptStore, receiptId: string, own: string): void {
+  try {
+    const now = readUndoPending(receipts, receiptId);
+    if (!now?.attempt || now.attempt.id !== own || now.attempt.until <= Date.now()) return;
+    receipts.beginUndo(receiptId, { ...now, attempt: { id: own, until: Date.now() } });
+  } catch { /* runs out on its own */ }
+}
+
+/**
+ * Marks the receipt undone once the canvas confirmed the restore update ending at `clocks`, only while the store half
+ * is still the one this undo reverted: its pending record still lists that update (as current or earlier). A record
+ * another request replaced since keeps the update among its earlier ones, so the confirmation still finishes it. A
+ * record that is gone (another request put the store half back) or no longer lists it is left alone: the answer is
+ * busy, and the next undo reads the canvas afresh.
+ */
+function finishConfirmed(u: CanvasUndo, clocks: Record<string, number>): "undone" | "superseded" {
+  return u.store.transaction(() => {
+    if (u.receipts.get(u.receipt.id)?.undoneAt != null) return "undone";
+    const now = readUndoPending(u.receipts, u.receipt.id);
+    if (!now || !knowsAttempt(now, clocks)) return "superseded";
+    u.receipts.markUndone(u.receipt.id);
+    return "undone";
+  });
+}
+const superseded = (u: CanvasUndo) => answer(409, "busy", {
+  ok: false, undone: false, retryable: true, summary: u.couldNot, restored: [], conflicts: [],
+  error: "The canvas confirmed this restore after another undo attempt had taken this receipt over, so nothing was marked. Undo again to finish.",
+  errors: ["this receipt was taken over by another undo attempt"],
+});
 
 /**
  * A receipt that both removed nodes from a canvas and deleted or created that same canvas cannot be undone whole: the
@@ -474,7 +571,7 @@ async function freshUndo(u: CanvasUndo): Promise<Response> {
         if (!plan.ok) throw new UndoAbortedError([], plan.conflicts);
         if (plan.update && !provesDelivery(plan.update)) throw new UndoAbortedError([], [unprovable(u.canvasId)]);
         if (u.preview) throw new DryRun(data.restored, planSummary(u.canvasId, plan));
-        const pending = plan.update ? pendingOf(u.canvasId, plan.update, plan.restored, plan.reparented, data.putBack, u.trashId) : null;
+        const pending = plan.update ? pendingOf(u.canvasId, plan.update, plan.restored, plan.reparented, data.putBack, u.trashId, { id: u.attempt, earlier: [] }) : null;
         if (pending) beginUndoPending(receipts, receipt.id, pending);
         else receipts.markUndone(receipt.id);
         return { data, plan, pending };
@@ -497,7 +594,7 @@ async function freshUndo(u: CanvasUndo): Promise<Response> {
   }
   const done = at.done;
   if (!done) throw new Error("canvas undo did not run");
-  if (done.pending) receipts.markUndone(receipt.id);
+  if (done.pending && finishConfirmed(u, done.pending.update) === "superseded") return superseded(u);
   return undoneAnswer(u, done.data.restored, planSummary(u.canvasId, done.plan));
 }
 
@@ -513,6 +610,11 @@ const RESTORE = { exact: EXACT_RESTORES } as const;
 const unprovable = (canvasId: string): UndoConflict => ({
   entity: "change", id: `canvas:${canvasId}`.slice(0, 400), code: "unsupported",
   message: "the canvas restore carries no clocks to tell later whether it arrived, so it is not sent; nothing more was undone",
+});
+/** A record that already keeps the clocks of as many earlier attempts as it may: no further one is sent. */
+const tooManyAttempts = (receiptId: string): UndoConflict => ({
+  entity: "receipt", id: receiptId.slice(0, 400), code: "unsupported",
+  message: `this undo's canvas restore was sent ${EARLIER_ATTEMPTS_MAX + 1} times without a confirmation; it is not sent again, and the data changes stay undone`.slice(0, 500),
 });
 /** The pending record cannot be read, so whether its restore arrived cannot be told. */
 const undeliverable = (receiptId: string): UndoConflict => ({
@@ -530,13 +632,17 @@ type ResumeStep =
 
 /**
  * Resumes an undo whose store half is reverted (its pending record says so) and whose canvas restore was never
- * confirmed. It opens a fresh connection, so the document is what the sync server holds:
- * - When it holds the recorded update (every clock of it), the restore was delivered: the receipt is marked undone
- *   and whatever people did to those nodes since stays as it is.
- * - Otherwise the restore certainly never arrived. It is planned again on this document against the current store,
- *   so a canvas edit made meanwhile is checked, never overwritten by the old update. A clean plan is sent (its
- *   clocks replace the record's). A refusal puts an exact (all typed) store half back, so the receipt is whole and
- *   refused; a store half that cannot be put back stays undone and pending (refused-pending).
+ * confirmed. Only a request that owns the record, or finds no other owner (pending.ts attempt: another worker's
+ * request still running, whose update may still arrive, makes this busy), resumes it. It opens a fresh connection, so
+ * the document is what the sync server holds:
+ * - When it holds any update this undo sent (every clock of it: the record's own or an earlier attempt's), the restore
+ *   was delivered: the receipt is marked undone and whatever people did to those nodes since stays as it is.
+ * - Otherwise none of them arrived, and none can any more: each was sent by a request that has ended. It is planned
+ *   again on this document against the current store, so a canvas edit made meanwhile is checked, never overwritten
+ *   by an old update. A clean plan is sent (its clocks become the record's, the old ones kept as earlier). A refusal
+ *   puts an exact (all typed) store half back, so the receipt is whole and refused; a store half that cannot be put
+ *   back (a row changed since, a position taken, an item a canvas node shows) stays undone and pending
+ *   (refused-pending).
  * - When the canvas cannot be reached or does not confirm, nothing more changes and the answer is pending.
  * `first` is the fresh attempt this resumes in the same request, if any.
  */
@@ -545,11 +651,12 @@ async function resumeUndo(u: CanvasUndo, pending: UndoPending, first: Committed 
   const st: { step: ResumeStep | null } = { step: null };
   try {
     await withGrantedCanvas(u.grant, (doc) => {
-      const delivered = holdsUpdate(doc, pending.update);
+      // Any update this undo sent may be the one that arrived: an attempt another request replaced included.
+      const delivered = sentClocks(pending).some((clocks) => holdsUpdate(doc, clocks));
       const step = st.step = store.transaction((): ResumeStep => {
         if (receipts.get(receipt.id)?.undoneAt != null) throw new AlreadyUndone();
         const now = readUndoPending(receipts, receipt.id);
-        if (!now || !samePending(now, pending)) throw new Busy();
+        if (!now || !samePending(now, pending) || (!u.preview && ownedElsewhere(now, u.attempt))) throw new Busy();
         if (delivered) {
           if (u.preview) throw new DryRun([], { ...pendingSummary(pending, u.canvasId), delivered: true });
           receipts.markUndone(receipt.id);
@@ -571,14 +678,23 @@ async function resumeUndo(u: CanvasUndo, pending: UndoPending, first: Committed 
         if (u.preview) throw plan.ok ? new DryRun([], planSummary(u.canvasId, plan)) : new UndoAbortedError([], plan.conflicts);
         if (plan.ok) {
           if (!plan.update) { receipts.markUndone(receipt.id); return { kind: "nothing", plan }; }
+          // The update this record names may still arrive later than this one (another worker's, whose request ended):
+          // its clocks are kept, so whichever arrives proves the restore. One attempt past the most a record keeps is
+          // refused rather than forgetting one.
+          const earlier = pending.unreadable === undefined ? [...(pending.earlier ?? []), pending.update] : [];
+          if (earlier.length > EARLIER_ATTEMPTS_MAX) return { kind: "refused-pending", conflicts: [tooManyAttempts(receipt.id)] };
           const kept = pending.exact && pending.putBack && pending.putBackTaken !== undefined ? { changes: pending.putBack, taken: pending.putBackTaken } : null;
-          const next = pendingOf(u.canvasId, plan.update, plan.restored, plan.reparented, kept, pending.trashId);
+          const next = pendingOf(u.canvasId, plan.update, plan.restored, plan.reparented, kept, pending.trashId, { id: u.attempt, earlier });
           beginUndoPending(receipts, receipt.id, next);
           return { kind: "apply", plan: { ...plan, update: plan.update }, pending: next };
         }
-        if (pending.exact && pending.putBack && putStoreHalfBack(store, pending.putBack, pending.putBackTaken)) {
-          receipts.clearUndo(receipt.id);
-          return { kind: "put-back", conflicts: plan.conflicts };
+        if (pending.exact && pending.putBack) {
+          const back = putStoreHalfBack(store, pending.putBack, pending.putBackTaken, { doc, canvasId: u.canvasId });
+          if (back.ok) {
+            receipts.clearUndo(receipt.id);
+            return { kind: "put-back", conflicts: plan.conflicts };
+          }
+          return { kind: "refused-pending", conflicts: [...plan.conflicts, ...back.conflicts] };
         }
         return { kind: "refused-pending", conflicts: plan.conflicts };
       });
@@ -604,7 +720,7 @@ async function resumeUndo(u: CanvasUndo, pending: UndoPending, first: Committed 
     case "nothing":
       return undoneAnswer(u, restored, { ...planSummary(u.canvasId, step.plan), resumed: true, redelivered: false });
     case "apply":
-      receipts.markUndone(receipt.id);
+      if (finishConfirmed(u, step.pending.update) === "superseded") return superseded(u);
       return undoneAnswer(u, restored, { ...planSummary(u.canvasId, step.plan), resumed: true, redelivered: true });
     case "put-back":
       return answer(409, "refused", {

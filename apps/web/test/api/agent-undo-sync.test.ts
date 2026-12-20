@@ -82,9 +82,23 @@ const confirmation = {
     };
   },
 };
+/**
+ * Holds the next message of an exact-restores connection at the server (once armed), and with it every later message of
+ * that connection: Hocuspocus handles one connection's messages one at a time, in order. Armed right after the route's
+ * canvas turn, that message is the restore's base, then its update: the restore is on its way and not yet applied.
+ */
+const gate = { armed: null as Promise<void> | null, holding: false };
+const holding = {
+  async beforeHandleMessage({ context }: { context?: { exact?: string } }) {
+    const held = gate.armed;
+    if (!held || context?.exact !== "restores") return;
+    gate.armed = null; gate.holding = true;
+    try { await held; } finally { gate.holding = false; }
+  },
+};
 beforeAll(async () => {
   sync = await h.start({ dbPath: join(dir, "canvas.db") });
-  (sync.hocuspocus.configuration.extensions as unknown[]).unshift(confirmation);
+  (sync.hocuspocus.configuration.extensions as unknown[]).unshift(confirmation, holding);
   process.env.STASH_SYNC_URL = `ws://127.0.0.1:${sync.port}`;
 }, 30_000);
 afterAll(async () => {
@@ -158,7 +172,7 @@ async function runRemoved(which: "item" | "layer") {
   return { canvasId, name, person, item, frame, layer, target, inverse: out.inverse as NodeRemovalInverse, saveId: save!.id, receipt: flush(run) };
 }
 
-beforeEach(() => { agentGlobals().runs.clear(); hooks.afterTurn = null; hooks.before = null; hooks.modes = []; hooks.errors = []; server.confirms = true; });
+beforeEach(() => { agentGlobals().runs.clear(); hooks.afterTurn = null; hooks.before = null; hooks.modes = []; hooks.errors = []; server.confirms = true; gate.armed = null; });
 afterEach(() => { hooks.afterTurn = null; hooks.before = null; server.confirms = true; });
 
 /** Every sync grant row the store holds (the harness's own peers included). */
@@ -334,3 +348,35 @@ describe("review of 99d86ba", { timeout: 40_000 }, () => {
     expect([store().restoreCanvas(a), store().restoreCanvas(b)]).toEqual([true, true]);
   });
 });
+
+describe("review of #5 at 2f8a86f (04:27)", { timeout: 40_000 }, () => {
+  /** A request from another web worker: a process of its own, whose set of receipts under way this one does not share. */
+  async function fromOtherWorker<T>(fn: () => Promise<T>): Promise<T> {
+    const inFlight = (globalThis as Record<symbol, Set<string> | undefined>)[Symbol.for("stash.agent-undo.in-flight")];
+    const held = [...(inFlight ?? [])];
+    inFlight?.clear();
+    try { return await fn(); } finally { for (const id of held) inFlight?.add(id); }
+  }
+
+  it("blocker 1: while one worker's restore waits at the sync server, another worker's resume is busy and sends nothing; the first finishes the undo", async () => {
+    const t = await runRemoved("item");
+    let release!: () => void;
+    const held = new Promise<void>((r) => { release = r; });
+    hooks.afterTurn = () => { gate.armed = held; };
+    const first = post({ receiptId: t.receipt.id });
+    await until(() => gate.holding, "the first worker's restore held at the server");
+    const other = await fromOtherWorker(() => post({ receiptId: t.receipt.id }));
+    expect(other).toMatchObject({ status: 409, body: { outcome: "busy", retryable: true } });
+    expect(has(live(t.name), "artboards", t.item)).toBe(false);
+    release();
+    const res = await first;
+    expect(res).toMatchObject({ status: 200, body: { outcome: "undone", undone: true } });
+    // One connection only: the other worker read nothing from the canvas and sent nothing.
+    expect(hooks.modes).toEqual(["restores"]);
+    expect(has(live(t.name), "artboards", t.item)).toBe(true);
+    expect(store().getSave(t.saveId)).not.toBeNull();
+    expect(receipts().get(t.receipt.id)?.undoneAt).not.toBeNull();
+    expect(receipts().undoPending(t.receipt.id)).toBeNull();
+  });
+});
+

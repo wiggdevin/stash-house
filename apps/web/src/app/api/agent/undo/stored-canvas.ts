@@ -30,3 +30,38 @@ export function storedCanvasNodeCount(workspaceId: string, canvasId: string): nu
     throw new CanvasUnavailableError("canvas-unreachable", `canvas ${canvasId} could not be read as the sync server stored it to check that it is empty (${e instanceof Error ? e.message : "unreadable"}); nothing was undone`, canvasId);
   }
 }
+
+/** The nodes of a canvas document that show one of these items (an item node or a frame's layer): node id and item id. */
+export function nodesShowingItems(doc: Y.Doc, itemIds: ReadonlySet<string>): { node: string; itemId: string }[] {
+  const out: { node: string; itemId: string }[] = [];
+  for (const root of ["artboards", "sections"]) {
+    doc.getMap(root).forEach((value, node) => {
+      const itemId = value instanceof Y.Map ? value.get("itemId") : undefined;
+      if (typeof itemId === "string" && itemIds.has(itemId)) out.push({ node, itemId });
+    });
+  }
+  return out;
+}
+
+/**
+ * The nodes of a canvas, as the sync server stored it (see storedCanvasNodeCount), that show one of these items. Read
+ * inside a store transaction, this holds until it commits. Null when its stored updates come to more than an undo
+ * reads, so the caller cannot tell. Throws CanvasUnavailableError("canvas-unreachable") when they cannot be read or
+ * the stored document is incomplete.
+ */
+export function storedCanvasItemNodes(workspaceId: string, canvasId: string, itemIds: ReadonlySet<string>): { node: string; itemId: string }[] | null {
+  if (itemIds.size === 0) return [];
+  try {
+    const updates = readStoredCanvasUpdates(canvasDocName(workspaceId, canvasId), workspaceId, canvasId);
+    if (updates.length === 0) return [];
+    const doc = createCanvasDoc();
+    try {
+      Y.applyUpdate(doc, Y.mergeUpdates(updates));
+      if (doc.store.pendingStructs !== null || doc.store.pendingDs !== null) throw new Error("the stored document is incomplete");
+      return nodesShowingItems(doc, itemIds);
+    } finally { doc.destroy(); }
+  } catch (e) {
+    if (e instanceof CanvasUpdatesTooLargeError) return null;
+    throw new CanvasUnavailableError("canvas-unreachable", `canvas ${canvasId} could not be read as the sync server stored it to check what it shows (${e instanceof Error ? e.message : "unreadable"}); nothing more was changed`, canvasId);
+  }
+}

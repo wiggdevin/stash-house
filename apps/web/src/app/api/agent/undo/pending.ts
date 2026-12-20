@@ -5,8 +5,19 @@
 // twice, and tells a delivered restore from one that never arrived.
 import { isStoreAccessError, UNDO_PENDING_MAX, type ReceiptStore } from "@stash/data";
 import { AGENT_CHANGE_ROWS_MAX } from "@stash/schema";
+import { randomBytes } from "node:crypto";
 import * as Y from "yjs";
 import { z } from "zod";
+
+/** Clocks of one restore update (client id -> clock), as `update` below. */
+const ClocksSchema = z.record(z.string().regex(/^\d{1,12}$/), z.number().int().positive()).refine((c) => Object.keys(c).length > 0, "no clocks");
+/** The most earlier attempts a record keeps the clocks of (`earlier`); one more attempt is refused, never forgotten. */
+export const EARLIER_ATTEMPTS_MAX = 32;
+/**
+ * How long a worker owns the undo it is sending (`attempt`): longer than one canvas connection may stay open after the
+ * record is written (withCanvasPeer gives up at 10 s), so no other worker resumes while the update may still arrive.
+ */
+export const ATTEMPT_LEASE_MS = 30_000;
 
 export const UndoPendingSchema = z.strictObject({
   v: z.literal(1),
@@ -18,7 +29,19 @@ export const UndoPendingSchema = z.strictObject({
    * that writes anything ends past clock 0 for each client it writes, so a clock of 0, or no clock at all, proves
    * nothing: such a record does not read (it is unreadable, below).
    */
-  update: z.record(z.string().regex(/^\d{1,12}$/), z.number().int().positive()).refine((c) => Object.keys(c).length > 0, "no clocks"),
+  update: ClocksSchema,
+  /**
+   * The clocks of every earlier restore update this undo sent (an attempt a later one replaced), oldest first. Any of
+   * them may still have arrived, so each proves delivery as `update` does. Absent on a record written before it existed.
+   */
+  earlier: z.array(ClocksSchema).max(EARLIER_ATTEMPTS_MAX).optional(),
+  /**
+   * The worker sending this record's update: its own random id, and until when (ms since the epoch) it owns the undo.
+   * Written with the record, released (`until` set to the time) when that worker's request ends. While it holds, any
+   * other request is busy and writes nothing, so no one replaces the record, puts the store half back or marks the
+   * receipt while the owner's update may still reach the canvas. Absent on a record written before it existed.
+   */
+  attempt: z.strictObject({ id: z.string().regex(/^[0-9a-f]{32}$/), until: z.number().int().nonnegative() }).optional(),
   /** The nodes the restore puts back, and the nodes it regroups (for the answer while it is unconfirmed). */
   restored: z.array(z.string().min(1).max(200)),
   reparented: z.array(z.string().min(1).max(200)),
@@ -73,10 +96,12 @@ const MAX_IDS = 2000;
  */
 export function pendingOf(
   canvasId: string, update: Uint8Array, restored: readonly string[], reparented: readonly string[],
-  putBack: { changes: readonly Record<string, unknown>[]; taken: string } | null, trashId?: string,
+  putBack: { changes: readonly Record<string, unknown>[]; taken: string } | null, trashId: string | undefined,
+  attempt: { id: string; earlier: readonly Record<string, number>[] },
 ): UndoPending {
   const base = UndoPendingSchema.parse({
     v: 1, at: new Date().toISOString(), canvasId, update: updateClocks(update),
+    ...(attempt.earlier.length > 0 ? { earlier: attempt.earlier } : {}), attempt: { id: attempt.id, until: Date.now() + ATTEMPT_LEASE_MS },
     restored: restored.slice(0, MAX_IDS), reparented: reparented.slice(0, MAX_IDS), exact: false, ...(trashId !== undefined ? { trashId } : {}),
   });
   if (putBack === null || putBack.changes.length > AGENT_CHANGE_ROWS_MAX) return base;
@@ -91,6 +116,19 @@ export const samePending = (a: UndoPending, b: UndoPending): boolean => JSON.str
 /** Records (or replaces) the pending undo, in the caller's transaction; throws when the receipt is gone or undone. */
 export function beginUndoPending(receipts: ReceiptStore, receiptId: string, pending: UndoPending): void {
   if (!receipts.beginUndo(receiptId, pending)) throw new Error(`receipt ${receiptId} could not be marked as being undone`);
+}
+
+/** A fresh owner id for one undo request's attempts. */
+export const newAttemptId = (): string => randomBytes(16).toString("hex");
+/** Whether another request owns the record now: its attempt is held by a different id and has not been released or run out. */
+export const ownedElsewhere = (p: UndoPending, own: string, now = Date.now()): boolean =>
+  p.attempt !== undefined && p.attempt.id !== own && p.attempt.until > now;
+/** Every restore update this record's undo sent: the current one and each earlier one, newest first. */
+export const sentClocks = (p: UndoPending): Record<string, number>[] => [p.update, ...[...(p.earlier ?? [])].reverse()];
+/** Whether the record knows this attempt's update: its current clocks or one of the earlier ones. */
+export function knowsAttempt(p: UndoPending, clocks: Record<string, number>): boolean {
+  const key = (c: Record<string, number>) => JSON.stringify(Object.entries(c).sort(([x], [y]) => Number(x) - Number(y)));
+  return sentClocks(p).some((c) => key(c) === key(clocks));
 }
 
 /** The clocks a Yjs update ends at, per client, as stored in the pending state. */
