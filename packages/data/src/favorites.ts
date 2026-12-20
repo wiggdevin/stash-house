@@ -4,6 +4,8 @@ import { nowIso } from "./util";
 export function setFavorite(store: Store, itemId: string, favorite: boolean): boolean {
   if (favorite) {
     store.assertItemReference(itemId);
+    // A favorite made (again) is a new row, with a new identity (row triggers, row-instances.ts).
+    store.ensureAgentFirstTables();
     store.prepare("INSERT OR IGNORE INTO favorites (workspace_id, user_id, item_id, created_at) VALUES (:workspace, :actor, ?, ?)").run(itemId, nowIso());
   } else {
     store.prepare("DELETE FROM favorites WHERE workspace_id = :workspace AND user_id = :actor AND item_id = ?").run(itemId);

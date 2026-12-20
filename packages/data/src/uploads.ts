@@ -95,20 +95,140 @@ export function uploadExists(path: string, store: Store): boolean {
   try { return lstatSync(workspaceMediaPath(store.scope, path)).isFile(); } catch { return false; }
 }
 
-function collectUploads(v: unknown, out: Set<string>, strict: boolean): void {
-  if (Array.isArray(v)) { v.forEach((x) => collectUploads(x, out, strict)); return; }
-  if (strict && typeof v === "string") { const p = /^(?:\/w\/[A-Za-z0-9_-]+)?\/media\/store\/(uploads\/[^?#]+)$/.exec(v)?.[1]; if (p && UPLOAD_PATH_PATTERN.test(p)) out.add(p); return; }
-  if (!v || typeof v !== "object") return;
-  const o = v as Record<string, unknown>;
-  if (o.root === "store") {
-    if (strict && typeof o.path !== "string") throw new Error("invalid media reference");
-    if (typeof o.path === "string" && UPLOAD_PATH_PATTERN.test(o.path)) out.add(o.path);
+/**
+ * Upload paths referenced in `v`: `{root: "store", path}` media refs, and with `strings` also whole-string media URLs
+ * (`/media/store/uploads/…`). `strict` throws on a store ref with no path instead of skipping it. With `nested`, a
+ * string holding a JSON object or array (an item row's `json` kept as text) is read and walked too; text that only
+ * looks like JSON is skipped. The walk keeps its own stack, so deeply nested user text cannot overflow the call stack.
+ */
+function collectUploads(root: unknown, out: Set<string>, strict: boolean, strings = strict, nested = false): void {
+  const stack: { v: unknown; strict: boolean }[] = [{ v: root, strict }];
+  for (let top = stack.pop(); top; top = stack.pop()) {
+    const { v } = top;
+    if (Array.isArray(v)) { for (let i = v.length - 1; i >= 0; i--) stack.push({ v: v[i], strict: top.strict }); continue; }
+    if (typeof v === "string") {
+      if (strings) { const p = /^(?:\/w\/[A-Za-z0-9_-]+)?\/media\/store\/(uploads\/[^?#]+)$/.exec(v)?.[1]; if (p && UPLOAD_PATH_PATTERN.test(p)) out.add(p); }
+      if (nested && /^\s*[[{]/.test(v)) {
+        let inner: unknown;
+        try { inner = JSON.parse(v); } catch { continue; }
+        stack.push({ v: inner, strict: false });
+      }
+      continue;
+    }
+    if (!v || typeof v !== "object") continue;
+    const o = v as Record<string, unknown>;
+    if (o.root === "store") {
+      if (top.strict && typeof o.path !== "string") throw new Error("invalid media reference");
+      if (typeof o.path === "string" && UPLOAD_PATH_PATTERN.test(o.path)) out.add(o.path);
+    }
+    for (const x of Object.values(o)) stack.push({ v: x, strict: top.strict });
   }
-  Object.values(o).forEach((x) => collectUploads(x, out, strict));
 }
 export const uploadPathsOf = (item: StashItem): string[] => { const out = new Set<string>(); collectUploads(item, out, false); return [...out]; };
 
-function references(query: (sql: string) => Record<string, unknown>[]): Set<string> {
+/**
+ * Upload paths in an agent change, or in a list of changes as a receipt or run journal keeps them: media references
+ * and media URLs anywhere in it, including inside JSON kept as text (the item JSON and toolbar config of typed store
+ * rows, or an item row a legacy change carries). Typed item JSON that cannot be read throws, so a caller that deletes
+ * bytes keeps them instead. Toolbar config text holds no media and is stored as given, so text that is not JSON is
+ * skipped.
+ */
+function collectChange(root: unknown, out: Set<string>): void {
+  const lists: unknown[] = [root];
+  while (lists.length) {
+    const v = lists.pop();
+    if (Array.isArray(v)) { for (const x of v) lists.push(x); continue; }
+    collectChangeEntry(v, out);
+  }
+}
+function collectChangeEntry(v: unknown, out: Set<string>): void {
+  collectUploads(v, out, false, true, true);
+  if (!v || typeof v !== "object") return;
+  const c = v as { v?: unknown; kind?: unknown; rows?: unknown };
+  if (c.v !== 2 || c.kind !== "store" || !c.rows || typeof c.rows !== "object") return;
+  // The walk above read every item row's JSON that parses; one that does not must throw rather than count as none.
+  const diffs = (c.rows as Record<string, unknown>).items;
+  if (Array.isArray(diffs)) for (const d of diffs) for (const side of ["before", "after"] as const) {
+    const row = d && typeof d === "object" ? (d as Record<string, unknown>)[side] : null;
+    const text = row && typeof row === "object" ? (row as Record<string, unknown>).json : undefined;
+    if (typeof text === "string") JSON.parse(text);
+  }
+}
+export const uploadPathsOfChange = (change: unknown): string[] => { const out = new Set<string>(); collectChange(change, out); return [...out]; };
+
+/**
+ * How long a media hold keeps its uploads when its change never reaches a receipt: a change a run dropped, a journal
+ * set aside, or a crash before the change was journaled. Holds of changes that do reach a receipt are released then.
+ */
+export const MEDIA_HOLD_TTL_MS = 30 * 86_400_000;
+const MEDIA_HOLD_ID = /^mh_[0-9a-f]{32}$/;
+
+/**
+ * Keeps uploads on disk for a change that is not on a receipt yet. Call it inside the change's own transaction, so
+ * the hold commits (or rolls back) with the write that made the bytes unreferenced. Null when there is nothing to hold.
+ */
+export function holdMedia(store: Store, paths: readonly string[]): string | null {
+  const keep = [...new Set(paths)].filter((p) => UPLOAD_PATH_PATTERN.test(p));
+  if (!keep.length) return null;
+  store.ensureAgentFirstTables();
+  const id = `mh_${hex32()}`, at = nowIso(), insert = store.prepare("INSERT INTO media_holds (workspace_id, id, path, created_at) VALUES (:workspace, ?, ?, ?)");
+  store.transaction(() => { for (const p of keep) insert.run(id, p, at); });
+  return id;
+}
+
+/**
+ * The change with a media hold on the uploads it references, for a change built outside the typed `*WithChange`
+ * functions (a legacy route change). Call it inside the forward write's transaction, before the change is journaled:
+ * the hold outlives a restart, so the bytes stay even before the pending changes source is registered again.
+ * A change that already names a hold, or references no upload, comes back as it was.
+ */
+export function holdChangeMedia<T extends object>(store: Store, change: T): T & { mediaHoldId?: string } {
+  if (typeof (change as { mediaHoldId?: unknown }).mediaHoldId === "string") return change;
+  const hold = holdMedia(store, uploadPathsOfChange(change));
+  return hold ? { ...change, mediaHoldId: hold } : change;
+}
+
+/** Releases media holds; the uploads stay while anything else (an item, a receipt, another hold) references them. */
+export function releaseMediaHolds(store: Store, ids: readonly string[]): number {
+  const valid = [...new Set(ids)].filter((id) => MEDIA_HOLD_ID.test(id));
+  if (!valid.length) return 0;
+  store.ensureAgentFirstTables();
+  const del = store.prepare("DELETE FROM media_holds WHERE workspace_id=:workspace AND id=?");
+  return store.transaction(() => valid.reduce((n, id) => n + Number(del.run(id).changes), 0));
+}
+
+/** The media hold ids that changes carry. */
+export const mediaHoldIdsOf = (changes: readonly unknown[]): string[] => [...new Set(changes.flatMap((c) => {
+  const id = c && typeof c === "object" ? (c as { mediaHoldId?: unknown }).mediaHoldId : undefined;
+  return typeof id === "string" && MEDIA_HOLD_ID.test(id) ? [id] : [];
+}))];
+
+/**
+ * Changes that live agent runs and run journals hold but no receipt has yet (the web server's agent layer sets this;
+ * packages cannot see its journal folder). Every upload they reference is kept. A source that throws keeps every
+ * upload: deleteUploads removes nothing and returns 0, and the sweep skips that workspace's pass.
+ */
+export type PendingAgentChanges = (workspaceId: string) => readonly unknown[];
+/** Kept on globalThis, like the shared stores, so a route bundle with its own copy of this module sees the source too. */
+export const PENDING_AGENT_CHANGES = Symbol.for("stash.data.pending-agent-changes");
+type PendingHolder = typeof globalThis & { [PENDING_AGENT_CHANGES]?: PendingAgentChanges | null };
+export function setPendingAgentChanges(source: PendingAgentChanges | null): void { (globalThis as PendingHolder)[PENDING_AGENT_CHANGES] = source; }
+const pendingAgentChanges = (): PendingAgentChanges | null => (globalThis as PendingHolder)[PENDING_AGENT_CHANGES] ?? null;
+
+/** The pending changes source threw: what in-flight changes reference is unknown, so no upload may go. */
+export class PendingChangesUnavailableError extends Error {
+  override readonly name = "PendingChangesUnavailableError";
+  constructor(readonly workspaceId: string, readonly reason: unknown) {
+    super(`pending agent changes of workspace ${workspaceId} cannot be read: ${reason instanceof Error ? reason.message : String(reason)}`);
+  }
+}
+
+const holdLive = (createdAt: unknown, now: number): boolean => {
+  const t = Date.parse(String(createdAt));
+  return !Number.isFinite(t) || now - t < MEDIA_HOLD_TTL_MS;
+};
+
+function references(workspaceId: string, query: (sql: string) => Record<string, unknown>[], has: (table: string) => boolean, now: number): Set<string> {
   const used = new Set<string>(), walk = (v: unknown) => collectUploads(v, used, true);
   for (const r of query("SELECT json FROM items")) walk(StashItemSchema.parse(JSON.parse(String(r.json))));
   for (const t of ["makes", "make_versions"]) for (const r of query(`SELECT json FROM ${t}`)) {
@@ -130,31 +250,44 @@ function references(query: (sql: string) => Record<string, unknown>[]): Set<stri
     }
     if (r.context !== null) walk(AgentContextSchema.parse(JSON.parse(String(r.context))));
   }
-  try {
-    for (const r of query("SELECT payload_json, restored_at FROM trash_entries")) {
-      if (r.restored_at == null && typeof r.payload_json === "string") {
-        collectUploads(JSON.parse(r.payload_json), used, false);
-      }
-    }
-  } catch { /* trash_entries table created lazily by ensureAgentFirstTables */ }
-  try {
-    for (const r of query("SELECT changes_json, undone_at FROM agent_receipts")) {
-      if (r.undone_at == null && typeof r.changes_json === "string") {
-        collectUploads(JSON.parse(r.changes_json), used, false);
-      }
-    }
-  } catch { /* agent_receipts table created lazily by ensureAgentFirstTables */ }
+  // These tables are created lazily (ensureAgentFirstTables). A row that cannot be read throws, so bytes stay.
+  if (has("trash_entries")) for (const r of query("SELECT payload_json, restored_at FROM trash_entries"))
+    if (r.restored_at == null) collectUploads(JSON.parse(String(r.payload_json)), used, false, true, true);
+  if (has("agent_receipts")) for (const r of query("SELECT changes_json, undone_at FROM agent_receipts"))
+    if (r.undone_at == null) collectChange(JSON.parse(String(r.changes_json)), used);
+  if (has("media_holds")) for (const r of query("SELECT path, created_at FROM media_holds"))
+    if (holdLive(r.created_at, now)) used.add(String(r.path));
+  // An undo under way keeps what its rollback state names until the receipt is marked undone or the undo is given up.
+  if (has("agent_receipt_undo")) for (const r of query("SELECT pending_json FROM agent_receipt_undo"))
+    collectUploads(JSON.parse(String(r.pending_json)), used, false, true, true);
+  const pending = pendingAgentChanges();
+  if (pending) {
+    // Reading what the source returns counts too: a change that cannot be read keeps every upload, like a source that throws.
+    try { collectChange(pending(workspaceId), used); } catch (e) { throw new PendingChangesUnavailableError(workspaceId, e); }
+  }
   return used;
 }
 
+/**
+ * Removes uploads nothing references. Callers use it to clean up after a failed save, so when in-flight agent changes
+ * cannot be read it keeps every file, warns and returns 0 instead of throwing; the sweep takes them later. A stored
+ * row that cannot be read still throws.
+ */
 export function deleteUploads(paths: string[], store: Store): number {
-  return store.transaction(() => {
-    const used = references((sql) => store.prepare(`${sql} WHERE workspace_id=:workspace`).all());
-    const files = paths.filter((p) => !used.has(p) && registeredUpload(store, p)).map((p) => ({ p, abs: workspaceMediaPath(store.scope, p) }));
-    let n = 0;
-    for (const { p, abs } of files) { if (existsSync(abs)) { rmSync(abs); n++; } store.prepare("DELETE FROM uploads WHERE workspace_id=:workspace AND path=?").run(p); }
-    return n;
-  });
+  store.ensureAgentFirstTables();
+  try {
+    return store.transaction(() => {
+      const used = references(store.scope.workspaceId, (sql) => store.prepare(`${sql} WHERE workspace_id=:workspace`).all(), () => true, Date.now());
+      const files = paths.filter((p) => !used.has(p) && registeredUpload(store, p)).map((p) => ({ p, abs: workspaceMediaPath(store.scope, p) }));
+      let n = 0;
+      for (const { p, abs } of files) { if (existsSync(abs)) { rmSync(abs); n++; } store.prepare("DELETE FROM uploads WHERE workspace_id=:workspace AND path=?").run(p); }
+      return n;
+    });
+  } catch (e) {
+    if (!(e instanceof PendingChangesUnavailableError)) throw e;
+    console.warn("stash: kept uploads, in-flight agent changes cannot be read:", e.message);
+    return 0;
+  }
 }
 
 export function sweepWorkspaceUploads(identity: IdentityStore, now = Date.now()): string[] {
@@ -163,7 +296,11 @@ export function sweepWorkspaceUploads(identity: IdentityStore, now = Date.now())
     const scope = { workspaceId: String(id) };
     try {
       runInTransaction(db, () => {
-        const used = references((sql) => db.prepare(`${sql} WHERE workspace_id=?`).all(scope.workspaceId)), ws = workspaceMediaPath(scope), root = uploadsHome(scope);
+        const has = (table: string) => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table);
+        const used = references(scope.workspaceId, (sql) => db.prepare(`${sql} WHERE workspace_id=?`).all(scope.workspaceId), has, now), ws = workspaceMediaPath(scope), root = uploadsHome(scope);
+        // Holds past MEDIA_HOLD_TTL_MS belong to changes that never reached a receipt; they no longer keep anything.
+        if (has("media_holds")) for (const r of db.prepare("SELECT id, path, created_at FROM media_holds WHERE workspace_id=?").all(scope.workspaceId))
+          if (!holdLive(r.created_at, now)) db.prepare("DELETE FROM media_holds WHERE workspace_id=? AND id=? AND path=?").run(scope.workspaceId, String(r.id), String(r.path));
         if (existsSync(ws)) for (const name of readdirSync(ws)) if (!["uploads", "makes", "web-refs"].includes(name) || !lstatSync(workspaceMediaPath(scope, name)).isDirectory()) throw new Error("unknown workspace media layout");
         if (!existsSync(root)) return;
         const rows = db.prepare("SELECT path,created_at,status FROM uploads WHERE workspace_id=?").all(scope.workspaceId);

@@ -67,6 +67,11 @@ function readGrant(store: IdentityStore, tokenHash: string, mode: SyncMode, admi
   } catch { return null; }
 }
 
+/** Deletes the grant of a connection that is over (agent undo mints one per connection and releases it after). A token of the wrong shape names no grant. */
+export function releaseSyncGrant(store: IdentityStore, token: string): void {
+  if (tokenShape.test(token)) store.db.prepare("DELETE FROM sync_grants WHERE token_hash=?").run(sha256(token));
+}
+
 export const checkSyncGrant = (store: IdentityStore, token: string, mode: SyncMode, admission = true, now = Date.now()): CheckedGrant | null =>
   tokenShape.test(token) ? readGrant(store, sha256(token), mode, admission, now) : null;
 
