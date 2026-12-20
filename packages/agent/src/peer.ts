@@ -116,7 +116,9 @@ class CanvasProvider extends HocuspocusProvider {
     if (step1 && this.exactOk && this.socketOpen && !this.dead) this.sendStateless(exactBaseMessage(this.base ?? Y.snapshot(this.document)));
     super.onMessage(event);
     // the provider answered it with its sync step 2, which the server acknowledges in turn
-    if (step1 && this.socketOpen) { this.step2At = ++this.issued; this.after.push(ownClock(this.document, this.document.clientID)); }
+    // `step2At` is the connection's first step 2, which carried every write of this copy the server lacked: a later one
+    // (the answer to the server's step 1 after a request for its state) carries only writes made since, like an update
+    if (step1 && this.socketOpen) { const at = ++this.issued; this.step2At ??= at; this.after.push(ownClock(this.document, this.document.clientID)); }
     if (kind === messageYjsSyncStep2) { this.serverStates++; this.emit("serverState", {}); }
   }
   override receiveStateless(payload: string): void {

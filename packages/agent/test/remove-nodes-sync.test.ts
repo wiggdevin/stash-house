@@ -706,13 +706,19 @@ it("a clip whose make arrives after another call's refused removal reloaded the 
   });
 }, 30_000);
 
-/** The agent's incoming messages wait; `next` hands over those up to and including the next acknowledgement. */
-function holdAcks(peer: CanvasPeer): { next: () => void; held: () => number; release: () => void } {
+/**
+ * The agent's incoming messages wait; `next` hands over those up to and including the next acknowledgement. With
+ * `answers`, the server's sync step 1 and step 2 still go through, so a call that reads the canvas as the server holds
+ * it (latest) gets its answer while acknowledgements and other writers' updates wait.
+ */
+function holdAcks(peer: CanvasPeer, { answers = false } = {}): { next: () => void; held: () => number; release: () => void } {
   const provider = peer.provider, held: MessageEvent[] = [], deliver = provider.onMessage.bind(provider);
   let holding = true;
-  Object.assign(provider, { onMessage: (event: MessageEvent) => { if (holding) held.push(event); else deliver(event); } });
   // a message starts with the document name (one length byte for these short names), then its type
-  const isAck = (e: MessageEvent) => { const bytes = new Uint8Array(e.data as ArrayBuffer); return bytes[1 + bytes[0]!] === MessageType.SyncStatus; };
+  const at = (e: MessageEvent) => { const bytes = new Uint8Array(e.data as ArrayBuffer); return [bytes[1 + bytes[0]!], bytes[2 + bytes[0]!]] as const; };
+  const isAnswer = (e: MessageEvent) => { const [type, sub] = at(e); return type === MessageType.Sync && (sub === 0 || sub === 1); };
+  Object.assign(provider, { onMessage: (event: MessageEvent) => { if (holding && !(answers && isAnswer(event))) held.push(event); else deliver(event); } });
+  const isAck = (e: MessageEvent) => at(e)[0] === MessageType.SyncStatus;
   return {
     next: () => { for (;;) { const e = held.shift(); if (!e) throw new Error("no acknowledgement held"); deliver(e); if (isAck(e)) return; } },
     held: () => held.filter(isAck).length,
@@ -798,7 +804,9 @@ it("a repeat of a placement the server acknowledged is confirmed by that placeme
     const op = { operationId: "op-a", items: [{ itemId: "syn-a", x: 0, y: 0 }] } as never;
     const first = (await H.place_assets(ctx, op)) as { nodeIds: string[] };
     await peer.flush(); // every acknowledgement from here is the next placement's
-    const acks = holdAcks(peer);
+    // the repeat reads the canvas as the server holds it, before and after it judges its slots, so the server's sync
+    // answers go through; the acknowledgements wait
+    const acks = holdAcks(peer, { answers: true });
     let bDone = false;
     const second = H.place_item(ctx, { itemId: "syn-b", x: 600, y: 0 }).finally(() => { bDone = true; });
     await until(() => env.storedDoc((d) => itemsOf(d, "syn-b")).length === 1, "the second placement on the server");
@@ -908,5 +916,99 @@ it("a clip whose frame a person links to another make while the clip waits, behi
       expect(read((d) => frameChildren(d, frameId!).length)).toBe(0);
     }
     expect(deleted).toEqual([`/makes/${MAKE}`]);
+  });
+}, 30_000);
+
+// A slot is judged on the canvas as the sync server holds it: before the call decides what is there, and again after
+// its writes are confirmed, when only a live node of the entry's item counts as placed.
+const SAVED = { id: "syn-web", kind: "image", title: "Saved", cover: null };
+const saveCtx = (env: Env, peer: CanvasPeer) => {
+  const ctx = env.ctxFor(peer, async () => jsonRes(404, { error: "not found" })), library = ctx.api;
+  ctx.api = async (path, init) => (path === "/agent/research" ? jsonRes(200, { item: SAVED }) : library(path, init));
+  return ctx;
+};
+const placeOnce = (operationId: string) => ({ operationId, items: [{ itemId: "syn-a", key: "hero", x: 0, y: 0 }] }) as never;
+const outcomesOf = (e: Error | null) => JSON.parse(e!.message.slice(e!.message.indexOf(": ") + 2)).outcomes;
+const DELETED = (key: string) => `the node for key ${key} was deleted from the canvas, so it is not placed again; use a new operationId for a new copy`;
+
+it("a card the person deletes after the server acknowledged it, before the call reads the canvas again, is not reported placed", async () => {
+  await withSync("deleted-after-ack", async (env) => {
+    const peer = await env.agent({ timeoutMs: 3000 });
+    const ctx = env.ctxFor(peer, async () => jsonRes(404, { error: "not found" }));
+    await peer.flush();
+    const acks = holdAcks(peer, { answers: true });
+    const placing = H.place_assets(ctx, placeOnce("op-del")).then(() => null, (e: Error) => e);
+    await until(() => env.storedDoc((d) => itemsOf(d, "syn-a")).length === 1, "the card on the server");
+    const [slot] = env.storedDoc((d) => itemsOf(d, "syn-a"));
+    await until(() => get(env.browser, "artboards", slot!) !== undefined, "the card in the browser");
+    remove(env.browser, [slot!], LOCAL);
+    await until(() => env.storedDoc((d) => itemsOf(d, "syn-a")).length === 0, "the person's deletion on the server");
+    acks.release(); // the acknowledgement, then the read that brings the deletion
+    const out = await placing;
+    expect(out?.message).toMatch(/^place_assets placed nothing on canvas deleted-after-ack: /);
+    expect(outcomesOf(out)).toEqual([expect.objectContaining({ status: "failed", code: "slot_conflict", error: DELETED("hero") })]);
+    expect(itemsOf(ctx.canvas!, "syn-a")).toEqual([]);
+  });
+}, 30_000);
+
+it("save_web_asset does not report a card the person deleted right after the server acknowledged it", async () => {
+  await withSync("save-deleted-after-ack", async (env) => {
+    const peer = await env.agent({ timeoutMs: 3000 });
+    const ctx = saveCtx(env, peer);
+    await peer.flush();
+    const acks = holdAcks(peer, { answers: true });
+    const saving = H.save_web_asset(ctx, { url: "https://example.com/saved.png", placeOnCanvas: true }).then(() => null, (e: Error) => e);
+    await until(() => env.storedDoc((d) => itemsOf(d, SAVED.id)).length === 1, "the card on the server");
+    const [card] = env.storedDoc((d) => itemsOf(d, SAVED.id));
+    await until(() => get(env.browser, "artboards", card!) !== undefined, "the card in the browser");
+    remove(env.browser, [card!], LOCAL);
+    await until(() => env.storedDoc((d) => itemsOf(d, SAVED.id)).length === 0, "the person's deletion on the server");
+    acks.release();
+    const out = await saving;
+    expect(out?.message).toBe(`save_web_asset saved item ${SAVED.id}, but its card ${card} on canvas save-deleted-after-ack was deleted right after it was placed; send the same call again to place one replacement`);
+    // sent again, it places one replacement, which is on the server
+    const again = parseUntrusted(await H.save_web_asset(ctx, { url: "https://example.com/saved.png", placeOnCanvas: true }));
+    expect(again.placed.nodeId).not.toBe(card);
+    expect(again.placed.alreadyPlaced).toBeUndefined();
+    expect(env.storedDoc((d) => itemsOf(d, SAVED.id))).toEqual([again.placed.nodeId]);
+  });
+}, 30_000);
+
+it("a repeat judges its slots on the server's canvas: a card the person deleted, whose deletion the agent has not heard of yet, is not reported already placed", async () => {
+  await withSync("repeat-after-delete", async (env) => {
+    const peer = await env.agent({ timeoutMs: 3000 });
+    const ctx = env.ctxFor(peer, async () => jsonRes(404, { error: "not found" }));
+    const first = (await H.place_assets(ctx, placeOnce("op-repeat"))) as { nodeIds: string[] };
+    await until(() => get(env.browser, "artboards", first.nodeIds[0]!) !== undefined, "the card in the browser");
+    const release = holdBroadcasts(peer);
+    try {
+      remove(env.browser, first.nodeIds, LOCAL);
+      await until(() => env.storedDoc((d) => itemsOf(d, "syn-a")).length === 0, "the person's deletion on the server");
+      expect(itemsOf(peer.doc, "syn-a")).toEqual(first.nodeIds); // the agent's copy has not heard of it
+      const out = await H.place_assets(ctx, placeOnce("op-repeat")).then(() => null, (e: Error) => e);
+      expect(out?.message).toMatch(/^place_assets placed nothing on canvas repeat-after-delete: /);
+      expect(outcomesOf(out)).toEqual([expect.objectContaining({ status: "failed", code: "slot_conflict", error: DELETED("hero") })]);
+      expect(env.storedDoc((d) => itemsOf(d, "syn-a"))).toEqual([]);
+    } finally { release(); }
+  });
+}, 30_000);
+
+it("a repeat save places the replacement when the person deleted the card, even before the agent heard of the deletion", async () => {
+  await withSync("resave-after-delete", async (env) => {
+    const peer = await env.agent({ timeoutMs: 3000 });
+    const ctx = saveCtx(env, peer);
+    const first = parseUntrusted(await H.save_web_asset(ctx, { url: "https://example.com/saved.png", placeOnCanvas: true }));
+    const card = first.placed.nodeId as string;
+    await until(() => get(env.browser, "artboards", card) !== undefined, "the card in the browser");
+    const release = holdBroadcasts(peer);
+    try {
+      remove(env.browser, [card], LOCAL);
+      await until(() => env.storedDoc((d) => itemsOf(d, SAVED.id)).length === 0, "the person's deletion on the server");
+      expect(itemsOf(peer.doc, SAVED.id)).toEqual([card]);
+      const again = parseUntrusted(await H.save_web_asset(ctx, { url: "https://example.com/saved.png", placeOnCanvas: true }));
+      expect(again.placed.alreadyPlaced).toBeUndefined();
+      expect(again.placed.nodeId).not.toBe(card);
+      expect(env.storedDoc((d) => itemsOf(d, SAVED.id))).toEqual([again.placed.nodeId]);
+    } finally { release(); }
   });
 }, 30_000);

@@ -57,7 +57,7 @@ async function withTargetCanvas<T>(
   ctx: ToolContext,
   canvasId: string | undefined,
   toolName: string,
-  fn: (target: TargetCanvas & { reacquire: () => Promise<TargetCanvas> }) => Promise<T> | T,
+  fn: (target: TargetCanvas & { reacquire: () => Promise<TargetCanvas>; refresh: () => Promise<TargetCanvas> }) => Promise<T> | T,
 ): Promise<T> {
   const targetId = resolveCanvasId(ctx, canvasId, toolName);
   if (ctx.config.scope.type === "canvas" && targetId === ctx.config.scope.canvasId && ctx.canvas) {
@@ -74,12 +74,13 @@ async function withTargetCanvas<T>(
         if (!ctx.canvas) throw new ToolError(`canvas ${targetId} is no longer open in this run`);
         return target(ctx.canvas);
       },
+      refresh: async () => target(await latest()),
     });
   }
   if (ctx.peerManager) {
     return ctx.peerManager.withCanvas(targetId, ({ canvasId: cid, doc, workspaceId, flush, ready, current, latest }) => {
       const target = (d: Doc): TargetCanvas => ({ canvasId: cid, doc: d, workspaceId, flush: () => flush(d), latest });
-      return fn({ ...target(doc), reacquire: async () => { await ready(); return target(current()); } });
+      return fn({ ...target(doc), reacquire: async () => { await ready(); return target(current()); }, refresh: async () => target(await latest()) });
     });
   }
   throw new ToolError(`cannot open canvas ${targetId}: multi-canvas peer manager is not configured`);
@@ -88,11 +89,17 @@ async function withTargetCanvas<T>(
  * withTargetCanvas for a call that takes its turn on the canvas (canvas-order.ts). The turn is queued on the copy at
  * hand, and when it comes the peer is made ready and the call gets the copy that is current then: a call queued behind
  * a removal the sync server refused works on the reloaded copy, never on the one the peer dropped, and its flush
- * confirms the copy it wrote to.
+ * confirms the copy it wrote to. With `fresh`, that copy first holds everything the sync server holds (latest), so a
+ * call that judges what is already on the canvas sees what others stored that the server has not broadcast to it yet.
  */
-function inTargetCanvasOrder<T>(ctx: ToolContext, canvasId: string | undefined, toolName: string, fn: (target: TargetCanvas) => Promise<T>): Promise<T> {
-  return withTargetCanvas(ctx, canvasId, toolName, (first) => inCanvasOrder(first.doc, async () => fn(await first.reacquire())));
+function inTargetCanvasOrder<T>(ctx: ToolContext, canvasId: string | undefined, toolName: string, fn: (target: TargetCanvas) => Promise<T>, { fresh = false } = {}): Promise<T> {
+  return withTargetCanvas(ctx, canvasId, toolName, (first) => inCanvasOrder(first.doc, async () => fn(await (fresh ? first.refresh() : first.reacquire()))));
 }
+/** The canvas `id` as a live card of item `itemId` placed by `o`, or undefined. */
+const liveCard = (doc: Doc, id: string, itemId: string, o: OpOrigin): Json | undefined => {
+  const n = get<Json>(doc, "artboards", id);
+  return n?.type === "item" && n.itemId === itemId && createdByOrigin(n, o) ? n : undefined;
+};
 
 /** How many stable card slots save_web_asset tries for one item per canvas and run: each deletion uses one up. */
 const SAVE_CARD_SLOTS = 32;
@@ -606,7 +613,8 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
     const gap = input.gap ?? PLACEMENT_GAP;
     const o = origin(ctx);
 
-    // the slots are read only after any removal on this canvas has settled, as in save_web_asset
+    // the slots are read only after any removal on this canvas has settled, as in save_web_asset, and on the canvas as
+    // the sync server holds it: a card someone deleted is judged deleted even before its deletion reached this copy
     return inTargetCanvasOrder(ctx, input.canvasId, "place_assets", async ({ canvasId, doc, workspaceId, flush, latest }) => {
       const ctxForDraw = workspaceId && workspaceId !== ctx.workspaceId ? { ...ctx, workspaceId } : ctx;
       const slots = placementSlots(input, { canvasId, origin: o, runId: ctx.config.runId });
@@ -762,28 +770,31 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
       if (result.nodeIds.length) {
         await confirmSync(flush, `place_assets on canvas ${canvasId}`);
       }
-      if (written.nodes.size) {
+      if (result.nodeIds.length) {
         // Two calls that fill one slot at once (the same operation and key, on two peers) each write it while it is
-        // empty in their own copy, and the canvas keeps one of the two writes. So once the server confirmed this call,
-        // every slot it reports is read again, from a copy that holds what the server holds: a slot that no longer
-        // keeps this call's write is reported by what it holds (already_placed for this item, else slot_conflict).
-        // A call that wrote nothing (a repeat) decided its slots on writes confirmed before, and reads nothing again.
+        // empty in their own copy, and the canvas keeps one of the two writes; a person can delete a card right after
+        // the server stored it. So once the server confirmed this call, every slot it reports is read again, from a
+        // copy that holds what the server holds, and only a live node of the entry's item counts: this call's own
+        // write is placed, another write of the same item is already_placed, and anything else fails the entry.
         let now: Doc;
         try { now = await latest(); } catch (e) {
           throw new ToolError(`place_assets on canvas ${canvasId}: the sync server confirmed the placements, but the canvas could not be read again to check its slots (${clipError(e instanceof Error ? e.message : String(e))}); send the same call again in this run to check them; it writes nothing twice`);
         }
+        const lost = (index: number, nodeId: string, otherwise: string) => failed.set(index, failure("slot_conflict", deletedNode(now, nodeId)
+          ? `the node for key ${slots[index]!.key} was deleted from the canvas, so it is not placed again; use a new operationId for a new copy`
+          : otherwise));
         for (const [index, node] of [...written.nodes]) {
-          const mine = wroteAs.get(index), kept = entryWrite(now, node.nodeId);
-          if (mine && kept && kept.client === mine.client && kept.clock === mine.clock) continue;
+          const mine = wroteAs.get(index), kept = entryWrite(now, node.nodeId), n = get<Json>(now, "artboards", node.nodeId);
+          const live = holdsEntry(n, index);
+          if (live && mine && kept && kept.client === mine.client && kept.clock === mine.clock) continue;
           written.nodes.delete(index);
-          const n = get<Json>(now, "artboards", node.nodeId);
-          if (holdsEntry(n, index)) existing.set(index, { nodeId: node.nodeId, x: n!.left, y: n!.top });
-          else failed.set(index, failure("slot_conflict", `another placement filled key ${slots[index]!.key} at the same time with something else, and the canvas kept that; use a new operationId or key for this item`));
+          if (live) existing.set(index, { nodeId: node.nodeId, x: n!.left, y: n!.top });
+          else lost(index, node.nodeId, `another placement filled key ${slots[index]!.key} at the same time with something else, and the canvas kept that; use a new operationId or key for this item`);
         }
         for (const [index, had] of [...existing]) {
           if (holdsEntry(get<Json>(now, "artboards", had.nodeId), index)) continue;
           existing.delete(index);
-          failed.set(index, failure("slot_conflict", `key ${slots[index]!.key} no longer holds this item on the canvas; use a new operationId or key for a new copy`));
+          lost(index, had.nodeId, `key ${slots[index]!.key} no longer holds this item on the canvas; use a new operationId or key for a new copy`);
         }
         result = resultNow();
       }
@@ -794,7 +805,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
         throw new ToolError(`place_assets placed nothing on canvas ${canvasId}${note}: ${JSON.stringify({ counts: result.counts, outcomes: result.outcomes, ...(result.retry ? { retry: result.retry } : {}) })}`);
       }
       return result;
-    });
+    }, { fresh: true });
   },
 
   // === Complete Canvas Doc Parity (canvas-only) ===
@@ -1103,22 +1114,34 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
     if (input.placeOnCanvas && res.item && typeof res.item.id === "string") {
       const savedItem = res.item;
       const o = origin(ctx);
-      placed = await inTargetCanvasOrder(ctx, input.canvasId, "save_web_asset", async ({ canvasId, doc, workspaceId, flush }) => {
+      placed = await inTargetCanvasOrder(ctx, input.canvasId, "save_web_asset", async ({ canvasId, doc, workspaceId, flush, latest }) => {
         // A repeat save of the same URL returns the same item, and in one run its card is placed once. The card's id
         // comes from a short chain of stable slots: a slot whose card was deleted stays deleted and the next slot holds
         // the replacement, so a retry of the replacement finds it there instead of adding another card. The slots are
         // read only after any removal on this canvas has settled (recorded, or put back and confirmed), so a card that
-        // a refused removal brings back is found again rather than replaced.
+        // a refused removal brings back is found again rather than replaced, and on the canvas as the sync server holds
+        // it, so a card someone deleted is replaced even before its deletion reached this copy. Once the server confirmed
+        // the card, it is read again there: a card deleted right after it was placed is not reported as placed.
         const scope = `save_web_asset\u0000${canvasId}\u0000${o}\u0000run:${ctx.config.runId}`;
+        const stillThere = async (id: string) => {
+          let now: Doc;
+          try { now = await latest(); } catch (e) {
+            throw new ToolError(`save_web_asset saved item ${savedItem.id}, and the sync server confirmed its card ${id} on canvas ${canvasId}, but the canvas could not be read again to check it (${clipError(e instanceof Error ? e.message : String(e))}); send the same call again to check it; it places nothing twice`);
+          }
+          if (!liveCard(now, id, savedItem.id, o)) {
+            throw new ToolError(`save_web_asset saved item ${savedItem.id}, but its card ${id} on canvas ${canvasId} was ${deletedNode(now, id) ? "deleted" : "replaced"} right after it was placed; send the same call again to place one replacement`);
+          }
+        };
         let slotId: string | null = null;
         for (let n = 0; n < SAVE_CARD_SLOTS && !slotId; n++) {
-          const id = slotNodeId(scope, savedItem.id, n), had = get<Json>(doc, "artboards", id);
-          if (had?.type === "item" && had.itemId === savedItem.id && createdByOrigin(had, o)) {
+          const id = slotNodeId(scope, savedItem.id, n);
+          if (liveCard(doc, id, savedItem.id, o)) {
             holdsNode(doc, id);
             await confirmSync(flush, `save_web_asset on canvas ${canvasId}`);
+            await stillThere(id);
             return { canvasId, nodeId: id, alreadyPlaced: true as const };
           }
-          if (!had && !deletedNode(doc, id)) slotId = id;
+          if (!get<Json>(doc, "artboards", id) && !deletedNode(doc, id)) slotId = id;
         }
         if (!slotId) throw new ToolError(`save_web_asset: item ${savedItem.id} was placed and deleted on canvas ${canvasId} too often in this run to place it again`);
         const stableId = slotId;
@@ -1144,8 +1167,9 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
           "could not place saved web asset on canvas",
         );
         await confirmSync(flush, `save_web_asset on canvas ${canvasId}`);
+        await stillThere(nodeId);
         return { canvasId, nodeId };
-      });
+      }, { fresh: true });
     }
     return untrusted({
       ...res,
