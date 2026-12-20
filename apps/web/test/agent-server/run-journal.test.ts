@@ -11,7 +11,7 @@ import {
   journalLine, journalSeal, listRunJournals, MAX_JOURNAL_BYTES, noteRecoveryAttempt, openRunJournal, readRunJournal, scanJournalChanges, setJournalAside,
   type JournalHeaderInput,
 } from "@/agent-server/recovery/journal";
-import { breakJournal, canBreakJournal, nextLine } from "./run-restart-helpers";
+import { breakJournal, canBreakJournal, legacyLine, nextFragment, nextLine } from "./run-restart-helpers";
 
 const root = mkdtempSync(join(tmpdir(), "stash-run-journal-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -36,7 +36,7 @@ describe("run journal", () => {
     expect(JSON.stringify(changes[1]).length).toBeGreaterThan(1024 * 1024);
     const read = readRunJournal(journal.path)!;
     expect(read).toEqual({
-      header: { v: 2, t: "run", ...h, start: null }, replyId: "m_reply", children: [{ pid: 4242, start: null }, { pid: 4243, start: "proc:98765" }, { pid: 4244, start: null }], receipt: null, ended: false, attempts: 0, torn: false, damaged: false, uncertain: false, retracted: [],
+      header: { v: 3, t: "run", ...h, start: null }, replyId: "m_reply", children: [{ pid: 4242, start: null }, { pid: 4243, start: "proc:98765" }, { pid: 4244, start: null }], receipt: null, ended: false, attempts: 0, torn: false, damaged: false, uncertain: false, retracted: [],
       changes: [{ n: 1, change: changes[0], label: "Created board \"Mood\"" }, { n: 2, change: changes[1] }, { n: 3, change: changes[2], label: "Updated board \"Mood\"" }],
     });
     // Byte-identical to what the receipt store would store for the same change.
@@ -256,14 +256,32 @@ describe("run journal", () => {
     a.retract(2);
     b.change({ action: "delete_item", media: { root: "store", path: "uploads/b1.png" } });
     b.keep(); setJournalAside(b.path);
-    appendFileSync(a.path, '{"t":"change","n":3,"chan'); // cut off before its payload: it can name nothing
+    appendFileSync(a.path, nextFragment(a.path, '{"t":"child","pid":12')); // cut off, and certainly no change: it names nothing
     // A header that is not a journal header names no workspace: the file counts for every workspace.
-    writeFileSync(join(dir, `r_${"c".repeat(32)}.jsonl`), `${journalLine({ v: 1, t: "run" })}\n${journalLine({ t: "change", n: 1, change: { action: "orphan", path: "uploads/c1.png" } })}\n`);
+    writeFileSync(join(dir, `r_${"c".repeat(32)}.jsonl`), `${legacyLine({ v: 1, t: "run" })}\n${legacyLine({ t: "change", n: 1, change: { action: "orphan", path: "uploads/c1.png" } })}\n`);
     writeFileSync(join(dir, "notes.txt"), '{"t":"change","n":1,"change":{"action":"ignored"}}\n');
     const paths = (ws?: string) => scanJournalChanges(dir, ws).map((c) => JSON.stringify(c).match(/uploads\/\w+\.png/)?.[0]).sort();
     expect(paths()).toEqual(["uploads/a1.png", "uploads/a2.png", "uploads/b1.png", "uploads/c1.png"]);
     expect(paths("ws_a")).toEqual(["uploads/a1.png", "uploads/a2.png", "uploads/c1.png"]);
     expect(paths("ws_b")).toEqual(["uploads/b1.png", "uploads/c1.png"]);
+
+    // A cut-off last line that may be a change line holds the sweep even when it stops before its payload began: it may
+    // be all that is left of a committed change, whose media are then unknown (Astra blocker 2 on 2906c9b). Only one
+    // whose lead links it to the last whole line, and that can be no change line, names nothing.
+    for (const [cut, holds] of [
+      [(p: string) => nextFragment(p, '{"t":"change","n":2,'), true], [(p: string) => nextFragment(p, '{"t":"c'), true],
+      [(p: string) => nextFragment(p, "{"), true], [(p: string) => nextFragment(p, '{"t":"change","n":2,"change":{"action":"delete_item"'), true],
+      [() => '{"p":"00000000","t":"end"', true], [() => '{"t":"change","n":2,', true], [() => '{"t":"end"', true],
+      [(p: string) => nextFragment(p, '{"t":"end"'), false], [(p: string) => nextFragment(p, '{"t":"child","pid":1'), false],
+    ] as const) {
+      const k = openRunJournal(dir, header({ workspaceId: "ws_cut" }));
+      k.change({ action: "delete_item", media: { root: "store", path: "uploads/k1.png" } });
+      const tail = cut(k.path);
+      appendFileSync(k.path, tail);
+      if (holds) expect(() => scanJournalChanges(dir, "ws_cut"), tail).toThrow(/cannot be read/);
+      else expect(paths("ws_cut")).toEqual(["uploads/c1.png", "uploads/k1.png"]);
+      k.discard();
+    }
 
     // A line that cannot be read but may carry a change payload (cut off inside it, or damaged) names unknown media:
     // the scan refuses for every workspace that journal counts for, so the sweep keeps their uploads. Others still read.
@@ -321,7 +339,7 @@ describe("run journal", () => {
       await new Promise((r) => child.once("exit", r));
     } finally { child.kill("SIGKILL"); }
     const read = readRunJournal(path)!;
-    expect(read.header).toEqual({ v: 2, t: "run", ...h, start: null });
+    expect(read.header).toEqual({ v: 3, t: "run", ...h, start: null });
     expect(read.changes.length).toBeGreaterThan(100);
     expect(read.changes.length).toBeLessThan(40000); // the kill landed while it was still writing
     read.changes.forEach((c, i) => expect(c).toEqual({ n: i + 1, change: { action: "create_board", boardId: `b_${i + 1}`, pad: "x".repeat(8192) }, label: `board ${i + 1}` }));

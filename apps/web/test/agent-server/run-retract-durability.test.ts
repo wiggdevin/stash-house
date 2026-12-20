@@ -11,6 +11,7 @@ import type { AgentContext } from "@stash/schema";
 import type { LiveRun } from "@/agent-server/state";
 import { fixtureScope } from "../fixture-store";
 import { tempStore } from "../agent/server/helpers";
+import { detachJournal, lineStart } from "./run-restart-helpers";
 
 const faults = vi.hoisted(() => ({
   /** Journal flushes (fdatasync) still to fail. */
@@ -123,6 +124,8 @@ const liveReceipt = (run: LiveRun) => {
 /** The server stops before the live receipt is stored, and starts again: what the recovered receipt holds. */
 function restart(run: LiveRun) {
   agentGlobals().runs.delete(run.runId);
+  // The process is gone, and with it the journal's open descriptor.
+  detachJournal(run.journal!.path);
   const report = recovery.recoverInterruptedRuns();
   const receipt = new ReceiptStore(getStore(run.storeScope)).get(recovery.receiptIdFor(run.runId));
   return { report, changes: receipt?.changes ?? null };
@@ -169,7 +172,7 @@ describe("a take-back written but not flushed", () => {
     expect(cancelRunChangeOutcome(run.runId, 2)).toBe("cancelled");
     expect(faults.calls).toEqual([]);
     disarm();
-    expect(readFileSync(path, "utf8")).toBe(before.slice(0, before.lastIndexOf('{"t":"change","n":2')));
+    expect(readFileSync(path, "utf8")).toBe(before.slice(0, lineStart(before, '"t":"change","n":2,', "last")));
     expect(warn.mock.calls.map((c) => c[0])).toEqual(["[agent] run journal flush failed"]);
     const live = liveReceipt(run);
     expect([live, restart(run).changes]).toEqual([[first], [first]]);

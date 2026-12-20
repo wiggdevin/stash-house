@@ -10,7 +10,7 @@ import type { JournalHeaderInput } from "@/agent-server/recovery/journal";
 import { fixtureScope } from "../fixture-store";
 import { PNG_1X1 } from "../library/_helpers";
 import { tempStore } from "../agent/server/helpers";
-import { nextLine } from "./run-restart-helpers";
+import { legacyJournal, legacyLine, lineStart, lineWith, nextFragment, nextLine } from "./run-restart-helpers";
 
 const dir = tempStore("run-recovery-evidence");
 const { agentStore, settleJobs } = await import("@/agent-server/state");
@@ -41,8 +41,8 @@ const receiptOf = (c: ReturnType<typeof conversation>, runId: string) => new Rec
 const quiet = () => vi.spyOn(console, "warn").mockImplementation(() => undefined);
 /** A kept canvas removal: it counts on a receipt without a mark, for the receipt's reader to settle against the canvas. */
 const kept = (id: string) => ({ v: 2, kind: "canvas", action: "remove_nodes", canvasId: "cv_1", nodeIds: [id], clocks: { "4242": 3 } });
-/** The whole line of `text` that starts with `start`, without its newline. */
-const lineOf = (text: string, start: string) => { const at = text.indexOf(start); expect(at).toBeGreaterThan(0); return text.slice(at, text.indexOf("\n", at)); };
+/** The whole line of `text` that holds `marker` (never the header), without its newline. */
+const lineOf = (text: string, marker: string) => { expect(lineStart(text, marker)).toBeGreaterThan(0); return lineWith(text, marker); };
 /** Drops the file's last newline, as an interrupted write leaves the last line. */
 const cutLastNewline = (path: string) => { const text = readFileSync(path, "utf8"); writeFileSync(path, text.slice(0, -1)); return text.slice(0, -1); };
 
@@ -121,7 +121,7 @@ describe("a whole line that is blank or not UTF-8 is damage, never read as somet
     journal.keep();
     // The retract line's text is gone and its newline is left: a blank whole line, which this server never writes.
     const text = readFileSync(journal.path, "utf8");
-    const retract = `${lineOf(text, '{"t":"retract","n":2,')}\n`;
+    const retract = `${lineOf(text, '"t":"retract","n":2,')}\n`;
     expect(text).toContain(retract);
     writeFileSync(journal.path, text.replace(retract, "\n"));
     // Before: the blank line was skipped, the read was certain, and the removal went back on the receipt.
@@ -203,21 +203,27 @@ describe("a certain journal with a cut-off harmless line stays retryable, its by
       rmSync(journal.path);
       return !read.uncertain;
     };
+    // A cut-off line as the writer leaves it: its lead links it to the last whole line, then the start of its fields.
+    const cut = (partial: string) => (path: string) => nextFragment(path, partial);
     // A whole line that lost its newline, sealed and chained as the writer would have written it next.
     const end = (path: string) => nextLine(path, { t: "end" }), child = (path: string) => nextLine(path, { t: "child", pid: 12 });
-    expect(['{"t":"child","pid":12', '{"t":"chi', '{"t":"reply","replyId":"m_', '{"t":"rec', '{"t":"receipt","rec', '{"t":"e', end, child, (p: string) => child(p).slice(0, -4)].map(certain))
+    expect([...['{"t":"child","pid":12', '{"t":"chi', '{"t":"reply","replyId":"m_', '{"t":"rec', '{"t":"receipt","rec', '{"t":"e'].map(cut), end, child, (p: string) => child(p).slice(0, -4)].map(certain))
       .toEqual([true, true, true, true, true, true, true, true, true]);
-    expect(['{"t":"change","n":1', '{"t":"c', (p: string) => nextLine(p, { t: "retract", n: 1 }), '{"t":"re', '{"t":"', "{", "garbage"].map(certain))
-      .toEqual([false, false, false, false, false, false, false]);
+    expect([...['{"t":"change","n":1', '{"t":"c', '{"t":"re', '{"t":"', "{"].map(cut), (p: string) => nextLine(p, { t: "retract", n: 1 }), (p: string) => cut("{")(p).slice(0, -1), "garbage"].map(certain))
+      .toEqual([false, false, false, false, false, false, false, false]);
+    // A cut-off line whose lead does not link it to the last whole line, or that has none, cannot be placed: a whole
+    // line before it may be missing (a retract, say), so even a harmless type leaves the journal uncertain.
+    expect(['{"t":"child","pid":12', '{"t":"end"', '{"p":"00000000","t":"end"', '{"p":"","t":"child","pid":12', (p: string) => cut('{"t":"end"')(p).replace(/"p":"(.)/, (_, h: string) => `"p":"${h === "0" ? "1" : "0"}`)].map(certain))
+      .toEqual([false, false, false, false, false]);
     // A whole line that lost only its newline is read by its checksum: one that parses without it was changed on disk
     // (no prefix of a sealed line is JSON), so even a harmless type may have been a retract. So is one sealed alone,
     // not chained to the line before it: a line between them is missing.
     const resealed = (path: string) => end(path).replace(/"c":"(.)/, (_, h: string) => `"c":"${h === "0" ? "1" : "0"}`); // one checksum digit changed
-    expect(['{"t":"end"}', '{"t":"child","pid":12}', resealed, journalLine({ t: "end" }), journalLine({ t: "child", pid: 12 })].map(certain))
-      .toEqual([false, false, false, false, false]);
+    expect(['{"t":"end"}', '{"t":"child","pid":12}', cut('{"t":"end"}'), resealed, journalLine({ t: "end" }), journalLine({ t: "child", pid: 12 })].map(certain))
+      .toEqual([false, false, false, false, false, false]);
     // A tail is judged by all of it, not by how it starts: a harmless start followed by more (two lines run together,
     // a closed line with text after it, a control character) may hide a change or a retract.
-    expect(['{"t":"child","pid":1}{"t":"retract","n":1', '{"t":"end"}{"t":"change","n":2', '{"t":"end"}x', '{"t":"child","pid":1\u0000']
+    expect(['{"t":"child","pid":1}{"t":"retract","n":1', '{"t":"end"}{"t":"change","n":2', '{"t":"end"}x', '{"t":"child","pid":1\u0000'].map(cut)
       .map(certain)).toEqual([false, false, false, false]);
   });
 });
@@ -234,8 +240,9 @@ describe("a cut-off last line that is not whole UTF-8 is a cut-off line, never n
       expect(journal.retract(2, true, false)).toBe("done");
       journal.keep();
       // The write of the retract stopped after its first byte or two, and nothing after it reached the file.
-      const whole = readFileSync(journal.path), at = whole.indexOf('{"t":"retract","n":2,');
-      expect(at).toBeGreaterThan(0);
+      const whole = readFileSync(journal.path), mark = whole.indexOf('"t":"retract","n":2,');
+      expect(mark).toBeGreaterThan(0);
+      const at = whole.lastIndexOf(0x0a, mark) + 1;
       const bytes = Buffer.concat([whole.subarray(0, at), Buffer.from(tail)]);
       writeFileSync(journal.path, bytes);
       // Before: a streaming decode read the bytes as "", so the file seemed to end in a newline: certain, and the
@@ -259,7 +266,7 @@ describe("a journal is acted on only when its header is its file's own and every
   /** The run id with its last hex digit changed: another valid id. */
   const otherRun = (id: string) => `${id.slice(0, -1)}${id.endsWith("0") ? "1" : "0"}`;
   /** A whole line with its checksum taken off, as JSON. */
-  const unsealed = (line: string) => { const o = JSON.parse(line) as Record<string, unknown>; delete o.c; return o; };
+  const unsealed = (line: string) => { const o = JSON.parse(line) as Record<string, unknown>; delete o.p; delete o.c; return o; };
   function deleting(c: ReturnType<typeof conversation>) {
     const store = getStore(c.scope), { runId, journal } = leftJournal(c);
     setPendingAgentChanges(null);
@@ -323,7 +330,7 @@ describe("a journal is acted on only when its header is its file's own and every
     journal.keep();
     const text = readFileSync(journal.path, "utf8");
     // One character of the first change, then the number its retract names: each line still JSON, its checksum not.
-    const retract = lineOf(text, '{"t":"retract","n":2,');
+    const retract = lineOf(text, '"t":"retract","n":2,');
     const edits: Array<[string, string]> = [['"boardId":"b_abc"', '"boardId":"b_abd"'], [retract, retract.replace('"n":2', '"n":1')]];
     for (const [from, to] of edits) {
       expect(text).toContain(from);
@@ -376,7 +383,7 @@ describe("version 1 journals that earlier builds wrote are still read (Astra war
     { t: "end" },
   ];
   // Plain JSON lines (297c2e0), and each line sealed on its own (8f4ef28).
-  const forms = { plain: (line: Record<string, unknown>) => JSON.stringify(line), "sealed line by line": (line: Record<string, unknown>) => journalLine(line) };
+  const forms = { plain: (line: Record<string, unknown>) => JSON.stringify(line), "sealed line by line": (line: Record<string, unknown>) => legacyLine(line) };
   for (const [form, write] of Object.entries(forms)) {
     it(`a ${form} version 1 journal is recovered as written: the board on the receipt, the removal it took back left off`, () => {
       const c = conversation(`Version 1 ${form}`), store = getStore(c.scope), runId = `r_${randomBytes(16).toString("hex")}`;
@@ -393,7 +400,7 @@ describe("version 1 journals that earlier builds wrote are still read (Astra war
 
   it("a version 1 line changed on disk is still damage where its form can tell: a sealed line's checksum, a seal where none was written", () => {
     const c = conversation("Version 1 damage"), runId = `r_${randomBytes(16).toString("hex")}`, path = `${recovery.journalRoot()}/${runId}.jsonl`;
-    const sealed = v1Lines(c, runId).map((line) => journalLine(line));
+    const sealed = v1Lines(c, runId).map((line) => legacyLine(line));
     writeFileSync(path, `${sealed.map((l, i) => (i === 1 ? l.replace('"Created board"', '"Created boarD"') : l)).join("\n")}\n`, { mode: 0o600 });
     expect(readRunJournal(path)).toMatchObject({ damaged: true, uncertain: true, changes: [] });
     // A plain journal never carried a seal: a sealed line in one was not written by that build.
@@ -413,7 +420,7 @@ describe("a whole line missing between sealed lines is damage (Astra warning on 
     expect(journal.change(kept("n_gap"), "Removed 1 node", true)).toBe(2);
     expect(journal.retract(2, true, false)).toBe("done");
     journal.keep();
-    const text = readFileSync(journal.path, "utf8"), retract = `${lineOf(text, '{"t":"retract","n":2,')}\n`;
+    const text = readFileSync(journal.path, "utf8"), retract = `${lineOf(text, '"t":"retract","n":2,')}\n`;
     writeFileSync(journal.path, text.replace(retract, ""));
     // Before: each line was sealed on its own, so every line left still read; the removal counted again.
     expect(readRunJournal(journal.path)).toMatchObject({ damaged: true, uncertain: true, changes: [{ n: 1 }, { n: 2, keep: true }], retracted: [] });
@@ -431,6 +438,93 @@ describe("a whole line missing between sealed lines is damage (Astra warning on 
     writeFileSync(journal.path, [lines[0], lines[2], lines[1], lines[3], lines[4], ""].join("\n"));
     expect(readRunJournal(journal.path)).toMatchObject({ damaged: true, uncertain: true, changes: [] });
     rmSync(journal.path);
+  });
+});
+
+describe("a cut-off line that may be a committed change holds the upload it may name (Astra blocker 2 on 2906c9b)", () => {
+  /** A deleted item's committed change, its media an upload the sweep would otherwise free. */
+  function deletion(c: ReturnType<typeof conversation>) {
+    const store = getStore(c.scope), { runId, journal } = leftJournal(c);
+    setPendingAgentChanges(null);
+    recovery.registerPendingRunChanges();
+    const media = saveUpload(PNG_1X1, store).path, loose = saveUpload(PNG_1X1, store).path;
+    expect(journal.change({ action: "delete_item", itemId: `i_${runId.slice(2, 10)}`, media: { root: "store", path: media } }, "Deleted 1 item")).toBe(1);
+    markAgentChange(store, runId, 1);
+    return { store, runId, journal, media, loose };
+  }
+  // Where the write of the change line stopped: right after its lead, after its type and number, inside its payload.
+  const cuts = { "after its lead": '{"p":"', "at its number": '"n":1,', "inside its payload": '"action":"del' };
+  for (const [where, upTo] of Object.entries(cuts)) {
+    it(`a committed change cut off ${where}: never replayed, its mark kept, and its upload never swept`, () => {
+      const c = conversation(`Change cut ${where}`), { store, runId, journal, media, loose } = deletion(c), ws = c.scope.workspaceId;
+      quiet();
+      const text = readFileSync(journal.path, "utf8"), at = lineStart(text, '"t":"change","n":1,');
+      const bytes = text.slice(0, where === "after its lead" ? text.indexOf(",", at) + 1 : text.indexOf(upTo, at) + upTo.length);
+      writeFileSync(journal.path, bytes);
+      expect(readRunJournal(journal.path)).toMatchObject({ torn: true, damaged: false, uncertain: true, changes: [] });
+      // Before: recovery refused the journal, but the scan read the fragment as naming nothing (it opens no payload),
+      // so the sweep deleted the upload while change 1's mark said its write had committed.
+      expect(() => recovery.pendingRunChanges(ws)).toThrow(/cannot be read/);
+      expect([deleteUploads([media, loose], store), uploadExists(media, store), uploadExists(loose, store)]).toEqual([0, true, true]);
+      failsClosed(c, runId, journal.path, [1]);
+      expect([deleteUploads([media], store), uploadExists(media, store), receiptOf(c, runId)]).toEqual([0, true, null]);
+      // Once a person removes the file, the sweep goes on as usual.
+      rmSync(`${journal.path}.failed`);
+      expect(deleteUploads([media, loose], store)).toBe(2);
+      setPendingAgentChanges(null);
+    });
+  }
+
+  it("a version 2 journal, whose cut-off line cannot be placed, holds its uploads whatever the line starts with", () => {
+    const c = conversation("Version 2 cut"), store = getStore(c.scope), runId = `r_${randomBytes(16).toString("hex")}`, ws = c.scope.workspaceId;
+    const path = `${recovery.journalRoot()}/${runId}.jsonl`;
+    setPendingAgentChanges(null);
+    recovery.registerPendingRunChanges();
+    const media = saveUpload(PNG_1X1, store).path;
+    const lines = legacyJournal([
+      { v: 2, t: "run", runId, boot: randomBytes(16).toString("hex"), pid: 2 ** 22 + 27, start: null, startedAt: new Date().toISOString(), deadlineAt: Date.now() + 600_000,
+        workspaceId: ws, userId: c.scope.userId, scope: "library", conversationId: c.id, userMessageId: c.user.id, store: recovery.storeName() },
+      { t: "change", n: 1, change: { action: "create_board", boardId: `b_${runId.slice(2, 10)}` }, label: "Created board" },
+    ]);
+    quiet();
+    for (const tail of ['{"t":"change","n":2,', '{"t":"end"', '{"t":"child","pid":12']) {
+      writeFileSync(path, `${lines.join("\n")}\n${tail}`, { mode: 0o600 });
+      expect(readRunJournal(path), tail).toMatchObject({ header: { v: 2 }, uncertain: true, changes: [{ n: 1 }] });
+      expect(() => recovery.pendingRunChanges(ws), tail).toThrow(/cannot be read/);
+      expect([deleteUploads([media], store), uploadExists(media, store)]).toEqual([0, true]);
+    }
+    // Whole, the same version 2 journal is read and recovered as written.
+    writeFileSync(path, `${lines.join("\n")}\n`, { mode: 0o600 });
+    markAgentChange(store, runId, 1);
+    expect(readRunJournal(path)).toMatchObject({ header: { v: 2, runId }, changes: [{ n: 1 }], uncertain: false });
+    expect(recovery.pendingRunChanges(ws)).toHaveLength(1);
+    expect(recovery.recoverInterruptedRuns().recovered).toEqual([runId]);
+    expect([receiptOf(c, runId)?.summary, existsSync(path)]).toEqual(["Created board", false]);
+    setPendingAgentChanges(null);
+  });
+});
+
+describe("a whole retract removed before a cut-off last line is found (Astra warning on 2906c9b)", () => {
+  it("the cut-off end line's lead names the retract, so the removal it took back never returns", () => {
+    const c = conversation("Retract before cut end"), { runId, journal } = leftJournal(c);
+    quiet();
+    expect(journal.change({ action: "create_board", boardId: "b_w1" }, "Created board")).toBe(1);
+    markAgentChange(getStore(c.scope), runId, 1);
+    expect(journal.change(kept("n_w1"), "Removed 1 node", true)).toBe(2);
+    expect(journal.retract(2, true, false)).toBe("done");
+    journal.keep();
+    const text = readFileSync(journal.path, "utf8"), retract = `${lineOf(text, '"t":"retract","n":2,')}\n`, end = lineStart(text, '"t":"end"', "last");
+    // The retract line taken out whole, and the end line cut off mid-write: every whole line left still chains.
+    for (const keepOfEnd of [10, 30, text.length - 1 - end]) {
+      const bytes = `${text.slice(0, end).replace(retract, "")}${text.slice(end, end + keepOfEnd)}`;
+      writeFileSync(journal.path, bytes);
+      // Before: the end fragment ({"t":"end") could not be checked against the line before it, was read as harmless,
+      // and the cancelled removal went back on the receipt.
+      expect(readRunJournal(journal.path), bytes.slice(-40)).toMatchObject({ damaged: false, uncertain: true, changes: [{ n: 1 }, { n: 2, keep: true }], retracted: [] });
+    }
+    failsClosed(c, runId, journal.path, [1]);
+    expect(readFileSync(`${journal.path}.failed`, "utf8")).not.toContain('"t":"retract"');
+    rmSync(`${journal.path}.failed`);
   });
 });
 

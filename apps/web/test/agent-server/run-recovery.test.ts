@@ -240,7 +240,10 @@ describe("interrupted agent runs are recovered on restart", () => {
         startedAt: new Date().toISOString(), deadlineAt, workspaceId: owner.workspaceId, userId: owner.userId, scope: "library",
         conversationId: conversation.id, userMessageId: userMessage.id,
       });
-      expect(readRunJournal(journal.path)?.header.start).toMatch(/^proc:/);
+      // Its journal goes with it whatever happens below, so a failure here leaves nothing for the tests after it.
+      onTestFinished(() => { for (const p of [journal.path, `${journal.path}.failed`, `${journal.path}.attempts`]) rmSync(p, { force: true }); });
+      // The writer's start as this platform reads it: /proc on Linux, ps (in UTC) elsewhere.
+      expect(readRunJournal(journal.path)?.header.start).toMatch(process.platform === "linux" ? /^proc:/ : /^ps-utc:/);
       journal.change({ action: "create_board", boardId: "b_elsewhere" }, "Created board \"Elsewhere\"");
       markAgentChange(getStore(owner), runId, 1);
       journal.child(sleeper!.pid!);
@@ -280,8 +283,13 @@ describe("interrupted agent runs are recovered on restart", () => {
         journal.keep();
         return runId;
       };
-      // The pid is in use, by a process that started at another time than the one that wrote the journal.
-      const reusedPid = left(`proc:${recovery.osBootId()}:1`), unknown = left(null);
+      // The pid is in use, by a process that started at another time than the one that wrote the journal: its start as
+      // this platform reads it, in the same boot, with its last digit changed (Linux's start tick, or the year on macOS).
+      const live = recovery.processStartTime(taker.pid!)!;
+      const other = live.replace(/(\d)(\D*)$/, (_, d: string, rest: string) => `${(Number(d) + 1) % 10}${rest}`);
+      expect([live, other.length]).toEqual([expect.stringMatching(/^(proc|ps-utc):/), live.length]);
+      expect(recovery.compareStarts(other, live)).toBe("other");
+      const reusedPid = left(other), unknown = left(null);
       const report = recovery.recoverInterruptedRuns();
       expect([report.recovered, report.waiting]).toEqual([[reusedPid], expect.arrayContaining([unknown])]);
       expect([receipts().listByRun(reusedPid).length, receipts().listByRun(unknown).length]).toEqual([1, 0]);

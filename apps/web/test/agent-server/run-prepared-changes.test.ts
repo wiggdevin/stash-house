@@ -12,7 +12,7 @@ import { CREATE_INPUTS } from "@stash/schema/fixtures";
 import type { LiveRun } from "@/agent-server/state";
 import { fixtureScope } from "../fixture-store";
 import { post, tempStore } from "../agent/server/helpers";
-import { breakJournal, canBreakJournal } from "./run-restart-helpers";
+import { breakJournal, canBreakJournal, detachJournal } from "./run-restart-helpers";
 
 const dir = tempStore("run-prepared-changes");
 const {
@@ -56,8 +56,11 @@ function liveRun(journal: "real" | "none" = "real"): LiveRun {
   return run;
 }
 const marks = (run: LiveRun) => [...agentChangeMarks(getStore(run.storeScope), run.runId)].sort();
-/** The server stops: the run is gone from memory, its journal stays as it is on disk. */
-const crash = (run: LiveRun) => { agentGlobals().runs.delete(run.runId); made.splice(made.indexOf(run.runId), 1); };
+/** The server stops: the run is gone from memory, and so is its journal's open descriptor; the file stays as it is on disk. */
+const crash = (run: LiveRun) => {
+  agentGlobals().runs.delete(run.runId); made.splice(made.indexOf(run.runId), 1);
+  if (run.journal) detachJournal(run.journal.path);
+};
 const removal = (id: string) => ({ v: 2, kind: "canvas", action: "remove_nodes", canvasId: "cv_1", nodeIds: [id] });
 /**
  * Whether this tree has lane 4's undo (PR 5 adds apps/web/src/app/api/agent/undo/legacy.ts): it undoes a typed change

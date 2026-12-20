@@ -1,6 +1,8 @@
 // Shared by the run recovery tests (lane 3) and the cross-feature agent tests. Import it; change it only in lane 3.
-import { chmodSync, closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { chmodSync, closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { crc32 } from "node:zlib";
 import { getIdentityStore } from "@stash/data";
 import { journalLine, journalSeal } from "@/agent-server/recovery/journal";
 
@@ -99,6 +101,59 @@ export const scripted = (text: string, script: Record<string, unknown>) => `${te
  * whole line. Without the newline, so a test can also leave it cut off.
  */
 export const nextLine = (path: string, line: Record<string, unknown>): string => journalLine(line, journalSeal(readFileSync(path, "utf8")));
+
+/**
+ * A cut-off line as the journal's writer would leave it at the end of the file at `path` now: `partial` (how the line
+ * goes on, starting with its own "{", such as '{"t":"child","pid":12') after the lead that links it to the file's last
+ * whole line, as journal version 3 writes every line.
+ */
+export const nextFragment = (path: string, partial: string): string => {
+  if (!partial.startsWith("{")) throw new Error("a fragment starts with {");
+  return `{"p":"${journalSeal(readFileSync(path, "utf8"))}",${partial.slice(1)}`;
+};
+
+/**
+ * A line as an earlier build of the server wrote it, without its newline: the JSON text of `line` with its seal added
+ * as its last field, "c", the CRC-32 of `prev` and that text. Version 2 chains `prev` to the seal of the line before;
+ * version 1, sealed line by line, always passes "". (journalLine writes version 3, which starts with a link too.)
+ */
+export function legacyLine(line: Record<string, unknown>, prev = ""): string {
+  const text = JSON.stringify(line);
+  return `${text.slice(0, -1)},"c":"${crc32(`${prev}${text}`).toString(16).padStart(8, "0")}"}`;
+}
+/** A whole version 2 journal's lines, each chained to the seal of the line before it. */
+export function legacyJournal(lines: Record<string, unknown>[]): string[] {
+  let prev = "";
+  return lines.map((line) => { const text = legacyLine(line, prev); prev = /"c":"([0-9a-f]{8})"\}$/.exec(text)![1]!; return text; });
+}
+
+/**
+ * Where the line holding `marker` (such as '"t":"end"' or '"t":"retract","n":2,') starts in a journal's text: just
+ * after the newline before it. Throws when no line holds it.
+ */
+export function lineStart(text: string, marker: string, from: "first" | "last" = "first"): number {
+  const at = from === "first" ? text.indexOf(marker) : text.lastIndexOf(marker);
+  if (at < 0) throw new Error(`no journal line holds ${marker}`);
+  return text.lastIndexOf("\n", at) + 1;
+}
+/** The whole line holding `marker`, without its newline. */
+export function lineWith(text: string, marker: string): string {
+  const at = lineStart(text, marker), end = text.indexOf("\n", at);
+  return text.slice(at, end < 0 ? undefined : end);
+}
+
+/**
+ * What a crash does to a run journal that this test process still holds open: the writer's descriptor goes away. The
+ * file keeps its bytes and its name, but becomes a new file (a copy renamed over it), so no descriptor of this process
+ * holds it any more and recovery reads its writer as gone. A write the "crashed" run still makes goes to the old,
+ * unlinked file, as a dead process's would go nowhere. Does nothing when there is no file at `path`.
+ */
+export function detachJournal(path: string): void {
+  if (!existsSync(path)) return;
+  const copy = join(dirname(path), `detach-${randomBytes(8).toString("hex")}.tmp`);
+  writeFileSync(copy, readFileSync(path), { mode: 0o600, flag: "wx" });
+  renameSync(copy, path);
+}
 
 const PROC_FD = "/proc/self/fd";
 /** Whether breakJournal can run here (it needs /proc, so Linux). Use it with it.skipIf. */

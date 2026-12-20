@@ -11,6 +11,7 @@ import type { AgentContext, ChatEvent } from "@stash/schema";
 import type { JournalHeaderInput } from "@/agent-server/recovery/journal";
 import { fixtureScope } from "../fixture-store";
 import { alive, tempStore } from "../agent/server/helpers";
+import { lineStart } from "./run-restart-helpers";
 
 const dir = tempStore("run-recovery-ownership");
 const { agentGlobals, agentStore, settleJobs } = await import("@/agent-server/state");
@@ -126,7 +127,7 @@ describe("recovery finishes only what is certainly the run's own", () => {
     markAgentChange(store, runId, 1);
     journal.keep();
     // The file as an interrupted write leaves it: the change line whole but without its newline, nothing after it.
-    const full = readFileSync(journal.path, "utf8"), cut = full.slice(0, full.lastIndexOf('\n{"t":"end",'));
+    const full = readFileSync(journal.path, "utf8"), cut = full.slice(0, lineStart(full, '"t":"end"', "last") - 1);
     writeFileSync(journal.path, cut);
     expect(readRunJournal(journal.path)).toMatchObject({ torn: true, uncertain: true, changes: [], attempts: 0 });
     expect([...agentChangeMarks(store, runId)]).toEqual([1]);
