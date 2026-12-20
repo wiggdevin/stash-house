@@ -6,7 +6,7 @@ import {
 } from "@stash/schema";
 import { assertOrigin, cleanParts, createSection, docInternals, groupName, type OpOrigin } from "./ops.ts";
 import { BEHAVIOUR } from "./schema.ts";
-import { arts, containerLockProblem, deletedGroup, groupHoldsMembers, groupIsFit, memberExtents, parentIndex, refitAutoInPlace, secs } from "./group-bounds.ts";
+import { arts, BOX_KEYS, containerLockProblem, deletedGroup, groupHoldsMembers, groupIsFit, memberExtents, parentIndex, refitAutoInPlace, secs } from "./group-bounds.ts";
 
 export { BOX_KEYS, GROUP_PAD, containerLockProblem, deletedGroup, groupAbove, groupIsFit, groupMemberIds, liveGroupOf, parentIndex, type BoxOverlay } from "./group-bounds.ts";
 
@@ -136,6 +136,21 @@ export function refitGroups(doc: Y.Doc, origin: OpOrigin, sectionIds: readonly s
   });
   if (!ids.length) return [];
   return tx(doc, origin, () => { const out = refitAutoInPlace(doc, ids, index); if (out.length) touch(doc); return out; });
+}
+/**
+ * Sets a group's own box keys (BOX_KEYS: left, top, width, height, scaleX, scaleY) to `values` where the group holds
+ * another value, in one transaction, and returns the keys it wrote. Keys outside the box and values that are not finite
+ * numbers are ignored; a locked group, or one that is not there, is left alone. A sync server writes it when a person's
+ * size set by hand arrives after a fit another person made at the same time and Yjs kept the fit's value (apps/sync
+ * groupRefit): on one client the size set last stands. A repeat writes nothing.
+ */
+export function setGroupBox(doc: Y.Doc, origin: OpOrigin, sectionId: string, values: ReadonlyMap<string, unknown>): string[] {
+  assertOrigin(origin);
+  const s = secs(doc).get(sectionId);
+  if (!(s instanceof Y.Map) || s.get("locked") === true) return [];
+  const want = [...values].filter(([k, v]) => BOX_KEYS.has(k) && typeof v === "number" && Number.isFinite(v) && s.get(k) !== v);
+  if (!want.length) return [];
+  return tx(doc, origin, () => { for (const [k, v] of want) s.set(k, v); touch(doc); return want.map(([k]) => k); });
 }
 /** A group's members and the space each takes, in a form two states can compare. */
 const membersKey = (doc: Y.Doc, sid: string, index: Map<string, string[]>): string =>

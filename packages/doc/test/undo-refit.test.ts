@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import {
-  createCanvasDoc, createSection, createUndoManager, DETACH_META, groupIsFit, groupNodes, moveBy, ops, refitGroups, setBounds,
+  createCanvasDoc, createSection, createUndoManager, DETACH_META, groupIsFit, groupNodes, moveBy, ops, refitGroups, setBounds, setGroupBox,
   setGroup, setLocked, type OpOrigin,
 } from "../src/index.ts";
 import { U, cloneDoc, delta, pull } from "./helpers.ts";
@@ -168,5 +168,36 @@ describe("groupIsFit and refitGroups", () => {
     expect(refitGroups(d, "server", [t.g])).toEqual([]);
     expect(sent).toHaveLength(1);
     expect(() => refitGroups(d, "nobody" as never, [t.g])).toThrow(/invalid origin/);
+  });
+
+  it("fits every group it is given in the same transaction", () => {
+    const t = canvas(), d = t.d, sent: unknown[] = [];
+    const second = groupNodes(d, [ops.placeItem(d, { itemId: "s", itemKind: "image", x: 0, y: 4000 }, A)], "S", A);
+    setBounds(d, t.g, { width: 5000 }, A);
+    setBounds(d, second, { width: 50 }, A);
+    d.on("update", (_u: Uint8Array, origin: unknown) => sent.push(origin));
+    expect(refitGroups(d, "server", [t.g, second])).toEqual([t.g, second]);
+    expect(sent).toEqual(["server"]);
+    expect([width(d, t.g), width(d, second)]).toEqual([1336, 336]);
+    expect([groupIsFit(d, t.g), groupIsFit(d, second)]).toEqual([true, true]);
+  });
+});
+
+describe("setGroupBox", () => {
+  it("sets the box keys that differ in one transaction, and leaves other keys, locked groups and repeats alone", () => {
+    const t = canvas(), d = t.d, sent: unknown[] = [], s = () => d.getMap("sections").get(t.g) as Y.Map<unknown>;
+    const name = s().get("name"), before = { left: s().get("left"), top: s().get("top") };
+    d.on("update", (_u: Uint8Array, origin: unknown) => sent.push(origin));
+    const values = new Map<string, unknown>([["width", 1300], ["height", s().get("height")], ["name", "Renamed"], ["scaleX", Number.NaN], ["top", "9"]]);
+    expect(setGroupBox(d, "server", t.g, values)).toEqual(["width"]);
+    expect(sent).toEqual(["server"]);
+    expect([s().get("width"), s().get("name"), s().get("scaleX"), s().get("left"), s().get("top")]).toEqual([1300, name, 1, before.left, before.top]);
+    expect(setGroupBox(d, "server", t.g, values)).toEqual([]);
+    expect(setGroupBox(d, "server", "missing", values)).toEqual([]);
+    setLocked(d, [t.g], true, A);
+    expect(setGroupBox(d, "server", t.g, new Map([["width", 50]]))).toEqual([]);
+    expect(width(d, t.g)).toBe(1300);
+    expect(sent).toHaveLength(2); // the lock's own update
+    expect(() => setGroupBox(d, "nobody" as never, t.g, values)).toThrow(/invalid origin/);
   });
 });
