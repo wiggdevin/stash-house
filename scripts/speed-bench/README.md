@@ -67,7 +67,10 @@ same checked folder. If you delete the folder, also delete the owner record befo
 Every build starts from an empty folder: the bench removes its own checked folder (links inside it are removed, never
 followed), then creates it again with a new owner record, so nothing left in it can send Next's writes elsewhere.
 Before `next start`, `discover` and `run` walk the folder and refuse a link, a hard-linked file or anything other
-than plain files and folders.
+than plain files and folders. The one exception is the links Next makes itself for external packages: an entry
+directly in `node_modules/` inside the build folder that resolves to a folder inside the repository's
+`node_modules`. The walk does not enter them; any other link, anywhere in the folder, is refused. A build that is
+refused (a linked `next-env.d.ts`, say) leaves the current build in place.
 
 `next build` also rewrites `apps/web/next-env.d.ts` and may rewrite `apps/web/tsconfig.json`. The build refuses to
 start if either is a link or a file with more than one hard link. `next-env.d.ts` is a generated file Git ignores; the
@@ -114,6 +117,8 @@ from before the first request until the last measurement: HTTP redirect hops, sc
 reloads, to the same URL too. A page passes only with exactly one document, answered with its expected status. A
 navigation still waiting for its response when measuring ends counts as a document with no status. The page's own
 URL is also compared with the one requested, so a client-side route change with no new document fails too.
+Documents are watched until the last measurement: network idle (at most 15 s) plus 1.5 s for `discover`, plus 1 s
+for vitals. A page that replaces itself only after that window is not seen.
 `--vitals` with no page to measure fails. A vitals load that fails keeps only its status, documents and error, not
 timings from an error page.
 
