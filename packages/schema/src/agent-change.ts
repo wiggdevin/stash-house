@@ -175,6 +175,10 @@ export const MediaHoldIdSchema = z.string().regex(/^mh_[0-9a-f]{32}$/);
  * committed (a save, cover or kit membership already pointing at a deleted item). Undo puts those references back
  * as they were instead of refusing them as gone.
  *
+ * `missingBoards` lists user boards (`b_` + 32 hex) that item rows undo would put back list in their `boards` while
+ * those boards did not exist when the change committed. Undo puts such a list back as it was, and refuses one that
+ * names a board deleted since.
+ *
  * `seq` numbers the change among its workspace's changes (a counter the store keeps, so it orders changes made in
  * the same millisecond too). Undo uses it to tell which saves and kit members arrived since, and which of its own
  * earlier order-key moves came after this change.
@@ -194,6 +198,7 @@ export const StoreAgentChangeSchema = z.strictObject({
   mediaHoldId: MediaHoldIdSchema.optional(),
   at: z.iso.datetime().optional(),
   missingItems: z.array(z.string().min(1).max(256)).max(AGENT_CHANGE_ROWS_MAX * 2).optional(),
+  missingBoards: z.array(z.string().min(1).max(256)).max(AGENT_CHANGE_ROWS_MAX * 2).optional(),
   seq: z.number().int().positive().optional(),
   deletedCanvases: z.array(DeletedCanvasSchema).max(AGENT_CHANGE_ROWS_MAX).optional(),
 });

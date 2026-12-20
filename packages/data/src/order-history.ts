@@ -3,13 +3,14 @@ import type { Store } from "./store";
 /**
  * What undo knows about the order of saves and kit members beyond their keys (agent-changes.ts):
  * - `agent_undo_key_moves`: order keys an undo moved a row to, off the key it wrote back.
- * - `agent_row_arrivals`: when a row arrived on its board or kit, as the workspace's latest change number then.
+ * - `agent_row_arrivals`: when a row arrived on its board, kit or canvas (a pick), as the workspace's latest change
+ *   number then.
  *
  * Store writes call these. A person's reorder (store.moveSave, which also re-keys every save on a board whose keys
  * tie) ends the key-move history of each row it rewrites; an agent's own forward write keeps it, because undoing that
  * write puts the row back on the key the history ends at.
  */
-export type OrderEntity = "save" | "membership";
+export type OrderEntity = "save" | "membership" | "pick";
 
 const keeping = new WeakMap<Store, number>();
 

@@ -1,4 +1,5 @@
 import { PICKS_MAX, PickRecordSchema, type PickRecord } from "@stash/schema";
+import { noteArrivals } from "./order-history";
 import type { Store } from "./store";
 import { nowIso } from "./util";
 
@@ -90,6 +91,8 @@ export class PickStore {
           "INSERT INTO canvas_picks (workspace_id, canvas_id, item_id, part, role, ord, created_at) VALUES (:workspace, ?, ?, ?, ?, ?, ?)",
         )
         .run(canvasId, input.itemId, part, role, nextOrd, createdAt);
+      // Numbered like agent changes, so undo of an earlier change keeps the picks it restores apart from this one.
+      noteArrivals(this.store, "pick", [`${canvasId}\u0000${input.itemId}\u0000${part}`]);
       return toPick({
         canvas_id: canvasId,
         item_id: input.itemId,
