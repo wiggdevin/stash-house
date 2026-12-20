@@ -223,6 +223,21 @@ describe("prepared changes count only once confirmed", () => {
     expect(marks(run)).toEqual([]);
   });
 
+  it("a kept removal prepared in a store transaction that rolls back counts on neither receipt: its mark went with it", () => {
+    const run = liveRun(), store = getStore(run.storeScope), k = { ...removal("n_rolled"), clocks: { "4949": 1 } };
+    expect(() => store.transaction(() => {
+      expect(prepareRunChange(run.runId, k, "Removed n_rolled", { keepUnconfirmed: true })).toBe(1);
+      throw new Error("rolled back");
+    })).toThrow("rolled back");
+    expect([marks(run), readRunJournal(run.journal!.path)!.changes.map((c) => [c.n, c.keep])]).toEqual([[], [[1, true]]]);
+    const path = run.journal!.path, marked = new Set(marks(run));
+    // The live receipt goes by the marks, as a recovered one does: a kept change without its mark is on neither.
+    expect(takeRunChanges(run, (n) => marked.has(n))).toEqual({ changes: [], labels: [] });
+    crash(run);
+    expect(recovery.recoverInterruptedRuns().recovered).toEqual([run.runId]);
+    expect([new ReceiptStore(getStore(run.storeScope)).get(recovery.receiptIdFor(run.runId)), existsSync(path)]).toEqual([null, false]);
+  });
+
   it("a kept removal whose commit mark cannot be written is refused at prepare, its line taken back", () => {
     const run = liveRun(), k = { ...removal("n_unmarked"), clocks: { "4848": 1 } };
     const prepare = DatabaseSync.prototype.prepare;
