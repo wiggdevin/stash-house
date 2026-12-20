@@ -207,7 +207,7 @@ describe("recording an agent run's changes (contract for the routes)", () => {
     const journalOnly = (workspaceId: string, change: Record<string, unknown>) => {
       const j = openRunJournal(journalDir(), {
         runId: newRunId(), boot: randomBytes(16).toString("hex"), pid: 2 ** 22 + 3, startedAt: new Date().toISOString(), deadlineAt: Date.now() + 60_000,
-        workspaceId, userId: "u_x", scope: "library", conversationId: `c_${"a".repeat(32)}`, userMessageId: `m_${"b".repeat(32)}`,
+        workspaceId, userId: fixtureScope().userId, scope: "library", conversationId: `c_${"a".repeat(32)}`, userMessageId: `m_${"b".repeat(32)}`,
       });
       j.change(change); j.keep();
       return j.path;
