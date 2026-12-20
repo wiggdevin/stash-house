@@ -154,7 +154,7 @@ async function cmdRun(deps, { label, only, vitals: wantVitals }) {
       const ok = (path, code) => codeOk(code, allowedCodes(path, deps.env));
       // A load that failed keeps only its status and error: no timings from an error page or a redirect.
       vitals = (await browserPass(deps, vt, "vitals")).map((v) => loadProblems([v], ok).length
-        ? { name: v.name, path: v.path, ...("status" in v ? { status: v.status } : {}), ...(v.chain ? { chain: v.chain } : {}), ...(v.error ? { error: v.error } : {}) }
+        ? { name: v.name, path: v.path, ...("status" in v ? { status: v.status } : {}), ...(v.chain ? { chain: v.chain } : {}), ...(v.landed ? { landed: v.landed } : {}), ...(v.error ? { error: v.error } : {}) }
         : v);
     }
     return {

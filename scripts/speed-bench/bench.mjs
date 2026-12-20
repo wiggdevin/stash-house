@@ -221,6 +221,9 @@ async function openBrowser() {
         // Network idle is best effort: some pages keep a connection open (the site preview).
         let note;
         await page.waitForLoadState("networkidle", { timeout: 15000 }).catch(() => { note = "network not idle within 15 s; calls after that are not recorded"; });
+        // A script or meta-refresh redirect leaves no HTTP redirect in the chain; the page's own URL shows it.
+        const now = new URL(page.url()), asked = new URL(BASE + t.path);
+        if (now.origin + now.pathname !== asked.origin + asked.pathname) nav.landed = now.origin === asked.origin ? now.pathname : now.origin;
         if (kind === "discover") {
           await page.waitForTimeout(1500);
           // Other same-origin first-load GETs (not timed), by path prefix only, so a gap in coverage shows up.

@@ -39,6 +39,7 @@ http.createServer((req, res) => {
   if (browser && path === "/" && cfg.onBrowser) tellSync(cfg.onBrowser);
   if (path === "/favicon.ico") return send(res, 200, "image/x-icon", "");
   if (path === "/" && cfg.redirectRoot) { res.writeHead(302, { location: "/elsewhere", "content-length": 0 }); return res.end(); }
+  if (path === "/" && cfg.scriptRedirect) return send(res, 200, "text/html", "<html><body><script>location.replace('/elsewhere')</script></body></html>");
   if (path === "/") return send(res, browser && cfg.browserStatus ? cfg.browserStatus : 200, "text/html", "<html><body><h1>fixture</h1><script>fetch('/api/items')</script></body></html>");
   if (path === "/elsewhere") return send(res, 200, "text/html", "<html><body>elsewhere</body></html>");
   if (path === "/api/items") return send(res, 200, "application/json", '{"items":[]}');
@@ -137,6 +138,14 @@ describe("CLI replays of the review's cases", { skip: chromiumOk ? false : "Play
     const r = await cli({ redirectRoot: true }, "discover");
     assert.equal(r.code, 1, r.stderr);
     assert.match(r.stderr, /\[redirect\] \/: redirected: 302 \/ → 200 \/elsewhere/);
+    assert.equal(readFileSync(firstLoad, "utf8"), before);
+  });
+
+  it("a page that navigates itself away by script fails discovery", async () => {
+    const before = readFileSync(firstLoad, "utf8");
+    const r = await cli({ scriptRedirect: true }, "discover");
+    assert.equal(r.code, 1, r.stderr);
+    assert.match(r.stderr, /\[redirect\] \/: page navigated itself to \/elsewhere/);
     assert.equal(readFileSync(firstLoad, "utf8"), before);
   });
 

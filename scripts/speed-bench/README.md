@@ -87,7 +87,7 @@ problems), not from the stored `ok` or `failed` fields. Failure kinds:
 | `samples` | no valid timed samples, or a vitals load with no navigation timing |
 | `missing` | an expected route, page or vitals page has no record |
 | `navigation` | a browser load threw, or the browser did not start |
-| `redirect` | a browser load was redirected |
+| `redirect` | a browser load was redirected, by HTTP or by the page navigating itself elsewhere |
 | `duplicate` | one route recorded twice in a report |
 | `error` | an error while timing a route |
 | `compare` | (diff) a route is in only one run, or its status or set of statuses changed, or both runs are empty |
@@ -102,7 +102,8 @@ either process having exited, sync not accepting connections, or web not answeri
 the reason under `serverProblems`.
 
 Discovery and vitals use one navigation helper. It records every document response in the redirect chain, not only
-the last, so a redirect is never taken for the page. A vitals load that fails keeps only its status, chain and error,
+the last, and after the load compares the page's own URL with the one requested, so neither an HTTP redirect nor
+a script redirect is taken for the page. `--vitals` with no page to measure fails. A vitals load that fails keeps only its status, chain and error,
 not timings from an error page.
 
 ## Servers and options

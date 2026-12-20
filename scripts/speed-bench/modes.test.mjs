@@ -85,6 +85,7 @@ const INJ = {
   transferTimed: { kinds: ["transfer"], hit: (p, ph, h) => (api(p) && ph === "timed" ? { ...h, transfer: false, error: "got 3 of 100 bytes" } : h) },
   mixedTimed: { kinds: ["mixed"], hit: (p, ph, h) => (api(p) && ph === "timed" && h.code === 200 && !INJ.mixedTimed.done ? (INJ.mixedTimed.done = true, { ...h, code: 204 }) : h) },
   redirectCurl: { kinds: ["status"], hit: (p, ph, h) => (p === "/" ? { ...h, code: 302 } : h) },
+  clientRedirect: { kinds: ["redirect"], load: (t, k, r) => ({ ...r, landed: "/elsewhere" }) },
   redirectBrowser: { kinds: ["redirect"], load: (t, k, r) => ({ ...r, chain: [{ path: t.path, status: 302 }, { path: "/elsewhere", status: 200 }] }) },
   refusedCurl: { kinds: ["transfer", "status"], hit: (p, ph, h) => (api(p) ? { code: 0, ttfb: 0, total: 0, size: 0, transfer: false, error: "curl exit 7" } : h) },
   navigationThrows: { kinds: ["navigation"], load: () => { throw new Error("page.goto: net::ERR_CONNECTION_REFUSED"); } },
@@ -106,6 +107,7 @@ const MATRIX = {
   "failed transfer": { run: "transferTimed", vitals: "transferTimed", discover: "n/a: discover makes no curl requests" },
   "mixed statuses": { run: "mixedTimed", vitals: "mixedTimed", discover: "n/a: one document load per page, so one status" },
   redirect: { run: "redirectCurl", vitals: "redirectBrowser", discover: "redirectBrowser" },
+  "page navigates itself away": { run: "n/a: run without --vitals opens no browser", vitals: "clientRedirect", discover: "clientRedirect" },
   "navigation error": { run: "refusedCurl", vitals: "navigationThrows", discover: "navigationThrows" },
   "browser does not start": { run: "n/a: run without --vitals opens no browser", vitals: "browserCrash", discover: "browserCrash" },
 };
@@ -151,20 +153,22 @@ describe("every failure kind fails every mode", () => {
           }
         });
       }
-      // diff: the failing report a run saved must be rejected against a good report, both ways, and against itself.
-      const src = ["vitals", "run"].find((m) => !cells[m].startsWith("n/a"));
-      if (!src) { it("diff: n/a, no run report records this kind", { skip: true }, () => {}); return; }
-      it(`diff rejects the saved ${src} report (good→bad, bad→good, bad→bad)`, async () => {
-        const results = join(scratch, `diff-${n++}`);
-        assert.equal((await runMode(src, null, "good", results)).code, 0);
-        assert.equal((await runMode(src, INJ[cells[src]], "bad", results)).code, 1);
-        for (const pair of [["good", "bad"], ["bad", "good"], ["bad", "bad"]]) {
-          const f = fakeDeps({}, results);
-          const code = await main(["diff", ...pair], f.deps);
-          assert.equal(code, 1, `diff ${pair.join(" ")}: ${f.err.join("")}`);
-          assert.ok(INJ[cells[src]].kinds.some((k) => f.err.join("").includes(`[${k}]`)), `diff ${pair.join(" ")} names the kind: ${f.err.join("")}`);
-        }
-      });
+      // diff: every failing report a run saved must be rejected against a good report, both ways, and against itself.
+      const sources = ["run", "vitals"].filter((m) => !cells[m].startsWith("n/a"));
+      if (!sources.length) { it("diff: n/a, discover saves no report to compare", { skip: true }, () => {}); return; }
+      for (const src of sources) {
+        it(`diff rejects the saved ${src} report (good→bad, bad→good, bad→bad)`, async () => {
+          const results = join(scratch, `diff-${n++}`);
+          assert.equal((await runMode(src, null, "good", results)).code, 0);
+          assert.equal((await runMode(src, INJ[cells[src]], "bad", results)).code, 1);
+          for (const pair of [["good", "bad"], ["bad", "good"], ["bad", "bad"]]) {
+            const f = fakeDeps({}, results);
+            const code = await main(["diff", ...pair], f.deps);
+            assert.equal(code, 1, `diff ${pair.join(" ")}: ${f.err.join("")}`);
+            assert.ok(INJ[cells[src]].kinds.some((k) => f.err.join("").includes(`[${k}]`)), `diff ${pair.join(" ")} names the kind: ${f.err.join("")}`);
+          }
+        });
+      }
     });
   }
 });
@@ -198,6 +202,15 @@ describe("diff rejects failures recorded in older reports", () => {
     const f = fakeDeps();
     save(f.results, "old", { results: [row()] });
     assert.equal(await main(["diff", "old", "old"], f.deps), 0, f.err.join(""));
+  });
+});
+
+describe("vitals with nothing to measure", () => {
+  it("fails when no page qualifies for vitals", async () => {
+    const f = fakeDeps();
+    f.deps.routes = () => ({ pages: ["/boards"], gets: [] });
+    assert.equal(await main(["run", "--label", "x", "--vitals"], f.deps), 1);
+    assert.match(f.err.join(""), /\[missing\] vitals: no page to measure/);
   });
 });
 

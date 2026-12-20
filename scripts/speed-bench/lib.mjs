@@ -137,7 +137,7 @@ export function hitCounts(env = process.env) {
 
 /**
  * Problems with browser page loads (discovery and vitals share this): a navigation that threw, a document
- * reached through a redirect, or a document status the bench does not expect. `ok(path, code)` is the
+ * reached through a redirect (HTTP, or the page navigating itself elsewhere: `landed`), or a document status the bench does not expect. `ok(path, code)` is the
  * status rule. Old vitals rows that recorded no status are skipped unless they recorded an error.
  */
 export function loadProblems(navs, ok) {
@@ -146,6 +146,7 @@ export function loadProblems(navs, ok) {
     if (n.error) return [{ kind: "navigation", where, detail: n.error }];
     if (!("status" in n)) return [];
     if (n.chain?.length > 1) return [{ kind: "redirect", where, detail: `redirected: ${n.chain.map((c) => `${c.status ?? "none"} ${c.path}`).join(" → ")}` }];
+    if (n.landed) return [{ kind: "redirect", where, detail: `page navigated itself to ${n.landed}` }];
     if (!ok(n.path, n.status)) return [{ kind: "status", where, detail: `status ${n.status ?? "none"}` }];
     return [];
   });
@@ -452,6 +453,7 @@ export function judge(report) {
   for (const name of report.routes ?? []) if (!rows.some((r) => r.name === name)) add("missing", name, "route not in the report");
 
   if (Array.isArray(report.vitalsPages)) {
+    if (!report.vitalsPages.length) add("missing", "vitals", "no page to measure");
     const vit = Array.isArray(report.vitals) ? report.vitals : [];
     for (const name of report.vitalsPages) if (!vit.some((v) => v.name === name)) add("missing", `vitals ${name}`, "no measurement");
     for (const p of loadProblems(vit, ok)) add(p.kind, `vitals ${p.where}`, p.detail);
