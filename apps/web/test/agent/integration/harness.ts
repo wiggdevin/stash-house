@@ -3,6 +3,8 @@
 // real sync server from the apps/sync test fixture. Nothing here touches the network, a model, the reference library
 // or a live service: the library is an empty synthetic library.json in a temp dir and generation stays mock.
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -390,6 +392,47 @@ export function apiRouter(entries: RouteEntry[], unknown: string[] = []) {
     }
     unknown.push(`${method} ${url.pathname}`);
     return null;
+  };
+}
+
+/** The shared fixture ports (apps/sync/test/fixture.ts reserveTestPort). */
+export const FIXTURE_PORTS: readonly number[] = [5540, 5541, 5542, 5543, 5544, 5545];
+/**
+ * The sync server and fixture API of test/agent/server/helpers.ts startSyncHttp, the same in every way but one: the API
+ * listens on a port the OS picks, not on one from the shared fixture ports. Those pass from file to file during a run,
+ * and other files aim at fixture ports they do not hold (several stub STASH_SYNC_URL to ws://127.0.0.1:5541), so an API
+ * on one can receive another file's WebSocket attempts, which reach its router as "GET /". A file that fails on every
+ * request it cannot route (S2) would then fail on traffic that is not its own.
+ */
+export async function startSyncHttpOwnPort(dir: string, route: (req: Request) => Promise<Response | null>, syncOpts?: Record<string, unknown>) {
+  const { fixtureGrant, startTestSync } = await import("../../../../sync/test/fixture");
+  const sync = await startTestSync({ dbPath: join(dir, "canvas.db"), ...syncOpts } as never);
+  process.env.STASH_SYNC_URL = `ws://127.0.0.1:${sync.port}`;
+  let origin = "";
+  const http = createServer(async (req, res) => {
+    const path = req.url ?? "";
+    if (/^\/api\/canvases\/[^/]+\/sync-grant$/.test(path)) {
+      const g = fixtureGrant(path.split("/")[3]!);
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ token: g.token, documentName: g.name, expiresAt: g.expiresAt }));
+      return;
+    }
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(c as Buffer);
+    const headers = new Headers();
+    for (const [k, v] of Object.entries(req.headers)) if (typeof v === "string") headers.set(k, v);
+    const method = req.method ?? "GET";
+    const r = await route(new Request(`${origin}${path}`, { method, headers, ...(method === "GET" || method === "HEAD" ? {} : { body: Buffer.concat(chunks) }) }));
+    res.writeHead(r?.status ?? 404, { "content-type": r?.headers.get("content-type") ?? "application/json" });
+    res.end(r ? Buffer.from(await r.arrayBuffer()) : "{}");
+  });
+  try {
+    await new Promise<void>((resolve, reject) => { http.once("error", reject); http.listen(0, "127.0.0.1", () => resolve()); });
+  } catch (e) { await sync.stop(); throw e; }
+  origin = `http://127.0.0.1:${(http.address() as AddressInfo).port}`;
+  return {
+    sync, origin,
+    async stop() { await new Promise((r) => http.close(r)); await sync.stop(); },
   };
 }
 

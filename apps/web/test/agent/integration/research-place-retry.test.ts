@@ -6,14 +6,15 @@
 // only a claim that names one search is verified; refusals say whether they are retryable; and a person's later save of
 // a researched item makes the run's undo refuse with dependents_added, writing nothing. Real runner, real MCP server
 // (scripted fake CLI), real routes, real sync server. Search adapters, DNS and remote fetches are local fixtures.
-import { rmSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type * as Y from "yjs";
 import { ResearchResultItemSchema, type ChatEvent, type StashItem } from "@stash/schema";
 import { fixtureScope } from "../../fixture-store";
-import { post, startSyncHttp, tempStore } from "../server/helpers";
+import { post, tempStore } from "../server/helpers";
 import {
-  agentIdentity, apiRouter, chatStream, idRoute, plainRoute, runGuard, scriptedCli, scriptResults, syntheticLibrary, toolJson, writeScript, type RouteEntry,
+  agentIdentity, apiRouter, chatStream, FIXTURE_PORTS, idRoute, plainRoute, runGuard, scriptedCli, scriptResults, startSyncHttpOwnPort, syntheticLibrary,
+  toolJson, writeScript, type RouteEntry,
 } from "./harness";
 
 const mocks = vi.hoisted(() => ({ lookup: vi.fn(), searchInspo: vi.fn(), searchWebReferences: vi.fn(), searchComponents: vi.fn() }));
@@ -89,11 +90,12 @@ const routes: RouteEntry[] = [
   plainRoute(/^\/api\/agent\/undo$/, undoRoute),
 ];
 const unknownRoutes: string[] = [];
-let srv: Awaited<ReturnType<typeof startSyncHttp>>;
+let srv: Awaited<ReturnType<typeof startSyncHttpOwnPort>>;
 
 beforeAll(async () => {
   fixtureScope(HOME);
-  srv = await startSyncHttp(dir, apiRouter(routes, unknownRoutes), { resolveItem: (id: string, s: never) => getStore(s).getItem(id) });
+  // The API is on a port of its own, off the shared fixture ports, so every request it cannot route is this file's own.
+  srv = await startSyncHttpOwnPort(dir, apiRouter(routes, unknownRoutes), { resolveItem: (id: string, s: never) => getStore(s).getItem(id) });
 }, 65_000);
 // Every agent run this file starts, so a failure at any point still ends it and its two child processes.
 const guard = runGuard(() => agentGlobals().runs.keys(), agentIdentity(dir));
@@ -150,6 +152,13 @@ const canvasNodes = () => withFixtureDoc(srv.sync.hocuspocus, NEW, (d: Y.Doc) =>
 const researchItems = () => store().listItems().filter((i) => (i.provenance.sourceMeta as Record<string, unknown> | undefined)?.research !== undefined);
 
 describe("lane 8 S2: 20 research results, 8 selected, placed on a new canvas, failed subset retried", () => {
+  it("serves its API on a port of its own, so the unknown-route guard counts only this file's requests", () => {
+    // Other files aim at the shared fixture ports (a WebSocket attempt there reaches a plain API as "GET /").
+    expect(FIXTURE_PORTS).not.toContain(Number(new URL(srv.origin).port));
+    expect(new URL(srv.origin).hostname).toBe("127.0.0.1");
+    // The list is the one reserveTestPort walks, so a change there cannot leave this check looking at stale ports.
+    expect(readFileSync(new URL("../../../../sync/test/fixture.ts", import.meta.url), "utf8")).toContain(`[${FIXTURE_PORTS.join(", ")}]`);
+  });
   it("keeps source choice and provenance end to end and retries only what failed, without duplicates", { timeout: 120_000 }, async () => {
     useFixtures();
 
