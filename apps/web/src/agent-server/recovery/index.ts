@@ -15,12 +15,12 @@ import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { fstatSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { agentChangeMarks, AgentStore, assertOutsideDataHome, clearAgentChangeMarks, defaultStorePath, getStore, ReceiptStore, setPendingAgentChanges } from "@stash/data";
+import { agentChangeMarks, AgentStore, assertOutsideDataHome, clearAgentChangeMarks, defaultStorePath, getIdentityStore, getStore, ReceiptStore, setPendingAgentChanges } from "@stash/data";
 import type { AgentReceipt, ChatEvent, ChatMessage } from "@stash/schema";
 import { agentGlobals } from "../state";
 import { record } from "../telemetry";
 import {
-  journalHeaderPending, listRunJournals, noteRecoveryAttempt, openRunJournal, readRunJournal, removeJournal, scanJournalChanges, setJournalAside,
+  journalHeaderPending, listRunJournals, noteRecoveryAttempt, openRunJournal, readRunJournal, removeJournal, scanJournalEvidence, setJournalAside,
   type JournalChild, type JournalHeader, type JournalHeaderInput, type JournalState, type RunJournal,
 } from "./journal";
 
@@ -88,13 +88,38 @@ const isErrorWith = (e: ChatEvent, message: string): e is ErrorEvent => e.type =
  * change line in the journal folder, pending or set aside, retracted ones included. For the upload sweep, which must
  * keep the media they name. Journals of another store database in the folder are left out, and with a workspace id so
  * are journals of other workspaces (a journal whose header cannot be read counts for every workspace and database).
- * Throws when the journal folder cannot be read safely: skip the sweep.
+ * Throws when the journal folder cannot be read safely, and when a commit mark on the store (of that workspace, or of
+ * any) has no change line to go with it, in a journal or a live run: that change committed, and what it names is
+ * unknown (its line was cut off the file, the file was lost, or a person removed it without the run's marks). Either
+ * way the sweep is skipped, set-aside journals included, until a person restores the file or clears the run's marks.
  */
 export function pendingRunChanges(workspaceId?: string): Array<Record<string, unknown>> {
-  const live = [...agentGlobals().runs.values()]
-    .filter((run) => workspaceId === undefined || run.storeScope.workspaceId === workspaceId)
-    .flatMap((run) => run.changes ?? []);
-  return [...live, ...scanJournalChanges(journalRoot(), workspaceId, storeName())];
+  // Marks first. A run writes a change's mark only after its whole line is in the journal, and clears its marks (with
+  // its receipt) before its journal goes, so a mark read here whose line the reads below cannot find is a lost line,
+  // never a run still in progress. Another process ending a run in between can only make this throw once, keeping
+  // every upload for one pass.
+  const marks = outstandingChangeMarksShim(workspaceId);
+  const runs = [...agentGlobals().runs.values()].filter((run) => workspaceId === undefined || run.storeScope.workspaceId === workspaceId);
+  const scanned = scanJournalEvidence(journalRoot(), workspaceId, storeName());
+  const held = (runId: string, n: number) =>
+    scanned.numbers.get(runId)?.has(n) === true || runs.some((run) => run.runId === runId && run.changeMeta?.some((m) => m.n === n));
+  const lost = marks.find((m) => !held(m.runId, m.n));
+  if (lost) throw new Error(`committed change ${lost.n} of agent run ${lost.runId} has no journal line: what it names is unknown`);
+  return [...runs.flatMap((run) => run.changes ?? []), ...scanned.changes];
+}
+
+/**
+ * LOCAL SHIM, until @stash/data exports `outstandingAgentChangeMarks(db, workspaceId?)` (asked for under "Needs
+ * integrator" in PR #10): every commit mark no receipt has taken yet, of one workspace or of all, read on the store
+ * database's own connection. None when the marks table was never made. Throws when the store cannot be read.
+ */
+function outstandingChangeMarksShim(workspaceId?: string): Array<{ runId: string; n: number }> {
+  const db = getIdentityStore().db;
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_change_marks'").get()) return [];
+  const rows = workspaceId === undefined
+    ? db.prepare("SELECT run_id, n FROM agent_change_marks ORDER BY run_id, n").all()
+    : db.prepare("SELECT run_id, n FROM agent_change_marks WHERE workspace_id=? ORDER BY run_id, n").all(workspaceId);
+  return rows.map((r) => ({ runId: String(r.run_id), n: Number(r.n) }));
 }
 
 /**
@@ -253,9 +278,10 @@ function countAttempt(path: string): boolean {
  * - This process's pid: the writer may be another realm of this very process (a worker thread, or a copy of this
  *   module with its own globals and boot id), so pid and start say nothing. It is gone only when the writer's recorded
  *   start shows an earlier process, or when no file descriptor of this process holds the journal open (a live writer
- *   keeps its file open until its run ends). Waits when that cannot be read.
- * - Another pid: gone when no process has it, or when the process that has it now certainly is not the writer
- *   (compareStarts says "other"). A start that is missing, or not comparable with the live one, waits.
+ *   keeps its file open until its run ends). Waits when that cannot be read, for any descriptor (heldOpenHere).
+ * - Another pid: gone when the OS says no process has it (ESRCH, and nothing else: processAlive), or when the process
+ *   that has it now certainly is not the writer (compareStarts says "other"). A start that is missing, or not
+ *   comparable with the live one, waits.
  */
 function abandoned(h: JournalHeader, path: string): boolean {
   if (h.boot === bootId() || agentGlobals().runs.has(h.runId)) return false;
@@ -266,7 +292,10 @@ function abandoned(h: JournalHeader, path: string): boolean {
 
 /**
  * Whether a file descriptor of this process (any thread or realm of it) has the file at `path` open, by device and
- * inode: /dev/fd lists this process's descriptors on Linux and macOS. Null when that cannot be read.
+ * inode: /dev/fd lists this process's descriptors on Linux and macOS. Null when that cannot be read: the file or the
+ * list cannot be read, or a listed descriptor cannot be looked at for any reason but EBADF (closed since it was listed,
+ * as the listing's own is). A descriptor whose look fails otherwise (EIO, say) may be the writer's, so it is unknown,
+ * never taken for closed.
  */
 export function heldOpenHere(path: string): boolean | null {
   let target, fds: string[];
@@ -276,7 +305,7 @@ export function heldOpenHere(path: string): boolean | null {
     try {
       const s = fstatSync(Number(name), { bigint: true });
       if (s.dev === target.dev && s.ino === target.ino) return true;
-    } catch { /* closed since it was listed (the listing's own), or not one to stat */ }
+    } catch (e) { if ((e as NodeJS.ErrnoException).code !== "EBADF") return null; }
   }
   return false;
 }
@@ -305,9 +334,10 @@ export function compareStarts(recorded: string | null | undefined, live: string 
   return a.stable && b.stable ? "other" : "unknown";
 }
 
+/** False only when the OS says no process has the pid (ESRCH). Any other answer (EPERM, an error it should not give) may be the writer. */
 function processAlive(pid: number): boolean {
   try { process.kill(pid, 0); return true; }
-  catch (e) { return (e as NodeJS.ErrnoException).code === "EPERM"; }
+  catch (e) { return (e as NodeJS.ErrnoException).code !== "ESRCH"; }
 }
 
 /** Runs a command for osBootId and processStartTime: a seam, so their non-Linux paths are tested without a real one. */
@@ -404,29 +434,41 @@ export function stopOrphanedAgent(runId: string, children: readonly JournalChild
 
 /**
  * Throws unless the journal can be acted on: it is certain (a line that cannot be read may be a kept change, the only
- * evidence of its write, or a retract), and every change the store holds a commit mark for is in it. Otherwise the
- * whole run waits, journal, marks and media holds kept, its orphan left alone, and is set aside byte for byte after
- * the last attempt for a person to look at. Returns the marks.
+ * evidence of its write, or a retract), every change the store holds a commit mark for is in it, and, in a version 1
+ * journal, no retract takes back a change that still holds its mark. Otherwise the whole run waits, journal, marks and
+ * media holds kept, its orphan left alone, and is set aside byte for byte after the last attempt for a person to look
+ * at. Returns the marks.
+ *
+ * A retract of a marked change is legitimate from version 2 on: a take-back whose mark could not be removed still
+ * writes its retract, and every line there is chained to the one before it, so an edited line reads as damage. A
+ * version 1 line stands alone (plain JSON, or sealed by itself), so a retract whose number was changed would read as
+ * well as the real one, take a committed change off the receipt and clear its mark: that contradiction is not settled
+ * here.
  */
 function checkRun(state: JournalState, store = getStore({ workspaceId: state.header.workspaceId, userId: state.header.userId })): Set<number> {
   if (state.uncertain) throw new Error("run journal is not certain");
   const marked = agentChangeMarks(store, state.header.runId), read = new Set([...state.changes.map((c) => c.n), ...state.retracted]);
   if ([...marked].some((n) => !read.has(n))) throw new Error("run journal is missing committed changes");
+  if (state.header.v === 1 && state.retracted.some((n) => marked.has(n))) throw new Error("version 1 run journal takes back a committed change");
   return marked;
 }
 
 /**
  * Stores the run's receipt and settles its reply, in one transaction on the run's own store. Only changes whose commit
  * mark is on the store go on the receipt: a journal line whose write never committed (the server stopped between the
- * line and the commit) has none. The marks are cleared in the same transaction.
+ * line and the commit) has none, and neither has a kept change that was cancelled (from version 4, whose kept changes
+ * are marked when prepared). The marks are cleared in the same transaction.
  */
 function finishRun(state: JournalState): void {
   const h = state.header, store = getStore({ workspaceId: h.workspaceId, userId: h.userId });
   const receipts = new ReceiptStore(store), agent = new AgentStore(store), receiptId = receiptIdFor(h.runId);
   store.transaction(() => {
     // Checked again inside the transaction. A prepared change kept unconfirmed (JournalChange.keep) goes on the receipt
-    // as it is, for the receipt's reader to settle; any other change only with its commit mark.
-    const marked = checkRun(state, store), committed = state.changes.filter((c) => marked.has(c.n) || c.keep);
+    // as it is, for the receipt's reader to settle: from version 4 only while its mark (written when it was prepared,
+    // taken off by a cancel) is there, so a cancel counts even when its retract line is lost; in versions 1 to 3,
+    // which wrote no mark for it, without one. Any other change only with its commit mark.
+    const legacyKeep = state.header.v < 4, marked = checkRun(state, store);
+    const committed = state.changes.filter((c) => marked.has(c.n) || (legacyKeep && c.keep));
     let receipt: AgentReceipt | null = receipts.get(receiptId);
     if (!receipt && committed.length) {
       const labels = committed.flatMap((c) => (c.label ? [c.label] : []));

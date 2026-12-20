@@ -7,9 +7,11 @@
  * It holds ids and the recorded changes exactly as the routes passed them. It never holds chat text. Every line starts
  * with the seal of the line before it ("p") and ends with its own seal ("c"): the CRC-32 of the previous seal and its
  * own JSON text (journalLine). So a line that was changed, dropped or moved on disk is read as damage, never as data,
- * and a cut-off last line can still be placed: its "p" says which line it followed. Version 2 journals (no "p") and
- * version 1 journals (plain JSON lines, or lines each sealed on its own), which earlier builds of this server wrote,
- * are still read; a cut-off last line in them cannot be placed, so it leaves them uncertain. Only Node built-ins (node:fs,
+ * and a cut-off last line can still be placed: its "p" says which line it followed. Version 4 lines read exactly as
+ * version 3 lines; what changed is that a kept change (JournalChange.keep) has a commit mark from the moment it is
+ * prepared and counts only with it, like every other change. Version 3, version 2 journals (no "p") and version 1
+ * journals (plain JSON lines, or lines each sealed on its own), which earlier builds of this server wrote, are still
+ * read; a cut-off last line in versions 1 and 2 cannot be placed, so it leaves them uncertain. Only Node built-ins (node:fs,
  * node:path, node:zlib) are used here, so a test can load this file in a plain Node process and kill it mid-write.
  */
 import {
@@ -19,8 +21,11 @@ import {
 import { basename, dirname, join } from "node:path";
 import { crc32 } from "node:zlib";
 
-/** The version this server writes: 3, lines linked to the one before at both ends. 2 and 1 are still read. */
-export const JOURNAL_VERSION = 3;
+/**
+ * The version this server writes: 4, lines linked to the one before at both ends (as in 3), and kept changes counted
+ * only with their commit mark. 3, 2 and 1 are still read.
+ */
+export const JOURNAL_VERSION = 4;
 export const RUN_ID_RE = /^r_[a-f0-9]{32}$/;
 const FILE_RE = /^r_[a-f0-9]{32}\.jsonl$/, SUFFIX = ".jsonl", FAILED_SUFFIX = ".failed";
 const ID_MAX = 200;
@@ -33,7 +38,7 @@ export const MAX_JOURNAL_BYTES = 510 * 1024 * 1024;
 const CONTROL_BYTES = 1024 * 1024;
 
 export interface JournalHeader {
-  v: 1 | 2 | 3; t: "run"; runId: string;
+  v: 1 | 2 | 3 | 4; t: "run"; runId: string;
   /** The writing process: its random boot id and pid, so recovery never takes a run that is still live. */
   boot: string; pid: number;
   /**
@@ -51,8 +56,10 @@ export interface JournalHeader {
 }
 export type JournalHeaderInput = Omit<JournalHeader, "v" | "t">;
 /**
- * One change line. `keep`: a prepared change that goes on the receipt even without a commit mark, for the receipt's
- * reader to settle against its own evidence (prepareRunChange's keepUnconfirmed).
+ * One change line. `keep`: a prepared change that goes on the receipt unconfirmed, for the receipt's reader to settle
+ * against its own evidence (prepareRunChange's keepUnconfirmed). From version 4 it has a commit mark from the moment
+ * it is prepared, and counts only while that mark is there (a cancel takes it off); in versions 1 to 3 it counts
+ * without one.
  */
 export interface JournalChange { n: number; change: Record<string, unknown>; label?: string; keep?: true }
 /** The agent CLI a run started, with its start time when it could be read, so a reused pid is never taken for it. */
@@ -291,7 +298,7 @@ export function openRunJournal(dir: string, input: JournalHeaderInput, warn: (wh
 
 function validHeader(h: unknown): h is JournalHeader {
   if (!isRecord(h)) return false;
-  const writer = h.v === 3 || h.v === 2 ? h.start === null || isStart(h.start) : h.v === 1 && h.start === undefined;
+  const writer = h.v === 4 || h.v === 3 || h.v === 2 ? h.start === null || isStart(h.start) : h.v === 1 && h.start === undefined;
   return writer && h.t === "run" && typeof h.runId === "string" && RUN_ID_RE.test(h.runId) &&
     typeof h.boot === "string" && /^[a-f0-9]{32}$/.test(h.boot) && isPid(h.pid) &&
     typeof h.startedAt === "string" && !Number.isNaN(Date.parse(h.startedAt)) && Number.isSafeInteger(h.deadlineAt) &&
@@ -302,7 +309,7 @@ function validHeader(h: unknown): h is JournalHeader {
 const SEAL_RE = /,"c":"([0-9a-f]{8})"\}$/;
 /** A line's seal: the CRC-32 of the previous line's seal ("" before the header) followed by the line's JSON text. */
 const checksum = (prev: string, text: string): string => crc32(`${prev}${text}`).toString(16).padStart(8, "0");
-/** How a version 3 line after `prev` starts: its link to the line before it, as its first field. */
+/** How a version 3 or 4 line after `prev` starts: its link to the line before it, as its first field. */
 const leadOf = (prev: string) => `{"p":"${prev}",`;
 function sealLine(line: Record<string, unknown>, prev: string): { text: string; c: string } {
   if (Object.hasOwn(line, "p") || Object.hasOwn(line, "c")) throw new Error("not a journal line");
@@ -312,7 +319,7 @@ function sealLine(line: Record<string, unknown>, prev: string): { text: string; 
   return { text: `${text.slice(0, -1)},"c":"${c}"}`, c };
 }
 /**
- * One version 3 journal line as this server writes it, without its newline: `{"p":"<prev>",` (the seal of the line
+ * One version 4 journal line as this server writes it (the same form as version 3), without its newline: `{"p":"<prev>",` (the seal of the line
  * before it, "" for the header), the JSON fields of `line`, and its seal as its last field, "c", chained to `prev`.
  * Throws when `line` is not JSON. Exported for tests that write lines by hand; journalSeal gives `prev`.
  */
@@ -345,7 +352,7 @@ function plainLine(raw: string | null): { line: Record<string, unknown>; c: stri
   return isRecord(line) && !Object.hasOwn(line, "c") ? { line, c: "" } : null;
 }
 /**
- * How the lines after a header read. Version 3: sealed, each chained to the seal before it (`prev` starts as the
+ * How the lines after a header read. Versions 3 and 4: sealed, each chained to the seal before it (`prev` starts as the
  * header's, `chained`) and starting with that seal (`lead`). Version 2: sealed and chained, with no lead. Version 1 as
  * a later build wrote it: each line sealed on its own (`prev` always ""). Version 1 as first written: plain JSON
  * (`prev` null).
@@ -362,9 +369,9 @@ function unlead(line: Record<string, unknown>, prev: string, lead: boolean): Rec
 function headerLine(raw: string | null): { line: Record<string, unknown>; mode: LineMode } | null {
   const sealed = openLine(raw, "");
   if (sealed) {
-    const v = sealed.line.v, line = unlead(sealed.line, "", v === 3);
+    const v = sealed.line.v, linked = v === 3 || v === 4, line = unlead(sealed.line, "", linked);
     if (!line) return null;
-    if (v === 3) return { line, mode: { prev: sealed.c, chained: true, lead: true } };
+    if (linked) return { line, mode: { prev: sealed.c, chained: true, lead: true } };
     if (v === 2) return { line, mode: { prev: sealed.c, chained: true, lead: false } };
     return v === 1 ? { line, mode: { prev: "", chained: false, lead: false } } : null;
   }
@@ -403,7 +410,7 @@ const HARMLESS: ReadonlySet<string> = new Set<LineType>(["child", "reply", "rece
 const CONTROL_RE = /[\x00-\x1f\x7f]/;
 /**
  * The line types a cut-off last line that is not a whole line can be, or null when it can be anything. Judged by its
- * whole text, never by how it starts alone. It must be a plain prefix of a line of this journal's version 3 form: its
+ * whole text, never by how it starts alone. It must be a plain prefix of a line of this journal's version 3 or 4 form: its
  * whole lead, linking it to the last whole line (`mode.prev`), then a single opening brace, nothing closed yet, no
  * control character. No prefix of a sealed line is JSON, so one that parses was changed on disk or follows a missing
  * line. Without a lead (versions 1 and 2) a cut-off line cannot be placed after the last whole one: a whole line before
@@ -538,21 +545,29 @@ export function listRunJournals(dir: string): string[] {
  * of another database in the folder are left out. Throws when the folder is not safe to read, and when a journal that
  * counts may hold a change it cannot read: a whole line that does not read or is of no type this server writes, a change
  * whose payload is not an object, or a cut-off last line that may be (part of) a change line: of a committed change,
- * perhaps, whose payload is lost with it (only a version 3 fragment that can be no change line is not). What it names
+ * perhaps, whose payload is lost with it (only a version 3 or 4 fragment that can be no change line is not). What it names
  * is unknown, so nothing it might name may go: the sweep then keeps every upload of that workspace until a person
  * repairs or removes the file.
  */
 export function scanJournalChanges(dir: string, workspaceId?: string, store?: string): Array<Record<string, unknown>> {
+  return scanJournalEvidence(dir, workspaceId, store).changes;
+}
+
+/**
+ * What scanJournalChanges reads, and the numbers of the change lines it read in each counted journal, by the run its
+ * file is named for (retracted ones included), so a caller can check that every commit mark still has its line.
+ */
+export function scanJournalEvidence(dir: string, workspaceId?: string, store?: string): { changes: Array<Record<string, unknown>>; numbers: Map<string, Set<number>> } {
+  const out: Array<Record<string, unknown>> = [], numbers = new Map<string, Set<number>>();
   try { assertJournalDir(dir); }
-  catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") return []; throw e; }
-  const out: Array<Record<string, unknown>> = [];
+  catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") return { changes: out, numbers }; throw e; }
   for (const name of readdirSync(dir).sort()) {
     if (!FILE_RE.test(name) && !(name.endsWith(FAILED_SUFFIX) && FILE_RE.test(name.slice(0, -FAILED_SUFFIX.length)))) continue;
     const path = join(dir, name), stat = lstatSync(path);
     // Named as a journal but not one this server can read (not a plain file, or too big to be one): what it holds is
     // unknown, and so are its workspace and database, so it holds back the sweep of every one.
     if (!stat.isFile() || stat.size > MAX_JOURNAL_BYTES) throw new Error(`run journal ${name} cannot be inspected`);
-    const found: Array<Record<string, unknown>> = [];
+    const found: Array<Record<string, unknown>> = [], seen = new Set<number>();
     const { lines: whole, tail } = journalLines(readFileSync(path)), lines = tail === "" ? whole : [...whole, tail], last = whole.length;
     let header: unknown, unreadable = false;
     // How the lines after the header read (LineMode), or not at all: a header that does not read leaves every later
@@ -572,7 +587,10 @@ export function scanJournalChanges(dir: string, workspaceId?: string, store?: st
       if (!line) { if (i < last || raw === null || (i === 0 ? mayCarryChange(raw) : !mode || mayBeChange(raw, mode))) unreadable = true; continue; }
       if (i === 0) { header = line; if (line.t === "run") continue; }
       if (typeof line.t !== "string" || !Object.hasOwn(LINE_STARTS, line.t)) { unreadable = true; continue; }
-      if (line.t === "change") { if (isRecord(line.change)) found.push(line.change); else unreadable = true; }
+      if (line.t === "change") {
+        if (isRecord(line.change)) found.push(line.change); else unreadable = true;
+        if (Number.isSafeInteger(line.n)) seen.add(line.n as number);
+      }
     }
     // A header that is not this file's own run (or does not read) cannot say whose the file is: it counts for all.
     const counts = !validHeader(header) || header.runId !== runIdOfFile(name) ||
@@ -580,8 +598,10 @@ export function scanJournalChanges(dir: string, workspaceId?: string, store?: st
     if (!counts) continue;
     if (unreadable) throw new Error(`run journal ${name} holds a change line that cannot be read`);
     out.push(...found);
+    const run = runIdOfFile(name)!, had = numbers.get(run);
+    if (had) for (const n of seen) had.add(n); else numbers.set(run, seen);
   }
-  return out;
+  return { changes: out, numbers };
 }
 
 /**
