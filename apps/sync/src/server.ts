@@ -778,7 +778,12 @@ const stateOf = (doc: Y.Doc): Clocks => {
  * only, so the key is read through the origin, here or earlier in the same update.
  */
 function declaredBasis(doc: Y.Doc, decoded: Decoded, into: Clocks): void {
-  const meta = doc.getMap("meta"), mine = new Map<string, Y.Item>(), state = stateOf(doc);
+  const state = stateOf(doc);
+  for (const value of namedStates(doc, decoded)) for (const [c, clock] of readRestoreBasis(value) ?? []) raise(into, c, Math.min(clock, state.get(c) ?? 0));
+}
+/** The values an update sets at the canvas meta's RESTORE_BASIS_KEY: a restore, Undo or Redo made it (none for others). */
+function namedStates(doc: Y.Doc, decoded: Decoded): unknown[] {
+  const meta = doc.getMap("meta"), mine = new Map<string, Y.Item>(), out: unknown[] = [];
   for (const s of decoded.structs) if (s instanceof Y.Item) mine.set(`${s.id.client}:${s.id.clock}`, s);
   const keyOf = (s: Y.Item): string | null => {
     for (let it: Y.Item | null = s, hops = 0; it !== null && hops < 64; hops++) {
@@ -791,10 +796,8 @@ function declaredBasis(doc: Y.Doc, decoded: Decoded, into: Clocks): void {
     }
     return null;
   };
-  for (const s of decoded.structs) {
-    if (!(s instanceof Y.Item) || !(s.content instanceof Y.ContentAny) || keyOf(s) !== RESTORE_BASIS_KEY) continue;
-    for (const value of s.content.arr) for (const [c, clock] of readRestoreBasis(value) ?? []) raise(into, c, Math.min(clock, state.get(c) ?? 0));
-  }
+  for (const s of decoded.structs) if (s instanceof Y.Item && s.content instanceof Y.ContentAny && keyOf(s) === RESTORE_BASIS_KEY) out.push(...s.content.arr);
+  return out;
 }
 /** declaredBasis of an update on its own (unit tests): the clocks it names as held, bounded by what `doc` holds. */
 export function basisNamedBy(doc: Y.Doc, update: Uint8Array): Map<number, number> {
@@ -939,6 +942,28 @@ function groupsAbove(docs: Y.Doc[], id: string): string[] {
   return out;
 }
 /**
+ * The groups that nodes the update writes sat in for its writer, where their parent changed since, unseen by the writer
+ * (another person took a member out of a group, or moved it to another): the box the update writes for such a group is
+ * a fit of members the server no longer holds there, never a size set by hand. The parent the writer held is the newest
+ * `parentId` value it knew, read from the server's history (Yjs drops a replaced value). Where the history does not hold
+ * it (the server restarted since), every group whose box the update writes is taken as one.
+ */
+function formerGroups(live: Y.Doc, merged: Y.Doc, w: Writes, unseen: Map<string, Set<string>>, known: Clocks): Set<string> {
+  const out = new Set<string>(), history = histories.get(live), artboards = live.getMap("artboards");
+  for (const e of new Set([...w.box.keys(), ...w.members])) {
+    if (!e.startsWith("artboards/") || !unseen.get(e)?.has("parentId")) continue;
+    const node = artboards.get(idOf(e));
+    let it: Y.Item | null = node instanceof Y.Map ? node._map.get("parentId") ?? null : null;
+    while (it !== null && it.id.clock + it.length > (known.get(it.id.client) ?? 0)) it = it.left instanceof Y.Item ? it.left : null;
+    if (!it) continue; // the writer held no parent for it: it was made since
+    const last = it.id.clock + it.length - 1;
+    const held = !it.deleted && it.content instanceof Y.ContentAny ? { was: it.content.arr[it.content.arr.length - 1] } : history?.parentBefore(it.id.client, last);
+    if (!held) { for (const k of w.box.keys()) if (k.startsWith("sections/")) out.add(idOf(k)); continue; }
+    if (typeof held.was === "string") for (const g of groupsAbove([merged, live], held.was)) out.add(g);
+  }
+  return out;
+}
+/**
  * The server's own write for a group whose merged box is not the box packages/doc's operations give the same edits
  * one after another on a single client (review of e44987f: one reference for every case). On a single client every move
  * or resize of a member, and every Undo or Redo that moves one (createUndoManager), fits the group exactly; a size set by
@@ -951,8 +976,9 @@ function groupsAbove(docs: Y.Doc[], id: string): string[] {
  *   not seen (`known`, see beforeSync): the unseen edit came first, and the writer's own edit, a fit, comes after it.
  * An update that writes the group's box and nothing of its members is a size set by hand (or an Undo or Redo of one):
  * where the group holds an unseen change, it comes after that change, so its values are written again wherever Yjs kept
- * the other writer's value at the same key (setGroupBox); the group is not refit. When a node the update writes changed
- * group unseen by the writer (it sat in this group for the writer), the box is taken as a fit (the second rule above).
+ * the other writer's value at the same key (setGroupBox); the group is not refit. An Undo or Redo of one keeps instead the
+ * value another person wrote since at a key, as Yjs's undo does on one client. When a node the update writes sat in this
+ * group for the writer and left it unseen (formerGroups), the box is taken as a fit (the second rule above).
  * Otherwise the box the merge keeps is the one the sequence gives (a size set by hand and seen, or kept over a change
  * of members alone). The write is made on a copy with the update applied, passes the same gate as any update, is stored
  * before the update is acknowledged and goes out to every connection after it. Null when no group needs it or anything
@@ -973,8 +999,8 @@ function groupRefit(rt: Runtime, ctx: Context, live: Y.Doc, update: Uint8Array, 
     moved = moves.some((e) => groupsAbove([live], idOf(e)).some((g) => autoFit(live, g) && !w.box.has(`sections/${g}`) && !groupIsFit(live, g, liveIndex, over)));
   }
   const boxed = [...w.box.keys(), ...w.made].some((e) => e.startsWith("sections/"));
-  let unseen: Map<string, Set<string>> | null = null;
-  const unseenNow = () => (unseen ??= unseenEntries(live, knownOf()));
+  let unseen: Map<string, Set<string>> | null = null, known: Clocks | null = null;
+  const knownNow = () => (known ??= knownOf()), unseenNow = () => (unseen ??= unseenEntries(live, knownNow()));
   if (!moved && (!boxed || unseenNow().size === 0)) return null;
   const merged = new Y.Doc(), work = new Y.Doc();
   try {
@@ -1000,19 +1026,28 @@ function groupRefit(rt: Runtime, ctx: Context, live: Y.Doc, update: Uint8Array, 
       for (const e of unseenNow().keys()) for (const g of groupsAbove([merged, live], idOf(e))) heldBack.add(g);
       return heldBack;
     };
-    // A node the update writes that changed group, unseen by the writer, sat in another group for the writer: the box it
-    // writes for that group is then a fit of members the server cannot see, never a size set by hand.
-    const regrouped = [...w.box.keys(), ...w.members].some((e) => e.startsWith("artboards/") && [...(unseenNow().get(e) ?? [])].some((k) => MEMBERSHIP.has(k)));
+    const regrouped = formerGroups(live, merged, w, unseenNow(), knownNow());
     const stale = [...touched].filter(([g, t]) => autoFit(merged, g) && !groupIsFit(merged, g, mergedIndex)
-      && ((t.geom && !t.box) || (t.box && (t.members || regrouped) && unseenGroups().has(g)))).map(([g]) => g);
+      && ((t.geom && !t.box) || (t.box && (t.members || regrouped.has(g)) && unseenGroups().has(g)))).map(([g]) => g);
     // A size set by hand (or its Undo or Redo): the update writes the group's box and nothing of its members. It comes
-    // after the unseen edit, so its values stand where Yjs kept the other writer's (a fit made at the same time).
-    const mergedSections = merged.getMap("sections");
-    const handSized = [...touched].filter(([g, t]) => t.box && !t.members && !t.geom && !regrouped && autoFit(merged, g) && unseenGroups().has(g)
-      && [...(w.box.get(`sections/${g}`) ?? [])].some(([k, v]) => (mergedSections.get(g) as Y.Map<unknown>).get(k) !== v)).map(([g]) => g);
+    // after the unseen edit, so its values stand where Yjs kept the other writer's (a fit made at the same time). An Undo
+    // or Redo (it names the state it was made on) is the exception at a key another person wrote since: on one client
+    // Yjs's undo leaves that value, so the other person's value stands there.
+    const mergedSections = merged.getMap("sections"), liveSections = live.getMap("sections"), stepped = namedStates(live, decoded).length > 0;
+    const boxOf = (g: string): Map<string, unknown> => {
+      const out = new Map(w.box.get(`sections/${g}`) ?? []), was = liveSections.get(g);
+      if (stepped && was instanceof Y.Map)
+        for (const k of out.keys()) {
+          const it = was._map.get(k);
+          if (it && !it.deleted && it.content instanceof Y.ContentAny && it.id.clock >= (knownNow().get(it.id.client) ?? 0)) out.set(k, it.content.arr[it.content.arr.length - 1]);
+        }
+      return out;
+    };
+    const handSized = [...touched].filter(([g, t]) => t.box && !t.members && !t.geom && !regrouped.has(g) && autoFit(merged, g) && unseenGroups().has(g)
+      && [...boxOf(g)].some(([k, v]) => (mergedSections.get(g) as Y.Map<unknown>).get(k) !== v)).map(([g]) => g);
     if (!stale.length && !handSized.length) return null;
     Y.applyUpdate(work, Y.encodeStateAsUpdate(merged));
-    const { delta } = captureUpdates(work, () => { for (const g of handSized) setGroupBox(work, "server", g, w.box.get(`sections/${g}`)!); refitGroups(work, "server", stale); });
+    const { delta } = captureUpdates(work, () => { for (const g of handSized) setGroupBox(work, "server", g, boxOf(g)); refitGroups(work, "server", stale); });
     if (!delta) return null;
     append(rt, ctx, delta, verifyUpdate(rt, ctx, merged, delta));
     return delta;

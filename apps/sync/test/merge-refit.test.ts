@@ -592,6 +592,9 @@ const RACES_J: Race[] = [
   { title: "A moves X to -1000, B offline takes X out of the group", build: xzy, online: ["A", (d, n, o) => moveBy(d, [n.x!], -1000, 0, o)], offline: ["B", (d, n, o) => setGroup(d, [n.x!], null, o)] },
   // A box written with a member move is a fit, never written again over the merge's: here the merge keeps A's fit.
   { title: "A takes Y out of the group, B offline moves Y to 6000", build: xzy, online: ["A", (d, n, o) => setGroup(d, [n.y!], null, o)], offline: ["B", (d, n, o) => moveBy(d, [n.y!], 1000, 0, o)] },
+  // Merge lead on 9a4df2f: a member of another group H that left H unseen made G's size set by hand read as a fit.
+  { title: "A moves X and takes Q out of group H, B offline moves Q and sizes G to 1300 by hand", build: (d, o) => { const n = xzwq(d, o); groupNodes(d, [n.w!, n.q!], "H", o); return n; }, online: ["A", (d, n, o) => { moveBy(d, [n.x!], -1000, 0, o); setGroup(d, [n.q!], null, o); }], offline: ["B", (d, n, o) => { moveBy(d, [n.q!], 1000, 0, o); setBounds(d, n.g, { width: 1300 }, o); }] },
+  { title: "A moves X and takes Q out of group H, B offline moves Q and sizes G to 50 by hand", build: (d, o) => { const n = xzwq(d, o); groupNodes(d, [n.w!, n.q!], "H", o); return n; }, online: ["A", (d, n, o) => { moveBy(d, [n.x!], -1000, 0, o); setGroup(d, [n.q!], null, o); }], offline: ["B", (d, n, o) => { moveBy(d, [n.q!], 1000, 0, o); setBounds(d, n.g, { width: 50 }, o); }] },
 ];
 
 describe("review of e44987f: the stored size equals the single-client sequence", { timeout: 70_000 }, () => {
@@ -608,6 +611,38 @@ describe("review of e44987f: the stored size equals the single-client sequence",
     const want = singleClient(r.build, [r.online, r.offline]);
     const s = await h.start(), t = await onlineThenOffline(s, `j-${RACES_J.indexOf(r)}-${wins}`, r.build, r.online, r.offline, wins);
     expect(await converged(s, t.name, t.n.g, t.docs, "both edits stored"), title).toEqual(all(want, 2));
+  });
+
+  // An Undo of a size set by hand, made offline after another person's fit: on one client Yjs's undo leaves the other
+  // person's value, so the fit stands (the server writes it back where the Undo's value won the merge).
+  it.each(["offline", "online"] as const)("B sizes G to 1300 by hand, then undoes it offline while A moves X (the %s box wins the merge)", async (wins) => {
+    const hand: Op = (d, n, o) => setBounds(d, n.g, { width: 1300 }, o), ax: Op = (d, n, o) => moveBy(d, [n.x!], -1000, 0, o);
+    // The reference by hand: on one client the Undo finds nothing of B's left to put back, and returns null.
+    const one = client(1), m = xz(one, A2), um = createUndoManager(one, U);
+    hand(one, m, U);
+    um.stopCapturing();
+    ax(one, m, A2);
+    expect(um.undo()).toBeNull();
+    um.destroy();
+    const want = width(one, m.g) as number;
+    expect(want).toBe(2336);
+    const s = await h.start(), canvasId = `j-hand-undo-${wins}`, name = canvasDocName("personal", canvasId), [aId, bId] = wins === "offline" ? [70, 71] : [71, 70];
+    const a = await h.synced(s.port, canvasId, { doc: client(aId) }), n = xz(a.doc, U);
+    await until(() => settled(a.provider) && holds(s, name, a.doc), "the group stored");
+    const b = client(bId, a.doc), undo = createUndoManager(b, U);
+    h.track(() => undo.destroy());
+    hand(b, n, U);
+    undo.stopCapturing();
+    const pb = await deliver(s, canvasId, b);
+    await until(() => width(a.doc, n.g) === 1300, "the size at A");
+    pb.provider.destroy();
+    ax(a.doc, n, U);
+    await until(() => settled(a.provider) && holds(s, name, a.doc), "A's move stored");
+    expect(undo.undo()).not.toBeNull();
+    expect(width(b, n.g)).toBe(1336);
+    const p = await deliver(s, canvasId, b);
+    h.track(() => p.provider.destroy());
+    expect(await converged(s, name, n.g, [a.doc, b], "the undo stored")).toEqual(all(want, 2));
   });
 
   // Blocker 2: B moves X to -500, A then moves Z to 2000 (B receives the fit), B undoes its move, then redoes it. "At once":
