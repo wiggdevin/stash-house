@@ -136,13 +136,19 @@ export function hitCounts(env = process.env) {
 }
 
 /**
- * Problems with a discovery pass: a page whose navigation threw, or whose document status is not the one
- * the bench expects (2xx, or the documented /connect-agents 404). Any problem means the discovery file is
- * not replaced.
+ * Problems with browser page loads (discovery and vitals share this): a navigation that threw, a document
+ * reached through a redirect, or a document status the bench does not expect. `ok(path, code)` is the
+ * status rule. Old vitals rows that recorded no status are skipped unless they recorded an error.
  */
-export function discoveryProblems(navs, env = process.env) {
-  return navs.flatMap((n) => n.error ? [`${n.name}: ${n.error}`]
-    : !codeOk(n.status, allowedCodes(n.path, env)) ? [`${n.name}: status ${n.status ?? "none"}`] : []);
+export function loadProblems(navs, ok) {
+  return navs.flatMap((n) => {
+    const where = n.name;
+    if (n.error) return [{ kind: "navigation", where, detail: n.error }];
+    if (!("status" in n)) return [];
+    if (n.chain?.length > 1) return [{ kind: "redirect", where, detail: `redirected: ${n.chain.map((c) => `${c.status ?? "none"} ${c.path}`).join(" → ")}` }];
+    if (!ok(n.path, n.status)) return [{ kind: "status", where, detail: `status ${n.status ?? "none"}` }];
+    return [];
+  });
 }
 
 /**
@@ -291,19 +297,23 @@ export function parseCurl(exit, out) {
   return hit;
 }
 
-/** One GET with curl. A nonzero curl exit or a body that does not match its Content-Length is a failed transfer. */
+/**
+ * One GET with curl, at most 60 s. A nonzero curl exit (a timeout included) or a body that does not match
+ * its Content-Length is a failed transfer.
+ */
 export function curlGet(url, bodyFile) {
-  const argv = ["-s", "-o", bodyFile ?? "/dev/null", "-H", "accept: text/html,application/json", "-w", "%{http_code} %{time_starttransfer} %{time_total} %{size_download} %header{content-length}", url];
+  const argv = ["-s", "--max-time", "60", "-o", bodyFile ?? "/dev/null", "-H", "accept: text/html,application/json", "-w", "%{http_code} %{time_starttransfer} %{time_total} %{size_download} %header{content-length}", url];
   return new Promise((done) => execFile("curl", argv, (err, stdout) => done(parseCurl(err ? (typeof err.code === "number" ? err.code : -1) : 0, stdout))));
 }
 
 /**
- * Hash of a captured body, or null when the capture failed (bad status, incomplete transfer, no file):
- * a partial body is never hashed. Pages: the visible markup only, not full HTML bytes, because script
+ * Hash of a captured body, or null when the capture failed (bad status, incomplete transfer, or no file
+ * for a non-empty body): a partial body is never hashed. curl writes no file for an empty body. Pages: the visible markup only, not full HTML bytes, because script
  * and link tags carry build IDs and the RSC payload, which change per build. Other bodies: every byte.
  */
 export function bodyHashOf(hit, file, kind, allowed = null) {
-  if (!hit.transfer || !codeOk(hit.code, allowed) || !existsSync(file)) return null;
+  if (!hit.transfer || !codeOk(hit.code, allowed)) return null;
+  if (!existsSync(file)) return hit.size === 0 ? createHash("sha256").update("").digest("hex") : null;
   const body = kind === "page" ? readFileSync(file, "utf8").replace(/<script\b[\s\S]*?<\/script>/g, "").replace(/<link\b[^>]*>/g, "") : readFileSync(file);
   return createHash("sha256").update(body).digest("hex");
 }
@@ -315,6 +325,11 @@ export function bodyHashOf(hit, file, kind, allowed = null) {
  */
 export function summarize(t, { warm = [], timed, capture = [], error = null }, allowed = null) {
   const all = [...warm, ...timed, ...capture];
+  // What judge() cannot recompute from the status histogram: failed transfers, a failed capture, a thrown error.
+  const problems = [];
+  for (const h of [...warm, ...timed]) if (h.transfer === false) problems.push({ kind: "transfer", detail: h.error ?? "failed transfer" });
+  for (const h of capture) if (h.transfer === false || !codeOk(h.code, allowed)) problems.push({ kind: "capture", detail: `body capture: ${h.error ?? `status ${h.code}`}` });
+  if (error) problems.push({ kind: "error", detail: error });
   const bad = all.filter((h) => !codeOk(h.code, allowed) || h.transfer === false);
   const codes = {};
   for (const h of all) codes[h.code] = (codes[h.code] ?? 0) + 1;
@@ -330,6 +345,7 @@ export function summarize(t, { warm = [], timed, capture = [], error = null }, a
     codes,
     failed,
     errors,
+    problems: [...new Map(problems.map((p) => [`${p.kind}|${p.detail}`, p])).values()],
     bytes: timed.at(-1)?.size,
     p50, p95: ttfb.length ? r2(pct(ttfb, 95)) : null, min: ttfb.length ? r2(Math.min(...ttfb)) : null, max: ttfb.length ? r2(Math.max(...ttfb)) : null,
     totalP50: total.length ? r2(pct(total, 50)) : null,
@@ -345,9 +361,9 @@ const key = (r) => `${r.kind} ${r.path}`;
 const statusSet = (r) => Object.keys(r.codes).sort().join("/");
 
 /**
- * Compares two reports route by route, matched by kind and exact request path (query included).
- * Routes present in only one run, a changed status code or a failed route make the comparison fail.
- * Rows show the redacted display name only.
+ * Compares two reports route by route, matched by kind and exact request path (query included). Only the
+ * comparison: routes present in one run only and changed statuses. Whether each report is itself valid is
+ * judge()'s job; judgeDiff() runs both. Rows show the redacted display name only.
  */
 export function diffReports(a, b) {
   const A = new Map(a.results.map((r) => [key(r), r]));
@@ -363,25 +379,99 @@ export function diffReports(a, b) {
     else if (!n) { note = `missing in ${b.label}`; problems.push(`${name}: ${note}`); }
     else if (o.code !== n.code) { note = `status ${o.code} → ${n.code}`; problems.push(`${name}: ${note}`); }
     else if (o.codes && n.codes && statusSet(o) !== statusSet(n)) { note = `statuses ${statusSet(o)} → ${statusSet(n)}`; problems.push(`${name}: ${note}`); }
-    for (const [r, l] of [[o, a.label], [n, b.label]]) {
-      if (!r) continue;
-      if (r.failed || r.ok === "FAIL" || r.p50 == null) { note ||= `failed in ${l}`; problems.push(`${name}: failed requests in ${l}`); }
-      // The run's flag setting is not recorded, so either a 2xx or the documented 404 is accepted here.
-      else if (!codeOk(r.code, null) && !codeOk(r.code, allowedCodes(r.path, {}))) { note ||= `status ${r.code} in ${l}`; problems.push(`${name}: status ${r.code} in ${l}`); }
-      // Reports from before per-hit statuses were recorded show only the last status.
-      else if (!r.codes) note ||= `${l}: legacy report, only the last status was recorded`;
-    }
-    const d = o && n ? n.p50 - o.p50 : null;
+    for (const [r, l] of [[o, a.label], [n, b.label]]) if (r && !r.codes) note ||= `${l}: legacy report, only the last status was recorded`;
+    const d = o && n && o.p50 != null && n.p50 != null ? n.p50 - o.p50 : null;
     const same = (n ?? o).kind === "page" ? "same markup" : "same bytes";
     return {
       route: name,
       [`${a.label} p50`]: o?.p50 ?? "", [`${b.label} p50`]: n?.p50 ?? "",
       [`${a.label} p95`]: o?.p95 ?? "", [`${b.label} p95`]: n?.p95 ?? "",
       [`${a.label} code`]: o?.code ?? "", [`${b.label} code`]: n?.code ?? "",
-      "Δp50": d === null ? "" : r2(d), "Δ%": d === null ? "" : r2((d / o.p50) * 100),
+      "Δp50": d === null ? "" : r2(d), "Δ%": d === null || !o.p50 ? "" : r2((d / o.p50) * 100),
       body: !o?.bodyHash || !n?.bodyHash ? "" : o.bodyHash === n.bodyHash ? same : "DIFFERENT",
       note,
     };
   });
-  return { rows, problems, ok: problems.length === 0 };
+  return { rows, problems };
 }
+
+/* ---------------- the one verdict ---------------- */
+
+/**
+ * Status rule for a saved report. New reports record whether the agent-connect flag was on; for older ones
+ * either a 2xx or the documented /connect-agents 404 is accepted.
+ */
+const statusRule = (report) => (path, code) => typeof report.byoa === "boolean"
+  ? codeOk(code, allowedCodes(path, { STASH_ENABLE_BYOA: report.byoa ? "1" : "" }))
+  : codeOk(code, null) || codeOk(code, allowedCodes(path, {}));
+
+/**
+ * Every failure a report records, recomputed from its raw evidence rather than its stored ok/failed fields.
+ * This is the only place that decides pass or fail: run and discover judge the report they just made, and
+ * diff judges both inputs, so a failure a mode recorded can never be accepted later. Kinds:
+ *   server-exit  a server exited or did not start      server-down  a server stopped answering by the end
+ *   status       a status the bench does not expect    mixed        hits of one route with different statuses
+ *   transfer     curl failed or the body was short     capture      the response body was not captured
+ *   samples      no valid timed samples                missing      an expected route or page has no record
+ *   navigation   a browser load threw                  redirect     a browser load was redirected
+ *   duplicate    a route recorded twice                error        an error thrown while measuring
+ *   compare      (diff only) the two runs do not cover the same routes with the same statuses
+ */
+export function judge(report) {
+  const out = new Map();
+  const add = (kind, where, detail) => out.set(`${kind}|${where}|${detail}`, { kind, where, detail });
+  const ok = statusRule(report);
+  for (const p of report.serverProblems ?? []) add(/exited|did not start/.test(p) ? "server-exit" : "server-down", "servers", p);
+
+  if (report.mode === "discover") {
+    const navs = report.navs ?? [];
+    if (!(report.pages ?? []).length) add("missing", "discover", "no pages to discover");
+    for (const name of report.pages ?? []) if (!navs.some((n) => n.name === name)) add("missing", name, "no page load recorded");
+    for (const p of loadProblems(navs, ok)) add(p.kind, p.where, p.detail);
+    return [...out.values()];
+  }
+  if (report.mode !== undefined && report.mode !== "run") { add("compare", "report", `not a run report (mode ${JSON.stringify(report.mode)})`); return [...out.values()]; }
+
+  const rows = Array.isArray(report.results) ? report.results : [];
+  if (!rows.length) add("missing", "run", "no routes timed");
+  const seen = new Set();
+  for (const r of rows) {
+    const where = r.name ?? r.path;
+    if (seen.has(key(r))) add("duplicate", where, "route recorded twice");
+    seen.add(key(r));
+    const before = out.size;
+    for (const p of r.problems ?? []) add(p.kind, where, p.detail);
+    const codes = r.codes ? Object.keys(r.codes).map(Number) : [r.code];
+    if (codes.length > 1) add("mixed", where, `mixed statuses ${codes.join("/")}`);
+    for (const c of codes) if (!ok(r.path, c)) add("status", where, `status ${c}`);
+    if (r.p50 == null || (Array.isArray(r.samples) && !r.samples.length)) add("samples", where, "no valid timed samples");
+    if (report.captured && !r.bodyHash) add("capture", where, "response body not captured");
+    // An older row that says it failed but shows none of the above still fails.
+    if (out.size === before && (r.failed || r.ok === "FAIL")) add("error", where, (r.errors ?? []).join("; ") || "route failed");
+  }
+  for (const name of report.routes ?? []) if (!rows.some((r) => r.name === name)) add("missing", name, "route not in the report");
+
+  if (Array.isArray(report.vitalsPages)) {
+    const vit = Array.isArray(report.vitals) ? report.vitals : [];
+    for (const name of report.vitalsPages) if (!vit.some((v) => v.name === name)) add("missing", `vitals ${name}`, "no measurement");
+    for (const p of loadProblems(vit, ok)) add(p.kind, `vitals ${p.where}`, p.detail);
+    for (const v of vit) if (!loadProblems([v], ok).length && v.ttfb == null) add("samples", `vitals ${v.name}`, "no navigation timing");
+  } else if (Array.isArray(report.vitals)) {
+    for (const v of report.vitals) if (v.error) add("error", `vitals ${v.name}`, v.error);
+  }
+  return [...out.values()];
+}
+
+/** Both reports judged on their own, plus the comparison. Any failure fails the diff. */
+export function judgeDiff(a, b) {
+  const tag = (r) => (f) => ({ ...f, where: `${r.label}: ${f.where}` });
+  const cmp = diffReports(a, b);
+  return {
+    rows: cmp.rows,
+    failures: [...judge(a).map(tag(a)), ...judge(b).map(tag(b)), ...cmp.problems.map((detail) => ({ kind: "compare", where: "diff", detail }))],
+  };
+}
+
+/** The single exit rule: any recorded failure is exit 1. (Setup errors, thrown as BenchError, are exit 2.) */
+export const exitFor = (failures) => (failures.length ? 1 : 0);
+export const formatFailures = (failures) => failures.map((f) => `  [${f.kind}] ${f.where}: ${f.detail}`).join("\n");

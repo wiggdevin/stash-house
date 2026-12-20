@@ -8,7 +8,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, describe, it } from "node:test";
-import { allowedCodes, BENCH_DIST, benchDist, BenchError, bodyHashOf, checkLabel, createResultDir, curlGet, diffReports, discoveryProblems, existingResultDir, hitCounts, parseCurl, prepareSnapshot, readReport, removeTemp, resultDir, resultsRoot, startServer, stopServer, summarize } from "./lib.mjs";
+import { allowedCodes, codeOk, BENCH_DIST, benchDist, BenchError, bodyHashOf, checkLabel, createResultDir, curlGet, existingResultDir, judgeDiff, loadProblems, hitCounts, parseCurl, prepareSnapshot, readReport, removeTemp, resultDir, resultsRoot, startServer, stopServer, summarize } from "./lib.mjs";
+
+/** diff as the CLI sees it: both reports judged, plus the comparison. */
+const diffReports = (a, b) => {
+  const j = judgeDiff(a, b);
+  return { ok: !j.failures.length, rows: j.rows, problems: j.failures.map((f) => `${f.where}: ${f.detail}`) };
+};
 
 const scratch = mkdtempSync(join(tmpdir(), "speed-bench-test-"));
 after(() => rmSync(scratch, { recursive: true, force: true }));
@@ -115,13 +121,13 @@ describe("diffReports", () => {
     const b = { label: "B", results: [row("/api/items/two", { code: 404 })] };
     const d = diffReports(a, b);
     assert.equal(d.ok, false);
-    assert.deepEqual(d.problems.sort(), ["/api/facets: missing in B", "/api/items/[id]: missing in A", "/api/items/[id]: missing in B", "/api/items/[id]: status 404 in B"]);
+    assert.deepEqual(d.problems.sort(), ["B: /api/items/[id]: status 404", "diff: /api/facets: missing in B", "diff: /api/items/[id]: missing in A", "diff: /api/items/[id]: missing in B"]);
     assert.ok(d.rows.every((r) => !JSON.stringify(r).includes("/api/items/one")), "rows show redacted names only");
   });
 
   it("fails on a status change or a failed route, passes on identical coverage", () => {
     const a = { label: "A", results: [row("/api/items/one")] };
-    assert.match(diffReports(a, { label: "B", results: [row("/api/items/one", { code: 500 })] }).problems[0], /status 200 → 500/);
+    assert.match(diffReports(a, { label: "B", results: [row("/api/items/one", { code: 500 })] }).problems.join("\n"), /status 200 → 500/);
     assert.equal(diffReports(a, { label: "B", results: [row("/api/items/one", { failed: 3 })] }).ok, false);
     const ok = diffReports(a, { label: "B", results: [row("/api/items/one", { p50: 1 })] });
     assert.equal(ok.ok, true);
@@ -394,8 +400,10 @@ describe("discovery", () => {
       { name: "/connect-agents", path: "/connect-agents", status: 404 },
       { name: "/new", path: "/new", status: null },
     ];
-    assert.deepEqual(discoveryProblems(navs, {}), ["/boards: status 500", "/canvas: net::ERR_CONNECTION_REFUSED", "/new: status none"]);
-    assert.deepEqual(discoveryProblems([navs[3]], { STASH_ENABLE_BYOA: "1" }), ["/connect-agents: status 404"]);
+    const rule = (flags) => (path, code) => codeOk(code, allowedCodes(path, flags));
+    const show = (ps) => ps.map((p) => `${p.where}: ${p.detail}`);
+    assert.deepEqual(show(loadProblems(navs, rule({}))), ["/boards: status 500", "/canvas: net::ERR_CONNECTION_REFUSED", "/new: status none"]);
+    assert.deepEqual(show(loadProblems([navs[3]], rule({ STASH_ENABLE_BYOA: "1" }))), ["/connect-agents: status 404"]);
   });
 });
 
@@ -423,7 +431,7 @@ describe("legacy reports", () => {
   it("fails a recorded error status even without per-hit statuses", () => {
     const d = diffReports({ label: "A", results: [old(500)] }, { label: "B", results: [old(500)] });
     assert.equal(d.ok, false);
-    assert.match(d.problems.join(), /status 500 in A/);
+    assert.match(d.problems.join(), /A: \/api\/x: status 500/);
   });
   it("marks old passing rows as legacy and keeps the documented 404", () => {
     const d = diffReports({ label: "A", results: [old(200)] }, { label: "B", results: [old(200)] });
@@ -431,5 +439,16 @@ describe("legacy reports", () => {
     assert.match(d.rows[0].note, /legacy report/);
     const page = { kind: "page", name: "/connect-agents", path: "/connect-agents", code: 404, p50: 1, p95: 1 };
     assert.equal(diffReports({ label: "A", results: [page] }, { label: "B", results: [page] }).ok, true);
+  });
+});
+
+/* ---------------- fourth review ---------------- */
+
+describe("body capture", () => {
+  it("hashes an empty body curl wrote no file for, but never a missing non-empty body", () => {
+    const missing = join(scratch, "never-written.body");
+    const ok = (size) => ({ code: 200, ttfb: 1, total: 1, size, transfer: true });
+    assert.equal(bodyHashOf(ok(0), missing, "api"), createHash("sha256").update("").digest("hex"));
+    assert.equal(bodyHashOf(ok(5), missing, "api"), null);
   });
 });
