@@ -22,10 +22,10 @@ import {
 } from "./canvas";
 import { restoreTrashEntry, undoLegacyChange } from "./legacy";
 import {
-  beginUndoPending, EARLIER_ATTEMPTS_MAX, holdsUpdate, knowsAttempt, newAttemptId, ownedElsewhere, pendingOf, provesDelivery, readUndoPending, samePending,
-  sentClocks, type UndoPending,
+  ATTEMPT_RENEW_MS, beginUndoPending, EARLIER_ATTEMPTS_MAX, holdsUpdate, knowsAttempt, newAttemptId, ownedElsewhere, pendingOf, provesDelivery,
+  readUndoPending, releaseAttempt, renewAttempt, samePending, sentClocks, type UndoPending,
 } from "./pending";
-import { nodesShowingItems, storedCanvasItemNodes } from "./stored-canvas";
+import { nodesShowingItems, storedCanvasItemNodes, UnreadableNodeError, type BoundNode } from "./stored-canvas";
 
 export const dynamic = "force-dynamic";
 const path = "/api/agent/undo";
@@ -308,31 +308,38 @@ function itemsDeletedBy(chain: readonly StoreAgentChange[]): Set<string> {
 }
 
 /**
- * Every node that shows one of these items, each as a conflict on its item: on the undo's canvas, as the document read
- * on this connection holds it and as the sync server stored it, and on every other live canvas of the workspace, as
- * the server stored it. The server stores each update it accepts before applying it, inside a write transaction on the
- * store database, so read inside the caller's store transaction this holds until that commits. A stored canvas too
- * large to read is one conflict on that canvas: it cannot be told.
+ * Every node that binds one of these items (shows it, or sets its type in a font item: NODE_ITEM_BINDINGS), each as a
+ * conflict on its item: on the undo's canvas, as the document read on this connection holds it and as the sync server
+ * stored it, and on every other live canvas of the workspace, as the server stored it. The server stores each update
+ * it accepts inside a write transaction on the store database that first reads again the items the update binds (#6),
+ * so read inside the caller's store transaction this holds until that commits. A canvas that cannot be told (stored
+ * updates too large to read, or a node that is not a shared map) is one conflict on that canvas.
  */
 function itemsShownOnCanvases(store: Store, itemIds: ReadonlySet<string>, canvas: { doc: Y.Doc; canvasId: string }): UndoConflict[] {
   if (itemIds.size === 0) return [];
   const others = (store.listCanvases() as { id: string }[]).map((c) => c.id).filter((id) => id !== canvas.canvasId);
+  const cannotTell = (canvasId: string, why: string): UndoConflict => ({
+    entity: "change", id: `canvas:${canvasId}`.slice(0, 400), code: "changed",
+    message: `canvas ${canvasId} ${why}, so it cannot be told whether a node binds an item putting the run's changes back would delete; nothing was put back`.slice(0, 500),
+  });
   const out: UndoConflict[] = [];
   for (const canvasId of [canvas.canvasId, ...others]) {
-    const stored = storedCanvasItemNodes(store.scope.workspaceId, canvasId, itemIds);
-    if (stored === null) {
-      out.push({
-        entity: "change", id: `canvas:${canvasId}`.slice(0, 400), code: "changed",
-        message: `canvas ${canvasId} holds more stored edits than an undo reads, so it cannot be told whether a node shows an item putting the run's changes back would delete; nothing was put back`.slice(0, 500),
-      });
+    let stored: BoundNode[] | null, live: BoundNode[];
+    try {
+      stored = storedCanvasItemNodes(store.scope.workspaceId, canvasId, itemIds);
+      live = canvasId === canvas.canvasId ? nodesShowingItems(canvas.doc, itemIds) : [];
+    } catch (e) {
+      if (!(e instanceof UnreadableNodeError)) throw e;
+      out.push(cannotTell(canvasId, `holds node ${e.node}, which is not a shared map`));
       continue;
     }
-    const seen = new Map<string, { node: string; itemId: string }>();
-    for (const n of [...(canvasId === canvas.canvasId ? nodesShowingItems(canvas.doc, itemIds) : []), ...stored]) if (!seen.has(n.node)) seen.set(n.node, n);
-    for (const { node, itemId } of seen.values()) {
+    if (stored === null) { out.push(cannotTell(canvasId, "holds more stored edits than an undo reads")); continue; }
+    const seen = new Map<string, BoundNode>();
+    for (const n of [...live, ...stored]) if (!seen.has(`${n.binding}:${n.node}`)) seen.set(`${n.binding}:${n.node}`, n);
+    for (const { node, itemId, binding } of seen.values()) {
       out.push({
         entity: "item", id: itemId.slice(0, 400), code: "dependents_added",
-        message: `node ${node} on canvas ${canvasId} shows item ${itemId}, which putting the run's changes back would delete; nothing was put back`.slice(0, 500),
+        message: `node ${node} on canvas ${canvasId} ${binding === "fontItemId" ? "sets its type in font item" : "shows item"} ${itemId}, which putting the run's changes back would delete; nothing was put back`.slice(0, 500),
       });
     }
   }
@@ -442,6 +449,9 @@ async function undoCanvasReceipt(req: Request, store: Store, receipts: ReceiptSt
   const inFlight = undoing();
   if (!preview && inFlight.has(receipt.id)) return busy(couldNot);
   if (!preview) inFlight.add(receipt.id);
+  // While this request runs, it renews its attempt once the record names it (renewAttempt does nothing before then).
+  const beat = preview ? null : setInterval(() => renewAttempt(store, receipts, receipt.id, u.attempt), ATTEMPT_RENEW_MS);
+  beat?.unref?.();
   try {
     const pending = readUndoPending(receipts, receipt.id);
     // Another worker (another process, which this process's set does not see) is sending this undo's restore: busy,
@@ -457,21 +467,9 @@ async function undoCanvasReceipt(req: Request, store: Store, receipts: ReceiptSt
     const created = await createdCanvasRefusal(req, store, receipt, preview, couldNot);
     return created ?? await freshUndo(u);
   } finally {
-    if (!preview) { inFlight.delete(receipt.id); releaseAttempt(receipts, receipt.id, u.attempt); }
+    if (beat) clearInterval(beat);
+    if (!preview) { inFlight.delete(receipt.id); releaseAttempt(store, receipts, receipt.id, u.attempt); }
   }
-}
-
-/**
- * Ends this request's ownership of the receipt's pending record, if it still owns it: its canvas connections are
- * closed by now, so its updates can no longer arrive and another request may resume. A release that fails leaves the
- * attempt to run out on its own (ATTEMPT_LEASE_MS).
- */
-function releaseAttempt(receipts: ReceiptStore, receiptId: string, own: string): void {
-  try {
-    const now = readUndoPending(receipts, receiptId);
-    if (!now?.attempt || now.attempt.id !== own || now.attempt.until <= Date.now()) return;
-    receipts.beginUndo(receiptId, { ...now, attempt: { id: own, until: Date.now() } });
-  } catch { /* runs out on its own */ }
 }
 
 /**
@@ -673,9 +671,11 @@ async function resumeUndo(u: CanvasUndo, pending: UndoPending, first: Committed 
       const step = st.step = store.transaction((): ResumeStep => {
         if (receipts.get(receipt.id)?.undoneAt != null) throw new AlreadyUndone();
         const now = readUndoPending(receipts, receipt.id);
-        // The record this request read, owned by no other request when it read it (undoCanvasReceipt): since time only
-        // moves on, the same record is still not another's.
-        if (!now || !samePending(now, pending)) throw new Busy();
+        // The record this request read (undoCanvasReceipt, or its own first attempt), unchanged but for this request's
+        // own renewals: owned by no other request when it was read, and another request that took it over, renewed it
+        // or wrote it since changed it, so this is busy. A lapsed attempt is never renewed, so an unchanged record that
+        // another request's lapsed attempt named is still not that request's.
+        if (!now || !samePending(now, pending, u.attempt)) throw new Busy();
         if (delivered) {
           if (u.preview) throw new DryRun([], { ...pendingSummary(pending, u.canvasId), delivered: true });
           receipts.markUndone(receipt.id);
@@ -694,14 +694,15 @@ async function resumeUndo(u: CanvasUndo, pending: UndoPending, first: Committed 
           if (u.preview) throw new UndoAbortedError([], [unprovable(u.canvasId)]);
           return { kind: "refused-pending", conflicts: [unprovable(u.canvasId)] };
         }
-        if (u.preview) throw plan.ok ? new DryRun([], planSummary(u.canvasId, plan)) : new UndoAbortedError([], plan.conflicts);
+        // The update this record names may still arrive later than a new one (another request's, whose request ended):
+        // its clocks are kept, so whichever arrives proves the restore. One attempt past the most a record keeps is
+        // refused rather than forgetting one, and the preview says so.
+        const earlier = pending.unreadable === undefined ? [...(pending.earlier ?? []), pending.update] : [];
+        const full = plan.ok && plan.update !== null && earlier.length > EARLIER_ATTEMPTS_MAX;
+        if (u.preview) throw full ? new UndoAbortedError([], [tooManyAttempts(receipt.id)]) : plan.ok ? new DryRun([], planSummary(u.canvasId, plan)) : new UndoAbortedError([], plan.conflicts);
         if (plan.ok) {
           if (!plan.update) { receipts.markUndone(receipt.id); return { kind: "nothing", plan }; }
-          // The update this record names may still arrive later than this one (another worker's, whose request ended):
-          // its clocks are kept, so whichever arrives proves the restore. One attempt past the most a record keeps is
-          // refused rather than forgetting one.
-          const earlier = pending.unreadable === undefined ? [...(pending.earlier ?? []), pending.update] : [];
-          if (earlier.length > EARLIER_ATTEMPTS_MAX) return { kind: "refused-pending", conflicts: [tooManyAttempts(receipt.id)] };
+          if (full) return { kind: "refused-pending", conflicts: [tooManyAttempts(receipt.id)] };
           const kept = pending.exact && pending.putBack && pending.putBackTaken !== undefined ? { changes: pending.putBack, taken: pending.putBackTaken } : null;
           const next = pendingOf(u.canvasId, plan.update, plan.restored, plan.reparented, kept, pending.trashId, { id: u.attempt, earlier });
           beginUndoPending(receipts, receipt.id, next);

@@ -31,25 +31,48 @@ export function storedCanvasNodeCount(workspaceId: string, canvasId: string): nu
   }
 }
 
-/** The nodes of a canvas document that show one of these items (an item node or a frame's layer): node id and item id. */
-export function nodesShowingItems(doc: Y.Doc, itemIds: ReadonlySet<string>): { node: string; itemId: string }[] {
-  const out: { node: string; itemId: string }[] = [];
+/**
+ * The node fields that bind a library item, as the sync server checks them when a node is written (@stash/doc
+ * validate.ts bindingProblem): `itemId` (an item node or a frame layer shows the item) and `fontItemId` (a text node
+ * sets its type in the font item). Read on every node, whatever its type, so a later node type that binds under these
+ * names counts too. One list for the live document and the stored canvases alike; local until @stash/doc exports the
+ * list its validator reads (Needs integrator).
+ */
+export const NODE_ITEM_BINDINGS = ["itemId", "fontItemId"] as const;
+export type NodeItemBinding = (typeof NODE_ITEM_BINDINGS)[number];
+export type BoundNode = { node: string; itemId: string; binding: NodeItemBinding };
+
+/** A canvas node whose value is not a shared map (the sync server refuses to write one): what it binds cannot be read. */
+export class UnreadableNodeError extends Error {
+  constructor(readonly node: string) { super(`canvas node ${node} is not a shared map, so what it binds cannot be read`); }
+}
+
+/**
+ * The nodes of a canvas document that bind one of these items through any of NODE_ITEM_BINDINGS: node id, item id
+ * and the field. Throws UnreadableNodeError on a node that is not a shared map, rather than passing it over.
+ */
+export function nodesShowingItems(doc: Y.Doc, itemIds: ReadonlySet<string>): BoundNode[] {
+  const out: BoundNode[] = [];
   for (const root of ["artboards", "sections"]) {
     doc.getMap(root).forEach((value, node) => {
-      const itemId = value instanceof Y.Map ? value.get("itemId") : undefined;
-      if (typeof itemId === "string" && itemIds.has(itemId)) out.push({ node, itemId });
+      if (!(value instanceof Y.Map)) throw new UnreadableNodeError(node);
+      for (const binding of NODE_ITEM_BINDINGS) {
+        const itemId = value.get(binding);
+        if (typeof itemId === "string" && itemIds.has(itemId)) out.push({ node, itemId, binding });
+      }
     });
   }
   return out;
 }
 
 /**
- * The nodes of a canvas, as the sync server stored it (see storedCanvasNodeCount), that show one of these items. Read
- * inside a store transaction, this holds until it commits. Null when its stored updates come to more than an undo
- * reads, so the caller cannot tell. Throws CanvasUnavailableError("canvas-unreachable") when they cannot be read or
- * the stored document is incomplete.
+ * The nodes of a canvas, as the sync server stored it (see storedCanvasNodeCount), that bind one of these items
+ * (nodesShowingItems). Read inside a store transaction, this holds until it commits. Null when its stored updates come
+ * to more than an undo reads, so the caller cannot tell. Throws UnreadableNodeError on a stored node that is not a
+ * shared map, and CanvasUnavailableError("canvas-unreachable") when the updates cannot be read or the stored document
+ * is incomplete.
  */
-export function storedCanvasItemNodes(workspaceId: string, canvasId: string, itemIds: ReadonlySet<string>): { node: string; itemId: string }[] | null {
+export function storedCanvasItemNodes(workspaceId: string, canvasId: string, itemIds: ReadonlySet<string>): BoundNode[] | null {
   if (itemIds.size === 0) return [];
   try {
     const updates = readStoredCanvasUpdates(canvasDocName(workspaceId, canvasId), workspaceId, canvasId);
@@ -62,6 +85,7 @@ export function storedCanvasItemNodes(workspaceId: string, canvasId: string, ite
     } finally { doc.destroy(); }
   } catch (e) {
     if (e instanceof CanvasUpdatesTooLargeError) return null;
+    if (e instanceof UnreadableNodeError) throw e;
     throw new CanvasUnavailableError("canvas-unreachable", `canvas ${canvasId} could not be read as the sync server stored it to check what it shows (${e instanceof Error ? e.message : "unreadable"}); nothing more was changed`, canvasId);
   }
 }

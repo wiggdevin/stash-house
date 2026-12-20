@@ -3,7 +3,7 @@
 // when the receipt is marked undone or its store half is put back. It lets an undo whose canvas restore was not
 // confirmed (lost acknowledgement, crash, unreachable sync server) resume later without reverting the store half
 // twice, and tells a delivered restore from one that never arrived.
-import { isStoreAccessError, UNDO_PENDING_MAX, type ReceiptStore } from "@stash/data";
+import { isStoreAccessError, UNDO_PENDING_MAX, type ReceiptStore, type Store } from "@stash/data";
 import { AGENT_CHANGE_ROWS_MAX } from "@stash/schema";
 import { randomBytes } from "node:crypto";
 import * as Y from "yjs";
@@ -14,10 +14,16 @@ const ClocksSchema = z.record(z.string().regex(/^\d{1,12}$/), z.number().int().p
 /** The most earlier attempts a record keeps the clocks of (`earlier`); one more attempt is refused, never forgotten. */
 export const EARLIER_ATTEMPTS_MAX = 32;
 /**
- * How long a worker owns the undo it is sending (`attempt`): longer than one canvas connection may stay open after the
- * record is written (withCanvasPeer gives up at 10 s), so no other worker resumes while the update may still arrive.
+ * How long an attempt owns the record (`attempt`) without a renewal. The owning request renews it every
+ * ATTEMPT_RENEW_MS while it runs (route.ts renewAttempt), so only a request that stopped, crashed or stalled past the
+ * lease loses it, and a lapsed attempt is never renewed. The lease is wall-clock time, which the workers of one host
+ * share. It keeps other requests from resuming while the owner may still send; it cannot call back an update the owner
+ * already handed to the sync server, which may still be applied after the lease ends. That update's clocks stay in the
+ * record (`update`, then `earlier`), so a resume that finds it counts the restore delivered.
  */
 export const ATTEMPT_LEASE_MS = 30_000;
+/** How often the owning request renews its lease: a third of it, so two renewals can be late before it lapses. */
+export const ATTEMPT_RENEW_MS = 10_000;
 
 export const UndoPendingSchema = z.strictObject({
   v: z.literal(1),
@@ -36,10 +42,12 @@ export const UndoPendingSchema = z.strictObject({
    */
   earlier: z.array(ClocksSchema).max(EARLIER_ATTEMPTS_MAX).optional(),
   /**
-   * The worker sending this record's update: its own random id, and until when (ms since the epoch) it owns the undo.
-   * Written with the record, released (`until` set to the time) when that worker's request ends. While it holds, any
-   * other request is busy and writes nothing, so no one replaces the record, puts the store half back or marks the
-   * receipt while the owner's update may still reach the canvas. Absent on a record written before it existed.
+   * The request sending this record's update: its own random id, and until when (ms since the epoch) it owns the undo.
+   * Written with the record, renewed while that request runs, and released (`until` set to the time) when it ends,
+   * each in one store transaction that first reads the record and changes it only while it still names that request
+   * and has not lapsed. While it holds, any other request is busy and writes nothing. Every write of the record is
+   * conditional on the record its writer read, in the same transaction (route.ts), so a request whose attempt lapsed
+   * and was taken over writes nothing more. Absent on a record written before it existed.
    */
   attempt: z.strictObject({ id: z.string().regex(/^[0-9a-f]{32}$/), until: z.number().int().nonnegative() }).optional(),
   /** The nodes the restore puts back, and the nodes it regroups (for the answer while it is unconfirmed). */
@@ -110,9 +118,14 @@ export function pendingOf(
 }
 /**
  * Whether two records name the same undo attempt (another undo replaces or clears the record). Compared as read,
- * never re-validated: an unreadable record compares by what was stored, and never throws.
+ * never re-validated: an unreadable record compares by what was stored, and never throws. With `own`, the lease end of
+ * an attempt both name as this request's is left out: only this request renews or releases its own attempt.
  */
-export const samePending = (a: UndoPending, b: UndoPending): boolean => JSON.stringify(a) === JSON.stringify(b);
+export function samePending(a: UndoPending, b: UndoPending, own?: string): boolean {
+  const mine = (p: UndoPending) => own !== undefined && p.attempt?.id === own;
+  const bare = (p: UndoPending) => (mine(a) && mine(b) ? { ...p, attempt: { id: own } } : p);
+  return JSON.stringify(bare(a)) === JSON.stringify(bare(b));
+}
 /** Records (or replaces) the pending undo, in the caller's transaction; throws when the receipt is gone or undone. */
 export function beginUndoPending(receipts: ReceiptStore, receiptId: string, pending: UndoPending): void {
   if (!receipts.beginUndo(receiptId, pending)) throw new Error(`receipt ${receiptId} could not be marked as being undone`);
@@ -123,6 +136,34 @@ export const newAttemptId = (): string => randomBytes(16).toString("hex");
 /** Whether another request owns the record now: its attempt is held by a different id and has not been released or run out. */
 export const ownedElsewhere = (p: UndoPending, own: string, now = Date.now()): boolean =>
   p.attempt !== undefined && p.attempt.id !== own && p.attempt.until > now;
+/**
+ * Sets the lease end of this request's attempt, in one store transaction that reads the record first: only while the
+ * record still names this request's attempt and that attempt has not lapsed. A record another request took over, put
+ * back or finished is left exactly as it is, and none is ever written where there is none (the read and the write hold
+ * the same write lock, so no other request commits between them).
+ */
+export function setOwnLease(store: Store, receipts: ReceiptStore, receiptId: string, own: string, until: () => number): void {
+  store.transaction(() => {
+    const now = readUndoPending(receipts, receiptId);
+    if (!now?.attempt || now.attempt.id !== own || now.attempt.until <= Date.now()) return;
+    if (!receipts.beginUndo(receiptId, { ...now, attempt: { id: own, until: until() } })) throw new Error("the pending undo could not be renewed");
+  });
+}
+/** Keeps this request's attempt from lapsing while the request runs. A renewal that fails leaves the lease as it was. */
+export function renewAttempt(store: Store, receipts: ReceiptStore, receiptId: string, own: string): void {
+  try { setOwnLease(store, receipts, receiptId, own, () => Date.now() + ATTEMPT_LEASE_MS); } catch { /* the lease runs as it was */ }
+}
+/**
+ * Ends this request's ownership of the receipt's pending record, if it still owns it, so another request may resume
+ * at once. Its canvas connections are closed by now, but an update it handed to the sync server may still be applied
+ * after this (the server can still be handling that connection's messages). The record keeps that update's clocks, so
+ * a resume that finds it counts the restore delivered, and the server's exact check refuses it if the canvas changed
+ * past the state it was planned on. A release that fails leaves the attempt to run out on its own (ATTEMPT_LEASE_MS).
+ */
+export function releaseAttempt(store: Store, receipts: ReceiptStore, receiptId: string, own: string): void {
+  try { setOwnLease(store, receipts, receiptId, own, () => Date.now()); } catch { /* runs out on its own */ }
+}
+
 /** Every restore update this record's undo sent: the current one and each earlier one, newest first. */
 export const sentClocks = (p: UndoPending): Record<string, number>[] => [p.update, ...[...(p.earlier ?? [])].reverse()];
 /** Whether the record knows this attempt's update: its current clocks or one of the earlier ones. */

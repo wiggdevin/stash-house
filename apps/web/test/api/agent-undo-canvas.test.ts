@@ -17,12 +17,12 @@ import {
   ComponentStore, PickStore, ReceiptStore, addSavesWithChange, agentChangeMarks, clearAgentChangeMarks, getStore, mergeBoardsWithChange, moveSaveWithChange,
   readBoardRow, readBoardSaveRows, readCanvasPickRows, readSaveRow, removeSavesWithChange, revertAgentChange, updateBoardWithChange, updatePicksWithChange,
 } from "@stash/data";
-import { addLayer, canvasDocName, createCanvasDoc, createFrame, groupNodes, moveBy, placeItem, removeNodesAutonomously, restoreRemovedNodes, setBounds, setGroup, type NodeRemovalInverse, type NodeRestoreConflictCode } from "@stash/doc";
+import { addLayer, addText, canvasDocName, createCanvasDoc, createFrame, groupNodes, moveBy, placeItem, removeNodesAutonomously, restoreRemovedNodes, setBounds, setGroup, type NodeRemovalInverse, type NodeRestoreConflictCode } from "@stash/doc";
 import { FIXTURES } from "@stash/schema/fixtures";
 import { mediaUrl, parseAgentChange, type AgentReceipt, type StashItem, type StoreAgentChange } from "@stash/schema";
 import { agentGlobals, recordRunChange, takeRunChanges, type LiveRun } from "@/agent-server/state";
 import { openJournalFor, receiptIdFor, receiptSummary, recoverInterruptedRuns } from "@/agent-server/recovery";
-import { ATTEMPT_LEASE_MS, holdsUpdate, provesDelivery, UndoPendingSchema } from "@/app/api/agent/undo/pending";
+import { ATTEMPT_LEASE_MS, EARLIER_ATTEMPTS_MAX, holdsUpdate, provesDelivery, releaseAttempt, renewAttempt, UndoPendingSchema } from "@/app/api/agent/undo/pending";
 import { breakJournal, canBreakJournal, crashAndRestart } from "../agent-server/run-restart-helpers";
 import { fixtureScope } from "../fixture-store";
 import { BASE, tempStore } from "../agent/server/helpers";
@@ -1798,24 +1798,46 @@ describe("Devin's 03:25 notes for #5 (review of #11 at 07e45e5)", () => {
   });
 });
 
-describe("review of #5 at 2f8a86f (04:27)", () => {
-  /** A request from another web worker: a process of its own, whose set of receipts under way this one does not share. */
-  async function fromOtherWorker<T>(fn: () => Promise<T>): Promise<T> {
-    const inFlight = (globalThis as Record<symbol, Set<string> | undefined>)[Symbol.for("stash.agent-undo.in-flight")];
-    const held = [...(inFlight ?? [])];
-    inFlight?.clear();
-    try { return await fn(); } finally { for (const id of held) inFlight?.add(id); }
-  }
-  /** A receipt whose run removed a save of image a and the layer of a frame. */
-  async function layerReceipt() {
-    const { frame, layer } = frameWithLayer();
-    const runId = nextRunId(), run = liveRunFor(runId);
-    const { saveId } = runRemovesSave(runId);
-    expect((await record(runId, removeAsAgent([layer]))).status).toBe(200);
-    return { frame, layer, saveId, receipt: flush(run) };
-  }
-  const outcomes = (answers: Awaited<ReturnType<typeof undo>>[]) => answers.map((a) => [a.status, a.body.outcome]);
+// Shared by the reviews of 2f8a86f and e774078.
+/** A request from another web worker: a process of its own, whose set of receipts under way this one does not share. */
+async function fromOtherWorker<T>(fn: () => Promise<T>): Promise<T> {
+  const inFlight = (globalThis as Record<symbol, Set<string> | undefined>)[Symbol.for("stash.agent-undo.in-flight")];
+  const held = [...(inFlight ?? [])];
+  inFlight?.clear();
+  try { return await fn(); } finally { for (const id of held) inFlight?.add(id); }
+}
+/** A receipt whose run removed a save of image a and the layer of a frame. */
+async function layerReceipt() {
+  const { frame, layer } = frameWithLayer();
+  const runId = nextRunId(), run = liveRunFor(runId);
+  const { saveId } = runRemovesSave(runId);
+  expect((await record(runId, removeAsAgent([layer]))).status).toBe(200);
+  return { frame, layer, saveId, receipt: flush(run) };
+}
+const outcomes = (answers: Awaited<ReturnType<typeof undo>>[]) => answers.map((a) => [a.status, a.body.outcome]);
+/** A frame layer showing an image of its own, which the run deletes (its only save goes with it) along with the layer. */
+async function shownItemReceipt() {
+  const id = `fx-undo-shown-${++seq}`, item = putImage(id), media = (item.payload as { media: { root: "store"; path: string } }).media;
+  const { frame, layer } = editDoc((d) => {
+    const f = createFrame(d, { makeType: "board", presetId: "board-free", x: 0, y: 0 }, "local-user");
+    return { frame: f, layer: addLayer(d, { frameId: f, itemId: id, itemKind: "image", media, mediaKind: "image", x: 10, y: 10, width: 100, height: 100 }, "local-user") };
+  });
+  const runId = nextRunId(), run = liveRunFor(runId);
+  const boardId = store().createBoard({ title: uniq("Undo canvas shown") }).id;
+  const [save] = store().addSaves(boardId, [id]);
+  const preview = await batchRoute.POST(req("/api/saves/batch", { action: "previewDelete", boardId, saveIds: [save!.id] }));
+  const { confirmation } = (await preview.json()) as { confirmation: string };
+  expect((await batchRoute.POST(req("/api/saves/batch", { action: "delete", boardId, saveIds: [save!.id], confirmation }, runHeader(runId)))).status).toBe(200);
+  expect(store().getItem(id)).toBeNull();
+  expect((await record(runId, removeAsAgent([layer]))).status).toBe(200);
+  const receipt = flush(run);
+  peer.script = ["drop", "down"];
+  expect((await undo({ receiptId: receipt.id })).body).toMatchObject({ outcome: "pending", unconfirmedNodeIds: [layer] });
+  expect(store().getItem(id)).not.toBeNull();
+  return { id, frame, layer, receipt };
+}
 
+describe("review of #5 at 2f8a86f (04:27)", () => {
   it("blocker 1: while one worker's restore is on its way, another worker's resume is busy and writes nothing; the first finishes the undo whole", async () => {
     const { layer, saveId, receipt } = await layerReceipt();
     const others: Awaited<ReturnType<typeof undo>>[] = [];
@@ -1908,28 +1930,6 @@ describe("review of #5 at 2f8a86f (04:27)", () => {
     expect(pendingOf(receipt.id)).toBeNull();
     expect(Object.keys(nodes().artboards)).toContain(layer);
   });
-
-  /** A frame layer showing an image of its own, which the run deletes (its only save goes with it) along with the layer. */
-  async function shownItemReceipt() {
-    const id = `fx-undo-shown-${++seq}`, item = putImage(id), media = (item.payload as { media: { root: "store"; path: string } }).media;
-    const { frame, layer } = editDoc((d) => {
-      const f = createFrame(d, { makeType: "board", presetId: "board-free", x: 0, y: 0 }, "local-user");
-      return { frame: f, layer: addLayer(d, { frameId: f, itemId: id, itemKind: "image", media, mediaKind: "image", x: 10, y: 10, width: 100, height: 100 }, "local-user") };
-    });
-    const runId = nextRunId(), run = liveRunFor(runId);
-    const boardId = store().createBoard({ title: uniq("Undo canvas shown") }).id;
-    const [save] = store().addSaves(boardId, [id]);
-    const preview = await batchRoute.POST(req("/api/saves/batch", { action: "previewDelete", boardId, saveIds: [save!.id] }));
-    const { confirmation } = (await preview.json()) as { confirmation: string };
-    expect((await batchRoute.POST(req("/api/saves/batch", { action: "delete", boardId, saveIds: [save!.id], confirmation }, runHeader(runId)))).status).toBe(200);
-    expect(store().getItem(id)).toBeNull();
-    expect((await record(runId, removeAsAgent([layer]))).status).toBe(200);
-    const receipt = flush(run);
-    peer.script = ["drop", "down"];
-    expect((await undo({ receiptId: receipt.id })).body).toMatchObject({ outcome: "pending", unconfirmedNodeIds: [layer] });
-    expect(store().getItem(id)).not.toBeNull();
-    return { id, frame, layer, receipt };
-  }
 
   it("blocker 2: a refused resume never deletes an item a person placed on the canvas since the undo brought it back; it stays refused-pending", async () => {
     const { id, frame, receipt } = await shownItemReceipt();
@@ -2062,3 +2062,204 @@ describe("review of #5 at 2f8a86f (04:27)", () => {
   });
 });
 
+describe("review of #5 at e774078 (06:20)", () => {
+  /** Writes a stored update for a canvas as the sync server would, runs fn, and takes the update away again. */
+  async function withStoredUpdate<T>(canvasId: string, drawn: Y.Doc, fn: () => Promise<T>): Promise<T> {
+    const workspaceId = fixtureScope().workspaceId, db = new DatabaseSync(process.env.STASH_CANVAS_DB!);
+    try {
+      db.prepare("INSERT INTO doc_updates(name,workspace_id,canvas_id,subdoc_guid,data,created_at) VALUES (?,?,?,NULL,?,?)")
+        .run(canvasDocName(workspaceId, canvasId), workspaceId, canvasId, Y.encodeStateAsUpdate(drawn), Date.now());
+      return await fn();
+    } finally {
+      db.prepare("DELETE FROM doc_updates WHERE canvas_id=?").run(canvasId);
+      db.close();
+    }
+  }
+  /** A font the run deletes (its only save goes with it) and a frame layer the run removes; the undo is left pending. */
+  async function fontReceipt() {
+    const font = `fx-undo-font-${++seq}`;
+    store().putItem({ ...FIXTURES["font-family"], id: font, title: `Undo canvas font ${font}` } as StashItem);
+    const { frame, layer } = frameWithLayer();
+    const runId = nextRunId(), run = liveRunFor(runId);
+    const boardId = store().createBoard({ title: uniq("Undo canvas font") }).id;
+    const [save] = store().addSaves(boardId, [font]);
+    const preview = await batchRoute.POST(req("/api/saves/batch", { action: "previewDelete", boardId, saveIds: [save!.id] }));
+    const { confirmation } = (await preview.json()) as { confirmation: string };
+    expect((await batchRoute.POST(req("/api/saves/batch", { action: "delete", boardId, saveIds: [save!.id], confirmation }, runHeader(runId)))).status).toBe(200);
+    expect(store().getItem(font)).toBeNull();
+    expect((await record(runId, removeAsAgent([layer]))).status).toBe(200);
+    const receipt = flush(run);
+    peer.script = ["drop", "down"];
+    expect((await undo({ receiptId: receipt.id })).body).toMatchObject({ outcome: "pending", unconfirmedNodeIds: [layer] });
+    expect(store().getItem(font)).not.toBeNull();
+    return { font, frame, layer, receipt };
+  }
+
+  it("blocker 1: a release never brings back a record another worker put back and cleared after the release read it", async () => {
+    const { frame, layer, saveId, receipt } = await layerReceipt();
+    const others: Awaited<ReturnType<typeof undo>>[] = [];
+    const read = ReceiptStore.prototype.undoPending;
+    // What a read outside a store transaction returns once another process has committed after it: what was there before.
+    let before: ReturnType<typeof read> | undefined;
+    const reads = vi.spyOn(ReceiptStore.prototype, "undoPending").mockImplementation(function (this: ReceiptStore, id: string) {
+      return before !== undefined && !store().inTransaction ? before : read.call(this, id);
+    });
+    const left = leftOf(frame);
+    peer.script = ["drop", "down", "ok"];
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      // A's restore is dropped and its reconnect fails. A's release reads its record while its attempt holds; then,
+      // before A writes, the attempt runs out and B takes over: the frame moved, so B puts the store half back and
+      // clears the record. A's release then writes, on what it read.
+      peer.beforeOpen = async (open) => {
+        if (open !== 2) return;
+        peer.beforeOpen = null;
+        const t0 = Date.now(), held = read.call(receipts(), receipt.id);
+        vi.setSystemTime(t0 + ATTEMPT_LEASE_MS + 1);
+        editDoc((d) => setBounds(d, frame, { left: left + 30 }, "local-user"));
+        others.push(await fromOtherWorker(() => undo({ receiptId: receipt.id })));
+        vi.setSystemTime(t0);
+        before = held;
+      };
+      const first = await undo({ receiptId: receipt.id });
+      expect(first).toMatchObject({ status: 503, body: { outcome: "pending" } });
+    } finally { vi.useRealTimers(); reads.mockRestore(); }
+    expect(outcomes(others)).toEqual([[409, "refused"]]);
+    expect(pendingOf(receipt.id)).toBeNull();
+    expect(store().getSave(saveId)).toBeNull();
+    expect(receipts().get(receipt.id)?.undoneAt).toBeNull();
+    // The receipt is whole, so the next undo starts afresh and reverts the store half again.
+    editDoc((d) => setBounds(d, frame, { left }, "local-user"));
+    peer.script = ["ok"];
+    const next = await undo({ receiptId: receipt.id });
+    expect(next).toMatchObject({ status: 200, body: { outcome: "undone" } });
+    expect(next.body.canvas?.resumed).toBeUndefined();
+    expect(store().getSave(saveId)).not.toBeNull();
+    expect(Object.keys(nodes().artboards)).toContain(layer);
+  });
+
+  it("lease warning: a request that runs past the lease keeps its attempt by renewing it, so another worker stays busy", async () => {
+    const { layer, saveId, receipt } = await layerReceipt();
+    const others: Awaited<ReturnType<typeof undo>>[] = [];
+    peer.script = ["ok", "ok"];
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    try {
+      // A's update waits at the server for twice the lease while A's request still runs.
+      peer.beforeDelivery = async () => {
+        vi.advanceTimersByTime(ATTEMPT_LEASE_MS * 2);
+        others.push(await fromOtherWorker(() => undo({ receiptId: receipt.id })));
+      };
+      const first = await undo({ receiptId: receipt.id });
+      expect(first).toMatchObject({ status: 200, body: { outcome: "undone" } });
+    } finally { vi.useRealTimers(); }
+    expect(outcomes(others)).toEqual([[409, "busy"]]);
+    expect(peer.opens).toBeGreaterThan(0);
+    expect(store().getSave(saveId)).not.toBeNull();
+    expect(Object.keys(nodes().artboards)).toContain(layer);
+    expect(receipts().get(receipt.id)?.undoneAt).not.toBeNull();
+  });
+
+  it("blocker 1 and the lease warning: renewing and releasing change only a live attempt of the request's own, and never write a record where there is none", async () => {
+    const { receipt } = await layerReceipt();
+    peer.script = ["drop", "down"];
+    expect((await undo({ receiptId: receipt.id })).body).toMatchObject({ outcome: "pending" });
+    const stored = pendingOf(receipt.id)!, mine = "a".repeat(32), theirs = "b".repeat(32);
+    const write = (attempt: { id: string; until: number }) => { expect(receipts().beginUndo(receipt.id, { ...stored, attempt })).toBe(true); return pendingOf(receipt.id); };
+    const until = () => (pendingOf(receipt.id)?.attempt as { until: number } | undefined)?.until;
+    // Another request's attempt, live or lapsed, is left as it is.
+    for (const t of [Date.now() + ATTEMPT_LEASE_MS, Date.now() - 1]) {
+      const was = write({ id: theirs, until: t });
+      renewAttempt(store(), receipts(), receipt.id, mine);
+      releaseAttempt(store(), receipts(), receipt.id, mine);
+      expect(pendingOf(receipt.id)).toEqual(was);
+    }
+    // This request's own lapsed attempt is never renewed or released: another request may hold the record by now.
+    const lapsed = write({ id: mine, until: Date.now() - 1 });
+    renewAttempt(store(), receipts(), receipt.id, mine);
+    releaseAttempt(store(), receipts(), receipt.id, mine);
+    expect(pendingOf(receipt.id)).toEqual(lapsed);
+    // Its live attempt is renewed past the lease, and released to now.
+    write({ id: mine, until: Date.now() + 1000 });
+    renewAttempt(store(), receipts(), receipt.id, mine);
+    expect(until()).toBeGreaterThanOrEqual(Date.now() + ATTEMPT_LEASE_MS - 1000);
+    releaseAttempt(store(), receipts(), receipt.id, mine);
+    expect(until()).toBeLessThanOrEqual(Date.now());
+    // Once the record is gone (put back, or finished), neither writes one.
+    write({ id: mine, until: Date.now() + ATTEMPT_LEASE_MS });
+    receipts().clearUndo(receipt.id);
+    renewAttempt(store(), receipts(), receipt.id, mine);
+    releaseAttempt(store(), receipts(), receipt.id, mine);
+    expect(pendingOf(receipt.id)).toBeNull();
+  });
+
+  it("blocker 3: a refused resume never deletes a font a text node on the canvas sets its type in; it stays refused-pending", async () => {
+    const { font, frame, receipt } = await fontReceipt();
+    const text = editDoc((d) => {
+      setBounds(d, frame, { left: leftOf(frame) + 30 }, "local-user");
+      return addText(d, { frameId: frame, x: 0, y: 200, width: 200, height: 60, text: "Set in the font", style: { fontItemId: font, fontFamily: "Geist" } }, "local-user");
+    });
+    const res = await undo({ receiptId: receipt.id });
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ outcome: "refused-pending", pending: true, undone: false });
+    expect(res.body.conflicts).toContainEqual(expect.objectContaining({
+      entity: "item", id: font, code: "dependents_added", message: expect.stringContaining(`node ${text} on canvas ${CANVAS} sets its type in font item ${font}`),
+    }));
+    expect(store().getItem(font)).not.toBeNull();
+    expect(pendingOf(receipt.id)).not.toBeNull();
+  });
+
+  it("blocker 3: the same for a text node only the sync server stored, on another canvas; without it the font is put back as the run left it", async () => {
+    const { font, frame, receipt } = await fontReceipt();
+    editDoc((d) => setBounds(d, frame, { left: leftOf(frame) + 30 }, "local-user"));
+    const other = `cv_undo_font_${++seq}`;
+    store().registerCanvas(other, uniq("A canvas with type"));
+    const drawn = createCanvasDoc();
+    const box = createFrame(drawn, { makeType: "board", presetId: "board-free", x: 0, y: 0 }, "local-user");
+    const text = addText(drawn, { frameId: box, x: 0, y: 0, width: 200, height: 60, text: "Elsewhere", style: { fontItemId: font, fontFamily: "Geist" } }, "local-user");
+    try {
+      const res = await withStoredUpdate(other, drawn, () => undo({ receiptId: receipt.id }));
+      expect(res.status).toBe(409);
+      expect(res.body).toMatchObject({ outcome: "refused-pending", pending: true });
+      expect(res.body.conflicts).toContainEqual(expect.objectContaining({
+        entity: "item", id: font, code: "dependents_added", message: expect.stringContaining(`node ${text} on canvas ${other} sets its type in font item ${font}`),
+      }));
+      expect(store().getItem(font)).not.toBeNull();
+    } finally { drawn.destroy(); }
+    const again = await undo({ receiptId: receipt.id });
+    expect(again).toMatchObject({ status: 409, body: { outcome: "refused", pending: false } });
+    expect(store().getItem(font)).toBeNull();
+  });
+
+  it("warning: a stored node that is not a shared map cannot be read, so the put-back is refused, never passed over", async () => {
+    const { id, frame, receipt } = await shownItemReceipt();
+    editDoc((d) => setBounds(d, frame, { left: leftOf(frame) + 30 }, "local-user"));
+    const drawn = createCanvasDoc();
+    drawn.getMap("artboards").set("not-a-map", { id: "not-a-map", type: "item", itemId: id });
+    try {
+      const res = await withStoredUpdate(CANVAS, drawn, () => undo({ receiptId: receipt.id }));
+      expect(res.status).toBe(409);
+      expect(res.body).toMatchObject({ outcome: "refused-pending", pending: true });
+      expect(res.body.conflicts).toContainEqual(expect.objectContaining({
+        entity: "change", id: `canvas:${CANVAS}`, code: "changed", message: expect.stringContaining("node not-a-map, which is not a shared map"),
+      }));
+      expect(store().getItem(id)).not.toBeNull();
+      expect(pendingOf(receipt.id)).not.toBeNull();
+    } finally { drawn.destroy(); }
+  });
+
+  it("warning: past the most restores a record keeps, the preview says not undoable, as the undo itself refuses", async () => {
+    const { receipt } = await layerReceipt();
+    peer.script = ["drop", "down"];
+    expect((await undo({ receiptId: receipt.id })).body).toMatchObject({ outcome: "pending" });
+    const stored = pendingOf(receipt.id)!;
+    const full = { ...stored, earlier: Array.from({ length: EARLIER_ATTEMPTS_MAX }, () => stored.update), attempt: { id: "c".repeat(32), until: 0 } };
+    expect(receipts().beginUndo(receipt.id, full)).toBe(true);
+    const preview = await undo({ receiptId: receipt.id }, "?preview=1");
+    expect(preview.body).toMatchObject({ preview: true, undoable: false, pending: true });
+    expect(preview.body.conflicts).toContainEqual(expect.objectContaining({ entity: "receipt", code: "unsupported" }));
+    const res = await undo({ receiptId: receipt.id });
+    expect(res).toMatchObject({ status: 409, body: { outcome: "refused-pending", retryable: false } });
+    expect(res.body.conflicts).toEqual(preview.body.conflicts);
+    expect(pendingOf(receipt.id)).toEqual(full);
+  });
+});

@@ -12,10 +12,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { ReceiptStore, getIdentityStore, getStore, removeSavesWithChange } from "@stash/data";
-import { addText, canvasDocName, createFrame, EXACT_CONFIRMED_PREFIX, placeItem, removeNodesAutonomously, restoreRemovedNodes, setBounds, type NodeRemovalInverse } from "@stash/doc";
+import { deleteItemWithChange, ReceiptStore, getIdentityStore, getStore, removeSavesWithChange, revertAgentChange, Store } from "@stash/data";
+import { addText, canvasDocName, createFrame, EXACT_CONFIRMED_PREFIX, placeItem, removeNodesAutonomously, restoreRemovedNodes, setBounds, UPDATE_REFUSED_REASON, type LayerSourceItem, type NodeRemovalInverse } from "@stash/doc";
 import { FIXTURES } from "@stash/schema/fixtures";
-import type { AgentReceipt, StashItem } from "@stash/schema";
+import { StoreAgentChangeSchema, type AgentReceipt, type StashItem, type StoreScope } from "@stash/schema";
 import { agentGlobals, recordRunChange, takeRunChanges, type LiveRun } from "@/agent-server/state";
 import { fixtureScope } from "../fixture-store";
 import { BASE, tempStore } from "../agent/server/helpers";
@@ -47,7 +47,7 @@ const libDir = mkdtempSync(join(tmpdir(), "stash-undo-sync-lib-"));
 writeFileSync(join(libDir, "library.json"), JSON.stringify({ version: 1, generated: new Date().toISOString(), boards: [], items: [] }));
 process.env.STASH_DATA_HOME = libDir;
 
-const { createHarness, setDefaultOrigins, settled, until } = await import("../../../sync/test/harness");
+const { createHarness, readStoredDoc, setDefaultOrigins, settled, until } = await import("../../../sync/test/harness");
 const undoRoute = await import("@/app/api/agent/undo/route");
 const canvasesRoute = await import("@/app/api/canvases/route");
 setDefaultOrigins();
@@ -96,8 +96,13 @@ const holding = {
     try { await held; } finally { gate.holding = false; }
   },
 };
+/**
+ * How the server looks an item up (its resolveItem). Unset, it is the harness's: every item is an image. Set, a test
+ * reads the store itself, and may act between the server's check of an update and its storing of it.
+ */
+const resolver = { fn: null as null | ((id: string, scope: StoreScope) => LayerSourceItem | null) };
 beforeAll(async () => {
-  sync = await h.start({ dbPath: join(dir, "canvas.db") });
+  sync = await h.start({ dbPath: join(dir, "canvas.db"), resolveItem: (id, scope) => (resolver.fn ? resolver.fn(id, scope) : { id, kind: "image" } as LayerSourceItem) });
   (sync.hocuspocus.configuration.extensions as unknown[]).unshift(confirmation, holding);
   process.env.STASH_SYNC_URL = `ws://127.0.0.1:${sync.port}`;
 }, 30_000);
@@ -172,7 +177,7 @@ async function runRemoved(which: "item" | "layer") {
   return { canvasId, name, person, item, frame, layer, target, inverse: out.inverse as NodeRemovalInverse, saveId: save!.id, receipt: flush(run) };
 }
 
-beforeEach(() => { agentGlobals().runs.clear(); hooks.afterTurn = null; hooks.before = null; hooks.modes = []; hooks.errors = []; server.confirms = true; gate.armed = null; });
+beforeEach(() => { agentGlobals().runs.clear(); hooks.afterTurn = null; hooks.before = null; hooks.modes = []; hooks.errors = []; server.confirms = true; gate.armed = null; resolver.fn = null; });
 afterEach(() => { hooks.afterTurn = null; hooks.before = null; server.confirms = true; });
 
 /** Every sync grant row the store holds (the harness's own peers included). */
@@ -380,3 +385,77 @@ describe("review of #5 at 2f8a86f (04:27)", { timeout: 40_000 }, () => {
   });
 });
 
+describe("review of #5 at e774078 (06:20)", { timeout: 40_000 }, () => {
+  /** Another worker's undo request putting the store half back, as the route does: on a connection of its own, in one transaction. */
+  function putBackElsewhere(receiptId: string): void {
+    const other = new Store(fixtureScope(), process.env.STASH_DB!);
+    try {
+      other.transaction(() => {
+        const r = new ReceiptStore(other), pending = r.undoPending(receiptId) as { putBack?: unknown[] } | null;
+        if (!pending?.putBack) throw new Error("no put-back to replay");
+        for (const change of pending.putBack) revertAgentChange(other, StoreAgentChangeSchema.parse(change));
+        r.clearUndo(receiptId);
+      });
+    } finally { other.close(); }
+  }
+
+  it("blocker 2: a person's placement the server checked before a put-back deleted its item, and stores after, is refused; no stored node binds the missing item", async () => {
+    const canvasId = `cv_undo_sync_${++seq}`, scope = fixtureScope(canvasId), name = canvasDocName(scope.workspaceId, canvasId);
+    const id = `fx-undo-sync-bound-${seq}`;
+    store().putItem({ ...FIXTURES.image, id, title: "Undo sync bound" } as StashItem);
+    const person = await h.synced(sync.port, canvasId, { docName: name });
+    const frame = createFrame(person.doc, { makeType: "ad", presetId: "ad-square", x: 2000, y: 0 }, PERSON);
+    const layer = addText(person.doc, { frameId: frame, text: "Layer", width: 200, height: 50 }, PERSON);
+    await until(() => settled(person.provider) && live(name) !== undefined && has(live(name), "artboards", layer), "the person's canvas stored");
+
+    // The run deletes the image and removes the layer.
+    const runId = nextRunId(), run = liveRunFor(runId, canvasId);
+    expect(recordRunChange(runId, deleteItemWithChange(store(), id)!.change, "Deleted an item")).toBe(true);
+    const agent = await h.synced(sync.port, canvasId, { docName: name });
+    await until(() => settled(agent.provider) && has(agent.doc, "artboards", layer), "the canvas at the agent");
+    const out = removeNodesAutonomously(agent.doc, [layer], AGENT, own);
+    expect(out.refused).toEqual([]);
+    const clocks = { [String(agent.doc.clientID)]: Y.decodeStateVector(Y.encodeStateVector(agent.doc)).get(agent.doc.clientID)! };
+    await until(() => settled(agent.provider) && !has(live(name), "artboards", layer), "the removal stored");
+    agent.provider.destroy();
+    expect((await post({ record: { action: "remove_nodes", canvasId, inverse: out.inverse, clocks } }, { "x-stash-agent-run": runId })).status).toBe(200);
+    const receipt = flush(run);
+
+    // The undo brings the image back. Its restore is refused (the frame moved first) and its resume cannot reach the
+    // canvas, so the undo is pending with its put-back kept.
+    hooks.afterTurn = () => { const d = live(name); setBounds(d, frame, { left: leftOf(d, frame) + 30 }, PERSON); };
+    const { CanvasPeerError } = await import("@/agent-server/canvas-peer");
+    let opens = 0;
+    hooks.before = async () => { if (++opens === 2) throw new CanvasPeerError("the sync server did not answer"); };
+    const first = await post({ receiptId: receipt.id });
+    expect(first).toMatchObject({ status: 503, body: { outcome: "pending" } });
+    expect(store().getItem(id)).not.toBeNull();
+    hooks.before = null;
+
+    // A person places the image. The server checks the placement while the image is there; right after that check,
+    // another worker's resume puts the store half back, which deletes the image, and only then does the server store.
+    let checks = 0, injected = false;
+    resolver.fn = (itemId, s) => {
+      const item = getStore(s).getItem(itemId) as LayerSourceItem | null;
+      if (itemId === id) checks++;
+      if (itemId === id && !injected && !getIdentityStore().db.isTransaction) { injected = true; putBackElsewhere(receipt.id); }
+      return item;
+    };
+    const placed = placeItem(person.doc, { itemId: id, itemKind: "image", x: 0, y: 600 }, PERSON);
+    await until(() => person.closes.length > 0 || settled(person.provider), "the placement refused or stored");
+    // The server's live copy (unloaded once no one is connected, so read before the person leaves).
+    const shownLive = live(name) !== undefined && has(live(name), "artboards", placed);
+    person.provider.destroy();
+    resolver.fn = null;
+
+    expect(injected).toBe(true);
+    expect(store().getItem(id)).toBeNull();
+    expect(receipts().undoPending(receipt.id)).toBeNull();
+    expect(person.closes).toContainEqual(UPDATE_REFUSED_REASON);
+    // Read again inside the transaction that would have stored it (#6), the image is gone.
+    expect(checks).toBeGreaterThanOrEqual(2);
+    expect(shownLive).toBe(false);
+    const stored = readStoredDoc(join(dir, "canvas.db"), name, (d) => [...d.getMap("artboards").values()].filter((n) => n instanceof Y.Map && n.get("itemId") === id).length);
+    expect(stored).toBe(0);
+  });
+});
