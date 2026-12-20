@@ -117,6 +117,16 @@ CREATE TABLE IF NOT EXISTS agent_row_arrivals (
   PRIMARY KEY (workspace_id, entity, row_key)
 ) WITHOUT ROWID;
 
+-- How many times each canvas was put back after a soft delete (Store.restoreCanvas, the only way back). A canvas
+-- deleted when a change committed and deleted now is under that same deletion only while this count is unchanged,
+-- even when a later deletion got the same deleted_at stamp (agent-changes.ts, deletedCanvases).
+CREATE TABLE IF NOT EXISTS canvas_restores (
+  workspace_id TEXT NOT NULL,
+  canvas_id TEXT NOT NULL,
+  n INTEGER NOT NULL,
+  PRIMARY KEY (workspace_id, canvas_id)
+) WITHOUT ROWID;
+
 CREATE TABLE IF NOT EXISTS component_artifacts (
   id TEXT PRIMARY KEY,
   workspace_id TEXT NOT NULL,

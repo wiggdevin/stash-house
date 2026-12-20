@@ -102,38 +102,104 @@ describe("undo restores item rows only as valid items", () => {
 });
 
 describe("undo puts canvas picks back only on a live canvas", () => {
-  it("refuses to put a pick back on a canvas deleted since", () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(new Date("2026-12-19T12:00:00.000Z"));
-    const s = fixtureStore(), item = userItem(s, "Picked");
-    s.registerCanvas("cv1", "Canvas");
-    new PickStore(s).add("cv1", { itemId: item, part: null, role: "hero" });
-    const { change } = deleteItemWithChange(s, item)!;
-    expect(change.rows.picks).toHaveLength(1);
-    vi.setSystemTime(new Date("2026-12-19T12:00:01.000Z"));
-    expect(s.deleteCanvas("cv1")).toBe(true);
-    const frozen = tables(s);
-    expect(codes(checkAgentChangeRevert(s, change))).toEqual([["pick", `cv1/${item}/`, "dependency_missing"]]);
-    expect(codes(conflictsOf(() => revertAgentChange(s, change)))).toEqual([["pick", `cv1/${item}/`, "dependency_missing"]]);
-    expect(tables(s)).toEqual(frozen);
-  });
-
-  it("puts a pick back on a canvas that was already deleted when the change removed it, as it stood", () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(new Date("2026-12-19T12:00:00.000Z"));
+  const at = (iso: string) => { vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date(iso)); };
+  /** A store with item `item` picked on canvas cv1 (and `other` picked beside it). */
+  function pickedOnCanvas() {
     const s = fixtureStore(), item = userItem(s, "Picked"), other = userItem(s, "Also picked");
     s.registerCanvas("cv1", "Canvas");
     new PickStore(s).add("cv1", { itemId: item, part: null, role: "hero" });
     new PickStore(s).add("cv1", { itemId: other, part: null, role: "detail" });
-    const picksBefore = tables(s).picks;
-    expect(s.deleteCanvas("cv1")).toBe(true);
-    vi.setSystemTime(new Date("2026-12-19T12:00:01.000Z"));
-    const { change } = deleteItemWithChange(s, item)!;
-    expect(change.rows.picks).toHaveLength(1);
+    return { s, item, picksBefore: tables(s).picks };
+  }
+  const refusedPick = (s: FixtureStore, change: StoreAgentChange, item: string) => {
+    const frozen = tables(s);
+    expect(codes(checkAgentChangeRevert(s, change))).toEqual([["pick", `cv1/${item}/`, "dependency_missing"]]);
+    expect(conflictsOf(() => revertAgentChange(s, change)).map((c) => c.message)).toEqual(["canvas cv1 of a canvas pick was deleted after this change"]);
+    expect(tables(s)).toEqual(frozen);
+  };
+  const putBack = (s: FixtureStore, change: StoreAgentChange, item: string, picksBefore: unknown) => {
     expect(checkAgentChangeRevert(s, change)).toEqual([]);
     revertAgentChange(s, change);
     expect(s.getItem(item)?.id).toBe(item);
     expect(tables(s).picks).toEqual(picksBefore);
+  };
+
+  it("refuses to put a pick back on a canvas deleted after the change, a second later or in the same millisecond", () => {
+    for (const deletedAt of ["2026-12-19T12:00:01.000Z", "2026-12-19T12:00:00.000Z"]) {
+      at("2026-12-19T12:00:00.000Z");
+      const { s, item } = pickedOnCanvas();
+      const { change } = deleteItemWithChange(s, item)!;
+      expect(change.rows.picks).toHaveLength(1);
+      expect(change.deletedCanvases).toEqual([]);
+      at(deletedAt);
+      expect(s.deleteCanvas("cv1")).toBe(true);
+      refusedPick(s, change, item);
+    }
+  });
+
+  it("puts a pick back on a canvas that was already deleted when the change removed it, a second before or in the same millisecond", () => {
+    for (const deletedAt of ["2026-12-19T11:59:59.000Z", "2026-12-19T12:00:00.000Z"]) {
+      at(deletedAt);
+      const { s, item, picksBefore } = pickedOnCanvas();
+      expect(s.deleteCanvas("cv1")).toBe(true);
+      at("2026-12-19T12:00:00.000Z");
+      const { change } = deleteItemWithChange(s, item)!;
+      expect(change.deletedCanvases).toEqual([{ canvasId: "cv1", deletedAt, restores: 0 }]);
+      putBack(s, change, item, picksBefore);
+    }
+  });
+
+  it("refuses when the canvas deleted before the change was restored and deleted again since, at the same timestamp or a later one", () => {
+    for (const again of ["2026-12-19T12:00:00.000Z", "2026-12-19T12:00:01.000Z"]) {
+      at("2026-12-19T12:00:00.000Z");
+      const { s, item } = pickedOnCanvas();
+      expect(s.deleteCanvas("cv1")).toBe(true);
+      const { change } = deleteItemWithChange(s, item)!;
+      expect(change.deletedCanvases).toEqual([{ canvasId: "cv1", deletedAt: "2026-12-19T12:00:00.000Z", restores: 0 }]);
+      expect(s.restoreCanvas("cv1")).toBe(true);
+      at(again);
+      expect(s.deleteCanvas("cv1")).toBe(true); // a second deletion, its stamp the same as the first's or not
+      refusedPick(s, change, item);
+    }
+  });
+
+  it("puts a pick back while the canvas is still under the deletion it had at the change, after earlier restores too", () => {
+    at("2026-12-19T12:00:00.000Z");
+    const { s, item, picksBefore } = pickedOnCanvas();
+    expect([s.deleteCanvas("cv1"), s.restoreCanvas("cv1"), s.deleteCanvas("cv1")]).toEqual([true, true, true]); // all before the change
+    const { change } = deleteItemWithChange(s, item)!;
+    expect(change.deletedCanvases).toEqual([{ canvasId: "cv1", deletedAt: "2026-12-19T12:00:00.000Z", restores: 1 }]);
+    s.restoreCanvas("other"); // another canvas's restore (none here) changes nothing
+    putBack(s, change, item, picksBefore);
+  });
+
+  it("reads a deletedCanvases entry without a restore count as none, refusing once the canvas was restored", () => {
+    at("2026-12-19T12:00:00.000Z");
+    for (const restoredSince of [false, true]) {
+      const { s, item, picksBefore } = pickedOnCanvas();
+      expect(s.deleteCanvas("cv1")).toBe(true);
+      const recorded = deleteItemWithChange(s, item)!.change;
+      const change = { ...recorded, deletedCanvases: recorded.deletedCanvases!.map(({ restores: _r, ...c }) => c) };
+      expect(parseAgentChange(change as unknown as Record<string, unknown>).version).toBe(2);
+      if (!restoredSince) { putBack(s, change, item, picksBefore); continue; }
+      expect([s.restoreCanvas("cv1"), s.deleteCanvas("cv1")]).toEqual([true, true]);
+      refusedPick(s, change, item);
+    }
+  });
+
+  it("reads a change recorded without deletedCanvases by time, refusing a deletion in the change's own millisecond", () => {
+    at("2026-12-19T12:00:00.000Z");
+    const early = pickedOnCanvas();
+    at("2026-12-19T11:59:59.999Z");
+    expect(early.s.deleteCanvas("cv1")).toBe(true);
+    at("2026-12-19T12:00:00.000Z");
+    const { deletedCanvases: _a, ...older } = deleteItemWithChange(early.s, early.item)!.change;
+    putBack(early.s, older, early.item, early.picksBefore);
+
+    const tie = pickedOnCanvas();
+    expect(tie.s.deleteCanvas("cv1")).toBe(true);
+    const { deletedCanvases: _b, ...olderTie } = deleteItemWithChange(tie.s, tie.item)!.change;
+    refusedPick(tie.s, olderTie, tie.item);
   });
 });
 
