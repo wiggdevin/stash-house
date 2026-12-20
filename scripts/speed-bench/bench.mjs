@@ -233,11 +233,17 @@ async function discover(pages) {
     for (const t of pages) {
       const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
       const page = await ctx.newPage();
-      const calls = new Set();
-      page.on("request", (r) => { const u = new URL(r.url()); if (r.method() === "GET" && u.origin === BASE && u.pathname.startsWith("/api/")) calls.add(u.pathname + u.search); });
+      const calls = new Set(), media = new Set();
+      page.on("request", (r) => {
+        const u = new URL(r.url());
+        if (r.method() !== "GET" || u.origin !== BASE) return;
+        if (u.pathname.startsWith("/api/")) calls.add(u.pathname + u.search);
+        else if (/^\/(media\/library|export\/font)\//.test(u.pathname)) media.add(u.pathname + u.search);
+      });
       await page.goto(BASE + t.path, { waitUntil: "networkidle", timeout: 30000 }).catch((e) => process.stderr.write(`speed-bench: ${t.name}: ${e.message.split("\n")[0]}\n`));
       await page.waitForTimeout(1500);
       found[t.name] = [...calls].sort();
+      found[`media:${t.name}`] = [...media].sort();
       await ctx.close();
     }
   } finally { await browser.close(); }
@@ -292,7 +298,7 @@ async function cmdDiscover() {
     const targets = pageTargets(pages, ids);
     const found = await discover(targets);
     writeFileSync(join(RESULTS, "first-load-api.json"), JSON.stringify(found, null, 2));
-    for (const [k, v] of Object.entries(found)) console.log(`${k}: ${v.join(", ") || "(none)"}`);
+    for (const [k, v] of Object.entries(found)) console.log(`${k}: ${v.length} URL(s)`);
   });
 }
 
@@ -307,7 +313,11 @@ async function cmdRun() {
   await withServers(async ({ env, ready, saveLogs }) => {
     const ids = readIds(dirname(env.STASH_DB));
     const pageT = pageTargets(pages, ids);
-    const apiPaths = [...new Set(Object.values(firstLoad).flat())].sort();
+    const apiPaths = [...new Set(Object.entries(firstLoad).filter(([k]) => !k.startsWith("media:")).flatMap(([, v]) => v))].sort();
+    // One representative first-load media file and font file (the first seen of each); the rest serve the same handler.
+    const mediaSeen = Object.entries(firstLoad).filter(([k]) => k.startsWith("media:")).flatMap(([, v]) => v);
+    const mediaT = ["/media/library/", "/export/font/"].map((pre) => mediaSeen.find((p) => p.startsWith(pre))).filter(Boolean)
+      .map((p) => ({ kind: "file", name: p.startsWith("/media/") ? "/media/library/[first-load image]" : "/export/font/[first-load font]", path: p }));
     const seen = new Map();
     const apiT = apiPaths.map((p) => {
       const base = p.replace(/=[^&]*/g, "=…").replace(/\/(items|boards|makes)\/(?!reorder\b)[^/?]+/g, "/$1/[id]");
@@ -316,7 +326,7 @@ async function cmdRun() {
       return { kind: "api", name: n > 1 ? `${base} #${n}` : base, path: p };
     });
     const known = new Set(apiPaths.map((p) => p.split("?")[0]));
-    let targets = [...pageT, ...apiT];
+    let targets = [...pageT, ...apiT, ...mediaT];
     if (only) targets = targets.filter((t) => t.name.includes(only) || t.path.includes(only));
     const cold = {};
     for (const t of targets) cold[t.name] = r2((await curlHit(t.path)).ttfb);
