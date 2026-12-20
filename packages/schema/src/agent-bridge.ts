@@ -1,9 +1,9 @@
 import { z } from "zod";
 
 /**
- * Client-command acknowledgements. A command succeeds only on a positive ack after the browser has verified the
- * resulting state (route, filters, selection). Every other ending is a negative ack with a status and a reason, which
- * the agent tools surface as an error rather than a success.
+ * Client-command acknowledgements. A command succeeds only on a positive ack from the browser tab; for a navigation
+ * that means the tab has pushed it, not that it has checked where the page ended up. Every other ending is a negative
+ * ack with a status and a reason, which the agent tools surface as an error rather than a success.
  */
 
 export const CLIENT_ACK_FAILURE_STATUSES = ["rejected", "cancelled", "timeout", "stale", "failed"] as const;
@@ -16,7 +16,11 @@ export type ClientAckStatus = z.infer<typeof ClientAckStatusSchema>;
 
 /** Reasons set by the server when it cannot deliver or finish a command. */
 export const CLIENT_ACK_SERVER_REASONS = ["invalid_command", "run_not_live", "forbidden", "push_failed", "run_ended", "timeout"] as const;
-/** Reasons a browser tab sends with a negative ack. */
+/**
+ * Reasons a browser tab sends with a negative ack. navigation_mismatch, filters_mismatch, item_not_open,
+ * modal_still_open, superseded and redirected are sent only by the navigation verifier, which is in its own PR; the
+ * simple bridge never sends them, and the server and agent accept them unchanged.
+ */
 export const CLIENT_ACK_BROWSER_REASONS = [
   "invalid_href", "navigation_mismatch", "filters_mismatch", "item_not_open", "modal_still_open", "superseded", "no_handler",
   "handler_timeout", "preview_not_found", "preview_timeout", "preview_failed", "unavailable", "client_error",
