@@ -8,8 +8,16 @@ import { fromBase64, toBase64 } from "lib0/buffer";
  * server holds, in the nodes it touches and the groups, frames and members they depend on. Right before each update (and
  * before its sync step 2 reply on a resume) it sends the state it made that write on, as a stateless message
  * (exactBaseMessage): a Yjs snapshot, its state vector and its deletions, since a deletion leaves no clock. The server
- * keeps that base for the connection's next sync message only. A refusal closes the connection with code 4409 and the
- * reason below, and stores nothing.
+ * keeps that base for the connection's next sync message only. The base is a state of this canvas from before the write:
+ * no clock or deletion past what the server holds when the write arrives, and no deletion past its own state vector. On
+ * a resume, that is the state before the oldest write the server has not acknowledged. A resumed sync step 2 that
+ * deletes anything already removed here needs one, and so does every write that removes (removals) or writes a node
+ * (restores). Base or not, an exact write is refused when it depends on anything the server lacks, or when it sets a
+ * canvas key whose live node there it does not build on (two writers filling one key: the first one stored keeps it).
+ *
+ * A refusal stores nothing and closes the writer's document connection. Hocuspocus sends the peer only the reason, and
+ * the provider reports it with code 1000, so the reason is the contract: STALE_REMOVAL_REASON or RESTORE_REFUSED_REASON.
+ * EXACT_REFUSED_CODE is the code the server closes with, seen only by the server's own close hooks.
  *
  * A server that checks says so before the writer is synced (exactConfirmedMessage). A server that does not know
  * EXACT_PARAM ignores it and stores every write unchecked, so a writer that is synced without the confirmation must not
@@ -41,7 +49,11 @@ export function readExactBase(payload: string): Y.Snapshot | null {
     const again = Y.encodeSnapshot(snap);
     if (again.length !== bytes.length || again.some((b, i) => b !== bytes[i])) return null;
     for (const [client, clock] of snap.sv) if (!clientId(client) || !clientId(clock)) return null;
-    for (const [client, ranges] of snap.ds.clients) if (!clientId(client) || ranges.some((r) => !clientId(r.clock) || !clientId(r.len) || r.len === 0)) return null;
+    // A deletion leaves no clock, so a document holds only deletions of what it holds: each lies inside the state vector.
+    for (const [client, ranges] of snap.ds.clients) {
+      const held = snap.sv.get(client) ?? 0;
+      if (!clientId(client) || ranges.some((r) => !clientId(r.clock) || !clientId(r.len) || r.len === 0 || r.clock + r.len > held)) return null;
+    }
     return snap;
   } catch { return null; }
 }

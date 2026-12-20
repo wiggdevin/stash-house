@@ -240,6 +240,44 @@ describe("sync server refits a group whose merged box misses its members", { tim
     expect(width(other.doc, g)).toBe(size);
   });
 
+  // Review of e812d5f, finding 1: the person synced before the other person moved a member and sized the group, and
+  // got both as updates. The server took the move as one the person had not seen, refit the group the person's undo put
+  // back and lost the size, so a replay of the record found the group changed. What a writer saw is now read from what
+  // its writes depend on (each write references the last values its writer held, and those theirs).
+  it.each([1300, 50])("keeps the size a person saw another person give a group, through a third peer's removal and the person's undo (%i)", async (size) => {
+    const dbPath = h.tempDb(), canvasId = `refit-seen-hand-${size}`, name = canvasDocName("personal", canvasId);
+    const s = await h.start({ dbPath }), a = await h.synced(s.port, canvasId, { doc: client(67) });
+    const x = ops.placeItem(a.doc, { itemId: "x", itemKind: "image", x: 0, y: 0 }, U);
+    const z = ops.placeItem(a.doc, { itemId: "z", itemKind: "image", x: 1000, y: 0 }, U);
+    const g = groupNodes(a.doc, [x, z], "G", U);
+    await until(() => settled(a.provider) && holds(s, name, a.doc), "the group stored");
+    const person = await h.synced(s.port, canvasId, { doc: client(68) });
+    expect(width(person.doc, g)).toBe(1336);
+    moveBy(a.doc, [x], 10, 0, U);
+    setBounds(a.doc, g, { width: size }, U);
+    await until(() => settled(a.provider) && node(person.doc, x)?.left === 10 && width(person.doc, g) === size, "the move and the size at the person");
+    const other = await h.synced(s.port, canvasId, { doc: client(69) });
+    expect(width(other.doc, g)).toBe(size);
+    const inv = removeNodesAutonomously(other.doc, [g], A, { ownerAutonomy: true }).inverse;
+    await until(() => settled(other.provider) && width(person.doc, g) === undefined, "the removal at the person");
+    expect(restoreRemovedNodes(person.doc, inv, U).status).toBe("restored");
+    await until(() => settled(person.provider) && holds(s, name, person.doc), "the undo stored");
+    await pause(300);
+    expect(width(liveDoc(s, name)!, g)).toBe(size);
+    expect(readStoredDoc(s.db, name, (d) => width(d, g))).toBe(size);
+    for (const d of [a.doc, person.doc, other.doc]) expect(width(d, g)).toBe(size);
+
+    for (const p of [a.provider, person.provider, other.provider]) p.destroy();
+    await s.stop();
+    const again = await h.start({ dbPath }), fresh = await h.synced(again.port, canvasId);
+    expect(width(fresh.doc, g)).toBe(size);
+    expect(node(fresh.doc, x)).toMatchObject({ left: 10, parentId: g });
+    const replay = client(83, fresh.doc), sv = Y.encodeStateVector(replay);
+    expect(previewRestoreRemovedNodes(replay, inv)).toEqual({ status: "already-restored" });
+    expect(restoreRemovedNodes(replay, inv, U)).toMatchObject({ status: "already-restored" });
+    expect(Y.encodeStateVector(replay)).toEqual(sv);
+  });
+
   it("never refits a locked group, even when a peer's raw write leaves a member outside it", async () => {
     const s = await h.start(), canvasId = "refit-locked", name = canvasDocName("personal", canvasId);
     const a = await h.synced(s.port, canvasId, { doc: client(70) });
