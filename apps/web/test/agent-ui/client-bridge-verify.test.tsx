@@ -32,6 +32,7 @@ import {
 } from "@/agent-ui/store";
 import { clearSelection } from "@/library/stores";
 import { controlledBody, deferred, json, mockFetch, ndjson } from "../agent/ui/helpers";
+import { installFakeNext, type FakeNext } from "./fake-next";
 
 type AckBody = { commandId: string; ok: boolean; reason?: string; result?: unknown; error?: string; revision?: number };
 const WIRE_KEYS = ["commandId", "ok", "reason", "result", "error", "revision"];
@@ -41,26 +42,32 @@ const postedAcks = (f: ReturnType<typeof mockFetch>) => f.find("POST", "/api/age
 const here = () => `${window.location.pathname}${window.location.search}`;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/** Next's router, as the bridge sees it (see fake-next.ts): installed before each test, at "/". */
+let fake: FakeNext;
+/** A view Next has committed at `href`, in place of the current entry: where a test's page starts. */
+const nextAt = (href: string) => fake.commit(href, "replace");
+/** A navigation to `href` that Next has committed, pushing an entry (a link the person followed, say). */
+const nextGo = (href: string) => fake.commit(href, "push");
+/** The route whose content Next shows: what it rendered, which the address alone does not prove. */
+const rendered = () => fake.shown();
+
 /**
- * A router that lands on `land(href)` (default: the requested href) after `delayMs`; `onLand` then renders what the
- * page would show there.
+ * A router that lands on `land(href)` (default: the requested href) after `delayMs`, through Next (a push it commits
+ * unless something newer takes its place); `onLand` then renders what the page would show there. `land` returning null
+ * starts no navigation.
  */
 function routerTo(opts: { delayMs?: number; land?: (href: string) => string | null; onLand?: (dest: string) => void } = {}): CommandRouterLike & {
   push: ReturnType<typeof vi.fn>;
+  replace: ReturnType<typeof vi.fn>;
   back: ReturnType<typeof vi.fn>;
 } {
-  const go = (href: string) => {
+  const go = (href: string, kind: "push" | "replace") => {
     const dest = opts.land ? opts.land(href) : href;
-    if (dest !== null) {
-      window.history.pushState({}, "", dest);
-      opts.onLand?.(dest);
-    }
+    if (dest !== null) fake.navigate(dest, kind, opts.delayMs ?? 0, () => opts.onLand?.(dest));
   };
   return {
-    push: vi.fn((href: string) => {
-      if (opts.delayMs) setTimeout(() => go(href), opts.delayMs);
-      else go(href);
-    }),
+    push: vi.fn((href: string) => go(href, "push")),
+    replace: vi.fn((href: string) => go(href, "replace")),
     back: vi.fn(),
   };
 }
@@ -87,56 +94,36 @@ const nextNavigationRequest = (href: string) => nextRequest(href);
 const otherNavigationRequest = (href = "/b/other") => nextNavigationRequest(href);
 
 /**
- * A router with Next's ordering: a push requests its page from the server (after `requestDelayMs`, by default at once)
- * and lands after `delayMs`, and a newer push discards one that has not landed yet. So does a history.replaceState from
- * the app, which Next syncs as a restore of the current page (no request, no interception); `restores` records those
- * calls. A replace is a push that lands in place of the current entry. Its timers stop when the test ends.
+ * A router with Next's ordering (see fake-next.ts): a push requests its page from the server (after `requestDelayMs`,
+ * by default at once) and lands after `delayMs`, and a newer push discards one that has not landed yet. So does a
+ * history write from the app, which Next syncs as a restore of a view at the address written; `restores` records the
+ * replaceState calls Next took as restores from here on. A replace is a push that lands in place of the current entry.
+ * A traversal to an entry Next made drops a pending push too, and Next restores that entry (`onTraverse` runs).
  */
 function nextLikeRouter(opts: {
   delayMs: number;
   requestDelayMs?: number;
   onLand?: (dest: string) => void;
-  /** With this set, back() goes back in history that much later, and the popstate drops a pending push, as in Next. */
+  /** With this set, back() goes back in history that much later. */
   backDelayMs?: number;
   onTraverse?: () => void;
 }) {
-  let pending: ReturnType<typeof setTimeout> | null = null;
-  const drop = () => {
-    if (pending) clearTimeout(pending);
-    pending = null;
-  };
-  const original = window.history.replaceState.bind(window.history);
-  const restores = vi.spyOn(window.history, "replaceState").mockImplementation((data, unused, url) => {
-    drop();
-    original(data, unused, url);
-  });
-  const go = (href: string, write: "pushState" | "replaceState") => {
-    drop();
+  const restores = fake.restores;
+  restores.mockClear();
+  const go = (href: string, kind: "push" | "replace") => {
     if (opts.requestDelayMs === undefined) nextNavigationRequest(href);
     else later(() => nextNavigationRequest(href), opts.requestDelayMs);
-    pending = later(() => {
-      pending = null;
-      window.history[write]({}, "", href);
-      opts.onLand?.(href);
-    }, opts.delayMs);
+    fake.navigate(href, kind, opts.delayMs, opts.onLand);
   };
-  cleanups.push(drop);
   const back = vi.fn();
   if (opts.backDelayMs !== undefined) {
     const delay = opts.backDelayMs;
     back.mockImplementation(() => later(() => window.history.back(), delay));
-    // Like Next, a popstate without state (an entry a fragment link made) is ignored.
-    const onPop = (e: PopStateEvent) => {
-      if (e.state === null || e.state === undefined) return;
-      drop();
-      opts.onTraverse?.();
-    };
-    window.addEventListener("popstate", onPop);
-    cleanups.push(() => window.removeEventListener("popstate", onPop));
   }
+  fake.onTraverse = opts.onTraverse ?? null;
   return {
-    push: vi.fn((href: string, _options?: { scroll?: boolean }) => go(href, "pushState")),
-    replace: vi.fn((href: string, _options?: { scroll?: boolean }) => go(href, "replaceState")),
+    push: vi.fn((href: string, _options?: { scroll?: boolean }) => go(href, "push")),
+    replace: vi.fn((href: string, _options?: { scroll?: boolean }) => go(href, "replace")),
     back,
     restores,
   };
@@ -215,7 +202,7 @@ function run(command: ClientCommand, env: Partial<Parameters<typeof executeClien
 }
 
 beforeEach(() => {
-  window.history.replaceState({}, "", "/");
+  fake = installFakeNext("/");
   localStorage.clear();
   __resetAgentStores();
   __resetClientBridge();
@@ -228,6 +215,7 @@ beforeEach(() => {
 afterEach(() => {
   for (const undo of cleanups.splice(0)) undo();
   cleanup();
+  fake.uninstall();
   __resetAgentStores();
   __resetClientBridge();
   vi.unstubAllGlobals();
@@ -237,7 +225,7 @@ afterEach(() => {
 describe("navigate is acknowledged only once the browser is there", () => {
   it("acks a navigation to a fragment only while the address ends in it", async () => {
     const f = ackOk();
-    window.history.replaceState({}, "", "/b/board-1");
+    nextAt("/b/board-1");
     const router = routerTo({ delayMs: 20 });
     expect(await run({ type: "navigate", href: "/b/board-1#requested" }, { router }, "cmd_requested")).toMatchObject({
       ok: true,
@@ -283,16 +271,18 @@ describe("navigate is acknowledged only once the browser is there", () => {
 
   it("requires every requested query value but tolerates parameters the page adds", async () => {
     ackOk();
-    const extra = await run({ type: "navigate", href: "/search?q=warm" }, { router: routerTo({ land: (h) => `${h}&tab=all` }) });
+    // Next commits the push at the address requested; the page then adds a parameter with a replace of its own.
+    const extra = await run({ type: "navigate", href: "/search?q=warm" }, { router: routerTo({ onLand: (dest) => nextAt(`${dest}&tab=all`) }) });
     expect(extra.ok).toBe(true);
-    window.history.replaceState({}, "", "/");
+    expect(here()).toBe("/search?q=warm&tab=all");
+    nextAt("/");
     const dropped = await run({ type: "navigate", href: "/search?q=warm" }, { router: routerTo({ land: () => "/search?q=cold" }), navigationWaitMs: 120 });
     expect(dropped).toMatchObject({ ok: false, result: { reason: "navigation_mismatch", actual: "/search?q=cold" } });
   });
 
   it("keeps the workspace prefix and verifies against it", async () => {
     ackOk();
-    window.history.replaceState({}, "", "/w/ws1/b/board-1");
+    nextAt("/w/ws1/b/board-1");
     const router = routerTo();
     const ack = await run({ type: "navigate", href: "/w/ws1/search?q=warm" }, { router });
     expect(router.push).toHaveBeenCalledWith("/w/ws1/search?q=warm");
@@ -301,7 +291,7 @@ describe("navigate is acknowledged only once the browser is there", () => {
 
   it("acks an already-current address as success", async () => {
     ackOk();
-    window.history.replaceState({}, "", "/b/board-1");
+    nextAt("/b/board-1");
     const ack = await run({ type: "navigate", href: "/b/board-1" }, { router: routerTo({ land: () => null }), navigationWaitMs: 0 });
     expect(ack.ok).toBe(true);
   });
@@ -334,7 +324,7 @@ describe("navigate is acknowledged only once the browser is there", () => {
 
   it("refuses an explicit address in another workspace instead of rewriting it to this one", async () => {
     const f = ackOk();
-    window.history.replaceState({}, "", "/w/ws1/b/board-1");
+    nextAt("/w/ws1/b/board-1");
     const router = routerTo();
     const ack = await run({ type: "navigate", href: "/w/ws2/search?q=warm" }, { router, origin: meta({ base: "/w/ws1", workspaceId: "ws1" }) });
     expect(router.push).not.toHaveBeenCalled();
@@ -345,7 +335,7 @@ describe("navigate is acknowledged only once the browser is there", () => {
 
   it("puts an unprefixed address in the run's workspace", async () => {
     const f = ackOk();
-    window.history.replaceState({}, "", "/w/ws1/b/board-1");
+    nextAt("/w/ws1/b/board-1");
     const router = routerTo();
     const ack = await run({ type: "navigate", href: "/search?q=warm" }, { router, origin: meta({ base: "/w/ws1", workspaceId: "ws1" }) });
     expect(router.push).toHaveBeenCalledWith("/w/ws1/search?q=warm");
@@ -366,7 +356,7 @@ describe("navigate is acknowledged only once the browser is there", () => {
 
   it("does not accept the same route in another workspace as arrival", async () => {
     ackOk();
-    window.history.replaceState({}, "", "/w/ws1/");
+    nextAt("/w/ws1/");
     const ack = await run(
       { type: "navigate", href: "/b/board-1" },
       { router: routerTo({ land: () => "/w/ws2/b/board-1" }), navigationWaitMs: 120, origin: meta({ base: "/w/ws1", workspaceId: "ws1" }) },
@@ -376,7 +366,7 @@ describe("navigate is acknowledged only once the browser is there", () => {
 
   it("refuses a command whose tab has moved to another workspace, and acks it to the workspace it came from", async () => {
     const f = ackOk();
-    window.history.replaceState({}, "", "/w/wsB/b/x");
+    nextAt("/w/wsB/b/x");
     const router = routerTo();
     const ack = await run({ type: "navigate", href: "/b/board-1" }, { router, origin: meta({ base: "/w/wsA", workspaceId: "wsA" }) });
     expect(router.push).not.toHaveBeenCalled();
@@ -387,7 +377,7 @@ describe("navigate is acknowledged only once the browser is there", () => {
 
   it("acks a command from an unprefixed page to the unprefixed API even if the tab now shows a workspace", async () => {
     const f = ackOk();
-    window.history.replaceState({}, "", "/w/wsB/b/x");
+    nextAt("/w/wsB/b/x");
     const ack = await run({ type: "navigate", href: "/b/board-1" }, { router: routerTo(), origin: meta() });
     expect(ack).toMatchObject({ ok: false, result: { reason: "workspace_mismatch", base: "/" } });
     expect(f.find("POST", "/api/agent/client-ack")).toHaveLength(1);
@@ -478,7 +468,7 @@ describe("success is revalidated after the revision settles", () => {
     const pending = run({ type: "navigate", href: "/b/board-1" }, { router, getRevision: () => 1 });
     await vi.waitFor(() => expect(here()).toBe("/b/board-1"));
     await new Promise((r) => setTimeout(r, 40));
-    window.history.pushState({}, "", "/b/elsewhere");
+    nextGo("/b/elsewhere");
     const ack = await pending;
     expect(ack).toMatchObject({ ok: false, result: { reason: "navigation_mismatch", drifted: true, actual: "/b/elsewhere" } });
   });
@@ -492,18 +482,14 @@ describe("success is revalidated after the revision settles", () => {
     document.querySelector('[data-testid="item-modal"]')!.remove();
     expect(await open).toMatchObject({ ok: false, result: { reason: "item_not_open", drifted: true } });
 
-    window.history.pushState({}, "", "/i/it_2");
+    nextGo("/i/it_2");
     const modal = mountItem("it_2");
-    const router = routerTo();
-    // Like Next's router.back(): a history traversal, after which the item view unmounts.
-    router.back.mockImplementation(() =>
-      setTimeout(() => {
-        window.history.back();
-        modal.remove();
-      }, 5),
-    );
+    // Without the Navigation API the close shows the page the item view was opened over, with a replace that Next
+    // commits; the item view then unmounts.
+    const router = routerTo({ delayMs: 5, onLand: () => modal.remove() });
     const close = run({ type: "close_modal" }, { router, getRevision: () => 1 });
     await vi.waitFor(() => expect(document.querySelector('[data-testid="item-modal"]')).toBeNull());
+    expect(router.replace).toHaveBeenCalledWith("/", { scroll: false });
     await new Promise((r) => setTimeout(r, 40));
     mountItem("it_2");
     expect(await close).toMatchObject({ ok: false, result: { reason: "modal_still_open", drifted: true } });
@@ -520,7 +506,7 @@ describe("success is revalidated after the revision settles", () => {
     expect(await superseded).toMatchObject({ ok: false, result: { reason: "superseded", expected: "/search?q=warm" } });
     expect(await newer).toMatchObject({ ok: true });
 
-    window.history.replaceState({}, "", "/");
+    nextAt("/");
     const expired = await run(
       { type: "apply_filters", query: { q: "warm" } },
       { router, getRevision: () => 1, origin: meta({ expiresAt: Date.now() + 70 }) },
@@ -528,11 +514,11 @@ describe("success is revalidated after the revision settles", () => {
     expect(here()).toBe("/search?q=warm");
     expect(expired).toMatchObject({ ok: false, result: { reason: "expired" } });
 
-    window.history.replaceState({}, "", "/");
+    nextAt("/");
     const drifted = run({ type: "apply_filters", query: { q: "warm" } }, { router, getRevision: () => 1 });
     await vi.waitFor(() => expect(here()).toBe("/search?q=warm"));
     await sleep(40);
-    window.history.pushState({}, "", "/search?q=cold");
+    nextGo("/search?q=cold");
     expect(await drifted).toMatchObject({
       ok: false,
       result: { reason: "filters_mismatch", drifted: true, actualQuery: { q: "cold" }, expectedQuery: { q: "warm" } },
@@ -566,14 +552,14 @@ describe("apply_filters goes through the search route and is acknowledged only w
 
   it("applies filters on a board page through search with the board kept, never on the board page that ignores them", async () => {
     ackOk();
-    window.history.replaceState({}, "", "/b/test");
+    nextAt("/b/test");
     const router = routerTo({ onLand: mountSearchPage });
     const ack = await run({ type: "apply_filters", query: { favorite: true } }, { router });
     expect(router.push).toHaveBeenCalledWith("/search?favorite=1&board=test");
     expect(ack).toMatchObject({ ok: true, result: { query: { board: "test", favorite: "1" } } });
 
     // The old behaviour: the board page at /b/test?favorite=1 still lists the whole board.
-    window.history.replaceState({}, "", "/b/test");
+    nextAt("/b/test");
     const boardPage = await run(
       { type: "apply_filters", query: { favorite: true } },
       { router: routerTo({ land: () => "/b/test?favorite=1" }), navigationWaitMs: 120 },
@@ -586,18 +572,18 @@ describe("apply_filters goes through the search route and is acknowledged only w
 
   it("keeps the search page's board, and lets an explicit empty board clear it", async () => {
     ackOk();
-    window.history.replaceState({}, "", "/search?board=b1&q=old");
+    nextAt("/search?board=b1&q=old");
     const router = routerTo({ onLand: mountSearchPage });
     await run({ type: "apply_filters", query: { kind: "image" } }, { router });
     expect(router.push).toHaveBeenLastCalledWith("/search?board=b1&kind=image");
-    window.history.replaceState({}, "", "/b/test");
+    nextAt("/b/test");
     await run({ type: "apply_filters", query: { board: "", q: "x" } }, { router });
     expect(router.push).toHaveBeenLastCalledWith("/search?q=x");
   });
 
   it("keeps the run's workspace prefix", async () => {
     const f = ackOk();
-    window.history.replaceState({}, "", "/w/ws1/b/test");
+    nextAt("/w/ws1/b/test");
     const router = routerTo({ onLand: mountSearchPage });
     const ack = await run({ type: "apply_filters", query: { sort: "newest" } }, { router, origin: meta({ base: "/w/ws1", workspaceId: "ws1" }) });
     expect(router.push).toHaveBeenCalledWith("/w/ws1/search?board=test&sort=newest");
@@ -705,7 +691,7 @@ describe("apply_filters goes through the search route and is acknowledged only w
     const later = routerTo({ onLand: () => setTimeout(mountSearchPage, 60) });
     expect(await run({ type: "apply_filters", query: { q: "warm" } }, { router: later })).toMatchObject({ ok: true });
     document.body.innerHTML = "";
-    window.history.replaceState({}, "", "/");
+    nextAt("/");
     const never = await run({ type: "apply_filters", query: { q: "warm" } }, { router: routerTo(), navigationWaitMs: 120 });
     expect(never).toMatchObject({ ok: false, result: { reason: "filters_mismatch", searchPage: false, actualQuery: { q: "warm" } } });
   });
@@ -736,7 +722,7 @@ describe("open_item and close_modal are verified", () => {
     ackOk();
     const other = await run({ type: "open_item", id: "it_1" }, { router: routerTo({ onLand: () => mountItem("it_9") }), navigationWaitMs: 100 });
     expect(other).toMatchObject({ ok: false, result: { reason: "item_not_open", shown: null } });
-    window.history.replaceState({}, "", "/");
+    nextAt("/");
     const page = await run({ type: "open_item", id: "it_1" }, { router: routerTo({ onLand: () => mountItem("it_1", "page") }), navigationWaitMs: 100 });
     expect(page).toMatchObject({ ok: false, result: { reason: "item_not_open", presentation: "modal", shown: "page" } });
   });
@@ -747,35 +733,39 @@ describe("open_item and close_modal are verified", () => {
     const refused = await run({ type: "open_item", id: "it_1", modal: false }, { router });
     expect(router.push).not.toHaveBeenCalled();
     expect(refused).toMatchObject({ ok: false, result: { reason: "item_not_open", presentation: "page", shown: null } });
-    window.history.replaceState({}, "", "/i/it_1");
+    nextAt("/i/it_1");
     mountItem("it_1", "page");
     const shown = await run({ type: "open_item", id: "it_1", modal: false }, { router });
     expect(shown).toMatchObject({ ok: true, result: { id: "it_1", presentation: "page", href: "/i/it_1" } });
   });
 
-  it("acks close_modal only after the item view has closed", async () => {
+  // With the Navigation API a close goes back to the entry the item view was opened from; without it, it shows the page
+  // the item view was opened over, with a replace.
+  it.each(["the Navigation API", "no Navigation API"])("acks close_modal only after the item view has closed (%s)", async (mode) => {
     ackOk();
-    window.history.pushState({}, "", "/i/it_1");
+    const api = mode === "the Navigation API" ? fakeNavigationApi(0) : null;
+    nextGo("/i/it_1");
     const modal = mountItem("it_1");
+    // Next unmounts the item view a moment after it has committed the page.
+    fake.onRender = (route) => route === "/" && setTimeout(() => modal.remove(), 30);
     const router = routerTo();
-    router.back.mockImplementation(() => {
-      setTimeout(() => {
-        window.history.back();
-        modal.remove();
-      }, 30);
-    });
     const ack = await run({ type: "close_modal" }, { router });
-    expect(router.back).toHaveBeenCalledTimes(1);
+    if (api) expect(api.traverseTo).toHaveBeenCalledTimes(1);
+    else expect(router.replace).toHaveBeenCalledWith("/", { scroll: false });
+    expect(router.back).not.toHaveBeenCalled();
     expect(ack).toMatchObject({ ok: true, result: { closed: true } });
+    expect(here()).toBe("/");
   });
 
-  it("fails close_modal when the item view stays open", async () => {
+  it.each(["the Navigation API", "no Navigation API"])("fails close_modal when the item view stays open (%s)", async (mode) => {
     ackOk();
-    window.history.pushState({}, "", "/i/it_1");
+    const api = mode === "the Navigation API" ? fakeNavigationApi(0) : null;
+    nextGo("/i/it_1");
     mountItem("it_1");
     const router = routerTo();
     const ack = await run({ type: "close_modal" }, { router, navigationWaitMs: 100 });
-    expect(router.back).toHaveBeenCalledTimes(1);
+    if (api) expect(api.traverseTo).toHaveBeenCalledTimes(1);
+    else expect(router.replace).toHaveBeenCalledTimes(1);
     expect(ack).toMatchObject({ ok: false, result: { reason: "modal_still_open" } });
   });
 
@@ -785,7 +775,7 @@ describe("open_item and close_modal are verified", () => {
     const ack = await run({ type: "close_modal" }, { router });
     expect(router.back).not.toHaveBeenCalled();
     expect(ack).toMatchObject({ ok: true, result: { closed: false } });
-    window.history.replaceState({}, "", "/i/it_1");
+    nextAt("/i/it_1");
     mountItem("it_1", "page");
     expect(await run({ type: "close_modal" }, { router })).toMatchObject({ ok: true, result: { closed: false } });
     expect(router.back).not.toHaveBeenCalled();
@@ -793,7 +783,7 @@ describe("open_item and close_modal are verified", () => {
 
   it("a close after a pending open discards the open, so the late open cannot win and only the close succeeds", async () => {
     const f = ackOk();
-    window.history.replaceState({}, "", "/b/board-1");
+    nextAt("/b/board-1");
     const router = nextLikeRouter({ delayMs: 80, onLand: (dest) => dest.startsWith("/i/") && mountItem("it_1") });
     const open = run({ type: "open_item", id: "it_1" }, { router, navigationWaitMs: 1000 }, "cmd_open");
     const close = run({ type: "close_modal" }, { router, navigationWaitMs: 1000 }, "cmd_close");
@@ -816,7 +806,7 @@ describe("open_item and close_modal are verified", () => {
 
   it("a close leaves a pending page or filters navigation alone: both land and succeed", async () => {
     const f = ackOk();
-    window.history.replaceState({}, "", "/b/board-1");
+    nextAt("/b/board-1");
     const router = nextLikeRouter({ delayMs: 60, onLand: (dest) => dest.startsWith("/search") && mountSearchPage() });
     const nav = run({ type: "navigate", href: "/b/board-2" }, { router, navigationWaitMs: 1000 }, "cmd_nav");
     const close = await run({ type: "close_modal" }, { router }, "cmd_close");
@@ -833,7 +823,7 @@ describe("open_item and close_modal are verified", () => {
 
   it("on a full item page, a close after a pending open discards it without showing the page's item as a modal", async () => {
     ackOk();
-    window.history.replaceState({}, "", "/i/it_9");
+    nextAt("/i/it_9");
     mountItem("it_9", "page");
     // Any in-app navigation to an item route from here is intercepted and shows the item modal.
     const router = nextLikeRouter({ delayMs: 80, onLand: (dest) => mountItem(decodeURIComponent(dest.slice(3))) });
@@ -853,9 +843,18 @@ describe("open_item and close_modal are verified", () => {
   it("the discard is confirmed: an open that lands anyway during the revision wait fails the close, and neither succeeds", async () => {
     ackOk();
     slowFrames(30);
-    window.history.replaceState({}, "", "/b/board-1");
-    // This router's navigation cannot be discarded any more (Next had already committed it).
-    const router = routerTo({ delayMs: 50, onLand: () => mountItem("it_1") });
+    nextAt("/b/board-1");
+    // This navigation cannot be discarded any more (Next had already committed it): it commits whatever the discard does,
+    // after the view the discard restored.
+    const router = {
+      push: vi.fn((href: string) =>
+        later(() => {
+          fake.commit(href, "push");
+          mountItem("it_1");
+        }, 50),
+      ),
+      back: vi.fn(),
+    };
     const open = run({ type: "open_item", id: "it_1" }, { router, getRevision: () => 1, navigationWaitMs: 1000 }, "cmd_open");
     const close = run({ type: "close_modal" }, { router, getRevision: () => 1, navigationWaitMs: 1000 }, "cmd_close");
     const [opened, closed] = await Promise.all([open, close]);
@@ -865,7 +864,7 @@ describe("open_item and close_modal are verified", () => {
 
   it("a navigation acknowledged as failed cannot land afterwards: a timed-out open and an expired navigate are discarded", async () => {
     ackOk();
-    window.history.replaceState({}, "", "/b/board-1");
+    nextAt("/b/board-1");
     // Next has no navigation timeout: these would still land after the command's wait or deadline.
     const router = nextLikeRouter({ delayMs: 300, onLand: (dest) => dest.startsWith("/i/") && mountItem("it_1") });
     const open = await run({ type: "open_item", id: "it_1" }, { router, navigationWaitMs: 100 }, "cmd_open");
@@ -882,7 +881,7 @@ describe("open_item and close_modal are verified", () => {
 
   it("leaves a failed push alone when the person has followed a link since, and says it may still land", async () => {
     ackOk();
-    window.history.replaceState({}, "", "/b/board-1");
+    nextAt("/b/board-1");
     const router = nextLikeRouter({ delayMs: 300 });
     const pending = run({ type: "navigate", href: "/b/board-2" }, { router, navigationWaitMs: 100 });
     await sleep(30);
@@ -896,7 +895,7 @@ describe("open_item and close_modal are verified", () => {
     expect(here()).toBe("/b/person");
 
     // A request the bridge cannot tell from that one keeps the push the same way: it lands, as the ack warned.
-    window.history.replaceState({}, "", "/b/board-1");
+    nextAt("/b/board-1");
     router.restores.mockClear();
     const kept = run({ type: "navigate", href: "/b/board-2" }, { router, navigationWaitMs: 100 });
     await sleep(30);
@@ -909,7 +908,7 @@ describe("open_item and close_modal are verified", () => {
 
   it("a close leaves a pending open alone once the person has started their own navigation, and never cancels theirs", async () => {
     const f = ackOk();
-    window.history.replaceState({}, "", "/b/board-1");
+    nextAt("/b/board-1");
     const router = nextLikeRouter({ delayMs: 220, onLand: (dest) => dest.startsWith("/i/") && mountItem("it_2") });
     const open = run({ type: "open_item", id: "it_2" }, { router }, "cmd_open");
     await sleep(25);
@@ -933,7 +932,7 @@ describe("open_item and close_modal are verified", () => {
 
   it("a full item page asked for while the person's navigation is pending leaves it alone and fails", async () => {
     ackOk();
-    window.history.replaceState({}, "", "/i/it_1");
+    nextAt("/i/it_1");
     mountItem("it_1", "page");
     const router = nextLikeRouter({ delayMs: 220 });
     const open = run({ type: "open_item", id: "it_2" }, { router }, "cmd_open");
@@ -955,7 +954,7 @@ describe("open_item and close_modal are verified", () => {
 
   it("keys count only for the navigation they start: typing, Enter and Escape alone discard, a search or a back does not", async () => {
     ackOk();
-    window.history.replaceState({}, "", "/b/board-1");
+    nextAt("/b/board-1");
     const field = document.createElement("textarea");
     document.body.appendChild(field);
     const router = nextLikeRouter({ delayMs: 300 });
@@ -990,7 +989,7 @@ describe("open_item and close_modal are verified", () => {
 
   it("the bridge's own preview input is not the person's: a failed push is still discarded", async () => {
     ackOk();
-    window.history.replaceState({}, "", "/b/board-1");
+    nextAt("/b/board-1");
     const preview = document.createElement("div");
     preview.setAttribute("data-artifact-id", "a1");
     document.body.appendChild(preview);
@@ -1009,7 +1008,7 @@ describe("open_item and close_modal are verified", () => {
     expect(here()).toBe("/b/from-preview");
 
     // Without the person's navigation, only the bridge's own events happened: the push is discarded.
-    window.history.replaceState({}, "", "/b/board-1");
+    nextAt("/b/board-1");
     const quiet = run({ type: "navigate", href: "/b/board-5" }, { router, navigationWaitMs: 100 });
     await sleep(30);
     await run({ type: "interact_preview", action: "type", text: "a " }, { router, delegatedTimeoutMs: 200 });
@@ -1021,7 +1020,7 @@ describe("open_item and close_modal are verified", () => {
 
   it("keeps tracking a failed push the person may have replaced: a later close or page open says it may still land", async () => {
     ackOk();
-    window.history.replaceState({}, "", "/b/board-1");
+    nextAt("/b/board-1");
     const router = nextLikeRouter({ delayMs: 300, onLand: (dest) => dest.startsWith("/i/") && mountItem(dest.slice(3)) });
     const open = run({ type: "open_item", id: "it_1" }, { router, navigationWaitMs: 100 }, "cmd_open");
     await sleep(30);
@@ -1038,7 +1037,7 @@ describe("open_item and close_modal are verified", () => {
 
   it("forgets a kept push once the page has moved, so a later close reports nothing pending", async () => {
     ackOk();
-    window.history.replaceState({}, "", "/b/board-1");
+    nextAt("/b/board-1");
     const router = nextLikeRouter({ delayMs: 200 });
     const open = run({ type: "open_item", id: "it_1" }, { router, navigationWaitMs: 60 }, "cmd_open");
     await sleep(20);
@@ -1055,7 +1054,7 @@ describe("open_item and close_modal are verified", () => {
 
   it("a hotkey outside a text field counts as the person's navigation: a close then leaves the pending open alone", async () => {
     ackOk();
-    window.history.replaceState({}, "", "/b/board-1");
+    nextAt("/b/board-1");
     const router = nextLikeRouter({ delayMs: 220, onLand: (dest) => dest.startsWith("/i/") && mountItem("it_2") });
     const open = run({ type: "open_item", id: "it_2" }, { router }, "cmd_open");
     await sleep(25);
@@ -1072,7 +1071,7 @@ describe("open_item and close_modal are verified", () => {
 
   it("with an item modal open, a close does not go back over the person's own pending navigation", async () => {
     ackOk();
-    window.history.replaceState({}, "", "/i/it_1");
+    nextAt("/i/it_1");
     mountItem("it_1");
     const router = nextLikeRouter({ delayMs: 200, onLand: (dest) => dest.startsWith("/i/") && mountItem(dest.slice(3)) });
     const nav = run({ type: "navigate", href: "/b/x" }, { router }, "cmd_nav");
@@ -1093,7 +1092,7 @@ describe("open_item and close_modal are verified", () => {
     const pill = (slug: string) => ({ id: `p_${slug}`, slug, label: slug, source: "saved", filter: {}, hidden: false, position: "a0" });
     const lookup = deferred<Response>();
     mockFetch({ "POST /api/agent/client-ack": () => json({ acked: true }), "GET /api/pills": () => lookup.promise });
-    window.history.replaceState({}, "", "/i/it_1");
+    nextAt("/i/it_1");
     mountItem("it_1", "page");
     const router = nextLikeRouter({ delayMs: 200 });
     const nav = run({ type: "navigate", href: "/b/x" }, { router }, "cmd_nav");
@@ -1110,7 +1109,7 @@ describe("open_item and close_modal are verified", () => {
 
   it("stops tracking a kept push once it has landed, even when the page comes back to its address", async () => {
     ackOk();
-    window.history.replaceState({}, "", "/i/it_9");
+    nextAt("/i/it_9");
     mountItem("it_9", "page");
     const router = nextLikeRouter({ delayMs: 150, onLand: () => mountItem("it_9") });
     const open = run({ type: "open_item", id: "it_9" }, { router, navigationWaitMs: 60 }, "cmd_open");
@@ -1128,7 +1127,7 @@ describe("open_item and close_modal are verified", () => {
 
   it("does not report as pending an open whose page has since committed the person's navigation", async () => {
     ackOk();
-    window.history.replaceState({}, "", "/b/board-1");
+    nextAt("/b/board-1");
     const router = nextLikeRouter({ delayMs: 100 });
     const open = run({ type: "open_item", id: "it_2" }, { router }, "cmd_open");
     await sleep(20);
@@ -1144,15 +1143,12 @@ describe("open_item and close_modal are verified", () => {
 
   it("a push the person's navigation replaced stays gone when the page comes back to its address", async () => {
     ackOk();
-    window.history.replaceState({}, "", "/i/it_1");
+    nextAt("/b/board-1");
+    nextGo("/i/it_1");
     mountItem("it_1");
     const router = nextLikeRouter({ delayMs: 60, onLand: (dest) => dest.startsWith("/i/") && mountItem(dest.slice(3)) });
-    router.back.mockImplementation(() =>
-      setTimeout(() => {
-        window.history.back();
-        document.querySelector('[data-testid="item-modal"]')?.remove();
-      }, 10),
-    );
+    // Next unmounts the item view when it renders a page that is not an item's.
+    fake.onRender = (route) => !route.startsWith("/i/") && document.querySelector('[data-testid="item-modal"]')?.remove();
     const nav = run({ type: "navigate", href: "/b/x" }, { router, navigationWaitMs: 300 }, "cmd_nav");
     await sleep(20);
     // In the modal the person presses ArrowRight: the next item replaces the agent's push. Then ArrowLeft.
@@ -1166,14 +1162,15 @@ describe("open_item and close_modal are verified", () => {
     expect(ack).toMatchObject({ ok: false, result: { reason: "navigation_mismatch" } });
     expect(ack.result).not.toHaveProperty("mayStillLand");
     expect(router.restores).not.toHaveBeenCalled();
-    // Nothing is pending, so a close goes back and closes the modal.
+    // Nothing is pending, so a close shows the page the item views were opened over, and closes the modal.
     expect(await run({ type: "close_modal" }, { router }, "cmd_close")).toMatchObject({ ok: true, result: { closed: true } });
-    expect(router.back).toHaveBeenCalledTimes(1);
+    expect(router.replace).toHaveBeenCalledWith("/b/board-1", { scroll: false });
+    expect(here()).toBe("/b/board-1");
   });
 
   it("an open the person replaced stays gone after they go back to where it was pushed", async () => {
     ackOk();
-    window.history.replaceState({}, "", "/b/board-1");
+    nextAt("/b/board-1");
     const router = nextLikeRouter({ delayMs: 60, onLand: (dest) => dest.startsWith("/i/") && mountItem(dest.slice(3)) });
     const open = run({ type: "open_item", id: "it_2" }, { router, navigationWaitMs: 300 }, "cmd_open");
     await sleep(20);
@@ -1196,14 +1193,14 @@ describe("open_item and close_modal are verified", () => {
 
   it("a kept push stays gone when another address was shown only between two checks", async () => {
     ackOk();
-    window.history.replaceState({}, "", "/b/board-1");
+    nextAt("/b/board-1");
     const router = nextLikeRouter({
       delayMs: 300,
       onLand: (dest) => {
         // workspace-context reports every history change with this event.
         window.dispatchEvent(new Event("stash:location-change"));
         // The person's next navigation, back to the board, commits straight after.
-        if (dest === "/b/person") window.history.pushState({}, "", "/b/board-1");
+        if (dest === "/b/person") nextGo("/b/board-1");
       },
     });
     const open = run({ type: "open_item", id: "it_1" }, { router, navigationWaitMs: 100 }, "cmd_open");
@@ -1227,7 +1224,7 @@ describe("open_item and close_modal are verified", () => {
     ["navigate", "/b/board-1", { type: "navigate", href: "/search?q=warm" }],
   ] as const)("a failed %s from %s to /search?q=warm is discarded, so it cannot land after the negative ack", async (_, start, command) => {
     ackOk();
-    window.history.replaceState({}, "", start);
+    nextAt(start);
     mountSearchPage();
     const router = nextLikeRouter({ delayMs: 350, onLand: mountSearchPage });
     const ack = await run(command, { router, navigationWaitMs: 100 });
@@ -1243,7 +1240,7 @@ describe("open_item and close_modal are verified", () => {
     ["apply_filters", { type: "apply_filters", query: { q: "warm" } }],
   ] as const)("a failed query-only %s leaves the person's own search alone, and says it may still land", async (_, command) => {
     ackOk();
-    window.history.replaceState({}, "", "/search?q=cold");
+    nextAt("/search?q=cold");
     mountSearchPage();
     const router = nextLikeRouter({ delayMs: 350, onLand: mountSearchPage });
     const pending = run(command, { router, navigationWaitMs: 100 });
@@ -1260,7 +1257,7 @@ describe("open_item and close_modal are verified", () => {
     "a failed navigate that only changes an item route's query is discarded with the item's %s already shown",
     async (shownAs) => {
       ackOk();
-      window.history.replaceState({}, "", "/i/it_1?q=cold");
+      nextAt("/i/it_1?q=cold");
       mountItem("it_1", shownAs);
       const router = nextLikeRouter({ delayMs: 350, onLand: () => mountItem("it_1") });
       const ack = await run({ type: "navigate", href: "/i/it_1?q=warm" }, { router, navigationWaitMs: 100 });
@@ -1274,7 +1271,7 @@ describe("open_item and close_modal are verified", () => {
 
   it("a failed navigate that only changes the shown item modal's query leaves the person's own navigation alone", async () => {
     ackOk();
-    window.history.replaceState({}, "", "/i/it_1?q=cold");
+    nextAt("/i/it_1?q=cold");
     mountItem("it_1");
     const router = nextLikeRouter({ delayMs: 350, onLand: (dest) => mountItem(dest.slice(3).split("?")[0]!) });
     const pending = run({ type: "navigate", href: "/i/it_1?q=warm" }, { router, navigationWaitMs: 100 });
@@ -1294,7 +1291,7 @@ describe("open_item and close_modal are verified", () => {
     ["/i/it_1?q=cold", "/i/it_1"],
   ] as const)("navigate from %s to %s does not take the unchanged page, which only includes the query, as arrival", async (start, href) => {
     ackOk();
-    window.history.replaceState({}, "", start);
+    nextAt(start);
     if (start.startsWith("/i/")) mountItem("it_1");
     const router = nextLikeRouter({ delayMs: 350, onLand: (dest) => dest.startsWith("/i/") && mountItem("it_1") });
     const ack = await run({ type: "navigate", href }, { router, navigationWaitMs: 100 });
@@ -1307,7 +1304,7 @@ describe("open_item and close_modal are verified", () => {
 
   it("navigate that drops a query parameter is acknowledged once the requested address lands", async () => {
     ackOk();
-    window.history.replaceState({}, "", "/search?q=cold&kind=image");
+    nextAt("/search?q=cold&kind=image");
     const router = nextLikeRouter({ delayMs: 150 });
     const ack = await run({ type: "navigate", href: "/search?q=cold" }, { router, navigationWaitMs: 400 });
     expect(ack).toMatchObject({ ok: true, result: { navigated: "/search?q=cold", location: "/search?q=cold" } });
@@ -1316,7 +1313,7 @@ describe("open_item and close_modal are verified", () => {
 
   it("a query-only push the person's own search replaced stays gone when they search the first query again", async () => {
     ackOk();
-    window.history.replaceState({}, "", "/search?q=cold");
+    nextAt("/search?q=cold");
     mountSearchPage();
     const field = document.createElement("input");
     document.body.appendChild(field);
@@ -1353,7 +1350,7 @@ describe("open_item and close_modal are verified", () => {
     ["apply_filters", "a click on a Copy image button", copyImageButton],
   ] as const)("a failed query-only %s is still discarded after %s, which starts no navigation", async (type, _, input) => {
     ackOk();
-    window.history.replaceState({}, "", "/search?q=cold");
+    nextAt("/search?q=cold");
     mountSearchPage();
     const router = nextLikeRouter({ delayMs: 350, onLand: mountSearchPage });
     const command: ClientCommand = type === "navigate" ? { type, href: "/search?q=warm" } : { type, query: { q: "warm" } };
@@ -1380,7 +1377,7 @@ describe("open_item and close_modal are verified", () => {
     ["a request with the same headers to another site", () => nextRequest("https://elsewhere.example/b/person")],
   ])("%s is no navigation: a failed push is still discarded", async (_, request) => {
     ackOk();
-    window.history.replaceState({}, "", "/search?q=cold");
+    nextAt("/search?q=cold");
     mountSearchPage();
     const router = nextLikeRouter({ delayMs: 350, onLand: mountSearchPage });
     const pending = run({ type: "navigate", href: "/search?q=warm" }, { router, navigationWaitMs: 100 });
@@ -1411,7 +1408,7 @@ describe("open_item and close_modal are verified", () => {
     }],
   ] as const)("%s during a failed query-only push is the person's navigation: it is left alone and lands", async (_, dest, input) => {
     ackOk();
-    window.history.replaceState({}, "", "/search?q=cold");
+    nextAt("/search?q=cold");
     mountSearchPage();
     const router = nextLikeRouter({ delayMs: 350, onLand: mountSearchPage });
     const pending = run({ type: "navigate", href: "/search?q=warm" }, { router, navigationWaitMs: 100 });
@@ -1427,7 +1424,7 @@ describe("open_item and close_modal are verified", () => {
 
   it("a navigation the person started with a click before the push, once a request returns, is left alone", async () => {
     ackOk();
-    window.history.replaceState({}, "", "/search?q=cold");
+    nextAt("/search?q=cold");
     mountSearchPage();
     const router = nextLikeRouter({ delayMs: 350, onLand: mountSearchPage });
     // The person presses Create canvas: the app creates it, and only then navigates to it.
@@ -1445,7 +1442,7 @@ describe("open_item and close_modal are verified", () => {
 
   it("a command's own request is its own even once a newer command has pushed: the newer push is still discarded", async () => {
     ackOk();
-    window.history.replaceState({}, "", "/search?q=cold");
+    nextAt("/search?q=cold");
     mountSearchPage();
     // Next sends each push's request a moment later: here, after both commands have pushed.
     const router = nextLikeRouter({ delayMs: 350, requestDelayMs: 15, onLand: mountSearchPage });
@@ -1463,7 +1460,7 @@ describe("open_item and close_modal are verified", () => {
 
   it("a click on a heading is not the person's navigation: a failed push is still discarded and cannot land later", async () => {
     ackOk();
-    window.history.replaceState({}, "", "/search?q=cold");
+    nextAt("/search?q=cold");
     mountSearchPage();
     const router = nextLikeRouter({ delayMs: 300, onLand: mountSearchPage });
     const nav = run({ type: "navigate", href: "/search?q=warm" }, { router, navigationWaitMs: 100 });
@@ -1479,7 +1476,7 @@ describe("open_item and close_modal are verified", () => {
 
   it("after a click on the page, a close discards a pending open, and an expired open cannot show the item later", async () => {
     ackOk();
-    window.history.replaceState({}, "", "/b/board-1");
+    nextAt("/b/board-1");
     const router = nextLikeRouter({ delayMs: 220, onLand: (dest) => dest.startsWith("/i/") && mountItem(dest.slice(3)) });
     const open = run({ type: "open_item", id: "it_2" }, { router }, "cmd_open");
     await sleep(25);
@@ -1501,7 +1498,7 @@ describe("open_item and close_modal are verified", () => {
 
   it("compares a repeated key's values in order, and waits for that order to land", async () => {
     ackOk();
-    window.history.replaceState({}, "", "/search?q=Synthetic&q=Warm");
+    nextAt("/search?q=Synthetic&q=Warm");
     const router = nextLikeRouter({ delayMs: 150 });
     const ack = await run({ type: "navigate", href: "/search?q=Warm&q=Synthetic" }, { router, navigationWaitMs: 400 });
     expect(ack).toMatchObject({ ok: true, result: { navigated: "/search?q=Warm&q=Synthetic", location: "/search?q=Warm&q=Synthetic" } });
@@ -1509,7 +1506,7 @@ describe("open_item and close_modal are verified", () => {
 
   it("a navigate that only reorders a repeated key's values and never lands fails and is discarded", async () => {
     ackOk();
-    window.history.replaceState({}, "", "/search?q=Synthetic&q=Warm");
+    nextAt("/search?q=Synthetic&q=Warm");
     const router = nextLikeRouter({ delayMs: 350 });
     const ack = await run({ type: "navigate", href: "/search?q=Warm&q=Synthetic" }, { router, navigationWaitMs: 100 });
     expect(ack).toMatchObject({ ok: false, result: { reason: "navigation_mismatch", actual: "/search?q=Synthetic&q=Warm" } });
@@ -1520,14 +1517,14 @@ describe("open_item and close_modal are verified", () => {
 
   it("navigating to a missing item's address from its not-found page is confirmed by the address", async () => {
     ackOk();
-    window.history.replaceState({}, "", "/i/gone");
+    nextAt("/i/gone");
     const ack = await run({ type: "navigate", href: "/i/gone" }, { router: routerTo(), navigationWaitMs: 200 });
     expect(ack).toMatchObject({ ok: true, result: { navigated: "/i/gone" } });
   });
 
   it("navigating to an item's address from that item's full page waits for the modal it shows", async () => {
     ackOk();
-    window.history.replaceState({}, "", "/i/it_9");
+    nextAt("/i/it_9");
     mountItem("it_9", "page");
     const router = nextLikeRouter({ delayMs: 200, onLand: () => mountItem("it_9") });
     const ack = await run({ type: "navigate", href: "/i/it_9" }, { router, navigationWaitMs: 1000 });
@@ -1537,7 +1534,7 @@ describe("open_item and close_modal are verified", () => {
 
   it("on a full item page, a close discards a pending open of that same item", async () => {
     ackOk();
-    window.history.replaceState({}, "", "/i/it_9");
+    nextAt("/i/it_9");
     mountItem("it_9", "page");
     const router = nextLikeRouter({ delayMs: 80, onLand: () => mountItem("it_9") });
     const open = run({ type: "open_item", id: "it_9" }, { router, navigationWaitMs: 1000 }, "cmd_open");
@@ -1553,7 +1550,7 @@ describe("open_item and close_modal are verified", () => {
 
   it("a failed open leaves nothing pending, so a later close with nothing open does nothing", async () => {
     ackOk();
-    window.history.replaceState({}, "", "/b/board-1");
+    nextAt("/b/board-1");
     const router = routerTo({ land: () => null });
     expect(await run({ type: "open_item", id: "it_1" }, { router, navigationWaitMs: 60 })).toMatchObject({
       ok: false,
@@ -1569,7 +1566,7 @@ describe("open_item and close_modal are verified", () => {
 
   it("a full item page shown on request discards an older pending navigation, which then cannot take it away", async () => {
     const f = ackOk();
-    window.history.replaceState({}, "", "/i/it_1");
+    nextAt("/i/it_1");
     mountItem("it_1", "page");
     const router = nextLikeRouter({ delayMs: 80, onLand: mountSearchPage });
     const nav = run({ type: "navigate", href: "/search?q=warm" }, { router, navigationWaitMs: 1000 }, "cmd_nav");
@@ -1599,24 +1596,24 @@ describe("open_item and close_modal are verified", () => {
   });
 
   /**
-   * From the Warm search, the item opened over it: back() goes to Warm `backDelayMs` later (39 ms in the browser), and
-   * Next drops a pending push then.
+   * From the Warm search, the item opened over it. A close goes back with the Navigation API: the traversal reaches Warm
+   * `backDelayMs` later (39 ms in the browser), and Next drops a pending push then. `traverseTo` records the closes' backs.
    */
   async function itemOpenedFromWarmSearch(backDelayMs = 39) {
     ackOk();
-    window.history.replaceState({}, "", "/b/board-1");
-    window.history.pushState({}, "", "/search?q=Warm");
+    const api = fakeNavigationApi(backDelayMs);
+    nextAt("/b/board-1");
+    nextGo("/search?q=Warm");
     mountSearchPage();
     const router = nextLikeRouter({
       delayMs: 60,
-      backDelayMs,
       onLand: (dest) => (dest.startsWith("/i/") ? mountItem(dest.slice(3)) : mountSearchPage()),
       onTraverse: () => {
         if (!here().startsWith("/i/")) document.querySelector('[data-testid="item-modal"]')?.remove();
       },
     });
     expect(await run({ type: "open_item", id: "it_1" }, { router }, "cmd_open")).toMatchObject({ ok: true });
-    return router;
+    return Object.assign(router, { traverseTo: api.traverseTo });
   }
 
   it("a navigate delivered right after a close waits for the close's back, so the back cannot drop it", async () => {
@@ -1625,7 +1622,8 @@ describe("open_item and close_modal are verified", () => {
     const nav = run({ type: "navigate", href: "/search?q=Last" }, { router }, "cmd_nav");
     expect(await close).toMatchObject({ ok: true, result: { closed: true } });
     expect(await nav).toMatchObject({ ok: true, result: { navigated: "/search?q=Last", location: "/search?q=Last" } });
-    expect(router.back).toHaveBeenCalledTimes(1);
+    expect(router.traverseTo).toHaveBeenCalledTimes(1);
+    expect(router.back).not.toHaveBeenCalled();
     await sleep(100);
     expect(here()).toBe("/search?q=Last");
   });
@@ -1636,7 +1634,8 @@ describe("open_item and close_modal are verified", () => {
     const second = run({ type: "close_modal" }, { router }, "cmd_close_2");
     expect(await first).toMatchObject({ ok: true, result: { closed: true } });
     expect(await second).toMatchObject({ ok: true, result: { closed: false } });
-    expect(router.back).toHaveBeenCalledTimes(1);
+    expect(router.traverseTo).toHaveBeenCalledTimes(1);
+    expect(router.back).not.toHaveBeenCalled();
     await sleep(100);
     expect(here()).toBe("/search?q=Warm");
   });
@@ -1652,7 +1651,8 @@ describe("open_item and close_modal are verified", () => {
     const open = run({ type: "open_item", id: "it_2" }, { router }, "cmd_open_2");
     expect(await reclose).toMatchObject({ ok: true, result: { closed: false } });
     expect(await open).toMatchObject({ ok: true, result: { id: "it_2", presentation: "modal" } });
-    expect(router.back).toHaveBeenCalledTimes(1);
+    expect(router.traverseTo).toHaveBeenCalledTimes(1);
+    expect(router.back).not.toHaveBeenCalled();
   });
 
   it("a back that commits only after 2,150 ms still holds a navigate delivered after the close, which then lands", async () => {
@@ -1661,7 +1661,8 @@ describe("open_item and close_modal are verified", () => {
     const nav = run({ type: "navigate", href: "/search?q=Last" }, { router, navigationWaitMs: 8000 }, "cmd_nav");
     expect(await close).toMatchObject({ ok: true, result: { closed: true } });
     expect(await nav).toMatchObject({ ok: true, result: { navigated: "/search?q=Last", location: "/search?q=Last" } });
-    expect(router.back).toHaveBeenCalledTimes(1);
+    expect(router.traverseTo).toHaveBeenCalledTimes(1);
+    expect(router.back).not.toHaveBeenCalled();
     await sleep(100);
     expect(here()).toBe("/search?q=Last");
   });
@@ -1672,7 +1673,8 @@ describe("open_item and close_modal are verified", () => {
     const second = run({ type: "close_modal" }, { router, navigationWaitMs: 8000 }, "cmd_close_2");
     expect(await first).toMatchObject({ ok: true, result: { closed: true } });
     expect(await second).toMatchObject({ ok: true, result: { closed: false } });
-    expect(router.back).toHaveBeenCalledTimes(1);
+    expect(router.traverseTo).toHaveBeenCalledTimes(1);
+    expect(router.back).not.toHaveBeenCalled();
     await sleep(100);
     expect(here()).toBe("/search?q=Warm");
   });
@@ -1691,7 +1693,8 @@ describe("open_item and close_modal are verified", () => {
       expect(refused).toMatchObject({ ok: false, result: { reason: "unavailable", backPending: true } });
     }
     expect(router.push).toHaveBeenCalledTimes(1);
-    expect(router.back).toHaveBeenCalledTimes(1);
+    expect(router.traverseTo).toHaveBeenCalledTimes(1);
+    expect(router.back).not.toHaveBeenCalled();
     await sleep(500);
     expect(here()).toBe("/search?q=Warm");
     expect(document.querySelector('[data-testid="item-modal"]')).toBeNull();
@@ -1713,10 +1716,10 @@ describe("open_item and close_modal are verified", () => {
 
   it("filters delivered right after a close are planned on the page the close goes back to, keeping its board", async () => {
     ackOk();
-    window.history.replaceState({}, "", "/b/board-1");
+    const api = fakeNavigationApi(39);
+    nextAt("/b/board-1");
     const router = nextLikeRouter({
       delayMs: 60,
-      backDelayMs: 39,
       onLand: (dest) => (dest.startsWith("/i/") ? mountItem(dest.slice(3)) : mountSearchPage()),
       onTraverse: () => {
         if (!here().startsWith("/i/")) document.querySelector('[data-testid="item-modal"]')?.remove();
@@ -1726,6 +1729,7 @@ describe("open_item and close_modal are verified", () => {
     const close = run({ type: "close_modal" }, { router }, "cmd_close");
     const filters = run({ type: "apply_filters", query: { q: "Warm" } }, { router }, "cmd_filters");
     expect(await close).toMatchObject({ ok: true, result: { closed: true } });
+    expect(api.traverseTo).toHaveBeenCalledTimes(1);
     expect(await filters).toMatchObject({ ok: true, result: { query: { board: "board-1", q: "Warm" } } });
     expect(new URLSearchParams(window.location.search).get("board")).toBe("board-1");
   });
@@ -1742,18 +1746,18 @@ describe("open_item and close_modal are verified", () => {
     expect(here()).toBe("/search?q=Warm");
   });
 
-  it("a close after an open that has landed closes it with back()", async () => {
+  it.each(["the Navigation API", "no Navigation API"])("a close after an open that has landed closes it (%s)", async (mode) => {
     ackOk();
-    const router = routerTo({ onLand: () => mountItem("it_1") });
-    router.back.mockImplementation(() =>
-      setTimeout(() => {
-        window.history.back();
-        document.querySelector('[data-testid="item-modal"]')?.remove();
-      }, 10),
-    );
+    const api = mode === "the Navigation API" ? fakeNavigationApi(10) : null;
+    const router = routerTo({ onLand: (dest) => dest.startsWith("/i/") && mountItem("it_1") });
+    // Next unmounts the item view when it renders a page that is not an item's.
+    fake.onRender = (route) => !route.startsWith("/i/") && document.querySelector('[data-testid="item-modal"]')?.remove();
     expect(await run({ type: "open_item", id: "it_1" }, { router }, "cmd_open")).toMatchObject({ ok: true });
     expect(await run({ type: "close_modal" }, { router }, "cmd_close")).toMatchObject({ ok: true, result: { closed: true } });
-    expect(router.back).toHaveBeenCalledTimes(1);
+    if (api) expect(api.traverseTo).toHaveBeenCalledTimes(1);
+    else expect(router.replace).toHaveBeenCalledWith("/", { scroll: false });
+    expect(router.back).not.toHaveBeenCalled();
+    expect(here()).toBe("/");
   });
 });
 
@@ -1834,25 +1838,24 @@ describe("a close's back is matched to the history entry it goes to", () => {
 
   it("a stopped run's navigation is discarded at Stop even when it was pushed in the same millisecond as a close's back", async () => {
     ackOk();
-    window.history.replaceState({}, "", "/b/board-1");
-    window.history.pushState({}, "", "/i/it_1");
+    fakeNavigationApi(100);
+    nextAt("/b/board-1");
+    nextGo("/i/it_1");
     mountItem("it_1");
     // The clock stands still from the back's popstate until the next push, as when both fall in one millisecond.
     const realNow = Date.now.bind(Date);
     let frozenAt: number | null = null;
     vi.spyOn(Date, "now").mockImplementation(() => frozenAt ?? realNow());
-    const next = nextLikeRouter({ delayMs: 300, backDelayMs: 100, onTraverse: () => !here().startsWith("/i/") && removeModal() });
+    const onPop = () => (frozenAt = realNow());
+    window.addEventListener("popstate", onPop, { capture: true });
+    cleanups.push(() => window.removeEventListener("popstate", onPop, { capture: true }));
+    const next = nextLikeRouter({ delayMs: 300, onTraverse: () => !here().startsWith("/i/") && removeModal() });
     const router = {
       push: vi.fn((href: string) => {
         frozenAt = null;
         next.push(href);
       }),
-      back: vi.fn(() =>
-        setTimeout(() => {
-          frozenAt = realNow();
-          window.history.back();
-        }, 100),
-      ),
+      back: vi.fn(),
     };
     // The person stops the close while its back is pending, then a new run navigates to a slow route.
     const stopClose = new AbortController();
@@ -1871,11 +1874,11 @@ describe("a close's back is matched to the history entry it goes to", () => {
     expect(here()).toBe("/b/board-1");
   });
 
-  it.each(["router.back()", "the Navigation API"])(
+  it.each(["no Navigation API", "the Navigation API"])(
     "a fragment change while a close's 2,150 ms back is pending is not taken for it, and the back never undoes a later navigation (%s)",
     async (mode) => {
       ackOk();
-      window.history.replaceState({}, "", "/b/board-1");
+      nextAt("/b/board-1");
       const api = mode === "the Navigation API" ? fakeNavigationApi(2150) : null;
       // Like Next, a traversal shows the route of the entry it reaches: an item route shows the item view again.
       const router = nextLikeRouter({
@@ -1900,9 +1903,11 @@ describe("a close's back is matched to the history entry it goes to", () => {
         expect(router.back).not.toHaveBeenCalled();
         expect(closed).toMatchObject({ ok: true, result: { closed: true } });
       } else {
-        // One entry back is the item without the fragment, so the item view stays open, and the close says so.
-        expect(router.back).toHaveBeenCalledTimes(1);
-        expect(closed).toMatchObject({ ok: false, result: { reason: "modal_still_open" } });
+        // Without the API there is no back: the close shows the board the item view was opened over, with a replace,
+        // and the navigate received after it takes its place before Next commits it (the newest request wins).
+        expect(router.replace).toHaveBeenCalledWith("/b/board-1", { scroll: false });
+        expect(router.back).not.toHaveBeenCalled();
+        expect(closed).toMatchObject({ ok: false, result: { reason: "superseded" } });
       }
       // Past the time the back comes, whatever happened first.
       await sleep(Math.max(300, closeAt + 2600 - Date.now()));
@@ -1916,10 +1921,10 @@ describe("a close's back is matched to the history entry it goes to", () => {
     vi.useFakeTimers();
     try {
       ackOk();
-      window.history.replaceState({}, "", "/b/board-1");
+      fakeNavigationApi(61_000);
+      nextAt("/b/board-1");
       const router = nextLikeRouter({
         delayMs: 60,
-        backDelayMs: 61_000,
         onLand: (dest) => (dest.startsWith("/i/") ? mountItem(dest.slice(3)) : removeModal()),
         onTraverse: () => !here().startsWith("/i/") && removeModal(),
       });
@@ -1949,12 +1954,12 @@ describe("a close's back is matched to the history entry it goes to", () => {
 
   it("a second close, after the first was stopped, waits for the item view to unmount and does not go back past the board", async () => {
     ackOk();
-    window.history.replaceState({}, "", "/earlier");
-    window.history.pushState({}, "", "/b/board-1");
+    const api = fakeNavigationApi(39);
+    nextAt("/earlier");
+    nextGo("/b/board-1");
     // The item view takes 150 ms to unmount after the back.
     const router = nextLikeRouter({
       delayMs: 60,
-      backDelayMs: 39,
       onLand: (dest) => (dest.startsWith("/i/") ? mountItem(dest.slice(3)) : removeModal()),
       onTraverse: () => !here().startsWith("/i/") && later(removeModal, 150),
     });
@@ -1966,14 +1971,14 @@ describe("a close's back is matched to the history entry it goes to", () => {
     expect(await first).toMatchObject({ ok: false, delivery: "not_sent", result: { reason: "run_ended" } });
     const second = run({ type: "close_modal" }, { router }, "cmd_close_2");
     expect(await second).toMatchObject({ ok: true, result: { closed: false } });
-    expect(router.back).toHaveBeenCalledTimes(1);
+    expect(api.traverseTo).toHaveBeenCalledTimes(1);
     await sleep(300);
     expect(here()).toBe("/b/board-1");
   });
 
   it("a fragment link followed while a navigation loads is not a competing navigation: Stop still discards the push", async () => {
     ackOk();
-    window.history.replaceState({}, "", "/b/board-1");
+    nextAt("/b/board-1");
     const router = nextLikeRouter({ delayMs: 650, backDelayMs: 39 });
     const stop = new AbortController();
     const nav = run({ type: "navigate", href: "/slow" }, { router, navigationWaitMs: 2000, origin: meta({ signal: stop.signal }) }, "cmd_slow");
@@ -1994,11 +1999,11 @@ describe("a close's back is matched to the history entry it goes to", () => {
 
   it("a stale item view that takes 1,400 ms to unmount never lets a later close go back again", async () => {
     ackOk();
-    window.history.replaceState({}, "", "/earlier");
-    window.history.pushState({}, "", "/b/board-1");
+    const api = fakeNavigationApi(39);
+    nextAt("/earlier");
+    nextGo("/b/board-1");
     const router = nextLikeRouter({
       delayMs: 60,
-      backDelayMs: 39,
       onLand: (dest) => (dest.startsWith("/i/") ? mountItem(dest.slice(3)) : removeModal()),
       onTraverse: () => !here().startsWith("/i/") && later(removeModal, 1400),
     });
@@ -2014,54 +2019,72 @@ describe("a close's back is matched to the history entry it goes to", () => {
     const long = run({ type: "close_modal" }, { router, navigationWaitMs: 3000, origin: stoppedAtEnd() }, "cmd_close_3");
     expect(await short).toMatchObject({ ok: false, result: { reason: "modal_still_open", unmounting: true } });
     expect(await long).toMatchObject({ ok: true, result: { closed: false } });
-    expect(router.back).toHaveBeenCalledTimes(1);
+    expect(api.traverseTo).toHaveBeenCalledTimes(1);
     await sleep(100);
     expect(here()).toBe("/b/board-1");
   }, 10_000);
 
-  it("without the Navigation API, a close does not go back once a fragment link has been followed: it could not see that back happen", async () => {
-    ackOk();
-    window.history.replaceState({}, "", "/b/board-1");
-    const router = nextLikeRouter({
-      delayMs: 60,
-      backDelayMs: 39,
-      onLand: (dest) => (dest.startsWith("/i/") ? mountItem(dest.slice(3)) : removeModal()),
-      onTraverse: () => (here().startsWith("/i/") ? mountItem(window.location.pathname.slice(3)) : removeModal()),
-    });
-    expect(await run({ type: "open_item", id: "it_1" }, { router }, "cmd_open")).toMatchObject({ ok: true });
-    window.location.hash = "one";
-    window.location.hash = "two";
-    // jsdom fires a fragment link's popstate a task later; a browser fires it at once.
-    await sleep(10);
-    // One entry back is #one, an entry a fragment link made on the same item: its popstate would look like a link
-    // followed, so the close never goes back there, and changes nothing.
-    expect(await run({ type: "close_modal" }, { router }, "cmd_close")).toMatchObject({
-      ok: false,
-      result: { reason: "modal_still_open", backUnverifiable: true, actual: "/i/it_1" },
-    });
-    expect(router.back).not.toHaveBeenCalled();
-    expect(window.location.hash).toBe("#two");
-    // Nothing is owned, so commands run.
-    expect(await run({ type: "navigate", href: "/search?q=Last" }, { router }, "cmd_nav")).toMatchObject({ ok: true, result: { location: "/search?q=Last" } });
-    expect(await run({ type: "close_modal" }, { router }, "cmd_close_2")).toMatchObject({ ok: true, result: { closed: false } });
-    expect(router.back).not.toHaveBeenCalled();
-  });
+  it.each(["opened over the board", "loaded at the item's address"])(
+    "without the Navigation API, a close never goes back once fragment links have been followed: it could not see that back happen (%s)",
+    async (how) => {
+      ackOk();
+      nextAt(how === "opened over the board" ? "/b/board-1" : "/i/it_1");
+      const router = nextLikeRouter({
+        delayMs: 60,
+        backDelayMs: 39,
+        onLand: (dest) => (dest.startsWith("/i/") ? mountItem(dest.slice(3)) : removeModal()),
+        onTraverse: () => (here().startsWith("/i/") ? mountItem(window.location.pathname.slice(3)) : removeModal()),
+      });
+      if (how === "opened over the board") expect(await run({ type: "open_item", id: "it_1" }, { router }, "cmd_open")).toMatchObject({ ok: true });
+      else mountItem("it_1");
+      window.location.hash = "one";
+      window.location.hash = "two";
+      // jsdom fires a fragment link's popstate a task later; a browser fires it at once.
+      await sleep(10);
+      // One entry back is #one, an entry a fragment link made on the same item: its popstate would look like a link
+      // followed, so the close never goes back there. It shows the page the item view was opened over, when that is
+      // known; when it is not, it changes nothing.
+      const close = await run({ type: "close_modal" }, { router }, "cmd_close");
+      expect(router.back).not.toHaveBeenCalled();
+      if (how === "opened over the board") {
+        expect(close).toMatchObject({ ok: true, result: { closed: true } });
+        expect(router.replace).toHaveBeenCalledWith("/b/board-1", { scroll: false });
+        expect(here()).toBe("/b/board-1");
+      } else {
+        expect(close).toMatchObject({ ok: false, result: { reason: "modal_still_open", backUnverifiable: true, actual: "/i/it_1" } });
+        expect(router.replace).not.toHaveBeenCalled();
+        expect(window.location.hash).toBe("#two");
+        expect(router.restores).not.toHaveBeenCalled();
+      }
+      // Nothing is owned, so commands run.
+      expect(await run({ type: "navigate", href: "/search?q=Last" }, { router }, "cmd_nav")).toMatchObject({ ok: true, result: { location: "/search?q=Last" } });
+      expect(await run({ type: "close_modal" }, { router }, "cmd_close_2")).toMatchObject({ ok: true, result: { closed: false } });
+      expect(router.back).not.toHaveBeenCalled();
+    },
+  );
 
-  it.each(["router.back()", "the Navigation API"])("a back that throws owns nothing: the close fails and later commands run (%s)", async (mode) => {
-    ackOk();
-    window.history.replaceState({}, "", "/b/board-1");
-    const api = mode === "the Navigation API" ? fakeNavigationApi(39) : null;
-    const router = nextLikeRouter({ delayMs: 60, onLand: (dest) => (dest.startsWith("/i/") ? mountItem(dest.slice(3)) : removeModal()) });
-    router.back.mockImplementation(() => {
-      throw new Error("No history here.");
-    });
-    api?.traverseTo.mockImplementation(() => {
-      throw new DOMException("No history here.", "InvalidStateError");
-    });
-    expect(await run({ type: "open_item", id: "it_1" }, { router }, "cmd_open")).toMatchObject({ ok: true });
-    expect(await run({ type: "close_modal" }, { router }, "cmd_close")).toMatchObject({ ok: false, result: { reason: "modal_still_open", backNotApplied: true } });
-    expect(await run({ type: "navigate", href: "/search?q=Last" }, { router }, "cmd_nav")).toMatchObject({ ok: true, result: { location: "/search?q=Last" } });
-  });
+  it.each(["router.replace() without the Navigation API", "the Navigation API"])(
+    "a back or replace that throws owns nothing: the close fails and later commands run (%s)",
+    async (mode) => {
+      ackOk();
+      nextAt("/b/board-1");
+      const api = mode === "the Navigation API" ? fakeNavigationApi(39) : null;
+      const router = nextLikeRouter({ delayMs: 60, onLand: (dest) => (dest.startsWith("/i/") ? mountItem(dest.slice(3)) : removeModal()) });
+      router.replace.mockImplementation(() => {
+        throw new Error("No router here.");
+      });
+      api?.traverseTo.mockImplementation(() => {
+        throw new DOMException("No history here.", "InvalidStateError");
+      });
+      expect(await run({ type: "open_item", id: "it_1" }, { router }, "cmd_open")).toMatchObject({ ok: true });
+      const close = await run({ type: "close_modal" }, { router }, "cmd_close");
+      if (api) expect(close).toMatchObject({ ok: false, result: { reason: "modal_still_open", backNotApplied: true } });
+      // The replace pushed nothing: a client_error, acknowledged, never a rejection.
+      else expect(close).toMatchObject({ ok: false, delivery: "delivered", result: { reason: "client_error" }, error: "No router here." });
+      expect(document.querySelector('[data-testid="item-modal"]')).not.toBeNull();
+      expect(await run({ type: "navigate", href: "/search?q=Last" }, { router }, "cmd_nav")).toMatchObject({ ok: true, result: { location: "/search?q=Last" } });
+    },
+  );
 });
 
 /**
@@ -2079,7 +2102,7 @@ describe("a traversal to an entry a fragment link made, which Next ignores", () 
 
   it("Stop after the person goes back to a fragment entry on another route still discards the push Next has pending, and a close then shows that page", async () => {
     ackOk();
-    window.history.replaceState({}, "", "/b/board-1");
+    nextAt("/b/board-1");
     window.location.hash = "anchor";
     await sleep(10);
     expect(await run({ type: "open_item", id: "it_1" }, { router: routerTo({ onLand: () => mountItem("it_1") }) }, "cmd_open")).toMatchObject({ ok: true });
@@ -2128,7 +2151,7 @@ describe("a traversal to an entry a fragment link made, which Next ignores", () 
 
   it("without the Navigation API, a close after the person's own back does not go back, since the entry before is unknown; a fragment link and a navigate after it stay", async () => {
     ackOk();
-    window.history.replaceState({}, "", "/b/board-1");
+    nextAt("/b/board-1");
     const router = nextLikeRouter({ delayMs: 60, backDelayMs: 1300, ...showRoute });
     expect(await run({ type: "open_item", id: "it_1" }, { router }, "cmd_open_1")).toMatchObject({ ok: true });
     expect(await run({ type: "open_item", id: "it_2" }, { router }, "cmd_open_2")).toMatchObject({ ok: true });
@@ -2152,10 +2175,10 @@ describe("a traversal to an entry a fragment link made, which Next ignores", () 
   }, 10_000);
 
   it.each(["location.replace", "a fragment link"])(
-    "without the Navigation API, a fragment change by %s while a close's 1,300 ms back is queued is never taken for it: a navigate waits for the back and is not reversed",
+    "without the Navigation API, a fragment change by %s while a close is pending is never taken for anything: the close shows the board, and a navigate after it is not reversed",
     async (how) => {
       ackOk();
-      window.history.replaceState({}, "", "/b/board-1");
+      nextAt("/b/board-1");
       const router = nextLikeRouter({ delayMs: 60, backDelayMs: 1300, ...showRoute });
       expect(await run({ type: "open_item", id: "it_1" }, { router }, "cmd_open")).toMatchObject({ ok: true });
       const close = run({ type: "close_modal" }, { router, navigationWaitMs: 8000, origin: stoppedAtEnd() }, "cmd_close");
@@ -2165,18 +2188,16 @@ describe("a traversal to an entry a fragment link made, which Next ignores", () 
       else window.location.hash = "person";
       await sleep(10);
       expect(window.location.hash).toBe("#person");
-      const nav = run({ type: "navigate", href: "/final" }, { router, navigationWaitMs: 8000, origin: stoppedAtEnd() }, "cmd_final");
-      const closed = await close;
-      expect(router.back).toHaveBeenCalledTimes(1);
-      if (how === "location.replace") {
-        // One entry back is still the board: the item view closed.
-        expect(closed).toMatchObject({ ok: true, result: { closed: true } });
-      } else {
-        // One entry back is the item without the fragment: the item view stays, and the close says so.
-        expect(closed).toMatchObject({ ok: false, result: { reason: "modal_still_open" } });
-      }
-      expect(await nav).toMatchObject({ ok: true, result: { location: "/final" } });
-      await sleep(300);
+      // No back: the close's replace to the board, which Next still has pending, commits over the fragment's entry.
+      expect(await close).toMatchObject({ ok: true, result: { closed: true } });
+      expect(router.back).not.toHaveBeenCalled();
+      expect(router.replace).toHaveBeenCalledWith("/b/board-1", { scroll: false });
+      expect(here()).toBe("/b/board-1");
+      expect(await run({ type: "navigate", href: "/final" }, { router, navigationWaitMs: 8000, origin: stoppedAtEnd() }, "cmd_final")).toMatchObject({
+        ok: true,
+        result: { location: "/final" },
+      });
+      await sleep(1500);
       expect(here()).toBe("/final");
     },
     10_000,
@@ -2184,7 +2205,7 @@ describe("a traversal to an entry a fragment link made, which Next ignores", () 
 
   it("without the Navigation API, after the person goes back to a fragment entry with nothing before it, a close shows that page instead of going back, and owns nothing", async () => {
     ackOk();
-    window.history.replaceState({}, "", "/b/board-1");
+    nextAt("/b/board-1");
     // The entry the tab is on becomes one a fragment link made: no state.
     window.location.replace("#anchor");
     await sleep(10);
@@ -2216,24 +2237,21 @@ describe("a traversal to an entry a fragment link made, which Next ignores", () 
     expect(await run({ type: "navigate", href: "/search?q=Last" }, { router }, "cmd_nav")).toMatchObject({ ok: true, result: { location: "/search?q=Last" } });
   });
 
-  it.each(["router.back()", "the Navigation API"])(
+  it.each(["no Navigation API", "the Navigation API"])(
     "a close whose back reaches a fragment entry, which Next ignores, shows the page there: the item view closes, and a later close finds nothing open (%s)",
     async (mode) => {
       ackOk();
-      window.history.replaceState({}, "", "/b/board-1");
+      nextAt("/b/board-1");
       const api = mode === "the Navigation API" ? fakeNavigationApi(39) : null;
       window.location.hash = "anchor";
       await sleep(10);
       const router = nextLikeRouter({ delayMs: 60, backDelayMs: 39, ...showRoute });
       expect(await run({ type: "open_item", id: "it_1" }, { router }, "cmd_open")).toMatchObject({ ok: true });
       expect(await run({ type: "close_modal" }, { router, origin: stoppedAtEnd() }, "cmd_close")).toMatchObject({ ok: true, result: { closed: true } });
-      if (api) {
-        // The fragment entry is the nearest one at another address.
-        expect(api.traverseTo).toHaveBeenCalledWith("k1");
-        expect(router.back).not.toHaveBeenCalled();
-      } else {
-        expect(router.back).toHaveBeenCalledTimes(1);
-      }
+      // The fragment entry is the nearest one at another address. Without the API there is no back: the close shows the
+      // page the item view was opened from, that same fragment entry's address.
+      if (api) expect(api.traverseTo).toHaveBeenCalledWith("k1");
+      expect(router.back).not.toHaveBeenCalled();
       expect(router.replace).toHaveBeenCalledWith("/b/board-1#anchor", { scroll: false });
       expect(here()).toBe("/b/board-1");
       expect(window.location.hash).toBe("#anchor");
@@ -2409,7 +2427,7 @@ describe("ack delivery and wire safety", () => {
 
   it("runs a replayed command id only once", async () => {
     const f = ackOk();
-    navState.push.mockImplementation((href: string) => window.history.pushState({}, "", href));
+    navState.push.mockImplementation((href: string) => nextGo(href));
     const unregisterNone = registerClientCommandExecutor(null);
     unregisterNone();
     render(<ClientCommandBridge />);
@@ -2530,7 +2548,7 @@ describe("the chat store refuses expired, displaced, cancelled and replayed comm
   });
 
   it("runs a queued command that is still within its deadline", async () => {
-    navState.push.mockImplementation((href: string) => window.history.pushState({}, "", href));
+    navState.push.mockImplementation((href: string) => nextGo(href));
     const chat = liveChat();
     chat.command("cmd_in_time", { type: "navigate", href: "/b/on-time" }, fresh(5000));
     await chat.flush();
@@ -2564,10 +2582,10 @@ describe("the chat store refuses expired, displaced, cancelled and replayed comm
   it("a run stopped during a saved-filter lookup does not change the page, and nothing is acknowledged", async () => {
     const lookup = deferred<Response>();
     const chat = liveChat({ routes: { "GET /api/pills": () => lookup.promise } });
-    window.history.replaceState({}, "", "/search?q=cold");
+    nextAt("/search?q=cold");
     mountSearchPage();
     navState.push.mockImplementation((href: string) => {
-      window.history.pushState({}, "", href);
+      nextGo(href);
       mountSearchPage();
     });
     render(<ClientCommandBridge />);
@@ -2587,7 +2605,7 @@ describe("the chat store refuses expired, displaced, cancelled and replayed comm
 
   it("a run stopped while its navigation loads discards it, and nothing is acknowledged", async () => {
     const chat = liveChat();
-    window.history.replaceState({}, "", "/b/board-1");
+    nextAt("/b/board-1");
     const router = nextLikeRouter({ delayMs: 300 });
     navState.push.mockImplementation((href: string) => router.push(href));
     render(<ClientCommandBridge />);
@@ -2604,7 +2622,7 @@ describe("the chat store refuses expired, displaced, cancelled and replayed comm
 
   it("a stop discards a pushed navigation in the same call, before its route answer 12 ms later can commit it", async () => {
     const chat = liveChat();
-    window.history.replaceState({}, "", "/b/board-1");
+    nextAt("/b/board-1");
     // Stop at 253 ms; the route answers at 265 ms and Next would commit at 271 ms.
     const router = nextLikeRouter({ delayMs: 271 });
     let discardedByStop: boolean | null = null;
@@ -2635,7 +2653,7 @@ describe("the chat store refuses expired, displaced, cancelled and replayed comm
     };
     window.addEventListener("stash:client-command", onCommand);
     try {
-      window.history.replaceState({}, "", "/canvas/c1");
+      nextAt("/canvas/c1");
       const host = document.createElement("div");
       host.setAttribute("data-testid", "canvas-host");
       host.setAttribute("data-canvas-id", "c1");
@@ -2813,11 +2831,11 @@ describe("the chat store refuses expired, displaced, cancelled and replayed comm
   });
 
   it("after a switch to workspace B, refuses a workspace A command and acks it to A, never to B", async () => {
-    window.history.replaceState({}, "", "/w/wsA/b/board-1");
+    nextAt("/w/wsA/b/board-1");
     const chat = liveChat({ chatPath: "/api/w/wsA/agent/chat" });
     chat.command("cmd_queued", { type: "navigate", href: "/b/board-2" }, fresh(5000, { workspaceId: "wsA", canvasId: null }));
     await chat.flush();
-    window.history.pushState({}, "", "/w/wsB/b/other");
+    nextGo("/w/wsB/b/other");
     render(<ClientCommandBridge />);
     chat.command("cmd_direct", { type: "apply_filters", query: { q: "x" } }, fresh(5000, { workspaceId: "wsA", canvasId: null }));
     await chat.flush();
@@ -2833,7 +2851,7 @@ describe("the chat store refuses expired, displaced, cancelled and replayed comm
   });
 
   it("refuses a command whose origin names another workspace than the page that started the run", async () => {
-    window.history.replaceState({}, "", "/w/wsA/");
+    nextAt("/w/wsA/");
     const chat = liveChat({ chatPath: "/api/w/wsA/agent/chat" });
     render(<ClientCommandBridge />);
     chat.command("cmd_foreign", { type: "navigate", href: "/b/x" }, fresh(5000, { workspaceId: "wsB", canvasId: null }));
@@ -2854,14 +2872,14 @@ describe("the chat store refuses expired, displaced, cancelled and replayed comm
     };
     window.addEventListener("stash:client-command", onCommand);
     try {
-      window.history.replaceState({}, "", "/canvas/c1");
+      nextAt("/canvas/c1");
       const host = document.createElement("div");
       host.setAttribute("data-testid", "canvas-host");
       host.setAttribute("data-canvas-id", "c1");
       document.body.appendChild(host);
       const chat = liveChat({ scope: { type: "canvas", canvasId: "c1" } });
       render(<ClientCommandBridge />);
-      window.history.pushState({}, "", "/i/it_1");
+      nextGo("/i/it_1");
       mountItem("it_1");
       chat.command("cmd_under_modal", { type: "focus_nodes", ids: [] }, fresh(5000, { workspaceId: "local", canvasId: "c1" }));
       await chat.flush();
@@ -2894,7 +2912,7 @@ describe("the chat store refuses expired, displaced, cancelled and replayed comm
       const chat = liveChat();
       render(<ClientCommandBridge />);
       // The person enters canvas c2 while the library run is going.
-      window.history.pushState({}, "", "/canvas/c2");
+      nextGo("/canvas/c2");
       const host = document.createElement("div");
       host.setAttribute("data-testid", "canvas-host");
       host.setAttribute("data-canvas-id", "c2");
@@ -2906,7 +2924,7 @@ describe("the chat store refuses expired, displaced, cancelled and replayed comm
       expect(postedAcks(chat.f)[0]).toMatchObject({ commandId: "cmd_viewport", ok: false, reason: "workspace_mismatch" });
 
       host.remove();
-      window.history.pushState({}, "", "/");
+      nextGo("/");
       chat.command("cmd_refresh", { type: "activate_action", actionId: "chrome:refresh" }, fresh(5000));
       await chat.flush();
       await vi.waitFor(() => expect(postedAcks(chat.f)).toHaveLength(2));
@@ -2927,15 +2945,15 @@ describe("the chat store refuses expired, displaced, cancelled and replayed comm
     };
     window.addEventListener("stash:client-command", onCommand);
     try {
-      window.history.replaceState({}, "", "/canvas/c1");
+      nextAt("/canvas/c1");
       const chat = liveChat({ scope: { type: "canvas", canvasId: "c1" } });
       chat.command("cmd_queued", { type: "focus_nodes", ids: [] }, fresh(5000, { workspaceId: "local", canvasId: "c1" }));
       await chat.flush();
-      window.history.pushState({}, "", "/canvas/c2");
+      nextGo("/canvas/c2");
       render(<ClientCommandBridge />);
       chat.command("cmd_direct", { type: "set_viewport", x: 0, y: 0 }, fresh(5000, { workspaceId: "local", canvasId: "c1" }));
       await chat.flush();
-      window.history.pushState({}, "", "/canvas/c1");
+      nextGo("/canvas/c1");
       chat.command("cmd_home", { type: "focus_nodes", ids: [] }, fresh(5000, { workspaceId: "local", canvasId: "c1" }));
       await chat.flush();
       await vi.waitFor(() => expect(postedAcks(chat.f)).toHaveLength(3));
@@ -3061,14 +3079,14 @@ describe("end to end through the server bridge", () => {
   });
 
   it("server times out at 100 ms and the bridge mounts at 160 ms: the command never runs, on any canvas", async () => {
-    window.history.replaceState({}, "", "/canvas/c1");
+    nextAt("/canvas/c1");
     const handled = vi.fn();
     window.addEventListener("stash:client-command", handled);
     try {
       const { runId, chat } = wireStream({ type: "canvas", canvasId: "c1" });
       const res = dispatchClientCommand(runId, { type: "focus_nodes", ids: [] }, 100, OWNER);
       await chat.flush();
-      window.history.pushState({}, "", "/canvas/c2");
+      nextGo("/canvas/c2");
       await sleep(160);
       render(<ClientCommandBridge />);
       await vi.waitFor(() => expect(postedAcks(chat.f)).toHaveLength(1));
@@ -3090,7 +3108,7 @@ describe("end to end through the server bridge", () => {
     expect(await expired).toMatchObject({ ok: false, status: "timeout", reason: "expired" });
     expect(navState.push).not.toHaveBeenCalled();
 
-    window.history.replaceState({}, "", "/canvas/c2");
+    nextAt("/canvas/c2");
     const canvas = wireStream({ type: "canvas", canvasId: "c1" });
     const elsewhere = await dispatchClientCommand(canvas.runId, { type: "set_viewport", x: 1, y: 1 }, 2000, OWNER);
     expect(elsewhere).toMatchObject({ ok: false, status: "failed", reason: "workspace_mismatch" });
@@ -3105,4 +3123,262 @@ describe("end to end through the server bridge", () => {
     const late = await outcomes[0]!;
     expect(late).toMatchObject({ ok: true, delivery: "stale" });
   });
+});
+
+/**
+ * Each navigation is the bridge's from its push until Next is seen to commit it, or to commit the view a discard
+ * restored in its place: an address alone proves neither what Next rendered nor which navigation committed. The stand-in
+ * renders each commit's tree (rendered()), so these check content, not only the address.
+ */
+describe("a navigation is owned until Next commits it or its discard", () => {
+  const removeModal = () => document.querySelector('[data-testid="item-modal"]')?.remove();
+  const itemShown = (id: string) => document.querySelector(`[data-testid="item-modal"] [data-item-id="${id}"]`) !== null;
+  /** Every address Next commits from here on. */
+  const commitsFromNow = () => {
+    const hrefs: string[] = [];
+    fake.onRender = (_route, href) => hrefs.push(href);
+    return hrefs;
+  };
+  // A cold route answers in 650 ms; a warm one (prefetched, or visited before) in 150 ms. React may render the view a
+  // discard restores a moment later.
+  const timings = [
+    { route: "cold", delayMs: 650, restoreDelayMs: 0 },
+    { route: "warm", delayMs: 150, restoreDelayMs: 0 },
+    { route: "warm", delayMs: 150, restoreDelayMs: 40 },
+  ];
+
+  it.each(timings)(
+    "Stop after the person goes back to a stateless fragment entry restores the view Next had committed: the slow route never renders there ($route, restore rendered after $restoreDelayMs ms)",
+    async ({ delayMs, restoreDelayMs }) => {
+      ackOk();
+      fake.restoreDelayMs = restoreDelayMs;
+      nextAt("/slow?warmup=1");
+      nextGo("/board");
+      // A fragment link: the entry it makes has no state.
+      window.location.hash = "frag";
+      await sleep(10);
+      expect(await run({ type: "open_item", id: "it_1" }, { router: routerTo({ onLand: () => mountItem("it_1") }) }, "cmd_open")).toMatchObject({ ok: true });
+      const router = nextLikeRouter({ delayMs, onLand: (dest) => !dest.startsWith("/i/") && removeModal() });
+      const stop = new AbortController();
+      cleanups.push(() => stop.abort());
+      const nav = run({ type: "navigate", href: "/slow?new=1" }, { router, navigationWaitMs: 2000, origin: meta({ signal: stop.signal }) }, "cmd_slow");
+      await vi.waitFor(() => expect(router.push).toHaveBeenCalledWith("/slow?new=1"));
+      // The person goes back to the fragment entry. Next ignores it: the item view stays, and so does the push.
+      window.history.back();
+      await vi.waitFor(() => expect(here()).toBe("/board"));
+      await sleep(10);
+      expect(fake.pending()).toBe("/slow?new=1");
+      stop.abort();
+      const out = await nav;
+      expect(out).toMatchObject({ ok: false, delivery: "not_sent", result: { reason: "run_ended" } });
+      expect(out.result).not.toHaveProperty("mayStillLand");
+      expect(router.restores).toHaveBeenCalledWith(null, "", "/board#frag");
+      await sleep(delayMs + 200);
+      // What Next shows is the view it had committed, the item's, at the entry the person is on; never the slow route.
+      expect(fake.pending()).toBeNull();
+      expect(rendered()).toBe("/i/it_1");
+      expect(itemShown("it_1")).toBe(true);
+      expect(here()).toBe("/board");
+      expect(window.location.hash).toBe("#frag");
+    },
+  );
+
+  it.each(timings)(
+    "the same from a search's stateless fragment entry: Stop keeps the Warm results Next had committed, never the Slow ones ($route, restore rendered after $restoreDelayMs ms)",
+    async ({ delayMs, restoreDelayMs }) => {
+      ackOk();
+      fake.restoreDelayMs = restoreDelayMs;
+      nextAt("/search?q=cold");
+      mountSearchPage();
+      window.location.hash = "q";
+      await sleep(10);
+      expect(await run({ type: "navigate", href: "/search?q=warm" }, { router: routerTo() }, "cmd_warm")).toMatchObject({ ok: true });
+      const router = nextLikeRouter({ delayMs });
+      const stop = new AbortController();
+      cleanups.push(() => stop.abort());
+      const nav = run({ type: "navigate", href: "/search?q=slow" }, { router, navigationWaitMs: 2000, origin: meta({ signal: stop.signal }) }, "cmd_slow");
+      await vi.waitFor(() => expect(router.push).toHaveBeenCalledWith("/search?q=slow"));
+      window.history.back();
+      await vi.waitFor(() => expect(here()).toBe("/search?q=cold"));
+      await sleep(10);
+      expect(fake.pending()).toBe("/search?q=slow");
+      stop.abort();
+      const out = await nav;
+      expect(out).toMatchObject({ ok: false, delivery: "not_sent", result: { reason: "run_ended" } });
+      expect(out.result).not.toHaveProperty("mayStillLand");
+      await sleep(delayMs + 200);
+      expect(fake.pending()).toBeNull();
+      expect(rendered()).toBe("/search?q=warm");
+      expect(here()).toBe("/search?q=cold");
+      expect(window.location.hash).toBe("#q");
+    },
+  );
+
+  /** /board#bar, then the agent's /slow?k=again, then the person's Back: Next ignores it and keeps the slow view. */
+  async function slowViewKeptOverFragment() {
+    ackOk();
+    nextAt("/board");
+    window.location.hash = "bar";
+    await sleep(10);
+    expect(await run({ type: "navigate", href: "/slow?k=again" }, { router: routerTo() }, "cmd_first")).toMatchObject({ ok: true });
+    window.history.back();
+    await vi.waitFor(() => expect(window.location.hash).toBe("#bar"));
+    await sleep(10);
+    expect(here()).toBe("/board");
+    expect(rendered()).toBe("/slow?k=again");
+  }
+
+  it("a navigate to the view Next kept while the tab shows a fragment entry is not there until Next commits the new push", async () => {
+    await slowViewKeptOverFragment();
+    const router = nextLikeRouter({ delayMs: 300 });
+    const commits = commitsFromNow();
+    const started = Date.now();
+    const ack = await run({ type: "navigate", href: "/slow?k=again" }, { router, navigationWaitMs: 2000 }, "cmd_again");
+    // Acknowledged only once the browser shows it: the push's own commit, 300 ms later.
+    expect(ack).toMatchObject({ ok: true, result: { navigated: "/slow?k=again", location: "/slow?k=again" } });
+    expect(here()).toBe("/slow?k=again");
+    expect(commits).toEqual(["/slow?k=again"]);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(280);
+  });
+
+  it("Stop right after that navigate discards it: it says so, and the page never lands", async () => {
+    await slowViewKeptOverFragment();
+    const router = nextLikeRouter({ delayMs: 300 });
+    const commits = commitsFromNow();
+    const stop = new AbortController();
+    cleanups.push(() => stop.abort());
+    const nav = run({ type: "navigate", href: "/slow?k=again" }, { router, navigationWaitMs: 2000, origin: meta({ signal: stop.signal }) }, "cmd_again");
+    stop.abort();
+    const out = await nav;
+    expect(out).toMatchObject({ ok: false, delivery: "not_sent", result: { reason: "run_ended" } });
+    expect(out.result).not.toHaveProperty("mayStillLand");
+    await sleep(500);
+    expect(fake.pending()).toBeNull();
+    expect(commits).not.toContain("/slow?k=again");
+    expect(here()).toBe("/board");
+    expect(window.location.hash).toBe("#bar");
+  });
+
+  /** An item view Next still shows over /b/board-1#anchor, a stateless fragment entry the person went back to. */
+  async function itemViewOverFragmentEntry() {
+    ackOk();
+    nextAt("/b/board-1");
+    window.location.hash = "anchor";
+    await sleep(10);
+    expect(await run({ type: "open_item", id: "it_1" }, { router: routerTo({ onLand: () => mountItem("it_1") }) }, "cmd_open")).toMatchObject({ ok: true });
+    window.history.back();
+    await vi.waitFor(() => expect(here()).toBe("/b/board-1"));
+    await sleep(10);
+    expect(itemShown("it_1")).toBe(true);
+  }
+
+  it("Stop during a close that shows the page at the address discards its replace at once, before the close's first check", async () => {
+    await itemViewOverFragmentEntry();
+    // A busy tab: the close's first check waits for a frame (100 ms at most); the page there answers in 80 ms.
+    slowFrames(300);
+    const router = nextLikeRouter({ delayMs: 80, onLand: (dest) => !dest.startsWith("/i/") && removeModal() });
+    const stop = new AbortController();
+    cleanups.push(() => stop.abort());
+    const close = run({ type: "close_modal" }, { router, navigationWaitMs: 2000, origin: meta({ signal: stop.signal }) }, "cmd_close");
+    await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith("/b/board-1#anchor", { scroll: false }));
+    await sleep(40);
+    stop.abort();
+    const out = await close;
+    await sleep(300);
+    // The board never showed: the item view is still the one Next renders.
+    expect(fake.pending()).toBeNull();
+    expect(itemShown("it_1")).toBe(true);
+    expect(rendered()).toBe("/i/it_1");
+    expect(out).toMatchObject({ ok: false, delivery: "not_sent", result: { reason: "run_ended" } });
+    expect(router.restores).toHaveBeenCalledWith(null, "", "/b/board-1#anchor");
+  });
+
+  it("a close whose router.replace throws answers client_error, acknowledged, and changes nothing", async () => {
+    const f = await (async () => {
+      await itemViewOverFragmentEntry();
+      return mockFetch({ "POST /api/agent/client-ack": () => json({ acked: true }) });
+    })();
+    const router = nextLikeRouter({ delayMs: 60 });
+    router.replace.mockImplementation(() => {
+      throw new Error("No router here.");
+    });
+    const out = await run({ type: "close_modal" }, { router }, "cmd_close");
+    expect(out).toMatchObject({ ok: false, delivery: "delivered", error: "No router here.", result: { reason: "client_error" } });
+    expect(postedAcks(f)).toEqual([expect.objectContaining({ commandId: "cmd_close", ok: false, reason: "client_error" })]);
+    expect(itemShown("it_1")).toBe(true);
+    // Nothing is owned: commands run.
+    expect(await run({ type: "navigate", href: "/search?q=Last" }, { router }, "cmd_nav")).toMatchObject({ ok: true, result: { location: "/search?q=Last" } });
+  });
+
+  it.each(["opened over the board", "loaded at the item's address"])(
+    "without the Navigation API, a close after a fragment link never leaves a slow navigation unowned: Stop still discards it (%s)",
+    async (how) => {
+      ackOk();
+      if (how === "opened over the board") {
+        nextAt("/b/board-1");
+        nextGo("/i/it_1");
+      } else nextAt("/i/it_1");
+      mountItem("it_1");
+      window.location.hash = "frag";
+      await sleep(10);
+      const router = nextLikeRouter({ delayMs: 650, backDelayMs: 39, onLand: (dest) => !dest.startsWith("/i/") && removeModal() });
+      const stop = new AbortController();
+      cleanups.push(() => stop.abort());
+      const origin = meta({ signal: stop.signal });
+      const nav = run({ type: "navigate", href: "/slow" }, { router, navigationWaitMs: 2000, origin }, "cmd_slow");
+      await vi.waitFor(() => expect(router.push).toHaveBeenCalledWith("/slow"));
+      const close = run({ type: "close_modal" }, { router, navigationWaitMs: 2000, origin }, "cmd_close");
+      await sleep(100);
+      stop.abort();
+      const [navOut, closeOut] = await Promise.all([nav, close]);
+      await sleep(900);
+      // Nothing the run pushed has landed: the item view and its fragment entry are as the person left them.
+      expect(fake.pending()).toBeNull();
+      expect(here()).toBe("/i/it_1");
+      expect(window.location.hash).toBe("#frag");
+      expect(itemShown("it_1")).toBe(true);
+      expect(rendered()).toBe("/i/it_1");
+      if (how === "opened over the board") {
+        // The close shows the board with a replace, which takes the navigate's place; Stop discards that replace.
+        expect(router.replace).toHaveBeenCalledWith("/b/board-1", { scroll: false });
+        expect(navOut).toMatchObject({ ok: false, result: { reason: "superseded" } });
+        expect(closeOut).toMatchObject({ ok: false, delivery: "not_sent", result: { reason: "run_ended" } });
+      } else {
+        // The close cannot know the page behind, so it did not act: the navigate stays its command's, and Stop discards it.
+        expect(router.replace).not.toHaveBeenCalled();
+        expect(closeOut).toMatchObject({ ok: false, delivery: "delivered", result: { reason: "modal_still_open", backUnverifiable: true } });
+        expect(navOut).toMatchObject({ ok: false, delivery: "not_sent", result: { reason: "run_ended" } });
+        expect(navOut.result).not.toHaveProperty("mayStillLand");
+      }
+      expect(router.back).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["no Navigation API", "the Navigation API"])(
+    "fragment links followed while a close is pending never leave later commands waiting on it (%s)",
+    async (mode) => {
+      ackOk();
+      const api = mode === "the Navigation API" ? fakeNavigationApi(300) : null;
+      nextAt("/b/board-1");
+      nextGo("/i/it_1");
+      mountItem("it_1");
+      fake.onRender = (route) => !route.startsWith("/i/") && removeModal();
+      const router = nextLikeRouter({ delayMs: 300, backDelayMs: 300 });
+      const close = run({ type: "close_modal" }, { router, navigationWaitMs: 2000, origin: stoppedAtEnd() }, "cmd_close");
+      await sleep(30);
+      window.location.hash = "one";
+      window.location.hash = "two";
+      await sleep(10);
+      expect(await close).toMatchObject({ ok: true, result: { closed: true } });
+      if (api) expect(api.traverseTo).toHaveBeenCalledWith("k0");
+      else expect(router.replace).toHaveBeenCalledWith("/b/board-1", { scroll: false });
+      expect(router.back).not.toHaveBeenCalled();
+      expect(here()).toBe("/b/board-1");
+      expect(itemShown("it_1")).toBe(false);
+      expect(await run({ type: "navigate", href: "/search?q=Last" }, { router, navigationWaitMs: 1000 }, "cmd_nav")).toMatchObject({
+        ok: true,
+        result: { location: "/search?q=Last" },
+      });
+    },
+  );
 });
