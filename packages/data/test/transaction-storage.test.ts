@@ -1,5 +1,6 @@
+import { constants } from "node:sqlite";
 import { describe, expect, it } from "vitest";
-import { agentChangeMarks, createBoardWithChange, markAgentChange, readBoardRow } from "../src/index";
+import { TransactionLostError, TransactionRollbackError, agentChangeMarks, createBoardWithChange, markAgentChange, readBoardRow } from "../src/index";
 import { fixtureStore, type FixtureStore } from "./fixture-store";
 
 /**
@@ -76,9 +77,13 @@ describe("a transaction SQLite rolled back by itself (disk full)", () => {
     const s = fixtureStore();
     s.ensureAgentFirstTables();
     room(s, 4);
-    expect(storageError(() => s.transaction(() => {
-      try { s.transaction(() => s.createBoard({ title: "Big", description: big })); } catch { throw new Error("could not make the board"); }
-    }))).toEqual(FULL);
+    const turn = () => { try { s.transaction(() => s.createBoard({ title: "Big", description: big })); } catch { throw new Error("could not make the board"); } };
+    expect(storageError(() => s.transaction(turn))).toEqual(FULL);
+    expect([s.db.isTransaction, boardCount(s)]).toEqual([false, 0]);
+    // A nested level that does so ends with it too, as the level around it sees.
+    let seen: unknown;
+    expect(storageError(() => s.transaction(() => { seen = storageError(() => s.transaction(turn)); }))).toEqual(FULL);
+    expect(seen).toEqual(FULL);
     expect([s.db.isTransaction, boardCount(s)]).toEqual([false, 0]);
   });
 
@@ -93,12 +98,143 @@ describe("a transaction SQLite rolled back by itself (disk full)", () => {
   });
 });
 
-describe("a rollback that fails itself", () => {
-  it("reports the error that got there, not the failed rollback", () => {
+/**
+ * Denies the next `times` rollbacks of one kind through SQLite's authorizer: "transaction" for ROLLBACK, "savepoint"
+ * for ROLLBACK TO. Returns how many denials are left.
+ */
+function denyRollbacks(s: FixtureStore, kind: "transaction" | "savepoint", times: number): () => number {
+  let left = times;
+  s.db.setAuthorizer((action, operation) => {
+    const hit = operation === "ROLLBACK" && action === (kind === "transaction" ? constants.SQLITE_TRANSACTION : constants.SQLITE_SAVEPOINT);
+    if (hit && left > 0) { left--; return constants.SQLITE_DENY; }
+    return constants.SQLITE_OK;
+  });
+  return () => left;
+}
+const marks = (s: FixtureStore, runId = "r_1") => [...agentChangeMarks(s, runId)];
+const caught = (fn: () => unknown): unknown => { try { fn(); } catch (e) { return e; } return undefined; };
+
+describe("a rollback that fails", () => {
+  it("rolls a level back on the second try, so the level around it commits only its own write", () => {
     const s = fixtureStore();
-    // The savepoint is gone, so rolling back to it fails ("no such savepoint").
-    const e = errorOf(() => s.transaction(() => s.transaction(() => { s.db.exec("RELEASE stash_sp_1"); throw new Error("first"); })));
-    expect([e.message, s.db.isTransaction]).toEqual(["first", false]);
+    s.ensureAgentFirstTables();
+    const left = denyRollbacks(s, "savepoint", 1);
+    let inner: unknown;
+    s.transaction(() => {
+      inner = caught(() => s.transaction(() => { markAgentChange(s, "r_1", 1); throw new Error("inner"); }));
+      markAgentChange(s, "r_1", 2);
+    });
+    expect([(inner as Error).message, left(), s.db.isTransaction, marks(s)]).toEqual(["inner", 0, false, [2]]);
+  });
+
+  it("dooms the transaction when a level cannot be rolled back: every level around it ends with that, and nothing commits", () => {
+    const s = fixtureStore();
+    s.ensureAgentFirstTables();
+    denyRollbacks(s, "savepoint", Infinity);
+    let inner: unknown, refused: unknown;
+    const outer = caught(() => s.transaction(() => {
+      inner = caught(() => s.transaction(() => { markAgentChange(s, "r_1", 1); throw new Error("inner"); }));
+      refused = caught(() => markAgentChange(s, "r_1", 2));
+      return "done";
+    }));
+    expect(inner).toBeInstanceOf(TransactionRollbackError);
+    expect([((inner as Error).cause as Error).message, String((inner as TransactionRollbackError).rollbackError)]).toEqual(["inner", expect.stringContaining("not authorized")]);
+    expect([refused, outer]).toEqual([inner, inner]);
+    s.db.setAuthorizer(null);
+    expect([s.db.isTransaction, marks(s)]).toEqual([false, []]);
+  });
+
+  it("rolls a whole transaction back on the second try, leaving none open, and throws the error that got there", () => {
+    const s = fixtureStore();
+    s.ensureAgentFirstTables();
+    const left = denyRollbacks(s, "transaction", 1);
+    const e = caught(() => s.transaction(() => { markAgentChange(s, "r_1", 1); throw new Error("outer"); }));
+    expect([(e as Error).message, left(), s.db.isTransaction, marks(s)]).toEqual(["outer", 0, false, []]);
+  });
+
+  it("reports a transaction it cannot roll back, and rolls it back before anything else runs", () => {
+    const s = fixtureStore();
+    s.ensureAgentFirstTables();
+    denyRollbacks(s, "transaction", Infinity);
+    const e = caught(() => s.transaction(() => { markAgentChange(s, "r_1", 1); throw new Error("outer"); }));
+    expect(e).toBeInstanceOf(TransactionRollbackError);
+    expect(((e as Error).cause as Error).message).toBe("outer");
+    expect(s.db.isTransaction).toBe(true);
+    // Still refused: the next transaction cannot start on top of it, and commits nothing of it.
+    expect(String(caught(() => s.transaction(() => markAgentChange(s, "r_1", 2))))).toContain("not authorized");
+    s.db.setAuthorizer(null);
+    expect([marks(s), s.db.isTransaction]).toEqual([[], false]);
+    s.transaction(() => markAgentChange(s, "r_1", 3));
+    expect(marks(s)).toEqual([3]);
+  });
+
+  it("dooms the transaction when a level's savepoint is gone, and keeps the error that got there as the cause", () => {
+    const s = fixtureStore();
+    const e = caught(() => s.transaction(() => s.transaction(() => { s.db.exec("RELEASE stash_sp_1"); throw new Error("first"); })));
+    expect(e).toBeInstanceOf(TransactionRollbackError);
+    expect([((e as Error).cause as Error).message, String((e as TransactionRollbackError).rollbackError), s.db.isTransaction])
+      .toEqual(["first", expect.stringContaining("no such savepoint"), false]);
+  });
+});
+
+describe("a transaction SQLite rolled back while the code inside caught the error", () => {
+  /** Room for nothing more: a 128 KiB blob fills the database, and SQLite rolls the transaction back (Devin's case). */
+  const full = (s: FixtureStore) => { s.ensureAgentFirstTables(); s.db.exec("CREATE TABLE blobs(b BLOB)"); room(s, 0); };
+  const blob = (s: FixtureStore) => s.db.prepare("INSERT INTO blobs VALUES (zeroblob(131072))").run();
+
+  it("refuses the next store write with a lost-transaction error, commits nothing, and the retry commits once there is room", () => {
+    const s = fixtureStore();
+    full(s);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      let swallowed: unknown;
+      const e = caught(() => s.transaction(() => {
+        markAgentChange(s, "r_1", 1);
+        swallowed = caught(() => blob(s));
+        markAgentChange(s, "r_1", 2);
+      }));
+      expect([(swallowed as { errcode?: number }).errcode, e instanceof TransactionLostError, (e as TransactionLostError).code]).toEqual([13, true, "ERR_STASH_TRANSACTION_LOST"]);
+      expect([s.db.isTransaction, marks(s)]).toEqual([false, []]);
+    }
+    noLimit(s);
+    s.transaction(() => { markAgentChange(s, "r_1", 1); blob(s); markAgentChange(s, "r_1", 2); });
+    expect(marks(s)).toEqual([1, 2]);
+  });
+
+  it("notices it when the callback returns, at the outer level and at a nested one", () => {
+    for (const nested of [false, true]) {
+      const s = fixtureStore();
+      full(s);
+      const swallow = () => { caught(() => blob(s)); return "returned"; };
+      const e = caught(() => s.transaction(() => { markAgentChange(s, "r_1", 1); return nested ? s.transaction(swallow) : swallow(); }));
+      expect([e instanceof TransactionLostError, s.db.isTransaction, marks(s)]).toEqual([true, false, []]);
+    }
+  });
+
+  it("makes no lazily created table after the loss", () => {
+    const s = fixtureStore(), has = () => s.db.prepare("SELECT name FROM sqlite_master WHERE name='agent_change_marks'").get() !== undefined;
+    s.db.exec("CREATE TABLE blobs(b BLOB)");
+    room(s, 40);
+    const e = caught(() => s.transaction(() => { caught(() => s.db.prepare("INSERT INTO blobs VALUES (zeroblob(2000000))").run()); markAgentChange(s, "r_1", 1); }));
+    expect([e instanceof TransactionLostError, s.db.isTransaction, has()]).toEqual([true, false, false]);
+  });
+
+  it("keeps a trigger's RAISE(ROLLBACK) through a store read as the error every later step ends with", () => {
+    const s = fixtureStore();
+    s.ensureAgentFirstTables();
+    s.db.exec("CREATE TABLE notes(workspace_id TEXT, text TEXT)");
+    s.db.exec("CREATE TEMP TRIGGER boom BEFORE INSERT ON notes WHEN NEW.text = 'boom' BEGIN SELECT RAISE(ROLLBACK, 'boom'); END");
+    let raised: unknown, read: unknown, listed: unknown;
+    const e = caught(() => s.transaction(() => {
+      markAgentChange(s, "r_1", 1);
+      raised = caught(() => s.prepare("INSERT INTO notes VALUES (:workspace, ?) RETURNING text").get("boom"));
+      read = caught(() => agentChangeMarks(s, "r_1"));
+      listed = caught(() => s.prepare("SELECT text FROM notes WHERE workspace_id=:workspace").all());
+      markAgentChange(s, "r_1", 2);
+    }));
+    expect((raised as Error).message).toBe("boom");
+    // Checked out here: inside, a failed expectation would itself end with the error that doomed the transaction.
+    expect([read, listed, e]).toEqual([raised, raised, raised]);
+    expect([s.db.isTransaction, marks(s), s.db.prepare("SELECT COUNT(*) AS n FROM notes").get()!.n]).toEqual([false, [], 0]);
   });
 });
 
