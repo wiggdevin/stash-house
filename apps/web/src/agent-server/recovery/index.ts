@@ -179,8 +179,11 @@ export function recoverInterruptedRuns(now = Date.now(), read: (path: string) =>
       continue;
     }
     // Never inside a store transaction someone else opened: if it rolled back, the receipt would go with it while the
-    // journal was already deleted. The pass waits for a later chat instead.
-    if (getStore({ workspaceId: h.workspaceId, userId: h.userId }).inTransaction) { later(h.runId); continue; }
+    // journal was already deleted. The pass waits for a later chat instead. A store that cannot be opened fails the
+    // attempt below, as before.
+    let held = false;
+    try { held = getStore({ workspaceId: h.workspaceId, userId: h.userId }).inTransaction; } catch { /* the attempt meets it */ }
+    if (held) { later(h.runId); continue; }
     try {
       // The whole journal is checked before anything is done for it, the orphan stop included.
       checkRun(state);
