@@ -5,6 +5,7 @@ import {
   restoreRemovedNodes,
   setBounds, setGroup, setLocked, setParent,
 } from "@stash/doc";
+import type { OpOrigin } from "@stash/doc";
 import { basisNamedBy, type SyncServerHandle } from "../src/server";
 import { createHarness, pause, readStoredDoc, setDefaultOrigins, settled, until } from "./harness";
 
@@ -395,9 +396,9 @@ describe("sync server refits a group whose merged box misses its members", { tim
 
 // Review of 268742e: a person's ordinary Undo of adding a member writes nothing that points at the size another person
 // set since (Yjs Undo does not write the canvas meta), so the server took that size as unseen and refit the group, which
-// main never does. An Undo or Redo through createUndoManager (the canvas page's) now names the state it is taken on, and
-// a change to a group's own box is never by itself a reason to refit that group. The second rule is what keeps the size
-// for a page from before this change, whose plain Y.UndoManager names nothing.
+// main never does. An Undo or Redo through createUndoManager (the canvas page's) now names the state it is taken on. Since
+// the review of e44987f each case also checks the size against the single-client sequence (singleClient, below): an
+// Undo that changes only which members a group has writes no fit there, so the size stays on an older page too.
 type Page = "this page" | "an older page";
 const undoOn = (d: Y.Doc, page: Page): Y.UndoManager => page === "this page"
   ? createUndoManager(d, U)
@@ -424,6 +425,8 @@ async function widthsAfter(s: SyncServerHandle, name: string, g: string, docs: Y
 
 describe("review of 268742e: an ordinary Undo keeps a size another person set", { timeout: 70_000 }, () => {
   it.each([[1300, "this page"], [50, "this page"], [1300, "an older page"], [50, "an older page"]] as const)("keeps %i through a person's Undo and Redo of adding a member (%s)", async (size, page) => {
+    const steps: Step[] = [["B", (d, n, o) => setGroup(d, [n.y!], n.g, o)], ["A", (d, n, o) => setBounds(d, n.g, { width: size }, o)], ["B", "undo"]];
+    expect([singleClient(xyz, steps), singleClient(xyz, [...steps, ["B", "redo"]])]).toEqual([size, size]);
     const dbPath = h.tempDb(), canvasId = `undo-hand-${size}-${page.split(" ")[0]}`;
     const s = await h.start({ dbPath }), t = await addedByB(s, canvasId, page);
     setBounds(t.a.doc, t.g, { width: size }, U);
@@ -443,17 +446,18 @@ describe("review of 268742e: an ordinary Undo keeps a size another person set", 
     expect(node(fresh.doc, t.y)?.parentId).toBe(t.g);
   });
 
-  // The same with a member move before the size: the move is a change to the group's members, so only the state an
-  // Undo names shows the server that B had it. An older page names none, so the server fits the group there (1326),
-  // as it did before; every peer and the store agree on that box.
+  // The same with a member move before the size: only the state an Undo names shows the server that B had the move. An
+  // older page names none. The server fit the group there (1326) until the review of e44987f; on a single client the
+  // Undo of an add writes no fit, so the size stays, and the server now keeps it for both pages.
   it.each([[1300, "this page"], [50, "this page"], [1300, "an older page"], [50, "an older page"]] as const)("after a member move and a size of %i, a person's Undo of adding a member keeps what they saw (%s)", async (size, page) => {
+    const want = singleClient(xyz, [["B", (d, n, o) => setGroup(d, [n.y!], n.g, o)], ["A", (d, n, o) => moveBy(d, [n.x!], 10, 0, o)], ["A", (d, n, o) => setBounds(d, n.g, { width: size }, o)], ["B", "undo"]]);
+    expect(want).toBe(size);
     const s = await h.start(), t = await addedByB(s, `undo-moved-hand-${size}-${page.split(" ")[0]}`, page);
     moveBy(t.a.doc, [t.x], 10, 0, U);
     setBounds(t.a.doc, t.g, { width: size }, U);
     await until(() => settled(t.a.provider) && node(t.b.doc, t.x)?.left === 10 && width(t.b.doc, t.g) === size, "the move and the size at B");
     expect(t.undo.undo()).not.toBeNull();
     expect(width(t.b.doc, t.g)).toBe(size);
-    const want = page === "this page" ? size : 1326;
     expect(await widthsAfter(s, t.name, t.g, [t.a.doc, t.b.doc], "the undo stored")).toEqual({ live: want, stored: want, peers: [want, want] });
   });
 
@@ -504,5 +508,124 @@ describe("review of 268742e: an ordinary Undo keeps a size another person set", 
     expect(status).toBe("restored");
     expect(person.doc.getMap("meta").has(RESTORE_BASIS_KEY)).toBe(false);
     expect(await widthsAfter(s, name, g, [a.doc, person.doc, other.doc], "the undo stored")).toEqual({ live: 1326, stored: 1326, peers: [1326, 1326, 1326] });
+  });
+});
+
+// Review of e44987f: the stored group size must equal what packages/doc's own operations give when the same edits run
+// one after another on a single client, hand sizing included. Each case below computes that reference first (person A
+// and person B as two origins of one document, B's Undo and Redo through createUndoManager), then runs the two people
+// through the sync server and compares the server, its store and every peer with it. For edits made at once, the
+// reference runs them in the order the server receives them.
+type Who = "A" | "B";
+type Nodes = Record<string, string> & { g: string };
+type Build = (d: Y.Doc, o: OpOrigin) => Nodes;
+type Op = (d: Y.Doc, n: Nodes, o: OpOrigin) => unknown;
+type Step = [Who, Op | "undo" | "redo"];
+const A2 = "agent:other" as const;
+/** G's width after `steps` on one document: the canvas built by A, then each step as its person (B's Undo and Redo through createUndoManager). */
+function singleClient(build: Build, steps: Step[]): number {
+  const d = client(1), n = build(d, A2), undo = createUndoManager(d, U);
+  for (const [who, e] of steps) {
+    if (e === "undo" || e === "redo") { expect(who).toBe("B"); expect(e === "undo" ? undo.undo() : undo.redo()).not.toBeNull(); }
+    else e(d, n, who === "B" ? U : A2);
+    undo.stopCapturing();
+  }
+  undo.destroy();
+  return width(d, n.g) as number;
+}
+/** Items placed at `at` (0, 0 and so on along x), the first `inGroup` of them grouped as G. */
+const row = (names: string, at: number[], inGroup: number): Build => (d, o) => {
+  const n: Record<string, string> = {};
+  at.forEach((left, i) => { n[names[i]!] = ops.placeItem(d, { itemId: names[i]!, itemKind: "image", x: left, y: 0 }, o); });
+  n.g = groupNodes(d, [...names.slice(0, inGroup)].map((k) => n[k]!), "G", o);
+  return n as Nodes;
+};
+/** The width at the server, in its store and at every peer once each holds what the others sent (and the server's own write, if any). */
+async function converged(s: SyncServerHandle, name: string, g: string, docs: Y.Doc[], what: string) {
+  await until(() => docs.every((d) => holds(s, name, d)), what);
+  await pause(300);
+  const live = width(liveDoc(s, name)!, g);
+  await until(() => docs.every((d) => width(d, g) === live), "every peer at the server's width").catch(() => undefined);
+  return { live, stored: readStoredDoc(s.db, name, (d) => width(d, g)), peers: docs.map((d) => width(d, g)) };
+}
+const all = (want: number, peers: number) => ({ live: want, stored: want, peers: Array<number>(peers).fill(want) });
+
+/**
+ * One person online (a provider), the other offline (a copy of the canvas). The online edit is stored first, then the
+ * offline person reconnects. `wins`: whose box keys Yjs keeps where both wrote one (the higher client id).
+ */
+async function onlineThenOffline(s: SyncServerHandle, canvasId: string, build: Build, online: [Who, Op], offline: [Who, Op], wins: "offline" | "online") {
+  const name = canvasDocName("personal", canvasId), [onId, offId] = wins === "offline" ? [70, 71] : [71, 70];
+  const on = await h.synced(s.port, canvasId, { doc: client(onId) }), n = build(on.doc, U);
+  await until(() => settled(on.provider) && holds(s, name, on.doc), "the canvas stored");
+  const off = client(offId, on.doc);
+  offline[1](off, n, U);
+  online[1](on.doc, n, U);
+  await until(() => settled(on.provider) && holds(s, name, on.doc), "the online edit stored");
+  const p = await deliver(s, canvasId, off);
+  h.track(() => p.provider.destroy());
+  return { name, n, docs: [on.doc, off] };
+}
+type Race = { title: string; build: Build; online: [Who, Op]; offline: [Who, Op] };
+const xzy = row("xzy", [0, 1000, 5000], 3), xz = row("xz", [0, 1000], 2), xzw = row("xzw", [0, 1000, 3000], 2), xyz = row("xzy", [0, 1000, 500], 2);
+const RACES_J: Race[] = [
+  // Blocker 1: B offline moves X to -4000; A removes Y, or takes it out of the group.
+  { title: "B offline moves X to -4000, A removes Y", build: xzy, online: ["A", (d, n, o) => ops.deleteNodes(d, [n.y!], o)], offline: ["B", (d, n, o) => moveBy(d, [n.x!], -4000, 0, o)] },
+  { title: "B offline moves X to -4000, A takes Y out of the group", build: xzy, online: ["A", (d, n, o) => setGroup(d, [n.y!], null, o)], offline: ["B", (d, n, o) => moveBy(d, [n.x!], -4000, 0, o)] },
+  { title: "A offline removes Y, B moves X to -4000", build: xzy, online: ["B", (d, n, o) => moveBy(d, [n.x!], -4000, 0, o)], offline: ["A", (d, n, o) => ops.deleteNodes(d, [n.y!], o)] },
+  // Concurrent moves.
+  { title: "B offline moves Z to 3000, A moves X to -1000", build: xz, online: ["A", (d, n, o) => moveBy(d, [n.x!], -1000, 0, o)], offline: ["B", (d, n, o) => moveBy(d, [n.z!], 2000, 0, o)] },
+  // Offline adds.
+  { title: "B offline adds W at 3000, A moves X to -1000", build: xzw, online: ["A", (d, n, o) => moveBy(d, [n.x!], -1000, 0, o)], offline: ["B", (d, n, o) => setGroup(d, [n.w!], n.g, o)] },
+  { title: "B offline places a new item at 3000 in the group, A moves X to -1000", build: xz, online: ["A", (d, n, o) => moveBy(d, [n.x!], -1000, 0, o)], offline: ["B", (d, n, o) => setGroup(d, [ops.placeItem(d, { itemId: "w", itemKind: "image", x: 3000, y: 0 }, o)], n.g, o)] },
+  { title: "B offline adds W at 3000, A sizes the group to 1300 by hand", build: xzw, online: ["A", (d, n, o) => setBounds(d, n.g, { width: 1300 }, o)], offline: ["B", (d, n, o) => setGroup(d, [n.w!], n.g, o)] },
+  { title: "B offline adds W at 3000, A sizes the group to 50 by hand", build: xzw, online: ["A", (d, n, o) => setBounds(d, n.g, { width: 50 }, o)], offline: ["B", (d, n, o) => setGroup(d, [n.w!], n.g, o)] },
+];
+
+describe("review of e44987f: the stored size equals the single-client sequence", { timeout: 70_000 }, () => {
+  it("references: the cases of the review give the sizes it names", () => {
+    expect(singleClient(xzy, [["A", RACES_J[0]!.online[1]], ["B", RACES_J[0]!.offline[1]]])).toBe(5336);
+    const bx = (dx: number): Op => (d, n, o) => moveBy(d, [n.x!], dx, 0, o), az: Op = (d, n, o) => moveBy(d, [n.z!], 1000, 0, o);
+    expect(singleClient(xz, [["B", bx(500)], ["A", az], ["B", "undo"]])).toBe(2336);
+    expect(singleClient(xz, [["B", bx(500)], ["A", az], ["B", "undo"], ["B", "redo"]])).toBe(1836);
+    expect(singleClient(xz, [["B", bx(-500)], ["A", az], ["B", "undo"]])).toBe(2336);
+    expect(singleClient(xz, [["B", bx(-500)], ["A", az], ["B", "undo"], ["B", "redo"]])).toBe(2836);
+  });
+
+  it.each(RACES_J.flatMap((r) => (["offline", "online"] as const).map((wins) => [r.title, wins, r] as const)))("%s (the %s box wins the merge)", async (title, wins, r) => {
+    const want = singleClient(r.build, [r.online, r.offline]);
+    const s = await h.start(), t = await onlineThenOffline(s, `j-${RACES_J.indexOf(r)}-${wins}`, r.build, r.online, r.offline, wins);
+    expect(await converged(s, t.name, t.n.g, t.docs, "both edits stored"), title).toEqual(all(want, 2));
+  });
+
+  // Blocker 2: B moves X to -500, A then moves Z to 2000 (B receives the fit), B undoes its move, then redoes it. "At once":
+  // A moves Z before B's move reaches it, so the server fits the merge and B receives that fit.
+  it.each((["this page", "an older page"] as const).flatMap((page) => (["after", "at once"] as const).flatMap((when) => [500, -500].map((dx) => [dx, page, when] as const))))("B's Undo and Redo of moving X by %i after A's move (%s, A's move %s B's)", async (dx, page, when) => {
+    const bx: Op = (d, n, o) => moveBy(d, [n.x!], dx, 0, o), az: Op = (d, n, o) => moveBy(d, [n.z!], 1000, 0, o);
+    const undone = singleClient(xz, [["B", bx], ["A", az], ["B", "undo"]]), redone = singleClient(xz, [["B", bx], ["A", az], ["B", "undo"], ["B", "redo"]]);
+    const s = await h.start(), canvasId = `j-undo-${dx}-${page.split(" ")[0]}-${when.split(" ")[0]}`, name = canvasDocName("personal", canvasId);
+    const a = await h.synced(s.port, canvasId, { doc: client(70) }), n = xz(a.doc, U);
+    await until(() => settled(a.provider) && holds(s, name, a.doc), "the group stored");
+    const b = await h.synced(s.port, canvasId, { doc: client(71) }), undo = undoOn(b.doc, page);
+    h.track(() => undo.destroy());
+    if (when === "at once") {
+      const offA = client(72, a.doc);
+      bx(b.doc, n, U);
+      await until(() => settled(b.provider) && holds(s, name, b.doc), "B's move stored");
+      az(offA, n, U);
+      const pa = await deliver(s, canvasId, offA);
+      h.track(() => pa.provider.destroy());
+    } else {
+      bx(b.doc, n, U);
+      await until(() => settled(b.provider) && node(a.doc, n.x!)?.left === dx, "B's move at A");
+      az(a.doc, n, U);
+    }
+    await until(() => node(b.doc, n.z!)?.left === 2000 && holds(s, name, b.doc), "A's move at B");
+    await pause(300);
+    expect(width(b.doc, n.g)).toBe(width(liveDoc(s, name)!, n.g));
+    expect(undo.undo()).not.toBeNull();
+    expect(await converged(s, name, n.g, [a.doc, b.doc], "the undo stored")).toEqual(all(undone, 2));
+    expect(undo.redo()).not.toBeNull();
+    expect(await converged(s, name, n.g, [a.doc, b.doc], "the redo stored")).toEqual(all(redone, 2));
   });
 });
