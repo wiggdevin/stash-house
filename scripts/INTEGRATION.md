@@ -1,0 +1,37 @@
+# First wave integration (#3–#11)
+
+Branch `integ/wave1`, cut from `origin/main` at `c6e5dcf`. Each PR head was merged with
+`git merge --no-ff` in landing order. The merge commits carry conventional messages; their
+trees are the ones `git merge` produced.
+
+| Order | PR | Branch | Head merged | Merge commit |
+|---|---|---|---|---|
+| 1 | #11 | claude/project-thread-n8ixpn | a50beea5996618f5d92fd838f8448b08a9d42553 | 8b9d014 |
+| 2 | #6 | claude/project-thread-wdotrn | 49f547ddd97b5804b057cc22692f487319041fbd | 102dfe8 |
+| 3 | #5 | claude/project-thread-3ffh4q | 6964a009a23752cc6dad799e66eb8d420b31864e | 3742aa3 |
+| 4 | #7 | claude/project-thread-3w17eq | e7ee25dec9d629a6ce30bb40284cfa044a4ac736 | a1c4c6c |
+| 5 | #4 | claude/project-thread-w5xzfl | 9ea08769e8513d7a86bc4bed1d3b5b40e363e196 | 5178c65 |
+| 6 | #10 | claude/project-thread-8y1y60 | 30681d85855b6688695b1f7364b16a59439f1833 | 94aa88e |
+| 7 | #8 | claude/project-thread-0wg9io | 3d89a65cfa595d655a47f4b0c495713307817aed | 1f7b777 |
+| 8 | #9 | claude/project-thread-cjot9g | a1b7a0994e0d9c5c49aa749737c6cb39a834e230 | 370db5d |
+| 9 | #3 | t3/research-visual-results-ui | 1f05d2c3374d8c794c8ea9eb9c744b5e0fe4cf8c | fedacf8 |
+
+## Conflict resolutions
+
+None. All nine merges applied cleanly. No file needed a hand resolution, and the merged
+tree typechecked and passed `tools/check-public.sh` before any integrator change.
+
+## Integrator changes after the merges
+
+Each change is its own commit on top of `fedacf8`, with a regression test where it fixes
+behaviour:
+
+- Regression tests for review findings: the offline Undo of a hand-set size across a
+  membership change (sync), and research_web plus save_web_asset through the real route (agent).
+- Upload cleanup keeps the original error when an upload cannot be removed (web).
+- A run ended by a server restart is counted as killed in telemetry (data).
+- A patch that replaces an item's media drops its recorded content hash (data).
+- `NODE_ITEM_BINDINGS` is exported from `@stash/doc` and read by agent undo (doc).
+- Research results in the agent UI are read with the shared result schema (agent-ui).
+- The deprecated `recordAgentChange` is removed (api).
+- `architecture/agent-research.md` describes the research route.
