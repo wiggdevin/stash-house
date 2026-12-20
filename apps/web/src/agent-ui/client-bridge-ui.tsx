@@ -665,6 +665,8 @@ function watchHistoryWrite(inner: History["pushState"], pushes: boolean): Histor
  * outside Next's patch, as soon as it can (see watchPage), and from then on sees each write as it was made.
  */
 function noteHistoryWrite(data: unknown, before: unknown, pushes: boolean, from: string, write: HistoryWrite): void {
+  const popstate = watchingPage ? popstateNotSeen() : null;
+  if (popstate !== null) notePopstate(popstate);
   const marked = isRecord(data) && data[NEXT_MARK] === true;
   if (marked && write.marked) {
     if (ownWrites.has(data) || data === lastCommitData) return;
@@ -767,7 +769,23 @@ function hrefAt(href: string, target: URL): boolean {
  * which Next ignores: following such a link, or a traversal to such an entry, even one on another route. It leaves
  * Next's view and its pending navigation as they were.
  */
+/** Popstates already taken in: one can be taken in early, by a history write made while it is dispatched. */
+const seenPopstates = new WeakSet<Event>();
+
+/**
+ * The popstate being dispatched, when the bridge has not taken it in yet. Listeners on window run in the order added,
+ * capture or not, so Next's (added when it hydrated) runs before the bridge's, and React 19 commits a transition
+ * started during a popstate at once: Next's restore of a traversed entry writes history before the bridge's listener
+ * runs. Taking that popstate in first keeps the order the bridge reads them in: the popstate, then its restore.
+ */
+function popstateNotSeen(): Event | null {
+  const current = (window as { event?: Event }).event;
+  return current !== undefined && current.type === "popstate" && !seenPopstates.has(current) ? current : null;
+}
+
 function notePopstate(event: Event): void {
+  if (seenPopstates.has(event)) return;
+  seenPopstates.add(event);
   const state = (event as PopStateEvent).state as unknown;
   traversal?.onPopstate(state);
   if (state === null || state === undefined) return;

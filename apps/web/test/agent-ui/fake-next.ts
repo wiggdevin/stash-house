@@ -15,6 +15,9 @@ import { vi, type Mock } from "vitest";
  *   pending. At an entry without state (one a fragment link made) it keeps the tree of Next's newest state: with a
  *   navigation pending, that is the pending one, which then renders, when its data arrives, under the restored address.
  *   The restore commits a moment later (`restoreDelayMs`, by default the next task), as React renders it.
+ * - With `syncTraversalRestore`, a traversal's restore commits inside Next's own popstate listener, before any
+ *   listener the page adds later: React 19 renders a transition started during a popstate event at once (as it does in
+ *   a real browser, where Next's listener is registered first and listeners on window run in the order added).
  * - A restore rebuilds the tree it commits, as Next does (its restore reducer and the traversal rebuild parts of the
  *   tree): the view is the same, but its tree is a new one, never seen before. Only a navigation commits a tree whose
  *   route can be read from the address it commits at.
@@ -40,6 +43,8 @@ export interface FakeNext {
   onRender: ((route: string, href: string) => void) | null;
   /** How long Next takes to commit a restore. */
   restoreDelayMs: number;
+  /** A traversal's restore commits inside Next's popstate listener, as React 19 renders it in a real browser. */
+  syncTraversalRestore: boolean;
   /** Runs first on every popstate (see above). */
   beforePopstate: ((event: PopStateEvent) => void) | null;
   uninstall(): void;
@@ -119,7 +124,7 @@ export function installFakeNext(at = "/"): FakeNext {
   };
 
   /** ACTION_RESTORE: the tree in the state given, or else the newest state's (a pending navigation's, if any). */
-  const restore = (href: string, internals: Internals | null, preserve: boolean) => {
+  const restore = (href: string, internals: Internals | null, preserve: boolean, sync = false) => {
     if (internals === null && pending !== null) {
       pending.href = href;
       pending.kind = "replace";
@@ -128,6 +133,7 @@ export function installFakeNext(at = "/"): FakeNext {
     dropPending();
     const tree = rebuild(internals?.tree ?? view);
     dropRestore();
+    if (sync) return write(href, "replace", tree, preserve);
     restoring = later(() => {
       restoring = null;
       write(href, "replace", tree, preserve);
@@ -155,13 +161,22 @@ export function installFakeNext(at = "/"): FakeNext {
       return original(copied, unused, url);
     };
 
-  const beforePopState = (event: PopStateEvent) => fake.beforePopstate?.(event);
-  const onPopState = (event: PopStateEvent) => {
+  const traversed = (event: PopStateEvent) => {
     const state: unknown = event.state;
     if (state === null || state === undefined) return;
     if (!(state as Record<string, unknown>).__NA) return;
-    restore(locationHref(), internalsOf(state), true);
+    restore(locationHref(), internalsOf(state), true, fake.syncTraversalRestore);
     fake.onTraverse?.();
+  };
+  // Chromium runs listeners on window in the order added, capture or not, so Next's (added at hydration) runs before
+  // the bridge's; jsdom runs capture listeners first. The synchronous form therefore restores from this capture
+  // listener, added before the bridge's.
+  const beforePopState = (event: PopStateEvent) => {
+    fake.beforePopstate?.(event);
+    if (fake.syncTraversalRestore) traversed(event);
+  };
+  const onPopState = (event: PopStateEvent) => {
+    if (!fake.syncTraversalRestore) traversed(event);
   };
 
   const fake: FakeNext = {
@@ -187,6 +202,7 @@ export function installFakeNext(at = "/"): FakeNext {
     onTraverse: null,
     onRender: null,
     restoreDelayMs: 0,
+    syncTraversalRestore: false,
     beforePopstate: null,
     uninstall() {
       for (const timer of timers) clearTimeout(timer);
