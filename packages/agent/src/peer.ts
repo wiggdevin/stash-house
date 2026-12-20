@@ -34,10 +34,18 @@ class CanvasProvider extends HocuspocusProvider {
   override send(message: ConstructableOutgoingMessage, args: unknown): void { if (this.socketOpen) super.send(message, args); }
   override documentUpdateHandler(update: Uint8Array, origin: unknown, _doc?: Y.Doc, tr?: Y.Transaction): void {
     if (!this.isAuthenticated || !this.socketOpen) return;
-    // a change of this peer that deletes anything, a removal among them, is sent right after the state it was made on
-    if (origin !== this && tr && tr.deleteSet.clients.size) this.sendStateless(exactBase(Y.encodeStateVector(tr.beforeState)));
+    // a change of this peer that removes a canvas entry is sent right after the state it was made on
+    if (origin !== this && tr && removesEntry(tr)) this.sendStateless(exactBase(Y.encodeStateVector(tr.beforeState)));
     super.documentUpdateHandler(update, origin);
   }
+}
+/** Whether a transaction deletes an entry of artboards or sections (a node or group, or a value set over one). */
+function removesEntry(tr: Y.Transaction): boolean {
+  if (!tr.deleteSet.clients.size) return false;
+  const roots = new Set([tr.doc.share.get("artboards"), tr.doc.share.get("sections")]);
+  let found = false;
+  Y.iterateDeletedStructs(tr, tr.deleteSet, (s) => { if (!found && s instanceof Y.Item && s.parentSub !== null && roots.has(s.parent as never)) found = true; });
+  return found;
 }
 class ObserveProvider extends CanvasProvider { override documentUpdateHandler(): void {} }
 

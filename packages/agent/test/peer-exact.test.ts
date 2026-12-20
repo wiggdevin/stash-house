@@ -19,6 +19,8 @@ class MockSocket extends EventTarget {
   static readonly sockets: MockSocket[] = [];
   readyState = 0;
   readonly updates: { type: number; update: Uint8Array }[] = [];
+  /** Every stateless payload and update message, in the order sent. */
+  readonly sent: ({ stateless: string } | { update: Uint8Array })[] = [];
   syncRequested = false;
   constructor(url: string) {
     super();
@@ -27,6 +29,12 @@ class MockSocket extends EventTarget {
     queueMicrotask(() => { this.readyState = MockSocket.OPEN; this.dispatchEvent(new Event("open")); });
   }
   send(frame: Uint8Array) {
+    if (frame[header.length] === MessageType.Stateless) {
+      let offset = header.length + 1, length = 0, shift = 0;
+      for (;;) { const b = frame[offset++]!; length |= (b & 0x7f) << shift; shift += 7; if (!(b & 0x80)) break; }
+      this.sent.push({ stateless: new TextDecoder().decode(frame.subarray(offset, offset + length)) });
+      return;
+    }
     if (frame[header.length] !== MessageType.Sync) return;
     const type = frame[header.length + 1]!;
     if (type === messageYjsSyncStep1) this.syncRequested = true;
@@ -34,6 +42,7 @@ class MockSocket extends EventTarget {
       let offset = header.length + 2;
       while (frame[offset++]! & 0x80) {}
       this.updates.push({ type, update: frame.subarray(offset) });
+      if (type === messageYjsUpdate) this.sent.push({ update: frame.subarray(offset) });
     }
   }
   close() { this.readyState = 3; queueMicrotask(() => this.dispatchEvent(new CloseEvent("close", { code: 1006 }))); }
@@ -144,3 +153,35 @@ async function openPeerSocket(index: number, server: Y.Doc): Promise<MockSocket>
   socket.handshake(server);
   return socket;
 }
+
+it("sends the state each change that removes a canvas entry was made on right before it, and nothing extra before other changes", async () => {
+  vi.stubGlobal("WebSocket", MockSocket);
+  const server = new Y.Doc(), a = ops.placeItem(server, { itemId: "a", itemKind: "image", x: 0, y: 0 }, LOCAL);
+  const b = ops.placeItem(server, { itemId: "b", itemKind: "image", x: 600, y: 0 }, LOCAL);
+  const peer = await openPeer(server, 0);
+  try {
+    const socket = MockSocket.sockets[0]!, base = (sv: Uint8Array) => ({ stateless: "stash_exact_base:" + Buffer.from(sv).toString("base64") });
+    const kinds = () => socket.sent.map((m) => ("stateless" in m ? "base" : "update"));
+
+    // an exact removal: its base is the copy's state when the removal was made, sent first
+    socket.sent.length = 0;
+    const before = Y.encodeStateVector(peer.doc), removal = removalOf(peer.doc, a);
+    peer.applyExact(peer.doc, removal, "agent:test");
+    expect(socket.sent[0]).toEqual(base(before));
+    expect(kinds()).toEqual(["base", "update"]);
+
+    // a placement or a move removes no canvas entry: it goes alone
+    for (const change of [() => ops.placeItem(peer.doc, { itemId: "c", itemKind: "image", x: 1200, y: 0 }, "agent:test"), () => ops.moveNodes(peer.doc, [b], 10, 0, "agent:test")]) {
+      socket.sent.length = 0;
+      change();
+      expect(kinds()).toEqual(["update"]);
+    }
+
+    // any other change that removes an entry, such as an ordinary removal, carries its base too
+    socket.sent.length = 0;
+    const at = Y.encodeStateVector(peer.doc);
+    remove(peer.doc, [b], "agent:test");
+    expect(socket.sent[0]).toEqual(base(at));
+    expect(kinds()).toEqual(["base", "update"]);
+  } finally { peer.close(); server.destroy(); }
+});
