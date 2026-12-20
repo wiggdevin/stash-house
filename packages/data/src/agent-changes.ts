@@ -628,6 +628,17 @@ interface Plan {
 }
 
 const CONFLICT_MAX = 200;
+/**
+ * The longest conflict message UndoConflictSchema takes. Messages name ids and keys of any length (up to three at a
+ * time), so each is cut to fit when it is made, ending in an ellipsis; the conflict's entity, id and code stay whole
+ * (review of a50beea, W2).
+ */
+const MESSAGE_MAX = 500;
+const clip = (message: string): string => {
+  if (message.length <= MESSAGE_MAX) return message;
+  const cut = message.slice(0, MESSAGE_MAX - 1);
+  return `${/[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut}\u2026`;
+};
 const USER_ITEM_ID = /^u_[0-9a-f]{32}$/;
 const label: Record<RowEntity, string> = { board: "board", item: "item", save: "save", membership: "kit membership", pick: "canvas pick", chrome: "toolbar config" };
 
@@ -705,8 +716,8 @@ const tagged = (tags: readonly string[]) => (kind: string): string[] =>
  */
 const UNSUPPORTED = {
   history: "this put-back was recorded by an earlier version (with an order history), so it cannot be applied safely",
-  identity: (entity: RowEntity, id: string) => `${label[entity]} ${id} was recorded before rows carried identities, so undo cannot tell it is still that row`,
-  place: (entity: RowEntity, id: string) => `${label[entity]} ${id} was recorded before rows carried the order change that placed them, so undo cannot tell where it goes back`,
+  identity: (entity: RowEntity, id: string) => clip(`${label[entity]} ${id} was recorded before rows carried identities, so undo cannot tell it is still that row`),
+  place: (entity: RowEntity, id: string) => clip(`${label[entity]} ${id} was recorded before rows carried the order change that placed them, so undo cannot tell where it goes back`),
 };
 const identityUnknown = (d: RowDiff<Instanced>): boolean => d.after !== null && d.after.identity === undefined;
 /** Whether an edit changed where its row sits (its PLACE fields), whatever its `placedBy` says. */
@@ -759,7 +770,7 @@ function stateConflict(entity: RowEntity, id: string, current: unknown, after: u
 
 function planRevert(store: Store, change: StoreAgentChange): Plan {
   store.ensureAgentFirstTables();
-  const conflicts: UndoConflict[] = [], add = (c: UndoConflict) => { if (conflicts.length < CONFLICT_MAX) conflicts.push(c); };
+  const conflicts: UndoConflict[] = [], add = (c: UndoConflict) => { if (conflicts.length < CONFLICT_MAX) conflicts.push({ ...c, message: clip(c.message) }); };
   /**
    * What depends on each item and board the revert deletes, as tagged rows with their identities (`dependents`, for
    * revertAgentChangeWithPutBack to record). `since` keeps only those not in the change's `knownDependents`: a put-back
