@@ -1,5 +1,5 @@
 import { isStoreAccessError, isUndoConflictError, readChangeRows, ReceiptStore, revertAgentChange, type Store } from "@stash/data";
-import { SERVER } from "@stash/doc";
+import { EXACT_RESTORES, SERVER } from "@stash/doc";
 import {
   boardRowKey, chromeRowKey, itemRowKey, membershipRowKey, parseAgentChange, pickRowKey, saveRowKey, StoreAgentChangeSchema,
   type AgentReceipt, type RowDiffSet, type StoreAgentChange, type UndoConflict,
@@ -462,7 +462,7 @@ async function freshUndo(u: CanvasUndo): Promise<Response> {
  * restored or removed one of its nodes, or changed a frame or group it goes back into, before it arrived. A refused
  * restore is an undelivered one: its clocks are absent there, so the resume plans it again on the canvas as it is.
  */
-const RESTORE = { exact: "restores" } as const;
+const RESTORE = { exact: EXACT_RESTORES } as const;
 
 /** A restore update whose clocks could prove nothing on a later copy is never sent (there is no such update in practice). */
 const unprovable = (canvasId: string): UndoConflict => ({

@@ -1,6 +1,6 @@
 import { HocuspocusProvider } from "@hocuspocus/provider";
 import { ensurePersonalOwner, getIdentityStore, liveAgentRun, mintSyncGrant } from "@stash/data";
-import { canvasDocName, createCanvasDoc, parseDocumentName } from "@stash/doc";
+import { canvasDocName, createCanvasDoc, EXACT_PARAM, EXACT_REFUSED_CODE, exactBaseMessage, type EXACT_RESTORES, parseDocumentName } from "@stash/doc";
 import type { StoreScope } from "@stash/schema";
 import { encodeStateVector } from "yjs";
 import type * as Y from "yjs";
@@ -49,18 +49,9 @@ export function openJobCanvasPeerGrant(scope: StoreScope, canvasId: string, jobI
   return peerGrant({ ...scope, sessionId: null }, canvasId, "job", "open", jobId, "canvas job grant refused");
 }
 
-/**
- * The sync server's exact-writer protocol (apps/sync/src/server.ts). A peer that connects with SYNC_EXACT_PARAM asks the
- * server to check each of its writes against the canvas state it was made on: the state vector it sends, as a
- * stateless message, right before every write (syncExactBase). "restores" is agent undo's: the server refuses a
- * restore whose nodes, or the frames and groups they go back into, changed since that state (another peer restored
- * and removed a node again, or moved its frame), closing the connection (SYNC_EXACT_REFUSED) and storing nothing.
- * Kept equal to apps/sync's own strings by convention, as packages/agent's peer does for removals.
- */
-export const SYNC_EXACT_PARAM = "stash_exact", SYNC_EXACT_RESTORES = "restores", SYNC_EXACT_BASE_PREFIX = "stash_exact_base:", SYNC_EXACT_REFUSED = 4409;
-export type SyncExactMode = typeof SYNC_EXACT_RESTORES;
-export const syncExactBase = (stateVector: Uint8Array): string => SYNC_EXACT_BASE_PREFIX + Buffer.from(stateVector).toString("base64");
-const exactUrl = (url: string, exact: SyncExactMode) => `${url}${url.includes("?") ? "&" : "?"}${SYNC_EXACT_PARAM}=${exact}`;
+/** The exact-writer modes this peer may ask for: agent undo's restores (@stash/doc's exact-writes, lane 2's server check). */
+export type SyncExactMode = typeof EXACT_RESTORES;
+const exactUrl = (url: string, exact: SyncExactMode) => `${url}${url.includes("?") ? "&" : "?"}${EXACT_PARAM}=${exact}`;
 /** Whether a transaction wrote anything (a new clock or a deletion). */
 const wrote = (tr: Y.Transaction) =>
   tr.deleteSet.clients.size > 0 || [...tr.afterState].some(([client, clock]) => (tr.beforeState.get(client) ?? 0) !== clock);
@@ -72,9 +63,11 @@ function withTimeout<T>(p: Promise<T>, ms: number, message: string): Promise<T> 
 
 /**
  * Opens the canvas as a sync peer, runs `fn` on the synced document in one synchronous turn, and resolves once the
- * server confirmed every write `fn` made. With `exact` the connection uses the server's exact-writer protocol (above):
- * each write `fn` makes is preceded by the state it was made on, and a write the server refuses rejects like a lost
- * connection (CanvasPeerError), with nothing stored.
+ * server confirmed every write `fn` made. With `exact` the connection uses the sync server's exact-write protocol
+ * (@stash/doc's exact-writes): each write `fn` makes is preceded by the state it was made on, and the server refuses
+ * one made on an older canvas than it holds (for restores: a node restored or removed again since, or a frame or
+ * group it goes back into changed), closing the connection and storing nothing. That rejects here like a lost
+ * connection (CanvasPeerError): the write was not delivered.
  */
 export async function withCanvasPeer<T>(
   documentName: string, fn: (doc: Y.Doc) => T, opts: { token?: string; timeoutMs?: number; syncUrl?: string; exact?: SyncExactMode } = {},
@@ -88,7 +81,7 @@ export async function withCanvasPeer<T>(
   // always arrives right before the write it describes. Updates the provider received are not this peer's writes.
   const base = (tr: Y.Transaction) => {
     const p = provider as HocuspocusProvider | null;
-    if (p && tr.origin !== p && wrote(tr)) p.sendStateless(syncExactBase(encodeStateVector(tr.beforeState)));
+    if (p && tr.origin !== p && wrote(tr)) p.sendStateless(exactBaseMessage(encodeStateVector(tr.beforeState)));
   };
   if (opts.exact) doc.on("beforeObserverCalls", base);
   try {
@@ -103,7 +96,7 @@ export async function withCanvasPeer<T>(
     let check = () => {}, closed = (_: { event?: { code?: number; reason?: string } }) => {};
     try {
       await withTimeout(new Promise<void>((resolve, reject) => {
-        closed = ({ event } = {}) => reject(new CanvasPeerError(opts.exact && event?.code === SYNC_EXACT_REFUSED
+        closed = ({ event } = {}) => reject(new CanvasPeerError(opts.exact && event?.code === EXACT_REFUSED_CODE
           ? `the sync server refused the write: the canvas changed since it was made (${event.reason || "refused"})`
           : "canvas connection closed before acknowledgement"));
         p.on("close", closed); p.on("authenticationFailed", closed);
