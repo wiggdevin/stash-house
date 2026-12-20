@@ -9,7 +9,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { allowedCodes, BENCH_DIST, BenchError, bodyHashOf, checkLabel, codeOk, createResultDir, existingResultDir, exitFor, formatFailures, hitCounts, judge, judgeDiff, loadProblems, r2, readReport, resultDir, resultsRoot, summarize } from "./lib.mjs";
+import { allowedCodes, BENCH_DIST, BenchError, bodyHashOf, checkLabel, codeOk, createResultDir, ensureResultsRoot, existingResultDir, exitFor, formatFailures, hitCounts, judge, judgeDiff, loadProblems, r2, readReport, resultDir, resultsRoot, summarize } from "./lib.mjs";
 
 const fail = (msg) => { throw new BenchError(msg); };
 const LIVE_PORTS = new Set([5340, 5341]);
@@ -75,7 +75,7 @@ async function benchRoute(deps, t, bodyDir, cold, warmN, hitsN) {
 }
 
 async function cmdDiscover(deps) {
-  resultsRoot(deps.results);
+  ensureResultsRoot(deps.results);
   const { pages } = deps.routes();
   const { value, serverProblems } = await deps.withServers(async (ctx) => {
     const targets = pageTargets(pages, deps.ids(dirname(ctx.env.STASH_DB)), deps.warn);
@@ -154,7 +154,7 @@ async function cmdRun(deps, { label, only, vitals: wantVitals }) {
       const ok = (path, code) => codeOk(code, allowedCodes(path, deps.env));
       // A load that failed keeps only its status and error: no timings from an error page or a redirect.
       vitals = (await browserPass(deps, vt, "vitals")).map((v) => loadProblems([v], ok).length
-        ? { name: v.name, path: v.path, ...("status" in v ? { status: v.status } : {}), ...(v.chain ? { chain: v.chain } : {}), ...(v.landed ? { landed: v.landed } : {}), ...(v.error ? { error: v.error } : {}) }
+        ? { name: v.name, path: v.path, ...("status" in v ? { status: v.status } : {}), ...(v.chain ? { chain: v.chain } : {}), ...(v.docs ? { docs: v.docs } : {}), ...(v.landed ? { landed: v.landed } : {}), ...(v.error ? { error: v.error } : {}) }
         : v);
     }
     return {

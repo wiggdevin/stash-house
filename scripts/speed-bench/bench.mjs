@@ -21,7 +21,7 @@ import net from "node:net";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { BENCH_DIST, benchDist, BenchError, curlGet, portOpen, prepareSnapshot, r2, removeTemp, startServer, stopServer } from "./lib.mjs";
+import { BENCH_DIST, benchDist, BenchError, checkGeneratedFile, checkTree, curlGet, portOpen, prepareSnapshot, r2, removeTemp, startServer, stopServer } from "./lib.mjs";
 import { main } from "./modes.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -142,32 +142,38 @@ async function webAnswers() {
 }
 
 /**
- * Starts both servers, runs fn, then collects server problems once, after fn's last awaited step and
- * before the servers are stopped (stopping hides an exit): an exit or start error from either process,
- * and either server no longer answering. Returns { value, serverProblems }.
+ * Starts both servers, runs fn, probes both once more, then stops them and waits for them to exit.
+ * Server problems are read only after that: any exit before the stop request (recorded the moment it
+ * happens, so an exit during the final probes counts) or a start error, plus either final probe failing.
+ * Returns { value, serverProblems }.
  */
 async function withServers(fn) {
-  if (!existsSync(join(benchDist(WEB), "BUILD_ID"))) die("no production build; run `bench.mjs build` first");
+  const dist = benchDist(WEB);
+  if (!existsSync(join(dist, "BUILD_ID"))) die("no production build; run `bench.mjs build` first");
+  // next start writes into its build folder too; refuse anything it could write through.
+  checkTree(dist);
   const { tmp, env } = await prepare();
   const procs = [];
   let cleaned = false, logDir = null;
-  const cleanup = () => { if (cleaned) return; cleaned = true; procs.forEach(stopServer); removeTemp(tmp); };
+  const cleanup = () => { if (cleaned) return; cleaned = true; procs.forEach((p) => stopServer(p)); removeTemp(tmp); };
   process.once("exit", cleanup);
   for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.once(sig, () => { cleanup(); process.exit(130); });
+  let value;
+  const probes = [];
   try {
     procs.push(startServer("sync", join(SYNC, "node_modules/.bin/tsx"), ["src/index.ts"], SYNC, env, join(tmp, "sync.log")));
     procs.push(startServer("web", join(WEB, "node_modules/.bin/next"), ["start", "--hostname", "127.0.0.1", "--port", String(WEB_PORT)], WEB, env, join(tmp, "web.log")));
     const t0 = Date.now();
     await waitReady(procs);
-    const value = await fn({ env, ready: Date.now() - t0, keepLogs: (dir) => { logDir = dir; } });
-    const serverProblems = procs.map((p) => p.problem()).filter(Boolean);
-    if (!(await portOpen(SYNC_PORT))) serverProblems.push("sync not accepting connections at the end of the run");
-    if (!(await webAnswers())) serverProblems.push("web not answering at the end of the run");
-    return { value, serverProblems };
+    value = await fn({ env, ready: Date.now() - t0, keepLogs: (dir) => { logDir = dir; } });
+    if (!(await portOpen(SYNC_PORT))) probes.push("sync not accepting connections at the end of the run");
+    if (!(await webAnswers())) probes.push("web not answering at the end of the run");
   } finally {
+    await Promise.all(procs.map((p) => stopServer(p)));
     if (logDir) for (const p of procs) { try { p.saveLog(); cpSync(join(tmp, `${p.benchName}.log`), join(logDir, `${p.benchName}.log`)); } catch {} }
     cleanup();
   }
+  return { value, serverProblems: [...procs.map((p) => p.problem()).filter(Boolean), ...probes] };
 }
 
 /* ---------------- browser ---------------- */
@@ -196,6 +202,30 @@ async function navigate(page, t) {
   return nav;
 }
 
+/**
+ * Records every main-frame document response from before the first request to the last measurement:
+ * HTTP redirect hops, script or meta-refresh redirects and reloads (to the same URL too). A page that
+ * passes has exactly one, and it has an expected status.
+ */
+function watchDocuments(page) {
+  // Keyed by request, so a navigation that started but has no response yet still shows (status null).
+  const docs = new Map();
+  const main = (q) => { try { return q.isNavigationRequest() && q.frame() === page.mainFrame(); } catch { return false; } };
+  const where = (url) => { const u = new URL(url); return u.origin === BASE ? u.pathname + u.search : u.origin + u.pathname; };
+  page.on("request", (q) => { if (main(q)) docs.set(q, { path: where(q.url()), status: null }); });
+  page.on("response", (r) => { const q = r.request(); if (main(q)) docs.set(q, { path: where(r.url()), status: r.status() }); });
+  return docs;
+}
+
+/** Closes a load record: the documents seen so far, and where the page ended up if not where it was sent. */
+function settle(nav, page, docs, t) {
+  const now = new URL(page.url()), asked = new URL(BASE + t.path);
+  const out = { ...nav, docs: [...docs.values()] };
+  // A client-side route change (pushState) loads no document; the page's own URL still shows it.
+  if (now.origin + now.pathname !== asked.origin + asked.pathname) out.landed = now.origin === asked.origin ? now.pathname : now.origin;
+  return out;
+}
+
 async function openBrowser() {
   const browser = await chromium();
   return {
@@ -204,6 +234,7 @@ async function openBrowser() {
       const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
       try {
         const page = await ctx.newPage();
+        const docs = watchDocuments(page);
         const calls = new Set(), media = new Set(), other = new Map();
         if (kind === "discover") page.on("request", (r) => {
           const u = new URL(r.url());
@@ -217,17 +248,14 @@ async function openBrowser() {
           new PerformanceObserver((l) => { for (const e of l.getEntries()) globalThis.__lcp = e.startTime; }).observe({ type: "largest-contentful-paint", buffered: true });
         });
         const nav = await navigate(page, t);
-        if (nav.error) return nav;
+        if (nav.error) return settle(nav, page, docs, t);
         // Network idle is best effort: some pages keep a connection open (the site preview).
         let note;
         await page.waitForLoadState("networkidle", { timeout: 15000 }).catch(() => { note = "network not idle within 15 s; calls after that are not recorded"; });
-        // A script or meta-refresh redirect leaves no HTTP redirect in the chain; the page's own URL shows it.
-        const now = new URL(page.url()), asked = new URL(BASE + t.path);
-        if (now.origin + now.pathname !== asked.origin + asked.pathname) nav.landed = now.origin === asked.origin ? now.pathname : now.origin;
         if (kind === "discover") {
           await page.waitForTimeout(1500);
           // Other same-origin first-load GETs (not timed), by path prefix only, so a gap in coverage shows up.
-          return { ...nav, calls: [...calls], media: [...media], other: [...other].sort().map(([seg, n]) => `/${seg}/… ×${n}`), ...(note ? { note } : {}) };
+          return { ...settle(nav, page, docs, t), calls: [...calls], media: [...media], other: [...other].sort().map(([seg, n]) => `/${seg}/… ×${n}`), ...(note ? { note } : {}) };
         }
         await page.waitForTimeout(1000);
         const m = await page.evaluate(() => {
@@ -235,8 +263,8 @@ async function openBrowser() {
           const fcp = performance.getEntriesByName("first-contentful-paint")[0]?.startTime ?? null;
           const scripts = performance.getEntriesByType("resource").filter((r) => r.initiatorType === "script" || /\.js(\?|$)/.test(r.name));
           return { ttfb: n?.responseStart ?? null, fcp, lcp: globalThis.__lcp || null, jsFiles: scripts.length, jsEncodedBytes: scripts.reduce((s, r) => s + (r.encodedBodySize || 0), 0), jsDecodedBytes: scripts.reduce((s, r) => s + (r.decodedBodySize || 0), 0), htmlEncodedBytes: n?.encodedBodySize ?? null };
-        });
-        return { ...nav, ...Object.fromEntries(Object.entries(m).map(([k, v]) => [k, typeof v === "number" ? r2(v) : v])) };
+        }).catch((e) => ({ error: `measure failed: ${e.message.split("\n")[0]}` }));
+        return { ...settle(nav, page, docs, t), ...Object.fromEntries(Object.entries(m).map(([k, v]) => [k, typeof v === "number" ? r2(v) : v])) };
       } finally { await ctx.close(); }
     },
   };
@@ -245,8 +273,10 @@ async function openBrowser() {
 /* ---------------- build ---------------- */
 
 async function build() {
-  // Next empties its build folder first, so build only into the verified bench folder.
-  benchDist(WEB, { create: true });
+  // Build only into the verified bench folder, emptied first so nothing left in it (a link, a hard-linked
+  // file) can send Next's writes elsewhere. Next also rewrites these two files in apps/web.
+  benchDist(WEB, { create: true, fresh: true });
+  for (const f of ["next-env.d.ts", "tsconfig.json"]) checkGeneratedFile(join(WEB, f));
   const child = spawn(join(WEB, "node_modules/.bin/next"), ["build"], { cwd: WEB, env: benchEnv(), stdio: "inherit" });
   const code = await new Promise((ok) => child.on("exit", ok));
   return code ?? 1;

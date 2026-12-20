@@ -1,7 +1,7 @@
 /**
  * Pure helpers for bench.mjs, kept apart so lib.test.mjs can exercise them without servers or library data.
  */
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { execFile, spawn } from "node:child_process";
 import net from "node:net";
 import { createHash } from "node:crypto";
@@ -28,6 +28,14 @@ export function checkLabel(label) {
 export function resultsRoot(root) {
   const base = resolve(root);
   if (existsSync(base) && !lstatSync(base).isDirectory()) fail(`${basename(base)} must be a real folder, not a link or file`);
+  return base;
+}
+
+/** The results root, created (one level only) if it is missing, then checked like resultsRoot(). */
+export function ensureResultsRoot(root) {
+  const base = resolve(root);
+  try { mkdirSync(base); } catch (e) { if (e?.code !== "EEXIST") throw e; }
+  if (!lstatSync(base).isDirectory()) fail(`${basename(base)} must be a real folder, not a link or file`);
   return base;
 }
 
@@ -61,8 +69,7 @@ const isLink = (p) => { try { return lstatSync(p).isSymbolicLink(); } catch { re
 
 /** Creates the folder chosen by resultDir(); fails rather than reuse one that appeared meanwhile. */
 export function createResultDir(dir) {
-  mkdirSync(dirname(dir), { recursive: true });
-  resultsRoot(dirname(dir));
+  ensureResultsRoot(dirname(dir));
   try { mkdirSync(dir); } catch (e) { if (e?.code === "EEXIST") fail(`results folder ${basename(dir)} already exists`); throw e; }
   mkdirSync(join(dir, "bodies"));
   return dir;
@@ -94,7 +101,7 @@ const OWNER = ".tmp/next-bench.owner";
  * inside apps/web, with no link anywhere from apps/web down, whose device and inode match the owner record
  * the bench wrote when it created it. Anything else, including an existing unrelated folder, is refused.
  */
-export function benchDist(webDir, { create = false } = {}) {
+export function benchDist(webDir, { create = false, fresh = false } = {}) {
   const web = resolve(webDir);
   const realDir = (p, what) => {
     let st;
@@ -120,7 +127,45 @@ export function benchDist(webDir, { create = false } = {}) {
   } catch (e) { if (e instanceof BenchError) throw e; fail(`apps/web/${BENCH_DIST} was not made by the bench (no owner record); refusing to build into it`); }
   if (rec !== `${st.dev}:${st.ino}`) fail(`apps/web/${BENCH_DIST} is not the folder the bench made; refusing to build into it`);
   if (realpathSync(dist) !== join(realpathSync(web), BENCH_DIST)) fail(`apps/web/${BENCH_DIST} resolves outside apps/web`);
+  if (fresh) {
+    // Start every build from an empty folder, so nothing left inside it (a link Next would write through, a
+    // hard-linked file) survives. rmSync removes links themselves and never follows them.
+    rmSync(dist, { recursive: true });
+    rmSync(owner);
+    mkdirSync(dist);
+    const nst = lstatSync(dist);
+    writeFileSync(owner, `${nst.dev}:${nst.ino}\n`, { flag: "wx", mode: 0o600 });
+    return benchDist(webDir);
+  }
   return dist;
+}
+
+/**
+ * Refuses a folder tree Next will write into if it holds anything Next could write through to a file
+ * elsewhere: a symbolic link, a hard-linked file, or anything other than plain files and folders.
+ */
+export function checkTree(dir) {
+  const walk = (d) => {
+    for (const name of readdirSync(d)) {
+      const p = join(d, name);
+      const st = lstatSync(p);
+      if (st.isSymbolicLink()) fail(`${p} is a link; refusing to let Next write through it`);
+      if (st.isDirectory()) walk(p);
+      else if (!st.isFile()) fail(`${p} is not a plain file or folder`);
+      else if (st.nlink > 1) fail(`${p} has ${st.nlink} hard links; refusing to let Next write through it`);
+    }
+  };
+  walk(dir);
+  return dir;
+}
+
+/** A generated file Next rewrites in place (next-env.d.ts, tsconfig.json): absent, or one plain file with one link. */
+export function checkGeneratedFile(p) {
+  let st;
+  try { st = lstatSync(p); } catch { return p; }
+  if (st.isSymbolicLink() || !st.isFile()) fail(`${basename(p)} must be a plain file, not a link; Next would write through it`);
+  if (st.nlink > 1) fail(`${basename(p)} has ${st.nlink} hard links; Next would write through to the others`);
+  return p;
 }
 
 /* ---------------- counts, discovery, servers ---------------- */
@@ -136,19 +181,27 @@ export function hitCounts(env = process.env) {
 }
 
 /**
- * Problems with browser page loads (discovery and vitals share this): a navigation that threw, a document
- * reached through a redirect (HTTP, or the page navigating itself elsewhere: `landed`), or a document status the bench does not expect. `ok(path, code)` is the
- * status rule. Old vitals rows that recorded no status are skipped unless they recorded an error.
+ * Problems with browser page loads (discovery and vitals share this). A load passes only if it did not throw,
+ * its final status is expected, and exactly one main-frame document loaded from start to the last
+ * measurement: `docs` lists every main-frame document response (redirect hops, script redirects, reloads),
+ * `chain` the HTTP redirect chain, `landed` a final URL elsewhere. `ok(path, code)` is the status rule.
+ * Old vitals rows that recorded no status are skipped unless they recorded an error.
  */
 export function loadProblems(navs, ok) {
   return navs.flatMap((n) => {
     const where = n.name;
     if (n.error) return [{ kind: "navigation", where, detail: n.error }];
     if (!("status" in n)) return [];
-    if (n.chain?.length > 1) return [{ kind: "redirect", where, detail: `redirected: ${n.chain.map((c) => `${c.status ?? "none"} ${c.path}`).join(" → ")}` }];
-    if (n.landed) return [{ kind: "redirect", where, detail: `page navigated itself to ${n.landed}` }];
-    if (!ok(n.path, n.status)) return [{ kind: "status", where, detail: `status ${n.status ?? "none"}` }];
-    return [];
+    const out = [];
+    // Fail closed: a load that recorded its documents must have recorded at least one.
+    if (Array.isArray(n.docs) && !n.docs.length) return [{ kind: "navigation", where, detail: "no document response recorded" }];
+    const seq = n.docs?.length ? n.docs : n.chain ?? [];
+    const show = (list) => list.map((c) => `${c.status ?? "none"} ${c.path}`).join(" → ");
+    if (!ok(n.path, n.status)) out.push({ kind: "status", where, detail: `status ${n.status ?? "none"}` });
+    for (const d of seq) if (!(d.status >= 300 && d.status < 400) && !ok(n.path, d.status) && d.status !== n.status) out.push({ kind: "status", where, detail: `document ${d.path} status ${d.status ?? "none"}` });
+    if (seq.length > 1 || n.chain?.length > 1) out.push({ kind: "redirect", where, detail: `documents loaded: ${show(seq.length > 1 ? seq : n.chain)}` });
+    else if (n.landed) out.push({ kind: "redirect", where, detail: `page navigated itself to ${n.landed}` });
+    return out;
   });
 }
 
@@ -165,19 +218,43 @@ export function startServer(name, bin, argv, cwd, env, logFile) {
   child.stopping = false;
   child.spawnError = null;
   child.on("error", (e) => { child.spawnError = e.message; });
+  // Sticky: recorded the moment the process exits, with whether the bench had asked it to stop by then.
+  child.exitInfo = null;
+  // An exit after the bench asked it to stop counts as expected only if it looks like a stop (0, SIGTERM,
+  // SIGKILL, 130, 143); a crash that races the stop request still fails the run.
+  child.on("exit", (code, signal) => {
+    const stopLike = code === 0 || code === 130 || code === 143 || ["SIGTERM", "SIGKILL", "SIGINT"].includes(signal);
+    child.exitInfo = { code, signal, unexpected: !child.stopping || !stopLike };
+  });
   child.saveLog = () => writeFileSync(logFile, log.join(""));
   child.problem = () => {
     if (child.spawnError) return `${name} did not start: ${child.spawnError}`;
-    if (!child.stopping && (child.exitCode !== null || child.signalCode !== null)) return `${name} exited early (${child.exitCode ?? child.signalCode})`;
+    if (child.exitInfo?.unexpected) return `${name} exited early (${child.exitInfo.code ?? child.exitInfo.signal})`;
+    if (!child.exitInfo && !child.stopping && (child.exitCode !== null || child.signalCode !== null)) return `${name} exited early (${child.exitCode ?? child.signalCode})`;
     return null;
   };
   return child;
 }
 
-export function stopServer(child) {
-  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+/**
+ * Asks a server's process group to stop and resolves once it has exited (SIGKILL after `ms`). Any exit
+ * before this call stays recorded as unexpected, so a caller that reads problem() afterwards sees every
+ * exit up to the moment the bench stopped it.
+ */
+export function stopServer(child, ms = 10000) {
+  if (!child || child.exitInfo || child.exitCode !== null || child.signalCode !== null || child.spawnError) return Promise.resolve();
+  if (child.stopPromise) return child.stopPromise;
   child.stopping = true;
-  try { process.kill(-child.pid, "SIGTERM"); } catch { try { child.kill("SIGTERM"); } catch {} }
+  return child.stopPromise = new Promise((done) => {
+    let killTimer, giveUp;
+    const finish = () => { clearTimeout(killTimer); clearTimeout(giveUp); done(); };
+    child.once("exit", finish);
+    try { process.kill(-child.pid, "SIGTERM"); } catch { try { child.kill("SIGTERM"); } catch {} }
+    killTimer = setTimeout(() => {
+      try { process.kill(-child.pid, "SIGKILL"); } catch { try { child.kill("SIGKILL"); } catch {} }
+      giveUp = setTimeout(finish, 2000);
+    }, ms);
+  });
 }
 
 /** Resolves once something accepts TCP connections on the port. */
@@ -298,13 +375,21 @@ export function parseCurl(exit, out) {
   return hit;
 }
 
+/** The environment for curl: no config home and no proxy settings, which could reroute or rewrite requests. */
+export function curlEnv(env = process.env) {
+  const out = { ...env };
+  for (const k of Object.keys(out)) if (/^(curl_home|(http|https|all|no)_proxy)$/i.test(k)) delete out[k];
+  return out;
+}
+
 /**
- * One GET with curl, at most 60 s. A nonzero curl exit (a timeout included) or a body that does not match
+ * One GET with curl, at most 60 s, with no config file, proxy or redirect following. A nonzero curl exit (a timeout included) or a body that does not match
  * its Content-Length is a failed transfer.
  */
 export function curlGet(url, bodyFile) {
-  const argv = ["-s", "--max-time", "60", "-o", bodyFile ?? "/dev/null", "-H", "accept: text/html,application/json", "-w", "%{http_code} %{time_starttransfer} %{time_total} %{size_download} %header{content-length}", url];
-  return new Promise((done) => execFile("curl", argv, (err, stdout) => done(parseCurl(err ? (typeof err.code === "number" ? err.code : -1) : 0, stdout))));
+  // -q must come first: it stops curl reading any .curlrc (which could add -L and hide a redirect).
+  const argv = ["-q", "-s", "-g", "--noproxy", "*", "--max-redirs", "0", "--max-time", "60", "-o", bodyFile ?? "/dev/null", "-H", "accept: text/html,application/json", "-w", "%{http_code} %{time_starttransfer} %{time_total} %{size_download} %header{content-length}", url];
+  return new Promise((done) => execFile("curl", argv, { env: curlEnv() }, (err, stdout) => done(parseCurl(err ? (typeof err.code === "number" ? err.code : -1) : 0, stdout))));
 }
 
 /**
