@@ -32,7 +32,15 @@ export function resolveFilter(query: ListItemsQuery, pill: SavedFilter | null): 
   };
 }
 
-export const haystack = (s: ItemSummary) => fold([s.title, s.summary ?? "", s.source, s.kind, s.packetType ?? "", ...s.tags, ...s.typefaces].join(" "));
+// Folded search text per summary. passes() runs up to seven times per row in facets(), and library summaries are
+// long-lived shared objects, so each is folded once per process instead of once per check. Summaries are not
+// mutated after they are built; a rebuilt user item is a new object and gets a new entry.
+const hays = new WeakMap<ItemSummary, string>();
+export const haystack = (s: ItemSummary) => {
+  let hay = hays.get(s);
+  if (hay === undefined) { hay = fold([s.title, s.summary ?? "", s.source, s.kind, s.packetType ?? "", ...s.tags, ...s.typefaces].join(" ")); hays.set(s, hay); }
+  return hay;
+};
 
 export function passes(s: ItemSummary, f: ItemFilter, ctx: FilterContext, skip?: FilterDimension): boolean {
   if (f.impossible && skip !== "kinds") return false;
