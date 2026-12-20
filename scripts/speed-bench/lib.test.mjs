@@ -485,13 +485,16 @@ describe("fifth review", () => {
     assert.ok(lives.exitInfo, "stopServer waits for the exit");
     assert.equal(lives.problem(), null);
     // A crash code while being stopped is still a failure.
-    const crashes = startServer("web", process.execPath, ["-e", "process.on('SIGTERM', () => process.exit(3)); setInterval(() => {}, 1000)"], scratch, process.env, log);
-    await new Promise((r) => setTimeout(r, 200));
+    // Each child writes a file once its SIGTERM handler is in place.
+    const ready = async (f) => { while (!existsSync(f)) await new Promise((r) => setTimeout(r, 20)); };
+    const flag = (n) => JSON.stringify(join(scratch, `ready-${n}`));
+    const crashes = startServer("web", process.execPath, ["-e", `process.on('SIGTERM', () => process.exit(3)); require('fs').writeFileSync(${flag("crash")}, ''); setInterval(() => {}, 1000)`], scratch, process.env, log);
+    await ready(join(scratch, "ready-crash"));
     await stopServer(crashes);
     assert.match(crashes.problem(), /exited early \(3\)/);
     // One that ignores SIGTERM is killed.
-    const stubborn = startServer("web", process.execPath, ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"], scratch, process.env, log);
-    await new Promise((r) => setTimeout(r, 200));
+    const stubborn = startServer("web", process.execPath, ["-e", `process.on('SIGTERM', () => {}); require('fs').writeFileSync(${flag("stubborn")}, ''); setInterval(() => {}, 1000)`], scratch, process.env, log);
+    await ready(join(scratch, "ready-stubborn"));
     await stopServer(stubborn, 300);
     assert.equal(stubborn.exitInfo.signal, "SIGKILL");
   });
