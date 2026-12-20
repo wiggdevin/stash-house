@@ -6,7 +6,8 @@ import {
 } from "@stash/doc";
 import type { HocuspocusProvider } from "@hocuspocus/provider";
 import {
-  EXACT_REMOVALS, EXACT_RESTORES, exactBaseMessage, exactWriteProblem, RESTORE_REFUSED_REASON, STALE_REMOVAL_REASON, type SyncServerHandle,
+  EXACT_REMOVALS, EXACT_RESTORES, ExactBase, exactBaseMessage, exactWriteProblem, RESTORE_REFUSED_REASON, STALE_REMOVAL_REASON,
+  type SyncServerHandle,
 } from "../src/server";
 import { createHarness, pause, readStoredDoc, settled, setDefaultOrigins, until } from "./harness";
 
@@ -301,8 +302,12 @@ describe("finding 3: an exact restore keeps a group's box as the record holds it
 });
 
 describe("finding 4: an ordinary Undo's deletion is in a base taken after it", { timeout: 40_000 }, () => {
+  // The Undo itself deletes only. A page from before the review of 268742e (a plain Y.UndoManager) writes nothing else, so
+  // no clock advances; this page's Undo first names the state it is taken on (one meta value) in its own transaction.
+  type Page = "an older page" | "this page";
+  const PAGES: Page[] = ["an older page", "this page"];
   /** Frame F with layers L1 and L2; the agent removed L1; the person added a temporary text layer and undid it. */
-  async function afterUndo(s: SyncServerHandle, canvasId: string, name: string) {
+  async function afterUndo(s: SyncServerHandle, canvasId: string, name: string, page: Page) {
     const person = await h.synced(s.port, canvasId);
     const f = createFrame(person.doc, { makeType: "ad", presetId: "ad-square", x: 2000, y: 0 }, U);
     const l1 = addText(person.doc, { frameId: f, text: "One", width: 200, height: 50 }, U);
@@ -310,19 +315,25 @@ describe("finding 4: an ordinary Undo's deletion is in a base taken after it", {
     await until(() => settled(person.provider) && holds(liveDoc(s, name), person.doc), "the frame stored");
     const { inverse } = await agentRemoves(s, canvasId, name, person.doc, [l1]);
     await until(() => art(person.doc, l1) === undefined, "the removal at the person");
-    const um = createUndoManager(person.doc, U);
+    const um = page === "this page"
+      ? createUndoManager(person.doc, U)
+      : new Y.UndoManager([person.doc.getMap("artboards"), person.doc.getMap("sections")], { trackedOrigins: new Set([U]), captureTimeout: 500 });
+    h.track(() => um.destroy());
     const temp = addText(person.doc, { frameId: f, text: "Temporary", width: 120, height: 40 }, U);
     await until(() => settled(person.provider) && art(liveDoc(s, name), temp) !== undefined, "the temporary layer stored");
-    const clock = clockOf(person.doc, person.doc.clientID);
+    const clock = clockOf(person.doc, person.doc.clientID), steps: Uint8Array[] = [];
+    person.doc.on("update", (u: Uint8Array, origin: unknown) => { if (origin === um) steps.push(u); });
     um.undo();
     await until(() => settled(person.provider) && art(liveDoc(s, name), temp) === undefined, "the undo stored");
-    expect(clockOf(person.doc, person.doc.clientID)).toBe(clock); // a deletion only: no clock advanced
+    expect(steps).toHaveLength(1);
+    expect(Y.decodeUpdate(steps[0]!).structs).toEqual([]); // the Undo's own transaction: a deletion only
+    expect(clockOf(person.doc, person.doc.clientID)).toBe(page === "this page" ? clock + 1 : clock); // only the named state advanced one
     return { person, f, l1, l2, temp, inverse };
   }
 
-  it("a sibling layer's restore planned on the stored canvas is stored", async () => {
-    const s = await h.start(), canvasId = "undo-then-restore", name = canvasDocName("personal", canvasId);
-    const t = await afterUndo(s, canvasId, name);
+  it.each(PAGES)("a sibling layer's restore planned on the stored canvas is stored (Undo on %s)", async (page) => {
+    const s = await h.start(), canvasId = `undo-then-restore-${page.split(" ")[0]}`, name = canvasDocName("personal", canvasId);
+    const t = await afterUndo(s, canvasId, name, page);
     const undo = await sendAsUpdate(s, canvasId, RESTORES, restorePlan(liveDoc(s, name), t.inverse));
     await until(() => settled(undo.provider) && art(liveDoc(s, name), t.l1) !== undefined, "the restore stored");
     await pause(300);
@@ -330,9 +341,9 @@ describe("finding 4: an ordinary Undo's deletion is in a base taken after it", {
     expect(art(liveDoc(s, name), t.l1)).toMatchObject({ parentId: t.f });
   });
 
-  it("a frame removal planned on the stored canvas is stored", async () => {
-    const s = await h.start(), canvasId = "undo-then-remove", name = canvasDocName("personal", canvasId);
-    const t = await afterUndo(s, canvasId, name);
+  it.each(PAGES)("a frame removal planned on the stored canvas is stored (Undo on %s)", async (page) => {
+    const s = await h.start(), canvasId = `undo-then-remove-${page.split(" ")[0]}`, name = canvasDocName("personal", canvasId);
+    const t = await afterUndo(s, canvasId, name, page);
     const agent = await sendAsUpdate(s, canvasId, REMOVALS, removalPlan(liveDoc(s, name), [t.f]));
     await until(() => settled(agent.provider) && art(liveDoc(s, name), t.f) === undefined, "the removal stored");
     await pause(300);
@@ -670,5 +681,48 @@ describe("review of a0f53ab, finding 3: a slot a person emptied stays empty", { 
     reset(doc);
     doc.getMap("artboards").delete(x);
     expect(exactWriteProblem(doc, older.update, older.base, EXACT_RESTORES)).toBe(`artboards/${x} was removed here after the state this restore was made on`);
+  });
+});
+
+// Review of 268742e, warning B: the base's deletion ranges were read one by one for every node an exact write asks about,
+// so a large canvas with a base of as many ranges took quadratic time inside the sync handler. They are now merged once
+// and searched by halves; the answers must be the ones the walk gave, for ranges in any order, overlapping or touching.
+describe("review of 268742e, warning B: a base's deletions are searched, with the same answers", () => {
+  /** The walk of 268742e, over the ranges as given (sorted, never merged). */
+  const walked = (ranges: { clock: number; len: number }[], from: number, to: number) => {
+    const out: { clock: number; len: number }[] = [];
+    let at = from;
+    for (const r of [...ranges].sort((a, b) => a.clock - b.clock)) {
+      if (r.clock + r.len <= at) continue;
+      if (r.clock >= to) break;
+      if (r.clock > at) out.push({ clock: at, len: r.clock - at });
+      at = Math.max(at, r.clock + r.len);
+      if (at >= to) break;
+    }
+    if (at < to) out.push({ clock: at, len: to - at });
+    return out;
+  };
+  const clocksOf = (parts: { clock: number; len: number }[]) => parts.flatMap((r) => Array.from({ length: r.len }, (_, i) => r.clock + i));
+  it("gives the live parts of any span, and which clocks the writer held live, as the walk did", () => {
+    let seed = 7;
+    const rnd = (n: number) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
+    for (let round = 0; round < 40; round++) {
+      const ranges = Array.from({ length: 1 + rnd(30) }, () => ({ clock: rnd(400), len: rnd(5) === 0 ? 0 : 1 + rnd(25) }));
+      const ds = Y.createDeleteSet();
+      ds.clients.set(3, ranges.map((r) => ({ ...r })) as never);
+      const base = new ExactBase(Y.createSnapshot(ds, new Map([[3, 420], [4, 10]])));
+      for (let q = 0; q < 60; q++) {
+        const from = rnd(440), to = from + 1 + rnd(60);
+        const parts = base.liveParts(3, from, to);
+        expect(clocksOf(parts)).toEqual(clocksOf(walked(ranges, from, to)));
+        expect(parts.every((r, i) => r.len > 0 && (i === 0 || r.clock > parts[i - 1]!.clock + parts[i - 1]!.len))).toBe(true); // in order, apart
+      }
+      for (let clock = 0; clock < 430; clock++) {
+        const live = clock < 420 && walked(ranges, clock, clock + 1).length === 1;
+        expect(base.heldLive(Y.createID(3, clock))).toBe(live);
+      }
+      expect(base.liveParts(4, 0, 10)).toEqual([{ clock: 0, len: 10 }]);
+      expect((ds.clients.get(3) as { clock: number; len: number }[]).map((d) => ({ ...d }))).toEqual(ranges); // the snapshot is left as it was
+    }
   });
 });

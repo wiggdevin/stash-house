@@ -103,20 +103,33 @@ type Decoded = { structs: ReturnType<typeof Y.decodeUpdate>["structs"]; ds: { cl
 function decode(update: Uint8Array): Decoded | null {
   try { const d = Y.decodeUpdate(update); return { structs: d.structs, ds: { clients: d.ds.clients } }; } catch { return null; }
 }
-/** What an exact writer's base says it held: every clock below its state vector, and which of those it held deleted. */
+/**
+ * What an exact writer's base says it held: every clock below its state vector, and which of those it held deleted. Each
+ * client's deletion ranges are sorted and merged once, so a lookup is a search by halves: an exact write can ask about
+ * every node of a large canvas against a base with as many ranges (review of 268742e, warning B).
+ */
 export class ExactBase {
   private readonly deleted = new Map<number, { clock: number; len: number }[]>();
   constructor(readonly snapshot: Y.Snapshot) {
-    for (const [client, ranges] of snapshot.ds.clients) this.deleted.set(client, [...ranges].sort((a, b) => a.clock - b.clock));
+    for (const [client, ranges] of snapshot.ds.clients) {
+      const merged: { clock: number; len: number }[] = [];
+      for (const r of [...ranges].sort((a, b) => a.clock - b.clock)) {
+        const last = merged[merged.length - 1];
+        if (last && r.clock <= last.clock + last.len) last.len = Math.max(last.len, r.clock + r.len - last.clock);
+        else if (r.len > 0) merged.push({ clock: r.clock, len: r.len });
+      }
+      this.deleted.set(client, merged);
+    }
   }
   get sv(): Map<number, number> { return this.snapshot.sv; }
   knows(id: Y.ID): boolean { return id.clock < (this.snapshot.sv.get(id.client) ?? 0); }
   /** The parts of [from, to) of `client` that the writer did not hold deleted. */
   liveParts(client: number, from: number, to: number): { clock: number; len: number }[] {
-    const out: { clock: number; len: number }[] = [];
-    let at = from;
-    for (const r of this.deleted.get(client) ?? []) {
-      if (r.clock + r.len <= at) continue;
+    const out: { clock: number; len: number }[] = [], ranges = this.deleted.get(client) ?? [];
+    let at = from, lo = 0, hi = ranges.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (ranges[mid]!.clock + ranges[mid]!.len <= at) lo = mid + 1; else hi = mid; }
+    for (let i = lo; i < ranges.length; i++) {
+      const r = ranges[i]!;
       if (r.clock >= to) break;
       if (r.clock > at) out.push({ clock: at, len: r.clock - at });
       at = Math.max(at, r.clock + r.len);
@@ -701,8 +714,9 @@ const stateOf = (doc: Y.Doc): Clocks => {
   return out;
 };
 /**
- * The state a write names as the one it was made on (RESTORE_BASIS_KEY in the canvas meta, written by a restore), each
- * clock bounded by what this document holds, raised into `into`. A value set at a used key is encoded with its origin
+ * The state a write names as the one it was made on (RESTORE_BASIS_KEY in the canvas meta, written by a restore and
+ * before an Undo or Redo), each clock bounded by what this document holds, raised into `into`. It is the writer's claim:
+ * a false one can only skip a refit, never refuse or change a write (exact-writes.ts). A value set at a used key is encoded with its origin
  * only, so the key is read through the origin, here or earlier in the same update.
  */
 function declaredBasis(doc: Y.Doc, decoded: Decoded, into: Clocks): void {
@@ -767,31 +781,51 @@ function closeKnown(doc: Y.Doc, known: Clocks, walked: Clocks): void {
 }
 /** The values of a node or group that decide which members a group has and the space each takes (group-bounds.ts). */
 const GEOMETRY = new Set(["left", "top", "width", "height", "scaleX", "scaleY", "parentId", "type", "detachedFrom", "autoFitEnabled", "locked"]);
+/** A group's own box: what a size set by hand writes, and what a fit writes. */
+const OWN_BOX = new Set(["left", "top", "width", "height", "scaleX", "scaleY"]);
 /**
- * The canvas entries of `doc` made, or given a GEOMETRY value, past `known`: a change to a group's fit that the writer
- * had not seen, as far as the server knows.
+ * The canvas entries of `doc` made, or given a GEOMETRY value, past `known`, each with what was: "" for the entry made,
+ * else the keys. A change to a group's fit that the writer had not seen, as far as the server knows.
  */
-function unseenEntries(doc: Y.Doc, known: Clocks): Set<string> {
-  const out = new Set<string>();
+function unseenEntries(doc: Y.Doc, known: Clocks): Map<string, Set<string>> {
+  const out = new Map<string, Set<string>>();
   for (const [client, structs] of doc.store.clients) {
     const clock = known.get(client) ?? 0;
     for (let i = structs.length - 1; i >= 0; i--) {
       const s = structs[i]!;
       if (s.id.clock + s.length <= clock) break;
       const at = s instanceof Y.Item && !s.deleted ? placeOf(doc, s) : null;
-      if (at && (at.path.length === 0 || (at.path.length === 1 && GEOMETRY.has(at.path[0]!)))) out.add(entryOf(at));
+      if (!at || !(at.path.length === 0 || (at.path.length === 1 && GEOMETRY.has(at.path[0]!)))) continue;
+      const keys = out.get(entryOf(at)) ?? new Set<string>();
+      keys.add(at.path[0] ?? "");
+      out.set(entryOf(at), keys);
     }
   }
   return out;
 }
 /**
+ * Whether group `sid`'s tree holds a change the writer had not seen that can make the merged box miss its members: a
+ * member made, moved, resized, joined or left, a member's layers or parts, or the group itself made or its fit settings
+ * changed. A change to the group's own box alone does not count. It is a size set by hand or another peer's fit of the
+ * same members, so the box the merge keeps is one a person or a peer gave those members; and a writer's Yjs Undo, which
+ * points at nothing it received since its own last write, took it as seen (review of 268742e).
+ */
+function unseenIn(merged: Y.Doc, sid: string, unseen: Map<string, Set<string>>): boolean {
+  const own = `sections/${sid}`;
+  for (const e of entriesOf(dependencyTree([merged], [sid]))) {
+    const keys = unseen.get(e);
+    if (keys && (e !== own || [...keys].some((k) => !OWN_BOX.has(k)))) return true;
+  }
+  return false;
+}
+/**
  * The server's own write for a group that a peer's update leaves with a box that misses its members. Two peers that
  * change a group's members at once (an undo putting one back while another peer moves or adds one) each fit the group
  * to the members they saw, and Yjs keeps each box key from one of them, so the merged box can miss members. Only the
- * server sees the merge as it happens. So a group is refit only when the update changed its members and something in
- * it (its box, a member, a member's layers or parts) holds a change the update's writer had not seen (`known`: what the
- * writer is known to have held, see beforeSync). A group the writer saw whole keeps the box the writer left, a size set
- * by hand included, as it does without the server. The refit is made on a copy with the update applied, passes the same
+ * server sees the merge as it happens. So a group is refit only when the update changed its members and its tree (a
+ * member, a member's layers or parts, the group made or its fit settings; not its own box alone, see unseenIn) holds a
+ * change the update's writer had not seen (`known`: what the writer is known to have held, see beforeSync). A group the
+ * writer saw whole keeps the box the writer left, a size set by hand included, as it does without the server. The refit is made on a copy with the update applied, passes the same
  * gate as any update, is stored before the update is acknowledged and goes out to every connection after the update is
  * applied. Null when no group needs it or anything about it fails: the peer's update is never refused for it. The copy
  * is made only when the update may change a group (mayChangeGroup) and the canvas holds a change the writer had not seen
@@ -808,7 +842,7 @@ function groupRefit(rt: Runtime, ctx: Context, live: Y.Doc, update: Uint8Array, 
     Y.applyUpdate(merged, update);
     if (hasPending(merged)) return null;
     const unseen = unseenEntries(merged, known);
-    const stale = staleGroupsAfterUpdate(live, merged).filter((sid) => [...entriesOf(dependencyTree([merged], [sid]))].some((e) => unseen.has(e)));
+    const stale = staleGroupsAfterUpdate(live, merged).filter((sid) => unseenIn(merged, sid, unseen));
     if (!stale.length) return null;
     Y.applyUpdate(work, Y.encodeStateAsUpdate(merged));
     const { delta } = captureUpdates(work, () => refitStaleGroups(work, "server", stale));
@@ -923,12 +957,13 @@ export async function startSyncServer(opts: SyncServerOptions): Promise<SyncServ
       append(rt, actor, payload, verifyUpdate(rt, actor, doc, payload, connection));
       const decoded = decode(payload);
       if (!decoded) return;
-      // What the writer held when it wrote this: its sync step 1, what its messages showed, the state a restore names
-      // (declaredBasis), this write and its base, each with everything it depends on. Not what the server sent it: a
-      // write can be made before that arrives.
+      // What the writer held when it wrote this: its sync step 1, what its messages showed, the state a restore, Undo or
+      // Redo names (declaredBasis, held for every later message of the connection), this write and its base, each with
+      // everything it depends on. Not what the server sent it: a write can be made before that arrives.
       const peer = peers.get(connection) ?? { had: new Map(), walked: new Map() };
       shownBy(decoded, peer.had);
-      declaredBasis(doc, decoded, peer.had);
+      // A named state is the writer's claim (exact-writes.ts); a validated exact base, where this message has one, is read instead.
+      if (!base) declaredBasis(doc, decoded, peer.had);
       peers.set(connection, peer);
       const refit = groupRefit(rt, actor, doc, payload, decoded, () => {
         closeKnown(doc, peer.had, peer.walked);
