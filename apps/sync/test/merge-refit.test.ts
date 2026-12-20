@@ -5,7 +5,7 @@ import {
   setLocked,
 } from "@stash/doc";
 import type { SyncServerHandle } from "../src/server";
-import { createHarness, readStoredDoc, setDefaultOrigins, settled, until } from "./harness";
+import { createHarness, pause, readStoredDoc, setDefaultOrigins, settled, until } from "./harness";
 
 setDefaultOrigins();
 const h = createHarness();
@@ -188,6 +188,53 @@ describe("sync server refits a group whose merged box misses its members", { tim
     expect(previewRestoreRemovedNodes(replay, inv)).toEqual({ status: "already-restored" });
     expect(restoreRemovedNodes(replay, inv, U)).toMatchObject({ status: "already-restored" });
     expect(Y.encodeStateVector(replay)).toEqual(sv);
+  });
+
+  // Review of a082946, finding 3: the server took a group that arrived with a size set by hand as one whose members
+  // changed, and refit it. A group is now refit only when it holds a change its writer had not seen (main never refits).
+  it.each([1300, 50])("keeps the size an offline person gave a group they made of another person's items, through the reconnect and a restart (%i)", async (size) => {
+    const dbPath = h.tempDb(), canvasId = `refit-offline-hand-${size}`, name = canvasDocName("personal", canvasId);
+    const s = await h.start({ dbPath }), a = await h.synced(s.port, canvasId, { doc: client(62) });
+    const x = ops.placeItem(a.doc, { itemId: "x", itemKind: "image", x: 0, y: 0 }, U);
+    const z = ops.placeItem(a.doc, { itemId: "z", itemKind: "image", x: 1000, y: 0 }, U);
+    await until(() => settled(a.provider) && holds(s, name, a.doc), "the items stored");
+    const offline = client(63, a.doc);
+    const g = groupNodes(offline, [x, z], "G", U);
+    expect(width(offline, g)).toBe(1336);
+    setBounds(offline, g, { width: size }, U);
+    const b = await deliver(s, canvasId, offline);
+    await until(() => width(a.doc, g) === size, "the group at the other person");
+    await pause(300);
+    expect(width(liveDoc(s, name)!, g)).toBe(size);
+    expect(readStoredDoc(s.db, name, (d) => width(d, g))).toBe(size);
+    expect(width(offline, g)).toBe(size);
+    for (const p of [a.provider, b.provider]) p.destroy();
+    await s.stop();
+    const again = await h.start({ dbPath }), fresh = await h.synced(again.port, canvasId);
+    expect(width(fresh.doc, g)).toBe(size);
+  });
+
+  it.each([1300, 50])("keeps the size a person gave a group of another person's items through another peer's removal and the person's undo (%i)", async (size) => {
+    const s = await h.start(), canvasId = `refit-online-hand-${size}`, name = canvasDocName("personal", canvasId);
+    const a = await h.synced(s.port, canvasId, { doc: client(64) });
+    const x = ops.placeItem(a.doc, { itemId: "x", itemKind: "image", x: 0, y: 0 }, U);
+    const z = ops.placeItem(a.doc, { itemId: "z", itemKind: "image", x: 1000, y: 0 }, U);
+    await until(() => settled(a.provider) && holds(s, name, a.doc), "the items stored");
+    a.provider.destroy();
+    const person = await h.synced(s.port, canvasId, { doc: client(65) }); // a fresh page: it holds nothing until synced
+    const g = groupNodes(person.doc, [x, z], "G", U);
+    setBounds(person.doc, g, { width: size }, U);
+    await until(() => settled(person.provider) && holds(s, name, person.doc), "the hand size stored");
+    const other = await h.synced(s.port, canvasId, { doc: client(66) });
+    await until(() => width(other.doc, g) === size, "the group at the other peer");
+    const inv = removeNodesAutonomously(other.doc, [g], A, { ownerAutonomy: true }).inverse;
+    await until(() => settled(other.provider) && width(person.doc, g) === undefined, "the removal at the person");
+    expect(restoreRemovedNodes(person.doc, inv, U).status).toBe("restored");
+    await until(() => settled(person.provider) && holds(s, name, person.doc), "the undo stored");
+    await pause(300);
+    expect(width(liveDoc(s, name)!, g)).toBe(size);
+    expect(readStoredDoc(s.db, name, (d) => width(d, g))).toBe(size);
+    expect(width(other.doc, g)).toBe(size);
   });
 
   it("never refits a locked group, even when a peer's raw write leaves a member outside it", async () => {

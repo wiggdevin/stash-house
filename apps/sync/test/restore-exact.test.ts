@@ -36,7 +36,7 @@ function holds(doc: Y.Doc, of: Y.Doc): boolean {
 
 /** The undo route's plan: the restore made on a copy of `canvas`, and the state it was made on. */
 function planRestore(canvas: Y.Doc, inv: NodeRemovalInverse) {
-  const copy = clone(canvas), base = sv(copy), out: Uint8Array[] = [];
+  const copy = clone(canvas), base = Y.snapshot(copy), out: Uint8Array[] = [];
   copy.on("update", (u: Uint8Array) => out.push(u));
   expect(restoreRemovedNodes(copy, inv, R).status).toBe("restored");
   return { base, update: Y.mergeUpdates(out), restored: copy };
@@ -50,7 +50,7 @@ async function sendRestore(s: SyncServerHandle, canvasId: string, plan: Plan, op
   return undo;
 }
 /** The base goes out before the provider answers the server's first message, so it precedes the sync step 2 reply. */
-function baseBeforeReplies(provider: HocuspocusProvider, base: Uint8Array) {
+function baseBeforeReplies(provider: HocuspocusProvider, base: Y.Snapshot) {
   const deliver = provider.onMessage.bind(provider);
   let sent = false;
   Object.assign(provider, { onMessage: (event: MessageEvent) => { if (!sent) { sent = true; provider.sendStateless(exactBaseMessage(base)); } deliver(event); } });
@@ -65,7 +65,7 @@ async function removedByAgent(s: SyncServerHandle, canvasId: string, which: "x" 
   const agent = await h.synced(s.port, canvasId, { query: REMOVALS });
   await until(() => settled(person.provider) && holds(agent.doc, person.doc), "the canvas at the agent");
   const target = which === "x" ? x : l;
-  agent.provider.sendStateless(exactBaseMessage(sv(agent.doc)));
+  agent.provider.sendStateless(exactBaseMessage(Y.snapshot(agent.doc)));
   const out = removeNodesAutonomously(agent.doc, [target], A, own);
   expect(out.removed).toEqual([target]);
   await until(() => settled(agent.provider) && art(liveDoc(s, name), target) === undefined && art(person.doc, target) === undefined, "the removal stored");
@@ -212,7 +212,7 @@ describe("sync server checks the undo peer's restores against the state they wer
     const agent = await h.synced(s.port, canvasId, { query: REMOVALS });
     await until(() => settled(person.provider) && width(agent.doc, g) === size, "the hand size at the agent");
     expect(readStoredDoc(s.db, name, (d) => width(d, g))).toBe(size);
-    agent.provider.sendStateless(exactBaseMessage(sv(agent.doc)));
+    agent.provider.sendStateless(exactBaseMessage(Y.snapshot(agent.doc)));
     const inv = removeNodesAutonomously(agent.doc, [g], A, own).inverse;
     await until(() => settled(agent.provider) && width(liveDoc(s, name), g) === undefined, "the removal stored");
 
