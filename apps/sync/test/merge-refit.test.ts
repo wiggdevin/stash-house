@@ -613,39 +613,42 @@ describe("review of e44987f: the stored size equals the single-client sequence",
     expect(await converged(s, t.name, t.n.g, t.docs, "both edits stored"), title).toEqual(all(want, 2));
   });
 
-  // An Undo of a size set by hand, made offline after another person's fit: on one client Yjs's undo leaves the other
-  // person's value, so the fit stands (the server writes it back where the Undo's value won the merge).
-  // Only the width is another person's since: the Undo still puts back the height, which only B had written.
-  it.each(["offline", "online"] as const)("B sizes G to 1300 by 900 by hand, then undoes it offline while A moves X (the %s box wins the merge)", async (wins) => {
-    const hand: Op = (d, n, o) => setBounds(d, n.g, { width: 1300, height: 900 }, o), ax: Op = (d, n, o) => moveBy(d, [n.x!], -1000, 0, o);
-    const height = (d: Y.Doc | undefined) => (d?.getMap("sections").get(n.g) as Y.Map<unknown> | undefined)?.get("height");
-    // The reference by hand: on one client the Undo finds nothing of B's left to put back, and returns null.
+  // An Undo of a size set by hand, made offline after another person's write: on one client Yjs's undo does not put a
+  // value back over one another person wrote since, so that value stands (the server writes it back where the Undo's
+  // value won the merge), while a key only B had written is put back.
+  const UNDO_HAND: { title: string; hand: Op; other: Op; want: [number, number] }[] = [
+    // A's fit writes every key that differs from the fit: both of B's.
+    { title: "B sizes G to 1300 by 900 by hand, A moves X", hand: (d, n, o) => setBounds(d, n.g, { width: 1300, height: 900 }, o), other: (d, n, o) => moveBy(d, [n.x!], -1000, 0, o), want: [2336, 400] },
+    // A sizes only the width by hand: B's height is still B's own, and the Undo puts it back.
+    { title: "B sizes G's height to 900 by hand, A sizes its width to 1300", hand: (d, n, o) => setBounds(d, n.g, { height: 900 }, o), other: (d, n, o) => setBounds(d, n.g, { width: 1300 }, o), want: [1300, 400] },
+  ];
+  it.each(UNDO_HAND.flatMap((c) => (["offline", "online"] as const).map((wins) => [c.title, wins, c] as const)))("%s, B undoes its size offline (the %s box wins the merge)", async (title, wins, c) => {
+    const size = (d: Y.Doc | undefined, g: string) => { const m = d?.getMap("sections").get(g) as Y.Map<unknown> | undefined; return [m?.get("width"), m?.get("height")]; };
+    // The reference on one client, where the Undo puts back only what no one else wrote since.
     const one = client(1), m = xz(one, A2), um = createUndoManager(one, U);
-    hand(one, m, U);
+    c.hand(one, m, U);
     um.stopCapturing();
-    ax(one, m, A2);
-    expect(um.undo()).toBeNull();
+    c.other(one, m, A2);
+    um.undo();
     um.destroy();
-    const want = width(one, m.g) as number, wantHeight = (one.getMap("sections").get(m.g) as Y.Map<unknown>).get("height");
-    expect([want, wantHeight]).toEqual([2336, 400]);
-    const s = await h.start(), canvasId = `j-hand-undo-${wins}`, name = canvasDocName("personal", canvasId), [aId, bId] = wins === "offline" ? [70, 71] : [71, 70];
+    expect(size(one, m.g)).toEqual(c.want);
+    const s = await h.start(), canvasId = `j-hand-undo-${UNDO_HAND.indexOf(c)}-${wins}`, name = canvasDocName("personal", canvasId), [aId, bId] = wins === "offline" ? [70, 71] : [71, 70];
     const a = await h.synced(s.port, canvasId, { doc: client(aId) }), n = xz(a.doc, U);
     await until(() => settled(a.provider) && holds(s, name, a.doc), "the group stored");
     const b = client(bId, a.doc), undo = createUndoManager(b, U);
     h.track(() => undo.destroy());
-    hand(b, n, U);
+    c.hand(b, n, U);
     undo.stopCapturing();
     const pb = await deliver(s, canvasId, b);
-    await until(() => width(a.doc, n.g) === 1300, "the size at A");
+    await until(() => JSON.stringify(size(a.doc, n.g)) === JSON.stringify(size(b, n.g)), "the size at A");
     pb.provider.destroy();
-    ax(a.doc, n, U);
-    await until(() => settled(a.provider) && holds(s, name, a.doc), "A's move stored");
+    c.other(a.doc, n, U);
+    await until(() => settled(a.provider) && holds(s, name, a.doc), "A's write stored");
     expect(undo.undo()).not.toBeNull();
-    expect(width(b, n.g)).toBe(1336);
     const p = await deliver(s, canvasId, b);
     h.track(() => p.provider.destroy());
-    expect(await converged(s, name, n.g, [a.doc, b], "the undo stored")).toEqual(all(want, 2));
-    expect([height(liveDoc(s, name)), readStoredDoc(s.db, name, height), height(a.doc), height(b)]).toEqual(Array(4).fill(wantHeight));
+    expect(await converged(s, name, n.g, [a.doc, b], "the undo stored"), title).toEqual(all(c.want[0], 2));
+    expect([size(liveDoc(s, name), n.g), readStoredDoc(s.db, name, (d) => size(d, n.g)), size(a.doc, n.g), size(b, n.g)], title).toEqual(Array(4).fill(c.want));
   });
 
   // Blocker 2: B moves X to -500, A then moves Z to 2000 (B receives the fit), B undoes its move, then redoes it. "At once":
