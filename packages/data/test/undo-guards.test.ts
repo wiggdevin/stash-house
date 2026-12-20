@@ -60,6 +60,7 @@ describe("undo never makes a board its own ancestor", () => {
     s.updateBoard(q.id, { parentId: null }); // the agent's update_board: Q to the root
     const change: StoreAgentChange = StoreAgentChangeSchema.parse({
       v: 2, kind: "store", action: "update_board", rows: { ...emptyRowDiffSet(), boards: [{ before, after: readBoardRow(s, q.id) }] },
+      parentBoards: [{ id: p.id, identity: readBoardRow(s, p.id)!.identity! }],
     });
     s.updateBoard(p.id, { parentId: q.id }); // a person puts P inside Q
     const frozen = tables(s);

@@ -298,6 +298,10 @@ export const MediaHoldIdSchema = z.string().regex(/^mh_[0-9a-f]{32}$/);
  * made again since) and allows the instance the same undo puts back. A record without it that would put a save on a
  * board (recorded before it existed) is refused as unsupported.
  *
+ * `parentBoards` and `memberItems` do the same for the other rows an undo leans on by id: each board it puts back as
+ * a board's parent, and each user item (kit or member) of a kit membership it puts back, with the identity it had
+ * when the change committed. A record without the list that needs it is refused as unsupported (review of 6fa1183, W2).
+ *
  * A changed placement needs evidence on both sides: an edit that changed a row's order key, `ord`, board or parent
  * must carry `placedBy` before and after (and, for a save, kit member or pick, its identity and the change's `seq`), or
  * it is refused as unsupported. An edit that left the place alone needs none.
@@ -321,6 +325,8 @@ export const StoreAgentChangeSchema = z.strictObject({
   orderHistory: z.array(OrderHistorySchema).max(AGENT_CHANGE_ROWS_MAX * 4).optional(),
   knownDependents: z.array(KnownDependentsSchema).max(AGENT_CHANGE_ROWS_MAX * 2).optional(),
   saveBoards: z.array(SaveBoardSchema).max(AGENT_CHANGE_ROWS_MAX * 2).optional(),
+  parentBoards: z.array(SaveBoardSchema).max(AGENT_CHANGE_ROWS_MAX).optional(),
+  memberItems: z.array(SaveBoardSchema).max(AGENT_CHANGE_ROWS_MAX * 2).optional(),
 });
 export type StoreAgentChange = z.infer<typeof StoreAgentChangeSchema>;
 
