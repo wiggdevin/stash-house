@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import {
-  canvasDocName, createCanvasDoc, groupNodes, moveBy, ops, previewRestoreRemovedNodes, removeNodesAutonomously, rename, restoreRemovedNodes, setBounds, setGroup,
-  setLocked,
+  canvasDocName, createCanvasDoc, groupNodes, moveBy, ops, previewRestoreRemovedNodes, removeNodesAutonomously, rename, RESTORE_BASIS_KEY, restoreRemovedNodes,
+  setBounds, setGroup, setLocked, setParent,
 } from "@stash/doc";
-import type { SyncServerHandle } from "../src/server";
+import { basisNamedBy, type SyncServerHandle } from "../src/server";
 import { createHarness, pause, readStoredDoc, setDefaultOrigins, settled, until } from "./harness";
 
 setDefaultOrigins();
@@ -276,6 +276,107 @@ describe("sync server refits a group whose merged box misses its members", { tim
     expect(previewRestoreRemovedNodes(replay, inv)).toEqual({ status: "already-restored" });
     expect(restoreRemovedNodes(replay, inv, U)).toMatchObject({ status: "already-restored" });
     expect(Y.encodeStateVector(replay)).toEqual(sv);
+  });
+
+  // Review of a0f53ab, finding 1. A third peer's rename at the same moment as A's move and size: both write the canvas
+  // meta, and Yjs keeps the third peer's value (the higher client id), so the person's undo writes its meta next to that
+  // one and its structs no longer point at A's. The restore now names the state it was made on.
+  it.each([[1300, "first"], [50, "first"], [1300, "earlier"], [50, "earlier"]] as const)("keeps the size a person saw, when a third peer renamed something as the size was set (%i, %s restore on the canvas)", async (size, which) => {
+    const dbPath = h.tempDb(), canvasId = `refit-seen-concurrent-${size}-${which}`, name = canvasDocName("personal", canvasId);
+    const s = await h.start({ dbPath }), a = await h.synced(s.port, canvasId, { doc: client(67) });
+    const x = ops.placeItem(a.doc, { itemId: "x", itemKind: "image", x: 0, y: 0 }, U);
+    const z = ops.placeItem(a.doc, { itemId: "z", itemKind: "image", x: 1000, y: 0 }, U);
+    const u = ops.placeItem(a.doc, { itemId: "u", itemKind: "image", x: 8000, y: 0 }, U);
+    if (which === "earlier") { // the person's restore then sets a meta key already in use: Yjs sends it with its origin only
+      const w = ops.placeItem(a.doc, { itemId: "w", itemKind: "image", x: 12000, y: 0 }, U);
+      expect(restoreRemovedNodes(a.doc, removeNodesAutonomously(a.doc, [w], A, { ownerAutonomy: true }).inverse, U).status).toBe("restored");
+    }
+    const g = groupNodes(a.doc, [x, z], "G", U);
+    await until(() => settled(a.provider) && holds(s, name, a.doc), "the group stored");
+    const person = await h.synced(s.port, canvasId, { doc: client(68) }), other = await h.synced(s.port, canvasId, { doc: client(90) });
+    expect(width(person.doc, g)).toBe(1336);
+    expect(node(other.doc, u)).toBeDefined();
+    // At once: neither has the other's write when it makes its own.
+    moveBy(a.doc, [x], 10, 0, U);
+    setBounds(a.doc, g, { width: size }, U);
+    rename(other.doc, u, "U", U);
+    expect(node(other.doc, x)?.left).toBe(0);
+    await until(() => settled(a.provider) && settled(other.provider) && holds(s, name, a.doc) && holds(s, name, other.doc), "both writes stored");
+    await until(() => node(person.doc, x)?.left === 10 && width(person.doc, g) === size && node(person.doc, u)?.name === "U", "both writes at the person");
+    await until(() => width(other.doc, g) === size, "the size at the third peer");
+    const inv = removeNodesAutonomously(other.doc, [g], A, { ownerAutonomy: true }).inverse;
+    await until(() => settled(other.provider) && width(person.doc, g) === undefined, "the removal at the person");
+    expect(restoreRemovedNodes(person.doc, inv, U).status).toBe("restored");
+    await until(() => settled(person.provider) && holds(s, name, person.doc), "the undo stored");
+    await pause(300);
+    expect(width(liveDoc(s, name)!, g)).toBe(size);
+    expect(readStoredDoc(s.db, name, (d) => width(d, g))).toBe(size);
+    for (const d of [a.doc, person.doc, other.doc]) expect(width(d, g)).toBe(size);
+
+    for (const p of [a.provider, person.provider, other.provider]) p.destroy();
+    await s.stop();
+    const again = await h.start({ dbPath }), fresh = await h.synced(again.port, canvasId);
+    expect(width(fresh.doc, g)).toBe(size);
+    expect(node(fresh.doc, x)).toMatchObject({ left: 10, parentId: g });
+    const replay = client(83, fresh.doc), sv = Y.encodeStateVector(replay);
+    expect(previewRestoreRemovedNodes(replay, inv)).toEqual({ status: "already-restored" });
+    expect(restoreRemovedNodes(replay, inv, U)).toMatchObject({ status: "already-restored" });
+    expect(Y.encodeStateVector(replay)).toEqual(sv);
+  });
+
+  // What the restore names covers restores. Any other write still counts as held what its structs depend on: here the
+  // person's write points only at a third peer's rename, which was made after A's size reached that peer.
+  it.each([1300, 50])("keeps the size a person saw through a third peer's later write, when the person takes a member out without a refit (%i)", async (size) => {
+    const s = await h.start(), canvasId = `refit-seen-through-${size}`, name = canvasDocName("personal", canvasId);
+    const a = await h.synced(s.port, canvasId, { doc: client(67) });
+    const [x, y, z] = [0, 500, 1000].map((left, i) => ops.placeItem(a.doc, { itemId: "xyz"[i]!, itemKind: "image", x: left, y: 0 }, U)) as [string, string, string];
+    const u = ops.placeItem(a.doc, { itemId: "u", itemKind: "image", x: 8000, y: 0 }, U);
+    const g = groupNodes(a.doc, [x, y, z], "G", U);
+    await until(() => settled(a.provider) && holds(s, name, a.doc), "the group stored");
+    const person = await h.synced(s.port, canvasId, { doc: client(68) }), other = await h.synced(s.port, canvasId, { doc: client(90) });
+    moveBy(a.doc, [x], 10, 0, U);
+    setBounds(a.doc, g, { width: size }, U);
+    await until(() => settled(a.provider) && width(other.doc, g) === size && width(person.doc, g) === size, "the size at both peers");
+    rename(other.doc, u, "U", U);
+    await until(() => settled(other.provider) && node(person.doc, u)?.name === "U", "the rename at the person");
+    setParent(person.doc, [y], null, U); // no refit: the box stays as the person saw it
+    expect(width(person.doc, g)).toBe(size);
+    await until(() => settled(person.provider) && holds(s, name, person.doc), "the person's write stored");
+    await pause(300);
+    expect(width(liveDoc(s, name)!, g)).toBe(size);
+    expect(readStoredDoc(s.db, name, (d) => width(d, g))).toBe(size);
+    for (const d of [a.doc, person.doc, other.doc]) expect(width(d, g)).toBe(size);
+  });
+
+  it("reads the state a restore names, at a fresh or a used meta key and for each restore one update carries, bounded by the canvas", () => {
+    const canvas = client(1), sv = (d: Y.Doc) => Object.fromEntries(Y.decodeStateVector(Y.encodeStateVector(d)));
+    const x = ops.placeItem(canvas, { itemId: "x", itemKind: "image", x: 0, y: 0 }, U);
+    const v = ops.placeItem(canvas, { itemId: "v", itemKind: "image", x: 5000, y: 0 }, U);
+    const removed = (ids: string[]) => removeNodesAutonomously(canvas, ids, A, { ownerAutonomy: true }).inverse;
+    const one = removed([x]), first = sv(canvas);
+    const writer = client(2, canvas), out: Uint8Array[] = [];
+    writer.on("update", (u: Uint8Array, origin: unknown) => { if (origin !== "remote") out.push(u); });
+    expect(restoreRemovedNodes(writer, one, U).status).toBe("restored");
+    const two = removed([v]), second = sv(canvas);
+    Y.applyUpdate(writer, Y.encodeStateAsUpdate(canvas), "remote");
+    expect(restoreRemovedNodes(writer, two, U).status).toBe("restored"); // the meta key is in use now
+    expect(out).toHaveLength(2);
+    const named = (d: Y.Doc, update: Uint8Array) => Object.fromEntries(basisNamedBy(d, update));
+    expect(named(canvas, out[0]!)).toEqual(first);
+    // Both in one update: the second is read through the first; client 2's own writes are not on the canvas yet.
+    expect(named(canvas, Y.mergeUpdates(out))).toEqual(second);
+    const after = client(3, canvas);
+    Y.applyUpdate(after, out[0]!);
+    expect(named(after, out[1]!)).toEqual(sv(after));
+    // A plain write names nothing, nor does a value that is not a state vector; a state past the canvas is cut to it.
+    const plain = client(4, canvas), more: Uint8Array[] = [];
+    plain.on("update", (u: Uint8Array) => more.push(u));
+    ops.placeItem(plain, { itemId: "p", itemKind: "image", x: 0, y: 4000 }, U);
+    plain.transact(() => plain.getMap("meta").set(RESTORE_BASIS_KEY, "not a state vector"));
+    plain.transact(() => plain.getMap("meta").set(RESTORE_BASIS_KEY, Buffer.from(Y.encodeStateVector(new Map([[77, 40], [1, 1e6]]))).toString("base64")));
+    expect(named(canvas, more[0]!)).toEqual({});
+    expect(named(canvas, more[1]!)).toEqual({});
+    expect(named(canvas, Y.mergeUpdates(more))).toEqual(second);
   });
 
   it("never refits a locked group, even when a peer's raw write leaves a member outside it", async () => {

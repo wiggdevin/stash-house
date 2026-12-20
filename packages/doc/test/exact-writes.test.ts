@@ -2,8 +2,8 @@ import * as Y from "yjs";
 import { describe, expect, it } from "vitest";
 import {
   EXACT_BASE_PREFIX, EXACT_CONFIRMED_PREFIX, EXACT_PARAM, EXACT_REFUSED_CODE, EXACT_REMOVALS, EXACT_RESTORES, RESTORE_REFUSED_REASON,
-  STALE_REMOVAL_REASON, createCanvasDoc, exactBaseMessage, exactConfirmedMessage, placeItem, readExactBase, readExactConfirmed, remove,
-  snapshotBefore,
+  RESTORE_BASIS_KEY, STALE_REMOVAL_REASON, createCanvasDoc, exactBaseMessage, exactConfirmedMessage, placeItem, readExactBase, readExactConfirmed,
+  readRestoreBasis, remove, removeNodesAutonomously, restoreBasis, restoreRemovedNodes, snapshotBefore,
 } from "../src/index.ts";
 import { U } from "./helpers.ts";
 
@@ -68,5 +68,41 @@ describe("the sync server's exact-write strings", () => {
     expect([readExactConfirmed("stash_exact_ok:removals"), readExactConfirmed("stash_exact_ok:restores")]).toEqual([EXACT_REMOVALS, EXACT_RESTORES]);
     for (const bad of ["", "stash_exact_ok:", "stash_exact_ok:observe", "stash_exact_ok:restores ", "stash_exact_snapshot:AA==", "removals"])
       expect(readExactConfirmed(bad), bad).toBeNull();
+  });
+});
+
+// Review of a0f53ab, finding 1: a restore names the state it was made on, so the sync server knows what its writer held
+// even when another peer's concurrent meta write hides that from the restore's structs.
+describe("the state a restore names", () => {
+  it("a restore writes the state vector it was made on to the canvas meta, in its own transaction; a repeat and a refusal write nothing", () => {
+    const doc = createCanvasDoc();
+    const a = placeItem(doc, { itemId: "a", itemKind: "image", x: 0, y: 0 }, U);
+    placeItem(doc, { itemId: "b", itemKind: "image", x: 500, y: 0 }, U);
+    const { inverse } = removeNodesAutonomously(doc, [a], "agent:remover", { ownerAutonomy: true });
+    const before = Y.encodeStateVector(doc), updates: Uint8Array[] = [];
+    doc.on("update", (u: Uint8Array) => updates.push(u));
+    expect(restoreRemovedNodes(doc, inverse, U).status).toBe("restored");
+    expect(updates).toHaveLength(1);
+    const written = doc.getMap("meta").get(RESTORE_BASIS_KEY);
+    expect(written).toBe(b64(before));
+    expect(readRestoreBasis(written)).toEqual(Y.decodeStateVector(before));
+    const restored = Y.encodeStateVector(doc);
+    expect(restoreRemovedNodes(doc, inverse, U).status).toBe("already-restored");
+    expect(Y.encodeStateVector(doc)).toEqual(restored);
+    remove(doc, [a], U);
+    const removedAgain = Y.encodeStateVector(doc);
+    expect(restoreRemovedNodes(doc, inverse, U).status).toBe("refused");
+    expect(Y.encodeStateVector(doc)).toEqual(removedAgain);
+    expect(doc.getMap("meta").get(RESTORE_BASIS_KEY)).toBe(written);
+  });
+
+  it("reads a state vector only as restoreBasis writes it", () => {
+    const doc = createCanvasDoc();
+    placeItem(doc, { itemId: "a", itemKind: "image", x: 0, y: 0 }, U);
+    expect(readRestoreBasis(restoreBasis(doc))).toEqual(Y.decodeStateVector(Y.encodeStateVector(doc)));
+    expect(readRestoreBasis(restoreBasis(createCanvasDoc()))).toEqual(new Map());
+    const two = new Uint8Array([2, 1, 5, 9, 3]); // two clients, the lower first: not how Yjs writes a state vector
+    for (const bad of [undefined, null, 7, "", "!!!!", "AQ=", b64(new Uint8Array([1, 9])), b64(two), b64(Y.encodeSnapshot(Y.snapshot(doc)))])
+      expect(readRestoreBasis(bad), String(bad)).toBeNull();
   });
 });

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import {
   addText, agentPlaceItemOnce, canvasDocName, createCanvasDoc, createFrame, createUndoManager, EXACT_BASE_PREFIX, groupNodes, ops,
-  previewRestoreRemovedNodes, remove, removeNodesAutonomously, restoreRemovedNodes, setBounds, setLocked, uuidv7, type NodeRemovalInverse,
+  previewRestoreRemovedNodes, remove, removeNodesAutonomously, restoreRemovedNodes, setBounds, setGroup, setLocked, setParent, uuidv7, type NodeRemovalInverse,
 } from "@stash/doc";
 import type { HocuspocusProvider } from "@hocuspocus/provider";
 import {
@@ -517,5 +517,158 @@ describe("two exact writers fill one canvas key: the first one stored keeps it",
       reset(blank); // never saw x: it writes the key as empty
       expect(exactWriteProblem(doc, Y.mergeUpdates(out), Y.snapshot(createCanvasDoc()), EXACT_RESTORES)).toBe(`artboards/${x} holds a node this restore did not see`);
     }
+  });
+});
+
+// Review of a0f53ab. 2: a node that left a group after the base still counts in what the write depends on: the box the
+// writer fitted, and the record it leaves, counted it. 3: an exact write that sets a canvas key must build on the key's
+// latest value, a node removed there included, so a slot a person emptied after an agent filled it stays empty.
+describe("review of a0f53ab, finding 2: a member that left the group after the base refuses the write", { timeout: 40_000 }, () => {
+  it.each([["update", "live"], ["step 2", "live"], ["update", "restart"], ["step 2", "restart"]] as const)(
+    "an agent removal of Z planned before a person took Y out of the group: refused (%s, %s)", async (via, when) => {
+      const dbPath = h.tempDb(), canvasId = `member-left-${via.replace(" ", "")}-${when}`, name = canvasDocName("personal", canvasId);
+      let s = await h.start({ dbPath });
+      const person = await h.synced(s.port, canvasId);
+      const [x, y, z] = [0, 500, 1000].map((left, i) => ops.placeItem(person.doc, { itemId: "xyz"[i]!, itemKind: "image", x: left, y: 0 }, U)) as [string, string, string];
+      const g = groupNodes(person.doc, [x, y, z], "G", U);
+      await until(() => settled(person.provider) && holds(liveDoc(s, name), person.doc), "the group stored");
+      expect(width(liveDoc(s, name), g)).toBe(1336);
+      let inverse!: NodeRemovalInverse;
+      const p = plan(liveDoc(s, name), (d) => { inverse = removeNodesAutonomously(d, [z], A, own).inverse; });
+      expect(width(p.planned, g)).toBe(836); // fitted to X and Y, as the agent saw them
+      setGroup(person.doc, [y], null, U);
+      await until(() => settled(person.provider) && (art(liveDoc(s, name), y)?.parentId ?? null) === null, "Y taken out stored");
+      expect(width(liveDoc(s, name), g)).toBe(1336); // X and Z still span it, so the box is not written
+      if (when === "restart") s = (await restart(s, dbPath, canvasId, [person.provider])).again;
+      // What the refusal prevents: stored, the removal leaves G 836 wide around X alone, and its record cannot be undone.
+      const merged = clone(liveDoc(s, name));
+      Y.applyUpdate(merged, p.update);
+      expect(width(merged, g)).toBe(836);
+      expect(previewRestoreRemovedNodes(merged, inverse)).toMatchObject({ status: "refused", conflicts: expect.arrayContaining([expect.objectContaining({ code: "group-changed", id: g })]) });
+      const before = sv(liveDoc(s, name));
+      const agent = via === "update" ? await sendAsUpdate(s, canvasId, REMOVALS, p) : sendInStepTwo(s, canvasId, REMOVALS, p);
+      await refused(s, name, agent, STALE_REMOVAL_REASON, before);
+      expect(art(liveDoc(s, name), z)).toBeDefined();
+      expect(width(liveDoc(s, name), g)).toBe(1336);
+      // Planned on the canvas as it is now, the same removal is stored, and its record undoes it.
+      let again!: NodeRemovalInverse;
+      const q = plan(liveDoc(s, name), (d) => { again = removeNodesAutonomously(d, [z], A, own).inverse; });
+      const fresh = await sendAsUpdate(s, canvasId, REMOVALS, q);
+      await until(() => settled(fresh.provider) && art(liveDoc(s, name), z) === undefined, "the replanned removal stored");
+      expect(fresh.closes).toEqual([]);
+      expect(width(liveDoc(s, name), g)).toBe(336);
+      expect(previewRestoreRemovedNodes(clone(liveDoc(s, name)), again)).toMatchObject({ status: "ready" });
+    });
+
+  it("an agent removal of Z planned before a person took Y out of the group and then deleted it: refused", async () => {
+    const s = await h.start(), canvasId = "member-left-removed", name = canvasDocName("personal", canvasId);
+    const person = await h.synced(s.port, canvasId);
+    const [x, y, z] = [0, 500, 1000].map((left, i) => ops.placeItem(person.doc, { itemId: "xyz"[i]!, itemKind: "image", x: left, y: 0 }, U)) as [string, string, string];
+    const g = groupNodes(person.doc, [x, y, z], "G", U);
+    await until(() => settled(person.provider) && holds(liveDoc(s, name), person.doc), "the group stored");
+    const p = plan(liveDoc(s, name), (d) => { removeNodesAutonomously(d, [z], A, own); });
+    setGroup(person.doc, [y], null, U);
+    remove(person.doc, [y], U); // out of the group first, so at its removal it sat in none
+    await until(() => settled(person.provider) && art(liveDoc(s, name), y) === undefined, "Y taken out and deleted, stored");
+    expect(width(liveDoc(s, name), g)).toBe(1336);
+    const merged = clone(liveDoc(s, name));
+    Y.applyUpdate(merged, p.update);
+    expect(width(merged, g)).toBe(836); // what the refusal prevents: a box fitted to a member that is gone
+    const before = sv(liveDoc(s, name));
+    await refused(s, name, await sendAsUpdate(s, canvasId, REMOVALS, p), STALE_REMOVAL_REASON, before);
+    expect(art(liveDoc(s, name), z)).toBeDefined();
+  });
+
+  it.each(["live", "restart"] as const)("a node that left another group after the base: stored live; after a restart, where it was is unknown, so refused until replanned (%s)", async (when) => {
+    const dbPath = h.tempDb(), canvasId = `member-left-elsewhere-${when}`, name = canvasDocName("personal", canvasId);
+    let s = await h.start({ dbPath });
+    const person = await h.synced(s.port, canvasId);
+    const [x, y, z, p1, q] = [0, 500, 1000, 5000, 5500].map((left, i) => ops.placeItem(person.doc, { itemId: "xyzpq"[i]!, itemKind: "image", x: left, y: 0 }, U)) as [string, string, string, string, string];
+    const g = groupNodes(person.doc, [x, y, z], "G", U), other = groupNodes(person.doc, [p1, q], "H", U);
+    await until(() => settled(person.provider) && holds(liveDoc(s, name), person.doc), "the groups stored");
+    const p = plan(liveDoc(s, name), (d) => { removeNodesAutonomously(d, [z], A, own); });
+    setGroup(person.doc, [q], null, U);
+    await until(() => settled(person.provider) && (art(liveDoc(s, name), q)?.parentId ?? null) === null, "Q taken out of H stored");
+    expect(width(liveDoc(s, name), other)).toBe(336);
+    if (when === "restart") {
+      s = (await restart(s, dbPath, canvasId, [person.provider])).again;
+      await refused(s, name, await sendAsUpdate(s, canvasId, REMOVALS, p), STALE_REMOVAL_REASON, sv(liveDoc(s, name)));
+      const q2 = plan(liveDoc(s, name), (d) => { removeNodesAutonomously(d, [z], A, own); });
+      const fresh = await sendAsUpdate(s, canvasId, REMOVALS, q2);
+      await until(() => settled(fresh.provider) && art(liveDoc(s, name), z) === undefined, "the replanned removal stored");
+      expect(fresh.closes).toEqual([]);
+      return;
+    }
+    const agent = await sendAsUpdate(s, canvasId, REMOVALS, p);
+    await until(() => settled(agent.provider) && art(liveDoc(s, name), z) === undefined, "the removal stored");
+    expect(agent.closes).toEqual([]);
+    expect(width(liveDoc(s, name), g)).toBe(836);
+  });
+
+  it("an exact restore planned before a member left the group: refused", async () => {
+    const s = await h.start(), canvasId = "member-left-restore", name = canvasDocName("personal", canvasId);
+    const person = await h.synced(s.port, canvasId);
+    const [x, y, z] = [0, 500, 1000].map((left, i) => ops.placeItem(person.doc, { itemId: "xyz"[i]!, itemKind: "image", x: left, y: 0 }, U)) as [string, string, string];
+    const g = groupNodes(person.doc, [x, y, z], "G", U);
+    await until(() => settled(person.provider) && holds(liveDoc(s, name), person.doc), "the group stored");
+    const { inverse } = await agentRemoves(s, canvasId, name, person.doc, [z]);
+    expect(width(liveDoc(s, name), g)).toBe(836);
+    const p = restorePlan(liveDoc(s, name), inverse);
+    expect(width(p.planned, g)).toBe(1336);
+    await until(() => art(person.doc, z) === undefined, "the removal at the person");
+    setParent(person.doc, [y], null, U); // a move out that leaves the box as it was
+    await until(() => settled(person.provider) && (art(liveDoc(s, name), y)?.parentId ?? null) === null, "Y taken out stored");
+    expect(width(liveDoc(s, name), g)).toBe(836);
+    // Planned now, the restore is refused: the members it puts the box back around are not the ones the record holds.
+    expect(previewRestoreRemovedNodes(clone(liveDoc(s, name)), inverse)).toMatchObject({ status: "refused", conflicts: expect.arrayContaining([expect.objectContaining({ code: "group-changed", id: g })]) });
+    const before = sv(liveDoc(s, name));
+    await refused(s, name, await sendAsUpdate(s, canvasId, RESTORES, p), RESTORE_REFUSED_REASON, before);
+    expect(art(liveDoc(s, name), z)).toBeUndefined();
+  });
+});
+
+describe("review of a0f53ab, finding 3: a slot a person emptied stays empty", { timeout: 40_000 }, () => {
+  it.each([[90, 91], [91, 90]] as const)("a delayed placement into a slot whose node a person deleted: refused (first client %i, then %i)", async (first, second) => {
+    const s = await h.start(), canvasId = `slot-emptied-${first}-${second}`, name = canvasDocName("personal", canvasId);
+    const person = await h.synced(s.port, canvasId);
+    ops.placeItem(person.doc, { itemId: "x", itemKind: "image", x: 0, y: 0 }, U);
+    await until(() => settled(person.provider) && holds(liveDoc(s, name), person.doc), "the canvas stored");
+    const slot = uuidv7(), canvas = clone(liveDoc(s, name));
+    const place = (itemId: string, clientID: number) => plan(canvas, (d) => { agentPlaceItemOnce(d, slot, { itemId, itemKind: "image", x: 4000, y: 0 }, A); }, clientID);
+    // Both planned on the canvas before either placement: the second agent has not heard of the first one's.
+    const a = place("a", first), b = place("b", second);
+    const one = await sendAsUpdate(s, canvasId, REMOVALS, a, { raw: true });
+    await until(() => settled(one.provider) && art(liveDoc(s, name), slot)?.itemId === "a", "the first placement stored");
+    expect(one.closes).toEqual([]);
+    await until(() => art(person.doc, slot)?.itemId === "a", "the placement at the person");
+    remove(person.doc, [slot], U);
+    await until(() => settled(person.provider) && art(liveDoc(s, name), slot) === undefined, "the person's deletion stored");
+    const before = sv(liveDoc(s, name));
+    await refused(s, name, await sendAsUpdate(s, canvasId, REMOVALS, b, { raw: true }), STALE_REMOVAL_REASON, before);
+    expect(art(liveDoc(s, name), slot)).toBeUndefined();
+    expect(readStoredDoc(s.db, name, (d) => art(d, slot))).toBeUndefined();
+    await pause(200);
+    expect(art(person.doc, slot)).toBeUndefined();
+  });
+
+  it("lets an exact write set a key on top of its latest removed node, and refuses one that does not, whichever client id is higher", () => {
+    const doc = createCanvasDoc(), x = ops.placeItem(doc, { itemId: "x", itemKind: "image", x: 0, y: 0 }, U);
+    remove(doc, [x], U);
+    const reset = (d: Y.Doc) => { const m = new Y.Map<unknown>(); d.getMap("artboards").set(x, m); m.set("id", x); }; // raw: the check alone
+    const over = plan(doc, reset); // holds the removal: built on the removed node, as a restore of it is
+    expect(exactWriteProblem(doc, over.update, over.base, EXACT_RESTORES)).toBeNull();
+    for (const clientID of [1, 2 ** 31]) {
+      const blank = createCanvasDoc();
+      blank.clientID = clientID;
+      const out: Uint8Array[] = [];
+      blank.on("update", (u: Uint8Array) => out.push(u));
+      reset(blank); // never saw x: it writes the key as empty
+      expect(exactWriteProblem(doc, Y.mergeUpdates(out), Y.snapshot(createCanvasDoc()), EXACT_REMOVALS)).toBe(`artboards/${x} was removed here after the state this removal was made on`);
+    }
+    // Built on an older removed node: the key was filled and emptied again since.
+    const older = plan(doc, reset);
+    reset(doc);
+    doc.getMap("artboards").delete(x);
+    expect(exactWriteProblem(doc, older.update, older.base, EXACT_RESTORES)).toBe(`artboards/${x} was removed here after the state this restore was made on`);
   });
 });

@@ -13,7 +13,9 @@ import { fromBase64, toBase64 } from "lib0/buffer";
  * a resume, that is the state before the oldest write the server has not acknowledged. A resumed sync step 2 that
  * deletes anything already removed here needs one, and so does every write that removes (removals) or writes a node
  * (restores). Base or not, an exact write is refused when it depends on anything the server lacks, or when it sets a
- * canvas key whose live node there it does not build on (two writers filling one key: the first one stored keeps it).
+ * canvas key without building on its latest value there, a live node or a removed one (two writers filling one key: the
+ * first one stored keeps it; a key a person emptied stays empty unless the writer saw it emptied). With a base, it is
+ * also refused when a node it depends on, or one that sat under them when the base was taken, changed or left since.
  *
  * A refusal stores nothing and closes the writer's document connection. Hocuspocus sends the peer only the reason, and
  * the provider reports it with code 1000, so the reason is the contract: STALE_REMOVAL_REASON or RESTORE_REFUSED_REASON.
@@ -79,6 +81,29 @@ export function snapshotBefore(tr: Y.Transaction): Y.Snapshot {
     if (kept.length) ds.clients.set(client, kept as never);
   }
   return Y.createSnapshot(ds, new Map(tr.beforeState));
+}
+
+/**
+ * The canvas meta key a restore (restoreRemovedNodes) writes, in its own transaction, the state vector of the document it
+ * was made on to: explicit causal state, read by the sync server from the restore's update. The structs alone may not
+ * show what the writer held: every op writes the canvas meta next to the last meta value its writer held, but when two
+ * other peers write the meta at once Yjs keeps one of them, and a write that builds on that one no longer points at the
+ * other's ops. The server takes the state vector as held by the writer (bounded by what it holds itself), so a group
+ * whose fit change the writer had seen keeps the box the restore wrote, a size set by hand included, rather than being
+ * refit. It can only ever show that the writer held more, which can only skip a repair the writer did not need.
+ */
+export const RESTORE_BASIS_KEY = "restoredOn";
+/** The value a restore writes at RESTORE_BASIS_KEY: the standard base64 of `doc`'s state vector now. */
+export const restoreBasis = (doc: Y.Doc): string => toBase64(Y.encodeStateVector(doc));
+/** The state vector a RESTORE_BASIS_KEY value carries, or null when it is not one exactly as restoreBasis writes it. */
+export function readRestoreBasis(value: unknown): Map<number, number> | null {
+  if (typeof value !== "string" || !value || !BASE64.test(value)) return null;
+  try {
+    const bytes = fromBase64(value), sv = Y.decodeStateVector(bytes), again = Y.encodeStateVector(sv);
+    if (again.length !== bytes.length || again.some((b, i) => b !== bytes[i])) return null;
+    for (const [client, clock] of sv) if (!clientId(client) || !clientId(clock)) return null;
+    return sv;
+  } catch { return null; }
 }
 
 /** The stateless message a sync server sends an exact writer before its sync step 2 reply: this connection is checked. */
