@@ -92,17 +92,3 @@ export function agentWrite<T>(
 ): T {
   return agentRunIdOf(req) === null ? write() : commitAgentChange(req, store, write, describe);
 }
-
-/**
- * @deprecated Records after the write has committed, so a run that cannot take the change still gets the write.
- * Kept only for agent/research/route.ts until its owner moves it to commitAgentChange; do not add callers.
- *
- * Record-after-commit, for routes outside this lane that still record their legacy change after the write: adds
- * the change to the request's live run of the same workspace and user. Returns whether it was kept. Prefer
- * commitAgentChange, which refuses the write instead of committing it without its change.
- */
-export function recordAgentChange(req: Request, change: Record<string, unknown>, label?: string): boolean {
-  const runId = agentRunIdOf(req);
-  if (!runId || agentChangeRefusal(req)) return false;
-  return recordRunChange(runId, change, label);
-}
