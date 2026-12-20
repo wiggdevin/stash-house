@@ -1,6 +1,6 @@
 import { chmodSync, existsSync, mkdirSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import { DatabaseSync, type SQLInputValue, type StatementSync } from "node:sqlite";
 import { generateKeyBetween, generateNKeysBetween } from "fractional-indexing";
 import { SAVED_ITEMS_MAX, MADE_BOARD_ID, StashItemSchema, StoreScopeSchema, type Board, type Membership, type Save, type StashItem, type StoreScope } from "@stash/schema";
 import { assertOutsideDataHome, defaultStorePath, requireMediaLayout } from "./config";
@@ -12,7 +12,6 @@ import { applyGenerationFollowSchema } from "./generation-follow";
 import { applyGenerationApprovalSchema, hasGenerationApprovalSchema } from "./generation-approval";
 import { ASSISTANT_SCHEMA } from "./assistant";
 import { ensureAgentFirstTables } from "./agent-first-schema";
-import { forgetOrderHistory, noteArrivals } from "./order-history";
 import { neighborIndex, nowIso, strictWorkspace, uid } from "./util";
 
 const ASSISTANT_READY = new WeakSet<DatabaseSync>(), AGENT_FIRST_READY = new WeakSet<DatabaseSync>(), TX_DEPTH = new WeakMap<DatabaseSync, number>();
@@ -273,6 +272,8 @@ export class Store {
   readonly #db: DatabaseSync;
   readonly scope: StoreScope;
   private readonly onClose?: () => void;
+  /** assertActive's query, prepared once: every read and write runs it first, so preparing it each time dominated large undos. */
+  #activeCheck: StatementSync | null = null;
 
   constructor(scope: StoreScope, pathOrDb: string | DatabaseSync = defaultStorePath(), onClose?: () => void) {
     this.scope = Object.freeze(StoreScopeSchema.parse(scope));
@@ -291,8 +292,8 @@ export class Store {
   hasGenerationApproval(): boolean { this.assertActive(); return hasGenerationApprovalSchema(this.#db); }
   close(): void { this.#db.close(); this.onClose?.(); }
   private assertActive(): void {
-    if (!this.#db.prepare("SELECT 1 FROM workspace_members m JOIN users u ON u.id=m.user_id WHERE m.workspace_id=? AND m.user_id=? AND m.status='active' AND u.status='active'").get(this.scope.workspaceId, this.scope.userId))
-      throw new StoreAccessError(403);
+    this.#activeCheck ??= this.#db.prepare("SELECT 1 FROM workspace_members m JOIN users u ON u.id=m.user_id WHERE m.workspace_id=? AND m.user_id=? AND m.status='active' AND u.status='active'");
+    if (!this.#activeCheck.get(this.scope.workspaceId, this.scope.userId)) throw new StoreAccessError(403);
   }
   assertOwner(): void {
     this.assertActive();
@@ -402,11 +403,10 @@ export class Store {
     this.transaction(() => {
       for (const id of itemIds) this.assertItemReference(id);
       if (!this.getBoard(boardId)) throw new Error(`unknown user board ${boardId}`);
+      this.ensureAgentFirstTables(); // row triggers: each new save is its own row instance (row-instances.ts)
       let prev = (this.prepare("SELECT ord FROM saves WHERE workspace_id = :workspace AND board_id = ? ORDER BY ord DESC LIMIT 1").get(boardId) as { ord: string } | undefined)?.ord ?? null;
       const now = nowIso(), insert = this.prepare("INSERT INTO saves (workspace_id, created_by, id, board_id, item_id, part, ord, note, saved_at) VALUES (:workspace, :actor, ?,?,?,?,?,NULL,?) ON CONFLICT DO NOTHING");
-      const added: string[] = [];
-      for (const itemId of itemIds) { const ord = generateKeyBetween(prev, null), id = idOf(itemId); if (Number(insert.run(id, boardId, itemId, part, ord, now).changes) > 0) { prev = ord; added.push(id); } }
-      noteArrivals(this, "save", added);
+      for (const itemId of itemIds) { const ord = generateKeyBetween(prev, null), id = idOf(itemId); if (Number(insert.run(id, boardId, itemId, part, ord, now).changes) > 0) prev = ord; }
       this.prepare("UPDATE boards SET updated_at = ? WHERE workspace_id = :workspace AND id = ?").run(now, boardId);
     });
     return this.listSaves(boardId).filter((s) => itemIds.includes(s.itemId) && s.part === part);
@@ -501,14 +501,15 @@ export class Store {
       notAdjMsg: "before and after are not adjacent", emptyMsg: "give before or after: the board has other saves",
     }, (m) => new MoveSaveError(m));
     return this.transaction(() => {
-      const set = this.prepare("UPDATE saves SET ord = ? WHERE workspace_id = :workspace AND id = ?"), rewritten = [saveId];
+      // Each save this re-keys gets a new order change (row triggers, row-instances.ts): a rebalance moves them all.
+      this.ensureAgentFirstTables();
+      const set = this.prepare("UPDATE saves SET ord = ? WHERE workspace_id = :workspace AND id = ?");
       if (rest.some((s, i) => i > 0 && rest[i - 1]!.order >= s.order)) {
         const keys = generateNKeysBetween(null, null, rest.length);
-        rest = rest.map((s, i) => { set.run(keys[i]!, s.id); rewritten.push(s.id); return { ...s, order: keys[i]! }; });
+        rest = rest.map((s, i) => { set.run(keys[i]!, s.id); return { ...s, order: keys[i]! }; });
       }
       const ord = generateKeyBetween(rest[at - 1]?.order ?? null, rest[at]?.order ?? null);
       set.run(ord, saveId);
-      forgetOrderHistory(this, "save", rewritten);
       return ord;
     });
   }
@@ -526,6 +527,7 @@ export class Store {
   getSave(id: string): Save | null { const r = this.prepare("SELECT * FROM saves WHERE workspace_id = :workspace AND id = ?").get(id) as Row | undefined; return r ? this.toSave(r) : null; }
   putItem(item: StashItem): StashItem {
     const parsed = StashItemSchema.parse(item);
+    this.ensureAgentFirstTables(); // row triggers: each new item is its own row instance (row-instances.ts)
     this.transaction(() => {
       const prev = this.getItem(parsed.id), held = new Set(prev ? itemRefs(prev) : []), now = nowIso();
       for (const ref of new Set(itemRefs(parsed))) if (ref && !held.has(ref)) this.assertItemReference(ref);
@@ -559,9 +561,9 @@ export class Store {
       this.assertItemReference(m.kitId); this.assertItemReference(m.itemId);
       const last = this.prepare("SELECT ord FROM memberships WHERE workspace_id = :workspace AND kit_id = ? ORDER BY ord DESC LIMIT 1").get(m.kitId) as { ord: string } | undefined;
       const order = generateKeyBetween(last?.ord ?? null, null);
-      const held = this.prepare("SELECT 1 FROM memberships WHERE workspace_id = :workspace AND kit_id = ? AND item_id = ? AND ifnull(part,'') = ?").get(m.kitId, m.itemId, m.part ?? "");
+      // A member added is a new row instance (row triggers, row-instances.ts); one held already keeps its own.
+      this.ensureAgentFirstTables();
       this.prepare("INSERT INTO memberships (workspace_id, created_by, kit_id, item_id, part, role, ord) VALUES (:workspace, :actor, ?,?,?,?,?) ON CONFLICT DO UPDATE SET role = excluded.role").run(m.kitId, m.itemId, m.part, m.role, order);
-      if (!held) noteArrivals(this, "membership", [`${m.kitId}\u0000${m.itemId}\u0000${m.part ?? ""}`]);
       return { ...m, order };
     });
   }

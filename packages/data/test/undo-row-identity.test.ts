@@ -20,12 +20,13 @@ const everything = (s: FixtureStore) => ({
   picks: s.db.prepare("SELECT * FROM canvas_picks ORDER BY canvas_id, item_id, part").all(),
   memberships: s.db.prepare("SELECT * FROM memberships ORDER BY kit_id, item_id, part").all(),
   items: s.db.prepare("SELECT id, json FROM items ORDER BY id").all(),
-  moves: s.db.prepare("SELECT * FROM agent_undo_key_moves ORDER BY entity, row_key, seq").all(),
-  arrivals: s.db.prepare("SELECT * FROM agent_row_arrivals ORDER BY entity, row_key").all(),
+  identities: s.db.prepare("SELECT * FROM agent_row_identities ORDER BY entity, row_key").all(),
+  positions: s.db.prepare("SELECT * FROM agent_row_positions ORDER BY entity, row_key, seq").all(),
+  seq: s.db.prepare("SELECT * FROM agent_change_seq").all(),
 });
 const canvas = () => { const s = fixtureStore(); s.registerCanvas("cv1", "Canvas"); return s; };
-/** A change as a head before row identities would have recorded it. */
-const withoutIdentities = (c: StoreAgentChange): StoreAgentChange => JSON.parse(JSON.stringify(c, (k, v: unknown) => (k === "identity" ? undefined : v)));
+/** A change as a head before row identities would have recorded it: no identity and no order change on any row. */
+const withoutInstances = (c: StoreAgentChange): StoreAgentChange => JSON.parse(JSON.stringify(c, (k, v: unknown) => (k === "identity" || k === "placedBy" ? undefined : v)));
 
 afterEach(() => { vi.useRealTimers(); });
 
@@ -94,7 +95,7 @@ describe("undo acts only on the very kit member its change recorded", () => {
     s.addMembership({ kitId: kit, itemId: m, part: null, role: "member" });
     const { putBack } = revertAgentChangeWithPutBack(s, deleteItemWithChange(s, m)!.change);
     // The person deletes the item, and the first deletion is undone: the earlier member is back on the same key,
-    // alike in every column, with an arrival from before the put-back.
+    // alike in every column, but another row instance than the one the put-back recorded.
     s.deleteItem(m);
     revertAgentChange(s, c1);
     const was = everything(s);
@@ -140,13 +141,13 @@ describe("a put-back's known dependents are the very rows there at its undo", ()
 });
 
 describe("rows a put-back or an older change's undo writes back", () => {
-  it("gives a pick a put-back writes back the arrival it had before the undo, so a later undo places it as there before", () => {
+  it("gives a pick a put-back writes back the identity it had before the undo, so a later undo places it as there before", () => {
     const s = canvas(), [a, b] = ["A", "B"].map((t) => userItem(s, t));
     const c1 = updatePicksWithChange(s, "cv1", (w) => { w.add({ itemId: b! }); }).change;
     new PickStore(s).add("cv1", { itemId: a! });
     const c2 = updatePicksWithChange(s, "cv1", (w) => w.remove(a!)).change;
     const { putBack } = revertAgentChangeWithPutBack(s, c1);
-    // A person adds B and removes it again, which renews B's arrival record; the put-back gives B its own back.
+    // A person adds B and removes it again (another row on B's key); the put-back gives B its own identity back.
     new PickStore(s).add("cv1", { itemId: b! });
     new PickStore(s).remove("cv1", b!);
     revertAgentChange(s, putBack);
@@ -154,19 +155,20 @@ describe("rows a put-back or an older change's undo writes back", () => {
     expect(picks(s).map(([id]) => id)).toEqual([b, a]);
   });
 
-  it("gives a pick a change recorded before identities puts back an identity of its own, not that of a row removed from its key since", () => {
+  it("refuses to put back a pick a change recorded before identities, and a later role change of a pick removed since", () => {
     const s = canvas(), [a, p] = ["A", "P"].map((t) => userItem(s, t));
     new PickStore(s).add("cv1", { itemId: a! });
     new PickStore(s).add("cv1", { itemId: p!, role: "hero" });
-    const c = withoutIdentities(updatePicksWithChange(s, "cv1", (w) => w.remove(p!)).change);
+    const c = withoutInstances(updatePicksWithChange(s, "cv1", (w) => w.remove(p!)).change);
     // A person adds P again, the agent changes its role (recording that row's identity), and the person removes it.
     new PickStore(s).add("cv1", { itemId: p!, role: "reference" });
     const d = updatePicksWithChange(s, "cv1", (w) => w.setRole(p!, "hero")).change;
     new PickStore(s).remove("cv1", p!);
-    revertAgentChange(s, c);
-    expect(picks(s).map(([id, role]) => [id, role])).toEqual([[a, null], [p, "hero"]]);
     const was = everything(s);
+    // Without the order change that placed P, undo cannot tell where it goes back among the picks: refused, not guessed.
+    expect(conflictsOf(() => revertAgentChange(s, c))).toEqual([["pick", "unsupported"]]);
     expect(conflictsOf(() => revertAgentChange(s, d))).toEqual([["pick", "missing"]]);
     expect(everything(s)).toEqual(was);
+    expect(picks(s).map(([id]) => id)).toEqual([a]);
   });
 });

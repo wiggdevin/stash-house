@@ -4,7 +4,7 @@ import { CreateItemInputSchema, DEFAULT_CHROME_CONFIG, emptyRowDiffSet, type Can
 import { CREATE_INPUTS } from "@stash/schema/fixtures";
 import {
   ChromeStore, ReceiptStore, UndoConflictError, addSavesWithChange, buildUserItem, checkAgentChangeRevert, deleteItemWithChange, deleteSavedItemsWithChange, moveSaveWithChange, previewDeleteSaves,
-  readChromeRow, removeSavesWithChange, revertAgentChange, setChromeWithChange,
+  readChromeRow, readItemMembershipRows, removeSavesWithChange, revertAgentChange, setChromeWithChange,
 } from "../src/index";
 import { fixtureStore, type FixtureStore } from "./fixture-store";
 
@@ -47,15 +47,16 @@ describe("toolbar chrome undo", () => {
     expect(readChromeRow(s, "default")).toEqual(later);
   });
 
-  it("undoes a stored stamp-only change after the toolbar was reset, writing nothing", () => {
+  it("refuses a stored stamp-only change after the toolbar was reset, writing nothing", () => {
     const s = fixtureStore();
     new ChromeStore(s).set(hidden("snap"), "default");
     const before = readChromeRow(s, "default")!, stamp = "2030-01-01T00:00:00.000Z";
     const after = { ...before, configJson: JSON.stringify({ ...JSON.parse(before.configJson), updatedAt: stamp }), updatedAt: stamp };
     const stale: StoreAgentChange = { v: 2, kind: "store", action: "update_chrome", rows: { ...emptyRowDiffSet(), chromes: [{ before, after }] } };
     expect(new ChromeStore(s).reset("default")).toBe(true);
-    // Nothing undo compares changed, so a row that is gone now is no conflict, and nothing comes back.
-    revertAgentChange(s, stale);
+    // An edit that changed no field still names its row: one gone since is a conflict, and nothing comes back
+    // (Devin's review of 19e6b47: an empty field diff still checks the instance exists).
+    expect(conflictsOf(() => revertAgentChange(s, stale)).map((k) => k.code)).toEqual(["missing"]);
     expect(readChromeRow(s, "default")).toBeNull();
   });
 });
@@ -169,9 +170,12 @@ describe("undo after an earlier undo re-keyed a row", () => {
     expect(keyOf(s, x!.id)).not.toBe(keyOf(s, a!.id)); // re-keyed off a
     // A repeat of the same undo reads the re-keyed save as where it put it: done already, not changed since.
     expect(conflictsOf(() => revertAgentChange(s, c2)).map((k) => k.code)).toEqual(["already_undone"]);
+    // c1 still reads x as the row it moved: the re-key kept the order change that placed it.
+    expect(checkAgentChangeRevert(s, c1)).toEqual([]);
     revertAgentChange(s, c1);
-    expect(board(s, b.id)).toMatchObject({ ids: [x!.id, c!.id, a!.id], distinct: true });
-    expect(keyOf(s, x!.id)).toBe(x!.order);
+    // x goes back after a, the save below it before c1, wherever the person moved a since (C A X: a is last now).
+    expect(board(s, b.id)).toMatchObject({ ids: [c!.id, a!.id, x!.id], distinct: true });
+    expect(conflictsOf(() => revertAgentChange(s, c1)).map((k) => k.code)).toEqual(["already_undone"]);
   });
 
   it("undoes a remove and an earlier reorder of the same save in one go after the remove's undo re-keyed it", () => {
@@ -180,7 +184,11 @@ describe("undo after an earlier undo re-keyed a row", () => {
     const c2 = removeSavesWithChange(s, [x!.id]).change;
     s.moveSave(a!.id, c!.id, null);
     s.transaction(() => { revertAgentChange(s, c2); revertAgentChange(s, c1); });
-    expect(board(s, b.id)).toMatchObject({ ids: [x!.id, c!.id, a!.id], distinct: true });
+    // x goes back after a, the save below it before c1, wherever the person moved a since.
+    expect(board(s, b.id)).toMatchObject({ ids: [c!.id, a!.id, x!.id], distinct: true });
+    // c1's undo placed x anew (its order change from before c1), so c2's undo no longer reads as done: x is there, by
+    // another order change than the one c2 removed.
+    expect([conflictsOf(() => revertAgentChange(s, c2)), conflictsOf(() => revertAgentChange(s, c1))].map((cs) => cs.map((k) => k.code))).toEqual([["occupied"], ["already_undone"]]);
   });
 
   it("follows a save through two undo re-keys, with another change moved and undone in between", () => {
@@ -188,16 +196,19 @@ describe("undo after an earlier undo re-keyed a row", () => {
     const c1 = moveSaveWithChange(s, x!.id, d!.id, null).change; // x to the end
     const c2 = moveSaveWithChange(s, x!.id, null, a!.id).change; // x to the front
     s.moveSave(a!.id, d!.id, null); // onto the key x had after c1
-    revertAgentChange(s, c2); // x re-keyed off a, between d and a
+    revertAgentChange(s, c2); // x re-keyed off a, after it
     const between = keyOf(s, x!.id);
+    expect([board(s, b.id).ids, between !== c1.rows.saves[0]!.after!.order]).toEqual([[c!.id, d!.id, a!.id, x!.id], true]);
     const c3 = moveSaveWithChange(s, x!.id, null, c!.id).change; // the agent moves x again
-    s.moveSave(c!.id, d!.id, a!.id); // a person puts c where x was
+    s.moveSave(c!.id, a!.id, null); // a person puts c where x was
     expect(keyOf(s, c!.id)).toBe(between);
     revertAgentChange(s, c3); // x re-keyed a second time, off c
     expect([keyOf(s, x!.id) !== between, board(s, b.id).distinct]).toEqual([true, true]);
+    expect(checkAgentChangeRevert(s, c1)).toEqual([]);
     revertAgentChange(s, c1);
-    expect(board(s, b.id)).toMatchObject({ ids: [x!.id, d!.id, c!.id, a!.id], distinct: true });
-    expect(keyOf(s, x!.id)).toBe(x!.order);
+    // x goes back after a, the save below it before c1 (d and a moved since; c sat above it).
+    expect(board(s, b.id)).toMatchObject({ ids: [d!.id, a!.id, x!.id, c!.id], distinct: true });
+    expect(conflictsOf(() => revertAgentChange(s, c1)).map((k) => k.code)).toEqual(["already_undone"]);
   });
 
   it("does not follow a key move made before a later change, even when a person puts the save back on that key", () => {
@@ -210,8 +221,9 @@ describe("undo after an earlier undo re-keyed a row", () => {
     s.moveSave(x!.id, null, c!.id); s.moveSave(a!.id, x!.id, c!.id);
     const c3 = moveSaveWithChange(s, x!.id, c!.id, null).change; // a new agent move, onto that old key
     expect([keyOf(s, x!.id), c3.seq! > c2.seq!]).toEqual([old, true]);
-    s.moveSave(x!.id, null, a!.id); s.moveSave(a!.id, c!.id, null); s.moveSave(x!.id, c!.id, a!.id); // c, x, a by hand
-    expect([board(s, b.id).ids, keyOf(s, x!.id)]).toEqual([[c!.id, x!.id, a!.id], moved]);
+    // A person's write puts x back on the exact key the undo had moved it to.
+    s.db.prepare("UPDATE saves SET ord=? WHERE id=?").run(moved, x!.id);
+    expect([board(s, b.id).ids, keyOf(s, x!.id)]).toEqual([[a!.id, c!.id, x!.id], moved]);
     const frozen = board(s, b.id);
     expect(conflictsOf(() => revertAgentChange(s, c3)).map((k) => k.code)).toEqual(["changed"]);
     expect(board(s, b.id)).toEqual(frozen);
@@ -241,9 +253,10 @@ describe("undo after an earlier undo re-keyed a row", () => {
     s.moveSave(a!.id, c!.id, null);
     revertAgentChange(s, c2);
     const { seq: _seq, ...unnumbered } = c1;
-    expect(conflictsOf(() => revertAgentChange(s, unnumbered)).map((k) => k.code)).toEqual(["changed"]);
+    // Without its number a change cannot say where the rows it moved go back: refused, not guessed.
+    expect(conflictsOf(() => revertAgentChange(s, unnumbered)).map((k) => k.code)).toEqual(["unsupported"]);
     revertAgentChange(s, c1);
-    expect(board(s, b.id).ids).toEqual([x!.id, c!.id, a!.id]);
+    expect(board(s, b.id).ids).toEqual([c!.id, a!.id, x!.id]);
   });
 
   it("does not read a save a person moved after the re-key as untouched", () => {
@@ -252,7 +265,8 @@ describe("undo after an earlier undo re-keyed a row", () => {
     const c2 = moveSaveWithChange(s, x!.id, null, a!.id).change;
     s.moveSave(a!.id, c!.id, null);
     revertAgentChange(s, c2);
-    s.moveSave(x!.id, a!.id, null); // a person moves it to the end
+    expect(board(s, b.id).ids).toEqual([c!.id, a!.id, x!.id]);
+    s.moveSave(x!.id, c!.id, a!.id); // a person moves it between c and a
     const frozen = board(s, b.id);
     expect(conflictsOf(() => revertAgentChange(s, c1)).map((k) => k.code)).toEqual(["changed"]);
     expect(board(s, b.id)).toEqual(frozen);
@@ -274,13 +288,14 @@ describe("undo after an earlier undo re-keyed a row", () => {
     expect(new Set(members.map((m) => m.order)).size).toBe(4);
   });
 
-  it("keeps a kit member's first arrival when its key was added again and removed before its undo", () => {
+  it("keeps a kit member's place when its key was added again and removed before its undo", () => {
     const s = fixtureStore(), kit = userItem(s, "Kit"), first = userItem(s, "First"), a = userItem(s, "A"), b = userItem(s, "B");
     for (const itemId of [first, a, b]) s.addMembership({ kitId: kit, itemId, part: null, role: "member" });
     const c1 = deleteItemWithChange(s, b)!.change;
     const aItem = s.getItem(a)!, c2 = deleteItemWithChange(s, a)!.change;
-    expect(c2.arrivals).toEqual([{ entity: "membership", kitId: kit, itemId: a, part: null, afterSeq: 0 }]);
-    // A person puts A back, adds it to the kit again and deletes it again: its key's arrival is now that later one.
+    expect(c2.arrivals).toBeUndefined();
+    expect(c2.rows.memberships.map((d) => [d.before!.itemId, typeof d.before!.identity, typeof d.before!.placedBy])).toEqual([[a, "string", "string"]]);
+    // A person puts A back, adds it to the kit again and deletes it again: that was another member on A's key.
     s.putItem(aItem);
     s.addMembership({ kitId: kit, itemId: a, part: null, role: "member" });
     s.deleteItem(a);
@@ -293,15 +308,17 @@ describe("undo after an earlier undo re-keyed a row", () => {
     const s = fixtureStore(), kit = userItem(s, "Kit"), f = userItem(s, "F"), a = userItem(s, "A"), b = userItem(s, "B");
     for (const itemId of [f, a, b]) s.addMembership({ kitId: kit, itemId, part: null, role: "member" });
     const key = (itemId: string) => s.listMemberships(kit).find((m) => m.itemId === itemId)?.order ?? null;
-    // m1: an order edit of member A, to after B (no wrapper records one yet; undo takes it like any row edit).
+    // m1: an order edit of member A, to after B (no wrapper records one yet; undo takes it like any row edit). It
+    // takes its number before it writes, as every change does, and records A with its identity and order change.
     const m1 = s.transaction((): StoreAgentChange => {
-      const read = () => { const r = s.db.prepare("SELECT role, ord, created_by FROM memberships WHERE kit_id=? AND item_id=?").get(kit, a)!; return { kitId: kit, itemId: a, part: null, role: String(r.role), order: String(r.ord), createdBy: String(r.created_by) }; };
+      s.ensureAgentFirstTables();
+      const read = () => readItemMembershipRows(s, a).find((m) => m.kitId === kit)!;
+      const seq = Number(s.db.prepare("INSERT INTO agent_change_seq (workspace_id, n) VALUES (?, 1) ON CONFLICT(workspace_id) DO UPDATE SET n = n + 1 RETURNING n").get(s.scope.workspaceId)!.n);
       const before = read();
       s.db.prepare("UPDATE memberships SET ord=? WHERE kit_id=? AND item_id=?").run(generateKeyBetween(key(b), null), kit, a);
-      s.ensureAgentFirstTables();
-      const seq = Number(s.db.prepare("INSERT INTO agent_change_seq (workspace_id, n) VALUES (?, 1) ON CONFLICT(workspace_id) DO UPDATE SET n = n + 1 RETURNING n").get(s.scope.workspaceId)!.n);
       return { v: 2, kind: "store", action: "update_item", rows: { ...emptyRowDiffSet(), memberships: [{ before, after: read() }] }, seq };
     });
+    expect(m1.rows.memberships[0]!.after!.placedBy).not.toBe(m1.rows.memberships[0]!.before!.placedBy);
     const aItem = s.getItem(a)!, c2 = deleteItemWithChange(s, a)!.change;
     s.addMembership({ kitId: kit, itemId: userItem(s, "N"), part: null, role: "member" }); // takes A's key
     revertAgentChange(s, c2); // A back, re-keyed before N

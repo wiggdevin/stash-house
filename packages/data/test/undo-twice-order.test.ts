@@ -121,7 +121,7 @@ describe("an undo keeps the order a person set since", () => {
     expect(boardOf(s, b.id)).toEqual({ ids: [bb!.id, c!.id, a!.id, d!.id, x!.id], distinct: true });
   });
 
-  it("picks: A B C D E, remove B C, remove D E, add X, undo D E, a person reorders to E D A X, undo B C: E B C D A X", () => {
+  it("picks: A B C D E, remove B C, remove D E, add X, undo D E, a person reorders to E D A X, undo B C: E D A B C X", () => {
     const s = fixtureStore();
     s.registerCanvas("cv1", "Canvas");
     const [a, bb, c, d, e] = ["A", "B", "C", "D", "E"].map((t) => { const id = userItem(s, t); new PickStore(s).add("cv1", { itemId: id }); return id; });
@@ -132,9 +132,10 @@ describe("an undo keeps the order a person set since", () => {
     revertAgentChange(s, c2);
     new PickStore(s).reorder("cv1", [e!, d!, a!, x].map((itemId) => ({ itemId })));
     revertAgentChange(s, c1);
-    // E D A X stays as the person left it; B and C go back together after E, the only pick still below them.
+    // E D A X stays as the person left it; B and C go back together after A, the only pick that sat below them before
+    // c1 (as for saves above: a row's place then counts, wherever a person moved it since, never its key now).
     const picks = new PickStore(s).list("cv1");
-    expect(picks.map((p) => p.itemId)).toEqual([e, bb, c, d, a, x]);
+    expect(picks.map((p) => p.itemId)).toEqual([e, d, a, bb, c, x]);
     expect(picks.map((p) => p.ord)).toEqual([0, 1, 2, 3, 4, 5]);
   });
 });

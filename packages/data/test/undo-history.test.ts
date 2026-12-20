@@ -28,16 +28,15 @@ describe("an earlier undo's re-key is followed only through an unbroken history"
     const c1 = moveSaveWithChange(s, x!.id, d!.id, null).change; // the agent moves x to the end
     const c2 = moveSaveWithChange(s, x!.id, null, a!.id).change; // then to the front
     s.moveSave(a!.id, d!.id, null); // a person moves a to the end, onto x's key after c1
-    revertAgentChange(s, c2); // x goes back to that key and is re-keyed off a
+    revertAgentChange(s, c2); // x goes back to that key and is re-keyed off a, after it (a sat below x before c2)
     const first = keyOf(s, x!.id);
+    expect([first !== c1.rows.saves[0]!.after!.order, checkAgentChangeRevert(s, c1)]).toEqual([true, []]);
     const c4 = moveSaveWithChange(s, x!.id, null, c!.id).change; // the agent moves x to the front again
-    s.moveSave(c!.id, d!.id, a!.id); // a person puts c between d and a, onto x's re-keyed key
-    expect(keyOf(s, c!.id)).toBe(first);
-    revertAgentChange(s, c4); // x back to that key, re-keyed a second time, off c
-    expect(keyOf(s, x!.id)).not.toBe(first);
-    // A person's own reorders, ending with x between e and f: x lands on the key the first undo moved it to.
-    s.moveSave(c!.id, x!.id, a!.id); s.moveSave(e!.id, x!.id, c!.id); s.moveSave(f!.id, e!.id, c!.id); s.moveSave(x!.id, e!.id, f!.id);
-    expect([keyOf(s, x!.id), board(s, b.id).ids]).toEqual([first, [d!.id, e!.id, x!.id, f!.id, c!.id, a!.id]]);
+    revertAgentChange(s, c4); // x back on that key
+    expect([keyOf(s, x!.id), checkAgentChangeRevert(s, c1)]).toEqual([first, []]);
+    // A person's own reorders: x to the front, then back after a, which lands it on the very key it had.
+    s.moveSave(x!.id, null, c!.id); s.moveSave(e!.id, null, x!.id); s.moveSave(x!.id, a!.id, null);
+    expect([keyOf(s, x!.id), board(s, b.id).ids]).toEqual([first, [e!.id, c!.id, f!.id, d!.id, a!.id, x!.id]]);
     const frozen = board(s, b.id);
     expect(checkAgentChangeRevert(s, c1).map((k) => [k.entity, k.id, k.code])).toEqual([["save", x!.id, "changed"]]);
     expect(conflictsOf(() => revertAgentChange(s, c1)).map((k) => k.code)).toEqual(["changed"]);
@@ -50,21 +49,23 @@ describe("an earlier undo's re-key is followed only through an unbroken history"
     const c1 = moveSaveWithChange(s, x!.id, d!.id, null).change;
     const c2 = moveSaveWithChange(s, x!.id, null, a!.id).change;
     s.moveSave(a!.id, d!.id, null);
-    revertAgentChange(s, c2);
+    revertAgentChange(s, c2); // x re-keyed off a, after it
     const first = keyOf(s, x!.id);
     const c4 = moveSaveWithChange(s, x!.id, null, c!.id).change;
-    s.moveSave(c!.id, d!.id, a!.id);
-    revertAgentChange(s, c4); // x re-keyed off c: its newest key move starts at `first`
-    s.moveSave(c!.id, x!.id, a!.id); s.moveSave(e!.id, x!.id, c!.id); s.moveSave(f!.id, e!.id, c!.id);
-    const c6 = moveSaveWithChange(s, x!.id, e!.id, f!.id).change; // this time the agent puts x between e and f
+    revertAgentChange(s, c4);
+    const c5 = moveSaveWithChange(s, x!.id, null, c!.id).change; // the agent moves x to the front,
+    const c6 = moveSaveWithChange(s, x!.id, a!.id, null).change; // then back after a: on the key the first undo gave it
     expect(keyOf(s, x!.id)).toBe(first);
     const frozen = board(s, b.id);
     expect(checkAgentChangeRevert(s, c1).map((k) => [k.entity, k.id, k.code])).toEqual([["save", x!.id, "changed"]]);
     expect(board(s, b.id)).toEqual(frozen);
-    // Undone newest first, the history holds again.
+    // Undone newest first, x is placed by c1's order change again, and c1 undoes: x goes back after a, the save below
+    // it before c1, wherever the person moved a since.
     revertAgentChange(s, c6);
+    revertAgentChange(s, c5);
+    expect(checkAgentChangeRevert(s, c1)).toEqual([]);
     revertAgentChange(s, c1);
-    expect(keyOf(s, x!.id)).toBe(x!.order);
+    expect(board(s, b.id)).toMatchObject({ ids: [c!.id, e!.id, f!.id, d!.id, a!.id, x!.id], distinct: true });
   });
 
   it("drops a save's re-key history when a person reorders it, even back onto the re-keyed key", () => {
@@ -72,9 +73,9 @@ describe("an earlier undo's re-key is followed only through an unbroken history"
     const c1 = moveSaveWithChange(s, x!.id, c!.id, null).change;
     const c2 = moveSaveWithChange(s, x!.id, null, a!.id).change;
     s.moveSave(a!.id, c!.id, null);
-    revertAgentChange(s, c2); // x re-keyed off a: c, x, a
+    revertAgentChange(s, c2); // x re-keyed off a: c, a, x
     const rekeyed = keyOf(s, x!.id);
-    s.moveSave(x!.id, null, c!.id); s.moveSave(x!.id, c!.id, a!.id); // a person moves x away and back between the same rows
+    s.moveSave(x!.id, null, c!.id); s.moveSave(x!.id, a!.id, null); // a person moves x away and back after the same row
     expect(keyOf(s, x!.id)).toBe(rekeyed);
     const frozen = board(s, b.id);
     expect(conflictsOf(() => revertAgentChange(s, c1)).map((k) => k.code)).toEqual(["changed"]);
@@ -104,7 +105,8 @@ describe("an earlier undo's re-key is followed only through an unbroken history"
     // Every agent move after c1 is undone and x sits where the undo of c2 left it: c1 still undoes.
     expect(checkAgentChangeRevert(s, c1)).toEqual([]);
     revertAgentChange(s, c1);
-    expect(board(s, b.id)).toMatchObject({ ids: [x!.id, a!.id, c!.id, d!.id, e!.id], distinct: true });
+    // x goes back after a, the save below it before c1: the board's first order.
+    expect(board(s, b.id)).toMatchObject({ ids: [a!.id, x!.id, c!.id, d!.id, e!.id], distinct: true });
   });
 
   it("still follows the history through an agent move that was undone in between", () => {
@@ -112,13 +114,15 @@ describe("an earlier undo's re-key is followed only through an unbroken history"
     const c1 = moveSaveWithChange(s, x!.id, d!.id, null).change; // x to the end
     const c2 = moveSaveWithChange(s, x!.id, null, a!.id).change; // x to the front
     s.moveSave(a!.id, d!.id, null);
-    revertAgentChange(s, c2); // x re-keyed off a: c, d, x, a
+    revertAgentChange(s, c2); // x re-keyed off a: c, d, a, x
+    expect(board(s, b.id).ids).toEqual([c!.id, d!.id, a!.id, x!.id]);
     const c3 = moveSaveWithChange(s, x!.id, c!.id, d!.id).change; // the agent moves it again, between c and d
     expect(checkAgentChangeRevert(s, c1).map((k) => k.code)).toEqual(["changed"]); // c3 has it now
     revertAgentChange(s, c3);
+    expect(checkAgentChangeRevert(s, c1)).toEqual([]);
     revertAgentChange(s, c1);
-    expect(board(s, b.id)).toMatchObject({ ids: [x!.id, c!.id, d!.id, a!.id], distinct: true });
-    expect(keyOf(s, x!.id)).toBe(x!.order);
+    // x goes back after a, the save below it before c1, wherever the person moved a since.
+    expect(board(s, b.id)).toMatchObject({ ids: [c!.id, d!.id, a!.id, x!.id], distinct: true });
   });
 });
 

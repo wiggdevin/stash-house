@@ -1,24 +1,22 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { CreateItemInputSchema, StoreAgentChangeSchema, emptyRowDiffSet } from "@stash/schema";
+import { CreateItemInputSchema, StoreAgentChangeSchema, emptyRowDiffSet, type StoreAgentChange } from "@stash/schema";
 import { CREATE_INPUTS } from "@stash/schema/fixtures";
 import {
   PickStore, UndoConflictError, addSavesWithChange, buildUserItem, checkAgentChangeRevert, deleteBoardWithChange, deleteItemWithChange, isStoreChangeEmpty,
-  mergeBoardsWithChange, moveSaveWithChange, readChangeRows, removeSavesWithChange, revertAgentChange, revertAgentChangeWithPutBack, setFavorite,
+  mergeBoardsWithChange, moveSaveWithChange, putBackEvidenceProblem, readChangeRows, removeSavesWithChange, revertAgentChange, revertAgentChangeWithPutBack, setFavorite,
   updateItemWithChange, updatePicksWithChange,
 } from "../src/index";
 import { fixtureStore, type FixtureStore } from "./fixture-store";
 
 const userItem = (s: FixtureStore, title: string) => s.putItem(buildUserItem(CreateItemInputSchema.parse({ ...CREATE_INPUTS.link, title }))).id;
-/** Every key move and arrival record the store keeps (order-history.ts), in a fixed order. */
-const orderHistory = (s: FixtureStore) => ({
-  moves: s.db.prepare("SELECT entity, row_key, seq, from_key, to_key FROM agent_undo_key_moves ORDER BY entity, row_key, seq").all(),
-  arrivals: s.db.prepare("SELECT entity, row_key, after_seq FROM agent_row_arrivals ORDER BY entity, row_key").all(),
-});
+/** Which row instance each save, kit member and pick is, and which order change placed it (row-instances.ts). */
+const instances = (s: FixtureStore) => s.db.prepare("SELECT entity, row_key, identity, placed_by FROM agent_row_identities WHERE entity IN ('save','membership','pick') ORDER BY entity, row_key").all();
+const instanceOf = (s: FixtureStore, entity: string, rowKey: string) => s.db.prepare("SELECT identity, placed_by FROM agent_row_identities WHERE entity=? AND row_key=?").get(entity, rowKey);
 
 afterEach(() => { vi.useRealTimers(); });
 
 describe("putting an undo back", () => {
-  it("puts back picks the undo renumbered but the change does not name (A0 X1 stays A0 X1)", () => {
+  it("names only the picks its change named, not one the undo renumbered (Devin's review of 19e6b47, blocker 3)", () => {
     const s = fixtureStore();
     s.registerCanvas("cv1", "Canvas");
     const [a, b, c] = ["A", "B", "C"].map((t) => { const id = userItem(s, t); new PickStore(s).add("cv1", { itemId: id }); return id; });
@@ -26,21 +24,23 @@ describe("putting an undo back", () => {
     const x = userItem(s, "X");
     new PickStore(s).add("cv1", { itemId: x });
     const listed = () => new PickStore(s).list("cv1").map((p) => [p.itemId, p.ord]);
-    // readChangeRows reads every pick on the canvas, the ones the change does not name included.
-    expect(readChangeRows(s, change).canvasPicks.map((p) => [p.itemId, p.ord])).toEqual([[a, 0], [x, 1]]);
+    // readChangeRows reads only the picks the change names.
+    expect(Object.keys(readChangeRows(s, change)).sort()).toEqual(["boards", "chromes", "items", "memberships", "picks", "saves"]);
+    expect(readChangeRows(s, change).picks).toEqual([null, null]); // B and C, both gone now
+    const xWas = instanceOf(s, "pick", `cv1\u0000${x}\u0000`);
     const { counts, putBack } = revertAgentChangeWithPutBack(s, change);
     expect([counts.picks, listed()]).toEqual([2, [[a, 0], [b, 1], [c, 2], [x, 3]]]);
-    // B and C go again, and X, renumbered by the undo though the change does not name it, goes back to 1.
+    // B and C go again. X, renumbered by the undo only to keep its place, is not the put-back's to move: the undo kept
+    // its order change, and the put-back leaves it where it is.
     expect(putBack.rows.picks.map((d) => [d.before?.itemId ?? null, d.before?.ord ?? null, d.after?.itemId ?? null, d.after?.ord ?? null]))
-      .toEqual([[null, null, b, 1], [null, null, c, 2], [x, 1, x, 3]]);
-    // Numbered after the undo (and so after the move it recorded), with no stamp, media hold or arrivals of its own.
+      .toEqual([[null, null, b, 1], [null, null, c, 2]]);
+    expect(putBack.rows.picks.map((d) => [typeof d.after?.identity, typeof d.after?.placedBy])).toEqual([["string", "string"], ["string", "string"]]);
+    // Numbered right before the undo (after the change), with no stamp, media hold or record of the earlier format.
     expect(putBack.seq).toBeGreaterThan(change.seq!);
-    expect([putBack.at, putBack.mediaHoldId, putBack.arrivals]).toEqual([undefined, undefined, undefined]);
-    // Only X's order history changed (the undo recorded its renumbering): that is all the put-back gives back, and the
-    // history after the undo (that one move) is what its revert checks X still has.
-    expect(putBack.orderHistory!.map((h) => [h.entity, h.rowKey, h.moves, h.after!.moves.map((m) => [m.fromKey, m.toKey])])).toEqual([["pick", `cv1\u0000${x}\u0000`, [], [["1", "3"]]]]);
+    expect([putBack.at, putBack.mediaHoldId, putBack.arrivals, putBack.orderHistory]).toEqual([undefined, undefined, undefined, undefined]);
+    expect(instanceOf(s, "pick", `cv1\u0000${x}\u0000`)).toEqual(xWas);
     revertAgentChange(s, putBack);
-    expect(listed()).toEqual([[a, 0], [x, 1]]);
+    expect([listed(), instanceOf(s, "pick", `cv1\u0000${x}\u0000`)]).toEqual([[[a, 0], [x, 3]], xWas]);
   });
 
   it("names the board a merge undo touches, and writes nothing when the undo is refused", () => {
@@ -52,8 +52,13 @@ describe("putting an undo back", () => {
     const { change } = mergeBoardsWithChange(s, target.id, { sourceIds: [source.id], deleteSources: false });
     vi.setSystemTime(new Date("2026-12-20T12:00:01.000Z"));
     const { putBack } = revertAgentChangeWithPutBack(s, change);
-    expect(putBack.rows.boards.map((d) => [d.before?.id, d.after?.id])).toContainEqual([target.id, target.id]);
+    // The put-back names the save the merge made, as the merge left it, and the merge (so its revert stamps the target
+    // board again); the board row itself is not one the merge named.
+    expect([putBack.rows.boards, putBack.rows.saves.map((d) => [d.before?.boardId ?? null, d.after?.boardId ?? null]), putBack.merge]).toEqual([[], [[target.id, null]], change.merge]);
     expect(s.listSaves(target.id)).toEqual([]);
+    vi.setSystemTime(new Date("2026-12-20T12:00:02.000Z"));
+    revertAgentChange(s, putBack);
+    expect([s.listSaves(target.id).map((r) => r.itemId), s.getBoard(target.id)!.updatedAt]).toEqual([["lib_00"], "2026-12-20T12:00:02.000Z"]);
 
     const picked = fixtureStore();
     picked.registerCanvas("cv1", "Canvas");
@@ -65,9 +70,11 @@ describe("putting an undo back", () => {
     expect(new PickStore(picked).list("cv1")).toEqual(frozen);
   });
 
-  it("keeps the undo history of earlier changes when the put-back is reverted (picks)", () => {
+  it("leaves the order and the instances of earlier changes as they were when the put-back is reverted (picks)", () => {
     // A B C D, remove A B, remove C D, add X Y, the agent reorders to Y X, undo C D. Undoing A B and reverting its
-    // put-back must leave the canvas and its order history as they were, so the reorder still undoes cleanly.
+    // put-back must leave the canvas in its order, every pick the instance and order change it was, so the reorder
+    // still undoes cleanly. The undo renumbers C D Y X to make room; the put-back does not name them, so they keep
+    // those ords (and their order changes).
     const s = fixtureStore();
     s.registerCanvas("cv1", "Canvas");
     const add = (t: string) => { const id = userItem(s, t); new PickStore(s).add("cv1", { itemId: id }); return id; };
@@ -77,18 +84,26 @@ describe("putting an undo back", () => {
     const [x, y] = ["X", "Y"].map(add);
     const c3 = updatePicksWithChange(s, "cv1", (p) => p.reorder([y!, x!].map((itemId) => ({ itemId })))).change;
     revertAgentChange(s, c2);
-    const state = () => ({ listed: new PickStore(s).list("cv1").map((p) => [p.itemId, p.ord]), history: orderHistory(s), reorder: checkAgentChangeRevert(s, c3) });
+    const state = () => ({ listed: new PickStore(s).list("cv1").map((p) => p.itemId), instances: instances(s), reorder: checkAgentChangeRevert(s, c3) });
     const was = state();
-    expect([was.listed, was.reorder]).toEqual([[[c, 0], [d, 1], [y, 2], [x, 3]], []]);
+    expect(new PickStore(s).list("cv1").map((p) => [p.itemId, p.ord])).toEqual([[c, 0], [d, 1], [y, 2], [x, 3]]);
+    expect(was.reorder).toEqual([]);
     const { putBack } = revertAgentChangeWithPutBack(s, c1);
     expect(new PickStore(s).list("cv1").map((p) => p.itemId)).toEqual([a, b, c, d, y, x]);
+    expect(putBack.rows.picks.map((d) => d.before?.itemId ?? d.after?.itemId)).toEqual([a, b]);
     revertAgentChange(s, putBack);
     expect(state()).toEqual(was);
+    expect(new PickStore(s).list("cv1").map((p) => [p.itemId, p.ord])).toEqual([[c, 2], [d, 3], [y, 4], [x, 5]]);
+    // C and D were not on the canvas right before the reorder (their removal was undone after it), so nothing says
+    // where X and Y sat among them: X and Y go back to their order then, first, and C and D follow, as rows added
+    // since do.
+    revertAgentChange(s, c3);
+    expect(new PickStore(s).list("cv1").map((p) => p.itemId)).toEqual([x, y, c, d]);
   });
 
-  it("keeps the undo history of earlier changes when the put-back is reverted (saves)", () => {
+  it("leaves the instances of earlier changes as they were when the put-back is reverted (saves)", () => {
     // B is re-keyed by c0's undo (X took its key), then the agent moves it after X (c1). c1 is undone with a put-back
-    // that is reverted: B's move from c0's undo must survive, so once c1 is undone again c0 reads as undone already.
+    // that is reverted: B is again the row c1 placed, so once c1 is undone again c0 reads as undone already.
     const s = fixtureStore(), board = s.createBoard({ title: "B" }), [a, b] = s.addSaves(board.id, ["lib_00", "lib_01"]);
     const c0 = removeSavesWithChange(s, [b!.id]).change;
     const [x] = s.addSaves(board.id, ["lib_02"]);
@@ -96,11 +111,11 @@ describe("putting an undo back", () => {
     const c1 = moveSaveWithChange(s, b!.id, x!.id, null).change;
     const ids = () => s.db.prepare("SELECT id FROM saves WHERE board_id=? ORDER BY ord, id").all(board.id).map((r) => String(r.id));
     expect(ids()).toEqual([a!.id, x!.id, b!.id]);
-    const was = orderHistory(s);
+    const was = instances(s);
     const { putBack } = revertAgentChangeWithPutBack(s, c1);
     expect(ids()).toEqual([a!.id, b!.id, x!.id]);
     revertAgentChange(s, putBack);
-    expect([ids(), orderHistory(s)]).toEqual([[a!.id, x!.id, b!.id], was]);
+    expect([ids(), instances(s)]).toEqual([[a!.id, x!.id, b!.id], was]);
     revertAgentChange(s, c1);
     expect(checkAgentChangeRevert(s, c0).map((e) => e.code)).toEqual(["already_undone"]);
   });
@@ -137,35 +152,35 @@ describe("putting an undo back", () => {
     expect(listed()).toEqual([[b, 1], [x, 2]]);
   });
 
-  it("keeps the undo history of a save the undo re-keyed when the put-back is reverted", () => {
-    // A B, the agent removes B, X takes B's key; the undo puts B back and re-keys it below X, which it records.
+  it("puts back only the save its change named when the undo re-keyed it, and its revert leaves the board as it was", () => {
+    // A B, the agent removes B, X takes B's key; the undo puts B back and re-keys it below X.
     const s = fixtureStore(), board = s.createBoard({ title: "B" }), [a, b] = s.addSaves(board.id, ["lib_00", "lib_01"]);
     const c0 = removeSavesWithChange(s, [b!.id]).change;
     const [x] = s.addSaves(board.id, ["lib_02"]);
     const ids = () => s.db.prepare("SELECT id FROM saves WHERE board_id=? ORDER BY ord, id").all(board.id).map((r) => String(r.id));
-    const was = { ids: ids(), history: orderHistory(s) };
+    const was = { ids: ids(), instances: instances(s) };
     const { putBack } = revertAgentChangeWithPutBack(s, c0);
     expect(ids()).toEqual([a!.id, b!.id, x!.id]);
-    expect(putBack.orderHistory!.map((h) => [h.entity, h.rowKey])).toEqual([["save", b!.id]]);
+    expect(putBack.rows.saves.map((d) => [d.before?.id ?? null, d.after?.id ?? null])).toEqual([[null, b!.id]]);
     revertAgentChange(s, putBack);
-    expect({ ids: ids(), history: orderHistory(s) }).toEqual(was);
+    expect({ ids: ids(), instances: instances(s) }).toEqual(was);
     revertAgentChange(s, c0);
     expect([ids(), checkAgentChangeRevert(s, c0).map((e) => e.code)]).toEqual([[a!.id, b!.id, x!.id], ["already_undone"]]);
   });
 
-  it("keeps the undo history of a kit member the undo re-keyed when the put-back is reverted", () => {
+  it("puts back the kit member its change named when the undo re-keyed it, and its revert leaves the kit as it was", () => {
     // A B C, the agent deletes C, X joins the kit on C's old key; the undo puts C back and re-keys it below X.
     const s = fixtureStore(), kit = userItem(s, "Kit"), [a, b, c] = ["A", "B", "C"].map((t) => userItem(s, t));
     for (const itemId of [a!, b!, c!]) s.addMembership({ kitId: kit, itemId, part: null, role: "member" });
     const c1 = deleteItemWithChange(s, c!)!.change;
     const x = s.addMembership({ kitId: kit, itemId: userItem(s, "X"), part: null, role: "member" });
     const members = () => s.listMemberships(kit).map((m) => [m.itemId, m.order]);
-    const was = { members: members(), history: orderHistory(s) };
+    const was = { members: members(), instances: instances(s) };
     const { putBack } = revertAgentChangeWithPutBack(s, c1);
     expect(members().map(([id]) => id)).toEqual([a, b, c, x.itemId]);
-    expect(putBack.orderHistory!.map((h) => [h.entity, h.rowKey])).toContainEqual(["membership", `${kit}\u0000${c}\u0000`]);
+    expect(putBack.rows.memberships.map((d) => [d.before?.itemId ?? null, d.after?.itemId ?? null])).toEqual([[null, c]]);
     revertAgentChange(s, putBack);
-    expect({ members: members(), history: orderHistory(s) }).toEqual(was);
+    expect({ members: members(), instances: instances(s) }).toEqual(was);
     revertAgentChange(s, c1);
     expect(members().map(([id]) => id)).toEqual([a, b, c, x.itemId]);
   });
@@ -211,9 +226,10 @@ describe("a put-back applied after the undo", () => {
     expect(listed()).toEqual([[a, 0], [b, 1], [x, 2]]);
   });
 
-  it("picks: the picks the put-back moves keep their history, so an earlier reorder of them still undoes", () => {
+  it("picks: the picks the put-back renumbers keep their order change, so a later reorder of them still undoes", () => {
     // A, the agent adds B; undo; a person adds X and Y; the agent reorders them to A Y X. The put-back writes B back
-    // on Y's ord, so Y and X move on: their moves are recorded, and the reorder still reads as the agent left it.
+    // on Y's ord, so Y and X move on, keeping the order change that placed them: the reorder still reads as the agent
+    // left it.
     at("2026-12-20T12:00:00.000Z");
     const s = fixtureStore();
     s.registerCanvas("cv1", "Canvas");
@@ -230,10 +246,35 @@ describe("a put-back applied after the undo", () => {
     revertAgentChange(s, putBack);
     expect(listed()).toEqual([[a, 0], [b, 1], [y, 2], [x, 3]]);
     expect(checkAgentChangeRevert(s, cr)).toEqual([]);
-    // X and Y go back to their ords before the reorder, X right after A where it was. B's order history is given back
-    // exactly, so it reads as on ord 1 then too, and X, restored onto that ord, goes first.
+    // X and Y go back to their order before the reorder, right after A, the one row there then. B was not on the canvas
+    // then (its add was undone), so nothing says where it sat among them: it keeps its place after A and follows them.
     revertAgentChange(s, cr);
-    expect(listed()).toEqual([[a, 0], [x, 1], [b, 2], [y, 3]]);
+    expect(listed()).toEqual([[a, 0], [x, 1], [y, 2], [b, 3]]);
+  });
+
+  it("picks: a put-back of a reorder whose undo left the picks' ords as they were places them by their ords right before the undo (picks seed 555)", () => {
+    // F G A B; the agent removes F and G (A2 B3), then reorders A B (A0 B1); a person adds C (C2). The reorder's undo
+    // puts A and B back on 2 and 3 before C and numbers the canvas again: A0 B1 C2, the ords the reorder left, so its
+    // put-back moves A and B back without changing their ords. Undoing the removal then puts F and G first and
+    // renumbers A and B (F0 G1 A2 B3 C4). The put-back must place A and B by their ords right before its undo (0 and
+    // 1, below C's 2), not by the ords they have now.
+    at("2026-12-20T12:00:00.000Z");
+    const s = fixtureStore();
+    s.registerCanvas("cv1", "Canvas");
+    const add = (t: string) => { const id = userItem(s, t); new PickStore(s).add("cv1", { itemId: id }); return id; };
+    const [f, g, a, b] = ["F", "G", "A", "B"].map(add);
+    const listed = () => new PickStore(s).list("cv1").map((p) => p.itemId);
+    const c0 = updatePicksWithChange(s, "cv1", (w) => { w.remove(f!); w.remove(g!); }).change;
+    const c1 = updatePicksWithChange(s, "cv1", (w) => w.reorder([{ itemId: a! }, { itemId: b! }])).change;
+    const c = add("C");
+    const { putBack } = revertAgentChangeWithPutBack(s, c1);
+    expect(putBack.rows.picks.map((d) => [d.before!.itemId, d.before!.ord, d.after!.ord, d.before!.placedBy !== d.after!.placedBy])).toEqual([[a, 0, 0, true], [b, 1, 1, true]]);
+    revertAgentChange(s, c0);
+    expect(new PickStore(s).list("cv1").map((p) => [p.itemId, p.ord])).toEqual([[f, 0], [g, 1], [a, 2], [b, 3], [c, 4]]);
+    revertAgentChange(s, putBack);
+    // A and B go back first, as the reorder put them; F and G were not on the canvas then, and follow.
+    expect(listed()).toEqual([a, b, f, g, c]);
+    expect(checkAgentChangeRevert(s, c1)).toEqual([]);
   });
 
   it("saves: A, the agent adds B, undo, a person adds X on B's old key, then the put-back: A B X on distinct keys", () => {
@@ -287,9 +328,10 @@ describe("a put-back applied after the undo", () => {
     expect(members.map((r) => r.itemId)).toEqual([a, m, x.itemId]);
     expect(new Set(members.map((r) => r.order)).size).toBe(3);
     expect(members.find((r) => r.itemId === x.itemId)!.order).toBe(x.order);
-    // M's move off X's key is on its history, as an undo's own moves are.
-    const moves = s.db.prepare("SELECT from_key, to_key FROM agent_undo_key_moves WHERE entity='membership' AND row_key=?").all(`${kit}\u0000${m}\u0000`);
-    expect(moves.map((r) => [r.from_key, r.to_key])).toEqual([[member.order, members.find((r) => r.itemId === m)!.order]]);
+    // M is the row instance the put-back recorded, still placed by the order change it recorded: moving it off X's key
+    // only kept its place.
+    const was = putBack.rows.memberships[0]!.before!;
+    expect(instanceOf(s, "membership", `${kit}\u0000${m}\u0000`)).toEqual({ identity: was.identity, placed_by: was.placedBy });
   });
 
   it("is not refused for dependents that were there already when the undo ran, but is for ones added since", () => {
@@ -321,9 +363,9 @@ describe("a put-back applied after the undo", () => {
     expect(checkAgentChangeRevert(s, againBack).map((c) => c.message)).toEqual([`item ${again} is used by item ${recipe.id} since this change`]);
   });
 
-  it("is not empty when it only gives back order history", () => {
-    // A0 B1, remove A, the agent moves B to 0, undo A's removal (B is renumbered to 1), then undo the move: no row
-    // changes, but the move's undo deleted the renumbering it followed, which the put-back must give back.
+  it("is not empty when it only gives back which order change placed a row", () => {
+    // A0 B1, remove A, the agent moves B to 0, undo A's removal (B is renumbered to 1, still placed by the move), then
+    // undo the move: B keeps ord 1 but is placed by the order before the move again, which the put-back must give back.
     const s = fixtureStore();
     s.registerCanvas("cv1", "Canvas");
     const [a, b] = ["A", "B"].map((t) => { const id = userItem(s, t); new PickStore(s).add("cv1", { itemId: id }); return id; });
@@ -331,27 +373,43 @@ describe("a put-back applied after the undo", () => {
     const c2 = updatePicksWithChange(s, "cv1", (w) => w.reorder([{ itemId: b! }])).change;
     revertAgentChange(s, c1);
     expect(new PickStore(s).list("cv1").map((p) => [p.itemId, p.ord])).toEqual([[a, 0], [b, 1]]);
-    const was = orderHistory(s);
+    const was = instances(s);
     const { putBack } = revertAgentChangeWithPutBack(s, c2);
-    expect([Object.values(putBack.rows).every((d) => d.length === 0), putBack.orderHistory!.length]).toEqual([true, 1]);
+    const [d] = putBack.rows.picks;
+    expect([putBack.rows.picks.length, d!.before!.ord, d!.after!.ord, d!.before!.placedBy === c2.rows.picks[0]!.after!.placedBy, d!.after!.placedBy === c2.rows.picks[0]!.before!.placedBy])
+      .toEqual([1, 1, 1, true, true]);
     expect(isStoreChangeEmpty(putBack)).toBe(false);
     revertAgentChange(s, putBack);
-    expect([orderHistory(s), checkAgentChangeRevert(s, c2)]).toEqual([was, []]);
+    expect([instances(s), checkAgentChangeRevert(s, c2)]).toEqual([was, []]);
   });
 
-  it("keeps earlier key moves when a put-back stored without orderHistory (by ae34573) is reverted", () => {
-    // As in "keeps the undo history of earlier changes (saves)", with the put-back as an earlier head stored it.
-    const s = fixtureStore(), board = s.createBoard({ title: "B" }), [a, b] = s.addSaves(board.id, ["lib_00", "lib_01"]);
+  it("refuses, writing nothing, a put-back stored as earlier heads stored them (rows without identities or order changes, or with an order history)", () => {
+    // As in "leaves the instances of earlier changes as they were (saves)", with the put-back as ae34573 to 19e6b47
+    // stored it.
+    const s = fixtureStore(), board = s.createBoard({ title: "B" }), [, b] = s.addSaves(board.id, ["lib_00", "lib_01"]);
     const c0 = removeSavesWithChange(s, [b!.id]).change;
     const [x] = s.addSaves(board.id, ["lib_02"]);
     revertAgentChange(s, c0);
     const c1 = moveSaveWithChange(s, b!.id, x!.id, null).change;
-    const ids = () => s.db.prepare("SELECT id FROM saves WHERE board_id=? ORDER BY ord, id").all(board.id).map((r) => String(r.id));
-    const was = orderHistory(s);
-    const { orderHistory: _history, ...stored } = revertAgentChangeWithPutBack(s, c1).putBack;
-    revertAgentChange(s, stored);
-    expect([ids(), orderHistory(s)]).toEqual([[a!.id, x!.id, b!.id], was]);
-    revertAgentChange(s, c1);
-    expect(checkAgentChangeRevert(s, c0).map((e) => e.code)).toEqual(["already_undone"]);
+    const { putBack } = revertAgentChangeWithPutBack(s, c1);
+    const strip = <T extends object>(r: T | null) => { if (!r) return r; const { identity: _i, placedBy: _p, ...rest } = r as T & { identity?: string; placedBy?: string }; return rest; };
+    const noIdentities = { ...putBack, rows: { ...putBack.rows, saves: putBack.rows.saves.map((d) => ({ before: strip(d.before), after: strip(d.after) })) } };
+    const withHistory = { ...putBack, orderHistory: [] };
+    const all = () => ({ saves: s.db.prepare("SELECT * FROM saves ORDER BY id").all(), instances: instances(s), positions: s.db.prepare("SELECT * FROM agent_row_positions ORDER BY entity, row_key, seq").all() });
+    const was = all();
+    const refused = (c: StoreAgentChange) => { try { revertAgentChange(s, c); return []; } catch (e) { if (e instanceof UndoConflictError) return e.conflicts; throw e; } };
+    const noSeq = { ...putBack, seq: undefined };
+    for (const [stored, entity] of [[noIdentities, "save"], [withHistory, "change"], [noSeq, "save"]] as const) {
+      const conflicts = refused(StoreAgentChangeSchema.parse(stored));
+      expect(conflicts.map((x) => [x.entity, x.code])).toEqual([[entity, "unsupported"]]);
+      // putBackEvidenceProblem names, from the record alone, what the undo refuses it for.
+      expect(putBackEvidenceProblem(stored)).toBe(conflicts[0]!.message);
+    }
+    expect(putBackEvidenceProblem(noIdentities)).toMatch(/before rows carried identities/);
+    expect(putBackEvidenceProblem(withHistory)).toMatch(/with an order history/);
+    expect(putBackEvidenceProblem(noSeq)).toMatch(/order change that placed them/);
+    expect([putBackEvidenceProblem({ ...putBack, v: 99 }), putBackEvidenceProblem(putBack)]).toEqual(["it is not a change record this version can read", null]);
+    expect(all()).toEqual(was);
+    expect(checkAgentChangeRevert(s, putBack)).toEqual([]);
   });
 });
