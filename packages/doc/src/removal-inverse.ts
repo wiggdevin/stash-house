@@ -1,6 +1,7 @@
 import * as Y from "yjs";
 import { CanvasItemNodeSchema, CanvasSectionSchema, FRAME_CHILDREN_MAX, isNativeNodeType } from "@stash/schema";
-import { assertOrigin, docInternals, getNodeSnapshots, type NodeSnapshot, type OpOrigin } from "./ops.ts";
+import { assertOrigin, docInternals, getNodeSnapshots, root, type NodeSnapshot, type OpOrigin } from "./ops.ts";
+import { RESTORE_BASIS_KEY, restoreBasis } from "./exact-writes.ts";
 import { arts, groupAbove, groupExtent, parentIndex, secs } from "./group-bounds.ts";
 import { entityProblem, updateProblem, type UpdateCheckOptions } from "./validate.ts";
 
@@ -459,8 +460,13 @@ function planRestore(doc: Y.Doc, inv: NodeRemovalInverse): Plan {
   if (conflicts.length) return refuse(conflicts);
   return { conflicts: [], already: false, nodes: [...inv.nodes].sort((a, b) => sectionsFirst(a) - sectionsFirst(b)), reparent, refit: held.refit };
 }
-/** Writes only what the removal changed: the removed nodes, each member's membership pair and the box keys a refit changed. */
+/**
+ * Writes only what the removal changed: the removed nodes, each member's membership pair and the box keys a refit changed;
+ * and, with the canvas meta, the state the restore was made on (RESTORE_BASIS_KEY), so the sync server knows what its
+ * writer held when it wrote these boxes.
+ */
 function write(doc: Y.Doc, plan: Plan): void {
+  const basis = restoreBasis(doc);
   for (const s of plan.nodes) put(doc, s.map, JSON.parse(JSON.stringify(s.data)) as Json & { id: string });
   // The membership pair, as applyMembership writes it, so a concurrent move into a frame resolves to one
   // peer's whole membership; orderIndex is left alone so a concurrent reorder survives.
@@ -470,6 +476,7 @@ function write(doc: Y.Doc, plan: Plan): void {
     for (const k of BOX_KEYS) if (m.get(k) !== c.before![k]) m.set(k, c.before![k]);
   }
   touch(doc);
+  root(doc, "meta").set(RESTORE_BASIS_KEY, basis);
 }
 /**
  * The node a gate refusal names (`${map}/${id}: why`). An id can hold ":" and even ": ", so the longest id of this
