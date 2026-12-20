@@ -33,6 +33,22 @@ describe("the sync server's exact-write strings", () => {
       expect(readExactBase(bad), bad).toBeNull();
   });
 
+  // Review of e812d5f, warning B: a deletion leaves no clock, so a snapshot's deletions must lie inside its own state vector;
+  // one that names a deletion past it (client 9 at clock 12 with an empty state vector) is not a state any document held.
+  it("reads a snapshot only when its deletions lie inside its own state vector", () => {
+    const snap = (ds: [number, number, number][], sv: [number, number][]) => {
+      const d = Y.createDeleteSet();
+      for (const [client, clock, len] of ds) d.clients.set(client, [...(d.clients.get(client) ?? []), { clock, len }] as never);
+      return exactBaseMessage(Y.createSnapshot(d, new Map(sv)));
+    };
+    expect(readExactBase(snap([[9, 12, 1]], [[9, 13]]))).not.toBeNull();
+    expect(readExactBase(snap([[9, 0, 13]], [[9, 13], [4, 2]]))).not.toBeNull();
+    for (const [ds, sv] of [
+      [[[9, 12, 1]], []], [[[9, 12, 1]], [[9, 12]]], [[[9, 12, 2]], [[9, 13]]], [[[9, 0, 1]], [[8, 5]]], [[[9, 0, 1], [9, 20, 1]], [[9, 13]]],
+    ] as [[number, number, number][], [number, number][]][])
+      expect(readExactBase(snap(ds, sv)), JSON.stringify([ds, sv])).toBeNull();
+  });
+
   it("snapshotBefore gives the snapshot a transaction started from, without its own deletions", () => {
     const doc = createCanvasDoc();
     const a = placeItem(doc, { itemId: "a", itemKind: "image", x: 0, y: 0 }, U);
