@@ -507,10 +507,10 @@ describe("lane 8 S1: merge, move, delete a node, edit the toolbar, crash, restar
   });
 
   it("its idle helpers end by themselves: at their bound, and as soon as their parent is gone", { timeout: 30_000 }, async () => {
-    // 1. The bound: a helper given 300 ms exits by itself, code 0, and nothing signals it.
+    // 1. The bound: a helper given 300 ms stays alive until then and exits by itself soon after, code 0, and nothing
+    //    signals it. Its timer starts only once it runs, after the spawn call, so it cannot end before 300 ms from there.
     const bounded = helper(idle(300));
-    const exit = await new Promise<[number | null, NodeJS.Signals | null]>((r) => bounded.once("exit", (code, signal) => r([code, signal])));
-    expect(exit).toEqual([0, null]);
+    expectLifetime(await lifetimeOf(bounded), { code: 0, signal: null, atLeastMs: 300 });
     // 2. The parent: a stand-in for a worker that dies (this test's own child) starts a helper with a 60 s bound, gives
     //    it its own output, says the helper's pid and exits at once. That output closes only once the helper has exited
     //    too, so its close proves the helper ended by itself, long before its bound, with no signal from anyone.
@@ -525,9 +525,42 @@ describe("lane 8 S1: merge, move, delete a node, edit the toolbar, crash, restar
     // 3. The stand-in CLI of the stuck-start case hangs only up to its bound (its script's holdMs), then exits by itself.
     const { message, files } = writeScript(dir, "s1f-hang-bound", { calls: [], holdMs: 300 });
     const hung = helper([hangingCli(dir)], message);
-    const hungExit = await new Promise<[number | null, NodeJS.Signals | null]>((r) => hung.once("exit", (code, signal) => r([code, signal])));
-    expect(hungExit).toEqual([0, null]);
+    expectLifetime(await lifetimeOf(hung), { code: 0, signal: null, atLeastMs: 300 });
     expect(recordedProcesses(files, AGENT({ files })).map((p) => [p.role, p.state])).toEqual([["cli", "gone"]]);
+  });
+
+  it("a scripted CLI whose parent dies while it starts up exits at once, and no stage of it outlives its lifetime", { timeout: 30_000 }, async () => {
+    // 1. The parent dies before the CLI's module runs: a preload holds the CLI for 400 ms while its parent hands it the
+    //    script, writes its pid and exits. By then the CLI belongs to another process, which must not pass for its
+    //    parent. Its stand-in server never answers (and ends itself after 3.2 s), so only the parent check can end it.
+    const late = writeScript(dir, "s1g-late-parent", { calls: [], holdMs: 100 });
+    const lateToken = `lane8-late-mcp:${late.files.script}`;
+    const launcher = spawn(process.execPath, ["-e", LATE_PARENT, scriptedCli(dir), neverAnswers(lateToken, 3_200), late.message, PRELOAD_400_MS],
+      { stdio: ["ignore", "pipe", "ignore"] });
+    own(launcher);
+    let said = "";
+    launcher.stdout!.on("data", (d: Buffer) => { said += d.toString("utf8"); });
+    const closed = new Promise<number>((r) => launcher.stdout!.once("close", () => r(Date.now())));
+    const parentGone = await new Promise<number>((r) => launcher.once("exit", () => r(Date.now())));
+    // The pipe closes once the CLI, which holds its other end, has exited too.
+    const cliGone = await Promise.race([closed, sleep(10_000).then(() => Number.NaN)]);
+    const latePid = Number(said.trim());
+    expect(latePid).toBeGreaterThan(0);
+    expect(cliGone - parentGone).toBeLessThan(2_500);
+    expect(running(latePid)).toBe(false);
+    // It stopped at its first check, before it read the script: it recorded nothing and started no server.
+    expect(existsSync(late.files.pids)).toBe(false);
+
+    // 2. The lifetime: with its parent (this process) alive and a server that never answers its initialize, the CLI
+    //    lives until the end of the lifetime it is given, counted from its own start, then stops its server and exits.
+    const slow = writeScript(dir, "s1g-lifetime", { calls: [] });
+    const slowToken = `lane8-lifetime-mcp:${slow.files.script}`;
+    const cli = helper([scriptedCli(dir), "--mcp-config", neverAnswers(slowToken, 10_000)], slow.message, { LANE8_LIFETIME_MS: "1500" });
+    const identity: ProcessIdentity = { cli: { file: scriptedCli(dir), marker: slowToken, parent: process.pid }, mcp: { file: slowToken, parent: "cli" } };
+    decoys.push({ files: slow.files, identity });
+    expectLifetime(await lifetimeOf(cli), { code: 7, signal: null, atLeastMs: 1_500 });
+    expect(recordedProcesses(slow.files, identity).map((p) => p.role)).toEqual(["cli", "mcp"]);
+    await waitFor("the CLI's never-answering server to be stopped with it", () => allGone(slow.files, identity), 5_000);
   });
 
   it("signals a recorded process only while it is proven the same one: a reused pid with matching names is never touched", { timeout: 60_000 }, async () => {
@@ -604,7 +637,7 @@ describe("lane 8 S1: merge, move, delete a node, edit the toolbar, crash, restar
 });
 
 /**
- * Starts a CLI detached, the way the runner does, then exits with ORPHANED once the CLI has recorded its MCP server
+ * Starts a CLI detached, the way the runner does, naming itself as the CLI's parent, then exits with ORPHANED once the CLI has recorded its MCP server
  * (the CLI is then an orphan), with CHILD_EXITED as soon as the CLI exits, or with STOPPED at its deadline or on
  * SIGTERM, after it has stopped the CLI's process group itself. So it never outlives a start that went wrong. It signals
  * that group only through its own handle on the CLI, while that CLI has not exited: the group's id cannot be reused then.
@@ -613,13 +646,31 @@ const ORPHANED = 0, CHILD_EXITED = 3, STOPPED = 4;
 const ORPHAN_PARENT = [
   'const { spawn } = require("node:child_process"), { readFileSync } = require("node:fs");',
   "const [cli, config, message, pidsFile, deadlineMs] = process.argv.slice(1);",
-  'const c = spawn(process.execPath, [cli, "--mcp-config", config], { detached: true, stdio: ["pipe", "ignore", "ignore"] });',
+  'const env = { ...process.env, LANE8_PARENT_PID: String(process.pid) };',
+  'const c = spawn(process.execPath, [cli, "--mcp-config", config], { detached: true, stdio: ["pipe", "ignore", "ignore"], env });',
   'c.stdin.on("error", () => {}); c.stdin.end(message); c.unref();',
   `c.on("error", () => process.exit(${CHILD_EXITED})); c.on("exit", () => process.exit(${CHILD_EXITED}));`,
   `const stop = () => { if (c.exitCode === null && c.signalCode === null) { try { process.kill(-c.pid, "SIGKILL"); } catch {} } process.exit(${STOPPED}); };`,
   'process.on("SIGTERM", stop); setTimeout(stop, Number(deadlineMs));',
   `setInterval(() => { try { if (JSON.parse(readFileSync(pidsFile, "utf8")).mcp) process.exit(${ORPHANED}); } catch {} }, 20);`,
 ].join("\n");
+/**
+ * A parent that dies while its CLI is still starting: it starts the CLI detached, naming itself as the CLI's parent,
+ * behind a preload; hands it the script and its own stdout (so that pipe closes only once the CLI has exited too);
+ * writes the CLI's pid once the script is flushed; and exits at once, before the CLI's module has run.
+ */
+const LATE_PARENT = [
+  'const { spawn } = require("node:child_process");',
+  "const [cli, config, message, preload] = process.argv.slice(1);",
+  "const env = { ...process.env, LANE8_PARENT_PID: String(process.pid) };",
+  'const c = spawn(process.execPath, ["--import", preload, cli, "--mcp-config", config], { detached: true, stdio: ["pipe", "inherit", "ignore"], env });',
+  'c.stdin.on("error", () => {}); c.stdin.end(message, () => process.stdout.write(c.pid + "\\n", () => process.exit(0)));',
+].join("\n");
+/** A preload that blocks the process for 400 ms before its main module runs (start-up that takes a while). */
+const PRELOAD_400_MS = `data:text/javascript,${encodeURIComponent("Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 400);")}`;
+/** An --mcp-config whose stand-in server reads and never answers, carries `token` and ends itself after `ms`. */
+const neverAnswers = (token: string, ms: number) =>
+  JSON.stringify({ mcpServers: { stash: { command: process.execPath, args: ["-e", `process.stdin.resume(); setTimeout(() => process.exit(0), ${ms});`, token], env: {} } } });
 interface OrphanStart {
   parent: ChildProcess; files: ScriptFiles;
   /** Who its CLI and server must be before its cleanup may signal them. */
@@ -717,12 +768,29 @@ const DYING_WORKER = 'const c = require("node:child_process").spawn(process.exec
   '{ stdio: ["ignore", "inherit", "ignore"] }); process.stdout.write(c.pid + "\\n", () => process.exit(0));';
 /** A plain helper process this file starts and owns by its handle (given `input` on stdin); teardown stops any left. */
 const helpers = new Set<ChildProcess>();
-function helper(args: string[], input?: string): ChildProcess {
-  const child = spawn(process.execPath, args, { stdio: [input === undefined ? "ignore" : "pipe", "ignore", "ignore"] });
+function helper(args: string[], input?: string, env?: Record<string, string>): ChildProcess {
+  const child = spawn(process.execPath, args, { stdio: [input === undefined ? "ignore" : "pipe", "ignore", "ignore"], ...(env ? { env: { ...process.env, ...env } } : {}) });
   if (input !== undefined) { child.stdin!.on("error", () => {}); child.stdin!.end(input); }
+  return own(child);
+}
+/** Makes `child` one of this file's helpers: teardown stops it if it still runs. */
+function own(child: ChildProcess): ChildProcess {
   helpers.add(child);
   child.once("exit", () => helpers.delete(child));
   return child;
+}
+/** How a child of this process ended, and how long after this call (made right after its spawn) it did. */
+function lifetimeOf(child: ChildProcess): Promise<{ code: number | null; signal: NodeJS.Signals | null; ms: number }> {
+  const from = Date.now();
+  return new Promise((r) => child.once("exit", (code, signal) => r({ code, signal, ms: Date.now() - from })));
+}
+/** How late past its own deadline a process may exit and still count as ending by itself (a slow runner's start-up). */
+const EXIT_TOLERANCE_MS = 4_000;
+/** It ended as expected, not before `atLeastMs` (it stayed alive until its deadline) and not long after it. */
+function expectLifetime(got: { code: number | null; signal: NodeJS.Signals | null; ms: number }, want: { code: number; signal: null; atLeastMs: number }) {
+  expect([got.code, got.signal]).toEqual([want.code, want.signal]);
+  expect(got.ms).toBeGreaterThanOrEqual(want.atLeastMs);
+  expect(got.ms).toBeLessThan(want.atLeastMs + EXIT_TOLERANCE_MS);
 }
 /** A child of this process has not exited, by its own handle. */
 const alive = (c: ChildProcess) => c.exitCode === null && c.signalCode === null;
