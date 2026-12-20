@@ -313,6 +313,23 @@ describe("prepared changes count only once confirmed", () => {
       expect(cancelInside(run, 1, "commit")).toEqual({ outcome: "kept", touched: [] });
       expect([readFileSync(run.journal!.path, "utf8"), marks(run)]).toEqual([before, []]);
     });
+
+    it("a store that cannot say whether a transaction is open is taken to have one: kept, nothing touched", () => {
+      const run = liveRun(), k = { ...removal("n_tx_unknown"), clocks: { "5555": 1 } };
+      expect(prepareRunChange(run.runId, k, "Removed n_tx_unknown", { keepUnconfirmed: true })).toBe(1);
+      const before = readFileSync(run.journal!.path, "utf8"), prepare = DatabaseSync.prototype.prepare, touched: string[] = [];
+      vi.spyOn(DatabaseSync.prototype, "prepare").mockImplementation(function (this: DatabaseSync, sql: string) {
+        if (sql.includes("agent_change_marks")) touched.push(sql.split(" ")[0]!);
+        return prepare.call(this, sql);
+      });
+      vi.spyOn(Object.getPrototypeOf(getStore(run.storeScope)), "inTransaction", "get").mockImplementation(() => { throw new Error("store closed"); });
+      // Taken as no transaction, the cancel would take mark 1 off for good, find it could not say whether that held,
+      // and answer kept: a kept change with no mark, which recovery of a version 4 journal does not count.
+      const outcome = cancelRunChangeOutcome(run.runId, 1);
+      vi.restoreAllMocks();
+      expect({ outcome, touched }).toEqual({ outcome: "kept", touched: [] });
+      expect([readFileSync(run.journal!.path, "utf8"), marks(run), preparedRunChange(run.runId, 1)]).toEqual([before, [1], k]);
+    });
   });
 
   it("a kept removal prepared in a store transaction that rolls back counts on neither receipt: its mark went with it", () => {
