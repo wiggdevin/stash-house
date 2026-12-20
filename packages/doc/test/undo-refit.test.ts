@@ -188,10 +188,10 @@ describe("setGroupBox", () => {
     const t = canvas(), d = t.d, sent: unknown[] = [], s = () => d.getMap("sections").get(t.g) as Y.Map<unknown>;
     const name = s().get("name"), before = { left: s().get("left"), top: s().get("top") };
     d.on("update", (_u: Uint8Array, origin: unknown) => sent.push(origin));
-    const values = new Map<string, unknown>([["width", 1300], ["height", s().get("height")], ["name", "Renamed"], ["scaleX", Number.NaN], ["top", "9"]]);
+    const values = new Map<string, unknown>([["width", 1300], ["height", s().get("height")], ["name", "Renamed"], ["angle", 45], ["scaleX", Number.NaN], ["top", "9"]]);
     expect(setGroupBox(d, "server", t.g, values)).toEqual(["width"]);
     expect(sent).toEqual(["server"]);
-    expect([s().get("width"), s().get("name"), s().get("scaleX"), s().get("left"), s().get("top")]).toEqual([1300, name, 1, before.left, before.top]);
+    expect([s().get("width"), s().get("name"), s().get("angle"), s().get("scaleX"), s().get("left"), s().get("top")]).toEqual([1300, name, 0, 1, before.left, before.top]);
     expect(setGroupBox(d, "server", t.g, values)).toEqual([]);
     expect(setGroupBox(d, "server", "missing", values)).toEqual([]);
     setLocked(d, [t.g], true, A);

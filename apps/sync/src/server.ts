@@ -951,12 +951,13 @@ function groupsAbove(docs: Y.Doc[], id: string): string[] {
  *   not seen (`known`, see beforeSync): the unseen edit came first, and the writer's own edit, a fit, comes after it.
  * An update that writes the group's box and nothing of its members is a size set by hand (or an Undo or Redo of one):
  * where the group holds an unseen change, it comes after that change, so its values are written again wherever Yjs kept
- * the other writer's value at the same key (setGroupBox); the group is not refit. Otherwise the box the merge keeps is
- * the one the sequence gives (a size set by hand and seen, or kept over a change of members alone). The write is made
- * on a copy with the update applied, passes the same gate as any update, is stored before the update is acknowledged
- * and goes out to every connection after it. Null when no group needs it or anything about it fails: the peer's update
- * is never refused for it. The copy is made only when the update moves a member of a group off an exact fit without
- * its box, or writes a box while the canvas holds a change the writer had not seen.
+ * the other writer's value at the same key (setGroupBox); the group is not refit. When a node the update writes changed
+ * group unseen by the writer (it sat in this group for the writer), the box is taken as a fit (the second rule above).
+ * Otherwise the box the merge keeps is the one the sequence gives (a size set by hand and seen, or kept over a change
+ * of members alone). The write is made on a copy with the update applied, passes the same gate as any update, is stored
+ * before the update is acknowledged and goes out to every connection after it. Null when no group needs it or anything
+ * about it fails: the peer's update is never refused for it. The copy is made only when the update moves a member of a
+ * group off an exact fit without its box, or writes a box while the canvas holds a change the writer had not seen.
  */
 function groupRefit(rt: Runtime, ctx: Context, live: Y.Doc, update: Uint8Array, decoded: Decoded, knownOf: () => Clocks): Uint8Array | null {
   if (ctx.observe === true || ctx.identity.subdocGuid !== null) return null;
@@ -999,12 +1000,15 @@ function groupRefit(rt: Runtime, ctx: Context, live: Y.Doc, update: Uint8Array, 
       for (const e of unseenNow().keys()) for (const g of groupsAbove([merged, live], idOf(e))) heldBack.add(g);
       return heldBack;
     };
+    // A node the update writes that changed group, unseen by the writer, sat in another group for the writer: the box it
+    // writes for that group is then a fit of members the server cannot see, never a size set by hand.
+    const regrouped = [...w.box.keys(), ...w.members].some((e) => e.startsWith("artboards/") && [...(unseenNow().get(e) ?? [])].some((k) => MEMBERSHIP.has(k)));
     const stale = [...touched].filter(([g, t]) => autoFit(merged, g) && !groupIsFit(merged, g, mergedIndex)
-      && ((t.geom && !t.box) || (t.box && t.members && unseenGroups().has(g)))).map(([g]) => g);
+      && ((t.geom && !t.box) || (t.box && (t.members || regrouped) && unseenGroups().has(g)))).map(([g]) => g);
     // A size set by hand (or its Undo or Redo): the update writes the group's box and nothing of its members. It comes
     // after the unseen edit, so its values stand where Yjs kept the other writer's (a fit made at the same time).
     const mergedSections = merged.getMap("sections");
-    const handSized = [...touched].filter(([g, t]) => t.box && !t.members && !t.geom && autoFit(merged, g) && unseenGroups().has(g)
+    const handSized = [...touched].filter(([g, t]) => t.box && !t.members && !t.geom && !regrouped && autoFit(merged, g) && unseenGroups().has(g)
       && [...(w.box.get(`sections/${g}`) ?? [])].some(([k, v]) => (mergedSections.get(g) as Y.Map<unknown>).get(k) !== v)).map(([g]) => g);
     if (!stale.length && !handSized.length) return null;
     Y.applyUpdate(work, Y.encodeStateAsUpdate(merged));

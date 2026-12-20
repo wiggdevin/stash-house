@@ -590,6 +590,8 @@ const RACES_J: Race[] = [
   { title: "B offline adds W at 3000 and sizes the group to 1300 by hand, A moves an item outside the group", build: xzwq, online: ["A", (d, n, o) => moveBy(d, [n.q!], 1000, 0, o)], offline: ["B", (d, n, o) => { setGroup(d, [n.w!], n.g, o); setBounds(d, n.g, { width: 1300 }, o); }] },
   // A member taken out while the other person moves it.
   { title: "A moves X to -1000, B offline takes X out of the group", build: xzy, online: ["A", (d, n, o) => moveBy(d, [n.x!], -1000, 0, o)], offline: ["B", (d, n, o) => setGroup(d, [n.x!], null, o)] },
+  // A box written with a member move is a fit, never written again over the merge's: here the merge keeps A's fit.
+  { title: "A takes Y out of the group, B offline moves Y to 6000", build: xzy, online: ["A", (d, n, o) => setGroup(d, [n.y!], null, o)], offline: ["B", (d, n, o) => moveBy(d, [n.y!], 1000, 0, o)] },
 ];
 
 describe("review of e44987f: the stored size equals the single-client sequence", { timeout: 70_000 }, () => {
