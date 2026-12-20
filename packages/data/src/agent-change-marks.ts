@@ -64,7 +64,7 @@ export function clearAgentChangeMarks(store: Store, runId: string): number {
 export function outstandingAgentChangeMarks(db: DatabaseSync, workspaceId?: string): Array<{ workspaceId: string; runId: string; n: number }> {
   if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_change_marks'").get()) return [];
   const rows = workspaceId === undefined
-    ? db.prepare("SELECT workspace_id, run_id, n FROM agent_change_marks ORDER BY run_id, n").all()
-    : db.prepare("SELECT workspace_id, run_id, n FROM agent_change_marks WHERE workspace_id=? ORDER BY run_id, n").all(workspaceId);
+    ? db.prepare("SELECT workspace_id, run_id, n FROM agent_change_marks ORDER BY run_id, n, workspace_id").all()
+    : db.prepare("SELECT workspace_id, run_id, n FROM agent_change_marks WHERE workspace_id=? ORDER BY run_id, n, workspace_id").all(workspaceId);
   return rows.map((r) => ({ workspaceId: String(r.workspace_id), runId: String(r.run_id), n: Number(r.n) }));
 }

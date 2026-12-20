@@ -129,4 +129,12 @@ describe("outstandingAgentChangeMarks", () => {
     ]);
     expect(outstandingAgentChangeMarks(s.db, ws).map((m) => [m.runId, m.n])).toEqual([[first, 3], [second, 9], [second, 10]]);
   });
+
+  it("breaks a tie on run id and change number by workspace id, whatever order the marks were written in", () => {
+    const { s, other } = twoWorkspaces(), ws = s.scope.workspaceId;
+    const [lo, hi] = [ws, "ws_other"].sort();
+    markAgentChange(hi === ws ? s : other, "r_same", 1);
+    markAgentChange(lo === ws ? s : other, "r_same", 1);
+    expect(outstandingAgentChangeMarks(s.db).map((m) => m.workspaceId)).toEqual([lo, hi]);
+  });
 });
