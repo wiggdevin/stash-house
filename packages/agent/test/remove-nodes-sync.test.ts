@@ -272,7 +272,7 @@ it.each(["deletes it", "moves it from 0 to 100"] as const)(
 
       const ctx = env.ctxFor(peer, route.api), stale = peer.doc;
       await expect(H.remove_nodes(ctx, { nodeIds: [a] })).rejects.toThrow(
-        "nothing was removed: the sync server refused a removal because the canvas changed first (a person removed or edited the same nodes) and kept their change; this run's copy of the canvas is reloaded on its next call, so look at the canvas again",
+        "nothing was removed: the sync server refused a change that removed or replaced canvas entries, because the canvas changed first (someone else removed, edited or filled the same entries) and kept that change; this run's copy of the canvas is reloaded on its next call, so look at the canvas again",
       );
       expect(ctx.budget.removals).toBe(0);
       expect(route.kept).toHaveLength(1);
@@ -325,7 +325,7 @@ it.each([
 
     const ctx = env.ctxFor(peer, route.api);
     await expect(H.remove_nodes(ctx, { nodeIds: [card] })).rejects.toThrow(
-      "nothing was removed: the sync server refused a removal because the canvas changed first (a person removed or edited the same nodes) and kept their change; this run's copy of the canvas is reloaded on its next call, so look at the canvas again",
+      "nothing was removed: the sync server refused a change that removed or replaced canvas entries, because the canvas changed first (someone else removed, edited or filled the same entries) and kept that change; this run's copy of the canvas is reloaded on its next call, so look at the canvas again",
     );
     expect(ctx.budget.removals).toBe(0);
     expect(route.cancels).toEqual([1]); // sent, and lost: the record stays on the receipt
@@ -349,7 +349,7 @@ it.each([
   });
 }, 30_000);
 
-const STALE = "nothing was removed: the sync server refused a removal because the canvas changed first (a person removed or edited the same nodes) and kept their change; this run's copy of the canvas is reloaded on its next call, so look at the canvas again";
+const STALE = "nothing was removed: the sync server refused a change that removed or replaced canvas entries, because the canvas changed first (someone else removed, edited or filled the same entries) and kept that change; this run's copy of the canvas is reloaded on its next call, so look at the canvas again";
 
 it("calls that wait behind a removal the sync server refuses, or outlast the reload it causes, write to the reloaded copy: what they report placed is on the server and in a fresh peer", async () => {
   await withSync("remove-queued", async (env) => {
@@ -402,7 +402,7 @@ it("calls that wait behind a removal the sync server refuses, or outlast the rel
     agentPlaceItem(stale, { itemId: "syn-ghost", itemKind: "image", x: 900, y: 0 }, `agent:${AGENT}`);
     const ghost = peer.flush(stale);
     await expect(ghost).rejects.toBeInstanceOf(CanvasWriteRefused);
-    await expect(ghost).rejects.toThrow("the change did not reach the canvas: the sync server refused a removal because the canvas changed first (a person removed or edited the same nodes) and kept their change; this run's copy of the canvas was reloaded, so look at the canvas again");
+    await expect(ghost).rejects.toThrow("the change did not reach the canvas: the sync server refused a change that removed or replaced canvas entries, because the canvas changed first (someone else removed, edited or filled the same entries) and kept that change; this run's copy of the canvas was reloaded, so look at the canvas again");
     await pause(200);
     expect(env.stored().sort()).toEqual([a, ...made].sort());
   });
@@ -474,7 +474,7 @@ function holdThenDrop(peer: CanvasPeer): () => Promise<void> {
     passing = true; // a provider that reconnects hears the server again
   };
 }
-const REFUSED_DIRECT = "nothing was removed: the change did not reach the canvas: the sync server refused a removal because the canvas changed first (a person removed or edited the same nodes) and kept their change; this run's copy of the canvas was reloaded, so look at the canvas again";
+const REFUSED_DIRECT = "nothing was removed: the change did not reach the canvas: the sync server refused a change that removed or replaced canvas entries, because the canvas changed first (someone else removed, edited or filled the same entries) and kept that change; this run's copy of the canvas was reloaded, so look at the canvas again";
 const DROPPED_DIRECT = "nothing was removed: the change did not reach the canvas: the connection to the canvas dropped before the sync server confirmed a removal; this run's copy of the canvas was reloaded, so look at the canvas again";
 
 it.each(DIRECT)("%s that the server refuses, with the connection dropped before the refusal arrives, is never resent after a reconnect: nothing is removed or charged, and the person's move stays", async (_name, path) => {
@@ -784,7 +784,7 @@ it("a clip whose make link went out behind a removal the server refused fails, r
     expect(env.storedDoc((d) => getFrame(d, frameId!)?.makeId)).toBeNull(); // the server dropped the link
 
     answerPut();
-    await expect(clip).rejects.toThrow("the change did not reach the canvas: the sync server refused a removal because the canvas changed first");
+    await expect(clip).rejects.toThrow("the change did not reach the canvas: the sync server refused a change that removed or replaced canvas entries, because the canvas changed first");
     await until(() => !env.storedDoc((d) => getFrame(d, frameId!)) && !getFrame(env.browser, frameId!), "the clip's frame taken back");
     expect(deleted).toEqual([`/makes/${MAKE}`]);
     expect(ctx.budget.maker?.nodes).toBe(0);
@@ -842,7 +842,15 @@ it("two peers that fill one slot at once with different items (same operation an
       expect(won.outcomes.map((o) => o.status)).toEqual(["placed"]);
       const slot = won.nodeIds[0]!;
       expect(get(low.doc, "artboards", slot)).toBeUndefined(); // not seen yet: the slot is empty in its copy
-      const lost = await H.place_assets(env.ctxFor(low, api), entry("syn-a")).then(() => null, (e: Error) => e);
+      let lost = await H.place_assets(env.ctxFor(low, api), entry("syn-a")).then(() => null, (e: Error) => e);
+      // A sync server that keeps a key with the first exact writer stored (lane 2, after e812d5f) refuses this write and
+      // the peer reloads, so the call asks to be sent again; sent again, it finds the slot filled on the reloaded copy.
+      // One that lets Yjs keep the higher client id stores it, and the call's recheck finds the slot taken at once.
+      if (lost && !lost.message.startsWith("place_assets placed nothing")) {
+        expect(lost.message).toContain("the sync server refused a change that removed or replaced canvas entries");
+        expect(lost.message).toContain("send the same call again in this run");
+        lost = await H.place_assets(env.ctxFor(low, api), entry("syn-a")).then(() => null, (e: Error) => e);
+      }
       expect(lost?.message).toMatch(/^place_assets placed nothing on canvas slot-race: /);
       expect(JSON.parse(lost!.message.slice(lost!.message.indexOf(": ") + 2)).outcomes).toEqual([
         expect.objectContaining({ index: 0, itemId: "syn-a", status: "failed", code: "slot_conflict", retryable: false }),

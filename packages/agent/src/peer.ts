@@ -32,7 +32,7 @@ const UNCHECKED = "exact removals not confirmed", NOT_SYNCED = "exact removals b
 const RELOADED = "this run's copy of the canvas is reloaded on its next call, so look at the canvas again";
 /** Why the peer stopped, by the reason the sync server closed it with, or the peer's own (UNCHECKED). */
 const CAUSES: Record<string, string> = {
-  [STALE_REMOVAL_REASON]: "the sync server refused a removal because the canvas changed first (a person removed or edited the same nodes) and kept their change",
+  [STALE_REMOVAL_REASON]: "the sync server refused a change that removed or replaced canvas entries, because the canvas changed first (someone else removed, edited or filled the same entries) and kept that change",
   [UPDATE_REFUSED_REASON]: "the sync server refused a change as invalid",
   [UNCHECKED]: "the sync server did not confirm that it checks this run's removals against the canvas, so the removal was not sent",
   [NOT_SYNCED]: "the connection to the canvas had not finished its sync, so the removal was not sent",

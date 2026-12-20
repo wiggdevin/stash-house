@@ -324,7 +324,7 @@ it("never confirms a tool call's write to a copy the peer stopped on or dropped,
     await ready;
     reloaded(); // the second writes b2 to the copy the reload dropped
 
-    const lost = /^the change did not reach the canvas: it was written to a copy of the canvas this run had already dropped \(the sync server refused a removal because the canvas changed first/;
+    const lost = /^the change did not reach the canvas: it was written to a copy of the canvas this run had already dropped \(the sync server refused a change that removed or replaced canvas entries, because the canvas changed first/;
     await expect(stoppedCall).rejects.toThrow(lost);
     await expect(droppedCall).rejects.toThrow(lost);
     storeSent(server, MockSocket.sockets[1]!);
