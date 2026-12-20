@@ -96,6 +96,12 @@ export function applyItemPatch(existing: StashItem, patch: UpdateItemInput, now:
       const p = payload as { url: string; domain: string };
       links = [{ label: p.domain, url: p.url }, ...existing.links.slice(1)];
       provenance = { ...existing.provenance, sourceUrl: p.url };
+    }    // A recorded content hash describes the media it was taken from: once the media is replaced it no longer matches,
+    // so content matching (research saves) must not answer for bytes the item no longer holds.
+    if ((kind === "image" || kind === "video") && JSON.stringify((existing.payload as { media?: unknown }).media) !== JSON.stringify((payload as { media?: unknown }).media)
+      && provenance.sourceMeta && "sha256" in provenance.sourceMeta) {
+      const { sha256: _dropped, ...sourceMeta } = provenance.sourceMeta;
+      provenance = { ...provenance, sourceMeta };
     }
   }
   if (patch.owned === true && (existing.provenance.madeFrom?.length ?? 0) > 0)
