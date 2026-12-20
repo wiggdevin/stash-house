@@ -12,6 +12,7 @@ import { breakJournal, canBreakJournal, scripted, writeScriptedCli } from "./run
 
 const dir = tempStore("run-changes");
 const chat = await import("@/app/api/agent/chat/route");
+const boards = await import("@/app/api/boards/route");
 const {
   agentGlobals, closeRun, MAX_RUN_CHANGES, recordRunChange, retractRunChange, runChangeRefusal, settleJobs, takeRunChanges,
 } = await import("@/agent-server/state");
@@ -269,6 +270,26 @@ describe("recording an agent run's changes (contract for the routes)", () => {
     const other = await import("@/agent-server/state");
     expect(other.takeRunChanges).not.toBe(takeRunChanges);
     expect(other.takeRunChanges(run, (n) => n === 1)).toEqual({ changes: [a], labels: ["A"] });
+  });
+});
+
+describe("a live run whose journal was set aside takes no write (Astra blocker 3 on 8f4ef28)", () => {
+  // This is the #5 dependency, and how #10 is gated on it: main's routes record a change only after their write has
+  // committed, so on #10 alone the board below is made with no journal line, no mark and no receipt (201). #5's
+  // commitAgentChange checks the run before the write and refuses. This test is not skipped: it fails on #10 until #10
+  // carries #5, so #10 cannot pass its check, and cannot land, before #5 has landed and #10 has merged it.
+  it("a board POST with the run's header is refused before anything is written: 503 journal-unavailable, no board, no mark", async () => {
+    const run = liveRun(), store = getStore(run.storeScope), path = run.journal!.path;
+    const titles = () => store.listBoards().map((b) => b.title);
+    const before = titles();
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    setJournalAside(path);
+    expect(runChangeRefusal(run.runId)).toBe("journal-unavailable");
+    try {
+      const res = await boards.POST(post("/api/boards", { title: "Board after set aside" }, { "x-stash-agent-run": run.runId }));
+      expect([res.status, await res.json()]).toEqual([503, expect.objectContaining({ reason: "journal-unavailable", changed: false })]);
+      expect([titles(), [...agentChangeMarks(store, run.runId)], run.changes ?? []]).toEqual([before, [], []]);
+    } finally { rmSync(`${path}.failed`, { force: true }); vi.restoreAllMocks(); }
   });
 });
 

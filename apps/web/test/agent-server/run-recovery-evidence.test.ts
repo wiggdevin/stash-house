@@ -3,7 +3,7 @@
 // of a canvas write), a retract, or a change naming media: such a journal is never replayed or deleted, and what it may
 // name stays on disk. Process identity on macOS is read so that it cannot be ambiguous.
 import { randomBytes } from "node:crypto";
-import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentContext } from "@stash/schema";
 import type { JournalHeaderInput } from "@/agent-server/recovery/journal";
@@ -15,7 +15,7 @@ import { nextLine } from "./run-restart-helpers";
 const dir = tempStore("run-recovery-evidence");
 const { agentStore, settleJobs } = await import("@/agent-server/state");
 const recovery = await import("@/agent-server/recovery");
-const { journalLine, openRunJournal, readRunJournal } = await import("@/agent-server/recovery/journal");
+const { journalLine, MAX_JOURNAL_BYTES, openRunJournal, readRunJournal } = await import("@/agent-server/recovery/journal");
 const { agentChangeMarks, deleteUploads, getStore, markAgentChange, ReceiptStore, saveUpload, setPendingAgentChanges, uploadExists } = await import("@stash/data");
 
 const CTX: AgentContext = { surface: "library", selectedNodeIds: [], itemIds: [] };
@@ -335,6 +335,102 @@ describe("a journal is acted on only when its header is its file's own and every
     failsClosed(c, runId, journal.path, [1]);
     expect(readFileSync(`${journal.path}.failed`, "utf8")).toContain("b_abd");
     rmSync(`${journal.path}.failed`);
+  });
+});
+
+describe("a journal that cannot be inspected keeps its uploads (Astra blocker 2 on 8f4ef28)", () => {
+  it("one byte over the cap, it is never skipped as not ours: the upload it names stays, its mark stays, and no receipt is stored", () => {
+    const c = conversation("Over the cap"), store = getStore(c.scope), { runId, journal } = leftJournal(c), ws = c.scope.workspaceId;
+    setPendingAgentChanges(null);
+    recovery.registerPendingRunChanges();
+    const media = saveUpload(PNG_1X1, store).path, loose = saveUpload(PNG_1X1, store).path;
+    expect(journal.change({ action: "delete_item", itemId: "i_cap", media: { root: "store", path: media } }, "Deleted 1 item")).toBe(1);
+    markAgentChange(store, runId, 1);
+    journal.keep();
+    expect(recovery.pendingRunChanges(ws)).toHaveLength(1);
+    truncateSync(journal.path, MAX_JOURNAL_BYTES + 1); // sparse: no real disk use
+    const warn = quiet();
+    // Before: skipped as not this server's journal, so nothing held the upload and the sweep deleted it.
+    for (const scan of [ws, "ws_other", undefined]) expect(() => recovery.pendingRunChanges(scan)).toThrow(/cannot be inspected/);
+    expect([deleteUploads([media, loose], store), uploadExists(media, store), uploadExists(loose, store)]).toEqual([0, true, true]);
+    // Recovery cannot read it either: it is set aside, never deleted, its mark kept, no receipt; still holding the sweep.
+    expect(recovery.recoverInterruptedRuns()).toMatchObject({ recovered: [], failed: [] });
+    expect(warn.mock.calls.at(-1)).toEqual(["[agent] run journal unreadable; set aside"]);
+    expect([existsSync(journal.path), existsSync(`${journal.path}.failed`), [...agentChangeMarks(store, runId)], receiptOf(c, runId)]).toEqual([false, true, [1], null]);
+    expect([deleteUploads([media], store), uploadExists(media, store)]).toEqual([0, true]);
+    // Once a person removes the file, the sweep goes on as usual.
+    rmSync(`${journal.path}.failed`);
+    expect(deleteUploads([media, loose], store)).toBe(2);
+    setPendingAgentChanges(null);
+  });
+});
+
+describe("version 1 journals that earlier builds wrote are still read (Astra warning on 8f4ef28)", () => {
+  /** The same run as an earlier build wrote it: a removal kept, then taken back, after a committed board. */
+  const v1Lines = (c: ReturnType<typeof conversation>, runId: string) => [
+    { v: 1, t: "run", runId, boot: randomBytes(16).toString("hex"), pid: 2 ** 22 + 25, startedAt: new Date().toISOString(), deadlineAt: Date.now() + 600_000,
+      workspaceId: c.scope.workspaceId, userId: c.scope.userId, scope: "library", conversationId: c.id, userMessageId: c.user.id, store: recovery.storeName() },
+    { t: "change", n: 1, change: { action: "create_board", boardId: `b_${runId.slice(2, 10)}` }, label: "Created board" },
+    { t: "change", n: 2, change: kept(`n_${runId.slice(2, 10)}`), label: "Removed 1 node", keep: true },
+    { t: "retract", n: 2 },
+    { t: "end" },
+  ];
+  // Plain JSON lines (297c2e0), and each line sealed on its own (8f4ef28).
+  const forms = { plain: (line: Record<string, unknown>) => JSON.stringify(line), "sealed line by line": (line: Record<string, unknown>) => journalLine(line) };
+  for (const [form, write] of Object.entries(forms)) {
+    it(`a ${form} version 1 journal is recovered as written: the board on the receipt, the removal it took back left off`, () => {
+      const c = conversation(`Version 1 ${form}`), store = getStore(c.scope), runId = `r_${randomBytes(16).toString("hex")}`;
+      const path = `${recovery.journalRoot()}/${runId}.jsonl`;
+      writeFileSync(path, `${v1Lines(c, runId).map(write).join("\n")}\n`, { mode: 0o600 });
+      markAgentChange(store, runId, 1);
+      expect(readRunJournal(path)).toMatchObject({ header: { v: 1, runId }, changes: [{ n: 1 }], retracted: [2], ended: true, uncertain: false });
+      // Before: the version 2 reader did not know the header, so the journal was set aside and nothing recovered.
+      expect(recovery.recoverInterruptedRuns().recovered).toEqual([runId]);
+      expect([receiptOf(c, runId)?.changes, [...agentChangeMarks(store, runId)], existsSync(path), existsSync(`${path}.failed`)])
+        .toEqual([[{ action: "create_board", boardId: `b_${runId.slice(2, 10)}` }], [], false, false]);
+    });
+  }
+
+  it("a version 1 line changed on disk is still damage where its form can tell: a sealed line's checksum, a seal where none was written", () => {
+    const c = conversation("Version 1 damage"), runId = `r_${randomBytes(16).toString("hex")}`, path = `${recovery.journalRoot()}/${runId}.jsonl`;
+    const sealed = v1Lines(c, runId).map((line) => journalLine(line));
+    writeFileSync(path, `${sealed.map((l, i) => (i === 1 ? l.replace('"Created board"', '"Created boarD"') : l)).join("\n")}\n`, { mode: 0o600 });
+    expect(readRunJournal(path)).toMatchObject({ damaged: true, uncertain: true, changes: [] });
+    // A plain journal never carried a seal: a sealed line in one was not written by that build.
+    const plain = v1Lines(c, runId).map((line) => JSON.stringify(line));
+    writeFileSync(path, `${plain.map((l, i) => (i === 3 ? sealed[3] : l)).join("\n")}\n`, { mode: 0o600 });
+    expect(readRunJournal(path)).toMatchObject({ damaged: true, uncertain: true, retracted: [] });
+    rmSync(path);
+  });
+});
+
+describe("a whole line missing between sealed lines is damage (Astra warning on 8f4ef28)", () => {
+  it("a retract line deleted whole, newline and all, never puts the removal it took back on a receipt", () => {
+    const c = conversation("Retract deleted"), { runId, journal } = leftJournal(c);
+    quiet();
+    expect(journal.change({ action: "create_board", boardId: "b_gap" }, "Created board")).toBe(1);
+    markAgentChange(getStore(c.scope), runId, 1);
+    expect(journal.change(kept("n_gap"), "Removed 1 node", true)).toBe(2);
+    expect(journal.retract(2, true, false)).toBe("done");
+    journal.keep();
+    const text = readFileSync(journal.path, "utf8"), retract = `${lineOf(text, '{"t":"retract","n":2,')}\n`;
+    writeFileSync(journal.path, text.replace(retract, ""));
+    // Before: each line was sealed on its own, so every line left still read; the removal counted again.
+    expect(readRunJournal(journal.path)).toMatchObject({ damaged: true, uncertain: true, changes: [{ n: 1 }, { n: 2, keep: true }], retracted: [] });
+    failsClosed(c, runId, journal.path, [1]);
+    rmSync(`${journal.path}.failed`);
+  });
+
+  it("so is a change line deleted whole, and two lines that swapped places", () => {
+    const c = conversation("Lines moved"), { journal } = leftJournal(c);
+    for (const id of ["b_1", "b_2", "b_3"]) journal.change({ action: "create_board", boardId: id }, "Created board");
+    journal.keep();
+    const lines = readFileSync(journal.path, "utf8").split("\n");
+    writeFileSync(journal.path, [lines[0], lines[1], lines[3], lines[4], ""].join("\n"));
+    expect(readRunJournal(journal.path)).toMatchObject({ damaged: true, uncertain: true, changes: [{ n: 1 }] });
+    writeFileSync(journal.path, [lines[0], lines[2], lines[1], lines[3], lines[4], ""].join("\n"));
+    expect(readRunJournal(journal.path)).toMatchObject({ damaged: true, uncertain: true, changes: [] });
+    rmSync(journal.path);
   });
 });
 
