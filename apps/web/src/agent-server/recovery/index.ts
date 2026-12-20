@@ -211,14 +211,21 @@ const STORAGE_SQLITE_CODES: ReadonlySet<number> = new Set([5, 6, 7, 8, 10, 13, 1
 const STORAGE_SQLITE_NAMES = ["SQLITE_BUSY", "SQLITE_LOCKED", "SQLITE_NOMEM", "SQLITE_READONLY", "SQLITE_IOERR", "SQLITE_FULL", "SQLITE_CANTOPEN", "SQLITE_PROTOCOL"];
 const STORAGE_ERRNO: ReadonlySet<string> = new Set(["ENOSPC", "EDQUOT", "EIO", "EAGAIN", "EBUSY", "EMFILE", "ENFILE", "ENOMEM", "EROFS"]);
 /**
+ * The store's own transaction errors (@stash/data): SQLite lost the transaction by itself (disk full, an I/O error)
+ * after the code that saw why caught it, or a rollback failed twice. Either way nothing committed, and the reason is
+ * the database, not the journal.
+ */
+const STORAGE_STORE_CODES: ReadonlySet<string> = new Set(["ERR_STASH_TRANSACTION_LOST", "ERR_STASH_ROLLBACK_FAILED"]);
+/**
  * Whether a recovery attempt failed on storage that may work later, not on the journal: node:sqlite's errcode (its
- * primary code, the low byte), a SQLite code name, or a system error code, on the error or its causes.
+ * primary code, the low byte), a SQLite code name, a system error code, or a store transaction error, on the error or
+ * its causes.
  */
 export function storageTrouble(e: unknown): boolean {
   for (let x = e, depth = 0; x !== null && typeof x === "object" && depth < 5; x = (x as { cause?: unknown }).cause, depth++) {
     const { code, errcode } = x as { code?: unknown; errcode?: unknown };
     if (typeof errcode === "number" && STORAGE_SQLITE_CODES.has(errcode & 0xff)) return true;
-    if (typeof code === "string" && (STORAGE_ERRNO.has(code) || STORAGE_SQLITE_NAMES.some((name) => code === name || code.startsWith(`${name}_`)))) return true;
+    if (typeof code === "string" && (STORAGE_ERRNO.has(code) || STORAGE_STORE_CODES.has(code) || STORAGE_SQLITE_NAMES.some((name) => code === name || code.startsWith(`${name}_`)))) return true;
   }
   return false;
 }

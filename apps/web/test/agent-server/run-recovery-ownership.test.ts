@@ -17,7 +17,9 @@ const { agentGlobals, agentStore, settleJobs } = await import("@/agent-server/st
 const recovery = await import("@/agent-server/recovery");
 const journalModule = await import("@/agent-server/recovery/journal");
 const { openRunJournal, readRunJournal } = journalModule;
-const { AgentStore, agentChangeMarks, createBoardWithChange, getIdentityStore, getStore, markAgentChange, ReceiptStore } = await import("@stash/data");
+const {
+  AgentStore, agentChangeMarks, createBoardWithChange, getIdentityStore, getStore, markAgentChange, ReceiptStore, TransactionLostError, TransactionRollbackError,
+} = await import("@stash/data");
 
 const CTX: AgentContext = { surface: "library", selectedNodeIds: [], itemIds: [] };
 const OS_BOOT = Symbol.for("stash.os-boot");
@@ -279,10 +281,13 @@ describe("recovery finishes only what is certainly the run's own", () => {
     const transient = [
       sqliteFull(), sqlite(5), sqlite(6), sqlite(10 | (3 << 8)), sqlite(14), { code: "SQLITE_FULL" }, { code: "SQLITE_IOERR_WRITE" }, { code: "SQLITE_BUSY" },
       { code: "ENOSPC" }, { code: "EIO" }, new Error("wrapped", { cause: sqliteFull() }),
+      // The store's transaction errors (#11): SQLite lost the transaction after the code that saw why caught it, and a
+      // rollback that failed twice, whatever made it roll back.
+      new TransactionLostError(), new TransactionRollbackError(sqliteFull(), sqlite(10)), new TransactionRollbackError(new Error("receipt rejected"), sqlite(10)),
     ];
     const lasting = [
       new Error("run journal is not certain"), new Error("run journal is missing committed changes"), sqlite(19), sqlite(1), { code: "SQLITE_CONSTRAINT" },
-      { code: "ERR_SQLITE_ERROR" }, { code: "SQLITE_FULLY" }, null, "SQLITE_FULL",
+      { code: "ERR_SQLITE_ERROR" }, { code: "SQLITE_FULLY" }, { code: "ERR_STASH_TRANSACTION" }, null, "SQLITE_FULL",
     ];
     expect(transient.map((e) => recovery.storageTrouble(e))).toEqual(transient.map(() => true));
     expect(lasting.map((e) => recovery.storageTrouble(e))).toEqual(lasting.map(() => false));
