@@ -53,6 +53,9 @@ export function __resetClientBridge(): void {
   inFlight = null;
   navigationSeq = 0;
   lastOtherNavigationSeq = 0;
+  lastInputSeq = 0;
+  ownInput = 0;
+  personRequests.length = 0;
   ownPushes.length = 0;
   traversal = null;
   leftItem = null;
@@ -68,7 +71,11 @@ export function __resetClientBridge(): void {
   writeDepth = 0;
   // As a bridge mounted now does: the view Next has committed is read, and every history write and popstate from here
   // on is seen, by a popstate listener added after the page's own.
-  if (watchingPage && typeof window !== "undefined") window.removeEventListener("popstate", notePopstate, { capture: true });
+  if (watchingPage && typeof window !== "undefined") {
+    window.removeEventListener("popstate", notePopstate, { capture: true });
+    window.removeEventListener("pointerdown", notePersonInput, { capture: true });
+    window.removeEventListener("keydown", notePersonInput, { capture: true });
+  }
   watchingPage = false;
   watchPage();
 }
@@ -409,6 +416,11 @@ interface InFlightNavigation {
   discard?: { readonly sure: boolean };
   /** "landed": Next committed it. "gone": Next committed something else first. Null while Next may still have it pending. */
   outcome: "landed" | "gone" | null;
+  /**
+   * Set when it went: whether what Next committed in its place was the person's own navigation (see replacedByPerson),
+   * and when, so a command whose wait or deadline had already run out keeps that answer (review of 029034c, W1 and W2).
+   */
+  gone?: { readonly byPerson: boolean; readonly at: number };
 }
 let inFlight: InFlightNavigation | null = null;
 
@@ -432,6 +444,19 @@ let navigationSeq = 0;
 const noteOtherNavigation = () => {
   lastOtherNavigationSeq = ++navigationSeq;
 };
+/**
+ * When the person last pressed a pointer or a key in this tab (in navigationSeq's order), not counting the input the
+ * bridge itself dispatches into a preview (`ownInput`). A navigation request with no such input before it may be the
+ * app's own (a redirect Next follows), so only one after it counts as the person's (see replacedByPerson).
+ */
+let lastInputSeq = 0;
+let ownInput = 0;
+const notePersonInput = () => {
+  if (ownInput === 0) lastInputSeq = ++navigationSeq;
+};
+/** Recent navigation requests that are not the bridge's own and followed the person's input: where to, and when. */
+const personRequests: { readonly target: URL; readonly seq: number; readonly inputSeq: number }[] = [];
+const PERSON_REQUEST_MAX = 16;
 let watchingPage = false;
 let watchedFetch: typeof fetch | null = null;
 
@@ -480,6 +505,10 @@ function noteNavigationRequest(target: URL | null): void {
   if (nav !== null && nav.outcome === null && at(nav.target)) return;
   if (at(currentUrl())) return;
   noteOtherNavigation();
+  if (lastInputSeq > 0) {
+    personRequests.push({ target, seq: lastOtherNavigationSeq, inputSeq: lastInputSeq });
+    if (personRequests.length > PERSON_REQUEST_MAX) personRequests.shift();
+  }
 }
 
 // ---------- what Next has committed ----------
@@ -539,6 +568,8 @@ interface RestoreCause {
   readonly route: string | null;
   /** When it was seen (see navigationSeq): it drops only a push made before it (see observeCommit). */
   readonly seq: number;
+  /** Made by a popstate the person's back or forward caused, not a history write or a close's own traversal. */
+  readonly byPerson?: boolean;
 }
 let restoring: RestoreCause | null = null;
 /** Whether a discard is writing history now (see discardPendingNavigation): on a page without Next, its write is its restore. */
@@ -599,6 +630,8 @@ function watchPage(): void {
   if (watchingPage) return;
   watchingPage = true;
   window.addEventListener("popstate", notePopstate, { capture: true, passive: true });
+  window.addEventListener("pointerdown", notePersonInput, { capture: true, passive: true });
+  window.addEventListener("keydown", notePersonInput, { capture: true, passive: true });
 }
 
 /** The address the tab shows: path and query, without the fragment. */
@@ -689,8 +722,8 @@ function noteHistoryWrite(data: unknown, before: unknown, pushes: boolean, from:
 }
 
 /** Next will restore a view showing `route` (see RestoreCause). */
-function noteRestore(route: string | null): void {
-  restoring = { route, seq: navigationSeq };
+function noteRestore(route: string | null, byPerson = false): void {
+  restoring = { route, seq: navigationSeq, byPerson };
 }
 
 /**
@@ -787,11 +820,12 @@ function notePopstate(event: Event): void {
   if (seenPopstates.has(event)) return;
   seenPopstates.add(event);
   const state = (event as PopStateEvent).state as unknown;
+  const closing = traversal !== null;
   traversal?.onPopstate(state);
   if (state === null || state === undefined) return;
   noteOtherNavigation();
   pageBehind = isItemAddress(locationAddress()) ? (behindByEntry.get(locationHref()) ?? null) : null;
-  if (nextMarks) noteRestore(routeOfState(state));
+  if (nextMarks) noteRestore(routeOfState(state), !closing);
   else noteCommit(false, null, "", { route: locationAddress(), seq: navigationSeq });
 }
 
@@ -807,21 +841,42 @@ const shownIsCommitted = () => nextView === null || (nextView.route !== null && 
 function observeCommit(nav: InFlightNavigation, view: NextView): void {
   if (nav.outcome !== null || view.seq <= nav.startSeq) return;
   if (view.cause !== null) {
-    if (view.cause.seq >= nav.seq) nav.outcome = "gone";
+    if (view.cause.seq >= nav.seq) goneFor(nav, view);
     return;
   }
-  nav.outcome = hrefAt(view.href, nav.target) ? "landed" : "gone";
+  if (hrefAt(view.href, nav.target)) nav.outcome = "landed";
+  else goneFor(nav, view);
+}
+
+function goneFor(nav: InFlightNavigation, view: NextView): void {
+  nav.outcome = "gone";
+  nav.gone = { byPerson: replacedByPerson(nav, view), at: Date.now() };
+}
+
+/**
+ * Whether the view Next committed in place of `nav` is the person's own navigation, judged when it commits: a restore
+ * a back or forward of theirs made after the push, or a navigation to the address of a request that followed their
+ * input after the push. A commit elsewhere with no such request (a redirect the push led to, or one Next followed with
+ * a request of its own) is not, and neither is a request that came after the commit.
+ */
+function replacedByPerson(nav: InFlightNavigation, view: NextView): boolean {
+  if (view.cause !== null) return view.cause.byPerson === true && view.cause.seq > nav.seq;
+  const committed = parseHref(view.href);
+  if (committed === null) return false;
+  return personRequests.some(
+    (r) => r.inputSeq > nav.seq && r.seq > r.inputSeq && samePath(r.target, committed) && sameQuery(r.target, committed),
+  );
 }
 
 /** A navigation the bridge did not push has started since `nav` was pushed, so what Next has pending may be that one. */
 const otherNavigationSince = (nav: InFlightNavigation) => lastOtherNavigationSeq > nav.seq;
 
 /**
- * Next committed something other than `nav` after the person started a navigation of their own, so theirs took its
- * place and `nav` cannot land. A push Next committed elsewhere with no navigation of the person's (an app redirect, say)
- * is not this: its command waits and reports what the page shows.
+ * Next committed the person's own navigation in place of `nav` (see replacedByPerson), so `nav` cannot land. A push
+ * Next committed elsewhere with no navigation of the person's (an app redirect, say) is not this: its command waits and
+ * reports what the page shows.
  */
-const personReplaced = (nav: InFlightNavigation) => nav.outcome === "gone" && otherNavigationSince(nav);
+const personReplaced = (nav: InFlightNavigation) => nav.outcome === "gone" && nav.gone?.byPerson === true;
 
 /**
  * The history traversal a close_modal started, from then until Next has applied it. Next applies a traversal only when
@@ -1249,9 +1304,10 @@ async function awaitState(matches: () => boolean, epoch: number, limits: VerifyL
   await nextFrame();
   for (;;) {
     if (epoch !== navigationEpoch) return "superseded";
-    if (own !== null && personReplaced(own)) return "dropped";
     if (limits.signal?.aborted) return "cancelled";
+    // Expiry is final: a replacement seen only afterwards never turns it into a stale answer.
     if (pastDeadline(limits.expiresAt)) return "expired";
+    if (own !== null && personReplaced(own) && own.gone!.at < limits.waitUntil) return "dropped";
     if (matches()) return "matched";
     if (Date.now() >= limits.waitUntil) return "timeout";
     await pause(VERIFY_POLL_MS, limits.signal);
@@ -1801,7 +1857,13 @@ async function interactWithNonCanvasPreview(
     }
     if (!target) return failure("preview_not_found", `Selector "${command.selector}" not found in preview.`);
   }
-  performNonCanvasDomAction(target, command);
+  // The bridge's own input is not the person's (see lastInputSeq).
+  ownInput++;
+  try {
+    performNonCanvasDomAction(target, command);
+  } finally {
+    ownInput--;
+  }
   return {
     ok: true,
     result: {

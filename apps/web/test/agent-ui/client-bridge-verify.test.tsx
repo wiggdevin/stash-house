@@ -1174,6 +1174,41 @@ describe("open_item and close_modal are verified", () => {
     expect(router.restores).not.toHaveBeenCalled();
   });
 
+  it("a redirect of the push is not the person's: a request that starts after it commits leaves the slow answer", async () => {
+    ackOk();
+    nextAt("/b/board-1");
+    const router = routerTo({ land: () => "/login", onLand: () => otherNavigationRequest("/b/other") });
+    const ack = await runPushed({ type: "navigate", href: "/canvas/main" }, { router, navigationWaitMs: 300 });
+    expect(rendered()).toBe("/login");
+    expect(ack).toMatchObject({ ok: false, result: { reason: "navigation_mismatch" } });
+  });
+
+  it("a redirect Next follows with a request of its own, with no input from the person, is not the person's", async () => {
+    ackOk();
+    nextAt("/b/board-1");
+    const router = routerTo({ delayMs: 40, land: () => "/login" });
+    const pending = runPushed({ type: "navigate", href: "/canvas/main" }, { router, navigationWaitMs: 300 });
+    // Next asks for the redirect's page before it commits there.
+    otherNavigationRequest("/login");
+    const ack = await pending;
+    expect(rendered()).toBe("/login");
+    expect(ack).toMatchObject({ ok: false, result: { reason: "navigation_mismatch" } });
+  });
+
+  it("once a command has expired, a replacement seen afterwards does not make it stale", async () => {
+    ackOk();
+    nextAt("/b/board-1");
+    slowFrames(90);
+    const router = nextLikeRouter({ delayMs: 250 });
+    const pending = runPushed({ type: "navigate", href: "/b/x" }, { router, origin: meta({ expiresAt: Date.now() + 40 }) });
+    later(() => {
+      clickControl();
+      nextLikeRouter({ delayMs: 15 }).push("/b/person");
+    }, 50);
+    const ack = await pending;
+    expect(ack).toMatchObject({ ok: false, result: { reason: "expired" } });
+  });
+
   it("does not report as pending an open whose page has since committed the person's navigation", async () => {
     ackOk();
     nextAt("/b/board-1");
