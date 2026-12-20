@@ -5,7 +5,11 @@ export async function register() {
   const key=Symbol.for("stash.agent.startup");
   const g=globalThis as typeof globalThis & {[key]?:Promise<void>};
   await (g[key]??=(async()=>{
-    const {getIdentityStore,requireCanvasPhase,endAbandonedAgentRuns,recoverJobsBeforeServing,recoverOutstandingRenders,ensurePersonalOwner}=await import("@stash/data");
+    const {getIdentityStore,requireCanvasPhase,endAbandonedAgentRuns,recoverJobsBeforeServing,recoverOutstandingRenders,ensurePersonalOwner,setPendingAgentChanges}=await import("@stash/data");
+    // No upload may go until agent run recovery has put in its reader of the changes runs still hold: a run journal or
+    // a commit mark may name it. A source that throws keeps every upload (the sweep skips, deleteUploads removes none).
+    // ensureRunsRecovered replaces it first thing, here or, if recovery cannot load now, at a later chat.
+    setPendingAgentChanges(()=>{throw new Error("agent run recovery has not registered its reader yet");});
     const identity=getIdentityStore();
     requireCanvasPhase(identity);
     endAbandonedAgentRuns(identity);
@@ -27,7 +31,7 @@ export async function register() {
     }
     // Agent runs a stopped server left mid-way get their receipts and replies, and the upload sweep learns which
     // uploads their changes still name, before anything is served. It never throws; a pass that cannot finish is run
-    // again by a later chat.
+    // again by a later chat. If the module cannot load, the hold above stays and every upload is kept until it can.
     try {
       const {ensureRunsRecovered}=await import("@/agent-server/recovery");
       ensureRunsRecovered();
