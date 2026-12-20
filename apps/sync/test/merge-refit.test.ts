@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import {
-  canvasDocName, createCanvasDoc, groupNodes, moveBy, ops, previewRestoreRemovedNodes, removeNodesAutonomously, restoreRemovedNodes, setBounds, setGroup,
+  canvasDocName, createCanvasDoc, groupNodes, moveBy, ops, previewRestoreRemovedNodes, removeNodesAutonomously, rename, restoreRemovedNodes, setBounds, setGroup,
   setLocked,
 } from "@stash/doc";
 import type { SyncServerHandle } from "../src/server";
@@ -199,6 +199,8 @@ describe("sync server refits a group whose merged box misses its members", { tim
     const z = ops.placeItem(a.doc, { itemId: "z", itemKind: "image", x: 1000, y: 0 }, U);
     await until(() => settled(a.provider) && holds(s, name, a.doc), "the items stored");
     const offline = client(63, a.doc);
+    rename(a.doc, x, "X", U); // meanwhile: a change in the group that does not touch its fit
+    await until(() => settled(a.provider) && holds(s, name, a.doc), "the rename stored");
     const g = groupNodes(offline, [x, z], "G", U);
     expect(width(offline, g)).toBe(1336);
     setBounds(offline, g, { width: size }, U);
@@ -214,17 +216,18 @@ describe("sync server refits a group whose merged box misses its members", { tim
     expect(width(fresh.doc, g)).toBe(size);
   });
 
-  it.each([1300, 50])("keeps the size a person gave a group of another person's items through another peer's removal and the person's undo (%i)", async (size) => {
+  it.each([1300, 50])("keeps the size another person gave a group through a third peer's removal and the person's undo (%i)", async (size) => {
     const s = await h.start(), canvasId = `refit-online-hand-${size}`, name = canvasDocName("personal", canvasId);
     const a = await h.synced(s.port, canvasId, { doc: client(64) });
     const x = ops.placeItem(a.doc, { itemId: "x", itemKind: "image", x: 0, y: 0 }, U);
     const z = ops.placeItem(a.doc, { itemId: "z", itemKind: "image", x: 1000, y: 0 }, U);
-    await until(() => settled(a.provider) && holds(s, name, a.doc), "the items stored");
+    const g = groupNodes(a.doc, [x, z], "G", U);
+    moveBy(a.doc, [x], 10, 0, U); // a change in the group that nothing the person writes later points at
+    setBounds(a.doc, g, { width: size }, U);
+    await until(() => settled(a.provider) && holds(s, name, a.doc), "the hand size stored");
     a.provider.destroy();
     const person = await h.synced(s.port, canvasId, { doc: client(65) }); // a fresh page: it holds nothing until synced
-    const g = groupNodes(person.doc, [x, z], "G", U);
-    setBounds(person.doc, g, { width: size }, U);
-    await until(() => settled(person.provider) && holds(s, name, person.doc), "the hand size stored");
+    expect(width(person.doc, g)).toBe(size);
     const other = await h.synced(s.port, canvasId, { doc: client(66) });
     await until(() => width(other.doc, g) === size, "the group at the other peer");
     const inv = removeNodesAutonomously(other.doc, [g], A, { ownerAutonomy: true }).inverse;
