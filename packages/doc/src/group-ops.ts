@@ -6,9 +6,9 @@ import {
 } from "@stash/schema";
 import { assertOrigin, cleanParts, createSection, docInternals, groupName, type OpOrigin } from "./ops.ts";
 import { BEHAVIOUR } from "./schema.ts";
-import { arts, containerLockProblem, deletedGroup, parentIndex, refitAutoInPlace, secs } from "./group-bounds.ts";
+import { arts, BOX_KEYS, containerLockProblem, deletedGroup, groupHoldsMembers, groupIsFit, memberExtents, parentIndex, refitAutoInPlace, secs } from "./group-bounds.ts";
 
-export { GROUP_PAD, containerLockProblem, deletedGroup, groupAbove, groupMemberIds, liveGroupOf } from "./group-bounds.ts";
+export { BOX_KEYS, GROUP_PAD, containerLockProblem, deletedGroup, groupAbove, groupIsFit, groupMemberIds, liveGroupOf, parentIndex, type BoxOverlay } from "./group-bounds.ts";
 
 const { tx, patch, patchTouch, stamp, touch, byOrder, writeParent } = docInternals;
 export interface ReferencePatch { referenceNote?: string | null; referenceRole?: ReferenceRole | null }
@@ -102,6 +102,74 @@ export function groupNodes(doc: Y.Doc, ids: readonly string[], name: string | un
     regroup(doc, unique, sid); touch(doc);
     return sid;
   });
+}
+/**
+ * Refits every auto-fit, unlocked group (or only `sectionIds`) whose box no longer holds its members, and returns
+ * the groups it refit. Two peers that change a group's members at once (an undo putting a member back while
+ * another peer moves or adds one) each fit the group to the members they saw, and Yjs keeps each box key from
+ * one of them, so the merged box can miss members. Run on the merged document, this keeps every member where
+ * the peers left it and fits the box to all of them. A box that already holds its members, one the person made
+ * larger included, is left alone, so a repeat writes nothing, and peers that run it at once write the same box.
+ */
+export function refitStaleGroups(doc: Y.Doc, origin: OpOrigin, sectionIds?: readonly string[]): string[] {
+  assertOrigin(origin);
+  const index = parentIndex(doc);
+  const stale = [...new Set(sectionIds ?? [...secs(doc).keys()])].filter((sid) => {
+    const s = secs(doc).get(sid);
+    return s instanceof Y.Map && s.get("autoFitEnabled") === true && s.get("locked") !== true && !groupHoldsMembers(doc, sid, index);
+  });
+  if (!stale.length) return [];
+  return tx(doc, origin, () => { const out = refitAutoInPlace(doc, stale, index); if (out.length) touch(doc); return out; });
+}
+/**
+ * Fits each auto-fit, unlocked group of `sectionIds` exactly to its members, in one transaction, and returns the groups it
+ * changed. Unlike refitStaleGroups it also shrinks a box that holds its members but is larger than their fit: it is what
+ * a member move gives the group on a single client. A sync server writes it for a group whose merged box is not the box
+ * the same edits give one after another (apps/sync groupRefit). A repeat writes nothing.
+ */
+export function refitGroups(doc: Y.Doc, origin: OpOrigin, sectionIds: readonly string[]): string[] {
+  assertOrigin(origin);
+  const index = parentIndex(doc);
+  const ids = [...new Set(sectionIds)].filter((sid) => {
+    const s = secs(doc).get(sid);
+    return s instanceof Y.Map && s.get("autoFitEnabled") === true && s.get("locked") !== true && !groupIsFit(doc, sid, index);
+  });
+  if (!ids.length) return [];
+  return tx(doc, origin, () => { const out = refitAutoInPlace(doc, ids, index); if (out.length) touch(doc); return out; });
+}
+/**
+ * Sets a group's own box keys (BOX_KEYS: left, top, width, height, scaleX, scaleY) to `values` where the group holds
+ * another value, in one transaction, and returns the keys it wrote. Keys outside the box and values that are not finite
+ * numbers are ignored; a locked group, or one that is not there, is left alone. A sync server writes it when a person's
+ * size set by hand arrives after a fit another person made at the same time and Yjs kept the fit's value (apps/sync
+ * groupRefit): on one client the size set last stands. A repeat writes nothing.
+ */
+export function setGroupBox(doc: Y.Doc, origin: OpOrigin, sectionId: string, values: ReadonlyMap<string, unknown>): string[] {
+  assertOrigin(origin);
+  const s = secs(doc).get(sectionId);
+  if (!(s instanceof Y.Map) || s.get("locked") === true) return [];
+  const want = [...values].filter(([k, v]) => BOX_KEYS.has(k) && typeof v === "number" && Number.isFinite(v) && s.get(k) !== v);
+  if (!want.length) return [];
+  return tx(doc, origin, () => { for (const [k, v] of want) s.set(k, v); touch(doc); return want.map(([k]) => k); });
+}
+/** A group's members and the space each takes, in a form two states can compare. */
+const membersKey = (doc: Y.Doc, sid: string, index: Map<string, string[]>): string =>
+  secs(doc).has(sid) ? JSON.stringify(memberExtents(doc, sid, index).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : "";
+/**
+ * The auto-fit, unlocked groups of `after` whose members changed since `before` (one moved, resized, joined or left,
+ * or its layers or attached parts did) and whose box no longer holds them: what a sync server refits after it applies
+ * a peer's update (see refitStaleGroups). A member that joined within the old space counts, since the update that
+ * brought it can also carry its peer's older box. A group whose box alone changed, with the same members in the same
+ * places, is not listed, so a size set by hand is kept. Read only.
+ */
+export function staleGroupsAfterUpdate(before: Y.Doc, after: Y.Doc): string[] {
+  const was = parentIndex(before), now = parentIndex(after), out: string[] = [];
+  for (const [sid, s] of secs(after)) {
+    if (!(s instanceof Y.Map) || s.get("autoFitEnabled") !== true || s.get("locked") === true) continue;
+    if (membersKey(before, sid, was) === membersKey(after, sid, now)) continue;
+    if (!groupHoldsMembers(after, sid, now)) out.push(sid);
+  }
+  return out;
 }
 export function renameGroup(doc: Y.Doc, sectionId: string, name: string, origin: OpOrigin): void {
   assertOrigin(origin);
