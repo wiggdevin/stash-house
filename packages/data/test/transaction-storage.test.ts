@@ -17,6 +17,13 @@ const errorOf = (fn: () => unknown): { errcode?: number; message: string } => {
 const storageError = (fn: () => unknown) => { const e = errorOf(fn); return { errcode: e.errcode, message: e.message }; };
 const boardCount = (s: FixtureStore) => Number(s.db.prepare("SELECT COUNT(*) AS n FROM boards").get()!.n);
 const big = "x".repeat(200_000);
+/**
+ * A big row in a plain table: SQLite rolls the whole transaction back by itself when it fills the database. (A row
+ * table's insert, inside a savepoint, runs its row triggers (row-instances.ts) under a statement journal, since the
+ * table has foreign keys too: SQLite then rolls back only that statement, and the transaction goes on.)
+ */
+const fill = (s: FixtureStore) => { s.db.exec("CREATE TABLE IF NOT EXISTS blobs(text TEXT)"); return () => { s.db.prepare("INSERT INTO blobs VALUES (?)").run(big); }; };
+const blobCount = (s: FixtureStore) => Number(s.db.prepare("SELECT COUNT(*) AS n FROM blobs").get()!.n);
 
 describe("a transaction SQLite rolled back by itself (disk full)", () => {
   it("throws the storage error, not a failed second rollback, on every retry, and the retry commits once there is room", () => {
@@ -48,12 +55,12 @@ describe("a transaction SQLite rolled back by itself (disk full)", () => {
       const s = fixtureStore();
       s.ensureAgentFirstTables();
       s.db.exec("CREATE TABLE notes(text TEXT)");
-      const notes = () => s.db.prepare("SELECT text FROM notes").all().map((r) => r.text);
+      const notes = () => s.db.prepare("SELECT text FROM notes").all().map((r) => r.text), write = fill(s);
       room(s, 4);
       let finished = false;
       const body = () => {
         s.db.prepare("INSERT INTO notes VALUES ('before')").run();
-        expect(storageError(() => s.transaction(() => s.createBoard({ title: "Big", description: big })))).toEqual(FULL);
+        expect(storageError(() => s.transaction(write))).toEqual(FULL);
         // The transaction is gone: what follows runs in one that only rolls back.
         s.db.prepare("INSERT INTO notes VALUES ('after')").run();
         expect([s.db.isTransaction, notes()]).toEqual([true, ["after"]]);
@@ -66,7 +73,7 @@ describe("a transaction SQLite rolled back by itself (disk full)", () => {
         return "finished";
       };
       expect(storageError(() => s.transaction(() => (catchAt === 0 ? body() : s.transaction(body))))).toEqual(FULL);
-      expect([finished, s.db.isTransaction, boardCount(s), notes()]).toEqual([true, false, 0, []]);
+      expect([finished, s.db.isTransaction, boardCount(s), blobCount(s), notes()]).toEqual([true, false, 0, 0, []]);
       noLimit(s);
       expect(s.transaction(() => s.transaction(() => s.createBoard({ title: "Later" })).title)).toBe("Later");
       expect(boardCount(s)).toBe(1);
@@ -76,15 +83,16 @@ describe("a transaction SQLite rolled back by itself (disk full)", () => {
   it("ends with the storage error even when a level turns it into an error of its own", () => {
     const s = fixtureStore();
     s.ensureAgentFirstTables();
+    const write = fill(s);
     room(s, 4);
-    const turn = () => { try { s.transaction(() => s.createBoard({ title: "Big", description: big })); } catch { throw new Error("could not make the board"); } };
+    const turn = () => { try { s.transaction(write); } catch { throw new Error("could not write the row"); } };
     expect(storageError(() => s.transaction(turn))).toEqual(FULL);
-    expect([s.db.isTransaction, boardCount(s)]).toEqual([false, 0]);
+    expect([s.db.isTransaction, blobCount(s)]).toEqual([false, 0]);
     // A nested level that does so ends with it too, as the level around it sees.
     let seen: unknown;
     expect(storageError(() => s.transaction(() => { seen = storageError(() => s.transaction(turn)); }))).toEqual(FULL);
     expect(seen).toEqual(FULL);
-    expect([s.db.isTransaction, boardCount(s)]).toEqual([false, 0]);
+    expect([s.db.isTransaction, blobCount(s)]).toEqual([false, 0]);
   });
 
   it("makes lazily created tables again after an inner level lost the transaction that made them", () => {
@@ -288,10 +296,11 @@ describe("Store.inTransaction", () => {
   it("stays true in a level that caught a lost inner transaction, since what it writes there will not commit", () => {
     const s = fixtureStore();
     s.ensureAgentFirstTables();
+    const write = fill(s);
     room(s, 4);
     let inside: boolean | undefined;
     expect(storageError(() => s.transaction(() => {
-      expect(storageError(() => s.transaction(() => s.createBoard({ title: "Big", description: big })))).toEqual(FULL);
+      expect(storageError(() => s.transaction(write))).toEqual(FULL);
       inside = s.inTransaction;
     }))).toEqual(FULL);
     expect([inside, s.inTransaction]).toEqual([true, false]);

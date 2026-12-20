@@ -29,40 +29,51 @@ export const AGENT_CHANGE_ROWS_MAX = 20_000;
 // Exact row snapshots (one per table row, as stored)
 // ---------------------------------------------------------------------------------------------------------------
 
+/**
+ * The identity of one row (@stash/data row-instances.ts): 32 lowercase hex characters, new for every row put in a
+ * table, whoever writes it, and given back with the row by undo and put-back. Ids, keys, contents and times can all
+ * come back on a new row (a board or save made again under its id, a pick added again on its key); an identity never
+ * does. Two rows are the same row only when their identities match.
+ */
+export const RowIdentitySchema = z.string().regex(/^[0-9a-f]{32}$/);
+/**
+ * The order change that last placed one board, save, kit member or pick (@stash/data row-instances.ts), in the same
+ * form: new for every write that moves the row (a new order key, `ord`, board or parent), given back by undo and
+ * put-back with the place they write back, and kept when an undo only re-keys a row to keep its place among others.
+ * Undo tells whether a row was reordered since a change by this alone, never by its key, which can come back.
+ */
+export const PlacedBySchema = RowIdentitySchema;
+
+/**
+ * Every snapshot carries `identity`, and those of ordered rows `placedBy`, as the change read them. Changes recorded
+ * before they existed have none (kit members and picks recorded by 1825ed0 to 19e6b47 have `identity` alone): undo
+ * cannot show that a row there now is the row such a change recorded, or where a row it puts back belongs, so it
+ * refuses those undos as unsupported.
+ */
+const instance = { identity: RowIdentitySchema.optional() };
+const placed = { ...instance, placedBy: PlacedBySchema.optional() };
+
 export const BoardRowSnapshotSchema = z.strictObject({
   // The store sets no length limit on titles or links, so snapshots take any stored value.
   id: rowId, slug: z.string().min(1), title: z.string(), description: nullableText, cover: nullableText,
   parentId: nullableText, isPrivate: z.boolean(), ord: z.number().int(),
-  createdBy: rowId, createdAt: stamp, updatedAt: stamp,
+  createdBy: rowId, createdAt: stamp, updatedAt: stamp, ...placed,
 });
 export type BoardRowSnapshot = z.infer<typeof BoardRowSnapshotSchema>;
 
 export const SaveRowSnapshotSchema = z.strictObject({
   id: rowId, boardId: rowId, itemId: rowId, part: nullableText, order: orderKey, note: nullableText,
-  savedAt: stamp, createdBy: rowId,
+  savedAt: stamp, createdBy: rowId, ...placed,
 });
 export type SaveRowSnapshot = z.infer<typeof SaveRowSnapshotSchema>;
 
-/**
- * The identity of one kit member, canvas pick or favorite row (@stash/data row-identity.ts): 32 lowercase hex
- * characters, new for each row put on its key, and given back with the row by undo and put-back. Two rows on the
- * same key are the same row only when their identities match; arrival numbers, contents and times never decide it.
- */
-export const RowIdentitySchema = z.string().regex(/^[0-9a-f]{32}$/);
-
-/**
- * `identity` (kit members and picks) is the row's identity when the change read it. Changes recorded before rows had
- * identities have none; undo then falls back to their arrival numbers.
- */
 export const MembershipRowSnapshotSchema = z.strictObject({
-  kitId: rowId, itemId: rowId, part: nullableText, role: z.string().min(1).max(100), order: orderKey, createdBy: rowId,
-  identity: RowIdentitySchema.optional(),
+  kitId: rowId, itemId: rowId, part: nullableText, role: z.string().min(1).max(100), order: orderKey, createdBy: rowId, ...placed,
 });
 export type MembershipRowSnapshot = z.infer<typeof MembershipRowSnapshotSchema>;
 
 export const PickRowSnapshotSchema = z.strictObject({
-  canvasId: rowId, itemId: rowId, part: nullableText, role: nullableText, ord: z.number().int(), createdAt: stamp,
-  identity: RowIdentitySchema.optional(),
+  canvasId: rowId, itemId: rowId, part: nullableText, role: nullableText, ord: z.number().int(), createdAt: stamp, ...placed,
 });
 export type PickRowSnapshot = z.infer<typeof PickRowSnapshotSchema>;
 
@@ -72,7 +83,7 @@ export type PickRowSnapshot = z.infer<typeof PickRowSnapshotSchema>;
  * (@stash/data checks the whole item against StashItemSchema before an undo writes it.)
  */
 export const ItemRowSnapshotSchema = z.strictObject({
-  id: rowId, kind: z.string().min(1).max(60), json: z.string().min(2), createdBy: rowId, createdAt: stamp, updatedAt: stamp,
+  id: rowId, kind: z.string().min(1).max(60), json: z.string().min(2), createdBy: rowId, createdAt: stamp, updatedAt: stamp, ...instance,
 }).superRefine((row, ctx) => {
   let item: unknown;
   try { item = JSON.parse(row.json); } catch { ctx.addIssue({ code: "custom", path: ["json"], message: "item JSON cannot be read" }); return; }
@@ -83,7 +94,7 @@ export type ItemRowSnapshot = z.infer<typeof ItemRowSnapshotSchema>;
 
 /** A toolbar chrome config row; `configJson` is the stored text, kept verbatim. */
 export const ChromeRowSnapshotSchema = z.strictObject({
-  scopeKey: z.string().min(1).max(120), configJson: z.string().min(2), updatedAt: stamp,
+  scopeKey: z.string().min(1).max(120), configJson: z.string().min(2), updatedAt: stamp, ...instance,
 });
 export type ChromeRowSnapshot = z.infer<typeof ChromeRowSnapshotSchema>;
 
@@ -171,8 +182,10 @@ export const DeletedCanvasSchema = z.strictObject({ canvasId: rowId, deletedAt: 
 export type DeletedCanvas = z.infer<typeof DeletedCanvasSchema>;
 
 /**
- * The arrival record (the workspace's change number when it arrived in its kit or on its canvas) that a kit member or
- * canvas pick undo puts back had when the change began; `afterSeq` null when it had none.
+ * Changes recorded by 3955844 to 19e6b47 (none on main) carry these: an arrival record (the workspace's change number
+ * when a kit member or pick arrived), and on put-backs, each row's order history. Undo no longer keeps either: rows
+ * are told apart by identity and order changes by `placedBy`. They still parse, so such a record is refused as
+ * unsupported (orderHistory) or read without them (arrivals), never failed as corrupt.
  */
 const arrivalSeq = z.number().int().nonnegative().nullable();
 export const RowArrivalSchema = z.discriminatedUnion("entity", [
@@ -181,22 +194,10 @@ export const RowArrivalSchema = z.discriminatedUnion("entity", [
 ]);
 export type RowArrival = z.infer<typeof RowArrivalSchema>;
 
-/** A row's key moves, oldest first: each numbered once (the table keys them by number), in increasing order. */
 const orderMoves = z.array(z.strictObject({ seq: z.number().int().nonnegative(), fromKey: orderKey, toKey: orderKey })).max(10_000)
   .refine((ms) => ms.every((m, i) => i === 0 || ms[i - 1]!.seq < m.seq), "key moves are numbered in increasing order, each number once");
 const arrivalRecord = z.number().int().nonnegative().nullable();
 
-/**
- * The order history (@stash/data order-history.ts) one save, kit member or canvas pick had right before an undo
- * changed it, kept on that undo's put-back: the key moves undos had recorded for the row (`seq`, off `fromKey` onto
- * `toKey`) and its arrival record (`arrival`, null for none). The row key is a save's id, a kit member's
- * `kitId\0itemId\0part` or a pick's `canvasId\0itemId\0part`.
- *
- * `after` is the same history right after the undo. The put-back's revert gives `moves` and `arrival` back only
- * while the row still has it (its moves numbered up to the put-back's `seq`, and its arrival record), and refuses
- * otherwise; moves numbered after the put-back are kept. An entry without `after` (recorded before it existed)
- * cannot be checked, so its put-back is refused.
- */
 export const OrderHistorySchema = z.strictObject({
   entity: z.enum(["save", "membership", "pick"]),
   rowKey: z.string().min(1).max(4096),
@@ -207,9 +208,11 @@ export const OrderHistorySchema = z.strictObject({
 export type OrderHistory = z.infer<typeof OrderHistorySchema>;
 
 /**
- * For a put-back: what already depended on an item or board its revert deletes, right after the undo it puts back
- * (tagged row keys such as `favorite:<userId>`, `item:<itemId>`, `save:<saveId>`, `board:<boardId>`). Its revert is
- * refused only for dependents added since.
+ * For a put-back: what already depended on an item or board its revert deletes, right after the undo it puts back,
+ * as tagged rows with their identities (`save:<saveId>#<identity>`, `item:<itemId>#<identity>`,
+ * `board:<boardId>#<identity>`, `cover:<boardId>#<identity>`, `member:<rowKey>#<identity>`, `pick:<rowKey>#<identity>`,
+ * `favorite:<userId>#<identity>`). Its revert is refused for every dependent not listed: one added since, or one removed
+ * and made again under the same id or key.
  */
 export const KnownDependentsSchema = z.strictObject({
   entity: z.enum(["item", "board"]),
@@ -228,9 +231,7 @@ export const MediaHoldIdSchema = z.string().regex(/^mh_[0-9a-f]{32}$/);
  * uploads. The hold keeps those bytes until the change is recorded on a receipt (which releases it), so media an
  * undo needs is never swept while the change is only in a run's memory or journal.
  *
- * `at` is when the change committed. A restored row never shares an order key with a row undo did not write, and
- * restored rows go before the rows that arrived on their board or kit since (told apart by `seq`; for a change
- * without one, a save saved after `at`).
+ * `at` is when the change committed.
  *
  * `missingItems` lists user items that rows undo would put back referenced while they did not exist when the change
  * committed (a save, cover or kit membership already pointing at a deleted item). Undo puts those references back
@@ -240,11 +241,13 @@ export const MediaHoldIdSchema = z.string().regex(/^mh_[0-9a-f]{32}$/);
  * the library held them when the change committed. Undo puts such a list back as it was, and refuses one that adds
  * back a board deleted since (whatever its id looks like); a board the item lists now as well is left as it is.
  *
- * `seq` numbers the change among its workspace's changes (a counter the store keeps, so it orders changes made in
- * the same millisecond too). Undo uses it to tell which saves, kit members and canvas picks arrived since, and which
- * of its own earlier order-key moves (a pick's `ord` too) came after this change. A kit member or pick the change
- * left that arrived at or past `seq` was removed and added again since: it is not the change's row, and undo leaves
- * it alone.
+ * `seq` numbers the change among its workspace's changes (a counter the store keeps, taken before the change writes,
+ * so it orders changes made in the same millisecond too). The store logs where each save, kit member and pick sits,
+ * with its identity and `placedBy`, under the counter at each write (@stash/data row-instances.ts). Undo puts a row
+ * back among the rows that were there right before `seq` and have not been reordered since (same identity and
+ * `placedBy` as then), in their order then; rows added or reordered since follow the rows put back next to them. A
+ * row put back on a board, in a kit or on a canvas needs `seq` and its `placedBy`: without them it is refused as
+ * unsupported. A restored row never shares an order key (or `ord`) with a row undo did not write.
  *
  * `deletedCanvases` is present when undo would put canvas picks back: the canvases of those picks that were already
  * soft-deleted when the change committed, each with its deletion stamp and restore count (empty when none was). Undo
@@ -252,30 +255,19 @@ export const MediaHoldIdSchema = z.string().regex(/^mh_[0-9a-f]{32}$/);
  * canvas deleted since, even in the same millisecond, is refused. A change without it (recorded earlier) falls back to
  * comparing the deletion time with `at`.
  *
- * `arrivals` lists, for kit members and canvas picks undo would put back as they were (a row the change removed, or a
- * pick it removed and added again), the arrival record each had when the change began. Undo gives those rows that
- * record again (none for null), so a row whose key was added again since, and undone, does not read as newer than
- * the rows put back with it. A change without it leaves the records as they are.
+ * Undo acts on a row only while it is the very row the change left (same `identity`), and writes back a row's place
+ * only while no order change has placed it since (same `placedBy`); a row it puts back gets the identity and
+ * `placedBy` the change recorded. It never decides either by a key, a value or a time, which can all come back by
+ * chance: where the record cannot say (a change recorded without identities), it refuses as unsupported.
  *
- * `orderHistory` marks a put-back (@stash/data revertAgentChangeWithPutBack): the change that undoes an undo. Its
- * revert writes its rows back as they are recorded (identities included) and gives each row listed here the order
- * history it had right before that undo (see OrderHistorySchema's `after`), so the undo history of earlier changes
- * survives the compensation. Rows the undo left alone are not listed. It then places the rows it wrote back as an
- * undo places restored rows, as of the put-back's `seq`: the rows there at that moment keep their order around them,
- * and rows that arrived since follow them, so a chain of put-backs keeps the order the person left and no tie is
- * left. A put-back's `arrivals` are those of the kit members and picks its revert would put back, as they were right
- * before the undo. A put-back's `seq` is taken right after the undo, so its revert reads a row a later undo or
- * put-back moved (re-keyed) as the row it recorded. A put-back without `seq` (recorded before it had one) is refused.
- * A change without `seq` or `orderHistory` (a put-back stored before `orderHistory` existed) is reverted as any
- * change is, and leaves every key move as it is.
+ * A put-back (@stash/data revertAgentChangeWithPutBack: the change that undoes an undo) is a change like any other.
+ * It names only rows its undo's change named, as each was right before and right after the undo, and its `seq` is
+ * taken right before the undo, so its revert puts rows back among the rows as they were then. `knownDependents`
+ * (put-backs only) lists what already depended on each item and board its revert deletes when the undo ran, so those
+ * do not refuse it.
  *
- * `knownDependents` (put-backs only) lists what already depended on each item and board the revert deletes when the
- * undo ran, so those do not refuse it. A favorite, kit member or pick is listed with its row identity, so one that was
- * removed and made again since counts as a new dependent.
- *
- * A put-back's `orderHistory` lists each row once, and every key move it lists (before and `after`) is numbered at or
- * below its `seq`: the history was read when the put-back was taken. A record that says otherwise is not a put-back
- * this store made, and its revert could not write that history back.
+ * `arrivals` and `orderHistory` are read only from records of 3955844 to 19e6b47 (see above): a record with
+ * `orderHistory` is refused as unsupported.
  */
 export const StoreAgentChangeSchema = z.strictObject({
   v: z.literal(AGENT_CHANGE_VERSION),

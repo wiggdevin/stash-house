@@ -78,6 +78,7 @@ describe("an order change is told apart by which change made it, not by its key"
     const c2 = updatePicksWithChange(s, "cv1", (w) => { w.remove(b); w.add({ itemId: b }); }).change;
     revertAgentChange(s, c1);
     const p2 = revertAgentChangeWithPutBack(s, c2).putBack;
+    // A is the row c1 removed, put back: it reads where it sat before that removal, below B.
     expect(listed(s)).toEqual([a, b]);
     picks.remove("cv1", b);
     const was = rows(s);

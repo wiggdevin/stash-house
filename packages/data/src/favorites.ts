@@ -1,15 +1,12 @@
-import { newFavoriteIdentity } from "./row-identity";
 import type { Store } from "./store";
 import { nowIso } from "./util";
 
 export function setFavorite(store: Store, itemId: string, favorite: boolean): boolean {
   if (favorite) {
     store.assertItemReference(itemId);
-    store.transaction(() => {
-      const made = store.prepare("INSERT OR IGNORE INTO favorites (workspace_id, user_id, item_id, created_at) VALUES (:workspace, :actor, ?, ?)").run(itemId, nowIso());
-      // A favorite made (again) is a new row: undo tells it from one the item had before by its identity (row-identity.ts).
-      if (Number(made.changes) > 0) newFavoriteIdentity(store, itemId);
-    });
+    // A favorite made (again) is a new row, with a new identity (row triggers, row-instances.ts).
+    store.ensureAgentFirstTables();
+    store.prepare("INSERT OR IGNORE INTO favorites (workspace_id, user_id, item_id, created_at) VALUES (:workspace, :actor, ?, ?)").run(itemId, nowIso());
   } else {
     store.prepare("DELETE FROM favorites WHERE workspace_id = :workspace AND user_id = :actor AND item_id = ?").run(itemId);
   }
