@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import {
-  canvasDocName, createCanvasDoc, groupNodes, moveBy, ops, removeNodesAutonomously, restoreRemovedNodes, setBounds, setGroup, setLocked,
+  canvasDocName, createCanvasDoc, groupNodes, moveBy, ops, previewRestoreRemovedNodes, removeNodesAutonomously, restoreRemovedNodes, setBounds, setGroup,
+  setLocked,
 } from "@stash/doc";
 import type { SyncServerHandle } from "../src/server";
 import { createHarness, readStoredDoc, setDefaultOrigins, settled, until } from "./harness";
@@ -89,6 +90,47 @@ describe("sync server refits a group whose merged box misses its members", { tim
     const again = await h.start({ dbPath }), fresh = await h.synced(again.port, canvasId);
     expect(width(fresh.doc, t.g)).toBe(5336);
     peerChangesKept(t, fresh.doc, edit);
+  });
+
+  // Review of 3fd5b15, finding 2: with the only group removed, the canvas has no auto-fit group before the restore's
+  // update arrives, and the server skipped the repair whenever that was so.
+  it.each(["restore first", "edit first"] as const)("refits the only group, put back by an undo while a peer moves its ungrouped member (%s)", async (order) => {
+    const dbPath = h.tempDb(), canvasId = `refit-only-${order.split(" ")[0]}`, name = canvasDocName("personal", canvasId);
+    const s = await h.start({ dbPath }), d50 = client(50);
+    const seed = await h.synced(s.port, canvasId, { doc: d50 });
+    const x = ops.placeItem(d50, { itemId: "x", itemKind: "image", x: 0, y: 0 }, U);
+    const z = ops.placeItem(d50, { itemId: "z", itemKind: "image", x: 1000, y: 0 }, U);
+    const g = groupNodes(d50, [x, z], "G", U);
+    expect(width(d50, g)).toBe(1336);
+    const inv = removeNodesAutonomously(d50, [g], A, { ownerAutonomy: true }).inverse;
+    expect(d50.getMap("sections").size).toBe(0);
+    await until(() => settled(seed.provider) && holds(s, name, d50), "base and removal stored");
+    seed.provider.destroy();
+    const observer = h.connect(s.port, canvasId, { query: "?stash_access=observe" });
+    await until(() => observer.provider.isSynced && node(observer.doc, x) !== undefined, "observer sync");
+
+    const d40 = client(40, d50);
+    expect(restoreRemovedNodes(d50, inv, U).status).toBe("restored");
+    moveBy(d40, [x], -4000, 0, U);
+    const [first, second] = order === "restore first" ? [d50, d40] : [d40, d50];
+    const p1 = await deliver(s, canvasId, first), p2 = await deliver(s, canvasId, second);
+    expect(readStoredDoc(s.db, name, (d) => width(d, g))).toBe(5336);
+    await until(() => width(d50, g) === 5336 && width(d40, g) === 5336 && width(observer.doc, g) === 5336, "fitted box at every peer");
+    for (const d of [d50, d40, observer.doc]) {
+      expect(node(d, x)).toMatchObject({ left: -4000, parentId: g });
+      expect(node(d, z)).toMatchObject({ left: 1000, parentId: g });
+    }
+
+    for (const p of [p1.provider, p2.provider, observer.provider]) p.destroy();
+    await s.stop();
+    expect(readStoredDoc(dbPath, name, (d) => width(d, g))).toBe(5336);
+    const again = await h.start({ dbPath }), fresh = await h.synced(again.port, canvasId);
+    expect(width(fresh.doc, g)).toBe(5336);
+    // A replay of the record is not "already restored": the group is not as the restore left it.
+    const replay = client(80, fresh.doc), sv = Y.encodeStateVector(replay);
+    expect(previewRestoreRemovedNodes(replay, inv)).toMatchObject({ status: "refused" });
+    expect(restoreRemovedNodes(replay, inv, U)).toMatchObject({ status: "refused", conflicts: expect.arrayContaining([expect.objectContaining({ code: "group-changed", id: g })]) });
+    expect(Y.encodeStateVector(replay)).toEqual(sv);
   });
 
   it("keeps a group box set by hand while its members stay where they are, and writes nothing for an observer", async () => {
