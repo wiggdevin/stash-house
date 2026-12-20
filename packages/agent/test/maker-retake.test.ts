@@ -411,6 +411,30 @@ it.each([
   for (const doc of [r.current(), r.server]) expect(getFrame(doc, frameId)).toBeNull();
 });
 
+it.each([
+  ["make_brand_kit", (ctx: Parameters<typeof H.make_brand_kit>[0]) => H.make_brand_kit(ctx, { name: "Ember" } as never)],
+  ["compose_ad", (ctx: Parameters<typeof H.compose_ad>[0]) => H.compose_ad(ctx, { presetId: "ad-square", headline: "Hi" } as never)],
+] as const)("%s names the other frame that links the make it left behind, after taking back its own", async (_name, run) => {
+  let frameId = "", other = "";
+  const r = reloadable(({ reload }) => ({
+    "POST /makes": (c) => (frameId = c.body.frameId, [201, { make: makeRow(c) }]),
+    [`POST /makes/${MAKE}/brand-kit`]: () => {
+      // a person links a second frame of theirs to the same make while the call waits
+      other = createFrame(r.server, { makeType: "ad", presetId: "ad-square", x: 2000, y: 0, name: "Theirs" }, "local-user");
+      setFrameMake(r.server, other, MAKE, "local-user");
+      reload();
+      return [400, { error: "lib-1 is not a font-family item" }];
+    },
+  }));
+  const err = await run(r.ctx).then(() => null, (e: Error) => e);
+  expect(err?.message).toBe(`lib-1 is not a font-family item. Cleanup was not complete: make ${MAKE} was left behind: frame ${other} links it.`);
+  for (const doc of [r.current(), r.server]) {
+    expect(getFrame(doc, frameId)).toBeNull(); // its own frame, taken back
+    expect(getFrame(doc, other)?.makeId).toBe(MAKE); // theirs, left as it is
+  }
+  expect(r.calls.filter((c) => c.method === "DELETE")).toEqual([]);
+});
+
 // POST /makes answers 200 with the make a frame already has. For a frame the call has just made, that is a make someone
 // else made for it meanwhile: the call writes nothing to it unless it is still a fresh draft of that frame, and never
 // reports it as its own.
