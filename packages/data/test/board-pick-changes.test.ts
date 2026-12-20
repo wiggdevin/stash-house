@@ -423,7 +423,8 @@ describe("pick order across several undos", () => {
     const c5 = updatePicksWithChange(s, "cv1", (p) => { p.remove(c); p.remove(d); p.remove(e); }).change;
     new PickStore(s).add("cv1", { itemId: d }); // a person's D, on ord 1: where the renumber had put the earlier D
     expect(ords(s)).toEqual([0, 1]);
-    expect(codes(checkAgentChangeRevert(s, c1))).toEqual([["pick", `cv1\u0000${c}\u0000`, "missing"], ["pick", `cv1\u0000${d}\u0000`, "changed"]]);
+    // The person's D arrived after c1, so it is not the D c1 left: that one reads as removed since.
+    expect(codes(checkAgentChangeRevert(s, c1))).toEqual([["pick", `cv1\u0000${c}\u0000`, "missing"], ["pick", `cv1\u0000${d}\u0000`, "missing"]]);
     // Once that pick is gone and an undo puts the earlier D back, the earlier D's history counts again.
     new PickStore(s).remove("cv1", d);
     revertAgentChange(s, c5);

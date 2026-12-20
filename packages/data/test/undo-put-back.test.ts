@@ -33,9 +33,12 @@ describe("putting an undo back", () => {
     // B and C go again, and X, renumbered by the undo though the change does not name it, goes back to 1.
     expect(putBack.rows.picks.map((d) => [d.before?.itemId ?? null, d.before?.ord ?? null, d.after?.itemId ?? null, d.after?.ord ?? null]))
       .toEqual([[null, null, b, 1], [null, null, c, 2], [x, 1, x, 3]]);
-    expect([putBack.seq, putBack.at, putBack.mediaHoldId, putBack.arrivals]).toEqual([undefined, undefined, undefined, undefined]);
-    // Only X's order history changed (the undo recorded its renumbering): that is all the put-back gives back.
-    expect(putBack.orderHistory!.map((h) => [h.entity, h.rowKey, h.moves])).toEqual([["pick", `cv1\u0000${x}\u0000`, []]]);
+    // Numbered after the undo (and so after the move it recorded), with no stamp, media hold or arrivals of its own.
+    expect(putBack.seq).toBeGreaterThan(change.seq!);
+    expect([putBack.at, putBack.mediaHoldId, putBack.arrivals]).toEqual([undefined, undefined, undefined]);
+    // Only X's order history changed (the undo recorded its renumbering): that is all the put-back gives back, and the
+    // history after the undo (that one move) is what its revert checks X still has.
+    expect(putBack.orderHistory!.map((h) => [h.entity, h.rowKey, h.moves, h.after!.moves.map((m) => [m.fromKey, m.toKey])])).toEqual([["pick", `cv1\u0000${x}\u0000`, [], [["1", "3"]]]]);
     revertAgentChange(s, putBack);
     expect(listed()).toEqual([[a, 0], [x, 1]]);
   });
@@ -117,8 +120,8 @@ describe("putting an undo back", () => {
   });
 
   it("puts a canvas back in the order it listed, with no tie on ord left, a tie from older data included", () => {
-    // B and X share ord 1 (written before undo kept ords apart). Undoing A's removal renumbers the canvas. Reverting
-    // the put-back writes X back onto B's ord, and then numbers the canvas in the order it listed: B X, on ords 0 and 1.
+    // B and X share ord 1 (written before undo kept ords apart). The agent's write numbers the canvas in the order it
+    // lists first (B 1, X 2, X's move recorded), so neither the change nor its put-back ever holds a tie.
     vi.useFakeTimers({ toFake: ["Date"] });
     const s = fixtureStore();
     s.registerCanvas("cv1", "Canvas");
@@ -126,11 +129,12 @@ describe("putting an undo back", () => {
     s.db.prepare("UPDATE canvas_picks SET ord=1 WHERE item_id=?").run(x!);
     const c1 = updatePicksWithChange(s, "cv1", (p) => p.remove(a!)).change;
     const listed = () => new PickStore(s).list("cv1").map((p) => [p.itemId, p.ord]);
-    expect(listed()).toEqual([[b, 1], [x, 1]]);
+    expect(listed()).toEqual([[b, 1], [x, 2]]);
+    expect(c1.rows.picks.map((d) => [d.before?.itemId, d.after?.itemId])).toEqual([[a, undefined]]);
     const { putBack } = revertAgentChangeWithPutBack(s, c1);
     expect(listed()).toEqual([[a, 0], [b, 1], [x, 2]]);
     revertAgentChange(s, putBack);
-    expect(listed()).toEqual([[b, 0], [x, 1]]);
+    expect(listed()).toEqual([[b, 1], [x, 2]]);
   });
 
   it("keeps the undo history of a save the undo re-keyed when the put-back is reverted", () => {
