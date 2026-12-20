@@ -16,6 +16,9 @@ trees are the ones `git merge` produced.
 | 8 | #9 | claude/project-thread-cjot9g | a1b7a0994e0d9c5c49aa749737c6cb39a834e230 | 370db5d |
 | 9 | #3 | t3/research-visual-results-ui | 1f05d2c3374d8c794c8ea9eb9c744b5e0fe4cf8c | fedacf8 |
 
+#8 moved after the first merge. Its new head `01dbb2e5`, which changes only
+`client-bridge-verify.test.tsx`, was merged on top as `0c94ee1`.
+
 ## Conflict resolutions
 
 None. All nine merges applied cleanly. No file needed a hand resolution, and the merged
