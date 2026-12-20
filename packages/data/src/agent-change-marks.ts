@@ -16,13 +16,17 @@ function checkRunId(runId: string): void {
   }
 }
 
+function checkChangeNumber(n: number): void {
+  if (!Number.isSafeInteger(n) || n < 1) throw new Error("change number must be a positive integer");
+}
+
 /**
  * Marks change `n` (a positive integer) of a run as committed. Inside an open transaction it is part of that
  * transaction and rolls back with it; with none it commits alone. Marking the same change again does nothing.
  */
 export function markAgentChange(store: Store, runId: string, n: number): void {
   checkRunId(runId);
-  if (!Number.isSafeInteger(n) || n < 1) throw new Error("change number must be a positive integer");
+  checkChangeNumber(n);
   store.ensureAgentFirstTables();
   store.prepare("INSERT OR IGNORE INTO agent_change_marks (workspace_id, run_id, n, created_at) VALUES (:workspace, ?, ?, ?)").run(runId, n, nowIso());
 }
@@ -33,6 +37,19 @@ export function agentChangeMarks(store: Store, runId: string): Set<number> {
   store.ensureAgentFirstTables();
   const rows = store.prepare("SELECT n FROM agent_change_marks WHERE workspace_id=:workspace AND run_id=? ORDER BY n").all(runId) as { n: number | bigint }[];
   return new Set(rows.map((r) => Number(r.n)));
+}
+
+/**
+ * Removes the mark of change `n` of a run in this workspace only (a change whose write was taken back), with the same
+ * checks as markAgentChange. One statement: inside an open transaction it is part of that transaction and rolls back
+ * with it; with none it commits alone. Returns how many marks it removed (0 when there was none). A store error
+ * throws and leaves every mark as it was.
+ */
+export function unmarkAgentChange(store: Store, runId: string, n: number): number {
+  checkRunId(runId);
+  checkChangeNumber(n);
+  store.ensureAgentFirstTables();
+  return Number(store.prepare("DELETE FROM agent_change_marks WHERE workspace_id=:workspace AND run_id=? AND n=?").run(runId, n).changes);
 }
 
 /** Removes a run's marks; call it in the transaction that records the run's receipt. Returns how many it removed. */

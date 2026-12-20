@@ -219,6 +219,39 @@ describe("legacy changes", () => {
   });
 });
 
+describe("an undo under way", () => {
+  it("keeps an upload only its pending undo record names, and every upload while that record cannot be read", () => {
+    const s = fixtureStore(fresh()), upload = oldUpload(s), later = Date.now() + 2 * DAY, receipts = new ReceiptStore(s);
+    const r = receipts.record({ runId: "r_9", scope: "library", summary: "x", changes: [{ action: "rename_board", boardId: "b_1" }] });
+    expect(receipts.beginUndo(r.id, { rollback: { item: { media: { root: "store", path: upload } } } })).toBe(true);
+    expect([sweep(s, later), deleteUploads([upload], s), uploadExists(upload, s)]).toEqual([[], 0, true]);
+    expect(receipts.undoPending(r.id)).toEqual({ rollback: { item: { media: { root: "store", path: upload } } } });
+    s.db.prepare("UPDATE agent_receipt_undo SET pending_json='{bad' WHERE receipt_id=?").run(r.id);
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    expect([sweep(s, later), uploadExists(upload, s)]).toEqual([[], true]);
+    expect(() => deleteUploads([upload], s)).toThrow();
+    expect(uploadExists(upload, s)).toBe(true);
+    expect(receipts.clearUndo(r.id)).toBe(true);
+    expect([sweep(s, later), uploadExists(upload, s)]).toEqual([[`personal/${upload}`], false]);
+    s.close();
+  });
+});
+
+describe("canvas changes", () => {
+  it("take a media hold that the typed change keeps, so the shared parser still reads it", () => {
+    const s = fixtureStore(fresh()), upload = oldUpload(s);
+    const inverse = { kind: "canvas-node-removal", version: 1, removed: ["n1"], cascaded: [], nodes: [{ id: "n1", map: "artboards", data: { src: { root: "store", path: upload } } }], unparented: [], containers: [] };
+    const change = { v: 2, kind: "canvas", action: "remove_nodes", canvasId: "cv1", nodeIds: ["n1"], inverse, clocks: { "4242": 3 } };
+    const held = s.transaction(() => holdChangeMedia(s, change));
+    expect([held.mediaHoldId, holds(s).map((h) => h.path)]).toEqual([expect.stringMatching(/^mh_[0-9a-f]{32}$/), [upload]]);
+    const parsed = parseAgentChange(held);
+    expect(parsed.version === 2 && parsed.change.kind === "canvas" && [parsed.change.mediaHoldId, parsed.change.clocks]).toEqual([held.mediaHoldId, { "4242": 3 }]);
+    new ReceiptStore(s).record({ runId: "r_10", scope: "canvas:cv1", summary: "x", changes: [held] });
+    expect([holds(s), sweep(s, Date.now() + 2 * DAY), uploadExists(upload, s)]).toEqual([[], [], true]);
+    s.close();
+  });
+});
+
 describe("cleanup that cannot delete", () => {
   it("keeps a Savee import's files and reports the import failure when its cleanup throws", async () => {
     const s = fixtureStore(fresh()), logs: string[] = [];

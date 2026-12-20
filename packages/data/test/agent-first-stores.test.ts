@@ -20,10 +20,11 @@ import {
   saveUpload,
   uploadExists,
 } from "../src/index";
-import { PNG, fixtureStore, hex32, tempDirs, type FixtureStore } from "./fixture-store";
+import { PNG, fixtureMember, fixtureStore, hex32, tempDirs, type FixtureStore } from "./fixture-store";
 
 const temps = tempDirs();
-afterEach(() => temps.clean());
+const authMode = process.env.STASH_AUTH_MODE;
+afterEach(() => { temps.clean(); if (authMode === undefined) delete process.env.STASH_AUTH_MODE; else process.env.STASH_AUTH_MODE = authMode; });
 
 function secondWorkspace(store: FixtureStore): Store {
   const userId = store.scope.userId;
@@ -85,6 +86,29 @@ describe("Agent-First Stash House stores", () => {
 
     expect(s.deleteCanvas("main")).toBe(true);
     expect(s.renameCanvas("main", "After Delete")).toBe(false);
+    s.close();
+  });
+
+  it("2b. restores a soft-deleted canvas under its own id, owner only, and nothing else", () => {
+    const s = fixtureStore(), other = secondWorkspace(s);
+    s.registerCanvas("main", "Original");
+    other.registerCanvas("main", "Other Canvas");
+    const row = () => ({ ...s.db.prepare("SELECT * FROM canvases WHERE workspace_id=? AND id='main'").get(s.scope.workspaceId) });
+    const live = row();
+    expect([s.restoreCanvas("main"), s.restoreCanvas("missing")]).toEqual([false, false]); // not deleted, or not there
+    expect(s.deleteCanvas("main")).toBe(true);
+    expect(other.restoreCanvas("main")).toBe(false); // the other workspace's canvas is live
+    process.env.STASH_AUTH_MODE = "google";
+    expect(() => fixtureMember(s, "member-1").restoreCanvas("main")).toThrow(StoreAccessError);
+    expect(row().deleted_at).not.toBeNull();
+    expect(s.restoreCanvas("main")).toBe(true);
+    expect(row()).toEqual(live); // same id, title, author and creation time
+    expect(s.listCanvases()).toEqual([{ id: "main", title: "Original" }]);
+    expect(() => s.assertCanvasReference("main")).not.toThrow();
+    expect(s.restoreCanvas("main")).toBe(false); // once
+    expect([s.deleteCanvas("main"), s.restoreCanvas("main")]).toEqual([true, true]);
+    // Each restore is counted (two here; the refused member and the no-op calls count nothing), in this workspace only.
+    expect(s.db.prepare("SELECT workspace_id, canvas_id, n FROM canvas_restores").all().map((r) => ({ ...r }))).toEqual([{ workspace_id: s.scope.workspaceId, canvas_id: "main", n: 2 }]);
     s.close();
   });
 

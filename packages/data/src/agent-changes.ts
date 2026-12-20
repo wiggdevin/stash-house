@@ -1,16 +1,19 @@
 import { generateNKeysBetween } from "fractional-indexing";
 import {
-  AGENT_CHANGE_ROWS_MAX, CanvasChromeConfigSchema, PICKS_MAX, STORE_CHANGE_ACTIONS, StoreAgentChangeSchema, boardRowKey, chromeRowKey, emptyRowDiffSet, itemRowKey,
+  AGENT_CHANGE_ROWS_MAX, CanvasChromeConfigSchema, MADE_BOARD_ID, PICKS_MAX, STORE_CHANGE_ACTIONS, StashItemSchema, StoreAgentChangeSchema, boardRowKey, chromeRowKey, emptyRowDiffSet, itemRowKey,
   membershipRowKey, pickRowKey, saveRowKey,
-  type BoardRowSnapshot, type CanvasChromeConfig, type ChromeRowSnapshot, type ItemRowSnapshot, type MembershipRowSnapshot, type MergeBoardsInput, type MergeCopy, type MergeDuplicate,
-  type MergeImpact, type PickRowSnapshot, type RowDiff, type RowDiffSet, type RowEntity, type Save, type SaveRowSnapshot,
-  type StoreAgentChange, type StoreChangeAction, type UndoConflict, type UndoCounts,
+  type BoardRowSnapshot, type CanvasChromeConfig, type ChromeRowSnapshot, type DeletedCanvas, type ItemRowSnapshot, type MembershipRowSnapshot, type MergeBoardsInput, type MergeCopy, type MergeDuplicate,
+  type MergeImpact, type PickRowSnapshot, type RowArrival, type RowDiff, type RowDiffSet, type RowEntity, type Save, type SaveRowSnapshot, type StashItem,
+  type StoreAgentChange, type StoreChangeAction, type UndoConflict, type UndoCounts, type Board, type DuplicateBoardInput, type DuplicateImpact, type PickRecord,
 } from "@stash/schema";
 import { MergeBoardsInputSchema } from "@stash/schema";
 import { copyOrMoveSaves, deleteSavedItems, removeBoardSaves } from "./batch-saves";
 import { ChromeStore } from "./chrome-store";
-import { mergeBoards } from "./board-tools";
-import { StoreAccessError, type Store } from "./store";
+import { duplicateBoard, mergeBoards } from "./board-tools";
+import { PickStore, type AddPickInput } from "./picks-store";
+import { getLibrary } from "./library";
+import { forgetMovesSince, keepingOrderHistory, type OrderEntity } from "./order-history";
+import { StoreAccessError, itemRefs, type Store } from "./store";
 import { holdMedia, uploadPathsOfChange } from "./uploads";
 import { nowIso, strictWorkspace } from "./util";
 
@@ -86,6 +89,16 @@ function readPickRow(store: Store, key: Pick<PickRowSnapshot, "canvasId" | "item
   const r = store.prepare("SELECT * FROM canvas_picks WHERE workspace_id=:workspace AND canvas_id=? AND item_id=? AND part=?").get(key.canvasId, key.itemId, key.part ?? "") as Row | undefined;
   return r ? toPickRow(r) : null;
 }
+/** Every pick on one canvas, in canvas order. */
+export function readCanvasPickRows(store: Store, canvasId: string): PickRowSnapshot[] {
+  store.ensureAgentFirstTables();
+  return (store.prepare("SELECT * FROM canvas_picks WHERE workspace_id=:workspace AND canvas_id=? ORDER BY ord, created_at, item_id, part").all(canvasId) as Row[]).map(toPickRow);
+}
+/** Every board of the workspace, by id. */
+const readAllBoardRows = (store: Store): BoardRowSnapshot[] => {
+  store.ensureAgentFirstTables();
+  return (store.prepare("SELECT * FROM boards WHERE workspace_id=:workspace ORDER BY id").all() as Row[]).map(toBoardRow);
+};
 export function readChromeRow(store: Store, scopeKey: string): ChromeRowSnapshot | null {
   store.ensureAgentFirstTables();
   const r = store.prepare("SELECT scope_key, config_json, updated_at FROM chrome_configs WHERE workspace_id=:workspace AND scope_key=?").get(scopeKey) as Row | undefined;
@@ -111,6 +124,12 @@ function diffs<T>(before: readonly T[], after: readonly T[], key: (r: T) => stri
   return out;
 }
 const dedupe = <T>(rows: readonly T[], key: (r: T) => string): T[] => [...new Map(rows.map((r) => [key(r), r])).values()];
+/** The user items (u_<hex>) an item names: what undo has to find again when it puts the item back. */
+const userRefsOf = (item: StashItem): string[] => [...new Set(itemRefs(item).filter((r): r is string => !!r && USER_ITEM_ID.test(r)))];
+/** Stored item text as a valid StashItem, or null when it is not one. */
+function readItem(json: string): StashItem | null {
+  try { const parsed = StashItemSchema.safeParse(JSON.parse(json)); return parsed.success ? parsed.data : null; } catch { return null; }
+}
 
 /**
  * A change too big to record (more than AGENT_CHANGE_ROWS_MAX rows of one kind). Thrown inside the forward
@@ -129,12 +148,19 @@ export const isAgentChangeTooLargeError = (e: unknown): e is AgentChangeTooLarge
  * Builds the change and, when its rows reference uploads, takes a media hold on them in the caller's transaction:
  * the bytes an undo needs stay on disk until the change is recorded on a receipt (ReceiptStore.record releases it).
  */
-function storeChange(store: Store, action: StoreChangeAction, rows: Partial<RowDiffSet>, merge?: StoreAgentChange["merge"]): StoreAgentChange {
+function storeChange(
+  store: Store, action: StoreChangeAction, rows: Partial<RowDiffSet>, merge?: StoreAgentChange["merge"], pickArrivals?: readonly RowArrival[],
+): StoreAgentChange {
   const full = { ...emptyRowDiffSet(), ...rows };
   const largest = Math.max(...Object.values(full).map((d) => d.length), merge?.copies.length ?? 0, merge?.duplicates.length ?? 0);
   if (largest > AGENT_CHANGE_ROWS_MAX) throw new AgentChangeTooLargeError(action, largest);
-  const missing = missingItemsOf(store, full);
-  const change = StoreAgentChangeSchema.parse({ v: 2, kind: "store", action, rows: full, ...(merge ? { merge } : {}), at: nowIso(), ...(missing.length ? { missingItems: missing } : {}) });
+  const missing = missingItemsOf(store, full), missingBoards = missingBoardsOf(store, full), deletedCanvases = deletedCanvasesOf(store, full);
+  const arrivals = [...removedMemberArrivals(store, full), ...(pickArrivals ?? removedPickArrivals(store, full))];
+  const change = StoreAgentChangeSchema.parse({
+    v: 2, kind: "store", action, rows: full, ...(merge ? { merge } : {}), at: nowIso(),
+    ...(missing.length ? { missingItems: missing } : {}), ...(missingBoards.length ? { missingBoards } : {}), seq: nextChangeSeq(store),
+    ...(deletedCanvases ? { deletedCanvases } : {}), ...(arrivals.length ? { arrivals } : {}),
+  });
   const hold = holdMedia(store, uploadPathsOfChange(change));
   return hold ? { ...change, mediaHoldId: hold } : change;
 }
@@ -148,7 +174,65 @@ function missingItemsOf(store: Store, rows: RowDiffSet): string[] {
   for (const d of rows.memberships) if (d.before) { refs.add(d.before.kitId); refs.add(d.before.itemId); }
   for (const d of rows.picks) if (d.before) refs.add(d.before.itemId);
   for (const d of rows.boards) if (d.before?.cover) refs.add(d.before.cover);
+  for (const d of rows.items) if (d.before) { const item = readItem(d.before.json); if (item) for (const ref of userRefsOf(item)) refs.add(ref); }
   return [...refs].filter((id) => USER_ITEM_ID.test(id) && !back.has(id) && !readItemRow(store, id)).sort();
+}
+/**
+ * For a change whose undo would put canvas picks back: which of their canvases were soft-deleted already, with the
+ * stamp of that deletion, read in the forward transaction. Undefined when undo puts no pick back.
+ */
+function deletedCanvasesOf(store: Store, rows: RowDiffSet): DeletedCanvas[] | undefined {
+  const canvasIds = [...new Set(rows.picks.filter((d) => d.before !== null).map((d) => d.before!.canvasId))].sort();
+  if (!canvasIds.length) return undefined;
+  const read = store.prepare("SELECT deleted_at FROM canvases WHERE workspace_id=:workspace AND id=? AND deleted_at IS NOT NULL");
+  return canvasIds.flatMap((canvasId) => { const r = read.get(canvasId) as Row | undefined; return r ? [{ canvasId, deletedAt: str(r.deleted_at), restores: canvasRestores(store, canvasId) }] : []; });
+}
+/**
+ * Whether a board id an item lists needs no row in the store: the made board, or one of the library's boards (false
+ * when the library cannot be read). Any other id is a user board, whatever it looks like (createBoard keeps an id it
+ * is given).
+ */
+function boardOutsideStore(id: string): boolean {
+  if (id === MADE_BOARD_ID) return true;
+  try { return getLibrary().board(id) !== null; } catch { return false; }
+}
+/** Boards that item rows undo would put back list in their `boards` while neither the store nor the library holds them (gone already). */
+function missingBoardsOf(store: Store, rows: RowDiffSet): string[] {
+  const back = new Set(rows.boards.filter((d) => d.before !== null).map((d) => d.before!.id)), listed = new Set<string>();
+  for (const d of rows.items) if (d.before) for (const b of readItem(d.before.json)?.boards ?? []) listed.add(b);
+  return [...listed].filter((id) => !back.has(id) && !readBoardRow(store, id) && !boardOutsideStore(id)).sort();
+}
+/** Arrival records (agent_row_arrivals) of these rows: row key -> number. */
+function readArrivals(store: Store, entity: "membership" | "pick", rowKeys: readonly string[]): Map<string, number> {
+  if (!rowKeys.length) return new Map();
+  store.ensureAgentFirstTables();
+  const rows = store.prepare("SELECT row_key, after_seq FROM agent_row_arrivals WHERE workspace_id=:workspace AND entity=? AND row_key IN (SELECT value FROM json_each(?))")
+    .all(entity, JSON.stringify([...new Set(rowKeys)])) as Row[];
+  return new Map(rows.map((r) => [str(r.row_key), Number(r.after_seq)]));
+}
+/** The arrival of each kit member the change removed, read in its transaction (a removal leaves the record as it was). */
+function removedMemberArrivals(store: Store, rows: RowDiffSet): RowArrival[] {
+  const gone = rows.memberships.filter((d) => d.before !== null && d.after === null).map((d) => d.before!);
+  const seqs = readArrivals(store, "membership", gone.map(membershipRowKey));
+  return gone.map((m) => ({ entity: "membership", kitId: m.kitId, itemId: m.itemId, part: m.part, afterSeq: seqs.get(membershipRowKey(m)) ?? null }));
+}
+/** The arrival of each pick the change removed, for changes that never add a pick (their removals leave the records as they were). */
+function removedPickArrivals(store: Store, rows: RowDiffSet): RowArrival[] {
+  const gone = rows.picks.filter((d) => d.before !== null && d.after === null).map((d) => d.before!);
+  const seqs = readArrivals(store, "pick", gone.map(pickRowKey));
+  return gone.map((p) => ({ entity: "pick", canvasId: p.canvasId, itemId: p.itemId, part: p.part, afterSeq: seqs.get(pickRowKey(p)) ?? null }));
+}
+/** How many times a canvas was put back after a soft delete (Store.restoreCanvas counts each one). */
+function canvasRestores(store: Store, canvasId: string): number {
+  store.ensureAgentFirstTables();
+  const r = store.prepare("SELECT n FROM canvas_restores WHERE workspace_id=:workspace AND canvas_id=?").get(canvasId) as Row | undefined;
+  return r ? Number(r.n) : 0;
+}
+/** The workspace's next change number (agent_change_seq), taken in the caller's transaction. */
+function nextChangeSeq(store: Store): number {
+  store.ensureAgentFirstTables();
+  const r = store.prepare("INSERT INTO agent_change_seq (workspace_id, n) VALUES (:workspace, 1) ON CONFLICT(workspace_id) DO UPDATE SET n = n + 1 RETURNING n").get() as Row;
+  return Number(r.n);
 }
 export const isStoreChangeEmpty = (c: StoreAgentChange): boolean => Object.values(c.rows).every((d) => d.length === 0);
 const slot = (s: Pick<Save, "itemId" | "part">) => `${s.itemId}\u0000${s.part ?? ""}`;
@@ -190,6 +274,171 @@ export function addSavesWithChange(store: Store, boardId: string, itemIds: strin
     const saves = store.addSaves(boardId, itemIds, part);
     const held = new Set(before.map((s) => s.id)), added = readBoardSaveRows(store, boardId).filter((s) => !held.has(s.id));
     return { saves, created: added.length > 0, change: storeChange(store, "add_saves", { saves: added.map((s) => ({ before: null, after: s })) }) };
+  });
+}
+
+/**
+ * The rows a change touched as they are now, index-aligned with `change.rows` (null where the row is gone): what an
+ * undo would overwrite, read in the caller's transaction so it can be kept before the undo writes.
+ */
+export function readChangeRows(store: Store, change: StoreAgentChange): {
+  boards: (BoardRowSnapshot | null)[]; items: (ItemRowSnapshot | null)[]; saves: (SaveRowSnapshot | null)[];
+  memberships: (MembershipRowSnapshot | null)[]; picks: (PickRowSnapshot | null)[]; chromes: (ChromeRowSnapshot | null)[];
+} {
+  const { boards, items, saves, memberships, picks, chromes } = change.rows, row = <T>(d: RowDiff<T>): T => (d.after ?? d.before)!;
+  return {
+    boards: boards.map((d) => readBoardRow(store, row(d).id)), items: items.map((d) => readItemRow(store, row(d).id)),
+    saves: saves.map((d) => readSaveRow(store, row(d).id)), memberships: memberships.map((d) => readMembershipRow(store, row(d))),
+    picks: picks.map((d) => readPickRow(store, row(d))), chromes: chromes.map((d) => readChromeRow(store, row(d).scopeKey)),
+  };
+}
+
+/** store.createBoard plus the change: the new board row. */
+export function createBoardWithChange(store: Store, input: Parameters<Store["createBoard"]>[0]): { board: Board; change: StoreAgentChange } {
+  return store.transaction(() => {
+    const board = store.createBoard(input);
+    return { board, change: storeChange(store, "create_board", { boards: [{ before: null, after: readBoardRow(store, board.id)! }] }) };
+  });
+}
+
+/** store.updateBoard plus the change: the board row before and after. Null, with nothing written, when there is no such board. */
+export function updateBoardWithChange(store: Store, id: string, patch: Parameters<Store["updateBoard"]>[1]): { board: Board; change: StoreAgentChange } | null {
+  return store.transaction(() => {
+    const before = readBoardRow(store, id);
+    if (!before) return null;
+    const board = store.updateBoard(id, patch);
+    if (!board) return null;
+    return { board, change: storeChange(store, "update_board", { boards: [{ before, after: readBoardRow(store, id)! }] }) };
+  });
+}
+
+/** store.reorderBoards plus the change: every board row it rewrote (order, parent and stamp), before and after. */
+export function reorderBoardsWithChange(store: Store, ids: readonly string[], parentId?: string | null): { boards: Board[]; change: StoreAgentChange } {
+  return store.transaction(() => {
+    const before = readAllBoardRows(store);
+    const boards = store.reorderBoards(ids, parentId);
+    return { boards, change: storeChange(store, "reorder_boards", { boards: diffs(before, readAllBoardRows(store), (b) => b.id) }) };
+  });
+}
+
+/** duplicateBoard (non-preview) plus the change: the new board and every save copied onto it. */
+export function duplicateBoardWithChange(store: Store, boardId: string, input: DuplicateBoardInput): { impact: DuplicateImpact; boardId: string; change: StoreAgentChange } {
+  return store.transaction(() => {
+    const { boardId: copyId, ...impact } = duplicateBoard(store, boardId, input, { preview: false });
+    const board = readBoardRow(store, copyId!)!;
+    return {
+      impact, boardId: board.id,
+      change: storeChange(store, "duplicate_board", {
+        boards: [{ before: null, after: board }], saves: readBoardSaveRows(store, board.id).map((s) => ({ before: null, after: s })),
+      }),
+    };
+  });
+}
+
+/** The pick writes of one canvas (PickStore's, with the canvas fixed), as updatePicksWithChange hands them out. */
+export interface CanvasPickWrites {
+  readonly canvasId: string;
+  list(): PickRecord[];
+  add(input: AddPickInput): PickRecord;
+  remove(itemId: string, part?: string | null): boolean;
+  setRole(itemId: string, role: string | null, part?: string | null): PickRecord | null;
+  reorder(items: readonly { itemId: string; part?: string | null }[]): PickRecord[];
+  clear(): number;
+}
+/**
+ * Runs `write` against one canvas's picks and returns the change: every pick row of that canvas that `write` added,
+ * removed or edited, read before and after it in the same transaction. `write` reaches only this canvas, and must be
+ * synchronous: a promise result is refused (nothing written) and the writes stop working once `write` returns.
+ */
+export function updatePicksWithChange<T>(store: Store, canvasId: string, write: (picks: CanvasPickWrites) => T): { result: T; change: StoreAgentChange } {
+  return store.transaction(() => {
+    const before = readCanvasPickRows(store, canvasId), picks = new PickStore(store);
+    const arrivedBefore = readArrivals(store, "pick", before.map(pickRowKey));
+    // The writes work only while `write` runs: one kept for later (after an await) would land outside this transaction
+    // and outside the change.
+    let open = true;
+    const live = <A extends unknown[], R>(fn: (...args: A) => R) => (...args: A): R => {
+      if (!open) throw new Error("updatePicksWithChange: pick writes are only valid while write runs");
+      return fn(...args);
+    };
+    let result: T;
+    try {
+      // An agent's own reorder keeps the picks' key-move history, as for saves (order-history.ts).
+      result = keepingOrderHistory(store, () => write({
+        canvasId, list: live(() => picks.list(canvasId)), add: live((input: AddPickInput) => picks.add(canvasId, input)),
+        remove: live((itemId: string, part?: string | null) => picks.remove(canvasId, itemId, part)),
+        setRole: live((itemId: string, role: string | null, part?: string | null) => picks.setRole(canvasId, itemId, role, part)),
+        reorder: live((items: readonly { itemId: string; part?: string | null }[]) => picks.reorder(canvasId, items)), clear: live(() => picks.clear(canvasId)),
+      }));
+    } finally {
+      open = false; // also when write throws: the transaction rolls back, and a write kept from it must not land later
+    }
+    if (result !== null && typeof result === "object" && typeof (result as { then?: unknown }).then === "function") {
+      (result as unknown as PromiseLike<unknown>).then(undefined, () => undefined);
+      throw new TypeError("updatePicksWithChange needs a synchronous write; nothing was written");
+    }
+    const after = readCanvasPickRows(store, canvasId), rows = diffs(before, after, pickRowKey);
+    return { result, change: storeChange(store, "update_picks", { picks: rows }, undefined, pickArrivalsAcross(store, arrivedBefore, after, rows)) };
+  });
+}
+
+/**
+ * Arrival records around a write that may remove a pick and add it again (PickStore.add records a new arrival). A pick
+ * the write left exactly as it was keeps the record it had. A pick undo would put back as it was (removed, or removed
+ * and added again) is returned with the record it had before, for the change's `arrivals`.
+ */
+function pickArrivalsAcross(store: Store, arrivedBefore: ReadonlyMap<string, number>, after: readonly PickRowSnapshot[], rows: readonly RowDiff<PickRowSnapshot>[]): RowArrival[] {
+  const arrivedAfter = readArrivals(store, "pick", after.map(pickRowKey)), changed = new Set(rows.map((d) => pickRowKey((d.after ?? d.before)!)));
+  const set = store.prepare("INSERT INTO agent_row_arrivals (workspace_id, entity, row_key, after_seq) VALUES (:workspace, 'pick', ?, ?) ON CONFLICT(workspace_id, entity, row_key) DO UPDATE SET after_seq=excluded.after_seq");
+  const drop = store.prepare("DELETE FROM agent_row_arrivals WHERE workspace_id=:workspace AND entity='pick' AND row_key=?");
+  for (const p of after) {
+    const key = pickRowKey(p), was = arrivedBefore.get(key);
+    // Present before and after with the same content: indistinguishable from untouched, so it keeps its arrival.
+    if (changed.has(key) || was === arrivedAfter.get(key)) continue;
+    if (was === undefined) drop.run(key); else set.run(key, was);
+  }
+  return rows.filter((d) => d.before !== null && (d.after === null || arrivedBefore.get(pickRowKey(d.before)) !== arrivedAfter.get(pickRowKey(d.before))))
+    .map((d) => { const p = d.before!; return { entity: "pick", canvasId: p.canvasId, itemId: p.itemId, part: p.part, afterSeq: arrivedBefore.get(pickRowKey(p)) ?? null }; });
+}
+
+/** createItemWithChange was given an item the store already holds (409): creating it would overwrite that item. */
+export class ItemExistsError extends Error {
+  override readonly name = "ItemExistsError";
+  readonly status = 409 as const;
+  constructor(readonly itemId: string) { super(`item ${itemId} exists already`); }
+}
+export const isItemExistsError = (e: unknown): e is ItemExistsError => e instanceof ItemExistsError;
+
+/**
+ * store.putItem of a new item plus the exact change: the item row it created and, with `boardId`, the board save added
+ * with it. One transaction: an item the store already holds (ItemExistsError) or a board it cannot save to writes
+ * nothing.
+ */
+export function createItemWithChange(store: Store, item: StashItem, boardId?: string): { item: StashItem; saves: Save[]; change: StoreAgentChange } {
+  return store.transaction(() => {
+    if (readItemRow(store, item.id)) throw new ItemExistsError(item.id);
+    const created = store.putItem(item);
+    const before = boardId === undefined ? [] : readBoardSaveRows(store, boardId);
+    const saves = boardId === undefined ? [] : store.addSaves(boardId, [created.id]);
+    const held = new Set(before.map((s) => s.id)), added = boardId === undefined ? [] : readBoardSaveRows(store, boardId).filter((s) => !held.has(s.id));
+    return {
+      item: created, saves,
+      change: storeChange(store, "create_item", { items: [{ before: null, after: readItemRow(store, created.id)! }], saves: added.map((s) => ({ before: null, after: s })) }),
+    };
+  });
+}
+
+/**
+ * store.putItem of an edit to an item the store holds, plus the exact change: the item row before and after. One
+ * transaction; an item the store does not hold is refused (404) and nothing is written, since this is an edit, never
+ * a create (use createItemWithChange). Undo writes the earlier JSON back only while nobody edited the item since.
+ */
+export function updateItemWithChange(store: Store, item: StashItem): { item: StashItem; change: StoreAgentChange } {
+  return store.transaction(() => {
+    const before = readItemRow(store, item.id);
+    if (!before) throw new StoreAccessError(404);
+    const put = store.putItem(item);
+    return { item: put, change: storeChange(store, "update_item", { items: [{ before, after: readItemRow(store, item.id)! }] }) };
   });
 }
 
@@ -237,7 +486,8 @@ export function moveSaveWithChange(store: Store, saveId: string, before: string 
   return store.transaction(() => {
     const boardId = readSaveRow(store, saveId)?.boardId;
     const rowsBefore = boardId ? readBoardSaveRows(store, boardId) : [];
-    const order = store.moveSave(saveId, before, after);
+    // The agent's own reorder: undoing it puts the save back on its key, so the save's key-move history stays.
+    const order = keepingOrderHistory(store, () => store.moveSave(saveId, before, after));
     const rowsAfter = boardId ? readBoardSaveRows(store, boardId) : [];
     return { order, change: storeChange(store, "reorder_save", { saves: diffs(rowsBefore, rowsAfter, saveRowKey) }) };
   });
@@ -387,6 +637,9 @@ function stateConflict(entity: RowEntity, id: string, current: unknown, after: u
   return { entity, id, code: "changed", message: `${label[entity]} ${id} was changed after this change` };
 }
 
+/** The most undo key moves of one row followed back to the key a change recorded. */
+const REKEY_CHAIN_MAX = 64;
+
 function planRevert(store: Store, change: StoreAgentChange): Plan {
   store.ensureAgentFirstTables();
   const conflicts: UndoConflict[] = [], add = (c: UndoConflict) => { if (conflicts.length < CONFLICT_MAX) conflicts.push(c); };
@@ -397,7 +650,10 @@ function planRevert(store: Store, change: StoreAgentChange): Plan {
    * have re-keyed a row it put back (placeRestored), and deleting a row the change created does not depend on where
    * it sits. They are ignored for rows the change removed or created; an edit of them still counts.
    */
-  const check = <T extends object>(entity: RowEntity, ds: readonly RowDiff<T>[], key: (r: T) => string, read: (r: T) => T | null, content: (r: T) => Content = withoutStamp, placed: readonly string[] = []) => {
+  const check = <T extends object>(
+    entity: RowEntity, ds: readonly RowDiff<T>[], key: (r: T) => string, read: (r: T) => T | null, content: (r: T) => Content = withoutStamp,
+    placed: readonly string[] = [], as: (current: T, target: T) => T = (c) => c,
+  ) => {
     for (const d of ds) {
       const fields = editedFields(d, content as (r: never) => Content);
       // An edit that changed nothing undo compares (only its stamps moved) has nothing to check or put back.
@@ -405,15 +661,43 @@ function planRevert(store: Store, change: StoreAgentChange): Plan {
       const ref = (d.after ?? d.before)!, current = read(ref);
       const norm = (r: T | null) => (r === null ? null : project(content(r), fields));
       const whole = (r: T | null) => { const n = norm(r); return n && fields === null ? Object.fromEntries(Object.entries(n).filter(([k]) => !placed.includes(k))) : n; };
-      if (!same(whole(current), whole(d.before))) allBefore = false;
-      if (!same(whole(current), whole(d.after))) add(stateConflict(entity, key(ref), current, d.after));
+      // `as`: the current row as the target would see it (an order key an earlier undo re-keyed, read as the key it wrote).
+      const seenBy = (target: T | null) => (current && target ? as(current, target) : current);
+      if (!same(whole(seenBy(d.before)), whole(d.before))) allBefore = false;
+      if (!same(whole(seenBy(d.after)), whole(d.after))) add(stateConflict(entity, key(ref), current, d.after));
     }
   };
-  check("board", boards, boardRowKey, (r) => readBoardRow(store, r.id));
+  /**
+   * A save's, member's or pick's current key (a pick's `ord`) read as `target`'s when undos made after this change only
+   * re-keyed it there from that key (placeRestored, placeRestoredPicks). The walk starts at the row's newest key move and takes every move after this change
+   * newest first, each one off the key the next newer one started from: a move whose key the row had already left
+   * (a reorder since, the agent's or a person's) breaks the chain. A person's reorder also deletes the row's moves,
+   * and an undo that writes a row's key back deletes its moves numbered after that undo's change (order-history.ts).
+   * A move made before this change, or a change without a number, is never followed, and neither is one made before
+   * the row arrived (agent_row_arrivals): that move was an earlier row's on the same key (a kit member or pick added
+   * again). An undo that puts the earlier row back gives it back its own arrival, so its moves count again.
+   */
+  const movesAfter = store.prepare(`SELECT from_key, to_key FROM agent_undo_key_moves WHERE workspace_id=:workspace AND entity=? AND row_key=? AND seq>? ORDER BY seq DESC LIMIT ${REKEY_CHAIN_MAX}`);
+  const arrivalOf = store.prepare("SELECT after_seq FROM agent_row_arrivals WHERE workspace_id=:workspace AND entity=? AND row_key=?");
+  const asRekeyed = <T extends object>(entity: OrderEntity, rowKey: (r: T) => string, field: keyof T & string) => (current: T, target: T): T => {
+    const want = str(target[field]);
+    if (change.seq === undefined || str(current[field]) === want) return current;
+    const key = rowKey(current), arrived = arrivalOf.get(entity, key) as Row | undefined;
+    let k = str(current[field]);
+    for (const m of movesAfter.all(entity, key, Math.max(change.seq, arrived ? Number(arrived.after_seq) : -1)) as Row[]) {
+      if (str(m.to_key) !== k) return current;
+      k = str(m.from_key);
+      if (k === want) return { ...current, [field]: target[field] };
+    }
+    return current;
+  };
+  // Where a board or pick the change created or removed sits does not count (its `ord` is renumbered by any reorder),
+  // as for saves and kit members; an edit of `ord` itself still does.
+  check("board", boards, boardRowKey, (r) => readBoardRow(store, r.id), withoutStamp, ["ord"]);
   check("item", items, itemRowKey, (r) => readItemRow(store, r.id));
-  check("save", saves, saveRowKey, (r) => readSaveRow(store, r.id), withoutStamp, ["order"]);
-  check("membership", memberships, membershipRowKey, (r) => readMembershipRow(store, r), withoutStamp, ["order"]);
-  check("pick", picks, pickRowKey, (r) => readPickRow(store, r));
+  check("save", saves, saveRowKey, (r) => readSaveRow(store, r.id), withoutStamp, ["order"], asRekeyed<SaveRowSnapshot>("save", saveRowKey, "order"));
+  check("membership", memberships, membershipRowKey, (r) => readMembershipRow(store, r), withoutStamp, ["order"], asRekeyed<MembershipRowSnapshot>("membership", membershipRowKey, "order"));
+  check("pick", picks, pickRowKey, (r) => readPickRow(store, r), withoutStamp, ["ord"], asRekeyed<PickRowSnapshot>("pick", pickRowKey, "ord"));
   check("chrome", chromes, chromeRowKey, (r) => readChromeRow(store, r.scopeKey), chromeContent);
   // Every row already equals `before`, and at least one row the undo would bring back is back exactly: this change
   // was reverted already. When the change only created rows, their absence cannot tell a revert from a delete, so
@@ -430,7 +714,7 @@ function planRevert(store: Store, change: StoreAgentChange): Plan {
   const membershipsTouched = new Set(memberships.map((d) => membershipRowKey((d.after ?? d.before)!)));
   const picksTouched = new Set(picks.map((d) => pickRowKey((d.after ?? d.before)!)));
   const boardExistsAfter = (id: string) => boardsBack.has(id) || (!boardsGone.has(id) && readBoardRow(store, id) !== null);
-  const missingBefore = new Set(change.missingItems ?? []);
+  const missingBefore = new Set(change.missingItems ?? []), missingBoardsBefore = new Set(change.missingBoards ?? []);
   const itemExistsAfter = (id: string) => {
     if (itemsBack.has(id)) return true;
     if (itemsGone.has(id)) return false;
@@ -448,7 +732,30 @@ function planRevert(store: Store, change: StoreAgentChange): Plan {
   /** A row the undo writes back whole (null) or only these fields of (an edit). */
   const writes = <T extends object>(d: RowDiff<T>, content: (r: T) => Content = withoutStamp) => editedFields(d, content as (r: never) => Content);
   const writesAny = (fields: string[] | null, ...names: string[]) => fields === null || names.some((n) => fields.includes(n));
+  /** Item JSON the undo writes back, by id: what those items will read as once it is done. */
+  const jsonBack = new Map(items.filter((d) => d.before && writesAny(writes(d), "json")).map((d) => [d.before!.id, d.before!.json]));
+  const refsIn = (json: string) => { const item = readItem(json); return item ? itemRefs(item) : []; };
+  /** Items other than `id` that will still name it once the undo is done (those it deletes or writes back aside, read as written back). */
+  const itemsNaming = (id: string): Set<string> => {
+    const users = new Set<string>(), named = JSON.stringify(id);
+    for (const r of store.prepare("SELECT id, json FROM items WHERE workspace_id=:workspace AND id<>? AND instr(json, ?) > 0").all(id, named) as Row[]) {
+      const other = str(r.id);
+      if (!itemsGone.has(other) && !jsonBack.has(other) && refsIn(str(r.json)).includes(id)) users.add(other);
+    }
+    for (const [other, json] of jsonBack) if (other !== id && !itemsGone.has(other) && refsIn(json).includes(id)) users.add(other);
+    return users;
+  };
 
+  /** Items other than those the undo deletes whose `boards` list names board `id`, items it writes back read as written back. */
+  const itemsListingBoard = (id: string): string[] => {
+    const users = new Set<string>(), lists = (json: string) => readItem(json)?.boards.includes(id) ?? false;
+    for (const r of store.prepare("SELECT id, json FROM items WHERE workspace_id=:workspace AND instr(json, ?) > 0").all(JSON.stringify(id)) as Row[]) {
+      const other = str(r.id);
+      if (!itemsGone.has(other) && !jsonBack.has(other) && lists(str(r.json))) users.add(other);
+    }
+    for (const [other, json] of jsonBack) if (!itemsGone.has(other) && lists(json)) users.add(other);
+    return [...users].sort();
+  };
   for (const d of boards) if (d.before) {
     const b = d.before, fields = writes(d);
     if (fields === null) author("board", b.id, b.createdBy);
@@ -459,11 +766,29 @@ function planRevert(store: Store, change: StoreAgentChange): Plan {
     }
     if (writesAny(fields, "cover") && b.cover && !itemExistsAfter(b.cover)) add({ entity: "board", id: b.id, code: "dependency_missing", message: `cover item ${b.cover} of board ${b.id} is gone` });
   }
+  // The parent each board will have once the undo is done: the one it writes back, or the one the board has now. A
+  // board whose written-back parent leads to itself through a parent it has now (a board moved inside it since)
+  // would make a loop. A loop made only of parents the undo writes back is older data, put back as it was.
+  const parentsBack = new Map(boards.filter((d) => d.before && writesAny(writes(d), "parentId")).map((d) => [d.before!.id, d.before!.parentId]));
+  for (const [id, parentId] of parentsBack) {
+    const seen = new Set([id]);
+    let cursor = parentId, viaNow = false;
+    while (cursor && !seen.has(cursor) && seen.size <= 10_000) {
+      seen.add(cursor);
+      if (parentsBack.has(cursor)) cursor = parentsBack.get(cursor)!;
+      else if (boardsGone.has(cursor)) cursor = null;
+      else { viaNow = true; cursor = readBoardRow(store, cursor)?.parentId ?? null; }
+    }
+    if (cursor === id && viaNow) add({ entity: "board", id, code: "dependents_added", message: `board ${parentId} is inside board ${id} now; putting ${id} back under ${parentId} would make a loop` });
+  }
   for (const id of boardsGone) {
     const kids = (store.prepare("SELECT id FROM boards WHERE workspace_id=:workspace AND parent_id=?").all(id) as Row[]).map((r) => str(r.id)).filter((k) => !boardsGone.has(k));
     if (kids.length) add({ entity: "board", id, code: "dependents_added", message: `board ${id} now has sub-board${kids.length === 1 ? "" : "s"} ${kids.slice(0, 3).join(", ")}` });
     const extra = readBoardSaveRows(store, id).filter((s) => !savesTouched.has(s.id));
     if (extra.length) add({ entity: "board", id, code: "dependents_added", message: `board ${id} has ${extra.length} save${extra.length === 1 ? "" : "s"} added after this change` });
+    // Items that stay (read as the undo leaves them) and list the board among their boards.
+    const listing = itemsListingBoard(id);
+    if (listing.length) add({ entity: "board", id, code: "dependents_added", message: `board ${id} is listed by item${listing.length === 1 ? "" : "s"} ${listing.slice(0, 3).join(", ")}` });
   }
   // Boards whose cover the undo itself settles: it deletes them, or writes their cover back.
   const coversSettled = new Set([...boardsGone, ...boards.filter((d) => d.before && d.after && writesAny(writes(d), "cover")).map((d) => d.before!.id)]);
@@ -475,8 +800,25 @@ function planRevert(store: Store, change: StoreAgentChange): Plan {
     // A board made the item its cover after this change: deleting the item would leave that cover pointing at nothing.
     const covers = readCoverBoardRows(store, id).map((b) => b.id).filter((b) => !coversSettled.has(b));
     if (covers.length) add({ entity: "item", id, code: "dependents_added", message: `item ${id} became the cover of board${covers.length === 1 ? "" : "s"} ${covers.slice(0, 3).join(", ")} after this change` });
+    // Items that stay (as they will read once the undo is done) and still point at it, and anyone's favorite of it.
+    const users = [...itemsNaming(id)];
+    if (users.length) add({ entity: "item", id, code: "dependents_added", message: `item ${id} is used by item${users.length === 1 ? "" : "s"} ${users.slice(0, 3).join(", ")} since this change` });
+    if (store.prepare("SELECT 1 FROM favorites WHERE workspace_id=:workspace AND item_id=? LIMIT 1").get(id)) add({ entity: "item", id, code: "dependents_added", message: `item ${id} was made a favorite since this change` });
   }
   for (const d of items) if (d.before && d.after === null) author("item", d.before.id, d.before.createdBy);
+  // An item row the undo writes is put back as its stored text, so that text must be a valid item: this one. The user
+  // items it names must still be there (or have been gone already when the change committed, as missingItems says).
+  for (const d of items) if (d.before && writesAny(writes(d), "json", "kind")) {
+    const b = d.before, item = readItem(b.json);
+    if (!item || item.id !== b.id || item.kind !== b.kind) { add({ entity: "item", id: b.id, code: "unsupported", message: `the saved copy of item ${b.id} is not a valid item, so it cannot be put back` }); continue; }
+    const gone = userRefsOf(item).filter((ref) => ref !== b.id && !itemExistsAfter(ref));
+    if (gone.length) add({ entity: "item", id: b.id, code: "dependency_missing", message: `item${gone.length === 1 ? "" : "s"} ${gone.slice(0, 3).join(", ")} that item ${b.id} uses ${gone.length === 1 ? "is" : "are"} gone` });
+    // Its `boards` list too: a board deleted since would be listed again. One already gone at commit stays listed, and
+    // one the item lists now as well is left as it is.
+    const current = d.after ? readItemRow(store, b.id) : null, listedNow = new Set(current ? readItem(current.json)?.boards ?? [] : []);
+    const goneBoards = item.boards.filter((id) => !listedNow.has(id) && !missingBoardsBefore.has(id) && !boardExistsAfter(id) && !boardOutsideStore(id));
+    if (goneBoards.length) add({ entity: "item", id: b.id, code: "dependency_missing", message: `board${goneBoards.length === 1 ? "" : "s"} ${goneBoards.slice(0, 3).join(", ")} that item ${b.id} lists ${goneBoards.length === 1 ? "is" : "are"} gone` });
+  }
 
   const restoredSlots = new Map<string, string>();
   for (const d of saves) {
@@ -497,8 +839,25 @@ function planRevert(store: Store, change: StoreAgentChange): Plan {
     if (!itemExistsAfter(b.kitId) || !itemExistsAfter(b.itemId)) add({ entity: "membership", id, code: "dependency_missing", message: `kit ${b.kitId} or member ${b.itemId} is gone` });
   }
   const pickCanvases = new Map<string, number>();
+  // A canvas deleted after this change would get back a pick it never had while it was in use. One that is still under
+  // the deletion it had when the change committed (`deletedCanvases`: the same stamp, and no restore since, so a
+  // deletion after a restore never passes for it even with the same stamp) already held the pick, so undo puts it
+  // back as it stood. A change recorded without that list counts only a deletion strictly before its `at` as earlier:
+  // at the same millisecond the order is unknown, so it refuses.
+  const canvasDeletedAt = store.prepare("SELECT deleted_at FROM canvases WHERE workspace_id=:workspace AND id=? AND deleted_at IS NOT NULL");
+  const deletedThen = change.deletedCanvases ? new Map(change.deletedCanvases.map((c) => [c.canvasId, c])) : null;
+  const canvasDeletedSince = (canvasId: string): boolean => {
+    const r = canvasDeletedAt.get(canvasId) as Row | undefined;
+    if (!r) return false;
+    const deletedAt = str(r.deleted_at);
+    if (!deletedThen) return !(change.at !== undefined && deletedAt < change.at);
+    const then = deletedThen.get(canvasId);
+    return !then || then.deletedAt !== deletedAt || (then.restores ?? 0) !== canvasRestores(store, canvasId);
+  };
   for (const p of picks) if (p.before && p.after === null) {
-    if (!itemExistsAfter(p.before.itemId)) add({ entity: "pick", id: pickRowKey(p.before).replaceAll("\u0000", "/"), code: "dependency_missing", message: `item ${p.before.itemId} of a canvas pick is gone` });
+    const id = pickRowKey(p.before).replaceAll("\u0000", "/");
+    if (!itemExistsAfter(p.before.itemId)) add({ entity: "pick", id, code: "dependency_missing", message: `item ${p.before.itemId} of a canvas pick is gone` });
+    if (canvasDeletedSince(p.before.canvasId)) add({ entity: "pick", id, code: "dependency_missing", message: `canvas ${p.before.canvasId} of a canvas pick was deleted after this change` });
     pickCanvases.set(p.before.canvasId, 0);
   }
   // A canvas holds at most PICKS_MAX picks: count what stays untouched plus every pick the undo leaves in place.
@@ -548,7 +907,7 @@ function writeFields(store: Store, table: string, columns: Record<string, string
 }
 
 /** One row of an ordered group (a board's saves, a kit's members) as placeRestored sees it. */
-interface OrderRow { id: string; key: string; time: string | null; restored: boolean }
+interface OrderRow { id: string; key: string; restored: boolean }
 
 /**
  * New order keys for the rows an undo wrote back into one ordered group (re-inserted, or given an earlier key).
@@ -556,17 +915,15 @@ interface OrderRow { id: string; key: string; time: string | null; restored: boo
  * with one of them: on equal keys the restored row goes first.
  *
  * Rows added after the change follow the restored rows between the two rows around them that were there already, so
- * a remove-then-add never interleaves the two groups. A save counts as added after the change when it was saved after
- * `at`. Kit members keep no time, but a new member is only ever appended, so one that holds a restored member's key
- * took it after the change (`tiesAreNew`).
+ * a remove-then-add never interleaves the two groups. A row was added after the change when it arrived on its board
+ * or kit later (agent_row_arrivals, numbered like the change), whatever its save time or key (see arrivedAfter).
  *
  * Restored rows keep their order among themselves. Only the restored rows that sit on or past a neighbour's key are
  * re-keyed. Returns only the keys that change; a run that cannot be re-keyed (no room between equal keys, or legacy
  * keys fractional-indexing cannot read) keeps its keys.
  */
-function placeRestored(rows: readonly OrderRow[], at: string | undefined, tiesAreNew: boolean): Map<string, string> {
-  const restoredKeys = new Set(rows.filter((r) => r.restored).map((r) => r.key));
-  const late = (r: OrderRow) => !r.restored && ((at !== undefined && r.time !== null && r.time > at) || (tiesAreNew && restoredKeys.has(r.key)));
+function placeRestored(rows: readonly OrderRow[], isNewer: (r: OrderRow) => boolean): Map<string, string> {
+  const late = (r: OrderRow) => !r.restored && isNewer(r);
   const cmp = (a: OrderRow, b: OrderRow) =>
     (a.key !== b.key ? (a.key < b.key ? -1 : 1) : 0) || (a.restored === b.restored ? 0 : a.restored ? -1 : 1) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
   const sorted = [...rows].sort(cmp), newer = sorted.filter(late), out: OrderRow[] = [];
@@ -594,25 +951,96 @@ function placeRestored(rows: readonly OrderRow[], at: string | undefined, tiesAr
   return keys;
 }
 
-/** Places the saves an undo wrote back on each board they landed on (see placeRestored). */
-function placeRestoredSaves(store: Store, restored: ReadonlyMap<string, string>, at: string | undefined): void {
-  const setOrder = store.prepare("UPDATE saves SET ord=? WHERE workspace_id=:workspace AND id=?");
+/** Records that an undo moved a row off the key it wrote back (agent_undo_key_moves), numbered once per undo. */
+type RecordMove = (entity: OrderEntity, rowKey: string, from: string, to: string) => void;
+function keyMoveRecorder(store: Store): RecordMove {
+  let seq: number | undefined;
+  const ins = store.prepare("INSERT INTO agent_undo_key_moves (workspace_id, entity, row_key, seq, to_key, from_key) VALUES (:workspace, ?,?,?,?,?)");
+  return (entity, rowKey, from, to) => { seq ??= nextChangeSeq(store); ins.run(entity, rowKey, seq, to, from); };
+}
+
+/**
+ * Whether a row arrived on its board or kit after the change: its arrival (agent_row_arrivals) is numbered at or past
+ * the change's `seq`. A row with no arrival record (stored before arrivals were kept), or a change without a number,
+ * falls back to `fallback`.
+ */
+const arrivedAfter = (change: StoreAgentChange, arrival: unknown, fallback: () => boolean): boolean =>
+  change.seq !== undefined && arrival !== null && arrival !== undefined ? Number(arrival) >= change.seq : fallback();
+
+/** Places the saves an undo wrote back on each board they landed on (placeRestored). Without arrivals, a save saved after `at` is newer. */
+function placeRestoredSaves(store: Store, restored: ReadonlyMap<string, string>, change: StoreAgentChange, recordMove: RecordMove): void {
+  const setOrder = store.prepare("UPDATE saves SET ord=? WHERE workspace_id=:workspace AND id=?"), at = change.at;
   for (const boardId of new Set(restored.values())) {
-    const rows = (store.prepare("SELECT id, ord, saved_at FROM saves WHERE workspace_id=:workspace AND board_id=?").all(boardId) as Row[])
-      .map((r) => ({ id: str(r.id), key: str(r.ord), time: optStr(r.saved_at), restored: restored.has(str(r.id)) }));
-    for (const [id, key] of placeRestored(rows, at, false)) setOrder.run(key, id);
+    const rows = (store.prepare(`SELECT s.id, s.ord, s.saved_at, a.after_seq FROM saves s LEFT JOIN agent_row_arrivals a
+      ON a.workspace_id=s.workspace_id AND a.entity='save' AND a.row_key=s.id WHERE s.workspace_id=:workspace AND s.board_id=?`).all(boardId) as Row[])
+      .map((r) => ({ id: str(r.id), key: str(r.ord), restored: restored.has(str(r.id)), newer: arrivedAfter(change, r.after_seq, () => at !== undefined && r.saved_at != null && str(r.saved_at) > at) }));
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    for (const [id, key] of placeRestored(rows, (r) => byId.get(r.id)!.newer)) { setOrder.run(key, id); recordMove("save", id, byId.get(id)!.key, key); }
   }
 }
 
-/** Places the kit members an undo wrote back in each kit (members keep no time: one holding a restored key is newer). */
-function placeRestoredMembers(store: Store, restored: ReadonlyMap<string, string>): void {
+/**
+ * Places the kit members an undo wrote back in each kit (placeRestored). Without arrivals, a member holding a
+ * restored member's key is newer: members are only ever appended, so it took that key after the change.
+ */
+function placeRestoredMembers(store: Store, restored: ReadonlyMap<string, string>, change: StoreAgentChange, recordMove: RecordMove): void {
   const setOrder = store.prepare("UPDATE memberships SET ord=? WHERE workspace_id=:workspace AND kit_id=? AND item_id=? AND ifnull(part,'')=?");
   const id = (itemId: string, part: string) => `${itemId}\u0000${part}`;
   for (const kitId of new Set(restored.values())) {
-    const rows = (store.prepare("SELECT item_id, ifnull(part,'') AS part, ord FROM memberships WHERE workspace_id=:workspace AND kit_id=?").all(kitId) as Row[])
-      .map((r) => ({ id: id(str(r.item_id), str(r.part)), key: str(r.ord), time: null, restored: restored.has(`${kitId}\u0000${id(str(r.item_id), str(r.part))}`), itemId: str(r.item_id), part: str(r.part) }));
-    const byId = new Map(rows.map((r) => [r.id, r]));
-    for (const [rowId, key] of placeRestored(rows, undefined, true)) { const r = byId.get(rowId)!; setOrder.run(key, kitId, r.itemId, r.part); }
+    const rows = (store.prepare(`SELECT m.item_id, ifnull(m.part,'') AS part, m.ord, a.after_seq FROM memberships m LEFT JOIN agent_row_arrivals a
+      ON a.workspace_id=m.workspace_id AND a.entity='membership' AND a.row_key=(m.kit_id || char(0) || m.item_id || char(0) || ifnull(m.part,''))
+      WHERE m.workspace_id=:workspace AND m.kit_id=?`).all(kitId) as Row[])
+      .map((r) => ({ id: id(str(r.item_id), str(r.part)), key: str(r.ord), restored: restored.has(`${kitId}\u0000${id(str(r.item_id), str(r.part))}`), itemId: str(r.item_id), part: str(r.part), arrival: r.after_seq }));
+    const byId = new Map(rows.map((r) => [r.id, r])), restoredKeys = new Set(rows.filter((r) => r.restored).map((r) => r.key));
+    const isNewer = (r: OrderRow) => arrivedAfter(change, byId.get(r.id)!.arrival, () => restoredKeys.has(r.key));
+    for (const [rowId, key] of placeRestored(rows, isNewer)) {
+      const r = byId.get(rowId)!;
+      setOrder.run(key, kitId, r.itemId, r.part);
+      recordMove("membership", `${kitId}\u0000${rowId}`, r.key, key);
+    }
+  }
+}
+
+/**
+ * Places the picks an undo wrote back on each canvas (re-inserted, or given an earlier `ord`). They go back to their
+ * recorded `ord`s, but picks that arrived on the canvas since the change (agent_row_arrivals; without one, a pick
+ * created after `at`) follow the restored picks instead of falling between them, as placeRestored does for saves.
+ * Pick order is a plain integer with ties broken by creation time (and past that by nothing the store fixes), so unless
+ * `ord` and creation time alone would list the canvas in that order, the whole canvas is numbered 0..n-1 in it (as
+ * PickStore.reorder does); otherwise no other pick is written. Each pick renumbered is recorded as a key move, so a
+ * change that recorded its `ord` before still reads it (planRevert's asRekeyed).
+ */
+function placeRestoredPicks(store: Store, restored: ReadonlyMap<string, string>, change: StoreAgentChange, recordMove: RecordMove): void {
+  const at = change.at, setOrd = store.prepare("UPDATE canvas_picks SET ord=? WHERE workspace_id=:workspace AND canvas_id=? AND item_id=? AND part=?");
+  for (const canvasId of new Set(restored.values())) {
+    const rows = (store.prepare(`SELECT p.item_id, p.part, p.ord, p.created_at, a.after_seq FROM canvas_picks p LEFT JOIN agent_row_arrivals a
+      ON a.workspace_id=p.workspace_id AND a.entity='pick' AND a.row_key=(p.canvas_id || char(0) || p.item_id || char(0) || p.part)
+      WHERE p.workspace_id=:workspace AND p.canvas_id=?`).all(canvasId) as Row[]).map((r) => {
+      const id = `${canvasId}\u0000${str(r.item_id)}\u0000${str(r.part)}`, createdAt = str(r.created_at);
+      return { id, itemId: str(r.item_id), part: str(r.part), ord: Number(r.ord), createdAt, restored: restored.has(id), newer: arrivedAfter(change, r.after_seq, () => at !== undefined && createdAt > at) };
+    });
+    type P = (typeof rows)[number];
+    const byListing = (a: P, b: P) => a.ord - b.ord || (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+    const byPlace = (a: P, b: P) => a.ord - b.ord || (a.restored === b.restored ? 0 : a.restored ? -1 : 1) || byListing(a, b);
+    const late = (r: P) => !r.restored && r.newer, sorted = [...rows].sort(byPlace), newer = sorted.filter(late), out: P[] = [];
+    let next = 0;
+    const flush = (limit: P | null) => { while (next < newer.length && (limit === null || byPlace(newer[next]!, limit) < 0)) out.push(newer[next++]!); };
+    for (const r of sorted) if (!late(r)) { if (!r.restored) flush(r); out.push(r); }
+    flush(null);
+    const listsAs = (a: P, b: P) => a.ord < b.ord || (a.ord === b.ord && a.createdAt < b.createdAt);
+    if (out.every((r, i) => i === 0 || listsAs(out[i - 1]!, r))) continue;
+    out.forEach((r, i) => { if (r.ord !== i) { setOrd.run(i, canvasId, r.itemId, r.part); recordMove("pick", r.id, String(r.ord), String(i)); } });
+  }
+}
+
+/** Gives the kit members and picks an undo put back the arrival records they had when the change began (its `arrivals`). */
+function restoreArrivals(store: Store, change: StoreAgentChange, entity: "membership" | "pick"): void {
+  const set = store.prepare("INSERT INTO agent_row_arrivals (workspace_id, entity, row_key, after_seq) VALUES (:workspace, ?, ?, ?) ON CONFLICT(workspace_id, entity, row_key) DO UPDATE SET after_seq=excluded.after_seq");
+  const drop = store.prepare("DELETE FROM agent_row_arrivals WHERE workspace_id=:workspace AND entity=? AND row_key=?");
+  for (const a of change.arrivals ?? []) {
+    if (a.entity !== entity) continue;
+    const key = a.entity === "pick" ? pickRowKey(a) : membershipRowKey(a);
+    if (a.afterSeq === null) drop.run(entity, key); else set.run(entity, key, a.afterSeq);
   }
 }
 
@@ -668,7 +1096,10 @@ function applyRevert(store: Store, change: StoreAgentChange): UndoCounts {
       if (fields.includes("order") || fields.includes("boardId")) placedSaves.set(s.id, s.boardId);
     } else { insSave.run(s.createdBy, s.id, s.boardId, s.itemId, s.part, s.order, s.note, s.savedAt); placedSaves.set(s.id, s.boardId); }
   }
-  placeRestoredSaves(store, placedSaves, change.at);
+  // Moves later undos recorded for these rows lead off keys the undo has just replaced; the placement records its own.
+  forgetMovesSince(store, "save", [...placedSaves.keys()], change.seq);
+  const recordMove = keyMoveRecorder(store);
+  placeRestoredSaves(store, placedSaves, change, recordMove);
   const insMember = store.prepare("INSERT INTO memberships (workspace_id, created_by, kit_id, item_id, part, role, ord) VALUES (:workspace, ?,?,?,?,?,?)");
   const placedMembers = new Map<string, string>();
   for (const d of memberships) if (d.before) {
@@ -677,13 +1108,21 @@ function applyRevert(store: Store, change: StoreAgentChange): UndoCounts {
     else insMember.run(m.createdBy, m.kitId, m.itemId, m.part, m.role, m.order);
     if (!fields || fields.includes("order")) placedMembers.set(`${m.kitId}\u0000${m.itemId}\u0000${m.part ?? ""}`, m.kitId);
   }
-  placeRestoredMembers(store, placedMembers);
+  forgetMovesSince(store, "membership", [...placedMembers.keys()], change.seq);
+  restoreArrivals(store, change, "membership");
+  placeRestoredMembers(store, placedMembers, change, recordMove);
   const insPick = store.prepare("INSERT INTO canvas_picks (workspace_id, canvas_id, item_id, part, role, ord, created_at) VALUES (:workspace, ?,?,?,?,?,?)");
+  // Picks put back on a canvas, or given back an earlier `ord` there: pick row key -> canvas id, for placeRestoredPicks.
+  const placedPicks = new Map<string, string>();
   for (const d of picks) if (d.before) {
-    const p = d.before;
-    if (d.after) writeFields(store, "canvas_picks", PICK_COLUMNS, editedFields(d, withoutStamp)!, p, "canvas_id=? AND item_id=? AND part=?", [p.canvasId, p.itemId, p.part ?? ""], null);
+    const p = d.before, fields = d.after ? editedFields(d, withoutStamp)! : null;
+    if (fields) writeFields(store, "canvas_picks", PICK_COLUMNS, fields, p, "canvas_id=? AND item_id=? AND part=?", [p.canvasId, p.itemId, p.part ?? ""], null);
     else insPick.run(p.canvasId, p.itemId, p.part ?? "", p.role, p.ord, p.createdAt);
+    if (!fields || fields.includes("ord")) placedPicks.set(pickRowKey(p), p.canvasId);
   }
+  forgetMovesSince(store, "pick", [...placedPicks.keys()], change.seq);
+  restoreArrivals(store, change, "pick");
+  placeRestoredPicks(store, placedPicks, change, recordMove);
   // A merge undo leaves the target board touched now, like any other save change.
   if (change.merge && readBoardRow(store, change.merge.targetId)) store.prepare("UPDATE boards SET updated_at=? WHERE workspace_id=:workspace AND id=?").run(now, change.merge.targetId);
   return { boards: boards.length, items: items.length, saves: saves.length, memberships: memberships.length, picks: picks.length, nodes: 0, chromes: chromes.length };

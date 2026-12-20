@@ -85,6 +85,48 @@ CREATE TABLE IF NOT EXISTS agent_change_marks (
   PRIMARY KEY (workspace_id, run_id, n)
 ) WITHOUT ROWID;
 
+-- A workspace's counter that orders its store changes and the undos that re-key rows (agent-changes.ts).
+CREATE TABLE IF NOT EXISTS agent_change_seq (
+  workspace_id TEXT NOT NULL PRIMARY KEY,
+  n INTEGER NOT NULL
+) WITHOUT ROWID;
+
+-- Order keys an undo moved a save or kit member to, off the key it wrote back (placeRestored in agent-changes.ts),
+-- numbered from agent_change_seq. Undoing a change numbered below seq reads the row at to_key as still at from_key,
+-- but only along an unbroken chain from the row's newest move, so a row restored into a tie is not mistaken for one
+-- changed since; a change made after the move never follows it. Written in the undo's transaction; a person's
+-- reorder of the row, or a new row on its key, deletes the row's moves (order-history.ts).
+CREATE TABLE IF NOT EXISTS agent_undo_key_moves (
+  workspace_id TEXT NOT NULL,
+  entity TEXT NOT NULL,
+  row_key TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  to_key TEXT NOT NULL,
+  from_key TEXT NOT NULL,
+  PRIMARY KEY (workspace_id, entity, row_key, seq)
+) WITHOUT ROWID;
+
+-- When a save or kit member arrived on its board or kit: the workspace's latest change number (agent_change_seq) at
+-- the insert, so a row with after_seq >= a change's seq arrived after that change. Undo places the rows it restores
+-- before those (agent-changes.ts). Rows an undo puts back keep the record of their first arrival.
+CREATE TABLE IF NOT EXISTS agent_row_arrivals (
+  workspace_id TEXT NOT NULL,
+  entity TEXT NOT NULL,
+  row_key TEXT NOT NULL,
+  after_seq INTEGER NOT NULL,
+  PRIMARY KEY (workspace_id, entity, row_key)
+) WITHOUT ROWID;
+
+-- How many times each canvas was put back after a soft delete (Store.restoreCanvas, the only way back). A canvas
+-- deleted when a change committed and deleted now is under that same deletion only while this count is unchanged,
+-- even when a later deletion got the same deleted_at stamp (agent-changes.ts, deletedCanvases).
+CREATE TABLE IF NOT EXISTS canvas_restores (
+  workspace_id TEXT NOT NULL,
+  canvas_id TEXT NOT NULL,
+  n INTEGER NOT NULL,
+  PRIMARY KEY (workspace_id, canvas_id)
+) WITHOUT ROWID;
+
 CREATE TABLE IF NOT EXISTS component_artifacts (
   id TEXT PRIMARY KEY,
   workspace_id TEXT NOT NULL,

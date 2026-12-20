@@ -1,5 +1,5 @@
 import { ComponentArtifactSchema, type ComponentArtifact, type ComponentRuntime } from "@stash/schema";
-import type { Store } from "./store";
+import { StoreAccessError, type Store } from "./store";
 import { nowIso, uid } from "./util";
 
 type Row = Record<string, unknown>;
@@ -153,6 +153,40 @@ export class ComponentStore {
         );
       return next;
     });
+  }
+
+  /**
+   * Writes a component exactly as given: every column, version and both stamps included, and NULL for an absent
+   * propsSchema or defaultProps (so a field the component did not have is absent again). Creates it or overwrites this
+   * workspace's component with that id; for undo, which checks what is there first. An id held by another workspace's
+   * component is refused (404) and nothing is written.
+   */
+  put(input: ComponentArtifact): void {
+    this.store.ensureAgentFirstTables();
+    const a = ComponentArtifactSchema.parse(input);
+    const res = this.store
+      .prepare(
+        `INSERT INTO component_artifacts (
+          id, workspace_id, title, version, runtime, code, css,
+          props_schema_json, default_props_json, source_item_id, interaction_model_json,
+          created_at, updated_at
+        ) VALUES (?, :workspace, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          title = excluded.title, version = excluded.version, runtime = excluded.runtime, code = excluded.code, css = excluded.css,
+          props_schema_json = excluded.props_schema_json, default_props_json = excluded.default_props_json,
+          source_item_id = excluded.source_item_id, interaction_model_json = excluded.interaction_model_json,
+          created_at = excluded.created_at, updated_at = excluded.updated_at
+        WHERE component_artifacts.workspace_id = excluded.workspace_id`,
+      )
+      .run(
+        a.id, a.title, a.version, a.runtime, a.code, a.css ?? "",
+        a.propsSchema !== undefined ? JSON.stringify(a.propsSchema) : null,
+        a.defaultProps !== undefined ? JSON.stringify(a.defaultProps) : null,
+        a.sourceItemId ?? null,
+        a.interactionModel != null ? JSON.stringify(a.interactionModel) : null,
+        a.createdAt, a.updatedAt,
+      );
+    if (Number(res.changes) === 0) throw new StoreAccessError(404);
   }
 
   delete(id: string): boolean {

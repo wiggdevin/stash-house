@@ -12,6 +12,7 @@ import { applyGenerationFollowSchema } from "./generation-follow";
 import { applyGenerationApprovalSchema, hasGenerationApprovalSchema } from "./generation-approval";
 import { ASSISTANT_SCHEMA } from "./assistant";
 import { ensureAgentFirstTables } from "./agent-first-schema";
+import { forgetOrderHistory, noteArrivals } from "./order-history";
 import { neighborIndex, nowIso, strictWorkspace, uid } from "./util";
 
 const ASSISTANT_READY = new WeakSet<DatabaseSync>(), AGENT_FIRST_READY = new WeakSet<DatabaseSync>(), TX_DEPTH = new WeakMap<DatabaseSync, number>();
@@ -39,9 +40,13 @@ export function runInTransaction<T>(db: DatabaseSync, fn: () => T): T {
     if (depth === 0) { for (const p of PENDING_READY.get(db) ?? []) p.ready.add(db); PENDING_READY.delete(db); }
     return out;
   } catch (e) {
-    db.exec(depth === 0 ? "ROLLBACK" : `ROLLBACK TO ${name}; RELEASE ${name}`);
-    const kept = (PENDING_READY.get(db) ?? []).filter((p) => p.depth <= depth);
-    if (kept.length) PENDING_READY.set(db, kept); else PENDING_READY.delete(db);
+    try { db.exec(depth === 0 ? "ROLLBACK" : `ROLLBACK TO ${name}; RELEASE ${name}`); }
+    finally {
+      // Forgotten even when the rollback itself fails: SQLite may already have rolled the whole transaction back on
+      // its own (disk full), and then nothing made in it exists any more.
+      const kept = db.isTransaction ? (PENDING_READY.get(db) ?? []).filter((p) => p.depth <= depth) : [];
+      if (kept.length) PENDING_READY.set(db, kept); else PENDING_READY.delete(db);
+    }
     throw e;
   }
   finally { TX_DEPTH.set(db, depth); }
@@ -61,7 +66,8 @@ export function isStoreAccessError(e: unknown): e is StoreAccessError {
   return !!c && c[STORE_ACCESS_ERROR_BRAND] === true && (c.status === 403 || c.status === 404);
 }
 
-function itemRefs(item: StashItem): (string | undefined)[] {
+/** The item ids an item points at (provenance, kit members, recipe steps and ingredients, related tactics). */
+export function itemRefs(item: StashItem): (string | undefined)[] {
   const refs = [item.provenance.derivedFrom?.itemId, ...(item.provenance.madeFrom?.map((r) => r.itemId) ?? []), ...(item.provenance.generation?.sourceItemIds ?? [])];
   if (item.kind === "design-kit") refs.push(...item.payload.members.map((m) => m.ref.itemId));
   if (item.kind === "recipe") refs.push(...item.payload.steps.flatMap((s) => s.refs.map((r) => r.itemId)), ...(item.payload.ingredients?.map((i) => i.ref?.itemId) ?? []));
@@ -220,6 +226,22 @@ export class Store {
     if (strictWorkspace()) this.assertOwner();
     return Number(this.prepare("UPDATE canvases SET deleted_at=? WHERE workspace_id=:workspace AND id=? AND deleted_at IS NULL").run(nowIso(), id).changes) > 0;
   }
+  /**
+   * Puts a soft-deleted canvas back under its own id, owner only like deleteCanvas. Its document and makes never left
+   * disk, so its content comes back exactly. Sync grants and agent runs the delete ended stay ended. False (nothing
+   * written) unless the canvas is soft-deleted in this workspace. Each restore is counted (canvas_restores), so a later
+   * deletion is never taken for the one before it, even with the same deleted_at stamp.
+   */
+  restoreCanvas(id: string): boolean {
+    this.requireCanvasPhase();
+    if (strictWorkspace()) this.assertOwner();
+    this.ensureAgentFirstTables();
+    return this.transaction(() => {
+      if (!(Number(this.prepare("UPDATE canvases SET deleted_at=NULL WHERE workspace_id=:workspace AND id=? AND deleted_at IS NOT NULL").run(id).changes) > 0)) return false;
+      this.prepare("INSERT INTO canvas_restores (workspace_id, canvas_id, n) VALUES (:workspace, ?, 1) ON CONFLICT(workspace_id, canvas_id) DO UPDATE SET n = n + 1").run(id);
+      return true;
+    });
+  }
   renameCanvas(canvasId: string, title: string): boolean {
     this.requireCanvasPhase();
     const clean = title.trim();
@@ -252,7 +274,9 @@ export class Store {
       if (!this.getBoard(boardId)) throw new Error(`unknown user board ${boardId}`);
       let prev = (this.prepare("SELECT ord FROM saves WHERE workspace_id = :workspace AND board_id = ? ORDER BY ord DESC LIMIT 1").get(boardId) as { ord: string } | undefined)?.ord ?? null;
       const now = nowIso(), insert = this.prepare("INSERT INTO saves (workspace_id, created_by, id, board_id, item_id, part, ord, note, saved_at) VALUES (:workspace, :actor, ?,?,?,?,?,NULL,?) ON CONFLICT DO NOTHING");
-      for (const itemId of itemIds) { const ord = generateKeyBetween(prev, null); if (Number(insert.run(idOf(itemId), boardId, itemId, part, ord, now).changes) > 0) prev = ord; }
+      const added: string[] = [];
+      for (const itemId of itemIds) { const ord = generateKeyBetween(prev, null), id = idOf(itemId); if (Number(insert.run(id, boardId, itemId, part, ord, now).changes) > 0) { prev = ord; added.push(id); } }
+      noteArrivals(this, "save", added);
       this.prepare("UPDATE boards SET updated_at = ? WHERE workspace_id = :workspace AND id = ?").run(now, boardId);
     });
     return this.listSaves(boardId).filter((s) => itemIds.includes(s.itemId) && s.part === part);
@@ -347,13 +371,14 @@ export class Store {
       notAdjMsg: "before and after are not adjacent", emptyMsg: "give before or after: the board has other saves",
     }, (m) => new MoveSaveError(m));
     return this.transaction(() => {
-      const set = this.prepare("UPDATE saves SET ord = ? WHERE workspace_id = :workspace AND id = ?");
+      const set = this.prepare("UPDATE saves SET ord = ? WHERE workspace_id = :workspace AND id = ?"), rewritten = [saveId];
       if (rest.some((s, i) => i > 0 && rest[i - 1]!.order >= s.order)) {
         const keys = generateNKeysBetween(null, null, rest.length);
-        rest = rest.map((s, i) => { set.run(keys[i]!, s.id); return { ...s, order: keys[i]! }; });
+        rest = rest.map((s, i) => { set.run(keys[i]!, s.id); rewritten.push(s.id); return { ...s, order: keys[i]! }; });
       }
       const ord = generateKeyBetween(rest[at - 1]?.order ?? null, rest[at]?.order ?? null);
       set.run(ord, saveId);
+      forgetOrderHistory(this, "save", rewritten);
       return ord;
     });
   }
@@ -404,7 +429,9 @@ export class Store {
       this.assertItemReference(m.kitId); this.assertItemReference(m.itemId);
       const last = this.prepare("SELECT ord FROM memberships WHERE workspace_id = :workspace AND kit_id = ? ORDER BY ord DESC LIMIT 1").get(m.kitId) as { ord: string } | undefined;
       const order = generateKeyBetween(last?.ord ?? null, null);
+      const held = this.prepare("SELECT 1 FROM memberships WHERE workspace_id = :workspace AND kit_id = ? AND item_id = ? AND ifnull(part,'') = ?").get(m.kitId, m.itemId, m.part ?? "");
       this.prepare("INSERT INTO memberships (workspace_id, created_by, kit_id, item_id, part, role, ord) VALUES (:workspace, :actor, ?,?,?,?,?) ON CONFLICT DO UPDATE SET role = excluded.role").run(m.kitId, m.itemId, m.part, m.role, order);
+      if (!held) noteArrivals(this, "membership", [`${m.kitId}\u0000${m.itemId}\u0000${m.part ?? ""}`]);
       return { ...m, order };
     });
   }
