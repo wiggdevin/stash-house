@@ -7,7 +7,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import {
   isPid, PS_MAX_BUFFER, PS_TIMEOUT_MS, psOptions, psWith, recordOf, startOf, startSource, startValue, type IdentitySystem, type PsOptions,
 } from "./fake-cli/lane8-identity.mjs";
@@ -16,8 +16,10 @@ import {
   STOP_AFTER_KILL_MS, STOP_GRACE_MS, STOP_SLACK_MS, stopBudget, writeScript, type ProcessIdentity, type ScriptFiles,
 } from "./harness";
 
-const dir = mkdtempSync(join(tmpdir(), "stash-lane8-identity-"));
-afterAll(() => rmSync(dir, { recursive: true, force: true }));
+// Made by the suite's own hook, so a run that filters out every test here leaves no directory behind.
+let dir = "";
+beforeAll(() => { dir = mkdtempSync(join(tmpdir(), "stash-lane8-identity-")); });
+afterAll(() => { if (dir) rmSync(dir, { recursive: true, force: true }); });
 
 let kill: MockInstance<typeof process.kill>;
 beforeEach(() => {
