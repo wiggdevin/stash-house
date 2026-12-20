@@ -4,7 +4,7 @@ import type { Doc } from "yjs";
 import { ToolError } from "../errors";
 import { untrusted } from "../untrusted";
 import type { ToolContext, ToolHandlers } from "../tools";
-import { apiFetch, call, editRefusal, flushOk, freeSpotRight, needCanvas, origin, post, refundMakerBudget, takeMakerBudget } from "./http";
+import { apiFetch, call, editRefusal, flushOk, freeSpotRight, needCanvas, origin, post, refundMakerBudget, retake, takeMakerBudget } from "./http";
 
 type Names = "make_storyboard";
 function shotRow(doc: Doc, n: number, w: number, h: number): { x: number; y: number }[] {
@@ -40,7 +40,8 @@ const makeFields = (f: FrameNode): FrameMakeFields => ({ makeId: f.makeId, page:
 
 export const handlers: Pick<ToolHandlers, Names> = {
   async make_storyboard(ctx, input) {
-    const { doc, canvasId } = needCanvas(ctx), preset = framePreset(input.presetId);
+    const { doc: start, canvasId } = needCanvas(ctx), preset = framePreset(input.presetId);
+    let doc = start;
     if (!preset || preset.makeType !== "storyboard" || !(STORYBOARD_PRESET_IDS as readonly string[]).includes(preset.id)) throw new ToolError("use sb-wide, sb-scope, sb-vertical or sb-square");
     const shots = input.shots, named = input.frameId !== undefined, sel = ctx.config.context.selectedNodeIds;
     const candidate = input.frameId ?? (sel.length === 1 && getFrame(doc, sel[0]!)?.makeType === "storyboard" ? sel[0] : undefined);
@@ -66,6 +67,8 @@ export const handlers: Pick<ToolHandlers, Names> = {
         catch (e) { if (!(e instanceof ToolError)) throw e; got = e.message; }
         if (typeof got === "string") { skip(got); takeMakerBudget(ctx, "nodes"); taken++; } else kept = got;
       }
+      // each write goes to the copy current at that moment: a refused write elsewhere can reload it while this waits
+      doc = await retake(ctx, doc, reuse ? [(reuse as FrameNode).id] : []);
     } catch (e) { refundMakerBudget(ctx, "nodes", taken); throw e; }
 
     const o = origin(ctx), shotOne: FrameNode | null = reuse, w = shotOne ? shotOne.width : preset.width, h = shotOne ? shotOne.height : preset.height, presetId = shotOne ? shotOne.presetId : preset.id;
@@ -82,6 +85,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
       let make: Make, at: { x: number; y: number }[];
       if (shotOne) {
         make = kept ?? (await mint(shotOne.id));
+        doc = await retake(ctx, doc, [shotOne.id]);
         const now = getFrame(doc, shotOne.id);
         const why = shotOneRefusal(ctx, doc, shotOne.id)
           ?? (now!.makeId !== shotOne.makeId && now!.makeId !== make.id ? "its make changed" : now!.width !== w || now!.height !== h ? "it was resized" : now!.presetId !== shotOne.presetId ? "its preset changed" : null)
@@ -92,6 +96,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
         at = shotRow(doc, shots.length, w, h);
         frameMade(createFrame(doc, { makeType: "storyboard", presetId, x: at[0]!.x, y: at[0]!.y, name: input.title.slice(0, 200), background: STORYBOARD_FILL }, o));
         make = await mint(newFrames[0]!);
+        doc = await retake(ctx, doc, [newFrames[0]!]);
         setFrameMake(doc, newFrames[0]!, make.id, o);
       }
       doc.transact(() => {
@@ -118,11 +123,12 @@ export const handlers: Pick<ToolHandlers, Names> = {
         totalS: Math.round(totalS * 100) / 100, ...(note ? { note } : {}),
       });
     } catch (e) {
-      const left = rollBack(doc, o, { newFrames, created, reusedId: shotOne?.id ?? null, wrote, prev }), synced = await flushOk(ctx, doc);
+      // undone on the copy current now: what a reloaded copy lacks is not on the canvas
+      const now = needCanvas(ctx).doc, left = rollBack(now, o, { newFrames, created, reusedId: shotOne?.id ?? null, wrote, prev }), synced = await flushOk(ctx, now);
       if (!left.length && synced) refundMakerBudget(ctx, "nodes", taken);
       const mk = madeMake as string | null;
       if (mk) {
-        const linked = makeFrames(doc, mk).map((x) => x.id);
+        const linked = makeFrames(now, mk).map((x) => x.id);
         if (!synced) left.push(`make ${mk} was kept: the sync did not answer, so the frames that link it are not known`);
         else if (linked.length) left.push(`make ${mk} was kept: frame ${linked.join(", ")} still links it`);
         else {

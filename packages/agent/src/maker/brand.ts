@@ -1,27 +1,34 @@
-import { applySlotPlan, createFrame, removeOwnNodes, setFrameMake, type OpOrigin } from "@stash/doc";
+import { applySlotPlan, createFrame, getFrame, removeOwnNodes, setFrameMake, type OpOrigin } from "@stash/doc";
 import { AdComposeResponseSchema, BrandKitDeriveResponseSchema, BrandKitWriteResponseSchema, MakeResponseSchema, framePreset, type MakeType, type NodePlan } from "@stash/schema";
 import type { Doc } from "yjs";
 import { ToolError } from "../errors";
 import { untrusted } from "../untrusted";
 import type { ToolContext, ToolHandlers } from "../tools";
-import { call, freeSpotRight, needCanvas, origin, post, takeMakerBudget } from "./http";
+import { call, freeSpotRight, needCanvas, origin, post, retake, takeMakerBudget } from "./http";
 
 type Names = "make_brand_kit" | "compose_ad";
 const FRAME_GAP = 160;
 const postBrand = (ctx: ToolContext, path: string, body: unknown) => call(ctx, path, post(body), (m) => `${m}; the maker is not available on this build`);
 export const applyPlan = (doc: Doc, frameId: string, prefix: "brand." | "ad.", background: string, plan: readonly NodePlan[], o: OpOrigin): string[] =>
   applySlotPlan(doc, frameId, prefix, background, plan, o).ids;
+/**
+ * Makes the frame and its make, then runs `fn`. A write after an await goes to the copy current then (retake): `fn`
+ * gets the copy its frame is on, and takes it again after its own awaits. Undoing works on the copy current at the end.
+ */
 async function withNewMakeFrame<T>(ctx: ToolContext, makeType: MakeType, presetId: string, title: string, fn: (a: { doc: Doc; frameId: string; makeId: string }) => Promise<T>): Promise<T> {
-  const { doc, canvasId } = needCanvas(ctx), preset = framePreset(presetId)!, o = origin(ctx), at = freeSpotRight(doc, preset.width, preset.height, FRAME_GAP, FRAME_GAP);
+  const { doc: first, canvasId } = needCanvas(ctx), preset = framePreset(presetId)!, o = origin(ctx), at = freeSpotRight(first, preset.width, preset.height, FRAME_GAP, FRAME_GAP);
   takeMakerBudget(ctx, "nodes", 1);
-  const frameId = createFrame(doc, { makeType, presetId, x: at.x, y: at.y, name: title.slice(0, 200) }, o);
-  let makeId: string;
+  const frameId = createFrame(first, { makeType, presetId, x: at.x, y: at.y, name: title.slice(0, 200) }, o);
+  // a frame missing from a copy the peer reloaded since `from` is not on the canvas, so there is nothing to undo
+  const undo = (from: Doc) => { const now = needCanvas(ctx).doc; return (now !== from && !getFrame(now, frameId)) || removeOwnNodes(now, [frameId], o).removed.includes(frameId); };
+  let makeId: string, doc = first;
   try {
     makeId = MakeResponseSchema.parse(await postBrand(ctx, "/makes", { canvasId, frameId, makeType, title: title.slice(0, 200) })).make.id;
+    doc = await retake(ctx, doc, [frameId]);
     setFrameMake(doc, frameId, makeId, o);
-  } catch (e) { removeOwnNodes(doc, [frameId], o); throw e; }
+  } catch (e) { undo(doc); throw e; }
   try { return await fn({ doc, frameId, makeId }); } catch (e) {
-    const gone = removeOwnNodes(doc, [frameId], o).removed.includes(frameId);
+    const gone = undo(doc);
     throw new ToolError(`${e instanceof ToolError ? e.message : "tool failed"}. make ${makeId} was kept ${gone ? "with no frame linking it" : `and frame ${frameId} still links it`}.`, { cause: e });
   }
 }
@@ -30,6 +37,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
   make_brand_kit: (ctx, input) => withNewMakeFrame(ctx, "brand-kit", "brand-page", input.name, async ({ doc, frameId, makeId }) => {
     const derived = BrandKitDeriveResponseSchema.parse(await postBrand(ctx, `/makes/${makeId}/brand-kit`, { action: "derive", name: input.name, sourceItemIds: input.sourceItemIds ?? [], boardId: input.boardId, palette: input.palette, fontItemIds: input.fontItemIds }));
     takeMakerBudget(ctx, "nodes", derived.plan.length);
+    doc = await retake(ctx, doc, [frameId]);
     const ids = applyPlan(doc, frameId, "brand.", derived.spec.palette.find((s) => s.role === "background")?.hex ?? "#ffffff", derived.plan, origin(ctx));
     const written = BrandKitWriteResponseSchema.parse(await postBrand(ctx, `/makes/${makeId}/brand-kit`, { action: "write", spec: derived.spec, expectRev: derived.rev }));
     await ctx.flush?.(doc);
@@ -47,6 +55,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
       const { presetId: _p, ...rest } = input;
       const composed = AdComposeResponseSchema.parse(await postBrand(ctx, `/makes/${makeId}/brand-kit`, { action: "compose-ad", width: preset.width, height: preset.height, ...rest }));
       takeMakerBudget(ctx, "nodes", composed.plan.length);
+      doc = await retake(ctx, doc, [frameId]);
       const ids = applyPlan(doc, frameId, "ad.", composed.spec.colors.background, composed.plan, origin(ctx));
       await ctx.flush?.(doc);
       return untrusted({ frameId, makeId, nodes: ids.length, templateId: composed.spec.templateId, colors: composed.spec.colors, font: composed.spec.font, madeFrom: composed.madeFrom, notes: composed.notes });

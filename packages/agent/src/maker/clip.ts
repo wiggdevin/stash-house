@@ -1,9 +1,9 @@
-import { addLayer, createFrame, findFreeCentre, PLACEMENT_GAP, removeOwnNodes, setFrameMake } from "@stash/doc";
+import { addLayer, createFrame, findFreeCentre, getFrame, PLACEMENT_GAP, removeOwnNodes, setFrameMake } from "@stash/doc";
 import { ClipTimelineSchema, clipLayout, framePreset, type ApplyRecipeResponse, type ClipStateResponse, type Make, type MediaRef, type RenderStateResponse } from "@stash/schema";
 import { ToolError } from "../errors";
 import { untrusted } from "../untrusted";
 import type { ToolContext, ToolHandlers } from "../tools";
-import { call, editRefusal, flushOk, jsonInit, needCanvas, origin, pollRender, post, refundMakerBudget, takeMakerBudget } from "./http";
+import { call, editRefusal, flushOk, jsonInit, needCanvas, origin, pollRender, post, refundMakerBudget, retake, takeMakerBudget } from "./http";
 
 type Names = "make_clip" | "render_clip" | "apply_recipe";
 type Json = Record<string, any>;
@@ -30,7 +30,7 @@ const leftRunning = new WeakMap<object, Map<string, string>>();
 
 export const handlers: Pick<ToolHandlers, Names> = {
   async make_clip(ctx, input) {
-    const { doc, canvasId } = needCanvas(ctx), preset = framePreset(input.presetId);
+    const { canvasId } = needCanvas(ctx), preset = framePreset(input.presetId);
     if (!preset || preset.makeType !== "clip") throw new ToolError("use clip-wide, clip-vertical or clip-square");
     const parsed = ClipTimelineSchema.safeParse({
       width: preset.width, height: preset.height, fps: 30, background: "#0e0e0e",
@@ -39,6 +39,8 @@ export const handlers: Pick<ToolHandlers, Names> = {
     });
     if (!parsed.success) throw new ToolError(`the timeline is not valid: ${parsed.error.issues[0]?.message ?? "bad input"}`);
     const timeline = parsed.data, title = input.title ?? "Clip", first = await call<{ item: Json }>(ctx, `/items/${encodeURIComponent(timeline.segments[0]!.itemId)}`).catch(() => null);
+    // each write goes to the copy current at that moment: a refused write elsewhere can reload it while this waits
+    let doc = await retake(ctx, needCanvas(ctx).doc, []);
     takeMakerBudget(ctx, "nodes", 2);
     const at = findFreeCentre(doc, { near: { x: 0, y: 0 }, width: preset.width, height: preset.height, gap: PLACEMENT_GAP });
     const frameId = createFrame(doc, { makeType: "clip", presetId: preset.id, name: title, x: at.x, y: at.y }, origin(ctx));
@@ -46,13 +48,16 @@ export const handlers: Pick<ToolHandlers, Names> = {
     try {
       const { make } = await call<{ make: Make }>(ctx, "/makes", post({ canvasId, frameId, makeType: "clip", title }));
       makeId = make.id;
+      doc = await retake(ctx, doc, [frameId]);
       setFrameMake(doc, frameId, make.id, origin(ctx));
       const state = await call<ClipStateResponse>(ctx, `/makes/${make.id}/clip`, jsonInit("PUT", { rev: make.rev, timeline })), poster = first ? posterOf(first.item) : null;
+      doc = await retake(ctx, doc, [frameId]);
       if (poster) addLayer(doc, { frameId, width: preset.width, height: preset.height, itemId: timeline.segments[0]!.itemId, itemKind: poster.kind as never, part: null, media: poster.ref, mediaKind: "image", item: first!.item as never, fit: "cover", role: "background", name: "Clip poster" }, origin(ctx));
       await ctx.flush?.(doc);
       return untrusted({ ...timelineOut(state), next: "Call render_clip with this makeId to make the MP4." });
     } catch (e) {
-      const gone = removeOwnNodes(doc, [frameId], origin(ctx)).removed.includes(frameId), synced = await flushOk(ctx, doc);
+      // undone on the copy current now: a frame missing from a reloaded copy is not on the canvas
+      const now = needCanvas(ctx).doc, gone = (now !== doc && !getFrame(now, frameId)) || removeOwnNodes(now, [frameId], origin(ctx)).removed.includes(frameId), synced = await flushOk(ctx, now);
       if (gone && synced) refundMakerBudget(ctx, "nodes", 2);
       if (synced && makeId) await ctx.api(`/makes/${encodeURIComponent(makeId)}`, { method: "DELETE" }).catch(() => undefined);
       throw e;

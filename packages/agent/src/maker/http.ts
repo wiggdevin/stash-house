@@ -1,4 +1,4 @@
-import { agentEditRefusal, findFreeCentre, obstacles, PLACEMENT_GAP, type OpOrigin } from "@stash/doc";
+import { agentEditRefusal, findFreeCentre, getFrame, obstacles, PLACEMENT_GAP, type OpOrigin } from "@stash/doc";
 import { isRenderActive, MAKER_RUN_CAPS, mediaUrl, type MediaRef, type RenderStateResponse } from "@stash/schema";
 import type { Doc } from "yjs";
 import { ToolError } from "../errors";
@@ -26,6 +26,20 @@ export const flushed = async <T>(ctx: ToolContext, out: T, written?: Doc): Promi
 export function needCanvas(ctx: ToolContext, msg = "this tool works only in a canvas conversation"): { doc: Doc; canvasId: string } {
   if (ctx.config.scope.type !== "canvas" || !ctx.canvas) throw new ToolError(msg);
   return { doc: ctx.canvas, canvasId: ctx.config.scope.canvasId };
+}
+/**
+ * The canvas copy a call writes to after it waited (on the web API, say). Another call's refused write can make the
+ * peer reload its copy meanwhile, and a write to the dropped copy never reaches the canvas (peer.ts), so the call takes
+ * the current copy (ready()) and goes on there, but only if that copy holds `frameIds`, the frames the call made or works
+ * on from before it waited: a reloaded copy came from the sync server, so a frame missing there is not on the canvas.
+ */
+export async function retake(ctx: ToolContext, doc: Doc, frameIds: readonly string[]): Promise<Doc> {
+  await ctx.ready?.();
+  const now = needCanvas(ctx).doc;
+  if (now === doc) return doc;
+  const missing = frameIds.filter((id) => !getFrame(now, id));
+  if (missing.length) throw new ToolError(`the canvas was reloaded while this call waited (a change was refused), and frame ${missing.join(", ")} is not on it`);
+  return now;
 }
 export function editRefusal(ctx: ToolContext, doc: Doc, id: string, grants?: { grantFrameIds?: readonly string[] }): string | null {
   return agentEditRefusal(doc, id, origin(ctx), ctx.config.context.selectedNodeIds, {

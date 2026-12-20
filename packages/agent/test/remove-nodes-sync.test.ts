@@ -1,5 +1,5 @@
 import { HocuspocusProvider, MessageType } from "@hocuspocus/provider";
-import { addCard, agentPlaceItem, cardView, createCanvasDoc, get, getCard, listItemNodes, LOCAL, moveBy, remove, removeCardRow, restoreRemovedNodes, setCardRow } from "@stash/doc";
+import { addCard, agentPlaceItem, cardView, createCanvasDoc, get, getCard, getFrame, listItemNodes, LOCAL, moveBy, remove, removeCardRow, restoreRemovedNodes, setCardRow } from "@stash/doc";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -657,6 +657,50 @@ it("a removal that waits behind one the server refuses removes from the reloaded
     await until(() => !env.stored().includes(b) && !ids(env.browser).includes(b), "b's removal on the server");
     expect(env.storedDoc((d) => leftOf(d, a))).toBe(100);
     expect(undoReceipt(env, route.kept)).toEqual({ restored: [b], notApplied: [a] });
+  });
+}, 30_000);
+
+it("a clip whose make arrives after another call's refused removal reloaded the canvas links its frame on the reloaded copy: the make it reports is on the server", async () => {
+  await withSync("clip-over-reload", async (env) => {
+    const peer = await env.agent(), MAKE = "m_" + "c".repeat(32), route = undoRoute("clip-over-reload");
+    let frameId: string | null = null, answer = () => {};
+    const answered = new Promise<void>((r) => { answer = r; });
+    const ctx = env.ctxFor(peer, async (path, init) => {
+      const method = init?.method ?? "GET", body = init?.body ? JSON.parse(String(init.body)) : null;
+      if (method === "POST" && path === "/makes") {
+        frameId = body.frameId;
+        await answered; // the web API answers only after the reload
+        return jsonRes(201, { make: { id: MAKE, rev: 0, canvasId: "clip-over-reload", frameId, makeType: "clip", title: body.title } });
+      }
+      if (method === "PUT" && path === `/makes/${MAKE}/clip`) return jsonRes(200, { make: { id: MAKE, rev: 1, canvasId: "clip-over-reload", frameId, makeType: "clip", title: "Clip" }, timeline: body.timeline, sources: {}, problems: [], job: null, output: null });
+      if (method === "DELETE") return jsonRes(200, {});
+      return route.api(path, init);
+    });
+    const panelId = await directTarget(env, peer, ctx, "panel"), x0 = leftOf(peer.doc, panelId)!;
+    await until(() => leftOf(env.browser, panelId) === x0, "the panel in the browser");
+
+    // the clip makes its frame and waits on the web API for its make
+    const clip = H.make_clip(ctx, { presetId: "clip-wide", title: "Clip", segments: [{ itemId: "syn-clip", durationS: 2 }] } as never);
+    await until(() => frameId !== null && env.storedDoc((d) => getFrame(d, frameId!)) !== undefined, "the clip's frame on the server");
+
+    // meanwhile the person moves the panel, and the agent's stale removal of it is refused: the peer reloads the canvas
+    const release = holdIncoming(peer);
+    moveBy(env.browser, [panelId], MOVE, 0, LOCAL);
+    await until(() => env.storedDoc((d) => leftOf(d, panelId)) === x0 + MOVE, "the person's move on the server");
+    const stale = peer.doc, removing = removeDirect(ctx, "panel", panelId);
+    await pause(300);
+    release();
+    await expect(removing).rejects.toThrow(REFUSED_DIRECT);
+    expect(ctx.canvas).not.toBe(stale);
+
+    answer();
+    const out = parseUntrusted(await clip);
+    expect(out).toMatchObject({ makeId: MAKE, frameId });
+    expect(getFrame(ctx.canvas!, frameId!)?.makeId).toBe(MAKE);
+    // reported, so on the server (confirmed before the tool answered) and, through it, in the person's browser
+    expect(env.storedDoc((d) => getFrame(d, frameId!)?.makeId)).toBe(MAKE);
+    await until(() => getFrame(env.browser, frameId!)?.makeId === MAKE, "the frame's make in the browser");
+    expect(ctx.budget.maker?.nodes).toBe(2);
   });
 }, 30_000);
 

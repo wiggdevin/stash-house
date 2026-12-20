@@ -4,7 +4,7 @@ import type { Doc } from "yjs";
 import { ToolError } from "../errors";
 import { untrusted } from "../untrusted";
 import type { ToolContext, ToolHandlers } from "../tools";
-import { call, editRefusal, needCanvas, origin, pollRender } from "./http";
+import { call, editRefusal, needCanvas, origin, pollRender, retake } from "./http";
 import { ensureMake } from "./library";
 
 type Names = "animate_nodes" | "render_motion";
@@ -50,8 +50,10 @@ export const handlers: Pick<ToolHandlers, Names> = {
       preCap: (capped) => { if (!frame.makeId) throw capped; },
       resolve: async (capped) => {
         const make = capped ? { id: frame.makeId! } : await ensureMake(ctx, canvasId, { id: frame.id, name: frame.name || "Motion", makeType: "motion", makeId: frame.makeId ?? null });
-        if (make.id !== frame.makeId) setFrameMake(doc, frame.id, make.id, origin(ctx));
-        await ctx.flush?.(doc);
+        // written to the copy current now: a refused write elsewhere can reload it while this waits
+        const now = await retake(ctx, doc, [frame.id]);
+        if (make.id !== frame.makeId) setFrameMake(now, frame.id, make.id, origin(ctx));
+        await ctx.flush?.(now);
         const path = `/makes/${encodeURIComponent(make.id)}/motion/render`;
         return { makeId: make.id, path, current: await call<RenderState>(ctx, path, undefined, on501) };
       },
