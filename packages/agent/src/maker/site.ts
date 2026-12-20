@@ -30,6 +30,8 @@ class SiteRefusal extends ToolError {
 }
 class LinkTaken extends Error { constructor(readonly makeId: string) { super("link taken"); } }
 class LinkTooLarge extends Error {}
+/** The frame a build is for became a page view of a site while the call waited, so it takes no site link. */
+class BecamePageView extends ToolError {}
 const probeLink = (ctx: ToolContext, doc: Doc, frameId: string, makeId: string) =>
   runWithCanvasCap(ctx, doc, (t) => { if (t !== doc) setFrameMake(t, frameId, makeId, origin(ctx)); });
 const canvasOf = (ctx: ToolContext) => needCanvas(ctx, "site tools work only in a canvas chat");
@@ -210,7 +212,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
       await take();
       const now = getFrame(doc, frame!.id);
       if (!now) throw new Error("gone");
-      if (isSitePageView(now)) throw new ToolError(`the site was built (make ${makeId}) but frame ${frame!.id} became a page view meanwhile; ${sitePageViewRefusal(now)}`);
+      if (isSitePageView(now)) throw new BecamePageView(`the site was built (make ${makeId}) but frame ${frame!.id} became a page view meanwhile; ${sitePageViewRefusal(now)}`);
       if (now.makeId === makeId) return;
       if (now.makeId) throw new LinkTaken(now.makeId);
       try { runWithCanvasCap(ctx, doc, (t) => setFrameMake(t, frame!.id, makeId, origin(ctx))); } catch (e) { throw e instanceof ToolError ? new LinkTooLarge(e.message) : e; }
@@ -233,10 +235,26 @@ export const handlers: Pick<ToolHandlers, Names> = {
     if (now.makeId !== makeId) {
       try { probeLink(ctx, doc, frame.id, makeId); } catch (e) { return fail(e instanceof ToolError ? new ToolError(`${e.message}. Nothing was built`) : e); }
     }
+    // A build whose answer is lost (the web API went away, or sent something unreadable) may have run: the frame is
+    // linked as for a build that ran, and the error names the make, the frame, what the frame links now, and that the
+    // build's outcome is unknown, so the next step reads the site before it builds again.
+    const unknownBuild = async (e: unknown): Promise<ToolError> => {
+      const f = frame!.id, at = expectRev ?? 0, why = (x: unknown) => (x instanceof Error ? x.message : String(x));
+      let state: string, linked = false;
+      try { await link(); state = `frame ${f} links make ${makeId}`; linked = true; } catch (l) {
+        state = l instanceof LinkTaken ? `frame ${f} links make ${l.makeId} now, which it keeps, so it does not link make ${makeId}`
+          : l instanceof LinkTooLarge ? `frame ${f} does not link make ${makeId}: the link would pass the canvas size limit`
+          : l instanceof CanvasWriteRefused ? `frame ${f} does not link make ${makeId}: the sync server refused the link (${l.message})`
+          : l instanceof BecamePageView ? `frame ${f} became a page view of a site meanwhile, so it does not link make ${makeId}`
+          : l instanceof Error && l.message === "gone" ? `frame ${f} is gone from the canvas, so it does not link make ${makeId}`
+          : `whether frame ${f} links make ${makeId} is unknown (${why(l)})`;
+      }
+      return new ToolError(`the build of make ${makeId} at rev ${at} got no answer (${why(e)}), so whether the site was built is unknown; ${state}. Read the site${linked ? ` (read_site on frame ${f})` : ""} before building again: a rev above ${at} means a build ran`, { cause: e });
+    };
     let out;
     try { out = await api(ctx, `/makes/${makeId}/site/build`, SiteWriteResponseSchema, { source: "spec", spec, ...(expectRev === undefined ? {} : { expectRev }) }); }
     catch (e) {
-      if (!(e instanceof SiteRefusal)) { await link().catch(() => undefined); throw e; }
+      if (!(e instanceof SiteRefusal)) throw await unknownBuild(e);
       if (e.code === "source_not_found" && e.message.includes("not allowed:"))
         return fail(new ToolError(e.message + ". The selection was fixed when the message was sent. Media can also come from this run's library search or generated results. Ask the person to select the item and send again, or build without it and say so."));
       return fail(e);

@@ -390,3 +390,22 @@ describe("build_site and a frame relinked while it waits", () => {
     expect([getFrame(doc, frame)?.makeId, c.ctx.budget.maker?.siteBuilds ?? 0]).toEqual([OTHER, 0]);
   });
 });
+
+// The #4 review of 8b00c76: a build whose answer is lost may have run. The error names the make, the frame, what the
+// frame links now and that the build's outcome is unknown, so the next step reads the site before it builds again.
+describe("build_site whose build answer is lost", () => {
+  const OTHER = "m_" + "c".repeat(32), lost = () => { throw new Error("connection reset"); };
+  const unknown = (frame: string, state: string, read = "") => `the build of make ${MAKE} at rev 0 got no answer (the Stash House web API is not reachable), so whether the site was built is unknown; ${state}. Read the site${read} before building again: a rev above 0 means a build ran`;
+  it.each([
+    ["links the frame to the make, as for a build that ran", (_d: Doc, _f: string) => {}, (f: string) => [`frame ${f} links make ${MAKE}`, ` (read_site on frame ${f})`], MAKE],
+    ["keeps another make a person linked meanwhile", (d: Doc, f: string) => setFrameMake(d, f, OTHER, LOCAL), (f: string) => [`frame ${f} links make ${OTHER} now, which it keeps, so it does not link make ${MAKE}`, ""], OTHER],
+    ["says the frame is gone when a person removed it", (d: Doc, f: string) => remove(d, [f], LOCAL), (f: string) => [`frame ${f} is gone from the canvas, so it does not link make ${MAKE}`, ""], undefined],
+  ] as const)("%s", async (_name, meanwhile, says, links) => {
+    const { doc, frame } = makeSiteFrame(createCanvasDoc(), null, "Drop", AGENT);
+    const c = siteCall(doc, frame, { "POST /makes": () => [201, { make: siteMake(frame) }], [`POST /makes/${MAKE}/site/build`]: () => { meanwhile(doc, frame); return lost(); } });
+    const err = await site.build_site(c.ctx, { frameId: frame, title: "Drop", pages } as never).then(() => null, (e: Error) => e);
+    const [state, read] = says(frame);
+    expect(err?.message).toBe(unknown(frame, state!, read));
+    expect(getFrame(doc, frame)?.makeId).toBe(links);
+  });
+});
