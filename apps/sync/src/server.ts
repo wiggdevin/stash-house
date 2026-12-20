@@ -572,7 +572,12 @@ function shownBy(decoded: Decoded, into: Clocks = new Map()): Clocks {
   for (const [client, ranges] of decoded.ds.clients) for (const r of ranges) raise(into, client, r.clock + r.len);
   return into;
 }
-/** The canvas entries of `doc` that hold a live value past `known`: a change the writer had not seen, as far as is known. */
+/** The values of a node or group that decide which members a group has and the space each takes (group-bounds.ts). */
+const GEOMETRY = new Set(["left", "top", "width", "height", "scaleX", "scaleY", "parentId", "type", "detachedFrom", "autoFitEnabled", "locked"]);
+/**
+ * The canvas entries of `doc` made, or given a GEOMETRY value, past `known`: a change to a group's fit that the writer
+ * had not seen, as far as the server knows.
+ */
 function unseenEntries(doc: Y.Doc, known: Clocks): Set<string> {
   const out = new Set<string>();
   for (const [client, structs] of doc.store.clients) {
@@ -581,7 +586,7 @@ function unseenEntries(doc: Y.Doc, known: Clocks): Set<string> {
       const s = structs[i]!;
       if (s.id.clock + s.length <= clock) break;
       const at = s instanceof Y.Item && !s.deleted ? placeOf(doc, s) : null;
-      if (at) out.add(entryOf(at));
+      if (at && (at.path.length === 0 || (at.path.length === 1 && GEOMETRY.has(at.path[0]!)))) out.add(entryOf(at));
     }
   }
   return out;
