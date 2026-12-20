@@ -203,7 +203,7 @@ function run(kind: "picks" | "saves", seed: number, steps: number): void {
       // The undo of a run: its last changes newest first, all or nothing; a person adds rows; the compensation
       // replays the put-backs oldest change first, all or nothing, and must succeed.
       const k = 1 + Math.floor(r() * Math.min(3, live.length)), chain = live.slice(-k).reverse();
-      const was = g.order(), before = checks(live), putBacks: StoreAgentChange[] = [];
+      const was = g.order(), before = checks(live), putBacks: StoreAgentChange[] = [], snap = snapshot(s);
       const refused = guarded(() => s.transaction(() => { for (const x of chain) putBacks.push(revertAgentChangeWithPutBack(s, x.change).putBack); }));
       if (refused) { log.push(`undo run c${chain.map((x) => x.n)}: refused ${codes(refused)}`); continue; }
       noTies();
@@ -218,6 +218,7 @@ function run(kind: "picks" | "saves", seed: number, steps: number): void {
       expectSame(was, now.filter((id) => was.includes(id)), "the rows that were there before the undo are in another order");
       expectSame(added, now.filter((id) => added.includes(id)), "the rows the person added are in another order");
       expectSame(before, checks(live), "a change checks differently after its run's undo was put back");
+      if (!added.length) expectSame(snap, snapshot(s), "a run's undo put back with nothing in between changed rows or order history");
     } else if (pending.length) {
       // A put-back replayed later; sometimes through its own put-back, which is applied at once to check it is exact.
       const p = pending[Math.floor(r() * pending.length)]!, was = snapshot(s), before = checks(live), inverse = r() < 0.4;

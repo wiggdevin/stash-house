@@ -18,6 +18,7 @@ const everything = (s: FixtureStore) => ({
   ...orderHistory(s),
   saves: s.db.prepare("SELECT * FROM saves ORDER BY id").all(),
   picks: s.db.prepare("SELECT * FROM canvas_picks ORDER BY canvas_id, item_id, part").all(),
+  memberships: s.db.prepare("SELECT * FROM memberships ORDER BY kit_id, item_id, part").all(),
   items: s.db.prepare("SELECT id, json FROM items ORDER BY id").all(),
   favorites: s.db.prepare("SELECT * FROM favorites ORDER BY user_id, item_id").all(),
 });
@@ -35,6 +36,8 @@ describe("put-backs replayed in a chain", () => {
     const { saves: [b], change: c1 } = addSavesWithChange(s, board.id, ["lib_01"]);
     const c2 = moveSaveWithChange(s, b!.id, null, a!.id).change;
     expect(ids()).toEqual([b!.id, a!.id]);
+    const movesOfB = () => s.db.prepare("SELECT seq, from_key, to_key FROM agent_undo_key_moves WHERE entity='save' AND row_key=? ORDER BY seq").all(b!.id);
+    const bHad = movesOfB();
     // The undo of the run, newest change first, keeping each put-back; the compensation replays them oldest change first.
     const p2 = revertAgentChangeWithPutBack(s, c2).putBack, p1 = revertAgentChangeWithPutBack(s, c1).putBack;
     const [x] = s.addSaves(board.id, ["lib_02"]);
@@ -42,6 +45,9 @@ describe("put-backs replayed in a chain", () => {
     s.transaction(() => { revertAgentChange(s, p1); revertAgentChange(s, p2); });
     expect(ids()).toEqual([b!.id, a!.id, x!.id]);
     expect(new Set(keys()).size).toBe(3);
+    // Replaying the add moved B off X's key; replaying the move wrote B's key back, so that move, which led off a key
+    // B no longer has, is gone and B's history is what it was before the undo.
+    expect(movesOfB()).toEqual(bHad);
     expect([checkAgentChangeRevert(s, c2), checkAgentChangeRevert(s, c1)]).toEqual([[], []]);
     revertAgentChange(s, c2);
     revertAgentChange(s, c1);
@@ -115,9 +121,28 @@ describe("a put-back's order history is checked before it is given back", () => 
     revertAgentChange(s, inverse);
     expect(orderHistory(s)).toEqual(was);
   });
+
+  it("refuses, writing nothing, a put-back stored without its number or the history it checks (as earlier heads stored them)", () => {
+    const { s, putBack } = historyOnly();
+    const was = everything(s);
+    const noSeq = { ...putBack, seq: undefined };
+    const noAfter = { ...putBack, orderHistory: putBack.orderHistory!.map((e) => ({ ...e, after: undefined })) };
+    for (const stored of [noSeq, noAfter]) {
+      expect(conflictsOf(() => revertAgentChange(s, stored)).map((x) => [x.entity, x.code])).toEqual([["change", "unsupported"]]);
+      expect(everything(s)).toEqual(was);
+    }
+  });
+
+  it("reads as undone already when it only gives back history and is replayed twice", () => {
+    const { s, putBack } = historyOnly();
+    revertAgentChange(s, putBack);
+    const was = everything(s);
+    expect(conflictsOf(() => revertAgentChange(s, putBack)).map((x) => [x.entity, x.code])).toEqual([["change", "already_undone"]]);
+    expect(everything(s)).toEqual(was);
+  });
 });
 
-describe("undo tells a pick removed and added again from the one its change recorded", () => {
+describe("undo tells a pick or kit member removed and added again from the one its change recorded", () => {
   it("refuses to reorder back a pick a person removed and added again with another role", () => {
     const s = fixtureStore();
     s.registerCanvas("cv1", "Canvas");
@@ -146,6 +171,17 @@ describe("undo tells a pick removed and added again from the one its change reco
     expect(conflictsOf(() => revertAgentChange(s, c)).map((x) => [x.entity, x.code])).toEqual([["pick", "missing"]]);
     expect(everything(s)).toEqual(was);
   });
+
+  it("refuses to delete a kit member removed and added again since the undo it puts back (no store call removes one member: a direct delete)", () => {
+    const s = fixtureStore(), item = userItem(s, "Item"), kit = userItem(s, "Kit");
+    s.addMembership({ kitId: kit, itemId: item, part: null, role: "member" });
+    const { putBack } = revertAgentChangeWithPutBack(s, deleteItemWithChange(s, item)!.change);
+    s.db.prepare("DELETE FROM memberships WHERE kit_id=? AND item_id=?").run(kit, item);
+    s.addMembership({ kitId: kit, itemId: item, part: null, role: "member" });
+    const was = everything(s);
+    expect(conflictsOf(() => revertAgentChange(s, putBack)).map((x) => [x.entity, x.code])).toEqual([["membership", "missing"]]);
+    expect(everything(s)).toEqual(was);
+  });
 });
 
 describe("a put-back's known dependents", () => {
@@ -169,6 +205,16 @@ describe("picks on one ord stay in the order they listed", () => {
     expect(listed(s).map(([id]) => id)).toEqual([a, b, x]);
     revertAgentChange(s, updatePicksWithChange(s, "cv1", (w) => w.remove(x!)).change);
     expect(listed(s)).toEqual([[a, 0], [b, 1], [x, 2]]);
+  });
+
+  it("an item deletion's undo keeps A X I when X and I share an ord from older data", () => {
+    const s = fixtureStore();
+    s.registerCanvas("cv1", "Canvas");
+    const [a, x, i] = ["A", "X", "I"].map((t, n) => { at(n); const id = userItem(s, t); new PickStore(s).add("cv1", { itemId: id }); return id; });
+    s.db.prepare("UPDATE canvas_picks SET ord=1 WHERE item_id=?").run(i!);
+    expect(listed(s).map(([id]) => id)).toEqual([a, x, i]);
+    revertAgentChange(s, deleteItemWithChange(s, i!)!.change);
+    expect(listed(s)).toEqual([[a, 0], [x, 1], [i, 2]]);
   });
 
   it("a put-back puts its pick before one a person added on its ord in the same millisecond, whatever their ids", () => {
