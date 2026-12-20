@@ -67,12 +67,13 @@ export interface ClientCommandMeta {
   readonly workspaceId: string | null;
   readonly canvasId: string | null;
   /**
-   * Whether the run's stream has been stopped or has ended since: the server has then settled its commands, so a
-   * command that has not acted yet must not act (or be acknowledged) after an await. Absent: never.
+   * Aborted the moment the run's stream is stopped or ends: the server has then settled its commands, so a command
+   * must not act, or be acknowledged, from then on, and one that has pushed a navigation discards it at once. Absent:
+   * never.
    */
-  readonly cancelled?: () => boolean;
+  readonly signal?: AbortSignal;
 }
-export type ClientCommandRefusalReason = "expired" | "displaced" | "workspace_mismatch";
+export type ClientCommandRefusalReason = "expired" | "displaced" | "workspace_mismatch" | "unavailable";
 export interface ClientCommandRefusal { readonly reason: ClientCommandRefusalReason; readonly error: string }
 export type ClientCommandExecutor = (commandId: string, command: ClientCommand, meta: ClientCommandMeta) => void | Promise<unknown>;
 /** Acknowledges a command the tab refused before running it. Nothing of the command has run. */
@@ -80,17 +81,24 @@ export type ClientCommandRefuser = (commandId: string, command: ClientCommand, r
 
 /**
  * The chat stream that delivered a command. A stopped or finished stream's commands are dead: the server settled them.
+ * `ended` aborts when the run is stopped (its controller's signal) or its stream ends, whichever comes first.
  * `offset` is the smallest (receipt - issuedAt) seen on it: transit and delay plus the difference between the clocks.
  */
-interface CommandStream { readonly base: string; readonly scope: AgentScope; readonly signal: AbortSignal; closed: boolean; offset: number | null }
-interface QueuedCommand { readonly commandId: string; readonly command: ClientCommand; readonly meta: ClientCommandMeta; readonly stream: CommandStream; readonly displaced?: boolean }
-const commandStream = (scope: AgentScope, signal: AbortSignal): CommandStream => ({ base: appPath("/"), scope, signal, closed: false, offset: null });
+interface CommandStream { readonly base: string; readonly scope: AgentScope; readonly ended: AbortController; offset: number | null }
+/** `refusal`: refused on receipt (the tab is keeping as many command ids as it can; see receiveClientCommand). */
+interface QueuedCommand { readonly commandId: string; readonly command: ClientCommand; readonly meta: ClientCommandMeta; readonly stream: CommandStream; readonly displaced?: boolean; readonly refusal?: ClientCommandRefusal }
+function commandStream(scope: AgentScope, signal: AbortSignal): CommandStream {
+  const ended = new AbortController();
+  // A stop reaches the commands in the same call: abort listeners run synchronously.
+  if (signal.aborted) ended.abort();
+  else signal.addEventListener("abort", () => ended.abort(), { once: true });
+  return { base: appPath("/"), scope, ended, offset: null };
+}
+const endCommandStream = (stream: CommandStream) => stream.ended.abort();
 
 const MAX_PENDING_CLIENT_COMMANDS = 16;
-/** Past this many remembered ids, those whose deadline has passed are forgotten (see rememberCommandId). */
-const PRUNE_REMEMBERED_COMMANDS_AT = 256;
-/** A backstop on memory only: never reached while commands keep their deadlines of a few seconds. */
-const MAX_REMEMBERED_COMMANDS = 4096;
+/** The most command ids kept at once. None is forgotten to make room: past this, new commands are refused instead. */
+const MAX_LIVE_COMMAND_IDS = 4096;
 /** How long after its deadline an id is still remembered, for a replay on a stream whose clock offset differs. */
 const REMEMBER_PAST_DEADLINE_MS = 60_000;
 /** How long an id without a deadline (an older server) is remembered. */
@@ -103,6 +111,10 @@ const pendingClientCommands: QueuedCommand[] = [];
 const displacedClientCommands: QueuedCommand[] = [];
 /** Command ids this tab has run or queued, each with the time after which it may be forgotten. */
 const seenCommandIds = new Map<string, number>();
+/** The same ids by that time, soonest first (a binary heap), so forgetting costs O(log n) per id, never a scan. */
+const seenCommandExpiry: { readonly id: string; readonly until: number }[] = [];
+/** While the tab is full, and until the last command refused for that could no longer run, new commands are refused. */
+let refuseNewCommandsUntil = -Infinity;
 
 const workspaceOfBase = (base: string) => /^\/w\/([A-Za-z0-9_-]+)$/.exec(base)?.[1] ?? null;
 function canvasOfPath(pathname: string): string | null {
@@ -139,7 +151,7 @@ function commandMeta(e: Extract<ChatEvent, { type: "client_command" }>, stream: 
     expiresAt: deadlineOf(e, stream, Date.now()),
     workspaceId: e.origin ? e.origin.workspaceId : workspaceOfBase(stream.base),
     canvasId: e.origin ? e.origin.canvasId : stream.scope.type === "canvas" ? stream.scope.canvasId : null,
-    cancelled: () => streamCancelled(stream),
+    signal: stream.ended.signal,
   };
 }
 
@@ -174,26 +186,52 @@ export function clientCommandRefusal(command: ClientCommand, meta: ClientCommand
   return null;
 }
 
-/**
- * Remembers a command id until well after its deadline. Until then a replay of it is dropped; after it, a replay is
- * refused as expired before it runs, so the id may be forgotten. An id is never forgotten for being one of many while
- * its command could still run.
- */
-function rememberCommandId(commandId: string, expiresAt: number | null, now: number): void {
-  if (seenCommandIds.size >= PRUNE_REMEMBERED_COMMANDS_AT) {
-    for (const [id, until] of seenCommandIds) if (until <= now) seenCommandIds.delete(id);
+function pushCommandExpiry(id: string, until: number): void {
+  const heap = seenCommandExpiry;
+  heap.push({ id, until });
+  for (let i = heap.length - 1; i > 0; ) {
+    const parent = (i - 1) >> 1;
+    if (heap[parent]!.until <= heap[i]!.until) break;
+    [heap[parent], heap[i]] = [heap[i]!, heap[parent]!];
+    i = parent;
   }
-  seenCommandIds.set(commandId, (expiresAt ?? now + REMEMBER_WITHOUT_DEADLINE_MS) + REMEMBER_PAST_DEADLINE_MS);
-  if (seenCommandIds.size > MAX_REMEMBERED_COMMANDS) seenCommandIds.delete(seenCommandIds.keys().next().value!);
+}
+
+function popCommandExpiry(): { readonly id: string; readonly until: number } {
+  const heap = seenCommandExpiry;
+  const top = heap[0]!;
+  const last = heap.pop()!;
+  if (heap.length > 0) {
+    heap[0] = last;
+    for (let i = 0; ; ) {
+      const left = 2 * i + 1;
+      let min = i;
+      if (left < heap.length && heap[left]!.until < heap[min]!.until) min = left;
+      if (left + 1 < heap.length && heap[left + 1]!.until < heap[min]!.until) min = left + 1;
+      if (min === i) break;
+      [heap[min], heap[i]] = [heap[i]!, heap[min]!];
+      i = min;
+    }
+  }
+  return top;
+}
+
+/** Forgets the ids whose time has passed: a replay of one is past its deadline, so it is refused as expired anyway. */
+function forgetPastCommandIds(now: number): void {
+  while (seenCommandExpiry.length > 0 && seenCommandExpiry[0]!.until <= now) {
+    const { id, until } = popCommandExpiry();
+    if (seenCommandIds.get(id) === until) seenCommandIds.delete(id);
+  }
 }
 
 /** The run's stream was stopped or has ended, so the server has already settled its commands. */
-const streamCancelled = (stream: CommandStream) => stream.signal.aborted || stream.closed;
+const streamCancelled = (stream: CommandStream) => stream.ended.signal.aborted;
 
 function runQueuedCommand(entry: QueuedCommand, executor: ClientCommandExecutor) {
   // Cancelled: no run and no ack. The bridge checks the same again after any await before its command acts.
   if (streamCancelled(entry.stream)) return;
   const refusal = clientCommandRefusal(entry.command, entry.meta, entry.stream.scope)
+    ?? entry.refusal
     ?? (entry.displaced ? { reason: "displaced" as const, error: "Newer commands took this command's place before this tab could run it." } : null);
   if (refusal) {
     try { clientCommandRefuser?.(entry.commandId, entry.command, refusal, entry.meta); } catch { /* the server times out instead */ }
@@ -225,12 +263,30 @@ export function registerClientCommandExecutor(executor: ClientCommandExecutor | 
   return () => { if (clientCommandExecutor === executor) { clientCommandExecutor = null; clientCommandRefuser = null; } };
 }
 
+/**
+ * Takes a command off the stream. Its id is kept until a minute past its deadline (30 minutes for one without), so a
+ * replay is dropped while the command could still run; after that, a replay is refused as expired before it runs.
+ * A kept id is never forgotten early: once MAX_LIVE_COMMAND_IDS are kept, a new command is refused as unavailable
+ * instead, and so is every one after it until the last refused one is past its own time, since a refused command's id
+ * is not kept and its replay must not run either.
+ */
 function receiveClientCommand(e: Extract<ChatEvent, { type: "client_command" }>, stream: CommandStream) {
   // Replayed: a command id this tab has already run or queued never runs again while it could still run.
   if (seenCommandIds.has(e.commandId)) return;
-  const entry: QueuedCommand = { commandId: e.commandId, command: e.command, meta: commandMeta(e, stream), stream };
+  const now = Date.now();
+  forgetPastCommandIds(now);
+  const meta = commandMeta(e, stream);
   // A deadline counted from receipt (no issuedAt) restarts on a replay, so such an id is kept as if it had none.
-  rememberCommandId(e.commandId, e.issuedAt ? entry.meta.expiresAt : null, Date.now());
+  const expiresAt = e.issuedAt ? meta.expiresAt : null;
+  const until = (expiresAt ?? now + REMEMBER_WITHOUT_DEADLINE_MS) + REMEMBER_PAST_DEADLINE_MS;
+  let entry: QueuedCommand = { commandId: e.commandId, command: e.command, meta, stream };
+  if (seenCommandIds.size < MAX_LIVE_COMMAND_IDS && now >= refuseNewCommandsUntil) {
+    seenCommandIds.set(e.commandId, until);
+    pushCommandExpiry(e.commandId, until);
+  } else {
+    refuseNewCommandsUntil = Math.max(refuseNewCommandsUntil, until);
+    entry = { ...entry, refusal: { reason: "unavailable", error: "This tab is keeping track of as many live commands as it can, so it refused this one rather than forget one that could still be replayed." } };
+  }
   if (clientCommandExecutor) {
     runQueuedCommand(entry, clientCommandExecutor);
     return;
@@ -519,7 +575,7 @@ async function runChat(scope: AgentScope, req: ChatRequest, stale: boolean, was:
     if (point && !accepted && refused) return { ...result("invalid"), notice: msg ?? "Point not sent.", refused };
     return { ...result("ended"), refused };
   } finally {
-    commands.closed = true;
+    endCommandStream(commands);
     if (mine()) { controllers.delete(key); update(scope, (x) => ({ ...x, busy: false })); }
     if (accepted && thread && runEpoch === epoch) void refreshReferences(scope, thread);
     if ((thread || ctl.signal.aborted) && runEpoch === epoch) void refreshThreads(scope);
@@ -590,7 +646,7 @@ async function sendFrame(scope: AgentScope, req: ChatRequest, target: SendTarget
     reply = finishTurn(reply, { error: notice });
     return ended;
   } finally {
-    commands.closed = true;
+    endCommandStream(commands);
     if (current()) {
       publish();
       update(scope, (s) => { const frames = s.frames.flatMap((r) => (r.controller !== controller ? [r] : thread && thread !== s.conversationId ? [{ ...r, live: false }] : [])); return { ...s, frames, busy: frames.some((r) => r.live) }; });
@@ -607,7 +663,7 @@ export function resetAgentAuthority() {
   reads.clear(); for (const c of controllers.values()) c.abort();
   for (const s of sessions.get().values()) for (const r of s.frames) if (r.live) r.controller.abort();
   [controllers, stoppedAt, blanks, listReads].forEach((m) => m.clear()); epoch++; sessions.set(new Map()); libraryDock.set(DOCK_CLOSED); openItem.set(null);
-  pendingClientCommands.length = 0; displacedClientCommands.length = 0; seenCommandIds.clear();
+  pendingClientCommands.length = 0; displacedClientCommands.length = 0; seenCommandIds.clear(); seenCommandExpiry.length = 0; refuseNewCommandsUntil = -Infinity;
   autonomyHydrated = false; agentAutonomy.set(true);
 }
 export const __resetAgentStores = resetAgentAuthority;

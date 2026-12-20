@@ -1545,15 +1545,18 @@ describe("open_item and close_modal are verified", () => {
     expect(await nav).toMatchObject({ ok: true, result: { navigated: "/b/board-1" } });
   });
 
-  /** From the Warm search, the item opened over it: back() goes to Warm 39 ms later, and Next drops a pending push then. */
-  async function itemOpenedFromWarmSearch() {
+  /**
+   * From the Warm search, the item opened over it: back() goes to Warm `backDelayMs` later (39 ms in the browser), and
+   * Next drops a pending push then.
+   */
+  async function itemOpenedFromWarmSearch(backDelayMs = 39) {
     ackOk();
     window.history.replaceState({}, "", "/b/board-1");
     window.history.pushState({}, "", "/search?q=Warm");
     mountSearchPage();
     const router = nextLikeRouter({
       delayMs: 60,
-      backDelayMs: 39,
+      backDelayMs,
       onLand: (dest) => (dest.startsWith("/i/") ? mountItem(dest.slice(3)) : mountSearchPage()),
       onTraverse: () => {
         if (!here().startsWith("/i/")) document.querySelector('[data-testid="item-modal"]')?.remove();
@@ -1597,6 +1600,93 @@ describe("open_item and close_modal are verified", () => {
     expect(await reclose).toMatchObject({ ok: true, result: { closed: false } });
     expect(await open).toMatchObject({ ok: true, result: { id: "it_2", presentation: "modal" } });
     expect(router.back).toHaveBeenCalledTimes(1);
+  });
+
+  it("a back that commits only after 2,150 ms still holds a navigate delivered after the close, which then lands", async () => {
+    const router = await itemOpenedFromWarmSearch(2150);
+    const close = run({ type: "close_modal" }, { router, navigationWaitMs: 8000 }, "cmd_close");
+    const nav = run({ type: "navigate", href: "/search?q=Last" }, { router, navigationWaitMs: 8000 }, "cmd_nav");
+    expect(await close).toMatchObject({ ok: true, result: { closed: true } });
+    expect(await nav).toMatchObject({ ok: true, result: { navigated: "/search?q=Last", location: "/search?q=Last" } });
+    expect(router.back).toHaveBeenCalledTimes(1);
+    await sleep(100);
+    expect(here()).toBe("/search?q=Last");
+  });
+
+  it("two closes under a 2,150 ms back still go back once", async () => {
+    const router = await itemOpenedFromWarmSearch(2150);
+    const first = run({ type: "close_modal" }, { router, navigationWaitMs: 8000 }, "cmd_close_1");
+    const second = run({ type: "close_modal" }, { router, navigationWaitMs: 8000 }, "cmd_close_2");
+    expect(await first).toMatchObject({ ok: true, result: { closed: true } });
+    expect(await second).toMatchObject({ ok: true, result: { closed: false } });
+    expect(router.back).toHaveBeenCalledTimes(1);
+    await sleep(100);
+    expect(here()).toBe("/search?q=Warm");
+  });
+
+  it("while a close's back has not happened, a command that would navigate or close is refused within its own wait and pushes nothing", async () => {
+    const router = await itemOpenedFromWarmSearch(700);
+    const close = run({ type: "close_modal" }, { router, navigationWaitMs: 300 }, "cmd_close");
+    const waiting = [
+      run({ type: "navigate", href: "/search?q=Last" }, { router, navigationWaitMs: 300 }, "cmd_nav"),
+      run({ type: "apply_filters", query: { q: "Last" } }, { router, navigationWaitMs: 300 }, "cmd_filters"),
+      run({ type: "open_item", id: "it_2" }, { router, navigationWaitMs: 300 }, "cmd_open_2"),
+      run({ type: "close_modal" }, { router, navigationWaitMs: 300 }, "cmd_close_2"),
+    ];
+    expect(await close).toMatchObject({ ok: false, result: { reason: "modal_still_open", backPending: true } });
+    for (const refused of await Promise.all(waiting)) {
+      expect(refused).toMatchObject({ ok: false, result: { reason: "unavailable", backPending: true } });
+    }
+    expect(router.push).toHaveBeenCalledTimes(1);
+    expect(router.back).toHaveBeenCalledTimes(1);
+    await sleep(500);
+    expect(here()).toBe("/search?q=Warm");
+    expect(document.querySelector('[data-testid="item-modal"]')).toBeNull();
+    // Once the back has happened, commands run again.
+    expect(await run({ type: "navigate", href: "/search?q=Last" }, { router }, "cmd_nav_after")).toMatchObject({ ok: true });
+  });
+
+  it("a close, a navigate and filters delivered together: the filters, received last, win", async () => {
+    const router = await itemOpenedFromWarmSearch();
+    const close = run({ type: "close_modal" }, { router }, "cmd_close");
+    const nav = run({ type: "navigate", href: "/search?q=Older" }, { router }, "cmd_nav");
+    const filters = run({ type: "apply_filters", query: { q: "Newest" } }, { router }, "cmd_filters");
+    expect(await close).toMatchObject({ ok: true, result: { closed: true } });
+    expect(await nav).toMatchObject({ ok: false, result: { reason: "superseded" } });
+    expect(await filters).toMatchObject({ ok: true, result: { query: { q: "Newest" } } });
+    await sleep(100);
+    expect(here()).toBe("/search?q=Newest");
+  });
+
+  it("filters delivered right after a close are planned on the page the close goes back to, keeping its board", async () => {
+    ackOk();
+    window.history.replaceState({}, "", "/b/board-1");
+    const router = nextLikeRouter({
+      delayMs: 60,
+      backDelayMs: 39,
+      onLand: (dest) => (dest.startsWith("/i/") ? mountItem(dest.slice(3)) : mountSearchPage()),
+      onTraverse: () => {
+        if (!here().startsWith("/i/")) document.querySelector('[data-testid="item-modal"]')?.remove();
+      },
+    });
+    expect(await run({ type: "open_item", id: "it_1" }, { router }, "cmd_open")).toMatchObject({ ok: true });
+    const close = run({ type: "close_modal" }, { router }, "cmd_close");
+    const filters = run({ type: "apply_filters", query: { q: "Warm" } }, { router }, "cmd_filters");
+    expect(await close).toMatchObject({ ok: true, result: { closed: true } });
+    expect(await filters).toMatchObject({ ok: true, result: { query: { board: "board-1", q: "Warm" } } });
+    expect(new URLSearchParams(window.location.search).get("board")).toBe("board-1");
+  });
+
+  it("a navigate waiting for a close's back does not run if Follow is turned off meanwhile", async () => {
+    const router = await itemOpenedFromWarmSearch();
+    const close = run({ type: "close_modal" }, { router }, "cmd_close");
+    const nav = run({ type: "navigate", href: "/search?q=Last" }, { router }, "cmd_nav");
+    setFollowAgent(false);
+    expect(await close).toMatchObject({ ok: true, result: { closed: true } });
+    expect(await nav).toMatchObject({ ok: true, result: { skipped: true, reason: "follow_off" } });
+    expect(router.push).toHaveBeenCalledTimes(1);
+    await sleep(100);
+    expect(here()).toBe("/search?q=Warm");
   });
 
   it("a close after an open that has landed closes it with back()", async () => {
@@ -1945,6 +2035,92 @@ describe("the chat store refuses expired, displaced, cancelled and replayed comm
     expect(router.restores).toHaveBeenCalledTimes(1);
     expect(here()).toBe("/b/board-1");
     expect(postedAcks(chat.f).filter((a) => a.commandId === "cmd_slow")).toEqual([]);
+  });
+
+  it("a stop discards a pushed navigation in the same call, before its route answer 12 ms later can commit it", async () => {
+    const chat = liveChat();
+    window.history.replaceState({}, "", "/b/board-1");
+    // Stop at 253 ms; the route answers at 265 ms and Next would commit at 271 ms.
+    const router = nextLikeRouter({ delayMs: 271 });
+    let discardedByStop: boolean | null = null;
+    navState.push.mockImplementation((href: string) => {
+      router.push(href);
+      setTimeout(() => {
+        stopChat(LIBRARY);
+        discardedByStop = router.restores.mock.calls.length === 1;
+      }, 253);
+    });
+    render(<ClientCommandBridge />);
+    chat.command("cmd_slow", { type: "navigate", href: "/b/slow" }, fresh(13_000));
+    await chat.flush();
+    await vi.waitFor(() => expect(discardedByStop).not.toBeNull());
+    await chat.end();
+    await sleep(100);
+    expect(discardedByStop).toBe(true);
+    expect(here()).toBe("/b/board-1");
+    expect(postedAcks(chat.f).filter((a) => a.commandId === "cmd_slow")).toEqual([]);
+  });
+
+  it("a canvas view's reply 90 ms after Stop is not acknowledged", async () => {
+    const replies: (() => void)[] = [];
+    const onCommand = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ respond: (res: unknown) => void }>).detail;
+      ev.preventDefault();
+      replies.push(() => detail.respond({ ok: true, result: { focused: 1 } }));
+    };
+    window.addEventListener("stash:client-command", onCommand);
+    try {
+      window.history.replaceState({}, "", "/canvas/c1");
+      const host = document.createElement("div");
+      host.setAttribute("data-testid", "canvas-host");
+      host.setAttribute("data-canvas-id", "c1");
+      document.body.appendChild(host);
+      const scope: AgentScope = { type: "canvas", canvasId: "c1" };
+      const chat = liveChat({ scope });
+      render(<ClientCommandBridge />);
+      chat.command("cmd_focus", { type: "focus_nodes", ids: ["n1"] }, fresh(5000, { workspaceId: "local", canvasId: "c1" }));
+      await chat.flush();
+      await vi.waitFor(() => expect(replies).toHaveLength(1));
+      stopChat(scope);
+      await sleep(90);
+      replies[0]!();
+      await chat.end();
+      await sleep(100);
+      expect(postedAcks(chat.f).filter((a) => a.commandId === "cmd_focus")).toEqual([]);
+    } finally {
+      window.removeEventListener("stash:client-command", onCommand);
+    }
+  });
+
+  it("keeps every live command id: past 4,096 a new command is refused rather than one forgotten, and no replay runs twice", async () => {
+    const ran = vi.fn();
+    const refused = vi.fn();
+    const off = registerClientCommandExecutor(ran, refused);
+    const chat = liveChat();
+    // A replay is the same event again: same id, same issuedAt, same 13 s budget.
+    const nav = fresh(13_000);
+    chat.command("cmd_nav", { type: "navigate", href: "/b/once" }, nav);
+    for (let i = 0; i < 4095; i++) chat.command(`cmd_other_${i}`, { type: "select_items", ids: [`it_${i}`] }, fresh(13_000));
+    const extra = fresh(13_000);
+    chat.command("cmd_extra", { type: "navigate", href: "/b/extra" }, extra);
+    chat.command("cmd_nav", { type: "navigate", href: "/b/once" }, nav);
+    chat.command("cmd_extra", { type: "navigate", href: "/b/extra" }, extra);
+    await chat.flush();
+    expect(ran.mock.calls.filter((c) => c[0] === "cmd_nav")).toHaveLength(1);
+    expect(ran.mock.calls.filter((c) => c[0] === "cmd_extra")).toHaveLength(0);
+    expect(ran).toHaveBeenCalledTimes(4096);
+    expect(refused.mock.calls.map((c) => [c[0], (c[2] as { reason: string }).reason])).toEqual([
+      ["cmd_extra", "unavailable"],
+      ["cmd_extra", "unavailable"],
+    ]);
+    // Once their time (deadline plus a minute) has passed, the ids are forgotten and new commands run again.
+    const realNow = Date.now.bind(Date);
+    vi.spyOn(Date, "now").mockImplementation(() => realNow() + 75_000);
+    chat.command("cmd_later", { type: "navigate", href: "/b/later" }, { ...fresh(13_000), issuedAt: new Date(Date.now()).toISOString() });
+    await chat.flush();
+    expect(ran.mock.calls.filter((c) => c[0] === "cmd_later")).toHaveLength(1);
+    off();
+    await chat.end();
   });
 
   it("a command replayed within its deadline runs once, even after 256 newer commands", async () => {
