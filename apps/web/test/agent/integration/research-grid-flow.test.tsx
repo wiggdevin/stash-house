@@ -27,9 +27,10 @@ vi.mock("@/maker/web-refs/service", () => ({ searchWebReferences: mocks.searchWe
 vi.mock("@/inspo/twentyfirst", () => ({ searchComponents: mocks.searchComponents }));
 
 const { fixtureScope } = await import("../../fixture-store");
-const { startSyncHttp, tempStore } = await import("../server/helpers");
+const { tempStore } = await import("../server/helpers");
 const {
-  agentIdentity, apiRouter, idRoute, paramRoute, plainRoute, runGuard, scriptedCli, scriptResults, sleep, syntheticLibrary, toolJson, waitFor, writeScript,
+  agentIdentity, apiPortProblems, apiRouter, idRoute, paramRoute, plainRoute, runGuard, scriptedCli, scriptResults, sleep, startSyncHttpOwnPort, syntheticLibrary,
+  toolJson, waitFor, writeScript,
 } = await import("./harness");
 const { withFixtureDoc } = await import("../../../../sync/test/fixture");
 
@@ -53,9 +54,10 @@ const onServer = new AsyncLocalStorage<true>();
 let dispatch: (req: Request) => Promise<Response | null> = async () => null;
 // The page is served from the app server's own origin, as in the app, and the sync server admits that origin as
 // STASH_SYNC_ORIGINS does there (the list is filled in once the app server has its port). Both start before any page
-// code loads, so the canvas client reads the sync address.
+// code loads, so the canvas client reads the sync address. The app server listens on a port of its own, off the shared
+// fixture ports, so every request its router cannot match is this file's own.
 const pageOrigins: string[] = [];
-const srv = await startSyncHttp(dir, (req) => onServer.run(true, () => dispatch(req)), {
+const srv = await startSyncHttpOwnPort(dir, (req) => onServer.run(true, () => dispatch(req)), {
   allowedOrigins: pageOrigins, resolveItem: (id: string, s: never) => getStore(s).getItem(id),
 });
 const PAGE_ORIGIN = srv.origin;
@@ -226,6 +228,9 @@ afterAll(async () => {
 });
 
 describe("lane 8 S2 on the research grid: live, placed, retried, isolated, reloaded and replayed", () => {
+  it("serves its app on a port of its own, so the unknown-route guard counts only this file's requests", () => {
+    expect(apiPortProblems(srv.origin)).toEqual([]);
+  });
   it("renders the real research event as a grid and places eight of twenty with only the failed subset retried", { timeout: 120_000 }, async () => {
     // 1. The agent searches two named sources. The page renders the typed payload from the live stream.
     const { message, files } = writeScript(dir, "grid-search", { calls: [["research_web", { query: QUERY, sources: ["inspo", "awwwards"], limit: 20 }]], hold: false, answer: "Here are twenty references." });

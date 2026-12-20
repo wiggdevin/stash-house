@@ -12,11 +12,11 @@ import * as Y from "yjs";
 import { FIXTURES } from "@stash/schema/fixtures";
 import type { ChatEvent, StashItem } from "@stash/schema";
 import { fixtureScope } from "../../fixture-store";
-import { post, startSyncHttp, tempStore } from "../server/helpers";
+import { post, tempStore } from "../server/helpers";
 import { crashAndRestart } from "../../agent-server/run-restart-helpers";
 import {
-  agentIdentity, apiRouter, atHold, chatStream, hangingCli, idRoute, killRecorded, notGone, plainRoute, recordedProcesses, recordOf, runGuard,
-  running, scriptProcesses, scriptedCli, scriptResults, sleep, stashMcpBin, syntheticLibrary, toolJson, waitFor, writeScript,
+  agentIdentity, apiPortProblems, apiRouter, atHold, chatStream, hangingCli, idRoute, killRecorded, notGone, plainRoute, recordedProcesses, recordOf, runGuard,
+  running, scriptProcesses, scriptedCli, scriptResults, sleep, startSyncHttpOwnPort, stashMcpBin, syntheticLibrary, toolJson, waitFor, writeScript,
   type ProcessIdentity, type ProcessRecord, type RouteEntry, type Script, type ScriptFiles, type TrackedRun,
 } from "./harness";
 
@@ -57,11 +57,14 @@ const clientAck = await import("@/app/api/agent/client-ack/route");
 const unknownRoutes: string[] = [];
 const route = apiRouter(routes, unknownRoutes);
 
-let srv: Awaited<ReturnType<typeof startSyncHttp>>;
+let srv: Awaited<ReturnType<typeof startSyncHttpOwnPort>>;
 // The data folder of the current "process": the first one, then each restart's copy.
 let dataDir = dir;
+// Every stack, the first and each restart's, serves its API on a port of its own, off the shared fixture ports, so
+// every request the router cannot match is this file's own (other files' WebSocket attempts there arrive as "GET /").
 const startStack = async () => {
-  srv = await startSyncHttp(dataDir, route, { resolveItem: (id: string, scope: never) => getStore(scope).getItem(id) });
+  srv = await startSyncHttpOwnPort(dataDir, route, { resolveItem: (id: string, scope: never) => getStore(scope).getItem(id) });
+  expect(apiPortProblems(srv.origin)).toEqual([]);
 };
 // Every agent run this file starts, so a failure at any point still ends it and its two child processes. Who those are
 // is checked before any signal: this file's own CLI copy, started by this process and carrying the run's id, with the
@@ -324,6 +327,9 @@ const undo = async (body: Record<string, unknown>, query = "") => {
 };
 
 describe("lane 8 S1: merge, move, delete a node, edit the toolbar, crash, restart, undo", () => {
+  it("serves its API on a port of its own, so the unknown-route guard counts only this file's requests", () => {
+    expect(apiPortProblems(srv.origin)).toEqual([]);
+  });
   it("records all four writes on the run, recovers one receipt after a crash, and undoes it exactly once", { timeout: 120_000 }, async () => {
     const f = await seed("s1a");
     const before = await state(f), svBefore = await stateVector(f);

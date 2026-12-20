@@ -6,14 +6,14 @@
 // only a claim that names one search is verified; refusals say whether they are retryable; and a person's later save of
 // a researched item makes the run's undo refuse with dependents_added, writing nothing. Real runner, real MCP server
 // (scripted fake CLI), real routes, real sync server. Search adapters, DNS and remote fetches are local fixtures.
-import { readFileSync, rmSync } from "node:fs";
+import { rmSync } from "node:fs";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type * as Y from "yjs";
 import { ResearchResultItemSchema, type ChatEvent, type StashItem } from "@stash/schema";
 import { fixtureScope } from "../../fixture-store";
 import { post, tempStore } from "../server/helpers";
 import {
-  agentIdentity, apiRouter, chatStream, FIXTURE_PORTS, idRoute, plainRoute, runGuard, scriptedCli, scriptResults, startSyncHttpOwnPort, syntheticLibrary,
+  agentIdentity, apiPortProblems, apiRouter, chatStream, idRoute, plainRoute, runGuard, scriptedCli, scriptResults, startSyncHttpOwnPort, syntheticLibrary,
   toolJson, writeScript, type RouteEntry,
 } from "./harness";
 
@@ -154,10 +154,7 @@ const researchItems = () => store().listItems().filter((i) => (i.provenance.sour
 describe("lane 8 S2: 20 research results, 8 selected, placed on a new canvas, failed subset retried", () => {
   it("serves its API on a port of its own, so the unknown-route guard counts only this file's requests", () => {
     // Other files aim at the shared fixture ports (a WebSocket attempt there reaches a plain API as "GET /").
-    expect(FIXTURE_PORTS).not.toContain(Number(new URL(srv.origin).port));
-    expect(new URL(srv.origin).hostname).toBe("127.0.0.1");
-    // The list is the one reserveTestPort walks, so a change there cannot leave this check looking at stale ports.
-    expect(readFileSync(new URL("../../../../sync/test/fixture.ts", import.meta.url), "utf8")).toContain(`[${FIXTURE_PORTS.join(", ")}]`);
+    expect(apiPortProblems(srv.origin)).toEqual([]);
   });
   it("keeps source choice and provenance end to end and retries only what failed, without duplicates", { timeout: 120_000 }, async () => {
     useFixtures();
