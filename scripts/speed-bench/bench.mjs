@@ -48,7 +48,7 @@ function die(msg) { throw new BenchError(msg); }
 
 function benchEnv(extra = {}) {
   const env = { ...process.env, ...extra };
-  for (const k of Object.keys(env)) if (k.startsWith("STASH_") && !(k in extra) && !["STASH_DATA_HOME", "STASH_CHROMIUM_PATH"].includes(k) && !k.startsWith("STASH_BENCH_")) delete env[k];
+  for (const k of Object.keys(env)) if (k.startsWith("STASH_") && !(k in extra) && !["STASH_DATA_HOME", "STASH_CHROMIUM_PATH", "STASH_ENABLE_BYOA"].includes(k) && !k.startsWith("STASH_BENCH_")) delete env[k];
   return {
     ...env,
     NODE_ENV: "production",
