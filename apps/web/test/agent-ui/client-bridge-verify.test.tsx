@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { CLIENT_ACK_BROWSER_REASONS, ClientCommandAckBodySchema, type AgentScope, type ChatEvent, type ClientCommand, type StoreScope } from "@stash/schema";
 import { cleanup, render } from "@testing-library/react";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const navState = vi.hoisted(() => ({
@@ -298,11 +300,12 @@ describe("navigate is acknowledged only once the browser is there", () => {
     expect(ack).toMatchObject({ ok: false, result: { reason: "navigation_mismatch", expected: "/canvas/main", actual: "/login" } });
   });
 
-  it("requires every requested query value but tolerates parameters the page adds", async () => {
+  it("requires every requested query value, and a parameter the page adds after landing is drift, not success", async () => {
     ackOk();
-    // Next commits the push at the address requested; the page then adds a parameter with a replace of its own.
+    // Next commits the push at the address requested; the page then adds a parameter with a replace of its own. Until
+    // 2fa60de this was a success; the address must now be exactly the one requested (Chromium run at 2fa60de, (h)).
     const extra = await run({ type: "navigate", href: "/search?q=warm" }, { router: routerTo({ onLand: (dest) => nextAt(`${dest}&tab=all`) }) });
-    expect(extra.ok).toBe(true);
+    expect(extra).toMatchObject({ ok: false, result: { reason: "navigation_mismatch", drifted: true } });
     expect(here()).toBe("/search?q=warm&tab=all");
     nextAt("/");
     const dropped = await run({ type: "navigate", href: "/search?q=warm" }, { router: routerTo({ land: () => "/search?q=cold" }), navigationWaitMs: 120 });
@@ -1442,6 +1445,189 @@ describe("open_item and close_modal are verified", () => {
     const ack = await pending;
     expect(rendered()).toBe("/boards");
     expect(ack).toMatchObject({ ok: false, result: { reason: "navigation_mismatch" } });
+  });
+
+  // Review of 2fa60de: a command succeeds only on its own push's commit, in a window nothing else touched.
+  it("review of 2fa60de, B1: the person's navigation to the push's own address is theirs, never the agent's success", async () => {
+    ackOk();
+    nextAt("/b/a");
+    const own = vi.fn();
+    const theirs = vi.fn();
+    const pending = runPushed({ type: "navigate", href: "/b/x" }, { router: nextLikeRouter({ delayMs: 900, onLand: own }), navigationWaitMs: 270 });
+    clickControl("a", "/b/x");
+    nextLikeRouter({ delayMs: 35, onLand: theirs }).push("/b/x");
+    const ack = await pending;
+    expect(theirs).toHaveBeenCalledTimes(1);
+    expect(own).not.toHaveBeenCalled();
+    expect(ack).toMatchObject({ ok: false, result: { reason: "superseded" } });
+  });
+
+  it("review of 2fa60de, B1: the person's navigation the server redirects to the push's address is theirs, never the agent's success", async () => {
+    const response = deferred<Response>();
+    let calls = 0;
+    mockFetch({
+      "POST /api/agent/client-ack": () => json({ acked: true }),
+      "GET /b/x": () => (++calls === 1 ? response.promise : new Response("", { status: 200 })),
+      "GET /b/person": () => redirectedTo("/b/x"),
+    });
+    nextAt("/b/a");
+    const own = vi.fn();
+    const theirs = vi.fn();
+    const pending = runPushed({ type: "navigate", href: "/b/x" }, { router: nextLikeRouter({ delayMs: 900, onLand: own }), navigationWaitMs: 270 });
+    clickControl("a", "/b/person");
+    nextNavigationRequest("/b/person");
+    await sleep(3);
+    // Next replays the person's redirected request at the push's own address, and commits their page there.
+    nextNavigationRequest("/b/x");
+    fake.navigate("/b/x", "push", 35, theirs);
+    const ack = await pending;
+    response.resolve(new Response("", { status: 200 }));
+    expect(theirs).toHaveBeenCalledTimes(1);
+    expect(own).not.toHaveBeenCalled();
+    expect(ack).toMatchObject({ ok: false, result: { reason: "superseded" } });
+  });
+
+  for (const type of ["open_item", "apply_filters"] as const) {
+    it(`review of 2fa60de, B1: ${type} is never confirmed by the person's navigation to its address`, async () => {
+      ackOk();
+      nextAt("/");
+      const own = vi.fn();
+      const theirs = vi.fn(() => (type === "open_item" ? mountItem("it_1") : mountSearchPage()));
+      const command: ClientCommand = type === "open_item" ? { type, id: "it_1" } : { type, query: { q: "warm" } };
+      const pending = runPushed(command, { router: nextLikeRouter({ delayMs: 900, onLand: own }), navigationWaitMs: 300 });
+      const target = fake.pending()!;
+      clickControl("a", target);
+      nextLikeRouter({ delayMs: 25, onLand: theirs }).push(target);
+      const ack = await pending;
+      expect(theirs).toHaveBeenCalledTimes(1);
+      expect(own).not.toHaveBeenCalled();
+      expect(ack.ok).toBe(false);
+    });
+  }
+
+  for (const phase of ["before the check", "during the revision wait"]) {
+    it(`review of 2fa60de, B2: a modal the person's later navigation shows never confirms a push that landed without it (${phase})`, async () => {
+      ackOk();
+      nextAt("/i/it_1");
+      mountItem("it_1", "page");
+      slowFrames(100);
+      const revision = phase === "during the revision wait";
+      const router = nextLikeRouter({ delayMs: 10, onLand: () => (revision ? mountItem("it_1") : undefined) });
+      const pending = runPushed({ type: "navigate", href: "/i/it_1" }, { router, navigationWaitMs: 500, getRevision: () => 1 });
+      await sleep(revision ? 120 : 25);
+      clickControl("a", "/b/person");
+      nextLikeRouter({ delayMs: 5, onLand: () => (document.body.innerHTML = "") }).push("/b/person");
+      await sleep(15);
+      clickControl("a", "/i/it_1");
+      nextLikeRouter({ delayMs: 5, onLand: () => mountItem("it_1") }).push("/i/it_1");
+      const ack = await pending;
+      expect(ack).toMatchObject({ ok: false, result: { reason: "superseded" } });
+    });
+  }
+
+  it("review of 2fa60de, B2: a parameter the person adds after the push landed never confirms it", async () => {
+    ackOk();
+    nextAt("/b/a");
+    slowFrames(100);
+    const router = nextLikeRouter({ delayMs: 10 });
+    const pending = runPushed({ type: "navigate", href: "/search?q=warm" }, { router, navigationWaitMs: 320 });
+    await sleep(25);
+    expect(here()).toBe("/search?q=warm");
+    clickControl("a", "/search?q=warm&kind=image");
+    router.push("/search?q=warm&kind=image");
+    const ack = await pending;
+    expect(ack).toMatchObject({ ok: false, result: { reason: "superseded" } });
+  });
+
+  for (const replay of [true, false]) {
+    it(`review of 2fa60de, B3: the person's slow click to where the push was redirected is left to land${replay ? ", after Next's replay" : ""}`, async () => {
+      mockFetch({ "POST /api/agent/client-ack": () => json({ acked: true }), "GET /b/x": () => redirectedTo("/b/person") });
+      nextAt("/b/a");
+      const own = vi.fn();
+      const theirs = vi.fn();
+      const pending = runPushed({ type: "navigate", href: "/b/x" }, { router: nextLikeRouter({ delayMs: 800, onLand: own }), navigationWaitMs: 120 });
+      await sleep(10);
+      if (replay) {
+        nextNavigationRequest("/b/person");
+        await sleep(12);
+      }
+      clickControl("a", "/b/person");
+      const person = nextLikeRouter({ delayMs: 220, onLand: theirs });
+      person.push("/b/person");
+      const ack = await pending;
+      await sleep(200);
+      expect(ack.ok).toBe(false);
+      expect(own).not.toHaveBeenCalled();
+      expect(theirs).toHaveBeenCalledTimes(1);
+      expect(person.restores).not.toHaveBeenCalled();
+      expect(rendered()).toBe("/b/person");
+    });
+  }
+
+  it("review of 2fa60de, B3: the person's slow click to the push's own address is left to land", async () => {
+    ackOk();
+    nextAt("/b/a");
+    const own = vi.fn();
+    const theirs = vi.fn();
+    const pending = runPushed({ type: "navigate", href: "/b/x" }, { router: nextLikeRouter({ delayMs: 800, onLand: own }), navigationWaitMs: 120 });
+    await sleep(15);
+    clickControl("a", "/b/x");
+    const person = nextLikeRouter({ delayMs: 220, onLand: theirs });
+    person.push("/b/x");
+    const ack = await pending;
+    await sleep(200);
+    expect(ack.ok).toBe(false);
+    expect(own).not.toHaveBeenCalled();
+    expect(theirs).toHaveBeenCalledTimes(1);
+    expect(person.restores).not.toHaveBeenCalled();
+  });
+
+  it("review of 2fa60de: a redirect failure names where the server sent the page, not where the person went after", async () => {
+    mockFetch({ "POST /api/agent/client-ack": () => json({ acked: true }), "GET /b/x": () => redirectedTo("/b/dest") });
+    nextAt("/b/a");
+    slowFrames(100);
+    const pending = runPushed({ type: "navigate", href: "/b/x" }, { router: routerTo({ delayMs: 5, land: () => "/b/dest" }), navigationWaitMs: 600 });
+    nextNavigationRequest("/b/x");
+    await sleep(30);
+    expect(rendered()).toBe("/b/dest");
+    // An app navigation (no press of the person's) after the redirected page committed.
+    fake.navigate("/b/other", "push", 5);
+    const ack = await pending;
+    expect(ack).toMatchObject({ ok: false, result: { reason: "redirected", location: "/b/dest", actual: "/b/other" } });
+  });
+
+  it("(g) a page that starts replacing its own address in the task its push commits in is never ok", async () => {
+    ackOk();
+    nextAt("/b/board-1");
+    // As the new-item page does in the browser: its replace's request goes out as the push lands, and commits later.
+    const router = routerTo({
+      delayMs: 20,
+      onLand: () => {
+        nextNavigationRequest("/new?kind=recipe");
+        fake.navigate("/new?kind=recipe", "replace", 40);
+      },
+    });
+    const ack = await runPushed({ type: "navigate", href: "/new" }, { router, navigationWaitMs: 2000, getRevision: () => Date.now() });
+    expect(rendered()).toBe("/new?kind=recipe");
+    expect(ack).toMatchObject({ ok: false, result: { reason: "navigation_mismatch", drifted: true, actual: "/new?kind=recipe" } });
+  });
+
+  it("(g) a replace with no request that commits in the quiet window after the check is never ok", async () => {
+    ackOk();
+    nextAt("/b/board-1");
+    const router = routerTo({ delayMs: 20, onLand: () => later(() => fake.navigate("/new?kind=recipe", "replace", 0), 0) });
+    const ack = await runPushed({ type: "navigate", href: "/new" }, { router, navigationWaitMs: 2000, getRevision: () => Date.now() });
+    expect(rendered()).toBe("/new?kind=recipe");
+    expect(ack).toMatchObject({ ok: false, result: { reason: "navigation_mismatch", drifted: true } });
+  });
+
+  it("(h) the page must be at the requested address exactly: parameter order aside, nothing added", async () => {
+    ackOk();
+    nextAt("/b/board-1");
+    const reordered = await runPushed({ type: "navigate", href: "/search?q=warm&kind=image" }, { router: routerTo({ delayMs: 10, land: () => "/search?kind=image&q=warm" }) });
+    expect(reordered).toMatchObject({ ok: true });
+    const added = await runPushed({ type: "navigate", href: "/new" }, { router: routerTo({ delayMs: 10, land: () => "/new?kind=recipe" }), navigationWaitMs: 200 }, "cmd_added");
+    expect(added).toMatchObject({ ok: false, result: { reason: "navigation_mismatch", actual: "/new?kind=recipe" } });
   });
 
   it("(f) the person's back while a push is pending fails it at once, though Next commits the restore only later", async () => {
@@ -4080,5 +4266,57 @@ describe("a view Next restores is known by what restored it, and a push is there
     expect(rendered()).toBe("/b/board-1");
     expect(itemShown("it_1")).toBe(false);
     expect(await run({ type: "navigate", href: "/search?q=Last" }, { router }, "cmd_nav")).toMatchObject({ ok: true, result: { location: "/search?q=Last" } });
+  });
+});
+
+// Review of 2fa60de: one helper decides every success. These read the bridge's source so that a new ack path that
+// skips the helper fails here, and finish() turns any success the helper did not make into a failure at run time.
+describe("every success goes through succeed()", () => {
+  const source = readFileSync(resolve(__dirname, "../../src/agent-ui/client-bridge-ui.tsx"), "utf8");
+  const code = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+
+  /** The text each call to `name(` passes, from just after its parenthesis, with leading space dropped. */
+  const argumentsOf = (name: string) =>
+    [...code.matchAll(new RegExp(`(?<![\\w.]|function )${name}\\(`, "g"))]
+      .map((m) => code.slice(m.index! + m[0].length, m.index! + m[0].length + 600).trimStart())
+      .filter((rest) => !rest.startsWith("proposed:"));
+
+  it("writes `ok: true` only in succeed(), in handled() (normalized through succeed) and in planFilters's own type", () => {
+    const lines = code.split("\n").filter((line) => /ok:\s*true/.test(line)).map((line) => line.trim());
+    expect(lines).toEqual([
+      "const payload: ClientCommandAckPayload = { ok: true, ...(result !== undefined ? { result } : {}), ...extra };",
+      "const handled = (result: unknown): CommandResponse => ({ ok: true, result });",
+      "| { ok: true; href: string; query: Record<string, string> }",
+      "return { ok: true, href: searchHref(parseSearchParams(params)), query: expected };",
+    ]);
+    // Nor is `ok` ever computed: it is written as a literal, or typed.
+    expect(code).not.toMatch(/\bok:\s*(?!false\b|true\b|boolean\b)[\w!(]/);
+  });
+
+  it("acknowledges only what succeed() or a failure made", () => {
+    const calls = argumentsOf("finish");
+    expect(calls.length).toBeGreaterThan(70);
+    for (const arg of calls) {
+      expect(arg, arg.slice(0, 120)).toMatch(/^(succeed\(|failure\(|\w+Failure\(|resolved\.refused\b|response\))/);
+    }
+    expect(code).toMatch(/if \(answer\.ok && !provenSuccesses\.has\(answer\)\) answer = failure\(/);
+  });
+
+  it("proves each command's success by its own push, or names the command as one that pushes nothing", () => {
+    const proofs = argumentsOf("succeed").map((arg) => /\{\s*kind: "(own_push|no_push)"(?:,\s*nav(?:: (\w+))?,\s*check: (\w+))?/.exec(arg)?.slice(1).filter(Boolean).join(" "));
+    // Each entry is one success path. A new one must be added here.
+    expect(proofs).toEqual([
+      "no_push", // a delegated or preview answer, normalized
+      "own_push there", // close by back
+      "no_push", // navigate skipped (follow off)
+      "own_push pushed atTarget", // navigate
+      "own_push pushed applied", // apply_filters
+      "no_push", // select_items
+      "no_push", // open_item already shown as a page
+      "own_push pushed shown", // open_item as a modal
+      "no_push", // close_modal: nothing open
+      "no_push", // close_modal: a pending push discarded
+      "no_push", // close_modal: closed without a push
+    ]);
   });
 });

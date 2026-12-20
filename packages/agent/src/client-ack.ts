@@ -42,7 +42,7 @@ export function clientAckProblem(httpStatus: number, body: unknown): ClientAckPr
 /** Hints for reasons that say more than their status does. */
 const REASON_HINTS: Readonly<Record<string, string>> = {
   redirected:
-    "The server sent the page somewhere else (to sign in, say); the error says where the page is now. Sending the same address again will be redirected the same way.",
+    "The server sent the page somewhere else (to sign in, say); the error says where the server sent it. Sending the same address again may be redirected the same way.",
 };
 
 export function clientAckErrorText(commandType: string, p: ClientAckProblem): string {

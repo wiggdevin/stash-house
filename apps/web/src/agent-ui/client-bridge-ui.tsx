@@ -53,6 +53,8 @@ export function __resetClientBridge(): void {
   inFlight = null;
   navigationSeq = 0;
   lastOtherNavigationSeq = 0;
+  lastPersonSeq = 0;
+  lastPersonNavigationSeq = 0;
   ownInput = 0;
   syntheticActivation = false;
   personIntents.length = 0;
@@ -188,13 +190,43 @@ function failure(reason: ClientAckReason, error: string, details?: Record<string
   return { ok: false, error, result: { ...details, reason } };
 }
 
+/**
+ * What a success rests on (review of 2fa60de). "own_push": the command's own push (`nav`), which it succeeds on only
+ * once Next has committed it, in an untouched window (see untouched), with `check` passing now on what that commit
+ * showed. "no_push": a command that pushed no navigation (a selection, a close by going back, an item page already
+ * shown, a workspace view's own answer).
+ */
+type SuccessProof =
+  | { readonly kind: "own_push"; readonly nav: InFlightNavigation | null; readonly check: () => boolean }
+  | { readonly kind: "no_push" };
+/** The successes succeed made: finish acknowledges no other. */
+const provenSuccesses = new WeakSet<object>();
+/**
+ * The one place a success is made. A pushed navigation's success is asserted again here, whatever path led to it: its
+ * push landed, its window is untouched, and its check passes. Otherwise it is a failure, never a success.
+ */
+function succeed(result: unknown, proof: SuccessProof, extra: { readonly revision?: number } = {}): ClientCommandAckPayload {
+  if (proof.kind === "own_push") {
+    const nav = proof.nav;
+    if (nav === null || nav.outcome !== "landed" || !untouched(nav) || !proof.check()) {
+      return failure("navigation_mismatch", "The command's own navigation could not be shown to have made this page, so it is not confirmed.", {
+        actual: displayLocation(currentUrl()),
+        unproven: true,
+      });
+    }
+  }
+  const payload: ClientCommandAckPayload = { ok: true, ...(result !== undefined ? { result } : {}), ...extra };
+  provenSuccesses.add(payload);
+  return payload;
+}
+/** A view handler's answer that it did what was asked: made into an ack by normalizeResponse, through succeed. */
+const handled = (result: unknown): CommandResponse => ({ ok: true, result });
+
 /** Only an explicit `ok: true` is a success; anything else becomes a negative ack with a known reason. */
 function normalizeResponse(res: unknown): ClientCommandAckPayload {
   if (!isRecord(res)) return failure("client_error", "The workspace view returned no usable response.");
   const revision = typeof res.revision === "number" ? { revision: res.revision } : {};
-  if (res.ok === true) {
-    return { ok: true, ...(res.result !== undefined ? { result: res.result } : {}), ...revision };
-  }
+  if (res.ok === true) return succeed(res.result, { kind: "no_push" }, revision);
   const reason = ackReasonOf(res.result) ?? "client_error";
   const error = typeof res.error === "string" && res.error.trim() ? res.error : "Client command failed.";
   const details = isRecord(res.result) ? res.result : res.result !== undefined ? { detail: res.result } : {};
@@ -422,13 +454,18 @@ interface InFlightNavigation {
    * Set when it went: whether what Next committed in its place was the person's own navigation (see replacedByPerson),
    * and when, so a command whose wait or deadline had already run out keeps that answer (review of 029034c, W1 and W2).
    */
-  gone?: { readonly byPerson: boolean; readonly at: number; readonly redirected: boolean };
+  gone?: { readonly byPerson: boolean; readonly at: number; readonly redirectedAt: string | null };
   /**
    * Where the server redirected this push's own page request (the response's final address, without `_rsc`), learned
    * from a request bound to this push alone (see noteNavigationRequest). Next commits the page there instead. The push
    * then cannot land, and its command fails as `redirected` (never succeeds) once Next commits there.
    */
   redirectedTo?: URL;
+  /**
+   * Next has yet to send the one request with which it replays this push's redirected request at `redirectedTo` (see
+   * noteNavigationRequest). Only that one request is the push's; any other there is someone else's.
+   */
+  replayPending?: boolean;
   /**
    * Once it landed: the commit that landed it (see viewSeq) and its address. `movedOn`: Next has since committed
    * another address (the page rewrote its own, or anything else did), so a check that has not yet passed never will.
@@ -457,6 +494,17 @@ let navigationSeq = 0;
 const noteOtherNavigation = () => {
   lastOtherNavigationSeq = ++navigationSeq;
 };
+/**
+ * The newest evidence of the person's own navigation (see navigationSeq's order): a trusted press that starts one (see
+ * PersonIntent), a request it made, or a trusted back or forward. A command whose push came before it can never succeed
+ * (see untouched): the person may have navigated in its window.
+ */
+let lastPersonSeq = 0;
+/**
+ * The newest navigation of the person's Next is known to have started: a request their press made, or a trusted back
+ * or forward. Next keeps only its newest navigation, so a push pending before it is gone.
+ */
+let lastPersonNavigationSeq = 0;
 /**
  * The navigations the person has started by hand and Next has yet to request: a trusted primary click on a link to
  * this origin in this tab (Enter on a focused link sends one too; a key alone, Space included, is not an activation),
@@ -506,6 +554,7 @@ function noteIntent(target: URL, pathOnly: boolean): void {
   const same = personIntents.findIndex((i) => i.pathOnly === pathOnly && samePath(i.target, target) && sameQuery(i.target, target));
   if (same !== -1) personIntents.splice(same, 1);
   personIntents.push({ target, pathOnly, seq: ++navigationSeq, at: now });
+  lastPersonSeq = navigationSeq;
   if (personIntents.length > PERSON_INTENT_MAX) personIntents.shift();
 }
 
@@ -574,8 +623,12 @@ function navigationRequestTarget(input: RequestInfo | URL, init?: RequestInit): 
 }
 
 /**
- * Notes a navigation request that is someone else's: not for a command's own push, and not for the address the tab
- * already shows (router.refresh asks for that page again, and a navigation to it would leave the page where it is).
+ * Notes a navigation request, and returns the push it is bound to, if any. Bound are only the request that a command's
+ * push sent (the oldest of its ownPushes entry; two outstanding pushes to one address bind neither) and the one request
+ * Next replays a bound redirected request with (see replayPending). Every other request is someone else's and is noted
+ * as such: a request at the pending push's own address included (review of 2fa60de, B1). A request a navigation the
+ * person started by hand made (see PersonIntent) is theirs before it is taken for a replay (review of 2fa60de, B3). A
+ * request for the address the tab already shows is router.refresh asking for that page again, and is not noted.
  */
 function noteNavigationRequest(target: URL | null): InFlightNavigation | null {
   if (target === null) return null;
@@ -590,21 +643,24 @@ function noteNavigationRequest(target: URL | null): InFlightNavigation | null {
     ownPushes.splice(ownPushes.indexOf(first), 1);
     return first.ambiguous ? null : first.nav;
   }
+  while (personIntents.length > 0 && now - personIntents[0]!.at > PERSON_INTENT_MS) personIntents.shift();
+  const intent = personIntents.findIndex((i) => samePath(i.target, target) && (i.pathOnly || sameQuery(i.target, target)));
   const nav = inFlight;
-  if (nav !== null && nav.outcome === null && at(nav.target)) return null;
-  // Next replays a redirected request at the address it was redirected to (and may be redirected again): still this push's.
-  if (nav !== null && nav.outcome === null && at(nav.redirectedTo)) return nav;
-  if (at(currentUrl())) return null;
+  if (intent === -1 && nav !== null && nav.outcome === null && nav.replayPending === true && at(nav.redirectedTo)) {
+    nav.replayPending = false;
+    return nav;
+  }
+  if (intent === -1 && at(currentUrl())) return null;
   noteOtherNavigation();
   const seq = lastOtherNavigationSeq;
   otherRequests.push({ target, seq });
   if (otherRequests.length > PERSON_REQUEST_MAX) otherRequests.shift();
-  while (personIntents.length > 0 && now - personIntents[0]!.at > PERSON_INTENT_MS) personIntents.shift();
-  const intent = personIntents.findIndex((i) => samePath(i.target, target) && (i.pathOnly || sameQuery(i.target, target)));
   if (intent === -1) return null;
   personIntents.splice(intent, 1);
   personRequests.push({ target, seq });
   if (personRequests.length > PERSON_REQUEST_MAX) personRequests.shift();
+  lastPersonSeq = seq;
+  lastPersonNavigationSeq = seq;
   return null;
 }
 
@@ -723,7 +779,9 @@ function watchPage(): void {
             const to = parseHref(res.url);
             if (to === null || to.origin !== locationOrigin()) return;
             to.searchParams.delete("_rsc");
-            if (!(samePath(to, nav.target) && sameQuery(to, nav.target))) nav.redirectedTo = to;
+            if (samePath(to, nav.target) && sameQuery(to, nav.target)) return;
+            nav.redirectedTo = to;
+            nav.replayPending = true;
           },
           () => undefined,
         );
@@ -943,13 +1001,15 @@ function notePopstate(event: Event): void {
   if (state === null || state === undefined) return;
   noteOtherNavigation();
   if (!closing && (event.isTrusted || testPersonEvents.has(event))) {
+    lastPersonSeq = navigationSeq;
+    lastPersonNavigationSeq = navigationSeq;
     // Next discards the navigation it has pending as this traversal starts (a restore preempts it), though it may
     // commit the restore only once that navigation's request has answered: the push is gone now, and theirs replaced
     // it (review of 97cc558, browser recheck (f)).
     const nav = inFlight;
     if (nextMarks && nav !== null && nav.outcome === null && nav.discard === undefined && !nav.lingering && navigationSeq > nav.seq) {
       nav.outcome = "gone";
-      nav.gone = { byPerson: true, at: Date.now(), redirected: false };
+      nav.gone = { byPerson: true, at: Date.now(), redirectedAt: null };
     }
   }
   pageBehind = isItemAddress(locationAddress()) ? (behindByEntry.get(locationHref()) ?? null) : null;
@@ -972,6 +1032,13 @@ function observeCommit(nav: InFlightNavigation, view: NextView): void {
     if (view.cause.seq >= nav.seq) goneFor(nav, view);
     return;
   }
+  if (lastPersonNavigationSeq > nav.seq) {
+    // Next started the person's navigation after the push and keeps only its newest: this commit is theirs (or newer),
+    // even at the push's address (review of 2fa60de, B1).
+    nav.outcome = "gone";
+    nav.gone = { byPerson: true, at: Date.now(), redirectedAt: null };
+    return;
+  }
   if (hrefAt(view.href, nav.target)) {
     nav.outcome = "landed";
     nav.landed = { viewSeq: view.seq, href: view.href, movedOn: false };
@@ -992,7 +1059,7 @@ function noteLaterCommit(nav: InFlightNavigation, view: NextView): void {
 function goneFor(nav: InFlightNavigation, view: NextView): void {
   nav.outcome = "gone";
   const byPerson = replacedByPerson(nav, view);
-  nav.gone = { byPerson, at: Date.now(), redirected: !byPerson && committedAtRedirect(nav, view) };
+  nav.gone = { byPerson, at: Date.now(), redirectedAt: !byPerson && committedAtRedirect(nav, view) ? view.href : null };
 }
 
 /**
@@ -1003,7 +1070,7 @@ function committedAtRedirect(nav: InFlightNavigation, view: NextView): boolean {
   const to = nav.redirectedTo;
   const committed = parseHref(view.href);
   if (to === undefined || committed === null || view.cause !== null) return false;
-  if (personRequests.some((r) => r.seq > nav.seq)) return false;
+  if (personSince(nav)) return false;
   return samePath(committed, to) && sameQuery(committed, to);
 }
 
@@ -1024,8 +1091,21 @@ function replacedByPerson(nav: InFlightNavigation, view: NextView): boolean {
   return otherRequests.some((r) => r.seq >= first.seq && samePath(r.target, committed) && sameQuery(r.target, committed));
 }
 
-/** A navigation the bridge did not push has started since `nav` was pushed, so what Next has pending may be that one. */
-const otherNavigationSince = (nav: InFlightNavigation) => lastOtherNavigationSeq > nav.seq;
+/**
+ * A navigation the bridge did not push has started since `nav` was pushed, or the person pressed something that starts
+ * one: what Next has pending may be that one, so nothing of `nav`'s is discarded (the bridge never cancels a navigation
+ * that may be the person's), and `nav` can no longer succeed (see untouched).
+ */
+const otherNavigationSince = (nav: InFlightNavigation) => lastOtherNavigationSeq > nav.seq || lastPersonSeq > nav.seq;
+/** Evidence of the person's own navigation since `nav` was pushed (see lastPersonSeq). */
+const personSince = (nav: InFlightNavigation) => lastPersonSeq > nav.seq;
+
+/**
+ * Whether `nav`'s window is untouched: from its push until now, nothing but its own request and commit has happened.
+ * No navigation request but its own, no press, submit, back or forward of the person's, and no commit at another
+ * address since it landed. Only then can a check that passes be credited to it (review of 2fa60de).
+ */
+const untouched = (nav: InFlightNavigation) => !otherNavigationSince(nav) && nav.landed?.movedOn !== true;
 
 /**
  * Next committed the person's own navigation in place of `nav` (see replacedByPerson), so `nav` cannot land. A push
@@ -1464,12 +1544,12 @@ async function awaitState(matches: () => boolean, epoch: number, limits: VerifyL
     if (pastDeadline(limits.expiresAt)) return "expired";
     if (epoch !== navigationEpoch) return "superseded";
     if (limits.signal?.aborted) return "cancelled";
-    if (own !== null && personReplaced(own) && own.gone!.at < limits.waitUntil) return "dropped";
-    if (matches()) return "matched";
-    // The push's own request was redirected and Next committed the page there: it cannot land (review of 2d841a9).
-    if (own !== null && own.outcome === "gone" && own.gone?.redirected === true) return "redirected";
-    // It landed, but the page has moved on before the check passed: it never will.
-    if (own !== null && own.landed?.movedOn === true) return "drifted";
+    if (own !== null) {
+      const decided = ownVerdict(own, limits);
+      if (decided !== null) return decided;
+      // A check passes for the push only in an untouched window (review of 2fa60de): never on what came after it.
+      if (untouched(own) && matches()) return "matched";
+    } else if (matches()) return "matched";
     if (Date.now() >= limits.waitUntil) return "timeout";
     await pause(VERIFY_POLL_MS, limits.signal);
   }
@@ -1498,7 +1578,59 @@ async function confirmState(
   if (pastDeadline(limits.expiresAt)) return "expired";
   if (epoch !== navigationEpoch) return "superseded";
   if (limits.signal?.aborted) return "cancelled";
+  if (own !== null) {
+    const decided = ownVerdict(own, limits);
+    if (decided !== null) return decided;
+    if (!untouched(own)) return "drifted";
+    // A page may replace its own address a moment after it lands (a mount effect): hold the success until the page
+    // has been quiet, and let any navigation started meanwhile commit first (Chromium run at 2fa60de, (g)).
+    await quietAfterLanding(own);
+    if (pastDeadline(limits.expiresAt)) return "expired";
+    if (epoch !== navigationEpoch) return "superseded";
+    if (limits.signal?.aborted) return "cancelled";
+    const after = ownVerdict(own, limits);
+    if (after !== null) return after;
+    if (!untouched(own)) return "drifted";
+  }
   return matches() ? "matched" : "drifted";
+}
+
+/** The quiet window after a match: two frames and a macrotask, capped (see quietAfterLanding). */
+const QUIET_CAP_MS = 100;
+/** How long a navigation started in the quiet window is given to commit before its command answers drifted. */
+const QUIET_COMMIT_MS = 100;
+
+/**
+ * Waits out the quiet window after `own`'s check passed: two animation frames and a macrotask, at most QUIET_CAP_MS.
+ * A navigation that started in it (a request that is not the push's, or a press of the person's) is then given up to
+ * QUIET_COMMIT_MS to commit, so the failure reports where it went.
+ */
+async function quietAfterLanding(own: InFlightNavigation): Promise<void> {
+  const quiet = (async () => {
+    await nextFrame();
+    await nextFrame();
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  })();
+  await Promise.race([quiet, pause(QUIET_CAP_MS)]);
+  if (untouched(own)) return;
+  const until = Date.now() + QUIET_COMMIT_MS;
+  while (own.landed?.movedOn !== true && own.outcome === "landed" && Date.now() < until) await pause(VERIFY_POLL_MS);
+}
+
+/**
+ * What the window of a command's own push (`own`) has already decided, before any check: "dropped" when the person's
+ * navigation took its place, or came after it was decided (with known evidence of theirs the answer is `superseded`,
+ * before any other); "redirected" when Next committed its redirected page; "drifted" when the page moved to another
+ * address after it landed. Null: nothing yet.
+ */
+function ownVerdict(own: InFlightNavigation, limits: VerifyLimits): VerifyOutcome | null {
+  if (personReplaced(own) && own.gone!.at < limits.waitUntil) return "dropped";
+  if (own.outcome !== null && personSince(own)) return "dropped";
+  // The push's own request was redirected and Next committed the page there: it cannot land (review of 2d841a9).
+  if (own.outcome === "gone" && own.gone?.redirectedAt != null) return "redirected";
+  // It landed, but the page has moved to another address since: no later check can pass for it.
+  if (own.landed?.movedOn === true) return "drifted";
+  return null;
 }
 
 interface NavigationStart {
@@ -1577,11 +1709,13 @@ function settle(epoch: number, outcome: VerifyOutcome): Settlement {
   if (nav === null || nav.epoch !== epoch) return SETTLED;
   // Already handed over: discarded by a newer command, or kept.
   if (nav.discard !== undefined || nav.lingering) return SETTLED;
-  const failed = outcome === "timeout" || outcome === "expired" || outcome === "cancelled" || outcome === "drifted";
+  const failed = outcome !== "matched" && outcome !== "superseded";
   if (!failed || nav.outcome !== null) {
     inFlight = null;
     return SETTLED;
   }
+  // The bridge never cancels a navigation that may be the person's: with any other navigation, or a press of theirs
+  // that starts one, since the push, what Next has pending may be theirs (review of 2fa60de, B3).
   if (otherNavigationSince(nav)) {
     // Still tracked, so a later close or page open does not report a state this push may yet undo.
     nav.lingering = true;
@@ -1750,20 +1884,28 @@ function mountedItemView(id: string): "modal" | "page" | null {
 }
 
 /** The command's own push was dropped: Next committed the person's own navigation in its place (personReplaced). */
-function droppedFailure(what: string, expected: string | null): ClientCommandAckPayload {
-  return failure("superseded", `Another navigation took the place of the push for ${what} before it was confirmed.${pushSentence("dropped")}`, {
+function droppedFailure(what: string, expected: string | null, fate: PushFate | null): ClientCommandAckPayload {
+  const push = fate ?? "dropped";
+  const sentence =
+    push === "committed"
+      ? `The person navigated after the push for ${what} landed, before it was confirmed.`
+      : `Another navigation took the place of the push for ${what} before it was confirmed.`;
+  return failure("superseded", `${sentence}${pushSentence(push)}`, {
     ...(expected !== null ? { expected } : {}),
     actual: displayLocation(currentUrl()),
-    ...pushDetails("dropped"),
+    ...pushDetails(push),
   });
 }
 
 /** The server redirected the command's own push, and Next committed the page at the address it was redirected to. */
-function redirectedFailure(what: string, expected: string | null): ClientCommandAckPayload {
-  const location = displayLocation(currentUrl());
-  return failure("redirected", `The server redirected ${what} to ${location ?? "another address"}, where the page now is; it is not at the address asked for.`, {
+/** `nav`'s gone.redirectedAt is the address Next committed the redirected page at, which the page may since have left. */
+function redirectedFailure(what: string, expected: string | null, nav: InFlightNavigation | null): ClientCommandAckPayload {
+  const to = nav?.gone?.redirectedAt ?? null;
+  const location = to !== null ? displayLocation(parseHref(to)) : null;
+  const actual = displayLocation(currentUrl());
+  return failure("redirected", `The server redirected ${what} to ${location ?? "another address"}; the page is not at the address asked for.`, {
     ...(expected !== null ? { expected } : {}),
-    actual: location,
+    actual,
     location,
   });
 }
@@ -1978,9 +2120,8 @@ async function interactWithNonCanvasPreview(
           );
           return;
         }
-        finishAck({
-          ok: true,
-          result:
+        finishAck(
+          handled(
             data.result !== undefined
               ? data.result
               : {
@@ -1989,7 +2130,8 @@ async function interactWithNonCanvasPreview(
                   selector: command.selector ?? null,
                   via: "iframe-postMessage",
                 },
-        });
+          ),
+        );
       };
       const timer = setTimeout(() => {
         finishAck(failure("preview_timeout", "Preview did not acknowledge interaction."));
@@ -2035,15 +2177,12 @@ async function interactWithNonCanvasPreview(
   } finally {
     ownInput--;
   }
-  return {
-    ok: true,
-    result: {
-      action: command.action,
-      targetId: command.targetId ?? null,
-      selector: command.selector ?? null,
-      via: "dom",
-    },
-  };
+  return handled({
+    action: command.action,
+    targetId: command.targetId ?? null,
+    selector: command.selector ?? null,
+    via: "dom",
+  });
 }
 
 export function handleNonCanvasClientCommand(
@@ -2054,7 +2193,7 @@ export function handleNonCanvasClientCommand(
   if (typeof window === "undefined") return null;
   if (command.type === "activate_action" && command.actionId === "chrome:refresh") {
     window.dispatchEvent(new CustomEvent("stash:chrome-updated"));
-    return { ok: true, result: { actionId: command.actionId, refreshed: true } };
+    return handled({ actionId: command.actionId, refreshed: true });
   }
   if (command.type === "interact_preview") {
     return interactWithNonCanvasPreview(commandId, command, opts?.previewAckTimeoutMs);
@@ -2117,10 +2256,13 @@ export async function executeClientCommand(
     delivery: "not_sent",
   });
   /** Every answer goes through here, so none is acknowledged once the run has stopped or ended, success or failure. */
-  const finish = async (answer: ClientCommandAckPayload): Promise<ClientCommandOutcome> => {
+  const finish = async (proposed: ClientCommandAckPayload): Promise<ClientCommandOutcome> => {
+    let answer = proposed;
     if (cancelled()) {
       return dropped("its answer was not acknowledged", { unacknowledged: answer.ok ? "ok" : (ackReasonOf(answer.result) ?? "client_error") });
     }
+    // Only a success succeed made is one (review of 2fa60de): any other is refused.
+    if (answer.ok && !provenSuccesses.has(answer)) answer = failure("client_error", "The command's success was not proven, so it is not reported.");
     // The server has settled a command past its deadline as timed out, so a success that comes later is not one.
     const payload =
       answer.ok && pastDeadline(meta.expiresAt)
@@ -2208,8 +2350,8 @@ export async function executeClientCommand(
     const fate = await settleOwn(epoch, outcome, nav);
     if (outcome === "cancelled") return droppedPush(`showing the page at ${href}`, fate);
     if (outcome === "superseded") return finish(supersededFailure("closing the item", null));
-    if (outcome === "dropped") return finish(droppedFailure(`showing the page at ${href}`, href));
-    if (outcome === "redirected") return finish(redirectedFailure(`showing the page at ${href}`, href));
+    if (outcome === "dropped") return finish(droppedFailure(`showing the page at ${href}`, href, fate));
+    if (outcome === "redirected") return finish(redirectedFailure(`showing the page at ${href}`, href, nav));
     if (outcome === "expired") return finish(expiredFailure("closing the item", null, fate));
     if (outcome === "timeout" || outcome === "drifted") {
       return finish(
@@ -2225,7 +2367,7 @@ export async function executeClientCommand(
     if (isItemModalOpen()) {
       return finish(failure("modal_still_open", `The page at ${href} is another item's view.`, { actual: displayLocation(currentUrl()), shownAddress: href }));
     }
-    return finish({ ok: true, result: { closed: true } });
+    return finish(succeed({ closed: true }, { kind: "own_push", nav, check: there }));
   };
   /** The close that shows the page at the address the tab shows (see viewBehindAddress), or why it cannot. */
   const closeToAddress = (beforeRev: number): Promise<ClientCommandOutcome> => {
@@ -2279,7 +2421,7 @@ export async function executeClientCommand(
         if (!expected) {
           return finish(failure("invalid_href", "Only in-app paths are allowed"));
         }
-        const skipped = () => finish({ ok: true, result: { skipped: true, reason: "follow_off", href: command.href } });
+        const skipped = () => finish(succeed({ skipped: true, reason: "follow_off", href: command.href }, { kind: "no_push" }));
         if (!getFollowAgent()) return skipped();
         if (typeof window === "undefined") return finish(failure("unavailable", "Window is not available."));
         const what = `navigation to ${target}`;
@@ -2305,14 +2447,15 @@ export async function executeClientCommand(
         ownPush = epoch;
         const pushed = inFlight;
         const shownAt = () => (wantHash === "" ? displayLocation(currentUrl()) : displayAddress());
-        // The page may add parameters once it has landed.
+        // Exactly the address requested, path and query (in any order): a parameter the page adds is another address
+        // (Chromium run at 2fa60de, (h)).
         const atTarget = () => {
           const now = currentUrl();
           return (
             pushed?.outcome === "landed" &&
             now !== null &&
             samePath(now, expected) &&
-            paramsInclude(now.searchParams, expected.searchParams) &&
+            sameQuery(now, expected) &&
             hashShown() &&
             shownIsCommitted() &&
             (!needsModal || (itemId !== null && mountedItemView(itemId) === "modal"))
@@ -2322,8 +2465,8 @@ export async function executeClientCommand(
         const fate = await settleOwn(epoch, outcome, pushed);
         if (outcome === "cancelled") return droppedPush(`the navigation to ${target}`, fate);
         if (outcome === "superseded") return finish(supersededFailure(what, target));
-        if (outcome === "dropped") return finish(droppedFailure(what, target));
-        if (outcome === "redirected") return finish(redirectedFailure(what, target));
+        if (outcome === "dropped") return finish(droppedFailure(what, target, fate));
+        if (outcome === "redirected") return finish(redirectedFailure(what, target, pushed));
         if (outcome === "expired") return finish(expiredFailure(what, target, fate));
         if (outcome === "timeout" || outcome === "drifted") {
           const actual = shownAt();
@@ -2337,7 +2480,7 @@ export async function executeClientCommand(
             }),
           );
         }
-        return finish({ ok: true, result: { navigated: target, location: shownAt() } });
+        return finish(succeed({ navigated: target, location: shownAt() }, { kind: "own_push", nav: pushed, check: atTarget }));
       }
       case "apply_filters": {
         if (typeof window === "undefined") return finish(failure("unavailable", "Window is not available."));
@@ -2385,6 +2528,7 @@ export async function executeClientCommand(
           return (
             now !== null &&
             samePath(now, expected) &&
+            sameQuery(now, expected) &&
             JSON.stringify(effectiveQuery(searchParamsInput(now.searchParams))) === JSON.stringify(plan.query) &&
             searchPageMounted() &&
             shownIsCommitted()
@@ -2401,8 +2545,8 @@ export async function executeClientCommand(
         const fate = await settleOwn(epoch, outcome, pushed);
         if (outcome === "cancelled") return droppedPush("the filters", fate);
         if (outcome === "superseded") return finish(supersededFailure("the filters", target));
-        if (outcome === "dropped") return finish(droppedFailure("the filters", target));
-        if (outcome === "redirected") return finish(redirectedFailure("the filters", target));
+        if (outcome === "dropped") return finish(droppedFailure("the filters", target, fate));
+        if (outcome === "redirected") return finish(redirectedFailure("the filters", target, pushed));
         if (outcome === "expired") return finish(expiredFailure("the filters", target, fate));
         if (outcome === "timeout" || outcome === "drifted") {
           const now = currentUrl();
@@ -2420,10 +2564,9 @@ export async function executeClientCommand(
           );
         }
         const now = currentUrl();
-        return finish({
-          ok: true,
-          result: { href: target, query: plan.query, filters: now ? filterState(now) : filterState(expected) },
-        });
+        return finish(
+          succeed({ href: target, query: plan.query, filters: now ? filterState(now) : filterState(expected) }, { kind: "own_push", nav: pushed, check: applied }),
+        );
       }
       case "select_items": {
         const mode = command.mode ?? "replace";
@@ -2438,7 +2581,7 @@ export async function executeClientCommand(
           const next = [...new Set(command.ids)];
           selection.set({ active: next.length > 0, ids: next });
         }
-        return finish({ ok: true, result: { ids: [...selection.get().ids] } });
+        return finish(succeed({ ids: [...selection.get().ids] }, { kind: "no_push" }));
       }
       case "open_item": {
         if (typeof window === "undefined") return finish(failure("unavailable", "Window is not available."));
@@ -2516,20 +2659,22 @@ export async function executeClientCommand(
               ),
             );
           }
-          return finish({
-            ok: true,
-            result: {
-              id: command.id,
-              presentation,
-              href: displayLocation(here),
-              ...(pending ? { discarded: displayLocation(pending.target) } : {}),
-            },
-          });
+          return finish(
+            succeed(
+              {
+                id: command.id,
+                presentation,
+                href: displayLocation(here),
+                ...(pending ? { discarded: displayLocation(pending.target) } : {}),
+              },
+              { kind: "no_push" },
+            ),
+          );
         }
         /** The modal shows the item at its route, as far as Next's view and the tab's address both go. */
         const showsItem = () => {
           const now = currentUrl();
-          return now !== null && samePath(now, expected) && mountedItemView(command.id) === "modal" && shownIsCommitted();
+          return now !== null && samePath(now, expected) && sameQuery(now, expected) && mountedItemView(command.id) === "modal" && shownIsCommitted();
         };
         // Open once Next has committed this push, even where the modal shows the item already: the push may yet change
         // the page (it drops the item route's query, say).
@@ -2542,8 +2687,8 @@ export async function executeClientCommand(
         const fate = await settleOwn(epoch, outcome, pushed);
         if (outcome === "cancelled") return droppedPush(what, fate);
         if (outcome === "superseded") return finish(supersededFailure(what, target));
-        if (outcome === "dropped") return finish(droppedFailure(what, target));
-        if (outcome === "redirected") return finish(redirectedFailure(what, target));
+        if (outcome === "dropped") return finish(droppedFailure(what, target, fate));
+        if (outcome === "redirected") return finish(redirectedFailure(what, target, pushed));
         if (outcome === "expired") return finish(expiredFailure(what, target, fate));
         if (outcome === "timeout" || outcome === "drifted") {
           const now = currentUrl();
@@ -2567,7 +2712,7 @@ export async function executeClientCommand(
             ),
           );
         }
-        return finish({ ok: true, result: { id: command.id, presentation, href: target } });
+        return finish(succeed({ id: command.id, presentation, href: target }, { kind: "own_push", nav: pushed, check: shown }));
       }
       case "close_modal": {
         // After an earlier close's traversal, the item may be closed already, or still going away: one close never goes
@@ -2595,7 +2740,7 @@ export async function executeClientCommand(
         // view, so a close leaves it alone.
         const pending = pendingNavigation();
         const unlanded = pending !== null && pending.itemId !== null ? pending : null;
-        if (!unlanded && !isItemModalOpen()) return finish({ ok: true, result: { closed: false } });
+        if (!unlanded && !isItemModalOpen()) return finish(succeed({ closed: false }, { kind: "no_push" }));
         if (unlanded && !isItemModalOpen() && otherNavigationSince(unlanded)) {
           // Another navigation has started since the open was pushed: what Next has pending may be that one, which a
           // discard would cancel. Nothing is touched, and the close fails: the open may still land and show the item.
@@ -2649,7 +2794,7 @@ export async function executeClientCommand(
               ),
             );
           }
-          return finish({ ok: true, result: { closed: false, discarded: displayLocation(unlanded.target) } });
+          return finish(succeed({ closed: false, discarded: displayLocation(unlanded.target) }, { kind: "no_push" }));
         }
         // An item view is open. The close is planned before it acts, so one that cannot be done changes nothing: it
         // supersedes no older command, and a navigation still pending stays its command's, which a stop still discards.
@@ -2752,7 +2897,7 @@ export async function executeClientCommand(
         if (epoch === navigationEpoch && isItemModalOpen()) {
           return finish(failure("modal_still_open", "The item view opened again.", { actual: displayLocation(currentUrl()), drifted: true }));
         }
-        return finish({ ok: true, result: { closed: true } });
+        return finish(succeed({ closed: true }, { kind: "no_push" }));
       }
       case "focus_nodes":
       case "set_viewport":
