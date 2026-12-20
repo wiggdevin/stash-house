@@ -273,10 +273,11 @@ async function openBrowser() {
 /* ---------------- build ---------------- */
 
 async function build() {
-  // Build only into the verified bench folder, emptied first so nothing left in it (a link, a hard-linked
-  // file) can send Next's writes elsewhere. Next also rewrites these two files in apps/web.
-  benchDist(WEB, { create: true, fresh: true });
+  // Next also rewrites these two files in apps/web; check them before touching the current build.
   for (const f of ["next-env.d.ts", "tsconfig.json"]) checkGeneratedFile(join(WEB, f));
+  // Build only into the verified bench folder, emptied first so nothing left in it (a link, a hard-linked
+  // file) can send Next's writes elsewhere.
+  benchDist(WEB, { create: true, fresh: true });
   const child = spawn(join(WEB, "node_modules/.bin/next"), ["build"], { cwd: WEB, env: benchEnv(), stdio: "inherit" });
   const code = await new Promise((ok) => child.on("exit", ok));
   return code ?? 1;

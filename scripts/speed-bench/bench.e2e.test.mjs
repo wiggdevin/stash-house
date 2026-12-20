@@ -246,6 +246,7 @@ describe("CLI replays of the review's cases", { skip: chromiumOk ? false : "Play
     assert.equal(b2.code, 2, b2.stderr);
     assert.match(b2.stderr, /next-env\.d\.ts must be a plain file/);
     assert.equal(readFileSync(join(outside, "next-env.d.ts"), "utf8"), "keep");
+    assert.equal(readFileSync(join(dist, "BUILD_ID"), "utf8"), "fixture", "a refused build leaves the current build in place");
     rmSync(join(web, "next-env.d.ts"));
     assert.equal((await cli({}, "build")).code, 0);
   });
@@ -256,8 +257,13 @@ describe("CLI replays of the review's cases", { skip: chromiumOk ? false : "Play
     assert.deepEqual(JSON.parse(readFileSync(firstLoad, "utf8"))["/"], ["/api/items"]);
   });
 
-  it("discovery on a fresh checkout creates the results folder", async () => {
+  it("a fresh checkout: run and diff explain what is missing, discovery creates the results folder", async () => {
     rmSync(results, { recursive: true });
+    for (const args of [["run", "--label", "fresh"], ["diff", "a", "b"]]) {
+      const r = await cli({}, ...args);
+      assert.equal(r.code, 2, `${args[0]}: ${r.stderr}`);
+      assert.doesNotMatch(r.stderr, /ENOENT|Error:/, `${args[0]} gives a readable message: ${r.stderr}`);
+    }
     const r = await cli({}, "discover");
     assert.equal(r.code, 0, r.stderr);
     assert.deepEqual(JSON.parse(readFileSync(firstLoad, "utf8"))["/"], ["/api/items"]);
