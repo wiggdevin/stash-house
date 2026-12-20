@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { CreateItemInputSchema, type StoreAgentChange } from "@stash/schema";
 import { CREATE_INPUTS } from "@stash/schema/fixtures";
 import { PickStore, UndoConflictError, buildUserItem, deleteItemWithChange, moveSaveWithChange, removeSavesWithChange, revertAgentChange, updatePicksWithChange } from "../src/index";
@@ -137,4 +137,31 @@ describe("an undo keeps the order a person set since", () => {
     expect(picks.map((p) => p.itemId)).toEqual([e, bb, c, d, a, x]);
     expect(picks.map((p) => p.ord)).toEqual([0, 1, 2, 3, 4, 5]);
   });
+});
+
+describe("an undo leaves no two picks on one ord", () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  // A B C, remove C, add X 50 ms later, undo C: C goes back on 2, which X holds. Left as A0 B1 C2 X2 (listed by
+  // creation time), the undo of an agent's removal of X put X back before C. The undo renumbers instead, so removing
+  // either of C and X and undoing that at once lists A B C X again.
+  for (const removed of ["X", "C"] as const) {
+    it(`A B C, remove C, add X later, undo C, then remove ${removed} and undo it at once: A B C X`, () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date("2026-12-20T12:00:00.000Z"));
+      const s = fixtureStore();
+      s.registerCanvas("cv1", "Canvas");
+      const [a, b, c] = ["A", "B", "C"].map((t) => { const id = userItem(s, t); new PickStore(s).add("cv1", { itemId: id }); return id; });
+      const c1 = updatePicksWithChange(s, "cv1", (p) => p.remove(c!)).change;
+      vi.setSystemTime(new Date("2026-12-20T12:00:00.050Z"));
+      const x = userItem(s, "X");
+      new PickStore(s).add("cv1", { itemId: x });
+      revertAgentChange(s, c1);
+      const listed = () => new PickStore(s).list("cv1").map((p) => [p.itemId, p.ord]);
+      expect(listed()).toEqual([[a, 0], [b, 1], [c, 2], [x, 3]]);
+      const c2 = updatePicksWithChange(s, "cv1", (p) => p.remove(removed === "X" ? x : c!)).change;
+      revertAgentChange(s, c2);
+      expect(listed()).toEqual([[a, 0], [b, 1], [c, 2], [x, 3]]);
+    });
+  }
 });
