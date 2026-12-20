@@ -606,13 +606,36 @@ function pendingJobItem(rt: Runtime, ctx: Context, itemId: string): boolean {
   ).get(g.workspaceId, g.userId, g.canvasId, g.jobId, itemId);
 }
 
-function append(rt: Runtime, ctx: Context, update: Uint8Array, reservedItem?: string): void {
+/**
+ * Stores an update, under the store's write transaction. `reads` is what the update's check (verifyUpdate) read from the
+ * store, outside this transaction: another writer, such as the undo route deleting an item it found on no saved canvas,
+ * can change the store in between. So each of those reads is made again here, and an update whose binding no longer
+ * reads the same is refused before anything is stored (review of #5 at e774078, blocker 2). Only the reads, not the
+ * whole check, run here, so the write transaction stays as short as before. A writer that deletes an item checks the
+ * saved canvases inside its own write transaction, so it either sees this update stored or is seen here.
+ */
+function append(rt: Runtime, ctx: Context, update: Uint8Array, reads?: StoreReads): void {
   if (ctx.observe === true) return denied();
   runInTransaction(rt.identity.db, () => {
     checked(rt, ctx, ctx.identity.name);
-    if (reservedItem && !pendingJobItem(rt, ctx, reservedItem)) return denied();
+    const moved = reads ? readsMoved(rt, ctx, reads) : null;
+    if (moved) fail("invalid canvas update: " + moved, 4400, UPDATE_REFUSED_REASON);
+    if (reads?.reserved && !pendingJobItem(rt, ctx, reads.reserved)) return denied();
     appendUpdate(rt.db, ctx.identity, update);
   });
+}
+/** What verifyUpdate read from the store: each item a binding names (an item node's, a layer's, a font), each subdocument, the reserved item. */
+type StoreReads = { items: Map<string, string>; subdocs: Map<string, boolean>; reserved?: string };
+const itemRead = (item: LayerSourceItem | null): string => JSON.stringify(item ?? null);
+/** The first of `reads` that the store no longer gives, as a refusal reason, or null. */
+function readsMoved(rt: Runtime, ctx: Context, reads: StoreReads): string | null {
+  for (const [id, was] of reads.items) {
+    const now = rt.resolveItem(id, ctx.grant);
+    if (itemRead(now) !== was) return `item ${id} was ${now ? "changed" : "removed"} while this update was checked`;
+  }
+  for (const [guid, was] of reads.subdocs)
+    if (hasCanvasDocument(rt.identity, { ...ctx.identity, subdocGuid: guid }) !== was) return `subdocument ${guid} changed while this update was checked`;
+  return null;
 }
 
 function captureUpdates<T>(doc: Y.Doc, fn: () => T): { value: T; delta: Uint8Array | null } {
@@ -630,26 +653,27 @@ function initDelta(state: Uint8Array | null): Uint8Array | null {
   finally { scratch.destroy(); }
 }
 
-function verifyUpdate(rt: Runtime, ctx: Context, doc: Y.Doc, update: Uint8Array, conn?: Connection): string | undefined {
+/** Checks an update with the canvas gate, and returns what the check read from the store, for append to read again. */
+function verifyUpdate(rt: Runtime, ctx: Context, doc: Y.Doc, update: Uint8Array, conn?: Connection): StoreReads | undefined {
   if (ctx.identity.subdocGuid !== null) {
     const scratch = new Y.Doc();
     try { Y.applyUpdate(scratch, Y.encodeStateAsUpdate(doc)); Y.applyUpdate(scratch, update); } finally { scratch.destroy(); }
     return;
   }
-  let reservedItem: string | undefined;
+  const reads: StoreReads = { items: new Map(), subdocs: new Map() };
   const problem = updateProblem(doc, update, {
     allowMissingGeneratedItem: (id) => {
-      if ((reservedItem !== undefined && reservedItem !== id) || !pendingJobItem(rt, ctx, id)) return false;
-      reservedItem = id;
+      if ((reads.reserved !== undefined && reads.reserved !== id) || !pendingJobItem(rt, ctx, id)) return false;
+      reads.reserved = id;
       return true;
     },
-    resolveItem: (id) => rt.resolveItem(id, ctx.grant),
+    resolveItem: (id) => { const item = rt.resolveItem(id, ctx.grant); reads.items.set(id, itemRead(item)); return item; },
     onItemReadError: (cause) => { conn?.webSocket.close(1013, "Canvas item lookup unavailable"); throw new Error("canvas item lookup unavailable", { cause }); },
     mediaPathPrefix: rt.mode === "google" ? "/w/" + ctx.identity.workspaceId : "",
-    subdocExists: (guid) => hasCanvasDocument(rt.identity, { ...ctx.identity, subdocGuid: guid }),
+    subdocExists: (guid) => { const there = hasCanvasDocument(rt.identity, { ...ctx.identity, subdocGuid: guid }); reads.subdocs.set(guid, there); return there; },
   });
   if (problem) fail("invalid canvas update: " + problem, 4400, UPDATE_REFUSED_REASON);
-  return reservedItem;
+  return reads;
 }
 
 const hasAutoFitGroup = (doc: Y.Doc) => [...doc.getMap("sections").values()].some((s) => s instanceof Y.Map && s.get("autoFitEnabled") === true);
