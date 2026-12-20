@@ -223,15 +223,21 @@ describe("prepared changes count only once confirmed", () => {
     expect(marks(run)).toEqual([]);
   });
 
-  // The store refuses the mark's read or its removal, as SQLite busy does.
-  for (const statement of ["SELECT n FROM agent_change_marks", "DELETE FROM agent_change_marks"]) {
-    it(`a kept removal whose mark the store cannot take off (${statement.split(" ")[0]} busy) is not cancelled, so a lost last line cannot bring a cancel back (Devin's warning A on d6c5213)`, () => {
+  // The store refuses the mark's read, its removal, or every statement on the marks (putting one back too), as SQLite
+  // busy does.
+  const busy: Array<[string, (sql: string) => boolean]> = [
+    ["SELECT", (sql) => sql.startsWith("SELECT n FROM agent_change_marks")],
+    ["DELETE", (sql) => sql.startsWith("DELETE FROM agent_change_marks")],
+    ["every statement", (sql) => sql.includes("agent_change_marks")],
+  ];
+  for (const [statement, refused] of busy) {
+    it(`a kept removal whose mark the store cannot take off (${statement} busy) is not cancelled, so a lost last line cannot bring a cancel back (Devin's warning A on d6c5213)`, () => {
       const run = liveRun(), board = { action: "create_board", boardId: "b_busy_unmark" }, k = { ...removal("n_busy_unmark"), clocks: { "5151": 1 } };
       expect(recordRunChange(run.runId, board, "Created board")).toBe(true);
       expect(prepareRunChange(run.runId, k, "Removed n_busy_unmark", { keepUnconfirmed: true })).toBe(2);
       const path = run.journal!.path, before = readFileSync(path, "utf8"), prepare = DatabaseSync.prototype.prepare;
       vi.spyOn(DatabaseSync.prototype, "prepare").mockImplementation(function (this: DatabaseSync, sql: string) {
-        if (sql.startsWith(statement)) throw Object.assign(new Error("database is locked"), { code: "ERR_SQLITE_ERROR", errcode: 5 });
+        if (refused(sql)) throw Object.assign(new Error("database is locked"), { code: "ERR_SQLITE_ERROR", errcode: 5 });
         return prepare.call(this, sql);
       });
       // Before: the retract was written and the cancel answered "cancelled" with mark 2 still on the store, so a file
