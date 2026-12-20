@@ -1155,6 +1155,9 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
     if (input.placeOnCanvas && res.item && typeof res.item.id === "string") {
       const savedItem = res.item;
       const o = origin(ctx);
+      // the item is saved by now: every error from here names it, and the card it concerns, so the caller knows what
+      // the library holds whatever happened on the canvas
+      const saved = `save_web_asset saved item ${savedItem.id}${typeof res.boardId === "string" ? ` on board ${res.boardId}` : ""}`;
       placed = await inTargetCanvasOrder(ctx, input.canvasId, "save_web_asset", async ({ canvasId, doc, workspaceId, flush, latest }) => {
         // A repeat save of the same URL returns the same item, and in one run its card is placed once. The card's id
         // comes from a short chain of stable slots: a slot whose card was deleted stays deleted and the next slot holds
@@ -1178,13 +1181,13 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
           const id = slotNodeId(scope, savedItem.id, n);
           if (liveCard(doc, id, savedItem.id, o)) {
             holdsNode(doc, id);
-            await confirmSync(flush, `save_web_asset on canvas ${canvasId}`);
+            await confirmSync(flush, `${saved}; its card ${id} on canvas ${canvasId}`);
             await stillThere(id);
             return { canvasId, nodeId: id, alreadyPlaced: true as const };
           }
           if (!get<Json>(doc, "artboards", id) && !deletedNode(doc, id)) slotId = id;
         }
-        if (!slotId) throw new ToolError(`save_web_asset: item ${savedItem.id} was placed and deleted on canvas ${canvasId} too often in this run to place it again`);
+        if (!slotId) throw new ToolError(`${saved}, but it was placed and deleted on canvas ${canvasId} too often in this run to place it again`);
         const stableId = slotId;
         const ctxForDraw = workspaceId && workspaceId !== ctx.workspaceId ? { ...ctx, workspaceId } : ctx;
         const cache = cardDrawOf(ctxForDraw, savedItem);
@@ -1207,10 +1210,15 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
             }),
           "could not place saved web asset on canvas",
         );
-        await confirmSync(flush, `save_web_asset on canvas ${canvasId}`);
+        await confirmSync(flush, `${saved}; its card ${nodeId} on canvas ${canvasId}`);
         await stillThere(nodeId);
         return { canvasId, nodeId };
-      }, { fresh: true });
+      }, { fresh: true }).catch((e: unknown) => {
+        if (e instanceof ToolError && e.message.startsWith(`save_web_asset saved item ${savedItem.id}`)) throw e;
+        // a canvas that could not be reached or written: nothing names the item yet
+        const why = e instanceof ToolError ? e.message : "the card could not be placed";
+        throw new ToolError(`${saved}, but did not place its card on the canvas: ${why}`);
+      });
     }
     return untrusted({
       ...res,

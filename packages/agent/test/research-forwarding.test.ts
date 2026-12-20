@@ -120,14 +120,41 @@ describe("research source choice and provenance", () => {
       flush: async () => { flushes++; if (fail) throw new Error("the sync server did not confirm the write"); },
     });
     const input = { url: result.url, placeOnCanvas: true };
-    await expect(H.save_web_asset(ctx, input)).rejects.toThrow(/^save_web_asset on canvas main: the sync server has not confirmed the canvas/);
+    const first = await H.save_web_asset(ctx, input).then(() => null, (e: Error) => e);
     expect(listItemNodes(doc)).toHaveLength(1);
+    // the error names the item the library now holds and the card that waits for the server
+    expect(first?.message).toMatch(new RegExp(`^save_web_asset saved item web_1; its card ${listItemNodes(doc)[0]!.id} on canvas main: the sync server has not confirmed the canvas`));
     await expect(H.save_web_asset(ctx, input)).rejects.toThrow(/has not confirmed the canvas/);
     expect(flushes).toBe(2);
     fail = false;
     expect(parseUntrusted(await H.save_web_asset(ctx, input)).placed).toMatchObject({ alreadyPlaced: true });
     expect(flushes).toBe(3);
     expect(listItemNodes(doc)).toHaveLength(1);
+  });
+});
+
+describe("save_web_asset errors after the save", () => {
+  it("name the saved item and its board when the card cannot be placed on the canvas", async () => {
+    const doc = createCanvasDoc();
+    const { ctx } = makeTestCtx({
+      canvas: doc,
+      routes: { "POST /agent/research": () => [200, { item: savedItem, boardId: "board_9", deduplicated: false }] },
+    });
+    const err = await H.save_web_asset(ctx, { url: result.url, placeOnCanvas: true, canvasId: "elsewhere" }).then(() => null, (e: Error) => e);
+    expect(err?.message).toMatch(/^save_web_asset saved item web_1 on board board_9, but did not place its card on the canvas: /);
+    expect(listItemNodes(doc)).toEqual([]);
+  });
+
+  it("name the saved item when it was placed and deleted too often to place again", async () => {
+    const doc = createCanvasDoc();
+    const { ctx } = makeTestCtx({ canvas: doc, routes: { "POST /agent/research": () => [200, { item: savedItem, deduplicated: true }] } });
+    const input = { url: result.url, placeOnCanvas: true };
+    let err: Error | null = null;
+    for (let i = 0; i < 40 && !err; i++) {
+      err = await H.save_web_asset(ctx, input).then(() => null, (e: Error) => e);
+      for (const n of listItemNodes(doc)) remove(doc, [n.id], LOCAL);
+    }
+    expect(err?.message).toBe("save_web_asset saved item web_1, but it was placed and deleted on canvas main too often in this run to place it again");
   });
 });
 
