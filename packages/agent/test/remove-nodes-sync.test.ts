@@ -1,5 +1,5 @@
 import { HocuspocusProvider, MessageType } from "@hocuspocus/provider";
-import { addCard, agentPlaceItem, cardView, createCanvasDoc, get, getCard, getFrame, listItemNodes, LOCAL, moveBy, remove, removeCardRow, restoreRemovedNodes, setCardRow } from "@stash/doc";
+import { addCard, agentPlaceItem, cardView, createCanvasDoc, frameChildren, get, getCard, getFrame, listItemNodes, LOCAL, moveBy, remove, removeCardRow, restoreRemovedNodes, setCardRow, setFrameMake } from "@stash/doc";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,7 +22,7 @@ async function until(cond: () => boolean, what: string, ms = 5000) {
   const t0 = Date.now();
   while (!cond()) { if (Date.now() - t0 > ms) throw new Error("timed out waiting for " + what); await pause(20); }
 }
-const AGENT = "synthetic.remover";
+const AGENT = "synthetic.remover", CLIP_MEDIA = { root: "store", path: "clip/a.png" };
 
 /** GET /items/<id> answers as the sync fixture's resolveItem does, an image item; every other call goes to `api`. */
 const libraryThen = (api: ToolContext["api"]): ToolContext["api"] => async (path, init) => {
@@ -36,7 +36,8 @@ async function withSync(canvasId: string, fn: (env: Env) => Promise<void>) {
   vi.stubEnv("STASH_SYNC_ORIGINS", "http://127.0.0.1:5330");
   const { startTestSync, fixtureGrant } = await import("../../../apps/sync/test/fixture");
   const { loadDocState } = await import("../../../apps/sync/src/store");
-  const sync = await startTestSync({ dbPath: join(dir, "canvas.db"), resolveItem: (id: string) => ({ id, kind: "image" }) });
+  // syn-clip has a poster, so a clip test that reads the item with it can lay that poster on its frame
+  const sync = await startTestSync({ dbPath: join(dir, "canvas.db"), resolveItem: (id: string) => (id === "syn-clip" ? { id, kind: "image", payload: { media: CLIP_MEDIA } } : { id, kind: "image" }) });
   const grant = fixtureGrant(canvasId), url = "ws://127.0.0.1:" + sync.port, browser = createCanvasDoc();
   const person = new HocuspocusProvider({ url, name: grant.name, token: grant.token, document: browser });
   const peers: CanvasPeer[] = [];
@@ -849,5 +850,55 @@ it("two peers that fill one slot at once with different items (same operation an
       // the canvas kept the higher id's write: syn-b at that id, syn-a nowhere
       expect(env.storedDoc((d) => [itemsOf(d, "syn-b"), itemsOf(d, "syn-a")])).toEqual([[slot], []]);
     } finally { release(); }
+  });
+}, 30_000);
+
+it("a clip whose frame a person links to another make while the clip waits, behind a reload, stops: no poster on that frame, its link kept, and the clip's own make taken back", async () => {
+  await withSync("clip-link-changed", async (env) => {
+    const peer = await env.agent(), MAKE = "m_" + "a".repeat(32), OTHER = "m_" + "b".repeat(32), route = undoRoute("clip-link-changed"), deleted: string[] = [];
+    let frameId: string | null = null, answerPut = () => {};
+    const putAnswered = new Promise<void>((r) => { answerPut = r; });
+    const ctx = env.ctxFor(peer, async (path, init) => {
+      const method = init?.method ?? "GET", body = init?.body ? JSON.parse(String(init.body)) : null;
+      if (method === "POST" && path === "/makes") { frameId = body.frameId; return jsonRes(201, { make: { id: MAKE, rev: 0, canvasId: "clip-link-changed", frameId, makeType: "clip", title: body.title } }); }
+      if (method === "PUT" && path === `/makes/${MAKE}/clip`) {
+        await putAnswered;
+        return jsonRes(200, { make: { id: MAKE, rev: 1, canvasId: "clip-link-changed", frameId, makeType: "clip", title: "Clip" }, timeline: body.timeline, sources: {}, problems: [], job: null, output: null });
+      }
+      if (method === "DELETE") { deleted.push(path); return jsonRes(200, {}); }
+      return route.api(path, init);
+    });
+    // the clip's first item has a poster, which the clip lays on its frame once the timeline is saved
+    const library = ctx.api;
+    ctx.api = async (path, init) => path === "/items/syn-clip"
+      ? jsonRes(200, { item: { id: "syn-clip", kind: "image", title: "Clip", payload: { media: CLIP_MEDIA } } })
+      : library(path, init);
+    const panelId = await directTarget(env, peer, ctx, "panel"), x0 = leftOf(peer.doc, panelId)!;
+    await until(() => leftOf(env.browser, panelId) === x0, "the panel in the browser");
+
+    // the clip makes its frame, links its make, and waits on the web API for its timeline
+    const clip = H.make_clip(ctx, { presetId: "clip-wide", title: "Clip", segments: [{ itemId: "syn-clip", durationS: 2 }] } as never);
+    await until(() => frameId !== null && env.storedDoc((d) => getFrame(d, frameId!)?.makeId) === MAKE && getFrame(env.browser, frameId!)?.makeId === MAKE, "the clip's link on the server and in the browser");
+
+    // the person links the frame to another make, and moves the panel; the agent's stale removal of it is refused,
+    // so the peer reloads the canvas while the clip still waits
+    const release = holdIncoming(peer);
+    setFrameMake(env.browser, frameId!, OTHER, LOCAL);
+    moveBy(env.browser, [panelId], MOVE, 0, LOCAL);
+    await until(() => env.storedDoc((d) => [getFrame(d, frameId!)?.makeId, leftOf(d, panelId)]).join() === [OTHER, x0 + MOVE].join(), "the person's changes on the server");
+    const stale = peer.doc, removing = removeDirect(ctx, "panel", panelId);
+    await pause(300);
+    release();
+    await expect(removing).rejects.toThrow(REFUSED_DIRECT);
+    expect(ctx.canvas).not.toBe(stale);
+
+    answerPut();
+    await expect(clip).rejects.toThrow(`frame ${frameId} links make ${OTHER} now: it changed while this call waited, so this call stopped and left the frame as it is`);
+    await pause(300);
+    for (const read of [<T>(f: (d: Y.Doc) => T) => env.storedDoc(f), <T>(f: (d: Y.Doc) => T) => f(env.browser), <T>(f: (d: Y.Doc) => T) => f(ctx.canvas!)]) {
+      expect(read((d) => getFrame(d, frameId!)?.makeId)).toBe(OTHER);
+      expect(read((d) => frameChildren(d, frameId!).length)).toBe(0);
+    }
+    expect(deleted).toEqual([`/makes/${MAKE}`]);
   });
 }, 30_000);

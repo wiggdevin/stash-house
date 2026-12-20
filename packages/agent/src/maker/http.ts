@@ -34,6 +34,25 @@ export async function currentCanvas(ctx: ToolContext): Promise<Doc> {
   await ctx.ready?.();
   return needCanvas(ctx).doc;
 }
+/** What a frame must link after a wait: one make id, none (null), or any of a list. */
+export type Links = Readonly<Record<string, string | null | readonly (string | null)[]>>;
+/** A frame the call works on links another make than the call expects: someone changed it while the call waited. */
+export class LinkChanged extends ToolError {
+  constructor(readonly frameId: string, readonly linked: string | null) {
+    super(`frame ${frameId} links ${linked ? `make ${linked}` : "no make"} now: it changed while this call waited, so this call stopped and left the frame as it is`);
+  }
+}
+/** Throws LinkChanged when a frame of `links` that is on `doc` links another make than the call expects. */
+export function checkLinks(doc: Doc, links: Links): void {
+  for (const [id, want] of Object.entries(links)) {
+    const f = getFrame(doc, id);
+    if (!f) continue; // a frame that is gone is the caller's to report
+    const linked = f.makeId ?? null, ok = Array.isArray(want) ? want.includes(linked) : linked === want;
+    if (!ok) throw new LinkChanged(id, linked);
+  }
+}
+/** Whether frame `id` on `doc` now links a make other than `own` (the call's, or none): a cleanup leaves such a frame. */
+export const linksOther = (doc: Doc, id: string, own: string | null): boolean => { const m = getFrame(doc, id)?.makeId; return !!m && m !== own; };
 /**
  * The canvas copy a call writes to after it waited (on the web API, say). Another call's refused write can make the
  * peer reload its copy meanwhile, and a write to the dropped copy never reaches the canvas (peer.ts), so the call takes
@@ -41,17 +60,20 @@ export async function currentCanvas(ctx: ToolContext): Promise<Doc> {
  * server (its flush of that copy confirms this from the reloaded one, or rejects): otherwise the call would go on as if
  * an earlier write of its, such as a frame's make link, had landed. And the current copy must hold `frameIds`, the
  * frames the call made or works on from before it waited: a reloaded copy came from the server, so a frame missing
- * there is not on the canvas.
+ * there is not on the canvas. Each frame of `links` must still link the make the call expects (LinkChanged): a person
+ * or another call may have linked it to another make while this one waited, on this copy or the reloaded one.
  */
-export async function retake(ctx: ToolContext, doc: Doc, frameIds: readonly string[]): Promise<Doc> {
+export async function retake(ctx: ToolContext, doc: Doc, frameIds: readonly string[], links: Links = {}): Promise<Doc> {
   let now = await currentCanvas(ctx);
-  if (now === doc) return doc;
-  if (writeMark(doc)) {
+  if (now !== doc && writeMark(doc)) {
     await ctx.flush?.(doc);
     now = await currentCanvas(ctx);
   }
-  const missing = frameIds.filter((id) => !getFrame(now, id));
-  if (missing.length) throw new ToolError(`the canvas was reloaded while this call waited (a change was refused), and frame ${missing.join(", ")} is not on it`);
+  if (now !== doc) {
+    const missing = frameIds.filter((id) => !getFrame(now, id));
+    if (missing.length) throw new ToolError(`the canvas was reloaded while this call waited (a change was refused), and frame ${missing.join(", ")} is not on it`);
+  }
+  checkLinks(now, links);
   return now;
 }
 export function editRefusal(ctx: ToolContext, doc: Doc, id: string, grants?: { grantFrameIds?: readonly string[] }): string | null {

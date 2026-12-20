@@ -94,6 +94,20 @@ describe("remove_nodes records its undo", () => {
     expect(Object.keys(sent[2]!.body.record.clocks)).not.toEqual(Object.keys(phantom));
   });
 
+  it("cancels a record only by an id the undo route can give, a whole number from 1", async () => {
+    for (const [changeId, cancel] of [[0, null], [-1, null], [1.5, null], ["3", null], [1, 1]] as const) {
+      const doc = createCanvasDoc();
+      const a = mine(doc, "a");
+      const { ctx, sent } = recordingCtx(doc, (s) => {
+        if (s.body.cancel) return jsonRes(200, { cancelled: true });
+        remove(doc, [a], LOCAL);
+        return jsonRes(200, { ok: true, recorded: true, runId: s.headers.get("x-stash-agent-run"), canvasId: "main", changeId, pending: 1 });
+      });
+      expect((await callMcpTool(ctx, "remove_nodes", { nodeIds: [a] })).isError).toBe(true);
+      expect(sent.map((s) => s.body.cancel ?? null), `changeId ${JSON.stringify(changeId)}`).toEqual(cancel === null ? [null] : [null, { canvasId: "main", changeId: cancel }]);
+    }
+  });
+
   it("puts everything back and errors when the record is refused or cannot be sent", async () => {
     const refusals: Array<[string, () => Response | Promise<Response>, RegExp]> = [
       ["bad body", () => jsonRes(400, { ok: false, recorded: false, error: "invalid canvas removal: nodes" }), /invalid canvas removal: nodes; HTTP 400/],

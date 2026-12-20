@@ -4,7 +4,7 @@ import type { Doc } from "yjs";
 import { ToolError } from "../errors";
 import { untrusted } from "../untrusted";
 import type { ToolContext, ToolHandlers } from "../tools";
-import { apiFetch, call, editRefusal, flushOk, freeSpotRight, needCanvas, origin, post, refundMakerBudget, retake, takeMakerBudget } from "./http";
+import { apiFetch, call, editRefusal, flushOk, freeSpotRight, linksOther, needCanvas, origin, post, refundMakerBudget, retake, takeMakerBudget } from "./http";
 
 type Names = "make_storyboard";
 function shotRow(doc: Doc, n: number, w: number, h: number): { x: number; y: number }[] {
@@ -73,7 +73,8 @@ export const handlers: Pick<ToolHandlers, Names> = {
 
     const o = origin(ctx), shotOne: FrameNode | null = reuse, w = shotOne ? shotOne.width : preset.width, h = shotOne ? shotOne.height : preset.height, presetId = shotOne ? shotOne.presetId : preset.id;
     const frameIds: string[] = [], newFrames: string[] = [], created = new Set<string>();
-    let madeMake: string | null = null, wrote: FrameMakeFields = {}, prev: FrameMakeFields = {};
+    // callMake: the make this call links its frames to, once known (made here, or an existing one it reuses)
+    let madeMake: string | null = null, callMake: string | null = null, wrote: FrameMakeFields = {}, prev: FrameMakeFields = {};
     const mint = async (frameId: string) => {
       const { make, status } = await postMake(ctx, { canvasId, frameId, makeType: "storyboard", title: input.title.slice(0, 200) });
       if (status === 201) madeMake = make.id;
@@ -85,6 +86,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
       let make: Make, at: { x: number; y: number }[];
       if (shotOne) {
         make = kept ?? (await mint(shotOne.id));
+        callMake = make.id;
         doc = await retake(ctx, doc, [shotOne.id]);
         const now = getFrame(doc, shotOne.id);
         const why = shotOneRefusal(ctx, doc, shotOne.id)
@@ -96,7 +98,9 @@ export const handlers: Pick<ToolHandlers, Names> = {
         at = shotRow(doc, shots.length, w, h);
         frameMade(createFrame(doc, { makeType: "storyboard", presetId, x: at[0]!.x, y: at[0]!.y, name: input.title.slice(0, 200), background: STORYBOARD_FILL }, o));
         make = await mint(newFrames[0]!);
-        doc = await retake(ctx, doc, [newFrames[0]!]);
+        callMake = make.id;
+        // the new first shot must still link no make: another link is someone else's change, left as it is
+        doc = await retake(ctx, doc, [newFrames[0]!], { [newFrames[0]!]: [null, make.id] });
         setFrameMake(doc, newFrames[0]!, make.id, o);
       }
       doc.transact(() => {
@@ -124,7 +128,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
       });
     } catch (e) {
       // undone on the copy current now: what a reloaded copy lacks is not on the canvas
-      const now = needCanvas(ctx).doc, left = rollBack(now, o, { newFrames, created, reusedId: shotOne?.id ?? null, wrote, prev }), synced = await flushOk(ctx, now);
+      const now = needCanvas(ctx).doc, left = rollBack(now, o, { newFrames, created, reusedId: shotOne?.id ?? null, wrote, prev, makeId: callMake }), synced = await flushOk(ctx, now);
       if (!left.length && synced) refundMakerBudget(ctx, "nodes", taken);
       const mk = madeMake as string | null;
       if (mk) {
@@ -142,7 +146,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
   },
 };
 
-function rollBack(doc: Doc, o: OpOrigin, r: { newFrames: string[]; created: Set<string>; reusedId: string | null; wrote: FrameMakeFields; prev: FrameMakeFields }): string[] {
+function rollBack(doc: Doc, o: OpOrigin, r: { newFrames: string[]; created: Set<string>; reusedId: string | null; wrote: FrameMakeFields; prev: FrameMakeFields; makeId: string | null }): string[] {
   const left: string[] = [];
   doc.transact(() => {
     const go: string[] = [];
@@ -150,7 +154,8 @@ function rollBack(doc: Doc, o: OpOrigin, r: { newFrames: string[]; created: Set<
       const f = getFrame(doc, id);
       if (!f) continue;
       const kids = frameChildren(doc, id);
-      if (f.locked || kids.some((k) => k.locked)) left.push(`frame ${id} was left: it or a layer in it is locked`);
+      if (linksOther(doc, id, r.makeId)) left.push(`frame ${id} was left: it links make ${f.makeId} now`);
+      else if (f.locked || kids.some((k) => k.locked)) left.push(`frame ${id} was left: it or a layer in it is locked`);
       else if (kids.some((k) => !r.created.has(k.id))) left.push(`frame ${id} was left: it holds work this call did not make`);
       else go.push(id);
     }

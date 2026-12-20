@@ -1,4 +1,4 @@
-import { addLayer, addText, createFrame, frameChildren, getFrame, listFrames, makeFrames } from "@stash/doc";
+import { addLayer, addText, createFrame, frameChildren, getFrame, listFrames, makeFrames, setFrameMake } from "@stash/doc";
 import { APP_MAKER_TOOL_INPUTS, MOTION_MAKER_TOOL_INPUTS, STORYBOARD_MAKER_TOOL_INPUTS } from "@stash/schema";
 import { beforeEach, expect, it } from "vitest";
 import * as Y from "yjs";
@@ -29,9 +29,9 @@ const REFUSED = "the change did not reach the canvas: the sync server refused a 
  * is marked for the tool call that made it (write-marks.ts), and a flush of a dropped copy confirms the call's writes
  * there from what the server holds, or rejects.
  */
-function reloadable(routes: (r: { reload: () => void; lose: () => void }) => Record<string, RouteFn>, seed?: (doc: Y.Doc) => void, opts: { selected?: string[] } = {}) {
+function reloadable(routes: (r: { reload: () => void; lose: () => void }) => Record<string, RouteFn>, seed?: (doc: Y.Doc) => void, opts: { selected?: string[]; reloadAfterRefusal?: boolean } = {}) {
   const server = new Y.Doc(), flushed: Y.Doc[] = [];
-  let current = new Y.Doc(), dropped: Y.Doc | null = null, droppedAt: Uint8Array | null = null, losing = false;
+  let current = new Y.Doc(), dropped: Y.Doc | null = null, droppedAt: Uint8Array | null = null, losing = false, refused = false;
   seed?.(current);
   Y.applyUpdate(server, Y.encodeStateAsUpdate(current));
   const watch = (copy: Y.Doc) => copy.on("update", (u: Uint8Array, origin: unknown) => {
@@ -46,12 +46,14 @@ function reloadable(routes: (r: { reload: () => void; lose: () => void }) => Rec
     watch(copy);
     dropped = current; droppedAt = Y.encodeStateAsUpdate(current); current = copy; losing = false;
   };
-  const { ctx, calls } = makeTestCtx({ routes: routes({ reload, lose: () => { losing = true; } }), ready: async () => {}, selected: opts.selected ?? [] });
+  // with reloadAfterRefusal, ready() reloads the copy after a refused flush, as the peer does
+  const ready = async () => { if (opts.reloadAfterRefusal && refused) { refused = false; reload(); } };
+  const { ctx, calls } = makeTestCtx({ routes: routes({ reload, lose: () => { losing = true; } }), ready, selected: opts.selected ?? [] });
   Object.defineProperty(ctx, "canvas", { get: () => current });
   ctx.flush = async (written) => {
     const copy = written ?? current, mark = writeMark(copy);
     flushed.push(copy);
-    if (copy === current ? losing : !!mark && ownClock(server, copy.clientID) < mark.clock) throw new CanvasWriteRefused("Canvas removal refused", REFUSED);
+    if (copy === current ? losing : !!mark && ownClock(server, copy.clientID) < mark.clock) { refused = true; throw new CanvasWriteRefused("Canvas removal refused", REFUSED); }
   };
   return {
     ctx, calls, current: () => current, server,
@@ -220,4 +222,82 @@ it("duplicate_site places its copy on the copy of the canvas reloaded while the 
   expect(getFrame(r.current(), COPY_FRAME)?.makeId).toBe(MAKE);
   expect(getFrame(r.server, COPY_FRAME)?.makeId).toBe(MAKE);
   r.clean();
+});
+
+// A frame a tool works on can be linked to another make while the tool waits: by a person or another call, on this copy
+// or on the server behind a reload. The tool stops there and leaves that frame as it is: it never writes over the other
+// link, never adds to that frame, and never reports its own make as the frame's.
+const OTHER = "m_" + "9".repeat(32);
+const changed = (frameId: string) => `frame ${frameId} links make ${OTHER} now: it changed while this call waited, so this call stopped and left the frame as it is`;
+const deletes = (calls: ApiCall[]) => calls.filter((c) => c.method === "DELETE").map((c) => c.path);
+it.each(["on this copy", "on the server, and the copy was reloaded"] as const)("make_clip stops, and leaves the frame, when it was linked to another make %s while the timeline was saved", async (where) => {
+  let frameId = "";
+  const r = reloadable(({ reload }) => ({
+    "GET /items/lib-1": () => [200, { item: imageItem }],
+    "POST /makes": (c) => (frameId = c.body.frameId, [201, { make: makeRow(c) }]),
+    [`PUT /makes/${MAKE}/clip`]: (c) => {
+      if (where === "on this copy") setFrameMake(r.current(), frameId, OTHER, "local-user");
+      else { setFrameMake(r.server, frameId, OTHER, "local-user"); reload(); }
+      return [200, { make: { id: MAKE, title: "Clip", rev: 1, canvasId: "main", frameId, makeType: "clip" }, timeline: c.body.timeline, sources: {}, problems: [], job: null, output: null }];
+    },
+    [`DELETE /makes/${MAKE}`]: () => [200, {}],
+  }));
+  const err = await H.make_clip(r.ctx, { presetId: "clip-wide", segments: [{ itemId: "lib-1", durationS: 2 }] } as never).then(() => null, (e: Error) => e);
+  expect(err?.message).toBe(changed(frameId));
+  for (const doc of [r.current(), r.server]) {
+    expect(getFrame(doc, frameId)?.makeId).toBe(OTHER);
+    expect(frameChildren(doc, frameId)).toEqual([]); // no poster on the other make's frame
+  }
+  expect(deletes(r.calls)).toEqual([`/makes/${MAKE}`]); // its own make, which no frame links
+  expect(r.ctx.budget.maker?.nodes).toBe(2); // the frame stays on the canvas
+});
+
+it("render_motion stops, and leaves the frame, when it was linked to another make while the call read its own", async () => {
+  let frameId = "";
+  const make = () => ({ id: MAKE, canvasId: "main", frameId, makeType: "motion", title: "Promo", status: "draft", itemId: null, rev: 0, outputs: [], madeFrom: [], spec: null, createdAt: "t", updatedAt: "t" });
+  const r = reloadable(({ reload }) => ({
+    [`GET /makes/${MAKE}`]: () => { setFrameMake(r.server, frameId, OTHER, "local-user"); reload(); return [200, { make: make() }]; },
+  }), (doc) => { frameId = createFrame(doc, { makeType: "motion", width: 640, height: 360, x: 0, y: 0, name: "Promo" }, AGENT); setFrameMake(doc, frameId, MAKE, AGENT); addText(doc, { frameId, text: "Headline", width: 400, height: 60, y: 40 }, AGENT); });
+  const err = await H.render_motion(r.ctx, MOTION_MAKER_TOOL_INPUTS.render_motion.parse({ frameId }) as never).then(() => null, (e: Error) => e);
+  expect(err?.message).toBe(changed(frameId));
+  for (const doc of [r.current(), r.server]) expect(getFrame(doc, frameId)?.makeId).toBe(OTHER);
+  expect(r.calls.some((c) => c.path.includes("/motion/render"))).toBe(false);
+  expect(r.ctx.budget.maker?.renders ?? 0).toBe(0);
+});
+
+it.each([
+  ["make_app_screens", (ctx: Parameters<typeof H.make_clip>[0]) => H.make_app_screens(ctx, APP_MAKER_TOOL_INPUTS.make_app_screens.parse({ title: "Flow", presetId: "app-iphone", screens: [{ name: "A" }, { name: "B" }] }) as never)],
+  ["make_brand_kit", (ctx: Parameters<typeof H.make_clip>[0]) => H.make_brand_kit(ctx, { name: "Ember" } as never)],
+  ["compose_ad", (ctx: Parameters<typeof H.make_clip>[0]) => H.compose_ad(ctx, { presetId: "ad-square", headline: "Hi" } as never)],
+  ["make_storyboard", (ctx: Parameters<typeof H.make_clip>[0]) => H.make_storyboard(ctx, STORYBOARD_MAKER_TOOL_INPUTS.make_storyboard.parse({ title: "Board", presetId: "sb-wide", shots: [{ caption: "a" }, { caption: "b" }] }) as never)],
+] as const)("%s stops, and leaves its new frame, when it was linked to another make while the call waited for its own", async (name, run) => {
+  let frameId = "";
+  const r = reloadable(() => ({
+    "POST /makes": (c) => { frameId = c.body.frameId; setFrameMake(r.current(), frameId, OTHER, "local-user"); return [201, { make: makeRow(c) }]; },
+    [`DELETE /makes/${MAKE}`]: () => [200, {}],
+  }));
+  const err = await run(r.ctx).then(() => null, (e: Error) => e);
+  expect(err?.message).toMatch(new RegExp(`^${changed(frameId)}`));
+  for (const doc of [r.current(), r.server]) {
+    expect(listFrames(doc).map((f) => [f.id, f.makeId])).toEqual([[frameId, OTHER]]); // only that frame, as it is
+    expect(frameChildren(doc, frameId)).toEqual([]);
+  }
+  if (name === "make_brand_kit" || name === "compose_ad") expect(err?.message).toMatch(new RegExp(`make ${MAKE} was kept with no frame linking it \\(frame ${frameId} links make ${OTHER} now, so it was left\\)\\.$`));
+});
+
+// The brand tools take their frame back when they fail. When the sync server refuses that removal (the frame changed
+// first), the frame and its link stay on the canvas, and the tool says so.
+it.each([
+  ["make_brand_kit", (ctx: Parameters<typeof H.make_brand_kit>[0]) => H.make_brand_kit(ctx, { name: "Ember" } as never)],
+  ["compose_ad", (ctx: Parameters<typeof H.compose_ad>[0]) => H.compose_ad(ctx, { presetId: "ad-square", headline: "Hi" } as never)],
+] as const)("%s says its frame still links the kept make when the sync server refused taking the frame back", async (_name, run) => {
+  let frameId = "";
+  const r = reloadable(({ lose }) => ({
+    "POST /makes": (c) => (frameId = c.body.frameId, [201, { make: makeRow(c) }]),
+    [`POST /makes/${MAKE}/brand-kit`]: () => (lose(), [400, { error: "lib-1 is not a font-family item" }]),
+  }), undefined, { reloadAfterRefusal: true });
+  const err = await run(r.ctx).then(() => null, (e: Error) => e);
+  expect(err?.message).toMatch(/lib-1 is not a font-family item/);
+  expect(err?.message).toMatch(new RegExp(`make ${MAKE} was kept and frame ${frameId} still links it \\(the sync server refused its removal\\)\\.$`));
+  for (const doc of [r.current(), r.server]) expect(getFrame(doc, frameId)?.makeId).toBe(MAKE);
 });

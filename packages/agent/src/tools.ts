@@ -96,7 +96,7 @@ async function recordRemoval(ctx: ToolContext, inverse: NodeRemovalInverse, cloc
     });
   } catch { return { refusal: "the Stash House web API is not reachable" }; }
   const body: any = await res.json().catch(() => null);
-  if (res.ok && body?.recorded === true) return { refusal: null, changeId: Number.isSafeInteger(body.changeId) && body.changeId >= 0 ? body.changeId : null };
+  if (res.ok && body?.recorded === true) return { refusal: null, changeId: Number.isSafeInteger(body.changeId) && body.changeId >= 1 ? body.changeId : null };
   const why = typeof body?.error === "string" ? body.error.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, RECORD_ERROR_MAX) : "";
   return { refusal: `${why || "the undo record was refused"}; HTTP ${res.status}` };
 }

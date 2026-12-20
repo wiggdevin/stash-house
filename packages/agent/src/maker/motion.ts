@@ -50,8 +50,9 @@ export const handlers: Pick<ToolHandlers, Names> = {
       preCap: (capped) => { if (!frame.makeId) throw capped; },
       resolve: async (capped) => {
         const make = capped ? { id: frame.makeId! } : await ensureMake(ctx, canvasId, { id: frame.id, name: frame.name || "Motion", makeType: "motion", makeId: frame.makeId ?? null });
-        // written to the copy current now: a refused write elsewhere can reload it while this waits
-        const now = await retake(ctx, doc, [frame.id]);
+        // written to the copy current now: a refused write elsewhere can reload it while this waits. The frame must still
+        // link what it linked when this call began, or this make: another link is someone else's change, never overwritten
+        const now = await retake(ctx, doc, [frame.id], { [frame.id]: [frame.makeId ?? null, make.id] });
         if (make.id !== getFrame(now, frame.id)?.makeId) setFrameMake(now, frame.id, make.id, origin(ctx));
         await ctx.flush?.(now);
         const path = `/makes/${encodeURIComponent(make.id)}/motion/render`;

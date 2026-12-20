@@ -3,7 +3,7 @@ import { ClipTimelineSchema, clipLayout, framePreset, type ApplyRecipeResponse, 
 import { ToolError } from "../errors";
 import { untrusted } from "../untrusted";
 import type { ToolContext, ToolHandlers } from "../tools";
-import { call, editRefusal, flushOk, jsonInit, needCanvas, origin, pollRender, post, refundMakerBudget, retake, takeMakerBudget } from "./http";
+import { call, editRefusal, flushOk, jsonInit, linksOther, needCanvas, origin, pollRender, post, refundMakerBudget, retake, takeMakerBudget } from "./http";
 
 type Names = "make_clip" | "render_clip" | "apply_recipe";
 type Json = Record<string, any>;
@@ -48,16 +48,19 @@ export const handlers: Pick<ToolHandlers, Names> = {
     try {
       const { make } = await call<{ make: Make }>(ctx, "/makes", post({ canvasId, frameId, makeType: "clip", title }));
       makeId = make.id;
-      doc = await retake(ctx, doc, [frameId]);
+      // the frame must still link no make, then this call's: anything else is someone else's change, left as it is
+      doc = await retake(ctx, doc, [frameId], { [frameId]: [null, make.id] });
       setFrameMake(doc, frameId, make.id, origin(ctx));
       const state = await call<ClipStateResponse>(ctx, `/makes/${make.id}/clip`, jsonInit("PUT", { rev: make.rev, timeline })), poster = first ? posterOf(first.item) : null;
-      doc = await retake(ctx, doc, [frameId]);
+      doc = await retake(ctx, doc, [frameId], { [frameId]: make.id });
       if (poster) addLayer(doc, { frameId, width: preset.width, height: preset.height, itemId: timeline.segments[0]!.itemId, itemKind: poster.kind as never, part: null, media: poster.ref, mediaKind: "image", item: first!.item as never, fit: "cover", role: "background", name: "Clip poster" }, origin(ctx));
       await ctx.flush?.(doc);
       return untrusted({ ...timelineOut(state), next: "Call render_clip with this makeId to make the MP4." });
     } catch (e) {
       // undone on the copy current now: a frame missing from a reloaded copy is not on the canvas
-      const now = needCanvas(ctx).doc, gone = (now !== doc && !getFrame(now, frameId)) || removeOwnNodes(now, [frameId], origin(ctx)).removed.includes(frameId), synced = await flushOk(ctx, now);
+      // a frame that now links another make is someone else's work: it stays, with its charge
+      const now = needCanvas(ctx).doc, other = linksOther(now, frameId, makeId);
+      const gone = !other && ((now !== doc && !getFrame(now, frameId)) || removeOwnNodes(now, [frameId], origin(ctx)).removed.includes(frameId)), synced = await flushOk(ctx, now);
       if (gone && synced) refundMakerBudget(ctx, "nodes", 2);
       if (synced && makeId) await ctx.api(`/makes/${encodeURIComponent(makeId)}`, { method: "DELETE" }).catch(() => undefined);
       throw e;

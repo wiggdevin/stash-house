@@ -4,7 +4,7 @@ import type { Doc } from "yjs";
 import { ToolError } from "../errors";
 import { untrusted } from "../untrusted";
 import type { ToolContext, ToolHandlers } from "../tools";
-import { call, editRefusal, flushOk, freeSpotRight, needCanvas, origin, post, refundMakerBudget, retake, takeMakerBudget } from "./http";
+import { call, editRefusal, flushOk, freeSpotRight, linksOther, needCanvas, origin, post, refundMakerBudget, retake, takeMakerBudget } from "./http";
 
 type Names = "make_app_screens" | "link_screens";
 type Json = Record<string, any>;
@@ -50,7 +50,8 @@ export const handlers: Pick<ToolHandlers, Names> = {
       frameIds.push(createFrame(doc, { makeType: "app-screen", presetId: preset.id, x: at[0]!.x, y: at[0]!.y, name: screens[0]!.name, background: "#ffffff" }, o));
       const { make } = MakeResponseSchema.parse(await call(ctx, "/makes", post({ canvasId, frameId: frameIds[0], makeType: "app-screen", title: input.title.slice(0, 200) })));
       makeId = make.id;
-      doc = await retake(ctx, doc, [frameIds[0]!]);
+      // the first screen must still link no make: another link is someone else's change, left as it is
+      doc = await retake(ctx, doc, [frameIds[0]!], { [frameIds[0]!]: [null, make.id] });
       setFrameMake(doc, frameIds[0]!, make.id, o);
       const out: { page: number; frameId: string; name: string; statusBar: string[]; referenceNodeId: string | null }[] = [];
       doc.transact(() => {
@@ -72,8 +73,10 @@ export const handlers: Pick<ToolHandlers, Names> = {
       return untrusted({ makeId: make.id, frameIds, device, size: `${w}x${h}`, screens: out, next: "Fill each screen with add_elements (its shapes and texts in one or two calls), add_layer or layout_frame (keep clear of the status bar), then link buttons to screens with link_screens." });
     } catch (e) {
       // undone on the copy current now: a node missing from a copy reloaded since is not on the canvas
-      const now = needCanvas(ctx).doc, made = [...cardIds, ...frameIds].filter((id) => now === doc || get(now, "artboards", id));
-      const gone = !removeOwnNodes(now, made, o).refused.length, synced = await flushOk(ctx, now);
+      // a screen that now links another make is someone else's work: it stays, with its charge
+      const now = needCanvas(ctx).doc, other = frameIds.filter((id) => linksOther(now, id, makeId));
+      const made = [...cardIds, ...frameIds].filter((id) => (now === doc || get(now, "artboards", id)) && !other.includes(id));
+      const gone = !other.length && !removeOwnNodes(now, made, o).refused.length, synced = await flushOk(ctx, now);
       if (gone && synced) refundMakerBudget(ctx, "nodes", taken);
       if (synced && makeId) await ctx.api(`/makes/${encodeURIComponent(makeId)}`, { method: "DELETE" }).catch(() => undefined);
       throw e;
