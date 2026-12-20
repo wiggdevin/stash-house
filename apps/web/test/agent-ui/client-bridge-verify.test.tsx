@@ -16,6 +16,7 @@ vi.mock("next/navigation", () => ({
 import { ackClientCommand, dispatchClientCommand, type ClientCommandResult } from "@/agent-server/client-bridge";
 import { agentGlobals, closeRun, type LiveRun } from "@/agent-server/state";
 import {
+  __asPersonEvent,
   __resetClientBridge,
   ClientCommandBridge,
   executeClientCommand,
@@ -30,6 +31,7 @@ import {
   stopChat,
   type ClientCommandMeta,
 } from "@/agent-ui/store";
+import { interactWithPreview } from "@/canvas/client-command";
 import { clearSelection } from "@/library/stores";
 import { controlledBody, deferred, json, mockFetch, ndjson } from "../agent/ui/helpers";
 import { installFakeNext, type FakeNext } from "./fake-next";
@@ -142,8 +144,8 @@ function clickControl(tag: "a" | "button" | "h1" = "a", href = "/b/person", text
     el.addEventListener("click", (e) => e.preventDefault());
   }
   document.body.appendChild(el);
-  el.dispatchEvent(new Event("pointerdown", { bubbles: true }));
-  el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+  el.dispatchEvent(__asPersonEvent(new Event("pointerdown", { bubbles: true })));
+  el.dispatchEvent(__asPersonEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 })));
   el.remove();
 }
 
@@ -1209,6 +1211,166 @@ describe("open_item and close_modal are verified", () => {
     expect(ack).toMatchObject({ ok: false, result: { reason: "expired" } });
   });
 
+  // Review of 97cc558: only a navigation the person started by hand (a link or a form) is proof that theirs replaced the
+  // push, the press may come before the push, and expiry outranks a newer command.
+  it("(a) a click or key that starts no navigation, during Next's replay of the push's redirect, leaves the slow answer", async () => {
+    ackOk();
+    nextAt("/b/board-1");
+    const router = routerTo({ delayMs: 65, land: () => "/login" });
+    const pending = runPushed({ type: "navigate", href: "/canvas/main" }, { router, navigationWaitMs: 280 });
+    nextNavigationRequest("/canvas/main");
+    clickControl("button", undefined, "Copy image");
+    document.body.dispatchEvent(__asPersonEvent(new KeyboardEvent("keydown", { key: "Shift", shiftKey: true, bubbles: true })));
+    // Next replays the redirect with a request of its own.
+    otherNavigationRequest("/login");
+    const ack = await pending;
+    expect(rendered()).toBe("/login");
+    expect(ack).toMatchObject({ ok: false, result: { reason: "navigation_mismatch" } });
+  });
+
+  it("(b) the canvas's own preview typing is not the person's input: the push's redirect leaves the slow answer", async () => {
+    ackOk();
+    nextAt("/canvas/test");
+    const host = document.createElement("div");
+    host.setAttribute("data-testid", "canvas-host");
+    host.innerHTML = '<div data-node-id="n1"><input /></div>';
+    document.body.appendChild(host);
+    const keys: string[] = [];
+    host.addEventListener("keydown", (e) => keys.push(e.key));
+    // As CanvasHost does: it takes interact_preview and runs it on the preview in the page.
+    const onCommand = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ command: ClientCommand & { type: "interact_preview" }; commandId: string; respond: (r: unknown) => void }>).detail;
+      if (detail?.command?.type !== "interact_preview") return;
+      ev.preventDefault();
+      void interactWithPreview(host, detail.command, { commandId: detail.commandId }).then(detail.respond);
+    };
+    window.addEventListener("stash:client-command", onCommand);
+    cleanups.push(() => {
+      window.removeEventListener("stash:client-command", onCommand);
+      host.remove();
+    });
+    const router = routerTo({ delayMs: 65, land: () => "/login" });
+    const pending = runPushed({ type: "navigate", href: "/canvas/main" }, { router, navigationWaitMs: 280 });
+    nextNavigationRequest("/canvas/main");
+    const typed = await run(
+      { type: "interact_preview", action: "type", targetId: "n1", selector: "input", text: "z" },
+      { router, delegatedTimeoutMs: 200 },
+      "cmd_type",
+    );
+    expect(typed).toMatchObject({ ok: true });
+    expect(keys).toContain("z");
+    otherNavigationRequest("/login");
+    const ack = await pending;
+    expect(rendered()).toBe("/login");
+    expect(ack).toMatchObject({ ok: false, result: { reason: "navigation_mismatch" } });
+  });
+
+  it("(c) a command whose deadline has passed answers expired even when a newer command has pushed since, which keeps its push", async () => {
+    ackOk();
+    nextAt("/b/board-1");
+    slowFrames(110);
+    const router = nextLikeRouter({ delayMs: 250 });
+    const older = runPushed({ type: "navigate", href: "/b/x" }, { router, origin: meta({ expiresAt: Date.now() + 40 }) }, "cmd_older");
+    let newer: Promise<ClientCommandOutcome> | null = null;
+    later(() => {
+      newer = run({ type: "navigate", href: "/b/newer" }, { router: nextLikeRouter({ delayMs: 10 }), navigationWaitMs: 2000 }, "cmd_newer");
+    }, 55);
+    const ack = await older;
+    expect(ack).toMatchObject({ ok: false, result: { reason: "expired" } });
+    await vi.waitFor(() => expect(newer).not.toBeNull());
+    expect(await newer!).toMatchObject({ ok: true });
+    expect(rendered()).toBe("/b/newer");
+  });
+
+  it("(d) a link pressed before the push and released after it is the person's navigation: the push fails at once", async () => {
+    ackOk();
+    nextAt("/b/a");
+    const link = document.createElement("a");
+    link.href = "/b/person";
+    document.body.appendChild(link);
+    cleanups.push(() => link.remove());
+    const router = nextLikeRouter({ delayMs: 40 });
+    link.addEventListener("click", (e) => {
+      e.preventDefault();
+      router.push("/b/person");
+    });
+    link.dispatchEvent(__asPersonEvent(new Event("pointerdown", { bubbles: true })));
+    const started = Date.now();
+    const pending = runPushed({ type: "navigate", href: "/b/x" }, { router, navigationWaitMs: 280 });
+    link.dispatchEvent(__asPersonEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 })));
+    const ack = await pending;
+    expect(rendered()).toBe("/b/person");
+    expect(ack).toMatchObject({ ok: false, result: { reason: "superseded" } });
+    expect(Date.now() - started).toBeLessThan(250);
+  });
+
+  it("a GET form the person submits is their navigation, whatever query its fields make: the push fails at once", async () => {
+    ackOk();
+    nextAt("/b/a");
+    const form = document.createElement("form");
+    form.action = "/search";
+    document.body.appendChild(form);
+    cleanups.push(() => form.remove());
+    const router = nextLikeRouter({ delayMs: 40 });
+    const started = Date.now();
+    const pending = runPushed({ type: "navigate", href: "/b/x" }, { router, navigationWaitMs: 1500 });
+    // As Next's Form does: it keeps the browser from submitting and pushes the search with the fields' query.
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      router.push("/search?q=warm");
+    });
+    form.dispatchEvent(__asPersonEvent(new Event("submit", { bubbles: true, cancelable: true })));
+    const ack = await pending;
+    expect(rendered()).toBe("/search?q=warm");
+    expect(ack).toMatchObject({ ok: false, result: { reason: "superseded" } });
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
+
+  // Browser recheck of 97cc558: a push the server redirects, or whose page rewrites its own address, has landed; and a
+  // back of the person's drops a pending push at once.
+  it("(e) a push the server redirects lands at the redirect's address: it is acknowledged at once, with that location", async () => {
+    const redirected = Object.assign(new Response("", { status: 200 }));
+    Object.defineProperty(redirected, "redirected", { value: true });
+    Object.defineProperty(redirected, "url", { value: `${window.location.origin}/b/motion?from=redir&_rsc=t` });
+    mockFetch({ "POST /api/agent/client-ack": () => json({ acked: true }), "GET /b/made": () => redirected });
+    nextAt("/b/board-1");
+    const router = routerTo({ delayMs: 40, land: () => "/b/motion?from=redir" });
+    const started = Date.now();
+    const pending = runPushed({ type: "navigate", href: "/b/made?redir=1" }, { router, navigationWaitMs: 2000 });
+    nextNavigationRequest("/b/made?redir=1");
+    const ack = await pending;
+    expect(rendered()).toBe("/b/motion?from=redir");
+    expect(ack).toMatchObject({ ok: true, result: { navigated: "/b/made?redir=1", location: "/b/motion?from=redir" } });
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
+
+  it("(e) a push whose page rewrites its own address once it has landed is acknowledged at once, with the new location", async () => {
+    ackOk();
+    nextAt("/b/board-1");
+    // As the new-item page does: once it renders, it replaces its address with the kind it shows.
+    const router = routerTo({ delayMs: 40, onLand: () => fake.navigate("/new?kind=recipe", "replace", 0) });
+    const started = Date.now();
+    const ack = await runPushed({ type: "navigate", href: "/new?slow=1" }, { router, navigationWaitMs: 2000 });
+    expect(rendered()).toBe("/new?kind=recipe");
+    expect(ack).toMatchObject({ ok: true, result: { navigated: "/new?slow=1", location: "/new?kind=recipe" } });
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
+
+  it("(f) the person's back while a push is pending fails it at once, though Next commits the restore only later", async () => {
+    ackOk();
+    nextAt("/b/board-1");
+    nextGo("/b/board-2");
+    // Next holds the restore until the pending push's request answers.
+    fake.restoreDelayMs = 1500;
+    const router = nextLikeRouter({ delayMs: 2500 });
+    const started = Date.now();
+    const pending = runPushed({ type: "navigate", href: "/b/x" }, { router, navigationWaitMs: 3000 });
+    window.history.back();
+    const ack = await pending;
+    expect(ack).toMatchObject({ ok: false, result: { reason: "superseded", push: "dropped" } });
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
+
   it("does not report as pending an open whose page has since committed the person's navigation", async () => {
     ackOk();
     nextAt("/b/board-1");
@@ -1241,7 +1403,9 @@ describe("open_item and close_modal are verified", () => {
     router.push("/i/it_1");
     await vi.waitFor(() => expect(here()).toBe("/i/it_1"));
     const ack = await nav;
-    expect(ack).toMatchObject({ ok: false, result: { reason: "superseded", push: "dropped" } });
+    // A hotkey is no proof of the person's navigation (only a link or form is: review of 97cc558, WARN 1), so the
+    // command waits and reports the page. Its push is still known to be gone.
+    expect(ack).toMatchObject({ ok: false, result: { reason: "navigation_mismatch", push: "dropped" } });
     expect(ack.result).not.toHaveProperty("mayStillLand");
     expect(router.restores).not.toHaveBeenCalled();
     // Nothing is pending, so a close shows the page the item views were opened over, and closes the modal.
@@ -1256,7 +1420,7 @@ describe("open_item and close_modal are verified", () => {
     const router = nextLikeRouter({ delayMs: 60, onLand: (dest) => dest.startsWith("/i/") && mountItem(dest.slice(3)) });
     const open = runPushed({ type: "open_item", id: "it_2" }, { router, navigationWaitMs: 300 }, "cmd_open");
     // The person opens another item, then presses Escape, which goes back.
-    clickControl();
+    clickControl("a", "/i/it_5");
     router.push("/i/it_5");
     await vi.waitFor(() => expect(document.querySelector('[data-item-id="it_5"]')).not.toBeNull());
     document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
