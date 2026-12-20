@@ -42,8 +42,9 @@ const cmd = args[0];
 const flag = (name) => args.includes(`--${name}`);
 const opt = (name, dflt) => { const i = args.indexOf(`--${name}`); return i >= 0 ? args[i + 1] : dflt; };
 
-function die(msg) { process.stderr.write(`speed-bench: ${msg}\n`); process.exit(2); }
-if (LIVE_PORTS.has(WEB_PORT) || LIVE_PORTS.has(SYNC_PORT)) die("refusing the live ports 5340/5341");
+class BenchError extends Error {}
+/** Throws so withServers() always reaches its cleanup; the top level prints it and exits 2. */
+function die(msg) { throw new BenchError(msg); }
 
 function benchEnv(extra = {}) {
   const env = { ...process.env, ...extra };
@@ -177,8 +178,10 @@ async function withServers(fn) {
   if (!existsSync(join(WEB, process.env.STASH_NEXT_DIST ?? ".next", "BUILD_ID"))) die("no production build; run `bench.mjs build` first");
   const { tmp, env } = await prepare();
   const procs = [];
-  const cleanup = () => { procs.forEach(stopServer); rmSync(tmp, { recursive: true, force: true }); };
-  process.once("SIGINT", () => { cleanup(); process.exit(130); });
+  let cleaned = false;
+  const cleanup = () => { if (cleaned) return; cleaned = true; procs.forEach(stopServer); rmSync(tmp, { recursive: true, force: true }); };
+  process.once("exit", cleanup);
+  for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.once(sig, () => { cleanup(); process.exit(130); });
   try {
     procs.push(startServer(join(SYNC, "node_modules/.bin/tsx"), ["src/index.ts"], SYNC, env, join(tmp, "sync.log")));
     const web = startServer(join(WEB, "node_modules/.bin/next"), ["start", "--hostname", "127.0.0.1", "--port", String(WEB_PORT)], WEB, env, join(tmp, "web.log"));
@@ -341,9 +344,15 @@ function cmdDiff() {
   console.log(table(rows, Object.keys(rows[0])));
 }
 
-if (cmd === "build") await cmdBuild();
-else if (cmd === "discover") await cmdDiscover();
-else if (cmd === "run") await cmdRun();
-else if (cmd === "diff") cmdDiff();
-else if (cmd === "routes") console.log(JSON.stringify(enumerateRoutes(), null, 2));
-else die("usage: bench.mjs build | discover | run --label NAME [--vitals] [--only TEXT] | diff A B | routes");
+try {
+  if (LIVE_PORTS.has(WEB_PORT) || LIVE_PORTS.has(SYNC_PORT)) die("refusing the live ports 5340/5341");
+  if (cmd === "build") await cmdBuild();
+  else if (cmd === "discover") await cmdDiscover();
+  else if (cmd === "run") await cmdRun();
+  else if (cmd === "diff") cmdDiff();
+  else if (cmd === "routes") console.log(JSON.stringify(enumerateRoutes(), null, 2));
+  else die("usage: bench.mjs build | discover | run --label NAME [--vitals] [--only TEXT] | diff A B | routes");
+} catch (e) {
+  process.stderr.write(`speed-bench: ${e instanceof BenchError ? e.message : e?.stack ?? e}\n`);
+  process.exitCode = 2;
+}
