@@ -117,6 +117,17 @@ CREATE TABLE IF NOT EXISTS agent_row_arrivals (
   PRIMARY KEY (workspace_id, entity, row_key)
 ) WITHOUT ROWID;
 
+-- The identity of each kit member, canvas pick and favorite row (row-identity.ts): new for every row put on its key,
+-- given back with the row by undo and put-back. Undo acts on a row only while it holds the identity its change
+-- recorded, so a row removed and added again on the same key is never taken for the earlier one.
+CREATE TABLE IF NOT EXISTS agent_row_identities (
+  workspace_id TEXT NOT NULL,
+  entity TEXT NOT NULL,
+  row_key TEXT NOT NULL,
+  identity TEXT NOT NULL,
+  PRIMARY KEY (workspace_id, entity, row_key)
+) WITHOUT ROWID;
+
 -- How many times each canvas was put back after a soft delete (Store.restoreCanvas, the only way back). A canvas
 -- deleted when a change committed and deleted now is under that same deletion only while this count is unchanged,
 -- even when a later deletion got the same deleted_at stamp (agent-changes.ts, deletedCanvases).

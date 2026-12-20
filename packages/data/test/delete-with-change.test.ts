@@ -32,6 +32,17 @@ const conflictsOf = (fn: () => unknown) => {
 };
 
 describe("deleteItemWithChange", () => {
+  it("writes nothing for an item the store does not hold, even with its picks on a canvas tied from older data (review of 3955844, warning a)", () => {
+    const s = fixtureStore(), a = userItem(s, "A"), x = userItem(s, "X");
+    s.registerCanvas("cv1", "Canvas");
+    for (const id of [a, "lib_00", x]) new PickStore(s).add("cv1", { itemId: id });
+    s.db.prepare("UPDATE canvas_picks SET ord=1 WHERE item_id=?").run(x);
+    const was = tables(s), moves = () => s.db.prepare("SELECT * FROM agent_undo_key_moves").all();
+    expect(deleteItemWithChange(s, "lib_00")).toBeNull();
+    expect(deleteItemWithChange(s, "u_" + "0".repeat(32))).toBeNull();
+    expect([tables(s), moves()]).toEqual([was, []]);
+  });
+
   function setup() {
     const s = fixtureStore(), here = s.createBoard({ title: "Here" }), also = s.createBoard({ title: "Also" });
     const item = userItem(s, "Item"), kit = userItem(s, "Kit");

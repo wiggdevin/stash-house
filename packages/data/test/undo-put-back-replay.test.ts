@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { CreateItemInputSchema } from "@stash/schema";
+import { CreateItemInputSchema, StoreAgentChangeSchema } from "@stash/schema";
 import { CREATE_INPUTS } from "@stash/schema/fixtures";
 import {
   PickStore, UndoConflictError, addSavesWithChange, buildUserItem, checkAgentChangeRevert, deleteItemWithChange, isStoreChangeEmpty, moveSaveWithChange,
@@ -73,6 +73,32 @@ describe("put-backs replayed in a chain", () => {
   });
 });
 
+describe("put-backs replayed in a chain keep the order the person left (Devin's review of 3955844, blocker 1)", () => {
+  it("picks: A3 B4, the agent removes B, X4 added, the agent replaces A with C; both undone, Y added; both replayed keep X before C", () => {
+    at(0);
+    const s = fixtureStore();
+    s.registerCanvas("cv1", "Canvas");
+    const [f0, f1, f2, a, b, x, c, y] = ["F0", "F1", "F2", "A", "B", "X", "C", "Y"].map((t) => userItem(s, t));
+    for (const id of [f0, f1, f2, a, b]) new PickStore(s).add("cv1", { itemId: id! });
+    for (const id of [f0, f1, f2]) new PickStore(s).remove("cv1", id!);
+    expect(listed(s)).toEqual([[a, 3], [b, 4]]);
+    const c1 = updatePicksWithChange(s, "cv1", (w) => w.remove(b!)).change;
+    new PickStore(s).add("cv1", { itemId: x! });
+    const c2 = updatePicksWithChange(s, "cv1", (w) => { w.remove(a!); w.add({ itemId: c! }); }).change;
+    expect(listed(s)).toEqual([[x, 4], [c, 5]]);
+    const p2 = revertAgentChangeWithPutBack(s, c2).putBack, p1 = revertAgentChangeWithPutBack(s, c1).putBack;
+    expect(listed(s)).toEqual([[a, 0], [b, 1], [x, 2]]);
+    new PickStore(s).add("cv1", { itemId: y! });
+    s.transaction(() => { revertAgentChange(s, p1); revertAgentChange(s, p2); });
+    // The person's Y came after everything the undo left, and X came before C when both changes were made.
+    expect(listed(s)).toEqual([[x, 4], [c, 5], [y, 6]]);
+    expect([checkAgentChangeRevert(s, c2), checkAgentChangeRevert(s, c1)]).toEqual([[], []]);
+    revertAgentChange(s, c2);
+    revertAgentChange(s, c1);
+    expect(listed(s).map(([id]) => id)).toEqual([a, b, x, y]);
+  });
+});
+
 describe("a put-back's order history is checked before it is given back", () => {
   /** A0 B1, the agent removes A, then reorders B to 0; A's removal is undone (B renumbered to 1), then the reorder, with a put-back that only gives back B's history. */
   const historyOnly = () => {
@@ -129,6 +155,23 @@ describe("a put-back's order history is checked before it is given back", () => 
     const noAfter = { ...putBack, orderHistory: putBack.orderHistory!.map((e) => ({ ...e, after: undefined })) };
     for (const stored of [noSeq, noAfter]) {
       expect(conflictsOf(() => revertAgentChange(s, stored)).map((x) => [x.entity, x.code])).toEqual([["change", "unsupported"]]);
+      expect(everything(s)).toEqual(was);
+    }
+  });
+
+  it("is refused by the schema when its history repeats a move number or a row, or numbers a move past the put-back itself", () => {
+    const { s, putBack } = historyOnly();
+    const e = putBack.orderHistory![0]!, move = (seq: number) => ({ seq, fromKey: "1", toKey: "2" });
+    // Each breaks one rule alone: two moves numbered alike (at the put-back's own number), one row listed twice, and a
+    // move numbered one past the put-back. Each would have its replay throw (the table keys moves by number).
+    const twice = { ...putBack, orderHistory: [{ ...e, moves: [...e.moves, move(putBack.seq!), move(putBack.seq!)] }] };
+    const rowTwice = { ...putBack, orderHistory: [e, e] };
+    const past = { ...putBack, orderHistory: [{ ...e, after: { ...e.after!, moves: [...e.after!.moves, move(putBack.seq! + 1)] } }] };
+    const was = everything(s);
+    for (const bad of [twice, rowTwice, past]) {
+      expect(StoreAgentChangeSchema.safeParse(bad).success).toBe(false);
+      expect(() => revertAgentChange(s, bad)).toThrow();
+      expect(() => checkAgentChangeRevert(s, bad)).toThrow();
       expect(everything(s)).toEqual(was);
     }
   });

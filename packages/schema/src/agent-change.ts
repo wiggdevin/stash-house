@@ -43,13 +43,26 @@ export const SaveRowSnapshotSchema = z.strictObject({
 });
 export type SaveRowSnapshot = z.infer<typeof SaveRowSnapshotSchema>;
 
+/**
+ * The identity of one kit member, canvas pick or favorite row (@stash/data row-identity.ts): 32 lowercase hex
+ * characters, new for each row put on its key, and given back with the row by undo and put-back. Two rows on the
+ * same key are the same row only when their identities match; arrival numbers, contents and times never decide it.
+ */
+export const RowIdentitySchema = z.string().regex(/^[0-9a-f]{32}$/);
+
+/**
+ * `identity` (kit members and picks) is the row's identity when the change read it. Changes recorded before rows had
+ * identities have none; undo then falls back to their arrival numbers.
+ */
 export const MembershipRowSnapshotSchema = z.strictObject({
   kitId: rowId, itemId: rowId, part: nullableText, role: z.string().min(1).max(100), order: orderKey, createdBy: rowId,
+  identity: RowIdentitySchema.optional(),
 });
 export type MembershipRowSnapshot = z.infer<typeof MembershipRowSnapshotSchema>;
 
 export const PickRowSnapshotSchema = z.strictObject({
   canvasId: rowId, itemId: rowId, part: nullableText, role: nullableText, ord: z.number().int(), createdAt: stamp,
+  identity: RowIdentitySchema.optional(),
 });
 export type PickRowSnapshot = z.infer<typeof PickRowSnapshotSchema>;
 
@@ -168,7 +181,9 @@ export const RowArrivalSchema = z.discriminatedUnion("entity", [
 ]);
 export type RowArrival = z.infer<typeof RowArrivalSchema>;
 
-const orderMoves = z.array(z.strictObject({ seq: z.number().int().nonnegative(), fromKey: orderKey, toKey: orderKey })).max(10_000);
+/** A row's key moves, oldest first: each numbered once (the table keys them by number), in increasing order. */
+const orderMoves = z.array(z.strictObject({ seq: z.number().int().nonnegative(), fromKey: orderKey, toKey: orderKey })).max(10_000)
+  .refine((ms) => ms.every((m, i) => i === 0 || ms[i - 1]!.seq < m.seq), "key moves are numbered in increasing order, each number once");
 const arrivalRecord = z.number().int().nonnegative().nullable();
 
 /**
@@ -243,19 +258,24 @@ export const MediaHoldIdSchema = z.string().regex(/^mh_[0-9a-f]{32}$/);
  * the rows put back with it. A change without it leaves the records as they are.
  *
  * `orderHistory` marks a put-back (@stash/data revertAgentChangeWithPutBack): the change that undoes an undo. Its
- * revert writes its rows back exactly as they are recorded, without placing them among rows that arrived since, and
- * gives each row listed here the order history it had right before that undo (see OrderHistorySchema's `after`), so
- * the undo history of earlier changes survives the compensation. Rows the undo left alone are not listed. A row it
- * writes back onto an order key or `ord` another row took since goes right before that row, and the later row keeps
- * its key or follows it, so the later order stays and no tie is left. A put-back's `seq` is taken right after the
- * undo, so its revert reads a row a later undo or put-back moved (re-keyed) as the row it recorded, and tells a
- * kit member or pick added again since from the one it recorded. A put-back without `seq` (recorded before it had
- * one) is refused. A change without `seq` or `orderHistory` (a put-back stored before `orderHistory` existed) is
- * reverted as any change is, and leaves every key move as it is.
+ * revert writes its rows back as they are recorded (identities included) and gives each row listed here the order
+ * history it had right before that undo (see OrderHistorySchema's `after`), so the undo history of earlier changes
+ * survives the compensation. Rows the undo left alone are not listed. It then places the rows it wrote back as an
+ * undo places restored rows, as of the put-back's `seq`: the rows there at that moment keep their order around them,
+ * and rows that arrived since follow them, so a chain of put-backs keeps the order the person left and no tie is
+ * left. A put-back's `arrivals` are those of the kit members and picks its revert would put back, as they were right
+ * before the undo. A put-back's `seq` is taken right after the undo, so its revert reads a row a later undo or
+ * put-back moved (re-keyed) as the row it recorded. A put-back without `seq` (recorded before it had one) is refused.
+ * A change without `seq` or `orderHistory` (a put-back stored before `orderHistory` existed) is reverted as any
+ * change is, and leaves every key move as it is.
  *
  * `knownDependents` (put-backs only) lists what already depended on each item and board the revert deletes when the
- * undo ran, so those do not refuse it. A favorite, kit member or pick that was removed and made again since counts
- * as a new dependent.
+ * undo ran, so those do not refuse it. A favorite, kit member or pick is listed with its row identity, so one that was
+ * removed and made again since counts as a new dependent.
+ *
+ * A put-back's `orderHistory` lists each row once, and every key move it lists (before and `after`) is numbered at or
+ * below its `seq`: the history was read when the put-back was taken. A record that says otherwise is not a put-back
+ * this store made, and its revert could not write that history back.
  */
 export const StoreAgentChangeSchema = z.strictObject({
   v: z.literal(AGENT_CHANGE_VERSION),
@@ -272,6 +292,17 @@ export const StoreAgentChangeSchema = z.strictObject({
   arrivals: z.array(RowArrivalSchema).max(AGENT_CHANGE_ROWS_MAX * 2).optional(),
   orderHistory: z.array(OrderHistorySchema).max(AGENT_CHANGE_ROWS_MAX * 4).optional(),
   knownDependents: z.array(KnownDependentsSchema).max(AGENT_CHANGE_ROWS_MAX * 2).optional(),
+}).superRefine((c, ctx) => {
+  if (!c.orderHistory) return;
+  const seen = new Set<string>(), seq = c.seq;
+  c.orderHistory.forEach((e, i) => {
+    const row = `${e.entity}\u0000${e.rowKey}`;
+    if (seen.has(row)) ctx.addIssue({ code: "custom", path: ["orderHistory", i], message: "a put-back's order history lists each row once" });
+    seen.add(row);
+    if (seq !== undefined && [...e.moves, ...(e.after?.moves ?? [])].some((m) => m.seq > seq)) {
+      ctx.addIssue({ code: "custom", path: ["orderHistory", i], message: "a put-back's order history lists no key move numbered past the put-back itself" });
+    }
+  });
 });
 export type StoreAgentChange = z.infer<typeof StoreAgentChangeSchema>;
 

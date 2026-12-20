@@ -1,3 +1,4 @@
+import { newIdentities } from "./row-identity";
 import type { Store } from "./store";
 
 /**
@@ -57,31 +58,19 @@ export function forgetMovesSince(store: Store, entity: OrderEntity, rowKeys: rea
  * A kit member's or pick's key can be used again after its row was removed. The new row does not take over the key
  * moves recorded for the earlier one: undo follows only moves numbered after the current row's arrival (planRevert).
  * Those moves are kept, not deleted, so when an undo puts the earlier row back with its own arrival (the change's
- * `arrivals`), its history is followed again.
+ * `arrivals`), its history is followed again. A kit member or pick also gets a new identity (row-identity.ts): which
+ * row it is, as no arrival number can say.
  */
 export function noteArrivals(store: Store, entity: OrderEntity, rowKeys: readonly string[]): void {
   if (!rowKeys.length) return;
   store.ensureAgentFirstTables();
+  if (entity !== "save") newIdentities(store, entity, rowKeys);
   // `WHERE true` keeps SQLite from reading the upsert's ON CONFLICT as a join constraint of the SELECT.
   store.prepare(
     "INSERT INTO agent_row_arrivals (workspace_id, entity, row_key, after_seq) " +
     "SELECT :workspace, ?, value, COALESCE((SELECT n FROM agent_change_seq WHERE workspace_id=:workspace), 0) FROM json_each(?) WHERE true " +
     "ON CONFLICT(workspace_id, entity, row_key) DO UPDATE SET after_seq=excluded.after_seq",
   ).run(entity, keysJson(rowKeys));
-}
-
-/**
- * A favorite just made (setFavorite): numbered like the rows above, so a put-back that knew the favorite an item had
- * at its undo tells it from one made again since (agent-changes.ts, knownDependents). The row key is
- * `userId\0itemId`; the user is the store's actor.
- */
-export function noteFavoriteArrival(store: Store, itemId: string): void {
-  store.ensureAgentFirstTables();
-  store.prepare(
-    "INSERT INTO agent_row_arrivals (workspace_id, entity, row_key, after_seq) " +
-    "VALUES (:workspace, 'favorite', :actor || char(0) || ?, COALESCE((SELECT n FROM agent_change_seq WHERE workspace_id=:workspace), 0)) " +
-    "ON CONFLICT(workspace_id, entity, row_key) DO UPDATE SET after_seq=excluded.after_seq",
-  ).run(itemId);
 }
 
 /** One row's order history: its key moves, oldest first, and its arrival record (null for none). */
