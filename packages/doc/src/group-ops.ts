@@ -6,9 +6,9 @@ import {
 } from "@stash/schema";
 import { assertOrigin, cleanParts, createSection, docInternals, groupName, type OpOrigin } from "./ops.ts";
 import { BEHAVIOUR } from "./schema.ts";
-import { arts, containerLockProblem, deletedGroup, groupHoldsMembers, memberExtents, parentIndex, refitAutoInPlace, secs } from "./group-bounds.ts";
+import { arts, containerLockProblem, deletedGroup, groupHoldsMembers, groupIsFit, memberExtents, parentIndex, refitAutoInPlace, secs } from "./group-bounds.ts";
 
-export { GROUP_PAD, containerLockProblem, deletedGroup, groupAbove, groupMemberIds, liveGroupOf } from "./group-bounds.ts";
+export { BOX_KEYS, GROUP_PAD, containerLockProblem, deletedGroup, groupAbove, groupIsFit, groupMemberIds, liveGroupOf, parentIndex, type BoxOverlay } from "./group-bounds.ts";
 
 const { tx, patch, patchTouch, stamp, touch, byOrder, writeParent } = docInternals;
 export interface ReferencePatch { referenceNote?: string | null; referenceRole?: ReferenceRole | null }
@@ -120,6 +120,22 @@ export function refitStaleGroups(doc: Y.Doc, origin: OpOrigin, sectionIds?: read
   });
   if (!stale.length) return [];
   return tx(doc, origin, () => { const out = refitAutoInPlace(doc, stale, index); if (out.length) touch(doc); return out; });
+}
+/**
+ * Fits each auto-fit, unlocked group of `sectionIds` exactly to its members, in one transaction, and returns the groups it
+ * changed. Unlike refitStaleGroups it also shrinks a box that holds its members but is larger than their fit: it is what
+ * a member move gives the group on a single client. A sync server writes it for a group whose merged box is not the box
+ * the same edits give one after another (apps/sync groupRefit). A repeat writes nothing.
+ */
+export function refitGroups(doc: Y.Doc, origin: OpOrigin, sectionIds: readonly string[]): string[] {
+  assertOrigin(origin);
+  const index = parentIndex(doc);
+  const ids = [...new Set(sectionIds)].filter((sid) => {
+    const s = secs(doc).get(sid);
+    return s instanceof Y.Map && s.get("autoFitEnabled") === true && s.get("locked") !== true && !groupIsFit(doc, sid, index);
+  });
+  if (!ids.length) return [];
+  return tx(doc, origin, () => { const out = refitAutoInPlace(doc, ids, index); if (out.length) touch(doc); return out; });
 }
 /** A group's members and the space each takes, in a form two states can compare. */
 const membersKey = (doc: Y.Doc, sid: string, index: Map<string, string[]>): string =>

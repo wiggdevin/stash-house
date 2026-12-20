@@ -9,7 +9,7 @@ import {
 import { RESTORE_BASIS_KEY, restoreBasis } from "./exact-writes.ts";
 import { slotNodeId, uuidv7 } from "./ids.ts";
 import { BEHAVIOUR, type ItemNode, type Section } from "./schema.ts";
-import { arts, clampWorld, containerLockProblem, groupAbove, parentIndex, refitAutoInPlace, refitGroupsOf, secs } from "./group-bounds.ts";
+import { arts, clampWorld, containerLockProblem, groupAbove, parentIndex, refitAfterStep, refitAutoInPlace, refitGroupsOf, secs } from "./group-bounds.ts";
 
 export type Origin = string | object | null;
 export type OpOrigin = "local-user" | "server" | `agent:${string}`;
@@ -656,9 +656,33 @@ export function createUndoManager(doc: Y.Doc, origin: OpOrigin = LOCAL): Y.UndoM
   // saw, such as a size another person set, as seen. Its own transaction, outside the manager's scope: the server reads a
   // named state as held for every later message of the connection, and the step itself runs in a transaction of Yjs's.
   const nameState = () => doc.transact(() => root(doc, "meta").set(RESTORE_BASIS_KEY, restoreBasis(doc)), origin);
+  // Review of e44987f: a step that moves a member refits its group (refitAfterStep), so the size an Undo or Redo leaves is
+  // the one a move leaves. The refit goes in the step's own transaction, so it is part of the one update the step sends
+  // and of the step Redo or Undo takes back. Yjs's step joins this transaction; Yjs reads which stack the step goes on
+  // (undoing, redoing) and the step it came from (currStackItem, read by the stack-item-added handlers that carry a
+  // step's records) when the transaction ends, so both are set again for that; "stack-item-popped" is sent after it, as
+  // Yjs sends it, with every type the step and its refit changed.
+  type Step = ReturnType<Y.UndoManager["undo"]>;
+  type Internals = { currStackItem: Step; undoing: boolean; redoing: boolean; emit: (name: string, args: unknown[]) => void };
+  const internals = um as unknown as Internals;
+  const step = (run: () => Step, flag: "undoing" | "redoing"): Step => {
+    const emit = internals.emit, held: { popped: unknown[] | null; res: Step } = { popped: null, res: null };
+    internals.emit = (name, args) => { if (name === "stack-item-popped") held.popped = args; else emit.call(um, name, args); };
+    try {
+      doc.transact((tr) => {
+        held.res = run();
+        if (!held.res) return;
+        internals.currStackItem = held.res;
+        internals[flag] = true;
+        refitAfterStep(doc, tr);
+      }, um);
+    } finally { internals.emit = emit; internals[flag] = false; internals.currStackItem = null; }
+    if (held.popped) emit.call(um, "stack-item-popped", held.popped);
+    return held.res;
+  };
   const undo = um.undo.bind(um), redo = um.redo.bind(um);
-  um.undo = () => { if (um.canUndo()) nameState(); return undo(); };
-  um.redo = () => { if (um.canRedo()) nameState(); return redo(); };
+  um.undo = () => { if (um.canUndo()) nameState(); return step(undo, "undoing"); };
+  um.redo = () => { if (um.canRedo()) nameState(); return step(redo, "redoing"); };
   return um;
 }
 function cloneJsonRecord(value: unknown, what: string): Record<string, unknown> {
