@@ -1,8 +1,9 @@
+import { generateKeyBetween } from "fractional-indexing";
 import { describe, expect, it, vi } from "vitest";
 import { CreateItemInputSchema, DEFAULT_CHROME_CONFIG, emptyRowDiffSet, type CanvasChromeConfig, type StoreAgentChange } from "@stash/schema";
 import { CREATE_INPUTS } from "@stash/schema/fixtures";
 import {
-  ChromeStore, ReceiptStore, UndoConflictError, addSavesWithChange, buildUserItem, checkAgentChangeRevert, deleteSavedItemsWithChange, moveSaveWithChange, previewDeleteSaves,
+  ChromeStore, ReceiptStore, UndoConflictError, addSavesWithChange, buildUserItem, checkAgentChangeRevert, deleteItemWithChange, deleteSavedItemsWithChange, moveSaveWithChange, previewDeleteSaves,
   readChromeRow, removeSavesWithChange, revertAgentChange, setChromeWithChange,
 } from "../src/index";
 import { fixtureStore, type FixtureStore } from "./fixture-store";
@@ -273,6 +274,49 @@ describe("undo after an earlier undo re-keyed a row", () => {
     expect(new Set(members.map((m) => m.order)).size).toBe(4);
   });
 
+  it("keeps a kit member's first arrival when its key was added again and removed before its undo", () => {
+    const s = fixtureStore(), kit = userItem(s, "Kit"), first = userItem(s, "First"), a = userItem(s, "A"), b = userItem(s, "B");
+    for (const itemId of [first, a, b]) s.addMembership({ kitId: kit, itemId, part: null, role: "member" });
+    const c1 = deleteItemWithChange(s, b)!.change;
+    const aItem = s.getItem(a)!, c2 = deleteItemWithChange(s, a)!.change;
+    expect(c2.arrivals).toEqual([{ entity: "membership", kitId: kit, itemId: a, part: null, afterSeq: 0 }]);
+    // A person puts A back, adds it to the kit again and deletes it again: its key's arrival is now that later one.
+    s.putItem(aItem);
+    s.addMembership({ kitId: kit, itemId: a, part: null, role: "member" });
+    s.deleteItem(a);
+    revertAgentChange(s, c2);
+    revertAgentChange(s, c1);
+    expect(s.listMemberships(kit).map((m) => m.itemId)).toEqual([first, a, b]);
+  });
+
+  it("keeps a re-keyed kit member's undo history through its key being used again, once the member is put back", () => {
+    const s = fixtureStore(), kit = userItem(s, "Kit"), f = userItem(s, "F"), a = userItem(s, "A"), b = userItem(s, "B");
+    for (const itemId of [f, a, b]) s.addMembership({ kitId: kit, itemId, part: null, role: "member" });
+    const key = (itemId: string) => s.listMemberships(kit).find((m) => m.itemId === itemId)?.order ?? null;
+    // m1: an order edit of member A, to after B (no wrapper records one yet; undo takes it like any row edit).
+    const m1 = s.transaction((): StoreAgentChange => {
+      const read = () => { const r = s.db.prepare("SELECT role, ord, created_by FROM memberships WHERE kit_id=? AND item_id=?").get(kit, a)!; return { kitId: kit, itemId: a, part: null, role: String(r.role), order: String(r.ord), createdBy: String(r.created_by) }; };
+      const before = read();
+      s.db.prepare("UPDATE memberships SET ord=? WHERE kit_id=? AND item_id=?").run(generateKeyBetween(key(b), null), kit, a);
+      s.ensureAgentFirstTables();
+      const seq = Number(s.db.prepare("INSERT INTO agent_change_seq (workspace_id, n) VALUES (?, 1) ON CONFLICT(workspace_id) DO UPDATE SET n = n + 1 RETURNING n").get(s.scope.workspaceId)!.n);
+      return { v: 2, kind: "store", action: "update_item", rows: { ...emptyRowDiffSet(), memberships: [{ before, after: read() }] }, seq };
+    });
+    const aItem = s.getItem(a)!, c2 = deleteItemWithChange(s, a)!.change;
+    s.addMembership({ kitId: kit, itemId: userItem(s, "N"), part: null, role: "member" }); // takes A's key
+    revertAgentChange(s, c2); // A back, re-keyed before N
+    expect(checkAgentChangeRevert(s, m1)).toEqual([]);
+    const c3 = deleteItemWithChange(s, a)!.change;
+    // A person puts A back, adds it to the kit again (the same key) and deletes it again.
+    s.putItem(aItem);
+    s.addMembership({ kitId: kit, itemId: a, part: null, role: "member" });
+    s.deleteItem(a);
+    revertAgentChange(s, c3);
+    expect(checkAgentChangeRevert(s, m1)).toEqual([]);
+    revertAgentChange(s, m1);
+    expect(s.listMemberships(kit).map((m) => m.itemId).slice(0, 3)).toEqual([f, a, b]);
+  });
+
   it("keeps restored kit members together when members added since filled a gap below them", () => {
     const s = fixtureStore(), here = s.createBoard({ title: "Here" });
     const kit = userItem(s, "Kit"), o = userItem(s, "O"), r1 = userItem(s, "R1"), r2 = userItem(s, "R2"), r3 = userItem(s, "R3");
@@ -340,7 +384,7 @@ describe("lazily created tables", () => {
     const s = fixtureStore(), has = () => s.db.prepare("SELECT name FROM sqlite_master WHERE name='agent_receipts'").get() !== undefined;
     const pages = Number(s.db.prepare("PRAGMA page_count").get()!.page_count);
     s.db.exec(`PRAGMA max_page_count=${pages + 40}`); // the disk fills up mid-transaction
-    expect(() => s.transaction(() => { s.ensureAgentFirstTables(); new ReceiptStore(s).trashEntity("item", "u_x", { big: "x".repeat(2_000_000) }); })).toThrow();
+    expect(() => s.transaction(() => { s.ensureAgentFirstTables(); new ReceiptStore(s).trashEntity("item", "u_x", { big: "x".repeat(2_000_000) }); })).toThrow("database or disk is full");
     expect([s.db.isTransaction, has()]).toEqual([false, false]);
     s.db.exec("PRAGMA max_page_count=1073741823");
     s.transaction(() => undefined);
