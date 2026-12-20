@@ -338,7 +338,11 @@ function finishRun(state: JournalState): void {
       receipt = receipts.record({ id: receiptId, runId: h.runId, scope: h.scope, summary: receiptSummary(labels, committed.length), changes: committed.map((c) => c.change) });
     }
     clearAgentChangeMarks(store, h.runId);
-    settleReply(agent, state, receipt);
+    // The receipt never waits on the reply. A reply that cannot be written back (it holds an event of a tool this server
+    // no longer has, which the store reads back as tool_other and refuses to write, or it is gone) is left as it was,
+    // and the receipt is stored: undo needs it, the reply only shows it. Storage trouble still fails the whole attempt.
+    try { store.transaction(() => settleReply(agent, state, receipt)); }
+    catch (e) { if (storageTrouble(e)) throw e; warn("run reply could not be settled; the receipt is stored without it"); }
   });
 }
 

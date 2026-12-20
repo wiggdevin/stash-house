@@ -317,7 +317,8 @@ describe("a journal is acted on only when its header is its file's own and every
     journal.keep();
     const text = readFileSync(journal.path, "utf8");
     // One character of the first change, then the number its retract names: each line still JSON, its checksum not.
-    for (const [from, to] of [['"boardId":"b_abc"', '"boardId":"b_abd"'], [journalLine({ t: "retract", n: 2 }), journalLine({ t: "retract", n: 2 }).replace('"n":2', '"n":1')]]) {
+    const edits: Array<[string, string]> = [['"boardId":"b_abc"', '"boardId":"b_abd"'], [journalLine({ t: "retract", n: 2 }), journalLine({ t: "retract", n: 2 }).replace('"n":2', '"n":1')]];
+    for (const [from, to] of edits) {
       expect(text).toContain(from);
       writeFileSync(journal.path, text.replace(from, to));
       expect(readRunJournal(journal.path)).toMatchObject({ damaged: true, uncertain: true });

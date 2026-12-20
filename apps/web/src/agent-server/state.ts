@@ -14,7 +14,7 @@ export interface LiveRun {
    * Each held change's journal line number and whether it added a label, in step with `changes`. Kept on the run (which
    * lives on globalThis), not in module state, so a second copy of this module sees it too.
    */
-  changeMeta?: Array<{ change: Record<string, unknown>; n: number; labelled: boolean; pending?: true; keep?: true }>;
+  changeMeta?: Array<{ change: Record<string, unknown>; n: number; labelled: boolean; pending?: true; keep?: true; confirmed?: true }>;
   /** The last change number given out on a run without a journal (a journal numbers its own lines). */
   changeSeq?: number;
   /**
@@ -128,14 +128,20 @@ export function prepareRunChange(runId: string | null | undefined, change: Recor
  * failed may have been set aside, where recovery never reads it, or may not hold the change's line safely on disk: a
  * mark written then would count the change on the live receipt but on no recovered one, or, without its line, hold the
  * whole run back from recovery.
+ *
+ * Inside a caller's store transaction the mark is part of it. When that transaction rolls back, the change waits for
+ * its confirm again (awaitsConfirm): a later confirm writes the mark again, and until then it counts on no receipt and
+ * can still be cancelled. False too when the store cannot say whether an earlier confirm's mark is still there.
  */
 export function confirmRunChange(runId: string | null | undefined, n: number): boolean {
   const run = liveRun(runId ?? undefined), entry = run?.changeMeta?.find((e) => e.n === n);
   if (!run || !entry) return false;
-  if (!entry.pending) return true;
+  const waits = awaitsConfirm(run, entry);
+  if (waits !== true) return waits === false;
   if (run.journal) {
     if (run.journal.failed) return false;
     try { markAgentChange(getStore(run.storeScope), run.runId, n); } catch { return false; }
+    entry.confirmed = true;
   }
   delete entry.pending;
   return true;
@@ -143,7 +149,19 @@ export function confirmRunChange(runId: string | null | undefined, n: number): b
 
 /** Prepared change `n` of the live run while it waits for confirmRunChange (the very object recorded), else null. */
 export function preparedRunChange(runId: string | null | undefined, n: number): Record<string, unknown> | null {
-  return liveRun(runId ?? undefined)?.changeMeta?.find((e) => e.n === n && e.pending)?.change ?? null;
+  const run = liveRun(runId ?? undefined), entry = run?.changeMeta?.find((e) => e.n === n);
+  return run && entry && awaitsConfirm(run, entry) === true ? entry.change : null;
+}
+
+/**
+ * Whether a held change still waits for confirmRunChange: it was prepared and never confirmed, or its confirm's
+ * commit mark is gone (the caller's transaction that wrote it rolled back), so no receipt counts it. Null when the
+ * store cannot say whether that mark is there.
+ */
+function awaitsConfirm(run: LiveRun, entry: NonNullable<LiveRun["changeMeta"]>[number]): boolean | null {
+  if (entry.pending) return true;
+  if (!entry.confirmed || !run.journal) return false;
+  try { return !agentChangeMarks(getStore(run.storeScope), run.runId).has(entry.n); } catch { return null; }
 }
 
 /**
@@ -165,7 +183,7 @@ export type CancelOutcome = "cancelled" | "kept" | "uncertain" | "none";
  */
 export function cancelRunChangeOutcome(runId: string | null | undefined, n: number): CancelOutcome {
   const run = liveRun(runId ?? undefined), meta = run?.changeMeta;
-  const m = meta ? meta.findIndex((e) => e.n === n && e.pending) : -1;
+  const m = run && meta ? meta.findIndex((e) => e.n === n && awaitsConfirm(run, e) === true) : -1;
   if (!run || !meta || m < 0) return "none";
   const taken = takeBack(run, m);
   return taken === "done" ? "cancelled" : taken;
@@ -244,15 +262,18 @@ export function retractRunChange(runId: string | null | undefined, change: Recor
 
 /**
  * Takes change n's commit mark off the run's store, for a change whose write did not happen. True when the store
- * certainly holds no mark for it now (there was none, or it was taken off); false when the store cannot say or could
- * not take it off, so recovery may still count it by its mark. Reads first, so a change with no mark (the usual case)
- * writes nothing, not even inside a caller's transaction; inside one, the removal is part of it.
+ * certainly holds no mark for it now (there was none, or it was taken off, outside any transaction); false when the
+ * store cannot say or could not take it off, so recovery may still count it by its mark. Reads first, so a change with
+ * no mark (the usual case) writes nothing. Inside a transaction (the caller's, whoever opened it) the removal is part
+ * of it and the transaction may still roll back, bringing a mark back: then it is false too, so the take-back goes
+ * through the journal (a retract line, or the file set aside), never by the mark alone, and the live and recovered
+ * receipts agree whichever way the transaction ends.
  */
 function unmarked(run: LiveRun, n: number): boolean {
   try {
     const store = getStore(run.storeScope);
     if (agentChangeMarks(store, run.runId).has(n)) unmarkAgentChange(store, run.runId, n);
-    return true;
+    return !store.inTransaction;
   } catch { return false; }
 }
 

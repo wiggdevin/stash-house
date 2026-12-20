@@ -17,7 +17,7 @@ const { agentGlobals, agentStore, settleJobs } = await import("@/agent-server/st
 const recovery = await import("@/agent-server/recovery");
 const journalModule = await import("@/agent-server/recovery/journal");
 const { openRunJournal, readRunJournal } = journalModule;
-const { agentChangeMarks, getIdentityStore, getStore, markAgentChange, ReceiptStore } = await import("@stash/data");
+const { AgentStore, agentChangeMarks, createBoardWithChange, getIdentityStore, getStore, markAgentChange, ReceiptStore } = await import("@stash/data");
 
 const CTX: AgentContext = { surface: "library", selectedNodeIds: [], itemIds: [] };
 const OS_BOOT = Symbol.for("stash.os-boot");
@@ -196,6 +196,82 @@ describe("recovery finishes only what is certainly the run's own", () => {
     vi.restoreAllMocks();
     expect(recovery.recoverInterruptedRuns().recovered).toEqual([runId]);
     expect([receiptOf(c, runId)?.summary, [...agentChangeMarks(store, runId)], existsSync(journal.path)]).toEqual(["Created board", [], false]);
+  });
+
+  it("a store that runs out of real pages under 25 typed board changes is retried, never counted: the run is recovered once there is room (Astra blocker 1 on 297c2e0)", () => {
+    const c = conversation("Real pages"), store = getStore(c.scope), { runId, journal } = leftJournal(c);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const ids: string[] = [];
+    for (let i = 1; i <= 25; i++) {
+      // As a route records one: the board, its typed change and the change's mark in one store transaction.
+      store.transaction(() => {
+        const { board, change } = createBoardWithChange(store, { title: `Board ${i}`, description: `${i} `.repeat(1500) });
+        expect(journal.change(change, `Created board ${i}`)).toBe(i);
+        markAgentChange(store, runId, i);
+        ids.push(board.id);
+      });
+    }
+    journal.keep();
+    const bytes = readFileSync(journal.path, "utf8");
+    const db = getIdentityStore().db, pages = Number(db.prepare("PRAGMA page_count").get()!.page_count);
+    const boardsLeft = () => ids.filter((id) => store.getBoard(id)).length;
+    // The database may not grow by one page: the receipt that holds 25 boards does not fit, and SQLite rolls the
+    // recovery's whole transaction back by itself (SQLITE_FULL).
+    db.exec(`PRAGMA max_page_count = ${pages}`);
+    try {
+      for (let pass = 1; pass <= recovery.MAX_RECOVERY_ATTEMPTS + 1; pass++) {
+        // Before (#11 50f0ec1): a second ROLLBACK replaced the storage error with "no transaction is active", each pass
+        // was counted, and the third set the intact journal aside with no receipt.
+        expect(recovery.recoverInterruptedRuns()).toMatchObject({ recovered: [], failed: [runId], waiting: [runId] });
+        expect(warn.mock.calls.at(-1)).toEqual(["[agent] run recovery failed on storage; attempt not counted; retried later"]);
+        expect([existsSync(journal.path), existsSync(`${journal.path}.failed`), readFileSync(journal.path, "utf8"), readRunJournal(journal.path)!.attempts])
+          .toEqual([true, false, bytes, 0]);
+        expect([boardsLeft(), agentChangeMarks(store, runId).size, receiptOf(c, runId)]).toEqual([25, 25, null]);
+      }
+    } finally { db.exec("PRAGMA max_page_count = 1073741823"); }
+    expect(recovery.recoverInterruptedRuns().recovered).toEqual([runId]);
+    const receipt = receiptOf(c, runId)!;
+    expect([receipt.changes.length, receipt.summary.startsWith("Created board 1"), boardsLeft(), agentChangeMarks(store, runId).size, existsSync(journal.path)])
+      .toEqual([25, true, 25, 0, false]);
+  });
+
+  it("a reply holding an event of a tool this server no longer has is left as it was, and never holds the receipt back (Astra warning on 297c2e0)", () => {
+    const c = conversation("Retired tool"), store = getStore(c.scope), { runId, journal } = leftJournal(c);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const start = { type: "start", conversationId: c.id, runId, model: "claude-opus-5-5" } as ChatEvent;
+    const reply = c.agent.appendMessage({ conversationId: c.id, role: "assistant", text: "Working", events: [start, interrupted], context: null });
+    // Saved by an earlier server whose agent still had this tool: read back as tool_other, which the store refuses to write.
+    const stored = [start, { type: "tool_call", callId: "call_retired", name: "retired_tool", input: {} }, interrupted];
+    getIdentityStore().db.prepare("UPDATE agent_messages SET events = ? WHERE id = ?").run(JSON.stringify(stored), reply.id);
+    expect(c.agent.listMessages(c.id).find((m) => m.id === reply.id)!.events.map((e) => e.type)).toEqual(["start", "tool_other", "error"]);
+    journal.reply(reply.id);
+    expect(journal.change({ action: "create_board", boardId: "b_retired" }, "Created board")).toBe(1);
+    markAgentChange(store, runId, 1);
+    journal.keep();
+    // Before: settling the reply threw, so each attempt failed and the third set the journal aside with no receipt.
+    expect(recovery.recoverInterruptedRuns().recovered).toEqual([runId]);
+    expect([receiptOf(c, runId)?.summary, [...agentChangeMarks(store, runId)], existsSync(journal.path)]).toEqual(["Created board", [], false]);
+    expect(warn.mock.calls.at(-1)).toEqual(["[agent] run reply could not be settled; the receipt is stored without it"]);
+    const row = getIdentityStore().db.prepare("SELECT events FROM agent_messages WHERE id = ?").get(reply.id) as { events: string };
+    expect(JSON.parse(row.events)).toEqual(stored);
+  });
+
+  it("a reply whose settling fails on storage still fails the whole attempt, uncounted", () => {
+    const c = conversation("Reply on storage"), store = getStore(c.scope), { runId, journal } = leftJournal(c);
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const start = { type: "start", conversationId: c.id, runId, model: "claude-opus-5-5" } as ChatEvent;
+    const reply = c.agent.appendMessage({ conversationId: c.id, role: "assistant", text: "Working", events: [start, interrupted], context: null });
+    journal.reply(reply.id);
+    expect(journal.change({ action: "create_board", boardId: "b_reply_full" }, "Created board")).toBe(1);
+    markAgentChange(store, runId, 1);
+    journal.keep();
+    const full = sqliteFull();
+    const update = vi.spyOn(AgentStore.prototype, "updateReply").mockImplementation(() => { throw full; });
+    expect(recovery.recoverInterruptedRuns()).toMatchObject({ recovered: [], failed: [runId], waiting: [runId] });
+    expect([receiptOf(c, runId), [...agentChangeMarks(store, runId)], readRunJournal(journal.path)!.attempts]).toEqual([null, [1], 0]);
+    update.mockRestore();
+    expect(recovery.recoverInterruptedRuns().recovered).toEqual([runId]);
+    expect(c.agent.listMessages(c.id).find((m) => m.id === reply.id)!.events).toContainEqual(expect.objectContaining({ type: "receipt", changeCount: 1 }));
   });
 
   it("tells storage that may work later from failures of the journal itself", () => {

@@ -428,3 +428,74 @@ describe("a later take-back after a failed one (Astra cases 1 and 2)", () => {
     expect([live, restart(run).changes]).toEqual([[first], [first]]);
   });
 });
+
+describe("a store transaction around a take-back or a confirm that rolls back (Astra warnings on 297c2e0)", () => {
+  it("a take-back inside a transaction that rolls back, its retract write failed: the live and recovered receipts never differ", () => {
+    for (const setAsideWorks of [true, false]) {
+      const run = liveRun(), store = getStore(run.storeScope), warn = quiet();
+      const changes = [board(`b_${randomBytes(4).toString("hex")}`), board(`b_${randomBytes(4).toString("hex")}`), board(`b_${randomBytes(4).toString("hex")}`)];
+      for (const c of changes) expect(recordRunChange(run.runId, c, "Created board")).toBe(true);
+      expect([...agentChangeMarks(store, run.runId)]).toEqual([1, 2, 3]);
+      let taken: boolean | undefined;
+      expect(() => store.transaction(() => {
+        Object.assign(faults, { write: "none", rename: !setAsideWorks });
+        taken = retractRunChange(run.runId, changes[1]!);
+        throw new Error("the write around it failed");
+      })).toThrow("the write around it failed");
+      disarm();
+      // The rollback put change 2's mark back. Before: the mark taken off inside the transaction was trusted, the failed
+      // retract was not needed for a change "with no mark", so the live receipt dropped it ([1,3]) while a restart
+      // read its line and its mark again ([1,2,3]).
+      expect([...agentChangeMarks(store, run.runId)]).toEqual([1, 2, 3]);
+      const live = liveReceipt(run), after = restart(run);
+      if (setAsideWorks) {
+        // Taken back here, and the journal is set aside, where no restart replays it: no recovered receipt at all.
+        expect([taken, run.journal!.path.endsWith(".failed"), live, after.changes]).toEqual([true, true, [changes[0], changes[2]], null]);
+        expect(warn.mock.calls.map((c) => c[0])).toContain("[agent] run journal set aside: a change whose write did not happen could not be taken back");
+      } else {
+        // Nothing could take it back: it stays here as on disk, and both receipts hold all three.
+        expect([taken, live, after.changes]).toEqual([false, changes, changes]);
+      }
+      rmSync(`${run.journal!.path.replace(/\.failed$/, "")}.failed`, { force: true });
+    }
+  });
+
+  it("the same take-back whose retract is written: the change is off both receipts, its returning mark notwithstanding", () => {
+    const run = liveRun(), store = getStore(run.storeScope), first = board("b_tx_1"), second = board("b_tx_2");
+    expect([recordRunChange(run.runId, first, "Created first"), recordRunChange(run.runId, second, "Created second")]).toEqual([true, true]);
+    expect(() => store.transaction(() => { expect(retractRunChange(run.runId, second)).toBe(true); throw new Error("rolled back"); })).toThrow("rolled back");
+    expect([...agentChangeMarks(store, run.runId)]).toEqual([1, 2]);
+    // Inside a transaction the take-back never cuts the line off on the mark's word: a retract line says it.
+    expect(readRunJournal(run.journal!.path)).toMatchObject({ retracted: [2], uncertain: false });
+    const live = liveReceipt(run);
+    expect([live, restart(run).changes]).toEqual([[first], [first]]);
+  });
+
+  it("a confirm whose transaction rolls back is not reported as counted: the change waits for its confirm again, or can be cancelled", () => {
+    const run = liveRun(), store = getStore(run.storeScope), a = removal("n_confirm_a"), b = removal("n_confirm_b");
+    expect([prepareRunChange(run.runId, a, "Removed a"), prepareRunChange(run.runId, b, "Removed b")]).toEqual([1, 2]);
+    for (const n of [1, 2]) {
+      expect(() => store.transaction(() => { expect(confirmRunChange(run.runId, n)).toBe(true); throw new Error("rolled back"); })).toThrow("rolled back");
+    }
+    // Before: a repeated confirm said true with no mark left, so the caller took the change as counted, and it was
+    // no longer prepared, so it could not be cancelled either.
+    expect([...agentChangeMarks(store, run.runId)]).toEqual([]);
+    expect([preparedRunChange(run.runId, 1), preparedRunChange(run.runId, 2)]).toEqual([a, b]);
+    expect(confirmRunChange(run.runId, 1)).toBe(true);
+    expect([[...agentChangeMarks(store, run.runId)], preparedRunChange(run.runId, 1), confirmRunChange(run.runId, 1), cancelRunChangeOutcome(run.runId, 1)])
+      .toEqual([[1], null, true, "none"]);
+    expect(cancelRunChangeOutcome(run.runId, 2)).toBe("cancelled");
+    expect([confirmRunChange(run.runId, 2), preparedRunChange(run.runId, 2)]).toEqual([false, null]);
+    const live = liveReceipt(run);
+    expect([live, restart(run).changes]).toEqual([[a], [a]]);
+  });
+
+  it("a confirm rolled back and never repeated counts on no receipt, live or after a restart", () => {
+    const run = liveRun(), store = getStore(run.storeScope), first = board("b_tx_kept"), lost = removal("n_confirm_lost");
+    expect(recordRunChange(run.runId, first, "Created board")).toBe(true);
+    expect(prepareRunChange(run.runId, lost, "Removed lost")).toBe(2);
+    expect(() => store.transaction(() => { confirmRunChange(run.runId, 2); throw new Error("rolled back"); })).toThrow("rolled back");
+    expect([...agentChangeMarks(store, run.runId)]).toEqual([1]);
+    expect(restart(run).changes).toEqual([first]);
+  });
+});
