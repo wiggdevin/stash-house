@@ -1,11 +1,7 @@
 import { HttpUrlSchema, ReferenceTypeSchema, UPLOAD_MAX_BYTES, unreviewedRights, type StashItem, type StoreScope } from "@stash/schema";
-import { buildUserItem, credentialBytesToday, deleteUploads, getStore, releaseCredentialBytes, reserveCredentialBytes, saveUpload, sniffUpload, touchCredential, UploadError, type Credential } from "@stash/data";
+import { buildUserItem, credentialBytesToday, getStore, releaseCredentialBytes, reserveCredentialBytes, saveUpload, sniffUpload, touchCredential, UploadError, type Credential } from "@stash/data";
+import { discardUploads } from "@/lib/cleanup";
 import { z } from "zod";
-
-/** Removes uploads during cleanup; a failure is logged, never thrown over the error or result being returned. */
-function discardUploads(paths: string[], store: Parameters<typeof deleteUploads>[1]): void {
-  try { deleteUploads(paths, store); } catch (e) { console.warn(`stash: could not remove uploads ${paths.join(", ")}:`, e); }
-}
 
 const EXT_SOURCE = "extension", IDEMPOTENT_MS = 24 * 60 * 60_000, SAVES_PER_MIN = 60, RATE_KEY = Symbol.for("stash.ext.save-rate");
 export const REPLAY_HEADER = "x-stash-client-save-id", FORM_OVERHEAD = 64 * 1024;

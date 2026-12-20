@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { buildUserItem, deleteUploads, getStore, saveUpload } from "@stash/data";
+import { buildUserItem, getStore, saveUpload } from "@stash/data";
+import { discardUploads } from "@/lib/cleanup";
 import { CreateItemInputSchema, HttpUrlSchema, WEB_REF_MAX, type Rights, type StashItem, type StoreScope, type WEB_REFERENCE_TOOL_INPUTS, type WebRefCoverage, type WebRefSet } from "@stash/schema";
 import type { z } from "zod";
 import { AwwwardsClient, BASE_URL, BlockedError, parseDetail, parseListing, type PageClient, type SiteDetail } from "./awwwards";
@@ -7,11 +8,6 @@ import { fetchScreenshot, ImageFetchError } from "./fetch-image";
 import { canonicalTags, inspoWords, searchInspo } from "./inspo";
 import { cardMatches, planSearch, rankCards } from "./query";
 import { newSetId, pruneSets, publicSet, readSet, thumbDirOf, thumbFileOf, withSetLock, writeSet, type StoredResult, type StoredSet } from "./sets";
-
-/** Removes uploads during cleanup; a failure is logged, never thrown over the error or result being returned. */
-function discardUploads(paths: string[], store: Parameters<typeof deleteUploads>[1]): void {
-  try { deleteUploads(paths, store); } catch (e) { console.warn(`stash: could not remove uploads ${paths.join(", ")}:`, e); }
-}
 
 type SearchInput = z.infer<(typeof WEB_REFERENCE_TOOL_INPUTS)["search_web_references"]>;
 type WebRefDeps = { client?: PageClient; fetchFn?: typeof fetch; now?: () => Date };

@@ -3,7 +3,8 @@ import { lookup } from "node:dns/promises";
 import https from "node:https";
 import { isIP, type LookupFunction } from "node:net";
 import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
-import { addSavesWithChange, buildUserItem, createItemWithChange, deleteUploads, getStore, isItemExistsError, isStoreChangeEmpty, saveUpload, sniffUpload, type Store } from "@stash/data";
+import { addSavesWithChange, buildUserItem, createItemWithChange, getStore, isItemExistsError, isStoreChangeEmpty, saveUpload, sniffUpload, type Store } from "@stash/data";
+import { discardUploads } from "@/lib/cleanup";
 import {
   CreateItemInputSchema,
   HttpUrlSchema,
@@ -27,11 +28,6 @@ import { inspoWords, searchInspo } from "@/maker/web-refs/inspo";
 import { searchWebReferences } from "@/maker/web-refs/service";
 import { AgentHttpError } from "./errors";
 import { inspectImage } from "./providers/types";
-
-/** Removes uploads during cleanup; a failure is logged, never thrown over the error or result being returned. */
-function discardUploads(paths: string[], store: Store): void {
-  try { deleteUploads(paths, store); } catch (e) { console.warn(`stash: could not remove uploads ${paths.join(", ")}:`, e); }
-}
 
 export type ResearchWebMode = "search" | "fetch" | "images";
 
