@@ -11,7 +11,7 @@ const makeRow = (id: string, frameId: string, over: Record<string, unknown> = {}
   id, canvasId: "main", frameId, makeType: "storyboard", title: "Board", status: "draft", itemId: null, rev: 0, outputs: [], madeFrom: [], spec: null, createdAt: "t", updatedAt: "t", ...over,
 });
 const imageItem = { id: "lib-1", kind: "image", title: "x", cover: { media: { root: "library", path: "media/a.jpg" }, width: 800, height: 600 }, payload: { media: { root: "library", path: "media/a.jpg" } } };
-const okRoutes: Record<string, RouteFn> = { "GET /items/lib-1": () => [200, { item: imageItem }], "POST /makes": (c) => [201, { make: makeRow(NEW, c.body.frameId) }], [`DELETE /makes/${NEW}`]: () => [200, {}] };
+const okRoutes: Record<string, RouteFn> = { "GET /items/lib-1": () => [200, { item: imageItem }], "POST /makes": (c) => [201, { make: makeRow(NEW, c.body.frameId) }] };
 const sbInput = (shots: unknown[], extra: Record<string, unknown> = {}, presetId = "sb-wide") => STORYBOARD_MAKER_TOOL_INPUTS.make_storyboard.parse({ title: "Board", presetId, shots, ...extra });
 const shotsN = (n: number, extra: Record<string, unknown> = {}, presetId = "sb-wide") => sbInput(Array.from({ length: n }, (_, i) => ({ caption: `Shot caption ${i + 1}` })), extra, presetId);
 const handFrame = (doc: Y.Doc, presetId = "sb-wide", at = { x: 5000, y: 3000 }) => createFrame(doc, { makeType: "storyboard", presetId, x: at.x, y: at.y, name: "Storyboard · Wide", background: "#151515" }, LOCAL);
@@ -167,7 +167,8 @@ describe("W1-A rollback and concurrent edit safety", () => {
     expect(listFrames(d1).map((x) => x.id)).toEqual([f1]);
     expect(getFrame(d1, f1)).toEqual(b1);
     expect(frameChildren(d1, f1)).toHaveLength(0);
-    expect(c1.calls.filter((c) => c.method === "DELETE").map((c) => c.path)).toEqual([`/makes/${NEW}`]);
+    // a run's cleanup never deletes a make: the one this call made is named as left behind
+    expect(c1.calls.filter((c) => c.method === "DELETE")).toEqual([]);
 
     const d2 = createCanvasDoc(), f2 = handFrame(d2); setFrameMake(d2, f2, OLD, LOCAL);
     const g2 = createFrame(d2, { makeType: "storyboard", presetId: "sb-wide", x: -9000, y: 0 }, LOCAL); setFrameMake(d2, g2, OTHER, LOCAL);
@@ -177,9 +178,9 @@ describe("W1-A rollback and concurrent edit safety", () => {
     expect(c2.calls.some((c) => c.method === "DELETE")).toBe(false);
 
     const d3 = createCanvasDoc(), c3 = makeTestCtx({ canvas: d3, routes: okRoutes });
-    await expect(H.make_storyboard(c3.ctx, badAt(8, 4))).rejects.toThrow();
+    await expect(H.make_storyboard(c3.ctx, badAt(8, 4))).rejects.toThrow(`Cleanup was not complete: make ${NEW} was left behind with no frame linking it.`);
     expect(listFrames(d3)).toHaveLength(0);
-    expect(c3.calls.filter((c) => c.method === "DELETE").map((c) => c.path)).toEqual([`/makes/${NEW}`]);
+    expect(c3.calls.filter((c) => c.method === "DELETE")).toEqual([]);
   });
 
   it("leaves a reused shot 1 that a person linked to another make while the board was saved: its caption and layers stay", async () => {
@@ -187,11 +188,11 @@ describe("W1-A rollback and concurrent edit safety", () => {
     // the board is written, then a person links shot 1 to another make before the sync server confirms the board
     failFlush(c.ctx, () => setFrameMake(d, f, OTHER, LOCAL));
     const err = await H.make_storyboard(c.ctx, sbInput([{ caption: "Opening", text: "INT. NIGHT" }, { caption: "Second" }])).then(() => null, (e: Error) => e);
-    expect(err?.message).toBe(`The storyboard could not be made. Cleanup was not complete: frame ${f} was left as it is: it links make ${OTHER} now.`);
+    expect(err?.message).toBe(`The storyboard could not be made. Cleanup was not complete: frame ${f} was left as it is: it links make ${OTHER} now; make ${NEW} was left behind with no frame linking it.`);
     expect(listFrames(d).map((x) => x.id)).toEqual([f]); // the new shot is taken back
     expect(getFrame(d, f)).toMatchObject({ makeId: OTHER, shotCaption: "Opening" });
     expect(frameChildren(d, f).map((n) => n.type)).toEqual(["text"]);
-    expect(c.calls.filter((x) => x.method === "DELETE").map((x) => x.path)).toEqual([`/makes/${NEW}`]); // no frame links it
+    expect(c.calls.filter((x) => x.method === "DELETE")).toEqual([]); // no frame links it, and it is left behind
   });
 
   it("handles POST races, 200 existing makes, concurrent edits, locks, moved layers and failed cleanup", async () => {
@@ -201,8 +202,10 @@ describe("W1-A rollback and concurrent edit safety", () => {
     ] as const) {
       const d = createCanvasDoc(), f = handFrame(d);
       const c = makeTestCtx({ canvas: d, selected: [f], routes: { ...okRoutes, "POST /makes": (x) => (mutate(d, f), [201, { make: makeRow(NEW, x.body.frameId) }]) } });
-      await expect(H.make_storyboard(c.ctx, shotsN(3)), label).rejects.toThrow(re);
-      expect(c.calls.some((x) => x.method === "DELETE" && x.path === `/makes/${NEW}`), label).toBe(true);
+      const err = await H.make_storyboard(c.ctx, shotsN(3)).then(() => null, (e: Error) => e);
+      expect(err?.message, label).toMatch(re);
+      expect(err?.message, label).toMatch(new RegExp(`make ${NEW} was left behind with no frame linking it\\.$`));
+      expect(c.calls.some((x) => x.method === "DELETE"), label).toBe(false);
     }
 
     const d200 = createCanvasDoc(), f200 = handFrame(d200);
@@ -249,11 +252,9 @@ describe("W1-A rollback and concurrent edit safety", () => {
     await expect(H.make_storyboard(cMv.ctx, sbInput([{ caption: "a", text: "hello" }, { caption: "b" }]))).rejects.toThrow();
     expect(frameChildren(dMv, ad)).toEqual([]);
 
-    const cDel409 = makeTestCtx({ routes: { ...okRoutes, [`DELETE /makes/${NEW}`]: () => [409, { error: "a render is running" }] } });
-    await expect(H.make_storyboard(cDel409.ctx, badAt(8, 4))).rejects.toThrow(/render is running/);
     const cAlways = makeTestCtx({ routes: okRoutes });
     failFlush(cAlways.ctx, () => {}, true);
-    await expect(H.make_storyboard(cAlways.ctx, shotsN(8))).rejects.toThrow(new RegExp(`${NEW}.*kept`));
+    await expect(H.make_storyboard(cAlways.ctx, shotsN(8))).rejects.toThrow(`make ${NEW} was left behind: the sync server did not confirm the cleanup, so a frame may still link it.`);
     expect(cAlways.calls.some((c) => c.method === "DELETE")).toBe(false);
   });
 });

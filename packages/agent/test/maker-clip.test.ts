@@ -41,9 +41,10 @@ describe("clip maker tools", () => {
     await expect(H.make_clip(c501.ctx, { presetId: "clip-wide", segments: [{ itemId: "lib-1", durationS: 2 }] } as never)).rejects.toThrow(/not built yet/);
     expect(listFrames(c501.ctx.canvas!)).toHaveLength(0);
 
-    const r2: { id?: string } = {}, c409 = ctxFor({ ...createRoutes(r2), [`PUT /makes/${MAKE}/clip`]: () => [409, { error: "stale" }], [`DELETE /makes/${MAKE}`]: () => [200, {}] });
-    await expect(H.make_clip(c409.ctx, { presetId: "clip-wide", segments: [{ itemId: "lib-1", durationS: 2 }] } as never)).rejects.toThrow();
-    expect(c409.calls.some((c) => c.method === "DELETE" && c.path === `/makes/${MAKE}`)).toBe(true);
+    // a run's cleanup takes its frame back and leaves its make behind, named, never deleting it
+    const r2: { id?: string } = {}, c409 = ctxFor({ ...createRoutes(r2), [`PUT /makes/${MAKE}/clip`]: () => [409, { error: "stale" }] });
+    await expect(H.make_clip(c409.ctx, { presetId: "clip-wide", segments: [{ itemId: "lib-1", durationS: 2 }] } as never)).rejects.toThrow(`stale. Cleanup was not complete: make ${MAKE} was left behind with no frame linking it.`);
+    expect([listFrames(c409.ctx.canvas!), c409.calls.filter((c) => c.method === "DELETE")]).toEqual([[], []]);
     expect(c409.ctx.budget.maker?.nodes).toBe(0);
     c409.ctx.budget.maker!.nodes = MAKER_RUN_CAPS.nodes - 1;
     await expect(H.make_clip(c409.ctx, { presetId: "clip-wide", segments: [{ itemId: "lib-1", durationS: 2 }] } as never)).rejects.toThrow(/nodes limit/);

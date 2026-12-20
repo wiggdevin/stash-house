@@ -7,7 +7,7 @@ import { messageYjsSyncStep1, messageYjsSyncStep2 } from "y-protocols/sync";
 import * as Y from "yjs";
 import { carryCanvasOrder } from "./canvas-order";
 import { CanvasWriteRefused, ToolError } from "./errors";
-import { heldClock, noteWrite, writeMark, type WriteMark } from "./write-marks";
+import { heldClock, noteOwnCopy, noteWrite, writeMark, type WriteMark } from "./write-marks";
 
 type ProviderEvent = "synced" | "unsyncedChanges" | "authenticationFailed" | "serverState";
 const OBSERVE_PARAM = "stash_access", OBSERVE_QUERY = `?${OBSERVE_PARAM}=observe`, GRANT_TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
@@ -284,9 +284,12 @@ export class CanvasPeer {
   private readonly onBreak = new Set<() => void>();
   /** The copies a reload replaced, each with the reason the peer stopped. */
   private readonly retired = new WeakMap<Y.Doc, string>();
+  /** The Yjs client ids of every copy this peer used: what they hold is this run's (write-marks.ts ownClients). */
+  private readonly clients = new Set<number>();
 
   private constructor(readonly canvasId: string, first: { doc: Y.Doc; provider: CanvasProvider }, private readonly timeoutMs: number, readonly workspaceId: string, readonly observe: boolean, private readonly o: OpenOptions) {
     this.current = first;
+    noteOwnCopy(first.doc, this.clients);
     this.watch(first.provider);
   }
 
@@ -328,6 +331,7 @@ export class CanvasPeer {
       const old = this.current;
       try { old.provider.destroy(); } catch { /* already gone */ }
       this.current = await connect(this.o, this.observe, this.timeoutMs);
+      noteOwnCopy(this.current.doc, this.clients);
       this.retired.set(old.doc, this.broken?.reason ?? LOST);
       // calls queued on the old copy and calls on the new one keep one order (canvas-order.ts)
       carryCanvasOrder(old.doc, this.current.doc);

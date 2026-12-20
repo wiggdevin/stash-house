@@ -944,7 +944,7 @@ it.each([["after", true], ["before", false]] as const)("a placement that missed 
   });
 }, 30_000);
 
-it("a clip whose frame a person links to another make while the clip waits, behind a reload, stops: no poster on that frame, its link kept, and the clip's own make taken back", async () => {
+it("a clip whose frame a person links to another make while the clip waits, behind a reload, stops: no poster on that frame, its link kept, and the clip's own make left behind, named", async () => {
   await withSync("clip-link-changed", async (env) => {
     const peer = await env.agent(), MAKE = "m_" + "a".repeat(32), OTHER = "m_" + "b".repeat(32), route = undoRoute("clip-link-changed"), deleted: string[] = [];
     let frameId: string | null = null, answerPut = () => {};
@@ -984,13 +984,13 @@ it("a clip whose frame a person links to another make while the clip waits, behi
     expect(ctx.canvas).not.toBe(stale);
 
     answerPut();
-    await expect(clip).rejects.toThrow(`frame ${frameId} links make ${OTHER} now: it changed while this call waited, so this call stopped and left the frame as it is`);
+    await expect(clip).rejects.toThrow(relinkLeft(frameId!, OTHER, MAKE));
     await pause(300);
     for (const read of [<T>(f: (d: Y.Doc) => T) => env.storedDoc(f), <T>(f: (d: Y.Doc) => T) => f(env.browser), <T>(f: (d: Y.Doc) => T) => f(ctx.canvas!)]) {
       expect(read((d) => getFrame(d, frameId!)?.makeId)).toBe(OTHER);
       expect(read((d) => frameChildren(d, frameId!).length)).toBe(0);
     }
-    expect(deleted).toEqual([`/makes/${MAKE}`]);
+    expect(deleted).toEqual([]); // a run's cleanup never deletes a make
   });
 }, 30_000);
 
@@ -1175,7 +1175,10 @@ it("a repeat save whose last read overlaps another read does not report a card t
 
 // A maker call reads the canvas as the sync server holds it just before the writes that rest on what it found before it
 // waited: a person's change made meanwhile stops it, even when the server's broadcast of that change has not reached the
-// agent and nothing made the peer reload its copy.
+// agent and nothing made the peer reload its copy. Its cleanup leaves the frame the person relinked, and its own make
+// behind, named (a run's cleanup never deletes a make).
+const relinkLeft = (frameId: string, other: string, make: string) =>
+  `frame ${frameId} links make ${other} now: it changed while this call waited, so this call stopped and left the frame as it is. Cleanup was not complete: frame ${frameId} was left on the canvas: it links make ${other} now; make ${make} was left behind with no frame linking it.`;
 function clipCall(env: Env, peer: CanvasPeer, canvasId: string, make: string, { poster = false } = {}) {
   const deleted: string[] = [];
   let frameId: string | null = null, answerPut = () => {};
@@ -1212,7 +1215,7 @@ it("a clip whose frame a person links to another make while the clip waits for i
       await pause(100);
       expect(getFrame(peer.doc, c.frame())?.makeId).toBe(MAKE); // the agent's copy has not heard of it
       c.answerPut();
-      expect(((await c.clip) as Error).message).toBe(`frame ${c.frame()} links make ${OTHER} now: it changed while this call waited, so this call stopped and left the frame as it is`);
+      expect(((await c.clip) as Error).message).toBe(relinkLeft(c.frame(), OTHER, MAKE));
     } finally { release(); }
     await pause(300);
     expect(peer.doc).toBe(copy); // nothing was refused: the copy was never reloaded
@@ -1220,11 +1223,11 @@ it("a clip whose frame a person links to another make while the clip waits for i
       expect(read((d) => getFrame(d, c.frame())?.makeId)).toBe(OTHER);
       expect(read((d) => frameChildren(d, c.frame()).length)).toBe(0);
     }
-    expect(c.deleted).toEqual([`/makes/${MAKE}`]);
+    expect(c.deleted).toEqual([]);
   });
 }, 30_000);
 
-it("a clip whose frame a person deletes while the clip waits for its timeline fails, with no poster to lay, and takes back its make, even before the agent heard of the deletion", async () => {
+it("a clip whose frame a person deletes while the clip waits for its timeline fails, with no poster to lay, and leaves its make behind, named, even before the agent heard of the deletion", async () => {
   await withSync("clip-frame-deleted", async (env) => {
     const peer = await env.agent(), MAKE = "m_" + "9".repeat(32);
     const c = clipCall(env, peer, "clip-frame-deleted", MAKE);
@@ -1236,11 +1239,11 @@ it("a clip whose frame a person deletes while the clip waits for its timeline fa
       await pause(100);
       expect(getFrame(peer.doc, c.frame())).toBeDefined(); // the agent's copy has not heard of it
       c.answerPut();
-      expect(((await c.clip) as Error).message).toBe(`frame ${c.frame()} is not on the canvas: it was removed while this call waited, so this call stopped`);
+      expect(((await c.clip) as Error).message).toBe(`frame ${c.frame()} is not on the canvas: it was removed while this call waited, so this call stopped. Cleanup was not complete: make ${MAKE} was left behind with no frame linking it.`);
     } finally { release(); }
     expect(getFrame(peer.doc, c.frame())).toBeNull();
     expect(env.storedDoc((d) => getFrame(d, c.frame()))).toBeNull();
-    expect(c.deleted).toEqual([`/makes/${MAKE}`]);
+    expect(c.deleted).toEqual([]);
     expect(c.ctx.budget.maker?.nodes).toBe(0);
   });
 }, 30_000);
@@ -1255,14 +1258,14 @@ it("a clip whose last read overlaps another read stops on a frame the person lin
       await until(() => env.storedDoc((d) => getFrame(d, c.frame())?.makeId) === OTHER, "the person's link on the server");
     });
     c.answerPut();
-    expect(((await c.clip) as Error).message).toBe(`frame ${c.frame()} links make ${OTHER} now: it changed while this call waited, so this call stopped and left the frame as it is`);
+    expect(((await c.clip) as Error).message).toBe(relinkLeft(c.frame(), OTHER, MAKE));
     expect(race.raced()).toBe(true);
     await pause(300);
     for (const read of [<T>(f: (d: Y.Doc) => T) => env.storedDoc(f), <T>(f: (d: Y.Doc) => T) => f(env.browser), <T>(f: (d: Y.Doc) => T) => f(peer.doc)]) {
       expect(read((d) => getFrame(d, c.frame())?.makeId)).toBe(OTHER);
       expect(read((d) => frameChildren(d, c.frame()).length)).toBe(0);
     }
-    expect(c.deleted).toEqual([`/makes/${MAKE}`]);
+    expect(c.deleted).toEqual([]);
   });
 }, 30_000);
 
@@ -1321,7 +1324,7 @@ it("a clip whose frame a person relinks right after the clip's last read, before
     };
     c.answerPut();
     try {
-      expect(((await c.clip) as Error).message).toBe(`frame ${c.frame()} links make ${OTHER} now: it changed while this call waited, so this call stopped and left the frame as it is`);
+      expect(((await c.clip) as Error).message).toBe(relinkLeft(c.frame(), OTHER, MAKE));
     } finally { (release as (() => void) | null)?.(); }
     expect(c.ctx.canvas).not.toBe(copy); // the server refused the poster, and the peer reloaded
     await pause(300);
@@ -1329,7 +1332,7 @@ it("a clip whose frame a person relinks right after the clip's last read, before
       expect(look((d) => getFrame(d, c.frame())?.makeId)).toBe(OTHER);
       expect(look((d) => frameChildren(d, c.frame()).length)).toBe(0);
     }
-    expect(c.deleted).toEqual([`/makes/${MAKE}`]);
+    expect(c.deleted).toEqual([]);
   });
 }, 30_000);
 

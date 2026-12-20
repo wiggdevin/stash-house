@@ -68,13 +68,15 @@ describe("build_site rollback & siteModeOf", () => {
   const sCtx = (routes: Record<string, RouteFn>, selected: string[] = [], doc = createCanvasDoc()) =>
     makeTestCtx({ canvas: doc, selected, routes });
 
-  it("rolls back new frame/make/budgets on refused first build, POST /makes 500, and unlinked frameId", async () => {
-    const r1 = sCtx({ "POST /makes": () => [201, { make: siteMake("f") }], [`POST /makes/${MAKE}/site/build`]: () => [422, { error: LONG }], [`GET /makes/${MAKE}/site`]: () => [200, siteState({ rev: 0 })], [`DELETE /makes/${MAKE}`]: () => [200, { ok: true }] });
+  // a run's cleanup never deletes a make: the draft it made is left behind, named
+  it("rolls back new frame/budgets and leaves its draft make behind on refused first build, POST /makes 500, and unlinked frameId", async () => {
+    const r1 = sCtx({ "POST /makes": () => [201, { make: siteMake("f") }], [`POST /makes/${MAKE}/site/build`]: () => [422, { error: LONG }], [`GET /makes/${MAKE}/site`]: () => [200, siteState({ rev: 0 })] });
     const err = await SITE.build_site(r1.ctx, { title: "Drop", pages } as never).catch((e: Error) => e);
     expect(err).toBeInstanceOf(Error);
     expect((err as Error).message).toContain("END: data-sc-stagger needs data-sc-in");
+    expect((err as Error).message).toMatch(new RegExp(`Cleanup was not complete: make ${MAKE} was left behind with no frame linking it\\.$`));
     expect(listFrames(r1.ctx.canvas!)).toEqual([]);
-    expect(r1.calls).toContainEqual(expect.objectContaining({ method: "DELETE", path: `/makes/${MAKE}` }));
+    expect(r1.calls.filter((c) => c.method === "DELETE")).toEqual([]);
     expect(r1.ctx.budget.maker?.siteBuilds ?? 0).toBe(0);
     expect(r1.ctx.budget.maker?.nodes ?? 0).toBe(0);
 
@@ -87,9 +89,9 @@ describe("build_site rollback & siteModeOf", () => {
     expect(r500.ctx.budget.maker?.nodes ?? 0).toBe(0);
 
     const dUn = createCanvasDoc(), site = createFrame(dUn, { makeType: "site", presetId: "site-phone", x: 0, y: 0 }, "agent:chat");
-    const rUn = sCtx({ "POST /makes": () => [201, { make: siteMake(site) }], [`POST /makes/${MAKE}/site/build`]: () => [422, { error: LONG }], [`GET /makes/${MAKE}/site`]: () => [200, siteState({ frameId: site, rev: 0 })], [`DELETE /makes/${MAKE}`]: () => [200, { ok: true }] }, [], dUn);
-    await expect(SITE.build_site(rUn.ctx, { frameId: site, title: "Drop", pages } as never)).rejects.toThrow(/END/);
-    expect(rUn.calls).toContainEqual(expect.objectContaining({ method: "DELETE", path: `/makes/${MAKE}` }));
+    const rUn = sCtx({ "POST /makes": () => [201, { make: siteMake(site) }], [`POST /makes/${MAKE}/site/build`]: () => [422, { error: LONG }], [`GET /makes/${MAKE}/site`]: () => [200, siteState({ frameId: site, rev: 0 })] }, [], dUn);
+    await expect(SITE.build_site(rUn.ctx, { frameId: site, title: "Drop", pages } as never)).rejects.toThrow(new RegExp(`END[\\s\\S]*Cleanup was not complete: make ${MAKE} was left behind with no frame linking it\\.$`));
+    expect(rUn.calls.filter((c) => c.method === "DELETE")).toEqual([]);
     expect(getFrame(dUn, site)?.makeId ?? null).toBeNull();
     expect(rUn.ctx.budget.maker?.siteBuilds ?? 0).toBe(0);
   });
@@ -121,7 +123,7 @@ describe("build_site rollback & siteModeOf", () => {
     expect(rNoSel.ctx.budget.maker?.siteBuilds ?? 0).toBe(0);
   });
 
-  it("leaves a new site frame that a person linked to another make while the build was refused, and still takes back its own draft make", async () => {
+  it("leaves a new site frame that a person linked to another make while the build was refused, and names its own draft make as left behind", async () => {
     const OTHER = "m_" + "c".repeat(32), doc = createCanvasDoc();
     let frameId = "";
     const r = sCtx({
@@ -129,11 +131,11 @@ describe("build_site rollback & siteModeOf", () => {
       // the person links the frame to another make while the site is being built, and the build is refused
       [`POST /makes/${MAKE}/site/build`]: () => (setFrameMake(doc, frameId, OTHER, "local-user"), [422, { error: LONG }]),
       [`GET /makes/${MAKE}/site`]: () => [200, siteState({ frameId, rev: 0 })],
-      [`DELETE /makes/${MAKE}`]: () => [200, { ok: true }],
     }, [], doc);
-    await expect(SITE.build_site(r.ctx, { title: "Drop", pages } as never)).rejects.toThrow(/END: data-sc-stagger/);
+    const err = await SITE.build_site(r.ctx, { title: "Drop", pages } as never).then(() => null, (e: Error) => e);
+    expect(err?.message).toMatch(new RegExp(`END: data-sc-stagger[\\s\\S]*Cleanup was not complete: frame ${frameId} was left on the canvas: it links make ${OTHER} now; make ${MAKE} was left behind with no frame linking it\\.$`));
     expect(listFrames(doc).map((f) => [f.id, f.makeId])).toEqual([[frameId, OTHER]]);
-    expect(r.calls.filter((c) => c.method === "DELETE").map((c) => c.path)).toEqual([`/makes/${MAKE}`]); // its draft, which no frame links
+    expect(r.calls.filter((c) => c.method === "DELETE")).toEqual([]); // its draft, which no frame links, is left behind
     expect(r.ctx.budget.maker?.nodes).toBe(1); // the frame stays on the canvas
   });
 

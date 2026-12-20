@@ -5,7 +5,7 @@ import * as Y from "yjs";
 import { CanvasWriteRefused, ToolError } from "../src/errors";
 import { motionRenderWait } from "../src/maker/motion";
 import { TOOL_HANDLERS as H } from "../src/tools";
-import { noteWrite, writeMark } from "../src/write-marks";
+import { noteOwnCopy, noteWrite, writeMark } from "../src/write-marks";
 import { MAKE_D, makeSiteFrame, makeTestCtx, parseUntrusted as parse, siteMake, siteState, siteVersion, type ApiCall, type RouteFn } from "./helpers";
 
 // A maker tool that waits on the web API can outlast this run's copy of the canvas: another call's refused write makes
@@ -32,6 +32,9 @@ const REFUSED = "the change did not reach the canvas: the sync server refused a 
 function reloadable(routes: (r: { reload: () => void; lose: () => void }) => Record<string, RouteFn>, seed?: (doc: Y.Doc) => void, opts: { selected?: string[]; reloadAfterRefusal?: boolean } = {}) {
   const server = new Y.Doc(), flushed: Y.Doc[] = [];
   let current = new Y.Doc(), dropped: Y.Doc | null = null, droppedAt: Uint8Array | null = null, losing = false, refused = false;
+  // every copy is this run's, as the peer's are (write-marks.ts ownClients): what the server doc writes is someone else's
+  const own = new Set<number>();
+  noteOwnCopy(current, own);
   seed?.(current);
   Y.applyUpdate(server, Y.encodeStateAsUpdate(current));
   const watch = (copy: Y.Doc) => copy.on("update", (u: Uint8Array, origin: unknown) => {
@@ -42,6 +45,7 @@ function reloadable(routes: (r: { reload: () => void; lose: () => void }) => Rec
   watch(current);
   const reload = () => {
     const copy = new Y.Doc();
+    noteOwnCopy(copy, own);
     Y.applyUpdate(copy, Y.encodeStateAsUpdate(server), SERVER);
     watch(copy);
     dropped = current; droppedAt = Y.encodeStateAsUpdate(current); current = copy; losing = false;
@@ -139,19 +143,19 @@ it("render_motion links the make it made on the copy reloaded while it waited fo
 });
 
 // The make link a tool wrote before it waited went out behind a write the server refused, so the server dropped it; the
-// peer reloads while the tool waits. Going on on the reloaded copy would report a make its frame does not link.
-it("make_clip fails, and takes back its frame and make, when the link it wrote never reached the server before the canvas was reloaded", async () => {
+// peer reloads while the tool waits. Going on on the reloaded copy would report a make its frame does not link. A run's
+// cleanup never deletes a make: it is left behind, named.
+it("make_clip fails, takes back its frame and leaves its make behind, when the link it wrote never reached the server before the canvas was reloaded", async () => {
   let frameId = "";
   const r = reloadable(({ reload, lose }) => ({
     "GET /items/lib-1": () => [200, { item: imageItem }],
     "POST /makes": (c) => (frameId = c.body.frameId, lose(), [201, { make: makeRow(c) }]),
     [`PUT /makes/${MAKE}/clip`]: (c) => (reload(), [200, { make: { id: MAKE, title: "Clip", rev: 1, canvasId: "main", frameId, makeType: "clip" }, timeline: c.body.timeline, sources: {}, problems: [], job: null, output: null }]),
-    [`DELETE /makes/${MAKE}`]: () => [200, {}],
   }));
-  await expect(H.make_clip(r.ctx, { presetId: "clip-wide", segments: [{ itemId: "lib-1", durationS: 2 }] } as never)).rejects.toThrow(REFUSED);
+  await expect(H.make_clip(r.ctx, { presetId: "clip-wide", segments: [{ itemId: "lib-1", durationS: 2 }] } as never)).rejects.toThrow(`${REFUSED}. Cleanup was not complete: make ${MAKE} was left behind with no frame linking it.`);
   expect(getFrame(r.server, frameId)).toBeNull();
   expect(listFrames(r.current())).toEqual([]);
-  expect(r.calls.filter((c) => c.method === "DELETE").map((c) => c.path)).toEqual([`/makes/${MAKE}`]);
+  expect(r.calls.filter((c) => c.method === "DELETE")).toEqual([]);
   expect(r.ctx.budget.maker?.nodes).toBe(0);
   r.clean();
 });
@@ -166,7 +170,7 @@ it.each([
       ? [200, { makeId: MAKE, rev: 1, spec: brandSpec, madeFrom: [], plan: [{ slot: "brand.bg", type: "swatch", hex: "#f5f2ec", label: "Background", swatchRole: "background", x: 10, y: 10, width: 300, height: 60 }], notes: [] }]
       : [200, { makeId: MAKE, spec: adSpec, madeFrom: [], plan: [], notes: [] }]),
   }));
-  await expect(run(r.ctx)).rejects.toThrow(`${REFUSED}. make ${MAKE} was kept with no frame linking it.`);
+  await expect(run(r.ctx)).rejects.toThrow(`${REFUSED}. Cleanup was not complete: make ${MAKE} was left behind with no frame linking it.`);
   expect(listFrames(r.current())).toEqual([]);
   r.untouched();
 });
@@ -230,6 +234,7 @@ it("duplicate_site places its copy on the copy of the canvas reloaded while the 
 const OTHER = "m_" + "9".repeat(32);
 const changed = (frameId: string) => `frame ${frameId} links make ${OTHER} now: it changed while this call waited, so this call stopped and left the frame as it is`;
 const deletes = (calls: ApiCall[]) => calls.filter((c) => c.method === "DELETE").map((c) => c.path);
+const linkedNote = (frameId: string) => `frame ${frameId} was left on the canvas: it links make ${OTHER} now`;
 it.each(["on this copy", "on the server, and the copy was reloaded", "on the server unseen, so the server refused the poster"] as const)("make_clip stops, and leaves the frame, when it was linked to another make %s while the timeline was saved", async (where) => {
   let frameId = "";
   const r = reloadable(({ reload, lose }) => ({
@@ -242,15 +247,14 @@ it.each(["on this copy", "on the server, and the copy was reloaded", "on the ser
       else { setFrameMake(r.server, frameId, OTHER, "local-user"); lose(); }
       return [200, { make: { id: MAKE, title: "Clip", rev: 1, canvasId: "main", frameId, makeType: "clip" }, timeline: c.body.timeline, sources: {}, problems: [], job: null, output: null }];
     },
-    [`DELETE /makes/${MAKE}`]: () => [200, {}],
   }), undefined, { reloadAfterRefusal: true });
   const err = await H.make_clip(r.ctx, { presetId: "clip-wide", segments: [{ itemId: "lib-1", durationS: 2 }] } as never).then(() => null, (e: Error) => e);
-  expect(err?.message).toBe(changed(frameId));
+  expect(err?.message).toBe(`${changed(frameId)}. Cleanup was not complete: ${linkedNote(frameId)}; make ${MAKE} was left behind with no frame linking it.`);
   for (const doc of [r.current(), r.server]) {
     expect(getFrame(doc, frameId)?.makeId).toBe(OTHER);
     expect(frameChildren(doc, frameId)).toEqual([]); // no poster on the other make's frame
   }
-  expect(deletes(r.calls)).toEqual([`/makes/${MAKE}`]); // its own make, which no frame links
+  expect(deletes(r.calls)).toEqual([]); // its own make, which no frame links, is left behind
   expect(r.ctx.budget.maker?.nodes).toBe(2); // the frame stays on the canvas
 });
 
@@ -276,7 +280,6 @@ it.each([
   let frameId = "";
   const r = reloadable(() => ({
     "POST /makes": (c) => { frameId = c.body.frameId; setFrameMake(r.current(), frameId, OTHER, "local-user"); return [201, { make: makeRow(c) }]; },
-    [`DELETE /makes/${MAKE}`]: () => [200, {}],
   }));
   const err = await run(r.ctx).then(() => null, (e: Error) => e);
   expect(err?.message).toMatch(new RegExp(`^${changed(frameId)}`));
@@ -284,7 +287,8 @@ it.each([
     expect(listFrames(doc).map((f) => [f.id, f.makeId])).toEqual([[frameId, OTHER]]); // only that frame, as it is
     expect(frameChildren(doc, frameId)).toEqual([]);
   }
-  if (name === "make_brand_kit" || name === "compose_ad") expect(err?.message).toMatch(new RegExp(`make ${MAKE} was kept with no frame linking it \\(frame ${frameId} links make ${OTHER} now, so it was left\\)\\.$`));
+  if (name !== "make_storyboard") expect(err?.message).toMatch(new RegExp(`Cleanup was not complete: ${linkedNote(frameId)}; make ${MAKE} was left behind with no frame linking it\\.$`));
+  expect(deletes(r.calls)).toEqual([]);
 });
 
 // The brand tools take their frame back when they fail. When the sync server refuses that removal (the frame changed
@@ -292,7 +296,7 @@ it.each([
 it.each([
   ["make_brand_kit", (ctx: Parameters<typeof H.make_brand_kit>[0]) => H.make_brand_kit(ctx, { name: "Ember" } as never)],
   ["compose_ad", (ctx: Parameters<typeof H.compose_ad>[0]) => H.compose_ad(ctx, { presetId: "ad-square", headline: "Hi" } as never)],
-] as const)("%s says its frame still links the kept make when the sync server refused taking the frame back", async (_name, run) => {
+] as const)("%s says its frame still links the make it left behind when the sync server refused taking the frame back", async (_name, run) => {
   let frameId = "";
   const r = reloadable(({ lose }) => ({
     "POST /makes": (c) => (frameId = c.body.frameId, [201, { make: makeRow(c) }]),
@@ -300,46 +304,43 @@ it.each([
   }), undefined, { reloadAfterRefusal: true });
   const err = await run(r.ctx).then(() => null, (e: Error) => e);
   expect(err?.message).toMatch(/lib-1 is not a font-family item/);
-  expect(err?.message).toMatch(new RegExp(`make ${MAKE} was kept and frame ${frameId} still links it \\(the sync server refused its removal\\)\\.$`));
+  expect(err?.message).toMatch(new RegExp(`Cleanup was not complete: frame ${frameId} was left on the canvas: the sync server refused its removal; make ${MAKE} was left behind: frame ${frameId} links it\\.$`));
   for (const doc of [r.current(), r.server]) expect(getFrame(doc, frameId)?.makeId).toBe(MAKE);
 });
 
-// A failed maker call takes its frames back before it deletes its make. A frame it could not take back (a person locked
-// it while the call waited) keeps the make, and so does a cleanup the sync server did not confirm: the make is never
-// deleted while a frame may link it, and the call says what it kept.
+// A failed maker call takes its frames back and leaves its make behind, never deleting it: a frame it could not take
+// back (a person locked it while the call waited) stays, and the call names it, the make, and what links the make.
 it("make_app_screens stops, and leaves the screen, when a person links its first screen to another make right after the call checked it: the server refuses the screens", async () => {
   let first = "";
   const r = reloadable(({ lose }) => ({
     // the first screen is on the server; a person links it to another make there, and this call's copy never hears of it
     "POST /makes": (c) => (first = c.body.frameId, setFrameMake(r.server, first, OTHER, "local-user"), lose(), [201, { make: makeRow(c) }]),
-    [`DELETE /makes/${MAKE}`]: () => [200, {}],
   }), undefined, { reloadAfterRefusal: true });
   const err = await H.make_app_screens(r.ctx, APP_MAKER_TOOL_INPUTS.make_app_screens.parse({ title: "Flow", presetId: "app-iphone", screens: [{ name: "A" }, { name: "B" }] }) as never).then(() => null, (e: Error) => e);
-  expect(err?.message).toBe(changed(first));
+  expect(err?.message).toBe(`${changed(first)}. Cleanup was not complete: ${linkedNote(first)}; make ${MAKE} was left behind with no frame linking it.`);
   for (const doc of [r.current(), r.server]) {
     expect(getFrame(doc, first)?.makeId).toBe(OTHER);
     expect(makeFrames(doc, MAKE)).toEqual([]);
   }
-  expect(deletes(r.calls)).toEqual([`/makes/${MAKE}`]); // its own make, which no screen links
+  expect(deletes(r.calls)).toEqual([]); // its own make, which no screen links, is left behind
 });
 
-it("make_clip keeps its make, and says so, when its timeline is refused after a person locked its frame", async () => {
+it("make_clip leaves its make and the frame behind, and says so, when its timeline is refused after a person locked its frame", async () => {
   let frameId = "";
   const r = reloadable(() => ({
     "GET /items/lib-1": () => [200, { item: imageItem }],
     "POST /makes": (c) => (frameId = c.body.frameId, [201, { make: makeRow(c) }]),
     [`PUT /makes/${MAKE}/clip`]: () => (setLocked(r.current(), [frameId], true, "local-user"), [409, { error: "the clip changed since rev 0" }]),
-    [`DELETE /makes/${MAKE}`]: () => [200, {}],
   }));
   const err = await H.make_clip(r.ctx, { presetId: "clip-wide", segments: [{ itemId: "lib-1", durationS: 2 }] } as never).then(() => null, (e: Error) => e);
-  expect(err?.message).toBe(`the clip changed since rev 0. Cleanup was not complete: make ${MAKE} was kept: frame ${frameId} still links it.`);
+  expect(err?.message).toBe(`the clip changed since rev 0. Cleanup was not complete: frame ${frameId} was left on the canvas: it or a layer in it is locked; make ${MAKE} was left behind: frame ${frameId} links it.`);
   expect(deletes(r.calls)).toEqual([]);
   for (const doc of [r.current(), r.server]) expect(getFrame(doc, frameId)).toMatchObject({ makeId: MAKE, locked: true });
   expect(r.ctx.budget.maker?.nodes).toBe(2); // the frame stays on the canvas
 });
 
-it("make_app_screens keeps its make, and says so, when its screens were not confirmed and a person locked them meanwhile", async () => {
-  const r = reloadable(() => ({ "POST /makes": (c) => [201, { make: makeRow(c) }], [`DELETE /makes/${MAKE}`]: () => [200, {}] }));
+it("make_app_screens leaves its make and screens behind, and says so, when its screens were not confirmed and a person locked them meanwhile", async () => {
+  const r = reloadable(() => ({ "POST /makes": (c) => [201, { make: makeRow(c) }] }));
   const flush = r.ctx.flush!, screens = () => makeFrames(r.current(), MAKE).map((f) => f.id);
   let once = true;
   r.ctx.flush = async (written) => {
@@ -348,29 +349,28 @@ it("make_app_screens keeps its make, and says so, when its screens were not conf
   };
   const err = await H.make_app_screens(r.ctx, APP_MAKER_TOOL_INPUTS.make_app_screens.parse({ title: "Flow", presetId: "app-iphone", screens: [{ name: "A" }, { name: "B" }] }) as never).then(() => null, (e: Error) => e);
   expect(screens()).toHaveLength(2);
-  expect(err?.message).toBe(`the sync server did not confirm the write. Cleanup was not complete: make ${MAKE} was kept: frames ${screens().join(", ")} still link it.`);
+  expect(err?.message).toBe(`the sync server did not confirm the write. Cleanup was not complete: ${screens().map((id) => `frame ${id} was left on the canvas: it or a layer in it is locked`).join("; ")}; make ${MAKE} was left behind: frames ${screens().join(", ")} link it.`);
   expect(deletes(r.calls)).toEqual([]);
   expect(makeFrames(r.server, MAKE)).toHaveLength(2);
 });
 
 // POST /makes answers 200 with the make a frame already has, and 201 only for a make it made: a failed maker call
-// deletes only a make its own request made, never one it found.
-it.each([[201, true], [200, false]] as const)("make_clip whose timeline is refused deletes its make only when POST /makes made it (answered %i)", async (status, deleted) => {
+// deletes no make; it names one its own request made as left behind, and one it found as kept.
+it.each([[201, true], [200, false]] as const)("make_clip whose timeline is refused names its make as left behind only when POST /makes made it (answered %i)", async (status, made) => {
   let frameId = "";
   const r = reloadable(() => ({
     "GET /items/lib-1": () => [200, { item: imageItem }],
     "POST /makes": (c) => (frameId = c.body.frameId, [status, { make: makeRow(c) }]),
     [`PUT /makes/${MAKE}/clip`]: () => [409, { error: "the clip changed since rev 0" }],
-    [`DELETE /makes/${MAKE}`]: () => [200, {}],
   }));
   const err = await H.make_clip(r.ctx, { presetId: "clip-wide", segments: [{ itemId: "lib-1", durationS: 2 }] } as never).then(() => null, (e: Error) => e);
-  expect(err?.message).toBe(deleted ? "the clip changed since rev 0" : `the clip changed since rev 0. Cleanup was not complete: make ${MAKE} was kept: it was there before this call.`);
-  expect(deletes(r.calls)).toEqual(deleted ? [`/makes/${MAKE}`] : []);
+  expect(err?.message).toBe(`the clip changed since rev 0. Cleanup was not complete: make ${MAKE} was ${made ? "left behind with no frame linking it" : "kept: it was there before this call"}.`);
+  expect(deletes(r.calls)).toEqual([]);
   expect(getFrame(r.current(), frameId)).toBeNull(); // the frame the call made is taken back either way
 });
 
-it.each([[201, true], [200, false]] as const)("make_app_screens that fails after POST /makes deletes the make only when that request made it (answered %i)", async (status, deleted) => {
-  const r = reloadable(() => ({ "POST /makes": (c) => [status, { make: makeRow(c) }], [`DELETE /makes/${MAKE}`]: () => [200, {}] }));
+it.each([[201, true], [200, false]] as const)("make_app_screens that fails after POST /makes names the make as left behind only when that request made it (answered %i)", async (status, made) => {
+  const r = reloadable(() => ({ "POST /makes": (c) => [status, { make: makeRow(c) }] }));
   const flush = r.ctx.flush!;
   let once = true;
   r.ctx.flush = async (written) => {
@@ -378,21 +378,20 @@ it.each([[201, true], [200, false]] as const)("make_app_screens that fails after
     return flush(written);
   };
   const err = await H.make_app_screens(r.ctx, APP_MAKER_TOOL_INPUTS.make_app_screens.parse({ title: "Flow", presetId: "app-iphone", screens: [{ name: "A" }, { name: "B" }] }) as never).then(() => null, (e: Error) => e);
-  expect(err?.message).toBe(deleted ? "the sync server did not confirm the write" : `the sync server did not confirm the write. Cleanup was not complete: make ${MAKE} was kept: it was there before this call.`);
-  expect(deletes(r.calls)).toEqual(deleted ? [`/makes/${MAKE}`] : []);
+  expect(err?.message).toBe(`the sync server did not confirm the write. Cleanup was not complete: make ${MAKE} was ${made ? "left behind with no frame linking it" : "kept: it was there before this call"}.`);
+  expect(deletes(r.calls)).toEqual([]);
   expect(makeFrames(r.current(), MAKE)).toEqual([]); // the screens the call made are taken back either way
 });
 
-it("make_clip keeps its make, and says so, when the sync server does not confirm the cleanup", async () => {
+it("make_clip leaves its make behind, and says so, when the sync server does not confirm the cleanup", async () => {
   let frameId = "";
   const r = reloadable(() => ({
     "GET /items/lib-1": () => [200, { item: imageItem }],
     "POST /makes": (c) => (frameId = c.body.frameId, [201, { make: makeRow(c) }]),
     [`PUT /makes/${MAKE}/clip`]: () => { r.ctx.flush = async () => { throw new ToolError("the sync server did not confirm the write"); }; return [500, { error: "the timeline could not be saved" }]; },
-    [`DELETE /makes/${MAKE}`]: () => [200, {}],
   }));
   const err = await H.make_clip(r.ctx, { presetId: "clip-wide", segments: [{ itemId: "lib-1", durationS: 2 }] } as never).then(() => null, (e: Error) => e);
-  expect(err?.message).toBe(`the timeline could not be saved. Cleanup was not complete: make ${MAKE} was kept: the sync server did not confirm the cleanup, so a frame may still link it.`);
+  expect(err?.message).toBe(`the timeline could not be saved. Cleanup was not complete: frame ${frameId} may still be on the canvas: the sync server did not confirm its removal; make ${MAKE} was left behind: the sync server did not confirm the cleanup, so a frame may still link it.`);
   expect(getFrame(r.current(), frameId)).toBeNull(); // taken back on this copy, never confirmed
   expect(deletes(r.calls)).toEqual([]);
   expect(r.ctx.budget.maker?.nodes).toBe(2);
@@ -401,13 +400,13 @@ it("make_clip keeps its make, and says so, when the sync server does not confirm
 it.each([
   ["make_brand_kit", (ctx: Parameters<typeof H.make_brand_kit>[0]) => H.make_brand_kit(ctx, { name: "Ember" } as never)],
   ["compose_ad", (ctx: Parameters<typeof H.compose_ad>[0]) => H.compose_ad(ctx, { presetId: "ad-square", headline: "Hi" } as never)],
-] as const)("%s says no frame links its kept make when a person deleted its frame while it waited", async (_name, run) => {
+] as const)("%s says no frame links the make it left behind when a person deleted its frame while it waited", async (_name, run) => {
   let frameId = "";
   const r = reloadable(() => ({
     "POST /makes": (c) => (frameId = c.body.frameId, [201, { make: makeRow(c) }]),
     [`POST /makes/${MAKE}/brand-kit`]: () => (remove(r.current(), [frameId], "local-user"), [400, { error: "lib-1 is not a font-family item" }]),
   }));
   const err = await run(r.ctx).then(() => null, (e: Error) => e);
-  expect(err?.message).toBe(`lib-1 is not a font-family item. make ${MAKE} was kept with no frame linking it.`);
+  expect(err?.message).toBe(`lib-1 is not a font-family item. Cleanup was not complete: make ${MAKE} was left behind with no frame linking it.`);
   for (const doc of [r.current(), r.server]) expect(getFrame(doc, frameId)).toBeNull();
 });

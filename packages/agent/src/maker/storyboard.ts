@@ -4,7 +4,7 @@ import type { Doc } from "yjs";
 import { ToolError } from "../errors";
 import { untrusted } from "../untrusted";
 import type { ToolContext, ToolHandlers } from "../tools";
-import { apiFetch, call, currentCanvas, editRefusal, flushOk, freeSpotRight, linksOther, needCanvas, origin, post, refundMakerBudget, retake, takeMakerBudget } from "./http";
+import { apiFetch, call, changedByOthers, changedNote, currentCanvas, editRefusal, flushOk, freeSpotRight, linksOther, makeLeft, needCanvas, origin, post, refundMakerBudget, retake, takeMakerBudget } from "./http";
 
 type Names = "make_storyboard";
 function shotRow(doc: Doc, n: number, w: number, h: number): { x: number; y: number }[] {
@@ -131,16 +131,9 @@ export const handlers: Pick<ToolHandlers, Names> = {
       // made while this call waited is seen before anything is rolled back
       const now = await currentCanvas(ctx).catch(() => needCanvas(ctx).doc), left = rollBack(now, o, { newFrames, created, reusedId: shotOne?.id ?? null, wrote, prev, makeId: callMake }), synced = await flushOk(ctx, now);
       if (!left.length && synced) refundMakerBudget(ctx, "nodes", taken);
+      // a run's cleanup never deletes a make (makeLeft): one this call made is left behind, named with what links it
       const mk = madeMake as string | null;
-      if (mk) {
-        const linked = makeFrames(now, mk).map((x) => x.id);
-        if (!synced) left.push(`make ${mk} was kept: the sync did not answer, so the frames that link it are not known`);
-        else if (linked.length) left.push(`make ${mk} was kept: frame ${linked.join(", ")} still links it`);
-        else {
-          const res = await ctx.api(`/makes/${encodeURIComponent(mk)}`, { method: "DELETE" }).catch(() => null);
-          if (!res?.ok) { const err = await res?.json().then((b: any) => b?.error, () => undefined); left.push(`make ${mk} could not be deleted (${res ? `HTTP ${res.status}` : "the web API is not reachable"}${typeof err === "string" ? `: ${err.slice(0, 200)}` : ""})`); }
-        }
-      }
+      if (mk) left.push(makeLeft(now, mk, synced));
       if (!left.length) throw e;
       throw new ToolError(`${e instanceof ToolError ? e.message : "The storyboard could not be made."} Cleanup was not complete: ${left.join("; ")}.`);
     }
@@ -162,10 +155,15 @@ function rollBack(doc: Doc, o: OpOrigin, r: { newFrames: string[]; created: Set<
       if (linksOther(doc, id, r.makeId)) left.push(`frame ${id} was left: it links make ${f.makeId} now`);
       else if (f.locked || kids.some((k) => k.locked)) left.push(`frame ${id} was left: it or a layer in it is locked`);
       else if (kids.some((k) => !r.created.has(k.id))) left.push(`frame ${id} was left: it holds work this call did not make`);
+      else if (changedByOthers(doc, id)) left.push(changedNote(id));
       else go.push(id);
     }
+    // a layer this call added to a frame it did not make (the reused shot 1) goes unless someone else changed it since
     const fresh = new Set(r.newFrames);
-    for (const f of listFrames(doc)) if (!fresh.has(f.id) && f.id !== relinked) go.push(...frameChildIds(doc, f.id).filter((id) => r.created.has(id)));
+    for (const f of listFrames(doc)) {
+      if (fresh.has(f.id) || f.id === relinked) continue;
+      for (const id of frameChildIds(doc, f.id).filter((k) => r.created.has(k))) { if (changedByOthers(doc, id)) left.push(changedNote(id, "node")); else go.push(id); }
+    }
     for (const id of removeOwnNodes(doc, go, o).refused) left.push(`node ${id} was left: it is locked`);
     if (r.reusedId && !relinked) restoreFrameMake(doc, r.reusedId, r.wrote, r.prev, o);
   }, o);

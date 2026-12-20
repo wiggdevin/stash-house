@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { DatabaseSync } from "node:sqlite";
 import { fixtureScope } from "../fixture-store";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import type * as Y from "yjs";
@@ -8,10 +9,25 @@ import { cleanupTempStore, initTempStore, mctx, send } from "./library/helpers";
 
 // DELETE /api/makes/<id> from an agent run refuses while a frame on the make's canvas links the make, read as the sync
 // server holds the canvas at the moment of the request: an agent's cleanup that read the canvas a moment earlier cannot
-// delete a make a person has just linked to a frame. The sync server is stood in for by one document per canvas.
+// delete a make a person has just linked to a frame. The sync server is stood in for by one document per canvas. The
+// saved and running-render checks are read again with the delete in one store transaction, and POST /api/makes answers
+// 201 only for the make its own insert made.
 
 const dir = initTempStore("stash-make-delete-");
-const docs = new Map<string, Y.Doc>(), reads: string[] = [];
+const docs = new Map<string, Y.Doc>(), reads: string[] = [], whileRead = new Map<string, () => void>();
+// a hook on the first frame lookup of a MakeStore (POST's): what another web worker does right after that lookup
+let afterLookup: (() => void) | null = null;
+vi.mock("@stash/data", async (orig) => {
+  const real = await orig<typeof import("@stash/data")>();
+  class HookedMakeStore extends real.MakeStore {
+    constructor(store: ConstructorParameters<typeof real.MakeStore>[0]) {
+      super(store);
+      const byFrame = this.byFrame;
+      this.byFrame = (canvasId, frameId) => { const found = byFrame(canvasId, frameId), hook = afterLookup; afterLookup = null; hook?.(); return found; };
+    }
+  }
+  return { ...real, MakeStore: HookedMakeStore };
+});
 vi.mock("@/agent-server/canvas-peer", async (orig) => {
   const real = await orig<typeof import("@/agent-server/canvas-peer")>();
   return {
@@ -21,11 +37,12 @@ vi.mock("@/agent-server/canvas-peer", async (orig) => {
       reads.push(id);
       if (id === "del-down") throw new real.CanvasPeerError("the sync server did not answer");
       if (!docs.has(id)) docs.set(id, createCanvasDoc());
+      whileRead.get(id)?.();
       return fn(docs.get(id)!);
     },
   };
 });
-const { getStore, MakeStore } = await import("@stash/data");
+const { createRenderJob, getStore, MakeStore } = await import("@stash/data");
 const makesRoute = await import("@/app/api/makes/route");
 const makeRoute = await import("@/app/api/makes/[makeId]/route");
 
@@ -41,7 +58,7 @@ const RUN = "r_" + "a".repeat(32);
 const del = (makeId: string, headers: Record<string, string> = { "x-stash-agent-run": RUN }) =>
   makeRoute.DELETE(new Request(`http://127.0.0.1:5342/api/makes/${makeId}`, { method: "DELETE", headers }), mctx(makeId));
 
-beforeAll(() => { fixtureScope("del-free", "del-linked", "del-two", "del-down", "del-run", "del-owner"); });
+beforeAll(() => { fixtureScope("del-free", "del-linked", "del-two", "del-down", "del-run", "del-owner", "del-render", "post-race"); });
 afterAll(() => cleanupTempStore(() => getStore(fixtureScope()).close(), dir));
 
 it("deletes a make no frame on its canvas links, as before", async () => {
@@ -100,4 +117,35 @@ it("deletes as before on an owner's own request, which carries no agent run: it 
   expect((await del(make.id, {})).status).toBe(200);
   expect(makes().get(make.id)).toBeNull();
   expect(reads.length).toBe(before);
+});
+
+it("keeps the make when a render is queued while the route reads the canvas: the checks go again with the delete, in one transaction", async () => {
+  const make = await newMake("del-render", frame("del-render", 0));
+  // no render runs when the request arrives; one is queued for the make while the route reads the canvas
+  whileRead.set("del-render", () => void createRenderJob(getStore(fixtureScope()), make.id));
+  const res = await del(make.id);
+  expect([res.status, await res.json()]).toEqual([409, { error: "a render is running for this make; cancel it first" }]);
+  expect(makes().get(make.id)?.id).toBe(make.id);
+});
+
+it("answers 201 only for the make its own insert made: a make another worker made for the frame right after the lookup is not reported as this request's", async () => {
+  const seed = await newMake("post-race", frame("post-race", 0)), f = frame("post-race", 4000), OTHER = "m_" + "b".repeat(32);
+  // another web worker, on its own connection to the same store, makes a make for the frame right after this request
+  // looked it up; while this request holds the store for its lookup and insert, that worker's insert is refused
+  const other = new DatabaseSync(process.env.STASH_DB!);
+  let theirs: "made" | "busy" | null = null;
+  afterLookup = () => {
+    try {
+      other.prepare("INSERT INTO makes SELECT workspace_id, created_by, ?, canvas_id, ?, make_type, title, status, item_id, rev, json, created_at, updated_at FROM makes WHERE id = ?").run(OTHER, f, seed.id);
+      theirs = "made";
+    } catch (e) { if (!/locked|busy/i.test(String(e))) throw e; theirs = "busy"; }
+  };
+  try {
+    const res = await makesRoute.POST(send("/api/makes", "POST", { canvasId: "post-race", frameId: f, makeType: "clip", title: "Clip" }));
+    const made = MakeResponseSchema.parse(await res.json()).make;
+    // 201 says this request's insert made the make it answers with; a make another worker made first answers 200
+    expect([res.status, made.id === OTHER]).toEqual([201, false]);
+    expect(theirs).toBe("busy");
+    expect(makes().byFrame("post-race", f)?.id).toBe(made.id);
+  } finally { afterLookup = null; other.close(); }
 });

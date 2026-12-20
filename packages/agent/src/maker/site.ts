@@ -1,4 +1,4 @@
-import { createFrame, findFreeCentre, FRAME_DUPLICATE_GAP, frameChildIds, getFrame, isSitePageView, removeOwnNodes, setFrameMake, sitePageViewRefusal } from "@stash/doc";
+import { createFrame, findFreeCentre, FRAME_DUPLICATE_GAP, frameChildIds, getFrame, isSitePageView, setFrameMake, sitePageViewRefusal } from "@stash/doc";
 import { SITE_REVIEW_VIEWS, expandSiteRows, framePreset, ItemKindSchema, SITE_SECTION_HTML_MAX, type SiteAgentWriteOp, type SiteWriteOp, MakeIdSchema, MakeResponseSchema, SITE_DIRECTION_PATTERN_MAX, SITE_DIRECTION_PATTERNS_MIN, SITE_DIRECTION_REFS_MAX, SITE_DIRECTION_SEQUENCE_MAX, SITE_DIRECTION_SKIP_MAX, SITE_DIRECTION_TYPE_MAX, SITE_READ_MAX_BYTES, SITE_SPEC_KEPT_WARNINGS, SiteDuplicateResponseSchema, SiteReadThemedSchema, SiteStateSchema, SiteWriteResponseSchema, type AgentToolInput, type SiteReadFragment, type SiteReadThemed, type SiteState } from "@stash/schema";
 import { z } from "zod";
 import { CanvasWriteRefused, ToolError } from "../errors";
@@ -9,7 +9,7 @@ import { resolvedSelection } from "../seen";
 import { untrusted } from "../untrusted";
 import { EXACT_PALETTE_KINDS, paletteCopies, paletteCopyWarnings } from "./palette-copy";
 import type { ToolContext, ToolHandlers } from "../tools";
-import { apiFetch, currentCanvas, editRefusal, flushOk, linksOther, MAX_VIEW_CALLS, needCanvas, origin, post, refundMakerBudget, retake, takeMakerBudget } from "./http";
+import { apiFetch, checkLinks, cleanupLeft, currentCanvas, editRefusal, flushOk, makeLeft, MAX_VIEW_CALLS, needCanvas, origin, post, refundMakerBudget, retake, takeBack, takeMakerBudget, unconfirmedRemoval } from "./http";
 
 type Names = "build_site" | "edit_site" | "rebuild_site_section" | "read_site" | "change_site" | "duplicate_site";
 export const SITE_CHANGE_BODY_MAX = 1 << 20;
@@ -170,17 +170,25 @@ export const handlers: Pick<ToolHandlers, Names> = {
     // reaches the canvas. `doc` is the copy this call last wrote to or checked.
     let doc = canvasOf(ctx).doc;
     const take = async () => (doc = await retake(ctx, doc, []));
-    const undo = async (): Promise<boolean> => {
+    // What a failed build leaves, said on the canvas as the sync server holds it now: the frame it made goes unless it
+    // links another make, someone else changed it or it cannot be taken back (takeBack); a make it made is left behind,
+    // since a run's cleanup never deletes a make (makeLeft).
+    const undo = async (): Promise<string[]> => {
       refundMakerBudget(ctx, "siteBuilds");
-      if (!frame?.created) return true;
-      let written: typeof doc;
-      try { written = await currentCanvas(ctx); } catch { return false; }
-      // a frame a person linked to another make meanwhile is theirs now, and stays
-      if (linksOther(written, frame.id, makeId ?? null)) return false;
-      const gone = !getFrame(written, frame.id) || removeOwnNodes(written, [frame.id], origin(ctx)).removed.includes(frame.id), synced = await flushOk(ctx, written);
-      if (gone && synced) refundMakerBudget(ctx, "nodes");
-      return gone;
+      if (!frame?.created && !makeCreated) return [];
+      const written = await currentCanvas(ctx).catch(() => null);
+      if (!written) {
+        return [...(frame?.created ? [`frame ${frame.id} may still be on the canvas: the canvas could not be read again`] : []),
+          ...(makeCreated ? [`make ${makeId} was left behind: the canvas could not be read again, so a frame may link it`] : [])];
+      }
+      const { removed, left } = frame?.created ? takeBack(ctx, written, [frame.id], makeId ?? null) : { removed: [], left: [] };
+      const synced = frame?.created ? await flushOk(ctx, written) : true;
+      if (frame?.created && !left.length && synced) refundMakerBudget(ctx, "nodes");
+      if (removed.length && !synced) left.push(unconfirmedRemoval(removed, "frame"));
+      if (makeCreated) left.push(makeLeft(written, makeId, synced));
+      return left;
     };
+    const fail = async (e: unknown): Promise<never> => { const left = await undo(); throw left.length ? cleanupLeft(e, "The site could not be built.", ...left) : e; };
     try {
       const { canvasId } = canvasOf(ctx), start = ctx.config.context.siteStart;
       doc = await currentCanvas(ctx);
@@ -197,7 +205,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
         if (start && state.rev > 0) throw new ToolError(`The frame this site was started from has a site now. ${START_AGAIN}`);
         expectRev = start ? 0 : state.rev;
       }
-    } catch (e) { await undo(); throw e; }
+    } catch (e) { return fail(e); }
     const link = async () => {
       await take();
       const now = getFrame(doc, frame!.id);
@@ -208,34 +216,30 @@ export const handlers: Pick<ToolHandlers, Names> = {
       try { runWithCanvasCap(ctx, doc, (t) => setFrameMake(t, frame!.id, makeId, origin(ctx))); } catch (e) { throw e instanceof ToolError ? new LinkTooLarge(e.message) : e; }
       await ctx.flush?.(doc);
     };
-    const dropOwnDraft = async () => {
-      if (!makeCreated) return;
-      const now = await api(ctx, `/makes/${makeId}/site`, SiteStateSchema).catch(() => null);
-      if (now && now.rev === 0) await ctx.api(`/makes/${makeId}`, { method: "DELETE" }).catch(() => null);
-    };
     const unlinkable = async (why: string, rev: number): Promise<ToolError> => {
-      // taken back on the canvas as the sync server holds it now: a frame a person linked to another make meanwhile stays
-      const now = await currentCanvas(ctx).catch(() => doc), relinked = linksOther(now, frame!.id, makeId) ? getFrame(now, frame!.id)!.makeId : null;
-      const gone = frame!.created && !relinked ? removeOwnNodes(now, [frame!.id], origin(ctx)).removed.includes(frame!.id) : !frame!.created, synced = await flushOk(ctx, now);
-      if (frame!.created && !relinked && gone && synced) refundMakerBudget(ctx, "nodes");
-      const frameNote = relinked ? `frame ${frame!.id} was left: it links make ${relinked} now` : frame!.created ? (gone ? `frame ${frame!.id} was removed` : `frame ${frame!.id} could not be removed`) : `frame ${frame!.id} was left as it was`;
+      // taken back on the canvas as the sync server holds it now: a frame a person linked to another make or changed
+      // meanwhile stays (takeBack)
+      const now = await currentCanvas(ctx).catch(() => doc), { removed, left } = frame!.created ? takeBack(ctx, now, [frame!.id], makeId) : { removed: [], left: [] }, synced = await flushOk(ctx, now);
+      if (frame!.created && !left.length && synced) refundMakerBudget(ctx, "nodes");
+      const frameNote = left.length ? left.join("; ") : !frame!.created ? `frame ${frame!.id} was left as it was` : removed.length ? `frame ${frame!.id} was removed` : `frame ${frame!.id} is gone from the canvas`;
       return new ToolError(`${why}. The site was built but linking it to frame ${frame!.id} would pass the canvas size limit: ${frameNote}, and make ${makeId} (rev ${rev}) was kept with no frame linking it${synced ? "" : " (the sync did not answer)"}.`);
     };
     const spec = { title: input.title, lang: "en", palette: input.palette ?? [], fontItemIds: input.fontItemIds ?? [], pages: input.pages, mode: input.mode ?? siteModeOf(input.pages), ...(input.header ? { header: input.header } : {}), ...(input.footer ? { footer: input.footer } : {}) };
-    try { await take(); } catch (e) { await undo(); await dropOwnDraft(); throw e; }
+    // the frame must link, right before the build, the make this call builds: the one it had when this call read it, or
+    // none or the one this call made; another link is someone else's change made while this call waited (LinkChanged)
+    try { await take(); checkLinks(doc, { [frame.id]: frame.makeId ?? [null, makeId] }); } catch (e) { return fail(e); }
     const now = getFrame(doc, frame.id);
-    if (!now || isSitePageView(now)) { await undo(); await dropOwnDraft(); throw new ToolError(now ? `${sitePageViewRefusal(now)}. Nothing was built.` : `frame ${frame.id} is gone from the canvas. Nothing was built.`); }
+    if (!now || isSitePageView(now)) return fail(new ToolError(now ? `${sitePageViewRefusal(now)}. Nothing was built.` : `frame ${frame.id} is gone from the canvas. Nothing was built.`));
     if (now.makeId !== makeId) {
-      try { probeLink(ctx, doc, frame.id, makeId); } catch (e) { await undo(); throw e instanceof ToolError ? new ToolError(`${e.message}. Nothing was built; make ${makeId} was kept with no frame linking it.`) : e; }
+      try { probeLink(ctx, doc, frame.id, makeId); } catch (e) { return fail(e instanceof ToolError ? new ToolError(`${e.message}. Nothing was built`) : e); }
     }
     let out;
     try { out = await api(ctx, `/makes/${makeId}/site/build`, SiteWriteResponseSchema, { source: "spec", spec, ...(expectRev === undefined ? {} : { expectRev }) }); }
     catch (e) {
       if (!(e instanceof SiteRefusal)) { await link().catch(() => undefined); throw e; }
-      await undo(); await dropOwnDraft();
       if (e.code === "source_not_found" && e.message.includes("not allowed:"))
-        throw new ToolError(e.message + ". The selection was fixed when the message was sent. Media can also come from this run's library search or generated results. Ask the person to select the item and send again, or build without it and say so.");
-      throw e;
+        return fail(new ToolError(e.message + ". The selection was fixed when the message was sent. Media can also come from this run's library search or generated results. Ask the person to select the item and send again, or build without it and say so."));
+      return fail(e);
     }
     try { await link(); } catch (e) {
       if (e instanceof CanvasWriteRefused) throw new ToolError(`the site was built (make ${makeId}, rev ${out.version.rev}) but its link to frame ${frame.id} is not on the canvas: ${e.message}`);
@@ -282,10 +286,10 @@ export const handlers: Pick<ToolHandlers, Names> = {
     const copyId = out.state.makeId, frameId = out.state.frameId;
     if (copyId === site.makeId || out.state.canvasId !== canvasId || !SERVER_FRAME_ID.test(frameId))
       throw new ToolError(`the copy answer did not match the request (make ${copyId}, frame ${frameId}); whether a copy was made is uncertain, and nothing was placed or deleted.`);
+    // a run's cleanup never deletes a make (makeLeft): the copy stays, named, and only the frame it did not place is refunded
     const drop = async (msg: string): Promise<never> => {
-      const r = await ctx.api(`/makes/${copyId}`, { method: "DELETE" }).catch(() => null);
-      if (!r?.ok) throw new ToolError(`${msg} Site make ${copyId} was copied but could not be deleted (${r ? `status ${r.status}` : "no answer"}); it may still exist with no frame.`);
-      refund(); throw new ToolError(`${msg} ${nothing}`);
+      refundMakerBudget(ctx, "nodes");
+      throw new ToolError(`${msg} Cleanup was not complete: site make ${copyId} was copied and left behind with no frame linking it.`);
     };
     if (input.title) {
       const saved = await ctx.api(`/makes/${copyId}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ title: input.title }) }).catch(() => null);

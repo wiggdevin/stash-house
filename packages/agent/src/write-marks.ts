@@ -64,3 +64,31 @@ function ownReach(doc: Doc, type: Y.AbstractType<any>): number {
   else walk(type);
   return reach;
 }
+/**
+ * The Yjs client ids of the canvas copies one agent peer used, its first and each reload, by copy (noteOwnCopy). A copy
+ * reloaded after a refusal is a new Yjs client, and the run's earlier writes stay on the canvas under the old copy's id,
+ * while a person, the web app or another run writes under ids of their own.
+ */
+const peerCopies = new WeakMap<Doc, Set<number>>();
+/** Notes `doc` as a copy of the peer whose copies' client ids are `clients` (shared by all its copies). */
+export function noteOwnCopy(doc: Doc, clients: Set<number>): void {
+  clients.add(doc.clientID);
+  peerCopies.set(doc, clients);
+}
+/** The Yjs client ids this run wrote the canvas of `doc` with: every copy of its peer, or `doc`'s own outside a peer. */
+export const ownClients = (doc: Doc): ReadonlySet<number> => peerCopies.get(doc) ?? new Set([doc.clientID]);
+/**
+ * Whether anyone but this run (ownClients) wrote what `type` holds now: the type itself, its entries and theirs. Only
+ * what is there counts: a deletion carries no client id. Read only.
+ */
+export function writtenByOthers(doc: Doc, type: Y.AbstractType<any>): boolean {
+  const own = ownClients(doc);
+  const visit = (item: Y.Item | null): boolean =>
+    !!item && !item.deleted && (!own.has(item.id.client) || (item.content instanceof Y.ContentType && walk(item.content.type)));
+  const walk = (t: Y.AbstractType<any>): boolean => {
+    for (const item of t._map.values()) if (visit(item)) return true;
+    for (let item = t._start; item; item = item.right) if (visit(item)) return true;
+    return false;
+  };
+  return type._item ? visit(type._item) : walk(type);
+}
