@@ -115,10 +115,23 @@ behaviour:
   the page adds after landing (decision (h)); the review's rewrite-link probe, where the person
   clicks a link that rewrites the address, now answers `superseded` instead of
   `navigation_mismatch`, because the person's press is known.
-- Known limit: a navigation of the person's that the bridge cannot see (a hotkey to a route
-  Next has cached, which sends no request) is indistinguishable from the push's own commit, so
-  it can still be credited to the push or, on an otherwise untouched window, be discarded with
-  it.
+- Follow-up to the review of 2fa60de: a navigation of the person's that sends no request (a
+  hotkey to a page Next has cached) is now covered by counting the person's input itself. Any
+  trusted key other than a modifier alone (Shift, Control, Alt, Meta, CapsLock and the like),
+  outside a text field, select or contenteditable, and any trusted primary pointerdown or click
+  outside the agent panel, in the push's window, mean the push is never `ok` and is never
+  discarded: Next decides. A commit after such input is not credited to the push; the answer is
+  `superseded` when a navigation followed, otherwise `navigation_mismatch` (or the command's
+  own failure, such as `expired`), with `mayStillLand` when the push is still pending. Typing in
+  a text field, including the agent panel's input, changes nothing. False failures are the
+  accepted cost. Tests this overrides: the Copy-image rows of "a failed query-only … is still
+  discarded" and "a click on a heading … is still discarded" now expect the push kept
+  (`mayStillLand`, no discard); "after a click on the page, a close discards a pending open"
+  now expects the close to fail with `modal_still_open` and the expired open to be kept; and
+  "(a) a click or key that starts no navigation" now expects `superseded`.
+- What remains: input the browser does not report to the page (a browser shortcut other than Back or Forward, a
+  navigation started from devtools or another tab's script) is still unseen. Such a navigation
+  that sends no request can be credited to the push or discarded with it.
 - Known follow-up (review of 2d841a9, warning 4): after the person's back drops a push at
   once, Next's restore is still pending, and the bridge keeps it as the next commit's cause.
   Repro: /b/a, then /b/b, restore delay 400 ms; push /b/x with 1,200 ms latency; go back; as
