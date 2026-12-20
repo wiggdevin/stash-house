@@ -212,17 +212,15 @@ function takeBack(run: LiveRun, m: number): RetractOutcome {
   const meta = run.changeMeta!, entry = meta[m]!;
   let taken: RetractOutcome = "done";
   if (run.journal) {
-    const off = unmark(run, entry.n);
     // From journal version 4 a kept change counts on a recovered receipt by its mark alone, so its cancel holds only
     // once the mark is certainly off: a retract line is no proof of it, since a line lost exactly at a line boundary
-    // cannot be seen in the file. When the store could not take the mark off (busy, say), or took it off inside a
-    // transaction that may still roll back (it is put back there), nothing is written and the change stays: both
-    // receipts count it, and a later cancel outside a transaction, with the store working, can hold.
-    if (entry.keep && off !== "off") {
-      if (off === "failed") return "kept";
-      try { markAgentChange(getStore(run.storeScope), run.runId, entry.n); return "kept"; }
-      catch { /* its removal stands in the transaction: taken back through the journal as before */ }
-    }
+    // cannot be seen in the file. Inside a store transaction (or when the store cannot say whether one is open) the
+    // mark's removal could still roll back, so nothing is touched, store or journal; and when the store cannot take
+    // the mark off (busy, say), nothing is written. Either way the change stays: both receipts count it, and a later
+    // cancel outside a transaction, with the store working, can hold.
+    if (entry.keep && inTransaction(run) !== false) return "kept";
+    const off = unmark(run, entry.n);
+    if (entry.keep && off !== "off") return "kept";
     const marked = off !== "off";
     taken = run.journal.retract(entry.n, entry.keep === true || marked, marked);
     // A kept change was marked when it was prepared, and from journal version 4 counts on a recovered receipt only while
@@ -295,6 +293,10 @@ export function retractRunChange(runId: string | null | undefined, change: Recor
  */
 function unmarked(run: LiveRun, n: number, fresh = false): boolean {
   return unmark(run, n, fresh) === "off";
+}
+/** Whether the run's store has a transaction open; null when the store cannot say. */
+function inTransaction(run: LiveRun): boolean | null {
+  try { return getStore(run.storeScope).inTransaction; } catch { return null; }
 }
 /**
  * unmarked, saying which way it is not: "off" (unmarked is true), "open" (taken off inside a transaction that may
