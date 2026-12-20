@@ -47,3 +47,9 @@ behaviour:
 - `file-drop-sync-n1a` (library-only) already failed on `main`. It now checks the
   refused-update close by its reason. The Hocuspocus 4.9 provider reports an in-band close
   with code 1000 whatever the server's code, and the canvas client reads only the reason.
+- The review of 6fa1183 (four warnings), each with a regression test: recovery records a
+  restarted run as `killed / server_restart`; undo puts a board or kit membership back only
+  on the parent board or items it had (new optional `parentBoards` and `memberItems`); conflict
+  ids for long composite keys are bounded to 400 characters with a hash; a failed quota
+  release during extension save cleanup no longer replaces the original error. The upload
+  cleanup helper is shared in `apps/web/src/lib/cleanup.ts`.
