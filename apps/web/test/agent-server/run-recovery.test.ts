@@ -25,10 +25,29 @@ const CTX: AgentContext = { surface: "library", selectedNodeIds: [], itemIds: []
 const RUN_HEADER = "x-stash-agent-run";
 const cli = writeScriptedCli(dir);
 let restarted: Restarted | null = null;
-const zombies: Array<() => Promise<unknown>> = [];
+/** Held runs this file started (startHeld), with the journal that names their agent CLI. */
+const held: Array<{ runId: string; journal: string; stream: ReturnType<typeof ndjson> }> = [];
 
-afterEach(() => { restarted?.restore(); restarted = null; vi.restoreAllMocks(); });
-afterAll(async () => { await Promise.all(zombies.map((z) => z().catch(() => undefined))); await settleJobs(); rmSync(dir, { recursive: true, force: true }); });
+// A test that fails part way must not leave its held agent CLI running (the next chat would find the scope busy, and
+// the drained streams would never end): put the crashed process's state back first, then stop what the test started.
+afterEach(async () => { restarted?.restore(); restarted = null; vi.restoreAllMocks(); await stopHeld(); });
+afterAll(async () => { await stopHeld(); await settleJobs(); rmSync(dir, { recursive: true, force: true }); });
+
+/**
+ * Stops each held run this file started that is still going, whether its test passed or not: the run's own shutdown
+ * (it kills its agent CLI's process group and finishes the run, so its scope is free again), then the CLI its journal
+ * names if that very process (same recorded identity) is still there, then its stream is drained, for at most 5 s.
+ */
+async function stopHeld() {
+  for (const h of held.splice(0)) {
+    const children = existsSync(h.journal) ? readRunJournal(h.journal)?.children ?? [] : [];
+    try { agentGlobals().runs.get(h.runId)?.shutdown?.(); } catch { /* already ending */ }
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    recovery.stopOrphanedAgent(h.runId, children);
+    vi.restoreAllMocks();
+    await Promise.race([h.stream.rest().catch(() => undefined), new Promise((r) => setTimeout(r, 5000))]);
+  }
+}
 
 const scope = () => fixtureScope();
 const receipts = () => new ReceiptStore(getStore(scope()));
@@ -50,7 +69,7 @@ async function startHeld(message: string, conversationId?: string) {
   expect(res.status).toBe(200);
   const stream = ndjson(res);
   const start = (await stream.until((e) => e.type === "start")) as Extract<ChatEvent, { type: "start" }>;
-  zombies.push(() => stream.rest());
+  held.push({ runId: start.runId, journal: join(journalDir(), `${start.runId}.jsonl`), stream });
   return { stream, runId: start.runId, conversationId: start.conversationId };
 }
 async function turn(message: string, conversationId?: string) {
@@ -104,7 +123,8 @@ describe("interrupted agent runs are recovered on restart", () => {
     restarted = crashAndRestart(dir);
     const orphan = readRunJournal(join(journalDir(), `${run.runId}.jsonl`))!.children;
     expect(orphan).toEqual([{ pid: expect.any(Number), start: recovery.processStartTime(orphan[0]!.pid) }]);
-    expect([alive(orphan[0]!.pid), orphan[0]!.start]).toEqual([true, expect.stringMatching(/^(proc|ps):/)]);
+    // The identity recovery compares: proc:<boot>:<ticks> on Linux, ps-utc:<boot>:<lstart in UTC> on macOS.
+    expect([alive(orphan[0]!.pid), orphan[0]!.start]).toEqual([true, expect.stringMatching(/^(proc|ps-utc):/)]);
     const report = recovery.recoverInterruptedRuns();
     expect(report).toEqual({ recovered: [run.runId], skipped: [], waiting: [], failed: [], stopped: 1 });
     await vi.waitFor(() => expect(alive(orphan[0]!.pid)).toBe(false), { timeout: 5000 });

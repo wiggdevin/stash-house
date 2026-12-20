@@ -5,8 +5,10 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
-import type { AgentContext } from "@stash/schema";
+import { CreateItemInputSchema, type AgentContext } from "@stash/schema";
+import { CREATE_INPUTS } from "@stash/schema/fixtures";
 import type { LiveRun } from "@/agent-server/state";
 import { fixtureScope } from "../fixture-store";
 import { post, tempStore } from "../agent/server/helpers";
@@ -19,7 +21,7 @@ const {
 } = await import("@/agent-server/state");
 const recovery = await import("@/agent-server/recovery");
 const { openRunJournal, readRunJournal } = await import("@/agent-server/recovery/journal");
-const { agentChangeMarks, getStore, ReceiptStore } = await import("@stash/data");
+const { addSavesWithChange, agentChangeMarks, buildUserItem, getStore, ReceiptStore } = await import("@stash/data");
 const boards = await import("@/app/api/boards/route");
 const undo = await import("@/app/api/agent/undo/route");
 
@@ -57,6 +59,13 @@ const marks = (run: LiveRun) => [...agentChangeMarks(getStore(run.storeScope), r
 /** The server stops: the run is gone from memory, its journal stays as it is on disk. */
 const crash = (run: LiveRun) => { agentGlobals().runs.delete(run.runId); made.splice(made.indexOf(run.runId), 1); };
 const removal = (id: string) => ({ v: 2, kind: "canvas", action: "remove_nodes", canvasId: "cv_1", nodeIds: [id] });
+/**
+ * Whether this tree has lane 4's undo (PR 5 adds apps/web/src/app/api/agent/undo/legacy.ts): it undoes a typed change
+ * only after checking it against what the run left, and refuses a whole receipt that holds a legacy change it cannot
+ * check (a bare {action: "create_board", boardId} names nothing of the board). main's undo, without that file, cannot
+ * undo a typed change and deletes a legacy create_board's board whatever happened to it since.
+ */
+const checkedUndo = existsSync(fileURLToPath(new URL("../../src/app/api/agent/undo/legacy.ts", import.meta.url)));
 
 describe("prepared changes count only once confirmed", () => {
   it("a prepared change is on disk at once but holds no mark and is on no receipt until confirmed", () => {
@@ -193,12 +202,25 @@ describe("prepared changes count only once confirmed", () => {
     // never happened, so the change was never confirmed.
     const theirs = store.createBoard({ title: "Their board" });
     expect(prepareRunChange(run.runId, { action: "create_board", boardId: theirs.id }, "Created board")).toBe(1);
-    // Two real changes: one through the boards route, one prepared and then confirmed with proof of its write.
+    // Two real changes: one through the boards route, one prepared and then confirmed with proof of its write. The
+    // confirmed one is a change this tree's undo can check: with lane 4's undo a typed save (its exact row), on main the
+    // legacy create_board that main undoes.
     const res = await boards.POST(post("/api/boards", { title: "Agent board" }, { [RUN_HEADER]: run.runId }));
     expect(res.status).toBe(201);
     const mine = ((await res.json()) as { board: { id: string } }).board;
-    const confirmed = store.createBoard({ title: "Confirmed board" });
-    expect(prepareRunChange(run.runId, { action: "create_board", boardId: confirmed.id }, "Created confirmed")).toBe(3);
+    let confirmed: Record<string, unknown>, confirmedUndone: () => boolean;
+    if (checkedUndo) {
+      const host = store.createBoard({ title: "Host board" });
+      const item = store.putItem(buildUserItem(CreateItemInputSchema.parse({ ...CREATE_INPUTS.link, title: "Saved by the run" }))).id;
+      const { change, saves } = addSavesWithChange(store, host.id, [item]);
+      confirmed = change;
+      confirmedUndone = () => !store.listSaves(host.id).some((x) => x.id === saves[0]!.id);
+    } else {
+      const board = store.createBoard({ title: "Confirmed board" });
+      confirmed = { action: "create_board", boardId: board.id };
+      confirmedUndone = () => !store.listBoards().some((b) => b.id === board.id);
+    }
+    expect(prepareRunChange(run.runId, confirmed, "Created confirmed")).toBe(3);
     expect(confirmRunChange(run.runId, 3)).toBe(true);
     crash(run);
 
@@ -213,11 +235,38 @@ describe("prepared changes count only once confirmed", () => {
     expect(routed.boardId ?? routed.rows?.boards?.[0]?.after?.id).toBe(mine.id);
     if (routed.rows) expect([routed.rows.boards?.length, routed.rows.boards?.[0]?.before]).toEqual([1, null]);
     expect(JSON.stringify(changes)).not.toContain(theirs.id);
-    // The confirmed change is the legacy shape, exactly as prepared.
-    expect(changes[1]).toEqual({ action: "create_board", boardId: confirmed.id });
+    // The confirmed change, exactly as prepared.
+    expect(changes[1]).toEqual(JSON.parse(JSON.stringify(confirmed)));
     const undone = await undo.POST(post("/api/agent/undo", { receiptId }));
     expect([undone.status, ((await undone.json()) as { undone: boolean }).undone]).toEqual([200, true]);
     const ids = store.listBoards().map((b) => b.id);
-    expect([ids.includes(mine.id), ids.includes(confirmed.id), ids.includes(theirs.id)]).toEqual([false, false, true]);
+    expect([ids.includes(mine.id), confirmedUndone(), ids.includes(theirs.id)]).toEqual([false, true, true]);
+  });
+
+  // Devin's probe (00:03): needs lane 4's undo, since main's deletes the renamed board.
+  it.skipIf(!checkedUndo)("a recovered receipt whose legacy change names a board a person renamed since is refused whole, and every board stays", async () => {
+    const run = liveRun(), store = getStore(run.storeScope);
+    const theirs = store.createBoard({ title: "Their board" });
+    expect(prepareRunChange(run.runId, { action: "create_board", boardId: theirs.id }, "Created board")).toBe(1);
+    const res = await boards.POST(post("/api/boards", { title: "Agent board" }, { [RUN_HEADER]: run.runId }));
+    expect(res.status).toBe(201);
+    const mine = ((await res.json()) as { board: { id: string } }).board;
+    const confirmed = store.createBoard({ title: "Confirmed board" });
+    expect(prepareRunChange(run.runId, { action: "create_board", boardId: confirmed.id }, "Created confirmed")).toBe(3);
+    expect(confirmRunChange(run.runId, 3)).toBe(true);
+    crash(run);
+
+    expect(recovery.recoverInterruptedRuns().recovered).toEqual([run.runId]);
+    const receiptId = recovery.receiptIdFor(run.runId);
+    // After the restart and before any undo, the person renames the board the legacy change names. That change carries
+    // nothing to tell this board apart from the one the run made, so no part of the receipt may be undone.
+    expect(store.updateBoard(confirmed.id, { title: "Renamed by owner" })?.title).toBe("Renamed by owner");
+    const refused = await undo.POST(post("/api/agent/undo", { receiptId }));
+    const body = (await refused.json()) as { outcome?: unknown; ok?: unknown; undone?: unknown; conflicts?: unknown[] };
+    expect([refused.status, body.outcome, body.ok, body.undone]).toEqual([409, "refused", false, false]);
+    expect(body.conflicts).toContainEqual(expect.objectContaining({ entity: "change", id: `create_board:${confirmed.id}`, code: "unsupported" }));
+    expect(new ReceiptStore(store).get(receiptId)!.undoneAt).toBeNull();
+    const titles = Object.fromEntries(store.listBoards().map((b) => [b.id, b.title]));
+    expect([titles[confirmed.id], titles[mine.id], titles[theirs.id]]).toEqual(["Renamed by owner", "Agent board", "Their board"]);
   });
 });
