@@ -63,7 +63,10 @@ export function __resetClientBridge(): void {
   pageBehind = null;
   lastCommitData = null;
   writeDepth = 0;
-  // As a mounted bridge does: the view Next has committed is read, and every history write and popstate from here on is seen.
+  // As a bridge mounted now does: the view Next has committed is read, and every history write and popstate from here
+  // on is seen, by a popstate listener added after the page's own.
+  if (watchingPage && typeof window !== "undefined") window.removeEventListener("popstate", notePopstate, { capture: true });
+  watchingPage = false;
   watchPage();
 }
 

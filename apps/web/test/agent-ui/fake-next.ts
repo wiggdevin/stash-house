@@ -15,8 +15,13 @@ import { vi, type Mock } from "vitest";
  *   pending. At an entry without state (one a fragment link made) it keeps the tree of Next's newest state: with a
  *   navigation pending, that is the pending one, which then renders, when its data arrives, under the restored address.
  *   The restore commits a moment later (`restoreDelayMs`, by default the next task), as React renders it.
+ * - A restore rebuilds the tree it commits, as Next does (its restore reducer and the traversal rebuild parts of the
+ *   tree): the view is the same, but its tree is a new one, never seen before. Only a navigation commits a tree whose
+ *   route can be read from the address it commits at.
  * - A popstate with `__NA` state is a traversal Next restores the same way (and `onTraverse` runs); a popstate without
  *   state (a fragment link, or a traversal to an entry one made) is ignored.
+ * - `beforePopstate` runs before any other popstate listener the page adds after the stand-in is installed, as the
+ *   browser updates navigation.currentEntry (and fires currententrychange) before popstate.
  */
 export interface FakeNext {
   /** A navigation that has landed: Next commits a view of `href`, pushing an entry or replacing the current one. */
@@ -35,10 +40,13 @@ export interface FakeNext {
   onRender: ((route: string, href: string) => void) | null;
   /** How long Next takes to commit a restore. */
   restoreDelayMs: number;
+  /** Runs first on every popstate (see above). */
+  beforePopstate: ((event: PopStateEvent) => void) | null;
   uninstall(): void;
 }
 
-type Tree = readonly [string, string];
+/** A tree: the route it shows, and, for one a restore rebuilt, what makes it new. */
+type Tree = readonly [string, string, ...unknown[]];
 interface Internals {
   readonly tree: Tree;
   readonly renderedSearch: string;
@@ -80,6 +88,9 @@ export function installFakeNext(at = "/"): FakeNext {
   };
 
   let view: Tree = treeFor(addressOf(at));
+  let rebuilt = 0;
+  /** The same view under a new tree, as a restore commits it. */
+  const rebuild = (tree: Tree): Tree => [tree[0], tree[1], { rebuilt: ++rebuilt }];
   let pending: { tree: Tree; href: string; kind: "push" | "replace"; requested: string; timer: ReturnType<typeof setTimeout>; onLand?: (href: string) => void } | null = null;
   let restoring: ReturnType<typeof setTimeout> | null = null;
 
@@ -115,7 +126,7 @@ export function installFakeNext(at = "/"): FakeNext {
       return;
     }
     dropPending();
-    const tree = internals?.tree ?? view;
+    const tree = rebuild(internals?.tree ?? view);
     dropRestore();
     restoring = later(() => {
       restoring = null;
@@ -144,6 +155,7 @@ export function installFakeNext(at = "/"): FakeNext {
       return original(copied, unused, url);
     };
 
+  const beforePopState = (event: PopStateEvent) => fake.beforePopstate?.(event);
   const onPopState = (event: PopStateEvent) => {
     const state: unknown = event.state;
     if (state === null || state === undefined) return;
@@ -175,9 +187,11 @@ export function installFakeNext(at = "/"): FakeNext {
     onTraverse: null,
     onRender: null,
     restoreDelayMs: 0,
+    beforePopstate: null,
     uninstall() {
       for (const timer of timers) clearTimeout(timer);
       timers.clear();
+      window.removeEventListener("popstate", beforePopState, { capture: true });
       window.removeEventListener("popstate", onPopState);
       window.history.pushState = native.push;
       window.history.replaceState = native.replace;
@@ -187,6 +201,7 @@ export function installFakeNext(at = "/"): FakeNext {
 
   window.history.pushState = patched("push") as History["pushState"];
   window.history.replaceState = patched("replace") as History["replaceState"];
+  window.addEventListener("popstate", beforePopState, { capture: true });
   window.addEventListener("popstate", onPopState);
   // The page Next hydrated: its first commit replaces the entry it loaded on.
   write(at, "replace", view, false);
