@@ -6,7 +6,7 @@
 // record without `after`, a rename without its title) is refused as unsupported: undoing it could delete or overwrite
 // a later edit, and nothing here can tell. Board, save, item and pick writes record typed changes now.
 import {
-  ChromeStore, ComponentStore, PickStore, UndoConflictError, readCanvasPickRows, readItemPickRows, readItemRow, type ReceiptStore, type Store, type TrashEntry,
+  CANVAS_UPDATES_READ_MAX_BYTES, ChromeStore, ComponentStore, PickStore, UndoConflictError, readCanvasPickRows, readItemPickRows, readItemRow, type ReceiptStore, type Store, type TrashEntry,
 } from "@stash/data";
 import { CanvasChromeConfigSchema, ComponentArtifactSchema, ComponentRuntimeSchema, StashItemSchema, type ComponentArtifact, type UndoConflict } from "@stash/schema";
 import { storedCanvasNodeCount } from "./stored-canvas";
@@ -262,6 +262,9 @@ function undoCanvasCreate(store: Store, receipts: ReceiptStore, canvasId: string
     throw refuse("change", `canvas:${canvasId}`, "dependents_added", `canvas ${canvasId} has ${what} added after the run`);
   }
   const nodes = storedCanvasNodeCount(store.scope.workspaceId, canvasId);
+  if (nodes === null) {
+    throw refuse("change", `canvas:${canvasId}`, "changed", `canvas ${canvasId} holds more stored edits than an undo reads (over ${CANVAS_UPDATES_READ_MAX_BYTES / 1024 / 1024} MiB), so it cannot be checked that it is empty, and its creation is not undone`);
+  }
   if (nodes > 0) {
     throw refuse("change", `canvas:${canvasId}`, "dependents_added", `canvas ${canvasId} holds ${plural(nodes, "node")}, and the run's own cannot be told from a person's, so its creation is not undone`);
   }

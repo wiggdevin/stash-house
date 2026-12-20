@@ -1,4 +1,4 @@
-import { readStoredCanvasUpdates } from "@stash/data";
+import { CanvasUpdatesTooLargeError, readStoredCanvasUpdates } from "@stash/data";
 import { canvasDocName, createCanvasDoc } from "@stash/doc";
 import * as Y from "yjs";
 import { CanvasUnavailableError } from "./canvas";
@@ -10,10 +10,12 @@ import { CanvasUnavailableError } from "./canvas";
  * store database that first checks the canvas is live (server.ts append and checked). Read inside a store transaction,
  * which holds that write lock, this is every node the canvas holds, and stays so through that transaction: a write that
  * lands later finds the canvas soft deleted, if the transaction deleted it, and is refused. A canvas the server never
- * stored holds none. Throws CanvasUnavailableError("canvas-unreachable") when the database cannot be read or its
- * document is incomplete, so the caller writes nothing.
+ * stored holds none. Null when its stored updates come to more than an undo reads (CANVAS_UPDATES_READ_MAX_BYTES): a
+ * canvas created empty that has grown so far cannot be checked, so the caller refuses. Throws
+ * CanvasUnavailableError("canvas-unreachable") when the database cannot be read or its document is incomplete, so the
+ * caller writes nothing.
  */
-export function storedCanvasNodeCount(workspaceId: string, canvasId: string): number {
+export function storedCanvasNodeCount(workspaceId: string, canvasId: string): number | null {
   try {
     const updates = readStoredCanvasUpdates(canvasDocName(workspaceId, canvasId), workspaceId, canvasId);
     if (updates.length === 0) return 0;
@@ -24,6 +26,7 @@ export function storedCanvasNodeCount(workspaceId: string, canvasId: string): nu
       return doc.getMap("artboards").size + doc.getMap("sections").size;
     } finally { doc.destroy(); }
   } catch (e) {
+    if (e instanceof CanvasUpdatesTooLargeError) return null;
     throw new CanvasUnavailableError("canvas-unreachable", `canvas ${canvasId} could not be read as the sync server stored it to check that it is empty (${e instanceof Error ? e.message : "unreadable"}); nothing was undone`, canvasId);
   }
 }

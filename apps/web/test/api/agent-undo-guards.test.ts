@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { ChromeStore, ComponentStore, PickStore, ReceiptStore, getStore, readBoardRow, readBoardSaveRows } from "@stash/data";
+import { CANVAS_UPDATES_READ_MAX_BYTES, ChromeStore, ComponentStore, PickStore, ReceiptStore, getStore, readBoardRow, readBoardSaveRows } from "@stash/data";
 import { DatabaseSync } from "node:sqlite";
 import { canvasDocName, createCanvasDoc, placeItem } from "@stash/doc";
 import { FIXTURES } from "@stash/schema/fixtures";
@@ -569,12 +569,16 @@ describe("change envelopes (lane 1's version fix)", () => {
 });
 
 describe("review of 99d86ba", () => {
-  /** Writes into the canvas database as the sync server stores an update it accepted (apps/sync store.ts appendUpdate). */
-  function storeOnServer(canvasId: string, update: Uint8Array | null) {
+  /**
+   * Writes into the canvas database as the sync server stores an update it accepted (apps/sync store.ts appendUpdate).
+   * A number stores one update of that many zero bytes (SQLite's zeroblob, so the test never holds it in memory).
+   */
+  function storeOnServer(canvasId: string, update: Uint8Array | number | null) {
     const db = new DatabaseSync(process.env.STASH_CANVAS_DB!), workspaceId = fixtureScope().workspaceId;
     try {
       if (update === null) db.prepare("DELETE FROM doc_updates WHERE canvas_id=?").run(canvasId);
-      else db.prepare("INSERT INTO doc_updates(name,workspace_id,canvas_id,subdoc_guid,data,created_at) VALUES (?,?,?,NULL,?,?)").run(canvasDocName(workspaceId, canvasId), workspaceId, canvasId, update, Date.now());
+      else db.prepare(`INSERT INTO doc_updates(name,workspace_id,canvas_id,subdoc_guid,data,created_at) VALUES (?,?,?,NULL,${typeof update === "number" ? "zeroblob(?)" : "?"},?)`)
+        .run(canvasDocName(workspaceId, canvasId), workspaceId, canvasId, update, Date.now());
     } finally { db.close(); }
   }
 
@@ -604,6 +608,15 @@ describe("review of 99d86ba", () => {
     const incomplete = await undo(receipt);
     expect(incomplete.status).toBe(503);
     expect(incomplete.body.errors[0]).toContain("the stored document is incomplete");
+    expect(canvasIds()).toContain(id);
+    storeOnServer(id, null);
+
+    // More stored than an undo reads (lane 1's budget): whether the canvas is empty cannot be checked, so its creation
+    // is refused for good, and the canvas stays. The sizes are summed before any update is loaded.
+    storeOnServer(id, CANVAS_UPDATES_READ_MAX_BYTES + 1);
+    const large = await undo(receipt);
+    refused(large, receipt, { entity: "change", id: `canvas:${id}`, code: "changed" });
+    expect(JSON.stringify(large.body.conflicts)).toContain("holds more stored edits than an undo reads");
     expect(canvasIds()).toContain(id);
     storeOnServer(id, null);
 

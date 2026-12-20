@@ -1640,4 +1640,47 @@ describe("review of 99d86ba", () => {
     expect(receipts().get(receipt.id)?.undoneAt).toBeNull();
     picks.clear(CANVAS);
   });
+
+  it("blocker 2 (review of #11 at ae34573): a refused resume keeps the undo history of earlier changes, so a later run's reorder still undoes", async () => {
+    const { frame, layer } = frameWithLayer();
+    const [a, b, c, d, x, y] = ["a", "b", "c", "d", "x", "y"].map((k) => putImage(`fx-undo-hist-${k}`).id) as [string, string, string, string, string, string];
+    const picks = new PickStore(store());
+    picks.clear(CANVAS);
+    for (const id of [a, b, c, d]) picks.add(CANVAS, { itemId: id });
+    const order = () => readCanvasPickRows(store(), CANVAS).map((p) => [p.itemId, p.ord]);
+    /** Every key move and arrival record the store keeps for picks (lane 1's order-history.ts). */
+    const history = () => ({
+      moves: store().prepare("SELECT row_key, seq, from_key, to_key FROM agent_undo_key_moves WHERE workspace_id=:workspace AND entity='pick' ORDER BY row_key, seq").all(),
+      arrivals: store().prepare("SELECT row_key, after_seq FROM agent_row_arrivals WHERE workspace_id=:workspace AND entity='pick' ORDER BY row_key").all(),
+    });
+    // Run 1 removes A and B and a layer; run 2 removes C and D; a person picks X and Y; run 3 reorders them to Y X.
+    const run1 = nextRunId(), live1 = liveRunFor(run1);
+    expect(recordRunChange(run1, updatePicksWithChange(store(), CANVAS, (w) => { w.remove(a); w.remove(b); }).change, "Removed picks")).toBe(true);
+    expect((await record(run1, removeAsAgent([layer]))).status).toBe(200);
+    const first = flush(live1);
+    const run2 = nextRunId(), live2 = liveRunFor(run2);
+    expect(recordRunChange(run2, updatePicksWithChange(store(), CANVAS, (w) => { w.remove(c); w.remove(d); }).change, "Removed picks")).toBe(true);
+    const second = flush(live2);
+    for (const id of [x, y]) picks.add(CANVAS, { itemId: id });
+    const run3 = nextRunId(), live3 = liveRunFor(run3);
+    expect(recordRunChange(run3, updatePicksWithChange(store(), CANVAS, (w) => w.reorder([y, x].map((itemId) => ({ itemId })))).change, "Reordered picks")).toBe(true);
+    const third = flush(live3);
+    expect((await undo({ receiptId: second.id })).status).toBe(200);
+    const was = { order: order(), history: history() };
+    expect(was.order).toEqual([[c, 0], [d, 1], [y, 2], [x, 3]]);
+    expect((await undo({ receiptId: third.id }, "?preview=1")).body).toMatchObject({ preview: true, ok: true, undoable: true, conflicts: [] });
+
+    // Run 1's undo is delivered nowhere, the frame moves, and the resume is refused: the store half is put back.
+    peer.script = ["drop", "down"];
+    expect((await undo({ receiptId: first.id })).body).toMatchObject({ outcome: "pending", unconfirmedNodeIds: [layer] });
+    editDoc((doc) => setBounds(doc, frame, { left: leftOf(frame) + 30 }, "local-user"));
+    const res = await undo({ receiptId: first.id });
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ outcome: "refused", pending: false, undone: false });
+    // The picks and their order history are as they were, so run 3's reorder still undoes cleanly.
+    expect({ order: order(), history: history() }).toEqual(was);
+    expect((await undo({ receiptId: third.id }, "?preview=1")).body).toMatchObject({ preview: true, ok: true, undoable: true, conflicts: [] });
+    expect((await undo({ receiptId: third.id })).status).toBe(200);
+    picks.clear(CANVAS);
+  });
 });

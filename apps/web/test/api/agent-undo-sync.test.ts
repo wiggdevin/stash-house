@@ -20,14 +20,14 @@ import { agentGlobals, recordRunChange, takeRunChanges, type LiveRun } from "@/a
 import { fixtureScope } from "../fixture-store";
 import { BASE, tempStore } from "../agent/server/helpers";
 
-const hooks = vi.hoisted(() => ({ afterTurn: null as null | (() => void), before: null as null | ((name: string) => Promise<void>), modes: [] as (string | null)[] }));
+const hooks = vi.hoisted(() => ({ afterTurn: null as null | (() => void), before: null as null | ((name: string) => Promise<void>), modes: [] as (string | null)[], errors: [] as string[] }));
 vi.mock("@/agent-server/canvas-peer", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/agent-server/canvas-peer")>();
   return {
     ...real,
     // The real peer. The test only notes the mode each connection asks for, and runs its hook right after the route's
     // own turn on the synced document, once anything that turn wrote is on the socket.
-    // `before` runs first, while nothing of this connection is open yet.
+    // `before` runs first, while nothing of this connection is open yet. `errors` notes what the real peer rejected with.
     withCanvasPeer: async <T,>(name: string, fn: (doc: Y.Doc) => T, opts: Parameters<typeof real.withCanvasPeer>[2] = {}) => {
       hooks.modes.push(opts.exact ?? null);
       const before = hooks.before;
@@ -37,7 +37,7 @@ vi.mock("@/agent-server/canvas-peer", async (importOriginal) => {
         hooks.afterTurn = null;
         after?.();
         return out;
-      }, opts);
+      }, opts).catch((e: unknown) => { hooks.errors.push(e instanceof Error ? e.message : String(e)); throw e; });
     },
   };
 });
@@ -58,13 +58,24 @@ let sync: Awaited<ReturnType<typeof h.start>>;
  * The sync server confirms an exact connection's mode itself (exactConfirmedMessage, sent in beforeSync for sync step
  * 1, before the reply that syncs the peer). This test-only extension runs before the server's own hooks and, with
  * `server.confirms` false, drops that confirmation, as main's server (which ignores the parameter) never sends one; with
- * a mode, it confirms that mode instead of the one asked for.
+ * a mode, it confirms that mode instead of the one asked for. With CLOSES_AFTER, it lets the next confirmation through,
+ * closes that socket at once (no reason, so the provider reconnects), and drops every confirmation after it.
  */
-const server = { confirms: true as boolean | string };
+const CLOSES_AFTER = Symbol("closes after confirming");
+const server = { confirms: true as boolean | string | typeof CLOSES_AFTER };
+type ServerConnection = { sendStateless(payload: string): void; webSocket: { close(): void } };
 const confirmation = {
-  async beforeSync({ type, connection, context }: { type: number; connection: { sendStateless(payload: string): void }; context?: { exact?: string } }) {
+  async beforeSync({ type, connection, context }: { type: number; connection: ServerConnection; context?: { exact?: string } }) {
     if (type !== 0 || !context?.exact || server.confirms === true) return;
     const send = connection.sendStateless.bind(connection), instead = server.confirms;
+    if (instead === CLOSES_AFTER) {
+      server.confirms = false;
+      connection.sendStateless = (payload) => {
+        send(payload);
+        if (payload.startsWith(EXACT_CONFIRMED_PREFIX)) connection.webSocket.close();
+      };
+      return;
+    }
     connection.sendStateless = (payload) => {
       if (!payload.startsWith(EXACT_CONFIRMED_PREFIX)) send(payload);
       else if (instead !== false) send(EXACT_CONFIRMED_PREFIX + instead);
@@ -147,7 +158,7 @@ async function runRemoved(which: "item" | "layer") {
   return { canvasId, name, person, item, frame, layer, target, inverse: out.inverse as NodeRemovalInverse, saveId: save!.id, receipt: flush(run) };
 }
 
-beforeEach(() => { agentGlobals().runs.clear(); hooks.afterTurn = null; hooks.before = null; hooks.modes = []; server.confirms = true; });
+beforeEach(() => { agentGlobals().runs.clear(); hooks.afterTurn = null; hooks.before = null; hooks.modes = []; hooks.errors = []; server.confirms = true; });
 afterEach(() => { hooks.afterTurn = null; hooks.before = null; server.confirms = true; });
 
 /** Every sync grant row the store holds (the harness's own peers included). */
@@ -181,6 +192,9 @@ describe("agent undo through a real sync server's exact restores (Astra review o
     expect(res.body.conflicts).toContainEqual(expect.objectContaining({ entity: "canvas_node", id: t.item, code: "missing" }));
     // The first send was refused and stored nothing; the resume planned again on the canvas as it is and sent nothing.
     expect(hooks.modes).toEqual(["restores", "restores"]);
+    // The peer read the refusal as one: the provider sees close code 1000 with the server's reason (Devin's reading of
+    // the #6 wire contract, point 5).
+    expect(hooks.errors).toEqual([expect.stringContaining("the sync server refused the write: the canvas changed since it was made (Canvas restore refused)")]);
     expect(sv(live(t.name))).toBe(after);
     expect(has(live(t.name), "artboards", t.item)).toBe(false);
     await until(() => settled(t.person.provider), "the person in sync");
@@ -204,6 +218,7 @@ describe("agent undo through a real sync server's exact restores (Astra review o
     expect(res.body).toMatchObject({ outcome: "refused", pending: false, undone: false });
     expect(res.body.conflicts).toContainEqual(expect.objectContaining({ id: t.layer, code: "changed" }));
     expect(hooks.modes).toEqual(["restores", "restores"]);
+    expect(hooks.errors).toEqual([expect.stringContaining("the sync server refused the write: the canvas changed since it was made (Canvas restore refused)")]);
     expect(sv(live(t.name))).toBe(after);
     expect([has(live(t.name), "artboards", t.layer), leftOf(live(t.name), t.frame)]).toEqual([false, left]);
     expect(store().getSave(t.saveId)).toBeNull();
@@ -244,6 +259,35 @@ describe("review of 99d86ba", { timeout: 40_000 }, () => {
     expect(again.body).toMatchObject({ outcome: "undone", undone: true });
     expect(has(live(t.name), "artboards", t.item)).toBe(true);
     expect(store().getSave(t.saveId)).not.toBeNull();
+    expect(grantRows()).toBe(grants);
+  });
+
+  it("wire contract, point 2: a confirmation counts only for its own connection; after a reconnect that is not confirmed, nothing is sent", async () => {
+    const t = await runRemoved("item");
+    const grants = grantRows(), state = sv(live(t.name));
+    let ran = 0;
+    // The first connection is confirmed and its socket closes before it syncs; the provider reconnects to a server that
+    // says nothing.
+    server.confirms = CLOSES_AFTER;
+    hooks.afterTurn = () => { ran++; };
+    const res = await post({ receiptId: t.receipt.id });
+    expect(server.confirms).toBe(false);
+    expect(res.status).toBe(503);
+    expect(res.body).toMatchObject({ outcome: "unavailable", undone: false, retryable: true, pending: false, canvasRestoreSent: false });
+    expect(res.body.errors[0]).toContain("the sync server did not confirm exact restores");
+    expect(ran).toBe(0);
+    expect(hooks.modes).toEqual(["restores"]);
+    expect(sv(live(t.name))).toBe(state);
+    expect(has(live(t.name), "artboards", t.item)).toBe(false);
+    expect(store().getSave(t.saveId)).toBeNull();
+    expect(receipts().get(t.receipt.id)?.undoneAt).toBeNull();
+    expect(grantRows()).toBe(grants);
+
+    server.confirms = true;
+    hooks.afterTurn = null;
+    const again = await post({ receiptId: t.receipt.id });
+    expect(again.status).toBe(200);
+    expect(has(live(t.name), "artboards", t.item)).toBe(true);
     expect(grantRows()).toBe(grants);
   });
 

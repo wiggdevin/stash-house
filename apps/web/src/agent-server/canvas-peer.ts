@@ -1,7 +1,8 @@
 import { HocuspocusProvider } from "@hocuspocus/provider";
 import { ensurePersonalOwner, getIdentityStore, liveAgentRun, mintSyncGrant } from "@stash/data";
 import {
-  canvasDocName, createCanvasDoc, EXACT_PARAM, EXACT_REFUSED_CODE, exactBaseMessage, type EXACT_RESTORES, parseDocumentName, readExactConfirmed, snapshotBefore,
+  canvasDocName, createCanvasDoc, EXACT_PARAM, EXACT_REFUSED_CODE, exactBaseMessage, type EXACT_RESTORES, parseDocumentName, readExactConfirmed,
+  RESTORE_REFUSED_REASON, snapshotBefore, STALE_REMOVAL_REASON,
 } from "@stash/doc";
 import type { StoreScope } from "@stash/schema";
 import type * as Y from "yjs";
@@ -57,6 +58,10 @@ const exactUrl = (url: string, exact: SyncExactMode) => `${url}${url.includes("?
 const wrote = (tr: Y.Transaction) =>
   tr.deleteSet.clients.size > 0 || [...tr.afterState].some(([client, clock]) => (tr.beforeState.get(client) ?? 0) !== clock);
 
+/** Whether a close is the sync server refusing an exact write: its close message carries code 1000 and the reason. */
+const refusedClose = (event?: { code?: number; reason?: string }) =>
+  event?.code === EXACT_REFUSED_CODE || event?.reason === RESTORE_REFUSED_REASON || event?.reason === STALE_REMOVAL_REASON;
+
 function withTimeout<T>(p: Promise<T>, ms: number, message: string): Promise<T> {
   let t: ReturnType<typeof setTimeout> | undefined;
   return Promise.race([p, new Promise<never>((_, reject) => (t = setTimeout(() => reject(new CanvasPeerError(message)), ms)))]).finally(() => clearTimeout(t));
@@ -70,7 +75,10 @@ function withTimeout<T>(p: Promise<T>, ms: number, message: string): Promise<T> 
  * group it goes back into changed), closing the connection and storing nothing. That rejects here like a lost
  * connection (CanvasPeerError): the write was not delivered. The server must also confirm the mode before the peer is
  * synced (exactConfirmedMessage, sent before its sync step 2 reply): one that does not (main's ignores the parameter)
- * would take the write as an ordinary one, so `fn` never runs and this rejects with nothing written.
+ * would take the write as an ordinary one, so `fn` never runs and this rejects with nothing written. The confirmation
+ * holds for the connection it came on: a socket that closes and reconnects before the peer is synced must be
+ * confirmed again. A refusal reaches the provider as a close message with code 1000 and the server's reason (Canvas
+ * restore refused, Canvas removal refused), so it is told apart by that reason, or by the refusal code.
  */
 export async function withCanvasPeer<T>(
   documentName: string, fn: (doc: Y.Doc) => T, opts: { token?: string; timeoutMs?: number; syncUrl?: string; exact?: SyncExactMode } = {},
@@ -100,15 +108,18 @@ export async function withCanvasPeer<T>(
           else resolve();
         },
         onAuthenticationFailed: () => reject(new CanvasPeerError("the sync server refused the canvas")),
-        onClose: ({ event }) => { if (event.reason) reject(new CanvasPeerError("canvas connection closed")); },
+        onClose: ({ event }) => {
+          confirmed = false;
+          if (event.reason) reject(new CanvasPeerError("canvas connection closed"));
+        },
       });
     }), left(), "the sync server did not answer");
     const p = provider as unknown as HocuspocusProvider, out = fn(doc);
     let check = () => {}, closed = (_: { event?: { code?: number; reason?: string } }) => {};
     try {
       await withTimeout(new Promise<void>((resolve, reject) => {
-        closed = ({ event } = {}) => reject(new CanvasPeerError(opts.exact && event?.code === EXACT_REFUSED_CODE
-          ? `the sync server refused the write: the canvas changed since it was made (${event.reason || "refused"})`
+        closed = ({ event } = {}) => reject(new CanvasPeerError(opts.exact && refusedClose(event)
+          ? `the sync server refused the write: the canvas changed since it was made (${event?.reason || "refused"})`
           : "canvas connection closed before acknowledgement"));
         p.on("close", closed); p.on("authenticationFailed", closed);
         check = () => { if (!p.hasUnsyncedChanges) resolve(); };
