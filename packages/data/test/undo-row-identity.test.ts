@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { CreateItemInputSchema } from "@stash/schema";
+import { CreateItemInputSchema, type StoreAgentChange } from "@stash/schema";
 import { CREATE_INPUTS } from "@stash/schema/fixtures";
 import {
   PickStore, UndoConflictError, buildUserItem, checkAgentChangeRevert, deleteItemWithChange, revertAgentChange, revertAgentChangeWithPutBack, setFavorite,
@@ -24,6 +24,8 @@ const everything = (s: FixtureStore) => ({
   arrivals: s.db.prepare("SELECT * FROM agent_row_arrivals ORDER BY entity, row_key").all(),
 });
 const canvas = () => { const s = fixtureStore(); s.registerCanvas("cv1", "Canvas"); return s; };
+/** A change as a head before row identities would have recorded it. */
+const withoutIdentities = (c: StoreAgentChange): StoreAgentChange => JSON.parse(JSON.stringify(c, (k, v: unknown) => (k === "identity" ? undefined : v)));
 
 afterEach(() => { vi.useRealTimers(); });
 
@@ -111,6 +113,20 @@ describe("a put-back's known dependents are the very rows there at its undo", ()
     expect(checkAgentChangeRevert(s, putBack).map((x) => x.message)).toEqual([`item ${fav} was made a favorite since this change`]);
   });
 
+  it("does not take a pick added again since for the one there at the undo, on a canvas the item's own picks are not on", () => {
+    const s = canvas(), x = userItem(s, "X");
+    s.registerCanvas("cv2", "Other");
+    new PickStore(s).add("cv1", { itemId: x });
+    const c = deleteItemWithChange(s, x)!.change;
+    // While the item is gone a person picks it on another canvas, so that pick is there when the undo brings the item back.
+    new PickStore(s).add("cv2", { itemId: x });
+    const { putBack } = revertAgentChangeWithPutBack(s, c);
+    expect(checkAgentChangeRevert(s, putBack)).toEqual([]);
+    new PickStore(s).remove("cv2", x);
+    new PickStore(s).add("cv2", { itemId: x });
+    expect(checkAgentChangeRevert(s, putBack).map((x) => [x.entity, x.code])).toEqual([["item", "dependents_added"]]);
+  });
+
   it("records a favorite that had no identity by the one it gets then, so a later change reading it does not refuse the put-back", () => {
     const s = fixtureStore(), fav = userItem(s, "Fav");
     setFavorite(s, fav, true);
@@ -120,5 +136,37 @@ describe("a put-back's known dependents are the very rows there at its undo", ()
     // A later change reads the favorite (giving it an identity if it still had none), and is undone.
     revertAgentChange(s, deleteItemWithChange(s, fav)!.change);
     expect(checkAgentChangeRevert(s, putBack)).toEqual([]);
+  });
+});
+
+describe("rows a put-back or an older change's undo writes back", () => {
+  it("gives a pick a put-back writes back the arrival it had before the undo, so a later undo places it as there before", () => {
+    const s = canvas(), [a, b] = ["A", "B"].map((t) => userItem(s, t));
+    const c1 = updatePicksWithChange(s, "cv1", (w) => { w.add({ itemId: b! }); }).change;
+    new PickStore(s).add("cv1", { itemId: a! });
+    const c2 = updatePicksWithChange(s, "cv1", (w) => w.remove(a!)).change;
+    const { putBack } = revertAgentChangeWithPutBack(s, c1);
+    // A person adds B and removes it again, which renews B's arrival record; the put-back gives B its own back.
+    new PickStore(s).add("cv1", { itemId: b! });
+    new PickStore(s).remove("cv1", b!);
+    revertAgentChange(s, putBack);
+    revertAgentChange(s, c2);
+    expect(picks(s).map(([id]) => id)).toEqual([b, a]);
+  });
+
+  it("gives a pick a change recorded before identities puts back an identity of its own, not that of a row removed from its key since", () => {
+    const s = canvas(), [a, p] = ["A", "P"].map((t) => userItem(s, t));
+    new PickStore(s).add("cv1", { itemId: a! });
+    new PickStore(s).add("cv1", { itemId: p!, role: "hero" });
+    const c = withoutIdentities(updatePicksWithChange(s, "cv1", (w) => w.remove(p!)).change);
+    // A person adds P again, the agent changes its role (recording that row's identity), and the person removes it.
+    new PickStore(s).add("cv1", { itemId: p!, role: "reference" });
+    const d = updatePicksWithChange(s, "cv1", (w) => w.setRole(p!, "hero")).change;
+    new PickStore(s).remove("cv1", p!);
+    revertAgentChange(s, c);
+    expect(picks(s).map(([id, role]) => [id, role])).toEqual([[a, null], [p, "hero"]]);
+    const was = everything(s);
+    expect(conflictsOf(() => revertAgentChange(s, d))).toEqual([["pick", "missing"]]);
+    expect(everything(s)).toEqual(was);
   });
 });
