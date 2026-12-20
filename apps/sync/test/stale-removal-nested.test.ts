@@ -2,10 +2,10 @@ import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import {
   addCard, addCardRow, canvasDocName, cardView, createCanvasDoc, getCard, groupNodes, moveBy, ops, previewRestoreRemovedNodes,
-  removeCardRow, removeNodesAutonomously, restoreRemovedNodes, setCardRow, setGroup,
+  remove, removeCardRow, removeNodesAutonomously, restoreRemovedNodes, setCardRow, setGroup, setLocked,
 } from "@stash/doc";
 import type { HocuspocusProvider } from "@hocuspocus/provider";
-import { STALE_REMOVAL_REASON, staleRemovalProblem, type SyncServerHandle } from "../src/server";
+import { exactBaseMessage, exactRemovalProblem, readExactBase, STALE_REMOVAL_REASON, staleRemovalProblem, type SyncServerHandle } from "../src/server";
 import { createHarness, pause, readStoredDoc, settled, setDefaultOrigins, until } from "./harness";
 
 // An exact writer (?stash_exact=removals, the agent's canvas peer) that removes a node must have seen everything inside
@@ -13,6 +13,8 @@ import { createHarness, pause, readStoredDoc, settled, setDefaultOrigins, until 
 // one nested in the node (a checklist row removed or edited, a value deleted from a nested map or list), or a value the
 // removal would overwrite elsewhere (a member's group, a surviving group's box). The server refuses the removal and
 // keeps the person's change. A removal made after the writer received that change is stored as usual.
+// Review of 3fd5b15, finding 3: the writer also sends the state its removal was made on (exactBaseMessage), so a member
+// a person added to a removed group (inside its box), removed or locked while the writer was behind is refused too.
 
 setDefaultOrigins();
 const h = createHarness();
@@ -50,6 +52,33 @@ function holdIncoming(provider: HocuspocusProvider): () => void {
   Object.assign(provider, { onMessage: (event: MessageEvent) => { if (holding) held.push(event); else deliver(event); } });
   return () => { holding = false; for (const e of held.splice(0)) deliver(e); };
 }
+const sv = (d: Y.Doc) => Y.encodeStateVector(d);
+type Peer = { provider: HocuspocusProvider; doc: Y.Doc };
+/** The agent peer's exact removal: the state it is made on goes first, then the removal itself. */
+const exactRemove = (agent: Peer, ids: string[]) => {
+  agent.provider.sendStateless(exactBaseMessage(sv(agent.doc)));
+  return removeNodesAutonomously(agent.doc, ids, A, own);
+};
+type MemberChange = "a member added inside the box" | "a member removed" | "a member locked";
+const MEMBER_CHANGES: MemberChange[] = ["a member added inside the box", "a member removed", "a member locked"];
+/** G holds X, Y lying on X, and Z; W lies inside G's box outside the group. The person makes `change` to G's
+ * membership; removing Y leaves G's box as it was, so only the removal's writes to Y show it is stale. */
+function membership(doc: Y.Doc) {
+  const { x, z, g } = survivor(doc);
+  const y = ops.placeItem(doc, { itemId: "y", itemKind: "image", x: 0, y: 0 }, U);
+  setGroup(doc, [y], g, U);
+  const w = ops.placeItem(doc, { itemId: "w", itemKind: "image", x: 500, y: 0 }, U);
+  return { x, y, z, g, w };
+}
+function changeMembers(doc: Y.Doc, t: ReturnType<typeof membership>, change: MemberChange) {
+  if (change === "a member added inside the box") setGroup(doc, [t.w], t.g, U);
+  else if (change === "a member removed") remove(doc, [t.y], U);
+  else setLocked(doc, [t.x], true, U);
+}
+/** The person's change, as the server must keep it. */
+const memberKept = (d: Y.Doc, t: ReturnType<typeof membership>, change: MemberChange) =>
+  box(d, t.g) !== null && parentOf(d, t.z) === t.g && (change === "a member added inside the box" ? parentOf(d, t.w) === t.g
+    : change === "a member removed" ? !d.getMap("artboards").has(t.y) : (d.getMap("artboards").get(t.x) as Y.Map<unknown>).get("locked") === true);
 /** A raw entry holding a nested map and list, to reach the shapes card ops do not make. */
 function rawEntry(doc: Y.Doc, id: string): { meta: Y.Map<unknown>; list: Y.Array<string> } {
   const entry = new Y.Map<unknown>(), meta = new Y.Map<unknown>(), list = new Y.Array<string>();
@@ -144,6 +173,62 @@ describe("staleRemovalProblem inside a removed entry", () => {
     expect(staleRemovalProblem(doc, updateOf(stale, (d) => moveBy(d, [x], 10, 0, A)))).toBeNull();
   });
 
+  it.each(MEMBER_CHANGES)("with the writer's base, names %s while the writer was behind, and passes once it has seen it", (change) => {
+    const doc = createCanvasDoc();
+    const t = membership(doc);
+    const stale = clone(doc), base = sv(stale), fit = box(doc, t.g);
+    changeMembers(doc, t, change);
+    expect(box(doc, t.g)).toEqual(fit); // none of the three changes refits G: the removed group's own entry looks as the writer saw it
+    const want = change === "a member added inside the box" ? `artboards/${t.w} has a change this removal did not see`
+      : change === "a member removed" ? "a value this removal deletes was in a node removed here first"
+      : `artboards/${t.x} has a change this removal did not see`;
+    expect(exactRemovalProblem(doc, updateOf(stale, (d) => removeNodesAutonomously(d, [t.g], A, own)), base)).toBe(want);
+    expect(exactRemovalProblem(doc, updateOf(doc, (d) => removeNodesAutonomously(d, [t.g], A, own)), sv(doc))).toBeNull();
+  });
+
+  it("names a group the removal refits that a person locked while the writer was behind", () => {
+    const doc = createCanvasDoc();
+    const { x, z, g } = survivor(doc);
+    const stale = clone(doc), base = sv(stale), fit = box(doc, g);
+    setLocked(doc, [g], true, U); // the box stays; only the lock is new, in an entry the removal writes but does not remove
+    expect(box(doc, g)).toEqual(fit);
+    const update = updateOf(stale, (d) => removeNodesAutonomously(d, [z], A, own));
+    const after = clone(stale);
+    Y.applyUpdate(after, update);
+    expect(box(after, g)).not.toEqual(fit); // the writer, behind, refits G around X alone
+    expect(staleRemovalProblem(doc, update)).toBeNull(); // nothing it deletes was changed here
+    expect(exactRemovalProblem(doc, update, base)).toBe(`sections/${g} has a change this removal did not see`);
+    expect(parentOf(doc, x)).toBe(g);
+  });
+
+  it("names a member a person removed first when the group's box stays the same: the removal would ungroup a node gone here", () => {
+    const doc = createCanvasDoc();
+    // X lies on Y, so removing X leaves G's box as it was: only the writes to X show the removal is stale
+    const x = ops.placeItem(doc, { itemId: "x", itemKind: "image", x: 0, y: 0 }, U);
+    const y = ops.placeItem(doc, { itemId: "y", itemKind: "image", x: 0, y: 0 }, U);
+    const g = groupNodes(doc, [x, y], "G", U);
+    const stale = clone(doc), base = sv(stale), fit = box(doc, g);
+    remove(doc, [x], U);
+    expect(box(doc, g)).toEqual(fit);
+    const update = updateOf(stale, (d) => removeNodesAutonomously(d, [g], A, own));
+    expect(staleRemovalProblem(doc, update)).toBe("a value this removal deletes was in a node removed here first");
+    expect(exactRemovalProblem(doc, update, base)).toBe("a value this removal deletes was in a node removed here first");
+    expect(exactRemovalProblem(doc, updateOf(doc, (d) => removeNodesAutonomously(d, [g], A, own)), sv(doc))).toBeNull();
+  });
+
+  it("asks every removal for its base, and leaves updates that remove nothing alone", () => {
+    const doc = createCanvasDoc();
+    const t = membership(doc);
+    expect(exactRemovalProblem(doc, updateOf(doc, (d) => removeNodesAutonomously(d, [t.g], A, own)), null)).toBe("this removal came without the canvas state it was made on");
+    expect(exactRemovalProblem(doc, updateOf(doc, (d) => moveBy(d, [t.w], 10, 0, A)), null)).toBeNull();
+    // an unrelated change the writer has not seen does not make the removal stale
+    const stale = clone(doc), base = sv(stale);
+    moveBy(doc, [t.w], 10, 0, U);
+    expect(exactRemovalProblem(doc, updateOf(stale, (d) => removeNodesAutonomously(d, [t.g], A, own)), base)).toBeNull();
+    expect(readExactBase(exactBaseMessage(base))).toEqual(base);
+    for (const bad of ["stash_exact_base:", "stash_exact_base:***", "stash_exact_base:/w==", "other:AA=="]) expect(readExactBase(bad)).toBeNull();
+  });
+
   it("keeps the existing names for a whole entry removed first and a moved node", () => {
     const doc = createCanvasDoc();
     const card = addCard(doc, { cardKind: "checklist", title: "Card", x: 0, y: 0 }, U);
@@ -173,7 +258,7 @@ describe("sync server keeps a person's nested change against a stale exact remov
     expect(rows(agent.doc, card)).toEqual([expect.objectContaining({ id: row, done: false })]);
     const before = Y.encodeStateVector(liveDoc(s, name));
 
-    const out = removeNodesAutonomously(agent.doc, [card], A, { ownerAutonomy: true });
+    const out = exactRemove(agent, [card]);
     expect(out.removed).toEqual([card]);
     await pause(300);
     // nothing of the writer's update reached the server: not its deletion, not its clock
@@ -213,7 +298,7 @@ describe("sync server keeps a person's nested change against a stale exact remov
     expect(box(liveDoc(s, name), g)).toEqual(fitted);
     const before = Y.encodeStateVector(liveDoc(s, name));
 
-    const out = removeNodesAutonomously(agent.doc, [z], A, own);
+    const out = exactRemove(agent, [z]);
     expect(out.removed).toEqual([z]);
     expect(box(agent.doc, g)).not.toEqual(fitted);
     await pause(300);
@@ -241,7 +326,7 @@ describe("sync server keeps a person's nested change against a stale exact remov
     removeCardRow(person.doc, card, row, U);
     await until(() => rows(agent.doc, card)?.length === 1 && settled(person.provider), "the row deletion at the writer");
 
-    const out = removeNodesAutonomously(agent.doc, [card], A, { ownerAutonomy: true });
+    const out = exactRemove(agent, [card]);
     expect(out.removed).toEqual([card]);
     await until(() => settled(agent.provider) && getCard(liveDoc(s, name), card) === null, "the removal stored");
     expect(agent.closes).toEqual([]);
@@ -251,5 +336,70 @@ describe("sync server keeps a person's nested change against a stale exact remov
     const server = clone(liveDoc(s, name));
     expect(restoreRemovedNodes(server, out.inverse, A).status).toBe("restored");
     expect(rows(server, card)).toEqual([expect.objectContaining({ id: other, text: "two" })]);
+  });
+
+  it.each(MEMBER_CHANGES)("the writer behind %s is refused with its base, stores nothing, and the person's change stays", async (change) => {
+    const s = await h.start(), canvasId = `member-${change.split(" ")[2]}`, name = canvasDocName("personal", canvasId);
+    const person = await h.synced(s.port, canvasId);
+    const t = membership(person.doc);
+    const agent = await h.synced(s.port, canvasId, { query: EXACT });
+    await until(() => parentOf(agent.doc, t.z) === t.g && settled(person.provider), "the group on both");
+
+    const release = holdIncoming(agent.provider);
+    changeMembers(person.doc, t, change);
+    await until(() => settled(person.provider) && memberKept(liveDoc(s, name), t, change), "the person's change on the server");
+    expect(memberKept(agent.doc, t, change)).toBe(false);
+    const before = sv(liveDoc(s, name));
+
+    const out = exactRemove(agent, [t.g]);
+    expect(out.removed).toEqual([t.g]);
+    await pause(300);
+    expect(sv(liveDoc(s, name))).toEqual(before);
+    release();
+    await until(() => agent.closes.includes(STALE_REMOVAL_REASON), "the refusal at the writer");
+    agent.provider.destroy();
+
+    expect(sv(liveDoc(s, name))).toEqual(before);
+    expect(memberKept(liveDoc(s, name), t, change)).toBe(true);
+    expect(readStoredDoc(s.db, name, (d) => memberKept(d, t, change))).toBe(true);
+    await pause(300);
+    expect(memberKept(person.doc, t, change)).toBe(true);
+  });
+
+  it.each(MEMBER_CHANGES)("a removal made after the writer received %s is stored, and its undo puts the group back", async (change) => {
+    const s = await h.start(), canvasId = `member-fresh-${change.split(" ")[2]}`, name = canvasDocName("personal", canvasId);
+    const person = await h.synced(s.port, canvasId);
+    const t = membership(person.doc);
+    const agent = await h.synced(s.port, canvasId, { query: EXACT });
+    await until(() => parentOf(agent.doc, t.z) === t.g && settled(person.provider), "the group on both");
+    changeMembers(person.doc, t, change);
+    await until(() => settled(person.provider) && memberKept(agent.doc, t, change), "the person's change at the writer");
+
+    const out = exactRemove(agent, [t.g]);
+    expect(out.removed).toEqual([t.g]);
+    await until(() => settled(agent.provider) && box(liveDoc(s, name), t.g) === null, "the removal stored");
+    expect(agent.closes).toEqual([]);
+    const server = clone(liveDoc(s, name));
+    expect(restoreRemovedNodes(server, out.inverse, A).status).toBe("restored");
+    expect(memberKept(server, t, change)).toBe(true);
+  });
+
+  it("refuses an exact removal sent without its base, and stores an exact update that removes nothing", async () => {
+    const s = await h.start(), canvasId = "member-nobase", name = canvasDocName("personal", canvasId);
+    const person = await h.synced(s.port, canvasId);
+    const t = membership(person.doc);
+    const agent = await h.synced(s.port, canvasId, { query: EXACT });
+    await until(() => parentOf(agent.doc, t.z) === t.g && settled(person.provider), "the group on both");
+    moveBy(agent.doc, [t.w], 10, 0, A);
+    await until(() => settled(agent.provider), "the move stored");
+    expect(agent.closes).toEqual([]);
+
+    agent.provider.sendStateless(exactBaseMessage(sv(agent.doc)));
+    moveBy(agent.doc, [t.w], 10, 0, A); // the base counts for this update only
+    removeNodesAutonomously(agent.doc, [t.g], A, own);
+    await until(() => agent.closes.includes(STALE_REMOVAL_REASON), "the refusal at the writer");
+    agent.provider.destroy();
+    expect(box(liveDoc(s, name), t.g)).not.toBeNull();
+    expect(readStoredDoc(s.db, name, (d) => box(d, t.g))).not.toBeNull();
   });
 });
