@@ -25,8 +25,9 @@ const CTX: AgentContext = { surface: "library", selectedNodeIds: [], itemIds: []
 const RUN_HEADER = "x-stash-agent-run";
 const cli = writeScriptedCli(dir);
 let restarted: Restarted | null = null;
-/** Held runs this file started (startHeld), with the journal that names their agent CLI. */
+/** Runs this file started (startHeld, and the tests that start one themselves), with the journal naming their CLI. */
 const held: Array<{ runId: string; journal: string; stream: ReturnType<typeof ndjson> }> = [];
+const hold = (runId: string, stream: ReturnType<typeof ndjson>) => { held.push({ runId, journal: join(journalDir(), `${runId}.jsonl`), stream }); };
 
 // A test that fails part way must not leave its held agent CLI running (the next chat would find the scope busy, and
 // the drained streams would never end): put the crashed process's state back first, then stop what the test started.
@@ -34,7 +35,7 @@ afterEach(async () => { restarted?.restore(); restarted = null; vi.restoreAllMoc
 afterAll(async () => { await stopHeld(); await settleJobs(); rmSync(dir, { recursive: true, force: true }); });
 
 /**
- * Stops each held run this file started that is still going, whether its test passed or not: the run's own shutdown
+ * Stops each run this file started that is still going, whether its test passed or not: the run's own shutdown
  * (it kills its agent CLI's process group and finishes the run, so its scope is free again), then the CLI its journal
  * names if that very process (same recorded identity) is still there, then its stream is drained, for at most 5 s.
  */
@@ -69,7 +70,7 @@ async function startHeld(message: string, conversationId?: string) {
   expect(res.status).toBe(200);
   const stream = ndjson(res);
   const start = (await stream.until((e) => e.type === "start")) as Extract<ChatEvent, { type: "start" }>;
-  held.push({ runId: start.runId, journal: join(journalDir(), `${start.runId}.jsonl`), stream });
+  hold(start.runId, stream);
   return { stream, runId: start.runId, conversationId: start.conversationId };
 }
 async function turn(message: string, conversationId?: string) {
@@ -190,6 +191,7 @@ describe("interrupted agent runs are recovered on restart", () => {
     process.env.STASH_CLAUDE_BIN = cli;
     const res = await chat.POST(post("/api/agent/chat", { scope: LIB, message: scripted("save it", { answer: "Saved." }), context: CTX }));
     const stream = ndjson(res), start = (await stream.until((e) => e.type === "start")) as Extract<ChatEvent, { type: "start" }>;
+    hold(start.runId, stream);
     expect(recordRunChange(start.runId, { action: "create_board", boardId: "b_late" }, "Created board \"Late\"")).toBe(true);
     const events = await stream.rest();
     expect([events.at(-1)?.type, events.some((e) => e.type === "receipt"), recordSpy.mock.calls.length]).toEqual(["done", false, 1]);
@@ -210,6 +212,7 @@ describe("interrupted agent runs are recovered on restart", () => {
     process.env.STASH_CLAUDE_BIN = cli;
     const res = await chat.POST(post("/api/agent/chat", { scope: LIB, message: scripted("do it", { answer: "Did it." }), context: CTX }));
     const stream = ndjson(res), start = (await stream.until((e) => e.type === "start")) as Extract<ChatEvent, { type: "start" }>;
+    hold(start.runId, stream);
     recordRunChange(start.runId, { action: "create_board", boardId: "b_ok" }, "Created board \"Ok\"");
     // A write whose transaction rolled back without taking its change back: its commit mark rolled back too.
     expect(() => getStore(scope()).transaction(() => {
