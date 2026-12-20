@@ -157,6 +157,17 @@ export type StoreChangeAction = z.infer<typeof StoreChangeActionSchema>;
 export const DeletedCanvasSchema = z.strictObject({ canvasId: rowId, deletedAt: stamp.min(1), restores: z.number().int().nonnegative().optional() });
 export type DeletedCanvas = z.infer<typeof DeletedCanvasSchema>;
 
+/**
+ * The arrival record (the workspace's change number when it arrived in its kit or on its canvas) that a kit member or
+ * canvas pick undo puts back had when the change began; `afterSeq` null when it had none.
+ */
+const arrivalSeq = z.number().int().nonnegative().nullable();
+export const RowArrivalSchema = z.discriminatedUnion("entity", [
+  z.strictObject({ entity: z.literal("membership"), kitId: rowId, itemId: rowId, part: nullableText, afterSeq: arrivalSeq }),
+  z.strictObject({ entity: z.literal("pick"), canvasId: rowId, itemId: rowId, part: nullableText, afterSeq: arrivalSeq }),
+]);
+export type RowArrival = z.infer<typeof RowArrivalSchema>;
+
 /** Id of the durable media hold a change takes on the uploads its rows reference (`mh_` + 32 hex). */
 export const MediaHoldIdSchema = z.string().regex(/^mh_[0-9a-f]{32}$/);
 
@@ -175,19 +186,24 @@ export const MediaHoldIdSchema = z.string().regex(/^mh_[0-9a-f]{32}$/);
  * committed (a save, cover or kit membership already pointing at a deleted item). Undo puts those references back
  * as they were instead of refusing them as gone.
  *
- * `missingBoards` lists user boards (`b_` + 32 hex) that item rows undo would put back list in their `boards` while
- * those boards did not exist when the change committed. Undo puts such a list back as it was, and refuses one that
- * names a board deleted since.
+ * `missingBoards` lists boards that item rows undo would put back list in their `boards` while neither the store nor
+ * the library held them when the change committed. Undo puts such a list back as it was, and refuses one that adds
+ * back a board deleted since (whatever its id looks like); a board the item lists now as well is left as it is.
  *
  * `seq` numbers the change among its workspace's changes (a counter the store keeps, so it orders changes made in
- * the same millisecond too). Undo uses it to tell which saves and kit members arrived since, and which of its own
- * earlier order-key moves came after this change.
+ * the same millisecond too). Undo uses it to tell which saves, kit members and canvas picks arrived since, and which
+ * of its own earlier order-key moves (a pick's `ord` too) came after this change.
  *
  * `deletedCanvases` is present when undo would put canvas picks back: the canvases of those picks that were already
  * soft-deleted when the change committed, each with its deletion stamp and restore count (empty when none was). Undo
  * puts a pick back on a deleted canvas only when it is still that same deletion (same stamp, no restore since); a
  * canvas deleted since, even in the same millisecond, is refused. A change without it (recorded earlier) falls back to
  * comparing the deletion time with `at`.
+ *
+ * `arrivals` lists, for kit members and canvas picks undo would put back as they were (a row the change removed, or a
+ * pick it removed and added again), the arrival record each had when the change began. Undo gives those rows that
+ * record again (none for null), so a row whose key was added again since, and undone, does not read as newer than
+ * the rows put back with it. A change without it leaves the records as they are.
  */
 export const StoreAgentChangeSchema = z.strictObject({
   v: z.literal(AGENT_CHANGE_VERSION),
@@ -201,6 +217,7 @@ export const StoreAgentChangeSchema = z.strictObject({
   missingBoards: z.array(z.string().min(1).max(256)).max(AGENT_CHANGE_ROWS_MAX * 2).optional(),
   seq: z.number().int().positive().optional(),
   deletedCanvases: z.array(DeletedCanvasSchema).max(AGENT_CHANGE_ROWS_MAX).optional(),
+  arrivals: z.array(RowArrivalSchema).max(AGENT_CHANGE_ROWS_MAX * 2).optional(),
 });
 export type StoreAgentChange = z.infer<typeof StoreAgentChangeSchema>;
 

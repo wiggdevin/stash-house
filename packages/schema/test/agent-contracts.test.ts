@@ -47,10 +47,26 @@ describe("AgentChange v2 contract", () => {
     }
   });
 
-  it("carries the user boards item rows listed while those boards were already gone", () => {
-    const change = { v: 2, kind: "store", action: "delete_item", rows: emptyRowDiffSet(), missingBoards: [`b_${"0".repeat(32)}`] };
+  it("carries the boards item rows listed while those boards were already gone, whatever their ids look like", () => {
+    const change = { v: 2, kind: "store", action: "delete_item", rows: emptyRowDiffSet(), missingBoards: [`b_${"0".repeat(32)}`, "b_custom_123"] };
     expect(parseAgentChange(change)).toEqual({ version: 2, change });
     for (const missingBoards of [[""], "b_1", [1], [null]]) expect(parseAgentChange({ ...change, missingBoards }).version).toBe("invalid");
+  });
+
+  it("carries the arrival records of the kit members and picks undo would put back, null for none", () => {
+    const arrivals = [
+      { entity: "membership", kitId: "u_kit", itemId: "u_a", part: null, afterSeq: 0 },
+      { entity: "pick", canvasId: "cv1", itemId: "u_a", part: "palette", afterSeq: 4 },
+      { entity: "pick", canvasId: "cv1", itemId: "u_b", part: null, afterSeq: null },
+    ];
+    const change = { v: 2, kind: "store", action: "update_picks", rows: emptyRowDiffSet(), arrivals };
+    expect(parseAgentChange(change)).toEqual({ version: 2, change });
+    for (const bad of [
+      { entity: "save", id: "s_1", afterSeq: 0 }, { entity: "pick", canvasId: "cv1", itemId: "u_a", part: null, afterSeq: -1 },
+      { entity: "pick", canvasId: "cv1", itemId: "u_a", part: null, afterSeq: 1.5 }, { entity: "pick", canvasId: "cv1", itemId: "u_a", part: null },
+      { entity: "pick", kitId: "u_kit", itemId: "u_a", part: null, afterSeq: 0 }, { entity: "membership", kitId: "u_kit", itemId: "", part: null, afterSeq: 0 },
+      { entity: "pick", canvasId: "cv1", itemId: "u_a", part: null, afterSeq: 0, extra: 1 },
+    ]) expect(parseAgentChange({ ...change, arrivals: [bad] }).version).toBe("invalid");
   });
 
   it("refuses typed envelopes of any other version, or with none, before they could reach a legacy undo path", () => {

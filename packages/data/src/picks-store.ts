@@ -1,5 +1,5 @@
 import { PICKS_MAX, PickRecordSchema, type PickRecord } from "@stash/schema";
-import { noteArrivals } from "./order-history";
+import { forgetOrderHistory, noteArrivals } from "./order-history";
 import type { Store } from "./store";
 import { nowIso } from "./util";
 
@@ -137,6 +137,7 @@ export class PickStore {
     this.store.ensureAgentFirstTables();
     this.store.transaction(() => {
       const existing = this.list(canvasId);
+      const was = new Map(existing.map((p) => [`${p.itemId}\u0000${normPart(p.part)}`, p.ord])), moved: string[] = [];
       const stmt = this.store.prepare(
         "UPDATE canvas_picks SET ord = ? WHERE workspace_id = :workspace AND canvas_id = ? AND item_id = ? AND part = ?",
       );
@@ -147,13 +148,16 @@ export class PickStore {
         if (seen.has(key)) continue;
         seen.add(key);
         const res = stmt.run(idx, canvasId, item.itemId, normPart(item.part));
-        if (Number(res.changes) > 0) idx++;
+        if (Number(res.changes) > 0) { if (was.get(key) !== idx) moved.push(key); idx++; }
       }
       for (const p of existing) {
         const key = `${p.itemId}\u0000${normPart(p.part)}`;
         if (seen.has(key)) continue;
+        if (p.ord !== idx) moved.push(key);
         stmt.run(idx++, canvasId, p.itemId, normPart(p.part));
       }
+      // A person's reorder ends the key-move history undo keeps for the picks it moved (an agent's keeps it; order-history.ts).
+      forgetOrderHistory(this.store, "pick", moved.map((key) => `${canvasId}\u0000${key}`));
     });
     return this.list(canvasId);
   }
