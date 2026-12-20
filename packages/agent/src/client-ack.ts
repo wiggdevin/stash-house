@@ -2,7 +2,7 @@
  * Reading the browser's acknowledgement of a UI command (POST /agent/client-command).
  * Success is `{ ok: true, commandId, result?, revision? }`. Every failure is `{ ok: false, commandId, error, status, reason }`:
  * status "rejected" (nothing reached the browser), "cancelled" (the run ended), "timeout" (no ack in time; the change may
- * still land), "stale" (a newer command replaced it) or "failed" (the browser refused it or could not verify it).
+ * still land), "stale" (a newer command or the person's own navigation replaced it) or "failed" (the browser refused it or could not verify it).
  * A failure without a status comes from an older server and counts as "failed". Anything but `ok === true` is a failure.
  */
 export type ClientAckStatus = "rejected" | "cancelled" | "timeout" | "stale" | "failed";
@@ -16,7 +16,7 @@ const HINTS: Readonly<Record<ClientAckStatus, string>> = {
   rejected: "Nothing reached the browser.",
   cancelled: "The run ended before the browser answered.",
   timeout: "The browser did not answer in time and may still apply it later; check the page before you send it again.",
-  stale: "A newer UI command replaced it before it was confirmed.",
+  stale: "A newer UI command or the person's own navigation replaced it before it was confirmed; check the page before you send it again.",
   failed: "The browser did not apply it or could not confirm it.",
 };
 
