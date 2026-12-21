@@ -30,3 +30,6 @@ tools/agent-connect/dist/
 # Keep local databases, uploads and retained snapshots private.
 /data/
 /data-wave2-retained-*/
+
+# Speed-bench output holds library data and response bodies.
+scripts/speed-bench/results/
