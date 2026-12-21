@@ -16,6 +16,8 @@ import { WORLD_LIMIT } from "./canvas";
 import { ConversationRefSchema, PickedRefsSchema } from "./agent-refs";
 import { CARD_KINDS, CARD_LIMITS, CARD_ROWS_STORED_MAX, CardRowIdSchema } from "./canvas-card";
 import { GROUP_NAME_MAX, ReferenceNoteSchema, ReferenceRoleSchema } from "./reference";
+import { ResearchEventPayloadSchema, sanitizeResearchPayload } from "./agent-research";
+import { ClientCommandOriginSchema } from "./agent-bridge";
 import { GenCanvasTargetSchema, GenEstimateRequestSchema, GenEstimateSchema, GenJobSchema, GenSourceSchema, GEN_OPTION_MAX, GEN_PROMPT_MAX, GEN_SIDE_MAX, GEN_SIDE_MIN } from "./generation";
 
 const AgentProviderSchema = z.enum(["claude", "gpt", "gemini"]);
@@ -275,6 +277,16 @@ export const ChatEventSchema = z.discriminatedUnion("type", [
     type: z.literal("tool_result"), callId: z.string(), name: AgentToolNameSchema, ok: z.boolean(),
     summary: z.string(), error: z.string().nullable(),
     items: z.array(ToolResultItemSchema).max(TOOL_RESULT_ITEMS_MAX).optional(), motionRender: MotionRenderRefSchema.optional(),
+    /**
+     * Structured results of a successful research_web call (writers: ResearchToolPayloadSchema). Tolerant on read: a
+     * malformed payload parses as absent, and so does one on any other result (a failed call, another tool), live
+     * exactly as on replay (readStoredEvents).
+     */
+    research: ResearchEventPayloadSchema,
+  }).transform((e) => {
+    if (e.research === undefined || (e.name === "research_web" && e.ok)) return e;
+    const { research: _dropped, ...rest } = e;
+    return rest as typeof e;
   }),
   z.object({ type: z.literal("estimate"), callId: z.string(), estimate: GenEstimateSchema, request: GenEstimateRequestSchema.optional(), frameRequest: GenEstimateRequestSchema.optional() }),
   z.object({ type: z.literal("generation"), job: GenJobSchema }),
@@ -287,7 +299,12 @@ export const ChatEventSchema = z.discriminatedUnion("type", [
     reason: z.enum(["idle", "ceiling"]).optional(),
   }),
   z.object({ type: z.literal("tool_other"), callId: z.string(), name: z.string().min(1).max(64), phase: z.enum(["call", "result"]), ok: z.boolean().optional(), summary: str(200).optional() }),
-  z.strictObject({ type: z.literal("client_command"), commandId: z.string(), command: ClientCommandSchema }),
+  // origin, issuedAt and expiresInMs are optional so events stored before them still parse; a tab refuses a command
+  // past issuedAt + expiresInMs, or one whose origin is not the workspace (and canvas) it shows.
+  z.strictObject({
+    type: z.literal("client_command"), commandId: z.string(), command: ClientCommandSchema,
+    origin: ClientCommandOriginSchema.optional(), expiresInMs: z.number().int().min(1).max(120_000).optional(), issuedAt: z.iso.datetime().optional(),
+  }),
   z.strictObject({ type: z.literal("receipt"), receiptId: z.string(), summary: z.string(), undoable: z.boolean(), changeCount: z.number().int().nonnegative() }),
 ]);
 export type ChatEvent = z.infer<typeof ChatEventSchema>;
@@ -306,6 +323,13 @@ export function readStoredEvents(raw: unknown): ChatEvent[] {
         type: "tool_other", callId: e.callId, name: e.name.slice(0, 64),
         ...(e.type === "tool_call" ? { phase: "call" } : { phase: "result", ok: e.ok, summary: e.summary.slice(0, 200) }),
       });
+    }
+    if (o && o.type === "tool_result" && "research" in o) {
+      // Stored research is replayed best effort: invalid rows are dropped, and a payload that cannot ride is removed,
+      // so one bad row never makes a whole conversation unreadable.
+      const { research, ...rest } = o;
+      const payload = o.name === "research_web" && o.ok === true ? sanitizeResearchPayload(research) : null;
+      return ChatEventSchema.parse(payload ? { ...rest, research: payload } : rest);
     }
     return ChatEventSchema.parse(item);
   });

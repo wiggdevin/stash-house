@@ -6,9 +6,10 @@ import {
   VIEW_KEY_PATTERN, WORLD_LIMIT, cardSize, isCardRowKey, isNativeNodeType,
   type CanvasItemNode, type GenPanelState, type ItemKind, type LivePanelNode,
 } from "@stash/schema";
+import { RESTORE_BASIS_KEY, restoreBasis } from "./exact-writes.ts";
 import { slotNodeId, uuidv7 } from "./ids.ts";
 import { BEHAVIOUR, type ItemNode, type Section } from "./schema.ts";
-import { arts, clampWorld, containerLockProblem, groupAbove, parentIndex, refitAutoInPlace, refitGroupsOf, secs } from "./group-bounds.ts";
+import { arts, clampWorld, containerLockProblem, groupAbove, parentIndex, refitAfterStep, refitAutoInPlace, refitGroupsOf, secs } from "./group-bounds.ts";
 
 export type Origin = string | object | null;
 export type OpOrigin = "local-user" | "server" | `agent:${string}`;
@@ -67,6 +68,16 @@ function writeParent(doc: Y.Doc, id: string, parentId: string | null): void {
   m.set("type", m.get("type")); m.set("parentId", parentId);
   if (m.get("orderIndex") !== undefined) m.set("orderIndex", m.get("orderIndex"));
 }
+/**
+ * Set a node's parentId with its type, the membership pair applyMembership also writes, so a concurrent membership
+ * change still resolves to one peer's whole membership. Unlike writeParent it leaves orderIndex alone, so a peer's
+ * concurrent reorder survives: for a node leaving a group that is deleted, or joining one, where its order is not part
+ * of the change.
+ */
+function writeMembership(doc: Y.Doc, id: string, parentId: string | null): void {
+  const m = arts(doc).get(id)!;
+  m.set("type", m.get("type")); m.set("parentId", parentId);
+}
 const orderTarget = (where: "front" | "back" | "forward" | "backward", i: number, len: number) =>
   where === "front" ? len : where === "back" ? 0 : where === "forward" ? Math.min(i + 1, len) : Math.max(i - 1, 0);
 export function applyOrder(
@@ -85,7 +96,7 @@ export function applyOrder(
     touch(doc);
   });
 }
-export const docInternals = { tx, patch, patchTouch, stamp, get, put, values, touch, byOrder, listByType, basePlaced, writeParent, orderTarget, applyOrder };
+export const docInternals = { tx, patch, patchTouch, stamp, get, put, values, touch, byOrder, listByType, basePlaced, writeParent, writeMembership, orderTarget, applyOrder, placeItemAs };
 export function nextOrderIndex(doc: Y.Doc): string {
   const keys = [...values<Entity>(doc, "artboards"), ...values<Entity>(doc, "sections")].map((e) => e.orderIndex as string).filter(Boolean).sort();
   return generateKeyBetween(keys.at(-1) ?? null, null);
@@ -147,6 +158,12 @@ function itemNode(doc: Y.Doc, id: string): ItemNode {
 }
 export const partsOf = (doc: Y.Doc, id: string): ItemNode[] =>
   values<ItemNode>(doc, "artboards").filter((n) => n.type === "item" && n.parentId === id && n.part != null && !n.detachedFrom).sort(byOrder);
+/** Every part attached to an item and, level by level, the parts attached to those parts (a part can hold parts of its own item). */
+export function attachedPartIds(doc: Y.Doc, id: string): string[] {
+  const out: string[] = [], seen = new Set([id]), queue = [id];
+  while (queue.length) for (const p of partsOf(doc, queue.shift()!)) if (!seen.has(p.id)) { seen.add(p.id); out.push(p.id); queue.push(p.id); }
+  return out;
+}
 export const FRAME_DUPLICATE_GAP = 80;
 const isNative = (n: Record<string, unknown> | undefined) => !!n && isNativeNodeType(n.type);
 export const isSitePageView = (frame: { readonly makeType?: unknown; readonly sitePage?: unknown; readonly [k: string]: unknown } | null | undefined): boolean =>
@@ -356,23 +373,33 @@ const patchFlag = (doc: Y.Doc, ids: string[], fields: Record<string, boolean>, o
   tx(doc, origin, () => { for (const id of ids) patch(doc, nodeMap(doc, id), id, fields); touch(doc); });
 export const setVisible = (doc: Y.Doc, ids: string[], visible: boolean, origin: OpOrigin): void => patchFlag(doc, ids, { visible }, origin);
 export const setLocked = (doc: Y.Doc, ids: string[], locked: boolean, origin: OpOrigin): void => patchFlag(doc, ids, { locked }, origin);
-export const lockedPartOf = (doc: Y.Doc, id: string): ItemNode | null =>
-  get<ItemNode>(doc, "artboards", id)?.type === "item" ? (partsOf(doc, id).find((p) => p.locked) ?? null) : null;
+/** The first locked part attached to an item, at any depth (see attachedPartIds), or null. */
+export const lockedPartOf = (doc: Y.Doc, id: string): ItemNode | null => {
+  if (get<ItemNode>(doc, "artboards", id)?.type !== "item") return null;
+  for (const p of attachedPartIds(doc, id)) { const n = get<ItemNode>(doc, "artboards", p); if (n?.locked) return n; }
+  return null;
+};
+/** What remove() deletes along with a node: an item's attached parts at any depth and a frame's layers. A group only lets its members go. */
+export const removalCascade = (doc: Y.Doc, id: string): string[] =>
+  secs(doc).has(id) || !arts(doc).has(id) ? [] : [...attachedPartIds(doc, id), ...(isMakerParent(doc, id) ? frameChildIds(doc, id) : [])];
 export function remove(doc: Y.Doc, ids: string[], origin: OpOrigin): void {
   tx(doc, origin, () => {
     const left = new Set(ids.map((id) => groupAbove(doc, id)).filter((g): g is string => g !== null));
+    // Every decision is made on the canvas as it was before this call, so the order of `ids` never changes what
+    // goes: a listed part whose item comes first in the list still takes the parts attached to it.
+    const groups = new Set<string>(), drop = new Set<string>();
     for (const id of ids) {
       if (get<Json>(doc, "artboards", id)?.locked === true || get<Json>(doc, "sections", id)?.locked === true || lockedPartOf(doc, id)) continue;
-      if (secs(doc).has(id)) {
-        secs(doc).delete(id);
-        for (const a of values<Entity>(doc, "artboards").filter((a) => a.parentId === id)) writeParent(doc, a.id, null);
-        continue;
-      }
+      if (secs(doc).has(id)) { groups.add(id); continue; }
       if (!arts(doc).has(id)) continue;
-      for (const p of partsOf(doc, id)) arts(doc).delete(p.id);
-      if (isMakerParent(doc, id)) for (const c of frameChildIds(doc, id)) arts(doc).delete(c);
-      arts(doc).delete(id);
+      for (const c of removalCascade(doc, id)) drop.add(c);
+      drop.add(id);
     }
+    for (const g of groups) {
+      secs(doc).delete(g);
+      for (const a of values<Entity>(doc, "artboards").filter((a) => a.parentId === g && !drop.has(a.id))) writeMembership(doc, a.id, null);
+    }
+    for (const id of drop) arts(doc).delete(id);
     refitAutoInPlace(doc, [...left].filter((g) => secs(doc).has(g)));
     touch(doc);
   });
@@ -605,8 +632,9 @@ export function findFreeCentre(doc: Y.Doc, o: { near: { x: number; y: number }; 
 }
 const freeInput = (doc: Y.Doc, input: PlaceItemInput, gap: number) => ({ ...input, ...findFreeCentre(doc, { near: { x: input.x, y: input.y }, ...placedSize(input), gap }) });
 export const placeItemFree = (doc: Y.Doc, input: PlaceItemInput, origin: OpOrigin, gap = PLACEMENT_GAP): string => placeItem(doc, freeInput(doc, input, gap), origin);
+export const PLACE_ONCE_ID = /^[A-Za-z0-9_:-]{1,100}$/;
 export function placeItemOnce(doc: Y.Doc, id: string, input: PlaceItemInput, origin: OpOrigin, gap = PLACEMENT_GAP): { id: string; written: boolean } {
-  if (!/^[A-Za-z0-9_:-]{1,100}$/.test(id)) throw new Error(`placeItemOnce: bad node id ${JSON.stringify(id)}`);
+  if (!PLACE_ONCE_ID.test(id)) throw new Error(`placeItemOnce: bad node id ${JSON.stringify(id)}`);
   return tx(doc, origin, () => (hasNode(doc, id) ? { id, written: false } : (placeItemAs(doc, id, freeInput(doc, input, gap), origin), { id, written: true })));
 }
 export const hasNode = (doc: Y.Doc, id: string): boolean => arts(doc).has(id) || secs(doc).has(id);
@@ -623,6 +651,38 @@ export function createUndoManager(doc: Y.Doc, origin: OpOrigin = LOCAL): Y.UndoM
   doc.on("afterTransaction", onTx); um.on("stack-item-added", onAdded as never);
   const destroy = um.destroy.bind(um);
   um.destroy = () => { doc.off("afterTransaction", onTx); um.off("stack-item-added", onAdded as never); destroy(); };
+  // A Yjs Undo or Redo writes no canvas meta, so nothing it writes points at what this peer received since its own last
+  // write. Each step first names the state it is taken on (RESTORE_BASIS_KEY), so the sync server counts what the person
+  // saw, such as a size another person set, as seen. Its own transaction, outside the manager's scope: the server reads a
+  // named state as held for every later message of the connection, and the step itself runs in a transaction of Yjs's.
+  const nameState = () => doc.transact(() => root(doc, "meta").set(RESTORE_BASIS_KEY, restoreBasis(doc)), origin);
+  // Review of e44987f: a step that moves a member refits its group (refitAfterStep), so the size an Undo or Redo leaves is
+  // the one a move leaves. The refit goes in the step's own transaction, so it is part of the one update the step sends
+  // and of the step Redo or Undo takes back. Yjs's step joins this transaction; Yjs reads which stack the step goes on
+  // (undoing, redoing) and the step it came from (currStackItem, read by the stack-item-added handlers that carry a
+  // step's records) when the transaction ends, so both are set again for that; "stack-item-popped" is sent after it, as
+  // Yjs sends it, with every type the step and its refit changed.
+  type Step = ReturnType<Y.UndoManager["undo"]>;
+  type Internals = { currStackItem: Step; undoing: boolean; redoing: boolean; emit: (name: string, args: unknown[]) => void };
+  const internals = um as unknown as Internals;
+  const step = (run: () => Step, flag: "undoing" | "redoing"): Step => {
+    const emit = internals.emit, held: { popped: unknown[] | null; res: Step } = { popped: null, res: null };
+    internals.emit = (name, args) => { if (name === "stack-item-popped") held.popped = args; else emit.call(um, name, args); };
+    try {
+      doc.transact((tr) => {
+        held.res = run();
+        if (!held.res) return;
+        internals.currStackItem = held.res;
+        internals[flag] = true;
+        refitAfterStep(doc, tr);
+      }, um);
+    } finally { internals.emit = emit; internals[flag] = false; internals.currStackItem = null; }
+    if (held.popped) emit.call(um, "stack-item-popped", held.popped);
+    return held.res;
+  };
+  const undo = um.undo.bind(um), redo = um.redo.bind(um);
+  um.undo = () => { if (um.canUndo()) nameState(); return step(undo, "undoing"); };
+  um.redo = () => { if (um.canRedo()) nameState(); return step(redo, "redoing"); };
   return um;
 }
 function cloneJsonRecord(value: unknown, what: string): Record<string, unknown> {

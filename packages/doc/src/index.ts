@@ -8,6 +8,12 @@ export { slotNodeId, uuidv7 } from "./ids.ts";
 export * from "./slot-plan.ts";
 export * from "./document.ts";
 export * from "./agent-ops.ts";
+export {
+  NODE_REMOVAL_INVERSE_KIND, NODE_REMOVAL_INVERSE_VERSION, nodeRemovalInverseProblem, parseNodeRemovalInverse,
+  previewRestoreRemovedNodes, restoreRemovedNodes,
+  type NodeRemovalInverse, type NodeRestoreConflict, type NodeRestoreConflictCode, type RemovalContainer, type RemovalGroup,
+  type RemovalUnparented, type RemovedNode, type RestoreRemovedNodesOptions, type RestoreRemovedNodesPreview, type RestoreRemovedNodesResult,
+} from "./removal-inverse.ts";
 export * from "./scope.ts";
 export * from "./validate.ts";
 export * from "./maker-ops.ts";
@@ -16,6 +22,7 @@ export * from "./frame-still.ts";
 export * from "./membership.ts";
 export * from "./group-ops.ts";
 export * from "./names.ts";
+export * from "./exact-writes.ts";
 
 export interface Viewport { x: number; y: number; zoom: number }
 export function createCanvasDoc(): Y.Doc {

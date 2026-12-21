@@ -9,7 +9,7 @@ import { call as makerCall } from "../src/maker/http";
 import { toolsForScope } from "../src/mcp-main";
 import { CanvasPeerManager, type CanvasHandle } from "../src/peer-manager";
 import { TOOL_DESCRIPTIONS, TOOL_HANDLERS } from "../src/tools";
-import { BASE_ENV, callMcpTool, makeTestCtx, NOW, parseUntrusted } from "./helpers";
+import { BASE_ENV, callMcpTool, makeTestCtx, NOW, parseUntrusted, UNDO_RECORD_ROUTES } from "./helpers";
 
 const H = TOOL_HANDLERS;
 
@@ -94,7 +94,9 @@ describe("Stage 2 Lane 2A: config, error cap, CanvasPeerManager, autonomy & upgr
     expect(outRem.refused).toEqual([humanA]);
 
     // Owner-autonomous chat agent can edit and remove unlocked human nodes, while locked nodes remain refused
-    const autoCtx = makeTestCtx({ canvas: doc, ownerAutonomy: true }).ctx;
+    // the removal's undo is checked against the library item of the node it removes
+    const libraryA = { "GET /items/a": () => [200, { item: { id: "a", kind: "image", title: "A", cover: null } }] as [number, unknown] };
+    const autoCtx = makeTestCtx({ canvas: doc, ownerAutonomy: true, routes: { ...UNDO_RECORD_ROUTES, ...libraryA } }).ctx;
     await H.move_nodes(autoCtx, { nodeIds: [humanA], dx: 50, dy: 25 });
     expect(get<{ left: number }>(doc, "artboards", humanA)?.left).toBe(50);
 

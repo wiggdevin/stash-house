@@ -194,6 +194,9 @@ describe("telemetry routes, Connect/stdio reporting, redaction & retention", () 
     expect(iso.report(uRun.id, report)).toBeNull();
     iso.finish(uRun.id, "ceiling");
     expect([iso.latest("test"), iso.list({ kind: "unreported", limit: 10 }).length, telemetry("another").latest("test")]).toEqual([expect.objectContaining({ state: "killed", reason: "ceiling" }), 0, null]);
+    // A run that recovery ends after a restart counts as cut off, not as an error or an unknown state.
+    const restarted = telemetry("restarted"); restarted.start({ ...uRun, id: "restarted-run" }); restarted.finish("restarted-run", "server_restart");
+    expect(restarted.latest("test")).toMatchObject({ state: "killed", reason: "server_restart", endedAt: expect.any(String) });
 
     const ret = telemetry("retention");
     for (let i = 0; i <= 2000; i++) { ret.start({ id: "sample-" + i, conversationId: "thread-" + i, door: "chat", model: "fixture", driver: "fake", scope: "library" }); if (!i) ret.report("sample-0", report); }

@@ -98,7 +98,17 @@ cd "$root"
 echo "check: typecheck"
 pnpm -r typecheck
 echo "check: test"
-pnpm -r test
+# The sync test fixture leases six fixed ports (5540-5545, apps/sync/test/fixture.ts). apps/web, apps/sync and
+# packages/agent all start it, so in parallel they race for those ports and a suite fails with "isolated test ports
+# unavailable". The other packages run in parallel first; those three run one after another.
+port_packages=(@stash/agent @stash/web @stash/sync)
+others=()
+for p in "${port_packages[@]}"; do others+=(--filter "!$p"); done
+pnpm -r "${others[@]}" test
+for p in "${port_packages[@]}"; do
+  echo "check: test $p"
+  pnpm --filter "$p" test
+done
 
 if command -v gitleaks >/dev/null 2>&1; then
   # Scan a copy of the tracked files only: the checkout also holds data/, capture/ and .tmp/ (never read them).

@@ -7,7 +7,7 @@ import { APP_MAKER_TOOL_INPUTS, MOTION_MAKER_TOOL_INPUTS, SITE_REVIEW_VIEWS, STO
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { MAX_VIEW_CALLS, TOOL_HANDLERS as H, type ToolContext } from "../src/tools";
-import { MAKE_D as MAKE, makeTestCtx, parseUntrusted as parse, siteState as mkSiteState, siteVersion, TINY_JPEG as JPEG, withMcpClient, type ApiCall, type RouteFn } from "./helpers";
+import { MAKE_D as MAKE, makeTestCtx, parseUntrusted as parse, siteState as mkSiteState, siteVersion, TINY_JPEG as JPEG, UNDO_RECORD_ROUTES, withMcpClient, type ApiCall, type RouteFn } from "./helpers";
 
 const ME = "agent:chat" as const;
 const makeRow = (c: ApiCall) => ({ id: MAKE, canvasId: "main", frameId: c.body.frameId, makeType: c.body.makeType, title: c.body.title, status: "draft", itemId: null, rev: 0, outputs: [], madeFrom: [], spec: null, createdAt: "t", updatedAt: "t" });
@@ -34,8 +34,8 @@ describe("maker node budget refunds & rollback sync", () => {
     expect([listFrames(a2.doc), nodesUsed(a2.ctx)]).toEqual([[], 0]);
 
     let flushes = 0;
-    const aFlush = ctxFor({ "POST /makes": (c) => [201, { make: makeRow(c) }], [`DELETE /makes/${MAKE}`]: () => [200, { deleted: MAKE }] }, { flush: () => (++flushes, syncDown()) });
-    await expect(H.make_app_screens(aFlush.ctx, APP_MAKER_TOOL_INPUTS.make_app_screens.parse({ title: "Flow", presetId: "app-iphone", screens: [{ name: "A" }, { name: "B" }] }) as never)).rejects.toThrow(/sync down/);
+    const aFlush = ctxFor({ "POST /makes": (c) => [201, { make: makeRow(c) }] }, { flush: () => (++flushes, syncDown()) });
+    await expect(H.make_app_screens(aFlush.ctx, APP_MAKER_TOOL_INPUTS.make_app_screens.parse({ title: "Flow", presetId: "app-iphone", screens: [{ name: "A" }, { name: "B" }] }) as never)).rejects.toThrow(new RegExp(`^The app screens could not be made\\. Cleanup was not complete: nodes \\S+, \\S+ may still be on the canvas: the sync server did not confirm their removal; make ${MAKE} was left behind: the sync server did not confirm the cleanup, so a frame may still link it\\.$`));
     expect(flushes).toBe(2);
     expect(nodesUsed(aFlush.ctx)).toBeGreaterThan(0);
     expect(deletes(aFlush.calls)).toEqual([]);
@@ -67,41 +67,65 @@ describe("maker node budget refunds & rollback sync", () => {
     await expect(H.make_clip(c2.ctx, clipIn)).rejects.toThrow(/clip changed/);
     expect(nodesUsed(c2.ctx)).toBe(0);
 
-    const cFlush = ctxFor({ "GET /items/lib-1": () => [200, { item: imageItem }], "POST /makes": (c) => [201, { make: makeRow(c) }], [`PUT /makes/${MAKE}/clip`]: () => [409, { error: "the clip changed" }], [`DELETE /makes/${MAKE}`]: () => [200, { deleted: MAKE }] }, { flush: syncDown });
-    await expect(H.make_clip(cFlush.ctx, clipIn)).rejects.toThrow(/clip changed/);
+    const cFlush = ctxFor({ "GET /items/lib-1": () => [200, { item: imageItem }], "POST /makes": (c) => [201, { make: makeRow(c) }], [`PUT /makes/${MAKE}/clip`]: () => [409, { error: "the clip changed" }] }, { flush: syncDown });
+    await expect(H.make_clip(cFlush.ctx, clipIn)).rejects.toThrow(new RegExp(`^the clip changed\\. Cleanup was not complete: frame \\S+ may still be on the canvas: the sync server did not confirm its removal; make ${MAKE} was left behind: the sync server did not confirm the cleanup, so a frame may still link it\\.$`));
     expect([nodesUsed(cFlush.ctx), deletes(cFlush.calls)]).toEqual([2, []]);
+  });
+
+  it("make_brand_kit names a frame it could not take back that links no make as left on the canvas, never as linking the make", async () => {
+    // the person locks the new frame while the web API makes the make
+    let lockDoc!: Y.Doc;
+    const lockFrame = () => setLocked(lockDoc, listFrames(lockDoc).map((f) => f.id), true, "local-user");
+    const c = ctxFor({ "POST /makes": (x) => (lockFrame(), [201, { make: makeRow(x) }]) });
+    lockDoc = c.doc;
+    // then the canvas cannot be read before the call links its make, so the frame links none
+    let reads = 0;
+    c.ctx.latest = async () => { if (++reads === 2) throw new Error("the sync did not answer"); };
+    const err = await H.make_brand_kit(c.ctx, { name: "Ember" } as never).then(() => null, (e: Error) => e);
+    const frameId = listFrames(lockDoc)[0]!.id;
+    expect(getFrame(lockDoc, frameId)?.makeId ?? null).toBeNull();
+    expect(err?.message).toBe(`tool failed. Cleanup was not complete: frame ${frameId} was left on the canvas: it or a layer in it is locked; make ${MAKE} was left behind with no frame linking it.`);
+
+    // with no make at all (the web API refused it), a frame left on the canvas is named too
+    const c2 = ctxFor({ "POST /makes": () => (lockFrame(), [500, { error: "boom" }]) });
+    lockDoc = c2.doc;
+    const err2 = await H.make_brand_kit(c2.ctx, { name: "Ember" } as never).then(() => null, (e: Error) => e);
+    const frame2 = listFrames(lockDoc)[0]!.id;
+    expect(err2?.message).toMatch(new RegExp(`boom.*Cleanup was not complete: frame ${frame2} was left on the canvas: it or a layer in it is locked\\.$`));
   });
 
   it("make_brand_kit and compose_ad keep the make on failure, name it, and handle locked frames / flush errors", async () => {
     const brandSpec = { name: "Ember", palette: [{ name: "Background", hex: "#f5f2ec", role: "background" }, { name: "Text", hex: "#111111", role: "text" }], typefaces: [{ role: "display", family: "Geist", fontItemId: null, weights: [700] }], baseSize: 16, scaleRatio: 1.25, radius: 12, assets: [], voice: [], sourceItemIds: ["lib-1"] };
     const deriveFails: RouteFn = () => [400, { error: "img-1 is not a font-family item" }];
-    const keptFree = new RegExp(`make ${MAKE} was kept with no frame linking it`);
+    // a make this call made is left behind (a run's cleanup never deletes one); one the web API had already is kept
+    const keptFree = (status: number) => new RegExp(status === 201 ? `make ${MAKE} was left behind with no frame linking it` : `make ${MAKE} was kept: it was there before this call`);
 
     for (const status of [201, 200]) {
       const c = ctxFor({ "POST /makes": (x) => [status, { make: makeRow(x) }], [`POST /makes/${MAKE}/brand-kit`]: deriveFails });
       const err = await H.make_brand_kit(c.ctx, { name: "Ember", fontItemIds: ["img-1"] } as never).then(() => null, (e: Error) => e);
       expect(err?.message).toMatch(/not a font-family/);
-      expect(err?.message).toMatch(keptFree);
+      expect(err?.message).toMatch(keptFree(status));
       expect([listFrames(c.doc), deletes(c.calls)]).toEqual([[], []]);
     }
 
     let lockDoc!: Y.Doc;
     const cLock = ctxFor({ "POST /makes": (x) => [201, { make: makeRow(x) }], [`POST /makes/${MAKE}/brand-kit`]: () => (setLocked(lockDoc, listFrames(lockDoc).map((f) => f.id), true, "local-user"), [400, { error: "img-1 is not a font-family item" }]) });
     lockDoc = cLock.doc;
-    await expect(H.make_brand_kit(cLock.ctx, { name: "Ember", fontItemIds: ["img-1"] } as never)).rejects.toThrow(new RegExp(`make ${MAKE} was kept and frame .* still links it`));
+    await expect(H.make_brand_kit(cLock.ctx, { name: "Ember", fontItemIds: ["img-1"] } as never)).rejects.toThrow(new RegExp(`frame \\S+ was left on the canvas: it or a layer in it is locked; make ${MAKE} was left behind: frame \\S+ links it\\.$`));
     expect([listFrames(lockDoc).length, deletes(cLock.calls)]).toEqual([1, []]);
 
     const cFlush = ctxFor({ "POST /makes": (x) => [201, { make: makeRow(x) }], [`POST /makes/${MAKE}/brand-kit`]: (x) => (x.body.action === "derive" ? [200, { makeId: MAKE, rev: 1, spec: brandSpec, madeFrom: [], plan: [], notes: [] }] : [200, { makeId: MAKE, rev: 2, outputs: [] }]) }, { flush: syncDown });
     const fErr = await H.make_brand_kit(cFlush.ctx, { name: "Ember" } as never).then(() => null, (e: Error) => e);
     expect(fErr?.message).toMatch(/^tool failed\. /);
-    expect(fErr?.message).toMatch(keptFree);
+    // the sync never answered, so the frame's removal is not known to have reached the canvas
+    expect(fErr?.message).toMatch(new RegExp(`Cleanup was not complete: frame \\S+ may still be on the canvas: the sync server did not confirm its removal; make ${MAKE} was left behind: the sync server did not confirm the cleanup, so a frame may still link it\\.$`));
     expect(deletes(cFlush.calls)).toEqual([]);
 
     for (const status of [201, 200]) {
       const c = ctxFor({ "POST /makes": (x) => [status, { make: makeRow(x) }], [`POST /makes/${MAKE}/brand-kit`]: refused });
       const err = await H.compose_ad(c.ctx, { presetId: "ad-square", headline: "Hi" } as never).then(() => null, (e: Error) => e);
       expect(err?.message).toMatch(/may use only/);
-      expect(err?.message).toMatch(keptFree);
+      expect(err?.message).toMatch(keptFree(status));
       expect([listFrames(c.doc), deletes(c.calls)]).toEqual([[], []]);
     }
   });
@@ -143,7 +167,6 @@ describe("build_site under maxCardCanvasBytes", () => {
           createFrame(doc, { makeType: "site", presetId: "site-desktop", name: "Person", x: 9000, y: 9000 }, "local-user");
           return [200, { state: mkSiteState({ frameId: agentFrame, rev: 1, spec: SITE_SPEC }), version: siteVersion(1) }];
         },
-        [`DELETE /makes/${MAKE}`]: () => [200, { deleted: MAKE }],
       }, withSyncDown ? { flush: syncDown } : {});
       doc = c.doc;
       c.ctx.config = { ...c.ctx.config, maxCardCanvasBytes: sizes(doc).linked };
@@ -152,14 +175,36 @@ describe("build_site under maxCardCanvasBytes", () => {
       expect([deletes(c.calls), nodesUsed(c.ctx), c.ctx.budget.maker?.siteBuilds]).toEqual([[], expNodes, 1]);
     }
 
+    // a person links the new frame to another make right before the cleanup reads the canvas: the frame stays theirs
+    {
+      const OTHER = "m_" + "7".repeat(32);
+      let doc!: Y.Doc, agentFrame = "", built = false, after = 0;
+      const c = ctxFor({
+        "POST /makes": (x) => ((agentFrame = x.body.frameId), [201, { make: makeRow(x) }]),
+        [`POST /makes/${MAKE}/site/build`]: () => {
+          // the canvas grows while the site is built, so linking the frame would pass the cap
+          createFrame(doc, { makeType: "site", presetId: "site-desktop", name: "Person", x: 9000, y: 9000 }, "local-user");
+          built = true;
+          return [200, { state: mkSiteState({ frameId: agentFrame, rev: 1, spec: SITE_SPEC }), version: siteVersion(1) }];
+        },
+      });
+      doc = c.doc;
+      c.ctx.config = { ...c.ctx.config, maxCardCanvasBytes: sizes(doc).linked };
+      // reads of the canvas after the build: the link's, then the cleanup's, which brings the person's link
+      c.ctx.latest = async () => { if (built && ++after === 2) setFrameMake(doc, agentFrame, OTHER, "local-user"); };
+      const err = await H.build_site(c.ctx, { title: "Drop", pages } as never).then(() => null, (e: Error) => e);
+      expect(err?.message).toMatch(new RegExp(`too large[\\s\\S]*frame ${agentFrame} was left on the canvas: it links make ${OTHER} now, and make ${MAKE} \\(rev 1\\) was kept with no frame linking it\\.$`));
+      expect(listFrames(doc).filter((f) => f.name !== "Person").map((f) => [f.id, f.makeId])).toEqual([[agentFrame, OTHER]]);
+      expect([deletes(c.calls), nodesUsed(c.ctx)]).toEqual([[], 1]);
+    }
+
     let doc2!: Y.Doc;
     const c2 = ctxFor({
       "POST /makes": (x) => (createFrame(doc2, { makeType: "site", presetId: "site-desktop", name: "Person", x: 9000, y: 9000 }, "local-user"), [201, { make: makeRow(x) }]),
-      [`DELETE /makes/${MAKE}`]: () => [200, { deleted: MAKE }],
     });
     doc2 = c2.doc;
     c2.ctx.config = { ...c2.ctx.config, maxCardCanvasBytes: sizes(doc2).linked };
-    await expect(H.build_site(c2.ctx, { title: "Drop", pages } as never)).rejects.toThrow(new RegExp(`Nothing was built; make ${MAKE} was kept with no frame linking it`));
+    await expect(H.build_site(c2.ctx, { title: "Drop", pages } as never)).rejects.toThrow(new RegExp(`Nothing was built\\. Cleanup was not complete: make ${MAKE} was left behind with no frame linking it\\.$`));
     expect([listFrames(doc2).map((f) => f.name), c2.calls.map((x) => `${x.method} ${x.path}`), nodesUsed(c2.ctx), c2.ctx.budget.maker?.siteBuilds ?? 0]).toEqual([["Person"], ["POST /makes"], 0, 0]);
 
     const cUndo = ctxFor({ "POST /makes": failed }, { flush: syncDown });
@@ -199,7 +244,7 @@ describe("audit3 miscellaneous fixes", () => {
 
     const dRm = createCanvasDoc(), fBig = createFrame(dRm, { makeType: "ad", presetId: "ad-square", x: 0, y: 0, name: "Ad" }, ME);
     for (let i = 0; i < 30; i++) addText(dRm, { frameId: fBig, text: `t${i}`, x: 10, y: 10 + i * 20, width: 100, height: 20 }, ME);
-    const cRm = ctxFor({}, { canvas: dRm });
+    const cRm = ctxFor(UNDO_RECORD_ROUTES, { canvas: dRm });
     await expect(H.remove_nodes(cRm.ctx, { nodeIds: [fBig] })).rejects.toThrow(/at most 20 nodes/);
     expect([getFrame(dRm, fBig) !== null, frameChildren(dRm, fBig).length, cRm.ctx.budget.removals]).toEqual([true, 30, 0]);
     const fSm = createFrame(dRm, { makeType: "ad", presetId: "ad-square", x: 3000, y: 0, name: "Sm" }, ME);

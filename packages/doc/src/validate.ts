@@ -1,6 +1,6 @@
 import { generateKeyBetween } from "fractional-indexing";
 import * as Y from "yjs";
-import { layerBindingProblem, type LayerSourceItem } from "./maker-ops.ts";
+import { layerBindingProblem, layerMediaOptions, type LayerSourceItem } from "./maker-ops.ts";
 import { isSitePageView } from "./ops.ts";
 import { arts, deletedGroup, secs } from "./group-bounds.ts";
 import {
@@ -49,13 +49,37 @@ export function entityProblem(map: "artboards" | "sections", id: string, value: 
     for (const row of cardRows(value as Record<string, unknown>)) if (!validOrderKey(row.order)) return `${map}/${id}: row_${row.id}.order is not a valid ordering key`;
   return null;
 }
+/**
+ * What a binding reads of the item it names: a text node's font only the item's kind; an item node its kind, and its
+ * cover's media when the node shows a cover; a layer the item's id and kind and the media of its part.
+ */
+export type ItemUse = { binding: "font" } | { binding: "item"; cover: boolean } | { binding: "layer"; part: string | null };
+/**
+ * The part of `item` that `use` reads, in a form two reads can compare: two reads that give the same view check the same
+ * way for that binding (a sync server compares a check's read with a later one; review of e44987f). Without a use, all
+ * of the item.
+ */
+export function itemUseView(item: LayerSourceItem | null, use?: ItemUse): string {
+  if (!item || !use) return JSON.stringify(item ?? null);
+  if (use.binding === "font") return JSON.stringify(["font", item.kind]);
+  if (use.binding === "item") return JSON.stringify(["item", item.kind, use.cover ? item.cover?.media ?? null : null]);
+  return JSON.stringify(["layer", item.id, item.kind, layerMediaOptions(item, use.part)]);
+}
 export interface UpdateCheckOptions {
-  resolveItem?: (itemId: string) => LayerSourceItem | null;
+  /** The item a binding names, and what the binding reads of it (ItemUse). */
+  resolveItem?: (itemId: string, use: ItemUse) => LayerSourceItem | null;
   onItemReadError?: (error: unknown) => never;
   allowMissingGeneratedItem?: (itemId: string) => boolean;
   subdocExists?: (guid: string) => boolean;
   mediaPathPrefix?: string;
 }
+/**
+ * The node fields that name a library item the gate resolves (updateProblem): `itemId` (an item node or a frame layer
+ * shows the item) and `fontItemId` (a text node sets its type in the font item). Code that must find every node bound
+ * to an item, such as agent undo's put-back, reads this list, so a field the gate starts checking is protected there too.
+ */
+export const NODE_ITEM_BINDINGS = ["itemId", "fontItemId"] as const;
+export type NodeItemBinding = (typeof NODE_ITEM_BINDINGS)[number];
 export const bindingKey = (v: Record<string, unknown>) => JSON.stringify([v.itemId, v.itemKind, v.part ?? null, v.media, v.mediaKind]);
 export function updateProblem(doc: Y.Doc, update: Uint8Array, opts: UpdateCheckOptions = {}): string | null {
   const scratch = new Y.Doc();
@@ -191,13 +215,13 @@ function bindingProblem(before: Y.Doc, opts: UpdateCheckOptions, id: string, v: 
     return `artboards/${id}: subdocument not registered`;
   if (!opts.resolveItem) return null;
   try {
-    if (typeof v.fontItemId === "string" && v.fontItemId !== old.fontItemId && opts.resolveItem(v.fontItemId)?.kind !== "font-family")
+    if (typeof v.fontItemId === "string" && v.fontItemId !== old.fontItemId && opts.resolveItem(v.fontItemId, { binding: "font" })?.kind !== "font-family")
       return `artboards/${id}: font item not found`;
     if (v.type === "item") {
       const cover = (v.cache as { cover?: unknown })?.cover, oldCover = (old.cache as { cover?: unknown })?.cover;
       const snapChanged = old.detachedFrom !== v.detachedFrom || (old.detachedFrom && (old.subdocGuid !== v.subdocGuid || JSON.stringify(old.embedded) !== JSON.stringify(v.embedded)));
       if (old.type !== "item" || old.itemId !== v.itemId || old.itemKind !== v.itemKind || old.part !== v.part || oldCover !== cover || snapChanged) {
-        const item = opts.resolveItem(String(v.itemId));
+        const item = opts.resolveItem(String(v.itemId), { binding: "item", cover: cover != null });
         if (!item && prior === undefined && isSnapshotCopy(before, v as CanvasItemNode)) return null;
         if (!item && v.itemKind === "image" && v.part == null && cover == null && opts.allowMissingGeneratedItem?.(String(v.itemId))) return null;
         if (!item || item.kind !== v.itemKind) return `artboards/${id}: item not found or wrong kind`;
@@ -209,7 +233,8 @@ function bindingProblem(before: Y.Doc, opts: UpdateCheckOptions, id: string, v: 
       return null;
     }
     if (v.type !== "layer" || (prior?.get("type") === "layer" && bindingKey(old) === bindingKey(v))) return null;
-    const problem = layerBindingProblem({ itemId: String(v.itemId), itemKind: v.itemKind as never, part: (v.part as string | null) ?? null, media: v.media as never, mediaKind: v.mediaKind as never }, opts.resolveItem(String(v.itemId)));
+    const part = (v.part as string | null) ?? null;
+    const problem = layerBindingProblem({ itemId: String(v.itemId), itemKind: v.itemKind as never, part, media: v.media as never, mediaKind: v.mediaKind as never }, opts.resolveItem(String(v.itemId), { binding: "layer", part }));
     return problem ? `artboards/${id}: ${problem}` : null;
   } catch (error) {
     opts.onItemReadError?.(error);

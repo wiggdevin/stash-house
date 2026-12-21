@@ -41,11 +41,13 @@ export function commitWorkspaceSetup(store: Store, rawInput: { requestId: string
     if (store.prepare("SELECT 1 FROM canvases WHERE workspace_id=:workspace AND id=?").get(canvasId)) throw new WorkspaceSetupError(409, "the new canvas id is taken; approve the setup again");
     store.registerCanvas(canvasId, input.canvasTitle);
     for (const pick of input.picks) store.assertItemReference(pick.itemId);
+    // Row triggers in place first, so each new save is its own row instance (row-instances.ts).
+    store.ensureAgentFirstTables();
     const insert = store.prepare("INSERT INTO saves (workspace_id,created_by,id,board_id,item_id,part,ord,note,saved_at) VALUES (:workspace,:actor,?,?,?,?,?,NULL,?)"), now = nowIso();
     let prev: string | null = null;
     for (const pick of input.picks) {
-      const ord = generateKeyBetween(prev, null);
-      if (Number(insert.run(uid("s"), board.id, pick.itemId, pick.part, ord, now).changes) !== 1) throw new WorkspaceSetupError(409, "a pick could not be saved");
+      const ord = generateKeyBetween(prev, null), id = uid("s");
+      if (Number(insert.run(id, board.id, pick.itemId, pick.part, ord, now).changes) !== 1) throw new WorkspaceSetupError(409, "a pick could not be saved");
       prev = ord;
     }
     const saved = store.listSaves(board.id);

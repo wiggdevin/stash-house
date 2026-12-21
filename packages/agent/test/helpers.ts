@@ -34,6 +34,10 @@ export const parseUntrusted = (s: unknown, maxBytes?: number) => {
 
 export type ApiCall = { path: string; method: string; body: any };
 export type RouteFn = (c: ApiCall) => [number, unknown];
+/** POST /agent/undo storing a remove_nodes record, answered the way the undo route answers. */
+export const UNDO_RECORD_ROUTES: Record<string, RouteFn> = {
+  "POST /agent/undo": (c) => [200, { ok: true, recorded: true, runId: BASE_ENV.STASH_AGENT_RUN, canvasId: c.body?.record?.canvasId, pending: 1 }],
+};
 
 export function makeTestCtx(opts: {
   canvas?: Doc | null;

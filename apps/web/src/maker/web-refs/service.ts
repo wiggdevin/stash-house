@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { buildUserItem, deleteUploads, getStore, saveUpload } from "@stash/data";
+import { buildUserItem, getStore, saveUpload } from "@stash/data";
+import { discardUploads } from "@/lib/cleanup";
 import { CreateItemInputSchema, HttpUrlSchema, WEB_REF_MAX, type Rights, type StashItem, type StoreScope, type WEB_REFERENCE_TOOL_INPUTS, type WebRefCoverage, type WebRefSet } from "@stash/schema";
 import type { z } from "zod";
 import { AwwwardsClient, BASE_URL, BlockedError, parseDetail, parseListing, type PageClient, type SiteDetail } from "./awwwards";
@@ -105,6 +106,6 @@ export function saveWebReference(storeScope: StoreScope, setId: string, index: n
       writeSet({ ...set, results: set.results.map((r) => (r.index === index ? { ...r, savedItemId: item.id } : r)) }, storeScope);
       store.putItem(item);
       return { item, already: false };
-    } catch (e) { deleteUploads([saved.path], store); throw e; }
+    } catch (e) { discardUploads([saved.path], store); throw e; }
   });
 }

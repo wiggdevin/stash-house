@@ -4,7 +4,7 @@ import type { Doc } from "yjs";
 import { ToolError } from "../errors";
 import { untrusted } from "../untrusted";
 import type { ToolContext, ToolHandlers } from "../tools";
-import { call, editRefusal, needCanvas, origin, pollRender } from "./http";
+import { call, editRefusal, needCanvas, origin, pollRender, retake } from "./http";
 import { ensureMake } from "./library";
 
 type Names = "animate_nodes" | "render_motion";
@@ -37,7 +37,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
       if (why && (refusal || why.endsWith("is locked"))) throw new ToolError(`${why}. Animate only layers you made or the user selected (or layers of such a frame).`);
     }
     doc.transact(() => { if (input.durationS !== undefined) setTiming(doc, frame.id, { durationS: input.durationS }, o); for (const { nodeId, steps } of plan) setAnim(doc, nodeId, steps, o); }, o);
-    await ctx.flush?.();
+    await ctx.flush?.(doc);
     const durationS = input.durationS ?? frame.durationS ?? MOTION_DEFAULTS.durationS;
     const nodes = plan.map(({ nodeId, steps }) => ({ nodeId, steps: steps.length, endsAtS: Math.round(Math.max(0, ...steps.map((s) => s.t + s.dur)) * 1000) / 1000 }));
     const late = nodes.filter((n) => n.endsAtS > durationS);
@@ -50,10 +50,15 @@ export const handlers: Pick<ToolHandlers, Names> = {
       preCap: (capped) => { if (!frame.makeId) throw capped; },
       resolve: async (capped) => {
         const make = capped ? { id: frame.makeId! } : await ensureMake(ctx, canvasId, { id: frame.id, name: frame.name || "Motion", makeType: "motion", makeId: frame.makeId ?? null });
-        if (make.id !== frame.makeId) setFrameMake(doc, frame.id, make.id, origin(ctx));
-        await ctx.flush?.();
-        const path = `/makes/${encodeURIComponent(make.id)}/motion/render`;
-        return { makeId: make.id, path, current: await call<RenderState>(ctx, path, undefined, on501) };
+        // written to the copy current now: a refused write elsewhere can reload it while this waits. The frame must still
+        // link what it linked when this call began, or this make: another link is someone else's change, never overwritten
+        const now = await retake(ctx, doc, [frame.id], { [frame.id]: [frame.makeId ?? null, make.id] });
+        if (make.id !== getFrame(now, frame.id)?.makeId) setFrameMake(now, frame.id, make.id, origin(ctx));
+        await ctx.flush?.(now);
+        const path = `/makes/${encodeURIComponent(make.id)}/motion/render`, current = await call<RenderState>(ctx, path, undefined, on501);
+        // a render starts only for a frame that still links this make once its render state is read
+        await retake(ctx, now, [frame.id], { [frame.id]: make.id });
+        return { makeId: make.id, path, current };
       },
       on501, requireJobId: true, throwOnSuperseded: true,
       checkOutput: (state, jobId) => { if (state.outputJobId !== jobId || !state.output) throw new ToolError("the rendered MP4 is unavailable"); },

@@ -106,7 +106,13 @@ export async function main(): Promise<void> {
   const first = canvasId ? await fetchGrant() : null;
   const peer = canvasId && first ? await CanvasPeer.open({ url: config.sync, canvasId, documentName: first.documentName, token: freshGrantToken(first, fetchGrant), agentName: config.agentName }) : null;
   const peerManager = new CanvasPeerManager({ config, api, initialPeer: peer });
-  const server = buildServer({ config, api, workspaceId: peer?.workspaceId, canvas: peer?.doc ?? null, peerManager, flush: peer ? () => peer.flush() : undefined, ready: peer ? () => peer.ready() : undefined, budget: { generations: 0, removals: 0, views: 0, maker: {} }, jobs: new Set() });
+  // canvas is read through the peer at each call: a write the sync server refuses makes the peer reload its copy
+  const server = buildServer({
+    config, api, workspaceId: peer?.workspaceId, get canvas() { return peer?.doc ?? null; }, peerManager,
+    flush: peer ? (written) => peer.flush(written) : undefined, ready: peer ? () => peer.ready() : undefined, latest: peer ? async () => { await peer.latest(); } : undefined,
+    applyExact: peer ? (doc, update, origin) => peer.applyExact(doc, update, origin) : undefined,
+    budget: { generations: 0, removals: 0, views: 0, maker: {} }, jobs: new Set(),
+  });
   let closing = false;
   const shutdown = async () => {
     if (closing) return;

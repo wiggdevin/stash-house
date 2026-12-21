@@ -2,7 +2,7 @@ import { ComponentStore } from "@stash/data";
 import { COMPONENT_CODE_MAX, COMPONENT_CSS_MAX, ComponentRuntimeSchema } from "@stash/schema";
 import { z } from "zod";
 import { apiRoute, jsonRoute, parseQuery, scopedOptions, storeOf } from "@/lib/api-kit";
-import { recordAgentChange } from "../_agent-receipt";
+import { agentWrite, isAgentChangeRefused } from "../_agent-receipt";
 
 const path = "/api/components";
 
@@ -29,9 +29,17 @@ export const GET = apiRoute(path, "GET", (req) => {
 });
 
 export const POST = jsonRoute(path, "POST", CreateComponentBodySchema, (data, req) => {
-  const artifact = new ComponentStore(storeOf(req)).create(data);
-  recordAgentChange(req, { action: "create_component", artifactId: artifact.id }, `Created component "${artifact.title}"`);
-  return Response.json({ artifact }, { status: 201 });
+  const store = storeOf(req);
+  try {
+    const artifact = agentWrite(req, store, () => new ComponentStore(store).create(data), (a) => ({
+      // `after`: the component as created, so its undo refuses once anyone edited it since.
+      change: { action: "create_component", artifactId: a.id, after: a }, label: `Created component "${a.title}"`,
+    }));
+    return Response.json({ artifact }, { status: 201 });
+  } catch (e) {
+    if (isAgentChangeRefused(e)) return e.response();
+    throw e;
+  }
 });
 
 export const OPTIONS = scopedOptions(path);

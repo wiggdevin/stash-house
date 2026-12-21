@@ -2,8 +2,8 @@ import { ComponentRuntimeSchema } from "@stash/schema";
 import { z } from "zod";
 import { errorResponse } from "@/agent-server/errors";
 import { videoToComponent } from "@/agent-server/video-to-component";
-import { apiRoute, parseJson, requestStoreScope, scopedOptions } from "@/lib/api-kit";
-import { recordAgentChange } from "../../_agent-receipt";
+import { apiRoute, parseJson, requestStoreScope, scopedOptions, storeOf } from "@/lib/api-kit";
+import { agentChangeRefusal, agentRunIdOf, agentWrite, isAgentChangeRefused } from "../../_agent-receipt";
 
 export const dynamic = "force-dynamic";
 const path = "/api/agent/video-to-component";
@@ -28,7 +28,15 @@ export const POST = apiRoute(path, "POST", async (req) => {
     const parsed = await parseJson(req, BodySchema, 32 * 1024);
     if (!parsed.ok) return parsed.res;
     const { itemId, part, title, instructions, runtime, startMs, endMs, sampleFrames } = parsed.data;
-    const out = await videoToComponent(scope, {
+    // A run that cannot take the change is refused before the frame work; the create then commits only with it.
+    const agent = agentRunIdOf(req) !== null;
+    if (agent) { const refused = agentChangeRefusal(req); if (refused) throw refused; }
+    const store = storeOf(req);
+    const commit = <T,>(write: () => T): T => agentWrite(req, store, write, (a) => {
+      const artifact = a as { id: string; title: string };
+      return { change: { action: "create_component", artifactId: artifact.id, after: a as Record<string, unknown> }, label: `Created component "${artifact.title}"` };
+    });
+    const input = {
       itemId,
       ...(part !== undefined ? { part } : {}),
       ...(title !== undefined ? { title } : {}),
@@ -37,10 +45,11 @@ export const POST = apiRoute(path, "POST", async (req) => {
       ...(startMs !== undefined ? { startMs } : {}),
       ...(endMs !== undefined ? { endMs } : {}),
       ...(sampleFrames !== undefined ? { sampleFrames } : {}),
-    });
-    recordAgentChange(req, { action: "create_component", artifactId: out.artifact.id }, `Created component "${out.artifact.title}"`);
+    };
+    const out = agent ? await videoToComponent(scope, input, commit) : await videoToComponent(scope, input);
     return Response.json(out, { status: 201, headers: { "cache-control": "no-store" } });
   } catch (e) {
+    if (isAgentChangeRefused(e)) return e.response();
     return errorResponse(e);
   }
 });

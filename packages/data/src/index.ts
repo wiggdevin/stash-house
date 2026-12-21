@@ -25,6 +25,7 @@ export * from "./job-maintenance";
 
 export * from "./sync-grants";
 export * from "./canvas-schema";
+export * from "./canvas-updates";
 
 export * from "./workspace-setup";
 export * from "./agent-first-schema";
@@ -33,3 +34,5 @@ export * from "./receipts-store";
 export * from "./generation-approval";
 export * from "./chrome-store";
 export * from "./component-store";
+export * from "./agent-changes";
+export * from "./agent-change-marks";

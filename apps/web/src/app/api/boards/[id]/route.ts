@@ -1,10 +1,10 @@
-import { isStoreAccessError, ReceiptStore } from "@stash/data";
+import { deleteBoardWithChange, isStoreAccessError, updateBoardWithChange } from "@stash/data";
 import { UpdateBoardInputSchema } from "@stash/schema";
 import { readAuthConfig } from "@/lib/auth/config";
 import { apiRoute, badInput, jsonRoute, notFound, safeDecode, scopedOptions, storeOf } from "@/lib/api-kit";
 import { childBoards, findBoard, itemExists } from "@/library/server/catalog";
 import { unavailableBoard } from "@/library/server/http";
-import { agentRunIdOf, recordAgentChange } from "../../_agent-receipt";
+import { agentRunIdOf, agentWrite, changedRows, commitAgentChange, isAgentChangeRefused } from "../../_agent-receipt";
 
 const path = "/api/boards/[id]";
 type Ctx = { params: Promise<{ id: string }> };
@@ -20,13 +20,17 @@ export const PATCH = jsonRoute(path, "PATCH", UpdateBoardInputSchema, async (dat
     if (data.parentId === id) return badInput("a board cannot be its own parent");
     if (!store.getBoard(data.parentId)) return readAuthConfig().mode === "google" ? notFound() : badInput(`unknown parent board ${data.parentId}`);
   }
+  const agent = agentRunIdOf(req) !== null;
   try {
-    const before = agentRunIdOf(req) ? store.getBoard(id) : null;
-    const board = store.updateBoard(id, data);
+    // A run's edit records every board row it changed, before and after (typed update_board): its undo refuses once a
+    // person edited them since, and otherwise puts exactly the rows before back.
+    const out = agentWrite(req, store, () => (agent ? updateBoardWithChange(store, id, data) : { board: store.updateBoard(id, data), change: null }),
+      (r) => { const c = changedRows(r?.change); return r?.board && c ? { change: c, label: `Updated board "${r.board.title}"` } : null; });
+    const board = out?.board ?? null;
     if (!board) return unavailableBoard(id);
-    if (before) recordAgentChange(req, { action: "update_board", boardId: id, before }, `Updated board "${board.title}"`);
     return Response.json({ board });
   } catch (e) {
+    if (isAgentChangeRefused(e)) return e.response();
     if (isStoreAccessError(e)) throw e;
     if (e instanceof Error) return badInput(e.message);
     throw e;
@@ -34,31 +38,33 @@ export const PATCH = jsonRoute(path, "PATCH", UpdateBoardInputSchema, async (dat
 });
 export const DELETE = apiRoute(path, "DELETE", async (req, ctx: Ctx) => {
   const id = safeDecode((await ctx.params).id), store = storeOf(req), preview = new URL(req.url).searchParams.get("preview") === "1";
-  const runId = agentRunIdOf(req);
-  return store.transaction(() => {
+  const agent = agentRunIdOf(req) !== null;
+  type Deleted = { res: Response; change: Record<string, unknown> | null; title: string };
+  // The whole delete is one transaction; with a run header it is also the write that commits only with its change.
+  const run = (): Deleted => store.transaction((): Deleted => {
     const parent = store.getBoard(id);
-    if (!parent) return unavailableBoard(id);
+    if (!parent) return { res: unavailableBoard(id), change: null, title: "" };
     const boards = store.listBoards(), ids = new Set([id]);
     let removedSaves = parent.itemCount;
     for (const key of ids) for (const child of boards) if (child.parentId === key && !ids.has(child.id)) { ids.add(child.id); removedSaves += child.itemCount; }
     const orderedIds = [...ids];
     const impact = { boardIds: orderedIds, removedSaves };
-    if (preview) return Response.json({ preview, impact });
-    const saves = runId ? store.listSaves(id) : [];
-    const tree = runId
-      ? orderedIds
-          .map((bid) => {
-            const b = store.getBoard(bid);
-            return b ? { board: b, saves: store.listSaves(bid) } : null;
-          })
-          .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
-      : [];
-    if (!store.deleteBoard(id)) return notFound("unknown user board");
-    if (runId) {
-      const trash = new ReceiptStore(store).trashEntity("board", id, { board: parent, saves, tree });
-      recordAgentChange(req, { action: "delete_board", trashId: trash.id, boardId: id }, `Deleted board "${parent.title}"`);
-    }
-    return Response.json({ deleted: id, ...impact });
+    if (preview) return { res: Response.json({ preview, impact }), change: null, title: parent.title };
+    const deleted = { res: Response.json({ deleted: id, ...impact }), title: parent.title };
+    if (!agent) return store.deleteBoard(id) ? { ...deleted, change: null } : { res: notFound("unknown user board"), change: null, title: parent.title };
+    // A run's delete records the boards and their saves exactly, so each save keeps its id on undo. A tree too large
+    // to record that way (lane 1's row limit) is refused before anything is written (413 too-large): its undo could
+    // not put the same saves back, and an earlier receipt's typed changes to them would then fail.
+    const typed = deleteBoardWithChange(store, id);
+    return typed ? { ...deleted, change: typed.change } : { res: notFound("unknown user board"), change: null, title: parent.title };
   });
+  // A preview writes nothing, so it never needs (or is refused for) a run.
+  if (preview || !agent) return run().res;
+  try {
+    return commitAgentChange(req, store, run, ({ change, title }) => (change ? { change, label: `Deleted board "${title}"` } : null)).res;
+  } catch (e) {
+    if (isAgentChangeRefused(e)) return e.response();
+    throw e;
+  }
 });
 export const OPTIONS = scopedOptions(path);

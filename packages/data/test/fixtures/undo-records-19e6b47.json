@@ -1,0 +1,176 @@
+{
+ "writtenBy": "19e6b47",
+ "workspaceId": "personal",
+ "userId": "6fe90ad2-8782-4b92-84cc-90fd7ae4a9f5",
+ "records": {
+  "pickReorder": {
+   "v": 2,
+   "kind": "store",
+   "action": "update_picks",
+   "rows": {
+    "boards": [],
+    "items": [],
+    "saves": [],
+    "memberships": [],
+    "picks": [
+     {
+      "before": {
+       "canvasId": "cv1",
+       "itemId": "A",
+       "part": null,
+       "role": null,
+       "ord": 0,
+       "createdAt": "2026-12-20T18:31:33.380Z",
+       "identity": "da6b4c650217751151c0799fc185c201"
+      },
+      "after": {
+       "canvasId": "cv1",
+       "itemId": "A",
+       "part": null,
+       "role": null,
+       "ord": 1,
+       "createdAt": "2026-12-20T18:31:33.380Z",
+       "identity": "da6b4c650217751151c0799fc185c201"
+      }
+     },
+     {
+      "before": {
+       "canvasId": "cv1",
+       "itemId": "B",
+       "part": null,
+       "role": null,
+       "ord": 1,
+       "createdAt": "2026-12-20T18:31:33.381Z",
+       "identity": "91575febf5f091905256938eea9e8878"
+      },
+      "after": {
+       "canvasId": "cv1",
+       "itemId": "B",
+       "part": null,
+       "role": null,
+       "ord": 0,
+       "createdAt": "2026-12-20T18:31:33.381Z",
+       "identity": "91575febf5f091905256938eea9e8878"
+      }
+     }
+    ],
+    "chromes": []
+   },
+   "at": "2026-12-20T18:31:33.382Z",
+   "seq": 1,
+   "deletedCanvases": []
+  },
+  "pickRoleSet": {
+   "v": 2,
+   "kind": "store",
+   "action": "update_picks",
+   "rows": {
+    "boards": [],
+    "items": [],
+    "saves": [],
+    "memberships": [],
+    "picks": [
+     {
+      "before": {
+       "canvasId": "cv2",
+       "itemId": "C",
+       "part": null,
+       "role": "reference",
+       "ord": 0,
+       "createdAt": "2026-12-20T18:31:33.384Z",
+       "identity": "76aedea19732bdd3f59aa10a88b09ac8"
+      },
+      "after": {
+       "canvasId": "cv2",
+       "itemId": "C",
+       "part": null,
+       "role": "hero",
+       "ord": 0,
+       "createdAt": "2026-12-20T18:31:33.384Z",
+       "identity": "76aedea19732bdd3f59aa10a88b09ac8"
+      }
+     }
+    ],
+    "chromes": []
+   },
+   "at": "2026-12-20T18:31:33.384Z",
+   "seq": 2,
+   "deletedCanvases": []
+  }
+ },
+ "rows": {
+  "canvases": [
+   {
+    "workspace_id": "personal",
+    "id": "cv1",
+    "title": "Canvas",
+    "created_by": "6fe90ad2-8782-4b92-84cc-90fd7ae4a9f5",
+    "created_at": "2026-12-20T18:31:33.379Z",
+    "deleted_at": null
+   },
+   {
+    "workspace_id": "personal",
+    "id": "cv2",
+    "title": "Canvas 2",
+    "created_by": "6fe90ad2-8782-4b92-84cc-90fd7ae4a9f5",
+    "created_at": "2026-12-20T18:31:33.383Z",
+    "deleted_at": null
+   }
+  ],
+  "canvas_picks": [
+   {
+    "workspace_id": "personal",
+    "canvas_id": "cv1",
+    "item_id": "B",
+    "part": "",
+    "role": null,
+    "ord": 0,
+    "created_at": "2026-12-20T18:31:33.381Z"
+   },
+   {
+    "workspace_id": "personal",
+    "canvas_id": "cv1",
+    "item_id": "A",
+    "part": "",
+    "role": null,
+    "ord": 1,
+    "created_at": "2026-12-20T18:31:33.380Z"
+   },
+   {
+    "workspace_id": "personal",
+    "canvas_id": "cv2",
+    "item_id": "C",
+    "part": "",
+    "role": "hero",
+    "ord": 0,
+    "created_at": "2026-12-20T18:31:33.384Z"
+   }
+  ],
+  "agent_row_identities": [
+   {
+    "workspace_id": "personal",
+    "entity": "pick",
+    "row_key": "cv1\u0000A\u0000",
+    "identity": "da6b4c650217751151c0799fc185c201"
+   },
+   {
+    "workspace_id": "personal",
+    "entity": "pick",
+    "row_key": "cv1\u0000B\u0000",
+    "identity": "91575febf5f091905256938eea9e8878"
+   },
+   {
+    "workspace_id": "personal",
+    "entity": "pick",
+    "row_key": "cv2\u0000C\u0000",
+    "identity": "76aedea19732bdd3f59aa10a88b09ac8"
+   }
+  ],
+  "agent_change_seq": [
+   {
+    "workspace_id": "personal",
+    "n": 2
+   }
+  ]
+ }
+}

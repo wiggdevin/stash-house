@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import type * as Y from "yjs";
 import { ToolError } from "../src/errors";
 import { mediaOut, TOOL_HANDLERS as H, UNTRUSTED_PREFIX } from "../src/tools";
-import { makeTestCtx, parseUntrusted as parse, withMcpClient, type RouteFn } from "./helpers";
+import { makeTestCtx, parseUntrusted as parse, UNDO_RECORD_ROUTES, withMcpClient, type RouteFn } from "./helpers";
 
 const JOB = "g_" + "a".repeat(32);
 const ITEM = "u_" + "b".repeat(32);
@@ -150,7 +150,7 @@ describe("canvas tools", () => {
     const locked = ops.placeItem(doc, { itemId: "z", itemKind: "image", x: 900, y: 0, width: 100, height: 100 }, "local-user");
     setLocked(doc, [locked], true, "local-user");
 
-    const { ctx } = ctxFor({ canvas: doc, selected: [picked, locked, "gone"], maxRemovals: 1 });
+    const { ctx } = ctxFor({ canvas: doc, selected: [picked, locked, "gone"], maxRemovals: 1, routes: UNDO_RECORD_ROUTES });
     const placed = (await H.place_item(ctx, { itemId: "lib-1", parentId: picked, x: 20, y: 20 })) as { nodeId: string };
     expect(listItemNodes(doc).find((n) => n.id === placed.nodeId)?.parentId).toBe(picked);
     const outsideCtx = { ...ctx, config: { ...ctx.config, maxCardCanvasBytes: 750_000 } };

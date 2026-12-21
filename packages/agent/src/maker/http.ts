@@ -1,9 +1,11 @@
-import { agentEditRefusal, findFreeCentre, obstacles, PLACEMENT_GAP, type OpOrigin } from "@stash/doc";
-import { isRenderActive, MAKER_RUN_CAPS, mediaUrl, type MediaRef, type RenderStateResponse } from "@stash/schema";
+import { agentEditRefusal, findFreeCentre, frameChildIds, get, getFrame, makeFrames, obstacles, PLACEMENT_GAP, removeOwnNodes, type OpOrigin } from "@stash/doc";
+import { isRenderActive, MAKER_RUN_CAPS, mediaUrl, type Make, type MakeType, type MediaRef, type RenderStateResponse } from "@stash/schema";
+import * as Y from "yjs";
 import type { Doc } from "yjs";
 import { ToolError } from "../errors";
 import { isOwnerAutonomous } from "../room";
 import type { ToolContext } from "../tools";
+import { writeMark, writtenByOthers } from "../write-marks";
 
 export const MAX_VIEW_CALLS = 8;
 export const allowNonGrow = { allowOverCap: ({ beforeBytes, afterBytes }: { beforeBytes: number; afterBytes: number }) => afterBytes <= beforeBytes };
@@ -20,11 +22,139 @@ export function mediaOut(value: unknown, depth = 0): unknown {
 export const origin = (ctx: ToolContext): OpOrigin => `agent:${ctx.config.agentName}`;
 export const jsonInit = (method: string, body: unknown): RequestInit => ({ method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 export const post = (body: unknown): RequestInit => jsonInit("POST", body);
-export const flushOk = (ctx: ToolContext): Promise<boolean> => Promise.resolve(ctx.flush?.()).then(() => true, () => false);
-export const flushed = async <T>(ctx: ToolContext, out: T): Promise<T> => (await ctx.flush?.(), out);
+export const flushOk = (ctx: ToolContext, written?: Doc): Promise<boolean> => Promise.resolve(ctx.flush?.(written)).then(() => true, () => false);
+/** `out` once the sync server confirms `written`, the copy of the canvas the call wrote to (ToolContext.flush). */
+export const flushed = async <T>(ctx: ToolContext, out: T, written?: Doc): Promise<T> => (await ctx.flush?.(written), out);
 export function needCanvas(ctx: ToolContext, msg = "this tool works only in a canvas conversation"): { doc: Doc; canvasId: string } {
   if (ctx.config.scope.type !== "canvas" || !ctx.canvas) throw new ToolError(msg);
   return { doc: ctx.canvas, canvasId: ctx.config.scope.canvasId };
+}
+/**
+ * The canvas copy current now, holding everything the sync server holds (latest; where there is no sync server, made
+ * ready): a copy the peer stopped on is reloaded, so a write here can go out, and what others stored is on it even when
+ * the server's broadcast of it has not arrived yet, so a check made here sees a person's change made while a call waited.
+ */
+export async function currentCanvas(ctx: ToolContext): Promise<Doc> {
+  needCanvas(ctx);
+  await (ctx.latest ?? ctx.ready)?.();
+  return needCanvas(ctx).doc;
+}
+/** What a frame must link after a wait: one make id, none (null), or any of a list. */
+export type Links = Readonly<Record<string, string | null | readonly (string | null)[]>>;
+/** A frame the call works on links another make than the call expects: someone changed it while the call waited. */
+export class LinkChanged extends ToolError {
+  constructor(readonly frameId: string, readonly linked: string | null) {
+    super(`frame ${frameId} links ${linked ? `make ${linked}` : "no make"} now: it changed while this call waited, so this call stopped and left the frame as it is`);
+  }
+}
+/** Throws LinkChanged when a frame of `links` that is on `doc` links another make than the call expects. */
+export function checkLinks(doc: Doc, links: Links): void {
+  for (const [id, want] of Object.entries(links)) {
+    const f = getFrame(doc, id);
+    if (!f) continue; // a frame that is gone is the caller's to report
+    const linked = f.makeId ?? null, ok = Array.isArray(want) ? want.includes(linked) : linked === want;
+    if (!ok) throw new LinkChanged(id, linked);
+  }
+}
+/** Whether frame `id` on `doc` now links a make other than `own` (the call's, or none): a cleanup leaves such a frame. */
+export const linksOther = (doc: Doc, id: string, own: string | null): boolean => { const m = getFrame(doc, id)?.makeId; return !!m && m !== own; };
+/**
+ * The canvas copy a call writes to after it waited (on the web API, say), checked there just before the writes that
+ * depend on what it found before it waited. Another call's refused write can make the peer reload its copy meanwhile,
+ * and a write to the dropped copy never reaches the canvas (peer.ts), so the call takes the current copy, holding what
+ * the sync server holds (currentCanvas), and goes on there. Before it moves to another copy, what it wrote to the
+ * dropped one must be on the sync server (its flush of that copy confirms this from the reloaded one, or rejects):
+ * otherwise the call would go on as if an earlier write of its, such as a frame's make link, had landed. The current
+ * copy must hold `frameIds`, the frames the call made or works on from before it waited: a person may have deleted one
+ * meanwhile. Each frame of `links` must still link the make the call expects (LinkChanged): a person or another call
+ * may have linked it to another make while this one waited.
+ */
+export async function retake(ctx: ToolContext, doc: Doc, frameIds: readonly string[], links: Links = {}): Promise<Doc> {
+  let now = await currentCanvas(ctx);
+  if (now !== doc && writeMark(doc)) {
+    await ctx.flush?.(doc);
+    now = await currentCanvas(ctx);
+  }
+  const missing = frameIds.filter((id) => !getFrame(now, id));
+  if (missing.length) {
+    throw new ToolError(now !== doc
+      ? `the canvas was reloaded while this call waited (a change was refused), and frame ${missing.join(", ")} is not on it`
+      : `frame ${missing.join(", ")} is not on the canvas: it was removed while this call waited, so this call stopped`);
+  }
+  checkLinks(now, links);
+  return now;
+}
+/**
+ * What a failed maker call's cleanup says of make `makeId`, which the call made. A run's cleanup never deletes a make: a
+ * person can link a frame to it, or start a render of it, right after any check the call or the web API makes, and the
+ * make is then theirs. So the make is left behind, named with the frames that link it on `doc`, the canvas as the sync
+ * server holds it after the cleanup; when the server did not confirm the cleanup (`synced` false), a frame may still link it.
+ */
+export function makeLeft(doc: Doc, makeId: string, synced: boolean): string {
+  const linked = makeFrames(doc, makeId).map((f) => f.id);
+  if (linked.length) return `make ${makeId} was left behind: ${linked.length > 1 ? `frames ${linked.join(", ")} link it` : `frame ${linked[0]} links it`}`;
+  return `make ${makeId} was left behind${synced ? " with no frame linking it" : ": the sync server did not confirm the cleanup, so a frame may still link it"}`;
+}
+/**
+ * Whether someone other than this run (a person, the web app, another run) wrote node `id` on `doc` as it is now, or
+ * anything in it at any depth (a frame's layers): moved, resized, renamed, locked or restyled it, or added a layer, say.
+ * A failed maker call's cleanup leaves such a node as it is, with that change, and says so (changedNote): taking it back
+ * would undo the change, which the sync server kept when it refused the call's write that rested on the node before.
+ */
+export function changedByOthers(doc: Doc, id: string): boolean {
+  const nodes = doc.getMap<unknown>("artboards"), seen = new Set<string>();
+  const touched = (n: string): boolean => {
+    if (seen.has(n)) return false;
+    seen.add(n);
+    const t = nodes.get(n);
+    if (t instanceof Y.AbstractType && writtenByOthers(doc, t)) return true;
+    for (const [k, m] of nodes.entries()) if (m instanceof Y.Map && m.get("parentId") === n && touched(k)) return true;
+    return false;
+  };
+  return touched(id);
+}
+/** What a cleanup says of node `id` it left because someone else changed it (changedByOthers). */
+export const changedNote = (id: string, what = "frame"): string => `${what} ${id} was left on the canvas: someone else changed it while this call ran`;
+/**
+ * A failed maker call's cleanup of the nodes `ids` it made (frames, cards), on `doc` as the sync server holds it now:
+ * what is gone needs nothing; a frame that links another make than `makeId` (the call's, or none) is someone else's
+ * work, and a node someone else changed (changedByOthers, or `changed`: the ones the call saw changed earlier, whose
+ * change may be gone from the canvas by now) or that removeOwnNodes refuses (locked, or holding work the call did not
+ * make) stays too. Each left node is named with why (`left`); `removed` are the ones it took back.
+ */
+export function takeBack(ctx: ToolContext, doc: Doc, ids: readonly string[], makeId: string | null, changed: readonly string[] = []): { removed: string[]; left: string[] } {
+  const left: string[] = [], go: string[] = [], what = (id: string) => (getFrame(doc, id) ? "frame" : "node");
+  for (const id of new Set(ids)) {
+    if (!get(doc, "artboards", id)) continue;
+    const linked = getFrame(doc, id)?.makeId;
+    if (linked && linked !== makeId) left.push(`frame ${id} was left on the canvas: it links make ${linked} now`);
+    else if (changed.includes(id) || changedByOthers(doc, id)) left.push(changedNote(id, what(id)));
+    else go.push(id);
+  }
+  const kinds = new Map(go.map((id) => [id, what(id)])), { removed, refused } = removeOwnNodes(doc, go, origin(ctx));
+  const locked = (id: string) => [id, ...frameChildIds(doc, id)].some((k) => get<{ locked?: unknown }>(doc, "artboards", k)?.locked === true);
+  for (const id of refused) left.push(`${kinds.get(id)} ${id} was left on the canvas: ${locked(id) ? "it or a layer in it is locked" : "it could not be taken back"}`);
+  return { removed, left };
+}
+/** What a cleanup says of the nodes it removed when the sync server did not confirm the removal. */
+export const unconfirmedRemoval = (removed: readonly string[], what = "node"): string =>
+  `${removed.length > 1 ? `${what}s ${removed.join(", ")}` : `${what} ${removed[0]}`} may still be on the canvas: the sync server did not confirm ${removed.length > 1 ? "their" : "its"} removal`;
+/** What a failed maker call's cleanup adds for make `makeId` that it did not make (it was there before), never changed. */
+export const notMade = (makeId: string): string => `make ${makeId} was kept: it was there before this call`;
+/** The error a failed maker call throws when its cleanup left something: the call's own failure, then what was left. */
+export function cleanupLeft(e: unknown, fallback: string, ...left: readonly string[]): ToolError {
+  const msg = e instanceof ToolError ? e.message : fallback;
+  return new ToolError(`${/[.!?]$/.test(msg) ? msg : `${msg}.`} Cleanup was not complete: ${left.join("; ")}.`, { cause: e });
+}
+/**
+ * Why make `make`, which POST /makes answered for a frame this call made, is not one this call may fill: the web API
+ * answers 200 with the make a frame already has, and a person or another call can make one for the frame first (it is
+ * on the canvas from the moment it is made). A make for another canvas, frame or type is another make; one that is
+ * saved, exported or edited (rev above 0) holds someone's work, which a write of this call would overwrite.
+ */
+export function notFreshDraft(make: Make, want: { canvasId: string; frameId: string; makeType: MakeType }): string | null {
+  if (make.canvasId !== want.canvasId || make.frameId !== want.frameId || make.makeType !== want.makeType) return `frame ${want.frameId} belongs to another make (${make.id})`;
+  return make.status !== "draft" || make.rev > 0 || make.outputs.length ? `frame ${want.frameId} has make ${make.id} already, made by someone else and changed since (rev ${make.rev})` : null;
 }
 export function editRefusal(ctx: ToolContext, doc: Doc, id: string, grants?: { grantFrameIds?: readonly string[] }): string | null {
   return agentEditRefusal(doc, id, origin(ctx), ctx.config.context.selectedNodeIds, {
@@ -48,13 +178,24 @@ export function refundMakerBudget(ctx: ToolContext, key: keyof typeof MAKER_RUN_
 export async function apiFetch(ctx: ToolContext, path: string, init?: RequestInit): Promise<Response> {
   try { return await ctx.api(path, init); } catch { throw new ToolError("the Stash House web API is not reachable"); }
 }
-export async function call<T = any>(ctx: ToolContext, path: string, init?: RequestInit, on501?: (msg: string) => string): Promise<T> {
+async function answer<T>(ctx: ToolContext, path: string, init?: RequestInit, on501?: (msg: string) => string): Promise<{ body: T; status: number }> {
   const res = await apiFetch(ctx, path, init), body: any = await res.json().catch(() => null);
   if (!res.ok) {
     const msg = typeof body?.error === "string" ? body.error.slice(0, 2000) : `HTTP ${res.status}`;
     throw new ToolError(res.status === 501 ? (on501 ? on501(msg) : `${msg} (this part of Stash is not available yet)`) : msg);
   }
-  return body as T;
+  return { body: body as T, status: res.status };
+}
+export async function call<T = any>(ctx: ToolContext, path: string, init?: RequestInit, on501?: (msg: string) => string): Promise<T> {
+  return (await answer<T>(ctx, path, init, on501)).body;
+}
+/**
+ * A request that makes a record or finds the one already there (POST /makes answers 201 for a new make, 200 for the
+ * make the frame already had): its body, and whether this request made it. A failed call takes back only what it made.
+ */
+export async function callMade<T = any>(ctx: ToolContext, path: string, init?: RequestInit, on501?: (msg: string) => string): Promise<{ body: T; made: boolean }> {
+  const { body, status } = await answer<T>(ctx, path, init, on501);
+  return { body, made: status === 201 };
 }
 export function freeSpotRight(doc: Doc, width: number, height: number, gap = PLACEMENT_GAP, rowGap = 160): { x: number; y: number } {
   const obs = obstacles(doc);

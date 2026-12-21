@@ -468,7 +468,7 @@ describe("4. client-bridge-ui post-navigation revision & non-canvas fallback", (
 
   it("rejects open redirects via navigate on both raw input and final resolved target", async () => {
     mockFetch({ "POST /api/agent/client-ack": () => json({ ok: true }) });
-    const router = { push: vi.fn(), back: vi.fn() };
+    const router = { push: vi.fn((href: string) => window.history.pushState({}, "", href)), back: vi.fn() };
 
     const badHrefs = [
       "/w/x//evil.com",
@@ -508,21 +508,25 @@ describe("4. client-bridge-ui post-navigation revision & non-canvas fallback", (
       command: { type: "close_modal" as const },
     }));
 
+    // The run stays live while the bridge mounts: a finished run's queued commands are dropped instead (the server has
+    // already settled them), which client-bridge-verify.test.tsx covers.
+    const stream = controlledBody();
     mockFetch({
       "GET /api/agent/conversations": () => json({ conversations: [] }),
-      "POST /api/agent/chat": () =>
-        ndjson(
-          [
-            { type: "start", conversationId: CONV_ID, runId: "r_early", model: "claude-opus-5-5" },
-            ...commands,
-            { type: "done", conversationId: CONV_ID, answer: "done" },
-          ]
-            .map((e) => JSON.stringify(e))
-            .join("\n") + "\n",
-        ),
+      "POST /api/agent/chat": () => ndjson(stream.body),
     });
-
-    await sendChat({ type: "library" }, "Run early commands", { surface: "library", selectedNodeIds: [], itemIds: [] });
+    let received = false;
+    const onMarker = () => {
+      received = true;
+    };
+    window.addEventListener("stash:workspace-mutated", onMarker);
+    const sent = sendChat({ type: "library" }, "Run early commands", { surface: "library", selectedNodeIds: [], itemIds: [] });
+    stream.push(JSON.stringify({ type: "start", conversationId: CONV_ID, runId: "r_early", model: "claude-opus-5-5" }));
+    for (const c of commands) stream.push(JSON.stringify(c));
+    // A later event with a visible side effect: once it has fired, every command before it has been received.
+    stream.push(JSON.stringify({ type: "tool_result", callId: "call_marker", name: "create_board", ok: true, summary: "Created", error: null }));
+    await vi.waitFor(() => expect(received).toBe(true));
+    window.removeEventListener("stash:workspace-mutated", onMarker);
 
     const seen: string[] = [];
     const off = registerClientCommandExecutor((commandId) => {
@@ -535,6 +539,9 @@ describe("4. client-bridge-ui post-navigation revision & non-canvas fallback", (
       expect(seen.at(-1)).toBe("cmd_early_17");
     } finally {
       off();
+      stream.push(JSON.stringify({ type: "done", conversationId: CONV_ID, answer: "done" }));
+      stream.close();
+      await sent;
     }
   });
 });

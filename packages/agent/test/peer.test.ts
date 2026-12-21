@@ -1,5 +1,5 @@
 import { MessageType } from "@hocuspocus/provider";
-import { canvasDocName, createSection, ops } from "@stash/doc";
+import { canvasDocName, createSection, exactConfirmedMessage, ops } from "@stash/doc";
 import { FIXTURES } from "@stash/schema/fixtures";
 import { expect, it, vi } from "vitest";
 import { messageYjsSyncStep1, messageYjsSyncStep2, messageYjsUpdate } from "y-protocols/sync";
@@ -35,9 +35,11 @@ class MockSocket extends EventTarget {
   }
   close() { this.readyState = 3; queueMicrotask(() => this.dispatchEvent(new CloseEvent("close", { code: 1006 }))); }
   receive(...message: number[]) { this.dispatchEvent(new MessageEvent("message", { data: Uint8Array.from([...header, ...message]).buffer })); }
+  /** The server's side of a sync, as the sync server sends it to the agent: it confirms it checks the peer's writes. */
   handshake(server: Y.Doc) {
-    const scope = new TextEncoder().encode("read-write");
+    const scope = new TextEncoder().encode("read-write"), ok = new TextEncoder().encode(exactConfirmedMessage("restores"));
     this.receive(MessageType.Auth, 2, scope.length, ...scope);
+    this.receive(MessageType.Stateless, ok.length, ...ok);
     const update = Y.encodeStateAsUpdate(server), vector = Y.encodeStateVector(server);
     this.receive(MessageType.Sync, messageYjsSyncStep2, update.length, ...update);
     this.receive(MessageType.Sync, messageYjsSyncStep1, vector.length, ...vector);

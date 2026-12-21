@@ -1,0 +1,666 @@
+{
+ "writtenBy": "3955844",
+ "workspaceId": "personal",
+ "userId": "5ec0523a-0f84-4838-8c23-b2ebfcd38ef5",
+ "records": {
+  "pickRemoved": {
+   "v": 2,
+   "kind": "store",
+   "action": "update_picks",
+   "rows": {
+    "boards": [],
+    "items": [],
+    "saves": [],
+    "memberships": [],
+    "picks": [
+     {
+      "before": {
+       "canvasId": "cv1",
+       "itemId": "u_82e6da0eb1ab4eee84d06b9cbb4a147e",
+       "part": null,
+       "role": "hero",
+       "ord": 0,
+       "createdAt": "2026-12-20T12:00:00.000Z"
+      },
+      "after": null
+     }
+    ],
+    "chromes": []
+   },
+   "at": "2026-12-20T12:00:00.000Z",
+   "seq": 1,
+   "deletedCanvases": [],
+   "arrivals": [
+    {
+     "entity": "pick",
+     "canvasId": "cv1",
+     "itemId": "u_82e6da0eb1ab4eee84d06b9cbb4a147e",
+     "part": null,
+     "afterSeq": 0
+    }
+   ]
+  },
+  "pickRoleSet": {
+   "v": 2,
+   "kind": "store",
+   "action": "update_picks",
+   "rows": {
+    "boards": [],
+    "items": [],
+    "saves": [],
+    "memberships": [],
+    "picks": [
+     {
+      "before": {
+       "canvasId": "cv1",
+       "itemId": "u_82e6da0eb1ab4eee84d06b9cbb4a147e",
+       "part": null,
+       "role": "reference",
+       "ord": 0,
+       "createdAt": "2026-12-20T12:00:01.000Z"
+      },
+      "after": {
+       "canvasId": "cv1",
+       "itemId": "u_82e6da0eb1ab4eee84d06b9cbb4a147e",
+       "part": null,
+       "role": "hero",
+       "ord": 0,
+       "createdAt": "2026-12-20T12:00:01.000Z"
+      }
+     }
+    ],
+    "chromes": []
+   },
+   "at": "2026-12-20T12:00:01.000Z",
+   "seq": 2,
+   "deletedCanvases": []
+  },
+  "pickRemovedFrozen": {
+   "v": 2,
+   "kind": "store",
+   "action": "update_picks",
+   "rows": {
+    "boards": [],
+    "items": [],
+    "saves": [],
+    "memberships": [],
+    "picks": [
+     {
+      "before": {
+       "canvasId": "cv2",
+       "itemId": "u_f7854dcdfbe84bffbf4682bcfa5f9dac",
+       "part": null,
+       "role": "hero",
+       "ord": 0,
+       "createdAt": "2026-12-20T12:00:01.000Z"
+      },
+      "after": null
+     }
+    ],
+    "chromes": []
+   },
+   "at": "2026-12-20T12:00:01.000Z",
+   "seq": 3,
+   "deletedCanvases": [],
+   "arrivals": [
+    {
+     "entity": "pick",
+     "canvasId": "cv2",
+     "itemId": "u_f7854dcdfbe84bffbf4682bcfa5f9dac",
+     "part": null,
+     "afterSeq": 2
+    }
+   ]
+  },
+  "pickAddedFrozen": {
+   "v": 2,
+   "kind": "store",
+   "action": "update_picks",
+   "rows": {
+    "boards": [],
+    "items": [],
+    "saves": [],
+    "memberships": [],
+    "picks": [
+     {
+      "before": null,
+      "after": {
+       "canvasId": "cv2",
+       "itemId": "u_f7854dcdfbe84bffbf4682bcfa5f9dac",
+       "part": null,
+       "role": "hero",
+       "ord": 0,
+       "createdAt": "2026-12-20T12:00:01.000Z"
+      }
+     }
+    ],
+    "chromes": []
+   },
+   "at": "2026-12-20T12:00:01.000Z",
+   "seq": 4
+  },
+  "savesAdded": {
+   "v": 2,
+   "kind": "store",
+   "action": "add_saves",
+   "rows": {
+    "boards": [],
+    "items": [],
+    "saves": [
+     {
+      "before": null,
+      "after": {
+       "id": "s_da01643d72384e0b9cb0dfc504b6b1fa",
+       "boardId": "b_64448096c3cd47db863dc9e16450d364",
+       "itemId": "u_c1203b6b9f7a418d91c046e2733cb7f3",
+       "part": null,
+       "order": "a2",
+       "note": null,
+       "savedAt": "2026-12-20T12:00:02.000Z",
+       "createdBy": "5ec0523a-0f84-4838-8c23-b2ebfcd38ef5"
+      }
+     }
+    ],
+    "memberships": [],
+    "picks": [],
+    "chromes": []
+   },
+   "at": "2026-12-20T12:00:02.000Z",
+   "seq": 5
+  },
+  "saveMoved": {
+   "v": 2,
+   "kind": "store",
+   "action": "reorder_save",
+   "rows": {
+    "boards": [],
+    "items": [],
+    "saves": [
+     {
+      "before": {
+       "id": "s_da01643d72384e0b9cb0dfc504b6b1fa",
+       "boardId": "b_64448096c3cd47db863dc9e16450d364",
+       "itemId": "u_c1203b6b9f7a418d91c046e2733cb7f3",
+       "part": null,
+       "order": "a2",
+       "note": null,
+       "savedAt": "2026-12-20T12:00:02.000Z",
+       "createdBy": "5ec0523a-0f84-4838-8c23-b2ebfcd38ef5"
+      },
+      "after": {
+       "id": "s_da01643d72384e0b9cb0dfc504b6b1fa",
+       "boardId": "b_64448096c3cd47db863dc9e16450d364",
+       "itemId": "u_c1203b6b9f7a418d91c046e2733cb7f3",
+       "part": null,
+       "order": "Zz",
+       "note": null,
+       "savedAt": "2026-12-20T12:00:02.000Z",
+       "createdBy": "5ec0523a-0f84-4838-8c23-b2ebfcd38ef5"
+      }
+     }
+    ],
+    "memberships": [],
+    "picks": [],
+    "chromes": []
+   },
+   "at": "2026-12-20T12:00:02.000Z",
+   "seq": 6
+  },
+  "saveMoveUndoPutBack": {
+   "v": 2,
+   "kind": "store",
+   "action": "reorder_save",
+   "rows": {
+    "boards": [],
+    "items": [],
+    "saves": [
+     {
+      "before": {
+       "id": "s_da01643d72384e0b9cb0dfc504b6b1fa",
+       "boardId": "b_64448096c3cd47db863dc9e16450d364",
+       "itemId": "u_c1203b6b9f7a418d91c046e2733cb7f3",
+       "part": null,
+       "order": "Zz",
+       "note": null,
+       "savedAt": "2026-12-20T12:00:02.000Z",
+       "createdBy": "5ec0523a-0f84-4838-8c23-b2ebfcd38ef5"
+      },
+      "after": {
+       "id": "s_da01643d72384e0b9cb0dfc504b6b1fa",
+       "boardId": "b_64448096c3cd47db863dc9e16450d364",
+       "itemId": "u_c1203b6b9f7a418d91c046e2733cb7f3",
+       "part": null,
+       "order": "a2",
+       "note": null,
+       "savedAt": "2026-12-20T12:00:02.000Z",
+       "createdBy": "5ec0523a-0f84-4838-8c23-b2ebfcd38ef5"
+      }
+     }
+    ],
+    "memberships": [],
+    "picks": [],
+    "chromes": []
+   },
+   "seq": 7,
+   "orderHistory": []
+  },
+  "saveMovedAgain": {
+   "v": 2,
+   "kind": "store",
+   "action": "reorder_save",
+   "rows": {
+    "boards": [],
+    "items": [],
+    "saves": [
+     {
+      "before": {
+       "id": "s_da01643d72384e0b9cb0dfc504b6b1fa",
+       "boardId": "b_64448096c3cd47db863dc9e16450d364",
+       "itemId": "u_c1203b6b9f7a418d91c046e2733cb7f3",
+       "part": null,
+       "order": "a2",
+       "note": null,
+       "savedAt": "2026-12-20T12:00:02.000Z",
+       "createdBy": "5ec0523a-0f84-4838-8c23-b2ebfcd38ef5"
+      },
+      "after": {
+       "id": "s_da01643d72384e0b9cb0dfc504b6b1fa",
+       "boardId": "b_64448096c3cd47db863dc9e16450d364",
+       "itemId": "u_c1203b6b9f7a418d91c046e2733cb7f3",
+       "part": null,
+       "order": "Zz",
+       "note": null,
+       "savedAt": "2026-12-20T12:00:02.000Z",
+       "createdBy": "5ec0523a-0f84-4838-8c23-b2ebfcd38ef5"
+      }
+     }
+    ],
+    "memberships": [],
+    "picks": [],
+    "chromes": []
+   },
+   "at": "2026-12-20T12:00:02.000Z",
+   "seq": 8
+  },
+  "saveRemoved": {
+   "v": 2,
+   "kind": "store",
+   "action": "remove_saves",
+   "rows": {
+    "boards": [],
+    "items": [],
+    "saves": [
+     {
+      "before": {
+       "id": "s_22820822b6ab4ad3aff8e964c0f64489",
+       "boardId": "b_64448096c3cd47db863dc9e16450d364",
+       "itemId": "u_f9713206aa4548d78edd306a97d9d8d9",
+       "part": null,
+       "order": "a1",
+       "note": null,
+       "savedAt": "2026-12-20T12:00:02.000Z",
+       "createdBy": "5ec0523a-0f84-4838-8c23-b2ebfcd38ef5"
+      },
+      "after": null
+     }
+    ],
+    "memberships": [],
+    "picks": [],
+    "chromes": []
+   },
+   "at": "2026-12-20T12:00:02.000Z",
+   "seq": 9
+  },
+  "boardCreated": {
+   "v": 2,
+   "kind": "store",
+   "action": "create_board",
+   "rows": {
+    "boards": [
+     {
+      "before": null,
+      "after": {
+       "id": "b_f746a465a2a54b18bbde82237a96fef3",
+       "slug": "made-f746a4",
+       "title": "Made",
+       "description": null,
+       "cover": null,
+       "parentId": null,
+       "isPrivate": false,
+       "ord": 1,
+       "createdBy": "5ec0523a-0f84-4838-8c23-b2ebfcd38ef5",
+       "createdAt": "2026-12-20T12:00:02.000Z",
+       "updatedAt": "2026-12-20T12:00:02.000Z"
+      }
+     }
+    ],
+    "items": [],
+    "saves": [],
+    "memberships": [],
+    "picks": [],
+    "chromes": []
+   },
+   "at": "2026-12-20T12:00:02.000Z",
+   "seq": 10
+  },
+  "boardUpdated": {
+   "v": 2,
+   "kind": "store",
+   "action": "update_board",
+   "rows": {
+    "boards": [
+     {
+      "before": {
+       "id": "b_64448096c3cd47db863dc9e16450d364",
+       "slug": "board-644480",
+       "title": "Board",
+       "description": null,
+       "cover": null,
+       "parentId": null,
+       "isPrivate": false,
+       "ord": 0,
+       "createdBy": "5ec0523a-0f84-4838-8c23-b2ebfcd38ef5",
+       "createdAt": "2026-12-20T12:00:02.000Z",
+       "updatedAt": "2026-12-20T12:00:02.000Z"
+      },
+      "after": {
+       "id": "b_64448096c3cd47db863dc9e16450d364",
+       "slug": "board-644480",
+       "title": "Board, renamed",
+       "description": null,
+       "cover": null,
+       "parentId": null,
+       "isPrivate": false,
+       "ord": 0,
+       "createdBy": "5ec0523a-0f84-4838-8c23-b2ebfcd38ef5",
+       "createdAt": "2026-12-20T12:00:02.000Z",
+       "updatedAt": "2026-12-20T12:00:02.000Z"
+      }
+     }
+    ],
+    "items": [],
+    "saves": [],
+    "memberships": [],
+    "picks": [],
+    "chromes": []
+   },
+   "at": "2026-12-20T12:00:02.000Z",
+   "seq": 11
+  },
+  "itemCreated": {
+   "v": 2,
+   "kind": "store",
+   "action": "create_item",
+   "rows": {
+    "boards": [],
+    "items": [
+     {
+      "before": null,
+      "after": {
+       "id": "u_ce9efc3053a54a619e68e2c11f1c5789",
+       "kind": "link",
+       "json": "{\"id\":\"u_ce9efc3053a54a619e68e2c11f1c5789\",\"title\":\"Created\",\"summary\":null,\"tags\":[],\"colors\":[],\"boards\":[],\"cover\":null,\"assets\":[],\"links\":[{\"label\":\"example.com\",\"url\":\"https://example.com/article\"}],\"provenance\":{\"origin\":\"user\",\"source\":\"stash-studio\",\"sourceUrl\":\"https://example.com/article\",\"packetPath\":null,\"packetType\":null,\"run\":null,\"derivedFrom\":null,\"sourceMeta\":{}},\"rights\":{\"use\":\"educational\",\"educationalUse\":true,\"commercialUse\":false,\"redistribution\":false,\"attribution\":\"Credit the maker named in the source.\",\"note\":\"Added in Stash House; rights not reviewed. Treat as reference only.\",\"basis\":\"unreviewed\",\"setAt\":\"2026-12-20\"},\"commercialReference\":null,\"docPath\":null,\"canvas\":{\"defaultDisplay\":\"card\",\"cardWidth\":256,\"cardHeight\":320,\"explodable\":false,\"parts\":[]},\"createdAt\":\"2026-12-20T12:00:02.000Z\",\"updatedAt\":\"2026-12-20T12:00:02.000Z\",\"kind\":\"link\",\"payload\":{\"url\":\"https://example.com/article\",\"domain\":\"example.com\",\"description\":null,\"ogImage\":null,\"screenshot\":null}}",
+       "createdBy": "5ec0523a-0f84-4838-8c23-b2ebfcd38ef5",
+       "createdAt": "2026-12-20T12:00:02.000Z",
+       "updatedAt": "2026-12-20T12:00:02.000Z"
+      }
+     }
+    ],
+    "saves": [
+     {
+      "before": null,
+      "after": {
+       "id": "s_15c1a89e7b47432c8b95ce6138628aee",
+       "boardId": "b_64448096c3cd47db863dc9e16450d364",
+       "itemId": "u_ce9efc3053a54a619e68e2c11f1c5789",
+       "part": null,
+       "order": "a1",
+       "note": null,
+       "savedAt": "2026-12-20T12:00:02.000Z",
+       "createdBy": "5ec0523a-0f84-4838-8c23-b2ebfcd38ef5"
+      }
+     }
+    ],
+    "memberships": [],
+    "picks": [],
+    "chromes": []
+   },
+   "at": "2026-12-20T12:00:02.000Z",
+   "seq": 12
+  },
+  "itemDeleted": {
+   "v": 2,
+   "kind": "store",
+   "action": "delete_item",
+   "rows": {
+    "boards": [],
+    "items": [
+     {
+      "before": {
+       "id": "u_1e2e08761e914e32b1460d555a993220",
+       "kind": "link",
+       "json": "{\"id\":\"u_1e2e08761e914e32b1460d555a993220\",\"title\":\"Member\",\"summary\":null,\"tags\":[],\"colors\":[],\"boards\":[],\"cover\":null,\"assets\":[],\"links\":[{\"label\":\"example.com\",\"url\":\"https://example.com/article\"}],\"provenance\":{\"origin\":\"user\",\"source\":\"stash-studio\",\"sourceUrl\":\"https://example.com/article\",\"packetPath\":null,\"packetType\":null,\"run\":null,\"derivedFrom\":null,\"sourceMeta\":{}},\"rights\":{\"use\":\"educational\",\"educationalUse\":true,\"commercialUse\":false,\"redistribution\":false,\"attribution\":\"Credit the maker named in the source.\",\"note\":\"Added in Stash House; rights not reviewed. Treat as reference only.\",\"basis\":\"unreviewed\",\"setAt\":\"2026-12-20\"},\"commercialReference\":null,\"docPath\":null,\"canvas\":{\"defaultDisplay\":\"card\",\"cardWidth\":256,\"cardHeight\":320,\"explodable\":false,\"parts\":[]},\"createdAt\":\"2026-12-20T12:00:02.000Z\",\"updatedAt\":\"2026-12-20T12:00:02.000Z\",\"kind\":\"link\",\"payload\":{\"url\":\"https://example.com/article\",\"domain\":\"example.com\",\"description\":null,\"ogImage\":null,\"screenshot\":null}}",
+       "createdBy": "5ec0523a-0f84-4838-8c23-b2ebfcd38ef5",
+       "createdAt": "2026-12-20T12:00:02.000Z",
+       "updatedAt": "2026-12-20T12:00:02.000Z"
+      },
+      "after": null
+     }
+    ],
+    "saves": [
+     {
+      "before": {
+       "id": "s_f2e02f00b8224faf88b974a4d3bbe1fd",
+       "boardId": "b_64448096c3cd47db863dc9e16450d364",
+       "itemId": "u_1e2e08761e914e32b1460d555a993220",
+       "part": null,
+       "order": "a2",
+       "note": null,
+       "savedAt": "2026-12-20T12:00:02.000Z",
+       "createdBy": "5ec0523a-0f84-4838-8c23-b2ebfcd38ef5"
+      },
+      "after": null
+     }
+    ],
+    "memberships": [
+     {
+      "before": {
+       "kitId": "u_c2935dee63a0448db521b55381e7d93c",
+       "itemId": "u_1e2e08761e914e32b1460d555a993220",
+       "part": null,
+       "role": "member",
+       "order": "a0",
+       "createdBy": "5ec0523a-0f84-4838-8c23-b2ebfcd38ef5"
+      },
+      "after": null
+     }
+    ],
+    "picks": [
+     {
+      "before": {
+       "canvasId": "cv1",
+       "itemId": "u_1e2e08761e914e32b1460d555a993220",
+       "part": null,
+       "role": "reference",
+       "ord": 0,
+       "createdAt": "2026-12-20T12:00:02.000Z"
+      },
+      "after": null
+     }
+    ],
+    "chromes": []
+   },
+   "at": "2026-12-20T12:00:02.000Z",
+   "seq": 13,
+   "deletedCanvases": [],
+   "arrivals": [
+    {
+     "entity": "membership",
+     "kitId": "u_c2935dee63a0448db521b55381e7d93c",
+     "itemId": "u_1e2e08761e914e32b1460d555a993220",
+     "part": null,
+     "afterSeq": 12
+    },
+    {
+     "entity": "pick",
+     "canvasId": "cv1",
+     "itemId": "u_1e2e08761e914e32b1460d555a993220",
+     "part": null,
+     "afterSeq": 12
+    }
+   ]
+  }
+ },
+ "rows": {
+  "boards": [
+   {
+    "workspace_id": "personal",
+    "created_by": "5ec0523a-0f84-4838-8c23-b2ebfcd38ef5",
+    "id": "b_64448096c3cd47db863dc9e16450d364",
+    "slug": "board-644480",
+    "title": "Board, renamed",
+    "description": null,
+    "cover": null,
+    "parent_id": null,
+    "is_private": 0,
+    "created_at": "2026-12-20T12:00:02.000Z",
+    "updated_at": "2026-12-20T12:00:02.000Z",
+    "ord": 0
+   },
+   {
+    "workspace_id": "personal",
+    "created_by": "5ec0523a-0f84-4838-8c23-b2ebfcd38ef5",
+    "id": "b_f746a465a2a54b18bbde82237a96fef3",
+    "slug": "made-f746a4",
+    "title": "Made",
+    "description": null,
+    "cover": null,
+    "parent_id": null,
+    "is_private": 0,
+    "created_at": "2026-12-20T12:00:02.000Z",
+    "updated_at": "2026-12-20T12:00:02.000Z",
+    "ord": 1
+   }
+  ],
+  "items": [
+   {
+    "workspace_id": "personal",
+    "created_by": "5ec0523a-0f84-4838-8c23-b2ebfcd38ef5",
+    "id": "u_82e6da0eb1ab4eee84d06b9cbb4a147e",
+    "kind": "link",
+    "json": "{\"id\":\"u_82e6da0eb1ab4eee84d06b9cbb4a147e\",\"title\":\"B\",\"summary\":null,\"tags\":[],\"colors\":[],\"boards\":[],\"cover\":null,\"assets\":[],\"links\":[{\"label\":\"example.com\",\"url\":\"https://example.com/article\"}],\"provenance\":{\"origin\":\"user\",\"source\":\"stash-studio\",\"sourceUrl\":\"https://example.com/article\",\"packetPath\":null,\"packetType\":null,\"run\":null,\"derivedFrom\":null,\"sourceMeta\":{}},\"rights\":{\"use\":\"educational\",\"educationalUse\":true,\"commercialUse\":false,\"redistribution\":false,\"attribution\":\"Credit the maker named in the source.\",\"note\":\"Added in Stash House; rights not reviewed. Treat as reference only.\",\"basis\":\"unreviewed\",\"setAt\":\"2026-12-20\"},\"commercialReference\":null,\"docPath\":null,\"canvas\":{\"defaultDisplay\":\"card\",\"cardWidth\":256,\"cardHeight\":320,\"explodable\":false,\"parts\":[]},\"createdAt\":\"2026-12-20T12:00:00.000Z\",\"updatedAt\":\"2026-12-20T12:00:00.000Z\",\"kind\":\"link\",\"payload\":{\"url\":\"https://example.com/article\",\"domain\":\"example.com\",\"description\":null,\"ogImage\":null,\"screenshot\":null}}",
+    "created_at": "2026-12-20T12:00:00.000Z",
+    "updated_at": "2026-12-20T12:00:00.000Z"
+   },
+   {
+    "workspace_id": "personal",
+    "created_by": "5ec0523a-0f84-4838-8c23-b2ebfcd38ef5",
+    "id": "u_f7854dcdfbe84bffbf4682bcfa5f9dac",
+    "kind": "link",
+    "json": "{\"id\":\"u_f7854dcdfbe84bffbf4682bcfa5f9dac\",\"title\":\"B2\",\"summary\":null,\"tags\":[],\"colors\":[],\"boards\":[],\"cover\":null,\"assets\":[],\"links\":[{\"label\":\"example.com\",\"url\":\"https://example.com/article\"}],\"provenance\":{\"origin\":\"user\",\"source\":\"stash-studio\",\"sourceUrl\":\"https://example.com/article\",\"packetPath\":null,\"packetType\":null,\"run\":null,\"derivedFrom\":null,\"sourceMeta\":{}},\"rights\":{\"use\":\"educational\",\"educationalUse\":true,\"commercialUse\":false,\"redistribution\":false,\"attribution\":\"Credit the maker named in the source.\",\"note\":\"Added in Stash House; rights not reviewed. Treat as reference only.\",\"basis\":\"unreviewed\",\"setAt\":\"2026-12-20\"},\"commercialReference\":null,\"docPath\":null,\"canvas\":{\"defaultDisplay\":\"card\",\"cardWidth\":256,\"cardHeight\":320,\"explodable\":false,\"parts\":[]},\"createdAt\":\"2026-12-20T12:00:01.000Z\",\"updatedAt\":\"2026-12-20T12:00:01.000Z\",\"kind\":\"link\",\"payload\":{\"url\":\"https://example.com/article\",\"domain\":\"example.com\",\"description\":null,\"ogImage\":null,\"screenshot\":null}}",
+    "created_at": "2026-12-20T12:00:01.000Z",
+    "updated_at": "2026-12-20T12:00:01.000Z"
+   },
+   {
+    "workspace_id": "personal",
+    "created_by": "5ec0523a-0f84-4838-8c23-b2ebfcd38ef5",
+    "id": "u_68514b981a17456a9f5c9f994a547b80",
+    "kind": "link",
+    "json": "{\"id\":\"u_68514b981a17456a9f5c9f994a547b80\",\"title\":\"X\",\"summary\":null,\"tags\":[],\"colors\":[],\"boards\":[],\"cover\":null,\"assets\":[],\"links\":[{\"label\":\"example.com\",\"url\":\"https://example.com/article\"}],\"provenance\":{\"origin\":\"user\",\"source\":\"stash-studio\",\"sourceUrl\":\"https://example.com/article\",\"packetPath\":null,\"packetType\":null,\"run\":null,\"derivedFrom\":null,\"sourceMeta\":{}},\"rights\":{\"use\":\"educational\",\"educationalUse\":true,\"commercialUse\":false,\"redistribution\":false,\"attribution\":\"Credit the maker named in the source.\",\"note\":\"Added in Stash House; rights not reviewed. Treat as reference only.\",\"basis\":\"unreviewed\",\"setAt\":\"2026-12-20\"},\"commercialReference\":null,\"docPath\":null,\"canvas\":{\"defaultDisplay\":\"card\",\"cardWidth\":256,\"cardHeight\":320,\"explodable\":false,\"parts\":[]},\"createdAt\":\"2026-12-20T12:00:02.000Z\",\"updatedAt\":\"2026-12-20T12:00:02.000Z\",\"kind\":\"link\",\"payload\":{\"url\":\"https://example.com/article\",\"domain\":\"example.com\",\"description\":null,\"ogImage\":null,\"screenshot\":null}}",
+    "created_at": "2026-12-20T12:00:02.000Z",
+    "updated_at": "2026-12-20T12:00:02.000Z"
+   },
+   {
+    "workspace_id": "personal",
+    "created_by": "5ec0523a-0f84-4838-8c23-b2ebfcd38ef5",
+    "id": "u_f9713206aa4548d78edd306a97d9d8d9",
+    "kind": "link",
+    "json": "{\"id\":\"u_f9713206aa4548d78edd306a97d9d8d9\",\"title\":\"Y\",\"summary\":null,\"tags\":[],\"colors\":[],\"boards\":[],\"cover\":null,\"assets\":[],\"links\":[{\"label\":\"example.com\",\"url\":\"https://example.com/article\"}],\"provenance\":{\"origin\":\"user\",\"source\":\"stash-studio\",\"sourceUrl\":\"https://example.com/article\",\"packetPath\":null,\"packetType\":null,\"run\":null,\"derivedFrom\":null,\"sourceMeta\":{}},\"rights\":{\"use\":\"educational\",\"educationalUse\":true,\"commercialUse\":false,\"redistribution\":false,\"attribution\":\"Credit the maker named in the source.\",\"note\":\"Added in Stash House; rights not reviewed. Treat as reference only.\",\"basis\":\"unreviewed\",\"setAt\":\"2026-12-20\"},\"commercialReference\":null,\"docPath\":null,\"canvas\":{\"defaultDisplay\":\"card\",\"cardWidth\":256,\"cardHeight\":320,\"explodable\":false,\"parts\":[]},\"createdAt\":\"2026-12-20T12:00:02.000Z\",\"updatedAt\":\"2026-12-20T12:00:02.000Z\",\"kind\":\"link\",\"payload\":{\"url\":\"https://example.com/article\",\"domain\":\"example.com\",\"description\":null,\"ogImage\":null,\"screenshot\":null}}",
+    "created_at": "2026-12-20T12:00:02.000Z",
+    "updated_at": "2026-12-20T12:00:02.000Z"
+   },
+   {
+    "workspace_id": "personal",
+    "created_by": "5ec0523a-0f84-4838-8c23-b2ebfcd38ef5",
+    "id": "u_c1203b6b9f7a418d91c046e2733cb7f3",
+    "kind": "link",
+    "json": "{\"id\":\"u_c1203b6b9f7a418d91c046e2733cb7f3\",\"title\":\"Z\",\"summary\":null,\"tags\":[],\"colors\":[],\"boards\":[],\"cover\":null,\"assets\":[],\"links\":[{\"label\":\"example.com\",\"url\":\"https://example.com/article\"}],\"provenance\":{\"origin\":\"user\",\"source\":\"stash-studio\",\"sourceUrl\":\"https://example.com/article\",\"packetPath\":null,\"packetType\":null,\"run\":null,\"derivedFrom\":null,\"sourceMeta\":{}},\"rights\":{\"use\":\"educational\",\"educationalUse\":true,\"commercialUse\":false,\"redistribution\":false,\"attribution\":\"Credit the maker named in the source.\",\"note\":\"Added in Stash House; rights not reviewed. Treat as reference only.\",\"basis\":\"unreviewed\",\"setAt\":\"2026-12-20\"},\"commercialReference\":null,\"docPath\":null,\"canvas\":{\"defaultDisplay\":\"card\",\"cardWidth\":256,\"cardHeight\":320,\"explodable\":false,\"parts\":[]},\"createdAt\":\"2026-12-20T12:00:02.000Z\",\"updatedAt\":\"2026-12-20T12:00:02.000Z\",\"kind\":\"link\",\"payload\":{\"url\":\"https://example.com/article\",\"domain\":\"example.com\",\"description\":null,\"ogImage\":null,\"screenshot\":null}}",
+    "created_at": "2026-12-20T12:00:02.000Z",
+    "updated_at": "2026-12-20T12:00:02.000Z"
+   },
+   {
+    "workspace_id": "personal",
+    "created_by": "5ec0523a-0f84-4838-8c23-b2ebfcd38ef5",
+    "id": "u_ce9efc3053a54a619e68e2c11f1c5789",
+    "kind": "link",
+    "json": "{\"id\":\"u_ce9efc3053a54a619e68e2c11f1c5789\",\"title\":\"Created\",\"summary\":null,\"tags\":[],\"colors\":[],\"boards\":[],\"cover\":null,\"assets\":[],\"links\":[{\"label\":\"example.com\",\"url\":\"https://example.com/article\"}],\"provenance\":{\"origin\":\"user\",\"source\":\"stash-studio\",\"sourceUrl\":\"https://example.com/article\",\"packetPath\":null,\"packetType\":null,\"run\":null,\"derivedFrom\":null,\"sourceMeta\":{}},\"rights\":{\"use\":\"educational\",\"educationalUse\":true,\"commercialUse\":false,\"redistribution\":false,\"attribution\":\"Credit the maker named in the source.\",\"note\":\"Added in Stash House; rights not reviewed. Treat as reference only.\",\"basis\":\"unreviewed\",\"setAt\":\"2026-12-20\"},\"commercialReference\":null,\"docPath\":null,\"canvas\":{\"defaultDisplay\":\"card\",\"cardWidth\":256,\"cardHeight\":320,\"explodable\":false,\"parts\":[]},\"createdAt\":\"2026-12-20T12:00:02.000Z\",\"updatedAt\":\"2026-12-20T12:00:02.000Z\",\"kind\":\"link\",\"payload\":{\"url\":\"https://example.com/article\",\"domain\":\"example.com\",\"description\":null,\"ogImage\":null,\"screenshot\":null}}",
+    "created_at": "2026-12-20T12:00:02.000Z",
+    "updated_at": "2026-12-20T12:00:02.000Z"
+   },
+   {
+    "workspace_id": "personal",
+    "created_by": "5ec0523a-0f84-4838-8c23-b2ebfcd38ef5",
+    "id": "u_c2935dee63a0448db521b55381e7d93c",
+    "kind": "link",
+    "json": "{\"id\":\"u_c2935dee63a0448db521b55381e7d93c\",\"title\":\"Kit\",\"summary\":null,\"tags\":[],\"colors\":[],\"boards\":[],\"cover\":null,\"assets\":[],\"links\":[{\"label\":\"example.com\",\"url\":\"https://example.com/article\"}],\"provenance\":{\"origin\":\"user\",\"source\":\"stash-studio\",\"sourceUrl\":\"https://example.com/article\",\"packetPath\":null,\"packetType\":null,\"run\":null,\"derivedFrom\":null,\"sourceMeta\":{}},\"rights\":{\"use\":\"educational\",\"educationalUse\":true,\"commercialUse\":false,\"redistribution\":false,\"attribution\":\"Credit the maker named in the source.\",\"note\":\"Added in Stash House; rights not reviewed. Treat as reference only.\",\"basis\":\"unreviewed\",\"setAt\":\"2026-12-20\"},\"commercialReference\":null,\"docPath\":null,\"canvas\":{\"defaultDisplay\":\"card\",\"cardWidth\":256,\"cardHeight\":320,\"explodable\":false,\"parts\":[]},\"createdAt\":\"2026-12-20T12:00:02.000Z\",\"updatedAt\":\"2026-12-20T12:00:02.000Z\",\"kind\":\"link\",\"payload\":{\"url\":\"https://example.com/article\",\"domain\":\"example.com\",\"description\":null,\"ogImage\":null,\"screenshot\":null}}",
+    "created_at": "2026-12-20T12:00:02.000Z",
+    "updated_at": "2026-12-20T12:00:02.000Z"
+   }
+  ],
+  "saves": [
+   {
+    "workspace_id": "personal",
+    "created_by": "5ec0523a-0f84-4838-8c23-b2ebfcd38ef5",
+    "id": "s_d02ab379f2d94918942546f26f2c0d25",
+    "board_id": "b_64448096c3cd47db863dc9e16450d364",
+    "item_id": "u_68514b981a17456a9f5c9f994a547b80",
+    "part": null,
+    "ord": "a0",
+    "note": null,
+    "saved_at": "2026-12-20T12:00:02.000Z"
+   },
+   {
+    "workspace_id": "personal",
+    "created_by": "5ec0523a-0f84-4838-8c23-b2ebfcd38ef5",
+    "id": "s_da01643d72384e0b9cb0dfc504b6b1fa",
+    "board_id": "b_64448096c3cd47db863dc9e16450d364",
+    "item_id": "u_c1203b6b9f7a418d91c046e2733cb7f3",
+    "part": null,
+    "ord": "Zz",
+    "note": null,
+    "saved_at": "2026-12-20T12:00:02.000Z"
+   },
+   {
+    "workspace_id": "personal",
+    "created_by": "5ec0523a-0f84-4838-8c23-b2ebfcd38ef5",
+    "id": "s_15c1a89e7b47432c8b95ce6138628aee",
+    "board_id": "b_64448096c3cd47db863dc9e16450d364",
+    "item_id": "u_ce9efc3053a54a619e68e2c11f1c5789",
+    "part": null,
+    "ord": "a1",
+    "note": null,
+    "saved_at": "2026-12-20T12:00:02.000Z"
+   }
+  ],
+  "memberships": [],
+  "canvas_picks": [],
+  "canvases": [
+   {
+    "workspace_id": "personal",
+    "id": "cv1",
+    "title": "Canvas",
+    "created_by": "5ec0523a-0f84-4838-8c23-b2ebfcd38ef5",
+    "created_at": "2026-12-20T12:00:00.000Z",
+    "deleted_at": null
+   },
+   {
+    "workspace_id": "personal",
+    "id": "cv2",
+    "title": "Canvas two",
+    "created_by": "5ec0523a-0f84-4838-8c23-b2ebfcd38ef5",
+    "created_at": "2026-12-20T12:00:00.000Z",
+    "deleted_at": null
+   }
+  ]
+ }
+}

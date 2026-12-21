@@ -73,7 +73,7 @@ export function telemetry(workspace: string) {
       });
     },
     finish: (id: string, reason: Reason) => {
-      const state = reason === "idle" || reason === "ceiling" || reason === "expired" ? "killed" : reason;
+      const state = reason === "idle" || reason === "ceiling" || reason === "expired" || reason === "server_restart" ? "killed" : reason;
       database().prepare("UPDATE telemetry_runs SET endedAt=?,state=?,reason=? WHERE workspace=? AND id=? AND endedAt IS NULL").run(nowIso(), state, reason, workspace, id);
     },
     tool(id: string, name: string, ms: number, error?: string) {

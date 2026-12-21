@@ -65,7 +65,8 @@ describe("file drop against a real sync server (N1a)", { timeout: 60000 }, () =>
     await until(() => settled(ea.provider) && settled(eb.provider), "early sync");
     ops.placeItem(ea.doc, { itemId: ("u-not-created-yet" as unknown as StashItem["id"]), itemKind: "image", x: 0, y: 0, cache: { title: "early" } }, LOCAL);
     await until(() => ea.closed.length > 0, "refusal at A");
-    expect(ea.closed).toEqual([UPDATE_REFUSED_REASON]);
+    // The client acts on the close reason alone (useCanvasDoc); connectPeer records "<code> <reason>".
+    expect(ea.closed.map((c) => c.replace(/^\d+ /, ""))).toEqual([UPDATE_REFUSED_REASON]);
     await new Promise((r) => setTimeout(r, 300));
     expect(listItemNodes(eb.doc)).toHaveLength(0);
   });
