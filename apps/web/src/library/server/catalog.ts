@@ -107,8 +107,7 @@ export interface ListOptions { image?: ImageFeatures }
 export function listItems(query: ListItemsQuery, store: Store, opts: ListOptions = {}): Page {
   if (query.nearColor || opts.image) {
     const view = insightView(store), f = resolveFilter(query, pillFilter(query.tab, store)), ctx = filterContext(store);
-    const rows = baseRows(query, store, view).filter((s) => passes(s, f, ctx));
-    return slicePage(opts.image ? rankByImage(rows, opts.image, view).items : rankNearColor(rows, query.nearColor!, view), query);
+    return slicePage(ranked(baseRows(query, store, view).filter((s) => passes(s, f, ctx)), query, opts, view), query);
   }
   if (query.board === MADE_BOARD_ID) return listMade(query, store);
   const pill = pillFilter(query.tab, store);
@@ -117,6 +116,11 @@ export function listItems(query: ListItemsQuery, store: Store, opts: ListOptions
     return slicePage(baseRows(query, store).filter((s) => passes(s, f, ctx)), query);
   }
   return query.favorite === "1" ? listFavorites(query, store) : listAll(query, store);
+}
+
+/** The rows `nearColor` or an image query keep, in their order (items with no palette or no likeness drop out). */
+function ranked(rows: ItemSummary[], query: ListItemsQuery, opts: ListOptions, view: InsightView): ItemSummary[] {
+  return opts.image ? rankByImage(rows, opts.image, view).items : query.nearColor ? rankNearColor(rows, query.nearColor, view) : rows;
 }
 
 function filterContext(store: Store, withSmart = true): FilterContext {
@@ -180,11 +184,13 @@ export function suggestions(query: ListItemsQuery, store: Store): string[] {
   return [...candidates].map(([k, value]) => ({ value, score: distance(term, k, max) })).filter((e) => e.score > 0 && e.score <= max).sort((a, b) => a.score - b.score).slice(0, 3).map((e) => e.value);
 }
 
-export function facets(query: ListItemsQuery, store: Store): FacetsResponse {
+/** Counts over the listing's candidates: with `nearColor` or an image query, only the rows that listing would keep. */
+export function facets(query: ListItemsQuery, store: Store, opts: ListOptions = {}): FacetsResponse {
   const f = resolveFilter(query, pillFilter(query.tab, store)), ctx = filterContext(store), noFav = { ...f, favorite: false };
   const kinds = new Map<string, number>(), types = new Map<ReferenceType, number>(), sources = new Map<string, number>(), colors = new Map<ColorBucket, number>(), boards = new Map<string, number>();
   let total = 0, favorites = 0;
-  for (const s of baseRows(query, store)) {
+  const view = insightView(store), base = baseRows(query, store, view);
+  for (const s of query.nearColor || opts.image ? ranked(base, query, opts, view) : base) {
     const own = ctx.typesOf(s);
     if (own.length > 0 && passes(s, f, ctx, "types")) for (const t of own) inc(types, t);
     if (passes(s, f, ctx, "kinds")) inc(kinds, s.kind);

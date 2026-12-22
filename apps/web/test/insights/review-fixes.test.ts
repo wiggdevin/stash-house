@@ -10,6 +10,8 @@ const { insightView } = await import("@/library/server/insights");
 const { findBoard, findSummary, listItems, similarItems, userBoards } = await import("@/library/server/catalog");
 const boardOne = await import("@/app/api/boards/[id]/route");
 const itemsRoute = await import("@/app/api/items/route");
+const facetsRoute = await import("@/app/api/facets/route");
+const { facets } = await import("@/library/server/catalog");
 const itemOne = await import("@/app/api/items/[id]/route");
 const { setOllamaTransport } = await import("@/insights-server/ollama");
 const { clearQueryVectors } = await import("@/library/server/insight-search");
@@ -140,5 +142,22 @@ describe("10: a semantic rule's vector is queued off the listing and retried wit
       vi.useRealTimers();
       setOllamaTransport(null);
     }
+  });
+});
+
+describe("16: facets count the candidates the ranked listing keeps", () => {
+  it("nearColor and an image query narrow facets exactly as they narrow GET /api/items", async () => {
+    store.putItem(data.buildUserItem(CreateItemInputSchema.parse({ ...CREATE_INPUTS.link, title: "No palette" })));
+    const all = await call(facetsRoute.GET, "facets");
+    const near = await call(facetsRoute.GET, "facets?nearColor=c0392b");
+    const listed = await call(itemsRoute.GET, "items?nearColor=c0392b&limit=200");
+    expect(near.status).toBe(200);
+    expect(near.body.total).toBe(listed.body.pageInfo.total);
+    expect(near.body.total).toBeLessThan(all.body.total);
+    const image = { width: 4, height: 3, palette: [{ hex: "c0392b", weight: 1 }], descriptor: [0.1], dhash: "0".repeat(16), embedding: null } as never;
+    const byImage = facets({}, store, { image }), page = listItems({ limit: 200 }, store, { image });
+    expect([byImage.total, byImage.total < all.body.total]).toEqual([page.total, true]);
+    const both = await call(facetsRoute.GET, "facets?nearColor=c0392b&imageQueryId=x");
+    expect(both.status).toBe(400);
   });
 });
