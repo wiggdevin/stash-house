@@ -572,7 +572,8 @@ describe("lane 8 S1: merge, move, delete a node, edit the toolbar, crash, restar
     const latePid = Number(said.trim());
     expect(latePid).toBeGreaterThan(0);
     expect(cliGone - parentGone).toBeLessThan(2_500);
-    expect(running(latePid)).toBe(false);
+    // The OS closes a process's files before it finishes ending it, so the pid may still answer for a moment here.
+    await waitFor("the late CLI to be gone", () => !running(latePid), 1_000);
     // It stopped at its first check, before it read the script: it recorded nothing and started no server.
     expect(existsSync(late.files.pids)).toBe(false);
 
