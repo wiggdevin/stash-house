@@ -215,12 +215,16 @@ const dropFeatures = (e: Entry) => { e.features = undefined; e.featuresExpireAt 
 
 /**
  * Room for one more entry of `bytes` for this actor. Every entry counts toward the entry limit, features-only ones
- * included; held bytes count toward the byte caps. Their oldest free (unbound) entries of the same purpose make way
- * first, as whole entries (bytes and features).
+ * included; held bytes count toward the byte caps. Free (unbound) entries make way, oldest first, as whole entries:
+ * features-only ones of any purpose (a finished search never blocks "Ask" or a chat image), then held ones of the
+ * same purpose.
  */
 function makeRoom(scope: EphemeralScope, purpose: EphemeralPurpose, bytes: number) {
   const s = state(), mine = () => [...s.entries.values()].filter(sameActor(scope));
-  for (const e of mine().filter((x) => x.purpose === purpose && !x.runId).sort((a, b) => a.createdAt - b.createdAt)) {
+  const byAge = (a: Entry, b: Entry) => a.createdAt - b.createdAt;
+  const featuresOnly = mine().filter((x) => x.bytesGone && !x.runId).sort(byAge);
+  const samePurpose = mine().filter((x) => !x.bytesGone && x.purpose === purpose && !x.runId).sort(byAge);
+  for (const e of [...featuresOnly, ...samePurpose]) {
     if (mine().length < EPHEMERAL_ACTOR_ENTRIES && heldBytes(mine()) + bytes <= EPHEMERAL_ACTOR_BYTES) break;
     drop(e);
   }
@@ -295,7 +299,9 @@ export function ephemeralFile(scope: EphemeralScope, handle: unknown, purpose: E
  * apart from bytes: one entry's size (413), then the actor's oldest features make way (429 if they cannot), then the
  * process total (503). Throws EphemeralExpired if the bytes are already gone.
  */
-export function setQueryFeatures(scope: EphemeralScope, handle: unknown, features: unknown, now = Date.now()): void {
+export function setQueryFeatures(scope: EphemeralScope, handle: unknown, features: unknown, nowOrLegacy: number | { dropBytes?: boolean } = Date.now()): void {
+  // An options object here is an older caller's ({ dropBytes }); it is ignored, as the bytes now stay (F15).
+  const now = typeof nowOrLegacy === "number" ? nowOrLegacy : Date.now();
   const e = find(scope, handle, "query", now);
   if (!live(e, now)) throw new EphemeralExpired();
   let size: number;

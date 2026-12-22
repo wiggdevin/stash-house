@@ -274,6 +274,28 @@ describe("F10/F16/F11: entries, features, analyses and bytes are each bounded", 
     expect(m.ephemeralStats().entries).toBeLessThanOrEqual(m.EPHEMERAL_ACTOR_ENTRIES);
   });
 
+  it("F15: a full set of finished searches (features only) never blocks Ask or a chat image", () => {
+    const t = Date.now();
+    for (let i = 0; i < m.EPHEMERAL_ACTOR_ENTRIES; i++) {
+      const q = m.putEphemeral(A, "query", png(2, 2), t + i);
+      m.setQueryFeatures(A, q.handle, { i }, t + i);
+    }
+    const later = t + m.EPHEMERAL_QUERY_TTL_MS + 100;
+    m.sweepEphemeral(later); // every query's bytes are gone; their features stay
+    expect(m.ephemeralStats().entries).toBe(m.EPHEMERAL_ACTOR_ENTRIES);
+    expect(() => m.putEphemeral(A, "attachment", png(2, 2), later)).not.toThrow();
+    const q = m.putEphemeral(A, "query", png(2, 2), later + 1);
+    expect(() => m.promoteQueryToAttachment(A, q.handle, later + 2)).not.toThrow();
+    expect(m.ephemeralStats().entries).toBeLessThanOrEqual(m.EPHEMERAL_ACTOR_ENTRIES);
+  });
+
+  it("an older caller's options object in the fourth place is accepted; the bytes stay either way", () => {
+    const t = Date.now(), q = m.putEphemeral(A, "query", png(2, 2), t);
+    m.setQueryFeatures(A, q.handle, { ok: 1 }, { dropBytes: true } as never);
+    expect(m.queryFeatures(A, q.handle)).toEqual({ ok: 1 });
+    expect(m.readEphemeral(A, q.handle, "query").data.byteLength).toBeGreaterThan(0);
+  });
+
   it("feature size is capped per entry and per actor, apart from held bytes", () => {
     const t = Date.now(), q = m.putEphemeral(A, "query", png(2, 2), t);
     expect(() => m.setQueryFeatures(A, q.handle, { v: "x".repeat(m.EPHEMERAL_FEATURES_ENTRY_BYTES) }, t)).toThrow(m.EphemeralRefused);
