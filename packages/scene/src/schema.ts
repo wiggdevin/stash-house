@@ -2,7 +2,7 @@
 // The parsed scene is normalised: local times sit on the 1e-6 grid, every other number on the 1e-9 grid, so the
 // stored form, the hashed form and the evaluated values are the same numbers.
 import { z } from "zod";
-import { canonicalJson, normalizeJson, quantizeUnit, utf8 } from "./hash.ts";
+import { canonicalJson, normalizeInput, normalizeJson, quantizeUnit, utf8 } from "./hash.ts";
 import type { SceneV1 } from "./types.ts";
 
 export const LIMITS = {
@@ -279,7 +279,10 @@ export function reservedKeyPath(json: unknown, path: (string | number)[] = [], d
 export function parseScene(json: unknown): ParseResult {
   const reserved = reservedKeyPath(json);
   if (reserved) return { ok: false, errors: [`${reserved}: ${RESERVED_MSG}`] };
-  const r = SceneSchema.safeParse(json);
+  // Checked on the stored grid, so what is accepted is what rebuilds from the stored form.
+  const n = normalizeInput(json);
+  if (!n.ok) return { ok: false, errors: ["scene: the scene is not plain data"] };
+  const r = SceneSchema.safeParse(n.value);
   if (!r.success) return { ok: false, errors: r.error.issues.slice(0, 20).map((i) => `${where(i.path)}: ${i.message}`) };
   const scene = normalizeJson(r.data) as SceneV1;
   const errors = referenceErrors(scene);

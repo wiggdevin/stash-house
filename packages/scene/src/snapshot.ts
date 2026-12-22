@@ -3,7 +3,7 @@
 // private deep copy. evaluate, check and export accept only its result.
 import { z } from "zod";
 import { checkMotion, checkProfile, deepFreeze } from "./assets.ts";
-import { normalizeJson } from "./hash.ts";
+import { normalizeInput, normalizeJson } from "./hash.ts";
 import { fingerprint, usedDigests } from "./revision.ts";
 import { EXTERNAL_IDS, LIMITS, parseScene, reservedKeyPath, ShotId } from "./schema.ts";
 import { buildTimeline } from "./timeline.ts";
@@ -44,7 +44,9 @@ export function buildSnapshot(src: SnapshotSource): SnapshotResult {
   const scene = parsed.scene;
   const reserved = reservedKeyPath(src.shots, ["shots"]);
   if (reserved) return { ok: false, errors: [`${reserved}: this name is reserved; pick another`] };
-  const sh = ShotsSchema.safeParse(src.shots);
+  const shotsIn = normalizeInput(src.shots);
+  if (!shotsIn.ok) return { ok: false, errors: ["shots: the shots are not plain data"] };
+  const sh = ShotsSchema.safeParse(shotsIn.value);
   if (!sh.success) return { ok: false, errors: sh.error.issues.slice(0, 20).map((i) => `shots${i.path.length ? `.${i.path.map(String).join(".")}` : ""}: ${i.message}`) };
   const shots = normalizeJson(sh.data) as ShotInput[];
   const tl = buildTimeline(scene, shots);

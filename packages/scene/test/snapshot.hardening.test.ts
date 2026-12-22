@@ -210,3 +210,36 @@ describe("the catalog keeps supplied profiles the scene does not use yet", () =>
     if (bad.ok) expect(Object.keys(bad.snapshot.catalog.assets)).not.toContain(d);
   });
 });
+
+describe("numbers are put on the stored grid before they are checked (F)", () => {
+  const { scene, shots, assets, motion, fig } = clipScene();
+  const d = fig.profile.digest;
+  const withClip = (id: string, edit: (c: any) => void): SnapshotSource => {
+    const m = structuredClone(motion[d]) as AssetMotion as any;
+    edit(m.clips.find((c: any) => c.id === id));
+    return { scene, shots, assets, motion: { [d]: m } };
+  };
+  it("refuses a sample list with a missing element (a hole), not only a wrong value", () => {
+    const src = withClip("raise", (c) => { const t = c.joints.find((j: any) => j.translation).translation; delete t[4]; });
+    expect(4 in ((src.motion![d] as any).clips.find((c: any) => c.id === "raise").joints.find((j: any) => j.translation).translation)).toBe(false);
+    refusedWith(src, /samples must be a list of finite numbers/);
+  });
+  it("checks the frame count against the stored duration: 25 frames of 0.9583333334 s round to a 24-frame clip", () => {
+    refusedWith(withClip("sway", (c) => { c.durationS = 0.9583333334; }), /25 samples do not match the frame count of a 0\.958333333 s clip \(24\)/);
+  });
+  it("refuses a height that is stored as zero", () => {
+    const p = structuredClone(assets[d]) as any;
+    p.nativeHeight = 1e-10;
+    refusedWith({ scene, shots, assets: { ...assets, [d]: p }, motion }, /nativeHeight/);
+  });
+  it("every accepted asset and motion entry rebuilds from its serialized form to the same revision", () => {
+    const a = build({ scene, shots, assets, motion });
+    const again = build({ scene: JSON.parse(a.sceneJson), shots: JSON.parse(JSON.stringify(a.shots)), assets: JSON.parse(JSON.stringify(a.assets)), motion: JSON.parse(JSON.stringify(a.motion)) });
+    expect(again.revision).toBe(a.revision);
+    // A near-grid duration that is accepted must also be accepted, unchanged, from what was stored.
+    const nudged = withClip("sway", (c) => { c.durationS = 1 + 4e-10; });
+    const b = build(nudged);
+    const c = build({ scene, shots, assets, motion: JSON.parse(JSON.stringify(b.motion)) });
+    expect(c.revision).toBe(b.revision);
+  });
+});

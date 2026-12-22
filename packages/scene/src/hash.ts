@@ -56,10 +56,11 @@ export const quantizeUnit = (u: number): number => {
   return Object.is(r, -0) ? 0 : r;
 };
 
-/** A deep copy of plain JSON data with every number on the 1e-9 grid, so what is stored is exactly what is hashed. Objects have no prototype. */
+/** A deep copy of plain JSON data with every number on the 1e-9 grid, so what is stored is exactly what is hashed. Objects have no prototype.
+ * Arrays are read by index, so a hole becomes an explicit undefined that validation refuses instead of skipping. */
 export function normalizeJson<T>(value: T): T {
   if (typeof value === "number") return normNumber(value) as T;
-  if (Array.isArray(value)) return value.map((v) => normalizeJson(v)) as T;
+  if (Array.isArray(value)) return Array.from(value, (v) => normalizeJson(v)) as T;
   if (value !== null && typeof value === "object") {
     // No prototype: a lookup of a name like "toString" finds only what was stored. defineProperty, not assignment, so
     // a "__proto__" key stays a plain key.
@@ -92,3 +93,11 @@ export function canonicalJson(value: unknown): string {
 }
 
 export const hashJson = (value: unknown): string => sha256(utf8(canonicalJson(value)));
+
+/**
+ * normalizeJson for data from outside, before it is validated: the checks then see the numbers that will be stored,
+ * so an accepted value always rebuilds from its stored form. Data that is not plain JSON (too deep, a cycle) gives null.
+ */
+export function normalizeInput(value: unknown): { ok: true; value: unknown } | { ok: false } {
+  try { return { ok: true, value: normalizeJson(value) }; } catch { return { ok: false }; }
+}

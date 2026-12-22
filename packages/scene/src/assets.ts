@@ -1,9 +1,10 @@
 // Validation of asset profiles and clip samples before they enter a snapshot. Both come from GLB intake, but they
 // reach the snapshot as data from outside (a store, a cache, a message), so every field the evaluator reads is
 // checked here: a damaged entry becomes a plain refusal, never an exception later in evaluation. Accepted entries
-// are normalised (every number on the 1e-9 grid, the grid the revision hashes) and frozen.
+// are normalised (every number on the 1e-9 grid, the grid the revision hashes) before they are checked, so the
+// checks see the stored numbers, and frozen.
 import { z } from "zod";
-import { normalizeJson } from "./hash.ts";
+import { normalizeInput, normalizeJson } from "./hash.ts";
 import { MAX_JOINTS, topoOrder } from "./rig.ts";
 import type { AssetMotion, AssetProfile, ClipSamples } from "./types.ts";
 
@@ -61,7 +62,12 @@ const Profile = z.object({
 }).strict();
 
 /** Sample runs can be long: checked in one loop rather than one schema node per number. */
-const Samples = z.custom<number[]>((a) => Array.isArray(a) && a.every((x) => typeof x === "number" && Number.isFinite(x)), "samples must be a list of finite numbers");
+const Samples = z.custom<number[]>((a) => {
+  if (!Array.isArray(a)) return false;
+  // By index: every() skips holes, so a missing element would pass and evaluate to NaN.
+  for (let i = 0; i < a.length; i++) { const x = a[i]; if (typeof x !== "number" || !Number.isFinite(x)) return false; }
+  return true;
+}, "samples must be a list of finite numbers");
 const ClipJoint = z.object({ joint: z.string(), rotation: Samples.optional(), translation: Samples.optional() }).strict();
 const Clip = z.object({
   id: z.string().min(1),
@@ -84,7 +90,9 @@ export type Checked<T> = { ok: true; value: T } | { ok: false; errors: string[] 
 export function checkProfile(digest: string, input: unknown): Checked<AssetProfile> {
   if (typeof input === "object" && input !== null && goodProfiles.has(input) && (input as AssetProfile).digest === digest) return { ok: true, value: input as AssetProfile };
   const at = `asset ${digest.slice(0, 12)}`;
-  const r = Profile.safeParse(input);
+  const n = normalizeInput(input);
+  if (!n.ok) return { ok: false, errors: [`${at}: the profile is not plain data`] };
+  const r = Profile.safeParse(n.value);
   if (!r.success) return { ok: false, errors: issues(at, r.error) };
   if (r.data.digest !== digest) return { ok: false, errors: [`${at}: the profile belongs to another file (filed under the wrong digest)`] };
   const value = deepFreeze(normalizeJson(r.data)) as AssetProfile;
@@ -124,7 +132,9 @@ function clipErrors(at: string, cs: ClipSamples, profile: AssetProfile): string[
 export function checkMotion(digest: string, input: unknown, profile: AssetProfile): Checked<AssetMotion> {
   if (typeof input === "object" && input !== null && goodMotion.get(input) === profile) return { ok: true, value: input as AssetMotion };
   const at = `motion for asset ${digest.slice(0, 12)}`;
-  const r = Motion.safeParse(input);
+  const n = normalizeInput(input);
+  if (!n.ok) return { ok: false, errors: [`${at}: the samples are not plain data`] };
+  const r = Motion.safeParse(n.value);
   if (!r.success) return { ok: false, errors: issues(at, r.error) };
   if (r.data.digest !== digest) return { ok: false, errors: [`${at}: the samples belong to another file`] };
   const errors: string[] = [];
