@@ -1,6 +1,6 @@
 "use client";
 import Link from "@/lib/auth/scoped-link";
-import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type RefObject } from "react";
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type RefObject } from "react";
 import type { ItemSummary } from "@stash/schema";
 import { Check } from "lucide-react";
 import { FavoriteButton } from "@/favorites/FavoriteButton";
@@ -87,7 +87,7 @@ export function MasonryGrid({ items, onNearEnd, label = "Items", trackOrder = tr
   );
 }
 
-function Tile({ summary, rect, size, inView, selecting, selected }: { summary: ItemSummary; rect: { x: number; y: number; width: number; height: number }; size: "small" | "medium" | "large"; inView: boolean; selecting: boolean; selected: boolean }) {
+const Tile = memo(function Tile({ summary, rect, size, inView, selecting, selected }: { summary: ItemSummary; rect: { x: number; y: number; width: number; height: number }; size: "small" | "medium" | "large"; inView: boolean; selecting: boolean; selected: boolean }) {
   const { Card } = KIND_RENDERERS[summary.kind], board = useContext(BoardSelectionContext);
   const entries = board?.byItem.get(summary.id), shared = entries && entries.length > 1;
   const picked = shared ? entries.filter((e) => board?.selectedIds.has(e.id)).length : 0, mixed = shared && picked > 0 && picked < entries.length;
@@ -103,12 +103,12 @@ function Tile({ summary, rect, size, inView, selecting, selected }: { summary: I
         </span>
       )}
       {!selecting && (
-        <div className={cn("pointer-events-none absolute inset-x-0 top-0 flex items-start justify-end gap-1.5 p-2 opacity-0 transition-opacity duration-over group-focus-within:opacity-100 group-hover:opacity-100", size === "large" && "p-3")}>
-          <FavoriteButton itemId={summary.id} itemTitle={summary.title} compact className={HOVER_ACTION} />
+        <div className={cn("pointer-events-none absolute inset-x-0 top-0 flex items-start justify-end flex-wrap gap-1 p-1 opacity-0 max-sm:gap-0 max-sm:p-0 [&>button]:shrink-0 max-sm:[&>button]:size-11 pointer-coarse:[&>button]:size-11 transition-opacity duration-over group-focus-within:opacity-100 group-hover:opacity-100", size === "large" && "p-3")}>
           <PlaceOnCanvasButton itemId={summary.id} itemTitle={summary.title} compact className={cn(HOVER_ACTION, size === "small" && "size-8")} />
           <SaveButton removeFrom={board?.source} itemIds={[summary.id]} itemTitle={summary.title} compact={size === "small"} className={HOVER_ACTION} />
+          <FavoriteButton itemId={summary.id} itemTitle={summary.title} compact className={HOVER_ACTION} />
         </div>
       )}
     </div>
   );
-}
+});

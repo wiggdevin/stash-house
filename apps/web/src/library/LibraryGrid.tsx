@@ -6,7 +6,10 @@ import type { ItemSummary, ItemsPage } from "@stash/schema";
 import { SelectionAgentActions } from "@/agent-ui/SelectionAgentActions";
 import { SetupAction } from "@/agent-ui/setup/SetupAction";
 import { cn } from "@/lib/cn";
-import type { ItemsQuery } from "./api-client";
+import { NearColorSchema } from "@stash/schema";
+import { ExactColour } from "./ExactColour";
+import { RelatedMatches } from "./RelatedMatches";
+import { ApiError, type ItemsQuery } from "./api-client";
 import { BoardSelection } from "./boards/BoardSelection";
 import { BoardSelectionContext, selectSaves, type SourceBoard } from "./boards/board-saves";
 import { COLOR_BUCKETS, bucketOf, type ColorBucket } from "./color-filter";
@@ -24,7 +27,12 @@ export function LibraryGrid({ query, writableBoard, initial, noun = "saves", lab
   const router = useRouter(), params = useSearchParams();
   const colors = secondary ? query.colors : (params?.get("colors")?.replace(/(^|,)#/g, "$1") ?? query.colors);
   const color = colors ? bucketOf(colors) : null;
-  const q = useItems(colors === query.colors ? query : { ...query, colors }, colors === query.colors ? initial : undefined);
+  const nearColor = secondary ? query.nearColor : NearColorSchema.safeParse(params?.get("nearColor")).data ?? query.nearColor;
+  const effective = { ...query, colors, nearColor };
+  const related = !secondary && query.q && !query.imageQueryId && !nearColor && !query.similarTo;
+  const q = useItems(effective, !query.imageQueryId && colors === query.colors && nearColor === query.nearColor ? initial : undefined);
+  const error = q.error instanceof ApiError ? q.error.status : null;
+  const message = error === 410 ? "This picture expired. Add it again." : error === 422 ? "Can’t read this picture. Try a JPEG or PNG." : error === 202 ? "This is taking longer than usual." : error === 403 ? "You don’t have access." : "Could not load items.";
   const items = useMemo(() => {
     const seen = new Set<string>(), out: ItemSummary[] = [];
     for (const p of q.data?.pages ?? []) for (const s of p.items) if (!seen.has(s.id) && s.id !== exclude) (seen.add(s.id), out.push(s));
@@ -39,37 +47,41 @@ export function LibraryGrid({ query, writableBoard, initial, noun = "saves", lab
   useHotkey("escape", clearSelection, "grid", !secondary);
   useEffect(() => (secondary ? undefined : () => clearSelection()), [secondary, query.board]);
 
-  const onColor = (value: ColorBucket | null) => {
+  const onColor = (value: ColorBucket | null, exact?: string) => {
     if (board && selection.get().active) selectSaves([]);
     const url = new URL(window.location.href), swatch = COLOR_BUCKETS.find((b) => b.id === value);
+    if (exact) { url.searchParams.set("nearColor", exact); url.searchParams.delete("imageQueryId"); }
+    else url.searchParams.delete("nearColor");
     if (swatch) url.searchParams.set("colors", swatch.swatch.slice(1)); else url.searchParams.delete("colors");
     router.push(url.pathname + url.search + url.hash, { scroll: false });
   };
 
   const grid = (
     <section aria-label={label ?? "Grid"} data-testid={secondary ? "related-grid" : "library-grid"}>
-      {toolbar && <GridToolbar count={total} noun={board ? "items" : noun} secondary={secondary} color={color} onColor={onColor} />}
-      {q.isError ? <p role="alert" className="py-10 text-center text-sm text-muted-foreground">Could not load items. <button className="text-white underline" onClick={() => void q.refetch()}>Retry</button></p>
-        : q.isPending ? <p className="py-10 text-center text-sm text-muted-foreground" aria-live="polite">Loading…</p>
-        : items.length === 0 ? <p className="py-10 text-center text-sm text-muted-foreground" data-testid="grid-empty">{color ? `No ${color} items here.` : empty}</p>
-        : <MasonryGrid items={items} onNearEnd={onNearEnd} label={label} trackOrder={!secondary} />}
+      {toolbar && <GridToolbar count={total} exact={nearColor} noun={related ? "Matches" : board ? "items" : noun} secondary={secondary} color={color} onColor={onColor} />}
+      {q.isPaused ? <p role="status">Offline. Reconnect to see your results.</p> : q.isError ? <p role="alert" className="py-10 text-center text-sm text-muted-foreground">{message} <button className="text-white underline" onClick={() => void q.refetch()}>Retry</button></p>
+        : q.isPending ? <p className="py-10 text-center text-sm text-muted-foreground" aria-live="polite">{query.imageQueryId ? "Looking at this picture…" : "Loading…"}</p>
+        : items.length === 0 ? <p className="py-10 text-center text-sm text-muted-foreground" data-testid="grid-empty">{query.imageQueryId ? "No similar pictures found." : color ? `No ${color} items here.` : empty}</p>
+        : <MasonryGrid items={items} onNearEnd={related ? undefined : onNearEnd} label={label} trackOrder={!secondary} />}
+      {related && hasNextPage && <button className="my-3 min-h-11 rounded-full bg-gray-900 px-4 text-sm text-white" disabled={isFetchingNextPage} onClick={onNearEnd}>More matches</button>}
+      {related && <RelatedMatches query={effective} />}
       {isFetchingNextPage && <p className="py-6 text-center text-xs text-muted-foreground" aria-live="polite">Loading more…</p>}
       {!secondary && !board && <SelectionBar items={items} unavailable={q.isError || q.isPending} />}
     </section>
   );
-  return board ? <BoardSelection key={board.id} board={board} items={items} partial={!!color || hasNextPage || items.length !== total}>{grid}</BoardSelection> : grid;
+  return board ? <BoardSelection key={board.id} board={board} items={items} partial={!!nearColor || !!color || hasNextPage || items.length !== total}>{grid}</BoardSelection> : grid;
 }
 
-function GridToolbar({ count, noun, secondary, color, onColor }: { count: number; noun: string; secondary: boolean; color: ColorBucket | null; onColor: (c: ColorBucket | null) => void }) {
+function GridToolbar({ exact, count, noun, secondary, color, onColor }: { count: number; noun: string; secondary: boolean; color: ColorBucket | null; exact?: string; onColor: (c: ColorBucket | null, exact?: string) => void }) {
   const sel = useSelection(), board = useContext(BoardSelectionContext), [menu, setMenu] = useState<"color" | "grid" | null>(null);
   const close = useCallback(() => setMenu(null), []);
   useHotkey("g", () => setMenu((m) => (m === "grid" ? null : "grid")), "grid", !secondary);
-  const icon = "inline-flex size-9 items-center justify-center rounded-full text-gray-400 transition-colors duration-over hover:bg-gray-900 hover:text-white";
+  const icon = "inline-flex size-11 shrink-0 items-center justify-center rounded-full text-gray-400 transition-colors duration-over hover:bg-gray-900 hover:text-white";
   const row = "flex h-9 w-full items-center gap-3 rounded-lg px-3 text-left text-sm text-gray-300 hover:bg-white/5 hover:text-white";
-  const active = COLOR_BUCKETS.find((b) => b.id === color);
+  const active = exact ? { label: "#" + exact, swatch: "#" + exact } : COLOR_BUCKETS.find((b) => b.id === color);
   return (
     <div className={cn("flex items-center justify-between pt-1 pb-4", board && "flex-wrap gap-2")}>
-      <p className="text-2xl text-gray-600" data-testid="grid-count" aria-live="polite">{count.toLocaleString("en-US")} {count === 1 ? noun.replace(/s$/, "") : noun}{active && <span className="sr-only"> in {active.label.toLowerCase()}</span>}</p>
+      <p className="text-xl text-gray-400" data-testid="grid-count" aria-live="polite">{noun === "Matches" ? <>Matches {count.toLocaleString("en-US")}</> : <>{count.toLocaleString("en-US")} {count === 1 ? noun.replace(/s$/, "") : noun}</>}{active && <span className="sr-only"> in {active.label.toLowerCase()}</span>}</p>
       {!secondary && (
         <div className={cn("flex items-center gap-1", board && "ml-auto flex-wrap justify-end")} role="toolbar" aria-label="Grid settings">
           {board?.controls}
@@ -77,11 +89,12 @@ function GridToolbar({ count, noun, secondary, color, onColor }: { count: number
             <button type="button" data-testid="grid-color" aria-label={active ? `Colour filter: ${active.label}` : "Colour filter"} title="Colour filter" aria-haspopup="dialog" aria-expanded={menu === "color"} onClick={() => setMenu((m) => (m === "color" ? null : "color"))} className={cn(icon, (menu === "color" || active) && "text-white")}>
               {active ? <span aria-hidden className="size-5 rounded-full border-[1.5px] border-white/40" style={{ background: active.swatch }} /> : <Palette aria-hidden className="size-6" strokeWidth={1.5} />}
             </button>
-            <Popover open={menu === "color"} onClose={close} label="Colour filter" testId="grid-color-menu" className="w-[232px]">
-              <div className="grid grid-cols-6 gap-2 p-1">
-                {COLOR_BUCKETS.map((b) => <button key={b.id} type="button" data-testid={`grid-color-${b.id}`} aria-label={b.label} title={b.label} aria-pressed={color === b.id} onClick={() => { onColor(color === b.id ? null : b.id); close(); }} className={cn("size-7 rounded-full border-[1.5px] border-white/15 transition-transform duration-over hover:scale-110", color === b.id && "ring-2 ring-white ring-offset-2 ring-offset-gray-950")} style={{ background: b.swatch }} />)}
+            <Popover open={menu === "color"} onClose={close} label="Colour filter" testId="grid-color-menu" className="w-[304px] max-w-[calc(100vw-1.5rem)] -right-11">
+              <div className="grid grid-cols-6 gap-0.5 p-1">
+                {COLOR_BUCKETS.map((b) => <button key={b.id} type="button" data-testid={`grid-color-${b.id}`} aria-label={b.label} title={b.label} aria-pressed={color === b.id} onClick={() => { onColor(color === b.id ? null : b.id); close(); }} className={cn("size-11 scale-75 rounded-full border-[1.5px] border-white/15 transition-transform duration-over hover:scale-110", color === b.id && "ring-2 ring-white ring-offset-2 ring-offset-gray-950")} style={{ background: b.swatch }} />)}
               </div>
-              {color && <button type="button" data-testid="grid-color-clear" onClick={() => { onColor(null); close(); }} className={cn(row, "mt-1")}>Clear colour</button>}
+              <ExactColour value={exact} apply={hex => { onColor(null, hex); close(); }} />
+              {(color || exact) && <button type="button" data-testid="grid-color-clear" onClick={() => { onColor(null); close(); }} className={cn(row, "mt-1")}>Clear colour</button>}
             </Popover>
           </div>
           <div className="relative">
