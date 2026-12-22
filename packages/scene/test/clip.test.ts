@@ -177,7 +177,7 @@ if (!tools.blender) console.warn("SKIPPED clip export: Blender not found (set ST
 describe.skipIf(!tools.blender)("clip export (Blender)", () => {
   it("carries the clip motion into the USDZ", async () => {
     const { cup } = clipScene();
-    const r = await exportStage(input, { [fig.profile.digest]: fig.bytes, [cup.profile.digest]: cup.bytes }, { blenderPath, usdcheckerPath, timeoutMs: 240_000 });
+    const r = await exportStage(input, { [fig.profile.digest]: fig.bytes, [cup.profile.digest]: cup.bytes }, { assetsTrusted: true, blenderPath, usdcheckerPath, timeoutMs: 240_000 });
     if (r.status === "needs-blender" || r.status === "failed") throw new Error(`${r.status}: ${r.message}`);
     expect(r.status).toBe(tools.usdchecker ? "ok" : "unvalidated");
     if (tools.usdchecker) expect(r.validation.state).toBe("passed");

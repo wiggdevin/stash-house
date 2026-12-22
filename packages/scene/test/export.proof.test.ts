@@ -1,11 +1,14 @@
 // The end-to-end proof: scene -> evaluate -> bake -> Blender -> USDZ -> usdchecker --arkit -> reopen -> compare.
-import { existsSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
 import { evaluate, jointWorldPositions, rigOf } from "../src/evaluate.ts";
 import { cardJson, exportStage, readBackUsdz, resolveTools } from "../src/export/index.ts";
 import { dist } from "../src/math.ts";
 import type { Vec3 } from "../src/types.ts";
-import { proofScene } from "./fixtures/proof.ts";
+import { build } from "./fixtures/build.ts";
+import { pose, proofScene } from "./fixtures/proof.ts";
 
 const KNOWN_BLENDER = ["/Applications/Blender.app/Contents/MacOS/Blender"];
 const KNOWN_USDCHECKER = ["/usr/bin/usdchecker"];
@@ -19,7 +22,7 @@ describe.skipIf(!tools.blender)("export proof (Blender)", () => {
   it("exports the proof scene, passes usdchecker --arkit and reads back what the evaluator says", async () => {
     const { input, assets } = proofScene();
     const bytesByDigest = Object.fromEntries(Object.values(assets).map((a) => [a.profile.digest, a.bytes]));
-    const r = await exportStage(input, bytesByDigest, { blenderPath, usdcheckerPath, timeoutMs: 240_000 });
+    const r = await exportStage(input, bytesByDigest, { assetsTrusted: true, blenderPath, usdcheckerPath, timeoutMs: 240_000 });
     if (r.status === "needs-blender" || r.status === "failed") throw new Error(`${r.status}: ${r.message}`);
     expect(r.status).toBe(tools.usdchecker ? "ok" : "unvalidated");
     expect(r.revision).toBe(input.revision);
@@ -78,4 +81,49 @@ describe.skipIf(!tools.blender)("export proof (Blender)", () => {
     expect(propErr).toBeLessThan(1e-5);
     expect(jointErr).toBeLessThan(1e-4);
   }, 300_000);
+});
+
+// The export must not trust its own package report: these run real Blender and real OpenUSD, then swap the written
+// package for a wrong one just before the readback, and the export has to refuse both.
+describe.skipIf(!tools.blender)("export proof: a wrong package is refused (Blender)", () => {
+  const root = mkdtempSync(join(tmpdir(), "stash-scene-swap-"));
+  afterAll(() => rmSync(root, { recursive: true, force: true }));
+  let n = 0;
+  /** Real Blender, except that after the export script succeeds the package is replaced by `swap`. */
+  const swapping = (swap: Uint8Array): string => {
+    const file = join(root, `swap-${++n}.usdz`), bin = join(root, `blender-${n}.sh`);
+    writeFileSync(file, swap);
+    writeFileSync(bin, `#!/bin/sh
+'${blenderPath}' "$@"
+code=$?
+script=""; prev=""
+for a in "$@"; do if [ "$prev" = "--python" ]; then script="$a"; fi; prev="$a"; done
+case "$script" in *export_stage.py) if [ $code -eq 0 ]; then cp '${file}' stage.usdz; fi ;; esac
+exit $code
+`);
+    chmodSync(bin, 0o755);
+    return bin;
+  };
+  const { input, assets, scene, shots } = proofScene();
+  const bytesByDigest = Object.fromEntries(Object.values(assets).map((a) => [a.profile.digest, a.bytes]));
+  const profiles = Object.fromEntries(Object.values(assets).map((a) => [a.profile.digest, a.profile]));
+
+  it("refuses a 12-byte file that names every member, even with a validator that passes", async () => {
+    const checker = join(root, "checker.sh");
+    writeFileSync(checker, "#!/bin/sh\nexit 0\n");
+    chmodSync(checker, 0o755);
+    const r = await exportStage(input, bytesByDigest, { assetsTrusted: true, blenderPath: swapping(new TextEncoder().encode("PK-fake-usdz")), usdcheckerPath: checker, timeoutMs: 240_000 });
+    console.log("12-byte package:", r.status, r.status === "failed" ? `${r.reason}: ${r.message}` : "");
+    expect(r).toMatchObject({ status: "failed", reason: "readback" });
+  }, 300_000);
+
+  it("refuses a valid package of another version of the stage, with one pose moved", async () => {
+    const moved = structuredClone(scene) as any;
+    moved.members.cake.initial = pose([0.005, 0, 0.04]);
+    const other = await exportStage(build({ scene: moved, shots, assets: profiles }), bytesByDigest, { assetsTrusted: true, blenderPath, usdcheckerPath, timeoutMs: 240_000 });
+    if (other.status === "needs-blender" || other.status === "failed") throw new Error(`${other.status}: ${other.message}`);
+    const r = await exportStage(input, bytesByDigest, { assetsTrusted: true, blenderPath: swapping(other.usdz), usdcheckerPath, timeoutMs: 240_000 });
+    console.log("moved-pose package:", r.status, r.status === "failed" ? `${r.reason}: ${r.message}` : "");
+    expect(r).toMatchObject({ status: "failed", reason: "readback", message: expect.stringMatching(/the cake is .* mm from where the stage puts it/) });
+  }, 600_000);
 });

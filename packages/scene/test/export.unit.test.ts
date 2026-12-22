@@ -22,7 +22,7 @@ describe("tools", () => {
 
   it("reports needs-blender as a result, not a crash", async () => {
     const { input } = cleanScene();
-    const r = await exportStage(input, {}, { blenderPath: join(dir, "missing") });
+    const r = await exportStage(input, {}, { assetsTrusted: true, blenderPath: join(dir, "missing") });
     expect(r).toMatchObject({ status: "needs-blender", message: expect.stringContaining("Blender") });
   });
 });

@@ -1,8 +1,7 @@
 // Export without Blender: a fake Blender (a shell script) records what it was given and plays each outcome, so the
 // result states (D5), the asset proof (B5), the process-group kill, the private job folder and the no-text-on-the-
 // command-line rule are all tested on any machine with /bin/sh.
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { exportStage, planExport } from "../src/export/index.ts";
@@ -10,51 +9,13 @@ import { blenderArgs } from "../src/export/run.ts";
 import type { Snapshot } from "../src/types.ts";
 import { build } from "./fixtures/build.ts";
 import { cleanScene } from "./fixtures/clean.ts";
+import { fakeTools } from "./fixtures/fake-blender.ts";
 import { pose } from "./fixtures/proof.ts";
 
-const root = mkdtempSync(join(tmpdir(), "stash-scene-fake-"));
-afterAll(() => rmSync(root, { recursive: true, force: true }));
+const { cleanup, fakeBlender, fakeChecker } = fakeTools();
+afterAll(cleanup);
 const SENTINEL = "Zq7-sentinel-Xv9";
 
-let n = 0;
-type Outcome = "ok" | "fail" | "hang" | "no-output" | "missing-member" | "empty-usdz";
-/** A fake Blender. It records cwd, folder mode, argv and the script it was asked to run, starts a grandchild that
- * would outlive it, then plays the outcome. */
-function fakeBlender(outcome: Outcome, memberIds: string[]) {
-  const rec = join(root, `rec-${++n}`);
-  const bin = join(root, `blender-${n}.sh`);
-  const written = outcome === "missing-member" ? memberIds.slice(1) : memberIds;
-  const stats = JSON.stringify({ blender: "fake 1.0", members: Object.fromEntries(written.map((id, i) => [id, { key: `member_${i}`, triangles: 12, joints: 0, textures: [] }])) });
-  const play = {
-    ok: `printf '%s' '${stats}' > stats.json; printf 'PK-fake-usdz' > stage.usdz; exit 0`,
-    "missing-member": `printf '%s' '${stats}' > stats.json; printf 'PK-fake-usdz' > stage.usdz; exit 0`,
-    "empty-usdz": `printf '%s' '${stats}' > stats.json; : > stage.usdz; exit 0`,
-    "no-output": "exit 0",
-    fail: "echo 'STAGE-EXPORT-ERROR: the fake failed on purpose' >&2; exit 1",
-    hang: "sleep 60",
-  }[outcome];
-  writeFileSync(bin, `#!/bin/sh
-REC='${rec}'
-mkdir -p "$REC"
-pwd > "$REC/cwd"
-ls -ld . | cut -c1-10 > "$REC/mode"
-for a in "$@"; do printf '%s\\n' "$a"; done > "$REC/argv"
-prev=""
-for a in "$@"; do if [ "$prev" = "--python" ]; then cat "$a" > "$REC/script"; fi; prev="$a"; done
-sleep 60 > /dev/null 2>&1 &
-echo $! > "$REC/grandchild"
-${play}
-`);
-  chmodSync(bin, 0o755);
-  const read = (f: string) => readFileSync(join(rec, f), "utf8");
-  return { bin, rec, read };
-}
-function fakeChecker(code: number) {
-  const bin = join(root, `usdchecker-${++n}.sh`);
-  writeFileSync(bin, `#!/bin/sh\necho 'fake checker'\nexit ${code}\n`);
-  chmodSync(bin, 0o755);
-  return bin;
-}
 async function gone(pid: number): Promise<boolean> {
   for (let k = 0; k < 40; k++) {
     try { process.kill(pid, 0); } catch (e) { if ((e as NodeJS.ErrnoException).code === "ESRCH") return true; }
@@ -76,8 +37,8 @@ const withSentinel = (): Snapshot => {
 
 describe("export results (D5)", () => {
   it("is ok only when the package is complete and the ARKit check passed", async () => {
-    const fake = fakeBlender("ok", ids);
-    const r = await exportStage(base.input, bytes, { blenderPath: fake.bin, usdcheckerPath: fakeChecker(0), timeoutMs: 20_000 });
+    const fake = fakeBlender("ok", base.input, bytes);
+    const r = await exportStage(base.input, bytes, { assetsTrusted: true, blenderPath: fake.bin, usdcheckerPath: fakeChecker(0), timeoutMs: 20_000 });
     expect(r.status).toBe("ok");
     if (r.status !== "ok") return;
     expect(r.revision).toBe(base.input.revision);
@@ -91,10 +52,10 @@ describe("export results (D5)", () => {
     const saved = process.env.STASH_USDCHECKER_PATH;
     delete process.env.STASH_USDCHECKER_PATH;
     try {
-      const r = await exportStage(base.input, bytes, { blenderPath: fakeBlender("ok", ids).bin, timeoutMs: 20_000 });
+      const r = await exportStage(base.input, bytes, { assetsTrusted: true, blenderPath: fakeBlender("ok", base.input, bytes).bin, timeoutMs: 20_000 });
       expect(r).toMatchObject({ status: "unvalidated", validation: { state: "unavailable" } });
     } finally { if (saved !== undefined) process.env.STASH_USDCHECKER_PATH = saved; }
-    const bad = await exportStage(base.input, bytes, { blenderPath: fakeBlender("ok", ids).bin, usdcheckerPath: fakeChecker(1), timeoutMs: 20_000 });
+    const bad = await exportStage(base.input, bytes, { assetsTrusted: true, blenderPath: fakeBlender("ok", base.input, bytes).bin, usdcheckerPath: fakeChecker(1), timeoutMs: 20_000 });
     expect(bad).toMatchObject({ status: "invalid", validation: { state: "failed" } });
   });
 
@@ -102,7 +63,7 @@ describe("export results (D5)", () => {
     const s = structuredClone(base.scene) as any;
     s.members.tree = { name: "the tree", role: "set", source: { kind: "empty" }, heightM: 0.05, initial: pose([0.08, 0, -0.06]), shown: true };
     const input = build({ scene: s, shots: base.shots, assets: base.profiles });
-    const r = await exportStage(input, bytes, { blenderPath: fakeBlender("ok", ids).bin, usdcheckerPath: fakeChecker(0), timeoutMs: 20_000 });
+    const r = await exportStage(input, bytes, { assetsTrusted: true, blenderPath: fakeBlender("ok", input, bytes).bin, usdcheckerPath: fakeChecker(0), timeoutMs: 20_000 });
     expect(r).toMatchObject({ status: "incomplete", omitted: [{ id: "tree" }] });
   });
 
@@ -110,13 +71,13 @@ describe("export results (D5)", () => {
     const s = structuredClone(base.scene) as any;
     s.members.poster = { name: "the poster", role: "set", source: { kind: "picture", asset: { itemId: "item-poster", digest: base.assets.cake.profile.digest } }, heightM: 0.05, initial: pose([0.08, 0, -0.06]), shown: true };
     const input = build({ scene: s, shots: base.shots, assets: base.profiles });
-    const r = await exportStage(input, bytes, { blenderPath: fakeBlender("ok", ids).bin, usdcheckerPath: fakeChecker(0), timeoutMs: 20_000 });
+    const r = await exportStage(input, bytes, { assetsTrusted: true, blenderPath: fakeBlender("ok", input, bytes).bin, usdcheckerPath: fakeChecker(0), timeoutMs: 20_000 });
     expect(r).toMatchObject({ status: "incomplete", omitted: [{ id: "poster", reason: expect.stringMatching(/picture/) }] });
   });
 
   it("fails, never ok, when the package is missing, empty or short of a member", async () => {
     for (const [outcome, reason] of [["no-output", "error"], ["empty-usdz", "empty"], ["missing-member", "empty"], ["fail", "error"]] as const) {
-      const r = await exportStage(base.input, bytes, { blenderPath: fakeBlender(outcome, ids).bin, usdcheckerPath: fakeChecker(0), timeoutMs: 20_000 });
+      const r = await exportStage(base.input, bytes, { assetsTrusted: true, blenderPath: fakeBlender(outcome, base.input, bytes).bin, usdcheckerPath: fakeChecker(0), timeoutMs: 20_000 });
       expect(r, outcome).toMatchObject({ status: "failed", reason });
     }
   });
@@ -135,8 +96,8 @@ describe("the files given are the files the stage uses (B5)", () => {
     const empty = build({ scene: s, shots: base.shots, assets: base.profiles });
     expect(planExport(empty, bytes)).toMatchObject({ ok: false, reason: "empty" });
     // And exportStage reports them as failures without running the tool.
-    const fake = fakeBlender("ok", ids);
-    expect(await exportStage(base.input, wrong, { blenderPath: fake.bin, timeoutMs: 20_000 })).toMatchObject({ status: "failed", reason: "asset-mismatch" });
+    const fake = fakeBlender("ok", base.input, bytes);
+    expect(await exportStage(base.input, wrong, { assetsTrusted: true, blenderPath: fake.bin, timeoutMs: 20_000 })).toMatchObject({ status: "failed", reason: "asset-mismatch" });
     expect(existsSync(fake.rec)).toBe(false);
   });
 });
@@ -144,8 +105,8 @@ describe("the files given are the files the stage uses (B5)", () => {
 describe("the job folder and the tool's processes", () => {
   it("runs in a private folder that is removed after success, failure and timeout, and kills the whole group", async () => {
     for (const outcome of ["ok", "fail", "hang"] as const) {
-      const fake = fakeBlender(outcome, ids);
-      const r = await exportStage(base.input, bytes, { blenderPath: fake.bin, usdcheckerPath: fakeChecker(0), timeoutMs: outcome === "hang" ? 1500 : 20_000 });
+      const fake = fakeBlender(outcome, base.input, bytes);
+      const r = await exportStage(base.input, bytes, { assetsTrusted: true, blenderPath: fake.bin, usdcheckerPath: fakeChecker(0), timeoutMs: outcome === "hang" ? 1500 : 20_000 });
       if (outcome === "hang") expect(r).toMatchObject({ status: "failed", reason: "timeout" });
       const dir = fake.read("cwd").trim();
       expect(fake.read("mode").trim(), outcome).toBe("drwx------");
@@ -156,10 +117,10 @@ describe("the job folder and the tool's processes", () => {
   }, 30_000);
 
   it("stops the whole group and removes the folder when the export is cancelled", async () => {
-    const fake = fakeBlender("hang", ids);
+    const fake = fakeBlender("hang", base.input, bytes);
     const ac = new AbortController();
     setTimeout(() => ac.abort(), 800);
-    const r = await exportStage(base.input, bytes, { blenderPath: fake.bin, timeoutMs: 20_000, signal: ac.signal });
+    const r = await exportStage(base.input, bytes, { assetsTrusted: true, blenderPath: fake.bin, timeoutMs: 20_000, signal: ac.signal });
     expect(r).toMatchObject({ status: "failed", reason: "cancelled" });
     expect(existsSync(fake.read("cwd").trim())).toBe(false);
     expect(await gone(Number(fake.read("grandchild").trim()))).toBe(true);
@@ -167,8 +128,8 @@ describe("the job folder and the tool's processes", () => {
 
   it("never puts text from the scene or a file on the command line or into the script", async () => {
     const input = withSentinel();
-    const fake = fakeBlender("ok", ids);
-    const r = await exportStage(input, bytes, { blenderPath: fake.bin, usdcheckerPath: fakeChecker(0), timeoutMs: 20_000 });
+    const fake = fakeBlender("ok", input, bytes);
+    const r = await exportStage(input, bytes, { assetsTrusted: true, blenderPath: fake.bin, usdcheckerPath: fakeChecker(0), timeoutMs: 20_000 });
     expect(r.status).toBe("ok");
     const argv = fake.read("argv"), script = fake.read("script");
     expect(script.length).toBeGreaterThan(1000);

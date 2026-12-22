@@ -1,11 +1,12 @@
 // Turns a baked scene into the data-only input of the fixed Blender script. Pure: no files, no processes.
 // Blender axes are Z up with the viewer at -Y; the card frame is Y up with the viewer at +Z. C maps card to Blender.
 import { bake, jointGlobals, profileOf, rigOf, type Baked } from "../evaluate.ts";
-import { rewriteForExport } from "../glb/index.ts";
-import { sha256 } from "../hash.ts";
+import { checkMotion, checkProfile } from "../assets.ts";
+import { inspectGlb, rewriteForExport } from "../glb/index.ts";
+import { hashJson, sha256 } from "../hash.ts";
 import { mfromPose, mfromTRS, minvert, mmul } from "../math.ts";
 import { globals } from "../rig.ts";
-import type { Id, Pose, Quat, Snapshot, Vec3 } from "../types.ts";
+import type { AssetProfile, Id, Pose, Quat, Snapshot, Vec3 } from "../types.ts";
 
 export const EXPORT_DATA_VERSION = 1;
 /** Scale used for a member that is not shown. Never zero and never hidden: both break the target player. */
@@ -69,8 +70,10 @@ export type PlanResult = { ok: true; plan: ExportPlan } | PlanFailure;
 
 /**
  * Plan an export. `assets` maps an asset digest to its GLB bytes. Every model the scene uses must be there, and its
- * bytes must hash to the digest the scene asks for, which is also the digest its profile was made from; otherwise
- * nothing is exported. Each GLB is re-checked here and renamed for export. Empty members and pictures are left out
+ * bytes must hash to the digest the scene asks for, which is also the digest its profile was made from, and reading
+ * the file again must give the same profile (size, placement, bounds, support, skeleton, clips, triangles) and the
+ * same clip samples the snapshot evaluates; otherwise nothing is exported. Only the calibrated up axis, which
+ * intake never sets, is the owner's own. Each GLB is re-checked here and renamed for export. Empty members and pictures are left out
  * with a reason (the result says so); nothing is invented for them. A plan with no members at all is refused.
  */
 export function planExport(input: Snapshot, assets: Readonly<Record<string, Uint8Array>>, opts: { maxTexturePx?: number } = {}): PlanResult {
@@ -81,6 +84,27 @@ export function planExport(input: Snapshot, assets: Readonly<Record<string, Uint
   const keys: Record<Id, string> = {};
   const ids = Object.keys(input.scene.members).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   let failure: PlanFailure | null = null;
+  const intake = new Map<string, boolean>();
+  /** Does reading the bytes again give the profile and motion the snapshot evaluates? Once per digest. */
+  const sameAsIntake = (digest: string, bytes: Uint8Array, prof: AssetProfile): boolean => {
+    if (!intake.has(digest)) {
+      const r = inspectGlb(bytes);
+      let same = false;
+      if (r.ok) {
+        const p = checkProfile(digest, r.profile);
+        const { up: _a, ...fromFile } = p.ok ? p.value : ({} as AssetProfile);
+        const { up: _b, ...given } = prof;
+        same = p.ok && hashJson(fromFile) === hashJson(given);
+        const motion = input.motion[digest];
+        if (same && motion) {
+          const mo = checkMotion(digest, r.motion, p.ok ? p.value : prof);
+          same = mo.ok && hashJson(mo.value) === hashJson(motion);
+        }
+      }
+      intake.set(digest, same);
+    }
+    return intake.get(digest)!;
+  };
   const fail = (reason: PlanFailure["reason"], message: string) => { failure ??= { ok: false, reason, message }; };
   ids.forEach((id, i) => {
     if (failure) return;
@@ -97,6 +121,7 @@ export function planExport(input: Snapshot, assets: Readonly<Record<string, Uint
     const prof = profileOf(input, id), bytes = Object.prototype.hasOwnProperty.call(assets, want) ? assets[want] : undefined;
     if (!prof || !bytes) return fail("missing-model", `The model for ${m.name} is missing, so the stage cannot be exported.`);
     if (prof.digest !== want || sha256(bytes) !== want) return fail("asset-mismatch", `The file given for ${m.name} is not the model the stage uses; export stopped.`);
+    if (!sameAsIntake(want, bytes, prof)) return fail("asset-mismatch", `The checked description of ${m.name} (its size, shape, skeleton or clips) does not match its file; check the model again before exporting.`);
     const rw = rewriteForExport(bytes, key);
     if (!rw.ok) return fail("error", `The model for ${m.name} cannot be used: ${rw.errors[0]}`);
     const file = `${key}.glb`;
