@@ -101,18 +101,19 @@ const projected = new WeakMap<ItemSummary, { key: string; out: ItemSummary }>();
 export function insightView(store: Store): InsightView {
   return store.withInsights((db) => {
     const own = scopeIndex(db, store.scope.workspaceId), lib = scopeIndex(db, LIBRARY_INSIGHT_SCOPE);
-    const find = (id: string): { ix: ScopeIndex; e: Entry; tag: string } | null => {
-      const e1 = own?.rows.get(id);
-      if (e1) return { ix: own!, e: e1, tag: "w" };
-      const e2 = lib?.rows.get(id);
-      return e2 ? { ix: lib!, e: e2, tag: "l" } : null;
+    // By origin only: a library item reads the shared library scope, anything else (own items, crops) this
+    // workspace's. A workspace row never answers for a library item, so nothing workspace-specific reaches the
+    // library pool that every workspace shares.
+    const find = (id: string, origin: string | undefined): { ix: ScopeIndex; e: Entry; tag: string } | null => {
+      const ix = origin === "library" ? lib : own, e = ix?.rows.get(id);
+      return e ? { ix: ix!, e, tag: origin === "library" ? "l" : "w" } : null;
     };
     const of = (s: ItemSummary): Projection | null => {
-      const f = find(s.id);
+      const f = find(s.id, s.origin);
       return f ? { row: f.e.row, machineTitle: f.e.machineTitle, marks: f.ix.marks.get(s.id) ?? NO_MARKS } : null;
     };
     const enrich = (given: ItemSummary): ItemSummary => {
-      const s = canonical(given), f = find(s.id);
+      const s = canonical(given), f = find(s.id, s.origin);
       if (!f) return s;
       const key = `${f.tag}:${f.ix.gen}`, hit = projected.get(s);
       if (hit?.key === key) return hit.out;
@@ -137,7 +138,7 @@ export function insightRows(store: Store): { own: ReadonlyMap<string, InsightRow
 
 /** Detail for GET /api/items/[id]: display values beside the untouched canonical item. null when nothing is known. */
 export function itemInsight(item: StashItem, store: Store, view = insightView(store)): ItemInsight | null {
-  const p = view.of({ id: item.id } as ItemSummary);
+  const p = view.of({ id: item.id, origin: item.provenance.origin } as ItemSummary);
   if (!p) return null;
   const v = fillFields(item, p), payload = item.payload as { width?: unknown; height?: unknown };
   const px = p.row.pixels, sized = typeof payload.width === "number" && typeof payload.height === "number";
