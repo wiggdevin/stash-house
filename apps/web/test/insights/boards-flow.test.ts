@@ -163,16 +163,24 @@ describe("F9: board deletion from the owner UI", () => {
     store.addSaves(a.id, [x.id]); store.addSaves(child.id, [x.id]); store.addSaves(b.id, [x.id]);
     const order = store.listBoards().map((bd) => bd.id), savesBefore = [a, child, b].map((bd) => store.listSaves(bd.id));
     const pre = await call(deletions.POST, "boards/deletions", "POST", { boardIds: [a.id, b.id], preview: true });
-    expect(pre.body).toEqual({ preview: true, impact: { boardIds: [a.id, child.id, b.id], subBoards: 1, removedSaves: 3, keptItems: 1 } });
-    const del = await call(deletions.POST, "boards/deletions", "POST", { boardIds: [a.id, b.id] });
+    expect(pre.body).toEqual({ preview: true, impact: { boardIds: [a.id, child.id, b.id], subBoards: 1, removedSaves: 3, keptItems: 1, digest: expect.stringMatching(/^[0-9a-f]{64}$/) } });
+    // A delete must carry the preview's digest; a save added since answers 409 with the new impact and writes nothing.
+    const bare = await call(deletions.POST, "boards/deletions", "POST", { boardIds: [a.id, b.id] });
+    expect([bare.status, store.getBoard(a.id)?.id]).toEqual([400, a.id]);
+    const late = store.addSaves(b.id, [put(GREEN(2)).id]);
+    const stale = await call(deletions.POST, "boards/deletions", "POST", { boardIds: [a.id, b.id], digest: pre.body.impact.digest });
+    expect([stale.status, stale.body.code, stale.body.impact.removedSaves, store.getBoard(a.id)?.id]).toEqual([409, "changed", 4, a.id]);
+    store.removeSaves([late[0]!.id]);
+    const again = await call(deletions.POST, "boards/deletions", "POST", { boardIds: [a.id, b.id], preview: true });
+    const del = await call(deletions.POST, "boards/deletions", "POST", { boardIds: [a.id, b.id], digest: again.body.impact.digest });
     expect([del.status, del.body.deleted, del.body.undoId]).toEqual([200, [a.id, child.id, b.id], expect.stringMatching(/^bd_[0-9a-f]{32}$/)]);
     expect((await inboxPage()).entries.some((e) => e.item.id === x.id)).toBe(true);
     const back = await call(undo.POST, `boards/deletions/${del.body.undoId}/undo`, "POST", {}, { id: del.body.undoId });
     expect([back.status, back.body.restored.boardIds]).toEqual([200, [a.id, child.id, b.id]]);
     expect([store.listBoards().map((bd) => bd.id), [a, child, b].map((bd) => store.listSaves(bd.id))]).toEqual([order, savesBefore]);
     expect((await call(undo.POST, `boards/deletions/${del.body.undoId}/undo`, "POST", {}, { id: del.body.undoId })).status).toBe(410);
-    const lib = await call(deletions.POST, "boards/deletions", "POST", { boardIds: ["lib"] });
-    const made = await call(deletions.POST, "boards/deletions", "POST", { boardIds: [MADE_BOARD_ID] });
+    const lib = await call(deletions.POST, "boards/deletions", "POST", { boardIds: ["lib"], preview: true });
+    const made = await call(deletions.POST, "boards/deletions", "POST", { boardIds: [MADE_BOARD_ID], preview: true });
     expect([lib.status, lib.body.error, made.status, made.body.error]).toEqual([409, "Library boards cannot be deleted.", 409, "Made cannot be deleted."]);
     // The single-board DELETE also answers with an undo.
     const one = await call(boardOne.DELETE, `boards/${b.id}`, "DELETE", undefined, { id: b.id });

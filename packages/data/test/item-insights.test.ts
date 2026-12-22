@@ -114,7 +114,7 @@ describe("old-release compatibility", () => {
       setSmartPick(now, smart.id, pinned.id, "pin");
       const dropped = createSmartBoard(now, { title: "Dropped" }, JSON.stringify({ q: "a" })), reverted = createSmartBoard(now, { title: "Reverted" }, JSON.stringify({ q: "b" }));
       dismissInboxItems(now, [pinned.id]);
-      const gone = now.createBoard({ title: "Gone" }), { undoId } = deleteBoardsWithUndo(now, [gone.id]);
+      const gone = now.createBoard({ title: "Gone" }), { undoId } = deleteBoardsWithUndo(now, [gone.id], null);
       const smartRows = (db: DatabaseSync) => JSON.stringify(["smart_boards", "smart_board_picks", "inbox_dismissals", "board_deletions"].map((t) => db.prepare(`SELECT * FROM ${t}`).all()));
       const before = smartRows(fresh.db);
       fresh.db.close();
