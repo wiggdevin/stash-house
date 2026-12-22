@@ -1,6 +1,7 @@
 // The GLB gate treats every file as hostile: bounded, self-contained, every range checked, nothing executed or fetched.
 import { describe, expect, it } from "vitest";
-import { checkProfile } from "../src/assets.ts";
+import { checkMotion, checkProfile } from "../src/assets.ts";
+import { sha256 } from "../src/hash.ts";
 import { inspectGlb, rewriteForExport } from "../src/glb/index.ts";
 import { makeFigureGlb, makePropGlb, packGlb, png, type ClipDef } from "./fixtures/glb-writer.ts";
 
@@ -128,7 +129,15 @@ describe("refuses hostile or broken files with plain reasons", () => {
     for (let n = 0; n < 300; n++) {
       const b = good.slice();
       for (let k = 0; k < 6; k++) b[Math.floor(rnd() * b.length)] = Math.floor(rnd() * 256);
-      expect(() => inspectGlb(b)).not.toThrow();
+      let r: ReturnType<typeof inspectGlb> | undefined;
+      expect(() => { r = inspectGlb(b); }).not.toThrow();
+      // An accepted mutant still yields a profile and motion a snapshot accepts, filed under the mutant's own digest.
+      if (r?.ok) {
+        expect(r.profile.digest).toBe(sha256(b));
+        const p = checkProfile(r.profile.digest, r.profile);
+        expect(p, `mutant ${n}`).toMatchObject({ ok: true });
+        if (p.ok) expect(checkMotion(r.profile.digest, r.motion, p.value), `mutant ${n}`).toMatchObject({ ok: true });
+      }
     }
   });
 });
@@ -215,6 +224,26 @@ describe("animation on nodes that are not joints (item 12)", () => {
     expect(r.motion.clips.map((c) => c.id)).not.toContain("raise");
     expect(r.report.clips.find((c) => c.id === "raise")?.usable).toBe(false);
     expect(r.report.notes.join(" ")).toMatch(/"raise" moves "Armature", which is not a joint/);
+  });
+  it("refuses a clip that scales the Armature node", () => {
+    const bytes = mutate((j, bin) => {
+      // A scale channel on the Armature: keys at 0 s and 1 s, scale 1 then 2. Times and values appended to the buffer.
+      const a = j.animations.find((x: Json) => x.name === "raise");
+      const extra = new Float32Array([0, 1, 1, 1, 1, 2, 2, 2]);
+      const out = new Uint8Array(bin.length + extra.byteLength);
+      out.set(bin); out.set(new Uint8Array(extra.buffer), bin.length);
+      j.buffers[0].byteLength = out.length;
+      j.bufferViews.push({ buffer: 0, byteOffset: bin.length, byteLength: 8 }, { buffer: 0, byteOffset: bin.length + 8, byteLength: 24 });
+      j.accessors.push({ bufferView: j.bufferViews.length - 2, componentType: 5126, count: 2, type: "SCALAR", min: [0], max: [1] }, { bufferView: j.bufferViews.length - 1, componentType: 5126, count: 2, type: "VEC3" });
+      a.samplers.push({ input: j.accessors.length - 2, output: j.accessors.length - 1 });
+      a.channels.push({ sampler: a.samplers.length - 1, target: { node: armature(j), path: "scale" } });
+      return out;
+    }, figure());
+    const r = inspectGlb(bytes);
+    if (!r.ok) throw new Error(r.errors.join());
+    expect(r.profile.clipIds).not.toContain("raise");
+    expect(r.profile.clipIds).toContain("still");
+    expect(r.report.notes.join(" ")).toMatch(/"raise" moves "Armature"/);
   });
   it("keeps a clip whose Armature channel holds the rest pose", () => {
     const bytes = mutate((j) => { const a = j.animations.find((x: Json) => x.name === "raise"), s = j.animations.find((x: Json) => x.name === "still"); a.samplers.push(s.samplers[0]); a.channels.push({ sampler: a.samplers.length - 1, target: { node: armature(j), path: "rotation" } }); }, figure());

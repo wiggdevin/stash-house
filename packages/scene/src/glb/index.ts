@@ -1,7 +1,7 @@
 // Self-contained GLB validation and asset profiling. Bytes in, plain results out; input is treated as hostile.
 // Everything is bounded before it is read: file size, JSON size, counts, buffer ranges, decoded texture pixels.
 import { clipFrameCount } from "../assets.ts";
-import { sha256 } from "../hash.ts";
+import { normNumber, sha256 } from "../hash.ts";
 import { mdecompose, minvert, mmul, mfromTRS, mpoint, M_IDENTITY, qangle, qmul, qnorm, slerp, type Mat4 } from "../math.ts";
 import { detectRig, globals, type SkeletonInput } from "../rig.ts";
 import type { AssetMotion, AssetProfile, ClipJoint, ClipSamples, Quat, Vec3 } from "../types.ts";
@@ -163,7 +163,7 @@ export function inspectGlb(bytes: Uint8Array, limits: Partial<GlbLimits> = {}): 
 }
 
 type Interp = "LINEAR" | "STEP" | "CUBICSPLINE";
-type ChannelDef = { node: number; path: "rotation" | "translation"; sampler: { input: number; output: number; interp: Interp } };
+type ChannelDef = { node: number; path: "rotation" | "translation" | "scale"; sampler: { input: number; output: number; interp: Interp } };
 type ClipDef = { id: string; keys: number; channels: ChannelDef[] };
 
 /** Sample one glTF channel at time t (LINEAR, STEP or CUBICSPLINE; rotations slerped and normalized). */
@@ -436,7 +436,8 @@ function profile(bytes: Uint8Array, lim: GlbLimits): { profile: AssetProfile; re
       const target = ch.target as J;
       if (target.node === undefined) continue;
       const node = idx(target.node, nodes.length, `animation ${i} target`);
-      if (target.path === "rotation" || target.path === "translation") {
+      // Scale is read too, only so that a clip scaling a node that is not a joint can be refused (joint scale is ignored).
+      if (target.path === "rotation" || target.path === "translation" || target.path === "scale") {
         const want = target.path === "rotation" ? "VEC4" : "VEC3";
         if (accessors[sampler.output]!.type !== want) refuse(`animation ${i} ${target.path} values have the wrong shape`);
         channels.push({ node, path: target.path, sampler });
@@ -504,21 +505,23 @@ function profile(bytes: Uint8Array, lim: GlbLimits): { profile: AssetProfile; re
     for (let o = 0; o + stride <= vals.length; o += stride) {
       const v = Array.from(vals.subarray(o + (cubic ? dims : 0), o + (cubic ? dims : 0) + dims));
       if (cubic && [...vals.subarray(o, o + dims), ...vals.subarray(o + 2 * dims, o + 3 * dims)].some((x) => Math.abs(x) > 1e-9)) return false;
-      if (c.path === "rotation" ? qangle(qnorm(v as unknown as Quat), rest.q) > 1e-6 : Math.hypot(v[0]! - rest.t[0], v[1]! - rest.t[1], v[2]! - rest.t[2]) > 1e-6 * Math.max(1, Math.hypot(...rest.t))) return false;
+      const off = (a: readonly number[]) => Math.hypot(v[0]! - a[0]!, v[1]! - a[1]!, v[2]! - a[2]!) > 1e-6 * Math.max(1, Math.hypot(a[0]!, a[1]!, a[2]!));
+      if (c.path === "rotation" ? qangle(qnorm(v as unknown as Quat), rest.q) > 1e-6 : off(c.path === "translation" ? rest.t : rest.s)) return false;
     }
     return true;
   };
   for (const cd of clipDefs) {
     let usable = false, durationS = 0;
     const jointOfNode = new Map(skinJoints.map((n, k) => [n, k]));
-    const chans = ready && uniqueNames ? cd.channels.filter((c) => jointOfNode.has(c.node)) : [];
+    const chans = ready && uniqueNames ? cd.channels.filter((c) => jointOfNode.has(c.node) && c.path !== "scale") : [];
     let start = Infinity, end = -Infinity;
     for (const c of chans) {
       const times = readOnce(c.sampler.input);
       for (let k = 1; k < times.length; k++) if (!(times[k]! > times[k - 1]!)) refuse(`clip "${cd.id}" has key times that do not increase`);
       start = Math.min(start, times[0]!); end = Math.max(end, times[times.length - 1]!);
     }
-    if (chans.length) durationS = end - start;
+    // On the 1e-9 grid the snapshot stores, so the frame count below is the one the snapshot recomputes.
+    if (chans.length) durationS = normNumber(end - start);
     // A clip that moves a node which is not a joint (an Armature, a group) would move the whole figure or part of it in
     // a way the stage cannot play. It is refused plainly rather than played without that part. Channels that only
     // hold the node's rest value are harmless and allowed.

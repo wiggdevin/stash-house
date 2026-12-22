@@ -2,7 +2,7 @@
 // resolves the asset profiles and motion the scene uses, checks the motion, computes the revision and freezes a
 // private deep copy. evaluate, check and export accept only its result.
 import { z } from "zod";
-import { checkMotion, checkProfile, deepFreeze, isChecked, isCheckedMotion } from "./assets.ts";
+import { checkMotion, checkProfile, deepFreeze } from "./assets.ts";
 import { normalizeJson } from "./hash.ts";
 import { fingerprint, usedDigests } from "./revision.ts";
 import { EXTERNAL_IDS, LIMITS, parseScene, reservedKeyPath, ShotId } from "./schema.ts";
@@ -74,13 +74,16 @@ export function buildSnapshot(src: SnapshotSource): SnapshotResult {
     if (used.has(d) && !own(src.assets, d)) errors.push(`motion for asset ${d.slice(0, 12)}: there is no profile for the file these samples belong to`);
   }
   if (errors.length) return { ok: false, errors: errors.slice(0, 20) };
+  // Supplied entries the scene does not use yet are kept when they are valid and ignored when not: they cannot
+  // affect this snapshot, only a later edit that uses them (which validates them again by identity).
   for (const d of Object.keys(src.assets ?? {})) {
     if (used.has(d)) continue;
-    const pIn = own(src.assets, d);
-    if (!isChecked(pIn, d)) continue;
-    catalog.assets[d] = pIn as AssetProfile;
+    const p = checkProfile(d, own(src.assets, d));
+    if (!p.ok) continue;
+    catalog.assets[d] = p.value;
     const mIn = own(src.motion, d);
-    if (mIn !== undefined && isCheckedMotion(mIn, pIn as AssetProfile)) catalog.motion[d] = mIn as AssetMotion;
+    const m = mIn === undefined ? null : checkMotion(d, mIn, p.value);
+    if (m?.ok) catalog.motion[d] = m.value;
   }
 
   const revision = fingerprint(scene, shots, assets, motion);

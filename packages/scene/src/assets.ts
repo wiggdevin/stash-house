@@ -79,10 +79,6 @@ const issues = (at: string, e: z.ZodError) => e.issues.slice(0, 6).map((i) => `$
 const goodProfiles = new WeakSet<object>();
 const goodMotion = new WeakMap<object, AssetProfile>();
 
-/** True for a profile this module accepted under this digest (used to carry catalog entries without re-checking). */
-export const isChecked = (v: unknown, digest: string): boolean => typeof v === "object" && v !== null && goodProfiles.has(v) && (v as AssetProfile).digest === digest;
-export const isCheckedMotion = (v: unknown, profile: AssetProfile): boolean => typeof v === "object" && v !== null && goodMotion.get(v) === profile;
-
 export type Checked<T> = { ok: true; value: T } | { ok: false; errors: string[] };
 
 export function checkProfile(digest: string, input: unknown): Checked<AssetProfile> {

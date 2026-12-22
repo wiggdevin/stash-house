@@ -61,9 +61,15 @@ const fin = z.number().finite();
 const Unit = fin.min(0).max(1).transform(quantizeUnit);
 const Coord = fin.min(-LIMITS.positionM).max(LIMITS.positionM);
 const Vec3 = z.tuple([Coord, Coord, Coord]).readonly();
-/** Within 1e-3 of unit length is accepted, then stored exactly normalised, so stored, hashed and evaluated agree. */
+/**
+ * Within 1e-3 of unit length is accepted, then stored normalised. A rotation already unit to within the 1e-9 storage
+ * grid (at most 2e-9 off) is kept as it is, so parsing the stored form again changes nothing: a fixed point.
+ */
 const Quat = z.tuple([fin, fin, fin, fin]).readonly().refine((q) => Math.abs(Math.hypot(q[0], q[1], q[2], q[3]) - 1) < 1e-3, "rotation must be a unit quaternion")
-  .transform((q) => { const n = Math.hypot(q[0], q[1], q[2], q[3]); return [q[0] / n, q[1] / n, q[2] / n, q[3] / n] as const; });
+  .transform((q) => {
+    const n = Math.hypot(q[0], q[1], q[2], q[3]);
+    return Math.abs(n - 1) <= 2e-9 ? q : ([q[0] / n, q[1] / n, q[2] / n, q[3] / n] as const);
+  });
 const Pose = z.object({ positionM: Vec3, rotation: Quat }).strict();
 const Digest = z.string().regex(/^[a-f0-9]{64}$/, "digest must be 64 lowercase hex characters");
 const AssetRef = z.object({ itemId: ItemId, digest: Digest }).strict();

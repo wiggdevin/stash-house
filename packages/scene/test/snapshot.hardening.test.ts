@@ -174,3 +174,39 @@ describe("rotations are stored normalised (item 18)", () => {
     expect(JSON.parse(input.sceneJson).members.cake.initial.rotation).toEqual([0, 0, 0, 1]);
   });
 });
+
+describe("the stored form is a fixed point", () => {
+  it("rebuilding from the stored scene gives the same bytes and revision, for many nearly unit rotations", () => {
+    const base = cleanScene();
+    let seed = 11;
+    const rnd = () => (seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31 - 0.5;
+    for (let n = 0; n < 300; n++) {
+      const scene = structuredClone(base.scene) as any;
+      const q = [rnd(), rnd(), rnd(), rnd()], l = Math.hypot(...q) * (1 + rnd() * 1e-3);
+      scene.members.cake.initial.rotation = q.map((x) => x / l);
+      const a = build({ scene, shots: base.shots, assets: base.profiles });
+      const b = build({ scene: JSON.parse(a.sceneJson), shots: base.shots, assets: base.profiles });
+      expect(b.sceneJson, `rotation ${n}`).toBe(a.sceneJson);
+      expect(b.revision, `rotation ${n}`).toBe(a.revision);
+    }
+  });
+});
+
+describe("the catalog keeps supplied profiles the scene does not use yet", () => {
+  it("keeps valid unused profiles and motion, and ignores damaged ones", () => {
+    const base = cleanScene();
+    const { fig, assets, motion } = clipScene();
+    const d = fig.profile.digest;
+    const broken = { ...structuredClone(fig.profile), nativeHeight: -1 } as AssetProfile;
+    const r = tryBuild({ scene: base.scene, shots: base.shots, assets: { ...base.profiles, ...assets }, motion });
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      expect(Object.keys(r.snapshot.assets)).not.toContain(d);
+      expect(r.snapshot.catalog.assets[d]?.digest).toBe(d);
+      expect(r.snapshot.catalog.motion[d]?.clips.map((c) => c.id)).toEqual(fig.profile.clipIds);
+    }
+    const bad = tryBuild({ scene: base.scene, shots: base.shots, assets: { ...base.profiles, [d]: broken } });
+    expect(bad.ok).toBe(true);
+    if (bad.ok) expect(Object.keys(bad.snapshot.catalog.assets)).not.toContain(d);
+  });
+});

@@ -209,7 +209,8 @@ export type Snapshot = {
   /** Clip samples by asset digest, for used assets only. Part of the revision. */
   readonly motion: Readonly<Record<string, AssetMotion>>;
   /**
-   * Every validated profile and motion the snapshot was given or inherited, used or not. Not part of the revision.
+   * Every valid profile and motion the snapshot was given (or inherited through an edit), used or not; invalid unused
+   * entries are left out. Not part of the revision.
    * Edits carry it forward, so removing the last member of an asset and undoing restores the same revision.
    */
   readonly catalog: { readonly assets: Readonly<Record<string, AssetProfile>>; readonly motion: Readonly<Record<string, AssetMotion>> };
