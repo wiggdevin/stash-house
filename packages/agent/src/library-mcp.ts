@@ -144,35 +144,37 @@ function buildLibraryServer(opts: { port: number; tokenFile: string; now?: () =>
     if (gallery && uiOn()) result.structuredContent = { stashGallery: galleryData(opts.port, gallery, got.data) };
     return result;
   }
+  /** Tools that show the gallery: their `_meta` names the view only after the client negotiates MCP Apps. */
+  const galleryTools: { update(u: { _meta?: Record<string, unknown> }): void }[] = [];
   const has = (d: Record<string, unknown>, scope: string) => Array.isArray(d.scopes) && d.scopes.includes(scope);
   server.registerTool("get_library_access", { description: "What this connection may do: its scopes, calls and saves left today, when it expires, whether save_image_url can save (canSave), whether view_previews works (canPreview) and whether create_board and delete_board work (canCreateBoards), with what is left of each today.", inputSchema: z.strictObject({}), annotations: ro },
     () => run("GET", "/assistant/me", undefined, (d) => ({ ...d, canSave: has(d, "saves:create") && d.savingOn === true, canPreview: has(d, "previews:read"), canCreateBoards: has(d, "boards:create") })));
-  server.registerTool("search_library", {
+  galleryTools.push(server.registerTool("search_library", {
     description: "Search the library. query: words; kind: one item kind (image, video, gif, font-family, palette, prompt, site-template and more); board: a board id from list_boards; match: all (default) or any word; limit 1-50 (default 20); cursor: nextCursor of the last page. Returns total, terms, nextCursor and rows.",
-    inputSchema: z.strictObject({ query: z.string().max(500).optional(), kind: z.string().max(40).optional(), board: z.string().max(200).optional(), match: z.enum(["all", "any"]).optional(), limit: z.number().int().min(1).max(50).optional(), cursor: z.string().max(12).optional() }), annotations: ro, _meta: GALLERY_META,
+    inputSchema: z.strictObject({ query: z.string().max(500).optional(), kind: z.string().max(40).optional(), board: z.string().max(200).optional(), match: z.enum(["all", "any"]).optional(), limit: z.number().int().min(1).max(50).optional(), cursor: z.string().max(12).optional() }), annotations: ro,
   }, (i) => {
     const qs = new URLSearchParams(Object.entries({ q: i.query, kind: i.kind, board: i.board, match: i.match, limit: i.limit ? String(i.limit) : undefined, cursor: i.cursor }).filter((e): e is [string, string] => !!e[1])).toString();
     return run("GET", `/assistant/search${qs ? `?${qs}` : ""}`, undefined, null, { heading: i.query ? `Search: ${i.query}` : "Library", source: { tool: "search_library", args: withoutCursor(i) } });
-  });
+  }));
   server.registerTool("get_item", { description: "Read one item by id: the search row plus summary, note, prompt and palette when it has them.", inputSchema: z.strictObject({ id: z.string().min(1).max(200) }), annotations: ro },
     (i) => run("GET", `/assistant/items/${encodeURIComponent(i.id)}`));
-  server.registerTool("more_like_this", {
+  galleryTools.push(server.registerTool("more_like_this", {
     description: "The library items most like one item, best first. id: an item id from search_library or get_item; limit 1-50 (default 30). Returns total and rows with the same fields as search_library, each with reasons: short words saying why it matched (shared tags, close colours, typeface, type, board, kind, source).",
-    inputSchema: z.strictObject({ id: z.string().min(1).max(200), limit: z.number().int().min(1).max(50).optional() }), annotations: ro, _meta: GALLERY_META,
+    inputSchema: z.strictObject({ id: z.string().min(1).max(200), limit: z.number().int().min(1).max(50).optional() }), annotations: ro,
   }, (i) => run("GET", `/assistant/search?${new URLSearchParams({ similarTo: i.id, ...(i.limit ? { limit: String(i.limit) } : {}) })}`, undefined, (d) => {
     const reasons = (d.reasons && typeof d.reasons === "object" ? d.reasons : {}) as Record<string, unknown>;
     const rows = (Array.isArray(d.items) ? d.items : []).filter((row): row is Record<string, unknown> & { id: string } => !!row && typeof row === "object" && !Array.isArray(row) && typeof (row as { id?: unknown }).id === "string");
     return { total: d.total, items: rows.map((row) => { const r = Object.hasOwn(reasons, row.id) ? reasons[row.id] : undefined; return { ...row, reasons: Array.isArray(r) ? r.filter((x): x is string => typeof x === "string") : [] }; }) };
-  }, { heading: "More like one item", source: null }));
+  }, { heading: "More like one item", source: null })));
   server.registerTool("list_boards", { description: "List boards: id, title, kind (user or library) and item count, user boards first. Saves go only to boards of kind user.", inputSchema: z.strictObject({}), annotations: ro }, () => run("GET", "/assistant/boards"));
-  server.registerTool("search_by_color", {
+  galleryTools.push(server.registerTool("search_by_color", {
     description: "Find items whose colours are close to one colour, closest first. hex: a colour like #3a6ea5; kind: one item kind; limit 1-50 (default 20); cursor: nextCursor of the last page. Returns the same rows as search_library.",
-    inputSchema: z.strictObject({ hex: z.string().regex(/^#?[0-9a-fA-F]{6}$/), kind: z.string().max(40).optional(), limit: z.number().int().min(1).max(50).optional(), cursor: z.string().max(12).optional() }), annotations: ro, _meta: GALLERY_META,
+    inputSchema: z.strictObject({ hex: z.string().regex(/^#?[0-9a-fA-F]{6}$/), kind: z.string().max(40).optional(), limit: z.number().int().min(1).max(50).optional(), cursor: z.string().max(12).optional() }), annotations: ro,
   }, (i) => run("GET", `/assistant/search?${searchQs(i, { nearColor: i.hex.replace(/^#/, "").toLowerCase() })}`, undefined, null,
-    { heading: `Close to #${i.hex.replace(/^#/, "").toLowerCase()}`, source: { tool: "search_by_color", args: withoutCursor(i) } }));
-  server.registerTool("search_by_image", {
+    { heading: `Close to #${i.hex.replace(/^#/, "").toLowerCase()}`, source: { tool: "search_by_color", args: withoutCursor(i) } })));
+  galleryTools.push(server.registerTool("search_by_image", {
     description: "Find items that look like one local image file, closest first. path: the absolute path of a PNG, JPEG, WebP, GIF or AVIF file on this computer, at most 20 MB; kind: one item kind; limit 1-50 (default 20). The image is held by Stash for a few minutes to search and is never saved to the library.",
-    inputSchema: z.strictObject({ path: z.string().min(1).max(4096), kind: z.string().max(40).optional(), limit: z.number().int().min(1).max(50).optional() }), annotations: ro, _meta: GALLERY_META,
+    inputSchema: z.strictObject({ path: z.string().min(1).max(4096), kind: z.string().max(40).optional(), limit: z.number().int().min(1).max(50).optional() }), annotations: ro,
   }, async (i) => {
     const img = readSearchImage(i.path);
     if (typeof img === "string") return failed(img);
@@ -181,7 +183,7 @@ function buildLibraryServer(opts: { port: number; tokenFile: string; now?: () =>
     const handle = held.data.imageQueryId;
     if (typeof handle !== "string") return failed("Stash refused (500): no image query was made");
     return run("GET", `/assistant/search?${searchQs(i, { imageQueryId: handle })}`, undefined, null, { heading: "Like your image", source: null });
-  });
+  }));
   server.registerTool("view_previews", {
     description: "See small downscaled previews of items, when get_library_access says canPreview. ids: item ids from search results; size: small (up to 384 px, up to 12 ids, default) or large (up to 1024 px, up to 3 ids). Returns the images in the order asked, then a note naming any that were skipped and why. Each image counts against today's previews.",
     inputSchema: z.strictObject({ ids: z.array(z.string().min(1).max(200)).min(1).max(12), size: z.enum(["small", "large"]).optional() }), annotations: ro,
@@ -193,9 +195,9 @@ function buildLibraryServer(opts: { port: number; tokenFile: string; now?: () =>
     const meta = { note: PREVIEW_NOTE, shown: images.map(({ id, width, height }) => ({ id, width, height })), skipped: Array.isArray(got.data.skipped) ? got.data.skipped : [], ...(got.notice ? { notice: got.notice } : {}) };
     return { content: [{ type: "text", text: untrusted(meta) }, ...images.map((x) => ({ type: "image" as const, data: x.data, mimeType: x.mimeType }))] };
   });
-  server.registerTool("show_gallery", {
+  galleryTools.push(server.registerTool("show_gallery", {
     description: "Show items as a gallery: either ids (1-50 item ids from earlier results, in that order) or board (a board id from list_boards, with limit 1-50 and cursor for paging). Returns the same rows as search_library; ids not in the library are listed as unknown. Hosts that show apps display a browsable grid.",
-    inputSchema: z.strictObject({ ids: z.array(ITEM_ID).min(1).max(50).optional(), board: z.string().min(1).max(200).optional(), limit: z.number().int().min(1).max(50).optional(), cursor: z.string().max(12).optional() }), annotations: ro, _meta: GALLERY_META,
+    inputSchema: z.strictObject({ ids: z.array(ITEM_ID).min(1).max(50).optional(), board: z.string().min(1).max(200).optional(), limit: z.number().int().min(1).max(50).optional(), cursor: z.string().max(12).optional() }), annotations: ro,
   }, (i) => {
     if (!!i.ids === !!i.board) return Promise.resolve(failed("Give either ids or board, not both and not neither."));
     if (i.ids) {
@@ -203,7 +205,7 @@ function buildLibraryServer(opts: { port: number; tokenFile: string; now?: () =>
       return run("GET", `/assistant/search?${new URLSearchParams({ ids: i.ids.join(",") })}`, undefined, null, { heading: "Chosen items", source: null });
     }
     return run("GET", `/assistant/search?${searchQs(i, { board: i.board! })}`, undefined, null, { heading: "Board", source: { tool: "show_gallery", args: withoutCursor(i) } });
-  });
+  }));
   const thumbs = server.registerTool(GALLERY_THUMB_TOOL, {
     description: "For the gallery view only: small previews of up to 6 items (or one large one). Needs the previews grant.",
     inputSchema: z.strictObject({ ids: z.array(ITEM_ID).min(1).max(6), size: z.enum(["small", "large"]).optional() }), annotations: ro,
@@ -232,7 +234,7 @@ function buildLibraryServer(opts: { port: number; tokenFile: string; now?: () =>
   thumbs.disable(); view.disable();
   server.server.oninitialized = () => {
     const on = uiOn();
-    if (on) { thumbs.enable(); view.enable(); }
+    if (on) { for (const t of galleryTools) t.update({ _meta: GALLERY_META }); thumbs.enable(); view.enable(); }
     process.stderr.write(`stash-library: gallery view ${on ? "on (client supports MCP Apps)" : "off (client does not support MCP Apps)"}\n`);
   };
   server.registerTool("create_board", {

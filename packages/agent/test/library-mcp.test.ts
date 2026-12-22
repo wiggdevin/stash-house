@@ -289,6 +289,8 @@ describe("stdio server: the gallery view (MCP Apps)", () => {
   it("a host without MCP Apps gets the same text, no structuredContent, no view and no thumbnail tool", async () => {
     const names = (await plain.listTools()).tools.map((t) => t.name);
     expect(names).not.toContain("gallery_thumbnails");
+    // F7: no gallery keys in tools/list for a client that declared no MCP Apps extension.
+    for (const t of (await plain.listTools()).tools) expect(JSON.stringify(t._meta ?? {}), t.name).not.toMatch(/resourceUri/);
     expect((await plain.listResources()).resources).toEqual([]);
     const a = await plain.callTool({ name: "search_library", arguments: { query: "poster" } });
     const b = await ui.callTool({ name: "search_library", arguments: { query: "poster" } });
