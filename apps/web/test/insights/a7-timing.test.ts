@@ -96,7 +96,7 @@ describe("A7: smart boards and the inbox on the same catalogue", () => {
     const warm = p95(() => userBoards(store));
     const page = p95(() => listItems({ board: ids[0], limit: 60 }, store));
     const semantic = p95(() => listItems({ board: ids[5], limit: 60 }, store));
-    const coldInbox = performance.now(); const first = inboxPage(store, { limit: 60 }); const coldInboxMs = performance.now() - coldInbox;
+    const coldInbox = performance.now(); const first = inboxPage(store, { limit: 60 })!; const coldInboxMs = performance.now() - coldInbox;
     const inbox60 = p95(() => inboxPage(store, { limit: 60 })), inbox200 = p95(() => inboxPage(store, { limit: 200 }));
     console.log(`A7 smart+inbox (${OWN} own analysed, 12 boards): boards first ${coldMs.toFixed(1)} ms, boards p95 ${warm.toFixed(1)} ms, smart page p95 ${page.toFixed(1)} ms, semantic smart page p95 ${semantic.toFixed(1)} ms, inbox first ${coldInboxMs.toFixed(1)} ms, inbox p95 limit 60 ${inbox60.toFixed(1)} ms, limit 200 ${inbox200.toFixed(1)} ms`);
     expect(userBoards(store).filter((b) => b.kind === "smart").length).toBe(6);

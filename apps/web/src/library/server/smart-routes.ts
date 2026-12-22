@@ -28,7 +28,7 @@ export async function embedSmartText(store: Store, boardId: string): Promise<voi
 }
 
 export function boardDeletionError(e: unknown): Response {
-  if (isBoardDeletionError(e)) return Response.json({ error: e.message, code: e.code }, { status: e.status });
+  if (isBoardDeletionError(e)) return Response.json({ error: e.message, code: e.code, ...(e.impact ? { impact: e.impact } : {}) }, { status: e.status });
   if (isUndoConflictError(e)) return Response.json({ error: e.message, code: "conflict", conflicts: e.conflicts }, { status: 409 });
   if (isAgentChangeTooLargeError(e)) return Response.json({ error: e.message, code: "too_large" }, { status: 413 });
   throw e;

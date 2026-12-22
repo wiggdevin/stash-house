@@ -1,5 +1,5 @@
 import { statSync } from "node:fs";
-import { dataHome, enqueueInsight, hasItemInsightsSchema, readInsightRow, resolveMediaPath, workspaceMediaPath, type Store } from "@stash/data";
+import { dataHome, deleteInsight, enqueueInsight, hasItemInsightsSchema, readInsightRow, resolveMediaPath, workspaceMediaPath, type Store } from "@stash/data";
 import { INSIGHT_VERSION } from "./env";
 import type { MediaRef, StashItem } from "@stash/schema";
 
@@ -33,13 +33,17 @@ export function insightSource(item: StashItem, workspaceId: string | null): Insi
 
 /**
  * After an owner edit: when the item already has an insight row and its picture changed, reset the row now, so a
- * listing never shows the old picture's caption, tags or colours until the next discovery pass. Items with no row are
- * left to discovery (no row is made while the worker may be off).
+ * listing never shows the old picture's caption, tags or colours until the next discovery pass; when it has no
+ * picture any more (a recipe's last one removed), remove the row. Items with no row are left to discovery (no row is
+ * made while the worker may be off).
  */
 export function requeueIfMediaChanged(store: Store, item: StashItem): boolean {
   return store.withInsights((db) => {
     if (!hasItemInsightsSchema(db)) return false;
-    const row = readInsightRow(db, store.scope.workspaceId, item.id), src = row ? insightSource(item, store.scope.workspaceId) : null;
-    return !!row && !!src && src.mediaKey !== row.mediaKey && enqueueInsight(db, store.scope.workspaceId, item.id, src.mediaKey, INSIGHT_VERSION);
+    const row = readInsightRow(db, store.scope.workspaceId, item.id);
+    if (!row) return false;
+    const src = insightSource(item, store.scope.workspaceId);
+    if (!src) return deleteInsight(db, store.scope.workspaceId, item.id);
+    return src.mediaKey !== row.mediaKey && enqueueInsight(db, store.scope.workspaceId, item.id, src.mediaKey, INSIGHT_VERSION);
   });
 }

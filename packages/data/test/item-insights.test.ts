@@ -60,6 +60,28 @@ describe("item-insights schema", () => {
   });
 });
 
+describe("item-insights at open", () => {
+  it("refuses a partially migrated database before anything is served; none and full open", () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "insights-partial-")));
+    vi.stubEnv("STASH_STORE_MEDIA", join(dir, "store"));
+    try {
+      const path = join(dir, "stash.db");
+      openIdentityStore(path).db.close();
+      const raw = new DatabaseSync(path);
+      raw.exec("DROP TABLE smart_board_picks");
+      expect(itemInsightsState(raw)).toBe("partial");
+      raw.close();
+      expect(() => openIdentityStore(path)).toThrow(/partially migrated stash\.db/);
+      const fix = new DatabaseSync(path);
+      fix.exec("DROP TRIGGER items_insights_cleanup; DROP TABLE item_insights; DROP TABLE item_field_marks; DROP TABLE item_insights_revision; DROP TABLE smart_boards; DROP TABLE inbox_dismissals; DROP TABLE board_deletions;");
+      fix.prepare("DELETE FROM schema_migrations WHERE version=?").run(ITEM_INSIGHTS_VERSION);
+      expect(itemInsightsState(fix)).toBe("none");
+      fix.close();
+      openIdentityStore(path).db.close(); // a release-before-insights database still opens
+    } finally { vi.unstubAllEnvs(); rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
 describe("item-insights rows", () => {
   it("lease: one claimer, heartbeat, fenced publish, reset on new media, release", () => {
     const s = fixtureStore(), ws = s.scope.workspaceId;
@@ -114,7 +136,7 @@ describe("old-release compatibility", () => {
       setSmartPick(now, smart.id, pinned.id, "pin");
       const dropped = createSmartBoard(now, { title: "Dropped" }, JSON.stringify({ q: "a" })), reverted = createSmartBoard(now, { title: "Reverted" }, JSON.stringify({ q: "b" }));
       dismissInboxItems(now, [pinned.id]);
-      const gone = now.createBoard({ title: "Gone" }), { undoId } = deleteBoardsWithUndo(now, [gone.id]);
+      const gone = now.createBoard({ title: "Gone" }), { undoId } = deleteBoardsWithUndo(now, [gone.id], null);
       const smartRows = (db: DatabaseSync) => JSON.stringify(["smart_boards", "smart_board_picks", "inbox_dismissals", "board_deletions"].map((t) => db.prepare(`SELECT * FROM ${t}`).all()));
       const before = smartRows(fresh.db);
       fresh.db.close();
@@ -142,11 +164,12 @@ describe("old-release compatibility", () => {
       expect(back.prepare("PRAGMA integrity_check").get()?.integrity_check).toBe("ok");
       expect(back.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
       back.close();
-      // Back on this release: rule, pins, dismissal and the delete record are untouched; the stray save files nothing.
+      // Back on this release: rule, pins, dismissal and the delete record are untouched; the old release's save stays
+      // as a row and files the item (the web app shows it as pinned there).
       const reopened = openIdentityStore(path), again = new Store(ensurePersonalOwner(reopened), reopened.db);
       try {
         expect(smartRows(reopened.db)).toBe(before);
-        expect([JSON.parse(readSmartBoard(again, smart.id)!.ruleJson), readSmartPicks(again, smart.id).map((p) => p.itemId), listUnfiledItemIds(again, { dismissed: true })]).toEqual([{ q: "poster" }, [pinned.id], [pinned.id]]);
+        expect([JSON.parse(readSmartBoard(again, smart.id)!.ruleJson), readSmartPicks(again, smart.id).map((p) => p.itemId), again.listSaves(smart.id).map((x) => x.itemId), listUnfiledItemIds(again, { dismissed: true })]).toEqual([{ q: "poster" }, [pinned.id], [pinned.id], []]);
         // The deleted one is gone as a board (its rule row stays unattached); the reverted one has its rule back.
         expect([readSmartBoard(again, dropped.id), again.getBoard(dropped.id), JSON.parse(readSmartBoard(again, reverted.id)!.ruleJson)]).toEqual([null, null, { q: "b" }]);
         expect(typeof undoId).toBe("string");

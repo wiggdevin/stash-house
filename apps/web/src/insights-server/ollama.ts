@@ -12,7 +12,9 @@ export type OllamaTransport = (req: OllamaRequest) => Promise<unknown>;
 export class ModelUnavailableError extends Error { readonly code = "model_unavailable"; }
 export class ModelOutputError extends Error { readonly code = "model_output"; }
 
-const TIMEOUT_MS = 60_000, MAX_RESPONSE = 4 * 1024 * 1024;
+const TIMEOUT_MS = 60_000;
+/** The most a model reply may be, in bytes: read as a stream and stopped here. */
+export const MAX_RESPONSE = 4 * 1024 * 1024;
 const HOLDER = Symbol.for("stash.insights.ollama");
 type Holder = { transport: OllamaTransport | null; state: { state: "unknown" | "up" | "down" | "off"; checkedAt: string | null } };
 const holder = (): Holder => {
@@ -43,11 +45,25 @@ const httpTransport: OllamaTransport = async ({ path, body, signal }) => {
   if (res.status === 404) throw new ModelUnavailableError("model not installed");
   if (!res.ok) throw new ModelUnavailableError(`model http ${res.status}`);
   const len = Number(res.headers.get("content-length") ?? 0);
-  if (len > MAX_RESPONSE) throw new ModelOutputError("model response too large");
-  const text = await res.text();
-  if (text.length > MAX_RESPONSE) throw new ModelOutputError("model response too large");
+  if (len > MAX_RESPONSE) { await res.body?.cancel().catch(() => undefined); throw new ModelOutputError("model response too large"); }
+  const text = await readCapped(res);
   try { return JSON.parse(text); } catch { throw new ModelOutputError("model response is not JSON"); }
 };
+
+/** The reply body as text, read chunk by chunk and abandoned (cancelled) as soon as it passes MAX_RESPONSE bytes. */
+async function readCapped(res: Response): Promise<string> {
+  if (!res.body) return "";
+  const reader = res.body.getReader(), chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > MAX_RESPONSE) { await reader.cancel().catch(() => undefined); throw new ModelOutputError("model response too large"); }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks, total).toString("utf8");
+}
 
 async function call(req: OllamaRequest): Promise<unknown> {
   const t = holder().transport ?? httpTransport;

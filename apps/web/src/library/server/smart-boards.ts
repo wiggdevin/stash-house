@@ -7,9 +7,10 @@ import { insightRows, type InsightView } from "./insights";
 
 /**
  * Smart boards on read (F8). A smart board's contents are its rule evaluated over the whole catalogue (own items and
- * the library, as read projections), with the owner's pins first (in the order pinned) and excludes taken out. Saves
- * that sit on a smart board (an older release may add some) are not its contents. Results are memoised per store and
- * board on everything they depend on: items, rules, picks, boards, insights and the library build.
+ * the library, as read projections), with the owner's pins first (in the order pinned) and excludes taken out. A save
+ * that sits on a smart board (an older release or an undo may put one there) counts as a pin after the explicit ones,
+ * in save order; its row (part included) is kept, and an exclude hides it. Results are memoised per store and board
+ * on everything they depend on: items, rules, picks, saves on smart boards, boards, insights and the library build.
  */
 export interface SmartState { rule: SmartRule | null; pins: string[]; excludes: string[]; semantic: "none" | "ready" | "pending" }
 export interface SmartDeps {
@@ -32,7 +33,7 @@ export function smartState(rec: SmartBoardRecord, store: Store): SmartState {
   };
 }
 
-const memo = new WeakMap<Store, Map<string, { stamp: string; rows: ItemSummary[] }>>();
+const memo = new WeakMap<Store, Map<string, { stamp: string; rows: ItemSummary[]; pending: boolean }>>();
 const stampOf = (store: Store, view: InsightView) => `${smartInputsStamp(store)}|${view.ownStamp}|${view.libraryStamp}|${getLibrary().generated}|${embedModel()}`;
 
 /** A smart board's contents, or null when `boardId` is not a smart board. */
@@ -40,10 +41,10 @@ export function smartContents(store: Store, boardId: string, deps: SmartDeps): I
   const rec = readSmartBoard(store, boardId);
   if (!rec) return null;
   const stamp = stampOf(store, deps.view), boards = memo.get(store) ?? (memo.set(store, new Map()), memo.get(store)!), hit = boards.get(boardId);
-  if (hit?.stamp === stamp) return hit.rows;
-  const rows = evaluate(store, rec, deps);
-  boards.set(boardId, { stamp, rows });
-  if (smartState(rec, store).semantic === "pending") void refreshSmartVector(store, boardId).catch(() => undefined);
+  if (hit?.stamp === stamp) { if (hit.pending) wantSmartVector(store, boardId, rec.ruleJson); return hit.rows; }
+  const rows = evaluate(store, rec, deps), pending = smartState(rec, store).semantic === "pending";
+  boards.set(boardId, { stamp, rows, pending });
+  if (pending) wantSmartVector(store, boardId, rec.ruleJson);
   return rows;
 }
 
@@ -63,7 +64,7 @@ function evaluate(store: Store, rec: SmartBoardRecord, deps: SmartDeps): ItemSum
     if (rule.nearColor) matched = rankNearColor(matched, rule.nearColor, deps.view);
   }
   const out: ItemSummary[] = [], seen = new Set<string>();
-  for (const id of state.pins) {
+  for (const id of [...state.pins, ...store.listSaves(rec.boardId).map((x) => x.itemId)]) {
     if (excluded.has(id) || seen.has(id)) continue;
     const s = deps.find(id);
     if (s) { out.push(s); seen.add(id); }
@@ -107,6 +108,51 @@ export function refreshSmartVector(store: Store, boardId: string): Promise<boole
   inflight.set(key, job);
   return job;
 }
+
+/**
+ * Semantic rules still waiting for their vector, embedded off the read path: a listing only notes the board here (no
+ * request starts inside it), and a timer works the queue one board at a time. A failure (the model down) waits
+ * SMART_RETRY_BASE_MS, doubling to SMART_RETRY_MAX_MS, then tries again; an edited rule starts over at once.
+ */
+export const SMART_RETRY_BASE_MS = 5_000, SMART_RETRY_MAX_MS = 10 * 60_000;
+interface Wanted { store: Store; boardId: string; ruleJson: string; attempts: number; at: number }
+// On globalThis, like the worker and model holders: one queue per process however often this module is loaded.
+const queue = ((globalThis as { [k: symbol]: unknown })[Symbol.for("stash.smart.vector-queue")] ??= { wanted: new Map(), timer: null, draining: false }) as
+  { wanted: Map<string, Wanted>; timer: ReturnType<typeof setTimeout> | null; draining: boolean };
+const wanted = queue.wanted;
+export function wantSmartVector(store: Store, boardId: string, ruleJson: string): void {
+  const key = `${store.scope.workspaceId}\n${boardId}`, had = wanted.get(key);
+  if (had && had.ruleJson === ruleJson && had.store === store) return;
+  wanted.set(key, { store, boardId, ruleJson, attempts: 0, at: Date.now() });
+  scheduleDrain();
+}
+function scheduleDrain(): void {
+  if (queue.draining || !wanted.size) return;
+  if (queue.timer) clearTimeout(queue.timer);
+  const next = Math.min(...[...wanted.values()].map((w) => w.at));
+  queue.timer = setTimeout(() => { queue.timer = null; void drain(); }, Math.max(0, next - Date.now()));
+  queue.timer.unref?.();
+}
+async function drain(): Promise<void> {
+  queue.draining = true;
+  try {
+    for (const [key, w] of [...wanted]) {
+      if (w.at > Date.now()) continue;
+      try {
+        await refreshSmartVector(w.store, w.boardId);
+        if (wanted.get(key) === w) wanted.delete(key); // done, or nothing left to do (deleted board, rule without text)
+      } catch {
+        w.attempts++;
+        w.at = Date.now() + Math.min(SMART_RETRY_MAX_MS, SMART_RETRY_BASE_MS * 2 ** Math.min(10, w.attempts - 1));
+      }
+    }
+  } finally {
+    queue.draining = false;
+    scheduleDrain();
+  }
+}
+/** For tests: the boards waiting for a vector, with their attempts. */
+export const smartVectorQueue = () => [...wanted.values()].map((w) => ({ boardId: w.boardId, attempts: w.attempts, at: w.at }));
 
 /** Every smart board's contents by board id (for board facets, boardIds filters and "on boards"). */
 export function allSmartContents(store: Store, deps: SmartDeps): Map<string, ItemSummary[]> {
