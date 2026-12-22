@@ -178,7 +178,7 @@ it("confirms the exact preview and can restore from history without a toast", as
   fireEvent.click(button("Options for One")); fireEvent.click(button("Delete board"));
   await screen.findByText(/4 items stay/); fireEvent.click(button("Delete"));
   fireEvent.click(await screen.findByText("Deleted boards")); fireEvent.click(button("Undo"));
-  await screen.findByText("All boards restored.");
+  await screen.findByText("No deleted boards left.");
   expect(fetcher.mock.calls[1]?.[1]?.body).toBe(JSON.stringify({ boardIds: ["a"], digest: impact.digest }));
   expect(fetcher.mock.calls[2]?.[0]).toContain(id + "/undo");
 });
@@ -253,8 +253,8 @@ it("asks again after a conflicting deletion and only sends the replacement diges
     .mockResolvedValueOnce(Response.json({ impact: { ...impact, removedSaves: 3, digest: "d".repeat(64) } }));
   render(wrap(<BoardManager boards={[{ ...makeBoard("a","One"), coverUrl: null }]} label="Your boards" />));
   fireEvent.click(button("Options for One")); fireEvent.click(button("Delete board"));
-  await screen.findByText(/1 save will go/); fireEvent.click(button("Delete"));
-  await screen.findByText(/3 saves will go/);
+  await screen.findByText(/1 save on these boards/); fireEvent.click(button("Delete"));
+  await screen.findByText(/3 saves on these boards/);
   expect(fetcher).toHaveBeenCalledTimes(3);
   expect(screen.getByText(/boards changed/)).toBeTruthy();
 });
@@ -390,4 +390,57 @@ it("keeps a saved multi-kind rule and avoids double-counting overlapping results
   expect((kind as HTMLSelectElement).value).toBe("image,gif");
   await screen.findByText(/1 match/);
   expect(screen.queryByText(/before pins/)).toBeNull();
+});
+
+it("merges deletion receipts across tabs, drops stale ones and explains dismissal", async () => {
+  const { BoardHistory, useBoardRecovery } = await import("@/library/boards/Deletions");
+  const { qc } = await import("./_ui");
+  const client = qc(), { result } = renderHook(useBoardRecovery, { wrapper: ({ children }) => wrap(children,client) });
+  const { key, record } = result.current;
+  const entry = (c: string) => ({ id: "bd_" + c.repeat(32), title: "Board " + c });
+  localStorage.setItem(key, JSON.stringify([entry("a")]));
+  act(() => record(entry("b")));
+  render(wrap(<BoardHistory />));
+  fireEvent.click(button("Deleted boards"));
+  expect(screen.getByText("Board a")).toBeTruthy();
+  localStorage.setItem(key, JSON.stringify([entry("c"),entry("a")]));
+  fireEvent(window, new StorageEvent("storage", { key }));
+  expect(screen.queryByText("Board b")).toBeNull();
+  fetcher.mockResolvedValueOnce(Response.json({}, { status: 404 })).mockResolvedValueOnce(Response.json({}, { status: 409 }));
+  fireEvent.click(screen.getAllByText("Undo")[0]!);
+  await waitFor(() => expect(screen.queryByText("Board c")).toBeNull());
+  fireEvent.click(button("Undo"));
+  await screen.findByText(/changed/i);
+  fireEvent.click(button("Dismiss Board a"));
+  expect(screen.getByText("No deleted boards left.")).toBeTruthy();
+});
+it("checks board page impact and confirms using its digest", async () => {
+  const { BoardActions } = await import("@/library/BoardActions");
+  const impact = { boardIds: ["one","two"], subBoards: 1, removedSaves: 5, keptItems: 3, digest: "a".repeat(64) };
+  fetcher.mockImplementation(async () => Response.json({ impact, undoId: "bd_" + "a".repeat(32) }));
+  render(wrap(<BoardActions board={makeBoard("one","Root")} subBoardCount={1} />));
+  fireEvent.click(button("Delete board"));
+  await screen.findByText(/2 boards will be deleted/);
+  expect(screen.getByText(/3 items stay/)).toBeTruthy();
+  fireEvent.click(button("Delete"));
+  await waitFor(() => expect(fetcher.mock.calls[1]?.[1]?.body).toBe(JSON.stringify({ boardIds: ["one"], digest: impact.digest })));
+  expect(fetcher.mock.calls[1]?.[0]).toBe("/api/boards/deletions");
+});
+it("hides owner controls and assistant activity without permission", async () => {
+  const { AgentCapabilityProvider } = await import("@/agent-ui/capabilities");
+  render(wrap(<AgentCapabilityProvider capabilities={{ agent: false, generation: false, authorityKey: "member" }}>
+    <BoardManager boards={[{ ...makeBoard("a","One"), coverUrl: null }]} label="Your boards" />
+  </AgentCapabilityProvider>));
+  expect(screen.queryByText("Select boards")).toBeNull();
+  expect(screen.queryByLabelText("Options for One")).toBeNull();
+  expect(screen.queryByText("Assistant activity")).toBeNull();
+});
+it("checks only selected board thumbnails", () => {
+  render(wrap(<BoardManager boards={[{ ...makeBoard("a","One"), coverUrl: null }]} label="Your boards" />));
+  fireEvent.click(button("Select boards"));
+  const choice = button("Select One");
+  expect(choice.querySelector(".lucide-check")).toBeNull();
+  fireEvent.click(choice);
+  expect(choice.querySelector(".lucide-check")).toBeTruthy();
+  expect(choice.className).toContain("aspect-[4/3]");
 });

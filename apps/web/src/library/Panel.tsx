@@ -16,7 +16,7 @@ export function Panel({ title, close, children, side, busy }: { title: string; c
     <div data-hotkey-boundary className={cn("fixed inset-0 z-[90] flex bg-black/60", side ? "justify-end" : "items-center justify-center p-4")}
       onPointerDown={e => { if (!busy && e.target === e.currentTarget) close(); }}>
       <div ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-label={title}
-        onKeyDown={e => { if (e.key === "Escape") { e.stopPropagation(); if (!busy) close(); } }}
+        onKeyDown={e => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); if (!busy) close(); } }}
         className={cn("w-full break-words space-y-4 overflow-y-auto overscroll-contain border border-border bg-gray-950 p-5 text-sm text-white shadow-xl outline-none motion-safe:animate-chip-in", side ? "max-w-xl" : "max-h-[90dvh] max-w-md rounded-[24px]")}>
         <header className="flex items-center justify-between gap-3"><h2 className="text-xl">{title}</h2><button type="button" aria-label="Close" disabled={busy} className={cn(pill,"px-0")} onClick={close}><X className="size-5" /></button></header>
         {children}

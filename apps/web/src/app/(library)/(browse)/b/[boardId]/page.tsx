@@ -24,7 +24,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 }
 
 export default async function BoardPage({ params }: Props) {
-  const store = getStore(await pageStoreScope());
+  const scope = await pageStoreScope(), store = getStore(scope);
   const board = findBoard(safeDecode((await params).boardId), store);
   if (!board) notFound();
   const parent = board.parentId ? findBoard(board.parentId, store) : null;
@@ -46,7 +46,7 @@ export default async function BoardPage({ params }: Props) {
           <h1 className="text-4xl2 text-white">{board.title}</h1>
           <p className="mt-1 text-sm2 text-gray-500" data-testid="board-meta">
             {board.itemCount.toLocaleString("en-US")} {board.itemCount === 1 ? "save" : "saves"}
-            {age && <><span aria-hidden className="mx-2">·</span><time dateTime={when ?? undefined}>{age}</time></>}
+            {age && <><span aria-hidden className="mx-2">·</span><time dateTime={when ?? undefined}>Updated {age === "now" ? "just now" : `${age} ago`}</time></>}
           </p>
           {board.description && (
             <p className="mx-auto mt-3 max-w-xl text-sm text-muted-foreground">
@@ -56,14 +56,14 @@ export default async function BoardPage({ params }: Props) {
         </div>
         <div className="col-span-2 row-start-3 flex min-w-0 flex-wrap items-center justify-center gap-1.5 sm:gap-2 xl:col-span-1 xl:col-start-3 xl:row-start-1 xl:justify-end">
           {board.kind === "smart" ? <SmartButton id={board.id} /> : <BoardTools board={{ id: board.id, title: board.title, origin: board.origin, itemCount: board.itemCount }} />}
-          {board.origin === "user" && <BoardActions board={board} subBoardCount={children.length} />}
+          {board.origin === "user" && <BoardActions board={board} canDelete={scope.role === "owner"} />}
           <ShareButton path={`/b/${encodeURIComponent(board.id)}`} />
         </div>
       </div>
       {children.length > 0 && (
         <section aria-labelledby="sub-boards" className="pb-8">
           <h2 id="sub-boards" className="pb-4 text-sm text-muted-foreground">Sub-boards</h2>
-          <BoardManager boards={children} label="Sub-boards" />
+          <BoardManager canDelete={scope.role === "owner"} boards={children} label="Sub-boards" />
         </section>
       )}
       <LibraryGrid

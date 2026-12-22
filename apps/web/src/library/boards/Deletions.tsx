@@ -1,7 +1,7 @@
 "use client";
 import { appPath, BoardDeletionImpactSchema } from "@stash/schema";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Check, Ellipsis, Undo2 } from "lucide-react";
+import { Check, Circle, Ellipsis, Undo2 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { z } from "zod";
@@ -9,13 +9,14 @@ import { useAgentCapabilities } from "@/agent-ui/capabilities";
 import Link from "@/lib/auth/scoped-link";
 import { ApiError, call } from "../api-client";
 import { BoardTile } from "../BoardTile";
-import { Panel, pill, primary } from "../Panel";
+import { Panel, pill } from "../Panel";
 import { Popover } from "../Popover";
 import { useInvalidateLibrary } from "../queries";
 import { showToast } from "../Toast";
 import type { BoardCard } from "../types";
 
-const receipt = z.object({ id: z.string().regex(/^bd_[a-f0-9]{32}$/), title: z.string() });
+export const destructive = "inline-flex min-h-11 min-w-11 items-center justify-center rounded-full bg-destructive px-4 text-sm font-medium text-[rgb(var(--base-black))] disabled:opacity-50";
+const receipt = z.object({ id: z.string().regex(/^bd_[a-f0-9]{32}$/), title: z.string(), reason: z.string().optional() });
 type Receipt = z.infer<typeof receipt>;
 const previewSchema = z.object({ impact: BoardDeletionImpactSchema.extend({ digest: z.string().regex(/^[0-9a-f]{64}$/).optional() }) });
 type Preview = z.infer<typeof previewSchema>;
@@ -38,12 +39,13 @@ function problem(e: unknown) {
 
 const memory = new Map<string, Receipt[]>();
 function read(key: string): Receipt[] {
-  if (memory.has(key)) return memory.get(key)!;
-  try { return receipt.array().parse(JSON.parse(localStorage.getItem(key) ?? "[]")); } catch { return []; }
+  try { return receipt.array().parse(JSON.parse(localStorage.getItem(key) ?? "[]")); }
+  catch { return memory.get(key) ?? []; }
 }
-function write(key: string, entries: Receipt[]) {
-  memory.set(key, entries);
-  try { localStorage.setItem(key, JSON.stringify(entries)); } catch { /* This tab still has the list. */ }
+function write(key: string, update: (entries: Receipt[]) => Receipt[]) {
+  const entries = update(read(key));
+  try { localStorage.setItem(key, JSON.stringify(entries)); memory.delete(key); }
+  catch { memory.set(key, entries); }
   window.dispatchEvent(new Event("stash:board-history"));
 }
 
@@ -51,25 +53,29 @@ export function useBoardRecovery() {
   const { openActorKey, authorityKey } = useAgentCapabilities();
   const key = JSON.stringify(["stash:board-recovery", appPath("/"), openActorKey ?? authorityKey]);
   const router = useRouter(), invalidate = useInvalidateLibrary();
+  const dismiss = (id: string) => write(key, entries => entries.filter(r => r.id !== id));
   const restore = async ({ id, title }: Receipt) => {
     try {
       await call(appPath(`/api/boards/deletions/${id}/undo`), z.object({ restored: z.unknown() }), { method: "POST" });
       invalidate(); router.refresh(); showToast({ message: "Restored " + title });
     } catch (e) {
       showToast({ message: problem(e), tone: "error" });
-      if (!(e instanceof ApiError && e.status === 410)) return;
+      if (!(e instanceof ApiError && [404,410].includes(e.status))) {
+        write(key, entries => entries.map(r => r.id === id ? { ...r, reason: problem(e) } : r));
+        return;
+      }
     }
-    write(key, read(key).filter(r => r.id !== id));
+    dismiss(id);
   };
   const record = (entry: Receipt) => {
-    write(key, [entry, ...read(key)]);
+    write(key, entries => [entry, ...entries.filter(r => r.id !== entry.id)]);
     showToast({ message: "Deleted " + entry.title, action: { label: "Undo", run: () => void restore(entry) } });
   };
-  return { key, restore, record };
+  return { key, restore, record, dismiss };
 }
 
-export function BoardHistory() {
-  const { key, restore } = useBoardRecovery();
+export function BoardHistory({ activity = true }: { activity?: boolean }) {
+  const { key, restore, dismiss } = useBoardRecovery();
   const { authorityKey } = useAgentCapabilities();
   const [rows, set] = useState<Receipt[]>([]), [open, toggle] = useState(false);
   const undo = useMutation({ mutationFn: restore });
@@ -77,34 +83,44 @@ export function BoardHistory() {
     const refresh = () => set(read(key));
     refresh();
     window.addEventListener("stash:board-history", refresh);
-    return () => window.removeEventListener("stash:board-history", refresh);
+    const sync = (e: StorageEvent) => { if (e.key === key || e.key === null) refresh(); };
+    window.addEventListener("storage", sync);
+    return () => {
+      window.removeEventListener("storage", sync);
+      window.removeEventListener("stash:board-history", refresh);
+    };
   }, [key]);
   return <div className="flex flex-wrap gap-2">
-    {!authorityKey && <Link className={pill} href="/connect-assistant#activity">Assistant activity</Link>}
+    {activity && !authorityKey && <Link className={pill} href="/connect-assistant#activity">Assistant activity</Link>}
     {!!rows.length && <button className={pill} onClick={() => toggle(true)}><Undo2 className="size-4" />Deleted boards</button>}
     {open && <Panel title="Deleted boards" close={() => toggle(false)}>
-      {!rows.length && <p>All boards restored.</p>}
-      {rows.map(r => <div key={r.id} className="flex items-center justify-between gap-2"><span className="break-words">{r.title}</span><button className={pill} disabled={undo.isPending} onClick={() => undo.mutate(r)}>Undo</button></div>)}
+      {!rows.length && <p>No deleted boards left.</p>}
+      {rows.map(r => <div key={r.id} className="flex items-center justify-between gap-2"><div className="min-w-0 flex-1 break-words">{r.title}
+        {r.reason && <p role="status" className="text-xs text-muted-foreground">{r.reason} Dismissing removes this entry from the list.</p>}</div>
+        {r.reason && <button aria-label={`Dismiss ${r.title}`} className={pill} onClick={() => dismiss(r.id)}>Dismiss</button>}
+        <button className={pill} disabled={undo.isPending} onClick={() => undo.mutate(r)}>Undo</button></div>)}
     </Panel>}
   </div>;
 }
 
-export function BoardManager({ boards, label }: { boards: BoardCard[]; label: string }) {
+export function BoardManager({ boards, label, canDelete, activity }: { boards: BoardCard[]; label: string; canDelete?: boolean; activity?: boolean }) {
+  const { authorityKey } = useAgentCapabilities();
+  const allowed = canDelete ?? !authorityKey;
   const [ids, set] = useState<string[] | null>(null), [deleting, start] = useState<BoardCard[]>([]);
   const [menu, show] = useState(""), close = useCallback(() => show(""), []);
   const toggle = (id: string) => set(s => s?.includes(id) ? s.filter(x => x !== id) : [...(s ?? []), id]);
   return <>
     <div className="flex flex-wrap items-center gap-2">
-      {label === "Your boards" && <BoardHistory />}
-      {!!boards.length && <button className={pill} onClick={() => set(ids ? null : [])}>{ids ? "Cancel" : "Select boards"}</button>}
-      {!!ids?.length && <button className={primary} onClick={() => start(boards.filter(b => ids.includes(b.id)))}>Delete {ids.length}</button>}
+      {allowed && label === "Your boards" && <BoardHistory activity={activity} />}
+      {allowed && !!boards.length && <button className={pill} onClick={() => set(ids ? null : [])}>{ids ? "Cancel" : "Select boards"}</button>}
+      {allowed && !!ids?.length && <button className={destructive} onClick={() => start(boards.filter(b => ids.includes(b.id)))}>Delete {ids.length}</button>}
     </div>
     {!boards.length && <p className="text-sm text-muted-foreground">No boards yet. Create one or keep a search as a smart board.</p>}
     <ul aria-label={label} className="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6">
       {boards.map(b => <li key={b.id} className="relative">
-        <div inert={!!ids}><BoardTile board={b} /></div>
-        {ids ? <button aria-label={`Select ${b.title}`} aria-pressed={ids.includes(b.id)} className="absolute inset-0 flex items-start justify-end rounded-grid p-2 aria-pressed:ring-2 aria-pressed:ring-white" onClick={() => toggle(b.id)}>
-          <Check className={ids.includes(b.id) ? "size-8 rounded-full bg-white p-2 text-black" : "size-8 rounded-full bg-gray-900 p-2 text-gray-500"} />
+        <div inert={allowed && !!ids}><BoardTile board={b} /></div>
+        {!allowed ? null : ids ? <button aria-label={`Select ${b.title}`} aria-pressed={ids.includes(b.id)} className="absolute inset-x-0 top-0 flex aspect-[4/3] w-full items-start justify-end rounded-grid p-2 aria-pressed:ring-2 aria-pressed:ring-white aria-pressed:ring-offset-2 aria-pressed:ring-offset-page" onClick={() => toggle(b.id)}>
+          {ids.includes(b.id) ? <Check className="size-8 rounded-full bg-white p-2 text-black" /> : <Circle className="size-8 rounded-full bg-gray-900 p-1 text-gray-400" />}
         </button> : <div className="absolute top-1 right-1">
           <button aria-label={`Options for ${b.title}`} aria-expanded={menu === b.id} className="grid size-11 place-items-center rounded-full bg-gray-950/85 text-white" onClick={() => show(menu === b.id ? "" : b.id)}><Ellipsis className="size-5" /></button>
           <Popover label="Board options" open={menu === b.id} onClose={close} className="w-36">
@@ -114,11 +130,11 @@ export function BoardManager({ boards, label }: { boards: BoardCard[]; label: st
         </div>}
       </li>)}
     </ul>
-    {!!deleting.length && <DeletePanel boards={deleting} close={() => start([])} done={() => { start([]); set(null); }} />}
+    {allowed && !!deleting.length && <DeletePanel boards={deleting} close={() => start([])} done={() => { start([]); set(null); }} />}
   </>;
 }
 
-function DeletePanel({ boards, close, done }: { boards: BoardCard[]; close: () => void; done: () => void }) {
+export function DeletePanel({ boards, close, done }: { boards: Pick<BoardCard, "id" | "title">[]; close: () => void; done: () => void }) {
   const ids = boards.map(b => b.id), title = boards.map(b => b.title).join(", ");
   const router = useRouter(), invalidate = useInvalidateLibrary(), { record } = useBoardRecovery();
   const preview = useQuery({ queryKey: ["delete-preview", ids], queryFn: () => deleteBoards(ids), gcTime: 0, staleTime: 0, retry: false });
@@ -136,9 +152,13 @@ function DeletePanel({ boards, close, done }: { boards: BoardCard[]; close: () =
     <p className="break-words">{title}</p>
     {preview.isPaused || remove.isPaused ? <p role="status">Offline. Reconnect to continue.</p> : preview.isFetching ? <p role="status">Checking boards…</p>
       : preview.isError ? <p role="alert">{problem(preview.error)} <button className={pill} onClick={() => void preview.refetch()}>Retry</button></p>
-      : impact && <p>{impact.boardIds.length} {impact.boardIds.length === 1 ? "board" : "boards"}{impact.subBoards ? `, including ${impact.subBoards} nested` : ""} and {impact.removedSaves} {impact.removedSaves === 1 ? "save" : "saves"} will go. {impact.keptItems === 1 ? "The item stays" : impact.keptItems ? `All ${impact.keptItems} items stay` : "Items stay"} in your library.</p>}
-    {remove.error && <p role="alert">{problem(remove.error)}</p>}
-    <div className="flex justify-end gap-2"><button data-autofocus className={pill} disabled={remove.isPending} onClick={close}>Cancel</button>
-      <button className={primary} disabled={!preview.isSuccess || preview.isFetching || remove.isPending || preview.isPaused} onClick={() => remove.mutate()}>{remove.isPending ? "Deleting…" : "Delete"}</button></div>
+      : impact && <div className="space-y-1">
+        <p>{impact.boardIds.length} {impact.boardIds.length === 1 ? "board" : "boards"} will be deleted{impact.subBoards ? `, including ${impact.subBoards} nested` : ""}.</p>
+        <p>{impact.keptItems === 1 ? "The item stays" : impact.keptItems ? `All ${impact.keptItems} items stay` : "Items stay"} in your library and on other boards.</p>
+        {!!impact.removedSaves && <p className="text-muted-foreground">{impact.removedSaves} {impact.removedSaves === 1 ? "save" : "saves"} on these boards.</p>}
+      </div>}
+    {remove.error && <p data-testid="board-action-error" role="alert">{problem(remove.error)}</p>}
+    <div className="flex justify-end gap-2"><button data-testid="board-delete-cancel" data-autofocus className={pill} disabled={remove.isPending} onClick={close}>Cancel</button>
+      <button data-testid="board-delete-confirm" className={destructive} disabled={!preview.isSuccess || preview.isFetching || remove.isPending || preview.isPaused} onClick={() => remove.mutate()}>{remove.isPending ? "Deleting…" : "Delete"}</button></div>
   </Panel>;
 }
