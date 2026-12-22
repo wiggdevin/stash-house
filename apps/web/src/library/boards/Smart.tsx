@@ -72,7 +72,9 @@ function Editor({ id, initial, close }: { id?: string; initial: SmartRule; close
       const query = { q: r.q ?? r.semantic, kinds: r.kinds?.join(","), sources: r.sources?.join(","), type: r.type, nearColor: r.nearColor, limit: 6 };
       const words = await api.items(query, null, signal);
       const more = r.semantic && !r.q && !r.nearColor ? await call(itemsUrl(query, null, true), SemanticSearchResponseSchema, { signal }) : null;
-      return { count: words.pageInfo.total + (more?.pageInfo.total ?? 0), items: [...words.items, ...(more?.items ?? [])].slice(0,6) };
+      const unique = new Map([...words.items, ...(more?.items ?? [])].map(item => [item.id, item]));
+      const partial = !!more && (words.pageInfo.total > words.items.length || more.pageInfo.total > more.items.length);
+      return { count: Math.max(unique.size, words.pageInfo.total, more?.pageInfo.total ?? 0), partial, items: [...unique.values()].slice(0,6) };
     },
   });
   const approximate = !!(tags.trim() || rule.date || (rule.semantic && (rule.q || rule.nearColor)));
@@ -85,8 +87,8 @@ function Editor({ id, initial, close }: { id?: string; initial: SmartRule; close
     <label className="block">Contains words<input className={field} value={rule.q ?? ""} onChange={e => change({ ...rule, q: e.target.value || undefined })} /></label>
     <label className="block">Looks or feels like<input className={field} value={rule.semantic ?? ""} onChange={e => change({ ...rule, semantic: e.target.value || undefined })} /></label>
     <div className="grid grid-cols-2 gap-2">
-      <label>Kind<select className={field} value={rule.kinds?.join(",") ?? ""} onChange={e => change({ ...rule, kinds: e.target.value ? ITEM_KINDS.filter(k => k === e.target.value) : undefined })}>
-        <option value="">Any kind</option>{(rule.kinds?.length ?? 0)>1 && <option>{rule.kinds?.join(",")}</option>}{ITEM_KINDS.map(k => <option key={k} value={k}>{k.replaceAll("-"," ")}</option>)}</select></label>
+      <label>Kind<select className={field} value={rule.kinds?.join(",") ?? ""} onChange={e => change({ ...rule, kinds: e.target.value ? ITEM_KINDS.filter(k => e.target.value.split(",").includes(k)) : undefined })}>
+        <option value="">Any kind</option>{(initial.kinds?.length ?? 0)>1 && <option>{initial.kinds?.join(",")}</option>}{ITEM_KINDS.map(k => <option key={k} value={k}>{k.replaceAll("-"," ")}</option>)}</select></label>
       <label>Type<select className={field} value={rule.type ?? ""} onChange={e => change({ ...rule, type: REFERENCE_TYPES.find(t => t === e.target.value) })}><option value="">Any type</option>{REFERENCE_TYPES.map(t => <option key={t}>{t}</option>)}</select></label>
       <label>Colour<input className={field} placeholder="Hex" value={rule.nearColor ?? ""} onChange={e => change({ ...rule, nearColor: e.target.value || undefined })} /></label>
       <label>Sources<input className={field} placeholder="Any source" value={sources} onChange={e => setSources(e.target.value)} /></label>
@@ -98,7 +100,7 @@ function Editor({ id, initial, close }: { id?: string; initial: SmartRule; close
         change({ ...rule, date: date.from || date.to ? date : undefined });
       }} /></label>)}</div>
     </details>
-    <p aria-live="polite" className="text-muted-foreground">{!key ? "Add a valid rule to see matches." : preview.isError || preview.isPaused ? "Preview unavailable." : !preview.data ? "Looking…" : `${preview.data.count} ${preview.data.count === 1 ? "match" : "matches"}${approximate ? " before extra rules" : ""}${id ? " before pins and exclusions" : ""}`}</p>
+    <p aria-live="polite" className="text-muted-foreground">{!key ? "Add a valid rule to see matches." : preview.isError || preview.isPaused ? "Preview unavailable." : !preview.data ? "Looking…" : `${preview.data.partial ? "At least " : ""}${preview.data.count} ${preview.data.count === 1 ? "match" : "matches"}${approximate ? " before extra rules" : ""}${id ? " · Pinned and hidden items can change this count" : ""}`}</p>
     <div className="flex gap-1">{preview.data?.items.map(item => item.cover && <ScopedImg key={item.id} src={mediaUrl(item.cover.media)} alt={item.title} className="aspect-square w-[15%] rounded-lg object-cover" />)}</div>
     {save.error && <p role="alert">{failure(save.error)}</p>}
     <button className={primary + " w-full"} disabled={!key || (!id && !title.trim()) || save.isPending}>{save.isPending ? "Saving…" : id ? "Save rule" : "Create smart board"}</button>

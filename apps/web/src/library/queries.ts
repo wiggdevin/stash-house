@@ -1,22 +1,69 @@
 "use client";
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient, type InfiniteData } from "@tanstack/react-query";
-import { useRef } from "react";
-import type { ItemsPage } from "@stash/schema";
-import { ApiError, api, keys, type ItemsQuery } from "./api-client";
+import { hashKey, useInfiniteQuery, useMutation, useQuery, useQueryClient, type InfiniteData } from "@tanstack/react-query";
+import { useEffect, useRef } from "react";
+import { appPath, InsightsStatusResponseSchema, type ItemsPage } from "@stash/schema";
+import { ApiError, api, call, keys, type ItemsQuery } from "./api-client";
 
-export const useItems = (query: ItemsQuery, initial?: ItemsPage) => useInfiniteQuery({
-  queryKey: keys.items(query),
-  queryFn: ({ pageParam, signal }) => api.items(query, pageParam, signal),
-  ...(query.imageQueryId && {
-    staleTime: 0,
-    retry: (count: number, e: Error) => e instanceof ApiError && e.status === 202 && count < 15,
-    retryDelay: 1000,
-  }),
-  refetchInterval: q => q.state.data?.pages.some(page => page.items.some(item => item.insight?.status === "pending")) ? 15000 : false,
-  initialPageParam: null as string | null,
-  getNextPageParam: (last) => last.pageInfo.nextCursor,
-  initialData: initial ? ({ pages: [initial], pageParams: [null] } satisfies InfiniteData<ItemsPage, string | null>) : undefined,
-});
+export function usePictureProgress(enabled = true) {
+  return useQuery({
+    queryKey: ["picture-progress"], enabled, retry: false, staleTime: 14000,
+    queryFn: ({ signal }) => call(appPath("/api/insights/status"), InsightsStatusResponseSchema, { signal }),
+    refetchIntervalInBackground: false,
+    refetchInterval: ({ state: { data } }) => data?.worker.enabled && (data.items.pending || (data.worker.catchUp && data.library.pending)) ? 15000 : false,
+  });
+}
+
+export function useItems(query: ItemsQuery, initial?: ItemsPage) {
+  const result = useInfiniteQuery({
+    queryKey: keys.items(query),
+    queryFn: ({ pageParam, signal }) => api.items(query, pageParam, signal),
+    ...(query.imageQueryId && {
+      staleTime: 0,
+      retry: (count: number, e: Error) => e instanceof ApiError && e.status === 202 && count < 15,
+      retryDelay: 1000,
+    }),
+    initialPageParam: null as string | null,
+    getNextPageParam: (last) => last.pageInfo.nextCursor,
+    initialData: initial ? ({ pages: [initial], pageParams: [null] } satisfies InfiniteData<ItemsPage, string | null>) : undefined,
+  });
+  const pending = result.data?.pages.some(page => page.items.some(item => item.insight?.status === "pending"));
+  const progress = usePictureProgress(!!pending);
+  const client = useQueryClient(), key = hashKey(keys.items(query));
+  const last = useRef<{ key: string; counts: string; at: number } | null>(null);
+  const latest = useRef(query);
+  latest.current = query;
+  useEffect(() => {
+    if (!pending || !progress.data || document.visibilityState === "hidden") return;
+    const counts = JSON.stringify([progress.data.items, progress.data.library]);
+    if (last.current?.key !== key) {
+      last.current = { key, counts, at: Date.now() };
+      return;
+    }
+    if (last.current.counts === counts || Date.now() - last.current.at < 60000) return;
+    const params = latest.current, queryKey = keys.items(params);
+    const before = client.getQueryData<InfiniteData<ItemsPage, string | null>>(queryKey);
+    if (!before || client.isFetching({ queryKey, exact: true })) return;
+    const abort = new AbortController();
+    last.current.at = Date.now();
+    // Refresh pending pages only, preserving cursor boundaries and the order under the reader.
+    const refresh = async () => {
+      const pages = [];
+      for (const [index, page] of before.pages.entries()) {
+        if (!page.items.some(item => item.insight?.status === "pending")) { pages.push(page); continue; }
+        if (document.visibilityState === "hidden" || abort.signal.aborted) return;
+        const fresh = await api.items(params, before.pageParams[index], abort.signal);
+        const byId = new Map(fresh.items.map(item => [item.id, item]));
+        pages.push({ ...page, items: page.items.map(item => byId.get(item.id) ?? item) });
+      }
+      if (abort.signal.aborted || client.getQueryData(queryKey) !== before) return;
+      last.current = { key, counts, at: Date.now() };
+      client.setQueryData(queryKey, { ...before, pages });
+    };
+    void refresh().catch(() => { /* Keep the current pages. A later status poll can retry. */ });
+    return () => abort.abort();
+  }, [client, key, pending, progress.data, progress.dataUpdatedAt]);
+  return result;
+}
 
 export function useUserBoards() {
   const q = useQuery({ queryKey: keys.boards(), queryFn: ({ signal }) => api.boards(signal) });

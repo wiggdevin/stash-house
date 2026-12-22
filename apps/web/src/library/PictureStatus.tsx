@@ -1,16 +1,12 @@
 "use client";
-import { appPath, InsightsStatusResponseSchema, ItemResponseSchema, type StashItem } from "@stash/schema";
+import { appPath, ItemResponseSchema, type StashItem } from "@stash/schema";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { call, keys } from "./api-client";
 import { pill } from "./Panel";
-import { useInvalidateLibrary } from "./queries";
+import { useInvalidateLibrary, usePictureProgress } from "./queries";
 
 export function CatchUp() {
-  const { data } = useQuery({
-    queryKey: ["picture-progress"], retry: false,
-    queryFn: ({ signal }) => call(appPath("/api/insights/status"), InsightsStatusResponseSchema, { signal }),
-    refetchInterval: q => q.state.data?.worker.catchUp && q.state.data.library.pending ? 15000 : false,
-  });
+  const { data } = usePictureProgress();
   if (!data?.available || !data.worker.enabled || !data.worker.catchUp || !data.library.pending) return null;
   const { total, pending } = data.library;
   return <span className="text-xs text-muted-foreground" role="status">{data.worker.running ? "Checking pictures" : "Pictures waiting"} · {total-pending} of {total} checked</span>;

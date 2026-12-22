@@ -343,3 +343,51 @@ it("keeps the history entry while refining an existing search", async () => {
   fireEvent.submit(input.closest("form")!);
   expect(router.push).not.toHaveBeenCalled();
 });
+
+it("only refreshes pending items on visible progress, at most once a minute and never reshuffles results", async () => {
+  const { useItems } = await import("@/library/queries");
+  const pending = makeSummary("new", { insight: { status: "pending", automatic: [], suggestedTitle: null } });
+  const initial = { items: [pending,makeSummary("old")], pageInfo };
+  const counts = (pending: number) => ({ total: 10, ready: 10-pending, pending, failed: 0, unsupported: 0, partial: 0 });
+  let left = 8;
+  fetcher.mockImplementation(async url => Response.json(url.includes("/status") ? {
+    available: true, worker: { enabled: true, running: true, catchUp: true }, model: { state: "up", checkedAt: null },
+    library: counts(left), items: counts(0),
+  } : { ...initial, items: [initial.items[1],{ ...pending, title: "Updated" }] }));
+  const { qc } = await import("./_ui");
+  const client = qc(Infinity);
+  const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  vi.useFakeTimers();
+  try {
+    const { result } = renderHook(() => useItems({ nearColor: "abc123" }, initial), { wrapper: ({ children }) => wrap(children,client) });
+    const pages = () => fetcher.mock.calls.filter(([u]) => u.includes("/api/items")).length;
+    await tick(45000);
+    expect(pages()).toBe(0);
+    expect(fetcher.mock.calls.some(([url]) => url.includes("/status"))).toBe(true);
+    left--; await tick(20000);
+    expect(pages()).toBe(1);
+    expect(result.current.data?.pages[0]?.items[0]?.title).toBe("Updated");
+    left--; await tick(30000); expect(pages()).toBe(1);
+    const total = fetcher.mock.calls.length;
+    vi.spyOn(document,"visibilityState","get").mockReturnValue("hidden");
+    fireEvent(document, new Event("visibilitychange"));
+    await tick(60000);
+    expect(fetcher.mock.calls.length).toBe(total);
+  } finally {
+    cleanup(); client.clear(); vi.restoreAllMocks(); vi.useRealTimers();
+    fireEvent(document, new Event("visibilitychange"));
+  }
+});
+
+it("keeps a saved multi-kind rule and avoids double-counting overlapping results", async () => {
+  const board = makeBoard("smart", "Study", { kind: "smart" });
+  const page = { items: [makeSummary("same")], pageInfo };
+  fetcher.mockImplementation(async url => Response.json(url.includes("/smart") ? { board, rule: { kinds: ["image","gif"], semantic: "mist" }, pins: [], excludes: [], semantic: "ready" }
+    : url.includes("semantic") ? { group: "semantic", ...page, coverage: { analysed: 1, total: 1 } } : page));
+  render(wrap(<SmartButton id="smart" />)); fireEvent.click(button("Edit rule"));
+  const kind = await screen.findByLabelText(/^Kind/);
+  fireEvent.change(kind,{ target: { value: "image,gif" } });
+  expect((kind as HTMLSelectElement).value).toBe("image,gif");
+  await screen.findByText(/1 match/);
+  expect(screen.queryByText(/before pins/)).toBeNull();
+});
