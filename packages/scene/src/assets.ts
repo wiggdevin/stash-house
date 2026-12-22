@@ -117,7 +117,7 @@ const Samples = z.custom<number[]>((a) => {
   for (let i = 0; i < a.length; i++) { const x = a[i]; if (typeof x !== "number" || !Number.isFinite(x)) return false; }
   return true;
 }, "samples must be a list of finite numbers");
-const ClipJoint = z.object({ joint: z.string().max(ASSET_CAPS.jointNameChars), rotation: Samples.optional(), translation: Samples.optional() }).strict();
+const ClipJoint = z.object({ joint: z.string().max(ASSET_CAPS.jointNameChars), rotation: Samples.optional(), translation: Samples.optional(), scale: Samples.optional() }).strict();
 const Clip = z.object({
   id: z.string().min(1).max(ASSET_CAPS.clipIdChars),
   fps: z.literal(CLIP_FPS),
@@ -158,7 +158,7 @@ export function clipJoints(profile: AssetProfile): readonly import("./types.ts")
   return profile.rig.status === "ready" ? profile.rig.rig.joints : profile.rig.status === "detected" ? profile.rig.skeleton?.joints ?? null : null;
 }
 
-/** Clip-by-clip rules intake guarantees: channels on unique rig joints, exact frame counts, unit rotations. */
+/** Clip-by-clip rules intake guarantees: channels on unique rig joints, exact frame counts, unit rotations, sizes never negative and only on a skeleton's own clip. */
 function clipErrors(at: string, cs: ClipSamples, profile: AssetProfile): string[] {
   const where = `${at}: clip "${cs.id}"`;
   const joints = clipJoints(profile);
@@ -173,9 +173,16 @@ function clipErrors(at: string, cs: ClipSamples, profile: AssetProfile): string[
     if (names.get(j.joint) !== 1) e.push(`${where}: "${j.joint}" is not a joint of the figure${names.has(j.joint) ? " (two joints share the name)" : ""}`);
     if (seen.has(j.joint)) e.push(`${where}: "${j.joint}" has two channels (listed twice)`);
     seen.add(j.joint);
-    if (!j.rotation && !j.translation) e.push(`${where}: "${j.joint}" has no samples`);
+    if (!j.rotation && !j.translation && !j.scale) e.push(`${where}: "${j.joint}" has no samples`);
     if (j.rotation && j.rotation.length !== 4 * cs.frames) e.push(`${where}: "${j.joint}" rotation samples do not match the frame count`);
     if (j.translation && j.translation.length !== 3 * cs.frames) e.push(`${where}: "${j.joint}" translation samples do not match the frame count`);
+    if (j.scale) {
+      // A calibrated figure plays its clips without scale keys; only a skeleton's own clip changes a joint's size.
+      if (profile.rig.status === "ready") e.push(`${where}: "${j.joint}" has sizes, which a calibrated figure does not play`);
+      else if (j.scale.length !== 3 * cs.frames) e.push(`${where}: "${j.joint}" size samples do not match the frame count`);
+      // Judged on the stored numbers: a negative size mirrors the joint, which the stage does not play.
+      else if (j.scale.some((x) => x < 0)) e.push(`${where}: "${j.joint}" has a negative size (a mirrored joint)`);
+    }
     const r = j.rotation;
     if (r && r.length % 4 === 0) {
       for (let k = 0; k < r.length; k += 4) {

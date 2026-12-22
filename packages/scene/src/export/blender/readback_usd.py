@@ -161,6 +161,7 @@ for key, joint_names in q["members"].items():
         continue
     skels = [p for p in Usd.PrimRange(mover) if p.IsA(UsdSkel.Skeleton)]
     want = set(joint_names)
+    sized = key in q.get("sized", [])
     skel = None
     for p in skels:
         tokens = [str(t).split("/")[-1] for t in UsdSkel.Skeleton(p).GetJointsAttr().Get() or []]
@@ -201,6 +202,10 @@ for key, joint_names in q["members"].items():
                     # Row vectors: a point at the joint's bind goes to where the joint has it now. Bone axes cancel.
                     delta = (Gf.Matrix4d(r) * skel_world).GetInverse() * w
                     entry["joints"][name] = [p[0], p[1], p[2]] + rot_xyzw(delta)
+                    if sized:
+                        # A joint that changes size: its whole move from the bind, turn, size and shear, as the rows
+                        # of the column-vector matrix (Gf is row-vector, so its transpose).
+                        entry["joints"][name] += [delta[c][r] for r in range(3) for c in range(3)]
         frames[str(fr)] = entry
     out["members"][key] = {
         "meshes": meshes, "faces": faces, "boundMeshes": bound,
