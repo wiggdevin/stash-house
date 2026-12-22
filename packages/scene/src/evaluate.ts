@@ -2,9 +2,10 @@
 // evaluate is random access: inherited poses, releases and gait phase are derived by looking back, never by playing.
 import { sampleRun, type Run } from "./interp.ts";
 import { add, clamp, cross, dot, len, lerp, norm, poseApply, poseInv, poseMul, qconj, qfromTo, qmul, qnorm, qrot, quatFromRot, scale, slerp, smoothstep, sub } from "./math.ts";
+import { clipJoints } from "./assets.ts";
 import { globals, topoOrder, type Global } from "./rig.ts";
 import { buildTimeline, locate, sampleTimes, spanOwns, FPS, type Timeline, type TimelineBeat } from "./timeline.ts";
-import type { AssetProfile, ClipSamples, EvaluatedFrame, EvaluatedMember, Hand, Hold, HumanoidRig, Id, Member, Move, Pose, Quat, Snapshot, Vec3 } from "./types.ts";
+import type { AssetProfile, ClipSamples, EvaluatedFrame, EvaluatedMember, Hand, Hold, HumanoidRig, Id, Joint, Member, Move, Pose, Quat, Snapshot, Vec3 } from "./types.ts";
 import { assertSnapshot, deepFreeze } from "./snapshot.ts";
 
 export { EVAL_PROFILE } from "./revision.ts";
@@ -28,10 +29,14 @@ type RestData = {
   legLen: Record<Hand, number>;
 };
 
+/** A skeleton that plays only its own clips (not a calibrated figure): its joints, their order and its anchor. */
+type SkeletonRest = { joints: readonly Joint[]; order: number[]; anchor: number; model: Global[] };
+
 export type Ctx = {
   input: Snapshot;
   tl: Timeline;
   rest: Map<Id, RestData | null>;
+  skeletons: Map<Id, SkeletonRest | null>;
   start: Map<string, Pose>;
   startShown: Map<string, boolean>;
   full: Map<string, EvaluatedMember>;
@@ -61,7 +66,7 @@ export function newContext(input: Snapshot): Ctx {
   let t = 0;
   for (const b of r.timeline.beats) { activeStart.push(t); if (b.beat || b.index === 0) t += b.durationS; }
   // Frozen: the cached timeline is shared by every evaluation of this snapshot and must not drift from its revision.
-  return { input, tl: deepFreeze(r.timeline), rest: new Map(), start: new Map(), startShown: new Map(), full: new Map(), walks: new Map(), clips: new Map(), visiting: new Set(), offsets: new Map(), activeStart, diagnostics: { reachShortM: new Map(), fastWalk: new Map() } };
+  return { input, tl: deepFreeze(r.timeline), rest: new Map(), skeletons: new Map(), start: new Map(), startShown: new Map(), full: new Map(), walks: new Map(), clips: new Map(), visiting: new Set(), offsets: new Map(), activeStart, diagnostics: { reachShortM: new Map(), fastWalk: new Map() } };
 }
 /** The shared context for a snapshot, used by evaluate and bake. Snapshots are immutable, so its cache stays valid. */
 export function context(input: Snapshot): Ctx {
@@ -84,6 +89,29 @@ export function fitScale(input: Snapshot, memberId: Id): number {
 export function rigOf(input: Snapshot, memberId: Id): HumanoidRig | undefined {
   const p = profileOf(input, memberId);
   return p?.rig.status === "ready" ? p.rig.rig : undefined;
+}
+
+/**
+ * The joints a member poses: a calibrated figure's, or a skeleton that can play its own clips. Undefined for models
+ * without either (and for everything that is not a model). Only these members carry `jointLocal`.
+ */
+export function skeletonOf(input: Snapshot, memberId: Id): { joints: readonly Joint[] } | undefined {
+  const p = profileOf(input, memberId);
+  if (!p) return undefined;
+  const joints = clipJoints(p);
+  return joints ? { joints } : undefined;
+}
+
+function skeletonRestOf(c: Ctx, id: Id): SkeletonRest | null {
+  if (c.skeletons.has(id)) return c.skeletons.get(id)!;
+  const p = profileOf(c.input, id);
+  let r: SkeletonRest | null = null;
+  if (p?.rig.status === "detected" && p.rig.skeleton) {
+    const { joints, anchor } = p.rig.skeleton, order = topoOrder(joints.map((j) => j.parent));
+    if (order) r = { joints, order, anchor, model: globals(joints, undefined, order) };
+  }
+  c.skeletons.set(id, r);
+  return r;
 }
 
 function restOf(c: Ctx, id: Id): RestData | null {
@@ -111,11 +139,11 @@ function restOf(c: Ctx, id: Id): RestData | null {
  */
 export function clipSamplesOf(input: Snapshot, memberId: Id, clipId: string): ClipSamples | undefined {
   const prof = profileOf(input, memberId);
-  if (!prof || prof.rig.status !== "ready" || !prof.clipIds.includes(clipId)) return undefined;
+  if (!prof || !clipJoints(prof) || !prof.clipIds.includes(clipId)) return undefined;
   return input.motion[prof.digest]?.clips.find((c) => c.id === clipId);
 }
 
-function clipOf(c: Ctx, id: Id, rig: HumanoidRig, clipId: string) {
+function clipOf(c: Ctx, id: Id, rig: { joints: readonly Joint[] }, clipId: string) {
   const prof = profileOf(c.input, id)!;
   const key = `${prof.digest}|${clipId}`;
   if (!c.clips.has(key)) {
@@ -134,7 +162,7 @@ export function clipTime(cs: ClipSamples, elapsedS: number): number {
 }
 
 /** Joint-local poses (rig joint index → pose) of a clip at clip time t, between its 24 fps samples. */
-function clipPose(rig: HumanoidRig, clip: NonNullable<ReturnType<typeof clipOf>>, t: number): [number, Pose][] {
+function clipPose(rig: { joints: readonly Joint[] }, clip: NonNullable<ReturnType<typeof clipOf>>, t: number): [number, Pose][] {
   const { cs } = clip;
   const at = (k: number) => Math.min(k / cs.fps, cs.durationS);
   const k = Math.min(Math.floor(t * cs.fps + 1e-9), cs.frames - 1), k1 = Math.min(k + 1, cs.frames - 1);
@@ -389,6 +417,10 @@ export function full(c: Ctx, id: Id, i: number, u: number, side: Edge = "in"): E
     const rd = member.source.kind === "model" ? restOf(c, id) : null;
     const prof = profileOf(c.input, id);
     if (rd && prof) Object.assign(out, pose(c, id, i, u, side, root.pose, rd, prof, s));
+    else if (prof && member.source.kind === "model") {
+      const sk = skeletonRestOf(c, id);
+      if (sk) out.jointLocal = skeletonPose(c, id, i, u, side, sk, prof);
+    }
     if (c.full.size > 50_000) c.full.clear();
     // Cached results are shared between callers: frozen so no caller can change what the next one sees.
     deepFreeze(out);
@@ -580,6 +612,32 @@ function pose(c: Ctx, id: Id, i: number, u: number, side: Edge, world: Pose, rd:
   return { jointLocal: locals.map((l) => ({ positionM: l.positionM, rotation: l.rotation })), hands: handsOut as Record<Hand, Pose> };
 }
 
+/**
+ * A skeleton that is not a calibrated figure holds its rest pose and plays its own clips, blended in and out at the
+ * clip's edges like a figure's. Nothing else moves it: no breathing, no legs solved to the floor, no overlays. The
+ * clip's sideways travel is taken out by moving the whole skeleton (every root joint) so the anchor keeps its rest
+ * position across the floor; the clip's height and turns play as they are.
+ */
+function skeletonPose(c: Ctx, id: Id, i: number, u: number, side: Edge, sk: SkeletonRest, prof: AssetProfile): Pose[] {
+  const D = c.tl.beats[i]!.durationS;
+  const rest: Pose[] = sk.joints.map((j) => j.restLocal);
+  const out = rest.map((l) => ({ positionM: l.positionM, rotation: l.rotation }));
+  const mv = (trackOf(c, i, id)?.moves ?? []).find((m) => m.kind === "clip" && covers(m, u, side));
+  const clip = mv?.kind === "clip" ? clipOf(c, id, sk, mv.clipId) : null;
+  if (!clip || !mv) return out;
+  const w = ramp(mv, u, D);
+  if (w <= 0) return out;
+  const posed: Pose[] = [...rest];
+  for (const [j, p] of clipPose(sk, clip, clipTime(clip.cs, (u - mv.from) * D))) posed[j] = p;
+  // Sideways travel of the anchor, in member axes; height is kept. Roots carry no parent scale, so the shift applies
+  // to their positions as it is.
+  const r = prof.modelToMember.rotation;
+  const moved = qrot(r, sub(globals(sk.joints, posed, sk.order)[sk.anchor]!.pos, sk.model[sk.anchor]!.pos));
+  const back = qrot(qconj(r), [moved[0], 0, moved[2]]);
+  sk.joints.forEach((j, k) => { if (j.parent === null) posed[k] = { positionM: sub(posed[k]!.positionM, back), rotation: posed[k]!.rotation }; });
+  return posed.map((p, k) => blendPose(rest[k]!, p, w));
+}
+
 /** Where a hand reaches for a member: people meet halfway at hand height; objects are reached at their middle or holder's hand. */
 function reachPoint(c: Ctx, id: Id, targetId: Id, i: number, u: number, side: Edge): Vec3 | null {
   const me = c.input.scene.members[id]!, tm = c.input.scene.members[targetId];
@@ -662,13 +720,13 @@ export function bakeIn(c: Ctx, times: readonly number[]): Baked {
 }
 
 /** Model-space joint globals (model units) for an evaluated member: what a skinning step and the export need. */
-export function jointGlobals(rig: HumanoidRig, jointLocal: readonly Pose[]): Global[] {
+export function jointGlobals(rig: { joints: readonly Joint[] }, jointLocal: readonly Pose[]): Global[] {
   return globals(rig.joints, jointLocal);
 }
 
 /** World positions of every joint, for comparisons against exported files. */
 export function jointWorldPositions(input: Snapshot, memberId: Id, e: EvaluatedMember): Vec3[] {
-  const rig = rigOf(input, memberId), prof = profileOf(input, memberId);
+  const rig = skeletonOf(input, memberId), prof = profileOf(input, memberId);
   if (!rig || !prof || !e.jointLocal) return [];
   return jointGlobals(rig, e.jointLocal).map((g) => poseApply(e.world, scale(poseApply(prof.modelToMember, g.pos), e.scale)));
 }

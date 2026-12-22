@@ -1,6 +1,6 @@
 // Turns a baked scene into the data-only input of the fixed Blender script. Pure: no files, no processes.
 // Blender axes are Z up with the viewer at -Y; the card frame is Y up with the viewer at +Z. C maps card to Blender.
-import { bake, clipSamplesOf, jointGlobals, profileOf, rigOf, timelineOf, type Baked } from "../evaluate.ts";
+import { bake, clipSamplesOf, jointGlobals, profileOf, skeletonOf, timelineOf, type Baked } from "../evaluate.ts";
 import { checkMotion, checkProfile } from "../assets.ts";
 import { inspectForExport, scaleFloor, type Renamer, type ScaleFloor } from "../glb/index.ts";
 import { hashJson, sha256 } from "../hash.ts";
@@ -55,7 +55,8 @@ export type ExportMemberData =
       /** The node's own scale for every node not scaled 1, by export node name: every skeleton is posed at its node rest. */
       nodeScales: Record<string, number[]>;
       /**
-       * Present for calibrated rigs: joint node names, rest heads in Blender import space, per-frame deltas. minScale:
+       * Present for skeletons that play clips (calibrated rigs, and any other skeleton the stage understands): joint
+       * node names, rest heads in Blender import space, per-frame deltas. minScale:
        * the bones keyed at no less than this scale (joints that hide a part by shrinking it).
        */
       joints?: { names: string[]; restHeads: Vec3[]; delta: number[][][]; tolerance: number; minScale: Record<string, number> };
@@ -114,7 +115,7 @@ export function planExport(input: Snapshot, assets: Readonly<Record<string, Uint
   // The motion's size is known before any of it is built: every joint of every figure at every frame.
   const frameCount = sampleTimes(timelineOf(input).totalS).length;
   let jointFrames = 0;
-  for (const [id, m] of Object.entries(input.scene.members)) if (m.source.kind === "model") jointFrames += (rigOf(input, id)?.joints.length ?? 0) * frameCount;
+  for (const [id, m] of Object.entries(input.scene.members)) if (m.source.kind === "model") jointFrames += (skeletonOf(input, id)?.joints.length ?? 0) * frameCount;
   if (jointFrames > MAX_JOINT_FRAMES) {
     const joints = jointFrames / frameCount;
     return { ok: false, reason: "error", message: `The stage has too much motion for one AR file: ${joints} figure joints over ${frameCount} frames is more than the ${MAX_JOINT_FRAMES} joint-frames a package can carry. Shorten the show to at most ${Math.max(1, Math.floor((MAX_JOINT_FRAMES / joints - 1) / 24))} s, or use fewer figures or figures with fewer joints.` };
@@ -128,7 +129,7 @@ export function planExport(input: Snapshot, assets: Readonly<Record<string, Uint
       if (!m) continue;
       for (const mv of track.moves ?? []) {
         if (mv.kind !== "clip") continue;
-        const cs = clipSamplesOf(input, id, mv.clipId), rig = rigOf(input, id);
+        const cs = clipSamplesOf(input, id, mv.clipId), rig = skeletonOf(input, id);
         const drives = !!cs && !!rig && cs.frames > 0 && cs.joints.some((cj) => rig.joints.some((j) => j.name === cj.joint) && (cj.rotation?.length || cj.translation?.length));
         if (!drives) return { ok: false, reason: "missing-motion", message: `${m.name} plays the clip "${mv.clipId}" in "${tb.title}", but its motion was not supplied or cannot drive the skeleton; check the model again before exporting.` };
       }
@@ -179,7 +180,7 @@ export function planExport(input: Snapshot, assets: Readonly<Record<string, Uint
    * member measured with its own travel, which gives the same answers as measuring every member alone.
    */
   const travelOf = (id: Id): number[] | null => {
-    const rig = rigOf(input, id), b = baked.members[id];
+    const rig = skeletonOf(input, id), b = baked.members[id];
     return rig && b?.jointLocal ? rig.joints.map((r, j) => Math.max(...b.jointLocal!.map((locals) => dist(locals[j]!.positionM, r.restLocal.positionM)))) : null;
   };
   const travels = new Map<Id, number[]>();
@@ -229,7 +230,7 @@ export function planExport(input: Snapshot, assets: Readonly<Record<string, Uint
     // import space = C * model space; member space = s * modelToMember * model space.
     const fit = conj(mmul(mfromTRS([0, 0, 0], [0, 0, 0, 1], [b.scale, b.scale, b.scale]), mfromPose(prof.modelToMember)));
     const out: ExportMemberData = { key, id, name: m.name, kind: "model", glb: file, fit: rows(fit), mover, nodeScales: Object.fromEntries(Object.entries(rw.glb.nodeScales).map(([n, v]) => [n, v.map(round)])) };
-    const rig = rigOf(input, id);
+    const rig = skeletonOf(input, id);
     if (rig && b.jointLocal) {
       if (rw.glb.jointNodes.length !== rig.joints.length) return fail("asset-mismatch", `The skeleton of ${m.name} does not match its checked profile; export stopped.`);
       // A joint's scale never changes, so it cancels out of every delta; left out, a joint shrunk to nothing still inverts.

@@ -4,7 +4,7 @@ import { hashJson } from "./hash.ts";
 import type { AssetMotion, AssetProfile, SceneV1, ShotInput } from "./types.ts";
 
 /** Bumped whenever evaluation of the same inputs changes, so old revisions never match new results. */
-export const EVAL_PROFILE = "stash-stage-eval-5";
+export const EVAL_PROFILE = "stash-stage-eval-6";
 
 export function usedDigests(scene: SceneV1): string[] {
   const out = new Set<string>();

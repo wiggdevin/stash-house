@@ -143,10 +143,28 @@ export type HumanoidRig = {
   notes: readonly string[];
 };
 
+/**
+ * A skeleton the stage understands but cannot calibrate as a two-legged figure (an animal, a creature, a machine):
+ * every joint has one parent joint or none, a uniform positive scale and a working bind matrix, and the joint names
+ * are unique. Such a skeleton can play its own clips; it cannot walk, wave, reach or hold. Model units, model axes.
+ */
+export type Skeleton = {
+  joints: readonly Joint[];
+  /**
+   * The joint whose sideways travel a clip loses (as a figure's pelvis does): descending from the root of the largest
+   * joint tree, the first joint with more than one child joint, or that root when the tree never branches.
+   */
+  anchor: number;
+};
+
 export type RigStatus =
   | { status: "none" }
-  | { status: "detected"; reasons: readonly string[]; jointCount: number }
+  /** `skeleton` is present only when the skeleton itself is understood (see Skeleton); `reasons` say why it is not "ready". */
+  | { status: "detected"; reasons: readonly string[]; jointCount: number; skeleton?: Skeleton }
   | { status: "ready"; rig: HumanoidRig };
+
+/** Why a clip in the file cannot play. Every clip the file has is either in `clipIds` or here. */
+export type RefusedClip = { id: string; reason: string };
 
 export type AssetProfile = {
   digest: string;
@@ -165,8 +183,13 @@ export type AssetProfile = {
   /** Calibrated up axis after modelToMember. Absent means unknown: upright checks stay unverified. */
   up?: Vec3;
   rig: RigStatus;
-  /** Clips with usable sampled motion (see AssetMotion). Clips play only on rigs that are "ready". */
+  /**
+   * Clips that play, with usable sampled motion (see AssetMotion). A clip plays on a "ready" figure or on a
+   * "detected" model that carries an understood `skeleton`; walk, wave and reach still need "ready".
+   */
   clipIds: readonly string[];
+  /** The file's other clips and why each cannot play, in file order. Left out when there are none. */
+  refusedClips?: readonly RefusedClip[];
   triangles: number;
 };
 

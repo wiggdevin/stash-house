@@ -2,7 +2,7 @@
 // compares what a player would read with the bake the package was made from; any difference refuses the export.
 // Pure: the readback arrives as data and is checked here.
 import { z } from "zod";
-import { profileOf, rigOf, jointGlobals } from "../evaluate.ts";
+import { profileOf, skeletonOf, jointGlobals } from "../evaluate.ts";
 import { posedBounds } from "../glb/index.ts";
 import { add, dist, mfromTRS, poseApply, qangle, qaxis, qconj, qmul, scale } from "../math.ts";
 import type { Quat, Snapshot, Vec3 } from "../types.ts";
@@ -91,7 +91,7 @@ function expected(input: Snapshot, plan: ExportPlan, q: ReadbackQuery): Expected
   return plan.data.members.map((m) => {
     const b = plan.baked.members[m.id]!;
     const prof = m.kind === "model" ? profileOf(input, m.id) : null;
-    const rig = m.kind === "model" && m.joints ? rigOf(input, m.id) : null;
+    const rig = m.kind === "model" && m.joints ? skeletonOf(input, m.id) : null;
     const animated = !!(rig && prof && b.jointLocal && m.kind === "model" && m.joints);
     const restG = rig ? jointGlobals(rig, rig.joints.map((j) => j.restLocal)) : [];
     let shapes: Expected["shapes"] = q.shapeFrames.map(() => null);
