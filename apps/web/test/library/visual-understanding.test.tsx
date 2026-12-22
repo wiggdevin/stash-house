@@ -145,7 +145,9 @@ it("distinguishes denied Inbox access from an empty or offline Inbox", async () 
   fetcher.mockResolvedValueOnce(Response.json({}, { status: 403 })).mockRejectedValueOnce(new TypeError("offline"));
   render(wrap(<Inbox />));
   expect(await screen.findByText(/don’t have access to Inbox/)).toBeTruthy();
-  fireEvent.click(button("Retry"));
+  expect(screen.queryByText("Retry")).toBeNull();
+  expect(screen.getByText("Back to library")).toBeTruthy();
+  cleanup(); render(wrap(<Inbox />));
   expect(await screen.findByText(/Can’t reach Inbox/)).toBeTruthy();
   expect(screen.queryByText(/No saves to sort/)).toBeNull();
 });
@@ -274,4 +276,53 @@ it("shows the reason for a refused picture", async () => {
     const result = await startChat(scope, "", { surface: "library", selectedNodeIds: [], itemIds: [] }, target);
     expect(result?.notice).toBe(error);
   } finally { __resetAgentStores(); }
+});
+
+function inboxFixture(createdIds = ["fresh"]) {
+  const entries = ["a","b"].map(id => ({ item: makeSummary(id), suggestions: [{ boardId: "m", title: "Mood", score: 1, reasons: [] }] }));
+  const saves = ["old","fresh"].map((id,i) => ({ id, boardId: "m", itemId: entries[i]!.item.id, part: null, order: "a", note: null, savedAt: "" }));
+  fetcher.mockImplementation(async (url, init) => {
+    if (url === "/api/boards") return Response.json({ boards: [makeBoard("m","Mood")] });
+    if (url === "/api/saves") return Response.json(init?.method === "DELETE" ? { removed: createdIds.length } : { saves, createdIds, created: !!createdIds.length });
+    if (init?.method === "POST") return Response.json({ dismissed: ["a"] });
+    return Response.json({ entries, pageInfo, dismissed: 0 });
+  });
+  render(wrap(<Inbox />));
+}
+it("does not file from an empty or composing board search", async () => {
+  inboxFixture();
+  fireEvent.click((await screen.findAllByText("Choose board"))[0]!);
+  const input = await screen.findByLabelText("Find a board");
+  await screen.findByText("Mood", { selector: "button" });
+  fireEvent.keyDown(input, { key: "Enter" });
+  fireEvent.change(input, { target: { value: "Mood" } });
+  fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+  expect(fetcher.mock.calls.some(([u]) => u === "/api/saves")).toBe(false);
+  expect(input.getAttribute("placeholder")).toMatch(/search/i);
+  fireEvent.keyDown(input, { key: "Enter" });
+  await screen.findByText("Saved to Mood");
+});
+it("ignores Inbox shortcuts on unrelated buttons", async () => {
+  inboxFixture();
+  const target = await screen.findByText("Select all shown");
+  target.focus();
+  for (const key of ["d","1","x","b"]) fireEvent.keyDown(target, { key });
+  expect(fetcher.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+it("keeps filing Undo through a view change and removes only fresh saves", async () => {
+  inboxFixture();
+  fireEvent.click(await screen.findByText("Select all shown"));
+  fireEvent.keyDown(screen.getByText(/Deselect|Clear ·/), { key: "b" });
+  fireEvent.click(await screen.findByText("Mood", { selector: "button" }));
+  await screen.findByText("Saved to Mood");
+  fireEvent.click(screen.getByText(/Dismissed ·/));
+  fireEvent.click(button("Undo Saved to Mood"));
+  expect(fetcher.mock.calls.find(([,init]) => init?.method === "DELETE")?.[1]?.body).toBe('{"saveIds":["fresh"]}');
+});
+it("offers no undo for saves already on the board", async () => {
+  inboxFixture([]);
+  fireEvent.click((await screen.findAllByText("Mood"))[0]!);
+  expect(await screen.findByText("Already on Mood")).toBeTruthy();
+  expect(screen.queryByText("Undo")).toBeNull();
 });

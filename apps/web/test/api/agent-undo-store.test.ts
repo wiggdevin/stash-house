@@ -504,3 +504,17 @@ describe("save receipts", () => {
     });
   });
 });
+
+it.each([false, true])("reports only newly created save ids (agent %s)", async agent => {
+  const boardId = board("Mixed"), itemIds = items(2);
+  const [existing] = store().addSaves(boardId, [itemIds[0]!]);
+  const run = agent ? liveRunFor(nextRunId()) : null;
+  const post = () => savesRoute.POST(req("/api/saves", "POST", { boardId, itemIds }, run ? { "x-stash-agent-run": run.runId } : {})).then(json);
+  try {
+    const added = await post();
+    const [fresh] = store().listSaves(boardId).filter(s => s.id !== existing!.id);
+    expect(added).toMatchObject({ status: 201, body: { created: true, createdIds: [fresh!.id] } });
+    expect(added.body.saves).toHaveLength(2);
+    expect(await post()).toMatchObject({ status: 200, body: { created: false, createdIds: [] } });
+  } finally { if (run) flush(run); }
+});
