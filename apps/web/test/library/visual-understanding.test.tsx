@@ -148,6 +148,15 @@ it("moves focus to the next Inbox card, supports selection and undoes dismissal"
   expect(hidden.size).toBe(0);
 });
 
+it("loads an Inbox picture only when its row comes near the screen", async () => {
+  // Covers are the saved originals, often over 10 MB each, and an Inbox page lists 100 of them.
+  const cover = { media: { root: "store" as const, path: "a.png" }, width: 3504, height: 2336 };
+  fetcher.mockImplementation(async () => Response.json({ entries: [{ item: makeSummary("a", { cover }), suggestions: [] }], pageInfo, dismissed: 0 }));
+  render(wrap(<Inbox />));
+  const row = await screen.findByRole("article", { name: "Tile a" });
+  expect(row.querySelector("img")?.getAttribute("loading")).toBe("lazy");
+});
+
 it("can dismiss fifty cards by keyboard without waiting for a single response", async () => {
   const entries = Array.from({ length: 50 }, (_, i) => ({ item: makeSummary(String(i)), suggestions: [] }));
   const sent: string[] = [];
