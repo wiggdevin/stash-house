@@ -586,7 +586,7 @@ async function runChat(scope: AgentScope, req: ChatRequest, stale: boolean, was:
     const how = msg === null ? "stopped" : { error: msg }, refused = !ctl.signal.aborted;
     updateRunning(scope, reply.id, (t) => finishTurn(t, how));
     if (refused && err instanceof AgentHttpError) {
-      if (req.attachments && (err.status === 410 || err.status === 400)) return { ...result("invalid"), notice: "Please check the pictures and send again.", refused };
+      if (req.attachments && (err.status === 410 || err.status === 400)) return { ...result("invalid"), notice: err.status === 400 ? err.message : "Please check the pictures and send again.", refused };
       if (err.status === 400 && req.pickedRefs) return { ...result("invalid"), notice: err.message, refused };
       if (err.status === 409 && err.code === "busy") { update(scope, (x) => ({ ...x, thread: was, stale: !!req.conversationId, unsent: [...x.unsent, { conversationId: thread, user: userTurn, reply: finishTurn(reply, how) }] })); return { ...result("busy"), refused }; }
       if (err.status === 404 && err.code === "not_found" && req.conversationId) { update(scope, (x) => ({ ...x, ...forgetThread(scope, req.conversationId!, storageKey, [userTurn.id, reply.id])(x) })); return { ...result("gone"), refused }; }

@@ -110,3 +110,12 @@ it.each([[undefined, undefined], ["relative", undefined], ["/stable/bin.mjs", "/
   expect(writeText).toHaveBeenCalledWith(expected);
   await screen.findByText("Copied");
 });
+
+it("adds a visible check only to enabled pairing choices", async () => {
+  await open();
+  const box = await screen.findByTestId("allow-previews");
+  expect(box.closest("label")!.querySelector("svg")).toBeNull();
+  fireEvent.click(box);
+  expect(box.closest("label")!.querySelector("svg")).toBeTruthy();
+  expect(screen.getByTestId("allow-boards").closest("label")!.querySelector("svg")).toBeNull();
+});

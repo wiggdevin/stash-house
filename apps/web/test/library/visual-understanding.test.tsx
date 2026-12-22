@@ -249,3 +249,29 @@ it("asks again after a conflicting deletion and only sends the replacement diges
   expect(fetcher).toHaveBeenCalledTimes(3);
   expect(screen.getByText(/boards changed/)).toBeTruthy();
 });
+
+it.each([
+  { status: 200, answer: { undone: true }, text: /Restored/ },
+  { status: 200, answer: { undone: false, alreadyUndone: true, outcome: "already-undone" }, text: /Restored/ },
+  { status: 503, answer: { undone: false, pending: true, outcome: "pending" }, text: /Press Undo again/ },
+])("handles full assistant receipts and $answer", async ({ status, answer, text }) => {
+  const { AgentReceiptSchema } = await import("@stash/schema");
+  const row = AgentReceiptSchema.parse({ id: "delete", runId: "run", scope: "assistant", summary: "Removed Mood", createdAt: new Date().toISOString(), changes: [{ action: "delete_board" }], undoneAt: null });
+  fetcher.mockResolvedValueOnce(Response.json({ receipts: [row] })).mockResolvedValueOnce(Response.json(answer, { status }));
+  render(<Activity />);
+  fireEvent.click(await screen.findByText("Undo"));
+  await screen.findByText(text);
+  expect(!!screen.queryByText("Undo")).toBe(status === 503);
+});
+
+it("shows the reason for a refused picture", async () => {
+  const { startChat, sendTarget, __resetAgentStores } = await import("@/agent-ui/store");
+  const scope = { type: "library" } as const, target = sendTarget(scope);
+  target.pictures = [{ id: "ia_" + "a".repeat(48), file }];
+  const error = "The same image is attached twice.";
+  fetcher.mockResolvedValueOnce(Response.json({ error }, { status: 400 }));
+  try {
+    const result = await startChat(scope, "", { surface: "library", selectedNodeIds: [], itemIds: [] }, target);
+    expect(result?.notice).toBe(error);
+  } finally { __resetAgentStores(); }
+});
