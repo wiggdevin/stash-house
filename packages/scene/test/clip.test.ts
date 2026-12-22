@@ -61,6 +61,27 @@ describe("clip intake", () => {
   });
 });
 
+describe("clip intake edges (E, G)", () => {
+  it("keeps the last STEP key: a 0.7 s clip ends on its final value and does not loop", () => {
+    const f = clipFigure([{ name: "turn", channels: [{ joint: "head", path: "rotation", interpolation: "STEP", times: [0, 0.7], values: [...I, ...headQ(60)] }] }]);
+    const c = f.motion.clips.find((x) => x.id === "turn")!;
+    expect(c.durationS).toBeCloseTo(0.7, 6);
+    expect(c.frames).toBe(18);
+    const r = c.joints.find((j) => j.joint === "mixamorig:Head")!.rotation!;
+    expect(deg(r.slice(4 * (c.frames - 1), 4 * c.frames) as unknown as Quat, headQ(60))).toBeLessThan(1e-4);
+    expect(c.loops).toBe(false);
+  });
+  it("leaves out a clip that drives morph weights, with a note, until morph playback exists", () => {
+    const f = clipFigure([{ name: "smile", channels: [
+      { joint: "head", path: "rotation", times: [0, 1], values: [...I, ...headQ(20)] },
+      { joint: "head", path: "weights", times: [0, 1], values: [0, 1] },
+    ] }]);
+    expect(f.profile.clipIds).toEqual([]);
+    expect(f.report.clips).toEqual([expect.objectContaining({ id: "smile", usable: false })]);
+    expect(f.report.notes.join(" ")).toMatch(/clip "smile" changes the shape of a mesh \(morph weights\)/);
+  });
+});
+
 describe("clip playback", () => {
   // Clip moves blend in and out over their first and last 0.15 s (D8); these checks read the fully weighted middle.
   it("plays a held clip at natural speed: middle, between samples, end, and past the end", () => {

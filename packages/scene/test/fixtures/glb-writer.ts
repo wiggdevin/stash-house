@@ -128,7 +128,7 @@ function addBoxMesh(g: GlbBuilder, boxes: readonly Box[], material: number, skin
 // ---- Humanoid figures --------------------------------------------------------------------------------------------
 export type Naming = "mixamo" | "rigify" | "generic";
 /** A test clip channel on a figure joint (by key, e.g. "R.upper"). Values are node-local, as glTF stores them. */
-export type ClipChannelDef = { joint: string; path: "rotation" | "translation"; interpolation?: "LINEAR" | "STEP" | "CUBICSPLINE"; times: number[]; values: number[] };
+export type ClipChannelDef = { joint: string; path: "rotation" | "translation" | "weights"; interpolation?: "LINEAR" | "STEP" | "CUBICSPLINE"; times: number[]; values: number[] };
 export type ClipDef = { name: string; channels: ClipChannelDef[] };
 export type FigureOptions = {
   rest: "arms-out" | "arms-down"; naming: Naming; rollDeg: number; color: [number, number, number];
@@ -223,14 +223,15 @@ export function makeFigureGlb(opts: FigureOptions): Uint8Array {
   (g.json.skins ??= []) as Json[];
   (g.json.skins as Json[]).push({ joints: nodeIdx, inverseBindMatrices: ibmAcc, skeleton: nodeIdx[0] });
   g.node({ name: "Armature", children: [nodeIdx[0]!], ...(opts.unitScale ? { scale: [opts.unitScale, opts.unitScale, opts.unitScale] } : {}) }, true);
-  g.node({ name: "Body", mesh, skin: 0 }, true);
+  const body = g.node({ name: "Body", mesh, skin: 0 }, true);
   for (const clip of opts.clips ?? []) {
     const samplers: Json[] = [], channels: Json[] = [];
     for (const ch of clip.channels) {
       const input = g.accessor(new Float32Array(ch.times), "SCALAR", { min: [Math.min(...ch.times)], max: [Math.max(...ch.times)] });
-      const output = g.accessor(new Float32Array(ch.values), ch.path === "rotation" ? "VEC4" : "VEC3");
+      const output = g.accessor(new Float32Array(ch.values), ch.path === "rotation" ? "VEC4" : ch.path === "weights" ? "SCALAR" : "VEC3");
       samplers.push({ input, output, interpolation: ch.interpolation ?? "LINEAR" });
-      channels.push({ sampler: samplers.length - 1, target: { node: nodeIdx[byKey.get(ch.joint)!]!, path: ch.path } });
+      // Morph weights target the body mesh node (the joint field is ignored for them).
+      channels.push({ sampler: samplers.length - 1, target: { node: ch.path === "weights" ? body : nodeIdx[byKey.get(ch.joint)!]!, path: ch.path } });
     }
     ((g.json.animations ??= []) as Json[]).push({ name: clip.name, samplers, channels });
   }

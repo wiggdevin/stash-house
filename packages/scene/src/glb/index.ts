@@ -164,7 +164,7 @@ export function inspectGlb(bytes: Uint8Array, limits: Partial<GlbLimits> = {}): 
 
 type Interp = "LINEAR" | "STEP" | "CUBICSPLINE";
 type ChannelDef = { node: number; path: "rotation" | "translation" | "scale"; sampler: { input: number; output: number; interp: Interp } };
-type ClipDef = { id: string; keys: number; channels: ChannelDef[] };
+type ClipDef = { id: string; keys: number; channels: ChannelDef[]; morph: boolean };
 
 /** Sample one glTF channel at time t (LINEAR, STEP or CUBICSPLINE; rotations slerped and normalized). */
 function sampleChannel(times: Float64Array, values: Float64Array, n: number, interp: Interp, t: number, rotation: boolean): number[] {
@@ -446,6 +446,7 @@ function profile(bytes: Uint8Array, lim: GlbLimits): { profile: AssetProfile; re
       return { input, output, interp: interp as Interp };
     });
     const channels: ChannelDef[] = [];
+    let morph = false;
     for (const ch of arr(an.channels, `animation ${i} channels`)) {
       if (!isObj(ch) || !isObj(ch.target)) return refuse(`animation ${i} has a malformed channel`);
       const sampler = samplers[idx(ch.sampler, samplers.length, `animation ${i} channel`)]!;
@@ -457,12 +458,12 @@ function profile(bytes: Uint8Array, lim: GlbLimits): { profile: AssetProfile; re
         const want = target.path === "rotation" ? "VEC4" : "VEC3";
         if (accessors[sampler.output]!.type !== want) refuse(`animation ${i} ${target.path} values have the wrong shape`);
         channels.push({ node, path: target.path, sampler });
-      }
+      } else if (target.path === "weights") morph = true;
     }
     let id = typeof an.name === "string" && an.name.length > 0 && an.name.length <= 120 ? an.name : `clip-${i}`;
     for (let k = 2; seenIds.has(id); k++) id = `${String(an.name ?? "clip").slice(0, 100)} (${k})`;
     seenIds.add(id);
-    return { id, keys: Math.max(0, ...samplers.map((x) => accessors[x.input]!.count)), channels };
+    return { id, keys: Math.max(0, ...samplers.map((x) => accessors[x.input]!.count)), channels, morph };
   });
 
   // Bounds and calibration: bottom centre to the origin, facing +Z (glTF convention, noted).
@@ -542,6 +543,13 @@ function profile(bytes: Uint8Array, lim: GlbLimits): { profile: AssetProfile; re
     // a way the stage cannot play. It is refused plainly rather than played without that part. Channels that only
     // hold the node's rest value are harmless and allowed.
     const moved = ready && uniqueNames ? cd.channels.find((c) => !jointOfNode.has(c.node) && !holdsRest(c)) : undefined;
+    // Morph (shape key) weights are not played yet. Playing the clip without them would show a different motion
+    // than the file's, so the clip is left out and said so.
+    if (cd.morph && ready && uniqueNames) {
+      notes.push(`clip "${cd.id}" changes the shape of a mesh (morph weights), which the stage cannot play yet, so the clip was left out`);
+      clips.push({ id: cd.id, keys: cd.keys, durationS: 0, usable: false });
+      continue;
+    }
     if (moved) {
       const nm = isObj(nodes[moved.node]) && typeof (nodes[moved.node] as J).name === "string" ? String((nodes[moved.node] as J).name).slice(0, 60) : `node ${moved.node}`;
       notes.push(`clip "${cd.id}" moves "${nm}", which is not a joint of the figure; the stage cannot play that, so the clip was left out`);
@@ -556,7 +564,9 @@ function profile(bytes: Uint8Array, lim: GlbLimits): { profile: AssetProfile; re
       if (frames * jointIdx.length > budget) notes.push(`clip "${cd.id}" is too long to keep and was skipped`);
       else {
         budget -= frames * jointIdx.length;
-        const times = Array.from({ length: frames }, (_, k) => start + Math.min(k / CLIP_FPS, durationS));
+        // The last instant is the exact source end, not start + the rounded duration: rounding can land just before
+        // the final key, which a STEP channel would then never reach.
+        const times = Array.from({ length: frames }, (_, k) => (k === frames - 1 ? end : Math.min(start + k / CLIP_FPS, end)));
         const joints: ClipJoint[] = jointIdx.map((j) => {
           const n = skinJoints[j]!, rj = ready!.joints[j]!;
           // Fold the non-joint nodes between this joint and its parent joint into the sample (as rest calibration did).
