@@ -4,6 +4,7 @@ import { ASSET_CAPS, clipFrameCount } from "../assets.ts";
 import { normNumber, sha256 } from "../hash.ts";
 import { add, cross, dist, dot, len, mdecompose, minvert, mmul, mfromTRS, mpoint, M_IDENTITY, qangle, qmul, qnorm, qrot, scale, slerp, sub, type Mat4 } from "../math.ts";
 import { detectRig, globals, type SkeletonInput } from "../rig.ts";
+import { CLIP_LOOP_TOLERANCE, clipIsStill, clipLoops, skeletonFrame } from "../skeleton.ts";
 import type { AssetMotion, AssetProfile, ClipJoint, ClipSamples, Joint, Pose, Quat, RefusedClip, Vec3 } from "../types.ts";
 
 export type GlbLimits = {
@@ -60,7 +61,7 @@ const limitsOf = (limits: Partial<GlbLimits>): GlbLimits => {
 /** Clips are sampled once at intake, at this rate. */
 export const CLIP_FPS = 24;
 /** A clip loops when its first and last poses match within these tolerances. */
-export const CLIP_LOOP_TOLERANCE = { rotationDeg: 1, offsetOfHeight: 0.01 };
+export { CLIP_LOOP_TOLERANCE };
 export const SUPPORTED_REQUIRED_EXTENSIONS: readonly string[] = ["KHR_materials_emissive_strength", "KHR_materials_unlit", "KHR_texture_transform"];
 /** Extensions refused wherever they appear, listed or not: they change what the geometry is, which this reader cannot see. */
 export const REFUSED_EXTENSIONS: Readonly<Record<string, string>> = {
@@ -810,7 +811,8 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
         const wj = world[n] ?? refuse("a joint is not part of the scene");
         const lm = pj === null ? wj : mmul(minvert(world[p!]!) ?? refuse("a joint has a collapsed transform"), wj);
         const d = mdecompose(lm);
-        const name = typeof (nodes[n] as J).name === "string" ? String((nodes[n] as J).name).slice(0, 120) : `joint-${k}`;
+        const given = typeof (nodes[n] as J).name === "string" ? String((nodes[n] as J).name).slice(0, 120) : "";
+        const name = given.length ? given : `joint-${k}`;
         return { name, parent: pj, translation: d.t, rotation: d.q, scale: d.s, inverseBind: skin.ibm[k]! };
       }),
       weighted: weighted.get(si),
@@ -846,6 +848,8 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
   if (clipDefs.length && noClips) notes.push(`no clip can play: ${noClips}`);
   const refused: RefusedClip[] = [];
   const restGlobals = poseJoints ? globals(poseJoints) : [];
+  /** How the stage shows a skeleton's clip (not a figure's): intake judges stillness and loops on that pose. */
+  const shown = skeleton ? skeletonFrame(skeleton.joints, skeleton.anchor, [0, 0, 0, 1]) : null;
   /** One output's keys, read once however many channels share it: how many, whether all are the same, and cubic tangents. */
   type Keys = { vals: Float64Array; n: number; stride: number; at: number; same: boolean; flat: boolean };
   const outputs = new Map<string, Keys>();
@@ -928,10 +932,19 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
       clips.push({ id: cd.id, keys: cd.keys, durationS: 0, usable: false });
       continue;
     }
+    // A joint's size cannot be played on a skeleton (a figure ignores scale keys, as before). Keys that hold the rest
+    // size are harmless.
+    const sized = skeleton ? cd.channels.find((c) => jointOfNode.has(c.node) && c.path === "scale" && !holdsRest(c)) : undefined;
     if (moved) {
       const nm = isObj(nodes[moved.node]) && typeof (nodes[moved.node] as J).name === "string" ? String((nodes[moved.node] as J).name).slice(0, 60) : `node ${moved.node}`;
       notes.push(`clip "${cd.id}" moves "${nm}", which is not a joint of the figure; the stage cannot play that, so the clip was left out`);
       refused.push({ id: cd.id, reason: `it moves "${nm}", which is not a joint of the skeleton` });
+      clips.push({ id: cd.id, keys: cd.keys, durationS: 0, usable: false });
+      continue;
+    }
+    if (sized) {
+      notes.push(`clip "${cd.id}" changes the size of a joint, which the stage cannot play on this skeleton, so the clip was left out`);
+      refused.push({ id: cd.id, reason: "it changes the size of a joint, which the stage cannot play yet" });
       clips.push({ id: cd.id, keys: cd.keys, durationS: 0, usable: false });
       continue;
     }
@@ -974,7 +987,7 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
         const travel = new Set([travelJoint, ...poseJoints!.flatMap((j, k) => (j.parent === null ? [k] : []))]);
         const byName = new Map(poseJoints!.map((j, k) => [j.name, k]));
         const L = frames - 1;
-        const loops = joints.every((cj) => {
+        const loops = shown ? clipLoops(shown, joints, frames, height) : joints.every((cj) => {
           const k = byName.get(cj.joint)!;
           if (cj.rotation) {
             const a = cj.rotation.slice(0, 4) as unknown as Quat, b = cj.rotation.slice(4 * L, 4 * L + 4) as unknown as Quat;
@@ -1002,7 +1015,7 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
         })();
         // A skeleton that is not a calibrated figure plays only clips that move: one that holds a single pose for its
         // whole length would leave it sliding stiffly, and a figure that is ready keeps its earlier rule.
-        if (skeleton && still(joints, frames, byName, poseJoints!, travelJoint, height)) leftOut(`clip "${cd.id}" holds one pose and never moves`, "it holds one pose for its whole length, so it never changes the pose");
+        if (shown && clipIsStill(shown, joints, frames, height)) leftOut(`clip "${cd.id}" holds one pose and never moves`, "it holds one pose for its whole length, so it never changes the pose");
         else {
           budget -= frames * jointIdx.length;
           sampled.push({ id: cd.id, fps: CLIP_FPS, frames, durationS, loops, joints });
@@ -1032,51 +1045,6 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
     report: { bytes: bytes.length, triangles, vertices, joints: jointCount, textures, texturePixels: pixels, clips, notes },
     motion: { digest, clips: sampled },
   };
-}
-
-/**
- * Does a sampled clip leave the skeleton in one pose throughout, as the stage plays it? Every turn stays within a
- * millionth of a radian of its first sample, and no joint moves more than a millionth of the model's height once the
- * anchor's sideways travel is taken out (the stage takes it out; a clip that only slides the skeleton is still).
- * With the turns fixed, a joint moves by its own and its moved ancestors' key changes, carried through each one's
- * parent turn and scale at the first sample: work in proportion to the samples, not to every joint at every frame.
- */
-function still(joints: readonly ClipJoint[], frames: number, byName: ReadonlyMap<string, number>, skel: readonly Joint[], anchor: number, height: number): boolean {
-  for (const cj of joints) {
-    const r = cj.rotation;
-    if (r) for (let f = 1; f < frames; f++) if (qangle([r[0]!, r[1]!, r[2]!, r[3]!], [r[4 * f]!, r[4 * f + 1]!, r[4 * f + 2]!, r[4 * f + 3]!]) > 1e-6) return false;
-  }
-  const moved = new Map<number, readonly number[]>();
-  for (const cj of joints) if (cj.translation) moved.set(byName.get(cj.joint)!, cj.translation);
-  if (!moved.size) return true;
-  const first: Pose[] = skel.map((j) => j.restLocal);
-  for (const cj of joints) {
-    const k = byName.get(cj.joint)!, r = cj.rotation;
-    if (r) first[k] = { positionM: first[k]!.positionM, rotation: [r[0]!, r[1]!, r[2]!, r[3]!] };
-  }
-  const g = globals(skel, first);
-  /** The nearest joint at or above j whose position the clip keys, or -1. */
-  const keyed = (j: number | null): number => { while (j !== null && !moved.has(j)) j = skel[j]!.parent; return j ?? -1; };
-  const up = new Map([...moved.keys()].map((a) => [a, keyed(skel[a]!.parent)]));
-  const order = [...moved.keys()].sort((a, b) => a - b); // parents come first in a skeleton
-  const tol = 1e-6 * height;
-  const free = skel.some((_, j) => keyed(j) < 0);
-  const anchorKey = keyed(anchor);
-  const shift = new Map<number, Vec3>();
-  for (let f = 1; f < frames; f++) {
-    for (const a of order) {
-      const t = moved.get(a)!, p = skel[a]!.parent;
-      const d: Vec3 = [t[3 * f]! - t[0]!, t[3 * f + 1]! - t[1]!, t[3 * f + 2]! - t[2]!];
-      const own = p === null ? d : scale(qrot(g[p]!.rot, d), g[p]!.scale);
-      const above = up.get(a)!;
-      shift.set(a, above < 0 ? own : add(own, shift.get(above)!));
-    }
-    const s = anchorKey < 0 ? ([0, 0, 0] as Vec3) : shift.get(anchorKey)!;
-    const side: Vec3 = [s[0], 0, s[2]];
-    if (free && Math.hypot(side[0], side[2]) > tol) return false;
-    for (const a of order) if (dist(shift.get(a)!, side) > tol) return false;
-  }
-  return true;
 }
 
 export type ExportGlb = {

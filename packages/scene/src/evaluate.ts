@@ -4,6 +4,7 @@ import { sampleRun, type Run } from "./interp.ts";
 import { add, clamp, cross, dot, len, lerp, norm, poseApply, poseInv, poseMul, qconj, qfromTo, qmul, qnorm, qrot, quatFromRot, scale, slerp, smoothstep, sub } from "./math.ts";
 import { clipJoints } from "./assets.ts";
 import { globals, topoOrder, type Global } from "./rig.ts";
+import { inPlace, skeletonFrame, type SkeletonFrame } from "./skeleton.ts";
 import { buildTimeline, locate, sampleTimes, spanOwns, FPS, type Timeline, type TimelineBeat } from "./timeline.ts";
 import type { AssetProfile, ClipSamples, EvaluatedFrame, EvaluatedMember, Hand, Hold, HumanoidRig, Id, Joint, Member, Move, Pose, Quat, Snapshot, Vec3 } from "./types.ts";
 import { assertSnapshot, deepFreeze } from "./snapshot.ts";
@@ -30,7 +31,7 @@ type RestData = {
 };
 
 /** A skeleton that plays only its own clips (not a calibrated figure): its joints, their order and its anchor. */
-type SkeletonRest = { joints: readonly Joint[]; order: number[]; anchor: number; model: Global[] };
+type SkeletonRest = { joints: readonly Joint[]; order: number[]; anchor: number; model: Global[]; frame: SkeletonFrame };
 
 export type Ctx = {
   input: Snapshot;
@@ -107,8 +108,8 @@ function skeletonRestOf(c: Ctx, id: Id): SkeletonRest | null {
   const p = profileOf(c.input, id);
   let r: SkeletonRest | null = null;
   if (p?.rig.status === "detected" && p.rig.skeleton) {
-    const { joints, anchor } = p.rig.skeleton, order = topoOrder(joints.map((j) => j.parent));
-    if (order) r = { joints, order, anchor, model: globals(joints, undefined, order) };
+    const { joints, anchor } = p.rig.skeleton, frame = skeletonFrame(joints, anchor, p.modelToMember.rotation);
+    if (frame) r = { joints, order: [...frame.order], anchor, model: [...frame.rest], frame };
   }
   c.skeletons.set(id, r);
   return r;
@@ -629,13 +630,9 @@ function skeletonPose(c: Ctx, id: Id, i: number, u: number, side: Edge, sk: Skel
   if (w <= 0) return out;
   const posed: Pose[] = [...rest];
   for (const [j, p] of clipPose(sk, clip, clipTime(clip.cs, (u - mv.from) * D))) posed[j] = p;
-  // Sideways travel of the anchor, in member axes; height is kept. Roots carry no parent scale, so the shift applies
-  // to their positions as it is.
-  const r = prof.modelToMember.rotation;
-  const moved = qrot(r, sub(globals(sk.joints, posed, sk.order)[sk.anchor]!.pos, sk.model[sk.anchor]!.pos));
-  const back = qrot(qconj(r), [moved[0], 0, moved[2]]);
-  sk.joints.forEach((j, k) => { if (j.parent === null) posed[k] = { positionM: sub(posed[k]!.positionM, back), rotation: posed[k]!.rotation }; });
-  return posed.map((p, k) => blendPose(rest[k]!, p, w));
+  // Blend from rest first, then take the anchor's sideways move (member axes; height kept) off every root, so the
+  // anchor stays over the path while a turning root blends in too.
+  return inPlace(sk.frame, posed.map((p, k) => blendPose(rest[k]!, p, w)));
 }
 
 /** Where a hand reaches for a member: people meet halfway at hand height; objects are reached at their middle or holder's hand. */
@@ -729,6 +726,33 @@ export function jointWorldPositions(input: Snapshot, memberId: Id, e: EvaluatedM
   const rig = skeletonOf(input, memberId), prof = profileOf(input, memberId);
   if (!rig || !prof || !e.jointLocal) return [];
   return jointGlobals(rig, e.jointLocal).map((g) => poseApply(e.world, scale(poseApply(prof.modelToMember, g.pos), e.scale)));
+}
+
+/**
+ * Foot sliding, measured only: for each contact interval (show seconds) and each chosen joint, the largest horizontal
+ * (world x, z) distance in metres the joint travels from where it was at the interval's start, sampled at both ends and
+ * every timeline frame between. The caller picks the feet and says when each is planted; nothing is corrected. A
+ * member without posed joints gives zeros.
+ */
+export function footSlideM(input: Snapshot, memberId: Id, feet: readonly number[], contacts: readonly { fromS: number; toS: number }[]): number[][] {
+  const at = (t: number) => {
+    const e = evaluate(input, t).members[memberId];
+    return e ? jointWorldPositions(input, memberId, e) : [];
+  };
+  return contacts.map(({ fromS, toS }) => {
+    const times = [fromS];
+    for (let k = Math.floor(fromS * FPS) + 1; k / FPS < toS; k++) times.push(k / FPS);
+    if (toS > fromS) times.push(toS);
+    const start = at(fromS), most = feet.map(() => 0);
+    for (const t of times) {
+      const now = at(t);
+      feet.forEach((f, i) => {
+        const a = start[f], b = now[f];
+        if (a && b) most[i] = Math.max(most[i]!, Math.hypot(b[0] - a[0], b[2] - a[2]));
+      });
+    }
+    return most;
+  });
 }
 
 export const memberOf = (input: Snapshot, id: Id): Member | undefined => input.scene.members[id];

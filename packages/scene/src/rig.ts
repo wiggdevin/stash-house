@@ -197,22 +197,33 @@ function byShape(joints: readonly Joint[], mem: readonly Vec3[], heightModel: nu
 }
 
 /**
- * The joint a clip's sideways travel is taken from: descending from the root of the largest joint tree (the lowest
- * index on a tie), the first joint with more than one child joint, or that root when the tree never branches.
+ * The joint a clip's sideways travel is taken from. Only joints that move the mesh count: `unweighted` lists the
+ * joints no vertex follows (control roots, helpers), and a branch with no weighted joint is ignored. Descending from the
+ * root of the tree with the most weighted joints (the lowest index on a tie), the first joint with more than one
+ * weighted branch below it; when the path stops branching, the first weighted joint on it, or that root. Without
+ * weights (or when none is weighted) every joint counts, which is the plain shape rule.
  */
-export function skeletonAnchor(joints: readonly { parent: number | null }[]): number {
+export function skeletonAnchor(joints: readonly { parent: number | null }[], unweighted: readonly number[] = []): number {
+  const n = joints.length;
+  const off = new Set(unweighted.filter((i) => i >= 0 && i < n));
+  if (off.size >= n) off.clear();
   const children = joints.map(() => [] as number[]);
   joints.forEach((j, i) => { if (j.parent !== null) children[j.parent]?.push(i); });
-  const size = (i: number): number => { let n = 0; const stack = [i]; while (stack.length) { n++; stack.push(...children[stack.pop()!]!); } return n; };
+  const order = topoOrder(joints.map((j) => j.parent));
+  if (!order) return 0;
+  /** Weighted joints in each joint's subtree, children before parents. */
+  const drawn = joints.map((_, i) => (off.has(i) ? 0 : 1));
+  for (let k = order.length - 1; k >= 0; k--) { const i = order[k]!, p = joints[i]!.parent; if (p !== null) drawn[p]! += drawn[i]!; }
   let root = -1, best = -1;
-  joints.forEach((j, i) => { if (j.parent === null) { const n = size(i); if (n > best) { best = n; root = i; } } });
+  joints.forEach((j, i) => { if (j.parent === null && drawn[i]! > best) { best = drawn[i]!; root = i; } });
   if (root < 0) return 0;
-  let at = root;
-  for (let hops = 0; hops <= joints.length; hops++) {
-    const cs = children[at]!;
+  let at = root, first = off.has(root) ? -1 : root;
+  for (let hops = 0; hops <= n; hops++) {
+    const cs = children[at]!.filter((c) => drawn[c]! > 0);
     if (cs.length > 1) return at;
-    if (cs.length === 0) return root;
+    if (cs.length === 0) return first >= 0 ? first : root;
     at = cs[0]!;
+    if (first < 0 && !off.has(at)) first = at;
   }
   return root;
 }
@@ -250,7 +261,10 @@ export function detectRig(input: SkeletonInput, opts: DetectOptions): RigStatus 
   const H = opts.nativeHeight;
   if (!(H > 0)) return refuse(["the model has no height"]);
   // Clips are matched to joints by name: a skeleton with two joints of one name cannot play them.
-  if (new Set(joints.map((j) => j.name)).size === n) skeleton = { joints, anchor: skeletonAnchor(joints) };
+  if (new Set(joints.map((j) => j.name)).size === n) {
+    const unweighted = input.weighted ? joints.flatMap((_, i) => (input.weighted![i] === false ? [i] : [])) : [];
+    skeleton = { joints, anchor: skeletonAnchor(joints, unweighted), ...(unweighted.length ? { unweighted } : {}) };
+  }
 
   const notes: string[] = [];
   let found = byNames(joints);

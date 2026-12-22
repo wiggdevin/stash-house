@@ -151,10 +151,12 @@ export type HumanoidRig = {
 export type Skeleton = {
   joints: readonly Joint[];
   /**
-   * The joint whose sideways travel a clip loses (as a figure's pelvis does): descending from the root of the largest
-   * joint tree, the first joint with more than one child joint, or that root when the tree never branches.
+   * The joint whose sideways travel a clip loses (as a figure's pelvis does): `skeletonAnchor(joints, unweighted)`,
+   * the first joint below the root where weighted branches split, ignoring branches that move no part of the mesh.
    */
   anchor: number;
+  /** Joints no vertex follows, ascending; omitted when every joint moves the mesh. Kept so the anchor can be checked. */
+  unweighted?: readonly number[];
 };
 
 export type RigStatus =

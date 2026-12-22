@@ -3,7 +3,7 @@ export * from "./types.ts";
 export { EXTERNAL_IDS, LIMITS, SceneSchema, parseScene, referenceErrors, sceneBytes, serializeScene, type ParseResult } from "./schema.ts";
 export { assertSnapshot, buildSnapshot, isSnapshot, type SnapshotResult, type SnapshotSource } from "./snapshot.ts";
 export { buildTimeline, locate, sampleTimes, FPS, type Timeline, type TimelineBeat, type TimelineResult } from "./timeline.ts";
-export { evaluate, bake, clipSamplesOf, clipTime, jointGlobals, jointWorldPositions, timelineOf, profileOf, rigOf, skeletonOf, fitScale, solveTwoBone, EVAL_PROFILE, REACH_HEIGHT, type Baked, type BakedMember, type Diagnostics, type Edge } from "./evaluate.ts";
+export { evaluate, bake, footSlideM, clipSamplesOf, clipTime, jointGlobals, jointWorldPositions, timelineOf, profileOf, rigOf, skeletonOf, fitScale, solveTwoBone, EVAL_PROFILE, REACH_HEIGHT, type Baked, type BakedMember, type Diagnostics, type Edge } from "./evaluate.ts";
 export { detectRig, parseJointName, globals, skeletonAnchor, type SkeletonInput, type SkeletonJointInput } from "./rig.ts";
 export { fingerprint, usedDigests } from "./revision.ts";
 export { clipJoints } from "./assets.ts";

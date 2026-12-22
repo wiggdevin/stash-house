@@ -5,7 +5,9 @@
 // checks see the stored numbers, and frozen.
 import { z } from "zod";
 import { normalizeInput, normalizeJson } from "./hash.ts";
+import { minvert } from "./math.ts";
 import { MAX_JOINTS, skeletonAnchor, topoOrder } from "./rig.ts";
+import { clipIsStill, clipLoops, skeletonFrame } from "./skeleton.ts";
 import type { AssetMotion, AssetProfile, ClipSamples } from "./types.ts";
 
 /** Clip samples are taken at this rate at intake; a clip of d seconds has exactly ceil(d × 24) + 1 samples. */
@@ -71,9 +73,13 @@ const Rig = z.object({
   if (r.maxStride < r.stride) ctx.addIssue({ code: "custom", path: ["maxStride"], message: "the longest stride is shorter than the comfortable one" });
 });
 /** An understood skeleton: the same joint rules as a figure's, unique names, and the anchor intake derives. */
-const Skeleton = z.object({ joints: z.array(Joint).min(1).max(MAX_JOINTS), anchor: Index }).strict().superRefine((k, ctx) => {
-  if (!topoOrder(k.joints.map((j) => j.parent))) ctx.addIssue({ code: "custom", path: ["joints"], message: "the joint hierarchy loops or points at a joint that does not exist" });
-  else if (k.anchor !== skeletonAnchor(k.joints)) ctx.addIssue({ code: "custom", path: ["anchor"], message: "the anchor is not the joint the skeleton's shape gives" });
+const Skeleton = z.object({ joints: z.array(Joint).min(1).max(MAX_JOINTS), anchor: Index, unweighted: z.array(Index).min(1).max(MAX_JOINTS).optional() }).strict().superRefine((k, ctx) => {
+  const u = k.unweighted ?? [];
+  if (!u.every((i, x) => i < k.joints.length && (x === 0 || i > u[x - 1]!))) ctx.addIssue({ code: "custom", path: ["unweighted"], message: "the unweighted joints are not distinct joints in ascending order" });
+  else if (!topoOrder(k.joints.map((j) => j.parent))) ctx.addIssue({ code: "custom", path: ["joints"], message: "the joint hierarchy loops or points at a joint that does not exist" });
+  else if (k.anchor !== skeletonAnchor(k.joints, u)) ctx.addIssue({ code: "custom", path: ["anchor"], message: "the anchor is not the joint the skeleton's shape gives" });
+  // The same bind check intake makes: posing the mesh needs every joint's bind matrix to invert.
+  k.joints.forEach((j, i) => { if (!minvert(j.inverseBind)) ctx.addIssue({ code: "custom", path: ["joints", i, "inverseBind"], message: `joint "${j.name}" has a broken bind matrix` }); });
   if (new Set(k.joints.map((j) => j.name)).size !== k.joints.length) ctx.addIssue({ code: "custom", path: ["joints"], message: "two joints share a name" });
 });
 const RigStatus = z.discriminatedUnion("status", [
@@ -177,6 +183,16 @@ function clipErrors(at: string, cs: ClipSamples, profile: AssetProfile): string[
       }
     }
     if (e.length > 6) break;
+  }
+  // A skeleton that is not a figure plays only clips that move it, with a loop flag its samples support: the same
+  // questions intake asks, on the pose the stage shows. Figures keep their own rules.
+  const sk = profile.rig.status === "detected" ? profile.rig.skeleton : undefined;
+  const f = sk && !e.length ? skeletonFrame(sk.joints, sk.anchor, profile.modelToMember.rotation) : null;
+  if (f) {
+    if (clipIsStill(f, cs.joints, cs.frames, profile.nativeHeight)) e.push(`${where} never changes the pose`);
+    else if (clipLoops(f, cs.joints, cs.frames, profile.nativeHeight) !== cs.loops) {
+      e.push(cs.loops ? `${where} says it loops, but its first and last poses differ` : `${where} says it does not loop, but its first and last poses match`);
+    }
   }
   return e;
 }
