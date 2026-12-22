@@ -176,7 +176,7 @@ function EnabledGlobalAgentDock({ draft }: { draft: React.RefObject<{ text: stri
         title={title}
         getContext={getContext}
         suggestions={SUGGESTIONS}
-        placeholder="Ask about your workspace or library"
+        placeholder="Ask about your library"
         bottom={{ wide: 24, narrow: 16 }}
         canPin
         hidden={(selection.active || item !== null) && !dock.open}

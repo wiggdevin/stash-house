@@ -35,7 +35,7 @@ export function Composer({ pictures, value, setValue, busy, loop = false, stoppi
       <div className="flex min-w-0 items-end gap-2">
         <label htmlFor={`${id}-input`} className="sr-only">{loop ? "Design brief" : "Message the agent"}</label>
         <textarea ref={inputRef} id={`${id}-input`} data-testid="agent-composer" data-pill-ring data-state={sending ? "sending" : busy ? "running" : "idle"}
-          aria-invalid={limit.over || undefined} aria-describedby={limit.text ? `${id}-limit` : undefined} rows={rowsOf(value)} readOnly={loop && busy} value={value} placeholder={placeholder}
+          aria-invalid={limit.over || undefined} aria-describedby={limit.text ? `${id}-limit` : undefined} rows={rowsOf(value)} readOnly={loop && busy} value={value} placeholder={pictures?.entries.length ? "Add a message" : placeholder}
           onChange={(e) => setValue(e.target.value)} onKeyDown={onKeyDown}
           className="max-h-36 min-h-[42px] min-w-0 flex-1 resize-none bg-transparent py-[11px] text-sm leading-5 text-white outline-none placeholder:text-gray-400 max-sm:min-h-11 max-sm:py-3 pointer-coarse:min-h-11" />
         <motion.div layout={reduced ? false : "position"} className="flex shrink-0 items-end gap-2">
