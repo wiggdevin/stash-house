@@ -231,7 +231,7 @@ type ReadbackRun = { state: "done"; raw: unknown } | { state: "failed"; message:
 /** Run readback_usd.py on the job folder's stage.usdz; the raw out.json is returned unchecked. */
 async function runReadback(blender: string, dir: string, query: ReadbackQuery, o: { left: () => number; signal?: AbortSignal }): Promise<ReadbackRun> {
   // Built from the known fields only: the package opened is always the job folder's own.
-  await writeFile(join(dir, "query.json"), JSON.stringify({ usdz: join(dir, "stage.usdz"), frames: query.frames, shapeFrames: query.shapeFrames, members: query.members, ...(query.sized?.length ? { sized: query.sized } : {}) }));
+  await writeFile(join(dir, "query.json"), JSON.stringify({ usdz: join(dir, "stage.usdz"), frames: query.frames, between: query.between ?? [], shapeFrames: query.shapeFrames, members: query.members, ...(query.sized?.length ? { sized: query.sized } : {}) }));
   const scriptPath = join(dir, "readback_usd.py");
   await writeFile(scriptPath, await readFile(script("readback_usd.py")));
   // Asked for only now, so the time spent writing the files above counts.
@@ -253,11 +253,12 @@ async function runReadback(blender: string, dir: string, query: ReadbackQuery, o
   try { return { state: "done", raw: JSON.parse(text) }; } catch { return { state: "failed", message: "the reader wrote no usable result" }; }
 }
 
-/** The frames, shape frames, members and joint names a readback may ask for: what readbackQuery can produce. */
-const FrameIndex = z.number().int().min(0).max(24 * 61);
+/** The time codes, shape frames, members and joint names a readback may ask for: what readbackQuery can produce. */
+const TimeCode = z.number().finite().min(0).max(24 * 61);
 const QueryS = z.object({
-  frames: z.array(FrameIndex).max(READBACK_MAX_FRAMES),
-  shapeFrames: z.array(FrameIndex).max(8),
+  frames: z.array(TimeCode).max(READBACK_MAX_FRAMES),
+  between: z.array(TimeCode).max(READBACK_MAX_FRAMES).optional(),
+  shapeFrames: z.array(TimeCode).max(8),
   members: z.record(z.string().regex(/^member_[0-9]{1,4}$/), z.array(z.string().min(1).max(128)).max(MAX_JOINTS)).refine((m) => Object.keys(m).length <= 64, "too many members"),
   sized: z.array(z.string().regex(/^member_[0-9]{1,4}$/)).max(64).optional(),
 });

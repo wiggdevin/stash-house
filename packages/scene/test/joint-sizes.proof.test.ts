@@ -62,7 +62,8 @@ describe.skipIf(!tools.blender)("joint size export proof (Blender)", () => {
     const q = readbackQuery(good.plan);
     // Both lamps are read as sized, the animal is not; every frame is read.
     expect([...(q.sized ?? [])].sort()).toEqual([good.plan.keys.a, good.plan.keys.b].sort());
-    expect(q.frames).toHaveLength(good.plan.baked.times.length);
+    // Every whole frame, and both sides of each instant something jumps (see ExportData.holds).
+    expect(q.frames).toEqual([...new Set([...good.plan.baked.times.keys(), ...(good.plan.held?.codes.flat() ?? [])])].sort((x, y) => x - y));
     const rb = await readBackUsdz(good.usdz, q, { assetsTrusted: true, blenderPath });
     if (!rb.ok) throw new Error(rb.message);
     expect(verifyReadback(input, good.plan, q, rb.readback)).toEqual([]);

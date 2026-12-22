@@ -1,12 +1,12 @@
 // The only evaluator. Viewport, checks, stills, animatic and export all call evaluate(); bake() samples it.
 // evaluate is random access: inherited poses, releases and gait phase are derived by looking back, never by playing.
 import { sampleRun, type Run } from "./interp.ts";
-import { add, clamp, cross, dot, len, lerp, norm, poseApply, poseInv, poseMul, qconj, qfromTo, qmul, qnorm, qrot, quatFromRot, scale, slerp, smoothstep, sub } from "./math.ts";
+import { add, clamp, qangle, cross, dot, len, lerp, norm, poseApply, poseInv, poseMul, qconj, qfromTo, qmul, qnorm, qrot, quatFromRot, scale, slerp, smoothstep, sub } from "./math.ts";
 import { clipJoints } from "./assets.ts";
 import { globals, hasSize, jointPositions, topoOrder, type Global } from "./rig.ts";
 import { inPlace, skeletonFrame, type SkeletonFrame } from "./skeleton.ts";
 import { buildTimeline, locate, sampleTimes, spanOwns, FPS, type Timeline, type TimelineBeat } from "./timeline.ts";
-import type { AssetProfile, ClipSamples, EvaluatedFrame, EvaluatedMember, Hand, Hold, HumanoidRig, Id, Joint, JointPose, Member, Move, Pose, Quat, Snapshot, Vec3 } from "./types.ts";
+import type { AssetProfile, ClipSamples, ClipStepChannels, ClipSteps, EvaluatedFrame, EvaluatedMember, Hand, Hold, HumanoidRig, Id, Joint, JointPose, Member, Move, Pose, Quat, Snapshot, Vec3 } from "./types.ts";
 import { assertSnapshot, deepFreeze } from "./snapshot.ts";
 
 export { EVAL_PROFILE } from "./revision.ts";
@@ -42,7 +42,7 @@ export type Ctx = {
   startShown: Map<string, boolean>;
   full: Map<string, EvaluatedMember>;
   walks: Map<string, WalkTable>;
-  clips: Map<string, { cs: ClipSamples; joints: { j: number; rot?: readonly number[]; pos?: readonly number[]; size?: readonly number[] }[] } | null>;
+  clips: Map<string, { cs: ClipSamples; joints: { j: number; rot?: readonly number[]; pos?: readonly number[]; size?: readonly number[]; steps?: ClipStepChannels }[] } | null>;
   visiting: Set<string>;
   offsets: Map<Hold, Pose>;
   /** Show time at the start of each beat, not counting blank shots (they hold still). */
@@ -150,34 +150,58 @@ function clipOf(c: Ctx, id: Id, rig: { joints: readonly Joint[] }, clipId: strin
   if (!c.clips.has(key)) {
     const cs = clipSamplesOf(c.input, id, clipId);
     const byName = new Map(rig.joints.map((j, k) => [j.name, k]));
-    c.clips.set(key, cs ? { cs, joints: cs.joints.flatMap((cj) => (byName.has(cj.joint) ? [{ j: byName.get(cj.joint)!, rot: cj.rotation, pos: cj.translation, size: cj.scale }] : [])) } : null);
+    c.clips.set(key, cs ? { cs, joints: cs.joints.flatMap((cj) => (byName.has(cj.joint) ? [{ j: byName.get(cj.joint)!, rot: cj.rotation, pos: cj.translation, size: cj.scale, ...(cj.steps ? { steps: cj.steps } : {}) }] : [])) } : null);
   }
   return c.clips.get(key)!;
 }
 
-/** Clip time for a move that started `elapsedS` ago: natural speed, repeating when the clip loops, else holding the end. */
-export function clipTime(cs: ClipSamples, elapsedS: number): number {
+/**
+ * How close, in seconds, a clip time must come to a STEP key or to the end of a loop to have reached it. Show times
+ * reach the evaluator on the 1e-6 grid of a shot's local time (see locate), up to 3e-5 s off in the longest shot, so an
+ * instant computed at a key lands on it: the key is reached at most 0.1 ms early, a 400th of a frame.
+ */
+export const CLIP_EDGE_S = 1e-4;
+
+/**
+ * Clip time for a move that started `elapsedS` ago: natural speed, repeating when the clip loops, else holding the end.
+ * At the instant a loop repeats, the "in" side is the start of the next pass and the "out" side the end of the last.
+ */
+export function clipTime(cs: ClipSamples, elapsedS: number, side: Edge = "in"): number {
   const t = Math.max(0, elapsedS);
   if (cs.durationS <= 0) return 0;
-  return cs.loops ? t % cs.durationS : Math.min(t, cs.durationS);
+  if (!cs.loops) return Math.min(t, cs.durationS);
+  const n = Math.round(t / cs.durationS);
+  if (n >= 1 && Math.abs(t - n * cs.durationS) <= CLIP_EDGE_S) return side === "out" ? cs.durationS : 0;
+  return t % cs.durationS;
 }
 
-/** Joint-local poses (rig joint index → pose) of a clip at clip time t, between its 24 fps samples. */
-function clipPose(rig: { joints: readonly Joint[] }, clip: NonNullable<ReturnType<typeof clipOf>>, t: number): [number, JointPose][] {
+/** The value of a STEP channel at clip time t: the last key reached ("out": reached before t, not at it). */
+function stepAt(s: ClipSteps, n: number, t: number, side: Edge): number[] {
+  let k = 0;
+  for (let i = 1; i < s.at.length; i++) if (side === "in" ? s.at[i]! <= t + CLIP_EDGE_S : s.at[i]! < t - CLIP_EDGE_S) k = i;
+  return s.values.slice(n * k, n * k + n) as number[];
+}
+
+/**
+ * Joint-local poses (rig joint index → pose) of a clip at clip time t, between its 24 fps samples. A channel the file
+ * keys as STEP holds each key until the key's own time instead ("out": until just before it).
+ */
+function clipPose(rig: { joints: readonly Joint[] }, clip: NonNullable<ReturnType<typeof clipOf>>, t: number, side: Edge = "in"): [number, JointPose][] {
   const { cs } = clip;
   const at = (k: number) => Math.min(k / cs.fps, cs.durationS);
   const k = Math.min(Math.floor(t * cs.fps + 1e-9), cs.frames - 1), k1 = Math.min(k + 1, cs.frames - 1);
   const span = at(k1) - at(k), f = span > 1e-12 ? clamp((t - at(k)) / span, 0, 1) : 0;
   const q = (a: readonly number[], i: number): Quat => [a[4 * i]!, a[4 * i + 1]!, a[4 * i + 2]!, a[4 * i + 3]!];
   const v = (a: readonly number[], i: number): Vec3 => [a[3 * i]!, a[3 * i + 1]!, a[3 * i + 2]!];
-  return clip.joints.map(({ j, rot, pos, size }) => {
+  return clip.joints.map(({ j, rot, pos, size, steps }) => {
     const rest = rig.joints[j]!.restLocal;
     const p: JointPose = {
-      positionM: pos ? lerp(v(pos, k), v(pos, k1), f) : rest.positionM,
-      rotation: rot ? slerp(q(rot, k), q(rot, k1), f) : rest.rotation,
+      positionM: steps?.translation ? (stepAt(steps.translation, 3, t, side) as unknown as Vec3) : pos ? lerp(v(pos, k), v(pos, k1), f) : rest.positionM,
+      rotation: steps?.rotation ? (stepAt(steps.rotation, 4, t, side) as unknown as Quat) : rot ? slerp(q(rot, k), q(rot, k1), f) : rest.rotation,
     };
     // Sizes are linear between samples, as glTF plays a linear scale channel.
-    if (size) p.size = lerp(v(size, k), v(size, k1), f);
+    if (steps?.scale) p.size = stepAt(steps.scale, 3, t, side) as unknown as Vec3;
+    else if (size) p.size = lerp(v(size, k), v(size, k1), f);
     return [j, p];
   });
 }
@@ -556,7 +580,7 @@ function pose(c: Ctx, id: Id, i: number, u: number, side: Edge, world: Pose, rd:
     if (wClip > 0) {
       const base = [...locals];
       for (let j = 0; j < locals.length; j++) locals[j] = rest[j]!;
-      for (const [j, p] of clipPose(rig, clip, clipTime(clip.cs, (u - clipMove.from) * D))) locals[j] = p;
+      for (const [j, p] of clipPose(rig, clip, clipTime(clip.cs, (u - clipMove.from) * D, side), side)) locals[j] = p;
       const g = fk(), pp = g[rig.pelvis]!.pos;
       setGlobalPos(g, rig.pelvis, [mrest[rig.pelvis]!.pos[0], pp[1], mrest[rig.pelvis]!.pos[2]]);
       for (let j = 0; j < locals.length; j++) locals[j] = blendPose(base[j]!, locals[j]!, wClip);
@@ -632,7 +656,7 @@ function skeletonPose(c: Ctx, id: Id, i: number, u: number, side: Edge, sk: Skel
   const w = ramp(mv, u, D);
   if (w <= 0) return out;
   const posed: JointPose[] = [...rest];
-  for (const [j, p] of clipPose(sk, clip, clipTime(clip.cs, (u - mv.from) * D))) posed[j] = p;
+  for (const [j, p] of clipPose(sk, clip, clipTime(clip.cs, (u - mv.from) * D, side), side)) posed[j] = p;
   // Blend from rest first, then take the anchor's sideways move (member axes; height kept) off every root, so the
   // anchor stays over the path while a turning root blends in too. A size blends from the rest scale like a place.
   return inPlace(sk.frame, posed.map((p, k) => {
@@ -705,15 +729,15 @@ export function bake(input: Snapshot): Baked {
   const c = context(input);
   return bakeIn(c, sampleTimes(c.tl.totalS));
 }
-/** Sample a context at the given times. Values shared with the cache are frozen. */
-export function bakeIn(c: Ctx, times: readonly number[]): Baked {
+/** Sample a context at the given times, each on its side of the instant ("in" when not given). Values shared with the cache are frozen. */
+export function bakeIn(c: Ctx, times: readonly number[], sides?: readonly Edge[]): Baked {
   const input = c.input;
   const members: Record<Id, BakedMember> = {};
   const ids = Object.keys(input.scene.members).sort();
   for (const id of ids) members[id] = { shown: [], world: [], scale: fitScale(input, id), heldBy: [] };
   const shotIds: Id[] = [];
-  for (const t of times) {
-    const f = evaluateIn(c, t);
+  for (const [k, t] of times.entries()) {
+    const f = evaluateIn(c, t, sides?.[k] ?? "in");
     shotIds.push(f.shotId);
     for (const id of ids) {
       const e = f.members[id]!, b = members[id]!;
@@ -722,6 +746,63 @@ export function bakeIn(c: Ctx, times: readonly number[]): Baked {
     }
   }
   return { fps: FPS, totalS: c.tl.totalS, times: [...times], shotIds, members, revision: input.revision };
+}
+
+/** How far the two sides of an instant may differ and still be one pose: far below anything a player could show. */
+const SAME_SIDES = { positionM: 1e-7, rotationRad: 1e-6, size: 1e-7 };
+const sameSides = (a: EvaluatedMember, b: EvaluatedMember): boolean => {
+  if (a.shown !== b.shown) return false;
+  if (dist3(a.world.positionM, b.world.positionM) > SAME_SIDES.positionM || qangle(a.world.rotation, b.world.rotation) > SAME_SIDES.rotationRad) return false;
+  const x = a.jointLocal, y = b.jointLocal;
+  if (!x || !y) return !x === !y;
+  return x.every((p, j) => {
+    const q = y[j]!;
+    if (dist3(p.positionM, q.positionM) > SAME_SIDES.positionM * Math.max(1, Math.hypot(...p.positionM)) || qangle(p.rotation, q.rotation) > SAME_SIDES.rotationRad) return false;
+    const ps = p.size, qs = q.size;
+    return !ps && !qs ? true : [0, 1, 2].every((i) => Math.abs((ps?.[i] ?? 1) - (qs?.[i] ?? 1)) <= SAME_SIDES.size * Math.max(1, Math.abs(ps?.[i] ?? 1)));
+  });
+};
+const dist3 = (a: Vec3, b: Vec3) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+
+/**
+ * Every instant of the show at which some member jumps: its two sides (see Edge) differ, in visibility, place, turn or
+ * pose. A player joins two samples by a line, so a jump between two frames (or at one) is smeared over the frame before
+ * it unless both of its sides are written: what shows and hides, cuts, a clip that starts or stops at once, a STEP key,
+ * a loop that does not close. Found by asking both sides at every instant where anything can change: shot edges, the
+ * ends of moves, holds, pose and visibility keys, and each clip's STEP keys and loop ends. Sorted, in seconds.
+ */
+export function jumpsIn(c: Ctx): number[] {
+  const at = new Set<number>();
+  const ids = Object.keys(c.input.scene.members).sort();
+  for (const b of c.tl.beats) {
+    const D = b.durationS, show = (u: number) => b.startS + u * D;
+    if (b.index > 0) at.add(b.startS);
+    if (!b.beat) continue;
+    for (const h of b.beat.holds) { at.add(show(h.from)); at.add(show(h.to)); }
+    for (const [id, tr] of Object.entries(b.beat.tracks)) {
+      for (const k of tr.poses ?? []) at.add(show(k.at));
+      for (const k of tr.visibility ?? []) at.add(show(k.at));
+      for (const mv of tr.moves ?? []) {
+        at.add(show(mv.from)); at.add(show(mv.to));
+        if (mv.kind !== "clip" || !c.input.scene.members[id]) continue;
+        const cs = clipSamplesOf(c.input, id, mv.clipId);
+        if (!cs || !(cs.durationS > 0)) continue;
+        const span = (mv.to - mv.from) * D, start = show(mv.from);
+        const keys = [...new Set(cs.joints.flatMap((cj) => [cj.steps?.rotation, cj.steps?.translation, cj.steps?.scale].flatMap((st) => (st ? [...st.at] : []))))];
+        if (cs.loops) keys.push(cs.durationS);
+                for (let n = 0; n * cs.durationS <= span && n <= 1e5; n++) {
+          for (const k of keys) { const e = n * cs.durationS + k; if (e > 0 && e <= span) at.add(start + e); }
+          if (!cs.loops) break;
+        }
+      }
+    }
+  }
+  const out: number[] = [];
+  for (const t of [...at].filter((t) => t > 0 && t <= c.tl.totalS).sort((a, b) => a - b)) {
+    if (out.length && t - out[out.length - 1]! < 1e-9) continue;
+    if (ids.some((id) => !sameSides(memberIn(c, id, t, "out"), memberIn(c, id, t, "in")))) out.push(t);
+  }
+  return out;
 }
 
 /**

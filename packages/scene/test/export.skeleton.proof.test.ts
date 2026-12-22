@@ -184,6 +184,17 @@ describe.skipIf(!tools.blender)("export proof: skeletons at their node rest, ski
     ok(await exportStage(input, bytes, { assetsTrusted: true, blenderPath, usdcheckerPath, timeoutMs: 240_000 }));
   }, 300_000);
 
+  it("draws a part parented to a joint of a centimetre rig where the model draws it, not a bone's length off", async () => {
+    // Blender's importer moves such a part back from the bone's tip by the file's length, not the bone's own (the
+    // file's over the rig's 0.01 scale): unfixed, the brooch lands 99 hundredths of its bone's length off the chest.
+    const { input, bytes } = stage({ brooch: { model: figure({ through: { part: "rigid", scale: 1 } }), walk: true } });
+    const r = ok(await exportStage(input, bytes, { assetsTrusted: true, blenderPath, usdcheckerPath, timeoutMs: 240_000 }));
+    const q = readbackQuery(r.plan);
+    const rb = await readBackUsdz(r.usdz, q, { assetsTrusted: true, blenderPath });
+    if (!rb.ok) throw new Error(rb.message);
+    expect(verifyReadback(input, r.plan, q, rb.readback)).toEqual([]);
+  }, 300_000);
+
   it("compares the turn of a full-size part whose joint is scaled to 0.0005, not taking it for a hidden one", async () => {
     // The inverse bind undoes the joint's scale, so the head draws at full size.
     const turned = (d: number): ClipDef[] => FIGURE_CLIPS.map((c) => (c.name !== "sway" ? c : { ...c, channels: c.channels.map((ch) => (ch.joint !== "head" ? ch : { ...ch, values: [[0, 0, 0, 1], headQ(d), [0, 0, 0, 1]].flatMap((q) => [...q]) })) }));

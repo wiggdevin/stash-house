@@ -117,7 +117,11 @@ const Samples = z.custom<number[]>((a) => {
   for (let i = 0; i < a.length; i++) { const x = a[i]; if (typeof x !== "number" || !Number.isFinite(x)) return false; }
   return true;
 }, "samples must be a list of finite numbers");
-const ClipJoint = z.object({ joint: z.string().max(ASSET_CAPS.jointNameChars), rotation: Samples.optional(), translation: Samples.optional(), scale: Samples.optional() }).strict();
+const Steps = z.object({ at: Samples, values: Samples }).strict();
+const ClipJoint = z.object({
+  joint: z.string().max(ASSET_CAPS.jointNameChars), rotation: Samples.optional(), translation: Samples.optional(), scale: Samples.optional(),
+  steps: z.object({ rotation: Steps.optional(), translation: Steps.optional(), scale: Steps.optional() }).strict().optional(),
+}).strict();
 const Clip = z.object({
   id: z.string().min(1).max(ASSET_CAPS.clipIdChars),
   fps: z.literal(CLIP_FPS),
@@ -182,6 +186,17 @@ function clipErrors(at: string, cs: ClipSamples, profile: AssetProfile): string[
       else if (j.scale.length !== 3 * cs.frames) e.push(`${where}: "${j.joint}" size samples do not match the frame count`);
       // Judged on the stored numbers: a negative size mirrors the joint, which the stage does not play.
       else if (j.scale.some((x) => x < 0)) e.push(`${where}: "${j.joint}" has a negative size (a mirrored joint)`);
+    }
+    // A STEP channel's keys: beside its samples, increasing within the clip, one value per key in the samples' form.
+    for (const path of ["rotation", "translation", "scale"] as const) {
+      const st = j.steps?.[path];
+      if (!st) continue;
+      const n = path === "rotation" ? 4 : 3, at = st.at;
+      if (!j[path]) e.push(`${where}: "${j.joint}" has ${path} keys but no ${path} samples`);
+      else if (!at.length || st.values.length !== n * at.length) e.push(`${where}: "${j.joint}" ${path} keys do not match their values`);
+      else if (at.some((x, k) => x < 0 || x > cs.durationS || (k > 0 && !(x > at[k - 1]!)))) e.push(`${where}: "${j.joint}" ${path} keys are not in order within the clip`);
+      else if (path === "scale" && st.values.some((x) => x < 0)) e.push(`${where}: "${j.joint}" has a negative size (a mirrored joint)`);
+      else if (path === "rotation" && at.some((_, k) => Math.abs(Math.hypot(st.values[4 * k]!, st.values[4 * k + 1]!, st.values[4 * k + 2]!, st.values[4 * k + 3]!) - 1) > UNIT_TOLERANCE)) e.push(`${where}: "${j.joint}" has a rotation key that is not a unit rotation`);
     }
     const r = j.rotation;
     if (r && r.length % 4 === 0) {

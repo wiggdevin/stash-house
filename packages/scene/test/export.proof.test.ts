@@ -61,7 +61,7 @@ describe.skipIf(!tools.blender)("export proof (Blender)", () => {
       for (const [id, key] of Object.entries(keys)) {
         const e = f.members[id]!, s = members[key]!.frames[String(k)]!;
         const pos = s.pos.map((x) => x * mpu) as unknown as Vec3;
-        if (!e.shown) { expect(s.scale).toBeLessThan(0.01); hiddenOk++; continue; }
+        if (!e.shown) { expect(Math.max(...s.scale)).toBeLessThan(0.01); hiddenOk++; continue; }
         const d = dist(pos, e.world.positionM);
         if (id === "key") propErr = Math.max(propErr, d); else rootErr = Math.max(rootErr, d);
         const names = memberQuery[key]!;

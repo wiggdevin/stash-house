@@ -1,12 +1,12 @@
 // Turns a baked scene into the data-only input of the fixed Blender script. Pure: no files, no processes.
 // Blender axes are Z up with the viewer at -Y; the card frame is Y up with the viewer at +Z. C maps card to Blender.
-import { bake, clipSamplesOf, jointGlobals, profileOf, skeletonOf, timelineOf, type Baked } from "../evaluate.ts";
+import { bakeIn, clipSamplesOf, context, jointGlobals, jumpsIn, profileOf, skeletonOf, timelineOf, type Baked, type Edge } from "../evaluate.ts";
 import { checkMotion, checkProfile } from "../assets.ts";
 import { inspectForExport, scaleFloor, type JointSizes, type Renamer, type ScaleFloor } from "../glb/index.ts";
 import { hashJson, sha256 } from "../hash.ts";
 import { dist, mfromPose, mfromTRS, minvert, mmul } from "../math.ts";
 import { globals, hasSize, jointMatrices } from "../rig.ts";
-import { sampleTimes } from "../timeline.ts";
+import { FPS, sampleTimes } from "../timeline.ts";
 import type { AssetProfile, Id, Pose, Quat, Snapshot, Vec3 } from "../types.ts";
 
 export const EXPORT_DATA_VERSION = 1;
@@ -72,11 +72,29 @@ export type ExportMemberData =
     }
   | { key: string; id: Id; name: string; kind: "text"; text: string; color: [number, number, number]; heightM: number; mover: number[][] };
 
+/**
+ * How far before a jump, in frames, the package holds the pose from before it. A player joins two samples by a line,
+ * so a jump (a member shown or hidden, a cut, a STEP key) keeps its old value until just before its instant only if
+ * that value is written there too: 1/1000 of a frame, about 42 µs, far below anything a screen can show (less when
+ * the sample before is nearer).
+ */
+export const HOLD_FRAMES = 1e-3;
+/** Most jumps one package holds: one a frame on average over the longest show. */
+export const MAX_HOLDS = 60 * 24;
+
 export type ExportData = {
   version: typeof EXPORT_DATA_VERSION;
   revision: string;
   fps: number;
+  /** Samples per member: the whole frames (frame i is sample i), then two per hold. */
   frames: number;
+  /**
+   * Where the show jumps, as pairs of time codes (frames, fractional): just before the jump, and the jump; in order,
+   * with no whole frame inside a pair; present only when the show jumps. Hold j is carried by samples
+   * wholeFrames + 2j (the pose just before) and wholeFrames + 2j + 1 (the pose from the jump on), which the script
+   * writes at those two codes.
+   */
+  holds?: [number, number][];
   maxTexturePx: number;
   members: ExportMemberData[];
 };
@@ -103,8 +121,52 @@ export type ExportPlan = {
    * joint below them carries (see ScaleFloor.between). The readback expects exactly these.
    */
   sized?: Record<string, { folds: number[]; enclosing: number[]; between: { joint: number | null; rel: number[]; grow: number[]; below: number[] }[] }>;
+  /** The whole frames: times[i] is time code i. */
   baked: Baked;
+  /** The two sides of each jump (data.holds), in the order the data carries them: before, then from it on. */
+  held?: { codes: [number, number][]; baked: Baked };
 };
+
+/**
+ * Where a show time lands on the package's time line: frame i is time code i, and the last frame (the exact end, which
+ * may fall short of a whole frame) is the last code; a time in the last part frame lands in proportion.
+ */
+export function timeCodeOf(times: readonly number[], t: number): number {
+  const w = times.length;
+  if (w < 2 || t <= times[w - 2]!) return t * FPS;
+  const a = times[w - 2]!, b = times[w - 1]!;
+  return w - 2 + (b > a ? (t - a) / (b - a) : 0);
+}
+
+/**
+ * The jumps of a show as holds: their show times, and the time codes the package writes each one's two sides at (the
+ * pose before HOLD_FRAMES earlier, or halfway back to the sample before when that is nearer). A jump on the first or
+ * the last code needs none (nothing comes before the first; the last is the end), nor one less than a millionth of a
+ * frame after the sample before it.
+ */
+function holdsOf(c: ReturnType<typeof context>, times: readonly number[]): { at: number[]; codes: [number, number][] } {
+  const at: number[] = [], codes: [number, number][] = [];
+  const last = times.length - 1;
+  for (const t of jumpsIn(c)) {
+    let code = timeCodeOf(times, t);
+    if (Math.abs(code - Math.round(code)) < 1e-6) code = Math.round(code);
+    if (code <= 0 || code >= last) continue;
+    const prev = Math.max(Math.ceil(code) - 1, codes.length ? codes[codes.length - 1]![1] : 0);
+    if (code - prev < 1e-6) continue;
+    at.push(t); codes.push([code - Math.min(HOLD_FRAMES, (code - prev) / 2), code]);
+  }
+  return { at, codes };
+}
+
+/** Two bakes of one context as one: the second's samples after the first's. */
+function joined(a: Baked, b: Baked): Baked {
+  const members: Record<Id, Baked["members"][Id]> = {};
+  for (const [id, x] of Object.entries(a.members)) {
+    const y = b.members[id]!;
+    members[id] = { shown: [...x.shown, ...y.shown], world: [...x.world, ...y.world], scale: x.scale, heldBy: [...x.heldBy, ...y.heldBy], ...(x.jointLocal ? { jointLocal: [...x.jointLocal, ...(y.jointLocal ?? [])] } : {}) };
+  }
+  return { ...a, times: [...a.times, ...b.times], shotIds: [...a.shotIds, ...b.shotIds], members };
+}
 
 const srgbToLinear = (c: number): number => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
 function hexColor(hex: string): [number, number, number] {
@@ -151,8 +213,14 @@ export function planExport(input: Snapshot, assets: Readonly<Record<string, Uint
       }
     }
   }
-  const baked = bake(input);
-  const data: ExportData = { version: EXPORT_DATA_VERSION, revision: input.revision, fps: baked.fps, frames: baked.times.length, maxTexturePx: opts.maxTexturePx ?? 1024, members: [] };
+  const ctx = context(input);
+  const whole = bakeIn(ctx, sampleTimes(ctx.tl.totalS));
+  const hold = holdsOf(ctx, whole.times);
+  if (hold.at.length > MAX_HOLDS) return { ok: false, reason: "error", message: `The show jumps (a cut, something shown or hidden, a stepped key) at ${hold.at.length} moments, more than the ${MAX_HOLDS} one AR file can hold. Use fewer cuts or stepped keys, or a shorter show.` };
+  const held = hold.at.length ? bakeIn(ctx, hold.at.flatMap((t) => [t, t]), hold.at.flatMap((): Edge[] => ["out", "in"])) : null;
+  // Every sample the package carries: whole frames, then both sides of each hold.
+  const baked = held ? joined(whole, held) : whole;
+  const data: ExportData = { version: EXPORT_DATA_VERSION, revision: input.revision, fps: baked.fps, frames: baked.times.length, ...(held ? { holds: hold.codes } : {}), maxTexturePx: opts.maxTexturePx ?? 1024, members: [] };
   const files: Record<string, Uint8Array> = {};
   const omitted: ExportPlan["omitted"] = [];
   const keys: Record<Id, string> = {};
@@ -313,5 +381,5 @@ export function planExport(input: Snapshot, assets: Readonly<Record<string, Uint
   // UTF-8 is at most three bytes per UTF-16 unit, so most data files are measured without encoding them.
   const dataBytes = dataJson.length * 3 <= maxDataBytes ? dataJson.length : new TextEncoder().encode(dataJson).length;
   if (dataBytes > maxDataBytes) return { ok: false, reason: "error", message: `The stage's motion takes ${Math.ceil(dataBytes / 1048576)} MB, more than the ${Math.floor(maxDataBytes / 1048576)} MB an AR file's data can hold. Shorten the show, or use fewer figures or figures with fewer joints.` };
-  return { ok: true, plan: { data, dataJson, files, omitted, keys, floored, ...(Object.keys(sizedKeys).length ? { sized: sizedKeys } : {}), baked } };
+  return { ok: true, plan: { data, dataJson, files, omitted, keys, floored, ...(Object.keys(sizedKeys).length ? { sized: sizedKeys } : {}), baked: whole, ...(held ? { held: { codes: hold.codes, baked: held } } : {}) } };
 }

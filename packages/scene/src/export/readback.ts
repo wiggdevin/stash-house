@@ -2,12 +2,12 @@
 // compares what a player would read with the bake the package was made from; any difference refuses the export.
 // Pure: the readback arrives as data and is checked here.
 import { z } from "zod";
-import { profileOf, skeletonOf, jointGlobals } from "../evaluate.ts";
+import { context, memberIn, profileOf, skeletonOf, jointGlobals, type Baked } from "../evaluate.ts";
 import { jointMatrices } from "../rig.ts";
-import { posedBounds } from "../glb/index.ts";
-import { add, dist, M_IDENTITY, mdecompose, mfromTRS, minvert, mmul, poseApply, qangle, qaxis, qconj, qmul, scale, type Mat4 } from "../math.ts";
+import { posedBounds, posedPoints } from "../glb/index.ts";
+import { add, dist, lerp, M_IDENTITY, mdecompose, mfromTRS, minvert, mmul, poseApply, qangle, qaxis, qconj, qmul, qrot, scale, slerp, type Mat4 } from "../math.ts";
 import type { Quat, Snapshot, Vec3 } from "../types.ts";
-import { HIDDEN_SCALE, MIN_JOINT_SCALE, type ExportPlan } from "./plan.ts";
+import { HIDDEN_SCALE, MAX_HOLDS, MIN_JOINT_SCALE, type ExportPlan } from "./plan.ts";
 import { LIMITS } from "../schema.ts";
 import { FPS } from "../timeline.ts";
 
@@ -18,7 +18,7 @@ import { FPS } from "../timeline.ts";
  * was checked in 1 s, inside an export of 170 s; joint names at their 128-character limit would make it about 130 MB.
  * So nothing is picked and no move can fall between read frames.
  */
-export const READBACK_MAX_FRAMES = LIMITS.totalSeconds * FPS + 1;
+export const READBACK_MAX_FRAMES = LIMITS.totalSeconds * FPS + 1 + 2 * MAX_HOLDS;
 
 /**
  * How far a package may be from its bake. Measured on real Blender 5 packages: roots and joints within a few
@@ -28,9 +28,13 @@ export const READBACK_MAX_FRAMES = LIMITS.totalSeconds * FPS + 1;
  * smallest turn a review found hidden by a flattened joint was 90.
  */
 export const READBACK_TOLERANCE = { rootM: 1e-5, jointM: 1e-4, rotationDeg: 0.05, scale: 1e-3, boundsOfHeight: 1e-3, sizeRatio: 2e-3, ownAxisDeg: 0.25 } as const;
-/** frames: transforms are read at these. shapeFrames: the drawn (skinned) shape is measured at these. */
-/** sized: the members whose joints change size, read back with each joint's whole move (turn, size and shear). */
-export type ReadbackQuery = { frames: number[]; shapeFrames: number[]; members: Record<string, string[]>; sized?: string[] };
+/**
+ * Time codes (frames, fractional where the package has a sample between frames). frames: transforms are read at these
+ * (every sample the package has). between: the members' roots alone are read at these (halfway between samples, where a
+ * player joins two of them). shapeFrames: the drawn (skinned) shape is measured at these. sized: the members whose
+ * joints change size, read back with each joint's whole move (turn, size and shear).
+ */
+export type ReadbackQuery = { frames: number[]; between?: number[]; shapeFrames: number[]; members: Record<string, string[]>; sized?: string[] };
 
 const Vec3S = z.tuple([z.number(), z.number(), z.number()]);
 const BoxS = z.object({ min: Vec3S, max: Vec3S }).strict();
@@ -38,7 +42,8 @@ const JointS = z.union([
   z.tuple([z.number(), z.number(), z.number(), z.number(), z.number(), z.number(), z.number()]),
   z.tuple([z.number(), z.number(), z.number(), z.number(), z.number(), z.number(), z.number(), z.number(), z.number(), z.number(), z.number(), z.number(), z.number(), z.number(), z.number(), z.number()]),
 ]);
-const FrameS = z.object({ pos: Vec3S, rot: z.tuple([z.number(), z.number(), z.number(), z.number()]), scale: z.number(), joints: z.record(z.string(), JointS) }).strict();
+const Placed = { pos: Vec3S, rot: z.tuple([z.number(), z.number(), z.number(), z.number()]), scale: Vec3S, hidden: z.number().int().nonnegative() };
+const FrameS = z.object({ ...Placed, joints: z.record(z.string(), JointS) }).strict();
 const MemberS = z.object({
   meshes: z.number().int().nonnegative(),
   faces: z.number().int().nonnegative(),
@@ -46,7 +51,11 @@ const MemberS = z.object({
   memberId: z.string().nullable(),
   text: z.string().nullable(),
   shapes: z.record(z.string(), BoxS.nullable()),
+  points: z.record(z.string(), z.array(Vec3S)),
   frames: z.record(z.string(), FrameS),
+  between: z.record(z.string(), z.object(Placed).strict()),
+  flips: z.number().int().nonnegative(),
+  eulers: z.number().int().nonnegative(),
 }).strict();
 const ReadbackS = z.object({
   meta: z.object({
@@ -69,17 +78,41 @@ export function parseReadback(raw: unknown): { ok: true; readback: Readback } | 
   return { ok: true, readback: r.data };
 }
 
+/** One sample a package carries: its time code and where the plan has its values. */
+type Sample = { code: number; baked: Baked; k: number; before: boolean };
+/** Every sample of a plan in time order: the whole frames, and both sides of each hold (see ExportData.holds). */
+export function samplesOf(plan: ExportPlan): Sample[] {
+  const out: Sample[] = plan.baked.times.map((_, k) => ({ code: k, baked: plan.baked, k, before: false }));
+  plan.held?.codes.forEach(([before, at], j) => {
+    out.push({ code: before, baked: plan.held!.baked, k: 2 * j, before: true }, { code: at, baked: plan.held!.baked, k: 2 * j + 1, before: false });
+  });
+  // A hold on a whole frame replaces it.
+  const byCode = new Map<number, Sample>();
+  for (const x of out) byCode.set(x.code, x);
+  return [...byCode.values()].sort((a, b) => a.code - b.code);
+}
+/** The show time of a time code: frame i is i / FPS, and the last code is the exact end. */
+export function timeOfCode(plan: ExportPlan, code: number): number {
+  const t = plan.baked.times, w = t.length;
+  if (w < 2 || code <= w - 2) return code / FPS;
+  return t[w - 2]! + (code - (w - 2)) * (t[w - 1]! - t[w - 2]!);
+}
+
 /**
- * The frames and joints read back for a plan: every frame, every exported joint, and the drawn shape at the first,
- * middle and last frame.
+ * What is read back for a plan: every sample of the package (whole frames and holds) with every exported joint,
+ * each member's root halfway between every two neighbouring samples (but inside a hold, where it jumps), and the drawn
+ * shape at the first, middle and last frame.
  */
 export function readbackQuery(plan: ExportPlan): ReadbackQuery {
-  const n = plan.data.frames;
-  const frames = Array.from({ length: n }, (_, i) => i);
+  const n = plan.baked.times.length;
+  const all = samplesOf(plan);
+  const frames = all.map((x) => x.code);
+  const between: number[] = [];
+  for (let i = 1; i < all.length; i++) if (!all[i - 1]!.before) between.push((all[i - 1]!.code + all[i]!.code) / 2);
   const members: Record<string, string[]> = {};
   for (const m of plan.data.members) members[m.key] = m.kind === "model" && m.joints ? [...m.joints.names] : [];
   const sized = plan.data.members.flatMap((m) => (m.kind === "model" && m.joints?.kept ? [m.key] : []));
-  return { frames, shapeFrames: [...new Set([0, Math.floor((n - 1) / 2), n - 1])], members, ...(sized.length ? { sized } : {}) };
+  return { frames, between, shapeFrames: [...new Set([0, Math.floor((n - 1) / 2), n - 1])], members, ...(sized.length ? { sized } : {}) };
 }
 
 /** The stage exports in Blender axes and the target reads Y up: the member root carries this turn after its pose. */
@@ -106,6 +139,13 @@ type Expected = {
    * `turn` on the frame is the member's placement turn the moves are given in.
    */
   frames: { pos: Vec3; rot: Quat; place: Quat; shown: boolean; joints: Record<string, { pos: Vec3; turn: Quat; lin?: number[]; own?: Mat4 }> }[];
+  /**
+   * The root halfway between samples (ReadbackQuery.between): placed where a player joining its two neighbours puts it,
+   * and shown as the stage shows it there (a member the stage shows or hides at once must not grow or shrink).
+   */
+  between: { pos: Vec3; rot: Quat; shown: boolean }[];
+  /** Per shape frame, every drawn corner as the model's own skinning places it (root frame, metres); null as for shapes. */
+  points: (Vec3[] | null)[];
   /** For a member that changes joint sizes: each joint's parent and its bone at rest, to work a joint's own size out of the read-back moves. */
   sizedRig: { names: readonly string[]; parent: (number | null)[]; bone: Mat4[]; folds?: readonly number[] } | null;
 };
@@ -162,6 +202,17 @@ function turnedRows(q: Quat, m: Mat4): number[] {
 }
 
 function expected(input: Snapshot, plan: ExportPlan, q: ReadbackQuery): Expected[] {
+  const all = samplesOf(plan), at = new Map(all.map((x) => [x.code, x]));
+  const ctx = context(input);
+  /** The samples either side of a time code. */
+  const around = (code: number): [Sample, Sample, number] => {
+    let lo = 0, hi = all.length - 1;
+    while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (all[mid]!.code <= code) lo = mid; else hi = mid; }
+    const a = all[lo]!, b = all[hi]!;
+    return [a, b, b.code > a.code ? (code - a.code) / (b.code - a.code) : 0];
+  };
+  // A time code the package has no sample at (a query made for another plan) is held from the sample before it.
+  const sampleAt = (code: number) => at.get(code) ?? around(code)[0];
   return plan.data.members.map((m) => {
     const b = plan.baked.members[m.id]!;
     const prof = m.kind === "model" ? profileOf(input, m.id) : null;
@@ -176,28 +227,34 @@ function expected(input: Snapshot, plan: ExportPlan, q: ReadbackQuery): Expected
     const bone = sized ? jointMatrices(rig!.joints).map((r) => boneRest(enclosing, r)) : [];
     const boneInv = bone.map((x) => affineInv(linear(x)) ?? [...M_IDENTITY]);
     let shapes: Expected["shapes"] = q.shapeFrames.map(() => null);
-    if (prof) {
+    let points: Expected["points"] = q.shapeFrames.map(() => null);
+    if (prof && m.kind === "model") {
       const rest = boxToRoot(prof.bounds, [0, 0, 0], b.scale);
-      shapes = q.shapeFrames.map((k) => {
-        if (!animated || m.kind !== "model") return rest;
-        // Floored where the exporter floors: the plan's own node set, on the animated armature only.
-        const floored = plan.floored[m.key] ?? [];
+      const toRoot = (ps: Vec3[] | null, shift: Vec3) => ps && ps.map((p) => toB(scale(add(p, shift), b.scale)));
+      // Floored where the exporter floors: the plan's own node set, on the animated armature only.
+      const floored = plan.floored[m.key] ?? [];
+      const posed = q.shapeFrames.map((code): { box: Box | null; points: Vec3[] | null } => {
+        const s = sampleAt(code), x = s.baked.members[m.id]!, k = s.k;
+        if (!animated) return { box: rest, points: toRoot(posedPoints(plan.files[m.glb]!, undefined), prof.modelToMember.positionM) };
         if (sized) {
-          const at = jointMatrices(rig!.joints, b.jointLocal![k]!), kept = carried(jointMatrices(rig!.joints, b.jointLocal![k]!, undefined, floor), plan.sized?.[m.key]?.between);
-          const posed = posedBounds(plan.files[m.glb]!, at, MIN_JOINT_SCALE, {}, floored, kept);
-          return posed ? boxToRoot(posed, prof.modelToMember.positionM, b.scale) : null;
+          const pose = jointMatrices(rig!.joints, x.jointLocal![k]!), kept = carried(jointMatrices(rig!.joints, x.jointLocal![k]!, undefined, floor), plan.sized?.[m.key]?.between);
+          const box = posedBounds(plan.files[m.glb]!, pose, MIN_JOINT_SCALE, {}, floored, kept);
+          return { box: box && boxToRoot(box, prof.modelToMember.positionM, b.scale), points: toRoot(posedPoints(plan.files[m.glb]!, pose, MIN_JOINT_SCALE, {}, floored, kept), prof.modelToMember.positionM) };
         }
         // A rig moves: skin the file's meshes at the evaluator's joints for this frame.
-        const g = jointGlobals(rig!, b.jointLocal![k]!);
-        const posed = posedBounds(plan.files[m.glb]!, g.map((x) => mfromTRS(x.pos, x.rot, [x.scale, x.scale, x.scale])), floored.length ? MIN_JOINT_SCALE : 0, {}, floored);
-        return posed ? boxToRoot(posed, prof.modelToMember.positionM, b.scale) : null;
+        const g = jointGlobals(rig!, x.jointLocal![k]!).map((y) => mfromTRS(y.pos, y.rot, [y.scale, y.scale, y.scale]));
+        const box = posedBounds(plan.files[m.glb]!, g, floored.length ? MIN_JOINT_SCALE : 0, {}, floored);
+        return { box: box && boxToRoot(box, prof.modelToMember.positionM, b.scale), points: toRoot(posedPoints(plan.files[m.glb]!, g, floored.length ? MIN_JOINT_SCALE : 0, {}, floored), prof.modelToMember.positionM) };
       });
+      shapes = posed.map((x) => x.box);
+      points = posed.map((x) => x.points);
     }
     const names = q.members[m.key] ?? [];
-    const frames = q.frames.map((k) => {
-      const world = b.world[k]!, joints: Expected["frames"][number]["joints"] = {};
+    const frames = q.frames.map((code) => {
+      const s = sampleAt(code), x = s.baked.members[m.id]!, k = s.k;
+      const world = x.world[k]!, joints: Expected["frames"][number]["joints"] = {};
       if (sized && m.kind === "model" && m.joints) {
-        const kept = carried(jointMatrices(rig!.joints, b.jointLocal![k]!, undefined, floor), plan.sized?.[m.key]?.between);
+        const kept = carried(jointMatrices(rig!.joints, x.jointLocal![k]!, undefined, floor), plan.sized?.[m.key]?.between);
         m.joints.names.forEach((n, j) => {
           if (!names.includes(n)) return;
           // The joint's whole move from its bone's rest at the member's current placement: W K B^-1 W^-1, where B is
@@ -207,7 +264,7 @@ function expected(input: Snapshot, plan: ExportPlan, q: ReadbackQuery): Expected
           joints[n] = { pos: poseApply(world, scale(poseApply(prof!.modelToMember, [kept[j]![12]!, kept[j]![13]!, kept[j]![14]!]), b.scale)), turn: [0, 0, 0, 1], lin, own: local };
         });
       } else if (animated && m.kind === "model" && m.joints) {
-        const g = jointGlobals(rig!, b.jointLocal![k]!);
+        const g = jointGlobals(rig!, x.jointLocal![k]!);
         m.joints.names.forEach((n, j) => {
           if (!names.includes(n)) return;
           // The joint's world turn away from its rest at the member's current placement: W g g_rest^-1 W^-1.
@@ -215,11 +272,15 @@ function expected(input: Snapshot, plan: ExportPlan, q: ReadbackQuery): Expected
           joints[n] = { pos: poseApply(world, scale(poseApply(prof!.modelToMember, g[j]!.pos), b.scale)), turn };
         });
       }
-      return { pos: world.positionM, rot: qmul(world.rotation, Z_UP_TO_Y_UP), place: world.rotation, shown: b.shown[k]!, joints };
+      return { pos: world.positionM, rot: qmul(world.rotation, Z_UP_TO_Y_UP), place: world.rotation, shown: x.shown[k]!, joints };
+    });
+    const between = (q.between ?? []).map((code) => {
+      const [lo, hi, f] = around(code), a = lo.baked.members[m.id]!.world[lo.k]!, c = hi.baked.members[m.id]!.world[hi.k]!;
+      return { pos: lerp(a.positionM, c.positionM, f), rot: slerp(qmul(a.rotation, Z_UP_TO_Y_UP), qmul(c.rotation, Z_UP_TO_Y_UP), f), shown: memberIn(ctx, m.id, timeOfCode(plan, code), "in").shown };
     });
     const restH = prof ? Math.max(prof.bounds.max[1] - prof.bounds.min[1], 0) * b.scale : 0;
     const sizedRig = sized && m.kind === "model" ? { names: m.joints!.names, parent: rig!.joints.map((j) => j.parent), bone, folds: plan.sized?.[m.key]?.folds } : null;
-    return { key: m.key, id: m.id, kind: m.kind, text: m.kind === "text" ? m.text : null, triangles: prof?.triangles ?? null, rigged: !!rig, shapes, heightM: m.kind === "text" ? m.heightM : restH, frames, sizedRig };
+    return { key: m.key, id: m.id, kind: m.kind, text: m.kind === "text" ? m.text : null, triangles: prof?.triangles ?? null, rigged: !!rig, shapes, heightM: m.kind === "text" ? m.heightM : restH, frames, between, points, sizedRig };
   });
 }
 
@@ -237,14 +298,17 @@ export function expectedReadback(input: Snapshot, plan: ExportPlan, q: ReadbackQ
         const box = sh ?? { min: [0, 0, 0] as Vec3, max: [w, 0, e.heightM] as Vec3 };
         return [String(q.shapeFrames[i]), { min: [...box.min], max: [...box.max] }];
       })),
+      points: Object.fromEntries(e.points.map((ps, i) => [String(q.shapeFrames[i]), (ps ?? []).filter((_, k) => k % Math.max(1, Math.ceil((ps ?? []).length / READBACK_POINTS)) === 0).map((p) => [...p])])),
       frames: Object.fromEntries(e.frames.map((f, i) => [String(q.frames[i]), {
-        pos: [...f.pos], rot: [...f.rot], scale: f.shown ? 1 : HIDDEN_SCALE,
+        pos: [...f.pos], rot: [...f.rot], scale: Array(3).fill(f.shown ? 1 : HIDDEN_SCALE), hidden: 0,
         joints: Object.fromEntries(Object.entries(f.joints).map(([n, j]) => [n, [...j.pos, ...j.turn, ...(j.lin ?? [])]])),
       }])),
+      between: Object.fromEntries(e.between.map((f, i) => [String(q.between![i]), { pos: [...f.pos], rot: [...f.rot], scale: Array(3).fill(f.shown ? 1 : HIDDEN_SCALE), hidden: 0 }])),
+      flips: 0, eulers: 0,
     } as Readback["members"][string];
   }
   return {
-    meta: { upAxis: "Y", metersPerUnit: 1, timeCodesPerSecond: plan.data.fps, startTimeCode: 0, endTimeCode: plan.data.frames - 1, defaultPrim: "/root", revision: plan.data.revision, roots: plan.data.members.map((m) => m.key), meshesOutside: 0 },
+    meta: { upAxis: "Y", metersPerUnit: 1, timeCodesPerSecond: plan.data.fps, startTimeCode: 0, endTimeCode: plan.baked.times.length - 1, defaultPrim: "/root", revision: plan.data.revision, roots: plan.data.members.map((m) => m.key), meshesOutside: 0 },
     members,
   };
 }
@@ -285,6 +349,42 @@ function ownSizeOff(rig: NonNullable<Expected["sizedRig"]>, f: Expected["frames"
   return { size, axisDeg, collapsed };
 }
 
+/** Drawn corners read back per shape frame (MAX_POINTS in readback_usd.py): an even sample of them. */
+export const READBACK_POINTS = 2048;
+/**
+ * Read-back corners not within `tol` of any corner the model's own skinning draws, and the farthest of them from its
+ * nearest (counted exactly for the first few; the rest only as more than `tol`). Corners are matched by place, not by
+ * number: Blender splits and orders a model's vertices its own way.
+ */
+function strayPoints(got: readonly (readonly number[])[], want: readonly Vec3[], tol: number): { stray: number; worst: number } {
+  const cell = (p: readonly number[]) => p.map((x) => Math.floor(x / tol));
+  const grid = new Map<string, Vec3[]>();
+  for (const p of want) { const k = cell(p).join(","); const l = grid.get(k); if (l) l.push(p); else grid.set(k, [p]); }
+  let stray = 0, worst = 0;
+  for (const g of got) {
+    const [x, y, z] = cell(g);
+    let near = false;
+    for (let i = -1; i <= 1 && !near; i++) for (let j = -1; j <= 1 && !near; j++) for (let k = -1; k <= 1 && !near; k++) {
+      for (const p of grid.get(`${x! + i},${y! + j},${z! + k}`) ?? []) if (dist(p, g as Vec3) <= tol) { near = true; break; }
+    }
+    if (near) continue;
+    stray++;
+    if (stray <= 16) worst = Math.max(worst, want.reduce((m, p) => Math.min(m, dist(p, g as Vec3)), Infinity));
+    else worst = Math.max(worst, tol);
+  }
+  return { stray, worst };
+}
+/** The worst of a turn's three axes against another's, in degrees, and which axis it is: X, Y or Z of the package. */
+function axesOff(a: Quat, b: Quat): { deg: number; axis: string } {
+  let deg = 0, axis = "X";
+  (["X", "Y", "Z"] as const).forEach((n, i) => {
+    const e: Vec3 = [i === 0 ? 1 : 0, i === 1 ? 1 : 0, i === 2 ? 1 : 0], u = qrot(a, e), v = qrot(b, e);
+    const d = (Math.acos(Math.min(1, Math.max(-1, u[0] * v[0] + u[1] * v[1] + u[2] * v[2]))) * 180) / Math.PI;
+    if (d > deg) { deg = d; axis = n; }
+  });
+  return { deg, axis };
+}
+
 const boxOff = (a: Box, b: Box): number => Math.max(...[0, 1, 2].flatMap((c) => [Math.abs(a.min[c]! - b.min[c]!), Math.abs(a.max[c]! - b.max[c]!)]));
 
 /**
@@ -305,7 +405,8 @@ export function verifyReadback(input: Snapshot, plan: ExportPlan, q: ReadbackQue
   if (meta.upAxis !== "Y") out.push(`the package is ${meta.upAxis} up, not Y up`);
   if (meta.metersPerUnit !== 1) out.push(`the package uses ${meta.metersPerUnit} metres per unit, not 1`);
   if (meta.timeCodesPerSecond !== plan.data.fps) out.push(`the package runs at ${meta.timeCodesPerSecond} fps, not ${plan.data.fps}`);
-  if (meta.startTimeCode !== 0 || meta.endTimeCode !== plan.data.frames - 1) out.push(`the package runs from frame ${meta.startTimeCode} to ${meta.endTimeCode}, not 0 to ${plan.data.frames - 1}`);
+  const lastCode = plan.baked.times.length - 1;
+  if (meta.startTimeCode !== 0 || meta.endTimeCode !== lastCode) out.push(`the package runs from frame ${meta.startTimeCode} to ${meta.endTimeCode}, not 0 to ${lastCode}`);
   if (!meta.defaultPrim) out.push("the package has no default prim");
   if (meta.revision !== plan.data.revision) out.push(meta.revision === null ? "the package does not say which version of the stage it holds" : "the package holds a different version of the stage");
   const planned = new Set(plan.data.members.map((m) => m.key));
@@ -341,14 +442,34 @@ export function verifyReadback(input: Snapshot, plan: ExportPlan, q: ReadbackQue
     if (unshaped) out.push(`the drawn shape of ${name(e.id)} could not be worked out from its model at ${unshaped} of the checked frames`);
     if (shapeless) out.push(`${name(e.id)} has no measurable geometry at ${shapeless} of the checked frames`);
     if (shapeOff > T.boundsOfHeight * Math.max(e.heightM, 1e-9)) out.push(`${name(e.id)} is ${(shapeOff * 1000).toFixed(2)} mm off its authored size, pose and placement in the package at frame ${shapeAt}`);
-    let rootErr = 0, rotErr = 0, jointErr = 0, turnErr = 0, sizeErr = 0, ownErr = 0, axisErr = 0, collapsed = 0, scaleBad = 0, missing = 0;
+    // Every drawn corner the package reads back must be where the model's own skinning draws one.
+    if (e.kind === "model") {
+      let stray = 0, worst = 0, strayAt = -1;
+      e.points.forEach((want, i) => {
+        const f = q.shapeFrames[i]!, ps = got.points[String(f)];
+        if (!want || !ps) return;
+        const r = strayPoints(ps, want, T.boundsOfHeight * Math.max(e.heightM, 1e-9));
+        if (r.stray > stray) { stray = r.stray; strayAt = f; }
+        worst = Math.max(worst, r.worst);
+      });
+      if (stray) out.push(`${stray} drawn points of ${name(e.id)} are up to ${(worst * 1000).toFixed(2)} mm from where its own skinning puts them in the package at frame ${strayAt}`);
+    }
+    if (got.eulers) out.push(`${name(e.id)} has ${got.eulers} turn${got.eulers > 1 ? "s" : ""} written as angles in the package, which a player turns the long way round past half a turn`);
+    if (got.flips) out.push(`${name(e.id)} has ${got.flips} turn${got.flips > 1 ? "s" : ""} written on the far side of the one before in the package, which some players spin all the way round between frames`);
+    let rootErr = 0, rotErr = 0, rotAxis = "X", jointErr = 0, turnErr = 0, sizeErr = 0, ownErr = 0, axisErr = 0, collapsed = 0, scaleBad = 0, uneven = 0, undrawn = 0, missing = 0;
+    /** Whether a read-back scale (along each axis) is the stage's: 1 when shown, HIDDEN_SCALE when not. */
+    const scaleOff = (sc: readonly number[], shown: boolean) => sc.some((x) => Math.abs(x - (shown ? 1 : HIDDEN_SCALE)) > (shown ? T.scale : T.scale * HIDDEN_SCALE));
+    const isUneven = (sc: readonly number[]) => Math.max(...sc) - Math.min(...sc) > T.scale * Math.max(...sc);
     e.frames.forEach((f, i) => {
       const s = got.frames[String(q.frames[i])];
       if (!s) { missing++; return; }
-      if (Math.abs(s.scale - (f.shown ? 1 : HIDDEN_SCALE)) > (f.shown ? T.scale : T.scale * HIDDEN_SCALE)) scaleBad++;
+      if (isUneven(s.scale)) uneven++;
+      else if (scaleOff(s.scale, f.shown)) scaleBad++;
       if (!f.shown) return;
+      if (s.hidden) undrawn++;
       rootErr = Math.max(rootErr, dist(s.pos, f.pos));
-      rotErr = Math.max(rotErr, (qangle(s.rot, f.rot) * 180) / Math.PI);
+      const r = (qangle(s.rot, f.rot) * 180) / Math.PI;
+      if (r > rotErr) { rotErr = r; rotAxis = axesOff(s.rot, f.rot).axis; }
       for (const [n, p] of Object.entries(f.joints)) {
         const j = s.joints[n];
         if (!j) { missing++; continue; }
@@ -364,10 +485,29 @@ export function verifyReadback(input: Snapshot, plan: ExportPlan, q: ReadbackQue
       }
       if (e.sizedRig) { const o = ownSizeOff(e.sizedRig, f, s.joints); ownErr = Math.max(ownErr, o.size); axisErr = Math.max(axisErr, o.axisDeg); collapsed += o.collapsed; }
     });
+    // Halfway between samples: where a player joins them, and whether the member grows or shrinks where the stage shows or hides it at once.
+    let midRoot = 0, midRot = 0, midAxis = "X", midScale = 0, midUndrawn = 0, midAt = -1;
+    e.between.forEach((f, i) => {
+      const code = q.between![i]!, s = got.between[String(code)];
+      if (!s) { missing++; return; }
+      if (isUneven(s.scale)) uneven++;
+      else if (scaleOff(s.scale, f.shown)) { if (!midScale) midAt = code; midScale++; }
+      if (!f.shown) return;
+      if (s.hidden) midUndrawn++;
+      midRoot = Math.max(midRoot, dist(s.pos, f.pos));
+      const r = (qangle(s.rot, f.rot) * 180) / Math.PI;
+      if (r > midRot) { midRot = r; midAxis = axesOff(s.rot, f.rot).axis; if (r > T.rotationDeg && midAt < 0) midAt = code; }
+    });
+    const frameOf = (code: number) => (Number.isInteger(code) ? `frame ${code}` : `${(code / plan.data.fps).toFixed(3)} s`);
     if (missing) out.push(`${missing} frames or joints of ${name(e.id)} are missing from the readback`);
     if (scaleBad) out.push(`${name(e.id)} is shown or hidden at the wrong time on ${scaleBad} frames`);
+    if (uneven) out.push(`${name(e.id)} is stretched more along one axis than another in the package on ${uneven} frames`);
+    if (undrawn || midUndrawn) out.push(`${name(e.id)} has meshes a player would not draw (hidden, or not for rendering) on ${undrawn + midUndrawn} frames where the stage shows it`);
+    if (midScale) out.push(`${name(e.id)} grows or shrinks between frames in the package where the stage shows or hides it at once (${midScale} times, first near ${frameOf(midAt)})`);
+    if (midRoot > T.rootM) out.push(`${name(e.id)} is ${(midRoot * 1000).toFixed(3)} mm between frames from where its frames put it`);
+    if (midRot > T.rotationDeg) out.push(`${name(e.id)} is turned ${midRot.toFixed(2)} degrees between frames from the turn its frames join to (its ${midAxis} axis points furthest off; first near ${frameOf(midAt)})`);
     if (rootErr > T.rootM) out.push(`${name(e.id)} is ${(rootErr * 1000).toFixed(3)} mm from where the stage puts it`);
-    if (rotErr > T.rotationDeg) out.push(`${name(e.id)} is turned ${rotErr.toFixed(2)} degrees from how the stage turns it`);
+    if (rotErr > T.rotationDeg) out.push(`${name(e.id)} is turned ${rotErr.toFixed(2)} degrees from how the stage turns it (its ${rotAxis} axis points furthest off)`);
     if (jointErr > T.jointM) out.push(`a joint of ${name(e.id)} is ${(jointErr * 1000).toFixed(3)} mm from where the stage puts it`);
     if (turnErr > T.rotationDeg) out.push(`a joint of ${name(e.id)} is turned ${turnErr.toFixed(2)} degrees from how the stage turns it`);
     if (sizeErr > T.sizeRatio) out.push(`a joint of ${name(e.id)} is ${(sizeErr * 100).toFixed(2)}% off the size and turn the stage gives it`);

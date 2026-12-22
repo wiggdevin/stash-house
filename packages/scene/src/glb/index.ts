@@ -2,10 +2,10 @@
 // Everything is bounded before it is read: file size, JSON size, counts, buffer ranges, decoded texture pixels.
 import { ASSET_CAPS, clipFrameCount } from "../assets.ts";
 import { normNumber, sha256 } from "../hash.ts";
-import { cross, dist, dot, len, mdecompose, minvert, mmul, mfromTRS, mpoint, M_IDENTITY, qangle, qmul, qnorm, slerp, sub, type Mat4 } from "../math.ts";
-import { detectRig, globals, type SkeletonInput } from "../rig.ts";
+import { add, cross, dist, dot, len, mdecompose, minvert, mmul, mfromTRS, mpoint, M_IDENTITY, qangle, qmul, qnorm, slerp, sub, type Mat4 } from "../math.ts";
+import { detectRig, globals, topoOrder, type SkeletonInput } from "../rig.ts";
 import { CLIP_LOOP_TOLERANCE, judgeSkeletonClip } from "../skeleton.ts";
-import type { AssetMotion, AssetProfile, ClipJoint, ClipSamples, Joint, Quat, RefusedClip, Vec3 } from "../types.ts";
+import type { AssetMotion, AssetProfile, ClipJoint, ClipSamples, ClipSteps, Joint, Quat, RefusedClip, Vec3 } from "../types.ts";
 
 export type GlbLimits = {
   maxBytes: number;
@@ -316,6 +316,21 @@ export function posedBounds(bytes: Uint8Array, jointWorld: readonly Mat4[], minS
   }
 }
 
+/**
+ * Every corner of every triangle of a posed model (rest when no joints are given), in model space, as the exporter
+ * keeps it (shrunk joints at the floor): the model's own skinning at the given joints, worked out here and not by the
+ * exporter. Null when the file is refused.
+ */
+export function posedPoints(bytes: Uint8Array, jointWorld: readonly Mat4[] | undefined, minScale = 0, limits: Partial<GlbLimits> = {}, floored?: readonly number[], keptWorld?: readonly Mat4[]): Vec3[] | null {
+  try {
+    const points: Vec3[] = [];
+    profile(bytes, limitsOf(limits), { pose: jointWorld, minScale, floored, keptPose: keptWorld, points });
+    return points;
+  } catch {
+    return null;
+  }
+}
+
 /** Joints scaled below `min`, and what keeping them at `min` could move. */
 export type ScaleFloor = {
   /** Node indices of the skeleton's joints (and nodes between joints) with a scale below the minimum. */
@@ -348,7 +363,7 @@ export type JointSizes = readonly ({ most: number; least: number } | null)[];
  * pose: joints placed there. minScale: judge faces with joints at no less than this. travel, sizes, out: a scaleFloor
  * query. keptPose: the posed joints as the exporter keeps them (see posedBounds).
  */
-type ProfileQuery = { pose?: readonly Mat4[]; minScale?: number; travel?: readonly number[]; sizes?: JointSizes; out?: ScaleFloor; digest?: string; floored?: readonly number[]; keptPose?: readonly Mat4[] };
+type ProfileQuery = { pose?: readonly Mat4[]; minScale?: number; travel?: readonly number[]; sizes?: JointSizes; out?: ScaleFloor; digest?: string; floored?: readonly number[]; keptPose?: readonly Mat4[]; points?: Vec3[] };
 
 /**
  * What raising every joint scale under `min` to `min` could move, for an exporter that cannot write smaller ones.
@@ -415,7 +430,7 @@ function forExport(v: unknown, top = false): unknown {
   return out;
 }
 
-function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel, sizes, out, digest: known, floored, keptPose }: ProfileQuery = {}): { profile: AssetProfile; report: GlbReport; motion: AssetMotion } {
+function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel, sizes, out, digest: known, floored, keptPose, points }: ProfileQuery = {}): { profile: AssetProfile; report: GlbReport; motion: AssetMotion } {
   const { json, bin } = readContainer(bytes, lim);
   const notes: string[] = [];
   const asset = json.asset;
@@ -779,6 +794,7 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
       if (indexWork > lim.maxTriangles * 3) refuse(`the GLB draws more than ${lim.maxTriangles * 3} points, more than ${lim.maxTriangles} triangles allow`);
       const { pos, J: Js, W: Ws, at, big, seen } = set;
       const ix = ia === null ? null : read(ia);
+      const listed = new Set<number>();
       if (ix) for (let i = 0; i < indexCount; i++) if (ix[i]! >= acc.count) refuse("a mesh index points past its vertices");
       /** Where a vertex is drawn. With shrunk joints, `big` is where it is once they are kept at the least scale. */
       const place = (k: number): Vec3 => {
@@ -810,6 +826,8 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
       };
       triangles += keptTriangles(mode, indexCount, ix, lim.maxTriangles - triangles, (a, b, c) => {
         // Only a triangle with an area is seen, so only its corners have a size.
+        // Every corner listed for a read-back, area or not: a package may judge a sliver's area a little differently.
+        if (points) for (const k of [a, b, c]) if (!listed.has(k)) { listed.add(k); points.push(place(k)); }
         if (seen[a] && seen[b] && seen[c]) return;
         if (!hasArea(place(a), place(b), place(c))) return;
         for (const k of [a, b, c]) if (!seen[k]) { seen[k] = 1; pts.push(at[k]!); }
@@ -1200,22 +1218,32 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
           // Fold the non-joint nodes between this joint and its parent joint into the sample (as rest calibration did).
           const A = foldedAbove(n);
           const { q: qA, s: sA } = mdecompose(A);
-          const out: { joint: string; rotation?: number[]; translation?: number[]; scale?: number[] } = { joint: rj.name };
+          const out: { joint: string; rotation?: number[]; translation?: number[]; scale?: number[]; steps?: { rotation?: ClipSteps; translation?: ClipSteps; scale?: ClipSteps } } = { joint: rj.name };
           for (const path of ["rotation", "translation", "scale"] as const) {
             const c = [...chans].reverse().find((x) => x.node === n && x.path === path);
             if (!c) continue;
             const ti = readOnce(c.sampler.input), vals = readOnce(c.sampler.output), dims = path === "rotation" ? 4 : 3;
             if (vals.length < ti.length * dims * (c.sampler.interp === "CUBICSPLINE" ? 3 : 1)) refuse(`clip "${cd.id}" has too few values`);
             const flat: number[] = [];
+            // A size is the node's own times the even scale of the nodes folded in above it (see `skewed`).
+            const fold = (v: number[]): number[] => (path === "rotation" ? [...qnorm(qmul(qA, v as unknown as Quat))] : path === "scale" ? v.map((x) => x * sA[0]) : [...mpoint(A, v as unknown as Vec3)]);
             for (const t of times) {
-              const v = sampleChannel(ti, vals, dims, c.sampler.interp, t, path === "rotation");
-              // A size is the node's own times the even scale of the nodes folded in above it (see `skewed`).
-              const r = path === "rotation" ? qnorm(qmul(qA, v as unknown as Quat)) : path === "scale" ? v.map((x) => x * sA[0]) : mpoint(A, v as unknown as Vec3);
+              const r = fold(sampleChannel(ti, vals, dims, c.sampler.interp, t, path === "rotation"));
               for (const x of r) { if (!Number.isFinite(x)) refuse(`clip "${cd.id}" produced a value that is not a number`); flat.push(x); }
               // A cubic size curve can swing below zero between keys that are not: that would mirror the joint too.
               if (path === "scale" && r.some((x) => x < 0)) overshoot = true;
             }
             out[path] = flat;
+            // A STEP channel also keeps its keys: it holds each until the next key's own time, which may fall between
+            // two of the stage's frames (see ClipSteps).
+            if (c.sampler.interp === "STEP") {
+              const at: number[] = [], values: number[] = [];
+              for (let k = 0; k < ti.length; k++) {
+                at.push(normNumber(ti[k]! - start));
+                for (const x of fold(sampleChannel(ti, vals, dims, "STEP", ti[k]!, path === "rotation"))) { if (!Number.isFinite(x)) refuse(`clip "${cd.id}" produced a value that is not a number`); values.push(x); }
+              }
+              (out.steps ??= {})[path] = { at, values };
+            }
           }
           return out;
         });
@@ -1239,18 +1267,25 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
           }
           return true;
         }) && (() => {
-          // Root and pelvis travel is dropped sideways only: the stage keeps the clip's height, so the pelvis must
-          // also come back to the height it started at for the clip to loop without a jump.
-          const at = (f: number) => {
+          // On the pose the stage shows: the pelvis's sideways travel is dropped (the stage pins it over its rest place
+          // and keeps the clip's height), and nothing else is. So every joint, the pelvis's height and any travel of a
+          // second root or of a joint beside the pelvis included, must come back to where it started for the clip to
+          // loop without a jump.
+          const below = new Set([travelJoint]);
+          for (const k of topoOrder(poseJoints!.map((j) => j.parent)) ?? []) { const p = poseJoints![k]!.parent; if (p !== null && below.has(p)) below.add(k); }
+          const rest = restGlobals[travelJoint]!.pos;
+          const at = (f: number): Vec3[] => {
             const locals = poseJoints!.map((j) => ({ positionM: j.restLocal.positionM, rotation: j.restLocal.rotation }));
             for (const cj of joints) {
               const k = byName.get(cj.joint)!;
               if (cj.rotation) locals[k] = { ...locals[k]!, rotation: cj.rotation.slice(4 * f, 4 * f + 4) as unknown as Quat };
               if (cj.translation) locals[k] = { ...locals[k]!, positionM: cj.translation.slice(3 * f, 3 * f + 3) as unknown as Vec3 };
             }
-            return globals(poseJoints!, locals)[travelJoint]!.pos[1];
+            const g = globals(poseJoints!, locals), p = g[travelJoint]!.pos, shift: Vec3 = [rest[0] - p[0], 0, rest[2] - p[2]];
+            return g.map((x, k) => (below.has(k) ? add(x.pos, shift) : x.pos));
           };
-          return Math.abs(at(L) - at(0)) <= CLIP_LOOP_TOLERANCE.offsetOfHeight * height;
+          const a = at(0), b = at(L);
+          return a.every((x, k) => dist(x, b[k]!) <= CLIP_LOOP_TOLERANCE.offsetOfHeight * height);
         })();
         // A skeleton that is not a calibrated figure plays only clips that move: one that holds a single pose for its
         // whole length would leave it sliding stiffly, and a figure that is ready keeps its earlier rule.

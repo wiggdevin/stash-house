@@ -37,8 +37,19 @@ sc = bpy.context.scene
 sc.render.fps = int(data["fps"])
 sc.render.fps_base = 1.0
 frames = int(data["frames"])
-if frames < 1 or frames > 24 * 61 + 1:
+# Where the show jumps (see ExportData.holds in plan.ts): pairs of time codes, the pose just before and the jump; two
+# samples each, after the whole frames.
+holds = data.get("holds") or []
+num = lambda h: isinstance(h, (int, float)) and not isinstance(h, bool) and math.isfinite(h)
+if not isinstance(holds, list) or len(holds) > 24 * 60 or any(not isinstance(h, list) or len(h) != 2 or not all(num(x) for x in h) for h in holds):
+    fail("the holds are not a list of pairs of times")
+holds = [(float(a), float(b)) for a, b in holds]
+whole = frames - 2 * len(holds)
+if whole < 1 or whole > 24 * 61 + 1:
     fail("frame count out of range")
+# Each pair inside the show, after the one before, with no whole frame between its two codes.
+if any(not (0 < a < b < whole - 1) or math.ceil(a) < b for a, b in holds) or any(c <= b for (_, b), (c, _) in zip(holds, holds[1:])):
+    fail("the holds are not in order inside the show")
 sc.frame_start = 0
 sc.frame_end = frames - 1
 sc.unit_settings.system = "METRIC"
@@ -49,7 +60,7 @@ sc.collection.objects.link(show)
 # Written into the package so the readback can tell this stage from any other version of it.
 show["stash_revision"] = str(data["revision"])
 stats = {"members": {}, "notes": []}
-# Per armature whose joints change size, per bone: the scale keyed at every frame (see dense_scales).
+# Per armature whose joints change size, per bone: the scale keyed at every frame (see finish).
 sized_scales = {}
 max_tex = int(data["maxTexturePx"])
 
@@ -307,6 +318,14 @@ def add_model(m):
     for o in new:
         if o.animation_data:
             o.animation_data_clear()
+    # A part parented to a bone: Blender draws it from the bone's tip, so the importer moves it back by the bone's
+    # length. But it gives the bone the file's length divided by the skeleton's largest scale, and moves the part back
+    # by the file's length: under a scaled skeleton (a centimetre rig) the part lands off by the difference, 0.99 of
+    # the bone's length for a scale of 0.01. Move it back by the bone's own length. (Its clip keys are dropped above.)
+    for o in new:
+        p = o.parent
+        if o.parent_type == "BONE" and p is not None and p.type == "ARMATURE" and o.parent_bone in p.data.bones:
+            o.location.y -= p.data.bones[o.parent_bone].length * (1.0 - max(p.scale))
     # Every skeleton starts at its node rest pose, whatever the importer left on it.
     scales = m.get("nodeScales", {})
     for o in new:
@@ -407,17 +426,26 @@ bpy.ops.wm.usd_export(
     export_custom_properties=True,
     export_global_up_selection="Y",
     export_global_forward_selection="NEGATIVE_Z",
+    # Turns as quaternions (an orient op), never Euler angles: a player joins two Euler samples angle by angle, which
+    # spins a turn that crosses 180 degrees the long way round between two frames.
+    xform_op_mode="TOS",
 )
 if not os.path.exists(usdz):
     fail("the USDZ was not written")
 
 
-def dense_scales(path):
-    """Write every frame's joint scales into the package as keyed.
+def finish(path):
+    """Rewrite the package's motion with OpenUSD where Blender's writer cannot say it; the package is unpacked,
+    rewritten and packed again.
 
-    Blender writes a skeleton's scales as half floats through OpenUSD's sparse writer, which treats a change below about
-    0.01 as none and holds the earlier size: a slow or small change of size would play frozen. Each skeleton that changes
-    size gets one sample per frame instead; the package is unpacked, rewritten with OpenUSD and packed again.
+    - Joint scales: Blender writes a skeleton's scales as half floats through OpenUSD's sparse writer, which treats a
+      change below about 0.01 as none and holds the earlier size: a slow or small change of size would play frozen.
+      Each skeleton that changes size gets one sample per frame instead.
+    - Holds: the samples after the whole frames are moved to their jumps (the pose before at the first code of its pair, the
+      pose from the jump on at code), so a member shown at a cut, or a step key, does not grow or turn over the frame
+      before it.
+    - Turns: every quaternion sample is put on the same side as the one before it, in time order. Both are one turn,
+      but a player that joins them without taking the short way spins the member all the way round between them.
     """
     import shutil
     import zipfile
@@ -463,6 +491,29 @@ def dense_scales(path):
         done.add(name)
     if done != set(sized_scales):
         fail("a skeleton that changes size was not found in the package")
+    if len(stage.GetLayerStack(includeSessionLayers=False)) != 1:
+        fail("the package's motion is not all in one layer")
+    last = whole - 1
+    for p in stage.Traverse():
+        for a in p.GetAttributes():
+            ts = a.GetTimeSamples()
+            if not ts:
+                continue
+            tn = a.GetTypeName()
+            if tn.scalarType in (Sdf.ValueTypeNames.Token, Sdf.ValueTypeNames.String, Sdf.ValueTypeNames.Asset, Sdf.ValueTypeNames.Bool):
+                if any(t > last for t in ts):
+                    fail("%s changes after the show ends" % a.GetPath())
+                continue
+            sides = [(a.Get(Usd.TimeCode(whole + 2 * j)), a.Get(Usd.TimeCode(whole + 2 * j + 1))) for j in range(len(holds))]
+            for t in ts:
+                if t > last:
+                    a.ClearAtTime(Usd.TimeCode(t))
+            for (tb, ta), (before, after) in zip(holds, sides):
+                a.Set(before, Usd.TimeCode(tb))
+                a.Set(after, Usd.TimeCode(ta))
+            if tn.scalarType in (Sdf.ValueTypeNames.Quatf, Sdf.ValueTypeNames.Quatd, Sdf.ValueTypeNames.Quath):
+                same_side(a, tn.isArray)
+    stage.SetEndTimeCode(last)
     stage.GetRootLayer().Save()
     os.remove(path)
     if not UsdUtils.CreateNewUsdzPackage(Sdf.AssetPath(root), path):
@@ -470,8 +521,27 @@ def dense_scales(path):
     shutil.rmtree(work)
 
 
-if sized_scales:
-    dense_scales(usdz)
+def same_side(a, is_array):
+    """Put each quaternion sample of an attribute on the same side as the sample before it, in time order."""
+    prev = None
+    for t in a.GetTimeSamples():
+        v = a.Get(Usd.TimeCode(t))
+        qs = list(v) if is_array else [v]
+        if prev is not None and len(prev) == len(qs):
+            flipped = False
+            for i, q in enumerate(qs):
+                p = prev[i]
+                if p.GetReal() * q.GetReal() + Gf.Dot(p.GetImaginary(), q.GetImaginary()) < 0:
+                    qs[i] = -q
+                    flipped = True
+            if flipped:
+                a.Set(type(v)(qs) if is_array else qs[0], Usd.TimeCode(t))
+        prev = qs
+
+
+from pxr import Gf, Usd  # noqa: E402  (Blender's own OpenUSD, used by finish and same_side)
+
+finish(usdz)
 stats["blender"] = bpy.app.version_string
 with open(os.path.join(out_dir, "stats.json"), "w", encoding="utf-8") as f:
     json.dump(stats, f)

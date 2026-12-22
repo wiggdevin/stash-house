@@ -147,7 +147,7 @@ describe("reading the written package back (6)", () => {
     ["a skin not bound", /bound to its skeleton/, (r) => { r.members[key("ava")]!.boundMeshes = 0; }],
     ["a frame missing", /missing from the readback/, (r) => { delete r.members[key("bo")]!.frames["5"]; }],
     ["a joint missing", /missing from the readback/, (r) => { delete r.members[key("ava")]!.frames["5"]!.joints[avaJoint]; }],
-    ["shown while hidden", /shown or hidden at the wrong time/, (r) => { const k = hiddenFrame("cake") ?? 0; r.members[key("cake")]!.frames[String(k)]!.scale = hiddenFrame("cake") === undefined ? 0.001 : 1; }],
+    ["shown while hidden", /shown or hidden at the wrong time/, (r) => { const k = hiddenFrame("cake") ?? 0; r.members[key("cake")]!.frames[String(k)]!.scale = Array(3).fill(hiddenFrame("cake") === undefined ? 0.001 : 1) as [number, number, number]; }],
     ["Z up", /Z up/, (r) => { r.meta.upAxis = "Z"; }],
     ["centimetres", /metres per unit/, (r) => { r.meta.metersPerUnit = 0.01; }],
     ["30 fps", /fps/, (r) => { r.meta.timeCodesPerSecond = 30; }],

@@ -32,14 +32,16 @@ describe("the readback opens only the package it was given (1)", () => {
     const r = await readBackUsdz(new Uint8Array([1, 2, 3]), sneaky, { assetsTrusted: true, blenderPath: fake.bin });
     expect(r.ok).toBe(true);
     const written = JSON.parse(fake.read("query")) as Record<string, unknown>;
-    expect(Object.keys(written).sort()).toEqual(["frames", "members", "shapeFrames", "usdz"]);
+    expect(Object.keys(written).sort()).toEqual(["between", "frames", "members", "shapeFrames", "usdz"]);
     expect(String(written.usdz)).toMatch(/\/stash-stage-[^/]+\/stage\.usdz$/);
   });
 
   it("refuses a query or package out of bounds before Blender runs", async () => {
     const bad: [string, unknown][] = [
       ["too many frames", { ...query, frames: Array.from({ length: 5000 }, (_, i) => i) }],
-      ["a frame that is not a whole number", { ...query, frames: [0.5] }],
+      ["a frame past the longest show", { ...query, frames: [24 * 61 + 1] }],
+      ["a frame that is not a number", { ...query, frames: [Number.NaN] }],
+      ["a between-frame time that is negative", { ...query, between: [-0.5] }],
       ["a negative frame", { ...query, frames: [-1] }],
       ["too many shape frames", { ...query, shapeFrames: Array.from({ length: 100 }, (_, i) => i) }],
       ["a member key that is not ours", { ...query, members: { "../x": [] } }],
