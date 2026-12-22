@@ -633,16 +633,21 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
     const first = [...rigIndex.keys()][0];
     const rigArma = first === undefined ? null : armaOf(first);
     out.armature = rigArma === null ? [] : out.nodes.filter((n) => boneSet.has(n) && armaOf(n) === rigArma);
-    type Chain = { inside: boolean; g: number; gf: number; a: number; af: number; back: number };
-    const work = roots.map((n) => ({ n, up: { inside: false, g: 1, gf: 1, a: 0, af: 0, back: 1 } as Chain }));
+    // A joint a clip shrinks is full size most of the time, so "as the file has it plus as kept" would count its whole
+    // length twice. For those the bound is on the difference instead (ta + tg * r): keeping a scale s at max(s, min)
+    // moves a point r from the joint by at most min * r in the joint's parent's frame, which stretches it by at most G
+    // (the most every joint above is ever scaled, kept or not); any difference from above is carried down the offsets.
+    type Chain = { inside: boolean; g: number; gf: number; a: number; af: number; back: number; G: number; ta: number; tg: number };
+    const work = roots.map((n) => ({ n, up: { inside: false, g: 1, gf: 1, a: 0, af: 0, back: 1, G: 1, ta: 0, tg: 0 } as Chain }));
     while (work.length) {
       const { n, up } = work.pop()!, m = local[n]!, { most, least } = stretch(m), k = rigIndex.get(n), t = k === undefined ? 0 : travel?.[k] ?? 0;
       const offset = Math.hypot(m[12]!, m[13]!, m[14]!) + (t > 0 ? t * up.back : 0), grow = shrunk.get(n), z = sizeOf.get(n);
       // A joint a clip scales stretches lengths below it by the most it is ever scaled, kept or not.
       const big = z ? Math.max(most, z.most) : most, kept = z ? (grow ? Math.max(big, minScale) : big) : most * (grow ? Math.max(...grow) : 1);
-      const c: Chain = { inside: up.inside || !!grow, g: up.g * big, gf: up.gf * kept, a: 0, af: 0, back: k === undefined ? up.back / least : 1 };
+      const c: Chain = { inside: up.inside || (!!grow && !z), g: up.g * big, gf: up.gf * kept, a: 0, af: 0, back: k === undefined ? up.back / least : 1, G: up.G * Math.max(big, kept), ta: up.ta + up.tg * offset, tg: up.tg * Math.max(big, kept) + (grow && z ? up.G * minScale : 0) };
       if (up.inside) { c.a = up.a + up.g * offset; c.af = up.af + up.gf * offset; }
-      if (c.inside) under[n] = { a: c.a + c.af, g: c.g + c.gf };
+      if (c.inside) under[n] = { a: c.a + c.af + c.ta, g: c.g + c.gf + c.tg };
+      else if (c.tg > 0 || c.ta > 0) under[n] = { a: c.ta, g: c.tg };
       for (const ch of arr((nodes[n] as J).children, "children")) work.push({ n: ch as number, up: c });
     }
   }
