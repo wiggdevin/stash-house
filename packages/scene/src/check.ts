@@ -36,6 +36,11 @@ export const CHECK_TOLERANCES = {
   jumpMinM: 0.0005,
   /** A turn between the two sides of one instant larger than this is a jump. */
   jumpDeg: 10,
+  /**
+   * Turning faster than this between two whole frames is a jump (a quick spin on the spot is about 360 degrees a
+   * second). Held objects turn with the hand and are judged by the same limit.
+   */
+  turnDegPerS: 720,
   /** Above or below the surface by more than this fraction of height (and 0.5 mm) is floating or sinking. */
   groundFraction: 0.03,
   groundMinM: 0.0005,
@@ -84,10 +89,18 @@ function push(c: Ctx, i: Omit<SceneIssue, "revision">) {
   c.issues.push({ ...i, revision: c.input.revision });
 }
 
-/** Samples a shot owns inside [a, b] seconds. A shot does not own its end instant unless it is the last shot. */
+/**
+ * Requirement spans are half-open, [a, b): the end instant belongs to whatever comes next. The one exception is the
+ * end of the show, which nothing follows, so a span ending there includes it. Samples and evidence use the same rule.
+ */
+function inSpan(c: Ctx, t: number, a: number, b: number, eps = 1e-9): boolean {
+  return t >= a - eps && (t < b - eps || (b >= c.tl.totalS - 1e-9 && t <= b + eps));
+}
+
+/** Samples a shot owns inside [a, b) seconds (see inSpan). A shot does not own its end instant unless it is the last shot. */
 function framesIn(c: Ctx, shotIndex: number, a: number, b: number): number[] {
   const out: number[] = [];
-  c.baked.times.forEach((t, k) => { if (c.owner[k] === shotIndex && t >= a - 1e-9 && t <= b + 1e-9) out.push(k); });
+  c.baked.times.forEach((t, k) => { if (c.owner[k] === shotIndex && inSpan(c, t, a, b)) out.push(k); });
   return out;
 }
 
@@ -226,7 +239,7 @@ function needMembers(n: Need): Id[] {
 /** Observations of one kind for a member inside a span of one shot. */
 function observed<K extends Observation["kind"]>(c: Ctx, kind: K, id: Id, base: Base): Extract<Observation, { kind: K }>[] {
   return (c.ev?.observations ?? []).filter((o): o is Extract<Observation, { kind: K }> =>
-    o.kind === kind && o.memberId === id && o.shotId === base.shotId && o.timeS >= base.startS - 1e-6 && o.timeS <= base.endS + 1e-6);
+    o.kind === kind && o.memberId === id && o.shotId === base.shotId && inSpan(c, o.timeS, base.startS, base.endS, 1e-6));
 }
 
 function checkBeatsAndNeeds(c: Ctx) {
@@ -534,10 +547,12 @@ function checkJumps(c: Ctx) {
       const dt = c.baked.times[k]! - c.baked.times[k0]!;
       if (dt <= 1e-9) continue;
       const d = len(sub(bm.world[k]!.positionM, bm.world[k0]!.positionM));
+      const r = qangle(bm.world[k0]!.rotation, bm.world[k]!.rotation);
       // A held object moves with its holder's hand, so it is judged at the holder's size, not its own.
       const holder = bm.heldBy[k] && bm.heldBy[k] === bm.heldBy[k0] ? c.input.scene.members[bm.heldBy[k]!] : undefined;
       const size = Math.max(m.heightM, holder?.heightM ?? 0);
-      if (d / size / dt > T.teleportHeightsPerS) note(c.owner[k]!, c.baked.times[k]!, d, 0, false);
+      const moved = d / size / dt > T.teleportHeightsPerS, turned = (r * 180) / Math.PI / dt > T.turnDegPerS;
+      if (moved || turned) note(c.owner[k]!, c.baked.times[k]!, moved ? d : 0, turned ? r : 0, false);
     }
     for (const [bi, f] of found) {
       const b = c.tl.beats[bi]!;
@@ -606,6 +621,25 @@ function checkSubFrame(c: Ctx) {
       ...b.beat.holds.map((h, i) => ({ what: "hold", from: h.from, to: h.to, ids: [h.holderId, h.objectId], key: `hold-${i}` })),
       ...Object.entries(b.beat.tracks).flatMap(([id, tr]) => (tr.moves ?? []).map((mv, i) => ({ what: mv.kind, from: mv.from, to: mv.to, ids: [id], key: `move-${id}-${i}` }))),
     ];
+    // A visibility state or a pose that lasts less than a frame before the next key changes it again.
+    for (const [id, tr] of Object.entries(b.beat.tracks)) {
+      const vis = tr.visibility ?? [];
+      vis.forEach((k, i) => {
+        const next = vis[i + 1];
+        if (!next) return;
+        const before = i > 0 ? vis[i - 1]!.shown : memberAt(c, id, b.startS + k.at * b.durationS, "out").shown;
+        if (k.shown !== before && next.shown !== k.shown) spans.push({ what: k.shown ? "moment shown" : "moment hidden", from: k.at, to: next.at, ids: [id], key: `visibility-${id}-${i}` });
+      });
+      const poses = tr.poses ?? [];
+      poses.forEach((k, i) => {
+        const next = poses[i + 1];
+        if (!next) return;
+        const m = c.input.scene.members[id];
+        const tolM = Math.max(T.jumpMinM, T.jumpFraction * (m?.heightM ?? 0));
+        const differs = len(sub(next.positionM, k.positionM)) > tolM || qangle(k.rotation, next.rotation) > (T.jumpDeg * Math.PI) / 180;
+        if (differs) spans.push({ what: "pose change", from: k.at, to: next.at, ids: [id], key: `pose-${id}-${i}` });
+      });
+    }
     for (const s of spans) {
       const lenS = (s.to - s.from) * b.durationS;
       if (lenS >= 1 / FPS - 1e-9) continue;
@@ -658,7 +692,7 @@ function checkMembersAndRigs(c: Ctx, opts: CheckOptions) {
   }
   for (const d of [...diag.reachShortM.values()].sort((x, y) => x.shotIndex - y.shotIndex || x.u - y.u || byCode(x.memberId, y.memberId))) {
     const b = c.tl.beats[d.shotIndex]!, t = b.startS + d.u * b.durationS;
-    push(c, { id: issueId("reach", b.shotId, d.memberId, d.hand), rule: "reach-out-of-range", severity: "warning", confidence: "confirmed", memberIds: [d.memberId], shotId: b.shotId, startS: t, endS: t,
+    push(c, { id: issueId("reach", b.shotId, d.memberId, d.hand, d.from), rule: "reach-out-of-range", severity: "warning", confidence: "confirmed", memberIds: [d.memberId], shotId: b.shotId, startS: t, endS: t,
       message: d.kind === "far"
         ? `${cap(c.name(d.memberId))} can't reach that far in ${shotLabel(c, d.shotIndex)}; the ${d.hand} hand stops ${mm(d.shortM)} short.`
         : `${cap(c.name(d.memberId))} is too close to reach it properly in ${shotLabel(c, d.shotIndex)}; the ${d.hand} hand ends ${mm(d.shortM)} away. Step back a little.` });

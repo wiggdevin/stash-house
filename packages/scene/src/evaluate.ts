@@ -47,7 +47,7 @@ export type Ctx = {
 /** Facts the evaluator learns while solving, read by checks. */
 export type Diagnostics = {
   /** The distance a fully blended reach leaves between the grip and its goal, when over 2% of the member's height. */
-  reachShortM: Map<string, { memberId: Id; hand: Hand; shotIndex: number; u: number; shortM: number; kind: "far" | "near" }>;
+  reachShortM: Map<string, { memberId: Id; hand: Hand; shotIndex: number; from: number; u: number; shortM: number; kind: "far" | "near" }>;
   fastWalk: Map<string, { memberId: Id; shotIndex: number; u: number; cadenceHz: number }>;
 };
 
@@ -563,7 +563,7 @@ function pose(c: Ctx, id: Id, i: number, u: number, side: Edge, world: Pose, rd:
       if (w >= 0.999 && left > 0.02 * H) {
         const kind = len(sub(goal, sh)) > armLen + gripLen(hand) ? "far" : "near";
         const dk = `${id}|${i}|${hand}|${ov.from}`;
-        if ((c.diagnostics.reachShortM.get(dk)?.shortM ?? 0) < left) c.diagnostics.reachShortM.set(dk, { memberId: id, hand, shotIndex: i, u, shortM: left, kind });
+        if ((c.diagnostics.reachShortM.get(dk)?.shortM ?? 0) < left) c.diagnostics.reachShortM.set(dk, { memberId: id, hand, shotIndex: i, from: ov.from, u, shortM: left, kind });
       }
     }
     if (w < 1) {
