@@ -48,6 +48,7 @@ const SCRIM_CLEAR = "[data-testid=maker-inspector], [data-testid^=canvas-live-pa
 const ID_ATTRS = ["id", "for", "data-testid", "aria-labelledby", "aria-describedby", "aria-controls", "href", "tabindex"];
 
 interface DockShellProps {
+  libraryDraft?: RefObject<DraftInput | null>;
   frame?: FrameChoice; point?: PointControl; scope: AgentScope; title: string;
   getContext: (excluded: ReadonlySet<string>, checkedSiteSelection?: SiteSelectionContext | null) => AgentContext;
   checkSend?: () => null | Promise<SendCheck>; suggestions?: readonly string[]; stubs?: readonly Stub[]; contextLine?: ReactNode; countLabel?: string | null;
@@ -147,6 +148,17 @@ export function DockShell(props: DockShellProps) {
   useEffect(() => { if (wasArmed.current && !point?.armed) { setNotice(null); if (point?.mark && !narrow) inputRef.current?.focus({ preventScroll: true }); } wasArmed.current = !!point?.armed; }, [point?.armed, point?.mark, narrow, inputRef, setNotice]);
 
   const pictures = usePictures();
+  const [resume] = useState(() => props.libraryDraft?.current);
+  useEffect(() => {
+    if (resume) {
+      ctl.setDraft(resume.text);
+      if (resume.files.length) pictures.add(resume.files);
+    }
+    // Rehydrate once on return from a canvas, using fresh handles.
+  }, [resume]);
+  useLayoutEffect(() => {
+    if (props.libraryDraft) props.libraryDraft.current = { text: ctl.draft, files: pictures.entries.map(p => p.file) };
+  }, [props.libraryDraft, ctl.draft, pictures.entries]);
   useEffect(() => {
     const receive = (e: Event) => {
       const { text, files, canvasId } = (e as CustomEvent<DraftInput>).detail;
@@ -309,7 +321,9 @@ export function DockShell(props: DockShellProps) {
 
   if (!container || !box) return null;
   const viewportH = box.height, threadH = Math.max(300, Math.min(viewportH * 0.68, 680) - 64);
-  const pillW = pinned || sheet ? "100%" : pillKind === "composer" ? (narrow ? "calc(100% - 16px)" : 520) : pillKind === "capsule" ? (narrow ? "calc(100% - 24px)" : 440) : "auto";
+  const quickAsk = pillKind === "capsule" && scope.type === "library" && !text.trim() && !pictures.entries.length &&
+    (["/", "/boards", "/search", "/inbox", "/new"].includes(pathname ?? "/") || pathname?.startsWith("/b/"));
+  const pillW = quickAsk ? 96 : pinned || sheet ? "100%" : pillKind === "composer" ? (narrow ? "calc(100% - 16px)" : 520) : pillKind === "capsule" ? (narrow ? "calc(100% - 24px)" : 440) : "auto";
   const pillH = pillKind === "composer" ? (rows > 1 ? undefined : 56) : 52, radius = sheet ? 0 : rows > 1 && pillKind === "composer" ? 20 : 28;
   const swap = swapMotion(reduced), pv = sheet ? sheetMotion(reduced) : panelMotion(reduced, fadeIn ? "key" : state.via);
   const panelVariants = { initial: pv.initial || {}, animate: { ...pv.animate, transition: pv.transition }, exit: (instant: boolean) => (instant ? { opacity: 0, transition: { duration: 0 } } : { ...pv.exit, transition: pv.exitTransition }) };
@@ -339,9 +353,9 @@ export function DockShell(props: DockShellProps) {
                     <LeavingSnapshot>
                       {pillKind === "capsule" ? <>
                         <button ref={toggleRef} type="button" data-testid="agent-dock-toggle" aria-label="Open agent chat" title="Agent chat" aria-expanded={false} data-pill-ring onClick={() => { setInstantExit(false); apply(dispatch({ type: "open", via: "pointer", thread: hasThread() })); }} className="absolute inset-0 rounded-full outline-none" />
-                        <span className="pointer-events-none min-w-0 flex-1 truncate pl-1 text-sm text-gray-400">{text.trim() ? text : placeholder}</span>
+                        <span className="pointer-events-none min-w-0 flex-1 truncate pl-1 text-sm text-gray-400">{text.trim() ? text : pictures.entries.length ? `${pictures.entries.length} attached` : quickAsk ? "Ask" : placeholder}</span>
                         {countLabel && <span aria-live="polite" className="pointer-events-none mr-1.5 max-w-[55%] shrink-0 truncate rounded-full bg-gray-800 px-2 py-1 text-xs tabular-nums text-gray-300">{countLabel}</span>}
-                        {kbd && !narrow ? <kbd className="pointer-events-none mr-3 grid h-7 min-w-7 shrink-0 place-items-center rounded-md border border-gray-700 bg-gray-800 px-1.5 font-sans text-xs font-medium text-gray-300">{kbd}</kbd> : <span className="w-3" />}
+                        {kbd && !narrow && !quickAsk ? <kbd className="pointer-events-none mr-3 grid h-7 min-w-7 shrink-0 place-items-center rounded-md border border-gray-700 bg-gray-800 px-1.5 font-sans text-xs font-medium text-gray-300">{kbd}</kbd> : <span className="w-3" />}
                       </> : pillKind === "working" ? <WorkingPill stopping={loop.stopping} activity={activity} reduced={reduced} narrow={narrow} onOpen={() => apply(dispatch({ type: "openThread" }))} onStop={choice.full ? undefined : stop} />
                         : pillKind === "done" ? <DonePill caption={loop.open ? loop.label : undefined} outcome={outcome} placed={ended.placed} narrow={narrow} showsPlaced={outcome === "done" && !!onViewPlaced && ended.placedIds.length > 0} onView={() => { if (outcome === "done" && onViewPlaced && ended.placedIds.length) { onViewPlaced(ended.placedIds); dispatch({ type: "doneTimeout" }); apply("capsule"); } else apply(dispatch({ type: "openThread" })); }} />
                         : <Composer pictures={composingLoop ? undefined : pictures} value={ctl.draft} setValue={ctl.setDraft} loop={composingLoop} stopping={loop.stopping} busy={composingLoop ? loop.busy : showStop || waiting} sending={waiting || (showStop && pendingTurn?.role === "assistant" && !pendingTurn.model)} blocked={composingLoop ? busy || !loop.valid : !!blocked || sendDisabled} placeholder={loop.busy ? "Design loop in progress…" : composingLoop ? "Describe the site to build…" : placeholder} inputRef={inputRef} reduced={reduced} onStop={stop} onSend={() => { if (composingLoop) return void loop.start(text, () => ctl.setDraft((d) => (d === text ? "" : d))); loop.setOpen(false); send(text, false, true); }} onEmptyBackspace={() => { const lastStub = visible.at(-1); if (!composingLoop && lastStub) exclude(lastStub.id); }} onRecall={() => {

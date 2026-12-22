@@ -693,3 +693,29 @@ describe("6. TOOL_LABELS & READ_ONLY_TOOLS in thread.ts", () => {
     expect(steps).toEqual(["Create component: cmp_2"]);
   });
 });
+
+it("appends Ask text to the existing draft, carries it across a canvas visit and never sends on transfer", async () => {
+  const { askWith } = await import("@/agent-ui/dock/Pictures");
+  const f = mockFetch({
+    "GET /api/agent/conversations": () => json({ conversations: [] }),
+    "GET /api/agent/models": () => json({ models: [] }),
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const tree = () => <QueryClientProvider client={client}>
+    <AgentCapabilityProvider capabilities={{ agent: true, generation: false, authorityKey: null }}>
+      <GlobalAgentDock />
+    </AgentCapabilityProvider>
+  </QueryClientProvider>;
+  const view = render(tree());
+  fireEvent.click(await screen.findByTestId("agent-dock-toggle"));
+  fireEvent.change(await screen.findByTestId("agent-composer"), { target: { value: "Previous draft" } });
+  act(() => { expect(askWith({ text: "Iris", files: [] })).toBe(true); });
+  expect(screen.getByTestId<HTMLTextAreaElement>("agent-composer").value).toBe("Previous draft\nIris");
+  navState.pathname = "/canvas/main";
+  view.rerender(tree());
+  expect(screen.queryByTestId("agent-pill")).toBeNull();
+  navState.pathname = "/search";
+  view.rerender(tree());
+  expect((await screen.findByTestId<HTMLTextAreaElement>("agent-composer")).value).toBe("Previous draft\nIris");
+  expect(f.find("POST", "/api/agent/chat")).toHaveLength(0);
+});
