@@ -5,7 +5,7 @@ const prefix = (base: string, map: Record<string, string>) =>
 
 export const remoteRouteDecisions: Record<string, string> = {
   ...prefix("/api/agent/", {
-    chat: "POST", "client-ack": "POST", "client-command": "!POST", "connect/companion": "!POST",
+    attachments: "POST", "attachments/[id]": "DELETE", chat: "POST", "client-ack": "POST", "client-command": "!POST", "connect/companion": "!POST",
     "connect/download": "!GET", "connect/mcp": "!POST !GET !DELETE",
     connect: "!GET !POST", "conversations/[id]": "GET PATCH DELETE", conversations: "GET", history: "!GET",
     loop: "!POST", "loop/[id]/stop": "!POST", "loop/lock": "!POST", models: "GET", research: "!POST",
@@ -39,7 +39,7 @@ export const remoteRouteDecisions: Record<string, string> = {
   "/api/picks": "GET POST PATCH DELETE",
   "/api/pills/[id]": "PATCH DELETE", "/api/pills": "GET POST",
   "/api/saves/[id]": "GET PATCH", "/api/saves": "GET POST DELETE", "/api/saves/batch": "POST",
-  "/api/searches/recent": "GET POST DELETE", "/api/uploads": "POST", "/api/uploads/from-url": "POST",
+  "/api/searches/recent": "GET POST DELETE", "/api/uploads": "POST", "/api/uploads/from-url": "POST", "/api/image-queries": "POST",
   "/api/web-references/[setId]/[index]/save": "!POST", "/api/web-references/[setId]/[index]/thumb": "!GET",
   "/api/web-references/[setId]": "GET", "/api/web-references/search": "!POST",
   "/api/canvases/[canvasId]/sync-grant": "POST", "/api/canvases/[canvasId]": "PATCH DELETE", "/api/canvases": "POST GET",
