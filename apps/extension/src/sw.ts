@@ -232,24 +232,33 @@ async function saveOne(t: Target, c: Candidate, base: Base, cl?: Client): Promis
     if (verdict !== "clear") throw new MediaError(VERDICT[verdict], true);
     return c0.save(meta, file);
   });
+  const got = await acquireImage(t, c);
+  meta.assetUrl = got.used;
+  if (got.used !== c.url) meta.width = meta.height = undefined;
+  return c0.save(got.drawn ? { ...meta, width: got.drawn.w, height: got.drawn.h } : meta, got.file);
+}
+
+/**
+ * Reads a still image the way stashing does: the best source first, the shown one as a fallback, the page's own copy when
+ * a direct read fails, and an SVG file drawn to PNG. Shared by stashing and Find similar so both read the same bytes.
+ */
+async function acquireImage(t: Target, c: Candidate): Promise<{ file: Blob; used: string; drawn?: { w: number; h: number } }> {
   const first = unwrapNext(c.best ?? c.url, mediaUrlAllowed), deadline = Date.now() + MEDIA_TIMEOUT_MS;
   const left = () => { const ms = deadline - Date.now(); if (ms <= 0) throw new MediaError("Image download timed out", true); return ms; };
   let used = first, file: Blob;
   try {
-    try { file = await bytesOf(t, first, kind, undefined, undefined, left()); }
-    catch (e) { if (first === c.url || !fallbackAllowed(e)) throw e; used = c.url; file = await bytesOf(t, c.url, kind, undefined, undefined, left()); }
+    try { file = await bytesOf(t, first, "image", undefined, undefined, left()); }
+    catch (e) { if (first === c.url || !fallbackAllowed(e)) throw e; used = c.url; file = await bytesOf(t, c.url, "image", undefined, undefined, left()); }
   } catch (e) {
     if (networkFailure(e) && new URL(used).protocol === "https:" && !(await chrome.permissions.contains({ origins: [originPattern(used)] }).catch(() => true))) throw new AccessError(originPattern(used), new URL(used).hostname);
     throw e;
   }
-  meta.assetUrl = used;
-  if (used !== c.url) meta.width = meta.height = undefined;
   if (await looksSvg(file)) {
     if (file.size > 1_000_000 || c.w > SVG_MAX_SIDE || c.h > SVG_MAX_SIDE) throw svgRefused();
     const png = await svgPng(t, { text: await file.text() }, (w, h) => rasterSize(c.w && c.h ? c.w : w, c.w && c.h ? c.h : h));
-    return c0.save({ ...meta, width: png.w, height: png.h }, png.blob);
+    return { file: png.blob, used, drawn: { w: png.w, h: png.h } };
   }
-  return c0.save(meta, file);
+  return { file, used };
 }
 
 type CaptureKind = "visible" | "full" | "region";
