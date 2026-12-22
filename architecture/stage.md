@@ -12,69 +12,125 @@ Code is the source (`packages/scene/src`); this note holds the rules that code m
 - Joint poses (`restLocal`, `jointLocal`, clip samples) are relative to the parent rig joint, with non-joint ancestors
   folded in, in model units scaled by the parent's accumulated scale.
 - Hand sockets hang off the hand joint in a canonical forearm frame: +Y from the hand toward the elbow,
-  +X = bend × Y, +Z = X × Y; position in model units times the hand's accumulated scale.
+  +X = bend × Y, +Z = X × Y; position in model units times the hand's accumulated scale. The evaluator then applies
+  only the fit scale, so a centimetre rig and a metre rig of the same figure hold things in the same place.
+
+## One snapshot
+
+- `buildSnapshot({scene, shots, assets?, motion?})` is the only way in. It parses and normalises the scene, refuses
+  reserved keys (`__proto__`, `constructor`, `prototype`) anywhere, checks the storyboard shots strictly, keeps only
+  the profiles and clip samples the scene uses, refuses malformed or mismatched clip samples, computes the revision
+  and returns a deeply frozen `Snapshot` that shares nothing with its input. `evaluate`, `bake`, `check`, `applyOps`,
+  `planExport` and `exportStage` accept only a snapshot it made (`assertSnapshot`); anything else is a `TypeError`.
+- `snapshot.sceneJson` is the stored form: store exactly those bytes. The 200 KB limit measures them
+  (`snapshot.sceneBytes`, UTF-8), not some other serialisation.
+- Numbers are stored rounded to 1e-9; times (`u`, `from`, `to`, `at`) to the 1e-6 grid. The stored value is the one
+  hashed and evaluated. Keys that collapse to one time after rounding are refused.
+- Ids that come from outside mirror `packages/schema` limits (`EXTERNAL_IDS`): make id `m_` + 32 hex, shot ids
+  ≤ 100 characters, item ids ≤ 200, titles ≤ 200, captions ≤ 300, shots 0.5–15 s. They are copied, not imported,
+  so the package stays dependency-free; change both together. Member ids stay strict: `[A-Za-z0-9_-]{1,64}`.
 
 ## One clock
 
 - The storyboard owns order, titles, captions and durations. The scene owns action: `beats[shotId]`, times as `u` in 0..1.
 - `buildTimeline` refuses an empty storyboard, more than 24 shots, more than 60 s and duplicate ids.
-  Intervals are half-open except the last. A deleted shot's beat is kept as an orphan and returns with the shot.
-- A beat without a key at 0 starts from the previous end pose. A blank shot holds that pose and is flagged.
+  A deleted shot's beat is kept as an orphan and returns with the shot.
+- Queries land on the same 1e-6 grid. Intervals are half-open (`from ≤ u < to`) except at the end of the last shot.
+  Every instant has two sides: `evaluate(input, t, "in")` (default) is what starts at `t`, `"out"` is what ends there.
+  At a shot boundary the out side is the end of the previous shot.
+- A beat without a key at 0 starts from the previous end pose. A blank shot carries over the whole last solved pose,
+  joints included, and is flagged.
 - Bake and export sample at 24 fps with an explicit final sample; the exported length rounds up to whole frames.
-  Frame index equals bake index. `evaluate(input, t)` is pure and the only pose source for the preview, checks and export.
+  Frame index equals bake index. `evaluate` is pure and the only pose source for the preview, checks and export.
+  An accepted snapshot never makes `evaluate` throw: unresolvable dependencies are refused when the snapshot is built.
+
+## Moves, holds and blending
+
+- Per member at a time: at most one base move (`idle`, `walk` or `clip`) plus one overlay per hand (`reach`, `wave`).
+  Anything else overlapping is refused. A clip with no usable samples never stops another move from playing.
+- Clip and overlay edges blend over 0.15 s, shortened to a third of a short move. An overlay blends from the arm
+  underneath (the clip's arm if a clip plays) and back to it.
+- Holds: one thing per hand, never your own handover, never a reach for something you hold. A hold's `offset` is
+  required unless it is a handover, where the receiver takes the object exactly as the giver holds it (offset derived
+  from the giver's world pose). At a release the object stays where the outgoing hold left it.
+- Waiting cycles (a reach toward an object held by someone who reaches back) are refused with the chain named.
+- A reach out of range reports the real leftover distance, too far (`shortM`) and too close (the hand ends away from
+  the goal), at both limits.
 
 ## Revisions and edits
 
-- `revision` is the sha256 of canonical JSON of the evaluator profile, the scene, the storyboard snapshot and the
-  profiles of the assets the scene uses. Bump `EVAL_PROFILE` when evaluation changes. Results carry their revision.
-- Every change is a batch of typed `EditOp`s through `applyOps(input, ops, expectedRevision)`:
+- `revision` is the sha256 of canonical JSON of the evaluator profile (`EVAL_PROFILE`), the scene, the storyboard
+  shots, the profiles of the used assets and their clip samples. Bump `EVAL_PROFILE` when evaluation changes.
+  Results, reports and exports carry their revision.
+- Every change is a batch of typed `EditOp`s through `applyOps(snapshot, ops, expectedRevision)`:
   a stale revision is a conflict, any bad op or an invalid final scene refuses the whole batch (≤ 256 ops),
-  and the result carries an exact inverse for undo. Duplicating a shot is a new storyboard shot plus `cloneBeat`.
-- `parseScene` gives readable, pathed errors and enforces `LIMITS`, including 200 KB serialized.
+  and the result is `{ok: true, snapshot, inverse}` with an exact inverse for undo.
+  Duplicating a shot is a new storyboard shot plus `cloneBeat`.
 
 ## Clips
 
 - `inspectGlb` samples every usable clip (more than one key, moving a joint of a ready rig) once at 24 fps, honouring
   LINEAR, STEP and CUBICSPLINE, into `AssetMotion` (`ClipSamples` per clip, joints by name). `loops` means the first
-  and last poses match within 1° and 1% of the model height. Clips past `maxClipSamples` are skipped with a note.
+  and last poses match within 1° and 1% of the model height, with root and pelvis travel compared by pelvis height
+  only (a clip that ends lower or higher does not loop). Clips past `maxClipSamples` are skipped with a note.
   STEP changes land within one 1/24 s sample. Clip scale channels are ignored.
-- Samples are evaluation input beside the profile (`SceneInput.motion[digest]`), never in the scene, and part of the
-  revision. Clips play only on rigs that are ready.
+- Samples are evaluation input beside the profile (`motion[digest]`), never in the scene, and part of the revision.
+  Clips play only on rigs that are ready. Samples whose digest, fps, frame count or numbers do not match are refused
+  when the snapshot is built; clip ids the profile does not list are dropped.
 - A clip move plays at natural speed from its start: repeating if it loops, else holding the last pose until the move
   ends. No speed, trim or repeat fields. Walking legs and waving or reaching arms are solved on top of a clip.
   Holds follow the clip-driven hand.
 - Root travel inside a clip never moves the member: the pelvis keeps its rest horizontal position and the clip's height.
-- A clip without usable samples plays as if the move were absent and `check` reports `clip-unsupported`. Samples
-  count as missing when their `digest` differs from the profile's or their arrays do not match `frames`.
-  Non-finite samples are refused by the revision and treated as missing by the evaluator.
+- A clip the asset does not have plays as if the move were absent and `check` reports `clip-unsupported`.
 - While a clip drives the body (no walk), leg IK is off: feet follow the clip and are not pinned to the floor.
 - Export imports models with Blender's bind-pose guessing off, so bones rest at the node rest the rig is calibrated on.
 
 ## Checks
 
-- `check(input, evidence?)` returns `SceneIssue`s with `severity` and `confidence`:
-  `confirmed` (geometry proves it), `possible` (boxes suggest it) or `unverified` (needs render evidence: colours,
-  rendered text, visible fraction). Never report an unverified issue as a failure.
-- Issue ids are stable (`rule:shot:index`). A `fix` exists only where applying it cannot make things worse;
-  apply it with the issue's revision.
+- `check(snapshot, evidence?)` returns `{revision, issues}`, also when clean. Each issue has `severity` and
+  `confidence`: `confirmed` (geometry proves it), `possible` (boxes suggest it; a box alone never confirms) or
+  `unverified` (needs render evidence). Never report an unverified issue as a failure.
+- Evidence is `{revision, observations}`; each observation names member, shot, time and view. Evidence for another
+  revision throws. `continuityJson` refuses a report from another revision.
+- Every run uses a fresh evaluator context, samples at the frames and every event time, and blames a problem on the
+  shot that owns that sample (beat ownership from the evaluator, including the two sides of a boundary).
+  Requirements shorter than one frame are checked at their own times and warned about by shot.
+- Jumps compare full transforms on both sides of every instant (position and turn) and frame to frame; a held object
+  is judged at its holder's size. Repeats of one problem are merged into intervals or get distinct ids.
+- Issue ids are `rule:` plus URI-encoded parts, unique within a report. A `fix` is offered only if, after applying
+  it, the check no longer reports that issue and reports nothing new; apply it with the report's revision.
 - Passing-through uses oriented boxes (posed joint boxes for rigs), not meshes. Upright checks need `profile.up`.
 
 ## GLB input
 
-- `@stash/scene/glb` is pure and treats every file as hostile: GLB 2 only, one embedded buffer, no URIs, no Draco,
-  no sparse accessors, bounded counts and texture sizes, no SVG images, cycle-free nodes. It never throws on bad bytes.
+- `@stash/scene/glb` is pure and treats every file as hostile: GLB 2 only, one embedded buffer, no URIs, only listed
+  required extensions, no sparse accessors, bounded counts, offsets and texture sizes (from headers alone), no SVG
+  images, single-parent cycle-free nodes. It never throws on bad bytes; deep or looping structures are refused fast.
 - Rig detection matches names, then structure. Feet and hands are calibrated from the rest pose.
 
 ## Export (Node only)
 
 - `@stash/scene/export` runs one fixed Blender script with absolute tool paths from options or
-  `STASH_BLENDER_PATH` / `STASH_USDCHECKER_PATH`, a scrubbed environment, a private job folder, a timeout and
-  cancellation. No tool means `{status: "needs-blender"}`, not an error.
-- The package passes `usdchecker --arkit` and is read back: evaluator vs USDZ must agree to 0.1 mm.
-- Hidden members get scale 0.001 in the export only. Pictures are skipped and reported.
-- `card.json` and `beats.json` have no version field. `continuity.json` refuses issues from another revision.
+  `STASH_BLENDER_PATH` / `STASH_USDCHECKER_PATH`. No tool means `{status: "needs-blender"}`, not an error.
+- `planExport` checks every model's bytes against the requested digest, the profile and sha256 before Blender starts:
+  `asset-mismatch`, `missing-model` and `empty` are failures, never a partial "ok".
+- Results: `ok` (complete and `usdchecker --arkit` passed), `incomplete` (members left out on purpose, listed in
+  `omitted`: empty members and pictures), `unvalidated` (no validator), `invalid` (validator failed), or `failed` with
+  a `reason` (`timeout`, `cancelled`, `error`, `asset-mismatch`, `missing-model`, `empty`). A package missing any
+  planned member, or with no bytes, is `failed: empty`.
+- Isolation, honestly: Blender runs in its own process group (killed as a group on timeout, cancel and exit), with
+  a scrubbed environment (home and temp inside the job folder), `--factory-startup --disable-autoexec
+  --offline-mode`, in a private (0700) job folder removed afterwards. Scene text and file names reach the tool only
+  inside `data.json`, never on the command line or in the script. It is not a container: Blender can still read
+  files the user can read and could reach the network if its own offline mode were bypassed.
+- The package is read back: evaluator vs USDZ must agree to 0.1 mm. Hidden members get scale 0.001 in the export only.
+- `card.json` layers name their file in `file`, with only the player's fields (`PLAYER_LAYER_FIELDS`). `beats.json`
+  `layers` are the names of the layers that play or appear in that beat. Neither has a version field. Export stays at
+  24 fps; events shorter than one frame are warned about by `check`.
 
 ## Tests
 
-- `pnpm --filter @stash/scene test`. The Blender proof skips with a stated reason when the tools are absent;
-  run it wherever Blender is installed. Core and `glb` sources may import only each other and `zod` (`purity.test.ts`).
+- `pnpm --filter @stash/scene test`. The Blender proofs (`export.proof.test.ts` and the clip export in
+  `clip.test.ts`) skip with a stated reason when the tools are absent; run them wherever Blender is installed.
+  `export.safety.test.ts` uses a fake Blender script and runs everywhere with `/bin/sh`.
+  Core and `glb` sources may import only each other and `zod` (`purity.test.ts`).
