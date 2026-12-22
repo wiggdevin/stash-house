@@ -301,7 +301,7 @@ describe.skipIf(!CHROME)("gallery view: preview limits", () => {
     await waitFor(async () => (await log(h)).some((m) => m.method === "ui/notifications/initialized"), "initialized");
     await notify(h, "ui/notifications/tool-result", { content: [], structuredContent: gallery([item("a")], { nextCursor: null }) });
     await waitFor(async () => ((await text(h, "main p.note")) ?? "").includes("used up"), "used-up note");
-    const local = await h.view().evaluate((iso) => new Date(iso).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" }), at);
+    const local = await h.page.evaluate((iso: string) => new Date(iso).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" }), at);
     expect(await text(h, "main p.note")).toBe(`Today\u2019s image previews are used up. They come back ${local}.`);
   }, 60_000);
 });
