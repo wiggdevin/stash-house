@@ -1,5 +1,6 @@
 // A compact fingerprint of baked motion that survives floating-point noise: per member and field, the count, sum,
-// position-weighted sum, sum of squares, minimum and maximum of every number, and run lengths for flags and labels.
+// position-weighted sum (a weight rising steadily over the whole list, so it never repeats and two swapped values
+// always count), sum of squares, minimum and maximum of every number, and run lengths for flags and labels.
 // Compared with a relative tolerance (closeSums), unlike an exact hash of rounded numbers.
 import type { Baked } from "../../src/evaluate.ts";
 
@@ -7,7 +8,7 @@ export type Sums = [count: number, sum: number, weighted: number, squares: numbe
 
 export function sums(v: readonly number[]): Sums {
   let s = 0, w = 0, q = 0, lo = Infinity, hi = -Infinity;
-  v.forEach((x, i) => { s += x; w += x * (1 + (i % 101) / 101); q += x * x; lo = Math.min(lo, x); hi = Math.max(hi, x); });
+  v.forEach((x, i) => { s += x; w += x * (1 + i / v.length); q += x * x; lo = Math.min(lo, x); hi = Math.max(hi, x); });
   return [v.length, s, w, q, v.length ? lo : 0, v.length ? hi : 0];
 }
 

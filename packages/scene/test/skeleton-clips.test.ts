@@ -409,4 +409,15 @@ describe("calibrated figures are unchanged", () => {
     const moved = { ...b, members: { ...b.members, fig: { ...fig, jointLocal: fig.jointLocal!.map((f, k) => (k === 30 ? f.map((p, j) => (j === 5 ? { ...p, rotation: swing(0.01) } : p)) : f)) } } };
     expect(sumsDiffer(motionSums(moved), FIGURE_MOTION_BASELINE.clip).length).toBeGreaterThan(0);
   });
+
+  it("notices two frames of one joint swapped, however far apart they are", () => {
+    // Frames 0 and 101 sit a multiple of 101 numbers apart for any joint count, which a weight repeating every 101
+    // values could not tell apart.
+    const b = bake(clipScene().input);
+    const fig = b.members.fig!;
+    const at = (k: number) => fig.jointLocal![k]![16]!.rotation;
+    expect(qangle(at(0), at(101)) * (180 / Math.PI)).toBeGreaterThan(10);
+    const swapped = { ...b, members: { ...b.members, fig: { ...fig, jointLocal: fig.jointLocal!.map((f, k) => (k === 0 || k === 101 ? f.map((p, j) => (j === 16 ? { ...p, rotation: at(k === 0 ? 101 : 0) } : p)) : f)) } } };
+    expect(sumsDiffer(motionSums(swapped), FIGURE_MOTION_BASELINE.clip).length).toBeGreaterThan(0);
+  });
 });
