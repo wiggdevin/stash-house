@@ -55,6 +55,12 @@ describe("pixel stage (ffmpeg)", () => {
     }
   });
 
+  it("reads a picture larger than a video frame may be, and refuses one past its own limit", async () => {
+    const big = await withTempFile(syntheticImage("E8552A", "1ABC9C", "5000x5000", "jpg"), async (f) => ({ r: await pixelStage(f), jpeg: await captionJpeg(f) }));
+    expect([big.r.width, big.r.height, big.jpeg.length > 100]).toEqual([5000, 5000, true]);
+    await expect(withTempFile(syntheticImage("E8552A", "1ABC9C", "8200x8200", "jpg"), (f) => pixelStage(f))).rejects.toBeInstanceOf(BadMediaError);
+  }, 30_000);
+
   it("refuses what is not a picture", async () => {
     await expect(withTempFile(new TextEncoder().encode("<svg xmlns='http://www.w3.org/2000/svg'/>"), (f) => pixelStage(f))).rejects.toBeInstanceOf(BadMediaError);
     await expect(withTempFile(new Uint8Array(4000).fill(7), (f) => pixelStage(f))).rejects.toBeInstanceOf(BadMediaError);

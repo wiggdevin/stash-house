@@ -4,15 +4,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveFfmpeg } from "@stash/maker/clip";
 import { UPLOAD_MAX_BYTES } from "@stash/schema";
-import { VIEW_VIDEO_MAX_PIXELS } from "@/agent-server/motion-samples";
 import { dhash, FRAME_SIDE, kmeansPalette, visualDescriptor } from "./vision";
 import type { PaletteEntry } from "./query";
 
 /**
- * Pixel stage: ffmpeg decodes one frame inside the same bounds as the motion sampler (pixel cap, file protocol only,
- * two threads, 15 s, SIGKILL, bare PATH), plus the still-image demuxers. Anything else is refused as bad input.
+ * Pixel stage: ffmpeg decodes one frame inside bounds like the motion sampler's (pixel cap, file protocol only, two
+ * threads, 15 s, SIGKILL, bare PATH), plus the still-image demuxers. Anything else is refused as bad input.
  */
 export const INSIGHT_FORMAT_WHITELIST = "png_pipe,jpeg_pipe,webp_pipe,gif,mov,mp4,m4a,3gp,3g2,mj2,matroska,webm";
+/** One frame is decoded at a time, so this is higher than the sampler's cap: a phone photo or a long page capture fits. */
+export const INSIGHT_MAX_PIXELS = 64_000_000;
 export const CAPTION_SIDE = 512;
 const TIMEOUT_MS = 15_000;
 
@@ -35,18 +36,18 @@ function run(bin: string, args: string[], signal: AbortSignal | undefined, maxBu
       (err, stdout) => (err ? reject(err) : resolve(stdout)));
   });
 }
-const BOUNDS = ["-hide_banner", "-loglevel", "error", "-nostdin", "-threads", "2", "-filter_threads", "1", "-protocol_whitelist", "file", "-format_whitelist", INSIGHT_FORMAT_WHITELIST, "-max_pixels", String(VIEW_VIDEO_MAX_PIXELS)];
+const BOUNDS = ["-hide_banner", "-loglevel", "error", "-nostdin", "-threads", "2", "-filter_threads", "1", "-protocol_whitelist", "file", "-format_whitelist", INSIGHT_FORMAT_WHITELIST, "-max_pixels", String(INSIGHT_MAX_PIXELS)];
 
 /**
  * How to open this file. ffmpeg scores a file called .jpg higher as "image2" (its numbered-sequence reader, which is
  * not allowed here) than as a JPEG, so a JPEG is told by its first bytes and read as one. Every other allowed type is
- * recognised by content. `boxed` marks the MP4 family, AVIF included, where one picture can be spread over streams.
+ * recognised by content. `heif` marks AVIF and its relatives, where one picture can be spread over streams.
  */
-async function sniff(file: string): Promise<{ demuxer: string[]; boxed: boolean }> {
-  const head = Buffer.alloc(8), fd = await open(file, "r");
-  try { await fd.read(head, 0, 8, 0); } finally { await fd.close(); }
+async function sniff(file: string): Promise<{ demuxer: string[]; heif: boolean }> {
+  const head = Buffer.alloc(12), fd = await open(file, "r");
+  try { await fd.read(head, 0, 12, 0); } finally { await fd.close(); }
   const jpeg = head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff;
-  return { demuxer: jpeg ? ["-f", "jpeg_pipe"] : [], boxed: head.toString("latin1", 4, 8) === "ftyp" };
+  return { demuxer: jpeg ? ["-f", "jpeg_pipe"] : [], heif: /^ftyp(avi[fs]|mi[af]1|msf1|he[iv][cfsx])/.test(head.toString("latin1", 4, 12)) };
 }
 
 type Size = { width?: number; height?: number };
@@ -60,15 +61,15 @@ interface Layout { width: number; height: number; demuxer: string[]; group: numb
  * stream alone would be one corner of a tiled picture. A tiled picture with transparency lists its colour grid first.
  */
 async function layout(file: string, signal?: AbortSignal): Promise<Layout> {
-  const { ffprobe } = tools(), { demuxer, boxed } = await sniff(file);
-  const entries = "stream=width,height" + (boxed ? ":stream_group=index,type:stream_group_component=width,height" : "");
-  const out = await run(ffprobe, ["-v", "error", "-protocol_whitelist", "file", "-format_whitelist", INSIGHT_FORMAT_WHITELIST, "-max_pixels", String(VIEW_VIDEO_MAX_PIXELS),
+  const { ffprobe } = tools(), { demuxer, heif } = await sniff(file);
+  const entries = "stream=width,height" + (heif ? ":stream_group=index,type:stream_group_component=width,height" : "");
+  const out = await run(ffprobe, ["-v", "error", "-protocol_whitelist", "file", "-format_whitelist", INSIGHT_FORMAT_WHITELIST, "-max_pixels", String(INSIGHT_MAX_PIXELS),
     "-select_streams", "v", "-show_entries", entries, "-of", "json", ...demuxer, file], signal, 1024 * 1024);
   const probe = JSON.parse(out.toString("utf8")) as Probe, groups = probe.stream_groups ?? [];
   const grid = groups.find((g) => g.type === "Tile Grid"), alpha = groups.find((g) => g.type?.startsWith("Alpha"));
   const { width, height } = (grid ? grid.components?.[0] : probe.streams?.[0]) ?? {};
   // The decoder's own cap counts one tile at a time, so the assembled size is held to it here.
-  if (!width || !height || width * height > VIEW_VIDEO_MAX_PIXELS) throw new Error("no frame");
+  if (!width || !height || width * height > INSIGHT_MAX_PIXELS) throw new Error("no frame");
   return { width, height, demuxer, group: (grid ?? alpha)?.index ?? null };
 }
 
