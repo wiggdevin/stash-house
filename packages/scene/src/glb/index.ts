@@ -2,10 +2,10 @@
 // Everything is bounded before it is read: file size, JSON size, counts, buffer ranges, decoded texture pixels.
 import { ASSET_CAPS, clipFrameCount } from "../assets.ts";
 import { normNumber, sha256 } from "../hash.ts";
-import { add, cross, dist, dot, len, mdecompose, minvert, mmul, mfromTRS, mpoint, M_IDENTITY, qangle, qmul, qnorm, qrot, scale, slerp, sub, type Mat4 } from "../math.ts";
+import { cross, dist, dot, len, mdecompose, minvert, mmul, mfromTRS, mpoint, M_IDENTITY, qangle, qmul, qnorm, slerp, sub, type Mat4 } from "../math.ts";
 import { detectRig, globals, type SkeletonInput } from "../rig.ts";
 import { CLIP_LOOP_TOLERANCE, clipIsStill, clipLoops, skeletonFrame } from "../skeleton.ts";
-import type { AssetMotion, AssetProfile, ClipJoint, ClipSamples, Joint, Pose, Quat, RefusedClip, Vec3 } from "../types.ts";
+import type { AssetMotion, AssetProfile, ClipJoint, ClipSamples, Joint, Quat, RefusedClip, Vec3 } from "../types.ts";
 
 export type GlbLimits = {
   maxBytes: number;
@@ -875,6 +875,16 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
    * tolerance: a drift of any size could be a visible move under a large parent scale. The answer is kept per output
    * and rest value, and the numbers compared share the file's reading limit, so shared outputs cannot multiply the work.
    */
+  /** Does a scale channel keep the joint's rest size, within 1e-4 of it (exporters write float noise on every bone)? */
+  const keepsSize = (c: ChannelDef): boolean => {
+    const { vals, n, stride, at } = keysOf(c);
+    const s = mdecompose(local[c.node]!).s;
+    for (let k = 0; k < n; k++) {
+      const o = k * stride + at;
+      for (let i = 0; i < 3; i++) if (!(Math.abs(vals[o + i]! - s[i]!) <= 1e-4 * Math.abs(s[i]!))) return false;
+    }
+    return true;
+  };
   const holdsRest = (c: ChannelDef): boolean => {
     const { vals, n, stride, at, same, flat } = keysOf(c);
     if (!n) return true;
@@ -934,7 +944,7 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
     }
     // A joint's size cannot be played on a skeleton (a figure ignores scale keys, as before). Keys that hold the rest
     // size are harmless.
-    const sized = skeleton ? cd.channels.find((c) => jointOfNode.has(c.node) && c.path === "scale" && !holdsRest(c)) : undefined;
+    const sized = skeleton ? cd.channels.find((c) => jointOfNode.has(c.node) && c.path === "scale" && !keepsSize(c)) : undefined;
     if (moved) {
       const nm = isObj(nodes[moved.node]) && typeof (nodes[moved.node] as J).name === "string" ? String((nodes[moved.node] as J).name).slice(0, 60) : `node ${moved.node}`;
       notes.push(`clip "${cd.id}" moves "${nm}", which is not a joint of the figure; the stage cannot play that, so the clip was left out`);
