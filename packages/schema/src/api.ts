@@ -2,6 +2,7 @@ import { z } from "zod";
 import { ItemKindSchema, ReferenceTypeSchema, ItemSummarySchema, StashItemSchema } from "./kinds";
 import { BoardSchema, SaveSchema, SORT_METHODS } from "./library";
 import { itemId, nnInt, posInt, str, trimStr } from "./maker/shared";
+import { ImageQueryIdSchema, ItemInsightSchema, NearColorSchema } from "./insights";
 
 export const PAGE_SIZE_DEFAULT = 50;
 export const PAGE_SIZE_MAX = 200;
@@ -13,13 +14,17 @@ export const ListItemsQuerySchema = z.object({
   kinds: z.string().regex(/^[a-z-]+(,[a-z-]+){0,12}$/).optional(),
   sources: str(400).optional(), colors: z.string().regex(/^[0-9a-f]{6}(,[0-9a-f]{6}){0,4}$/i).optional(),
   similarTo: itemId.optional(), cursor: str(64).optional(),
+  /** Rank by perceptual closeness to one exact colour (OKLab); `colors` keeps its bucket meaning. */
+  nearColor: NearColorSchema.optional(),
+  /** Rank by likeness to an image someone searched with (an ephemeral handle; see insights.ts). */
+  imageQueryId: ImageQueryIdSchema.optional(),
   limit: z.coerce.number().int().positive().max(PAGE_SIZE_MAX).optional(),
 });
 export type ListItemsQuery = z.infer<typeof ListItemsQuerySchema>;
 
 export const ItemsPageSchema = z.object({ items: z.array(ItemSummarySchema), pageInfo: z.object({ nextCursor: z.string().nullable(), total: nnInt }) });
 export type ItemsPage = z.infer<typeof ItemsPageSchema>;
-export const ItemResponseSchema = z.object({ item: StashItemSchema });
+export const ItemResponseSchema = z.object({ item: StashItemSchema, insight: ItemInsightSchema.optional() });
 export const BoardsResponseSchema = z.object({ boards: z.array(BoardSchema) });
 
 const BoardTitleSchema = trimStr(200);
