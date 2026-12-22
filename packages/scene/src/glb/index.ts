@@ -334,6 +334,13 @@ export type ScaleFloor = {
   folds: number[];
   /** The rig's armature node in model space at rest (identity when it sits above the scene's roots): Blender's armature object. */
   enclosing: Mat4;
+  /**
+   * Those of `armature` that are not rig joints (nodes between joints, or between the armature and the root joint),
+   * outermost first. Blender keys each at the floor for good, and every bone below it carries that: `joint` is the rig
+   * joint it moves with (null above every joint, where it stays at rest), `rel` its rest in that joint's rest frame (in
+   * model space when `joint` is null), `grow` the factor the floor puts on its own axes, `below` the rig joints under it.
+   */
+  between: { node: number; joint: number | null; rel: Mat4; grow: Vec3; below: number[] }[];
 };
 /** Per rig joint, the most and the least it is ever scaled along any axis, rest included (absent: its rest scale). */
 export type JointSizes = readonly ({ most: number; least: number } | null)[];
@@ -353,7 +360,7 @@ type ProfileQuery = { pose?: readonly Mat4[]; minScale?: number; travel?: readon
  * scaled. Null when the file is refused.
  */
 export function scaleFloor(bytes: Uint8Array, min: number, travel: readonly number[], limits: Partial<GlbLimits> = {}, sizes?: JointSizes): ScaleFloor | null {
-  const out: ScaleFloor = { nodes: [], reach: 0, armature: [], folds: [], enclosing: [...M_IDENTITY] };
+  const out: ScaleFloor = { nodes: [], reach: 0, armature: [], folds: [], enclosing: [...M_IDENTITY], between: [] };
   try {
     profile(bytes, limitsOf(limits), { minScale: min, travel, sizes, out });
     return out;
@@ -676,6 +683,14 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
     out.armature = rigArma === null ? [] : out.nodes.filter((n) => boneSet.has(n) && armaOf(n) === rigArma);
     out.folds = folds;
     out.enclosing = rigArma === null || rigArma === -1 ? [...M_IDENTITY] : [...world[rigArma]!];
+    const depth = (n: number) => { let d = 0; for (let x = parent[n]; x !== null && x !== undefined; x = parent[x]) d++; return d; };
+    out.between = out.armature.filter((n) => !rigIndex.has(n)).sort((a, b) => depth(a) - depth(b)).map((n) => {
+      let joint: number | null = null;
+      for (let x = parent[n]; x !== null && x !== undefined; x = parent[x]) { const k = rigIndex.get(x); if (k !== undefined) { joint = k; break; } }
+      const restW = world[n]!, from = joint === null ? null : inverseOf(world[rigJoints[joint]!]!);
+      const below = rigJoints.flatMap((j, k) => { for (let x = parent[j]; x !== null && x !== undefined; x = parent[x]) if (x === n) return [k]; return []; });
+      return { node: n, joint, rel: from ? mmul(from, restW) : [...restW], grow: shrunk.get(n)!, below };
+    });
     // A joint a clip shrinks is full size most of the time, so "as the file has it plus as kept" would count its whole
     // length twice. For those the bound is on the difference instead (ta + tg * r): keeping a scale s at max(s, min)
     // moves a point r from the joint by at most min * r in the joint's parent's frame, which stretches it by at most G
@@ -984,13 +999,13 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
     return kept;
   };
   /**
-   * Does a size curve swing, between two of the stage's frames (`frames`, the clip's sample times), further than
-   * LOST_SWING_OF_SIZE of the joint's size (its rest or its largest key on that axis) past the frames either side,
-   * beyond both of them? "turn": at a cubic curve's exact turning point or at a cubic key, a swing the
-   * curve itself makes between frames (the clip is refused rather than played without it). "key": at a linear key that
-   * falls between frames, a peak as short as the file's own key spacing (the clip is kept, and a note says the stage
-   * does not show it: dropped, but never silently).
-   * Results are kept per sampler and frame grid.
+   * How a size curve fares between the stage's frames (`frames`, the clip's sample times), which the stage joins with
+   * straight lines. "turn": the curve swings further than LOST_SWING_OF_SIZE of the joint's size (its rest or its
+   * largest key on that axis) beyond both frames either side of it, at a cubic curve's exact turning point or at a
+   * cubic key: a swing no frame shows, so the clip is refused. "key": anywhere else the curve leaves the line the frames
+   * draw by more than that (a linear key between frames, or a cubic curve that rises or falls faster than the frames
+   * follow), judged at the exact extremes of the curve minus the line on every piece between neighbouring frames and
+   * keys: the clip is kept and a note says so (dropped, but never silently). Results are kept per sampler and frame grid.
    */
   const swingSeen = new Map<string, "turn" | "key" | null>(), flipSeen = new Map<string, boolean>();
   const lostSwing = (c: ChannelDef, frames: readonly number[]): "turn" | "key" | null => {
@@ -1001,24 +1016,47 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
     const cubic = interp === "CUBICSPLINE", stride = cubic ? 9 : 3, at = cubic ? 3 : 0;
     const ti = readOnce(c.sampler.input), vals = readOnce(c.sampler.output), n = Math.min(ti.length, Math.floor(vals.length / stride)), rest = mdecompose(local[c.node]!).s;
     const ref = [0, 1, 2].map((i) => { let r = Math.abs(rest[i]!); for (let k = 0; k < n; k++) r = Math.max(r, Math.abs(vals[k * stride + at + i]!)); return r; });
-    // How far the value at t reaches beyond both frames either side of it: a corner between them (a fast ramp that
-    // starts between frames) is drawn by those frames, only a peak or trough past both is lost.
-    const off = (t: number, v: number, i: number): boolean => {
-      if (!(t > frames[0]! && t < frames[frames.length - 1]!)) return false;
-      let lo = 0, hi = frames.length - 1;
+    const sampled = frames.map((t) => sampleChannel(ti, vals, 3, interp, t, false));
+    const last = frames.length - 1;
+    // The frame interval holding t (frames[lo] <= t < frames[lo + 1]), or -1 outside them.
+    const slot = (t: number): number => {
+      if (!(t >= frames[0]! && t < frames[last]!)) return -1;
+      let lo = 0, hi = last;
       while (hi - lo > 1) { const m = (lo + hi) >> 1; if (frames[m]! <= t) lo = m; else hi = m; }
-      if (t === frames[lo]!) return false;
-      const a = sampleChannel(ti, vals, 3, interp, frames[lo]!, false)[i]!, b = sampleChannel(ti, vals, 3, interp, frames[hi]!, false)[i]!;
-      return Math.max(Math.min(a, b) - v, v - Math.max(a, b)) > LOST_SWING_OF_SIZE * ref[i]!;
+      return lo;
     };
+    const line = (lo: number, t: number, i: number): number => {
+      const a = sampled[lo]![i]!, b = sampled[lo + 1]![i]!, span = frames[lo + 1]! - frames[lo]!;
+      return span > 0 ? a + ((b - a) * (t - frames[lo]!)) / span : a;
+    };
+    const beyond = (lo: number, v: number, i: number): boolean =>
+      Math.max(Math.min(sampled[lo]![i]!, sampled[lo + 1]![i]!) - v, v - Math.max(sampled[lo]![i]!, sampled[lo + 1]![i]!)) > LOST_SWING_OF_SIZE * ref[i]!;
+    const far = (lo: number, t: number, v: number, i: number): boolean => Math.abs(v - line(lo, t, i)) > LOST_SWING_OF_SIZE * ref[i]!;
     let lost: "turn" | "key" | null = null;
     scan: for (let k = 0; k < n; k++) for (let i = 0; i < 3; i++) {
-      // A cubic key out there is the curve's own swing, like a turning point; a linear one is the file's key spacing.
-      if (off(ti[k]!, vals[k * stride + at + i]!, i)) { if (cubic) { lost = "turn"; break scan; } lost = "key"; }
+      const tk = ti[k]!, vk = vals[k * stride + at + i]!, lo = slot(tk);
+      if (lo >= 0 && tk > frames[lo]!) {
+        if (cubic && beyond(lo, vk, i)) { lost = "turn"; break scan; }
+        if (far(lo, tk, vk, i)) lost = "key";
+      }
       if (!cubic || k + 1 >= n) continue;
-      const dt = ti[k + 1]! - ti[k]!;
-      for (const x of cubicTurns(vals[k * 9 + 3 + i]!, dt * vals[k * 9 + 6 + i]!, vals[(k + 1) * 9 + 3 + i]!, dt * vals[(k + 1) * 9 + i]!)) {
-        if (off(ti[k]! + x.f * dt, x.v, i)) { lost = "turn"; break scan; }
+      const t1 = ti[k + 1]!, dt = t1 - tk, p0 = vk, p1 = vals[(k + 1) * 9 + 3 + i]!, m0 = dt * vals[k * 9 + 6 + i]!, m1 = dt * vals[(k + 1) * 9 + i]!;
+      for (const x of cubicTurns(p0, m0, p1, m1)) {
+        const t = tk + x.f * dt, l = slot(t);
+        if (l >= 0 && beyond(l, x.v, i)) { lost = "turn"; break scan; }
+      }
+      if (lost) continue;
+      // The curve minus the line on each piece of this key interval between frames: a cubic (a line taken from a
+      // cubic is one), whose extremes are its own turning points, found exactly.
+      for (let l = Math.max(slot(tk), 0); l < last && frames[l]! < t1; l++) {
+        const u0 = Math.max(tk, frames[l]!), u1 = Math.min(t1, frames[l + 1]!);
+        if (!(u1 > u0)) continue;
+        const L0 = line(l, tk, i), s = line(l, t1, i) - L0;
+        for (const x of cubicTurns(p0 - L0, m0 - s, p1 - L0 - s, m1 - s)) {
+          const t = tk + x.f * dt;
+          if (t > u0 && t < u1 && Math.abs(x.v) > LOST_SWING_OF_SIZE * ref[i]!) { lost = "key"; break; }
+        }
+        if (lost) break;
       }
     }
     swingSeen.set(id, lost);
@@ -1221,7 +1259,7 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
         else if (judged?.still) leftOut(`clip "${cd.id}" holds one pose and never moves`, "it holds one pose for its whole length, so it never changes the pose");
         else {
           budget -= frames * jointIdx.length;
-          if (shortKey) buf.notes.push(`clip "${cd.id}" changes the size of a joint for less than a frame, at a key between the stage's frames, by more than ${LOST_SWING_OF_SIZE * 100}%; the stage plays the frames either side, so that swing is not shown`);
+          if (shortKey) buf.notes.push(`clip "${cd.id}" changes the size of a joint faster than the stage's frames follow: between two frames it is more than ${LOST_SWING_OF_SIZE * 100}% off the file's curve, which the stage joins with a straight line`);
           buf.sampled.push({ id: cd.id, fps: CLIP_FPS, frames, durationS, loops, joints });
           usable = true;
         }

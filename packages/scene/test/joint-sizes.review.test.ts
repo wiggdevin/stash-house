@@ -91,6 +91,47 @@ describe("review 1: a scaled node between joints, and the floor", () => {
   });
 });
 
+describe("audit: a node between joints that Blender keeps at the floor for good", () => {
+  it("A. expects a bulb under a pivot scaled 0.0001 (position-only bind) at the pivot's floor, as Blender keys it, not at 0.0001", () => {
+    const PIVOTED: SkJoint[] = LAMP.map((j) => (j.name === "bulb" ? { ...j, via: { name: "pivot", pos: [0, 0.7, 0] } } : j));
+    const s = staged(makeLampGlb([SQUASH], { viaScale: { pivot: [1e-4, 1e-4, 1e-4] } }, PIVOTED), "squash", 1);
+    const plan = okPlan(planExport(s.input, s.bytes)), q = readbackQuery(plan), key = plan.keys.a!;
+    const between = plan.sized?.[key]?.between ?? [];
+    expect(between.map((b) => ({ grow: b.grow.map((x) => Math.round(x * 1e6) / 1e6), below: b.below }))).toEqual([{ grow: [5, 5, 5], below: [2] }]);
+    // The bulb's whole move from its bone at frame 0 (the stalk at full size): the floor's 0.0005, not the file's 0.0001.
+    const rb = expectedReadback(s.input, plan, q), fr = rb.members[key]!.frames, first = fr[Object.keys(fr)[0]!]!, bulbName = plan.data.members[0]!.kind === "model" ? plan.data.members[0]!.joints!.names[2]! : "";
+    const lin = first.joints[bulbName]!.slice(7);
+    expect(Math.hypot(lin[0]!, lin[3]!, lin[6]!)).toBeCloseTo(5e-4, 9);
+  });
+});
+
+describe("audit: read-back judges each joint's own axes, not only their lengths", () => {
+  // The bulb flattened to a needle along x (1 x 0.0006 x 0.0006), rolled 90 degrees about x at frame 6 only.
+  const ROLL: SkClip = { name: "roll", channels: [
+    { node: "bulb", path: "scale", times: [0, 1], values: [1, 6e-4, 6e-4, 1, 6e-4, 6e-4] },
+    { node: "bulb", path: "rotation", times: [0, 5 / 24, 6 / 24, 7 / 24, 1], values: [...I, ...I, ...qaxis([1, 0, 0], Math.PI / 2), ...I, ...I] },
+  ] };
+  it("B. finds a 90 degree roll missing from a flattened joint at frames 5 to 7, which its whole move and axis lengths both hide", () => {
+    const s = staged(makeLampGlb([ROLL]), "roll", 1);
+    const plan = okPlan(planExport(s.input, s.bytes)), q = readbackQuery(plan), key = plan.keys.a!;
+    const good = expectedReadback(s.input, plan, q);
+    expect(verifyReadback(s.input, plan, q, good)).toEqual([]);
+    // The package without the roll: frame 5's bulb (unrolled, otherwise the same) at frames 5 to 7.
+    const bulb = plan.data.members[0]!.kind === "model" ? plan.data.members[0]!.joints!.names[2]! : "", bad = structuredClone(good), fr = bad.members[key]!.frames;
+    for (const f of ["6", "7"]) fr[f]!.joints[bulb] = [...fr["5"]!.joints[bulb]!];
+    expect(verifyReadback(s.input, plan, q, bad).join(" | ")).toMatch(/a joint of a is turned \d+(\.\d+)? degrees off its own axes/);
+  });
+
+  it("B. fails, rather than skips, a joint whose parent the package collapses to nothing", () => {
+    const s = staged(makeLampGlb([SQUASH]), "squash", 1);
+    const plan = okPlan(planExport(s.input, s.bytes)), q = readbackQuery(plan), key = plan.keys.a!;
+    const bad = expectedReadback(s.input, plan, q), stalk = plan.data.members[0]!.kind === "model" ? plan.data.members[0]!.joints!.names[1]! : "";
+    const j = bad.members[key]!.frames["6"]!.joints[stalk]!;
+    for (let i = 7; i < 16; i++) j[i] = 0;
+    expect(verifyReadback(s.input, plan, q, bad).join(" | ")).toMatch(/sits under a parent the package shrinks to nothing/);
+  });
+});
+
 describe("review 1: cubic size curves are judged on their exact turning points", () => {
   const TURN: SkClip["channels"][number] = { node: "side", path: "rotation", times: [0, 1], values: [...I, ...qaxis([0, 0, 1], Math.PI / 4)] };
   const cubic = (times: number[], keys: { in: Vec3; v: Vec3; out: Vec3 }[]): SkClip["channels"][number] =>
@@ -113,15 +154,28 @@ describe("review 1: cubic size curves are judged on their exact turning points",
     // Frames fall at 12/24 = 0.5 and 13/24 = 0.5417: the spike to 3 at 0.52 is between them.
     const spike = inspect(lin("spike", [0, 0.51, 0.52, 0.53, 1], [1, 1, 3, 1, 1]));
     expect(spike.profile.clipIds).toContain("spike");
-    expect(spike.report.notes.join(" | ")).toMatch(/clip "spike" changes the size of a joint for less than a frame, at a key between the stage's frames/);
+    expect(spike.report.notes.join(" | ")).toMatch(/clip "spike" changes the size of a joint faster than the stage's frames follow/);
     // A steady grow keyed at 30 frames a second: every key lies on the line the frames draw.
     const grow = inspect(lin("grow30", Array.from({ length: 31 }, (_, k) => k / 30), Array.from({ length: 31 }, (_, k) => 1 + k / 30)));
     expect(grow.profile.clipIds).toContain("grow30");
-    expect(grow.report.notes.join(" | ")).not.toMatch(/less than a frame/);
-    // A fast shrink that starts between frames (a corner, not a peak): the frames either side show it, so no note.
+    expect(grow.report.notes.join(" | ")).not.toMatch(/faster than the stage's frames follow/);
+    // A fast shrink that starts between frames (a corner, not a peak): kept, but the line the frames draw cuts the
+    // corner by more than 5%, so a note says so.
     const corner = inspect(lin("corner", [0, 0.52, 0.6, 1], [1, 1, 0.2, 0.2]));
     expect(corner.profile.clipIds).toContain("corner");
-    expect(corner.report.notes.join(" | ")).not.toMatch(/less than a frame/);
+    expect(corner.report.notes.join(" | ")).toMatch(/clip "corner" changes the size of a joint faster than the stage's frames follow/);
+  });
+
+  it("C. says so when a cubic size curve that only rises leaves the line the frames draw (8% at a quarter frame in), without a turning point", () => {
+    const k = (v: number) => ({ in: [0, 0, 0] as Vec3, v: [v, v, v] as Vec3, out: [0, 0, 0] as Vec3 });
+    const rise: SkClip = { name: "rise", channels: [TURN, cubic([0, 0.25, 7 / 24, 1], [k(1), k(1), k(8), k(8)])] };
+    const r = inspect(rise);
+    expect(r.profile.clipIds).toContain("rise");
+    expect(r.report.notes.join(" | ")).toMatch(/clip "rise" changes the size of a joint faster than the stage's frames follow/);
+    // The file's curve a quarter frame after frame 6 is 2.09375; the frames draw 2.75 there.
+    const c = r.motion.clips.find((x) => x.id === "rise")!, bulb = c.joints.find((j) => j.scale)!;
+    const at6 = bulb.scale![6 * 3]!, at7 = bulb.scale![7 * 3]!;
+    expect(at6 + (at7 - at6) * 0.25).toBeCloseTo(2.75, 6);
   });
 
   it("2a. refuses a cubic size peak held at a key between two frames (zero tangents: no turning point inside a segment)", () => {

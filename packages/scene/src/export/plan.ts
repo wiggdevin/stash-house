@@ -94,9 +94,10 @@ export type ExportPlan = {
   /**
    * For each member whose joints change size, by export key: each rig joint's fold (the floor on a joint's size is
    * MIN_JOINT_SCALE times it, see SizeFloor) and the rig's armature in model space at rest (Blender's armature object,
-   * which the bones' rest is measured in). The readback expects exactly these.
+   * which the bones' rest is measured in), and the nodes between joints Blender keys at the floor for good, which every
+   * joint below them carries (see ScaleFloor.between). The readback expects exactly these.
    */
-  sized?: Record<string, { folds: number[]; enclosing: number[] }>;
+  sized?: Record<string, { folds: number[]; enclosing: number[]; between: { joint: number | null; rel: number[]; grow: number[]; below: number[] }[] }>;
   baked: Baked;
 };
 
@@ -282,7 +283,7 @@ export function planExport(input: Snapshot, assets: Readonly<Record<string, Uint
         if (rig.joints.some((j) => !(j.scale > 0))) return fail("error", `${m.name} changes the size of its joints, and one of them has no size at rest, which an AR file cannot carry. Give every joint a size in the model and check it again before exporting.`);
         const flooredNames = new Set(small!.armature.map((n) => rw.glb.nodeNames[n]!));
         const floor = { min: MIN_JOINT_SCALE, joints: new Set(rw.glb.jointNodes.flatMap((n, j) => (flooredNames.has(n) ? [j] : []))), fold: small!.folds };
-        sizedKeys[key] = { folds: [...small!.folds], enclosing: [...small!.enclosing] };
+        sizedKeys[key] = { folds: [...small!.folds], enclosing: [...small!.enclosing], between: small!.between.map((x) => ({ joint: x.joint, rel: [...x.rel], grow: [...x.grow], below: [...x.below] })) };
         out.joints = {
           minScale, names: rw.glb.jointNodes, restHeads,
           kept: b.jointLocal.map((locals) => jointMatrices(rig.joints, locals, undefined, floor).map((k) => rows(conj(k)))),
