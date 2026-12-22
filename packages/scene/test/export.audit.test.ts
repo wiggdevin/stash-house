@@ -1,0 +1,121 @@
+// Safety audit of the export path: what the readback is asked to open, how job outputs are read, the tool's
+// environment, the deadline and the messages. A fake Blender (a shell script) plays each case.
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
+import { exportStage, MAX_PACKAGE_BYTES, planExport, readBackUsdz, readbackQuery, resolveTools, type ReadbackQuery } from "../src/export/index.ts";
+import { cleanScene } from "./fixtures/clean.ts";
+import { fakeTools } from "./fixtures/fake-blender.ts";
+
+const { cleanup, fakeBlender, fakeChecker } = fakeTools();
+const scratch = mkdtempSync(join(tmpdir(), "stash-scene-audit-"));
+afterAll(() => { cleanup(); rmSync(scratch, { recursive: true, force: true }); });
+
+const base = cleanScene();
+const bytes = Object.fromEntries(Object.values(base.assets).map((a) => [a.profile.digest, a.bytes]));
+const plan = (() => { const p = planExport(base.input, bytes); if (!p.ok) throw new Error(p.message); return p.plan; })();
+const query = readbackQuery(plan);
+const run = (bin: string, extra: Record<string, unknown> = {}) =>
+  exportStage(base.input, bytes, { assetsTrusted: true, blenderPath: bin, usdcheckerPath: fakeChecker(0), timeoutMs: 20_000, ...extra });
+
+describe("the readback opens only the package it was given (1)", () => {
+  it("writes the query from its known fields with our own package path, whatever the caller adds", async () => {
+    const fake = fakeBlender("ok", base.input, bytes);
+    const sneaky = { ...query, usdz: "/etc/hosts", extra: 1 } as unknown as ReadbackQuery;
+    const r = await readBackUsdz(new Uint8Array([1, 2, 3]), sneaky, { assetsTrusted: true, blenderPath: fake.bin });
+    expect(r.ok).toBe(true);
+    const written = JSON.parse(fake.read("query")) as Record<string, unknown>;
+    expect(Object.keys(written).sort()).toEqual(["frames", "members", "shapeFrames", "usdz"]);
+    expect(String(written.usdz)).toMatch(/\/stash-stage-[^/]+\/stage\.usdz$/);
+  });
+
+  it("refuses a query or package out of bounds before Blender runs", async () => {
+    const bad: [string, unknown][] = [
+      ["too many frames", { ...query, frames: Array.from({ length: 5000 }, (_, i) => i) }],
+      ["a frame that is not a whole number", { ...query, frames: [0.5] }],
+      ["a negative frame", { ...query, frames: [-1] }],
+      ["too many shape frames", { ...query, shapeFrames: Array.from({ length: 100 }, (_, i) => i) }],
+      ["a member key that is not ours", { ...query, members: { "../x": [] } }],
+      ["too many members", { ...query, members: Object.fromEntries(Array.from({ length: 500 }, (_, i) => [`member_${i}`, []])) }],
+      ["too many joint names", { ...query, members: { member_0: Array.from({ length: 5000 }, (_, i) => `j${i}`) } }],
+      ["a joint name far too long", { ...query, members: { member_0: ["x".repeat(5000)] } }],
+      ["not a query", "frames"],
+    ];
+    for (const [what, q] of bad) {
+      const fake = fakeBlender("ok", base.input, bytes);
+      const r = await readBackUsdz(new Uint8Array([1]), q as ReadbackQuery, { assetsTrusted: true, blenderPath: fake.bin });
+      expect(r, what).toMatchObject({ ok: false });
+      expect(existsSync(fake.rec), what).toBe(false);
+    }
+    const fake = fakeBlender("ok", base.input, bytes);
+    const big = await readBackUsdz(new Uint8Array(MAX_PACKAGE_BYTES + 1), query, { assetsTrusted: true, blenderPath: fake.bin });
+    expect(big).toMatchObject({ ok: false, message: expect.stringMatching(/larger than/) });
+    expect(existsSync(fake.rec)).toBe(false);
+  });
+
+  it("hides the job folder in an unexpected failure, as the export does", async () => {
+    const fake = fakeBlender("ok", base.input, bytes, "huge");
+    const r = await readBackUsdz(new Uint8Array([1]), query, { assetsTrusted: true, blenderPath: fake.bin });
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.message).not.toMatch(/stash-stage-/);
+  });
+});
+
+describe("job outputs are read as plain files of bounded size (2)", () => {
+  it("refuses a package that is a link to another file", async () => {
+    expect(await run(fakeBlender("symlink-usdz", base.input, bytes).bin)).toMatchObject({ status: "failed", message: expect.stringMatching(/not a plain file/) });
+  });
+  it("refuses a package, report or readback too large to read, before reading it", async () => {
+    expect(await run(fakeBlender("huge-usdz", base.input, bytes).bin)).toMatchObject({ status: "failed", message: expect.stringMatching(/package .*larger than/) });
+    expect(await run(fakeBlender("huge-stats", base.input, bytes).bin)).toMatchObject({ status: "failed", message: expect.stringMatching(/report .*larger than/) });
+    expect(await run(fakeBlender("ok", base.input, bytes, "huge").bin)).toMatchObject({ status: "failed", reason: "readback", message: expect.stringMatching(/result .*larger than/) });
+  });
+});
+
+describe("the tool's environment (7)", () => {
+  it("points Blender's user folders at an empty folder it cannot write, sets PYTHONSAFEPATH, and still removes the job", async () => {
+    const fake = fakeBlender("ok", base.input, bytes);
+    expect((await run(fake.bin)).status).toBe("ok");
+    for (const f of ["vars-export_stage.py", "vars-readback_usd.py"]) {
+      const vars = Object.fromEntries(fake.read(f).trim().split("\n").map((l) => l.split("=") as [string, string]));
+      expect(vars.PYTHONSAFEPATH, f).toBe("1");
+      const user = vars.BLENDER_USER_CONFIG!;
+      expect(user, f).toMatch(/\/stash-stage-[^/]+\/[^/]+$/);
+      for (const k of ["BLENDER_USER_EXTENSIONS", "BLENDER_USER_RESOURCES", "BLENDER_USER_SCRIPTS"]) expect(vars[k], `${f} ${k}`).toBe(user);
+    }
+    expect(existsSync(join(fake.rec, "user-writable"))).toBe(false);
+    expect(existsSync(fake.read("cwd").trim())).toBe(false);
+  });
+});
+
+describe("messages (9)", () => {
+  it("hides the job folder by its real path and keeps a script's error line short", async () => {
+    const r = await run(fakeBlender("long-error", base.input, bytes).bin);
+    expect(r.status).toBe("failed");
+    if (r.status !== "failed") return;
+    expect(r.message).toMatch(/^cannot open <job>\/inside\.glb/);
+    expect(r.message).not.toMatch(/private|stash-stage-/);
+    expect(r.message.length).toBeLessThanOrEqual(300);
+  });
+});
+
+describe("time limits and tools (10)", () => {
+  it("refuses a time limit that is not a finite positive number of a sensible size, before Blender runs", async () => {
+    for (const t of [Number.NaN, 0, -5, Number.POSITIVE_INFINITY, 1e12]) {
+      const fake = fakeBlender("ok", base.input, bytes);
+      expect(await run(fake.bin, { timeoutMs: t }), String(t)).toMatchObject({ status: "failed", reason: "error", message: expect.stringMatching(/time limit/) });
+      expect(existsSync(fake.rec), String(t)).toBe(false);
+      expect(await readBackUsdz(new Uint8Array([1]), query, { assetsTrusted: true, blenderPath: fake.bin, timeoutMs: t }), String(t)).toMatchObject({ ok: false, message: expect.stringMatching(/time limit/) });
+    }
+  });
+  it("holds every step to one deadline: the readback gets what is left, not a time of its own", async () => {
+    const r = await run(fakeBlender("slow", base.input, bytes, "slow").bin, { timeoutMs: 2000 });
+    expect(r).toMatchObject({ status: "failed", reason: "timeout" });
+  }, 20_000);
+  it("takes only a regular executable file as a tool", () => {
+    expect(resolveTools({ blenderPath: scratch }, {}).blender).toBeNull();
+    expect(resolveTools({}, { STASH_BLENDER_PATH: "/bin/sh" }).blender).toBe("/bin/sh");
+    expect(readFileSync("/bin/sh").length).toBeGreaterThan(0);
+  });
+});

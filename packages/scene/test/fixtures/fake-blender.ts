@@ -8,9 +8,11 @@ import { join } from "node:path";
 import { expectedReadback, planExport, readbackQuery, type Readback } from "../../src/export/index.ts";
 import type { Snapshot } from "../../src/types.ts";
 
-export type Outcome = "ok" | "fail" | "hang" | "no-output" | "missing-member" | "empty-usdz" | "bad-stats" | "null-stats" | "no-text-width";
+export type Outcome = "ok" | "fail" | "hang" | "no-output" | "missing-member" | "empty-usdz" | "bad-stats" | "null-stats" | "no-text-width"
+  /** Job outputs that are not what they should be: a link instead of a file, a file far too large, a long error. */
+  | "symlink-usdz" | "huge-usdz" | "huge-stats" | "long-error" | "slow";
 /** "fail": the reader exits with an error. "garbage": it writes something that is not a readback. */
-export type ReadbackPlay = "fail" | "garbage" | ((perfect: Readback) => unknown);
+export type ReadbackPlay = "fail" | "garbage" | "huge" | "slow" | ((perfect: Readback) => unknown);
 
 export function fakeTools() {
   const root = mkdtempSync(join(tmpdir(), "stash-scene-fake-"));
@@ -30,23 +32,36 @@ export function fakeTools() {
       : outcome === "null-stats" ? JSON.stringify({ blender: "fake 1.0", notes: [], members: Object.fromEntries(written.map((id) => [id, null])) })
       : JSON.stringify({ blender: "fake 1.0", notes: [], members: Object.fromEntries(written.map((id, i) => [id, { key: `member_${i}`, triangles: 12, joints: 0, textures: [], ...width(id) }])) });
     const stage = `printf '%s' '${stats}' > stats.json; printf 'PK-fake-usdz' > stage.usdz; exit 0`;
-    const play = { ok: stage, "missing-member": stage, "no-text-width": stage, "bad-stats": stage, "null-stats": stage, "empty-usdz": `printf '%s' '${stats}' > stats.json; : > stage.usdz; exit 0`, "no-output": "exit 0", fail: "echo 'STAGE-EXPORT-ERROR: the fake failed on purpose' >&2; exit 1", hang: "sleep 60" }[outcome];
+    const statsCmd = `printf '%s' '${stats}' > stats.json`;
+    const play = {
+      "symlink-usdz": `${statsCmd}; ln -s /etc/hosts stage.usdz; exit 0`,
+      // Sparse: as large as it says, without writing the bytes.
+      "huge-usdz": `${statsCmd}; dd if=/dev/zero of=stage.usdz bs=1 count=0 seek=600000000 2>/dev/null; exit 0`,
+      "huge-stats": `printf '{"blender":"fake 1.0","notes":["' > stats.json; head -c 2000000 /dev/zero | tr '\\0' 'x' >> stats.json; printf '"],"members":{}}' >> stats.json; printf 'PK-fake-usdz' > stage.usdz; exit 0`,
+      "long-error": `printf 'STAGE-EXPORT-ERROR: cannot open %s/inside.glb ' "$(pwd -P)" >&2; head -c 20000 /dev/zero | tr '\\0' 'y' >&2; echo >&2; exit 1`,
+      slow: `sleep 1.5; ${stage}`,
+      ok: stage, "missing-member": stage, "no-text-width": stage, "bad-stats": stage, "null-stats": stage, "empty-usdz": `printf '%s' '${stats}' > stats.json; : > stage.usdz; exit 0`, "no-output": "exit 0", fail: "echo 'STAGE-EXPORT-ERROR: the fake failed on purpose' >&2; exit 1", hang: "sleep 60" }[outcome];
     const rbFile = join(root, `readback-${n}.json`);
     let rbPlay = `echo 'STAGE-READBACK-ERROR: the fake reader failed on purpose' >&2; exit 3`;
-    if (readback !== "fail") {
+    if (readback === "huge") rbPlay = `dd if=/dev/zero of="$last" bs=1 count=0 seek=300000000 2>/dev/null; exit 0`;
+    else if (readback !== "fail") {
       const perfect = planned.ok ? expectedReadback(input, planned.plan, readbackQuery(planned.plan)) : null;
       writeFileSync(rbFile, readback === "garbage" ? '{"meta":{}}' : JSON.stringify(typeof readback === "function" && perfect ? readback(perfect) : perfect));
-      rbPlay = `cp '${rbFile}' "$last"; exit 0`;
+      rbPlay = `${readback === "slow" ? "sleep 1; " : ""}cp '${rbFile}' "$last"; exit 0`;
     }
     writeFileSync(bin, `#!/bin/sh
 REC='${rec}'
 mkdir -p "$REC"
 script=""; prev=""; last=""
-for a in "$@"; do if [ "$prev" = "--python" ]; then script="$a"; fi; prev="$a"; last="$a"; done
+pen=""
+for a in "$@"; do if [ "$prev" = "--python" ]; then script="$a"; fi; prev="$a"; pen="$last"; last="$a"; done
+printf 'BLENDER_USER_CONFIG=%s\nBLENDER_USER_EXTENSIONS=%s\nBLENDER_USER_RESOURCES=%s\nBLENDER_USER_SCRIPTS=%s\nPYTHONSAFEPATH=%s\n' "$BLENDER_USER_CONFIG" "$BLENDER_USER_EXTENSIONS" "$BLENDER_USER_RESOURCES" "$BLENDER_USER_SCRIPTS" "$PYTHONSAFEPATH" > "$REC/vars-$(basename "$script")"
+if touch "$BLENDER_USER_CONFIG/probe" 2>/dev/null; then echo yes > "$REC/user-writable"; fi
 case "$script" in
   *readback_usd.py)
     for a in "$@"; do printf '%s\\n' "$a"; done > "$REC/readback-argv"
     cat "$script" > "$REC/readback-script"
+    cp "$pen" "$REC/query" 2>/dev/null
     ${rbPlay}
     ;;
 esac
