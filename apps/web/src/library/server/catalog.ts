@@ -97,7 +97,8 @@ export class RankedCursorExpiredError extends Error {
   constructor() { super("These results have changed or expired; load them again from the first page."); }
 }
 interface RankedSnapshot { owner: string; query: string; ids: string[]; at: number; meta: unknown }
-const rankedSnapshots = new Map<string, RankedSnapshot>();
+// On globalThis, like the worker and model holders: route modules may be instantiated more than once per process.
+const rankedSnapshots: Map<string, RankedSnapshot> = ((globalThis as { [k: symbol]: unknown })[Symbol.for("stash.catalog.ranked")] ??= new Map()) as Map<string, RankedSnapshot>;
 const rankedOwner = (store: Store) => `${store.scope.workspaceId}\n${store.scope.userId}`;
 const rankedQuery = (q: ListItemsQuery, kind: string) => { const { cursor: _c, limit: _l, ...rest } = q; return `${kind}\n${JSON.stringify(Object.entries(rest).sort())}`; };
 /** A later page of ranked results, or null when `query.cursor` is no ranked cursor (a first page). */

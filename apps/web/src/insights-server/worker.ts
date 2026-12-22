@@ -31,6 +31,11 @@ const keyOf = (text: string) => createHash("sha256").update(text).digest("hex").
  */
 export const embedKeyOf = (text: string) => `${keyOf(embedModel()).slice(0, 12)}.${keyOf(text)}`;
 const modelPart = (key: string) => (key.includes(".") ? key.slice(0, key.indexOf(".")) : "");
+/**
+ * Another model made the stored embedding: drop it while re-embedding (vectors of two models are not comparable).
+ * A key from before keys named their model is re-embedded but kept meanwhile, so an upgrade never blanks search.
+ */
+const droppedModel = (want: string, had: string) => modelPart(had) !== "" && modelPart(want) !== modelPart(had);
 
 type Owned = { scope: string; item: StashItem };
 
@@ -59,7 +64,7 @@ export async function discoverInsights(db: DatabaseSync, opts: { catchUp?: boole
     if (!open && !db.isTransaction) { db.exec("BEGIN IMMEDIATE"); open = true; }
     return fn();
   };
-  const flush = () => { if (open) { open = false; db.exec("COMMIT"); } };
+  const flush = () => { if (open) { db.exec("COMMIT"); open = false; } }; // a failed commit is rolled back below
   const tick = async () => {
     if (performance.now() - sliceStart < DISCOVER_SLICE_MS) return;
     flush();
@@ -74,7 +79,7 @@ export async function discoverInsights(db: DatabaseSync, opts: { catchUp?: boole
     if (row.status === "ready" && row.caption && row.embedKey) {
       const want = embedKeyOf(documentText(embedTitle(item) ?? row.caption.title, row.caption.caption, row.caption.tags));
       const had = row.embedKey;
-      if (want !== had && write(() => requeueInsightEmbedding(db, scope, item.id, row.mediaKey, Date.now(), modelPart(want) !== modelPart(had)))) queued++;
+      if (want !== had && write(() => requeueInsightEmbedding(db, scope, item.id, row.mediaKey, Date.now(), droppedModel(want, had)))) queued++;
     }
   };
   try {

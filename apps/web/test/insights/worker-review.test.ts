@@ -92,6 +92,18 @@ describe("15: a different embedding model makes ready embeddings stale", () => {
   });
 });
 
+describe("15 on upgrade: an embedding key from before keys named their model", () => {
+  it("is re-embedded once, keeping its vector meanwhile so search never goes dark", async () => {
+    const x = await ready("(legacy key) Pinterest");
+    db().prepare("UPDATE item_insights SET embed_key=? WHERE workspace_id=? AND item_id=?").run("0123456789abcdef", scope.workspaceId, x.id);
+    await worker.discoverInsights(db());
+    const row = data.readInsightRow(db(), scope.workspaceId, x.id)!;
+    expect([row.status, row.embedding !== null]).toEqual(["partial", true]);
+    await worker.runInsightsPass({ db: db(), transport: fake.transport });
+    expect(data.readInsightRow(db(), scope.workspaceId, x.id)!.embedKey).toContain(".");
+  });
+});
+
 describe("14: an item whose last picture is removed loses its insight", () => {
   it("removes the row on the owner's edit and in discovery", async () => {
     const store = data.getStore(scope);

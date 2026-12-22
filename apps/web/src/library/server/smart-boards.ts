@@ -116,8 +116,10 @@ export function refreshSmartVector(store: Store, boardId: string): Promise<boole
  */
 export const SMART_RETRY_BASE_MS = 5_000, SMART_RETRY_MAX_MS = 10 * 60_000;
 interface Wanted { store: Store; boardId: string; ruleJson: string; attempts: number; at: number }
-const wanted = new Map<string, Wanted>();
-let drainTimer: ReturnType<typeof setTimeout> | null = null, draining = false;
+// On globalThis, like the worker and model holders: one queue per process however often this module is loaded.
+const queue = ((globalThis as { [k: symbol]: unknown })[Symbol.for("stash.smart.vector-queue")] ??= { wanted: new Map(), timer: null, draining: false }) as
+  { wanted: Map<string, Wanted>; timer: ReturnType<typeof setTimeout> | null; draining: boolean };
+const wanted = queue.wanted;
 export function wantSmartVector(store: Store, boardId: string, ruleJson: string): void {
   const key = `${store.scope.workspaceId}\n${boardId}`, had = wanted.get(key);
   if (had && had.ruleJson === ruleJson && had.store === store) return;
@@ -125,14 +127,14 @@ export function wantSmartVector(store: Store, boardId: string, ruleJson: string)
   scheduleDrain();
 }
 function scheduleDrain(): void {
-  if (draining || !wanted.size) return;
-  if (drainTimer) clearTimeout(drainTimer);
+  if (queue.draining || !wanted.size) return;
+  if (queue.timer) clearTimeout(queue.timer);
   const next = Math.min(...[...wanted.values()].map((w) => w.at));
-  drainTimer = setTimeout(() => { drainTimer = null; void drain(); }, Math.max(0, next - Date.now()));
-  drainTimer.unref?.();
+  queue.timer = setTimeout(() => { queue.timer = null; void drain(); }, Math.max(0, next - Date.now()));
+  queue.timer.unref?.();
 }
 async function drain(): Promise<void> {
-  draining = true;
+  queue.draining = true;
   try {
     for (const [key, w] of [...wanted]) {
       if (w.at > Date.now()) continue;
@@ -145,7 +147,7 @@ async function drain(): Promise<void> {
       }
     }
   } finally {
-    draining = false;
+    queue.draining = false;
     scheduleDrain();
   }
 }

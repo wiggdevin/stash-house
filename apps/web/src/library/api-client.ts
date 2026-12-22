@@ -14,7 +14,7 @@ export async function call<T>(url: string, schema: z.ZodType<T>, init?: RequestI
   const res = await fetch(url, { ...init, headers: { "content-type": "application/json", ...init?.headers } });
   const body: unknown = await res.json().catch(() => null);
   const field = (k: string) => (body && typeof body === "object" && k in body ? String((body as Record<string, unknown>)[k]) : null);
-  if (res.status === 202) throw new ApiPendingError(field("error") ?? "still working", Math.max(250, Number(res.headers.get("retry-after") ?? 1) * 1000 || 1000), body);
+  if (res.status === 202 && field("code") === "pending") throw new ApiPendingError(field("error") ?? "still working", Math.max(250, Number(res.headers.get("retry-after") ?? 1) * 1000 || 1000), body);
   if (!res.ok) throw new ApiError(res.status, field("error") ?? res.statusText, field("code"), body);
   return schema.parse(body);
 }
