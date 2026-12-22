@@ -14,6 +14,7 @@ import type { Quat, Snapshot, Vec3 } from "../src/types.ts";
 import { build } from "./fixtures/build.ts";
 import { box, load, makeSkeletonGlb, stageOf, type SkClip, type SkJoint, type SkRest } from "./fixtures/animal.ts";
 import { LAMP, LAMP_BOXES, makeLampGlb, SPREAD, SQUASH } from "./fixtures/lamp.ts";
+import { makeFootBoxGlb, makeHighBoxGlb, makeStandingGlb } from "./fixtures/standing.ts";
 
 const I: Quat = [0, 0, 0, 1];
 const failure = (r: ReturnType<typeof planExport>) => (r.ok ? "" : r.message);
@@ -235,12 +236,17 @@ describe("review 1: read-back and the shapes it expects", () => {
     // The lone box at size zero (its joint at its middle, so the speck the floor leaves is within reach): a shape at its
     // joint, not a refusal.
     expect(posedBounds(one, [[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]], MIN_JOINT_SCALE, {}, undefined, [[MIN_JOINT_SCALE, 0, 0, 0, 0, MIN_JOINT_SCALE, 0, 0, 0, 0, MIN_JOINT_SCALE, 0, 0, 0, 0, 1]])).not.toBeNull();
-    // The same box standing on its joint (the joint at its foot): its shape at size zero is still worked out, but the
-    // floor's speck sits a measurable way off the point the stage draws, so the package is refused with a plain reason.
+    // The same box standing on its joint (the joint at its foot): the floor's speck reaches the box's height times the
+    // floor, within the allowance, so it exports and reads back.
     const foot = makeSkeletonGlb([{ name: "solo", parent: null, pos: [0, 0, 0] }], [box("solo", [-0.05, 0, -0.05], [0.05, 0.4, 0.05])], [SOLO], [0.6, 0.6, 0.6]);
     expect(posedBounds(foot, [[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]], MIN_JOINT_SCALE, {}, undefined, [[MIN_JOINT_SCALE, 0, 0, 0, 0, MIN_JOINT_SCALE, 0, 0, 0, 0, MIN_JOINT_SCALE, 0, 0, 0, 0, 1]])).not.toBeNull();
-    const u = staged(foot, "solo", 1);
-    expect(failure(planExport(u.input, u.bytes))).toMatchInlineSnapshot(`"a has a visible part on a joint scaled to almost nothing, and an AR file cannot carry that joint's motion. Apply the joint's scale in the model and check it again before exporting."`);
+    const u = staged(foot, "solo", 1), p3 = okPlan(planExport(u.input, u.bytes)), q3 = readbackQuery(p3);
+    expect(verifyReadback(u.input, p3, q3, expectedReadback(u.input, p3, q3))).toEqual([]);
+    // A box held high above the joint that sizes it: the speck the floor leaves lands well off the point the stage
+    // draws, so the package is refused with a plain reason.
+    const high = makeSkeletonGlb([{ name: "solo", parent: null, pos: [0, 0, 0] }], [box("solo", [-0.05, 1, -0.05], [0.05, 1.4, 0.05])], [SOLO], [0.6, 0.6, 0.6]);
+    const h = staged(high, "solo", 1);
+    expect(failure(planExport(h.input, h.bytes))).toMatchInlineSnapshot(`"a has a visible part on a joint scaled to almost nothing, and an AR file cannot carry that joint's motion. Apply the joint's scale in the model and check it again before exporting."`);
   });
 
   it("4. expects the same move from a lamp whose armature is in centimetres, or scaled 100, as from the plain lamp", () => {
@@ -255,6 +261,34 @@ describe("review 1: read-back and the shapes it expects", () => {
     const off = (a: number[][][], b: number[][][]) => Math.max(...a.flatMap((f, i) => f.flatMap((j, k) => j.map((x, c) => Math.abs(x - b[i]![k]![c]!)))));
     expect(off(cm, plain)).toBeLessThan(1e-6);
     expect(off(big, plain)).toBeLessThan(1e-6);
+  });
+});
+
+describe("audit: the floor charges only what it adds", () => {
+  const exports = (bytes: Uint8Array, clip: string) => {
+    const s = staged(bytes, clip, 1);
+    const r = planExport(s.input, s.bytes);
+    expect(failure(r)).toBe("");
+    const plan = okPlan(r), q = readbackQuery(plan);
+    expect(verifyReadback(s.input, plan, q, expectedReadback(s.input, plan, q))).toEqual([]);
+  };
+
+  it("D. exports a box on its foot that shrinks to just under the floor and back: only the sliver below the floor is charged", () => {
+    const bytes = makeFootBoxGlb();
+    expect(load(bytes).profile.clipIds).toContain("dip");
+    exports(bytes, "dip");
+    // Held high above its joint, the same dip is a 0.000001 sliver times 1.4 units; the whole floor would be 1.75 times
+    // the allowance, so this one fails if the floor is charged in full, however wide the allowance is set.
+    exports(makeHighBoxGlb(), "dip");
+  });
+
+  it("D. a whole figure that pops in from nothing, its root at its feet, plays and exports", () => {
+    const bytes = makeStandingGlb();
+    expect(load(bytes).profile.nativeHeight).toBeCloseTo(1.75, 5);
+    expect(load(bytes).profile.clipIds).toContain("pop");
+    const s = staged(bytes, "pop", 1), plan = okPlan(planExport(s.input, s.bytes));
+    expect(Math.min(...plan.baked.members["a"]!.jointLocal!.map((l) => Math.min(...(l[0]!.size ?? [1]))))).toBe(0);
+    exports(bytes, "pop");
   });
 });
 

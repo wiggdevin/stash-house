@@ -12,6 +12,7 @@ import { qaxis } from "../src/math.ts";
 import { box, load, makeSkeletonGlb, stageOf, type SkClip, type SkJoint, type SkRest } from "./fixtures/animal.ts";
 import { LAMP, makeLampGlb, SPREAD, SQUASH } from "./fixtures/lamp.ts";
 import { FREEZE } from "./fixtures/freeze.ts";
+import { makeFootBoxGlb, makeHighBoxGlb, makeStandingGlb } from "./fixtures/standing.ts";
 
 const KNOWN_BLENDER = ["/Applications/Blender.app/Contents/MacOS/Blender"];
 const KNOWN_USDCHECKER = ["/usr/bin/usdchecker"];
@@ -68,6 +69,11 @@ describe.skipIf(!tools.blender)("joint size review proof (Blender)", () => {
   it("A. a squashing lamp whose bulb hangs under a pivot scaled 0.0001 (below the floor, position-only bind) comes back with the pivot's floor carried down", async () => {
     const PIVOTED: SkJoint[] = LAMP.map((j) => (j.name === "bulb" ? { ...j, via: { name: "pivot", pos: [0, 0.7, 0] } } : j));
     expect(await roundTrip(makeLampGlb([SQUASH], { viaScale: { pivot: [1e-4, 1e-4, 1e-4] } }, PIVOTED), "squash")).toEqual([]);
+  }, 900_000);
+  it("D. a whole figure that grows from nothing about its feet, and a box on its foot that dips just under the floor, come back as the stage has them", async () => {
+    expect(await roundTrip(makeStandingGlb(), "pop")).toEqual([]);
+    expect(await roundTrip(makeFootBoxGlb(), "dip")).toEqual([]);
+    expect(await roundTrip(makeHighBoxGlb(), "dip")).toEqual([]);
   }, 900_000);
   it("5. a stalk sized to nothing at the middle shape frame, and a lone box that vanishes, come back shaped", async () => {
     const NAUGHT: SkClip = { name: "naught", channels: [{ node: "stalk", path: "scale", times: [0, 0.5, 1], values: [1, 1, 1, 0, 0, 0, 1, 1, 1] }] };

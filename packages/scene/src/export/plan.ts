@@ -17,8 +17,13 @@ export const HIDDEN_SCALE = 0.001;
  * 1e-10, and one such joint makes Blender's exporter drop the whole skeleton's motion.
  */
 export const MIN_JOINT_SCALE = 5e-4;
-/** A joint may be kept at MIN_JOINT_SCALE only if no drawn point can move further than this part of the model's height. */
-export const FLOOR_REACH_OF_HEIGHT = 5e-4;
+/**
+ * A joint may be kept at MIN_JOINT_SCALE only if no drawn point can move further than this part of the model's height:
+ * 0.08 mm on an 80 mm figure. A whole figure that grows from nothing about its feet keeps its root at the floor, and
+ * its bound adds up every bone from the feet to the top of the head (more than the height), so half of this is too
+ * little for the commonest size clip there is.
+ */
+export const FLOOR_REACH_OF_HEIGHT = 1e-3;
 
 /** Largest data file the Blender script reads (MAX_DATA_BYTES in export_stage.py; a test keeps the two equal). */
 export const MAX_DATA_BYTES = 96 * 1024 * 1024;
