@@ -151,10 +151,11 @@ Code is the source (`packages/scene/src`); this note holds the rules that code m
   default limits (checked at intake with larger ones) is `asset-mismatch` naming the limit. A clip move in a shot
   whose samples are missing or drive no joint of the rig is `missing-motion`: the evaluator keeps the rest pose for a
   preview, but a package would freeze the figure silently.
-- `planExport` refuses, with a plain sentence, before it builds any motion: a stage whose figure joints times frames
-  exceed 520,000 joint-frames (five figures of 70 joints for 60 s fit; the sentence gives the longest show that
-  would), models over 256 MB in total (each figure is a copy of its model), and motion data over 64 MB
-  (`MAX_DATA_BYTES`, the same number `export_stage.py` enforces). Options may lower these limits, never raise them.
+- `planExport` refuses three sizes with a plain sentence, all before Blender starts. Before any motion is built: a
+  stage whose figure joints times frames exceed 520,000 joint-frames (five figures of 70 joints for 60 s fit; the
+  sentence gives the longest show that would). While the export copies are written: models over 256 MB in total,
+  counted on the copies Blender reads (one per figure), so member order does not matter. After the motion is built
+  and written as text: motion data over 64 MB (`MAX_DATA_BYTES`, the same number `export_stage.py` enforces). Options may lower these limits, never raise them.
   The hash, the inspection and the scale floor run once per file however many members share it.
 - The rewrite Blender reads keeps only listed extensions (texture transform, mesh quantization and the PBR material
   extensions) and drops every `extras`. Lights (`KHR_lights_punctual`) and material variants are no longer carried
@@ -183,7 +184,8 @@ Code is the source (`packages/scene/src`); this note holds the rules that code m
   inside `data.json`, never on the command line or in the script. Blender's user folders (`BLENDER_USER_*`) point at
   an empty read-only folder inside the job, and Python runs with `PYTHONSAFEPATH=1`; cleanup still removes it all.
   A tool path must be a regular executable file. A timeout must be a finite number of milliseconds above 0 and at most an hour, and one
-  deadline covers the whole export (Blender, readback and validator together). Files a job writes (`stats.json`, the
+  deadline covers the whole export (planning, Blender, readback, comparison and validator together): a package
+  finished after the deadline is `failed: timeout`, and an export its caller cancelled is `failed: cancelled`. Files a job writes (`stats.json`, the
   package, the readback) are read through one helper: no links, a regular file, size checked on the open handle
   against fixed limits. Script errors are reported with the job folder shown as `<job>`, one line of at most 300
   characters. The readback query is built from known keys only, bounded, and checked before it is written.
@@ -209,7 +211,8 @@ Code is the source (`packages/scene/src`); this note holds the rules that code m
   up to the card's duration. A sound is listed in the beats its own times overlap. `cardJson` refuses (throws on) a
   sound that starts before 0 or at or after the show's end, ends before it starts, or ends after the show; sounds
   are never clipped. Export stays at 24 fps; events shorter than one frame are warned about by `check`.
-  Trigger image, model and sound file names must each be one plain name (letters, digits, `.`, `_`, `-`; no folders),
+  Trigger image, model and sound file names must each be one plain name (letters, digits, `.`, `_`, `-`; starting
+  with a letter, digit or `_`; at most 128 characters; no folders),
   and a volume must be a finite number from 0 to 1; anything else is refused.
 
 ## Running exports in a server

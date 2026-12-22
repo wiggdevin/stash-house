@@ -134,14 +134,19 @@ export async function exportStage(input: Snapshot, assets: Readonly<Record<strin
   const left = () => timeoutMs - (Date.now() - started);
   const tools = resolveTools(opts);
   if (!tools.blender) return { status: "needs-blender", message: "Export needs Blender on this computer. Set STASH_BLENDER_PATH to the Blender program." };
+  const cancelled: ExportResult = { status: "failed", reason: "cancelled", message: "Export was cancelled." };
+  // A caller that cancelled hears so, even when the time has run out as well.
+  const timedOut = (what: string): ExportResult => (opts.signal?.aborted ? cancelled : { status: "failed", reason: "timeout", message: `${what} took longer than the ${Math.round(timeoutMs / 1000)} s the export has and was stopped.` });
+  /** The result to stop with between steps, or null to go on: cancelled first, then out of time. */
+  const stopped = (what: string): ExportResult | null => (opts.signal?.aborted || left() <= 0 ? timedOut(what) : null);
+  if (opts.signal?.aborted) return cancelled;
   const budget = { ...DEFAULT_BUDGET, ...opts.budget };
   const planned = planExport(input, assets, { maxTexturePx: budget.texturePx });
   if (!planned.ok) return { status: "failed", reason: planned.reason, message: planned.message };
   const plan = planned.plan;
-  const timedOut = (what: string): ExportResult => ({ status: "failed", reason: "timeout", message: `${what} took longer than the ${Math.round(timeoutMs / 1000)} s the export has and was stopped.` });
   return withJob(async (dir): Promise<ExportResult> => {
     try { return await job(dir); } catch (e) {
-      if (opts.signal?.aborted) return { status: "failed", reason: "cancelled", message: "Export was cancelled." };
+      if (opts.signal?.aborted) return cancelled;
       return { status: "failed", reason: "error", message: `Export stopped on an unexpected problem: ${hide(e, dir)}` };
     }
   }, opts.keepDir);
@@ -152,9 +157,10 @@ export async function exportStage(input: Snapshot, assets: Readonly<Record<strin
     const scriptPath = join(dir, "export_stage.py");
     await writeFile(scriptPath, await readFile(script("export_stage.py")));
     const env = scrubbedEnv(dir);
-    if (left() <= 0) return timedOut("Planning the export");
+    const late = stopped("Planning the export");
+    if (late) return late;
     const r = await runProcess(tools.blender!, blenderArgs(scriptPath, join(dir, "data.json"), dir), { cwd: dir, env, timeoutMs: left(), signal: opts.signal });
-    if (r.cancelled) return { status: "failed", reason: "cancelled", message: "Export was cancelled." };
+    if (r.cancelled) return cancelled;
     if (r.timedOut) return timedOut("Export");
     if (r.code !== 0) {
       const err = r.stderr.split(/\r?\n/).find((l) => l.startsWith("STAGE-EXPORT-ERROR: "));
@@ -182,9 +188,8 @@ export async function exportStage(input: Snapshot, assets: Readonly<Record<strin
       return { status: "failed", reason: "empty", message: "The package came out empty or without every member; nothing was exported." };
     // Reopen what was written and hold it to the bake: members, geometry, bindings, units, timing and transforms.
     const query = readbackQuery(plan);
-    if (left() <= 0) return timedOut("Export");
-    const rb = await runReadback(tools.blender!, dir, query, { timeoutMs: left(), signal: opts.signal });
-    if (rb.state === "cancelled") return { status: "failed", reason: "cancelled", message: "Export was cancelled." };
+    const rb = await runReadback(tools.blender!, dir, query, { left, signal: opts.signal });
+    if (rb.state === "cancelled") return cancelled;
     if (rb.state === "timeout") return timedOut("Reading the package back");
     if (rb.state === "failed") return { status: "failed", reason: "readback", message: `The package could not be read back, so nothing was exported: ${rb.message}` };
     // Lettering is held to the width Blender set it at, so a report that leaves it out cannot pass.
@@ -193,12 +198,15 @@ export async function exportStage(input: Snapshot, assets: Readonly<Record<strin
     const textWidthM = Object.fromEntries(members.flatMap((m) => (m.textWidthM !== undefined ? [[m.id, m.textWidthM]] : [])));
     const problems = verifyReadback(input, plan, query, rb.raw, { textWidthM });
     if (problems.length) return { status: "failed", reason: "readback", message: `The package does not match the stage, so nothing was exported: ${problems.slice(0, 3).join("; ")}${problems.length > 3 ? ` (and ${problems.length - 3} more)` : ""}.` };
+    const lateCheck = stopped("Checking the package");
+    if (lateCheck) return lateCheck;
     let validation: Validation = { state: "unavailable", reason: "usdchecker is not installed, so the package was not validated for ARKit" };
     if (tools.usdchecker) {
-      if (left() <= 0) return timedOut("Reading the package back");
       const c = await runProcess(tools.usdchecker, ["--arkit", "stage.usdz"], { cwd: dir, env, timeoutMs: left(), signal: opts.signal });
-      if (c.cancelled) return { status: "failed", reason: "cancelled", message: "Export was cancelled." };
+      if (c.cancelled) return cancelled;
       if (c.timedOut) return timedOut("Validating the package");
+      const lateValidation = stopped("Validating the package");
+      if (lateValidation) return lateValidation;
       const output = lastLines(`${c.stdout}\n${c.stderr}`, dir, 12);
       validation = c.code === 0 ? { state: "passed", output } : { state: "failed", output };
     }
@@ -220,12 +228,16 @@ export async function exportStage(input: Snapshot, assets: Readonly<Record<strin
 type ReadbackRun = { state: "done"; raw: unknown } | { state: "failed"; message: string } | { state: "cancelled" } | { state: "timeout" };
 
 /** Run readback_usd.py on the job folder's stage.usdz; the raw out.json is returned unchecked. */
-async function runReadback(blender: string, dir: string, query: ReadbackQuery, o: { timeoutMs: number; signal?: AbortSignal }): Promise<ReadbackRun> {
+async function runReadback(blender: string, dir: string, query: ReadbackQuery, o: { left: () => number; signal?: AbortSignal }): Promise<ReadbackRun> {
   // Built from the known fields only: the package opened is always the job folder's own.
   await writeFile(join(dir, "query.json"), JSON.stringify({ usdz: join(dir, "stage.usdz"), frames: query.frames, shapeFrames: query.shapeFrames, members: query.members }));
   const scriptPath = join(dir, "readback_usd.py");
   await writeFile(scriptPath, await readFile(script("readback_usd.py")));
-  const r = await runProcess(blender, blenderArgs(scriptPath, join(dir, "query.json"), join(dir, "out.json")), { cwd: dir, env: scrubbedEnv(dir), timeoutMs: o.timeoutMs, signal: o.signal });
+  // Asked for only now, so the time spent writing the files above counts.
+  const timeoutMs = o.left();
+  if (o.signal?.aborted) return { state: "cancelled" };
+  if (timeoutMs <= 0) return { state: "timeout" };
+  const r = await runProcess(blender, blenderArgs(scriptPath, join(dir, "query.json"), join(dir, "out.json")), { cwd: dir, env: scrubbedEnv(dir), timeoutMs, signal: o.signal });
   if (r.cancelled) return { state: "cancelled" };
   if (r.timedOut) return { state: "timeout" };
   if (r.code !== 0) {
@@ -253,6 +265,7 @@ const QueryS = z.object({
  * package is parsed by Blender's USD, so like exportStage this takes only packages the owner made (assetsTrusted).
  */
 export async function readBackUsdz(usdz: Uint8Array, query: ReadbackQuery, opts: ToolOptions & { assetsTrusted: true; timeoutMs?: number; signal?: AbortSignal }): Promise<{ ok: true; readback: Readback } | { ok: false; message: string }> {
+  const started = Date.now();
   if (opts?.assetsTrusted !== true) return { ok: false, message: UNTRUSTED };
   const timeoutMs = timeLimit(opts.timeoutMs, 120_000);
   if (timeoutMs === null) return { ok: false, message: BAD_TIME };
@@ -265,7 +278,7 @@ export async function readBackUsdz(usdz: Uint8Array, query: ReadbackQuery, opts:
   return withJob(async (dir) => {
     try {
       await writeFile(join(dir, "stage.usdz"), usdz);
-      const r = await runReadback(tools.blender!, dir, q.data, { timeoutMs, signal: opts.signal });
+      const r = await runReadback(tools.blender!, dir, q.data, { left: () => timeoutMs - (Date.now() - started), signal: opts.signal });
       if (r.state !== "done") return { ok: false as const, message: r.state === "failed" ? r.message : `the readback was ${r.state === "timeout" ? "stopped after too long" : "cancelled"}` };
       const p = parseReadback(r.raw);
       return p.ok ? { ok: true as const, readback: p.readback } : { ok: false as const, message: p.message };

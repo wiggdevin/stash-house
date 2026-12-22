@@ -3,7 +3,7 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { ASSET_CAPS, checkMotion, checkProfile } from "../src/assets.ts";
 import { LIMITS, parseScene } from "../src/schema.ts";
 import { DEFAULT_GLB_LIMITS, inspectGlb, rewriteForExport } from "../src/glb/index.ts";
@@ -117,6 +117,21 @@ describe("time limits and tools (10)", () => {
     const r = await run(fakeBlender("slow", base.input, bytes, "slow").bin, { timeoutMs: 2000 });
     expect(r).toMatchObject({ status: "failed", reason: "timeout" });
   }, 20_000);
+  it("returns no package once the deadline has passed while the readback was compared, with or without a validator", async () => {
+    for (const usdcheckerPath of [undefined, fakeChecker(0)]) {
+      const fake = fakeBlender("ok", base.input, bytes), real = Date.now;
+      // The clock jumps past the deadline once the readback has started.
+      const clock = vi.spyOn(Date, "now").mockImplementation(() => real() + (existsSync(join(fake.rec, "vars-readback_usd.py")) ? 60_000 : 0));
+      try {
+        expect(await run(fake.bin, { usdcheckerPath })).toMatchObject({ status: "failed", reason: "timeout", message: expect.stringMatching(/^Checking the package took longer/) });
+      } finally { clock.mockRestore(); }
+    }
+  });
+  it("reports an export cancelled before it starts as cancelled, however little time it had, without running Blender", async () => {
+    const fake = fakeBlender("ok", base.input, bytes);
+    expect(await run(fake.bin, { signal: AbortSignal.abort(), timeoutMs: 1 })).toMatchObject({ status: "failed", reason: "cancelled" });
+    expect(existsSync(fake.rec)).toBe(false);
+  });
   it("takes only a regular executable file as a tool", () => {
     expect(resolveTools({ blenderPath: scratch }, {}).blender).toBeNull();
     expect(resolveTools({}, { STASH_BLENDER_PATH: "/bin/sh" }).blender).toBe("/bin/sh");
@@ -127,7 +142,7 @@ describe("time limits and tools (10)", () => {
 describe("card.json names only files beside it (8)", () => {
   const card = (o: Record<string, unknown>) => () => cardJson(base.input, { id: "c", title: "T", triggerImage: "front.jpg", ...o } as Parameters<typeof cardJson>[1]);
   it("refuses a file name that is not one plain segment", () => {
-    for (const f of ["../front.jpg", "/etc/hosts", "a/b.jpg", "..", ".hidden", "", "a\\b.jpg", "x".repeat(200), "sp ace.jpg"]) {
+    for (const f of ["../front.jpg", "/etc/hosts", "a/b.jpg", "..", ".hidden", "", "a\\b.jpg", "x".repeat(129), "-front.jpg", "sp ace.jpg"]) {
       expect(card({ triggerImage: f }), f).toThrow(/trigger image file name/);
       expect(card({ modelFile: f }), f).toThrow(/model file name/);
       expect(card({ audio: [{ file: f, loop: false }] }), f).toThrow(/sound file name/);

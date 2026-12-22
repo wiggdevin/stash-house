@@ -49,19 +49,19 @@ export type CardFileOptions = { id: Id; title: string; triggerImage: string; mod
  *  never cuts the final pose short. */
 export const exportedDuration = (totalS: number): number => (sampleTimes(totalS).length - 1) / FPS;
 
+/** A file named in card.json: one relative path segment, so a player never reads outside the card's folder. */
+export const SAFE_FILE_NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$/;
+
 /**
  * Throws when a sound would start outside the exported show (before 0 or at or after its end), end before it starts,
  * or end after the show ends. Sounds are refused rather than clipped: a sound in no beat, or one the player would cut,
  * would make the card and the beats disagree.
  */
-/** A file named in card.json: one relative path segment, so a player never reads outside the card's folder. */
-export const SAFE_FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
-
 export function cardJson(input: Snapshot, o: CardFileOptions): CardJson {
   const tl = timelineOf(input);
   const duration = exportedDuration(tl.totalS);
   const named = (what: string, f: unknown) => {
-    if (typeof f !== "string" || !SAFE_FILE_NAME.test(f) || /^\.+$/.test(f)) throw new Error(`the ${what} file name must be one plain name of letters, digits, dots, dashes and underscores, not ${JSON.stringify(String(f).slice(0, 80))}`);
+    if (typeof f !== "string" || !SAFE_FILE_NAME.test(f)) throw new Error(`the ${what} file name must be one plain name of at most 128 letters, digits, dots, dashes and underscores that starts with a letter, digit or underscore, not ${JSON.stringify(String(f).slice(0, 80))}`);
   };
   named("trigger image", o.triggerImage);
   if (o.modelFile !== undefined) named("model", o.modelFile);
