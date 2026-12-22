@@ -5,7 +5,7 @@
 // turned at rest; and a profile checked before sizes played.
 import { describe, expect, it } from "vitest";
 import { inspectGlb, posedBounds, scaleFloor } from "../src/glb/index.ts";
-import { expectedReadback, FLOOR_REACH_OF_HEIGHT, MIN_JOINT_SCALE, planExport, readbackQuery, verifyReadback, type ExportPlan } from "../src/export/index.ts";
+import { expectedReadback, MIN_JOINT_SCALE, planExport, readbackQuery, verifyReadback, type ExportPlan } from "../src/export/index.ts";
 import { evaluate, EVAL_PROFILE, skeletonOf, timelineOf } from "../src/evaluate.ts";
 import * as api from "../src/index.ts";
 import { dist, minvert, mmul, mpoint, qaxis, type Mat4 } from "../src/math.ts";
@@ -66,7 +66,7 @@ describe("review 1: a scaled node between joints, and the floor", () => {
     const plan = okPlan(planExport(s.input, s.bytes));
     // Brute force from the plan's kept matrices: the bulb is a speck where it vanishes (the floor on the bone Blender
     // keys, its own size), within what the floor may move; kept at the floor on its folded size it was 5% of its height.
-    expect(keptMove(s.input, plan)).toBeLessThanOrEqual(FLOOR_REACH_OF_HEIGHT * 0.9);
+    expect(keptMove(s.input, plan)).toBeLessThanOrEqual(4.5e-4); // a speck: under 0.9 of the 0.0005 reach this was written against
     const m = plan.data.members[0]!;
     if (m.kind !== "model" || !m.joints?.kept) throw new Error("not planned with sizes");
     // The bulb's own size at its smallest, out of the kept matrices: the stalk's inverse times the bulb, the pivot's 0.01 taken out.
@@ -81,7 +81,7 @@ describe("review 1: a scaled node between joints, and the floor", () => {
     const DWINDLE: SkClip = { name: "dwindle", channels: [{ node: "base", path: "scale", times: [0, 0.5, 1], values: [1, 1, 1, 0.02, 0.02, 0.02, 1, 1, 1] }] };
     const s = staged(makeLampGlb([DWINDLE], { armature: { scale: 0.01 }, exactBind: true }), "dwindle");
     const plan = okPlan(planExport(s.input, s.bytes));
-    expect(keptMove(s.input, plan)).toBeLessThanOrEqual(FLOOR_REACH_OF_HEIGHT * 0.9);
+    expect(keptMove(s.input, plan)).toBeLessThanOrEqual(4.5e-4); // a speck: under 0.9 of the 0.0005 reach this was written against
   });
 
   it("1. a bulb under the pivot that only halves plays and is kept exactly", () => {
