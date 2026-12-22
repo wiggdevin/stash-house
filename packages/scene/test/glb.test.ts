@@ -122,6 +122,46 @@ describe("refuses hostile or broken files with plain reasons", () => {
     refused(makeFigureGlb({ rest: "arms-out", naming: "generic", rollDeg: 0, color: [1, 1, 1] }), /joints|limit/, { maxJoints: 4 });
     refused(prop(), /triangles|limit/, { maxTriangles: 2 });
   });
+  it("one vertex buffer shared by many primitives (a mesh split by material) is counted and measured once", () => {
+    const whole = inspectGlb(prop());
+    if (!whole.ok) throw new Error(whole.errors.join("; "));
+    // The same faces, dealt out over six primitives that all point at the one vertex buffer.
+    const split = mutate((j) => {
+      const p = j.meshes[0].primitives[0], a = j.accessors[p.indices], each = a.count / 6;
+      const size = a.componentType === 5125 ? 4 : 2;
+      j.meshes[0].primitives = Array.from({ length: 6 }, (_, i) => {
+        j.accessors.push({ ...a, count: each, byteOffset: (a.byteOffset ?? 0) + i * each * size, min: undefined, max: undefined });
+        return { ...p, indices: j.accessors.length - 1 };
+      });
+    });
+    const r = inspectGlb(split, { maxVertices: whole.report.vertices });
+    if (!r.ok) throw new Error(r.errors.join("; "));
+    expect(r.report.vertices).toBe(whole.report.vertices);
+    expect(r.profile.triangles).toBe(whole.profile.triangles);
+    expect(r.profile.bounds).toEqual(whole.profile.bounds);
+  });
+  it("vertices no primitive draws do not stretch the model", () => {
+    // Only what is drawn is measured, which is also all that Blender imports.
+    const r = inspectGlb(mutate((j, bin) => {
+      const p = j.meshes[0].primitives[0], a = j.accessors[p.attributes.POSITION], v = j.bufferViews[a.bufferView];
+      const ia = j.accessors[p.indices], iv = j.bufferViews[ia.bufferView];
+      const out = bin.slice(), dv = new DataView(out.buffer);
+      const at = (v.byteOffset ?? 0) + (a.byteOffset ?? 0), ix = (iv.byteOffset ?? 0) + (ia.byteOffset ?? 0);
+      const spare = dv.getUint16(ix, true); // this vertex is moved far away and every face using it is pointed elsewhere
+      dv.setFloat32(at + spare * (v.byteStride ?? 12), 500, true);
+      delete a.min; delete a.max;
+      const other = dv.getUint16(ix + 2, true);
+      for (let k = 0; k < ia.count; k++) if (dv.getUint16(ix + k * 2, true) === spare) dv.setUint16(ix + k * 2, other, true);
+      return out;
+    }));
+    if (!r.ok) throw new Error(r.errors.join("; "));
+    expect(r.profile.bounds.max[0]).toBeLessThan(1);
+  });
+  it("many primitives over one buffer cannot multiply the work, whatever they draw", () => {
+    const many = (mode: number) => mutate((j) => { const p = j.meshes[0].primitives[0]; j.meshes[0].primitives = Array.from({ length: 500 }, () => ({ ...p, mode })); });
+    refused(many(4), /triangles/, { maxTriangles: 1000 });
+    for (const mode of [0, 1]) refused(many(mode), /draws more than/, { maxTriangles: 1000 });
+  });
   it("never throws on random bytes", () => {
     let seed = 7;
     const rnd = () => (seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31;

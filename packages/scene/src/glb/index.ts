@@ -350,8 +350,12 @@ function profile(bytes: Uint8Array, lim: GlbLimits): { profile: AssetProfile; re
   });
 
   // Meshes: geometry in the rest pose, triangles, joint weights.
-  let triangles = 0, vertices = 0;
+  // Primitives of one mesh often share one vertex buffer (a mesh split by material), so a buffer is charged once per
+  // node that draws it, and each vertex is measured once and only if a primitive uses it. Every primitive is still
+  // charged for its indices, whatever it draws, so sharing buffers cannot multiply the work.
+  let triangles = 0, vertices = 0, indexWork = 0;
   const pts: Vec3[] = [];
+  type VertexSet = { pos: Float64Array; J0: Float64Array | null; W0: Float64Array | null; seen: Uint8Array };
   const weighted = new Map<number, boolean[]>();
   nodes.forEach((nd, ni) => {
     const n = nd as J;
@@ -360,6 +364,7 @@ function profile(bytes: Uint8Array, lim: GlbLimits): { profile: AssetProfile; re
     if (!isObj(mesh)) refuse(`mesh ${String(n.mesh)} is malformed`);
     const skin = n.skin !== undefined ? skinData[n.skin as number]! : null;
     const jointMats = skin ? skin.joints.map((j, k) => mmul(world[j] ?? refuse("a joint is not part of the scene"), skin.ibm[k]!)) : null;
+    const sets = new Map<string, VertexSet>();
     for (const [pi, prim] of arr((mesh as J).primitives, "primitives").entries()) {
       if (!isObj(prim)) refuse(`mesh primitive ${pi} is malformed`);
       const attrs = (prim as J).attributes;
@@ -369,34 +374,45 @@ function profile(bytes: Uint8Array, lim: GlbLimits): { profile: AssetProfile; re
       if (pa === undefined) refuse("a mesh primitive has no positions");
       const acc = accessors[pa as number]!;
       if (acc.type !== "VEC3" || acc.componentType !== 5126) refuse("mesh positions must be plain floats (quantized meshes are not supported)");
-      vertices += acc.count;
-      if (vertices > lim.maxVertices) refuse(`the GLB has more than ${lim.maxVertices} vertices`);
-      const pos = read(pa as number);
       const mode = (prim as J).mode === undefined ? 4 : uint((prim as J).mode, "primitive mode");
-      let indexCount = acc.count;
+      let ia: number | null = null, indexCount = acc.count;
       if ((prim as J).indices !== undefined) {
-        const ia = idx((prim as J).indices, accessors.length, "mesh indices");
+        ia = idx((prim as J).indices, accessors.length, "mesh indices");
         const ac = accessors[ia]!;
         if (ac.type !== "SCALAR" || ![5121, 5123, 5125].includes(ac.componentType)) refuse("mesh indices have the wrong type");
-        const ix = read(ia);
-        for (let k = 0; k < ix.length; k++) if (ix[k]! >= acc.count) refuse("a mesh index points past its vertices");
-        indexCount = ix.length;
+        indexCount = ac.count;
       }
       triangles += mode === 4 ? Math.floor(indexCount / 3) : mode === 5 || mode === 6 ? Math.max(0, indexCount - 2) : 0;
       if (triangles > lim.maxTriangles) refuse(`the GLB has more than ${lim.maxTriangles} triangles`);
+      indexWork += indexCount;
+      if (indexWork > lim.maxTriangles * 3) refuse(`the GLB draws more than ${lim.maxTriangles * 3} points`);
       const ja = (attrs as J).JOINTS_0, wa = (attrs as J).WEIGHTS_0;
-      let J0: Float64Array | null = null, W0: Float64Array | null = null;
-      if (skin && ja !== undefined && wa !== undefined) {
-        if (accessors[ja as number]!.count !== acc.count || accessors[wa as number]!.count !== acc.count) refuse("joint weights do not match the vertices");
-        J0 = read(ja as number); W0 = read(wa as number);
-        const flags = weighted.get(n.skin as number) ?? skin.joints.map(() => false);
-        for (let k = 0; k < J0.length; k++) {
-          if (J0[k]! >= skin.joints.length) refuse("a vertex is weighted to a joint that does not exist");
-          if (W0[k]! > 0.01) flags[J0[k]!] = true;
+      const weightedPrim = !!skin && ja !== undefined && wa !== undefined;
+      const setKey = weightedPrim ? `${String(pa)}/${String(ja)}/${String(wa)}` : String(pa);
+      let set = sets.get(setKey);
+      if (!set) {
+        vertices += acc.count;
+        if (vertices > lim.maxVertices) refuse(`the GLB has more than ${lim.maxVertices} vertices`);
+        set = { pos: read(pa as number), J0: null, W0: null, seen: new Uint8Array(acc.count) };
+        if (skin && weightedPrim) {
+          if (accessors[ja as number]!.count !== acc.count || accessors[wa as number]!.count !== acc.count) refuse("joint weights do not match the vertices");
+          set.J0 = read(ja as number); set.W0 = read(wa as number);
+          const flags = weighted.get(n.skin as number) ?? skin.joints.map(() => false);
+          for (let k = 0; k < set.J0.length; k++) {
+            if (set.J0[k]! >= skin.joints.length) refuse("a vertex is weighted to a joint that does not exist");
+            if (set.W0[k]! > 0.01) flags[set.J0[k]!] = true;
+          }
+          weighted.set(n.skin as number, flags);
         }
-        weighted.set(n.skin as number, flags);
+        sets.set(setKey, set);
       }
-      for (let k = 0; k < acc.count; k++) {
+      const { pos, J0, W0, seen } = set;
+      const ix = ia === null ? null : read(ia);
+      for (let i = 0; i < indexCount; i++) {
+        const k = ix ? ix[i]! : i;
+        if (k >= acc.count) refuse("a mesh index points past its vertices");
+        if (seen[k]) continue;
+        seen[k] = 1;
         const v: Vec3 = [pos[k * 3]!, pos[k * 3 + 1]!, pos[k * 3 + 2]!];
         if (jointMats && J0 && W0) {
           let x = 0, y = 0, z = 0, wsum = 0;
