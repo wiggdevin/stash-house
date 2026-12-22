@@ -10,7 +10,7 @@ import { field, Panel, pill, primary } from "../Panel";
 import { useInvalidateLibrary } from "../queries";
 import { showToast } from "../Toast";
 
-const path = (id?: string) => appPath(id ? `/api/boards/${encodeURIComponent(id)}/smart` : "/api/boards/smart");
+const path = (id?: string) => id ? appPath(`/api/boards/${encodeURIComponent(id)}/smart`) : appPath("/api/boards/smart");
 const smart = (id: string) => ({ queryKey: ["smart", id], queryFn: ({ signal }: { signal: AbortSignal }) => call(path(id), SmartBoardResponseSchema, { signal }), retry: false });
 const failure = (e: unknown) => e instanceof ApiError && e.status === 403 ? "You don’t have permission to do that." : "Couldn’t update the board. Check your connection and try again.";
 export function searchRule(query: ItemsQuery) {
@@ -71,7 +71,7 @@ function Editor({ id, initial, close }: { id?: string; initial: SmartRule; close
       const r = SmartRuleSchema.parse(JSON.parse(key));
       const query = { q: r.q ?? r.semantic, kinds: r.kinds?.join(","), sources: r.sources?.join(","), type: r.type, nearColor: r.nearColor, limit: 6 };
       const words = await api.items(query, null, signal);
-      const more = r.semantic && !r.q && !r.nearColor ? await call(itemsUrl(query, null, "/api/search/semantic"), SemanticSearchResponseSchema, { signal }) : null;
+      const more = r.semantic && !r.q && !r.nearColor ? await call(itemsUrl(query, null, true), SemanticSearchResponseSchema, { signal }) : null;
       return { count: words.pageInfo.total + (more?.pageInfo.total ?? 0), items: [...words.items, ...(more?.items ?? [])].slice(0,6) };
     },
   });

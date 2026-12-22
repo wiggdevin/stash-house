@@ -51,7 +51,7 @@ export const remoteRouteDecisions: Record<string, string> = {
   "/export/frame-motion/[canvasId]/[nodeId]": "!GET", "/export/storyboard/[canvasId]/[makeId]": "!GET",
   "/makes/site/[makeId]/[rev]/[[...path]]": "GET HEAD", "/media/library/[...path]": "GET HEAD", "/media/store/[...path]": "GET HEAD",
   "/ingest/[...path]": "GET POST",
-  "/": "GET", "/b/[boardId]": "GET", "/boards": "GET", "/new": "GET", "/search": "GET", "/i/[itemId]": "GET",
+  "/": "GET", "/b/[boardId]": "GET", "/boards": "GET", "/inbox": "GET", "/new": "GET", "/search": "GET", "/i/[itemId]": "GET",
   "/canvas": "GET", "/canvas/[canvasId]": "GET", "/agent-log": "!GET", "/connect-agents": "!GET",
   "/connect-assistant": "!GET", "/connect-extension": "GET", "/makes/site/[makeId]": "GET",
 };

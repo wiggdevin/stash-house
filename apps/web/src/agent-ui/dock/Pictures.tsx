@@ -16,7 +16,7 @@ export function Picture({ file, className }: { file: File; className: string }) 
 export async function uploadPicture(file: File, chat: boolean, signal?: AbortSignal): Promise<string> {
   const body = new FormData();
   body.set("file", file);
-  const response = await fetch(appPath(chat ? "/api/agent/attachments" : "/api/image-queries"), { method: "POST", body, signal });
+  const response = await fetch(chat ? appPath("/api/agent/attachments") : appPath("/api/image-queries"), { method: "POST", body, signal });
   if (response.status === 413) throw Error("This picture is too large.");
   if ([401,403].includes(response.status)) throw Error("You don’t have access to add pictures.");
   if ([400,415,422].includes(response.status)) throw Error("Can’t read this picture. Try a JPEG or PNG.");
@@ -29,7 +29,7 @@ export async function uploadPicture(file: File, chat: boolean, signal?: AbortSig
 
 type Pending = { file: File; key: number; id?: string; error?: string };
 export type ChatPicture = { file: File; id: string };
-const discard = (id: string) => void fetch(appPath("/api/agent/attachments/" + encodeURIComponent(id)), { method: "DELETE" }).catch(() => {});
+const discard = (id: string) => void fetch(appPath(`/api/agent/attachments/${encodeURIComponent(id)}`), { method: "DELETE" }).catch(() => {});
 export type DraftInput = { text: string; files: File[]; canvasId?: string };
 export const askWith = (detail: DraftInput) => !window.dispatchEvent(new CustomEvent("stash:ask-draft", { detail, cancelable: true }));
 
@@ -72,18 +72,18 @@ export function PictureStrip({ pictures: p }: { pictures: Pictures }) {
     <div className="flex flex-wrap gap-2 empty:hidden" aria-live="polite">
       {p.entries.map(x => <div key={x.key} className="relative mb-1 size-14 overflow-hidden rounded-xl bg-gray-800">
         <Picture file={x.file} className="size-full object-cover" />
-        <button type="button" className="absolute top-0 right-0 grid size-11 place-items-start justify-items-end p-1" aria-label={`Remove ${x.file.name}`} onClick={() => p.remove(x)}><X aria-hidden className="size-5 rounded-full bg-gray-950 p-1" /></button>
+        <button type="button" data-testid={`agent-attachment-remove-${x.key}`} className="absolute top-0 right-0 grid size-11 place-items-start justify-items-end p-1" aria-label={`Remove ${x.file.name}`} onClick={() => p.remove(x)}><X aria-hidden className="size-5 rounded-full bg-gray-950 p-1" /></button>
         {!x.id && !x.error && <progress aria-label={`Uploading ${x.file.name}`} className="absolute inset-x-0 bottom-0 h-2 w-full" />}
       </div>)}
     </div>
-    {p.entries.map(x => x.error && <p role="alert" key={x.key} className="text-xs break-all">{x.file.name} · {x.error} <button type="button" className="min-h-11 underline" onClick={() => { p.remove(x); p.add([x.file]); }}>Retry</button></p>)}
+    {p.entries.map(x => x.error && <p role="alert" key={x.key} className="text-xs break-all">{x.file.name} · {x.error} <button type="button" data-testid={`agent-attachment-retry-${x.key}`} className="min-h-11 underline" onClick={() => { p.remove(x); p.add([x.file]); }}>Retry</button></p>)}
     {p.warning && <p role="alert" className="text-xs">{p.warning}</p>}
   </>;
 }
 export function Attach({ pictures }: { pictures: Pictures }) {
   const input = useRef<HTMLInputElement>(null);
   return <>
-    <input hidden type="file" accept="image/*" multiple ref={input} onChange={e => { pictures.add(Array.from(e.target.files ?? [])); e.target.value = ""; }} />
-    <button type="button" aria-label="Attach pictures" title="Attach up to four pictures" className="grid size-11 shrink-0 place-items-center rounded-full text-gray-300 hover:bg-gray-800 disabled:opacity-40" disabled={pictures.entries.length >= 4} onClick={() => input.current?.click()}><Paperclip aria-hidden className="size-4" /></button>
+    <input data-testid="agent-attachment-file" aria-label="Choose pictures" hidden type="file" accept="image/*" multiple ref={input} onChange={e => { pictures.add(Array.from(e.target.files ?? [])); e.target.value = ""; }} />
+    <button type="button" data-testid="agent-attach" aria-label="Attach pictures" title="Attach up to four pictures" className="grid size-11 shrink-0 place-items-center rounded-full text-gray-300 hover:bg-gray-800 disabled:opacity-40" disabled={pictures.entries.length >= 4} onClick={() => input.current?.click()}><Paperclip aria-hidden className="size-4" /></button>
   </>;
 }

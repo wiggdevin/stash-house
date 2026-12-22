@@ -10,7 +10,7 @@ import { pill } from "./Panel";
 export function RelatedMatches({ query }: { query: ItemsQuery }) {
   const result = useInfiniteQuery({
     queryKey: ["related-matches", query],
-    queryFn: ({ signal, pageParam }) => call(itemsUrl(query, pageParam, "/api/search/semantic"), SemanticSearchResponseSchema, { signal }),
+    queryFn: ({ signal, pageParam }) => call(itemsUrl(query, pageParam, true), SemanticSearchResponseSchema, { signal }),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: page => page.pageInfo.nextCursor,
     retry: false,

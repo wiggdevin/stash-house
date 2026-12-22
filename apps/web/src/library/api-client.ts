@@ -18,12 +18,13 @@ export interface ItemsQuery {
   nearColor?: string; imageQueryId?: string; tab?: string; kinds?: string; sources?: string; colors?: string; favorite?: "1"; similarTo?: string;
 }
 
-export function itemsUrl(query: ItemsQuery, cursor?: string | null, path = "/api/items"): string {
+export function itemsUrl(query: ItemsQuery, cursor?: string | null, related = false): string {
   const p = new URLSearchParams();
   for (const [k, v] of Object.entries(query)) if (v !== undefined && v !== "") p.set(k, String(v));
   if (cursor) p.set("cursor", cursor);
   const s = p.toString();
-  return appPath(`${path}${s ? `?${s}` : ""}`);
+  const suffix = s ? `?${s}` : "";
+  return related ? appPath(`/api/search/semantic${suffix}`) : appPath(`/api/items${suffix}`);
 }
 
 type SaveBatch = { boardId: string; saveIds: string[] };

@@ -78,14 +78,14 @@ export const routePolicies: Record<string, Partial<Record<string, RoutePolicy>>>
 };
 
 export const pagePolicies: Record<string, RoutePolicy> = {
-  "/": "shared", "/b/[boardId]": "shared", "/boards": "shared", "/new": "shared", "/search": "shared",
+  "/": "shared", "/b/[boardId]": "shared", "/boards": "shared", "/inbox": "shared", "/new": "shared", "/search": "shared",
   "/i/[itemId]": "shared", "/canvas": "shared", "/canvas/[canvasId]": "shared", "/agent-log": "owner",
   "/connect-agents": "fenced-5", "/connect-assistant": "fenced-5", "/connect-extension": "fenced-5", "/makes/site/[makeId]": "fenced-6",
 };
 export const modalPolicies: Record<string, RoutePolicy> = { "@modal/(.)i/[itemId]": "shared", "@modal/[...catchAll]": "shared", "@modal": "shared" };
 export const metadataPolicies: Record<string, RoutePolicy> = {
   "(library)/(browse)/b/[boardId]/page.tsx": "shared", "(library)/(browse)/boards/page.tsx": "shared",
-  "(library)/(browse)/search/page.tsx": "shared", "(library)/i/[itemId]/page.tsx": "shared",
+  "(library)/(browse)/inbox/page.tsx": "shared", "(library)/(browse)/search/page.tsx": "shared", "(library)/i/[itemId]/page.tsx": "shared",
   "layout.tsx": "shared", "makes/site/[makeId]/page.tsx": "fenced-6",
 };
 

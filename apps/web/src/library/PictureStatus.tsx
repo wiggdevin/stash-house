@@ -17,7 +17,7 @@ export function CatchUp() {
 }
 
 export function usePictureDetails(item: StashItem) {
-  const url = appPath("/api/items/" + encodeURIComponent(item.id));
+  const url = appPath(`/api/items/${encodeURIComponent(item.id)}`);
   const client = useQueryClient(), invalidate = useInvalidateLibrary();
   const q = useQuery({
     queryKey: ["picture-details", item.id],

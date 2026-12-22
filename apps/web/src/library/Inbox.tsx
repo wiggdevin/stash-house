@@ -19,7 +19,7 @@ export function InboxCount() {
 }
 
 type Action = { label: string; undo: () => Promise<unknown> };
-const change = (itemIds: string[], restore: boolean) => call(appPath("/api/inbox/" + (restore ? "undismiss" : "dismiss")),
+const change = (itemIds: string[], restore: boolean) => call(restore ? appPath("/api/inbox/undismiss") : appPath("/api/inbox/dismiss"),
   z.object({ restored: z.array(z.string()).optional(), dismissed: z.array(z.string()).optional() }), { method: "POST", body: JSON.stringify({ itemIds }) });
 
 export function Inbox() {
