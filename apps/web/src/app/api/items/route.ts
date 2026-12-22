@@ -84,8 +84,11 @@ export const POST = jsonRoute(path, "POST", CreateItemInputSchema, async (input,
         const made = createItemWithChange(store, item, boardId ?? undefined);
         return { res: Response.json({ item, saves: made.saves.map((s) => ({ id: s.id, boardId: s.boardId })) }, { status: 201 }), change: made.change };
       }
-      store.putItem(item);
-      const saves = boardId ? store.addSaves(boardId, [item.id]).map((s) => ({ id: s.id, boardId: s.boardId })) : [];
+      // One transaction: a board that refuses the save (a smart board) leaves no item behind.
+      const saves = store.transaction(() => {
+        store.putItem(item);
+        return boardId ? store.addSaves(boardId, [item.id]).map((s) => ({ id: s.id, boardId: s.boardId })) : [];
+      });
       return { res: Response.json({ item, saves }, { status: 201 }), change: null };
     }, ({ change }) => (change ? { change, label: `Created item "${item.title}"` } : null)).res;
   } catch (e) {

@@ -55,20 +55,20 @@ export const PATCH = apiRoute(path, "PATCH", async (req, ctx: Ctx) => {
     // An agent's edit commits only with its change, whose hold keeps the old uploads for undo.
     // A run's edit records the item row before and after it (a typed update_item), so its undo refuses when a person
     // edited the item since, instead of overwriting their edit with the pre-run version.
+    // A person's edit and its field marks (their decisions: a cleared field is never refilled) commit together, so a
+    // failed mark write cannot leave a cleared field that later refills. An agent run's edit can be undone, and marks
+    // are not part of its change, so a run never sets them (its blank fields may refill after undo as before the run).
     agentWrite(req, store, (): StoreAgentChange | null => {
       if (agent) return changedRows(updateItemWithChange(store, next).change);
-      store.putItem(next);
+      store.transaction(() => {
+        store.putItem(next);
+        store.markItemFields(id, fieldMarks(parsed.data as Record<string, unknown>));
+      });
       return null;
     }, (change) => (change ? { change, label: `Updated item "${next.title}"` } : null));
   } catch (e) {
     if (isAgentChangeRefused(e)) return e.response();
     throw e;
-  }
-  // Marks record a person's decision. An agent run's edit can be undone, and marks are not part of its change, so a
-  // run never sets them (its blank fields may refill after undo exactly as before the run).
-  if (!agent) {
-    try { store.markItemFields(id, fieldMarks(parsed.data as Record<string, unknown>)); }
-    catch (e) { console.warn("stash: could not record cleared fields:", e); }
   }
   if (parsed.data.payload !== undefined) {
     try { requeueIfMediaChanged(store, next); } catch (e) { console.warn("stash: could not requeue insight:", e); }

@@ -9,6 +9,8 @@ const data = await import("@stash/data");
 const { insightView } = await import("@/library/server/insights");
 const { findBoard, findSummary, listItems, similarItems, userBoards } = await import("@/library/server/catalog");
 const boardOne = await import("@/app/api/boards/[id]/route");
+const itemsRoute = await import("@/app/api/items/route");
+const itemOne = await import("@/app/api/items/[id]/route");
 const { AGENT_CHANGE_ROWS_MAX, CreateItemInputSchema } = await import("@stash/schema");
 const { CREATE_INPUTS } = await import("@stash/schema/fixtures");
 
@@ -83,5 +85,28 @@ describe("4: a save an older release put on a smart board reads as a pin", () =>
     expect(store.listSaves(smart.id).map((x) => [x.itemId, x.part])).toEqual([[own.id, "palette"]]);
     data.setSmartPick(store, smart.id, own.id, "exclude");
     expect([ids(), store.listSaves(smart.id).length]).toEqual([[], 1]);
+  });
+});
+
+describe("7: creating an item into a smart board", () => {
+  it("answers 409 and leaves no item behind", async () => {
+    const smart = data.createSmartBoard(store, { title: "Smart target" }, JSON.stringify({ q: "x" }));
+    const before = store.listItems().length;
+    const res = await call(itemsRoute.POST, "items", "POST", { ...CREATE_INPUTS.link, title: "Into smart", boardId: smart.id });
+    expect([res.status, res.body.code, store.listItems().length]).toEqual([409, expect.any(String), before]);
+  });
+});
+
+describe("13: an owner edit and its field marks commit together", () => {
+  it("a failed mark write leaves the item as it was, so a cleared field is never refilled", async () => {
+    const own = store.putItem(data.buildUserItem(CreateItemInputSchema.parse({ ...CREATE_INPUTS.link, title: "Marked", tags: ["keep"] })));
+    const spy = vi.spyOn(data.Store.prototype, "markItemFields").mockImplementation(() => { throw new Error("database is locked"); });
+    try {
+      const res = await call(itemOne.PATCH, `items/${own.id}`, "PATCH", { tags: [] }, { id: own.id });
+      expect(res.status).toBe(500);
+    } finally { spy.mockRestore(); }
+    expect(store.getItem(own.id)?.tags).toEqual(["keep"]);
+    const ok = await call(itemOne.PATCH, `items/${own.id}`, "PATCH", { tags: [] }, { id: own.id });
+    expect([ok.status, store.getItem(own.id)?.tags]).toEqual([200, []]);
   });
 });
