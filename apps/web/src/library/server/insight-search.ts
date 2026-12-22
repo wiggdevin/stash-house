@@ -63,18 +63,27 @@ export function rankByImage(rows: readonly ItemSummary[], q: ImageFeatures, view
 /**
  * A text query's matches by meaning. Absolute cosine is not comparable across queries (a broad query's true matches
  * measured 0.26, a narrow one's 0.38-0.61; unrelated items sit at a median of 0.10-0.20), so a match must clear an
- * absolute floor AND stand SEMANTIC_MARGIN above this query's median over the pool. A small pool has no meaningful
- * median, so only the floor applies there.
+ * absolute floor AND stand SEMANTIC_MARGIN above the query's median over a BASELINE: every analysed item in the
+ * workspace and library, not the filtered candidates (inside one homogeneous board the median would sit among the
+ * true matches). A small baseline has no meaningful median, so only the floor applies there.
+ * The margin is kept modest (0.08) so a broad query's 0.26 still clears a 0.18 median; the floor keeps noise out.
  */
-export const SEMANTIC_FLOOR = 0.24, SEMANTIC_MARGIN = 0.1, SEMANTIC_MIN_POOL = 12;
+export const SEMANTIC_FLOOR = 0.22, SEMANTIC_MARGIN = 0.08, SEMANTIC_MIN_POOL = 12;
 
-export function semanticMatches(query: ArrayLike<number>, pool: readonly { id: string; embedding: ArrayLike<number> }[]): { id: string; score: number }[] {
-  const scored = pool.filter((r) => r.embedding.length === query.length).map((r) => ({ id: r.id, score: cosine(query, r.embedding) }));
-  if (scored.length === 0) return [];
-  const sorted = scored.map((r) => r.score).sort((a, b) => a - b), mid = sorted.length >> 1;
-  const median = sorted.length % 2 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
-  const min = scored.length >= SEMANTIC_MIN_POOL ? Math.max(SEMANTIC_FLOOR, median + SEMANTIC_MARGIN) : SEMANTIC_FLOOR;
-  return scored.filter((r) => r.score >= min).sort((a, b) => b.score - a.score || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+type Vec = { id: string; embedding: ArrayLike<number> };
+const median = (xs: number[]) => { const s = [...xs].sort((a, b) => a - b), m = s.length >> 1; return s.length % 2 ? s[m]! : (s[m - 1]! + s[m]!) / 2; };
+
+/** The cutoff a match must reach for this query: the floor, raised to median + margin over a large enough baseline. */
+export function semanticCutoff(query: ArrayLike<number>, baseline: readonly Vec[]): number {
+  const scores = baseline.filter((r) => r.embedding.length === query.length).map((r) => cosine(query, r.embedding));
+  return scores.length >= SEMANTIC_MIN_POOL ? Math.max(SEMANTIC_FLOOR, median(scores) + SEMANTIC_MARGIN) : SEMANTIC_FLOOR;
+}
+
+/** Candidates at or above the cutoff (from `baseline`, default the candidates themselves), best first. */
+export function semanticMatches(query: ArrayLike<number>, candidates: readonly Vec[], baseline: readonly Vec[] = candidates): { id: string; score: number }[] {
+  const min = semanticCutoff(query, baseline);
+  return candidates.filter((r) => r.embedding.length === query.length).map((r) => ({ id: r.id, score: cosine(query, r.embedding) }))
+    .filter((r) => r.score >= min).sort((a, b) => b.score - a.score || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
 
 const QUERY_CACHE_MAX = 200, QUERY_CACHE_MS = 10 * 60_000;

@@ -45,7 +45,7 @@ describe("item-insights schema", () => {
     } finally { s.db.close(); }
   });
 
-  it("drops insight rows and field marks for every delete path: deleteItem and undo's raw delete", () => {
+  it("drops insight rows for every delete path (deleteItem, undo's raw delete) and keeps the owner's field marks for undo", () => {
     const s = fixtureStore(), ws = s.scope.workspaceId;
     try {
       const a = userItem(s, "a"), made = createItemWithChange(s, buildUserItem(CreateItemInputSchema.parse({ ...CREATE_INPUTS.link, title: "b" })));
@@ -53,7 +53,7 @@ describe("item-insights schema", () => {
       enqueueInsight(s.db, LIBRARY_INSIGHT_SCOPE, a.id, "m1", 1);
       s.deleteItem(a.id);
       revertAgentChange(s, made.change);
-      expect([readInsightRow(s.db, ws, a.id), readInsightRow(s.db, ws, made.item.id), readFieldMarks(s.db, ws).size]).toEqual([null, null, 0]);
+      expect([readInsightRow(s.db, ws, a.id), readInsightRow(s.db, ws, made.item.id), readFieldMarks(s.db, ws).size]).toEqual([null, null, 2]);
       expect(readInsightRow(s.db, LIBRARY_INSIGHT_SCOPE, a.id)?.status).toBe("pending");
     } finally { s.db.close(); }
   });

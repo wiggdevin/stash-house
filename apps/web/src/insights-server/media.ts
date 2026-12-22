@@ -1,5 +1,6 @@
 import { statSync } from "node:fs";
-import { dataHome, resolveMediaPath, workspaceMediaPath } from "@stash/data";
+import { dataHome, enqueueInsight, hasItemInsightsSchema, readInsightRow, resolveMediaPath, workspaceMediaPath, type Store } from "@stash/data";
+import { INSIGHT_VERSION } from "./env";
 import type { MediaRef, StashItem } from "@stash/schema";
 
 /**
@@ -28,4 +29,17 @@ export function insightSource(item: StashItem, workspaceId: string | null): Insi
   } catch {
     return { kind: "missing", mediaKey: `${ref.root}:${ref.path}:missing` };
   }
+}
+
+/**
+ * After an owner edit: when the item already has an insight row and its picture changed, reset the row now, so a
+ * listing never shows the old picture's caption, tags or colours until the next discovery pass. Items with no row are
+ * left to discovery (no row is made while the worker may be off).
+ */
+export function requeueIfMediaChanged(store: Store, item: StashItem): boolean {
+  return store.withInsights((db) => {
+    if (!hasItemInsightsSchema(db)) return false;
+    const row = readInsightRow(db, store.scope.workspaceId, item.id), src = row ? insightSource(item, store.scope.workspaceId) : null;
+    return !!row && !!src && src.mediaKey !== row.mediaKey && enqueueInsight(db, store.scope.workspaceId, item.id, src.mediaKey, INSIGHT_VERSION);
+  });
 }

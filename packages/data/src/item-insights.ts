@@ -38,7 +38,6 @@ const OBJECTS: Array<[type: "table" | "index" | "trigger", name: string, sql: st
   ["trigger", "item_field_marks_rev_out", `CREATE TRIGGER item_field_marks_rev_out AFTER DELETE ON item_field_marks BEGIN UPDATE item_insights_revision SET rev = rev + 1 WHERE id = 1; END`],
   ["trigger", "items_insights_cleanup", `CREATE TRIGGER items_insights_cleanup AFTER DELETE ON items BEGIN
   DELETE FROM item_insights WHERE workspace_id = OLD.workspace_id AND item_id = OLD.id;
-  DELETE FROM item_field_marks WHERE workspace_id = OLD.workspace_id AND item_id = OLD.id;
 END`],
 ];
 const DDL = OBJECTS.map(([, , sql]) => `${sql};`).join("\n");

@@ -5,7 +5,7 @@ import type { BoardCard } from "../types";
 import type { ImageFeatures } from "@/insights-server/query";
 import { BUCKET_SWATCH, canonical, fold, haystack, passes, resolveFilter, usesMakerFilters, type FilterContext } from "./filters";
 import { likeness, LOOK_MIN, queryVector, rankByImage, rankNearColor, semanticMatches, SUBJECT_MIN } from "./insight-search";
-import { insightView, type InsightView } from "./insights";
+import { insightRows, insightView, type InsightView } from "./insights";
 import { countTags, features, rankSimilar, type ExtraSignal, type Features } from "./similar";
 
 const PLAYABLE_KINDS = new Set(["video", "gif", "motion"]);
@@ -241,8 +241,9 @@ export async function semanticSearch(query: ListItemsQuery & { q: string }, stor
   }
   const coverage = { analysed: pool.length, total };
   if (pool.length === 0) return { items: [], nextCursor: null, total: 0, coverage };
-  const vector = await queryVector(query.q, signal);
-  const found = semanticMatches(vector, pool).filter((m) => !lexical.has(m.id)).map((m) => byId.get(m.id)!);
+  const vector = await queryVector(query.q, signal), all = insightRows(store), baseline: { id: string; embedding: Float32Array }[] = [];
+  for (const rows of [all.own, all.library]) for (const [id, r] of rows) if (r.embedding) baseline.push({ id, embedding: r.embedding });
+  const found = semanticMatches(vector, pool, baseline).filter((m) => !lexical.has(m.id)).map((m) => byId.get(m.id)!);
   return { ...slicePage(found, query), coverage };
 }
 

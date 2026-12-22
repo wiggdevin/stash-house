@@ -4,6 +4,7 @@ import { errorResponse } from "@/agent-server/errors";
 import { readAuthConfig } from "@/lib/auth/config";
 import { apiRoute, badInput, notFound, safeDecode, scopedOptions, storeOf } from "@/lib/api-kit";
 import { findItem } from "@/library/server/catalog";
+import { requeueIfMediaChanged } from "@/insights-server/media";
 import { itemInsight } from "@/library/server/insights";
 import { checkSiteRunItems } from "@/maker/site/route-kit";
 import { uploadKindProblem } from "@/library/server/upload-kinds";
@@ -63,8 +64,15 @@ export const PATCH = apiRoute(path, "PATCH", async (req, ctx: Ctx) => {
     if (isAgentChangeRefused(e)) return e.response();
     throw e;
   }
-  try { store.markItemFields(id, fieldMarks(parsed.data as Record<string, unknown>)); }
-  catch (e) { console.warn("stash: could not record cleared fields:", e); }
+  // Marks record a person's decision. An agent run's edit can be undone, and marks are not part of its change, so a
+  // run never sets them (its blank fields may refill after undo exactly as before the run).
+  if (!agent) {
+    try { store.markItemFields(id, fieldMarks(parsed.data as Record<string, unknown>)); }
+    catch (e) { console.warn("stash: could not record cleared fields:", e); }
+  }
+  if (parsed.data.payload !== undefined) {
+    try { requeueIfMediaChanged(store, next); } catch (e) { console.warn("stash: could not requeue insight:", e); }
+  }
   if (!agent) {
     const kept = new Set(uploadPathsOf(next));
     cleanUploads(store, [...before].filter((p) => !kept.has(p)));

@@ -97,7 +97,7 @@ const projected = new WeakMap<ItemSummary, { key: string; out: ItemSummary }>();
 
 /** A view for one request. Cheap: one revision read per scope, then map lookups. */
 export function insightView(store: Store): InsightView {
-  return store.readInsights((db) => {
+  return store.withInsights((db) => {
     const own = scopeIndex(db, store.scope.workspaceId), lib = scopeIndex(db, LIBRARY_INSIGHT_SCOPE);
     const find = (id: string): { ix: ScopeIndex; e: Entry; tag: string } | null => {
       const e1 = own?.rows.get(id);
@@ -127,7 +127,7 @@ export function insightView(store: Store): InsightView {
 
 /** Every insight row in this workspace and the shared library, for ranking over the whole catalogue. */
 export function insightRows(store: Store): { own: ReadonlyMap<string, InsightRow>; library: ReadonlyMap<string, InsightRow> } {
-  return store.readInsights((db) => {
+  return store.withInsights((db) => {
     const pick = (ix: ScopeIndex | null) => new Map([...(ix?.rows ?? new Map<string, Entry>())].map(([id, e]) => [id, e.row]));
     return { own: pick(scopeIndex(db, store.scope.workspaceId)), library: pick(scopeIndex(db, LIBRARY_INSIGHT_SCOPE)) };
   });

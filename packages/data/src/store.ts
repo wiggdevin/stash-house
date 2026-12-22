@@ -292,7 +292,7 @@ export class Store {
   ensureAssistantTables(): void { runStatement(this.#db, () => { if (!isReady(this.#db, ASSISTANT_READY)) { this.assertActive(); this.#db.exec(ASSISTANT_SCHEMA); markReady(this.#db, ASSISTANT_READY); } }); }
   ensureAgentFirstTables(): void { runStatement(this.#db, () => { if (!isReady(this.#db, AGENT_FIRST_READY)) { this.assertActive(); ensureAgentFirstTables(this.#db); markReady(this.#db, AGENT_FIRST_READY); } }); }
   /** Read-only access for derived insight projections (item_insights, item_field_marks): this scope must be active. */
-  readInsights<T>(fn: (db: DatabaseSync) => T): T { this.assertActive(); return fn(this.#db); }
+  withInsights<T>(fn: (db: DatabaseSync) => T): T { this.assertActive(); return fn(this.#db); }
   /**
    * The owner's explicit clears (automatic values never refill them) and sets (a later clear is a new decision) on
    * one of this workspace's items. Not item data: kept out of change history and undo. Quiet before the insights

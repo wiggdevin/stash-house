@@ -10,7 +10,7 @@ const path = "/api/insights/status";
 const NONE = { pending: 0, ready: 0, partial: 0, failed: 0, unsupported: 0, total: 0 };
 export const GET = apiRoute(path, "GET", (req) => {
   const store = storeOf(req);
-  return store.readInsights((db) => {
+  return store.withInsights((db) => {
     const available = hasItemInsightsSchema(db);
     return Response.json(InsightsStatusResponseSchema.parse({
       available,

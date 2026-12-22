@@ -47,6 +47,9 @@ type Holder = { [KEY]?: QueryFeatureLookup | null };
 /** The media service registers its lookup at startup (and tests their own); `null` puts back "nothing known". */
 export function setQueryFeatureLookup(fn: QueryFeatureLookup | null): void { (globalThis as Holder)[KEY] = fn; }
 
+/** Registers `fn` only when nothing was registered yet (a test's own lookup, or its explicit null, wins). */
+export function defaultQueryFeatureLookup(fn: QueryFeatureLookup): void { const h = globalThis as Holder; if (!(KEY in h)) h[KEY] = fn; }
+
 export function getQueryFeatures(scope: StoreScope, actor: string, imageQueryId: string): QueryFeatureResult {
   const fn = (globalThis as Holder)[KEY];
   return fn ? fn(scope, actor, imageQueryId) : null;
