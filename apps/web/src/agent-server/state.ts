@@ -8,7 +8,12 @@ export interface LiveRun {
   fenceFrameId?: string; resumeSession?: string; selectedNodeIds?: readonly string[]; siteSourceItemIds?: Set<string>;
   refreshSources?: () => Promise<void>; siteReads?: Map<string, { makeId: string; rev: number }>; canvasSiteReads?: boolean;
   seat?: { loopId: string; seat: number; round: number }; canvasSnap?: import("./awareness").CanvasSnap | null;
-  views?: number; tools?: ReadonlySet<string>; closed?: boolean; ended?: AbortController; shutdown?: () => void;
+  views?: number; tools?: ReadonlySet<string>; closed?: boolean;
+  /**
+   * Images the user attached to this message, by position (1-based in tools). Handles stay server-side. `served` holds
+   * the positions the view route returned to this run; `views` counts attachment view calls (outside the item budget).
+   */
+  attachments?: { handles: readonly string[]; served: Set<number>; views: number }; ended?: AbortController; shutdown?: () => void;
   changes?: Array<Record<string, unknown>>; changeLabels?: string[];
   /**
    * Each held change's journal line number and whether it added a label, in step with `changes`. Kept on the run (which

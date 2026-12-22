@@ -60,6 +60,10 @@ export type AgentModelInfo = z.infer<typeof AgentModelInfoSchema>;
 export const AgentModelsResponseSchema = z.object({ models: z.array(AgentModelInfoSchema) });
 
 export const AGENT_MESSAGE_MAX = 100_000;
+/** Images one chat message may carry. They are held briefly outside the library (see the web app's ephemeral store). */
+export const AGENT_ATTACHMENTS_MAX = 4;
+/** An attachment handle: random, unguessable, bound to its uploader. Never shown to the model. */
+export const AgentAttachmentHandleSchema = z.string().regex(/^ia_[0-9a-f]{48}$/);
 export const AGENT_MAX_GENERATIONS_PER_RUN = 4;
 export const AGENT_MAX_REMOVALS_PER_RUN = 20;
 export const CANVAS_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
@@ -118,7 +122,9 @@ const markPos = { frameId: nodeId, width: frameSize, height: frameSize, x: nnInt
 
 export const ChatRequestSchema = z.strictObject({
   conversationId: convId.nullable().optional(), scope: AgentScopeSchema,
-  message: trimStr(AGENT_MESSAGE_MAX), context: AgentContextSchema,
+  // Empty only when the message carries attachments (checked below).
+  message: z.string().trim().max(AGENT_MESSAGE_MAX), context: AgentContextSchema,
+  attachments: z.array(AgentAttachmentHandleSchema).min(1).max(AGENT_ATTACHMENTS_MAX).optional(),
   mark: z.discriminatedUnion("kind", [
     z.strictObject({ ...markPos, kind: z.literal("point").optional(), layerId: nodeId.optional() }),
     z.strictObject({ ...markPos, kind: z.literal("box"), w: posInt, h: posInt, layerIds: z.array(nodeId).max(MARK_LAYER_LIMIT) }),
@@ -126,6 +132,9 @@ export const ChatRequestSchema = z.strictObject({
   model: AgentModelChoiceSchema.optional(), allowGeneration: z.boolean().optional(),
   autonomous: z.boolean().optional(),
   pickedRefs: PickedRefsSchema.optional(), parallel: z.boolean().optional(),
+}).superRefine((r, ctx) => {
+  if (!r.message && !r.attachments?.length) ctx.addIssue({ code: "too_small", minimum: 1, origin: "string", inclusive: true, path: ["message"], message: "Too small: expected string to have >=1 characters" });
+  if (r.attachments && new Set(r.attachments).size !== r.attachments.length) ctx.addIssue({ code: "custom", path: ["attachments"], message: "the same image is attached twice" });
 });
 export type ChatRequest = z.infer<typeof ChatRequestSchema>;
 
@@ -195,7 +204,10 @@ export const AGENT_TOOL_INPUTS = {
   }),
   generate_image: z.strictObject({ ...genImgBase, sources: z.array(GenSourceSchema).max(4).optional() }),
   remix_image: z.strictObject({ ...genImgBase, sources: z.array(GenSourceSchema).min(1).max(4) }),
-  view_items: z.strictObject({ items: z.array(z.strictObject({ itemId, part, motion: MotionWindowSchema.optional() })).min(1).max(6).optional() }),
+  view_items: z.strictObject({
+    items: z.array(z.strictObject({ itemId, part, motion: MotionWindowSchema.optional() })).min(1).max(6).optional(),
+    attachments: z.array(z.number().int().min(1).max(AGENT_ATTACHMENTS_MAX)).min(1).max(AGENT_ATTACHMENTS_MAX).optional(),
+  }),
   view_frame: z.strictObject({
     frameIds: z.array(nodeId).min(1).max(3).optional(), site: SiteFrameViewSchema.optional(), timesMs: FrameTimesMsSchema.optional(),
   }).refine((v) => !v.site || (!v.timesMs && v.frameIds?.length === 1), "give one site frame without timesMs")
