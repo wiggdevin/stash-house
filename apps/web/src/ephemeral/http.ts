@@ -19,6 +19,17 @@ export async function readImageForm(req: Request): Promise<{ ok: true; bytes: Ui
   return { ok: true, bytes: new Uint8Array(await file.arrayBuffer()) };
 }
 
+/** A raw image body (content-type image/*), read under the cap. For clients that send bytes, not a form. */
+export async function readImageBody(req: Request): Promise<{ ok: true; bytes: Uint8Array } | { ok: false; res: Response }> {
+  if (!/^image\/[a-z0-9.+-]+$/i.test((req.headers.get("content-type") ?? "").split(";")[0]!.trim())) return { ok: false, res: badInput("send the image bytes with an image/* content-type") };
+  const declared = req.headers.get("content-length");
+  if (declared !== null && !(Number(declared) <= EPHEMERAL_MAX_BYTES)) return { ok: false, res: tooLarge() };
+  const raw = await readCapped(req, EPHEMERAL_MAX_BYTES);
+  if (!raw) return { ok: false, res: tooLarge() };
+  if (!raw.byteLength) return { ok: false, res: badInput("the image is empty") };
+  return { ok: true, bytes: raw };
+}
+
 /** Maps the service's errors to their one response shape each; anything else is rethrown. */
 export function ephemeralErrorResponse(e: unknown): Response {
   if (e instanceof EphemeralExpired) return Response.json(expiredBody(), { status: 410, headers: { "cache-control": "no-store" } });

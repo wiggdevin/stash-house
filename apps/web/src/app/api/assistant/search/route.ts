@@ -8,7 +8,13 @@ import { assistantRow, type AssistantRow } from "@/assistant-server/view";
 
 export const dynamic = "force-dynamic";
 const path = "/api/assistant/search";
-const KEYS = new Set(["q", "kind", "board", "match", "limit", "cursor"]);
+const KEYS = new Set(["q", "kind", "board", "match", "limit", "cursor", "nearColor", "imageQueryId"]);
+const HEX = /^#?([0-9a-f]{6})$/i, QUERY_HANDLE = /^iq_[0-9a-f]{48}$/;
+/**
+ * Colour and image search ride on the library search's own `nearColor` and `imageQueryId` filters. Until this server's
+ * search knows them, refuse: a dropped filter would pass off unfiltered rows as colour or image matches.
+ */
+const searchKnows = (key: "nearColor" | "imageQueryId") => Object.hasOwn((ListItemsQuerySchema as unknown as { shape?: object }).shape ?? {}, key);
 const PLAIN = new Set(["colours close", "same board", "same kind", "same source"]);
 const TYPES: ReadonlySet<string> = new Set(REFERENCE_TYPES);
 const folded = (v: string) => fold(v).trim();
@@ -41,12 +47,19 @@ export const GET = assistantRoute(path, "GET", "library:read", (req) => (new URL
     const items = toRows(similar.items);
     return Response.json({ total: items.length, items, reasons: Object.fromEntries(items.map((r) => [r.id, boundReasons(similar.reasons[r.id] ?? [], r)])) });
   }
-  for (const k of params.keys()) if (!KEYS.has(k)) return badInput(`unknown parameter ${k}; use q, kind, board, match, limit or cursor`);
+  for (const k of params.keys()) if (!KEYS.has(k)) return badInput(`unknown parameter ${k}; use q, kind, board, match, limit, cursor, nearColor or imageQueryId`);
+  if (raw.nearColor !== undefined && raw.imageQueryId !== undefined) return badInput("use nearColor or imageQueryId, not both");
+  if (raw.nearColor !== undefined && !HEX.test(raw.nearColor)) return badInput("nearColor must be a hex colour like #3a6ea5");
+  if (raw.imageQueryId !== undefined && !QUERY_HANDLE.test(raw.imageQueryId)) return badInput("imageQueryId must come from search_by_image");
+  const extra = raw.nearColor !== undefined ? { nearColor: HEX.exec(raw.nearColor)![1]!.toLowerCase() } : raw.imageQueryId !== undefined ? { imageQueryId: raw.imageQueryId } : {};
+  for (const key of Object.keys(extra) as ("nearColor" | "imageQueryId")[])
+    if (!searchKnows(key)) return Response.json({ error: `${key === "nearColor" ? "colour" : "image"} search is not available on this server yet` }, { status: 503 });
   if (raw.cursor !== undefined && !/^\d{1,9}$/.test(raw.cursor)) return badInput("cursor must be the nextCursor of the last page");
   if (raw.limit !== undefined && !/^\d{1,2}$/.test(raw.limit)) return badInput("limit must be 1 to 50");
   if (raw.match !== undefined && raw.match !== "all" && raw.match !== "any") return badInput("match must be all or any");
-  const parsed = ListItemsQuerySchema.safeParse({ q: raw.q, kind: raw.kind, board: raw.board, cursor: raw.cursor, limit: raw.limit ?? "20" });
+  const parsed = ListItemsQuerySchema.safeParse({ q: raw.q, kind: raw.kind, board: raw.board, cursor: raw.cursor, limit: raw.limit ?? "20", ...extra });
   if (!parsed.success) return badInput(parsed.error.issues);
+  for (const [k, v] of Object.entries(extra)) if ((parsed.data as Record<string, unknown>)[k] !== v) return Response.json({ error: "this search filter is not available on this server yet" }, { status: 503 });
   if ((parsed.data.limit ?? 20) > 50) return badInput("limit must be 1 to 50");
   if (parsed.data.board !== undefined && !findBoard(parsed.data.board, store)) return notFound("unknown board; call list_boards");
   const found = agentSearch(parsed.data, store, raw.match as SearchMatch | undefined);

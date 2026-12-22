@@ -17,8 +17,8 @@ export const remoteRouteDecisions: Record<string, string> = {
   }),
   ...prefix("/api/boards", { "/[id]/duplicate": "POST", "/[id]/merge": "POST", "/[id]/prefs": "GET PUT", "/[id]": "GET PATCH DELETE", "/reorder": "POST", "": "GET POST" }),
   ...prefix("/api/assistant/", {
-    boards: "!GET", "items/[id]": "!GET", "me/revoke": "!POST", me: "!GET", "pair/cancel": "!POST", "pair/decide": "!POST",
-    "pair/poll": "!POST", "pair/start": "!POST", saves: "!POST", search: "!GET", "tokens/[id]/revoke": "!POST", tokens: "!GET",
+    boards: "!GET !POST", "image-queries": "!POST", "items/[id]": "!GET", "me/revoke": "!POST", me: "!GET", "pair/cancel": "!POST", "pair/decide": "!POST",
+    "pair/poll": "!POST", "pair/start": "!POST", previews: "!POST", saves: "!POST", search: "!GET", "tokens/[id]/revoke": "!POST", tokens: "!GET",
   }),
   ...prefix("/api/ext/", {
     boards: "GET POST", "me/revoke": "POST", me: "GET", "pair/cancel": "POST", "pair/decide": "POST", "pair/poll": "POST",

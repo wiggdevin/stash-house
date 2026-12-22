@@ -1,0 +1,160 @@
+// @vitest-environment node
+/**
+ * R9: the separately approved previews and board grants for outside assistants. Connections approved before these grants
+ * existed keep exactly their rights; the new abilities need their own boxes ticked at pairing. Synthetic images only.
+ */
+import { createHash } from "node:crypto";
+import { readdirSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { fixtureScope } from "../fixture-store";
+import { solidPng } from "../ephemeral/images";
+import { tempStore } from "../agent/server/helpers";
+
+tempStore("assistant-grants");
+const { getStore, createCredential, buildUserItem, saveUpload } = await import("@stash/data");
+const guard = await import("@/assistant-server/guard");
+const ledger = await import("@/assistant-server/ledger");
+const media = await import("@/ephemeral/media");
+const [aMe, aBoards, aPreviews, aQueries, aSearch, aSaves, aItem, aStart, aPoll, aDecide] = await Promise.all([
+  import("@/app/api/assistant/me/route"), import("@/app/api/assistant/boards/route"), import("@/app/api/assistant/previews/route"),
+  import("@/app/api/assistant/image-queries/route"), import("@/app/api/assistant/search/route"), import("@/app/api/assistant/saves/route"),
+  import("@/app/api/assistant/items/[id]/route"), import("@/app/api/assistant/pair/start/route"), import("@/app/api/assistant/pair/poll/route"),
+  import("@/app/api/assistant/pair/decide/route"),
+]);
+
+const base = "http://127.0.0.1:5590";
+const OLD_READ = ["library:read", "boards:read"], OLD_SAVE = [...OLD_READ, "saves:create"];
+const store = () => getStore(fixtureScope());
+const token = (scopes: string[]) => createCredential(store(), { kind: "assistant", name: "Test client", scopes });
+const cli = (path: string, t: string, init: { method?: string; body?: unknown; raw?: Uint8Array; type?: string } = {}) => new Request(base + path, {
+  method: init.method ?? (init.body === undefined && !init.raw ? "GET" : "POST"),
+  headers: { authorization: `Bearer ${t}`, ...(init.raw ? { "content-type": init.type ?? "image/png" } : init.body === undefined ? {} : { "content-type": "application/json" }) },
+  body: init.raw ? (init.raw as Uint8Array<ArrayBuffer>) : init.body === undefined ? undefined : JSON.stringify(init.body),
+});
+const page = (path: string, body: unknown) => new Request(base + path, { method: "POST", headers: { "content-type": "application/json", origin: base, "sec-fetch-site": "same-origin" }, body: JSON.stringify(body) });
+function imageItem(title: string, w = 900, h = 600) {
+  const s = store(), up = saveUpload(solidPng(w, h, [20, 90, 160]), s);
+  const item = buildUserItem({ kind: "image", title, owned: true, payload: { media: { root: "store", path: up.path }, width: w, height: h } });
+  s.putItem(item);
+  return item.id;
+}
+const mediaCount = () => { try { return readdirSync(process.env.STASH_STORE_MEDIA!, { recursive: true }).length; } catch { return 0; } };
+
+beforeEach(() => { vi.stubEnv("STASH_AUTH_MODE", "open"); guard.resetAssistantRateForTests(); });
+afterEach(() => { vi.unstubAllEnvs(); });
+
+describe("old credentials keep exactly today's rights", () => {
+  it("a read-only and a read+save connection are refused every new ability, with the way to allow it, and keep their old answers", async () => {
+    const id = imageItem("Blue field");
+    for (const scopes of [OLD_READ, OLD_SAVE]) {
+      const t = token(scopes).token;
+      const pv = await aPreviews.POST(cli("/api/assistant/previews", t, { body: { ids: [id] } }));
+      expect([pv.status, (await pv.json()).error]).toEqual([403, expect.stringMatching(/^forbidden: this connection lacks previews:read: .*run `stash-library-mcp setup` again and tick "see image previews"/)]);
+      const bd = await aBoards.POST(cli("/api/assistant/boards", t, { body: { title: "Nope" } }));
+      expect([bd.status, (await bd.json()).error]).toEqual([403, expect.stringContaining('tick "create boards"')]);
+      // Unchanged: reads, board list, item detail, and the old saves refusal text.
+      expect((await aBoards.GET(cli("/api/assistant/boards", t))).status).toBe(200);
+      expect((await aItem.GET(cli(`/api/assistant/items/${id}`, t), { params: Promise.resolve({ id }) })).status).toBe(200);
+      const me = await (await aMe.GET(cli("/api/assistant/me", t))).json();
+      expect([me.scopes, "previewsLeft" in me, "boardsLeft" in me]).toEqual([scopes, false, false]);
+    }
+    const ro = token(OLD_READ).token, sv = await aSaves.POST(cli("/api/assistant/saves", ro, { body: { url: "https://img.test/a.png" } }));
+    expect([sv.status, (await sv.json()).error]).toEqual([403, "forbidden: this connection lacks saves:create"]);
+    expect(store().listBoards().some((b) => b.title === "Nope")).toBe(false);
+  });
+
+  it("pairing grants previews and boards only when their own boxes are ticked; today's page payload grants what it did before", async () => {
+    const verifier = "v".repeat(20) + crypto.randomUUID(), challenge = createHash("sha256").update(verifier).digest("base64url");
+    const pair = async (decision: Record<string, unknown>) => {
+      const p = await (await aStart.POST(new Request(base + "/api/assistant/pair/start", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ clientName: "Test client", challenge }) }))).json();
+      expect((await aDecide.POST(page("/api/assistant/pair/decide", { pairId: p.pairId, approve: true, ...decision }))).status).toBe(200);
+      return (await (await aPoll.POST(new Request(base + "/api/assistant/pair/poll", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ pairId: p.pairId, verifier }) }))).json()).scopes;
+    };
+    expect(await pair({ allowSaves: false })).toEqual(OLD_READ);
+    expect(await pair({ allowSaves: true })).toEqual(OLD_SAVE);
+    expect(await pair({ allowSaves: false, allowPreviews: true })).toEqual([...OLD_READ, "previews:read"]);
+    expect(await pair({ allowSaves: false, allowBoards: true })).toEqual([...OLD_READ, "boards:create"]);
+    expect(await pair({ allowSaves: true, allowPreviews: true, allowBoards: true })).toEqual([...OLD_SAVE, "previews:read", "boards:create"]);
+    const p = await (await aStart.POST(new Request(base + "/api/assistant/pair/start", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ clientName: "Test client", challenge }) }))).json();
+    expect((await aDecide.POST(page("/api/assistant/pair/decide", { pairId: p.pairId, approve: true, allowSaves: false, allowEverything: true }))).status).toBe(400);
+  });
+});
+
+describe("previews", () => {
+  it("serves bounded downscaled JPEG previews, skips unknown items, counts only what it served, and writes nothing", async () => {
+    const t = token([...OLD_READ, "previews:read"]), a = imageItem("Wide", 1600, 900), b = imageItem("Small", 64, 48), files = mediaCount(), items = store().listItems().length;
+    const r = await aPreviews.POST(cli("/api/assistant/previews", t.token, { body: { ids: [a, "nope", b] } }));
+    expect(r.status).toBe(200);
+    const body = await r.json();
+    expect(body.skipped).toEqual([{ id: "nope", reason: "unknown item" }]);
+    expect(body.images.map((x: { id: string }) => x.id)).toEqual([a, b]);
+    for (const img of body.images) {
+      expect(img.mimeType).toMatch(/^image\/(jpeg|png)$/);
+      expect(Math.max(img.width, img.height)).toBeLessThanOrEqual(384);
+      expect(Buffer.from(img.data, "base64").length).toBeLessThanOrEqual(120_000);
+    }
+    expect(JSON.stringify(body)).not.toMatch(/\/Users\/|\/private\/|\/tmp\/|store\//);
+    const large = await (await aPreviews.POST(cli("/api/assistant/previews", t.token, { body: { ids: [a], size: "large" } }))).json();
+    expect(Math.max(large.images[0].width, large.images[0].height)).toBeLessThanOrEqual(1024);
+    const me = await (await aMe.GET(cli("/api/assistant/me", t.token))).json();
+    expect(me.previewsLeft).toBe(guard.ASSISTANT_LIMITS.previewsPerDay - 3);
+    for (const bad of [{ ids: [] }, { ids: [a, a] }, { ids: [a, b, "c", "d"], size: "large" }, { ids: Array.from({ length: 13 }, (_, i) => `i${i}`) }, { ids: [a], extra: 1 }])
+      expect((await aPreviews.POST(cli("/api/assistant/previews", t.token, { body: bad }))).status).toBe(400);
+    expect([mediaCount(), store().listItems().length]).toEqual([files, items]);
+  });
+
+  it("stops at the daily preview quota with when it resets", async () => {
+    const t = token([...OLD_READ, "previews:read"]), a = imageItem("Q");
+    expect(ledger.takeQuota(store().scope, t.credential.id, "previews", guard.ASSISTANT_LIMITS.previewsPerDay, guard.ASSISTANT_LIMITS.previewsPerDay)).toBe(true);
+    const r = await aPreviews.POST(cli("/api/assistant/previews", t.token, { body: { ids: [a] } }));
+    expect([r.status, (await r.json()).error]).toEqual([429, `limit reached: ${guard.ASSISTANT_LIMITS.previewsPerDay} previews a day`]);
+  });
+});
+
+describe("boards", () => {
+  it("creates an empty top-level user board, records which connection made it, and stops at the daily quota", async () => {
+    const t = token([...OLD_READ, "boards:create"]);
+    const r = await aBoards.POST(cli("/api/assistant/boards", t.token, { body: { title: "  Blue   moods ", description: "for the deck" } }));
+    expect(r.status).toBe(201);
+    const { board, href } = await r.json();
+    expect([board.title, board.kind, board.count, href]).toEqual(["Blue moods", "user", 0, `/b/${board.id}`]);
+    const saved = store().getBoard(board.id)!;
+    expect([saved.parentId ?? null, saved.origin]).toEqual([null, "user"]);
+    expect(ledger.assistantBoardCreator(store().scope, board.id, saved.createdAt!)).toBe(t.credential.id);
+    expect(ledger.assistantBoardCreator(store().scope, board.id, "2000-01-01T00:00:00.000Z")).toBeNull();
+    for (const bad of [{}, { title: "" }, { title: "   " }, { title: "x".repeat(201) }, { title: "ok", parentId: "b_x" }])
+      expect((await aBoards.POST(cli("/api/assistant/boards", t.token, { body: bad }))).status).toBe(400);
+    expect(ledger.takeQuota(store().scope, t.credential.id, "boards", guard.ASSISTANT_LIMITS.boardsPerDay, guard.ASSISTANT_LIMITS.boardsPerDay - 1)).toBe(true);
+    const over = await aBoards.POST(cli("/api/assistant/boards", t.token, { body: { title: "One too many" } }));
+    expect([over.status, (await over.json()).error]).toEqual([429, `limit reached: ${guard.ASSISTANT_LIMITS.boardsPerDay} new boards a day`]);
+  });
+});
+
+describe("search by colour and by image", () => {
+  it("holds a query image for a read-only connection without saving it, keeps at most four per connection, and refuses non-images", async () => {
+    const t = token(OLD_READ), files = mediaCount(), items = store().listItems().length, handles: string[] = [];
+    for (let i = 0; i < 5; i++) {
+      const r = await aQueries.POST(cli("/api/assistant/image-queries", t.token, { raw: solidPng(40 + i, 30) }));
+      expect(r.status).toBe(201);
+      handles.push((await r.json()).imageQueryId);
+    }
+    expect(handles.every((h) => /^iq_[0-9a-f]{48}$/.test(h))).toBe(true);
+    expect(() => media.ephemeralInfo(store().scope, handles[0], "query")).toThrow(media.EphemeralExpired);
+    for (const h of handles.slice(1)) expect(media.ephemeralInfo(store().scope, h, "query").width).toBeGreaterThan(0);
+    expect((await aQueries.POST(cli("/api/assistant/image-queries", t.token, { raw: new TextEncoder().encode("hello"), type: "image/png" }))).status).toBe(415);
+    expect((await aQueries.POST(cli("/api/assistant/image-queries", t.token, { body: { url: "https://img.test/a.png" } }))).status).toBe(400);
+    expect([mediaCount(), store().listItems().length]).toEqual([files, items]);
+  });
+
+  it("validates nearColor and imageQueryId, and fails closed while the library search does not know them", async () => {
+    const t = token(OLD_READ).token, q = (qs: string) => aSearch.GET(cli(`/api/assistant/search?${qs}`, t));
+    for (const qs of ["nearColor=blue", "nearColor=%23abc", "imageQueryId=ia_" + "a".repeat(48), `nearColor=%23aabbcc&imageQueryId=iq_${"a".repeat(48)}`])
+      expect((await q(qs)).status, qs).toBe(400);
+    for (const qs of ["nearColor=%233A6EA5", `imageQueryId=iq_${"a".repeat(48)}`]) {
+      const r = await q(qs);
+      // Either the search knows the filter (after integration) or it refuses; it never answers unfiltered rows.
+      if (r.status !== 200) expect([r.status, (await r.json()).error]).toEqual([503, expect.stringMatching(/not available on this server yet/)]);
+    }
+    expect((await q("q=poster")).status).toBe(200);
+  });
+});

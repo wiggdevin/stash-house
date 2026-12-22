@@ -17,28 +17,52 @@ async function open(pending = [request], tokens: ReturnType<typeof conn>[] = [],
   return post;
 }
 
+const body = (pairId: string, approve: boolean, g: { saves?: boolean; previews?: boolean; boards?: boolean } = {}) =>
+  JSON.stringify({ pairId, approve, allowSaves: !!g.saves, allowPreviews: !!g.previews, allowBoards: !!g.boards });
+
 it.each([false, true])("only grants saves when ticked (%s)", async (tick) => {
   const post = await open([request, { ...request, pairId: "pr_2" }]);
-  const [first, second] = await screen.findAllByRole<HTMLInputElement>("checkbox");
+  const [first, second] = await screen.findAllByTestId<HTMLInputElement>("allow-saves");
   expect(first!.checked).toBe(false);
   if (tick) fireEvent.click(first!);
   expect(second!.checked).toBe(false);
   const status = screen.getByRole("status");
   fireEvent.click(screen.getAllByText("Approve")[0]!);
-  expect(post).toHaveBeenCalledWith("/api/assistant/pair/decide", expect.objectContaining({ body: JSON.stringify({ pairId: request.pairId, approve: true, allowSaves: tick }) }));
+  expect(post).toHaveBeenCalledWith("/api/assistant/pair/decide", expect.objectContaining({ body: body(request.pairId, true, { saves: tick }) }));
   expect(await screen.findByText("Approved. Return to your terminal.")).toBe(status);
   expect(document.activeElement).toBe(screen.getByText("Waiting for approval"));
+});
+
+it.each([["previews"], ["boards"], ["both"]] as const)("grants %s only when ticked, each unticked by default", async (which) => {
+  const post = await open([request]);
+  const previews = await screen.findByTestId<HTMLInputElement>("allow-previews"), boards = screen.getByTestId<HTMLInputElement>("allow-boards");
+  expect([previews.checked, boards.checked, screen.getByTestId<HTMLInputElement>("allow-saves").checked]).toEqual([false, false, false]);
+  const hints = () => [!!screen.queryByText(/Your original files never leave Stash House/), !!screen.queryByText(/delete only boards it created itself/)];
+  expect(hints()).toEqual([false, false]);
+  if (which !== "boards") fireEvent.click(previews);
+  if (which !== "previews") fireEvent.click(boards);
+  expect(hints()).toEqual([which !== "boards", which !== "previews"]);
+  fireEvent.click(screen.getByText("Approve"));
+  expect(post).toHaveBeenCalledWith("/api/assistant/pair/decide", expect.objectContaining({ body: body(request.pairId, true, { previews: which !== "boards", boards: which !== "previews" }) }));
+});
+
+it("deny never grants anything, even with every box ticked", async () => {
+  const post = await open([request]);
+  for (const id of ["allow-previews", "allow-boards", "allow-saves"]) fireEvent.click(await screen.findByTestId(id));
+  await act(async () => { fireEvent.click(screen.getByText("Deny")); });
+  expect(post).toHaveBeenCalledWith("/api/assistant/pair/decide", expect.objectContaining({ body: body(request.pairId, false) }));
 });
 
 it("filters by pair, denies without saves, disables when off, handles revoke confirmation, and highlights expiry", async () => {
   const pairId = "pr_" + "a".repeat(32), p1 = await open([request, { ...request, pairId, clientName: "Desk" }], [], true, pairId);
   expect(screen.queryByText("Studio")).toBeNull(); screen.getByText("Desk");
-  fireEvent.click(screen.getByRole("checkbox"));
+  fireEvent.click(screen.getByTestId("allow-saves"));
   await act(async () => { fireEvent.click(screen.getByText("Deny")); });
-  expect(p1).toHaveBeenCalledWith("/api/assistant/pair/decide", expect.objectContaining({ body: JSON.stringify({ pairId, approve: false, allowSaves: false }) }));
+  expect(p1).toHaveBeenCalledWith("/api/assistant/pair/decide", expect.objectContaining({ body: body(pairId, false) }));
 
   cleanup(); await open([request], [], false);
-  expect((await screen.findByRole<HTMLInputElement>("checkbox")).disabled).toBe(true);
+  expect((await screen.findByTestId<HTMLInputElement>("allow-saves")).disabled).toBe(true);
+  expect(screen.getByTestId<HTMLInputElement>("allow-previews").disabled).toBe(false);
   screen.getByText(/Saving by web address is switched off/);
 
   cleanup();
