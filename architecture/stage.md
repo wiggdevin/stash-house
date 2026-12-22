@@ -71,8 +71,10 @@ Code is the source (`packages/scene/src`); this note holds the rules that code m
   for a current one. With the new profile every revision changes; at export the file is inspected again, its profile
   differs, and the export stops with `asset-mismatch` ("check the model again"). There is no compatibility code.
   Moves as staged bumped it to `stash-stage-eval-8`: a STEP key holds until its own time, a loop is judged closed on
-  every joint, and at the instant a loop repeats a frame reads the next pass. A clip with STEP keys now carries them
-  in its samples, so its motion fingerprint changes too.
+  every joint (a second root, or motion outside the main root, too), and at the instant a loop repeats a frame reads
+  the next pass. A clip with STEP keys now carries them in its samples, so its motion fingerprint changes too. A skin
+  whose weights glTF does not allow is now refused at intake (see GLB input), and one whose weights do not add up to 1
+  is skinned with them scaled to 1, as players and the exporter do.
   Everything without sizes is otherwise stored, evaluated and exported as before (only the revision differs).
   Results, reports and exports carry their revision.
 - Every change is a batch of typed `EditOp`s through `applyOps(snapshot, ops, expectedRevision)`:
@@ -256,6 +258,11 @@ Playing the model's own clips is a capability of its skeleton, separate from bei
   size either, and a file with nothing else is refused. Any other face is part of the model, however small or far away.
   `readback_usd.py` measures a package by the same rule, from the member's own origin: a model drawn thousands of its
   own sizes away from its file's origin can be refused at export for thin parts only one side counts.
+- Joint weights are read as glTF writes them and as the exporter's importer takes them. Refused with a plain sentence:
+  a negative weight, a weight above 1 (both with a millionth of slack), a vertex weighted twice to one joint, a vertex
+  whose weights add up to less than 0.0001 (nothing says how it moves), a weight that is not a number, a joint index
+  past the skin's joints, and joints without weights or weights without joints. A vertex whose weights add up to
+  anything else is scaled to 1, as players and Blender's importer do, so the stage, the package and a player agree.
 - Rig detection matches names, then structure. Feet and hands are calibrated from the rest pose.
 
 ## Export (Node only)
@@ -297,6 +304,19 @@ Playing the model's own clips is a capability of its skeleton, separate from bei
   share an armature. The plan records exactly the floored nodes of the rig's armature per member (`floored`, from
   `scaleFloor`'s `armature`), and the readback floors those and no others: a tiny joint in a second skeleton with
   its own armature is expected as the file draws it, and one sharing the rig's armature as a speck at the floor.
+- Blender's importer rests each bone at its node's position and turn without its scale, and bakes each skinned point
+  once into that rest from its weighted joints. That matches glTF only where every joint a point blends was bound at
+  its rest and at the same size. `planExport` skins every shape both ways at each exported frame (and at rest for a
+  member that stands still) and refuses, before Blender starts, a model whose points would land more than 0.1% of its
+  height apart, naming how many millimetres ("Bind the model at its rest pose and apply its joints' scale"). A model
+  whose joints are bound apart but whose points each follow one joint is exported as before. The importer also puts an
+  object parented to a bone at the bone's unscaled length while the bone itself is scaled down by the armature's
+  largest scale; `export_stage.py` moves each such object back to its bone's tail.
+- Turns are written as quaternions (`xform_op_mode="TOS"`), each one on the same side as the one before, so a player
+  never spins the long way round between frames. Every jump the stage makes off the 24 fps grid (a STEP key, a
+  member shown or hidden, a hold starting or ending, a shot cut) is written as two samples a thousandth of a frame
+  apart at its own time code (`ExportData.holds`, at most 1440), so a player holds the pose before up to that instant
+  and never grows a member out of nothing between frames. A jump on a whole frame replaces that frame's sample.
 - A skeleton whose clip changes joint sizes is exported from each joint's whole matrix at every frame (`joints.kept`,
   with `joints.rest`), not from turn deltas. Blender's matrices are single precision, so the script composes the
   poses in double precision and gives Blender only each bone's own place, turn and size; a bone that would need a
@@ -366,8 +386,13 @@ Playing the model's own clips is a capability of its skeleton, separate from bei
   worked out fails). A posed shape is measured as drawn before anything needs the rest, so a part, or the whole
   figure, sized to nothing at a shape frame is a speck, not a failure.
   Tolerances: roots 0.01 mm, joint positions 0.1 mm, rotations 0.05 degrees, shapes 0.1% of
-  the height. Shapes are compared as whole-member boxes over the points faces use, at those three frames only: a
-  difference inside the box, or between those frames, is found only if it moves or turns a joint. It also checks that the package was written for this revision (written on the show), that the member
+  the height. Shapes are compared as whole-member boxes over the points faces use and, at the same three frames, point
+  by point: up to 2048 drawn points read back per frame, each within 0.1% of the height of a point the file puts
+  there, so a shape bent inside its own box fails. Each member's root is also read halfway between every two
+  neighbouring samples, where a player joins them, and must sit where the two samples join to (position, turn per
+  axis, and scale on each axis): a member that grows between frames where the stage shows it at once, a turn written
+  as angles, or one written on the far side of the one before all fail. Visibility is checked both ways (a hidden
+  member drawn, a shown one hidden), and a member stretched more along one axis than another fails. It also checks that the package was written for this revision (written on the show), that the member
   roots listed from the package are exactly the planned ones with no meshes outside them, that each carries its
   member id (and lettering, whose width must match the width Blender set and which the report must give), faces, skin binding, units, frame rate,
   time range and the default prim. Any difference is `failed: readback`. Measured on good packages: joint turns
