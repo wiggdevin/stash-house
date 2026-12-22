@@ -1,5 +1,6 @@
 // Self-contained GLB validation and asset profiling. Bytes in, plain results out; input is treated as hostile.
 // Everything is bounded before it is read: file size, JSON size, counts, buffer ranges, decoded texture pixels.
+import { clipFrameCount } from "../assets.ts";
 import { sha256 } from "../hash.ts";
 import { mdecompose, minvert, mmul, mfromTRS, mpoint, M_IDENTITY, qangle, qmul, qnorm, slerp, type Mat4 } from "../math.ts";
 import { detectRig, globals, type SkeletonInput } from "../rig.ts";
@@ -8,6 +9,8 @@ import type { AssetMotion, AssetProfile, ClipJoint, ClipSamples, Quat, Vec3 } fr
 export type GlbLimits = {
   maxBytes: number;
   maxJsonBytes: number;
+  /** Deepest nesting of arrays and objects in the description. */
+  maxJsonDepth: number;
   maxNodes: number;
   maxMeshes: number;
   maxAccessors: number;
@@ -24,6 +27,7 @@ export type GlbLimits = {
 export const DEFAULT_GLB_LIMITS: GlbLimits = {
   maxBytes: 64 * 1024 * 1024,
   maxJsonBytes: 4 * 1024 * 1024,
+  maxJsonDepth: 64,
   maxNodes: 4096,
   maxMeshes: 512,
   maxAccessors: 16384,
@@ -100,6 +104,21 @@ function imageSize(b: Uint8Array, mime: string): { width: number; height: number
 
 type Parsed = { json: J; bin: Uint8Array };
 
+/** Deepest bracket nesting outside strings, found in one pass before parsing. */
+function jsonDepth(text: string): number {
+  let depth = 0, max = 0, inString = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charCodeAt(i);
+    if (inString) {
+      if (ch === 92) i++; // backslash: skip the escaped character
+      else if (ch === 34) inString = false;
+    } else if (ch === 34) inString = true;
+    else if (ch === 91 || ch === 123) { if (++depth > max) max = depth; }
+    else if (ch === 93 || ch === 125) depth--;
+  }
+  return max;
+}
+
 function readContainer(bytes: Uint8Array, lim: GlbLimits): Parsed {
   if (bytes.length > lim.maxBytes) refuse(`the file is ${bytes.length} bytes, over the ${lim.maxBytes} byte limit`);
   if (bytes.length < 20) refuse("the file is too small to be a GLB");
@@ -118,6 +137,7 @@ function readContainer(bytes: Uint8Array, lim: GlbLimits): Parsed {
       if (clen > lim.maxJsonBytes) refuse(`the GLB description is ${clen} bytes, over the ${lim.maxJsonBytes} byte limit`);
       let text: string;
       try { text = new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(start, end)); } catch { return refuse("the GLB description is not valid UTF-8"); }
+      if (jsonDepth(text) > lim.maxJsonDepth) refuse(`the GLB description is nested more than ${lim.maxJsonDepth} levels deep`);
       let parsed: unknown;
       try { parsed = JSON.parse(text); } catch { return refuse("the GLB description is not valid JSON"); }
       if (!isObj(parsed)) refuse("the GLB description is not an object");
@@ -477,6 +497,17 @@ function profile(bytes: Uint8Array, lim: GlbLimits): { profile: AssetProfile; re
   if (clipDefs.length && !ready) notes.push("clips play only on figures that are ready to animate");
   if (clipDefs.length && ready && !uniqueNames) notes.push("two joints share a name, so the clips cannot be matched to joints");
   const restGlobals = ready ? globals(ready.joints) : [];
+  /** Every key of a channel equals the node's rest value (tangents of cubic keys must be zero). */
+  const holdsRest = (c: ChannelDef): boolean => {
+    const rest = mdecompose(local[c.node]!), vals = readOnce(c.sampler.output), dims = c.path === "rotation" ? 4 : 3;
+    const cubic = c.sampler.interp === "CUBICSPLINE", stride = (cubic ? 3 : 1) * dims;
+    for (let o = 0; o + stride <= vals.length; o += stride) {
+      const v = Array.from(vals.subarray(o + (cubic ? dims : 0), o + (cubic ? dims : 0) + dims));
+      if (cubic && [...vals.subarray(o, o + dims), ...vals.subarray(o + 2 * dims, o + 3 * dims)].some((x) => Math.abs(x) > 1e-9)) return false;
+      if (c.path === "rotation" ? qangle(qnorm(v as unknown as Quat), rest.q) > 1e-6 : Math.hypot(v[0]! - rest.t[0], v[1]! - rest.t[1], v[2]! - rest.t[2]) > 1e-6 * Math.max(1, Math.hypot(...rest.t))) return false;
+    }
+    return true;
+  };
   for (const cd of clipDefs) {
     let usable = false, durationS = 0;
     const jointOfNode = new Map(skinJoints.map((n, k) => [n, k]));
@@ -488,10 +519,20 @@ function profile(bytes: Uint8Array, lim: GlbLimits): { profile: AssetProfile; re
       start = Math.min(start, times[0]!); end = Math.max(end, times[times.length - 1]!);
     }
     if (chans.length) durationS = end - start;
+    // A clip that moves a node which is not a joint (an Armature, a group) would move the whole figure or part of it in
+    // a way the stage cannot play. It is refused plainly rather than played without that part. Channels that only
+    // hold the node's rest value are harmless and allowed.
+    const moved = ready && uniqueNames ? cd.channels.find((c) => !jointOfNode.has(c.node) && !holdsRest(c)) : undefined;
+    if (moved) {
+      const nm = isObj(nodes[moved.node]) && typeof (nodes[moved.node] as J).name === "string" ? String((nodes[moved.node] as J).name).slice(0, 60) : `node ${moved.node}`;
+      notes.push(`clip "${cd.id}" moves "${nm}", which is not a joint of the figure; the stage cannot play that, so the clip was left out`);
+      clips.push({ id: cd.id, keys: cd.keys, durationS: 0, usable: false });
+      continue;
+    }
     if (cd.keys <= 1) notes.push(`clip "${cd.id}" has a single frame and cannot perform`);
     else if (ready && uniqueNames && !chans.length) notes.push(`clip "${cd.id}" moves no joint of the figure`);
     else if (chans.length && durationS > 1e-6) {
-      const frames = Math.ceil(durationS * CLIP_FPS - 1e-9) + 1;
+      const frames = clipFrameCount(durationS);
       const jointIdx = [...new Set(chans.map((c) => jointOfNode.get(c.node)!))].sort((a, b) => a - b);
       if (frames * jointIdx.length > budget) notes.push(`clip "${cd.id}" is too long to keep and was skipped`);
       else {

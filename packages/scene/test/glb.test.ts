@@ -1,5 +1,6 @@
 // The GLB gate treats every file as hostile: bounded, self-contained, every range checked, nothing executed or fetched.
 import { describe, expect, it } from "vitest";
+import { checkProfile } from "../src/assets.ts";
 import { inspectGlb, rewriteForExport } from "../src/glb/index.ts";
 import { makeFigureGlb, makePropGlb, packGlb, png, type ClipDef } from "./fixtures/glb-writer.ts";
 
@@ -156,15 +157,28 @@ describe("hostile structure is refused quickly and never throws", () => {
       for (let i = 0; i < n; i++) j.nodes.push(i < n - 1 ? { children: [base + i + 1] } : loop ? { children: [base] } : {});
       if (!loop) j.scenes[j.scene ?? 0].nodes.push(base);
     });
-    within(1000, () => { const r = inspectGlb(chain(4096 - 8, false)); expect(r.ok || /limit|nodes/.test(r.errors.join())).toBe(true); });
+    within(1000, () => {
+      const r = inspectGlb(chain(4096 - 8, false));
+      if (!r.ok) { expect(r.errors.join()).toMatch(/limit|nodes/); return; }
+      // Accepted: the profile must still hold everything a snapshot relies on, and the model must be unchanged.
+      expect(checkProfile(r.profile.digest, r.profile)).toMatchObject({ ok: true });
+      const plain = inspectGlb(prop());
+      if (!plain.ok) throw new Error(plain.errors.join());
+      expect(r.profile.nativeHeight).toBeCloseTo(plain.profile.nativeHeight, 9);
+      expect(r.profile.triangles).toBe(plain.profile.triangles);
+      expect(r.profile.bounds).toEqual(plain.profile.bounds);
+    });
     within(1000, () => refused(chain(4000, true), /loops|parent/));
   });
   it("a description nested far too deep", () => {
     const deep = "[".repeat(200_000) + "]".repeat(200_000);
     const json = `{"asset":{"version":"2.0"},"extras":${deep}}`;
-    within(2000, () => { const r = inspectGlb(packGlb(null, null, json)); expect(typeof r.ok).toBe("boolean"); });
+    // Refused outright, wherever the nesting is: no part of a glTF description needs more than a few dozen levels.
+    within(2000, () => refused(packGlb(null, null, json), /nested more than 64 levels deep/));
     const nodesDeep = `{"asset":{"version":"2.0"},"nodes":${deep}}`;
-    within(2000, () => expect(inspectGlb(packGlb(null, null, nodesDeep)).ok).toBe(false));
+    within(2000, () => refused(packGlb(null, null, nodesDeep), /nested more than 64 levels deep/));
+    // A string full of brackets is not nesting.
+    expect(inspectGlb(mutate((j) => { j.asset.extras = { note: "[".repeat(1000) }; })).ok).toBe(true);
   });
 });
 
@@ -183,5 +197,29 @@ describe("clip loops (W2)", () => {
     expect(clip(95)).toMatchObject({ id: "bob", loops: true });
     // Ends 5 units lower (about 3% of the figure's height): played as a loop it would drop the figure every cycle.
     expect(clip(90)).toMatchObject({ id: "bob", loops: false });
+  });
+});
+
+describe("animation on nodes that are not joints (item 12)", () => {
+  const figure = () => makeFigureGlb({ rest: "arms-down", naming: "mixamo", rollDeg: 0, color: [0.3, 0.7, 0.4], clips: [
+    { name: "raise", channels: [{ joint: "R.upper", path: "rotation", times: [0, 1], values: [0, 0, 0, 1, 0, 0, -0.7071068, 0.7071068] }] },
+    { name: "still", channels: [{ joint: "head", path: "rotation", times: [0, 1], values: [0, 0, 0, 1, 0, 0, 0, 1] }] },
+  ] });
+  const armature = (j: Json) => j.nodes.findIndex((n: Json) => n.name === "Armature");
+  it("refuses a clip that moves the Armature node, saying so", () => {
+    // The raise clip's own rotation sampler, also driving the Armature: the whole figure would turn, which the stage drops.
+    const bytes = mutate((j) => { const a = j.animations.find((x: Json) => x.name === "raise"); a.channels.push({ sampler: a.channels[0].sampler, target: { node: armature(j), path: "rotation" } }); }, figure());
+    const r = inspectGlb(bytes);
+    if (!r.ok) throw new Error(r.errors.join());
+    expect(r.profile.clipIds).not.toContain("raise");
+    expect(r.motion.clips.map((c) => c.id)).not.toContain("raise");
+    expect(r.report.clips.find((c) => c.id === "raise")?.usable).toBe(false);
+    expect(r.report.notes.join(" ")).toMatch(/"raise" moves "Armature", which is not a joint/);
+  });
+  it("keeps a clip whose Armature channel holds the rest pose", () => {
+    const bytes = mutate((j) => { const a = j.animations.find((x: Json) => x.name === "raise"), s = j.animations.find((x: Json) => x.name === "still"); a.samplers.push(s.samplers[0]); a.channels.push({ sampler: a.samplers.length - 1, target: { node: armature(j), path: "rotation" } }); }, figure());
+    const r = inspectGlb(bytes);
+    if (!r.ok) throw new Error(r.errors.join());
+    expect(r.profile.clipIds).toContain("raise");
   });
 });
