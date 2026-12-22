@@ -294,6 +294,7 @@ export const TOPOLOGY: Record<string, { mode: number; idx: number[] }[]> = {
   degenerate: [{ mode: 4, idx: [0, 1, 2, 0, 2, 3, 0, 0, 1] }], // 3 listed, 2 kept
   stripConnectors: [{ mode: 5, idx: [0, 1, 3, 2, 2, 4, 4, 5, 6, 7] }], // 8 listed, 4 kept: two strips joined by repeated indices
   fan: [{ mode: 6, idx: [0, 1, 2, 3, 0, 1] }], // 4 listed, 2 kept
+  loose: [{ mode: 4, idx: [0, 1, 2, 0, 2, 3, 7, 7, 7] }], // 3 listed, 2 kept: vertex 7 is drawn by no kept face, so it has no size
   twoPrimitives: [{ mode: 4, idx: [0, 1, 2] }, { mode: 4, idx: [0, 1, 2, 0, 2, 3] }], // 3 kept: primitives do not share vertices once imported
 };
 export function makeTopologyGlb(prims: { mode: number; idx: number[] }[]): Uint8Array {

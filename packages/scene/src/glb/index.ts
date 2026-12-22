@@ -172,23 +172,28 @@ type ClipDef = { id: string; keys: number; channels: ChannelDef[]; morph: boolea
 /**
  * Triangles of one primitive as the glTF importer keeps them: a triangle whose corners repeat an index is dropped, and so
  * is a second triangle on the same three corners in any order. Each primitive gets its own vertices once imported, so
- * repeats are looked for within a primitive only. Points and lines draw no triangles.
+ * repeats are looked for within a primitive only. Points and lines draw no triangles. `corner` is called with the
+ * corners of every kept triangle: a vertex no kept triangle uses is never drawn, so it has no size.
  */
-function keptTriangles(mode: number, count: number, ix: Float64Array | null): number {
+function keptTriangles(mode: number, count: number, ix: Float64Array | null, corner: (k: number) => void): number {
   if (mode !== 4 && mode !== 5 && mode !== 6) return 0;
   const at = (i: number) => (ix ? ix[i]! : i);
   const n = mode === 4 ? Math.floor(count / 3) : Math.max(0, count - 2);
-  if (!ix) return n; // without indices every corner is a different vertex
-  const seen = new Set<string>();
+  const seen = ix ? new Set<string>() : null; // without indices every corner is a different vertex
   for (let t = 0; t < n; t++) {
     const [a, b, c] = mode === 4 ? [at(3 * t), at(3 * t + 1), at(3 * t + 2)] : mode === 5 ? [at(t), at(t + 1), at(t + 2)] : [at(0), at(t + 1), at(t + 2)];
     if (a === b || b === c || a === c) continue;
-    const lo = Math.min(a, b, c), hi = Math.max(a, b, c);
-    seen.add(`${lo},${a + b + c - lo - hi},${hi}`);
+    if (seen) {
+      const lo = Math.min(a, b, c), hi = Math.max(a, b, c), key = `${lo},${a + b + c - lo - hi},${hi}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+    }
+    corner(a); corner(b); corner(c);
   }
-  return seen.size;
+  return seen ? seen.size : n;
 }
 
+/** Sample one glTF channel at time t (LINEAR, STEP or CUBICSPLINE; rotations slerped and normalized). */
 function sampleChannel(times: Float64Array, values: Float64Array, n: number, interp: Interp, t: number, rotation: boolean): number[] {
   const key = (k: number): number[] => { const o = (interp === "CUBICSPLINE" ? 3 * k + 1 : k) * n; return Array.from(values.subarray(o, o + n)); };
   const last = times.length - 1;
@@ -464,12 +469,9 @@ function profile(bytes: Uint8Array, lim: GlbLimits, pose?: readonly Mat4[]): { p
       if (indexWork > lim.maxTriangles * 3) refuse(`the GLB draws more than ${lim.maxTriangles * 3} points, more than ${lim.maxTriangles} triangles allow`);
       const { pos, J: Js, W: Ws, seen } = set;
       const ix = ia === null ? null : read(ia);
-      triangles += keptTriangles(mode, indexCount, ix);
-      if (triangles > lim.maxTriangles) refuse(`the GLB has more than ${lim.maxTriangles} triangles`);
-      for (let i = 0; i < indexCount; i++) {
-        const k = ix ? ix[i]! : i;
-        if (k >= acc.count) refuse("a mesh index points past its vertices");
-        if (seen[k]) continue;
+      if (ix) for (let i = 0; i < indexCount; i++) if (ix[i]! >= acc.count) refuse("a mesh index points past its vertices");
+      triangles += keptTriangles(mode, indexCount, ix, (k) => {
+        if (seen[k]) return;
         seen[k] = 1;
         const v: Vec3 = [pos[k * 3]!, pos[k * 3 + 1]!, pos[k * 3 + 2]!];
         if (jointMats && Js.length) {
@@ -482,7 +484,8 @@ function profile(bytes: Uint8Array, lim: GlbLimits, pose?: readonly Mat4[]): { p
           }
           pts.push(wsum > 1e-6 ? [x / wsum, y / wsum, z / wsum] : mpoint(world[ni]!, v));
         } else pts.push(mpoint(world[ni]!, v));
-      }
+      });
+      if (triangles > lim.maxTriangles) refuse(`the GLB has more than ${lim.maxTriangles} triangles`);
     }
   });
   if (!pts.length) refuse("the GLB has no visible geometry");

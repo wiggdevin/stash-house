@@ -67,8 +67,23 @@ skel_cache = UsdSkel.Cache()
 predicate = Usd.PrimDefaultPredicate
 
 
-def grow(box, pts, m):
-    for v in pts:
+drawn_cache = {}
+
+
+def drawn(prim):
+    """Indices of the points a mesh's faces use. A loose point is never drawn, so it has no size."""
+    path = prim.GetPath()
+    if path not in drawn_cache:
+        drawn_cache[path] = sorted(set(UsdGeom.Mesh(prim).GetFaceVertexIndicesAttr().Get() or []))
+    return drawn_cache[path]
+
+
+def grow(box, prim, pts, m):
+    used = drawn(prim)
+    if used and (used[0] < 0 or used[-1] >= len(pts)):
+        fail("a face of %s points past its vertices" % prim.GetName())
+    for i in used:
+        v = pts[i]
         w = m.Transform(Gf.Vec3d(v[0], v[1], v[2]))
         for a in range(3):
             box[0][a] = min(box[0][a], w[a])
@@ -99,12 +114,12 @@ def shape_at(mover, fr):
                 pts = Vt.Vec3fArray(UsdGeom.Mesh(prim).GetPointsAttr().Get(t) or [])
                 if not target.ComputeSkinnedPoints(xforms, pts, t):
                     fail("a skinned mesh of %s could not be deformed" % mover.GetName())
-                grow(box, pts, rel)
+                grow(box, prim, pts, rel)
                 done.add(prim.GetPath())
     for p in Usd.PrimRange(mover):
         if p.IsA(UsdGeom.Mesh) and p.GetPath() not in done:
             rel, _ = xf.ComputeRelativeTransform(p, mover)
-            grow(box, UsdGeom.Mesh(p).GetPointsAttr().Get(t) or [], rel)
+            grow(box, p, UsdGeom.Mesh(p).GetPointsAttr().Get(t) or [], rel)
     return {"min": box[0], "max": box[1]} if box[0][0] <= box[1][0] else None
 
 

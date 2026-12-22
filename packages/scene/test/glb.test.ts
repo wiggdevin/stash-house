@@ -296,7 +296,7 @@ describe("animation on nodes that are not joints (item 12)", () => {
 
 describe("triangles are counted as the importer keeps them (L)", () => {
   // The expected counts were measured with Blender 5.3's glTF importer; the export proof checks them again.
-  const kept: Record<keyof typeof TOPOLOGY, number> = { duplicate: 2, duplicateTurned: 2, degenerate: 2, stripConnectors: 4, fan: 2, twoPrimitives: 3 };
+  const kept: Record<keyof typeof TOPOLOGY, number> = { duplicate: 2, duplicateTurned: 2, degenerate: 2, stripConnectors: 4, fan: 2, loose: 2, twoPrimitives: 3 };
   for (const [name, want] of Object.entries(kept)) {
     it(`${name}: ${want} triangles`, () => {
       const r = inspectGlb(makeTopologyGlb(TOPOLOGY[name]!));
@@ -305,6 +305,26 @@ describe("triangles are counted as the importer keeps them (L)", () => {
       expect(r.report.triangles).toBe(want);
     });
   }
+  it("measures only the corners of kept faces: a far vertex drawn by a collapsed triangle, a point or a line has no size", () => {
+    const square = inspectGlb(makeTopologyGlb([{ mode: 4, idx: [0, 1, 2, 0, 2, 3] }]));
+    if (!square.ok) throw new Error(square.errors.join("; "));
+    const [w] = [square.profile.bounds.max[0] - square.profile.bounds.min[0]];
+    expect(w).toBeCloseTo(1, 9);
+    for (const extra of [[{ mode: 4, idx: [0, 1, 2, 0, 2, 3, 7, 7, 7] }], [{ mode: 4, idx: [0, 1, 2, 0, 2, 3] }, { mode: 0, idx: [7] }], [{ mode: 4, idx: [0, 1, 2, 0, 2, 3] }, { mode: 1, idx: [6, 7] }], [{ mode: 4, idx: [0, 1, 2, 0, 2, 3, 7] }]]) {
+      const r = inspectGlb(makeTopologyGlb(extra));
+      if (!r.ok) throw new Error(r.errors.join("; "));
+      expect(r.profile.bounds).toEqual(square.profile.bounds);
+      expect(r.profile.supportPoints).toEqual(square.profile.supportPoints);
+      expect(r.profile.nativeHeight).toBe(square.profile.nativeHeight);
+    }
+  });
+  it("refuses a model that draws no face at all", () => {
+    for (const none of [[{ mode: 0, idx: [0, 1, 2] }], [{ mode: 1, idx: [0, 1] }], [{ mode: 4, idx: [3, 3, 3] }]])
+      expect(inspectGlb(makeTopologyGlb(none))).toMatchObject({ ok: false, errors: [expect.stringMatching(/no visible geometry/)] });
+  });
+  it("still refuses an index past the vertices in a triangle that would be dropped", () => {
+    expect(inspectGlb(makeTopologyGlb([{ mode: 4, idx: [0, 1, 2, 9, 9, 9] }]))).toMatchObject({ ok: false, errors: [expect.stringMatching(/past its vertices/)] });
+  });
 });
 
 describe("every joint-weight set skins the shape (B, more than four influences)", () => {

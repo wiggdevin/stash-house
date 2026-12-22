@@ -141,7 +141,8 @@ describe.skipIf(!tools.blender)("export proof: topology the importer cleans up (
       if (!r.ok) throw new Error(r.errors.join("; "));
       return { bytes, profile: r.profile };
     };
-    const assets = { ...proofAssets(), cake: load("duplicateTurned"), key: load("stripConnectors") };
+    // "loose" also has a vertex no kept face uses, far outside the drawn square: neither side may measure it.
+    const assets = { ...proofAssets(), cake: load("loose"), key: load("stripConnectors") };
     const { input } = proofScene(assets);
     expect([assets.cake.profile.triangles, assets.key.profile.triangles]).toEqual([2, 4]);
     const bytesByDigest = Object.fromEntries(Object.values(assets).map((a) => [a.profile.digest, a.bytes]));
