@@ -39,18 +39,19 @@ function problem(e: unknown) {
   return "Couldn’t reach your boards. Check your connection and try again.";
 }
 
-// Entries that could not be stored (storage full or off): newer than what storage still holds, so they are read first.
-const memory = new Map<string, Receipt[]>();
+// Changes that could not be stored (storage full or off). They are kept as changes, not as a copy of the list, and made
+// again on whatever storage holds now, so what another tab records meanwhile is neither hidden nor overwritten.
+type Change = (entries: Receipt[]) => Receipt[];
+const unsaved = new Map<string, Change[]>();
 function read(key: string): Receipt[] {
-  const unsaved = memory.get(key);
-  if (unsaved) return unsaved;
-  try { return receipt.array().parse(JSON.parse(localStorage.getItem(key) ?? "[]")); }
-  catch { return []; }
+  let stored: Receipt[] = [];
+  try { stored = receipt.array().parse(JSON.parse(localStorage.getItem(key) ?? "[]")); } catch { /* none readable */ }
+  return (unsaved.get(key) ?? []).reduce((entries, change) => change(entries), stored);
 }
-function write(key: string, update: (entries: Receipt[]) => Receipt[]) {
-  const entries = update(read(key));
-  try { localStorage.setItem(key, JSON.stringify(entries)); memory.delete(key); }
-  catch { memory.set(key, entries); }
+function write(key: string, change: Change) {
+  const entries = change(read(key));
+  try { localStorage.setItem(key, JSON.stringify(entries)); unsaved.delete(key); }
+  catch { unsaved.set(key, [...(unsaved.get(key) ?? []), change]); }
   window.dispatchEvent(new Event("stash:board-history"));
 }
 

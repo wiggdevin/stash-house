@@ -116,6 +116,17 @@ it("lets go of the held copies of a refused send, and only those", async () => {
   expect(deleted()[0]).toContain("ia_1");
 });
 
+it("tells which pictures of a waiting send are still attached", async () => {
+  let n = 0;
+  fetcher.mockImplementation(async (_url, init) => init?.method === "DELETE" ? new Response(null, { status: 204 }) : Response.json({ attachmentId: "ia_" + ++n }));
+  const { result } = renderHook(() => usePictures());
+  act(() => result.current.add([file, new File(["b"], "b.png")]));
+  await waitFor(() => expect(result.current.ready).toHaveLength(2));
+  const atSend = result.current, sent = atSend.ready;
+  act(() => result.current.remove(result.current.entries[0]!));
+  expect(atSend.held(sent).map(p => p.id)).toEqual([sent[1]!.id]);
+});
+
 it("moves focus to the next Inbox card, supports selection and undoes dismissal", async () => {
   const hidden = new Set<string>();
   fetcher.mockImplementation(async (url, init) => {
@@ -448,6 +459,23 @@ it("still lists a deletion whose receipt could not be stored", async () => {
   act(() => dismiss(entry("a").id));
   expect(JSON.parse(localStorage.getItem(key)!)).toEqual([entry("b")]);
   act(() => dismiss(entry("b").id));
+});
+it("shows and keeps what another tab records while this one cannot store its own receipts", async () => {
+  const { BoardHistory, useBoardRecovery } = await import("@/library/boards/Deletions");
+  const { qc } = await import("./_ui");
+  const client = qc(), { result } = renderHook(useBoardRecovery, { wrapper: ({ children }) => wrap(children, client) });
+  const { key, record, dismiss } = result.current;
+  const entry = (c: string) => ({ id: "bd_" + c.repeat(32), title: "Board " + c });
+  localStorage.setItem(key, JSON.stringify([entry("a")]));
+  const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new DOMException("full", "QuotaExceededError"); });
+  try { act(() => { record(entry("b")); dismiss(entry("a").id); }); } finally { full.mockRestore(); }
+  localStorage.setItem(key, JSON.stringify([entry("c"), entry("a")]));
+  render(wrap(<BoardHistory />));
+  fireEvent.click(button("Deleted boards"));
+  expect([screen.queryByText("Board a"), screen.getByText("Board b"), screen.getByText("Board c")].map(Boolean)).toEqual([false, true, true]);
+  act(() => record(entry("d")));
+  expect(JSON.parse(localStorage.getItem(key)!).map((e: { title: string }) => e.title).sort()).toEqual(["Board b", "Board c", "Board d"]);
+  act(() => { for (const c of "bcd") dismiss(entry(c).id); });
 });
 
 it("checks board page impact and confirms using its digest", async () => {
