@@ -1,11 +1,11 @@
 // F7 inbox membership, F8 smart-board storage and refusals, F9 multi-board delete with exact undo.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { AGENT_CHANGE_ROWS_MAX, CreateItemInputSchema, MADE_BOARD_ID } from "@stash/schema";
 import { CREATE_INPUTS } from "@stash/schema/fixtures";
 import {
   BatchSavesError, BoardToolError, SMART_REFUSALS, Store, UndoConflictError, buildUserItem, copyOrMoveSaves, createSmartBoard,
   deleteBoardsWithUndo, dismissInboxItems, duplicateBoard, isBoardDeletionError, isSmartBoardError, listUnfiledItemIds, mergeBoards,
-  previewBoardDeletion, readSmartBoard, readSmartBoards, readSmartPicks, restoreInboxItems, setSmartPick, undoBoardDeletion, updateSmartRule,
+  previewBoardDeletion, readSmartBoard, readSmartBoards, readSmartPicks, restoreInboxItems, setSmartPick, smartInputsStamp, undoBoardDeletion, updateSmartRule,
 } from "../src/index";
 import type { BoardDeletionError } from "../src/board-deletions";
 import { expectStatus, fixtureMember, fixtureStore, type FixtureStore } from "./fixture-store";
@@ -34,7 +34,7 @@ describe("F7 inbox membership", () => {
     } finally { s.db.close(); }
   });
 
-  it("leaves out Made items and items saved only onto a smart board", () => {
+  it("leaves out Made items, and files an item an older release saved onto a smart board (it counts as pinned there)", () => {
     const s = fixtureStore();
     try {
       const made = item(s, "made"), stray = item(s, "stray");
@@ -45,7 +45,7 @@ describe("F7 inbox membership", () => {
       const plain = s.createBoard({ title: "P" });
       s.addSaves(plain.id, [stray.id]);
       s.db.prepare("UPDATE saves SET board_id=? WHERE workspace_id=? AND item_id=?").run(smart.id, s.scope.workspaceId, stray.id);
-      expect(listUnfiledItemIds(s)).toEqual([stray.id]);
+      expect([listUnfiledItemIds(s), s.listSaves(smart.id).map((x) => x.itemId)]).toEqual([[], [stray.id]]);
     } finally { s.db.close(); }
   });
 
@@ -106,6 +106,33 @@ describe("F8 smart boards in the store", () => {
       expect([readSmartBoard(s, smart.id), readSmartBoards(s).size]).toEqual([null, 0]);
       s.addSaves(smart.id, [a.id]); // ordinary again: saves are allowed
     } finally { s.db.close(); }
+  });
+
+  it("binds a rule to its board row: a board re-created under the same id in the same millisecond is ordinary", () => {
+    vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date("2026-06-01T00:00:00.000Z"));
+    const s = fixtureStore();
+    try {
+      const smart = createSmartBoard(s, { title: "Smart" }, RULE);
+      s.deleteBoard(smart.id);
+      const again = s.createBoard({ id: smart.id, title: "Same id, same millisecond" });
+      expect([again.id, readSmartBoard(s, smart.id), readSmartBoards(s).size]).toEqual([smart.id, null, 0]);
+      expect(() => s.addSaves(smart.id, [item(s, "x").id])).not.toThrow();
+    } finally { s.db.close(); vi.useRealTimers(); }
+  });
+
+  it("changes its read stamp on every rule and pick edit, even within one millisecond and at equal lengths", () => {
+    vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date("2026-06-01T00:00:00.000Z"));
+    const s = fixtureStore();
+    try {
+      const [a, b] = [item(s, "a"), item(s, "b")];
+      const smart = createSmartBoard(s, { title: "Smart" }, JSON.stringify({ q: "aaa" }));
+      const seen = new Set([smartInputsStamp(s)]);
+      const step = (fn: () => unknown) => { fn(); const st = smartInputsStamp(s); expect(seen.has(st)).toBe(false); seen.add(st); };
+      step(() => updateSmartRule(s, smart.id, JSON.stringify({ q: "bbb" }), false));
+      step(() => setSmartPick(s, smart.id, a.id, "pin"));
+      step(() => setSmartPick(s, smart.id, a.id, null));
+      step(() => setSmartPick(s, smart.id, b.id, "pin")); // same count, same seq as a's pin
+    } finally { s.db.close(); vi.useRealTimers(); }
   });
 
   it("is scoped to its workspace", () => {

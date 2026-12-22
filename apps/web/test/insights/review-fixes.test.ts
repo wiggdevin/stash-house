@@ -7,9 +7,10 @@ import { URL_BASE, useInsightHome } from "./flow-kit";
 useInsightHome("review");
 const data = await import("@stash/data");
 const { insightView } = await import("@/library/server/insights");
-const { findSummary, similarItems } = await import("@/library/server/catalog");
+const { findBoard, findSummary, listItems, similarItems, userBoards } = await import("@/library/server/catalog");
 const boardOne = await import("@/app/api/boards/[id]/route");
-const { AGENT_CHANGE_ROWS_MAX } = await import("@stash/schema");
+const { AGENT_CHANGE_ROWS_MAX, CreateItemInputSchema } = await import("@stash/schema");
+const { CREATE_INPUTS } = await import("@stash/schema/fixtures");
 
 type Handler = (req: Request, ctx: { params: Promise<Record<string, string>> }) => Promise<Response> | Response;
 async function call(h: unknown, path: string, method = "GET", body?: unknown, params: Record<string, string> = {}) {
@@ -67,3 +68,20 @@ describe("2 and 8: the single board delete refuses what it cannot undo and check
   });
 });
 
+
+describe("4: a save an older release put on a smart board reads as a pin", () => {
+  it("is shown, counted and filed, keeps its part; an exclude hides it without deleting the row", () => {
+    const smart = data.createSmartBoard(store, { title: "Strays" }, JSON.stringify({ q: "matches-nothing-at-all" }));
+    const plain = store.createBoard({ title: "Carrier" });
+    const own = store.putItem(data.buildUserItem(CreateItemInputSchema.parse({ ...CREATE_INPUTS.link, title: "Stray own" })));
+    store.addSaves(plain.id, [own.id], "palette");
+    db().prepare("UPDATE saves SET board_id=? WHERE workspace_id=? AND board_id=?").run(smart.id, store.scope.workspaceId, plain.id);
+    const ids = () => listItems({ board: smart.id, limit: 50 }, store).items.map((x) => x.id);
+    expect(ids()).toEqual([own.id]);
+    expect([findBoard(smart.id, store)?.itemCount, userBoards(store).find((b) => b.id === smart.id)?.itemCount]).toEqual([1, 1]);
+    expect(data.listUnfiledItemIds(store)).not.toContain(own.id);
+    expect(store.listSaves(smart.id).map((x) => [x.itemId, x.part])).toEqual([[own.id, "palette"]]);
+    data.setSmartPick(store, smart.id, own.id, "exclude");
+    expect([ids(), store.listSaves(smart.id).length]).toEqual([[], 1]);
+  });
+});

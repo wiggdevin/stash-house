@@ -164,11 +164,12 @@ describe("old-release compatibility", () => {
       expect(back.prepare("PRAGMA integrity_check").get()?.integrity_check).toBe("ok");
       expect(back.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
       back.close();
-      // Back on this release: rule, pins, dismissal and the delete record are untouched; the stray save files nothing.
+      // Back on this release: rule, pins, dismissal and the delete record are untouched; the old release's save stays
+      // as a row and files the item (the web app shows it as pinned there).
       const reopened = openIdentityStore(path), again = new Store(ensurePersonalOwner(reopened), reopened.db);
       try {
         expect(smartRows(reopened.db)).toBe(before);
-        expect([JSON.parse(readSmartBoard(again, smart.id)!.ruleJson), readSmartPicks(again, smart.id).map((p) => p.itemId), listUnfiledItemIds(again, { dismissed: true })]).toEqual([{ q: "poster" }, [pinned.id], [pinned.id]]);
+        expect([JSON.parse(readSmartBoard(again, smart.id)!.ruleJson), readSmartPicks(again, smart.id).map((p) => p.itemId), again.listSaves(smart.id).map((x) => x.itemId), listUnfiledItemIds(again, { dismissed: true })]).toEqual([{ q: "poster" }, [pinned.id], [pinned.id], []]);
         // The deleted one is gone as a board (its rule row stays unattached); the reverted one has its rule back.
         expect([readSmartBoard(again, dropped.id), again.getBoard(dropped.id), JSON.parse(readSmartBoard(again, reverted.id)!.ruleJson)]).toEqual([null, null, { q: "b" }]);
         expect(typeof undoId).toBe("string");

@@ -11,7 +11,7 @@ import { WORKSPACE_SCHEMA, MEDIA_SCHEMA, STORE_PHASE_VERSION, TABLES_PHASE_VERSI
 import { applyGenerationFollowSchema } from "./generation-follow";
 import { applyGenerationApprovalSchema, hasGenerationApprovalSchema } from "./generation-approval";
 import { applyItemInsightsSchema, hasItemInsightsSchema, itemInsightsState, markFieldsCleared, unmarkFields } from "./item-insights";
-import { assertNotSmart } from "./smart-boards";
+import { assertNotSmart, freshBoardCreatedAt } from "./smart-boards";
 import { ASSISTANT_SCHEMA } from "./assistant";
 import { ensureAgentFirstTables } from "./agent-first-schema";
 import { neighborIndex, nowIso, strictWorkspace, uid } from "./util";
@@ -407,7 +407,7 @@ export class Store {
   createBoard(input: { id?: string; title: string; description?: string | null; parentId?: string | null; isPrivate?: boolean; cover?: string | null; ord?: number }): Board {
     this.ensureAgentFirstTables();
     if (input.parentId && !this.getBoard(input.parentId)) throw new StoreAccessError(404);
-    const id = input.id && !this.getBoard(input.id) ? input.id : uid("b"), now = nowIso();
+    const id = input.id && !this.getBoard(input.id) ? input.id : uid("b"), now = freshBoardCreatedAt(this.#db, this.scope.workspaceId, id, nowIso());
     const nextOrd = input.ord !== undefined && Number.isInteger(input.ord) && input.ord >= 0
       ? input.ord
       : Number((this.prepare("SELECT COALESCE(MAX(ord), -1) + 1 AS next_ord FROM boards WHERE workspace_id = :workspace").get() as { next_ord: number }).next_ord);

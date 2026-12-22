@@ -5,8 +5,8 @@ import { nowIso } from "./util";
 /**
  * The inbox ("On no board") is derived, never stored: this workspace's own items with no save on any ordinary user
  * board, newest first. Any save counts, a part save included. Made items (they live on the Made board) are left out,
- * and so are items the owner dismissed. A save that sits on a smart board does not file an item: smart boards fill
- * themselves. A dismissal hides an item without deleting it; it is kept across an item delete, so the delete's undo
+ * and so are items the owner dismissed. A save on a smart board (an older release or an undo may put one there) files
+ * the item too: the smart board shows it as pinned. A dismissal hides an item without deleting it; it is kept across an item delete, so the delete's undo
  * brings the item back still dismissed.
  */
 const READY = new WeakSet<DatabaseSync>();
@@ -18,9 +18,7 @@ function hasInboxTables(db: DatabaseSync): boolean {
 }
 export const inboxReady = (store: Store): boolean => store.withInsights(hasInboxTables);
 
-const FILED = `EXISTS (SELECT 1 FROM saves s JOIN boards b ON b.workspace_id = s.workspace_id AND b.id = s.board_id
-  WHERE s.workspace_id = i.workspace_id AND s.item_id = i.id
-  AND NOT EXISTS (SELECT 1 FROM smart_boards sb WHERE sb.workspace_id = b.workspace_id AND sb.board_id = b.id AND sb.board_created_at = b.created_at))`;
+const FILED = "EXISTS (SELECT 1 FROM saves s WHERE s.workspace_id = i.workspace_id AND s.item_id = i.id)";
 const MADE = "EXISTS (SELECT 1 FROM makes m WHERE m.workspace_id = i.workspace_id AND m.item_id = i.id AND m.status = 'saved')";
 const DISMISSED = "EXISTS (SELECT 1 FROM inbox_dismissals d WHERE d.workspace_id = i.workspace_id AND d.item_id = i.id)";
 

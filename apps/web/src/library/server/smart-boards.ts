@@ -7,9 +7,10 @@ import { insightRows, type InsightView } from "./insights";
 
 /**
  * Smart boards on read (F8). A smart board's contents are its rule evaluated over the whole catalogue (own items and
- * the library, as read projections), with the owner's pins first (in the order pinned) and excludes taken out. Saves
- * that sit on a smart board (an older release may add some) are not its contents. Results are memoised per store and
- * board on everything they depend on: items, rules, picks, boards, insights and the library build.
+ * the library, as read projections), with the owner's pins first (in the order pinned) and excludes taken out. A save
+ * that sits on a smart board (an older release or an undo may put one there) counts as a pin after the explicit ones,
+ * in save order; its row (part included) is kept, and an exclude hides it. Results are memoised per store and board
+ * on everything they depend on: items, rules, picks, saves on smart boards, boards, insights and the library build.
  */
 export interface SmartState { rule: SmartRule | null; pins: string[]; excludes: string[]; semantic: "none" | "ready" | "pending" }
 export interface SmartDeps {
@@ -63,7 +64,7 @@ function evaluate(store: Store, rec: SmartBoardRecord, deps: SmartDeps): ItemSum
     if (rule.nearColor) matched = rankNearColor(matched, rule.nearColor, deps.view);
   }
   const out: ItemSummary[] = [], seen = new Set<string>();
-  for (const id of state.pins) {
+  for (const id of [...state.pins, ...store.listSaves(rec.boardId).map((x) => x.itemId)]) {
     if (excluded.has(id) || seen.has(id)) continue;
     const s = deps.find(id);
     if (s) { out.push(s); seen.add(id); }
