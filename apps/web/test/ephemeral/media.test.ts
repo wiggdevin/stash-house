@@ -17,7 +17,7 @@ const attach = await import("@/app/api/agent/attachments/route");
 const attachId = await import("@/app/api/agent/attachments/[id]/route");
 
 const A = { workspaceId: "personal", userId: "u_a" }, B = { workspaceId: "other", userId: "u_a" }, C = { workspaceId: "personal", userId: "u_c" };
-const base = "http://127.0.0.1:5340";
+const base = "http://127.0.0.1:5351"; // never contacted: a Request URL only
 
 function files(dir: string): string[] {
   if (!existsSync(dir)) return [];
