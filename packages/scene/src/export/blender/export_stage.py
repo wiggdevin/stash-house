@@ -142,6 +142,12 @@ def pose_node_rest(arm, scales):
         pb.scale = (float(s[0]), float(s[1]), float(s[2])) if s else (1.0, 1.0, 1.0)
 
 
+# OpenUSD cannot split a transform whose scales multiply to under 1e-10, and one such joint makes the exporter drop the
+# whole skeleton's motion. A joint shrunk to hide its part is keyed at this scale instead: still far too small to see.
+# A part that would become visibly larger fails the readback.
+MIN_JOINT_SCALE = 5e-4
+
+
 def animate_skeleton(m, arm, full):
     """Key the evaluator's joint motion. `full` is each bone's armature-space matrix at the node rest pose with scale."""
     j = m["joints"]
@@ -191,7 +197,7 @@ def animate_skeleton(m, arm, full):
             pb = pbs[b.name]
             pb.location = loc
             pb.rotation_quaternion = rot
-            pb.scale = scl
+            pb.scale = [max(x, MIN_JOINT_SCALE) for x in scl]
             pb.keyframe_insert("location", frame=f)
             pb.keyframe_insert("rotation_quaternion", frame=f)
             pb.keyframe_insert("scale", frame=f)

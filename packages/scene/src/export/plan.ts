@@ -116,8 +116,10 @@ export function planExport(input: Snapshot, assets: Readonly<Record<string, Uint
         same = p.ok && hashJson(fromFile) === hashJson(given);
         const motion = input.motion[digest];
         if (same && motion) {
+          // Every clip that was supplied must be the file's own. Clips may be left out: one a shot plays is caught above.
           const mo = checkMotion(digest, r.motion, p.ok ? p.value : prof);
-          same = mo.ok && hashJson(mo.value) === hashJson(motion);
+          const own = new Map(mo.ok ? mo.value.clips.map((c) => [c.id, hashJson(c)]) : []);
+          same = mo.ok && motion.clips.every((c) => own.get(c.id) === hashJson(c));
         }
       }
       intake.set(digest, same);
@@ -153,12 +155,13 @@ export function planExport(input: Snapshot, assets: Readonly<Record<string, Uint
     const rig = rigOf(input, id);
     if (rig && b.jointLocal) {
       if (rw.glb.jointNodes.length !== rig.joints.length) return fail("asset-mismatch", `The skeleton of ${m.name} does not match its checked profile; export stopped.`);
-      const rest = globals(rig.joints).map((g) => mfromTRS(g.pos, g.rot, [g.scale, g.scale, g.scale]));
+      // A joint's scale never changes, so it cancels out of every delta; left out, a joint shrunk to nothing still inverts.
+      const rest = globals(rig.joints).map((g) => mfromTRS(g.pos, g.rot, [1, 1, 1]));
       const restInv = rest.map((r) => minvert(r)!);
       out.joints = {
         names: rw.glb.jointNodes,
         restHeads: rest.map((r) => toB([r[12]!, r[13]!, r[14]!]).map(round) as unknown as Vec3),
-        delta: b.jointLocal.map((locals) => jointGlobals(rig, locals).map((g, j) => rows(conj(mmul(mfromTRS(g.pos, g.rot, [g.scale, g.scale, g.scale]), restInv[j]!))))),
+        delta: b.jointLocal.map((locals) => jointGlobals(rig, locals).map((g, j) => rows(conj(mmul(mfromTRS(g.pos, g.rot, [1, 1, 1]), restInv[j]!))))),
         tolerance: 1e-4 * prof.nativeHeight,
       };
     }

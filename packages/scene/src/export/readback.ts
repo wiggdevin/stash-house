@@ -16,10 +16,6 @@ export const READBACK_MAX_FRAMES = 240;
  * micrometres, rotations within 0.003 degrees (float32 in USD), shapes within a micrometre.
  */
 export const READBACK_TOLERANCE = { rootM: 1e-5, jointM: 1e-4, rotationDeg: 0.05, scale: 1e-3, boundsOfHeight: 1e-3 } as const;
-/** Joints scaled below this (parts a model hides by shrinking them) have no turn worth comparing. */
-/** A joint scaled below this fraction of its skeleton root's scale is a hidden part: its turn is not compared. */
-const TINY_JOINT_SCALE = 1e-3;
-
 /** frames: transforms are read at these. shapeFrames: the drawn (skinned) shape is measured at these. */
 export type ReadbackQuery = { frames: number[]; shapeFrames: number[]; members: Record<string, string[]> };
 
@@ -88,7 +84,7 @@ type Expected = {
   shapes: (Box | null)[];
   /** Size the shapes are compared against: rest height for models, letter height for text. */
   heightM: number;
-  frames: { pos: Vec3; rot: Quat; shown: boolean; joints: Record<string, { pos: Vec3; turn: Quat | null }> }[];
+  frames: { pos: Vec3; rot: Quat; shown: boolean; joints: Record<string, { pos: Vec3; turn: Quat }> }[];
 };
 
 function expected(input: Snapshot, plan: ExportPlan, q: ReadbackQuery): Expected[] {
@@ -98,9 +94,6 @@ function expected(input: Snapshot, plan: ExportPlan, q: ReadbackQuery): Expected
     const rig = m.kind === "model" && m.joints ? rigOf(input, m.id) : null;
     const animated = !!(rig && prof && b.jointLocal && m.kind === "model" && m.joints);
     const restG = rig ? jointGlobals(rig, rig.joints.map((j) => j.restLocal)) : [];
-    // Each joint's scale relative to its skeleton root, so a rig drawn in small units is not taken for hidden parts.
-    const rootOf = (j: number): number => { let r = j; for (let n = 0; rig!.joints[r]!.parent !== null && n < rig!.joints.length; n++) r = rig!.joints[r]!.parent!; return r; };
-    const tiny = restG.map((x, j) => x.scale < TINY_JOINT_SCALE * restG[rootOf(j)]!.scale);
     let shapes: Expected["shapes"] = q.shapeFrames.map(() => null);
     if (prof) {
       const rest = boxToRoot(prof.bounds, [0, 0, 0], b.scale);
@@ -120,7 +113,7 @@ function expected(input: Snapshot, plan: ExportPlan, q: ReadbackQuery): Expected
         m.joints.names.forEach((n, j) => {
           if (!names.includes(n)) return;
           // The joint's world turn away from its rest at the member's current placement: W g g_rest^-1 W^-1.
-          const turn = tiny[j] ? null : qmul(qmul(world.rotation, qmul(g[j]!.rot, qconj(restG[j]!.rot))), qconj(world.rotation));
+          const turn = qmul(qmul(world.rotation, qmul(g[j]!.rot, qconj(restG[j]!.rot))), qconj(world.rotation));
           joints[n] = { pos: poseApply(world, scale(poseApply(prof!.modelToMember, g[j]!.pos), b.scale)), turn };
         });
       }
@@ -147,7 +140,7 @@ export function expectedReadback(input: Snapshot, plan: ExportPlan, q: ReadbackQ
       })),
       frames: Object.fromEntries(e.frames.map((f, i) => [String(q.frames[i]), {
         pos: [...f.pos], rot: [...f.rot], scale: f.shown ? 1 : HIDDEN_SCALE,
-        joints: Object.fromEntries(Object.entries(f.joints).map(([n, j]) => [n, [...j.pos, ...(j.turn ?? [0, 0, 0, 1])]])),
+        joints: Object.fromEntries(Object.entries(f.joints).map(([n, j]) => [n, [...j.pos, ...j.turn]])),
       }])),
     } as Readback["members"][string];
   }
@@ -225,7 +218,7 @@ export function verifyReadback(input: Snapshot, plan: ExportPlan, q: ReadbackQue
         const j = s.joints[n];
         if (!j) { missing++; continue; }
         jointErr = Math.max(jointErr, dist([j[0], j[1], j[2]], p.pos));
-        if (p.turn) turnErr = Math.max(turnErr, (qangle([j[3], j[4], j[5], j[6]], p.turn) * 180) / Math.PI);
+        turnErr = Math.max(turnErr, (qangle([j[3], j[4], j[5], j[6]], p.turn) * 180) / Math.PI);
       }
     });
     if (missing) out.push(`${missing} frames or joints of ${name(e.id)} are missing from the readback`);

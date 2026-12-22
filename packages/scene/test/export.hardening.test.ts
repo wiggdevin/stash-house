@@ -194,6 +194,26 @@ describe("intake calibration against the given profile (7)", () => {
     expect(planExport(build({ scene, shots, assets, motion: moved }), clipBytes)).toMatchObject({ ok: false, reason: "asset-mismatch" });
   });
 
+  it("accepts motion for only some of the file's clips, or none, when no shot plays the missing ones", () => {
+    const { scene, shots, assets, motion, fig, cup } = clipScene();
+    const d = fig.profile.digest, clipBytes = { [d]: fig.bytes, [cup.profile.digest]: cup.bytes };
+    expect(motion[d]!.clips.map((c) => c.id).sort()).toEqual(["raise", "sway"]);
+    const only = (...ids: string[]) => ({ ...motion, [d]: { digest: d, clips: motion[d]!.clips.filter((c) => ids.includes(c.id)) } });
+    // Only "raise" plays: "sway" may be left out.
+    const raising = structuredClone(scene) as any;
+    raising.beats["shot-sway"].tracks.fig = {};
+    expect(planExport(build({ scene: raising, shots, assets, motion: only("raise") }), clipBytes).ok).toBe(true);
+    // No clip plays: an empty catalog is not a mismatch.
+    const idle = structuredClone(raising);
+    idle.beats["shot-raise"].tracks.fig = {};
+    expect(planExport(build({ scene: idle, shots, assets, motion: only() }), clipBytes).ok).toBe(true);
+    // A clip a shot plays is still required, and one that is supplied must still be the file's own.
+    expect(planExport(build({ scene, shots, assets, motion: only("raise") }), clipBytes)).toMatchObject({ ok: false, reason: "missing-motion" });
+    const wrong = structuredClone(only("sway")) as any;
+    wrong[d].clips[0].joints.find((x: any) => x.rotation).rotation.splice(4, 4, 1, 0, 0, 0);
+    expect(planExport(build({ scene: idle, shots, assets, motion: wrong }), clipBytes)).toMatchObject({ ok: false, reason: "asset-mismatch" });
+  });
+
   it("keeps the owner's calibrated up axis, which intake never sets", () => {
     const profiles = structuredClone(base.profiles);
     (profiles[base.assets.cake.profile.digest] as any).up = [0, 1, 0];

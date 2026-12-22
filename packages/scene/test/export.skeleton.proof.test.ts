@@ -30,12 +30,13 @@ const load = (bytes: Uint8Array): Model => {
 const figure = (o: Partial<FigureOptions>) => load(makeFigureGlb({ rest: "arms-down", naming: "mixamo", rollDeg: 0, color: [0.3, 0.7, 0.4], unitScale: 0.01, clips: FIGURE_CLIPS, ...o }));
 
 /** One 2.5 s shot with these models side by side; a model with a clip plays it for the whole shot. */
-function stage(models: Record<string, { model: Model; clip?: string }>): { input: Snapshot; bytes: Record<string, Uint8Array> } {
+function stage(models: Record<string, { model: Model; clip?: string; walk?: boolean }>): { input: Snapshot; bytes: Record<string, Uint8Array> } {
   const members: Record<string, Member> = {};
   const needs: Beat["needs"][number][] = [], tracks: Record<string, Beat["tracks"][string]> = {};
-  Object.entries(models).forEach(([id, { model, clip }], i) => {
+  Object.entries(models).forEach(([id, { model, clip, walk }], i) => {
     members[id] = { name: id, role: "character", source: { kind: "model", asset: { itemId: `item-${id}`, digest: model.profile.digest } }, heightM: 0.06, initial: pose([-0.04 + 0.04 * i, 0, 0]), shown: true };
     needs.push({ from: 0, to: 1, kind: "visible", memberId: id });
+    if (walk) tracks[id] = { moves: [{ from: 0, to: 1, kind: "walk" }], poses: [{ at: 1, ...pose([-0.04 + 0.04 * i, 0, 0.04]) }] };
     if (clip) tracks[id] = { moves: [{ from: 0, to: 1, kind: "clip", clipId: clip }] };
   });
   const beat: Beat = { needs, tracks, holds: [] };
@@ -113,6 +114,27 @@ describe.skipIf(!tools.blender)("export proof: skeletons at their node rest, ski
     const turned = structuredClone(rb.readback), t = Object.values(turned.members[r.plan.keys.small!]!.frames["30"]!.joints)[0]!;
     t.splice(3, 4, ...qmul([t[3], t[4], t[5], t[6]], qaxis([1, 0, 0], Math.PI / 180)));
     expect(verifyReadback(input, r.plan, q, turned).join(" | ")).toMatch(/a joint of small is turned/);
+  }, 300_000);
+
+  it("keeps a walking figure's motion when a joint hides its part by shrinking to nearly nothing", async () => {
+    // Below about 0.00046 one joint used to cost the whole figure its motion in the package.
+    const model = (s: number) => load(editGlbJson(makeFigureGlb({ rest: "arms-down", naming: "mixamo", rollDeg: 0, color: [0.3, 0.6, 0.8], tinyLeaf: true }), (j) => { (j.nodes as Json[]).find((n) => /HeadTop/.test(String(n.name)))!.scale = [s, s, s]; }));
+    const { input, bytes } = stage({ small: { model: model(1e-4), walk: true }, least: { model: model(1e-7), walk: true } });
+    ok(await exportStage(input, bytes, { assetsTrusted: true, blenderPath, usdcheckerPath, timeoutMs: 240_000 }));
+  }, 300_000);
+
+  it("compares the turn of a full-size part whose joint is scaled to 0.0005, not taking it for a hidden one", async () => {
+    // The inverse bind undoes the joint's scale, so the head draws at full size.
+    const turned = (d: number): ClipDef[] => FIGURE_CLIPS.map((c) => (c.name !== "sway" ? c : { ...c, channels: c.channels.map((ch) => (ch.joint !== "head" ? ch : { ...ch, values: [[0, 0, 0, 1], headQ(d), [0, 0, 0, 1]].flatMap((q) => [...q]) })) }));
+    const at = (d: number) => stage({ nod: { model: figure({ jointScales: { head: 0.0005 }, clips: turned(d) }), clip: "sway" } });
+    const plus = at(HEAD_DEG), minus = at(-HEAD_DEG);
+    const [good, other] = await Promise.all([plus, minus].map((s) => exportStage(s.input, s.bytes, { assetsTrusted: true, blenderPath, usdcheckerPath, timeoutMs: 240_000 })));
+    const g = ok(good!), o = ok(other!), q = readbackQuery(g.plan);
+    const rb = await readBackUsdz(o.usdz, q, { assetsTrusted: true, blenderPath });
+    if (!rb.ok) throw new Error(rb.message);
+    const problems = verifyReadback(plus.input, g.plan, q, rb.readback).join(" | ");
+    expect(problems).not.toMatch(/mm from where|mm off its/);
+    expect(problems).toMatch(/a joint of nod is turned 60\.\d\d degrees from how the stage turns it/);
   }, 300_000);
 
   it("drops the pose a file's clip leaves on an unanimated skeleton (A: a creature imported with its clip's pose)", async () => {
