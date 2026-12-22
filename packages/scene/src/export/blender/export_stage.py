@@ -49,7 +49,7 @@ sc.collection.objects.link(show)
 # Written into the package so the readback can tell this stage from any other version of it.
 show["stash_revision"] = str(data["revision"])
 stats = {"members": {}, "notes": []}
-# Per bone of a skeleton whose joints change size: the scale keyed at every frame (see dense_scales).
+# Per armature whose joints change size, per bone: the scale keyed at every frame (see dense_scales).
 sized_scales = {}
 max_tex = int(data["maxTexturePx"])
 
@@ -251,6 +251,9 @@ def animate_sized(m, arm, full, order, driver, index, rest, floor, A0):
     rest_ni = {n: np.linalg.inv(M) for n, M in rest_n.items()}
     full_n = {n: np_mat(M) for n, M in full.items()}
     pbs = arm.pose.bones
+    if arm.name in sized_scales:
+        fail("%s: two skeletons share the name %s" % (m["key"], arm.name))
+    keyed = sized_scales[arm.name] = {b.name: [] for b in order}
     prevq = {}
     worst = 0.0
     worst_at = None
@@ -283,7 +286,7 @@ def animate_sized(m, arm, full, order, driver, index, rest, floor, A0):
             pb.keyframe_insert("location", frame=f)
             pb.keyframe_insert("rotation_quaternion", frame=f)
             pb.keyframe_insert("scale", frame=f)
-            sized_scales.setdefault(b.name, []).append(tuple(float(x) for x in pb.scale))
+            keyed[b.name].append(tuple(float(x) for x in pb.scale))
     if worst > 1e-4:
         fail("%s: bone %s cannot keep its shape at frame %d (it would shear by %.3g)" % (m["key"], worst_at[0], worst_at[1], worst))
 
@@ -430,23 +433,36 @@ def dense_scales(path):
         z.extractall(work)
     root = os.path.join(work, names[0])
     stage = Usd.Stage.Open(root)
-    done = 0
+    done = set()
     for p in stage.Traverse():
-        if not p.IsA(UsdSkel.Animation):
+        if not p.IsA(UsdSkel.Skeleton):
             continue
-        anim = UsdSkel.Animation(p)
+        # The armature is the skeleton's SkelRoot, named as the armature; its bones are the exporter's own names.
+        sr = p.GetParent()
+        while sr and not sr.IsA(UsdSkel.Root):
+            sr = sr.GetParent()
+        name = sr.GetName() if sr else None
+        if name not in sized_scales:
+            continue
+        if name in done:
+            fail("the skeleton %s appears twice in the package" % name)
+        keyed = sized_scales[name]
+        src = UsdSkel.BindingAPI(p).GetAnimationSourceRel().GetTargets()
+        anim = UsdSkel.Animation(stage.GetPrimAtPath(src[0])) if len(src) == 1 else None
+        if not anim:
+            fail("the skeleton %s has no animation in the package" % name)
         joints = [str(t).split("/")[-1] for t in anim.GetJointsAttr().Get() or []]
-        if not any(n in sized_scales for n in joints):
-            continue
+        # Every joint is one of its bones, each written once, and every bone is a joint: nothing is left as thinned.
+        if sorted(joints) != sorted(keyed) or len(set(joints)) != len(joints):
+            fail("the skeleton %s does not hold the joints that were keyed" % name)
+        if any(len(v) != frames for v in keyed.values()):
+            fail("the skeleton %s was not keyed on every frame" % name)
         attr = anim.GetScalesAttr()
         for f in range(frames):
-            held = attr.Get(Usd.TimeCode(f)) or []
-            if len(held) != len(joints):
-                fail("the skeleton's sizes were not written for every joint")
-            attr.Set(Vt.Vec3hArray([Gf.Vec3h(*sized_scales[n][f]) if n in sized_scales else held[k] for k, n in enumerate(joints)]), Usd.TimeCode(f))
-        done += 1
-    if not done:
-        fail("no skeleton that changes size was found in the package")
+            attr.Set(Vt.Vec3hArray([Gf.Vec3h(*keyed[n][f]) for n in joints]), Usd.TimeCode(f))
+        done.add(name)
+    if done != set(sized_scales):
+        fail("a skeleton that changes size was not found in the package")
     stage.GetRootLayer().Save()
     os.remove(path)
     if not UsdUtils.CreateNewUsdzPackage(Sdf.AssetPath(root), path):
