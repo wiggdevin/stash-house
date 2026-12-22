@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { ASSET_CAPS, checkMotion, checkProfile } from "../src/assets.ts";
 import { LIMITS, parseScene } from "../src/schema.ts";
+import { DEFAULT_GLB_LIMITS, inspectGlb } from "../src/glb/index.ts";
+import { editGlbJson, makePropGlb } from "./fixtures/glb-writer.ts";
 import { cardJson, exportStage, MAX_PACKAGE_BYTES, planExport, readBackUsdz, readbackQuery, resolveTools, type ReadbackQuery } from "../src/export/index.ts";
 import { cleanScene } from "./fixtures/clean.ts";
 import { fakeTools } from "./fixtures/fake-blender.ts";
@@ -180,5 +182,49 @@ describe("stored data is bounded before it is checked (11)", () => {
     expect(checkMotion(d, { digest: d, clips: [clip({ id: "x".repeat(ASSET_CAPS.clipIdChars + 1) })] }, p.value).ok).toBe(false);
     expect(checkMotion(d, { digest: d, clips: [clip({ joints: Array.from({ length: 300 }, (_, i) => ({ joint: `j${i}` })) })] }, p.value).ok).toBe(false);
     expect(checkMotion(d, { digest: d, clips: [clip({ joints: [{ joint: "j", rotation: new Array(4 * ASSET_CAPS.clipSamples + 4).fill(0) }] })] }, p.value).ok).toBe(false);
+  });
+});
+
+describe("the GLB reader's work is bounded (5)", () => {
+  const prop = makePropGlb([0.1, 0.4, 0.05], [0.9, 0.7, 0.1], false);
+  /** Two key times and values with no buffer view: legal, read as zeros. */
+  const withTimes = (j: any) => {
+    const n = j.accessors.length;
+    j.accessors.push({ componentType: 5126, type: "SCALAR", count: 2 }, { componentType: 5126, type: "VEC3", count: 2 });
+    return { input: n, output: n + 1 };
+  };
+  const errors = (b: Uint8Array, limits = {}) => { const r = inspectGlb(b, limits); return r.ok ? "" : r.errors.join(" "); };
+
+  it("caps the number of animations", () => {
+    const at = (n: number) => editGlbJson(prop, (j: any) => { j.animations = Array.from({ length: n }, () => ({ samplers: [], channels: [] })); });
+    expect(errors(at(DEFAULT_GLB_LIMITS.maxAnimations))).toBe("");
+    expect(errors(at(DEFAULT_GLB_LIMITS.maxAnimations + 1))).toMatch(/animations, over the 256 limit/);
+  });
+  it("caps the channels across every animation", () => {
+    const at = (n: number) => editGlbJson(prop, (j: any) => {
+      const sampler = withTimes(j);
+      j.animations = [0, 1].map(() => ({ samplers: [sampler], channels: Array.from({ length: n / 2 }, () => ({ sampler: 0, target: { node: 0, path: "scale" } })) }));
+    });
+    expect(errors(at(DEFAULT_GLB_LIMITS.maxAnimationChannels))).toBe("");
+    expect(errors(at(DEFAULT_GLB_LIMITS.maxAnimationChannels + 2))).toMatch(/more than 50000 channels/);
+  });
+  it("caps the skins", () => {
+    const at = (n: number) => editGlbJson(prop, (j: any) => { j.skins = Array.from({ length: n }, () => ({ joints: [0] })); });
+    expect(errors(at(DEFAULT_GLB_LIMITS.maxSkins))).toBe("");
+    expect(errors(at(DEFAULT_GLB_LIMITS.maxSkins + 1))).toMatch(/skins, over the 64 limit/);
+  });
+  it("caps the numbers decoded across the file, zeros included, and reads only the bind matrices a skin uses", () => {
+    expect(errors(prop, { maxDecodedValues: 20 })).toMatch(/more than 20 numbers/);
+    // A skin of one joint whose bind-matrix accessor claims four million matrices (no buffer view, so zeros) decodes 16 numbers.
+    const big = editGlbJson(prop, (j: any) => {
+      j.accessors.push({ componentType: 5126, type: "MAT4", count: 4_000_000 });
+      j.skins = [{ joints: [0], inverseBindMatrices: j.accessors.length - 1 }];
+    });
+    expect(errors(big, { maxDecodedValues: 1000 })).toBe("");
+  });
+  it("names repeated clips as before", () => {
+    const named = editGlbJson(prop, (j: any) => { j.animations = ["a", "a (2)", "a", "a", "b", "a"].map((name) => ({ name, samplers: [], channels: [] })); });
+    const r = inspectGlb(named);
+    expect(r.ok && r.report.clips.map((c) => c.id)).toEqual(["a", "a (2)", "a (3)", "a (4)", "b", "a (5)"]);
   });
 });

@@ -23,6 +23,12 @@ export type GlbLimits = {
   maxAnimationKeys: number;
   /** Joint samples kept across all clips (one joint at one 24 fps frame counts one). Clips beyond it are skipped. */
   maxClipSamples: number;
+  maxAnimations: number;
+  /** Channels across all animations. */
+  maxAnimationChannels: number;
+  maxSkins: number;
+  /** Numbers decoded from accessors across one read of the file (an accessor without a buffer view decodes as zeros). */
+  maxDecodedValues: number;
 };
 export const DEFAULT_GLB_LIMITS: GlbLimits = {
   maxBytes: 64 * 1024 * 1024,
@@ -39,11 +45,15 @@ export const DEFAULT_GLB_LIMITS: GlbLimits = {
   maxTexturePixels: 64 * 1024 * 1024,
   maxAnimationKeys: 2_000_000,
   maxClipSamples: ASSET_CAPS.clipSamples,
+  maxAnimations: ASSET_CAPS.clips,
+  maxAnimationChannels: 50_000,
+  maxSkins: 64,
+  maxDecodedValues: 64 * 1024 * 1024,
 };
 /** The limits for one read: the defaults with the caller's changes, never above what a stored profile may hold. */
 const limitsOf = (limits: Partial<GlbLimits>): GlbLimits => {
   const l = { ...DEFAULT_GLB_LIMITS, ...limits };
-  return { ...l, maxTriangles: Math.min(l.maxTriangles, ASSET_CAPS.triangles), maxClipSamples: Math.min(l.maxClipSamples, ASSET_CAPS.clipSamples), maxJoints: Math.min(l.maxJoints, 256) };
+  return { ...l, maxTriangles: Math.min(l.maxTriangles, ASSET_CAPS.triangles), maxClipSamples: Math.min(l.maxClipSamples, ASSET_CAPS.clipSamples), maxJoints: Math.min(l.maxJoints, 256), maxAnimations: Math.min(l.maxAnimations, ASSET_CAPS.clips) };
 };
 /** Clips are sampled once at intake, at this rate. */
 export const CLIP_FPS = 24;
@@ -179,8 +189,9 @@ type ClipDef = { id: string; keys: number; channels: ChannelDef[]; morph: boolea
  * repeats are looked for within a primitive only. Points and lines draw no triangles. `kept` is called with the corners
  * of every kept triangle.
  */
-function keptTriangles(mode: number, count: number, ix: Float64Array | null, kept: (a: number, b: number, c: number) => void): number {
+function keptTriangles(mode: number, count: number, ix: Float64Array | null, max: number, kept: (a: number, b: number, c: number) => void): number {
   if (mode !== 4 && mode !== 5 && mode !== 6) return 0;
+  let n0 = 0;
   const at = (i: number) => (ix ? ix[i]! : i);
   const n = mode === 4 ? Math.floor(count / 3) : Math.max(0, count - 2);
   const seen = ix ? new Set<string>() : null; // without indices every corner is a different vertex
@@ -192,9 +203,11 @@ function keptTriangles(mode: number, count: number, ix: Float64Array | null, kep
       if (seen.has(key)) continue;
       seen.add(key);
     }
+    // Counting stops just past `max`: the triangles beyond are never looked at, and the caller refuses the file.
+    if (++n0 > max) return n0;
     kept(a, b, c);
   }
-  return seen ? seen.size : n;
+  return n0;
 }
 
 /**
@@ -349,11 +362,16 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
     return { view, componentType, type, count, normalized: a.normalized === true, offset };
   });
   const dv = new DataView(bin.buffer, bin.byteOffset, bin.byteLength);
-  const read = (ai: number): Float64Array => {
-    const a = accessors[ai]!, n = TYPE_COUNT[a.type]!, out = new Float64Array(a.count * n);
+  let decoded = 0;
+  /** An accessor's numbers (the first `upTo` elements when given), charged against the file's decoding budget. */
+  const read = (ai: number, upTo?: number): Float64Array => {
+    const a = accessors[ai]!, n = TYPE_COUNT[a.type]!, count = upTo === undefined ? a.count : Math.min(a.count, upTo);
+    decoded += count * n;
+    if (decoded > lim.maxDecodedValues) refuse(`the GLB needs more than ${lim.maxDecodedValues} numbers read to check it`);
+    const out = new Float64Array(count * n);
     if (!a.view) return out;
     const cs = COMPONENT_SIZE[a.componentType]!;
-    for (let k = 0; k < a.count; k++) for (let c = 0; c < n; c++) {
+    for (let k = 0; k < count; k++) for (let c = 0; c < n; c++) {
       const p = a.view.offset + k * a.view.stride + c * cs;
       let v: number;
       switch (a.componentType) {
@@ -399,6 +417,7 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
   const meshes = arr(json.meshes, "meshes");
   if (meshes.length > lim.maxMeshes) refuse(`the GLB has ${meshes.length} meshes, over the ${lim.maxMeshes} limit`);
   const skins = arr(json.skins, "skins");
+  if (skins.length > lim.maxSkins) refuse(`the GLB has ${skins.length} skins, over the ${lim.maxSkins} limit`);
   const parent = new Array<number | null>(nodes.length).fill(null);
   const local: Mat4[] = nodes.map((nd, i) => {
     if (!isObj(nd)) return refuse(`node ${i} is malformed`);
@@ -438,7 +457,7 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
       const ai = idx(sk.inverseBindMatrices, accessors.length, `skin ${i} bind matrices`);
       const a = accessors[ai]!;
       if (a.type !== "MAT4" || a.componentType !== 5126 || a.count < joints.length) refuse(`skin ${i} bind matrices are the wrong shape`);
-      const data = read(ai);
+      const data = read(ai, joints.length);
       ibm = joints.map((_, k) => Array.from(data.subarray(k * 16, k * 16 + 16)));
     }
     return { joints, ibm };
@@ -610,7 +629,7 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
         }
         return shrunk.size ? (big[k] = skinned(keptMats, kept[ni] ?? world[ni]!)) : drawn;
       };
-      triangles += keptTriangles(mode, indexCount, ix, (a, b, c) => {
+      triangles += keptTriangles(mode, indexCount, ix, lim.maxTriangles - triangles, (a, b, c) => {
         // Only a triangle with an area is seen, so only its corners have a size.
         if (seen[a] && seen[b] && seen[c]) return;
         if (!hasArea(place(a), place(b), place(c))) return;
@@ -622,9 +641,13 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
   if (!pts.length) refuse("the GLB has no visible geometry");
 
   // Animations: validated and bounded here; sampled below once the rig is known.
-  let keys = 0;
+  let keys = 0, channelCount = 0;
+  /** Clip ids taken, and for each name the next suffix to try, so repeated names cost no rescans. */
   const seenIds = new Set<string>();
-  const clipDefs: ClipDef[] = arr(json.animations, "animations").map((an, i) => {
+  const nextSuffix = new Map<string, number>();
+  const animations = arr(json.animations, "animations");
+  if (animations.length > lim.maxAnimations) refuse(`the GLB has ${animations.length} animations, over the ${lim.maxAnimations} limit`);
+  const clipDefs: ClipDef[] = animations.map((an, i) => {
     if (!isObj(an)) return refuse(`animation ${i} is malformed`);
     const samplers = arr(an.samplers, `animation ${i} samplers`).map((s, k) => {
       if (!isObj(s)) return refuse(`animation ${i} has a malformed sampler`);
@@ -639,7 +662,10 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
     });
     const channels: ChannelDef[] = [];
     let morph = false;
-    for (const ch of arr(an.channels, `animation ${i} channels`)) {
+    const chs = arr(an.channels, `animation ${i} channels`);
+    channelCount += chs.length;
+    if (channelCount > lim.maxAnimationChannels) refuse(`the animations have more than ${lim.maxAnimationChannels} channels`);
+    for (const ch of chs) {
       if (!isObj(ch) || !isObj(ch.target)) return refuse(`animation ${i} has a malformed channel`);
       const sampler = samplers[idx(ch.sampler, samplers.length, `animation ${i} channel`)]!;
       const target = ch.target as J;
@@ -653,7 +679,13 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
       } else if (target.path === "weights") morph = true;
     }
     let id = typeof an.name === "string" && an.name.length > 0 && an.name.length <= 120 ? an.name : `clip-${i}`;
-    for (let k = 2; seenIds.has(id); k++) id = `${String(an.name ?? "clip").slice(0, 100)} (${k})`;
+    if (seenIds.has(id)) {
+      const stem = String(an.name ?? "clip").slice(0, 100);
+      let k = nextSuffix.get(stem) ?? 2;
+      while (seenIds.has(`${stem} (${k})`)) k++;
+      id = `${stem} (${k})`;
+      nextSuffix.set(stem, k + 1);
+    }
     seenIds.add(id);
     return { id, keys: Math.max(0, ...samplers.map((x) => accessors[x.input]!.count)), channels, morph };
   });
@@ -700,6 +732,7 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
   const clips: GlbReport["clips"] = [];
   let budget = lim.maxClipSamples;
   const readCache = new Map<number, Float64Array>();
+  const checkedTimes = new Set<number>();
   const readOnce = (ai: number) => { let v = readCache.get(ai); if (!v) { v = read(ai); readCache.set(ai, v); } return v; };
   const ready = rig.status === "ready" ? rig.rig : null;
   const skinJoints = ready ? skinData[used.reduce((a, b) => (skinData[b]!.joints.length > skinData[a]!.joints.length ? b : a))]!.joints : [];
@@ -726,7 +759,11 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
     let start = Infinity, end = -Infinity;
     for (const c of chans) {
       const times = readOnce(c.sampler.input);
-      for (let k = 1; k < times.length; k++) if (!(times[k]! > times[k - 1]!)) refuse(`clip "${cd.id}" has key times that do not increase`);
+      // Each key-time accessor is checked once, however many channels share it.
+      if (!checkedTimes.has(c.sampler.input)) {
+        for (let k = 1; k < times.length; k++) if (!(times[k]! > times[k - 1]!)) refuse(`clip "${cd.id}" has key times that do not increase`);
+        checkedTimes.add(c.sampler.input);
+      }
       start = Math.min(start, times[0]!); end = Math.max(end, times[times.length - 1]!);
     }
     // On the 1e-9 grid the snapshot stores, so the frame count below is the one the snapshot recomputes.
