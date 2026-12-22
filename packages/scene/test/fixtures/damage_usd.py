@@ -1,0 +1,80 @@
+# Damages one member of an exported package in one way, for read-back tests. Run by Blender's Python (it carries pxr):
+#   blender -b --factory-startup --python-exit-code 1 --python damage_usd.py -- in.usdz out.usdz kind member_N
+# kinds: euler (turns written as angles), flip (one turn sample on the far side), invisible (a mesh hidden),
+# shown (never hidden), uneven (stretched along one axis at one sample), unheld (samples between frames removed),
+# points (drawn points moved).
+import os
+import sys
+import tempfile
+
+from pxr import Gf, Sdf, Usd, UsdGeom, UsdUtils
+
+src, dst, kind, key = sys.argv[sys.argv.index("--") + 1:]
+work = tempfile.mkdtemp()
+flat = os.path.join(work, "stage.usdc")
+Usd.Stage.Open(src).Export(flat)
+stage = Usd.Stage.Open(flat)
+show = stage.GetDefaultPrim().GetChild("Show")
+mover = show.GetChild(key)
+assert mover.IsValid(), key
+xf = UsdGeom.Xformable(mover)
+ops = {op.GetOpType(): op for op in xf.GetOrderedXformOps()}
+orient, scale = ops.get(UsdGeom.XformOp.TypeOrient), ops.get(UsdGeom.XformOp.TypeScale)
+
+
+def meshes():
+    return [p for p in Usd.PrimRange(mover) if p.IsA(UsdGeom.Mesh)]
+
+
+if kind == "euler":
+    attr = orient.GetAttr()
+    samples = [(t, attr.Get(t)) for t in attr.GetTimeSamples()]
+    order = [op for op in xf.GetOrderedXformOps() if op.GetOpType() != UsdGeom.XformOp.TypeOrient]
+    euler = xf.AddRotateXYZOp(opSuffix="angles")
+    for t, q in samples:
+        r = Gf.Rotation(Gf.Quatd(q))
+        # As Blender wrote turns before: X, Y, Z angles, each in -180..180.
+        a = r.Decompose(Gf.Vec3d(0, 0, 1), Gf.Vec3d(0, 1, 0), Gf.Vec3d(1, 0, 0))
+        euler.Set(Gf.Vec3f(a[2], a[1], a[0]), t)
+    at = [i for i, op in enumerate(xf.GetOrderedXformOps()) if op.GetOpType() == UsdGeom.XformOp.TypeOrient][0]
+    order.insert(at, euler)
+    xf.SetXformOpOrder(order)
+    mover.RemoveProperty(attr.GetName())
+elif kind == "flip":
+    attr = orient.GetAttr()
+    ts = attr.GetTimeSamples()
+    t = ts[len(ts) // 2]
+    attr.Set(-attr.Get(t), t)
+elif kind == "invisible":
+    UsdGeom.Imageable(meshes()[0]).MakeInvisible()
+elif kind == "shown":
+    attr = scale.GetAttr()
+    for t in attr.GetTimeSamples():
+        attr.Set(Gf.Vec3f(1, 1, 1), t)
+elif kind == "uneven":
+    attr = scale.GetAttr()
+    ts = attr.GetTimeSamples()
+    t = ts[len(ts) // 2]
+    v = attr.Get(t)
+    attr.Set(Gf.Vec3f(v[0], v[1], v[2] * 0.5), t)
+elif kind == "unheld":
+    for p in Usd.PrimRange(mover):
+        for a in p.GetAttributes():
+            for t in a.GetTimeSamples():
+                if t != int(t):
+                    a.ClearAtTime(t)
+elif kind == "points":
+    for p in meshes():
+        a = UsdGeom.Mesh(p).GetPointsAttr()
+        for t in a.GetTimeSamples() or [Usd.TimeCode.Default()]:
+            pts = a.Get(t)
+            lo = [min(x[k] for x in pts) for k in range(3)]
+            hi = [max(x[k] for x in pts) for k in range(3)]
+            # Every other point lifted by 2% of the mesh's size: the outline barely changes, the points do.
+            d = 0.02 * max(hi[k] - lo[k] for k in range(3))
+            a.Set(type(pts)([Gf.Vec3f(x[0], x[1] + d * (i % 2), x[2]) for i, x in enumerate(pts)]), t)
+else:
+    raise SystemExit("unknown damage: " + kind)
+stage.GetRootLayer().Save()
+if not UsdUtils.CreateNewUsdzPackage(Sdf.AssetPath(flat), dst):
+    raise SystemExit("could not write the package")
