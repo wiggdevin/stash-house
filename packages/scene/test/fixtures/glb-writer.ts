@@ -155,6 +155,8 @@ export type FigureOptions = {
   through?: { part: "full" | "child" | "rigid" | "below" | "split" | "dust"; scale: number };
   /** Each box weighted half to its joint (set 0) and half to the joint's parent in a second set (JOINTS_1 / WEIGHTS_1). */
   spreadWeights?: boolean;
+  /** This many more joints in a chain above the head (keys "x0", "x1", ...), with nothing weighted to them. */
+  extraJoints?: number;
 };
 
 type JDef = { key: string; parent: string | null; pos: Vec3 };
@@ -197,6 +199,7 @@ export function figureJoints(rest: FigureOptions["rest"]): JDef[] {
 export function makeFigureGlb(opts: FigureOptions): Uint8Array {
   const defs = figureJoints(opts.rest);
   if (opts.tinyLeaf) defs.push({ key: "hat", parent: "head", pos: [0, 1.8, 0] });
+  for (let i = 0; i < (opts.extraJoints ?? 0); i++) defs.push({ key: `x${i}`, parent: i ? `x${i - 1}` : "head", pos: [0, 1.62 + 0.002 * i, 0] });
   const th = opts.through;
   const low = th?.part === "below" || th?.part === "split" || th?.part === "dust";
   if (th) defs.push({ key: "pin", parent: "chest", pos: low ? [0, -0.2, 0] : [0, 1.4, 0] });
@@ -238,7 +241,7 @@ export function makeFigureGlb(opts: FigureOptions): Uint8Array {
     const c = childOf(i);
     if (d.key.endsWith("foot")) { const x = d.pos[0]; boxes.push({ min: [x - 0.05, 0, -0.05], max: [x + 0.05, 0.1, 0.16], joint: i }); return; }
     if (d.key === "head") { boxes.push({ min: [-0.1, 1.58, -0.1], max: [0.1, 1.8, 0.1], joint: i }); return; }
-    if (d.key === "pin3") return;
+    if (d.key === "pin3" || /^x[0-9]+$/.test(d.key)) return;
     if (low && d.key === "pin") {
       const r = th!.part === "dust" ? 1e-4 : 0.06;
       boxes.push({ min: [-r, d.pos[1], 0], max: [r, d.pos[1] + r, r], joint: i, ...(th!.part === "split" ? { joint2: byKey.get("pin3")! } : {}) });

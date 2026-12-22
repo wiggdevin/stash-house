@@ -2,10 +2,11 @@
 // Blender axes are Z up with the viewer at -Y; the card frame is Y up with the viewer at +Z. C maps card to Blender.
 import { bake, clipSamplesOf, jointGlobals, profileOf, rigOf, timelineOf, type Baked } from "../evaluate.ts";
 import { checkMotion, checkProfile } from "../assets.ts";
-import { inspectGlb, rewriteForExport, scaleFloor } from "../glb/index.ts";
+import { inspectForExport, scaleFloor, type Renamer, type ScaleFloor } from "../glb/index.ts";
 import { hashJson, sha256 } from "../hash.ts";
 import { dist, mfromPose, mfromTRS, minvert, mmul } from "../math.ts";
 import { globals } from "../rig.ts";
+import { sampleTimes } from "../timeline.ts";
 import type { AssetProfile, Id, Pose, Quat, Snapshot, Vec3 } from "../types.ts";
 
 export const EXPORT_DATA_VERSION = 1;
@@ -18,6 +19,17 @@ export const HIDDEN_SCALE = 0.001;
 export const MIN_JOINT_SCALE = 5e-4;
 /** A joint may be kept at MIN_JOINT_SCALE only if no drawn point can move further than this part of the model's height. */
 export const FLOOR_REACH_OF_HEIGHT = 5e-4;
+
+/** Largest data file the Blender script reads (MAX_DATA_BYTES in export_stage.py; a test keeps the two equal). */
+export const MAX_DATA_BYTES = 64 * 1024 * 1024;
+/**
+ * Most joint-frames (one figure joint at one frame) one export carries, checked before any motion is built. A moving
+ * joint takes about 115 bytes a frame in the data file, so this keeps it under MAX_DATA_BYTES (five figures of 70
+ * joints for 60 s is 504,350); the data file's exact size is checked as well.
+ */
+export const MAX_JOINT_FRAMES = 520_000;
+/** Most bytes of model files one export writes (each member gets its own renamed copy). */
+export const MAX_MODEL_BYTES = 256 * 1024 * 1024;
 
 /** Card (Y up, viewer at +Z) to Blender (Z up, viewer at -Y): (x, y, z) -> (x, -z, y). Column-major. */
 const C: readonly number[] = [1, 0, 0, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1];
@@ -58,6 +70,8 @@ export type ExportData = {
 
 export type ExportPlan = {
   data: ExportData;
+  /** `data` as the JSON text the script reads, written once here and measured against MAX_DATA_BYTES. */
+  dataJson: string;
   /** GLB files to place next to the data, by file name. */
   files: Record<string, Uint8Array>;
   /** Members left out of the package on purpose (nothing in them, or a flat picture), with a plain reason. */
@@ -88,7 +102,16 @@ export type PlanResult = { ok: true; plan: ExportPlan } | PlanFailure;
  * intake never sets, is the owner's own. Each GLB is re-checked here and renamed for export. Empty members and pictures are left out
  * with a reason (the result says so); nothing is invented for them. A plan with no members at all is refused.
  */
-export function planExport(input: Snapshot, assets: Readonly<Record<string, Uint8Array>>, opts: { maxTexturePx?: number } = {}): PlanResult {
+export function planExport(input: Snapshot, assets: Readonly<Record<string, Uint8Array>>, opts: { maxTexturePx?: number; maxModelBytes?: number; maxDataBytes?: number } = {}): PlanResult {
+  // The motion's size is known before any of it is built: every joint of every figure at every frame.
+  const frameCount = sampleTimes(timelineOf(input).totalS).length;
+  let jointFrames = 0;
+  for (const [id, m] of Object.entries(input.scene.members)) if (m.source.kind === "model") jointFrames += (rigOf(input, id)?.joints.length ?? 0) * frameCount;
+  if (jointFrames > MAX_JOINT_FRAMES) {
+    const joints = jointFrames / frameCount;
+    return { ok: false, reason: "error", message: `The stage has too much motion for one AR file: ${joints} figure joints over ${frameCount} frames is more than the ${MAX_JOINT_FRAMES} joint-frames a package can carry. Shorten the show to at most ${Math.max(1, Math.floor((MAX_JOINT_FRAMES / joints - 1) / 24))} s, or use fewer figures or figures with fewer joints.` };
+  }
+  const maxModelBytes = Math.min(opts.maxModelBytes ?? MAX_MODEL_BYTES, MAX_MODEL_BYTES), maxDataBytes = Math.min(opts.maxDataBytes ?? MAX_DATA_BYTES, MAX_DATA_BYTES);
   // Every clip move in a shot that plays must have samples that drive the member's skeleton. The evaluator keeps the
   // rest pose when they are missing (a preview can show that); a package would freeze the figure silently, so it stops.
   for (const tb of timelineOf(input).beats) {
@@ -110,14 +133,18 @@ export function planExport(input: Snapshot, assets: Readonly<Record<string, Uint
   const keys: Record<Id, string> = {};
   const ids = Object.keys(input.scene.members).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   let failure: PlanFailure | null = null;
-  const intake = new Map<string, boolean | string>();
+  // Work per file, done once however many members share it: the hash, the inspection (with its renamer) and the floor.
+  const hashed = new Map<string, boolean>();
+  const intake = new Map<string, { same: boolean | string; rename: Renamer | null }>();
+  const floors = new Map<string, ScaleFloor | null>();
+  let modelBytes = 0;
   /**
    * Does reading the bytes again give the profile and motion the snapshot evaluates? Once per digest. A file the
    * export's own limits refuse gives the reason instead (intake may have read it with larger limits).
    */
-  const sameAsIntake = (digest: string, bytes: Uint8Array, prof: AssetProfile): boolean | string => {
+  const sameAsIntake = (digest: string, bytes: Uint8Array, prof: AssetProfile): { same: boolean | string; rename: Renamer | null } => {
     if (!intake.has(digest)) {
-      const r = inspectGlb(bytes);
+      const r = inspectForExport(bytes, {}, digest);
       let same: boolean | string = r.ok ? false : r.errors[0]!;
       if (r.ok) {
         const p = checkProfile(digest, r.profile);
@@ -132,9 +159,36 @@ export function planExport(input: Snapshot, assets: Readonly<Record<string, Uint
           same = mo.ok && motion.clips.every((c) => own.get(c.id) === hashJson(c));
         }
       }
-      intake.set(digest, same);
+      intake.set(digest, { same, rename: r.ok ? r.rename : null });
     }
     return intake.get(digest)!;
+  };
+  /**
+   * How far each joint of a member's figure ever gets from its rest offset. A file's floor is measured once, with each
+   * joint at the most any member sharing the file moves it: the floored joints do not depend on travel and what they
+   * could move only grows with it, so a file that passes there passes for every member. Only when it does not is a
+   * member measured with its own travel, which gives the same answers as measuring every member alone.
+   */
+  const travelOf = (id: Id): number[] | null => {
+    const rig = rigOf(input, id), b = baked.members[id];
+    return rig && b?.jointLocal ? rig.joints.map((r, j) => Math.max(...b.jointLocal!.map((locals) => dist(locals[j]!.positionM, r.restLocal.positionM)))) : null;
+  };
+  const travels = new Map<Id, number[]>();
+  const widest = new Map<string, number[]>();
+  for (const id of ids) {
+    const m = input.scene.members[id]!;
+    if (m.source.kind !== "model") continue;
+    const t = travelOf(id);
+    if (!t) continue;
+    travels.set(id, t);
+    const w = widest.get(m.source.asset.digest);
+    widest.set(m.source.asset.digest, w && w.length === t.length ? w.map((x, j) => Math.max(x, t[j]!)) : w ?? t);
+  }
+  const floorFits = (f: ScaleFloor | null, height: number) => !!f && (!f.nodes.length || f.reach <= FLOOR_REACH_OF_HEIGHT * height);
+  const floorOf = (digest: string, bytes: Uint8Array, id: Id, height: number): ScaleFloor | null => {
+    if (!floors.has(digest)) floors.set(digest, scaleFloor(bytes, MIN_JOINT_SCALE, widest.get(digest)!));
+    const shared = floors.get(digest)!;
+    return floorFits(shared, height) ? shared : scaleFloor(bytes, MIN_JOINT_SCALE, travels.get(id)!);
   };
   const fail = (reason: PlanFailure["reason"], message: string) => { failure ??= { ok: false, reason, message }; };
   ids.forEach((id, i) => {
@@ -151,12 +205,16 @@ export function planExport(input: Snapshot, assets: Readonly<Record<string, Uint
     const want = m.source.asset.digest;
     const prof = profileOf(input, id), bytes = Object.prototype.hasOwnProperty.call(assets, want) ? assets[want] : undefined;
     if (!prof || !bytes) return fail("missing-model", `The model for ${m.name} is missing, so the stage cannot be exported.`);
-    if (prof.digest !== want || sha256(bytes) !== want) return fail("asset-mismatch", `The file given for ${m.name} is not the model the stage uses; export stopped.`);
-    const same = sameAsIntake(want, bytes, prof);
+    if (!hashed.has(want)) hashed.set(want, sha256(bytes) === want);
+    if (prof.digest !== want || !hashed.get(want)) return fail("asset-mismatch", `The file given for ${m.name} is not the model the stage uses; export stopped.`);
+    const { same, rename } = sameAsIntake(want, bytes, prof);
     if (typeof same === "string") return fail("asset-mismatch", `The export cannot read the model for ${m.name} (${same}); it may have been checked with larger limits than the export reads models with. Reduce the model and check it again before exporting.`);
     if (!same) return fail("asset-mismatch", `The checked description of ${m.name} (its size, shape, skeleton or clips) does not match its file; check the model again before exporting.`);
-    const rw = rewriteForExport(bytes, key);
+    if (modelBytes + bytes.length > maxModelBytes) return fail("error", `The models add up to more than the ${Math.floor(maxModelBytes / 1048576)} MB one AR file can hold (each figure on the stage is a copy of its model). Use fewer or smaller models.`);
+    const rw = rename!(key);
     if (!rw.ok) return fail("error", `The model for ${m.name} cannot be used: ${rw.errors[0]}`);
+    modelBytes += rw.glb.bytes.length;
+    if (modelBytes > maxModelBytes) return fail("error", `The models add up to more than the ${Math.floor(maxModelBytes / 1048576)} MB one AR file can hold (each figure on the stage is a copy of its model). Use fewer or smaller models.`);
     const file = `${key}.glb`;
     files[file] = rw.glb.bytes;
     // import space = C * model space; member space = s * modelToMember * model space.
@@ -170,11 +228,10 @@ export function planExport(input: Snapshot, assets: Readonly<Record<string, Uint
       const restInv = rest.map((r) => minvert(r)!);
       // Every joint must keep a scale Blender can write (even a standing figure's pose is not its rest), which is right
       // only for a joint that hides its part.
-      const travel = rig.joints.map((r, j) => Math.max(...b.jointLocal!.map((locals) => dist(locals[j]!.positionM, r.restLocal.positionM))));
-      const small = scaleFloor(bytes, MIN_JOINT_SCALE, travel);
-      if (!small || (small.nodes.length && small.reach > FLOOR_REACH_OF_HEIGHT * prof.nativeHeight)) return fail("error", `${m.name} has a visible part on a joint scaled to almost nothing, and an AR file cannot carry that joint's motion. Apply the joint's scale in the model and check it again before exporting.`);
+      const small = floorOf(want, bytes, id, prof.nativeHeight);
+      if (!floorFits(small, prof.nativeHeight)) return fail("error", `${m.name} has a visible part on a joint scaled to almost nothing, and an AR file cannot carry that joint's motion. Apply the joint's scale in the model and check it again before exporting.`);
       out.joints = {
-        minScale: Object.fromEntries(small.nodes.map((n) => [rw.glb.nodeNames[n]!, MIN_JOINT_SCALE])),
+        minScale: Object.fromEntries(small!.nodes.map((n) => [rw.glb.nodeNames[n]!, MIN_JOINT_SCALE])),
         names: rw.glb.jointNodes,
         restHeads: rest.map((r) => toB([r[12]!, r[13]!, r[14]!]).map(round) as unknown as Vec3),
         delta: b.jointLocal.map((locals) => jointGlobals(rig, locals).map((g, j) => rows(conj(mmul(mfromTRS(g.pos, g.rot, [1, 1, 1]), restInv[j]!))))),
@@ -186,5 +243,9 @@ export function planExport(input: Snapshot, assets: Readonly<Record<string, Uint
   });
   if (failure) return failure;
   if (!data.members.length) return { ok: false, reason: "empty", message: "Nothing on the stage can go into the AR file yet." };
-  return { ok: true, plan: { data, files, omitted, keys, baked } };
+  const dataJson = JSON.stringify(data);
+  // UTF-8 is at most three bytes per UTF-16 unit, so most data files are measured without encoding them.
+  const dataBytes = dataJson.length * 3 <= maxDataBytes ? dataJson.length : new TextEncoder().encode(dataJson).length;
+  if (dataBytes > maxDataBytes) return { ok: false, reason: "error", message: `The stage's motion takes ${Math.ceil(dataBytes / 1048576)} MB, more than the ${Math.floor(maxDataBytes / 1048576)} MB an AR file's data can hold. Shorten the show, or use fewer figures or figures with fewer joints.` };
+  return { ok: true, plan: { data, dataJson, files, omitted, keys, baked } };
 }

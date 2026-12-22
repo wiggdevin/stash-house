@@ -4,7 +4,7 @@ import { inspectGlb } from "../../src/glb/index.ts";
 import { qaxis } from "../../src/math.ts";
 import type { AssetMotion, AssetProfile, Beat, Member, Quat, SceneV1, ShotInput, Snapshot } from "../../src/types.ts";
 import { build, MAKE_ID } from "./build.ts";
-import { makeFigureGlb, makePropGlb, type ClipDef } from "./glb-writer.ts";
+import { makeFigureGlb, makePropGlb, type ClipDef, type FigureOptions } from "./glb-writer.ts";
 import { pose } from "./proof.ts";
 
 const deg = (d: number) => (d * Math.PI) / 180;
@@ -80,4 +80,33 @@ export function clipScene(withMotion = true, clips: ClipDef[] = FIGURE_CLIPS) {
   const motion: Record<string, AssetMotion> = withMotion ? { [fig.profile.digest]: fig.motion } : {};
   const input: Snapshot = build({ scene, shots, assets, motion });
   return { input, scene, shots, assets, motion, fig, cup: { bytes: cupBytes, profile: cupR.profile } };
+}
+
+/**
+ * A cast of `figures` figures of `joints` joints each (a 23-joint body and a chain above the head), all playing one
+ * looping clip that turns every joint, for `seconds` seconds: the motion data an export has to carry.
+ */
+export function castScene(figures: number, joints: number, seconds: number, figure: Partial<FigureOptions> = {}) {
+  const extra = joints - 23;
+  const keys = ["hips", "spine", "chest", "neck", "head", ...["L", "R"].flatMap((s) => ["clav", "upper", "lower", "hand", "tip", "thigh", "shin", "foot", "toe"].map((k) => `${s}.${k}`)), ...Array.from({ length: extra }, (_, i) => `x${i}`)];
+  const wave: ClipDef = { name: "wave", channels: keys.map((joint, i) => ({ joint, path: "rotation", times: [0, 0.37, 0.71, 1], values: [I, swayQ(3 + (i % 7)), headQ(-2 - (i % 5)), I].flatMap((q) => [...q]) })) };
+  const bytes = makeFigureGlb({ rest: "arms-down", naming: "mixamo", rollDeg: 0, color: [0.3, 0.7, 0.4], extraJoints: extra, clips: [wave], ...figure });
+  const r = inspectGlb(bytes);
+  if (!r.ok) throw new Error(r.errors.join("; "));
+  if (r.profile.rig.status !== "ready" || r.profile.rig.rig.joints.length !== joints + (figure.tinyLeaf ? 1 : 0)) throw new Error(`the cast figure is not ready with ${joints} joints`);
+  const members: Record<string, Member> = {};
+  for (let f = 0; f < figures; f++) members[`f${f}`] = { name: `F${f}`, role: "character", source: { kind: "model", asset: { itemId: "item-fig", digest: r.profile.digest } }, heightM: 0.05, initial: pose([(f - figures / 2) * 0.02, 0, 0]), shown: true };
+  const shotS = Math.min(15, seconds), shots: ShotInput[] = [];
+  for (let t = 0, i = 0; t < seconds - 1e-9; t += shotS, i++) shots.push({ id: `shot-${i}`, title: `Shot ${i}`, caption: "The cast waves.", durationS: Math.min(shotS, seconds - t), transition: "cut" });
+  const beats: Record<string, Beat> = Object.fromEntries(shots.map((s) => [s.id, { needs: [], holds: [], tracks: Object.fromEntries(Object.keys(members).map((id) => [id, { moves: [{ from: 0, to: 1, kind: "clip" as const, clipId: "wave" }] }])) }]));
+  const scene: SceneV1 = {
+    version: 1,
+    storyboardMakeId: MAKE_ID(4),
+    card: { widthM: 0.127, heightM: 0.178 },
+    viewer: { distanceM: 0.45, elevationDeg: 35, azimuthDeg: 0, sweepDeg: 40, verticalFovDeg: 50, aspect: 0.6 },
+    members,
+    beats,
+  };
+  const input: Snapshot = build({ scene, shots, assets: { [r.profile.digest]: r.profile }, motion: { [r.profile.digest]: r.motion } });
+  return { input, bytes, digest: r.profile.digest };
 }

@@ -147,7 +147,7 @@ export async function exportStage(input: Snapshot, assets: Readonly<Record<strin
   }, opts.keepDir);
 
   async function job(dir: string): Promise<ExportResult> {
-    await writeFile(join(dir, "data.json"), JSON.stringify(plan.data));
+    await writeFile(join(dir, "data.json"), plan.dataJson);
     for (const [name, bytes] of Object.entries(plan.files)) await writeFile(join(dir, name), bytes);
     const scriptPath = join(dir, "export_stage.py");
     await writeFile(scriptPath, await readFile(script("export_stage.py")));

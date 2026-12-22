@@ -294,7 +294,7 @@ export type ScaleFloor = {
   reach: number;
 };
 /** pose: joints placed there. minScale: judge faces with joints at no less than this. travel, out: a scaleFloor query. */
-type ProfileQuery = { pose?: readonly Mat4[]; minScale?: number; travel?: readonly number[]; out?: ScaleFloor };
+type ProfileQuery = { pose?: readonly Mat4[]; minScale?: number; travel?: readonly number[]; out?: ScaleFloor; digest?: string };
 
 /**
  * What raising every joint scale under `min` to `min` could move, for an exporter that cannot write smaller ones.
@@ -359,7 +359,7 @@ function forExport(v: unknown, top = false): unknown {
   return out;
 }
 
-function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel, out }: ProfileQuery = {}): { profile: AssetProfile; report: GlbReport; motion: AssetMotion } {
+function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel, out, digest: known }: ProfileQuery = {}): { profile: AssetProfile; report: GlbReport; motion: AssetMotion } {
   const { json, bin } = readContainer(bytes, lim);
   const notes: string[] = [];
   const asset = json.asset;
@@ -780,7 +780,8 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
   const jointCount = rig.status === "ready" ? rig.rig.joints.length : rig.status === "detected" ? rig.jointCount : 0;
 
   // Clips: sampled at a fixed 24 fps into rig-local joint poses, only for calibrated figures.
-  const digest = sha256(bytes);
+  // A pose or floor query reads no digest; a caller that has just hashed the bytes passes theirs.
+  const digest = known ?? (pose || out ? "" : sha256(bytes));
   const sampled: ClipSamples[] = [];
   const clips: GlbReport["clips"] = [];
   let budget = lim.maxClipSamples;
@@ -940,11 +941,30 @@ export type ExportGlb = {
  * (all motion comes from the evaluator). The binary chunk is kept byte for byte. Refuses anything inspectGlb refuses.
  */
 export function rewriteForExport(bytes: Uint8Array, prefix: string, limits: Partial<GlbLimits> = {}): { ok: true; glb: ExportGlb } | { ok: false; errors: string[] } {
+  const r = inspectForExport(bytes, limits);
+  return r.ok ? r.rename(prefix) : r;
+}
+
+export type Renamer = (prefix: string) => { ok: true; glb: ExportGlb } | { ok: false; errors: string[] };
+/**
+ * Inspect a GLB once and return the inspection with a renamer that writes the export copy for any prefix (as
+ * rewriteForExport does) without reading the file again. `digest`, when given, is the SHA-256 of `bytes` the caller has
+ * just computed; it is not hashed again.
+ */
+export function inspectForExport(bytes: Uint8Array, limits: Partial<GlbLimits> = {}, digest?: string): (Extract<GlbResult, { ok: true }> & { rename: Renamer }) | { ok: false; errors: string[] } {
+  const lim = limitsOf(limits);
+  let checked: GlbResult;
+  try { checked = { ok: true, ...profile(bytes, lim, digest === undefined ? {} : { digest }) }; } catch (e) {
+    if (e instanceof Refusal) return { ok: false, errors: [e.message] };
+    return { ok: false, errors: [`the file could not be read safely (${e instanceof Error ? e.name : "error"})`] };
+  }
+  const read = readContainer(bytes, lim);
+  const json = forExport(read.json, true) as J;
+  return { ...checked, rename: (prefix) => renamed(json, read.bin, prefix) };
+}
+
+function renamed(json: J, bin: Uint8Array, prefix: string): { ok: true; glb: ExportGlb } | { ok: false; errors: string[] } {
   if (!/^[A-Za-z][A-Za-z0-9_]{0,31}$/.test(prefix)) return { ok: false, errors: ["the export name prefix is not a safe identifier"] };
-  const checked = inspectGlb(bytes, limits);
-  if (!checked.ok) return checked;
-  const read = readContainer(bytes, limitsOf(limits));
-  const bin = read.bin, json = forExport(read.json, true) as J;
   const nodes = arr(json.nodes, "nodes") as J[];
   const nodeNames = nodes.map((_, i) => `${prefix}_n${i}`);
   const out: J = { ...json, nodes: nodes.map((n, i) => ({ ...n, name: nodeNames[i] })) };
