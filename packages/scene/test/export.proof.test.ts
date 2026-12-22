@@ -8,7 +8,9 @@ import { cardJson, exportStage, readBackUsdz, resolveTools } from "../src/export
 import { dist } from "../src/math.ts";
 import type { Vec3 } from "../src/types.ts";
 import { build } from "./fixtures/build.ts";
-import { pose, proofScene } from "./fixtures/proof.ts";
+import { pose, proofAssets, proofScene } from "./fixtures/proof.ts";
+import { makeTopologyGlb, TOPOLOGY } from "./fixtures/glb-writer.ts";
+import { inspectGlb } from "../src/glb/index.ts";
 
 const KNOWN_BLENDER = ["/Applications/Blender.app/Contents/MacOS/Blender"];
 const KNOWN_USDCHECKER = ["/usr/bin/usdchecker"];
@@ -128,4 +130,24 @@ exit $code
     console.log("moved-pose package:", r.status, r.status === "failed" ? `${r.reason}: ${r.message}` : "");
     expect(r).toMatchObject({ status: "failed", reason: "readback", message: expect.stringMatching(/the cake is .* mm from where the stage puts it/) });
   }, 600_000);
+});
+
+// Intake counts triangles the way the importer keeps them, so models with repeated or collapsed triangles export
+// instead of being refused for a face count that differs from the profile.
+describe.skipIf(!tools.blender)("export proof: topology the importer cleans up (L)", () => {
+  it("exports duplicate faces and strips with collapsed connectors with the counted triangles", async () => {
+    const load = (name: string) => {
+      const bytes = makeTopologyGlb(TOPOLOGY[name]!), r = inspectGlb(bytes);
+      if (!r.ok) throw new Error(r.errors.join("; "));
+      return { bytes, profile: r.profile };
+    };
+    const assets = { ...proofAssets(), cake: load("duplicateTurned"), key: load("stripConnectors") };
+    const { input } = proofScene(assets);
+    expect([assets.cake.profile.triangles, assets.key.profile.triangles]).toEqual([2, 4]);
+    const bytesByDigest = Object.fromEntries(Object.values(assets).map((a) => [a.profile.digest, a.bytes]));
+    const r = await exportStage(input, bytesByDigest, { assetsTrusted: true, blenderPath, usdcheckerPath, timeoutMs: 240_000 });
+    if (r.status === "needs-blender" || r.status === "failed") throw new Error(`${r.status}: ${r.message}`);
+    expect(r.members.find((m) => m.id === "cake")!.triangles).toBe(2);
+    expect(r.members.find((m) => m.id === "key")!.triangles).toBe(4);
+  }, 300_000);
 });

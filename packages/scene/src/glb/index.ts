@@ -167,6 +167,26 @@ type ChannelDef = { node: number; path: "rotation" | "translation" | "scale"; sa
 type ClipDef = { id: string; keys: number; channels: ChannelDef[]; morph: boolean };
 
 /** Sample one glTF channel at time t (LINEAR, STEP or CUBICSPLINE; rotations slerped and normalized). */
+/**
+ * Triangles of one primitive as the glTF importer keeps them: a triangle whose corners repeat an index is dropped, and so
+ * is a second triangle on the same three corners in any order. Each primitive gets its own vertices once imported, so
+ * repeats are looked for within a primitive only. Points and lines draw no triangles.
+ */
+function keptTriangles(mode: number, count: number, ix: Float64Array | null): number {
+  if (mode !== 4 && mode !== 5 && mode !== 6) return 0;
+  const at = (i: number) => (ix ? ix[i]! : i);
+  const n = mode === 4 ? Math.floor(count / 3) : Math.max(0, count - 2);
+  if (!ix) return n; // without indices every corner is a different vertex
+  const seen = new Set<string>();
+  for (let t = 0; t < n; t++) {
+    const [a, b, c] = mode === 4 ? [at(3 * t), at(3 * t + 1), at(3 * t + 2)] : mode === 5 ? [at(t), at(t + 1), at(t + 2)] : [at(0), at(t + 1), at(t + 2)];
+    if (a === b || b === c || a === c) continue;
+    const lo = Math.min(a, b, c), hi = Math.max(a, b, c);
+    seen.add(`${lo},${a + b + c - lo - hi},${hi}`);
+  }
+  return seen.size;
+}
+
 function sampleChannel(times: Float64Array, values: Float64Array, n: number, interp: Interp, t: number, rotation: boolean): number[] {
   const key = (k: number): number[] => { const o = (interp === "CUBICSPLINE" ? 3 * k + 1 : k) * n; return Array.from(values.subarray(o, o + n)); };
   const last = times.length - 1;
@@ -382,10 +402,6 @@ function profile(bytes: Uint8Array, lim: GlbLimits): { profile: AssetProfile; re
         if (ac.type !== "SCALAR" || ![5121, 5123, 5125].includes(ac.componentType)) refuse("mesh indices have the wrong type");
         indexCount = ac.count;
       }
-      triangles += mode === 4 ? Math.floor(indexCount / 3) : mode === 5 || mode === 6 ? Math.max(0, indexCount - 2) : 0;
-      if (triangles > lim.maxTriangles) refuse(`the GLB has more than ${lim.maxTriangles} triangles`);
-      indexWork += indexCount;
-      if (indexWork > lim.maxTriangles * 3) refuse(`the GLB draws more than ${lim.maxTriangles * 3} points`);
       const ja = (attrs as J).JOINTS_0, wa = (attrs as J).WEIGHTS_0;
       const weightedPrim = !!skin && ja !== undefined && wa !== undefined;
       const setKey = weightedPrim ? `${String(pa)}/${String(ja)}/${String(wa)}` : String(pa);
@@ -408,6 +424,10 @@ function profile(bytes: Uint8Array, lim: GlbLimits): { profile: AssetProfile; re
       }
       const { pos, J0, W0, seen } = set;
       const ix = ia === null ? null : read(ia);
+      triangles += keptTriangles(mode, indexCount, ix);
+      if (triangles > lim.maxTriangles) refuse(`the GLB has more than ${lim.maxTriangles} triangles`);
+      indexWork += indexCount;
+      if (indexWork > lim.maxTriangles * 3) refuse(`the GLB draws more than ${lim.maxTriangles * 3} points`);
       for (let i = 0; i < indexCount; i++) {
         const k = ix ? ix[i]! : i;
         if (k >= acc.count) refuse("a mesh index points past its vertices");

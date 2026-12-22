@@ -266,3 +266,22 @@ export function makeSnakeGlb(): Uint8Array {
   return g.build();
 }
 export { mmul };
+
+/** Topology the importer cleans up: each case is a list of primitives over one shared strip of eight vertices.
+ * Mode 4 lists triangles, 5 is a strip, 6 a fan. Counts in the comments are what Blender 5.3's importer keeps. */
+export const TOPOLOGY: Record<string, { mode: number; idx: number[] }[]> = {
+  duplicate: [{ mode: 4, idx: [0, 1, 2, 0, 2, 3, 0, 1, 2] }], // 3 listed, 2 kept
+  duplicateTurned: [{ mode: 4, idx: [0, 1, 2, 0, 2, 3, 2, 1, 0] }], // 3 listed, 2 kept: the same corners in any order
+  degenerate: [{ mode: 4, idx: [0, 1, 2, 0, 2, 3, 0, 0, 1] }], // 3 listed, 2 kept
+  stripConnectors: [{ mode: 5, idx: [0, 1, 3, 2, 2, 4, 4, 5, 6, 7] }], // 8 listed, 4 kept: two strips joined by repeated indices
+  fan: [{ mode: 6, idx: [0, 1, 2, 3, 0, 1] }], // 4 listed, 2 kept
+  twoPrimitives: [{ mode: 4, idx: [0, 1, 2] }, { mode: 4, idx: [0, 1, 2, 0, 2, 3] }], // 3 kept: primitives do not share vertices once imported
+};
+export function makeTopologyGlb(prims: { mode: number; idx: number[] }[]): Uint8Array {
+  const g = new GlbBuilder();
+  const mat = g.material({ pbrMetallicRoughness: { baseColorFactor: [0.8, 0.8, 0.8, 1], metallicFactor: 0 } });
+  const pa = g.accessor(new Float32Array([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0, 2, 0, 0.2, 2, 1, 0.2, 3, 0, 0.4, 3, 1, 0.4]), "VEC3");
+  const mesh = g.mesh({ primitives: prims.map((p) => ({ attributes: { POSITION: pa }, indices: g.accessor(new Uint16Array(p.idx), "SCALAR"), mode: p.mode, material: mat })) });
+  g.node({ name: "Sheet", mesh }, true);
+  return g.build();
+}

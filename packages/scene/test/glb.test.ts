@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { checkMotion, checkProfile } from "../src/assets.ts";
 import { sha256 } from "../src/hash.ts";
 import { inspectGlb, rewriteForExport } from "../src/glb/index.ts";
-import { makeFigureGlb, makePropGlb, packGlb, png, type ClipDef } from "./fixtures/glb-writer.ts";
+import { makeFigureGlb, makePropGlb, makeTopologyGlb, packGlb, png, TOPOLOGY, type ClipDef } from "./fixtures/glb-writer.ts";
 
 type Json = Record<string, any>;
 function unpack(bytes: Uint8Array): { json: Json; bin: Uint8Array } {
@@ -291,4 +291,17 @@ describe("animation on nodes that are not joints (item 12)", () => {
     if (!r.ok) throw new Error(r.errors.join());
     expect(r.profile.clipIds).toContain("raise");
   });
+});
+
+describe("triangles are counted as the importer keeps them (L)", () => {
+  // The expected counts were measured with Blender 5.3's glTF importer; the export proof checks them again.
+  const kept: Record<keyof typeof TOPOLOGY, number> = { duplicate: 2, duplicateTurned: 2, degenerate: 2, stripConnectors: 4, fan: 2, twoPrimitives: 3 };
+  for (const [name, want] of Object.entries(kept)) {
+    it(`${name}: ${want} triangles`, () => {
+      const r = inspectGlb(makeTopologyGlb(TOPOLOGY[name]!));
+      if (!r.ok) throw new Error(r.errors.join("; "));
+      expect(r.profile.triangles).toBe(want);
+      expect(r.report.triangles).toBe(want);
+    });
+  }
 });
