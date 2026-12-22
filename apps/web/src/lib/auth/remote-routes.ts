@@ -18,11 +18,11 @@ export const remoteRouteDecisions: Record<string, string> = {
   ...prefix("/api/boards", { "/[id]/duplicate": "POST", "/[id]/merge": "POST", "/[id]/prefs": "GET PUT", "/[id]": "GET PATCH DELETE", "/reorder": "POST", "": "GET POST",
     "/smart": "POST", "/[id]/smart": "GET PATCH", "/[id]/smart/picks": "PUT", "/deletions": "POST", "/deletions/[id]/undo": "POST" }),
   ...prefix("/api/assistant/", {
-    boards: "!GET", "items/[id]": "!GET", "me/revoke": "!POST", me: "!GET", "pair/cancel": "!POST", "pair/decide": "!POST",
-    "pair/poll": "!POST", "pair/start": "!POST", saves: "!POST", search: "!GET", "tokens/[id]/revoke": "!POST", tokens: "!GET",
+    "boards/[id]": "!DELETE", boards: "!GET !POST", "image-queries": "!POST", "items/[id]": "!GET", "me/revoke": "!POST", me: "!GET", "pair/cancel": "!POST", "pair/decide": "!POST",
+    "pair/poll": "!POST", "pair/start": "!POST", previews: "!POST", saves: "!POST", search: "!GET", "tokens/[id]/revoke": "!POST", tokens: "!GET",
   }),
   ...prefix("/api/ext/", {
-    boards: "GET POST", "me/revoke": "POST", me: "GET", "pair/cancel": "POST", "pair/decide": "POST", "pair/poll": "POST",
+    boards: "GET POST", "image-queries": "POST", "me/revoke": "POST", me: "GET", "pair/cancel": "POST", "pair/decide": "POST", "pair/poll": "POST",
     "pair/start": "POST", "saves/[id]/cover": "GET", "saves/recent": "GET", saves: "POST", "tokens/[id]/revoke": "POST", tokens: "GET",
   }),
   ...prefix("/api/generate", { "/[jobId]": "GET", "/estimate": "POST", "/options": "GET", "": "POST" }),

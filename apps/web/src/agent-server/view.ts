@@ -45,15 +45,16 @@ const execTool = (bin: string, args: string[], signal?: AbortSignal) => new Prom
 });
 const rmDir = (dir: string) => rm(dir, { recursive: true, force: true }).catch(() => undefined);
 
-export async function downscale(file: string, signal?: AbortSignal): Promise<Uint8Array> {
+export async function downscale(file: string, signal?: AbortSignal, size: { side?: number; maxBytes?: number } = {}): Promise<Uint8Array> {
+  const side = size.side ?? VIEW_MAX_SIDE, maxBytes = size.maxBytes ?? VIEW_MAX_BYTES;
   const fileStat = await stat(file);
   if (fileStat.size > VIEW_MAX_INPUT_BYTES) throw new AgentHttpError(413, "the image file is too large to view");
   signal?.throwIfAborted();
   const dir = await mkdtemp(join(tmpdir(), "stash-view-")), out = join(dir, "view.jpg");
   try {
     if (process.platform === "darwin" && existsSync(SIPS)) {
-      await execTool(SIPS, ["-Z", String(VIEW_MAX_SIDE), "-s", "format", "jpeg", "-s", "formatOptions", "75", file, "--out", out], signal);
-      if ((await stat(out)).size > VIEW_MAX_BYTES) throw new AgentHttpError(413, "the downscaled image is over the byte cap");
+      await execTool(SIPS, ["-Z", String(side), "-s", "format", "jpeg", "-s", "formatOptions", "75", file, "--out", out], signal);
+      if ((await stat(out)).size > maxBytes) throw new AgentHttpError(413, "the downscaled image is over the byte cap");
       return new Uint8Array(await readFile(out));
     }
     const tools = resolveFfmpeg();
@@ -61,20 +62,20 @@ export async function downscale(file: string, signal?: AbortSignal): Promise<Uin
       try {
         await execTool(tools.ffmpeg, [
           "-v", "error", "-protocol_whitelist", "file", "-i", `file:${file}`, "-frames:v", "1",
-          "-vf", `scale=min(${VIEW_MAX_SIDE}\\,iw):min(${VIEW_MAX_SIDE}\\,ih):force_original_aspect_ratio=decrease`,
+          "-vf", `scale=min(${side}\\,iw):min(${side}\\,ih):force_original_aspect_ratio=decrease`,
           "-q:v", "4", "-y", `file:${out}`,
         ], signal);
         const outStat = await stat(out);
-        if (outStat.size > 0 && outStat.size <= VIEW_MAX_BYTES) return new Uint8Array(await readFile(out));
-        if (outStat.size > VIEW_MAX_BYTES) throw new AgentHttpError(413, "the downscaled image is over the byte cap");
+        if (outStat.size > 0 && outStat.size <= maxBytes) return new Uint8Array(await readFile(out));
+        if (outStat.size > maxBytes) throw new AgentHttpError(413, "the downscaled image is over the byte cap");
       } catch (e) {
         if (signal?.aborted || (e instanceof AgentHttpError && e.status === 413)) throw e;
       }
     }
-    if (fileStat.size <= VIEW_MAX_BYTES) {
+    if (fileStat.size <= maxBytes) {
       const raw = new Uint8Array(await readFile(file));
       const info = inspectImage(raw);
-      if (info && (info.mime === "image/jpeg" || info.mime === "image/png") && Math.max(info.width, info.height) <= VIEW_MAX_SIDE) {
+      if (info && (info.mime === "image/jpeg" || info.mime === "image/png") && Math.max(info.width, info.height) <= side) {
         return raw;
       }
     }
@@ -118,6 +119,29 @@ async function grabVideoFrame(file: string, signal?: AbortSignal): Promise<{ dir
     if (sz <= 0 || sz > VIEW_MAX_BYTES) { await rmDir(dir); return null; }
     return { dir, framePath };
   } catch (e) { await rmDir(dir); if (signal?.aborted) throw e; return null; }
+}
+
+/**
+ * A still preview of one item for an outside assistant: the item's own image (or its stored poster), downscaled to at
+ * most `side` pixels as JPEG. Never raw SVG, never remote media, never a sampled or extracted video frame.
+ */
+export async function itemPreview(item: StashItem, store: Store, size: { side: number; maxBytes: number }, signal?: AbortSignal):
+  Promise<{ width: number; height: number; mimeType: "image/jpeg" | "image/png"; data: string; bytes: number } | { skip: string }> {
+  let file: string | null = null;
+  try { file = resolveItemImage(item, null, store, VIEW_IMAGE_MIMES).file; } catch (e) {
+    if (!(e instanceof AgentHttpError && (e.code === "source_not_image" || e.code === "source_not_found"))) throw e;
+    file = viewFallbackImage(item, null, store);
+  }
+  if (!file) return { skip: "this item has no local image to preview" };
+  let img: Uint8Array;
+  try { img = await downscale(file, signal, size); } catch (e) {
+    if (signal?.aborted) throw e;
+    return { skip: e instanceof AgentHttpError && e.status === 413 ? "the image is too large to preview" : "the image could not be previewed" };
+  }
+  const info = inspectImage(img);
+  if (!info || (info.mime !== "image/jpeg" && info.mime !== "image/png") || Math.max(info.width, info.height) > size.side || img.byteLength > size.maxBytes)
+    return { skip: "the image could not be previewed" };
+  return { width: info.width, height: info.height, mimeType: info.mime, data: Buffer.from(img).toString("base64"), bytes: img.byteLength };
 }
 
 const countView = (run: LiveRun) => {
