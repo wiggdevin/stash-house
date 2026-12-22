@@ -82,6 +82,23 @@ describe("review: intake", () => {
     expect(reasonsOf(p)).toEqual({ grow: "it changes the size of a joint, which the stage cannot play yet" });
   });
 
+  it("6. plays a clip whose scale keys hold a joint's rest size up to an exporter's float noise", () => {
+    // The tail rests at 0.37; keys at 0.37 (1 +- 2e-5): float noise exporters write on every bone, far below anything visible.
+    const s = 0.37, up = s * (1 + 2e-5), down = s * (1 - 2e-5);
+    const noisy: SkClip = { name: "noisy", channels: [
+      { node: "tail", path: "rotation", times: [0, 0.5, 1], values: [...I, ...swing(20), ...I] },
+      { node: "tail", path: "scale", times: [0, 0.5, 1], values: [up, down, up, down, up, down, s, s, s] },
+    ] };
+    const grown: SkClip = { name: "grown", channels: [
+      { node: "tail", path: "rotation", times: [0, 1], values: [...I, ...swing(20)] },
+      { node: "tail", path: "scale", times: [0, 1], values: [s, s, s, s * 1.01, s * 1.01, s * 1.01] },
+    ] };
+    const bytes = editGlbJson(makeAnimalGlb([noisy, grown]), (j) => { (j.nodes as Json[]).find((n) => n.name === "tail")!.scale = [s, s, s]; });
+    const p = inspect(bytes).profile;
+    expect(p.clipIds).toEqual(["noisy"]);
+    expect(reasonsOf(p)).toEqual({ grown: "it changes the size of a joint, which the stage cannot play yet" });
+  });
+
   it("7. names a joint with an empty name as it names one with no name, and the snapshot accepts it", () => {
     const model = load(editGlbJson(makeAnimalGlb(), (j) => { (j.nodes as Json[]).find((n) => n.name === "tail")!.name = ""; }));
     const names = skel(model.profile)!.joints.map((j) => j.name);
@@ -146,6 +163,33 @@ describe("review: the read-back sees a short move in a long show", () => {
     const rb = expectedReadback(frozen, fp.plan, q);
     const problems = verifyReadback(good.input, gp.plan, q, rb).filter((x) => x !== "the package holds a different version of the stage");
     expect(problems.join(" | ")).toMatch(/a joint of a is turned 5\d\.\d\d degrees from how the stage turns it/);
+  });
+});
+
+describe("review: a busy member does not crowd out a quiet one's only move", () => {
+  it("4. reads a small kick at frame 25 while another member runs and travels the whole show", () => {
+    const T = 25 / 24;
+    const kick: SkClip = { name: "kick", channels: [{ node: "front_l_top", path: "rotation", times: [0, T - 1 / 24, T, T + 1 / 24, 15], values: [...I, ...I, ...swing(5), ...I, ...I] }] };
+    // The busy one: every joint but the root turns about all three axes on its own uneven schedule all show long,
+    // large turns with their highs and lows on many different frames.
+    const axes: Vec3[] = [[1, 0, 0], [0, 1, 0], [0, 0, 1], [0.6, 0.8, 0], [0, 0.6, 0.8], [0.8, 0, 0.6]];
+    const chaos: SkClip = { name: "chaos", channels: ANIMAL_JOINTS.filter((j) => j.parent !== null).map((j, n) => {
+      const times = [0, ...Array.from({ length: 29 }, (_, k) => 0.3 + k * 0.5 + n * 0.0417), 15];
+      const values = times.flatMap((_, k) => [...qaxis(axes[(n + k) % axes.length]!, rad(((k * 37 + n * 53) % 90) - 45))]);
+      return { node: j.name, path: "rotation" as const, times, values };
+    }) };
+    const kicker = load(makeAnimalGlb([kick])), busy = load(makeAnimalGlb([chaos]));
+    const good = stageOf({ r: { model: busy, clip: "chaos", travel: [0.2, 0, 0.3], at: [-0.05, 0, 0] }, k: { model: kicker, clip: "kick", at: [0.05, 0, 0] } }, 15);
+    const frozenScene = structuredClone(good.scene);
+    delete frozenScene.beats["shot-run"]!.tracks.k!.moves;
+    const frozen = build({ scene: frozenScene, shots: good.shots, assets: good.assets, motion: good.motion });
+    const gp = planExport(good.input, good.bytes), fp = planExport(frozen, good.bytes);
+    if (!gp.ok || !fp.ok) throw new Error("plan");
+    const q = readbackQuery(gp.plan);
+    expect(q.frames.length).toBeLessThanOrEqual(240);
+    expect(q.frames).toContain(25);
+    const problems = verifyReadback(good.input, gp.plan, q, expectedReadback(frozen, fp.plan, q)).filter((x) => x !== "the package holds a different version of the stage");
+    expect(problems.join(" | ")).toMatch(/a joint of k is turned 5\.\d\d degrees from how the stage turns it/);
   });
 });
 
