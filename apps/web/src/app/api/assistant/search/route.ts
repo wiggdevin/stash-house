@@ -35,9 +35,21 @@ function boundReasons(reasons: readonly string[], row: Pick<AssistantRow, "tags"
   return out.slice(0, 8).map((s) => s.slice(0, 200));
 }
 
-export const GET = assistantRoute(path, "GET", "library:read", (req) => (new URL(req.url).searchParams.has("similarTo") ? "more_like_this" : "search_library"), ({ store }, req) => {
+const IDS_MAX = 50, idOk = (id: string) => id.length <= 200 && !/[\u0000-\u001f]/.test(id);
+const toolOf = (req: Request) => { const p = new URL(req.url).searchParams; return p.has("similarTo") ? "more_like_this" : p.has("ids") ? "show_gallery" : "search_library"; };
+
+export const GET = assistantRoute(path, "GET", "library:read", toolOf, ({ store }, req) => {
   const params = new URL(req.url).searchParams, raw = firstParams(params);
   const toRows = (list: { id: string }[]) => list.map((s) => findItem(s.id, store)).filter((i) => i !== null).map((i) => assistantRow(i, store));
+  if (params.has("ids")) {
+    // A known set of items in the order given (the gallery's show_gallery); unknown ids are listed, not guessed at.
+    const other = [...params.keys()].find((k) => k !== "ids");
+    if (other !== undefined) return badInput(`ids combines with nothing else; remove ${other === "" ? "the empty parameter name" : other}`);
+    const ids = [...new Set((raw.ids ?? "").split(",").map((s) => s.trim()).filter(Boolean))];
+    if (!ids.length || ids.length > IDS_MAX || !ids.every(idOk)) return badInput(`ids must be 1 to ${IDS_MAX} item ids, comma separated`);
+    const items = toRows(ids.map((id) => ({ id })));
+    return Response.json({ total: items.length, items, unknown: ids.filter((id) => !items.some((r) => r.id === id)) });
+  }
   if (params.has("similarTo")) {
     const other = [...params.keys()].find((k) => k !== "similarTo" && k !== "limit");
     if (other !== undefined) return badInput(`similarTo combines only with limit; remove ${other === "" ? "the empty parameter name" : other}`);

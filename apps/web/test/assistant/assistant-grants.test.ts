@@ -157,4 +157,13 @@ describe("search by colour and by image", () => {
     }
     expect((await q("q=poster")).status).toBe(200);
   });
+
+  it("looks up a known set of ids in order for show_gallery, naming the unknown ones, with read access only", async () => {
+    const t = token(OLD_READ).token, a = imageItem("First"), b = imageItem("Second"), q = (qs: string) => aSearch.GET(cli(`/api/assistant/search?${qs}`, t));
+    const r = await q(`ids=${encodeURIComponent(`${b},missing-one,${a},${b}`)}`);
+    const body = await r.json();
+    expect([r.status, body.items.map((x: { id: string }) => x.id), body.unknown, body.total]).toEqual([200, [b, a], ["missing-one"], 2]);
+    expect(body.items[0]).toMatchObject({ title: "Second", href: `/i/${b}` });
+    for (const qs of ["ids=", `ids=${a}&q=x`, `ids=${Array.from({ length: 51 }, (_, i) => `x${i}`).join(",")}`, `ids=${"x".repeat(201)}`]) expect((await q(qs)).status, qs.slice(0, 40)).toBe(400);
+  });
 });
