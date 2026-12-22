@@ -91,7 +91,7 @@ beforeAll(async () => {
     removeFixtures();
     throw e;
   }
-}, 65_000);
+});
 /** Runs every teardown step even when one fails, then fails with all of them. */
 async function teardown(steps: (() => Promise<unknown> | unknown)[]) {
   const errors: unknown[] = [];

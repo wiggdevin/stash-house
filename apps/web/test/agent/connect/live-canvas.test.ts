@@ -95,7 +95,7 @@ beforeAll(async () => {
   });
   await withFixtureDoc(sync.hocuspocus, B, () => undefined);
   await withFixtureDoc(sync.hocuspocus, HELD, () => undefined);
-}, 30000);
+});
 afterAll(async () => { vi.unstubAllGlobals(); await sync?.stop(); });
 beforeEach(() => {
   vi.stubEnv("STASH_ENABLE_BYOA", "1"); vi.stubEnv("STASH_AUTH_MODE", "open"); vi.stubEnv("STASH_WEB_PORT", "5911"); vi.stubEnv("STASH_SYNC_PORT", String(sync.port));

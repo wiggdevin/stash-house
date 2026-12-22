@@ -196,7 +196,7 @@ const settled = () => { expect(pixelStateForTests()).toEqual({ flights: 0, calle
 beforeAll(async () => {
   sync = await startTestSync({ dbPath: process.env.STASH_CANVAS_DB!, resolveItem: (id, s) => getStore(s).getItem(id) as never });
   vi.stubGlobal("fetch", vi.fn(async (u: string) => { const g = fixtureGrant(decodeURIComponent(String(u).match(/canvases\/([^/]+)\/sync-grant/)![1]!)); return Response.json({ token: g.token, documentName: g.name, expiresAt: g.expiresAt }); }));
-}, 30000);
+});
 afterAll(async () => { vi.unstubAllGlobals(); await sync?.stop(); rmSync(lib, { recursive: true, force: true }); rmSync(clips, { recursive: true, force: true }); });
 beforeEach(() => {
   vi.stubEnv("STASH_ENABLE_BYOA", "1"); vi.stubEnv("STASH_AUTH_MODE", "open"); vi.stubEnv("STASH_WEB_PORT", "5912"); vi.stubEnv("STASH_SYNC_PORT", String(sync.port));

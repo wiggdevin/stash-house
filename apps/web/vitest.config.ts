@@ -28,6 +28,9 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     setupFiles: ["./test/isolated-data.ts"],
+    // A setup hook may queue for one of six fixture sync ports (TEST_PORT_WAIT_MS, 90 s, in apps/sync/test/fixture.ts).
+    // The budget sits above that wait, so a busy machine means a slower run and not a failed file.
+    hookTimeout: 120_000,
     include: ["test/**/*.test.{ts,tsx}"],
     exclude: [...configDefaults.exclude, ...needsLibrary, ...macOnly],
     // Agent layer: tests never spend. Mock image provider, no daily headroom surprises, and no real `claude` binary

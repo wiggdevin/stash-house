@@ -24,7 +24,7 @@ const { runBody } = await import("@/agent-ui/run-body");
 const { mockProvider, solidPng } = await import("@/agent-server/providers/mock");
 
 let sync: Awaited<ReturnType<typeof startTestSync>>;
-beforeAll(async () => { sync = await startTestSync({ dbPath: join(dir, "canvas.db") }); fixtureScope(); process.env.STASH_SYNC_URL = `ws://127.0.0.1:${sync.port}`; }, 35_000);
+beforeAll(async () => { sync = await startTestSync({ dbPath: join(dir, "canvas.db") }); fixtureScope(); process.env.STASH_SYNC_URL = `ws://127.0.0.1:${sync.port}`; });
 beforeEach(async () => { await settleJobs(); process.env.STASH_GEN_DAILY_CAP = "50"; delete process.env.STASH_MOCK_GEN_FAIL; delete process.env.STASH_MOCK_GEN_DELAY_MS; });
 afterAll(async () => { await settleJobs(); await sync.stop(); rmSync(dir, { recursive: true, force: true }); });
 

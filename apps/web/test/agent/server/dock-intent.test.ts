@@ -34,7 +34,7 @@ async function route(req: Request): Promise<Response | null> {
   m = /^\/api\/makes\/([^/]+)\/site\/build$/.exec(path); return m ? siteBuild.POST(req, p(m[1]!)) : null;
 }
 
-beforeAll(async () => { process.env.STASH_GEN_DAILY_CAP = "20"; srv = await startSyncHttp(dir, route); }, 70_000);
+beforeAll(async () => { process.env.STASH_GEN_DAILY_CAP = "20"; srv = await startSyncHttp(dir, route); });
 afterAll(async () => { await settleJobs(); await srv.stop(); rmSync(dir, { recursive: true, force: true }); });
 
 const runs = () => readRuns(dir);
