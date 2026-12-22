@@ -3,6 +3,7 @@ import { appPath, type Board } from "@stash/schema";
 import { FolderPlus, Pencil, Trash2 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
+import { useBoardRecovery } from "./boards/Deletions";
 import { api } from "./api-client";
 import { useInvalidateLibrary, useLatestMutation } from "./queries";
 
@@ -14,7 +15,8 @@ export function BoardActions({ board, subBoardCount }: { board: Board; subBoardC
   const done = () => { setMode("idle"); setText(""); setError(null); invalidate(); router.refresh(); };
   const rename = useLatestMutation((title: string) => api.updateBoard(board.id, { title }), done);
   const sub = useLatestMutation((title: string) => api.createBoard({ title, parentId: board.id }), done);
-  const del = useLatestMutation(() => api.deleteBoard(board.id), () => { invalidate(); router.push(appPath(board.parentId ? `/b/${encodeURIComponent(board.parentId)}` : "/boards")); });
+  const { record } = useBoardRecovery();
+  const del = useLatestMutation(() => api.deleteBoard(board.id), data => { if (data.undoId) record({ id: data.undoId, title: board.title }); invalidate(); router.push(appPath(board.parentId ? `/b/${encodeURIComponent(board.parentId)}` : "/boards")); });
   const onErr = { onError: (e: Error) => setError(e.message) };
   const cancel = () => { setMode("idle"); setError(null); };
   const onEsc = (e: React.KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); cancel(); } };

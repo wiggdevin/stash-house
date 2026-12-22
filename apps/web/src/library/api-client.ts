@@ -39,7 +39,7 @@ export const api = {
     call(appPath("/api/boards"), z.object({ board: BoardSchema }), { method: "POST", body: JSON.stringify(input) }).then((r) => r.board),
   updateBoard: (id: string, patch: { title?: string; description?: string | null; isPrivate?: boolean; cover?: string | null }) =>
     call(appPath(`/api/boards/${encodeURIComponent(id)}`), z.object({ board: BoardSchema }), { method: "PATCH", body: JSON.stringify(patch) }).then((r) => r.board),
-  deleteBoard: (id: string) => call(appPath(`/api/boards/${encodeURIComponent(id)}`), z.object({ deleted: z.string() }), { method: "DELETE" }),
+  deleteBoard: (id: string) => call(appPath(`/api/boards/${encodeURIComponent(id)}`), z.object({ deleted: z.string(), undoId: z.string().nullish() }), { method: "DELETE" }),
   saves: (boardId: string, signal?: AbortSignal): Promise<Save[]> => call(appPath(`/api/saves?boardId=${encodeURIComponent(boardId)}`), SavesResponseSchema, { signal }).then((r) => r.saves),
   savedBoards: (itemIds: readonly string[]) => call(appPath(`/api/saves?${itemIds.map((id) => `itemIds=${encodeURIComponent(id)}`).join("&")}`), SavedItemsResponseSchema).then((r) => r.saved),
   save: (boardId: string, itemIds: string[], part: string | null = null): Promise<Save[]> =>

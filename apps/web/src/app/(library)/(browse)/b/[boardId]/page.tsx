@@ -6,7 +6,7 @@ import { notFound } from "next/navigation";
 import { pageStoreScope } from "@/lib/auth/page-context";
 import Link from "@/lib/auth/scoped-link";
 import { BoardActions } from "@/library/BoardActions";
-import { BoardTiles } from "@/library/BoardTile";
+import { BoardManager } from "@/library/boards/Deletions";
 import { BoardTools } from "@/library/boards/BoardTools";
 import { shortAge } from "@/library/format";
 import { LibraryGrid } from "@/library/LibraryGrid";
@@ -62,7 +62,7 @@ export default async function BoardPage({ params }: Props) {
       {children.length > 0 && (
         <section aria-labelledby="sub-boards" className="pb-8">
           <h2 id="sub-boards" className="pb-4 text-sm text-muted-foreground">Sub-boards</h2>
-          <BoardTiles boards={children} label="Sub-boards" />
+          <BoardManager boards={children} label="Sub-boards" />
         </section>
       )}
       <LibraryGrid
