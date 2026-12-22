@@ -73,14 +73,14 @@ Code is the source (`packages/scene/src`); this note holds the rules that code m
 
 ## Clips
 
-- `inspectGlb` samples every usable clip (more than one key, moving a joint of a ready rig) once at 24 fps, honouring
+- `inspectGlb` samples every usable clip (more than one key, moving a joint of a skeleton that can play clips) once at 24 fps, honouring
   LINEAR, STEP and CUBICSPLINE, into `AssetMotion` (`ClipSamples` per clip, joints by name). `loops` means the first
-  and last poses match within 1° and 1% of the model height, with root and pelvis travel compared by pelvis height
-  only (a clip that ends lower or higher does not loop). Clips past `maxClipSamples` are skipped with a note.
+  and last poses match within 1° and 1% of the model height, with root and pelvis (or anchor) travel compared by its
+  height only (a clip that ends lower or higher does not loop). Clips past `maxClipSamples` are skipped with a note.
   STEP changes land within one 1/24 s sample. Clip scale channels are ignored.
 - Samples are evaluation input beside the profile (`motion[digest]`), never in the scene, and part of the revision.
-  Clips play only on rigs that are ready. Samples whose digest, fps, frame count or numbers do not match are refused
-  when the snapshot is built; clip ids the profile does not list are dropped.
+  Samples whose digest, fps, frame count or numbers do not match are refused when the snapshot is built; clip ids the
+  profile does not list are dropped.
 - A clip move plays at natural speed from its start: repeating if it loops, else holding the last pose until the move
   ends; its last sample is taken at the exact source end, so a STEP clip ends on its final key. No speed, trim or
   repeat fields. A clip is a base move, so it never overlaps a walk; waving or reaching arms are solved on top of it.
@@ -90,6 +90,91 @@ Code is the source (`packages/scene/src`); this note holds the rules that code m
 - A clip the asset does not have plays as if the move were absent and `check` reports `clip-unsupported`.
 - While a clip drives the body (no walk), leg IK is off: feet follow the clip and are not pinned to the floor.
 - Export plays clips from the evaluator's samples on a skeleton posed at the node rest the rig is calibrated on (see Export).
+
+### Which skeletons play clips
+
+Playing the model's own clips is a capability of its skeleton, separate from being a figure.
+
+- A `ready` rig (a calibrated two-legged figure) plays clips as above. Nothing about it changed: the same
+  fixtures bake the same motion (`skeleton-clips.test.ts` pins it).
+- Any other skeleton the stage understands also plays its clips. The rig stays `detected`, with its reasons, and carries
+  `rig.skeleton`: `{joints, anchor, unweighted?}`. Its joints are validated like a figure's: a tree (the skin may
+  list a child before its parent; every pose walks the tree parent first), no uneven or mirrored scale, working bind
+  matrices, a height, and unique names, because clips find joints by name. A joint with an empty or missing name is
+  called `joint-<n>`, as everywhere else. The snapshot schema checks a stored skeleton again: hierarchy, unique
+  names, the anchor, and a bind matrix that inverts (`joint "<name>" has a broken bind matrix`). Several roots are fine, and so are nodes that are not joints between two joints (folded into the joint
+  locals). `rig.skeleton` is kept only when at least one clip can play. A skeleton with nothing to play keeps the
+  profile, evaluation and export it had before.
+- The anchor stands in for the pelvis. Only joints that move the mesh count: `unweighted` lists, ascending, the joints
+  no vertex follows (a control root, a helper), and a branch with no weighted joint is ignored. Start from the root
+  of the tree with the most weighted joints (the lowest index on a tie) and go down; the anchor is the first joint
+  where two or more weighted branches split. If the path stops branching, it is the first weighted joint on the path,
+  or the root. Without weights, or when no joint is weighted, every joint counts, which is the plain shape rule.
+  The snapshot schema recomputes the anchor from `joints` and `unweighted`, so a stored profile cannot name another
+  joint.
+- `profile.clipIds` lists the clips that can play. `profile.refusedClips` lists every other clip as `{id, reason}`,
+  with the reason in plain words. The schema refuses `clipIds` without a skeleton that can play them, a skeleton
+  without `clipIds`, and an id in both lists. Reasons:
+  - "the model has no skeleton to play it on"
+  - "two joints of the skeleton share a name, so the clip cannot be matched to joints"
+  - "the skeleton cannot be posed: …" (the first rig reason)
+  - "it changes the shape of a mesh (morph weights), which the stage cannot play yet"
+  - "it moves "<node>", which is not a joint of the skeleton"
+  - "it has a single frame, so it never changes the pose"
+  - "it moves no joint of the skeleton"
+  - "it changes the size of a joint, which the stage cannot play yet". This applies only to skeletons that are not
+    `ready`, when a scale channel on a joint leaves its rest size. Scale keys that hold the rest size (within 1e-4
+    of it, for exporter noise) are fine. A CUBICSPLINE channel must also stay within 1e-4 between its keys: its tangents
+    can grow the joint there, by up to 4/27 of the key interval times the two tangents, which is added to the keys' own
+    distance from rest. A `ready` figure ignores scale keys, as before.
+  - "all its keys fall at one instant, so it never changes the pose"
+  - "it is too long: the model's clips together are over the sample budget"
+  - "it holds one pose for its whole length, so it never changes the pose". This one applies only to skeletons that
+    are not `ready`. Every turn stays within 1e-6 rad of its first sample, and no joint moves more than 1e-6 of the
+    model height once the anchor's sideways travel is taken out. A clip that only slides the skeleton is therefore
+    refused too. A `ready` figure still
+    plays such a clip, as before, because breathing and IK move it anyway. `check`'s `clip-unsupported` message gives
+    the reason.
+- A skeleton's clip loops when its first and last poses, as the stage shows them (anchor travel taken out), agree for
+  every joint, every root included: within 1 degree and 1% of the model height. A second root that ends somewhere
+  else does not loop. Figures keep their own loop rule.
+- The snapshot schema asks stored samples for a skeleton the same two questions: samples that never change the pose
+  are refused (`clip "<id>" never changes the pose`), and so is a `loops` flag that the first and last poses do
+  not support. Intake and the schema answer both with one function (`judgeSkeletonClip`) on the stored numbers:
+  joints, height and samples are rounded to the 1e-9 grid first, so a clip sitting on a threshold gets the same
+  answer from both, and whatever intake accepts the snapshot accepts. Bind matrices are checked as read on every
+  skeleton. A skeleton is kept for clips only if its stored form holds too: every joint's size stays above zero and
+  every bind matrix still inverts once rounded. Otherwise every clip is refused with that reason. A calibrated figure
+  is judged on its matrices as read, as before. A joint whose size rounds to zero leaves no rig understood at all.
+- On a skeleton the evaluator plays the clip and does nothing else. Every joint starts at rest. A joint the clip
+  drives takes the clip's value at the clip's own speed (looping or holding its last pose), blended in and out over
+  the same edges as a figure's clip. A joint the clip does not drive holds its rest value exactly. Between clip moves
+  the skeleton rests.
+- Travel: the member's path (`poses`) moves, turns and scales the whole skeleton as it moves any model. The clip's own
+  sideways travel is taken out by moving every root joint so the anchor keeps its rest horizontal position in member
+  axes. The clip's pose is blended with rest first, and the anchor's travel is taken out of the blended pose, so the
+  anchor also stays put while a turning root blends in or out. The clip's height (a bob, a jump) and every turn play as they are. A running clip plus a path therefore gives
+  legs that cycle while the member travels at the path's speed.
+- Not promised for skeletons: no foot locking (paws slide whenever the path's speed differs from the clip's stride;
+  `footSlideM(snapshot, memberId, feet, contacts)` measures it, in metres of horizontal world travel per contact
+  interval and chosen foot, and corrects nothing; each interval must be two finite times, the first not after the
+  second, or it throws, and it is clamped to the show, so sampling never runs past the last frame),
+  no ground contact or floor snapping beyond the model's rest support points carried with the member (`check` does
+  not measure the clip's steps or hops), no breathing, no leg or arm IK, no hands. Walk, wave, reach and holds stay
+  figure-only, with their existing `cannot-animate` and `cannot-hold` reports.
+- Export, read-back and budgets treat a skeleton exactly like a figure's rig: the same joint-frame budget, per-joint
+  deltas keyed on the node rest, joint and skinned-shape read-back at the same tolerances.
+  `skeleton-clips.proof.test.ts` exports a running four-legged animal and a two-root machine and gets `ok`, and it
+  shows that a package with frozen legs is refused, including a 15 s show whose only move is a kick between two
+  spread frames.
+- Profiles saved before this (`EVAL_PROFILE` `stash-stage-eval-5`) have no `rig.skeleton` and list no clips on a
+  `detected` model, so they still parse and play no clips there. Every revision changed with the new `EVAL_PROFILE`.
+  At export, inspecting the file again gives a different profile, so an old profile is `asset-mismatch` ("check the
+  model again"). A clip move on such a model is `missing-motion`, as before.
+- The same holds for a `ready` figure's profile saved before `refusedClips` existed: inspecting the file again now
+  adds `refusedClips` (and `unweighted` on skeletons), so export reports `asset-mismatch` until the model is
+  checked again. Nothing has stored profiles yet, so there is no compatibility code. Inspect again after the new
+  `EVAL_PROFILE`.
 
 ## Checks
 
@@ -111,7 +196,7 @@ Code is the source (`packages/scene/src`); this note holds the rules that code m
   faster than 720 degrees a second also counts (allowing one step of the time grid); a held object is judged at its holder's size. Repeats of one problem are merged into intervals or get distinct ids.
 - Issue ids are `rule:` plus URI-encoded parts, unique within a report. A `fix` is offered only if, after applying
   it, the check no longer reports that issue and reports nothing new; apply it with the report's revision.
-- Passing-through uses oriented boxes (posed joint boxes for rigs), not meshes. Upright checks need `profile.up`.
+- Passing-through uses oriented boxes (posed joint boxes for rigs and for skeletons that play clips), not meshes. Upright checks need `profile.up`.
 
 ## GLB input
 
@@ -152,7 +237,7 @@ Code is the source (`packages/scene/src`); this note holds the rules that code m
   whose samples are missing or drive no joint of the rig is `missing-motion`: the evaluator keeps the rest pose for a
   preview, but a package would freeze the figure silently.
 - `planExport` refuses three sizes with a plain sentence, all before Blender starts. Before any motion is built: a
-  stage whose figure joints times frames exceed 520,000 joint-frames (five figures of 70 joints for 60 s fit; the
+  stage whose skeleton joints times frames exceed 520,000 joint-frames (five figures of 70 joints for 60 s fit; the
   sentence gives the longest show that would). Before each model is copied: models over 256 MB in total,
   counted on the files as given, once per figure, so member order does not matter. After the motion is built
   and written as text: motion data over 96 MB (`MAX_DATA_BYTES`, the same number `export_stage.py` enforces).
@@ -192,8 +277,12 @@ Code is the source (`packages/scene/src`); this note holds the rules that code m
   characters. The readback query is built from known keys only, bounded, and checked before it is written.
   It is not a container: Blender can still read files the user can read and could reach the network if its own
   offline mode were bypassed.
-- Every export reopens its own package and compares it with the bake: every frame up to 240, or 240 spread frames in a
-  longer show, for root position, rotation and visibility scale and every exported joint's world position and turn
+- Every export reopens its own package and compares it with the bake at every frame, up to the longest show the
+  stage allows (60 s at 24 fps, 1441 frames). Nothing is picked, so no move, however short, falls between read
+  frames. Measured with Blender 5 on the largest motion a package may carry (six figures of 60 joints for 60 s,
+  518,760 joint-frames): reading all frames took about 6 s against 2 s for 240, wrote 82 MB of results (limit
+  256 MB) and was compared in about 1 s, inside a 170 s export. Joint names at their 128-character limit would make
+  the results about 130 MB (estimated, not measured). Checked for root position, rotation and visibility scale and every exported joint's world position and turn
   from its bind pose, however small the joint's scale; the drawn shape at the first, middle and last frame,
   with skinned meshes deformed as a player does (UsdSkel) and compared with the file skinned at the evaluator's
   joints for that frame, every joint-weight set counted (intake refuses more than 8 sets on a shape; a model whose posed shape cannot be
@@ -228,7 +317,7 @@ Code is the source (`packages/scene/src`); this note holds the rules that code m
 
 ## Tests
 
-- `pnpm --filter @stash/scene test`. The Blender proofs (`export.proof.test.ts`, `export.skeleton.proof.test.ts` and
-  the clip export in `clip.test.ts`) skip with a stated reason when the tools are absent; run them wherever Blender is installed.
+- `pnpm --filter @stash/scene test`. The Blender proofs (`export.proof.test.ts`, `export.skeleton.proof.test.ts`,
+  `skeleton-clips.proof.test.ts` and the clip export in `clip.test.ts`) skip with a stated reason when the tools are absent; run them wherever Blender is installed.
   `export.safety.test.ts` uses a fake Blender script and runs everywhere with `/bin/sh`.
   Core and `glb` sources may import only each other and `zod` (`purity.test.ts`).

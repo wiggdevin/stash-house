@@ -2,14 +2,22 @@
 // compares what a player would read with the bake the package was made from; any difference refuses the export.
 // Pure: the readback arrives as data and is checked here.
 import { z } from "zod";
-import { profileOf, rigOf, jointGlobals } from "../evaluate.ts";
+import { profileOf, skeletonOf, jointGlobals } from "../evaluate.ts";
 import { posedBounds } from "../glb/index.ts";
 import { add, dist, mfromTRS, poseApply, qangle, qaxis, qconj, qmul, scale } from "../math.ts";
 import type { Quat, Snapshot, Vec3 } from "../types.ts";
 import { HIDDEN_SCALE, MIN_JOINT_SCALE, type ExportPlan } from "./plan.ts";
+import { LIMITS } from "../schema.ts";
+import { FPS } from "../timeline.ts";
 
-/** Every frame is read back up to this many; longer shows are read back at this many evenly spread frames. */
-export const READBACK_MAX_FRAMES = 240;
+/**
+ * Every frame is read back: the longest show the stage allows (LIMITS.totalSeconds at FPS, plus the exact end) has
+ * this many. Measured on Blender 5 with the largest motion a package may carry (six figures of 60 joints for 60 s,
+ * 518,760 joint-frames): reading all 1441 frames took about 6 s against 2 s for 240, wrote 82 MB (limit 256 MB) and
+ * was checked in 1 s, inside an export of 170 s; joint names at their 128-character limit would make it about 130 MB.
+ * So nothing is picked and no move can fall between read frames.
+ */
+export const READBACK_MAX_FRAMES = LIMITS.totalSeconds * FPS + 1;
 
 /**
  * How far a package may be from its bake. Measured on real Blender 5 packages: roots and joints within a few
@@ -54,14 +62,12 @@ export function parseReadback(raw: unknown): { ok: true; readback: Readback } | 
 }
 
 /**
- * The frames and joints read back for a plan: every frame (or an even spread plus the last), every exported joint,
- * and the drawn shape at the first, middle and last frame.
+ * The frames and joints read back for a plan: every frame, every exported joint, and the drawn shape at the first,
+ * middle and last frame.
  */
 export function readbackQuery(plan: ExportPlan): ReadbackQuery {
   const n = plan.data.frames;
-  const frames = n <= READBACK_MAX_FRAMES
-    ? Array.from({ length: n }, (_, i) => i)
-    : [...new Set(Array.from({ length: READBACK_MAX_FRAMES }, (_, i) => Math.round((i * (n - 1)) / (READBACK_MAX_FRAMES - 1))))];
+  const frames = Array.from({ length: n }, (_, i) => i);
   const members: Record<string, string[]> = {};
   for (const m of plan.data.members) members[m.key] = m.kind === "model" && m.joints ? [...m.joints.names] : [];
   return { frames, shapeFrames: [...new Set([0, Math.floor((n - 1) / 2), n - 1])], members };
@@ -91,7 +97,7 @@ function expected(input: Snapshot, plan: ExportPlan, q: ReadbackQuery): Expected
   return plan.data.members.map((m) => {
     const b = plan.baked.members[m.id]!;
     const prof = m.kind === "model" ? profileOf(input, m.id) : null;
-    const rig = m.kind === "model" && m.joints ? rigOf(input, m.id) : null;
+    const rig = m.kind === "model" && m.joints ? skeletonOf(input, m.id) : null;
     const animated = !!(rig && prof && b.jointLocal && m.kind === "model" && m.joints);
     const restG = rig ? jointGlobals(rig, rig.joints.map((j) => j.restLocal)) : [];
     let shapes: Expected["shapes"] = q.shapeFrames.map(() => null);

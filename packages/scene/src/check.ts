@@ -3,7 +3,7 @@
 // event time, and each sample belongs to the shot the evaluator says owns it. Anything only a render can show (colour
 // on screen, readable text, occlusion) comes from evidence gathered for this revision; without it the result is
 // "unverified", never silence.
-import { bakeIn, clipSamplesOf, jointWorldPositions, memberIn, newContext, profileOf, rigOf, type Baked, type Ctx as EvalCtx, type Edge } from "./evaluate.ts";
+import { bakeIn, clipSamplesOf, jointWorldPositions, memberIn, newContext, profileOf, rigOf, skeletonOf, type Baked, type Ctx as EvalCtx, type Edge } from "./evaluate.ts";
 import { add, cross, dot, len, norm, qangle, qrot, scale, sub } from "./math.ts";
 import { applyOps, type EditOp } from "./ops.ts";
 import { globals } from "./rig.ts";
@@ -145,9 +145,9 @@ function memberBox(c: Ctx, id: Id, k: number): { box: Box; exact: boolean } | nu
   if (m.source.kind !== "model") return null;
   const prof = profileOf(c.input, id);
   if (!prof) return null;
-  const rig = rigOf(c.input, id), jl = b.jointLocal?.[k];
+  const rig = skeletonOf(c.input, id), jl = b.jointLocal?.[k];
   if (rig && jl) {
-    // Posed figure: box around the posed joints in member space, padded for flesh. An estimate, never exact.
+    // Posed figure or skeleton: box around the posed joints in member space, padded for flesh. An estimate, never exact.
     const pts = jointWorldPositions(c.input, id, { world: w, shown: true, scale: b.scale, jointLocal: jl }).map((p) => {
       const d = sub(p, w.positionM);
       return [dot(d, ax[0]), dot(d, ax[1]), dot(d, ax[2])] as Vec3;
@@ -422,6 +422,8 @@ function lowest(c: Ctx, id: Id, k: number): number | null {
   if (m.source.kind === "model") {
     const prof = profileOf(c.input, id);
     if (!prof) return null;
+    // Only a calibrated figure has feet. A skeleton playing its own clip is judged by its rest support points, carried
+    // with the member: its clip's own steps and hops are not measured against the card.
     const rig = rigOf(c.input, id), jl = b.jointLocal?.[k];
     if (rig && jl) {
       // Ankles sit above the sole by their rest height; the sole is what touches the card.
@@ -712,8 +714,10 @@ function checkMembersAndRigs(c: Ctx, opts: CheckOptions) {
           message: `${cap(m.name)} can't ${needsRig[0]!.kind} in ${label}; it will glide stiffly instead.${why}` });
       }
       (track?.moves ?? []).forEach((mv, mi) => {
-        if (mv.kind === "clip" && !clipSamplesOf(c.input, id, mv.clipId)) push(c, { id: issueId("clip", b.shotId, id, mi, mv.clipId), rule: "clip-unsupported", severity: "warning", confidence: "confirmed", memberIds: [id], shotId: b.shotId, startS: b.startS + mv.from * b.durationS, endS: b.startS + mv.to * b.durationS,
-          message: `${cap(m.name)} has no usable animation called “${mv.clipId}” for ${label}; it will stand still instead.` });
+        if (mv.kind !== "clip" || clipSamplesOf(c.input, id, mv.clipId)) return;
+        const refused = prof?.refusedClips?.find((r) => r.id === mv.clipId);
+        push(c, { id: issueId("clip", b.shotId, id, mi, mv.clipId), rule: "clip-unsupported", severity: "warning", confidence: "confirmed", memberIds: [id], shotId: b.shotId, startS: b.startS + mv.from * b.durationS, endS: b.startS + mv.to * b.durationS,
+          message: `${cap(m.name)} has no usable animation called “${mv.clipId}” for ${label}; it will stand still instead.${refused ? ` The clip can't play: ${refused.reason}.` : ""}` });
       });
       (b.beat?.holds ?? []).forEach((h, hi) => {
         if (h.holderId === id && !rigOf(c.input, id)) push(c, { id: issueId("cannot-hold", b.shotId, id, hi, h.objectId), rule: "cannot-hold", severity: "error", confidence: "confirmed", memberIds: [id, h.objectId], shotId: b.shotId, startS: b.startS + h.from * b.durationS, endS: b.startS + h.to * b.durationS,

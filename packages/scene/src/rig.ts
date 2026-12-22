@@ -1,7 +1,9 @@
 // Rig detection and calibration. A skeleton alone earns "detected"; only a calibrated humanoid is "ready" to animate.
+// A detected skeleton that is itself understood (valid joints, unique names) is kept, so it can play its own clips.
 // Every refusal is a plain reason. Assumptions made on the way (shape instead of names, facing) are kept in notes.
+import { normNumber } from "./hash.ts";
 import { add, dist, len, minvert, norm, poseApply, qmul, qrot, scale, sub } from "./math.ts";
-import type { Hand, HumanoidRig, Joint, Limb, Pose, Quat, RigStatus, Vec3 } from "./types.ts";
+import type { Hand, HumanoidRig, Joint, Limb, Pose, Quat, RigStatus, Skeleton, Vec3 } from "./types.ts";
 
 export type SkeletonJointInput = {
   name: string;
@@ -195,6 +197,38 @@ function byShape(joints: readonly Joint[], mem: readonly Vec3[], heightModel: nu
   return { chains, pelvis, reasons };
 }
 
+/**
+ * The joint a clip's sideways travel is taken from. Only joints that move the mesh count: `unweighted` lists the
+ * joints no vertex follows (control roots, helpers), and a branch with no weighted joint is ignored. Descending from the
+ * root of the tree with the most weighted joints (the lowest index on a tie), the first joint with more than one
+ * weighted branch below it; when the path stops branching, the first weighted joint on it, or that root. Without
+ * weights (or when none is weighted) every joint counts, which is the plain shape rule.
+ */
+export function skeletonAnchor(joints: readonly { parent: number | null }[], unweighted: readonly number[] = []): number {
+  const n = joints.length;
+  const off = new Set(unweighted.filter((i) => i >= 0 && i < n));
+  if (off.size >= n) off.clear();
+  const children = joints.map(() => [] as number[]);
+  joints.forEach((j, i) => { if (j.parent !== null) children[j.parent]?.push(i); });
+  const order = topoOrder(joints.map((j) => j.parent));
+  if (!order) return 0;
+  /** Weighted joints in each joint's subtree, children before parents. */
+  const drawn = joints.map((_, i) => (off.has(i) ? 0 : 1));
+  for (let k = order.length - 1; k >= 0; k--) { const i = order[k]!, p = joints[i]!.parent; if (p !== null) drawn[p]! += drawn[i]!; }
+  let root = -1, best = -1;
+  joints.forEach((j, i) => { if (j.parent === null && drawn[i]! > best) { best = drawn[i]!; root = i; } });
+  if (root < 0) return 0;
+  let at = root, first = off.has(root) ? -1 : root;
+  for (let hops = 0; hops <= n; hops++) {
+    const cs = children[at]!.filter((c) => drawn[c]! > 0);
+    if (cs.length > 1) return at;
+    if (cs.length === 0) return first >= 0 ? first : root;
+    at = cs[0]!;
+    if (first < 0 && !off.has(at)) first = at;
+  }
+  return root;
+}
+
 export type DetectOptions = {
   /** Model-to-member rotation and translation (model units), from the asset profile. */
   modelToMember: Pose;
@@ -206,7 +240,11 @@ export type DetectOptions = {
 export function detectRig(input: SkeletonInput, opts: DetectOptions): RigStatus {
   const n = input.joints.length;
   if (n === 0) return { status: "none" };
-  const refuse = (reasons: string[]): RigStatus => ({ status: "detected", reasons, jointCount: n });
+  // Until the joints themselves are understood there is no skeleton to keep; after that every refusal keeps it, unless
+  // its stored form would not hold (`unstored`), whose reasons then come first.
+  let skeleton: Skeleton | undefined;
+  let unstored: string[] = [];
+  const refuse = (reasons: string[]): RigStatus => ({ status: "detected", reasons: [...unstored, ...reasons].slice(0, 6), jointCount: n, ...(skeleton ? { skeleton } : {}) });
   if (n > MAX_JOINTS) return refuse([`${n} joints is more than the ${MAX_JOINTS} this stage can pose`]);
   const parents = input.joints.map((j) => j.parent);
   const order = topoOrder(parents);
@@ -220,11 +258,22 @@ export function detectRig(input: SkeletonInput, opts: DetectOptions): RigStatus 
     return { name: j.name, parent: j.parent, restLocal: { positionM: j.translation, rotation: j.rotation }, scale: Math.abs(sx), inverseBind: j.inverseBind };
   });
   if (reasons.length) return refuse(reasons.slice(0, 6));
+  // What the snapshot stores is these numbers on the 1e-9 grid, and it checks them again. A joint whose size rounds to
+  // zero is refused by every stored profile, so no rig is understood. A bind matrix that stops inverting once rounded
+  // matters only to a skeleton kept for clips (a calibrated figure is judged on the matrix as read, as before).
+  const zeroSized = joints.flatMap((j) => (normNumber(j.scale) > 0 ? [] : [`joint "${j.name}" is too small to store: its scale rounds to zero`]));
+  if (zeroSized.length) return refuse(zeroSized.slice(0, 6));
+  unstored = joints.flatMap((j) => (minvert(j.inverseBind.map(normNumber)) ? [] : [`joint "${j.name}" has a bind matrix that no longer inverts once stored`])).slice(0, 6);
   const g = globals(joints, undefined, order);
   const m2m = opts.modelToMember;
   const mem = g.map((x) => poseApply(m2m, x.pos)); // member axes, model units
   const H = opts.nativeHeight;
   if (!(H > 0)) return refuse(["the model has no height"]);
+  // Clips are matched to joints by name: a skeleton with two joints of one name cannot play them.
+  if (new Set(joints.map((j) => j.name)).size === n && !unstored.length) {
+    const unweighted = input.weighted ? joints.flatMap((_, i) => (input.weighted![i] === false ? [i] : [])) : [];
+    skeleton = { joints, anchor: skeletonAnchor(joints, unweighted), ...(unweighted.length ? { unweighted } : {}) };
+  }
 
   const notes: string[] = [];
   let found = byNames(joints);

@@ -94,7 +94,7 @@ export function png(width: number, height: number, pixel: (x: number, y: number)
 
 // ---- Geometry helpers --------------------------------------------------------------------------------------------
 /** joint2: half the weight goes to this joint in a second joint-weight set (JOINTS_1 / WEIGHTS_1). */
-type Box = { min: Vec3; max: Vec3; joint?: number; joint2?: number; frame?: { origin: Vec3; rot: Quat } };
+export type Box = { min: Vec3; max: Vec3; joint?: number; joint2?: number; frame?: { origin: Vec3; rot: Quat } };
 function boxGeometry(boxes: readonly Box[]) {
   const pos: number[] = [], nrm: number[] = [], uv: number[] = [], idx: number[] = [], jts: number[] = [], wts: number[] = [], jts2: number[] = [], wts2: number[] = [];
   const faces: [Vec3, Vec3[]][] = [
@@ -120,7 +120,7 @@ function boxGeometry(boxes: readonly Box[]) {
 }
 const add3 = (a: Vec3, b: Vec3): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 
-function addBoxMesh(g: GlbBuilder, boxes: readonly Box[], material: number, skinned: boolean, withUv = false): number {
+export function addBoxMesh(g: GlbBuilder, boxes: readonly Box[], material: number, skinned: boolean, withUv = false): number {
   const geo = boxGeometry(boxes);
   const attributes: Json = { POSITION: g.accessor(new Float32Array(geo.pos), "VEC3"), NORMAL: g.accessor(new Float32Array(geo.nrm), "VEC3") };
   if (withUv) attributes.TEXCOORD_0 = g.accessor(new Float32Array(geo.uv), "VEC2");
@@ -422,6 +422,19 @@ export function editGlbJson(bytes: Uint8Array, edit: (json: Json) => void): Uint
   dv.setUint32(0, 0x46546c67, true); dv.setUint32(4, 2, true); dv.setUint32(8, out.length, true);
   dv.setUint32(12, jl, true); dv.setUint32(16, 0x4e4f534a, true);
   out.set(enc, 20); out.fill(0x20, 20 + enc.length, 20 + jl); out.set(rest, 20 + jl);
+  return out;
+}
+
+/** The inverse of a translation then a uniform scale `s`, written out (too small a scale for a general inverse). */
+export const invTranslateScale = (t: readonly number[], s: number): number[] => [1 / s, 0, 0, 0, 0, 1 / s, 0, 0, 0, 0, 1 / s, 0, -t[0]! / s, -t[1]! / s, -t[2]! / s, 1];
+
+/** The same GLB with joint `k`'s inverse bind matrix (column-major, as glTF stores it) replaced in the binary chunk. */
+export function withInverseBind(bytes: Uint8Array, k: number, m: readonly number[]): Uint8Array {
+  const out = bytes.slice(), dv = new DataView(out.buffer), jl = dv.getUint32(12, true);
+  const json = JSON.parse(new TextDecoder().decode(out.subarray(20, 20 + jl))) as { skins: { inverseBindMatrices: number }[]; accessors: { bufferView: number; byteOffset?: number }[]; bufferViews: { byteOffset?: number }[] };
+  const acc = json.accessors[json.skins[0]!.inverseBindMatrices]!, view = json.bufferViews[acc.bufferView]!;
+  const at = 20 + jl + 8 + (view.byteOffset ?? 0) + (acc.byteOffset ?? 0) + 64 * k;
+  m.forEach((x, i) => dv.setFloat32(at + 4 * i, x, true));
   return out;
 }
 

@@ -5,7 +5,9 @@
 // checks see the stored numbers, and frozen.
 import { z } from "zod";
 import { normalizeInput, normalizeJson } from "./hash.ts";
-import { MAX_JOINTS, topoOrder } from "./rig.ts";
+import { minvert } from "./math.ts";
+import { MAX_JOINTS, skeletonAnchor, topoOrder } from "./rig.ts";
+import { judgeSkeletonClip } from "./skeleton.ts";
 import type { AssetMotion, AssetProfile, ClipSamples } from "./types.ts";
 
 /** Clip samples are taken at this rate at intake; a clip of d seconds has exactly ceil(d × 24) + 1 samples. */
@@ -33,6 +35,8 @@ export const ASSET_CAPS = {
   notes: 8,
   noteChars: 200,
   schemeChars: 16,
+  /** A refused clip's reason names at most one node (60 characters). */
+  refusedReasonChars: 300,
 } as const;
 
 /** Intake stores normalised rotations; anything further from unit length was damaged on the way. */
@@ -68,9 +72,20 @@ const Rig = z.object({
   if (r.pelvis >= n || !limbs.every((l) => l.upper < n && l.lower < n && l.end < n)) ctx.addIssue({ code: "custom", message: "the skeleton's limbs point at joints that do not exist" });
   if (r.maxStride < r.stride) ctx.addIssue({ code: "custom", path: ["maxStride"], message: "the longest stride is shorter than the comfortable one" });
 });
+/** An understood skeleton: the same joint rules as a figure's, unique names, and the anchor intake derives. */
+const Skeleton = z.object({ joints: z.array(Joint).min(1).max(MAX_JOINTS), anchor: Index, unweighted: z.array(Index).min(1).max(MAX_JOINTS).optional() }).strict().superRefine((k, ctx) => {
+  const u = k.unweighted ?? [];
+  if (!u.every((i, x) => i < k.joints.length && (x === 0 || i > u[x - 1]!))) ctx.addIssue({ code: "custom", path: ["unweighted"], message: "the unweighted joints are not distinct joints in ascending order" });
+  else if (!topoOrder(k.joints.map((j) => j.parent))) ctx.addIssue({ code: "custom", path: ["joints"], message: "the joint hierarchy loops or points at a joint that does not exist" });
+  else if (k.anchor !== skeletonAnchor(k.joints, u)) ctx.addIssue({ code: "custom", path: ["anchor"], message: "the anchor is not the joint the skeleton's shape gives" });
+  // The same bind check intake makes: posing the mesh needs every joint's bind matrix to invert.
+  k.joints.forEach((j, i) => { if (!minvert(j.inverseBind)) ctx.addIssue({ code: "custom", path: ["joints", i, "inverseBind"], message: `joint "${j.name}" has a broken bind matrix` }); });
+  if (new Set(k.joints.map((j) => j.name)).size !== k.joints.length) ctx.addIssue({ code: "custom", path: ["joints"], message: "two joints share a name" });
+});
 const RigStatus = z.discriminatedUnion("status", [
   z.object({ status: z.literal("none") }).strict(),
-  z.object({ status: z.literal("detected"), reasons: z.array(z.string().max(ASSET_CAPS.reasonChars)).max(ASSET_CAPS.reasons), jointCount: Index.max(MAX_JOINTS) }).strict(),
+  z.object({ status: z.literal("detected"), reasons: z.array(z.string().max(ASSET_CAPS.reasonChars)).max(ASSET_CAPS.reasons), jointCount: Index.max(MAX_JOINTS), skeleton: Skeleton.optional() }).strict()
+    .refine((d) => !d.skeleton || d.skeleton.joints.length === d.jointCount, "the skeleton's joints do not match its joint count"),
   z.object({ status: z.literal("ready"), rig: Rig }).strict(),
 ]);
 const Profile = z.object({
@@ -82,8 +97,18 @@ const Profile = z.object({
   up: Vec3.refine((v) => Math.hypot(...v) > 1e-9, "the up axis has no length").optional(),
   rig: RigStatus,
   clipIds: z.array(z.string().min(1).max(ASSET_CAPS.clipIdChars)).max(ASSET_CAPS.clips).refine((ids) => new Set(ids).size === ids.length, "a clip is listed twice"),
+  refusedClips: z.array(z.object({ id: z.string().min(1).max(ASSET_CAPS.clipIdChars), reason: z.string().min(1).max(ASSET_CAPS.refusedReasonChars) }).strict()).min(1).max(ASSET_CAPS.clips).optional(),
   triangles: Index.max(ASSET_CAPS.triangles),
-}).strict();
+}).strict().superRefine((p, ctx) => {
+  const playsClips = p.rig.status === "ready" || (p.rig.status === "detected" && !!p.rig.skeleton);
+  if (p.clipIds.length && !playsClips) ctx.addIssue({ code: "custom", path: ["clipIds"], message: "clips are listed for a model with no skeleton that can play them" });
+  if (p.rig.status === "detected" && p.rig.skeleton && !p.clipIds.length) ctx.addIssue({ code: "custom", path: ["rig", "skeleton"], message: "a skeleton is kept only for a model with a clip to play" });
+  const ids = new Set(p.clipIds);
+  for (const r of p.refusedClips ?? []) {
+    if (ids.has(r.id)) { ctx.addIssue({ code: "custom", path: ["refusedClips"], message: `clip "${r.id}" is listed as playable and as refused` }); break; }
+    ids.add(r.id);
+  }
+});
 
 /** Sample runs can be long: checked in one loop rather than one schema node per number. */
 const Samples = z.custom<number[]>((a) => {
@@ -128,12 +153,18 @@ export function checkProfile(digest: string, input: unknown): Checked<AssetProfi
   return { ok: true, value };
 }
 
+/** The joints a profile's clips drive: a calibrated figure's, or an understood skeleton's; null when clips cannot play. */
+export function clipJoints(profile: AssetProfile): readonly import("./types.ts").Joint[] | null {
+  return profile.rig.status === "ready" ? profile.rig.rig.joints : profile.rig.status === "detected" ? profile.rig.skeleton?.joints ?? null : null;
+}
+
 /** Clip-by-clip rules intake guarantees: channels on unique rig joints, exact frame counts, unit rotations. */
 function clipErrors(at: string, cs: ClipSamples, profile: AssetProfile): string[] {
   const where = `${at}: clip "${cs.id}"`;
-  if (profile.rig.status !== "ready") return [`${where}: clips play only on figures that are ready to animate`];
+  const joints = clipJoints(profile);
+  if (!joints) return [`${where}: clips play only on a skeleton the stage understands`];
   const names = new Map<string, number>();
-  for (const j of profile.rig.rig.joints) names.set(j.name, (names.get(j.name) ?? 0) + 1);
+  for (const j of joints) names.set(j.name, (names.get(j.name) ?? 0) + 1);
   const e: string[] = [];
   if (cs.frames !== clipFrameCount(cs.durationS)) e.push(`${where}: ${cs.frames} samples do not match the frame count of a ${cs.durationS} s clip (${clipFrameCount(cs.durationS)})`);
   if (!cs.joints.length) e.push(`${where}: moves no joint`);
@@ -152,6 +183,16 @@ function clipErrors(at: string, cs: ClipSamples, profile: AssetProfile): string[
       }
     }
     if (e.length > 6) break;
+  }
+  // A skeleton that is not a figure plays only clips that move it, with a loop flag its samples support: the same
+  // questions intake asks, on the pose the stage shows. Figures keep their own rules.
+  const sk = profile.rig.status === "detected" ? profile.rig.skeleton : undefined;
+  const judged = sk && !e.length ? judgeSkeletonClip(sk, profile.modelToMember.rotation, profile.nativeHeight, cs.joints, cs.frames) : null;
+  if (judged) {
+    if (judged.still) e.push(`${where} never changes the pose`);
+    else if (judged.loops !== cs.loops) {
+      e.push(cs.loops ? `${where} says it loops, but its first and last poses differ` : `${where} says it does not loop, but its first and last poses match`);
+    }
   }
   return e;
 }
