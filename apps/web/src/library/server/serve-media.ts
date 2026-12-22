@@ -6,9 +6,15 @@ import { mediaPreview, readPreview } from "./media-preview";
 import { rejectForeignCaller } from "./http";
 
 const CACHE = "private, max-age=3600";
+/** A versioned preview URL (see media-version.ts): the bytes behind it never change, so repeat visits send no request. */
+const PINNED = "private, max-age=31536000, immutable";
 
 /** Which root a file comes from, for the preview cache key (a preview is reached only through its own original's checks). */
-export interface MediaOrigin { readonly root: "library" | "store"; readonly workspaceId: string }
+export interface MediaOrigin {
+  readonly root: "library" | "store"; readonly workspaceId: string;
+  /** True when a preview URL's bytes can never change (its `v` is current, or the file is write-once). */
+  readonly pinned?: (v: string | null, file: { readonly mtimeMs: number }) => boolean;
+}
 
 /** `If-None-Match` lists `etag` (or `*`). Weak comparison, as RFC 9110 asks for GET and HEAD. */
 const notModified = (req: Request, etag: string): boolean => {
@@ -32,15 +38,17 @@ export async function serveMedia(root: string, segments: string[], req: Request,
   try { file = resolveMediaPath(root, segments.join("/")); }
   catch (e) { return new Response(null, { status: e instanceof MediaPathError ? e.status : 500 }); }
 
-  const widths = new URL(req.url).searchParams.getAll("w");
-  let transient = false;
+  const params = new URL(req.url).searchParams, widths = params.getAll("w");
+  let transient = false, cache = CACHE;
   if (widths.length) {
     const w = widths.length === 1 && /^\d{1,5}$/.test(widths[0]!) ? Number(widths[0]) : NaN;
     if (!isMediaPreviewWidth(w)) return new Response(null, { status: 400, headers: { "x-content-type-options": "nosniff" } });
     if (origin) {
+      const versions = params.getAll("v");
+      if (origin.pinned?.(versions.length === 1 ? versions[0]! : null, file)) cache = PINNED;
       const preview = await mediaPreview({ ...origin, path: file.path, mime: file.mime, size: file.size, mtimeMs: file.mtimeMs, ino: file.ino }, w);
       if (preview.kind === "preview") {
-        const headers = new Headers({ "content-type": "image/webp", "cache-control": CACHE, etag: preview.etag, "x-content-type-options": "nosniff" });
+        const headers = new Headers({ "content-type": "image/webp", "cache-control": cache, etag: preview.etag, "x-content-type-options": "nosniff" });
         if (notModified(req, preview.etag)) return new Response(null, { status: 304, headers });
         if (req.method === "HEAD") { headers.set("content-length", String(preview.bytes)); return new Response(null, { status: 200, headers }); }
         const body = await readPreview(preview.file);
@@ -52,7 +60,7 @@ export async function serveMedia(root: string, segments: string[], req: Request,
 
   // The original. A stand-in for a preview that failed for now is not kept, so the next visit can get the preview.
   const etag = `"o${file.size.toString(36)}-${Math.trunc(file.mtimeMs).toString(36)}-${file.ino.toString(36)}"`;
-  const headers = new Headers({ "content-type": file.mime, "accept-ranges": "bytes", "cache-control": transient ? "private, no-store" : CACHE, "x-content-type-options": "nosniff" });
+  const headers = new Headers({ "content-type": file.mime, "accept-ranges": "bytes", "cache-control": transient ? "private, no-store" : cache, "x-content-type-options": "nosniff" });
   if (!transient) headers.set("etag", etag);
   const rangeHeader = req.headers.get("range");
   if (!transient && !rangeHeader && notModified(req, etag)) return new Response(null, { status: 304, headers });

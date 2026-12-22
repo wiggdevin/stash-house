@@ -11,6 +11,7 @@ import { MEDIA_PREVIEW_WIDTHS, mediaPreviewSet, mediaPreviewUrl } from "@stash/s
 import * as libraryMedia from "@/app/media/library/[...path]/route";
 import * as storeMedia from "@/app/media/store/[...path]/route";
 import * as previews from "@/library/server/media-preview";
+import { libraryMediaVersion, storePinned } from "@/library/server/media-version";
 import { googleReq, setupGoogleWorkspace } from "../auth/harness";
 
 vi.mock("@/library/server/media-preview", async (original) => {
@@ -243,6 +244,71 @@ describe("HTTP", () => {
   });
 });
 
+describe("versioned URLs, the remote origin and the server-wide cap", () => {
+  const ONE_HOUR = "private, max-age=3600", ONE_YEAR = "private, max-age=31536000, immutable";
+  const openMode = () => { vi.stubEnv("STASH_AUTH_MODE", "open"); vi.stubEnv("STASH_PUBLIC_ORIGIN", undefined); };
+  const local = (path: string, q: string, headers: Record<string, string> = {}) =>
+    libraryMedia.GET(new NextRequest(`http://127.0.0.1:5694/media/library/${path}${q}`, { headers: { host: "127.0.0.1:5694", "sec-fetch-site": "same-origin", ...headers } }), { params: Promise.resolve({ path: path.split("/") }) });
+  const old = new Date("2026-12-01T00:00:00Z");
+
+  it("library: a current v on a file older than the library stamp is kept a year; anything else an hour", async () => {
+    openMode();
+    putLibrary("p/photo.png", await photoPng()); utimesSync(join(library, "p/photo.png"), old, old);
+    const token = libraryMediaVersion()!.token;
+    const pinned = await local("p/photo.png", `?w=320&v=${token}`), plain = await local("p/photo.png", "?w=320");
+    expect([pinned.status, pinned.headers.get("content-type"), pinned.headers.get("cache-control")]).toEqual([200, "image/webp", ONE_YEAR]);
+    // v is not part of the preview: same ETag, same bytes, one conversion.
+    expect([plain.headers.get("cache-control"), plain.headers.get("etag")]).toEqual([ONE_HOUR, pinned.headers.get("etag")]);
+    expect((await bytes(plain)).equals(await bytes(pinned))).toBe(true);
+    expect(previews.previewStats().conversions).toBe(1);
+    // A stale, repeated or bare v, and v on an original, never pin and never fail.
+    for (const q of ["?w=320&v=stale", `?w=320&v=${token}&v=${token}`, `?w=320&v=`, `?v=${token}`]) {
+      const res = await local("p/photo.png", q);
+      expect([res.status, res.headers.get("cache-control")], q).toEqual([200, ONE_HOUR]);
+    }
+    expect((await local("p/photo.png", `?w=320&v=${token}`, { "if-none-match": pinned.headers.get("etag")! })).status).toBe(304);
+    // A file replaced after the library's stamp is not pinned, even with the current v.
+    utimesSync(join(library, "p/photo.png"), new Date(), new Date());
+    expect((await local("p/photo.png", `?w=320&v=${token}`)).headers.get("cache-control")).toBe(ONE_HOUR);
+    // A busy or failed preview standing in as the original is still not stored, v or not.
+    rmSync(cacheDir(), { recursive: true }); writeFileSync(cacheDir(), "not a folder");
+    putLibrary("p/other.png", await photoPng()); utimesSync(join(library, "p/other.png"), old, old);
+    expect((await local("p/other.png", `?w=320&v=${token}`)).headers.get("cache-control")).toBe("private, no-store");
+  });
+
+  it("store: write-once uploads are pinned with no v; other store paths are not", () => {
+    expect(storePinned(`uploads/u_${"c".repeat(32)}.png`)).toBe(true);
+    for (const p of ["makes/m_1/cover.png", `uploads/u_${"c".repeat(31)}.png`, `uploads/u_${"c".repeat(32)}.png/x`]) expect(storePinned(p), p).toBe(false);
+  });
+
+  it("the remote origin (STASH_OPEN_REMOTE_ORIGIN) gets the same checks, bytes and ETag as 127.0.0.1, from one conversion", async () => {
+    openMode();
+    const host = "team-host.example:5692", origin = `https://${host}`;
+    vi.stubEnv("STASH_OPEN_REMOTE_ORIGIN", origin); vi.stubEnv("STASH_OPEN_REMOTE_SYNC_HOST", "team-host.example:5693"); vi.stubEnv("STASH_WEB_PORT", "5694");
+    putLibrary("p/photo.png", await photoPng()); utimesSync(join(library, "p/photo.png"), old, old);
+    const token = libraryMediaVersion()!.token;
+    const [here, remote] = await Promise.all([local("p/photo.png", `?w=640&v=${token}`), local("p/photo.png", `?w=640&v=${token}`, { host })]);
+    expect([here.status, remote.status, remote.headers.get("content-type"), remote.headers.get("cache-control")]).toEqual([200, 200, "image/webp", ONE_YEAR]);
+    expect(remote.headers.get("etag")).toBe(here.headers.get("etag"));
+    expect((await bytes(remote)).equals(await bytes(here))).toBe(true);
+    expect(previews.previewStats().conversions).toBe(1);
+    lookups.mockClear();
+    for (const h of [{ host: "foreign.example" }, { host, "sec-fetch-site": "cross-site" }, { host, "sec-fetch-site": "same-site" }]) {
+      expect((await local("p/photo.png", "?w=640", h)).status, JSON.stringify(h)).toBe(403);
+    }
+    expect(lookups).not.toHaveBeenCalled();
+  });
+
+  it("the conversion limit is for the whole server: many callers in two workspaces stay at four at once", async () => {
+    for (let i = 0; i < 6; i++) putLibrary(`p/cap-${i}.png`, await photoPng(900, 700));
+    const res = await Promise.all(Array.from({ length: 6 }, (_, i) => ["personal", "other"].map((scope) => lib(`p/cap-${i}.png`, { w: "320", scope }))).flat());
+    expect(res.every((r) => r.status === 200 && r.headers.get("content-type") === "image/webp")).toBe(true);
+    expect(previews.previewStats().conversions).toBe(12);
+    expect(previews.previewStats().maxActive).toBeLessThanOrEqual(previews.PREVIEW_CONCURRENCY);
+    expect(previews.previewStats().maxActive).toBeGreaterThan(1);
+  });
+});
+
 describe("URL helpers", () => {
   it("build a preview set only for local pictures that can have one", () => {
     expect(mediaPreviewUrl("/media/library/a/b.png", 320)).toBe("/media/library/a/b.png?w=320");
@@ -254,6 +320,12 @@ describe("URL helpers", () => {
       srcSet: "/w/team/media/store/uploads/u.jpg?w=160 160w, /w/team/media/store/uploads/u.jpg?w=320 320w, /w/team/media/store/uploads/u.jpg?w=640 500w",
     });
     expect(mediaPreviewSet("/media/library/a.png", 120)).toBeNull();
+    // The library's version rides on library URLs only; a bad token is dropped.
+    expect(mediaPreviewSet("/w/team/media/library/a.png", 300, 320, "abc123")).toEqual({
+      src: "/w/team/media/library/a.png?w=320&v=abc123", srcSet: "/w/team/media/library/a.png?w=160&v=abc123 160w, /w/team/media/library/a.png?w=320&v=abc123 300w",
+    });
+    expect(mediaPreviewUrl("/media/store/uploads/u.png", 320, "abc123")).toBe("/media/store/uploads/u.png?w=320");
+    expect(mediaPreviewUrl("/media/library/a.png", 320, "a&b")).toBe("/media/library/a.png?w=320");
     expect(mediaPreviewSet("/media/library/a.png", null, 160)?.srcSet.split(", ")).toHaveLength(MEDIA_PREVIEW_WIDTHS.length);
   });
 });

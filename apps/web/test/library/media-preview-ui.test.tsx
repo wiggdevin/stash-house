@@ -1,5 +1,5 @@
 // Small covers ask for previews; the item's own picture, canvas nodes and the drag-out payload keep the original.
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mediaUrl, type StashItem } from "@stash/schema";
 import { FIXTURES } from "@stash/schema/fixtures";
@@ -9,7 +9,7 @@ vi.mock("next/link", () => ({ default: ({ scroll: _s, prefetch: _p, replace: _r,
 const { ImageCard, ImageDetail } = await import("@/kinds/image");
 const { GifCard } = await import("@/kinds/gif");
 const { BoardTile } = await import("@/library/BoardTile");
-const { PreviewWidthContext } = await import("@/lib/preview-img");
+const { PreviewWidthContext, MediaVersionProvider } = await import("@/lib/preview-img");
 const { cacheFromSummary } = await import("@/canvas/summary");
 
 afterEach(cleanup);
@@ -50,6 +50,30 @@ describe("grid tiles", () => {
     expect(data.get("DownloadURL")).toBe(`image/png:photo.png:${abs}`);
     expect(data.get("text/html")).toContain(`<img src="${abs}"`);
     expect([...data.values()].join(" ")).not.toContain("?w=");
+  });
+
+  it("carry the library's version on library previews only; the original and the drag stay unversioned", () => {
+    const stored = makeSummary("u1", { title: "Upload", cover: { media: { root: "store", path: `uploads/u_${"d".repeat(32)}.png` }, width: 2000, height: 1500 } });
+    render(<MediaVersionProvider value="abc123"><a href="/i/t1"><ImageCard summary={summary} size="medium" inView /></a><ImageCard summary={stored} size="medium" inView /></MediaVersionProvider>);
+    const [lib, store] = screen.getAllByTestId("card-poster") as HTMLImageElement[];
+    expect([lib!.getAttribute("src"), lib!.getAttribute("srcset")?.split(", ")[0], lib!.dataset.original]).toEqual([`${original}?w=640&v=abc123`, `${original}?w=160&v=abc123 160w`, original]);
+    expect([store!.getAttribute("src")?.includes("v="), store!.getAttribute("srcset")?.includes("v=")]).toEqual([false, false]);
+    const data = new Map<string, string>();
+    fireEvent.dragStart(lib!, { dataTransfer: { setData: (k: string, v: string) => data.set(k, v), getData: (k: string) => data.get(k) ?? "", types: [] } });
+    expect([...data.values()].join(" ")).not.toMatch(/[?&][wv]=/);
+  });
+
+  it("start GIF and video players only after the page's load event, so the posters load first", () => {
+    const gif = makeSummary("g2", { kind: "gif", cover: { media: { root: "library", path: "p/anim-poster.png" }, width: 800, height: 600 }, playable: { root: "library", path: "p/anim.gif" } });
+    const state = vi.spyOn(document, "readyState", "get").mockReturnValue("loading");
+    try {
+      render(<GifCard summary={gif} size="medium" inView />);
+      expect(screen.queryByTestId("card-player")).toBeNull();
+      expect(poster().getAttribute("src")).toContain("?w=");
+      state.mockReturnValue("complete");
+      act(() => { window.dispatchEvent(new Event("load")); });
+      expect(screen.getByTestId("card-player").getAttribute("src")).toBe("/media/library/p/anim.gif");
+    } finally { state.mockRestore(); }
   });
 
   it("board tiles ask for previews of their cover URL", () => {

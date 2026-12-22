@@ -1,6 +1,6 @@
 "use client";
 import { ScopedAnchor, ScopedImg, ScopedVideo } from "@/lib/auth/scoped-tags";
-import { PreviewImg } from "@/lib/preview-img";
+import { PreviewImg, useMediaVersion } from "@/lib/preview-img";
 import { useEffect, useId, useState, useSyncExternalStore, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -258,14 +258,14 @@ export function PosterTile({ summary, inView, chip, playable = "video", children
   const cover = summary.cover;
   const coverSrc = cover ? displayUrl(cover.media) : null;
   const [failedCover, setFailedCover] = useState<string | null>(null);
-  const loaded = usePageLoaded();
+  const loaded = usePageLoaded(), mediaVersion = useMediaVersion();
   const play = loaded && inView && playable !== "none" && summary.playable ? displayUrl(summary.playable) : null;
   return (
     <div className="relative h-full w-full overflow-hidden" style={{ aspectRatio: ratioOf(cover?.width, cover?.height) }}>
       {coverSrc && coverSrc !== failedCover ? (
         <PreviewImg data-testid="card-poster" src={coverSrc} intrinsicWidth={cover?.width} sizes="(max-width: 640px) 50vw, 320px" onFail={() => setFailedCover(coverSrc)} alt={summary.title} loading="lazy" decoding="async" className="absolute inset-0 block h-full w-full animate-image-entrance object-cover" />
       ) : <div className="absolute inset-0 grid place-items-center bg-gray-900 p-4 text-center text-sm text-muted-foreground [overflow-wrap:anywhere]">{summary.title}</div>}
-      {play && playable === "video" && <ScopedVideo data-testid="card-player" src={play} poster={coverSrc === failedCover || !coverSrc ? undefined : mediaPreviewUrl(coverSrc, 640)} autoPlay muted loop playsInline preload="metadata" aria-label={`${summary.title} preview`} className="absolute inset-0 h-full w-full object-cover" />}
+      {play && playable === "video" && <ScopedVideo data-testid="card-player" src={play} poster={coverSrc === failedCover || !coverSrc ? undefined : mediaPreviewUrl(coverSrc, 640, mediaVersion)} autoPlay muted loop playsInline preload="metadata" aria-label={`${summary.title} preview`} className="absolute inset-0 h-full w-full object-cover" />}
       {play && playable === "image" && <ScopedImg key={play} data-testid="card-player" src={play} onError={(e) => { e.currentTarget.hidden = true; }} alt="" aria-hidden className="absolute inset-0 h-full w-full object-cover" />}
       {children}
       {chip && <TileChip label={chip} raised={Boolean(children)} />}

@@ -1,5 +1,5 @@
 "use client";
-import { createContext, useContext, useState, type ComponentPropsWithRef, type DragEvent } from "react";
+import { createContext, useContext, useState, type ComponentPropsWithRef, type DragEvent, type ReactNode } from "react";
 import { mediaPreviewSet, type MediaPreviewWidth } from "@stash/schema";
 import { useScopedPath } from "@/lib/auth/scoped-tags";
 
@@ -14,6 +14,12 @@ import { useScopedPath } from "@/lib/auth/scoped-tags";
 
 /** CSS width the surrounding tile has, when the layout knows it (the masonry grid does). */
 export const PreviewWidthContext = createContext<number | null>(null);
+
+/** The library's media version token (server: media-version.ts), so library preview URLs can be cached for long. */
+export const MediaVersionContext = createContext<string | null>(null);
+export const MediaVersionProvider = ({ value, children }: { value: string | null; children: ReactNode }) =>
+  <MediaVersionContext.Provider value={value}>{children}</MediaVersionContext.Provider>;
+export const useMediaVersion = () => useContext(MediaVersionContext);
 
 type Props = Omit<ComponentPropsWithRef<"img">, "src" | "srcSet" | "sizes" | "onError"> & {
   /** The original's URL. A remote URL, a GIF, an SVG, a video or a non-media URL is shown as it is. */
@@ -50,9 +56,9 @@ export function dragOriginal(event: DragEvent<HTMLImageElement>, original: strin
 }
 
 export function PreviewImg({ src, intrinsicWidth, sizes, fallbackWidth, onFail, onDragStart, ref, ...rest }: Props) {
-  const scoped = useScopedPath(), tileWidth = useContext(PreviewWidthContext);
+  const scoped = useScopedPath(), tileWidth = useContext(PreviewWidthContext), version = useContext(MediaVersionContext);
   const [originalFor, setOriginalFor] = useState<string | null>(null);
-  const set = originalFor === src ? null : mediaPreviewSet(src, intrinsicWidth, fallbackWidth);
+  const set = originalFor === src ? null : mediaPreviewSet(src, intrinsicWidth, fallbackWidth, version);
   const original = scoped(src);
   const fail = () => { if (set) setOriginalFor(src); else onFail?.(); };
   return (

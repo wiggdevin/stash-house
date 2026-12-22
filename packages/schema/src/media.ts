@@ -32,15 +32,23 @@ const LOCAL_MEDIA = /^(?:\/w\/[A-Za-z0-9_-]{1,128})?\/media\/(?:library|store)\/
 /** True for an app media URL (`/media/...`, optionally under `/w/<workspace>`) whose file type can have a preview. */
 export const previewableMediaUrl = (url: string): boolean => LOCAL_MEDIA.test(url) && PREVIEWABLE.test(url);
 
+const LIBRARY_MEDIA = /^(?:\/w\/[A-Za-z0-9_-]{1,128})?\/media\/library\//;
+const VERSION = /^[A-Za-z0-9_-]{1,64}$/;
+/** `?w=` plus, for a library file, the library's version token, which lets the server allow a long cache lifetime. */
+const previewQuery = (url: string, width: MediaPreviewWidth, version?: string | null): string =>
+  `?w=${width}${version && VERSION.test(version) && LIBRARY_MEDIA.test(url) ? `&v=${version}` : ""}`;
+
 /** The preview URL of a local media URL at one of the fixed widths; any other URL comes back unchanged. */
-export const mediaPreviewUrl = (url: string, width: MediaPreviewWidth): string => (previewableMediaUrl(url) ? `${url}?w=${width}` : url);
+export const mediaPreviewUrl = (url: string, width: MediaPreviewWidth, version?: string | null): string =>
+  (previewableMediaUrl(url) ? url + previewQuery(url, width, version) : url);
 
 /**
  * `src` and `srcSet` for a cover shown small. `intrinsicWidth` (the original's pixel width, when known) keeps the set
  * honest: the server never enlarges, so a width at or past the original is listed once, at the original's width.
- * `fallback` is the `src` for browsers that ignore `srcset`. Returns null when the URL cannot have a preview.
+ * `fallback` is the `src` for browsers that ignore `srcset`. `version` is the library's token (library URLs only).
+ * Returns null when the URL cannot have a preview.
  */
-export function mediaPreviewSet(url: string, intrinsicWidth?: number | null, fallback: MediaPreviewWidth = 640): { src: string; srcSet: string } | null {
+export function mediaPreviewSet(url: string, intrinsicWidth?: number | null, fallback: MediaPreviewWidth = 640, version?: string | null): { src: string; srcSet: string } | null {
   if (!previewableMediaUrl(url)) return null;
   const known = typeof intrinsicWidth === "number" && Number.isFinite(intrinsicWidth) && intrinsicWidth > 0 ? Math.round(intrinsicWidth) : null;
   if (known !== null && known <= MEDIA_PREVIEW_WIDTHS[0]) return null;
@@ -48,9 +56,9 @@ export function mediaPreviewSet(url: string, intrinsicWidth?: number | null, fal
   let src: string | null = null;
   for (const w of MEDIA_PREVIEW_WIDTHS) {
     const last = known !== null && w >= known;
-    set.push(`${url}?w=${w} ${last ? known : w}w`);
-    if (w === fallback || (last && src === null)) src ??= `${url}?w=${w}`;
+    set.push(`${url}${previewQuery(url, w, version)} ${last ? known : w}w`);
+    if (w === fallback || (last && src === null)) src ??= url + previewQuery(url, w, version);
     if (last) break;
   }
-  return { src: src ?? `${url}?w=${fallback}`, srcSet: set.join(", ") };
+  return { src: src ?? url + previewQuery(url, fallback, version), srcSet: set.join(", ") };
 }
