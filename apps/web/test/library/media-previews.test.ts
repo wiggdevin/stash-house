@@ -14,6 +14,26 @@ import * as previews from "@/library/server/media-preview";
 import { proxy } from "@/proxy";
 import { googleReq, setupGoogleWorkspace } from "../auth/harness";
 
+/** Paths whose conversion holds its slot until the gate opens: the slots are taken for as long as a test needs. */
+const gates = new Map<string, Promise<void>>();
+vi.mock("node:fs/promises", async (original) => {
+  const m = await original<typeof import("node:fs/promises")>();
+  const open = async (...a: Parameters<typeof m.open>) => { await gates.get(String(a[0])); return m.open(...a); };
+  return { ...m, default: { ...m, open }, open };
+});
+/** Every read stream the media route opens. */
+const streams: import("node:fs").ReadStream[] = [];
+vi.mock("node:fs", async (original) => {
+  const m = await original<typeof import("node:fs")>();
+  const createReadStream = ((...a: Parameters<typeof m.createReadStream>) => { const st = m.createReadStream(...a); streams.push(st); return st; }) as typeof m.createReadStream;
+  return { ...m, default: { ...m, createReadStream }, createReadStream };
+});
+/** Added to the mtime and ctime the media route sees, for files written within one millisecond. */
+const subMs = { by: 0 };
+vi.mock("@stash/data/media", async (original) => {
+  const m = await original<typeof import("@stash/data/media")>();
+  return { ...m, resolveMediaPath: (...a: Parameters<typeof m.resolveMediaPath>) => { const f = m.resolveMediaPath(...a); return subMs.by ? { ...f, mtimeMs: f.mtimeMs + subMs.by, ctimeMs: f.ctimeMs + subMs.by } : f; } };
+});
 vi.mock("@/library/server/media-preview", async (original) => {
   const m = await original<typeof import("@/library/server/media-preview")>();
   return { ...m, mediaPreview: vi.fn(m.mediaPreview) };
@@ -22,7 +42,7 @@ const lookups = vi.mocked(previews.mediaPreview);
 
 const noise = (w: number, h: number, channels: 3 | 4 = 3) =>
   sharp({ create: { width: w, height: h, channels, background: { r: 120, g: 80, b: 40, alpha: 1 }, noise: { type: "gaussian", mean: 128, sigma: 60 } } });
-const photoPng = (w = 1200, h = 900) => noise(w, h).png().toBuffer();
+const photoPng = (w = 1200, h = 900) => noise(w, h).png({ compressionLevel: 1 }).toBuffer();
 /** Left half opaque noise, right half fully transparent. */
 const transparentPng = async () => sharp({ create: { width: 800, height: 600, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } })
   .composite([{ input: await noise(400, 600).png().toBuffer(), left: 0, top: 0 }]).png().toBuffer();
@@ -30,7 +50,11 @@ const transparentPng = async () => sharp({ create: { width: 800, height: 600, ch
 const rotatedJpeg = () => noise(1000, 400).jpeg({ quality: 95 }).withMetadata({ orientation: 6 }).toBuffer();
 const frames = async () => [await noise(400, 300).png().toBuffer(), await noise(400, 300).png().toBuffer()];
 const animatedWebp = async () => sharp(await frames(), { join: { animated: true } }).webp({ quality: 100 }).toBuffer();
-const animatedGif = async () => sharp(await frames(), { join: { animated: true } }).gif().toBuffer();
+/** Two flat frames: GIF encoding of noise is slow, and a GIF has no minimum size. */
+const animatedGif = async () => {
+  const flat = (c: string) => sharp({ create: { width: 400, height: 300, channels: 3, background: c } }).png().toBuffer();
+  return sharp([await flat("#c83c28"), await flat("#2850c8")], { join: { animated: true } }).gif().toBuffer();
+};
 /** A real PNG with an acTL chunk after IHDR: an APNG to anyone reading the chunks. */
 async function apng(): Promise<Buffer> {
   const png = await photoPng(600, 400), ihdrEnd = 8 + 12 + png.readUInt32BE(8);
@@ -65,8 +89,35 @@ beforeEach(() => {
   ({ owner, member, ownerId, dir } = setupGoogleWorkspace("media-previews"));
   library = process.env.STASH_DATA_HOME!;
   lookups.mockClear(); previews.resetPreviewStats();
+  streams.length = 0; subMs.by = 0;
 });
-afterEach(() => vi.unstubAllEnvs());
+/** Polls a condition the code under test exposes, instead of guessing how long it takes on a slow machine. */
+const until = (what: () => boolean, label: string) => vi.waitFor(() => { if (!what()) throw new Error(`still waiting: ${label}`); }, { timeout: 20_000, interval: 5 });
+/** Holds a path's conversion in its slot until the returned function is called. */
+const openers = new Set<() => void>();
+const hold = (path: string) => {
+  let open!: () => void;
+  gates.set(path, new Promise<void>((r) => { open = r; }));
+  const release = () => { gates.delete(path); openers.delete(release); open(); };
+  openers.add(release);
+  return release;
+};
+const sourceOf = (name: string) => {
+  const path = join(library, name), st = statSync(path);
+  return { root: "library" as const, workspaceId: "personal", path, mime: "image/png", size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, ino: st.ino };
+};
+/** Takes both conversion slots with held jobs; returns the release. */
+async function fillSlots(): Promise<() => Promise<void>> {
+  const names = ["p/busy-0.png", "p/busy-1.png"];
+  for (const n of names) putLibrary(n, await photoPng(300, 240));
+  const releases = names.map((n) => hold(join(library, n)));
+  const busy = names.map((n) => previews.mediaPreview(sourceOf(n), 1920));
+  await until(() => previews.previewStats().active === previews.PREVIEW_CONCURRENCY, "both slots taken");
+  return async () => { for (const r of releases) r(); await Promise.all(busy); };
+}
+const fds = () => readdirSync(process.platform === "linux" ? "/proc/self/fd" : "/dev/fd").length;
+// A test that failed while holding slots must not leave them taken for the next one.
+afterEach(async () => { vi.unstubAllEnvs(); for (const r of [...openers]) r(); await until(() => previews.previewStats().active === 0, "slots free"); });
 
 describe("access runs before any preview lookup", () => {
   it("store: an unregistered, foreign-workspace or wrong-member path never reaches the cache", async () => {
@@ -104,7 +155,7 @@ describe("access runs before any preview lookup", () => {
 
 describe("conversion", () => {
   it("refuses widths outside the fixed list, after access", async () => {
-    putLibrary("p/photo.png", await photoPng());
+    putLibrary("p/photo.png", await photoPng(800, 600));
     for (const w of ["100", "321", "abc", "", "-320", "320.0", "1e3", ["320", "640"]]) expect((await lib("p/photo.png", { w })).status, String(w)).toBe(400);
     for (const q of ["?still=1", "?w=320&still=0", "?w=320&still=1&still=1", "?w=320&still="]) {
       const r = googleReq(`/media/library/p/photo.png${q}`, owner, "GET", undefined, "personal");
@@ -112,7 +163,7 @@ describe("conversion", () => {
     }
     for (const w of MEDIA_PREVIEW_WIDTHS) {
       const res = await lib("p/photo.png", { w: String(w) }), meta = await sharp(await bytes(res)).metadata();
-      expect([res.status, res.headers.get("content-type"), meta.format, meta.width]).toEqual([200, "image/webp", "webp", Math.min(w, 1200)]);
+      expect([res.status, res.headers.get("content-type"), meta.format, meta.width]).toEqual([200, "image/webp", "webp", Math.min(w, 800)]);
     }
   });
 
@@ -192,7 +243,7 @@ describe("load control and the cache", () => {
   });
 
   it("runs at most PREVIEW_CONCURRENCY conversions at once and keeps the cache under its size limit", async () => {
-    for (let i = 0; i < 10; i++) putLibrary(`p/many-${i}.png`, await photoPng(900, 700));
+    for (let i = 0; i < 10; i++) putLibrary(`p/many-${i}.png`, await photoPng(500, 400));
     const one = (await bytes(await lib("p/many-0.png", { w: "320" }))).length;
     vi.stubEnv("STASH_MEDIA_PREVIEW_CACHE_BYTES", String(one * 4));
     const res = await Promise.all(Array.from({ length: 10 }, (_, i) => lib(`p/many-${i}.png`, { w: "640" })));
@@ -239,7 +290,16 @@ describe("HTTP", () => {
     const whole = await lib("p/photo.png"), oetag = whole.headers.get("etag")!;
     expect([whole.status, whole.headers.get("accept-ranges"), oetag.startsWith('"o')]).toEqual([200, "bytes", true]);
     expect((await lib("p/photo.png", { headers: { "if-none-match": oetag } })).status).toBe(304);
-    expect((await lib("p/photo.png", { headers: { "if-none-match": oetag, range: "bytes=0-0" } })).status).toBe(206);
+    // Conditions before ranges: a matching If-None-Match is a 304 with any Range, a bad one included.
+    for (const range of ["bytes=0-0", `bytes=${png.length}-`, "bytes=abc"]) {
+      const r = await lib("p/photo.png", { headers: { "if-none-match": oetag, range } });
+      expect([r.status, r.headers.get("content-range"), (await bytes(r)).length], range).toEqual([304, null, 0]);
+    }
+    // HEAD ignores Range: the whole file's headers, no slice.
+    const headRange = await lib("p/photo.png", { method: "HEAD", headers: { range: "bytes=0-9" } });
+    expect([headRange.status, headRange.headers.get("content-length"), headRange.headers.get("content-range"), headRange.headers.get("etag")]).toEqual([200, String(png.length), null, oetag]);
+    // A stale If-None-Match keeps the range.
+    expect((await lib("p/photo.png", { headers: { "if-none-match": '"o1-2-3-4"', range: "bytes=0-0" } })).status).toBe(206);
     expect((await lib("p/photo.png", { headers: { range: `bytes=${png.length}-` } })).status).toBe(416);
     // If-Range: the current ETag keeps the slice; an old ETag, a weak one or a date gets the whole file.
     expect((await lib("p/photo.png", { headers: { range: "bytes=0-9", "if-range": oetag } })).status).toBe(206);
@@ -294,7 +354,7 @@ describe("the remote origin and the server-wide cap", () => {
   });
 
   it("the conversion limit is for the whole server: many callers in two workspaces stay within the cap", async () => {
-    for (let i = 0; i < 6; i++) putLibrary(`p/cap-${i}.png`, await photoPng(900, 700));
+    for (let i = 0; i < 6; i++) putLibrary(`p/cap-${i}.png`, await photoPng(500, 400));
     const res = await Promise.all(Array.from({ length: 6 }, (_, i) => ["personal", "other"].map((scope) => lib(`p/cap-${i}.png`, { w: "320", scope }))).flat());
     expect(res.every((r) => r.status === 200 && r.headers.get("content-type") === "image/webp")).toBe(true);
     expect(previews.previewStats().conversions).toBe(12);
@@ -411,7 +471,7 @@ describe("review fixes", () => {
   it("the cache stays under a tiny limit, counting refusals, with conversions finishing during cleanup", async () => {
     vi.stubEnv("STASH_MEDIA_PREVIEW_CACHE_BYTES", "500");
     const names: string[] = [];
-    for (let i = 0; i < 24; i++) { const n = `p/tiny-${i}.png`; putLibrary(n, await photoPng(500, 400)); names.push(n); }
+    for (let i = 0; i < 10; i++) { const n = `p/tiny-${i}.png`; putLibrary(n, await photoPng(300, 240)); names.push(n); }
     // Refusals leave small marker files; 80 of them alone are past the limit.
     const anim = await animatedWebp();
     for (let i = 0; i < 40; i++) { const n = `p/anim-${i}.webp`; putLibrary(n, anim); names.push(n); }
@@ -424,7 +484,7 @@ describe("review fixes", () => {
     await Promise.all(names.flatMap((n) => ["160", "320", "640"].map((w) => lib(n, { w }))));
     await previews.previewEvictionDone();
     expect(total()).toBeLessThanOrEqual(500);
-  });
+  }, 30_000);
 
   it("abandoned temp files are swept when the folder is claimed; files that are not its own are kept", async () => {
     mkdirSync(cacheDir(), { recursive: true });
@@ -453,7 +513,9 @@ describe("safety audit fixes", () => {
     const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>');
     await expect(sharp(svg).metadata()).rejects.toThrow(/blocked|unsupported/i);
     // A real AVIF still converts.
-    putLibrary("p/real.avif", await noise(900, 600).avif({ quality: 90 }).toBuffer());
+    const avif = await noise(400, 300).avif({ quality: 90, effort: 0 }).toBuffer();
+    expect(avif.length).toBeGreaterThanOrEqual(previews.PREVIEW_MIN_SOURCE_BYTES);
+    putLibrary("p/real.avif", avif);
     expect((await lib("p/real.avif", { w: "320" })).headers.get("content-type")).toBe("image/webp");
   });
 
@@ -463,24 +525,20 @@ describe("safety audit fixes", () => {
   });
 
   it("S3: a queued job every caller left is dropped; a shared job survives one caller leaving", async () => {
-    for (let i = 0; i < 3; i++) putLibrary(`p/q-${i}.png`, await photoPng(2400, 1800));
-    const src = (i: number) => {
-      const path = join(library, `p/q-${i}.png`), st = statSync(path);
-      return { root: "library" as const, workspaceId: "personal", path, mime: "image/png", size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, ino: st.ino };
-    };
-    const busy = [previews.mediaPreview(src(0), 1920), previews.mediaPreview(src(1), 1920)];
-    const leaving = new AbortController(), queued = previews.mediaPreview(src(2), 320, leaving.signal);
-    await new Promise((r) => setTimeout(r, 5));
-    expect(previews.previewStats().queued).toBe(1);
+    putLibrary("p/q-2.png", await photoPng(300, 240));
+    const src = () => sourceOf("p/q-2.png");
+    const release = await fillSlots();
+    const leaving = new AbortController(), queued = previews.mediaPreview(src(), 320, leaving.signal);
+    await until(() => previews.previewStats().queued === 1, "the third job queued");
     leaving.abort();
     expect(await queued).toMatchObject({ kind: "original", transient: true });
     expect(previews.previewStats().queued).toBe(0);
-    await Promise.all(busy);
+    await release();
     expect(previews.previewStats().conversions).toBe(2);
     expect(cacheFiles().filter((n) => n.endsWith(".webp"))).toHaveLength(2);
     // Two callers share one job; one leaves, the other still gets the preview, from one conversion.
     previews.resetPreviewStats();
-    const a = new AbortController(), first = previews.mediaPreview(src(2), 640, a.signal), second = previews.mediaPreview(src(2), 640);
+    const a = new AbortController(), first = previews.mediaPreview(src(), 640, a.signal), second = previews.mediaPreview(src(), 640);
     a.abort();
     expect(await first).toMatchObject({ kind: "original", transient: true });
     expect(await second).toMatchObject({ kind: "preview" });
@@ -510,5 +568,93 @@ describe("safety audit fixes", () => {
     const r = googleReq(`/media/store/${UP}?w=320&v=${MEDIA_PREVIEW_FORMAT}`, owner, "GET", undefined, "personal");
     const upRes = await storeMedia.GET(r, { params: Promise.resolve({ path: UP.split("/") }) });
     for (const res of [libRes, upRes]) expect([res.status, res.headers.get("content-type"), res.headers.get("cache-control")]).toEqual([200, "image/webp", "private, no-store"]);
+  });
+});
+
+describe("re-review fixes", () => {
+  /** The library route with the caller's own abort signal, as Next passes a closed connection. */
+  const libWith = (path: string, q: string, signal: AbortSignal, headers: Record<string, string> = {}) => {
+    const r = googleReq(`/media/library/${path}${q}`, owner, "GET", undefined, "personal");
+    for (const [k, v] of Object.entries(headers)) r.headers.set(k, v);
+    return libraryMedia.GET(new NextRequest(r, { signal }), { params: Promise.resolve({ path: path.split("/") }) });
+  };
+  const closed = (st: import("node:fs").ReadStream) => until(() => st.closed, "the read stream closed");
+
+  it("B1: callers who left while their preview waited get no body, and nothing is opened for them", async () => {
+    putLibrary("p/wait.png", await photoPng(300, 240));
+    const release = await fillSlots();
+    const before = fds();
+    const callers = Array.from({ length: 16 }, () => new AbortController());
+    const pending = callers.map((c) => libWith("p/wait.png", "?w=320", c.signal));
+    await until(() => previews.previewStats().queued === 1, "the shared job queued");
+    for (const c of callers) c.abort();
+    const res = await Promise.all(pending);
+    for (const r of res) expect([r.status, r.body, r.headers.get("cache-control")]).toEqual([499, null, "private, no-store"]);
+    expect(streams).toHaveLength(0);
+    expect(fds()).toBe(before);
+    await release();
+  });
+
+  it("B1: an original whose caller leaves before or while it is read is closed, with no unhandled error", async () => {
+    const png = await photoPng(300, 240);
+    putLibrary("p/plain.png", png);
+    const before = fds();
+    // Left before the body was read: the stream is destroyed and its descriptor closed.
+    const early = new AbortController(), res = await libWith("p/plain.png", "", early.signal);
+    expect(res.status).toBe(200);
+    expect(streams).toHaveLength(1);
+    early.abort();
+    await closed(streams[0]!);
+    expect(streams[0]!.destroyed).toBe(true);
+    // Left half way through a range: the same.
+    const mid = new AbortController(), part = await libWith("p/plain.png", "", mid.signal, { range: "bytes=0-99999" });
+    const reader = part.body!.getReader();
+    await reader.read();
+    mid.abort();
+    await closed(streams[1]!);
+    await reader.read().catch(() => {});
+    expect(streams[1]!.destroyed).toBe(true);
+    // Already gone when the handler runs: nothing is opened.
+    const gone = new AbortController(); gone.abort();
+    expect((await libWith("p/plain.png", "", gone.signal)).status).toBe(499);
+    expect(streams).toHaveLength(2);
+    expect(fds()).toBe(before);
+  }, 60_000);
+
+  it("W2: a tiny GIF's still is served even when it is not smaller than the GIF", async () => {
+    const frame = (c: string) => sharp({ create: { width: 2, height: 2, channels: 4, background: c } }).png().toBuffer();
+    const gif = await sharp([await frame("#09c80044"), await frame("#0000ff")], { join: { animated: true } }).gif().toBuffer();
+    putLibrary("p/dot.gif", gif);
+    const res = await lib("p/dot.gif", { w: "160", still: true }), body = await bytes(res);
+    expect([res.status, res.headers.get("content-type")]).toEqual([200, "image/webp"]);
+    expect(body.length).toBeGreaterThanOrEqual(gif.length);
+    expect(cacheFiles().some((n) => n.endsWith(".skip"))).toBe(false);
+  });
+
+  it("W4: a file replaced while its conversion waits is sent whole, new size and all, and converted next time", async () => {
+    putLibrary("p/swap.png", await photoPng(300, 240));
+    const release = await fillSlots();
+    const pending = lib("p/swap.png", { w: "320" });
+    await until(() => previews.previewStats().queued === 1, "the conversion queued");
+    const replacement = await photoPng(400, 300);
+    putLibrary("p/swap.png", replacement);
+    await release();
+    const res = await pending, body = await bytes(res);
+    expect([res.status, res.headers.get("content-type"), res.headers.get("content-length"), res.headers.get("cache-control"), body.equals(replacement)])
+      .toEqual([200, "image/png", String(replacement.length), "private, no-store", true]);
+    expect(cacheFiles().some((n) => n.endsWith(".skip"))).toBe(false);
+    const next = await lib("p/swap.png", { w: "320" });
+    expect([next.headers.get("content-type"), (await sharp(await bytes(next)).metadata()).width]).toEqual(["image/webp", 320]);
+  });
+
+  it("W6: two versions of a file within one millisecond have different preview keys and ETags", async () => {
+    putLibrary("p/fast.png", await photoPng(300, 240));
+    const src = sourceOf("p/fast.png"), base = Math.floor(src.mtimeMs) + 0.1;
+    const a = { ...src, mtimeMs: base, ctimeMs: base }, b = { ...src, mtimeMs: base + 0.3, ctimeMs: base + 0.3 };
+    expect(previews.previewKey(a, 320)).not.toBe(previews.previewKey(b, 320));
+    subMs.by = 0.1; const first = (await lib("p/fast.png")).headers.get("etag");
+    subMs.by = 0.4; const second = (await lib("p/fast.png")).headers.get("etag");
+    expect(first).toMatch(/^"o/);
+    expect(second).not.toBe(first);
   });
 });

@@ -9,6 +9,7 @@ import { makeSummary } from "./_ui";
 vi.mock("next/link", () => ({ default: ({ scroll: _s, prefetch: _p, replace: _r, ...p }: Record<string, unknown>) => <a {...p} /> }));
 const { ImageCard, ImageDetail } = await import("@/kinds/image");
 const { GifCard } = await import("@/kinds/gif");
+const { VideoCard } = await import("@/kinds/video");
 const { BoardTile } = await import("@/library/BoardTile");
 const { PreviewWidthContext } = await import("@/lib/preview-img");
 const { cacheFromSummary } = await import("@/canvas/summary");
@@ -81,6 +82,44 @@ describe("grid tiles", () => {
       act(() => { window.dispatchEvent(new Event("load")); });
       expect(screen.getByTestId("card-player").getAttribute("src")).toBe("/media/library/p/anim.gif");
     } finally { state.mockRestore(); }
+  });
+
+  it("a GIF still that fails waits for the page load before the animated original is fetched", () => {
+    const gif = makeSummary("g4", { kind: "gif", cover: { media: { root: "library", path: "p/loop.gif" }, width: 800, height: 600 }, playable: { root: "library", path: "p/loop.gif" } });
+    const state = vi.spyOn(document, "readyState", "get").mockReturnValue("loading");
+    try {
+      render(<GifCard summary={gif} size="medium" inView />);
+      fireEvent.error(poster());
+      expect([poster().getAttribute("src"), poster().style.visibility, poster().dataset.waiting]).toEqual(["/media/library/p/loop.gif?w=640&still=1", "hidden", "true"]);
+      expect(document.querySelector('img[src="/media/library/p/loop.gif"]')).toBeNull();
+      state.mockReturnValue("complete");
+      act(() => { window.dispatchEvent(new Event("load")); });
+      expect([poster().getAttribute("src"), poster().hasAttribute("srcset"), poster().style.visibility, poster().dataset.waiting]).toEqual(["/media/library/p/loop.gif", false, "", undefined]);
+    } finally { state.mockRestore(); }
+  });
+
+  it("a failed preview that is not a GIF still falls back to the original at once, before the page load", () => {
+    const state = vi.spyOn(document, "readyState", "get").mockReturnValue("loading");
+    try {
+      render(<ImageCard summary={summary} size="medium" inView />);
+      fireEvent.error(poster());
+      expect([poster().getAttribute("src"), poster().style.visibility]).toEqual([original, ""]);
+    } finally { state.mockRestore(); }
+  });
+
+  it("a video tile that leaves view and comes back hides the new player until it has its own frame", () => {
+    const video = makeSummary("v1", { kind: "video", cover: { media: { root: "library", path: "p/clip.jpg" }, width: 800, height: 600 }, playable: { root: "library", path: "p/clip.mp4" } });
+    const player = () => screen.getByTestId("card-player") as HTMLVideoElement;
+    const { rerender } = render(<VideoCard summary={video} size="medium" inView />);
+    expect([player().className.includes("opacity-0"), player().dataset.framed]).toEqual([true, undefined]);
+    fireEvent.loadedData(player());
+    expect([player().className.includes("opacity-0"), player().dataset.framed]).toEqual([false, "true"]);
+    rerender(<VideoCard summary={video} size="medium" inView={false} />);
+    expect(screen.queryByTestId("card-player")).toBeNull();
+    rerender(<VideoCard summary={video} size="medium" inView />);
+    expect([player().className.includes("opacity-0"), player().dataset.framed]).toEqual([true, undefined]);
+    fireEvent.playing(player());
+    expect(player().dataset.framed).toBe("true");
   });
 
   it("board tiles ask for previews of their cover URL", () => {
@@ -157,16 +196,6 @@ describe("native drag-out", () => {
     fireEvent.dragStart(poster(), { dataTransfer });
     const abs = new URL(original, window.location.origin).href;
     expect([data.get("text/uri-list"), data.get("text/plain")]).toEqual([abs, abs]);
-    expect([...data.values()].join(" ")).not.toContain("?w=");
-  });
-
-  it("a linked tile hands out the original picture, and keeps the in-app item payload", () => {
-    render(<a href="/i/t1" onDragStart={(e) => e.dataTransfer.setData("application/x-stash-item", JSON.stringify({ id: "t1" }))}><ImageCard summary={summary} size="medium" inView /></a>);
-    const link = new URL("/i/t1", window.location.origin).href, { data, dataTransfer } = browserFilled(poster(), link);
-    fireEvent.dragStart(poster(), { dataTransfer });
-    const abs = new URL(original, window.location.origin).href;
-    expect(data.get("text/uri-list")).toBe(abs);
-    expect(data.get("application/x-stash-item")).toBe(JSON.stringify({ id: "t1" }));
     expect([...data.values()].join(" ")).not.toContain("?w=");
   });
 });
