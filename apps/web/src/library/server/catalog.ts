@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { MakeStore, getBoardPrefs, getLibrary, type Library, listFavoriteIds, pillBySlug, readSmartBoards, seededShuffle, type Store } from "@stash/data";
 import { ITEM_KINDS, MADE_BOARD_ID, PAGE_SIZE_DEFAULT, REFERENCE_TYPES, mediaUrl, type Board, type FacetsResponse, type ItemSummary, type ListItemsQuery, type MediaRef, type ReferenceType, type Save, type SavedFilter, type StashItem } from "@stash/schema";
 import { bucketOf, type ColorBucket } from "../color-filter";
@@ -80,6 +81,47 @@ function matches(s: ItemSummary, q: ListItemsQuery): boolean {
   return q.q.toLowerCase().split(/\s+/).filter(Boolean).every((t) => hay.includes(t));
 }
 
+/**
+ * Ranked results (nearColor, an image query, meaning search) page over the order their first page ranked, not over
+ * a fresh ranking: insights published in between would otherwise move items across page edges, repeating or skipping
+ * them. The first page keeps that order in memory under a token; `nextCursor` is `r1.<token>.<offset>` and the next
+ * pages read it (items deleted since drop out). A cursor whose snapshot is gone (expired, the server restarted, or
+ * another query or user) throws RankedCursorExpiredError: the client starts again from the first page.
+ */
+export const RANKED_TTL_MS = 15 * 60_000, RANKED_MAX = 64;
+const RANKED_CURSOR = /^r1\.([0-9a-f]{16})\.(\d{1,9})$/;
+export const isRankedCursor = (cursor: string | undefined): boolean => cursor !== undefined && RANKED_CURSOR.test(cursor);
+export class RankedCursorExpiredError extends Error {
+  readonly code = "cursor_expired";
+  readonly status = 410;
+  constructor() { super("These results have changed or expired; load them again from the first page."); }
+}
+interface RankedSnapshot { owner: string; query: string; ids: string[]; at: number; meta: unknown }
+// On globalThis, like the worker and model holders: route modules may be instantiated more than once per process.
+const rankedSnapshots: Map<string, RankedSnapshot> = ((globalThis as { [k: symbol]: unknown })[Symbol.for("stash.catalog.ranked")] ??= new Map()) as Map<string, RankedSnapshot>;
+const rankedOwner = (store: Store) => `${store.scope.workspaceId}\n${store.scope.userId}`;
+const rankedQuery = (q: ListItemsQuery, kind: string) => { const { cursor: _c, limit: _l, ...rest } = q; return `${kind}\n${JSON.stringify(Object.entries(rest).sort())}`; };
+/** A later page of ranked results, or null when `query.cursor` is no ranked cursor (a first page). */
+function rankedSnapshotPage(query: ListItemsQuery, store: Store, kind: string, view: InsightView): (Page & { meta: unknown }) | null {
+  const m = query.cursor ? RANKED_CURSOR.exec(query.cursor) : null;
+  if (!m) return null;
+  const snap = rankedSnapshots.get(m[1]!);
+  if (!snap || snap.owner !== rankedOwner(store) || snap.query !== rankedQuery(query, kind) || Date.now() - snap.at > RANKED_TTL_MS) throw new RankedCursorExpiredError();
+  const offset = Number(m[2]), limit = query.limit ?? PAGE_SIZE_DEFAULT;
+  const items = snap.ids.slice(offset, offset + limit).flatMap((id) => { const s = findSummary(id, store); return s ? [view.enrich(canonical(s))] : []; });
+  return { items, nextCursor: offset + limit < snap.ids.length ? `r1.${m[1]}.${offset + limit}` : null, total: snap.ids.length, meta: snap.meta };
+}
+/** The first page of ranked `rows`; keeps their order for the pages after it. */
+function rankedFirstPage(rows: ItemSummary[], query: ListItemsQuery, store: Store, kind: string, meta: unknown = null): Page {
+  const offset = parseOffset(query.cursor), limit = query.limit ?? PAGE_SIZE_DEFAULT, items = rows.slice(offset, offset + limit);
+  if (offset + limit >= rows.length) return { items, nextCursor: null, total: rows.length };
+  const now = Date.now(), token = randomBytes(8).toString("hex");
+  for (const [k, v] of rankedSnapshots) if (now - v.at > RANKED_TTL_MS) rankedSnapshots.delete(k);
+  while (rankedSnapshots.size >= RANKED_MAX) rankedSnapshots.delete(rankedSnapshots.keys().next().value!);
+  rankedSnapshots.set(token, { owner: rankedOwner(store), query: rankedQuery(query, kind), ids: rows.map((s) => s.id), at: now, meta });
+  return { items, nextCursor: `r1.${token}.${offset + limit}`, total: rows.length };
+}
+
 function slicePage(rows: ItemSummary[], query: ListItemsQuery): Page {
   const offset = parseOffset(query.cursor), limit = query.limit ?? PAGE_SIZE_DEFAULT;
   return { items: rows.slice(offset, offset + limit), nextCursor: offset + limit < rows.length ? String(offset + limit) : null, total: rows.length };
@@ -106,9 +148,10 @@ export interface ListOptions { image?: ImageFeatures }
  */
 export function listItems(query: ListItemsQuery, store: Store, opts: ListOptions = {}): Page {
   if (query.nearColor || opts.image) {
-    const view = insightView(store), f = resolveFilter(query, pillFilter(query.tab, store)), ctx = filterContext(store);
-    const rows = baseRows(query, store, view).filter((s) => passes(s, f, ctx));
-    return slicePage(opts.image ? rankByImage(rows, opts.image, view).items : rankNearColor(rows, query.nearColor!, view), query);
+    const view = insightView(store), later = rankedSnapshotPage(query, store, "list", view);
+    if (later) return { items: later.items, nextCursor: later.nextCursor, total: later.total };
+    const f = resolveFilter(query, pillFilter(query.tab, store)), ctx = filterContext(store);
+    return rankedFirstPage(ranked(baseRows(query, store, view).filter((s) => passes(s, f, ctx)), query, opts, view), query, store, "list");
   }
   if (query.board === MADE_BOARD_ID) return listMade(query, store);
   const pill = pillFilter(query.tab, store);
@@ -117,6 +160,11 @@ export function listItems(query: ListItemsQuery, store: Store, opts: ListOptions
     return slicePage(baseRows(query, store).filter((s) => passes(s, f, ctx)), query);
   }
   return query.favorite === "1" ? listFavorites(query, store) : listAll(query, store);
+}
+
+/** The rows `nearColor` or an image query keep, in their order (items with no palette or no likeness drop out). */
+function ranked(rows: ItemSummary[], query: ListItemsQuery, opts: ListOptions, view: InsightView): ItemSummary[] {
+  return opts.image ? rankByImage(rows, opts.image, view).items : query.nearColor ? rankNearColor(rows, query.nearColor, view) : rows;
 }
 
 function filterContext(store: Store, withSmart = true): FilterContext {
@@ -180,11 +228,13 @@ export function suggestions(query: ListItemsQuery, store: Store): string[] {
   return [...candidates].map(([k, value]) => ({ value, score: distance(term, k, max) })).filter((e) => e.score > 0 && e.score <= max).sort((a, b) => a.score - b.score).slice(0, 3).map((e) => e.value);
 }
 
-export function facets(query: ListItemsQuery, store: Store): FacetsResponse {
+/** Counts over the listing's candidates: with `nearColor` or an image query, only the rows that listing would keep. */
+export function facets(query: ListItemsQuery, store: Store, opts: ListOptions = {}): FacetsResponse {
   const f = resolveFilter(query, pillFilter(query.tab, store)), ctx = filterContext(store), noFav = { ...f, favorite: false };
   const kinds = new Map<string, number>(), types = new Map<ReferenceType, number>(), sources = new Map<string, number>(), colors = new Map<ColorBucket, number>(), boards = new Map<string, number>();
   let total = 0, favorites = 0;
-  for (const s of baseRows(query, store)) {
+  const view = insightView(store), base = baseRows(query, store, view);
+  for (const s of query.nearColor || opts.image ? ranked(base, query, opts, view) : base) {
     const own = ctx.typesOf(s);
     if (own.length > 0 && passes(s, f, ctx, "types")) for (const t of own) inc(types, t);
     if (passes(s, f, ctx, "kinds")) inc(kinds, s.kind);
@@ -258,7 +308,9 @@ export interface SemanticPage extends Page { coverage: { analysed: number; total
  * analysed in scope it answers empty without asking the model.
  */
 export async function semanticSearch(query: ListItemsQuery & { q: string }, store: Store, signal?: AbortSignal): Promise<SemanticPage> {
-  const view = insightView(store), pill = pillFilter(query.tab, store), ctx = filterContext(store);
+  const view = insightView(store), later = rankedSnapshotPage(query, store, "semantic", view);
+  if (later) return { items: later.items, nextCursor: later.nextCursor, total: later.total, coverage: later.meta as SemanticPage["coverage"] };
+  const pill = pillFilter(query.tab, store), ctx = filterContext(store);
   const f = resolveFilter({ ...query, q: undefined }, pill), words = resolveFilter(query, pill).q;
   const rows = baseRows(query, store, view).filter((s) => passes(s, f, ctx));
   const pool: { id: string; embedding: Float32Array }[] = [], byId = new Map<string, ItemSummary>(), lexical = new Set<string>();
@@ -274,7 +326,7 @@ export async function semanticSearch(query: ListItemsQuery & { q: string }, stor
   const vector = await queryVector(query.q, signal), all = insightRows(store), baseline: { id: string; embedding: Float32Array }[] = [];
   for (const rows of [all.own, all.library]) for (const [id, r] of rows) if (r.embedding) baseline.push({ id, embedding: r.embedding });
   const found = semanticMatches(vector, pool, baseline).filter((m) => !lexical.has(m.id)).map((m) => byId.get(m.id)!);
-  return { ...slicePage(found, query), coverage };
+  return { ...rankedFirstPage(found, query, store, "semantic", coverage), coverage };
 }
 
 export function agentSearch(query: ListItemsQuery, store: Store, match?: SearchMatch): AgentPage {

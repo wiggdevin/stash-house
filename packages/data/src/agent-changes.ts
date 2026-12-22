@@ -181,11 +181,13 @@ function storeChange(store: Store, seq: number, action: StoreChangeAction, rows:
   if (largest > AGENT_CHANGE_ROWS_MAX) throw new AgentChangeTooLargeError(action, largest);
   const missing = missingItemsOf(store, full), missingBoards = missingBoardsOf(store, full), deletedCanvases = deletedCanvasesOf(store, full);
   const saveBoards = saveBoardsOf(store, full), parentBoards = parentBoardsOf(store, full), memberItems = memberItemsOf(store, full);
+  const saveItems = saveItemsOf(store, full), coverItems = coverItemsOf(store, full);
   const change = StoreAgentChangeSchema.parse({
     v: 2, kind: "store", action, rows: full, ...(merge ? { merge } : {}), at: nowIso(),
     ...(missing.length ? { missingItems: missing } : {}), ...(missingBoards.length ? { missingBoards } : {}), seq,
     ...(deletedCanvases ? { deletedCanvases } : {}), ...(saveBoards ? { saveBoards } : {}),
     ...(parentBoards ? { parentBoards } : {}), ...(memberItems ? { memberItems } : {}),
+    ...(saveItems ? { saveItems } : {}), ...(coverItems ? { coverItems } : {}),
   });
   const hold = holdMedia(store, uploadPathsOfChange(change));
   return hold ? { ...change, mediaHoldId: hold } : change;
@@ -274,6 +276,18 @@ function memberItemsOf(store: Store, rows: RowDiffSet): SaveBoard[] | undefined 
   const isRow = (id: string) => recorded.has(id) || readItemRow(store, id) !== null;
   return instancesOf(rows.memberships.filter(putsMembershipBack).flatMap((d) => userItemsOf(d.before!, isRow)), recorded, (id) => readItemRow(store, id)?.identity);
 }
+/** A board diff whose undo writes back a cover item. */
+const putsCoverBack = (d: RowDiff<BoardRowSnapshot>): boolean => d.before !== null && !!d.before.cover && writesAny(written("board", d), "cover");
+/**
+ * The instance each user item had at commit, for items a save or cover the undo puts back points at (the one the
+ * change itself removed, or the row as it is now). Library items have no row and are left out.
+ */
+function referencedItemsOf(store: Store, rows: RowDiffSet, ids: string[]): SaveBoard[] | undefined {
+  const recorded = new Map(rows.items.filter((d) => d.before !== null).map((d) => [d.before!.id, d.before!.identity]));
+  return instancesOf(ids.filter((id) => USER_ITEM_ID.test(id) || recorded.has(id) || readItemRow(store, id) !== null), recorded, (id) => readItemRow(store, id)?.identity);
+}
+const saveItemsOf = (store: Store, rows: RowDiffSet) => referencedItemsOf(store, rows, rows.saves.filter(putsSaveOnBoard).map((d) => d.before!.itemId));
+const coverItemsOf = (store: Store, rows: RowDiffSet) => referencedItemsOf(store, rows, rows.boards.filter(putsCoverBack).map((d) => d.before!.cover!));
 /** How many times a canvas was put back after a soft delete (Store.restoreCanvas counts each one). */
 function canvasRestores(store: Store, canvasId: string): number {
   store.ensureAgentFirstTables();
@@ -780,6 +794,8 @@ const UNSUPPORTED = {
   place: (entity: RowEntity, id: string) => clip(`${label[entity]} ${id} was recorded before rows carried the order change that placed them, so undo cannot tell where it goes back`),
   board: (id: string) => clip(`save ${id} was recorded before changes named the board instance a save goes back to, so undo cannot tell its board is still that board`),
   parent: (id: string) => clip(`board ${id} was recorded before changes named the instance of the parent board it goes back under, so undo cannot tell that parent is still that board`),
+  saveItem: (id: string) => clip(`save ${id} was recorded before changes named the instance of the item it holds, so undo cannot tell it is still that item`),
+  coverItem: (id: string) => clip(`board ${id} was recorded before changes named the instance of its cover item, so undo cannot tell it is still that item`),
   member: (id: string) => clip(`kit membership ${id} was recorded before changes named the instances of its kit and member, so undo cannot tell they are still those items`),
 };
 const identityUnknown = (d: RowDiff<Instanced>): boolean => d.after !== null && d.after.identity === undefined;
@@ -824,6 +840,11 @@ export function putBackEvidenceProblem(raw: unknown): string | null {
   }
   if (change.saveBoards === undefined) { const d = change.rows.saves.find(putsSaveOnBoard); if (d) return UNSUPPORTED.board(d.before!.id); }
   if (change.parentBoards === undefined) { const d = change.rows.boards.find(putsParentBack); if (d) return UNSUPPORTED.parent(d.before!.id); }
+  {
+    const snapshotted = new Set(change.rows.items.filter((d) => d.before !== null).map((d) => d.before!.id)), userItem = (id: string) => USER_ITEM_ID.test(id) || snapshotted.has(id);
+    if (change.saveItems === undefined) { const d = change.rows.saves.find((x) => putsSaveOnBoard(x) && userItem(x.before!.itemId)); if (d) return UNSUPPORTED.saveItem(d.before!.id); }
+    if (change.coverItems === undefined) { const d = change.rows.boards.find((x) => putsCoverBack(x) && userItem(x.before!.cover!)); if (d) return UNSUPPORTED.coverItem(d.before!.id); }
+  }
   if (change.memberItems === undefined) {
     const snapshotted = new Set(change.rows.items.filter((d) => d.before !== null).map((d) => d.before!.id));
     const d = change.rows.memberships.find((m) => putsMembershipBack(m) && userItemsOf(m.before!, (id) => snapshotted.has(id)).length > 0);
@@ -901,6 +922,15 @@ function planRevert(store: Store, change: StoreAgentChange): Plan {
   // What exists once the revert is done (for dependency and slot checks).
   const boardsGone = new Set(boards.filter((d) => d.before === null).map((d) => d.after!.id));
   const boardsBack = new Map(boards.filter((d) => d.before !== null).map((d) => [d.before!.id, d.before!]));
+  // A save or cover the undo puts back must point at the item instance it had at commit, or the one this undo puts back
+  // (review of 949c02d, item 5). Items with no recorded instance (library items, ones gone at commit) are not compared.
+  const itemsBackAt = new Map(items.filter((d) => d.before !== null).map((d) => [d.before!.id, d.before!.identity]));
+  const saveItemIdentity = new Map((change.saveItems ?? []).map((i) => [i.id, i.identity]));
+  const coverItemIdentity = new Map((change.coverItems ?? []).map((i) => [i.id, i.identity]));
+  const itemReplaced = (recorded: Map<string, string>, id: string) => {
+    const was = recorded.get(id);
+    return was !== undefined && (itemsBackAt.has(id) ? itemsBackAt.get(id) : readItemRow(store, id)?.identity) !== was;
+  };
   const itemsGone = new Set(items.filter((d) => d.before === null).map((d) => d.after!.id));
   const itemsBack = new Set(items.filter((d) => d.before !== null).map((d) => d.before!.id));
   const savesTouched = new Set(saves.map((d) => saveRowKey((d.after ?? d.before)!)));
@@ -965,6 +995,7 @@ function planRevert(store: Store, change: StoreAgentChange): Plan {
       if (slugTaken && !boardsGone.has(str(slugTaken.id))) add({ entity: "board", id: b.id, code: "occupied", message: `board link ${b.slug} is now used by board ${str(slugTaken.id)}` });
     }
     if (writesAny(fields, "cover") && b.cover && !itemExistsAfter(b.cover)) add({ entity: "board", id: b.id, code: "dependency_missing", message: `cover item ${b.cover} of board ${b.id} is gone` });
+    else if (writesAny(fields, "cover") && b.cover && itemReplaced(coverItemIdentity, b.cover)) add({ entity: "board", id: b.id, code: "dependency_missing", message: `cover item ${b.cover} of board ${b.id} was deleted and made again after this change` });
   }
   // The parent each board will have once the undo is done: the one it writes back, or the one the board has now. A
   // board whose written-back parent leads to itself through a parent it has now (a board moved inside it since)
@@ -1052,6 +1083,7 @@ function planRevert(store: Store, change: StoreAgentChange): Plan {
       if (was === undefined || willBe !== was) add({ entity: "save", id: s.id, code: "dependency_missing", message: `board ${s.boardId} of save ${s.id} was deleted and made again after this change` });
     }
     if (!itemExistsAfter(s.itemId)) add({ entity: "save", id: s.id, code: "dependency_missing", message: `item ${s.itemId} of save ${s.id} is gone` });
+    else if (itemReplaced(saveItemIdentity, s.itemId)) add({ entity: "save", id: s.id, code: "dependency_missing", message: `item ${s.itemId} of save ${s.id} was deleted and made again after this change` });
     const slotKey = `${s.boardId}\u0000${slot(s)}`;
     if (restoredSlots.has(slotKey)) add({ entity: "save", id: s.id, code: "occupied", message: `save ${s.id} and ${restoredSlots.get(slotKey)} restore the same board slot` });
     restoredSlots.set(slotKey, s.id);
@@ -1443,10 +1475,12 @@ export function revertAgentChangeWithPutBack(store: Store, rawChange: StoreAgent
     ])) as unknown as RowDiffSet;
     const missing = missingItemsOf(store, rows), missingBoards = missingBoardsOf(store, rows), deletedCanvases = deletedCanvasesOf(store, rows);
     const saveBoards = saveBoardsOf(store, rows), parentBoards = parentBoardsOf(store, rows), memberItems = memberItemsOf(store, rows);
+    const saveItems = saveItemsOf(store, rows), coverItems = coverItemsOf(store, rows);
     const putBack = StoreAgentChangeSchema.parse({
       v: change.v, kind: change.kind, action: change.action, rows, ...(change.merge ? { merge: change.merge } : {}),
       ...(missing.length ? { missingItems: missing } : {}), ...(missingBoards.length ? { missingBoards } : {}), seq, ...(deletedCanvases ? { deletedCanvases } : {}),
       ...(saveBoards ? { saveBoards } : {}), ...(parentBoards ? { parentBoards } : {}), ...(memberItems ? { memberItems } : {}),
+      ...(saveItems ? { saveItems } : {}), ...(coverItems ? { coverItems } : {}),
     });
     const knownDependents = planRevert(store, putBack).dependents;
     return { counts, putBack: knownDependents.length ? StoreAgentChangeSchema.parse({ ...putBack, knownDependents }) : putBack };

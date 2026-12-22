@@ -6,13 +6,17 @@ import { nowIso } from "./util";
 
 /**
  * Smart boards: an ordinary `boards` row whose contents are a stored rule, evaluated on read (the web app owns the rule
- * shape and its evaluation; this module stores it as text). The rule row is bound to its board row by `created_at`:
+ * shape and its evaluation; this module stores it as text). The rule row is bound to its board row by `created_at`,
+ * which this release keeps unique per board id (createBoard never reuses the instant of an earlier board of that id):
  * a board made again under the same id is an ordinary board, and a board deletion that is undone (which puts back the
  * exact board row) is the smart board again. A release that predates smart boards sees an ordinary, empty board.
  *
  * Manual order, merge and saving into a smart board are refused here, in the data layer, so every caller (routes,
- * extension, assistant, agent tools) gets the same answer. Undo of an earlier change may still put a save back on one:
- * such saves are not its contents and are ignored on read.
+ * extension, assistant, agent tools) gets the same answer. Undo of an earlier change or an older release may still put
+ * a save on one: on read such a save counts as a pin (shown, counted, filed for the inbox), and its row is kept.
+ *
+ * Every rule or pick edit moves the board's `updated_at` strictly past every smart board's in the workspace, so it is
+ * a monotonic revision even within one millisecond (read caches key on it, smartInputsStamp).
  */
 export class SmartBoardError extends Error {
   override readonly name = "SmartBoardError";
@@ -37,6 +41,22 @@ export function hasSmartBoardTables(db: DatabaseSync): boolean {
   return n === 2;
 }
 const LIVE = "SELECT sb.* FROM smart_boards sb JOIN boards b ON b.workspace_id=sb.workspace_id AND b.id=sb.board_id AND b.created_at=sb.board_created_at";
+
+/**
+ * The `created_at` a new board with this id gets: `now`, or just after an earlier smart board of the same id when that
+ * fell on the same instant or later, so the new board never takes over its rule. For Store.createBoard.
+ */
+export function freshBoardCreatedAt(db: DatabaseSync, workspaceId: string, boardId: string, now: string): string {
+  if (!hasSmartBoardTables(db)) return now;
+  const prior = db.prepare("SELECT board_created_at t FROM smart_boards WHERE workspace_id=? AND board_id=?").get(workspaceId, boardId)?.t;
+  return typeof prior === "string" && prior >= now ? afterIso(prior) : now;
+}
+const afterIso = (iso: string) => new Date(Date.parse(iso) + 1).toISOString();
+/** A smart-board revision instant: now, or 1 ms past the newest in the workspace. */
+function nextSmartAt(store: Store): string {
+  const now = nowIso(), last = (store.prepare("SELECT MAX(updated_at) t FROM smart_boards WHERE workspace_id=:workspace").get() as Row).t;
+  return typeof last === "string" && last >= now ? afterIso(last) : now;
+}
 
 /** Store-free check for Store's own guards (store.ts cannot import this module's Store-typed helpers). */
 export function isSmartBoardRow(db: DatabaseSync, workspaceId: string, boardId: string): boolean {
@@ -70,7 +90,7 @@ export function createSmartBoard(store: Store, input: Parameters<Store["createBo
     const board = store.createBoard(input), created = String((store.prepare("SELECT created_at FROM boards WHERE workspace_id=:workspace AND id=?").get(board.id) as Row).created_at);
     store.prepare("DELETE FROM smart_board_picks WHERE workspace_id=:workspace AND board_id=?").run(board.id);
     store.prepare("INSERT INTO smart_boards (workspace_id, board_id, board_created_at, rule_json, vector, vector_key, updated_at) VALUES (:workspace, ?, ?, ?, NULL, NULL, ?) ON CONFLICT(workspace_id, board_id) DO UPDATE SET board_created_at=excluded.board_created_at, rule_json=excluded.rule_json, vector=NULL, vector_key=NULL, updated_at=excluded.updated_at")
-      .run(board.id, created, ruleJson, nowIso());
+      .run(board.id, created, ruleJson, nextSmartAt(store));
     return board;
   });
 }
@@ -79,7 +99,7 @@ export function createSmartBoard(store: Store, input: Parameters<Store["createBo
 export function updateSmartRule(store: Store, boardId: string, ruleJson: string, keepVector: boolean): SmartBoardRecord | null {
   return store.transaction(() => {
     if (!readSmartBoard(store, boardId)) return null;
-    const now = nowIso();
+    const now = nextSmartAt(store);
     store.prepare(`UPDATE smart_boards SET rule_json=?, updated_at=?${keepVector ? "" : ", vector=NULL, vector_key=NULL"} WHERE workspace_id=:workspace AND board_id=?`).run(ruleJson, now, boardId);
     store.prepare("UPDATE boards SET updated_at=? WHERE workspace_id=:workspace AND id=?").run(now, boardId);
     return readSmartBoard(store, boardId);
@@ -110,21 +130,22 @@ export function setSmartPick(store: Store, boardId: string, itemId: string, mode
       store.prepare("INSERT INTO smart_board_picks (workspace_id, board_id, item_id, mode, at, seq) VALUES (:workspace, ?, ?, ?, ?, ?) ON CONFLICT(workspace_id, board_id, item_id) DO UPDATE SET mode=excluded.mode, at=excluded.at, seq=excluded.seq")
         .run(boardId, itemId, mode, nowIso(), seq);
     }
-    store.prepare("UPDATE smart_boards SET updated_at=? WHERE workspace_id=:workspace AND board_id=?").run(nowIso(), boardId);
+    store.prepare("UPDATE smart_boards SET updated_at=? WHERE workspace_id=:workspace AND board_id=?").run(nextSmartAt(store), boardId);
     return true;
   });
 }
 
 /**
- * What a smart board's contents depend on in this store, beyond the insights revision: items, rules and picks. Cheap
- * enough to read on every listing; a read cache keys on it.
+ * What a smart board's contents depend on in this store, beyond the insights revision: items, rules, picks (each edit
+ * moves the monotonic `updated_at`), saves left on smart boards, and boards. Cheap enough to read on every listing; a
+ * read cache keys on it.
  */
 export function smartInputsStamp(store: Store): string {
   const items = store.prepare("SELECT count(*) n, COALESCE(MAX(updated_at), '') u, COALESCE(SUM(length(json)), 0) l FROM items WHERE workspace_id=:workspace").get() as Row;
   const base = `${items.n}|${items.u}|${items.l}`;
   if (!smartBoardsReady(store)) return base;
-  const rules = store.prepare("SELECT COALESCE(group_concat(board_id || ':' || board_created_at || ':' || updated_at || ':' || length(rule_json) || ':' || (vector IS NULL), ','), '') r FROM smart_boards WHERE workspace_id=:workspace").get() as Row;
-  const picks = store.prepare("SELECT count(*) n, COALESCE(SUM(seq), 0) s FROM smart_board_picks WHERE workspace_id=:workspace").get() as Row;
-  const boards = store.prepare("SELECT count(*) n, COALESCE(MAX(created_at), '') u FROM boards WHERE workspace_id=:workspace").get() as Row;
-  return `${base}|${rules.r}|${picks.n}|${picks.s}|${boards.n}|${boards.u}`;
+  const rules = store.prepare("SELECT COALESCE(group_concat(board_id || ':' || board_created_at || ':' || updated_at || ':' || (vector IS NULL) || ':' || COALESCE(vector_key, ''), ','), '') r FROM smart_boards WHERE workspace_id=:workspace").get() as Row;
+  const stray = store.prepare("SELECT COALESCE(group_concat(s.id || ':' || s.ord, ','), '') r FROM saves s JOIN smart_boards sb ON sb.workspace_id=s.workspace_id AND sb.board_id=s.board_id WHERE s.workspace_id=:workspace").get() as Row;
+  const boards = store.prepare("SELECT count(*) n, COALESCE(MAX(created_at), '') c, COALESCE(MAX(updated_at), '') u FROM boards WHERE workspace_id=:workspace").get() as Row;
+  return `${base}|${rules.r}|${stray.r}|${boards.n}|${boards.c}|${boards.u}`;
 }

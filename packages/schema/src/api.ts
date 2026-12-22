@@ -125,9 +125,13 @@ export const InboxDismissInputSchema = z.strictObject({ itemIds: z.array(itemId)
 
 // ---- board deletion (F9) ----
 
+/** The `digest` a preview answered: what the delete is confirmed against. Required unless `preview` is true. */
+export const BoardDeletionDigestSchema = z.string().regex(/^[0-9a-f]{64}$/);
 export const DeleteBoardsInputSchema = z.strictObject({
   boardIds: z.array(itemId).min(1).max(500).refine((ids) => new Set(ids).size === ids.length, { message: "board ids must be unique" }),
   preview: z.boolean().optional(),
-});
-export const BoardDeletionImpactSchema = z.object({ boardIds: z.array(z.string()), subBoards: nnInt, removedSaves: nnInt, keptItems: nnInt });
+  digest: BoardDeletionDigestSchema.optional(),
+}).refine((v) => v.preview === true || v.digest !== undefined, { message: "preview first, then delete with its digest", path: ["digest"] });
+/** What a board deletion removes. `digest` names exactly these boards and saves; a delete confirmed against it refuses once they change. */
+export const BoardDeletionImpactSchema = z.object({ boardIds: z.array(z.string()), subBoards: nnInt, removedSaves: nnInt, keptItems: nnInt, digest: BoardDeletionDigestSchema });
 export const UndoBoardDeletionInputSchema = z.strictObject({ undoId: z.string().regex(/^bd_[0-9a-f]{32}$/) });

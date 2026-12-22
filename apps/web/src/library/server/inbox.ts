@@ -1,4 +1,4 @@
-import { listUnfiledItemIds, readSmartBoards, type Store } from "@stash/data";
+import { inboxAfter, listUnfiledItems, readSmartBoards, type InboxKey, type Store } from "@stash/data";
 import { INBOX_SUGGESTIONS_MAX, PAGE_SIZE_DEFAULT, type InboxPage, type ItemSummary } from "@stash/schema";
 import { paletteSimilarity } from "@/insights-server/vision";
 import { canonical, fold } from "./filters";
@@ -92,17 +92,29 @@ function baselineOf(store: Store, view: InsightView): Baseline {
   return rows;
 }
 
-export function inboxPage(store: Store, query: { cursor?: string; limit?: number; dismissed?: "1" }): InboxPage {
-  const view = insightView(store), ids = listUnfiledItemIds(store, { dismissed: query.dismissed === "1" });
-  const offset = query.cursor ? Math.max(0, Number.parseInt(query.cursor, 10) || 0) : 0, limit = query.limit ?? PAGE_SIZE_DEFAULT;
-  const pageIds = ids.slice(offset, offset + limit), profiles = pageIds.length ? boardProfiles(store, view) : [];
-  const baseline = profiles.length ? baselineOf(store, view) : [];
-  const entries = pageIds.flatMap((id) => {
+/**
+ * The inbox cursor names the last entry a page showed (its added time and row), not an offset: dismissing or filing
+ * entries already seen never makes the next page skip one, and entries added since never repeat one.
+ */
+export const inboxCursor = (k: InboxKey): string => `${k.createdAt}~${k.rowid}`;
+export function parseInboxCursor(cursor: string): InboxKey | null {
+  const m = /^([^~]{1,40})~(\d{1,15})$/.exec(cursor);
+  return m ? { createdAt: m[1]!, rowid: Number(m[2]) } : null;
+}
+
+/** Null when `cursor` is not one this endpoint gave out. */
+export function inboxPage(store: Store, query: { cursor?: string; limit?: number; dismissed?: "1" }): InboxPage | null {
+  const after = query.cursor === undefined ? null : parseInboxCursor(query.cursor);
+  if (query.cursor !== undefined && !after) return null;
+  const view = insightView(store), all = listUnfiledItems(store, { dismissed: query.dismissed === "1" }), limit = query.limit ?? PAGE_SIZE_DEFAULT;
+  const rest = after ? all.filter((k) => inboxAfter(k, after)) : all, page = rest.slice(0, limit);
+  const profiles = page.length ? boardProfiles(store, view) : [], baseline = profiles.length ? baselineOf(store, view) : [];
+  const entries = page.flatMap(({ id }) => {
     const found = findSummary(id, store);
     if (!found) return [];
     const item = view.enrich(canonical(found));
     return [{ item, suggestions: query.dismissed === "1" ? [] : suggestBoards(item, profiles, baseline, view) }];
   });
-  const dismissed = query.dismissed === "1" ? ids.length : listUnfiledItemIds(store, { dismissed: true }).length;
-  return { entries, pageInfo: { nextCursor: offset + limit < ids.length ? String(offset + limit) : null, total: ids.length }, dismissed };
+  const dismissed = query.dismissed === "1" ? all.length : listUnfiledItems(store, { dismissed: true }).length;
+  return { entries, pageInfo: { nextCursor: rest.length > limit ? inboxCursor(page[page.length - 1]!) : null, total: all.length }, dismissed };
 }

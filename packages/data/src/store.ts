@@ -10,8 +10,8 @@ import { CANVAS_PHASE_VERSION, CANVAS_UPDATE_SCHEMA, SYNC_GRANT_SCHEMA, requireR
 import { WORKSPACE_SCHEMA, MEDIA_SCHEMA, STORE_PHASE_VERSION, TABLES_PHASE_VERSION, TENANT_TABLES } from "./workspace-schema";
 import { applyGenerationFollowSchema } from "./generation-follow";
 import { applyGenerationApprovalSchema, hasGenerationApprovalSchema } from "./generation-approval";
-import { applyItemInsightsSchema, hasItemInsightsSchema, markFieldsCleared, unmarkFields } from "./item-insights";
-import { assertNotSmart } from "./smart-boards";
+import { applyItemInsightsSchema, hasItemInsightsSchema, itemInsightsState, markFieldsCleared, unmarkFields } from "./item-insights";
+import { assertNotSmart, freshBoardCreatedAt } from "./smart-boards";
 import { ASSISTANT_SCHEMA } from "./assistant";
 import { ensureAgentFirstTables } from "./agent-first-schema";
 import { neighborIndex, nowIso, strictWorkspace, uid } from "./util";
@@ -257,6 +257,9 @@ export function openIdentityStore(path: string): IdentityStore {
     if (fresh && !memory) chmodSync(path, 0o600);
     requireMarkers(db);
     requireRunAuthorityShape(db);
+    // Some insight objects without the rest (or without the receipt) would make smart boards look like ordinary,
+    // writable boards: refuse before anything is served or the worker starts. "none" is a release before insights.
+    if (itemInsightsState(db) === "partial") throw new Error("partially migrated stash.db (item insights); run tools/workspaces/migrate.mjs --apply before starting");
     for (const [table, actor] of Object.entries(TENANT_TABLES)) {
       const cols = db.prepare(`PRAGMA table_info("${table}")`).all();
       if (!["workspace_id", actor].every((name) => cols.some((c) => c.name === name && c.notnull === 1)))
@@ -404,7 +407,7 @@ export class Store {
   createBoard(input: { id?: string; title: string; description?: string | null; parentId?: string | null; isPrivate?: boolean; cover?: string | null; ord?: number }): Board {
     this.ensureAgentFirstTables();
     if (input.parentId && !this.getBoard(input.parentId)) throw new StoreAccessError(404);
-    const id = input.id && !this.getBoard(input.id) ? input.id : uid("b"), now = nowIso();
+    const id = input.id && !this.getBoard(input.id) ? input.id : uid("b"), now = freshBoardCreatedAt(this.#db, this.scope.workspaceId, id, nowIso());
     const nextOrd = input.ord !== undefined && Number.isInteger(input.ord) && input.ord >= 0
       ? input.ord
       : Number((this.prepare("SELECT COALESCE(MAX(ord), -1) + 1 AS next_ord FROM boards WHERE workspace_id = :workspace").get() as { next_ord: number }).next_ord);
