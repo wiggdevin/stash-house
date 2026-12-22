@@ -57,7 +57,8 @@ it("validates query errors, board writability/cascade, search warnings/suggestio
 
   const sb = newBoard(), first = await save(sb), repeat = await save(sb), body = await first.json();
   expect([first.status, repeat.status, body.created]).toEqual([201, 200, true]);
-  expect(await repeat.json()).toEqual({ ...body, created: false });
+  expect(body.createdIds).toEqual([body.saves[0].id]);
+  expect(await repeat.json()).toEqual({ ...body, created: false, createdIds: [] });
   expect((await cut({ sourceUpdatedAt: "stale" })).status).toBe(409);
 });
 

@@ -516,18 +516,18 @@ export function stopChat(scope: AgentScope, frameRun?: FrameRun) {
   update(scope, (x) => ({ ...x, busy: false, turns: x.turns.map((t) => (t.role === "assistant" && t.status === "running" ? finishTurn(t, "stopped") : t)) }));
 }
 
-export interface SendTarget { frame?: FrameRun["frame"]; newFrameThread?: boolean; checkFrame?: () => string | null; accepted?: () => void; point?: { mark: NonNullable<ChatRequest["mark"]>; check: () => string | null; accepted: () => void }; autonomous?: boolean; conversationId: string | null; epoch: number; }
+export interface SendTarget { pictures?: import("./dock/Pictures").ChatPicture[]; frame?: FrameRun["frame"]; newFrameThread?: boolean; checkFrame?: () => string | null; accepted?: () => void; point?: { mark: NonNullable<ChatRequest["mark"]>; check: () => string | null; accepted: () => void }; autonomous?: boolean; conversationId: string | null; epoch: number; }
 export const sendTarget = (scope: AgentScope): SendTarget => ({ conversationId: getSession(scope).conversationId, epoch });
 interface SendResult { end: "ended" | "busy" | "gone" | "invalid"; notice?: string; completed?: boolean; refused?: boolean; withdraw: () => void; }
 
 export function startChat(scope: AgentScope, message: string, context: AgentContext, target?: SendTarget, pickedRefs?: number[]): Promise<SendResult> | null {
   const text = message.trim(), key = scopeKey(scope), s = getSession(scope), frame = target?.frame, live = s.frames.filter((r) => r.live);
-  if (!text || sendBlocked(s)) return null;
+  if ((!text && !target?.pictures?.length) || sendBlocked(s)) return null;
   if (frame && (scope.type !== "canvas" || context.selectedNodeIds.length !== 1 || context.selectedNodeIds[0] !== frame.id)) return null;
   if (s.busy && (!frame || live.length !== 1 || !live[0]!.conversationId || live[0]!.frame.id === frame.id)) return null;
   if (target && (target.epoch !== epoch || target.conversationId !== s.conversationId)) return null;
-  const userTurn: UserTurn = { id: nextId(), role: "user", text, context }, reply = newAssistantTurn(nextId());
-  const req: ChatRequest = { scope, message: text, context, model: s.model, ...(s.conversationId && !target?.newFrameThread && !live.some((r) => r.conversationId === s.conversationId) ? { conversationId: s.conversationId } : {}), ...(frame && { parallel: true }), ...(target?.point && { mark: target.point.mark }), ...(target?.autonomous ? { autonomous: true } : {}), ...(s.conversationId && pickedRefs?.length ? { pickedRefs } : {}) };
+  const userTurn: UserTurn = { id: nextId(), role: "user", text, context, ...(target?.pictures?.length && { files: target.pictures.map(p => p.file) }) }, reply = newAssistantTurn(nextId());
+  const req: ChatRequest = { scope, message: text, context, ...(target?.pictures?.length && { attachments: target.pictures.map(p => p.id) }), model: s.model, ...(s.conversationId && !target?.newFrameThread && !live.some((r) => r.conversationId === s.conversationId) ? { conversationId: s.conversationId } : {}), ...(frame && { parallel: true }), ...(target?.point && { mark: target.point.mark }), ...(target?.autonomous ? { autonomous: true } : {}), ...(s.conversationId && pickedRefs?.length ? { pickedRefs } : {}) };
   if (target?.frame) return sendFrame(scope, req, target, userTurn, reply);
   const ctl = new AbortController(); controllers.set(key, ctl);
   update(scope, (x) => { const last = x.turns.at(-1), turns = !x.conversationId && last?.role === "assistant" && last.status === "stopped" ? x.turns.slice(0, -2) : x.turns; return { ...x, busy: true, thread: "ready", turns: [...turns, userTurn, reply] }; });
@@ -586,6 +586,7 @@ async function runChat(scope: AgentScope, req: ChatRequest, stale: boolean, was:
     const how = msg === null ? "stopped" : { error: msg }, refused = !ctl.signal.aborted;
     updateRunning(scope, reply.id, (t) => finishTurn(t, how));
     if (refused && err instanceof AgentHttpError) {
+      if (req.attachments && (err.status === 410 || err.status === 400)) return { ...result("invalid"), notice: err.status === 400 ? err.message : "Please check the pictures and send again.", refused };
       if (err.status === 400 && req.pickedRefs) return { ...result("invalid"), notice: err.message, refused };
       if (err.status === 409 && err.code === "busy") { update(scope, (x) => ({ ...x, thread: was, stale: !!req.conversationId, unsent: [...x.unsent, { conversationId: thread, user: userTurn, reply: finishTurn(reply, how) }] })); return { ...result("busy"), refused }; }
       if (err.status === 404 && err.code === "not_found" && req.conversationId) { update(scope, (x) => ({ ...x, ...forgetThread(scope, req.conversationId!, storageKey, [userTurn.id, reply.id])(x) })); return { ...result("gone"), refused }; }

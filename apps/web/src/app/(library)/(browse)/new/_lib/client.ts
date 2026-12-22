@@ -47,7 +47,8 @@ function grabFrame(src: string): Promise<{ width: number | null; height: number 
 }
 
 async function errorOf(res: Response): Promise<string> {
-  const body = (await res.json().catch(() => null)) as { error?: string; detail?: unknown } | null;
+  const body = (await res.json().catch(() => null)) as { error?: string; detail?: unknown; code?: string } | null;
+  if (res.status === 409 && body?.code === "smart_board") return "Nothing was saved. Choose a regular board or save to the library.";
   if (Array.isArray(body?.detail)) return (body.detail as { path?: unknown[]; message?: string }[]).map((i) => `${(i.path ?? []).join(".")}: ${i.message}`).join("; ");
   return body?.error ?? `${res.status} ${res.statusText}`;
 }

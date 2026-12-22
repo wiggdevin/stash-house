@@ -2,6 +2,7 @@ import { resolve } from "node:path";
 import { notFound } from "next/navigation";
 import { readAuthConfig } from "@/lib/auth/config";
 import Link from "@/lib/auth/scoped-link";
+import { Activity } from "./Activity";
 import { ConnectAssistant } from "./ConnectAssistant";
 
 export const dynamic = "force-dynamic";
@@ -28,6 +29,7 @@ export default async function ConnectAssistantPage({ searchParams }: { searchPar
         files or the canvas, and never delete items or boards they did not create.
       </p>
       <ConnectAssistant pair={pair} bin={bin} stable={stable} port={port} savesEnabled={process.env.STASH_ASSISTANT_SAVE_URL === "1"} />
+      <Activity />
     </main>
   );
 }

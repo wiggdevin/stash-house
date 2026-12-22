@@ -1,4 +1,5 @@
 "use client";
+import { Check } from "lucide-react";
 import { appPath } from "@stash/schema";
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -10,8 +11,8 @@ async function post(path: string, body: unknown): Promise<void> {
   if (!res.ok) throw new Error(((await res.json().catch(() => ({}))) as { error?: string }).error ?? "Request failed");
 }
 
-const button = "rounded-full bg-white px-4 py-2 text-sm font-medium text-black disabled:opacity-50";
-const quiet = "rounded-full border border-border px-4 py-2 text-sm hover:bg-gray-800 disabled:opacity-50";
+const button = "min-h-11 rounded-full bg-white px-4 py-2 text-sm font-medium text-black disabled:opacity-50";
+const quiet = "min-h-11 rounded-full border border-border px-4 py-2 text-sm hover:bg-gray-800 disabled:opacity-50";
 const hint = "text-sm text-muted-foreground";
 const panel = "space-y-3 rounded-xl border border-border p-4 sm:p-5";
 type SetupProps = { bin: string; stable: boolean; port: string };
@@ -64,6 +65,14 @@ function Setup({ bin, stable, port }: SetupProps) {
   );
 }
 
+function GrantBox({ id, checked, disabled, change }: { id: string; checked: boolean; disabled: boolean; change: (next: boolean) => void }) {
+  return <span className="relative grid size-5 shrink-0 place-items-center">
+    <input type="checkbox" className="size-5 appearance-none rounded border border-gray-400 bg-transparent checked:border-white checked:bg-white focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 forced-colors:appearance-auto"
+      data-testid={id} checked={checked} disabled={disabled} onChange={e => change(e.target.checked)} />
+    {checked && <Check aria-hidden className="pointer-events-none absolute size-4 text-black forced-colors:hidden" strokeWidth={3} />}
+  </span>;
+}
+
 type Grants = { saves: boolean; previews: boolean; boards: boolean };
 function RequestCard({ request, savesEnabled, busy, decide }: {
   request: Pending; savesEnabled: boolean; busy: boolean; decide: (approve: boolean, grants: Grants) => void;
@@ -75,21 +84,18 @@ function RequestCard({ request, savesEnabled, busy, decide }: {
     <article className={panel} data-testid="pair-request" aria-label={request.clientName}>
       <p className="font-medium [overflow-wrap:anywhere]">{request.clientName}</p>
       <p className="font-mono text-3xl tracking-widest" data-testid="user-code">{request.userCode}</p>
-      <label className="flex items-center gap-2 text-sm">
-        <input type="checkbox" className="size-4 shrink-0 accent-white" data-testid="allow-previews"
-          disabled={busy} checked={previews} onChange={(e) => setPreviews(e.target.checked)} />
+      <label className="flex min-h-11 items-center gap-2 text-sm">
+        <GrantBox id="allow-previews" disabled={busy} checked={previews} change={setPreviews} />
         Allow this assistant to see image previews
       </label>
       {previews && <p className={hint}>Previews are small, downscaled copies. Your original files never leave Stash House.</p>}
-      <label className="flex items-center gap-2 text-sm">
-        <input type="checkbox" className="size-4 shrink-0 accent-white" data-testid="allow-boards"
-          disabled={busy} checked={boards} onChange={(e) => setBoards(e.target.checked)} />
+      <label className="flex min-h-11 items-center gap-2 text-sm">
+        <GrantBox id="allow-boards" disabled={busy} checked={boards} change={setBoards} />
         Allow this assistant to create boards
       </label>
       {boards && <p className={hint}>It can delete only boards it created itself.</p>}
-      <label className="flex items-center gap-2 text-sm">
-        <input type="checkbox" className="size-4 shrink-0 accent-white" data-testid="allow-saves"
-          disabled={!savesEnabled || busy} checked={savesEnabled && checked} onChange={(e) => setChecked(e.target.checked)} />
+      <label className="flex min-h-11 items-center gap-2 text-sm has-disabled:cursor-not-allowed has-disabled:text-muted-foreground has-disabled:opacity-60">
+        <GrantBox id="allow-saves" disabled={!savesEnabled || busy} checked={savesEnabled && checked} change={setChecked} />
         Allow this assistant to save images from web addresses to my boards
       </label>
       {!savesEnabled && <p className={hint}>Saving by web address is switched off on this server.</p>}

@@ -1,5 +1,6 @@
 "use client";
-import { appPath, MADE_BOARD_ID, PICKED_REFS_MAX, type Board } from "@stash/schema";
+import { acceptsSaves } from "@/library/types";
+import { appPath, PICKED_REFS_MAX, type Board } from "@stash/schema";
 import { useQuery } from "@tanstack/react-query";
 import { Check, Loader2 } from "lucide-react";
 import { useEffect, useReducer, useRef, useState } from "react";
@@ -15,7 +16,7 @@ function BoardList({ workspace, choose, close }: { workspace: string; choose: (b
     queryKey: [...keys.boards(), workspace],
     queryFn: ({ signal }) => workspace === appPath("/") ? api.boards(signal) : [],
   });
-  const boards = query.data?.filter((b) => b.origin === "user" && b.id !== MADE_BOARD_ID);
+  const boards = query.data?.filter(acceptsSaves);
   const root = useRef<HTMLDivElement>(null);
   useEffect(() => { root.current?.focus(); }, []);
   return (
