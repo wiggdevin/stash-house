@@ -4,7 +4,7 @@
 // to nothing at a shape frame; size clips that would crowd out a plain clip; the public rigid-pose paths; a tiny joint
 // turned at rest; and a profile checked before sizes played.
 import { describe, expect, it } from "vitest";
-import { inspectGlb, posedBounds } from "../src/glb/index.ts";
+import { inspectGlb, posedBounds, scaleFloor } from "../src/glb/index.ts";
 import { expectedReadback, FLOOR_REACH_OF_HEIGHT, MIN_JOINT_SCALE, planExport, readbackQuery, verifyReadback, type ExportPlan } from "../src/export/index.ts";
 import { evaluate, EVAL_PROFILE, skeletonOf, timelineOf } from "../src/evaluate.ts";
 import * as api from "../src/index.ts";
@@ -280,6 +280,33 @@ describe("audit: the floor charges only what it adds", () => {
     // Held high above its joint, the same dip is a 0.000001 sliver times 1.4 units; the whole floor would be 1.75 times
     // the allowance, so this one fails if the floor is charged in full, however wide the allowance is set.
     exports(makeHighBoxGlb(), "dip");
+  });
+
+  it("D. never charges less than the floor really moves a part: sizes at 0.9 of the floor, on the bone's own units, under a pivot, an armature in centimetres or scaled 100", () => {
+    const PIVOTED: SkJoint[] = LAMP.map((j) => (j.name === "bulb" ? { ...j, via: { name: "pivot", pos: [0, 0.7, 0] } } : j));
+    const NEAR = 0.9 * MIN_JOINT_SCALE;
+    const dip = (node: string): SkClip => ({ name: "near", channels: [{ node, path: "scale", times: [0, 0.5, 1], values: [1, 1, 1, NEAR, NEAR, NEAR, 1, 1, 1] }] });
+    const cases: [string, Uint8Array][] = [
+      ["bulb", makeLampGlb([dip("bulb")])],
+      ["bulb under a pivot scaled 0.01", makeLampGlb([dip("bulb")], { viaScale: { pivot: [0.01, 0.01, 0.01] }, exactBind: true }, PIVOTED)],
+      ["base under an armature scaled 0.01", makeLampGlb([dip("base")], { armature: { scale: 0.01 }, exactBind: true })],
+      ["bulb under an armature scaled 100", makeLampGlb([dip("bulb")], { armature: { scale: 100 }, exactBind: true })],
+      ["stalk", makeLampGlb([dip("stalk")])],
+    ];
+    for (const [what, bytes] of cases) {
+      const s = staged(bytes, "near"), plan = okPlan(planExport(s.input, s.bytes));
+      // The sizes the plan floors on, as planExport works them out (the most and least of each joint over the show).
+      const frames = plan.baked.members["a"]!.jointLocal!, rig = skeletonOf(s.input, "a")!;
+      const sizes = rig.joints.map((r, j) => {
+        if (!frames.some((l) => l[j]!.size)) return null;
+        const all = frames.flatMap((l) => l[j]!.size ?? [r.scale]);
+        return { most: Math.max(r.scale, ...all), least: Math.min(r.scale, ...all) };
+      });
+      const reach = scaleFloor(bytes, MIN_JOINT_SCALE, rig.joints.map(() => 0), {}, sizes)!.reach, moved = keptMove(s.input, plan);
+      expect(moved, what).toBeGreaterThan(0);
+      // Equal for a box on its joint (the bound is exact there), up to the 1e-9 grid of the kept matrices.
+      expect(reach, what).toBeGreaterThanOrEqual(moved * (1 - 1e-6));
+    }
   });
 
   it("D. a whole figure that pops in from nothing, its root at its feet, plays and exports", () => {
