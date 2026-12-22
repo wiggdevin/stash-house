@@ -86,7 +86,10 @@ describe("POST /api/ext/image-queries", () => {
     expect(ledger.takeQuota(store().scope, credential.id, "imageQueries", route.EXT_IMAGE_QUERIES_PER_DAY, route.EXT_IMAGE_QUERIES_PER_DAY - 6)).toBe(true);
     const capped = await post(token, solidPng(8, 8));
     expect([capped.status, (await capped.json()).error]).toEqual([429, `limit reached: ${route.EXT_IMAGE_QUERIES_PER_DAY} image searches a day`]);
-    const refused = await post(pairing().token, new TextEncoder().encode("not an image"));
-    expect(refused.status).toBe(415);
+    const other = pairing(), kept = (await (await post(other.token, solidPng(9, 9))).json()).imageQueryId;
+    expect((await post(other.token, new TextEncoder().encode("not an image"))).status).toBe(415);
+    for (let i = 0; i < 3; i++) await post(other.token, solidPng(10 + i, 9));
+    // A refused image never costs a live one: the first query is still the fourth live image.
+    expect(media.readEphemeral(fixtureScope(), kept, "query").handle).toBe(kept);
   });
 });

@@ -43,12 +43,12 @@ const LIVE_KEY = Symbol.for("stash.ephemeral.live-queries");
 const liveQueries = (): Map<string, string[]> => ((globalThis as typeof globalThis & { [LIVE_KEY]?: Map<string, string[]> })[LIVE_KEY] ??= new Map());
 /**
  * Holds a query image for one connection (an assistant or the browser extension), keeping at most `cap` of its query
- * images alive: the oldest goes first, so one connection never fills the owner's own room for query images.
+ * images alive: the oldest goes once the new one is held (a refused image never costs a live one), so one connection never fills the owner's own room for query images.
  */
 export function holdQueryFor(scope: EphemeralScope, connectionId: string, bytes: Uint8Array, cap: number): EphemeralInfo {
-  const mine = liveQueries().get(connectionId) ?? [];
-  while (mine.length >= cap) removeEphemeral(scope, mine.shift(), "query");
-  const held = putEphemeral(scope, "query", bytes);
-  mine.push(held.handle); liveQueries().set(connectionId, mine);
+  const held = putEphemeral(scope, "query", bytes), mine = liveQueries().get(connectionId) ?? [];
+  mine.push(held.handle);
+  while (mine.length > cap) removeEphemeral(scope, mine.shift(), "query");
+  liveQueries().set(connectionId, mine);
   return held;
 }
