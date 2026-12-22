@@ -132,7 +132,7 @@ function claimHome(): string {
 }
 
 export function previewKey(src: PreviewSource, width: MediaPreviewWidth): string {
-  return createHash("sha256").update(JSON.stringify([PREVIEW_FORMAT_VERSION, src.root, src.workspaceId, src.path, src.size, Math.trunc(src.mtimeMs), Math.trunc(src.ctimeMs), src.ino, width, !!src.still])).digest("hex");
+  return createHash("sha256").update(JSON.stringify([PREVIEW_FORMAT_VERSION, src.root, src.workspaceId, src.path, src.size, src.mtimeMs, src.ctimeMs, src.ino, width, !!src.still])).digest("hex");
 }
 
 /**
@@ -170,9 +170,15 @@ export function sniffStill(b: Uint8Array): "jpeg" | "png" | "webp" | "avif" | "g
   return "other";
 }
 
-async function readBounded(path: string, size: number): Promise<Buffer> {
-  const fh = await open(path, "r");
+/** The file changed between the request's stat and this read: the request's idea of it is out of date. */
+class Changed extends Error {}
+
+/** Reads the file the request resolved, or throws Changed when the open handle is another file or another version. */
+async function readBounded(src: PreviewSource): Promise<Buffer> {
+  const fh = await open(src.path, "r");
   try {
+    const st = await fh.stat(), size = src.size;
+    if (!st.isFile() || st.size !== size || st.mtimeMs !== src.mtimeMs || st.ctimeMs !== src.ctimeMs || st.ino !== src.ino) throw new Changed();
     const buf = Buffer.allocUnsafe(size);
     let got = 0;
     while (got < size) { const { bytesRead } = await fh.read(buf, got, size - got, got); if (!bytesRead) break; got += bytesRead; }
@@ -195,7 +201,7 @@ async function convert(src: PreviewSource, width: MediaPreviewWidth, home: strin
   const out = join(/*turbopackIgnore: true*/ home, `${key}.webp`), skip = join(/*turbopackIgnore: true*/ home, `${key}.skip`);
   let webp: Buffer;
   try {
-    const input = await readBounded(src.path, src.size);
+    const input = await readBounded(src);
     const format = sniffStill(input);
     if (format === "animated" || format === "other") throw new Refused(format === "animated" ? "animated" : "not a still picture");
     if (format === "gif" && !src.still) throw new Refused("gif");
@@ -211,12 +217,15 @@ async function convert(src: PreviewSource, width: MediaPreviewWidth, home: strin
       .webp({ quality: 80, alphaQuality: 90, effort: 4, smartSubsample: true })
       .toBuffer();
   } catch (e) {
+    // Replaced while it waited: this request falls back, nothing is remembered, the next request sees the new file.
+    if (e instanceof Changed) return { kind: "original", transient: true, reason: "changed" };
     if (e instanceof Refused) { await writeOwn(home, key, skip, Buffer.from(e.message.slice(0, 200))); return { kind: "original", transient: false, reason: e.message }; }
     backOff(key);
     const msg = e instanceof Error ? e.message : "failed";
     return { kind: "original", transient: true, reason: /timeout/i.test(msg) ? "timeout" : "failed" };
   }
-  if (webp.length >= src.size) {
+  // A GIF still stands in for the animated GIF until its player starts, so it is kept even when it is not smaller.
+  if (webp.length >= src.size && !(src.still && src.mime === "image/gif")) {
     await writeOwn(home, key, skip, Buffer.from("larger"));
     return { kind: "original", transient: false, reason: "preview would be larger" };
   }

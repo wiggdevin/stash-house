@@ -10,6 +10,11 @@ const CACHE = "private, max-age=3600";
 const PINNED = "private, max-age=31536000, immutable";
 /** Errors and originals standing in for a preview for now: never kept, so the next visit can get the real answer. */
 const NO_STORE = "private, no-store";
+/** The caller has gone: nothing is opened for a response nobody reads (client closed request, as nginx logs it). */
+const gone = () => new Response(null, { status: 499, headers: { "cache-control": NO_STORE } });
+/** A strong validator for one exact original: full-precision times, so two writes in one millisecond differ. */
+export const originalEtag = (f: { size: number; mtimeMs: number; ctimeMs: number; ino: number }) =>
+  `"o${f.size.toString(36)}-${f.mtimeMs.toString(36)}-${f.ctimeMs.toString(36)}-${f.ino.toString(36)}"`;
 
 /** Which root a file comes from, for the preview cache key (a preview is reached only through its own original's checks). */
 export interface MediaOrigin {
@@ -46,9 +51,12 @@ const rangeStillValid = (req: Request, etag: string | null): boolean => {
 export async function serveMedia(root: string, segments: string[], req: Request, origin?: MediaOrigin): Promise<Response> {
   const denied = rejectForeignCaller(req);
   if (denied) return denied;
-  let file;
-  try { file = resolveMediaPath(root, segments.join("/")); }
-  catch (e) { return new Response(null, { status: e instanceof MediaPathError ? e.status : 500, headers: { "cache-control": NO_STORE } }); }
+  const resolve = () => {
+    try { return resolveMediaPath(root, segments.join("/")); }
+    catch (e) { return new Response(null, { status: e instanceof MediaPathError ? e.status : 500, headers: { "cache-control": NO_STORE } }); }
+  };
+  let file = resolve();
+  if (file instanceof Response) return file;
 
   const params = new URL(req.url).searchParams, widths = params.getAll("w"), stills = params.getAll("still");
   let transient = false;
@@ -68,22 +76,34 @@ export async function serveMedia(root: string, segments: string[], req: Request,
         if (body) { headers.set("content-length", String(body.length)); return new Response(new Uint8Array(body), { status: 200, headers }); }
         transient = true;
       } else transient = preview.transient;
+      // The original stands in. The wait may have been long: look again, so a file replaced meanwhile is sent whole.
+      if (req.signal.aborted) return gone();
+      file = resolve();
+      if (file instanceof Response) return file;
     }
   }
+  if (req.signal.aborted) return gone();
 
   // The original, with the same caching as without `?w=`. A stand-in for a preview that failed for now is not kept, so
   // the next visit can get the preview.
-  const etag = `"o${file.size.toString(36)}-${Math.trunc(file.mtimeMs).toString(36)}-${Math.trunc(file.ctimeMs).toString(36)}-${file.ino.toString(36)}"`;
+  const etag = originalEtag(file);
   const headers = new Headers({ "content-type": file.mime, "accept-ranges": "bytes", "cache-control": transient ? NO_STORE : CACHE, "x-content-type-options": "nosniff" });
   if (!transient) headers.set("etag", etag);
+  // Conditions before ranges (RFC 9110 13.2.2): a matching If-None-Match is a 304 whatever the Range says, and HEAD
+  // ignores Range.
+  if (!transient && notModified(req, etag)) return new Response(null, { status: 304, headers });
+  if (req.method === "HEAD") { headers.set("content-length", String(file.size)); return new Response(null, { status: 200, headers }); }
   const rangeHeader = req.headers.get("range");
-  if (!transient && !rangeHeader && notModified(req, etag)) return new Response(null, { status: 304, headers });
   const range = rangeStillValid(req, transient ? null : etag) ? parseRange(rangeHeader, file.size) : null;
   if (range === "invalid") { headers.set("cache-control", NO_STORE); headers.delete("etag"); headers.set("content-range", `bytes */${file.size}`); return new Response(null, { status: 416, headers }); }
   const { start, end } = range ?? { start: 0, end: file.size - 1 };
   headers.set("content-length", String(end - start + 1));
   if (range) headers.set("content-range", `bytes ${start}-${end}/${file.size}`);
   const status = range ? 206 : 200;
-  if (req.method === "HEAD" || file.size === 0) return new Response(null, { status, headers });
-  return new Response(Readable.toWeb(createReadStream(file.path, { start, end })) as ReadableStream, { status, headers });
+  if (file.size === 0) return new Response(null, { status, headers });
+  // Tied to the request: when the caller leaves before or while the body is read, the stream is destroyed and its
+  // descriptor closed (a response nobody pipes would otherwise hold it open). The abort error ends the web stream only.
+  const stream = createReadStream(file.path, { start, end, signal: req.signal });
+  stream.on("error", () => {});
+  return new Response(Readable.toWeb(stream) as ReadableStream, { status, headers });
 }
