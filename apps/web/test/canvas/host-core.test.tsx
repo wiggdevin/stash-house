@@ -371,6 +371,11 @@ describe("viewport/cull/pinch/marquee maths and fileIn flight", () => {
     const out = await Promise.all(Array.from({ length: 6 }, () => fileIn({ from: new DOMRect(20, 20, 80, 80), node: makeEl(), reduced: false })));
     expect([out.filter((r) => r === "flew").length, out.filter((r) => r === "faded").length, fileInCount()]).toEqual([FILE_IN_MAX, 2, 0]);
 
+    const gone = makeEl(), flight = fileIn({ from: new DOMRect(20, 20, 80, 80), node: gone, reduced: false });
+    await vi.waitFor(() => expect(fileInCount()).toBe(1));
+    gone.remove();
+    expect([await flight, gone.style.opacity, fileInCount()]).toEqual(["none", "", 0]);
+
     const s = summaryFromItem(FIXTURES.image), doc = createCanvasDoc();
     ops.placeItem(doc, { itemId: s.id, itemKind: s.kind, x: 0, y: 0, cache: cacheFromSummary(s) }, LOCAL);
     const card = document.createElement("div"); card.dataset.testid = "agent-result-card"; card.dataset.itemId = s.id;

@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ollamaBase } from "@/insights-server/env";
-import { CAPTION_LIMITS, captionImage, documentText, embedTexts, ModelOutputError, ModelUnavailableError, modelState, queryText, setOllamaTransport, validateCaption } from "@/insights-server/ollama";
+import { CAPTION_LIMITS, CAPTIONS_PER_LOAD, captionImage, documentText, embedTexts, ModelOutputError, ModelUnavailableError, modelState, queryText, setOllamaTransport, validateCaption } from "@/insights-server/ollama";
 
 afterEach(() => { setOllamaTransport(null); vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 
@@ -28,6 +28,31 @@ describe("ollama client", () => {
     expect(c.tags.length).toBe(CAPTION_LIMITS.tags);
     expect(() => validateCaption("not json")).toThrow(ModelOutputError);
     expect(() => validateCaption({ title: "", caption: "x", tags: [] })).toThrow(ModelOutputError);
+  });
+
+  it("has the model unloaded with every so many pictures, so its memory does not keep growing", async () => {
+    const keep: unknown[] = [];
+    setOllamaTransport(async (req) => { keep.push(req.body.keep_alive); return { message: { content: JSON.stringify({ title: "A", caption: "B", tags: [] }) } }; });
+    for (let i = 0; i < CAPTIONS_PER_LOAD * 2 + 1; i++) await captionImage(new Uint8Array([1]));
+    expect(keep.flatMap((k, i) => (k === 0 ? [i + 1] : []))).toEqual([CAPTIONS_PER_LOAD, CAPTIONS_PER_LOAD * 2]);
+    expect(new Set(keep)).toEqual(new Set(["5m", 0]));
+  });
+
+  it("asks again when the unloading request fails, or another picture was running beside it", async () => {
+    const keep: unknown[] = [], reply = { message: { content: JSON.stringify({ title: "A", caption: "B", tags: [] }) } }, one = () => captionImage(new Uint8Array([1]));
+    let next: () => Promise<unknown> = async () => reply;
+    setOllamaTransport((req) => { keep.push(req.body.keep_alive); return next(); });
+    for (let i = 1; i < CAPTIONS_PER_LOAD; i++) await one();
+    next = async () => { throw new Error("lost"); };
+    await expect(one()).rejects.toBeInstanceOf(ModelUnavailableError);
+    const ends: Array<() => void> = [];
+    next = () => new Promise((end) => ends.push(() => end(reply)));
+    const first = one(), second = one();
+    ends[0]!(); await first;
+    ends[1]!(); await second;
+    next = async () => reply;
+    await one();
+    expect(keep.slice(CAPTIONS_PER_LOAD - 1)).toEqual([0, 0, 0, "5m"]);
   });
 
   it("sends the pinned request shape and aborts on the caller's signal", async () => {
