@@ -11,6 +11,7 @@ import { WORKSPACE_SCHEMA, MEDIA_SCHEMA, STORE_PHASE_VERSION, TABLES_PHASE_VERSI
 import { applyGenerationFollowSchema } from "./generation-follow";
 import { applyGenerationApprovalSchema, hasGenerationApprovalSchema } from "./generation-approval";
 import { applyItemInsightsSchema, hasItemInsightsSchema, markFieldsCleared, unmarkFields } from "./item-insights";
+import { assertNotSmart } from "./smart-boards";
 import { ASSISTANT_SCHEMA } from "./assistant";
 import { ensureAgentFirstTables } from "./agent-first-schema";
 import { neighborIndex, nowIso, strictWorkspace, uid } from "./util";
@@ -418,6 +419,7 @@ export class Store {
     this.transaction(() => {
       for (const id of itemIds) this.assertItemReference(id);
       if (!this.getBoard(boardId)) throw new Error(`unknown user board ${boardId}`);
+      assertNotSmart(this.#db, this.scope.workspaceId, boardId, "save");
       this.ensureAgentFirstTables(); // row triggers: each new save is its own row instance (row-instances.ts)
       let prev = (this.prepare("SELECT ord FROM saves WHERE workspace_id = :workspace AND board_id = ? ORDER BY ord DESC LIMIT 1").get(boardId) as { ord: string } | undefined)?.ord ?? null;
       const now = nowIso(), insert = this.prepare("INSERT INTO saves (workspace_id, created_by, id, board_id, item_id, part, ord, note, saved_at) VALUES (:workspace, :actor, ?,?,?,?,?,NULL,?) ON CONFLICT DO NOTHING");
@@ -510,6 +512,7 @@ export class Store {
   moveSave(saveId: string, before: string | null, after: string | null): string {
     const save = this.getSave(saveId);
     if (!save) throw new MoveSaveError(`unknown save ${saveId}`);
+    assertNotSmart(this.#db, this.scope.workspaceId, save.boardId, "reorder");
     let rest = this.listSaves(save.boardId).filter((s) => s.id !== saveId);
     const at = neighborIndex(rest.map((s) => s.id), saveId, before, after, {
       allowBothNull: false, selfMsg: "a save cannot be its own neighbour", missingMsg: (id) => `neighbour ${id} is not on the same board`,

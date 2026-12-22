@@ -15,7 +15,7 @@ import {
 import { fixtureStore, type FixtureStore } from "./fixture-store";
 
 const repo = fileURLToPath(new URL("../../../", import.meta.url));
-const DROP = "DROP TRIGGER items_insights_cleanup; DROP TABLE item_insights; DROP TABLE item_field_marks; DROP TABLE item_insights_revision;";
+const DROP = "DROP TRIGGER items_insights_cleanup; DROP TABLE item_insights; DROP TABLE item_field_marks; DROP TABLE item_insights_revision; DROP TABLE smart_boards; DROP TABLE smart_board_picks; DROP TABLE inbox_dismissals; DROP TABLE board_deletions;";
 const userItem = (s: FixtureStore, title: string) => s.putItem(buildUserItem(CreateItemInputSchema.parse({ ...CREATE_INPUTS.link, title })));
 const PIXELS = { width: 4, height: 3, palette: [{ hex: "e8552a", weight: 1 }], descriptor: [0.1, 0.2], dhash: "0".repeat(16) };
 

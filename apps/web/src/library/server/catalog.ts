@@ -1,4 +1,4 @@
-import { MakeStore, getBoardPrefs, getLibrary, type Library, listFavoriteIds, pillBySlug, seededShuffle, type Store } from "@stash/data";
+import { MakeStore, getBoardPrefs, getLibrary, type Library, listFavoriteIds, pillBySlug, readSmartBoards, seededShuffle, type Store } from "@stash/data";
 import { ITEM_KINDS, MADE_BOARD_ID, PAGE_SIZE_DEFAULT, REFERENCE_TYPES, mediaUrl, type Board, type FacetsResponse, type ItemSummary, type ListItemsQuery, type MediaRef, type ReferenceType, type Save, type SavedFilter, type StashItem } from "@stash/schema";
 import { bucketOf, type ColorBucket } from "../color-filter";
 import type { BoardCard } from "../types";
@@ -7,6 +7,7 @@ import { BUCKET_SWATCH, canonical, fold, haystack, passes, resolveFilter, usesMa
 import { likeness, LOOK_MIN, queryVector, rankByImage, rankNearColor, semanticMatches, SUBJECT_MIN } from "./insight-search";
 import { insightRows, insightView, type InsightView } from "./insights";
 import { countTags, features, rankSimilar, type ExtraSignal, type Features } from "./similar";
+import { allSmartContents, smartContents, type SmartDeps } from "./smart-boards";
 
 const PLAYABLE_KINDS = new Set(["video", "gif", "motion"]);
 const MADE_ROWS_MAX = 100_000;
@@ -43,10 +44,34 @@ export const findItem = (id: string, store: Store): StashItem | null => getLibra
 export const itemExists = (id: string, store: Store): boolean => getLibrary().summary(id) !== null || store.getItem(id) !== null;
 export const pillFilter = (tab: string | undefined, store: Store): SavedFilter | null => (!tab || tab === "all" ? null : (pillBySlug(store, tab)?.filter ?? null));
 export const libraryGenerated = (): string | null => getLibrary().generated || null;
-export const childBoards = (id: string, store: Store): Board[] => store.listBoards().filter((b) => b.parentId === id);
+export const childBoards = (id: string, store: Store): Board[] => userBoards(store).filter((b) => b.parentId === id);
 export const findSave = (saveId: string, store: Store): Save | null => store.getSave(saveId);
-export const allBoards = (store: Store): Board[] => [madeBoard(store), ...getLibrary().boards(), ...store.listBoards()];
-export const findBoard = (id: string, store: Store): Board | null => (id === MADE_BOARD_ID ? madeBoard(store) : (getLibrary().board(id) ?? store.getBoard(id)));
+export const allBoards = (store: Store): Board[] => [madeBoard(store), ...getLibrary().boards(), ...userBoards(store)];
+export const findBoard = (id: string, store: Store): Board | null => {
+  if (id === MADE_BOARD_ID) return madeBoard(store);
+  const b = getLibrary().board(id) ?? store.getBoard(id);
+  return b && b.origin === "user" ? asSmart(b, store) : b;
+};
+/** The workspace's boards with smart boards marked (`kind: "smart"`) and counted by their contents. */
+export function userBoards(store: Store): Board[] {
+  const smart = readSmartBoards(store), boards = store.listBoards();
+  if (smart.size === 0) return boards;
+  const deps = smartDeps(store);
+  return boards.map((b) => (smart.has(b.id) ? { ...b, kind: "smart" as const, itemCount: smartContents(store, b.id, deps)?.length ?? 0 } : b));
+}
+function asSmart(b: Board, store: Store): Board {
+  const rows = smartContents(store, b.id, smartDeps(store));
+  return rows ? { ...b, kind: "smart", itemCount: rows.length } : b;
+}
+/** What smart-board evaluation reads from the catalogue (smart-boards.ts). */
+export function smartDeps(store: Store, view = insightView(store)): SmartDeps {
+  let ctx: FilterContext | null = null;
+  return {
+    view, allRows: () => listAll({ limit: Number.MAX_SAFE_INTEGER }, store, view).items,
+    find: (id) => { const s = findSummary(id, store); return s ? view.enrich(s) : null; },
+    ctx: () => (ctx ??= filterContext(store, false)),
+  };
+}
 
 function matches(s: ItemSummary, q: ListItemsQuery): boolean {
   if (q.kind && s.kind !== q.kind) return false;
@@ -94,16 +119,19 @@ export function listItems(query: ListItemsQuery, store: Store, opts: ListOptions
   return query.favorite === "1" ? listFavorites(query, store) : listAll(query, store);
 }
 
-function filterContext(store: Store): FilterContext {
+function filterContext(store: Store, withSmart = true): FilterContext {
   let byItem: Map<string, string[]> | null = null;
   const lib = getLibrary();
+  // A smart board holds what its rule finds (not the saves that may sit on it); its rule never reads board filters.
+  const smart = withSmart ? readSmartBoards(store) : new Map();
   return {
     typesOf: (s) => (lib.summary(s.id) ? lib.referenceTypes(s.id) : s.referenceType ? [s.referenceType] : []),
     favorites: new Set(listFavoriteIds(store)),
     userBoardsOf: (itemId) => {
       if (!byItem) {
         byItem = new Map();
-        for (const r of store.saveBoardPairs()) (byItem.get(r.item_id) ?? (byItem.set(r.item_id, []), byItem.get(r.item_id)!)).push(r.board_id);
+        for (const r of store.saveBoardPairs()) if (!smart.has(r.board_id)) (byItem.get(r.item_id) ?? (byItem.set(r.item_id, []), byItem.get(r.item_id)!)).push(r.board_id);
+        if (smart.size) for (const [boardId, rows] of allSmartContents(store, smartDeps(store))) for (const s of rows) (byItem.get(s.id) ?? (byItem.set(s.id, []), byItem.get(s.id)!)).push(boardId);
       }
       return byItem.get(itemId) ?? [];
     },
@@ -185,6 +213,8 @@ function listFavorites(query: ListItemsQuery, store: Store): Page {
 }
 
 function listAll(query: ListItemsQuery, store: Store, view = insightView(store)): Page {
+  const smart = query.board ? smartContents(store, query.board, smartDeps(store, view)) : null;
+  if (smart) return slicePage(smart.filter((s) => matches(canonical(s), query)), query);
   const page = listCanonical(query, store);
   return { ...page, items: view.enrichAll(page.items) };
 }
@@ -273,7 +303,8 @@ export const madeBoard = (store: Store): Board => ({
 });
 
 export function boardCard(board: Board, store: Store): BoardCard {
-  const coverId = board.cover ?? (board.origin === "user"
+  const smart = board.origin === "user" && !board.cover ? smartContents(store, board.id, smartDeps(store)) : null;
+  const coverId = board.cover ?? (smart ? smart[0]?.id : board.origin === "user"
     ? store.listSaves(board.id)[0]?.itemId
     : board.id === MADE_BOARD_ID ? listMade({ board: MADE_BOARD_ID, limit: 1 }, store).items[0]?.id : getLibrary().list({ board: board.id, limit: 1 }).items[0]?.id) ?? null;
   const cover = coverId ? findSummary(coverId, store)?.cover : null;
@@ -282,7 +313,10 @@ export function boardCard(board: Board, store: Store): BoardCard {
 
 export function boardsForItem(item: StashItem, store: Store): BoardCard[] {
   const lib = getLibrary();
-  return [...store.boardsOfItem(item.id).map((id) => store.getBoard(id)), ...item.boards.map((id) => lib.board(id))].filter((b): b is Board => b !== null).map((b) => boardCard(b, store));
+  const smart = readSmartBoards(store), deps = smart.size ? smartDeps(store) : null;
+  const inSmart = deps ? [...allSmartContents(store, deps)].filter(([, rows]) => rows.some((s) => s.id === item.id)).map(([id]) => id) : [];
+  const ids = [...new Set([...store.boardsOfItem(item.id).filter((id) => !smart.has(id)), ...inSmart])];
+  return [...ids.map((id) => findBoard(id, store)), ...item.boards.map((id) => lib.board(id))].filter((b): b is Board => b !== null).map((b) => boardCard(b, store));
 }
 
 // Library features are rebuilt when the library or its insights change (`view.libraryStamp`); enriched tags and

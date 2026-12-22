@@ -39,6 +39,30 @@ const OBJECTS: Array<[type: "table" | "index" | "trigger", name: string, sql: st
   ["trigger", "items_insights_cleanup", `CREATE TRIGGER items_insights_cleanup AFTER DELETE ON items BEGIN
   DELETE FROM item_insights WHERE workspace_id = OLD.workspace_id AND item_id = OLD.id;
 END`],
+  // Smart boards (smart-boards.ts): an ordinary boards row plus its rule, bound to that row by its created_at so a
+  // board made again under the same id never inherits it. No trigger or key ties these to boards: a board delete that
+  // is undone puts back only board and save rows, and the rule, pins and excludes must still be here when it does.
+  ["table", "smart_boards", `CREATE TABLE smart_boards (
+  workspace_id TEXT NOT NULL, board_id TEXT NOT NULL, board_created_at TEXT NOT NULL,
+  rule_json TEXT NOT NULL, vector BLOB, vector_key TEXT, updated_at TEXT NOT NULL,
+  PRIMARY KEY (workspace_id, board_id)
+)`],
+  ["table", "smart_board_picks", `CREATE TABLE smart_board_picks (
+  workspace_id TEXT NOT NULL, board_id TEXT NOT NULL, item_id TEXT NOT NULL,
+  mode TEXT NOT NULL CHECK (mode IN ('pin','exclude')), at TEXT NOT NULL, seq INTEGER NOT NULL,
+  PRIMARY KEY (workspace_id, board_id, item_id)
+)`],
+  // Inbox (inbox.ts): items the owner hid from "On no board". Kept across an item delete so its undo brings it back hidden.
+  ["table", "inbox_dismissals", `CREATE TABLE inbox_dismissals (
+  workspace_id TEXT NOT NULL, item_id TEXT NOT NULL, dismissed_at TEXT NOT NULL,
+  PRIMARY KEY (workspace_id, item_id)
+)`],
+  // Owner board deletions (board-deletions.ts): the exact changes each one made, so its undo restores those rows.
+  ["table", "board_deletions", `CREATE TABLE board_deletions (
+  workspace_id TEXT NOT NULL, id TEXT NOT NULL, created_by TEXT NOT NULL,
+  changes_json TEXT NOT NULL, impact_json TEXT NOT NULL, created_at TEXT NOT NULL, undone_at TEXT,
+  PRIMARY KEY (workspace_id, id)
+)`],
 ];
 const DDL = OBJECTS.map(([, , sql]) => `${sql};`).join("\n");
 export const ITEM_INSIGHTS_DIGEST = createHash("sha256").update(DDL).digest("hex");

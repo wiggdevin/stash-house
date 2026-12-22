@@ -67,7 +67,7 @@ function makeLaunchctlMock(cfg: any, init: string[], hooks: { onBootstrap?: (pli
 }
 
 // The seed is a store from before the generation and insights phases: drop what a fresh store now creates.
-const INSIGHT_DROP = "DROP TRIGGER items_insights_cleanup; DROP TABLE item_insights; DROP TABLE item_field_marks; DROP TABLE item_insights_revision;";
+const INSIGHT_DROP = "DROP TRIGGER items_insights_cleanup; DROP TABLE item_insights; DROP TABLE item_field_marks; DROP TABLE item_insights_revision; DROP TABLE smart_boards; DROP TABLE smart_board_picks; DROP TABLE inbox_dismissals; DROP TABLE board_deletions;";
 
 beforeAll(() => {
   work = realpathSync(mkdtempSync(join(tmpdir(), "switch-small-"))); seed = join(work, "seed.db");

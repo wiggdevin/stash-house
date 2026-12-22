@@ -15,7 +15,8 @@ export const remoteRouteDecisions: Record<string, string> = {
     "google/callback": "!GET", "google/start": "!GET", "invitations/accept": "!POST", "invitations/revoke": "!POST",
     invitations: "!POST", logout: "!POST", "memberships/leave": "!POST", memberships: "!GET", "memberships/remove": "!POST",
   }),
-  ...prefix("/api/boards", { "/[id]/duplicate": "POST", "/[id]/merge": "POST", "/[id]/prefs": "GET PUT", "/[id]": "GET PATCH DELETE", "/reorder": "POST", "": "GET POST" }),
+  ...prefix("/api/boards", { "/[id]/duplicate": "POST", "/[id]/merge": "POST", "/[id]/prefs": "GET PUT", "/[id]": "GET PATCH DELETE", "/reorder": "POST", "": "GET POST",
+    "/smart": "POST", "/[id]/smart": "GET PATCH", "/[id]/smart/picks": "PUT", "/deletions": "POST", "/deletions/[id]/undo": "POST" }),
   ...prefix("/api/assistant/", {
     boards: "!GET", "items/[id]": "!GET", "me/revoke": "!POST", me: "!GET", "pair/cancel": "!POST", "pair/decide": "!POST",
     "pair/poll": "!POST", "pair/start": "!POST", saves: "!POST", search: "!GET", "tokens/[id]/revoke": "!POST", tokens: "!GET",
@@ -37,6 +38,7 @@ export const remoteRouteDecisions: Record<string, string> = {
   "/api/facets": "GET", "/api/favorites/[itemId]": "PUT DELETE", "/api/favorites": "GET", "/api/fonts": "GET",
   "/api/inspo/components": "!POST", "/api/inspo/direction": "POST",
   "/api/insights/status": "GET", "/api/search/semantic": "GET",
+  "/api/inbox": "GET", "/api/inbox/dismiss": "POST", "/api/inbox/undismiss": "POST",
   "/api/picks": "GET POST PATCH DELETE",
   "/api/pills/[id]": "PATCH DELETE", "/api/pills": "GET POST",
   "/api/saves/[id]": "GET PATCH", "/api/saves": "GET POST DELETE", "/api/saves/batch": "POST",

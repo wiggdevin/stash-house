@@ -91,6 +91,8 @@ export interface InsightView {
   enrichAll(rows: readonly ItemSummary[]): ItemSummary[];
   /** Changes whenever the shared library's insights change (caches of library-wide features key on it). */
   readonly libraryStamp: string;
+  /** Changes whenever this workspace's insights or marks change. */
+  readonly ownStamp: string;
 }
 
 const projected = new WeakMap<ItemSummary, { key: string; out: ItemSummary }>();
@@ -121,7 +123,7 @@ export function insightView(store: Store): InsightView {
       projected.set(s, { key, out });
       return out;
     };
-    return { of, enrich, enrichAll: (rows) => rows.map(enrich), libraryStamp: lib ? String(lib.gen) : "none" };
+    return { of, enrich, enrichAll: (rows) => rows.map(enrich), libraryStamp: lib ? String(lib.gen) : "none", ownStamp: own ? String(own.gen) : "none" };
   });
 }
 

@@ -1,4 +1,4 @@
-import { deleteBoardWithChange, isStoreAccessError, updateBoardWithChange } from "@stash/data";
+import { deleteBoardWithChange, deleteBoardsWithUndo, isStoreAccessError, updateBoardWithChange } from "@stash/data";
 import { UpdateBoardInputSchema } from "@stash/schema";
 import { readAuthConfig } from "@/lib/auth/config";
 import { apiRoute, badInput, jsonRoute, notFound, safeDecode, scopedOptions, storeOf } from "@/lib/api-kit";
@@ -51,7 +51,9 @@ export const DELETE = apiRoute(path, "DELETE", async (req, ctx: Ctx) => {
     const impact = { boardIds: orderedIds, removedSaves };
     if (preview) return { res: Response.json({ preview, impact }), change: null, title: parent.title };
     const deleted = { res: Response.json({ deleted: id, ...impact }), title: parent.title };
-    if (!agent) return store.deleteBoard(id) ? { ...deleted, change: null } : { res: notFound("unknown user board"), change: null, title: parent.title };
+    // The owner's delete keeps its exact changes server-side: `undoId` puts back these boards and saves (POST
+    // /api/boards/deletions/{undoId}/undo); null when the tree is too large to record.
+    if (!agent) { const done = deleteBoardsWithUndo(store, [id]); return { res: Response.json({ deleted: id, ...impact, undoId: done.undoId }), change: null, title: parent.title }; }
     // A run's delete records the boards and their saves exactly, so each save keeps its id on undo. A tree too large
     // to record that way (lane 1's row limit) is refused before anything is written (413 too-large): its undo could
     // not put the same saves back, and an earlier receipt's typed changes to them would then fail.

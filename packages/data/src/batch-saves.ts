@@ -1,5 +1,6 @@
 import { generateKeyBetween } from "fractional-indexing";
 import { MADE_BOARD_ID, type DeletePreviewResponse, type Save, type StashItem } from "@stash/schema";
+import { SMART_REFUSALS, readSmartBoard } from "./smart-boards";
 import { StoreAccessError, type Store } from "./store";
 import { nowIso, sha256, strictWorkspace, uid } from "./util";
 
@@ -28,6 +29,7 @@ export const copyOrMoveSaves = (store: Store, input: { boardId: string; saveIds:
   store.transaction(() => {
     if (input.destinationId === input.boardId) throw new BatchSavesError(400, "the destination is the source board");
     userBoard(store, input.destinationId);
+    if (readSmartBoard(store, input.destinationId)) throw new BatchSavesError(409, SMART_REFUSALS.save);
     const sources = selection(store, input.boardId, input.saveIds);
     if (input.move) assertOwnSaves(store, input.saveIds);
     const held = store.listSaves(input.destinationId), taken = new Set(held.map(slot)), now = nowIso();
