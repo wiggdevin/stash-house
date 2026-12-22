@@ -1,10 +1,11 @@
 "use client";
 import { appPath, unscopedPath } from "@stash/schema";
-import { Equal, LayoutGrid, Shapes, SquarePlus, X } from "lucide-react";
+import { Equal, Inbox, LayoutGrid, Shapes, SquarePlus, X } from "lucide-react";
 import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import Link from "@/lib/auth/scoped-link";
 import { cn } from "@/lib/cn";
+import { InboxCount } from "./Inbox";
 import { SearchBar } from "./SearchBar";
 import { useHotkey } from "./hotkeys";
 
@@ -21,6 +22,7 @@ export function Nav() {
     { href: "/boards", label: "Boards", Icon: LayoutGrid, on: pathname.startsWith("/boards") || pathname.startsWith("/b/") },
     { href: "/canvas", label: "Canvas", Icon: Shapes, on: pathname.startsWith("/canvas") },
     { href: "/new", label: "New item", Icon: SquarePlus, on: pathname === "/new" },
+    { href: "/inbox", label: "Inbox", Icon: Inbox, on: pathname === "/inbox" },
   ];
 
   return (
@@ -28,13 +30,14 @@ export function Nav() {
       <nav aria-label="Main" data-testid="nav-pill" className="flex h-16 w-full max-w-[920px] items-center gap-2 rounded-full bg-gray-900/90 pr-2 pl-5 backdrop-blur-[50px]">
         <Link href="/" data-testid="nav-home" aria-label="Stash House home (H)" className="shrink-0 text-xl font-semibold tracking-tight text-white min-[600px]:text-2xl">Stash<span className="max-sm:sr-only"> House</span></Link>
         <SearchBar />
+        <Link href="/inbox" className={cn(link(pathname === "/inbox"), "hidden sm:inline-flex")}>Inbox <InboxCount /></Link>
         <Link href="/boards" data-testid="nav-boards" aria-label="Boards (B)" className={cn(link(navItems[0]!.on), "hidden sm:inline-flex")}>Boards</Link>
         <Link href="/canvas" data-testid="nav-canvas" aria-label="Canvas" className={cn(link(false), "hidden sm:inline-flex")}><Shapes aria-hidden className="size-4 sm:hidden" /><span className="hidden sm:inline">Canvas</span></Link>
         <Link href="/new" data-testid="nav-new" aria-label="New item" className={cn(link(navItems[2]!.on), "hidden sm:inline-flex")}><SquarePlus aria-hidden className="size-4" /></Link>
         <div className="relative sm:hidden">
           <button type="button" data-testid="nav-menu" aria-label={menu ? "Close menu" : "Menu"} aria-haspopup="dialog" aria-expanded={menu} onClick={() => setMenu((v) => !v)} className="inline-flex size-12 items-center justify-center rounded-full text-white transition-colors duration-over hover:bg-white/5">{menu ? <X aria-hidden className="size-6" strokeWidth={1.5} /> : <Equal aria-hidden className="size-7" strokeWidth={1.5} />}</button>
           <Popover open={menu} onClose={closeMenu} label="Menu" testId="nav-menu-panel" className="mt-4 w-52 -mr-2">
-            {navItems.map(({ href, label, Icon, on }) => <Link key={href} href={href} data-testid={`nav-menu-${label.split(" ")[0]!.toLowerCase()}`} onClick={closeMenu} aria-current={on ? "page" : undefined} className={cn("flex h-11 items-center gap-3 rounded-xl px-3 text-sm2", on ? "text-white" : "text-gray-300 hover:bg-white/5 hover:text-white")}><Icon aria-hidden className="size-4" />{label}</Link>)}
+            {navItems.map(({ href, label, Icon, on }) => <Link key={href} href={href} data-testid={`nav-menu-${label.split(" ")[0]!.toLowerCase()}`} onClick={closeMenu} aria-current={on ? "page" : undefined} className={cn("flex h-11 items-center gap-3 rounded-xl px-3 text-sm2", on ? "text-white" : "text-gray-300 hover:bg-white/5 hover:text-white")}><Icon aria-hidden className="size-4" />{label}{href === "/inbox" && <InboxCount />}</Link>)}
           </Popover>
         </div>
       </nav>

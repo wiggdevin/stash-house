@@ -8,7 +8,7 @@ export class ApiError extends Error {
 export async function call<T>(url: string, schema: z.ZodType<T>, init?: RequestInit): Promise<T> {
   const res = await fetch(url, { ...init, headers: { "content-type": "application/json", ...init?.headers } });
   const body: unknown = await res.json().catch(() => null);
-  if (res.status === 202 && schema === ItemsPageSchema) throw new ApiError(202, "Still looking at this picture");
+  if (res.status === 202 && body && typeof body === "object" && "code" in body && body.code === "pending") throw new ApiError(202, "Still looking at this picture");
   if (!res.ok) throw new ApiError(res.status, body && typeof body === "object" && "error" in body ? String((body as { error: unknown }).error) : res.statusText);
   return schema.parse(body);
 }
