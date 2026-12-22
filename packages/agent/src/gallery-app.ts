@@ -72,7 +72,8 @@ dialog::backdrop{background:rgba(0,0,0,.6)}
 .lb .pic img{max-width:100%;max-height:70vh;object-fit:contain}
 .lb h2{margin:0;font-size:var(--font-heading-sm-size,15px);overflow-wrap:anywhere}
 .lb .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
-.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.status{margin:0;padding:0 12px;min-height:0;color:var(--g-muted)}
+.status:not(:empty){padding:6px 12px}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important;scroll-behavior:auto!important}}
 `;
 
@@ -81,6 +82,8 @@ const script = String.raw`
 (() => {
 "use strict";
 const PROTOCOL = "${GALLERY_PROTOCOL}", THUMB_TOOL = "${GALLERY_THUMB_TOOL}", BATCH = 6, CALL_MS = 30000;
+// The only tools a result may name for "Load more": read-only searches. The view calls no other tool it was told about.
+const PAGED = ["search_library", "search_by_color", "show_gallery"];
 const host = window.parent, $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = String(text); return e; };
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -122,6 +125,13 @@ window.addEventListener("message", (ev) => {
 
 // ---- host context: theme, display mode ----
 let ctx = { availableDisplayModes: [], displayMode: "inline" }, hostCaps = {};
+const can = (k) => isObj(hostCaps[k]);
+function applyCaps() {
+  $("boxOpen").hidden = !can("openLinks"); $("use").hidden = !can("updateModelContext");
+  $("boxSimilar").hidden = !can("serverTools");
+  if (!can("serverTools")) previews = "no-tools";
+  if (view) render();
+}
 function applyContext(c) {
   if (c.theme === "light" || c.theme === "dark") { document.documentElement.dataset.theme = c.theme; }
   const vars = isObj(c.styles) && isObj(c.styles.variables) ? c.styles.variables : {};
@@ -136,6 +146,7 @@ let view = null;          // current gallery: { origin, heading, source, total, 
 const back = [];          // earlier galleries (Find similar pushes, Back pops)
 const picked = new Map(); // id -> title
 const thumbs = new Map(); // id -> data URL ("" while asked, null when none)
+const larges = new Map(); // id -> large data URL ("" while asked)
 let previews = "unknown", loadingMore = false;
 
 function readGallery(sc) {
@@ -147,7 +158,7 @@ function readGallery(sc) {
     const num = (v) => (typeof v === "number" && v > 0 && v < 100000 ? v : null);
     items.push({ id: it.id, title: str(it.title, 200) || "Untitled", kind: str(it.kind, 40), colors: Array.isArray(it.colors) ? it.colors.filter((h) => typeof h === "string" && HEX.test(h)).slice(0, 6).map((h) => (h[0] === "#" ? h : "#" + h)) : [], width: num(it.width), height: num(it.height) });
   }
-  const src = isObj(g.source) && typeof g.source.tool === "string" && isObj(g.source.args) ? { tool: g.source.tool, args: g.source.args } : null;
+  const src = isObj(g.source) && PAGED.includes(g.source.tool) && isObj(g.source.args) ? { tool: g.source.tool, args: g.source.args } : null;
   return { origin: g.origin, heading: str(g.heading, 200) || "Stash House", source: src, total: typeof g.total === "number" ? g.total : null,
     nextCursor: typeof g.nextCursor === "string" && /^[0-9]{1,12}$/.test(g.nextCursor) ? g.nextCursor : null, items, unknown: Array.isArray(g.unknown) ? g.unknown.filter(idOk).slice(0, 50) : [] };
 }
@@ -180,6 +191,7 @@ function render() {
   renderTools();
   if (previews === "off") main.append(el("p", "note", "Images are hidden: this connection may not see previews. To allow them, run stash-library-mcp setup again and tick \u201csee image previews\u201d when you approve."));
   if (previews === "used-up") main.append(el("p", "note", "Today\u2019s image previews are used up. Images show again tomorrow."));
+  if (previews === "no-tools") main.append(el("p", "note", "This chat does not let the gallery ask Stash House, so images, Find similar and Load more are off here."));
   if (view.unknown.length) main.append(el("p", "note", view.unknown.length + " of the asked items are not in the library."));
   if (!view.items.length) { const s = el("section", "state"); s.append(el("h2", "", "Nothing found"), el("p", "", "Try other words, a colour or another image.")); main.append(s); return; }
   const ul = el("ul", "grid"); ul.setAttribute("aria-label", view.heading);
@@ -187,7 +199,7 @@ function render() {
   io = "IntersectionObserver" in window ? new IntersectionObserver((es) => { for (const e of es) if (e.isIntersecting) { want(e.target.dataset.id); io.unobserve(e.target); } }, { rootMargin: "200px" }) : null;
   view.items.forEach((it, i) => ul.append(tile(it, i)));
   main.append(ul);
-  if (view.nextCursor && view.source) {
+  if (view.nextCursor && view.source && can("serverTools")) {
     const more = el("button", "more", loadingMore ? "Loading\u2026" : "Load more"); more.id = "more"; more.disabled = loadingMore;
     more.addEventListener("click", loadMore); main.append(more);
   }
@@ -221,7 +233,7 @@ function say(text) { $("live").textContent = ""; setTimeout(() => { $("live").te
 
 // ---- thumbnails: an app-only tool, small batches, cached ----
 let queue = [], busy = false;
-function want(id) { if (previews === "off" || previews === "used-up" || thumbs.has(id)) return; thumbs.set(id, ""); queue.push(id); pump(); }
+function want(id) { if (previews === "off" || previews === "used-up" || previews === "no-tools" || thumbs.has(id)) return; thumbs.set(id, ""); queue.push(id); pump(); }
 async function pump() {
   if (busy || !queue.length) return;
   busy = true; const ids = queue.splice(0, BATCH);
@@ -302,13 +314,21 @@ function openBox(i) {
   $("boxTitle").textContent = it.title; $("boxMeta").textContent = (it.kind || "item") + (it.width && it.height ? " \u00b7 " + it.width + " \u00d7 " + it.height : "");
   $("boxPick").textContent = picked.has(it.id) ? "Deselect" : "Select";
   $("prev").disabled = i === 0; $("next").disabled = i === view.items.length - 1;
-  setPic(thumbs.get(it.id) || null);
+  const big = larges.get(it.id);
+  if (big) { box.large = true; setPic(big); } else setPic(thumbs.get(it.id) || null);
   if (!box.open) box.showModal();
-  if (previews !== "off" && previews !== "used-up") rpc("tools/call", { name: THUMB_TOOL, arguments: { ids: [it.id], size: "large" } }).then((r) => {
+  // One large preview per item per gallery: kept, so arrowing back and forth never spends today's previews again.
+  if (big !== undefined || previews === "off" || previews === "used-up" || previews === "no-tools") return;
+  larges.set(it.id, "");
+  rpc("tools/call", { name: THUMB_TOOL, arguments: { ids: [it.id], size: "large" } }).then((r) => {
     const t = isObj(r.structuredContent) && isObj(r.structuredContent.thumbnails) ? r.structuredContent.thumbnails : {};
+    if (t.previews === "off" || t.previews === "used-up") { previews = t.previews; larges.delete(it.id); if (box.open && box.i === i) setPic(thumbs.get(it.id) || null); render(); return; }
     const im = Array.isArray(t.images) ? t.images.find((x) => isObj(x) && x.id === it.id) : null;
-    if (im && box.open && box.i === i && /^image\/(jpeg|png)$/.test(im.mimeType) && typeof im.data === "string" && B64.test(im.data)) { box.large = true; setPic("data:" + im.mimeType + ";base64," + im.data); }
-  }, () => {});
+    if (!im || !/^image\/(jpeg|png)$/.test(im.mimeType) || typeof im.data !== "string" || !B64.test(im.data)) return;
+    const url = "data:" + im.mimeType + ";base64," + im.data; larges.set(it.id, url);
+    if (larges.size > 40) larges.delete(larges.keys().next().value);
+    if (box.open && box.i === i) { box.large = true; setPic(url); }
+  }, () => { larges.delete(it.id); });
 }
 box.addEventListener("keydown", (e) => {
   if (e.key === "ArrowRight" && box.i < view.items.length - 1) { e.preventDefault(); openBox(box.i + 1); }
@@ -337,7 +357,7 @@ if ("ResizeObserver" in window) new ResizeObserver(report).observe(document.body
 // ---- handshake ----
 showState("Loading", "Waiting for results from Stash House\u2026");
 rpc("ui/initialize", { protocolVersion: PROTOCOL, appInfo: { name: "stash-house-gallery", version: "1.0.0" }, appCapabilities: { availableDisplayModes: ["inline", "fullscreen"] } }, 15000)
-  .then((r) => { hostCaps = isObj(r.hostCapabilities) ? r.hostCapabilities : {}; if (isObj(r.hostContext)) applyContext(r.hostContext); notify("ui/notifications/initialized", {}); report(); })
+  .then((r) => { hostCaps = isObj(r.hostCapabilities) ? r.hostCapabilities : {}; applyCaps(); if (isObj(r.hostContext)) applyContext(r.hostContext); notify("ui/notifications/initialized", {}); report(); })
   .catch(() => showState("Not connected", "This gallery could not reach the chat. Close it and ask again."));
 })();
 `;
@@ -361,8 +381,9 @@ export function galleryHtml(): string {
 <button type="button" id="use" disabled>Use in chat</button>
 <button type="button" id="fs" hidden>Full screen</button>
 </header>
+<p class="status" id="live" role="status" aria-live="polite"></p>
 <main id="main"></main>
-<div class="sr" id="live" role="status" aria-live="polite"></div>
+
 <dialog id="box" aria-labelledby="boxTitle">
 <div class="lb">
 <div class="pic" id="pic"></div>

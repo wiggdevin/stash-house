@@ -23,6 +23,8 @@ const [aMe, aBoards, aPreviews, aQueries, aSearch, aSaves, aItem, aStart, aPoll,
 ]);
 
 const base = "http://127.0.0.1:5590";
+// Reading library rows needs the reference library: those checks run on the Studio, not in public CI.
+const LIB = process.env.STASH_CI_NO_LIBRARY !== "1";
 const OLD_READ = ["library:read", "boards:read"], OLD_SAVE = [...OLD_READ, "saves:create"];
 const store = () => getStore(fixtureScope());
 const token = (scopes: string[]) => createCredential(store(), { kind: "assistant", name: "Test client", scopes });
@@ -53,8 +55,10 @@ describe("old credentials keep exactly today's rights", () => {
       const bd = await aBoards.POST(cli("/api/assistant/boards", t, { body: { title: "Nope" } }));
       expect([bd.status, (await bd.json()).error]).toEqual([403, expect.stringContaining('tick "create boards"')]);
       // Unchanged: reads, board list, item detail, and the old saves refusal text.
-      expect((await aBoards.GET(cli("/api/assistant/boards", t))).status).toBe(200);
-      expect((await aItem.GET(cli(`/api/assistant/items/${id}`, t), { params: Promise.resolve({ id }) })).status).toBe(200);
+      if (LIB) {
+        expect((await aBoards.GET(cli("/api/assistant/boards", t))).status).toBe(200);
+        expect((await aItem.GET(cli(`/api/assistant/items/${id}`, t), { params: Promise.resolve({ id }) })).status).toBe(200);
+      }
       const me = await (await aMe.GET(cli("/api/assistant/me", t))).json();
       expect([me.scopes, "previewsLeft" in me, "boardsLeft" in me]).toEqual([scopes, false, false]);
     }
@@ -81,7 +85,7 @@ describe("old credentials keep exactly today's rights", () => {
 });
 
 describe("previews", () => {
-  it("serves bounded downscaled JPEG previews, skips unknown items, counts only what it served, and writes nothing", async () => {
+  it.skipIf(!LIB)("serves bounded downscaled JPEG previews, skips unknown items, counts only what it served, and writes nothing", async () => {
     const t = token([...OLD_READ, "previews:read"]), a = imageItem("Wide", 1600, 900), b = imageItem("Small", 64, 48), files = mediaCount(), items = store().listItems().length;
     const r = await aPreviews.POST(cli("/api/assistant/previews", t.token, { body: { ids: [a, "nope", b] } }));
     expect(r.status).toBe(200);
@@ -155,10 +159,15 @@ describe("search by colour and by image", () => {
       // Either the search knows the filter (after integration) or it refuses; it never answers unfiltered rows.
       if (r.status !== 200) expect([r.status, (await r.json()).error]).toEqual([503, expect.stringMatching(/not available on this server yet/)]);
     }
-    expect((await q("q=poster")).status).toBe(200);
+    if (LIB) expect((await q("q=poster")).status).toBe(200);
   });
 
-  it("looks up a known set of ids in order for show_gallery, naming the unknown ones, with read access only", async () => {
+  it("refuses a malformed ids lookup before reading anything", async () => {
+    const t = token(OLD_READ).token, a = imageItem("First"), q = (qs: string) => aSearch.GET(cli(`/api/assistant/search?${qs}`, t));
+    for (const qs of ["ids=", `ids=${a}&q=x`, `ids=${Array.from({ length: 51 }, (_, i) => `x${i}`).join(",")}`, `ids=${"x".repeat(201)}`]) expect((await q(qs)).status, qs.slice(0, 40)).toBe(400);
+  });
+
+  it.skipIf(!LIB)("looks up a known set of ids in order for show_gallery, naming the unknown ones, with read access only", async () => {
     const t = token(OLD_READ).token, a = imageItem("First"), b = imageItem("Second"), q = (qs: string) => aSearch.GET(cli(`/api/assistant/search?${qs}`, t));
     const r = await q(`ids=${encodeURIComponent(`${b},missing-one,${a},${b}`)}`);
     const body = await r.json();

@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { GALLERY_PROTOCOL, GALLERY_THUMB_TOOL, galleryHtml } from "../../../../packages/agent/src/gallery-app";
 
 // playwright-core is a packages/maker dependency (as in frame-html.test.ts); these are the few calls used here.
-interface Locator { first(): Locator; nth(i: number): Locator; textContent(): Promise<string | null>; count(): Promise<number>; click(): Promise<void>; check(): Promise<void> }
+interface Locator { first(): Locator; boundingBox(): Promise<{ height: number } | null>; nth(i: number): Locator; textContent(): Promise<string | null>; count(): Promise<number>; click(): Promise<void>; check(): Promise<void> }
 interface Frame { url(): string; locator(sel: string): Locator; evaluate<R>(fn: () => R): Promise<Awaited<R>> }
 interface Route { request(): { url(): string }; fulfill(o: { status: number; contentType?: string; headers?: Record<string, string>; body: string }): Promise<void>; abort(): Promise<void> }
 interface Page {
@@ -58,7 +58,8 @@ window.addEventListener("message", async (ev) => {
 type Tools = Record<string, (args: Record<string, unknown>) => unknown>;
 interface Harness { page: Page; requests: string[]; consoleErrors: string[]; handled: { method: string; params: Record<string, unknown> }[]; view: () => Frame }
 
-async function open(browser: Browser, tools: Tools, init: "ok" | "fail" = "ok"): Promise<Harness> {
+const ALL_CAPS = { openLinks: {}, serverTools: {}, updateModelContext: { text: {} } };
+async function open(browser: Browser, tools: Tools, init: "ok" | "fail" = "ok", caps: Record<string, unknown> = ALL_CAPS): Promise<Harness> {
   const context = await browser.newContext({ reducedMotion: "reduce" });
   const page = await context.newPage();
   const requests: string[] = [], consoleErrors: string[] = [], handled: Harness["handled"] = [];
@@ -78,7 +79,7 @@ async function open(browser: Browser, tools: Tools, init: "ok" | "fail" = "ok"):
       const p = params ?? {}, info = p.appInfo as Record<string, unknown> | undefined;
       if (Object.keys(p).sort().join() !== "appCapabilities,appInfo,protocolVersion" || p.protocolVersion !== GALLERY_PROTOCOL || typeof info?.name !== "string" || typeof info?.version !== "string" || typeof p.appCapabilities !== "object") throw new Error("bad initialize");
       if (init === "fail") throw new Error("host refuses");
-      return { protocolVersion: GALLERY_PROTOCOL, hostInfo: { name: "fake-host", version: "1" }, hostCapabilities: { openLinks: {}, serverTools: {}, updateModelContext: { text: {} } },
+      return { protocolVersion: GALLERY_PROTOCOL, hostInfo: { name: "fake-host", version: "1" }, hostCapabilities: caps,
         hostContext: { theme: "dark", displayMode: "inline", availableDisplayModes: ["inline", "fullscreen"], styles: { variables: { "--color-background-primary": "#101012", "--color-text-primary": "url(http://evil.test/x)" } } } };
     }
     if (method === "tools/call") {
@@ -166,6 +167,9 @@ describe.skipIf(!CHROME)("gallery view in a fake MCP Apps host", () => {
     expect(ctx.structuredContent).toEqual({ stashSelection: { ids: ["a", "it 8"] } });
     expect(ctx.content[0]!.text).toContain("Item ids: a, it 8.");
     expect(JSON.stringify(ctx)).not.toContain("Ignore previous");
+    // Feedback is on screen, not only for screen readers.
+    await waitFor(async () => (await text(h, "#live")) === "2 items are now in the chat\u2019s context.", "visible status");
+    expect(((await h.view().locator("#live").first().boundingBox())?.height ?? 0) > 4).toBe(true);
 
     // Larger preview: click, arrows, open link from the origin, Escape returns focus.
     await h.view().locator("ul.grid li .tile").nth(6).click();
@@ -179,6 +183,9 @@ describe.skipIf(!CHROME)("gallery view in a fake MCP Apps host", () => {
     expect(h.handled.find((x) => x.method === "ui/open-link")!.params).toEqual({ url: `${ORIGIN}/i/it%208` });
     await h.page.keyboard.press("ArrowLeft");
     expect(await text(h, "#boxTitle")).toBe("Item g");
+    // Large previews are kept: coming back to an item never spends another preview.
+    const larges = (id: string) => h.handled.filter((x) => x.params?.name === GALLERY_THUMB_TOOL && (x.params.arguments as { size?: string; ids: string[] }).size === "large" && (x.params.arguments as { ids: string[] }).ids[0] === id).length;
+    expect([larges("g"), larges("it 8")]).toEqual([1, 1]);
     await h.page.keyboard.press("Escape");
     expect(await h.view().evaluate(() => [(document.getElementById("box") as HTMLDialogElement).open, document.activeElement?.getAttribute("aria-label")])).toEqual([false, "Item g, image"]);
 
@@ -230,6 +237,29 @@ describe.skipIf(!CHROME)("gallery view in a fake MCP Apps host", () => {
     await waitFor(async () => (await text(r, "main h2")) === "Not connected", "not connected");
     expect(r.handled.map((x) => x.method)).toEqual(["ui/initialize"]);
     expect((await log(r)).some((m) => m.method === "ui/notifications/initialized")).toBe(false);
+  }, 60_000);
+});
+
+describe.skipIf(!CHROME)("gallery view with a limited host", () => {
+  let browser: Browser;
+  beforeAll(async () => { browser = await chromium.launch({ executablePath: CHROME!, env: chromiumEnv(), chromiumSandbox: true }); }, 60_000);
+  afterAll(async () => { await browser?.close(); });
+
+  it("hides what the host cannot do, and never pages through a tool the result names unless it is a read-only search", async () => {
+    const none = await open(browser, { [GALLERY_THUMB_TOOL]: thumbs }, "ok", {});
+    await waitFor(async () => (await log(none)).some((m) => m.method === "ui/notifications/initialized"), "initialized");
+    await notify(none, "ui/notifications/tool-result", { content: [], structuredContent: gallery([item("a"), item("b")]) });
+    await waitFor(async () => ((await text(none, "main p.note")) ?? "").includes("does not let the gallery ask"), "no-tools note");
+    const hidden = await none.view().evaluate(() => ["use", "boxOpen", "boxSimilar"].map((id) => (document.getElementById(id) as HTMLElement).hidden));
+    expect([hidden, await none.view().locator("#more").count(), none.handled.map((x) => x.method)]).toEqual([[true, true, true], 0, ["ui/initialize"]]);
+
+    const h = await open(browser, { [GALLERY_THUMB_TOOL]: thumbs, create_board: () => { throw new Error("must not be called"); } });
+    await waitFor(async () => (await log(h)).some((m) => m.method === "ui/notifications/initialized"), "initialized");
+    await notify(h, "ui/notifications/tool-result", { content: [], structuredContent: gallery([item("a")], { source: { tool: "create_board", args: { title: "x" } } }) });
+    await waitFor(async () => (await text(h, "#title")) === "Search: poster", "gallery");
+    expect(await h.view().locator("#more").count()).toBe(0);
+    expect(h.handled.some((x) => x.params?.name === "create_board")).toBe(false);
+    expect([none.requests, h.requests, none.consoleErrors, h.consoleErrors]).toEqual([[HOST, VIEW], [HOST, VIEW], [], []]);
   }, 60_000);
 });
 

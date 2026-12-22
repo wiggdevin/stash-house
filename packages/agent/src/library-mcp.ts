@@ -99,6 +99,8 @@ const searchQs = (i: { kind?: string; limit?: number; cursor?: string }, extra: 
   new URLSearchParams(Object.entries({ ...extra, kind: i.kind, limit: i.limit ? String(i.limit) : undefined, cursor: i.cursor }).filter((e): e is [string, string] => !!e[1])).toString();
 
 type GallerySpec = { heading: string; source: GalleryData["source"] };
+/** Writes are the model's alone: MCP Apps hosts never let the gallery view call these. */
+const MODEL_ONLY = { ui: { visibility: ["model"] } };
 const GALLERY_META = { ui: { resourceUri: GALLERY_URI }, "ui/resourceUri": GALLERY_URI };
 const HEX = /^#[0-9a-f]{6}$/;
 const str = (v: unknown, max: number) => (typeof v === "string" ? v.slice(0, max) : "");
@@ -235,15 +237,15 @@ function buildLibraryServer(opts: { port: number; tokenFile: string; now?: () =>
   };
   server.registerTool("create_board", {
     description: "Create one empty board of kind user, when get_library_access says canCreateBoards. title: 1-200 characters; description: optional. Returns the board (id, title, kind, count) and its href. Add items to it with save_image_url's boardId.",
-    inputSchema: z.strictObject({ title: z.string().min(1).max(200), description: z.string().max(2000).optional() }),
+    inputSchema: z.strictObject({ title: z.string().min(1).max(200), description: z.string().max(2000).optional() }), _meta: MODEL_ONLY,
   }, (i) => run("POST", "/assistant/boards", i));
   server.registerTool("delete_board", {
     description: "Delete one board that this same connection made with create_board, when get_library_access says canCreateBoards. Any other board is refused. Items stay in the library; only the board and its saves go, and the owner can undo it in Stash House. boardId: the id create_board returned.",
-    inputSchema: z.strictObject({ boardId: z.string().min(1).max(200) }), annotations: { destructiveHint: true, idempotentHint: false },
+    inputSchema: z.strictObject({ boardId: z.string().min(1).max(200) }), annotations: { destructiveHint: true, idempotentHint: false }, _meta: MODEL_ONLY,
   }, (i) => run("DELETE", `/assistant/boards/${encodeURIComponent(i.boardId)}`));
   server.registerTool("save_image_url", {
     description: "Save one image from a public http(s) address to the library, optionally onto a board of kind user (boardId from list_boards). Stash fetches it itself; PNG, JPEG, WebP, GIF or AVIF up to 25 MB. The same address and board within 24 hours returns the first save (duplicate: true).",
-    inputSchema: z.strictObject({ url: z.string().min(1).max(2048), boardId: z.string().min(1).max(200).optional(), title: z.string().max(200).optional(), pageUrl: z.string().max(2048).optional() }),
+    inputSchema: z.strictObject({ url: z.string().min(1).max(2048), boardId: z.string().min(1).max(200).optional(), title: z.string().max(200).optional(), pageUrl: z.string().max(2048).optional() }), _meta: MODEL_ONLY,
   }, (i) => run("POST", "/assistant/saves", i));
   return server;
 }

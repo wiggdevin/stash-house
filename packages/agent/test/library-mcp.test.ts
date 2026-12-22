@@ -304,6 +304,7 @@ describe("stdio server: the gallery view (MCP Apps)", () => {
     for (const n of ["search_library", "search_by_color", "search_by_image", "more_like_this", "show_gallery"]) {
       expect((tools.find((t) => t.name === n)?._meta as { ui?: { resourceUri?: string } })?.ui?.resourceUri, n).toBe("ui://stash-library/gallery.html");
     }
+    for (const n of ["create_board", "delete_board", "save_image_url"]) expect(tools.find((t) => t.name === n)?._meta, n).toEqual({ ui: { visibility: ["model"] } });
     expect(tools.find((t) => t.name === "gallery_thumbnails")?._meta).toEqual({ ui: { resourceUri: "ui://stash-library/gallery.html", visibility: ["app"] } });
     const res = await ui.readResource({ uri: "ui://stash-library/gallery.html" });
     const c = res.contents[0] as { mimeType?: string; text?: string; _meta?: unknown };
