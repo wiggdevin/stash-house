@@ -519,7 +519,8 @@ function profile(bytes: Uint8Array, lim: GlbLimits): { profile: AssetProfile; re
           }
           return out;
         });
-        // Loops: first and last poses match. Root and pelvis travel is ignored (the stage drops horizontal travel).
+        // Loops: first and last poses match. Root and pelvis offsets are compared by height only (the stage drops
+        // horizontal travel and keeps the height).
         const travel = new Set([ready!.pelvis, ...ready!.joints.flatMap((j, k) => (j.parent === null ? [k] : []))]);
         const byName = new Map(ready!.joints.map((j, k) => [j.name, k]));
         const L = frames - 1;
@@ -535,7 +536,20 @@ function profile(bytes: Uint8Array, lim: GlbLimits): { profile: AssetProfile; re
             if (d > CLIP_LOOP_TOLERANCE.offsetOfHeight * height) return false;
           }
           return true;
-        });
+        }) && (() => {
+          // Root and pelvis travel is dropped sideways only: the stage keeps the clip's height, so the pelvis must
+          // also come back to the height it started at for the clip to loop without a jump.
+          const at = (f: number) => {
+            const locals = ready!.joints.map((j) => ({ positionM: j.restLocal.positionM, rotation: j.restLocal.rotation }));
+            for (const cj of joints) {
+              const k = byName.get(cj.joint)!;
+              if (cj.rotation) locals[k] = { ...locals[k]!, rotation: cj.rotation.slice(4 * f, 4 * f + 4) as unknown as Quat };
+              if (cj.translation) locals[k] = { ...locals[k]!, positionM: cj.translation.slice(3 * f, 3 * f + 3) as unknown as Vec3 };
+            }
+            return globals(ready!.joints, locals)[ready!.pelvis]!.pos[1];
+          };
+          return Math.abs(at(L) - at(0)) <= CLIP_LOOP_TOLERANCE.offsetOfHeight * height;
+        })();
         sampled.push({ id: cd.id, fps: CLIP_FPS, frames, durationS, loops, joints });
         usable = true;
       }

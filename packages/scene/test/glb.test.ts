@@ -1,7 +1,7 @@
 // The GLB gate treats every file as hostile: bounded, self-contained, every range checked, nothing executed or fetched.
 import { describe, expect, it } from "vitest";
 import { inspectGlb, rewriteForExport } from "../src/glb/index.ts";
-import { makeFigureGlb, makePropGlb, packGlb, png } from "./fixtures/glb-writer.ts";
+import { makeFigureGlb, makePropGlb, packGlb, png, type ClipDef } from "./fixtures/glb-writer.ts";
 
 type Json = Record<string, any>;
 function unpack(bytes: Uint8Array): { json: Json; bin: Uint8Array } {
@@ -129,5 +129,59 @@ describe("refuses hostile or broken files with plain reasons", () => {
       for (let k = 0; k < 6; k++) b[Math.floor(rnd() * b.length)] = Math.floor(rnd() * 256);
       expect(() => inspectGlb(b)).not.toThrow();
     }
+  });
+});
+
+describe("hostile structure is refused quickly and never throws", () => {
+  const within = (ms: number, fn: () => void) => { const t0 = performance.now(); fn(); expect(performance.now() - t0).toBeLessThan(ms); };
+  it("oversized counts and offsets outside the file", () => {
+    refused(mutate((j) => { j.accessors[0].count = 2 ** 31; }), /unreasonable count|not a valid number|past|range|outside/i);
+    refused(mutate((j) => { j.bufferViews[0].byteOffset = 2 ** 40; }), /past|range|outside|buffer/i);
+    refused(mutate((j) => { j.bufferViews[0].byteOffset = -4; }), /offset|malformed|number/i);
+    refused(mutate((j) => { j.accessors[0].byteOffset = 1e9; }), /past|range|outside|accessor/i);
+    refused(mutate((j) => { j.buffers[0].byteLength = 1e12; }), /longer than|buffer/i);
+    refused(mutate((j) => { j.nodes = Array.from({ length: 5000 }, () => ({})); }), /5000 nodes, over the 4096 limit/);
+  });
+  it("external links in every place a link can hide", () => {
+    for (const uri of ["https://example.invalid/a.bin", "file:///etc/passwd", "data:application/octet-stream;base64,AAAA", "../../outside.bin"])
+      refused(mutate((j) => { j.buffers[0].uri = uri; }), /self-contained/);
+  });
+  it("unknown required extensions, including odd values", () => {
+    for (const ext of ["EXT_meshopt_compression", "KHR_texture_basisu", "x".repeat(10_000), 42])
+      refused(mutate((j) => { j.extensionsRequired = [ext]; }), /extension|malformed|array/i);
+  });
+  it("a node chain at the node limit and one that loops, in well under a second", () => {
+    const chain = (n: number, loop: boolean) => mutate((j) => {
+      const base = j.nodes.length;
+      for (let i = 0; i < n; i++) j.nodes.push(i < n - 1 ? { children: [base + i + 1] } : loop ? { children: [base] } : {});
+      if (!loop) j.scenes[j.scene ?? 0].nodes.push(base);
+    });
+    within(1000, () => { const r = inspectGlb(chain(4096 - 8, false)); expect(r.ok || /limit|nodes/.test(r.errors.join())).toBe(true); });
+    within(1000, () => refused(chain(4000, true), /loops|parent/));
+  });
+  it("a description nested far too deep", () => {
+    const deep = "[".repeat(200_000) + "]".repeat(200_000);
+    const json = `{"asset":{"version":"2.0"},"extras":${deep}}`;
+    within(2000, () => { const r = inspectGlb(packGlb(null, null, json)); expect(typeof r.ok).toBe("boolean"); });
+    const nodesDeep = `{"asset":{"version":"2.0"},"nodes":${deep}}`;
+    within(2000, () => expect(inspectGlb(packGlb(null, null, nodesDeep)).ok).toBe(false));
+  });
+});
+
+describe("clip loops (W2)", () => {
+  it("does not call a clip looping when the hips end at another height", () => {
+    const I = [0, 0, 0, 1];
+    const bob = (end: number): ClipDef => ({ name: "bob", channels: [
+      { joint: "hips", path: "translation", times: [0, 0.5, 1], values: [0, 95, 0, 0, 90, 0, 0, end, 0] },
+      { joint: "head", path: "rotation", times: [0, 1], values: [...I, ...I] },
+    ] });
+    const clip = (end: number) => {
+      const r = inspectGlb(makeFigureGlb({ rest: "arms-down", naming: "mixamo", rollDeg: 0, color: [0.3, 0.7, 0.4], unitScale: 0.01, clips: [bob(end)] }));
+      if (!r.ok) throw new Error(r.errors.join("; "));
+      return r.motion.clips[0];
+    };
+    expect(clip(95)).toMatchObject({ id: "bob", loops: true });
+    // Ends 5 units lower (about 3% of the figure's height): played as a loop it would drop the figure every cycle.
+    expect(clip(90)).toMatchObject({ id: "bob", loops: false });
   });
 });
