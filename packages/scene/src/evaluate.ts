@@ -99,7 +99,23 @@ function restOf(c: Ctx, id: Id): RestData | null {
 export function clipSamplesOf(input: SceneInput, memberId: Id, clipId: string): ClipSamples | undefined {
   const prof = profileOf(input, memberId);
   if (!prof || prof.rig.status !== "ready" || !prof.clipIds.includes(clipId)) return undefined;
-  return input.motion?.[prof.digest]?.clips.find((c) => c.id === clipId);
+  const m = input.motion?.[prof.digest];
+  if (!m || m.digest !== prof.digest) return undefined;
+  const cs = m.clips.find((c) => c.id === clipId);
+  return cs && clipUsable(cs) ? cs : undefined;
+}
+
+const usable = new WeakMap<ClipSamples, boolean>();
+const finiteRun = (a: readonly number[] | undefined, n: number) => a === undefined || (a.length === n && a.every(Number.isFinite));
+/** Motion is evaluation input built elsewhere: a clip whose arrays do not match its frame count is treated as missing. */
+function clipUsable(cs: ClipSamples): boolean {
+  let ok = usable.get(cs);
+  if (ok === undefined) {
+    ok = cs.fps > 0 && Number.isFinite(cs.fps) && Number.isInteger(cs.frames) && cs.frames >= 2 && Number.isFinite(cs.durationS) && cs.durationS > 0 &&
+      cs.joints.every((j) => finiteRun(j.rotation, 4 * cs.frames) && finiteRun(j.translation, 3 * cs.frames));
+    usable.set(cs, ok);
+  }
+  return ok;
 }
 
 function clipOf(c: Ctx, id: Id, rig: HumanoidRig, clipId: string) {

@@ -53,6 +53,8 @@ describe("clip intake", () => {
     expect(bad(ch({ interpolation: "CUBICSPLINE" }))).toMatchObject({ ok: false, errors: [expect.stringMatching(/wrong number of values/)] });
     expect(bad(ch({ times: [0, 0.5, 0.5] }))).toMatchObject({ ok: false, errors: [expect.stringMatching(/do not increase/)] });
     expect(bad(ch({ values: [...I, NaN, 0, 0, 1, ...I] }))).toMatchObject({ ok: false, errors: [expect.stringMatching(/not a number/)] });
+    expect(bad(ch({ times: [0, Number.NaN, 1] }))).toMatchObject({ ok: false });
+    expect(bad(ch({ times: [0, 0.5, Number.POSITIVE_INFINITY] }))).toMatchObject({ ok: false });
     expect(bad(ch({ values: [...I, 0, 0, 0, 0, ...I] }))).toMatchObject({ ok: false, errors: [expect.stringMatching(/zero length/)] });
     expect(bad(ch({ interpolation: "BOUNCY" as never }))).toMatchObject({ ok: false, errors: [expect.stringMatching(/unknown interpolation/)] });
   });
@@ -130,6 +132,26 @@ describe("clip playback", () => {
     expect(issues.map((i) => i.shotId)).toEqual(["shot-raise", "shot-sway"]);
     expect(issues[0]!.message).toMatch(/no usable animation called “raise”.*stand still/);
     expect(check(input).filter((i) => i.rule === "clip-unsupported" || i.rule === "cannot-animate")).toEqual([]);
+  });
+
+  it("treats broken or mismatched motion as missing instead of throwing", () => {
+    const { input: bare } = clipScene(false);
+    const breakers: ((m: any) => void)[] = [
+      (m) => { m.digest = "another-asset"; },
+      (m) => { m.clips[0].joints[0].rotation?.pop(); m.clips[0].joints[0].translation?.pop(); },
+      (m) => { const j = m.clips[0].joints.find((x: any) => x.rotation); j.rotation[2] = Number.NaN; },
+      (m) => { m.clips[0].frames = 1; },
+    ];
+    for (const breakIt of breakers) {
+      const broken = structuredClone(motion) as any;
+      breakIt(broken[fig.profile.digest]);
+      // The revision refuses non-finite numbers (as it does for scenes); the evaluator must still cope on its own.
+      const nonFinite = JSON.stringify(broken).includes("null");
+      if (nonFinite) expect(() => makeInput(scene, shots, assets, broken)).toThrow(/non-finite/);
+      const inp: SceneInput = nonFinite ? { ...input, motion: broken } : makeInput(scene, shots, assets, broken);
+      for (const t of [0.5, 1.5]) expect(evaluate(inp, t).members.fig!.jointLocal).toEqual(evaluate(bare, t).members.fig!.jointLocal);
+      expect(check(inp).some((i) => i.rule === "clip-unsupported" && i.shotId === "shot-raise")).toBe(true);
+    }
   });
 });
 

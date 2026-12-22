@@ -44,7 +44,10 @@ Code is the source (`packages/scene/src`); this note holds the rules that code m
   ends. No speed, trim or repeat fields. Walking legs and waving or reaching arms are solved on top of a clip.
   Holds follow the clip-driven hand.
 - Root travel inside a clip never moves the member: the pelvis keeps its rest horizontal position and the clip's height.
-- A clip without samples plays as if the move were absent and `check` reports `clip-unsupported`.
+- A clip without usable samples plays as if the move were absent and `check` reports `clip-unsupported`. Samples
+  count as missing when their `digest` differs from the profile's or their arrays do not match `frames`.
+  Non-finite samples are refused by the revision and treated as missing by the evaluator.
+- While a clip drives the body (no walk), leg IK is off: feet follow the clip and are not pinned to the floor.
 - Export imports models with Blender's bind-pose guessing off, so bones rest at the node rest the rig is calibrated on.
 
 ## Checks
