@@ -528,8 +528,6 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
   // Joints shrunk below the scale asked for. The importer makes a bone of every joint and of every node between joints;
   // a node above all the joints of its skins is no bone.
   const shrunk = new Map<number, Vec3>();
-  /** The nodes the importer makes bones of: every joint, and every node between joints. */
-  const bones = new Set<number>();
   if (minScale > 0) {
     const jointSet = new Set(skinData.flatMap((s) => s.joints)), between = new Set<number>();
     for (const s of skinData) {
@@ -545,7 +543,6 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
     const only = floored ? new Set(floored) : null;
     nodes.forEach((_, n) => {
       if (!jointSet.has(n) && !between.has(n)) return;
-      bones.add(n);
       if (only && !only.has(n)) return;
       const s = mdecompose(local[n]!).s;
       if (s.every((x) => x > 0) && s.some((x) => x < minScale)) shrunk.set(n, s.map((x) => Math.max(x, minScale) / x) as unknown as Vec3);
@@ -584,10 +581,34 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
     out.nodes = [...shrunk.keys()].sort((a, b) => a - b);
     const used = [...new Set(nodes.flatMap((n) => ((n as J).skin !== undefined && (n as J).mesh !== undefined ? [(n as J).skin as number] : [])))];
     const rigIndex = new Map((used.length ? skinData[used.reduce((a, b) => (skinData[b]!.joints.length > skinData[a]!.joints.length ? b : a))]!.joints : []).map((n, k) => [n, k]));
-    // The rig's armature: bones connected, through bones, to a joint of the rig's skin.
-    const top = (n: number) => { let t = n; for (let p = parent[t]; p !== null && p !== undefined && bones.has(p); p = parent[t]) t = p; return t; };
-    const rigTops = new Set([...rigIndex.keys()].map(top));
-    out.armature = out.nodes.filter((n) => rigTops.has(top(n)));
+    // The armatures as Blender's glTF importer makes them: each skin's sits at the deepest common ancestor of its joints
+    // (and its `skeleton`), or at that node's parent when it is a joint (-1: above the scene's roots); every node from a
+    // joint up to it is a bone, and a bone belongs to the nearest armature above it through bones. Skins that share
+    // that node share an armature. The exporter keys the floor on the armature holding the rig's first joint.
+    const up = (n: number) => parent[n] ?? -1;
+    const fromRoot = (n: number) => { const p: number[] = []; for (let x = n; x !== -1; x = up(x)) p.push(x); p.push(-1); return p.reverse(); };
+    const boneSet = new Set<number>(), armas = new Set<number>();
+    skinData.forEach((sd, si) => {
+      if (!sd.joints.length) return;
+      const sk = (skins[si] as J).skeleton;
+      const ids = typeof sk === "number" && Number.isInteger(sk) && sk >= 0 && sk < nodes.length ? [...sd.joints, sk] : sd.joints;
+      let common = fromRoot(ids[0]!);
+      for (const id of ids.slice(1)) {
+        const p = fromRoot(id);
+        let k = 0;
+        while (k < common.length && k < p.length && common[k] === p[k]) k++;
+        common = common.slice(0, k);
+      }
+      let arma = common[common.length - 1]!;
+      if (sd.joints.includes(arma)) arma = up(arma);
+      armas.add(arma);
+      for (const j of sd.joints) for (let x = j; x !== arma && x !== -1; x = up(x)) boneSet.add(x);
+    });
+    // A node marked as an armature by one skin and as a bone by another is a bone; the first node above the bones is the armature.
+    const armaOf = (n: number) => { let x = up(n); while (boneSet.has(x)) x = up(x); return armas.has(x) ? x : null; };
+    const first = [...rigIndex.keys()][0];
+    const rigArma = first === undefined ? null : armaOf(first);
+    out.armature = rigArma === null ? [] : out.nodes.filter((n) => boneSet.has(n) && armaOf(n) === rigArma);
     type Chain = { inside: boolean; g: number; gf: number; a: number; af: number; back: number };
     const work = roots.map((n) => ({ n, up: { inside: false, g: 1, gf: 1, a: 0, af: 0, back: 1 } as Chain }));
     while (work.length) {

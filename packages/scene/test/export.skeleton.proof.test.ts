@@ -159,6 +159,26 @@ describe.skipIf(!tools.blender)("export proof: skeletons at their node rest, ski
     ok(await exportStage(input, bytes, { assetsTrusted: true, blenderPath, usdcheckerPath, timeoutMs: 240_000 }));
   }, 300_000);
 
+  it("floors a second skeleton's tiny joint when it shares the rig's armature, as Blender does", async () => {
+    // The same two skeletons, both under one parent node: Blender's importer puts them in one armature and floors both,
+    // so the readback must expect the second part as a speck at the floor, not hidden.
+    const one = figure({ through: { part: "below", scale: 1e-5 }, clips: [] }).bytes;
+    const model = load(editGlbJson(twice(one), (j) => {
+      const nodes = j.nodes as Json[];
+      nodes.find((n) => n.name === "Pin_pin")!.scale = [1, 1, 1];
+      const far = nodes.find((n) => n.name === "Pin_pin_2")!;
+      far.translation = (far.translation as number[]).map((x) => x * 2);
+      const a = nodes.find((n) => n.name === "Armature")!, a2 = nodes.find((n) => n.name === "Armature_2")!;
+      (a.children as number[]).push(...(a2.children as number[]));
+      a2.children = [];
+    }));
+    const { input, bytes } = stage({ two: { model, walk: true } });
+    const p = planExport(input, bytes);
+    if (!p.ok) throw new Error(p.message);
+    expect(p.plan.floored.member_0).toHaveLength(1);
+    ok(await exportStage(input, bytes, { assetsTrusted: true, blenderPath, usdcheckerPath, timeoutMs: 240_000 }));
+  }, 300_000);
+
   it("exports a part drawn at full size through a joint just large enough to keep", async () => {
     const { input, bytes } = stage({ pin: { model: figure({ through: { part: "full", scale: 0.0005 } }), walk: true }, rigid: { model: figure({ through: { part: "rigid", scale: 0.0005 } }), walk: true } });
     ok(await exportStage(input, bytes, { assetsTrusted: true, blenderPath, usdcheckerPath, timeoutMs: 240_000 }));
