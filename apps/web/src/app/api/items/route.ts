@@ -3,9 +3,11 @@ import { buildUserItem, createItemWithChange, isItemExistsError, uploadExists, u
 import { readAuthConfig } from "@/lib/auth/config";
 import { apiRoute, badInput, jsonRoute, notFound, scopedOptions, storeOf } from "@/lib/api-kit";
 import { agentSearch, findBoard, listItems, pillFilter, similarItems, suggestions, SIMILAR_LIMIT_DEFAULT, type SearchMatch } from "@/library/server/catalog";
+import type { ImageFeatures } from "@/insights-server/query";
 import { uploadDimensions } from "@/library/server/crop";
 import { uploadKindProblem } from "@/library/server/upload-kinds";
 import { firstParams, unavailableBoard } from "@/library/server/http";
+import { resolveImageQuery } from "@/library/server/image-query";
 import { agentRunIdOf, agentWrite, isAgentChangeRefused } from "../_agent-receipt";
 
 const path = "/api/items";
@@ -33,16 +35,24 @@ export const GET = apiRoute(path, "GET", (req) => {
     const similar = similarItems(parsed.data.similarTo, parsed.data.limit ?? SIMILAR_LIMIT_DEFAULT, store);
     return similar ? Response.json({ items: similar.items, pageInfo: { nextCursor: null, total: similar.total }, reasons: similar.reasons } satisfies ItemsPage & { reasons: Record<string, string[]> }) : notFound("unknown item");
   }
-  const { board, tab, q } = parsed.data;
+  const { board, tab, q, nearColor, imageQueryId } = parsed.data;
+  if (nearColor !== undefined && imageQueryId !== undefined) return badInput("nearColor and imageQueryId each set the order; use one");
+  if ((nearColor !== undefined || imageQueryId !== undefined) && (raw.agent !== undefined || raw.match !== undefined)) return badInput("agent search does not combine with nearColor or imageQueryId");
   if (board !== undefined && !findBoard(board, store)) return notFound("unknown board");
   if (tab && tab !== "all" && !pillFilter(tab, store)) return badInput("unknown tab; use all or a slug from GET /api/pills");
+  let image: ImageFeatures | undefined;
+  if (imageQueryId !== undefined) {
+    const resolved = resolveImageQuery(store.scope, imageQueryId);
+    if (!resolved.ok) return resolved.res;
+    image = resolved.features;
+  }
   if (raw.agent !== undefined || raw.match !== undefined) {
     if (raw.agent !== "1") return badInput("agent must be 1");
     if (raw.match !== undefined && raw.match !== "all" && raw.match !== "any") return badInput("match must be all or any");
     const found = agentSearch(parsed.data, store, raw.match as SearchMatch | undefined);
     return Response.json({ items: found.items.map((s) => ({ ...s, boardTitles: found.boardTitles[s.id] ?? [] })), pageInfo: { nextCursor: found.nextCursor, total: found.total }, match: found.match, terms: found.terms });
   }
-  const page = listItems(parsed.data, store);
+  const page = listItems(parsed.data, store, { image });
   return Response.json({
     items: page.items, pageInfo: { nextCursor: page.nextCursor, total: page.total },
     ...(q && /["'“”*]|(?:^|\s)-/.test(q) && { warnings: ["Search matches plain words, all required. Quotes, minus and stars are literal."] }),

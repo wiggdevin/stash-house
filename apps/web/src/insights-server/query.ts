@@ -35,9 +35,10 @@ export type AnalyzeImageBytes = (bytes: Uint8Array, opts?: { signal?: AbortSigna
  * - `ImageFeatures`: analysed and still valid.
  * - `"pending"`: the handle is valid but analysis has not finished (the caller says so; it never blocks).
  * - `"expired"`: the handle existed for this actor and has expired (410 to the client).
+ * - `"failed"`: the held image could not be decoded (422 to the client).
  * - `null`: unknown here, including a handle of another workspace or user (404: never confirm it exists).
  */
-export type QueryFeatureResult = ImageFeatures | "pending" | "expired" | null;
+export type QueryFeatureResult = ImageFeatures | "pending" | "expired" | "failed" | null;
 export type QueryFeatureLookup = (scope: StoreScope, actor: string, imageQueryId: string) => QueryFeatureResult;
 
 const KEY = Symbol.for("stash.insights.query-lookup");

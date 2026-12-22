@@ -164,6 +164,34 @@ export function readInsightRevision(db: DatabaseSync): number {
   catch { return -1; }
 }
 
+/** Change stamps for every row of a scope: a cache re-reads only rows whose stamp moved. */
+export function readInsightStamps(db: DatabaseSync, scope: string): { itemId: string; stamp: string }[] {
+  return db.prepare("SELECT item_id, updated_at, status FROM item_insights WHERE workspace_id=?").all(scope)
+    .map((r) => ({ itemId: String(r.item_id), stamp: `${String(r.updated_at)}:${String(r.status)}` }));
+}
+
+/** One workspace item's stored JSON (the worker and read projections parse what they need), or null. */
+export function readItemJson(db: DatabaseSync, scope: string, itemId: string): string | null {
+  const r = db.prepare("SELECT json FROM items WHERE workspace_id=? AND id=?").get(scope, itemId);
+  return r ? String(r.json) : null;
+}
+
+/** Workspace items of every workspace created at or after `since` (ISO; "" for all), for discovery. */
+export function readItemsCreatedSince(db: DatabaseSync, since: string): { scope: string; json: string }[] {
+  return db.prepare("SELECT workspace_id, json FROM items WHERE created_at >= ?").all(since).map((r) => ({ scope: String(r.workspace_id), json: String(r.json) }));
+}
+
+/** A ready row whose document text changed (an owner title): embed again, keeping pixels and caption. */
+export function requeueInsightEmbedding(db: DatabaseSync, scope: string, itemId: string, mediaKey: string, now = Date.now()): boolean {
+  return Number(db.prepare("UPDATE item_insights SET status='partial', next_at=0, attempts=0, updated_at=? WHERE workspace_id=? AND item_id=? AND status='ready' AND media_key=?")
+    .run(now, scope, itemId, mediaKey).changes) > 0;
+}
+
+/** The leased item no longer exists (or has no media): its row goes, only while this lease still holds it. */
+export function dropLeasedInsight(db: DatabaseSync, lease: InsightLease): void {
+  db.prepare("DELETE FROM item_insights WHERE workspace_id=? AND item_id=? AND lease_token=?").run(lease.scope, lease.itemId, lease.token);
+}
+
 export function readInsightRows(db: DatabaseSync, scope: string): InsightRow[] {
   return db.prepare(`SELECT ${COLS} FROM item_insights WHERE workspace_id=?`).all(scope).map(toInsightRow);
 }

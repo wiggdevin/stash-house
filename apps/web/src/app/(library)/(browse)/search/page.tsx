@@ -3,7 +3,8 @@ import type { Metadata } from "next";
 import { pageStoreScope } from "@/lib/auth/page-context";
 import { LibraryGrid } from "@/library/LibraryGrid";
 import { SearchTypeRow } from "@/library/pills/ReferenceTypeChips";
-import { allBoards, listItems } from "@/library/server/catalog";
+import { allBoards, listItems, type Page } from "@/library/server/catalog";
+import { resolveImageQuery } from "@/library/server/image-query";
 import { SearchFilters } from "./SearchFilters";
 import { emptyText, itemsQueryFor, parseSearchParams, type SearchParamsInput } from "./search-query";
 
@@ -21,7 +22,13 @@ export default async function SearchPage({ searchParams }: Props) {
   const state = parseSearchParams(await searchParams);
   const { q, filters } = state;
   const query = itemsQueryFor(state);
-  const initial = listItems(query, store);
+  // Same rules as GET /api/items: one ordering at a time, and an image query that is pending, expired or unknown
+  // renders empty here so the grid's own fetch reports its state.
+  let initial: Page = { items: [], nextCursor: null, total: 0 };
+  if (query.imageQueryId !== undefined) {
+    const resolved = query.nearColor === undefined ? resolveImageQuery(store.scope, query.imageQueryId) : null;
+    if (resolved?.ok) initial = listItems(query, store, { image: resolved.features });
+  } else initial = listItems(query, store);
   return (
     <>
       <h1 className="pt-2 pb-1 text-2xl text-gray-500" data-testid="search-heading">

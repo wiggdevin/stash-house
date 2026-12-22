@@ -53,6 +53,7 @@ export const routePolicies: Record<string, Partial<Record<string, RoutePolicy>>>
   ...uniform("shared", {
     "/api/boards/[id]/duplicate": "POST", "/api/boards/reorder": "POST", "/api/boards": "GET POST",
     "/api/chrome": "GET PUT DELETE", "/api/components": "GET POST", "/api/facets": "GET", "/api/fonts": "GET",
+    "/api/insights/status": "GET", "/api/search/semantic": "GET",
     "/api/inspo/direction": "POST", "/api/items/[id]/crop": "POST", "/api/items/[id]/doc": "GET", "/api/items": "GET POST",
     "/api/makes": "GET POST", "/api/picks": "GET POST PATCH DELETE", "/api/saves/[id]": "GET PATCH",
     "/api/uploads": "POST", "/api/uploads/from-url": "POST",

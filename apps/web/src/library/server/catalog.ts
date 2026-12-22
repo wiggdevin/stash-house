@@ -2,8 +2,11 @@ import { MakeStore, getBoardPrefs, getLibrary, type Library, listFavoriteIds, pi
 import { ITEM_KINDS, MADE_BOARD_ID, PAGE_SIZE_DEFAULT, REFERENCE_TYPES, mediaUrl, type Board, type FacetsResponse, type ItemSummary, type ListItemsQuery, type MediaRef, type ReferenceType, type Save, type SavedFilter, type StashItem } from "@stash/schema";
 import { bucketOf, type ColorBucket } from "../color-filter";
 import type { BoardCard } from "../types";
-import { BUCKET_SWATCH, fold, haystack, passes, resolveFilter, usesMakerFilters, type FilterContext } from "./filters";
-import { countTags, features, rankSimilar, type Features } from "./similar";
+import type { ImageFeatures } from "@/insights-server/query";
+import { BUCKET_SWATCH, canonical, fold, haystack, passes, resolveFilter, usesMakerFilters, type FilterContext } from "./filters";
+import { likeness, LOOK_MIN, queryVector, rankByImage, rankNearColor, semanticMatches, SUBJECT_MIN } from "./insight-search";
+import { insightView, type InsightView } from "./insights";
+import { countTags, features, rankSimilar, type ExtraSignal, type Features } from "./similar";
 
 const PLAYABLE_KINDS = new Set(["video", "gif", "motion"]);
 const MADE_ROWS_MAX = 100_000;
@@ -68,7 +71,20 @@ export function boardSaves(boardId: string, sort: ListItemsQuery["sort"] | undef
     : sort === "oldest" ? [...saves].sort((a, b) => a.savedAt.localeCompare(b.savedAt)) : saves;
 }
 
-export function listItems(query: ListItemsQuery, store: Store): Page {
+/** Options a route resolves before listing: the analysed features of an image query (`imageQueryId`). */
+export interface ListOptions { image?: ImageFeatures }
+
+/**
+ * Listings are read projections: summaries come back with blank fields filled from insights and an `insight` marker
+ * (./insights.ts). `nearColor` and an image query rank instead of keeping the usual order; both still honour every
+ * other filter, and they exclude each other (the route refuses both at once).
+ */
+export function listItems(query: ListItemsQuery, store: Store, opts: ListOptions = {}): Page {
+  if (query.nearColor || opts.image) {
+    const view = insightView(store), f = resolveFilter(query, pillFilter(query.tab, store)), ctx = filterContext(store);
+    const rows = baseRows(query, store, view).filter((s) => passes(s, f, ctx));
+    return slicePage(opts.image ? rankByImage(rows, opts.image, view).items : rankNearColor(rows, query.nearColor!, view), query);
+  }
   if (query.board === MADE_BOARD_ID) return listMade(query, store);
   const pill = pillFilter(query.tab, store);
   if (usesMakerFilters(query, pill)) {
@@ -94,8 +110,8 @@ function filterContext(store: Store): FilterContext {
   };
 }
 
-function madeRows(sort: ListItemsQuery["sort"], store: Store): ItemSummary[] {
-  const rows = new MakeStore(store).madeItemIds(MADE_ROWS_MAX).flatMap((id) => { const s = findSummary(id, store); return s ? [s] : []; });
+function madeRows(sort: ListItemsQuery["sort"], store: Store, view = insightView(store)): ItemSummary[] {
+  const rows = new MakeStore(store).madeItemIds(MADE_ROWS_MAX).flatMap((id) => { const s = findSummary(id, store); return s ? [view.enrich(s)] : []; });
   if (sort === undefined) {
     const prefs = getBoardPrefs(store, MADE_BOARD_ID);
     if (prefs.sort === "random") return seededShuffle(rows, prefs.seed);
@@ -109,8 +125,8 @@ function listMade(query: ListItemsQuery, store: Store): Page {
   return slicePage(madeRows(query.sort, store).filter((s) => passes(s, f, ctx)), query);
 }
 
-const baseRows = (query: ListItemsQuery, store: Store): ItemSummary[] =>
-  query.board === MADE_BOARD_ID ? madeRows(query.sort, store) : listAll({ board: query.board, sort: query.sort, limit: Number.MAX_SAFE_INTEGER }, store).items;
+const baseRows = (query: ListItemsQuery, store: Store, view = insightView(store)): ItemSummary[] =>
+  query.board === MADE_BOARD_ID ? madeRows(query.sort, store, view) : listAll({ board: query.board, sort: query.sort, limit: Number.MAX_SAFE_INTEGER }, store, view).items;
 
 function distance(a: string, b: string, max: number): number {
   if (Math.abs(a.length - b.length) > max) return max + 1;
@@ -131,7 +147,8 @@ export function suggestions(query: ListItemsQuery, store: Store): string[] {
   const term = fold(query.q?.trim() ?? "");
   if (!term || term.length > 80) return [];
   const max = term.length < 6 ? 1 : 2, candidates = new Map<string, string>();
-  for (const item of baseRows(query, store)) for (const value of [item.title, ...item.tags]) candidates.set(fold(value), value);
+  // Lexical words only: a suggestion must be something `q` can find, so generated titles and tags are not offered.
+  for (const row of baseRows(query, store)) { const item = canonical(row); for (const value of [item.title, ...item.tags]) candidates.set(fold(value), value); }
   return [...candidates].map(([k, value]) => ({ value, score: distance(term, k, max) })).filter((e) => e.score > 0 && e.score <= max).sort((a, b) => a.score - b.score).slice(0, 3).map((e) => e.value);
 }
 
@@ -167,7 +184,12 @@ function listFavorites(query: ListItemsQuery, store: Store): Page {
   return slicePage(listAll({ ...rest, limit: Number.MAX_SAFE_INTEGER }, store).items.filter((s) => favs.has(s.id)), query);
 }
 
-function listAll(query: ListItemsQuery, store: Store): Page {
+function listAll(query: ListItemsQuery, store: Store, view = insightView(store)): Page {
+  const page = listCanonical(query, store);
+  return { ...page, items: view.enrichAll(page.items) };
+}
+
+function listCanonical(query: ListItemsQuery, store: Store): Page {
   if (query.board && store.getBoard(query.board)) {
     const seen = new Set<string>(), rows: ItemSummary[] = [];
     for (const s of boardSaves(query.board, query.sort, store)) {
@@ -195,6 +217,33 @@ function listAll(query: ListItemsQuery, store: Store): Page {
   const rest = query.sort === "oldest" ? ownSlice(Math.max(0, offset - libTotal), limit - first.length) : libSlice(Math.max(0, offset - own.length), limit - first.length);
   const total = own.length + libTotal;
   return { items: [...first, ...rest], nextCursor: offset + limit < total ? String(offset + limit) : null, total };
+}
+
+export interface SemanticPage extends Page { coverage: { analysed: number; total: number } }
+
+/**
+ * The semantic group for a text query: items whose meaning matches `q` that the word search did not find. Every other
+ * filter applies. Lexical results, counts and paging are untouched (this runs only on its own endpoint). Asks the
+ * local embedding model once per query text (cached); throws ModelUnavailableError when it is down. With nothing
+ * analysed in scope it answers empty without asking the model.
+ */
+export async function semanticSearch(query: ListItemsQuery & { q: string }, store: Store, signal?: AbortSignal): Promise<SemanticPage> {
+  const view = insightView(store), pill = pillFilter(query.tab, store), ctx = filterContext(store);
+  const f = resolveFilter({ ...query, q: undefined }, pill), words = resolveFilter(query, pill).q;
+  const rows = baseRows(query, store, view).filter((s) => passes(s, f, ctx));
+  const pool: { id: string; embedding: Float32Array }[] = [], byId = new Map<string, ItemSummary>(), lexical = new Set<string>();
+  let total = 0;
+  for (const s of rows) {
+    const p = view.of(s), status = p?.row.status;
+    if (status !== "unsupported" && status !== "failed") total++;
+    if (words.length > 0) { const hay = haystack(s); if (words.every((w) => hay.includes(w))) lexical.add(s.id); }
+    if (p?.row.embedding) { pool.push({ id: s.id, embedding: p.row.embedding }); byId.set(s.id, s); }
+  }
+  const coverage = { analysed: pool.length, total };
+  if (pool.length === 0) return { items: [], nextCursor: null, total: 0, coverage };
+  const vector = await queryVector(query.q, signal);
+  const found = semanticMatches(vector, pool).filter((m) => !lexical.has(m.id)).map((m) => byId.get(m.id)!);
+  return { ...slicePage(found, query), coverage };
 }
 
 export function agentSearch(query: ListItemsQuery, store: Store, match?: SearchMatch): AgentPage {
@@ -235,24 +284,43 @@ export function boardsForItem(item: StashItem, store: Store): BoardCard[] {
   return [...store.boardsOfItem(item.id).map((id) => store.getBoard(id)), ...item.boards.map((id) => lib.board(id))].filter((b): b is Board => b !== null).map((b) => boardCard(b, store));
 }
 
-const libraryPool = new WeakMap<Library, { rows: Features[]; df: Map<string, number> }>();
-function libraryPart(lib: Library) {
+// Library features are rebuilt when the library or its insights change (`view.libraryStamp`); enriched tags and
+// colours count, so an analysed library picture with no stored tags is still reachable.
+const libraryPool = new WeakMap<Library, { stamp: string; rows: Features[]; df: Map<string, number> }>();
+function libraryPart(lib: Library, view: InsightView) {
   let part = libraryPool.get(lib);
-  if (!part) {
-    const rows = lib.list({ cursor: "0", limit: Number.MAX_SAFE_INTEGER }).items.map((summary) => features({ summary, types: lib.referenceTypes(summary.id) }));
-    libraryPool.set(lib, (part = { rows, df: countTags(rows) }));
+  if (!part || part.stamp !== view.libraryStamp) {
+    const rows = lib.list({ cursor: "0", limit: Number.MAX_SAFE_INTEGER }).items.map((summary) => features({ summary: view.enrich(summary), types: lib.referenceTypes(summary.id) }));
+    libraryPool.set(lib, (part = { stamp: view.libraryStamp, rows, df: countTags(rows) }));
   }
   return part;
 }
 
+/** Insight signals for `similarTo`: looks alike (palette + layout), near duplicate, same subject (caption embedding). */
+function insightSignal(seed: ItemSummary, view: InsightView): ExtraSignal | undefined {
+  const sp = view.of(seed), spx = sp?.row.pixels;
+  if (!sp || !spx) return undefined;
+  return (c) => {
+    const p = view.of(c), px = p?.row.pixels;
+    if (!p || !px) return null;
+    const l = likeness(spx, px, sp.row.embedding, p.row.embedding), reasons: string[] = [];
+    let score = 0;
+    if (l.duplicate) { score += 5; reasons.push("near duplicate"); }
+    else if (l.look >= LOOK_MIN) { score += 3 * l.look; reasons.push("looks alike"); }
+    if (l.subject !== null && l.subject >= SUBJECT_MIN) { score += 2 * l.subject; reasons.push("similar subject"); }
+    return reasons.length > 0 ? { score, reasons } : null;
+  };
+}
+
 export function similarItems(seedId: string, limit: number, store: Store): SimilarPage | null {
-  const seed = findSummary(seedId, store);
-  if (!seed) return null;
-  const lib = getLibrary(), part = libraryPart(lib);
-  const own = store.listItems().map(summaryFromItem).map((summary) => features({ summary, types: summary.referenceType ? [summary.referenceType] : [] }));
+  const found = findSummary(seedId, store);
+  if (!found) return null;
+  const view = insightView(store), seed = view.enrich(found);
+  const lib = getLibrary(), part = libraryPart(lib, view);
+  const own = store.listItems().map((item) => view.enrich(summaryFromItem(item))).map((summary) => features({ summary, types: summary.referenceType ? [summary.referenceType] : [] }));
   const ownDf = countTags(own), rows = [...own, ...part.rows];
   const seedTypes = lib.summary(seed.id) ? lib.referenceTypes(seed.id) : seed.referenceType ? [seed.referenceType] : [];
   const boardMates = new Set(store.boardsOfItem(seed.id).flatMap((b) => store.listSaves(b).map((s) => s.itemId)));
-  const ranked = rankSimilar(features({ summary: seed, types: seedTypes }), { rows, n: rows.length, df: (t) => (part.df.get(t) ?? 0) + (ownDf.get(t) ?? 0) }, { limit, boardMates });
+  const ranked = rankSimilar(features({ summary: seed, types: seedTypes }), { rows, n: rows.length, df: (t) => (part.df.get(t) ?? 0) + (ownDf.get(t) ?? 0) }, { limit, boardMates, extra: insightSignal(seed, view) });
   return { items: ranked.map((r) => r.summary), nextCursor: null, total: ranked.length, reasons: Object.fromEntries(ranked.map((r) => [r.summary.id, r.reasons])) };
 }
