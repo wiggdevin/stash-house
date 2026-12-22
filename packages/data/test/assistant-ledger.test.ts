@@ -39,6 +39,17 @@ describe("assistant-ledger schema (in the main store)", () => {
     } finally { s.db.close(); }
   });
 
+  it("first use inside a transaction that rolls back leaves no half state: the next use creates the tables again", () => {
+    const s = fixtureStore();
+    try {
+      s.db.exec(DROP);
+      expect(() => s.transaction(() => { takeQuota(s, "c1", "boards", 10); throw new Error("later step failed"); })).toThrow("later step failed");
+      expect(assistantLedgerState(s.db)).toBe("none");
+      expect(quotaUsed(s, "c1", "boards")).toBe(0);
+      expect(assistantLedgerState(s.db)).toBe("full");
+    } finally { s.db.close(); }
+  });
+
   it("refuses a same-named table that differs", () => {
     const s = fixtureStore();
     try {
@@ -88,10 +99,11 @@ describe("old-release compatibility", () => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "ledger-old-")));
   afterAll(() => { vi.unstubAllEnvs(); rmSync(dir, { recursive: true, force: true }); });
   const git = (...args: string[]) => spawnSync("git", ["-C", repo, ...args], { encoding: "utf8" });
-  // The previous release is where this branch left main; without that history (a shallow or exported checkout) skip.
-  const old = ["origin/main", "main"].map((ref) => git("merge-base", "HEAD", ref).stdout.trim()).find(Boolean) ?? "";
-  const hasOld = !!old && git("cat-file", "-e", `${old}:packages/data/src/store.ts`).status === 0
-    && !git("show", `${old}:packages/data/src/store.ts`).stdout.includes("applyAssistantLedgerSchema");
+  // The previous release is the parent of the commit that added the ledger; without that history (a shallow or exported
+  // checkout) the test skips.
+  const added = git("log", "-1", "--format=%H", "--diff-filter=A", "--", "packages/data/src/assistant-ledger.ts").stdout.trim();
+  const old = added ? `${added}^` : "HEAD";
+  const hasOld = git("cat-file", "-e", `${old}:packages/data/src/store.ts`).status === 0 && git("cat-file", "-e", `${old}:packages/data/src/assistant-ledger.ts`).status !== 0;
 
   it.skipIf(!hasOld)("the previous release's store opens, writes, deletes and undoes on a database with the ledger", async () => {
     // The old source lives beside the package so its bare imports (@stash/schema, zod) resolve the same way.
