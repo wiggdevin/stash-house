@@ -38,15 +38,43 @@ function run(bin: string, args: string[], signal: AbortSignal | undefined, maxBu
 const BOUNDS = ["-hide_banner", "-loglevel", "error", "-nostdin", "-threads", "2", "-filter_threads", "1", "-protocol_whitelist", "file", "-format_whitelist", INSIGHT_FORMAT_WHITELIST, "-max_pixels", String(VIEW_VIDEO_MAX_PIXELS)];
 
 /**
- * The demuxer to name for this file. ffmpeg scores a file called .jpg higher as "image2" (its numbered-sequence
- * reader, which is not allowed here) than as a JPEG, so a JPEG is told by its first bytes and read as one. Every other
- * allowed type is recognised by content.
+ * How to open this file. ffmpeg scores a file called .jpg higher as "image2" (its numbered-sequence reader, which is
+ * not allowed here) than as a JPEG, so a JPEG is told by its first bytes and read as one. Every other allowed type is
+ * recognised by content. `boxed` marks the MP4 family, AVIF included, where one picture can be spread over streams.
  */
-async function demuxer(file: string): Promise<string[]> {
-  const head = Buffer.alloc(3), fd = await open(file, "r");
-  try { await fd.read(head, 0, 3, 0); } finally { await fd.close(); }
-  return head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff ? ["-f", "jpeg_pipe"] : [];
+async function sniff(file: string): Promise<{ demuxer: string[]; boxed: boolean }> {
+  const head = Buffer.alloc(8), fd = await open(file, "r");
+  try { await fd.read(head, 0, 8, 0); } finally { await fd.close(); }
+  const jpeg = head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff;
+  return { demuxer: jpeg ? ["-f", "jpeg_pipe"] : [], boxed: head.toString("latin1", 4, 8) === "ftyp" };
 }
+
+type Size = { width?: number; height?: number };
+type Probe = { streams?: Size[]; stream_groups?: Array<{ index: number; type?: string; components?: Size[] }> };
+interface Layout { width: number; height: number; demuxer: string[]; group: number | null }
+
+/**
+ * The size of the whole picture, and the stream group that makes it when a single stream does not. An AVIF can be cut
+ * into tiles (a "Tile Grid" group, whose component has the full size) and can keep transparency in a second stream
+ * (an "Alpha" group). ffmpeg joins either one with a filter graph of its own and then refuses `-vf`, and its first
+ * stream alone would be one corner of a tiled picture. A tiled picture with transparency lists its colour grid first.
+ */
+async function layout(file: string, signal?: AbortSignal): Promise<Layout> {
+  const { ffprobe } = tools(), { demuxer, boxed } = await sniff(file);
+  const entries = "stream=width,height" + (boxed ? ":stream_group=index,type:stream_group_component=width,height" : "");
+  const out = await run(ffprobe, ["-v", "error", "-protocol_whitelist", "file", "-format_whitelist", INSIGHT_FORMAT_WHITELIST, "-max_pixels", String(VIEW_VIDEO_MAX_PIXELS),
+    "-select_streams", "v", "-show_entries", entries, "-of", "json", ...demuxer, file], signal, 1024 * 1024);
+  const probe = JSON.parse(out.toString("utf8")) as Probe, groups = probe.stream_groups ?? [];
+  const grid = groups.find((g) => g.type === "Tile Grid"), alpha = groups.find((g) => g.type?.startsWith("Alpha"));
+  const { width, height } = (grid ? grid.components?.[0] : probe.streams?.[0]) ?? {};
+  // The decoder's own cap counts one tile at a time, so the assembled size is held to it here.
+  if (!width || !height || width * height > VIEW_VIDEO_MAX_PIXELS) throw new Error("no frame");
+  return { width, height, demuxer, group: (grid ?? alpha)?.index ?? null };
+}
+
+/** The arguments that read the first frame through `filter`, from the group that makes the picture if there is one. */
+const read = (file: string, l: Layout, filter: string): string[] => [...BOUNDS, ...l.demuxer, "-i", file,
+  ...(l.group === null ? ["-vf", filter] : ["-filter_complex", `[0:g:${l.group}]${filter}[out]`, "-map", "[out]"]), "-frames:v", "1"];
 
 async function guard<T>(signal: AbortSignal | undefined, fn: () => Promise<T>): Promise<T> {
   try { return await fn(); } catch (e) {
@@ -56,22 +84,14 @@ async function guard<T>(signal: AbortSignal | undefined, fn: () => Promise<T>): 
   }
 }
 
-export async function probeSize(file: string, signal?: AbortSignal): Promise<{ width: number; height: number }> {
-  const { ffprobe } = tools();
-  return guard(signal, async () => {
-    const out = await run(ffprobe, ["-v", "error", "-protocol_whitelist", "file", "-format_whitelist", INSIGHT_FORMAT_WHITELIST, "-max_pixels", String(VIEW_VIDEO_MAX_PIXELS),
-      "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "json", ...(await demuxer(file)), file], signal, 64 * 1024);
-    const s = (JSON.parse(out.toString("utf8")) as { streams?: Array<{ width?: number; height?: number }> }).streams?.[0];
-    if (!s?.width || !s.height || s.width * s.height > VIEW_VIDEO_MAX_PIXELS) throw new Error("no frame");
-    return { width: s.width, height: s.height };
-  });
-}
+export const probeSize = (file: string, signal?: AbortSignal): Promise<{ width: number; height: number }> =>
+  guard(signal, async () => { const { width, height } = await layout(file, signal); return { width, height }; });
 
 /** One FRAME_SIDE x FRAME_SIDE rgb24 frame (the first frame for motion). */
 export async function decodeFrame(file: string, signal?: AbortSignal): Promise<Uint8Array> {
   const { ffmpeg } = tools(), bytes = FRAME_SIDE * FRAME_SIDE * 3;
   return guard(signal, async () => {
-    const out = await run(ffmpeg, [...BOUNDS, ...(await demuxer(file)), "-i", file, "-frames:v", "1", "-vf", `scale=${FRAME_SIDE}:${FRAME_SIDE}:flags=area,format=rgb24`, "-f", "rawvideo", "pipe:1"], signal, bytes + 1024);
+    const out = await run(ffmpeg, [...read(file, await layout(file, signal), `scale=${FRAME_SIDE}:${FRAME_SIDE}:flags=area,format=rgb24`), "-f", "rawvideo", "pipe:1"], signal, bytes + 1024);
     if (out.length !== bytes) throw new Error("short frame");
     return new Uint8Array(out);
   });
@@ -82,7 +102,7 @@ export async function captionJpeg(file: string, signal?: AbortSignal): Promise<U
   const { ffmpeg } = tools();
   return guard(signal, async () => {
     const vf = `scale='min(${CAPTION_SIDE},iw)':'min(${CAPTION_SIDE},ih)':force_original_aspect_ratio=decrease:flags=area,format=yuvj420p`;
-    const out = await run(ffmpeg, [...BOUNDS, ...(await demuxer(file)), "-i", file, "-frames:v", "1", "-vf", vf, "-q:v", "4", "-f", "mjpeg", "pipe:1"], signal, 2_000_000);
+    const out = await run(ffmpeg, [...read(file, await layout(file, signal), vf), "-q:v", "4", "-f", "mjpeg", "pipe:1"], signal, 2_000_000);
     if (out.length < 100) throw new Error("empty jpeg");
     return new Uint8Array(out);
   });
