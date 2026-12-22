@@ -86,7 +86,11 @@ describe("boards & saves API", () => {
     expect(((await (await board.PATCH(send(`/api/boards/${parent.id}`, "PATCH", { title: "Typography" }), ctx(parent.id))).json()) as { board: Board }).board.title).toBe("Typography");
     expect((await board.PATCH(send("/api/boards/motion", "PATCH", { title: "Mine" }), ctx("motion"))).status).toBe(403);
     expect((await board.DELETE(get("/api/boards/motion"), ctx("motion"))).status).toBe(403);
-    expect((await board.DELETE(get(`/api/boards/${parent.id}`), ctx(parent.id))).status).toBe(200);
+    // Deleting needs the digest of its preview; without it nothing goes.
+    expect((await board.DELETE(get(`/api/boards/${parent.id}`), ctx(parent.id))).status).toBe(400);
+    expect((await board.GET(get(`/api/boards/${child.id}`), ctx(child.id))).status).toBe(200);
+    const { impact } = (await (await board.DELETE(get(`/api/boards/${parent.id}?preview=1`), ctx(parent.id))).json()) as { impact: { digest: string } };
+    expect((await board.DELETE(get(`/api/boards/${parent.id}?digest=${impact.digest}`), ctx(parent.id))).status).toBe(200);
     expect((await board.GET(get(`/api/boards/${child.id}`), ctx(child.id))).status).toBe(404);
 
     const all = ((await (await boards.GET(get("/api/boards"))).json()) as { boards: Board[] }).boards;
