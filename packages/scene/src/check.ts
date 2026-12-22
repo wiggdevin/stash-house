@@ -8,7 +8,8 @@ import { add, cross, dot, len, norm, qangle, qrot, scale, sub } from "./math.ts"
 import { applyOps, type EditOp } from "./ops.ts";
 import { globals } from "./rig.ts";
 import { assertSnapshot } from "./snapshot.ts";
-import { FPS, locate, sampleTimes, type Timeline } from "./timeline.ts";
+import { TIME_GRID } from "./hash.ts";
+import { FPS, locate, sampleTimes, spanOwns, type Timeline } from "./timeline.ts";
 import type { CheckReport, Confidence, EvaluatedMember, Id, Need, Pose, SceneIssue, Snapshot, Vec3 } from "./types.ts";
 
 export type Rgb = readonly [number, number, number];
@@ -67,6 +68,8 @@ type Ctx = {
   baked: Baked;
   /** Beat index owning each sample, as the evaluator decided it. */
   owner: number[];
+  /** Each sample's local time in its shot, on the evaluator's 1e-6 grid. */
+  local: number[];
   /** Whether each sample is a whole frame of the 24 fps bake (the rest are authored event times). */
   isFrame: boolean[];
   issues: SceneIssue[];
@@ -89,21 +92,17 @@ function push(c: Ctx, i: Omit<SceneIssue, "revision">) {
   c.issues.push({ ...i, revision: c.input.revision });
 }
 
-/**
- * Requirement spans are half-open, [a, b): the end instant belongs to whatever comes next. The one exception is the
- * end of the show, which nothing follows, so a span ending there includes it. Every requirement kind, its samples,
- * its evidence, a handover's transfer and a support's excuse from the ground check use this one rule. The tolerance
- * is never more than a quarter of the span, so a very short span still holds its own start.
- */
-function inSpan(c: Ctx, t: number, a: number, b: number, eps = 1e-9): boolean {
-  const e = Math.min(eps, Math.max(0, b - a) / 4);
-  return t >= a - e && (t < b - e || (b >= c.tl.totalS - 1e-9 && t <= b + e));
-}
+/** A span of one shot's local time. */
+type LocalSpan = { from: number; to: number };
 
-/** Samples a shot owns inside [a, b) seconds (see inSpan). A shot does not own its end instant unless it is the last shot. */
-function framesIn(c: Ctx, shotIndex: number, a: number, b: number): number[] {
+/**
+ * Samples a shot owns inside a span of its local time. Requirements, their samples and evidence, a handover's transfer
+ * and a support's excuse from the ground check all use `spanOwns` on the local time the evaluator uses, never seconds:
+ * two clocks that round differently disagree about who owns the instant where a span ends.
+ */
+function framesIn(c: Ctx, shotIndex: number, span: LocalSpan): number[] {
   const out: number[] = [];
-  c.baked.times.forEach((t, k) => { if (c.owner[k] === shotIndex && inSpan(c, t, a, b)) out.push(k); });
+  c.owner.forEach((o, k) => { if (o === shotIndex && spanOwns(span, c.local[k]!)) out.push(k); });
   return out;
 }
 
@@ -239,10 +238,13 @@ function needMembers(n: Need): Id[] {
   }
 }
 
-/** Observations of one kind for a member inside a span of one shot. */
-function observed<K extends Observation["kind"]>(c: Ctx, kind: K, id: Id, base: Base): Extract<Observation, { kind: K }>[] {
-  return (c.ev?.observations ?? []).filter((o): o is Extract<Observation, { kind: K }> =>
-    o.kind === kind && o.memberId === id && o.shotId === base.shotId && inSpan(c, o.timeS, base.startS, base.endS, 1e-6));
+/** Observations of one kind for a member at instants a span of the shot owns. Times outside the show are no evidence. */
+function observed<K extends Observation["kind"]>(c: Ctx, kind: K, id: Id, shotId: Id, span: LocalSpan): Extract<Observation, { kind: K }>[] {
+  return (c.ev?.observations ?? []).filter((o): o is Extract<Observation, { kind: K }> => {
+    if (o.kind !== kind || o.memberId !== id || o.shotId !== shotId || o.timeS < -1e-6 || o.timeS > c.tl.totalS + 1e-6) return false;
+    const { index, u } = locate(c.tl, o.timeS);
+    return c.tl.beats[index]!.shotId === shotId && spanOwns(span, u);
+  });
 }
 
 function checkBeatsAndNeeds(c: Ctx) {
@@ -267,7 +269,7 @@ function checkBeatsAndNeeds(c: Ctx) {
           message: `“${id}” is needed in ${label} but isn't on the stage.` });
         return;
       }
-      const frames = framesIn(c, b.index, a, e);
+      const frames = framesIn(c, b.index, n);
       // Needed members must be shown for the whole span.
       for (const id of needMembers(n)) {
         if (n.kind === "distinguishable" || (n.kind === "supported" && id !== n.memberId)) continue;
@@ -280,7 +282,7 @@ function checkBeatsAndNeeds(c: Ctx) {
         }
         if (n.kind === "visible" || n.kind === "lettering" || n.kind === "handover") checkFraming(c, id, frames, label, key, base);
         if (n.kind === "visible" || n.kind === "lettering") {
-          const seen = observed(c, "visibleFraction", id, base);
+          const seen = observed(c, "visibleFraction", id, b.shotId, n);
           if (!seen.length) occlusionUnverified.add(id);
           else {
             const worst = seen.reduce((x, y) => (y.value < x.value ? y : x));
@@ -294,7 +296,7 @@ function checkBeatsAndNeeds(c: Ctx) {
       if (n.kind === "handover") checkHandover(c, b.index, n, label, key, base);
       if (n.kind === "upright") checkUpright(c, n.memberId, frames, label, issueId("upright", ...key), base, true);
       if (n.kind === "supported" && n.support.kind === "member") checkSupportedOn(c, n.memberId, n.support.id, frames, label, key, base);
-      if (n.kind === "distinguishable") checkColours(c, n.a, n.b, label, key, base);
+      if (n.kind === "distinguishable") checkColours(c, n, label, key, base);
     });
   }
   if (occlusionUnverified.size) {
@@ -339,7 +341,7 @@ const normText = (s: string) => s.replace(/\s+/g, " ").trim();
 function checkLettering(c: Ctx, n: Extract<Need, { kind: "lettering" }>, label: string, key: readonly (string | number)[], base: Base) {
   const m = c.input.scene.members[n.memberId]!;
   const id = n.memberId;
-  const reads = observed(c, "text", id, base);
+  const reads = observed(c, "text", id, base.shotId, n);
   const wrong = reads.find((o) => normText(o.value) !== normText(n.text));
   if (m.source.kind !== "text") {
     if (!reads.length) push(c, { ...base, id: issueId("lettering-unverified", ...key), rule: "lettering", severity: "info", confidence: "unverified", memberIds: [id],
@@ -371,7 +373,7 @@ function checkHandover(c: Ctx, shotIndex: number, n: Extract<Need, { kind: "hand
   const fail = (msg: string) => push(c, { ...base, id: issueId("handover", ...key), rule: "handover", severity: "error", confidence: "confirmed", memberIds: ids, message: msg });
   const b = c.tl.beats[shotIndex]!;
   const holds = (b.beat?.holds ?? []).filter((h) => h.objectId === n.objectId);
-  const give = holds.find((g) => g.holderId === n.giverId && holds.some((r) => r.holderId === n.receiverId && r.from === g.to && inSpan(c, b.startS + g.to * b.durationS, base.startS, base.endS)));
+  const give = holds.find((g) => g.holderId === n.giverId && holds.some((r) => r.holderId === n.receiverId && r.from === g.to && spanOwns(n, g.to)));
   if (!give || !rigOf(c.input, n.giverId) || !rigOf(c.input, n.receiverId)) {
     const giverHas = holds.some((h) => h.holderId === n.giverId), receiverHas = holds.some((h) => h.holderId === n.receiverId);
     return fail(!giverHas
@@ -437,10 +439,9 @@ function lowest(c: Ctx, id: Id, k: number): number | null {
 
 function checkGround(c: Ctx) {
   const members = c.input.scene.members;
-  const supportedOnMember = new Map<Id, [number, number][]>();
+  const supportedOnMember = new Map<Id, (LocalSpan & { index: number })[]>();
   for (const b of c.tl.beats) for (const n of b.beat?.needs ?? []) if (n.kind === "supported" && n.support.kind === "member") {
-    const a = b.startS + n.from * b.durationS, e = b.startS + n.to * b.durationS;
-    supportedOnMember.set(n.memberId, [...(supportedOnMember.get(n.memberId) ?? []), [a, e]]);
+    supportedOnMember.set(n.memberId, [...(supportedOnMember.get(n.memberId) ?? []), { index: b.index, from: n.from, to: n.to }]);
   }
   for (const id of Object.keys(members).sort(byCode)) {
     const m = members[id]!;
@@ -451,9 +452,8 @@ function checkGround(c: Ctx) {
     // One issue per shot and kind, covering every run of it in that shot.
     const found = new Map<string, { ks: number[]; worst: number }>();
     bm.world.forEach((_, k) => {
-      const t = c.baked.times[k]!;
       if (!bm.shown[k] || bm.heldBy[k]) return;
-      if ((supportedOnMember.get(id) ?? []).some(([a, e]) => inSpan(c, t, a, e))) return;
+      if ((supportedOnMember.get(id) ?? []).some((s) => s.index === c.owner[k] && spanOwns(s, c.local[k]!))) return;
       const lo = lowest(c, id, k);
       if (lo === null) return;
       for (const kind of ["sinking", "floating"] as const) {
@@ -500,10 +500,11 @@ function checkSupportedOn(c: Ctx, id: Id, onId: Id, frames: number[], label: str
   }
 }
 
-function checkColours(c: Ctx, a: Id, b: Id, label: string, key: readonly (string | number)[], base: Base) {
+function checkColours(c: Ctx, n: Extract<Need, { kind: "distinguishable" }>, label: string, key: readonly (string | number)[], base: Base) {
+  const { a, b } = n;
   const ma = c.input.scene.members[a]!, mb = c.input.scene.members[b]!;
   const colourOf = (id: Id): { rgb: Rgb; rendered: boolean } | null => {
-    const r = observed(c, "color", id, base)[0];
+    const r = observed(c, "color", id, base.shotId, n)[0];
     if (r) return { rgb: r.value, rendered: true };
     const m = c.input.scene.members[id]!;
     return m.source.kind === "text" ? { rgb: hexRgb(m.source.color), rendered: false } : null;
@@ -554,7 +555,9 @@ function checkJumps(c: Ctx) {
       // A held object moves with its holder's hand, so it is judged at the holder's size, not its own.
       const holder = bm.heldBy[k] && bm.heldBy[k] === bm.heldBy[k0] ? c.input.scene.members[bm.heldBy[k]!] : undefined;
       const size = Math.max(m.heightM, holder?.heightM ?? 0);
-      const moved = d / size / dt > T.teleportHeightsPerS, turned = (r * 180) / Math.PI / dt > T.turnDegPerS;
+      // Poses are evaluated on the time grid, so the two samples may be up to one grid step further apart than dt.
+      const span = dt + Math.max(c.tl.beats[c.owner[k0]!]!.durationS, c.tl.beats[c.owner[k]!]!.durationS) / TIME_GRID;
+      const moved = d / size / span > T.teleportHeightsPerS, turned = (r * 180) / Math.PI / span > T.turnDegPerS;
       if (moved || turned) note(c.owner[k]!, c.baked.times[k]!, moved ? d : 0, turned ? r : 0, false);
     }
     for (const [bi, f] of found) {
@@ -577,7 +580,8 @@ function checkPassingThrough(c: Ctx) {
     const bm = c.baked.members;
     if (bm[a]!.heldBy[k] === b || bm[b]!.heldBy[k] === a) return true;
     if (bm[a]!.heldBy[k] && bm[a]!.heldBy[k] === bm[b]!.heldBy[k]) return true;
-    const beat = c.tl.beats[bi]!, u = (c.baked.times[k]! - beat.startS) / beat.durationS;
+    // Contacts and reaches keep their last instant too: touching as a reach ends is not a surprise.
+    const beat = c.tl.beats[bi]!, u = c.local[k]!;
     for (const ct of beat.beat?.allowedContacts ?? []) if (((ct.a === a && ct.b === b) || (ct.a === b && ct.b === a)) && u >= ct.from && u <= ct.to) return true;
     for (const [x, y] of [[a, b], [b, a]] as const) for (const mv of beat.beat?.tracks[x]?.moves ?? []) {
       if (mv.kind !== "reach" || u < mv.from || u > mv.to) continue;
@@ -663,15 +667,22 @@ function checkSubFrameStates(c: Ctx) {
       const next = changes[i + 1];
       if (next && next.t - ch.t > 0 && next.t - ch.t < frame) warn(id, ch.shown ? "moment shown" : "moment hidden", ch.t, next.t, `visibility-${id}-${i}`);
     });
-    // Poses: the starting pose, then every key in show time; two different poses less than a frame apart.
+    // Poses: each key against what comes before it. A shot whose first key is later than its start moves there from
+    // the pose it inherits, in the time from its start, unless a hand holds the member then.
     const tolM = Math.max(T.jumpMinM, T.jumpFraction * m.heightM), tolR = (T.jumpDeg * Math.PI) / 180;
-    const keys: { t: number; pose: Pose }[] = [{ t: 0, pose: m.initial }];
-    for (const b of c.tl.beats) for (const k of b.beat?.tracks[id]?.poses ?? []) keys.push({ t: b.startS + k.at * b.durationS, pose: k });
-    keys.forEach((k, i) => {
-      const next = keys[i + 1];
-      if (!next || !(next.t - k.t > 0 && next.t - k.t < frame)) return;
-      if (len(sub(next.pose.positionM, k.pose.positionM)) > tolM || qangle(k.pose.rotation, next.pose.rotation) > tolR) warn(id, "pose change", k.t, next.t, `pose-${id}-${i}`);
-    });
+    let from: { t: number; pose: Pose } = { t: 0, pose: m.initial }, n = 0;
+    for (const b of c.tl.beats) {
+      const poses = b.beat?.tracks[id]?.poses ?? [];
+      if (b.index > 0 && poses.length && poses[0]!.at > 0) {
+        const start = memberAt(c, id, b.startS, "in");
+        if (!start.heldBy) from = { t: b.startS, pose: start.world };
+      }
+      for (const pose of poses) {
+        const to = { t: b.startS + pose.at * b.durationS, pose }, i = n++, gap = to.t - from.t;
+        if (gap > 0 && gap < frame && (len(sub(pose.positionM, from.pose.positionM)) > tolM || qangle(from.pose.rotation, pose.rotation) > tolR)) warn(id, "pose change", from.t, to.t, `pose-${id}-${i}`);
+        from = to;
+      }
+    }
   }
 }
 
@@ -730,7 +741,7 @@ function checkGenericUpright(c: Ctx) {
     if (!profileOf(c.input, id)?.up) continue;
     for (const b of c.tl.beats) {
       if ((b.beat?.needs ?? []).some((n) => n.kind === "upright" && n.memberId === id)) continue;
-      const frames = framesIn(c, b.index, b.startS, b.endS);
+      const frames = framesIn(c, b.index, { from: 0, to: 1 });
       const worst = Math.max(...frames.filter((k) => c.baked.members[id]!.shown[k]).map((k) => { const u = worldUp(c, id, k)!; return -u[1] / len(u); }), -1);
       if (worst > 0.5) checkUpright(c, id, frames, shotLabel(c, b.index), issueId("upright", b.shotId, "auto", id), { shotId: b.shotId, startS: b.startS, endS: b.endS }, false);
     }
@@ -752,7 +763,7 @@ function run(input: Snapshot, evidence: CheckEvidence | null, opts: CheckOptions
   const times = [...new Set([...frames, ...eventTimes(input, tl)])].filter((t) => t >= 0 && t <= tl.totalS).sort((a, b) => a - b);
   const baked = bakeIn(ec, times);
   const index = new Map(tl.beats.map((b) => [b.shotId, b.index]));
-  const c: Ctx = { input, ev: evidence, ec, tl, baked, owner: baked.shotIds.map((s) => index.get(s)!), isFrame: times.map((t) => frameSet.has(t)), issues: [], name: (id) => input.scene.members[id]?.name ?? `“${id}”` };
+  const c: Ctx = { input, ev: evidence, ec, tl, baked, owner: baked.shotIds.map((s) => index.get(s)!), local: times.map((t) => locate(tl, t).u), isFrame: times.map((t) => frameSet.has(t)), issues: [], name: (id) => input.scene.members[id]?.name ?? `“${id}”` };
   checkBeatsAndNeeds(c);
   checkSubFrame(c);
   checkGround(c);

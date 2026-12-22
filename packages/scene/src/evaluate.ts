@@ -3,7 +3,7 @@
 import { sampleRun, type Run } from "./interp.ts";
 import { add, clamp, cross, dot, len, lerp, norm, poseApply, poseInv, poseMul, qconj, qfromTo, qmul, qnorm, qrot, quatFromRot, scale, slerp, smoothstep, sub } from "./math.ts";
 import { globals, topoOrder, type Global } from "./rig.ts";
-import { buildTimeline, locate, sampleTimes, FPS, type Timeline, type TimelineBeat } from "./timeline.ts";
+import { buildTimeline, locate, sampleTimes, spanOwns, FPS, type Timeline, type TimelineBeat } from "./timeline.ts";
 import type { AssetProfile, ClipSamples, EvaluatedFrame, EvaluatedMember, Hand, Hold, HumanoidRig, Id, Member, Move, Pose, Quat, Snapshot, Vec3 } from "./types.ts";
 import { assertSnapshot, deepFreeze } from "./snapshot.ts";
 
@@ -159,7 +159,7 @@ function clipPose(rig: HumanoidRig, clip: NonNullable<ReturnType<typeof clipOf>>
  */
 export type Edge = "in" | "out";
 const covers = (s: { from: number; to: number }, u: number, side: Edge) =>
-  side === "in" ? (s.from <= u && u < s.to) || (u === 1 && s.to === 1) : s.from < u && u <= s.to;
+  side === "in" ? spanOwns(s, u) : s.from < u && u <= s.to;
 /** The out side of the first instant of a beat is the previous beat's end, which callers reach through start poses. */
 const sideAt = (u: number, side: Edge): Edge => (u === 0 ? "in" : side);
 

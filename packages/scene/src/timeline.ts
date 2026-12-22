@@ -68,6 +68,13 @@ export function locate(tl: Timeline, t: number): { index: number; u: number } {
   return { index: lo, u: Math.min(1, Math.max(0, u)) };
 }
 
+/**
+ * Whether a span of a shot's local time owns the instant u: half-open, [from, to), so its end belongs to whatever comes
+ * next. The last instant of a shot is closed; `locate` gives u = 1 only at the end of the show, which nothing follows.
+ * The evaluator and every check use this one rule, on local times from `locate`.
+ */
+export const spanOwns = (s: { from: number; to: number }, u: number): boolean => (s.from <= u && u < s.to) || (u === 1 && s.to === 1);
+
 /** Bake sample times: k/24 for every whole frame before the end, then the end itself as an explicit final sample. */
 export function sampleTimes(totalS: number): number[] {
   const k = Math.ceil(totalS * FPS - 1e-6);

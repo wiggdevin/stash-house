@@ -88,3 +88,74 @@ describe("changes shorter than a frame (item 11)", () => {
     expect(issues(input).some((i) => i.rule === "shorter-than-frame")).toBe(false);
   });
 });
+
+describe("one clock for checks and evaluator (local time on the 1e-6 grid)", () => {
+  const cakeHiddenAtHalf = (durationS: number) => variant((s, shots) => {
+    shots[0]!.durationS = durationS;
+    (s.beats["shot-a"] as any).needs = [{ from: 0, to: 0.5, kind: "visible", memberId: "cake" }];
+    (s.beats["shot-a"] as any).tracks.cake = { visibility: [{ at: 0.5, shown: false }] };
+    (s.beats["shot-b"] as any).needs = [{ from: 0, to: 1, kind: "visible", memberId: "bo" }];
+  });
+  it("does not call a member hidden inside a span that ends where it hides, whatever the shot's length", () => {
+    for (const d of [2, 2.000001, 2.0000004, 1.999999, 2.1000003]) expect(issues(cakeHiddenAtHalf(d)).filter((i) => i.rule === "needed-hidden"), `${d} s`).toEqual([]);
+  });
+  it("does not call a supported member floating at the first instant of the next shot", () => {
+    const input = variant((s, shots) => {
+      shots[0]!.durationS = 2.0000004;
+      s.members.cake!.initial = pose([0.06, 0.075, 0]);
+      (s.beats["shot-b"] as any).needs = [{ from: 0, to: 1, kind: "supported", memberId: "cake", support: { kind: "member", id: "bo" } }];
+    });
+    // Shot a does not say what holds the cake up, so it floats there; shot b does, from its own first instant.
+    expect(issues(input).filter((i) => i.rule === "floating").map((i) => i.shotId)).toEqual(["shot-a"]);
+  });
+  it("counts evidence only at the local times the span owns", () => {
+    const input = variant((s, shots) => {
+      shots[1]!.durationS = 0.5;
+      (s.beats["shot-b"] as any).needs = [{ from: 0.5, to: 1, kind: "visible", memberId: "cake" }];
+    });
+    const b = shotB(input);
+    const occluded = (at: number, value: number, shotId = "shot-b") => check(input, { revision: input.revision, observations: [{ memberId: "cake", shotId, timeS: at, view: "the front", kind: "visibleFraction", value }] })
+      .issues.some((i) => i.rule === "occluded" && i.confidence === "confirmed" && i.memberIds.includes("cake"));
+    expect(occluded(b.startS + 0.2499995, 0)).toBe(false);
+    expect(occluded(b.startS + 0.25, 0)).toBe(true);
+    expect(occluded(b.endS, 0)).toBe(true);
+    // Outside the show, or filed under a shot that does not own the instant: not evidence for this span.
+    expect(occluded(b.endS + 5, 0)).toBe(false);
+    expect(occluded(b.startS - 0.1, 0)).toBe(false);
+  });
+  it("lets an allowed contact keep its last instant and no more", () => {
+    const at = (to: number) => issues(variant((s, shots) => {
+      shots[0]!.durationS = 2.000001;
+      s.members.cake!.initial = pose([0.06, 0, 0]);
+      for (const b of Object.values(s.beats) as any[]) b.allowedContacts = [{ a: "cake", b: "bo", from: 0, to }];
+    })).some((i) => i.rule === "passing-through" && i.memberIds.includes("cake") && i.memberIds.includes("bo"));
+    expect(at(1)).toBe(false);
+    expect(at(0.5)).toBe(true);
+  });
+});
+
+describe("pose changes from what a shot starts with", () => {
+  const lateKey = (at: number) => variant((s) => { (s.beats["shot-b"] as any).tracks.cake = { poses: [{ at, ...pose([0.02, 0, 0.04], 0) }] }; });
+  const short = (input: Snapshot) => issues(input).filter((i) => i.rule === "shorter-than-frame" && i.memberIds.includes("cake"));
+  it("warns when a shot's first key follows its inherited pose by less than a frame", () => {
+    // 0.005 of 1.5 s is 7.5 ms.
+    expect(short(lateKey(0.005))).toMatchObject([{ shotId: "shot-b", startS: 2, message: expect.stringMatching(/pose change/) }]);
+  });
+  it("stays quiet when the first key comes a frame or more later, or changes nothing", () => {
+    expect(short(lateKey(0.1))).toEqual([]);
+    expect(short(variant((s) => { (s.beats["shot-b"] as any).tracks.cake = { poses: [{ at: 0.005, ...pose([0, 0, 0.04], 0) }] }; }))).toEqual([]);
+  });
+});
+
+describe("turn speed at the limit", () => {
+  /** A steady turn of `degPerS`, keyed every 0.1 s over 4 s of a 10 s shot, where one step of the time grid is 10 µs. */
+  const fast = (degPerS: number) => issues(variant((s, shots) => {
+    shots[0]!.durationS = 10;
+    (s.beats["shot-a"] as any).tracks.cake = { poses: Array.from({ length: 41 }, (_, i) => ({ at: 0.1 + i * 0.01, ...pose([0, 0, 0.04], (i * degPerS * 0.1) % 360) })) };
+  })).some((i) => i.rule === "teleport" && i.memberIds.includes("cake"));
+  it("does not take the time grid's own rounding for speed", () => {
+    expect(fast(700)).toBe(false);
+    expect(fast(719.992)).toBe(false);
+    expect(fast(722)).toBe(true);
+  });
+});
