@@ -10,6 +10,18 @@ import { fixtureScope } from "../fixture-store";
 import { solidPng } from "../ephemeral/images";
 import { tempStore } from "../agent/server/helpers";
 
+// Lets a test move the clock while a previews call is in flight (finding 9: a refund across UTC midnight).
+const during = vi.hoisted(() => ({ previews: null as null | (() => void) }));
+vi.mock("@/assistant-server/previews", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/assistant-server/previews")>();
+  return { ...real, buildPreviews: async (...args: Parameters<typeof real.buildPreviews>) => {
+    const move = during.previews;
+    if (!move) return real.buildPreviews(...args);
+    move(); // the clock passes midnight while the call works; nothing could be served
+    return { images: [], skipped: args[1].map((id) => ({ id, reason: "unknown item" })) };
+  } };
+});
+
 tempStore("assistant-grants");
 const { getStore, createCredential, buildUserItem, saveUpload } = await import("@stash/data");
 const guard = await import("@/assistant-server/guard");
@@ -109,9 +121,33 @@ describe("previews", () => {
 
   it("stops at the daily preview quota with when it resets", async () => {
     const t = token([...OLD_READ, "previews:read"]), a = imageItem("Q");
-    expect(ledger.takeQuota(store().scope, t.credential.id, "previews", guard.ASSISTANT_LIMITS.previewsPerDay, guard.ASSISTANT_LIMITS.previewsPerDay)).toBe(true);
+    expect(ledger.takeQuota(store(), t.credential.id, "previews", guard.ASSISTANT_LIMITS.previewsPerDay, guard.ASSISTANT_LIMITS.previewsPerDay)).toBe(true);
     const r = await aPreviews.POST(cli("/api/assistant/previews", t.token, { body: { ids: [a] } }));
-    expect([r.status, (await r.json()).error]).toEqual([429, `limit reached: ${guard.ASSISTANT_LIMITS.previewsPerDay} previews a day`]);
+    const body = await r.json();
+    expect([r.status, body.error, body.window, Date.parse(body.resetAt) > Date.now()]).toEqual([429, `limit reached: ${guard.ASSISTANT_LIMITS.previewsPerDay} previews a day`, "day", true]);
+  });
+
+  it("F8: the one-minute throttle says so (window minute) with its own resetAt, apart from a daily cap", async () => {
+    const t = token([...OLD_READ, "previews:read"]);
+    let last: Response | null = null;
+    for (let i = 0; i <= guard.ASSISTANT_LIMITS.perMinute; i++) last = await aPreviews.POST(cli("/api/assistant/previews", t.token, { body: { ids: ["no-such-item"] } }));
+    const body = await last!.json(), wait = Date.parse(body.resetAt) - Date.now();
+    expect([last!.status, body.error, body.window]).toEqual([429, `limit reached: ${guard.ASSISTANT_LIMITS.perMinute} calls a minute`, "minute"]);
+    expect(wait > 0 && wait <= 60_000).toBe(true);
+  });
+});
+
+describe("refunds across midnight", () => {
+  it("a previews call that ends after midnight UTC gives unused previews back to the day it took them", async () => {
+    const t = token([...OLD_READ, "previews:read"]), missing = `u_${"9".repeat(32)}`; // never looked up: the call is stubbed
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date("2026-12-21T23:59:59.500Z"));
+      during.previews = () => vi.setSystemTime(new Date("2026-12-22T00:00:00.500Z"));
+      const r = await aPreviews.POST(cli("/api/assistant/previews", t.token, { body: { ids: [missing] } }));
+      expect(r.status).toBe(200);
+      expect([ledger.quotaUsed(store(), t.credential.id, "previews", "2026-12-21"), ledger.quotaUsed(store(), t.credential.id, "previews", "2026-12-22")]).toEqual([0, 0]);
+    } finally { during.previews = null; vi.useRealTimers(); }
   });
 });
 
@@ -124,11 +160,11 @@ describe("boards", () => {
     expect([board.title, board.kind, board.count, href]).toEqual(["Blue moods", "user", 0, `/b/${board.id}`]);
     const saved = store().getBoard(board.id)!;
     expect([saved.parentId ?? null, saved.origin]).toEqual([null, "user"]);
-    expect(ledger.assistantBoardCreator(store().scope, board.id, saved.createdAt!)).toBe(t.credential.id);
-    expect(ledger.assistantBoardCreator(store().scope, board.id, "2000-01-01T00:00:00.000Z")).toBeNull();
+    expect(ledger.assistantBoardCreator(store(), board.id, saved.createdAt!)).toBe(t.credential.id);
+    expect(ledger.assistantBoardCreator(store(), board.id, "2000-01-01T00:00:00.000Z")).toBeNull();
     for (const bad of [{}, { title: "" }, { title: "   " }, { title: "x".repeat(201) }, { title: "ok", parentId: "b_x" }])
       expect((await aBoards.POST(cli("/api/assistant/boards", t.token, { body: bad }))).status).toBe(400);
-    expect(ledger.takeQuota(store().scope, t.credential.id, "boards", guard.ASSISTANT_LIMITS.boardsPerDay, guard.ASSISTANT_LIMITS.boardsPerDay - 1)).toBe(true);
+    expect(ledger.takeQuota(store(), t.credential.id, "boards", guard.ASSISTANT_LIMITS.boardsPerDay, guard.ASSISTANT_LIMITS.boardsPerDay - 1)).toBe(true);
     const over = await aBoards.POST(cli("/api/assistant/boards", t.token, { body: { title: "One too many" } }));
     expect([over.status, (await over.json()).error]).toEqual([429, `limit reached: ${guard.ASSISTANT_LIMITS.boardsPerDay} new boards a day`]);
   });
@@ -150,15 +186,18 @@ describe("search by colour and by image", () => {
     expect([mediaCount(), store().listItems().length]).toEqual([files, items]);
   });
 
-  it("validates nearColor and imageQueryId, and fails closed while the library search does not know them", async () => {
+  it("F13: an undeclared-length image body is refused while it is read once it passes 20 MB; the rest is never pulled", async () => {
+    const t = token(OLD_READ), pulled = { chunks: 0, cancelled: false }, chunk = new Uint8Array(256 * 1024);
+    const body = new ReadableStream<Uint8Array>({ pull(c) { pulled.chunks++; c.enqueue(chunk); }, cancel() { pulled.cancelled = true; } }, { highWaterMark: 0 });
+    const res = await aQueries.POST(new Request(base + "/api/assistant/image-queries", { method: "POST", headers: { authorization: `Bearer ${t.token}`, "content-type": "image/png" }, body, duplex: "half" } as RequestInit));
+    expect([res.status, pulled.cancelled]).toEqual([413, true]);
+    expect(pulled.chunks).toBeLessThanOrEqual(media.EPHEMERAL_MAX_BYTES / chunk.length + 2);
+  });
+
+  it("validates nearColor and imageQueryId before reading anything (ranked results: assistant-ranked.test.ts)", async () => {
     const t = token(OLD_READ).token, q = (qs: string) => aSearch.GET(cli(`/api/assistant/search?${qs}`, t));
-    for (const qs of ["nearColor=blue", "nearColor=%23abc", "imageQueryId=ia_" + "a".repeat(48), `nearColor=%23aabbcc&imageQueryId=iq_${"a".repeat(48)}`])
+    for (const qs of ["nearColor=blue", "nearColor=%23abc", "imageQueryId=ia_" + "a".repeat(48), `nearColor=%23aabbcc&imageQueryId=iq_${"a".repeat(48)}`, "nearColor=%23aabbcc&match=any", "nearColor=%23aabbcc&cursor=20", "q=x&cursor=r1.0123456789abcdef.1"])
       expect((await q(qs)).status, qs).toBe(400);
-    for (const qs of ["nearColor=%233A6EA5", `imageQueryId=iq_${"a".repeat(48)}`]) {
-      const r = await q(qs);
-      // Either the search knows the filter (after integration) or it refuses; it never answers unfiltered rows.
-      if (r.status !== 200) expect([r.status, (await r.json()).error]).toEqual([503, expect.stringMatching(/not available on this server yet/)]);
-    }
     if (LIB) expect((await q("q=poster")).status).toBe(200);
   });
 

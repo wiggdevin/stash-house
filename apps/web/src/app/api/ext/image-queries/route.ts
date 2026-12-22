@@ -19,13 +19,13 @@ export const POST = extRoute(path, "POST", "saves:create", async (req, credentia
   const body = await readImageBody(req);
   if (!body.ok) return body.res;
   const store = storeOf(req), now = new Date();
-  if (!takeQuota(store.scope, credential.id, "imageQueries", EXT_IMAGE_QUERIES_PER_DAY, 1, now))
+  if (!takeQuota(store, credential.id, "imageQueries", EXT_IMAGE_QUERIES_PER_DAY, 1, now))
     return Response.json({ error: `limit reached: ${EXT_IMAGE_QUERIES_PER_DAY} image searches a day`, resetAt: nextUtcDay(now) }, { status: 429, headers: { "cache-control": "no-store" } });
   try {
     const held = holdQueryFor(store.scope, credential.id, body.bytes, EXT_LIVE_QUERIES);
     return Response.json({ imageQueryId: held.handle, ...publicInfo(held) }, { status: 201, headers: { "cache-control": "no-store" } });
   } catch (e) {
-    returnQuota(store.scope, credential.id, "imageQueries", 1);
+    returnQuota(store, credential.id, "imageQueries", 1, now);
     return ephemeralErrorResponse(e);
   }
 });

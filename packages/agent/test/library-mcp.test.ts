@@ -181,14 +181,14 @@ describe("stdio server", () => {
 });
 
 describe("stdio server: colour, image, previews and boards", () => {
-  let client: Client;
+  let client: Client, pendingLeft = 0;
   const calls: string[] = [];
   const text = (r: unknown) => ((r as { content: { type: string; text?: string }[] }).content ?? []).filter((c) => c.type === "text").map((c) => c.text).join("\n");
   beforeAll(async () => {
     const d = tmp(), soon = new Date(Date.now() + 40 * 86_400_000).toISOString(), token = fakeToken(), file = put(d, token);
     routes = {
       "GET /api/assistant/me": (_q, _b, res) => send(res, 200, { scopes: ["library:read", "boards:read", "previews:read", "boards:create"], callsLeft: 1, savesLeft: 0, previewsLeft: 600, boardsLeft: 20, resetAt: "x", expiresAt: soon, savingOn: false, version: 1 }),
-      "GET /api/assistant/search": (q, _b, res) => { calls.push(q.url!); send(res, 200, { total: 0, items: [] }); },
+      "GET /api/assistant/search": (q, _b, res) => { calls.push(q.url!); if (pendingLeft > 0) { pendingLeft--; return send(res, 202, { status: "pending", code: "pending" }); } send(res, 200, { total: 0, nextCursor: "r1.0123456789abcdef.20", items: [] }); },
       "POST /api/assistant/image-queries": (q, body, res) => {
         calls.push(`${q.url} ${q.headers["content-type"]} ${(body as Buffer).length}`);
         send(res, 201, { imageQueryId: "iq_" + "c".repeat(48), expiresAt: soon });
@@ -221,6 +221,11 @@ describe("stdio server: colour, image, previews and boards", () => {
     const r = await client.callTool({ name: "search_by_image", arguments: { path: img, kind: "image" } });
     expect(r.isError).toBeFalsy();
     expect(calls.slice(-2)).toEqual([`/api/assistant/image-queries image/png ${png.length}`, `/api/assistant/search?imageQueryId=iq_${"c".repeat(48)}&kind=image`]);
+    // Still being analysed: asked again until there are results; "pending" is never shown as an answer.
+    pendingLeft = 1;
+    const waited = await client.callTool({ name: "search_by_image", arguments: { path: img } });
+    expect([waited.isError ?? false, pendingLeft, text(waited).includes("pending")]).toEqual([false, 0, false]);
+    expect(JSON.parse(text(waited).slice(UNTRUSTED_PREFIX.length + 1)).nextCursor).toBeNull();
     const before = calls.length, txt = join(d, "notes.txt"), link = join(d, "link.png");
     writeFileSync(txt, "not an image"); symlinkSync(img, link);
     for (const [path, msg] of [[txt, "not a PNG"], [link, "not a regular file"], ["relative.png", "absolute path"], [join(d, "missing.png"), "could not be read"]] as const) {
@@ -275,7 +280,9 @@ describe("stdio server: the gallery view (MCP Apps)", () => {
         const ids = (body as { ids: string[] }).ids;
         calls.push(`previews ${JSON.stringify(body)}`);
         if (ids.includes("off")) return send(res, 403, { error: "forbidden: token lacks scope previews:read" });
-        if (ids.includes("spent")) return send(res, 429, { error: "limit reached: 600 previews a day", resetAt: "x" });
+        if (ids.includes("spent")) return send(res, 429, { error: "limit reached: 600 previews a day", resetAt: "2026-12-23T00:00:00.000Z", window: "day" });
+        if (ids.includes("busy")) return send(res, 429, { error: "limit reached: 60 calls a minute", resetAt: "2026-12-22T10:00:30.000Z", window: "minute" });
+        if (ids.includes("busy-old")) return send(res, 429, { error: "limit reached: 60 calls a minute", resetAt: "2026-12-22T10:00:30.000Z" });
         send(res, 200, { size: "small", images: [{ id: "a", width: 2, height: 1, mimeType: "image/jpeg", data: "/9j/AA==" }, { id: "s", width: 2, height: 1, mimeType: "image/svg+xml", data: "PHN2Zz4=" }], skipped: [] });
       },
     };
@@ -289,6 +296,8 @@ describe("stdio server: the gallery view (MCP Apps)", () => {
   it("a host without MCP Apps gets the same text, no structuredContent, no view and no thumbnail tool", async () => {
     const names = (await plain.listTools()).tools.map((t) => t.name);
     expect(names).not.toContain("gallery_thumbnails");
+    // F7: no gallery keys in tools/list for a client that declared no MCP Apps extension.
+    for (const t of (await plain.listTools()).tools) expect(JSON.stringify(t._meta ?? {}), t.name).not.toMatch(/resourceUri/);
     expect((await plain.listResources()).resources).toEqual([]);
     const a = await plain.callTool({ name: "search_library", arguments: { query: "poster" } });
     const b = await ui.callTool({ name: "search_library", arguments: { query: "poster" } });
@@ -337,7 +346,15 @@ describe("stdio server: the gallery view (MCP Apps)", () => {
     expect(t.content).toEqual([{ type: "text", text: "1 previews for the gallery view." }]);
     expect(calls.at(-1)).toBe('previews {"ids":["a","s"],"size":"small"}');
     expect((await ui.callTool({ name: "gallery_thumbnails", arguments: { ids: ["off"] } })).structuredContent).toEqual({ thumbnails: { previews: "off", images: [] } });
-    expect((await ui.callTool({ name: "gallery_thumbnails", arguments: { ids: ["spent"] } })).structuredContent).toEqual({ thumbnails: { previews: "used-up", images: [] } });
+    const spent = await ui.callTool({ name: "gallery_thumbnails", arguments: { ids: ["spent"] } });
+    expect(spent.structuredContent).toEqual({ thumbnails: { previews: "used-up", images: [], resetAt: "2026-12-23T00:00:00.000Z" } });
+    expect(text(spent)).toBe("Today's previews are used up. They come back at 2026-12-23T00:00:00.000Z.");
+    // F8: the one-minute throttle is a short wait, never "used up" (also from a server that sends no window field).
+    for (const id of ["busy", "busy-old"]) {
+      const busy = await ui.callTool({ name: "gallery_thumbnails", arguments: { ids: [id] } });
+      expect(busy.structuredContent, id).toEqual({ thumbnails: { previews: "wait", images: [], resetAt: "2026-12-22T10:00:30.000Z" } });
+      expect(text(busy), id).toBe("Too many calls this minute. Previews resume at 2026-12-22T10:00:30.000Z.");
+    }
     const before = calls.length;
     for (const args of [{ ids: [] }, { ids: ["1", "2", "3", "4", "5", "6", "7"] }, { ids: ["a", "b"], size: "large" }]) {
       expect((await ui.callTool({ name: "gallery_thumbnails", arguments: args })).isError).toBe(true);

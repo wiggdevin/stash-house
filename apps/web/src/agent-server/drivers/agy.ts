@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, normalize, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,6 +13,41 @@ const SIGHT_TOOLS = new Set<string>(["view_items", "view_frame"]), PLAN_ITEM_KEY
 
 export const shellWord = (v: string) => `'${v.replace(/'/g, `'\\''`)}'`;
 export const agyBrain = (home: string) => join(home, ".gemini", "antigravity-cli", "brain");
+
+/**
+ * Removes the offloaded copies of the images this run was returned (their sha256 is in its receipts file) from the
+ * conversation's brain folders. Only regular, single-linked files whose real path stays inside the brain and matches
+ * the offload layout are removed; nothing else, and never a folder (the conversation home is shared by its runs).
+ */
+export function removeOffloadedCopies(brains: readonly string[], receipts: string): number {
+  let hashes: Set<string>;
+  try { hashes = new Set(readFileSync(receipts, "utf8").split("\n").filter((h) => /^[0-9a-f]{64}$/.test(h))); } catch { return 0; }
+  if (!hashes.size) return 0;
+  let removed = 0;
+  for (const brain of new Set(brains)) {
+    let root: string;
+    try { root = realpathSync(brain); } catch { continue; }
+    const list = (d: string) => { try { return readdirSync(d, { withFileTypes: true }); } catch { return []; } };
+    for (const conv of list(root)) {
+      if (!conv.isDirectory()) continue;
+      const steps = join(root, conv.name, ".system_generated", "steps");
+      for (const step of list(steps)) {
+        if (!step.isDirectory()) continue;
+        for (const f of list(join(steps, step.name))) {
+          const file = join(steps, step.name, f.name), rel = relative(root, file);
+          if (!f.isFile() || !MEDIA_RE.test(rel)) continue;
+          try {
+            const st = lstatSync(file);
+            if (!st.isFile() || st.nlink !== 1 || st.size > 1_500_000 || realpathSync(file) !== join(root, rel)) continue;
+            if (!hashes.has(createHash("sha256").update(readFileSync(file)).digest("hex"))) continue;
+            unlinkSync(file); removed++;
+          } catch { /* gone or unreadable: leave it */ }
+        }
+      }
+    }
+  }
+  return removed;
+}
 export const MEDIA_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/\.system_generated\/steps\/\d{1,6}\/media_\d{1,3}\.(?:jpe?g|png|webp)$/;
 export const AGY_MAX_IMAGE_READS = 60, AGY_MAX_PLAN_STEPS = 30;
 export const AGY_SIGHT_RULE =
@@ -124,7 +159,7 @@ export function handleAgy(model: string, configured: readonly AgentToolName[], b
               if (!isOffloadedImage(realpathSync(file), brains) || !stat.isFile() || stat.nlink !== 1 || stat.size > 1_500_000) throw new Error("invalid file");
               const hash = createHash("sha256").update(readFileSync(file)).digest("hex");
               if (!expected().includes(hash)) throw new Error("unexpected image");
-              if (s.state === "DONE") opened.add(hash);
+              if (s.state === "DONE") { opened.add(hash); sink.imageOpened?.(hash); }
             } catch { return sink.violation("The agent was stopped because the image could not be verified for this run.", toolName); }
           }
           if (imageReads.add(idx).size > AGY_MAX_IMAGE_READS) sink.violation("The agent was stopped: it opened more images than a run allows.", toolName);
@@ -170,7 +205,8 @@ export const agyDriver: Driver = {
         stdin: `${q({ event: "user", message: { role: "user", content: i.prompt } })}\n`,
       },
       handle: handleAgy(i.model, tools, sight ? homes.map(agyBrain) : [], receipts),
-      dispose() { if (receipts) try { rmSync(receipts, { force: true }); } catch {} },
+      // The run's own offloaded image copies go first (their hashes are in the receipts file), then the receipts.
+      dispose() { if (receipts) { try { removeOffloadedCopies(homes.map(agyBrain), receipts); } catch {} try { rmSync(receipts, { force: true }); } catch {} } },
     };
   },
 };

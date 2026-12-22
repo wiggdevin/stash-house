@@ -8,6 +8,8 @@ export interface Sink {
   text(text: string): void;
   toolCall(callId: string, name: AgentToolName | null, input: unknown, raw?: string): void;
   toolResult(callId: string, ok: boolean, text: string): void;
+  /** Antigravity: the model opened a returned image (sha256 of its bytes); it sees pixels only now. */
+  imageOpened?(sha256: string): void;
   done(answer: string, onlyFiller?: boolean): void;
   error(logCode: string): void;
   violation(message: string, detail?: string): void;

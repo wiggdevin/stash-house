@@ -20,6 +20,7 @@ export * from "./make-versions";
 export * from "./render-jobs";
 export * from "./credentials";
 export * from "./assistant";
+export * from "./assistant-ledger";
 export * from "./auth";
 export * from "./job-maintenance";
 

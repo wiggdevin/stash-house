@@ -10,13 +10,14 @@ export const POST = assistantRoute(path, "POST", ASSISTANT_PREVIEW_SCOPE, "view_
   const parsed = await parseJson(req, PreviewsInputSchema, 16_384);
   if (!parsed.ok) return parsed.res;
   const { ids, size = "small" } = parsed.data;
-  const refused = takeAssistantQuota(store, credential, "previews", ASSISTANT_LIMITS.previewsPerDay, ids.length);
+  // The refund goes back to the day this was taken, even when the call ends after midnight UTC.
+  const takenAt = new Date(), refused = takeAssistantQuota(store, credential, "previews", ASSISTANT_LIMITS.previewsPerDay, ids.length, takenAt);
   if (refused) return refused;
   let served = 0;
   try {
     const out = await buildPreviews(store, ids, size, req.signal);
     served = out.images.length;
     return Response.json({ size, ...out });
-  } finally { returnQuota(store.scope, credential.id, "previews", ids.length - served); }
+  } finally { returnQuota(store, credential.id, "previews", ids.length - served, takenAt); }
 });
 export const OPTIONS = scopedOptions(path);

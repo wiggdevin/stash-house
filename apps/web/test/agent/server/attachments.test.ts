@@ -20,7 +20,7 @@ const view = await import("@/app/api/agent/view/route");
 const attachRoute = await import("@/app/api/agent/attachments/route");
 const media = await import("@/ephemeral/media");
 const { agentGlobals, agentStore, settleJobs } = await import("@/agent-server/state");
-const { attachmentsUnseen, buildPrompt, systemRules, fencedRules, ATTACHMENT_RULE } = await import("@/agent-server/runner");
+const { attachmentsUnseen, buildPrompt, systemRules, fencedRules, ATTACHMENT_RULE, ATTACHMENTS_NO_ANSWER } = await import("@/agent-server/runner");
 const { getStore } = await import("@stash/data");
 
 const RUNNER = fileURLToPath(new URL("./fake-attach/run.mjs", import.meta.url)), bins = join(dir, "bins"), log = join(dir, "fake-attach.jsonl");
@@ -37,10 +37,16 @@ mkdirSync(join(home, "Library", "Keychains"), { recursive: true });
 const saved = { HOME: process.env.HOME };
 
 let srv: Awaited<ReturnType<typeof startSyncHttp>>;
+// Runs before each attachment view the stand-in CLI makes (n counts them from 1), to change the world between calls.
+let beforeAttachmentView: ((n: number) => void) | null = null, attachmentViews = 0;
 beforeAll(async () => {
   process.env.HOME = home;
   process.env.STASH_CLAUDE_BIN = bin("attach-claude"); process.env.STASH_CODEX_BIN = bin("attach-codex"); process.env.STASH_AGY_BIN = bin("attach-agy");
-  srv = await startSyncHttp(dir, async (req) => (new URL(req.url).pathname === "/api/agent/view" ? view.POST(req) : null));
+  srv = await startSyncHttp(dir, async (req) => {
+    if (new URL(req.url).pathname !== "/api/agent/view") return null;
+    if (beforeAttachmentView && "attachments" in ((await req.clone().json().catch(() => ({}))) as object)) beforeAttachmentView(++attachmentViews);
+    return view.POST(req);
+  });
 }, 65_000);
 afterAll(async () => {
   await settleJobs(); await srv.stop();
@@ -129,7 +135,8 @@ describe("chat attachments (R8)", () => {
       expect([result.name, result.ok, result.summary, result.items]).toEqual(["view_items", true, "2 images", undefined]);
       expect(first.sent).not.toMatch(/ia_[0-9a-f]{48}/);
       expect(first.runs.find((r) => r.stdin)!.stdin).not.toMatch(/ia_[0-9a-f]{48}/);
-      if (cli === "claude") expect(first.sent).toContain("PRE_HELD");
+      // Text from before the images were seen is never an answer and is never shown (it was held, then dropped).
+      expect(first.sent).not.toContain("PRE_HELD");
       // A kept answer used its images: the handles are gone.
       for (const h of a) expect(() => media.ephemeralInfo(fixtureScope(), h, "attachment")).toThrow(media.EphemeralExpired);
 
@@ -161,12 +168,70 @@ describe("chat attachments (R8)", () => {
         expect(last(r.events), `${cli} ${mode}`).toEqual({ type: "error", code: "agent_error", message: attachmentsUnseen(seen, n) });
         expect(r.sent, `${cli} ${mode}`).not.toMatch(/SECRET_HELD|PRE_HELD/);
         expect(r.reply?.text ?? "").toBe("");
-        // Not kept: the images stay free for a resend until they expire.
-        for (const h of a) expect(media.ephemeralInfo(fixtureScope(), h, "attachment").handle).toBe(h);
+        // Every outcome releases the run's images; a resend uploads the picked file again.
+        for (const h of a) expect(() => media.ephemeralInfo(fixtureScope(), h, "attachment")).toThrow(media.EphemeralExpired);
       }
       expect(agentGlobals().busy.size).toBe(0);
     });
+
+    it(`${cli}: a lost first view does not count toward a retry that got only some of the images`, { timeout: 60_000 }, async () => {
+      const a = [await upload(), await upload(32, 32)];
+      attachmentViews = 0;
+      // The retry (the second view) finds image 1 expired, so it returns only image 2.
+      const lost = media.ephemeralFile(fixtureScope(), a[0], "attachment");
+      beforeAttachmentView = (n) => { if (n === 2) rmSync(lost, { force: true }); };
+      try {
+        const r = await send(cli, { message: "mode:lostretry look", attachments: a });
+        expect(r.runs.filter((x) => x.call).map((x) => x.images)).toEqual([2, 1]);
+        expect(last(r.events)).toEqual({ type: "error", code: "agent_error", message: attachmentsUnseen(1, 2) });
+        expect(r.sent).not.toContain("SECRET_HELD");
+      } finally { beforeAttachmentView = null; }
+    });
+
+    it(`${cli}: an answer written before viewing is not kept, fresh and resumed; text after viewing is the answer`, { timeout: 60_000 }, async () => {
+      const fresh = await send(cli, { message: "mode:pretext what are these?", attachments: [await upload(), await upload(32, 32)] });
+      expect(fresh.runs.filter((x) => x.call).map((x) => x.images)).toEqual([2]);
+      expect(last(fresh.events)).toEqual({ type: "error", code: "agent_error", message: ATTACHMENTS_NO_ANSWER });
+      expect(fresh.sent).not.toContain("SECRET_PRE");
+      expect(fresh.reply?.text ?? "").toBe("");
+
+      const started = await send(cli, { message: "mode:all first", attachments: [await upload()] });
+      expect(last(started.events)).toMatchObject({ type: "done" });
+      const resumed = await send(cli, { conversationId: started.conversationId, message: "mode:pretext and these?", attachments: [await upload(24, 24)] });
+      expect(resumed.runs.find((x) => x.stdin)!.resume).toBeTruthy();
+      expect(last(resumed.events)).toEqual({ type: "error", code: "agent_error", message: ATTACHMENTS_NO_ANSWER });
+      expect(resumed.sent).not.toContain("SECRET_PRE");
+
+      const both = await send(cli, { conversationId: started.conversationId, message: "mode:both and now?", attachments: [await upload(20, 20)] });
+      expect(last(both.events)).toMatchObject({ type: "done", answer: "Answered after seeing them." });
+      expect(both.reply?.text).toBe("Answered after seeing them.");
+      expect(both.sent).not.toContain("SECRET_PRE");
+    });
   }
+
+  it.runIf(process.platform === "darwin")("agy: text written after the view result but before the image was opened is not the answer", { timeout: 60_000 }, async () => {
+    const r = await send("agy", { message: "mode:unseen look", attachments: [await upload()] });
+    expect(r.runs.filter((x) => x.opened)).toHaveLength(1);
+    expect(last(r.events)).toEqual({ type: "error", code: "agent_error", message: ATTACHMENTS_NO_ANSWER });
+    expect(r.sent).not.toContain("SECRET_PRE");
+  });
+
+  it.runIf(process.platform === "darwin")("agy: a finished run removes its own offloaded image copies and nothing else", { timeout: 60_000 }, async () => {
+    const r = await send("agy", { message: "mode:all look", attachments: [await upload(), await upload(32, 32)] });
+    expect(last(r.events)).toMatchObject({ type: "done" });
+    expect(r.runs.filter((x) => x.opened)).toHaveLength(2);
+    const brain = join(dir, "agent-work", "agy", r.conversationId!, ".gemini", "antigravity-cli", "brain");
+    // Something in the conversation folder this run did not put there survives the next run's clean-up.
+    const keep = join(brain, "00000000-0000-4000-8000-000000000000", ".system_generated", "steps", "1");
+    mkdirSync(keep, { recursive: true }); writeFileSync(join(keep, "media_0.jpg"), "not this run's image"); writeFileSync(join(keep, "notes.txt"), "unknown");
+    expect(filesUnder(brain).filter((f) => /media_\d+\.(jpg|png)$/.test(f))).toHaveLength(1);
+    const again = await send("agy", { conversationId: r.conversationId, message: "mode:all again", attachments: [await upload(24, 24)] });
+    expect(last(again.events)).toMatchObject({ type: "done" });
+    await vi.waitFor(() => expect(agentGlobals().busy.size).toBe(0), { timeout: 20_000, interval: 50 });
+    expect(filesUnder(brain).map((f) => f.slice(brain.length)).sort()).toEqual([
+      "/00000000-0000-4000-8000-000000000000/.system_generated/steps/1/media_0.jpg", "/00000000-0000-4000-8000-000000000000/.system_generated/steps/1/notes.txt",
+    ]);
+  });
 
   it.runIf(process.platform === "darwin")("agy: an image served but never opened is not delivered", { timeout: 60_000 }, async () => {
     const r = await send("agy", { message: "mode:unopened look", attachments: [await upload()] });
@@ -187,7 +252,7 @@ describe("chat attachments (R8)", () => {
     for (const h of a) expect(() => media.ephemeralInfo(fixtureScope(), h, "attachment")).toThrow(media.EphemeralExpired);
   });
 
-  it("claude: a cancelled run sends none of its held text and leaves its images bound to nothing, ready to send again", { timeout: 60_000 }, async () => {
+  it("claude: a cancelled run sends none of its held text and releases its images; a resend uploads them again", { timeout: 60_000 }, async () => {
     const a = [await upload(), await upload(32, 32)], before = records().length, stop = new AbortController();
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
@@ -201,8 +266,11 @@ describe("chat attachments (R8)", () => {
       expect(JSON.stringify(events)).not.toContain("SECRET_HELD");
     } finally { warn.mockRestore(); }
     await vi.waitFor(() => expect(agentGlobals().busy.size).toBe(0), { timeout: 20_000, interval: 50 });
-    for (const h of a) expect(media.ephemeralInfo(fixtureScope(), h, "attachment").bytes).toBeGreaterThan(0);
-    const again = await send("claude", { message: "mode:all try again", attachments: a });
+    // Cancelled is a terminal outcome: the images go. The browser still has the picked files and uploads them again.
+    for (const h of a) expect(() => media.ephemeralInfo(fixtureScope(), h, "attachment")).toThrow(media.EphemeralExpired);
+    const stale = await send("claude", { message: "mode:all try again", attachments: a });
+    expect([stale.status, stale.events[0]]).toEqual([410, { type: "error", code: "bad_input", message: new media.EphemeralExpired().message }]);
+    const again = await send("claude", { message: "mode:all try again", attachments: [await upload(), await upload(32, 32)] });
     expect(last(again.events)).toMatchObject({ type: "done", answer: expect.stringContaining("Saw every image.") });
   });
 
@@ -232,16 +300,17 @@ describe("chat attachments (R8)", () => {
 
   it("the view route serves attachments only to the run they are bound to, outside the item budget", async () => {
     const h = await upload();
-    const runId = `r_${"c".repeat(32)}`, scope = fixtureScope(), served = new Set<number>();
+    const runId = `r_${"c".repeat(32)}`, scope = fixtureScope(), deliveries = new Map<string, number[]>();
     media.bindAttachments(scope, [h], runId);
-    const run = { runId, scope: "library", agentName: "t", conversationId: "c", storeScope: scope, allowGeneration: false, maxGenerations: 0, generations: 0, sourceItemIds: new Set<string>(), tools: new Set(["view_items"]), views: 8, attachments: { handles: [h], served, views: 0 }, push() {} };
+    const run = { runId, scope: "library", agentName: "t", conversationId: "c", storeScope: scope, allowGeneration: false, maxGenerations: 0, generations: 0, sourceItemIds: new Set<string>(), tools: new Set(["view_items"]), views: 8, attachments: { handles: [h], deliveries, views: 0 }, push() {} };
     agentGlobals().runs.set(runId, run as never);
     try {
       const call = (body: unknown, id = runId) => view.POST(post(`${srv.origin}/api/agent/view`, body, { "x-stash-agent-run": id }));
       const ok = await call({ attachments: [1, 2] });
-      const data = (await ok.json()) as { images: { attachment: number; data: string }[]; skipped: { attachment: number; reason: string }[] };
+      const data = (await ok.json()) as { images: { attachment: number; data: string }[]; skipped: { attachment: number; reason: string }[]; delivery: string };
       expect([ok.status, data.images.map((i) => i.attachment), data.skipped]).toEqual([200, [1], [{ attachment: 2, reason: "there is no attachment 2; this message has 1" }]]);
-      expect([...served]).toEqual([1]);
+      // Each call gets its own one-use delivery record, naming only what that call returned.
+      expect([data.delivery, [...deliveries]]).toEqual([expect.stringMatching(/^dv_[0-9a-f]{32}$/), [[data.delivery, { positions: [1], hashes: [expect.stringMatching(/^[0-9a-f]{64}$/)] }]]]);
       // The item budget was already spent (views: 8): attachments do not use it, and the item path still refuses.
       expect((await call({ items: [{ itemId: "x" }] })).status).toBe(429);
       // Another run (with no attachments) and a foreign run id get nothing.

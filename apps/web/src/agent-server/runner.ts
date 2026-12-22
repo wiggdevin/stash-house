@@ -12,7 +12,7 @@ import {
   type ChatMessage, type ChatRequest, type ConversationRef, type FrictionReport, type LoopPeer, type LoopSeatSetting,
   type MediaRef, type ResearchResultItem, type ResearchToolPayload, type StoreScope, type ToolResultItem,
 } from "@stash/schema";
-import { bindAttachments, EphemeralExpired, EphemeralRefused, releaseRunAttachments, unbindAttachments } from "@/ephemeral/media";
+import { bindAttachments, EphemeralExpired, EphemeralRefused, releaseRunAttachments } from "@/ephemeral/media";
 import { asksForArrivalTray, TRAY_SOURCE, trayLibraryId, trayVersion } from "@/genui/lib/tray/source";
 import { findSummary } from "@/library/server/catalog";
 import { motionOutput } from "@/maker/motion/server/output";
@@ -74,6 +74,9 @@ export const ATTACHMENT_RULE = "The user attached images to this message. Call v
 export const attachmentsUnseen = (seen: number, total: number) =>
   `The agent did not look at ${total === 1 ? "the attached image" : seen ? `every attached image (it saw ${seen} of ${total})` : `the ${total} attached images`}, so its answer was not kept. Send the message again.`;
 /** The stored and listed text of a message sent with images only. */
+export const ATTACHMENTS_NO_ANSWER = "The agent looked at the attached images but wrote no answer after seeing them, so nothing was kept. Send the message again.";
+/** The one-use delivery token a view_items result for attachments carries (inside its JSON, possibly escaped once). */
+const DELIVERY_TOKEN = /\\?"delivery\\?"\s*:\s*\\?"(dv_[0-9a-f]{32})\\?"/;
 export const attachedOnlyText = (n: number) => (n === 1 ? "[1 image]" : `[${n} images]`);
 const DRIVERS: Record<AgentModelEntry["runner"], Driver> = { "claude-cli": claudeDriver, "codex-cli": codexDriver, "agy-cli": agyDriver };
 const ESTIMATE_TOOLS = new Set<AgentToolName>(["estimate_generation", ...SPENDING_TOOLS]);
@@ -569,8 +572,9 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
   }
   let authority: ReturnType<typeof startAgentRun>, credentialPath: string | undefined;
   try { authority = startAgentRun(identity, { ...storeScope, runId, sessionId: opts.sessionId ?? null, canvasId: req.scope.type === "canvas" ? req.scope.canvasId : null, tools: [...allowed] }, cfg.runTimeoutMs); }
-  catch (e) { ended.end("error"); unbindAttachments(runId); if (google) throw refuse(403, "bad_input", "forbidden"); throw e; }
-  const abortSetup = () => { ended.end("error"); endAgentRun(identity, runId); unbindAttachments(runId); if (credentialPath) removeRunCredential(credentialPath); };
+  catch (e) { ended.end("error"); releaseRunAttachments(runId); if (google) throw refuse(403, "bad_input", "forbidden"); throw e; }
+  // Once bound, every end of the run releases its images, a failed start included: a resend uploads them again.
+  const abortSetup = () => { ended.end("error"); endAgentRun(identity, runId); releaseRunAttachments(runId); if (credentialPath) removeRunCredential(credentialPath); };
   try { if (google) credentialPath = createRunCredential(authority.token, runId); conversation ??= store.createConversation(scope, userMessageLine(userText)); }
   catch (e) { abortSetup(); throw e; }
   const conversationId = conversation.id, agentName = `chat.${conversationId}`;
@@ -619,7 +623,7 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
       ...(seat ? { seat: { loopId: seat.loopId, seat: seat.seat, round: seat.round }, canvasSiteReads: true } : {}),
       siteSourceItemIds: recentSourceSet(storeScope, history.flatMap((m) => m.events.flatMap((e) => (e.type === "tool_result" && e.ok && e.name === "search_library" ? (e.items ?? []).map((i) => i.itemId) : [])))),
       tools: allowed,
-      ...(attachments.length ? { attachments: { handles: attachments, served: new Set<number>(), views: 0 } } : {}),
+      ...(attachments.length ? { attachments: { handles: attachments, deliveries: new Map(), views: 0 } } : {}),
       shutdown() { for (const p of own) killGroup(p, "SIGKILL"); if (child) killGroup(child, "SIGKILL"); finish(interrupted); if (!child) cleanup(); },
       request() { touch(); inFlight++; let released = false; return () => { if (!released) { released = true; inFlight--; touch(); } }; },
       push(e) {
@@ -657,14 +661,21 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
     for (const { name, at } of calls.values()) { if (name !== "report_friction") failedTools.push(name); record((l) => l.tool(runId, name, Date.now() - at, "interrupted"), storeScope.workspaceId); }
     calls.clear(); ended.end(reason, lastStreamAt, toolCalls);
   };
-  // Attachment delivery: a position counts once the view route served it to this run AND its view_items call came back ok.
-  const attachCalls = new Map<string, number[]>(), delivered = new Set<number>();
+  // Attachment delivery: a position counts only when a view_items call came back ok carrying the one-use delivery token
+  // of the view route's record for that very call, and the record names the position. A call whose result was lost
+  // leaves its record unused; a later call counts only what it returned itself.
+  const attachCalls = new Map<string, number[]>(), delivered = new Set<number>(), attachmentHashes = new Set<string>();
   const attachPending = () => delivered.size < attachments.length;
+  // The answer is what the agent writes after it has seen every image: text from before the last required delivery
+  // (for Antigravity, the last open of an attached image) is dropped, and a run with none after it keeps no answer.
+  let postSeen = false;
+  const notePost = (text: string) => { if (attachments.length && !attachPending() && text.trim()) postSeen = true; };
+  const answerBoundary = () => { held.length = 0; lastText = ""; postSeen = false; };
   // Antigravity proves it opened each returned image only at its final result: its text waits for that result.
   const holdToEnd = attachments.length > 0 && entry.runner === "agy-cli";
   const holding = () => !panel && (attachPending() || holdToEnd || (!accepted && (bareCalls > 0 || (!corrected && !!driver.corrective))));
   const releaseHeld = () => { for (const h of held.splice(0)) { if (h.type === "text") lastText = h.text; emit(h); } };
-  const dropAttemptText = () => { held.length = 0; lastText = ""; closedText.length = 0; openText = ""; };
+  const dropAttemptText = () => { held.length = 0; lastText = ""; closedText.length = 0; openText = ""; postSeen = false; };
   const drainAfterExit = () => { if (finished && !cleaned && !drainTimer) drainTimer = setTimeout(() => { if (!cleaned) { if (child) killGroup(child); cleanup(); } }, EXIT_DRAIN_MS).unref(); };
 
   /**
@@ -699,6 +710,9 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
     if (e.type === "done" && attachPending()) {
       dropAttemptText();
       e = { type: "error", code: "agent_error", message: attachmentsUnseen(delivered.size, attachments.length) };
+    } else if (e.type === "done" && attachments.length && !postSeen) {
+      dropAttemptText();
+      e = { type: "error", code: "agent_error", message: ATTACHMENTS_NO_ANSWER };
     }
     if (!(e.type === "done" && panel)) logRunEnd(e);
     closeRun(live);
@@ -709,7 +723,9 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
     if (e.type === "done") {
       if (panel) { panel.finish(e.answer); if (finished) return; logRunEnd(e); }
       const flushed = flushReceipt();
-      e = { ...e, toolCalls, toolErrors: failedTools.length, failedTools, answer: panel ? "" : e.answer || lastText || visibleText() };
+      // With attachments the driver's own answer may be text from before the images were seen: only later text counts.
+      const answer = panel ? "" : attachments.length ? lastText || visibleText() : e.answer || lastText || visibleText();
+      e = { ...e, toolCalls, toolErrors: failedTools.length, failedTools, answer };
       settled = saveReply(e.answer) && flushed;
     } else {
       if (!bareCalls && !attachPending() && !holdToEnd) releaseHeld(); else held.length = 0;
@@ -717,8 +733,8 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
       settled = saveReply(visibleText(), [...stored, e]) && flushed;
     }
     emit(e); finished = true;
-    // A kept answer used its images: they go now. Otherwise they stay free for a resend until they expire.
-    if (attachments.length) { if (e.type === "done") releaseRunAttachments(runId); else unbindAttachments(runId); }
+    // Every outcome (done, failed, cancelled, timed out) releases the run's images; a resend uploads them again.
+    if (attachments.length) releaseRunAttachments(runId);
     // Everything is stored: the journal goes. Otherwise it stays, so the next start stores what this run could not.
     if (settled) live.journal?.discard(); else { live.journal?.keep(); if (live.journal) log("run journal kept for recovery"); }
     if (e.type !== "done" && resume && !initDone) { if (launched && !(e.type === "error" && e.code === "stopped")) saveSession(null); }
@@ -778,8 +794,8 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
       if (!corrected) emit({ type: "tools", tools: tools.map((t) => agentToolFullName(t as AgentToolName)) });
     },
     session(id) { sessionId = id; },
-    delta: afterInit((text: string) => { if (panel) return panel.delta(text); if (holding()) return void held.push({ type: "text_delta", text }); emit({ type: "text_delta", text }); }),
-    text: afterInit((text: string) => { if (panel) return panel.replace(text); if (holding()) return void held.push({ type: "text", text }); lastText = text; emit({ type: "text", text }); }),
+    delta: afterInit((text: string) => { if (panel) return panel.delta(text); notePost(text); if (holding()) return void held.push({ type: "text_delta", text }); emit({ type: "text_delta", text }); }),
+    text: afterInit((text: string) => { if (panel) return panel.replace(text); notePost(text); if (holding()) return void held.push({ type: "text", text }); lastText = text; emit({ type: "text", text }); }),
     toolCall(callId, name, input, raw) {
       if (finished) return;
       if (!initDone) return stop("tool_violation", "The agent did not report its tools first.");
@@ -817,8 +833,12 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
       const asked = attachCalls.get(callId);
       if (asked) {
         attachCalls.delete(callId);
-        const served = live.attachments?.served;
-        if (ok && served) for (const n of asked) if (served.has(n)) delivered.add(n);
+        const token = DELIVERY_TOKEN.exec(text)?.[1], record = token ? live.attachments?.deliveries.get(token) : undefined;
+        if (token) live.attachments?.deliveries.delete(token);
+        const wasPending = attachPending();
+        if (ok && record) record.positions.forEach((n, k) => { if (asked.includes(n)) { delivered.add(n); attachmentHashes.add(record.hashes[k]!); } });
+        // Every image is now delivered: what came before (held, never shown) is not the answer.
+        if (wasPending && !attachPending()) answerBoundary();
       }
       const i = openEstimates.indexOf(callId);
       if (i >= 0) openEstimates.splice(i, 1);
@@ -856,6 +876,10 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
         return finish({ type: "error", code: "agent_error", message: NO_ANSWER });
       finish({ type: "done", conversationId, answer });
     }),
+    imageOpened(sha256: string) {
+      // Antigravity sees an image's pixels when it opens the offloaded copy: text before that open is not the answer.
+      if (!finished && attachmentHashes.has(sha256)) answerBoundary();
+    },
     error: afterInit((code: string) => { log("result error", code); finish({ type: "error", code: "agent_error", message: "The agent reported an error." }); }),
     violation(message, detail) { logStop("tool violation", detail); stop("tool_violation", message); },
   };

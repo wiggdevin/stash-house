@@ -35,6 +35,16 @@ beforeEach(() => { vi.stubEnv("STASH_AUTH_MODE", "open"); });
 afterEach(() => { vi.unstubAllEnvs(); });
 
 describe("POST /api/ext/image-queries", () => {
+  it("F13: an undeclared-length body is refused while it is read once it passes 20 MB; the rest is never pulled", async () => {
+    const { token } = pairing();
+    const pulled = { chunks: 0, cancelled: false }, chunk = new Uint8Array(256 * 1024);
+    const body = new ReadableStream<Uint8Array>({ pull(c) { pulled.chunks++; c.enqueue(chunk); }, cancel() { pulled.cancelled = true; } }, { highWaterMark: 0 });
+    const headers = { "sec-fetch-site": "none", "content-type": "image/png", origin: EXT_ORIGIN, authorization: `Bearer ${token}` };
+    const res = await route.POST(new Request(base + "/api/ext/image-queries", { method: "POST", headers, body, duplex: "half" } as RequestInit));
+    expect([res.status, pulled.cancelled]).toEqual([413, true]);
+    expect(pulled.chunks).toBeLessThanOrEqual(media.EPHEMERAL_MAX_BYTES / chunk.length + 2);
+  });
+
   it("holds the image as a query for the pairing's own actor and writes nothing to the library", async () => {
     const { token } = pairing(), before = footprint();
     const res = await post(token, solidPng(64, 48, [10, 120, 200]));
@@ -82,8 +92,8 @@ describe("POST /api/ext/image-queries", () => {
     const alive = handles.map((h) => { try { media.readEphemeral(fixtureScope(), h, "query"); return true; } catch { return false; } });
     expect(alive).toEqual([false, false, true, true, true, true]);
     const ledger = await import("@/assistant-server/ledger");
-    expect(ledger.quotaUsed(store().scope, credential.id, "imageQueries")).toBe(6);
-    expect(ledger.takeQuota(store().scope, credential.id, "imageQueries", route.EXT_IMAGE_QUERIES_PER_DAY, route.EXT_IMAGE_QUERIES_PER_DAY - 6)).toBe(true);
+    expect(ledger.quotaUsed(store(), credential.id, "imageQueries")).toBe(6);
+    expect(ledger.takeQuota(store(), credential.id, "imageQueries", route.EXT_IMAGE_QUERIES_PER_DAY, route.EXT_IMAGE_QUERIES_PER_DAY - 6)).toBe(true);
     const capped = await post(token, solidPng(8, 8));
     expect([capped.status, (await capped.json()).error]).toEqual([429, `limit reached: ${route.EXT_IMAGE_QUERIES_PER_DAY} image searches a day`]);
     const other = pairing(), kept = (await (await post(other.token, solidPng(9, 9))).json()).imageQueryId;

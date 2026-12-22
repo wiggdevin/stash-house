@@ -240,6 +240,93 @@ describe.skipIf(!CHROME)("gallery view in a fake MCP Apps host", () => {
   }, 60_000);
 });
 
+describe.skipIf(!CHROME)("gallery view: a newer result during Load more", () => {
+  let browser: Browser;
+  beforeAll(async () => { browser = await chromium.launch({ executablePath: CHROME!, env: chromiumEnv(), chromiumSandbox: true }); }, 60_000);
+  afterAll(async () => { await browser?.close(); });
+
+  it("F6: a page that arrives after a newer result is dropped; the newer result keeps its own rows and cursor", async () => {
+    let finish: (v: unknown) => void = () => undefined;
+    const calls: Record<string, unknown>[] = [];
+    const h = await open(browser, {
+      [GALLERY_THUMB_TOOL]: thumbs,
+      search_library: (args) => { calls.push(args); return calls.length === 1 ? new Promise((r) => { finish = r; }) : { content: [], structuredContent: gallery([item("y3")], { heading: "Second", source: { tool: "search_library", args: { query: "second", limit: 8 } }, nextCursor: null, total: 3 }) }; },
+    });
+    await waitFor(async () => (await log(h)).some((m) => m.method === "ui/notifications/initialized"), "initialized");
+    await notify(h, "ui/notifications/tool-result", { content: [], structuredContent: gallery([item("a"), item("b")]) });
+    await waitFor(async () => (await text(h, "#title")) === "Search: poster", "first gallery");
+    await h.view().locator("#more").click();
+    await waitFor(() => calls.length === 1, "first page asked");
+    await notify(h, "ui/notifications/tool-result", { content: [], structuredContent: gallery([item("y1"), item("y2")], { heading: "Second", source: { tool: "search_library", args: { query: "second", limit: 8 } }, nextCursor: "2", total: 3 }) });
+    await waitFor(async () => (await text(h, "#title")) === "Second", "second gallery");
+    finish({ content: [], structuredContent: gallery([item("m1"), item("m2")], { nextCursor: "16" }) });
+    await new Promise((r) => setTimeout(r, 300));
+    const ids = () => h.view().evaluate(() => [...document.querySelectorAll("ul.grid li")].map((li) => (li as HTMLElement).dataset.id));
+    expect(await ids()).toEqual(["y1", "y2"]);
+    expect(await text(h, "#more")).toBe("Load more");
+    await h.view().locator("#more").click();
+    await waitFor(() => calls.length === 2, "second page asked");
+    expect(calls[1]).toEqual({ query: "second", limit: 8, cursor: "2" });
+    await waitFor(async () => (await ids()).length === 3, "second page shown");
+    expect(await ids()).toEqual(["y1", "y2", "y3"]);
+  }, 60_000);
+});
+
+describe.skipIf(!CHROME)("gallery view: preview limits", () => {
+  let browser: Browser;
+  beforeAll(async () => { browser = await chromium.launch({ executablePath: CHROME!, env: chromiumEnv(), chromiumSandbox: true }); }, 60_000);
+  afterAll(async () => { await browser?.close(); });
+
+  it("F8: a one-minute throttle waits until resetAt and then loads the images; it never says previews are used up", async () => {
+    const until = Date.now() + 2500, calls: number[] = [];
+    const h = await open(browser, {
+      [GALLERY_THUMB_TOOL]: (args) => (calls.push(Date.now()), Date.now() < until
+        ? { content: [{ type: "text", text: "wait" }], structuredContent: { thumbnails: { previews: "wait", images: [], resetAt: new Date(until).toISOString() } } }
+        : thumbs(args)),
+    });
+    await waitFor(async () => (await log(h)).some((m) => m.method === "ui/notifications/initialized"), "initialized");
+    await notify(h, "ui/notifications/tool-result", { content: [], structuredContent: gallery([item("a"), item("b")], { nextCursor: null }) });
+    await waitFor(() => calls.length >= 1, "first thumbnails call");
+    await new Promise((r) => setTimeout(r, 600));
+    // Waiting: no images yet, no note, and no more calls than the one that met the throttle.
+    expect([calls.length, await h.view().locator("ul.grid img").count(), await h.view().locator("main p.note").count()]).toEqual([1, 0, 0]);
+    await waitFor(async () => (await h.view().locator("ul.grid img").count()) === 2, "images after the wait");
+    expect(calls.slice(1).every((t) => t >= until)).toBe(true);
+    expect(await h.view().evaluate(() => document.getElementById("main")?.textContent ?? "")).not.toMatch(/used up/);
+  }, 60_000);
+
+  it("F8: a later wait that runs past an earlier one still resumes the images (the timer follows the latest resetAt)", async () => {
+    let largeSeen: () => void = () => {}, T2 = 0;
+    const large = new Promise<void>((r) => { largeSeen = r; }), calls: { size: string; at: number }[] = [];
+    const wait = (until: number) => ({ content: [{ type: "text", text: "wait" }], structuredContent: { thumbnails: { previews: "wait", images: [], resetAt: new Date(until).toISOString() } } });
+    const h = await open(browser, {
+      [GALLERY_THUMB_TOOL]: async (args) => {
+        const size = String(args.size ?? "small"); calls.push({ size, at: Date.now() });
+        if (size === "large") { largeSeen(); return wait(Date.now() + 1000); } // the earlier, shorter wait lands first
+        if (!T2) { await large; await new Promise((r) => setTimeout(r, 150)); T2 = Date.now() + 2800; return wait(T2); }
+        return Date.now() < T2 ? wait(T2) : thumbs(args);
+      },
+    });
+    await waitFor(async () => (await log(h)).some((m) => m.method === "ui/notifications/initialized"), "initialized");
+    await notify(h, "ui/notifications/tool-result", { content: [], structuredContent: gallery([item("a"), item("b")], { nextCursor: null }) });
+    await waitFor(() => calls.length >= 1, "first thumbnails call");
+    await h.view().locator("ul.grid li .tile").nth(0).click(); // a large preview while the small batch is still out
+    await waitFor(() => T2 > 0, "the later wait");
+    await waitFor(async () => (await h.view().locator("ul.grid img").count()) === 2, "images after the later wait");
+    expect(calls.filter((c) => c.size === "small").slice(1).every((c) => c.at >= T2)).toBe(true);
+  }, 60_000);
+
+  it("F8: a daily cap says when previews come back", async () => {
+    const at = "2026-12-23T00:00:00.000Z";
+    const h = await open(browser, { [GALLERY_THUMB_TOOL]: () => ({ content: [{ type: "text", text: "used up" }], structuredContent: { thumbnails: { previews: "used-up", images: [], resetAt: at } } }) });
+    await waitFor(async () => (await log(h)).some((m) => m.method === "ui/notifications/initialized"), "initialized");
+    await notify(h, "ui/notifications/tool-result", { content: [], structuredContent: gallery([item("a")], { nextCursor: null }) });
+    await waitFor(async () => ((await text(h, "main p.note")) ?? "").includes("used up"), "used-up note");
+    const local = await h.page.evaluate((iso: string) => new Date(iso).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" }), at);
+    expect(await text(h, "main p.note")).toBe(`Today\u2019s image previews are used up. They come back ${local}.`);
+  }, 60_000);
+});
+
 describe.skipIf(!CHROME)("gallery view with a limited host", () => {
   let browser: Browser;
   beforeAll(async () => { browser = await chromium.launch({ executablePath: CHROME!, env: chromiumEnv(), chromiumSandbox: true }); }, 60_000);

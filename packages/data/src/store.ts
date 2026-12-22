@@ -14,8 +14,10 @@ import { applyItemInsightsSchema, hasItemInsightsSchema, itemInsightsState, mark
 import { assertNotSmart, freshBoardCreatedAt } from "./smart-boards";
 import { ASSISTANT_SCHEMA } from "./assistant";
 import { ensureAgentFirstTables } from "./agent-first-schema";
+import { applyAssistantLedgerSchema, hasAssistantLedgerSchema } from "./assistant-ledger";
 import { neighborIndex, nowIso, strictWorkspace, uid } from "./util";
 
+const ASSISTANT_LEDGER_READY = new WeakSet<DatabaseSync>();
 const ASSISTANT_READY = new WeakSet<DatabaseSync>(), AGENT_FIRST_READY = new WeakSet<DatabaseSync>(), TX_DEPTH = new WeakMap<DatabaseSync, number>();
 /**
  * Lazily created tables made inside a transaction this module opened: they count as ready for the rest of that
@@ -253,6 +255,7 @@ export function openIdentityStore(path: string): IdentityStore {
       applyGenerationFollowSchema(db);
       applyGenerationApprovalSchema(db);
       applyItemInsightsSchema(db);
+      applyAssistantLedgerSchema(db);
     });
     if (fresh && !memory) chmodSync(path, 0o600);
     requireMarkers(db);
@@ -294,6 +297,17 @@ export class Store {
   // DDL run inside a transaction rolls back with it, so tables made there count as ready only until it ends, and for
   // good once it commits (markReady, runInTransaction).
   ensureAssistantTables(): void { runStatement(this.#db, () => { if (!isReady(this.#db, ASSISTANT_READY)) { this.assertActive(); this.#db.exec(ASSISTANT_SCHEMA); markReady(this.#db, ASSISTANT_READY); } }); }
+  // ---- assistant ledger: additive, versioned tables; see assistant-ledger.ts ----
+  /** Creates the ledger tables and their receipt on first use in an existing store; a fresh store has them already. */
+  ensureAssistantLedger(): void {
+    runStatement(this.#db, () => {
+      if (isReady(this.#db, ASSISTANT_LEDGER_READY)) return;
+      this.assertActive();
+      if (!hasAssistantLedgerSchema(this.#db)) runInTransaction(this.#db, () => applyAssistantLedgerSchema(this.#db));
+      markReady(this.#db, ASSISTANT_LEDGER_READY);
+    });
+  }
+  // ---- end assistant ledger ----
   ensureAgentFirstTables(): void { runStatement(this.#db, () => { if (!isReady(this.#db, AGENT_FIRST_READY)) { this.assertActive(); ensureAgentFirstTables(this.#db); markReady(this.#db, AGENT_FIRST_READY); } }); }
   /** Read-only access for derived insight projections (item_insights, item_field_marks): this scope must be active. */
   withInsights<T>(fn: (db: DatabaseSync) => T): T { this.assertActive(); return fn(this.#db); }

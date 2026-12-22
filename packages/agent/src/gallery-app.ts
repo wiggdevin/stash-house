@@ -7,7 +7,9 @@
  *   model still gets the compact text `content`; structuredContent is for the view and not model context.
  * - Thumbnails come from the app-only tool `gallery_thumbnails` ({ ids: 1-6, size?: "small" | "large" }), lazily, in
  *   small batches. Its result is `structuredContent.thumbnails`: { images: [{ id, mimeType, data }], previews:
- *   "on" | "off" | "used-up" }. Without the previews grant the view shows titles and how to allow previews.
+ *   "on" | "off" | "used-up" | "wait", resetAt? }. Without the previews grant the view shows titles and how to allow
+ *   previews. "wait" is the one-minute throttle: the view asks again after resetAt. "used-up" is the daily cap: the
+ *   view says when previews come back (resetAt).
  *
  * The view is one self-contained HTML string: no external requests, no dependencies, no images of its own, no SVG.
  * Every string from a result (titles, kinds, ids) and every host message is untrusted: text goes in with textContent,
@@ -17,6 +19,8 @@
 export const GALLERY_URI = "ui://stash-library/gallery.html";
 export const GALLERY_MIME = "text/html;profile=mcp-app";
 export const UI_EXTENSION = "io.modelcontextprotocol/ui";
+/** A page cursor: a plain offset, or the opaque `r1.` cursor of colour and image results. */
+export const GALLERY_CURSOR = /^(?:[0-9]{1,12}|r1\.[0-9a-f]{16}\.[0-9]{1,9})$/, GALLERY_CURSOR_MAX = 40;
 export const GALLERY_PROTOCOL = "2026-01-26";
 export const GALLERY_THUMB_TOOL = "gallery_thumbnails";
 
@@ -147,7 +151,7 @@ const back = [];          // earlier galleries (Find similar pushes, Back pops)
 const picked = new Map(); // id -> title
 const thumbs = new Map(); // id -> data URL ("" while asked, null when none)
 const larges = new Map(); // id -> large data URL ("" while asked)
-let previews = "unknown", loadingMore = false;
+let previews = "unknown", previewsBack = null, waitUntil = 0, waitTimer = null, loadingMore = null; // the gallery a Load more is running for (a newer one is never blocked)
 
 function readGallery(sc) {
   const g = isObj(sc) && isObj(sc.stashGallery) ? sc.stashGallery : null;
@@ -160,7 +164,7 @@ function readGallery(sc) {
   }
   const src = isObj(g.source) && PAGED.includes(g.source.tool) && isObj(g.source.args) ? { tool: g.source.tool, args: g.source.args } : null;
   return { origin: g.origin, heading: str(g.heading, 200) || "Stash House", source: src, total: typeof g.total === "number" ? g.total : null,
-    nextCursor: typeof g.nextCursor === "string" && /^[0-9]{1,12}$/.test(g.nextCursor) ? g.nextCursor : null, items, unknown: Array.isArray(g.unknown) ? g.unknown.filter(idOk).slice(0, 50) : [] };
+    nextCursor: typeof g.nextCursor === "string" && ${GALLERY_CURSOR}.test(g.nextCursor) ? g.nextCursor : null, items, unknown: Array.isArray(g.unknown) ? g.unknown.filter(idOk).slice(0, 50) : [] };
 }
 const textOf = (r) => (Array.isArray(r.content) ? r.content.filter((c) => isObj(c) && c.type === "text").map((c) => str(c.text, 2000)).join(" ") : "");
 function failure(r) {
@@ -190,7 +194,7 @@ function render() {
   $("count").textContent = view.total !== null ? view.items.length + " of " + view.total : view.items.length + (view.items.length === 1 ? " item" : " items");
   renderTools();
   if (previews === "off") main.append(el("p", "note", "Images are hidden: this connection may not see previews. To allow them, run stash-library-mcp setup again and tick \u201csee image previews\u201d when you approve."));
-  if (previews === "used-up") main.append(el("p", "note", "Today\u2019s image previews are used up. Images show again tomorrow."));
+  if (previews === "used-up") main.append(el("p", "note", "Today\u2019s image previews are used up. " + (previewsBack ? "They come back " + previewsBack + "." : "Images show again tomorrow.")));
   if (previews === "no-tools") main.append(el("p", "note", "This chat does not let the gallery ask Stash House, so images, Find similar and Load more are off here."));
   if (view.unknown.length) main.append(el("p", "note", view.unknown.length + " of the asked items are not in the library."));
   if (!view.items.length) { const s = el("section", "state"); s.append(el("h2", "", "Nothing found"), el("p", "", "Try other words, a colour or another image.")); main.append(s); return; }
@@ -200,7 +204,7 @@ function render() {
   view.items.forEach((it, i) => ul.append(tile(it, i)));
   main.append(ul);
   if (view.nextCursor && view.source && can("serverTools")) {
-    const more = el("button", "more", loadingMore ? "Loading\u2026" : "Load more"); more.id = "more"; more.disabled = loadingMore;
+    const busy = loadingMore === view, more = el("button", "more", busy ? "Loading\u2026" : "Load more"); more.id = "more"; more.disabled = busy;
     more.addEventListener("click", loadMore); main.append(more);
   }
   if (!io) view.items.forEach((it) => want(it.id));
@@ -233,16 +237,30 @@ function say(text) { $("live").textContent = ""; setTimeout(() => { $("live").te
 
 // ---- thumbnails: an app-only tool, small batches, cached ----
 let queue = [], busy = false;
+/** The throttle said wait: nothing is asked before resetAt (1 s to 65 s from now), then the queue resumes. */
+function waitFor(resetAt) {
+  const now = Date.now(), at = Date.parse(resetAt);
+  waitUntil = Math.max(waitUntil, Math.min(now + 65000, Math.max(now + 1000, Number.isFinite(at) ? at : now + 60000)));
+  // One timer, always for the latest resetAt: a later wait that lands while an earlier timer is pending moves it.
+  if (waitTimer) clearTimeout(waitTimer);
+  waitTimer = setTimeout(() => { waitTimer = null; pump(); }, waitUntil - now + 50);
+}
+function usedUp(t) {
+  previews = "used-up";
+  const at = Date.parse(t.resetAt);
+  previewsBack = Number.isFinite(at) ? new Date(at).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" }) : null;
+}
 function want(id) { if (previews === "off" || previews === "used-up" || previews === "no-tools" || thumbs.has(id)) return; thumbs.set(id, ""); queue.push(id); pump(); }
 async function pump() {
-  if (busy || !queue.length) return;
+  if (busy || !queue.length || Date.now() < waitUntil) return;
   busy = true; const ids = queue.splice(0, BATCH);
   try {
     const r = await rpc("tools/call", { name: THUMB_TOOL, arguments: { ids } });
     if (r.isError) { const [h] = failure(r); for (const id of ids) thumbs.set(id, null); if (/ended|not running/.test(h)) say(h); }
     else {
       const t = isObj(r.structuredContent) && isObj(r.structuredContent.thumbnails) ? r.structuredContent.thumbnails : {};
-      if (t.previews === "off" || t.previews === "used-up") { previews = t.previews; queue = []; if (view) render(); return; }
+      if (t.previews === "wait") { queue = ids.concat(queue); waitFor(t.resetAt); return; }
+      if (t.previews === "off" || t.previews === "used-up") { if (t.previews === "off") previews = "off"; else usedUp(t); queue = []; if (view) render(); return; }
       previews = "on";
       for (const im of Array.isArray(t.images) ? t.images : []) {
         if (!isObj(im) || !ids.includes(im.id) || !/^image\/(jpeg|png)$/.test(im.mimeType) || typeof im.data !== "string" || !B64.test(im.data)) continue;
@@ -271,21 +289,28 @@ async function callGallery(name, args, onDone) {
     onDone(g);
   } catch { say("Lost touch with Stash House. Try again."); }
 }
+// Each page is bound to the gallery that asked for it: one that lands after a newer result (or Back, or a similar
+// search) is dropped, so it never lends its rows or cursor to another gallery.
 async function loadMore() {
-  if (!view || !view.source || !view.nextCursor || loadingMore) return;
-  loadingMore = true; render();
-  const at = view.items.length;
-  await callGallery(view.source.tool, Object.assign({}, view.source.args, { cursor: view.nextCursor }), (g) => {
-    const seen = new Set(view.items.map((x) => x.id));
-    view.items = view.items.concat(g.items.filter((x) => !seen.has(x.id))); view.nextCursor = g.nextCursor; view.total = g.total;
+  const v = view;
+  if (!v || !v.source || !v.nextCursor || loadingMore === v) return;
+  loadingMore = v; render();
+  const at = v.items.length;
+  await callGallery(v.source.tool, Object.assign({}, v.source.args, { cursor: v.nextCursor }), (g) => {
+    if (view !== v) return;
+    const seen = new Set(v.items.map((x) => x.id));
+    v.items = v.items.concat(g.items.filter((x) => !seen.has(x.id))); v.nextCursor = g.nextCursor; v.total = g.total;
   });
-  loadingMore = false; render(); say((view.items.length - at) + " more shown.");
+  if (loadingMore === v) loadingMore = null;
+  if (view !== v) return;
+  render(); say((v.items.length - at) + " more shown.");
   const next = document.querySelectorAll("ul.grid li .tile")[at]; if (next) next.focus();
 }
 async function findSimilar(it) {
   if (box.open) box.close();
+  const v = view;
   say("Finding items like " + it.title + "\u2026");
-  await callGallery("more_like_this", { id: it.id, limit: 30 }, (g) => { back.push(view); view = g; render(); say(g.items.length + " similar items."); });
+  await callGallery("more_like_this", { id: it.id, limit: 30 }, (g) => { if (view !== v) return; back.push(v); view = g; render(); say(g.items.length + " similar items."); });
 }
 async function openInStash(it) {
   if (!view || !ORIGIN.test(view.origin)) return;
@@ -318,11 +343,12 @@ function openBox(i) {
   if (big) { box.large = true; setPic(big); } else setPic(thumbs.get(it.id) || null);
   if (!box.open) box.showModal();
   // One large preview per item per gallery: kept, so arrowing back and forth never spends today's previews again.
-  if (big !== undefined || previews === "off" || previews === "used-up" || previews === "no-tools") return;
+  if (big !== undefined || previews === "off" || previews === "used-up" || previews === "no-tools" || Date.now() < waitUntil) return;
   larges.set(it.id, "");
   rpc("tools/call", { name: THUMB_TOOL, arguments: { ids: [it.id], size: "large" } }).then((r) => {
     const t = isObj(r.structuredContent) && isObj(r.structuredContent.thumbnails) ? r.structuredContent.thumbnails : {};
-    if (t.previews === "off" || t.previews === "used-up") { previews = t.previews; larges.delete(it.id); if (box.open && box.i === i) setPic(thumbs.get(it.id) || null); render(); return; }
+    if (t.previews === "wait") { larges.delete(it.id); waitFor(t.resetAt); return; }
+    if (t.previews === "off" || t.previews === "used-up") { if (t.previews === "off") previews = "off"; else usedUp(t); larges.delete(it.id); if (box.open && box.i === i) setPic(thumbs.get(it.id) || null); render(); return; }
     const im = Array.isArray(t.images) ? t.images.find((x) => isObj(x) && x.id === it.id) : null;
     if (!im || !/^image\/(jpeg|png)$/.test(im.mimeType) || typeof im.data !== "string" || !B64.test(im.data)) return;
     const url = "data:" + im.mimeType + ";base64," + im.data; larges.set(it.id, url);

@@ -1,12 +1,12 @@
 // @vitest-environment node
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { AgentToolName } from "@stash/schema";
-import { AGY_MAX_IMAGE_READS, AGY_MAX_PLAN_STEPS, AGY_SIGHT_RULE, agyBrain, agyConfig, agyDriver, agyHookScript, agySettings, handleAgy, isOffloadedImage, planRefusal, shellWord } from "@/agent-server/drivers/agy";
+import { AGY_MAX_IMAGE_READS, AGY_MAX_PLAN_STEPS, AGY_SIGHT_RULE, agyBrain, agyConfig, agyDriver, agyHookScript, agySettings, handleAgy, isOffloadedImage, planRefusal, removeOffloadedCopies, shellWord } from "@/agent-server/drivers/agy";
 import { handleClaude } from "@/agent-server/drivers/claude";
 import { checkCodexInventory, codexConfigToml, codexToolNames, codexTools, handleCodex, lockedCatalog } from "@/agent-server/drivers/codex";
 import type { Sink } from "@/agent-server/drivers/types";
@@ -70,6 +70,27 @@ describe("codex & claude drivers", () => {
     expect(inv).toEqual({ names: ["[object Object]", "mcp__stash/search_library"], shown: ["malformed", "mcp__stash/search_library"] });
     const detailOf = (fn: () => void) => { try { fn(); return null; } catch (e) { return (e as { detail?: string }).detail; } };
     expect([detailOf(() => checkCodexInventory(inv.names, new Set(TOOLS), inv.shown)), detailOf(() => checkCodexInventory(["shell", "mcp__stash/search_library"], new Set(TOOLS)))]).toEqual(["malformed", "shell"]);
+  });
+});
+
+describe("antigravity offloaded copies", () => {
+  it("a run removes only its own regular offloaded copies: never a symlink, a hard link, an unknown name or another run's image", () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "agy-clean-")));
+    try {
+      const brain = agyBrain(join(dir, "home")), conv = "0199a1b2-c3d4-4e5f-8a9b-0c1d2e3f4a61", steps = join(brain, conv, ".system_generated", "steps");
+      const at = (n: number, name: string) => { mkdirSync(join(steps, String(n)), { recursive: true }); return join(steps, String(n), name); };
+      const mine = at(1, "media_0.jpg"), alsoMine = at(2, "media_0.png"), other = at(3, "media_0.jpg"), oddName = at(4, "notes.jpg");
+      const linked = at(5, "media_0.jpg"), hard = at(6, "media_0.jpg"), outside = join(dir, "outside.jpg");
+      for (const [f, body] of [[mine, "mine"], [alsoMine, "mine too"], [other, "earlier run"], [oddName, "mine"], [outside, "mine"]] as const) writeFileSync(f, body);
+      symlinkSync(outside, linked);
+      writeFileSync(join(dir, "hard-src.jpg"), "mine"); linkSync(join(dir, "hard-src.jpg"), hard);
+      const receipts = join(dir, "views.sha256"), sha = (s: string) => createHash("sha256").update(s).digest("hex");
+      writeFileSync(receipts, `${sha("mine")}\n${sha("mine too")}\n`);
+      expect(removeOffloadedCopies([brain, brain], receipts)).toBe(2);
+      expect([mine, alsoMine, other, oddName, linked, hard, outside, join(dir, "hard-src.jpg")].map((f) => existsSync(f))).toEqual([false, false, true, true, true, true, true, true]);
+      // No receipts file, or an empty one: nothing goes.
+      expect([removeOffloadedCopies([brain], join(dir, "missing")), (writeFileSync(receipts, ""), removeOffloadedCopies([brain], receipts))]).toEqual([0, 0]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
 
@@ -194,7 +215,9 @@ describe("antigravity driver, plan checklist & sight", () => {
         const rv = recorder(), hv = handleAgy(MODEL, ["view_items"], [brain], receipts);
         if (data) { writeFileSync(m0, data); hv(step({ step_index: 10, step_type: "tool", state: "DONE", tool_name: "read_file", tool_info: { parameters: { Path: m0 } } }), rv.sink); }
         hv({ event: "result", result: { status: "SUCCESS", response: "ok" } }, rv.sink);
-        expect(rv.calls[0]?.[0]).toBe(data === "current" ? "done" : "violation");
+        // A verified open is reported with the image's hash (the runner's answer boundary), then the result.
+        expect(data === "current" ? rv.calls.map((c) => c[0]) : rv.calls[0]?.[0]).toEqual(data === "current" ? ["imageOpened", "done"] : "violation");
+        if (data === "current") expect(rv.calls[0]![1]).toBe(createHash("sha256").update("current").digest("hex"));
       }
 
       if (process.platform === "darwin") {

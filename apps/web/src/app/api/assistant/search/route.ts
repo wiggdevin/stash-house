@@ -1,8 +1,9 @@
 import { ListItemsQuerySchema, REFERENCE_TYPES } from "@stash/schema";
 import { badInput, notFound, scopedOptions } from "@/lib/api-kit";
-import { agentSearch, findBoard, findItem, similarItems, SIMILAR_LIMIT_DEFAULT, type SearchMatch } from "@/library/server/catalog";
+import { agentSearch, findBoard, findItem, isRankedCursor, listItems, RankedCursorExpiredError, similarItems, SIMILAR_LIMIT_DEFAULT, type SearchMatch } from "@/library/server/catalog";
 import { fold } from "@/library/server/filters";
 import { firstParams } from "@/library/server/http";
+import { resolveImageQuery } from "@/library/server/image-query";
 import { assistantRoute } from "@/assistant-server/guard";
 import { assistantRow, type AssistantRow } from "@/assistant-server/view";
 
@@ -10,11 +11,6 @@ export const dynamic = "force-dynamic";
 const path = "/api/assistant/search";
 const KEYS = new Set(["q", "kind", "board", "match", "limit", "cursor", "nearColor", "imageQueryId"]);
 const HEX = /^#?([0-9a-f]{6})$/i, QUERY_HANDLE = /^iq_[0-9a-f]{48}$/;
-/**
- * Colour and image search ride on the library search's own `nearColor` and `imageQueryId` filters. Until this server's
- * search knows them, refuse: a dropped filter would pass off unfiltered rows as colour or image matches.
- */
-const searchKnows = (key: "nearColor" | "imageQueryId") => Object.hasOwn((ListItemsQuerySchema as unknown as { shape?: object }).shape ?? {}, key);
 const PLAIN = new Set(["colours close", "same board", "same kind", "same source"]);
 const TYPES: ReadonlySet<string> = new Set(REFERENCE_TYPES);
 const folded = (v: string) => fold(v).trim();
@@ -64,16 +60,25 @@ export const GET = assistantRoute(path, "GET", "library:read", toolOf, ({ store 
   if (raw.nearColor !== undefined && !HEX.test(raw.nearColor)) return badInput("nearColor must be a hex colour like #3a6ea5");
   if (raw.imageQueryId !== undefined && !QUERY_HANDLE.test(raw.imageQueryId)) return badInput("imageQueryId must come from search_by_image");
   const extra = raw.nearColor !== undefined ? { nearColor: HEX.exec(raw.nearColor)![1]!.toLowerCase() } : raw.imageQueryId !== undefined ? { imageQueryId: raw.imageQueryId } : {};
-  for (const key of Object.keys(extra) as ("nearColor" | "imageQueryId")[])
-    if (!searchKnows(key)) return Response.json({ error: `${key === "nearColor" ? "colour" : "image"} search is not available on this server yet` }, { status: 503 });
-  if (raw.cursor !== undefined && !/^\d{1,9}$/.test(raw.cursor)) return badInput("cursor must be the nextCursor of the last page");
+  // Colour and image matches come from the ranked listing (closest first, its own cursors). agentSearch knows neither
+  // filter: sending them there would pass off unfiltered rows as matches.
+  const ranked = raw.nearColor !== undefined || raw.imageQueryId !== undefined;
+  if (ranked && raw.match !== undefined) return badInput("match does not combine with nearColor or imageQueryId");
+  if (raw.cursor !== undefined && !(ranked ? isRankedCursor(raw.cursor) : /^\d{1,9}$/.test(raw.cursor))) return badInput("cursor must be the nextCursor of the last page");
   if (raw.limit !== undefined && !/^\d{1,2}$/.test(raw.limit)) return badInput("limit must be 1 to 50");
   if (raw.match !== undefined && raw.match !== "all" && raw.match !== "any") return badInput("match must be all or any");
   const parsed = ListItemsQuerySchema.safeParse({ q: raw.q, kind: raw.kind, board: raw.board, cursor: raw.cursor, limit: raw.limit ?? "20", ...extra });
   if (!parsed.success) return badInput(parsed.error.issues);
-  for (const [k, v] of Object.entries(extra)) if ((parsed.data as Record<string, unknown>)[k] !== v) return Response.json({ error: "this search filter is not available on this server yet" }, { status: 503 });
   if ((parsed.data.limit ?? 20) > 50) return badInput("limit must be 1 to 50");
   if (parsed.data.board !== undefined && !findBoard(parsed.data.board, store)) return notFound("unknown board; call list_boards");
+  if (ranked) {
+    const image = raw.imageQueryId === undefined ? null : resolveImageQuery(store.scope, raw.imageQueryId);
+    if (image && !image.ok) return image.res;
+    try {
+      const page = listItems(parsed.data, store, { image: image?.features });
+      return Response.json({ total: page.total, match: "all", terms: [], nextCursor: page.nextCursor, items: toRows(page.items) });
+    } catch (e) { if (e instanceof RankedCursorExpiredError) return Response.json({ error: e.message, code: e.code }, { status: e.status }); throw e; }
+  }
   const found = agentSearch(parsed.data, store, raw.match as SearchMatch | undefined);
   return Response.json({ total: found.total, match: found.match, terms: found.terms, nextCursor: found.nextCursor, items: toRows(found.items) });
 });

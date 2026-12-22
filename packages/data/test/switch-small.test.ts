@@ -10,6 +10,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { openIdentityStore } from "../src/store";
 import { GENERATION_FOLLOW_VERSION } from "../src/generation-follow";
 import { GENERATION_APPROVAL_VERSION } from "../src/generation-approval";
+import { ASSISTANT_LEDGER_VERSION } from "../src/assistant-ledger";
 import { ITEM_INSIGHTS_VERSION } from "../src/item-insights";
 import { sha256File } from "./fixture-store";
 // @ts-expect-error plain ESM tool without types
@@ -67,14 +68,14 @@ function makeLaunchctlMock(cfg: any, init: string[], hooks: { onBootstrap?: (pli
 }
 
 // The seed is a store from before the generation and insights phases: drop what a fresh store now creates.
-const INSIGHT_DROP = "DROP TRIGGER items_insights_cleanup; DROP TABLE item_insights; DROP TABLE item_field_marks; DROP TABLE item_insights_revision; DROP TABLE smart_boards; DROP TABLE smart_board_picks; DROP TABLE inbox_dismissals; DROP TABLE board_deletions;";
+const INSIGHT_DROP = "DROP TRIGGER items_insights_cleanup; DROP TABLE item_insights; DROP TABLE item_field_marks; DROP TABLE item_insights_revision; DROP TABLE smart_boards; DROP TABLE smart_board_picks; DROP TABLE inbox_dismissals; DROP TABLE board_deletions; DROP TABLE assistant_quota; DROP TABLE assistant_boards;";
 
 beforeAll(() => {
   work = realpathSync(mkdtempSync(join(tmpdir(), "switch-small-"))); seed = join(work, "seed.db");
   vi.stubEnv("HOME", work);
   vi.stubEnv("STASH_STORE_MEDIA", join(work, "store"));
   const store = openIdentityStore(seed);
-  store.db.exec(`DROP INDEX generation_jobs_approval; DROP TABLE generation_follow; ${INSIGHT_DROP} DELETE FROM schema_migrations WHERE version IN ('${GENERATION_FOLLOW_VERSION}','${GENERATION_APPROVAL_VERSION}','${ITEM_INSIGHTS_VERSION}'); PRAGMA wal_checkpoint(TRUNCATE);`);
+  store.db.exec(`DROP INDEX generation_jobs_approval; DROP TABLE generation_follow; ${INSIGHT_DROP} DELETE FROM schema_migrations WHERE version IN ('${GENERATION_FOLLOW_VERSION}','${GENERATION_APPROVAL_VERSION}','${ITEM_INSIGHTS_VERSION}','${ASSISTANT_LEDGER_VERSION}'); PRAGMA wal_checkpoint(TRUNCATE);`);
   store.db.close();
   for (const s of ["-wal", "-shm"]) rmSync(seed + s, { force: true });
 });

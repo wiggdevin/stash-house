@@ -55,7 +55,7 @@ describe("assistant board deletes", () => {
     expect(r).toEqual({ status: 200, body: { deleted: id, removedSaves: 2, receiptId: expect.any(String) } });
     expect(store().getBoard(id)).toBeNull();
     expect([store().listItems().length, !!store().getItem(a), !!store().getItem(b)]).toEqual([items, true, true]);
-    expect(ledger.quotaUsed(store().scope, t.credential.id, "boardDeletes")).toBe(1);
+    expect(ledger.quotaUsed(store(), t.credential.id, "boardDeletes")).toBe(1);
 
     // The app lists it with the assistant scope and undoes it as the person.
     const receipt = new ReceiptStore(store()).get(String(r.body.receiptId))!;
@@ -97,7 +97,7 @@ describe("assistant board deletes", () => {
 
     expect((await del(mine.token, "b_unknown")).status).toBe(404);
     expect((await del(mine.token, "x".repeat(201))).status).toBe(404);
-    expect(ledger.quotaUsed(store().scope, mine.credential.id, "boardDeletes")).toBe(0);
+    expect(ledger.quotaUsed(store(), mine.credential.id, "boardDeletes")).toBe(0);
   });
 
   it("needs the board grant, honours the daily quota, and puts the creator back when the delete fails", async () => {
@@ -110,22 +110,36 @@ describe("assistant board deletes", () => {
     const again = token(BOARDS);
     expect((await del(again.token, id)).status).toBe(403);
 
-    expect(ledger.takeQuota(store().scope, t.credential.id, "boardDeletes", guard.ASSISTANT_LIMITS.boardDeletesPerDay, guard.ASSISTANT_LIMITS.boardDeletesPerDay)).toBe(true);
+    expect(ledger.takeQuota(store(), t.credential.id, "boardDeletes", guard.ASSISTANT_LIMITS.boardDeletesPerDay, guard.ASSISTANT_LIMITS.boardDeletesPerDay)).toBe(true);
     const over = await del(t.token, id);
     expect([over.status, over.body.error]).toEqual([429, `limit reached: ${guard.ASSISTANT_LIMITS.boardDeletesPerDay} board deletions a day`]);
     expect(store().getBoard(id)).not.toBeNull();
-    ledger.returnQuota(store().scope, t.credential.id, "boardDeletes", guard.ASSISTANT_LIMITS.boardDeletesPerDay);
+    ledger.returnQuota(store(), t.credential.id, "boardDeletes", guard.ASSISTANT_LIMITS.boardDeletesPerDay);
 
     const createdAt = store().getBoard(id)!.createdAt!;
     const spy = vi.spyOn(ReceiptStore.prototype, "record").mockImplementation(() => { throw new Error("disk full"); });
     try { expect((await del(t.token, id)).status).toBe(500); } finally { spy.mockRestore(); }
-    expect([!!store().getBoard(id), ledger.assistantBoardCreator(store().scope, id, createdAt), ledger.quotaUsed(store().scope, t.credential.id, "boardDeletes")]).toEqual([true, t.credential.id, 0]);
+    expect([!!store().getBoard(id), ledger.assistantBoardCreator(store(), id, createdAt), ledger.quotaUsed(store(), t.credential.id, "boardDeletes")]).toEqual([true, t.credential.id, 0]);
     expect((await del(t.token, id)).status).toBe(200);
+  });
+
+  it("a create whose creator record fails leaves no board and no quota charge", async () => {
+    const t = token(BOARDS), before = store().listBoards().length;
+    const { DatabaseSync } = await import("node:sqlite");
+    ledger.quotaUsed(store(), t.credential.id, "boards");
+    const db = new DatabaseSync(process.env.STASH_DB!);
+    db.exec("PRAGMA busy_timeout = 5000");
+    db.exec("CREATE TRIGGER fail_creator BEFORE INSERT ON assistant_boards BEGIN SELECT RAISE(ABORT, 'creator record failed'); END");
+    try {
+      const r = await aBoards.POST(cli("/api/assistant/boards", t.token, "POST", { title: "Half made" })).catch(() => ({ status: 500 }));
+      expect(r.status).toBe(500);
+    } finally { db.exec("DROP TRIGGER fail_creator"); db.close(); }
+    expect([store().listBoards().length, ledger.quotaUsed(store(), t.credential.id, "boards")]).toEqual([before, 0]);
   });
 
   it("never notes a board without its creation time", () => {
     const t = token(BOARDS);
-    ledger.recordAssistantBoard(store().scope, "b_blank", "", t.credential.id);
-    expect(ledger.assistantBoardCreator(store().scope, "b_blank", "")).toBeNull();
+    ledger.recordAssistantBoard(store(), "b_blank", "", t.credential.id);
+    expect(ledger.assistantBoardCreator(store(), "b_blank", "")).toBeNull();
   });
 });
