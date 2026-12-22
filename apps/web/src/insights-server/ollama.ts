@@ -16,14 +16,14 @@ const TIMEOUT_MS = 60_000;
 /** The most a model reply may be, in bytes: read as a stream and stopped here. */
 export const MAX_RESPONSE = 4 * 1024 * 1024;
 const HOLDER = Symbol.for("stash.insights.ollama");
-type Holder = { transport: OllamaTransport | null; state: { state: "unknown" | "up" | "down" | "off"; checkedAt: string | null } };
+type Holder = { transport: OllamaTransport | null; captions: number; state: { state: "unknown" | "up" | "down" | "off"; checkedAt: string | null } };
 const holder = (): Holder => {
   const g = globalThis as unknown as Record<symbol, Holder | undefined>;
-  return (g[HOLDER] ??= { transport: null, state: { state: "unknown", checkedAt: null } });
+  return (g[HOLDER] ??= { transport: null, captions: 0, state: { state: "unknown", checkedAt: null } });
 };
 
 /** Tests (and only tests) swap the network for a fake; null restores the real loopback client. */
-export function setOllamaTransport(t: OllamaTransport | null): void { holder().transport = t; holder().state = { state: "unknown", checkedAt: null }; }
+export function setOllamaTransport(t: OllamaTransport | null): void { holder().transport = t; holder().captions = 0; holder().state = { state: "unknown", checkedAt: null }; }
 
 export function modelState(): Holder["state"] {
   if (!holder().transport && !ollamaBase()) return { state: "off", checkedAt: null };
@@ -104,11 +104,19 @@ export function validateCaption(raw: unknown): CaptionResult {
   return { title, caption, tags };
 }
 
+/**
+ * The model server keeps about 110 MB for every picture it has described and gives it back only when the model is
+ * unloaded (measured on Ollama 0.40.25: 4 GB fresh, 67 GB after some 1,900 pictures). So every so many pictures the
+ * model is unloaded with the reply; the next picture loads it again in two to three seconds.
+ */
+export const CAPTIONS_PER_LOAD = 50;
+
 export async function captionImage(jpeg: Uint8Array, signal?: AbortSignal): Promise<CaptionResult> {
+  const h = holder(), last = (h.captions = (h.captions + 1) % CAPTIONS_PER_LOAD) === 0;
   const out = await call({
     path: "/api/chat", signal,
     body: {
-      model: captionModel(), stream: false, think: false, format: CAPTION_FORMAT, keep_alive: "5m",
+      model: captionModel(), stream: false, think: false, format: CAPTION_FORMAT, keep_alive: last ? 0 : "5m",
       options: { temperature: 0, num_predict: 400 },
       messages: [{ role: "user", content: CAPTION_PROMPT, images: [Buffer.from(jpeg).toString("base64")] }],
     },
