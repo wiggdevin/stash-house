@@ -42,7 +42,7 @@ function SaveDialog({ itemIds, part, removeFrom, wholeItems, onClose }: { itemId
 
   if (!mounted) return null;
   return createPortal(
-    <div className="fixed inset-0 z-[60] grid place-items-center bg-black/60 p-page" onClick={onClose} data-testid="save-dialog-backdrop">
+    <div className="fixed inset-0 z-[100] grid place-items-center bg-black/60 p-page max-sm:[&_button]:min-h-11 max-sm:[&_button]:min-w-11 pointer-coarse:[&_button]:min-h-11" onClick={onClose} data-testid="save-dialog-backdrop">
       <div ref={ref} role="dialog" aria-modal="true" aria-labelledby="save-dialog-title" tabIndex={-1} data-testid="save-dialog" onClick={(e) => e.stopPropagation()} className={cn("w-full max-w-sm animate-chip-in rounded-2xl border border-border bg-popover p-4 shadow-2xl outline-none", (wholeItems || removeFrom) && "max-h-[90dvh] overflow-y-auto")}>
         <div className="mb-3 flex items-center justify-between">
           <h2 id="save-dialog-title" className="text-base font-medium text-white">{itemIds.length > 1 ? `Save ${itemIds.length} items` : "Save to board"}</h2>

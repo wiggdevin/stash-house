@@ -154,7 +154,11 @@ function otherWrites() {
     ["create board", (r) => boardsRoute.POST(req("/api/boards", "POST", { title: uniq("Made") }, r))],
     ["update board", (r) => boardByIdRoute.PATCH(req(`/api/boards/${b1}`, "PATCH", { title: uniq("Renamed") }, r), idCtx(b1))],
     ["reorder boards", (r) => reorderRoute.POST(req("/api/boards/reorder", "POST", { boardIds: [b2, b1] }, r))],
-    ["delete board", (r) => boardByIdRoute.DELETE(req(`/api/boards/${b2}`, "DELETE", undefined, r), idCtx(b2))],
+    ["delete board", async (r) => {
+      // Outside a run the delete must carry the digest of its preview; a run is recorded and undoable without one.
+      const shown = r ? null : await (await boardByIdRoute.DELETE(req(`/api/boards/${b2}?preview=1`, "DELETE", undefined, undefined as never), idCtx(b2))).json();
+      return boardByIdRoute.DELETE(req(`/api/boards/${b2}${shown ? `?digest=${shown.impact.digest}` : ""}`, "DELETE", undefined, r), idCtx(b2));
+    }],
     ["create item", (r) => itemsRoute.POST(req("/api/items", "POST", { ...CREATE_INPUTS.link, title: uniq("Made item"), boardId: b1 }, r))],
     ["update item", (r) => itemByIdRoute.PATCH(req(`/api/items/${x}`, "PATCH", { title: uniq("Retitled") }, r), idCtx(x!))],
     ["delete item", (r) => itemByIdRoute.DELETE(req(`/api/items/${y}`, "DELETE", undefined, r), idCtx(y!))],

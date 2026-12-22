@@ -1,4 +1,5 @@
 "use client";
+import { Check } from "lucide-react";
 import { appPath } from "@stash/schema";
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -10,8 +11,8 @@ async function post(path: string, body: unknown): Promise<void> {
   if (!res.ok) throw new Error(((await res.json().catch(() => ({}))) as { error?: string }).error ?? "Request failed");
 }
 
-const button = "rounded-full bg-white px-4 py-2 text-sm font-medium text-black disabled:opacity-50";
-const quiet = "rounded-full border border-border px-4 py-2 text-sm hover:bg-gray-800 disabled:opacity-50";
+const button = "min-h-11 rounded-full bg-white px-4 py-2 text-sm font-medium text-black disabled:opacity-50";
+const quiet = "min-h-11 rounded-full border border-border px-4 py-2 text-sm hover:bg-gray-800 disabled:opacity-50";
 const hint = "text-sm text-muted-foreground";
 const panel = "space-y-3 rounded-xl border border-border p-4 sm:p-5";
 type SetupProps = { bin: string; stable: boolean; port: string };
@@ -52,7 +53,8 @@ function Setup({ bin, stable, port }: SetupProps) {
             <button className={button} aria-live="polite" onClick={copyCommand}>{copy === "copied" ? "Copied" : "Copy"}</button>
           </div>
           {copy === "failed" && <p role="alert">Select the command and copy it manually.</p>}
-          <p className={hint}>Running setup again replaces the previous connection on this computer.</p>
+          <p className={hint}>Running setup again replaces the previous connection on this computer. To let an assistant that is
+            already connected see previews or create boards, run setup again and tick those boxes when you approve.</p>
         </li>
         <li>
           Match the code below with your terminal, then approve.
@@ -63,30 +65,51 @@ function Setup({ bin, stable, port }: SetupProps) {
   );
 }
 
+function GrantBox({ id, checked, disabled, change }: { id: string; checked: boolean; disabled: boolean; change: (next: boolean) => void }) {
+  return <span className="relative grid size-5 shrink-0 place-items-center">
+    <input type="checkbox" className="size-5 appearance-none rounded border border-gray-400 bg-transparent checked:border-white checked:bg-white focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 forced-colors:appearance-auto"
+      data-testid={id} checked={checked} disabled={disabled} onChange={e => change(e.target.checked)} />
+    {checked && <Check aria-hidden className="pointer-events-none absolute size-4 text-black forced-colors:hidden" strokeWidth={3} />}
+  </span>;
+}
+
+type Grants = { saves: boolean; previews: boolean; boards: boolean };
 function RequestCard({ request, savesEnabled, busy, decide }: {
-  request: Pending; savesEnabled: boolean; busy: boolean; decide: (approve: boolean, saves: boolean) => void;
+  request: Pending; savesEnabled: boolean; busy: boolean; decide: (approve: boolean, grants: Grants) => void;
 }) {
   const [checked, setChecked] = useState(false);
+  const [previews, setPreviews] = useState(false);
+  const [boards, setBoards] = useState(false);
   return (
     <article className={panel} data-testid="pair-request" aria-label={request.clientName}>
       <p className="font-medium [overflow-wrap:anywhere]">{request.clientName}</p>
       <p className="font-mono text-3xl tracking-widest" data-testid="user-code">{request.userCode}</p>
-      <label className="flex items-center gap-2 text-sm">
-        <input type="checkbox" className="size-4 shrink-0 accent-white" data-testid="allow-saves"
-          disabled={!savesEnabled || busy} checked={savesEnabled && checked} onChange={(e) => setChecked(e.target.checked)} />
+      <label className="flex min-h-11 items-center gap-2 text-sm">
+        <GrantBox id="allow-previews" disabled={busy} checked={previews} change={setPreviews} />
+        Allow this assistant to see image previews
+      </label>
+      {previews && <p className={hint}>Previews are small, downscaled copies. Your original files never leave Stash House.</p>}
+      <label className="flex min-h-11 items-center gap-2 text-sm">
+        <GrantBox id="allow-boards" disabled={busy} checked={boards} change={setBoards} />
+        Allow this assistant to create boards
+      </label>
+      {boards && <p className={hint}>It can delete only boards it created itself.</p>}
+      <label className="flex min-h-11 items-center gap-2 text-sm has-disabled:cursor-not-allowed has-disabled:text-muted-foreground has-disabled:opacity-60">
+        <GrantBox id="allow-saves" disabled={!savesEnabled || busy} checked={savesEnabled && checked} change={setChecked} />
         Allow this assistant to save images from web addresses to my boards
       </label>
       {!savesEnabled && <p className={hint}>Saving by web address is switched off on this server.</p>}
       {savesEnabled && checked && <p className={hint}>Saved images are marked “rights not reviewed”.</p>}
       <div className="flex gap-2">
-        <button className={button} disabled={busy} onClick={() => decide(true, savesEnabled && checked)}>Approve</button>
-        <button className={quiet} disabled={busy} onClick={() => decide(false, false)}>Deny</button>
+        <button className={button} disabled={busy} onClick={() => decide(true, { saves: savesEnabled && checked, previews, boards })}>Approve</button>
+        <button className={quiet} disabled={busy} onClick={() => decide(false, { saves: false, previews: false, boards: false })}>Deny</button>
       </div>
     </article>
   );
 }
 
 const date = (iso: string) => new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+const EXTRA_GRANTS: ReadonlySet<string> = new Set(["saves:create", "previews:read", "boards:create"]);
 const badge = "rounded-full bg-gray-800 px-2.5 py-1 text-xs text-gray-200";
 
 function Connection({ token, busy, revoke }: { token: Token; busy: boolean; revoke: () => void }) {
@@ -101,8 +124,10 @@ function Connection({ token, busy, revoke }: { token: Token; busy: boolean; revo
       <div className="min-w-0 grow basis-96 space-y-2">
         <div className="flex flex-wrap items-center gap-2">
           <h3 className="font-medium [overflow-wrap:anywhere]">{token.name}</h3>
-          {token.scopes.includes("saves:create")
-            ? <><span className={badge}>Reads</span><span className={badge}>Saves</span></>
+          {token.scopes.some((s) => EXTRA_GRANTS.has(s))
+            ? <><span className={badge}>Reads</span>{token.scopes.includes("previews:read") && <span className={badge}>Previews</span>}
+              {token.scopes.includes("boards:create") && <span className={badge}>Boards</span>}
+              {token.scopes.includes("saves:create") && <span className={badge}>Saves</span>}</>
             : <span className={badge}>Reads only</span>}
         </div>
         <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
@@ -220,8 +245,8 @@ export function ConnectAssistant({ pair, savesEnabled, ...setup }: SetupProps & 
         </p>}
         {pending.map((p) => (
           <RequestCard key={p.pairId} request={p} savesEnabled={savesEnabled} busy={busy}
-            decide={(approve, allowSaves) => void act(appPath("/api/assistant/pair/decide"),
-              { pairId: p.pairId, approve, allowSaves }, approve ? { approvedId: p.pairId } : "deny")} />
+            decide={(approve, g) => void act(appPath("/api/assistant/pair/decide"),
+              { pairId: p.pairId, approve, allowSaves: g.saves, allowPreviews: g.previews, allowBoards: g.boards }, approve ? { approvedId: p.pairId } : "deny")} />
         ))}
       </section>
       {error && <p role="alert" className="text-sm text-red-400">{error}</p>}

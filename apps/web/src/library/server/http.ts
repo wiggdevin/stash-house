@@ -1,6 +1,6 @@
 import { openPlaceProblem } from "@stash/schema";
 export { isLoopbackHost } from "@stash/schema";
-import { getLibrary, isStoreAccessError, storeAccessMessage } from "@stash/data";
+import { getLibrary, isSmartBoardError, isStoreAccessError, storeAccessMessage } from "@stash/data";
 import { readAuthConfig } from "@/lib/auth/config";
 import { requestStoreScope } from "@/lib/auth/context";
 import { isRequestScopeError, requestScopeMessage } from "@/lib/auth/errors";
@@ -73,6 +73,8 @@ export const guarded = <A extends unknown[]>(handler: (...args: A) => Promise<Re
     catch (e) {
       const r = scopeErrorResponse(e);
       if (r) return r;
+      // A write a smart board refuses (save into, reorder, merge), from whichever route reached the data layer.
+      if (isSmartBoardError(e)) return Response.json({ error: e.message, code: e.code }, { status: e.status });
       console.error("route failed:", e instanceof Error ? e.message : e);
       return Response.json({ error: "internal error" }, { status: 500 });
     }

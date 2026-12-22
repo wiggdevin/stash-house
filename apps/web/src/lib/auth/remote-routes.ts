@@ -5,7 +5,7 @@ const prefix = (base: string, map: Record<string, string>) =>
 
 export const remoteRouteDecisions: Record<string, string> = {
   ...prefix("/api/agent/", {
-    chat: "POST", "client-ack": "POST", "client-command": "!POST", "connect/companion": "!POST",
+    attachments: "POST", "attachments/[id]": "DELETE", chat: "POST", "client-ack": "POST", "client-command": "!POST", "connect/companion": "!POST",
     "connect/download": "!GET", "connect/mcp": "!POST !GET !DELETE",
     connect: "!GET !POST", "conversations/[id]": "GET PATCH DELETE", conversations: "GET", history: "!GET",
     loop: "!POST", "loop/[id]/stop": "!POST", "loop/lock": "!POST", models: "GET", research: "!POST",
@@ -15,13 +15,14 @@ export const remoteRouteDecisions: Record<string, string> = {
     "google/callback": "!GET", "google/start": "!GET", "invitations/accept": "!POST", "invitations/revoke": "!POST",
     invitations: "!POST", logout: "!POST", "memberships/leave": "!POST", memberships: "!GET", "memberships/remove": "!POST",
   }),
-  ...prefix("/api/boards", { "/[id]/duplicate": "POST", "/[id]/merge": "POST", "/[id]/prefs": "GET PUT", "/[id]": "GET PATCH DELETE", "/reorder": "POST", "": "GET POST" }),
+  ...prefix("/api/boards", { "/[id]/duplicate": "POST", "/[id]/merge": "POST", "/[id]/prefs": "GET PUT", "/[id]": "GET PATCH DELETE", "/reorder": "POST", "": "GET POST",
+    "/smart": "POST", "/[id]/smart": "GET PATCH", "/[id]/smart/picks": "PUT", "/deletions": "POST", "/deletions/[id]/undo": "POST" }),
   ...prefix("/api/assistant/", {
-    boards: "!GET", "items/[id]": "!GET", "me/revoke": "!POST", me: "!GET", "pair/cancel": "!POST", "pair/decide": "!POST",
-    "pair/poll": "!POST", "pair/start": "!POST", saves: "!POST", search: "!GET", "tokens/[id]/revoke": "!POST", tokens: "!GET",
+    "boards/[id]": "!DELETE", boards: "!GET !POST", "image-queries": "!POST", "items/[id]": "!GET", "me/revoke": "!POST", me: "!GET", "pair/cancel": "!POST", "pair/decide": "!POST",
+    "pair/poll": "!POST", "pair/start": "!POST", previews: "!POST", saves: "!POST", search: "!GET", "tokens/[id]/revoke": "!POST", tokens: "!GET",
   }),
   ...prefix("/api/ext/", {
-    boards: "GET POST", "me/revoke": "POST", me: "GET", "pair/cancel": "POST", "pair/decide": "POST", "pair/poll": "POST",
+    boards: "GET POST", "image-queries": "POST", "me/revoke": "POST", me: "GET", "pair/cancel": "POST", "pair/decide": "POST", "pair/poll": "POST",
     "pair/start": "POST", "saves/[id]/cover": "GET", "saves/recent": "GET", saves: "POST", "tokens/[id]/revoke": "POST", tokens: "GET",
   }),
   ...prefix("/api/generate", { "/[jobId]": "GET", "/estimate": "POST", "/options": "GET", "": "POST" }),
@@ -36,10 +37,12 @@ export const remoteRouteDecisions: Record<string, string> = {
   "/api/chrome": "GET PUT DELETE", "/api/components/[id]": "GET PATCH DELETE", "/api/components": "GET POST",
   "/api/facets": "GET", "/api/favorites/[itemId]": "PUT DELETE", "/api/favorites": "GET", "/api/fonts": "GET",
   "/api/inspo/components": "!POST", "/api/inspo/direction": "POST",
+  "/api/insights/status": "GET", "/api/search/semantic": "GET",
+  "/api/inbox": "GET", "/api/inbox/dismiss": "POST", "/api/inbox/undismiss": "POST",
   "/api/picks": "GET POST PATCH DELETE",
   "/api/pills/[id]": "PATCH DELETE", "/api/pills": "GET POST",
   "/api/saves/[id]": "GET PATCH", "/api/saves": "GET POST DELETE", "/api/saves/batch": "POST",
-  "/api/searches/recent": "GET POST DELETE", "/api/uploads": "POST", "/api/uploads/from-url": "POST",
+  "/api/searches/recent": "GET POST DELETE", "/api/uploads": "POST", "/api/uploads/from-url": "POST", "/api/image-queries": "POST",
   "/api/web-references/[setId]/[index]/save": "!POST", "/api/web-references/[setId]/[index]/thumb": "!GET",
   "/api/web-references/[setId]": "GET", "/api/web-references/search": "!POST",
   "/api/canvases/[canvasId]/sync-grant": "POST", "/api/canvases/[canvasId]": "PATCH DELETE", "/api/canvases": "POST GET",
@@ -48,7 +51,7 @@ export const remoteRouteDecisions: Record<string, string> = {
   "/export/frame-motion/[canvasId]/[nodeId]": "!GET", "/export/storyboard/[canvasId]/[makeId]": "!GET",
   "/makes/site/[makeId]/[rev]/[[...path]]": "GET HEAD", "/media/library/[...path]": "GET HEAD", "/media/store/[...path]": "GET HEAD",
   "/ingest/[...path]": "GET POST",
-  "/": "GET", "/b/[boardId]": "GET", "/boards": "GET", "/new": "GET", "/search": "GET", "/i/[itemId]": "GET",
+  "/": "GET", "/b/[boardId]": "GET", "/boards": "GET", "/inbox": "GET", "/new": "GET", "/search": "GET", "/i/[itemId]": "GET",
   "/canvas": "GET", "/canvas/[canvasId]": "GET", "/agent-log": "!GET", "/connect-agents": "!GET",
   "/connect-assistant": "!GET", "/connect-extension": "GET", "/makes/site/[makeId]": "GET",
 };

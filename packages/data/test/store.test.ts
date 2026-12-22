@@ -99,7 +99,7 @@ describe("Store CRUD, config, media phase & upload sweep", () => {
     expect(existsSync(join(d, "fresh.db"))).toBe(false);
 
     const d2 = mediaFixture(), db2 = data.openIdentityStore(join(d2, "stash.db")).db;
-    expect([db2.prepare("SELECT version FROM schema_migrations").all().length, existsSync(join(d2, "store", "workspaces", "personal"))]).toEqual([5, true]);
+    expect([db2.prepare("SELECT version FROM schema_migrations").all().length, existsSync(join(d2, "store", "workspaces", "personal"))]).toEqual([7, true]); // seven receipts, item insights and the assistant ledger included
     db2.close();
     const d3 = mediaFixture(); data.openIdentityStore(join(d3, "stash.db")).db.close();
     expect(() => data.openIdentityStore(join(d2, "stash.db"))).toThrow(/layout/);

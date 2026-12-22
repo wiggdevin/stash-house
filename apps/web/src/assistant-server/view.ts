@@ -32,4 +32,5 @@ export function assistantDetail(item: StashItem, store: Store) {
   const swatches = item.kind === "palette" ? p.swatches : p.palette;
   return { ...assistantRow(item, store), summary: cut(item.summary, 300), note: cut(item.rights.note, 600) || null, prompt, palette: Array.isArray(swatches) ? hexes(swatches, 12) : [] };
 }
-export const assistantBoard = (b: Board) => ({ id: b.id, title: b.title.slice(0, 120), kind: b.origin, count: b.itemCount });
+/** `kind` smart: a user board filled by its rule, so nothing can be saved to it. */
+export const assistantBoard = (b: Board) => ({ id: b.id, title: b.title.slice(0, 120), kind: b.kind === "smart" ? "smart" as const : b.origin, count: b.itemCount });

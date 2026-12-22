@@ -47,7 +47,7 @@ describe("change size", () => {
     expect(kept.change.rows.saves).toHaveLength(AGENT_CHANGE_ROWS_MAX / 2 + 1);
     revertAgentChange(s, kept.change);
     expect(s.listSaves(target.id)).toEqual([]);
-  });
+  }, 30_000); // Writes tens of thousands of rows: slow on a busy machine, and speed is not what it checks.
 
   it("records and restores boards whose titles are longer than the route allows", () => {
     const s = fixtureStore(), target = s.createBoard({ title: "Target" }), long = s.createBoard({ title: "Long ".repeat(120) });

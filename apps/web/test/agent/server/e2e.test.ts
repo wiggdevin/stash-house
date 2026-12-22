@@ -41,7 +41,7 @@ async function route(req: Request): Promise<Response | null> {
   return m ? jobRoute.GET(req, { params: Promise.resolve({ jobId: m[1]! }) }) : null;
 }
 
-beforeAll(async () => { srv = await startSyncHttp(dir, route, { resolveItem: (id: string, scope: never) => getStore(scope).getItem(id) }); }, 65_000);
+beforeAll(async () => { srv = await startSyncHttp(dir, route, { resolveItem: (id: string, scope: never) => getStore(scope).getItem(id) }); });
 afterAll(async () => { await settleJobs(); await srv.stop(); rmSync(dir, { recursive: true, force: true }); });
 
 describe("chat -> MCP server -> sync and generate e2e", () => {

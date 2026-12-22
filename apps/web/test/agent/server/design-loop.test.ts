@@ -176,7 +176,7 @@ describe("design loop end-to-end (real sync & MCP, fake seat CLI)", () => {
       ids.F1 = createFrame(doc, { makeType: "ad", presetId: "ad-square", name: "Frame one", x: 0, y: 0 }, U);
       ids.t1 = addText(doc, { frameId: ids.F1, width: 300, height: 60, text: "one" }, U);
     });
-  }, 65_000);
+  });
 
   afterAll(async () => { await settleJobs(); await srv.stop(); rmSync(dir, { recursive: true, force: true }); });
   afterEach(async () => {

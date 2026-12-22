@@ -14,21 +14,21 @@ export function RecentSearches({ open, filter, onPick }: { open: boolean; filter
   const recent = useQuery({ queryKey: makerKeys.recent(), queryFn: ({ signal }) => makerApi.recentSearches(signal), enabled: open, staleTime: 10_000, retry: false });
   const clear = useMutation({ mutationFn: (q?: string) => makerApi.clearRecentSearches(q), onSuccess: (s) => qc.setQueryData(makerKeys.recent(), s) });
   const f = filter.trim().toLowerCase();
-  const rows = (recent.data ?? []).filter((s) => !f || (s.q.toLowerCase().includes(f) && s.q.toLowerCase() !== f));
+  const rows = Array.from(new Map((recent.data ?? []).map(s => [s.q, s])).values()).filter((s) => !f || (s.q.toLowerCase().includes(f) && s.q.toLowerCase() !== f));
   if (!open || rows.length === 0) return null;
   return (
-    <div data-testid="recent-searches" onPointerDown={(e) => e.preventDefault()} className="absolute top-full right-0 left-0 z-40 mt-3 rounded-[20px] border-[1.5px] border-white/10 bg-[#0e0e0e]/60 p-1.5 shadow-2xl backdrop-blur-[50px]">
+    <div data-testid="recent-searches" onPointerDown={(e) => e.preventDefault()} className="max-h-[42dvh] overflow-auto border-t border-border">
       <div className="flex items-center justify-between px-2.5 pt-1 pb-1.5">
-        <span className="text-[13px] font-medium text-[#a3a3a3]">Recent</span>
-        <button type="button" data-testid="recent-searches-clear" className="rounded-md px-1 text-[13px] text-[#a3a3a3] hover:text-white" onClick={() => clear.mutate(undefined)}>Clear</button>
+        <span className="text-[13px] font-medium text-gray-400">Recent</span>
+        <button type="button" data-testid="recent-searches-clear" className="rounded-md px-1 text-[13px] text-gray-400 hover:text-white" onClick={() => clear.mutate(undefined)}>Clear</button>
       </div>
       <ul aria-label="Recent searches">
         {rows.map((s) => (
           <li key={s.q} className="group flex items-center">
             <button type="button" data-testid={`recent-search-${s.q}`} className={menuRow} onClick={() => onPick(s.q)}>
-              <Clock aria-hidden className="size-4 shrink-0 text-[#737373]" /><span className="truncate">{s.q}</span>
+              <Clock aria-hidden className="size-4 shrink-0 text-gray-400" /><span className="truncate">{s.q}</span>
             </button>
-            <button type="button" aria-label={`Remove ${s.q} from recent searches`} data-testid={`recent-search-remove-${s.q}`} onClick={() => clear.mutate(s.q)} className="ml-1 inline-flex size-7 shrink-0 items-center justify-center rounded-lg text-[#737373] hover:bg-white/[.08] hover:text-white">
+            <button type="button" aria-label={`Remove ${s.q} from recent searches`} data-testid={`recent-search-remove-${s.q}`} onClick={() => clear.mutate(s.q)} className="ml-1 inline-flex size-7 shrink-0 items-center justify-center rounded-lg text-gray-400 hover:bg-white/[.08] hover:text-white">
               <X aria-hidden className="size-3.5" />
             </button>
           </li>

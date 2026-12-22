@@ -8,6 +8,8 @@ export const BoardSchema = z.object({
   id: reqStr, slug: reqStr, title: z.string(), description: optStr, cover: optStr,
   origin: z.enum(["library", "user"]), parentId: optStr, isPrivate: z.boolean(),
   itemCount: nnInt, createdAt: optStr, updatedAt: optStr,
+  /** "smart": contents come from a stored rule (api.ts SmartRuleSchema), evaluated on read. Absent means an ordinary board. */
+  kind: z.enum(["board", "smart"]).optional(),
 });
 export type Board = z.infer<typeof BoardSchema>;
 

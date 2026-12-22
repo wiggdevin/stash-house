@@ -14,7 +14,7 @@ const { creditLine, ItemModal, sourceHost } = await import("@/library/ItemModal"
 const { ItemDetail, MoreLikeThis } = await import("@/library/ItemDetail");
 const { MadeFromSections } = await import("@/library/MadeFrom");
 const { PlaceOnCanvasButton, placeItemOrThrow } = await import("@/library/PlaceOnCanvas");
-const { hideToast, showToast, Toaster, TOAST_TOP_PX } = await import("@/library/Toast");
+const { hideToast, showToast, Toaster, TOAST_BOTTOM_PX } = await import("@/library/Toast");
 
 afterEach(() => {
   act(() => hideToast());
@@ -103,11 +103,11 @@ describe("MadeFromSections & MoreLikeThis", () => {
 });
 
 describe("Toaster & PlaceOnCanvas", () => {
-  it("positions toast top-centre under the nav pill", () => {
+  it("positions toast above the resting dock", () => {
     render(<Toaster />);
     act(() => showToast({ message: "Placed on canvas “main”", link: { href: "/canvas/main", label: "Open canvas" } }));
     const layer = screen.getByTestId("toast-layer");
-    expect([TOAST_TOP_PX, layer.style.top, layer.style.bottom]).toEqual([94, "94px", ""]);
+    expect([TOAST_BOTTOM_PX, layer.style.top, layer.style.bottom]).toEqual([92, "", "92px"]);
     expect(layer.className).not.toMatch(/\bbottom-/);
     expect(layer.className).toMatch(/justify-center/);
     expect(screen.getByTestId("toast").textContent).toContain("Placed on canvas");
@@ -202,4 +202,24 @@ describe("ItemDetail media download, drag & clipboard copy", () => {
     expect(await screen.findByText("Copied")).toBeTruthy();
     expect([written?.type, drawImage.mock.calls.length, close.mock.calls.length]).toEqual(["image/png", 1, 1]);
   });
+});
+
+it("pauses action toasts during hover and keyboard focus, allowing ten seconds of reading time", () => {
+  vi.useFakeTimers();
+  try {
+    render(<Toaster />);
+    act(() => showToast({ message: "Removed", action: { label: "Undo", run: vi.fn() }, durationMs: 500 }));
+    const toast = screen.getByTestId("toast");
+    act(() => vi.advanceTimersByTime(9000));
+    expect(toast.isConnected).toBe(true);
+    fireEvent.mouseEnter(toast);
+    act(() => vi.advanceTimersByTime(11000));
+    fireEvent.focus(screen.getByText("Undo"));
+    fireEvent.mouseLeave(toast);
+    act(() => vi.advanceTimersByTime(11000));
+    expect(toast.isConnected).toBe(true);
+    fireEvent.blur(screen.getByText("Undo"));
+    act(() => vi.advanceTimersByTime(1001));
+    expect(toast.isConnected).toBe(false);
+  } finally { vi.useRealTimers(); }
 });

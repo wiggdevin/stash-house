@@ -48,6 +48,7 @@ export async function fileIn(o: FileInOptions): Promise<FileInResult> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([new Promise<void>((r) => (timer = setTimeout(r, FILE_IN_ARRIVE_MS))), flight.finished]);
+      if (!node.isConnected) return "none"; // the card was removed while the ghost flew
       await Promise.all([fadeNode(node, false, true), animate(g, { opacity: [1, 0] }, { duration: FILE_IN_GHOST_FADE_MS / 1000, ease: "linear" }).finished]);
     } finally { clearTimeout(timer); flight.stop(); }
     return "flew";

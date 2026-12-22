@@ -28,6 +28,9 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     setupFiles: ["./test/isolated-data.ts"],
+    // A setup hook may queue for one of six fixture sync ports (TEST_PORT_WAIT_MS, 90 s, in apps/sync/test/fixture.ts).
+    // The budget sits above that wait, so a busy machine means a slower run and not a failed file.
+    hookTimeout: 120_000,
     include: ["test/**/*.test.{ts,tsx}"],
     exclude: [...configDefaults.exclude, ...needsLibrary, ...macOnly],
     // Agent layer: tests never spend. Mock image provider, no daily headroom surprises, and no real `claude` binary
@@ -44,6 +47,8 @@ export default defineConfig({
       STASH_DB: join(testData, "stash.db"), STASH_CANVAS_DB: join(testData, "canvas.db"), STASH_STORE_MEDIA: join(testData, "store"),
       // Port 9 (discard) has no listener: a test that wants a sync server starts its own and passes its URL.
       STASH_SYNC_URL: "ws://127.0.0.1:9", NEXT_PUBLIC_STASH_SYNC_URL: "ws://127.0.0.1:9",
+      // No insights worker and never a real Ollama: insight tests inject a fake transport and run passes themselves.
+      STASH_INSIGHTS: "0", STASH_INSIGHTS_CATCHUP: "0", STASH_OLLAMA_URL: "off",
     },
   },
 });

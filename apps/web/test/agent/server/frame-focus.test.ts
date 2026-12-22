@@ -124,7 +124,7 @@ describe("chat route frame focus, point/box mark & startup render recovery", () 
       setVisible(doc, [ids.H], false, U);
       pinLivePanel(doc, { libraryId: "chat", version: 1, source: 'root = Palette("Tide", ["#112233"])', targetIds: [ids.F], x: 0, y: -3000, name: "Tide" }, U);
     });
-  }, 35_000);
+  });
   afterAll(async () => { await settleJobs(); await sync.stop(); rmSync(dir, { recursive: true, force: true }); });
 
   const lastMcpEnv = () => mcpEnvOf(readRuns(dir).at(-1)!.argv);

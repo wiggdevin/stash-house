@@ -30,6 +30,7 @@ import { runBody } from "./run-body";
 import { ICON_BTN, patchChoice, plural, PRIMARY_PILL } from "./shared";
 import { clearUnsent, deleteThread, ensureThreads, getSession, markReceiptUndone, openThread, pendingOp, refreshThreads, renameThread, restoreThread, sendBlocked, setModel, useChatSession, type ChatSession } from "./store";
 import { CONTINUE_MESSAGE, GEN_ERROR_WORDS, inspirationText, isMockJob, modelLabel, savedSteps, TOOL_LABELS, toolSummaryText, type AssistantTurn, type Turn, type TurnPart, type TurnReceipt } from "./thread";
+import { Picture, askWith } from "./dock/Pictures";
 import { ToolResultCards } from "./thread/actions";
 import { Collection, NumberBadge, StartWithReply } from "./thread/collection";
 import { useGeneration, type GenFlow } from "./useGeneration";
@@ -108,8 +109,8 @@ export function ThreadBody({ scope, ctl, suggestions, onSend, reduced }: { scope
             </div>
           )}
       </div>
-      {above && <div aria-hidden data-testid="agent-messages-fade-top" className="pointer-events-none absolute inset-x-0 top-0 h-3 bg-gradient-to-b from-[rgb(21_21_21)] to-transparent" />}
-      {more && <div aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 h-3 bg-gradient-to-t from-[rgb(21_21_21)] to-transparent" />}
+      {above && <div aria-hidden data-testid="agent-messages-fade-top" className="pointer-events-none absolute inset-x-0 top-0 h-3 bg-gradient-to-b from-gray-950 to-transparent" />}
+      {more && <div aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 h-3 bg-gradient-to-t from-gray-950 to-transparent" />}
     </div>
   );
 }
@@ -159,7 +160,10 @@ export const continueOffered = (s: Pick<ChatSession, "turns" | "busy" | "stale" 
   turn === s.turns.at(-1) && turn.role === "assistant" && !!turn.cutOff && turn.status === "error" && !s.busy && !s.stale && !sendBlocked(s as ChatSession);
 export function TurnView({ turn, canvasId, onClearUnsent, onContinue, onUndoReceipt }: { turn: Turn; canvasId?: string; onClearUnsent?: () => void; onContinue?: () => void; onUndoReceipt?: (receiptId: string, summary?: string) => void }) {
   if (turn.role !== "user") return <AssistantView canvasId={canvasId} key={turn.conversationId} turn={turn} onContinue={onContinue} onUndoReceipt={onUndoReceipt} />;
-  return <div className="flex flex-col items-end pl-12" data-testid="agent-turn-user"><p className="max-w-full rounded-2xl bg-gray-800 px-3.5 py-2 text-sm break-words whitespace-pre-wrap text-white">{userMessageLine(turn.text)}</p>{onClearUnsent && <button type="button" onClick={onClearUnsent} className="h-7 rounded-full px-2 text-xs text-gray-400 hover:text-white max-sm:h-11">Clear unsent message</button>}</div>;
+  return <div className="flex flex-col items-end pl-12" data-testid="agent-turn-user">
+    {turn.files?.length && <><div className="flex flex-wrap justify-end gap-1">{turn.files.map((file,i) => <Picture key={i} file={file} className="size-20 rounded-xl object-cover" />)}</div>
+    <button type="button" className="min-h-11 px-2 text-xs text-gray-300" onClick={() => askWith({ text: turn.text, files: turn.files!, canvasId })}>Use again</button></>}
+    {turn.text && <p className="max-w-full rounded-2xl bg-gray-800 px-3.5 py-2 text-sm break-words whitespace-pre-wrap text-white">{userMessageLine(turn.text)}</p>}{onClearUnsent && <button type="button" onClick={onClearUnsent} className="h-7 rounded-full px-2 text-xs text-gray-400 hover:text-white max-sm:h-11">Clear unsent message</button>}</div>;
 }
 export function repeatedPlacements(parts: readonly TurnPart[]): Set<number> {
   const shown = new Set<string>(), out = new Set<number>();

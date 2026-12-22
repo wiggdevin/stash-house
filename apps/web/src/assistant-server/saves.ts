@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { HttpUrlSchema, unreviewedRights, type StashItem } from "@stash/schema";
-import { assistantUsageToday, buildUserItem, claimAssistantSave, completeAssistantClaim, countAssistantSave, deleteUploads, releaseAssistantClaim, releaseCredentialBytes, reserveCredentialBytes, saveUpload, touchCredential, type Credential, type Store } from "@stash/data";
+import { assistantUsageToday, buildUserItem, claimAssistantSave, completeAssistantClaim, countAssistantSave, deleteUploads, releaseAssistantClaim, readSmartBoard, releaseCredentialBytes, reserveCredentialBytes, saveUpload, touchCredential, type Credential, type Store } from "@stash/data";
 import { z } from "zod";
 import { ASSISTANT_LIMITS } from "./guard";
 import { FETCH_LIMITS, FetchRefused, fetchPublicImage, takeFetchSlot, type FetchDeps } from "./fetch-image";
@@ -10,6 +10,7 @@ const SaveBodySchema = z.strictObject({ url: z.string().min(1).max(FETCH_LIMITS.
 type SaveResult = { status: 200 | 201; body: { id: string; href: string; boardId: string | null; duplicate: boolean } } | { status: number; body: { error: string; resetAt?: string } };
 const fail = (status: number, error: string, extra: { resetAt?: string } = {}): SaveResult => ({ status, body: { error, ...extra } });
 const ok = (status: 200 | 201, id: string, boardId: string | null, duplicate: boolean): SaveResult => ({ status, body: { id, href: `/i/${encodeURIComponent(id)}`, boardId, duplicate } });
+const SMART_BOARD = "this is a smart board, filled by its rule; call list_boards and use a board of kind user";
 const nextUtcDay = (now: Date) => new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1)).toISOString();
 
 export function saveKey(credentialId: string, url: string, boardId: string | undefined): string | null {
@@ -41,6 +42,7 @@ export async function saveImageUrl(store: Store, credential: Credential, input: 
   if (!parsed.success) return fail(400, "bad input: the body is {url, boardId?, title?, pageUrl?}");
   const body = parsed.data, boardId = body.boardId ?? null;
   if (boardId !== null && store.getBoard(boardId)?.origin !== "user") return fail(404, "unknown user board; call list_boards and use a board of kind user");
+  if (boardId !== null && readSmartBoard(store, boardId)) return fail(409, SMART_BOARD);
   const key = saveKey(credential.id, body.url, body.boardId);
   if (!key) return fail(422, "the address is not a valid http or https URL");
   const claim = claimAssistantSave(store, credential.id, key, now());
@@ -66,6 +68,7 @@ export async function saveImageUrl(store: Store, credential: Credential, input: 
     store.transaction(() => {
       if (!touchCredential(store, credential.id, at)) throw new CommitRefused(401, "This connection is no longer valid.");
       if (boardId !== null && store.getBoard(boardId)?.origin !== "user") throw new CommitRefused(404, "unknown user board; call list_boards");
+      if (boardId !== null && readSmartBoard(store, boardId)) throw new CommitRefused(409, SMART_BOARD);
       store.putItem(item);
       if (boardId !== null) store.addSaves(boardId, [item.id]);
       if (!completeAssistantClaim(store, credential.id, key, claim.claimId, item.id, at)) throw new CommitRefused(409, "this save is in progress");

@@ -10,10 +10,14 @@ import { CANVAS_PHASE_VERSION, CANVAS_UPDATE_SCHEMA, SYNC_GRANT_SCHEMA, requireR
 import { WORKSPACE_SCHEMA, MEDIA_SCHEMA, STORE_PHASE_VERSION, TABLES_PHASE_VERSION, TENANT_TABLES } from "./workspace-schema";
 import { applyGenerationFollowSchema } from "./generation-follow";
 import { applyGenerationApprovalSchema, hasGenerationApprovalSchema } from "./generation-approval";
+import { applyItemInsightsSchema, hasItemInsightsSchema, itemInsightsState, markFieldsCleared, unmarkFields } from "./item-insights";
+import { assertNotSmart, freshBoardCreatedAt } from "./smart-boards";
 import { ASSISTANT_SCHEMA } from "./assistant";
 import { ensureAgentFirstTables } from "./agent-first-schema";
+import { applyAssistantLedgerSchema, hasAssistantLedgerSchema } from "./assistant-ledger";
 import { neighborIndex, nowIso, strictWorkspace, uid } from "./util";
 
+const ASSISTANT_LEDGER_READY = new WeakSet<DatabaseSync>();
 const ASSISTANT_READY = new WeakSet<DatabaseSync>(), AGENT_FIRST_READY = new WeakSet<DatabaseSync>(), TX_DEPTH = new WeakMap<DatabaseSync, number>();
 /**
  * Lazily created tables made inside a transaction this module opened: they count as ready for the rest of that
@@ -250,10 +254,15 @@ export function openIdentityStore(path: string): IdentityStore {
         db.prepare("INSERT INTO schema_migrations VALUES (?,?,?,?)").run(v, nowIso(), v === STORE_PHASE_VERSION ? layoutDigest : "fresh", "");
       applyGenerationFollowSchema(db);
       applyGenerationApprovalSchema(db);
+      applyItemInsightsSchema(db);
+      applyAssistantLedgerSchema(db);
     });
     if (fresh && !memory) chmodSync(path, 0o600);
     requireMarkers(db);
     requireRunAuthorityShape(db);
+    // Some insight objects without the rest (or without the receipt) would make smart boards look like ordinary,
+    // writable boards: refuse before anything is served or the worker starts. "none" is a release before insights.
+    if (itemInsightsState(db) === "partial") throw new Error("partially migrated stash.db (item insights); run tools/workspaces/migrate.mjs --apply before starting");
     for (const [table, actor] of Object.entries(TENANT_TABLES)) {
       const cols = db.prepare(`PRAGMA table_info("${table}")`).all();
       if (!["workspace_id", actor].every((name) => cols.some((c) => c.name === name && c.notnull === 1)))
@@ -288,7 +297,31 @@ export class Store {
   // DDL run inside a transaction rolls back with it, so tables made there count as ready only until it ends, and for
   // good once it commits (markReady, runInTransaction).
   ensureAssistantTables(): void { runStatement(this.#db, () => { if (!isReady(this.#db, ASSISTANT_READY)) { this.assertActive(); this.#db.exec(ASSISTANT_SCHEMA); markReady(this.#db, ASSISTANT_READY); } }); }
+  // ---- assistant ledger: additive, versioned tables; see assistant-ledger.ts ----
+  /** Creates the ledger tables and their receipt on first use in an existing store; a fresh store has them already. */
+  ensureAssistantLedger(): void {
+    runStatement(this.#db, () => {
+      if (isReady(this.#db, ASSISTANT_LEDGER_READY)) return;
+      this.assertActive();
+      if (!hasAssistantLedgerSchema(this.#db)) runInTransaction(this.#db, () => applyAssistantLedgerSchema(this.#db));
+      markReady(this.#db, ASSISTANT_LEDGER_READY);
+    });
+  }
+  // ---- end assistant ledger ----
   ensureAgentFirstTables(): void { runStatement(this.#db, () => { if (!isReady(this.#db, AGENT_FIRST_READY)) { this.assertActive(); ensureAgentFirstTables(this.#db); markReady(this.#db, AGENT_FIRST_READY); } }); }
+  /** Read-only access for derived insight projections (item_insights, item_field_marks): this scope must be active. */
+  withInsights<T>(fn: (db: DatabaseSync) => T): T { this.assertActive(); return fn(this.#db); }
+  /**
+   * The owner's explicit clears (automatic values never refill them) and sets (a later clear is a new decision) on
+   * one of this workspace's items. Not item data: kept out of change history and undo. Quiet before the insights
+   * migration has run.
+   */
+  markItemFields(itemId: string, change: { cleared: string[]; set: string[] }): void {
+    this.assertActive();
+    if (!hasItemInsightsSchema(this.#db) || !this.getItem(itemId)) return;
+    markFieldsCleared(this.#db, this.scope.workspaceId, itemId, change.cleared);
+    unmarkFields(this.#db, this.scope.workspaceId, itemId, change.set);
+  }
   hasGenerationApproval(): boolean { this.assertActive(); return hasGenerationApprovalSchema(this.#db); }
   close(): void { this.#db.close(); this.onClose?.(); }
   private assertActive(): void {
@@ -388,7 +421,7 @@ export class Store {
   createBoard(input: { id?: string; title: string; description?: string | null; parentId?: string | null; isPrivate?: boolean; cover?: string | null; ord?: number }): Board {
     this.ensureAgentFirstTables();
     if (input.parentId && !this.getBoard(input.parentId)) throw new StoreAccessError(404);
-    const id = input.id && !this.getBoard(input.id) ? input.id : uid("b"), now = nowIso();
+    const id = input.id && !this.getBoard(input.id) ? input.id : uid("b"), now = freshBoardCreatedAt(this.#db, this.scope.workspaceId, id, nowIso());
     const nextOrd = input.ord !== undefined && Number.isInteger(input.ord) && input.ord >= 0
       ? input.ord
       : Number((this.prepare("SELECT COALESCE(MAX(ord), -1) + 1 AS next_ord FROM boards WHERE workspace_id = :workspace").get() as { next_ord: number }).next_ord);
@@ -403,6 +436,7 @@ export class Store {
     this.transaction(() => {
       for (const id of itemIds) this.assertItemReference(id);
       if (!this.getBoard(boardId)) throw new Error(`unknown user board ${boardId}`);
+      assertNotSmart(this.#db, this.scope.workspaceId, boardId, "save");
       this.ensureAgentFirstTables(); // row triggers: each new save is its own row instance (row-instances.ts)
       let prev = (this.prepare("SELECT ord FROM saves WHERE workspace_id = :workspace AND board_id = ? ORDER BY ord DESC LIMIT 1").get(boardId) as { ord: string } | undefined)?.ord ?? null;
       const now = nowIso(), insert = this.prepare("INSERT INTO saves (workspace_id, created_by, id, board_id, item_id, part, ord, note, saved_at) VALUES (:workspace, :actor, ?,?,?,?,?,NULL,?) ON CONFLICT DO NOTHING");
@@ -495,6 +529,7 @@ export class Store {
   moveSave(saveId: string, before: string | null, after: string | null): string {
     const save = this.getSave(saveId);
     if (!save) throw new MoveSaveError(`unknown save ${saveId}`);
+    assertNotSmart(this.#db, this.scope.workspaceId, save.boardId, "reorder");
     let rest = this.listSaves(save.boardId).filter((s) => s.id !== saveId);
     const at = neighborIndex(rest.map((s) => s.id), saveId, before, after, {
       allowBothNull: false, selfMsg: "a save cannot be its own neighbour", missingMsg: (id) => `neighbour ${id} is not on the same board`,

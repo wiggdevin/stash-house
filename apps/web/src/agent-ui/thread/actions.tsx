@@ -11,6 +11,7 @@ import { EO, REDUCED } from "../dock/motion";
 import { onEscape } from "../shared";
 import type { ResultCardItem } from "./ResultCard";
 import { ResultCards } from "./ResultCards";
+import { Gallery } from "./Gallery";
 import { markSaved, refreshSaved, savedTo, useHydrateSaved, useSaved } from "./saved";
 
 export interface ResultCardActions { place?: (item: ResultCardItem) => Promise<void> | void; hover?: (item: ResultCardItem | null) => void; }
@@ -82,6 +83,7 @@ export function ToolResultCards({ items, label }: { items: readonly ToolResultIt
   return (
     <div className="flex flex-col gap-1.5">
       <ResultCards items={items} reduced={reduced} label={label} onPlace={placeItems ? (item) => void placeItems([item]) : undefined} onOpen={open} onHover={hover} onPlaceAll={placeItems && items.length > 1 ? placeItems : undefined} onSave={(item) => pick([item.itemId], item.title || "the item")} onSaveAll={items.length > 1 ? (all) => pick(all.map((it) => it.itemId), `${all.length} items`) : undefined} savedIds={savedIds} />
+      {items.length > 1 && <Gallery items={items} open={open} />}
       {feedback}
     </div>
   );

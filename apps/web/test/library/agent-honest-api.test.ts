@@ -47,8 +47,9 @@ it("validates query errors, board writability/cascade, search warnings/suggestio
   const id = newBoard(), child = newBoard(id), desc = newBoard(child);
   await save(desc); await save(child); await save(id);
   const impact = { boardIds: [id, child, desc], removedSaves: 3 };
-  expect(await (await board.DELETE(req(`boards/${id}?preview=1`, undefined, "DELETE"), ctx(id))).json()).toEqual({ preview: true, impact });
-  expect(await (await board.DELETE(req(`boards/${id}`, undefined, "DELETE"), ctx(id))).json()).toEqual({ deleted: id, ...impact });
+  const shown = await (await board.DELETE(req(`boards/${id}?preview=1`, undefined, "DELETE"), ctx(id))).json();
+  expect(shown).toEqual({ preview: true, impact: { ...impact, digest: expect.stringMatching(/^[0-9a-f]{64}$/) } });
+  expect(await (await board.DELETE(req(`boards/${id}?digest=${shown.impact.digest}`, undefined, "DELETE"), ctx(id))).json()).toEqual({ deleted: id, ...impact, undoId: expect.stringMatching(/^bd_[0-9a-f]{32}$/) });
   expect([sharedFixtureStore().getBoard(child), sharedFixtureStore().getBoard(desc)]).toEqual([null, null]);
 
   for (const q of ["q=geist", "q=Géist", "colors=%23F76B15"]) expect((await (await list(q)).json()).items[0]?.title).toBe("Géist");
@@ -57,7 +58,8 @@ it("validates query errors, board writability/cascade, search warnings/suggestio
 
   const sb = newBoard(), first = await save(sb), repeat = await save(sb), body = await first.json();
   expect([first.status, repeat.status, body.created]).toEqual([201, 200, true]);
-  expect(await repeat.json()).toEqual({ ...body, created: false });
+  expect(body.createdIds).toEqual([body.saves[0].id]);
+  expect(await repeat.json()).toEqual({ ...body, created: false, createdIds: [] });
   expect((await cut({ sourceUpdatedAt: "stale" })).status).toBe(409);
 });
 

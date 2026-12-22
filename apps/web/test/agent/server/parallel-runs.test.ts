@@ -42,7 +42,7 @@ beforeAll(async () => {
     ids.t3 = addText(doc, { frameId: ids.F3, width: 300, height: 60, text: "three" }, U);
     ids.S = createFrame(doc, { makeType: "site", presetId: "site-desktop", name: "Site", x: 12000, y: 0 }, U);
   });
-}, 65_000);
+});
 
 afterAll(async () => { await settleJobs(); await srv.stop(); rmSync(dir, { recursive: true, force: true }); });
 const settled = async () => { for (let i = 0; i < 400 && settlingFrames(SCOPE).size; i++) await sleep(25); };

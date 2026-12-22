@@ -2,6 +2,7 @@ import { resolve } from "node:path";
 import { notFound } from "next/navigation";
 import { readAuthConfig } from "@/lib/auth/config";
 import Link from "@/lib/auth/scoped-link";
+import { Activity } from "./Activity";
 import { ConnectAssistant } from "./ConnectAssistant";
 
 export const dynamic = "force-dynamic";
@@ -23,10 +24,12 @@ export default async function ConnectAssistantPage({ searchParams }: { searchPar
       </Link>
       <h1 className="mt-3 sm:mt-6 text-3xl font-semibold">Connect an assistant</h1>
       <p className="mt-2 text-sm text-muted-foreground">
-        Assistants can search your library, read items and list boards. They can’t access media files or the canvas,
-        delete items or create boards.
+        Assistants can search your library, read items and list boards. Seeing small image previews, creating boards
+        and saving images are separate permissions you choose when you approve. Assistants never get your original media
+        files or the canvas, and never delete items or boards they did not create.
       </p>
       <ConnectAssistant pair={pair} bin={bin} stable={stable} port={port} savesEnabled={process.env.STASH_ASSISTANT_SAVE_URL === "1"} />
+      <Activity />
     </main>
   );
 }

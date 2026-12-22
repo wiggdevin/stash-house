@@ -22,7 +22,7 @@ beforeAll(async () => {
   sync = await startTestSync({ dbPath: join(dir, "canvas.db") });
   process.env.STASH_SYNC_URL = `ws://127.0.0.1:${sync.port}`;
   process.env.STASH_GEN_DAILY_CAP = "20";
-}, 35_000);
+});
 afterAll(async () => { await settleJobs(); await sync.stop(); process.env.HOME = realHome; rmSync(dir, { recursive: true, force: true }); });
 
 const localImages = (n: number) => {

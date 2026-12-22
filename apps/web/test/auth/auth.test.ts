@@ -78,7 +78,7 @@ beforeAll(async () => {
   });
   lease = await reserveTestPort(); issuer = `http://127.0.0.1:${lease.port}`;
   await new Promise<void>((res, rej) => { server.once("error", rej); server.listen(lease.port, "127.0.0.1", res); });
-}, 35_000);
+});
 afterAll(async () => { if (server) await new Promise<void>((res) => server.close(() => res())); lease?.release(); vi.unstubAllEnvs(); });
 beforeEach(() => {
   vi.unstubAllEnvs();

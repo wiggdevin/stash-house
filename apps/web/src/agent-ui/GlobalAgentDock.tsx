@@ -73,13 +73,15 @@ export function GlobalAgentDock() {
 
 function MountedGlobalAgentDock() {
   const ws = useWorkspaceContext();
+  // Canvas temporarily owns the dock. Keep the unsent library draft above that boundary.
+  const draft = useRef<{ text: string; files: File[] } | null>(null);
   const librarySession = useChatSession(SCOPE);
   const yieldToCanvas = ws.activeCanvasId !== null && !ws.itemModalOpen && !ws.openItemId && !librarySession.busy;
   if (yieldToCanvas) return null;
-  return <EnabledGlobalAgentDock />;
+  return <EnabledGlobalAgentDock draft={draft} />;
 }
 
-function EnabledGlobalAgentDock() {
+function EnabledGlobalAgentDock({ draft }: { draft: React.RefObject<{ text: string; files: File[] } | null> }) {
   const dock = useLibraryDock();
   const selection = useSelection();
   const item = useOpenItem();
@@ -169,11 +171,12 @@ function EnabledGlobalAgentDock() {
   return (
     <ResultCardActionsContext.Provider value={cardActions}>
       <DockShell
+        libraryDraft={draft}
         scope={SCOPE}
         title={title}
         getContext={getContext}
         suggestions={SUGGESTIONS}
-        placeholder="Ask about your workspace or library"
+        placeholder="Ask about your library"
         bottom={{ wide: 24, narrow: 16 }}
         canPin
         hidden={(selection.active || item !== null) && !dock.open}

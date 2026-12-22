@@ -14,7 +14,7 @@ it("classifies every page route, fails closed, and templates routes/URLs", () =>
   walk(app);
   const routes = pages.map((p) => relative(app, p).split("/").slice(0, -1)).filter((p) => !p.some((s) => s.startsWith("@"))).map((p) => "/" + p.filter((s) => !/^\(.*\)$/.test(s)).join("/"));
   expect(new Set(routes)).toEqual(new Set([...ALLOWED_ROUTES, ...BLOCKED_ROUTES]));
-  expect(BLOCKED_ROUTES).toEqual(expect.arrayContaining(["/connect-extension", "/connect-agents", "/agent-log"]));
+  expect(BLOCKED_ROUTES).toEqual(expect.arrayContaining(["/inbox", "/connect-extension", "/connect-agents", "/agent-log"]));
   for (const p of ["/agent-log", "/w/personal/agent-log", "/connect-extension", "/connect-agents", "/w/personal/connect-extension", "/w/ws_1/connect-agents", "/auth/account", "/some/new/page", "/b", "/b/x/y", "", "b/x"]) expect(captureAllowed(p), p).toBe(false);
   for (const p of ["/", "/b/board-1", "/search", "/w/personal", "/w/personal/canvas/main", "/i/item_9"]) expect(captureAllowed(p), p).toBe(true);
   expect([routeTemplate("/b/my-board-id"), routeTemplate("/w/team1/i/item7?x=1#h"), routeTemplate("/w/team1"), routeTemplate("/api/media/abc")]).toEqual(["/b/[boardId]", "/w/[workspace]/i/[itemId]", "/w/[workspace]", null]);

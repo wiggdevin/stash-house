@@ -144,5 +144,12 @@ export class Client {
       });
     } catch (e) { if (e instanceof BodyTooLarge) throw new ApiError(0, "Cover is too large"); throw e; }
   }
+  /** Holds an image for one search and answers its opaque handle. Never an item: nothing is added to the library. */
+  async imageQuery(file: Blob, type: string): Promise<string> {
+    const body = await this.ok("/api/ext/image-queries", { method: "POST", headers: { "content-type": type }, body: file });
+    const id = str(obj(body), "imageQueryId");
+    if (!/^iq_[0-9a-f]{48}$/.test(id)) throw bad("imageQueryId");
+    return id;
+  }
   recent = async (limit = 12) => asRecent(await this.ok(`/api/ext/saves/recent?limit=${limit}`));
 }
