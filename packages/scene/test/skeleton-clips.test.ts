@@ -420,4 +420,16 @@ describe("calibrated figures are unchanged", () => {
     const swapped = { ...b, members: { ...b.members, fig: { ...fig, jointLocal: fig.jointLocal!.map((f, k) => (k === 0 || k === 101 ? f.map((p, j) => (j === 16 ? { ...p, rotation: at(k === 0 ? 101 : 0) } : p)) : f)) } } };
     expect(sumsDiffer(motionSums(swapped), FIGURE_MOTION_BASELINE.clip).length).toBeGreaterThan(0);
   });
+
+  it("notices one joint's turns about two axes swapped between frames", () => {
+    // A turn of one radian about X at frame 58 and about Y at frame 62, then the two swapped: summed across components
+    // in one weighted sum, the two moves cancel; summed per component they do not.
+    const b = bake(clipScene().input);
+    const fig = b.members.fig!;
+    const head = skeletonOf(clipScene().input, "fig")!.joints.findIndex((j) => j.name.toLowerCase().endsWith("head"));
+    expect(head).toBeGreaterThan(0);
+    const turned = (x: Quat, y: Quat) => ({ ...b, members: { ...b.members, fig: { ...fig, jointLocal: fig.jointLocal!.map((f, k) => (k === 58 || k === 62 ? f.map((p, j) => (j === head ? { ...p, rotation: k === 58 ? x : y } : p)) : f)) } } });
+    const qx = qaxis([1, 0, 0], 1), qy = qaxis([0, 1, 0], 1);
+    expect(sumsDiffer(motionSums(turned(qy, qx)), motionSums(turned(qx, qy))).length).toBeGreaterThan(0);
+  });
 });
