@@ -119,7 +119,9 @@ Playing the model's own clips is a capability of its skeleton, separate from bei
   - "all its keys fall at one instant, so it never changes the pose"
   - "it is too long: the model's clips together are over the sample budget"
   - "it holds one pose for its whole length, so it never changes the pose". This one applies only to skeletons that
-    are not `ready`: every sample within 1e-6 rad and 1e-6 of the model height of its first. A `ready` figure still
+    are not `ready`. Every turn stays within 1e-6 rad of its first sample, and no joint moves more than 1e-6 of the
+    model height once the anchor's sideways travel is taken out. A clip that only slides the skeleton is therefore
+    refused too. A `ready` figure still
     plays such a clip, as before, because breathing and IK move it anyway. `check`'s `clip-unsupported` message gives
     the reason.
 - On a skeleton the evaluator plays the clip and does nothing else. Every joint starts at rest. A joint the clip
