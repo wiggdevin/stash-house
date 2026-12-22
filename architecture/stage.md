@@ -94,9 +94,10 @@ Code is the source (`packages/scene/src`); this note holds the rules that code m
   revision throws. `continuityJson` refuses a report from another revision.
 - Every run uses a fresh evaluator context, samples at the frames and every event time, and blames a problem on the
   shot that owns that sample (beat ownership from the evaluator, including the two sides of a boundary).
-  Requirements shorter than one frame are checked at their own times and warned about by shot.
-- Jumps compare full transforms on both sides of every instant (position and turn) and frame to frame; a held object
-  is judged at its holder's size. Repeats of one problem are merged into intervals or get distinct ids.
+  Requirement spans are half-open, except that the final show end still counts. Requirements, show/hide changes and
+  pose changes shorter than one frame are checked at their own times and warned about by shot.
+- Jumps compare full transforms on both sides of every instant (position and turn) and frame to frame, where turning
+  faster than 720 degrees a second also counts; a held object is judged at its holder's size. Repeats of one problem are merged into intervals or get distinct ids.
 - Issue ids are `rule:` plus URI-encoded parts, unique within a report. A `fix` is offered only if, after applying
   it, the check no longer reports that issue and reports nothing new; apply it with the report's revision.
 - Passing-through uses oriented boxes (posed joint boxes for rigs), not meshes. Upright checks need `profile.up`.
@@ -106,27 +107,38 @@ Code is the source (`packages/scene/src`); this note holds the rules that code m
 - `@stash/scene/glb` is pure and treats every file as hostile: GLB 2 only, one embedded buffer, no URIs, only listed
   required extensions, no sparse accessors, bounded counts, offsets and texture sizes (from headers alone), no SVG
   images, single-parent cycle-free nodes. It never throws on bad bytes; deep or looping structures are refused fast.
+- A clip with channels that move nodes other than joints is refused with a note.
 - Rig detection matches names, then structure. Feet and hands are calibrated from the rest pose.
 
 ## Export (Node only)
 
+- Exports require `assetsTrusted: true`: the caller vouches that the owner made every model file. Blender opens those
+  files and is not a sandbox. Files from elsewhere first need an isolated worker (no network; limits on files, CPU,
+  memory, disk and time), which does not exist yet. Without the flag the result is `failed: untrusted`.
 - `@stash/scene/export` runs one fixed Blender script with absolute tool paths from options or
   `STASH_BLENDER_PATH` / `STASH_USDCHECKER_PATH`. No tool means `{status: "needs-blender"}`, not an error.
 - `planExport` checks every model's bytes against the requested digest, the profile and sha256 before Blender starts:
-  `asset-mismatch`, `missing-model` and `empty` are failures, never a partial "ok".
-- Results: `ok` (complete and `usdchecker --arkit` passed), `incomplete` (members left out on purpose, listed in
+  `asset-mismatch`, `missing-model` and `empty` are failures, never a partial "ok". It also inspects each file again,
+  with the default size limits, and compares the intake calibration and clip samples with the supplied profile
+  (ignoring `up`, which the owner may set); a difference is `asset-mismatch`.
+- Results: `ok` (complete, reads back as the bake, and `usdchecker --arkit` passed), `incomplete` (members left out on purpose, listed in
   `omitted`: empty members and pictures), `unvalidated` (no validator), `invalid` (validator failed), or `failed` with
-  a `reason` (`timeout`, `cancelled`, `error`, `asset-mismatch`, `missing-model`, `empty`). A package missing any
-  planned member, or with no bytes, is `failed: empty`.
+  a `reason` (`timeout`, `cancelled`, `error`, `asset-mismatch`, `missing-model`, `empty`, `readback`, `untrusted`).
+  A package missing any planned member, or with no bytes, is `failed: empty`. When several of the first group apply,
+  the order is `invalid`, `unvalidated`, `incomplete`.
 - Isolation, honestly: Blender runs in its own process group (killed as a group on timeout, cancel and exit), with
   a scrubbed environment (home and temp inside the job folder), `--factory-startup --disable-autoexec
   --offline-mode`, in a private (0700) job folder removed afterwards. Scene text and file names reach the tool only
   inside `data.json`, never on the command line or in the script. It is not a container: Blender can still read
   files the user can read and could reach the network if its own offline mode were bypassed.
-- The package is read back: evaluator vs USDZ must agree to 0.1 mm. Hidden members get scale 0.001 in the export only.
+- Every export reopens its own package and compares it with the bake: every frame up to 240, or 240 spread frames in a
+  longer show. Tolerances: roots 0.01 mm, joint positions 0.1 mm, root rotation 0.05 degrees, rest bounds 0.1% of the
+  height. It also checks members, faces, skin binding, units, frame rate, time range and the default prim. Any
+  difference is `failed: readback`. Joint rotations are not compared. Hidden members get scale 0.001 in the export only.
 - `card.json` layers name their file in `file`, with only the player's fields (`PLAYER_LAYER_FIELDS`). `beats.json`
-  `layers` are the names of the layers that play or appear in that beat. Neither has a version field. Export stays at
-  24 fps; events shorter than one frame are warned about by `check`.
+  `layers` are the names of the layers that play or appear in that beat. Neither has a version field.
+  The last beat runs to the exported length, rounded to whole frames (6.1 s becomes 6.125 s), and `cardJson` throws on
+  a sound outside the show. Export stays at 24 fps; events shorter than one frame are warned about by `check`.
 
 ## Tests
 
