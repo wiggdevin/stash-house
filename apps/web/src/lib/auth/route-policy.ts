@@ -33,7 +33,7 @@ export const routePolicies: Record<string, Partial<Record<string, RoutePolicy>>>
       "pair/poll": "POST", "pair/start": "POST", previews: "POST", saves: "POST", search: "GET", "tokens/[id]/revoke": "POST", tokens: "GET",
     }),
     ...prefix("/api/ext/", {
-      boards: "GET POST", "me/revoke": "POST", me: "GET", "pair/cancel": "POST", "pair/decide": "POST", "pair/poll": "POST",
+      boards: "GET POST", "image-queries": "POST", "me/revoke": "POST", me: "GET", "pair/cancel": "POST", "pair/decide": "POST", "pair/poll": "POST",
       "pair/start": "POST", "saves/[id]/cover": "GET", "saves/recent": "GET", saves: "POST", "tokens/[id]/revoke": "POST", tokens: "GET",
     }),
   }),

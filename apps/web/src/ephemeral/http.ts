@@ -1,5 +1,5 @@
 import { badInput, readCapped } from "@/library/server/http";
-import { EPHEMERAL_MAX_BYTES, EphemeralExpired, EphemeralRefused, expiredBody, type EphemeralInfo } from "./media";
+import { EPHEMERAL_MAX_BYTES, EphemeralExpired, EphemeralRefused, expiredBody, putEphemeral, removeEphemeral, type EphemeralInfo, type EphemeralScope } from "./media";
 
 export const EPHEMERAL_BODY_MAX = EPHEMERAL_MAX_BYTES + 64 * 1024;
 const tooLarge = () => Response.json({ error: `image too large (at most ${EPHEMERAL_MAX_BYTES / 1024 / 1024} MB)` }, { status: 413 });
@@ -38,3 +38,17 @@ export function ephemeralErrorResponse(e: unknown): Response {
 }
 
 export const publicInfo = (i: EphemeralInfo) => ({ mime: i.mime, bytes: i.bytes, width: i.width, height: i.height, expiresAt: new Date(i.expiresAt).toISOString() });
+
+const LIVE_KEY = Symbol.for("stash.ephemeral.live-queries");
+const liveQueries = (): Map<string, string[]> => ((globalThis as typeof globalThis & { [LIVE_KEY]?: Map<string, string[]> })[LIVE_KEY] ??= new Map());
+/**
+ * Holds a query image for one connection (an assistant or the browser extension), keeping at most `cap` of its query
+ * images alive: the oldest goes first, so one connection never fills the owner's own room for query images.
+ */
+export function holdQueryFor(scope: EphemeralScope, connectionId: string, bytes: Uint8Array, cap: number): EphemeralInfo {
+  const mine = liveQueries().get(connectionId) ?? [];
+  while (mine.length >= cap) removeEphemeral(scope, mine.shift(), "query");
+  const held = putEphemeral(scope, "query", bytes);
+  mine.push(held.handle); liveQueries().set(connectionId, mine);
+  return held;
+}
