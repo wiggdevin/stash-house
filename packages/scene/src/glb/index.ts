@@ -1,6 +1,6 @@
 // Self-contained GLB validation and asset profiling. Bytes in, plain results out; input is treated as hostile.
 // Everything is bounded before it is read: file size, JSON size, counts, buffer ranges, decoded texture pixels.
-import { clipFrameCount } from "../assets.ts";
+import { ASSET_CAPS, clipFrameCount } from "../assets.ts";
 import { normNumber, sha256 } from "../hash.ts";
 import { cross, dist, dot, len, mdecompose, minvert, mmul, mfromTRS, mpoint, M_IDENTITY, qangle, qmul, qnorm, slerp, sub, type Mat4 } from "../math.ts";
 import { detectRig, globals, type SkeletonInput } from "../rig.ts";
@@ -32,13 +32,18 @@ export const DEFAULT_GLB_LIMITS: GlbLimits = {
   maxMeshes: 512,
   maxAccessors: 16384,
   maxVertices: 1_000_000,
-  maxTriangles: 1_000_000,
+  maxTriangles: ASSET_CAPS.triangles,
   maxJoints: 256,
   maxImages: 64,
   maxTextureEdge: 8192,
   maxTexturePixels: 64 * 1024 * 1024,
   maxAnimationKeys: 2_000_000,
-  maxClipSamples: 150_000,
+  maxClipSamples: ASSET_CAPS.clipSamples,
+};
+/** The limits for one read: the defaults with the caller's changes, never above what a stored profile may hold. */
+const limitsOf = (limits: Partial<GlbLimits>): GlbLimits => {
+  const l = { ...DEFAULT_GLB_LIMITS, ...limits };
+  return { ...l, maxTriangles: Math.min(l.maxTriangles, ASSET_CAPS.triangles), maxClipSamples: Math.min(l.maxClipSamples, ASSET_CAPS.clipSamples), maxJoints: Math.min(l.maxJoints, 256) };
 };
 /** Clips are sampled once at intake, at this rate. */
 export const CLIP_FPS = 24;
@@ -155,7 +160,7 @@ function readContainer(bytes: Uint8Array, lim: GlbLimits): Parsed {
 type Accessor = { view: { offset: number; length: number; stride: number } | null; componentType: number; type: string; count: number; normalized: boolean; offset: number };
 
 export function inspectGlb(bytes: Uint8Array, limits: Partial<GlbLimits> = {}): GlbResult {
-  const lim = { ...DEFAULT_GLB_LIMITS, ...limits };
+  const lim = limitsOf(limits);
   try {
     return { ok: true, ...profile(bytes, lim) };
   } catch (e) {
@@ -244,7 +249,7 @@ const qn = (a: readonly number[]): Quat => {
  */
 export function posedBounds(bytes: Uint8Array, jointWorld: readonly Mat4[], minScale = 0, limits: Partial<GlbLimits> = {}): { min: Vec3; max: Vec3 } | null {
   try {
-    const r = profile(bytes, { ...DEFAULT_GLB_LIMITS, ...limits }, { pose: jointWorld, minScale }).profile, t = r.modelToMember.positionM;
+    const r = profile(bytes, limitsOf(limits), { pose: jointWorld, minScale }).profile, t = r.modelToMember.positionM;
     return { min: [r.bounds.min[0] - t[0], r.bounds.min[1] - t[1], r.bounds.min[2] - t[2]], max: [r.bounds.max[0] - t[0], r.bounds.max[1] - t[1], r.bounds.max[2] - t[2]] };
   } catch {
     return null;
@@ -271,7 +276,7 @@ type ProfileQuery = { pose?: readonly Mat4[]; minScale?: number; travel?: readon
 export function scaleFloor(bytes: Uint8Array, min: number, travel: readonly number[], limits: Partial<GlbLimits> = {}): ScaleFloor | null {
   const out: ScaleFloor = { nodes: [], reach: 0 };
   try {
-    profile(bytes, { ...DEFAULT_GLB_LIMITS, ...limits }, { minScale: min, travel, out });
+    profile(bytes, limitsOf(limits), { minScale: min, travel, out });
     return out;
   } catch {
     return null;
@@ -848,7 +853,7 @@ export function rewriteForExport(bytes: Uint8Array, prefix: string, limits: Part
   if (!/^[A-Za-z][A-Za-z0-9_]{0,31}$/.test(prefix)) return { ok: false, errors: ["the export name prefix is not a safe identifier"] };
   const checked = inspectGlb(bytes, limits);
   if (!checked.ok) return checked;
-  const { json, bin } = readContainer(bytes, { ...DEFAULT_GLB_LIMITS, ...limits });
+  const { json, bin } = readContainer(bytes, limitsOf(limits));
   const nodes = arr(json.nodes, "nodes") as J[];
   const nodeNames = nodes.map((_, i) => `${prefix}_n${i}`);
   const out: J = { ...json, nodes: nodes.map((n, i) => ({ ...n, name: nodeNames[i] })) };

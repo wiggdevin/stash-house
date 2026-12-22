@@ -4,6 +4,8 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
+import { ASSET_CAPS, checkMotion, checkProfile } from "../src/assets.ts";
+import { LIMITS, parseScene } from "../src/schema.ts";
 import { cardJson, exportStage, MAX_PACKAGE_BYTES, planExport, readBackUsdz, readbackQuery, resolveTools, type ReadbackQuery } from "../src/export/index.ts";
 import { cleanScene } from "./fixtures/clean.ts";
 import { fakeTools } from "./fixtures/fake-blender.ts";
@@ -135,5 +137,48 @@ describe("card.json names only files beside it (8)", () => {
   it("keeps the names and volumes it accepted before", () => {
     const c = cardJson(base.input, { id: "c", title: "T", triggerImage: "front.jpg", modelFile: "stage.usdz", audio: [{ file: "song_1.m4a", loop: true, volume: 0 }, { file: "b.m4a", loop: false, volume: 1 }] });
     expect(c.layers.map((l) => l.file)).toEqual(["stage.usdz", "song_1.m4a", "b.m4a"]);
+  });
+});
+
+describe("stored data is bounded before it is checked (11)", () => {
+  it("refuses an over-size scene by its size alone, before the reference checks", () => {
+    const s = structuredClone(base.scene) as any;
+    const keys = Array.from({ length: 40 }, (_, i) => ({ at: i / 40, positionM: [0.0123456789, 0, -0.0123456789], rotation: [0, 0.1, 0, 0.99498743710662] }));
+    for (let b = 0; b < 60; b++) s.beats[`shot-${b}`] = { needs: [], holds: [], tracks: { ava: { poses: keys }, ghost: { poses: keys } } };
+    const r = parseScene(s);
+    expect(r.ok).toBe(false);
+    expect(!r.ok && r.errors).toEqual([expect.stringMatching(new RegExp(`over the ${LIMITS.serializedBytes} byte limit`))]);
+  });
+
+  const ava = base.assets.ava.profile;
+  const d = ava.digest;
+  const prof = (o: Record<string, unknown>) => checkProfile(d, { ...structuredClone(ava), ...o });
+  it("refuses a profile larger than intake can produce", () => {
+    expect(prof({}).ok).toBe(true);
+    const p0: [number, number, number] = [0, 0, 0];
+    expect(prof({ supportPoints: Array.from({ length: ASSET_CAPS.supportPoints + 1 }, () => p0) }).ok).toBe(false);
+    expect(prof({ clipIds: Array.from({ length: ASSET_CAPS.clips + 1 }, (_, i) => `c${i}`) }).ok).toBe(false);
+    expect(prof({ clipIds: ["x".repeat(ASSET_CAPS.clipIdChars + 1)] }).ok).toBe(false);
+    expect(prof({ triangles: ASSET_CAPS.triangles + 1 }).ok).toBe(false);
+    expect(prof({ rig: { status: "detected", reasons: Array.from({ length: 7 }, () => "r"), jointCount: 3 } }).ok).toBe(false);
+    expect(prof({ rig: { status: "detected", reasons: ["r".repeat(ASSET_CAPS.reasonChars + 1)], jointCount: 3 } }).ok).toBe(false);
+    expect(prof({ rig: { status: "detected", reasons: ["r"], jointCount: 300 } }).ok).toBe(false);
+    if (ava.rig.status === "ready") {
+      const rig = structuredClone(ava.rig.rig);
+      expect(prof({ rig: { status: "ready", rig: { ...rig, notes: Array.from({ length: ASSET_CAPS.notes + 1 }, () => "n") } } }).ok).toBe(false);
+      expect(prof({ rig: { status: "ready", rig: { ...rig, scheme: "s".repeat(100) } } }).ok).toBe(false);
+      expect(prof({ rig: { status: "ready", rig: { ...rig, joints: rig.joints.map((j, i) => (i ? j : { ...j, name: "j".repeat(ASSET_CAPS.jointNameChars + 1) })) } } }).ok).toBe(false);
+    }
+  });
+  it("refuses samples larger than intake can produce", () => {
+    const p = checkProfile(d, ava);
+    if (!p.ok) throw new Error("profile");
+    const clip = (o: Record<string, unknown>) => ({ id: "c", fps: 24, frames: 2, durationS: 1 / 24, loops: false, joints: [], ...o });
+    expect(checkMotion(d, { digest: d, clips: [clip({})] }, p.value).ok).toBe(true);
+    expect(checkMotion(d, { digest: d, clips: Array.from({ length: ASSET_CAPS.clips + 1 }, (_, i) => clip({ id: `c${i}` })) }, p.value).ok).toBe(false);
+    expect(checkMotion(d, { digest: d, clips: [clip({ frames: ASSET_CAPS.clipSamples + 1 })] }, p.value).ok).toBe(false);
+    expect(checkMotion(d, { digest: d, clips: [clip({ id: "x".repeat(ASSET_CAPS.clipIdChars + 1) })] }, p.value).ok).toBe(false);
+    expect(checkMotion(d, { digest: d, clips: [clip({ joints: Array.from({ length: 300 }, (_, i) => ({ joint: `j${i}` })) })] }, p.value).ok).toBe(false);
+    expect(checkMotion(d, { digest: d, clips: [clip({ joints: [{ joint: "j", rotation: new Array(4 * ASSET_CAPS.clipSamples + 4).fill(0) }] })] }, p.value).ok).toBe(false);
   });
 });

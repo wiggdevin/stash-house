@@ -11,6 +11,30 @@ import type { AssetMotion, AssetProfile, ClipSamples } from "./types.ts";
 /** Clip samples are taken at this rate at intake; a clip of d seconds has exactly ceil(d × 24) + 1 samples. */
 export const CLIP_FPS = 24;
 export const clipFrameCount = (durationS: number): number => Math.ceil(durationS * CLIP_FPS - 1e-9) + 1;
+/**
+ * Upper bounds on what GLB intake can produce, so a profile or samples arriving from outside cost no more to check
+ * than intake's own output. Intake reads files with its default limits and holds them to these.
+ */
+export const ASSET_CAPS = {
+  /** Animations read from one file, so clips listed in a profile or samples. */
+  clips: 256,
+  /** A clip id: a name of up to 120 characters, or a shorter name with a " (n)" suffix. */
+  clipIdChars: 120,
+  /** Joint names are cut to 120 characters at intake. */
+  jointNameChars: 120,
+  /** One support point per eight compass directions, at most. */
+  supportPoints: 8,
+  triangles: 1_000_000,
+  /** Joint samples kept across a file's clips (one joint at one frame counts one), so the frames of any one clip. */
+  clipSamples: 150_000,
+  /** Calibration keeps at most six reasons; one names up to every joint (256 × 120 characters). */
+  reasons: 6,
+  reasonChars: 32_768,
+  notes: 8,
+  noteChars: 200,
+  schemeChars: 16,
+} as const;
+
 /** Intake stores normalised rotations; anything further from unit length was damaged on the way. */
 const UNIT_TOLERANCE = 1e-6;
 
@@ -21,7 +45,7 @@ const Pose = z.object({ positionM: Vec3, rotation: Quat }).strict();
 const Index = z.number().int().min(0);
 const Limb = z.object({ upper: Index, lower: Index, end: Index, bendHint: Vec3 }).strict();
 const Joint = z.object({
-  name: z.string().min(1),
+  name: z.string().min(1).max(ASSET_CAPS.jointNameChars),
   parent: Index.nullable(),
   restLocal: Pose,
   scale: fin.positive(),
@@ -35,8 +59,8 @@ const Rig = z.object({
   handSockets: z.object({ left: Pose, right: Pose }).strict(),
   stride: fin.positive(),
   maxStride: fin.positive(),
-  scheme: z.string(),
-  notes: z.array(z.string()),
+  scheme: z.string().max(ASSET_CAPS.schemeChars),
+  notes: z.array(z.string().max(ASSET_CAPS.noteChars)).max(ASSET_CAPS.notes),
 }).strict().superRefine((r, ctx) => {
   const n = r.joints.length;
   if (!topoOrder(r.joints.map((j) => j.parent))) ctx.addIssue({ code: "custom", path: ["joints"], message: "the joint hierarchy loops or points at a joint that does not exist" });
@@ -46,7 +70,7 @@ const Rig = z.object({
 });
 const RigStatus = z.discriminatedUnion("status", [
   z.object({ status: z.literal("none") }).strict(),
-  z.object({ status: z.literal("detected"), reasons: z.array(z.string()), jointCount: Index }).strict(),
+  z.object({ status: z.literal("detected"), reasons: z.array(z.string().max(ASSET_CAPS.reasonChars)).max(ASSET_CAPS.reasons), jointCount: Index.max(MAX_JOINTS) }).strict(),
   z.object({ status: z.literal("ready"), rig: Rig }).strict(),
 ]);
 const Profile = z.object({
@@ -54,30 +78,30 @@ const Profile = z.object({
   modelToMember: Pose,
   nativeHeight: fin.positive(),
   bounds: z.object({ min: Vec3, max: Vec3 }).strict().refine((b) => b.min.every((v, i) => v <= b.max[i]!), "the bounds are inside out"),
-  supportPoints: z.array(Vec3),
+  supportPoints: z.array(Vec3).max(ASSET_CAPS.supportPoints),
   up: Vec3.refine((v) => Math.hypot(...v) > 1e-9, "the up axis has no length").optional(),
   rig: RigStatus,
-  clipIds: z.array(z.string().min(1)).refine((ids) => new Set(ids).size === ids.length, "a clip is listed twice"),
-  triangles: Index,
+  clipIds: z.array(z.string().min(1).max(ASSET_CAPS.clipIdChars)).max(ASSET_CAPS.clips).refine((ids) => new Set(ids).size === ids.length, "a clip is listed twice"),
+  triangles: Index.max(ASSET_CAPS.triangles),
 }).strict();
 
 /** Sample runs can be long: checked in one loop rather than one schema node per number. */
 const Samples = z.custom<number[]>((a) => {
-  if (!Array.isArray(a)) return false;
+  if (!Array.isArray(a) || a.length > 4 * ASSET_CAPS.clipSamples) return false;
   // By index: every() skips holes, so a missing element would pass and evaluate to NaN.
   for (let i = 0; i < a.length; i++) { const x = a[i]; if (typeof x !== "number" || !Number.isFinite(x)) return false; }
   return true;
 }, "samples must be a list of finite numbers");
-const ClipJoint = z.object({ joint: z.string(), rotation: Samples.optional(), translation: Samples.optional() }).strict();
+const ClipJoint = z.object({ joint: z.string().max(ASSET_CAPS.jointNameChars), rotation: Samples.optional(), translation: Samples.optional() }).strict();
 const Clip = z.object({
-  id: z.string().min(1),
+  id: z.string().min(1).max(ASSET_CAPS.clipIdChars),
   fps: z.literal(CLIP_FPS),
-  frames: z.number().int().min(2, "a clip needs at least two frames"),
+  frames: z.number().int().min(2, "a clip needs at least two frames").max(ASSET_CAPS.clipSamples),
   durationS: fin.positive(),
   loops: z.boolean(),
-  joints: z.array(ClipJoint),
+  joints: z.array(ClipJoint).max(MAX_JOINTS),
 }).strict();
-const Motion = z.object({ digest: z.string(), clips: z.array(Clip) }).strict();
+const Motion = z.object({ digest: z.string(), clips: z.array(Clip).max(ASSET_CAPS.clips) }).strict();
 
 const issues = (at: string, e: z.ZodError) => e.issues.slice(0, 6).map((i) => `${at}: ${i.path.length ? `${i.path.map(String).join(".")}: ` : ""}${i.message}`);
 

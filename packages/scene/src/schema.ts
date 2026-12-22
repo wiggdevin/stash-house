@@ -285,10 +285,11 @@ export function parseScene(json: unknown): ParseResult {
   const r = SceneSchema.safeParse(n.value);
   if (!r.success) return { ok: false, errors: r.error.issues.slice(0, 20).map((i) => `${where(i.path)}: ${i.message}`) };
   const scene = normalizeJson(r.data) as SceneV1;
-  const errors = referenceErrors(scene);
+  // Size first: an over-size scene is refused before the reference checks spend time on it.
   const text = serializeScene(scene);
   const bytes = utf8(text).length;
-  if (bytes > LIMITS.serializedBytes) errors.push(`scene: ${bytes} bytes is over the ${LIMITS.serializedBytes} byte limit`);
+  if (bytes > LIMITS.serializedBytes) return { ok: false, errors: [`scene: ${bytes} bytes is over the ${LIMITS.serializedBytes} byte limit`] };
+  const errors = referenceErrors(scene);
   return errors.length ? { ok: false, errors } : { ok: true, scene, json: text, bytes };
 }
 
