@@ -23,7 +23,7 @@ export const POST = assistantRoute(path, "POST", ASSISTANT_BOARD_SCOPE, "create_
   let board;
   try { board = store.createBoard({ title, description: parsed.data.description?.trim() || null }); }
   catch (e) { returnQuota(store.scope, credential.id, "boards", 1); throw e; }
-  recordAssistantBoard(store.scope, board.id, board.createdAt ?? "", credential.id);
+  if (board.createdAt) recordAssistantBoard(store.scope, board.id, board.createdAt, credential.id);
   return Response.json({ board: assistantBoard(board), href: `/b/${encodeURIComponent(board.id)}` }, { status: 201 });
 });
 export const OPTIONS = scopedOptions(path);

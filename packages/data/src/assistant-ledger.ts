@@ -61,6 +61,8 @@ export function quotaUsed(scope: StoreScope, credentialId: string, kind: QuotaKi
 }
 
 export function recordAssistantBoard(scope: StoreScope, boardId: string, boardCreatedAt: string, credentialId: string, now = new Date()): void {
+  // Without its creation time a board could not be told from a later board with the same id: never note it.
+  if (!boardCreatedAt || !boardId || !credentialId) return;
   db().prepare("INSERT OR IGNORE INTO assistant_boards (workspace_id,user_id,board_id,board_created_at,credential_id,recorded_at) VALUES (?,?,?,?,?,?)")
     .run(scope.workspaceId, scope.userId, boardId, boardCreatedAt, credentialId, now.toISOString());
 }

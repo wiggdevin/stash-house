@@ -10,6 +10,8 @@ type AssistantScope = "library:read" | "boards:read" | "saves:create" | "preview
 export const ASSISTANT_READ_SCOPES: readonly AssistantScope[] = ["library:read", "boards:read"];
 /** Granted only when the owner ticks its own box at pairing; a connection approved before these existed never has them. */
 export const ASSISTANT_PREVIEW_SCOPE = "previews:read", ASSISTANT_BOARD_SCOPE = "boards:create";
+/** Receipts of assistant board deletes carry this scope: the app lists them with GET /api/agent/undo?scope=assistant and undoes one with POST { receiptId }. */
+export const ASSISTANT_RECEIPT_SCOPE = "assistant";
 export const ASSISTANT_LIMITS = { perMinute: 60, callsPerDay: 2000, savesPerDay: 200, previewsPerDay: 600, boardsPerDay: 20, boardDeletesPerDay: 20, imageQueriesPerDay: 100 } as const;
 const UPGRADE: Partial<Record<AssistantScope, string>> = {
   "previews:read": "it was not allowed to see image previews. To allow it, run `stash-library-mcp setup` again and tick \"see image previews\" when you approve",

@@ -118,9 +118,9 @@ describe("stdio server", () => {
   }, 60_000);
   afterAll(() => client?.close());
 
-  it("lists 11 tools, wraps untrusted output, handles more_like_this, errors, revocation and broken token file", async () => {
+  it("lists 12 tools, wraps untrusted output, handles more_like_this, errors, revocation and broken token file", async () => {
     const tools = (await client.listTools()).tools;
-    expect(tools.map((t) => t.name).sort()).toEqual(["create_board", "get_item", "get_library_access", "list_boards", "more_like_this", "save_image_url", "search_by_color", "search_by_image", "search_library", "show_gallery", "view_previews"]);
+    expect(tools.map((t) => t.name).sort()).toEqual(["create_board", "delete_board", "get_item", "get_library_access", "list_boards", "more_like_this", "save_image_url", "search_by_color", "search_by_image", "search_library", "show_gallery", "view_previews"]);
     expect(Buffer.byteLength(client.getInstructions() ?? "")).toBeLessThanOrEqual(800);
     expect([client.getInstructions(), client.getServerVersion()?.name]).toEqual([LIBRARY_INSTRUCTIONS, "stash-library"]);
 
@@ -202,6 +202,8 @@ describe("stdio server: colour, image, previews and boards", () => {
           { id: "evil", width: 2, height: 1, mimeType: "image/svg+xml", data: "PHN2Zz4=" },
         ], skipped: [{ id: "z", reason: "unknown item" }] });
       },
+      "DELETE /api/assistant/boards/bd_new%2Fx": (q, _b, res) => { calls.push(`delete ${q.url}`); send(res, 200, { deleted: "bd_new/x", removedSaves: 0, receiptId: "rc_1" }); },
+      "DELETE /api/assistant/boards/bd_owner": (_q, _b, res) => send(res, 403, { error: "forbidden: this connection may delete only boards it created itself" }),
       "POST /api/assistant/boards": (_q, body, res) => { calls.push(`board ${JSON.stringify(body)}`); send(res, 201, { board: { id: "bd_new", title: (body as { title: string }).title, kind: "user", count: 0 }, href: "/b/bd_new" }); },
     };
     client = new Client({ name: "fixture", version: "1" });
@@ -239,6 +241,10 @@ describe("stdio server: colour, image, previews and boards", () => {
     expect((await client.callTool({ name: "view_previews", arguments: { ids: Array.from({ length: 13 }, (_, i) => `i${i}`) } })).isError).toBe(true);
     const b = await client.callTool({ name: "create_board", arguments: { title: "Moodboard" } });
     expect([b.isError, calls.at(-1)]).toEqual([undefined, 'board {"title":"Moodboard"}']);
+    const d = await client.callTool({ name: "delete_board", arguments: { boardId: "bd_new/x" } });
+    expect([d.isError, calls.at(-1), JSON.parse(text(d).slice(UNTRUSTED_PREFIX.length + 1))]).toEqual([undefined, "delete /api/assistant/boards/bd_new%2Fx", { deleted: "bd_new/x", removedSaves: 0, receiptId: "rc_1" }]);
+    const noDel = await client.callTool({ name: "delete_board", arguments: { boardId: "bd_owner" } });
+    expect([noDel.isError, text(noDel)]).toEqual([true, "Stash refused (403): forbidden: this connection may delete only boards it created itself"]);
   });
 });
 

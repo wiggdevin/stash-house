@@ -29,7 +29,7 @@ export const routePolicies: Record<string, Partial<Record<string, RoutePolicy>>>
   ...uniform("fenced-5", {
     ...prefix("/api/agent/connect", { "/companion": "POST", "/download": "GET", "/mcp": "POST GET DELETE", "": "GET POST" }),
     ...prefix("/api/assistant/", {
-      boards: "GET POST", "image-queries": "POST", "items/[id]": "GET", "me/revoke": "POST", me: "GET", "pair/cancel": "POST", "pair/decide": "POST",
+      "boards/[id]": "DELETE", boards: "GET POST", "image-queries": "POST", "items/[id]": "GET", "me/revoke": "POST", me: "GET", "pair/cancel": "POST", "pair/decide": "POST",
       "pair/poll": "POST", "pair/start": "POST", previews: "POST", saves: "POST", search: "GET", "tokens/[id]/revoke": "POST", tokens: "GET",
     }),
     ...prefix("/api/ext/", {
