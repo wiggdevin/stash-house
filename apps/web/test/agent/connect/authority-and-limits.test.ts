@@ -46,7 +46,7 @@ beforeAll(async () => {
     if (im && ITEMS.has(decodeURIComponent(im[1]!))) return Response.json({ item: ITEMS.get(decodeURIComponent(im[1]!)) });
     return Response.json({ error: "not found" }, { status: 404 });
   }));
-}, 30000);
+});
 afterAll(async () => { vi.unstubAllGlobals(); await sync?.stop(); });
 beforeEach(() => { vi.stubEnv("STASH_ENABLE_BYOA", "1"); vi.stubEnv("STASH_WEB_PORT", String(PORT)); vi.stubEnv("STASH_SYNC_PORT", String(sync.port)); resetBrokerForTests(); });
 

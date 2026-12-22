@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -16,6 +17,7 @@ import { framePageUrl } from "@/library/server/export/make-export";
 import { holdSnapshot, SnapshotLimitError, withHeld } from "@/maker/motion/server/snapshots";
 import { positionSite, type SiteFacts } from "@/maker/site/position";
 import { siteReviews } from "@/maker/site/review";
+import { EphemeralExpired, readRunAttachment } from "@/ephemeral/media";
 import { AgentHttpError } from "./errors";
 import { sampleMotion, VIEW_VIDEO_FORMAT_WHITELIST, VIEW_VIDEO_MAX_PIXELS, type MotionEvidence } from "./motion-samples";
 import { IMAGE_MIN_SIDE, inspectImage } from "./providers/types";
@@ -24,6 +26,8 @@ import type { LiveRun } from "./state";
 
 export { VIEW_VIDEO_FORMAT_WHITELIST, VIEW_VIDEO_MAX_PIXELS };
 export const VIEW_MAX_ITEMS = 6, VIEW_MAX_SIDE = 1024, VIEW_MAX_BYTES = 1_500_000, VIEW_MAX_CALLS = 8, VIEW_MAX_FRAMES = 3;
+/** Attachment views a run may make; separate from VIEW_MAX_CALLS so attached images never use up the item budget. */
+export const VIEW_MAX_ATTACHMENT_CALLS = 8;
 export const VIEW_FRAME_MAX_CHILDREN = 400, VIEW_FRAME_MAX_MEDIA_BYTES = 150 * 1024 * 1024;
 export const VIEW_FRAME_LIMITS = { ...EXPORT_LIMITS, timeoutMs: 20_000, loadTimeoutMs: 12_000, maxBytes: 8 * 1024 * 1024 };
 
@@ -42,15 +46,24 @@ const execTool = (bin: string, args: string[], signal?: AbortSignal) => new Prom
 });
 const rmDir = (dir: string) => rm(dir, { recursive: true, force: true }).catch(() => undefined);
 
-export async function downscale(file: string, signal?: AbortSignal): Promise<Uint8Array> {
+/** No converter could re-encode the image (only thrown when `reencode` forbids passing the original through). */
+export const NO_CONVERTER = "no image converter is available";
+
+/**
+ * A JPEG at most `side` px and `maxBytes`, made by sips or ffmpeg. Without either, a small enough jpeg/png is passed
+ * through as-is, unless `reencode` is set (outside assistants): then it throws 422 NO_CONVERTER, so an original file
+ * (with whatever metadata it carries) never leaves the server.
+ */
+export async function downscale(file: string, signal?: AbortSignal, size: { side?: number; maxBytes?: number; reencode?: boolean } = {}): Promise<Uint8Array> {
+  const side = size.side ?? VIEW_MAX_SIDE, maxBytes = size.maxBytes ?? VIEW_MAX_BYTES;
   const fileStat = await stat(file);
   if (fileStat.size > VIEW_MAX_INPUT_BYTES) throw new AgentHttpError(413, "the image file is too large to view");
   signal?.throwIfAborted();
   const dir = await mkdtemp(join(tmpdir(), "stash-view-")), out = join(dir, "view.jpg");
   try {
     if (process.platform === "darwin" && existsSync(SIPS)) {
-      await execTool(SIPS, ["-Z", String(VIEW_MAX_SIDE), "-s", "format", "jpeg", "-s", "formatOptions", "75", file, "--out", out], signal);
-      if ((await stat(out)).size > VIEW_MAX_BYTES) throw new AgentHttpError(413, "the downscaled image is over the byte cap");
+      await execTool(SIPS, ["-Z", String(side), "-s", "format", "jpeg", "-s", "formatOptions", "75", file, "--out", out], signal);
+      if ((await stat(out)).size > maxBytes) throw new AgentHttpError(413, "the downscaled image is over the byte cap");
       return new Uint8Array(await readFile(out));
     }
     const tools = resolveFfmpeg();
@@ -58,20 +71,21 @@ export async function downscale(file: string, signal?: AbortSignal): Promise<Uin
       try {
         await execTool(tools.ffmpeg, [
           "-v", "error", "-protocol_whitelist", "file", "-i", `file:${file}`, "-frames:v", "1",
-          "-vf", `scale=min(${VIEW_MAX_SIDE}\\,iw):min(${VIEW_MAX_SIDE}\\,ih):force_original_aspect_ratio=decrease`,
+          "-vf", `scale=min(${side}\\,iw):min(${side}\\,ih):force_original_aspect_ratio=decrease`,
           "-q:v", "4", "-y", `file:${out}`,
         ], signal);
         const outStat = await stat(out);
-        if (outStat.size > 0 && outStat.size <= VIEW_MAX_BYTES) return new Uint8Array(await readFile(out));
-        if (outStat.size > VIEW_MAX_BYTES) throw new AgentHttpError(413, "the downscaled image is over the byte cap");
+        if (outStat.size > 0 && outStat.size <= maxBytes) return new Uint8Array(await readFile(out));
+        if (outStat.size > maxBytes) throw new AgentHttpError(413, "the downscaled image is over the byte cap");
       } catch (e) {
         if (signal?.aborted || (e instanceof AgentHttpError && e.status === 413)) throw e;
       }
     }
-    if (fileStat.size <= VIEW_MAX_BYTES) {
+    if (size.reencode) throw new AgentHttpError(422, NO_CONVERTER);
+    if (fileStat.size <= maxBytes) {
       const raw = new Uint8Array(await readFile(file));
       const info = inspectImage(raw);
-      if (info && (info.mime === "image/jpeg" || info.mime === "image/png") && Math.max(info.width, info.height) <= VIEW_MAX_SIDE) {
+      if (info && (info.mime === "image/jpeg" || info.mime === "image/png") && Math.max(info.width, info.height) <= side) {
         return raw;
       }
     }
@@ -115,6 +129,30 @@ async function grabVideoFrame(file: string, signal?: AbortSignal): Promise<{ dir
     if (sz <= 0 || sz > VIEW_MAX_BYTES) { await rmDir(dir); return null; }
     return { dir, framePath };
   } catch (e) { await rmDir(dir); if (signal?.aborted) throw e; return null; }
+}
+
+/**
+ * A still preview of one item for an outside assistant: the item's own image (or its stored poster), downscaled to at
+ * most `side` pixels as JPEG. Never raw SVG, never remote media, never a sampled or extracted video frame.
+ */
+export async function itemPreview(item: StashItem, store: Store, size: { side: number; maxBytes: number }, signal?: AbortSignal):
+  Promise<{ width: number; height: number; mimeType: "image/jpeg" | "image/png"; data: string; bytes: number } | { skip: string }> {
+  let file: string | null = null;
+  try { file = resolveItemImage(item, null, store, VIEW_IMAGE_MIMES).file; } catch (e) {
+    if (!(e instanceof AgentHttpError && (e.code === "source_not_image" || e.code === "source_not_found"))) throw e;
+    file = viewFallbackImage(item, null, store);
+  }
+  if (!file) return { skip: "this item has no local image to preview" };
+  let img: Uint8Array;
+  try { img = await downscale(file, signal, { side: size.side, maxBytes: size.maxBytes, reencode: true }); } catch (e) {
+    if (signal?.aborted) throw e;
+    if (e instanceof AgentHttpError && e.message === NO_CONVERTER) return { skip: "this server has no image converter, so it cannot make a safe preview" };
+    return { skip: e instanceof AgentHttpError && e.status === 413 ? "the image is too large to preview" : "the image could not be previewed" };
+  }
+  const info = inspectImage(img);
+  if (!info || (info.mime !== "image/jpeg" && info.mime !== "image/png") || Math.max(info.width, info.height) > size.side || img.byteLength > size.maxBytes)
+    return { skip: "the image could not be previewed" };
+  return { width: info.width, height: info.height, mimeType: info.mime, data: Buffer.from(img).toString("base64"), bytes: img.byteLength };
 }
 
 const countView = (run: LiveRun) => {
@@ -203,6 +241,62 @@ export async function viewItems(
       skip(deadline.aborted ? "this view ran out of time. Retry in another call" : e instanceof AgentHttpError ? e.message : "the image could not be read");
     } finally { if (tempDir) await rmDir(tempDir); }
   }
+  return out;
+}
+
+interface ViewedAttachment { attachment: number; width: number; height: number; mimeType: "image/jpeg" | "image/png"; data: string; }
+interface AttachmentViewResult { images: ViewedAttachment[]; skipped: { attachment: number; reason: string }[]; delivery: string; }
+
+/**
+ * The images the user attached to this run's message, by position (1-based), downscaled like items. Only the run they
+ * are bound to can read them, and only with view_items. Each call that returns stores one delivery record on the run
+ * under a fresh one-use token, and the token rides back in the result: the runner counts a position only from the
+ * record of the very call whose result came back ok, so a call whose result was lost never counts. No item is read here.
+ */
+export async function viewAttachments(
+  run: LiveRun, positions: readonly number[],
+  shrink: (file: string, signal?: AbortSignal) => Promise<Uint8Array> = downscale, signal?: AbortSignal,
+): Promise<AttachmentViewResult> {
+  const authority = () => process.env.STASH_AUTH_MODE !== "google" || !!liveAgentRun(getIdentityStore(), run.runId);
+  if (!authority()) throw new RequestScopeError(403);
+  if (run.tools && !run.tools.has("view_items")) throw new AgentHttpError(403, "this run has no view_items tool");
+  const held = run.attachments;
+  if (!held?.handles.length) throw new AgentHttpError(404, "no images are attached to this message");
+  if (held.views >= VIEW_MAX_ATTACHMENT_CALLS) throw new AgentHttpError(429, `this run may view its attached images at most ${VIEW_MAX_ATTACHMENT_CALLS} times`);
+  held.views++;
+  const out: AttachmentViewResult = { images: [], skipped: [], delivery: "" }, deadline = AbortSignal.timeout(40_000), stop = stopSignal(deadline, run, signal);
+  const scope = { workspaceId: run.storeScope.workspaceId, userId: run.storeScope.userId };
+  let bytes = 0;
+  for (const n of [...new Set(positions)]) {
+    if (!authority()) throw new RequestScopeError(403);
+    assertActive(run, signal);
+    const skip = (reason: string) => out.skipped.push({ attachment: n, reason });
+    const handle = held.handles[n - 1];
+    if (!handle) { skip(`there is no attachment ${n}; this message has ${held.handles.length}`); continue; }
+    if (deadline.aborted) { skip("this view ran out of time. Retry in another call"); continue; }
+    try {
+      const { file } = readRunAttachment(scope, handle, run.runId);
+      const jpeg = await shrink(file, stop);
+      assertActive(run, stop);
+      if (!authority()) throw new RequestScopeError(403);
+      const accepted = acceptJpeg(jpeg, bytes, VIEW_MAX_SIDE, true);
+      if (accepted === "invalid") { skip("the downscaled image is not valid"); continue; }
+      if (accepted === "cap") { skip(`the byte cap for one call is reached; call view_items with attachments: [${n}]`); continue; }
+      bytes = accepted.bytes;
+      out.images.push({ attachment: n, width: accepted.width, height: accepted.height, mimeType: accepted.mimeType, data: accepted.data });
+    } catch (e) {
+      if (isRequestScopeError(e)) throw e;
+      if (signal?.aborted || run.ended?.signal.aborted || run.closed) throw new AgentHttpError(409, "the run has ended");
+      skip(e instanceof EphemeralExpired ? "this image has expired; ask the user to attach it again"
+        : deadline.aborted ? "this view ran out of time. Retry in another call" : e instanceof AgentHttpError ? e.message : "the image could not be read");
+    }
+  }
+  // Recorded only after the whole call, so a call that fails half way records nothing it did not return.
+  out.delivery = `dv_${randomBytes(16).toString("hex")}`;
+  held.deliveries.set(out.delivery, {
+    positions: out.images.map((i) => i.attachment),
+    hashes: out.images.map((i) => createHash("sha256").update(Buffer.from(i.data, "base64")).digest("hex")),
+  });
   return out;
 }
 

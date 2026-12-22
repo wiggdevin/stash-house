@@ -22,7 +22,7 @@ beforeAll(async () => {
   sync = await startTestSync({ dbPath: join(dir, "canvas.db") });
   fixtureScope("restart", "restart-frame", "restart-slot");
   process.env.STASH_GEN_DAILY_CAP = "100"; process.env.STASH_SYNC_URL = `ws://127.0.0.1:${sync.port}`;
-}, 35_000);
+});
 afterAll(async () => { await settleJobs(); await sync.stop(); rmSync(dir, { recursive: true, force: true }); });
 
 const spendOf = (jobId: string) => getIdentityStore().db.prepare("SELECT credits FROM generation_spend WHERE job_id=?").all(jobId).map((r) => (r as { credits: number }).credits);

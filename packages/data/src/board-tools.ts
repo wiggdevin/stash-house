@@ -1,11 +1,17 @@
 import { generateKeyBetween } from "fractional-indexing";
 import { DuplicateBoardInputSchema, MergeBoardsInputSchema, type DuplicateBoardInput, type DuplicateImpact, type MergeBoardsInput, type MergeImpact, type Save } from "@stash/schema";
+import { SMART_REFUSALS, readSmartBoard } from "./smart-boards";
 import type { Store } from "./store";
 import { nowIso, uid } from "./util";
 
 export class BoardToolError extends Error { constructor(message: string, readonly status: 400 | 404 | 409) { super(message); } }
 const key = (s: Pick<Save, "itemId" | "part">) => `${s.itemId}\u0000${s.part ?? ""}`;
-const userBoard = (store: Store, id: string, role: string) => { const b = store.getBoard(id); if (!b) throw new BoardToolError(`unknown user board ${id} (${role}); library boards cannot be merged`, 404); return b; };
+const userBoard = (store: Store, id: string, role: string) => {
+  const b = store.getBoard(id);
+  if (!b) throw new BoardToolError(`unknown user board ${id} (${role}); library boards cannot be merged`, 404);
+  if (readSmartBoard(store, id)) throw new BoardToolError(SMART_REFUSALS.merge, 409);
+  return b;
+};
 
 function appendSaves(store: Store, boardId: string, saves: readonly Save[], now: string): void {
   let prev = (store.prepare("SELECT ord FROM saves WHERE workspace_id=:workspace AND board_id=? ORDER BY ord DESC LIMIT 1").get(boardId) as { ord: string } | undefined)?.ord ?? null;
@@ -51,6 +57,7 @@ function copyTitle(store: Store, title: string): string {
 export function duplicateBoard(store: Store, boardId: string, rawInput: DuplicateBoardInput, opts: { preview: boolean }): DuplicateImpact & { boardId?: string } {
   const input = DuplicateBoardInputSchema.parse(rawInput), source = store.getBoard(boardId);
   if (!source) throw new BoardToolError(`unknown user board ${boardId}; library boards cannot be duplicated`, 404);
+  if (readSmartBoard(store, boardId)) throw new BoardToolError(SMART_REFUSALS.duplicate, 409);
   const title = input.title ?? copyTitle(store, source.title), saves = store.listSaves(boardId), impact: DuplicateImpact = { sourceId: boardId, title, items: saves.length };
   if (opts.preview) return impact;
   const copy = store.transaction(() => {

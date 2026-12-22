@@ -61,7 +61,7 @@ it("shipping app code has no raw Store constructor or DB prepare call", () => {
   })).toEqual([]);
 });
 it("client code does not contain bare data-route literals", () => {
-  expect(scan((f) => !/\/(?:server|agent-server|ext-server|lib\/auth|app\/api)\//.test(f), (n, tree, f, fail) => {
+  expect(scan((f) => !/\/(?:server|agent-server|ext-server|insights-server|lib\/auth|app\/api)\//.test(f), (n, tree, f, fail) => {
     if (!ts.isStringLiteral(n) && !ts.isNoSubstitutionTemplateLiteral(n) && !ts.isTemplateExpression(n)) return;
     const path = ts.isTemplateExpression(n) ? n.head.text : n.text;
     if (/^\/api\/(?!auth\/|w\/)/.test(path) && (!ts.isCallExpression(n.parent) || n.parent.expression.getText(tree) !== "appPath" || n.parent.arguments[0] !== n)) fail(`${f}: ${path}`);

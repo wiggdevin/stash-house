@@ -20,6 +20,7 @@ export * from "./make-versions";
 export * from "./render-jobs";
 export * from "./credentials";
 export * from "./assistant";
+export * from "./assistant-ledger";
 export * from "./auth";
 export * from "./job-maintenance";
 
@@ -32,6 +33,10 @@ export * from "./agent-first-schema";
 export * from "./picks-store";
 export * from "./receipts-store";
 export * from "./generation-approval";
+export * from "./item-insights";
+export * from "./smart-boards";
+export * from "./inbox";
+export * from "./board-deletions";
 export * from "./chrome-store";
 export * from "./component-store";
 export * from "./agent-changes";

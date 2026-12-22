@@ -8,7 +8,7 @@ import { cn } from "@/lib/cn";
 export interface LibraryFilterValue { favorite: boolean; board: string | null; kind: ItemKind | null; }
 export const NO_FILTERS: LibraryFilterValue = { favorite: false, board: null, kind: null };
 
-const CHIP = "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-gray-700 bg-gray-800 px-2.5 text-xs font-medium text-gray-300 transition-colors duration-over hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+const CHIP = "inline-flex h-7 max-sm:min-h-11 pointer-coarse:min-h-11 shrink-0 items-center gap-1.5 rounded-md border border-gray-700 bg-gray-800 px-2.5 text-xs font-medium text-gray-300 transition-colors duration-over hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 const ON = "border-gray-400 text-white";
 
 const SelectChip = ({ children }: { children: ReactNode }) => (
@@ -54,7 +54,7 @@ export function LibraryFilters({ value, onChange, onClear, boards, testIdPrefix,
         </select>
       </SelectChip>
       {(value.favorite || value.board !== null || value.kind !== null || onClear) && (
-        <button type="button" data-testid={`${testIdPrefix}-clear`} onClick={onClear ?? (() => onChange(NO_FILTERS))} className="h-7 px-1.5 text-xs font-medium text-muted-foreground hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-md">
+        <button type="button" data-testid={`${testIdPrefix}-clear`} onClick={onClear ?? (() => onChange(NO_FILTERS))} className="h-7 max-sm:min-h-11 pointer-coarse:min-h-11 px-1.5 text-xs font-medium text-muted-foreground hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-md">
           Clear
         </button>
       )}

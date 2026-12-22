@@ -37,7 +37,8 @@ export const POST = jsonRoute(path, "POST", CreateSaveInputSchema, ({ boardId, i
         const { board, res } = invalid();
         if (res || !board) return { res, change: null, title: "" };
         const { saves, created, change } = addSavesWithChange(store, boardId, itemIds, part ?? null);
-        return { res: Response.json({ saves, created }, { status: created ? 201 : 200 }), change: isStoreChangeEmpty(change) ? null : change, title: board.title };
+        const createdIds = change.rows.saves.flatMap(row => row.after ? [row.after.id] : []);
+        return { res: Response.json({ saves, created, createdIds }, { status: created ? 201 : 200 }), change: isStoreChangeEmpty(change) ? null : change, title: board.title };
       }, ({ change, title }) => {
         if (!change) return null;
         const n = change.rows.saves.length;
@@ -48,9 +49,11 @@ export const POST = jsonRoute(path, "POST", CreateSaveInputSchema, ({ boardId, i
   return store.transaction(() => {
     const { board, res } = invalid();
     if (res || !board) return res!;
+    const existing = new Set(store.listSaves(boardId).map(s => s.id));
     const saves = store.addSaves(boardId, itemIds, part ?? null);
     const created = store.getBoard(boardId)!.itemCount > board.itemCount;
-    return Response.json({ saves, created }, { status: created ? 201 : 200 });
+    const createdIds = [...new Set(saves.map(s => s.id).filter(id => !existing.has(id)))];
+    return Response.json({ saves, created, createdIds }, { status: created ? 201 : 200 });
   });
 });
 export const DELETE = jsonRoute(path, "DELETE", RemoveSavesInputSchema, ({ saveIds }, req) => {

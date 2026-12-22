@@ -108,7 +108,7 @@ beforeAll(async () => {
     removeFixtures();
     throw e;
   }
-}, 65_000);
+});
 // Every agent run this file starts, so a failure at any point still ends it and its two child processes.
 const guard = runGuard(() => agentGlobals().runs.keys(), (run) => agentIdentity(dir)(run));
 const settle = () => bounded("this file's agent jobs to settle", SETTLE_JOBS_MS, settleJobs);

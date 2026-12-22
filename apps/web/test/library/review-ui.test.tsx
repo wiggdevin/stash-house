@@ -21,12 +21,18 @@ const [boardsRoute, boardRoute, { useFocusTrap }, { Nav }, { BoardActions }, { c
   import("@/library/SaveToBoard"), import("@/library/MasonryGrid"), import("@stash/schema/fixtures"), import("@/canvas/summary"),
 ]);
 
+const deletions = await import("@/app/api/boards/deletions/route");
 let failSaves = false, failDelete = false;
 beforeAll(() => {
   window.matchMedia ??= ((q: string) => ({ matches: false, media: q, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
   window.scrollTo = vi.fn() as typeof window.scrollTo;
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = new URL(String(input), "http://127.0.0.1"), req = new Request(url, init);
+    // jsdom's AbortSignal belongs to a different realm than Node's Request.
+    const url = new URL(String(input), "http://127.0.0.1"), req = new Request(url, { ...init, signal: undefined });
+    if (url.pathname === "/api/boards/deletions") {
+      if (failDelete && !JSON.parse(String(init?.body)).preview) return Response.json({ error: "board is busy" }, { status: 409 });
+      return deletions.POST(req);
+    }
     if (url.pathname === "/api/boards") return init?.method === "POST" ? boardsRoute.POST(req) : boardsRoute.GET(req);
     if (url.pathname === "/api/saves" && failSaves) return Response.json({ error: "disk full" }, { status: 500 });
     if (url.pathname.startsWith("/api/boards/") && init?.method === "DELETE") {
@@ -75,13 +81,14 @@ describe("focus trap & nav search keys", () => {
 });
 
 describe("board delete, save dialog & masonry grid", () => {
-  it.each(["none", "child", "grandchild"] as const)("explains deletion with descendants through %s", (depth) => {
+  it.each(["none", "child", "grandchild"] as const)("explains deletion with descendants through %s", async (depth) => {
     const store = getStore(fixtureScope()), board = store.createBoard({ title: "Root" });
     if (depth !== "none") { const child = store.createBoard({ title: "Child", parentId: board.id }); if (depth === "grandchild") store.createBoard({ title: "Grandchild", parentId: child.id }); }
     render(wrap(<BoardActions board={board} subBoardCount={childBoards(board.id, store).length} />));
     fireEvent.click(screen.getByTestId("board-delete"));
-    const q = depth === "none" ? "Delete this board and its saves?" : "Delete this board, all its sub-boards and every save on these boards?";
-    expect(screen.getByTestId("board-delete-confirm").textContent).toBe(`${q} Items stay in the library and on other boards.`);
+    const n = depth === "none" ? 1 : depth === "child" ? 2 : 3;
+    await screen.findByText(new RegExp(n + " boards? will be deleted"));
+    expect(screen.getByText(/Items stay in your library and on other boards/)).toBeTruthy();
   });
 
   it("cancels delete via button/Escape, surfaces delete & save-after-create errors, and tracks nearest scroller + hover actions", async () => {
@@ -93,8 +100,8 @@ describe("board delete, save dialog & masonry grid", () => {
     fireEvent.click(screen.getByTestId("board-delete"));
     expect(fireEvent.keyDown(screen.getByTestId("board-delete-confirm"), { key: "Escape" })).toBe(false);
     expect(screen.queryByTestId("board-delete-confirm")).toBeNull();
-    failDelete = true; fireEvent.click(screen.getByTestId("board-delete")); fireEvent.click(screen.getByTestId("board-delete-confirm"));
-    expect((await screen.findByTestId("board-action-error")).textContent).toContain("board is busy");
+    failDelete = true; fireEvent.click(screen.getByTestId("board-delete")); await screen.findByText(/1 board will be deleted/); fireEvent.click(screen.getByTestId("board-delete-confirm"));
+    expect((await screen.findByTestId("board-action-error")).textContent).toContain("boards changed");
     expect(router.push).not.toHaveBeenCalled();
 
     cleanup(); failSaves = true;

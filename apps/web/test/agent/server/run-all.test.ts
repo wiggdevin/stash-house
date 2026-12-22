@@ -30,7 +30,7 @@ beforeEach(async () => {
   if (timing) Object.assign(timing, { pollMs: 20, backoffMs: 20, maxBackoffMs: 40, retryMs: 20 });
   Object.assign(process.env, { STASH_GEN_DAILY_CAP: "200", STASH_MOCK_GEN_DELAY_MS: "60" });
   delete process.env.STASH_MOCK_GEN_FAIL; delete process.env.STASH_MOCK_GEN_FAIL_MATCH; vi.unstubAllGlobals();
-}, 35_000);
+});
 afterEach(async () => { vi.unstubAllGlobals(); await settleJobs(); await sync.stop(); });
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 

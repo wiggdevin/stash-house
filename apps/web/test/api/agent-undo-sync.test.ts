@@ -105,7 +105,7 @@ beforeAll(async () => {
   sync = await h.start({ dbPath: join(dir, "canvas.db"), resolveItem: (id, scope) => (resolver.fn ? resolver.fn(id, scope) : { id, kind: "image" } as LayerSourceItem) });
   (sync.hocuspocus.configuration.extensions as unknown[]).unshift(confirmation, holding);
   process.env.STASH_SYNC_URL = `ws://127.0.0.1:${sync.port}`;
-}, 30_000);
+});
 afterAll(async () => {
   await h.cleanup();
   delete process.env.STASH_SYNC_URL;

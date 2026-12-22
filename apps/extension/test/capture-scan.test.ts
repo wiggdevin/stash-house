@@ -434,7 +434,7 @@ test("worker best-source fallback, 30s deadline, _next/image, source links/sessi
   } finally { Date.now = realNow; }
 
   const w1 = await wHover({ tabUrl: "https://elsewhere.example/" });
-  assert.deepEqual(w1.menus.map((m) => [m.id, m.contexts]), [["save-image", ["image"]], ["save-video", ["video"]], ["save-link", ["page", "link"]]]);
+  assert.deepEqual(w1.menus.map((m) => [m.id, m.contexts]), [["save-image", ["image"]], ["save-video", ["video"]], ["save-link", ["page", "link"]], ["find-similar", ["image"]]]);
   assert.equal((await w1.content({ type: "hover-context" }, PAGE)).error, "Unknown message");
   await hImg(w1, { url: "https://page.example/_next/image?url=%2Fuploads%2Fa.png&w=640", link: "https://page.example/post/1" });
   await hImg(w1, { url: "https://page.example/_next/image?url=http%3A%2F%2F127.0.0.1%2Fa.png&w=64", link: "https://evil.example/post/1" });

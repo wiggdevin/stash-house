@@ -213,7 +213,7 @@ beforeAll(async () => {
     removeFixtures();
     throw e;
   }
-}, 65_000);
+});
 const LIBRARY: AgentScope = { type: "library" };
 const CTX: AgentContext = { surface: "library", selectedNodeIds: [], itemIds: [] };
 function Thread() {

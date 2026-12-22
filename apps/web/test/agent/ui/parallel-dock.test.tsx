@@ -322,6 +322,34 @@ describe("parallel dock", () => {
   });
 });
 
+/** Attaches pictures the way "Ask" does, and waits until the server holds them. */
+async function attach(canvasId: string, ...names: string[]) {
+  vi.stubGlobal("URL", Object.assign(URL, { createObjectURL: () => "blob:x", revokeObjectURL: () => {} }));
+  act(() => { window.dispatchEvent(new CustomEvent("stash:ask-draft", { cancelable: true, detail: { text: "", canvasId, files: names.map((n) => new File([n], n)) } })); });
+  await waitFor(() => expect([names.every((n) => screen.queryByRole("button", { name: `Remove ${n}` })), screen.queryByText("Uploading…")]).toEqual([true, null]));
+}
+let held = 0;
+const attachments: Parameters<typeof mockFetch>[0] = {
+  "POST /api/agent/attachments": () => json({ attachmentId: `ia_${++held}` }),
+  "DELETE /api/agent/attachments/*": () => new Response(null, { status: 204 }),
+};
+
+describe("pictures of a send that waits or is refused", () => {
+  it("brings a refused frame send's picture back beside one attached since", async () => {
+    let answer!: (r: Response) => void;
+    const s = await setup(() => new Promise<Response>((r) => (answer = r)), false, attachments);
+    click("agent-parallel"); type("Look at this");
+    await attach(scope.canvasId, "a.png");
+    send();
+    await waitFor(() => expect(s.requests()).toHaveLength(1));
+    expect(screen.queryByRole("button", { name: "Remove a.png" })).toBeNull();
+    await attach(scope.canvasId, "b.png");
+    answer(refusal(400, "Remove picks"));
+    await screen.findByText("Remove picks");
+    expect(["a.png", "b.png"].map((n) => !!screen.queryByRole("button", { name: `Remove ${n}` }))).toEqual([true, true]);
+  });
+});
+
 describe("site selection recheck at send", () => {
   const MAKE = `m_${"a".repeat(32)}`;
   const siteState = (rev: number, frameId: string) => ({ makeId: MAKE, title: "Drop", canvasId: "main", frameId, rev, pages: [{ path: "index", title: "Home", file: "index.html" }], versions: [], spec: null, lastExport: null });
@@ -332,6 +360,7 @@ describe("site selection recheck at send", () => {
     const f = mockFetch({
       "GET /api/agent/conversations": () => json({ conversations: [] }),
       "POST /api/agent/chat": () => ndjson(fixture("chat-run.ndjson")),
+      ...attachments,
       [`GET /api/makes/${MAKE}/site`]: async () => (await opts.gate, json(siteState(rev, opts.owner ?? frameId))),
     });
     setSiteSelection({ makeId: MAKE, rev: 2, page: "index", stashId: "s3", tag: "h1", text: "Hello" }, { surface: "canvas", canvasId: "main", frameId });
@@ -376,5 +405,23 @@ describe("site selection recheck at send", () => {
     fireEvent.keyDown(b4, { key: "Enter" });
     await waitFor(() => expect(f4.find("POST", "/api/agent/chat")).toHaveLength(1));
     expect((f4.find("POST", "/api/agent/chat")[0]!.body as { context: { siteSelection?: unknown } }).context.siteSelection ?? null).toBeNull();
+  });
+
+  it("leaves out a picture removed while the selection was being checked, and sends nothing when nothing is left", async () => {
+    for (const [message, files, sentIds] of [["shorter", ["a.png", "b.png"], 1], ["", ["a.png"], null]] as const) {
+      let open!: () => void;
+      const f = setupSite(2, { gate: new Promise<void>((r) => (open = r)) });
+      fireEvent.click(el("agent-dock-toggle"));
+      await screen.findByTestId("agent-composer");
+      type(message);
+      await attach("main", ...files);
+      send();
+      await waitFor(() => expect(f.find("GET", `/api/makes/${MAKE}/site`).length).toBeGreaterThanOrEqual(1));
+      fireEvent.click(screen.getByRole("button", { name: "Remove a.png" }));
+      await act(async () => { open(); await new Promise((r) => setTimeout(r, 50)); });
+      const posts = f.find("POST", "/api/agent/chat").map((c) => (c.body as { attachments?: string[] }).attachments?.length);
+      expect(posts, message).toEqual(sentIds === null ? [] : [sentIds]);
+      cleanup(); __resetAgentStores(); setSiteSelection(null);
+    }
   });
 });

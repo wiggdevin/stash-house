@@ -8,5 +8,7 @@ export function browseQuery(params: Record<string, string | string[] | undefined
     const parsed = schema.safeParse(Array.isArray(raw) ? raw[0] : raw);
     return parsed.success && parsed.data !== undefined && parsed.data !== "" ? [[key, parsed.data]] : [];
   });
-  return ListItemsQuerySchema.parse(Object.fromEntries(values));
+  const query = ListItemsQuerySchema.parse(Object.fromEntries(values));
+  if (query.imageQueryId) delete query.nearColor;
+  return query;
 }

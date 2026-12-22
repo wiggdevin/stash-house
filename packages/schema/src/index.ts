@@ -6,6 +6,7 @@ export * from "./reference";
 export * from "./canvas";
 export * from "./media";
 export * from "./api";
+export * from "./insights";
 export * from "./user-items";
 export * from "./generation";
 export * from "./telemetry";

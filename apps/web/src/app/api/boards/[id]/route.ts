@@ -1,9 +1,10 @@
-import { deleteBoardWithChange, isStoreAccessError, updateBoardWithChange } from "@stash/data";
+import { deleteBoardWithChange, deleteBoardsWithUndo, previewBoardDeletion, isStoreAccessError, updateBoardWithChange } from "@stash/data";
 import { UpdateBoardInputSchema } from "@stash/schema";
 import { readAuthConfig } from "@/lib/auth/config";
 import { apiRoute, badInput, jsonRoute, notFound, safeDecode, scopedOptions, storeOf } from "@/lib/api-kit";
 import { childBoards, findBoard, itemExists } from "@/library/server/catalog";
 import { unavailableBoard } from "@/library/server/http";
+import { boardDeletionError } from "@/library/server/smart-routes";
 import { agentRunIdOf, agentWrite, changedRows, commitAgentChange, isAgentChangeRefused } from "../../_agent-receipt";
 
 const path = "/api/boards/[id]";
@@ -49,9 +50,26 @@ export const DELETE = apiRoute(path, "DELETE", async (req, ctx: Ctx) => {
     for (const key of ids) for (const child of boards) if (child.parentId === key && !ids.has(child.id)) { ids.add(child.id); removedSaves += child.itemCount; }
     const orderedIds = [...ids];
     const impact = { boardIds: orderedIds, removedSaves };
-    if (preview) return { res: Response.json({ preview, impact }), change: null, title: parent.title };
+    if (preview) {
+      // The owner's preview also says when the delete would be refused as too large to undo (413), and gives the
+      // digest a confirmed delete (`?digest=`) is checked against.
+      if (agent) return { res: Response.json({ preview, impact }), change: null, title: parent.title };
+      try { return { res: Response.json({ preview, impact: { ...impact, digest: previewBoardDeletion(store, [id]).digest } }), change: null, title: parent.title }; }
+      catch (e) { return { res: boardDeletionError(e), change: null, title: parent.title }; }
+    }
     const deleted = { res: Response.json({ deleted: id, ...impact }), title: parent.title };
-    if (!agent) return store.deleteBoard(id) ? { ...deleted, change: null } : { res: notFound("unknown user board"), change: null, title: parent.title };
+    // The owner's delete keeps its exact changes server-side: `undoId` puts back these boards and saves (POST
+    // /api/boards/deletions/{undoId}/undo). Too large to undo: refused whole (413). `?digest=` from the preview:
+    // refused with 409 `changed` when the boards or saves changed since, and with 400 when it is missing, so nothing is
+    // deleted that was not shown first.
+    if (!agent) {
+      const digest = new URL(req.url).searchParams.get("digest");
+      if (!digest) return { res: badInput("preview this delete first (?preview=1) and send its digest"), change: null, title: parent.title };
+      try {
+        const done = deleteBoardsWithUndo(store, [id], digest);
+        return { res: Response.json({ deleted: id, ...impact, undoId: done.undoId }), change: null, title: parent.title };
+      } catch (e) { return { res: boardDeletionError(e), change: null, title: parent.title }; }
+    }
     // A run's delete records the boards and their saves exactly, so each save keeps its id on undo. A tree too large
     // to record that way (lane 1's row limit) is refused before anything is written (413 too-large): its undo could
     // not put the same saves back, and an earlier receipt's typed changes to them would then fail.

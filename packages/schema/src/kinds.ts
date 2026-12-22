@@ -136,11 +136,29 @@ export type RecipeItem = ItemOfKind<"recipe">;
 export type EditingTacticItem = ItemOfKind<"editing-tactic">;
 export type BrandGuidelineItem = ItemOfKind<"brand-guideline">;
 
+/** How far automatic understanding of an item has got (insights, derived on read; never stored in the item). */
+export const INSIGHT_STATUSES = ["pending", "ready", "partial", "failed", "unsupported"] as const;
+export const InsightStatusSchema = z.enum(INSIGHT_STATUSES);
+export type InsightStatus = z.infer<typeof InsightStatusSchema>;
+/** Fields a read filled or replaced from insights: the stored item has them blank (or a machine-made title). */
+export const AUTOMATIC_FIELDS = ["title", "tags", "colors", "summary", "dimensions"] as const;
+export const AutomaticFieldSchema = z.enum(AUTOMATIC_FIELDS);
+export type AutomaticField = z.infer<typeof AutomaticFieldSchema>;
+export const InsightMarkSchema = z.object({
+  status: InsightStatusSchema,
+  automatic: z.array(AutomaticFieldSchema),
+  /** The generated title, offered even where the stored title is kept. */
+  suggestedTitle: strNull,
+});
+export type InsightMark = z.infer<typeof InsightMarkSchema>;
+
 export const ItemSummarySchema = z.object({
   id: str.min(1), kind: ItemKindSchema, title: str, summary: strNull, tags: z.array(str),
   referenceType: ReferenceTypeSchema.optional(), colors: z.array(HexSchema), boards: z.array(str),
   cover: SizedMediaSchema.nullable(), playable: MediaRefSchema.nullable(), source: str, sourceUrl: strNull,
   packetType: z.enum(PACKET_TYPES).nullable(), assetCount: z.number().int().nonnegative(),
   typefaces: z.array(str), hasPrompt: z.boolean(), commercialUse: z.boolean(), origin: z.enum(["library", "user", "derived"]),
+  /** Present only on enriched read projections (listings, search, similar). Absent: no insight is known. */
+  insight: InsightMarkSchema.optional(),
 });
 export type ItemSummary = z.infer<typeof ItemSummarySchema>;
