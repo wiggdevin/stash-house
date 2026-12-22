@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { ASSET_CAPS, checkMotion, checkProfile } from "../src/assets.ts";
 import { LIMITS, parseScene } from "../src/schema.ts";
-import { DEFAULT_GLB_LIMITS, inspectGlb } from "../src/glb/index.ts";
+import { DEFAULT_GLB_LIMITS, inspectGlb, rewriteForExport } from "../src/glb/index.ts";
 import { editGlbJson, makePropGlb } from "./fixtures/glb-writer.ts";
 import { cardJson, exportStage, MAX_PACKAGE_BYTES, planExport, readBackUsdz, readbackQuery, resolveTools, type ReadbackQuery } from "../src/export/index.ts";
 import { cleanScene } from "./fixtures/clean.ts";
@@ -226,5 +226,45 @@ describe("the GLB reader's work is bounded (5)", () => {
     const named = editGlbJson(prop, (j: any) => { j.animations = ["a", "a (2)", "a", "a", "b", "a"].map((name) => ({ name, samplers: [], channels: [] })); });
     const r = inspectGlb(named);
     expect(r.ok && r.report.clips.map((c) => c.id)).toEqual(["a", "a (2)", "a (3)", "a (4)", "b", "a (5)"]);
+  });
+});
+
+describe("extensions reach Blender only from an allowlist (4)", () => {
+  const prop = makePropGlb([0.1, 0.4, 0.05], [0.9, 0.7, 0.1], true);
+  const errors = (b: Uint8Array) => { const r = inspectGlb(b); return r.ok ? "" : r.errors.join(" "); };
+  const unpackJson = (b: Uint8Array): any => JSON.parse(new TextDecoder().decode(b.subarray(20, 20 + new DataView(b.buffer, b.byteOffset).getUint32(12, true))));
+
+  it("refuses compressed geometry and GPU instancing wherever they appear, listed or not", () => {
+    const cases: [string, (j: any) => void][] = [
+      ["KHR_draco_mesh_compression", (j) => { j.meshes[0].primitives[0].extensions = { KHR_draco_mesh_compression: { bufferView: 0, attributes: {} } }; }],
+      ["EXT_meshopt_compression", (j) => { j.bufferViews[0].extensions = { EXT_meshopt_compression: { buffer: 0, byteLength: 4, byteStride: 4, count: 1, mode: "ATTRIBUTES" } }; }],
+      ["KHR_meshopt_compression", (j) => { j.bufferViews[0].extensions = { KHR_meshopt_compression: { buffer: 0, byteLength: 4, byteStride: 4, count: 1, mode: "ATTRIBUTES" } }; }],
+      ["EXT_mesh_gpu_instancing", (j) => { j.nodes[0].extensions = { EXT_mesh_gpu_instancing: { attributes: {} } }; }],
+      ["EXT_mesh_gpu_instancing", (j) => { j.extensionsUsed = ["EXT_mesh_gpu_instancing"]; }],
+      ["KHR_draco_mesh_compression", (j) => { j.materials[0].extensions = { KHR_materials_clearcoat: { extensions: { KHR_draco_mesh_compression: {} } } }; }],
+    ];
+    for (const [name, edit] of cases) expect(errors(editGlbJson(prop, edit)), name).toMatch(new RegExp(`"${name}"`));
+  });
+
+  it("passes on only the material and texture-transform extensions, and no extras", () => {
+    const rich = editGlbJson(prop, (j: any) => {
+      j.extras = { note: "root" };
+      j.extensionsUsed = ["KHR_materials_clearcoat", "KHR_texture_transform", "KHR_lights_punctual", "VENDOR_thing"];
+      j.extensions = { KHR_lights_punctual: { lights: [{ type: "point" }] } };
+      j.nodes[0].extras = { secret: 1 };
+      j.nodes[0].extensions = { VENDOR_thing: { a: 1 } };
+      j.materials[0].extensions = { KHR_materials_clearcoat: { clearcoatFactor: 0.5, extras: { x: 1 } }, VENDOR_thing: {} };
+      j.materials[0].pbrMetallicRoughness.baseColorTexture = { ...j.materials[0].pbrMetallicRoughness.baseColorTexture, extensions: { KHR_texture_transform: { scale: [2, 2] } } };
+    });
+    expect(errors(rich)).toBe("");
+    const r = rewriteForExport(rich, "member_0");
+    if (!r.ok) throw new Error(r.errors.join());
+    const j = unpackJson(r.glb.bytes);
+    const text = JSON.stringify(j);
+    expect(text).not.toMatch(/extras|VENDOR_thing|KHR_lights_punctual|secret/);
+    expect(j.extensionsUsed).toEqual(["KHR_materials_clearcoat", "KHR_texture_transform"]);
+    expect(j.extensions).toBeUndefined();
+    expect(j.materials[0].extensions).toEqual({ KHR_materials_clearcoat: { clearcoatFactor: 0.5 } });
+    expect(j.materials[0].pbrMetallicRoughness.baseColorTexture.extensions).toEqual({ KHR_texture_transform: { scale: [2, 2] } });
   });
 });

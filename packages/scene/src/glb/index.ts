@@ -60,6 +60,23 @@ export const CLIP_FPS = 24;
 /** A clip loops when its first and last poses match within these tolerances. */
 export const CLIP_LOOP_TOLERANCE = { rotationDeg: 1, offsetOfHeight: 0.01 };
 export const SUPPORTED_REQUIRED_EXTENSIONS: readonly string[] = ["KHR_materials_emissive_strength", "KHR_materials_unlit", "KHR_texture_transform"];
+/** Extensions refused wherever they appear, listed or not: they change what the geometry is, which this reader cannot see. */
+export const REFUSED_EXTENSIONS: Readonly<Record<string, string>> = {
+  KHR_draco_mesh_compression: "compressed geometry (Draco)",
+  EXT_meshopt_compression: "compressed geometry (meshopt)",
+  KHR_meshopt_compression: "compressed geometry (meshopt)",
+  EXT_mesh_gpu_instancing: "GPU instancing",
+};
+/**
+ * The only extensions passed on to the export: the material and texture-transform ones Blender's importer reads, so an
+ * accepted model keeps its look. Every other extension, and every `extras`, is left out of the file Blender opens.
+ */
+export const EXPORT_EXTENSIONS: readonly string[] = [
+  "KHR_texture_transform", "KHR_mesh_quantization",
+  "KHR_materials_emissive_strength", "KHR_materials_unlit", "KHR_materials_clearcoat", "KHR_materials_transmission",
+  "KHR_materials_volume", "KHR_materials_specular", "KHR_materials_sheen", "KHR_materials_ior",
+  "KHR_materials_pbrSpecularGlossiness", "KHR_materials_anisotropy", "KHR_materials_iridescence", "KHR_materials_dispersion",
+];
 
 export type GlbReport = {
   bytes: number;
@@ -312,6 +329,36 @@ function inverseOf(m: readonly number[]): Mat4 | null {
   return inv && inv.map((x, i) => (i % 4 < 3 ? x / l[i % 4]! : x));
 }
 
+/** Every object in a parsed description, in document order (the description's depth is bounded when it is read). */
+function eachObject(v: unknown, visit: (o: J) => void): void {
+  if (Array.isArray(v)) { for (const x of v) eachObject(x, visit); return; }
+  if (!isObj(v)) return;
+  visit(v as J);
+  for (const x of Object.values(v as J)) eachObject(x, visit);
+}
+/** A copy of a parsed description with every `extras` dropped and only EXPORT_EXTENSIONS kept, keys in their order. */
+function forExport(v: unknown, top = false): unknown {
+  if (Array.isArray(v)) return v.map((x) => forExport(x));
+  if (!isObj(v)) return v;
+  const out: J = {};
+  const put = (k: string, x: unknown) => Object.defineProperty(out, k, { value: x, enumerable: true, writable: true, configurable: true });
+  for (const [k, x] of Object.entries(v as J)) {
+    if (k === "extras") continue;
+    if (k === "extensions" && isObj(x)) {
+      const kept: J = {};
+      for (const [e, d] of Object.entries(x as J)) if (EXPORT_EXTENSIONS.includes(e)) Object.defineProperty(kept, e, { value: forExport(d), enumerable: true, writable: true, configurable: true });
+      if (Object.keys(kept).length || !Object.keys(x as J).length) put(k, kept);
+      continue;
+    }
+    if ((k === "extensionsUsed" || k === "extensionsRequired") && top) {
+      if (Array.isArray(x)) put(k, x.filter((e) => typeof e === "string" && EXPORT_EXTENSIONS.includes(e)));
+      continue;
+    }
+    put(k, forExport(x));
+  }
+  return out;
+}
+
 function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel, out }: ProfileQuery = {}): { profile: AssetProfile; report: GlbReport; motion: AssetMotion } {
   const { json, bin } = readContainer(bytes, lim);
   const notes: string[] = [];
@@ -320,6 +367,12 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
   for (const ext of arr(json.extensionsRequired, "extensionsRequired")) {
     if (typeof ext !== "string" || !SUPPORTED_REQUIRED_EXTENSIONS.includes(ext)) refuse(`the GLB needs the "${String(ext).slice(0, 60)}" extension, which this stage cannot read (compressed meshes and textures are not supported)`);
   }
+  const refusedExt = (e: unknown) => {
+    if (typeof e === "string" && Object.hasOwn(REFUSED_EXTENSIONS, e)) refuse(`the GLB uses "${e}" (${REFUSED_EXTENSIONS[e]}), which this stage cannot read`);
+  };
+  if (Array.isArray(json.extensionsUsed)) json.extensionsUsed.forEach(refusedExt);
+  // Placed on any object, listed or not: the description's depth is already bounded, so the walk is too.
+  eachObject(json, (o) => { if (isObj(o.extensions)) Object.keys(o.extensions as J).forEach(refusedExt); });
   const buffers = arr(json.buffers, "buffers");
   if (buffers.length > 1) refuse("the GLB uses more than one buffer; only self-contained GLB files are supported");
   let bufLen = 0;
@@ -890,7 +943,8 @@ export function rewriteForExport(bytes: Uint8Array, prefix: string, limits: Part
   if (!/^[A-Za-z][A-Za-z0-9_]{0,31}$/.test(prefix)) return { ok: false, errors: ["the export name prefix is not a safe identifier"] };
   const checked = inspectGlb(bytes, limits);
   if (!checked.ok) return checked;
-  const { json, bin } = readContainer(bytes, limitsOf(limits));
+  const read = readContainer(bytes, limitsOf(limits));
+  const bin = read.bin, json = forExport(read.json, true) as J;
   const nodes = arr(json.nodes, "nodes") as J[];
   const nodeNames = nodes.map((_, i) => `${prefix}_n${i}`);
   const out: J = { ...json, nodes: nodes.map((n, i) => ({ ...n, name: nodeNames[i] })) };
