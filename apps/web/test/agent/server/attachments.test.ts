@@ -174,6 +174,38 @@ describe("chat attachments (R8)", () => {
     expect(r.sent).not.toContain("Saw (but never opened)");
   });
 
+  it("claude: a corrective retry after bare tool names still has to view every image, and keeps no text from the first attempt", { timeout: 60_000 }, async () => {
+    const a = [await upload(), await upload(32, 32)];
+    const r = await send("claude", { message: "mode:bare what are these?", attachments: a });
+    expect(last(r.events)).toMatchObject({ type: "done", answer: expect.stringContaining("Saw them after the correction.") });
+    const launches = r.runs.filter((x) => x.stdin);
+    expect(launches).toHaveLength(2);
+    expect(launches[1]!.resume).toBeTruthy();
+    expect(launches[1]!.stdin).toContain("failed only because of their names");
+    expect(r.runs.filter((x) => x.call).map((x) => [x.call, x.images])).toEqual([[{ attachments: [1, 2] }, 2]]);
+    expect(r.sent).not.toContain("SECRET_HELD");
+    for (const h of a) expect(() => media.ephemeralInfo(fixtureScope(), h, "attachment")).toThrow(media.EphemeralExpired);
+  });
+
+  it("claude: a cancelled run sends none of its held text and leaves its images bound to nothing, ready to send again", { timeout: 60_000 }, async () => {
+    const a = [await upload(), await upload(32, 32)], before = records().length, stop = new AbortController();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const res = await chat.POST(post(`${srv.origin}/api/agent/chat`, { scope: LIB, context: CTX, model: MODELS.claude, message: "mode:hang look", attachments: a }, {}, stop.signal));
+      expect(res.status).toBe(200);
+      const stream = ndjson(res);
+      await vi.waitFor(() => expect(records().slice(before).some((x) => x.hanging)).toBe(true), { timeout: 20_000, interval: 50 });
+      stop.abort();
+      const events = await stream.rest();
+      expect(events.some((e) => e.type === "done")).toBe(false);
+      expect(JSON.stringify(events)).not.toContain("SECRET_HELD");
+    } finally { warn.mockRestore(); }
+    await vi.waitFor(() => expect(agentGlobals().busy.size).toBe(0), { timeout: 20_000, interval: 50 });
+    for (const h of a) expect(media.ephemeralInfo(fixtureScope(), h, "attachment").bytes).toBeGreaterThan(0);
+    const again = await send("claude", { message: "mode:all try again", attachments: a });
+    expect(last(again.events)).toMatchObject({ type: "done", answer: expect.stringContaining("Saw every image.") });
+  });
+
   it("the view route serves attachments only to the run they are bound to, outside the item budget", async () => {
     const h = await upload();
     const runId = `r_${"c".repeat(32)}`, scope = fixtureScope(), served = new Set<number>();

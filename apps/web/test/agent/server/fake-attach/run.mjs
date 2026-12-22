@@ -38,6 +38,9 @@ function startMcp({ command, args: mcpArgs, env }) {
 
 /** The calls a scenario makes: each is { input, fake?: true (never reaches the server), fail?: true (reported failed) }. */
 function plan(stdin) {
+  // A corrective turn carries no user message: it replays the scenario the first attempt saved.
+  const saved = join(dirname(process.argv[1]), "..", "fake-attach.state");
+  if (/failed only because of their names/.test(stdin)) return { calls: [{ input: { attachments: JSON.parse(readFileSync(saved, "utf8")) } }], text: "Saw them after the correction." };
   const mode = /mode:([a-z-]+)/.exec(stdin)?.[1] ?? "all", n = Number(/attachments: \[([\d, ]+)\]/.exec(stdin)?.[1]?.split(",").length ?? 0);
   const all = Array.from({ length: n }, (_, i) => i + 1);
   const view = (positions, extra = {}) => ({ input: { attachments: positions }, ...extra });
@@ -49,6 +52,8 @@ function plan(stdin) {
     case "fakeok": return { calls: [view(all, { fake: true })], text: "SECRET_HELD claimed to look." };
     case "failres": return { calls: [view(all, { fail: true })], text: "SECRET_HELD result failed." };
     case "items": return { calls: [{ input: { items: [{ itemId: "nope" }] } }], text: "SECRET_HELD looked at items only." };
+    case "bare": writeFileSync(saved, JSON.stringify(all)); return { calls: [], bare: true, text: "SECRET_HELD I could not reach the tools." };
+    case "hang": return { calls: [view(all.slice(0, 1))], hang: true, text: "SECRET_HELD never sent" };
     case "unopened": return { calls: [view(all)], text: "Saw (but never opened)", unopened: true };
     default: return { calls: [], text: "unknown mode" };
   }
@@ -64,6 +69,10 @@ if (name === "attach-claude") {
   out({ type: "system", subtype: "init", session_id: SESSION, tools: tools.map((t) => `mcp__stash__${t}`), mcp_servers: [{ name: "stash", status: "connected" }] });
   const p = plan(stdin);
   out({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "PRE_HELD " } } });
+  if (p.bare) {
+    out({ type: "assistant", message: { content: [{ type: "tool_use", id: "toolu_bare", name: "view_items", input: { attachments: [1] } }] } });
+    out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "toolu_bare", is_error: true, content: "<tool_use_error>Error: No such tool available: view_items</tool_use_error>" }] } });
+  }
   for (const [i, c] of p.calls.entries()) {
     const id = `toolu_a${i}`;
     out({ type: "assistant", message: { content: [{ type: "tool_use", id, name: "mcp__stash__view_items", input: c.input }] } });
@@ -71,6 +80,7 @@ if (name === "attach-claude") {
     out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, ...(r.isError || c.fail ? { is_error: true } : {}), content: r.content } ] } });
     record({ cli: "claude", call: c.input, images: (r.content ?? []).filter((x) => x.type === "image").length, text: textOf(r.content) });
   }
+  if (p.hang) { record({ cli: "claude", hanging: true }); out({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: p.text } } }); await new Promise((r) => setTimeout(r, 30_000)); }
   out({ type: "assistant", message: { content: [{ type: "text", text: p.text }] } });
   out({ type: "result", subtype: "success", is_error: false, result: p.text, session_id: SESSION });
   mcp.close();
