@@ -216,15 +216,17 @@ const dropFeatures = (e: Entry) => { e.features = undefined; e.featuresExpireAt 
 /**
  * Room for one more entry of `bytes` for this actor. Every entry counts toward the entry limit, features-only ones
  * included; held bytes count toward the byte caps. Free (unbound) entries make way, oldest first, as whole entries:
- * features-only ones of any purpose (a finished search never blocks "Ask" or a chat image), then held ones of the
- * same purpose.
+ * features-only ones of any purpose for the entry count (a finished search never blocks "Ask" or a chat image), then
+ * held ones of the same purpose for the count or the bytes.
  */
 function makeRoom(scope: EphemeralScope, purpose: EphemeralPurpose, bytes: number) {
   const s = state(), mine = () => [...s.entries.values()].filter(sameActor(scope));
   const byAge = (a: Entry, b: Entry) => a.createdAt - b.createdAt;
   const featuresOnly = mine().filter((x) => x.bytesGone && !x.runId).sort(byAge);
   const samePurpose = mine().filter((x) => !x.bytesGone && x.purpose === purpose && !x.runId).sort(byAge);
-  for (const e of [...featuresOnly, ...samePurpose]) {
+  // Features-only entries hold no bytes, so they make way only for the entry count, never for the byte cap.
+  for (const e of featuresOnly) { if (mine().length < EPHEMERAL_ACTOR_ENTRIES) break; drop(e); }
+  for (const e of samePurpose) {
     if (mine().length < EPHEMERAL_ACTOR_ENTRIES && heldBytes(mine()) + bytes <= EPHEMERAL_ACTOR_BYTES) break;
     drop(e);
   }

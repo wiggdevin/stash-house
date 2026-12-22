@@ -174,6 +174,17 @@ describe("F14: the private folder never touches what it did not create", () => {
     expect(readFileSync(keep, "utf8")).toBe("upload");
   });
 
+  it("accepts the ordinary layout: databases and media side by side in one folder, the library elsewhere", () => {
+    const root = scratch(), lib = scratch();
+    withEnv({ STASH_DB: join(root, "stash.db"), STASH_CANVAS_DB: join(root, "canvas.db"), STASH_STORE_MEDIA: join(root, "store"), STASH_DATA_HOME: lib }, () => {
+      m.resetEphemeralForTests();
+      const q = m.putEphemeral(A, "query", png(2, 2));
+      expect(m.ephemeralHome()).toBe(join(root, "ephemeral"));
+      expect(dirname(m.ephemeralDir())).toBe(join(root, "ephemeral"));
+      expect(m.readEphemeral(A, q.handle, "query").data.byteLength).toBeGreaterThan(0);
+    });
+  });
+
   it("refuses when the folder equals, contains or sits inside the media root, and leaves the upload", () => {
     const root = scratch(), db = join(root, "stash.db"), eph = join(root, "ephemeral");
     refused({ STASH_DB: db, STASH_STORE_MEDIA: eph }, upload(eph));
@@ -289,9 +300,21 @@ describe("F10/F16/F11: entries, features, analyses and bytes are each bounded", 
     expect(m.ephemeralStats().entries).toBeLessThanOrEqual(m.EPHEMERAL_ACTOR_ENTRIES);
   });
 
+  it("F15: when held bytes are the limit, finished searches stay; only an older image of the same kind makes way", () => {
+    const t = Date.now(), small = png(4, 4), big = new Uint8Array(m.EPHEMERAL_MAX_BYTES);
+    big.set(small.subarray(0, 33)); big.set(small.subarray(33), big.length - 12);
+    const searches = Array.from({ length: 3 }, (_, i) => { const q = m.putEphemeral(A, "query", png(2, 2), t + i); m.setQueryFeatures(A, q.handle, { i }, t + i); return q.handle; });
+    const later = t + m.EPHEMERAL_QUERY_TTL_MS + 100;
+    m.sweepEphemeral(later);
+    const first = Array.from({ length: Math.floor(m.EPHEMERAL_ACTOR_BYTES / big.length) }, (_, i) => m.putEphemeral(A, "attachment", big, later + i).handle);
+    m.putEphemeral(A, "attachment", big, later + 100); // over the actor's bytes: the oldest attachment goes
+    expect(() => m.ephemeralInfo(A, first[0], "attachment", later + 101)).toThrow(m.EphemeralExpired);
+    expect(searches.map((h) => m.queryFeatures(A, h, later + 101))).toEqual([{ i: 0 }, { i: 1 }, { i: 2 }]);
+  });
+
   it("an older caller's options object in the fourth place is accepted; the bytes stay either way", () => {
     const t = Date.now(), q = m.putEphemeral(A, "query", png(2, 2), t);
-    m.setQueryFeatures(A, q.handle, { ok: 1 }, { dropBytes: true } as never);
+    m.setQueryFeatures(A, q.handle, { ok: 1 }, { dropBytes: true });
     expect(m.queryFeatures(A, q.handle)).toEqual({ ok: 1 });
     expect(m.readEphemeral(A, q.handle, "query").data.byteLength).toBeGreaterThan(0);
   });
