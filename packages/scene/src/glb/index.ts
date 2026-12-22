@@ -984,27 +984,41 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
     return kept;
   };
   /**
-   * Does a cubic size curve swing, between two of the stage's frames (`frames`, the clip's sample times), further than
+   * Does a size curve swing, between two of the stage's frames (`frames`, the clip's sample times), further than
    * LOST_SWING_OF_SIZE of the joint's size (its rest or its largest key on that axis) from the line the stage draws
-   * through them? Measured at the curve's exact turning points. Such a swing is never shown, so the clip is refused
-   * rather than played without it.
+   * through them? "turn": at a cubic curve's exact turning point, a swing the curve itself makes between frames (the
+   * clip is refused rather than played without it). "key": at a key (linear or cubic) that falls between frames, a
+   * swing as short as the file's own key spacing (the clip is kept, and a note says the stage does not show it).
+   * Results are kept per sampler and frame grid.
    */
-  const lostSwing = (c: ChannelDef, frames: readonly number[]): boolean => {
-    const ti = readOnce(c.sampler.input), vals = readOnce(c.sampler.output), n = Math.min(ti.length, Math.floor(vals.length / 9)), rest = mdecompose(local[c.node]!).s;
-    const ref = [0, 1, 2].map((i) => { let r = Math.abs(rest[i]!); for (let k = 0; k < n; k++) r = Math.max(r, Math.abs(vals[k * 9 + 3 + i]!)); return r; });
-    for (let k = 0; k + 1 < n; k++) for (let i = 0; i < 3; i++) {
+  const swingSeen = new Map<string, "turn" | "key" | null>(), flipSeen = new Map<string, boolean>();
+  const lostSwing = (c: ChannelDef, frames: readonly number[]): "turn" | "key" | null => {
+    const interp = c.sampler.interp;
+    if (interp !== "CUBICSPLINE" && interp !== "LINEAR") return null;
+    const id = `${c.sampler.input} ${c.sampler.output} ${interp} ${c.node} ${frames[0]} ${frames.length} ${frames[frames.length - 1]}`, known = swingSeen.get(id);
+    if (known !== undefined) return known;
+    const cubic = interp === "CUBICSPLINE", stride = cubic ? 9 : 3, at = cubic ? 3 : 0;
+    const ti = readOnce(c.sampler.input), vals = readOnce(c.sampler.output), n = Math.min(ti.length, Math.floor(vals.length / stride)), rest = mdecompose(local[c.node]!).s;
+    const ref = [0, 1, 2].map((i) => { let r = Math.abs(rest[i]!); for (let k = 0; k < n; k++) r = Math.max(r, Math.abs(vals[k * stride + at + i]!)); return r; });
+    const off = (t: number, v: number, i: number): boolean => {
+      if (!(t > frames[0]! && t < frames[frames.length - 1]!)) return false;
+      let lo = 0, hi = frames.length - 1;
+      while (hi - lo > 1) { const m = (lo + hi) >> 1; if (frames[m]! <= t) lo = m; else hi = m; }
+      const a = sampleChannel(ti, vals, 3, interp, frames[lo]!, false)[i]!, b = sampleChannel(ti, vals, 3, interp, frames[hi]!, false)[i]!;
+      const span = frames[hi]! - frames[lo]!, line = span > 0 ? a + ((b - a) * (t - frames[lo]!)) / span : a;
+      return Math.abs(v - line) > LOST_SWING_OF_SIZE * ref[i]!;
+    };
+    let lost: "turn" | "key" | null = null;
+    scan: for (let k = 0; k < n; k++) for (let i = 0; i < 3; i++) {
+      if (!lost && off(ti[k]!, vals[k * stride + at + i]!, i)) lost = "key";
+      if (!cubic || k + 1 >= n) continue;
       const dt = ti[k + 1]! - ti[k]!;
       for (const x of cubicTurns(vals[k * 9 + 3 + i]!, dt * vals[k * 9 + 6 + i]!, vals[(k + 1) * 9 + 3 + i]!, dt * vals[(k + 1) * 9 + i]!)) {
-        const t = ti[k]! + x.f * dt;
-        if (!(t > frames[0]! && t < frames[frames.length - 1]!)) continue;
-        let lo = 0, hi = frames.length - 1;
-        while (hi - lo > 1) { const m = (lo + hi) >> 1; if (frames[m]! <= t) lo = m; else hi = m; }
-        const a = sampleChannel(ti, vals, 3, "CUBICSPLINE", frames[lo]!, false)[i]!, b = sampleChannel(ti, vals, 3, "CUBICSPLINE", frames[hi]!, false)[i]!;
-        const span = frames[hi]! - frames[lo]!, line = span > 0 ? a + ((b - a) * (t - frames[lo]!)) / span : a;
-        if (Math.abs(x.v - line) > LOST_SWING_OF_SIZE * ref[i]!) return true;
+        if (off(ti[k]! + x.f * dt, x.v, i)) { lost = "turn"; break scan; }
       }
     }
-    return false;
+    swingSeen.set(id, lost);
+    return lost;
   };
   const holdsRest = (c: ChannelDef): boolean => {
     const { vals, n, stride, at, same, flat } = keysOf(c);
@@ -1088,6 +1102,13 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
     // and so is a size on a joint below a node between joints that is itself stretched unevenly or mirrored (the
     // joint's axes would not be the ones its size is keyed on). Judged on the numbers as read, keys and tangents.
     const mirrored = skeleton ? sizing.find((c) => {
+      const id = `${c.sampler.input} ${c.sampler.output} ${c.sampler.interp}`, known = flipSeen.get(id);
+      if (known !== undefined) return known;
+      const flips = flipsSize(c);
+      flipSeen.set(id, flips);
+      return flips;
+    }) : undefined;
+    function flipsSize(c: ChannelDef): boolean {
       const { vals, n, stride, at } = keysOf(c);
       for (let k = 0; k < n; k++) for (let i = 0; i < 3; i++) if (!(vals[k * stride + at + i]! >= 0)) return true;
       // Between cubic keys, at the curve's exact lowest points: a dip below zero between two frames is never sampled.
@@ -1099,7 +1120,7 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
         }
       }
       return false;
-    }) : undefined;
+    };
     const skewed = skeleton && !mirrored ? sizing.find((c) => !evenly(foldedAbove(c.node))) : undefined;
     if (moved) {
       const nm = isObj(nodes[moved.node]) && typeof (nodes[moved.node] as J).name === "string" ? String((nodes[moved.node] as J).name).slice(0, 60) : `node ${moved.node}`;
@@ -1129,8 +1150,9 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
         // the final key, which a STEP channel would then never reach.
         const times = Array.from({ length: frames }, (_, k) => (k === frames - 1 ? end : Math.min(start + k / CLIP_FPS, end)));
         let overshoot = false;
-        // A cubic size curve whose swing falls between the stage's frames (see lostSwing).
-        const lost = sizing.some((c) => chans.includes(c) && c.sampler.interp === "CUBICSPLINE" && lostSwing(c, times));
+        // A size curve whose swing falls between the stage's frames (see lostSwing).
+        const swings = sizing.filter((c) => chans.includes(c)).map((c) => lostSwing(c, times));
+        const lost = swings.includes("turn"), shortKey = !lost && swings.includes("key");
         const joints: ClipJoint[] = jointIdx.map((j) => {
           const n = skinJoints[j]!, rj = poseJoints![j]!;
           // Fold the non-joint nodes between this joint and its parent joint into the sample (as rest calibration did).
@@ -1195,6 +1217,7 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
         else if (judged?.still) leftOut(`clip "${cd.id}" holds one pose and never moves`, "it holds one pose for its whole length, so it never changes the pose");
         else {
           budget -= frames * jointIdx.length;
+          if (shortKey) buf.notes.push(`clip "${cd.id}" changes the size of a joint for less than a frame, at a key between the stage's frames, by more than ${LOST_SWING_OF_SIZE * 100}%; the stage plays the frames either side, so that swing is not shown`);
           buf.sampled.push({ id: cd.id, fps: CLIP_FPS, frames, durationS, loops, joints });
           usable = true;
         }

@@ -137,7 +137,11 @@ Playing the model's own clips is a capability of its skeleton, separate from bei
   - "it changes the size of a joint between the stage's frames (a swing of more than 5% that no frame shows), which
     the stage cannot play truthfully": a CUBICSPLINE size curve whose turning point is further than 5% of the joint's
     size on that axis (its rest or largest key) from the line the stage draws between its two 24 fps samples. Such a
-    swing is refused, never dropped silently.
+    swing is refused, never dropped silently. A size KEY (LINEAR or CUBICSPLINE) that falls between two frames as far
+    off that line is a swing as short as the file's own key spacing: the clip is kept and its notes say so ("changes
+    the size of a joint for less than a frame, at a key between the stage's frames, ... so that swing is not shown").
+    A real 77-joint character keyed off the stage's frame grid has such a key (a 7% flick of one small joint); refusing its only
+    performance for that would be worse than playing it without the flick. Results are cached per sampler and frame grid.
   - "it changes the size of a joint under a node that is stretched unevenly": a node between joints scaled unevenly
     (or mirrored) above a sized joint would take the size off the joint's own axes, which a bone cannot key.
   - A clip "changes the size" of a joint when its scale leaves the rest size by more than 1e-4 of it anywhere on the
@@ -298,7 +302,11 @@ Playing the model's own clips is a capability of its skeleton, separate from bei
   stretched by the most every node above is ever scaled, plus any difference carried down from above) rather than
   adding where the point is with and without the floor, which would count a joint at full size most of the time twice
   over. Rest matrices (`joints.rest`) are written at full precision: rounded to nine decimals a joint at a tiny rest
-  scale loses its axes.
+  scale loses its axes. Every other matrix keeps places to 1e-9 and its turn-and-size part to ten digits of its own
+  largest entry, so a joint at the floor keeps its axes too while float noise on a zero still rounds away. A joint at
+  the floor must still stay within reach: a box standing on its joint (the joint at its foot) that shrinks to nothing
+  is refused for export ("a visible part on a joint scaled to almost nothing"), since the speck the floor leaves sits
+  0.0005 of the box's height off the point the stage draws.
 - Blender writes joint scales as half floats through OpenUSD's sparse value writer, which skips a frame whose sizes
   all differ little from the last one (measured with Blender 5.3: a held change under about 0.01 is dropped, a ramp of
   0.001 a frame is thinned to about every fifth frame; sizes came back 0.4% to 1.5% off). For a skeleton that changes size the script

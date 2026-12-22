@@ -108,6 +108,18 @@ describe("review 1: cubic size curves are judged on their exact turning points",
     expect(reason(swell)).toMatch(/between the stage's frames/);
   });
 
+  it("2a. keeps a linear size key that falls between two frames and says the stage does not show it; a clip keyed off the grid that frames follow says nothing", () => {
+    const lin = (name: string, times: number[], v: number[]): SkClip => ({ name, channels: [TURN, { node: "bulb", path: "scale", times, values: v.flatMap((x) => [x, x, x]) }] });
+    // Frames fall at 12/24 = 0.5 and 13/24 = 0.5417: the spike to 3 at 0.52 is between them.
+    const spike = inspect(lin("spike", [0, 0.51, 0.52, 0.53, 1], [1, 1, 3, 1, 1]));
+    expect(spike.profile.clipIds).toContain("spike");
+    expect(spike.report.notes.join(" | ")).toMatch(/clip "spike" changes the size of a joint for less than a frame, at a key between the stage's frames/);
+    // A steady grow keyed at 30 frames a second: every key lies on the line the frames draw.
+    const grow = inspect(lin("grow30", Array.from({ length: 31 }, (_, k) => k / 30), Array.from({ length: 31 }, (_, k) => 1 + k / 30)));
+    expect(grow.profile.clipIds).toContain("grow30");
+    expect(grow.report.notes.join(" | ")).not.toMatch(/less than a frame/);
+  });
+
   it("2b. a size channel that only drifts within the noise does not lengthen the clip", () => {
     const LOOP: SkClip["channels"][number] = { node: "side", path: "rotation", times: [0, 0.5, 1], values: [...I, ...qaxis([0, 0, 1], Math.PI / 4), ...I] };
     const drift: SkClip = { name: "drift", channels: [LOOP, cubic([0, 2], [{ in: [0, 0, 0], v: [1, 1, 1], out: [0.00025, 0.00025, 0.00025] }, { in: [0.00025, 0.00025, 0.00025], v: [1, 1, 1], out: [0, 0, 0] }])] };
@@ -159,6 +171,12 @@ describe("review 1: read-back and the shapes it expects", () => {
     // The lone box at size zero (its joint at its middle, so the speck the floor leaves is within reach): a shape at its
     // joint, not a refusal.
     expect(posedBounds(one, [[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]], MIN_JOINT_SCALE, {}, undefined, [[MIN_JOINT_SCALE, 0, 0, 0, 0, MIN_JOINT_SCALE, 0, 0, 0, 0, MIN_JOINT_SCALE, 0, 0, 0, 0, 1]])).not.toBeNull();
+    // The same box standing on its joint (the joint at its foot): its shape at size zero is still worked out, but the
+    // floor's speck sits a measurable way off the point the stage draws, so the package is refused with a plain reason.
+    const foot = makeSkeletonGlb([{ name: "solo", parent: null, pos: [0, 0, 0] }], [box("solo", [-0.05, 0, -0.05], [0.05, 0.4, 0.05])], [SOLO], [0.6, 0.6, 0.6]);
+    expect(posedBounds(foot, [[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]], MIN_JOINT_SCALE, {}, undefined, [[MIN_JOINT_SCALE, 0, 0, 0, 0, MIN_JOINT_SCALE, 0, 0, 0, 0, MIN_JOINT_SCALE, 0, 0, 0, 0, 1]])).not.toBeNull();
+    const u = staged(foot, "solo", 1);
+    expect(failure(planExport(u.input, u.bytes))).toMatchInlineSnapshot(`"a has a visible part on a joint scaled to almost nothing, and an AR file cannot carry that joint's motion. Apply the joint's scale in the model and check it again before exporting."`);
   });
 
   it("4. expects the same move from a lamp whose armature is in centimetres, or scaled 100, as from the plain lamp", () => {
