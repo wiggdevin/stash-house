@@ -46,7 +46,15 @@ const execTool = (bin: string, args: string[], signal?: AbortSignal) => new Prom
 });
 const rmDir = (dir: string) => rm(dir, { recursive: true, force: true }).catch(() => undefined);
 
-export async function downscale(file: string, signal?: AbortSignal, size: { side?: number; maxBytes?: number } = {}): Promise<Uint8Array> {
+/** No converter could re-encode the image (only thrown when `reencode` forbids passing the original through). */
+export const NO_CONVERTER = "no image converter is available";
+
+/**
+ * A JPEG at most `side` px and `maxBytes`, made by sips or ffmpeg. Without either, a small enough jpeg/png is passed
+ * through as-is, unless `reencode` is set (outside assistants): then it throws 422 NO_CONVERTER, so an original file
+ * (with whatever metadata it carries) never leaves the server.
+ */
+export async function downscale(file: string, signal?: AbortSignal, size: { side?: number; maxBytes?: number; reencode?: boolean } = {}): Promise<Uint8Array> {
   const side = size.side ?? VIEW_MAX_SIDE, maxBytes = size.maxBytes ?? VIEW_MAX_BYTES;
   const fileStat = await stat(file);
   if (fileStat.size > VIEW_MAX_INPUT_BYTES) throw new AgentHttpError(413, "the image file is too large to view");
@@ -73,6 +81,7 @@ export async function downscale(file: string, signal?: AbortSignal, size: { side
         if (signal?.aborted || (e instanceof AgentHttpError && e.status === 413)) throw e;
       }
     }
+    if (size.reencode) throw new AgentHttpError(422, NO_CONVERTER);
     if (fileStat.size <= maxBytes) {
       const raw = new Uint8Array(await readFile(file));
       const info = inspectImage(raw);
@@ -135,8 +144,9 @@ export async function itemPreview(item: StashItem, store: Store, size: { side: n
   }
   if (!file) return { skip: "this item has no local image to preview" };
   let img: Uint8Array;
-  try { img = await downscale(file, signal, size); } catch (e) {
+  try { img = await downscale(file, signal, { side: size.side, maxBytes: size.maxBytes, reencode: true }); } catch (e) {
     if (signal?.aborted) throw e;
+    if (e instanceof AgentHttpError && e.message === NO_CONVERTER) return { skip: "this server has no image converter, so it cannot make a safe preview" };
     return { skip: e instanceof AgentHttpError && e.status === 413 ? "the image is too large to preview" : "the image could not be previewed" };
   }
   const info = inspectImage(img);
