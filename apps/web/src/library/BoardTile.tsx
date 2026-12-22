@@ -2,7 +2,7 @@
 import { ListFilter } from "lucide-react";
 import { useState } from "react";
 import Link from "@/lib/auth/scoped-link";
-import { ScopedImg } from "@/lib/auth/scoped-tags";
+import { PreviewImg } from "@/lib/preview-img";
 import { compactCount } from "./format";
 import type { BoardCard } from "./types";
 
@@ -12,7 +12,7 @@ export function BoardTile({ board }: { board: BoardCard }) {
     <Link href={`/b/${encodeURIComponent(board.id)}`} data-testid="board-tile" data-board-id={board.id} aria-label={`${board.title}, ${board.itemCount} ${board.itemCount === 1 ? "item" : "items"}`} className="group block">
       <span className="block aspect-[4/3] overflow-hidden rounded-grid bg-placeholder">
         {board.coverUrl && board.coverUrl !== failedCover && (
-          <ScopedImg src={board.coverUrl} ref={(img) => { if (img?.complete && !img.naturalWidth) setFailedCover(board.coverUrl); }} onError={() => setFailedCover(board.coverUrl)} alt="" loading="lazy" className="size-full object-cover transition-transform duration-over-long ease-out group-hover:scale-[1.02]" />
+          <PreviewImg src={board.coverUrl} sizes="(min-width: 1280px) 17vw, (min-width: 1024px) 20vw, (min-width: 640px) 33vw, 50vw" fallbackWidth={320} onFail={() => setFailedCover(board.coverUrl)} alt="" loading="lazy" decoding="async" className="size-full object-cover transition-transform duration-over-long ease-out group-hover:scale-[1.02]" />
         )}
       </span>
       <span className="mt-2 flex items-baseline justify-between gap-2">

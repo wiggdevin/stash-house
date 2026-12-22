@@ -3,6 +3,7 @@ import { PICKED_REFS_MAX } from "@stash/schema";
 import { Expand } from "lucide-react";
 import { useContext, useLayoutEffect, useRef, useState } from "react";
 import { ScopedImg } from "@/lib/auth/scoped-tags";
+import { PreviewImg } from "@/lib/preview-img";
 import { Panel, pill, primary } from "@/library/Panel";
 import { Collection } from "./collection";
 import { coverSrc, type ResultCardItem } from "./ResultCard";
@@ -36,7 +37,7 @@ export function Gallery({ items, open }: { items: readonly ResultCardItem[]; ope
       <div className="grid grid-cols-4 gap-2 sm:grid-cols-5">{items.map((entry, i) => {
         const src = coverSrc(entry.cover);
         return <button key={entry.itemId} className="aspect-square overflow-hidden rounded-grid bg-gray-900 aria-pressed:ring-2 aria-pressed:ring-white" aria-label={entry.title || `Picture ${i+1}`} aria-pressed={i === index} onClick={() => set(i)}>
-          {src ? <ScopedImg src={src} alt="" className="size-full object-cover" /> : i+1}
+          {src ? <PreviewImg src={src} sizes="96px" fallbackWidth={160} alt="" loading="lazy" decoding="async" className="size-full object-cover" /> : i+1}
         </button>;
       })}</div>
     </Panel>}

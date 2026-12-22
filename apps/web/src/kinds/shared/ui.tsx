@@ -1,9 +1,10 @@
 "use client";
 import { ScopedAnchor, ScopedImg, ScopedVideo } from "@/lib/auth/scoped-tags";
+import { PreviewImg } from "@/lib/preview-img";
 import { useEffect, useId, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { CANVAS_SPEC, mediaUrl, type Asset, type CanvasItemNode, type Chapter, type ItemKind, type ItemSummary, type MediaRef, type SizedMedia, type Swatch, type Typeface } from "@stash/schema";
+import { CANVAS_SPEC, mediaPreviewUrl, mediaUrl, type Asset, type CanvasItemNode, type Chapter, type ItemKind, type ItemSummary, type MediaRef, type SizedMedia, type Swatch, type Typeface } from "@stash/schema";
 import type { SheetProps } from "@/contracts";
 import { cn } from "@/lib/cn";
 import { PartsList, partNamer } from "./assets";
@@ -200,7 +201,7 @@ export function PageViewer({ pages, index, onPage, testIdPrefix, title, tall = f
             return (
               <li key={`${pg.label}-${n}`} className="shrink-0">
                 <button type="button" data-testid={`${testIdPrefix}-thumb-${n}`} aria-label={`Show page ${n + 1}: ${pg.label}`} aria-current={n === i ? "page" : undefined} onClick={() => onPage(n)} className={cn("block h-16 w-24 overflow-hidden rounded-sm border", n === i ? "border-white" : "border-transparent opacity-70 hover:opacity-100")}>
-                  {t && <ScopedImg src={t} alt="" loading="lazy" className="h-full w-full object-cover object-top" />}
+                  {t && <PreviewImg src={t} intrinsicWidth={pg.media.width} sizes="96px" fallbackWidth={320} alt="" loading="lazy" className="h-full w-full object-cover object-top" />}
                 </button>
               </li>
             );
@@ -251,9 +252,9 @@ export function PosterTile({ summary, inView, chip, playable = "video", children
   return (
     <div className="relative h-full w-full overflow-hidden" style={{ aspectRatio: ratioOf(cover?.width, cover?.height) }}>
       {coverSrc && coverSrc !== failedCover ? (
-        <ScopedImg data-testid="card-poster" src={coverSrc} ref={(img) => { if (img?.complete && !img.naturalWidth) setFailedCover(coverSrc); }} onError={() => setFailedCover(coverSrc)} alt={summary.title} loading="lazy" decoding="async" className="absolute inset-0 block h-full w-full animate-image-entrance object-cover" />
+        <PreviewImg data-testid="card-poster" src={coverSrc} intrinsicWidth={cover?.width} sizes="(max-width: 640px) 50vw, 320px" onFail={() => setFailedCover(coverSrc)} alt={summary.title} loading="lazy" decoding="async" className="absolute inset-0 block h-full w-full animate-image-entrance object-cover" />
       ) : <div className="absolute inset-0 grid place-items-center bg-gray-900 p-4 text-center text-sm text-muted-foreground [overflow-wrap:anywhere]">{summary.title}</div>}
-      {play && playable === "video" && <ScopedVideo data-testid="card-player" src={play} poster={coverSrc === failedCover ? undefined : coverSrc ?? undefined} autoPlay muted loop playsInline preload="metadata" aria-label={`${summary.title} preview`} className="absolute inset-0 h-full w-full object-cover" />}
+      {play && playable === "video" && <ScopedVideo data-testid="card-player" src={play} poster={coverSrc === failedCover || !coverSrc ? undefined : mediaPreviewUrl(coverSrc, 640)} autoPlay muted loop playsInline preload="metadata" aria-label={`${summary.title} preview`} className="absolute inset-0 h-full w-full object-cover" />}
       {play && playable === "image" && <ScopedImg key={play} data-testid="card-player" src={play} onError={(e) => { e.currentTarget.hidden = true; }} alt="" aria-hidden className="absolute inset-0 h-full w-full object-cover" />}
       {children}
       {chip && <TileChip label={chip} raised={Boolean(children)} />}

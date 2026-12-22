@@ -7,6 +7,7 @@ import { Check, Ellipsis } from "lucide-react";
 import { FavoriteButton } from "@/favorites/FavoriteButton";
 import { KIND_RENDERERS } from "@/kinds/registry";
 import { cn } from "@/lib/cn";
+import { PreviewWidthContext } from "@/lib/preview-img";
 import { PickButtons } from "./boards/Smart";
 import { BoardSelectionContext } from "./boards/board-saves";
 import { DEFAULT_ASPECT, layoutMasonry, tileSize, visibleIds, type MasonryLayout } from "./masonry";
@@ -99,7 +100,7 @@ const Tile = memo(function Tile({ summary, rect, size, inView, selecting, select
   return (
     <div role="listitem" data-testid="grid-tile" data-item-id={summary.id} data-size={size} className="group absolute" style={{ transform: `translate(${rect.x}px, ${rect.y}px)`, width: rect.width, height: rect.height }}>
       <Link href={`/i/${encodeURIComponent(summary.id)}`} scroll={false} onClick={onClick} role={board && selecting ? "button" : undefined} onKeyDown={board && selecting ? (e) => { if (e.key === " ") { e.preventDefault(); if (!e.repeat) board.choose(summary); } } : undefined} aria-label={board && selecting && entries?.length ? `${summary.title || summary.id}, ${shared ? `${picked} of ${entries.length} saves selected` : entries[0]?.part || "whole item"}` : summary.title || summary.id} aria-pressed={selecting ? (mixed ? "mixed" : selected) : undefined} data-testid="grid-tile-link" className={cn("block h-full w-full overflow-hidden rounded-grid bg-placeholder outline-none focus-visible:ring-2 focus-visible:ring-ring", selected && "ring-2 ring-brand")}>
-        <div className="h-full w-full [&>*]:h-full [&>*]:w-full"><Card summary={summary} size={size} inView={inView} /></div>
+        <div className="h-full w-full [&>*]:h-full [&>*]:w-full"><PreviewWidthContext.Provider value={rect.width}><Card summary={summary} size={size} inView={inView} /></PreviewWidthContext.Provider></div>
       </Link>
       {board && selecting && (selected || shared) && (
         <span aria-hidden className={cn("pointer-events-none absolute top-1 left-1 flex h-5 min-w-5 items-center justify-center gap-0.5 rounded-full px-1 text-xs font-medium text-white", selected ? "bg-brand" : "bg-gray-950")}>
