@@ -6,6 +6,7 @@
 import { createHash } from "node:crypto";
 import { readdirSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ListItemsQuerySchema } from "@stash/schema";
 import { fixtureScope } from "../fixture-store";
 import { solidPng } from "../ephemeral/images";
 import { tempStore } from "../agent/server/helpers";
@@ -37,6 +38,8 @@ const [aMe, aBoards, aPreviews, aQueries, aSearch, aSaves, aItem, aStart, aPoll,
 const base = "http://127.0.0.1:5590";
 // Reading library rows needs the reference library: those checks run on the Studio, not in public CI.
 const LIB = process.env.STASH_CI_NO_LIBRARY !== "1";
+/** True once the library search knows the colour and image filters (the integration branch adds them). */
+const SEARCH_INTEGRATED = ["nearColor", "imageQueryId"].every((k) => Object.hasOwn((ListItemsQuerySchema as unknown as { shape?: object }).shape ?? {}, k));
 const OLD_READ = ["library:read", "boards:read"], OLD_SAVE = [...OLD_READ, "saves:create"];
 const store = () => getStore(fixtureScope());
 const token = (scopes: string[]) => createCredential(store(), { kind: "assistant", name: "Test client", scopes });
@@ -190,12 +193,25 @@ describe("search by colour and by image", () => {
     const t = token(OLD_READ).token, q = (qs: string) => aSearch.GET(cli(`/api/assistant/search?${qs}`, t));
     for (const qs of ["nearColor=blue", "nearColor=%23abc", "imageQueryId=ia_" + "a".repeat(48), `nearColor=%23aabbcc&imageQueryId=iq_${"a".repeat(48)}`])
       expect((await q(qs)).status, qs).toBe(400);
-    for (const qs of ["nearColor=%233A6EA5", `imageQueryId=iq_${"a".repeat(48)}`]) {
+    // Before integration the filters refuse, exactly; they never answer unfiltered rows. After integration the ranked
+    // checks live in "ranked colour and image results" below.
+    if (!SEARCH_INTEGRATED) for (const qs of ["nearColor=%233A6EA5", `imageQueryId=iq_${"a".repeat(48)}`]) {
       const r = await q(qs);
-      // Either the search knows the filter (after integration) or it refuses; it never answers unfiltered rows.
-      if (r.status !== 200) expect([r.status, (await r.json()).error]).toEqual([503, expect.stringMatching(/not available on this server yet/)]);
+      expect([r.status, (await r.json()).error], qs).toEqual([503, expect.stringMatching(/search is not available on this server yet/)]);
     }
     if (LIB) expect((await q("q=poster")).status).toBe(200);
+  });
+
+  /**
+   * RANKED RESULTS: complete after search integration. Colour and image search arrive with the integration branch;
+   * until then the route answers 503 (checked above) and these stay unrun. Once ListItemsQuerySchema knows nearColor and
+   * imageQueryId, the guard below fails until the real assertions replace it: closest first, filtered rows only, the
+   * caller's workspace only, a foreign or expired imageQueryId answering 410 with the one expired body.
+   */
+  describe.runIf(SEARCH_INTEGRATED)("ranked colour and image results (complete after search integration)", () => {
+    it.todo("search_by_color: the item whose colours are closest to nearColor ranks first; no row without a close colour");
+    it.todo("search_by_image: a query image ranks its own near-duplicate first; a foreign or expired imageQueryId gets 410");
+    it("is completed", () => { throw new Error("search is integrated: write the ranked-result assertions here and remove this guard"); });
   });
 
   it("refuses a malformed ids lookup before reading anything", async () => {
