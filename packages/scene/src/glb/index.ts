@@ -422,12 +422,13 @@ function profile(bytes: Uint8Array, lim: GlbLimits): { profile: AssetProfile; re
         }
         sets.set(setKey, set);
       }
+      // Bounded before the indices are read: repeated or collapsed triangles cost work even though they draw nothing.
+      indexWork += indexCount;
+      if (indexWork > lim.maxTriangles * 3) refuse(`the GLB draws more than ${lim.maxTriangles * 3} points, more than ${lim.maxTriangles} triangles allow`);
       const { pos, J0, W0, seen } = set;
       const ix = ia === null ? null : read(ia);
       triangles += keptTriangles(mode, indexCount, ix);
       if (triangles > lim.maxTriangles) refuse(`the GLB has more than ${lim.maxTriangles} triangles`);
-      indexWork += indexCount;
-      if (indexWork > lim.maxTriangles * 3) refuse(`the GLB draws more than ${lim.maxTriangles * 3} points`);
       for (let i = 0; i < indexCount; i++) {
         const k = ix ? ix[i]! : i;
         if (k >= acc.count) refuse("a mesh index points past its vertices");
