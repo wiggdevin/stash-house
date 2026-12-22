@@ -60,6 +60,28 @@ describe("item-insights schema", () => {
   });
 });
 
+describe("item-insights at open", () => {
+  it("refuses a partially migrated database before anything is served; none and full open", () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "insights-partial-")));
+    vi.stubEnv("STASH_STORE_MEDIA", join(dir, "store"));
+    try {
+      const path = join(dir, "stash.db");
+      openIdentityStore(path).db.close();
+      const raw = new DatabaseSync(path);
+      raw.exec("DROP TABLE smart_board_picks");
+      expect(itemInsightsState(raw)).toBe("partial");
+      raw.close();
+      expect(() => openIdentityStore(path)).toThrow(/partially migrated stash\.db/);
+      const fix = new DatabaseSync(path);
+      fix.exec("DROP TRIGGER items_insights_cleanup; DROP TABLE item_insights; DROP TABLE item_field_marks; DROP TABLE item_insights_revision; DROP TABLE smart_boards; DROP TABLE inbox_dismissals; DROP TABLE board_deletions;");
+      fix.prepare("DELETE FROM schema_migrations WHERE version=?").run(ITEM_INSIGHTS_VERSION);
+      expect(itemInsightsState(fix)).toBe("none");
+      fix.close();
+      openIdentityStore(path).db.close(); // a release-before-insights database still opens
+    } finally { vi.unstubAllEnvs(); rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
 describe("item-insights rows", () => {
   it("lease: one claimer, heartbeat, fenced publish, reset on new media, release", () => {
     const s = fixtureStore(), ws = s.scope.workspaceId;
