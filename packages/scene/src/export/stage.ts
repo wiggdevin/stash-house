@@ -3,7 +3,7 @@
 // go through an isolated worker (no network, and limits on files, CPU, memory, disk and time); exportStage refuses
 // to run unless the caller says the assets are trusted.
 import { z } from "zod";
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -99,7 +99,8 @@ export async function withJob<T>(fn: (dir: string) => Promise<T>, keep?: (dir: s
   } finally {
     if (keep) keep(dir);
     else {
-      await chmod(user, 0o700).catch(() => undefined);
+      // Only our own folder is made writable again: chmod would follow a link a tool had put in its place.
+      if ((await lstat(user).catch(() => null))?.isDirectory()) await chmod(user, 0o700).catch(() => undefined);
       await rm(dir, { recursive: true, force: true });
     }
   }

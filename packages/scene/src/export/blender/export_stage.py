@@ -11,7 +11,7 @@ import bpy
 from mathutils import Matrix, Quaternion, Vector
 
 # Equal to MAX_DATA_BYTES in plan.ts, which refuses a larger file first with a plain reason.
-MAX_DATA_BYTES = 64 * 1024 * 1024
+MAX_DATA_BYTES = 96 * 1024 * 1024
 
 
 def fail(msg):

@@ -42,6 +42,20 @@ describe("motion that cannot fit the data file is refused before it is built (3a
     expect(p.plan.dataJson.length).toBeLessThan(MAX_DATA_BYTES);
   }, 60_000);
 
+  it("fits any motion the joint-frame limit lets through: a moving joint takes at most 175 bytes a frame", () => {
+    // The longest a joint's matrix can be written: nine rotation numbers and three offsets at nine decimals.
+    const worst = JSON.stringify([...Array.from({ length: 3 }, () => [-0.123456789, -0.123456789, -0.123456789, -12.123456789]).flat(), 0, 0, 0, 1]).length + 1;
+    expect(worst).toBeLessThanOrEqual(175);
+    expect(MAX_JOINT_FRAMES * 175).toBeLessThan(MAX_DATA_BYTES);
+  });
+
+  it("keeps its own limits when an option is not a number", () => {
+    const c = castScene(1, 23, 2);
+    expect(planExport(c.input, { [c.digest]: c.bytes }, { maxModelBytes: -1 }).ok).toBe(false);
+    expect(planExport(c.input, { [c.digest]: c.bytes }, { maxDataBytes: -1 }).ok).toBe(false);
+    expect(planExport(c.input, { [c.digest]: c.bytes }, { maxModelBytes: Number.NaN, maxDataBytes: Number.NaN }).ok).toBe(true);
+  });
+
   it("measures the data file against the script's own limit, which is the same number", () => {
     const py = readFileSync(new URL("../src/export/blender/export_stage.py", import.meta.url), "utf8");
     const m = /^MAX_DATA_BYTES = (\d+) \* (\d+) \* (\d+)$/m.exec(py);

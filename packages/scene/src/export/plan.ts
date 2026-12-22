@@ -21,11 +21,11 @@ export const MIN_JOINT_SCALE = 5e-4;
 export const FLOOR_REACH_OF_HEIGHT = 5e-4;
 
 /** Largest data file the Blender script reads (MAX_DATA_BYTES in export_stage.py; a test keeps the two equal). */
-export const MAX_DATA_BYTES = 64 * 1024 * 1024;
+export const MAX_DATA_BYTES = 96 * 1024 * 1024;
 /**
  * Most joint-frames (one figure joint at one frame) one export carries, checked before any motion is built. A moving
- * joint takes about 115 bytes a frame in the data file, so this keeps it under MAX_DATA_BYTES (five figures of 70
- * joints for 60 s is 504,350); the data file's exact size is checked as well.
+ * joint takes at most about 170 bytes a frame in the data file, so motion within this fits MAX_DATA_BYTES (five figures
+ * of 70 joints for 60 s is 504,350); the data file's exact size is checked as well.
  */
 export const MAX_JOINT_FRAMES = 520_000;
 /** Most bytes of model files one export writes (each member gets its own renamed copy). */
@@ -116,7 +116,9 @@ export function planExport(input: Snapshot, assets: Readonly<Record<string, Uint
     const joints = jointFrames / frameCount;
     return { ok: false, reason: "error", message: `The stage has too much motion for one AR file: ${joints} figure joints over ${frameCount} frames is more than the ${MAX_JOINT_FRAMES} joint-frames a package can carry. Shorten the show to at most ${Math.max(1, Math.floor((MAX_JOINT_FRAMES / joints - 1) / 24))} s, or use fewer figures or figures with fewer joints.` };
   }
-  const maxModelBytes = Math.min(opts.maxModelBytes ?? MAX_MODEL_BYTES, MAX_MODEL_BYTES), maxDataBytes = Math.min(opts.maxDataBytes ?? MAX_DATA_BYTES, MAX_DATA_BYTES);
+  // Options only lower a limit; one that is not a number leaves it as it is.
+  const lowered = (v: number | undefined, max: number) => (typeof v === "number" && v < max ? v : max);
+  const maxModelBytes = lowered(opts.maxModelBytes, MAX_MODEL_BYTES), maxDataBytes = lowered(opts.maxDataBytes, MAX_DATA_BYTES);
   // Every clip move in a shot that plays must have samples that drive the member's skeleton. The evaluator keeps the
   // rest pose when they are missing (a preview can show that); a package would freeze the figure silently, so it stops.
   for (const tb of timelineOf(input).beats) {

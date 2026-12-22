@@ -155,7 +155,7 @@ Code is the source (`packages/scene/src`); this note holds the rules that code m
   stage whose figure joints times frames exceed 520,000 joint-frames (five figures of 70 joints for 60 s fit; the
   sentence gives the longest show that would). While the export copies are written: models over 256 MB in total,
   counted on the copies Blender reads (one per figure), so member order does not matter. After the motion is built
-  and written as text: motion data over 64 MB (`MAX_DATA_BYTES`, the same number `export_stage.py` enforces). Options may lower these limits, never raise them.
+  and written as text: motion data over 96 MB (`MAX_DATA_BYTES`, the same number `export_stage.py` enforces). Options may lower these limits, never raise them.
   The hash, the inspection and the scale floor run once per file however many members share it.
 - The rewrite Blender reads keeps only listed extensions (texture transform, mesh quantization and the PBR material
   extensions) and drops every `extras`. Lights (`KHR_lights_punctual`) and material variants are no longer carried

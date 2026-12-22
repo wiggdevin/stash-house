@@ -8,6 +8,7 @@ import { ASSET_CAPS, checkMotion, checkProfile } from "../src/assets.ts";
 import { LIMITS, parseScene } from "../src/schema.ts";
 import { DEFAULT_GLB_LIMITS, inspectGlb, rewriteForExport } from "../src/glb/index.ts";
 import { editGlbJson, makePropGlb } from "./fixtures/glb-writer.ts";
+import { clipFigure } from "./fixtures/clip.ts";
 import { cardJson, exportStage, MAX_PACKAGE_BYTES, planExport, readBackUsdz, readbackQuery, resolveTools, type ReadbackQuery } from "../src/export/index.ts";
 import { cleanScene } from "./fixtures/clean.ts";
 import { fakeTools } from "./fixtures/fake-blender.ts";
@@ -20,6 +21,7 @@ const base = cleanScene();
 const bytes = Object.fromEntries(Object.values(base.assets).map((a) => [a.profile.digest, a.bytes]));
 const plan = (() => { const p = planExport(base.input, bytes); if (!p.ok) throw new Error(p.message); return p.plan; })();
 const query = readbackQuery(plan);
+const d0 = base.assets.ava.profile.digest;
 const run = (bin: string, extra: Record<string, unknown> = {}) =>
   exportStage(base.input, bytes, { assetsTrusted: true, blenderPath: bin, usdcheckerPath: fakeChecker(0), timeoutMs: 20_000, ...extra });
 
@@ -200,7 +202,37 @@ describe("stored data is bounded before it is checked (11)", () => {
   });
 });
 
+describe("motion is bounded across its clips (11)", () => {
+  it("refuses clips that together hold more joint samples than intake keeps, though each fits alone", () => {
+    const p = checkProfile(d0, base.assets.ava.profile);
+    if (!p.ok) throw new Error("profile");
+    const clip = (id: string, frames: number, joints: number) => ({ id, fps: 24, frames, durationS: (frames - 1) / 24, loops: false, joints: Array.from({ length: joints }, (_, i) => ({ joint: `j${i}` })) });
+    const half = ASSET_CAPS.clipSamples / 20;
+    expect(checkMotion(d0, { digest: d0, clips: [clip("a", half, 10), clip("b", half, 10)] }, p.value).ok).toBe(true);
+    const over = checkMotion(d0, { digest: d0, clips: [clip("a", half, 10), clip("b", half + 1, 10)] }, p.value);
+    expect(!over.ok && over.errors.join(" ")).toMatch(/joint samples, over the 150000 limit/);
+  });
+});
+
 describe("the GLB reader's work is bounded (5)", () => {
+  it("reads an output once however many channels on parts that are not joints share it", () => {
+    // Forty thousand channels holding one still node at rest through one output of 100,000 keys: read per channel,
+    // this is four thousand million keys.
+    const at = (rest: number[]) => editGlbJson(clipFigure().bytes, (j: any) => {
+      j.nodes.push({ name: "Still", translation: rest });
+      j.scenes[0].nodes.push(j.nodes.length - 1);
+      j.accessors.push({ componentType: 5126, type: "SCALAR", count: 100_000 }, { componentType: 5126, type: "VEC3", count: 100_000 });
+      const a = j.animations[0], n = a.samplers.push({ input: j.accessors.length - 2, output: j.accessors.length - 1 }) - 1;
+      for (let i = 0; i < 40_000; i++) a.channels.push({ sampler: n, target: { node: j.nodes.length - 1, path: "translation" } });
+    });
+    const started = performance.now();
+    const r = inspectGlb(at([0, 0, 0]));
+    expect(performance.now() - started).toBeLessThan(5000);
+    expect(r.ok && r.report.clips.find((c) => c.id === "raise")?.usable).toBe(true);
+    const moved = inspectGlb(at([0, 0.5, 0]));
+    expect(moved.ok && moved.report.clips.find((c) => c.id === "raise")?.usable).toBe(false);
+  }, 20_000);
+
   const prop = makePropGlb([0.1, 0.4, 0.05], [0.9, 0.7, 0.1], false);
   /** Two key times and values with no buffer view: legal, read as zeros. */
   const withTimes = (j: any) => {

@@ -101,7 +101,11 @@ const Clip = z.object({
   loops: z.boolean(),
   joints: z.array(ClipJoint).max(MAX_JOINTS),
 }).strict();
-const Motion = z.object({ digest: z.string(), clips: z.array(Clip).max(ASSET_CAPS.clips) }).strict();
+const Motion = z.object({ digest: z.string(), clips: z.array(Clip).max(ASSET_CAPS.clips) }).strict().superRefine((m, ctx) => {
+  // The same sum intake keeps under its budget: every clip's frames times the joints it moves.
+  const total = m.clips.reduce((n, c) => n + c.frames * c.joints.length, 0);
+  if (total > ASSET_CAPS.clipSamples) ctx.addIssue({ code: "custom", path: ["clips"], message: `the clips hold ${total} joint samples, over the ${ASSET_CAPS.clipSamples} limit` });
+});
 
 const issues = (at: string, e: z.ZodError) => e.issues.slice(0, 6).map((i) => `${at}: ${i.path.length ? `${i.path.map(String).join(".")}: ` : ""}${i.message}`);
 

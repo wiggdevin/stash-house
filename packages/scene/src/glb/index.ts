@@ -831,17 +831,37 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
   if (clipDefs.length && !ready) notes.push("clips play only on figures that are ready to animate");
   if (clipDefs.length && ready && !uniqueNames) notes.push("two joints share a name, so the clips cannot be matched to joints");
   const restGlobals = ready ? globals(ready.joints) : [];
-  /** Every key of a channel equals the node's rest value (tangents of cubic keys must be zero). */
-  const holdsRest = (c: ChannelDef): boolean => {
-    const rest = mdecompose(local[c.node]!), vals = readOnce(c.sampler.output), dims = c.path === "rotation" ? 4 : 3;
-    const cubic = c.sampler.interp === "CUBICSPLINE", stride = (cubic ? 3 : 1) * dims;
+  /** What an output's keys say about standing still: its first key, how far any key is from it, and cubic tangents. */
+  type Still = { first: readonly number[] | null; spread: number; flat: boolean };
+  const stills = new Map<string, Still>();
+  const apart = (path: ChannelDef["path"], a: readonly number[], b: readonly number[]) =>
+    path === "rotation" ? qangle(a as unknown as Quat, b as unknown as Quat) : Math.hypot(a[0]! - b[0]!, a[1]! - b[1]!, a[2]! - b[2]!);
+  /** Read each output once per way of reading it, however many channels share it. */
+  const stillOf = (c: ChannelDef): Still => {
+    const cubic = c.sampler.interp === "CUBICSPLINE", key = `${c.sampler.output} ${c.path === "rotation"} ${cubic}`;
+    const known = stills.get(key);
+    if (known) return known;
+    const vals = readOnce(c.sampler.output), dims = c.path === "rotation" ? 4 : 3, stride = (cubic ? 3 : 1) * dims, at = cubic ? dims : 0;
+    const s: Still = { first: vals.length >= stride ? Array.from(vals.subarray(at, at + dims)) : null, spread: 0, flat: true };
     for (let o = 0; o + stride <= vals.length; o += stride) {
-      const v = Array.from(vals.subarray(o + (cubic ? dims : 0), o + (cubic ? dims : 0) + dims));
-      if (cubic && [...vals.subarray(o, o + dims), ...vals.subarray(o + 2 * dims, o + 3 * dims)].some((x) => Math.abs(x) > 1e-9)) return false;
-      const off = (a: readonly number[]) => Math.hypot(v[0]! - a[0]!, v[1]! - a[1]!, v[2]! - a[2]!) > 1e-6 * Math.max(1, Math.hypot(a[0]!, a[1]!, a[2]!));
-      if (c.path === "rotation" ? qangle(qnorm(v as unknown as Quat), rest.q) > 1e-6 : off(c.path === "translation" ? rest.t : rest.s)) return false;
+      if (cubic) for (let k = 0; k < dims; k++) if (Math.abs(vals[o + k]!) > 1e-9 || Math.abs(vals[o + 2 * dims + k]!) > 1e-9) s.flat = false;
+      if (!s.flat) break;
+      s.spread = Math.max(s.spread, apart(c.path, [vals[o + at]!, vals[o + at + 1]!, vals[o + at + 2]!, vals[o + at + 3] ?? 0], s.first!));
     }
-    return true;
+    stills.set(key, s);
+    return s;
+  };
+  /**
+   * Every key of a channel is the node's rest value (tangents of cubic keys must be zero). The first key is held to the
+   * tolerance and the rest to twice it from the first, which passes every channel whose keys are all within it.
+   */
+  const holdsRest = (c: ChannelDef): boolean => {
+    const still = stillOf(c);
+    if (!still.first) return true;
+    if (!still.flat) return false;
+    const d = mdecompose(local[c.node]!), rest: readonly number[] = c.path === "rotation" ? d.q : c.path === "translation" ? d.t : d.s;
+    const near = c.path === "rotation" ? 1e-6 : 1e-6 * Math.max(1, Math.hypot(rest[0]!, rest[1]!, rest[2]!));
+    return apart(c.path, still.first, rest) <= near && still.spread <= 2 * near;
   };
   for (const cd of clipDefs) {
     let usable = false, durationS = 0;
