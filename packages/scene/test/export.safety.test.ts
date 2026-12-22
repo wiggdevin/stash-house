@@ -106,6 +106,14 @@ describe("export results (D5)", () => {
     expect(r).toMatchObject({ status: "incomplete", omitted: [{ id: "tree" }] });
   });
 
+  it("says incomplete for a picture too, which is not in the 3D package yet", async () => {
+    const s = structuredClone(base.scene) as any;
+    s.members.poster = { name: "the poster", role: "set", source: { kind: "picture", asset: { itemId: "item-poster", digest: base.assets.cake.profile.digest } }, heightM: 0.05, initial: pose([0.08, 0, -0.06]), shown: true };
+    const input = build({ scene: s, shots: base.shots, assets: base.profiles });
+    const r = await exportStage(input, bytes, { blenderPath: fakeBlender("ok", ids).bin, usdcheckerPath: fakeChecker(0), timeoutMs: 20_000 });
+    expect(r).toMatchObject({ status: "incomplete", omitted: [{ id: "poster", reason: expect.stringMatching(/picture/) }] });
+  });
+
   it("fails, never ok, when the package is missing, empty or short of a member", async () => {
     for (const [outcome, reason] of [["no-output", "error"], ["empty-usdz", "empty"], ["missing-member", "empty"], ["fail", "error"]] as const) {
       const r = await exportStage(base.input, bytes, { blenderPath: fakeBlender(outcome, ids).bin, usdcheckerPath: fakeChecker(0), timeoutMs: 20_000 });
@@ -146,6 +154,16 @@ describe("the job folder and the tool's processes", () => {
       expect(await gone(Number(fake.read("grandchild").trim())), `${outcome}: grandchild survived`).toBe(true);
     }
   }, 30_000);
+
+  it("stops the whole group and removes the folder when the export is cancelled", async () => {
+    const fake = fakeBlender("hang", ids);
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(), 800);
+    const r = await exportStage(base.input, bytes, { blenderPath: fake.bin, timeoutMs: 20_000, signal: ac.signal });
+    expect(r).toMatchObject({ status: "failed", reason: "cancelled" });
+    expect(existsSync(fake.read("cwd").trim())).toBe(false);
+    expect(await gone(Number(fake.read("grandchild").trim()))).toBe(true);
+  });
 
   it("never puts text from the scene or a file on the command line or into the script", async () => {
     const input = withSentinel();

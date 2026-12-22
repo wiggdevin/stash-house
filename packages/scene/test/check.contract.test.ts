@@ -68,6 +68,15 @@ describe("faults belong to the shot they happen in (B7, D10)", () => {
     expect(short[0]).toMatchObject({ shotId: "shot-b", severity: "warning" });
     expect(short[0]!.message).toMatch(/requirement \(visible\) in shot 2 .* lasts 14 ms, less than one frame/);
   });
+
+  it("warns about a move shorter than a frame too, naming the shot (D10)", () => {
+    // A wave of 0.012 of a 1.5 s shot is 18 ms.
+    const input = make((s) => { s.beats["shot-b"].tracks.bo = { moves: [{ from: 0.5, to: 0.512, kind: "wave", hand: "right" }] }; });
+    const short = rule(input, "shorter-than-frame");
+    expect(short).toHaveLength(1);
+    expect(short[0]).toMatchObject({ shotId: "shot-b", memberIds: ["bo"] });
+    expect(short[0]!.message).toMatch(/A wave in shot 2 .* lasts 18 ms, less than one frame/);
+  });
 });
 
 describe("handovers and jumps compare whole transforms (B6)", () => {
