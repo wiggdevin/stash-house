@@ -1,6 +1,6 @@
 // Turns a baked scene into the data-only input of the fixed Blender script. Pure: no files, no processes.
 // Blender axes are Z up with the viewer at -Y; the card frame is Y up with the viewer at +Z. C maps card to Blender.
-import { bake, jointGlobals, profileOf, rigOf, type Baked } from "../evaluate.ts";
+import { bake, clipSamplesOf, jointGlobals, profileOf, rigOf, timelineOf, type Baked } from "../evaluate.ts";
 import { checkMotion, checkProfile } from "../assets.ts";
 import { inspectGlb, rewriteForExport } from "../glb/index.ts";
 import { hashJson, sha256 } from "../hash.ts";
@@ -65,7 +65,7 @@ function moverFrames(world: readonly Pose[], shown: readonly boolean[]): number[
   return world.map((p, k) => [...toB(p.positionM), ...quatToB(p.rotation), shown[k] ? 1 : HIDDEN_SCALE].map(round));
 }
 
-export type PlanFailure = { ok: false; reason: "asset-mismatch" | "missing-model" | "empty" | "error"; message: string };
+export type PlanFailure = { ok: false; reason: "asset-mismatch" | "missing-model" | "missing-motion" | "empty" | "error"; message: string };
 export type PlanResult = { ok: true; plan: ExportPlan } | PlanFailure;
 
 /**
@@ -77,6 +77,20 @@ export type PlanResult = { ok: true; plan: ExportPlan } | PlanFailure;
  * with a reason (the result says so); nothing is invented for them. A plan with no members at all is refused.
  */
 export function planExport(input: Snapshot, assets: Readonly<Record<string, Uint8Array>>, opts: { maxTexturePx?: number } = {}): PlanResult {
+  // Every clip move in a shot that plays must have samples that drive the member's skeleton. The evaluator keeps the
+  // rest pose when they are missing (a preview can show that); a package would freeze the figure silently, so it stops.
+  for (const tb of timelineOf(input).beats) {
+    for (const [id, track] of Object.entries(tb.beat?.tracks ?? {})) {
+      const m = input.scene.members[id];
+      if (!m) continue;
+      for (const mv of track.moves ?? []) {
+        if (mv.kind !== "clip") continue;
+        const cs = clipSamplesOf(input, id, mv.clipId), rig = rigOf(input, id);
+        const drives = !!cs && !!rig && cs.frames > 0 && cs.joints.some((cj) => rig.joints.some((j) => j.name === cj.joint) && (cj.rotation?.length || cj.translation?.length));
+        if (!drives) return { ok: false, reason: "missing-motion", message: `${m.name} plays the clip "${mv.clipId}" in "${tb.title}", but its motion was not supplied or cannot drive the skeleton; check the model again before exporting.` };
+      }
+    }
+  }
   const baked = bake(input);
   const data: ExportData = { version: EXPORT_DATA_VERSION, revision: input.revision, fps: baked.fps, frames: baked.times.length, maxTexturePx: opts.maxTexturePx ?? 1024, members: [] };
   const files: Record<string, Uint8Array> = {};

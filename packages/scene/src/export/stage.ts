@@ -47,7 +47,7 @@ export type ExportPackage = {
 export type ExportResult =
   | (ExportPackage & { status: "ok" | "incomplete" | "unvalidated" | "invalid" })
   | { status: "needs-blender"; message: string }
-  | { status: "failed"; message: string; reason: "timeout" | "cancelled" | "error" | "asset-mismatch" | "missing-model" | "empty" | "readback" | "untrusted" };
+  | { status: "failed"; message: string; reason: "timeout" | "cancelled" | "error" | "asset-mismatch" | "missing-model" | "missing-motion" | "empty" | "readback" | "untrusted" };
 
 export type ExportOptions = ToolOptions & {
   /**

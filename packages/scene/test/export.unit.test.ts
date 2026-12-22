@@ -8,6 +8,8 @@ import { beatsJson, cardJson, continuityJson, exportedDuration, exportStage, res
 import { PLAYER_LAYER_FIELDS } from "../src/export/files.ts";
 import { build } from "./fixtures/build.ts";
 import { cleanScene } from "./fixtures/clean.ts";
+import { clipScene } from "./fixtures/clip.ts";
+import { planExport } from "../src/export/plan.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "stash-scene-unit-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -160,5 +162,24 @@ describe("beats and card share their boundaries (K)", () => {
     const card = cardJson(input, { id: "c", title: "T", triggerImage: "front.jpg" });
     expect(() => cardJson(input, { id: "c", title: "T", triggerImage: "front.jpg", audio: [{ file: "long.m4a", loop: false, start: 0, end: card.duration + 0.01 }] })).toThrow(/after the .* show ends/);
     expect(cardJson(input, { id: "c", title: "T", triggerImage: "front.jpg", audio: [{ file: "fits.m4a", loop: false, start: 0, end: card.duration }] }).layers).toHaveLength(2);
+  });
+});
+
+describe("clip moves need their motion at export (D)", () => {
+  it("stops with missing-motion when a clip in an active shot has no samples, before Blender runs", async () => {
+    const { input, fig, cup } = clipScene(false);
+    const assets = { [fig.profile.digest]: fig.bytes, [cup.profile.digest]: cup.bytes };
+    const p = planExport(input, assets);
+    expect(p.ok).toBe(false);
+    if (!p.ok) {
+      expect(p.reason).toBe("missing-motion");
+      expect(p.message).toMatch(/Fig plays the clip "raise" in "Fig raises the cup"/);
+    }
+    const r = await exportStage(input, assets, { assetsTrusted: true, blenderPath: "/usr/bin/false" });
+    expect(r).toMatchObject({ status: "failed", reason: "missing-motion" });
+  });
+  it("plans the same scene when the motion is supplied", () => {
+    const { input, fig, cup } = clipScene(true);
+    expect(planExport(input, { [fig.profile.digest]: fig.bytes, [cup.profile.digest]: cup.bytes }).ok).toBe(true);
   });
 });
