@@ -104,6 +104,12 @@ describe("grid tiles", () => {
       render(<ImageCard summary={summary} size="medium" inView />);
       fireEvent.error(poster());
       expect([poster().getAttribute("src"), poster().style.visibility]).toEqual([original, ""]);
+      cleanup();
+      // A GIF tile with a PNG cover asks for a plain preview, not a still: it falls back at once too.
+      const pngCover = makeSummary("g5", { kind: "gif", cover: { media: { root: "library", path: "p/cover.png" }, width: 800, height: 600 }, playable: { root: "library", path: "p/anim.gif" } });
+      render(<GifCard summary={pngCover} size="medium" inView />);
+      fireEvent.error(poster());
+      expect([poster().getAttribute("src"), poster().style.visibility]).toEqual(["/media/library/p/cover.png", ""]);
     } finally { state.mockRestore(); }
   });
 

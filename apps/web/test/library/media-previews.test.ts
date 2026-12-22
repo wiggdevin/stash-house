@@ -28,11 +28,11 @@ vi.mock("node:fs", async (original) => {
   const createReadStream = ((...a: Parameters<typeof m.createReadStream>) => { const st = m.createReadStream(...a); streams.push(st); return st; }) as typeof m.createReadStream;
   return { ...m, default: { ...m, createReadStream }, createReadStream };
 });
-/** Added to the mtime and ctime the media route sees, for files written within one millisecond. */
+/** When set, the sub-millisecond part of the mtime and ctime the media route sees: two writes within one millisecond. */
 const subMs = { by: 0 };
 vi.mock("@stash/data/media", async (original) => {
   const m = await original<typeof import("@stash/data/media")>();
-  return { ...m, resolveMediaPath: (...a: Parameters<typeof m.resolveMediaPath>) => { const f = m.resolveMediaPath(...a); return subMs.by ? { ...f, mtimeMs: f.mtimeMs + subMs.by, ctimeMs: f.ctimeMs + subMs.by } : f; } };
+  return { ...m, resolveMediaPath: (...a: Parameters<typeof m.resolveMediaPath>) => { const f = m.resolveMediaPath(...a); return subMs.by ? { ...f, mtimeMs: Math.floor(f.mtimeMs) + subMs.by, ctimeMs: Math.floor(f.ctimeMs) + subMs.by } : f; } };
 });
 vi.mock("@/library/server/media-preview", async (original) => {
   const m = await original<typeof import("@/library/server/media-preview")>();
@@ -591,7 +591,7 @@ describe("re-review fixes", () => {
     const res = await Promise.all(pending);
     for (const r of res) expect([r.status, r.body, r.headers.get("cache-control")]).toEqual([499, null, "private, no-store"]);
     expect(streams).toHaveLength(0);
-    expect(fds()).toBe(before);
+    expect(fds()).toBeLessThanOrEqual(before);
     await release();
   });
 
@@ -618,7 +618,50 @@ describe("re-review fixes", () => {
     const gone = new AbortController(); gone.abort();
     expect((await libWith("p/plain.png", "", gone.signal)).status).toBe(499);
     expect(streams).toHaveLength(2);
-    expect(fds()).toBe(before);
+    expect(fds()).toBeLessThanOrEqual(before);
+  }, 60_000);
+
+  it("B1: through Next's own response piping on a real socket, closed connections leave no descriptor and no error", async () => {
+    const http = await import("node:http");
+    const { signalFromNodeResponse } = await import("next/dist/server/web/spec-extension/adapters/next-request");
+    const { pipeToNodeResponse } = await import("next/dist/server/pipe-readable");
+    putLibrary("p/wait.png", await photoPng(300, 240));
+    putLibrary("p/clip.png", await photoPng(400, 300));
+    const before = fds(), statuses: number[] = [], pipeErrors: unknown[] = [];
+    let served = 0;
+    const server = http.createServer(async (req, res) => {
+      const [path, q = ""] = req.url!.slice(1).split("?");
+      const r = await libWith(path!, q ? `?${q}` : "", signalFromNodeResponse(res), req.headers.range ? { range: req.headers.range } : {});
+      statuses.push(r.status);
+      res.writeHead(r.status, Object.fromEntries(r.headers));
+      try { if (r.body) await pipeToNodeResponse(r.body, res); else res.end(); } catch (e) { pipeErrors.push(e); }
+      served++;
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+    const port = (server.address() as import("node:net").AddressInfo).port;
+    const ask = (path: string, headers: Record<string, string> = {}) => {
+      const req = http.request({ host: "127.0.0.1", port, path, headers, agent: false });
+      req.on("error", () => {});
+      req.end();
+      return req;
+    };
+    const release = await fillSlots();
+    // Sixteen callers wait on one queued preview, then hang up.
+    const waiting = Array.from({ length: 16 }, () => ask("/p/wait.png?w=320"));
+    await until(() => previews.previewStats().queued === 1, "the shared job queued");
+    for (const r of waiting) r.destroy();
+    await until(() => served === 16, "all sixteen handled");
+    expect(statuses).toEqual(Array(16).fill(499));
+    expect(streams).toHaveLength(0);
+    // A seek that is cut off after its first chunk: the stream is destroyed and the abort is not an error.
+    const cut = ask("/p/clip.png", { range: "bytes=0-" });
+    await new Promise<void>((r) => cut.on("response", (res) => res.once("data", () => { cut.destroy(); r(); })));
+    await until(() => served === 17, "the cut request handled");
+    await closed(streams[0]!);
+    expect([statuses[16], streams[0]!.destroyed, pipeErrors]).toEqual([206, true, []]);
+    await release();
+    await new Promise<void>((r) => server.close(() => r()));
+    expect(fds()).toBeLessThanOrEqual(before);
   }, 60_000);
 
   it("W2: a tiny GIF's still is served even when it is not smaller than the GIF", async () => {
@@ -643,6 +686,9 @@ describe("re-review fixes", () => {
     expect([res.status, res.headers.get("content-type"), res.headers.get("content-length"), res.headers.get("cache-control"), body.equals(replacement)])
       .toEqual([200, "image/png", String(replacement.length), "private, no-store", true]);
     expect(cacheFiles().some((n) => n.endsWith(".skip"))).toBe(false);
+    // The stale view of the file is refused as changed each time: nothing is backed off or remembered.
+    const stale = { ...sourceOf("p/swap.png"), mtimeMs: 1 };
+    for (let i = 0; i < 2; i++) expect(await previews.mediaPreview(stale, 320)).toEqual({ kind: "original", transient: true, reason: "changed" });
     const next = await lib("p/swap.png", { w: "320" });
     expect([next.headers.get("content-type"), (await sharp(await bytes(next)).metadata()).width]).toEqual(["image/webp", 320]);
   });

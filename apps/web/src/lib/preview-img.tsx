@@ -71,8 +71,9 @@ export function PreviewImg({ src, intrinsicWidth, sizes, fallbackWidth, onFail, 
   const loaded = usePageLoaded();
   const [failedFor, setFailedFor] = useState<string | null>(null);
   // A failed still waits for the page load: a GIF is the heaviest original there is, and it is what the still stood for.
-  const waiting = failedFor === src && !!still && !loaded;
-  const set = keep || (failedFor === src && !waiting) ? null : mediaPreviewSet(src, intrinsicWidth, fallbackWidth, still);
+  const offered = keep ? null : mediaPreviewSet(src, intrinsicWidth, fallbackWidth, still);
+  const waiting = failedFor === src && !!offered && /[?&]still=1(&|$)/.test(offered.src) && !loaded;
+  const set = failedFor === src && !waiting ? null : offered;
   const original = scoped(src);
   const fail = () => { if (!set) onFail?.(); else if (failedFor !== src) setFailedFor(src); };
   return (
