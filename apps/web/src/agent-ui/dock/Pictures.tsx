@@ -62,6 +62,8 @@ export function usePictures() {
     entries, warning, add, remove, hasDraft: () => current.current.length > 0,
     ready: entries.filter((p): p is Pending & ChatPicture => !!p.id),
     blocked: entries.some(p => !p.id),
+    /** A refused send: the held copies go now (one a run still holds stays, the server keeps it). */
+    refused: (sent: readonly ChatPicture[]) => { for (const p of sent) discard(p.id); },
     sent: () => { update(current.current.filter(p => !entries.includes(p))); warn(""); },
   };
 }

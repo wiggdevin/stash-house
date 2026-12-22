@@ -189,10 +189,16 @@ export function DockShell(props: DockShellProps) {
     setNotice(null);
     if (!target.frame) { ctl.setDraft((d) => (d === text ? "" : d)); setExcluded(new Set()); }
     ctl.setView("thread"); apply(dispatch({ type: "send" }));
-    void run.then(({ end, withdraw, notice: n, completed }) => {
+    void run.then(({ end, withdraw, notice: n, completed, refused }) => {
+      if (refused && target.pictures?.length) pictures.refused(target.pictures);
       const cur = currentCollection.current;
       if (completed && collection.picked.length && cur.key === collection.key) cur.select(cur.picked.filter((p) => !collection.picked.includes(p)));
-      if (target.frame) { if (n) setNotice(n); return; }
+      if (target.frame) {
+        // Its text never left the box, so its pictures come back beside it.
+        if (end === "invalid" && target.pictures?.length && !pictures.hasDraft()) pictures.add(target.pictures.map(p => p.file));
+        if (n) setNotice(n);
+        return;
+      }
       if (end === "ended") { point?.mark && point.clear(); return; }
       const back = !live.current.text.trim();
       if (back && !pictures.hasDraft()) {

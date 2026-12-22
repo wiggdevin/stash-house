@@ -9,6 +9,8 @@ import type { ImageFeatures, QueryFeatureLookup } from "./query";
  * the bytes stay for the query's own time, so "Ask" still works. Unknown, foreign and expired handles look the same to the caller (the service's one EphemeralExpired):
  * all answer "expired", so a handle of another user is never confirmed.
  */
+/** The model's time for a search someone waits on: under the ~15 s a results page asks for (library/ranked-page.ts). */
+export const QUERY_MODEL_MS = 10_000;
 type Failed = { failed: true };
 const isFailed = (v: unknown): v is Failed => typeof v === "object" && v !== null && (v as Failed).failed === true;
 const isFeatures = (v: unknown): v is ImageFeatures => typeof v === "object" && v !== null && Array.isArray((v as ImageFeatures).palette) && Array.isArray((v as ImageFeatures).descriptor);
@@ -22,7 +24,7 @@ async function analyse(scope: EphemeralScope, handle: string): Promise<void> {
   try { slot = beginQueryAnalysis(scope, handle); } catch (e) { if (e instanceof EphemeralExpired || e instanceof EphemeralRefused) return; throw e; }
   try {
     try { bytes = readEphemeral(scope, handle, "query").data; } catch { return; }
-    const features = await analyzeImageBytes(bytes, { caption: true });
+    const features = await analyzeImageBytes(bytes, { caption: true, modelMs: QUERY_MODEL_MS });
     setQueryFeatures(scope, handle, features);
   } catch (e) {
     // Undecodable is final; anything else (decoder missing, a crash) is left for the next ask to try again.

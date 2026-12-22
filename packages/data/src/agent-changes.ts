@@ -12,6 +12,7 @@ import { copyOrMoveSaves, deleteSavedItems, removeBoardSaves } from "./batch-sav
 import { ChromeStore } from "./chrome-store";
 import { duplicateBoard, mergeBoards } from "./board-tools";
 import { PickStore, type AddPickInput } from "./picks-store";
+import { hasItemInsightsSchema, resetInsight } from "./item-insights";
 import { getLibrary } from "./library";
 import {
   INSTANCE_ENTITIES, ensureInstances, instanceOf, logPlacements, quietly, readLastPlaces, readStatesAt, setInstances, withInstances, type Instance, type InstanceEntity, type PlacedEntity,
@@ -1381,11 +1382,13 @@ function applyRevert(store: Store, change: StoreAgentChange): UndoCounts {
     const linkBoard = store.prepare("UPDATE boards SET parent_id=? WHERE workspace_id=:workspace AND id=?");
     for (const b of back) if (b.parentId && backIds.has(b.parentId)) linkBoard.run(b.parentId, b.id);
     for (const d of boards) if (d.before && d.after) { const fields = written("board", d); writeFields(store, "boards", BOARD_COLUMNS, fields, d.before, "id=?", [d.before.id], fields ? now : null); }
-    // 4. Items back, then the rows that point at them.
+    // 4. Items back, then the rows that point at them. An item that gets another picture back loses what was read from
+    // the one it had (its caption, tags and colours describe the wrong picture).
+    const insights = items.some((d) => d.before && d.after && pictureOf(d.before.json) !== pictureOf(d.after.json)) && store.withInsights(hasItemInsightsSchema);
     const insItem = store.prepare("INSERT INTO items (workspace_id, created_by, id, kind, json, created_at, updated_at) VALUES (:workspace, ?,?,?,?,?,?)");
     for (const d of items) if (d.before) {
       const i = d.before;
-      if (d.after) { const fields = written("item", d); writeFields(store, "items", ITEM_COLUMNS, fields, i, "id=?", [i.id], fields ? now : null); }
+      if (d.after) { const fields = written("item", d); writeFields(store, "items", ITEM_COLUMNS, fields, i, "id=?", [i.id], fields ? now : null); if (insights && pictureOf(i.json) !== pictureOf(d.after.json)) store.withInsights((db) => resetInsight(db, store.scope.workspaceId, i.id)); }
       else insItem.run(i.createdBy, i.id, i.kind, i.json, i.createdAt, i.updatedAt);
     }
     // Saves, kit members and picks put back whole or moved back: row key -> its board, kit or canvas, for placeRestored.
@@ -1426,6 +1429,14 @@ function applyRevert(store: Store, change: StoreAgentChange): UndoCounts {
     if (change.merge && readBoardRow(store, change.merge.targetId)) store.prepare("UPDATE boards SET updated_at=? WHERE workspace_id=:workspace AND id=?").run(now, change.merge.targetId);
     return { boards: boards.length, items: items.length, saves: saves.length, memberships: memberships.length, picks: picks.length, nodes: 0, chromes: chromes.length };
   });
+}
+
+/** The parts of an item's JSON its analysed picture is chosen from (insights-server/media.ts), as one comparable text. */
+function pictureOf(json: string): string {
+  try {
+    const item = JSON.parse(json) as { kind?: unknown; payload?: { media?: unknown; poster?: unknown }; cover?: { media?: unknown } | null };
+    return JSON.stringify([item.kind, item.payload?.media, item.payload?.poster, item.cover?.media]);
+  } catch { return json; }
 }
 
 /** The earlier toolbar config with its embedded `updatedAt` (if it has one) set to now. */

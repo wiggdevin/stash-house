@@ -39,10 +39,13 @@ function problem(e: unknown) {
   return "Couldn’t reach your boards. Check your connection and try again.";
 }
 
+// Entries that could not be stored (storage full or off): newer than what storage still holds, so they are read first.
 const memory = new Map<string, Receipt[]>();
 function read(key: string): Receipt[] {
+  const unsaved = memory.get(key);
+  if (unsaved) return unsaved;
   try { return receipt.array().parse(JSON.parse(localStorage.getItem(key) ?? "[]")); }
-  catch { return memory.get(key) ?? []; }
+  catch { return []; }
 }
 function write(key: string, update: (entries: Receipt[]) => Receipt[]) {
   const entries = update(read(key));

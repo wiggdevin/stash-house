@@ -279,11 +279,21 @@ export function enqueueInsight(db: DatabaseSync, scope: string, itemId: string, 
   return Number(res.changes) > 0;
 }
 
-/** Library rows whose item is gone from the library are dropped. */
+/**
+ * The item's picture changed where its new media key cannot be worked out (an undo in this package): its results go
+ * now, and the empty key never matches, so the worker takes the row up again under the right one. Only an existing
+ * row is reset; an item without one is left to discovery.
+ */
+export function resetInsight(db: DatabaseSync, scope: string, itemId: string, now = Date.now()): boolean {
+  return Number(db.prepare(`UPDATE item_insights SET media_key='', status='pending', pixels_json=NULL, caption_json=NULL, embedding=NULL,
+    embed_key=NULL, attempts=0, next_at=0, last_error=NULL, lease_token=NULL, lease_until=NULL, updated_at=? WHERE workspace_id=? AND item_id=?`).run(now, scope, itemId).changes) > 0;
+}
+
 /** Removes one item's insight (its picture is gone: there is nothing left to describe). */
 export function deleteInsight(db: DatabaseSync, scope: string, itemId: string): boolean {
   return Number(db.prepare("DELETE FROM item_insights WHERE workspace_id=? AND item_id=?").run(scope, itemId).changes) > 0;
 }
+/** Library rows whose item is gone from the library are dropped. */
 export function pruneInsights(db: DatabaseSync, scope: string, keep: Set<string>): number {
   const ids = db.prepare("SELECT item_id FROM item_insights WHERE workspace_id=?").all(scope).map((r) => String(r.item_id)).filter((id) => !keep.has(id));
   if (!ids.length) return 0;

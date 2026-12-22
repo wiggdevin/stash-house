@@ -242,6 +242,19 @@ describe("F9 too large to record", () => {
 });
 
 describe("F9 confirm against the preview", () => {
+  it("refuses the digest of a preview made before a pin or an exclude changed what a smart board shows", () => {
+    const s = fixtureStore();
+    try {
+      const a = item(s, "a"), smart = createSmartBoard(s, { title: "Smart" }, RULE);
+      for (const mode of ["pin", "exclude", null] as const) {
+        const { digest } = previewBoardDeletion(s, [smart.id]);
+        setSmartPick(s, smart.id, a.id, mode);
+        expectStatus(() => deleteBoardsWithUndo(s, [smart.id], digest), 409, isBoardDeletionError);
+      }
+      expect(deleteBoardsWithUndo(s, [smart.id], previewBoardDeletion(s, [smart.id]).digest).boardIds).toEqual([smart.id]);
+    } finally { s.db.close(); }
+  });
+
   it("deletes with the preview's digest, and refuses with the new impact when a child or save was added since", () => {
     const s = fixtureStore();
     try {

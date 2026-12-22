@@ -102,7 +102,9 @@ export async function discoverInsights(db: DatabaseSync, opts: { catchUp?: boole
     if (lib) {
       const keep = new Set<string>();
       for (const s of lib.summaries()) {
-        const item = lib.item(s.id);
+        let item: StashItem | null;
+        // A packet that cannot be read is skipped, like an unreadable row: its insight stays and the rest go on.
+        try { item = lib.item(s.id); } catch { keep.add(s.id); await tick(); continue; }
         if (item) { keep.add(s.id); consider(LIBRARY_INSIGHT_SCOPE, item); }
         await tick();
       }
@@ -216,9 +218,15 @@ export function startInsightsWorker(opts: { force?: boolean } = {}): boolean {
           let build: string | null = null;
           try { build = getLibrary().generated; } catch { build = null; }
           const library = build !== libraryBuild || Date.now() - lastLibrary > LIBRARY_DISCOVER_MS;
-          await discoverInsights(db, { library, signal: ctl.signal });
-          lastDiscover = Date.now();
-          if (library) { lastLibrary = lastDiscover; libraryBuild = build; }
+          lastDiscover = Date.now(); // before it runs: a pass that fails waits its turn and never holds up queued work
+          try {
+            await discoverInsights(db, { library, signal: ctl.signal });
+            lastDiscover = Date.now();
+            if (library) { lastLibrary = lastDiscover; libraryBuild = build; }
+          } catch (e) {
+            if (ctl.signal.aborted) throw e;
+            console.warn("[insights] discovery failed:", e instanceof Error ? e.message : "error");
+          }
         }
         const o = await workOne(db, ctl.signal);
         if (!o) await sleep(IDLE_MS);

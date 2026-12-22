@@ -171,7 +171,7 @@ function buildLibraryServer(opts: { port: number; tokenFile: string; now?: () =>
     const rows = (Array.isArray(d.items) ? d.items : []).filter((row): row is Record<string, unknown> & { id: string } => !!row && typeof row === "object" && !Array.isArray(row) && typeof (row as { id?: unknown }).id === "string");
     return { total: d.total, items: rows.map((row) => { const r = Object.hasOwn(reasons, row.id) ? reasons[row.id] : undefined; return { ...row, reasons: Array.isArray(r) ? r.filter((x): x is string => typeof x === "string") : [] }; }) };
   }, { heading: "More like one item", source: null })));
-  server.registerTool("list_boards", { description: "List boards: id, title, kind (user or library) and item count, user boards first. Saves go only to boards of kind user.", inputSchema: z.strictObject({}), annotations: ro }, () => run("GET", "/assistant/boards"));
+  server.registerTool("list_boards", { description: "List boards: id, title, kind (user, smart or library) and item count, the owner's boards first. A smart board is filled by its rule: saves go only to boards of kind user.", inputSchema: z.strictObject({}), annotations: ro }, () => run("GET", "/assistant/boards"));
   galleryTools.push(server.registerTool("search_by_color", {
     description: "Find items whose colours are close to one colour, closest first. hex: a colour like #3a6ea5; kind: one item kind; limit 1-50 (default 20); cursor: nextCursor of the last page. Returns the same rows as search_library.",
     inputSchema: z.strictObject({ hex: z.string().regex(/^#?[0-9a-fA-F]{6}$/), kind: z.string().max(40).optional(), limit: z.number().int().min(1).max(50).optional(), cursor: z.string().max(GALLERY_CURSOR_MAX).optional() }), annotations: ro,

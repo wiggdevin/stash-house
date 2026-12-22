@@ -100,6 +100,22 @@ it("limits pictures, isolates failures and obtains fresh handles for a reused fi
   await waitFor(() => expect(result.current.ready[0]?.id).toBe("ia_5"));
 });
 
+it("lets go of the held copies of a refused send, and only those", async () => {
+  let n = 0;
+  fetcher.mockImplementation(async (_url, init) => init?.method === "DELETE" ? new Response(null, { status: 204 }) : Response.json({ attachmentId: "ia_" + ++n }));
+  const { result } = renderHook(() => usePictures());
+  act(() => result.current.add([file]));
+  await waitFor(() => expect(result.current.ready).toHaveLength(1));
+  const sent = result.current.ready;
+  act(() => result.current.sent());
+  const deleted = () => fetcher.mock.calls.filter(c => c[1]?.method === "DELETE").map(c => c[0]);
+  expect(deleted()).toEqual([]);
+  act(() => { result.current.refused(sent); result.current.add([file]); });
+  await waitFor(() => expect(result.current.ready[0]?.id).toBe("ia_2"));
+  expect(deleted()).toHaveLength(1);
+  expect(deleted()[0]).toContain("ia_1");
+});
+
 it("moves focus to the next Inbox card, supports selection and undoes dismissal", async () => {
   const hidden = new Set<string>();
   fetcher.mockImplementation(async (url, init) => {
@@ -415,6 +431,25 @@ it("merges deletion receipts across tabs, drops stale ones and explains dismissa
   fireEvent.click(button("Dismiss Board a"));
   expect(screen.getByText("No deleted boards left.")).toBeTruthy();
 });
+it("still lists a deletion whose receipt could not be stored", async () => {
+  const { BoardHistory, useBoardRecovery } = await import("@/library/boards/Deletions");
+  const { qc } = await import("./_ui");
+  const client = qc(), { result } = renderHook(useBoardRecovery, { wrapper: ({ children }) => wrap(children, client) });
+  const { key, record, dismiss } = result.current;
+  const entry = (c: string) => ({ id: "bd_" + c.repeat(32), title: "Board " + c });
+  localStorage.setItem(key, JSON.stringify([entry("a")]));
+  const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new DOMException("full", "QuotaExceededError"); });
+  try {
+    act(() => record(entry("b")));
+    render(wrap(<BoardHistory />));
+    fireEvent.click(button("Deleted boards"));
+    expect([screen.getByText("Board a"), screen.getByText("Board b")]).toHaveLength(2);
+  } finally { full.mockRestore(); }
+  act(() => dismiss(entry("a").id));
+  expect(JSON.parse(localStorage.getItem(key)!)).toEqual([entry("b")]);
+  act(() => dismiss(entry("b").id));
+});
+
 it("checks board page impact and confirms using its digest", async () => {
   const { BoardActions } = await import("@/library/BoardActions");
   const impact = { boardIds: ["one","two"], subBoards: 1, removedSaves: 5, keptItems: 3, digest: "a".repeat(64) };

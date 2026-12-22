@@ -130,7 +130,10 @@ export function setSmartPick(store: Store, boardId: string, itemId: string, mode
       store.prepare("INSERT INTO smart_board_picks (workspace_id, board_id, item_id, mode, at, seq) VALUES (:workspace, ?, ?, ?, ?, ?) ON CONFLICT(workspace_id, board_id, item_id) DO UPDATE SET mode=excluded.mode, at=excluded.at, seq=excluded.seq")
         .run(boardId, itemId, mode, nowIso(), seq);
     }
-    store.prepare("UPDATE smart_boards SET updated_at=? WHERE workspace_id=:workspace AND board_id=?").run(nextSmartAt(store), boardId);
+    // The board row moves too, as for a rule edit: a deletion preview is confirmed against it.
+    const now = nextSmartAt(store);
+    store.prepare("UPDATE smart_boards SET updated_at=? WHERE workspace_id=:workspace AND board_id=?").run(now, boardId);
+    store.prepare("UPDATE boards SET updated_at=? WHERE workspace_id=:workspace AND id=?").run(now, boardId);
     return true;
   });
 }

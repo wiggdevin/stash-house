@@ -28,7 +28,7 @@ export interface ImageFeatures {
 }
 
 /** Bytes of an image the caller already authorised (sniffed type, size cap) -> features. Never stores anything. */
-export type AnalyzeImageBytes = (bytes: Uint8Array, opts?: { signal?: AbortSignal; caption?: boolean }) => Promise<ImageFeatures>;
+export type AnalyzeImageBytes = (bytes: Uint8Array, opts?: { signal?: AbortSignal; caption?: boolean; modelMs?: number }) => Promise<ImageFeatures>;
 
 /**
  * Features of a query image by its handle, for this workspace and actor only.
