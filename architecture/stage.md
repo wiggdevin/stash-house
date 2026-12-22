@@ -124,8 +124,9 @@ Playing the model's own clips is a capability of its skeleton, separate from bei
   - "it moves no joint of the skeleton"
   - "it changes the size of a joint, which the stage cannot play yet". This applies only to skeletons that are not
     `ready`, when a scale channel on a joint leaves its rest size. Scale keys that hold the rest size (within 1e-4
-    of it, for exporter noise) are fine, unless the channel is CUBICSPLINE with tangents that are not zero: those
-    grow the joint between the keys, so they are refused too. A `ready` figure ignores scale keys, as before.
+    of it, for exporter noise) are fine. A CUBICSPLINE channel must also stay within 1e-4 between its keys: its tangents
+    can grow the joint there, by up to 4/27 of the key interval times the two tangents, which is added to the keys' own
+    distance from rest. A `ready` figure ignores scale keys, as before.
   - "all its keys fall at one instant, so it never changes the pose"
   - "it is too long: the model's clips together are over the sample budget"
   - "it holds one pose for its whole length, so it never changes the pose". This one applies only to skeletons that
@@ -141,8 +142,10 @@ Playing the model's own clips is a capability of its skeleton, separate from bei
   are refused (`clip "<id>" never changes the pose`), and so is a `loops` flag that the first and last poses do
   not support. Intake and the schema answer both with one function (`judgeSkeletonClip`) on the stored numbers:
   joints, height and samples are rounded to the 1e-9 grid first, so a clip sitting on a threshold gets the same
-  answer from both, and whatever intake accepts the snapshot accepts. The bind matrix check likewise rounds first, so
-  a value small enough to round to zero is refused at intake, not later.
+  answer from both, and whatever intake accepts the snapshot accepts. Bind matrices are checked as read on every
+  skeleton. A skeleton is kept for clips only if its stored form holds too: every joint's size stays above zero and
+  every bind matrix still inverts once rounded. Otherwise every clip is refused with that reason. A calibrated figure
+  is judged on its matrices as read, as before. A joint whose size rounds to zero leaves no rig understood at all.
 - On a skeleton the evaluator plays the clip and does nothing else. Every joint starts at rest. A joint the clip
   drives takes the clip's value at the clip's own speed (looping or holding its last pose), blended in and out over
   the same edges as a figure's clip. A joint the clip does not drive holds its rest value exactly. Between clip moves
