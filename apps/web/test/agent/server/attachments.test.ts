@@ -206,6 +206,30 @@ describe("chat attachments (R8)", () => {
     expect(last(again.events)).toMatchObject({ type: "done", answer: expect.stringContaining("Saw every image.") });
   });
 
+  it("an attachment never takes the tray shortcut or a seat: the tray phrase runs the agent, a design loop seat refuses, a fenced run keeps view_items", { timeout: 60_000 }, async () => {
+    const a = [await upload()];
+    const tray = await send("claude", { message: "show my recent saves", attachments: a });
+    expect(last(tray.events)).toMatchObject({ type: "done", answer: expect.stringContaining("Saw every image.") });
+    expect(tray.runs.filter((r) => r.stdin)).toHaveLength(1);
+    expect(tray.runs.filter((r) => r.call).map((r) => r.images)).toEqual([1]);
+
+    const { runChat, allowedTools } = await import("@/agent-server/runner");
+    const { fencedTools } = await import("@/agent-server/fence");
+    const { ChatRequestSchema } = await import("@stash/schema");
+    getStore(fixtureScope()).registerCanvas("attach-seat", "Seat");
+    const b = await upload(), loopId = "l_0123456789abcdef0123456789abcdef", key = "canvas:attach-seat";
+    const req = ChatRequestSchema.parse({ scope: { type: "canvas", canvasId: "attach-seat" }, model: MODELS.claude, context: { surface: "canvas", selectedNodeIds: [], itemIds: [] }, message: "mode:all", attachments: [b] });
+    agentGlobals().loops.set(key, { loopId, storeScope: fixtureScope(), stop: () => {}, lock: null } as never);
+    try {
+      expect(() => runChat(fixtureScope(), req, { apiBase: srv.origin, signal: new AbortController().signal, seat: { loopId, seat: 1, round: 1, rounds: 1, lane: { x: 0, y: 0 }, ownFrames: [], peers: [] } as never }))
+        .toThrow(expect.objectContaining({ status: 400, event: expect.objectContaining({ message: "A design loop seat cannot take attached images." }) }));
+    } finally { agentGlobals().loops.delete(key); }
+    // The seat refusal bound nothing: the image is still free to send.
+    expect(media.ephemeralInfo(fixtureScope(), b, "attachment").bytes).toBeGreaterThan(0);
+    // A fenced run keeps view_items, so its attachments can be delivered; panels stay off for any attached run.
+    expect(fencedTools(allowedTools(req, true, false)).has("view_items")).toBe(true);
+  });
+
   it("the view route serves attachments only to the run they are bound to, outside the item budget", async () => {
     const h = await upload();
     const runId = `r_${"c".repeat(32)}`, scope = fixtureScope(), served = new Set<number>();
