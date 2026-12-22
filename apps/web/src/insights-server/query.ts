@@ -15,7 +15,7 @@ export interface ImageFeatures {
   height: number;
   /** OKLab k-means palette, at most six colours, heaviest first; weights sum to about 1. */
   palette: PaletteEntry[];
-  /** Coarse OKLab layout grid then an edge-orientation histogram: VISUAL_DESCRIPTOR_LENGTH numbers (vision.ts). */
+  /** 4x4 OKLab layout grid then an 8-bin lightness histogram: VISUAL_DESCRIPTOR_LENGTH numbers (vision.ts). */
   descriptor: number[];
   /** 64-bit difference hash, 16 lowercase hex digits: near-duplicate detection. */
   dhash: string;
