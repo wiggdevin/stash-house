@@ -533,6 +533,52 @@ it("explains a re-created item in board history", async () => {
   expect(screen.queryByTestId("toast")).toBeNull();
   fireEvent.click(button("Dismiss Drafts"));
 });
+
+const ranked = (id: string, nextCursor: string | null) => Response.json({
+  group: "semantic", items: [makeSummary(id)], pageInfo: { total: 2, nextCursor }, coverage: { analysed: 2, total: 2 },
+});
+const expireRanking = () => fetcher.mockResolvedValueOnce(ranked("first", "r1.old"))
+  .mockResolvedValueOnce(Response.json({ code: "cursor_expired" }, { status: 410 }))
+  .mockResolvedValueOnce(ranked("first", "r1.new")).mockResolvedValueOnce(ranked("next", null));
+it.each([{ nearColor: "abc123" }, { imageQueryId: "picture_id" }])("resumes an expired ranking under existing results %o", async query => {
+  const { useItems } = await import("@/library/queries");
+  const client = (await import("./_ui")).qc();
+  expireRanking();
+  const { result } = renderHook(() => useItems(query), { wrapper: ({ children }) => wrap(children, client) });
+  await waitFor(() => expect(result.current.hasNextPage).toBe(true));
+  const first = result.current.data?.pages[0];
+  await act(async () => { await result.current.fetchNextPage(); });
+  await waitFor(() => expect(result.current.data?.pages[1]?.items[0]?.id).toBe("next"));
+  expect(result.current.data?.pages[0]).toBe(first);
+  expect(fetcher.mock.calls[2]?.[0]).not.toContain("cursor");
+  expect(fetcher.mock.calls[3]?.[0]).toContain("cursor=r1.new");
+});
+it("recovers a related ranking without replacing the first tile", async () => {
+  const { RelatedMatches } = await import("@/library/RelatedMatches");
+  expireRanking();
+  vi.stubGlobal("fetch", (url: string, init: RequestInit) =>
+    url.includes("/api/search/semantic") ? fetcher(url, init) : Response.json({ favorites: [] }));
+  render(wrap(<RelatedMatches query={{ q: "warm" }} />));
+  const first = await screen.findByLabelText("Tile first");
+  fireEvent.click(button("More like this"));
+  await screen.findByLabelText("Tile next");
+  expect(screen.getByLabelText("Tile first")).toBe(first);
+});
+it("retries pending facets using just one ranking", async () => {
+  const { useFacets } = await import("@/library/pills/use-pills");
+  const client = (await import("./_ui")).qc();
+  fetcher.mockResolvedValueOnce(Response.json({ code: "pending" }, { status: 202, headers: { "Retry-After": "0.25" } }))
+    .mockResolvedValueOnce(Response.json({ total: 8, kinds: [], sources: [], colors: [], boards: [], made: 0, favorites: 0 }));
+  const { result } = renderHook(() => useFacets({ imageQueryId: "picture_id", nearColor: "abcdef" }), { wrapper: ({ children }) => wrap(children, client) });
+  await waitFor(() => expect(result.current.data?.total).toBe(8));
+  expect(fetcher.mock.calls[0]?.[0]).toContain("imageQueryId=picture_id");
+  expect(fetcher.mock.calls[0]?.[0]).not.toContain("nearColor");
+});
+it("lets a missing search picture be replaced", async () => {
+  fetcher.mockResolvedValueOnce(Response.json({ code: "not_found" }, { status: 404 }));
+  render(wrap(<LibraryGrid query={{ imageQueryId: "missing_id" }} toolbar={false} />));
+  await screen.findByRole("button", { name: "Add picture" });
+});
 it("honours the writable flag and smart kind independently", async () => {
   const { useUserBoards } = await import("@/library/queries");
   const client = (await import("./_ui")).qc();
@@ -542,4 +588,21 @@ it("honours the writable flag and smart kind independently", async () => {
   const { result } = renderHook(useUserBoards, { wrapper: ({ children }) => wrap(children, client) });
   await waitFor(() => expect(result.current.isSuccess).toBe(true));
   expect(result.current.data?.map(b => b.id)).toEqual(["writable"]);
+});
+
+it("leaves tiles in place and offers Retry when renewing a ranking fails", async () => {
+  const { RelatedMatches } = await import("@/library/RelatedMatches");
+  vi.stubGlobal("fetch", (url: string, init: RequestInit) =>
+    url.includes("/api/search/semantic") ? fetcher(url, init) : Response.json({ favorites: [] }));
+  fetcher.mockResolvedValueOnce(ranked("older", "r1.old"))
+    .mockResolvedValueOnce(Response.json({ code: "cursor_expired" }, { status: 410 }))
+    .mockResolvedValueOnce(Response.json({}, { status: 500 }))
+    .mockResolvedValueOnce(Response.json({ code: "cursor_expired" }, { status: 410 }))
+    .mockResolvedValueOnce(ranked("newer", null));
+  render(wrap(<RelatedMatches query={{ q: "warm" }} />));
+  const first = await screen.findByLabelText("Tile older");
+  fireEvent.click(button("More like this"));
+  fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+  await screen.findByLabelText("Tile newer");
+  expect(screen.getByLabelText("Tile older")).toBe(first);
 });

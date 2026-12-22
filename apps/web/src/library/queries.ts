@@ -3,7 +3,8 @@ import { acceptsSaves } from "@/library/types";
 import { hashKey, useInfiniteQuery, useMutation, useQuery, useQueryClient, type InfiniteData } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import { appPath, InsightsStatusResponseSchema, type ItemsPage } from "@stash/schema";
-import { ApiError, api, call, keys, type ItemsQuery } from "./api-client";
+import { readPage, waitForPicture } from "./ranked-page";
+import { api, call, keys, type ItemsQuery } from "./api-client";
 
 export function usePictureProgress(watchPending?: boolean) {
   return useQuery({
@@ -17,11 +18,10 @@ export function usePictureProgress(watchPending?: boolean) {
 export function useItems(query: ItemsQuery, initial?: ItemsPage) {
   const result = useInfiniteQuery({
     queryKey: keys.items(query),
-    queryFn: ({ pageParam, signal }) => api.items(query, pageParam, signal),
+    queryFn: context => readPage(context, (cursor, signal) => api.items(query, cursor, signal)),
     ...(query.imageQueryId && {
       staleTime: 0,
-      retry: (count: number, e: Error) => e instanceof ApiError && e.status === 202 && count < 15,
-      retryDelay: 1000,
+      ...waitForPicture,
     }),
     initialPageParam: null as string | null,
     getNextPageParam: (last) => last.pageInfo.nextCursor,

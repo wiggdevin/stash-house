@@ -29,22 +29,22 @@ export function LibraryGrid({ smartId, query, writableBoard, initial, noun = "sa
   const router = useRouter(), params = useSearchParams();
   const colors = secondary ? query.colors : (params?.get("colors")?.replace(/(^|,)#/g, "$1") ?? query.colors);
   const color = colors ? bucketOf(colors) : null;
-  const nearColor = secondary ? query.nearColor : NearColorSchema.safeParse(params?.get("nearColor")).data ?? query.nearColor;
+  const nearColor = query.imageQueryId ? undefined : secondary ? query.nearColor : NearColorSchema.safeParse(params?.get("nearColor")).data ?? query.nearColor;
   const effective = { ...query, colors, nearColor };
   const related = !secondary && query.q && !query.imageQueryId && !nearColor && !query.similarTo;
   const q = useItems(effective, !query.imageQueryId && colors === query.colors && nearColor === query.nearColor ? initial : undefined);
-  const error = q.error instanceof ApiError ? q.error.status : null;
-  const replacePicture = !!query.imageQueryId && (error === 410 || error === 422);
+  const error = q.error instanceof ApiError && q.error.code !== "cursor_expired" ? q.error.status : null;
+  const replacePicture = !!query.imageQueryId && (error === 404 || error === 410 || error === 422);
   useEffect(() => {
     if (replacePicture) window.dispatchEvent(new CustomEvent("stash:expired-picture", { detail: query.imageQueryId }));
   }, [query.imageQueryId, replacePicture]);
-  const message = error === 410 ? "This picture expired." : error === 422 ? "This picture may be damaged or unsupported." : error === 202 ? "This is taking longer than usual." : error === 403 ? "You don’t have access." : "Could not load items.";
+  const message = error === 404 && replacePicture ? "This picture is no longer available." : error === 410 ? "This picture expired." : error === 422 ? "This picture may be damaged or unsupported." : error === 202 ? "This is taking longer than usual." : error === 403 ? "You don’t have access." : "Could not load items.";
   const items = useMemo(() => {
     const seen = new Set<string>(), out: ItemSummary[] = [];
     for (const p of q.data?.pages ?? []) for (const s of p.items) if (!seen.has(s.id) && s.id !== exclude) (seen.add(s.id), out.push(s));
     return out;
   }, [q.data, exclude]);
-  const total = q.data?.pages[0]?.pageInfo.total ?? 0, { hasNextPage, isFetchingNextPage, fetchNextPage } = q;
+  const total = q.data?.pages.at(-1)?.pageInfo.total ?? 0, { hasNextPage, isFetchingNextPage, fetchNextPage } = q;
   const onNearEnd = useCallback(() => { if (hasNextPage && !isFetchingNextPage) void fetchNextPage(); }, [hasNextPage, isFetchingNextPage, fetchNextPage]);
   useHotkeyScope("grid", { active: !secondary });
   useHotkey("m", toggleSelectMode, "grid", !secondary);
@@ -62,14 +62,24 @@ export function LibraryGrid({ smartId, query, writableBoard, initial, noun = "sa
     router.push(url.pathname + url.search + url.hash, { scroll: false });
   };
 
+  const problem = q.isPaused ? <p role="status">Offline. Reconnect to see your results.</p>
+    : q.isError && <p role="alert" className="py-10 text-center text-sm text-muted-foreground">
+      <AlertCircle aria-hidden className="mr-1 inline size-4 text-destructive" />{message} {error !== 403 &&
+        <button className="min-h-11 min-w-11 text-white underline" onClick={() => {
+          if (replacePicture) window.dispatchEvent(new Event("stash:pick-picture"));
+          else if (q.isFetchNextPageError) void fetchNextPage();
+          else void q.refetch();
+        }}>{replacePicture ? "Add picture" : "Retry"}</button>}
+    </p>;
   const grid = (
     <section aria-label={label ?? "Grid"} data-testid={secondary ? "related-grid" : "library-grid"}>
       {toolbar && <GridToolbar count={total} exact={nearColor} noun={related ? "Matches" : board ? "items" : noun} secondary={secondary} color={color} onColor={onColor} />}
-      {q.isPaused ? <p role="status">Offline. Reconnect to see your results.</p> : q.isError ? <p role="alert" className="py-10 text-center text-sm text-muted-foreground"><AlertCircle aria-hidden className="mr-1 inline size-4 text-destructive" />{message} {error !== 403 && <button className="min-h-11 min-w-11 text-white underline" onClick={() => replacePicture ? window.dispatchEvent(new Event("stash:pick-picture")) : void q.refetch()}>{replacePicture ? "Add picture" : "Retry"}</button>}</p>
-        : q.isPending ? <p className="py-10 text-center text-sm text-muted-foreground" aria-live="polite"><Loader2 aria-hidden className="mr-1 inline size-4 motion-safe:animate-spin" />{query.imageQueryId ? "Looking at this picture…" : "Loading…"}</p>
-        : items.length === 0 ? <p className="py-10 text-center text-sm text-muted-foreground" data-testid="grid-empty">{query.imageQueryId ? "No similar pictures found." : color ? `No ${color} items here.` : empty}{!secondary && !query.board && (query.q || query.imageQueryId || color || nearColor) && <button className="ml-3 min-h-11 text-white underline" onClick={() => router.push(appPath("/"))}>Clear search</button>}</p>
-        : <MasonryGrid items={items} onNearEnd={related ? undefined : onNearEnd} label={label} trackOrder={!secondary} />}
-      {related && hasNextPage && <button className="my-3 min-h-11 rounded-full bg-gray-900 px-4 text-sm text-white" disabled={isFetchingNextPage} onClick={onNearEnd}>More matches</button>}
+      {items.length > 0
+        ? <MasonryGrid items={items} onNearEnd={related || problem ? undefined : onNearEnd} label={label} trackOrder={!secondary} />
+        : problem ? null : q.isPending ? <p className="py-10 text-center text-sm text-muted-foreground" aria-live="polite"><Loader2 aria-hidden className="mr-1 inline size-4 motion-safe:animate-spin" />{query.imageQueryId ? "Looking at this picture…" : "Loading…"}</p>
+        : <p className="py-10 text-center text-sm text-muted-foreground" data-testid="grid-empty">{query.imageQueryId ? "No similar pictures found." : color ? `No ${color} items here.` : empty}{!secondary && !query.board && (query.q || query.imageQueryId || color || nearColor) && <button className="ml-3 min-h-11 text-white underline" onClick={() => router.push(appPath("/"))}>Clear search</button>}</p>}
+      {problem}
+      {related && !problem && hasNextPage && <button className="my-3 min-h-11 rounded-full bg-gray-900 px-4 text-sm text-white" disabled={isFetchingNextPage} onClick={onNearEnd}>More matches</button>}
       {related && <RelatedMatches query={effective} />}
       {isFetchingNextPage && <p className="py-6 text-center text-xs text-muted-foreground" aria-live="polite">Loading more…</p>}
       {!secondary && !board && <SelectionBar items={items} unavailable={q.isError || q.isPending} />}

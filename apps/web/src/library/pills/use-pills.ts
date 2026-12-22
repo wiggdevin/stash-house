@@ -3,11 +3,18 @@ import { appPath, type CreatePillInput, type Pill, type UpdatePillInput } from "
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useRef, type RefObject } from "react";
+import { waitForPicture } from "../ranked-page";
 import type { ItemsQuery } from "../api-client";
 import { makerApi, makerKeys } from "../maker-api";
 
 export const usePills = (initial?: Pill[]) => useQuery({ queryKey: makerKeys.pills(), queryFn: ({ signal }) => makerApi.pills(signal), initialData: initial, staleTime: 30_000 });
-export const useFacets = ({ limit: _limit, ...query }: ItemsQuery = {}) => useQuery({ queryKey: makerKeys.facets(query), queryFn: ({ signal }) => makerApi.facets(query, signal), staleTime: 60_000, retry: false });
+export function useFacets({ limit: _limit, ...query }: ItemsQuery = {}) {
+  if (query.imageQueryId) delete query.nearColor;
+  return useQuery({
+    queryKey: makerKeys.facets(query), queryFn: ({ signal }) => makerApi.facets(query, signal),
+    staleTime: 60_000, ...waitForPicture,
+  });
+}
 
 export function usePillMutations() {
   const qc = useQueryClient(), router = useRouter(), params = useSearchParams();
