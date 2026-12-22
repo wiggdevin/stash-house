@@ -125,7 +125,7 @@ export function PickButtons({ id, inline }: { id: string; inline?: boolean }) {
   if (!c) return null;
   const pinned = c.pins.includes(id);
   return <div className={inline ? "flex" : `absolute right-0 bottom-0 flex rounded-full bg-gray-950/90 text-white group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100 ${pinned ? "" : "opacity-0"}`}>
-    <button className="grid size-11 place-items-center" aria-label={pinned ? "Unpin" : "Pin"} disabled={c.pending} onClick={() => c.pick(id, pinned ? null : "pin")}>{pinned ? <PinOff className="size-4" /> : <Pin className="size-4" />}</button>
+    <button className="grid size-11 place-items-center" aria-label={pinned ? "Unpin" : "Pin"} disabled={c.pending} onClick={() => c.pick(id, pinned ? null : "pin")}>{pinned ? <><Pin aria-hidden className="col-start-1 row-start-1 size-4 group-hover:hidden group-focus-within:hidden" /><PinOff aria-hidden className="col-start-1 row-start-1 hidden size-4 group-hover:block group-focus-within:block" /></> : <Pin className="size-4" />}</button>
     <button className="grid size-11 place-items-center" aria-label="Exclude from board" disabled={c.pending} onClick={() => c.pick(id, "exclude")}><X className="size-4" /></button>
   </div>;
 }

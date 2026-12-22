@@ -33,7 +33,7 @@ export function usePictureDetails(item: StashItem) {
   const title = accept.data?.item.title ?? item.title;
   const status = <>
     {detail?.status === "pending" && <p role="status" className="text-xs text-muted-foreground">Still looking at this picture</p>}
-    {suggestion && suggestion !== title && <div className="text-sm text-muted-foreground">Suggested title · {suggestion}
+    {suggestion && suggestion !== title && <div className="flex flex-wrap items-center gap-3 text-sm text-muted-foreground">Suggested title · {suggestion}
       {item.provenance.origin !== "library" && <button className={pill} disabled={accept.isPending} onClick={() => accept.mutate(suggestion)}>{accept.isPending ? "Saving…" : "Use title"}</button>}
       {accept.isError && <p role="alert">Couldn’t change the title. Try again.</p>}
     </div>}

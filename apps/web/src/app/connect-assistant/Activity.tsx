@@ -19,6 +19,9 @@ export function Activity() {
       .catch(e => { if (!c.signal.aborted) fail(e instanceof ApiError && e.status === 403 ? "You don’t have access to assistant activity." : "Can’t load activity. Check your connection."); });
     return () => c.abort();
   }, [refresh]);
+  useEffect(() => {
+    if (location.hash === "#activity" && rows) document.getElementById("activity")?.scrollIntoView?.({ block: "start" });
+  }, [!!rows]);
   const undo = async (receiptId: string) => {
     wait(receiptId); fail("");
     try {
@@ -36,7 +39,7 @@ export function Activity() {
     } catch (e) { fail(e instanceof ApiError && e.status === 409 ? "The board changed. Couldn’t restore it." : "Can’t undo this change. Try again."); }
     finally { wait(""); }
   };
-  return <section id="activity" className="mt-8 space-y-3 pb-24 text-sm">
+  return <section id="activity" className="mt-8 scroll-mt-6 space-y-3 pb-36 text-sm">
     <div className="flex items-center justify-between"><h2 className="text-base font-semibold">Assistant activity</h2>
       <button className={pill} disabled={!!busy} onClick={() => load(n => n+1)}>Refresh</button></div>
     {error && <p role="alert">{error}</p>}

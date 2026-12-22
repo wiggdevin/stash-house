@@ -94,7 +94,7 @@ function RequestCard({ request, savesEnabled, busy, decide }: {
         Allow this assistant to create boards
       </label>
       {boards && <p className={hint}>It can delete only boards it created itself.</p>}
-      <label className="flex min-h-11 items-center gap-2 text-sm">
+      <label className="flex min-h-11 items-center gap-2 text-sm has-disabled:cursor-not-allowed has-disabled:text-muted-foreground has-disabled:opacity-60">
         <GrantBox id="allow-saves" disabled={!savesEnabled || busy} checked={savesEnabled && checked} change={setChecked} />
         Allow this assistant to save images from web addresses to my boards
       </label>
