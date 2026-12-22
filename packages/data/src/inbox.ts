@@ -24,10 +24,18 @@ const DISMISSED = "EXISTS (SELECT 1 FROM inbox_dismissals d WHERE d.workspace_id
 
 /** Ids of the items on no user board, newest first. With `dismissed`, the dismissed ones instead (also unfiled). */
 export function listUnfiledItemIds(store: Store, opts: { dismissed?: boolean } = {}): string[] {
-  if (!inboxReady(store)) return [];
-  const sql = `SELECT i.id FROM items i WHERE i.workspace_id = :workspace AND NOT ${FILED} AND NOT ${MADE} AND ${opts.dismissed ? "" : "NOT "}${DISMISSED} ORDER BY i.created_at DESC, i.rowid DESC`;
-  return (store.prepare(sql).all() as { id: string }[]).map((r) => String(r.id));
+  return listUnfiledItems(store, opts).map((r) => r.id);
 }
+/** Where an entry sits in the inbox order (newest first): a page continues strictly after the last one it showed. */
+export interface InboxKey { createdAt: string; rowid: number }
+/** The same list with each entry's position, so a page can continue after a key however the list changed since. */
+export function listUnfiledItems(store: Store, opts: { dismissed?: boolean } = {}): ({ id: string } & InboxKey)[] {
+  if (!inboxReady(store)) return [];
+  const sql = `SELECT i.id, i.created_at, i.rowid AS rid FROM items i WHERE i.workspace_id = :workspace AND NOT ${FILED} AND NOT ${MADE} AND ${opts.dismissed ? "" : "NOT "}${DISMISSED} ORDER BY i.created_at DESC, i.rowid DESC`;
+  return store.prepare(sql).all().map((r) => ({ id: String(r.id), createdAt: String(r.created_at), rowid: Number(r.rid) }));
+}
+/** True when `a` comes after `b` in the inbox order (older, or as old and written earlier). */
+export const inboxAfter = (a: InboxKey, b: InboxKey): boolean => a.createdAt < b.createdAt || (a.createdAt === b.createdAt && a.rowid < b.rowid);
 
 /** Hides items from the inbox. Only this workspace's own items; returns the ids it hid now (already hidden ones excluded). */
 export function dismissInboxItems(store: Store, itemIds: readonly string[]): string[] {

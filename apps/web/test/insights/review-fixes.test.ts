@@ -12,6 +12,7 @@ const boardOne = await import("@/app/api/boards/[id]/route");
 const itemsRoute = await import("@/app/api/items/route");
 const facetsRoute = await import("@/app/api/facets/route");
 const { facets } = await import("@/library/server/catalog");
+const { inboxPage } = await import("@/library/server/inbox");
 const itemOne = await import("@/app/api/items/[id]/route");
 const { setOllamaTransport } = await import("@/insights-server/ollama");
 const { clearQueryVectors } = await import("@/library/server/insight-search");
@@ -159,5 +160,34 @@ describe("16: facets count the candidates the ranked listing keeps", () => {
     expect([byImage.total, byImage.total < all.body.total]).toEqual([page.total, true]);
     const both = await call(facetsRoute.GET, "facets?nearColor=c0392b&imageQueryId=x");
     expect(both.status).toBe(400);
+  });
+});
+
+describe("17: paging that holds still", () => {
+  const own = (title: string) => store.putItem(data.buildUserItem(CreateItemInputSchema.parse({ ...CREATE_INPUTS.link, title })));
+  it("the inbox continues after the last entry shown, however many were dismissed meanwhile", () => {
+    for (const t of ["In 1", "In 2", "In 3", "In 4"]) own(t);
+    const order = inboxPage(store, { limit: 200 })!.entries.map((e) => e.item.id);
+    const first = inboxPage(store, { limit: 2 })!;
+    expect(first.entries.map((e) => e.item.id)).toEqual(order.slice(0, 2));
+    data.dismissInboxItems(store, order.slice(0, 2));
+    const second = inboxPage(store, { limit: 2, cursor: first.pageInfo.nextCursor! })!;
+    expect(second.entries.map((e) => e.item.id)).toEqual(order.slice(2, 4));
+    expect(inboxPage(store, { cursor: "2" })).toBeNull();
+    data.restoreInboxItems(store, order.slice(0, 2));
+  });
+  it("ranked results page over the order the first page ranked, and an unknown cursor answers 410", async () => {
+    for (const t of ["Red 1", "Red 2", "Red 3"]) insight(store.scope.workspaceId, own(t).id, t);
+    const order = listItems({ nearColor: "c0392b", limit: 200 }, store).items.map((s) => s.id);
+    expect(order.length).toBeGreaterThanOrEqual(3);
+    const p1 = await call(itemsRoute.GET, "items?nearColor=c0392b&limit=1");
+    // A newer, equally close item arrives between pages: it ranks first now, and must not shift page two.
+    insight(store.scope.workspaceId, own("Red new").id, "Red new");
+    const p2 = await call(itemsRoute.GET, `items?nearColor=c0392b&limit=1&cursor=${p1.body.pageInfo.nextCursor}`);
+    expect([p1.body.items[0].id, p2.body.items[0].id, p2.body.pageInfo.total]).toEqual([order[0], order[1], order.length]);
+    expect(p1.body.pageInfo.nextCursor).toMatch(/^r1\./);
+    const gone = await call(itemsRoute.GET, "items?nearColor=c0392b&limit=1&cursor=r1.0123456789abcdef.1");
+    const other = await call(itemsRoute.GET, `items?nearColor=f0f0f0&limit=1&cursor=${p1.body.pageInfo.nextCursor}`);
+    expect([gone.status, gone.body.code, other.status]).toEqual([410, "cursor_expired", 410]);
   });
 });

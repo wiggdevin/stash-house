@@ -2,7 +2,7 @@ import { CreateItemInputSchema, ListItemsQuerySchema, type ItemsPage, type Store
 import { buildUserItem, createItemWithChange, isItemExistsError, uploadExists, uploadPathsOf } from "@stash/data";
 import { readAuthConfig } from "@/lib/auth/config";
 import { apiRoute, badInput, jsonRoute, notFound, scopedOptions, storeOf } from "@/lib/api-kit";
-import { agentSearch, findBoard, listItems, pillFilter, similarItems, suggestions, SIMILAR_LIMIT_DEFAULT, type SearchMatch } from "@/library/server/catalog";
+import { agentSearch, findBoard, isRankedCursor, listItems, pillFilter, RankedCursorExpiredError, similarItems, suggestions, SIMILAR_LIMIT_DEFAULT, type SearchMatch } from "@/library/server/catalog";
 import type { ImageFeatures } from "@/insights-server/query";
 import { uploadDimensions } from "@/library/server/crop";
 import { uploadKindProblem } from "@/library/server/upload-kinds";
@@ -21,8 +21,10 @@ export const GET = apiRoute(path, "GET", (req) => {
   }
   if (params.getAll("type").length > 1) return badInput("type must be a single value");
   const raw = firstParams(params);
-  if (raw.cursor !== undefined && (!/^-?\d+$/.test(raw.cursor) || !Number.isSafeInteger(Number(raw.cursor)))) {
-    return badInput("cursor must be a safe integer offset (negative means zero); use pageInfo.nextCursor or omit it");
+  // Ranked listings (nearColor, imageQueryId) answer an opaque `r1.` cursor for their later pages (catalog.ts).
+  const ranked = raw.nearColor !== undefined || raw.imageQueryId !== undefined;
+  if (raw.cursor !== undefined && !(ranked && isRankedCursor(raw.cursor)) && (!/^-?\d+$/.test(raw.cursor) || !Number.isSafeInteger(Number(raw.cursor)))) {
+    return badInput("cursor must be a pageInfo.nextCursor from this listing, or a safe integer offset (negative means zero); omit it for the first page");
   }
   if (raw.colors !== undefined) {
     raw.colors = raw.colors.replace(/(^|,)#/g, "$1");
@@ -52,7 +54,9 @@ export const GET = apiRoute(path, "GET", (req) => {
     const found = agentSearch(parsed.data, store, raw.match as SearchMatch | undefined);
     return Response.json({ items: found.items.map((s) => ({ ...s, boardTitles: found.boardTitles[s.id] ?? [] })), pageInfo: { nextCursor: found.nextCursor, total: found.total }, match: found.match, terms: found.terms });
   }
-  const page = listItems(parsed.data, store, { image });
+  let page: ReturnType<typeof listItems>;
+  try { page = listItems(parsed.data, store, { image }); }
+  catch (e) { if (e instanceof RankedCursorExpiredError) return Response.json({ error: e.message, code: e.code }, { status: e.status }); throw e; }
   return Response.json({
     items: page.items, pageInfo: { nextCursor: page.nextCursor, total: page.total },
     ...(q && /["'“”*]|(?:^|\s)-/.test(q) && { warnings: ["Search matches plain words, all required. Quotes, minus and stars are literal."] }),
