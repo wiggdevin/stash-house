@@ -16,6 +16,7 @@ import { BoardSelectionContext, selectSaves, type SourceBoard } from "./boards/b
 import { COLOR_BUCKETS, bucketOf, type ColorBucket } from "./color-filter";
 import { useHotkey, useHotkeyScope } from "./hotkeys";
 import { MasonryGrid } from "./MasonryGrid";
+import { CatchUp } from "./PictureStatus";
 import { Popover } from "./Popover";
 import { useItems } from "./queries";
 import { SaveButton } from "./SaveToBoard";
@@ -82,8 +83,9 @@ function GridToolbar({ exact, count, noun, secondary, color, onColor }: { count:
   const row = "flex h-9 w-full items-center gap-3 rounded-lg px-3 text-left text-sm text-gray-300 hover:bg-white/5 hover:text-white";
   const active = exact ? { label: "#" + exact, swatch: "#" + exact } : COLOR_BUCKETS.find((b) => b.id === color);
   return (
-    <div className={cn("flex items-center justify-between pt-1 pb-4", board && "flex-wrap gap-2")}>
+    <div className={cn("flex flex-wrap items-center justify-between gap-2 pt-1 pb-4", board && "flex-wrap gap-2")}>
       <p className="text-xl text-gray-400" data-testid="grid-count" aria-live="polite">{noun === "Matches" ? <>Matches {count.toLocaleString("en-US")}</> : <>{count.toLocaleString("en-US")} {count === 1 ? noun.replace(/s$/, "") : noun}</>}{active && <span className="sr-only"> in {active.label.toLowerCase()}</span>}</p>
+      {!secondary && <CatchUp />}
       {!secondary && (
         <div className={cn("flex items-center gap-1", board && "ml-auto flex-wrap justify-end")} role="toolbar" aria-label="Grid settings">
           {board?.controls}

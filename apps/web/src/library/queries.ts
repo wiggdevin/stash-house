@@ -12,6 +12,7 @@ export const useItems = (query: ItemsQuery, initial?: ItemsPage) => useInfiniteQ
     retry: (count: number, e: Error) => e instanceof ApiError && e.status === 202 && count < 15,
     retryDelay: 1000,
   }),
+  refetchInterval: q => q.state.data?.pages.some(page => page.items.some(item => item.insight?.status === "pending")) ? 15000 : false,
   initialPageParam: null as string | null,
   getNextPageParam: (last) => last.pageInfo.nextCursor,
   initialData: initial ? ({ pages: [initial], pageParams: [null] } satisfies InfiniteData<ItemsPage, string | null>) : undefined,

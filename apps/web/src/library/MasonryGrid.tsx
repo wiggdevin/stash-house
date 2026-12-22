@@ -103,6 +103,7 @@ const Tile = memo(function Tile({ summary, rect, size, inView, selecting, select
           {selected && <Check className="size-3.5" strokeWidth={2.25} />}{shared ? `${picked}/${entries.length}` : null}
         </span>
       )}
+      {!selecting && summary.insight?.status === "pending" && <span className="pointer-events-none absolute bottom-1 left-1 max-w-[calc(100%-0.5rem)] rounded-lg bg-gray-950/90 px-2 py-1 text-xs text-white group-focus-within:opacity-0 group-hover:opacity-0">Still looking at this picture</span>}
       {!selecting && <PickButtons id={summary.id} />}
       {!selecting && (
         <div className={cn("pointer-events-none absolute inset-x-0 top-0 flex items-start justify-end flex-wrap gap-1 p-1 opacity-0 max-sm:gap-0 max-sm:p-0 [&>button]:shrink-0 max-sm:[&>button]:size-11 pointer-coarse:[&>button]:size-11 transition-opacity duration-over group-focus-within:opacity-100 group-hover:opacity-100", size === "large" && "p-3")}>
