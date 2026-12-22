@@ -3,7 +3,8 @@ import { describe, expect, it } from "vitest";
 import { checkMotion, checkProfile } from "../src/assets.ts";
 import { sha256 } from "../src/hash.ts";
 import { inspectGlb, rewriteForExport } from "../src/glb/index.ts";
-import { makeFigureGlb, makePropGlb, makeTopologyGlb, packGlb, png, TOPOLOGY, type ClipDef } from "./fixtures/glb-writer.ts";
+import { GlbBuilder, makeFigureGlb, makePropGlb, makeTopologyGlb, packGlb, png, TOPOLOGY, type ClipDef } from "./fixtures/glb-writer.ts";
+import { mfromTRS, minvert } from "../src/math.ts";
 
 type Json = Record<string, any>;
 function unpack(bytes: Uint8Array): { json: Json; bin: Uint8Array } {
@@ -304,4 +305,26 @@ describe("triangles are counted as the importer keeps them (L)", () => {
       expect(r.report.triangles).toBe(want);
     });
   }
+});
+
+describe("every joint-weight set skins the shape (B, more than four influences)", () => {
+  it("measures a vertex weighted half by JOINTS_0 and half by JOINTS_1 where both joints put it", () => {
+    // Two joints: A at the origin, B bound at y = 1 but resting at y = 2, so B's weight moves its vertices up by 1.
+    const g = new GlbBuilder();
+    const a = g.node({ name: "A" }), b = g.node({ name: "B", translation: [0, 2, 0] });
+    ((g.json.nodes as Json[])[a]!).children = [b];
+    const pos = g.accessor(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]), "VEC3");
+    // Set 0: the first two corners all on A, the top corner half on A. Set 1: the top corner's other half on B.
+    const j0 = g.accessor(new Uint8Array([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), "VEC4"), w0 = g.accessor(new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 0.5, 0, 0, 0]), "VEC4");
+    const j1 = g.accessor(new Uint8Array([0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0]), "VEC4"), w1 = g.accessor(new Float32Array([0, 0, 0, 0, 0, 0, 0, 0, 0.5, 0, 0, 0]), "VEC4");
+    const mesh = g.mesh({ primitives: [{ attributes: { POSITION: pos, JOINTS_0: j0, WEIGHTS_0: w0, JOINTS_1: j1, WEIGHTS_1: w1 }, indices: g.accessor(new Uint16Array([0, 1, 2]), "SCALAR") }] });
+    const ibm = [...(minvert(mfromTRS([0, 0, 0], [0, 0, 0, 1])) as number[]), ...(minvert(mfromTRS([0, 1, 0], [0, 0, 0, 1])) as number[])];
+    g.json.skins = [{ joints: [a, b], inverseBindMatrices: g.accessor(new Float32Array(ibm), "MAT4") }];
+    ((g.json.scenes as Json[])[0]!.nodes as number[]).push(a);
+    g.node({ name: "Body", mesh, skin: 0 }, true);
+    const r = inspectGlb(g.build());
+    if (!r.ok) throw new Error(r.errors.join("; "));
+    // Half at y = 1 (A) and half at y = 2 (B): 1.5. Reading set 0 alone gave 1.
+    expect(r.profile.nativeHeight).toBeCloseTo(1.5, 6);
+  });
 });

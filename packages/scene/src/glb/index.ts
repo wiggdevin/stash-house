@@ -400,7 +400,8 @@ function profile(bytes: Uint8Array, lim: GlbLimits, pose?: readonly Mat4[]): { p
   // charged for its indices, whatever it draws, so sharing buffers cannot multiply the work.
   let triangles = 0, vertices = 0, indexWork = 0;
   const pts: Vec3[] = [];
-  type VertexSet = { pos: Float64Array; J0: Float64Array | null; W0: Float64Array | null; seen: Uint8Array };
+  /** Joint and weight sets (JOINTS_n / WEIGHTS_n, four influences each), all of which skin the vertex. */
+  type VertexSet = { pos: Float64Array; J: Float64Array[]; W: Float64Array[]; seen: Uint8Array };
   const weighted = new Map<number, boolean[]>();
   nodes.forEach((nd, ni) => {
     const n = nd as J;
@@ -427,21 +428,26 @@ function profile(bytes: Uint8Array, lim: GlbLimits, pose?: readonly Mat4[]): { p
         if (ac.type !== "SCALAR" || ![5121, 5123, 5125].includes(ac.componentType)) refuse("mesh indices have the wrong type");
         indexCount = ac.count;
       }
-      const ja = (attrs as J).JOINTS_0, wa = (attrs as J).WEIGHTS_0;
-      const weightedPrim = !!skin && ja !== undefined && wa !== undefined;
-      const setKey = weightedPrim ? `${String(pa)}/${String(ja)}/${String(wa)}` : String(pa);
+      // Every consecutive JOINTS_n / WEIGHTS_n pair: a vertex with more than four influences uses several.
+      const pairs: [number, number][] = [];
+      for (let s = 0; (attrs as J)[`JOINTS_${s}`] !== undefined && (attrs as J)[`WEIGHTS_${s}`] !== undefined; s++) pairs.push([(attrs as J)[`JOINTS_${s}`] as number, (attrs as J)[`WEIGHTS_${s}`] as number]);
+      const weightedPrim = !!skin && pairs.length > 0;
+      const setKey = weightedPrim ? `${String(pa)}/${pairs.map((p) => p.join(",")).join("/")}` : String(pa);
       let set = sets.get(setKey);
       if (!set) {
         vertices += acc.count;
         if (vertices > lim.maxVertices) refuse(`the GLB has more than ${lim.maxVertices} vertices`);
-        set = { pos: read(pa as number), J0: null, W0: null, seen: new Uint8Array(acc.count) };
+        set = { pos: read(pa as number), J: [], W: [], seen: new Uint8Array(acc.count) };
         if (skin && weightedPrim) {
-          if (accessors[ja as number]!.count !== acc.count || accessors[wa as number]!.count !== acc.count) refuse("joint weights do not match the vertices");
-          set.J0 = read(ja as number); set.W0 = read(wa as number);
           const flags = weighted.get(n.skin as number) ?? skin.joints.map(() => false);
-          for (let k = 0; k < set.J0.length; k++) {
-            if (set.J0[k]! >= skin.joints.length) refuse("a vertex is weighted to a joint that does not exist");
-            if (set.W0[k]! > 0.01) flags[set.J0[k]!] = true;
+          for (const [ja, wa] of pairs) {
+            if (accessors[ja]!.count !== acc.count || accessors[wa]!.count !== acc.count || accessors[ja]!.type !== "VEC4" || accessors[wa]!.type !== "VEC4") refuse("joint weights do not match the vertices");
+            const Js = read(ja), Ws = read(wa);
+            for (let k = 0; k < Js.length; k++) {
+              if (Js[k]! >= skin.joints.length) refuse("a vertex is weighted to a joint that does not exist");
+              if (Ws[k]! > 0.01) flags[Js[k]!] = true;
+            }
+            set.J.push(Js); set.W.push(Ws);
           }
           weighted.set(n.skin as number, flags);
         }
@@ -450,7 +456,7 @@ function profile(bytes: Uint8Array, lim: GlbLimits, pose?: readonly Mat4[]): { p
       // Bounded before the indices are read: repeated or collapsed triangles cost work even though they draw nothing.
       indexWork += indexCount;
       if (indexWork > lim.maxTriangles * 3) refuse(`the GLB draws more than ${lim.maxTriangles * 3} points, more than ${lim.maxTriangles} triangles allow`);
-      const { pos, J0, W0, seen } = set;
+      const { pos, J: Js, W: Ws, seen } = set;
       const ix = ia === null ? null : read(ia);
       triangles += keptTriangles(mode, indexCount, ix);
       if (triangles > lim.maxTriangles) refuse(`the GLB has more than ${lim.maxTriangles} triangles`);
@@ -460,12 +466,12 @@ function profile(bytes: Uint8Array, lim: GlbLimits, pose?: readonly Mat4[]): { p
         if (seen[k]) continue;
         seen[k] = 1;
         const v: Vec3 = [pos[k * 3]!, pos[k * 3 + 1]!, pos[k * 3 + 2]!];
-        if (jointMats && J0 && W0) {
+        if (jointMats && Js.length) {
           let x = 0, y = 0, z = 0, wsum = 0;
-          for (let c = 0; c < 4; c++) {
-            const w = W0[k * 4 + c]!;
+          for (let s = 0; s < Js.length; s++) for (let c = 0; c < 4; c++) {
+            const w = Ws[s]![k * 4 + c]!;
             if (w <= 0) continue;
-            const p = mpoint(jointMats[J0[k * 4 + c]!]!, v);
+            const p = mpoint(jointMats[Js[s]![k * 4 + c]!]!, v);
             x += p[0] * w; y += p[1] * w; z += p[2] * w; wsum += w;
           }
           pts.push(wsum > 1e-6 ? [x / wsum, y / wsum, z / wsum] : mpoint(world[ni]!, v));
