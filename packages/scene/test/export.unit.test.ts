@@ -136,3 +136,29 @@ describe("beats cover the whole exported show (15)", () => {
     expect(() => cardJson(input, { id: "c", title: "T", triggerImage: "front.jpg", audio: [{ file: "x.m4a", loop: false, start: 1, end: 1 }] })).toThrow(/not after/);
   });
 });
+
+describe("beats and card share their boundaries (K)", () => {
+  const c = cleanScene();
+  const shots = [{ ...c.shots[0]!, durationS: 1.0004 }, { ...c.shots[1]!, durationS: 1.04 }];
+  const input = build({ scene: c.scene, shots, assets: c.profiles });
+
+  it("adds the beats up to the card's duration exactly, the last beat at full precision", () => {
+    const card = cardJson(input, { id: "c", title: "T", triggerImage: "front.jpg" });
+    expect(card.duration).toBeCloseTo(49 / 24, 12);
+    const beats = beatsJson(input, card);
+    expect(beats[0]!.seconds).toBe(1);
+    expect(Math.abs(beats.reduce((s, b) => s + b.seconds, 0) - card.duration)).toBeLessThan(1e-12);
+  });
+
+  it("puts a sound in the beat its times fall in by the beats' own seconds", () => {
+    const card = cardJson(input, { id: "c", title: "T", triggerImage: "front.jpg", audio: [{ file: "tick.m4a", loop: false, start: 1.0001, end: 1.0003 }] });
+    const beats = beatsJson(input, card);
+    expect(beats.map((b) => b.layers.includes("tick.m4a"))).toEqual([false, true]);
+  });
+
+  it("refuses a sound that ends after the show (decision: refuse, never clip silently)", () => {
+    const card = cardJson(input, { id: "c", title: "T", triggerImage: "front.jpg" });
+    expect(() => cardJson(input, { id: "c", title: "T", triggerImage: "front.jpg", audio: [{ file: "long.m4a", loop: false, start: 0, end: card.duration + 0.01 }] })).toThrow(/after the .* show ends/);
+    expect(cardJson(input, { id: "c", title: "T", triggerImage: "front.jpg", audio: [{ file: "fits.m4a", loop: false, start: 0, end: card.duration }] }).layers).toHaveLength(2);
+  });
+});

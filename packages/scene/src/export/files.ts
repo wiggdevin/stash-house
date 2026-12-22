@@ -50,8 +50,9 @@ export type CardFileOptions = { id: Id; title: string; triggerImage: string; mod
 export const exportedDuration = (totalS: number): number => (sampleTimes(totalS).length - 1) / FPS;
 
 /**
- * Throws when a sound would start outside the exported show (before 0 or at or after its end) or end before it
- * starts: such a sound is in no beat, so the card and the beats would disagree.
+ * Throws when a sound would start outside the exported show (before 0 or at or after its end), end before it starts,
+ * or end after the show ends. Sounds are refused rather than clipped: a sound in no beat, or one the player would cut,
+ * would make the card and the beats disagree.
  */
 export function cardJson(input: Snapshot, o: CardFileOptions): CardJson {
   const tl = timelineOf(input);
@@ -60,6 +61,7 @@ export function cardJson(input: Snapshot, o: CardFileOptions): CardJson {
     const start = a.start ?? 0;
     if (!Number.isFinite(start) || start < 0 || start >= duration) throw new Error(`the sound ${a.file} starts at ${start} s, outside the ${duration} s show`);
     if (a.end !== undefined && !(Number.isFinite(a.end) && a.end > start)) throw new Error(`the sound ${a.file} ends at ${a.end} s, not after it starts`);
+    if (a.end !== undefined && a.end > duration) throw new Error(`the sound ${a.file} ends at ${a.end} s, after the ${duration} s show ends; shorten it rather than let the player cut it`);
   }
   const layers: CardLayer[] = [
     // The show is staged in metres around the card centre, so the model layer sits at the centre unscaled.
@@ -77,27 +79,28 @@ function playsIn(l: CardLayer, startS: number, endS: number, showEnd: number): b
 }
 
 /**
- * One entry per beat. The exported show ends on a whole frame, a little after the storyboard's own end, so the last
- * beat runs to the end of the exported show: the beats' seconds add up to the card's duration and every sound in the
- * card plays in some beat.
+ * One entry per beat. Beats and their layers come from one set of boundaries: each shot's end in show time rounded to
+ * the millisecond, and the exported show's end (a whole frame, a little after the storyboard's own end) at full
+ * precision. A beat lasts from one boundary to the next, so the seconds add up to the card's duration, and a sound
+ * is listed in the beats its own times overlap by those same boundaries.
  */
 export function beatsJson(input: Snapshot, card: CardJson): BeatJson[] {
   const tl = timelineOf(input);
   const shots = new Map(input.shots.map((s) => [s.id, s]));
   const ms = (x: number) => Math.round(x * 1000) / 1000;
   const last = tl.beats.length - 1;
-  const before = tl.beats.slice(0, last).reduce((sum, b) => sum + ms(b.durationS), 0);
-  return tl.beats.map((b) => {
-    const endS = b.index === last ? card.duration : b.endS;
+  const edges = [0, ...tl.beats.slice(0, last).map((b) => ms(b.endS)), card.duration];
+  return tl.beats.map((b, i) => {
+    const startS = edges[i]!, endS = edges[i + 1]!;
     const shot = shots.get(b.shotId)!;
     const needs = (b.beat?.needs ?? []).length;
     const notes = [shot.transition === "fade" ? "The storyboard fades here; AR plays it as a cut." : "", b.beat ? "" : "No action yet; poses carry over.", needs ? "" : "No written requirements."].filter(Boolean).join(" ");
-    const playing = card.layers.filter((l) => playsIn(l, b.startS, endS, card.duration));
+    const playing = card.layers.filter((l) => playsIn(l, startS, endS, card.duration));
     const sounds = playing.filter((l) => l.kind === "audio").map((l) => l.file);
     return {
       n: b.index + 1,
       title: b.title,
-      seconds: b.index === last ? ms(card.duration - before) : ms(b.durationS),
+      seconds: i === last ? endS - startS : ms(endS - startS),
       layers: playing.map((l) => l.file),
       action: shot.caption,
       sound: sounds.length ? sounds.join(", ") : "none",
