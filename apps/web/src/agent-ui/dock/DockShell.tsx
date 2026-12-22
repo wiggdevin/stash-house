@@ -194,8 +194,8 @@ export function DockShell(props: DockShellProps) {
       const cur = currentCollection.current;
       if (completed && collection.picked.length && cur.key === collection.key) cur.select(cur.picked.filter((p) => !collection.picked.includes(p)));
       if (target.frame) {
-        // Its text never left the box, so its pictures come back beside it.
-        if (end === "invalid" && target.pictures?.length && !pictures.hasDraft()) pictures.add(target.pictures.map(p => p.file));
+        // Its text never left the box, so its pictures come back beside it, next to any added since.
+        if (end === "invalid" && target.pictures?.length) pictures.add(target.pictures.map(p => p.file));
         if (n) setNotice(n);
         return;
       }
@@ -218,7 +218,11 @@ export function DockShell(props: DockShellProps) {
     if (!check) return sendNow(text, checkSend ? null : undefined, target);
     checking.current = true; waitingRef.current = target; setWaiting(true);
     const done = () => (waitingRef.current === target ? (cancelWaiting(), true) : false);
-    void check.then((r) => { if (!done()) return; const line = r.ok ? r.confirm() : r.line; if (line) setNotice(line); else if (r.ok) sendNow(text, r.selection, target); }, () => void done());
+    void check.then((r) => { if (!done()) return; const line = r.ok ? r.confirm() : r.line; if (line) setNotice(line); else if (r.ok) {
+      // A picture removed while this waited stays removed; with nothing left to say, nothing is sent.
+      if (target.pictures) target.pictures = pictures.held(target.pictures);
+      if (text.trim() || target.pictures?.length) sendNow(text, r.selection, target);
+    } }, () => void done());
   };
 
   const threadCtl = {
