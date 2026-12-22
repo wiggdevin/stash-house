@@ -14,7 +14,7 @@ export type TurnPart =
 /** Typed results of a successful research_web call. Older summary-only turns have no such key and are never refetched. */
 export interface ResearchPart { results: ResearchResultItem[]; warnings: string[] }
 export interface TurnReceipt { receiptId: string; summary: string; undoable: boolean; changeCount: number; undone?: boolean; undoSummary?: string; }
-export interface UserTurn { id: string; role: "user"; text: string; context: AgentContext | null; }
+export interface UserTurn { files?: File[]; id: string; role: "user"; text: string; context: AgentContext | null; }
 export interface AssistantTurn { id: string; conversationId?: string; runId?: string; role: "assistant"; status: "running" | "done" | "error" | "stopped"; parts: TurnPart[]; model: string | null; provider: AgentProvider | null; inspiration: AgentInspiration | null; error: string | null; cutOff?: boolean; interruptedFrameId?: string; receipt?: TurnReceipt; }
 export type Turn = UserTurn | AssistantTurn;
 

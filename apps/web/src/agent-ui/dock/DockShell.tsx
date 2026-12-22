@@ -22,6 +22,7 @@ import { turnText } from "../thread";
 import { registerDockThreadActions, type DockThreadActions } from "../thread-actions";
 import { Collection, CollectionBar, useCollection } from "../thread/collection";
 import { coverSrc } from "../thread/ResultCard";
+import { usePictures, type DraftInput } from "./Pictures";
 import { registerDraft } from "./canvas-draft";
 import { codePointLength, Composer, rowsOf } from "./Composer";
 import { DesignLoop, useDesignLoop } from "./DesignLoop";
@@ -145,6 +146,23 @@ export function DockShell(props: DockShellProps) {
   const lastTurn = session.turns.at(-1), continueHere = !!frame && interruptedFrame(lastTurn) === frame.id && !collection.picked.length, wasArmed = useRef(false);
   useEffect(() => { if (wasArmed.current && !point?.armed) { setNotice(null); if (point?.mark && !narrow) inputRef.current?.focus({ preventScroll: true }); } wasArmed.current = !!point?.armed; }, [point?.armed, point?.mark, narrow, inputRef, setNotice]);
 
+  const pictures = usePictures();
+  useEffect(() => {
+    const receive = (e: Event) => {
+      const { text, files, canvasId } = (e as CustomEvent<DraftInput>).detail;
+      if (canvasId !== (scope.type === "canvas" ? scope.canvasId : undefined) || composingLoop) return;
+      e.preventDefault();
+      ctl.setDraft(old => !old || old === text ? text : text ? old + "\n" + text : old);
+      pictures.add(files);
+      ctl.setView("thread");
+      setInstantExit(false);
+      dispatch({ type: "open", via: "key", thread: true });
+      apply("composer");
+    };
+    window.addEventListener("stash:ask-draft", receive);
+    return () => window.removeEventListener("stash:ask-draft", receive);
+  }, [scope, composingLoop, ctl, pictures, dispatch, apply]);
+
   const blocked = sendBlocked(session), checking = useRef(false), waitingRef = useRef<SendTarget | null>(null), [waiting, setWaiting] = useState(false);
   const cancelWaiting = useCallback(() => { waitingRef.current = null; checking.current = false; setWaiting(false); }, []);
 
@@ -155,6 +173,7 @@ export function DockShell(props: DockShellProps) {
     if (autonomy?.on) target.autonomous = true;
     const run = startChat(scope, text, getContext(excluded, checked), target, collection.picked);
     if (!run) return setNotice("Not sent: the chat changed. Your message is still here.");
+    if (target.pictures?.length) pictures.sent();
     setNotice(null);
     if (!target.frame) { ctl.setDraft((d) => (d === text ? "" : d)); setExcluded(new Set()); }
     ctl.setView("thread"); apply(dispatch({ type: "send" }));
@@ -164,14 +183,16 @@ export function DockShell(props: DockShellProps) {
       if (target.frame) { if (n) setNotice(n); return; }
       if (end === "ended") { point?.mark && point.clear(); return; }
       const back = !live.current.text.trim();
-      if (back) { withdraw(); ctl.setDraft(text); }
+      if (back && !target.pictures?.length) { withdraw(); ctl.setDraft(text); }
+      else if (target.pictures?.length && back) { withdraw(); ctl.setDraft(text); pictures.add(target.pictures.map(p => p.file)); }
       if (end === "invalid") return setNotice(n ?? "Check your picks.");
       setNotice(end === "busy" ? "This canvas is answering in another tab." : back ? "That chat was deleted in another tab. This is a new chat; your message is back." : "That chat was deleted in another tab. This is a new chat.");
     });
   };
-  const send = (text = ctl.draft, continuing = false) => {
-    if (!text.trim() || codePointLength(text) > AGENT_MESSAGE_MAX || showStop || sendDisabled || checking.current || sendBlocked(getSession(scope))) return;
+  const send = (text = ctl.draft, continuing = false, attach = false) => {
+    if ((attach && pictures.blocked) || (!text.trim() && !(attach && pictures.ready.length)) || codePointLength(text) > AGENT_MESSAGE_MAX || showStop || sendDisabled || checking.current || sendBlocked(getSession(scope))) return;
     const target = sendTarget(scope);
+    if (attach) target.pictures = pictures.ready;
     if ((continuing ? continueHere : choice.on) && frame) Object.assign(target, { frame, newFrameThread: !continuing && choice.newThread, checkFrame: choice.check, accepted: () => { choice.clear(); ctl.setDraft((d) => (d === text ? "" : d)); setNotice(null); setExcluded(new Set()); } });
     const check = checkSend?.();
     if (!check) return sendNow(text, checkSend ? null : undefined, target);
@@ -267,7 +288,7 @@ export function DockShell(props: DockShellProps) {
   useEffect(() => { if (!sheet) drag.y.set(0); }, [sheet, drag.y]);
 
   const activity = loop.open ? { ...activityOf([]), verb: loop.stopping ? "Stopping…" : "Design loop", toolLine: loop.counter } : choice.stop ? { ...activityOf(choice.stop.turns), toolLine: choice.stop.frame.name } : activityOf(session.turns);
-  const rows = rowsOf(text), view = state.view, pillKind = pinned || view === "focus" || view === "thread" ? "composer" : view === "working" ? "working" : view === "done" ? "done" : "capsule";
+  const rows = rowsOf(text) + (pictures.entries.length || pictures.warning ? 3 : 0), view = state.view, pillKind = pinned || view === "focus" || view === "thread" ? "composer" : view === "working" ? "working" : view === "done" ? "done" : "capsule";
   const panelShown = pinned || view === "focus" || view === "thread", panelTall = !loop.open && (pinned || view === "thread"), pendingTurn = choice.stop?.turns.at(-1) ?? lastTurn;
   if (choice.stop) lastFrameRun.current = choice.stop.controller; else if (session.busy) lastFrameRun.current = null;
   const endedRow = !session.busy && lastFrameRun.current ? session.frames.find((r) => !r.live && r.controller === lastFrameRun.current) : undefined;
@@ -321,7 +342,12 @@ export function DockShell(props: DockShellProps) {
                         {kbd && !narrow ? <kbd className="pointer-events-none mr-3 grid h-7 min-w-7 shrink-0 place-items-center rounded-md border border-gray-700 bg-gray-800 px-1.5 font-sans text-xs font-medium text-gray-300">{kbd}</kbd> : <span className="w-3" />}
                       </> : pillKind === "working" ? <WorkingPill stopping={loop.stopping} activity={activity} reduced={reduced} narrow={narrow} onOpen={() => apply(dispatch({ type: "openThread" }))} onStop={choice.full ? undefined : stop} />
                         : pillKind === "done" ? <DonePill caption={loop.open ? loop.label : undefined} outcome={outcome} placed={ended.placed} narrow={narrow} showsPlaced={outcome === "done" && !!onViewPlaced && ended.placedIds.length > 0} onView={() => { if (outcome === "done" && onViewPlaced && ended.placedIds.length) { onViewPlaced(ended.placedIds); dispatch({ type: "doneTimeout" }); apply("capsule"); } else apply(dispatch({ type: "openThread" })); }} />
-                        : <Composer value={ctl.draft} setValue={ctl.setDraft} loop={composingLoop} stopping={loop.stopping} busy={composingLoop ? loop.busy : showStop || waiting} sending={waiting || (showStop && pendingTurn?.role === "assistant" && !pendingTurn.model)} blocked={composingLoop ? busy || !loop.valid : !!blocked || sendDisabled} placeholder={loop.busy ? "Design loop in progress…" : composingLoop ? "Describe the site to build…" : placeholder} inputRef={inputRef} reduced={reduced} onStop={stop} onSend={() => { if (composingLoop) return void loop.start(text, () => ctl.setDraft((d) => (d === text ? "" : d))); loop.setOpen(false); send(); }} onEmptyBackspace={() => { const lastStub = visible.at(-1); if (!composingLoop && lastStub) exclude(lastStub.id); }} onRecall={() => !composingLoop && ctl.lastSent && ctl.setDraft(ctl.lastSent)} />}
+                        : <Composer pictures={composingLoop ? undefined : pictures} value={ctl.draft} setValue={ctl.setDraft} loop={composingLoop} stopping={loop.stopping} busy={composingLoop ? loop.busy : showStop || waiting} sending={waiting || (showStop && pendingTurn?.role === "assistant" && !pendingTurn.model)} blocked={composingLoop ? busy || !loop.valid : !!blocked || sendDisabled} placeholder={loop.busy ? "Design loop in progress…" : composingLoop ? "Describe the site to build…" : placeholder} inputRef={inputRef} reduced={reduced} onStop={stop} onSend={() => { if (composingLoop) return void loop.start(text, () => ctl.setDraft((d) => (d === text ? "" : d))); loop.setOpen(false); send(text, false, true); }} onEmptyBackspace={() => { const lastStub = visible.at(-1); if (!composingLoop && lastStub) exclude(lastStub.id); }} onRecall={() => {
+                          if (composingLoop || pictures.entries.length) return;
+                          const last = session.turns.findLast(t => t.role === "user");
+                          if (last?.role === "user" && last.files) pictures.add(last.files);
+                          if (ctl.lastSent) ctl.setDraft(ctl.lastSent);
+                        }} />}
                     </LeavingSnapshot>
                   </motion.div>
                 </AnimatePresence>
