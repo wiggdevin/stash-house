@@ -61,7 +61,7 @@ describe("grid tiles", () => {
 
 describe("originals stay originals", () => {
   it("the item's own picture and canvas node covers use the original", () => {
-    const item = { ...FIXTURES.image, cover: { media: { root: "library", path: "p/photo.png" }, width: 2000, height: 1500 } } as StashItem<"image">;
+    const item = { ...FIXTURES.image, cover: { media: { root: "library", path: "p/photo.png" }, width: 2000, height: 1500 } } as Extract<StashItem, { kind: "image" }>;
     const { container } = render(<ImageDetail item={item} />);
     const srcs = [...container.querySelectorAll("img")].map((i) => i.getAttribute("src") ?? "");
     expect(srcs.length).toBeGreaterThan(0);

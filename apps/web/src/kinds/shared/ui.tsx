@@ -1,7 +1,7 @@
 "use client";
 import { ScopedAnchor, ScopedImg, ScopedVideo } from "@/lib/auth/scoped-tags";
 import { PreviewImg } from "@/lib/preview-img";
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useState, useSyncExternalStore, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { CANVAS_SPEC, mediaPreviewUrl, mediaUrl, type Asset, type CanvasItemNode, type Chapter, type ItemKind, type ItemSummary, type MediaRef, type SizedMedia, type Swatch, type Typeface } from "@stash/schema";
@@ -244,11 +244,22 @@ export function Markdown({ children, testId }: { children: string; testId?: stri
 export const CardShell = ({ summary, children, className }: { summary: ItemSummary; children: ReactNode; className?: string }) =>
   <figure data-testid="item-card" data-kind={summary.kind} data-item-id={summary.id} className={cn("relative overflow-hidden rounded-grid bg-placeholder", className)}>{children}</figure>;
 
+const loadListeners = new Set<() => void>();
+function subscribeLoad(cb: () => void) {
+  if (typeof window === "undefined" || document.readyState === "complete") return () => {};
+  if (!loadListeners.size) window.addEventListener("load", () => { for (const l of [...loadListeners]) l(); loadListeners.clear(); }, { once: true });
+  loadListeners.add(cb);
+  return () => { loadListeners.delete(cb); };
+}
+/** True once the window load event has fired. Tile players (full GIFs, videos) wait for it so the page's posters load first. */
+export const usePageLoaded = () => useSyncExternalStore(subscribeLoad, () => document.readyState === "complete", () => false);
+
 export function PosterTile({ summary, inView, chip, playable = "video", children }: { summary: ItemSummary; inView: boolean; chip?: string | null; playable?: "video" | "image" | "none"; children?: ReactNode }) {
   const cover = summary.cover;
   const coverSrc = cover ? displayUrl(cover.media) : null;
   const [failedCover, setFailedCover] = useState<string | null>(null);
-  const play = inView && playable !== "none" && summary.playable ? displayUrl(summary.playable) : null;
+  const loaded = usePageLoaded();
+  const play = loaded && inView && playable !== "none" && summary.playable ? displayUrl(summary.playable) : null;
   return (
     <div className="relative h-full w-full overflow-hidden" style={{ aspectRatio: ratioOf(cover?.width, cover?.height) }}>
       {coverSrc && coverSrc !== failedCover ? (
