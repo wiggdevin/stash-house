@@ -57,15 +57,19 @@ export function parseReadback(raw: unknown): { ok: true; readback: Readback } | 
 export const READBACK_EXTREME_FRAMES = 60;
 
 /**
- * The frames where the show moves most, best first: for every member's root and every joint's local turn and place,
- * the frames of each component's lowest and highest value, ranked by how far that is from the first frame (turns in
- * rough radians, places in metres, two lists taken in turn). A move shorter than the spread's step lands on these.
+ * The frames where the show moves most, coverage first: for every member's root and every joint's local turn and place
+ * (a series), the frames of each component's lowest and highest value, scored by how far that is from the first frame
+ * (turns in rough radians, places in metres). Picked in rounds until READBACK_EXTREME_FRAMES: each moving member's best
+ * frame, then each moving series' best frame, then every other extreme (turns and places taken in turn), each round
+ * by score. A move shorter than the spread's step lands on these, and a busy member cannot crowd out a quiet member's
+ * only move. When more series move than the budget holds, the smallest moves fall back to the spread.
  */
 function motionExtremes(plan: ExportPlan, n: number): number[] {
   type Pick = { score: number; frame: number };
-  const turns: Pick[] = [], places: Pick[] = [];
-  const series = (get: (k: number) => readonly number[], dims: number, unit: number, out: Pick[], quat: boolean) => {
-    const v0 = get(0);
+  const best = (a: Pick, c: Pick) => c.score - a.score || a.frame - c.frame;
+  const memberBest: Pick[] = [], seriesBest: Pick[] = [], turns: Pick[] = [], places: Pick[] = [];
+  const series = (get: (k: number) => readonly number[], dims: number, unit: number, quat: boolean, mine: Pick[]) => {
+    const v0 = get(0), own: Pick[] = [];
     for (let c = 0; c < dims; c++) {
       let lo = 0, hi = 0, loV = Infinity, hiV = -Infinity;
       for (let k = 0; k < n; k++) {
@@ -77,30 +81,37 @@ function motionExtremes(plan: ExportPlan, n: number): number[] {
       }
       for (const [k, x] of [[lo, loV], [hi, hiV]] as const) {
         const score = Math.abs(x - v0[c]!) * unit;
-        if (score > 1e-9) out.push({ score, frame: k });
+        if (score > 1e-9) own.push({ score, frame: k });
       }
     }
+    if (!own.length) return;
+    own.sort(best);
+    seriesBest.push(own[0]!);
+    mine.push(own[0]!);
+    (quat ? turns : places).push(...own.slice(1));
   };
   for (const m of plan.data.members) {
     const b = plan.baked.members[m.id];
     if (!b) continue;
-    series((k) => b.world[k]!.positionM, 3, 1, places, false);
-    series((k) => b.world[k]!.rotation, 3, 2, turns, true);
-    if (m.kind !== "model" || !m.joints || !b.jointLocal) continue;
-    const L = b.jointLocal;
-    for (let j = 0; j < m.joints.names.length; j++) {
-      series((k) => L[k]![j]!.positionM, 3, b.scale, places, false);
-      series((k) => L[k]![j]!.rotation, 3, 2, turns, true);
+    const mine: Pick[] = [];
+    series((k) => b.world[k]!.positionM, 3, 1, false, mine);
+    series((k) => b.world[k]!.rotation, 3, 2, true, mine);
+    if (m.kind === "model" && m.joints && b.jointLocal) {
+      const L = b.jointLocal;
+      for (let j = 0; j < m.joints.names.length; j++) {
+        series((k) => L[k]![j]!.positionM, 3, b.scale, false, mine);
+        series((k) => L[k]![j]!.rotation, 3, 2, true, mine);
+      }
     }
+    if (mine.length) memberBest.push(mine.sort(best)[0]!);
   }
-  const best = (a: Pick, c: Pick) => c.score - a.score || a.frame - c.frame;
+  const out = new Set<number>();
+  const take = (p: Pick | undefined) => { if (p && out.size < READBACK_EXTREME_FRAMES) out.add(p.frame); };
+  memberBest.sort(best).forEach(take);
+  seriesBest.sort(best).forEach(take);
   turns.sort(best);
   places.sort(best);
-  const out = new Set<number>();
-  for (let i = 0; out.size < READBACK_EXTREME_FRAMES && (i < turns.length || i < places.length); i++) {
-    if (i < turns.length) out.add(turns[i]!.frame);
-    if (out.size < READBACK_EXTREME_FRAMES && i < places.length) out.add(places[i]!.frame);
-  }
+  for (let i = 0; out.size < READBACK_EXTREME_FRAMES && (i < turns.length || i < places.length); i++) { take(turns[i]); take(places[i]); }
   return [...out];
 }
 
