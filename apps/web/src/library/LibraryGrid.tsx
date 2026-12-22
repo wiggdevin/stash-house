@@ -10,6 +10,7 @@ import { NearColorSchema } from "@stash/schema";
 import { ExactColour } from "./ExactColour";
 import { RelatedMatches } from "./RelatedMatches";
 import { ApiError, type ItemsQuery } from "./api-client";
+import { SmartPicks } from "./boards/Smart";
 import { BoardSelection } from "./boards/BoardSelection";
 import { BoardSelectionContext, selectSaves, type SourceBoard } from "./boards/board-saves";
 import { COLOR_BUCKETS, bucketOf, type ColorBucket } from "./color-filter";
@@ -20,8 +21,8 @@ import { useItems } from "./queries";
 import { SaveButton } from "./SaveToBoard";
 import { clearSelection, nudgeColumns, selection, toggleSelectMode, useSelection } from "./stores";
 
-export function LibraryGrid({ query, writableBoard, initial, noun = "saves", label, empty = "Nothing here yet.", toolbar = true, secondary = false, exclude }: {
-  query: ItemsQuery; writableBoard?: SourceBoard; initial?: ItemsPage; noun?: string; label?: string; empty?: string; toolbar?: boolean; secondary?: boolean; exclude?: string;
+export function LibraryGrid({ smartId, query, writableBoard, initial, noun = "saves", label, empty = "Nothing here yet.", toolbar = true, secondary = false, exclude }: {
+  smartId?: string; query: ItemsQuery; writableBoard?: SourceBoard; initial?: ItemsPage; noun?: string; label?: string; empty?: string; toolbar?: boolean; secondary?: boolean; exclude?: string;
 }) {
   const board = !secondary && writableBoard?.id === query.board ? writableBoard : undefined;
   const router = useRouter(), params = useSearchParams();
@@ -69,6 +70,7 @@ export function LibraryGrid({ query, writableBoard, initial, noun = "saves", lab
       {!secondary && !board && <SelectionBar items={items} unavailable={q.isError || q.isPending} />}
     </section>
   );
+  if (smartId) return <SmartPicks id={smartId}>{grid}</SmartPicks>;
   return board ? <BoardSelection key={board.id} board={board} items={items} partial={!!nearColor || !!color || hasNextPage || items.length !== total}>{grid}</BoardSelection> : grid;
 }
 

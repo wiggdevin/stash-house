@@ -6,6 +6,7 @@ import { Check } from "lucide-react";
 import { FavoriteButton } from "@/favorites/FavoriteButton";
 import { KIND_RENDERERS } from "@/kinds/registry";
 import { cn } from "@/lib/cn";
+import { PickButtons } from "./boards/Smart";
 import { BoardSelectionContext } from "./boards/board-saves";
 import { DEFAULT_ASPECT, layoutMasonry, tileSize, visibleIds, type MasonryLayout } from "./masonry";
 import { PlaceOnCanvasButton } from "./PlaceOnCanvas";
@@ -102,6 +103,7 @@ const Tile = memo(function Tile({ summary, rect, size, inView, selecting, select
           {selected && <Check className="size-3.5" strokeWidth={2.25} />}{shared ? `${picked}/${entries.length}` : null}
         </span>
       )}
+      {!selecting && <PickButtons id={summary.id} />}
       {!selecting && (
         <div className={cn("pointer-events-none absolute inset-x-0 top-0 flex items-start justify-end flex-wrap gap-1 p-1 opacity-0 max-sm:gap-0 max-sm:p-0 [&>button]:shrink-0 max-sm:[&>button]:size-11 pointer-coarse:[&>button]:size-11 transition-opacity duration-over group-focus-within:opacity-100 group-hover:opacity-100", size === "large" && "p-3")}>
           <PlaceOnCanvasButton itemId={summary.id} itemTitle={summary.title} compact className={cn(HOVER_ACTION, size === "small" && "size-8")} />

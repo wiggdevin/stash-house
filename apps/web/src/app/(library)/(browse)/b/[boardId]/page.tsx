@@ -6,6 +6,7 @@ import { notFound } from "next/navigation";
 import { pageStoreScope } from "@/lib/auth/page-context";
 import Link from "@/lib/auth/scoped-link";
 import { BoardActions } from "@/library/BoardActions";
+import { SmartButton } from "@/library/boards/Smart";
 import { BoardManager } from "@/library/boards/Deletions";
 import { BoardTools } from "@/library/boards/BoardTools";
 import { shortAge } from "@/library/format";
@@ -54,7 +55,7 @@ export default async function BoardPage({ params }: Props) {
           )}
         </div>
         <div className="col-span-2 row-start-3 flex min-w-0 flex-wrap items-center justify-center gap-1.5 sm:gap-2 xl:col-span-1 xl:col-start-3 xl:row-start-1 xl:justify-end">
-          <BoardTools board={{ id: board.id, title: board.title, origin: board.origin, itemCount: board.itemCount }} />
+          {board.kind === "smart" ? <SmartButton id={board.id} /> : <BoardTools board={{ id: board.id, title: board.title, origin: board.origin, itemCount: board.itemCount }} />}
           {board.origin === "user" && <BoardActions board={board} subBoardCount={children.length} />}
           <ShareButton path={`/b/${encodeURIComponent(board.id)}`} />
         </div>
@@ -67,10 +68,11 @@ export default async function BoardPage({ params }: Props) {
       )}
       <LibraryGrid
         query={query}
-        writableBoard={board.origin === "user" && !made ? { id: board.id, title: board.title } : undefined}
+        smartId={board.kind === "smart" ? board.id : undefined}
+        writableBoard={board.kind !== "smart" && board.origin === "user" && !made ? { id: board.id, title: board.title } : undefined}
         initial={{ items: initial.items, pageInfo: { nextCursor: initial.nextCursor, total: initial.total } }}
         label={board.title}
-        empty={made ? "Nothing made yet. Select a frame on a canvas and press Save to Made." : board.origin === "user" ? "Nothing saved here yet. Open an item and press S to save it." : "This board is empty."}
+        empty={board.kind === "smart" ? "No items match this rule yet." : made ? "Nothing made yet. Select a frame on a canvas and press Save to Made." : board.origin === "user" ? "Nothing saved here yet. Open an item and press S to save it." : "This board is empty."}
       />
     </>
   );

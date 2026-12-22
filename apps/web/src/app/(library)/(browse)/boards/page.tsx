@@ -2,6 +2,7 @@ import { getLibrary, getStore } from "@stash/data";
 import type { Metadata } from "next";
 import { pageStoreScope } from "@/lib/auth/page-context";
 import { NewBoardForm } from "@/library/BoardActions";
+import { SmartButton } from "@/library/boards/Smart";
 import { BoardManager } from "@/library/boards/Deletions";
 import { BoardTiles } from "@/library/BoardTile";
 import { boardCard, madeBoard, userBoards } from "@/library/server/catalog";
@@ -18,7 +19,7 @@ export default async function BoardsPage() {
       <section aria-labelledby="my-boards" className="space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h1 id="my-boards" className="text-4xl text-white">Your boards</h1>
-          <NewBoardForm />
+          <div className="flex flex-wrap gap-2"><SmartButton /><NewBoardForm /></div>
         </div>
         <BoardManager boards={mine} label="Your boards" />
       </section>
