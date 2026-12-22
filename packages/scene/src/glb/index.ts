@@ -52,7 +52,9 @@ export const DEFAULT_GLB_LIMITS: GlbLimits = {
 };
 /** The limits for one read: the defaults with the caller's changes, never above what a stored profile may hold. */
 const limitsOf = (limits: Partial<GlbLimits>): GlbLimits => {
-  const l = { ...DEFAULT_GLB_LIMITS, ...limits };
+  const l = { ...DEFAULT_GLB_LIMITS };
+  // A limit that is missing or not a number keeps its default: compared with NaN, no size is ever too large.
+  for (const k of Object.keys(l) as (keyof GlbLimits)[]) { const v = limits[k]; if (typeof v === "number" && !Number.isNaN(v)) l[k] = v; }
   return { ...l, maxTriangles: Math.min(l.maxTriangles, ASSET_CAPS.triangles), maxClipSamples: Math.min(l.maxClipSamples, ASSET_CAPS.clipSamples), maxJoints: Math.min(l.maxJoints, 256), maxAnimations: Math.min(l.maxAnimations, ASSET_CAPS.clips) };
 };
 /** Clips are sampled once at intake, at this rate. */
@@ -831,37 +833,54 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
   if (clipDefs.length && !ready) notes.push("clips play only on figures that are ready to animate");
   if (clipDefs.length && ready && !uniqueNames) notes.push("two joints share a name, so the clips cannot be matched to joints");
   const restGlobals = ready ? globals(ready.joints) : [];
-  /** What an output's keys say about standing still: its first key, how far any key is from it, and cubic tangents. */
-  type Still = { first: readonly number[] | null; spread: number; flat: boolean };
-  const stills = new Map<string, Still>();
-  const apart = (path: ChannelDef["path"], a: readonly number[], b: readonly number[]) =>
-    path === "rotation" ? qangle(a as unknown as Quat, b as unknown as Quat) : Math.hypot(a[0]! - b[0]!, a[1]! - b[1]!, a[2]! - b[2]!);
-  /** Read each output once per way of reading it, however many channels share it. */
-  const stillOf = (c: ChannelDef): Still => {
-    const cubic = c.sampler.interp === "CUBICSPLINE", key = `${c.sampler.output} ${c.path === "rotation"} ${cubic}`;
-    const known = stills.get(key);
+  /** One output's keys, read once however many channels share it: how many, whether all are the same, and cubic tangents. */
+  type Keys = { vals: Float64Array; n: number; stride: number; at: number; same: boolean; flat: boolean };
+  const outputs = new Map<string, Keys>();
+  const keysOf = (c: ChannelDef): Keys => {
+    const cubic = c.sampler.interp === "CUBICSPLINE", dims = c.path === "rotation" ? 4 : 3, id = `${c.sampler.output} ${dims} ${cubic}`;
+    const known = outputs.get(id);
     if (known) return known;
-    const vals = readOnce(c.sampler.output), dims = c.path === "rotation" ? 4 : 3, stride = (cubic ? 3 : 1) * dims, at = cubic ? dims : 0;
-    const s: Still = { first: vals.length >= stride ? Array.from(vals.subarray(at, at + dims)) : null, spread: 0, flat: true };
-    for (let o = 0; o + stride <= vals.length; o += stride) {
-      if (cubic) for (let k = 0; k < dims; k++) if (Math.abs(vals[o + k]!) > 1e-9 || Math.abs(vals[o + 2 * dims + k]!) > 1e-9) s.flat = false;
-      if (!s.flat) break;
-      s.spread = Math.max(s.spread, apart(c.path, [vals[o + at]!, vals[o + at + 1]!, vals[o + at + 2]!, vals[o + at + 3] ?? 0], s.first!));
+    const vals = readOnce(c.sampler.output), stride = (cubic ? 3 : 1) * dims, at = cubic ? dims : 0, n = Math.floor(vals.length / stride);
+    let same = true, flat = true;
+    for (let k = 0; k < n && flat; k++) for (let d = 0; d < dims; d++) {
+      const o = k * stride + d;
+      if (vals[o + at] !== vals[at + d]) same = false;
+      if (cubic && (Math.abs(vals[o]!) > 1e-9 || Math.abs(vals[o + 2 * dims]!) > 1e-9)) flat = false;
     }
-    stills.set(key, s);
-    return s;
+    const out = { vals, n, stride, at, same, flat };
+    outputs.set(id, out);
+    return out;
   };
+  const held = new Map<string, boolean>();
+  let compared = 0;
   /**
-   * Every key of a channel is the node's rest value (tangents of cubic keys must be zero). The first key is held to the
-   * tolerance and the rest to twice it from the first, which passes every channel whose keys are all within it.
+   * Every key of a channel is the node's rest value (tangents of cubic keys must be zero). Each key is held to the same
+   * tolerance: a drift of any size could be a visible move under a large parent scale. The answer is kept per output
+   * and rest value, and the numbers compared share the file's reading limit, so shared outputs cannot multiply the work.
    */
   const holdsRest = (c: ChannelDef): boolean => {
-    const still = stillOf(c);
-    if (!still.first) return true;
-    if (!still.flat) return false;
-    const d = mdecompose(local[c.node]!), rest: readonly number[] = c.path === "rotation" ? d.q : c.path === "translation" ? d.t : d.s;
-    const near = c.path === "rotation" ? 1e-6 : 1e-6 * Math.max(1, Math.hypot(rest[0]!, rest[1]!, rest[2]!));
-    return apart(c.path, still.first, rest) <= near && still.spread <= 2 * near;
+    const { vals, n, stride, at, same, flat } = keysOf(c);
+    if (!n) return true;
+    if (!flat) return false;
+    const d = mdecompose(local[c.node]!), turn = c.path === "rotation", rest: readonly number[] = turn ? d.q : c.path === "translation" ? d.t : d.s;
+    const near = 1e-6 * Math.max(1, Math.hypot(rest[0]!, rest[1]!, rest[2]!));
+    const holds = (k: number): boolean => {
+      const o = k * stride + at;
+      return turn ? !(qangle(qnorm([vals[o]!, vals[o + 1]!, vals[o + 2]!, vals[o + 3]!]), d.q) > 1e-6)
+        : !(Math.hypot(vals[o]! - rest[0]!, vals[o + 1]! - rest[1]!, vals[o + 2]! - rest[2]!) > near);
+    };
+    if (!holds(0)) return false;
+    if (same) return true;
+    const id = `${c.sampler.output} ${stride} ${rest.join(" ")}`, known = held.get(id);
+    if (known !== undefined) return known;
+    let all = true;
+    for (let k = 1; k < n && all; k++) {
+      compared += turn ? 4 : 3;
+      if (compared > lim.maxDecodedValues) refuse(`the GLB needs more than ${lim.maxDecodedValues} numbers compared to check the parts that are not joints`);
+      all = holds(k);
+    }
+    held.set(id, all);
+    return all;
   };
   for (const cd of clipDefs) {
     let usable = false, durationS = 0;

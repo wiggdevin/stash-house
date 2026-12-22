@@ -286,6 +286,46 @@ describe("animation on nodes that are not joints (item 12)", () => {
     expect(r.profile.clipIds).toContain("still");
     expect(r.report.notes.join(" ")).toMatch(/"raise" moves "Armature"/);
   });
+  /** The figure with "raise" also moving nodes that are not joints through one appended output of xyz keys. */
+  const driven = (keys: number[][], targets: (j: Json) => number[]) => mutate((j, bin) => {
+    const n = keys.length, extra = new Float32Array([...keys.map((_, i) => i / (n - 1)), ...keys.flat()]);
+    const out = new Uint8Array(bin.length + extra.byteLength);
+    out.set(bin); out.set(new Uint8Array(extra.buffer), bin.length);
+    j.buffers[0].byteLength = out.length;
+    j.bufferViews.push({ buffer: 0, byteOffset: bin.length, byteLength: 4 * n }, { buffer: 0, byteOffset: bin.length + 4 * n, byteLength: 12 * n });
+    j.accessors.push({ bufferView: j.bufferViews.length - 2, componentType: 5126, count: n, type: "SCALAR", min: [0], max: [1] }, { bufferView: j.bufferViews.length - 1, componentType: 5126, count: n, type: "VEC3" });
+    const a = j.animations.find((x: Json) => x.name === "raise");
+    a.samplers.push({ input: j.accessors.length - 2, output: j.accessors.length - 1 });
+    for (const node of targets(j)) a.channels.push({ sampler: a.samplers.length - 1, target: { node, path: "translation" } });
+    return out;
+  }, figure());
+  it("holds every key to the rest value's own tolerance, so a drift a large parent scale makes visible is a move", () => {
+    // The Armature under a parent scaled 100000 and scaled back itself: a key 1.9e-6 off rest moves the figure 19 cm.
+    const under = (y: number) => driven([[0, 0, 0], [0, y, 0], [0, 0, 0]], (j) => {
+      const a = armature(j);
+      j.nodes[a].scale = [1e-5, 1e-5, 1e-5];
+      j.nodes.push({ name: "Big", scale: [1e5, 1e5, 1e5], children: [a] });
+      j.scenes[0].nodes = j.scenes[0].nodes.map((n: number) => (n === a ? j.nodes.length - 1 : n));
+      return [a];
+    });
+    const r = inspectGlb(under(1.9e-6)), still = inspectGlb(under(0.9e-6));
+    if (!r.ok || !still.ok) throw new Error("refused");
+    expect(r.profile.rig.status).toBe("ready");
+    expect(r.profile.clipIds).not.toContain("raise");
+    expect(r.report.notes.join(" ")).toMatch(/"raise" moves "Armature"/);
+    expect(still.profile.clipIds).toContain("raise");
+  });
+  it("bounds the keys compared when many parts with rest values of their own share one output", () => {
+    const keys = Array.from({ length: 20_000 }, (_, i) => [0, (i % 2) * 1e-7, 0]);
+    const parts = (count: number) => driven(keys, (j) => Array.from({ length: count }, (_, i) => {
+      j.nodes.push({ name: `Part ${i}`, translation: [i * 1e-9, 0, 0] });
+      j.scenes[0].nodes.push(j.nodes.length - 1);
+      return j.nodes.length - 1;
+    }));
+    const few = inspectGlb(parts(3), { maxDecodedValues: 500_000 }), many = inspectGlb(parts(20), { maxDecodedValues: 500_000 });
+    expect(few.ok && few.profile.clipIds.includes("raise")).toBe(true);
+    expect(!many.ok && many.errors.join(" ")).toMatch(/numbers compared to check the parts that are not joints/);
+  });
   it("keeps a clip whose Armature channel holds the rest pose", () => {
     const bytes = mutate((j) => { const a = j.animations.find((x: Json) => x.name === "raise"), s = j.animations.find((x: Json) => x.name === "still"); a.samplers.push(s.samplers[0]); a.channels.push({ sampler: a.samplers.length - 1, target: { node: armature(j), path: "rotation" } }); }, figure());
     const r = inspectGlb(bytes);
