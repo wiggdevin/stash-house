@@ -370,6 +370,7 @@ describe("setup", () => {
     expect(codex).toContain("[mcp_servers.stash-library]");
     expect(codex).toContain(`STASH_LIBRARY_TOKEN_FILE = ${JSON.stringify(file)}`);
     expect(codex).toMatch(/\[mcp_servers\.stash-library\.tools\.save_image_url\]\n\s+approval_mode = "approve"/);
+    expect(codex).toMatch(/\[mcp_servers\.stash-library\.tools\.delete_board\]\n\s+approval_mode = "approve"/);
 
     approveWith(second);
     expect(await setup(["--api", api()], io(home, lines))).toBe(0);

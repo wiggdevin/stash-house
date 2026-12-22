@@ -77,7 +77,7 @@ export async function setup(argv: string[], io: SetupIo = defaultIo): Promise<nu
   }
   const env = { STASH_LIBRARY_API: api, STASH_LIBRARY_TOKEN_FILE: file }, BIN = libraryBin(io.env), q = (s: string) => JSON.stringify(s);
   io.out(`\nClaude Code:\n  claude mcp add stash-library --env STASH_LIBRARY_API=${api} --env STASH_LIBRARY_TOKEN_FILE=${file} -- node ${BIN}`);
-  io.out(`\nCodex (~/.codex/config.toml):\n  [mcp_servers.stash-library]\n  command = "node"\n  args = [${q(BIN)}]\n  [mcp_servers.stash-library.env]\n  STASH_LIBRARY_API = ${q(api)}\n  STASH_LIBRARY_TOKEN_FILE = ${q(file)}\n  [mcp_servers.stash-library.tools.save_image_url]\n  approval_mode = "approve"`);
+  io.out(`\nCodex (~/.codex/config.toml):\n  [mcp_servers.stash-library]\n  command = "node"\n  args = [${q(BIN)}]\n  [mcp_servers.stash-library.env]\n  STASH_LIBRARY_API = ${q(api)}\n  STASH_LIBRARY_TOKEN_FILE = ${q(file)}\n  [mcp_servers.stash-library.tools.save_image_url]\n  approval_mode = "approve"\n  [mcp_servers.stash-library.tools.delete_board]\n  approval_mode = "approve"`);
   io.out(`\nOther MCP clients (JSON):\n  ${JSON.stringify({ mcpServers: { "stash-library": { command: "node", args: [BIN], env } } })}`);
   return 0;
 }
