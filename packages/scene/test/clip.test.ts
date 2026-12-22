@@ -2,7 +2,7 @@
 import { existsSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { check as checkReport } from "../src/check.ts";
-import { exportStage, readBackUsdz, resolveTools } from "../src/export/index.ts";
+import { exportStage, planExport, readBackUsdz, resolveTools } from "../src/export/index.ts";
 import { bake, evaluate, jointWorldPositions, rigOf, timelineOf } from "../src/evaluate.ts";
 import { inspectGlb } from "../src/glb/index.ts";
 import { dist, qangle, qnorm } from "../src/math.ts";
@@ -221,4 +221,41 @@ describe.skipIf(!tools.blender)("clip export (Blender)", () => {
     expect(err).toBeLessThan(1e-4);
     expect(travel).toBeGreaterThan(0.015);
   }, 300_000);
+});
+
+describe("between frames: keys and edges that fall off the 24 fps grid", () => {
+  // The head snaps (STEP) at 0.52 s of the raise, 12.48 frames in; the cup comes into view 0.525 s into the sway,
+  // 60.6 frames into the show. Neither lands on a frame.
+  const SNAP_S = 0.52;
+  const snap = { name: "raise", channels: [...FIGURE_CLIPS[0]!.channels, { joint: "head", path: "rotation" as const, interpolation: "STEP" as const, times: [0, SNAP_S, 1], values: [I, headQ(60), headQ(60)].flatMap((q) => [...q]) }] };
+  const s = clipScene(true, [snap, FIGURE_CLIPS[1]!]);
+  const sway = s.scene.beats["shot-sway"]!;
+  const scene = { ...s.scene, beats: { ...s.scene.beats, "shot-sway": { ...sway, tracks: { ...sway.tracks, cup: { visibility: [{ at: 0, shown: false }, { at: 0.21, shown: true }] } } } } };
+  const inp = build({ scene, shots: s.shots, assets: s.assets, motion: s.motion });
+  const hd = (t: number) => evaluate(inp, t).members.fig!.jointLocal![head]!.rotation;
+  const plan = (() => { const p = planExport(inp, { [s.fig.profile.digest]: s.fig.bytes, [s.cup.profile.digest]: s.cup.bytes }); if (!p.ok) throw new Error(p.message); return p.plan; })();
+
+  it("holds a STEP key until its own time, not until the frame after it", () => {
+    const t = at(inp, "shot-raise", SNAP_S);
+    expect(deg(hd(t - 2e-3), hd(at(inp, "shot-raise", 0.45)))).toBeLessThan(1e-6);
+    expect(deg(hd(t + 2e-3), hd(at(inp, "shot-raise", 0.6)))).toBeLessThan(1e-6);
+    expect(deg(hd(t - 2e-3), hd(t + 2e-3))).toBeCloseTo(60, 3);
+    // The package holds the pose before up to the key's own time code, then writes the pose after.
+    const code = t * 24;
+    expect(plan.held!.codes.some(([a, b]) => Math.abs(b - code) < 1e-6 && b - a > 0 && b - a <= 1e-3)).toBe(true);
+  });
+
+  it("shows a member at its own instant and writes the jump there, so it never grows in between frames", () => {
+    const b = timelineOf(inp).beats.find((x) => x.shotId === "shot-sway")!, t = b.startS + 0.21 * b.durationS, code = t * 24;
+    expect(code % 1).toBeGreaterThan(0.1);
+    expect(evaluate(inp, t - 1e-4).members.cup!.shown).toBe(false);
+    expect(evaluate(inp, t + 1e-4).members.cup!.shown).toBe(true);
+    const k = plan.held!.codes.findIndex(([, b]) => Math.abs(b - code) < 1e-6);
+    expect(k).toBeGreaterThanOrEqual(0);
+    // The two sides of the hold: hidden just before, shown at the instant; the frames around it agree.
+    const cup = plan.held!.baked.members.cup!;
+    expect([cup.shown[2 * k], cup.shown[2 * k + 1]]).toEqual([false, true]);
+    expect(plan.baked.members.cup!.shown[Math.floor(code)]).toBe(false);
+    expect(plan.baked.members.cup!.shown[Math.ceil(code)]).toBe(true);
+  });
 });
