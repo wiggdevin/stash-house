@@ -59,10 +59,14 @@ export function slerp(a: Quat, b: Quat, t: number): Quat {
   const th = Math.acos(d), s = Math.sin(th), wa = Math.sin((1 - t) * th) / s, wb = Math.sin(t * th) / s;
   return [a[0] * wa + bx * wb, a[1] * wa + by * wb, a[2] * wa + bz * wb, a[3] * wa + bw * wb];
 }
-/** Angle in radians between two rotations. */
+/**
+ * Angle in radians between two rotations. Both are normalised first, and the angle comes from the relative rotation
+ * through atan2, which stays exact for nearly equal rotations (acos of a dot product near 1 does not: an error of
+ * 1e-9 in the dot product reads as 1e-4 radians).
+ */
 export function qangle(a: Quat, b: Quat): number {
-  const d = Math.abs(a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]);
-  return 2 * Math.acos(Math.min(1, d));
+  const r = qmul(qconj(qnorm(a)), qnorm(b));
+  return 2 * Math.atan2(Math.hypot(r[0], r[1], r[2]), Math.abs(r[3]));
 }
 
 // Poses: a rigid transform (rotation then translation).

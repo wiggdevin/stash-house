@@ -91,10 +91,13 @@ function push(c: Ctx, i: Omit<SceneIssue, "revision">) {
 
 /**
  * Requirement spans are half-open, [a, b): the end instant belongs to whatever comes next. The one exception is the
- * end of the show, which nothing follows, so a span ending there includes it. Samples and evidence use the same rule.
+ * end of the show, which nothing follows, so a span ending there includes it. Every requirement kind, its samples,
+ * its evidence, a handover's transfer and a support's excuse from the ground check use this one rule. The tolerance
+ * is never more than a quarter of the span, so a very short span still holds its own start.
  */
 function inSpan(c: Ctx, t: number, a: number, b: number, eps = 1e-9): boolean {
-  return t >= a - eps && (t < b - eps || (b >= c.tl.totalS - 1e-9 && t <= b + eps));
+  const e = Math.min(eps, Math.max(0, b - a) / 4);
+  return t >= a - e && (t < b - e || (b >= c.tl.totalS - 1e-9 && t <= b + e));
 }
 
 /** Samples a shot owns inside [a, b) seconds (see inSpan). A shot does not own its end instant unless it is the last shot. */
@@ -368,7 +371,7 @@ function checkHandover(c: Ctx, shotIndex: number, n: Extract<Need, { kind: "hand
   const fail = (msg: string) => push(c, { ...base, id: issueId("handover", ...key), rule: "handover", severity: "error", confidence: "confirmed", memberIds: ids, message: msg });
   const b = c.tl.beats[shotIndex]!;
   const holds = (b.beat?.holds ?? []).filter((h) => h.objectId === n.objectId);
-  const give = holds.find((g) => g.holderId === n.giverId && holds.some((r) => r.holderId === n.receiverId && r.from === g.to && g.to >= n.from && g.to <= n.to));
+  const give = holds.find((g) => g.holderId === n.giverId && holds.some((r) => r.holderId === n.receiverId && r.from === g.to && inSpan(c, b.startS + g.to * b.durationS, base.startS, base.endS)));
   if (!give || !rigOf(c.input, n.giverId) || !rigOf(c.input, n.receiverId)) {
     const giverHas = holds.some((h) => h.holderId === n.giverId), receiverHas = holds.some((h) => h.holderId === n.receiverId);
     return fail(!giverHas
@@ -450,7 +453,7 @@ function checkGround(c: Ctx) {
     bm.world.forEach((_, k) => {
       const t = c.baked.times[k]!;
       if (!bm.shown[k] || bm.heldBy[k]) return;
-      if ((supportedOnMember.get(id) ?? []).some(([a, e]) => t >= a && t <= e)) return;
+      if ((supportedOnMember.get(id) ?? []).some(([a, e]) => inSpan(c, t, a, e))) return;
       const lo = lowest(c, id, k);
       if (lo === null) return;
       for (const kind of ["sinking", "floating"] as const) {
@@ -621,31 +624,54 @@ function checkSubFrame(c: Ctx) {
       ...b.beat.holds.map((h, i) => ({ what: "hold", from: h.from, to: h.to, ids: [h.holderId, h.objectId], key: `hold-${i}` })),
       ...Object.entries(b.beat.tracks).flatMap(([id, tr]) => (tr.moves ?? []).map((mv, i) => ({ what: mv.kind, from: mv.from, to: mv.to, ids: [id], key: `move-${id}-${i}` }))),
     ];
-    // A visibility state or a pose that lasts less than a frame before the next key changes it again.
-    for (const [id, tr] of Object.entries(b.beat.tracks)) {
-      const vis = tr.visibility ?? [];
-      vis.forEach((k, i) => {
-        const next = vis[i + 1];
-        if (!next) return;
-        const before = i > 0 ? vis[i - 1]!.shown : memberAt(c, id, b.startS + k.at * b.durationS, "out").shown;
-        if (k.shown !== before && next.shown !== k.shown) spans.push({ what: k.shown ? "moment shown" : "moment hidden", from: k.at, to: next.at, ids: [id], key: `visibility-${id}-${i}` });
-      });
-      const poses = tr.poses ?? [];
-      poses.forEach((k, i) => {
-        const next = poses[i + 1];
-        if (!next) return;
-        const m = c.input.scene.members[id];
-        const tolM = Math.max(T.jumpMinM, T.jumpFraction * (m?.heightM ?? 0));
-        const differs = len(sub(next.positionM, k.positionM)) > tolM || qangle(k.rotation, next.rotation) > (T.jumpDeg * Math.PI) / 180;
-        if (differs) spans.push({ what: "pose change", from: k.at, to: next.at, ids: [id], key: `pose-${id}-${i}` });
-      });
-    }
     for (const s of spans) {
       const lenS = (s.to - s.from) * b.durationS;
       if (lenS >= 1 / FPS - 1e-9) continue;
       push(c, { id: issueId("shorter-than-frame", b.shotId, s.key), rule: "shorter-than-frame", severity: "warning", confidence: "confirmed", memberIds: [...new Set(s.ids)].sort(byCode), shotId: b.shotId, startS: b.startS + s.from * b.durationS, endS: b.startS + s.to * b.durationS,
         message: `A ${s.what} in ${label} lasts ${Math.round(lenS * 1000)} ms, less than one frame of the ${FPS} frames a second AR file; it may not show. Make it at least ${Math.ceil(1000 / FPS)} ms.` });
     }
+  }
+  checkSubFrameStates(c);
+}
+
+/**
+ * A visibility state or a pose that lasts less than a frame before it changes again, measured on the whole timeline:
+ * across shot boundaries and from the member's starting state, not only between two keys of one shot.
+ */
+function checkSubFrameStates(c: Ctx) {
+  const frame = 1 / FPS - 1e-9;
+  const warn = (id: Id, what: string, from: number, to: number, key: string) => {
+    const { index } = locate(c.tl, from), b = c.tl.beats[index]!, lenS = to - from;
+    push(c, { id: issueId("shorter-than-frame", b.shotId, key), rule: "shorter-than-frame", severity: "warning", confidence: "confirmed", memberIds: [id], shotId: b.shotId, startS: from, endS: to,
+      message: `A ${what} in ${shotLabel(c, index)} lasts ${Math.round(lenS * 1000)} ms, less than one frame of the ${FPS} frames a second AR file; it may not show. Make it at least ${Math.ceil(1000 / FPS)} ms.` });
+  };
+  for (const id of Object.keys(c.input.scene.members).sort(byCode)) {
+    const m = c.input.scene.members[id]!;
+    // Visibility: every instant where the member's shown state changes, in show time.
+    const changes: { t: number; shown: boolean }[] = [];
+    const instants = new Set<number>([0]);
+    for (const b of c.tl.beats) {
+      instants.add(b.startS);
+      for (const k of b.beat?.tracks[id]?.visibility ?? []) instants.add(b.startS + k.at * b.durationS);
+    }
+    let state = m.shown;
+    for (const t of [...instants].sort((x, y) => x - y)) {
+      const now = memberAt(c, id, t, "in").shown;
+      if (now !== state) { changes.push({ t, shown: now }); state = now; }
+    }
+    changes.forEach((ch, i) => {
+      const next = changes[i + 1];
+      if (next && next.t - ch.t > 0 && next.t - ch.t < frame) warn(id, ch.shown ? "moment shown" : "moment hidden", ch.t, next.t, `visibility-${id}-${i}`);
+    });
+    // Poses: the starting pose, then every key in show time; two different poses less than a frame apart.
+    const tolM = Math.max(T.jumpMinM, T.jumpFraction * m.heightM), tolR = (T.jumpDeg * Math.PI) / 180;
+    const keys: { t: number; pose: Pose }[] = [{ t: 0, pose: m.initial }];
+    for (const b of c.tl.beats) for (const k of b.beat?.tracks[id]?.poses ?? []) keys.push({ t: b.startS + k.at * b.durationS, pose: k });
+    keys.forEach((k, i) => {
+      const next = keys[i + 1];
+      if (!next || !(next.t - k.t > 0 && next.t - k.t < frame)) return;
+      if (len(sub(next.pose.positionM, k.pose.positionM)) > tolM || qangle(k.pose.rotation, next.pose.rotation) > tolR) warn(id, "pose change", k.t, next.t, `pose-${id}-${i}`);
+    });
   }
 }
 
