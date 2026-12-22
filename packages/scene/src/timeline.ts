@@ -29,6 +29,7 @@ export type TimelineResult = { ok: true; timeline: Timeline } | { ok: false; err
 
 export function buildTimeline(scene: SceneV1, shots: readonly ShotInput[]): TimelineResult {
   const errors: string[] = [];
+  if (shots.length === 0) errors.push("the storyboard has no shots yet, so the stage has nothing to play");
   if (shots.length > LIMITS.shots) errors.push(`${shots.length} shots is over the ${LIMITS.shots} shot limit`);
   const seen = new Set<string>();
   for (const s of shots) {
