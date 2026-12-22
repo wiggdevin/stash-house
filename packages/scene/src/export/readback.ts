@@ -53,15 +53,77 @@ export function parseReadback(raw: unknown): { ok: true; readback: Readback } | 
   return { ok: true, readback: r.data };
 }
 
+/** On a long show, at most this many of the read-back frames are motion extremes; the rest are an even spread. */
+export const READBACK_EXTREME_FRAMES = 60;
+
 /**
- * The frames and joints read back for a plan: every frame (or an even spread plus the last), every exported joint,
- * and the drawn shape at the first, middle and last frame.
+ * The frames where the show moves most, best first: for every member's root and every joint's local turn and place,
+ * the frames of each component's lowest and highest value, ranked by how far that is from the first frame (turns in
+ * rough radians, places in metres, two lists taken in turn). A move shorter than the spread's step lands on these.
+ */
+function motionExtremes(plan: ExportPlan, n: number): number[] {
+  type Pick = { score: number; frame: number };
+  const turns: Pick[] = [], places: Pick[] = [];
+  const series = (get: (k: number) => readonly number[], dims: number, unit: number, out: Pick[], quat: boolean) => {
+    const v0 = get(0);
+    for (let c = 0; c < dims; c++) {
+      let lo = 0, hi = 0, loV = Infinity, hiV = -Infinity;
+      for (let k = 0; k < n; k++) {
+        const v = get(k);
+        // Quaternions: the same turn in the hemisphere of the first frame.
+        const x = quat && v[0]! * v0[0]! + v[1]! * v0[1]! + v[2]! * v0[2]! + v[3]! * v0[3]! < 0 ? -v[c]! : v[c]!;
+        if (x < loV) { loV = x; lo = k; }
+        if (x > hiV) { hiV = x; hi = k; }
+      }
+      for (const [k, x] of [[lo, loV], [hi, hiV]] as const) {
+        const score = Math.abs(x - v0[c]!) * unit;
+        if (score > 1e-9) out.push({ score, frame: k });
+      }
+    }
+  };
+  for (const m of plan.data.members) {
+    const b = plan.baked.members[m.id];
+    if (!b) continue;
+    series((k) => b.world[k]!.positionM, 3, 1, places, false);
+    series((k) => b.world[k]!.rotation, 3, 2, turns, true);
+    if (m.kind !== "model" || !m.joints || !b.jointLocal) continue;
+    const L = b.jointLocal;
+    for (let j = 0; j < m.joints.names.length; j++) {
+      series((k) => L[k]![j]!.positionM, 3, b.scale, places, false);
+      series((k) => L[k]![j]!.rotation, 3, 2, turns, true);
+    }
+  }
+  const best = (a: Pick, c: Pick) => c.score - a.score || a.frame - c.frame;
+  turns.sort(best);
+  places.sort(best);
+  const out = new Set<number>();
+  for (let i = 0; out.size < READBACK_EXTREME_FRAMES && (i < turns.length || i < places.length); i++) {
+    if (i < turns.length) out.add(turns[i]!.frame);
+    if (out.size < READBACK_EXTREME_FRAMES && i < places.length) out.add(places[i]!.frame);
+  }
+  return [...out];
+}
+
+/**
+ * The frames and joints read back for a plan: every frame, or for a longer show the frames where each member and joint
+ * moves most (up to READBACK_EXTREME_FRAMES) plus an even spread with the first and last, READBACK_MAX_FRAMES in all;
+ * every exported joint; and the drawn shape at the first, middle and last frame.
  */
 export function readbackQuery(plan: ExportPlan): ReadbackQuery {
   const n = plan.data.frames;
-  const frames = n <= READBACK_MAX_FRAMES
-    ? Array.from({ length: n }, (_, i) => i)
-    : [...new Set(Array.from({ length: READBACK_MAX_FRAMES }, (_, i) => Math.round((i * (n - 1)) / (READBACK_MAX_FRAMES - 1))))];
+  let frames: number[];
+  if (n <= READBACK_MAX_FRAMES) frames = Array.from({ length: n }, (_, i) => i);
+  else {
+    // The densest even spread that still fits beside the extremes (they often fall on spread frames).
+    const extremes = motionExtremes(plan, n);
+    const spread = (k: number) => Array.from({ length: k }, (_, i) => Math.round((i * (n - 1)) / (k - 1)));
+    let picked = new Set(extremes);
+    for (let k = READBACK_MAX_FRAMES; k >= READBACK_MAX_FRAMES - extremes.length; k--) {
+      const all = new Set([...spread(k), ...extremes]);
+      if (all.size <= READBACK_MAX_FRAMES) { picked = all; break; }
+    }
+    frames = [...picked].sort((a, b) => a - b);
+  }
   const members: Record<string, string[]> = {};
   for (const m of plan.data.members) members[m.key] = m.kind === "model" && m.joints ? [...m.joints.names] : [];
   return { frames, shapeFrames: [...new Set([0, Math.floor((n - 1) / 2), n - 1])], members };
