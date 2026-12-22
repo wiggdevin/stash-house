@@ -1,0 +1,112 @@
+// Turns a baked scene into the data-only input of the fixed Blender script. Pure: no files, no processes.
+// Blender axes are Z up with the viewer at -Y; the card frame is Y up with the viewer at +Z. C maps card to Blender.
+import { bake, jointGlobals, profileOf, rigOf, type Baked } from "../evaluate.ts";
+import { rewriteForExport } from "../glb/index.ts";
+import { mfromPose, mfromTRS, minvert, mmul } from "../math.ts";
+import { globals } from "../rig.ts";
+import type { Id, Pose, Quat, SceneInput, Vec3 } from "../types.ts";
+
+export const EXPORT_DATA_VERSION = 1;
+/** Scale used for a member that is not shown. Never zero and never hidden: both break the target player. */
+export const HIDDEN_SCALE = 0.001;
+
+/** Card (Y up, viewer at +Z) to Blender (Z up, viewer at -Y): (x, y, z) -> (x, -z, y). Column-major. */
+const C: readonly number[] = [1, 0, 0, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1];
+const C_INV: readonly number[] = minvert(C)!;
+const toB = (v: Vec3): Vec3 => [v[0], -v[2], v[1]];
+/** Quaternion xyzw in card axes -> wxyz in Blender axes. */
+const quatToB = (q: Quat): [number, number, number, number] => [q[3], q[0], -q[2], q[1]];
+const conj = (m: readonly number[]): number[] => mmul(C, mmul(m, C_INV));
+/** Column-major to row-major (mathutils.Matrix takes rows), rounded to keep the file small. */
+const rows = (m: readonly number[]): number[] => {
+  const r: number[] = [];
+  for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) r.push(round(m[j * 4 + i]!));
+  return r;
+};
+const round = (x: number): number => Math.round(x * 1e9) / 1e9 || 0;
+
+export type ExportMemberData =
+  | {
+      key: string; id: Id; name: string; kind: "model"; glb: string; fit: number[]; mover: number[][];
+      /** Present for calibrated rigs: joint node names, rest heads in Blender import space, per-frame deltas. */
+      joints?: { names: string[]; restHeads: Vec3[]; delta: number[][][]; tolerance: number };
+    }
+  | { key: string; id: Id; name: string; kind: "text"; text: string; color: [number, number, number]; heightM: number; mover: number[][] };
+
+export type ExportData = {
+  version: typeof EXPORT_DATA_VERSION;
+  revision: string;
+  fps: number;
+  frames: number;
+  maxTexturePx: number;
+  members: ExportMemberData[];
+};
+
+export type ExportPlan = {
+  data: ExportData;
+  /** GLB files to place next to the data, by file name. */
+  files: Record<string, Uint8Array>;
+  /** Members left out of the package, with a plain reason. */
+  skipped: { id: Id; reason: string }[];
+  /** Export key (USD prim name) of each exported member. */
+  keys: Record<Id, string>;
+  baked: Baked;
+};
+
+const srgbToLinear = (c: number): number => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+function hexColor(hex: string): [number, number, number] {
+  const n = Number.parseInt(hex.slice(1), 16);
+  return [srgbToLinear(((n >> 16) & 255) / 255), srgbToLinear(((n >> 8) & 255) / 255), srgbToLinear((n & 255) / 255)];
+}
+
+function moverFrames(world: readonly Pose[], shown: readonly boolean[]): number[][] {
+  return world.map((p, k) => [...toB(p.positionM), ...quatToB(p.rotation), shown[k] ? 1 : HIDDEN_SCALE].map(round));
+}
+
+/**
+ * Plan an export. `assets` maps an asset digest to its GLB bytes; each GLB is re-checked here and renamed for export.
+ * Members without a usable source are skipped with a reason; nothing is invented for them.
+ */
+export function planExport(input: SceneInput, assets: Readonly<Record<string, Uint8Array>>, opts: { maxTexturePx?: number } = {}): ExportPlan {
+  const baked = bake(input);
+  const data: ExportData = { version: EXPORT_DATA_VERSION, revision: input.revision, fps: baked.fps, frames: baked.times.length, maxTexturePx: opts.maxTexturePx ?? 1024, members: [] };
+  const files: Record<string, Uint8Array> = {};
+  const skipped: ExportPlan["skipped"] = [];
+  const keys: Record<Id, string> = {};
+  const ids = Object.keys(input.scene.members).sort();
+  ids.forEach((id, i) => {
+    const m = input.scene.members[id]!, b = baked.members[id]!, key = `member_${i}`;
+    const mover = moverFrames(b.world, b.shown);
+    if (m.source.kind === "empty") return void skipped.push({ id, reason: `${m.name} has nothing in it yet` });
+    if (m.source.kind === "picture") return void skipped.push({ id, reason: `${m.name} is a picture; pictures are not in the 3D package yet` });
+    if (m.source.kind === "text") {
+      keys[id] = key;
+      data.members.push({ key, id, name: m.name, kind: "text", text: m.source.text, color: hexColor(m.source.color), heightM: m.heightM, mover });
+      return;
+    }
+    const prof = profileOf(input, id), bytes = assets[m.source.asset.digest];
+    if (!prof || !bytes) return void skipped.push({ id, reason: `the model for ${m.name} is missing` });
+    const rw = rewriteForExport(bytes, key);
+    if (!rw.ok) return void skipped.push({ id, reason: `the model for ${m.name} cannot be used: ${rw.errors[0]}` });
+    const file = `${key}.glb`;
+    files[file] = rw.glb.bytes;
+    // import space = C * model space; member space = s * modelToMember * model space.
+    const fit = conj(mmul(mfromTRS([0, 0, 0], [0, 0, 0, 1], [b.scale, b.scale, b.scale]), mfromPose(prof.modelToMember)));
+    const out: ExportMemberData = { key, id, name: m.name, kind: "model", glb: file, fit: rows(fit), mover };
+    const rig = rigOf(input, id);
+    if (rig && b.jointLocal) {
+      if (rw.glb.jointNodes.length !== rig.joints.length) return void skipped.push({ id, reason: `the skeleton of ${m.name} changed between checks` });
+      const rest = globals(rig.joints).map((g) => mfromTRS(g.pos, g.rot, [g.scale, g.scale, g.scale]));
+      const restInv = rest.map((r) => minvert(r)!);
+      out.joints = {
+        names: rw.glb.jointNodes,
+        restHeads: rest.map((r) => toB([r[12]!, r[13]!, r[14]!]).map(round) as unknown as Vec3),
+        delta: b.jointLocal.map((locals) => jointGlobals(rig, locals).map((g, j) => rows(conj(mmul(mfromTRS(g.pos, g.rot, [g.scale, g.scale, g.scale]), restInv[j]!))))),
+        tolerance: 1e-4 * prof.nativeHeight,
+      };
+    }
+    keys[id] = key;
+    data.members.push(out);
+  });
+  return { data, files, skipped, keys, baked };
+}

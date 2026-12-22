@@ -1,0 +1,289 @@
+# Fixed export script for Stash Stage. Run by the export runner only:
+#   blender -b --factory-startup --disable-autoexec --offline-mode --python-exit-code 1 --python export_stage.py -- data.json outdir
+# Input is data only (numbers, names made by the adapter, GLB files the adapter wrote). Nothing here runs code from the input.
+# Every pose comes from the evaluator; this script only places it. It fails loudly (nonzero exit) on any mismatch.
+import json
+import math
+import os
+import sys
+
+import bpy
+from mathutils import Matrix, Quaternion, Vector
+
+MAX_DATA_BYTES = 64 * 1024 * 1024
+
+
+def fail(msg):
+    sys.stderr.write("STAGE-EXPORT-ERROR: " + msg + "\n")
+    sys.stderr.flush()
+    sys.exit(3)
+
+
+argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
+if len(argv) != 2:
+    fail("expected: -- data.json outdir")
+data_path, out_dir = argv
+if os.path.getsize(data_path) > MAX_DATA_BYTES:
+    fail("the data file is too large")
+with open(data_path, "r", encoding="utf-8") as f:
+    data = json.load(f)
+if data.get("version") != 1:
+    fail("unknown data version")
+
+bpy.ops.wm.read_factory_settings(use_empty=True)
+sc = bpy.context.scene
+sc.render.fps = int(data["fps"])
+sc.render.fps_base = 1.0
+frames = int(data["frames"])
+if frames < 1 or frames > 24 * 61 + 1:
+    fail("frame count out of range")
+sc.frame_start = 0
+sc.frame_end = frames - 1
+sc.unit_settings.system = "METRIC"
+sc.unit_settings.scale_length = 1.0
+
+show = bpy.data.objects.new("Show", None)
+sc.collection.objects.link(show)
+stats = {"members": {}, "notes": []}
+max_tex = int(data["maxTexturePx"])
+
+
+def rows4(r):
+    return Matrix((r[0:4], r[4:8], r[8:12], r[12:16]))
+
+
+def key_object(o, mover):
+    o.rotation_mode = "QUATERNION"
+    prev = None
+    for f, v in enumerate(mover):
+        q = Quaternion((v[3], v[4], v[5], v[6]))
+        if prev is not None and prev.dot(q) < 0:
+            q.negate()
+        prev = q
+        o.location = (v[0], v[1], v[2])
+        o.rotation_quaternion = q
+        o.scale = (v[7], v[7], v[7])
+        o.keyframe_insert("location", frame=f)
+        o.keyframe_insert("rotation_quaternion", frame=f)
+        o.keyframe_insert("scale", frame=f)
+
+
+def triangles_of(objs):
+    dg = bpy.context.evaluated_depsgraph_get()
+    n = 0
+    for o in objs:
+        if o.type != "MESH":
+            continue
+        e = o.evaluated_get(dg)
+        me = e.to_mesh()
+        me.calc_loop_triangles()
+        n += len(me.loop_triangles)
+        e.to_mesh_clear()
+    return n
+
+
+def textures_of(objs):
+    seen, out = set(), []
+    for o in objs:
+        if o.type != "MESH":
+            continue
+        for slot in o.material_slots:
+            mat = slot.material
+            if not mat or not mat.node_tree:
+                continue
+            for node in mat.node_tree.nodes:
+                img = getattr(node, "image", None)
+                if node.type != "TEX_IMAGE" or img is None or img.name in seen:
+                    continue
+                seen.add(img.name)
+                w, h = int(img.size[0]), int(img.size[1])
+                entry = {"width": w, "height": h}
+                if max(w, h) > max_tex:
+                    k = max_tex / max(w, h)
+                    img.scale(max(1, round(w * k)), max(1, round(h * k)))
+                    img.pack()
+                    entry = {"width": int(img.size[0]), "height": int(img.size[1]), "downscaledFrom": [w, h]}
+                out.append(entry)
+    return out
+
+
+def bone_order(arm):
+    order, seen = [], set()
+
+    def visit(b):
+        if b.name in seen:
+            return
+        if b.parent is not None:
+            visit(b.parent)
+        seen.add(b.name)
+        order.append(b)
+
+    for b in arm.data.bones:
+        visit(b)
+    return order
+
+
+def animate_skeleton(m, arm):
+    j = m["joints"]
+    names = j["names"]
+    index = {n: k for k, n in enumerate(names)}
+    bones = arm.data.bones
+    for n in names:
+        if n not in bones:
+            fail("%s: joint %s did not arrive as a bone" % (m["key"], n))
+    A0 = arm.matrix_world.copy()
+    A0i = A0.inverted()
+    # The importer must place every joint where the evaluator thinks it is (C * model rest).
+    worst = 0.0
+    for n, head in zip(names, j["restHeads"]):
+        got = A0 @ bones[n].head_local
+        worst = max(worst, (got - Vector(head)).length)
+    if worst > j["tolerance"]:
+        fail("%s: imported skeleton differs from the calibrated one by %.6g model units" % (m["key"], worst))
+    order = bone_order(arm)
+    # Joint (or nearest joint ancestor) driving each bone; bones above every joint stay at rest.
+    driver = {}
+    for b in order:
+        if b.name in index:
+            driver[b.name] = index[b.name]
+        else:
+            driver[b.name] = driver.get(b.parent.name) if b.parent is not None else None
+    rest = {b.name: b.matrix_local.copy() for b in order}
+    pbs = arm.pose.bones
+    for b in order:
+        pbs[b.name].rotation_mode = "QUATERNION"
+    prevq = {}
+    for f in range(frames):
+        deltas = j["delta"][f]
+        P = {}
+        for b in order:
+            k = driver[b.name]
+            X = rows4(deltas[k]) if k is not None else Matrix.Identity(4)
+            P[b.name] = A0i @ X @ A0 @ rest[b.name]
+            if b.parent is not None:
+                basis = rest[b.name].inverted() @ rest[b.parent.name] @ P[b.parent.name].inverted() @ P[b.name]
+            else:
+                basis = rest[b.name].inverted() @ P[b.name]
+            loc, rot, scl = basis.decompose()
+            q = prevq.get(b.name)
+            if q is not None and q.dot(rot) < 0:
+                rot.negate()
+            prevq[b.name] = rot
+            pb = pbs[b.name]
+            pb.location = loc
+            pb.rotation_quaternion = rot
+            pb.scale = scl
+            pb.keyframe_insert("location", frame=f)
+            pb.keyframe_insert("rotation_quaternion", frame=f)
+            pb.keyframe_insert("scale", frame=f)
+
+
+def add_model(m):
+    key = m["key"]
+    path = os.path.join(os.path.dirname(data_path), m["glb"])
+    before = set(bpy.data.objects)
+    actions_before = set(bpy.data.actions)
+    bpy.ops.import_scene.gltf(filepath=path)
+    new = [o for o in bpy.data.objects if o not in before]
+    if not new:
+        fail("%s: the model imported nothing" % key)
+    for a in [a for a in bpy.data.actions if a not in actions_before]:
+        bpy.data.actions.remove(a)
+    for o in new:
+        if o.animation_data:
+            o.animation_data_clear()
+    mover = bpy.data.objects.new(key, None)
+    fit = bpy.data.objects.new(key + "_fit", None)
+    sc.collection.objects.link(mover)
+    sc.collection.objects.link(fit)
+    mover.parent = show
+    fit.parent = mover
+    fit.matrix_basis = rows4(m["fit"])
+    arm = None
+    if "joints" in m:
+        first = m["joints"]["names"][0]
+        arms = [o for o in new if o.type == "ARMATURE" and first in o.data.bones]
+        if len(arms) != 1:
+            fail("%s: expected one skeleton holding the calibrated joints, found %d" % (key, len(arms)))
+        arm = arms[0]
+    bpy.context.view_layer.update()
+    # Record the skeleton's import placement before reparenting; armature space is unchanged by the reparent.
+    if arm is not None:
+        animate_skeleton(m, arm)
+    for o in new:
+        if o.parent is None:
+            o.parent = fit
+            o.matrix_parent_inverse = Matrix.Identity(4)
+    key_object(mover, m["mover"])
+    stats["members"][m["id"]] = {
+        "key": key,
+        "triangles": triangles_of(new),
+        "joints": len(arm.data.bones) if arm else sum(len(o.data.bones) for o in new if o.type == "ARMATURE"),
+        "textures": textures_of(new),
+    }
+
+
+def add_text(m):
+    key = m["key"]
+    cu = bpy.data.curves.new(key + "_curve", "FONT")
+    cu.body = m["text"]
+    cu.align_x = "CENTER"
+    cu.size = 1.0
+    cu.extrude = 0.06
+    src = bpy.data.objects.new(key + "_src", cu)
+    sc.collection.objects.link(src)
+    bpy.context.view_layer.update()
+    dg = bpy.context.evaluated_depsgraph_get()
+    me = bpy.data.meshes.new_from_object(src.evaluated_get(dg))
+    bpy.data.objects.remove(src)
+    bpy.data.curves.remove(cu)
+    if len(me.vertices) == 0:
+        fail("%s: the lettering produced no shape" % key)
+    xs = [v.co.x for v in me.vertices]
+    ys = [v.co.y for v in me.vertices]
+    zs = [v.co.z for v in me.vertices]
+    h = max(ys) - min(ys)
+    c = Vector(((max(xs) + min(xs)) / 2, min(ys), (max(zs) + min(zs)) / 2))
+    s = float(m["heightM"]) / h
+    # Font lies in XY facing +Z; stand it up facing the viewer (-Y), feet at the origin.
+    me.transform(Matrix.Rotation(math.radians(90), 4, "X") @ Matrix.Scale(s, 4) @ Matrix.Translation(-c))
+    mat = bpy.data.materials.new(key + "_mat")
+    mat.use_nodes = True
+    bsdf = next(n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+    bsdf.inputs["Base Color"].default_value = (*m["color"], 1.0)
+    me.materials.append(mat)
+    mover = bpy.data.objects.new(key, None)
+    sc.collection.objects.link(mover)
+    mover.parent = show
+    ob = bpy.data.objects.new(key + "_text", me)
+    sc.collection.objects.link(ob)
+    ob.parent = mover
+    key_object(mover, m["mover"])
+    stats["members"][m["id"]] = {"key": key, "triangles": triangles_of([ob]), "joints": 0, "textures": []}
+
+
+for m in data["members"]:
+    if m["kind"] == "model":
+        add_model(m)
+    elif m["kind"] == "text":
+        add_text(m)
+    else:
+        fail("unknown member kind")
+
+sc.frame_set(0)
+usdz = os.path.join(out_dir, "stage.usdz")
+bpy.ops.wm.usd_export(
+    filepath=usdz,
+    export_animation=True,
+    export_armatures=True,
+    export_materials=True,
+    generate_preview_surface=True,
+    convert_orientation=True,
+    export_global_up_selection="Y",
+    export_global_forward_selection="NEGATIVE_Z",
+)
+if not os.path.exists(usdz):
+    fail("the USDZ was not written")
+stats["blender"] = bpy.app.version_string
+with open(os.path.join(out_dir, "stats.json"), "w", encoding="utf-8") as f:
+    json.dump(stats, f)

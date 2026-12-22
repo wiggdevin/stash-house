@@ -1,0 +1,75 @@
+// The end-to-end proof: scene -> evaluate -> bake -> Blender -> USDZ -> usdchecker --arkit -> reopen -> compare.
+import { existsSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { evaluate, jointWorldPositions, rigOf } from "../src/evaluate.ts";
+import { exportStage, readBackUsdz, resolveTools } from "../src/export/index.ts";
+import { dist } from "../src/math.ts";
+import type { Vec3 } from "../src/types.ts";
+import { proofScene } from "./fixtures/proof.ts";
+
+const KNOWN_BLENDER = ["/Applications/Blender.app/Contents/MacOS/Blender"];
+const KNOWN_USDCHECKER = ["/usr/bin/usdchecker"];
+const blenderPath = process.env.STASH_BLENDER_PATH ?? KNOWN_BLENDER.find(existsSync);
+const usdcheckerPath = process.env.STASH_USDCHECKER_PATH ?? KNOWN_USDCHECKER.find(existsSync);
+const tools = resolveTools({ blenderPath, usdcheckerPath });
+if (!tools.blender) console.warn("SKIPPED export proof: Blender not found (set STASH_BLENDER_PATH)");
+if (!tools.usdchecker) console.warn("usdchecker not found (set STASH_USDCHECKER_PATH): the ARKit check will be reported as not run");
+
+describe.skipIf(!tools.blender)("export proof (Blender)", () => {
+  it("exports the proof scene, passes usdchecker --arkit and reads back what the evaluator says", async () => {
+    const { input, assets } = proofScene();
+    const bytesByDigest = Object.fromEntries(Object.values(assets).map((a) => [a.profile.digest, a.bytes]));
+    const r = await exportStage(input, bytesByDigest, { blenderPath, usdcheckerPath, timeoutMs: 240_000 });
+    if (r.status !== "ok") throw new Error(`${r.status}: ${r.message}`);
+    console.log(`package ${(r.bytes / 1024).toFixed(1)} KB in ${r.ms} ms with Blender ${r.blenderVersion}`);
+    console.log("members", JSON.stringify(r.members.map((m) => ({ id: m.id, tri: m.triangles, joints: m.joints, tex: m.textures.map((t) => `${t.width}x${t.height}`) }))));
+    console.log("warnings", JSON.stringify(r.warnings));
+    console.log("usdchecker", JSON.stringify(r.check));
+    if (tools.usdchecker) expect(r.check).toMatchObject({ ran: true, ok: true });
+
+    const frames = [0, 12, 30, 47, 60, 85, 100, 110, 125, 140, r.plan.baked.times.length - 1];
+    const keys = r.plan.keys;
+    const handJoints = (id: string): number[] => { const rig = rigOf(input, id)!; return [rig.arms.left.end, rig.arms.right.end, rig.legs.left.end, rig.legs.right.end]; };
+    const memberQuery: Record<string, string[]> = {};
+    for (const id of Object.keys(keys)) {
+      const m = r.plan.data.members.find((x) => x.id === id)!;
+      memberQuery[keys[id]!] = m.kind === "model" && m.joints ? handJoints(id).map((j) => m.joints!.names[j]!) : [];
+    }
+    const rb = await readBackUsdz(r.usdz, { frames, members: memberQuery }, { blenderPath });
+    if (!rb.ok) throw new Error(rb.message);
+    const { meta, members } = rb.readback;
+    console.log("usd meta", JSON.stringify(meta));
+    expect(meta.upAxis).toBe("Y");
+    const mpu = meta.metersPerUnit;
+    let rootErr = 0, jointErr = 0, propErr = 0, hiddenOk = 0;
+    for (const k of frames) {
+      const t = r.plan.baked.times[k]!;
+      const f = evaluate(input, t);
+      for (const [id, key] of Object.entries(keys)) {
+        const e = f.members[id]!, s = members[key]!.frames[String(k)]!;
+        const pos = s.pos.map((x) => x * mpu) as unknown as Vec3;
+        if (!e.shown) { expect(s.scale).toBeLessThan(0.01); hiddenOk++; continue; }
+        const d = dist(pos, e.world.positionM);
+        if (id === "key") propErr = Math.max(propErr, d); else rootErr = Math.max(rootErr, d);
+        const names = memberQuery[key]!;
+        if (names.length) {
+          const jw = jointWorldPositions(input, id, e), js = handJoints(id);
+          names.forEach((n, i) => { jointErr = Math.max(jointErr, dist(s.joints[n]!.map((x) => x * mpu) as unknown as Vec3, jw[js[i]!]!)); });
+        }
+      }
+    }
+    // Not trivially true: the exported skeletons move and their meshes are bound to them.
+    for (const id of ["ava", "bo"]) {
+      const mq = members[keys[id]!]!, n = memberQuery[keys[id]!]![1]!;
+      expect(mq.boundMeshes).toBeGreaterThan(0);
+      const ps = frames.map((k) => mq.frames[String(k)]!.joints[n]!);
+      const travel = Math.max(...ps.map((p) => dist(p as unknown as Vec3, ps[0] as unknown as Vec3)));
+      console.log(`${id} right hand travels ${(travel * 1000).toFixed(1)} mm in the file`);
+      expect(travel).toBeGreaterThan(0.01);
+    }
+    console.log(`evaluator vs USDZ: roots ${(rootErr * 1e6).toFixed(2)} um, hands and feet ${(jointErr * 1e6).toFixed(2)} um, held prop ${(propErr * 1e6).toFixed(2)} um, hidden samples ${hiddenOk}`);
+    expect(rootErr).toBeLessThan(1e-5);
+    expect(propErr).toBeLessThan(1e-5);
+    expect(jointErr).toBeLessThan(1e-4);
+  }, 300_000);
+});
