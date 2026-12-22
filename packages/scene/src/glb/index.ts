@@ -216,7 +216,21 @@ const qn = (a: readonly number[]): Quat => {
   return l > 1e-9 ? [a[0]! / l, a[1]! / l, a[2]! / l, a[3]! / l] : refuse("a clip has a rotation of zero length");
 };
 
-function profile(bytes: Uint8Array, lim: GlbLimits): { profile: AssetProfile; report: GlbReport; motion: AssetMotion } {
+/**
+ * The model's drawn bounds (model units, model axes, before the profile's placement) with the joints of its rig (the
+ * largest skin a mesh uses, in the rig's joint order) at the given model-space matrices instead of their rest. Nodes
+ * under a moved joint move with it. Null when the file is refused. For comparing a package's skinned shape.
+ */
+export function posedBounds(bytes: Uint8Array, jointWorld: readonly Mat4[], limits: Partial<GlbLimits> = {}): { min: Vec3; max: Vec3 } | null {
+  try {
+    const r = profile(bytes, { ...DEFAULT_GLB_LIMITS, ...limits }, jointWorld).profile, t = r.modelToMember.positionM;
+    return { min: [r.bounds.min[0] - t[0], r.bounds.min[1] - t[1], r.bounds.min[2] - t[2]], max: [r.bounds.max[0] - t[0], r.bounds.max[1] - t[1], r.bounds.max[2] - t[2]] };
+  } catch {
+    return null;
+  }
+}
+
+function profile(bytes: Uint8Array, lim: GlbLimits, pose?: readonly Mat4[]): { profile: AssetProfile; report: GlbReport; motion: AssetMotion } {
   const { json, bin } = readContainer(bytes, lim);
   const notes: string[] = [];
   const asset = json.asset;
@@ -344,10 +358,21 @@ function profile(bytes: Uint8Array, lim: GlbLimits): { profile: AssetProfile; re
   const world = new Array<Mat4 | null>(nodes.length).fill(null);
   const stack = roots.map((r) => ({ n: r, m: M_IDENTITY as Mat4 }));
   for (const r of roots) if (parent[r] !== null) refuse("a scene root is also a child node");
+  // A posed shape: the rig's joints (the largest skin a mesh uses) are placed where the caller says.
+  const posed = new Map<number, Mat4>();
+  if (pose) {
+    const used = [...new Set(nodes.flatMap((n) => ((n as J).skin !== undefined && (n as J).mesh !== undefined ? [(n as J).skin as number] : [])))];
+    const jointsOf = (s: number) => arr((skins[s] as J).joints, `skin ${s} joints`).map((j) => idx(j, nodes.length, `skin ${s} joint`));
+    if (!used.length) refuse("the model has no skin to pose");
+    const si = used.reduce((a, b) => (jointsOf(b).length > jointsOf(a).length ? b : a));
+    const js = jointsOf(si);
+    if (js.length !== pose.length) refuse("the pose does not match the skeleton");
+    js.forEach((n, k) => posed.set(n, pose[k]!));
+  }
   while (stack.length) {
     const { n, m } = stack.pop()!;
     if (world[n]) continue;
-    const w = mmul(m, local[n]!);
+    const w = posed.get(n) ?? mmul(m, local[n]!);
     world[n] = w;
     for (const c of arr((nodes[n] as J).children, "children")) stack.push({ n: c as number, m: w });
   }
@@ -669,6 +694,8 @@ export type ExportGlb = {
   jointNodes: string[];
   /** Name of every node after renaming, by node index. */
   nodeNames: string[];
+  /** The node's own scale, by renamed node, for every node whose scale is not 1 (the importer leaves it off bones). */
+  nodeScales: Record<string, Vec3>;
 };
 
 /**
@@ -698,7 +725,14 @@ export function rewriteForExport(bytes: Uint8Array, prefix: string, limits: Part
     const si = used.reduce((a, b) => (size(b) > size(a) ? b : a));
     jointNodes = (skins[si]!.joints as number[]).map((n) => nodeNames[n]!);
   }
-  return { ok: true, glb: { bytes: packGlb(out, bin), jointNodes, nodeNames } };
+  const nodeScales: Record<string, Vec3> = {};
+  nodes.forEach((n, i) => {
+    const sc: Vec3 = Array.isArray(n.matrix)
+      ? (mdecompose(n.matrix as number[]).s)
+      : Array.isArray(n.scale) ? [n.scale[0] as number, n.scale[1] as number, n.scale[2] as number] : [1, 1, 1];
+    if (sc.some((x) => Math.abs(x - 1) > 1e-9)) nodeScales[nodeNames[i]!] = sc;
+  });
+  return { ok: true, glb: { bytes: packGlb(out, bin), jointNodes, nodeNames, nodeScales } };
 }
 
 function packGlb(json: J, bin: Uint8Array): Uint8Array {

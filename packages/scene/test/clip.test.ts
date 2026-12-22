@@ -207,13 +207,13 @@ describe.skipIf(!tools.blender)("clip export (Blender)", () => {
     const js = [rig.arms.right.end, rig.arms.left.end, head, rig.legs.left.end];
     const names = js.map((j) => m.joints!.names[j]!);
     const frames = [0, 6, 12, 24, 36, 48, 54, 60, 72, 90, r.plan.baked.times.length - 1];
-    const rb = await readBackUsdz(r.usdz, { frames, members: { [key]: names, [r.plan.keys.cup!]: [] } }, { assetsTrusted: true, blenderPath });
+    const rb = await readBackUsdz(r.usdz, { frames, shapeFrames: [], members: { [key]: names, [r.plan.keys.cup!]: [] } }, { assetsTrusted: true, blenderPath });
     if (!rb.ok) throw new Error(rb.message);
     const mpu = rb.readback.meta.metersPerUnit;
     let err = 0;
     for (const k of frames) {
       const e = evaluate(input, r.plan.baked.times[k]!).members.fig!, jw = jointWorldPositions(input, "fig", e);
-      names.forEach((n, i) => { err = Math.max(err, dist(rb.readback.members[key]!.frames[String(k)]!.joints[n]!.map((x) => x * mpu) as unknown as Vec3, jw[js[i]!]!)); });
+      names.forEach((n, i) => { err = Math.max(err, dist(rb.readback.members[key]!.frames[String(k)]!.joints[n]!.slice(0, 3).map((x) => x * mpu) as unknown as Vec3, jw[js[i]!]!)); });
     }
     const hand = frames.map((k) => rb.readback.members[key]!.frames[String(k)]!.joints[names[0]!]! as unknown as Vec3);
     const travel = Math.max(...hand.map((p) => dist(p, hand[0]!))) * mpu;

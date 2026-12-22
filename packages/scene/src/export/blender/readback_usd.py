@@ -1,13 +1,19 @@
-# Reopens an exported USDZ with OpenUSD (pxr, bundled with Blender) and samples transforms, without importing it into
+# Reopens an exported USDZ with OpenUSD (pxr, bundled with Blender) and samples it, without importing it into
 # Blender: what a player reads, not what Blender thinks. Run by the export runner only:
 #   blender -b --factory-startup --disable-autoexec --offline-mode --python-exit-code 1 --python readback_usd.py -- query.json out.json
-# query.json: {"usdz": path, "frames": [int], "members": {key: [joint names]}}
-# out.json per member: mesh and face counts, skinned meshes bound to the skeleton, and per frame the world position,
-# rotation (xyzw) and scale of the member root plus the world position of each requested joint.
+# query.json: {"usdz": path, "frames": [int], "shapeFrames": [int], "members": {key: [joint names]}}
+# out.json:
+#   meta: stage metadata, the revision written on the show, the names of every member root under the show (listed
+#     from the package, not from the query) and the number of meshes in the package outside every member root.
+#   members (each queried key found under the show): mesh and face counts, skinned meshes bound to the skeleton, the
+#     member id and lettering written on the root, the drawn shape at each shape frame (skinned points for meshes bound
+#     to a skeleton, as a player deforms them) in the root's own frame, and per frame the world position, rotation
+#     (xyzw) and scale of the root plus, for each requested joint, its world position and its world rotation away from
+#     the skeleton's bind pose (xyzw).
 import json
 import sys
 
-from pxr import Gf, Usd, UsdGeom, UsdSkel
+from pxr import Gf, Usd, UsdGeom, UsdSkel, Vt
 
 
 def fail(msg):
@@ -36,17 +42,84 @@ meta = {
     "defaultPrim": str(stage.GetDefaultPrim().GetPath()) if stage.GetDefaultPrim() else None,
 }
 
-by_name = {}
-for prim in stage.Traverse():
-    by_name.setdefault(prim.GetName(), []).append(prim)
+
+def text_attr(prim, name):
+    a = prim.GetAttribute("userProperties:" + name)
+    # Blender writes the marks of a keyed object at every frame: read the first.
+    v = a.Get(Usd.TimeCode.EarliestTime()) if a and a.IsValid() else None
+    return v if isinstance(v, str) else None
+
+
+root = stage.GetDefaultPrim()
+show = root.GetChild("Show") if root else None
+show = show if show and show.IsValid() else None
+roots = [c for c in show.GetChildren() if c.IsA(UsdGeom.Xformable)] if show is not None else []
+meta["revision"] = text_attr(show, "stash_revision") if show is not None else None
+meta["roots"] = [c.GetName() for c in roots]
+inside = set()
+for r in roots:
+    for p in Usd.PrimRange(r):
+        if p.IsA(UsdGeom.Mesh):
+            inside.add(p.GetPath())
+meta["meshesOutside"] = sum(1 for p in stage.Traverse() if p.IsA(UsdGeom.Mesh) and p.GetPath() not in inside)
 
 skel_cache = UsdSkel.Cache()
+predicate = Usd.PrimDefaultPredicate
+
+
+def grow(box, pts, m):
+    for v in pts:
+        w = m.Transform(Gf.Vec3d(v[0], v[1], v[2]))
+        for a in range(3):
+            box[0][a] = min(box[0][a], w[a])
+            box[1][a] = max(box[1][a], w[a])
+
+
+def shape_at(mover, fr):
+    """The drawn shape at a time code, in the mover's own frame: skinned meshes as the skeleton deforms them."""
+    t = Usd.TimeCode(fr)
+    xf = UsdGeom.XformCache(t)
+    box = [[float("inf")] * 3, [float("-inf")] * 3]
+    done = set()
+    for p in Usd.PrimRange(mover):
+        if not p.IsA(UsdSkel.Root):
+            continue
+        skel_root = UsdSkel.Root(p)
+        skel_cache.Populate(skel_root, predicate)
+        for binding in skel_cache.ComputeSkelBindings(skel_root, predicate):
+            sk = binding.GetSkeleton()
+            sq = skel_cache.GetSkelQuery(sk)
+            xforms = sq.ComputeSkinningTransforms(t)
+            # Skinned points are in skeleton space.
+            rel, _ = xf.ComputeRelativeTransform(sk.GetPrim(), mover)
+            for target in binding.GetSkinningTargets():
+                prim = target.GetPrim()
+                if not prim.IsA(UsdGeom.Mesh) or xforms is None:
+                    continue
+                pts = Vt.Vec3fArray(UsdGeom.Mesh(prim).GetPointsAttr().Get(t) or [])
+                if not target.ComputeSkinnedPoints(xforms, pts, t):
+                    fail("a skinned mesh of %s could not be deformed" % mover.GetName())
+                grow(box, pts, rel)
+                done.add(prim.GetPath())
+    for p in Usd.PrimRange(mover):
+        if p.IsA(UsdGeom.Mesh) and p.GetPath() not in done:
+            rel, _ = xf.ComputeRelativeTransform(p, mover)
+            grow(box, UsdGeom.Mesh(p).GetPointsAttr().Get(t) or [], rel)
+    return {"min": box[0], "max": box[1]} if box[0][0] <= box[1][0] else None
+
+
+def rot_xyzw(m):
+    r = m.RemoveScaleShear().ExtractRotationQuat()
+    i = r.GetImaginary()
+    return [i[0], i[1], i[2], r.GetReal()]
+
+
 out = {"meta": meta, "members": {}}
+by_key = {c.GetName(): c for c in roots}
 for key, joint_names in q["members"].items():
-    prims = [p for p in by_name.get(key, []) if p.IsA(UsdGeom.Xformable)]
-    if len(prims) != 1:
-        fail("member %s: expected one prim, found %d" % (key, len(prims)))
-    mover = prims[0]
+    mover = by_key.get(key)
+    if mover is None:
+        continue
     skels = [p for p in Usd.PrimRange(mover) if p.IsA(UsdSkel.Skeleton)]
     want = set(joint_names)
     skel = None
@@ -67,39 +140,34 @@ for key, joint_names in q["members"].items():
             targets = UsdSkel.BindingAPI(p).GetSkeletonRel().GetTargets()
             if skel is not None and skel[0].GetPath() in targets:
                 bound += 1
-    # The member's rest geometry in its own frame (Blender axes, Z up) at frame 0: every mesh point through the
-    # transforms between the mesh and the member root, without the member root's own transform.
-    xf0 = UsdGeom.XformCache(Usd.TimeCode(0))
-    lo = [float("inf")] * 3
-    hi = [float("-inf")] * 3
-    for p in Usd.PrimRange(mover):
-        if not p.IsA(UsdGeom.Mesh):
-            continue
-        rel, _ = xf0.ComputeRelativeTransform(p, mover)
-        for v in UsdGeom.Mesh(p).GetPointsAttr().Get(Usd.TimeCode(0)) or []:
-            w = rel.Transform(Gf.Vec3d(v[0], v[1], v[2]))
-            for a in range(3):
-                lo[a] = min(lo[a], w[a])
-                hi[a] = max(hi[a], w[a])
-    bounds = {"min": lo, "max": hi} if lo[0] <= hi[0] else None
+    shapes = {str(fr): shape_at(mover, fr) for fr in q["shapeFrames"]}
     frames = {}
     for fr in q["frames"]:
-        xf = UsdGeom.XformCache(Usd.TimeCode(fr))
+        t = Usd.TimeCode(fr)
+        xf = UsdGeom.XformCache(t)
         m = xf.GetLocalToWorldTransform(mover)
-        t = m.ExtractTranslation()
-        sx = m.GetRow3(0).GetLength()
-        r = m.RemoveScaleShear().ExtractRotationQuat()
-        i = r.GetImaginary()
-        entry = {"pos": [t[0], t[1], t[2]], "rot": [i[0], i[1], i[2], r.GetReal()], "scale": sx, "joints": {}}
+        tr = m.ExtractTranslation()
+        entry = {"pos": [tr[0], tr[1], tr[2]], "rot": rot_xyzw(m), "scale": m.GetRow3(0).GetLength(), "joints": {}}
         if skel is not None:
             sq = skel_cache.GetSkelQuery(UsdSkel.Skeleton(skel[0]))
             world = sq.ComputeJointWorldTransforms(xf)
-            for name, w in zip(skel[1], world):
+            # The bind pose is the skeleton's rest (Blender writes its rest transforms from the pose at export).
+            bind = UsdSkel.Skeleton(skel[0]).GetBindTransformsAttr().Get() or []
+            if len(bind) != len(skel[1]):
+                fail("member %s: the skeleton has no bind pose for every joint" % key)
+            skel_world = xf.GetLocalToWorldTransform(skel[0])
+            for name, w, r in zip(skel[1], world, bind):
                 if name in want:
                     p = w.ExtractTranslation()
-                    entry["joints"][name] = [p[0], p[1], p[2]]
+                    # Row vectors: a point at the joint's bind goes to where the joint has it now. Bone axes cancel.
+                    delta = (Gf.Matrix4d(r) * skel_world).GetInverse() * w
+                    entry["joints"][name] = [p[0], p[1], p[2]] + rot_xyzw(delta)
         frames[str(fr)] = entry
-    out["members"][key] = {"meshes": meshes, "faces": faces, "boundMeshes": bound, "bounds": bounds, "frames": frames}
+    out["members"][key] = {
+        "meshes": meshes, "faces": faces, "boundMeshes": bound,
+        "memberId": text_attr(mover, "stash_member"), "text": text_attr(mover, "stash_text"),
+        "shapes": shapes, "frames": frames,
+    }
 
 with open(argv[1], "w", encoding="utf-8") as f:
     json.dump(out, f, allow_nan=False)

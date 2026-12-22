@@ -44,6 +44,8 @@ sc.unit_settings.scale_length = 1.0
 
 show = bpy.data.objects.new("Show", None)
 sc.collection.objects.link(show)
+# Written into the package so the readback can tell this stage from any other version of it.
+show["stash_revision"] = str(data["revision"])
 stats = {"members": {}, "notes": []}
 max_tex = int(data["maxTexturePx"])
 
@@ -125,7 +127,23 @@ def bone_order(arm):
     return order
 
 
-def animate_skeleton(m, arm):
+def pose_node_rest(arm, scales):
+    """Pose every bone at the glTF node rest pose, with node scale.
+
+    The importer gives bones the node rest without any scale (positions from unscaled offsets) and puts node scale on
+    the pose instead; a file with clips also leaves the pose of their first frame. Set every bone explicitly: no
+    offset, no turn, and the node's own scale, which the bone's children inherit. Nodes scaled to near zero hide parts.
+    """
+    for pb in arm.pose.bones:
+        pb.rotation_mode = "QUATERNION"
+        pb.location = (0.0, 0.0, 0.0)
+        pb.rotation_quaternion = (1.0, 0.0, 0.0, 0.0)
+        s = scales.get(pb.name)
+        pb.scale = (float(s[0]), float(s[1]), float(s[2])) if s else (1.0, 1.0, 1.0)
+
+
+def animate_skeleton(m, arm, full):
+    """Key the evaluator's joint motion. `full` is each bone's armature-space matrix at the node rest pose with scale."""
     j = m["joints"]
     names = j["names"]
     index = {n: k for k, n in enumerate(names)}
@@ -135,10 +153,10 @@ def animate_skeleton(m, arm):
             fail("%s: joint %s did not arrive as a bone" % (m["key"], n))
     A0 = arm.matrix_world.copy()
     A0i = A0.inverted()
-    # The importer must place every joint where the evaluator thinks it is (C * model rest).
+    # The node rest pose must put every joint where the evaluator thinks it is (C * model rest).
     worst = 0.0
     for n, head in zip(names, j["restHeads"]):
-        got = A0 @ bones[n].head_local
+        got = A0 @ full[n].translation
         worst = max(worst, (got - Vector(head)).length)
     if worst > j["tolerance"]:
         fail("%s: imported skeleton differs from the calibrated one by %.6g model units" % (m["key"], worst))
@@ -152,8 +170,6 @@ def animate_skeleton(m, arm):
             driver[b.name] = driver.get(b.parent.name) if b.parent is not None else None
     rest = {b.name: b.matrix_local.copy() for b in order}
     pbs = arm.pose.bones
-    for b in order:
-        pbs[b.name].rotation_mode = "QUATERNION"
     prevq = {}
     for f in range(frames):
         deltas = j["delta"][f]
@@ -161,7 +177,8 @@ def animate_skeleton(m, arm):
         for b in order:
             k = driver[b.name]
             X = rows4(deltas[k]) if k is not None else Matrix.Identity(4)
-            P[b.name] = A0i @ X @ A0 @ rest[b.name]
+            # The delta moves the joint away from its scaled node rest, not from the importer's unscaled bone rest.
+            P[b.name] = A0i @ X @ A0 @ full[b.name]
             if b.parent is not None:
                 basis = rest[b.name].inverted() @ rest[b.parent.name] @ P[b.parent.name].inverted() @ P[b.name]
             else:
@@ -196,7 +213,13 @@ def add_model(m):
     for o in new:
         if o.animation_data:
             o.animation_data_clear()
+    # Every skeleton starts at its node rest pose, whatever the importer left on it.
+    scales = m.get("nodeScales", {})
+    for o in new:
+        if o.type == "ARMATURE":
+            pose_node_rest(o, scales)
     mover = bpy.data.objects.new(key, None)
+    mover["stash_member"] = str(m["id"])
     fit = bpy.data.objects.new(key + "_fit", None)
     sc.collection.objects.link(mover)
     sc.collection.objects.link(fit)
@@ -213,7 +236,8 @@ def add_model(m):
     bpy.context.view_layer.update()
     # Record the skeleton's import placement before reparenting; armature space is unchanged by the reparent.
     if arm is not None:
-        animate_skeleton(m, arm)
+        full = {pb.name: pb.matrix.copy() for pb in arm.pose.bones}
+        animate_skeleton(m, arm, full)
     for o in new:
         if o.parent is None:
             o.parent = fit
@@ -257,13 +281,16 @@ def add_text(m):
     bsdf.inputs["Base Color"].default_value = (*m["color"], 1.0)
     me.materials.append(mat)
     mover = bpy.data.objects.new(key, None)
+    mover["stash_member"] = str(m["id"])
+    mover["stash_text"] = str(m["text"])
     sc.collection.objects.link(mover)
     mover.parent = show
     ob = bpy.data.objects.new(key + "_text", me)
     sc.collection.objects.link(ob)
     ob.parent = mover
     key_object(mover, m["mover"])
-    stats["members"][m["id"]] = {"key": key, "triangles": triangles_of([ob]), "joints": 0, "textures": []}
+    width = (max(xs) - min(xs)) * s
+    stats["members"][m["id"]] = {"key": key, "triangles": triangles_of([ob]), "joints": 0, "textures": [], "textWidthM": width}
 
 
 for m in data["members"]:
@@ -283,6 +310,7 @@ bpy.ops.wm.usd_export(
     export_materials=True,
     generate_preview_surface=True,
     convert_orientation=True,
+    export_custom_properties=True,
     export_global_up_selection="Y",
     export_global_forward_selection="NEGATIVE_Z",
 )

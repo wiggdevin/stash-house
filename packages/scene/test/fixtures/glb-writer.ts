@@ -3,7 +3,7 @@ import { deflateSync } from "node:zlib";
 import { minvert, mfromTRS, mmul, qconj, qfromTo, qmul, qnorm, qrot, sub, norm, qaxis, type Mat4 } from "../../src/math.ts";
 import type { Quat, Vec3 } from "../../src/types.ts";
 
-type Json = Record<string, unknown>;
+export type Json = Record<string, unknown>;
 
 export class GlbBuilder {
   json: Json = { asset: { version: "2.0", generator: "stash-scene-tests" }, buffers: [], bufferViews: [], accessors: [], nodes: [], meshes: [], materials: [], scenes: [{ nodes: [] }], scene: 0 };
@@ -135,16 +135,20 @@ export type FigureOptions = {
   /** Scale on the non-joint Armature node, with joint offsets divided by it (as centimetre rigs do). */
   unitScale?: number;
   clips?: ClipDef[];
+  /** Uniform node scale on these joints (by key). Child offsets are divided by it and the binds include it, so the rest shape is unchanged. */
+  jointScales?: Record<string, number>;
+  /** An extra leaf joint above the head scaled to 1e-4 with a box weighted to it at full size in the bind: a part the model hides. */
+  tinyLeaf?: boolean;
 };
 
 type JDef = { key: string; parent: string | null; pos: Vec3 };
 const NAMES: Record<Naming, (key: string, i: number) => string> = {
   mixamo: (k) => {
     const side = k.startsWith("L.") ? "Left" : k.startsWith("R.") ? "Right" : "";
-    const base = ({ hips: "Hips", spine: "Spine", chest: "Spine1", neck: "Neck", head: "Head", clav: "Shoulder", upper: "Arm", lower: "ForeArm", hand: "Hand", tip: "HandIndex1", thigh: "UpLeg", shin: "Leg", foot: "Foot", toe: "ToeBase" } as Record<string, string>)[k.split(".").pop()!]!;
+    const base = ({ hat: "HeadTop_End", hips: "Hips", spine: "Spine", chest: "Spine1", neck: "Neck", head: "Head", clav: "Shoulder", upper: "Arm", lower: "ForeArm", hand: "Hand", tip: "HandIndex1", thigh: "UpLeg", shin: "Leg", foot: "Foot", toe: "ToeBase" } as Record<string, string>)[k.split(".").pop()!]!;
     return `mixamorig:${side}${base}`;
   },
-  rigify: (k) => ({ hips: "spine", spine: "spine.001", chest: "spine.002", neck: "neck", head: "head", clav: "shoulder", upper: "upper_arm", lower: "forearm", hand: "hand", tip: "f_index.01", thigh: "thigh", shin: "shin", foot: "foot", toe: "toe" } as Record<string, string>)[k.split(".").pop()!]! + (k.startsWith("L.") ? ".L" : k.startsWith("R.") ? ".R" : ""),
+  rigify: (k) => ({ hat: "head_top", hips: "spine", spine: "spine.001", chest: "spine.002", neck: "neck", head: "head", clav: "shoulder", upper: "upper_arm", lower: "forearm", hand: "hand", tip: "f_index.01", thigh: "thigh", shin: "shin", foot: "foot", toe: "toe" } as Record<string, string>)[k.split(".").pop()!]! + (k.startsWith("L.") ? ".L" : k.startsWith("R.") ? ".R" : ""),
   generic: (_k, i) => (i === 0 ? "Bone" : `Bone.${String(i).padStart(3, "0")}`),
 };
 
@@ -176,6 +180,12 @@ export function figureJoints(rest: FigureOptions["rest"]): JDef[] {
 
 export function makeFigureGlb(opts: FigureOptions): Uint8Array {
   const defs = figureJoints(opts.rest);
+  if (opts.tinyLeaf) defs.push({ key: "hat", parent: "head", pos: [0, 1.8, 0] });
+  const own = (d: JDef) => (d.key === "hat" ? 1e-4 : opts.jointScales?.[d.key] ?? 1);
+  // Cumulative node scale of each joint; the bind leaves out the hidden leaf's own shrink.
+  const cum: number[] = [];
+  defs.forEach((d) => { const p = d.parent === null ? 1 : cum[defs.findIndex((x) => x.key === d.parent)]!; cum.push(p * own(d)); });
+  const bindScale = (i: number) => (defs[i]!.key === "hat" ? cum[i]! / own(defs[i]!) : cum[i]!);
   const byKey = new Map(defs.map((d, i) => [d.key, i]));
   // Global joint orientation: identity, or local +Y along the bone plus a roll about it (a different "bone roll").
   const childOf = (i: number) => defs.findIndex((d) => d.parent === defs[i]!.key && !d.key.endsWith("clav"));
@@ -192,8 +202,8 @@ export function makeFigureGlb(opts: FigureOptions): Uint8Array {
     const p = d.parent === null ? null : byKey.get(d.parent)!;
     const lt = p === null ? d.pos : qrot(qconj(grot[p]!), sub(d.pos, defs[p]!.pos));
     const lr = p === null ? grot[i]! : qnorm(qmul(qconj(grot[p]!), grot[i]!));
-    const us = opts.unitScale ?? 1;
-    nodeIdx.push(g.node({ name: NAMES[opts.naming](d.key, i), translation: lt.map((x) => x / us), rotation: [...lr] }));
+    const us = opts.unitScale ?? 1, ps = p === null ? 1 : cum[p]!, sc = own(d);
+    nodeIdx.push(g.node({ name: NAMES[opts.naming](d.key, i), translation: lt.map((x) => x / us / ps), rotation: [...lr], ...(sc !== 1 ? { scale: [sc, sc, sc] } : {}) }));
   });
   defs.forEach((d, i) => {
     const kids = defs.flatMap((c, k) => (c.parent === d.key ? [nodeIdx[k]!] : []));
@@ -206,6 +216,7 @@ export function makeFigureGlb(opts: FigureOptions): Uint8Array {
     const c = childOf(i);
     if (d.key.endsWith("foot")) { const x = d.pos[0]; boxes.push({ min: [x - 0.05, 0, -0.05], max: [x + 0.05, 0.1, 0.16], joint: i }); return; }
     if (d.key === "head") { boxes.push({ min: [-0.1, 1.58, -0.1], max: [0.1, 1.8, 0.1], joint: i }); return; }
+    if (d.key === "hat") { boxes.push({ min: [-0.06, 1.8, -0.06], max: [0.06, 1.95, 0.06], joint: i }); return; }
     if (c < 0 || d.key.endsWith("toe") || d.key.endsWith("tip")) return;
     const a = d.pos, b = defs[c]!.pos, L = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
     const rot = qfromTo([0, 1, 0], norm(sub(b, a)));
@@ -216,7 +227,8 @@ export function makeFigureGlb(opts: FigureOptions): Uint8Array {
   const ibms: number[] = [];
   defs.forEach((d, i) => {
     const us = opts.unitScale ?? 1;
-    const m = minvert(mfromTRS(d.pos, grot[i]!, [us, us, us])) as Mat4;
+    const bs = us * bindScale(i);
+    const m = minvert(mfromTRS(d.pos, grot[i]!, [bs, bs, bs])) as Mat4;
     ibms.push(...m);
   });
   const ibmAcc = g.accessor(new Float32Array(ibms), "MAT4");
@@ -284,4 +296,71 @@ export function makeTopologyGlb(prims: { mode: number; idx: number[] }[]): Uint8
   const mesh = g.mesh({ primitives: prims.map((p) => ({ attributes: { POSITION: pa }, indices: g.accessor(new Uint16Array(p.idx), "SCALAR"), mode: p.mode, material: mat })) });
   g.node({ name: "Sheet", mesh }, true);
   return g.build();
+}
+
+/**
+ * A skinned creature that is not a humanoid, built to tell a skeleton's rest pose from its bind pose and from its first
+ * animation frame: a four-joint body chain along +Z with a tail joint and an extra leaf joint (a horn).
+ * - `bend`: the node rest bends the third joint by this many degrees about X while the mesh and inverse binds are
+ *   straight, so the node rest pose differs from the bind pose.
+ * - `tinyHorn`: the horn joint has node scale 0.0001, hiding its weighted box (a part hidden by scaling to near zero).
+ * - `jointScale`: uniform node scale on the second joint (its children and their boxes scale with it).
+ * - `clip`: an animation whose first frame moves the root 2.4 units down and turns the third joint 50 degrees.
+ */
+export function makeCreatureGlb(opts: { bend?: number; tinyHorn?: boolean; jointScale?: number; clip?: boolean } = {}): Uint8Array {
+  const g = new GlbBuilder();
+  const mat = g.material({ pbrMetallicRoughness: { baseColorFactor: [0.6, 0.4, 0.2, 1] } });
+  // Bind (and mesh) positions: body joints along +Z at height 0.3, the horn above joint 3.
+  const bind: Vec3[] = [[0, 0.3, -0.45], [0, 0.3, -0.15], [0, 0.3, 0.15], [0, 0.3, 0.45], [0, 0.45, 0.15]];
+  const parentOf: (number | null)[] = [null, 0, 1, 2, 2];
+  const s1 = opts.jointScale ?? 1;
+  const bend = qaxis([1, 0, 0], ((opts.bend ?? 0) * Math.PI) / 180);
+  const nodes: number[] = [];
+  bind.forEach((p, i) => {
+    const par = parentOf[i]!;
+    const t: Vec3 = par === null ? p : sub(p, bind[par]!);
+    // A scaled parent scales the child's offset, so divide it back out: the rest joint positions stay put.
+    const under = par !== null && par >= 1 ? s1 : 1;
+    const n: Json = { name: ["Root", "Body", "Mid", "Tail", "Horn"][i], translation: t.map((x) => x / under) };
+    if (i === 2 && opts.bend) n.rotation = [...bend];
+    if (i === 1 && s1 !== 1) n.scale = [s1, s1, s1];
+    if (i === 4 && opts.tinyHorn) n.scale = [1e-4, 1e-4, 1e-4];
+    nodes.push(g.node(n));
+  });
+  bind.forEach((_, i) => { const kids = nodes.filter((__, k) => parentOf[k] === i); if (kids.length) ((g.json.nodes as Json[])[nodes[i]!]!).children = kids; });
+  const boxes: Box[] = [
+    { min: [-0.1, 0.2, -0.6], max: [0.1, 0.4, -0.3], joint: 0 },
+    { min: [-0.1, 0.2, -0.3], max: [0.1, 0.4, 0], joint: 1 },
+    { min: [-0.1, 0.2, 0], max: [0.1, 0.4, 0.3], joint: 2 },
+    { min: [-0.08, 0.22, 0.3], max: [0.08, 0.38, 0.6], joint: 3 },
+    { min: [-0.03, 0.4, 0.1], max: [0.03, 0.7, 0.2], joint: 4 },
+    { min: [-0.12, 0, -0.5], max: [0.12, 0.2, 0.5], joint: 0 },
+  ];
+  const mesh = addBoxMesh(g, boxes, mat, true);
+  const ibm: number[] = [];
+  for (const p of bind) ibm.push(...(minvert(mfromTRS(p, [0, 0, 0, 1])) as Mat4));
+  g.json.skins = [{ joints: nodes, inverseBindMatrices: g.accessor(new Float32Array(ibm), "MAT4") }];
+  g.node({ name: "Armature", children: [nodes[0]!] }, true);
+  g.node({ name: "Body", mesh, skin: 0 }, true);
+  if (opts.clip) {
+    const times = g.accessor(new Float32Array([0, 1]), "SCALAR", { min: [0], max: [1] });
+    const root = bind[0]!;
+    const down = g.accessor(new Float32Array([root[0], root[1] - 2.4, root[2], root[0], root[1], root[2]]), "VEC3");
+    const turn = g.accessor(new Float32Array([...qaxis([0, 1, 0], (50 * Math.PI) / 180), 0, 0, 0, 1]), "VEC4");
+    g.json.animations = [{ name: "run", samplers: [{ input: times, output: down }, { input: times, output: turn }], channels: [{ sampler: 0, target: { node: nodes[0], path: "translation" } }, { sampler: 1, target: { node: nodes[2], path: "rotation" } }] }];
+  }
+  return g.build();
+}
+
+/** The same GLB with its JSON changed by `edit` (the binary chunk is kept byte for byte). */
+export function editGlbJson(bytes: Uint8Array, edit: (json: Json) => void): Uint8Array {
+  const dv0 = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), jl0 = dv0.getUint32(12, true);
+  const json = JSON.parse(new TextDecoder().decode(bytes.subarray(20, 20 + jl0))) as Json, rest = bytes.subarray(20 + jl0);
+  edit(json);
+  const enc = new TextEncoder().encode(JSON.stringify(json)), jl = Math.ceil(enc.length / 4) * 4;
+  const out = new Uint8Array(20 + jl + rest.length), dv = new DataView(out.buffer);
+  dv.setUint32(0, 0x46546c67, true); dv.setUint32(4, 2, true); dv.setUint32(8, out.length, true);
+  dv.setUint32(12, jl, true); dv.setUint32(16, 0x4e4f534a, true);
+  out.set(enc, 20); out.fill(0x20, 20 + enc.length, 20 + jl); out.set(rest, 20 + jl);
+  return out;
 }

@@ -70,9 +70,22 @@ describe("reading the written package back (6)", () => {
     ["a member missing", /not in the package/, (r) => { delete r.members[key("cake")]; }],
     ["a member without faces", /no geometry/, (r) => { r.members[key("cake")]!.faces = 0; }],
     ["a member with other faces", /faces in the package/, (r) => { r.members[key("cake")]!.faces += 1; }],
-    ["a cake half its size", /off its authored size/, (r) => { const b = r.members[key("cake")]!.bounds!; b.max = b.max.map((x) => x / 2) as typeof b.max; }],
-    ["text the wrong height", /tall in the package/, (r) => { r.members[key("sign")]!.bounds!.max[2] *= 1.5; }],
-    ["no geometry at all", /no measurable geometry/, (r) => { r.members[key("cake")]!.bounds = null; }],
+    ["a cake half its size", /off its authored size/, (r) => { const b = r.members[key("cake")]!.shapes["0"]!; b.max = b.max.map((x) => x / 2) as typeof b.max; }],
+    ["text the wrong height", /tall in the package/, (r) => { r.members[key("sign")]!.shapes["0"]!.max[2] *= 1.5; }],
+    ["no geometry at all", /no measurable geometry/, (r) => { r.members[key("cake")]!.shapes["0"] = null; }],
+    // B: the drawn shape is compared at the first, middle and last frame, skinned for a rig.
+    ["a posed figure 1 cm off at the middle frame", /Ava is .* mm off its authored size, pose and placement in the package at frame [1-9]/, (r) => { r.members[key("ava")]!.shapes[String(q.shapeFrames[1])]!.max[1] += 0.01; }],
+    ["the last frame's shape missing", /no measurable geometry/, (r) => { delete r.members[key("bo")]!.shapes[String(q.shapeFrames.at(-1))]; }],
+    // C: the package is the stage it claims to be.
+    ["another revision", /different version of the stage/, (r) => { r.meta.revision = "0".repeat(64); }],
+    ["no revision", /does not say which version/, (r) => { r.meta.revision = null; }],
+    ["an extra member root the query did not ask for", /1 member the stage does not/, (r) => { r.meta.roots.push("member_99"); }],
+    ["a member root listed twice", /lists a member twice/, (r) => { r.meta.roots.push(key("cake")); }],
+    ["a mesh outside every member", /1 mesh outside every member/, (r) => { r.meta.meshesOutside = 1; }],
+    ["a member root that is not under the show", /the cake is not in the package/, (r) => { r.meta.roots = r.meta.roots.filter((k) => k !== key("cake")); }],
+    ["two members swapped", /something else where the cake should be/, (r) => { r.members[key("cake")]!.memberId = "bo"; }],
+    ["other lettering", /does not read/, (r) => { r.members[key("sign")]!.text = "GOODBYE"; }],
+    ["a joint turned 1 degree in place", /a joint of Ava is turned/, (r) => { const j = r.members[key("ava")]!.frames["20"]!.joints[avaJoint]!; const t = qmul([j[3], j[4], j[5], j[6]], qaxis([1, 0, 0], Math.PI / 180)); j.splice(3, 4, ...t); }],
     ["a skin not bound", /bound to its skeleton/, (r) => { r.members[key("ava")]!.boundMeshes = 0; }],
     ["a frame missing", /missing from the readback/, (r) => { delete r.members[key("bo")]!.frames["5"]; }],
     ["a joint missing", /missing from the readback/, (r) => { delete r.members[key("ava")]!.frames["5"]!.joints[avaJoint]; }],
@@ -88,6 +101,15 @@ describe("reading the written package back (6)", () => {
 
   it("finds nothing wrong with a readback that matches", () => {
     expect(verifyReadback(base.input, plan, q, perfect)).toEqual([]);
+    expect(q.shapeFrames).toEqual([0, Math.floor((plan.data.frames - 1) / 2), plan.data.frames - 1]);
+  });
+
+  it("holds lettering to the width Blender set it at, not only to its height (C)", () => {
+    const sign = plan.data.members.find((m) => m.id === "sign")!;
+    expect(sign.kind).toBe("text");
+    expect(verifyReadback(base.input, plan, q, expectedReadback(base.input, plan, q, { sign: 0.5 }), { textWidthM: { sign: 0.5 } })).toEqual([]);
+    // GOODBYE drawn where HELLO was set: same height, the wrong width.
+    expect(verifyReadback(base.input, plan, q, expectedReadback(base.input, plan, q, { sign: 0.8 }), { textWidthM: { sign: 0.5 } }).join(" | ")).toMatch(/mm wide in the package at frame 0, not the 500.00 mm its lettering was set at/);
   });
 
   it("names each way a package can differ from its bake", () => {

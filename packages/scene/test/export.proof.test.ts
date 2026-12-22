@@ -44,7 +44,7 @@ describe.skipIf(!tools.blender)("export proof (Blender)", () => {
       const m = r.plan.data.members.find((x) => x.id === id)!;
       memberQuery[keys[id]!] = m.kind === "model" && m.joints ? handJoints(id).map((j) => m.joints!.names[j]!) : [];
     }
-    const rb = await readBackUsdz(r.usdz, { frames, members: memberQuery }, { assetsTrusted: true, blenderPath });
+    const rb = await readBackUsdz(r.usdz, { frames, shapeFrames: [], members: memberQuery }, { assetsTrusted: true, blenderPath });
     if (!rb.ok) throw new Error(rb.message);
     const { meta, members } = rb.readback;
     console.log("usd meta", JSON.stringify(meta));
@@ -67,7 +67,7 @@ describe.skipIf(!tools.blender)("export proof (Blender)", () => {
         const names = memberQuery[key]!;
         if (names.length) {
           const jw = jointWorldPositions(input, id, e), js = handJoints(id);
-          names.forEach((n, i) => { jointErr = Math.max(jointErr, dist(s.joints[n]!.map((x) => x * mpu) as unknown as Vec3, jw[js[i]!]!)); });
+          names.forEach((n, i) => { jointErr = Math.max(jointErr, dist(s.joints[n]!.slice(0, 3).map((x) => x * mpu) as unknown as Vec3, jw[js[i]!]!)); });
         }
       }
     }

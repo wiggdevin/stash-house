@@ -30,6 +30,8 @@ const round = (x: number): number => Math.round(x * 1e9) / 1e9 || 0;
 export type ExportMemberData =
   | {
       key: string; id: Id; name: string; kind: "model"; glb: string; fit: number[]; mover: number[][];
+      /** The node's own scale for every node not scaled 1, by export node name: every skeleton is posed at its node rest. */
+      nodeScales: Record<string, number[]>;
       /** Present for calibrated rigs: joint node names, rest heads in Blender import space, per-frame deltas. */
       joints?: { names: string[]; restHeads: Vec3[]; delta: number[][][]; tolerance: number };
     }
@@ -142,7 +144,7 @@ export function planExport(input: Snapshot, assets: Readonly<Record<string, Uint
     files[file] = rw.glb.bytes;
     // import space = C * model space; member space = s * modelToMember * model space.
     const fit = conj(mmul(mfromTRS([0, 0, 0], [0, 0, 0, 1], [b.scale, b.scale, b.scale]), mfromPose(prof.modelToMember)));
-    const out: ExportMemberData = { key, id, name: m.name, kind: "model", glb: file, fit: rows(fit), mover };
+    const out: ExportMemberData = { key, id, name: m.name, kind: "model", glb: file, fit: rows(fit), mover, nodeScales: Object.fromEntries(Object.entries(rw.glb.nodeScales).map(([n, v]) => [n, v.map(round)])) };
     const rig = rigOf(input, id);
     if (rig && b.jointLocal) {
       if (rw.glb.jointNodes.length !== rig.joints.length) return fail("asset-mismatch", `The skeleton of ${m.name} does not match its checked profile; export stopped.`);

@@ -43,8 +43,8 @@ export function clipFigure(clips: ClipDef[] = FIGURE_CLIPS) {
   return { bytes, ...r };
 }
 
-export function clipScene(withMotion = true) {
-  const fig = clipFigure();
+export function clipScene(withMotion = true, clips: ClipDef[] = FIGURE_CLIPS) {
+  const fig = clipFigure(clips);
   const cupBytes = makePropGlb([0.3, 0.5, 0.3], [0.9, 0.2, 0.2], false);
   const cupR = inspectGlb(cupBytes);
   if (!cupR.ok) throw new Error(cupR.errors.join("; "));

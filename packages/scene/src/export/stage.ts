@@ -17,7 +17,7 @@ export type Budget = { trianglesPerMember: number; texturePx: number; packageByt
 /** About 10k triangles and 1024 px textures per member; the target player's quick-launch limit is 15 MB. */
 export const DEFAULT_BUDGET: Budget = { trianglesPerMember: 10_000, texturePx: 1024, packageBytes: 15 * 1024 * 1024 };
 
-export type MemberStats = { id: Id; key: string; triangles: number; joints: number; textures: { width: number; height: number; downscaledFrom?: [number, number] }[] };
+export type MemberStats = { id: Id; key: string; triangles: number; joints: number; textures: { width: number; height: number; downscaledFrom?: [number, number] }[]; /** Lettering only: how wide Blender set the text, metres. */ textWidthM?: number };
 
 /** ARKit validation of the written package: passed, failed, or not run because the validator is not installed. */
 export type Validation =
@@ -30,7 +30,10 @@ export type ExportPackage = {
   bytes: number;
   revision: string;
   members: MemberStats[];
-  /** Members left out on purpose (empty, or a flat picture). Any entry makes the status "incomplete". */
+  /**
+   * Members left out on purpose (empty, or a flat picture). Any entry makes the status "incomplete" unless validation
+   * decides it first: a failed check gives "invalid" and a missing checker "unvalidated", whatever was left out.
+   */
   omitted: { id: Id; reason: string }[];
   validation: Validation;
   /** Plain sentences: over budget, downscaled textures, omitted members, validation. */
@@ -79,6 +82,7 @@ const StatsSchema = z.object({
     triangles: z.number().int().nonnegative(),
     joints: z.number().int().nonnegative(),
     textures: z.array(z.object({ width: z.number().int().positive(), height: z.number().int().positive(), downscaledFrom: z.tuple([z.number().int().positive(), z.number().int().positive()]).optional() }).strict()),
+    textWidthM: z.number().nonnegative().optional(),
   }).strict()),
 }).strict();
 
@@ -139,7 +143,8 @@ export async function exportStage(input: Snapshot, assets: Readonly<Record<strin
     if (rb.state === "cancelled") return { status: "failed", reason: "cancelled", message: "Export was cancelled." };
     if (rb.state === "timeout") return { status: "failed", reason: "timeout", message: "Reading the package back took too long and was stopped." };
     if (rb.state === "failed") return { status: "failed", reason: "readback", message: `The package could not be read back, so nothing was exported: ${rb.message}` };
-    const problems = verifyReadback(input, plan, query, rb.raw);
+    const textWidthM = Object.fromEntries(members.flatMap((m) => (m.textWidthM !== undefined ? [[m.id, m.textWidthM]] : [])));
+    const problems = verifyReadback(input, plan, query, rb.raw, { textWidthM });
     if (problems.length) return { status: "failed", reason: "readback", message: `The package does not match the stage, so nothing was exported: ${problems.slice(0, 3).join("; ")}${problems.length > 3 ? ` (and ${problems.length - 3} more)` : ""}.` };
     let validation: Validation = { state: "unavailable", reason: "usdchecker is not installed, so the package was not validated for ARKit" };
     if (tools.usdchecker) {
@@ -185,7 +190,7 @@ async function runReadback(blender: string, dir: string, query: ReadbackQuery, o
  * Reopen a USDZ with OpenUSD (inside Blender's Python, no import into Blender) and sample members and joints. The
  * package is parsed by Blender's USD, so like exportStage this takes only packages the owner made (assetsTrusted).
  */
-export async function readBackUsdz(usdz: Uint8Array, query: { frames: number[]; members: Record<string, string[]> }, opts: ToolOptions & { assetsTrusted: true; timeoutMs?: number; signal?: AbortSignal }): Promise<{ ok: true; readback: Readback } | { ok: false; message: string }> {
+export async function readBackUsdz(usdz: Uint8Array, query: ReadbackQuery, opts: ToolOptions & { assetsTrusted: true; timeoutMs?: number; signal?: AbortSignal }): Promise<{ ok: true; readback: Readback } | { ok: false; message: string }> {
   if (opts?.assetsTrusted !== true) return { ok: false, message: UNTRUSTED };
   const tools = resolveTools(opts);
   if (!tools.blender) return { ok: false, message: "Reading a package back needs Blender (it carries OpenUSD)." };
