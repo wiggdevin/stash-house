@@ -342,6 +342,22 @@ describe("routes (open mode, loopback)", () => {
     expect(m.ephemeralStats().entries).toBe(0);
   });
 
+  it("F13: a body with no declared length is refused while it is read, once it passes the cap; the rest is never pulled", async () => {
+    const endless = () => {
+      const pulled = { chunks: 0, cancelled: false }, chunk = new Uint8Array(256 * 1024);
+      const body = new ReadableStream<Uint8Array>({ pull(c) { pulled.chunks++; c.enqueue(chunk); }, cancel() { pulled.cancelled = true; } }, { highWaterMark: 0 });
+      return { pulled, body };
+    };
+    const cap = Math.ceil((m.EPHEMERAL_MAX_BYTES + 64 * 1024) / (256 * 1024)) + 2;
+    for (const path of ["/api/image-queries", "/api/agent/attachments"]) {
+      const { pulled, body } = endless(), route = path === "/api/image-queries" ? queries : attach;
+      const res = await route.POST(new Request(base + path, { method: "POST", headers: { "content-type": "multipart/form-data; boundary=x" }, body, duplex: "half" } as RequestInit));
+      expect([res.status, pulled.cancelled], path).toEqual([413, true]);
+      expect(pulled.chunks, path).toBeLessThanOrEqual(cap);
+    }
+    expect(m.ephemeralStats().entries).toBe(0);
+  });
+
   it("an attachment upload, a promotion and a delete; a wrong handle gets the one expired answer", async () => {
     const up = await attach.POST(new Request(base + "/api/agent/attachments", form(png(4, 4))));
     expect(up.status).toBe(201);

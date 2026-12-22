@@ -35,6 +35,16 @@ beforeEach(() => { vi.stubEnv("STASH_AUTH_MODE", "open"); });
 afterEach(() => { vi.unstubAllEnvs(); });
 
 describe("POST /api/ext/image-queries", () => {
+  it("F13: an undeclared-length body is refused while it is read once it passes 20 MB; the rest is never pulled", async () => {
+    const { token } = pairing();
+    const pulled = { chunks: 0, cancelled: false }, chunk = new Uint8Array(256 * 1024);
+    const body = new ReadableStream<Uint8Array>({ pull(c) { pulled.chunks++; c.enqueue(chunk); }, cancel() { pulled.cancelled = true; } }, { highWaterMark: 0 });
+    const headers = { "sec-fetch-site": "none", "content-type": "image/png", origin: EXT_ORIGIN, authorization: `Bearer ${token}` };
+    const res = await route.POST(new Request(base + "/api/ext/image-queries", { method: "POST", headers, body, duplex: "half" } as RequestInit));
+    expect([res.status, pulled.cancelled]).toEqual([413, true]);
+    expect(pulled.chunks).toBeLessThanOrEqual(media.EPHEMERAL_MAX_BYTES / chunk.length + 2);
+  });
+
   it("holds the image as a query for the pairing's own actor and writes nothing to the library", async () => {
     const { token } = pairing(), before = footprint();
     const res = await post(token, solidPng(64, 48, [10, 120, 200]));
