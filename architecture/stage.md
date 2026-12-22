@@ -123,8 +123,9 @@ Playing the model's own clips is a capability of its skeleton, separate from bei
   - "it has a single frame, so it never changes the pose"
   - "it moves no joint of the skeleton"
   - "it changes the size of a joint, which the stage cannot play yet". This applies only to skeletons that are not
-    `ready`, when a scale channel on a joint leaves its rest size. Scale keys that hold the rest size are fine. A
-    `ready` figure ignores scale keys, as before.
+    `ready`, when a scale channel on a joint leaves its rest size. Scale keys that hold the rest size (within 1e-4
+    of it, for exporter noise) are fine, unless the channel is CUBICSPLINE with tangents that are not zero: those
+    grow the joint between the keys, so they are refused too. A `ready` figure ignores scale keys, as before.
   - "all its keys fall at one instant, so it never changes the pose"
   - "it is too long: the model's clips together are over the sample budget"
   - "it holds one pose for its whole length, so it never changes the pose". This one applies only to skeletons that
@@ -138,7 +139,10 @@ Playing the model's own clips is a capability of its skeleton, separate from bei
   else does not loop. Figures keep their own loop rule.
 - The snapshot schema asks stored samples for a skeleton the same two questions: samples that never change the pose
   are refused (`clip "<id>" never changes the pose`), and so is a `loops` flag that the first and last poses do
-  not support.
+  not support. Intake and the schema answer both with one function (`judgeSkeletonClip`) on the stored numbers:
+  joints, height and samples are rounded to the 1e-9 grid first, so a clip sitting on a threshold gets the same
+  answer from both, and whatever intake accepts the snapshot accepts. The bind matrix check likewise rounds first, so
+  a value small enough to round to zero is refused at intake, not later.
 - On a skeleton the evaluator plays the clip and does nothing else. Every joint starts at rest. A joint the clip
   drives takes the clip's value at the clip's own speed (looping or holding its last pose), blended in and out over
   the same edges as a figure's clip. A joint the clip does not drive holds its rest value exactly. Between clip moves
@@ -150,7 +154,8 @@ Playing the model's own clips is a capability of its skeleton, separate from bei
   legs that cycle while the member travels at the path's speed.
 - Not promised for skeletons: no foot locking (paws slide whenever the path's speed differs from the clip's stride;
   `footSlideM(snapshot, memberId, feet, contacts)` measures it, in metres of horizontal world travel per contact
-  interval and chosen foot, and corrects nothing),
+  interval and chosen foot, and corrects nothing; each interval must be two finite times, the first not after the
+  second, or it throws, and it is clamped to the show, so sampling never runs past the last frame),
   no ground contact or floor snapping beyond the model's rest support points carried with the member (`check` does
   not measure the clip's steps or hops), no breathing, no leg or arm IK, no hands. Walk, wave, reach and holds stay
   figure-only, with their existing `cannot-animate` and `cannot-hold` reports.
@@ -269,13 +274,12 @@ Playing the model's own clips is a capability of its skeleton, separate from bei
   characters. The readback query is built from known keys only, bounded, and checked before it is written.
   It is not a container: Blender can still read files the user can read and could reach the network if its own
   offline mode were bypassed.
-- Every export reopens its own package and compares it with the bake: every frame up to 240. A longer show gets 240
-  frames: the frames where the show moves most (up to 60), plus the densest even spread that still fits, first and
-  last included. For every member root and every joint's local turn and place, the extremes are each component's
-  lowest and highest frame, scored by distance from the first frame. They are picked coverage first: each moving
-  member's best frame, then each moving root's or joint's best frame, then the rest by score. A move shorter than the
-  spread's step is therefore read on figures and on other skeletons, and a busy member cannot crowd out a quiet
-  one's only move. Not promised: when more than 60 roots and joints move, the smallest of them rely on the spread. Checked for root position, rotation and visibility scale and every exported joint's world position and turn
+- Every export reopens its own package and compares it with the bake at every frame, up to the longest show the
+  stage allows (60 s at 24 fps, 1441 frames). Nothing is picked, so no move, however short, falls between read
+  frames. Measured with Blender 5 on the largest motion a package may carry (six figures of 60 joints for 60 s,
+  518,760 joint-frames): reading all frames took about 6 s against 2 s for 240, wrote 82 MB of results (limit
+  256 MB) and was compared in about 1 s, inside a 170 s export. Joint names at their 128-character limit would make
+  the results about 130 MB (estimated, not measured). Checked for root position, rotation and visibility scale and every exported joint's world position and turn
   from its bind pose, however small the joint's scale; the drawn shape at the first, middle and last frame,
   with skinned meshes deformed as a player does (UsdSkel) and compared with the file skinned at the evaluator's
   joints for that frame, every joint-weight set counted (intake refuses more than 8 sets on a shape; a model whose posed shape cannot be
