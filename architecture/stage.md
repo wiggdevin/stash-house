@@ -118,6 +118,14 @@ Code is the source (`packages/scene/src`); this note holds the rules that code m
 - `@stash/scene/glb` is pure and treats every file as hostile: GLB 2 only, one embedded buffer, no URIs, only listed
   required extensions, no sparse accessors, bounded counts, offsets and texture sizes (from headers alone), no SVG
   images, single-parent cycle-free nodes. It never throws on bad bytes; deep or looping structures are refused fast.
+- Draco and meshopt compression (`KHR_draco_mesh_compression`, `EXT_meshopt_compression`, `KHR_meshopt_compression`)
+  and GPU instancing (`EXT_mesh_gpu_instancing`) are refused wherever they appear: in `extensionsUsed` or on any
+  object. The reader could not measure what they draw.
+- Work is bounded, not only size: at most 256 clips, 50,000 animation channels, 64 skins, 1,000,000 triangles
+  (counting stops at the limit) and 64 million decoded numbers over the whole read. Shared key-time accessors are
+  checked once, and duplicate clip names get their suffix without rescanning. Stored profiles and motion
+  (`checkProfile`, `checkMotion`) have matching upper bounds (`ASSET_CAPS`), so a row can never hold more than intake
+  could have produced. `parseScene` checks the byte limit before it resolves any reference.
 - A clip with channels that move nodes other than joints is refused with a note.
 - Size, bounds and support points come from the corners of faces that have an area. A face draws nothing when its
   smallest height is at most a millionth of its longest edge or of its distance from the origin: its corners are one
@@ -143,6 +151,14 @@ Code is the source (`packages/scene/src`); this note holds the rules that code m
   default limits (checked at intake with larger ones) is `asset-mismatch` naming the limit. A clip move in a shot
   whose samples are missing or drive no joint of the rig is `missing-motion`: the evaluator keeps the rest pose for a
   preview, but a package would freeze the figure silently.
+- `planExport` refuses, with a plain sentence, before it builds any motion: a stage whose figure joints times frames
+  exceed 520,000 joint-frames (five figures of 70 joints for 60 s fit; the sentence gives the longest show that
+  would), models over 256 MB in total (each figure is a copy of its model), and motion data over 64 MB
+  (`MAX_DATA_BYTES`, the same number `export_stage.py` enforces). Options may lower these limits, never raise them.
+  The hash, the inspection and the scale floor run once per file however many members share it.
+- The rewrite Blender reads keeps only listed extensions (texture transform, mesh quantization and the PBR material
+  extensions) and drops every `extras`. Lights (`KHR_lights_punctual`) and material variants are no longer carried
+  into a package, and neither are custom properties.
 - Blender imports each model with bind-pose guessing off, removes its clips, and sets every skeleton to the glTF node
   rest pose with each node's own scale (the importer leaves scale off bone rests and can leave a clip's first pose).
   OpenUSD cannot split a transform whose scales multiply to under 1e-10, and one such joint costs the whole skeleton its
@@ -150,6 +166,9 @@ Code is the source (`packages/scene/src`); this note holds the rules that code m
   more than 0.0005 of the model's height in any pose (`scaleFloor`): a part hidden by shrinking its joint. The package
   shows such a part as a speck, and the readback expects it where the file draws it. When a visible part hangs on the joint
   (its bind matrix, a child joint or a child mesh undoes the scale) the export is refused with that reason.
+  Blender floors only the bones of the armature it animates. The plan records exactly those nodes per member
+  (`floored`, from `scaleFloor`'s `armature`), and the readback floors those and no others: a tiny joint in a second,
+  independent skeleton is expected as the file draws it.
 - Results: `ok` (complete, reads back as the bake, and `usdchecker --arkit` passed), `incomplete` (members left out on purpose, listed in
   `omitted`: empty members and pictures), `unvalidated` (no validator), `invalid` (validator failed), or `failed` with
   a `reason` (`timeout`, `cancelled`, `error`, `asset-mismatch`, `missing-model`, `missing-motion`, `empty`,
@@ -159,8 +178,15 @@ Code is the source (`packages/scene/src`); this note holds the rules that code m
 - Isolation, honestly: Blender runs in its own process group (killed as a group on timeout, cancel and exit), with
   a scrubbed environment (home and temp inside the job folder), `--factory-startup --disable-autoexec
   --offline-mode`, in a private (0700) job folder removed afterwards. Scene text and file names reach the tool only
-  inside `data.json`, never on the command line or in the script. It is not a container: Blender can still read
-  files the user can read and could reach the network if its own offline mode were bypassed.
+  inside `data.json`, never on the command line or in the script. Blender's user folders (`BLENDER_USER_*`) point at
+  an empty read-only folder inside the job, and Python runs with `PYTHONSAFEPATH=1`; cleanup still removes it all.
+  A tool path must be a regular executable file. Timeouts must be whole, positive and at most an hour, and one
+  deadline covers the whole export (Blender, readback and validator together). Files a job writes (`stats.json`, the
+  package, the readback) are read through one helper: no links, a regular file, size checked on the open handle
+  against fixed limits. Script errors are reported with the job folder shown as `<job>`, one line of at most 300
+  characters. The readback query is built from known keys only, bounded, and checked before it is written.
+  It is not a container: Blender can still read files the user can read and could reach the network if its own
+  offline mode were bypassed.
 - Every export reopens its own package and compares it with the bake: every frame up to 240, or 240 spread frames in a
   longer show, for root position, rotation and visibility scale and every exported joint's world position and turn
   from its bind pose, however small the joint's scale; the drawn shape at the first, middle and last frame,
@@ -181,6 +207,18 @@ Code is the source (`packages/scene/src`); this note holds the rules that code m
   up to the card's duration. A sound is listed in the beats its own times overlap. `cardJson` refuses (throws on) a
   sound that starts before 0 or at or after the show's end, ends before it starts, or ends after the show; sounds
   are never clipped. Export stays at 24 fps; events shorter than one frame are warned about by `check`.
+  Trigger image, model and sound file names must each be one plain name (letters, digits, `.`, `_`, `-`; no folders),
+  and a volume must be a finite number from 0 to 1; anything else is refused.
+
+## Running exports in a server
+
+`exportStage` is safe to call, not cheap. A server that offers it must:
+
+- run one export at a time, in a queue, never several Blenders at once;
+- call it in a separate process or worker: planning five figures for 30 s blocks its thread for about 2 s
+  (about 3.5 s for 60 s);
+- pass an `AbortSignal` and abort it on shutdown, so Blender's process group is killed and the job folder removed;
+- never take tool paths, timeouts, budgets or `keepDir` from a request. Those are the server's own settings.
 
 ## Tests
 
