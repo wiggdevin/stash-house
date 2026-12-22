@@ -100,12 +100,15 @@ export function planExport(input: Snapshot, assets: Readonly<Record<string, Uint
   const keys: Record<Id, string> = {};
   const ids = Object.keys(input.scene.members).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   let failure: PlanFailure | null = null;
-  const intake = new Map<string, boolean>();
-  /** Does reading the bytes again give the profile and motion the snapshot evaluates? Once per digest. */
-  const sameAsIntake = (digest: string, bytes: Uint8Array, prof: AssetProfile): boolean => {
+  const intake = new Map<string, boolean | string>();
+  /**
+   * Does reading the bytes again give the profile and motion the snapshot evaluates? Once per digest. A file the
+   * export's own limits refuse gives the reason instead (intake may have read it with larger limits).
+   */
+  const sameAsIntake = (digest: string, bytes: Uint8Array, prof: AssetProfile): boolean | string => {
     if (!intake.has(digest)) {
       const r = inspectGlb(bytes);
-      let same = false;
+      let same: boolean | string = r.ok ? false : r.errors[0]!;
       if (r.ok) {
         const p = checkProfile(digest, r.profile);
         const { up: _a, ...fromFile } = p.ok ? p.value : ({} as AssetProfile);
@@ -137,7 +140,9 @@ export function planExport(input: Snapshot, assets: Readonly<Record<string, Uint
     const prof = profileOf(input, id), bytes = Object.prototype.hasOwnProperty.call(assets, want) ? assets[want] : undefined;
     if (!prof || !bytes) return fail("missing-model", `The model for ${m.name} is missing, so the stage cannot be exported.`);
     if (prof.digest !== want || sha256(bytes) !== want) return fail("asset-mismatch", `The file given for ${m.name} is not the model the stage uses; export stopped.`);
-    if (!sameAsIntake(want, bytes, prof)) return fail("asset-mismatch", `The checked description of ${m.name} (its size, shape, skeleton or clips) does not match its file; check the model again before exporting.`);
+    const same = sameAsIntake(want, bytes, prof);
+    if (typeof same === "string") return fail("asset-mismatch", `The model for ${m.name} is over the limits the export reads models with (${same}); it may have been checked with larger limits. Reduce the model and check it again before exporting.`);
+    if (!same) return fail("asset-mismatch", `The checked description of ${m.name} (its size, shape, skeleton or clips) does not match its file; check the model again before exporting.`);
     const rw = rewriteForExport(bytes, key);
     if (!rw.ok) return fail("error", `The model for ${m.name} cannot be used: ${rw.errors[0]}`);
     const file = `${key}.glb`;

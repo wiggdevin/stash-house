@@ -10,6 +10,9 @@ import { build } from "./fixtures/build.ts";
 import { cleanScene } from "./fixtures/clean.ts";
 import { clipScene } from "./fixtures/clip.ts";
 import { planExport } from "../src/export/plan.ts";
+import { inspectGlb } from "../src/glb/index.ts";
+import { editGlbJson, makePropGlb } from "./fixtures/glb-writer.ts";
+import { proofAssets, proofScene } from "./fixtures/proof.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "stash-scene-unit-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -181,5 +184,21 @@ describe("clip moves need their motion at export (D)", () => {
   it("plans the same scene when the motion is supplied", () => {
     const { input, fig, cup } = clipScene(true);
     expect(planExport(input, { [fig.profile.digest]: fig.bytes, [cup.profile.digest]: cup.bytes }).ok).toBe(true);
+  });
+});
+
+describe("a model checked with larger intake limits (small item)", () => {
+  it("is refused at export with the limit it is over, not as a changed description", async () => {
+    // 5000 empty nodes: within an owner's raised node limit at intake, over the 4096 the export reads with.
+    const big = editGlbJson(makePropGlb([0.4, 0.4, 0.4], [0.2, 0.4, 0.9], false), (j) => {
+      j.nodes = [...(j.nodes as unknown[]), ...Array.from({ length: 5000 }, (_, i) => ({ name: `spare${i}` }))];
+    });
+    const intake = inspectGlb(big, { maxNodes: 10_000 });
+    if (!intake.ok) throw new Error(intake.errors.join("; "));
+    expect(inspectGlb(big).ok).toBe(false);
+    const assets = { ...proofAssets(), cake: { bytes: big, profile: intake.profile } };
+    const { input } = proofScene(assets);
+    const p = planExport(input, Object.fromEntries(Object.values(assets).map((a) => [a.profile.digest, a.bytes])));
+    expect(p).toMatchObject({ ok: false, reason: "asset-mismatch", message: expect.stringMatching(/The model for the cake is over the limits the export reads models with \(the GLB has 5001 nodes, over the 4096 limit\)/) });
   });
 });
