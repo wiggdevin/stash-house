@@ -1,0 +1,236 @@
+// Joint sizes, review round 1: the cases a review found wrong, each without Blender (the proofs beside this file run
+// them through Blender and OpenUSD). A pivot scaled 0.01 above the lamp's bulb; armatures in centimetres, turned, or
+// scaled 100; cubic size curves that swing between the stage's frames or only drift within the noise; a parent sized
+// to nothing at a shape frame; size clips that would crowd out a plain clip; the public rigid-pose paths; a tiny joint
+// turned at rest; and a profile checked before sizes played.
+import { describe, expect, it } from "vitest";
+import { inspectGlb, posedBounds } from "../src/glb/index.ts";
+import { expectedReadback, FLOOR_REACH_OF_HEIGHT, MIN_JOINT_SCALE, planExport, readbackQuery, verifyReadback, type ExportPlan } from "../src/export/index.ts";
+import { evaluate, EVAL_PROFILE, skeletonOf, timelineOf } from "../src/evaluate.ts";
+import * as api from "../src/index.ts";
+import { dist, minvert, mmul, mpoint, qaxis, type Mat4 } from "../src/math.ts";
+import { jointMatrices } from "../src/rig.ts";
+import type { Quat, Snapshot, Vec3 } from "../src/types.ts";
+import { build } from "./fixtures/build.ts";
+import { box, load, makeSkeletonGlb, stageOf, type SkClip, type SkJoint, type SkRest } from "./fixtures/animal.ts";
+import { LAMP, LAMP_BOXES, makeLampGlb, SPREAD, SQUASH } from "./fixtures/lamp.ts";
+
+const I: Quat = [0, 0, 0, 1];
+const failure = (r: ReturnType<typeof planExport>) => (r.ok ? "" : r.message);
+const okPlan = (r: ReturnType<typeof planExport>): ExportPlan => { if (!r.ok) throw new Error(r.message); return r.plan; };
+const staged = (bytes: Uint8Array, clip: string, durationS = 2) => stageOf({ a: { model: load(bytes), clip, heightM: 0.2 } }, durationS);
+
+/** Card to Blender axes, as the plan writes its matrices (a turn: distances are the same either side). */
+const C: Mat4 = [1, 0, 0, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1];
+const C_INV = minvert(C)!;
+const fromRows = (r: readonly number[]): Mat4 => Array.from({ length: 16 }, (_, k) => r[(k % 4) * 4 + (k >> 2)]!) as Mat4;
+/** Inverse of an affine matrix with tiny scales. */
+const invAffine = (m: readonly number[]): Mat4 => {
+  const l = [0, 4, 8].map((i) => Math.hypot(m[i]!, m[i + 1]!, m[i + 2]!));
+  const inv = minvert(m.map((x, i) => (i < 12 ? x / l[i >> 2]! : x)))!;
+  return inv.map((x, i) => (i % 4 < 3 ? x / l[i % 4]! : x)) as Mat4;
+};
+const corners = (b: { min: Vec3; max: Vec3 }): Vec3[] => [0, 1, 2, 3, 4, 5, 6, 7].map((k) => [k & 1 ? b.max[0] : b.min[0], k & 2 ? b.max[1] : b.min[1], k & 4 ? b.max[2] : b.min[2]]);
+
+/**
+ * Brute force, from the plan's own numbers: the furthest any corner of the lamp's boxes is drawn, at any frame, from
+ * where the stage draws it, with every joint as the plan keeps it (its `kept` matrices) against the evaluator's true
+ * matrices. Bind matrices are each joint's rest inverted (the fixtures' `exactBind`).
+ */
+function keptMove(input: Snapshot, plan: ExportPlan, boxes = LAMP_BOXES): number {
+  const m = plan.data.members[0]!;
+  if (m.kind !== "model" || !m.joints?.kept) throw new Error("the member was not planned with sizes");
+  const rig = skeletonOf(input, m.id)!, b = plan.baked.members[m.id]!;
+  const bind = jointMatrices(rig.joints).map(invAffine);
+  const ix = new Map(rig.joints.map((j, k) => [j.name, k]));
+  let most = 0;
+  b.jointLocal!.forEach((locals, f) => {
+    const truth = jointMatrices(rig.joints, locals);
+    for (const bx of boxes) {
+      const j = ix.get(bx.joint)!, kept = mmul(C_INV, mmul(fromRows(m.joints!.kept![f]![j]!), C));
+      for (const v of corners(bx)) most = Math.max(most, dist(mpoint(mmul(kept, bind[j]!), v), mpoint(mmul(truth[j]!, bind[j]!), v)));
+    }
+  });
+  return most;
+}
+
+describe("review 1: a scaled node between joints, and the floor", () => {
+  // A pivot scaled 0.01 right above the bulb, its bind undoing that (100), so the bulb is drawn at full size.
+  const PIVOTED: SkJoint[] = LAMP.map((j) => (j.name === "bulb" ? { ...j, via: { name: "pivot", pos: [0, 0.7, 0] } } : j));
+  const pivoted: SkRest = { viaScale: { pivot: [0.01, 0.01, 0.01] }, exactBind: true };
+  const BLINK: SkClip = { name: "blink", channels: [{ node: "bulb", path: "scale", times: [0, 0.5, 1], values: [1, 1, 1, 0, 0, 0, 1, 1, 1] }] };
+
+  it("1. keeps a bulb that vanishes under a pivot scaled 0.01 at the floor on its own size, not 5% of it", () => {
+    const s = staged(makeLampGlb([BLINK], pivoted, PIVOTED), "blink");
+    const plan = okPlan(planExport(s.input, s.bytes));
+    // Brute force from the plan's kept matrices: the bulb is a speck where it vanishes (the floor on the bone Blender
+    // keys, its own size), within what the floor may move; kept at the floor on its folded size it was 5% of its height.
+    expect(keptMove(s.input, plan)).toBeLessThanOrEqual(FLOOR_REACH_OF_HEIGHT * 0.9);
+    const m = plan.data.members[0]!;
+    if (m.kind !== "model" || !m.joints?.kept) throw new Error("not planned with sizes");
+    // The bulb's own size at its smallest, out of the kept matrices: the stalk's inverse times the bulb, the pivot's 0.01 taken out.
+    const own = Math.min(...m.joints.kept.map((f) => {
+      const at = (j: number) => mmul(C_INV, mmul(fromRows(f[j]!), C));
+      return Math.hypot(...mmul(invAffine(at(1)), at(2)).slice(0, 3)) / 0.01;
+    }));
+    expect(own).toBeCloseTo(MIN_JOINT_SCALE, 9);
+  });
+
+  it("1. sibling: a root joint under an armature scaled 0.01 that shrinks to 2% is kept where the stage has it", () => {
+    const DWINDLE: SkClip = { name: "dwindle", channels: [{ node: "base", path: "scale", times: [0, 0.5, 1], values: [1, 1, 1, 0.02, 0.02, 0.02, 1, 1, 1] }] };
+    const s = staged(makeLampGlb([DWINDLE], { armature: { scale: 0.01 }, exactBind: true }), "dwindle");
+    const plan = okPlan(planExport(s.input, s.bytes));
+    expect(keptMove(s.input, plan)).toBeLessThanOrEqual(FLOOR_REACH_OF_HEIGHT * 0.9);
+  });
+
+  it("1. a bulb under the pivot that only halves plays and is kept exactly", () => {
+    const HALVE: SkClip = { name: "halve", channels: [{ node: "bulb", path: "scale", times: [0, 0.5, 1], values: [1, 1, 1, 0.5, 0.5, 0.5, 1, 1, 1] }] };
+    const s = staged(makeLampGlb([HALVE], pivoted, PIVOTED), "halve");
+    const plan = okPlan(planExport(s.input, s.bytes));
+    expect(keptMove(s.input, plan)).toBeLessThan(1e-6);
+  });
+});
+
+describe("review 1: cubic size curves are judged on their exact turning points", () => {
+  const TURN: SkClip["channels"][number] = { node: "side", path: "rotation", times: [0, 1], values: [...I, ...qaxis([0, 0, 1], Math.PI / 4)] };
+  const cubic = (times: number[], keys: { in: Vec3; v: Vec3; out: Vec3 }[]): SkClip["channels"][number] =>
+    ({ node: "bulb", path: "scale", interpolation: "CUBICSPLINE", times, values: keys.flatMap((k) => [...k.in, ...k.v, ...k.out]) });
+  const inspect = (clip: SkClip) => { const r = inspectGlb(makeLampGlb([clip])); if (!r.ok) throw new Error(r.errors.join("; ")); return r; };
+  const reason = (clip: SkClip) => inspect(clip).profile.refusedClips?.find((x) => x.id === clip.name)?.reason ?? "";
+
+  it("2a. refuses a dip below zero that falls between two frames (every sample would read 1)", () => {
+    const dip: SkClip = { name: "dip", channels: [TURN, cubic([0.5, 0.53125], [{ in: [0, 0, 0], v: [1, 1, 1], out: [-160, 0, 0] }, { in: [160, 0, 0], v: [1, 1, 1], out: [0, 0, 0] }])] };
+    expect(reason(dip)).toMatch(/negative size \(mirrors it\)/);
+  });
+
+  it("2a. refuses a swell that falls between two frames, which the stage would never show", () => {
+    const swell: SkClip = { name: "swell", channels: [TURN, cubic([0.5, 0.53125], [{ in: [0, 0, 0], v: [1, 1, 1], out: [160, 0, 0] }, { in: [-160, 0, 0], v: [1, 1, 1], out: [0, 0, 0] }])] };
+    expect(reason(swell)).toMatch(/between the stage's frames/);
+  });
+
+  it("2b. a size channel that only drifts within the noise does not lengthen the clip", () => {
+    const LOOP: SkClip["channels"][number] = { node: "side", path: "rotation", times: [0, 0.5, 1], values: [...I, ...qaxis([0, 0, 1], Math.PI / 4), ...I] };
+    const drift: SkClip = { name: "drift", channels: [LOOP, cubic([0, 2], [{ in: [0, 0, 0], v: [1, 1, 1], out: [0.00025, 0.00025, 0.00025] }, { in: [0.00025, 0.00025, 0.00025], v: [1, 1, 1], out: [0, 0, 0] }])] };
+    const r = inspect(drift);
+    const c = r.motion.clips.find((x) => x.id === "drift")!;
+    expect(c.durationS).toBe(1);
+    expect(c.joints.filter((j) => j.scale)).toEqual([]);
+    // Played for 2 s, the arm is turning at 1.25 s (the clip loops), not standing still at its last key.
+    const s = stageOf({ a: { model: load(makeLampGlb([drift])), clip: "drift", heightM: 0.2 } }, 2);
+    const t0 = timelineOf(s.input).beats[0]!.startS, side = skeletonOf(s.input, "a")!.joints.findIndex((j) => j.name === "side");
+    const turn = (sec: number) => evaluate(s.input, t0 + sec).members.a!.jointLocal![side]!.rotation;
+    expect(Math.abs(turn(1.25)[2])).toBeGreaterThan(0.1);
+  });
+
+  it("plays smooth cubic sizes: an eased trough off the frame grid, and a grow from nothing", () => {
+    const ease: SkClip = { name: "ease", channels: [TURN, cubic([0, 0.51, 1], [
+      { in: [0, 0, 0], v: [1, 1, 1], out: [0, 0, 0] }, { in: [0, 0, 0], v: [0.5, 0.5, 0.5], out: [0, 0, 0] }, { in: [0, 0, 0], v: [1, 1, 1], out: [0, 0, 0] }])] };
+    const grow: SkClip = { name: "cgrow", channels: [cubic([0, 1], [{ in: [0, 0, 0], v: [0, 0, 0], out: [0, 0, 0] }, { in: [0, 0, 0], v: [1, 1, 1], out: [0, 0, 0] }])] };
+    const r = inspectGlb(makeLampGlb([ease, grow]));
+    if (!r.ok) throw new Error(r.errors.join("; "));
+    expect(r.profile.clipIds).toEqual(["ease", "cgrow"]);
+  });
+});
+
+describe("review 1: read-back and the shapes it expects", () => {
+  it("3. catches a frozen axis 44% small on a joint whose other axes are 600 times larger", () => {
+    const PUFF: SkClip = { name: "puff", channels: [{ node: "bulb", path: "scale", times: [0, 0.5, 1], values: [1, 0.0005, 1, 1, 0.0015, 1, 1, 0.0005, 1] }] };
+    const s = staged(makeLampGlb([PUFF]), "puff", 1);
+    const plan = okPlan(planExport(s.input, s.bytes)), q = readbackQuery(plan);
+    const good = expectedReadback(s.input, plan, q);
+    expect(verifyReadback(s.input, plan, q, good)).toEqual([]);
+    const bad = structuredClone(good), key = plan.keys.a!, bulb = plan.data.members[0]!.kind === "model" ? plan.data.members[0]!.joints!.names[2]! : "";
+    const fr = bad.members[key]!.frames;
+    for (let f = 5; f <= 19; f++) fr[String(f)]!.joints[bulb] = [...fr["4"]!.joints[bulb]!];
+    expect(verifyReadback(s.input, plan, q, bad).join(" | ")).toMatch(/a joint of a is \d+(\.\d+)?% off its own size/);
+  });
+
+  it("5. works out the shape of a lamp whose stalk is sized to nothing at a shape frame, and of a lone box that vanishes", () => {
+    const NAUGHT: SkClip = { name: "naught", channels: [{ node: "stalk", path: "scale", times: [0, 0.5, 1], values: [1, 1, 1, 0, 0, 0, 1, 1, 1] }] };
+    const s = staged(makeLampGlb([NAUGHT]), "naught", 1);
+    const plan = okPlan(planExport(s.input, s.bytes)), q = readbackQuery(plan);
+    expect(q.shapeFrames).toContain(12);
+    expect(verifyReadback(s.input, plan, q, expectedReadback(s.input, plan, q))).toEqual([]);
+    const SOLO: SkClip = { name: "solo", channels: [{ node: "solo", path: "scale", times: [0, 0.5, 1], values: [1, 1, 1, 0, 0, 0, 1, 1, 1] }] };
+    const one = makeSkeletonGlb([{ name: "solo", parent: null, pos: [0, 0, 0] }], [box("solo", [-0.05, -0.2, -0.05], [0.05, 0.2, 0.05])], [SOLO], [0.6, 0.6, 0.6]);
+    const t = staged(one, "solo", 1);
+    const p2 = okPlan(planExport(t.input, t.bytes)), q2 = readbackQuery(p2);
+    expect(verifyReadback(t.input, p2, q2, expectedReadback(t.input, p2, q2))).toEqual([]);
+    // The lone box at size zero (its joint at its middle, so the speck the floor leaves is within reach): a shape at its
+    // joint, not a refusal.
+    expect(posedBounds(one, [[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]], MIN_JOINT_SCALE, {}, undefined, [[MIN_JOINT_SCALE, 0, 0, 0, 0, MIN_JOINT_SCALE, 0, 0, 0, 0, MIN_JOINT_SCALE, 0, 0, 0, 0, 1]])).not.toBeNull();
+  });
+
+  it("4. expects the same move from a lamp whose armature is in centimetres, or scaled 100, as from the plain lamp", () => {
+    const lin = (rest: SkRest) => {
+      const s = staged(makeLampGlb([SQUASH], rest), "squash", 1);
+      const plan = okPlan(planExport(s.input, s.bytes)), q = readbackQuery(plan);
+      const rb = expectedReadback(s.input, plan, q), key = plan.keys.a!;
+      expect(verifyReadback(s.input, plan, q, rb)).toEqual([]);
+      return Object.values(rb.members[key]!.frames).map((f) => Object.values(f.joints).map((j) => j.slice(7)));
+    };
+    const plain = lin({}), cm = lin({ armature: { scale: 0.01 }, exactBind: true }), big = lin({ armature: { scale: 100 }, exactBind: true });
+    const off = (a: number[][][], b: number[][][]) => Math.max(...a.flatMap((f, i) => f.flatMap((j, k) => j.map((x, c) => Math.abs(x - b[i]![k]![c]!)))));
+    expect(off(cm, plain)).toBeLessThan(1e-6);
+    expect(off(big, plain)).toBeLessThan(1e-6);
+  });
+});
+
+describe("review 1: what is kept, in what order, and through which public paths", () => {
+  it("6. admits a plain clip before size clips that would use up the sample budget, keeping the file's order", () => {
+    const N = 100;
+    const chain: SkJoint[] = Array.from({ length: N }, (_, k) => ({ name: `j${k}`, parent: k ? `j${k - 1}` : null, pos: [0, k * 0.01, 0] as Vec3 }));
+    const boxes = chain.map((j) => box(j.name, [-0.02, j.pos[1], -0.02], [0.02, j.pos[1] + 0.01, 0.02]));
+    const size = (n: number): SkClip => ({ name: `size${n}`, channels: chain.map((j) => ({ node: j.name, path: "scale" as const, times: [0, 7.5, 15], values: [1, 1, 1, 1 + 0.05 * n, 1, 1, 1, 1, 1] })) });
+    const turn: SkClip = { name: "turn", channels: chain.map((j) => ({ node: j.name, path: "rotation" as const, times: [0, 1.5, 3], values: [...I, ...qaxis([0, 0, 1], 0.05), ...I] })) };
+    const r = inspectGlb(makeSkeletonGlb(chain, boxes, [size(1), size(2), size(3), size(4), turn], [0.5, 0.5, 0.5]));
+    if (!r.ok) throw new Error(r.errors.join("; "));
+    expect(r.profile.clipIds).toContain("turn");
+    // Kept in the file's order; the size clip that no longer fits is the one left out.
+    expect(r.profile.clipIds).toEqual(["size1", "size2", "size3", "turn"]);
+    expect(r.profile.refusedClips?.find((x) => x.id === "size4")?.reason).toMatch(/too long/);
+    expect(r.report.clips.map((c) => c.id)).toEqual(["size1", "size2", "size3", "size4", "turn"]);
+  });
+
+  it("7. exports jointMatrices, and the rigid-only paths refuse a sized pose", () => {
+    const s = staged(makeLampGlb([SQUASH]), "squash", 1);
+    const rig = skeletonOf(s.input, "a")!, t0 = timelineOf(s.input).beats[0]!.startS;
+    const locals = evaluate(s.input, t0 + 0.5).members.a!.jointLocal!;
+    const bulb = rig.joints.findIndex((j) => j.name === "bulb");
+    const fn = (api as Record<string, unknown>).jointMatrices as typeof jointMatrices | undefined;
+    expect(typeof fn).toBe("function");
+    expect(fn!(rig.joints, locals)[bulb]![13]).toBeCloseTo(0.45, 6);
+    expect(() => api.globals(rig.joints, locals)).toThrow(/size/);
+    expect(() => api.jointGlobals(rig, locals)).toThrow(/size/);
+  });
+
+  it("8. keeps the axes of a tiny joint turned at rest in the plan's rest matrices", () => {
+    const tilt = qaxis([0, 0, 1], Math.PI / 6);
+    const s = staged(makeLampGlb([SPREAD], { rest: { bulb: { rotation: tilt, scale: [1e-9, 1e-9, 1e-9] } } }), "spread", 1);
+    const plan = okPlan(planExport(s.input, s.bytes)), m = plan.data.members[0]!;
+    if (m.kind !== "model" || !m.joints?.rest) throw new Error("no rest matrices");
+    const rest = mmul(C_INV, mmul(fromRows(m.joints.rest[2]!), C));
+    const x: Vec3 = [rest[0]!, rest[1]!, rest[2]!], l = Math.hypot(...x);
+    expect(l).toBeCloseTo(1e-9, 15);
+    expect(x[0] / l).toBeCloseTo(Math.cos(Math.PI / 6), 6);
+    expect(x[1] / l).toBeCloseTo(Math.sin(Math.PI / 6), 6);
+  });
+
+  it("9. a profile checked before sizes played is visibly old: a new revision, and its export asks to check the model again", () => {
+    expect(EVAL_PROFILE).toBe("stash-stage-eval-7");
+    const s = staged(makeLampGlb([SQUASH]), "squash", 1);
+    const digest = Object.keys(s.assets)[0]!, prof = s.assets[digest]!;
+    // As intake wrote it before: the size clip refused, no clips to play.
+    const { skeleton: _played, ...rig } = prof.rig as typeof prof.rig & { skeleton?: unknown };
+    const old = { ...prof, rig, clipIds: [], refusedClips: [{ id: "squash", reason: "it changes the size of a joint, which the stage cannot play yet" }] };
+    const member = s.scene.members.a!;
+    const scene = { ...s.scene, beats: { "shot-run": { ...s.scene.beats["shot-run"]!, tracks: { a: {} } } }, members: { a: member } };
+    const input = build({ scene, shots: s.shots, assets: { [digest]: old }, motion: {} });
+    const r = planExport(input, s.bytes);
+    expect(r.ok).toBe(false);
+    if (!r.ok) {
+      expect(r.reason).toBe("asset-mismatch");
+      expect(r.message).toMatch(/check the model again/);
+    }
+  });
+});

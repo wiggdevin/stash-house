@@ -42,9 +42,9 @@ const toB = (v: Vec3): Vec3 => [v[0], -v[2], v[1]];
 const quatToB = (q: Quat): [number, number, number, number] => [q[3], q[0], -q[2], q[1]];
 const conj = (m: readonly number[]): number[] => mmul(C, mmul(m, C_INV));
 /** Column-major to row-major (mathutils.Matrix takes rows), rounded to keep the file small. */
-const rows = (m: readonly number[]): number[] => {
+const rows = (m: readonly number[], exact = false): number[] => {
   const r: number[] = [];
-  for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) r.push(round(m[j * 4 + i]!));
+  for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) r.push(exact ? m[j * 4 + i]! || 0 : round(m[j * 4 + i]!));
   return r;
 };
 const round = (x: number): number => Math.round(x * 1e9) / 1e9 || 0;
@@ -91,6 +91,12 @@ export type ExportPlan = {
    * shrunk joints of the animated armature only). The readback floors exactly these.
    */
   floored: Record<string, number[]>;
+  /**
+   * For each member whose joints change size, by export key: each rig joint's fold (the floor on a joint's size is
+   * MIN_JOINT_SCALE times it, see SizeFloor) and the rig's armature in model space at rest (Blender's armature object,
+   * which the bones' rest is measured in). The readback expects exactly these.
+   */
+  sized?: Record<string, { folds: number[]; enclosing: number[] }>;
   baked: Baked;
 };
 
@@ -145,6 +151,7 @@ export function planExport(input: Snapshot, assets: Readonly<Record<string, Uint
   const omitted: ExportPlan["omitted"] = [];
   const keys: Record<Id, string> = {};
   const floored: Record<string, number[]> = {};
+  const sizedKeys: NonNullable<ExportPlan["sized"]> = {};
   const ids = Object.keys(input.scene.members).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   let failure: PlanFailure | null = null;
   // Work per file, done once however many members share it: the hash, the inspection (with its renamer) and the floor.
@@ -274,11 +281,13 @@ export function planExport(input: Snapshot, assets: Readonly<Record<string, Uint
         // Sizes: each joint's whole matrix, kept no smaller than the floor where the exporter floors it.
         if (rig.joints.some((j) => !(j.scale > 0))) return fail("error", `${m.name} changes the size of its joints, and one of them has no size at rest, which an AR file cannot carry. Give every joint a size in the model and check it again before exporting.`);
         const flooredNames = new Set(small!.armature.map((n) => rw.glb.nodeNames[n]!));
-        const floor = { min: MIN_JOINT_SCALE, joints: new Set(rw.glb.jointNodes.flatMap((n, j) => (flooredNames.has(n) ? [j] : []))) };
+        const floor = { min: MIN_JOINT_SCALE, joints: new Set(rw.glb.jointNodes.flatMap((n, j) => (flooredNames.has(n) ? [j] : []))), fold: small!.folds };
+        sizedKeys[key] = { folds: [...small!.folds], enclosing: [...small!.enclosing] };
         out.joints = {
           minScale, names: rw.glb.jointNodes, restHeads,
           kept: b.jointLocal.map((locals) => jointMatrices(rig.joints, locals, undefined, floor).map((k) => rows(conj(k)))),
-          rest: jointMatrices(rig.joints).map((r) => rows(conj(r))),
+          // At full precision: a joint at a tiny rest scale keeps its axes only in digits rounding would drop.
+          rest: jointMatrices(rig.joints).map((r) => rows(conj(r), true)),
           tolerance: 1e-4 * prof.nativeHeight,
         };
       } else {
@@ -298,5 +307,5 @@ export function planExport(input: Snapshot, assets: Readonly<Record<string, Uint
   // UTF-8 is at most three bytes per UTF-16 unit, so most data files are measured without encoding them.
   const dataBytes = dataJson.length * 3 <= maxDataBytes ? dataJson.length : new TextEncoder().encode(dataJson).length;
   if (dataBytes > maxDataBytes) return { ok: false, reason: "error", message: `The stage's motion takes ${Math.ceil(dataBytes / 1048576)} MB, more than the ${Math.floor(maxDataBytes / 1048576)} MB an AR file's data can hold. Shorten the show, or use fewer figures or figures with fewer joints.` };
-  return { ok: true, plan: { data, dataJson, files, omitted, keys, floored, baked } };
+  return { ok: true, plan: { data, dataJson, files, omitted, keys, floored, ...(Object.keys(sizedKeys).length ? { sized: sizedKeys } : {}), baked } };
 }

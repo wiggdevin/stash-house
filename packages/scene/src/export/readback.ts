@@ -5,7 +5,7 @@ import { z } from "zod";
 import { profileOf, skeletonOf, jointGlobals } from "../evaluate.ts";
 import { jointMatrices } from "../rig.ts";
 import { posedBounds } from "../glb/index.ts";
-import { add, dist, mfromTRS, mmul, poseApply, qangle, qaxis, qconj, qmul, scale, type Mat4 } from "../math.ts";
+import { add, dist, M_IDENTITY, mdecompose, mfromTRS, minvert, mmul, poseApply, qangle, qaxis, qconj, qmul, scale, type Mat4 } from "../math.ts";
 import type { Quat, Snapshot, Vec3 } from "../types.ts";
 import { HIDDEN_SCALE, MIN_JOINT_SCALE, type ExportPlan } from "./plan.ts";
 import { LIMITS } from "../schema.ts";
@@ -96,16 +96,43 @@ type Expected = {
   shapes: (Box | null)[];
   /** Size the shapes are compared against: rest height for models, letter height for text. */
   heightM: number;
-  /** Joints of a member that changes their size: `lin` is their whole move from rest (3x3, rows), not their turn. */
-  frames: { pos: Vec3; rot: Quat; shown: boolean; joints: Record<string, { pos: Vec3; turn: Quat; lin?: number[] }> }[];
+  /**
+   * Joints of a member that changes their size: `lin` is their whole move from rest (3x3, rows), not their turn, and
+   * `own` the joint's own size along each of its axes (in its parent joint's frame, the nodes between folded in).
+   * `turn` on the frame is the member's placement turn the moves are given in.
+   */
+  frames: { pos: Vec3; rot: Quat; place: Quat; shown: boolean; joints: Record<string, { pos: Vec3; turn: Quat; lin?: number[]; own?: Vec3 }> }[];
+  /** For a member that changes joint sizes: each joint's parent and its bone at rest, to work a joint's own size out of the read-back moves. */
+  sizedRig: { names: readonly string[]; parent: (number | null)[]; bone: Mat4[]; folds?: readonly number[] } | null;
 };
 
-/** Sizes kept where the exporter keeps them: the plan's floored joints of this member, no smaller than the floor. */
-function keptFloor(plan: ExportPlan, key: string, names: readonly string[]): { min: number; joints: Set<number> } {
+/** Sizes kept where the exporter keeps them: the plan's floored joints of this member, no smaller than the floor on their own size. */
+function keptFloor(plan: ExportPlan, key: string, names: readonly string[]): { min: number; joints: Set<number>; fold?: number[] } {
   const m = plan.data.members.find((x) => x.key === key);
   const floored = new Set(m && m.kind === "model" && m.joints ? Object.keys(m.joints.minScale) : []);
-  return { min: MIN_JOINT_SCALE, joints: new Set(names.flatMap((n, j) => (floored.has(n) ? [j] : []))) };
+  return { min: MIN_JOINT_SCALE, joints: new Set(names.flatMap((n, j) => (floored.has(n) ? [j] : []))), fold: plan.sized?.[key]?.folds };
 }
+/** An affine matrix inverted, its columns' scales divided out first so a tiny scale is no failure; null when it has none. */
+function affineInv(m: readonly number[]): Mat4 | null {
+  const l = [0, 4, 8].map((i) => Math.hypot(m[i]!, m[i + 1]!, m[i + 2]!));
+  if (!l.every((x) => x > 0 && Number.isFinite(x))) return null;
+  const inv = minvert(m.map((x, i) => (i < 12 ? x / l[i >> 2]! : x)));
+  return inv && inv.map((x, i) => (i % 4 < 3 ? x / l[i % 4]! : x));
+}
+/** The linear part of an affine matrix (its place dropped). */
+const linear = (m: readonly number[]): Mat4 => [m[0]!, m[1]!, m[2]!, 0, m[4]!, m[5]!, m[6]!, 0, m[8]!, m[9]!, m[10]!, 0, 0, 0, 0, 1];
+/**
+ * Each joint's bone at rest as the package measures moves from it: Blender's armature object (the rig's enclosing
+ * node, `enclosing`) times the bone's rest in it, which the importer keeps unscaled (the joint's rest turn and place).
+ */
+function boneRest(enclosing: readonly number[], rest: Mat4): Mat4 {
+  const inside = mmul(affineInv(enclosing) ?? [...M_IDENTITY], rest), d = mdecompose(inside);
+  return mmul(enclosing, mfromTRS(d.t, d.q, [1, 1, 1]));
+}
+/** A 3x3 given as rows, as a matrix. */
+const fromRows3 = (r: readonly number[]): Mat4 => [r[0]!, r[3]!, r[6]!, 0, r[1]!, r[4]!, r[7]!, 0, r[2]!, r[5]!, r[8]!, 0, 0, 0, 0, 1];
+/** Lengths of the three columns of an affine matrix: its sizes along its own axes. */
+const columns = (m: readonly number[]): Vec3 => [0, 4, 8].map((i) => Math.hypot(m[i]!, m[i + 1]!, m[i + 2]!)) as unknown as Vec3;
 /** Rows of a 3x3: m's linear part turned into the frame of q (q m q^-1). */
 function turnedRows(q: Quat, m: Mat4): number[] {
   const r = mfromTRS([0, 0, 0], q), rt = mfromTRS([0, 0, 0], qconj(q)), t = mmul(r, mmul(m, rt));
@@ -122,6 +149,10 @@ function expected(input: Snapshot, plan: ExportPlan, q: ReadbackQuery): Expected
     const sized = animated && m.kind === "model" && !!m.joints?.kept;
     const floor = sized && m.kind === "model" ? keptFloor(plan, m.key, m.joints!.names) : undefined;
     const restG = rig ? jointGlobals(rig, rig.joints.map((j) => j.restLocal)) : [];
+    // The bone each sized joint's move is measured from, in model space: its rest inside the armature, with no scale.
+    const enclosing = plan.sized?.[m.key]?.enclosing ?? [...M_IDENTITY];
+    const bone = sized ? jointMatrices(rig!.joints).map((r) => boneRest(enclosing, r)) : [];
+    const boneInv = bone.map((x) => affineInv(linear(x)) ?? [...M_IDENTITY]);
     let shapes: Expected["shapes"] = q.shapeFrames.map(() => null);
     if (prof) {
       const rest = boxToRoot(prof.bounds, [0, 0, 0], b.scale);
@@ -147,9 +178,11 @@ function expected(input: Snapshot, plan: ExportPlan, q: ReadbackQuery): Expected
         const kept = jointMatrices(rig!.joints, b.jointLocal![k]!, undefined, floor);
         m.joints.names.forEach((n, j) => {
           if (!names.includes(n)) return;
-          // The joint's whole move from its rest turn at the member's current placement: W K R_rest^-1 W^-1.
-          const lin = turnedRows(world.rotation, mmul(kept[j]!, mfromTRS([0, 0, 0], qconj(restG[j]!.rot))));
-          joints[n] = { pos: poseApply(world, scale(poseApply(prof!.modelToMember, [kept[j]![12]!, kept[j]![13]!, kept[j]![14]!]), b.scale)), turn: [0, 0, 0, 1], lin };
+          // The joint's whole move from its bone's rest at the member's current placement: W K B^-1 W^-1, where B is
+          // the armature times the bone's unscaled rest in it (with no armature, the joint's rest turn).
+          const lin = turnedRows(world.rotation, mmul(linear(kept[j]!), boneInv[j]!));
+          const p = rig!.joints[j]!.parent, local = p === null ? linear(kept[j]!) : mmul(affineInv(linear(kept[p]!)) ?? [...M_IDENTITY], linear(kept[j]!));
+          joints[n] = { pos: poseApply(world, scale(poseApply(prof!.modelToMember, [kept[j]![12]!, kept[j]![13]!, kept[j]![14]!]), b.scale)), turn: [0, 0, 0, 1], lin, own: columns(local) };
         });
       } else if (animated && m.kind === "model" && m.joints) {
         const g = jointGlobals(rig!, b.jointLocal![k]!);
@@ -160,10 +193,11 @@ function expected(input: Snapshot, plan: ExportPlan, q: ReadbackQuery): Expected
           joints[n] = { pos: poseApply(world, scale(poseApply(prof!.modelToMember, g[j]!.pos), b.scale)), turn };
         });
       }
-      return { pos: world.positionM, rot: qmul(world.rotation, Z_UP_TO_Y_UP), shown: b.shown[k]!, joints };
+      return { pos: world.positionM, rot: qmul(world.rotation, Z_UP_TO_Y_UP), place: world.rotation, shown: b.shown[k]!, joints };
     });
     const restH = prof ? Math.max(prof.bounds.max[1] - prof.bounds.min[1], 0) * b.scale : 0;
-    return { key: m.key, id: m.id, kind: m.kind, text: m.kind === "text" ? m.text : null, triangles: prof?.triangles ?? null, rigged: !!rig, shapes, heightM: m.kind === "text" ? m.heightM : restH, frames };
+    const sizedRig = sized && m.kind === "model" ? { names: m.joints!.names, parent: rig!.joints.map((j) => j.parent), bone, folds: plan.sized?.[m.key]?.folds } : null;
+    return { key: m.key, id: m.id, kind: m.kind, text: m.kind === "text" ? m.text : null, triangles: prof?.triangles ?? null, rigged: !!rig, shapes, heightM: m.kind === "text" ? m.heightM : restH, frames, sizedRig };
   });
 }
 
@@ -191,6 +225,33 @@ export function expectedReadback(input: Snapshot, plan: ExportPlan, q: ReadbackQ
     meta: { upAxis: "Y", metersPerUnit: 1, timeCodesPerSecond: plan.data.fps, startTimeCode: 0, endTimeCode: plan.data.frames - 1, defaultPrim: "/root", revision: plan.data.revision, roots: plan.data.members.map((m) => m.key), meshesOutside: 0 },
     members,
   };
+}
+
+/**
+ * The worst any joint's own size, along any of its axes, is off in one read-back frame, relative to that size. The
+ * whole-move check compares against a joint's largest size, so a thin axis (a joint flattened to 1/1000 along one axis)
+ * could be wrong by half and pass it; this one cannot. A joint's model-space matrix is worked back from its read-back
+ * move (un-turned from the member's placement, times its bone at rest), and its own size is the column lengths of its
+ * parent's inverse times it. Sizes reach the package as half floats (about 1 part in 2048, down to 2^-24 of the
+ * joint's fold), well inside READBACK_TOLERANCE.sizeRatio.
+ */
+function ownSizeOff(rig: NonNullable<Expected["sizedRig"]>, f: Expected["frames"][number], got: Readback["members"][string]["frames"][string]["joints"]): number {
+  const K = rig.names.map((n, j) => {
+    const g = got[n];
+    if (!g || g.length !== 16) return null;
+    const q = f.place, r = mfromTRS([0, 0, 0], qconj(q)), rt = mfromTRS([0, 0, 0], q);
+    return mmul(mmul(r, mmul(fromRows3(g.slice(7)), rt)), rig.bone[j]!);
+  });
+  let worst = 0;
+  rig.names.forEach((n, j) => {
+    const want = f.joints[n]?.own, k = K[j], p = rig.parent[j]!;
+    if (!want || !k) return;
+    const up = p === null ? M_IDENTITY : K[p] ? affineInv(K[p]!) : null;
+    if (!up) return;
+    const have = columns(mmul(up, k)), tiny = 2 ** -24 * (rig.folds?.[j] ?? 1);
+    for (let c = 0; c < 3; c++) worst = Math.max(worst, Math.abs(have[c]! - want[c]!) / Math.max(want[c]!, tiny));
+  });
+  return worst;
 }
 
 const boxOff = (a: Box, b: Box): number => Math.max(...[0, 1, 2].flatMap((c) => [Math.abs(a.min[c]! - b.min[c]!), Math.abs(a.max[c]! - b.max[c]!)]));
@@ -249,7 +310,7 @@ export function verifyReadback(input: Snapshot, plan: ExportPlan, q: ReadbackQue
     if (unshaped) out.push(`the drawn shape of ${name(e.id)} could not be worked out from its model at ${unshaped} of the checked frames`);
     if (shapeless) out.push(`${name(e.id)} has no measurable geometry at ${shapeless} of the checked frames`);
     if (shapeOff > T.boundsOfHeight * Math.max(e.heightM, 1e-9)) out.push(`${name(e.id)} is ${(shapeOff * 1000).toFixed(2)} mm off its authored size, pose and placement in the package at frame ${shapeAt}`);
-    let rootErr = 0, rotErr = 0, jointErr = 0, turnErr = 0, sizeErr = 0, scaleBad = 0, missing = 0;
+    let rootErr = 0, rotErr = 0, jointErr = 0, turnErr = 0, sizeErr = 0, ownErr = 0, scaleBad = 0, missing = 0;
     e.frames.forEach((f, i) => {
       const s = got.frames[String(q.frames[i])];
       if (!s) { missing++; return; }
@@ -270,6 +331,7 @@ export function verifyReadback(input: Snapshot, plan: ExportPlan, q: ReadbackQue
         }
         turnErr = Math.max(turnErr, (qangle([j[3], j[4], j[5], j[6]], p.turn) * 180) / Math.PI);
       }
+      if (e.sizedRig) ownErr = Math.max(ownErr, ownSizeOff(e.sizedRig, f, s.joints));
     });
     if (missing) out.push(`${missing} frames or joints of ${name(e.id)} are missing from the readback`);
     if (scaleBad) out.push(`${name(e.id)} is shown or hidden at the wrong time on ${scaleBad} frames`);
@@ -278,6 +340,7 @@ export function verifyReadback(input: Snapshot, plan: ExportPlan, q: ReadbackQue
     if (jointErr > T.jointM) out.push(`a joint of ${name(e.id)} is ${(jointErr * 1000).toFixed(3)} mm from where the stage puts it`);
     if (turnErr > T.rotationDeg) out.push(`a joint of ${name(e.id)} is turned ${turnErr.toFixed(2)} degrees from how the stage turns it`);
     if (sizeErr > T.sizeRatio) out.push(`a joint of ${name(e.id)} is ${(sizeErr * 100).toFixed(2)}% off the size and turn the stage gives it`);
+    if (ownErr > T.sizeRatio) out.push(`a joint of ${name(e.id)} is ${(ownErr * 100).toFixed(2)}% off its own size`);
   }
   for (const key of Object.keys(members)) if (!planned.has(key)) out.push(`the readback has a member the plan does not: ${key}`);
   return out;

@@ -268,6 +268,30 @@ function sampleChannel(times: Float64Array, values: Float64Array, n: number, int
   }
   return rotation ? [...qn(out)] : out;
 }
+/**
+ * The turning points strictly inside one segment of a glTF cubic spline along one axis, f in (0, 1) with the curve's
+ * value there: the roots of its derivative, a quadratic. p0, p1: the keys' values; m0, m1: the first key's out tangent
+ * and the second's in tangent, each times the segment's length (as glTF scales them).
+ */
+export function cubicTurns(p0: number, m0: number, p1: number, m1: number): { f: number; v: number }[] {
+  const a = 2 * p0 + m0 - 2 * p1 + m1, b = -3 * p0 - 2 * m0 + 3 * p1 - m1, c = m0;
+  const at = (f: number) => ((a * f + b) * f + c) * f + p0;
+  // f'(t) = A t^2 + B t + C.
+  const A = 3 * a, B = 2 * b, C = c, roots: number[] = [];
+  if (Math.abs(A) <= 1e-12 * (Math.abs(B) + Math.abs(C))) { if (B !== 0) roots.push(-C / B); }
+  else {
+    const disc = B * B - 4 * A * C;
+    if (disc >= 0) {
+      // The stable form: no cancellation between -B and the root.
+      const q = -0.5 * (B + (B >= 0 ? 1 : -1) * Math.sqrt(disc));
+      roots.push(q / A);
+      if (q !== 0) roots.push(C / q);
+    }
+  }
+  return roots.filter((f) => f > 0 && f < 1).map((f) => ({ f, v: at(f) }));
+}
+/** Above this share of a joint's size, a cubic swing that falls between two of the stage's frames is refused, not lost. */
+export const LOST_SWING_OF_SIZE = 0.05;
 const qn = (a: readonly number[]): Quat => {
   const l = Math.hypot(a[0]!, a[1]!, a[2]!, a[3]!);
   return l > 1e-9 ? [a[0]! / l, a[1]! / l, a[2]! / l, a[3]! / l] : refuse("a clip has a rotation of zero length");
@@ -303,6 +327,13 @@ export type ScaleFloor = {
    * exporter keeps only these at the floor (an independent skeleton is another armature, left as the file has it).
    */
   armature: number[];
+  /**
+   * Per rig joint, the even scale of the nodes folded into its sizes (see `folds` in profile): a size kept no smaller
+   * than the floor on the bone Blender keys is kept no smaller than the floor times this in the rig's units.
+   */
+  folds: number[];
+  /** The rig's armature node in model space at rest (identity when it sits above the scene's roots): Blender's armature object. */
+  enclosing: Mat4;
 };
 /** Per rig joint, the most and the least it is ever scaled along any axis, rest included (absent: its rest scale). */
 export type JointSizes = readonly ({ most: number; least: number } | null)[];
@@ -322,7 +353,7 @@ type ProfileQuery = { pose?: readonly Mat4[]; minScale?: number; travel?: readon
  * scaled. Null when the file is refused.
  */
 export function scaleFloor(bytes: Uint8Array, min: number, travel: readonly number[], limits: Partial<GlbLimits> = {}, sizes?: JointSizes): ScaleFloor | null {
-  const out: ScaleFloor = { nodes: [], reach: 0, armature: [] };
+  const out: ScaleFloor = { nodes: [], reach: 0, armature: [], folds: [], enclosing: [...M_IDENTITY] };
   try {
     profile(bytes, limitsOf(limits), { minScale: min, travel, sizes, out });
     return out;
@@ -542,8 +573,18 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
   // The rig: the largest skin a mesh uses. Sizes a clip gives its joints, by node.
   const meshSkins = [...new Set(nodes.flatMap((n) => ((n as J).skin !== undefined && (n as J).mesh !== undefined ? [(n as J).skin as number] : [])))];
   const rigJoints = meshSkins.length ? skinData[meshSkins.reduce((a, b) => (skinData[b]!.joints.length > skinData[a]!.joints.length ? b : a))]!.joints : [];
+  // Each rig joint's fold: the even scale of the nodes between it and its parent joint (for a root, of everything
+  // above it), which the sizes a clip gives are multiplied by (see the clips below). Blender keys each bone's own size
+  // (a node between joints is a bone of its own, and so is the armature's transform), so the floor and the difference
+  // it makes are worked out on the joint's own size: the given sizes are divided by the fold first.
+  const rigSet = new Set(rigJoints);
+  const folds = rigJoints.map((n) => {
+    let f = 1;
+    for (let p = parent[n]; p !== null && p !== undefined && !rigSet.has(p); p = parent[p]) f *= stretch(local[p]!).most;
+    return f;
+  });
   const sizeOf = new Map<number, { most: number; least: number }>();
-  if (sizes) rigJoints.forEach((n, k) => { const z = sizes[k]; if (z) sizeOf.set(n, z); });
+  if (sizes) rigJoints.forEach((n, k) => { const z = sizes[k], f = folds[k]!; if (z && f > 0) sizeOf.set(n, { most: z.most / f, least: z.least / f }); });
   if (minScale > 0) {
     const jointSet = new Set(skinData.flatMap((s) => s.joints)), between = new Set<number>();
     for (const s of skinData) {
@@ -633,6 +674,8 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
     const first = [...rigIndex.keys()][0];
     const rigArma = first === undefined ? null : armaOf(first);
     out.armature = rigArma === null ? [] : out.nodes.filter((n) => boneSet.has(n) && armaOf(n) === rigArma);
+    out.folds = folds;
+    out.enclosing = rigArma === null || rigArma === -1 ? [...M_IDENTITY] : [...world[rigArma]!];
     // A joint a clip shrinks is full size most of the time, so "as the file has it plus as kept" would count its whole
     // length twice. For those the bound is on the difference instead (ta + tg * r): keeping a scale s at max(s, min)
     // moves a point r from the joint by at most min * r in the joint's parent's frame, which stretches it by at most G
@@ -814,6 +857,12 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
   // Bounds and calibration: bottom centre to the origin, facing +Z (glTF convention, noted).
   const min: [number, number, number] = [Infinity, Infinity, Infinity], max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
   for (const p of pts) for (let c = 0; c < 3; c++) { min[c] = Math.min(min[c]!, p[c]!); max[c] = Math.max(max[c]!, p[c]!); }
+  // A posed shape is all a pose query asks for: it is measured as drawn, before anything that needs the rest (a pose
+  // may size a part, or the whole figure, to nothing, and a parent posed at no size has no inverse).
+  if (pose && !out) {
+    const none = { digest: "", modelToMember: { positionM: [0, 0, 0] as Vec3, rotation: [0, 0, 0, 1] as Quat }, nativeHeight: max[1] - min[1], bounds: { min, max }, supportPoints: [], rig: { status: "none" as const }, clipIds: [], triangles };
+    return { profile: none, report: { bytes: bytes.length, triangles, vertices, joints: 0, textures, texturePixels: pixels, clips: [], notes }, motion: { digest: "", clips: [] } };
+  }
   const height = max[1] - min[1];
   if (!(height > 1e-6)) refuse("the model has no height");
   const T: Vec3 = [-(min[0] + max[0]) / 2, -min[1], -(min[2] + max[2]) / 2];
@@ -904,9 +953,10 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
   /**
    * Does a scale channel keep the joint's rest size, within 1e-4 of it (exporters write float noise on every bone),
    * everywhere it plays, not only at its keys? Between two cubic keys the curve leaves the line joining them by at most
-   * 4/27 of the key interval times the two tangents' sizes, so that is added to the keys' own distance from rest; any
-   * growth larger than the tolerance is refused, however small the joint. Read once per output, key times and rest size,
-   * however many joints share them.
+   * 4/27 of the key interval times the two tangents' sizes: when that and the keys' own distance from rest are within
+   * the tolerance, the segment is; otherwise the curve is measured at its exact turning points (cubicTurns). A channel
+   * that keeps the size is noise: it is not played and does not count towards the clip's length. Read once per output,
+   * key times and rest size, however many joints share them.
    */
   const sizeKept = new Map<string, boolean>();
   const keepsSize = (c: ChannelDef): boolean => {
@@ -923,13 +973,38 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
         const tol = 1e-4 * Math.abs(s[i]!);
         if (!(off(k, i) <= tol)) kept = false;
         else if (times && k + 1 < n) {
-          const dt = times[k + 1]! - times[k]!, out = Math.abs(vals[k * stride + 6 + i]!), into = Math.abs(vals[(k + 1) * stride + i]!);
-          if (!(Math.max(off(k, i), off(k + 1, i)) + (4 / 27) * Math.abs(dt) * (out + into) <= tol)) kept = false;
+          const dt = times[k + 1]! - times[k]!, out = vals[k * stride + 6 + i]!, into = vals[(k + 1) * stride + i]!;
+          if (Math.max(off(k, i), off(k + 1, i)) + (4 / 27) * Math.abs(dt) * (Math.abs(out) + Math.abs(into)) <= tol) continue;
+          const turns = cubicTurns(vals[k * stride + at + i]!, dt * out, vals[(k + 1) * stride + at + i]!, dt * into);
+          if (!turns.every((x) => Math.abs(x.v - s[i]!) <= tol)) kept = false;
         }
       }
     }
     sizeKept.set(id, kept);
     return kept;
+  };
+  /**
+   * Does a cubic size curve swing, between two of the stage's frames (`frames`, the clip's sample times), further than
+   * LOST_SWING_OF_SIZE of the joint's size (its rest or its largest key on that axis) from the line the stage draws
+   * through them? Measured at the curve's exact turning points. Such a swing is never shown, so the clip is refused
+   * rather than played without it.
+   */
+  const lostSwing = (c: ChannelDef, frames: readonly number[]): boolean => {
+    const ti = readOnce(c.sampler.input), vals = readOnce(c.sampler.output), n = Math.min(ti.length, Math.floor(vals.length / 9)), rest = mdecompose(local[c.node]!).s;
+    const ref = [0, 1, 2].map((i) => { let r = Math.abs(rest[i]!); for (let k = 0; k < n; k++) r = Math.max(r, Math.abs(vals[k * 9 + 3 + i]!)); return r; });
+    for (let k = 0; k + 1 < n; k++) for (let i = 0; i < 3; i++) {
+      const dt = ti[k + 1]! - ti[k]!;
+      for (const x of cubicTurns(vals[k * 9 + 3 + i]!, dt * vals[k * 9 + 6 + i]!, vals[(k + 1) * 9 + 3 + i]!, dt * vals[(k + 1) * 9 + i]!)) {
+        const t = ti[k]! + x.f * dt;
+        if (!(t > frames[0]! && t < frames[frames.length - 1]!)) continue;
+        let lo = 0, hi = frames.length - 1;
+        while (hi - lo > 1) { const m = (lo + hi) >> 1; if (frames[m]! <= t) lo = m; else hi = m; }
+        const a = sampleChannel(ti, vals, 3, "CUBICSPLINE", frames[lo]!, false)[i]!, b = sampleChannel(ti, vals, 3, "CUBICSPLINE", frames[hi]!, false)[i]!;
+        const span = frames[hi]! - frames[lo]!, line = span > 0 ? a + ((b - a) * (t - frames[lo]!)) / span : a;
+        if (Math.abs(x.v - line) > LOST_SWING_OF_SIZE * ref[i]!) return true;
+      }
+    }
+    return false;
   };
   const holdsRest = (c: ChannelDef): boolean => {
     const { vals, n, stride, at, same, flat } = keysOf(c);
@@ -966,11 +1041,19 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
     const { most, least } = stretch(m), det = m[0]! * (m[5]! * m[10]! - m[6]! * m[9]!) - m[4]! * (m[1]! * m[10]! - m[2]! * m[9]!) + m[8]! * (m[1]! * m[6]! - m[2]! * m[5]!);
     return det > 0 && most - least <= 1e-6 * most;
   };
-  for (const cd of clipDefs) {
+  // Clips that change no size are admitted first and size clips from the budget left, so size clips (sampled on every
+  // frame for every joint they touch) never crowd out a clip that plays without them; what is kept, refused and said
+  // stays in the file's order.
+  type Judged = { notes: string[]; refused: RefusedClip[]; clips: GlbReport["clips"]; sampled: ClipSamples[] };
+  const verdicts = new Map<ClipDef, Judged>();
+  const changesSize = (cd: ClipDef) => !!skeleton && !noClips && cd.channels.some((c) => jointOfNode.has(c.node) && c.path === "scale" && !keepsSize(c));
+  for (const cd of [...clipDefs.filter((x) => !changesSize(x)), ...clipDefs.filter(changesSize)]) {
+    const buf: Judged = { notes: [], refused: [], clips: [], sampled: [] };
+    verdicts.set(cd, buf);
     let usable = false, durationS = 0;
     if (noClips) {
-      refused.push({ id: cd.id, reason: noClips });
-      clips.push({ id: cd.id, keys: cd.keys, durationS: 0, usable: false });
+      buf.refused.push({ id: cd.id, reason: noClips });
+      buf.clips.push({ id: cd.id, keys: cd.keys, durationS: 0, usable: false });
       continue;
     }
     // A skeleton plays the scale channels that change a joint's size (keys that hold the rest size are harmless and
@@ -996,9 +1079,9 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
     // Morph (shape key) weights are not played yet. Playing the clip without them would show a different motion
     // than the file's, so the clip is left out and said so.
     if (cd.morph) {
-      notes.push(`clip "${cd.id}" changes the shape of a mesh (morph weights), which the stage cannot play yet, so the clip was left out`);
-      refused.push({ id: cd.id, reason: "it changes the shape of a mesh (morph weights), which the stage cannot play yet" });
-      clips.push({ id: cd.id, keys: cd.keys, durationS: 0, usable: false });
+      buf.notes.push(`clip "${cd.id}" changes the shape of a mesh (morph weights), which the stage cannot play yet, so the clip was left out`);
+      buf.refused.push({ id: cd.id, reason: "it changes the shape of a mesh (morph weights), which the stage cannot play yet" });
+      buf.clips.push({ id: cd.id, keys: cd.keys, durationS: 0, usable: false });
       continue;
     }
     // A size is played only as the file has it, on the joint's own axes: a negative size (a mirrored joint) is refused,
@@ -1007,25 +1090,33 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
     const mirrored = skeleton ? sizing.find((c) => {
       const { vals, n, stride, at } = keysOf(c);
       for (let k = 0; k < n; k++) for (let i = 0; i < 3; i++) if (!(vals[k * stride + at + i]! >= 0)) return true;
+      // Between cubic keys, at the curve's exact lowest points: a dip below zero between two frames is never sampled.
+      if (c.sampler.interp === "CUBICSPLINE") {
+        const ti = readOnce(c.sampler.input);
+        for (let k = 0; k + 1 < n && k + 1 < ti.length; k++) for (let i = 0; i < 3; i++) {
+          const dt = ti[k + 1]! - ti[k]!;
+          if (cubicTurns(vals[k * stride + at + i]!, dt * vals[k * stride + 6 + i]!, vals[(k + 1) * stride + at + i]!, dt * vals[(k + 1) * stride + i]!).some((x) => !(x.v >= 0))) return true;
+        }
+      }
       return false;
     }) : undefined;
     const skewed = skeleton && !mirrored ? sizing.find((c) => !evenly(foldedAbove(c.node))) : undefined;
     if (moved) {
       const nm = isObj(nodes[moved.node]) && typeof (nodes[moved.node] as J).name === "string" ? String((nodes[moved.node] as J).name).slice(0, 60) : `node ${moved.node}`;
-      notes.push(`clip "${cd.id}" moves "${nm}", which is not a joint of the figure; the stage cannot play that, so the clip was left out`);
-      refused.push({ id: cd.id, reason: `it moves "${nm}", which is not a joint of the skeleton` });
-      clips.push({ id: cd.id, keys: cd.keys, durationS: 0, usable: false });
+      buf.notes.push(`clip "${cd.id}" moves "${nm}", which is not a joint of the figure; the stage cannot play that, so the clip was left out`);
+      buf.refused.push({ id: cd.id, reason: `it moves "${nm}", which is not a joint of the skeleton` });
+      buf.clips.push({ id: cd.id, keys: cd.keys, durationS: 0, usable: false });
       continue;
     }
     if (mirrored || skewed) {
       const why = mirrored ? "gives a joint a negative size (mirrors it)" : "changes the size of a joint under a node that is stretched unevenly";
-      notes.push(`clip "${cd.id}" ${why}, which the stage cannot play truthfully, so the clip was left out`);
-      refused.push({ id: cd.id, reason: `it ${why}, which the stage cannot play truthfully` });
-      clips.push({ id: cd.id, keys: cd.keys, durationS: 0, usable: false });
+      buf.notes.push(`clip "${cd.id}" ${why}, which the stage cannot play truthfully, so the clip was left out`);
+      buf.refused.push({ id: cd.id, reason: `it ${why}, which the stage cannot play truthfully` });
+      buf.clips.push({ id: cd.id, keys: cd.keys, durationS: 0, usable: false });
       continue;
     }
-    if (ready && sizing.length) notes.push(`clip "${cd.id}" changes the size of a joint; a calibrated figure plays its clips without their size keys`);
-    const leftOut = (note: string, reason: string) => { notes.push(note); refused.push({ id: cd.id, reason }); };
+    if (ready && sizing.length) buf.notes.push(`clip "${cd.id}" changes the size of a joint; a calibrated figure plays its clips without their size keys`);
+    const leftOut = (note: string, reason: string) => { buf.notes.push(note); buf.refused.push({ id: cd.id, reason }); };
     if (cd.keys <= 1) leftOut(`clip "${cd.id}" has a single frame and cannot perform`, "it has a single frame, so it never changes the pose");
     else if (!chans.length) leftOut(`clip "${cd.id}" moves no joint of the figure`, "it moves no joint of the skeleton");
     else if (!(durationS > 1e-6)) leftOut(`clip "${cd.id}" has all its keys at one instant and cannot perform`, "all its keys fall at one instant, so it never changes the pose");
@@ -1038,6 +1129,8 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
         // the final key, which a STEP channel would then never reach.
         const times = Array.from({ length: frames }, (_, k) => (k === frames - 1 ? end : Math.min(start + k / CLIP_FPS, end)));
         let overshoot = false;
+        // A cubic size curve whose swing falls between the stage's frames (see lostSwing).
+        const lost = sizing.some((c) => chans.includes(c) && c.sampler.interp === "CUBICSPLINE" && lostSwing(c, times));
         const joints: ClipJoint[] = jointIdx.map((j) => {
           const n = skinJoints[j]!, rj = poseJoints![j]!;
           // Fold the non-joint nodes between this joint and its parent joint into the sample (as rest calibration did).
@@ -1098,15 +1191,20 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
         // A skeleton that is not a calibrated figure plays only clips that move: one that holds a single pose for its
         // whole length would leave it sliding stiffly, and a figure that is ready keeps its earlier rule.
         if (overshoot) leftOut(`clip "${cd.id}" gives a joint a negative size (mirrors it) between its keys, which the stage cannot play truthfully, so the clip was left out`, "it gives a joint a negative size (mirrors it), which the stage cannot play truthfully");
+        else if (lost) leftOut(`clip "${cd.id}" changes the size of a joint between the stage's frames by more than ${LOST_SWING_OF_SIZE * 100}%, a swing no frame would show, so the clip was left out`, `it changes the size of a joint between the stage's frames (a swing of more than ${LOST_SWING_OF_SIZE * 100}% that no frame shows), which the stage cannot play truthfully`);
         else if (judged?.still) leftOut(`clip "${cd.id}" holds one pose and never moves`, "it holds one pose for its whole length, so it never changes the pose");
         else {
           budget -= frames * jointIdx.length;
-          sampled.push({ id: cd.id, fps: CLIP_FPS, frames, durationS, loops, joints });
+          buf.sampled.push({ id: cd.id, fps: CLIP_FPS, frames, durationS, loops, joints });
           usable = true;
         }
       }
     }
-    clips.push({ id: cd.id, keys: cd.keys, durationS, usable });
+    buf.clips.push({ id: cd.id, keys: cd.keys, durationS, usable });
+  }
+  for (const cd of clipDefs) {
+    const v = verdicts.get(cd)!;
+    notes.push(...v.notes); refused.push(...v.refused); clips.push(...v.clips); sampled.push(...v.sampled);
   }
   // A skeleton is kept in the profile only when it has a clip to play: the profile then says plainly that it can.
   if (rig.status === "detected" && rig.skeleton && !sampled.length) {

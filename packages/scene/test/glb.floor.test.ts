@@ -42,6 +42,19 @@ function trial(seed: number, sized = false) {
     const k = n.s[0], least = r2() < 0.5 ? k * small() * r2() : k * (0.2 + 0.8 * r2());
     return { least, most: k * (1 + 2 * r2()) };
   });
+  // Sizes are the joint's own here; a clip's sizes reach scaleFloor folded, times the even scale of the nodes between
+  // the joint and its parent joint (intake refuses a size under a node that stretches unevenly, so those get none).
+  const fold = jn.map((n) => {
+    let f = 1;
+    for (let p = n.parent; p >= 0 && nodes[p]!.joint === null; p = nodes[p]!.parent) {
+      const b = nodes[p]!;
+      if (b.shear !== 0 || b.s[1] !== b.s[0] || b.s[2] !== b.s[0]) return null;
+      f *= b.s[0];
+    }
+    return f;
+  });
+  jn.forEach((_, j) => { if (fold[j] === null) sizes[j] = null; });
+  const folded = sizes.map((z, j) => (z ? { least: z.least * fold[j]!, most: z.most * fold[j]! } : null));
 
   const g = new GlbBuilder();
   const idx = nodes.map((n, i) => g.node({ name: `n${i}`, ...(n.matrix ? { matrix: localOf(n) } : { translation: n.t, rotation: n.q, scale: n.s }) }, n.parent < 0));
@@ -49,7 +62,7 @@ function trial(seed: number, sized = false) {
   const mesh = g.mesh({ primitives: [{ attributes: { POSITION: g.accessor(new Float32Array(pts.flat()), "VEC3"), JOINTS_0: g.accessor(new Uint8Array(ji.flatMap((a) => [...a, 0, 0])), "VEC4"), WEIGHTS_0: g.accessor(new Float32Array(w.flatMap((a) => [...a, 0, 0])), "VEC4") }, indices: g.accessor(new Uint16Array([0, 1, 2]), "SCALAR") }] });
   g.json.skins = [{ joints: idx.filter((_, i) => nodes[i]!.joint !== null), inverseBindMatrices: g.accessor(new Float32Array(ibm.flat()), "MAT4") }];
   g.node({ name: "Body", mesh, skin: 0 }, true);
-  const floor = scaleFloor(g.build(), MIN, travel, {}, sized ? sizes : undefined);
+  const floor = scaleFloor(g.build(), MIN, travel, {}, sized ? folded : undefined);
 
   // The most any corner moves over random poses: joints turn freely and travel as far as they may.
   let worst = 0;

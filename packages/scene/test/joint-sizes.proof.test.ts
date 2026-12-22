@@ -15,6 +15,7 @@ import type { Quat } from "../src/types.ts";
 import { build } from "./fixtures/build.ts";
 import { load, makeAnimalGlb, stageOf, type SkClip } from "./fixtures/animal.ts";
 import { makeLampGlb } from "./fixtures/lamp.ts";
+import { FREEZE } from "./fixtures/freeze.ts";
 
 const I: Quat = [0, 0, 0, 1];
 const KNOWN_BLENDER = ["/Applications/Blender.app/Contents/MacOS/Blender"];
@@ -42,38 +43,6 @@ const SHOW: SkClip = { name: "show", channels: [
   { node: "side", path: "rotation", times: [0, 1, 2], values: [...I, ...qaxis([0, 0, 1], Math.PI / 4), ...I] },
   { node: "side", path: "scale", interpolation: "STEP", times: [0, 1.5, 2], values: [1, 1, 1, 1.006, 1.006, 1.006, 1.006, 1.006, 1.006] },
 ] };
-
-/** Rewrites a package: one joint of one skeleton holds frame `from - 1`'s size through frame `to`, as the sparse writer did. */
-const FREEZE = `
-import os, sys, shutil, zipfile
-from pxr import Sdf, Usd, UsdSkel, UsdUtils
-src, dst, joint, f0, f1 = sys.argv[sys.argv.index("--") + 1:]
-f0, f1 = int(f0), int(f1)
-work = dst + ".dir"
-with zipfile.ZipFile(src) as z:
-    root = z.namelist()[0]
-    z.extractall(work)
-st = Usd.Stage.Open(os.path.join(work, root))
-hit = 0
-for p in st.Traverse():
-    if not p.IsA(UsdSkel.Animation):
-        continue
-    a = UsdSkel.Animation(p)
-    names = [str(t).split("/")[-1] for t in a.GetJointsAttr().Get()]
-    if joint not in names:
-        continue
-    k, attr = names.index(joint), a.GetScalesAttr()
-    held = attr.Get(f0 - 1)[k]
-    for f in range(f0, f1 + 1):
-        v = list(attr.Get(f))
-        v[k] = held
-        attr.Set(v, f)
-    hit += 1
-assert hit == 1, hit
-st.GetRootLayer().Save()
-assert UsdUtils.CreateNewUsdzPackage(Sdf.AssetPath(os.path.join(work, root)), dst)
-shutil.rmtree(work)
-`;
 
 describe.skipIf(!tools.blender)("joint size export proof (Blender)", () => {
   const lamp = load(makeLampGlb([SHOW])), animal = load(makeAnimalGlb());

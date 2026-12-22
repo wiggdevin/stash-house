@@ -3,7 +3,7 @@
 // loop), the snapshot schema (the same two questions for stored samples) and the evaluator all use this one rule.
 import { normalizeJson } from "./hash.ts";
 import { add, dist, qangle, qconj, qrot, scale, sub } from "./math.ts";
-import { globals, hasSize, jointMatrices, jointPositions, topoOrder, type Global } from "./rig.ts";
+import { chainGlobals, globals, hasSize, jointMatrices, jointPositions, topoOrder, type Global } from "./rig.ts";
 import type { ClipJoint, Joint, JointPose, Quat, Skeleton, Vec3 } from "./types.ts";
 
 /**
@@ -91,7 +91,7 @@ export function clipIsStill(f: SkeletonFrame, joints: readonly ClipJoint[], fram
   for (const cj of joints) { const k = byName.get(cj.joint); if (k !== undefined && cj.translation) moved.set(k, cj.translation); }
   if (!moved.size) return true;
   const first = clipLocals(f, byName, joints, 0);
-  const g = globals(f.joints, first, f.order);
+  const g = chainGlobals(f.joints, first, f.order);
   // With sizes (held, or the clip was not still above), a move is carried through the parent's whole matrix at the first sample.
   const m = hasSize(first) ? jointMatrices(f.joints, first, f.order) : null;
   /** The nearest joint at or above j whose position the clip keys, or -1. */
@@ -124,7 +124,7 @@ export function clipLoops(f: SkeletonFrame, joints: readonly ClipJoint[], frames
   const L = frames - 1;
   if (joints.some((cj) => cj.scale && sizesDiffer(cj.scale, 0, cj.scale, L, CLIP_LOOP_TOLERANCE.sizeRatio))) return false;
   const shown = (k: number) => {
-    const locals = inPlace(f, clipLocals(f, byName, joints, k)), g = globals(f.joints, locals, f.order);
+    const locals = inPlace(f, clipLocals(f, byName, joints, k)), g = chainGlobals(f.joints, locals, f.order);
     // Turns are the joints' own (sizes do not turn them); places come from the sized matrices when there are sizes.
     return { g, pos: hasSize(locals) ? jointPositions(f.joints, locals, f.order) : g.map((x) => x.pos) };
   };

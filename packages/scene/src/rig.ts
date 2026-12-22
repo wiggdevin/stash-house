@@ -41,8 +41,17 @@ export function topoOrder(parents: readonly (number | null)[]): number[] | null 
   return order;
 }
 
-/** Forward kinematics in model space (model units). `locals` defaults to the rest pose. */
+/**
+ * Forward kinematics in model space (model units). `locals` defaults to the rest pose. A pose whose joints carry sizes
+ * has no single scale per joint and is refused: compose it with jointMatrices.
+ */
 export function globals(joints: readonly Joint[], locals?: readonly Pose[], order?: readonly number[]): Global[] {
+  if (hasSize(locals)) throw new Error("this pose changes joint sizes: compose it with jointMatrices");
+  return chainGlobals(joints, locals, order);
+}
+
+/** The rigid chain of turns, places and rest scales, any sizes ignored: for callers that read only the turns of a sized pose. */
+export function chainGlobals(joints: readonly Joint[], locals?: readonly Pose[], order?: readonly number[]): Global[] {
   const ord = order ?? topoOrder(joints.map((j) => j.parent)) ?? [];
   const out = new Array<Global>(joints.length);
   for (const i of ord) {
@@ -59,8 +68,12 @@ export function globals(joints: readonly Joint[], locals?: readonly Pose[], orde
 /** Does any joint carry a size? Only a skeleton's clip that changes a joint's size gives one. */
 export const hasSize = (locals: readonly JointPose[] | undefined): boolean => !!locals && locals.some((l) => l.size !== undefined);
 
-/** Sizes kept no smaller than `min` on each axis for these joints: the floor an exported package keys (see plan.ts). */
-export type SizeFloor = { min: number; joints: ReadonlySet<number> };
+/**
+ * Sizes kept no smaller than `min` on each axis for these joints: the floor an exported package keys (see plan.ts).
+ * `fold`, per joint, is the even scale of the nodes folded into its size (glb scaleFloor's `folds`): the package keys
+ * each bone's own size, so a joint's size is kept no smaller than `min` times its fold.
+ */
+export type SizeFloor = { min: number; joints: ReadonlySet<number>; fold?: readonly number[] };
 
 /**
  * Model-space joint matrices, composed as glTF composes nodes: parent x T x R x S, with no scale compensation, so a
@@ -73,7 +86,10 @@ export function jointMatrices(joints: readonly Joint[], locals?: readonly JointP
   for (const i of ord) {
     const j = joints[i]!, l = locals?.[i] ?? j.restLocal;
     let s: Vec3 = (l as JointPose).size ?? [j.scale, j.scale, j.scale];
-    if (floor?.joints.has(i)) s = [Math.max(s[0], floor.min), Math.max(s[1], floor.min), Math.max(s[2], floor.min)];
+    if (floor?.joints.has(i)) {
+      const f = floor.min * (floor.fold?.[i] ?? 1);
+      s = [Math.max(s[0], f), Math.max(s[1], f), Math.max(s[2], f)];
+    }
     const m = mfromTRS(l.positionM, l.rotation, s);
     out[i] = j.parent === null ? m : mmul(out[j.parent]!, m);
   }
@@ -82,7 +98,7 @@ export function jointMatrices(joints: readonly Joint[], locals?: readonly JointP
 
 /** Joint positions in model space: the matrices' when a joint carries a size, else the rigid chain's (as before). */
 export function jointPositions(joints: readonly Joint[], locals?: readonly JointPose[], order?: readonly number[]): Vec3[] {
-  if (!hasSize(locals)) return globals(joints, locals, order).map((g) => g.pos);
+  if (!hasSize(locals)) return chainGlobals(joints, locals, order).map((g) => g.pos);
   return jointMatrices(joints, locals, order).map((m) => [m[12]!, m[13]!, m[14]!]);
 }
 
