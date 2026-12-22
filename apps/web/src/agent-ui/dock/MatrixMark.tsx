@@ -20,7 +20,7 @@ export function MatrixMark({ pattern, reduced, size = 20, className }: { pattern
   useEffect(() => { if (!moving) return; const t = setInterval(() => setF((v) => v + 1), 90); return () => clearInterval(t); }, [moving]);
   return (
     <svg data-testid="agent-mark" data-pattern={pattern} viewBox="0 0 20 20" width={size} height={size} aria-hidden className={className}>
-      {Array.from({ length: 49 }, (_, k) => { const x = k % 7, y = Math.floor(k / 7), o = dot(pattern, x, y, f, reduced); return <circle key={k} cx={1.5 + x * 2.83} cy={1.5 + y * 2.83} r={1.05} fill="#fdfdfd" opacity={o > 0 ? o : 0.09} />; })}
+      {Array.from({ length: 49 }, (_, k) => { const x = k % 7, y = Math.floor(k / 7), o = dot(pattern, x, y, f, reduced); return <circle key={k} cx={1.5 + x * 2.83} cy={1.5 + y * 2.83} r={1.05} fill="currentColor" opacity={o > 0 ? o : 0.09} />; })}
     </svg>
   );
 }

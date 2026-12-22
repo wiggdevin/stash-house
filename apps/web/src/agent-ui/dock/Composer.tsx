@@ -45,7 +45,7 @@ export function Composer({ pictures, value, setValue, busy, loop = false, stoppi
               <AnimatePresence initial={false}><motion.span key="stop" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={swap} className="grid place-items-center"><Square className="size-3 fill-current" aria-hidden /></motion.span></AnimatePresence>
             </button>
           ) : (
-            <button type="submit" data-testid="agent-send" aria-label={loop ? "Run" : "Send"} title={loop ? "Run (Enter)" : "Send (Enter)"} disabled={blocked || pictures?.blocked || limit.over || (!value.trim() && !pictures?.ready.length)} className={cn(round, "bg-white text-black hover:bg-gray-200 disabled:bg-gray-800 disabled:text-gray-400", loop && "w-auto px-4")}>
+            <button type="submit" data-testid="agent-send" aria-label={loop ? "Run" : "Send"} title={loop ? "Run (Enter)" : "Send (Enter)"} disabled={blocked || pictures?.blocked || limit.over || (!value.trim() && !pictures?.ready.length)} className={cn(round, "bg-white text-black hover:bg-gray-200 disabled:cursor-not-allowed disabled:bg-gray-800 disabled:text-gray-400 disabled:opacity-60", loop && "w-auto px-4")}>
               <motion.span key="send" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={swap} className="grid place-items-center">{loop ? <span className="text-xs font-medium">Run</span> : <ArrowUp className="size-4" aria-hidden />}</motion.span>
             </button>
           )}

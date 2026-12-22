@@ -41,7 +41,7 @@ type Box = { left: number; top: number; width: number; height: number };
 
 export const PIN_WIDTH = 400, NARROW = 640, DONE_MS = 6000;
 const PENDING_LINE: Record<ThreadOpKind, string> = { restore: "Loading your last chat…", open: "Opening chat…", delete: "Deleting chat…", rename: "Renaming chat…" };
-const MATERIAL = "bg-gray-950/95 backdrop-blur-[24px] shadow-[0_0_0_1px_rgb(255_255_255/.07),inset_0_1px_0_rgb(255_255_255/.06),0_12px_40px_-12px_rgb(0_0_0/.7)] [@media(prefers-reduced-transparency:reduce)]:bg-gray-950 [@media(prefers-reduced-transparency:reduce)]:backdrop-blur-none";
+const MATERIAL = "bg-gray-950/95 backdrop-blur-[24px] shadow-lg dark:shadow-[0_0_0_1px_rgb(255_255_255/.07),inset_0_1px_0_rgb(255_255_255/.06),0_12px_40px_-12px_rgb(0_0_0/.7)] [@media(prefers-reduced-transparency:reduce)]:bg-gray-950 [@media(prefers-reduced-transparency:reduce)]:backdrop-blur-none";
 const TRAY_BTN = `h-8 shrink-0 rounded-full px-2.5 text-xs hover:bg-gray-800 ${RING} max-sm:h-11`;
 const ESC_POPOVERS = '[data-testid="estimate-confirm"], [data-testid="make-settings"], [data-testid="make-settings-chip"][aria-expanded="true"], [data-testid="agent-save-picker"], [data-testid="canvas-confirm"], [data-testid="agent-fix-form"], [data-testid="agent-thread-rename"], [data-testid="agent-delete-confirm"]';
 const SCRIM_CLEAR = "[data-testid=maker-inspector], [data-testid^=canvas-live-panel-]";
@@ -87,9 +87,9 @@ function Scrim({ origin, transition }: { origin: { left: number; top: number }; 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [origin.left, origin.top]);
   return (
-    <motion.svg key="scrim" aria-hidden data-testid="agent-scrim" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={transition} className="pointer-events-none absolute inset-0 size-full">
+    <motion.svg key="scrim" aria-hidden data-testid="agent-scrim" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={transition} className="pointer-events-none absolute inset-0 size-full text-black dark:text-[rgb(var(--base-black))]">
       <defs>
-        <linearGradient id={`g${id}`} x1="0" y1="1" x2="0" y2="0"><stop offset="0" stopColor="#000" stopOpacity="0.6" /><stop offset="0.5" stopColor="#000" stopOpacity="0" /></linearGradient>
+        <linearGradient id={`g${id}`} x1="0" y1="1" x2="0" y2="0"><stop offset="0" stopColor="currentColor" stopOpacity="0.6" /><stop offset="0.5" stopColor="currentColor" stopOpacity="0" /></linearGradient>
         <mask id={`m${id}`}><rect width="100%" height="100%" fill="#fff" />{holes.map((h, i) => <rect key={i} data-hole x={h.x} y={h.y} width={h.w} height={h.h} rx={16} fill="#000" />)}</mask>
       </defs>
       <rect width="100%" height="100%" fill={`url(#g${id})`} mask={`url(#m${id})`} />
@@ -337,7 +337,10 @@ export function DockShell(props: DockShellProps) {
       <aside ref={asideRef} role={trap ? "dialog" : "complementary"} aria-modal={trap ? true : undefined} aria-label="Agent chat" data-testid={open ? "agent-dock" : undefined} data-dock-view={view} data-thread={session.thread} data-pinned={pinned || undefined} data-hotkey-boundary="" tabIndex={-1}
         onPointerDown={(e) => e.stopPropagation()} onKeyDown={(e) => { if (e.key !== "Tab") e.stopPropagation(); }}
         style={{ position: "fixed", top: box.top, height: box.height, left: pinned ? box.left + box.width - PIN_WIDTH : box.left, width: pinned ? PIN_WIDTH : box.width, zIndex: 60, pointerEvents: pinned ? "auto" : "none", visibility: hostSheetOpen ? "hidden" : undefined }}
-        className={cn("outline-none", sheet && anchorRef && "overflow-clip", pinned && "border-l border-gray-800 bg-gray-950")}>
+        className={cn("outline-none data-[gallery=hidden]:invisible", pinned
+          ? "data-[gallery=beside]:left-[calc(100vw-36rem-400px)]!"
+          : "data-[gallery=beside]:left-0! data-[gallery=beside]:w-[calc(100vw-36rem)]! data-[gallery=beside]:[&_[data-testid=agent-dock-stack]]:left-0!",
+          sheet && anchorRef && "overflow-clip", pinned && "border-l border-gray-800 bg-gray-950")}>
         <AnimatePresence>{scrimOn ? <Scrim key="scrim" origin={box} transition={scrimTransition(reduced)} /> : null}</AnimatePresence>
         <motion.div className="pointer-events-none absolute inset-0" animate={hidden ? (reduced ? { opacity: 0 } : { opacity: 0, y: 16 }) : reduced ? { opacity: 1 } : { opacity: 1, y: 0 }} transition={reduced ? REDUCED : { duration: 0.16, ease: [0.23, 1, 0.32, 1] }} inert={hidden || undefined}>
           <motion.div data-testid="agent-dock-stack" style={{ bottom: pinned ? 0 : sheet ? kb : (narrow ? bottom.narrow : bottom.wide) + kb, left: pinned || narrow ? 0 : Math.max(0, Math.min(insetLeft, box.width - 536)), y: sheet ? drag.y : 0 }} className={cn("absolute inset-x-0 flex flex-col-reverse", pinned ? "top-0 gap-3 px-3 pb-3" : sheet ? "items-stretch" : "items-center gap-2")}>
@@ -346,7 +349,7 @@ export function DockShell(props: DockShellProps) {
               <motion.div layout={!reduced} layoutDependency={pillPinMove ? layoutKey : undefined} transition={pillPinMove ? growLayout(reduced) : shellLayout(reduced)} onLayoutAnimationComplete={() => { setPillPinMove(false); ping(); }}
                 data-testid="agent-pill" data-kind={pillKind} onPointerEnter={() => view === "done" && setHold(true)} onPointerLeave={() => setHold(false)} onFocus={() => view === "done" && setHold(true)} onBlur={() => setHold(false)}
                 style={{ borderRadius: radius, width: pillW, height: pillH, minWidth: pillKind === "working" ? 240 : undefined, maxWidth: pillKind === "working" || pillKind === "done" ? (narrow ? "calc(100% - 24px)" : 460) : undefined }}
-                className={cn("pointer-events-auto relative flex min-h-[52px] items-center text-white has-[[data-pill-ring]:focus-visible]:ring-2 has-[[data-pill-ring]:focus-visible]:ring-[rgb(255_255_255/.32)]", MATERIAL, sheet && "pb-[env(safe-area-inset-bottom)] shadow-none", pinned && "bg-gray-900")}>
+                className={cn("pointer-events-auto relative flex min-h-[52px] items-center text-white has-[[data-pill-ring]:focus-visible]:ring-2 has-[[data-pill-ring]:focus-visible]:ring-white/35", MATERIAL, sheet && "pb-[env(safe-area-inset-bottom)] shadow-none", pinned && "bg-gray-900")}>
                 <motion.span layout={reduced ? false : "position"} className="grid size-9 shrink-0 place-items-center self-center pl-2"><MatrixMark pattern={pattern} reduced={reduced} /></motion.span>
                 <AnimatePresence mode="popLayout" initial={false}>
                   <motion.div key={pillKind} layout={reduced ? false : "position"} initial={swap.initial} animate={swap.animate} exit={{ ...swap.exit, transition: swap.exitTransition }} transition={swap.transition} className="flex h-full min-w-0 flex-1 items-center">
@@ -473,7 +476,7 @@ function Stubs({ stubs, onExclude, reduced }: { stubs: readonly Stub[]; onExclud
           );
         })}
       </AnimatePresence>
-      {more > 0 && <li data-testid="agent-stub-more" className="relative shrink-0 pl-3 text-xs tabular-nums text-gray-400"><span aria-hidden className="pointer-events-none absolute inset-y-0 -left-6 w-6 bg-gradient-to-r from-transparent to-[rgb(21_21_21)]" />+{more}</li>}
+      {more > 0 && <li data-testid="agent-stub-more" className="relative shrink-0 pl-3 text-xs tabular-nums text-gray-400"><span aria-hidden className="pointer-events-none absolute inset-y-0 -left-6 w-6 bg-gradient-to-r from-transparent to-gray-950" />+{more}</li>}
     </ul>
   );
 }

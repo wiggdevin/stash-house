@@ -109,8 +109,8 @@ export function ThreadBody({ scope, ctl, suggestions, onSend, reduced }: { scope
             </div>
           )}
       </div>
-      {above && <div aria-hidden data-testid="agent-messages-fade-top" className="pointer-events-none absolute inset-x-0 top-0 h-3 bg-gradient-to-b from-[rgb(21_21_21)] to-transparent" />}
-      {more && <div aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 h-3 bg-gradient-to-t from-[rgb(21_21_21)] to-transparent" />}
+      {above && <div aria-hidden data-testid="agent-messages-fade-top" className="pointer-events-none absolute inset-x-0 top-0 h-3 bg-gradient-to-b from-gray-950 to-transparent" />}
+      {more && <div aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 h-3 bg-gradient-to-t from-gray-950 to-transparent" />}
     </div>
   );
 }

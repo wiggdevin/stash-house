@@ -6,14 +6,14 @@ import { cn } from "@/lib/cn";
 import { useFocusTrap } from "./focus-trap";
 
 export const pill = "inline-flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-full bg-gray-900 px-4 text-sm text-white hover:bg-gray-800 disabled:opacity-50";
-export const primary = "inline-flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-full bg-white px-4 text-sm font-medium text-black hover:bg-gray-200 disabled:opacity-50";
+export const primary = "inline-flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-full bg-white px-4 text-sm font-medium text-black enabled:hover:bg-gray-200 disabled:cursor-not-allowed disabled:bg-gray-800 disabled:text-gray-400";
 export const field = "h-11 min-w-0 w-full rounded-xl border border-input bg-gray-900 px-3 text-sm text-white";
 
 export function Panel({ title, close, children, side, busy }: { title: string; close: () => void; children: ReactNode; side?: boolean; busy?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   useFocusTrap(ref);
   return createPortal(
-    <div data-hotkey-boundary className={cn("fixed inset-0 z-[90] flex bg-black/60", side ? "justify-end" : "items-center justify-center p-4")}
+    <div data-hotkey-boundary className={cn("fixed inset-0 z-[90] flex bg-black/60", side ? "justify-end min-[1152px]:bg-black/15" : "items-center justify-center p-4")}
       onPointerDown={e => { if (!busy && e.target === e.currentTarget) close(); }}>
       <div ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-label={title}
         onKeyDown={e => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); if (!busy) close(); } }}
