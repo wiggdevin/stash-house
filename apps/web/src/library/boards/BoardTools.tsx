@@ -14,7 +14,7 @@ import { ConfirmDialog } from "./ConfirmDialog";
 
 type Sort = (typeof BOARD_SORTS)[number];
 const SORT_LABEL: Record<Sort, string> = { custom: "Custom", newest: "Newest", oldest: "Oldest", random: "Random" };
-const trigger = "inline-flex h-10 items-center gap-2 rounded-full bg-gray-900 px-4 text-sm text-white transition-colors duration-over hover:bg-gray-800";
+const trigger = "inline-flex h-11 items-center gap-2 rounded-full bg-gray-900 px-4 text-sm text-white transition-colors duration-over hover:bg-gray-800";
 const n = (x: number) => x.toLocaleString("en-US");
 
 export function BoardTools({ board }: { board: Pick<Board, "id" | "title" | "origin" | "itemCount"> }) {
@@ -69,7 +69,7 @@ export function BoardTools({ board }: { board: Pick<Board, "id" | "title" | "ori
 function BoardPicker({ targetId, onPick }: { targetId: string; onPick: (boards: Board[]) => void }) {
   const boards = useQuery({ queryKey: keys.boards(), queryFn: ({ signal }) => api.boards(signal), retry: false });
   const [chosen, setChosen] = useState<string[]>([]);
-  const list = (boards.data ?? []).filter((b) => b.origin === "user" && b.id !== targetId);
+  const list = (boards.data ?? []).filter((b) => b.origin === "user" && b.kind !== "smart" && b.id !== targetId);
   return (
     <div className="flex h-[352px] flex-col">
       <p className="px-2.5 pt-1 pb-2 text-[13px] font-medium text-[#a3a3a3]">Choose boards to merge</p>

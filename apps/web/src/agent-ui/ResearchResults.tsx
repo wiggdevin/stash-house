@@ -15,7 +15,7 @@ function BoardList({ workspace, choose, close }: { workspace: string; choose: (b
     queryKey: [...keys.boards(), workspace],
     queryFn: ({ signal }) => workspace === appPath("/") ? api.boards(signal) : [],
   });
-  const boards = query.data?.filter((b) => b.origin === "user" && b.id !== MADE_BOARD_ID);
+  const boards = query.data?.filter((b) => b.origin === "user" && b.kind !== "smart" && b.id !== MADE_BOARD_ID);
   const root = useRef<HTMLDivElement>(null);
   useEffect(() => { root.current?.focus(); }, []);
   return (

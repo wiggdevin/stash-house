@@ -1,7 +1,7 @@
 "use client";
 import { appPath, InboxPageSchema, mediaUrl, type InboxPage } from "@stash/schema";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Undo2 } from "lucide-react";
+import { Check, Circle, Undo2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { z } from "zod";
 import Link from "@/lib/auth/scoped-link";
@@ -103,7 +103,7 @@ function Queue({ hidden, switchView }: { hidden: boolean; switchView: () => void
     {q.isPaused || q.isError ? <p role="alert">{q.error instanceof ApiError && q.error.status === 403 ? "You don’t have access to Inbox." : "Can’t reach Inbox."} <button className={pill} onClick={() => void q.refetch()}>Retry</button></p>
       : !entries.length && <p className="py-16 text-center text-muted-foreground" role="status">{q.isFetching || working.length ? "Updating Inbox…" : hidden ? "No dismissed saves." : "No saves to sort. New saves without a board will appear here."}</p>}
     {entries.map(({ item, suggestions }) => <article key={item.id} data-inbox-row={item.id} tabIndex={0} aria-label={item.title} className="flex scroll-mt-44 items-center gap-2 rounded-grid border border-border p-2 text-sm text-white focus-visible:ring-2 focus-visible:ring-ring sm:gap-4">
-      <button aria-label={`Select ${item.title}`} aria-pressed={selected.includes(item.id)} onClick={() => toggle(item.id)} className="grid size-11 shrink-0 place-items-center rounded-full bg-gray-900 aria-pressed:bg-white aria-pressed:text-black"><Check className="size-4" /></button>
+      <button aria-label={`Select ${item.title}`} aria-pressed={selected.includes(item.id)} onClick={() => toggle(item.id)} className="grid size-11 shrink-0 place-items-center rounded-full bg-gray-900 aria-pressed:bg-white aria-pressed:text-black">{selected.includes(item.id) ? <Check className="size-4" /> : <Circle className="size-4 text-gray-400" />}</button>
       <Link aria-label={`Open ${item.title}`} href={`/i/${encodeURIComponent(item.id)}`} className="size-20 shrink-0 overflow-hidden rounded-grid bg-placeholder sm:size-28">{item.cover && <ScopedImg src={mediaUrl(item.cover.media)} alt="" className="size-full object-cover" />}</Link>
       <div className="min-w-0 flex-1 space-y-2"><h2 className="truncate text-base">{item.title || "Untitled"}</h2>
         <div className="flex flex-wrap gap-1">

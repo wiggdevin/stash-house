@@ -7,7 +7,7 @@ import { useBoardRecovery } from "./boards/Deletions";
 import { api } from "./api-client";
 import { useInvalidateLibrary, useLatestMutation } from "./queries";
 
-const pill = "inline-flex h-10 items-center gap-2 rounded-full bg-gray-900 px-4 text-sm text-white transition-colors duration-over hover:bg-gray-800";
+const pill = "inline-flex h-11 items-center gap-2 rounded-full bg-gray-900 px-4 text-sm text-white transition-colors duration-over hover:bg-gray-800";
 
 export function BoardActions({ board, subBoardCount }: { board: Board; subBoardCount: number }) {
   const router = useRouter(), invalidate = useInvalidateLibrary();
@@ -25,7 +25,7 @@ export function BoardActions({ board, subBoardCount }: { board: Board; subBoardC
   if (mode === "rename" || mode === "sub") {
     return (
       <form onSubmit={submit} className="flex items-center gap-2" data-testid="board-action-form">
-        <input autoFocus data-testid="board-action-input" aria-label={mode === "rename" ? "Board name" : "Sub-board name"} placeholder={mode === "rename" ? board.title : "Sub-board name"} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={onEsc} className="h-10 w-48 rounded-full border border-input bg-gray-900 px-4 text-sm text-white placeholder:text-muted-foreground focus:outline-none" />
+        <input autoFocus data-testid="board-action-input" aria-label={mode === "rename" ? "Board name" : "Sub-board name"} placeholder={mode === "rename" ? board.title : "Sub-board name"} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={onEsc} className="h-11 w-48 rounded-full border border-input bg-gray-900 px-4 text-sm text-white placeholder:text-muted-foreground focus:outline-none" />
         <button type="submit" data-testid="board-action-submit" disabled={rename.isPending || sub.isPending} className={`${pill} disabled:opacity-60`}>{mode === "rename" ? "Rename" : "Create"}</button>
         <button type="button" onClick={cancel} className="text-sm text-muted-foreground hover:text-white">Cancel</button>
         {error && <span role="alert" className="text-xs text-destructive">{error}</span>}
@@ -38,7 +38,7 @@ export function BoardActions({ board, subBoardCount }: { board: Board; subBoardC
       {!board.parentId && <button type="button" data-testid="board-new-sub" aria-label="New sub-board" onClick={() => setMode("sub")} className={pill}><FolderPlus aria-hidden className="size-4" /><span className="hidden sm:inline">Sub-board</span></button>}
       {mode === "delete" ? (
         <span className="flex items-center gap-2" onKeyDown={onEsc}>
-          <button type="button" autoFocus data-testid="board-delete-confirm" disabled={del.isPending} onClick={() => del.mutate(undefined, onErr)} className="inline-flex h-10 items-center rounded-full bg-destructive px-4 text-sm text-white disabled:opacity-60">{subBoardCount === 0 ? "Delete this board and its saves?" : "Delete this board, all its sub-boards and every save on these boards?"} Items stay in the library and on other boards.</button>
+          <button type="button" autoFocus data-testid="board-delete-confirm" disabled={del.isPending} onClick={() => del.mutate(undefined, onErr)} className="inline-flex h-11 items-center rounded-full bg-destructive px-4 text-sm text-white disabled:opacity-60">{subBoardCount === 0 ? "Delete this board and its saves?" : "Delete this board, all its sub-boards and every save on these boards?"} Items stay in the library and on other boards.</button>
           <button type="button" data-testid="board-delete-cancel" onClick={cancel} className="text-sm text-muted-foreground hover:text-white">Cancel</button>
           {error && <span role="alert" data-testid="board-action-error" className="text-xs text-destructive">{error}</span>}
         </span>
@@ -52,8 +52,8 @@ export function NewBoardForm() {
   const create = useLatestMutation((t: string) => api.createBoard({ title: t }), (b) => { setTitle(""); invalidate(); router.push(appPath(`/b/${encodeURIComponent(b.id)}`)); });
   return (
     <form className="flex items-center gap-2" onSubmit={(e) => { e.preventDefault(); if (title.trim() && !create.isPending) create.mutate(title.trim(), { onError: (err) => setError(err.message) }); }}>
-      <input data-testid="boards-new-title" aria-label="New board name" placeholder="New board" value={title} onChange={(e) => setTitle(e.target.value)} className="h-10 w-44 rounded-full border border-input bg-gray-900 px-4 text-sm text-white placeholder:text-muted-foreground focus:outline-none" />
-      <button type="submit" data-testid="boards-new-submit" disabled={!title.trim() || create.isPending} className="h-10 rounded-full bg-white px-4 text-sm font-medium text-black disabled:opacity-40">Create</button>
+      <input data-testid="boards-new-title" aria-label="New board name" placeholder="New board" value={title} onChange={(e) => setTitle(e.target.value)} className="h-11 w-44 rounded-full border border-input bg-gray-900 px-4 text-sm text-white placeholder:text-muted-foreground focus:outline-none" />
+      <button type="submit" data-testid="boards-new-submit" disabled={!title.trim() || create.isPending} className="h-11 rounded-full bg-white px-4 text-sm font-medium text-black disabled:opacity-40">Create</button>
       {error && <span role="alert" className="text-xs text-destructive">{error}</span>}
     </form>
   );

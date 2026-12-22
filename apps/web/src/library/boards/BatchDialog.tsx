@@ -56,7 +56,7 @@ export function BatchDialog({ board, batch: { action, saves }, preview, refresh,
   const router = useRouter(), qc = useQueryClient(), invalidate = useInvalidateLibrary();
   const input = { boardId: board.id, saveIds: saves.map((s) => s.id) }, transfer = action === "move" || action === "copy";
   const boards = useQuery({ queryKey: keys.boards(), queryFn: ({ signal }) => api.boards(signal), enabled: transfer, retry: false });
-  const destinations = boards.data?.filter((b) => b.origin === "user" && b.id !== board.id && b.id !== MADE_BOARD_ID);
+  const destinations = boards.data?.filter((b) => b.origin === "user" && b.kind !== "smart" && b.id !== board.id && b.id !== MADE_BOARD_ID);
   const [writing, setWriting] = useState(false);
   const impact = preview.result instanceof Error ? null : preview.result;
   const write = useMutation({

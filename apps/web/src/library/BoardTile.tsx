@@ -17,7 +17,7 @@ export function BoardTile({ board }: { board: BoardCard }) {
       </span>
       <span className="mt-2 flex items-baseline justify-between gap-2">
         {board.kind === "smart" && <ListFilter aria-label="Smart board" className="size-4 shrink-0 self-center text-gray-400" />}
-        <span className="truncate text-sm2 text-white">{board.title}</span>
+        <span className="min-w-0 flex-1 truncate text-sm2 text-white">{board.title}</span>
         <span className="shrink-0 text-xs text-muted-foreground">{compactCount(board.itemCount)}</span>
       </span>
     </Link>
