@@ -166,9 +166,11 @@ Code is the source (`packages/scene/src`); this note holds the rules that code m
   more than 0.0005 of the model's height in any pose (`scaleFloor`): a part hidden by shrinking its joint. The package
   shows such a part as a speck, and the readback expects it where the file draws it. When a visible part hangs on the joint
   (its bind matrix, a child joint or a child mesh undoes the scale) the export is refused with that reason.
-  Blender floors only the bones of the armature it animates. The plan records exactly those nodes per member
-  (`floored`, from `scaleFloor`'s `armature`), and the readback floors those and no others: a tiny joint in a second,
-  independent skeleton is expected as the file draws it.
+  Blender floors only the bones of the armature it animates. Its glTF importer puts each skin's armature at the
+  deepest common ancestor of the skin's joints (or that node's parent when it is a joint), so skins sharing that node
+  share an armature. The plan records exactly the floored nodes of the rig's armature per member (`floored`, from
+  `scaleFloor`'s `armature`), and the readback floors those and no others: a tiny joint in a second skeleton with
+  its own armature is expected as the file draws it, and one sharing the rig's armature as a speck at the floor.
 - Results: `ok` (complete, reads back as the bake, and `usdchecker --arkit` passed), `incomplete` (members left out on purpose, listed in
   `omitted`: empty members and pictures), `unvalidated` (no validator), `invalid` (validator failed), or `failed` with
   a `reason` (`timeout`, `cancelled`, `error`, `asset-mismatch`, `missing-model`, `missing-motion`, `empty`,
