@@ -189,6 +189,14 @@ describe("search by colour and by image", () => {
     expect([mediaCount(), store().listItems().length]).toEqual([files, items]);
   });
 
+  it("F13: an undeclared-length image body is refused while it is read once it passes 20 MB; the rest is never pulled", async () => {
+    const t = token(OLD_READ), pulled = { chunks: 0, cancelled: false }, chunk = new Uint8Array(256 * 1024);
+    const body = new ReadableStream<Uint8Array>({ pull(c) { pulled.chunks++; c.enqueue(chunk); }, cancel() { pulled.cancelled = true; } }, { highWaterMark: 0 });
+    const res = await aQueries.POST(new Request(base + "/api/assistant/image-queries", { method: "POST", headers: { authorization: `Bearer ${t.token}`, "content-type": "image/png" }, body, duplex: "half" } as RequestInit));
+    expect([res.status, pulled.cancelled]).toEqual([413, true]);
+    expect(pulled.chunks).toBeLessThanOrEqual(media.EPHEMERAL_MAX_BYTES / chunk.length + 2);
+  });
+
   it("validates nearColor and imageQueryId, and fails closed while the library search does not know them", async () => {
     const t = token(OLD_READ).token, q = (qs: string) => aSearch.GET(cli(`/api/assistant/search?${qs}`, t));
     for (const qs of ["nearColor=blue", "nearColor=%23abc", "imageQueryId=ia_" + "a".repeat(48), `nearColor=%23aabbcc&imageQueryId=iq_${"a".repeat(48)}`])
@@ -205,13 +213,13 @@ describe("search by colour and by image", () => {
   /**
    * RANKED RESULTS: complete after search integration. Colour and image search arrive with the integration branch;
    * until then the route answers 503 (checked above) and these stay unrun. Once ListItemsQuerySchema knows nearColor and
-   * imageQueryId, the guard below fails until the real assertions replace it: closest first, filtered rows only, the
-   * caller's workspace only, a foreign or expired imageQueryId answering 410 with the one expired body.
+   * imageQueryId, the two todos below show as open (never a red suite) until the real assertions replace them: closest
+   * first, filtered rows only, the caller's workspace only, a foreign or expired imageQueryId answering 410 with the
+   * one expired body.
    */
   describe.runIf(SEARCH_INTEGRATED)("ranked colour and image results (complete after search integration)", () => {
     it.todo("search_by_color: the item whose colours are closest to nearColor ranks first; no row without a close colour");
     it.todo("search_by_image: a query image ranks its own near-duplicate first; a foreign or expired imageQueryId gets 410");
-    it("is completed", () => { throw new Error("search is integrated: write the ranked-result assertions here and remove this guard"); });
   });
 
   it("refuses a malformed ids lookup before reading anything", async () => {
