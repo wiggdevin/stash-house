@@ -1,0 +1,83 @@
+// A figure with real multi-key clips, generated in code: a centimetre rig (Armature scale 0.01, as many exporters
+// write), one held clip with hip travel, one looping clip with CUBICSPLINE and STEP channels, one single-key clip.
+import { inspectGlb } from "../../src/glb/index.ts";
+import { qaxis } from "../../src/math.ts";
+import { makeInput } from "../../src/revision.ts";
+import type { AssetMotion, AssetProfile, Beat, Member, Quat, SceneInput, SceneV1, ShotInput } from "../../src/types.ts";
+import { makeFigureGlb, makePropGlb, type ClipDef } from "./glb-writer.ts";
+import { pose } from "./proof.ts";
+
+const deg = (d: number) => (d * Math.PI) / 180;
+export const RAISE_DEG = [0, 45, 90];
+export const SWAY_DEG = 20;
+export const HEAD_DEG = 30;
+export const raiseQ = (d: number): Quat => qaxis([0, 0, 1], -deg(d));
+export const swayQ = (d: number): Quat => qaxis([1, 0, 0], deg(d));
+export const headQ = (d: number): Quat => qaxis([0, 1, 0], deg(d));
+const I: Quat = [0, 0, 0, 1];
+
+export const FIGURE_CLIPS: ClipDef[] = [
+  {
+    // 1 s: the right arm rises 0° → 45° → 90° and the hips travel 0.6 model units sideways with a dip; it does not loop.
+    name: "raise",
+    channels: [
+      { joint: "R.upper", path: "rotation", times: [0, 0.5, 1], values: RAISE_DEG.flatMap((d) => [...raiseQ(d)]) },
+      { joint: "hips", path: "translation", times: [0, 0.5, 1], values: [0, 95, 0, 30, 90, 0, 60, 95, 0] },
+    ],
+  },
+  {
+    // 1 s and loops: the spine sways forward and back (CUBICSPLINE, flat tangents) and the head snaps (STEP).
+    name: "sway",
+    channels: [
+      { joint: "spine", path: "rotation", interpolation: "CUBICSPLINE", times: [0, 0.5, 1], values: [I, swayQ(SWAY_DEG), I].flatMap((q) => [0, 0, 0, 0, ...q, 0, 0, 0, 0]) },
+      { joint: "head", path: "rotation", interpolation: "STEP", times: [0, 0.5, 1], values: [I, headQ(HEAD_DEG), I].flatMap((q) => [...q]) },
+    ],
+  },
+  { name: "still", channels: [{ joint: "head", path: "rotation", times: [0], values: [...I] }] },
+];
+
+export function clipFigure(clips: ClipDef[] = FIGURE_CLIPS) {
+  const bytes = makeFigureGlb({ rest: "arms-down", naming: "mixamo", rollDeg: 0, color: [0.3, 0.7, 0.4], unitScale: 0.01, clips });
+  const r = inspectGlb(bytes);
+  if (!r.ok) throw new Error(r.errors.join("; "));
+  return { bytes, ...r };
+}
+
+export function clipScene(withMotion = true) {
+  const fig = clipFigure();
+  const cupBytes = makePropGlb([0.3, 0.5, 0.3], [0.9, 0.2, 0.2], false);
+  const cupR = inspectGlb(cupBytes);
+  if (!cupR.ok) throw new Error(cupR.errors.join("; "));
+  const members: Record<string, Member> = {
+    fig: { name: "Fig", role: "character", source: { kind: "model", asset: { itemId: "item-fig", digest: fig.profile.digest } }, heightM: 0.08, initial: pose([0, 0, 0]), shown: true },
+    cup: { name: "the cup", role: "prop", source: { kind: "model", asset: { itemId: "item-cup", digest: cupR.profile.digest } }, heightM: 0.012, initial: pose([0.03, 0, 0.03]), shown: true },
+  };
+  const raise: Beat = {
+    needs: [{ from: 0, to: 1, kind: "visible", memberId: "fig" }],
+    tracks: { fig: { moves: [{ from: 0, to: 1, kind: "clip", clipId: "raise" }] } },
+    holds: [{ from: 0, to: 1, objectId: "cup", holderId: "fig", hand: "right", offset: pose([0, 0, 0]) }],
+  };
+  const sway: Beat = {
+    needs: [{ from: 0, to: 1, kind: "visible", memberId: "fig" }],
+    tracks: { fig: { moves: [{ from: 0, to: 1, kind: "clip", clipId: "sway" }] } },
+    holds: [],
+  };
+  const scene: SceneV1 = {
+    version: 1,
+    storyboardMakeId: "make-clip",
+    card: { widthM: 0.127, heightM: 0.178 },
+    viewer: { distanceM: 0.45, elevationDeg: 35, azimuthDeg: 0, sweepDeg: 40, verticalFovDeg: 50, aspect: 0.6 },
+    members,
+    beats: { "shot-raise": raise, "shot-sway": sway },
+  };
+  const shots: ShotInput[] = [
+    // 2 s for a 1 s clip that does not loop: the second second holds the end pose.
+    { id: "shot-raise", title: "Fig raises the cup", caption: "Fig lifts the cup high.", durationS: 2, transition: "cut" },
+    // 2.5 s for a 1 s loop: two and a half cycles.
+    { id: "shot-sway", title: "Fig sways", caption: "Fig sways to the music.", durationS: 2.5, transition: "cut" },
+  ];
+  const assets: Record<string, AssetProfile> = { [fig.profile.digest]: fig.profile, [cupR.profile.digest]: cupR.profile };
+  const motion: Record<string, AssetMotion> = withMotion ? { [fig.profile.digest]: fig.motion } : {};
+  const input: SceneInput = makeInput(scene, shots, assets, motion);
+  return { input, scene, shots, assets, motion, fig, cup: { bytes: cupBytes, profile: cupR.profile } };
+}
