@@ -21,7 +21,7 @@ import { isMachineTitle } from "./titles";
  */
 export const LEASE_MS = 120_000, HEARTBEAT_MS = 30_000, DISCOVER_MS = 60_000, LIBRARY_DISCOVER_MS = 10 * 60_000, IDLE_MS = 3_000;
 /** Discovery gives the event loop back after this much work, and reads items in pages of this size. */
-export const DISCOVER_SLICE_MS = 8, DISCOVER_PAGE = 200;
+export const DISCOVER_SLICE_MS = 5, DISCOVER_PAGE = 200;
 const BACKOFF_BASE_MS = 15_000, BACKOFF_MAX_MS = 10 * 60_000, OUTPUT_RETRY_MS = 6 * 60 * 60_000;
 export const backoff = (attempts: number) => Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * 2 ** Math.max(0, Math.min(10, attempts - 1)));
 const keyOf = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 32);
@@ -52,22 +52,32 @@ const embedTitle = (item: StashItem) => (isMachineTitle(item) ? null : item.titl
  */
 export async function discoverInsights(db: DatabaseSync, opts: { catchUp?: boolean; library?: boolean; signal?: AbortSignal } = {}): Promise<{ queued: number; pruned: number }> {
   const catchUp = opts.catchUp ?? insightsCatchUp(), since = catchUp ? "" : (itemInsightsAppliedAt(db) ?? "\uffff");
-  let queued = 0, pruned = 0, sliceStart = performance.now();
+  let queued = 0, pruned = 0, sliceStart = performance.now(), open = false;
+  // A slice's writes share one transaction, committed before the loop is given back (never held across a yield):
+  // one commit per slice instead of one per row keeps the log small and its sync and checkpoint stalls rare.
+  const write = <T>(fn: () => T): T => {
+    if (!open && !db.isTransaction) { db.exec("BEGIN IMMEDIATE"); open = true; }
+    return fn();
+  };
+  const flush = () => { if (open) { open = false; db.exec("COMMIT"); } };
   const tick = async () => {
     if (performance.now() - sliceStart < DISCOVER_SLICE_MS) return;
+    flush();
     await new Promise<void>((r) => setImmediate(r));
     opts.signal?.throwIfAborted();
     sliceStart = performance.now();
   };
   const consider = (scope: string, item: StashItem) => {
     const src = insightSource(item, scope === LIBRARY_INSIGHT_SCOPE ? null : scope), row = readInsightMeta(db, scope, item.id);
-    if (!src) { if (row) deleteInsight(db, scope, item.id); return; } // its last picture was removed
-    if (!row || row.mediaKey !== src.mediaKey || row.version < INSIGHT_VERSION) { if (enqueueInsight(db, scope, item.id, src.mediaKey, INSIGHT_VERSION)) queued++; return; }
+    if (!src) { if (row) write(() => deleteInsight(db, scope, item.id)); return; } // its last picture was removed
+    if (!row || row.mediaKey !== src.mediaKey || row.version < INSIGHT_VERSION) { if (write(() => enqueueInsight(db, scope, item.id, src.mediaKey, INSIGHT_VERSION))) queued++; return; }
     if (row.status === "ready" && row.caption && row.embedKey) {
       const want = embedKeyOf(documentText(embedTitle(item) ?? row.caption.title, row.caption.caption, row.caption.tags));
-      if (want !== row.embedKey && requeueInsightEmbedding(db, scope, item.id, row.mediaKey, Date.now(), modelPart(want) !== modelPart(row.embedKey))) queued++;
+      const had = row.embedKey;
+      if (want !== had && write(() => requeueInsightEmbedding(db, scope, item.id, row.mediaKey, Date.now(), modelPart(want) !== modelPart(had)))) queued++;
     }
   };
+  try {
   for (let after = 0; ;) {
     const page = readItemsPage(db, since, after, DISCOVER_PAGE);
     if (!page.length) break;
@@ -82,6 +92,7 @@ export async function discoverInsights(db: DatabaseSync, opts: { catchUp?: boole
   }
   if (catchUp && opts.library !== false) {
     let lib: ReturnType<typeof getLibrary> | null = null;
+    sliceStart = -Infinity; await tick(); // a cold library load gets a turn of its own
     try { lib = getLibrary(); } catch { lib = null; /* no library here */ }
     if (lib) {
       const keep = new Set<string>();
@@ -90,8 +101,13 @@ export async function discoverInsights(db: DatabaseSync, opts: { catchUp?: boole
         if (item) { keep.add(s.id); consider(LIBRARY_INSIGHT_SCOPE, item); }
         await tick();
       }
+      flush();
       pruned += pruneInsights(db, LIBRARY_INSIGHT_SCOPE, keep);
     }
+  }
+  flush();
+  } finally {
+    if (open) { open = false; db.exec("ROLLBACK"); } // a failed slice is found again next time
   }
   return { queued, pruned };
 }
