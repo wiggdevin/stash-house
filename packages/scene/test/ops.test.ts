@@ -126,3 +126,40 @@ describe("shot lifecycle", () => {
     expect(u1.scene).toEqual(base.input.scene);
   });
 });
+
+describe("undo after removing the last member of an asset (item 1)", () => {
+  /** Remove a member and everything in the beats that refers to it, in one batch. */
+  const removal = (input: Snapshot, id: string): EditOp[] => {
+    const ops: EditOp[] = [];
+    for (const [shotId, b] of Object.entries(input.scene.beats)) {
+      const beat = structuredClone(b) as any;
+      const refs = (x: any) => [x.memberId, x.objectId, x.holderId, x.a, x.b].includes(id);
+      beat.needs = beat.needs.filter((x: any) => !refs(x));
+      beat.holds = beat.holds.filter((x: any) => !refs(x));
+      if (beat.allowedContacts) beat.allowedContacts = beat.allowedContacts.filter((x: any) => !refs(x));
+      delete beat.tracks[id];
+      ops.push({ op: "setBeat", shotId, beat });
+    }
+    ops.push({ op: "setMember", id, member: null });
+    return ops;
+  };
+  it("restores the revision and the profile for a prop", () => {
+    const gone = apply(base.input, removal(base.input, "cake"));
+    expect(Object.keys(gone.input.assets)).not.toContain(base.assets.cake.profile.digest);
+    const back = apply(gone.input, gone.inverse);
+    expect(back.revision).toBe(base.input.revision);
+    expect(back.input.assets).toEqual(base.input.assets);
+    expect(check(back.input).some((i) => i.rule === "missing-model")).toBe(false);
+    expect(evaluate(back.input, 1)).toEqual(evaluate(base.input, 1));
+  });
+  it("restores the motion too, so clips still play after undo", async () => {
+    const { clipScene } = await import("./fixtures/clip.ts");
+    const cs = clipScene();
+    const gone = apply(cs.input, removal(cs.input, "fig"));
+    const back = apply(gone.input, gone.inverse);
+    expect(back.revision).toBe(cs.input.revision);
+    expect(back.input.motion).toEqual(cs.input.motion);
+    expect(check(back.input).some((i) => i.rule === "clip-unsupported" || i.rule === "missing-model")).toBe(false);
+    expect(evaluate(back.input, 0.6)).toEqual(evaluate(cs.input, 0.6));
+  });
+});

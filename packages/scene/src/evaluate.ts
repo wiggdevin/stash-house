@@ -60,7 +60,8 @@ export function newContext(input: Snapshot): Ctx {
   const activeStart: number[] = [];
   let t = 0;
   for (const b of r.timeline.beats) { activeStart.push(t); if (b.beat || b.index === 0) t += b.durationS; }
-  return { input, tl: r.timeline, rest: new Map(), start: new Map(), startShown: new Map(), full: new Map(), walks: new Map(), clips: new Map(), visiting: new Set(), offsets: new Map(), activeStart, diagnostics: { reachShortM: new Map(), fastWalk: new Map() } };
+  // Frozen: the cached timeline is shared by every evaluation of this snapshot and must not drift from its revision.
+  return { input, tl: deepFreeze(r.timeline), rest: new Map(), start: new Map(), startShown: new Map(), full: new Map(), walks: new Map(), clips: new Map(), visiting: new Set(), offsets: new Map(), activeStart, diagnostics: { reachShortM: new Map(), fastWalk: new Map() } };
 }
 /** The shared context for a snapshot, used by evaluate and bake. Snapshots are immutable, so its cache stays valid. */
 export function context(input: Snapshot): Ctx {

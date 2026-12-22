@@ -30,7 +30,8 @@ export const LIMITS = {
  * Ids owned by other schemas, mirrored here (packages/schema is not a dependency of this package): a storyboard make
  * id (maker/makes.ts MAKE_ID_PATTERN), frame ids used as shot ids (maker/shared.ts nodeId: 1 to 100 characters),
  * library item ids (maker/shared.ts itemId: 1 to 200 characters), shot durations (maker/nodes.ts ShotDurationSchema),
- * frame names used as shot titles (200 characters) and shot captions (300 characters).
+ * frame names used as shot titles (200 characters) and shot captions (300 characters). test/schema.conformance.test.ts
+ * checks every mirrored value against packages/schema.
  */
 export const EXTERNAL_IDS = {
   makeId: /^m_[0-9a-f]{32}$/,
@@ -45,6 +46,7 @@ export const EXTERNAL_IDS = {
 /** Keys that would reach the object prototype if a record were ever built by assignment. Refused everywhere. */
 const RESERVED = new Set(["__proto__", "constructor", "prototype"]);
 const notReserved = (k: string) => !RESERVED.has(k);
+export const isReservedKey = (k: string): boolean => RESERVED.has(k);
 const RESERVED_MSG = "this name is reserved; pick another";
 
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
@@ -59,7 +61,9 @@ const fin = z.number().finite();
 const Unit = fin.min(0).max(1).transform(quantizeUnit);
 const Coord = fin.min(-LIMITS.positionM).max(LIMITS.positionM);
 const Vec3 = z.tuple([Coord, Coord, Coord]).readonly();
-const Quat = z.tuple([fin, fin, fin, fin]).readonly().refine((q) => Math.abs(Math.hypot(q[0], q[1], q[2], q[3]) - 1) < 1e-3, "rotation must be a unit quaternion");
+/** Within 1e-3 of unit length is accepted, then stored exactly normalised, so stored, hashed and evaluated agree. */
+const Quat = z.tuple([fin, fin, fin, fin]).readonly().refine((q) => Math.abs(Math.hypot(q[0], q[1], q[2], q[3]) - 1) < 1e-3, "rotation must be a unit quaternion")
+  .transform((q) => { const n = Math.hypot(q[0], q[1], q[2], q[3]); return [q[0] / n, q[1] / n, q[2] / n, q[3] / n] as const; });
 const Pose = z.object({ positionM: Vec3, rotation: Quat }).strict();
 const Digest = z.string().regex(/^[a-f0-9]{64}$/, "digest must be 64 lowercase hex characters");
 const AssetRef = z.object({ itemId: ItemId, digest: Digest }).strict();

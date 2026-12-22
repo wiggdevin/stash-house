@@ -78,7 +78,8 @@ describe("clip playback", () => {
     const under = (sec: number) => local(plain, at(plain, "shot-raise", sec), rUpper).rotation;
     const r = (sec: number) => local(input, at(input, "shot-raise", sec), rUpper).rotation;
     // At the very start the arm is where it would be without the clip; it reaches the clip by 0.15 s.
-    expect(deg(r(0), under(0))).toBeLessThan(1e-6);
+    // 1e-5°: profiles and samples are stored on the 1e-9 grid, and qangle's acos near 1 turns that into ~1e-6°.
+    expect(deg(r(0), under(0))).toBeLessThan(1e-5);
     expect(deg(r(0.15), raiseQ(0.15 * 90))).toBeLessThan(1e-3);
     // No frame-to-frame pop anywhere in the ramp: steps stay small at 240 samples a second.
     let worst = 0;
@@ -89,7 +90,7 @@ describe("clip playback", () => {
 
   it("repeats a looping clip and keeps CUBICSPLINE and STEP shapes", () => {
     const sp = (sec: number) => local(input, at(input, "shot-sway", sec), spine).rotation;
-    for (const k of [1, 2]) for (const sec of [0.2, 0.25, 0.3]) expect(deg(sp(sec + k), sp(sec))).toBeLessThan(1e-6);
+    for (const k of [1, 2]) for (const sec of [0.2, 0.25, 0.3]) expect(deg(sp(sec + k), sp(sec))).toBeLessThan(1e-5);
     // Flat tangents: the Hermite curve at a quarter of the span, not a straight slerp (second cycle, past the blend).
     const f = 0.25, h00 = 2 * f ** 3 - 3 * f ** 2 + 1, h01 = -2 * f ** 3 + 3 * f ** 2, q = swayQ(SWAY_DEG);
     const want = qnorm([h01 * q[0], h01 * q[1], h01 * q[2], h00 + h01 * q[3]]);
@@ -156,7 +157,7 @@ describe("clip playback", () => {
     const breakers: [RegExp, (m: any) => void][] = [
       [/belong to another file/, (m) => { m.digest = "another-asset"; }],
       [/do not match the frame count/, (m) => { m.clips[0].joints[0].rotation?.pop(); m.clips[0].joints[0].translation?.pop(); }],
-      [/are not numbers/, (m) => { const j = m.clips[0].joints.find((x: any) => x.rotation); j.rotation[2] = Number.NaN; }],
+      [/finite numbers/, (m) => { const j = m.clips[0].joints.find((x: any) => x.rotation); j.rotation[2] = Number.NaN; }],
       [/at least two frames/, (m) => { m.clips[0].frames = 1; }],
     ];
     for (const [why, breakIt] of breakers) {

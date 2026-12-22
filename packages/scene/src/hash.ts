@@ -56,13 +56,14 @@ export const quantizeUnit = (u: number): number => {
   return Object.is(r, -0) ? 0 : r;
 };
 
-/** A deep copy of plain JSON data with every number on the 1e-9 grid, so what is stored is exactly what is hashed. */
+/** A deep copy of plain JSON data with every number on the 1e-9 grid, so what is stored is exactly what is hashed. Objects have no prototype. */
 export function normalizeJson<T>(value: T): T {
   if (typeof value === "number") return normNumber(value) as T;
   if (Array.isArray(value)) return value.map((v) => normalizeJson(v)) as T;
   if (value !== null && typeof value === "object") {
-    const out: Record<string, unknown> = {};
-    // defineProperty, not assignment: a "__proto__" key stays a plain key and never becomes the prototype.
+    // No prototype: a lookup of a name like "toString" finds only what was stored. defineProperty, not assignment, so
+    // a "__proto__" key stays a plain key.
+    const out: Record<string, unknown> = Object.create(null);
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) if (v !== undefined) Object.defineProperty(out, k, { value: normalizeJson(v), enumerable: true, writable: true, configurable: true });
     return out as T;
   }

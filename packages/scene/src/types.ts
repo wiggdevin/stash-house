@@ -208,6 +208,11 @@ export type Snapshot = {
   readonly assets: Readonly<Record<string, AssetProfile>>;
   /** Clip samples by asset digest, for used assets only. Part of the revision. */
   readonly motion: Readonly<Record<string, AssetMotion>>;
+  /**
+   * Every validated profile and motion the snapshot was given or inherited, used or not. Not part of the revision.
+   * Edits carry it forward, so removing the last member of an asset and undoing restores the same revision.
+   */
+  readonly catalog: { readonly assets: Readonly<Record<string, AssetProfile>>; readonly motion: Readonly<Record<string, AssetMotion>> };
   readonly revision: string;
   /** The stored form of the scene: store exactly these bytes. */
   readonly sceneJson: string;

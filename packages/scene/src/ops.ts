@@ -1,6 +1,7 @@
 // Typed edit operations. A batch applies against an expected revision, all or nothing, and returns its inverse.
 // Inverses are plain "set" operations restoring every touched member, beat, card and viewer, so undo is exact.
 import { quantizeUnit } from "./hash.ts";
+import { isReservedKey } from "./schema.ts";
 import { assertSnapshot, buildSnapshot } from "./snapshot.ts";
 import type { Beat, Contact, Hold, Id, Member, Move, Need, PoseKey, SceneV1, Snapshot, Track, Viewer, VisibilityKey } from "./types.ts";
 
@@ -51,7 +52,8 @@ function trackOf(d: Draft, shotId: Id, memberId: Id): { poses?: PoseKey[]; visib
   return b.tracks[memberId] as { poses?: PoseKey[]; visibility?: VisibilityKey[]; moves?: Move[] };
 }
 function dropEmptyTrack(d: Draft, shotId: Id, memberId: Id) {
-  const t = d.beats[shotId]?.tracks[memberId];
+  const b = has(d.beats, shotId) ? d.beats[shotId]! : undefined;
+  const t = b && has(b.tracks, memberId) ? b.tracks[memberId] : undefined;
   if (t && !t.poses?.length && !t.visibility?.length && !t.moves?.length) delete (d.beats[shotId]!.tracks as Record<Id, Track>)[memberId];
 }
 /** Authored times compare on the stored 1e-6 grid, so 0.5 and 0.5000000001 are the same key. */
@@ -66,13 +68,18 @@ function removeAt<T>(list: T[] | undefined, index: number, what: string): T[] {
 class OpError extends Error {}
 
 function applyOne(d: Draft, op: EditOp): void {
+  // Ids are record keys in the draft: a reserved name would reach the prototype before validation could refuse it.
+  for (const k of ["id", "shotId", "memberId", "fromShotId", "toShotId"] as const) {
+    const v = (op as Partial<Record<typeof k, unknown>>)[k];
+    if (v !== undefined && (typeof v !== "string" || isReservedKey(v))) throw new OpError(`"${String(v)}" cannot be used as an id`);
+  }
   switch (op.op) {
     case "setMember":
       if (op.member === null) delete d.members[op.id];
       else d.members[op.id] = clone(op.member);
       return;
     case "patchMember": {
-      const m = d.members[op.id];
+      const m = has(d.members, op.id) ? d.members[op.id] : undefined;
       if (!m) throw new OpError(`member "${op.id}" does not exist`);
       d.members[op.id] = { ...m, ...clone(op.patch) };
       return;
@@ -165,7 +172,7 @@ export function applyOps(input: Snapshot, ops: readonly EditOp[], expectedRevisi
     if (e instanceof OpError) return { ok: false, conflict: false, errors: [e.message] };
     throw e;
   }
-  const built = buildSnapshot({ scene: { ...before, members: d.members, beats: d.beats, card: d.card, viewer: d.viewer }, shots: input.shots, assets: input.assets, motion: input.motion });
+  const built = buildSnapshot({ scene: { ...before, members: d.members, beats: d.beats, card: d.card, viewer: d.viewer }, shots: input.shots, assets: input.catalog.assets, motion: input.catalog.motion });
   if (!built.ok) return { ok: false, conflict: false, errors: built.errors };
   const inverse: EditOp[] = [];
   // Beats first, then members: restoring a member never fails validation because beats referencing it are restored too.

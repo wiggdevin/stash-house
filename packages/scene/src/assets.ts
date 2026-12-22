@@ -1,0 +1,154 @@
+// Validation of asset profiles and clip samples before they enter a snapshot. Both come from GLB intake, but they
+// reach the snapshot as data from outside (a store, a cache, a message), so every field the evaluator reads is
+// checked here: a damaged entry becomes a plain refusal, never an exception later in evaluation. Accepted entries
+// are normalised (every number on the 1e-9 grid, the grid the revision hashes) and frozen.
+import { z } from "zod";
+import { normalizeJson } from "./hash.ts";
+import { MAX_JOINTS, topoOrder } from "./rig.ts";
+import type { AssetMotion, AssetProfile, ClipSamples } from "./types.ts";
+
+/** Clip samples are taken at this rate at intake; a clip of d seconds has exactly ceil(d × 24) + 1 samples. */
+export const CLIP_FPS = 24;
+export const clipFrameCount = (durationS: number): number => Math.ceil(durationS * CLIP_FPS - 1e-9) + 1;
+/** Intake stores normalised rotations; anything further from unit length was damaged on the way. */
+const UNIT_TOLERANCE = 1e-6;
+
+const fin = z.number().finite();
+const Vec3 = z.tuple([fin, fin, fin]);
+const Quat = z.tuple([fin, fin, fin, fin]).refine((q) => Math.abs(Math.hypot(...q) - 1) < 1e-3, "rotation must be a unit quaternion");
+const Pose = z.object({ positionM: Vec3, rotation: Quat }).strict();
+const Index = z.number().int().min(0);
+const Limb = z.object({ upper: Index, lower: Index, end: Index, bendHint: Vec3 }).strict();
+const Joint = z.object({
+  name: z.string().min(1),
+  parent: Index.nullable(),
+  restLocal: Pose,
+  scale: fin.positive(),
+  inverseBind: z.array(fin).length(16),
+}).strict();
+const Rig = z.object({
+  joints: z.array(Joint).min(1).max(MAX_JOINTS),
+  pelvis: Index,
+  arms: z.object({ left: Limb, right: Limb }).strict(),
+  legs: z.object({ left: Limb, right: Limb }).strict(),
+  handSockets: z.object({ left: Pose, right: Pose }).strict(),
+  stride: fin.positive(),
+  maxStride: fin.positive(),
+  scheme: z.string(),
+  notes: z.array(z.string()),
+}).strict().superRefine((r, ctx) => {
+  const n = r.joints.length;
+  if (!topoOrder(r.joints.map((j) => j.parent))) ctx.addIssue({ code: "custom", path: ["joints"], message: "the joint hierarchy loops or points at a joint that does not exist" });
+  const limbs = [r.arms.left, r.arms.right, r.legs.left, r.legs.right];
+  if (r.pelvis >= n || !limbs.every((l) => l.upper < n && l.lower < n && l.end < n)) ctx.addIssue({ code: "custom", message: "the skeleton's limbs point at joints that do not exist" });
+  if (r.maxStride < r.stride) ctx.addIssue({ code: "custom", path: ["maxStride"], message: "the longest stride is shorter than the comfortable one" });
+});
+const RigStatus = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("none") }).strict(),
+  z.object({ status: z.literal("detected"), reasons: z.array(z.string()), jointCount: Index }).strict(),
+  z.object({ status: z.literal("ready"), rig: Rig }).strict(),
+]);
+const Profile = z.object({
+  digest: z.string().regex(/^[a-f0-9]{64}$/),
+  modelToMember: Pose,
+  nativeHeight: fin.positive(),
+  bounds: z.object({ min: Vec3, max: Vec3 }).strict().refine((b) => b.min.every((v, i) => v <= b.max[i]!), "the bounds are inside out"),
+  supportPoints: z.array(Vec3),
+  up: Vec3.refine((v) => Math.hypot(...v) > 1e-9, "the up axis has no length").optional(),
+  rig: RigStatus,
+  clipIds: z.array(z.string().min(1)).refine((ids) => new Set(ids).size === ids.length, "a clip is listed twice"),
+  triangles: Index,
+}).strict();
+
+/** Sample runs can be long: checked in one loop rather than one schema node per number. */
+const Samples = z.custom<number[]>((a) => Array.isArray(a) && a.every((x) => typeof x === "number" && Number.isFinite(x)), "samples must be a list of finite numbers");
+const ClipJoint = z.object({ joint: z.string(), rotation: Samples.optional(), translation: Samples.optional() }).strict();
+const Clip = z.object({
+  id: z.string().min(1),
+  fps: z.literal(CLIP_FPS),
+  frames: z.number().int().min(2, "a clip needs at least two frames"),
+  durationS: fin.positive(),
+  loops: z.boolean(),
+  joints: z.array(ClipJoint),
+}).strict();
+const Motion = z.object({ digest: z.string(), clips: z.array(Clip) }).strict();
+
+const issues = (at: string, e: z.ZodError) => e.issues.slice(0, 6).map((i) => `${at}: ${i.path.length ? `${i.path.map(String).join(".")}: ` : ""}${i.message}`);
+
+/** Entries this module produced: frozen, normalised and valid. Motion is valid only beside the profile it was checked with. */
+const goodProfiles = new WeakSet<object>();
+const goodMotion = new WeakMap<object, AssetProfile>();
+
+/** True for a profile this module accepted under this digest (used to carry catalog entries without re-checking). */
+export const isChecked = (v: unknown, digest: string): boolean => typeof v === "object" && v !== null && goodProfiles.has(v) && (v as AssetProfile).digest === digest;
+export const isCheckedMotion = (v: unknown, profile: AssetProfile): boolean => typeof v === "object" && v !== null && goodMotion.get(v) === profile;
+
+export type Checked<T> = { ok: true; value: T } | { ok: false; errors: string[] };
+
+export function checkProfile(digest: string, input: unknown): Checked<AssetProfile> {
+  if (typeof input === "object" && input !== null && goodProfiles.has(input) && (input as AssetProfile).digest === digest) return { ok: true, value: input as AssetProfile };
+  const at = `asset ${digest.slice(0, 12)}`;
+  const r = Profile.safeParse(input);
+  if (!r.success) return { ok: false, errors: issues(at, r.error) };
+  if (r.data.digest !== digest) return { ok: false, errors: [`${at}: the profile belongs to another file (filed under the wrong digest)`] };
+  const value = deepFreeze(normalizeJson(r.data)) as AssetProfile;
+  goodProfiles.add(value);
+  return { ok: true, value };
+}
+
+/** Clip-by-clip rules intake guarantees: channels on unique rig joints, exact frame counts, unit rotations. */
+function clipErrors(at: string, cs: ClipSamples, profile: AssetProfile): string[] {
+  const where = `${at}: clip "${cs.id}"`;
+  if (profile.rig.status !== "ready") return [`${where}: clips play only on figures that are ready to animate`];
+  const names = new Map<string, number>();
+  for (const j of profile.rig.rig.joints) names.set(j.name, (names.get(j.name) ?? 0) + 1);
+  const e: string[] = [];
+  if (cs.frames !== clipFrameCount(cs.durationS)) e.push(`${where}: ${cs.frames} samples do not match the frame count of a ${cs.durationS} s clip (${clipFrameCount(cs.durationS)})`);
+  if (!cs.joints.length) e.push(`${where}: moves no joint`);
+  const seen = new Set<string>();
+  for (const j of cs.joints) {
+    if (names.get(j.joint) !== 1) e.push(`${where}: "${j.joint}" is not a joint of the figure${names.has(j.joint) ? " (two joints share the name)" : ""}`);
+    if (seen.has(j.joint)) e.push(`${where}: "${j.joint}" has two channels (listed twice)`);
+    seen.add(j.joint);
+    if (!j.rotation && !j.translation) e.push(`${where}: "${j.joint}" has no samples`);
+    if (j.rotation && j.rotation.length !== 4 * cs.frames) e.push(`${where}: "${j.joint}" rotation samples do not match the frame count`);
+    if (j.translation && j.translation.length !== 3 * cs.frames) e.push(`${where}: "${j.joint}" translation samples do not match the frame count`);
+    const r = j.rotation;
+    if (r && r.length % 4 === 0) {
+      for (let k = 0; k < r.length; k += 4) {
+        if (Math.abs(Math.hypot(r[k]!, r[k + 1]!, r[k + 2]!, r[k + 3]!) - 1) > UNIT_TOLERANCE) { e.push(`${where}: "${j.joint}" sample ${k / 4} is not a unit rotation`); break; }
+      }
+    }
+    if (e.length > 6) break;
+  }
+  return e;
+}
+
+/** Validate motion against its (already accepted) profile. Clips the profile does not list cannot play and are left out. */
+export function checkMotion(digest: string, input: unknown, profile: AssetProfile): Checked<AssetMotion> {
+  if (typeof input === "object" && input !== null && goodMotion.get(input) === profile) return { ok: true, value: input as AssetMotion };
+  const at = `motion for asset ${digest.slice(0, 12)}`;
+  const r = Motion.safeParse(input);
+  if (!r.success) return { ok: false, errors: issues(at, r.error) };
+  if (r.data.digest !== digest) return { ok: false, errors: [`${at}: the samples belong to another file`] };
+  const errors: string[] = [];
+  const ids = new Set<string>();
+  for (const cs of r.data.clips) {
+    if (ids.has(cs.id)) errors.push(`${at}: two clips are called "${cs.id}"`);
+    ids.add(cs.id);
+    if (profile.clipIds.includes(cs.id)) errors.push(...clipErrors(at, cs, profile));
+  }
+  if (errors.length) return { ok: false, errors: errors.slice(0, 12) };
+  const value = deepFreeze(normalizeJson({ digest, clips: r.data.clips.filter((c) => profile.clipIds.includes(c.id)) })) as AssetMotion;
+  goodMotion.set(value, profile);
+  return { ok: true, value };
+}
+
+/** Freeze a value and everything reachable from it. Typed arrays cannot be frozen and are not used in snapshots. */
+export function deepFreeze<T>(v: T): T {
+  if (v && typeof v === "object" && !Object.isFrozen(v)) {
+    Object.freeze(v);
+    for (const k of Object.keys(v)) deepFreeze((v as Record<string, unknown>)[k]);
+  }
+  return v;
+}

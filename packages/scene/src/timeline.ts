@@ -43,7 +43,7 @@ export function buildTimeline(scene: SceneV1, shots: readonly ShotInput[]): Time
   if (errors.length) return { ok: false, errors };
   let t = 0;
   const beats: TimelineBeat[] = shots.map((s, index) => {
-    const b: TimelineBeat = { index, shotId: s.id, title: s.title.trim() || `Shot ${index + 1}`, startS: t, endS: t + s.durationS, durationS: s.durationS, beat: scene.beats[s.id] ?? null };
+    const b: TimelineBeat = { index, shotId: s.id, title: s.title.trim() || `Shot ${index + 1}`, startS: t, endS: t + s.durationS, durationS: s.durationS, beat: Object.prototype.hasOwnProperty.call(scene.beats, s.id) ? scene.beats[s.id]! : null };
     t += s.durationS;
     return b;
   });

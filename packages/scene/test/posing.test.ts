@@ -97,7 +97,8 @@ describe("hand sockets in centimetre rigs (W1)", () => {
     const m = hands(1), cm = hands(0.01);
     for (const side of ["left", "right"] as const) {
       expect(dist(cm.ava!.hands![side].positionM, m.ava!.hands![side].positionM)).toBeLessThan(1e-9);
-      expect(deg(cm.ava!.hands![side].rotation, m.ava!.hands![side].rotation)).toBeLessThan(1e-6);
+      // 1e-5°: profiles and samples are stored on the 1e-9 grid, and qangle's acos near 1 turns that into ~1e-6°.
+      expect(deg(cm.ava!.hands![side].rotation, m.ava!.hands![side].rotation)).toBeLessThan(1e-5);
     }
     expect(dist(cm.cake!.world.positionM, m.cake!.world.positionM)).toBeLessThan(1e-9);
   });
