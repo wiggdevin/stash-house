@@ -151,7 +151,8 @@ Code is the source (`packages/scene/src`); this note holds the rules that code m
   longer show, for root position, rotation and visibility scale and every exported joint's world position and turn
   from its bind pose (joints scaled below 0.001 of their skeleton root are hidden parts and not turned); the drawn shape at the first, middle and last frame,
   with skinned meshes deformed as a player does (UsdSkel) and compared with the file skinned at the evaluator's
-  joints for that frame, every joint-weight set counted (a model whose posed shape cannot be worked out fails).
+  joints for that frame, every joint-weight set counted (intake refuses more than 8 sets on a shape; a model whose posed shape cannot be
+  worked out fails).
   Tolerances: roots 0.01 mm, joint positions 0.1 mm, rotations 0.05 degrees, shapes 0.1% of
   the height. It also checks that the package was written for this revision (written on the show), that the member
   roots listed from the package are exactly the planned ones with no meshes outside them, that each carries its

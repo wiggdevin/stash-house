@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { exportStage, planExport, readBackUsdz, readbackQuery, resolveTools, verifyReadback, type ExportResult } from "../src/export/index.ts";
 import { inspectGlb } from "../src/glb/index.ts";
+import { qaxis, qmul } from "../src/math.ts";
 import type { AssetMotion, AssetProfile, Beat, Member, SceneV1, ShotInput, Snapshot } from "../src/types.ts";
 import { build, MAKE_ID } from "./fixtures/build.ts";
 import { clipScene, FIGURE_CLIPS, headQ, HEAD_DEG } from "./fixtures/clip.ts";
@@ -93,6 +94,25 @@ describe.skipIf(!tools.blender)("export proof: skeletons at their node rest, ski
     const [a, b] = [tall.shapes["0"]!, tall.shapes["30"]!];
     // At 1.25 s the sway leans the spine forward: the skinned shape moves, not only the joints.
     expect(Math.abs(a.max[1] - b.max[1]) + Math.abs(a.min[1] - b.min[1])).toBeGreaterThan(1e-3);
+  }, 300_000);
+
+  it("exports a rig with a second joint-weight set and a rig scaled to 0.0005 at its root, both swaying, as the file skins them", async () => {
+    const spread = figure({ spreadWeights: true }), small = figure({ jointScales: { hips: 0.0005 } });
+    const { input, bytes } = stage({ spread: { model: spread, clip: "sway" }, small: { model: small, clip: "sway" } });
+    const r = ok(await exportStage(input, bytes, { assetsTrusted: true, blenderPath, usdcheckerPath, timeoutMs: 240_000 }));
+    const q = readbackQuery(r.plan);
+    const rb = await readBackUsdz(r.usdz, q, { assetsTrusted: true, blenderPath });
+    if (!rb.ok) throw new Error(rb.message);
+    expect(verifyReadback(input, r.plan, q, rb.readback)).toEqual([]);
+    // Not idle: the second set changes the skinned shape (each box follows its parent half way), and the small rig's
+    // joint turns are compared, not skipped as hidden parts.
+    const one = figure({});
+    expect(spread.profile.nativeHeight).toBeCloseTo(one.profile.nativeHeight, 6);
+    const smallJoints = Object.values(rb.readback.members[r.plan.keys.small!]!.frames["30"]!.joints);
+    expect(smallJoints.length).toBeGreaterThan(0);
+    const turned = structuredClone(rb.readback), t = Object.values(turned.members[r.plan.keys.small!]!.frames["30"]!.joints)[0]!;
+    t.splice(3, 4, ...qmul([t[3], t[4], t[5], t[6]], qaxis([1, 0, 0], Math.PI / 180)));
+    expect(verifyReadback(input, r.plan, q, turned).join(" | ")).toMatch(/a joint of small is turned/);
   }, 300_000);
 
   it("drops the pose a file's clip leaves on an unanimated skeleton (A: a creature imported with its clip's pose)", async () => {

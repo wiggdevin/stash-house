@@ -93,9 +93,10 @@ export function png(width: number, height: number, pixel: (x: number, y: number)
 }
 
 // ---- Geometry helpers --------------------------------------------------------------------------------------------
-type Box = { min: Vec3; max: Vec3; joint?: number; frame?: { origin: Vec3; rot: Quat } };
+/** joint2: half the weight goes to this joint in a second joint-weight set (JOINTS_1 / WEIGHTS_1). */
+type Box = { min: Vec3; max: Vec3; joint?: number; joint2?: number; frame?: { origin: Vec3; rot: Quat } };
 function boxGeometry(boxes: readonly Box[]) {
-  const pos: number[] = [], nrm: number[] = [], uv: number[] = [], idx: number[] = [], jts: number[] = [], wts: number[] = [];
+  const pos: number[] = [], nrm: number[] = [], uv: number[] = [], idx: number[] = [], jts: number[] = [], wts: number[] = [], jts2: number[] = [], wts2: number[] = [];
   const faces: [Vec3, Vec3[]][] = [
     [[1, 0, 0], [[1, 0, 0], [1, 1, 0], [1, 1, 1], [1, 0, 1]]], [[-1, 0, 0], [[0, 0, 1], [0, 1, 1], [0, 1, 0], [0, 0, 0]]],
     [[0, 1, 0], [[0, 1, 0], [0, 1, 1], [1, 1, 1], [1, 1, 0]]], [[0, -1, 0], [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]]],
@@ -108,12 +109,14 @@ function boxGeometry(boxes: readonly Box[]) {
       let nn = n;
       if (b.frame) { p = add3(qrot(b.frame.rot, p), b.frame.origin); nn = qrot(b.frame.rot, n); }
       pos.push(...p); nrm.push(...nn); uv.push(k === 1 || k === 2 ? 1 : 0, k >= 2 ? 1 : 0);
-      jts.push(b.joint ?? 0, 0, 0, 0); wts.push(1, 0, 0, 0);
+      const half = b.joint2 !== undefined;
+      jts.push(b.joint ?? 0, 0, 0, 0); wts.push(half ? 0.5 : 1, 0, 0, 0);
+      jts2.push(b.joint2 ?? 0, 0, 0, 0); wts2.push(half ? 0.5 : 0, 0, 0, 0);
     });
     // Winding: counter-clockwise seen from outside.
     idx.push(base, base + 2, base + 1, base, base + 3, base + 2);
   }
-  return { pos, nrm, uv, idx, jts, wts };
+  return { pos, nrm, uv, idx, jts, wts, jts2, wts2, twoSets: boxes.some((b) => b.joint2 !== undefined) };
 }
 const add3 = (a: Vec3, b: Vec3): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 
@@ -122,6 +125,7 @@ function addBoxMesh(g: GlbBuilder, boxes: readonly Box[], material: number, skin
   const attributes: Json = { POSITION: g.accessor(new Float32Array(geo.pos), "VEC3"), NORMAL: g.accessor(new Float32Array(geo.nrm), "VEC3") };
   if (withUv) attributes.TEXCOORD_0 = g.accessor(new Float32Array(geo.uv), "VEC2");
   if (skinned) { attributes.JOINTS_0 = g.accessor(new Uint8Array(geo.jts), "VEC4"); attributes.WEIGHTS_0 = g.accessor(new Float32Array(geo.wts), "VEC4"); }
+  if (skinned && geo.twoSets) { attributes.JOINTS_1 = g.accessor(new Uint8Array(geo.jts2), "VEC4"); attributes.WEIGHTS_1 = g.accessor(new Float32Array(geo.wts2), "VEC4"); }
   return g.mesh({ primitives: [{ attributes, indices: g.accessor(new Uint16Array(geo.idx), "SCALAR"), material }] });
 }
 
@@ -139,6 +143,8 @@ export type FigureOptions = {
   jointScales?: Record<string, number>;
   /** An extra leaf joint above the head scaled to 1e-4 with a box weighted to it at full size in the bind: a part the model hides. */
   tinyLeaf?: boolean;
+  /** Each box weighted half to its joint (set 0) and half to the joint's parent in a second set (JOINTS_1 / WEIGHTS_1). */
+  spreadWeights?: boolean;
 };
 
 type JDef = { key: string; parent: string | null; pos: Vec3 };
@@ -223,6 +229,7 @@ export function makeFigureGlb(opts: FigureOptions): Uint8Array {
     const w = d.key === "hips" || d.key === "spine" || d.key === "chest" ? 0.13 : t;
     boxes.push({ min: [-w, 0, -t], max: [w, L, t], joint: i, frame: { origin: a, rot } });
   });
+  if (opts.spreadWeights) for (const b of boxes) { const p = defs[b.joint!]!.parent; b.joint2 = p === null ? b.joint : byKey.get(p)!; }
   const mesh = addBoxMesh(g, boxes, mat, true);
   const ibms: number[] = [];
   defs.forEach((d, i) => {

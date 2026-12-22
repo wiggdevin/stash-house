@@ -67,6 +67,8 @@ const refuse = (msg: string): never => { throw new Refusal(msg); };
 type J = Record<string, unknown>;
 const isObj = (v: unknown): v is J => typeof v === "object" && v !== null && !Array.isArray(v);
 const arr = (v: unknown, what: string): unknown[] => (v === undefined ? [] : Array.isArray(v) ? v : refuse(`${what} is not a list`));
+/** Joint-weight sets (four influences each) read per shape: 32 influences, beyond what players skin with. */
+const MAX_WEIGHT_SETS = 8;
 const idx = (v: unknown, n: number, what: string): number => (Number.isInteger(v) && (v as number) >= 0 && (v as number) < n ? (v as number) : refuse(`${what} points at something that does not exist`));
 const uint = (v: unknown, what: string, dflt?: number): number => {
   if (v === undefined && dflt !== undefined) return dflt;
@@ -430,7 +432,11 @@ function profile(bytes: Uint8Array, lim: GlbLimits, pose?: readonly Mat4[]): { p
       }
       // Every consecutive JOINTS_n / WEIGHTS_n pair: a vertex with more than four influences uses several.
       const pairs: [number, number][] = [];
-      for (let s = 0; (attrs as J)[`JOINTS_${s}`] !== undefined && (attrs as J)[`WEIGHTS_${s}`] !== undefined; s++) pairs.push([(attrs as J)[`JOINTS_${s}`] as number, (attrs as J)[`WEIGHTS_${s}`] as number]);
+      for (let s = 0; (attrs as J)[`JOINTS_${s}`] !== undefined && (attrs as J)[`WEIGHTS_${s}`] !== undefined; s++) {
+        // Each set is a full read of the vertices, so their number is bounded like any other work.
+        if (s >= MAX_WEIGHT_SETS) refuse(`a shape has more than ${MAX_WEIGHT_SETS} joint-weight sets`);
+        pairs.push([idx((attrs as J)[`JOINTS_${s}`], accessors.length, "joint indices"), idx((attrs as J)[`WEIGHTS_${s}`], accessors.length, "joint weights")]);
+      }
       const weightedPrim = !!skin && pairs.length > 0;
       const setKey = weightedPrim ? `${String(pa)}/${pairs.map((p) => p.join(",")).join("/")}` : String(pa);
       let set = sets.get(setKey);

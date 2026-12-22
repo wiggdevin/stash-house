@@ -327,4 +327,21 @@ describe("every joint-weight set skins the shape (B, more than four influences)"
     // Half at y = 1 (A) and half at y = 2 (B): 1.5. Reading set 0 alone gave 1.
     expect(r.profile.nativeHeight).toBeCloseTo(1.5, 6);
   });
+
+  it("refuses more than eight joint-weight sets on one shape, which would multiply the work of reading it", () => {
+    const g = new GlbBuilder();
+    const a = g.node({ name: "A" });
+    const pos = g.accessor(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]), "VEC3");
+    const j = g.accessor(new Uint8Array(12), "VEC4"), w = g.accessor(new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]), "VEC4");
+    const attributes: Record<string, number> = { POSITION: pos };
+    // Nine sets all naming the same two small accessors: a few bytes in the file, nine reads of every vertex.
+    for (let s = 0; s < 9; s++) { attributes[`JOINTS_${s}`] = j; attributes[`WEIGHTS_${s}`] = w; }
+    const mesh = g.mesh({ primitives: [{ attributes, indices: g.accessor(new Uint16Array([0, 1, 2]), "SCALAR") }] });
+    g.json.skins = [{ joints: [a], inverseBindMatrices: g.accessor(new Float32Array(minvert(mfromTRS([0, 0, 0], [0, 0, 0, 1])) as number[]), "MAT4") }];
+    ((g.json.scenes as Json[])[0]!.nodes as number[]).push(a);
+    g.node({ name: "Body", mesh, skin: 0 }, true);
+    const r = inspectGlb(g.build());
+    expect(r.ok).toBe(false);
+    expect(r.ok ? "" : r.errors.join("; ")).toMatch(/more than 8 joint-weight sets/);
+  });
 });
