@@ -51,6 +51,7 @@ export function SearchBar() {
   const ask = (files: File[]) => {
     clearTimeout(timer.current);
     if (!agent || !askWith({ text: q, files })) { showToast({ message: "Chat isn’t available here." }); return; }
+    if (picture && !picture.id) { controller.current?.abort(); setPicture(undefined); }
     focus(false);
   };
   const find = async (files: File[]) => {
@@ -76,14 +77,14 @@ export function SearchBar() {
   useEffect(() => {
     const outside = (e: Event) => !hasOpenTrap() && !(e.target instanceof Element && e.target.closest('[data-agent-dock-root], [role="dialog"], [data-testid="item-modal"]'));
     const over = (e: DragEvent) => {
-      if (!outside(e) || !e.dataTransfer?.types.includes("Files")) return;
+      if (e.defaultPrevented || !outside(e) || !e.dataTransfer?.types.includes("Files")) return;
       e.preventDefault(); setDrag(true);
     };
     const end = () => setDrag(false);
     const leave = (e: DragEvent) => { if (!e.relatedTarget) end(); };
     const drop = (e: DragEvent) => {
       end();
-      if (!outside(e) || !e.dataTransfer?.files.length) return;
+      if (e.defaultPrevented || !outside(e) || !e.dataTransfer?.files.length) return;
       e.preventDefault();
       const files = Array.from(e.dataTransfer.files);
       if (e.target instanceof Element && e.target.closest("[data-ask-drop]")) ask(files);
@@ -106,7 +107,7 @@ export function SearchBar() {
     <form role="search" onSubmit={e => { e.preventDefault(); go(q); }} className="relative min-w-0 flex-1"
       onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) focus(false); }}>
       <div className="flex h-11 items-center gap-1 rounded-full border border-white/10 bg-white/5 pr-1 pl-3 focus-within:border-white/40">
-        {file || imageId ? <button type="button" aria-label="Remove search picture" className="relative grid size-11 shrink-0 place-items-center" onClick={() => {
+        {file || imageId ? <button type="button" aria-label="Remove search picture" title="Picture isn’t saved to your library" className="relative grid size-11 shrink-0 place-items-center" onClick={() => {
           clearTimeout(timer.current); controller.current?.abort(); controller.current = null; setPicture(undefined);
           if (imageId || picture?.id) router.replace(searchPath(url, q));
           input.current?.focus();
@@ -123,7 +124,7 @@ export function SearchBar() {
         <input hidden type="file" accept="image/*" ref={picker} onChange={e => { if (e.target.files?.length) void find(Array.from(e.target.files)); e.target.value = ""; }} />
         <button type="button" aria-label="Search by image" title="Search by image" className="grid size-11 shrink-0 place-items-center rounded-full text-gray-300 hover:text-white" onClick={() => picker.current?.click()}><ImagePlus className="size-5" aria-hidden /></button>
       </div>
-      {(focused || file || imageId) && <div className="absolute top-full right-0 z-40 mt-3 w-full min-w-64 rounded-2xl border border-border bg-gray-950 p-1.5 text-sm text-white shadow-xl max-sm:-right-12 max-sm:w-[calc(100vw-3rem)]">
+      {(focused || picture?.error || picture && !picture.id) && <div className="absolute top-full right-0 z-40 mt-3 w-full min-w-64 rounded-2xl border border-border bg-gray-950 p-1.5 text-sm text-white shadow-xl max-sm:-right-12 max-sm:w-[calc(100vw-3rem)]">
         {(file || imageId) && <p role={picture?.error ? "alert" : "status"} className="px-3 py-2 text-xs text-muted-foreground">{picture?.error ?? (picture && !picture.id ? "Uploading…" : "Picture isn’t saved to your library.")}</p>}
         {focused && canAsk && <button type="button" onPointerDown={e => e.preventDefault()} onClick={() => ask(file ? [file] : [])} className="flex min-h-11 w-full items-center gap-2 rounded-xl px-3 hover:bg-white/5"><MessageCircle aria-hidden className="size-4" />Ask<span className="flex-1 truncate text-left text-gray-400">{q}</span>{(q.trim() || file) && <kbd className="text-xs text-muted-foreground">Tab</kbd>}</button>}
         <RecentSearches open={focused} filter={q} onPick={r => { setQ(r); go(r); }} />

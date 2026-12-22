@@ -85,7 +85,7 @@ function Editor({ id, initial, close }: { id?: string; initial: SmartRule; close
     <label className="block">Contains words<input className={field} value={rule.q ?? ""} onChange={e => change({ ...rule, q: e.target.value || undefined })} /></label>
     <label className="block">Looks or feels like<input className={field} value={rule.semantic ?? ""} onChange={e => change({ ...rule, semantic: e.target.value || undefined })} /></label>
     <div className="grid grid-cols-2 gap-2">
-      <label>Kind<select className={field} value={rule.kinds?.join(",") ?? ""} onChange={e => change({ ...rule, kinds: ITEM_KINDS.filter(k => k === e.target.value).length ? ITEM_KINDS.filter(k => k === e.target.value) : undefined })}>
+      <label>Kind<select className={field} value={rule.kinds?.join(",") ?? ""} onChange={e => change({ ...rule, kinds: e.target.value ? ITEM_KINDS.filter(k => k === e.target.value) : undefined })}>
         <option value="">Any kind</option>{(rule.kinds?.length ?? 0)>1 && <option>{rule.kinds?.join(",")}</option>}{ITEM_KINDS.map(k => <option key={k} value={k}>{k.replaceAll("-"," ")}</option>)}</select></label>
       <label>Type<select className={field} value={rule.type ?? ""} onChange={e => change({ ...rule, type: REFERENCE_TYPES.find(t => t === e.target.value) })}><option value="">Any type</option>{REFERENCE_TYPES.map(t => <option key={t}>{t}</option>)}</select></label>
       <label>Colour<input className={field} placeholder="Hex" value={rule.nearColor ?? ""} onChange={e => change({ ...rule, nearColor: e.target.value || undefined })} /></label>
@@ -98,7 +98,7 @@ function Editor({ id, initial, close }: { id?: string; initial: SmartRule; close
         change({ ...rule, date: date.from || date.to ? date : undefined });
       }} /></label>)}</div>
     </details>
-    <p aria-live="polite" className="text-muted-foreground">{!key ? "Add a valid rule to see matches." : preview.isError || preview.isPaused ? "Preview unavailable." : !preview.data ? "Looking…" : `${preview.data.count} matches${approximate ? " before extra rules" : ""}${id ? " before pins and exclusions" : ""}`}</p>
+    <p aria-live="polite" className="text-muted-foreground">{!key ? "Add a valid rule to see matches." : preview.isError || preview.isPaused ? "Preview unavailable." : !preview.data ? "Looking…" : `${preview.data.count} ${preview.data.count === 1 ? "match" : "matches"}${approximate ? " before extra rules" : ""}${id ? " before pins and exclusions" : ""}`}</p>
     <div className="flex gap-1">{preview.data?.items.map(item => item.cover && <ScopedImg key={item.id} src={mediaUrl(item.cover.media)} alt={item.title} className="aspect-square w-[15%] rounded-lg object-cover" />)}</div>
     {save.error && <p role="alert">{failure(save.error)}</p>}
     <button className={primary + " w-full"} disabled={!key || (!id && !title.trim()) || save.isPending}>{save.isPending ? "Saving…" : id ? "Save rule" : "Create smart board"}</button>
@@ -118,11 +118,11 @@ export function SmartPicks({ id, children }: { id: string; children: ReactNode }
   });
   return <Picks.Provider value={board.data ? { pins: board.data.pins, pending: update.isPending, pick: (itemId, mode) => update.mutate({ itemId, mode }) } : null}>{children}</Picks.Provider>;
 }
-export function PickButtons({ id }: { id: string }) {
+export function PickButtons({ id, inline }: { id: string; inline?: boolean }) {
   const c = useContext(Picks);
   if (!c) return null;
   const pinned = c.pins.includes(id);
-  return <div className={`absolute right-0 bottom-0 flex rounded-full bg-gray-950/90 text-white group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100 ${pinned ? "" : "opacity-0"}`}>
+  return <div className={inline ? "flex" : `absolute right-0 bottom-0 flex rounded-full bg-gray-950/90 text-white group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100 ${pinned ? "" : "opacity-0"}`}>
     <button className="grid size-11 place-items-center" aria-label={pinned ? "Unpin" : "Pin"} disabled={c.pending} onClick={() => c.pick(id, pinned ? null : "pin")}>{pinned ? <PinOff className="size-4" /> : <Pin className="size-4" />}</button>
     <button className="grid size-11 place-items-center" aria-label="Exclude from board" disabled={c.pending} onClick={() => c.pick(id, "exclude")}><X className="size-4" /></button>
   </div>;

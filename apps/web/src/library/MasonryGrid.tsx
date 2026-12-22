@@ -2,7 +2,8 @@
 import Link from "@/lib/auth/scoped-link";
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type RefObject } from "react";
 import type { ItemSummary } from "@stash/schema";
-import { Check } from "lucide-react";
+import { Panel } from "./Panel";
+import { Check, Ellipsis } from "lucide-react";
 import { FavoriteButton } from "@/favorites/FavoriteButton";
 import { KIND_RENDERERS } from "@/kinds/registry";
 import { cn } from "@/lib/cn";
@@ -89,6 +90,8 @@ export function MasonryGrid({ items, onNearEnd, label = "Items", trackOrder = tr
 }
 
 const Tile = memo(function Tile({ summary, rect, size, inView, selecting, selected }: { summary: ItemSummary; rect: { x: number; y: number; width: number; height: number }; size: "small" | "medium" | "large"; inView: boolean; selecting: boolean; selected: boolean }) {
+  const [actions, setActions] = useState(false);
+  const compact = rect.width < 152 || rect.height < 96;
   const { Card } = KIND_RENDERERS[summary.kind], board = useContext(BoardSelectionContext);
   const entries = board?.byItem.get(summary.id), shared = entries && entries.length > 1;
   const picked = shared ? entries.filter((e) => board?.selectedIds.has(e.id)).length : 0, mixed = shared && picked > 0 && picked < entries.length;
@@ -104,8 +107,22 @@ const Tile = memo(function Tile({ summary, rect, size, inView, selecting, select
         </span>
       )}
       {!selecting && summary.insight?.status === "pending" && <span className="pointer-events-none absolute bottom-1 left-1 max-w-[calc(100%-0.5rem)] rounded-lg bg-gray-950/90 px-2 py-1 text-xs text-white group-focus-within:opacity-0 group-hover:opacity-0">Still looking at this picture</span>}
-      {!selecting && <PickButtons id={summary.id} />}
-      {!selecting && (
+      {!selecting && !compact && <PickButtons id={summary.id} />}
+      {!selecting && compact && <>
+        <button type="button" aria-label={`Actions for ${summary.title}`} aria-haspopup="dialog" onClick={() => setActions(true)}
+          className="absolute top-0 right-0 grid size-11 place-items-center rounded-full opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100">
+          <Ellipsis className="size-6 rounded-full bg-gray-950/85 p-1 text-white" />
+        </button>
+        {actions && <Panel title={summary.title || "Item actions"} close={() => setActions(false)}>
+          <div className="flex flex-wrap gap-2 [&_button]:min-h-11 [&_button]:min-w-11">
+            <SaveButton removeFrom={board?.source} itemIds={[summary.id]} itemTitle={summary.title} />
+            <PlaceOnCanvasButton itemId={summary.id} itemTitle={summary.title} compact />
+            <FavoriteButton itemId={summary.id} itemTitle={summary.title} compact />
+            <PickButtons id={summary.id} inline />
+          </div>
+        </Panel>}
+      </>}
+      {!selecting && !compact && (
         <div className={cn("pointer-events-none absolute inset-x-0 top-0 flex items-start justify-end flex-wrap gap-1 p-1 opacity-0 max-sm:gap-0 max-sm:p-0 [&>button]:shrink-0 max-sm:[&>button]:size-11 pointer-coarse:[&>button]:size-11 transition-opacity duration-over group-focus-within:opacity-100 group-hover:opacity-100", size === "large" && "p-3")}>
           <PlaceOnCanvasButton itemId={summary.id} itemTitle={summary.title} compact className={cn(HOVER_ACTION, size === "small" && "size-8")} />
           <SaveButton removeFrom={board?.source} itemIds={[summary.id]} itemTitle={summary.title} compact={size === "small"} className={HOVER_ACTION} />

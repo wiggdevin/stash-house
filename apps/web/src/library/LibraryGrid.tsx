@@ -95,7 +95,7 @@ function GridToolbar({ exact, count, noun, secondary, color, onColor }: { count:
             </button>
             <Popover open={menu === "color"} onClose={close} label="Colour filter" testId="grid-color-menu" className="w-[304px] max-w-[calc(100vw-1.5rem)] -right-11">
               <div className="grid grid-cols-6 gap-0.5 p-1">
-                {COLOR_BUCKETS.map((b) => <button key={b.id} type="button" data-testid={`grid-color-${b.id}`} aria-label={b.label} title={b.label} aria-pressed={color === b.id} onClick={() => { onColor(color === b.id ? null : b.id); close(); }} className={cn("size-11 scale-75 rounded-full border-[1.5px] border-white/15 transition-transform duration-over hover:scale-110", color === b.id && "ring-2 ring-white ring-offset-2 ring-offset-gray-950")} style={{ background: b.swatch }} />)}
+                {COLOR_BUCKETS.map((b) => <button key={b.id} type="button" data-testid={`grid-color-${b.id}`} aria-label={b.label} title={b.label} aria-pressed={color === b.id} onClick={() => { onColor(color === b.id ? null : b.id); close(); }} className={cn("size-11 rounded-full border-[6px] border-transparent bg-clip-padding motion-safe:transition-colors duration-over hover:border-white/20", color === b.id && "ring-2 ring-white ring-offset-2 ring-offset-gray-950")} style={{ backgroundColor: b.swatch }} />)}
               </div>
               <ExactColour value={exact} apply={hex => { onColor(null, hex); close(); }} />
               {(color || exact) && <button type="button" data-testid="grid-color-clear" onClick={() => { onColor(null); close(); }} className={cn(row, "mt-1")}>Clear colour</button>}

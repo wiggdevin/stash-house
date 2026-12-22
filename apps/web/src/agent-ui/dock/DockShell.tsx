@@ -41,7 +41,7 @@ type Box = { left: number; top: number; width: number; height: number };
 
 export const PIN_WIDTH = 400, NARROW = 640, DONE_MS = 6000;
 const PENDING_LINE: Record<ThreadOpKind, string> = { restore: "Loading your last chat…", open: "Opening chat…", delete: "Deleting chat…", rename: "Renaming chat…" };
-const MATERIAL = "bg-[rgb(21_21_21/.86)] backdrop-blur-[24px] shadow-[0_0_0_1px_rgb(255_255_255/.07),inset_0_1px_0_rgb(255_255_255/.06),0_12px_40px_-12px_rgb(0_0_0/.7)] [@media(prefers-reduced-transparency:reduce)]:bg-gray-950 [@media(prefers-reduced-transparency:reduce)]:backdrop-blur-none";
+const MATERIAL = "bg-gray-950/95 backdrop-blur-[24px] shadow-[0_0_0_1px_rgb(255_255_255/.07),inset_0_1px_0_rgb(255_255_255/.06),0_12px_40px_-12px_rgb(0_0_0/.7)] [@media(prefers-reduced-transparency:reduce)]:bg-gray-950 [@media(prefers-reduced-transparency:reduce)]:backdrop-blur-none";
 const TRAY_BTN = `h-8 shrink-0 rounded-full px-2.5 text-xs hover:bg-gray-800 ${RING} max-sm:h-11`;
 const ESC_POPOVERS = '[data-testid="estimate-confirm"], [data-testid="make-settings"], [data-testid="make-settings-chip"][aria-expanded="true"], [data-testid="agent-save-picker"], [data-testid="canvas-confirm"], [data-testid="agent-fix-form"], [data-testid="agent-thread-rename"], [data-testid="agent-delete-confirm"]';
 const SCRIM_CLEAR = "[data-testid=maker-inspector], [data-testid^=canvas-live-panel-]";
@@ -183,8 +183,10 @@ export function DockShell(props: DockShellProps) {
       if (target.frame) { if (n) setNotice(n); return; }
       if (end === "ended") { point?.mark && point.clear(); return; }
       const back = !live.current.text.trim();
-      if (back && !target.pictures?.length) { withdraw(); ctl.setDraft(text); }
-      else if (target.pictures?.length && back) { withdraw(); ctl.setDraft(text); pictures.add(target.pictures.map(p => p.file)); }
+      if (back && !pictures.hasDraft()) {
+        withdraw(); ctl.setDraft(text);
+        if (target.pictures?.length) pictures.add(target.pictures.map(p => p.file));
+      }
       if (end === "invalid") return setNotice(n ?? "Check your picks.");
       setNotice(end === "busy" ? "This canvas is answering in another tab." : back ? "That chat was deleted in another tab. This is a new chat; your message is back." : "That chat was deleted in another tab. This is a new chat.");
     });
@@ -325,7 +327,7 @@ export function DockShell(props: DockShellProps) {
         <AnimatePresence>{scrimOn ? <Scrim key="scrim" origin={box} transition={scrimTransition(reduced)} /> : null}</AnimatePresence>
         <motion.div className="pointer-events-none absolute inset-0" animate={hidden ? (reduced ? { opacity: 0 } : { opacity: 0, y: 16 }) : reduced ? { opacity: 1 } : { opacity: 1, y: 0 }} transition={reduced ? REDUCED : { duration: 0.16, ease: [0.23, 1, 0.32, 1] }} inert={hidden || undefined}>
           <motion.div data-testid="agent-dock-stack" style={{ bottom: pinned ? 0 : sheet ? kb : (narrow ? bottom.narrow : bottom.wide) + kb, left: pinned || narrow ? 0 : Math.max(0, Math.min(insetLeft, box.width - 536)), y: sheet ? drag.y : 0 }} className={cn("absolute inset-x-0 flex flex-col-reverse", pinned ? "top-0 gap-3 px-3 pb-3" : sheet ? "items-stretch" : "items-center gap-2")}>
-            <div className={cn("relative flex w-full justify-center", sheet && "after:absolute after:inset-x-0 after:top-full after:h-40 after:bg-[rgb(21_21_21)]")}>
+            <div className={cn("relative flex w-full justify-center", sheet && "after:absolute after:inset-x-0 after:top-full after:h-40 after:bg-gray-950")}>
               {confirm && <div data-testid="agent-confirm-slot" style={pillW === "auto" ? undefined : { width: pillW }} className="pointer-events-auto absolute bottom-full left-1/2 z-10 mb-2 -translate-x-1/2 [&>[data-testid=estimate-confirm]]:w-full">{confirm}</div>}
               <motion.div layout={!reduced} layoutDependency={pillPinMove ? layoutKey : undefined} transition={pillPinMove ? growLayout(reduced) : shellLayout(reduced)} onLayoutAnimationComplete={() => { setPillPinMove(false); ping(); }}
                 data-testid="agent-pill" data-kind={pillKind} onPointerEnter={() => view === "done" && setHold(true)} onPointerLeave={() => setHold(false)} onFocus={() => view === "done" && setHold(true)} onBlur={() => setHold(false)}

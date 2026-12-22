@@ -10,7 +10,7 @@ export function FilterPill({ label, count, selected, hidden, ...link }: Componen
   return (
     <Link {...link} scroll={false} aria-current={selected ? "page" : undefined} className={cn(pillClass(selected), "snap-start", hidden && "opacity-60")}>
       {label}
-      {count !== null && <span aria-label={`${count} items`} className={cn("text-[13px] tabular-nums", selected ? "text-[#0e0e0e]/55" : "text-[#8a8a8a]")}>{fmt.format(count)}</span>}
+      {count !== null && <span aria-label={`${count} items`} className={cn("text-[13px] tabular-nums", selected ? "text-black/65" : "text-gray-400")}>{fmt.format(count)}</span>}
     </Link>
   );
 }

@@ -14,7 +14,7 @@ export function RecentSearches({ open, filter, onPick }: { open: boolean; filter
   const recent = useQuery({ queryKey: makerKeys.recent(), queryFn: ({ signal }) => makerApi.recentSearches(signal), enabled: open, staleTime: 10_000, retry: false });
   const clear = useMutation({ mutationFn: (q?: string) => makerApi.clearRecentSearches(q), onSuccess: (s) => qc.setQueryData(makerKeys.recent(), s) });
   const f = filter.trim().toLowerCase();
-  const rows = (recent.data ?? []).filter((s) => !f || (s.q.toLowerCase().includes(f) && s.q.toLowerCase() !== f));
+  const rows = Array.from(new Map((recent.data ?? []).map(s => [s.q, s])).values()).filter((s) => !f || (s.q.toLowerCase().includes(f) && s.q.toLowerCase() !== f));
   if (!open || rows.length === 0) return null;
   return (
     <div data-testid="recent-searches" onPointerDown={(e) => e.preventDefault()} className="max-h-[42dvh] overflow-auto border-t border-border">

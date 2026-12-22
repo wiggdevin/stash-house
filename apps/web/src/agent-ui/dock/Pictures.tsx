@@ -59,7 +59,7 @@ export function usePictures() {
     }
   };
   return {
-    entries, warning, add, remove,
+    entries, warning, add, remove, hasDraft: () => current.current.length > 0,
     ready: entries.filter((p): p is Pending & ChatPicture => !!p.id),
     blocked: entries.some(p => !p.id),
     sent: () => { update(current.current.filter(p => !entries.includes(p))); warn(""); },

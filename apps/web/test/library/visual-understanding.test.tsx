@@ -1,0 +1,210 @@
+import { FIXTURES } from "@stash/schema/fixtures";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { makeBoard, makeSummary, wrap } from "./_ui";
+
+const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }));
+vi.mock("next/navigation", () => ({ useRouter: () => router, usePathname: () => "/", useSearchParams: () => new URLSearchParams() }));
+vi.mock("next/link", () => ({ default: ({ scroll: _s, prefetch: _p, ...p }: Record<string, unknown>) => <a {...p} /> }));
+
+const { SearchBar, searchPath } = await import("@/library/SearchBar");
+const { ExactColour } = await import("@/library/ExactColour");
+const { LibraryGrid } = await import("@/library/LibraryGrid");
+const { usePictures } = await import("@/agent-ui/dock/Pictures");
+const { Inbox } = await import("@/library/Inbox");
+const { SmartButton, searchRule, SmartPicks, PickButtons } = await import("@/library/boards/Smart");
+const { BoardManager } = await import("@/library/boards/Deletions");
+const { Activity } = await import("@/app/connect-assistant/Activity");
+const { InfoPanel } = await import("@/library/InfoPanel");
+const { Gallery } = await import("@/agent-ui/thread/Gallery");
+const { hideToast } = await import("@/library/Toast");
+
+const pageInfo = { total: 1, nextCursor: null };
+const file = new File(["fixture"], "study.png", { type: "image/png" });
+const fetcher = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({}));
+beforeEach(() => {
+  vi.stubGlobal("fetch", fetcher);
+  vi.stubGlobal("URL", class extends URL { static createObjectURL = () => "blob:fixture"; static revokeObjectURL = vi.fn(); });
+  vi.stubGlobal("matchMedia", () => ({ matches: false, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} }));
+  vi.stubGlobal("scrollTo", vi.fn());
+});
+afterEach(() => { cleanup(); hideToast(); fetcher.mockReset(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
+const button = (name: string) => screen.getByRole("button", { name });
+
+it("searches as you type and only hands the draft to chat on request", async () => {
+  const receive = vi.fn((e: Event) => e.preventDefault());
+  window.addEventListener("stash:ask-draft", receive);
+  try {
+    render(wrap(<SearchBar />));
+    const input = screen.getByRole("searchbox");
+    fireEvent.focus(input); fireEvent.change(input, { target: { value: "mist" } });
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/search?q=mist", { scroll: false }));
+    fireEvent.submit(input.closest("form")!);
+    expect(router.push).toHaveBeenCalledWith("/search?q=mist");
+    expect(receive).not.toHaveBeenCalled();
+    fireEvent.focus(input); fireEvent.keyDown(input, { key: "Tab" });
+    expect((receive.mock.calls[0]![0] as CustomEvent).detail).toEqual({ text: "mist", files: [] });
+  } finally { window.removeEventListener("stash:ask-draft", receive); }
+});
+
+it("keeps only the latest pasted picture and never sends two ranking requests together", async () => {
+  let first!: (r: Response) => void;
+  fetcher.mockImplementationOnce(() => new Promise(resolve => { first = resolve; })).mockResolvedValueOnce(Response.json({ imageQueryId: "latest_id" }));
+  render(wrap(<SearchBar />));
+  for (let i=0;i<2;i++) fireEvent.paste(document.body, { clipboardData: { files: [file] } });
+  await waitFor(() => expect(router.push).toHaveBeenCalledWith("/search?imageQueryId=latest_id"));
+  await act(async () => first(Response.json({ imageQueryId: "older_id" })));
+  expect(router.push).toHaveBeenCalledTimes(1);
+  expect(searchPath("nearColor=abcdef&kind=image", "", "latest_id")).toBe("/search?kind=image&imageQueryId=latest_id");
+});
+
+it("shows an expired image instead of an empty results message", async () => {
+  fetcher.mockResolvedValue(Response.json({ error: "expired" }, { status: 410 }));
+  render(wrap(<LibraryGrid query={{ imageQueryId: "expired_id" }} toolbar={false} />));
+  expect(await screen.findByText(/picture expired/)).toBeTruthy();
+});
+
+it("accepts only exact colours and normalizes them for ranking", () => {
+  const apply = vi.fn();
+  render(<ExactColour apply={apply} />);
+  fireEvent.change(screen.getByLabelText(/Exact colour/), { target: { value: "#ABC" } });
+  expect((button("Find") as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.change(screen.getByLabelText(/Exact colour/), { target: { value: "#ABCDEF" } });
+  fireEvent.click(button("Find")); expect(apply).toHaveBeenCalledWith("abcdef");
+});
+
+it("leaves word matches in place beside a separately counted visual group", async () => {
+  fetcher.mockImplementation(async url => url.includes("semantic") ? Response.json({ group: "semantic", items: [makeSummary("similar")], pageInfo: { ...pageInfo, total: 8 }, coverage: { analysed: 12, total: 12 } }) : Response.json({}));
+  render(wrap(<LibraryGrid query={{ q: "mist" }} initial={{ items: [makeSummary("word")], pageInfo }} />));
+  expect((await screen.findByText(/Looks or feels like it/)).textContent).toContain("8");
+  expect(screen.getByTestId("grid-count").textContent).toBe("Matches 1");
+});
+
+it("limits pictures, isolates failures and obtains fresh handles for a reused file", async () => {
+  let n = 0;
+  fetcher.mockImplementation(async () => ++n === 2 ? Response.json({}, { status: 415 }) : Response.json({ attachmentId: "ia_" + n }));
+  const { result } = renderHook(() => usePictures());
+  act(() => result.current.add([file, ...[1,2,3,4].map(i => new File(["x"], i+".png"))]));
+  await waitFor(() => expect(result.current.ready).toHaveLength(3));
+  expect(result.current.entries[1]?.error).toContain("Can’t read");
+  expect(result.current.blocked).toBe(true);
+  act(() => result.current.remove(result.current.entries[1]!));
+  act(() => result.current.sent()); act(() => result.current.add([file]));
+  await waitFor(() => expect(result.current.ready[0]?.id).toBe("ia_5"));
+});
+
+it("moves focus to the next Inbox card, supports selection and undoes dismissal", async () => {
+  const hidden = new Set<string>();
+  fetcher.mockImplementation(async (url, init) => {
+    if (init?.body) {
+      const ids = JSON.parse(String(init.body)).itemIds as string[];
+      ids.forEach(id => url.endsWith("undismiss") ? hidden.delete(id) : hidden.add(id));
+      return Response.json({ dismissed: ids });
+    }
+    return Response.json({ entries: ["a","b","c"].filter(id => !hidden.has(id)).map(id => ({ item: makeSummary(id), suggestions: [] })), pageInfo, dismissed: hidden.size });
+  });
+  render(wrap(<Inbox />));
+  const row = await screen.findByRole("article", { name: "Tile a" });
+  fireEvent.keyDown(row, { key: "x" }); fireEvent.keyDown(row, { key: "ArrowDown" });
+  fireEvent.keyDown(document.activeElement!, { key: "x" }); fireEvent.keyDown(document.activeElement!, { key: "d" });
+  expect(document.activeElement?.getAttribute("aria-label")).toBe("Tile c");
+  await screen.findByText("Dismissed");
+  expect(hidden.size).toBe(2);
+  fireEvent.keyDown(document.activeElement!, { key: "u" }); await screen.findByText("Tile a");
+  expect(hidden.size).toBe(0);
+});
+
+it("previews valid rules and exposes pin and exclude only on smart boards", async () => {
+  const board = makeBoard("smart", "Study", { kind: "smart" });
+  fetcher.mockImplementation(async url => Response.json(url.includes("/items") ? { items: [makeSummary("a")], pageInfo } : { board, rule: { q: "mist" }, pins: [], excludes: [], semantic: "none" }));
+  render(wrap(<><SmartButton /><SmartPicks id="smart"><PickButtons id="a" /></SmartPicks></>));
+  fireEvent.click(await screen.findByRole("button", { name: "Pin" }));
+  await waitFor(() => expect(fetcher.mock.calls.some(([, init]) => init?.body === '{"itemId":"a","mode":"pin"}')).toBe(true));
+  fireEvent.click(button("Smart board")); fireEvent.change(screen.getByLabelText("Contains words"), { target: { value: "mist" } });
+  expect(await screen.findByText("1 match")).toBeTruthy();
+  expect(searchRule({ q: "mist", favorite: "1" })).toBeNull();
+  expect(searchRule({ q: "mist", kind: "image" })).toMatchObject({ q: "mist", kinds: ["image"] });
+});
+
+it("confirms the exact preview and can restore from history without a toast", async () => {
+  const id = "bd_" + "a".repeat(32), impact = { boardIds: ["a"], subBoards: 0, removedSaves: 4, keptItems: 4, digest: "b".repeat(64) };
+  fetcher.mockImplementation(async (url, init) => Response.json(url.endsWith("/undo") ? { restored: ["a"] } : String(init?.body).includes("preview") ? { impact } : { impact, undoId: id }));
+  render(wrap(<BoardManager boards={[{ ...makeBoard("a","One"), coverUrl: null }]} label="Your boards" />));
+  fireEvent.click(button("Options for One")); fireEvent.click(button("Delete board"));
+  await screen.findByText(/4 items stay/); fireEvent.click(button("Delete"));
+  fireEvent.click(await screen.findByText("Deleted boards")); fireEvent.click(button("Undo"));
+  await screen.findByText("All boards restored.");
+  expect(fetcher.mock.calls[1]?.[1]?.body).toBe(JSON.stringify({ boardIds: ["a"], digest: impact.digest }));
+  expect(fetcher.mock.calls[2]?.[0]).toContain(id + "/undo");
+});
+
+it("expands several chat results and opens the selected picture", () => {
+  const open = vi.fn(), items = ["a","b"].map(itemId => ({ itemId, title: itemId, cover: null }));
+  render(wrap(<Gallery items={items} open={open} />));
+  fireEvent.click(button("Expand gallery · 2")); fireEvent.click(button("b")); fireEvent.click(button("Open"));
+  expect(open).toHaveBeenCalledWith(items[1]); expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("restores the selected assistant deletion", async () => {
+  fetcher.mockResolvedValueOnce(Response.json({ receipts: [{ id: "one", summary: "Deleted study", createdAt: new Date().toISOString(), undoneAt: null }] })).mockResolvedValueOnce(Response.json({ undone: true }));
+  render(<Activity />); fireEvent.click(await screen.findByText("Undo")); await screen.findByText("Restored");
+  expect(fetcher.mock.calls[1]?.[1]?.body).toBe('{"receiptId":"one"}');
+});
+
+it("marks automatic tags and requires a click to accept the suggested title", async () => {
+  const item = { ...FIXTURES.image, provenance: { ...FIXTURES.image.provenance, origin: "user" as const } };
+  fetcher.mockImplementation(async () => Response.json({ item, insight: { status: "pending", automatic: ["tags"], suggestedTitle: "Morning", title: item.title, tags: ["mist"], colors: [], summary: null, width: null, height: null, caption: null } }));
+  render(wrap(<InfoPanel item={item} boards={[]} />)); await screen.findByText("Automatic tags");
+  expect(screen.getByText("Still looking at this picture")).toBeTruthy();
+  expect(fetcher).toHaveBeenCalledTimes(1); fireEvent.click(button("Use title"));
+  await waitFor(() => expect(fetcher.mock.calls[1]?.[1]?.body).toBe('{"title":"Morning"}'));
+});
+
+it("opens the small tile action menu with nonshrinking touch targets", async () => {
+  vi.stubGlobal("innerWidth", 390);
+  render(wrap(<LibraryGrid query={{}} initial={{ items: [makeSummary("a")], pageInfo }} toolbar={false} />));
+  fireEvent.click(await screen.findByRole("button", { name: "Actions for Tile a" }));
+  const dialog = screen.getByRole("dialog");
+  for (const id of ["save-button","place-on-canvas"]) {
+    const b = screen.getByTestId(id);
+    expect(dialog.contains(b)).toBe(true);
+    expect(b.parentElement!.className).toContain("min-w-11");
+  }
+});
+
+it("sends an image-only turn using the handle and retains only the local file for reuse", async () => {
+  const { startChat, sendTarget, getSession, __resetAgentStores } = await import("@/agent-ui/store");
+  const scope = { type: "library" } as const;
+  const target = sendTarget(scope);
+  const id = "ia_" + "a".repeat(48);
+  target.pictures = [{ id, file }];
+  fetcher.mockResolvedValueOnce(new Response("", { headers: { "content-type": "application/x-ndjson" } }));
+  try {
+    const result = startChat(scope, "", { surface: "library", selectedNodeIds: [], itemIds: [] }, target);
+    expect(result).not.toBeNull();
+    await result;
+    expect(JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body))).toMatchObject({ message: "", attachments: [id] });
+    expect(getSession(scope).turns[0]).toMatchObject({ role: "user", text: "", files: [file] });
+  } finally { __resetAgentStores(); }
+});
+
+it("polls pending picture results instead of rendering an empty grid", async () => {
+  fetcher.mockResolvedValueOnce(Response.json({ status: "pending", code: "pending" }, { status: 202 }))
+    .mockResolvedValueOnce(Response.json({ items: [makeSummary("picture")], pageInfo }));
+  render(wrap(<LibraryGrid query={{ imageQueryId: "pending_id" }} toolbar={false} />));
+  expect(screen.getByText("Looking at this picture…")).toBeTruthy();
+  expect(await screen.findByLabelText("Tile picture", {}, { timeout: 3500 })).toBeTruthy();
+});
+
+it("asks again after a conflicting deletion and only sends the replacement digest on a new click", async () => {
+  const impact = { boardIds: ["a"], subBoards: 0, removedSaves: 1, keptItems: 1, digest: "c".repeat(64) };
+  fetcher.mockResolvedValueOnce(Response.json({ impact }))
+    .mockResolvedValueOnce(Response.json({ code: "changed" }, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({ impact: { ...impact, removedSaves: 3, digest: "d".repeat(64) } }));
+  render(wrap(<BoardManager boards={[{ ...makeBoard("a","One"), coverUrl: null }]} label="Your boards" />));
+  fireEvent.click(button("Options for One")); fireEvent.click(button("Delete board"));
+  await screen.findByText(/1 save will go/); fireEvent.click(button("Delete"));
+  await screen.findByText(/3 saves will go/);
+  expect(fetcher).toHaveBeenCalledTimes(3);
+  expect(screen.getByText(/boards changed/)).toBeTruthy();
+});
