@@ -866,7 +866,7 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
     const near = 1e-6 * Math.max(1, Math.hypot(rest[0]!, rest[1]!, rest[2]!));
     const holds = (k: number): boolean => {
       const o = k * stride + at;
-      return turn ? !(qangle(qnorm([vals[o]!, vals[o + 1]!, vals[o + 2]!, vals[o + 3]!]), d.q) > 1e-6)
+      return turn ? !(qangle([vals[o]!, vals[o + 1]!, vals[o + 2]!, vals[o + 3]!], d.q) > 1e-6)
         : !(Math.hypot(vals[o]! - rest[0]!, vals[o + 1]! - rest[1]!, vals[o + 2]! - rest[2]!) > near);
     };
     if (!holds(0)) return false;

@@ -326,6 +326,17 @@ describe("animation on nodes that are not joints (item 12)", () => {
     expect(few.ok && few.profile.clipIds.includes("raise")).toBe(true);
     expect(!many.ok && many.errors.join(" ")).toMatch(/numbers compared to check the parts that are not joints/);
   });
+  it("compares a shared output once for all the parts that rest at the same value", () => {
+    // One comparison of the output is 60,000 numbers. Twenty of them would pass the limit; one answer is kept for all.
+    const keys = Array.from({ length: 20_000 }, (_, i) => [0, (i % 2) * 1e-7, 0]);
+    const r = inspectGlb(driven(keys, (j) => Array.from({ length: 20 }, (_, i) => {
+      j.nodes.push({ name: `Part ${i}` });
+      j.scenes[0].nodes.push(j.nodes.length - 1);
+      return j.nodes.length - 1;
+    })), { maxDecodedValues: 500_000 });
+    if (!r.ok) throw new Error(r.errors.join());
+    expect(r.profile.clipIds).toContain("raise");
+  });
   it("keeps a clip whose Armature channel holds the rest pose", () => {
     const bytes = mutate((j) => { const a = j.animations.find((x: Json) => x.name === "raise"), s = j.animations.find((x: Json) => x.name === "still"); a.samplers.push(s.samplers[0]); a.channels.push({ sampler: a.samplers.length - 1, target: { node: armature(j), path: "rotation" } }); }, figure());
     const r = inspectGlb(bytes);

@@ -20,6 +20,8 @@ vi.mock("../src/glb/index.ts", async (orig) => {
 const { lowerLimit, MAX_DATA_BYTES, MAX_JOINT_FRAMES, planExport } = await import("../src/export/plan.ts");
 const { castScene, clipFigure, clipScene } = await import("./fixtures/clip.ts");
 const { build } = await import("./fixtures/build.ts");
+const { packGlb } = await import("./fixtures/glb-writer.ts");
+const { inspectGlb } = await import("../src/glb/index.ts");
 beforeEach(() => { calls.sha.length = 0; calls.bake = 0; calls.floor = 0; });
 
 describe("motion that cannot fit the data file is refused before it is built (3a)", () => {
@@ -74,7 +76,7 @@ describe("model bytes for one export are bounded (3b)", () => {
   });
 
   it("counts the files as given, so the order of the members never changes the answer", () => {
-    // Files of different sizes whose export copies are equal, and enough members that their numbers have two digits.
+    // Files of different sizes, whose export copies differ again by a few bytes with the member's number, and enough members that their numbers have two digits.
     const moving = clipFigure(), still = clipFigure([]), { scene, shots } = clipScene();
     expect(moving.bytes.length).toBeGreaterThan(still.bytes.length);
     const plan = (order: (typeof moving)[], maxModelBytes: number) => {
@@ -90,6 +92,21 @@ describe("model bytes for one export are bounded (3b)", () => {
       expect(plan(order, given - 1).ok).toBe(false);
     }
   });
+
+  it("keeps the built-in limit when the option is not a number", () => {
+    // One 60 MB file (a small figure and unused bytes) for five members: 300 MB in all, over the built-in 256 MB.
+    const small = clipFigure([]).bytes, view = new DataView(small.buffer, small.byteOffset, small.byteLength), jsonLength = view.getUint32(12, true);
+    const json = JSON.parse(new TextDecoder().decode(small.subarray(20, 20 + jsonLength))), bin = new Uint8Array(60 * 1024 * 1024);
+    bin.set(small.subarray(28 + jsonLength));
+    json.buffers[0].byteLength = bin.length;
+    const bytes = packGlb(json, bin), r = inspectGlb(bytes), { scene, shots } = clipScene();
+    if (!r.ok) throw new Error(r.errors.join("; "));
+    const digest = r.profile.digest;
+    const members = Object.fromEntries(Array.from({ length: 5 }, (_, i) => [`m${i}`, { ...scene.members.fig!, source: { kind: "model" as const, asset: { itemId: "item-x", digest } } }]));
+    const beats = Object.fromEntries(shots.map((x) => [x.id, { needs: [], holds: [], tracks: {} }]));
+    const p = planExport(build({ scene: { ...scene, members, beats }, shots, assets: { [digest]: r.profile }, motion: {} }), { [digest]: bytes }, { maxModelBytes: Number.NaN, maxDataBytes: Number.NaN });
+    expect(!p.ok && p.message).toMatch(/models add up to more than the 256 MB/);
+  }, 60_000);
 });
 
 describe("per-file work is done once (3c)", () => {
