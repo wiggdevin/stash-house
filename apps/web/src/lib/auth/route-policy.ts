@@ -7,6 +7,7 @@ const prefix = (base: string, map: Record<string, string>) =>
 
 export const routePolicies: Record<string, Partial<Record<string, RoutePolicy>>> = {
   ...uniform("operator", {
+    "/api/agent/attachments": "POST", "/api/agent/attachments/[id]": "DELETE",
     "/api/agent/chat": "POST", "/api/agent/client-ack": "POST", "/api/agent/client-command": "POST",
     "/api/agent/conversations/[id]": "GET PATCH DELETE", "/api/agent/history": "GET",
     "/api/agent/loop": "POST", "/api/agent/loop/[id]/stop": "POST", "/api/agent/loop/lock": "POST",
@@ -56,7 +57,7 @@ export const routePolicies: Record<string, Partial<Record<string, RoutePolicy>>>
     "/api/insights/status": "GET", "/api/search/semantic": "GET",
     "/api/inspo/direction": "POST", "/api/items/[id]/crop": "POST", "/api/items/[id]/doc": "GET", "/api/items": "GET POST",
     "/api/makes": "GET POST", "/api/picks": "GET POST PATCH DELETE", "/api/saves/[id]": "GET PATCH",
-    "/api/uploads": "POST", "/api/uploads/from-url": "POST",
+    "/api/uploads": "POST", "/api/uploads/from-url": "POST", "/api/image-queries": "POST",
     "/media/library/[...path]": "GET HEAD", "/media/store/[...path]": "GET HEAD",
     "/api/canvases/[canvasId]/sync-grant": "POST", "/api/canvases": "POST GET", "/ingest/[...path]": "GET POST",
   }),

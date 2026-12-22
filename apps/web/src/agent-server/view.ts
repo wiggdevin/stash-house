@@ -16,6 +16,7 @@ import { framePageUrl } from "@/library/server/export/make-export";
 import { holdSnapshot, SnapshotLimitError, withHeld } from "@/maker/motion/server/snapshots";
 import { positionSite, type SiteFacts } from "@/maker/site/position";
 import { siteReviews } from "@/maker/site/review";
+import { EphemeralExpired, readRunAttachment } from "@/ephemeral/media";
 import { AgentHttpError } from "./errors";
 import { sampleMotion, VIEW_VIDEO_FORMAT_WHITELIST, VIEW_VIDEO_MAX_PIXELS, type MotionEvidence } from "./motion-samples";
 import { IMAGE_MIN_SIDE, inspectImage } from "./providers/types";
@@ -24,6 +25,8 @@ import type { LiveRun } from "./state";
 
 export { VIEW_VIDEO_FORMAT_WHITELIST, VIEW_VIDEO_MAX_PIXELS };
 export const VIEW_MAX_ITEMS = 6, VIEW_MAX_SIDE = 1024, VIEW_MAX_BYTES = 1_500_000, VIEW_MAX_CALLS = 8, VIEW_MAX_FRAMES = 3;
+/** Attachment views a run may make; separate from VIEW_MAX_CALLS so attached images never use up the item budget. */
+export const VIEW_MAX_ATTACHMENT_CALLS = 8;
 export const VIEW_FRAME_MAX_CHILDREN = 400, VIEW_FRAME_MAX_MEDIA_BYTES = 150 * 1024 * 1024;
 export const VIEW_FRAME_LIMITS = { ...EXPORT_LIMITS, timeoutMs: 20_000, loadTimeoutMs: 12_000, maxBytes: 8 * 1024 * 1024 };
 
@@ -203,6 +206,57 @@ export async function viewItems(
       skip(deadline.aborted ? "this view ran out of time. Retry in another call" : e instanceof AgentHttpError ? e.message : "the image could not be read");
     } finally { if (tempDir) await rmDir(tempDir); }
   }
+  return out;
+}
+
+interface ViewedAttachment { attachment: number; width: number; height: number; mimeType: "image/jpeg" | "image/png"; data: string; }
+interface AttachmentViewResult { images: ViewedAttachment[]; skipped: { attachment: number; reason: string }[]; }
+
+/**
+ * The images the user attached to this run's message, by position (1-based), downscaled like items. Only the run they
+ * are bound to can read them, and only with view_items. Positions this returns are marked served on the run: the runner
+ * accepts an answer only once every attachment was served and its tool call came back ok. No item is ever read here.
+ */
+export async function viewAttachments(
+  run: LiveRun, positions: readonly number[],
+  shrink: (file: string, signal?: AbortSignal) => Promise<Uint8Array> = downscale, signal?: AbortSignal,
+): Promise<AttachmentViewResult> {
+  const authority = () => process.env.STASH_AUTH_MODE !== "google" || !!liveAgentRun(getIdentityStore(), run.runId);
+  if (!authority()) throw new RequestScopeError(403);
+  if (run.tools && !run.tools.has("view_items")) throw new AgentHttpError(403, "this run has no view_items tool");
+  const held = run.attachments;
+  if (!held?.handles.length) throw new AgentHttpError(404, "no images are attached to this message");
+  if (held.views >= VIEW_MAX_ATTACHMENT_CALLS) throw new AgentHttpError(429, `this run may view its attached images at most ${VIEW_MAX_ATTACHMENT_CALLS} times`);
+  held.views++;
+  const out: AttachmentViewResult = { images: [], skipped: [] }, deadline = AbortSignal.timeout(40_000), stop = stopSignal(deadline, run, signal);
+  const scope = { workspaceId: run.storeScope.workspaceId, userId: run.storeScope.userId };
+  let bytes = 0;
+  for (const n of [...new Set(positions)]) {
+    if (!authority()) throw new RequestScopeError(403);
+    assertActive(run, signal);
+    const skip = (reason: string) => out.skipped.push({ attachment: n, reason });
+    const handle = held.handles[n - 1];
+    if (!handle) { skip(`there is no attachment ${n}; this message has ${held.handles.length}`); continue; }
+    if (deadline.aborted) { skip("this view ran out of time. Retry in another call"); continue; }
+    try {
+      const { file } = readRunAttachment(scope, handle, run.runId);
+      const jpeg = await shrink(file, stop);
+      assertActive(run, stop);
+      if (!authority()) throw new RequestScopeError(403);
+      const accepted = acceptJpeg(jpeg, bytes, VIEW_MAX_SIDE, true);
+      if (accepted === "invalid") { skip("the downscaled image is not valid"); continue; }
+      if (accepted === "cap") { skip(`the byte cap for one call is reached; call view_items with attachments: [${n}]`); continue; }
+      bytes = accepted.bytes;
+      out.images.push({ attachment: n, width: accepted.width, height: accepted.height, mimeType: accepted.mimeType, data: accepted.data });
+    } catch (e) {
+      if (isRequestScopeError(e)) throw e;
+      if (signal?.aborted || run.ended?.signal.aborted || run.closed) throw new AgentHttpError(409, "the run has ended");
+      skip(e instanceof EphemeralExpired ? "this image has expired; ask the user to attach it again"
+        : deadline.aborted ? "this view ran out of time. Retry in another call" : e instanceof AgentHttpError ? e.message : "the image could not be read");
+    }
+  }
+  // Marked only after the whole call, so a call that fails half way marks nothing it did not return.
+  for (const i of out.images) held.served.add(i.attachment);
   return out;
 }
 
