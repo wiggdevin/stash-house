@@ -2,7 +2,7 @@
 // Everything is bounded before it is read: file size, JSON size, counts, buffer ranges, decoded texture pixels.
 import { clipFrameCount } from "../assets.ts";
 import { normNumber, sha256 } from "../hash.ts";
-import { cross, dist, len, mdecompose, minvert, mmul, mfromTRS, mpoint, M_IDENTITY, qangle, qmul, qnorm, slerp, sub, type Mat4 } from "../math.ts";
+import { cross, dist, dot, len, mdecompose, minvert, mmul, mfromTRS, mpoint, M_IDENTITY, qangle, qmul, qnorm, slerp, sub, type Mat4 } from "../math.ts";
 import { detectRig, globals, type SkeletonInput } from "../rig.ts";
 import type { AssetMotion, AssetProfile, ClipJoint, ClipSamples, Quat, Vec3 } from "../types.ts";
 
@@ -238,11 +238,13 @@ const qn = (a: readonly number[]): Quat => {
 /**
  * The model's drawn bounds (model units, model axes, before the profile's placement) with the joints of its rig (the
  * largest skin a mesh uses, in the rig's joint order) at the given model-space matrices instead of their rest. Nodes
- * under a moved joint move with it. Null when the file is refused. For comparing a package's skinned shape.
+ * under a moved joint move with it. With `minScale`, for a package whose shrunk joints were kept at that scale (see
+ * scaleFloor), a face counts when it has an area at that scale: a part hidden by its joint is a speck there, though it
+ * is measured where the file puts it. Null when the file is refused. For comparing a package's skinned shape.
  */
-export function posedBounds(bytes: Uint8Array, jointWorld: readonly Mat4[], limits: Partial<GlbLimits> = {}): { min: Vec3; max: Vec3 } | null {
+export function posedBounds(bytes: Uint8Array, jointWorld: readonly Mat4[], minScale = 0, limits: Partial<GlbLimits> = {}): { min: Vec3; max: Vec3 } | null {
   try {
-    const r = profile(bytes, { ...DEFAULT_GLB_LIMITS, ...limits }, jointWorld).profile, t = r.modelToMember.positionM;
+    const r = profile(bytes, { ...DEFAULT_GLB_LIMITS, ...limits }, { pose: jointWorld, minScale }).profile, t = r.modelToMember.positionM;
     return { min: [r.bounds.min[0] - t[0], r.bounds.min[1] - t[1], r.bounds.min[2] - t[2]], max: [r.bounds.max[0] - t[0], r.bounds.max[1] - t[1], r.bounds.max[2] - t[2]] };
   } catch {
     return null;
@@ -255,10 +257,9 @@ export type ScaleFloor = {
   nodes: number[];
   /** No drawn point moves further than this, in model units, in any pose, when those nodes are scaled up to `min`. */
   reach: number;
-  /** Rig joints (indices in the rig) holding a part that is wholly under such a joint, topmost ones only. */
-  parts: number[];
 };
-type FloorQuery = { min: number; travel: readonly number[]; out: ScaleFloor };
+/** pose: joints placed there. minScale: judge faces with joints at no less than this. travel, out: a scaleFloor query. */
+type ProfileQuery = { pose?: readonly Mat4[]; minScale?: number; travel?: readonly number[]; out?: ScaleFloor };
 
 /**
  * What raising every joint scale under `min` to `min` could move, for an exporter that cannot write smaller ones.
@@ -268,16 +269,32 @@ type FloorQuery = { min: number; travel: readonly number[]; out: ScaleFloor };
  * or a child mesh undoing the scale) gives at least its own size. Null when the file is refused.
  */
 export function scaleFloor(bytes: Uint8Array, min: number, travel: readonly number[], limits: Partial<GlbLimits> = {}): ScaleFloor | null {
-  const out: ScaleFloor = { nodes: [], reach: 0, parts: [] };
+  const out: ScaleFloor = { nodes: [], reach: 0 };
   try {
-    profile(bytes, { ...DEFAULT_GLB_LIMITS, ...limits }, undefined, { min, travel, out });
+    profile(bytes, { ...DEFAULT_GLB_LIMITS, ...limits }, { minScale: min, travel, out });
     return out;
   } catch {
     return null;
   }
 }
 
-function profile(bytes: Uint8Array, lim: GlbLimits, pose?: readonly Mat4[], floor?: FloorQuery): { profile: AssetProfile; report: GlbReport; motion: AssetMotion } {
+/** The most and the least an affine matrix stretches a length: its scales, or safe bounds when it shears. */
+function stretch(m: readonly number[]): { most: number; least: number } {
+  const col = (i: number): Vec3 => [m[i]!, m[i + 1]!, m[i + 2]!], x = col(0), y = col(4), z = col(8), l = [len(x), len(y), len(z)] as const;
+  const square = (a: Vec3, b: Vec3, la: number, lb: number) => Math.abs(dot(a, b)) <= 1e-6 * la * lb;
+  if (square(x, y, l[0], l[1]) && square(x, z, l[0], l[2]) && square(y, z, l[1], l[2])) return { most: Math.max(...l), least: Math.min(...l) };
+  const inv = inverseOf(m);
+  return { most: Math.hypot(...l), least: inv ? 1 / Math.hypot(...[0, 1, 2, 4, 5, 6, 8, 9, 10].map((i) => inv[i]!)) : 0 };
+}
+/** Inverse of an affine matrix whose scale may be far below 1 (minvert takes a very small determinant for none). */
+function inverseOf(m: readonly number[]): Mat4 | null {
+  const l = [0, 4, 8].map((i) => Math.hypot(m[i]!, m[i + 1]!, m[i + 2]!));
+  if (!l.every((x) => x > 0)) return null;
+  const inv = minvert(m.map((x, i) => (i < 12 ? x / l[i >> 2]! : x)));
+  return inv && inv.map((x, i) => (i % 4 < 3 ? x / l[i % 4]! : x));
+}
+
+function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel, out }: ProfileQuery = {}): { profile: AssetProfile; report: GlbReport; motion: AssetMotion } {
   const { json, bin } = readContainer(bytes, lim);
   const notes: string[] = [];
   const asset = json.asset;
@@ -405,25 +422,6 @@ function profile(bytes: Uint8Array, lim: GlbLimits, pose?: readonly Mat4[], floo
   const world = new Array<Mat4 | null>(nodes.length).fill(null);
   const stack = roots.map((r) => ({ n: r, m: M_IDENTITY as Mat4 }));
   for (const r of roots) if (parent[r] !== null) refuse("a scene root is also a child node");
-  // A posed shape: the rig's joints (the largest skin a mesh uses) are placed where the caller says.
-  const posed = new Map<number, Mat4>();
-  if (pose) {
-    const used = [...new Set(nodes.flatMap((n) => ((n as J).skin !== undefined && (n as J).mesh !== undefined ? [(n as J).skin as number] : [])))];
-    const jointsOf = (s: number) => arr((skins[s] as J).joints, `skin ${s} joints`).map((j) => idx(j, nodes.length, `skin ${s} joint`));
-    if (!used.length) refuse("the model has no skin to pose");
-    const si = used.reduce((a, b) => (jointsOf(b).length > jointsOf(a).length ? b : a));
-    const js = jointsOf(si);
-    if (js.length !== pose.length) refuse("the pose does not match the skeleton");
-    js.forEach((n, k) => posed.set(n, pose[k]!));
-  }
-  while (stack.length) {
-    const { n, m } = stack.pop()!;
-    if (world[n]) continue;
-    const w = posed.get(n) ?? mmul(m, local[n]!);
-    world[n] = w;
-    for (const c of arr((nodes[n] as J).children, "children")) stack.push({ n: c as number, m: w });
-  }
-
   // Skins.
   const skinData = skins.map((sk, i) => {
     if (!isObj(sk)) return refuse(`skin ${i} is malformed`);
@@ -443,52 +441,70 @@ function profile(bytes: Uint8Array, lim: GlbLimits, pose?: readonly Mat4[], floo
 
   // Per node: how far a point at distance r from it can be from the shrunk joint above it (a + g * r, as the file has
   // it plus as the floor leaves it), and which joint that is.
-  let partOf: (top: number) => number | undefined = () => undefined;
-  const under: ({ top: number; a: number; g: number } | null)[] = nodes.map(() => null);
-  if (floor) shrunkChains(floor);
-  function shrunkChains(f: FloorQuery): void {
-    const joints = new Set(skinData.flatMap((s) => s.joints)), below = new Array<number>(nodes.length).fill(0);
-    for (const j of joints) for (let p = parent[j]; p !== null && p !== undefined; p = parent[p]) below[p]!++;
-    // The importer makes a bone of every joint and of every node between joints; what is above them all is no bone.
-    const bone = (n: number) => joints.has(n) || (below[n]! > 0 && below[n]! < joints.size);
-    const usedSkins = [...new Set(nodes.flatMap((n) => ((n as J).skin !== undefined && (n as J).mesh !== undefined ? [(n as J).skin as number] : [])))];
-    const rigJoints = usedSkins.length ? skinData[usedSkins.reduce((a, b) => (skinData[b]!.joints.length > skinData[a]!.joints.length ? b : a))]!.joints : [];
-    const rigIndex = new Map(rigJoints.map((n, k) => [n, k]));
-    type Chain = { g: number; gf: number; a: number; af: number; top: number | null; joint: number | null };
-    const work = roots.map((n) => ({ n, up: { g: 1, gf: 1, a: 0, af: 0, top: null, joint: null } as Chain, upJointG: 1 }));
-    while (work.length) {
-      const { n, up, upJointG } = work.pop()!;
-      const m = local[n]!, s = mdecompose(m).s;
-      const tiny = bone(n) && s.every((x) => x > 0) && s.some((x) => x < f.min);
-      if (tiny) f.out.nodes.push(n);
-      // The most a node's own scale can stretch (all of its matrix when it was given as one, which may shear).
-      const own = (nodes[n] as J).matrix !== undefined ? Math.hypot(...[0, 1, 2, 4, 5, 6, 8, 9, 10].map((i) => m[i]!)) : Math.max(...s.map(Math.abs));
-      const k = rigIndex.get(n), offset = Math.hypot(m[12]!, m[13]!, m[14]!) + (k !== undefined ? ((f.travel[k] ?? 0) * upJointG) / (up.g || 1) : 0);
-      const c: Chain = { g: up.g * own, gf: up.gf * (tiny ? Math.max(own, f.min) : own), a: 0, af: 0, top: up.top, joint: k ?? up.joint };
-      if (up.top !== null) { c.a = up.a + up.g * offset; c.af = up.af + up.gf * offset; }
-      else if (tiny) c.top = n;
-      if (c.top !== null) under[n] = { top: c.top, a: c.a + c.af, g: c.g + c.gf };
-      for (const ch of arr((nodes[n] as J).children, "children")) work.push({ n: ch as number, up: c, upJointG: k !== undefined ? c.g : upJointG });
+  // Joints shrunk below the scale asked for. The importer makes a bone of every joint and of every node between joints;
+  // a node above all the joints of its skins is no bone.
+  const shrunk = new Map<number, Vec3>();
+  if (minScale > 0) {
+    const jointSet = new Set(skinData.flatMap((s) => s.joints)), between = new Set<number>();
+    for (const s of skinData) {
+      const below = new Map<number, number>();
+      for (const j of s.joints) for (let p = parent[j]; p !== null && p !== undefined; p = parent[p]) below.set(p, (below.get(p) ?? 0) + 1);
+      for (const [n, count] of below) if (count < s.joints.length) between.add(n);
+      for (const j of s.joints) {
+        // Everything on the way up to a joint is inside the skeleton, even when all of this skin hangs below it.
+        const way: number[] = [];
+        for (let p = parent[j]; p !== null && p !== undefined; p = parent[p]) { if (jointSet.has(p)) { way.forEach((n) => between.add(n)); break; } way.push(p); }
+      }
     }
-    partOf = (top) => rigIndex.get(top);
+    nodes.forEach((_, n) => {
+      if (!jointSet.has(n) && !between.has(n)) return;
+      const s = mdecompose(local[n]!).s;
+      if (s.every((x) => x > 0) && s.some((x) => x < minScale)) shrunk.set(n, s.map((x) => Math.max(x, minScale) / x) as unknown as Vec3);
+    });
   }
-  /** One corner of a kept triangle, whether or not the triangle draws: once enlarged it might. */
-  function reachOf(ni: number, v: Vec3, skin: (typeof skinData)[number] | null, Js: readonly Float64Array[], Ws: readonly Float64Array[], k: number): void {
-    const f = floor!;
-    let d = 0, sum = 0, inside = 0, top: number | null = null;
-    const at = (n: number, r: number, w: number) => {
-      sum += w;
-      const u = under[n];
-      if (u) { d += w * (u.a + u.g * r); inside += w; top = u.top; }
-    };
-    if (skin) for (let s = 0; s < Js.length; s++) for (let c = 0; c < 4; c++) {
-      const w = Ws[s]![k * 4 + c]!, j = Js[s]![k * 4 + c]!;
-      if (w > 0) at(skin.joints[j]!, len(mpoint(skin.ibm[j]!, v)), w);
+  // A posed shape: the rig's joints (the largest skin a mesh uses) are placed where the caller says.
+  const posed = new Map<number, Mat4>();
+  if (pose) {
+    const used = [...new Set(nodes.flatMap((n) => ((n as J).skin !== undefined && (n as J).mesh !== undefined ? [(n as J).skin as number] : [])))];
+    const jointsOf = (s: number) => arr((skins[s] as J).joints, `skin ${s} joints`).map((j) => idx(j, nodes.length, `skin ${s} joint`));
+    if (!used.length) refuse("the model has no skin to pose");
+    const si = used.reduce((a, b) => (jointsOf(b).length > jointsOf(a).length ? b : a));
+    const js = jointsOf(si);
+    if (js.length !== pose.length) refuse("the pose does not match the skeleton");
+    js.forEach((n, k) => posed.set(n, pose[k]!));
+  }
+  // Where shrunk joints put things once kept at the least scale: the same offsets, carried by the larger joint.
+  const kept = new Array<Mat4 | null>(nodes.length).fill(null);
+  while (stack.length) {
+    const { n, m } = stack.pop()!;
+    if (world[n]) continue;
+    const w = posed.get(n) ?? mmul(m, local[n]!), p = parent[n], up = p === null || p === undefined ? null : kept[p]!, grow = shrunk.get(n);
+    world[n] = w;
+    if (up || grow) {
+      const inv = up ? inverseOf(m) : null, at = up ? (posed.has(n) ? (inv ? mmul(up, mmul(inv, w)) : w) : mmul(up, local[n]!)) : w;
+      kept[n] = grow ? mmul(at, mfromTRS([0, 0, 0], [0, 0, 0, 1], grow)) : at;
     }
-    if (!(sum > 1e-6)) { d = 0; sum = 0; inside = 0; at(ni, len(v), 1); }
-    f.out.reach = Math.max(f.out.reach, d / sum);
-    const part = top !== null && inside > 0.999 * sum ? partOf(top) : undefined;
-    if (part !== undefined && !f.out.parts.includes(part)) f.out.parts.push(part);
+    for (const c of arr((nodes[n] as J).children, "children")) stack.push({ n: c as number, m: w });
+  }
+
+  // Per node under a shrunk joint: how far a point at distance r from it can be from that joint, a + g * r (as the file
+  // has it, plus as the least scale leaves it). Lengths going down are multiplied by the most a node stretches; a joint's
+  // travel, given in its parent joint's units, is taken down through the nodes between by the least they stretch.
+  const under: ({ a: number; g: number } | null)[] = nodes.map(() => null);
+  if (out) {
+    out.nodes = [...shrunk.keys()].sort((a, b) => a - b);
+    const used = [...new Set(nodes.flatMap((n) => ((n as J).skin !== undefined && (n as J).mesh !== undefined ? [(n as J).skin as number] : [])))];
+    const rigIndex = new Map((used.length ? skinData[used.reduce((a, b) => (skinData[b]!.joints.length > skinData[a]!.joints.length ? b : a))]!.joints : []).map((n, k) => [n, k]));
+    type Chain = { inside: boolean; g: number; gf: number; a: number; af: number; back: number };
+    const work = roots.map((n) => ({ n, up: { inside: false, g: 1, gf: 1, a: 0, af: 0, back: 1 } as Chain }));
+    while (work.length) {
+      const { n, up } = work.pop()!, m = local[n]!, { most, least } = stretch(m), k = rigIndex.get(n), t = k === undefined ? 0 : travel?.[k] ?? 0;
+      const offset = Math.hypot(m[12]!, m[13]!, m[14]!) + (t > 0 ? t * up.back : 0), grow = shrunk.get(n);
+      const c: Chain = { inside: up.inside || !!grow, g: up.g * most, gf: up.gf * most * (grow ? Math.max(...grow) : 1), a: 0, af: 0, back: k === undefined ? up.back / least : 1 };
+      if (up.inside) { c.a = up.a + up.g * offset; c.af = up.af + up.gf * offset; }
+      if (c.inside) under[n] = { a: c.a + c.af, g: c.g + c.gf };
+      for (const ch of arr((nodes[n] as J).children, "children")) work.push({ n: ch as number, up: c });
+    }
   }
 
   // Meshes: geometry in the rest pose, triangles, joint weights.
@@ -498,7 +514,7 @@ function profile(bytes: Uint8Array, lim: GlbLimits, pose?: readonly Mat4[], floo
   let triangles = 0, vertices = 0, indexWork = 0;
   const pts: Vec3[] = [];
   /** Joint and weight sets (JOINTS_n / WEIGHTS_n, four influences each), all of which skin the vertex. */
-  type VertexSet = { pos: Float64Array; J: Float64Array[]; W: Float64Array[]; at: (Vec3 | undefined)[]; seen: Uint8Array };
+  type VertexSet = { pos: Float64Array; J: Float64Array[]; W: Float64Array[]; at: (Vec3 | undefined)[]; big: (Vec3 | undefined)[]; seen: Uint8Array };
   const weighted = new Map<number, boolean[]>();
   nodes.forEach((nd, ni) => {
     const n = nd as J;
@@ -507,6 +523,7 @@ function profile(bytes: Uint8Array, lim: GlbLimits, pose?: readonly Mat4[], floo
     if (!isObj(mesh)) refuse(`mesh ${String(n.mesh)} is malformed`);
     const skin = n.skin !== undefined ? skinData[n.skin as number]! : null;
     const jointMats = skin ? skin.joints.map((j, k) => mmul(world[j] ?? refuse("a joint is not part of the scene"), skin.ibm[k]!)) : null;
+    const keptMats = skin && shrunk.size ? skin.joints.map((j, k) => mmul(kept[j] ?? world[j]!, skin.ibm[k]!)) : null;
     const sets = new Map<string, VertexSet>();
     for (const [pi, prim] of arr((mesh as J).primitives, "primitives").entries()) {
       if (!isObj(prim)) refuse(`mesh primitive ${pi} is malformed`);
@@ -538,7 +555,7 @@ function profile(bytes: Uint8Array, lim: GlbLimits, pose?: readonly Mat4[], floo
       if (!set) {
         vertices += acc.count;
         if (vertices > lim.maxVertices) refuse(`the GLB has more than ${lim.maxVertices} vertices`);
-        set = { pos: read(pa as number), J: [], W: [], at: new Array<Vec3 | undefined>(acc.count), seen: new Uint8Array(acc.count) };
+        set = { pos: read(pa as number), J: [], W: [], at: new Array<Vec3 | undefined>(acc.count), big: new Array<Vec3 | undefined>(shrunk.size ? acc.count : 0), seen: new Uint8Array(acc.count) };
         if (skin && weightedPrim) {
           const flags = weighted.get(n.skin as number) ?? skin.joints.map(() => false);
           for (const [ja, wa] of pairs) {
@@ -557,23 +574,36 @@ function profile(bytes: Uint8Array, lim: GlbLimits, pose?: readonly Mat4[], floo
       // Bounded before the indices are read: repeated or collapsed triangles cost work even though they draw nothing.
       indexWork += indexCount;
       if (indexWork > lim.maxTriangles * 3) refuse(`the GLB draws more than ${lim.maxTriangles * 3} points, more than ${lim.maxTriangles} triangles allow`);
-      const { pos, J: Js, W: Ws, at, seen } = set;
+      const { pos, J: Js, W: Ws, at, big, seen } = set;
       const ix = ia === null ? null : read(ia);
       if (ix) for (let i = 0; i < indexCount; i++) if (ix[i]! >= acc.count) refuse("a mesh index points past its vertices");
-      /** Where a vertex is drawn, worked out once. */
+      /** Where a vertex is drawn. With shrunk joints, `big` is where it is once they are kept at the least scale. */
       const place = (k: number): Vec3 => {
         const done = at[k];
-        if (done) return done;
+        if (done) return big[k] ?? done;
         const v: Vec3 = [pos[k * 3]!, pos[k * 3 + 1]!, pos[k * 3 + 2]!];
-        if (floor) reachOf(ni, v, jointMats ? skin : null, Js, Ws, k);
-        let x = 0, y = 0, z = 0, wsum = 0;
-        if (jointMats) for (let s = 0; s < Js.length; s++) for (let c = 0; c < 4; c++) {
-          const w = Ws[s]![k * 4 + c]!;
-          if (w <= 0) continue;
-          const p = mpoint(jointMats[Js[s]![k * 4 + c]!]!, v);
-          x += p[0] * w; y += p[1] * w; z += p[2] * w; wsum += w;
+        const skinned = (mats: readonly Mat4[] | null, own: Mat4): Vec3 => {
+          let x = 0, y = 0, z = 0, wsum = 0;
+          if (mats) for (let s = 0; s < Js.length; s++) for (let c = 0; c < 4; c++) {
+            const w = Ws[s]![k * 4 + c]!;
+            if (w <= 0) continue;
+            const p = mpoint(mats[Js[s]![k * 4 + c]!]!, v);
+            x += p[0] * w; y += p[1] * w; z += p[2] * w; wsum += w;
+          }
+          return wsum > 1e-6 ? [x / wsum, y / wsum, z / wsum] : mpoint(own, v);
+        };
+        const drawn = (at[k] = skinned(jointMats, world[ni]!));
+        if (out) {
+          // Whether or not its triangle draws: once enlarged it might.
+          let d = 0, sum = 0;
+          if (jointMats) for (let s = 0; s < Js.length; s++) for (let c = 0; c < 4; c++) {
+            const w = Ws[s]![k * 4 + c]!, j = Js[s]![k * 4 + c]!, u = under[skin!.joints[j]!];
+            if (w > 0) { sum += w; if (u) d += w * (u.a + u.g * len(mpoint(skin!.ibm[j]!, v))); }
+          }
+          const u = under[ni];
+          out.reach = Math.max(out.reach, sum > 1e-6 ? d / sum : u ? u.a + u.g * len(v) : 0);
         }
-        return (at[k] = wsum > 1e-6 ? [x / wsum, y / wsum, z / wsum] : mpoint(world[ni]!, v));
+        return shrunk.size ? (big[k] = skinned(keptMats, kept[ni] ?? world[ni]!)) : drawn;
       };
       triangles += keptTriangles(mode, indexCount, ix, (a, b, c) => {
         // Only a triangle with an area is seen, so only its corners have a size.

@@ -3,13 +3,13 @@
 import { existsSync, readFileSync } from "node:fs";
 import { afterAll, describe, expect, it } from "vitest";
 import { exportStage, expectedReadback, READBACK_MAX_FRAMES, planExport, readbackQuery, verifyReadback, type Readback } from "../src/export/index.ts";
-import { inspectGlb } from "../src/glb/index.ts";
+import { inspectGlb, scaleFloor } from "../src/glb/index.ts";
 import { qaxis, qmul } from "../src/math.ts";
 import { build, MAKE_ID } from "./fixtures/build.ts";
 import { cleanScene } from "./fixtures/clean.ts";
 import { clipScene } from "./fixtures/clip.ts";
 import { fakeTools } from "./fixtures/fake-blender.ts";
-import { makeFigureGlb, type FigureOptions } from "./fixtures/glb-writer.ts";
+import { makeFigureGlb, twice, withShrunkBetween, type FigureOptions } from "./fixtures/glb-writer.ts";
 import { pose, proofAssets } from "./fixtures/proof.ts";
 
 const { cleanup, fakeBlender, fakeChecker } = fakeTools();
@@ -36,8 +36,9 @@ describe("refusals before Blender runs (17, trusted assets)", () => {
 });
 
 describe("a joint shrunk to nothing (Blender cannot write its motion)", () => {
-  const walker = (o: Partial<FigureOptions>, walk = true) => {
-    const file = makeFigureGlb({ rest: "arms-down", naming: "mixamo", rollDeg: 0, color: [0.3, 0.7, 0.4], unitScale: 0.01, ...o }), r = inspectGlb(file);
+  const fig = (o: Partial<FigureOptions>) => makeFigureGlb({ rest: "arms-down", naming: "mixamo", rollDeg: 0, color: [0.3, 0.7, 0.4], unitScale: 0.01, ...o });
+  const walker = (o: Partial<FigureOptions> | Uint8Array, walk = true) => {
+    const file = o instanceof Uint8Array ? o : fig(o), r = inspectGlb(file);
     if (!r.ok) throw new Error(r.errors.join("; "));
     const input = build({
       scene: {
@@ -63,6 +64,22 @@ describe("a joint shrunk to nothing (Blender cannot write its motion)", () => {
   it("refuses when a part drawn at full size hangs on it, however it is attached", () => {
     for (const part of ["full", "child", "rigid"] as const) for (const scale of [2.5e-4, 1e-4, 4.9e-4])
       expect(walker({ through: { part, scale } }), `${part} ${scale}`).toMatchObject({ ok: false, reason: "error", message: expect.stringMatching(/Bo .*visible part.*joint/) });
+  });
+  it("bounds a moving joint under a shrunk node between joints, however the node is written", () => {
+    const base = fig({ unitScale: 1, through: { part: "full", scale: 1 } }), s = 1e-5, moved = 3e-5;
+    const nodes = (JSON.parse(new TextDecoder().decode(base.subarray(20, 20 + new DataView(base.buffer, base.byteOffset).getUint32(12, true)))) as { nodes: { name: string }[]; skins: { joints: number[] }[] });
+    const pin = nodes.skins[0]!.joints.findIndex((n) => nodes.nodes[n]!.name === "Pin_pin"), travel = nodes.skins[0]!.joints.map((_, j) => (j === pin ? moved : 0));
+    const reach = (as: "matrix" | "scale" | "sheared", t = travel) => scaleFloor(withShrunkBetween(base, s, as), 5e-4, t)!;
+    const still = reach("scale", []);
+    expect(reach("scale").nodes).toHaveLength(1);
+    // The joint's own travel grows 50 times once the node above it is kept at 0.0005.
+    expect(reach("scale").reach - still.reach).toBeGreaterThanOrEqual(moved * (5e-4 / s) * (1 - 1e-6));
+    expect(reach("matrix").reach).toBeCloseTo(reach("scale").reach, 9);
+    expect(reach("sheared").reach).toBeGreaterThanOrEqual(reach("scale").reach);
+  });
+  it("does not take a small armature above a skeleton for a joint, also when the file has two skeletons", () => {
+    expect(floors(walker({ unitScale: 0.00025 }))).toEqual({});
+    expect(floors(walker(twice(fig({ unitScale: 0.00025 }))))).toEqual({});
   });
   it("refuses it standing still too: the standing pose is not the model's rest pose", () => {
     expect(walker({ through: { part: "full", scale: 1e-4 } }, false)).toMatchObject({ ok: false, message: expect.stringMatching(/visible part/) });

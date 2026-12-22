@@ -6,7 +6,7 @@ import { profileOf, rigOf, jointGlobals } from "../evaluate.ts";
 import { posedBounds } from "../glb/index.ts";
 import { add, dist, mfromTRS, poseApply, qangle, qaxis, qconj, qmul, scale } from "../math.ts";
 import type { Quat, Snapshot, Vec3 } from "../types.ts";
-import { HIDDEN_SCALE, type ExportPlan } from "./plan.ts";
+import { HIDDEN_SCALE, MIN_JOINT_SCALE, type ExportPlan } from "./plan.ts";
 
 /** Every frame is read back up to this many; longer shows are read back at this many evenly spread frames. */
 export const READBACK_MAX_FRAMES = 240;
@@ -71,7 +71,6 @@ export function readbackQuery(plan: ExportPlan): ReadbackQuery {
 const Z_UP_TO_Y_UP: Quat = qaxis([1, 0, 0], -Math.PI / 2);
 const toB = (v: Vec3): Vec3 => [v[0], -v[2], v[1]];
 type Box = { min: Vec3; max: Vec3 };
-const zip = (f: (a: number, b: number) => number, a: Vec3, b: Vec3): Vec3 => [f(a[0], b[0]), f(a[1], b[1]), f(a[2], b[2])];
 /** A model-space box placed in the member root's own frame (Blender axes): profile placement, fit scale, axes. */
 const boxToRoot = (b: Box, shift: Vec3, s: number): Box => {
   const lo = toB(scale(add(b.min, shift), s)), hi = toB(scale(add(b.max, shift), s));
@@ -102,11 +101,9 @@ function expected(input: Snapshot, plan: ExportPlan, q: ReadbackQuery): Expected
         if (!animated || m.kind !== "model") return rest;
         // A rig moves: skin the file's meshes at the evaluator's joints for this frame.
         const g = jointGlobals(rig!, b.jointLocal![k]!);
-        const posed = posedBounds(plan.files[m.glb]!, g.map((x) => mfromTRS(x.pos, x.rot, [x.scale, x.scale, x.scale])));
-        if (!posed) return null;
-        // A part hidden by shrinking its joint is a speck at that joint in the package, wherever the joint is.
-        for (const j of plan.specks[m.id] ?? []) { const p = g[j]!.pos; posed.min = zip(Math.min, posed.min, p); posed.max = zip(Math.max, posed.max, p); }
-        return boxToRoot(posed, prof.modelToMember.positionM, b.scale);
+        const minScale = Object.keys(m.joints!.minScale).length ? MIN_JOINT_SCALE : 0;
+        const posed = posedBounds(plan.files[m.glb]!, g.map((x) => mfromTRS(x.pos, x.rot, [x.scale, x.scale, x.scale])), minScale);
+        return posed ? boxToRoot(posed, prof.modelToMember.positionM, b.scale) : null;
       });
     }
     const names = q.members[m.key] ?? [];

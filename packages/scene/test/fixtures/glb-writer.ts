@@ -149,8 +149,10 @@ export type FigureOptions = {
    * - "child": the same through a further joint of scale 1 / `scale` at the parent's own place.
    * - "rigid": an unskinned box on a child node of scale 1 / `scale` that is not a joint.
    * - "below": hidden (drawn `scale` times its size), with its joint under the feet.
+   * - "split": the same, weighted half and half to two such joints side by side.
+   * - "dust": the same, and so small that its faces have no area even at a scale of 0.0005.
    */
-  through?: { part: "full" | "child" | "rigid" | "below"; scale: number };
+  through?: { part: "full" | "child" | "rigid" | "below" | "split" | "dust"; scale: number };
   /** Each box weighted half to its joint (set 0) and half to the joint's parent in a second set (JOINTS_1 / WEIGHTS_1). */
   spreadWeights?: boolean;
 };
@@ -196,13 +198,15 @@ export function makeFigureGlb(opts: FigureOptions): Uint8Array {
   const defs = figureJoints(opts.rest);
   if (opts.tinyLeaf) defs.push({ key: "hat", parent: "head", pos: [0, 1.8, 0] });
   const th = opts.through;
-  if (th) defs.push({ key: "pin", parent: "chest", pos: th.part === "below" ? [0, -0.2, 0] : [0, 1.4, 0] });
+  const low = th?.part === "below" || th?.part === "split" || th?.part === "dust";
+  if (th) defs.push({ key: "pin", parent: "chest", pos: low ? [0, -0.2, 0] : [0, 1.4, 0] });
+  if (th?.part === "split") defs.push({ key: "pin3", parent: "chest", pos: [0.5, -0.2, 0] });
   if (th?.part === "child") defs.push({ key: "pin2", parent: "pin", pos: [0, 1.4, 0] });
-  const own = (d: JDef) => (d.key === "hat" ? 1e-4 : d.key === "pin" ? th!.scale : d.key === "pin2" ? 1 / th!.scale : opts.jointScales?.[d.key] ?? 1);
+  const own = (d: JDef) => (d.key === "hat" ? 1e-4 : d.key === "pin" || d.key === "pin3" ? th!.scale : d.key === "pin2" ? 1 / th!.scale : opts.jointScales?.[d.key] ?? 1);
   // Cumulative node scale of each joint; the bind leaves out the hidden leaf's own shrink.
   const cum: number[] = [];
   defs.forEach((d) => { const p = d.parent === null ? 1 : cum[defs.findIndex((x) => x.key === d.parent)]!; cum.push(p * own(d)); });
-  const hides = (d: JDef) => d.key === "hat" || (d.key === "pin" && th!.part === "below");
+  const hides = (d: JDef) => d.key === "hat" || (low && d.key.startsWith("pin"));
   const bindScale = (i: number) => (hides(defs[i]!) ? cum[i]! / own(defs[i]!) : cum[i]!);
   const byKey = new Map(defs.map((d, i) => [d.key, i]));
   // Global joint orientation: identity, or local +Y along the bone plus a roll about it (a different "bone roll").
@@ -234,6 +238,12 @@ export function makeFigureGlb(opts: FigureOptions): Uint8Array {
     const c = childOf(i);
     if (d.key.endsWith("foot")) { const x = d.pos[0]; boxes.push({ min: [x - 0.05, 0, -0.05], max: [x + 0.05, 0.1, 0.16], joint: i }); return; }
     if (d.key === "head") { boxes.push({ min: [-0.1, 1.58, -0.1], max: [0.1, 1.8, 0.1], joint: i }); return; }
+    if (d.key === "pin3") return;
+    if (low && d.key === "pin") {
+      const r = th!.part === "dust" ? 1e-4 : 0.06;
+      boxes.push({ min: [-r, d.pos[1], 0], max: [r, d.pos[1] + r, r], joint: i, ...(th!.part === "split" ? { joint2: byKey.get("pin3")! } : {}) });
+      return;
+    }
     if (d.key === "pin" || d.key === "pin2") {
       if ((d.key === "pin2") !== (th!.part === "child") || th!.part === "rigid") return;
       boxes.push({ min: [-0.04, d.pos[1], 0], max: [0.04, d.pos[1] + 0.06, 0.04], joint: i });
@@ -410,4 +420,28 @@ export function editGlbJson(bytes: Uint8Array, edit: (json: Json) => void): Uint
   dv.setUint32(12, jl, true); dv.setUint32(16, 0x4e4f534a, true);
   out.set(enc, 20); out.fill(0x20, 20 + enc.length, 20 + jl); out.set(rest, 20 + jl);
   return out;
+}
+
+/**
+ * A figure with a hidden part on its chest: a node that is not a joint, scaled to `scale`, between the chest and the
+ * part's joint, written as a matrix or as a scale.
+ */
+export function withShrunkBetween(figure: Uint8Array, scale: number, as: "matrix" | "scale" | "sheared"): Uint8Array {
+  return editGlbJson(figure, (j) => {
+    const nodes = j.nodes as Json[], pin = nodes.findIndex((n) => n.name === "Pin_pin"), chest = nodes.find((n) => (n.children as number[] | undefined)?.includes(pin))!;
+    const k = scale;
+    nodes.push({ name: "Between", children: [pin], ...(as === "scale" ? { scale: [k, k, k] } : { matrix: [k, 0, 0, 0, as === "sheared" ? k / 2 : 0, k, 0, 0, 0, 0, k, 0, 0, 0, 0, 1] }) });
+    chest.children = (chest.children as number[]).map((c) => (c === pin ? nodes.length - 1 : c));
+    nodes[pin]!.translation = (nodes[pin]!.translation as number[]).map((x) => x / k);
+  });
+}
+/** The same skinned figure twice, each with a skeleton of its own. */
+export function twice(figure: Uint8Array): Uint8Array {
+  return editGlbJson(figure, (j) => {
+    const nodes = j.nodes as Json[], n = nodes.length, scene = (j.scenes as Json[])[0]!, skin = (j.skins as Json[])[0]!;
+    const copy = structuredClone(nodes).map((x): Json => ({ ...x, name: `${String(x.name)}_2`, ...(x.children ? { children: (x.children as number[]).map((c) => c + n) } : {}), ...(x.skin !== undefined ? { skin: 1 } : {}) }));
+    nodes.push(...copy);
+    (scene.nodes as number[]).push(...(scene.nodes as number[]).map((x) => x + n));
+    (j.skins as Json[]).push({ ...skin, joints: (skin.joints as number[]).map((x) => x + n), skeleton: (skin.skeleton as number) + n });
+  });
 }

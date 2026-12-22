@@ -64,8 +64,6 @@ export type ExportPlan = {
   omitted: { id: Id; reason: string }[];
   /** Export key (USD prim name) of each exported member. */
   keys: Record<Id, string>;
-  /** Per member, rig joints whose hidden part the package may show as a speck at the joint (see MIN_JOINT_SCALE). */
-  specks: Record<Id, number[]>;
   baked: Baked;
 };
 
@@ -110,7 +108,6 @@ export function planExport(input: Snapshot, assets: Readonly<Record<string, Uint
   const files: Record<string, Uint8Array> = {};
   const omitted: ExportPlan["omitted"] = [];
   const keys: Record<Id, string> = {};
-  const specks: ExportPlan["specks"] = {};
   const ids = Object.keys(input.scene.members).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   let failure: PlanFailure | null = null;
   const intake = new Map<string, boolean | string>();
@@ -176,7 +173,6 @@ export function planExport(input: Snapshot, assets: Readonly<Record<string, Uint
       const travel = rig.joints.map((r, j) => Math.max(...b.jointLocal!.map((locals) => dist(locals[j]!.positionM, r.restLocal.positionM))));
       const small = scaleFloor(bytes, MIN_JOINT_SCALE, travel);
       if (!small || (small.nodes.length && small.reach > FLOOR_REACH_OF_HEIGHT * prof.nativeHeight)) return fail("error", `${m.name} has a visible part on a joint scaled to almost nothing, and an AR file cannot carry that joint's motion. Apply the joint's scale in the model and check it again before exporting.`);
-      specks[id] = small.parts;
       out.joints = {
         minScale: Object.fromEntries(small.nodes.map((n) => [rw.glb.nodeNames[n]!, MIN_JOINT_SCALE])),
         names: rw.glb.jointNodes,
@@ -190,5 +186,5 @@ export function planExport(input: Snapshot, assets: Readonly<Record<string, Uint
   });
   if (failure) return failure;
   if (!data.members.length) return { ok: false, reason: "empty", message: "Nothing on the stage can go into the AR file yet." };
-  return { ok: true, plan: { data, files, omitted, keys, specks, baked } };
+  return { ok: true, plan: { data, files, omitted, keys, baked } };
 }

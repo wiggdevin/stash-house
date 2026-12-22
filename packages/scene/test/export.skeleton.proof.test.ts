@@ -11,7 +11,7 @@ import { qaxis, qmul } from "../src/math.ts";
 import type { AssetMotion, AssetProfile, Beat, Member, SceneV1, ShotInput, Snapshot } from "../src/types.ts";
 import { build, MAKE_ID } from "./fixtures/build.ts";
 import { clipScene, FIGURE_CLIPS, headQ, HEAD_DEG } from "./fixtures/clip.ts";
-import { editGlbJson, makeCreatureGlb, makeFigureGlb, type ClipDef, type FigureOptions, type Json } from "./fixtures/glb-writer.ts";
+import { editGlbJson, makeCreatureGlb, makeFigureGlb, twice, type ClipDef, type FigureOptions, type Json } from "./fixtures/glb-writer.ts";
 import { pose, proofScene } from "./fixtures/proof.ts";
 
 const KNOWN_BLENDER = ["/Applications/Blender.app/Contents/MacOS/Blender"];
@@ -127,6 +127,15 @@ describe.skipIf(!tools.blender)("export proof: skeletons at their node rest, ski
     const { input, bytes } = stage({
       least: { model: figure({ through: { part: "below", scale: 1e-7 } }), walk: true },
       small: { model: figure({ through: { part: "below", scale: 1e-4 } }), walk: true },
+    });
+    ok(await exportStage(input, bytes, { assetsTrusted: true, blenderPath, usdcheckerPath, timeoutMs: 240_000 }));
+  }, 300_000);
+
+  it("expects a hidden part where it is drawn: between two joints, or nowhere when it is too small to have an area", async () => {
+    const { input, bytes } = stage({
+      split: { model: figure({ through: { part: "split", scale: 1e-4 } }), walk: true },
+      dust: { model: figure({ through: { part: "dust", scale: 1e-4 } }), walk: true },
+      two: { model: load(twice(figure({ unitScale: 0.00025, clips: [] }).bytes)), walk: true },
     });
     ok(await exportStage(input, bytes, { assetsTrusted: true, blenderPath, usdcheckerPath, timeoutMs: 240_000 }));
   }, 300_000);

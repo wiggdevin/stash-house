@@ -123,7 +123,8 @@ Code is the source (`packages/scene/src`); this note holds the rules that code m
   smallest height is at most a millionth of its longest edge or of its distance from the origin: its corners are one
   point or one line as far as float32 positions can tell. Loose vertices, points, lines and collapsed faces have no
   size either, and a file with nothing else is refused. Any other face is part of the model, however small or far away.
-  `readback_usd.py` measures a package by the same rule.
+  `readback_usd.py` measures a package by the same rule, from the member's own origin: a model drawn thousands of its
+  own sizes away from its file's origin can be refused at export for thin parts only one side counts.
 - Rig detection matches names, then structure. Feet and hands are calibrated from the rest pose.
 
 ## Export (Node only)
@@ -147,7 +148,7 @@ Code is the source (`packages/scene/src`); this note holds the rules that code m
   OpenUSD cannot split a transform whose scales multiply to under 1e-10, and one such joint costs the whole skeleton its
   motion. `planExport` therefore keys a joint scaled below 0.0005 at 0.0005, but only when that moves no drawn point by
   more than 0.0005 of the model's height in any pose (`scaleFloor`): a part hidden by shrinking its joint. The package
-  may show such a part as a speck at its joint, and the readback expects that. When a visible part hangs on the joint
+  shows such a part as a speck, and the readback expects it where the file draws it. When a visible part hangs on the joint
   (its bind matrix, a child joint or a child mesh undoes the scale) the export is refused with that reason.
 - Results: `ok` (complete, reads back as the bake, and `usdchecker --arkit` passed), `incomplete` (members left out on purpose, listed in
   `omitted`: empty members and pictures), `unvalidated` (no validator), `invalid` (validator failed), or `failed` with
