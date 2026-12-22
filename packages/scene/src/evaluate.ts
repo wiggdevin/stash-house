@@ -1,0 +1,513 @@
+// The only evaluator. Viewport, checks, stills, animatic and export all call evaluate(); bake() samples it.
+// evaluate is random access: inherited poses, releases and gait phase are derived by looking back, never by playing.
+import { sampleRun, type Run } from "./interp.ts";
+import { add, clamp, cross, dot, len, lerp, norm, poseApply, poseInv, poseMul, qconj, qfromTo, qmul, qnorm, qrot, quatFromRot, scale, smoothstep, sub } from "./math.ts";
+import { globals, topoOrder, type Global } from "./rig.ts";
+import { buildTimeline, locate, sampleTimes, FPS, type Timeline } from "./timeline.ts";
+import type { AssetProfile, EvaluatedFrame, EvaluatedMember, Hand, Hold, HumanoidRig, Id, Member, Move, Pose, Quat, SceneInput, Vec3 } from "./types.ts";
+
+export const EVAL_PROFILE = "stash-stage-eval-1";
+const HANDS: readonly Hand[] = ["left", "right"];
+const RAMP_S = 0.25;
+/** People hand things over at this fraction of the shorter one's height. */
+export const REACH_HEIGHT = 0.6;
+const STANCE = 0.6;
+const MIN_CADENCE_HZ = 0.7;
+export const MAX_CADENCE_HZ = 2.2;
+
+// ---- Context (per input object; inputs are immutable) ------------------------------------------------------------
+
+type RestData = {
+  rig: HumanoidRig;
+  order: number[];
+  model: Global[];
+  /** Model-space joint positions mapped to member axes (still model units). */
+  armLen: Record<Hand, number>;
+  legLen: Record<Hand, number>;
+};
+
+type Ctx = {
+  input: SceneInput;
+  tl: Timeline;
+  rest: Map<Id, RestData | null>;
+  start: Map<string, Pose>;
+  startShown: Map<string, boolean>;
+  full: Map<string, EvaluatedMember>;
+  walks: Map<string, WalkTable>;
+  visiting: Set<string>;
+  diagnostics: Diagnostics;
+};
+
+/** Facts the evaluator learns while solving, read by checks. */
+export type Diagnostics = {
+  reachShortM: Map<string, { memberId: Id; hand: Hand; shotIndex: number; u: number; shortM: number }>;
+  fastWalk: Map<string, { memberId: Id; shotIndex: number; u: number; cadenceHz: number }>;
+};
+
+const ctxs = new WeakMap<SceneInput, Ctx>();
+export function context(input: SceneInput): Ctx {
+  let c = ctxs.get(input);
+  if (!c) {
+    const r = buildTimeline(input.scene, input.shots);
+    if (!r.ok) throw new Error(`timeline: ${r.errors.join("; ")}`);
+    c = { input, tl: r.timeline, rest: new Map(), start: new Map(), startShown: new Map(), full: new Map(), walks: new Map(), visiting: new Set(), diagnostics: { reachShortM: new Map(), fastWalk: new Map() } };
+    ctxs.set(input, c);
+  }
+  return c;
+}
+export const timelineOf = (input: SceneInput): Timeline => context(input).tl;
+export const diagnosticsOf = (input: SceneInput): Diagnostics => context(input).diagnostics;
+
+export function profileOf(input: SceneInput, memberId: Id): AssetProfile | undefined {
+  const m = input.scene.members[memberId];
+  if (!m || m.source.kind !== "model") return undefined;
+  return input.assets[m.source.asset.digest];
+}
+export function fitScale(input: SceneInput, memberId: Id): number {
+  const m = input.scene.members[memberId], p = profileOf(input, memberId);
+  return m && p && p.nativeHeight > 0 ? m.heightM / p.nativeHeight : 1;
+}
+export function rigOf(input: SceneInput, memberId: Id): HumanoidRig | undefined {
+  const p = profileOf(input, memberId);
+  return p?.rig.status === "ready" ? p.rig.rig : undefined;
+}
+
+function restOf(c: Ctx, id: Id): RestData | null {
+  if (c.rest.has(id)) return c.rest.get(id)!;
+  const rig = rigOf(c.input, id);
+  let r: RestData | null = null;
+  if (rig) {
+    const order = topoOrder(rig.joints.map((j) => j.parent));
+    if (order) {
+      const model = globals(rig.joints, undefined, order);
+      const seg = (a: number, b: number) => len(sub(model[a]!.pos, model[b]!.pos));
+      const limbLen = (l: { upper: number; lower: number; end: number }) => seg(l.upper, l.lower) + seg(l.lower, l.end);
+      r = { rig, order, model, armLen: { left: limbLen(rig.arms.left), right: limbLen(rig.arms.right) }, legLen: { left: limbLen(rig.legs.left), right: limbLen(rig.legs.right) } };
+    }
+  }
+  c.rest.set(id, r);
+  return r;
+}
+
+// ---- Root track, visibility, holds -------------------------------------------------------------------------------
+
+const trackOf = (c: Ctx, i: number, id: Id) => c.tl.beats[i]?.beat?.tracks[id];
+const covers = (s: { from: number; to: number }, u: number, closedEnd: boolean) => (s.from <= u && u < s.to) || (closedEnd && u === 1 && s.to === 1);
+
+function holdsOn(c: Ctx, i: number, objectId: Id): Hold[] {
+  const b = c.tl.beats[i]?.beat;
+  if (!b) return [];
+  return b.holds.filter((h) => h.objectId === objectId && rigOf(c.input, h.holderId)).sort((a, b) => a.from - b.from);
+}
+
+function startPose(c: Ctx, id: Id, i: number): Pose {
+  if (i === 0) return c.input.scene.members[id]!.initial;
+  const k = `${id}|${i}`;
+  let p = c.start.get(k);
+  if (!p) { p = rootPose(c, id, i - 1, 1).pose; c.start.set(k, p); }
+  return p;
+}
+
+function socketAt(c: Ctx, holderId: Id, hand: Hand, i: number, u: number): Pose | null {
+  return full(c, holderId, i, u).hands?.[hand] ?? null;
+}
+
+/** Root world pose. Held objects follow the hand socket and ignore their own keys; on release they stay where let go. */
+export function rootPose(c: Ctx, id: Id, i: number, u: number): { pose: Pose; heldBy?: Id } {
+  const holds = holdsOn(c, i, id);
+  const active = [...holds].reverse().find((h) => covers(h, u, u === 1));
+  if (active) {
+    const s = socketAt(c, active.holderId, active.hand, i, u);
+    if (s) return { pose: poseMul(s, active.offset), heldBy: active.holderId };
+  }
+  const prev = [...holds].reverse().find((h) => h.to <= u && !(u === 1 && h.to === 1));
+  let startAt = 0, start = startPose(c, id, i), fromRelease = false;
+  if (prev) {
+    const s = socketAt(c, prev.holderId, prev.hand, i, prev.to);
+    if (s) { startAt = prev.to; start = poseMul(s, prev.offset); fromRelease = true; }
+  }
+  const nextFrom = Math.min(...holds.filter((h) => h.from > u).map((h) => h.from), Infinity);
+  const keys = (trackOf(c, i, id)?.poses ?? []).filter((k) => (fromRelease ? k.at > startAt : k.at >= startAt) && k.at < nextFrom && !holds.some((h) => k.at >= h.from && k.at < h.to));
+  const run: { at: number; pose: Pose }[] = keys.length && keys[0]!.at === startAt && !fromRelease ? [] : [{ at: startAt, pose: start }];
+  for (const k of keys) run.push({ at: k.at, pose: { positionM: k.positionM, rotation: k.rotation } });
+  return { pose: sampleRun(run as Run, u) };
+}
+
+export function shownAt(c: Ctx, id: Id, i: number, u: number): boolean {
+  const keys = trackOf(c, i, id)?.visibility ?? [];
+  let last: boolean | undefined;
+  for (const k of keys) if (k.at <= u) last = k.shown;
+  if (last !== undefined) return last;
+  if (i === 0) return c.input.scene.members[id]!.shown;
+  const k = `${id}|${i}`;
+  let s = c.startShown.get(k);
+  if (s === undefined) { s = shownAt(c, id, i - 1, 1); c.startShown.set(k, s); }
+  return s;
+}
+
+// ---- Gait --------------------------------------------------------------------------------------------------------
+
+type WalkTable = { from: number; to: number; us: number[]; phase: number[]; ground: Pose[]; phaseEnd: number };
+
+function walkTable(c: Ctx, id: Id, i: number, mv: Move, rd: RestData, s: number): WalkTable {
+  const key = `${id}|${i}|${mv.from}|${mv.to}`;
+  let w = c.walks.get(key);
+  if (w) return w;
+  const D = c.tl.beats[i]!.durationS;
+  const n = Math.max(2, Math.ceil((mv.to - mv.from) * D * 120)) + 1;
+  const base = rd.rig.stride * s, maxStride = rd.rig.maxStride * s, vBase = base; // one cycle per second at the comfortable stride
+  const us: number[] = [], phase: number[] = [], ground: Pose[] = [];
+  let phi = 0, maxCad = 0, maxCadU = mv.from;
+  for (let k = 0; k < n; k++) {
+    const u = mv.from + ((mv.to - mv.from) * k) / (n - 1);
+    const p = rootPose(c, id, i, u).pose;
+    if (k > 0) {
+      const dt = ((mv.to - mv.from) * D) / (n - 1);
+      const ds = len(sub([p.positionM[0], 0, p.positionM[2]], [ground[k - 1]!.positionM[0], 0, ground[k - 1]!.positionM[2]]));
+      const v = ds / dt;
+      const stride = clamp(base * (v / vBase), 0.5 * base, maxStride);
+      const cad = Math.max(v / stride, MIN_CADENCE_HZ);
+      if (v / stride > maxCad) { maxCad = v / stride; maxCadU = u; }
+      phi += cad * dt;
+    }
+    us.push(u); phase.push(phi); ground.push(p);
+  }
+  if (maxCad > MAX_CADENCE_HZ) c.diagnostics.fastWalk.set(key, { memberId: id, shotIndex: i, u: maxCadU, cadenceHz: maxCad });
+  // The last phase at which the root still moves: plants beyond it stay at the final spot.
+  let moveEnd = phase[n - 1]!;
+  for (let k = n - 1; k > 0; k--) {
+    if (len(sub(ground[k]!.positionM, ground[n - 1]!.positionM)) > 1e-6) { moveEnd = phase[k + 1] ?? phase[k]!; break; }
+    if (k === 1) moveEnd = 0;
+  }
+  w = { from: mv.from, to: mv.to, us, phase, ground, phaseEnd: moveEnd };
+  c.walks.set(key, w);
+  return w;
+}
+
+function phaseAt(w: WalkTable, u: number): number {
+  const { us, phase } = w;
+  if (u <= us[0]!) return phase[0]!;
+  if (u >= us[us.length - 1]!) return phase[phase.length - 1]!;
+  let lo = 0, hi = us.length - 1;
+  while (hi - lo > 1) { const m = (lo + hi) >> 1; if (us[m]! <= u) lo = m; else hi = m; }
+  const f = (u - us[lo]!) / (us[hi]! - us[lo]!);
+  return phase[lo]! + (phase[hi]! - phase[lo]!) * f;
+}
+function groundAtPhase(w: WalkTable, phi: number): Pose {
+  const { phase, ground } = w;
+  const target = clamp(phi, 0, w.phaseEnd);
+  let lo = 0, hi = phase.length - 1;
+  if (target <= phase[0]!) return ground[0]!;
+  while (hi - lo > 1) { const m = (lo + hi) >> 1; if (phase[m]! <= target) lo = m; else hi = m; }
+  const span = phase[hi]! - phase[lo]!;
+  const f = span > 1e-12 ? (target - phase[lo]!) / span : 0;
+  const a = ground[lo]!, b = ground[hi]!;
+  return { positionM: lerp(a.positionM, b.positionM, f), rotation: f < 0.5 ? a.rotation : b.rotation };
+}
+
+/** World foot (ankle) target for one side during a walk, plus whether it is planted. */
+export function gaitFoot(w: WalkTable, u: number, offset: number, restAnkle: Vec3, liftM: number): { pos: Vec3; planted: boolean; stance: number } {
+  const phi = phaseAt(w, u), q = phi - offset, n = Math.floor(q), f = q - n;
+  const plant = (k: number): Vec3 => {
+    const start = k + offset;
+    const ph = start <= 0 ? 0 : Math.min(start + STANCE / 2, w.phaseEnd);
+    const g = groundAtPhase(w, ph);
+    const yawOnly = yawOf(g.rotation);
+    return add(g.positionM, qrot(yawOnly, restAnkle));
+  };
+  if (f < STANCE) return { pos: plant(n), planted: true, stance: n };
+  const p = smoothstep((f - STANCE) / (1 - STANCE));
+  const a = plant(n), b = plant(n + 1);
+  const pos = lerp(a, b, p);
+  return { pos: [pos[0], pos[1] + liftM * Math.sin(Math.PI * p), pos[2]], planted: false, stance: n };
+}
+
+function yawOf(q: Quat): Quat {
+  const f = qrot(q, [0, 0, 1]);
+  const a = Math.atan2(f[0], f[2]);
+  return [0, Math.sin(a / 2), 0, Math.cos(a / 2)];
+}
+
+// ---- Posing ------------------------------------------------------------------------------------------------------
+
+function ramp(mv: { from: number; to: number }, u: number, D: number): number {
+  const span = (mv.to - mv.from) * D, r = Math.min(RAMP_S, span / 3);
+  if (r <= 0) return 1;
+  return smoothstep(Math.min((u - mv.from) * D, (mv.to - u) * D) / r);
+}
+
+type Solve = { elbow: Vec3; end: Vec3; shortM: number };
+export function solveTwoBone(a: Vec3, l1: number, l2: number, target: Vec3, hint: Vec3): Solve {
+  const d = sub(target, a), D = len(d);
+  const dir = D > 1e-9 ? scale(d, 1 / D) : norm(hint);
+  const Dc = clamp(D, Math.abs(l1 - l2) + 1e-6, (l1 + l2) * 0.9999);
+  const x = (l1 * l1 - l2 * l2 + Dc * Dc) / (2 * Dc), y = Math.sqrt(Math.max(0, l1 * l1 - x * x));
+  let perp = sub(hint, scale(dir, dot(hint, dir)));
+  if (len(perp) < 1e-6) perp = cross(dir, Math.abs(dir[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0]);
+  perp = norm(perp);
+  return { elbow: add(add(a, scale(dir, x)), scale(perp, y)), end: add(a, scale(dir, Dc)), shortM: Math.max(0, D - (l1 + l2) * 0.9999) };
+}
+
+type MGlobal = { pos: Vec3; rot: Quat; eff: number };
+
+/** Evaluate one member fully at beat i, local time u. Memoized per input. */
+export function full(c: Ctx, id: Id, i: number, u: number): EvaluatedMember {
+  const key = `${id}|${i}|${u}`;
+  const hit = c.full.get(key);
+  if (hit) return hit;
+  if (c.visiting.has(key)) throw new Error(`evaluation cycle at ${key}`);
+  c.visiting.add(key);
+  try {
+    const member = c.input.scene.members[id]!;
+    const root = rootPose(c, id, i, u);
+    const shown = shownAt(c, id, i, u);
+    const s = fitScale(c.input, id);
+    const out: EvaluatedMember = { world: root.pose, shown, scale: s, ...(root.heldBy ? { heldBy: root.heldBy } : {}) };
+    const rd = member.source.kind === "model" ? restOf(c, id) : null;
+    const prof = profileOf(c.input, id);
+    if (rd && prof) Object.assign(out, pose(c, id, i, u, root.pose, rd, prof, s));
+    if (c.full.size > 50_000) c.full.clear();
+    c.full.set(key, out);
+    return out;
+  } finally {
+    c.visiting.delete(key);
+  }
+}
+
+function pose(c: Ctx, id: Id, i: number, u: number, world: Pose, rd: RestData, prof: AssetProfile, s: number): Pick<EvaluatedMember, "jointLocal" | "hands"> {
+  const { rig, order, model } = rd;
+  const m2m = prof.modelToMember;
+  const D = c.tl.beats[i]!.durationS;
+  const t = c.tl.beats[i]!.startS + u * D;
+  const H = c.input.scene.members[id]!.heightM;
+  const moves = (trackOf(c, i, id)?.moves ?? []).filter((m) => covers(m, u, u === 1));
+  const holdsByHand = new Map<Hand, Hold>();
+  const beat = c.tl.beats[i]!.beat;
+  for (const h of beat?.holds ?? []) if (h.holderId === id && covers(h, u, u === 1)) holdsByHand.set(h.hand, h);
+
+  // Rest globals in member space (metres).
+  const mrest: MGlobal[] = model.map((g) => ({ pos: scale(poseApply(m2m, g.pos), s), rot: qnorm(qmul(m2m.rotation, g.rot)), eff: s * g.scale }));
+  const locals: Pose[] = rig.joints.map((j) => j.restLocal);
+  const fk = (): MGlobal[] => {
+    const out = new Array<MGlobal>(rig.joints.length);
+    for (const j of order) {
+      const jt = rig.joints[j]!, l = locals[j]!;
+      if (jt.parent === null) out[j] = { pos: scale(poseApply(m2m, l.positionM), s), rot: qnorm(qmul(m2m.rotation, l.rotation)), eff: s * jt.scale };
+      else { const p = out[jt.parent]!; out[j] = { pos: add(p.pos, qrot(p.rot, scale(l.positionM, p.eff))), rot: qnorm(qmul(p.rot, l.rotation)), eff: p.eff * jt.scale }; }
+    }
+    return out;
+  };
+  const setGlobalRot = (g: MGlobal[], j: number, rot: Quat) => {
+    const p = rig.joints[j]!.parent;
+    const parentRot = p === null ? m2m.rotation : g[p]!.rot;
+    locals[j] = { positionM: locals[j]!.positionM, rotation: qnorm(qmul(qconj(parentRot), rot)) };
+  };
+  const setGlobalPos = (g: MGlobal[], j: number, pos: Vec3) => {
+    const p = rig.joints[j]!.parent;
+    let lp: Vec3;
+    if (p === null) lp = qrot(qconj(m2m.rotation), sub(scale(pos, 1 / s), m2m.positionM));
+    else lp = scale(qrot(qconj(g[p]!.rot), sub(pos, g[p]!.pos)), 1 / g[p]!.eff);
+    locals[j] = { positionM: lp, rotation: locals[j]!.rotation };
+  };
+
+  // Legs: planted feet from the gait while walking, the rest stance otherwise.
+  const walk = moves.find((m) => m.kind === "walk");
+  const legLen = (rd.legLen.left + rd.legLen.right) / 2 * s;
+  const wWalk = walk ? ramp(walk, u, D) : 0;
+  const toMember = poseInv(world);
+  const feet: Record<Hand, Vec3> = { left: mrest[rig.legs.left.end]!.pos, right: mrest[rig.legs.right.end]!.pos };
+  let phi = 0;
+  if (walk) {
+    const w = walkTable(c, id, i, walk, rd, s);
+    phi = phaseAt(w, u);
+    for (const side of HANDS) {
+      const ankle = mrest[rig.legs[side].end]!.pos;
+      const g = gaitFoot(w, u, side === "left" ? 0 : 0.5, ankle, 0.12 * legLen);
+      feet[side] = lerp(ankle, poseApply(toMember, g.pos), wWalk);
+    }
+  }
+  // Pelvis: breathing, walk bob, and the drop that keeps both feet reachable.
+  let pelvisPos = add(mrest[rig.pelvis]!.pos, [0, 0.003 * H * Math.sin(2 * Math.PI * 0.25 * t) - wWalk * 0.012 * legLen * (1 - Math.cos(4 * Math.PI * phi)) / 2, 0]);
+  {
+    let g = fk();
+    setGlobalPos(g, rig.pelvis, pelvisPos);
+    g = fk();
+    let drop = 0;
+    for (const side of HANDS) {
+      const L = rig.legs[side];
+      const hip = g[L.upper]!.pos, l1 = len(sub(mrest[L.lower]!.pos, mrest[L.upper]!.pos)), l2 = len(sub(mrest[L.end]!.pos, mrest[L.lower]!.pos));
+      const R = 0.995 * (l1 + l2), f = feet[side];
+      const dh = Math.hypot(hip[0] - f[0], hip[2] - f[2]);
+      const maxY = f[1] + Math.sqrt(Math.max(0, R * R - dh * dh));
+      drop = Math.max(drop, hip[1] - maxY);
+    }
+    if (drop > 0) { pelvisPos = add(pelvisPos, [0, -drop, 0]); setGlobalPos(g, rig.pelvis, pelvisPos); }
+  }
+
+  const solveLimb = (limb: { upper: number; lower: number; end: number; bendHint: Vec3 }, target: Vec3, keepEndRot: Quat | null) => {
+    let g = fk();
+    const a = g[limb.upper]!.pos, b = g[limb.lower]!.pos, e = g[limb.end]!.pos;
+    const l1 = len(sub(b, a)), l2 = len(sub(e, b));
+    const sol = solveTwoBone(a, l1, l2, target, limb.bendHint);
+    setGlobalRot(g, limb.upper, qnorm(qmul(qfromTo(norm(sub(b, a)), norm(sub(sol.elbow, a))), g[limb.upper]!.rot)));
+    g = fk();
+    const b2 = g[limb.lower]!.pos, e2 = g[limb.end]!.pos;
+    setGlobalRot(g, limb.lower, qnorm(qmul(qfromTo(norm(sub(e2, b2)), norm(sub(sol.end, b2))), g[limb.lower]!.rot)));
+    if (keepEndRot) { g = fk(); setGlobalRot(g, limb.end, keepEndRot); }
+    return sol;
+  };
+  for (const side of HANDS) solveLimb(rig.legs[side], feet[side], mrest[rig.legs[side].end]!.rot);
+
+  // Arms: limb directions in the figure's own frame, solved against this rig's rest pose.
+  const handsOut: Partial<Record<Hand, Pose>> = {};
+  for (const side of HANDS) {
+    const sg = side === "left" ? 1 : -1;
+    const A = rig.arms[side];
+    const g = fk();
+    const sh = g[A.upper]!.pos, armLen = rd.armLen[side] * s;
+    const holding = holdsByHand.get(side);
+    let dir: Vec3 = norm([sg * 0.12, -1, 0.04]);
+    if (walk && !holding) {
+      const ang = sg * -0.32 * Math.sin(2 * Math.PI * phi) * wWalk;
+      dir = norm(qrot([Math.sin(ang / 2), 0, 0, Math.cos(ang / 2)], dir));
+    }
+    let target = add(sh, scale(dir, armLen * 0.97));
+    let gripGoal: { goal: Vec3; w: number } | null = null;
+    if (holding) target = add(sh, scale(norm([sg * 0.15, -0.75, 0.6]), armLen * 0.85));
+    for (const mv of moves) {
+      if ((mv.kind === "wave" || mv.kind === "reach") && mv.hand === side) {
+        const w = ramp(mv, u, D);
+        let goal: Vec3 | null = null;
+        if (mv.kind === "wave") goal = add(sh, add(scale(norm([sg * 0.45, 0.8, 0.25]), armLen * 0.9), [sg * 0.12 * armLen * Math.sin(2 * Math.PI * 1.6 * t), 0, 0]));
+        else {
+          const tw = reachPoint(c, id, mv.targetId, i, u);
+          if (tw) {
+            goal = poseApply(toMember, tw);
+            const short = len(sub(goal, sh)) - armLen - len(rig.handSockets[side].positionM) * g[A.end]!.eff;
+            const dk = `${id}|${i}|${side}|${mv.from}`;
+            if (short > 0.02 * H && w >= 0.999 && (c.diagnostics.reachShortM.get(dk)?.shortM ?? 0) < short) c.diagnostics.reachShortM.set(dk, { memberId: id, hand: side, shotIndex: i, u, shortM: short });
+          }
+        }
+        if (goal && mv.kind === "reach") {
+          // Aim the grip, not the wrist: the socket sits beyond the hand joint along the forearm.
+          gripGoal = { goal, w };
+          const grip = len(rig.handSockets[side].positionM) * g[A.end]!.eff;
+          goal = sub(goal, scale(norm(sub(goal, sh)), grip));
+        }
+        if (goal) target = lerp(target, goal, w);
+      }
+    }
+    const sock = rig.handSockets[side];
+    const socketOf = (): { pos: Vec3; rot: Quat } => {
+      const g2 = fk();
+      const hand = g2[A.end]!.pos, elbow = g2[A.lower]!.pos;
+      const yS = norm(sub(elbow, hand));
+      const line = sub(hand, sh), lineLen = len(line);
+      let bend = lineLen > 1e-9 ? sub(elbow, add(sh, scale(line, dot(sub(elbow, sh), line) / (lineLen * lineLen)))) : A.bendHint;
+      if (len(bend) < 1e-4 * H) bend = A.bendHint;
+      bend = sub(bend, scale(yS, dot(bend, yS)));
+      const xS = norm(cross(norm(bend), yS)), zS = cross(xS, yS);
+      const rot = quatFromRot([xS[0], xS[1], xS[2], yS[0], yS[1], yS[2], zS[0], zS[1], zS[2]]);
+      return { pos: add(hand, qrot(rot, scale(sock.positionM, g2[A.end]!.eff))), rot };
+    };
+    solveLimb(A, target, null);
+    let sk = socketOf();
+    if (gripGoal) {
+      // The grip direction depends on the solved forearm: correct the aim twice so the socket, not
+      // the wrist, lands on the goal (the first aim is only an estimate along the shoulder line).
+      const want = lerp(sk.pos, gripGoal.goal, gripGoal.w);
+      for (let k = 0; k < 3; k++) {
+        const miss = sub(want, sk.pos);
+        if (len(miss) < 1e-6 * H) break;
+        target = add(target, miss);
+        solveLimb(A, target, null);
+        sk = socketOf();
+      }
+    }
+    const { pos, rot } = sk;
+    handsOut[side] = poseMul(world, { positionM: pos, rotation: qnorm(qmul(rot, sock.rotation)) });
+  }
+  return { jointLocal: locals.map((l) => ({ positionM: l.positionM, rotation: l.rotation })), hands: handsOut as Record<Hand, Pose> };
+}
+
+/** Where a hand reaches for a member: people meet halfway at hand height; objects are reached at their middle or holder's hand. */
+function reachPoint(c: Ctx, id: Id, targetId: Id, i: number, u: number): Vec3 | null {
+  const me = c.input.scene.members[id]!, tm = c.input.scene.members[targetId];
+  if (!tm) return null;
+  const mine = rootPose(c, id, i, u).pose.positionM;
+  if (tm.role === "character") {
+    const other = rootPose(c, targetId, i, u).pose.positionM;
+    const mid = lerp(mine, other, 0.5);
+    return [mid[0], REACH_HEIGHT * Math.min(me.heightM, tm.heightM) + Math.min(mine[1], other[1]), mid[2]];
+  }
+  const holds = holdsOn(c, i, targetId);
+  const active = [...holds].reverse().find((h) => covers(h, u, u === 1));
+  if (active) {
+    if (active.holderId === id) return null;
+    const k = `${active.holderId}|${i}|${u}`;
+    if (c.visiting.has(k)) return null;
+    return socketAt(c, active.holderId, active.hand, i, u)?.positionM ?? null;
+  }
+  const p = rootPose(c, targetId, i, u).pose;
+  return poseApply(p, [0, tm.heightM / 2, 0]);
+}
+
+// ---- Public API --------------------------------------------------------------------------------------------------
+
+export function evaluate(input: SceneInput, t: number): EvaluatedFrame {
+  const c = context(input);
+  const { index, u } = locate(c.tl, t);
+  const members: Record<Id, EvaluatedMember> = {};
+  for (const id of Object.keys(input.scene.members).sort()) members[id] = full(c, id, index, u);
+  return { timeS: Math.min(Math.max(t, 0), c.tl.totalS), shotId: c.tl.beats[index]!.shotId, members };
+}
+
+export type BakedMember = {
+  shown: boolean[];
+  world: Pose[];
+  scale: number;
+  heldBy: (Id | null)[];
+  jointLocal?: Pose[][];
+};
+export type Baked = {
+  fps: number;
+  totalS: number;
+  /** times[i] is frame i. All but the last are i/fps; the last is the exact end (an explicit final sample). */
+  times: number[];
+  shotIds: Id[];
+  members: Record<Id, BakedMember>;
+  revision: string;
+};
+
+export function bake(input: SceneInput): Baked {
+  const c = context(input);
+  const times = sampleTimes(c.tl.totalS);
+  const members: Record<Id, BakedMember> = {};
+  const ids = Object.keys(input.scene.members).sort();
+  for (const id of ids) members[id] = { shown: [], world: [], scale: fitScale(input, id), heldBy: [] };
+  const shotIds: Id[] = [];
+  for (const t of times) {
+    const f = evaluate(input, t);
+    shotIds.push(f.shotId);
+    for (const id of ids) {
+      const e = f.members[id]!, b = members[id]!;
+      b.shown.push(e.shown); b.world.push(e.world); b.heldBy.push(e.heldBy ?? null);
+      if (e.jointLocal) (b.jointLocal ??= []).push(e.jointLocal as Pose[]);
+    }
+  }
+  return { fps: FPS, totalS: c.tl.totalS, times, shotIds, members, revision: input.revision };
+}
+
+/** Model-space joint globals (model units) for an evaluated member: what a skinning step and the export need. */
+export function jointGlobals(rig: HumanoidRig, jointLocal: readonly Pose[]): Global[] {
+  return globals(rig.joints, jointLocal);
+}
+
+/** World positions of every joint, for comparisons against exported files. */
+export function jointWorldPositions(input: SceneInput, memberId: Id, e: EvaluatedMember): Vec3[] {
+  const rig = rigOf(input, memberId), prof = profileOf(input, memberId);
+  if (!rig || !prof || !e.jointLocal) return [];
+  return jointGlobals(rig, e.jointLocal).map((g) => poseApply(e.world, scale(poseApply(prof.modelToMember, g.pos), e.scale)));
+}
+
+export const memberOf = (input: SceneInput, id: Id): Member | undefined => input.scene.members[id];

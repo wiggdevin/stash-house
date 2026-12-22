@@ -1,0 +1,202 @@
+// Stash Stage scene contracts. The canvas stores SceneV1 only; everything else is an input resolved at evaluation time
+// or an output derived from it. Units: metres, Y up, +Z toward the viewer, origin at the card centre. Quaternions are xyzw.
+// See architecture/stage.md for the rules these types carry.
+
+export type Id = string;
+export type Vec3 = readonly [number, number, number];
+export type Quat = readonly [number, number, number, number];
+/** Local time inside one beat, 0..1. */
+export type UnitTime = number;
+export type Span = { from: UnitTime; to: UnitTime };
+export type Hand = "left" | "right";
+export type Side = Hand;
+
+export type Pose = { positionM: Vec3; rotation: Quat };
+
+export type AssetRef = { itemId: Id; digest: string };
+
+export type Source =
+  | { kind: "empty" }
+  | { kind: "picture"; asset: AssetRef }
+  | { kind: "model"; asset: AssetRef }
+  | { kind: "text"; text: string; color: string };
+
+export type Role = "character" | "prop" | "set" | "lettering";
+
+export type Member = {
+  name: string;
+  role: Role;
+  source: Source;
+  heightM: number;
+  /** Root pose at the start of the first beat. The root sits at the member's feet (bottom centre). */
+  initial: Pose;
+  shown: boolean;
+};
+
+export type PoseKey = Pose & { at: UnitTime };
+export type VisibilityKey = { at: UnitTime; shown: boolean };
+
+export type Move = Span & (
+  | { kind: "idle" }
+  | { kind: "walk" }
+  | { kind: "wave"; hand: Hand }
+  | { kind: "reach"; hand: Hand; targetId: Id }
+  | { kind: "clip"; clipId: string }
+);
+
+export type Track = {
+  poses?: readonly PoseKey[];
+  visibility?: readonly VisibilityKey[];
+  moves?: readonly Move[];
+};
+
+export type Hold = Span & {
+  objectId: Id;
+  holderId: Id;
+  hand: Hand;
+  /** Object root pose relative to the calibrated hand socket, in metres. */
+  offset: Pose;
+};
+
+export type NeedBody =
+  | { kind: "visible"; memberId: Id; expectedDigest?: string }
+  | { kind: "lettering"; memberId: Id; text: string }
+  | { kind: "handover"; objectId: Id; giverId: Id; receiverId: Id }
+  | { kind: "supported"; memberId: Id; support: { kind: "card" } | { kind: "member"; id: Id } }
+  | { kind: "upright"; memberId: Id }
+  | { kind: "distinguishable"; a: Id; b: Id };
+export type Need = Span & NeedBody;
+
+export type Contact = Span & { a: Id; b: Id };
+
+export type Beat = {
+  needs: readonly Need[];
+  tracks: Readonly<Record<Id, Track>>;
+  holds: readonly Hold[];
+  allowedContacts?: readonly Contact[];
+};
+
+export type Viewer = {
+  distanceM: number;
+  elevationDeg: number;
+  azimuthDeg: number;
+  sweepDeg: number;
+  verticalFovDeg: number;
+  aspect: number;
+};
+
+export type SceneV1 = {
+  version: 1;
+  storyboardMakeId: Id;
+  card: { widthM: number; heightM: number; art?: AssetRef };
+  viewer: Viewer;
+  members: Readonly<Record<Id, Member>>;
+  /** Keyed by storyboard frame (shot) id. Beats whose shot is gone are kept (orphans) and ignored by evaluation. */
+  beats: Readonly<Record<Id, Beat>>;
+};
+
+// ---- Inputs resolved at evaluation time -------------------------------------------------------------------------
+
+export type ShotInput = {
+  id: Id;
+  title: string;
+  caption: string;
+  durationS: number;
+  /** Film metadata only. AR beats never overlap; a fade is played as a cut. */
+  transition: "cut" | "fade";
+};
+
+/** One skeleton joint in model space (model units). Root joints carry every non-joint ancestor transform folded in. */
+export type Joint = {
+  name: string;
+  parent: number | null;
+  restLocal: Pose;
+  /** Uniform local scale. Non-uniform or negative scale is refused at detection. */
+  scale: number;
+  inverseBind: readonly number[];
+};
+
+export type Limb = { upper: number; lower: number; end: number; bendHint: Vec3 };
+
+/** A calibrated humanoid: "Ready to animate". Model units, model axes. */
+export type HumanoidRig = {
+  joints: readonly Joint[];
+  pelvis: number;
+  arms: Record<Hand, Limb>;
+  legs: Record<Side, Limb>;
+  /** Grip point and orientation relative to each hand (end) joint, model units. */
+  handSockets: Record<Hand, Pose>;
+  /** Comfortable walk cycle (two steps) and the longest cycle the legs allow, model units. */
+  stride: number;
+  maxStride: number;
+  /** How the rig was identified, for the person and for debugging. */
+  scheme: string;
+  notes: readonly string[];
+};
+
+export type RigStatus =
+  | { status: "none" }
+  | { status: "detected"; reasons: readonly string[]; jointCount: number }
+  | { status: "ready"; rig: HumanoidRig };
+
+export type AssetProfile = {
+  digest: string;
+  /** Model-space transform (model units) that puts the asset's bottom centre at the origin, facing +Z. Applied before the fit scale. */
+  modelToMember: Pose;
+  /** Height in model units; fit scale = member.heightM / nativeHeight. */
+  nativeHeight: number;
+  /** Bounds after modelToMember, model units. */
+  bounds: { min: Vec3; max: Vec3 };
+  /** Lowest points after modelToMember, model units. */
+  supportPoints: readonly Vec3[];
+  /** Calibrated up axis after modelToMember. Absent means unknown: upright checks stay unverified. */
+  up?: Vec3;
+  rig: RigStatus;
+  clipIds: readonly string[];
+  triangles: number;
+};
+
+export type SceneInput = {
+  scene: SceneV1;
+  shots: readonly ShotInput[];
+  assets: Readonly<Record<string, AssetProfile>>;
+  revision: string;
+};
+
+// ---- Outputs -----------------------------------------------------------------------------------------------------
+
+export type EvaluatedMember = {
+  /** Root world pose (feet centre). */
+  world: Pose;
+  shown: boolean;
+  /** Fit scale from model units to metres; 1 for members without a model. */
+  scale: number;
+  /** Per-joint local pose relative to the parent joint, model units, same frame as Joint.restLocal. */
+  jointLocal?: readonly Pose[];
+  /** World pose of each calibrated hand socket. */
+  hands?: Record<Hand, Pose>;
+  heldBy?: Id;
+};
+
+export type EvaluatedFrame = {
+  timeS: number;
+  shotId: Id;
+  members: Readonly<Record<Id, EvaluatedMember>>;
+};
+
+export type Confidence = "confirmed" | "possible" | "unverified";
+
+export type SceneIssue = {
+  id: string;
+  revision: string;
+  rule: string;
+  severity: "error" | "warning" | "info";
+  confidence: Confidence;
+  memberIds: readonly Id[];
+  shotId: Id | null;
+  startS: number;
+  endS: number;
+  message: string;
+  /** Present only where applying it cannot make things worse. Apply with the issue's revision as expected revision. */
+  fix?: readonly import("./ops.ts").EditOp[];
+};

@@ -1,0 +1,248 @@
+// Test-only GLB writer and procedural assets. Everything is generated from plain geometry; no binaries are committed.
+import { deflateSync } from "node:zlib";
+import { minvert, mfromTRS, mmul, qconj, qfromTo, qmul, qnorm, qrot, sub, norm, qaxis, type Mat4 } from "../../src/math.ts";
+import type { Quat, Vec3 } from "../../src/types.ts";
+
+type Json = Record<string, unknown>;
+
+export class GlbBuilder {
+  json: Json = { asset: { version: "2.0", generator: "stash-scene-tests" }, buffers: [], bufferViews: [], accessors: [], nodes: [], meshes: [], materials: [], scenes: [{ nodes: [] }], scene: 0 };
+  private chunks: Uint8Array[] = [];
+  private length = 0;
+
+  private list(key: string): Json[] { return (this.json[key] ??= []) as Json[]; }
+
+  view(bytes: Uint8Array): number {
+    const pad = (4 - (this.length % 4)) % 4;
+    if (pad) { this.chunks.push(new Uint8Array(pad)); this.length += pad; }
+    this.list("bufferViews").push({ buffer: 0, byteOffset: this.length, byteLength: bytes.length });
+    this.chunks.push(bytes);
+    this.length += bytes.length;
+    return this.list("bufferViews").length - 1;
+  }
+  accessor(data: Float32Array | Uint16Array | Uint32Array | Uint8Array, type: string, extra: Json = {}): number {
+    const componentType = data instanceof Float32Array ? 5126 : data instanceof Uint32Array ? 5125 : data instanceof Uint16Array ? 5123 : 5121;
+    const n = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, MAT4: 16 }[type]!;
+    const bv = this.view(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
+    const acc: Json = { bufferView: bv, componentType, count: data.length / n, type, ...extra };
+    if (type === "VEC3" && data instanceof Float32Array) {
+      const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+      for (let i = 0; i < data.length; i += 3) for (let c = 0; c < 3; c++) { min[c] = Math.min(min[c]!, data[i + c]!); max[c] = Math.max(max[c]!, data[i + c]!); }
+      acc.min = min; acc.max = max;
+    }
+    this.list("accessors").push(acc);
+    return this.list("accessors").length - 1;
+  }
+  node(n: Json, root = false): number {
+    this.list("nodes").push(n);
+    const i = this.list("nodes").length - 1;
+    if (root) ((this.json.scenes as Json[])[0]!.nodes as number[]).push(i);
+    return i;
+  }
+  material(m: Json): number { this.list("materials").push(m); return this.list("materials").length - 1; }
+  image(png: Uint8Array): number {
+    const bv = this.view(png);
+    this.list("images").push({ bufferView: bv, mimeType: "image/png" });
+    this.list("samplers");
+    if (!(this.json.samplers as Json[]).length) (this.json.samplers as Json[]).push({ magFilter: 9729, minFilter: 9729 });
+    this.list("textures").push({ source: this.list("images").length - 1, sampler: 0 });
+    return this.list("textures").length - 1;
+  }
+  mesh(m: Json): number { this.list("meshes").push(m); return this.list("meshes").length - 1; }
+
+  build(): Uint8Array {
+    const bin = new Uint8Array(Math.ceil(this.length / 4) * 4);
+    let o = 0;
+    for (const c of this.chunks) { bin.set(c, o); o += c.length; }
+    if (this.length) (this.json.buffers as Json[]).push({ byteLength: bin.length });
+    for (const k of ["materials", "meshes", "buffers", "bufferViews", "accessors"]) if (Array.isArray(this.json[k]) && !(this.json[k] as unknown[]).length) delete this.json[k];
+    return packGlb(this.json, bin);
+  }
+}
+
+export function packGlb(json: unknown, bin: Uint8Array | null, jsonText?: string): Uint8Array {
+  let jt = new TextEncoder().encode(jsonText ?? JSON.stringify(json));
+  const jpad = (4 - (jt.length % 4)) % 4;
+  const j = new Uint8Array(jt.length + jpad).fill(0x20); j.set(jt); jt = j;
+  const total = 12 + 8 + jt.length + (bin && bin.length ? 8 + bin.length : 0);
+  const out = new Uint8Array(total), dv = new DataView(out.buffer);
+  dv.setUint32(0, 0x46546c67, true); dv.setUint32(4, 2, true); dv.setUint32(8, total, true);
+  dv.setUint32(12, jt.length, true); dv.setUint32(16, 0x4e4f534a, true); out.set(jt, 20);
+  if (bin && bin.length) { const o = 20 + jt.length; dv.setUint32(o, bin.length, true); dv.setUint32(o + 4, 0x004e4942, true); out.set(bin, o + 8); }
+  return out;
+}
+
+// ---- PNG ---------------------------------------------------------------------------------------------------------
+const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+const crc32 = (b: Uint8Array) => { let c = 0xffffffff; for (const x of b) c = CRC[(c ^ x) & 0xff]! ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+export function png(width: number, height: number, pixel: (x: number, y: number) => [number, number, number]): Uint8Array {
+  const raw = new Uint8Array((width * 3 + 1) * height);
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) raw.set(pixel(x, y), y * (width * 3 + 1) + 1 + x * 3);
+  const chunk = (type: string, data: Uint8Array) => {
+    const out = new Uint8Array(12 + data.length), dv = new DataView(out.buffer);
+    dv.setUint32(0, data.length); out.set(new TextEncoder().encode(type), 4); out.set(data, 8);
+    dv.setUint32(8 + data.length, crc32(out.subarray(4, 8 + data.length)));
+    return out;
+  };
+  const ihdr = new Uint8Array(13), dv = new DataView(ihdr.buffer);
+  dv.setUint32(0, width); dv.setUint32(4, height); ihdr.set([8, 2, 0, 0, 0], 8);
+  const parts = [new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", ihdr), chunk("IDAT", new Uint8Array(deflateSync(raw))), chunk("IEND", new Uint8Array(0))];
+  const out = new Uint8Array(parts.reduce((a, p) => a + p.length, 0));
+  let o = 0; for (const p of parts) { out.set(p, o); o += p.length; }
+  return out;
+}
+
+// ---- Geometry helpers --------------------------------------------------------------------------------------------
+type Box = { min: Vec3; max: Vec3; joint?: number; frame?: { origin: Vec3; rot: Quat } };
+function boxGeometry(boxes: readonly Box[]) {
+  const pos: number[] = [], nrm: number[] = [], uv: number[] = [], idx: number[] = [], jts: number[] = [], wts: number[] = [];
+  const faces: [Vec3, Vec3[]][] = [
+    [[1, 0, 0], [[1, 0, 0], [1, 1, 0], [1, 1, 1], [1, 0, 1]]], [[-1, 0, 0], [[0, 0, 1], [0, 1, 1], [0, 1, 0], [0, 0, 0]]],
+    [[0, 1, 0], [[0, 1, 0], [0, 1, 1], [1, 1, 1], [1, 1, 0]]], [[0, -1, 0], [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]]],
+    [[0, 0, 1], [[0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]]], [[0, 0, -1], [[1, 0, 0], [0, 0, 0], [0, 1, 0], [1, 1, 0]]],
+  ];
+  for (const b of boxes) for (const [n, corners] of faces) {
+    const base = pos.length / 3;
+    corners.forEach((c, k) => {
+      let p: Vec3 = [b.min[0] + (b.max[0] - b.min[0]) * c[0], b.min[1] + (b.max[1] - b.min[1]) * c[1], b.min[2] + (b.max[2] - b.min[2]) * c[2]];
+      let nn = n;
+      if (b.frame) { p = add3(qrot(b.frame.rot, p), b.frame.origin); nn = qrot(b.frame.rot, n); }
+      pos.push(...p); nrm.push(...nn); uv.push(k === 1 || k === 2 ? 1 : 0, k >= 2 ? 1 : 0);
+      jts.push(b.joint ?? 0, 0, 0, 0); wts.push(1, 0, 0, 0);
+    });
+    // Winding: counter-clockwise seen from outside.
+    idx.push(base, base + 2, base + 1, base, base + 3, base + 2);
+  }
+  return { pos, nrm, uv, idx, jts, wts };
+}
+const add3 = (a: Vec3, b: Vec3): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+
+function addBoxMesh(g: GlbBuilder, boxes: readonly Box[], material: number, skinned: boolean, withUv = false): number {
+  const geo = boxGeometry(boxes);
+  const attributes: Json = { POSITION: g.accessor(new Float32Array(geo.pos), "VEC3"), NORMAL: g.accessor(new Float32Array(geo.nrm), "VEC3") };
+  if (withUv) attributes.TEXCOORD_0 = g.accessor(new Float32Array(geo.uv), "VEC2");
+  if (skinned) { attributes.JOINTS_0 = g.accessor(new Uint8Array(geo.jts), "VEC4"); attributes.WEIGHTS_0 = g.accessor(new Float32Array(geo.wts), "VEC4"); }
+  return g.mesh({ primitives: [{ attributes, indices: g.accessor(new Uint16Array(geo.idx), "SCALAR"), material }] });
+}
+
+// ---- Humanoid figures --------------------------------------------------------------------------------------------
+export type Naming = "mixamo" | "rigify" | "generic";
+export type FigureOptions = { rest: "arms-out" | "arms-down"; naming: Naming; rollDeg: number; color: [number, number, number] };
+
+type JDef = { key: string; parent: string | null; pos: Vec3 };
+const NAMES: Record<Naming, (key: string, i: number) => string> = {
+  mixamo: (k) => {
+    const side = k.startsWith("L.") ? "Left" : k.startsWith("R.") ? "Right" : "";
+    const base = ({ hips: "Hips", spine: "Spine", chest: "Spine1", neck: "Neck", head: "Head", clav: "Shoulder", upper: "Arm", lower: "ForeArm", hand: "Hand", tip: "HandIndex1", thigh: "UpLeg", shin: "Leg", foot: "Foot", toe: "ToeBase" } as Record<string, string>)[k.split(".").pop()!]!;
+    return `mixamorig:${side}${base}`;
+  },
+  rigify: (k) => ({ hips: "spine", spine: "spine.001", chest: "spine.002", neck: "neck", head: "head", clav: "shoulder", upper: "upper_arm", lower: "forearm", hand: "hand", tip: "f_index.01", thigh: "thigh", shin: "shin", foot: "foot", toe: "toe" } as Record<string, string>)[k.split(".").pop()!]! + (k.startsWith("L.") ? ".L" : k.startsWith("R.") ? ".R" : ""),
+  generic: (_k, i) => (i === 0 ? "Bone" : `Bone.${String(i).padStart(3, "0")}`),
+};
+
+export function figureJoints(rest: FigureOptions["rest"]): JDef[] {
+  const out: JDef[] = [
+    { key: "hips", parent: null, pos: [0, 0.95, 0] },
+    { key: "spine", parent: "hips", pos: [0, 1.15, 0] },
+    { key: "chest", parent: "spine", pos: [0, 1.35, 0] },
+    { key: "neck", parent: "chest", pos: [0, 1.5, 0] },
+    { key: "head", parent: "neck", pos: [0, 1.6, 0] },
+  ];
+  for (const [s, sg] of [["L", 1], ["R", -1]] as const) {
+    const arm: Vec3[] = rest === "arms-out" ? [[0.18, 1.45, 0], [0.46, 1.45, 0], [0.72, 1.45, 0], [0.8, 1.45, 0]] : [[0.18, 1.45, 0], [0.21, 1.17, -0.01], [0.23, 0.91, 0], [0.235, 0.83, 0]];
+    const mx = (v: Vec3): Vec3 => [v[0] * sg, v[1], v[2]];
+    out.push(
+      { key: `${s}.clav`, parent: "chest", pos: mx([0.05, 1.45, 0]) },
+      { key: `${s}.upper`, parent: `${s}.clav`, pos: mx(arm[0]!) },
+      { key: `${s}.lower`, parent: `${s}.upper`, pos: mx(arm[1]!) },
+      { key: `${s}.hand`, parent: `${s}.lower`, pos: mx(arm[2]!) },
+      { key: `${s}.tip`, parent: `${s}.hand`, pos: mx(arm[3]!) },
+      { key: `${s}.thigh`, parent: "hips", pos: mx([0.1, 0.92, 0]) },
+      { key: `${s}.shin`, parent: `${s}.thigh`, pos: mx([0.1, 0.5, 0.01]) },
+      { key: `${s}.foot`, parent: `${s}.shin`, pos: mx([0.1, 0.08, 0]) },
+      { key: `${s}.toe`, parent: `${s}.foot`, pos: mx([0.1, 0.02, 0.12]) },
+    );
+  }
+  return out;
+}
+
+export function makeFigureGlb(opts: FigureOptions): Uint8Array {
+  const defs = figureJoints(opts.rest);
+  const byKey = new Map(defs.map((d, i) => [d.key, i]));
+  // Global joint orientation: identity, or local +Y along the bone plus a roll about it (a different "bone roll").
+  const childOf = (i: number) => defs.findIndex((d) => d.parent === defs[i]!.key && !d.key.endsWith("clav"));
+  const grot: Quat[] = defs.map((d, i) => {
+    if (opts.rollDeg === 0) return [0, 0, 0, 1];
+    const c = childOf(i);
+    const dir = c >= 0 ? norm(sub(defs[c]!.pos, d.pos)) : [0, 1, 0] as Vec3;
+    return qnorm(qmul(qaxis(dir, (opts.rollDeg * Math.PI) / 180), qfromTo([0, 1, 0], dir)));
+  });
+  const g = new GlbBuilder();
+  const mat = g.material({ pbrMetallicRoughness: { baseColorFactor: [...opts.color, 1], metallicFactor: 0, roughnessFactor: 0.8 } });
+  const nodeIdx: number[] = [];
+  defs.forEach((d, i) => {
+    const p = d.parent === null ? null : byKey.get(d.parent)!;
+    const lt = p === null ? d.pos : qrot(qconj(grot[p]!), sub(d.pos, defs[p]!.pos));
+    const lr = p === null ? grot[i]! : qnorm(qmul(qconj(grot[p]!), grot[i]!));
+    nodeIdx.push(g.node({ name: NAMES[opts.naming](d.key, i), translation: [...lt], rotation: [...lr] }));
+  });
+  defs.forEach((d, i) => {
+    const kids = defs.flatMap((c, k) => (c.parent === d.key ? [nodeIdx[k]!] : []));
+    if (kids.length) ((g.json.nodes as Json[])[nodeIdx[i]!]!).children = kids;
+  });
+  // Boxes along each bone, weighted fully to the bone's joint.
+  const boxes: Box[] = [];
+  const t = 0.05;
+  defs.forEach((d, i) => {
+    const c = childOf(i);
+    if (d.key.endsWith("foot")) { const x = d.pos[0]; boxes.push({ min: [x - 0.05, 0, -0.05], max: [x + 0.05, 0.1, 0.16], joint: i }); return; }
+    if (d.key === "head") { boxes.push({ min: [-0.1, 1.58, -0.1], max: [0.1, 1.8, 0.1], joint: i }); return; }
+    if (c < 0 || d.key.endsWith("toe") || d.key.endsWith("tip")) return;
+    const a = d.pos, b = defs[c]!.pos, L = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+    const rot = qfromTo([0, 1, 0], norm(sub(b, a)));
+    const w = d.key === "hips" || d.key === "spine" || d.key === "chest" ? 0.13 : t;
+    boxes.push({ min: [-w, 0, -t], max: [w, L, t], joint: i, frame: { origin: a, rot } });
+  });
+  const mesh = addBoxMesh(g, boxes, mat, true);
+  const ibms: number[] = [];
+  defs.forEach((d, i) => {
+    const m = minvert(mfromTRS(d.pos, grot[i]!)) as Mat4;
+    ibms.push(...m);
+  });
+  const ibmAcc = g.accessor(new Float32Array(ibms), "MAT4");
+  (g.json.skins ??= []) as Json[];
+  (g.json.skins as Json[]).push({ joints: nodeIdx, inverseBindMatrices: ibmAcc, skeleton: nodeIdx[0] });
+  const armature = g.node({ name: "Armature", children: [nodeIdx[0]!] }, true);
+  void armature;
+  g.node({ name: "Body", mesh, skin: 0 }, true);
+  return g.build();
+}
+
+/** A rigid prop with a small checker texture. Its handle runs along +Y from the origin. */
+export function makePropGlb(size: Vec3, color: [number, number, number], textured = true): Uint8Array {
+  const g = new GlbBuilder();
+  const mat = textured
+    ? g.material({ pbrMetallicRoughness: { baseColorTexture: { index: g.image(png(16, 16, (x, y) => ((x >> 2) + (y >> 2)) % 2 ? [255, 255, 255] : color.map((c) => Math.round(c * 255)) as [number, number, number])) }, metallicFactor: 0, roughnessFactor: 0.7 } })
+    : g.material({ pbrMetallicRoughness: { baseColorFactor: [...color, 1], metallicFactor: 0 } });
+  const mesh = addBoxMesh(g, [{ min: [-size[0] / 2, 0, -size[2] / 2], max: [size[0] / 2, size[1], size[2] / 2] }], mat, false, textured);
+  g.node({ name: "Prop", mesh }, true);
+  return g.build();
+}
+
+/** A skinned creature that is not a humanoid: a five-joint chain. */
+export function makeSnakeGlb(): Uint8Array {
+  const g = new GlbBuilder();
+  const mat = g.material({ pbrMetallicRoughness: { baseColorFactor: [0.3, 0.6, 0.2, 1] } });
+  const n = 5, nodes: number[] = [];
+  for (let i = 0; i < n; i++) nodes.push(g.node({ name: i === 0 ? "Bone" : `Bone.${String(i).padStart(3, "0")}`, translation: i === 0 ? [0, 0.1, -0.4] : [0, 0, 0.2] }));
+  for (let i = 0; i < n - 1; i++) ((g.json.nodes as Json[])[nodes[i]!]!).children = [nodes[i + 1]!];
+  const boxes: Box[] = Array.from({ length: n }, (_, i) => ({ min: [-0.06, 0, -0.4 + i * 0.2 - 0.1], max: [0.06, 0.2, -0.4 + i * 0.2 + 0.1], joint: i }));
+  const mesh = addBoxMesh(g, boxes, mat, true);
+  const ibm: number[] = [];
+  for (let i = 0; i < n; i++) ibm.push(...(minvert(mfromTRS([0, 0.1, -0.4 + i * 0.2], [0, 0, 0, 1])) as Mat4));
+  (g.json.skins = [{ joints: nodes, inverseBindMatrices: g.accessor(new Float32Array(ibm), "MAT4") }]);
+  g.node({ name: "Armature", children: [nodes[0]!] }, true);
+  g.node({ name: "Body", mesh, skin: 0 }, true);
+  return g.build();
+}
+export { mmul };
