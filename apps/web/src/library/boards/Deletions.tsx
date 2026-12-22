@@ -1,13 +1,13 @@
 "use client";
 import { appPath, BoardDeletionImpactSchema } from "@stash/schema";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Circle, Ellipsis, Undo2 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { z } from "zod";
 import { useAgentCapabilities } from "@/agent-ui/capabilities";
 import Link from "@/lib/auth/scoped-link";
-import { ApiError, call } from "../api-client";
+import { api, ApiError, call } from "../api-client";
 import { BoardTile } from "../BoardTile";
 import { Panel, pill } from "../Panel";
 import { Popover } from "../Popover";
@@ -18,19 +18,21 @@ import type { BoardCard } from "../types";
 export const destructive = "inline-flex min-h-11 min-w-11 items-center justify-center rounded-full bg-destructive px-4 text-sm font-medium text-[rgb(var(--base-black))] disabled:opacity-50";
 const receipt = z.object({ id: z.string().regex(/^bd_[a-f0-9]{32}$/), title: z.string(), reason: z.string().optional() });
 type Receipt = z.infer<typeof receipt>;
-const previewSchema = z.object({ impact: BoardDeletionImpactSchema.extend({ digest: z.string().regex(/^[0-9a-f]{64}$/).optional() }) });
-type Preview = z.infer<typeof previewSchema>;
-export function deleteBoards(boardIds: string[], preview?: Preview) {
-  return call(appPath("/api/boards/deletions"), preview ? previewSchema.extend({ undoId: receipt.shape.id }) : previewSchema, {
-    method: "POST", body: JSON.stringify(preview ? { boardIds, digest: preview.impact.digest } : { boardIds, preview: true }),
-  });
-}
+const previewSchema = z.object({ impact: BoardDeletionImpactSchema });
+const deletedSchema = z.object({ undoId: receipt.shape.id });
+const deletionPath = () => appPath("/api/boards/deletions");
 
 function problem(e: unknown) {
   if (e instanceof ApiError) {
+    if (e.status === 409 && e.code === "conflict") {
+      const result = z.object({ conflicts: z.array(z.object({ code: z.string(), message: z.string() })) }).safeParse(e.body);
+      const replaced = result.data?.conflicts.some(c => c.code === "dependency_missing" && c.message.includes("deleted and made again"));
+      return replaced ? "An item was re-created since this deletion. The boards can’t be restored safely."
+        : "A board or item changed since this deletion. The boards can’t be restored safely.";
+    }
     if (e.status === 409) return "The boards changed. Check the details before trying again.";
     if (e.status === 410) return "Already restored.";
-    if (e.status === 413) return "Too many saves. Nothing was deleted.";
+    if (e.status === 413) return "This selection is too large to delete safely in one go. Nothing was deleted.";
     if (e.status === 403) return "You don’t have permission to change these boards.";
     if (e.status === 404) return "This board is no longer available.";
   }
@@ -56,7 +58,7 @@ export function useBoardRecovery() {
   const dismiss = (id: string) => write(key, entries => entries.filter(r => r.id !== id));
   const restore = async ({ id, title }: Receipt) => {
     try {
-      await call(appPath(`/api/boards/deletions/${id}/undo`), z.object({ restored: z.unknown() }), { method: "POST" });
+      await api.undoBoardDeletion(id);
       invalidate(); router.refresh(); showToast({ message: "Restored " + title });
     } catch (e) {
       showToast({ message: problem(e), tone: "error" });
@@ -137,28 +139,43 @@ export function BoardManager({ boards, label, canDelete, activity }: { boards: B
 export function DeletePanel({ boards, close, done }: { boards: Pick<BoardCard, "id" | "title">[]; close: () => void; done: () => void }) {
   const ids = boards.map(b => b.id), title = boards.map(b => b.title).join(", ");
   const router = useRouter(), invalidate = useInvalidateLibrary(), { record } = useBoardRecovery();
-  const preview = useQuery({ queryKey: ["delete-preview", ids], queryFn: () => deleteBoards(ids), gcTime: 0, staleTime: 0, retry: false });
+  const client = useQueryClient(), queryKey = ["delete-preview", ids];
+  const preview = useQuery({
+    queryKey, gcTime: 0, staleTime: 0, retry: false,
+    queryFn: ({ signal }) => call(deletionPath(), previewSchema, {
+      method: "POST", body: JSON.stringify({ boardIds: ids, preview: true }), signal,
+    }),
+  });
   const remove = useMutation({
     networkMode: "always",
-    mutationFn: () => deleteBoards(ids, preview.data!),
+    mutationFn: (digest: string) => call(deletionPath(), deletedSchema, {
+      method: "POST", body: JSON.stringify({ boardIds: ids, digest }),
+    }),
     onSuccess: data => {
-      if ("undoId" in data && typeof data.undoId === "string") record({ id: data.undoId, title });
+      record({ id: data.undoId, title });
       invalidate(); router.refresh(); done();
     },
-    onError: () => void preview.refetch(),
+    onError: e => {
+      if (!(e instanceof ApiError && e.code === "changed")) return;
+      const changed = previewSchema.safeParse(e.body);
+      if (changed.success) client.setQueryData(queryKey, changed.data);
+      else void preview.refetch();
+    },
   });
+  const error = remove.error ?? preview.error;
+  const blocked = error instanceof ApiError && [403, 404, 413].includes(error.status);
   const impact = preview.data?.impact;
   return <Panel title={ids.length === 1 ? "Delete board?" : `Delete ${ids.length} boards?`} busy={remove.isPending} close={close}>
     <p className="break-words">{title}</p>
-    {preview.isPaused || remove.isPaused ? <p role="status">Offline. Reconnect to continue.</p> : preview.isFetching ? <p role="status">Checking boards…</p>
+    {blocked ? <p role="alert">{problem(error)}</p> : preview.isPaused || remove.isPaused ? <p role="status">Offline. Reconnect to continue.</p> : preview.isFetching ? <p role="status">Checking boards…</p>
       : preview.isError ? <p role="alert">{problem(preview.error)} <button className={pill} onClick={() => void preview.refetch()}>Retry</button></p>
       : impact && <div className="space-y-1">
         <p>{impact.boardIds.length} {impact.boardIds.length === 1 ? "board" : "boards"} will be deleted{impact.subBoards ? `, including ${impact.subBoards} nested` : ""}.</p>
         <p>{impact.keptItems === 1 ? "The item stays" : impact.keptItems ? `All ${impact.keptItems} items stay` : "Items stay"} in your library and on other boards.</p>
         {!!impact.removedSaves && <p className="text-muted-foreground">{impact.removedSaves} {impact.removedSaves === 1 ? "save" : "saves"} on these boards.</p>}
       </div>}
-    {remove.error && <p data-testid="board-action-error" role="alert">{problem(remove.error)}</p>}
+    {!blocked && remove.error && <p data-testid="board-action-error" role="alert">{problem(remove.error)}</p>}
     <div className="flex justify-end gap-2"><button data-testid="board-delete-cancel" data-autofocus className={pill} disabled={remove.isPending} onClick={close}>Cancel</button>
-      <button data-testid="board-delete-confirm" className={destructive} disabled={!preview.isSuccess || preview.isFetching || remove.isPending || preview.isPaused} onClick={() => remove.mutate()}>{remove.isPending ? "Deleting…" : "Delete"}</button></div>
+      {!blocked && <button data-testid="board-delete-confirm" className={destructive} disabled={!preview.isSuccess || preview.isFetching || remove.isPending || preview.isPaused} onClick={() => impact && remove.mutate(impact.digest)}>{remove.isPending ? "Deleting…" : "Delete"}</button>}</div>
   </Panel>;
 }

@@ -173,7 +173,7 @@ it("previews valid rules and exposes pin and exclude only on smart boards", asyn
 
 it("confirms the exact preview and can restore from history without a toast", async () => {
   const id = "bd_" + "a".repeat(32), impact = { boardIds: ["a"], subBoards: 0, removedSaves: 4, keptItems: 4, digest: "b".repeat(64) };
-  fetcher.mockImplementation(async (url, init) => Response.json(url.endsWith("/undo") ? { restored: ["a"] } : String(init?.body).includes("preview") ? { impact } : { impact, undoId: id }));
+  fetcher.mockImplementation(async (url, init) => Response.json(url.endsWith("/undo") ? { restored: ["a"] } : String(init?.body).includes("preview") ? { impact } : { impact: { ...impact, digest: undefined }, undoId: id }));
   render(wrap(<BoardManager boards={[{ ...makeBoard("a","One"), coverUrl: null }]} label="Your boards" />));
   fireEvent.click(button("Options for One")); fireEvent.click(button("Delete board"));
   await screen.findByText(/4 items stay/); fireEvent.click(button("Delete"));
@@ -492,4 +492,42 @@ it("shows a neutral picker and removable colour filter", () => {
   expect(screen.getByLabelText(/Colour code/)).toBeTruthy();
   fireEvent.click(button("Remove colour #abcdef"));
   expect(router.push).toHaveBeenCalledWith("/", { scroll: false });
+});
+
+const initialImpact = { boardIds: ["a"], subBoards: 0, removedSaves: 1, keptItems: 1, digest: "c".repeat(64) };
+function startDeletion() {
+  render(wrap(<BoardManager boards={[{ ...makeBoard("a","One"), coverUrl: null }]} label="Your boards" />));
+  fireEvent.click(button("Options for One"));
+  fireEvent.click(button("Delete board"));
+}
+it.each(["preview", "delete"])("stops on a too-large %s without offering to confirm again", async stage => {
+  if (stage === "delete") fetcher.mockResolvedValueOnce(Response.json({ impact: initialImpact }));
+  fetcher.mockResolvedValueOnce(Response.json({ code: "too_large", impact: initialImpact }, { status: 413 }));
+  startDeletion();
+  if (stage === "delete") { await screen.findByText(/1 save on these boards/); fireEvent.click(button("Delete")); }
+  expect(await screen.findByText(/too large to delete safely in one go. Nothing was deleted/)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
+  expect(fetcher).toHaveBeenCalledTimes(stage === "delete" ? 2 : 1);
+});
+it("reconfirms the updated impact returned with a change", async () => {
+  const impact = { ...initialImpact, removedSaves: 9, keptItems: 6, digest: "e".repeat(64) };
+  fetcher.mockResolvedValueOnce(Response.json({ impact: initialImpact }))
+    .mockResolvedValueOnce(Response.json({ code: "changed", impact }, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({ impact, undoId: "bd_" + "e".repeat(32) }));
+  startDeletion();
+  await screen.findByText(/1 save on these boards/); fireEvent.click(button("Delete"));
+  await screen.findByText(/All 6 items stay/);
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  fireEvent.click(button("Delete"));
+  await waitFor(() => expect(fetcher.mock.calls[2]?.[1]?.body).toBe(JSON.stringify({ boardIds: ["a"], digest: impact.digest })));
+});
+it("explains a re-created item in board history", async () => {
+  const { BoardHistory, useBoardRecovery } = await import("@/library/boards/Deletions");
+  const { result } = renderHook(useBoardRecovery, { wrapper: ({ children }) => wrap(children) });
+  localStorage.setItem(result.current.key, JSON.stringify([{ id: "bd_" + "c".repeat(32), title: "Drafts" }]));
+  fetcher.mockResolvedValueOnce(Response.json({ code: "conflict", conflicts: [{ code: "dependency_missing", message: "item x of save s was deleted and made again after this change" }] }, { status: 409 }));
+  render(wrap(<BoardHistory />));
+  fireEvent.click(button("Deleted boards")); fireEvent.click(button("Undo"));
+  await screen.findByText(/item was re-created/);
+  fireEvent.click(button("Dismiss Drafts"));
 });
