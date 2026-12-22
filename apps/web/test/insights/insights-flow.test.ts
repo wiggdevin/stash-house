@@ -1,5 +1,7 @@
 // @vitest-environment node
 // A2-A5 and search by image, end to end through the routes with the fake model (never a real Ollama).
+import { spawn } from "node:child_process";
+import { DatabaseSync } from "node:sqlite";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ItemSummary, StashItem } from "@stash/schema";
 import { fixtureScope } from "../fixture-store";
@@ -121,7 +123,17 @@ describe("A4: delete, replaced media, two workers", () => {
   it("two passes at once: each item is captioned and published exactly once", async () => {
     const made = [save("(9) Pinterest", RED()), save("(10) Pinterest", BLUE()), save("(11) Pinterest", ORANGE())];
     const chats = () => fake.calls.filter((c) => c.path === "/api/chat").length, before = chats();
-    const [p1, p2] = await Promise.all([pass(), pass()]);
+    // Two workers as two processes would run them: each pass on its own connection, starting while a third process
+    // holds the write lock, so both wait on it (busy timeout) and then race for the same rows.
+    const file = db().location()!, second = new DatabaseSync(file);
+    second.exec("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;");
+    const holder = spawn(process.execPath, ["-e", `const { DatabaseSync } = require("node:sqlite"); const d = new DatabaseSync(${JSON.stringify(file)});
+      d.exec("PRAGMA busy_timeout=5000; BEGIN IMMEDIATE"); process.stdout.write("locked\\n"); setTimeout(() => { d.exec("COMMIT"); d.close(); }, 300);`], { stdio: ["ignore", "pipe", "inherit"] });
+    await new Promise<void>((resolve, reject) => { holder.stdout!.once("data", () => resolve()); holder.once("exit", (c) => reject(new Error(`lock holder exited ${c}`))); });
+    const waited = performance.now();
+    const [p1, p2] = await Promise.all([pass(), runInsightsPass({ db: second, transport: fake.transport })]);
+    second.close();
+    expect(performance.now() - waited).toBeGreaterThan(200); // they did wait on the other process's lock
     expect(chats() - before).toBe(3);
     expect((p1.outcomes.ready ?? 0) + (p2.outcomes.ready ?? 0)).toBe(3);
     for (const m of made) expect(data.readInsightRow(db(), scope.workspaceId, m.id)?.status).toBe("ready");

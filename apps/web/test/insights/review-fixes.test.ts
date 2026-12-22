@@ -11,6 +11,7 @@ const { findBoard, findSummary, listItems, similarItems, userBoards } = await im
 const boardOne = await import("@/app/api/boards/[id]/route");
 const itemsRoute = await import("@/app/api/items/route");
 const facetsRoute = await import("@/app/api/facets/route");
+const boardsRoute = await import("@/app/api/boards/route");
 const { facets } = await import("@/library/server/catalog");
 const { inboxPage } = await import("@/library/server/inbox");
 const itemOne = await import("@/app/api/items/[id]/route");
@@ -189,5 +190,13 @@ describe("17: paging that holds still", () => {
     const gone = await call(itemsRoute.GET, "items?nearColor=c0392b&limit=1&cursor=r1.0123456789abcdef.1");
     const other = await call(itemsRoute.GET, `items?nearColor=f0f0f0&limit=1&cursor=${p1.body.pageInfo.nextCursor}`);
     expect([gone.status, gone.body.code, other.status]).toEqual([410, "cursor_expired", 410]);
+  });
+});
+
+describe("nit: smart boards are not save targets", () => {
+  it("GET /api/boards says writable: false for a smart board and true for an ordinary one", async () => {
+    const smart = data.createSmartBoard(store, { title: "Not a target" }, JSON.stringify({ q: "x" })), plain = store.createBoard({ title: "A target" });
+    const boards = (await call(boardsRoute.GET, "boards")).body.boards as { id: string; writable: boolean }[];
+    expect([boards.find((b) => b.id === smart.id)?.writable, boards.find((b) => b.id === plain.id)?.writable]).toEqual([false, true]);
   });
 });

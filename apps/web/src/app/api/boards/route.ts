@@ -6,7 +6,8 @@ import { unavailableBoard } from "@/library/server/http";
 import { agentRunIdOf, agentWrite, changedRows, isAgentChangeRefused } from "../_agent-receipt";
 
 const path = "/api/boards";
-export const GET = apiRoute(path, "GET", (req) => Response.json({ boards: allBoards(storeOf(req)).map((b) => ({ ...b, writable: b.origin === "user" })) }));
+// `writable`: the board takes saves. Smart boards fill themselves from their rule, so they are not save targets.
+export const GET = apiRoute(path, "GET", (req) => Response.json({ boards: allBoards(storeOf(req)).map((b) => ({ ...b, writable: b.origin === "user" && b.kind !== "smart" })) }));
 export const POST = jsonRoute(path, "POST", CreateBoardInputSchema, (data, req) => {
   const store = storeOf(req), parentId = data.parentId ?? null;
   if (parentId !== null) {
