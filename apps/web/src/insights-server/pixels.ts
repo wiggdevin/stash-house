@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, open, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveFfmpeg } from "@stash/maker/clip";
@@ -37,6 +37,17 @@ function run(bin: string, args: string[], signal: AbortSignal | undefined, maxBu
 }
 const BOUNDS = ["-hide_banner", "-loglevel", "error", "-nostdin", "-threads", "2", "-filter_threads", "1", "-protocol_whitelist", "file", "-format_whitelist", INSIGHT_FORMAT_WHITELIST, "-max_pixels", String(VIEW_VIDEO_MAX_PIXELS)];
 
+/**
+ * The demuxer to name for this file. ffmpeg scores a file called .jpg higher as "image2" (its numbered-sequence
+ * reader, which is not allowed here) than as a JPEG, so a JPEG is told by its first bytes and read as one. Every other
+ * allowed type is recognised by content.
+ */
+async function demuxer(file: string): Promise<string[]> {
+  const head = Buffer.alloc(3), fd = await open(file, "r");
+  try { await fd.read(head, 0, 3, 0); } finally { await fd.close(); }
+  return head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff ? ["-f", "jpeg_pipe"] : [];
+}
+
 async function guard<T>(signal: AbortSignal | undefined, fn: () => Promise<T>): Promise<T> {
   try { return await fn(); } catch (e) {
     if (signal?.aborted) throw signal.reason ?? e;
@@ -49,7 +60,7 @@ export async function probeSize(file: string, signal?: AbortSignal): Promise<{ w
   const { ffprobe } = tools();
   return guard(signal, async () => {
     const out = await run(ffprobe, ["-v", "error", "-protocol_whitelist", "file", "-format_whitelist", INSIGHT_FORMAT_WHITELIST, "-max_pixels", String(VIEW_VIDEO_MAX_PIXELS),
-      "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "json", file], signal, 64 * 1024);
+      "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "json", ...(await demuxer(file)), file], signal, 64 * 1024);
     const s = (JSON.parse(out.toString("utf8")) as { streams?: Array<{ width?: number; height?: number }> }).streams?.[0];
     if (!s?.width || !s.height || s.width * s.height > VIEW_VIDEO_MAX_PIXELS) throw new Error("no frame");
     return { width: s.width, height: s.height };
@@ -60,7 +71,7 @@ export async function probeSize(file: string, signal?: AbortSignal): Promise<{ w
 export async function decodeFrame(file: string, signal?: AbortSignal): Promise<Uint8Array> {
   const { ffmpeg } = tools(), bytes = FRAME_SIDE * FRAME_SIDE * 3;
   return guard(signal, async () => {
-    const out = await run(ffmpeg, [...BOUNDS, "-i", file, "-frames:v", "1", "-vf", `scale=${FRAME_SIDE}:${FRAME_SIDE}:flags=area,format=rgb24`, "-f", "rawvideo", "pipe:1"], signal, bytes + 1024);
+    const out = await run(ffmpeg, [...BOUNDS, ...(await demuxer(file)), "-i", file, "-frames:v", "1", "-vf", `scale=${FRAME_SIDE}:${FRAME_SIDE}:flags=area,format=rgb24`, "-f", "rawvideo", "pipe:1"], signal, bytes + 1024);
     if (out.length !== bytes) throw new Error("short frame");
     return new Uint8Array(out);
   });
@@ -71,7 +82,7 @@ export async function captionJpeg(file: string, signal?: AbortSignal): Promise<U
   const { ffmpeg } = tools();
   return guard(signal, async () => {
     const vf = `scale='min(${CAPTION_SIDE},iw)':'min(${CAPTION_SIDE},ih)':force_original_aspect_ratio=decrease:flags=area,format=yuvj420p`;
-    const out = await run(ffmpeg, [...BOUNDS, "-i", file, "-frames:v", "1", "-vf", vf, "-q:v", "4", "-f", "mjpeg", "pipe:1"], signal, 2_000_000);
+    const out = await run(ffmpeg, [...BOUNDS, ...(await demuxer(file)), "-i", file, "-frames:v", "1", "-vf", vf, "-q:v", "4", "-f", "mjpeg", "pipe:1"], signal, 2_000_000);
     if (out.length < 100) throw new Error("empty jpeg");
     return new Uint8Array(out);
   });
