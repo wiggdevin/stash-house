@@ -169,5 +169,5 @@ export function applyOps(input: SceneInput, ops: readonly EditOp[], expectedRevi
   for (const id of [...tm].sort()) inverse.push({ op: "setMember", id, member: has(before.members, id) ? clone(before.members[id]!) : null });
   if (card) inverse.push({ op: "setCard", card: clone(before.card) });
   if (viewer) inverse.push({ op: "setViewer", viewer: clone(before.viewer) });
-  return { ok: true, scene: parsed.scene, revision: fingerprint(parsed.scene, input.shots, input.assets), inverse };
+  return { ok: true, scene: parsed.scene, revision: fingerprint(parsed.scene, input.shots, input.assets, input.motion), inverse };
 }

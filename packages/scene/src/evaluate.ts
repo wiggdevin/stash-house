@@ -1,12 +1,12 @@
 // The only evaluator. Viewport, checks, stills, animatic and export all call evaluate(); bake() samples it.
 // evaluate is random access: inherited poses, releases and gait phase are derived by looking back, never by playing.
 import { sampleRun, type Run } from "./interp.ts";
-import { add, clamp, cross, dot, len, lerp, norm, poseApply, poseInv, poseMul, qconj, qfromTo, qmul, qnorm, qrot, quatFromRot, scale, smoothstep, sub } from "./math.ts";
+import { add, clamp, cross, dot, len, lerp, norm, poseApply, poseInv, poseMul, qconj, qfromTo, qmul, qnorm, qrot, quatFromRot, scale, slerp, smoothstep, sub } from "./math.ts";
 import { globals, topoOrder, type Global } from "./rig.ts";
 import { buildTimeline, locate, sampleTimes, FPS, type Timeline } from "./timeline.ts";
-import type { AssetProfile, EvaluatedFrame, EvaluatedMember, Hand, Hold, HumanoidRig, Id, Member, Move, Pose, Quat, SceneInput, Vec3 } from "./types.ts";
+import type { AssetProfile, ClipSamples, EvaluatedFrame, EvaluatedMember, Hand, Hold, HumanoidRig, Id, Member, Move, Pose, Quat, SceneInput, Vec3 } from "./types.ts";
 
-export const EVAL_PROFILE = "stash-stage-eval-1";
+export const EVAL_PROFILE = "stash-stage-eval-2";
 const HANDS: readonly Hand[] = ["left", "right"];
 const RAMP_S = 0.25;
 /** People hand things over at this fraction of the shorter one's height. */
@@ -34,6 +34,7 @@ type Ctx = {
   startShown: Map<string, boolean>;
   full: Map<string, EvaluatedMember>;
   walks: Map<string, WalkTable>;
+  clips: Map<string, { cs: ClipSamples; joints: { j: number; rot?: readonly number[]; pos?: readonly number[] }[] } | null>;
   visiting: Set<string>;
   diagnostics: Diagnostics;
 };
@@ -50,7 +51,7 @@ export function context(input: SceneInput): Ctx {
   if (!c) {
     const r = buildTimeline(input.scene, input.shots);
     if (!r.ok) throw new Error(`timeline: ${r.errors.join("; ")}`);
-    c = { input, tl: r.timeline, rest: new Map(), start: new Map(), startShown: new Map(), full: new Map(), walks: new Map(), visiting: new Set(), diagnostics: { reachShortM: new Map(), fastWalk: new Map() } };
+    c = { input, tl: r.timeline, rest: new Map(), start: new Map(), startShown: new Map(), full: new Map(), walks: new Map(), clips: new Map(), visiting: new Set(), diagnostics: { reachShortM: new Map(), fastWalk: new Map() } };
     ctxs.set(input, c);
   }
   return c;
@@ -87,6 +88,53 @@ function restOf(c: Ctx, id: Id): RestData | null {
   }
   c.rest.set(id, r);
   return r;
+}
+
+// ---- Clips -------------------------------------------------------------------------------------------------------
+
+/**
+ * The sampled clip a clip move plays, or undefined when it cannot play: the member has no calibrated rig, the profile
+ * does not list the clip, or no samples were passed for the asset. Checks report that; the evaluator keeps the rest pose.
+ */
+export function clipSamplesOf(input: SceneInput, memberId: Id, clipId: string): ClipSamples | undefined {
+  const prof = profileOf(input, memberId);
+  if (!prof || prof.rig.status !== "ready" || !prof.clipIds.includes(clipId)) return undefined;
+  return input.motion?.[prof.digest]?.clips.find((c) => c.id === clipId);
+}
+
+function clipOf(c: Ctx, id: Id, rig: HumanoidRig, clipId: string) {
+  const prof = profileOf(c.input, id)!;
+  const key = `${prof.digest}|${clipId}`;
+  if (!c.clips.has(key)) {
+    const cs = clipSamplesOf(c.input, id, clipId);
+    const byName = new Map(rig.joints.map((j, k) => [j.name, k]));
+    c.clips.set(key, cs ? { cs, joints: cs.joints.flatMap((cj) => (byName.has(cj.joint) ? [{ j: byName.get(cj.joint)!, rot: cj.rotation, pos: cj.translation }] : [])) } : null);
+  }
+  return c.clips.get(key)!;
+}
+
+/** Clip time for a move that started `elapsedS` ago: natural speed, repeating when the clip loops, else holding the end. */
+export function clipTime(cs: ClipSamples, elapsedS: number): number {
+  const t = Math.max(0, elapsedS);
+  if (cs.durationS <= 0) return 0;
+  return cs.loops ? t % cs.durationS : Math.min(t, cs.durationS);
+}
+
+/** Joint-local poses (rig joint index → pose) of a clip at clip time t, between its 24 fps samples. */
+function clipPose(rig: HumanoidRig, clip: NonNullable<ReturnType<typeof clipOf>>, t: number): [number, Pose][] {
+  const { cs } = clip;
+  const at = (k: number) => Math.min(k / cs.fps, cs.durationS);
+  const k = Math.min(Math.floor(t * cs.fps + 1e-9), cs.frames - 1), k1 = Math.min(k + 1, cs.frames - 1);
+  const span = at(k1) - at(k), f = span > 1e-12 ? clamp((t - at(k)) / span, 0, 1) : 0;
+  const q = (a: readonly number[], i: number): Quat => [a[4 * i]!, a[4 * i + 1]!, a[4 * i + 2]!, a[4 * i + 3]!];
+  const v = (a: readonly number[], i: number): Vec3 => [a[3 * i]!, a[3 * i + 1]!, a[3 * i + 2]!];
+  return clip.joints.map(({ j, rot, pos }) => {
+    const rest = rig.joints[j]!.restLocal;
+    return [j, {
+      positionM: pos ? lerp(v(pos, k), v(pos, k1), f) : rest.positionM,
+      rotation: rot ? slerp(q(rot, k), q(rot, k1), f) : rest.rotation,
+    }];
+  });
 }
 
 // ---- Root track, visibility, holds -------------------------------------------------------------------------------
@@ -310,8 +358,14 @@ function pose(c: Ctx, id: Id, i: number, u: number, world: Pose, rd: RestData, p
     locals[j] = { positionM: lp, rotation: locals[j]!.rotation };
   };
 
-  // Legs: planted feet from the gait while walking, the rest stance otherwise.
+  // A clip drives every joint it animates; walking legs and reaching or waving arms are then solved on top.
+  const clipMove = moves.find((m) => m.kind === "clip");
+  const clip = clipMove?.kind === "clip" ? clipOf(c, id, rig, clipMove.clipId) : null;
+  if (clip && clipMove) for (const [j, p] of clipPose(rig, clip, clipTime(clip.cs, (u - clipMove.from) * D))) locals[j] = p;
+
+  // Legs: planted feet from the gait while walking, the clip's legs during a clip, the rest stance otherwise.
   const walk = moves.find((m) => m.kind === "walk");
+  const clipBody = !!clip && !walk;
   const legLen = (rd.legLen.left + rd.legLen.right) / 2 * s;
   const wWalk = walk ? ramp(walk, u, D) : 0;
   const toMember = poseInv(world);
@@ -326,9 +380,13 @@ function pose(c: Ctx, id: Id, i: number, u: number, world: Pose, rd: RestData, p
       feet[side] = lerp(ankle, poseApply(toMember, g.pos), wWalk);
     }
   }
-  // Pelvis: breathing, walk bob, and the drop that keeps both feet reachable.
+  // Pelvis: breathing, walk bob, and the drop that keeps both feet reachable. During a clip: the clip's height,
+  // but never its horizontal travel, so the member stays where it was placed.
   let pelvisPos = add(mrest[rig.pelvis]!.pos, [0, 0.003 * H * Math.sin(2 * Math.PI * 0.25 * t) - wWalk * 0.012 * legLen * (1 - Math.cos(4 * Math.PI * phi)) / 2, 0]);
-  {
+  if (clipBody) {
+    const g = fk(), pp = g[rig.pelvis]!.pos;
+    setGlobalPos(g, rig.pelvis, [mrest[rig.pelvis]!.pos[0], pp[1], mrest[rig.pelvis]!.pos[2]]);
+  } else {
     let g = fk();
     setGlobalPos(g, rig.pelvis, pelvisPos);
     g = fk();
@@ -356,7 +414,7 @@ function pose(c: Ctx, id: Id, i: number, u: number, world: Pose, rd: RestData, p
     if (keepEndRot) { g = fk(); setGlobalRot(g, limb.end, keepEndRot); }
     return sol;
   };
-  for (const side of HANDS) solveLimb(rig.legs[side], feet[side], mrest[rig.legs[side].end]!.rot);
+  if (!clipBody) for (const side of HANDS) solveLimb(rig.legs[side], feet[side], mrest[rig.legs[side].end]!.rot);
 
   // Arms: limb directions in the figure's own frame, solved against this rig's rest pose.
   const handsOut: Partial<Record<Hand, Pose>> = {};
@@ -365,7 +423,26 @@ function pose(c: Ctx, id: Id, i: number, u: number, world: Pose, rd: RestData, p
     const A = rig.arms[side];
     const g = fk();
     const sh = g[A.upper]!.pos, armLen = rd.armLen[side] * s;
+    const sock = rig.handSockets[side];
+    const socketOf = (): { pos: Vec3; rot: Quat } => {
+      const g2 = fk();
+      const hand = g2[A.end]!.pos, elbow = g2[A.lower]!.pos;
+      const yS = norm(sub(elbow, hand));
+      const line = sub(hand, sh), lineLen = len(line);
+      let bend = lineLen > 1e-9 ? sub(elbow, add(sh, scale(line, dot(sub(elbow, sh), line) / (lineLen * lineLen)))) : A.bendHint;
+      if (len(bend) < 1e-4 * H) bend = A.bendHint;
+      bend = sub(bend, scale(yS, dot(bend, yS)));
+      const xS = norm(cross(norm(bend), yS)), zS = cross(xS, yS);
+      const rot = quatFromRot([xS[0], xS[1], xS[2], yS[0], yS[1], yS[2], zS[0], zS[1], zS[2]]);
+      return { pos: add(hand, qrot(rot, scale(sock.positionM, g2[A.end]!.eff))), rot };
+    };
     const holding = holdsByHand.get(side);
+    if (clip && !moves.some((mv) => (mv.kind === "wave" || mv.kind === "reach") && mv.hand === side)) {
+      // The clip drives this arm; a held object follows the hand wherever the clip takes it.
+      const sk = socketOf();
+      handsOut[side] = poseMul(world, { positionM: sk.pos, rotation: qnorm(qmul(sk.rot, sock.rotation)) });
+      continue;
+    }
     let dir: Vec3 = norm([sg * 0.12, -1, 0.04]);
     if (walk && !holding) {
       const ang = sg * -0.32 * Math.sin(2 * Math.PI * phi) * wWalk;
@@ -397,19 +474,6 @@ function pose(c: Ctx, id: Id, i: number, u: number, world: Pose, rd: RestData, p
         if (goal) target = lerp(target, goal, w);
       }
     }
-    const sock = rig.handSockets[side];
-    const socketOf = (): { pos: Vec3; rot: Quat } => {
-      const g2 = fk();
-      const hand = g2[A.end]!.pos, elbow = g2[A.lower]!.pos;
-      const yS = norm(sub(elbow, hand));
-      const line = sub(hand, sh), lineLen = len(line);
-      let bend = lineLen > 1e-9 ? sub(elbow, add(sh, scale(line, dot(sub(elbow, sh), line) / (lineLen * lineLen)))) : A.bendHint;
-      if (len(bend) < 1e-4 * H) bend = A.bendHint;
-      bend = sub(bend, scale(yS, dot(bend, yS)));
-      const xS = norm(cross(norm(bend), yS)), zS = cross(xS, yS);
-      const rot = quatFromRot([xS[0], xS[1], xS[2], yS[0], yS[1], yS[2], zS[0], zS[1], zS[2]]);
-      return { pos: add(hand, qrot(rot, scale(sock.positionM, g2[A.end]!.eff))), rot };
-    };
     solveLimb(A, target, null);
     let sk = socketOf();
     if (gripGoal) {

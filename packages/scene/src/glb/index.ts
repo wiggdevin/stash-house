@@ -1,9 +1,9 @@
 // Self-contained GLB validation and asset profiling. Bytes in, plain results out; input is treated as hostile.
 // Everything is bounded before it is read: file size, JSON size, counts, buffer ranges, decoded texture pixels.
 import { sha256 } from "../hash.ts";
-import { mdecompose, minvert, mmul, mfromTRS, mpoint, M_IDENTITY, type Mat4 } from "../math.ts";
-import { detectRig, type SkeletonInput } from "../rig.ts";
-import type { AssetProfile, Quat, Vec3 } from "../types.ts";
+import { mdecompose, minvert, mmul, mfromTRS, mpoint, M_IDENTITY, qangle, qmul, qnorm, slerp, type Mat4 } from "../math.ts";
+import { detectRig, globals, type SkeletonInput } from "../rig.ts";
+import type { AssetMotion, AssetProfile, ClipJoint, ClipSamples, Quat, Vec3 } from "../types.ts";
 
 export type GlbLimits = {
   maxBytes: number;
@@ -18,6 +18,8 @@ export type GlbLimits = {
   maxTextureEdge: number;
   maxTexturePixels: number;
   maxAnimationKeys: number;
+  /** Joint samples kept across all clips (one joint at one 24 fps frame counts one). Clips beyond it are skipped. */
+  maxClipSamples: number;
 };
 export const DEFAULT_GLB_LIMITS: GlbLimits = {
   maxBytes: 64 * 1024 * 1024,
@@ -32,7 +34,12 @@ export const DEFAULT_GLB_LIMITS: GlbLimits = {
   maxTextureEdge: 8192,
   maxTexturePixels: 64 * 1024 * 1024,
   maxAnimationKeys: 2_000_000,
+  maxClipSamples: 150_000,
 };
+/** Clips are sampled once at intake, at this rate. */
+export const CLIP_FPS = 24;
+/** A clip loops when its first and last poses match within these tolerances. */
+export const CLIP_LOOP_TOLERANCE = { rotationDeg: 1, offsetOfHeight: 0.01 };
 export const SUPPORTED_REQUIRED_EXTENSIONS: readonly string[] = ["KHR_materials_emissive_strength", "KHR_materials_unlit", "KHR_texture_transform"];
 
 export type GlbReport = {
@@ -42,10 +49,10 @@ export type GlbReport = {
   joints: number;
   textures: { width: number; height: number; mime: string }[];
   texturePixels: number;
-  clips: { id: string; keys: number; durationS: number }[];
+  clips: { id: string; keys: number; durationS: number; usable: boolean }[];
   notes: string[];
 };
-export type GlbResult = { ok: true; profile: AssetProfile; report: GlbReport } | { ok: false; errors: string[] };
+export type GlbResult = { ok: true; profile: AssetProfile; report: GlbReport; motion: AssetMotion } | { ok: false; errors: string[] };
 
 const COMPONENT_SIZE: Record<number, number> = { 5120: 1, 5121: 1, 5122: 2, 5123: 2, 5125: 4, 5126: 4 };
 const TYPE_COUNT: Record<string, number> = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, MAT2: 4, MAT3: 9, MAT4: 16 };
@@ -135,7 +142,41 @@ export function inspectGlb(bytes: Uint8Array, limits: Partial<GlbLimits> = {}): 
   }
 }
 
-function profile(bytes: Uint8Array, lim: GlbLimits): { profile: AssetProfile; report: GlbReport } {
+type Interp = "LINEAR" | "STEP" | "CUBICSPLINE";
+type ChannelDef = { node: number; path: "rotation" | "translation"; sampler: { input: number; output: number; interp: Interp } };
+type ClipDef = { id: string; keys: number; channels: ChannelDef[] };
+
+/** Sample one glTF channel at time t (LINEAR, STEP or CUBICSPLINE; rotations slerped and normalized). */
+function sampleChannel(times: Float64Array, values: Float64Array, n: number, interp: Interp, t: number, rotation: boolean): number[] {
+  const key = (k: number): number[] => { const o = (interp === "CUBICSPLINE" ? 3 * k + 1 : k) * n; return Array.from(values.subarray(o, o + n)); };
+  const last = times.length - 1;
+  let out: number[];
+  if (t <= times[0]!) out = key(0);
+  else if (t >= times[last]!) out = key(last);
+  else {
+    let lo = 0, hi = last;
+    while (hi - lo > 1) { const m = (lo + hi) >> 1; if (times[m]! <= t) lo = m; else hi = m; }
+    const td = times[hi]! - times[lo]!, f = (t - times[lo]!) / td;
+    if (interp === "STEP") out = key(lo);
+    else if (interp === "LINEAR") {
+      const a = key(lo), b = key(hi);
+      out = rotation ? [...slerp(qn(a), qn(b), f)] : a.map((x, c) => x + (b[c]! - x) * f);
+    } else {
+      const a = key(lo), b = key(hi);
+      const outTan = Array.from(values.subarray((3 * lo + 2) * n, (3 * lo + 3) * n)), inTan = Array.from(values.subarray(3 * hi * n, (3 * hi + 1) * n));
+      const f2 = f * f, f3 = f2 * f;
+      const h00 = 2 * f3 - 3 * f2 + 1, h10 = f3 - 2 * f2 + f, h01 = -2 * f3 + 3 * f2, h11 = f3 - f2;
+      out = a.map((x, c) => h00 * x + h10 * td * outTan[c]! + h01 * b[c]! + h11 * td * inTan[c]!);
+    }
+  }
+  return rotation ? [...qn(out)] : out;
+}
+const qn = (a: readonly number[]): Quat => {
+  const l = Math.hypot(a[0]!, a[1]!, a[2]!, a[3]!);
+  return l > 1e-9 ? [a[0]! / l, a[1]! / l, a[2]! / l, a[3]! / l] : refuse("a clip has a rotation of zero length");
+};
+
+function profile(bytes: Uint8Array, lim: GlbLimits): { profile: AssetProfile; report: GlbReport; motion: AssetMotion } {
   const { json, bin } = readContainer(bytes, lim);
   const notes: string[] = [];
   const asset = json.asset;
@@ -352,31 +393,40 @@ function profile(bytes: Uint8Array, lim: GlbLimits): { profile: AssetProfile; re
   });
   if (!pts.length) refuse("the GLB has no visible geometry");
 
-  // Animations: counted and bounded, kept as clip ids only.
+  // Animations: validated and bounded here; sampled below once the rig is known.
   let keys = 0;
-  const clips: GlbReport["clips"] = arr(json.animations, "animations").map((an, i) => {
+  const seenIds = new Set<string>();
+  const clipDefs: ClipDef[] = arr(json.animations, "animations").map((an, i) => {
     if (!isObj(an)) return refuse(`animation ${i} is malformed`);
-    const samplers = arr(an.samplers, `animation ${i} samplers`);
-    let ck = 0, dur = 0;
-    for (const s of samplers) {
-      if (!isObj(s)) refuse(`animation ${i} has a malformed sampler`);
-      const inp = accessors[idx((s as J).input, accessors.length, `animation ${i} input`)]!;
-      idx((s as J).output, accessors.length, `animation ${i} output`);
-      ck = Math.max(ck, inp.count);
-      keys += inp.count;
-      const times = read((s as J).input as number);
-      dur = Math.max(dur, times[times.length - 1] ?? 0);
-    }
+    const samplers = arr(an.samplers, `animation ${i} samplers`).map((s, k) => {
+      if (!isObj(s)) return refuse(`animation ${i} has a malformed sampler`);
+      const input = idx(s.input, accessors.length, `animation ${i} input`), output = idx(s.output, accessors.length, `animation ${i} output`);
+      const interp = s.interpolation === undefined ? "LINEAR" : s.interpolation === "LINEAR" || s.interpolation === "STEP" || s.interpolation === "CUBICSPLINE" ? s.interpolation : refuse(`animation ${i} sampler ${k} has an unknown interpolation`);
+      const ia = accessors[input]!, oa = accessors[output]!;
+      if (ia.type !== "SCALAR" || ia.componentType !== 5126) refuse(`animation ${i} key times must be plain floats`);
+      if (oa.count !== ia.count * (interp === "CUBICSPLINE" ? 3 : 1) && oa.type !== "SCALAR") refuse(`animation ${i} sampler ${k} has the wrong number of values`);
+      keys += ia.count;
+      if (keys > lim.maxAnimationKeys) refuse(`the animations have more than ${lim.maxAnimationKeys} keys`);
+      return { input, output, interp: interp as Interp };
+    });
+    const channels: ChannelDef[] = [];
     for (const ch of arr(an.channels, `animation ${i} channels`)) {
-      if (!isObj(ch) || !isObj((ch as J).target)) refuse(`animation ${i} has a malformed channel`);
-      idx((ch as J).sampler, samplers.length, `animation ${i} channel`);
-      if (((ch as J).target as J).node !== undefined) idx(((ch as J).target as J).node, nodes.length, `animation ${i} target`);
+      if (!isObj(ch) || !isObj(ch.target)) return refuse(`animation ${i} has a malformed channel`);
+      const sampler = samplers[idx(ch.sampler, samplers.length, `animation ${i} channel`)]!;
+      const target = ch.target as J;
+      if (target.node === undefined) continue;
+      const node = idx(target.node, nodes.length, `animation ${i} target`);
+      if (target.path === "rotation" || target.path === "translation") {
+        const want = target.path === "rotation" ? "VEC4" : "VEC3";
+        if (accessors[sampler.output]!.type !== want) refuse(`animation ${i} ${target.path} values have the wrong shape`);
+        channels.push({ node, path: target.path, sampler });
+      }
     }
-    if (keys > lim.maxAnimationKeys) refuse(`the animations have more than ${lim.maxAnimationKeys} keys`);
-    const name = typeof an.name === "string" && an.name.length <= 120 ? an.name : `clip-${i}`;
-    return { id: name, keys: ck, durationS: dur };
+    let id = typeof an.name === "string" && an.name.length > 0 && an.name.length <= 120 ? an.name : `clip-${i}`;
+    for (let k = 2; seenIds.has(id); k++) id = `${String(an.name ?? "clip").slice(0, 100)} (${k})`;
+    seenIds.add(id);
+    return { id, keys: Math.max(0, ...samplers.map((x) => accessors[x.input]!.count)), channels };
   });
-  for (const c of clips) if (c.keys <= 1) notes.push(`clip "${c.id}" has a single frame and cannot perform`);
 
   // Bounds and calibration: bottom centre to the origin, facing +Z (glTF convention, noted).
   const min: [number, number, number] = [Infinity, Infinity, Infinity], max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
@@ -413,18 +463,98 @@ function profile(bytes: Uint8Array, lim: GlbLimits): { profile: AssetProfile; re
     notes.push("the model is assumed to face +Z, the glTF convention");
   }
   const jointCount = rig.status === "ready" ? rig.rig.joints.length : rig.status === "detected" ? rig.jointCount : 0;
+
+  // Clips: sampled at a fixed 24 fps into rig-local joint poses, only for calibrated figures.
+  const digest = sha256(bytes);
+  const sampled: ClipSamples[] = [];
+  const clips: GlbReport["clips"] = [];
+  let budget = lim.maxClipSamples;
+  const readCache = new Map<number, Float64Array>();
+  const readOnce = (ai: number) => { let v = readCache.get(ai); if (!v) { v = read(ai); readCache.set(ai, v); } return v; };
+  const ready = rig.status === "ready" ? rig.rig : null;
+  const skinJoints = ready ? skinData[used.reduce((a, b) => (skinData[b]!.joints.length > skinData[a]!.joints.length ? b : a))]!.joints : [];
+  const uniqueNames = ready ? new Set(ready.joints.map((j) => j.name)).size === ready.joints.length : false;
+  if (clipDefs.length && !ready) notes.push("clips play only on figures that are ready to animate");
+  if (clipDefs.length && ready && !uniqueNames) notes.push("two joints share a name, so the clips cannot be matched to joints");
+  const restGlobals = ready ? globals(ready.joints) : [];
+  for (const cd of clipDefs) {
+    let usable = false, durationS = 0;
+    const jointOfNode = new Map(skinJoints.map((n, k) => [n, k]));
+    const chans = ready && uniqueNames ? cd.channels.filter((c) => jointOfNode.has(c.node)) : [];
+    let start = Infinity, end = -Infinity;
+    for (const c of chans) {
+      const times = readOnce(c.sampler.input);
+      for (let k = 1; k < times.length; k++) if (!(times[k]! > times[k - 1]!)) refuse(`clip "${cd.id}" has key times that do not increase`);
+      start = Math.min(start, times[0]!); end = Math.max(end, times[times.length - 1]!);
+    }
+    if (chans.length) durationS = end - start;
+    if (cd.keys <= 1) notes.push(`clip "${cd.id}" has a single frame and cannot perform`);
+    else if (ready && uniqueNames && !chans.length) notes.push(`clip "${cd.id}" moves no joint of the figure`);
+    else if (chans.length && durationS > 1e-6) {
+      const frames = Math.ceil(durationS * CLIP_FPS - 1e-9) + 1;
+      const jointIdx = [...new Set(chans.map((c) => jointOfNode.get(c.node)!))].sort((a, b) => a - b);
+      if (frames * jointIdx.length > budget) notes.push(`clip "${cd.id}" is too long to keep and was skipped`);
+      else {
+        budget -= frames * jointIdx.length;
+        const times = Array.from({ length: frames }, (_, k) => start + Math.min(k / CLIP_FPS, durationS));
+        const joints: ClipJoint[] = jointIdx.map((j) => {
+          const n = skinJoints[j]!, rj = ready!.joints[j]!;
+          // Fold the non-joint nodes between this joint and its parent joint into the sample (as rest calibration did).
+          const pNode = parent[n] ?? null, pj = rj.parent === null ? null : skinJoints[rj.parent]!;
+          const A = pNode === null ? M_IDENTITY : pj === null ? world[pNode]! : mmul(minvert(world[pj]!) ?? refuse("a joint has a collapsed transform"), world[pNode]!);
+          const qA = mdecompose(A).q;
+          const out: { joint: string; rotation?: number[]; translation?: number[] } = { joint: rj.name };
+          for (const path of ["rotation", "translation"] as const) {
+            const c = [...chans].reverse().find((x) => x.node === n && x.path === path);
+            if (!c) continue;
+            const ti = readOnce(c.sampler.input), vals = readOnce(c.sampler.output), dims = path === "rotation" ? 4 : 3;
+            if (vals.length < ti.length * dims * (c.sampler.interp === "CUBICSPLINE" ? 3 : 1)) refuse(`clip "${cd.id}" has too few values`);
+            const flat: number[] = [];
+            for (const t of times) {
+              const v = sampleChannel(ti, vals, dims, c.sampler.interp, t, path === "rotation");
+              const r = path === "rotation" ? qnorm(qmul(qA, v as unknown as Quat)) : mpoint(A, v as unknown as Vec3);
+              for (const x of r) { if (!Number.isFinite(x)) refuse(`clip "${cd.id}" produced a value that is not a number`); flat.push(x); }
+            }
+            out[path] = flat;
+          }
+          return out;
+        });
+        // Loops: first and last poses match. Root and pelvis travel is ignored (the stage drops horizontal travel).
+        const travel = new Set([ready!.pelvis, ...ready!.joints.flatMap((j, k) => (j.parent === null ? [k] : []))]);
+        const byName = new Map(ready!.joints.map((j, k) => [j.name, k]));
+        const L = frames - 1;
+        const loops = joints.every((cj) => {
+          const k = byName.get(cj.joint)!;
+          if (cj.rotation) {
+            const a = cj.rotation.slice(0, 4) as unknown as Quat, b = cj.rotation.slice(4 * L, 4 * L + 4) as unknown as Quat;
+            if ((qangle(a, b) * 180) / Math.PI > CLIP_LOOP_TOLERANCE.rotationDeg) return false;
+          }
+          if (cj.translation && !travel.has(k)) {
+            const p = ready!.joints[k]!.parent, sc = p === null ? 1 : restGlobals[p]!.scale;
+            const d = Math.hypot(...[0, 1, 2].map((c) => cj.translation![c]! - cj.translation![3 * L + c]!)) * sc;
+            if (d > CLIP_LOOP_TOLERANCE.offsetOfHeight * height) return false;
+          }
+          return true;
+        });
+        sampled.push({ id: cd.id, fps: CLIP_FPS, frames, durationS, loops, joints });
+        usable = true;
+      }
+    }
+    clips.push({ id: cd.id, keys: cd.keys, durationS, usable });
+  }
   return {
     profile: {
-      digest: sha256(bytes),
+      digest,
       modelToMember: { positionM: T, rotation: [0, 0, 0, 1] },
       nativeHeight: height,
       bounds: { min: shift(min), max: shift(max) },
       supportPoints: support,
       rig,
-      clipIds: clips.filter((c) => c.keys > 1).map((c) => c.id),
+      clipIds: sampled.map((c) => c.id),
       triangles,
     },
     report: { bytes: bytes.length, triangles, vertices, joints: jointCount, textures, texturePixels: pixels, clips, notes },
+    motion: { digest, clips: sampled },
   };
 }
 

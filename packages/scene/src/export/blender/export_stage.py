@@ -183,7 +183,9 @@ def add_model(m):
     path = os.path.join(os.path.dirname(data_path), m["glb"])
     before = set(bpy.data.objects)
     actions_before = set(bpy.data.actions)
-    bpy.ops.import_scene.gltf(filepath=path)
+    # Bones at the node rest pose, the same rest the evaluator calibrates against. Guessing a bind pose from the
+    # inverse bind matrices mis-scales rigs whose skeleton sits under a scaled node (centimetre rigs).
+    bpy.ops.import_scene.gltf(filepath=path, guess_original_bind_pose=False)
     new = [o for o in bpy.data.objects if o not in before]
     if not new:
         fail("%s: the model imported nothing" % key)

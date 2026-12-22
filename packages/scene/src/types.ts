@@ -124,7 +124,12 @@ export type HumanoidRig = {
   pelvis: number;
   arms: Record<Hand, Limb>;
   legs: Record<Side, Limb>;
-  /** Grip point and orientation relative to each hand (end) joint, model units. */
+  /**
+   * Grip point and orientation for each hand. Parent: the hand (end) joint, but not its own axes: a canonical forearm
+   * frame at the hand joint, +Y from the hand toward the elbow, +X = bend × Y (bend: the elbow's offset from the
+   * shoulder–hand line, the rig's bendHint when the arm is straight), +Z = X × Y. Position in model units, scaled by
+   * the hand joint's accumulated scale; the evaluator then applies the fit scale and the member's world pose.
+   */
   handSockets: Record<Hand, Pose>;
   /** Comfortable walk cycle (two steps) and the longest cycle the legs allow, model units. */
   stride: number;
@@ -147,19 +152,50 @@ export type AssetProfile = {
   nativeHeight: number;
   /** Bounds after modelToMember, model units. */
   bounds: { min: Vec3; max: Vec3 };
-  /** Lowest points after modelToMember, model units. */
+  /**
+   * Lowest points of the rest-pose geometry. Space: the member frame (after modelToMember: bottom centre at the
+   * origin, +Y up, +Z facing), model units, parent: the member root, not a joint. Metres in the member frame =
+   * point × fit scale; world = the member's root pose applied to that.
+   */
   supportPoints: readonly Vec3[];
   /** Calibrated up axis after modelToMember. Absent means unknown: upright checks stay unverified. */
   up?: Vec3;
   rig: RigStatus;
+  /** Clips with usable sampled motion (see AssetMotion). Clips play only on rigs that are "ready". */
   clipIds: readonly string[];
   triangles: number;
 };
+
+/**
+ * One joint's samples in a clip. Same space as Joint.restLocal: relative to the parent rig joint (non-joint
+ * ancestors folded in), model units. Rotation xyzw, 4 numbers per sample; translation 3 per sample. A missing
+ * channel keeps the rest value. Clip scale is ignored.
+ */
+export type ClipJoint = { joint: string; rotation?: readonly number[]; translation?: readonly number[] };
+
+/**
+ * An imported clip, sampled once at intake at a fixed 24 fps: sample k is at min(k / fps, durationS) after the
+ * clip's first key. `loops` is true when the first and last poses match (rotations within 1°, joint offsets within
+ * 1% of the model height; root and pelvis travel excluded).
+ */
+export type ClipSamples = {
+  id: string;
+  fps: number;
+  frames: number;
+  durationS: number;
+  loops: boolean;
+  joints: readonly ClipJoint[];
+};
+
+/** Sampled motion bound to one asset digest. Evaluation input beside the profile; never stored in the scene. */
+export type AssetMotion = { digest: string; clips: readonly ClipSamples[] };
 
 export type SceneInput = {
   scene: SceneV1;
   shots: readonly ShotInput[];
   assets: Readonly<Record<string, AssetProfile>>;
+  /** Clip samples by asset digest. Part of the revision. */
+  motion?: Readonly<Record<string, AssetMotion>>;
   revision: string;
 };
 

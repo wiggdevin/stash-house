@@ -1,7 +1,7 @@
 // Continuity checks. Pure. Each result is confirmed, possible or unverified; missing evidence is never a pass.
 // Transforms come from the evaluator. Anything only a render can show (colour on screen, readable text, occlusion)
 // comes from optional evidence; without it the result is "unverified", never silence.
-import { bake, diagnosticsOf, jointWorldPositions, profileOf, rigOf, timelineOf, type Baked } from "./evaluate.ts";
+import { bake, clipSamplesOf, diagnosticsOf, jointWorldPositions, profileOf, rigOf, timelineOf, type Baked } from "./evaluate.ts";
 import { add, cross, dot, len, norm, qrot, scale, sub } from "./math.ts";
 import { globals } from "./rig.ts";
 import type { EditOp } from "./ops.ts";
@@ -516,8 +516,8 @@ function checkMembersAndRigs(c: Ctx, opts: CheckOptions) {
         push(c, { id: `cannot-animate:${b.shotId}:${id}`, rule: "cannot-animate", severity: "warning", confidence: "confirmed", memberIds: [id], shotId: b.shotId, startS: b.startS, endS: b.endS,
           message: `${cap(m.name)} can't ${needsRig[0]!.kind} in ${label}; it will glide stiffly instead.${why}` });
       }
-      for (const mv of track?.moves ?? []) if (mv.kind === "clip" && !(prof?.clipIds ?? []).includes(mv.clipId)) push(c, { id: `clip:${b.shotId}:${id}:${mv.clipId}`, rule: "clip-unsupported", severity: "warning", confidence: "confirmed", memberIds: [id], shotId: b.shotId, startS: b.startS + mv.from * b.durationS, endS: b.startS + mv.to * b.durationS,
-        message: `${cap(m.name)} has no usable animation called “${mv.clipId}” for ${label}.` });
+      for (const mv of track?.moves ?? []) if (mv.kind === "clip" && !clipSamplesOf(c.input, id, mv.clipId)) push(c, { id: `clip:${b.shotId}:${id}:${mv.clipId}`, rule: "clip-unsupported", severity: "warning", confidence: "confirmed", memberIds: [id], shotId: b.shotId, startS: b.startS + mv.from * b.durationS, endS: b.startS + mv.to * b.durationS,
+        message: `${cap(m.name)} has no usable animation called “${mv.clipId}” for ${label}; it will stand still instead.` });
       for (const h of b.beat?.holds ?? []) if (h.holderId === id && !rigOf(c.input, id)) push(c, { id: `cannot-hold:${b.shotId}:${id}:${h.objectId}`, rule: "cannot-hold", severity: "error", confidence: "confirmed", memberIds: [id, h.objectId], shotId: b.shotId, startS: b.startS + h.from * b.durationS, endS: b.startS + h.to * b.durationS,
         message: `${cap(m.name)} can't hold ${c.name(h.objectId)} in ${label}; it has no hands we can use.` });
     }
