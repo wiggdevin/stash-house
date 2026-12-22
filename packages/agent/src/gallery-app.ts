@@ -147,7 +147,7 @@ const back = [];          // earlier galleries (Find similar pushes, Back pops)
 const picked = new Map(); // id -> title
 const thumbs = new Map(); // id -> data URL ("" while asked, null when none)
 const larges = new Map(); // id -> large data URL ("" while asked)
-let previews = "unknown", loadingMore = false;
+let previews = "unknown", loadingMore = null; // the gallery a Load more is running for (a newer one is never blocked)
 
 function readGallery(sc) {
   const g = isObj(sc) && isObj(sc.stashGallery) ? sc.stashGallery : null;
@@ -200,7 +200,7 @@ function render() {
   view.items.forEach((it, i) => ul.append(tile(it, i)));
   main.append(ul);
   if (view.nextCursor && view.source && can("serverTools")) {
-    const more = el("button", "more", loadingMore ? "Loading\u2026" : "Load more"); more.id = "more"; more.disabled = loadingMore;
+    const busy = loadingMore === view, more = el("button", "more", busy ? "Loading\u2026" : "Load more"); more.id = "more"; more.disabled = busy;
     more.addEventListener("click", loadMore); main.append(more);
   }
   if (!io) view.items.forEach((it) => want(it.id));
@@ -271,21 +271,28 @@ async function callGallery(name, args, onDone) {
     onDone(g);
   } catch { say("Lost touch with Stash House. Try again."); }
 }
+// Each page is bound to the gallery that asked for it: one that lands after a newer result (or Back, or a similar
+// search) is dropped, so it never lends its rows or cursor to another gallery.
 async function loadMore() {
-  if (!view || !view.source || !view.nextCursor || loadingMore) return;
-  loadingMore = true; render();
-  const at = view.items.length;
-  await callGallery(view.source.tool, Object.assign({}, view.source.args, { cursor: view.nextCursor }), (g) => {
-    const seen = new Set(view.items.map((x) => x.id));
-    view.items = view.items.concat(g.items.filter((x) => !seen.has(x.id))); view.nextCursor = g.nextCursor; view.total = g.total;
+  const v = view;
+  if (!v || !v.source || !v.nextCursor || loadingMore === v) return;
+  loadingMore = v; render();
+  const at = v.items.length;
+  await callGallery(v.source.tool, Object.assign({}, v.source.args, { cursor: v.nextCursor }), (g) => {
+    if (view !== v) return;
+    const seen = new Set(v.items.map((x) => x.id));
+    v.items = v.items.concat(g.items.filter((x) => !seen.has(x.id))); v.nextCursor = g.nextCursor; v.total = g.total;
   });
-  loadingMore = false; render(); say((view.items.length - at) + " more shown.");
+  if (loadingMore === v) loadingMore = null;
+  if (view !== v) return;
+  render(); say((v.items.length - at) + " more shown.");
   const next = document.querySelectorAll("ul.grid li .tile")[at]; if (next) next.focus();
 }
 async function findSimilar(it) {
   if (box.open) box.close();
+  const v = view;
   say("Finding items like " + it.title + "\u2026");
-  await callGallery("more_like_this", { id: it.id, limit: 30 }, (g) => { back.push(view); view = g; render(); say(g.items.length + " similar items."); });
+  await callGallery("more_like_this", { id: it.id, limit: 30 }, (g) => { if (view !== v) return; back.push(v); view = g; render(); say(g.items.length + " similar items."); });
 }
 async function openInStash(it) {
   if (!view || !ORIGIN.test(view.origin)) return;

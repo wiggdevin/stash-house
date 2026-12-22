@@ -240,6 +240,38 @@ describe.skipIf(!CHROME)("gallery view in a fake MCP Apps host", () => {
   }, 60_000);
 });
 
+describe.skipIf(!CHROME)("gallery view: a newer result during Load more", () => {
+  let browser: Browser;
+  beforeAll(async () => { browser = await chromium.launch({ executablePath: CHROME!, env: chromiumEnv(), chromiumSandbox: true }); }, 60_000);
+  afterAll(async () => { await browser?.close(); });
+
+  it("F6: a page that arrives after a newer result is dropped; the newer result keeps its own rows and cursor", async () => {
+    let finish: (v: unknown) => void = () => undefined;
+    const calls: Record<string, unknown>[] = [];
+    const h = await open(browser, {
+      [GALLERY_THUMB_TOOL]: thumbs,
+      search_library: (args) => { calls.push(args); return calls.length === 1 ? new Promise((r) => { finish = r; }) : { content: [], structuredContent: gallery([item("y3")], { heading: "Second", source: { tool: "search_library", args: { query: "second", limit: 8 } }, nextCursor: null, total: 3 }) }; },
+    });
+    await waitFor(async () => (await log(h)).some((m) => m.method === "ui/notifications/initialized"), "initialized");
+    await notify(h, "ui/notifications/tool-result", { content: [], structuredContent: gallery([item("a"), item("b")]) });
+    await waitFor(async () => (await text(h, "#title")) === "Search: poster", "first gallery");
+    await h.view().locator("#more").click();
+    await waitFor(() => calls.length === 1, "first page asked");
+    await notify(h, "ui/notifications/tool-result", { content: [], structuredContent: gallery([item("y1"), item("y2")], { heading: "Second", source: { tool: "search_library", args: { query: "second", limit: 8 } }, nextCursor: "2", total: 3 }) });
+    await waitFor(async () => (await text(h, "#title")) === "Second", "second gallery");
+    finish({ content: [], structuredContent: gallery([item("m1"), item("m2")], { nextCursor: "16" }) });
+    await new Promise((r) => setTimeout(r, 300));
+    const ids = () => h.view().evaluate(() => [...document.querySelectorAll("ul.grid li")].map((li) => (li as HTMLElement).dataset.id));
+    expect(await ids()).toEqual(["y1", "y2"]);
+    expect(await text(h, "#more")).toBe("Load more");
+    await h.view().locator("#more").click();
+    await waitFor(() => calls.length === 2, "second page asked");
+    expect(calls[1]).toEqual({ query: "second", limit: 8, cursor: "2" });
+    await waitFor(async () => (await ids()).length === 3, "second page shown");
+    expect(await ids()).toEqual(["y1", "y2", "y3"]);
+  }, 60_000);
+});
+
 describe.skipIf(!CHROME)("gallery view with a limited host", () => {
   let browser: Browser;
   beforeAll(async () => { browser = await chromium.launch({ executablePath: CHROME!, env: chromiumEnv(), chromiumSandbox: true }); }, 60_000);
