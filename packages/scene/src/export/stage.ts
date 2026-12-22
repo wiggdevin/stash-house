@@ -52,9 +52,10 @@ export type ExportResult =
 export type ExportOptions = ToolOptions & {
   /**
    * Required, and must be true: the caller vouches that every model file was made by the owner. Blender is not a
-   * sandbox; files from elsewhere go through an isolated worker first. Anything else is refused before Blender runs.
+   * sandbox; files from elsewhere go through an isolated worker first. Anything else is refused before Blender runs
+   * (checked at run time too, for callers outside TypeScript).
    */
-  assetsTrusted?: boolean;
+  assetsTrusted: true;
   timeoutMs?: number;
   signal?: AbortSignal;
   budget?: Partial<Budget>;
@@ -83,9 +84,9 @@ const StatsSchema = z.object({
 
 const UNTRUSTED = "Export runs Blender on the model files, so it takes only files the owner made (assetsTrusted: true). Files from anywhere else must first go through an isolated worker.";
 
-export async function exportStage(input: Snapshot, assets: Readonly<Record<string, Uint8Array>>, opts: ExportOptions = {}): Promise<ExportResult> {
+export async function exportStage(input: Snapshot, assets: Readonly<Record<string, Uint8Array>>, opts: ExportOptions): Promise<ExportResult> {
   assertSnapshot(input);
-  if (opts.assetsTrusted !== true) return { status: "failed", reason: "untrusted", message: UNTRUSTED };
+  if (opts?.assetsTrusted !== true) return { status: "failed", reason: "untrusted", message: UNTRUSTED };
   const tools = resolveTools(opts);
   if (!tools.blender) return { status: "needs-blender", message: "Export needs Blender on this computer. Set STASH_BLENDER_PATH to the Blender program." };
   const budget = { ...DEFAULT_BUDGET, ...opts.budget };
@@ -180,8 +181,12 @@ async function runReadback(blender: string, dir: string, query: ReadbackQuery, o
   try { return { state: "done", raw: JSON.parse(await readFile(join(dir, "out.json"), "utf8")) }; } catch { return { state: "failed", message: "the reader wrote no usable result" }; }
 }
 
-/** Reopen a USDZ with OpenUSD (inside Blender's Python, no import into Blender) and sample members and joints. */
-export async function readBackUsdz(usdz: Uint8Array, query: { frames: number[]; members: Record<string, string[]> }, opts: ToolOptions & { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<{ ok: true; readback: Readback } | { ok: false; message: string }> {
+/**
+ * Reopen a USDZ with OpenUSD (inside Blender's Python, no import into Blender) and sample members and joints. The
+ * package is parsed by Blender's USD, so like exportStage this takes only packages the owner made (assetsTrusted).
+ */
+export async function readBackUsdz(usdz: Uint8Array, query: { frames: number[]; members: Record<string, string[]> }, opts: ToolOptions & { assetsTrusted: true; timeoutMs?: number; signal?: AbortSignal }): Promise<{ ok: true; readback: Readback } | { ok: false; message: string }> {
+  if (opts?.assetsTrusted !== true) return { ok: false, message: UNTRUSTED };
   const tools = resolveTools(opts);
   if (!tools.blender) return { ok: false, message: "Reading a package back needs Blender (it carries OpenUSD)." };
   return withJob(async (dir) => {

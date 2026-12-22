@@ -2,7 +2,7 @@
 // package, and intake calibration against the given profile.
 import { existsSync, readFileSync } from "node:fs";
 import { afterAll, describe, expect, it } from "vitest";
-import { exportStage, expectedReadback, planExport, readbackQuery, verifyReadback, type Readback } from "../src/export/index.ts";
+import { exportStage, expectedReadback, READBACK_MAX_FRAMES, planExport, readbackQuery, verifyReadback, type Readback } from "../src/export/index.ts";
 import { qaxis, qmul } from "../src/math.ts";
 import { build } from "./fixtures/build.ts";
 import { cleanScene } from "./fixtures/clean.ts";
@@ -25,7 +25,7 @@ describe("refusals before Blender runs (17, trusted assets)", () => {
   it("refuses unless the caller says the model files are the owner's own", async () => {
     for (const assetsTrusted of [undefined, false, "yes"]) {
       const fake = fakeBlender("ok", base.input, bytes);
-      const r = await exportStage(base.input, bytes, { blenderPath: fake.bin, usdcheckerPath: fakeChecker(0), ...(assetsTrusted === undefined ? {} : { assetsTrusted: assetsTrusted as any }) });
+      const r = await exportStage(base.input, bytes, { blenderPath: fake.bin, usdcheckerPath: fakeChecker(0), ...(assetsTrusted === undefined ? {} : { assetsTrusted }) } as any);
       expect(r, String(assetsTrusted)).toMatchObject({ status: "failed", reason: "untrusted", message: expect.stringMatching(/isolated worker/) });
       expect(existsSync(fake.rec), "Blender ran").toBe(false);
     }
@@ -103,6 +103,18 @@ describe("reading the written package back (6)", () => {
       const r = await run(fakeBlender("ok", base.input, bytes, (p) => { const c = structuredClone(p); breakIt(c); return c; }).bin);
       expect(r, what).toMatchObject({ status: "failed", reason: "readback" });
     }
+  });
+
+  it("reads back an even spread of a long show's frames, first and last included", () => {
+    const long = build({ scene: base.scene, shots: [{ ...base.shots[0]!, durationS: 7 }, { ...base.shots[1]!, durationS: 6.3 }], assets: base.profiles });
+    const p = planExport(long, bytes);
+    if (!p.ok) throw new Error(p.message);
+    const lq = readbackQuery(p.plan);
+    expect(p.plan.data.frames).toBeGreaterThan(READBACK_MAX_FRAMES);
+    expect(lq.frames.length).toBe(READBACK_MAX_FRAMES);
+    expect([lq.frames[0], lq.frames.at(-1)]).toEqual([0, p.plan.data.frames - 1]);
+    expect(lq.frames.every((k, i) => i === 0 || k > lq.frames[i - 1]!)).toBe(true);
+    expect(Math.max(...lq.frames.slice(1).map((k, i) => k - lq.frames[i]!))).toBeLessThanOrEqual(2);
   });
 
   it("reads back every frame of a short show and every exported joint", () => {

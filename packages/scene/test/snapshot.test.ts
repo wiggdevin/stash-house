@@ -129,7 +129,7 @@ describe("snapshots are frozen private copies (W9)", () => {
     expect(() => check(fake as any)).toThrow(/buildSnapshot/);
     expect(() => applyOps(fake as any, [{ op: "setCard", card: { widthM: 0.3, heightM: 0.2 } }], fake.revision)).toThrow(/buildSnapshot/);
     expect(() => planExport(fake as any, {})).toThrow(/buildSnapshot/);
-    await expect(exportStage(fake as any, {}, { blenderPath: "/bin/sh" })).rejects.toThrow(/buildSnapshot/);
+    await expect(exportStage(fake as any, {}, { assetsTrusted: true, blenderPath: "/bin/sh" })).rejects.toThrow(/buildSnapshot/);
   });
 
   it("refuses a profile filed under another file's digest, and keeps only the profiles it uses", () => {

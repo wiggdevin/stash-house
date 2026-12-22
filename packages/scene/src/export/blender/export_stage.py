@@ -70,9 +70,11 @@ def key_object(o, mover):
 
 def triangles_of(objs):
     dg = bpy.context.evaluated_depsgraph_get()
+    # The glTF importer adds a display shape for bones; it is not part of the model and is not exported.
+    shapes = {pb.custom_shape for o in objs if o.type == "ARMATURE" for pb in o.pose.bones if pb.custom_shape}
     n = 0
     for o in objs:
-        if o.type != "MESH":
+        if o.type != "MESH" or o in shapes:
             continue
         e = o.evaluated_get(dg)
         me = e.to_mesh()

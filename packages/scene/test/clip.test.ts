@@ -186,7 +186,7 @@ describe.skipIf(!tools.blender)("clip export (Blender)", () => {
     const js = [rig.arms.right.end, rig.arms.left.end, head, rig.legs.left.end];
     const names = js.map((j) => m.joints!.names[j]!);
     const frames = [0, 6, 12, 24, 36, 48, 54, 60, 72, 90, r.plan.baked.times.length - 1];
-    const rb = await readBackUsdz(r.usdz, { frames, members: { [key]: names, [r.plan.keys.cup!]: [] } }, { blenderPath });
+    const rb = await readBackUsdz(r.usdz, { frames, members: { [key]: names, [r.plan.keys.cup!]: [] } }, { assetsTrusted: true, blenderPath });
     if (!rb.ok) throw new Error(rb.message);
     const mpu = rb.readback.meta.metersPerUnit;
     let err = 0;

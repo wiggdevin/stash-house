@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { evaluate, jointWorldPositions, rigOf } from "../src/evaluate.ts";
+import { evaluate, jointWorldPositions, profileOf, rigOf } from "../src/evaluate.ts";
 import { cardJson, exportStage, readBackUsdz, resolveTools } from "../src/export/index.ts";
 import { dist } from "../src/math.ts";
 import type { Vec3 } from "../src/types.ts";
@@ -31,6 +31,8 @@ describe.skipIf(!tools.blender)("export proof (Blender)", () => {
     console.log("warnings", JSON.stringify(r.warnings));
     console.log("validation", JSON.stringify(r.validation));
     if (tools.usdchecker) expect(r.validation.state).toBe("passed");
+    // Blender's own triangle count is the model's: the bone display shapes the importer adds are not counted.
+    for (const m of r.members) if (m.id !== "sign") expect(m.triangles, m.id).toBe(profileOf(input, m.id)!.triangles);
 
     const frames = [0, 12, 30, 47, 60, 85, 100, 110, 125, 140, r.plan.baked.times.length - 1];
     const keys = r.plan.keys;
@@ -40,7 +42,7 @@ describe.skipIf(!tools.blender)("export proof (Blender)", () => {
       const m = r.plan.data.members.find((x) => x.id === id)!;
       memberQuery[keys[id]!] = m.kind === "model" && m.joints ? handJoints(id).map((j) => m.joints!.names[j]!) : [];
     }
-    const rb = await readBackUsdz(r.usdz, { frames, members: memberQuery }, { blenderPath });
+    const rb = await readBackUsdz(r.usdz, { frames, members: memberQuery }, { assetsTrusted: true, blenderPath });
     if (!rb.ok) throw new Error(rb.message);
     const { meta, members } = rb.readback;
     console.log("usd meta", JSON.stringify(meta));
