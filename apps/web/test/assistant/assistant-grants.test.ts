@@ -123,7 +123,17 @@ describe("previews", () => {
     const t = token([...OLD_READ, "previews:read"]), a = imageItem("Q");
     expect(ledger.takeQuota(store(), t.credential.id, "previews", guard.ASSISTANT_LIMITS.previewsPerDay, guard.ASSISTANT_LIMITS.previewsPerDay)).toBe(true);
     const r = await aPreviews.POST(cli("/api/assistant/previews", t.token, { body: { ids: [a] } }));
-    expect([r.status, (await r.json()).error]).toEqual([429, `limit reached: ${guard.ASSISTANT_LIMITS.previewsPerDay} previews a day`]);
+    const body = await r.json();
+    expect([r.status, body.error, body.window, Date.parse(body.resetAt) > Date.now()]).toEqual([429, `limit reached: ${guard.ASSISTANT_LIMITS.previewsPerDay} previews a day`, "day", true]);
+  });
+
+  it("F8: the one-minute throttle says so (window minute) with its own resetAt, apart from a daily cap", async () => {
+    const t = token([...OLD_READ, "previews:read"]);
+    let last: Response | null = null;
+    for (let i = 0; i <= guard.ASSISTANT_LIMITS.perMinute; i++) last = await aPreviews.POST(cli("/api/assistant/previews", t.token, { body: { ids: ["no-such-item"] } }));
+    const body = await last!.json(), wait = Date.parse(body.resetAt) - Date.now();
+    expect([last!.status, body.error, body.window]).toEqual([429, `limit reached: ${guard.ASSISTANT_LIMITS.perMinute} calls a minute`, "minute"]);
+    expect(wait > 0 && wait <= 60_000).toBe(true);
   });
 });
 

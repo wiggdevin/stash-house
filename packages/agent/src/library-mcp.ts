@@ -211,8 +211,8 @@ function buildLibraryServer(opts: { port: number; tokenFile: string; now?: () =>
     inputSchema: z.strictObject({ ids: z.array(ITEM_ID).min(1).max(6), size: z.enum(["small", "large"]).optional() }), annotations: ro,
     _meta: { ui: { resourceUri: GALLERY_URI, visibility: ["app"] } },
   }, async (i): Promise<ToolResult> => {
-    const answer = (previews: "on" | "off" | "used-up", images: { id: string; mimeType: string; data: string }[], text: string): ToolResult =>
-      ({ content: [{ type: "text", text }], structuredContent: { thumbnails: { previews, images } } });
+    const answer = (previews: "on" | "off" | "used-up" | "wait", images: { id: string; mimeType: string; data: string }[], text: string, resetAt?: string): ToolResult =>
+      ({ content: [{ type: "text", text }], structuredContent: { thumbnails: { previews, images, ...(resetAt ? { resetAt } : {}) } } });
     if (i.size === "large" && i.ids.length !== 1) return failed("size large takes exactly one id");
     const token = readTokenFile(opts.tokenFile);
     if (!token) return failed(CREDENTIAL_UNAVAILABLE);
@@ -220,7 +220,14 @@ function buildLibraryServer(opts: { port: number; tokenFile: string; now?: () =>
     try { reply = await callApi(opts.port, "POST", "/assistant/previews", token, { ids: i.ids, size: i.size ?? "small" }); } catch { return failed(`Stash is not answering on 127.0.0.1:${opts.port}. Is the app running?`); }
     if (reply.status === 401) return failed(INVALID_CONNECTION);
     if (reply.status === 403) return answer("off", [], "Previews are off for this connection. Allow previews when you connect the assistant in Stash House.");
-    if (reply.status === 429) return answer("used-up", [], "Today's previews are used up.");
+    if (reply.status === 429) {
+      // A one-minute throttle is a short wait; only a daily cap means "used up". Both say when they lift.
+      const b = (reply.body && typeof reply.body === "object" ? reply.body : {}) as { error?: unknown; window?: unknown; resetAt?: unknown };
+      const resetAt = typeof b.resetAt === "string" && Number.isFinite(Date.parse(b.resetAt)) ? new Date(Date.parse(b.resetAt)).toISOString() : undefined;
+      const minute = b.window === "minute" || (b.window === undefined && /\ba minute\b/.test(String(b.error ?? "")));
+      if (minute) return answer("wait", [], `Too many calls this minute. Previews resume ${resetAt ? `at ${resetAt}` : "in a minute"}.`, resetAt);
+      return answer("used-up", [], `Today's previews are used up.${resetAt ? ` They come back at ${resetAt}.` : ""}`, resetAt);
+    }
     if (reply.status >= 400 || reply.status === 0) return failed(errorText(reply));
     const body = (reply.body && typeof reply.body === "object" ? reply.body : {}) as { images?: unknown };
     const images = (Array.isArray(body.images) ? body.images : []).filter((x): x is { id: string; mimeType: string; data: string } =>

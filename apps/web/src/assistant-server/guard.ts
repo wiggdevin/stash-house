@@ -49,12 +49,12 @@ function authenticateAssistant(req: Request, scope: AssistantScope | null, now =
   const t = now.getTime(), win = (minute().get(live.id) ?? []).filter((x) => x > t - 60_000);
   if (win.length >= ASSISTANT_LIMITS.perMinute) {
     minute().set(live.id, win);
-    return { response: noStore({ error: `limit reached: ${ASSISTANT_LIMITS.perMinute} calls a minute`, resetAt: new Date(win[0]! + 60_000).toISOString() }, 429) };
+    return { response: noStore({ error: `limit reached: ${ASSISTANT_LIMITS.perMinute} calls a minute`, resetAt: new Date(win[0]! + 60_000).toISOString(), window: "minute" }, 429) };
   }
   win.push(t);
   minute().set(live.id, win);
   if (!countAssistantCall(store, live.id, ASSISTANT_LIMITS.callsPerDay, now)) {
-    return { response: noStore({ error: `limit reached: ${ASSISTANT_LIMITS.callsPerDay} calls a day`, resetAt: nextUtcDay(now) }, 429) };
+    return { response: noStore({ error: `limit reached: ${ASSISTANT_LIMITS.callsPerDay} calls a day`, resetAt: nextUtcDay(now), window: "day" }, 429) };
   }
   return { credential: live, store };
 }
@@ -78,7 +78,7 @@ export function takeAssistantQuota(store: Store, credential: Credential, kind: Q
 }
 /** The 429 a used-up daily quota answers, with when it resets. */
 export const quotaRefusal = (kind: QuotaKind, cap: number, now = new Date()): Response =>
-  noStore({ error: `limit reached: ${cap} ${QUOTA_WORDS[kind]} a day`, resetAt: nextUtcDay(now) }, 429);
+  noStore({ error: `limit reached: ${cap} ${QUOTA_WORDS[kind]} a day`, resetAt: nextUtcDay(now), window: "day" }, 429);
 const QUOTA_WORDS: Record<QuotaKind, string> = { previews: "previews", boards: "new boards", boardDeletes: "board deletions", imageQueries: "image searches" };
 export const assistantSaveSwitchedOn = () => process.env.STASH_ASSISTANT_SAVE_URL === "1";
 

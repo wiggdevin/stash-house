@@ -275,7 +275,9 @@ describe("stdio server: the gallery view (MCP Apps)", () => {
         const ids = (body as { ids: string[] }).ids;
         calls.push(`previews ${JSON.stringify(body)}`);
         if (ids.includes("off")) return send(res, 403, { error: "forbidden: token lacks scope previews:read" });
-        if (ids.includes("spent")) return send(res, 429, { error: "limit reached: 600 previews a day", resetAt: "x" });
+        if (ids.includes("spent")) return send(res, 429, { error: "limit reached: 600 previews a day", resetAt: "2026-12-23T00:00:00.000Z", window: "day" });
+        if (ids.includes("busy")) return send(res, 429, { error: "limit reached: 60 calls a minute", resetAt: "2026-12-22T10:00:30.000Z", window: "minute" });
+        if (ids.includes("busy-old")) return send(res, 429, { error: "limit reached: 60 calls a minute", resetAt: "2026-12-22T10:00:30.000Z" });
         send(res, 200, { size: "small", images: [{ id: "a", width: 2, height: 1, mimeType: "image/jpeg", data: "/9j/AA==" }, { id: "s", width: 2, height: 1, mimeType: "image/svg+xml", data: "PHN2Zz4=" }], skipped: [] });
       },
     };
@@ -339,7 +341,15 @@ describe("stdio server: the gallery view (MCP Apps)", () => {
     expect(t.content).toEqual([{ type: "text", text: "1 previews for the gallery view." }]);
     expect(calls.at(-1)).toBe('previews {"ids":["a","s"],"size":"small"}');
     expect((await ui.callTool({ name: "gallery_thumbnails", arguments: { ids: ["off"] } })).structuredContent).toEqual({ thumbnails: { previews: "off", images: [] } });
-    expect((await ui.callTool({ name: "gallery_thumbnails", arguments: { ids: ["spent"] } })).structuredContent).toEqual({ thumbnails: { previews: "used-up", images: [] } });
+    const spent = await ui.callTool({ name: "gallery_thumbnails", arguments: { ids: ["spent"] } });
+    expect(spent.structuredContent).toEqual({ thumbnails: { previews: "used-up", images: [], resetAt: "2026-12-23T00:00:00.000Z" } });
+    expect(text(spent)).toBe("Today's previews are used up. They come back at 2026-12-23T00:00:00.000Z.");
+    // F8: the one-minute throttle is a short wait, never "used up" (also from a server that sends no window field).
+    for (const id of ["busy", "busy-old"]) {
+      const busy = await ui.callTool({ name: "gallery_thumbnails", arguments: { ids: [id] } });
+      expect(busy.structuredContent, id).toEqual({ thumbnails: { previews: "wait", images: [], resetAt: "2026-12-22T10:00:30.000Z" } });
+      expect(text(busy), id).toBe("Too many calls this minute. Previews resume at 2026-12-22T10:00:30.000Z.");
+    }
     const before = calls.length;
     for (const args of [{ ids: [] }, { ids: ["1", "2", "3", "4", "5", "6", "7"] }, { ids: ["a", "b"], size: "large" }]) {
       expect((await ui.callTool({ name: "gallery_thumbnails", arguments: args })).isError).toBe(true);
