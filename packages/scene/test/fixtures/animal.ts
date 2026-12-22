@@ -17,7 +17,7 @@ export type SkClip = { name: string; channels: SkChannel[] };
 /** A skinned model from a joint list: one box per entry of `boxes`, weighted fully to its joint, all under "Armature". */
 /** A box weighted fully to the joint of this name. */
 export type SkBox = Omit<Box, "joint"> & { joint: string };
-const box = (joint: string, min: Vec3, max: Vec3): SkBox => ({ joint, min, max });
+export const box = (joint: string, min: Vec3, max: Vec3): SkBox => ({ joint, min, max });
 
 export function makeSkeletonGlb(joints: readonly SkJoint[], boxes: readonly SkBox[], clips: readonly SkClip[], color: [number, number, number]): Uint8Array {
   const g = new GlbBuilder();
@@ -84,7 +84,7 @@ export const ANIMAL_JOINTS: SkJoint[] = [
     { name: `${leg}_paw`, parent: `${leg}_knee`, pos: [x, 0.05, z] as Vec3 },
   ]),
 ];
-const ANIMAL_BOXES: SkBox[] = [
+export const ANIMAL_BOXES: SkBox[] = [
   box("body", [-0.2, 0.5, -0.4], [0.2, 0.75, 0.4]),
   box("neck", [-0.06, 0.65, 0.3], [0.06, 0.85, 0.45]),
   box("head", [-0.1, 0.78, 0.45], [0.1, 0.95, 0.7]),
@@ -136,7 +136,7 @@ export const MACHINE_JOINTS: SkJoint[] = [
   { name: "pole", parent: null, pos: [0.4, 0, 0] },
   { name: "flag", parent: "pole", pos: [0.4, 0.5, 0] },
 ];
-const MACHINE_BOXES: SkBox[] = [
+export const MACHINE_BOXES: SkBox[] = [
   box("base", [-0.15, 0, -0.15], [0.15, 0.1, 0.15]),
   box("lower", [-0.04, 0.1, -0.04], [0.04, 0.6, 0.04]),
   box("upper", [-0.03, 0.6, -0.03], [0.03, 0.9, 0.03]),

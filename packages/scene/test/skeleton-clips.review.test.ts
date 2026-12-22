@@ -1,0 +1,189 @@
+// Regressions from the review of skeleton clips: joint order, loops and blends judged on the pose the stage shows, the
+// anchor on the part that is drawn, joint scale, empty names, stored profiles and samples, the read-back's frames, and
+// a measure of foot sliding.
+import { describe, expect, it } from "vitest";
+import { evaluate, footSlideM, jointWorldPositions, profileOf, timelineOf } from "../src/evaluate.ts";
+import { expectedReadback, planExport, readbackQuery, verifyReadback } from "../src/export/index.ts";
+import { inspectGlb } from "../src/glb/index.ts";
+import { qaxis, sub } from "../src/math.ts";
+import type { AssetProfile, Quat, Snapshot, Vec3 } from "../src/types.ts";
+import { build, refusal } from "./fixtures/build.ts";
+import { ANIMAL_BOXES, ANIMAL_JOINTS, box, load, makeAnimalGlb, makeMachineGlb, makeSkeletonGlb, stageOf, SWING, type SkClip, type SkJoint } from "./fixtures/animal.ts";
+import { clipFigure } from "./fixtures/clip.ts";
+import { editGlbJson, type Json } from "./fixtures/glb-writer.ts";
+
+const I: Quat = [0, 0, 0, 1];
+const rad = (d: number) => (d * Math.PI) / 180;
+const swing = (d: number): Quat => qaxis([1, 0, 0], rad(d));
+const at = (inp: Snapshot, sec: number) => timelineOf(inp).beats[0]!.startS + sec;
+const member = (inp: Snapshot, id: string, sec: number) => evaluate(inp, at(inp, sec)).members[id]!;
+const skel = (p: AssetProfile) => (p.rig.status === "detected" ? p.rig.skeleton : undefined);
+const idx = (p: AssetProfile, name: string) => { const k = skel(p)!.joints.findIndex((j) => j.name === name); if (k < 0) throw new Error(name); return k; };
+const reasonsOf = (p: AssetProfile) => Object.fromEntries((p.refusedClips ?? []).map((r) => [r.id, r.reason]));
+const inspect = (bytes: Uint8Array) => { const r = inspectGlb(bytes); if (!r.ok) throw new Error(r.errors.join("; ")); return r; };
+
+describe("review: intake", () => {
+  it("1. reads a skin whose joints are listed child first, with both joints keyed in place", () => {
+    const joints: SkJoint[] = [{ name: "tip", parent: "base", pos: [0, 0.6, 0] }, { name: "base", parent: null, pos: [0, 0.1, 0] }];
+    const slide: SkClip = { name: "lift", channels: [
+      { node: "tip", path: "translation", times: [0, 1], values: [0, 0.5, 0, 0, 0.5, 0] },
+      { node: "base", path: "translation", times: [0, 1], values: [0, 0.1, 0, 0, 0.1, 0] },
+    ] };
+    const bob: SkClip = { name: "bob", channels: [{ node: "tip", path: "translation", times: [0, 1], values: [0, 0.5, 0, 0, 0.6, 0] }, { node: "base", path: "translation", times: [0, 1], values: [0, 0.1, 0, 0, 0.1, 0] }] };
+    const bytes = makeSkeletonGlb(joints, [box("base", [-0.1, 0, -0.1], [0.1, 0.3, 0.1]), box("tip", [-0.05, 0.3, -0.05], [0.05, 0.7, 0.05])], [slide, bob], [0.4, 0.4, 0.4]);
+    const p = inspect(bytes).profile;
+    expect(skel(p)!.joints.map((j) => j.name)).toEqual(["tip", "base"]);
+    expect(p.clipIds).toEqual(["bob"]);
+    expect(reasonsOf(p)).toEqual({ lift: "it holds one pose for its whole length, so it never changes the pose" });
+  });
+
+  it("2. does not call a clip looping when a second root ends somewhere else", () => {
+    const rise: SkClip = { name: "rise", channels: [
+      { node: "lower", path: "rotation", times: [0, 0.5, 1], values: [...I, ...swing(20), ...I] },
+      { node: "pole", path: "translation", times: [0, 1], values: [0.4, 0, 0, 0.4, 1, 0] },
+    ] };
+    const m = load(makeMachineGlb([rise]));
+    expect(m.profile.clipIds).toEqual(["rise"]);
+    expect(m.motion.clips[0]!.loops).toBe(false);
+    // The machine's own swing still does not loop, and a clip that comes back does.
+    const back: SkClip = { name: "back", channels: [{ node: "lower", path: "rotation", times: [0, 0.5, 1], values: [...I, ...swing(20), ...I] }] };
+    expect(load(makeMachineGlb([SWING, back])).motion.clips.map((c) => [c.id, c.loops])).toEqual([["swing", false], ["back", true]]);
+  });
+
+  it("5. anchors on the drawn body, not on a control root with an undrawn helper", () => {
+    const joints: SkJoint[] = [{ name: "ctrl", parent: null, pos: [0, 0, 0] }, { name: "helper", parent: "ctrl", pos: [0, 0, -0.8] },
+      ...ANIMAL_JOINTS.filter((j) => j.name !== "root").map((j) => (j.parent === "root" ? { ...j, parent: "ctrl" } : j))];
+    const shift: SkClip = { name: "shift", channels: [
+      { node: "body", path: "translation", times: [0, 0.5, 1], values: [0, 0.6, 0, 0.5, 0.6, 0, 0, 0.6, 0] },
+      { node: "front_l_top", path: "rotation", times: [0, 0.5, 1], values: [...I, ...swing(30), ...I] },
+    ] };
+    const model = load(makeSkeletonGlb(joints, ANIMAL_BOXES, [shift], [0.6, 0.5, 0.4]));
+    const p = model.profile;
+    expect(skel(p)!.anchor).toBe(idx(p, "body"));
+    const { input } = stageOf({ a: { model, clip: "shift" } }, 2);
+    const body = idx(p, "body");
+    for (const sec of [0.3, 0.5, 0.7, 1.2]) {
+      const e = member(input, "a", sec);
+      expect(jointWorldPositions(input, "a", e)[body]![0] - e.world.positionM[0]).toBeCloseTo(0, 9);
+    }
+  });
+
+  it("6. refuses a clip that changes a joint's size on a skeleton, and plays one that keeps it", () => {
+    const grow: SkClip = { name: "grow", channels: [
+      { node: "tail", path: "rotation", times: [0, 1], values: [...I, ...swing(20)] },
+      { node: "tail", path: "scale", times: [0, 1], values: [1, 1, 1, 1.5, 1.5, 1.5] },
+    ] };
+    const keep: SkClip = { name: "keep", channels: [
+      { node: "tail", path: "rotation", times: [0, 1], values: [...I, ...swing(20)] },
+      { node: "tail", path: "scale", times: [0, 1], values: [1, 1, 1, 1, 1, 1] },
+    ] };
+    const p = inspect(makeAnimalGlb([grow, keep])).profile;
+    expect(p.clipIds).toEqual(["keep"]);
+    expect(reasonsOf(p)).toEqual({ grow: "it changes the size of a joint, which the stage cannot play yet" });
+  });
+
+  it("7. names a joint with an empty name as it names one with no name, and the snapshot accepts it", () => {
+    const model = load(editGlbJson(makeAnimalGlb(), (j) => { (j.nodes as Json[]).find((n) => n.name === "tail")!.name = ""; }));
+    const names = skel(model.profile)!.joints.map((j) => j.name);
+    expect(names).toContain("joint-4");
+    expect(names).not.toContain("");
+    expect(() => stageOf({ a: { model, clip: "run" } })).not.toThrow();
+  });
+});
+
+describe("review: evaluation", () => {
+  it("3. keeps the anchor in place while a turning root blends in", () => {
+    const roll: SkClip = { name: "roll", channels: [{ node: "root", path: "rotation", times: [0, 1], values: [...qaxis([0, 0, 1], rad(90)), ...qaxis([0, 0, 1], rad(45))] }] };
+    const model = load(makeAnimalGlb([roll]));
+    const { input } = stageOf({ a: { model, clip: "roll", heightM: 0.05 } }, 2);
+    const p = profileOf(input, "a")!, body = idx(p, "body");
+    for (const sec of [0.025, 0.075, 0.12, 0.5, 0.9]) {
+      const e = member(input, "a", sec), off = sub(jointWorldPositions(input, "a", e)[body]!, e.world.positionM);
+      expect(Math.abs(off[0])).toBeLessThan(1e-9);
+    }
+  });
+});
+
+describe("review: stored profiles and samples", () => {
+  const animal = load(makeAnimalGlb());
+  const forge = (edit: (p: any, m: any) => void) => {
+    const { scene, shots, assets, motion } = stageOf({ a: { model: animal, clip: "run" } });
+    const a = structuredClone(assets) as any, m = structuredClone(motion) as any;
+    edit(a[animal.profile.digest], m[animal.profile.digest]);
+    return refusal({ scene, shots, assets: a, motion: m }).join(" ");
+  };
+
+  it("8. refuses a skeleton joint whose bind matrix cannot be inverted", () => {
+    expect(forge((p) => { p.rig.skeleton.joints[4].inverseBind = Array(16).fill(0); })).toMatch(/joint "tail" has a broken bind matrix/);
+  });
+
+  it("8. refuses replacement samples that never change the pose, and a loop flag the samples do not support", () => {
+    expect(forge((_, m) => {
+      for (const cj of m.clips[0].joints) for (const k of ["rotation", "translation"]) {
+        const v = cj[k];
+        if (v) { const w = k === "rotation" ? 4 : 3; for (let i = w; i < v.length; i++) v[i] = v[i % w]; }
+      }
+    })).toMatch(/clip "run" never changes the pose/);
+    expect(forge((_, m) => { m.clips[0].loops = false; })).toMatch(/clip "run" says it does not loop, but its first and last poses match/);
+  });
+});
+
+describe("review: the read-back sees a short move in a long show", () => {
+  it("4. reads the frame where a joint moves most, so a frozen package cannot pass", () => {
+    // 15 s: 361 frames, more than the read-back's 240. The only leg swing peaks at frame 25, between two spread frames.
+    const T = 25 / 24;
+    const kick: SkClip = { name: "kick", channels: [{ node: "front_l_top", path: "rotation", times: [0, T - 1 / 24, T, T + 1 / 24, 15], values: [...I, ...I, ...swing(57), ...I, ...I] }] };
+    const model = load(makeAnimalGlb([kick]));
+    const good = stageOf({ a: { model, clip: "kick", heightM: 0.05 } }, 15);
+    const frozenScene = structuredClone(good.scene);
+    delete frozenScene.beats["shot-run"]!.tracks.a!.moves;
+    const frozen = build({ scene: frozenScene, shots: good.shots, assets: good.assets, motion: good.motion });
+    const gp = planExport(good.input, good.bytes), fp = planExport(frozen, good.bytes);
+    if (!gp.ok || !fp.ok) throw new Error("plan");
+    const q = readbackQuery(gp.plan);
+    expect(q.frames.length).toBeLessThanOrEqual(240);
+    expect(q.frames).toContain(25);
+    const rb = expectedReadback(frozen, fp.plan, q);
+    const problems = verifyReadback(good.input, gp.plan, q, rb).filter((x) => x !== "the package holds a different version of the stage");
+    expect(problems.join(" | ")).toMatch(/a joint of a is turned 5\d\.\d\d degrees from how the stage turns it/);
+  });
+});
+
+describe("review: the read-back sees a short move on a figure too", () => {
+  it("4. reads the frame where a figure's head flicks in a long show, so a frozen figure package cannot pass", () => {
+    // The same gap on a calibrated figure: before, the spread read frames 24 and 26 and missed the flick at frame 25.
+    const T = 25 / 24;
+    const flick = { name: "flick", channels: [{ joint: "head", path: "rotation" as const, times: [0, T - 1 / 24, T, T + 1 / 24, 15], values: [...I, ...I, ...swing(57), ...I, ...I] }] };
+    const fig = clipFigure([flick]);
+    expect(fig.profile.rig.status).toBe("ready");
+    const good = stageOf({ f: { model: { bytes: fig.bytes, profile: fig.profile, motion: fig.motion }, clip: "flick", heightM: 0.08 } }, 15);
+    const frozenScene = structuredClone(good.scene);
+    delete frozenScene.beats["shot-run"]!.tracks.f!.moves;
+    const frozen = build({ scene: frozenScene, shots: good.shots, assets: good.assets, motion: good.motion });
+    const gp = planExport(good.input, good.bytes), fp = planExport(frozen, good.bytes);
+    if (!gp.ok || !fp.ok) throw new Error("plan");
+    const q = readbackQuery(gp.plan);
+    expect(q.frames.length).toBe(240);
+    expect(q.frames).toContain(25);
+    const problems = verifyReadback(good.input, gp.plan, q, expectedReadback(frozen, fp.plan, q)).filter((x) => x !== "the package holds a different version of the stage");
+    expect(problems.join(" | ")).toMatch(/a joint of f is turned 5\d\.\d\d degrees from how the stage turns it/);
+  });
+});
+
+describe("review: foot sliding is measured", () => {
+  it("10. gives how far chosen feet move sideways over each contact, in metres", () => {
+    const animal = load(makeAnimalGlb());
+    const paw = idx(animal.profile, "front_l_paw");
+    // Legs at rest while the member travels: the paw slides exactly as far as the member moves.
+    const glide = stageOf({ a: { model: animal, travel: [0.2, 0, 0.3] } }, 2).input;
+    const w = (sec: number) => member(glide, "a", sec).world.positionM;
+    const [[s]] = footSlideM(glide, "a", [paw], [{ fromS: at(glide, 0.5), toS: at(glide, 1) }]) as number[][] as [[number]];
+    let want = 0;
+    for (const sec of [0.5, 0.625, 0.75, 0.875, 1]) { const d: Vec3 = sub(w(sec), w(0.5)); want = Math.max(want, Math.hypot(d[0], d[2])); }
+    expect(s).toBeGreaterThan(0.05);
+    expect(s).toBeCloseTo(want, 9);
+    // Standing still: nothing slides. Two contacts, two feet.
+    const still = stageOf({ a: { model: animal } }, 2).input;
+    expect(footSlideM(still, "a", [paw, idx(animal.profile, "back_r_paw")], [{ fromS: 0, toS: 1 }, { fromS: 1, toS: 2 }])).toEqual([[0, 0], [0, 0]]);
+  });
+});

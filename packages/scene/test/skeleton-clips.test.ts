@@ -1,7 +1,6 @@
 // A model's own clips play on any skeleton the stage understands, not only on calibrated two-legged figures: a
 // four-legged animal runs while it travels, a machine with two roots and a node that is not a joint swings, and every
 // clip that cannot play is listed with its reason. Built-in walk, wave, reach and holds stay with figures.
-import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { check as checkReport } from "../src/check.ts";
 import { bake, EVAL_PROFILE, evaluate, fitScale, jointWorldPositions, profileOf, rigOf, skeletonOf, timelineOf } from "../src/evaluate.ts";
@@ -13,10 +12,12 @@ import { inspectGlb } from "../src/glb/index.ts";
 import { dist, qangle, qaxis, qrot, sub } from "../src/math.ts";
 import type { AssetProfile, Quat, Snapshot, Vec3 } from "../src/types.ts";
 import { build, refusal } from "./fixtures/build.ts";
-import { castScene, clipScene } from "./fixtures/clip.ts";
+import { castScene, clipFigure, clipScene, FIGURE_CLIPS } from "./fixtures/clip.ts";
 import { load, makeAnimalGlb, makeMachineGlb, ANIMAL_JOINTS, RUN, RUN_S, RUN_SWING_DEG, stageOf, STAND, type SkClip } from "./fixtures/animal.ts";
 import { editGlbJson, GlbBuilder, addBoxMesh, makePropGlb, type Json } from "./fixtures/glb-writer.ts";
 import { pose, proofScene } from "./fixtures/proof.ts";
+import { FIGURE_MOTION_BASELINE } from "./fixtures/figure-motion-baseline.ts";
+import { motionSums, sumsDiffer } from "./fixtures/motion-sums.ts";
 
 const I: Quat = [0, 0, 0, 1];
 const rad = (d: number) => (d * Math.PI) / 180;
@@ -112,8 +113,9 @@ describe("intake: which clips a skeleton can play, and why the others cannot", (
   });
 
   it("refuses a clip that moves no joint", () => {
-    const p = refused(makeAnimalGlb([RUN, clip("grow", [{ node: "tail", path: "scale", times: [0, 1], values: [1, 1, 1, 1.5, 1.5, 1.5] }])]));
-    expect(reasonsOf(p)).toEqual({ grow: "it moves no joint of the skeleton" });
+    // Every key holds the tail at its rest size: nothing moves.
+    const p = refused(makeAnimalGlb([RUN, clip("hold", [{ node: "tail", path: "scale", times: [0, 1], values: [1, 1, 1, 1, 1, 1] }])]));
+    expect(reasonsOf(p)).toEqual({ hold: "it moves no joint of the skeleton" });
   });
 
   it("refuses a clip that changes the shape of a mesh", () => {
@@ -150,9 +152,13 @@ describe("intake: which clips a skeleton can play, and why the others cannot", (
   });
 
   it("still plays a clip that holds one pose on a calibrated figure, as before", () => {
-    const { fig } = clipScene();
+    // Two identical keys a second apart: a figure plays it (holding the pose), unlike a skeleton that is not a figure.
+    const hold = { name: "hold", channels: [{ joint: "head", path: "rotation" as const, times: [0, 1], values: [...I, ...I] }] };
+    const fig = clipFigure([...FIGURE_CLIPS, hold]);
     expect(fig.profile.rig.status).toBe("ready");
+    expect(fig.profile.clipIds).toContain("hold");
     expect(fig.profile.refusedClips).toEqual([{ id: "still", reason: "it has a single frame, so it never changes the pose" }]);
+    expect(fig.motion.clips.find((c) => c.id === "hold")?.frames).toBe(25);
   });
 });
 
@@ -387,13 +393,20 @@ describe("checks and the profile contract", () => {
 });
 
 describe("calibrated figures are unchanged", () => {
-  // Baked output of the existing figure fixtures, hashed on the 1e-9 grid, taken before skeleton clips existed.
-  const r9 = (v: unknown): unknown => typeof v === "number" ? Math.round(v * 1e9) / 1e9 : Array.isArray(v) ? v.map(r9)
-    : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).sort((a, b) => (a[0] < b[0] ? -1 : 1)).map(([k, x]) => [k, r9(x)])) : v;
-  const digest = (s: Snapshot) => { const b = bake(s); return createHash("sha256").update(JSON.stringify(r9({ times: b.times, shotIds: b.shotIds, members: b.members }))).digest("hex"); };
+  // Baked output of the existing figure fixtures against numbers taken before skeleton clips existed, within a relative
+  // 1e-9: a change in the last bits of floating point passes, a changed pose does not.
   it("bakes the same motion as before", () => {
-    expect(digest(clipScene().input)).toBe("215d14c667456a3486962dbed833d14ba681597dedee3ec1c1ed986f970ad486");
-    expect(digest(castScene(2, 30, 3).input)).toBe("9613b42c6b4bad3f8e9297ef5dddd86ec2fbf63f2f04af320ac7af1945ffcee7");
-    expect(digest(proofScene().input)).toBe("b9e66dd6b9eeae1890a91bc3c94108de26bd4456c48e237a390710e398a5ac14");
+    expect(sumsDiffer(motionSums(bake(clipScene().input)), FIGURE_MOTION_BASELINE.clip)).toEqual([]);
+    expect(sumsDiffer(motionSums(bake(castScene(2, 30, 3).input)), FIGURE_MOTION_BASELINE.cast)).toEqual([]);
+    expect(sumsDiffer(motionSums(bake(proofScene().input)), FIGURE_MOTION_BASELINE.proof)).toEqual([]);
+  });
+
+  it("notices a changed pose, and lets float noise through", () => {
+    const b = bake(clipScene().input);
+    const fig = b.members.fig!;
+    const noisy = { ...b, members: { ...b.members, fig: { ...fig, jointLocal: fig.jointLocal!.map((f) => f.map((p) => ({ ...p, positionM: [p.positionM[0] * (1 + 1e-13), p.positionM[1] * (1 + 1e-13), p.positionM[2] * (1 + 1e-13)] as Vec3 }))) } } };
+    expect(sumsDiffer(motionSums(noisy), FIGURE_MOTION_BASELINE.clip)).toEqual([]);
+    const moved = { ...b, members: { ...b.members, fig: { ...fig, jointLocal: fig.jointLocal!.map((f, k) => (k === 30 ? f.map((p, j) => (j === 5 ? { ...p, rotation: swing(0.01) } : p)) : f)) } } };
+    expect(sumsDiffer(motionSums(moved), FIGURE_MOTION_BASELINE.clip).length).toBeGreaterThan(0);
   });
 });
