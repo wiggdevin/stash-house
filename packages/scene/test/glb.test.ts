@@ -1,0 +1,133 @@
+// The GLB gate treats every file as hostile: bounded, self-contained, every range checked, nothing executed or fetched.
+import { describe, expect, it } from "vitest";
+import { inspectGlb, rewriteForExport } from "../src/glb/index.ts";
+import { makeFigureGlb, makePropGlb, packGlb, png } from "./fixtures/glb-writer.ts";
+
+type Json = Record<string, any>;
+function unpack(bytes: Uint8Array): { json: Json; bin: Uint8Array } {
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const jl = dv.getUint32(12, true);
+  const json = JSON.parse(new TextDecoder().decode(bytes.subarray(20, 20 + jl)));
+  const o = 20 + jl;
+  const bin = o < bytes.length ? bytes.slice(o + 8, o + 8 + dv.getUint32(o, true)) : new Uint8Array(0);
+  return { json, bin };
+}
+const prop = () => makePropGlb([0.1, 0.4, 0.05], [0.9, 0.7, 0.1], true);
+function mutate(edit: (j: Json, bin: Uint8Array) => Uint8Array | void, src = prop()): Uint8Array {
+  const { json, bin } = unpack(src);
+  const b = edit(json, bin);
+  return packGlb(json, b ?? bin);
+}
+function refused(bytes: Uint8Array, re: RegExp, limits = {}) {
+  const r = inspectGlb(bytes, limits);
+  expect(r.ok).toBe(false);
+  if (!r.ok) expect(r.errors.join(" ")).toMatch(re);
+}
+
+describe("accepts well-formed GLBs and profiles them", () => {
+  it("profiles a textured prop", () => {
+    const r = inspectGlb(prop());
+    if (!r.ok) throw new Error(r.errors.join());
+    expect(r.profile.nativeHeight).toBeCloseTo(0.4, 6);
+    expect(r.profile.bounds.min[1]).toBeCloseTo(0, 9);
+    expect(r.profile.rig.status).toBe("none");
+    expect(r.profile.triangles).toBe(12);
+    expect(r.report.textures).toEqual([{ width: 16, height: 16, mime: "image/png" }]);
+    expect(r.profile.digest).toMatch(/^[0-9a-f]{64}$/);
+  });
+  it("profiles a skinned figure as ready to animate", () => {
+    const r = inspectGlb(makeFigureGlb({ rest: "arms-out", naming: "mixamo", rollDeg: 0, color: [1, 0, 0] }));
+    if (!r.ok) throw new Error(r.errors.join());
+    expect(r.profile.rig.status).toBe("ready");
+    expect(r.report.joints).toBe(23);
+  });
+  it("rewrites for export: safe names, no clips, same geometry, joints in rig order", () => {
+    const fig = makeFigureGlb({ rest: "arms-down", naming: "rigify", rollDeg: 90, color: [0, 0, 1] });
+    const withClip = mutate((j) => { j.animations = [{ name: "evil<script>", channels: [], samplers: [] }]; j.nodes[0].name = "../../etc/passwd"; }, fig);
+    const r = rewriteForExport(withClip, "member_3");
+    if (!r.ok) throw new Error(r.errors.join());
+    const { json } = unpack(r.glb.bytes);
+    expect(json.animations).toBeUndefined();
+    expect(json.nodes.every((n: Json, i: number) => n.name === `member_3_n${i}`)).toBe(true);
+    expect(r.glb.jointNodes.length).toBe(23);
+    const before = inspectGlb(fig), after = inspectGlb(r.glb.bytes);
+    if (!before.ok || !after.ok) throw new Error();
+    expect(after.profile.bounds).toEqual(before.profile.bounds);
+    expect(after.profile.rig.status).toBe("ready");
+    expect(rewriteForExport(fig, "../x").ok).toBe(false);
+  });
+});
+
+describe("refuses hostile or broken files with plain reasons", () => {
+  it("not a GLB, truncated, wrong length, wrong version", () => {
+    refused(new TextEncoder().encode("<html>not a model</html>"), /not a GLB/);
+    refused(prop().slice(0, 40), /length|cut off|past the end/);
+    refused(new Uint8Array(8), /too small/);
+    const v1 = prop(); new DataView(v1.buffer).setUint32(4, 1, true);
+    refused(v1, /glTF 2\.0/);
+  });
+  it("a description that is not UTF-8 or not JSON", () => {
+    const { bin } = unpack(prop());
+    refused(packGlb(null, bin, "{\"asset\":1}\udfff"), /UTF-8|JSON/);
+    const bad = packGlb(null, bin, "{\"asset\": ");
+    refused(bad, /not valid JSON/);
+    const raw = prop(); raw[22] = 0xff; raw[23] = 0xfe;
+    refused(raw, /UTF-8|JSON/);
+  });
+  it("external files and data URIs", () => {
+    refused(mutate((j) => { j.buffers[0].uri = "https://example.invalid/payload.bin"; }), /self-contained|uri|external/i);
+    refused(mutate((j) => { j.images[0] = { uri: "file:///etc/hosts" }; }), /self-contained|uri|external|image/i);
+    refused(mutate((j) => { j.images[0] = { uri: "data:image/png;base64,AAAA" }; }), /self-contained|uri|external|image/i);
+    refused(mutate((j) => { j.buffers.push({ byteLength: 4, uri: "x.bin" }); }), /more than one buffer|self-contained/);
+  });
+  it("required extensions it cannot honour", () => {
+    refused(mutate((j) => { j.extensionsRequired = ["KHR_draco_mesh_compression"]; j.extensionsUsed = ["KHR_draco_mesh_compression"]; }), /KHR_draco_mesh_compression/);
+    expect(inspectGlb(mutate((j) => { j.extensionsRequired = ["KHR_materials_unlit"]; j.extensionsUsed = ["KHR_materials_unlit"]; })).ok).toBe(true);
+  });
+  it("ranges that point outside the file", () => {
+    refused(mutate((j) => { j.bufferViews[0].byteLength = 1e9; }), /past|range|outside|buffer/i);
+    refused(mutate((j) => { j.accessors[0].count = 1e6; }), /past|range|outside|accessor/i);
+    refused(mutate((j) => { j.accessors[0].bufferView = 99; }), /does not exist/);
+    refused(mutate((j) => { j.meshes[0].primitives[0].attributes.POSITION = -1; }), /does not exist/);
+    refused(mutate((j) => { j.accessors[0].sparse = { count: 1, indices: {}, values: {} }; }), /sparse/i);
+  });
+  it("indices pointing past the vertices", () => {
+    refused(mutate((j, bin) => {
+      const idx = j.meshes[0].primitives[0].indices;
+      const a = j.accessors[idx], v = j.bufferViews[a.bufferView];
+      const out = bin.slice();
+      new DataView(out.buffer).setUint16(v.byteOffset ?? 0, 60000, true);
+      return out;
+    }), /vert|index|range/i);
+  });
+  it("node cycles and shared children", () => {
+    refused(mutate((j) => { j.nodes.push({ children: [2] }, { children: [1] }); j.nodes[0].children = [1]; }), /cycle|parent|twice/i);
+  });
+  it("textures over the pixel budget, by their headers alone", () => {
+    const huge = mutate((j, bin) => {
+      const v = j.bufferViews[j.images[0].bufferView];
+      const out = bin.slice(), dv = new DataView(out.buffer);
+      dv.setUint32((v.byteOffset ?? 0) + 16, 60000); dv.setUint32((v.byteOffset ?? 0) + 20, 60000);
+      return out;
+    });
+    refused(huge, /texture|pixel|8192/i);
+    refused(mutate((j) => { j.images[0].mimeType = "image/svg+xml"; }), /not supported|PNG or JPEG/);
+    void png;
+  });
+  it("size and count limits", () => {
+    refused(prop(), /byte limit/, { maxBytes: 100 });
+    refused(prop(), /nodes|limit/, { maxNodes: 0 });
+    refused(makeFigureGlb({ rest: "arms-out", naming: "generic", rollDeg: 0, color: [1, 1, 1] }), /joints|limit/, { maxJoints: 4 });
+    refused(prop(), /triangles|limit/, { maxTriangles: 2 });
+  });
+  it("never throws on random bytes", () => {
+    let seed = 7;
+    const rnd = () => (seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31;
+    const good = prop();
+    for (let n = 0; n < 300; n++) {
+      const b = good.slice();
+      for (let k = 0; k < 6; k++) b[Math.floor(rnd() * b.length)] = Math.floor(rnd() * 256);
+      expect(() => inspectGlb(b)).not.toThrow();
+    }
+  });
+});
