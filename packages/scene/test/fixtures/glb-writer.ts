@@ -94,7 +94,7 @@ export function png(width: number, height: number, pixel: (x: number, y: number)
 
 // ---- Geometry helpers --------------------------------------------------------------------------------------------
 /** joint2: half the weight goes to this joint in a second joint-weight set (JOINTS_1 / WEIGHTS_1). */
-type Box = { min: Vec3; max: Vec3; joint?: number; joint2?: number; frame?: { origin: Vec3; rot: Quat } };
+export type Box = { min: Vec3; max: Vec3; joint?: number; joint2?: number; frame?: { origin: Vec3; rot: Quat } };
 function boxGeometry(boxes: readonly Box[]) {
   const pos: number[] = [], nrm: number[] = [], uv: number[] = [], idx: number[] = [], jts: number[] = [], wts: number[] = [], jts2: number[] = [], wts2: number[] = [];
   const faces: [Vec3, Vec3[]][] = [
@@ -120,7 +120,7 @@ function boxGeometry(boxes: readonly Box[]) {
 }
 const add3 = (a: Vec3, b: Vec3): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 
-function addBoxMesh(g: GlbBuilder, boxes: readonly Box[], material: number, skinned: boolean, withUv = false): number {
+export function addBoxMesh(g: GlbBuilder, boxes: readonly Box[], material: number, skinned: boolean, withUv = false): number {
   const geo = boxGeometry(boxes);
   const attributes: Json = { POSITION: g.accessor(new Float32Array(geo.pos), "VEC3"), NORMAL: g.accessor(new Float32Array(geo.nrm), "VEC3") };
   if (withUv) attributes.TEXCOORD_0 = g.accessor(new Float32Array(geo.uv), "VEC2");
