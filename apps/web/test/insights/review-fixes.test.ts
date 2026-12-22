@@ -60,7 +60,7 @@ describe("2 and 8: the single board delete refuses what it cannot undo and check
       SELECT ?, ?, 's_big_' || i, ?, ?, 'p' || i, printf('b%06d', i), NULL, '2026-01-01T00:00:00.000Z' FROM n`)
       .run(AGENT_CHANGE_ROWS_MAX + 1, store.scope.workspaceId, store.scope.userId, big.id, itemId);
     const pre = await call(boardOne.DELETE, `boards/${big.id}?preview=1`, "DELETE", undefined, { id: big.id });
-    const del = await call(boardOne.DELETE, `boards/${big.id}`, "DELETE", undefined, { id: big.id });
+    const del = await call(boardOne.DELETE, `boards/${big.id}?digest=${"0".repeat(64)}`, "DELETE", undefined, { id: big.id });
     expect([pre.status, pre.body.code, del.status, del.body.code, del.body.impact.removedSaves]).toEqual([413, "too_large", 413, "too_large", AGENT_CHANGE_ROWS_MAX + 1]);
     expect([store.getBoard(big.id)?.id, store.listSaves(big.id).length]).toEqual([big.id, AGENT_CHANGE_ROWS_MAX + 1]);
     db().prepare("DELETE FROM saves WHERE board_id = ?").run(big.id);

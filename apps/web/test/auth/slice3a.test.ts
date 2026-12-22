@@ -182,7 +182,8 @@ it("serves matching-workspace shared and self-only verbs with cross-workspace de
   await run("DELETE", "/api/saves", saved.DELETE, 200, { saveIds: [a.id] });
   await run("DELETE", `/api/makes/${makeId}`, (r) => makeRoute.DELETE(r, idCtx(makeId)), 200, undefined, owner);
   await run("DELETE", `/api/items/${itemId}`, (r) => itemRoute.DELETE(r, idCtx(itemId)), 200, undefined, owner);
-  await run("DELETE", `/api/boards/${boardId}`, (r) => boards.DELETE(r, idCtx(boardId)), 200, undefined, owner);
+  const shown = await (await run("DELETE", `/api/boards/${boardId}?preview=1`, (r) => boards.DELETE(r, idCtx(boardId)), 200, undefined, owner)).json();
+  await run("DELETE", `/api/boards/${boardId}?digest=${shown.impact.digest}`, (r) => boards.DELETE(r, idCtx(boardId)), 200, undefined, owner);
 });
 
 it("enforces conversation operator/scope/busy/rename rules and shared fonts/media access", async () => {

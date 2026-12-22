@@ -60,10 +60,13 @@ export const DELETE = apiRoute(path, "DELETE", async (req, ctx: Ctx) => {
     const deleted = { res: Response.json({ deleted: id, ...impact }), title: parent.title };
     // The owner's delete keeps its exact changes server-side: `undoId` puts back these boards and saves (POST
     // /api/boards/deletions/{undoId}/undo). Too large to undo: refused whole (413). `?digest=` from the preview:
-    // refused with 409 `changed` when the boards or saves changed since.
+    // refused with 409 `changed` when the boards or saves changed since, and with 400 when it is missing, so nothing is
+    // deleted that was not shown first.
     if (!agent) {
+      const digest = new URL(req.url).searchParams.get("digest");
+      if (!digest) return { res: badInput("preview this delete first (?preview=1) and send its digest"), change: null, title: parent.title };
       try {
-        const done = deleteBoardsWithUndo(store, [id], new URL(req.url).searchParams.get("digest"));
+        const done = deleteBoardsWithUndo(store, [id], digest);
         return { res: Response.json({ deleted: id, ...impact, undoId: done.undoId }), change: null, title: parent.title };
       } catch (e) { return { res: boardDeletionError(e), change: null, title: parent.title }; }
     }

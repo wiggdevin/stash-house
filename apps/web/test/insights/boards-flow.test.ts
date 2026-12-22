@@ -183,7 +183,10 @@ describe("F9: board deletion from the owner UI", () => {
     const made = await call(deletions.POST, "boards/deletions", "POST", { boardIds: [MADE_BOARD_ID], preview: true });
     expect([lib.status, lib.body.error, made.status, made.body.error]).toEqual([409, "Library boards cannot be deleted.", 409, "Made cannot be deleted."]);
     // The single-board DELETE also answers with an undo.
-    const one = await call(boardOne.DELETE, `boards/${b.id}`, "DELETE", undefined, { id: b.id });
+    const unseen = await call(boardOne.DELETE, `boards/${b.id}`, "DELETE", undefined, { id: b.id });
+    expect([unseen.status, store.getBoard(b.id)?.id], "a delete that was never previewed changes nothing").toEqual([400, b.id]);
+    const shown = await call(boardOne.DELETE, `boards/${b.id}?preview=1`, "DELETE", undefined, { id: b.id });
+    const one = await call(boardOne.DELETE, `boards/${b.id}?digest=${shown.body.impact.digest}`, "DELETE", undefined, { id: b.id });
     expect([one.status, typeof one.body.undoId]).toEqual([200, "string"]);
     // A board made since under the same id wins: undo refuses with the conflict and writes nothing.
     store.createBoard({ id: b.id, title: "Newer" });
