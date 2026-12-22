@@ -216,9 +216,9 @@ export function planExport(input: Snapshot, assets: Readonly<Record<string, Uint
     const { same, rename } = sameAsIntake(want, bytes, prof);
     if (typeof same === "string") return fail("asset-mismatch", `The export cannot read the model for ${m.name} (${same}); it may have been checked with larger limits than the export reads models with. Reduce the model and check it again before exporting.`);
     if (!same) return fail("asset-mismatch", `The checked description of ${m.name} (its size, shape, skeleton or clips) does not match its file; check the model again before exporting.`);
-    if (modelBytes + bytes.length > maxModelBytes) return fail("error", `The models add up to more than the ${Math.floor(maxModelBytes / 1048576)} MB one AR file can hold (each figure on the stage is a copy of its model). Use fewer or smaller models.`);
     const rw = rename!(key);
     if (!rw.ok) return fail("error", `The model for ${m.name} cannot be used: ${rw.errors[0]}`);
+    // Only the bytes written count, so the order of the members never changes the answer.
     modelBytes += rw.glb.bytes.length;
     if (modelBytes > maxModelBytes) return fail("error", `The models add up to more than the ${Math.floor(maxModelBytes / 1048576)} MB one AR file can hold (each figure on the stage is a copy of its model). Use fewer or smaller models.`);
     const file = `${key}.glb`;

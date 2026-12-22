@@ -18,7 +18,8 @@ vi.mock("../src/glb/index.ts", async (orig) => {
 });
 
 const { MAX_DATA_BYTES, MAX_JOINT_FRAMES, planExport } = await import("../src/export/plan.ts");
-const { castScene } = await import("./fixtures/clip.ts");
+const { castScene, clipFigure, clipScene } = await import("./fixtures/clip.ts");
+const { build } = await import("./fixtures/build.ts");
 beforeEach(() => { calls.sha.length = 0; calls.bake = 0; calls.floor = 0; });
 
 describe("motion that cannot fit the data file is refused before it is built (3a)", () => {
@@ -57,6 +58,25 @@ describe("model bytes for one export are bounded (3b)", () => {
     const p = planExport(c.input, { [c.digest]: c.bytes }, { maxModelBytes: Math.floor(c.bytes.length * 2.5) });
     expect(!p.ok && p.message).toMatch(/models add up to more than/);
     expect(planExport(c.input, { [c.digest]: c.bytes }, { maxModelBytes: c.bytes.length * 4 }).ok).toBe(true);
+  });
+
+  it("counts the copies Blender reads, so the order of the members never changes the answer", () => {
+    // The same figure with and without its clips: two files of different sizes whose export copies are equal.
+    const moving = clipFigure(), still = clipFigure([]), { scene, shots } = clipScene();
+    expect(moving.bytes.length).toBeGreaterThan(still.bytes.length);
+    const plan = (order: (typeof moving)[], maxModelBytes?: number) => {
+      const members = Object.fromEntries(order.map((f, i) => [`m${i}`, { ...scene.members.fig!, source: { kind: "model" as const, asset: { itemId: `item-${i}`, digest: f.profile.digest } } }]));
+      const beats = Object.fromEntries(shots.map((x) => [x.id, { needs: [], holds: [], tracks: {} }]));
+      const input = build({ scene: { ...scene, members, beats }, shots, assets: Object.fromEntries(order.map((f) => [f.profile.digest, f.profile])), motion: {} });
+      return planExport(input, Object.fromEntries(order.map((f) => [f.profile.digest, f.bytes])), maxModelBytes === undefined ? {} : { maxModelBytes });
+    };
+    const free = plan([moving, still]);
+    if (!free.ok) throw new Error(free.message);
+    const written = Object.values(free.plan.files).reduce((n, f) => n + f.length, 0);
+    for (const order of [[moving, still], [still, moving]]) {
+      expect(plan(order, written).ok).toBe(true);
+      expect(plan(order, written - 1).ok).toBe(false);
+    }
   });
 });
 
