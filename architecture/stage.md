@@ -270,10 +270,12 @@ Playing the model's own clips is a capability of its skeleton, separate from bei
   It is not a container: Blender can still read files the user can read and could reach the network if its own
   offline mode were bypassed.
 - Every export reopens its own package and compares it with the bake: every frame up to 240. A longer show gets 240
-  frames: the frames where the show moves most (up to 60; for every member root and every joint's local turn and
-  place, each component's lowest and highest frame, ranked by distance from the first frame), plus the densest even
-  spread that still fits, first and last included. A move shorter than the spread's step is therefore read, on figures
-  and on other skeletons. Checked for root position, rotation and visibility scale and every exported joint's world position and turn
+  frames: the frames where the show moves most (up to 60), plus the densest even spread that still fits, first and
+  last included. For every member root and every joint's local turn and place, the extremes are each component's
+  lowest and highest frame, scored by distance from the first frame. They are picked coverage first: each moving
+  member's best frame, then each moving root's or joint's best frame, then the rest by score. A move shorter than the
+  spread's step is therefore read on figures and on other skeletons, and a busy member cannot crowd out a quiet
+  one's only move. Not promised: when more than 60 roots and joints move, the smallest of them rely on the spread. Checked for root position, rotation and visibility scale and every exported joint's world position and turn
   from its bind pose, however small the joint's scale; the drawn shape at the first, middle and last frame,
   with skinned meshes deformed as a player does (UsdSkel) and compared with the file skinned at the evaluator's
   joints for that frame, every joint-weight set counted (intake refuses more than 8 sets on a shape; a model whose posed shape cannot be
