@@ -241,6 +241,12 @@ describe("HTTP", () => {
     expect((await lib("p/photo.png", { headers: { "if-none-match": oetag } })).status).toBe(304);
     expect((await lib("p/photo.png", { headers: { "if-none-match": oetag, range: "bytes=0-0" } })).status).toBe(206);
     expect((await lib("p/photo.png", { headers: { range: `bytes=${png.length}-` } })).status).toBe(416);
+    // If-Range: the current ETag keeps the slice; an old ETag, a weak one or a date gets the whole file.
+    expect((await lib("p/photo.png", { headers: { range: "bytes=0-9", "if-range": oetag } })).status).toBe(206);
+    for (const stale of ['"o1-2-3-4"', `W/${oetag}`, "Tue, 01 Dec 2026 00:00:00 GMT"]) {
+      const r = await lib("p/photo.png", { headers: { range: "bytes=0-9", "if-range": stale } });
+      expect([r.status, r.headers.get("content-range"), (await bytes(r)).equals(png)]).toEqual([200, null, true]);
+    }
   });
 
   it("open mode: previews keep the hour-long private cache; an original standing in for now is not kept", async () => {

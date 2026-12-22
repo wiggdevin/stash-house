@@ -25,6 +25,14 @@ const notModified = (req: Request, etag: string): boolean => {
   const bare = etag.replace(/^W\//, "");
   return h.split(",").some((t) => { const v = t.trim(); return v === "*" || v.replace(/^W\//, "") === bare; });
 };
+/**
+ * `If-Range` still names the current file (strong comparison, RFC 9110). We send no Last-Modified, so a date or any other
+ * value is stale: the browser gets the whole file instead of a slice of a replaced one stitched onto its old bytes.
+ */
+const rangeStillValid = (req: Request, etag: string | null): boolean => {
+  const h = req.headers.get("if-range");
+  return h === null || (etag !== null && !h.startsWith("W/") && h.trim() === etag);
+};
 
 /**
  * Serves one file under `root`. The caller has already run its own access checks (scope, authorizedStoreMedia); here
@@ -70,7 +78,7 @@ export async function serveMedia(root: string, segments: string[], req: Request,
   if (!transient) headers.set("etag", etag);
   const rangeHeader = req.headers.get("range");
   if (!transient && !rangeHeader && notModified(req, etag)) return new Response(null, { status: 304, headers });
-  const range = parseRange(rangeHeader, file.size);
+  const range = rangeStillValid(req, transient ? null : etag) ? parseRange(rangeHeader, file.size) : null;
   if (range === "invalid") { headers.set("cache-control", NO_STORE); headers.delete("etag"); headers.set("content-range", `bytes */${file.size}`); return new Response(null, { status: 416, headers }); }
   const { start, end } = range ?? { start: 0, end: file.size - 1 };
   headers.set("content-length", String(end - start + 1));
