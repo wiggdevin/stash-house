@@ -82,10 +82,12 @@ chrome.runtime.onInstalled.addListener(() => {
     chrome.contextMenus.create({ id: "save-image", title: "Stash image to Stash House", contexts: ["image"] });
     chrome.contextMenus.create({ id: "save-video", title: "Stash video to Stash House", contexts: ["video"] });
     chrome.contextMenus.create({ id: "save-link", title: "Stash page to Stash House", contexts: ["page", "link"] });
+    chrome.contextMenus.create({ id: "find-similar", title: "Find similar in Stash House", contexts: ["image"] });
   });
   void reconcileHover().catch(noop); void migrate().catch(noop);
 });
 chrome.contextMenus.onClicked.addListener((info, tab) => void (async () => {
+  if (info.menuItemId === "find-similar") return findSimilarFromMenu(info, tab);
   const s = await load(), own = boundHttps(s);
   const base = { pageUrl: info.pageUrl ?? tab?.url ?? "", pageTitle: tab?.title ?? "", boardId: s.defaultBoardId ?? undefined, method: "menu" as const, docUrl: info.frameUrl ?? info.pageUrl };
   try {
@@ -101,6 +103,50 @@ chrome.contextMenus.onClicked.addListener((info, tab) => void (async () => {
     await badge(tab?.id, "✓", "#1d9e55");
   } catch (e) { await badge(tab?.id, "!", "#e5484d", e instanceof AccessError ? e.menuMessage : e instanceof Error ? e.message : "Stash failed"); }
 })());
+/**
+ * Find similar: reads the image exactly as stashing would, holds it on the paired server as a short-lived query and opens
+ * that server's search. It never stashes: no call here reaches /api/ext/saves, and every failure ends with a message.
+ */
+async function findSimilarFromMenu(info: chrome.contextMenus.OnClickData, tab?: chrome.tabs.Tab) {
+  try {
+    const s = await load();
+    if (!s.token) throw new Error(NOT_PAIRED_FIND);
+    if (!info.srcUrl || tab?.id === undefined) throw new Error("No image address to search with");
+    const cl = clientOf(await bound(s));
+    let got: Awaited<ReturnType<typeof acquireImage>>;
+    try { got = await acquireImage({ tabId: tab.id, frameId: info.frameId ?? 0 }, { url: info.srcUrl, kind: "image", w: 0, h: 0, alt: "" }); }
+    catch (e) { throw e instanceof AccessError || (e instanceof MediaError && /larger than|own Stash House|SVG/.test(e.message)) ? e : new Error(`${UNREADABLE_FIND} (${e instanceof Error ? e.message : "unknown error"})`); }
+    if (got.file.size > QUERY_MAX_BYTES) throw new Error(TOO_LARGE_FIND);
+    const type = queryImageType(new Uint8Array(await got.file.slice(0, 32).arrayBuffer()));
+    if (!type) throw new Error(UNREADABLE_FIND);
+    let id: string;
+    try { id = await cl.imageQuery(got.file, type); }
+    catch (e) {
+      if (e instanceof ApiError && e.status === 401) throw new Error(PAIRING_ENDED_FIND);
+      if (e instanceof ApiError && e.status === 413) throw new Error(TOO_LARGE_FIND);
+      if (e instanceof ApiError && e.status === 415) throw new Error(UNREADABLE_FIND);
+      throw e;
+    }
+    await chrome.tabs.create({ url: `${cl.server}/search?imageQueryId=${id}` });
+    await badge(tab.id, "✓", "#1d9e55");
+  } catch (e) { await badge(tab?.id, "!", "#e5484d", e instanceof AccessError ? findAccessMessage(e.origin) : e instanceof Error ? e.message : "Find similar failed"); }
+}
+const QUERY_MAX_BYTES = 20 * 1024 * 1024;
+const findAccessMessage = (origin: string) => { const host = origin.replace(/^https:\/\/|\/\*$/g, ""); return `Chrome blocked reading this image from ${host}. Allow the Saver to read ${host} in Chrome's site settings, then try again.`; };
+const NOT_PAIRED_FIND = "Connect the Saver to your Stash House first: open the Saver panel and pair.";
+const PAIRING_ENDED_FIND = "This pairing has ended. Open the Saver panel and pair again.";
+const TOO_LARGE_FIND = "This image is larger than 20 MB, too large to search with.";
+const UNREADABLE_FIND = "Could not read this image to search with";
+/** PNG, JPEG, GIF, WebP or AVIF by their first bytes: the kinds the server holds for a search. */
+function queryImageType(b: Uint8Array): string | null {
+  const ascii = (i: number, n: number) => String.fromCharCode(...b.subarray(i, i + n));
+  if (b[0] === 0x89 && ascii(1, 3) === "PNG") return "image/png";
+  if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return "image/jpeg";
+  if (/^GIF8[79]a$/.test(ascii(0, 6))) return "image/gif";
+  if (ascii(0, 4) === "RIFF" && ascii(8, 4) === "WEBP") return "image/webp";
+  if (ascii(4, 4) === "ftyp" && /^avi[fs]$/.test(ascii(8, 4))) return "image/avif";
+  return null;
+}
 async function badge(tabId: number | undefined, text: string, color: string, why?: string) {
   if (tabId === undefined) return;
   await chrome.action.setBadgeBackgroundColor({ color, tabId });
