@@ -4,7 +4,7 @@ import { useInfiniteQuery } from "@tanstack/react-query";
 import { Pin, X } from "lucide-react";
 import { Dialog, Tooltip } from "radix-ui";
 import { useEffect, useRef, useState } from "react";
-import { ScopedImg } from "@/lib/auth/scoped-tags";
+import { PreviewImg } from "@/lib/preview-img";
 import { useKeyboardInset } from "@/lib/useKeyboardInset";
 import { fetchTrayPage } from "@/tray/query";
 import { nodeRect } from "./cull";
@@ -121,7 +121,7 @@ function ReplacementList({ replace, current }: Pick<Props, "replace"> & { curren
           const cover = cacheFromSummary(item).cover;
           return (
             <button key={item.id} onClick={() => void choose(item.id)} disabled={busy || current === item.id} className={`flex min-h-11 w-full items-center gap-3 rounded-lg p-1 text-left hover:bg-gray-800 disabled:opacity-40 ${focus}`}>
-              {cover && <ScopedImg alt="" src={cover} className="size-10 rounded-grid object-cover" />}
+              {cover && <PreviewImg alt="" src={cover} sizes="40px" fallbackWidth={160} className="size-10 rounded-grid object-cover" />}
               <span className="min-w-0"><span className="block truncate text-sm">{item.title}</span><span className="text-xs text-muted-foreground">{item.kind}</span></span>
             </button>
           );

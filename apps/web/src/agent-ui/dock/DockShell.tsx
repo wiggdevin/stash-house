@@ -8,7 +8,7 @@ import { createPortal } from "react-dom";
 import type { PointControl } from "@/canvas/FramePoint";
 import { markLabel } from "@/canvas/point-mark";
 import { VIEW_ON_CANVAS_EVENT } from "@/genui/canvas/view-event";
-import { ScopedImg } from "@/lib/auth/scoped-tags";
+import { PreviewImg } from "@/lib/preview-img";
 import { cn } from "@/lib/cn";
 import { useKeyboardInset } from "@/lib/useKeyboardInset";
 import { useFocusTrap } from "@/library/focus-trap";
@@ -479,7 +479,7 @@ function Stubs({ stubs, onExclude, reduced }: { stubs: readonly Stub[]; onExclud
           const src = coverSrc(s.cover);
           return (
             <motion.li key={s.id} layout={reduced ? false : "position"} {...motionProps(stubMotion(reduced, i))} style={{ originX: 0 }} className="flex h-7 max-w-40 shrink-0 items-center gap-1.5 rounded-full bg-gray-800 pr-0.5 pl-1 text-xs text-gray-300 max-sm:h-11">
-              {src ? <ScopedImg src={src} alt="" className="size-5 shrink-0 rounded-md object-cover" /> : <span aria-hidden className="size-5 shrink-0 rounded-md bg-gray-700" />}
+              {src ? <PreviewImg src={src} sizes="20px" fallbackWidth={160} alt="" className="size-5 shrink-0 rounded-md object-cover" /> : <span aria-hidden className="size-5 shrink-0 rounded-md bg-gray-700" />}
               <span className="min-w-0 truncate" data-testid="agent-stub">{s.label}</span>
               <button type="button" data-testid="agent-stub-remove" aria-label={`Leave ${s.label} out of this message`} title="Leave out of this message" onClick={() => onExclude(s.id)} className={`grid size-6 shrink-0 place-items-center rounded-full text-gray-400 hover:bg-gray-700 hover:text-white ${RING} max-sm:size-11`}><X className="size-3" aria-hidden /></button>
             </motion.li>

@@ -1,5 +1,5 @@
 "use client";
-import { ScopedImg } from "@/lib/auth/scoped-tags";
+import { PreviewImg } from "@/lib/preview-img";
 import type { FrameNode, NativeNode, Pick } from "@stash/schema";
 import { Check, Link2, Unlink } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
@@ -107,7 +107,7 @@ export function ReferenceShortlist({ picks, items, onPlace, busy }: { picks: rea
         return (
           <li key={`${p.itemId}:${p.part ?? ""}`}>
             <button type="button" data-testid="app-ref" disabled={!it || busy === p.itemId} aria-label={it ? `Place ${it.title || "reference"} beside the screen` : "Loading reference"} onClick={() => it && onPlace(it)} className="block aspect-[3/4] w-full overflow-hidden rounded-[8px] bg-[#0e0e0e] ring-1 ring-white/10 transition-shadow duration-150 hover:ring-white/30 focus-visible:ring-2 focus-visible:ring-white/40 focus-visible:outline-none disabled:opacity-50 max-sm:min-h-11">
-              {it?.cover && <ScopedImg src={it.cover} alt="" className="size-full object-cover" draggable={false} />}
+              {it?.cover && <PreviewImg src={it.cover} sizes="120px" fallbackWidth={320} alt="" className="size-full object-cover" draggable={false} />}
             </button>
           </li>
         );

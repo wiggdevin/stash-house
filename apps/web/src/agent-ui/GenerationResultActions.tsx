@@ -2,7 +2,7 @@ import { GEN_PROMPT_MAX, type GenEstimate, type GenEstimateRequest, type GenJob 
 import { Check, ImageOff } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "@/lib/auth/scoped-link";
-import { ScopedImg } from "@/lib/auth/scoped-tags";
+import { PreviewImg } from "@/lib/preview-img";
 import { cn } from "@/lib/cn";
 import { api } from "@/library/api-client";
 import { estimate } from "./client";
@@ -18,7 +18,7 @@ import { coverSrc, type ResultCardItem } from "./thread/ResultCard";
 function Thumbnail({ itemId }: { itemId: string }) {
   const [src, setSrc] = useState<string | null>();
   useEffect(() => { const c = new AbortController(); api.item(itemId, c.signal).then((item) => setSrc(coverSrc(item.cover?.media ?? (item.kind === "image" ? item.payload.media : null))), () => !c.signal.aborted && setSrc(null)); return () => c.abort(); }, [itemId]);
-  return <div className="grid size-20 shrink-0 place-items-center overflow-hidden rounded-md bg-gray-950 max-sm:size-24">{src ? <ScopedImg src={src} alt="Generated image" onError={() => setSrc(null)} className="size-full object-contain" /> : src === null ? <ImageOff className="size-4 text-gray-400" aria-label="Preview unavailable" /> : null}</div>;
+  return <div className="grid size-20 shrink-0 place-items-center overflow-hidden rounded-md bg-gray-950 max-sm:size-24">{src ? <PreviewImg src={src} sizes="96px" fallbackWidth={320} alt="Generated image" onFail={() => setSrc(null)} className="size-full object-contain" /> : src === null ? <ImageOff className="size-4 text-gray-400" aria-label="Preview unavailable" /> : null}</div>;
 }
 function ResultButtons({ jobs, batch = false }: { jobs: GenJob[]; batch?: boolean }) {
   const { placeItems, pick, feedback } = useThreadActions(), items: ResultCardItem[] = jobs.map((j) => ({ itemId: j.itemId, title: j.prompt, cover: null }));
