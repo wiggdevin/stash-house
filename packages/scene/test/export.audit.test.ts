@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { exportStage, MAX_PACKAGE_BYTES, planExport, readBackUsdz, readbackQuery, resolveTools, type ReadbackQuery } from "../src/export/index.ts";
+import { cardJson, exportStage, MAX_PACKAGE_BYTES, planExport, readBackUsdz, readbackQuery, resolveTools, type ReadbackQuery } from "../src/export/index.ts";
 import { cleanScene } from "./fixtures/clean.ts";
 import { fakeTools } from "./fixtures/fake-blender.ts";
 
@@ -117,5 +117,23 @@ describe("time limits and tools (10)", () => {
     expect(resolveTools({ blenderPath: scratch }, {}).blender).toBeNull();
     expect(resolveTools({}, { STASH_BLENDER_PATH: "/bin/sh" }).blender).toBe("/bin/sh");
     expect(readFileSync("/bin/sh").length).toBeGreaterThan(0);
+  });
+});
+
+describe("card.json names only files beside it (8)", () => {
+  const card = (o: Record<string, unknown>) => () => cardJson(base.input, { id: "c", title: "T", triggerImage: "front.jpg", ...o } as Parameters<typeof cardJson>[1]);
+  it("refuses a file name that is not one plain segment", () => {
+    for (const f of ["../front.jpg", "/etc/hosts", "a/b.jpg", "..", ".hidden", "", "a\\b.jpg", "x".repeat(200), "sp ace.jpg"]) {
+      expect(card({ triggerImage: f }), f).toThrow(/trigger image file name/);
+      expect(card({ modelFile: f }), f).toThrow(/model file name/);
+      expect(card({ audio: [{ file: f, loop: false }] }), f).toThrow(/sound file name/);
+    }
+  });
+  it("refuses a volume that is not a number from 0 to 1", () => {
+    for (const volume of [Number.NaN, -0.1, 1.5, Number.POSITIVE_INFINITY]) expect(card({ audio: [{ file: "s.m4a", loop: false, volume }] }), String(volume)).toThrow(/volume/);
+  });
+  it("keeps the names and volumes it accepted before", () => {
+    const c = cardJson(base.input, { id: "c", title: "T", triggerImage: "front.jpg", modelFile: "stage.usdz", audio: [{ file: "song_1.m4a", loop: true, volume: 0 }, { file: "b.m4a", loop: false, volume: 1 }] });
+    expect(c.layers.map((l) => l.file)).toEqual(["stage.usdz", "song_1.m4a", "b.m4a"]);
   });
 });

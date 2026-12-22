@@ -54,10 +54,20 @@ export const exportedDuration = (totalS: number): number => (sampleTimes(totalS)
  * or end after the show ends. Sounds are refused rather than clipped: a sound in no beat, or one the player would cut,
  * would make the card and the beats disagree.
  */
+/** A file named in card.json: one relative path segment, so a player never reads outside the card's folder. */
+export const SAFE_FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
 export function cardJson(input: Snapshot, o: CardFileOptions): CardJson {
   const tl = timelineOf(input);
   const duration = exportedDuration(tl.totalS);
+  const named = (what: string, f: unknown) => {
+    if (typeof f !== "string" || !SAFE_FILE_NAME.test(f) || /^\.+$/.test(f)) throw new Error(`the ${what} file name must be one plain name of letters, digits, dots, dashes and underscores, not ${JSON.stringify(String(f).slice(0, 80))}`);
+  };
+  named("trigger image", o.triggerImage);
+  if (o.modelFile !== undefined) named("model", o.modelFile);
   for (const a of o.audio ?? []) {
+    named("sound", a.file);
+    if (a.volume !== undefined && !(typeof a.volume === "number" && Number.isFinite(a.volume) && a.volume >= 0 && a.volume <= 1)) throw new Error(`the sound ${a.file} has volume ${a.volume}; a volume runs from 0 to 1`);
     const start = a.start ?? 0;
     if (!Number.isFinite(start) || start < 0 || start >= duration) throw new Error(`the sound ${a.file} starts at ${start} s, outside the ${duration} s show`);
     if (a.end !== undefined && !(Number.isFinite(a.end) && a.end > start)) throw new Error(`the sound ${a.file} ends at ${a.end} s, not after it starts`);
