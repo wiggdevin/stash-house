@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import type { MediaRef, StashItem } from "@stash/schema";
 
 /**
  * Derived visual understanding of items (palette, caption, embedding), kept beside the items and never in item JSON.
@@ -277,6 +278,14 @@ export function enqueueInsight(db: DatabaseSync, scope: string, itemId: string, 
     WHERE item_insights.media_key IS NOT excluded.media_key OR item_insights.version < excluded.version`)
     .run(scope, itemId, mediaKey, version, now, now);
   return Number(res.changes) > 0;
+}
+
+/** The one picture an item is analysed by: an image's own, otherwise the poster or cover, and motion itself last. */
+export function insightRef(item: StashItem): MediaRef | null {
+  const p = item.payload as Record<string, unknown>;
+  const ref = (v: unknown) => (v && typeof v === "object" && "root" in v ? (v as MediaRef) : null);
+  if (item.kind === "image") return ref(p.media) ?? item.cover?.media ?? null;
+  return ref(p.poster) ?? item.cover?.media ?? (["video", "gif", "motion"].includes(item.kind) ? ref(p.media) : null);
 }
 
 /**

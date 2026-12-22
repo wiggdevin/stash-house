@@ -12,7 +12,7 @@ import { copyOrMoveSaves, deleteSavedItems, removeBoardSaves } from "./batch-sav
 import { ChromeStore } from "./chrome-store";
 import { duplicateBoard, mergeBoards } from "./board-tools";
 import { PickStore, type AddPickInput } from "./picks-store";
-import { hasItemInsightsSchema, resetInsight } from "./item-insights";
+import { hasItemInsightsSchema, insightRef, resetInsight } from "./item-insights";
 import { getLibrary } from "./library";
 import {
   INSTANCE_ENTITIES, ensureInstances, instanceOf, logPlacements, quietly, readLastPlaces, readStatesAt, setInstances, withInstances, type Instance, type InstanceEntity, type PlacedEntity,
@@ -1431,12 +1431,9 @@ function applyRevert(store: Store, change: StoreAgentChange): UndoCounts {
   });
 }
 
-/** The parts of an item's JSON its analysed picture is chosen from (insights-server/media.ts), as one comparable text. */
+/** The picture an item's JSON is analysed by, as comparable text: a new video under the same poster changes nothing. */
 function pictureOf(json: string): string {
-  try {
-    const item = JSON.parse(json) as { kind?: unknown; payload?: { media?: unknown; poster?: unknown }; cover?: { media?: unknown } | null };
-    return JSON.stringify([item.kind, item.payload?.media, item.payload?.poster, item.cover?.media]);
-  } catch { return json; }
+  try { return JSON.stringify(insightRef(JSON.parse(json) as StashItem)); } catch { return json; }
 }
 
 /** The earlier toolbar config with its embedded `updatedAt` (if it has one) set to now. */

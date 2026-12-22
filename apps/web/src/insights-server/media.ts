@@ -1,20 +1,13 @@
 import { statSync } from "node:fs";
-import { dataHome, deleteInsight, enqueueInsight, hasItemInsightsSchema, readInsightRow, resolveMediaPath, workspaceMediaPath, type Store } from "@stash/data";
+import { dataHome, deleteInsight, enqueueInsight, hasItemInsightsSchema, insightRef, readInsightRow, resolveMediaPath, workspaceMediaPath, type Store } from "@stash/data";
 import { INSIGHT_VERSION } from "./env";
-import type { MediaRef, StashItem } from "@stash/schema";
+import type { StashItem } from "@stash/schema";
 
 /**
  * The picture insights analyse for an item, and a key that changes when that picture changes (path, size, mtime).
  * Remote media is never fetched: it yields a key so the row can say "unsupported".
  */
 export type InsightSource = { kind: "local"; file: string; mediaKey: string } | { kind: "remote"; mediaKey: string } | { kind: "missing"; mediaKey: string };
-
-export function insightRef(item: StashItem): MediaRef | null {
-  const p = item.payload as Record<string, unknown>;
-  const ref = (v: unknown) => (v && typeof v === "object" && "root" in v ? (v as MediaRef) : null);
-  if (item.kind === "image") return ref(p.media) ?? item.cover?.media ?? null;
-  return ref(p.poster) ?? item.cover?.media ?? (["video", "gif", "motion"].includes(item.kind) ? ref(p.media) : null);
-}
 
 /** `workspaceId` null for library items. */
 export function insightSource(item: StashItem, workspaceId: string | null): InsightSource | null {

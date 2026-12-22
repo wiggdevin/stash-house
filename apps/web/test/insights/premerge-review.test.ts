@@ -64,6 +64,33 @@ it("undoing a picture replacement drops what was read from the other picture, an
   expect(row(a.id)).toMatchObject({ status: "ready", caption: { title: "Sunset over a calm ocean" } });
 });
 
+it("an item that cannot be read while it is worked on keeps what was read from its picture, and is tried again", async () => {
+  const a = save("(damaged) Pinterest", RED);
+  await pass();
+  const before = row(a.id)!, json = data.readItemJson(db(), scope.workspaceId, a.id)!;
+  const put = (text: string) => db().prepare("UPDATE items SET json=? WHERE workspace_id=? AND id=?").run(text, scope.workspaceId, a.id);
+  db().prepare("UPDATE item_insights SET status='pending' WHERE workspace_id=? AND item_id=?").run(scope.workspaceId, a.id);
+  put("{ damaged");
+  try {
+    await pass();
+    expect(row(a.id)).toMatchObject({ status: "pending", pixels: before.pixels, caption: before.caption, lastError: "item could not be read" });
+  } finally { put(json); }
+  await pass();
+  expect(row(a.id)).toMatchObject({ status: "ready", caption: before.caption });
+});
+
+it("undoing a new video under the same poster keeps the analysis of that poster", async () => {
+  const store = data.getStore(scope), a = save("(poster) Pinterest", RED), b = save("(other) Pinterest", BLUE);
+  const media = (a.payload as { media: unknown }).media, other = (b.payload as { media: unknown }).media;
+  const video = data.updateItemWithChange(store, { ...a, kind: "video", payload: { media: other, poster: media, width: 96, height: 64, durationS: 1, chapters: [] } } as unknown as StashItem).item;
+  requeueIfMediaChanged(store, store.getItem(a.id)!);
+  await pass();
+  expect(row(a.id)?.status).toBe("ready");
+  const { change } = data.updateItemWithChange(store, { ...video, payload: { ...video.payload, media } } as unknown as StashItem);
+  data.revertAgentChange(store, change);
+  expect(row(a.id)).toMatchObject({ status: "ready", caption: { title: "Sunset over a calm ocean" } });
+});
+
 it("undoing a title edit keeps the analysis", async () => {
   const store = data.getStore(scope), a = save("(title) Pinterest", RED);
   await pass();

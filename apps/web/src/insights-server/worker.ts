@@ -41,11 +41,10 @@ type Owned = { scope: string; item: StashItem };
 
 function workspaceItem(db: DatabaseSync, scope: string, id: string): StashItem | null {
   const json = readItemJson(db, scope, id);
-  if (json === null) return null;
-  try { return StashItemSchema.parse(JSON.parse(json)); } catch { return null; }
+  return json === null ? null : StashItemSchema.parse(JSON.parse(json));
 }
-function libraryItem(id: string): StashItem | null { try { return getLibrary().item(id); } catch { return null; } }
-const itemFor = (db: DatabaseSync, scope: string, id: string) => (scope === LIBRARY_INSIGHT_SCOPE ? libraryItem(id) : workspaceItem(db, scope, id));
+/** null when the item is gone. Throws when it is there and cannot be read (a damaged packet or row). */
+const itemFor = (db: DatabaseSync, scope: string, id: string) => (scope === LIBRARY_INSIGHT_SCOPE ? getLibrary().item(id) : workspaceItem(db, scope, id));
 const embedTitle = (item: StashItem) => (isMachineTitle(item) ? null : item.title);
 
 /**
@@ -123,7 +122,10 @@ export type ProcessOutcome = "ready" | "partial" | "failed" | "unsupported" | "r
 
 /** Works one claimed row to a published state. Throws only when `signal` aborts (the lease is then released). */
 export async function processInsight(db: DatabaseSync, lease: InsightLease, signal?: AbortSignal): Promise<ProcessOutcome> {
-  const item = itemFor(db, lease.scope, lease.itemId);
+  let item: StashItem | null;
+  // What was already read from the picture stays, as in discovery: only an item that is gone loses its row.
+  try { item = itemFor(db, lease.scope, lease.itemId); }
+  catch { return publishInsight(db, lease, { status: lease.row.status, nextAt: Date.now() + backoff(lease.attempts), lastError: "item could not be read" }) ? "retry" : "fenced"; }
   const drop = () => { dropLeasedInsight(db, lease); return "gone" as const; };
   if (!item) return drop();
   const src = insightSource(item, lease.scope === LIBRARY_INSIGHT_SCOPE ? null : lease.scope);
