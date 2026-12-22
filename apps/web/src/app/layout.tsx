@@ -10,8 +10,6 @@ import { readAuthConfig, runtimeCanvasSyncPolicy } from "@/lib/auth/config";
 import { readTelemetryConfig } from "@/lib/telemetry/config";
 import { Telemetry } from "@/lib/telemetry/Telemetry";
 import { StashAgent } from "@/library/StashAgent";
-import { MediaVersionProvider } from "@/lib/preview-img";
-import { libraryMediaVersion } from "@/library/server/media-version";
 
 export const metadata: Metadata = {
   title: { default: "Stash House", template: "%s · Stash House" },
@@ -42,7 +40,6 @@ export default async function RootLayout({ children, modal }: { children: ReactN
   return (
     <html lang="en" className="theme-dark" data-stash-canvas-sync={syncPolicy === undefined ? undefined : JSON.stringify(syncPolicy)}>
       <body>
-        <MediaVersionProvider value={libraryMediaVersion()?.token ?? null}>
         <Providers key={workspaceId} workspaceId={workspaceId}>
           <AgentCapabilityProvider initial={capabilities} key={capabilities.authorityKey ?? "open"}>
             <WorkspaceAgentProvider>
@@ -53,7 +50,6 @@ export default async function RootLayout({ children, modal }: { children: ReactN
             </WorkspaceAgentProvider>
           </AgentCapabilityProvider>
         </Providers>
-        </MediaVersionProvider>
         {telemetry && ingest ? <Telemetry token={telemetry.key} apiHost={ingest} privateOrigins={privateOrigins} /> : null}
       </body>
     </html>

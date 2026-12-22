@@ -2,7 +2,7 @@ import { scopedRoute, scopedOptions } from "@/lib/auth/route-boundary";
 import { getStore, authorizedStoreMedia, workspaceMediaPath, MediaPathError } from "@stash/data";
 import { requestStoreScope } from "@/lib/auth/context";
 import { serveMedia } from "@/library/server/serve-media";
-import { storePinned } from "@/library/server/media-version";
+import { UPLOAD_PATH_PATTERN } from "@stash/schema";
 
 async function GET(req: Request, ctx: { params: Promise<{ path: string[] }> }) {
   const scope=requestStoreScope(req);
@@ -16,7 +16,7 @@ async function GET(req: Request, ctx: { params: Promise<{ path: string[] }> }) {
     console.warn("store media read failed");
     return new Response(null,{status:500});
   }
-  return serveMedia(workspaceMediaPath(scope),segments,req,{root:"store",workspaceId:scope.workspaceId,pinned:()=>storePinned(segments.join("/"))});
+  return serveMedia(workspaceMediaPath(scope),segments,req,{root:"store",workspaceId:scope.workspaceId,writeOnce:UPLOAD_PATH_PATTERN.test(segments.join("/"))});
 }
 const HEAD = GET;
 
