@@ -7,9 +7,17 @@ import { posedBounds } from "../glb/index.ts";
 import { add, dist, mfromTRS, poseApply, qangle, qaxis, qconj, qmul, scale } from "../math.ts";
 import type { Quat, Snapshot, Vec3 } from "../types.ts";
 import { HIDDEN_SCALE, MIN_JOINT_SCALE, type ExportPlan } from "./plan.ts";
+import { LIMITS } from "../schema.ts";
+import { FPS } from "../timeline.ts";
 
-/** Every frame is read back up to this many; longer shows are read back at this many evenly spread frames. */
-export const READBACK_MAX_FRAMES = 240;
+/**
+ * Every frame is read back: the longest show the stage allows (LIMITS.totalSeconds at FPS, plus the exact end) has
+ * this many. Measured on Blender 5 with the largest motion a package may carry (six figures of 60 joints for 60 s,
+ * 518,760 joint-frames): reading all 1441 frames took about 6 s against 2 s for 240, wrote 82 MB (limit 256 MB) and
+ * was checked in 1 s, inside an export of 170 s; joint names at their 128-character limit would make it about 130 MB.
+ * So nothing is picked and no move can fall between read frames.
+ */
+export const READBACK_MAX_FRAMES = LIMITS.totalSeconds * FPS + 1;
 
 /**
  * How far a package may be from its bake. Measured on real Blender 5 packages: roots and joints within a few
@@ -53,88 +61,13 @@ export function parseReadback(raw: unknown): { ok: true; readback: Readback } | 
   return { ok: true, readback: r.data };
 }
 
-/** On a long show, at most this many of the read-back frames are motion extremes; the rest are an even spread. */
-export const READBACK_EXTREME_FRAMES = 60;
-
 /**
- * The frames where the show moves most, coverage first: for every member's root and every joint's local turn and place
- * (a series), the frames of each component's lowest and highest value, scored by how far that is from the first frame
- * (turns in rough radians, places in metres). Picked in rounds until READBACK_EXTREME_FRAMES: each moving member's best
- * frame, then each moving series' best frame, then every other extreme (turns and places taken in turn), each round
- * by score. A move shorter than the spread's step lands on these, and a busy member cannot crowd out a quiet member's
- * only move. When more series move than the budget holds, the smallest moves fall back to the spread.
- */
-function motionExtremes(plan: ExportPlan, n: number): number[] {
-  type Pick = { score: number; frame: number };
-  const best = (a: Pick, c: Pick) => c.score - a.score || a.frame - c.frame;
-  const memberBest: Pick[] = [], seriesBest: Pick[] = [], turns: Pick[] = [], places: Pick[] = [];
-  const series = (get: (k: number) => readonly number[], dims: number, unit: number, quat: boolean, mine: Pick[]) => {
-    const v0 = get(0), own: Pick[] = [];
-    for (let c = 0; c < dims; c++) {
-      let lo = 0, hi = 0, loV = Infinity, hiV = -Infinity;
-      for (let k = 0; k < n; k++) {
-        const v = get(k);
-        // Quaternions: the same turn in the hemisphere of the first frame.
-        const x = quat && v[0]! * v0[0]! + v[1]! * v0[1]! + v[2]! * v0[2]! + v[3]! * v0[3]! < 0 ? -v[c]! : v[c]!;
-        if (x < loV) { loV = x; lo = k; }
-        if (x > hiV) { hiV = x; hi = k; }
-      }
-      for (const [k, x] of [[lo, loV], [hi, hiV]] as const) {
-        const score = Math.abs(x - v0[c]!) * unit;
-        if (score > 1e-9) own.push({ score, frame: k });
-      }
-    }
-    if (!own.length) return;
-    own.sort(best);
-    seriesBest.push(own[0]!);
-    mine.push(own[0]!);
-    (quat ? turns : places).push(...own.slice(1));
-  };
-  for (const m of plan.data.members) {
-    const b = plan.baked.members[m.id];
-    if (!b) continue;
-    const mine: Pick[] = [];
-    series((k) => b.world[k]!.positionM, 3, 1, false, mine);
-    series((k) => b.world[k]!.rotation, 3, 2, true, mine);
-    if (m.kind === "model" && m.joints && b.jointLocal) {
-      const L = b.jointLocal;
-      for (let j = 0; j < m.joints.names.length; j++) {
-        series((k) => L[k]![j]!.positionM, 3, b.scale, false, mine);
-        series((k) => L[k]![j]!.rotation, 3, 2, true, mine);
-      }
-    }
-    if (mine.length) memberBest.push(mine.sort(best)[0]!);
-  }
-  const out = new Set<number>();
-  const take = (p: Pick | undefined) => { if (p && out.size < READBACK_EXTREME_FRAMES) out.add(p.frame); };
-  memberBest.sort(best).forEach(take);
-  seriesBest.sort(best).forEach(take);
-  turns.sort(best);
-  places.sort(best);
-  for (let i = 0; out.size < READBACK_EXTREME_FRAMES && (i < turns.length || i < places.length); i++) { take(turns[i]); take(places[i]); }
-  return [...out];
-}
-
-/**
- * The frames and joints read back for a plan: every frame, or for a longer show the frames where each member and joint
- * moves most (up to READBACK_EXTREME_FRAMES) plus an even spread with the first and last, READBACK_MAX_FRAMES in all;
- * every exported joint; and the drawn shape at the first, middle and last frame.
+ * The frames and joints read back for a plan: every frame, every exported joint, and the drawn shape at the first,
+ * middle and last frame.
  */
 export function readbackQuery(plan: ExportPlan): ReadbackQuery {
   const n = plan.data.frames;
-  let frames: number[];
-  if (n <= READBACK_MAX_FRAMES) frames = Array.from({ length: n }, (_, i) => i);
-  else {
-    // The densest even spread that still fits beside the extremes (they often fall on spread frames).
-    const extremes = motionExtremes(plan, n);
-    const spread = (k: number) => Array.from({ length: k }, (_, i) => Math.round((i * (n - 1)) / (k - 1)));
-    let picked = new Set(extremes);
-    for (let k = READBACK_MAX_FRAMES; k >= READBACK_MAX_FRAMES - extremes.length; k--) {
-      const all = new Set([...spread(k), ...extremes]);
-      if (all.size <= READBACK_MAX_FRAMES) { picked = all; break; }
-    }
-    frames = [...picked].sort((a, b) => a - b);
-  }
+  const frames = Array.from({ length: n }, (_, i) => i);
   const members: Record<string, string[]> = {};
   for (const m of plan.data.members) members[m.key] = m.kind === "model" && m.joints ? [...m.joints.names] : [];
   return { frames, shapeFrames: [...new Set([0, Math.floor((n - 1) / 2), n - 1])], members };

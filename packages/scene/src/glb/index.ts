@@ -4,7 +4,7 @@ import { ASSET_CAPS, clipFrameCount } from "../assets.ts";
 import { normNumber, sha256 } from "../hash.ts";
 import { cross, dist, dot, len, mdecompose, minvert, mmul, mfromTRS, mpoint, M_IDENTITY, qangle, qmul, qnorm, slerp, sub, type Mat4 } from "../math.ts";
 import { detectRig, globals, type SkeletonInput } from "../rig.ts";
-import { CLIP_LOOP_TOLERANCE, clipIsStill, clipLoops, skeletonFrame } from "../skeleton.ts";
+import { CLIP_LOOP_TOLERANCE, judgeSkeletonClip } from "../skeleton.ts";
 import type { AssetMotion, AssetProfile, ClipJoint, ClipSamples, Joint, Quat, RefusedClip, Vec3 } from "../types.ts";
 
 export type GlbLimits = {
@@ -848,8 +848,6 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
   if (clipDefs.length && noClips) notes.push(`no clip can play: ${noClips}`);
   const refused: RefusedClip[] = [];
   const restGlobals = poseJoints ? globals(poseJoints) : [];
-  /** How the stage shows a skeleton's clip (not a figure's): intake judges stillness and loops on that pose. */
-  const shown = skeleton ? skeletonFrame(skeleton.joints, skeleton.anchor, [0, 0, 0, 1]) : null;
   /** One output's keys, read once however many channels share it: how many, whether all are the same, and cubic tangents. */
   type Keys = { vals: Float64Array; n: number; stride: number; at: number; same: boolean; flat: boolean };
   const outputs = new Map<string, Keys>();
@@ -875,15 +873,25 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
    * tolerance: a drift of any size could be a visible move under a large parent scale. The answer is kept per output
    * and rest value, and the numbers compared share the file's reading limit, so shared outputs cannot multiply the work.
    */
-  /** Does a scale channel keep the joint's rest size, within 1e-4 of it (exporters write float noise on every bone)? */
+  /**
+   * Does a scale channel keep the joint's rest size, within 1e-4 of it (exporters write float noise on every bone)? A
+   * cubic channel must also be flat: its tangents could grow the joint between keys that hold the rest size. Read once
+   * per output and rest size, however many joints share it.
+   */
+  const sizeKept = new Map<string, boolean>();
   const keepsSize = (c: ChannelDef): boolean => {
-    const { vals, n, stride, at } = keysOf(c);
+    const { vals, n, stride, at, flat } = keysOf(c);
+    if (!flat) return false;
     const s = mdecompose(local[c.node]!).s;
-    for (let k = 0; k < n; k++) {
+    const id = `${c.sampler.output} ${stride} ${s.join(" ")}`, known = sizeKept.get(id);
+    if (known !== undefined) return known;
+    let kept = true;
+    for (let k = 0; k < n && kept; k++) {
       const o = k * stride + at;
-      for (let i = 0; i < 3; i++) if (!(Math.abs(vals[o + i]! - s[i]!) <= 1e-4 * Math.abs(s[i]!))) return false;
+      for (let i = 0; i < 3; i++) if (!(Math.abs(vals[o + i]! - s[i]!) <= 1e-4 * Math.abs(s[i]!))) { kept = false; break; }
     }
-    return true;
+    sizeKept.set(id, kept);
+    return kept;
   };
   const holdsRest = (c: ChannelDef): boolean => {
     const { vals, n, stride, at, same, flat } = keysOf(c);
@@ -997,7 +1005,9 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
         const travel = new Set([travelJoint, ...poseJoints!.flatMap((j, k) => (j.parent === null ? [k] : []))]);
         const byName = new Map(poseJoints!.map((j, k) => [j.name, k]));
         const L = frames - 1;
-        const loops = shown ? clipLoops(shown, joints, frames, height) : joints.every((cj) => {
+        // A skeleton's clip (not a figure's) is judged on the pose the stage shows and on the numbers stored.
+        const judged = skeleton ? judgeSkeletonClip(skeleton, [0, 0, 0, 1], height, joints, frames) : null;
+        const loops = judged ? judged.loops : joints.every((cj) => {
           const k = byName.get(cj.joint)!;
           if (cj.rotation) {
             const a = cj.rotation.slice(0, 4) as unknown as Quat, b = cj.rotation.slice(4 * L, 4 * L + 4) as unknown as Quat;
@@ -1025,7 +1035,7 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
         })();
         // A skeleton that is not a calibrated figure plays only clips that move: one that holds a single pose for its
         // whole length would leave it sliding stiffly, and a figure that is ready keeps its earlier rule.
-        if (shown && clipIsStill(shown, joints, frames, height)) leftOut(`clip "${cd.id}" holds one pose and never moves`, "it holds one pose for its whole length, so it never changes the pose");
+        if (judged?.still) leftOut(`clip "${cd.id}" holds one pose and never moves`, "it holds one pose for its whole length, so it never changes the pose");
         else {
           budget -= frames * jointIdx.length;
           sampled.push({ id: cd.id, fps: CLIP_FPS, frames, durationS, loops, joints });

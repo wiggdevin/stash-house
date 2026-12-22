@@ -1,9 +1,10 @@
 // The pose a skeleton that is not a calibrated figure shows for its clip: the anchor's sideways move from rest is taken
 // off every root joint, so the clip plays in place while the member's path carries it. Intake (is a clip still, does it
 // loop), the snapshot schema (the same two questions for stored samples) and the evaluator all use this one rule.
+import { normalizeJson } from "./hash.ts";
 import { add, dist, qangle, qconj, qrot, scale, sub } from "./math.ts";
 import { globals, topoOrder, type Global } from "./rig.ts";
-import type { ClipJoint, Joint, Pose, Quat, Vec3 } from "./types.ts";
+import type { ClipJoint, Joint, Pose, Quat, Skeleton, Vec3 } from "./types.ts";
 
 /** A clip loops when its first and last poses agree this closely (a turn in degrees, a move as a share of the height). */
 export const CLIP_LOOP_TOLERANCE = { rotationDeg: 1, offsetOfHeight: 0.01 };
@@ -101,4 +102,16 @@ export function clipLoops(f: SkeletonFrame, joints: readonly ClipJoint[], frames
   const a = shown(0), b = shown(frames - 1);
   return a.every((x, j) => dist(x.pos, b[j]!.pos) <= CLIP_LOOP_TOLERANCE.offsetOfHeight * height
     && (qangle(x.rot, b[j]!.rot) * 180) / Math.PI <= CLIP_LOOP_TOLERANCE.rotationDeg);
+}
+
+/**
+ * Is a skeleton's clip still, and does it loop? Judged on the numbers the snapshot stores (every number on the 1e-9
+ * grid), so intake and the stored-profile check give the same answer for the same clip: intake calls this with what
+ * it read, the schema with what was stored, and rounding twice changes nothing. Null when the skeleton cannot be posed.
+ */
+export function judgeSkeletonClip(sk: Pick<Skeleton, "joints" | "anchor">, toMember: Quat, height: number, joints: readonly ClipJoint[], frames: number): { still: boolean; loops: boolean } | null {
+  const g = normalizeJson({ joints: sk.joints, toMember, height, clip: joints });
+  const f = skeletonFrame(g.joints, sk.anchor, g.toMember);
+  if (!f) return null;
+  return { still: clipIsStill(f, g.clip, frames, g.height), loops: clipLoops(f, g.clip, frames, g.height) };
 }

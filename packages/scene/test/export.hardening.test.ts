@@ -202,16 +202,13 @@ describe("reading the written package back (6)", () => {
     }
   });
 
-  it("reads back an even spread of a long show's frames, first and last included", () => {
+  it("reads back every frame of a long show, first and last included", () => {
     const long = build({ scene: base.scene, shots: [{ ...base.shots[0]!, durationS: 7 }, { ...base.shots[1]!, durationS: 6.3 }], assets: base.profiles });
     const p = planExport(long, bytes);
     if (!p.ok) throw new Error(p.message);
-    const lq = readbackQuery(p.plan);
-    expect(p.plan.data.frames).toBeGreaterThan(READBACK_MAX_FRAMES);
-    expect(lq.frames.length).toBe(READBACK_MAX_FRAMES);
-    expect([lq.frames[0], lq.frames.at(-1)]).toEqual([0, p.plan.data.frames - 1]);
-    expect(lq.frames.every((k, i) => i === 0 || k > lq.frames[i - 1]!)).toBe(true);
-    expect(Math.max(...lq.frames.slice(1).map((k, i) => k - lq.frames[i]!))).toBeLessThanOrEqual(2);
+    expect(p.plan.data.frames).toBeGreaterThan(240);
+    expect(p.plan.data.frames).toBeLessThanOrEqual(READBACK_MAX_FRAMES);
+    expect(readbackQuery(p.plan).frames).toEqual(Array.from({ length: p.plan.data.frames }, (_, i) => i));
   });
 
   it("reads back every frame of a short show and every exported joint", () => {

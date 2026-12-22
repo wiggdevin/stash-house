@@ -1,6 +1,7 @@
 // Rig detection and calibration. A skeleton alone earns "detected"; only a calibrated humanoid is "ready" to animate.
 // A detected skeleton that is itself understood (valid joints, unique names) is kept, so it can play its own clips.
 // Every refusal is a plain reason. Assumptions made on the way (shape instead of names, facing) are kept in notes.
+import { normNumber } from "./hash.ts";
 import { add, dist, len, minvert, norm, poseApply, qmul, qrot, scale, sub } from "./math.ts";
 import type { Hand, HumanoidRig, Joint, Limb, Pose, Quat, RigStatus, Skeleton, Vec3 } from "./types.ts";
 
@@ -251,7 +252,7 @@ export function detectRig(input: SkeletonInput, opts: DetectOptions): RigStatus 
     const [sx, sy, sz] = j.scale;
     if (sx <= 0 || sy <= 0 || sz <= 0) reasons.push(`joint "${j.name}" is mirrored with a negative scale`);
     else if (Math.abs(sx - sy) > 1e-4 * sx || Math.abs(sx - sz) > 1e-4 * sx) reasons.push(`joint "${j.name}" is stretched unevenly`);
-    if (j.inverseBind.length !== 16 || !j.inverseBind.every(Number.isFinite) || !minvert(j.inverseBind)) reasons.push(`joint "${j.name}" has a broken bind matrix`);
+    if (j.inverseBind.length !== 16 || !j.inverseBind.every(Number.isFinite) || !minvert(j.inverseBind.map(normNumber))) reasons.push(`joint "${j.name}" has a broken bind matrix`);
     return { name: j.name, parent: j.parent, restLocal: { positionM: j.translation, rotation: j.rotation }, scale: Math.abs(sx), inverseBind: j.inverseBind };
   });
   if (reasons.length) return refuse(reasons.slice(0, 6));

@@ -73,7 +73,7 @@ const script = (name: string) => fileURLToPath(new URL(`./blender/${name}`, impo
 export const MAX_PACKAGE_BYTES = 512 * 1024 * 1024;
 /** Largest package report (stats.json) read from a job folder. */
 export const MAX_STATS_BYTES = 1024 * 1024;
-/** Largest readback result (out.json) read from a job folder: every joint of the largest show at 240 frames fits. */
+/** Largest readback result (out.json) read from a job folder: every joint of the largest show at every frame fits (82 MB measured). */
 export const MAX_READBACK_BYTES = 256 * 1024 * 1024;
 /** Longest time limit an export or readback takes, ms. */
 export const MAX_TIMEOUT_MS = 60 * 60 * 1000;

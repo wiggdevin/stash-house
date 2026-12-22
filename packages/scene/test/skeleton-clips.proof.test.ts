@@ -8,6 +8,7 @@ import { evaluate, jointWorldPositions, skeletonOf } from "../src/evaluate.ts";
 import { dist, qaxis, sub } from "../src/math.ts";
 import type { Quat, Vec3 } from "../src/types.ts";
 import { build } from "./fixtures/build.ts";
+import { editGlbJson, type Json } from "./fixtures/glb-writer.ts";
 import { load, makeAnimalGlb, makeMachineGlb, stageOf, type SkClip } from "./fixtures/animal.ts";
 
 const I: Quat = [0, 0, 0, 1];
@@ -87,8 +88,8 @@ describe.skipIf(!tools.blender)("skeleton clip export proof (Blender)", () => {
     expect(problems.join(" | ")).toMatch(/a joint of m is turned \d+\.\d\d degrees from how the stage turns it/);
   }, 600_000);
 
-  it("refuses a frozen package of a long show whose only move is a short kick between two spread frames", async () => {
-    // 15 s is 361 frames, more than the read-back's 240; the leg swings out and back within frames 24 to 26.
+  it("refuses a frozen package of a long show whose only move is a short kick", async () => {
+    // 15 s is 361 frames, more than the 240 the read-back once spread over; the leg swings out and back within frames 24 to 26.
     const T = 25 / 24;
     const kick: SkClip = { name: "kick", channels: [{ node: "front_l_top", path: "rotation", times: [0, T - 1 / 24, T, T + 1 / 24, 15], values: [...I, ...I, ...qaxis([1, 0, 0], (57 * Math.PI) / 180), ...I, ...I] }] };
     const kicker = load(makeAnimalGlb([kick]));
@@ -106,5 +107,25 @@ describe.skipIf(!tools.blender)("skeleton clip export proof (Blender)", () => {
     const problems = verifyReadback(long.input, good.plan, q, rb.readback).filter((p) => p !== "the package holds a different version of the stage");
     console.log(`frozen kick package: ${problems.length} problems, e.g. ${problems.slice(0, 2).join(" | ")}`);
     expect(problems.join(" | ")).toMatch(/a joint of a is turned 5\d\.\d\d degrees from how the stage turns it/);
+  }, 900_000);
+
+  it("refuses a frozen package whose flag misses a one-frame flip from 150 to 210 degrees", async () => {
+    // Only the quaternion's w changes sign between the two turns; every frame is read, so frame 135 is too.
+    const r150 = [...qaxis([1, 0, 0], (150 * Math.PI) / 180)], r210 = [...qaxis([1, 0, 0], (210 * Math.PI) / 180)];
+    const flip: SkClip = { name: "flip", channels: [{ node: "flag", path: "rotation", interpolation: "STEP", times: [0, 135 / 24, 136 / 24, 15], values: [...r150, ...r210, ...r150, ...r150] }] };
+    const flipper = load(editGlbJson(makeMachineGlb([flip]), (j) => { (j.nodes as Json[]).find((n) => n.name === "flag")!.rotation = r150; }));
+    const long = stageOf({ m: { model: flipper, clip: "flip", heightM: 0.06 } }, 15);
+    const go = (inp: typeof long.input) => exportStage(inp, long.bytes, { assetsTrusted: true, blenderPath, usdcheckerPath, timeoutMs: 240_000 });
+    const good = ok(await go(long.input));
+    const frozenScene = structuredClone(long.scene);
+    delete frozenScene.beats["shot-run"]!.tracks.m!.moves;
+    const frozen = await go(build({ scene: frozenScene, shots: long.shots, assets: long.assets, motion: long.motion }));
+    if (frozen.status === "needs-blender" || frozen.status === "failed") throw new Error(`${frozen.status}: ${frozen.message}`);
+    const q = readbackQuery(good.plan);
+    const rb = await readBackUsdz(frozen.usdz, q, { assetsTrusted: true, blenderPath });
+    if (!rb.ok) throw new Error(rb.message);
+    const problems = verifyReadback(long.input, good.plan, q, rb.readback).filter((p) => p !== "the package holds a different version of the stage");
+    console.log(`frozen flip package: ${problems.length} problems, e.g. ${problems.slice(0, 2).join(" | ")}`);
+    expect(problems.join(" | ")).toMatch(/a joint of m is turned 60\.\d\d degrees from how the stage turns it/);
   }, 900_000);
 });

@@ -732,14 +732,20 @@ export function jointWorldPositions(input: Snapshot, memberId: Id, e: EvaluatedM
  * Foot sliding, measured only: for each contact interval (show seconds) and each chosen joint, the largest horizontal
  * (world x, z) distance in metres the joint travels from where it was at the interval's start, sampled at both ends and
  * every timeline frame between. The caller picks the feet and says when each is planted; nothing is corrected. A
- * member without posed joints gives zeros.
+ * member without posed joints gives zeros. Each interval must be two finite times, the first not after the second;
+ * it is clamped to the show (0 to its total length), so sampling never runs past the last frame.
  */
 export function footSlideM(input: Snapshot, memberId: Id, feet: readonly number[], contacts: readonly { fromS: number; toS: number }[]): number[][] {
   const at = (t: number) => {
     const e = evaluate(input, t).members[memberId];
     return e ? jointWorldPositions(input, memberId, e) : [];
   };
-  return contacts.map(({ fromS, toS }) => {
+  const totalS = timelineOf(input).totalS;
+  return contacts.map((c) => {
+    if (!Number.isFinite(c.fromS) || !Number.isFinite(c.toS) || c.fromS > c.toS) {
+      throw new Error("a contact interval must be two finite times, the first not after the second");
+    }
+    const fromS = Math.min(Math.max(c.fromS, 0), totalS), toS = Math.min(Math.max(c.toS, 0), totalS);
     const times = [fromS];
     for (let k = Math.floor(fromS * FPS) + 1; k / FPS < toS; k++) times.push(k / FPS);
     if (toS > fromS) times.push(toS);

@@ -7,7 +7,7 @@ import { z } from "zod";
 import { normalizeInput, normalizeJson } from "./hash.ts";
 import { minvert } from "./math.ts";
 import { MAX_JOINTS, skeletonAnchor, topoOrder } from "./rig.ts";
-import { clipIsStill, clipLoops, skeletonFrame } from "./skeleton.ts";
+import { judgeSkeletonClip } from "./skeleton.ts";
 import type { AssetMotion, AssetProfile, ClipSamples } from "./types.ts";
 
 /** Clip samples are taken at this rate at intake; a clip of d seconds has exactly ceil(d × 24) + 1 samples. */
@@ -187,10 +187,10 @@ function clipErrors(at: string, cs: ClipSamples, profile: AssetProfile): string[
   // A skeleton that is not a figure plays only clips that move it, with a loop flag its samples support: the same
   // questions intake asks, on the pose the stage shows. Figures keep their own rules.
   const sk = profile.rig.status === "detected" ? profile.rig.skeleton : undefined;
-  const f = sk && !e.length ? skeletonFrame(sk.joints, sk.anchor, profile.modelToMember.rotation) : null;
-  if (f) {
-    if (clipIsStill(f, cs.joints, cs.frames, profile.nativeHeight)) e.push(`${where} never changes the pose`);
-    else if (clipLoops(f, cs.joints, cs.frames, profile.nativeHeight) !== cs.loops) {
+  const judged = sk && !e.length ? judgeSkeletonClip(sk, profile.modelToMember.rotation, profile.nativeHeight, cs.joints, cs.frames) : null;
+  if (judged) {
+    if (judged.still) e.push(`${where} never changes the pose`);
+    else if (judged.loops !== cs.loops) {
       e.push(cs.loops ? `${where} says it loops, but its first and last poses differ` : `${where} says it does not loop, but its first and last poses match`);
     }
   }

@@ -9,7 +9,7 @@ import { qaxis, sub } from "../src/math.ts";
 import type { AssetProfile, Quat, Snapshot, Vec3 } from "../src/types.ts";
 import { build, refusal } from "./fixtures/build.ts";
 import { ANIMAL_BOXES, ANIMAL_JOINTS, box, load, makeAnimalGlb, makeMachineGlb, makeSkeletonGlb, stageOf, SWING, type SkClip, type SkJoint } from "./fixtures/animal.ts";
-import { clipFigure } from "./fixtures/clip.ts";
+import { castScene, clipFigure } from "./fixtures/clip.ts";
 import { editGlbJson, type Json } from "./fixtures/glb-writer.ts";
 
 const I: Quat = [0, 0, 0, 1];
@@ -147,7 +147,7 @@ describe("review: stored profiles and samples", () => {
 
 describe("review: the read-back sees a short move in a long show", () => {
   it("4. reads the frame where a joint moves most, so a frozen package cannot pass", () => {
-    // 15 s: 361 frames, more than the read-back's 240. The only leg swing peaks at frame 25, between two spread frames.
+    // 15 s: 361 frames, more than the 240 the read-back once spread over. The only leg swing peaks at frame 25.
     const T = 25 / 24;
     const kick: SkClip = { name: "kick", channels: [{ node: "front_l_top", path: "rotation", times: [0, T - 1 / 24, T, T + 1 / 24, 15], values: [...I, ...I, ...swing(57), ...I, ...I] }] };
     const model = load(makeAnimalGlb([kick]));
@@ -158,7 +158,7 @@ describe("review: the read-back sees a short move in a long show", () => {
     const gp = planExport(good.input, good.bytes), fp = planExport(frozen, good.bytes);
     if (!gp.ok || !fp.ok) throw new Error("plan");
     const q = readbackQuery(gp.plan);
-    expect(q.frames.length).toBeLessThanOrEqual(240);
+    expect(q.frames.length).toBe(gp.plan.data.frames);
     expect(q.frames).toContain(25);
     const rb = expectedReadback(frozen, fp.plan, q);
     const problems = verifyReadback(good.input, gp.plan, q, rb).filter((x) => x !== "the package holds a different version of the stage");
@@ -186,10 +186,55 @@ describe("review: a busy member does not crowd out a quiet one's only move", () 
     const gp = planExport(good.input, good.bytes), fp = planExport(frozen, good.bytes);
     if (!gp.ok || !fp.ok) throw new Error("plan");
     const q = readbackQuery(gp.plan);
-    expect(q.frames.length).toBeLessThanOrEqual(240);
+    expect(q.frames.length).toBe(gp.plan.data.frames);
     expect(q.frames).toContain(25);
     const problems = verifyReadback(good.input, gp.plan, q, expectedReadback(frozen, fp.plan, q)).filter((x) => x !== "the package holds a different version of the stage");
     expect(problems.join(" | ")).toMatch(/a joint of k is turned 5\.\d\d degrees from how the stage turns it/);
+  });
+});
+
+describe("review round 2: the read-back reads every frame", () => {
+  it("A. sees a flag flipped for one frame from 150 to 210 degrees, where only the quaternion's w changes sign", () => {
+    // Rest 150 degrees about X; one STEP frame at 210 degrees (frame 135). Both have the same x, y and z.
+    const r150 = [...qaxis([1, 0, 0], rad(150))], r210 = [...qaxis([1, 0, 0], rad(210))];
+    const flip: SkClip = { name: "flip", channels: [{ node: "flag", path: "rotation", interpolation: "STEP", times: [0, 135 / 24, 136 / 24, 15], values: [...r150, ...r210, ...r150, ...r150] }] };
+    const model = load(editGlbJson(makeMachineGlb([flip]), (j) => { (j.nodes as Json[]).find((n) => n.name === "flag")!.rotation = r150; }));
+    expect(model.profile.clipIds).toEqual(["flip"]);
+    const good = stageOf({ m: { model, clip: "flip", heightM: 0.06 } }, 15);
+    const frozenScene = structuredClone(good.scene);
+    delete frozenScene.beats["shot-run"]!.tracks.m!.moves;
+    const frozen = build({ scene: frozenScene, shots: good.shots, assets: good.assets, motion: good.motion });
+    const gp = planExport(good.input, good.bytes), fp = planExport(frozen, good.bytes);
+    if (!gp.ok || !fp.ok) throw new Error("plan");
+    const q = readbackQuery(gp.plan);
+    expect(q.frames).toContain(135);
+    const problems = verifyReadback(good.input, gp.plan, q, expectedReadback(frozen, fp.plan, q)).filter((x) => x !== "the package holds a different version of the stage");
+    expect(problems.join(" | ")).toMatch(/a joint of m is turned 60\.\d\d degrees from how the stage turns it/);
+  });
+
+  it("A. reads every frame of the longest show the stage allows", () => {
+    const cast = castScene(2, 30, 60);
+    const gp = planExport(cast.input, { [cast.digest]: cast.bytes });
+    if (!gp.ok) throw new Error(gp.message);
+    expect(gp.plan.data.frames).toBe(60 * 24 + 1);
+    expect(readbackQuery(gp.plan).frames).toEqual(Array.from({ length: 60 * 24 + 1 }, (_, i) => i));
+  });
+});
+
+describe("review round 2: intake", () => {
+  it("C. refuses a cubic scale channel whose keys hold the rest size but whose tangents grow the joint between them", () => {
+    // Unit keys at 0 and 1 s with tangents 4 and -4: the tail is twice its size at 0.5 s.
+    const swell: SkClip = { name: "swell", channels: [
+      { node: "tail", path: "rotation", times: [0, 1], values: [...I, ...swing(20)] },
+      { node: "tail", path: "scale", interpolation: "CUBICSPLINE", times: [0, 1], values: [0, 0, 0, 1, 1, 1, 4, 4, 4, -4, -4, -4, 1, 1, 1, 0, 0, 0] },
+    ] };
+    const flat: SkClip = { name: "flat", channels: [
+      { node: "tail", path: "rotation", times: [0, 1], values: [...I, ...swing(20)] },
+      { node: "tail", path: "scale", interpolation: "CUBICSPLINE", times: [0, 1], values: [0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0] },
+    ] };
+    const p = inspect(makeAnimalGlb([swell, flat])).profile;
+    expect(p.clipIds).toEqual(["flat"]);
+    expect(reasonsOf(p)).toEqual({ swell: "it changes the size of a joint, which the stage cannot play yet" });
   });
 });
 
@@ -207,10 +252,26 @@ describe("review: the read-back sees a short move on a figure too", () => {
     const gp = planExport(good.input, good.bytes), fp = planExport(frozen, good.bytes);
     if (!gp.ok || !fp.ok) throw new Error("plan");
     const q = readbackQuery(gp.plan);
-    expect(q.frames.length).toBe(240);
+    expect(q.frames.length).toBe(gp.plan.data.frames);
     expect(q.frames).toContain(25);
     const problems = verifyReadback(good.input, gp.plan, q, expectedReadback(frozen, fp.plan, q)).filter((x) => x !== "the package holds a different version of the stage");
     expect(problems.join(" | ")).toMatch(/a joint of f is turned 5\d\.\d\d degrees from how the stage turns it/);
+  });
+});
+
+describe("review round 2: foot sliding stays inside the show", () => {
+  it("D. measures only inside the timeline, and refuses an interval that is not finite or runs backwards", () => {
+    const animal = load(makeAnimalGlb());
+    const paw = idx(animal.profile, "front_l_paw");
+    const glide = stageOf({ a: { model: animal, travel: [0.2, 0, 0.3] } }, 2).input;
+    const total = timelineOf(glide).totalS;
+    // Far past the end: clamped to the last instant, so nothing moves and it returns at once.
+    expect(footSlideM(glide, "a", [paw], [{ fromS: 1e16, toS: 1e17 }])).toEqual([[0]]);
+    // Clamped at both ends: the same as the whole show.
+    expect(footSlideM(glide, "a", [paw], [{ fromS: -5, toS: 1e9 }])).toEqual(footSlideM(glide, "a", [paw], [{ fromS: 0, toS: total }]));
+    for (const bad of [{ fromS: Number.NaN, toS: 1 }, { fromS: 0, toS: Number.POSITIVE_INFINITY }, { fromS: 1, toS: 0.5 }]) {
+      expect(() => footSlideM(glide, "a", [paw], [bad])).toThrow(/a contact interval must be two finite times, the first not after the second/);
+    }
   });
 });
 
