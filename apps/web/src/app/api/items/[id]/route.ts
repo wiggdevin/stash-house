@@ -4,6 +4,8 @@ import { errorResponse } from "@/agent-server/errors";
 import { readAuthConfig } from "@/lib/auth/config";
 import { apiRoute, badInput, notFound, safeDecode, scopedOptions, storeOf } from "@/lib/api-kit";
 import { findItem } from "@/library/server/catalog";
+import { requeueIfMediaChanged } from "@/insights-server/media";
+import { itemInsight } from "@/library/server/insights";
 import { checkSiteRunItems } from "@/maker/site/route-kit";
 import { uploadKindProblem } from "@/library/server/upload-kinds";
 import { readJson } from "@/library/server/http";
@@ -14,14 +16,28 @@ type Ctx = { params: Promise<{ id: string }> };
 const missingOrRo = (id: string) => (getLibrary().summary(id) ? Response.json({ error: "library items are read-only" }, { status: 403 }) : notFound());
 const cleanUploads = (store: Store, paths: string[]) => { try { deleteUploads(paths, store); } catch (e) { console.warn(`stash: could not remove uploads ${paths.join(", ")}:`, e); } };
 
+/** The canonical item, untouched, and beside it (when anything is known) its `insight`: display values and status. */
 export const GET = apiRoute(path, "GET", async (req, ctx: Ctx) => {
-  const item = findItem(safeDecode((await ctx.params).id), storeOf(req));
+  const store = storeOf(req), item = findItem(safeDecode((await ctx.params).id), store);
   if (!item) return notFound();
   if (new URL(req.url).searchParams.get("use") === "make") {
     try { await checkSiteRunItems(req, [item.id]); } catch (e) { return errorResponse(e); }
   }
-  return Response.json({ item });
+  const insight = itemInsight(item, store);
+  return Response.json(insight ? { item, insight } : { item });
 });
+
+/**
+ * Fields the owner decided in this patch: set to blank (never refill), or a title (an owner-typed title is never
+ * replaced, even one equal to the page title) are marked; a field set to a value again is unmarked.
+ */
+function fieldMarks(patch: Record<string, unknown>): { cleared: string[]; set: string[] } {
+  const cleared: string[] = [], set: string[] = [];
+  const blank = (v: unknown) => v === null || v === "" || (Array.isArray(v) && v.length === 0);
+  for (const f of ["tags", "colors", "summary"] as const) if (f in patch) (blank(patch[f]) ? cleared : set).push(f);
+  if ("title" in patch) cleared.push("title");
+  return { cleared, set };
+}
 export const PATCH = apiRoute(path, "PATCH", async (req, ctx: Ctx) => {
   const id = safeDecode((await ctx.params).id), body = await readJson(req), store = storeOf(req), existing = store.getItem(id);
   if (!existing) return missingOrRo(id);
@@ -47,6 +63,15 @@ export const PATCH = apiRoute(path, "PATCH", async (req, ctx: Ctx) => {
   } catch (e) {
     if (isAgentChangeRefused(e)) return e.response();
     throw e;
+  }
+  // Marks record a person's decision. An agent run's edit can be undone, and marks are not part of its change, so a
+  // run never sets them (its blank fields may refill after undo exactly as before the run).
+  if (!agent) {
+    try { store.markItemFields(id, fieldMarks(parsed.data as Record<string, unknown>)); }
+    catch (e) { console.warn("stash: could not record cleared fields:", e); }
+  }
+  if (parsed.data.payload !== undefined) {
+    try { requeueIfMediaChanged(store, next); } catch (e) { console.warn("stash: could not requeue insight:", e); }
   }
   if (!agent) {
     const kept = new Set(uploadPathsOf(next));

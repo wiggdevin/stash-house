@@ -20,14 +20,18 @@ const dist = (a: Rgb, b: Rgb) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2
 const nearestMean = (from: readonly Rgb[], to: readonly Rgb[]) => from.reduce((s, a) => s + Math.min(...to.map((b) => dist(a, b))), 0) / from.length;
 export const paletteDistance = (a: readonly Rgb[], b: readonly Rgb[]) => (a.length && b.length ? (nearestMean(a, b) + nearestMean(b, a)) / 2 : Infinity);
 
-export function rankSimilar(seed: Features, pool: { rows: readonly Features[]; n: number; df: (tag: string) => number }, opts: { limit: number; boardMates?: ReadonlySet<string> }) {
+/** An extra signal for a candidate (insights: looks alike, same subject). Its score is added; a non-null result alone admits the candidate. */
+export type ExtraSignal = (candidate: ItemSummary) => { score: number; reasons: string[] } | null;
+
+export function rankSimilar(seed: Features, pool: { rows: readonly Features[]; n: number; df: (tag: string) => number }, opts: { limit: number; boardMates?: ReadonlySet<string>; extra?: ExtraSignal }) {
   const seedBoards = new Set(seed.summary.boards), out: { summary: ItemSummary; score: number; reasons: string[] }[] = [];
   for (const c of pool.rows) {
     if (c.summary.id === seed.summary.id) continue;
     const shared = [...seed.tags].flatMap(([k, tag]) => (c.tags.has(k) ? [{ tag, weight: Math.log(1 + pool.n / Math.max(1, pool.df(k))) }] : []));
-    const d = paletteDistance(seed.rgb, c.rgb), close = d < COLOR_CLOSE;
-    if (shared.length === 0 && !close) continue;
+    const d = paletteDistance(seed.rgb, c.rgb), close = d < COLOR_CLOSE, extra = opts.extra?.(c.summary) ?? null;
+    if (shared.length === 0 && !close && !extra) continue;
     let score = 0; const reasons: string[] = [];
+    if (extra) { score += extra.score; reasons.push(...extra.reasons); }
     if (shared.length > 0) {
       shared.sort((a, b) => b.weight - a.weight || (a.tag < b.tag ? -1 : a.tag > b.tag ? 1 : 0));
       for (const s of shared) score += W.tag * s.weight;

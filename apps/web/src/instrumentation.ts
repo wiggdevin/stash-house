@@ -56,5 +56,12 @@ export async function register() {
         if(process.listenerCount(signal)===0)process.exit(signal==="SIGINT"?130:143);
       });
     }
+    // Insights: background image analysis, off unless STASH_INSIGHTS=1. Started after recovery, never awaited by
+    // serving; on a stop signal it aborts the item in hand and gives its lease back.
+    try{
+      const insights=await import("@/insights-server/worker");
+      if(insights.startInsightsWorker())
+        for(const signal of ["SIGINT","SIGTERM"] as const)process.prependOnceListener(signal,()=>{void insights.stopInsightsWorker();});
+    }catch(e){console.warn("[insights] worker not started:", e instanceof Error ? e.name : "error");}
   })());
 }

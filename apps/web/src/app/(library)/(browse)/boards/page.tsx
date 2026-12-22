@@ -3,14 +3,14 @@ import type { Metadata } from "next";
 import { pageStoreScope } from "@/lib/auth/page-context";
 import { NewBoardForm } from "@/library/BoardActions";
 import { BoardTiles } from "@/library/BoardTile";
-import { boardCard, madeBoard } from "@/library/server/catalog";
+import { boardCard, madeBoard, userBoards } from "@/library/server/catalog";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Boards" };
 
 export default async function BoardsPage() {
   const store = getStore(await pageStoreScope());
-  const mine = store.listBoards().filter((b) => !b.parentId).map((b) => boardCard(b, store));
+  const mine = userBoards(store).filter((b) => !b.parentId).map((b) => boardCard(b, store));
   const library = [madeBoard(store), ...getLibrary().boards()].map((b) => boardCard(b, store));
   return (
     <div className="space-y-12 pt-6">

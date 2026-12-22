@@ -10,6 +10,8 @@ import { CANVAS_PHASE_VERSION, CANVAS_UPDATE_SCHEMA, SYNC_GRANT_SCHEMA, requireR
 import { WORKSPACE_SCHEMA, MEDIA_SCHEMA, STORE_PHASE_VERSION, TABLES_PHASE_VERSION, TENANT_TABLES } from "./workspace-schema";
 import { applyGenerationFollowSchema } from "./generation-follow";
 import { applyGenerationApprovalSchema, hasGenerationApprovalSchema } from "./generation-approval";
+import { applyItemInsightsSchema, hasItemInsightsSchema, markFieldsCleared, unmarkFields } from "./item-insights";
+import { assertNotSmart } from "./smart-boards";
 import { ASSISTANT_SCHEMA } from "./assistant";
 import { ensureAgentFirstTables } from "./agent-first-schema";
 import { neighborIndex, nowIso, strictWorkspace, uid } from "./util";
@@ -250,6 +252,7 @@ export function openIdentityStore(path: string): IdentityStore {
         db.prepare("INSERT INTO schema_migrations VALUES (?,?,?,?)").run(v, nowIso(), v === STORE_PHASE_VERSION ? layoutDigest : "fresh", "");
       applyGenerationFollowSchema(db);
       applyGenerationApprovalSchema(db);
+      applyItemInsightsSchema(db);
     });
     if (fresh && !memory) chmodSync(path, 0o600);
     requireMarkers(db);
@@ -289,6 +292,19 @@ export class Store {
   // good once it commits (markReady, runInTransaction).
   ensureAssistantTables(): void { runStatement(this.#db, () => { if (!isReady(this.#db, ASSISTANT_READY)) { this.assertActive(); this.#db.exec(ASSISTANT_SCHEMA); markReady(this.#db, ASSISTANT_READY); } }); }
   ensureAgentFirstTables(): void { runStatement(this.#db, () => { if (!isReady(this.#db, AGENT_FIRST_READY)) { this.assertActive(); ensureAgentFirstTables(this.#db); markReady(this.#db, AGENT_FIRST_READY); } }); }
+  /** Read-only access for derived insight projections (item_insights, item_field_marks): this scope must be active. */
+  withInsights<T>(fn: (db: DatabaseSync) => T): T { this.assertActive(); return fn(this.#db); }
+  /**
+   * The owner's explicit clears (automatic values never refill them) and sets (a later clear is a new decision) on
+   * one of this workspace's items. Not item data: kept out of change history and undo. Quiet before the insights
+   * migration has run.
+   */
+  markItemFields(itemId: string, change: { cleared: string[]; set: string[] }): void {
+    this.assertActive();
+    if (!hasItemInsightsSchema(this.#db) || !this.getItem(itemId)) return;
+    markFieldsCleared(this.#db, this.scope.workspaceId, itemId, change.cleared);
+    unmarkFields(this.#db, this.scope.workspaceId, itemId, change.set);
+  }
   hasGenerationApproval(): boolean { this.assertActive(); return hasGenerationApprovalSchema(this.#db); }
   close(): void { this.#db.close(); this.onClose?.(); }
   private assertActive(): void {
@@ -403,6 +419,7 @@ export class Store {
     this.transaction(() => {
       for (const id of itemIds) this.assertItemReference(id);
       if (!this.getBoard(boardId)) throw new Error(`unknown user board ${boardId}`);
+      assertNotSmart(this.#db, this.scope.workspaceId, boardId, "save");
       this.ensureAgentFirstTables(); // row triggers: each new save is its own row instance (row-instances.ts)
       let prev = (this.prepare("SELECT ord FROM saves WHERE workspace_id = :workspace AND board_id = ? ORDER BY ord DESC LIMIT 1").get(boardId) as { ord: string } | undefined)?.ord ?? null;
       const now = nowIso(), insert = this.prepare("INSERT INTO saves (workspace_id, created_by, id, board_id, item_id, part, ord, note, saved_at) VALUES (:workspace, :actor, ?,?,?,?,?,NULL,?) ON CONFLICT DO NOTHING");
@@ -495,6 +512,7 @@ export class Store {
   moveSave(saveId: string, before: string | null, after: string | null): string {
     const save = this.getSave(saveId);
     if (!save) throw new MoveSaveError(`unknown save ${saveId}`);
+    assertNotSmart(this.#db, this.scope.workspaceId, save.boardId, "reorder");
     let rest = this.listSaves(save.boardId).filter((s) => s.id !== saveId);
     const at = neighborIndex(rest.map((s) => s.id), saveId, before, after, {
       allowBothNull: false, selfMsg: "a save cannot be its own neighbour", missingMsg: (id) => `neighbour ${id} is not on the same board`,

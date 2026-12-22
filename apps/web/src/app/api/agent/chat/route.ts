@@ -1,4 +1,4 @@
-import { AGENT_MESSAGE_MAX, ChatRequestSchema } from "@stash/schema";
+import { AGENT_ATTACHMENTS_MAX, AGENT_MESSAGE_MAX, ChatRequestSchema } from "@stash/schema";
 import { checkPoint } from "@/agent-server/point-mark";
 import { assertOpenCanvas, ChatRefused, runChat } from "@/agent-server/runner";
 import { FenceRefused, resolveFence } from "@/agent-server/fence";
@@ -23,7 +23,12 @@ export const POST = scopedRoute(path, "POST", async (req: Request) => {
   if (!parsed.success) {
     if (parsed.error.issues.some((i) => i.path[0] === "mark")) return ndjsonRefused(400, "Invalid point or box. Remove the mark and try again.", "bad_input");
     const tooLong = parsed.error.issues.some((i) => i.path[0] === "message" && i.code === "too_big");
-    return ndjsonRefused(400, tooLong ? `Message must be at most ${AGENT_MESSAGE_MAX.toLocaleString("en-US")} characters.` : "bad chat request", "bad_input");
+    const attach = parsed.error.issues.find((i) => i.path[0] === "attachments");
+    const message = tooLong ? `Message must be at most ${AGENT_MESSAGE_MAX.toLocaleString("en-US")} characters.`
+      : attach?.code === "too_big" ? `A message can carry at most ${AGENT_ATTACHMENTS_MAX} images.`
+      : attach ? (attach.code === "custom" ? "The same image is attached twice." : "An attached image is not valid. Add it again.")
+      : "bad chat request";
+    return ndjsonRefused(400, message, "bad_input");
   }
   const isGoogle = readAuthConfig().mode === "google";
   if (!isGoogle) {

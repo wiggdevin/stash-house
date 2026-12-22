@@ -1,3 +1,7 @@
 test/agent/connect/observer-motion.test.ts
 test/agent/server/motion-sampler.test.ts
+test/insights/a1-understanding.test.ts
+test/insights/boards-flow.test.ts
+test/insights/insights-flow.test.ts
+test/insights/pixels.test.ts
 test/maker/site/scroll-proof.test.ts
