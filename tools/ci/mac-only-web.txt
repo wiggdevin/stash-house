@@ -4,4 +4,5 @@ test/insights/a1-understanding.test.ts
 test/insights/boards-flow.test.ts
 test/insights/insights-flow.test.ts
 test/insights/pixels.test.ts
+test/insights/worker-review.test.ts
 test/maker/site/scroll-proof.test.ts

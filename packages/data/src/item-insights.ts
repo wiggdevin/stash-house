@@ -200,13 +200,28 @@ export function readItemJson(db: DatabaseSync, scope: string, itemId: string): s
 }
 
 /** Workspace items of every workspace created at or after `since` (ISO; "" for all), for discovery. */
+/** One page of items created at or after `since`, in rowid order after `afterRowid` (discovery reads in small pages). */
+export function readItemsPage(db: DatabaseSync, since: string, afterRowid: number, limit: number): { rowid: number; scope: string; json: string }[] {
+  return db.prepare("SELECT rowid, workspace_id, json FROM items WHERE rowid > ? AND created_at >= ? ORDER BY rowid LIMIT ?").all(afterRowid, since, limit)
+    .map((r) => ({ rowid: Number(r.rowid), scope: String(r.workspace_id), json: String(r.json) }));
+}
+/** What discovery compares, without pixels or the embedding. */
+export interface InsightMeta { status: InsightRowStatus; mediaKey: string; version: number; embedKey: string | null; caption: CaptionFeatures | null }
+export function readInsightMeta(db: DatabaseSync, scope: string, itemId: string): InsightMeta | null {
+  const r = db.prepare("SELECT status, media_key, version, embed_key, caption_json FROM item_insights WHERE workspace_id=? AND item_id=?").get(scope, itemId);
+  if (!r) return null;
+  let caption: InsightMeta["caption"] = null;
+  try { caption = r.caption_json ? JSON.parse(String(r.caption_json)) : null; } catch { caption = null; }
+  return { status: r.status as InsightRowStatus, mediaKey: String(r.media_key), version: Number(r.version), embedKey: (r.embed_key as string | null) ?? null, caption };
+}
 export function readItemsCreatedSince(db: DatabaseSync, since: string): { scope: string; json: string }[] {
   return db.prepare("SELECT workspace_id, json FROM items WHERE created_at >= ?").all(since).map((r) => ({ scope: String(r.workspace_id), json: String(r.json) }));
 }
 
 /** A ready row whose document text changed (an owner title): embed again, keeping pixels and caption. */
-export function requeueInsightEmbedding(db: DatabaseSync, scope: string, itemId: string, mediaKey: string, now = Date.now()): boolean {
-  return Number(db.prepare("UPDATE item_insights SET status='partial', next_at=0, attempts=0, updated_at=? WHERE workspace_id=? AND item_id=? AND status='ready' AND media_key=?")
+/** Embeds a ready row again. `drop` also clears its embedding (made by another model, so not comparable meanwhile). */
+export function requeueInsightEmbedding(db: DatabaseSync, scope: string, itemId: string, mediaKey: string, now = Date.now(), drop = false): boolean {
+  return Number(db.prepare(`UPDATE item_insights SET status='partial', next_at=0, attempts=0, updated_at=?${drop ? ", embedding=NULL, embed_key=NULL" : ""} WHERE workspace_id=? AND item_id=? AND status='ready' AND media_key=?`)
     .run(now, scope, itemId, mediaKey).changes) > 0;
 }
 
@@ -265,6 +280,10 @@ export function enqueueInsight(db: DatabaseSync, scope: string, itemId: string, 
 }
 
 /** Library rows whose item is gone from the library are dropped. */
+/** Removes one item's insight (its picture is gone: there is nothing left to describe). */
+export function deleteInsight(db: DatabaseSync, scope: string, itemId: string): boolean {
+  return Number(db.prepare("DELETE FROM item_insights WHERE workspace_id=? AND item_id=?").run(scope, itemId).changes) > 0;
+}
 export function pruneInsights(db: DatabaseSync, scope: string, keep: Set<string>): number {
   const ids = db.prepare("SELECT item_id FROM item_insights WHERE workspace_id=?").all(scope).map((r) => String(r.item_id)).filter((id) => !keep.has(id));
   if (!ids.length) return 0;
@@ -284,7 +303,7 @@ export function claimInsight(db: DatabaseSync, leaseMs: number, opts: { now?: nu
   return runInTransaction(db, () => {
     const filter = opts.scopes ? ` AND workspace_id IN (${opts.scopes.map(() => "?").join(",") || "NULL"})` : "";
     const r = db.prepare(`SELECT ${COLS} FROM item_insights WHERE status IN ('pending','partial') AND next_at <= ?
-      AND (lease_until IS NULL OR lease_until < ?)${filter} ORDER BY next_at, updated_at LIMIT 1`).get(now, now, ...(opts.scopes ?? []));
+      AND (lease_until IS NULL OR lease_until < ?)${filter} ORDER BY workspace_id = '${LIBRARY_INSIGHT_SCOPE}', next_at, updated_at LIMIT 1`).get(now, now, ...(opts.scopes ?? []));
     if (!r) return null;
     const token = randomUUID();
     db.prepare("UPDATE item_insights SET lease_token=?, lease_until=?, attempts=attempts+1 WHERE workspace_id=? AND item_id=?")
