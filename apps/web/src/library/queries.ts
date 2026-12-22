@@ -4,12 +4,12 @@ import { useEffect, useRef } from "react";
 import { appPath, InsightsStatusResponseSchema, type ItemsPage } from "@stash/schema";
 import { ApiError, api, call, keys, type ItemsQuery } from "./api-client";
 
-export function usePictureProgress(enabled = true) {
+export function usePictureProgress(watchPending?: boolean) {
   return useQuery({
-    queryKey: ["picture-progress"], enabled, retry: false, staleTime: 14000,
+    queryKey: ["picture-progress"], enabled: watchPending ?? true, retry: false, staleTime: 14000,
     queryFn: ({ signal }) => call(appPath("/api/insights/status"), InsightsStatusResponseSchema, { signal }),
     refetchIntervalInBackground: false,
-    refetchInterval: ({ state: { data } }) => data?.worker.enabled && (data.items.pending || (data.worker.catchUp && data.library.pending)) ? 15000 : false,
+    refetchInterval: ({ state: { data } }) => data?.worker.enabled && (watchPending || data.items.pending || (data.worker.catchUp && data.library.pending)) ? 15000 : false,
   });
 }
 

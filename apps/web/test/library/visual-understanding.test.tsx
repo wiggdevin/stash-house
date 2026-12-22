@@ -74,9 +74,9 @@ it("shows an expired image instead of an empty results message", async () => {
 it("accepts only exact colours and normalizes them for ranking", () => {
   const apply = vi.fn();
   render(<ExactColour apply={apply} />);
-  fireEvent.change(screen.getByLabelText(/Exact colour/), { target: { value: "#ABC" } });
+  fireEvent.change(screen.getByLabelText(/Colour code/), { target: { value: "#ABC" } });
   expect((button("Find") as HTMLButtonElement).disabled).toBe(true);
-  fireEvent.change(screen.getByLabelText(/Exact colour/), { target: { value: "#ABCDEF" } });
+  fireEvent.change(screen.getByLabelText(/Colour code/), { target: { value: "#ABCDEF" } });
   fireEvent.click(button("Find")); expect(apply).toHaveBeenCalledWith("abcdef");
 });
 
@@ -361,13 +361,14 @@ it("only refreshes pending items on visible progress, at most once a minute and 
   try {
     const { result } = renderHook(() => useItems({ nearColor: "abc123" }, initial), { wrapper: ({ children }) => wrap(children,client) });
     const pages = () => fetcher.mock.calls.filter(([u]) => u.includes("/api/items")).length;
-    await tick(45000);
+    await tick(15000);
+    left = 0; await tick(30000);
     expect(pages()).toBe(0);
     expect(fetcher.mock.calls.some(([url]) => url.includes("/status"))).toBe(true);
-    left--; await tick(20000);
+    await tick(20000);
     expect(pages()).toBe(1);
     expect(result.current.data?.pages[0]?.items[0]?.title).toBe("Updated");
-    left--; await tick(30000); expect(pages()).toBe(1);
+    left = 1; await tick(30000); expect(pages()).toBe(1);
     const total = fetcher.mock.calls.length;
     vi.spyOn(document,"visibilityState","get").mockReturnValue("hidden");
     fireEvent(document, new Event("visibilitychange"));
@@ -443,4 +444,52 @@ it("checks only selected board thumbnails", () => {
   fireEvent.click(choice);
   expect(choice.querySelector(".lucide-check")).toBeTruthy();
   expect(choice.className).toContain("aspect-[4/3]");
+});
+
+it("moves the dock aside for a gallery, collapses when narrow and restores the trigger", () => {
+  const items = ["a","b"].map(itemId => ({ itemId, title:itemId, cover:null }));
+  vi.stubGlobal("innerWidth",1440);
+  render(wrap(<aside data-dock-view="thread"><Gallery items={items} open={vi.fn()} /></aside>));
+  const toggle = button("Expand gallery · 2"), dock = toggle.closest("aside")!;
+  toggle.focus(); fireEvent.click(toggle);
+  expect(screen.getByText("1 of 2")).toBeTruthy();
+  expect(dock.dataset.gallery).toBe("beside");
+  vi.stubGlobal("innerWidth",390); fireEvent(window,new Event("resize"));
+  expect(dock.dataset.gallery).toBe("hidden");
+  fireEvent.click(button("Close"));
+  expect(dock.dataset.gallery).toBeUndefined();
+  expect(document.activeElement).toBe(toggle);
+});
+it("uses the current theme for the existing Ask icon", async () => {
+  const { MatrixMark } = await import("@/agent-ui/dock/MatrixMark");
+  render(<MatrixMark pattern="idle" reduced />);
+  expect(screen.getByTestId("agent-mark").querySelector("circle")!.getAttribute("fill")).toBe("currentColor");
+});
+it("shows upload status and a removable error icon for damaged pictures", async () => {
+  const { Attach, PictureStrip } = await import("@/agent-ui/dock/Pictures");
+  function Draft() { const p = usePictures(); return <><Attach pictures={p} /><PictureStrip pictures={p} /></>; }
+  fetcher.mockResolvedValueOnce(Response.json({}, { status: 415 }));
+  render(<Draft />);
+  fireEvent.change(screen.getByTestId("agent-attachment-file"), { target: { files: [file] } });
+  expect(screen.getByText(/Uploading/)).toBeTruthy();
+  expect((await screen.findByRole("alert")).textContent).toContain("damaged or unsupported");
+  expect(document.querySelector(".lucide-image-off")).toBeTruthy();
+  fireEvent.click(button("Remove study.png"));
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+it("offers a fresh image picker for expired queries and clear search for no matches", async () => {
+  fetcher.mockResolvedValueOnce(Response.json({ error: "expired" }, { status: 410 }));
+  render(wrap(<LibraryGrid query={{ imageQueryId: "expired_id" }} toolbar={false} />));
+  await screen.findByText("Add picture");
+  expect(screen.queryByText("Retry")).toBeNull();
+  cleanup();
+  render(wrap(<LibraryGrid query={{ q: "mist" }} initial={{items: [],pageInfo:{...pageInfo,total:0}}} />));
+  expect(button("Clear search")).toBeTruthy();
+});
+it("shows a neutral picker and removable colour filter", () => {
+  render(wrap(<><ExactColour apply={vi.fn()} /><LibraryGrid query={{ nearColor: "abcdef" }} initial={{items: [],pageInfo}} /></>));
+  expect((screen.getByLabelText("Pick a colour") as HTMLInputElement).value).toBe("#7b7b7b");
+  expect(screen.getByLabelText(/Colour code/)).toBeTruthy();
+  fireEvent.click(button("Remove colour #abcdef"));
+  expect(router.push).toHaveBeenCalledWith("/", { scroll: false });
 });

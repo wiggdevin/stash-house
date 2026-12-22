@@ -1,6 +1,6 @@
 "use client";
 import { appPath, unscopedPath } from "@stash/schema";
-import { ImagePlus, MessageCircle, Search, X } from "lucide-react";
+import { AlertCircle, ImageOff, ImagePlus, Loader2, MessageCircle, Search, X } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -24,6 +24,7 @@ export function SearchBar() {
   const params = useSearchParams(), url = searching ? params.toString() : "", urlQ = searching ? params.get("q") ?? "" : "";
   const imageId = searching ? params.get("imageQueryId") ?? undefined : undefined;
   const [q, setQ] = useState(urlQ), [focused, focus] = useState(false), [drag, setDrag] = useState(false);
+  const [expiredId, setExpired] = useState<string>();
   const [picture, setPicture] = useState<{ file: File; id?: string; error?: string }>();
   const input = useRef<HTMLInputElement>(null), picker = useRef<HTMLInputElement>(null), record = useRecordSearch();
   const askButton = useRef<HTMLButtonElement>(null), composing = useRef(false);
@@ -36,12 +37,20 @@ export function SearchBar() {
   useEffect(() => () => { clearTimeout(timer.current); controller.current?.abort(); }, []);
   useHotkey("/", () => input.current?.focus());
   useEffect(() => {
+    const pick = () => picker.current?.click();
+    const expired = (e: Event) => setExpired((e as CustomEvent<string>).detail);
+    window.addEventListener("stash:pick-picture", pick);
+    window.addEventListener("stash:expired-picture", expired);
     const key = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k" && !hasOpenTrap()) { e.preventDefault(); input.current?.focus(); input.current?.select(); }
       if (e.key === "Escape") setDrag(false);
     };
     window.addEventListener("keydown", key);
-    return () => window.removeEventListener("keydown", key);
+    return () => {
+      window.removeEventListener("keydown", key);
+      window.removeEventListener("stash:pick-picture", pick);
+      window.removeEventListener("stash:expired-picture", expired);
+    };
   }, []);
   const navigate = (path: string) => {
     if (searching) router.replace(path, { scroll: false });
@@ -56,7 +65,9 @@ export function SearchBar() {
     clearTimeout(timer.current);
     if (text.trim()) record.mutate(text.trim());
     input.current?.blur(); focus(false);
-    navigate(searchPath(url, text, picture?.id ?? imageId));
+    const path = searchPath(url, text, picture?.id ?? imageId);
+    if (searching) router.replace(path, { scroll: false });
+    else router.push(path);
   };
   const ask = (files: File[]) => {
     clearTimeout(timer.current);
@@ -121,7 +132,7 @@ export function SearchBar() {
           clearTimeout(timer.current); controller.current?.abort(); controller.current = null; setPicture(undefined);
           if (imageId || picture?.id) router.replace(searchPath(url, q));
           input.current?.focus();
-        }}>{file && <Picture file={file} className="size-8 rounded-lg object-cover" />}<X className="absolute top-1 right-0 size-4 rounded-full bg-gray-950" /></button> : <Search aria-hidden className="size-4 shrink-0 text-gray-400 max-sm:hidden" />}
+        }}>{file && !picture?.error && (!imageId || imageId !== expiredId) ? <Picture file={file} className="size-8 rounded-lg object-cover" /> : <ImageOff className="size-5 text-destructive" aria-hidden />}<X className="absolute top-1 right-0 size-4 rounded-full bg-gray-950" /></button> : <Search aria-hidden className="size-4 shrink-0 text-gray-400 max-sm:hidden" />}
         <input ref={input} aria-label="Search the library" type="search" name="q" data-testid="nav-search" value={q} maxLength={500}
           onChange={e => suggest(e.target.value)}
           onCompositionStart={() => { composing.current = true; clearTimeout(timer.current); }}
@@ -136,7 +147,7 @@ export function SearchBar() {
         <button type="button" aria-label="Search by image" title="Search by image" className="grid size-11 shrink-0 place-items-center rounded-full text-gray-300 hover:text-white" onClick={() => picker.current?.click()}><ImagePlus className="size-5" aria-hidden /></button>
       </div>
       {(focused || picture?.error || picture && !picture.id) && <div className="absolute top-full right-0 z-40 mt-3 w-full min-w-64 rounded-2xl border border-border bg-gray-950 p-1.5 text-sm text-white shadow-xl max-sm:-right-12 max-sm:w-[calc(100vw-3rem)]">
-        {(file || imageId) && <p role={picture?.error ? "alert" : "status"} className="px-3 py-2 text-xs text-muted-foreground">{picture?.error ?? (picture && !picture.id ? "Uploading…" : "Picture isn’t saved to your library.")}</p>}
+        {(file || imageId) && <p role={picture?.error ? "alert" : "status"} className="px-3 py-2 text-xs text-muted-foreground">{picture?.error ? <><AlertCircle aria-hidden className="mr-1 inline size-4 text-destructive" />{picture.error}</> : (picture && !picture.id ? <><Loader2 aria-hidden className="mr-1 inline size-4 motion-safe:animate-spin" />Uploading…</> : "Picture isn’t saved to your library.")}</p>}
         {focused && canAsk && <button ref={askButton} type="button" onKeyDown={e => { if (e.key === "ArrowUp") { e.preventDefault(); input.current?.focus(); } }} onPointerDown={e => e.preventDefault()} onClick={() => ask(file ? [file] : [])} className="flex min-h-11 w-full items-center gap-2 rounded-xl px-3 hover:bg-white/5"><MessageCircle aria-hidden className="size-4" />Ask<span className="flex-1 truncate text-left text-gray-400">{q}</span><kbd className="text-xs text-muted-foreground">Shift+Enter</kbd></button>}
         <RecentSearches open={focused} filter={q} onPick={r => { setQ(r); go(r); }} />
       </div>}

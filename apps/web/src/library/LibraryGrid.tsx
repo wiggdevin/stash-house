@@ -1,12 +1,12 @@
 "use client";
-import { Check, Columns3, Minus, Palette, Plus, Settings2, SquareMousePointer } from "lucide-react";
+import { AlertCircle, Check, Columns3, Loader2, Minus, Palette, Plus, Settings2, SquareMousePointer, X } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useContext, useEffect, useMemo, useState } from "react";
 import type { ItemSummary, ItemsPage } from "@stash/schema";
 import { SelectionAgentActions } from "@/agent-ui/SelectionAgentActions";
 import { SetupAction } from "@/agent-ui/setup/SetupAction";
 import { cn } from "@/lib/cn";
-import { NearColorSchema } from "@stash/schema";
+import { appPath, NearColorSchema } from "@stash/schema";
 import { ExactColour } from "./ExactColour";
 import { RelatedMatches } from "./RelatedMatches";
 import { ApiError, type ItemsQuery } from "./api-client";
@@ -34,7 +34,11 @@ export function LibraryGrid({ smartId, query, writableBoard, initial, noun = "sa
   const related = !secondary && query.q && !query.imageQueryId && !nearColor && !query.similarTo;
   const q = useItems(effective, !query.imageQueryId && colors === query.colors && nearColor === query.nearColor ? initial : undefined);
   const error = q.error instanceof ApiError ? q.error.status : null;
-  const message = error === 410 ? "This picture expired. Add it again." : error === 422 ? "Can’t read this picture. Try a JPEG or PNG." : error === 202 ? "This is taking longer than usual." : error === 403 ? "You don’t have access." : "Could not load items.";
+  const replacePicture = !!query.imageQueryId && (error === 410 || error === 422);
+  useEffect(() => {
+    if (replacePicture) window.dispatchEvent(new CustomEvent("stash:expired-picture", { detail: query.imageQueryId }));
+  }, [query.imageQueryId, replacePicture]);
+  const message = error === 410 ? "This picture expired." : error === 422 ? "This picture may be damaged or unsupported." : error === 202 ? "This is taking longer than usual." : error === 403 ? "You don’t have access." : "Could not load items.";
   const items = useMemo(() => {
     const seen = new Set<string>(), out: ItemSummary[] = [];
     for (const p of q.data?.pages ?? []) for (const s of p.items) if (!seen.has(s.id) && s.id !== exclude) (seen.add(s.id), out.push(s));
@@ -61,9 +65,9 @@ export function LibraryGrid({ smartId, query, writableBoard, initial, noun = "sa
   const grid = (
     <section aria-label={label ?? "Grid"} data-testid={secondary ? "related-grid" : "library-grid"}>
       {toolbar && <GridToolbar count={total} exact={nearColor} noun={related ? "Matches" : board ? "items" : noun} secondary={secondary} color={color} onColor={onColor} />}
-      {q.isPaused ? <p role="status">Offline. Reconnect to see your results.</p> : q.isError ? <p role="alert" className="py-10 text-center text-sm text-muted-foreground">{message} <button className="min-h-11 min-w-11 text-white underline" onClick={() => void q.refetch()}>Retry</button></p>
-        : q.isPending ? <p className="py-10 text-center text-sm text-muted-foreground" aria-live="polite">{query.imageQueryId ? "Looking at this picture…" : "Loading…"}</p>
-        : items.length === 0 ? <p className="py-10 text-center text-sm text-muted-foreground" data-testid="grid-empty">{query.imageQueryId ? "No similar pictures found." : color ? `No ${color} items here.` : empty}</p>
+      {q.isPaused ? <p role="status">Offline. Reconnect to see your results.</p> : q.isError ? <p role="alert" className="py-10 text-center text-sm text-muted-foreground"><AlertCircle aria-hidden className="mr-1 inline size-4 text-destructive" />{message} {error !== 403 && <button className="min-h-11 min-w-11 text-white underline" onClick={() => replacePicture ? window.dispatchEvent(new Event("stash:pick-picture")) : void q.refetch()}>{replacePicture ? "Add picture" : "Retry"}</button>}</p>
+        : q.isPending ? <p className="py-10 text-center text-sm text-muted-foreground" aria-live="polite"><Loader2 aria-hidden className="mr-1 inline size-4 motion-safe:animate-spin" />{query.imageQueryId ? "Looking at this picture…" : "Loading…"}</p>
+        : items.length === 0 ? <p className="py-10 text-center text-sm text-muted-foreground" data-testid="grid-empty">{query.imageQueryId ? "No similar pictures found." : color ? `No ${color} items here.` : empty}{!secondary && !query.board && (query.q || query.imageQueryId || color || nearColor) && <button className="ml-3 min-h-11 text-white underline" onClick={() => router.push(appPath("/"))}>Clear search</button>}</p>
         : <MasonryGrid items={items} onNearEnd={related ? undefined : onNearEnd} label={label} trackOrder={!secondary} />}
       {related && hasNextPage && <button className="my-3 min-h-11 rounded-full bg-gray-900 px-4 text-sm text-white" disabled={isFetchingNextPage} onClick={onNearEnd}>More matches</button>}
       {related && <RelatedMatches query={effective} />}
@@ -89,13 +93,14 @@ function GridToolbar({ exact, count, noun, secondary, color, onColor }: { count:
       {!secondary && (
         <div className={cn("flex items-center gap-1", board && "ml-auto flex-wrap justify-end")} role="toolbar" aria-label="Grid settings">
           {board?.controls}
+          {active && <button type="button" aria-label={`Remove colour ${active.label}`} onClick={() => onColor(null)} className="flex min-h-11 items-center gap-2 rounded-full bg-gray-900 px-3 text-sm text-white">{active.label}<X className="size-4" /></button>}
           <div className="relative">
             <button type="button" data-testid="grid-color" aria-label={active ? `Colour filter: ${active.label}` : "Colour filter"} title="Colour filter" aria-haspopup="dialog" aria-expanded={menu === "color"} onClick={() => setMenu((m) => (m === "color" ? null : "color"))} className={cn(icon, (menu === "color" || active) && "text-white")}>
               {active ? <span aria-hidden className="size-5 rounded-full border-[1.5px] border-white/40" style={{ background: active.swatch }} /> : <Palette aria-hidden className="size-6" strokeWidth={1.5} />}
             </button>
             <Popover open={menu === "color"} onClose={close} label="Colour filter" testId="grid-color-menu" className="w-[304px] max-w-[calc(100vw-1.5rem)] -right-11">
               <div className="grid grid-cols-6 gap-0.5 p-1">
-                {COLOR_BUCKETS.map((b) => <button key={b.id} type="button" data-testid={`grid-color-${b.id}`} aria-label={b.label} title={b.label} aria-pressed={color === b.id} onClick={() => { onColor(color === b.id ? null : b.id); close(); }} className={cn("size-11 rounded-full border-[6px] border-transparent bg-clip-padding motion-safe:transition-colors duration-over hover:border-white/20", color === b.id && "ring-2 ring-white ring-offset-2 ring-offset-gray-950")} style={{ backgroundColor: b.swatch }} />)}
+                {COLOR_BUCKETS.map((b) => <button key={b.id} type="button" data-testid={`grid-color-${b.id}`} aria-label={b.label} title={b.label} aria-pressed={color === b.id} onClick={() => { onColor(color === b.id ? null : b.id); close(); }} className={cn("grid size-11 place-items-center rounded-full motion-safe:transition-colors duration-over hover:bg-white/10", color === b.id && "ring-2 ring-white ring-offset-2 ring-offset-gray-950")} ><span aria-hidden className="size-8 rounded-full border border-white/30" style={{ backgroundColor: b.swatch }} /></button>)}
               </div>
               <ExactColour value={exact} apply={hex => { onColor(null, hex); close(); }} />
               {(color || exact) && <button type="button" data-testid="grid-color-clear" onClick={() => { onColor(null); close(); }} className={cn(row, "mt-1")}>Clear colour</button>}

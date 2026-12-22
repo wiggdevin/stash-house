@@ -35,7 +35,7 @@ export default async function SearchPage({ searchParams }: Props) {
       <div className="flex flex-wrap items-center justify-between gap-2 py-3">
       <h1 className="pt-2 pb-1 text-2xl text-gray-500" data-testid="search-heading">
         {q ? <>Showing results for <span className="text-white">{q}</span></> : filters.favorite ? "Your favourites" : "Search the library"}
-      </h1><KeepSearch query={query} /></div>
+      </h1>{initial.total > 0 && <KeepSearch query={query} />}</div>
       <SearchFilters q={q} filters={filters} boards={allBoards(store)} extra={state.extra} />
       <SearchTypeRow query={query} />
       <LibraryGrid key={JSON.stringify(query)} query={query} initial={{ items: initial.items, pageInfo: { nextCursor: initial.nextCursor, total: initial.total } }} noun="results" label={q ? `Results for ${q}` : filters.favorite ? "Favourites" : "Library"} empty={emptyText(state)} />
