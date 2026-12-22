@@ -238,8 +238,10 @@ let queue = [], busy = false;
 /** The throttle said wait: nothing is asked before resetAt (1 s to 65 s from now), then the queue resumes. */
 function waitFor(resetAt) {
   const now = Date.now(), at = Date.parse(resetAt);
-  waitUntil = Math.min(now + 65000, Math.max(now + 1000, Number.isFinite(at) ? at : now + 60000));
-  if (!waitTimer) waitTimer = setTimeout(() => { waitTimer = null; pump(); }, waitUntil - now + 50);
+  waitUntil = Math.max(waitUntil, Math.min(now + 65000, Math.max(now + 1000, Number.isFinite(at) ? at : now + 60000)));
+  // One timer, always for the latest resetAt: a later wait that lands while an earlier timer is pending moves it.
+  if (waitTimer) clearTimeout(waitTimer);
+  waitTimer = setTimeout(() => { waitTimer = null; pump(); }, waitUntil - now + 50);
 }
 function usedUp(t) {
   previews = "used-up";

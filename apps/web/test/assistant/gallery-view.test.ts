@@ -295,6 +295,27 @@ describe.skipIf(!CHROME)("gallery view: preview limits", () => {
     expect(await h.view().evaluate(() => document.getElementById("main")?.textContent ?? "")).not.toMatch(/used up/);
   }, 60_000);
 
+  it("F8: a later wait that runs past an earlier one still resumes the images (the timer follows the latest resetAt)", async () => {
+    let largeSeen: () => void = () => {}, T2 = 0;
+    const large = new Promise<void>((r) => { largeSeen = r; }), calls: { size: string; at: number }[] = [];
+    const wait = (until: number) => ({ content: [{ type: "text", text: "wait" }], structuredContent: { thumbnails: { previews: "wait", images: [], resetAt: new Date(until).toISOString() } } });
+    const h = await open(browser, {
+      [GALLERY_THUMB_TOOL]: async (args) => {
+        const size = String(args.size ?? "small"); calls.push({ size, at: Date.now() });
+        if (size === "large") { largeSeen(); return wait(Date.now() + 1000); } // the earlier, shorter wait lands first
+        if (!T2) { await large; await new Promise((r) => setTimeout(r, 150)); T2 = Date.now() + 2800; return wait(T2); }
+        return Date.now() < T2 ? wait(T2) : thumbs(args);
+      },
+    });
+    await waitFor(async () => (await log(h)).some((m) => m.method === "ui/notifications/initialized"), "initialized");
+    await notify(h, "ui/notifications/tool-result", { content: [], structuredContent: gallery([item("a"), item("b")], { nextCursor: null }) });
+    await waitFor(() => calls.length >= 1, "first thumbnails call");
+    await h.view().locator("ul.grid li .tile").nth(0).click(); // a large preview while the small batch is still out
+    await waitFor(() => T2 > 0, "the later wait");
+    await waitFor(async () => (await h.view().locator("ul.grid img").count()) === 2, "images after the later wait");
+    expect(calls.filter((c) => c.size === "small").slice(1).every((c) => c.at >= T2)).toBe(true);
+  }, 60_000);
+
   it("F8: a daily cap says when previews come back", async () => {
     const at = "2026-12-23T00:00:00.000Z";
     const h = await open(browser, { [GALLERY_THUMB_TOOL]: () => ({ content: [{ type: "text", text: "used up" }], structuredContent: { thumbnails: { previews: "used-up", images: [], resetAt: at } } }) });
