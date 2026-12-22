@@ -2,11 +2,13 @@
 import { createContext, useContext, useState, type ComponentPropsWithRef, type DragEvent, type ReactNode } from "react";
 import { mediaPreviewSet, type MediaPreviewWidth } from "@stash/schema";
 import { useScopedPath } from "@/lib/auth/scoped-tags";
+import { usePageLoaded } from "@/lib/page-loaded";
 
 /**
  * A cover shown small: grid tiles, list rows, strips. The browser picks a server preview (`?w=`, WebP) from `srcSet`
  * by `sizes`; the original stays the `data-original` and the drag-out payload. When a preview fails, the image falls
- * back to the original once; when that fails too, `onFail` runs (the caller shows its placeholder).
+ * back to the original once; when that fails too, `onFail` runs (the caller shows its placeholder). A GIF still that fails
+ * stays hidden until the page has loaded before its animated original is fetched, as the tile's player would.
  *
  * Only for small covers. The item's main picture, zoom, crop, download, export, agents, MCP, extension, search by image
  * and copy keep originals and do not use this; canvas nodes render the same cards inside KeepOriginals.
@@ -49,8 +51,8 @@ const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt
 /**
  * The drag-out payload names the original, never the preview the tile shows. The browser has already filled
  * `text/uri-list` (and, for an image outside a link, `text/plain`) with the image's current source, often a preview;
- * both are replaced, as the item page's own drag handler does. In-app payloads (`application/x-stash-item`, set by the
- * tile's link) are left alone.
+ * both are replaced, as the item page's own drag handler does. Other types are left alone; nothing in the grid sets an
+ * in-app type on a drag (the tray and canvas use pointer events).
  */
 export function dragOriginal(event: DragEvent<HTMLImageElement>, original: string): void {
   const dt = event.dataTransfer;
@@ -66,13 +68,18 @@ export function dragOriginal(event: DragEvent<HTMLImageElement>, original: strin
 
 export function PreviewImg({ src, intrinsicWidth, sizes, fallbackWidth, onFail, still, onDragStart, ref, ...rest }: Props) {
   const scoped = useScopedPath(), tileWidth = useContext(PreviewWidthContext), keep = useContext(OriginalsContext);
-  const [originalFor, setOriginalFor] = useState<string | null>(null);
-  const set = keep || originalFor === src ? null : mediaPreviewSet(src, intrinsicWidth, fallbackWidth, still);
+  const loaded = usePageLoaded();
+  const [failedFor, setFailedFor] = useState<string | null>(null);
+  // A failed still waits for the page load: a GIF is the heaviest original there is, and it is what the still stood for.
+  const waiting = failedFor === src && !!still && !loaded;
+  const set = keep || (failedFor === src && !waiting) ? null : mediaPreviewSet(src, intrinsicWidth, fallbackWidth, still);
   const original = scoped(src);
-  const fail = () => { if (set) setOriginalFor(src); else onFail?.(); };
+  const fail = () => { if (!set) onFail?.(); else if (failedFor !== src) setFailedFor(src); };
   return (
     <img
       {...rest}
+      style={waiting ? { ...rest.style, visibility: "hidden" } : rest.style}
+      data-waiting={waiting || undefined}
       ref={(img) => {
         if (img?.complete && !img.naturalWidth) fail();
         if (typeof ref === "function") return ref(img);

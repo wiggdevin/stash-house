@@ -1,7 +1,8 @@
 "use client";
 import { ScopedAnchor, ScopedImg, ScopedVideo } from "@/lib/auth/scoped-tags";
 import { PreviewImg } from "@/lib/preview-img";
-import { useEffect, useId, useState, useSyncExternalStore, type ReactNode } from "react";
+import { usePageLoaded } from "@/lib/page-loaded";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { CANVAS_SPEC, mediaUrl, type Asset, type CanvasItemNode, type Chapter, type ItemKind, type ItemSummary, type MediaRef, type SizedMedia, type Swatch, type Typeface } from "@stash/schema";
@@ -244,15 +245,16 @@ export function Markdown({ children, testId }: { children: string; testId?: stri
 export const CardShell = ({ summary, children, className }: { summary: ItemSummary; children: ReactNode; className?: string }) =>
   <figure data-testid="item-card" data-kind={summary.kind} data-item-id={summary.id} className={cn("relative overflow-hidden rounded-grid bg-placeholder", className)}>{children}</figure>;
 
-const loadListeners = new Set<() => void>();
-function subscribeLoad(cb: () => void) {
-  if (typeof window === "undefined" || document.readyState === "complete") return () => {};
-  if (!loadListeners.size) window.addEventListener("load", () => { for (const l of [...loadListeners]) l(); loadListeners.clear(); }, { once: true });
-  loadListeners.add(cb);
-  return () => { loadListeners.delete(cb); };
+export { usePageLoaded } from "@/lib/page-loaded";
+
+/**
+ * A tile's video. The cover underneath stays visible until this player has a frame: no second poster download, no empty
+ * flash. Mounted with each video, so a player that comes back into view waits for its own frame again.
+ */
+function TilePlayer({ src, title }: { src: string; title: string }) {
+  const [framed, setFramed] = useState(false);
+  return <ScopedVideo data-testid="card-player" data-framed={framed || undefined} src={src} onLoadedData={() => setFramed(true)} onPlaying={() => setFramed(true)} autoPlay muted loop playsInline preload="metadata" aria-label={`${title} preview`} className={cn("absolute inset-0 h-full w-full object-cover", !framed && "opacity-0")} />;
 }
-/** True once the window load event has fired. Tile players (full GIFs, videos) wait for it so the page's posters load first. */
-export const usePageLoaded = () => useSyncExternalStore(subscribeLoad, () => document.readyState === "complete", () => false);
 
 export function PosterTile({ summary, inView, chip, playable = "video", children }: { summary: ItemSummary; inView: boolean; chip?: string | null; playable?: "video" | "image" | "none"; children?: ReactNode }) {
   const cover = summary.cover;
@@ -260,14 +262,12 @@ export function PosterTile({ summary, inView, chip, playable = "video", children
   const [failedCover, setFailedCover] = useState<string | null>(null);
   const loaded = usePageLoaded();
   const play = loaded && inView && playable !== "none" && summary.playable ? displayUrl(summary.playable) : null;
-  // The cover underneath stays visible until the video has a frame: no second poster download, no empty flash.
-  const [framed, setFramed] = useState<string | null>(null);
   return (
     <div className="relative h-full w-full overflow-hidden" style={{ aspectRatio: ratioOf(cover?.width, cover?.height) }}>
       {coverSrc && coverSrc !== failedCover ? (
         <PreviewImg data-testid="card-poster" src={coverSrc} still={playable === "image" && !!summary.playable} intrinsicWidth={cover?.width} sizes="(max-width: 640px) 50vw, 320px" onFail={() => setFailedCover(coverSrc)} alt={summary.title} loading="lazy" decoding="async" className="absolute inset-0 block h-full w-full animate-image-entrance object-cover" />
       ) : <div className="absolute inset-0 grid place-items-center bg-gray-900 p-4 text-center text-sm text-muted-foreground [overflow-wrap:anywhere]">{summary.title}</div>}
-      {play && playable === "video" && <ScopedVideo data-testid="card-player" data-framed={framed === play || undefined} src={play} onLoadedData={() => setFramed(play)} onPlaying={() => setFramed(play)} autoPlay muted loop playsInline preload="metadata" aria-label={`${summary.title} preview`} className={cn("absolute inset-0 h-full w-full object-cover", framed !== play && "opacity-0")} />}
+      {play && playable === "video" && <TilePlayer key={play} src={play} title={summary.title} />}
       {play && playable === "image" && <ScopedImg key={play} data-testid="card-player" src={play} onError={(e) => { e.currentTarget.hidden = true; }} alt="" aria-hidden className="absolute inset-0 h-full w-full object-cover" />}
       {children}
       {chip && <TileChip label={chip} raised={Boolean(children)} />}
