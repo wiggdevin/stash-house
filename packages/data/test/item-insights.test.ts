@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { CreateItemInputSchema } from "@stash/schema";
 import { CREATE_INPUTS } from "@stash/schema/fixtures";
 import {
@@ -93,7 +93,7 @@ describe("item-insights rows", () => {
 // migration has touched: it must open, write, delete (the trigger then cleans up) and undo as before.
 describe("old-release compatibility", () => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "insights-old-")));
-  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  afterAll(() => { vi.unstubAllEnvs(); rmSync(dir, { recursive: true, force: true }); });
   const git = (...args: string[]) => spawnSync("git", ["-C", repo, ...args], { encoding: "utf8" });
   const added = git("log", "-1", "--format=%H", "--diff-filter=A", "--", "packages/data/src/item-insights.ts").stdout.trim();
   const old = added ? `${added}^` : "HEAD";
@@ -106,6 +106,7 @@ describe("old-release compatibility", () => {
       const tar = spawnSync("sh", ["-c", `git -C "${repo}" archive "${old}" packages/data/src | tar -x -C "${dir}" && mkdir -p "${oldRoot}" && cp -R "${dir}/packages/data/src" "${oldRoot}/src"`]);
       expect(tar.status).toBe(0);
       const path = join(dir, "stash.db");
+      vi.stubEnv("STASH_STORE_MEDIA", join(dir, "store")); // a fresh store lays out its media here, never in the shared one
       // This release: insights and smart boards applied, with a smart board, its picks, a dismissal and a recorded delete.
       const fresh = openIdentityStore(path), now = new Store(ensurePersonalOwner(fresh), fresh.db);
       const pinned = now.putItem(buildUserItem(CreateItemInputSchema.parse({ ...CREATE_INPUTS.link, title: "pinned" })));
