@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -234,12 +235,13 @@ export async function viewItems(
 }
 
 interface ViewedAttachment { attachment: number; width: number; height: number; mimeType: "image/jpeg" | "image/png"; data: string; }
-interface AttachmentViewResult { images: ViewedAttachment[]; skipped: { attachment: number; reason: string }[]; }
+interface AttachmentViewResult { images: ViewedAttachment[]; skipped: { attachment: number; reason: string }[]; delivery: string; }
 
 /**
  * The images the user attached to this run's message, by position (1-based), downscaled like items. Only the run they
- * are bound to can read them, and only with view_items. Positions this returns are marked served on the run: the runner
- * accepts an answer only once every attachment was served and its tool call came back ok. No item is ever read here.
+ * are bound to can read them, and only with view_items. Each call that returns stores one delivery record on the run
+ * under a fresh one-use token, and the token rides back in the result: the runner counts a position only from the
+ * record of the very call whose result came back ok, so a call whose result was lost never counts. No item is read here.
  */
 export async function viewAttachments(
   run: LiveRun, positions: readonly number[],
@@ -252,7 +254,7 @@ export async function viewAttachments(
   if (!held?.handles.length) throw new AgentHttpError(404, "no images are attached to this message");
   if (held.views >= VIEW_MAX_ATTACHMENT_CALLS) throw new AgentHttpError(429, `this run may view its attached images at most ${VIEW_MAX_ATTACHMENT_CALLS} times`);
   held.views++;
-  const out: AttachmentViewResult = { images: [], skipped: [] }, deadline = AbortSignal.timeout(40_000), stop = stopSignal(deadline, run, signal);
+  const out: AttachmentViewResult = { images: [], skipped: [], delivery: "" }, deadline = AbortSignal.timeout(40_000), stop = stopSignal(deadline, run, signal);
   const scope = { workspaceId: run.storeScope.workspaceId, userId: run.storeScope.userId };
   let bytes = 0;
   for (const n of [...new Set(positions)]) {
@@ -279,8 +281,12 @@ export async function viewAttachments(
         : deadline.aborted ? "this view ran out of time. Retry in another call" : e instanceof AgentHttpError ? e.message : "the image could not be read");
     }
   }
-  // Marked only after the whole call, so a call that fails half way marks nothing it did not return.
-  for (const i of out.images) held.served.add(i.attachment);
+  // Recorded only after the whole call, so a call that fails half way records nothing it did not return.
+  out.delivery = `dv_${randomBytes(16).toString("hex")}`;
+  held.deliveries.set(out.delivery, {
+    positions: out.images.map((i) => i.attachment),
+    hashes: out.images.map((i) => createHash("sha256").update(Buffer.from(i.data, "base64")).digest("hex")),
+  });
   return out;
 }
 

@@ -55,6 +55,14 @@ function plan(stdin) {
     case "bare": writeFileSync(saved, JSON.stringify(all)); return { calls: [], bare: true, text: "SECRET_HELD I could not reach the tools." };
     case "hang": return { calls: [view(all.slice(0, 1))], hang: true, text: "SECRET_HELD never sent" };
     case "unopened": return { calls: [view(all)], text: "Saw (but never opened)", unopened: true };
+    // The first view is served in full but its result is lost; the retry gets only what is still there.
+    case "lostretry": return { calls: [view(all, { fail: true }), view(all)], text: "SECRET_HELD retried and answered." };
+    // An answer written before looking, then the views, then nothing more.
+    case "pretext": return { calls: [view(all)], pre: "SECRET_PRE they are probably blue.", text: null };
+    // Antigravity: text after the view result but before the image was opened, then nothing.
+    case "unseen": return { calls: [view(all)], between: "SECRET_PRE not opened yet.", text: null };
+    // A draft before looking and the real answer after.
+    case "both": return { calls: [view(all)], pre: "SECRET_PRE a guess.", text: "Answered after seeing them." };
     default: return { calls: [], text: "unknown mode" };
   }
 }
@@ -69,6 +77,7 @@ if (name === "attach-claude") {
   out({ type: "system", subtype: "init", session_id: SESSION, tools: tools.map((t) => `mcp__stash__${t}`), mcp_servers: [{ name: "stash", status: "connected" }] });
   const p = plan(stdin);
   out({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "PRE_HELD " } } });
+  if (p.pre) out({ type: "assistant", message: { content: [{ type: "text", text: p.pre }] } });
   if (p.bare) {
     out({ type: "assistant", message: { content: [{ type: "tool_use", id: "toolu_bare", name: "view_items", input: { attachments: [1] } }] } });
     out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "toolu_bare", is_error: true, content: "<tool_use_error>Error: No such tool available: view_items</tool_use_error>" }] } });
@@ -81,8 +90,8 @@ if (name === "attach-claude") {
     record({ cli: "claude", call: c.input, images: (r.content ?? []).filter((x) => x.type === "image").length, text: textOf(r.content) });
   }
   if (p.hang) { record({ cli: "claude", hanging: true }); out({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: p.text } } }); await new Promise((r) => setTimeout(r, 30_000)); }
-  out({ type: "assistant", message: { content: [{ type: "text", text: p.text }] } });
-  out({ type: "result", subtype: "success", is_error: false, result: p.text, session_id: SESSION });
+  if (p.text) out({ type: "assistant", message: { content: [{ type: "text", text: p.text }] } });
+  out({ type: "result", subtype: "success", is_error: false, result: p.text ?? p.pre, session_id: SESSION });
   mcp.close();
 } else if (name === "attach-codex") {
   if (args[0] === "debug" && args[1] === "models") out({ models: [{ slug: "gpt-6.3-astra", shell_type: "local" }] });
@@ -99,6 +108,7 @@ if (name === "attach-claude") {
     const mcp = startMcp({ command, args: mcpArgs, env }); await mcp.open();
     out({ type: "thread.started", thread_id: "0199a1b2-c3d4-4e5f-8a9b-0c1d2e3f4a60" });
     const p = plan(stdin);
+    if (p.pre) out({ type: "item.completed", item: { id: "item_pre", type: "agent_message", text: p.pre } });
     for (const [i, c] of p.calls.entries()) {
       const item = { id: `item_${i}`, type: "mcp_tool_call", server: "stash", tool: "view_items", arguments: c.input };
       out({ type: "item.started", item: { ...item, status: "in_progress" } });
@@ -106,7 +116,7 @@ if (name === "attach-claude") {
       out({ type: "item.completed", item: { ...item, status: r.isError || c.fail ? "failed" : "completed", result: { content: r.content } } });
       record({ cli: "codex", call: c.input, images: (r.content ?? []).filter((x) => x.type === "image").length, text: textOf(r.content) });
     }
-    out({ type: "item.completed", item: { id: "item_msg", type: "agent_message", text: p.text } });
+    if (p.text) out({ type: "item.completed", item: { id: "item_msg", type: "agent_message", text: p.text } });
     out({ type: "turn.completed", usage: {} });
     mcp.close();
   } else process.exit(2);
@@ -119,11 +129,18 @@ if (name === "attach-claude") {
   out({ event: "init", conversation_id: conv, init: { model, tools: [...tools.map((t) => `mcp_stash_${t}`), "read_file"] } });
   const p = plan(stdin);
   let step = 1;
+  const say = (text) => {
+    const t = step++;
+    out({ event: "step_update", step_update: { step_index: t, step_type: "agent_response", state: "ACTIVE", text_delta: text } });
+    out({ event: "step_update", step_update: { step_index: t, step_type: "agent_response", state: "DONE" } });
+  };
+  if (p.pre) say(p.pre);
   for (const c of p.calls) {
     const idx = step++, r = c.fake ? { content: [{ type: "text", text: '{"shown":[{"attachment":1}]}' }] } : await mcp.call("view_items", c.input);
     const failed = r.isError || c.fail;
     out({ event: "step_update", step_update: { step_index: idx, step_type: "tool", state: failed ? "ERROR" : "DONE", tool_name: "mcp_stash_view_items", tool_info: { parameters: c.input, output: textOf(r.content), ...(failed ? { error: { message: textOf(r.content) || "failed" } } : {}) } } });
     record({ cli: "agy", call: c.input, images: (r.content ?? []).filter((x) => x.type === "image").length, text: textOf(r.content) });
+    if (p.between) say(p.between);
     if (p.unopened) continue;
     for (const [k, img] of (r.content ?? []).filter((x) => x.type === "image").entries()) {
       const dir = join(brain, ".system_generated", "steps", String(idx)); mkdirSync(dir, { recursive: true });
@@ -133,9 +150,7 @@ if (name === "attach-claude") {
       out({ event: "step_update", step_update: { step_index: step++, step_type: "tool", state: "DONE", tool_name: "read_file", tool_info: { parameters: { Path: file } } } });
     }
   }
-  const t = step++;
-  out({ event: "step_update", step_update: { step_index: t, step_type: "agent_response", state: "ACTIVE", text_delta: p.text } });
-  out({ event: "step_update", step_update: { step_index: t, step_type: "agent_response", state: "DONE" } });
-  out({ event: "result", result: { status: "SUCCESS", response: p.text, conversation_id: conv } });
+  if (p.text) say(p.text);
+  out({ event: "result", result: { status: "SUCCESS", response: p.text ?? p.pre ?? p.between, conversation_id: conv } });
   mcp.close();
 } else process.exit(3);
