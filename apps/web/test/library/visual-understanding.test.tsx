@@ -526,9 +526,11 @@ it("explains a re-created item in board history", async () => {
   const { result } = renderHook(useBoardRecovery, { wrapper: ({ children }) => wrap(children) });
   localStorage.setItem(result.current.key, JSON.stringify([{ id: "bd_" + "c".repeat(32), title: "Drafts" }]));
   fetcher.mockResolvedValueOnce(Response.json({ code: "conflict", conflicts: [{ code: "dependency_missing", message: "item x of save s was deleted and made again after this change" }] }, { status: 409 }));
-  render(wrap(<BoardHistory />));
+  const { Toaster } = await import("@/library/Toast");
+  render(wrap(<><BoardHistory /><Toaster /></>));
   fireEvent.click(button("Deleted boards")); fireEvent.click(button("Undo"));
   await screen.findByText(/item was re-created/);
+  expect(screen.queryByTestId("toast")).toBeNull();
   fireEvent.click(button("Dismiss Drafts"));
 });
 it("honours the writable flag and smart kind independently", async () => {

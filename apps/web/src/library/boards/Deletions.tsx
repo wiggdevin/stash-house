@@ -56,13 +56,14 @@ export function useBoardRecovery() {
   const key = JSON.stringify(["stash:board-recovery", appPath("/"), openActorKey ?? authorityKey]);
   const router = useRouter(), invalidate = useInvalidateLibrary();
   const dismiss = (id: string) => write(key, entries => entries.filter(r => r.id !== id));
-  const restore = async ({ id, title }: Receipt) => {
+  const restore = async ({ id, title }: Receipt, inHistory = false) => {
     try {
       await api.undoBoardDeletion(id);
       invalidate(); router.refresh(); showToast({ message: "Restored " + title });
     } catch (e) {
-      showToast({ message: problem(e), tone: "error" });
-      if (!(e instanceof ApiError && [404,410].includes(e.status))) {
+      const gone = e instanceof ApiError && [404, 410].includes(e.status);
+      if (gone || !inHistory) showToast({ message: problem(e), tone: "error" });
+      if (!gone) {
         write(key, entries => entries.map(r => r.id === id ? { ...r, reason: problem(e) } : r));
         return;
       }
@@ -80,7 +81,7 @@ export function BoardHistory({ activity = true }: { activity?: boolean }) {
   const { key, restore, dismiss } = useBoardRecovery();
   const { authorityKey } = useAgentCapabilities();
   const [rows, set] = useState<Receipt[]>([]), [open, toggle] = useState(false);
-  const undo = useMutation({ mutationFn: restore });
+  const undo = useMutation({ mutationFn: (entry: Receipt) => restore(entry, true) });
   useEffect(() => {
     const refresh = () => set(read(key));
     refresh();
@@ -97,8 +98,10 @@ export function BoardHistory({ activity = true }: { activity?: boolean }) {
     {!!rows.length && <button className={pill} onClick={() => toggle(true)}><Undo2 className="size-4" />Deleted boards</button>}
     {open && <Panel title="Deleted boards" close={() => toggle(false)}>
       {!rows.length && <p>No deleted boards left.</p>}
-      {rows.map(r => <div key={r.id} className="flex items-center justify-between gap-2"><div className="min-w-0 flex-1 break-words">{r.title}
-        {r.reason && <p role="status" className="text-xs text-muted-foreground">{r.reason} Dismissing removes this entry from the list.</p>}</div>
+      {rows.map(r => <div key={r.id} className="flex flex-wrap items-center justify-end gap-2">
+        <div className={r.reason ? "w-full break-words" : "min-w-0 flex-1 break-words"}>{r.title}
+          {r.reason && <p role="status" className="mt-1 text-sm">{r.reason} Dismissing removes this entry from the list.</p>}
+        </div>
         {r.reason && <button aria-label={`Dismiss ${r.title}`} className={pill} onClick={() => dismiss(r.id)}>Dismiss</button>}
         <button className={pill} disabled={undo.isPending} onClick={() => undo.mutate(r)}>Undo</button></div>)}
     </Panel>}

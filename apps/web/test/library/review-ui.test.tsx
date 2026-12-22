@@ -27,7 +27,8 @@ beforeAll(() => {
   window.matchMedia ??= ((q: string) => ({ matches: false, media: q, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
   window.scrollTo = vi.fn() as typeof window.scrollTo;
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = new URL(String(input), "http://127.0.0.1"), req = new Request(url, init);
+    // jsdom's AbortSignal belongs to a different realm than Node's Request.
+    const url = new URL(String(input), "http://127.0.0.1"), req = new Request(url, { ...init, signal: undefined });
     if (url.pathname === "/api/boards/deletions") {
       if (failDelete && !JSON.parse(String(init?.body)).preview) return Response.json({ error: "board is busy" }, { status: 409 });
       return deletions.POST(req);
