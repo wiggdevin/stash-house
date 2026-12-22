@@ -6,11 +6,12 @@ import { evaluate, footSlideM, jointWorldPositions, profileOf, timelineOf } from
 import { expectedReadback, planExport, readbackQuery, verifyReadback } from "../src/export/index.ts";
 import { inspectGlb } from "../src/glb/index.ts";
 import { qaxis, sub } from "../src/math.ts";
+import { checkProfile } from "../src/assets.ts";
 import type { AssetProfile, Quat, Snapshot, Vec3 } from "../src/types.ts";
 import { build, refusal } from "./fixtures/build.ts";
 import { ANIMAL_BOXES, ANIMAL_JOINTS, box, load, makeAnimalGlb, makeMachineGlb, makeSkeletonGlb, stageOf, SWING, type SkClip, type SkJoint } from "./fixtures/animal.ts";
 import { castScene, clipFigure } from "./fixtures/clip.ts";
-import { editGlbJson, type Json } from "./fixtures/glb-writer.ts";
+import { editGlbJson, invTranslateScale, withInverseBind, type Json } from "./fixtures/glb-writer.ts";
 
 const I: Quat = [0, 0, 0, 1];
 const rad = (d: number) => (d * Math.PI) / 180;
@@ -235,6 +236,75 @@ describe("review round 2: intake", () => {
     const p = inspect(makeAnimalGlb([swell, flat])).profile;
     expect(p.clipIds).toEqual(["flat"]);
     expect(reasonsOf(p)).toEqual({ swell: "it changes the size of a joint, which the stage cannot play yet" });
+  });
+});
+
+describe("review round 3: a bind matrix and a joint size, as read and as stored", () => {
+  const diag = (x: number) => [x, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+  const scaled = (bytes: Uint8Array, name: string, s: number) => editGlbJson(bytes, (j) => {
+    for (const n of j.nodes as Json[]) if (n.name === name) n.scale = [s, s, s];
+  });
+
+  it("1. keeps a calibrated figure ready, with both clips and an export plan, when a bind value is tiny but the matrix inverts as read", () => {
+    const fig = clipFigure();
+    const bytes = withInverseBind(fig.bytes, 9, diag(3e-10));
+    const r = inspect(bytes);
+    expect(r.profile.rig.status).toBe("ready");
+    expect(r.profile.clipIds).toEqual(fig.profile.clipIds);
+    expect(r.profile.clipIds).toEqual(["raise", "sway"]);
+    expect(checkProfile(r.profile.digest, r.profile).ok).toBe(true);
+    const st = stageOf({ f: { model: { bytes, profile: r.profile, motion: r.motion }, clip: "raise" } });
+    expect(planExport(st.input, st.bytes).ok).toBe(true);
+  });
+
+  it("2. refuses a bind matrix that is singular as read, even when rounding would hide it", () => {
+    // Upper-left block [[0.1, 1], [0.2, 2]] in float32: the second row is exactly twice the first.
+    const m = [0.1, 0.2, 0, 0, 1, 2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+    const p = inspect(withInverseBind(makeMachineGlb([SWING]), 5, m)).profile;
+    expect(p.rig.status).toBe("detected");
+    expect(p.rig.status === "detected" && p.rig.reasons[0]).toBe('joint "flag" has a broken bind matrix');
+    expect(skel(p)).toBeUndefined();
+    expect(p.clipIds).toEqual([]);
+    expect(reasonsOf(p)).toEqual({ swing: 'the skeleton cannot be posed: joint "flag" has a broken bind matrix' });
+  });
+
+  it("3. does not keep a skeleton the snapshot would refuse: a joint scale that rounds to zero, with its reason on every clip", () => {
+    const s = 3e-10;
+    const bytes = withInverseBind(scaled(makeMachineGlb([SWING]), "flag", s), 5, invTranslateScale([0.4, 0.5, 0], s));
+    const r = inspectGlb(bytes);
+    if (!r.ok) throw new Error(r.errors.join("; "));
+    const p = r.profile;
+    expect(skel(p)).toBeUndefined();
+    expect(p.clipIds).toEqual([]);
+    expect(reasonsOf(p)).toEqual({ swing: 'the skeleton cannot be posed: joint "flag" is too small to store: its scale rounds to zero' });
+    expect(checkProfile(p.digest, p).ok).toBe(true);
+  });
+
+  it("3. does not keep a skeleton whose bind matrix stops inverting once stored, and says so on every clip", () => {
+    const p = inspect(withInverseBind(makeMachineGlb([SWING]), 5, diag(4e-10))).profile;
+    expect(skel(p)).toBeUndefined();
+    expect(p.clipIds).toEqual([]);
+    expect(reasonsOf(p)).toEqual({ swing: 'the skeleton cannot be posed: joint "flag" has a bind matrix that no longer inverts once stored' });
+    expect(checkProfile(p.digest, p).ok).toBe(true);
+  });
+
+  it("4. refuses cubic scale tangents that grow a tiny joint by 45% between keys that hold its rest size", () => {
+    const r = 1e-9;
+    const grow: SkClip = { name: "grow", channels: [
+      { node: "tail", path: "rotation", times: [0, 2], values: [...I, ...swing(20)] },
+      { node: "tail", path: "scale", interpolation: "CUBICSPLINE", times: [0, 2], values: [0, 0, 0, r, r, r, 9e-10, 9e-10, 9e-10, -9e-10, -9e-10, -9e-10, r, r, r, 0, 0, 0] },
+    ] };
+    const p = inspect(scaled(makeAnimalGlb([grow]), "tail", r)).profile;
+    expect(p.clipIds).toEqual([]);
+    expect(reasonsOf(p)).toEqual({ grow: "it changes the size of a joint, which the stage cannot play yet" });
+  });
+
+  it("4. keeps cubic scale tangents of float noise that leave the size within 1e-4 of rest", () => {
+    const noise: SkClip = { name: "noise", channels: [
+      { node: "tail", path: "rotation", times: [0, 1], values: [...I, ...swing(20)] },
+      { node: "tail", path: "scale", interpolation: "CUBICSPLINE", times: [0, 1], values: [0, 0, 0, 1, 1, 1, 2e-5, 2e-5, 2e-5, -2e-5, -2e-5, -2e-5, 1, 1, 1, 0, 0, 0] },
+    ] };
+    expect(inspect(makeAnimalGlb([noise])).profile.clipIds).toEqual(["noise"]);
   });
 });
 

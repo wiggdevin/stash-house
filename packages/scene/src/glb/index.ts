@@ -874,21 +874,31 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
    * and rest value, and the numbers compared share the file's reading limit, so shared outputs cannot multiply the work.
    */
   /**
-   * Does a scale channel keep the joint's rest size, within 1e-4 of it (exporters write float noise on every bone)? A
-   * cubic channel must also be flat: its tangents could grow the joint between keys that hold the rest size. Read once
-   * per output and rest size, however many joints share it.
+   * Does a scale channel keep the joint's rest size, within 1e-4 of it (exporters write float noise on every bone),
+   * everywhere it plays, not only at its keys? Between two cubic keys the curve leaves the line joining them by at most
+   * 4/27 of the key interval times the two tangents' sizes, so that is added to the keys' own distance from rest; any
+   * growth larger than the tolerance is refused, however small the joint. Read once per output, key times and rest size,
+   * however many joints share them.
    */
   const sizeKept = new Map<string, boolean>();
   const keepsSize = (c: ChannelDef): boolean => {
-    const { vals, n, stride, at, flat } = keysOf(c);
-    if (!flat) return false;
+    const { vals, n, stride, at } = keysOf(c);
+    const cubic = c.sampler.interp === "CUBICSPLINE";
     const s = mdecompose(local[c.node]!).s;
-    const id = `${c.sampler.output} ${stride} ${s.join(" ")}`, known = sizeKept.get(id);
+    const id = `${c.sampler.output} ${cubic ? c.sampler.input : ""} ${stride} ${s.join(" ")}`, known = sizeKept.get(id);
     if (known !== undefined) return known;
+    const times = cubic ? readOnce(c.sampler.input) : null;
+    const off = (k: number, i: number) => Math.abs(vals[k * stride + at + i]! - s[i]!);
     let kept = true;
     for (let k = 0; k < n && kept; k++) {
-      const o = k * stride + at;
-      for (let i = 0; i < 3; i++) if (!(Math.abs(vals[o + i]! - s[i]!) <= 1e-4 * Math.abs(s[i]!))) { kept = false; break; }
+      for (let i = 0; i < 3 && kept; i++) {
+        const tol = 1e-4 * Math.abs(s[i]!);
+        if (!(off(k, i) <= tol)) kept = false;
+        else if (times && k + 1 < n) {
+          const dt = times[k + 1]! - times[k]!, out = Math.abs(vals[k * stride + 6 + i]!), into = Math.abs(vals[(k + 1) * stride + i]!);
+          if (!(Math.max(off(k, i), off(k + 1, i)) + (4 / 27) * Math.abs(dt) * (out + into) <= tol)) kept = false;
+        }
+      }
     }
     sizeKept.set(id, kept);
     return kept;

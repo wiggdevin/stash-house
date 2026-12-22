@@ -240,9 +240,11 @@ export type DetectOptions = {
 export function detectRig(input: SkeletonInput, opts: DetectOptions): RigStatus {
   const n = input.joints.length;
   if (n === 0) return { status: "none" };
-  // Until the joints themselves are understood there is no skeleton to keep; after that every refusal keeps it.
+  // Until the joints themselves are understood there is no skeleton to keep; after that every refusal keeps it, unless
+  // its stored form would not hold (`unstored`), whose reasons then come first.
   let skeleton: Skeleton | undefined;
-  const refuse = (reasons: string[]): RigStatus => ({ status: "detected", reasons, jointCount: n, ...(skeleton ? { skeleton } : {}) });
+  let unstored: string[] = [];
+  const refuse = (reasons: string[]): RigStatus => ({ status: "detected", reasons: [...unstored, ...reasons].slice(0, 6), jointCount: n, ...(skeleton ? { skeleton } : {}) });
   if (n > MAX_JOINTS) return refuse([`${n} joints is more than the ${MAX_JOINTS} this stage can pose`]);
   const parents = input.joints.map((j) => j.parent);
   const order = topoOrder(parents);
@@ -252,17 +254,23 @@ export function detectRig(input: SkeletonInput, opts: DetectOptions): RigStatus 
     const [sx, sy, sz] = j.scale;
     if (sx <= 0 || sy <= 0 || sz <= 0) reasons.push(`joint "${j.name}" is mirrored with a negative scale`);
     else if (Math.abs(sx - sy) > 1e-4 * sx || Math.abs(sx - sz) > 1e-4 * sx) reasons.push(`joint "${j.name}" is stretched unevenly`);
-    if (j.inverseBind.length !== 16 || !j.inverseBind.every(Number.isFinite) || !minvert(j.inverseBind.map(normNumber))) reasons.push(`joint "${j.name}" has a broken bind matrix`);
+    if (j.inverseBind.length !== 16 || !j.inverseBind.every(Number.isFinite) || !minvert(j.inverseBind)) reasons.push(`joint "${j.name}" has a broken bind matrix`);
     return { name: j.name, parent: j.parent, restLocal: { positionM: j.translation, rotation: j.rotation }, scale: Math.abs(sx), inverseBind: j.inverseBind };
   });
   if (reasons.length) return refuse(reasons.slice(0, 6));
+  // What the snapshot stores is these numbers on the 1e-9 grid, and it checks them again. A joint whose size rounds to
+  // zero is refused by every stored profile, so no rig is understood. A bind matrix that stops inverting once rounded
+  // matters only to a skeleton kept for clips (a calibrated figure is judged on the matrix as read, as before).
+  const zeroSized = joints.flatMap((j) => (normNumber(j.scale) > 0 ? [] : [`joint "${j.name}" is too small to store: its scale rounds to zero`]));
+  if (zeroSized.length) return refuse(zeroSized.slice(0, 6));
+  unstored = joints.flatMap((j) => (minvert(j.inverseBind.map(normNumber)) ? [] : [`joint "${j.name}" has a bind matrix that no longer inverts once stored`])).slice(0, 6);
   const g = globals(joints, undefined, order);
   const m2m = opts.modelToMember;
   const mem = g.map((x) => poseApply(m2m, x.pos)); // member axes, model units
   const H = opts.nativeHeight;
   if (!(H > 0)) return refuse(["the model has no height"]);
   // Clips are matched to joints by name: a skeleton with two joints of one name cannot play them.
-  if (new Set(joints.map((j) => j.name)).size === n) {
+  if (new Set(joints.map((j) => j.name)).size === n && !unstored.length) {
     const unweighted = input.weighted ? joints.flatMap((_, i) => (input.weighted![i] === false ? [i] : [])) : [];
     skeleton = { joints, anchor: skeletonAnchor(joints, unweighted), ...(unweighted.length ? { unweighted } : {}) };
   }

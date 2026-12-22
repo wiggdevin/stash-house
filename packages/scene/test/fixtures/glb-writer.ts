@@ -425,6 +425,19 @@ export function editGlbJson(bytes: Uint8Array, edit: (json: Json) => void): Uint
   return out;
 }
 
+/** The inverse of a translation then a uniform scale `s`, written out (too small a scale for a general inverse). */
+export const invTranslateScale = (t: readonly number[], s: number): number[] => [1 / s, 0, 0, 0, 0, 1 / s, 0, 0, 0, 0, 1 / s, 0, -t[0]! / s, -t[1]! / s, -t[2]! / s, 1];
+
+/** The same GLB with joint `k`'s inverse bind matrix (column-major, as glTF stores it) replaced in the binary chunk. */
+export function withInverseBind(bytes: Uint8Array, k: number, m: readonly number[]): Uint8Array {
+  const out = bytes.slice(), dv = new DataView(out.buffer), jl = dv.getUint32(12, true);
+  const json = JSON.parse(new TextDecoder().decode(out.subarray(20, 20 + jl))) as { skins: { inverseBindMatrices: number }[]; accessors: { bufferView: number; byteOffset?: number }[]; bufferViews: { byteOffset?: number }[] };
+  const acc = json.accessors[json.skins[0]!.inverseBindMatrices]!, view = json.bufferViews[acc.bufferView]!;
+  const at = 20 + jl + 8 + (view.byteOffset ?? 0) + (acc.byteOffset ?? 0) + 64 * k;
+  m.forEach((x, i) => dv.setFloat32(at + 4 * i, x, true));
+  return out;
+}
+
 /**
  * A figure with a hidden part on its chest: a node that is not a joint, scaled to `scale`, between the chest and the
  * part's joint, written as a matrix or as a scale.
