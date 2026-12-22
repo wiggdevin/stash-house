@@ -293,7 +293,7 @@ describe("versioned URLs, the remote origin and the server-wide cap", () => {
     expect((await bytes(remote)).equals(await bytes(here))).toBe(true);
     expect(previews.previewStats().conversions).toBe(1);
     lookups.mockClear();
-    for (const h of [{ host: "foreign.example" }, { host, "sec-fetch-site": "cross-site" }, { host, "sec-fetch-site": "same-site" }]) {
+    for (const h of [{ host: "foreign.example" }, { host, "sec-fetch-site": "cross-site" }, { host, "sec-fetch-site": "same-site" }] as Record<string, string>[]) {
       expect((await local("p/photo.png", "?w=640", h)).status, JSON.stringify(h)).toBe(403);
     }
     expect(lookups).not.toHaveBeenCalled();
