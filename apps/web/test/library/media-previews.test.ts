@@ -12,6 +12,7 @@ import * as libraryMedia from "@/app/media/library/[...path]/route";
 import * as storeMedia from "@/app/media/store/[...path]/route";
 import * as previews from "@/library/server/media-preview";
 import { libraryMediaVersion, storePinned } from "@/library/server/media-version";
+import { proxy } from "@/proxy";
 import { googleReq, setupGoogleWorkspace } from "../auth/harness";
 
 vi.mock("@/library/server/media-preview", async (original) => {
@@ -306,6 +307,13 @@ describe("versioned URLs, the remote origin and the server-wide cap", () => {
       expect((await local("p/photo.png", "?w=640", h)).status, JSON.stringify(h)).toBe(403);
     }
     expect(lookups).not.toHaveBeenCalled();
+  });
+
+  it("a /w/<workspace> media URL keeps ?w= and v= through the proxy's rewrite", async () => {
+    const r = googleReq("/w/personal/media/library/p/a.png?w=320&v=abc123", owner, "GET", undefined, "");
+    r.headers.set("sec-fetch-site", "same-origin");
+    const res = await proxy(r), target = new URL(res.headers.get("x-middleware-rewrite")!);
+    expect([target.pathname, target.search]).toEqual(["/media/library/p/a.png", "?w=320&v=abc123"]);
   });
 
   it("the conversion limit is for the whole server: many callers in two workspaces stay at four at once", async () => {
