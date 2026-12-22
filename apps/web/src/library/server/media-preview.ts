@@ -42,7 +42,8 @@ export const PREVIEW_ROOT_MARKER = ".stash-media-previews";
 const MARKER_TEXT = "stash media previews: created by apps/web/src/library/server/media-preview.ts; derived, safe to delete\n";
 const OWN_FILE = /^[0-9a-f]{64}\.(?:webp|skip)$/, OWN_TEMP = /^\.[0-9a-f]{64}\.\d{1,10}\.[0-9a-f]{12}\.tmp$/;
 const TEMP_MAX_AGE_MS = 10 * 60_000;
-const PREVIEWABLE_MIMES = new Set(["image/jpeg", "image/png", "image/webp", "image/avif"]);
+/** A GIF preview is a still of its first frame, for a tile that starts the GIF itself after the page loads. */
+const PREVIEWABLE_MIMES = new Set(["image/jpeg", "image/png", "image/webp", "image/avif", "image/gif"]);
 
 sharp.cache(false);
 
@@ -108,9 +109,13 @@ export function previewKey(src: PreviewSource, width: MediaPreviewWidth): string
   return createHash("sha256").update(JSON.stringify([PREVIEW_FORMAT_VERSION, src.root, src.workspaceId, src.path, src.size, Math.trunc(src.mtimeMs), src.ino, width])).digest("hex");
 }
 
-/** The picture format from its first bytes: only stills of these four are converted; anything else is "other". */
-export function sniffStill(b: Uint8Array): "jpeg" | "png" | "webp" | "avif" | "animated" | "other" {
+/**
+ * The picture format from its first bytes: stills of JPEG, PNG, WebP and AVIF, and GIFs (whose first frame is the
+ * preview), are converted; animated WebP, APNG and AVIF sequences, and anything else, are not.
+ */
+export function sniffStill(b: Uint8Array): "jpeg" | "png" | "webp" | "avif" | "gif" | "animated" | "other" {
   const ascii = (from: number, to: number) => String.fromCharCode(...b.subarray(from, to));
+  if (b.length >= 6 && (ascii(0, 6) === "GIF87a" || ascii(0, 6) === "GIF89a")) return "gif";
   if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return "jpeg";
   if (b.length >= 8 && b[0] === 0x89 && ascii(1, 8) === "PNG\r\n\x1a\n") {
     // APNG: an acTL chunk before the first IDAT.
@@ -159,7 +164,7 @@ async function convert(src: PreviewSource, width: MediaPreviewWidth, home: strin
     const opts = { limitInputPixels: PREVIEW_MAX_INPUT_PIXELS, failOn: "error" as const, animated: false, sequentialRead: true };
     const meta = await sharp(input, opts).metadata().catch((e: unknown) => { throw new Deterministic(e instanceof Error ? e.message : "unreadable"); });
     if (meta.format !== format && !(format === "avif" && meta.format === "heif")) throw new Deterministic("format mismatch");
-    if ((meta.pages ?? 1) > 1) throw new Deterministic("animated");
+    if ((meta.pages ?? 1) > 1 && format !== "gif") throw new Deterministic("animated");
     webp = await sharp(input, opts).timeout({ seconds: PREVIEW_CONVERT_SECONDS }).autoOrient()
       .resize({ width, withoutEnlargement: true })
       .webp({ quality: 80, alphaQuality: 90, effort: 4, smartSubsample: true })

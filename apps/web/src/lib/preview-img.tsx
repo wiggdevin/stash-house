@@ -32,6 +32,8 @@ type Props = Omit<ComponentPropsWithRef<"img">, "src" | "srcSet" | "sizes" | "on
   fallbackWidth?: MediaPreviewWidth;
   /** Both the preview and the original failed. */
   onFail?: () => void;
+  /** A GIF gets a still of its first frame: only for a tile that starts the GIF itself once the page has loaded. */
+  still?: boolean;
 };
 
 const fileName = (url: string): string => {
@@ -55,10 +57,10 @@ export function dragOriginal(event: DragEvent<HTMLImageElement>, original: strin
   dt.setData("text/html", link ? `<a href="${escapeHtml(link)}">${img}</a>` : img);
 }
 
-export function PreviewImg({ src, intrinsicWidth, sizes, fallbackWidth, onFail, onDragStart, ref, ...rest }: Props) {
+export function PreviewImg({ src, intrinsicWidth, sizes, fallbackWidth, onFail, still, onDragStart, ref, ...rest }: Props) {
   const scoped = useScopedPath(), tileWidth = useContext(PreviewWidthContext), version = useContext(MediaVersionContext);
   const [originalFor, setOriginalFor] = useState<string | null>(null);
-  const set = originalFor === src ? null : mediaPreviewSet(src, intrinsicWidth, fallbackWidth, version);
+  const set = originalFor === src ? null : mediaPreviewSet(src, intrinsicWidth, fallbackWidth, version, still);
   const original = scoped(src);
   const fail = () => { if (set) setOriginalFor(src); else onFail?.(); };
   return (

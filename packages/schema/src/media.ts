@@ -26,11 +26,14 @@ export type MediaPreviewWidth = (typeof MEDIA_PREVIEW_WIDTHS)[number];
 export const isMediaPreviewWidth = (n: number): n is MediaPreviewWidth => (MEDIA_PREVIEW_WIDTHS as readonly number[]).includes(n);
 
 /** Extensions the server may turn into a preview. GIF, SVG, video and anything else always come as the original. */
-const PREVIEWABLE = /\.(?:jpe?g|png|webp|avif)$/i;
+const PREVIEWABLE = /\.(?:jpe?g|png|webp|avif)$/i, GIF = /\.gif$/i;
 const LOCAL_MEDIA = /^(?:\/w\/[A-Za-z0-9_-]{1,128})?\/media\/(?:library|store)\/[^?#]+$/;
 
-/** True for an app media URL (`/media/...`, optionally under `/w/<workspace>`) whose file type can have a preview. */
-export const previewableMediaUrl = (url: string): boolean => LOCAL_MEDIA.test(url) && PREVIEWABLE.test(url);
+/**
+ * True for an app media URL (`/media/...`, optionally under `/w/<workspace>`) whose file type can have a preview. With
+ * `still`, a GIF can too: its preview is a still of the first frame (for a tile that plays the GIF itself later).
+ */
+export const previewableMediaUrl = (url: string, still = false): boolean => LOCAL_MEDIA.test(url) && (PREVIEWABLE.test(url) || (still && GIF.test(url)));
 
 const LIBRARY_MEDIA = /^(?:\/w\/[A-Za-z0-9_-]{1,128})?\/media\/library\//;
 const VERSION = /^[A-Za-z0-9_-]{1,64}$/;
@@ -48,8 +51,8 @@ export const mediaPreviewUrl = (url: string, width: MediaPreviewWidth, version?:
  * `fallback` is the `src` for browsers that ignore `srcset`. `version` is the library's token (library URLs only).
  * Returns null when the URL cannot have a preview.
  */
-export function mediaPreviewSet(url: string, intrinsicWidth?: number | null, fallback: MediaPreviewWidth = 640, version?: string | null): { src: string; srcSet: string } | null {
-  if (!previewableMediaUrl(url)) return null;
+export function mediaPreviewSet(url: string, intrinsicWidth?: number | null, fallback: MediaPreviewWidth = 640, version?: string | null, still = false): { src: string; srcSet: string } | null {
+  if (!previewableMediaUrl(url, still)) return null;
   const known = typeof intrinsicWidth === "number" && Number.isFinite(intrinsicWidth) && intrinsicWidth > 0 ? Math.round(intrinsicWidth) : null;
   if (known !== null && known <= MEDIA_PREVIEW_WIDTHS[0]) return null;
   const set: string[] = [];

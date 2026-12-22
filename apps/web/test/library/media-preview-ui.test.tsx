@@ -63,6 +63,12 @@ describe("grid tiles", () => {
     expect([...data.values()].join(" ")).not.toMatch(/[?&][wv]=/);
   });
 
+  it("a GIF tile that plays its own GIF shows a still of the first frame until the player starts", () => {
+    const gif = makeSummary("g3", { kind: "gif", cover: { media: { root: "library", path: "p/loop.gif" }, width: 800, height: 600 }, playable: { root: "library", path: "p/loop.gif" } });
+    render(<GifCard summary={gif} size="medium" inView={false} />);
+    expect([poster().getAttribute("src"), poster().dataset.original]).toEqual(["/media/library/p/loop.gif?w=640", "/media/library/p/loop.gif"]);
+  });
+
   it("start GIF and video players only after the page's load event, so the posters load first", () => {
     const gif = makeSummary("g2", { kind: "gif", cover: { media: { root: "library", path: "p/anim-poster.png" }, width: 800, height: 600 }, playable: { root: "library", path: "p/anim.gif" } });
     const state = vi.spyOn(document, "readyState", "get").mockReturnValue("loading");

@@ -129,9 +129,18 @@ describe("conversion", () => {
     expect([meta.width, meta.height, meta.orientation, meta.exif, meta.icc]).toEqual([320, 800, undefined, undefined, undefined]);
   });
 
-  it("serves the original for GIF, animated WebP, APNG, SVG, text posing as PNG, small, corrupt and oversized files", async () => {
+  it("a GIF's preview is a still of its first frame", async () => {
+    const gif = await animatedGif();
+    putLibrary("p/anim.gif", gif);
+    const res = await lib("p/anim.gif", { w: "320" }), meta = await sharp(await bytes(res)).metadata();
+    expect([res.status, res.headers.get("content-type"), meta.format, meta.pages ?? 1, meta.width]).toEqual([200, "image/webp", "webp", 1, 320]);
+    const original = await lib("p/anim.gif");
+    expect([original.headers.get("content-type"), (await bytes(original)).equals(gif)]).toEqual(["image/gif", true]);
+  });
+
+  it("serves the original for animated WebP, APNG, SVG, text posing as PNG, small, corrupt and oversized files", async () => {
     const cases: [string, Buffer][] = [
-      ["p/anim.gif", await animatedGif()], ["p/anim.webp", await animatedWebp()], ["p/anim.png", await apng()],
+      ["p/anim.webp", await animatedWebp()], ["p/anim.png", await apng()],
       ["p/fake.png", Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg">${"<!-- pad -->".repeat(6000)}</svg>`)],
       ["p/small.png", await sharp({ create: { width: 64, height: 64, channels: 3, background: "#123456" } }).png().toBuffer()],
       ["p/corrupt.jpg", Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(80_000, 7)])],
@@ -312,6 +321,8 @@ describe("versioned URLs, the remote origin and the server-wide cap", () => {
 describe("URL helpers", () => {
   it("build a preview set only for local pictures that can have one", () => {
     expect(mediaPreviewUrl("/media/library/a/b.png", 320)).toBe("/media/library/a/b.png?w=320");
+    expect(mediaPreviewUrl("/media/library/a.gif", 320)).toBe("/media/library/a.gif");
+    expect(mediaPreviewSet("/media/library/a.gif", 480, 320, null, true)?.src).toBe("/media/library/a.gif?w=320");
     for (const u of ["/media/library/a.gif", "/media/library/a.svg", "/media/store/a.mp4", "https://x.test/a.png", "/api/x.png", "/media/library/a.png?x=1"]) {
       expect(mediaPreviewUrl(u, 320)).toBe(u); expect(mediaPreviewSet(u)).toBeNull();
     }
