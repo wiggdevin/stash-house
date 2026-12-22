@@ -180,7 +180,7 @@ Code is the source (`packages/scene/src`); this note holds the rules that code m
   --offline-mode`, in a private (0700) job folder removed afterwards. Scene text and file names reach the tool only
   inside `data.json`, never on the command line or in the script. Blender's user folders (`BLENDER_USER_*`) point at
   an empty read-only folder inside the job, and Python runs with `PYTHONSAFEPATH=1`; cleanup still removes it all.
-  A tool path must be a regular executable file. Timeouts must be whole, positive and at most an hour, and one
+  A tool path must be a regular executable file. A timeout must be a finite number of milliseconds above 0 and at most an hour, and one
   deadline covers the whole export (Blender, readback and validator together). Files a job writes (`stats.json`, the
   package, the readback) are read through one helper: no links, a regular file, size checked on the open handle
   against fixed limits. Script errors are reported with the job folder shown as `<job>`, one line of at most 300
