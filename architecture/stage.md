@@ -98,14 +98,20 @@ Playing the model's own clips is a capability of its skeleton, separate from bei
 - A `ready` rig (a calibrated two-legged figure) plays clips as above. Nothing about it changed: the same
   fixtures bake the same motion (`skeleton-clips.test.ts` pins it).
 - Any other skeleton the stage understands also plays its clips. The rig stays `detected`, with its reasons, and carries
-  `rig.skeleton`: `{joints, anchor}`. Its joints are validated like a figure's: a tree in parent-first order,
-  no uneven or mirrored scale, working bind matrices, a height, and unique names, because clips find joints by
-  name. Several roots are fine, and so are nodes that are not joints between two joints (folded into the joint
+  `rig.skeleton`: `{joints, anchor, unweighted?}`. Its joints are validated like a figure's: a tree (the skin may
+  list a child before its parent; every pose walks the tree parent first), no uneven or mirrored scale, working bind
+  matrices, a height, and unique names, because clips find joints by name. A joint with an empty or missing name is
+  called `joint-<n>`, as everywhere else. The snapshot schema checks a stored skeleton again: hierarchy, unique
+  names, the anchor, and a bind matrix that inverts (`joint "<name>" has a broken bind matrix`). Several roots are fine, and so are nodes that are not joints between two joints (folded into the joint
   locals). `rig.skeleton` is kept only when at least one clip can play. A skeleton with nothing to play keeps the
   profile, evaluation and export it had before.
-- The anchor stands in for the pelvis. Start from the root of the largest joint tree (the lowest index on a tie) and
-  go down; the anchor is the first joint with more than one child joint, or that root if the tree never branches.
-  The snapshot schema recomputes it, so a stored profile cannot name another joint.
+- The anchor stands in for the pelvis. Only joints that move the mesh count: `unweighted` lists, ascending, the joints
+  no vertex follows (a control root, a helper), and a branch with no weighted joint is ignored. Start from the root
+  of the tree with the most weighted joints (the lowest index on a tie) and go down; the anchor is the first joint
+  where two or more weighted branches split. If the path stops branching, it is the first weighted joint on the path,
+  or the root. Without weights, or when no joint is weighted, every joint counts, which is the plain shape rule.
+  The snapshot schema recomputes the anchor from `joints` and `unweighted`, so a stored profile cannot name another
+  joint.
 - `profile.clipIds` lists the clips that can play. `profile.refusedClips` lists every other clip as `{id, reason}`,
   with the reason in plain words. The schema refuses `clipIds` without a skeleton that can play them, a skeleton
   without `clipIds`, and an id in both lists. Reasons:
@@ -116,6 +122,9 @@ Playing the model's own clips is a capability of its skeleton, separate from bei
   - "it moves "<node>", which is not a joint of the skeleton"
   - "it has a single frame, so it never changes the pose"
   - "it moves no joint of the skeleton"
+  - "it changes the size of a joint, which the stage cannot play yet". This applies only to skeletons that are not
+    `ready`, when a scale channel on a joint leaves its rest size. Scale keys that hold the rest size are fine. A
+    `ready` figure ignores scale keys, as before.
   - "all its keys fall at one instant, so it never changes the pose"
   - "it is too long: the model's clips together are over the sample budget"
   - "it holds one pose for its whole length, so it never changes the pose". This one applies only to skeletons that
@@ -124,26 +133,40 @@ Playing the model's own clips is a capability of its skeleton, separate from bei
     refused too. A `ready` figure still
     plays such a clip, as before, because breathing and IK move it anyway. `check`'s `clip-unsupported` message gives
     the reason.
+- A skeleton's clip loops when its first and last poses, as the stage shows them (anchor travel taken out), agree for
+  every joint, every root included: within 1 degree and 1% of the model height. A second root that ends somewhere
+  else does not loop. Figures keep their own loop rule.
+- The snapshot schema asks stored samples for a skeleton the same two questions: samples that never change the pose
+  are refused (`clip "<id>" never changes the pose`), and so is a `loops` flag that the first and last poses do
+  not support.
 - On a skeleton the evaluator plays the clip and does nothing else. Every joint starts at rest. A joint the clip
   drives takes the clip's value at the clip's own speed (looping or holding its last pose), blended in and out over
   the same edges as a figure's clip. A joint the clip does not drive holds its rest value exactly. Between clip moves
   the skeleton rests.
 - Travel: the member's path (`poses`) moves, turns and scales the whole skeleton as it moves any model. The clip's own
   sideways travel is taken out by moving every root joint so the anchor keeps its rest horizontal position in member
-  axes. The clip's height (a bob, a jump) and every turn play as they are. A running clip plus a path therefore gives
+  axes. The clip's pose is blended with rest first, and the anchor's travel is taken out of the blended pose, so the
+  anchor also stays put while a turning root blends in or out. The clip's height (a bob, a jump) and every turn play as they are. A running clip plus a path therefore gives
   legs that cycle while the member travels at the path's speed.
-- Not promised for skeletons: no foot locking (paws slide whenever the path's speed differs from the clip's stride),
+- Not promised for skeletons: no foot locking (paws slide whenever the path's speed differs from the clip's stride;
+  `footSlideM(snapshot, memberId, feet, contacts)` measures it, in metres of horizontal world travel per contact
+  interval and chosen foot, and corrects nothing),
   no ground contact or floor snapping beyond the model's rest support points carried with the member (`check` does
   not measure the clip's steps or hops), no breathing, no leg or arm IK, no hands. Walk, wave, reach and holds stay
   figure-only, with their existing `cannot-animate` and `cannot-hold` reports.
 - Export, read-back and budgets treat a skeleton exactly like a figure's rig: the same joint-frame budget, per-joint
   deltas keyed on the node rest, joint and skinned-shape read-back at the same tolerances.
   `skeleton-clips.proof.test.ts` exports a running four-legged animal and a two-root machine and gets `ok`, and it
-  shows that a package with frozen legs is refused.
+  shows that a package with frozen legs is refused, including a 15 s show whose only move is a kick between two
+  spread frames.
 - Profiles saved before this (`EVAL_PROFILE` `stash-stage-eval-5`) have no `rig.skeleton` and list no clips on a
   `detected` model, so they still parse and play no clips there. Every revision changed with the new `EVAL_PROFILE`.
   At export, inspecting the file again gives a different profile, so an old profile is `asset-mismatch` ("check the
   model again"). A clip move on such a model is `missing-motion`, as before.
+- The same holds for a `ready` figure's profile saved before `refusedClips` existed: inspecting the file again now
+  adds `refusedClips` (and `unweighted` on skeletons), so export reports `asset-mismatch` until the model is
+  checked again. Nothing has stored profiles yet, so there is no compatibility code. Inspect again after the new
+  `EVAL_PROFILE`.
 
 ## Checks
 
@@ -246,8 +269,11 @@ Playing the model's own clips is a capability of its skeleton, separate from bei
   characters. The readback query is built from known keys only, bounded, and checked before it is written.
   It is not a container: Blender can still read files the user can read and could reach the network if its own
   offline mode were bypassed.
-- Every export reopens its own package and compares it with the bake: every frame up to 240, or 240 spread frames in a
-  longer show, for root position, rotation and visibility scale and every exported joint's world position and turn
+- Every export reopens its own package and compares it with the bake: every frame up to 240. A longer show gets 240
+  frames: the frames where the show moves most (up to 60; for every member root and every joint's local turn and
+  place, each component's lowest and highest frame, ranked by distance from the first frame), plus the densest even
+  spread that still fits, first and last included. A move shorter than the spread's step is therefore read, on figures
+  and on other skeletons. Checked for root position, rotation and visibility scale and every exported joint's world position and turn
   from its bind pose, however small the joint's scale; the drawn shape at the first, middle and last frame,
   with skinned meshes deformed as a player does (UsdSkel) and compared with the file skinned at the evaluator's
   joints for that frame, every joint-weight set counted (intake refuses more than 8 sets on a shape; a model whose posed shape cannot be
