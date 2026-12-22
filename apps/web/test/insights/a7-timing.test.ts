@@ -6,7 +6,10 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 
-const N = 3500, DIM = 768, RUNS = 25, BUDGET_MS = 50;
+const N = 3500, DIM = 768, RUNS = 25;
+// 50 ms is the promise on the Mac that runs the app. A shared CI machine is slower and unsteady, so there the same
+// checks only catch a listing that has become several times slower.
+const BUDGET_MS = process.env.CI ? 150 : 50;
 const home = mkdtempSync(join(dirname(process.env.STASH_DB!), "a7-library-"));
 const hex = (i: number) => ((i * 2654435761) >>> 8 & 0xffffff).toString(16).padStart(6, "0");
 const WORDS = ["poster", "type", "grid", "motion", "brand", "photo", "editorial", "warm", "cold", "minimal"];
