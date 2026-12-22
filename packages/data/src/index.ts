@@ -32,6 +32,7 @@ export * from "./agent-first-schema";
 export * from "./picks-store";
 export * from "./receipts-store";
 export * from "./generation-approval";
+export * from "./item-insights";
 export * from "./chrome-store";
 export * from "./component-store";
 export * from "./agent-changes";

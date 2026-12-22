@@ -10,6 +10,7 @@ import { CANVAS_PHASE_VERSION, CANVAS_UPDATE_SCHEMA, SYNC_GRANT_SCHEMA, requireR
 import { WORKSPACE_SCHEMA, MEDIA_SCHEMA, STORE_PHASE_VERSION, TABLES_PHASE_VERSION, TENANT_TABLES } from "./workspace-schema";
 import { applyGenerationFollowSchema } from "./generation-follow";
 import { applyGenerationApprovalSchema, hasGenerationApprovalSchema } from "./generation-approval";
+import { applyItemInsightsSchema } from "./item-insights";
 import { ASSISTANT_SCHEMA } from "./assistant";
 import { ensureAgentFirstTables } from "./agent-first-schema";
 import { neighborIndex, nowIso, strictWorkspace, uid } from "./util";
@@ -250,6 +251,7 @@ export function openIdentityStore(path: string): IdentityStore {
         db.prepare("INSERT INTO schema_migrations VALUES (?,?,?,?)").run(v, nowIso(), v === STORE_PHASE_VERSION ? layoutDigest : "fresh", "");
       applyGenerationFollowSchema(db);
       applyGenerationApprovalSchema(db);
+      applyItemInsightsSchema(db);
     });
     if (fresh && !memory) chmodSync(path, 0o600);
     requireMarkers(db);

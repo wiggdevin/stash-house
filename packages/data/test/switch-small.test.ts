@@ -10,6 +10,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { openIdentityStore } from "../src/store";
 import { GENERATION_FOLLOW_VERSION } from "../src/generation-follow";
 import { GENERATION_APPROVAL_VERSION } from "../src/generation-approval";
+import { ITEM_INSIGHTS_VERSION } from "../src/item-insights";
 import { sha256File } from "./fixture-store";
 // @ts-expect-error plain ESM tool without types
 import * as core from "../../../tools/switch/core.mjs";
@@ -65,12 +66,15 @@ function makeLaunchctlMock(cfg: any, init: string[], hooks: { onBootstrap?: (pli
   return { loaded, boots, calls, run };
 }
 
+// The seed is a store from before the generation and insights phases: drop what a fresh store now creates.
+const INSIGHT_DROP = "DROP TRIGGER items_insights_cleanup; DROP TABLE item_insights; DROP TABLE item_field_marks; DROP TABLE item_insights_revision;";
+
 beforeAll(() => {
   work = realpathSync(mkdtempSync(join(tmpdir(), "switch-small-"))); seed = join(work, "seed.db");
   vi.stubEnv("HOME", work);
   vi.stubEnv("STASH_STORE_MEDIA", join(work, "store"));
   const store = openIdentityStore(seed);
-  store.db.exec(`DROP INDEX generation_jobs_approval; DROP TABLE generation_follow; DELETE FROM schema_migrations WHERE version IN ('${GENERATION_FOLLOW_VERSION}','${GENERATION_APPROVAL_VERSION}'); PRAGMA wal_checkpoint(TRUNCATE);`);
+  store.db.exec(`DROP INDEX generation_jobs_approval; DROP TABLE generation_follow; ${INSIGHT_DROP} DELETE FROM schema_migrations WHERE version IN ('${GENERATION_FOLLOW_VERSION}','${GENERATION_APPROVAL_VERSION}','${ITEM_INSIGHTS_VERSION}'); PRAGMA wal_checkpoint(TRUNCATE);`);
   store.db.close();
   for (const s of ["-wal", "-shm"]) rmSync(seed + s, { force: true });
 });
@@ -167,16 +171,18 @@ describe("checks 6, 7 & 9: backup, phase parity & failure handling", { timeout: 
 
   it("matches migrate.mjs schema/receipts/rows, enforces phase order, and handles close/tx faults", () => {
     const a = freshCase("staged"), b = freshCase("inplace");
-    for (const phase of ["generation-follow", "generation-approval"])
+    for (const phase of ["generation-follow", "generation-approval", "item-insights"])
       expect(spawnSync(process.execPath, [migrate, "--phase", phase, "--data", join(work, "staged", "data"), "--apply"], { encoding: "utf8" }).status).toBe(0);
     expect([core.applyPhase(b, "follow", deps).state, core.applyPhase(b, "approval", deps).state]).toEqual(["follow", "both"]);
+    expect(core.applyPhase(b, "insights", deps)).toMatchObject({ status: "applied", state: "both", insights: "full" });
     const read = (db: string) => {
       const d = new DatabaseSync(db, { readOnly: true });
       try { return { schema: d.prepare("SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name").all(), receipts: d.prepare("SELECT version, receipt_digest, owner_email FROM schema_migrations ORDER BY version").all(), rows: core.contentDigest(d).rows }; } finally { d.close(); }
     };
     const staged = read(a.db), inplace = read(b.db), { schema_migrations: _1, ...restA } = staged.rows, { schema_migrations: _2, ...restB } = inplace.rows;
-    expect([inplace.schema, inplace.receipts, restB, core.applyPhase(b, "follow", deps).status, core.applyPhase(b, "approval", deps).status])
-      .toEqual([staged.schema, staged.receipts, restA, "already-applied", "already-applied"]);
+    expect([inplace.schema, inplace.receipts, restB, core.applyPhase(b, "follow", deps).status, core.applyPhase(b, "approval", deps).status, core.applyPhase(b, "insights", deps).status])
+      .toEqual([staged.schema, staged.receipts, restA, "already-applied", "already-applied", "already-applied"]);
+    expect(() => core.applyPhase(freshCase("ins-order"), "insights", deps)).toThrow(/requires generation-follow-v1/);
 
     const ord = freshCase("order"), beforeOrd = sha256File(ord.db);
     expect(() => core.applyPhase(ord, "approval", deps)).toThrow(/requires generation-follow-v1/);
@@ -188,12 +194,22 @@ describe("checks 6, 7 & 9: backup, phase parity & failure handling", { timeout: 
     expect(() => core.applyPhase(tx, "follow", { ...deps, at: (n: string) => { if (n === "in-follow-tx") throw new Error("killed"); } })).toThrow(/killed/);
     const d = new DatabaseSync(tx.db, { readOnly: true });
     expect(core.phaseState(d)).toBe("none"); d.close();
+
+    // A half-made insights schema (one object, no receipt) is partial: status holds and nothing is applied over it.
+    const half = freshCase("ins-partial");
+    for (const ph of ["follow", "approval"] as const) core.applyPhase(half, ph, deps);
+    const w = new DatabaseSync(half.db); w.exec("CREATE TABLE item_insights (x)"); w.close();
+    const r = new DatabaseSync(half.db, { readOnly: true });
+    expect([core.phaseState(r), core.insightsState(r)]).toEqual(["both", "partial"]); r.close();
+    expect(() => core.applyPhase(half, "insights", deps)).toThrow(/item-insights/);
   });
 });
 
 describe("status, baseline probe, rollback & hold flows", { timeout: 60000 }, () => {
   it("reports STOPPED (20), refuses failing baseline without touching DB, and returns 64 on unknown command", async () => {
     expect(await core.status(freshCase("status-stopped"), { ...deps, probeTries: 1, sleep: async () => {} })).toMatchObject({ outcome: "STOPPED", exit: 20, phases: "none" });
+    const half = freshCase("status-ins-partial"), hw = new DatabaseSync(half.db); hw.exec("CREATE TABLE item_field_marks (x)"); hw.close();
+    expect(await core.status(half, { ...deps, probeTries: 1, sleep: async () => {} })).toMatchObject({ outcome: "HOLD", exit: 30, why: "partial schema object", insights: "partial" });
     expect(Object.values(core.OUTCOMES).map((o: any) => o.exit)).toEqual([0, 10, 20, 30]);
 
     const bCfg = freshCase("baseline"), snap = () => readdirSync(join(work, "baseline", "data")).map((f) => `${f}:${sha256File(join(work, "baseline", "data", f))}`);
@@ -244,7 +260,7 @@ describe("status, baseline probe, rollback & hold flows", { timeout: 60000 }, ()
     const db = new DatabaseSync(cfg.db, { readOnly: true });
     try {
       expect(core.integrityProblems(db)).toEqual([]);
-      expect(core.phaseState(db)).toBe("both");
+      expect([core.phaseState(db), core.insightsState(db)]).toEqual(["both", "full"]);
     } finally { db.close(); }
   });
 

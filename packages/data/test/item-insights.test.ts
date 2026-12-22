@@ -1,0 +1,125 @@
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath } from "node:url";
+import { afterAll, describe, expect, it } from "vitest";
+import { CreateItemInputSchema } from "@stash/schema";
+import { CREATE_INPUTS } from "@stash/schema/fixtures";
+import {
+  ITEM_INSIGHTS_VERSION, LIBRARY_INSIGHT_SCOPE, applyItemInsightsSchema, buildUserItem, claimInsight, countInsights, createItemWithChange,
+  enqueueInsight, heartbeatInsight, itemInsightsState, markFieldsCleared, openIdentityStore, publishInsight, readFieldMarks,
+  readInsightRevision, readInsightRow, releaseInsight, revertAgentChange, runInTransaction, verifyItemInsightsSchema,
+} from "../src/index";
+import { fixtureStore, type FixtureStore } from "./fixture-store";
+
+const repo = fileURLToPath(new URL("../../../", import.meta.url));
+const DROP = "DROP TRIGGER items_insights_cleanup; DROP TABLE item_insights; DROP TABLE item_field_marks; DROP TABLE item_insights_revision;";
+const userItem = (s: FixtureStore, title: string) => s.putItem(buildUserItem(CreateItemInputSchema.parse({ ...CREATE_INPUTS.link, title })));
+const PIXELS = { width: 4, height: 3, palette: [{ hex: "e8552a", weight: 1 }], descriptor: [0.1, 0.2], dhash: "0".repeat(16) };
+
+describe("item-insights schema", () => {
+  it("is applied on fresh stores with its receipt and verifies", () => {
+    const s = fixtureStore();
+    try {
+      verifyItemInsightsSchema(s.db);
+      expect([itemInsightsState(s.db), readInsightRevision(s.db)]).toEqual(["full", 0]);
+      expect(s.db.prepare("SELECT count(*) n FROM schema_migrations WHERE version=?").get(ITEM_INSIGHTS_VERSION)?.n).toBe(1);
+    } finally { s.db.close(); }
+  });
+
+  it("adds to an existing store without touching its rows, idempotently; refuses a differing object", () => {
+    const s = fixtureStore();
+    try {
+      userItem(s, "kept");
+      s.db.exec(DROP); s.db.prepare("DELETE FROM schema_migrations WHERE version=?").run(ITEM_INSIGHTS_VERSION);
+      expect(itemInsightsState(s.db)).toBe("none");
+      const before = s.db.prepare("SELECT * FROM items").all();
+      runInTransaction(s.db, () => applyItemInsightsSchema(s.db));
+      runInTransaction(s.db, () => applyItemInsightsSchema(s.db));
+      expect([s.db.prepare("SELECT * FROM items").all(), itemInsightsState(s.db), s.db.prepare("PRAGMA foreign_key_check").all()]).toEqual([before, "full", []]);
+      s.db.exec("DROP TRIGGER items_insights_cleanup; CREATE TRIGGER items_insights_cleanup AFTER DELETE ON items BEGIN SELECT 1; END;");
+      expect(itemInsightsState(s.db)).toBe("partial");
+      expect(() => runInTransaction(s.db, () => applyItemInsightsSchema(s.db))).toThrow(/differs/);
+    } finally { s.db.close(); }
+  });
+
+  it("drops insight rows and field marks for every delete path: deleteItem and undo's raw delete", () => {
+    const s = fixtureStore(), ws = s.scope.workspaceId;
+    try {
+      const a = userItem(s, "a"), made = createItemWithChange(s, buildUserItem(CreateItemInputSchema.parse({ ...CREATE_INPUTS.link, title: "b" })));
+      for (const id of [a.id, made.item.id]) { enqueueInsight(s.db, ws, id, "m1", 1); markFieldsCleared(s.db, ws, id, ["tags"]); }
+      enqueueInsight(s.db, LIBRARY_INSIGHT_SCOPE, a.id, "m1", 1);
+      s.deleteItem(a.id);
+      revertAgentChange(s, made.change);
+      expect([readInsightRow(s.db, ws, a.id), readInsightRow(s.db, ws, made.item.id), readFieldMarks(s.db, ws).size]).toEqual([null, null, 0]);
+      expect(readInsightRow(s.db, LIBRARY_INSIGHT_SCOPE, a.id)?.status).toBe("pending");
+    } finally { s.db.close(); }
+  });
+});
+
+describe("item-insights rows", () => {
+  it("lease: one claimer, heartbeat, fenced publish, reset on new media, release", () => {
+    const s = fixtureStore(), ws = s.scope.workspaceId;
+    try {
+      const id = userItem(s, "x").id;
+      expect(enqueueInsight(s.db, ws, id, "m1", 1, 1000)).toBe(true);
+      expect(enqueueInsight(s.db, ws, id, "m1", 1, 1000)).toBe(false);
+      const l1 = claimInsight(s.db, 60_000, { now: 2000 })!;
+      expect(claimInsight(s.db, 60_000, { now: 2001 })).toBeNull();
+      expect(heartbeatInsight(s.db, l1, 60_000, 3000)).toBe(true);
+      // Lease expired and taken by a second worker: the first one is fenced out.
+      const l2 = claimInsight(s.db, 60_000, { now: 70_000 })!;
+      expect([l2.token === l1.token, heartbeatInsight(s.db, l1, 60_000, 70_001), publishInsight(s.db, l1, { status: "ready", pixels: PIXELS })]).toEqual([false, false, false]);
+      const rev = readInsightRevision(s.db);
+      expect(publishInsight(s.db, l2, { status: "partial", pixels: PIXELS, embedding: [0.5, 0.25], nextAt: 5 })).toBe(true);
+      const row = readInsightRow(s.db, ws, id)!;
+      expect([row.status, row.pixels, Array.from(row.embedding!), readInsightRevision(s.db) > rev]).toEqual(["partial", PIXELS, [0.5, 0.25], true]);
+      // New media resets the row; the old lease can never publish over it.
+      const l3 = claimInsight(s.db, 60_000, { now: 80_000 })!;
+      expect(enqueueInsight(s.db, ws, id, "m2", 1)).toBe(true);
+      expect(publishInsight(s.db, l3, { status: "ready" })).toBe(false);
+      expect(readInsightRow(s.db, ws, id)).toMatchObject({ status: "pending", mediaKey: "m2", pixels: null, attempts: 0 });
+      const l4 = claimInsight(s.db, 60_000)!; releaseInsight(s.db, l4);
+      expect(claimInsight(s.db, 60_000)?.itemId).toBe(id);
+      expect(countInsights(s.db, ws)).toEqual({ pending: 1, ready: 0, partial: 0, failed: 0, unsupported: 0, total: 1 });
+    } finally { s.db.close(); }
+  });
+});
+
+// The release before this one has no idea insights exist. Run its own store code against a database the insights
+// migration has touched: it must open, write, delete (the trigger then cleans up) and undo as before.
+describe("old-release compatibility", () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "insights-old-")));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  const git = (...args: string[]) => spawnSync("git", ["-C", repo, ...args], { encoding: "utf8" });
+  const added = git("log", "-1", "--format=%H", "--diff-filter=A", "--", "packages/data/src/item-insights.ts").stdout.trim();
+  const old = added ? `${added}^` : "HEAD";
+  const hasOld = git("cat-file", "-e", `${old}:packages/data/src/store.ts`).status === 0 && git("cat-file", "-e", `${old}:packages/data/src/item-insights.ts`).status !== 0;
+
+  it.skipIf(!hasOld)("the previous release's store opens, writes, deletes and undoes on a migrated database", async () => {
+    // The old source lives beside the package so its bare imports (@stash/schema, zod) resolve the same way.
+    const oldRoot = join(repo, "packages", "data", `.old-release-${process.pid}`);
+    try {
+      const tar = spawnSync("sh", ["-c", `git -C "${repo}" archive "${old}" packages/data/src | tar -x -C "${dir}" && mkdir -p "${oldRoot}" && cp -R "${dir}/packages/data/src" "${oldRoot}/src"`]);
+      expect(tar.status).toBe(0);
+      const path = join(dir, "stash.db");
+      const fresh = openIdentityStore(path); fresh.db.close(); // this release: insights applied
+      const OldData = await import(/* @vite-ignore */ join(oldRoot, "src", "index.ts"));
+      expect([typeof OldData.openIdentityStore, OldData.applyItemInsightsSchema]).toEqual(["function", undefined]);
+      const identity = OldData.openIdentityStore(path), scope = OldData.ensurePersonalOwner(identity);
+      const s = new OldData.Store(scope, identity.db);
+      const a = s.putItem(OldData.buildUserItem(CreateItemInputSchema.parse({ ...CREATE_INPUTS.link, title: "old a" })));
+      const made = OldData.createItemWithChange(s, OldData.buildUserItem(CreateItemInputSchema.parse({ ...CREATE_INPUTS.link, title: "old b" })));
+      const ws = scope.workspaceId;
+      for (const id of [a.id, made.item.id]) enqueueInsight(identity.db, ws, id, "m", 1);
+      s.deleteItem(a.id);
+      OldData.revertAgentChange(s, made.change);
+      expect([identity.db.prepare("SELECT count(*) n FROM items").get().n, identity.db.prepare("SELECT count(*) n FROM item_insights").get().n]).toEqual([0, 0]);
+      identity.db.close();
+      const back = new DatabaseSync(path); verifyItemInsightsSchema(back);
+      expect(back.prepare("PRAGMA integrity_check").get()?.integrity_check).toBe("ok"); back.close();
+    } finally { rmSync(oldRoot, { recursive: true, force: true }); }
+  });
+});
