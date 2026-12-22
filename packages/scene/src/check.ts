@@ -241,7 +241,7 @@ function needMembers(n: Need): Id[] {
 /** Observations of one kind for a member at instants a span of the shot owns. Times outside the show are no evidence. */
 function observed<K extends Observation["kind"]>(c: Ctx, kind: K, id: Id, shotId: Id, span: LocalSpan): Extract<Observation, { kind: K }>[] {
   return (c.ev?.observations ?? []).filter((o): o is Extract<Observation, { kind: K }> => {
-    if (o.kind !== kind || o.memberId !== id || o.shotId !== shotId || o.timeS < -1e-6 || o.timeS > c.tl.totalS + 1e-6) return false;
+    if (o.kind !== kind || o.memberId !== id || o.shotId !== shotId || !(o.timeS >= 0 && o.timeS <= c.tl.totalS)) return false;
     const { index, u } = locate(c.tl, o.timeS);
     return c.tl.beats[index]!.shotId === shotId && spanOwns(span, u);
   });

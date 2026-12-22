@@ -122,6 +122,12 @@ describe("one clock for checks and evaluator (local time on the 1e-6 grid)", () 
     // Outside the show, or filed under a shot that does not own the instant: not evidence for this span.
     expect(occluded(b.endS + 5, 0)).toBe(false);
     expect(occluded(b.startS - 0.1, 0)).toBe(false);
+    // Not even by a hair, and never a time that is not a number.
+    for (const t of [b.endS + 5e-7, Number.NaN, Infinity]) expect(occluded(t, 0), String(t)).toBe(false);
+    const first = shotB(input) && timelineOf(input).beats[0]!;
+    const early = (at: number) => check(input, { revision: input.revision, observations: [{ memberId: "bo", shotId: first.shotId, timeS: at, view: "the front", kind: "visibleFraction", value: 0 }] })
+      .issues.some((i) => i.rule === "occluded" && i.confidence === "confirmed" && i.memberIds.includes("bo"));
+    expect([early(0), early(-5e-7)]).toEqual([true, false]);
   });
   it("lets an allowed contact keep its last instant and no more", () => {
     const at = (to: number) => issues(variant((s, shots) => {
