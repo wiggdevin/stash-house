@@ -41,20 +41,10 @@ const toB = (v: Vec3): Vec3 => [v[0], -v[2], v[1]];
 /** Quaternion xyzw in card axes -> wxyz in Blender axes. */
 const quatToB = (q: Quat): [number, number, number, number] => [q[3], q[0], -q[2], q[1]];
 const conj = (m: readonly number[]): number[] => mmul(C, mmul(m, C_INV));
-/**
- * Column-major to row-major (mathutils.Matrix takes rows). `exact` keeps every digit. Otherwise places are rounded to
- * 1e-9 and the turn-and-size part to ten digits of its own largest entry, so a joint shrunk to the floor keeps its size
- * and axes as well as a full-size one, while float noise on a zero still rounds away.
- */
+/** Column-major to row-major (mathutils.Matrix takes rows), rounded to keep the file small; `exact` keeps every digit. */
 const rows = (m: readonly number[], exact = false): number[] => {
-  let big = 0;
-  for (let c = 0; c < 3; c++) for (let r = 0; r < 3; r++) big = Math.max(big, Math.abs(m[c * 4 + r]!));
-  const per = big > 0 ? 10 ** (9 - Math.floor(Math.log10(big))) : 1e9;
   const r: number[] = [];
-  for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) {
-    const x = m[j * 4 + i]!;
-    r.push(exact ? x || 0 : i < 3 && j < 3 ? Math.round(x * per) / per || 0 : round(x));
-  }
+  for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) r.push(exact ? m[j * 4 + i]! || 0 : round(m[j * 4 + i]!));
   return r;
 };
 const round = (x: number): number => Math.round(x * 1e9) / 1e9 || 0;

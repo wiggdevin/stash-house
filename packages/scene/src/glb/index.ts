@@ -985,10 +985,11 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
   };
   /**
    * Does a size curve swing, between two of the stage's frames (`frames`, the clip's sample times), further than
-   * LOST_SWING_OF_SIZE of the joint's size (its rest or its largest key on that axis) from the line the stage draws
-   * through them? "turn": at a cubic curve's exact turning point, a swing the curve itself makes between frames (the
-   * clip is refused rather than played without it). "key": at a key (linear or cubic) that falls between frames, a
-   * swing as short as the file's own key spacing (the clip is kept, and a note says the stage does not show it).
+   * LOST_SWING_OF_SIZE of the joint's size (its rest or its largest key on that axis) past the frames either side,
+   * beyond both of them? "turn": at a cubic curve's exact turning point or at a cubic key, a swing the
+   * curve itself makes between frames (the clip is refused rather than played without it). "key": at a linear key that
+   * falls between frames, a peak as short as the file's own key spacing (the clip is kept, and a note says the stage
+   * does not show it: dropped, but never silently).
    * Results are kept per sampler and frame grid.
    */
   const swingSeen = new Map<string, "turn" | "key" | null>(), flipSeen = new Map<string, boolean>();
@@ -1000,17 +1001,20 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
     const cubic = interp === "CUBICSPLINE", stride = cubic ? 9 : 3, at = cubic ? 3 : 0;
     const ti = readOnce(c.sampler.input), vals = readOnce(c.sampler.output), n = Math.min(ti.length, Math.floor(vals.length / stride)), rest = mdecompose(local[c.node]!).s;
     const ref = [0, 1, 2].map((i) => { let r = Math.abs(rest[i]!); for (let k = 0; k < n; k++) r = Math.max(r, Math.abs(vals[k * stride + at + i]!)); return r; });
+    // How far the value at t reaches beyond both frames either side of it: a corner between them (a fast ramp that
+    // starts between frames) is drawn by those frames, only a peak or trough past both is lost.
     const off = (t: number, v: number, i: number): boolean => {
       if (!(t > frames[0]! && t < frames[frames.length - 1]!)) return false;
       let lo = 0, hi = frames.length - 1;
       while (hi - lo > 1) { const m = (lo + hi) >> 1; if (frames[m]! <= t) lo = m; else hi = m; }
+      if (t === frames[lo]!) return false;
       const a = sampleChannel(ti, vals, 3, interp, frames[lo]!, false)[i]!, b = sampleChannel(ti, vals, 3, interp, frames[hi]!, false)[i]!;
-      const span = frames[hi]! - frames[lo]!, line = span > 0 ? a + ((b - a) * (t - frames[lo]!)) / span : a;
-      return Math.abs(v - line) > LOST_SWING_OF_SIZE * ref[i]!;
+      return Math.max(Math.min(a, b) - v, v - Math.max(a, b)) > LOST_SWING_OF_SIZE * ref[i]!;
     };
     let lost: "turn" | "key" | null = null;
     scan: for (let k = 0; k < n; k++) for (let i = 0; i < 3; i++) {
-      if (!lost && off(ti[k]!, vals[k * stride + at + i]!, i)) lost = "key";
+      // A cubic key out there is the curve's own swing, like a turning point; a linear one is the file's key spacing.
+      if (off(ti[k]!, vals[k * stride + at + i]!, i)) { if (cubic) { lost = "turn"; break scan; } lost = "key"; }
       if (!cubic || k + 1 >= n) continue;
       const dt = ti[k + 1]! - ti[k]!;
       for (const x of cubicTurns(vals[k * 9 + 3 + i]!, dt * vals[k * 9 + 6 + i]!, vals[(k + 1) * 9 + 3 + i]!, dt * vals[(k + 1) * 9 + i]!)) {

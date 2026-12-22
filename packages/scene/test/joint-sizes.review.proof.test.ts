@@ -59,10 +59,10 @@ describe.skipIf(!tools.blender)("joint size review proof (Blender)", () => {
     const BLINK: SkClip = { name: "blink", channels: [{ node: "bulb", path: "scale", times: [0, 0.5, 1], values: [1, 1, 1, 0, 0, 0, 1, 1, 1] }] };
     expect(await roundTrip(makeLampGlb([BLINK], { viaScale: { pivot: [0.01, 0.01, 0.01] }, exactBind: true }, PIVOTED), "blink")).toEqual([]);
   }, 900_000);
-  it("8. a turned bulb under a pivot scaled 0.01 vanishes under an armature scaled 100 and comes back a speck on its own axes", async () => {
+  it("1. a turned bulb under a pivot scaled 0.001 vanishes under an armature scaled 100 and comes back a speck on its own axes (kept matrices hold enough digits)", async () => {
     const PIVOTED: SkJoint[] = LAMP.map((j) => (j.name === "bulb" ? { ...j, via: { name: "pivot", pos: [0, 0.7, 0] } } : j));
     const BLINK: SkClip = { name: "blink", channels: [{ node: "bulb", path: "scale", times: [0, 0.5, 1], values: [1, 1, 1, 0, 0, 0, 1, 1, 1] }] };
-    const rest: SkRest = { armature: { scale: 100 }, viaScale: { pivot: [0.01, 0.01, 0.01] }, rest: { bulb: { rotation: qaxis([0, 0, 1], Math.PI / 6) } }, exactBind: true };
+    const rest: SkRest = { armature: { scale: 100 }, viaScale: { pivot: [1e-3, 1e-3, 1e-3] }, rest: { bulb: { rotation: qaxis([0, 0, 1], Math.PI / 6) } }, exactBind: true };
     expect(await roundTrip(makeLampGlb([BLINK], rest, PIVOTED), "blink")).toEqual([]);
   }, 900_000);
   it("5. a stalk sized to nothing at the middle shape frame, and a lone box that vanishes, come back shaped", async () => {

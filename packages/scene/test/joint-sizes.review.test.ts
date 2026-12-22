@@ -118,6 +118,16 @@ describe("review 1: cubic size curves are judged on their exact turning points",
     const grow = inspect(lin("grow30", Array.from({ length: 31 }, (_, k) => k / 30), Array.from({ length: 31 }, (_, k) => 1 + k / 30)));
     expect(grow.profile.clipIds).toContain("grow30");
     expect(grow.report.notes.join(" | ")).not.toMatch(/less than a frame/);
+    // A fast shrink that starts between frames (a corner, not a peak): the frames either side show it, so no note.
+    const corner = inspect(lin("corner", [0, 0.52, 0.6, 1], [1, 1, 0.2, 0.2]));
+    expect(corner.profile.clipIds).toContain("corner");
+    expect(corner.report.notes.join(" | ")).not.toMatch(/less than a frame/);
+  });
+
+  it("2a. refuses a cubic size peak held at a key between two frames (zero tangents: no turning point inside a segment)", () => {
+    const k = (v: number) => ({ in: [0, 0, 0] as Vec3, v: [v, v, v] as Vec3, out: [0, 0, 0] as Vec3 });
+    const peak: SkClip = { name: "peak", channels: [TURN, cubic([0, 0.51, 0.52, 0.53, 1], [k(1), k(1), k(3), k(1), k(1)])] };
+    expect(reason(peak)).toMatch(/between the stage's frames/);
   });
 
   it("2b. a size channel that only drifts within the noise does not lengthen the clip", () => {
