@@ -10,6 +10,8 @@ const N = 3500, DIM = 768, RUNS = 25;
 // 50 ms is the promise on the Mac that runs the app. A shared CI machine is slower and unsteady, so there the same
 // checks only catch a listing that has become several times slower.
 const BUDGET_MS = process.env.CI ? 150 : 50;
+// Each test repeats its listings a few hundred times, so the whole test may need longer than the default five seconds.
+const TEST_MS = 30_000;
 const home = mkdtempSync(join(dirname(process.env.STASH_DB!), "a7-library-"));
 const hex = (i: number) => ((i * 2654435761) >>> 8 & 0xffffff).toString(16).padStart(6, "0");
 const WORDS = ["poster", "type", "grid", "motion", "brand", "photo", "editorial", "warm", "cold", "minimal"];
@@ -72,7 +74,7 @@ describe("A7: enriched listings cost at most 50 ms p95 more than plain ones", ()
     for (const k of Object.keys(plain)) expect(enriched[k]! - plain[k]!, k).toBeLessThanOrEqual(BUDGET_MS);
     expect(enriched["near colour"]!).toBeLessThanOrEqual(plain["word search"]! + BUDGET_MS * 4);
     expect(listItems({ limit: 1 }, store).items[0]?.insight?.status).toBe("ready");
-  });
+  }, TEST_MS);
 });
 
 describe("A7: smart boards and the inbox on the same catalogue", () => {
@@ -107,5 +109,5 @@ describe("A7: smart boards and the inbox on the same catalogue", () => {
     for (const [k, v] of Object.entries({ warm, page, semantic, inbox60 })) expect(v, k).toBeLessThanOrEqual(BUDGET_MS);
     expect(inbox200).toBeLessThanOrEqual(BUDGET_MS * 3);
     expect(Math.max(coldMs, coldInboxMs)).toBeLessThanOrEqual(BUDGET_MS * 40);
-  });
+  }, TEST_MS);
 });
