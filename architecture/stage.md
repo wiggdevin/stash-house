@@ -100,13 +100,15 @@ Code is the source (`packages/scene/src`); this note holds the rules that code m
   revision throws. `continuityJson` refuses a report from another revision.
 - Every run uses a fresh evaluator context, samples at the frames and every event time, and blames a problem on the
   shot that owns that sample (beat ownership from the evaluator, including the two sides of a boundary).
-  One half-open predicate (`from ≤ t < to`, the final show end included) serves every requirement kind, its samples,
-  its evidence, handover transfers and support excuses; its tolerance is never more than a quarter of the span.
+  One half-open predicate (`spanOwns`: `from ≤ u < to`, the final show end included) serves the evaluator, every
+  requirement kind, its samples, its evidence, handover transfers and support excuses. It compares the shot and the
+  local time from `locate`, never seconds: two clocks that round differently disagree about who owns a boundary.
+  Allowed contacts and reaches keep their last instant too, so touching as a reach ends is not reported.
   Requirements, show/hide changes and pose changes shorter than one frame are checked at their own times and warned
   about by shot, including changes that cross a shot boundary and a first key less than a frame after the member's
-  starting pose. Rotation angles are measured from the relative rotation (atan2), exact for nearly equal turns.
+  starting pose, or than the pose a later shot inherits (unless a hand holds the member there). Rotation angles are measured from the relative rotation (atan2), exact for nearly equal turns.
 - Jumps compare full transforms on both sides of every instant (position and turn) and frame to frame, where turning
-  faster than 720 degrees a second also counts; a held object is judged at its holder's size. Repeats of one problem are merged into intervals or get distinct ids.
+  faster than 720 degrees a second also counts (allowing one step of the time grid); a held object is judged at its holder's size. Repeats of one problem are merged into intervals or get distinct ids.
 - Issue ids are `rule:` plus URI-encoded parts, unique within a report. A `fix` is offered only if, after applying
   it, the check no longer reports that issue and reports nothing new; apply it with the report's revision.
 - Passing-through uses oriented boxes (posed joint boxes for rigs), not meshes. Upright checks need `profile.up`.
@@ -117,6 +119,8 @@ Code is the source (`packages/scene/src`); this note holds the rules that code m
   required extensions, no sparse accessors, bounded counts, offsets and texture sizes (from headers alone), no SVG
   images, single-parent cycle-free nodes. It never throws on bad bytes; deep or looping structures are refused fast.
 - A clip with channels that move nodes other than joints is refused with a note.
+- Size, bounds and support points come from the corners of kept triangles only. A vertex used by no face, or only by a
+  collapsed one, a point or a line is never drawn and has no size; a file with no face at all is refused.
 - Rig detection matches names, then structure. Feet and hands are calibrated from the rest pose.
 
 ## Export (Node only)
@@ -129,13 +133,17 @@ Code is the source (`packages/scene/src`); this note holds the rules that code m
   `STASH_BLENDER_PATH` / `STASH_USDCHECKER_PATH`. No tool means `{status: "needs-blender"}`, not an error.
 - `planExport` checks every model's bytes against the requested digest, the profile and sha256 before Blender starts:
   `asset-mismatch`, `missing-model`, `missing-motion` and `empty` are failures, never a partial "ok". It also inspects
-  each file again, with the default size limits, and compares the intake calibration and clip samples with the
-  supplied profile (ignoring `up`, which the owner may set); a difference is `asset-mismatch`, and a file over the
+  each file again, with the default size limits, and compares the intake calibration with the supplied profile
+  (ignoring `up`, which the owner may set) and every supplied clip with the file's own (clips no shot plays may be left
+  out); a difference is `asset-mismatch`, and a file over the
   default limits (checked at intake with larger ones) is `asset-mismatch` naming the limit. A clip move in a shot
   whose samples are missing or drive no joint of the rig is `missing-motion`: the evaluator keeps the rest pose for a
   preview, but a package would freeze the figure silently.
 - Blender imports each model with bind-pose guessing off, removes its clips, and sets every skeleton to the glTF node
   rest pose with each node's own scale (the importer leaves scale off bone rests and can leave a clip's first pose).
+  Animated joints are keyed at a scale of at least 0.0005: OpenUSD cannot split a transform whose scales multiply to
+  under 1e-10, and one such joint costs the whole skeleton its motion. That is fine for a part hidden by shrinking its
+  joint; a rig that draws a visible part through a smaller joint fails the readback.
 - Results: `ok` (complete, reads back as the bake, and `usdchecker --arkit` passed), `incomplete` (members left out on purpose, listed in
   `omitted`: empty members and pictures), `unvalidated` (no validator), `invalid` (validator failed), or `failed` with
   a `reason` (`timeout`, `cancelled`, `error`, `asset-mismatch`, `missing-model`, `missing-motion`, `empty`,
@@ -149,12 +157,13 @@ Code is the source (`packages/scene/src`); this note holds the rules that code m
   files the user can read and could reach the network if its own offline mode were bypassed.
 - Every export reopens its own package and compares it with the bake: every frame up to 240, or 240 spread frames in a
   longer show, for root position, rotation and visibility scale and every exported joint's world position and turn
-  from its bind pose (joints scaled below 0.001 of their skeleton root are hidden parts and not turned); the drawn shape at the first, middle and last frame,
+  from its bind pose, however small the joint's scale; the drawn shape at the first, middle and last frame,
   with skinned meshes deformed as a player does (UsdSkel) and compared with the file skinned at the evaluator's
   joints for that frame, every joint-weight set counted (intake refuses more than 8 sets on a shape; a model whose posed shape cannot be
   worked out fails).
   Tolerances: roots 0.01 mm, joint positions 0.1 mm, rotations 0.05 degrees, shapes 0.1% of
-  the height. It also checks that the package was written for this revision (written on the show), that the member
+  the height. Shapes are compared as whole-member boxes over the points faces use, at those three frames only: a
+  difference inside the box, or between those frames, is found only if it moves or turns a joint. It also checks that the package was written for this revision (written on the show), that the member
   roots listed from the package are exactly the planned ones with no meshes outside them, that each carries its
   member id (and lettering, whose width must match the width Blender set and which the report must give), faces, skin binding, units, frame rate,
   time range and the default prim. Any difference is `failed: readback`. Measured on good packages: joint turns
