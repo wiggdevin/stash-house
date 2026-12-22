@@ -6,6 +6,9 @@ import { describe, expect, it } from "vitest";
 import { check as checkReport } from "../src/check.ts";
 import { bake, EVAL_PROFILE, evaluate, fitScale, jointWorldPositions, profileOf, rigOf, skeletonOf, timelineOf } from "../src/evaluate.ts";
 import { planExport } from "../src/export/index.ts";
+import { hashJson } from "../src/hash.ts";
+import { applyOps } from "../src/ops.ts";
+import { usedDigests } from "../src/revision.ts";
 import { inspectGlb } from "../src/glb/index.ts";
 import { dist, qangle, qaxis, qrot, sub } from "../src/math.ts";
 import type { AssetProfile, Quat, Snapshot, Vec3 } from "../src/types.ts";
@@ -82,6 +85,16 @@ describe("intake: which clips a skeleton can play, and why the others cannot", (
     const p = refused(makeAnimalGlb([RUN, STAND]));
     expect(p.clipIds).toEqual(["run"]);
     expect(reasonsOf(p)).toEqual({ stand: "it holds one pose for its whole length, so it never changes the pose" });
+  });
+
+  it("refuses a clip that only slides the skeleton sideways, since the stage takes that out", () => {
+    const slide = clip("slide", [{ node: "root", path: "translation", times: [0, 1], values: [0, 0, 0, 0.3, 0, 0.5] }]);
+    const lift = clip("lift", [{ node: "root", path: "translation", times: [0, 1], values: [0, 0, 0, 0.3, 0.1, 0.5] }]);
+    const reach = clip("reach", [{ node: "front_l_paw", path: "translation", times: [0, 1], values: [0, -0.25, 0, 0, -0.2, 0.05] }]);
+    const p = refused(makeAnimalGlb([slide, lift, reach]));
+    // A slide with a rise plays (the height is kept); moving one paw is a move even though no turn changes.
+    expect(p.clipIds).toEqual(["lift", "reach"]);
+    expect(reasonsOf(p)).toEqual({ slide: "it holds one pose for its whole length, so it never changes the pose" });
   });
 
   it("refuses a clip with a single frame", () => {
@@ -301,6 +314,26 @@ describe("checks and the profile contract", () => {
     expect(issues(stageOf({ a: { model: animal, clip: "run" } }).input).filter((i) => i.rule === "clip-unsupported" || i.rule === "cannot-animate")).toEqual([]);
   });
 
+  it("reports nothing else for a running, travelling animal and a swinging machine", () => {
+    const { input } = stageOf({
+      a: { model: animal, clip: "run", travel: [0.03, 0, 0.05], heightM: 0.05 },
+      m: { model: machine, clip: "swing", at: [-0.04, 0, 0], heightM: 0.06 },
+    }, 2);
+    expect(issues(input).map((i) => i.rule)).toEqual(["no-needs"]); // the stage fixture writes no requirements
+  });
+
+  it("judges the ground by the rest support points carried with the member, not by the clip's steps", () => {
+    // The run's bob lifts every paw 3 cm (model) clear of the floor at each quarter; that is not measured.
+    const { input } = stageOf({ a: { model: animal, clip: "run" } }, 2);
+    const paw = idx(profileOf(input, "a")!, "front_l_paw");
+    const pawY = (sec: number) => jointWorldPositions(input, "a", member(input, "a", sec))[paw]![1];
+    expect(pawY(0.625) - pawY(0.5)).toBeGreaterThan(0.02 * fitScale(input, "a"));
+    expect(issues(input).filter((i) => i.rule === "floating")).toEqual([]);
+    // Raised 2 cm, the member itself floats, clip or not.
+    const up = stageOf({ a: { model: animal, clip: "run", at: [0, 0.02, 0] } }, 2).input;
+    expect(issues(up).filter((i) => i.rule === "floating").map((i) => i.message)).toEqual([expect.stringMatching(/^A floats 2\.0 cm above the card/)]);
+  });
+
   const forge = (edit: (p: any) => void, model = animal) => {
     const { scene, shots, assets, motion } = stageOf({ a: { model, clip: "run" } });
     const forged = structuredClone(assets) as any;
@@ -309,12 +342,13 @@ describe("checks and the profile contract", () => {
   };
 
   it("refuses a forged skeleton when the snapshot is built", () => {
-    expect(forge((p) => { p.rig.skeleton.anchor = 0; })).toMatch(/anchor/);
-    expect(forge((p) => { p.rig.skeleton.joints[4].name = "neck"; })).toMatch(/share a name|unique/);
-    expect(forge((p) => { p.rig.skeleton.joints.pop(); })).toMatch(/joint/);
-    expect(forge((p) => { p.clipIds = []; })).toMatch(/skeleton/);
-    expect(forge((p) => { delete p.rig.skeleton; })).toMatch(/clips are listed for a model with no skeleton that can play them/);
-    expect(forge((p) => { p.refusedClips = [{ id: "run", reason: "no" }]; })).toMatch(/run/);
+    const one = (edit: (p: any) => void, why: string) => expect(forge(edit)).toBe(`asset ${animal.profile.digest.slice(0, 12)}: ${why}`);
+    one((p) => { p.rig.skeleton.anchor = 0; }, "rig.skeleton.anchor: the anchor is not the joint the skeleton's shape gives");
+    one((p) => { p.rig.skeleton.joints[4].name = "neck"; }, "rig.skeleton.joints: two joints share a name");
+    one((p) => { p.rig.skeleton.joints.pop(); }, "rig: the skeleton's joints do not match its joint count");
+    one((p) => { p.clipIds = []; }, "rig.skeleton: a skeleton is kept only for a model with a clip to play");
+    one((p) => { delete p.rig.skeleton; }, "clipIds: clips are listed for a model with no skeleton that can play them");
+    one((p) => { p.refusedClips = [{ id: "run", reason: "no" }]; }, 'refusedClips: clip "run" is listed as playable and as refused');
   });
 
   it("treats a profile saved before skeleton clips as one that cannot play them", () => {
@@ -338,8 +372,17 @@ describe("checks and the profile contract", () => {
     expect(planExport(input, bytes).ok).toBe(true);
   });
 
-  it("names the evaluation profile that plays skeleton clips", () => {
+  it("gives every saved stage a new revision, so an old revision never matches (the changed-profile rule)", () => {
     expect(EVAL_PROFILE).toBe("stash-stage-eval-6");
+    // A figure stage saved under eval-5 with exactly today's inputs: its revision was the same fingerprint, under the
+    // old profile name. It no longer matches, so an edit prepared against it is a conflict.
+    const { input, scene, shots, assets, motion } = clipScene();
+    const used = (r: Record<string, unknown>) => Object.fromEntries(usedDigests(scene).map((d) => [d, r[d] ?? null]));
+    const payload = (profile: string) => ({ profile, scene, shots: shots.map((x) => ({ id: x.id, title: x.title, caption: x.caption, durationS: x.durationS, transition: x.transition })), assets: used(assets), motion: Object.fromEntries(usedDigests(scene).map((d) => [d, motion[d] ? hashJson(motion[d]) : null])) });
+    expect(hashJson(payload(EVAL_PROFILE))).toBe(input.revision);
+    const old = hashJson(payload("stash-stage-eval-5"));
+    expect(old).not.toBe(input.revision);
+    expect(applyOps(input, [], old)).toMatchObject({ ok: false, conflict: true });
   });
 });
 

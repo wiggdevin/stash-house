@@ -199,11 +199,23 @@ describe.skipIf(!tools.blender)("export proof: skeletons at their node rest, ski
   }, 300_000);
 
   it("drops the pose a file's clip leaves on an unanimated skeleton (A: a creature imported with its clip's pose)", async () => {
-    const raw = makeCreatureGlb({ clip: true, tinyHorn: true });
-    const { input, bytes } = stage({ beast: { model: load(raw) } });
+    // Only the clip's first key: it cannot play (a single frame), so the creature keeps no skeleton and the plan keys
+    // no joints, yet Blender's importer still leaves that first pose (root 2.4 down, middle turned 50 degrees).
+    const raw = editGlbJson(makeCreatureGlb({ clip: true, tinyHorn: true }), (j) => {
+      for (const s of (j.animations as Json[])[0]!.samplers as Json[]) for (const k of [s.input, s.output] as number[]) {
+        const acc = (j.accessors as Json[])[k]!;
+        acc.count = 1;
+        if (acc.max) { acc.min = [0]; acc.max = [0]; }
+      }
+    });
+    const beast = load(raw);
+    expect(beast.profile.refusedClips).toEqual([{ id: "run", reason: "it has a single frame, so it never changes the pose" }]);
+    const { input, bytes } = stage({ beast: { model: beast } });
     const planned = planExport(input, bytes);
     if (!planned.ok) throw new Error(planned.message);
     const key = planned.plan.keys.beast!;
+    const pm = planned.plan.data.members.find((x) => x.id === "beast")!;
+    expect(pm.kind === "model" && pm.joints).toBeFalsy();
     // Put the file's own clip back into the GLB Blender imports, as an export without the strip would see it.
     const unstripped = join(root, "unstripped.glb");
     writeFileSync(unstripped, withAnimations(planned.plan.files[`${key}.glb`]!, raw));
