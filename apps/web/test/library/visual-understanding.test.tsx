@@ -177,7 +177,12 @@ it("confirms the exact preview and can restore from history without a toast", as
 it("expands several chat results and opens the selected picture", () => {
   const open = vi.fn(), items = ["a","b"].map(itemId => ({ itemId, title: itemId, cover: null }));
   render(wrap(<Gallery items={items} open={open} />));
-  fireEvent.click(button("Expand gallery · 2")); fireEvent.click(button("b")); fireEvent.click(button("Open"));
+  fireEvent.click(button("Expand gallery · 2"));
+  fireEvent.click(button("Save to board"));
+  expect(screen.getByRole("dialog", { name: "Save a to a board" })).toBeTruthy();
+  fireEvent.click(button("b"));
+  expect(screen.queryByRole("dialog", { name: "Save a to a board" })).toBeNull();
+  fireEvent.click(button("Open"));
   expect(open).toHaveBeenCalledWith(items[1]); expect(screen.queryByRole("dialog")).toBeNull();
 });
 

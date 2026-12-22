@@ -61,7 +61,7 @@ export function LibraryGrid({ smartId, query, writableBoard, initial, noun = "sa
   const grid = (
     <section aria-label={label ?? "Grid"} data-testid={secondary ? "related-grid" : "library-grid"}>
       {toolbar && <GridToolbar count={total} exact={nearColor} noun={related ? "Matches" : board ? "items" : noun} secondary={secondary} color={color} onColor={onColor} />}
-      {q.isPaused ? <p role="status">Offline. Reconnect to see your results.</p> : q.isError ? <p role="alert" className="py-10 text-center text-sm text-muted-foreground">{message} <button className="text-white underline" onClick={() => void q.refetch()}>Retry</button></p>
+      {q.isPaused ? <p role="status">Offline. Reconnect to see your results.</p> : q.isError ? <p role="alert" className="py-10 text-center text-sm text-muted-foreground">{message} <button className="min-h-11 min-w-11 text-white underline" onClick={() => void q.refetch()}>Retry</button></p>
         : q.isPending ? <p className="py-10 text-center text-sm text-muted-foreground" aria-live="polite">{query.imageQueryId ? "Looking at this picture…" : "Loading…"}</p>
         : items.length === 0 ? <p className="py-10 text-center text-sm text-muted-foreground" data-testid="grid-empty">{query.imageQueryId ? "No similar pictures found." : color ? `No ${color} items here.` : empty}</p>
         : <MasonryGrid items={items} onNearEnd={related ? undefined : onNearEnd} label={label} trackOrder={!secondary} />}
@@ -80,7 +80,7 @@ function GridToolbar({ exact, count, noun, secondary, color, onColor }: { count:
   const close = useCallback(() => setMenu(null), []);
   useHotkey("g", () => setMenu((m) => (m === "grid" ? null : "grid")), "grid", !secondary);
   const icon = "inline-flex size-11 shrink-0 items-center justify-center rounded-full text-gray-400 transition-colors duration-over hover:bg-gray-900 hover:text-white";
-  const row = "flex h-9 w-full items-center gap-3 rounded-lg px-3 text-left text-sm text-gray-300 hover:bg-white/5 hover:text-white";
+  const row = "flex min-h-11 w-full items-center gap-3 rounded-lg px-3 text-left text-sm text-gray-300 hover:bg-white/5 hover:text-white";
   const active = exact ? { label: "#" + exact, swatch: "#" + exact } : COLOR_BUCKETS.find((b) => b.id === color);
   return (
     <div className={cn("flex flex-wrap items-center justify-between gap-2 pt-1 pb-4", board && "flex-wrap gap-2")}>
