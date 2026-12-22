@@ -65,8 +65,12 @@ Code is the source (`packages/scene/src`); this note holds the rules that code m
 
 - `revision` is the sha256 of canonical JSON of the evaluator profile (`EVAL_PROFILE`), the scene, the storyboard
   shots, the profiles of the used assets and their clip samples. Bump `EVAL_PROFILE` when evaluation changes.
-  Joint sizes did not bump it: before them a clip that sized a joint was refused, so no stored profile, sample or
-  scene changes meaning, and everything without sizes is stored and evaluated byte for byte as before.
+  Joint sizes bumped it to `stash-stage-eval-7`. Before them a clip that sized a joint was refused, so a profile
+  checked then lists that clip as refused and carries no samples for it: the same file now reads as a different
+  profile (the clip plays). Read under the old profile it would play nothing where the file moves, so it must not pass
+  for a current one. With the new profile every revision changes; at export the file is inspected again, its profile
+  differs, and the export stops with `asset-mismatch` ("check the model again"). There is no compatibility code.
+  Everything without sizes is otherwise stored, evaluated and exported as before (only the revision differs).
   Results, reports and exports carry their revision.
 - Every change is a batch of typed `EditOp`s through `applyOps(snapshot, ops, expectedRevision)`:
   a stale revision is a conflict, any bad op or an invalid final scene refuses the whole batch (≤ 256 ops),
@@ -127,15 +131,24 @@ Playing the model's own clips is a capability of its skeleton, separate from bei
   - "it has a single frame, so it never changes the pose"
   - "it moves no joint of the skeleton"
   - "it gives a joint a negative size (mirrors it), which the stage cannot play truthfully": at a key, or between
-    CUBICSPLINE keys whose tangents swing the curve below zero (bounded by 4/27 of the key interval times the two
-    tangents). A mirrored joint would turn its faces inside out.
+    CUBICSPLINE keys whose tangents swing the curve below zero, found at the curve's exact turning points (the roots
+    of its derivative, a quadratic, per segment and axis), wherever they fall between the stage's frames. A mirrored
+    joint would turn its faces inside out.
+  - "it changes the size of a joint between the stage's frames (a swing of more than 5% that no frame shows), which
+    the stage cannot play truthfully": a CUBICSPLINE size curve whose turning point is further than 5% of the joint's
+    size on that axis (its rest or largest key) from the line the stage draws between its two 24 fps samples. Such a
+    swing is refused, never dropped silently.
   - "it changes the size of a joint under a node that is stretched unevenly": a node between joints scaled unevenly
     (or mirrored) above a sized joint would take the size off the joint's own axes, which a bone cannot key.
   - A clip "changes the size" of a joint when its scale leaves the rest size by more than 1e-4 of it anywhere on the
-    played curve, the CUBICSPLINE bound above included. Only those joints get sizes; keys that hold the rest size
-    within 1e-4 (exporter noise) are dropped. This applies only to skeletons that are not `ready`.
+    played curve: at its keys and, between CUBICSPLINE keys, at the exact turning points (4/27 of the key interval
+    times the two tangents is only a quick first check). Only those joints get sizes; keys that hold the rest size
+    within 1e-4 (exporter noise) are dropped, and a dropped channel does not count towards the clip's length. This
+    applies only to skeletons that are not `ready`.
   - "all its keys fall at one instant, so it never changes the pose"
-  - "it is too long: the model's clips together are over the sample budget"
+  - "it is too long: the model's clips together are over the sample budget". Clips that change no size are admitted
+    first and size clips from the budget left, so new size clips never push out a clip that played before them;
+    clips, refusals and notes stay in the file's order.
   - "it holds one pose for its whole length, so it never changes the pose". This one applies only to skeletons that
     are not `ready`. Every turn stays within 1e-6 rad of its first sample, and no joint moves more than 1e-6 of the
     model height once the anchor's sideways travel is taken out. A clip that only slides the skeleton is therefore
@@ -162,7 +175,9 @@ Playing the model's own clips is a capability of its skeleton, separate from bei
   (parent × T × R × S, no scale compensation), so children inherit a size and a joint turned under an unevenly sized
   parent is sheared. A sized pose has no single scale per joint: `jointMatrices` composes it, and skinning, bounds,
   floor contact, foot sliding, `check` and the export all use those matrices. The loop and still rules compare sizes
-  by ratio (1% for a loop, 1e-4 for still). A size of zero plays (a part grown from nothing).
+  by ratio (1% for a loop, 1e-4 for still). A size of zero plays (a part grown from nothing). The package exports
+  `jointMatrices`; the rigid paths (`globals`, `jointGlobals`) refuse a sized pose ("compose it with jointMatrices")
+  rather than answer without its sizes.
 - Travel: the member's path (`poses`) moves, turns and scales the whole skeleton as it moves any model. The clip's own
   sideways travel is taken out by moving every root joint so the anchor keeps its rest horizontal position in member
   axes. The clip's pose is blended with rest first, and the anchor's travel is taken out of the blended pose, so the
@@ -275,10 +290,15 @@ Playing the model's own clips is a capability of its skeleton, separate from bei
   with `joints.rest`), not from turn deltas. Blender's matrices are single precision, so the script composes the
   poses in double precision and gives Blender only each bone's own place, turn and size; a bone that would need a
   shear to keep its shape (more than 1e-4 of its size) fails the export with that reason. A joint a clip shrinks
-  below 0.0005 is keyed at the larger of its size and 0.0005 on each axis, and readback expects it there. For such a
-  joint `scaleFloor` bounds the difference that makes (0.0005 times the distance from the joint, stretched by
-  the most every joint above is ever scaled, plus any difference carried down from above) rather than adding where
-  the point is with and without the floor, which would count a joint at full size most of the time twice over.
+  below 0.0005 is keyed at the larger of its size and 0.0005 on each axis, and readback expects it there. The floor is
+  on the joint's own size, the one its bone keys: a node between joints is a bone of its own and the armature is
+  Blender's object, so a size the stage folds them into (a bulb under a pivot scaled 0.01) is divided by that fold
+  first (`scaleFloor`'s `folds`; `SizeFloor.fold`), and a joint is kept no smaller than 0.0005 times its fold. For such a
+  joint `scaleFloor` bounds the difference that makes (0.0005 times the distance from the joint in its own units,
+  stretched by the most every node above is ever scaled, plus any difference carried down from above) rather than
+  adding where the point is with and without the floor, which would count a joint at full size most of the time twice
+  over. Rest matrices (`joints.rest`) are written at full precision: rounded to nine decimals a joint at a tiny rest
+  scale loses its axes.
 - Blender writes joint scales as half floats through OpenUSD's sparse value writer, which skips a frame whose sizes
   all differ little from the last one (measured with Blender 5.3: a held change under about 0.01 is dropped, a ramp of
   0.001 a frame is thinned to about every fifth frame; sizes came back 0.4% to 1.5% off). For a skeleton that changes size the script
@@ -310,10 +330,16 @@ Playing the model's own clips is a capability of its skeleton, separate from bei
   256 MB) and was compared in about 1 s, inside a 170 s export. Joint names at their 128-character limit would make
   the results about 130 MB (estimated, not measured). Checked for root position, rotation and visibility scale and every exported joint's world position and turn
   from its bind pose, however small the joint's scale; for a joint whose clip sizes it, its whole 3×3 (turn and size)
-  instead of the turn, within 0.2% of its largest entry at every frame (a size frozen 0.4% short fails); the drawn shape at the first, middle and last frame,
+  instead of the turn, within 0.2% of its largest entry at every frame (a size frozen 0.4% short fails), measured from
+  the bone's rest as the package has it (the rig's armature, `ExportPlan.sized`'s `enclosing`, times the bone's
+  unscaled rest in it, so an armature in centimetres or turned reads back as the plain one); and each joint's own size
+  along each of its axes (its parent's matrix inverted times its own, both worked back from the read-back), within
+  0.2% of that axis, so a thin axis frozen while the others are 600 times larger fails too (sizes reach the package as
+  half floats, about 1 part in 2048); the drawn shape at the first, middle and last frame,
   with skinned meshes deformed as a player does (UsdSkel) and compared with the file skinned at the evaluator's
   joints for that frame, every joint-weight set counted (intake refuses more than 8 sets on a shape; a model whose posed shape cannot be
-  worked out fails).
+  worked out fails). A posed shape is measured as drawn before anything needs the rest, so a part, or the whole
+  figure, sized to nothing at a shape frame is a speck, not a failure.
   Tolerances: roots 0.01 mm, joint positions 0.1 mm, rotations 0.05 degrees, shapes 0.1% of
   the height. Shapes are compared as whole-member boxes over the points faces use, at those three frames only: a
   difference inside the box, or between those frames, is found only if it moves or turns a joint. It also checks that the package was written for this revision (written on the show), that the member
