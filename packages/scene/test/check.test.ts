@@ -1,25 +1,28 @@
 // One scene per fault from the failure this package must prevent, plus the clean scene, evidence and fixes.
 import { describe, expect, it } from "vitest";
-import { check, type CheckEvidence } from "../src/check.ts";
+import { check as checkReport, type CheckEvidence, type Rgb } from "../src/check.ts";
 import { qaxis } from "../src/math.ts";
 import { applyOps } from "../src/ops.ts";
-import { makeInput } from "../src/revision.ts";
-import type { SceneInput, SceneIssue } from "../src/types.ts";
+import type { SceneIssue, Snapshot } from "../src/types.ts";
 import { cleanScene, variant } from "./fixtures/clean.ts";
+import { evidence } from "./fixtures/evidence.ts";
 import { pose } from "./fixtures/proof.ts";
 
 const base = cleanScene();
-const FULL: CheckEvidence = {
+const check = (input: Snapshot, ev?: CheckEvidence) => checkReport(input, ev).issues;
+type Seen = { colors?: Record<string, Rgb>; text?: Record<string, string>; visible?: Record<string, number> };
+const FULL_SEEN: Required<Seen> = {
   colors: { ava: [0.85, 0.35, 0.25], bo: [0.2, 0.45, 0.85] },
-  renderedText: { sign: "HELLO" },
-  visibleFraction: { ava: 0.9, bo: 0.95, cake: 0.8, sign: 1 },
+  text: { sign: "HELLO" },
+  visible: { ava: 0.9, bo: 0.95, cake: 0.8, sign: 1 },
 };
-const problems = (issues: SceneIssue[]) => issues.filter((i) => i.severity !== "info");
-const byRule = (issues: SceneIssue[], rule: string) => issues.filter((i) => i.rule === rule);
+const full = (input: Snapshot, over: Seen = {}) => evidence(input, { ...FULL_SEEN, ...over });
+const problems = (issues: readonly SceneIssue[]) => issues.filter((i) => i.severity !== "info");
+const byRule = (issues: readonly SceneIssue[], rule: string) => issues.filter((i) => i.rule === rule);
 const keyMember = { name: "the key", role: "prop" as const, source: { kind: "model" as const, asset: { itemId: "item-key", digest: base.assets.key.profile.digest } }, heightM: 0.02, initial: pose([-0.05, 0, 0.03]), shown: true };
 const grip = { positionM: [0, 0, 0] as const, rotation: qaxis([1, 0, 0], Math.PI / 2) };
 
-function expectOne(issues: SceneIssue[], rule: string, severity: SceneIssue["severity"], confidence: SceneIssue["confidence"], memberName: string) {
+function expectOne(issues: readonly SceneIssue[], rule: string, severity: SceneIssue["severity"], confidence: SceneIssue["confidence"], memberName: string) {
   const hits = byRule(issues, rule);
   expect(hits.length, `${rule} in ${JSON.stringify(issues.map((i) => i.id))}`).toBeGreaterThan(0);
   const i = hits[0]!;
@@ -33,10 +36,10 @@ function expectOne(issues: SceneIssue[], rule: string, severity: SceneIssue["sev
   return i;
 }
 
-function applyFix(input: SceneInput, issue: SceneIssue): SceneInput {
+function applyFix(input: Snapshot, issue: SceneIssue): Snapshot {
   const r = applyOps(input, issue.fix!, issue.revision);
   if (!r.ok) throw new Error(r.errors.join("; "));
-  return makeInput(r.scene, input.shots, input.assets);
+  return r.snapshot;
 }
 
 describe("clean scene", () => {
@@ -48,7 +51,8 @@ describe("clean scene", () => {
     expect(issues.every((i) => i.confidence === "unverified")).toBe(true);
   });
   it("has zero issues with full evidence", () => {
-    expect(check(base.input, FULL)).toEqual([]);
+    const report = checkReport(base.input, full(base.input));
+    expect(report).toEqual({ revision: base.input.revision, issues: [] });
   });
   it("gives stable ids: the same problem keeps its id across unrelated edits", () => {
     const broken = variant((s) => { (s.members.sign!.source as { text: string }).text = "HELO"; });
@@ -67,7 +71,7 @@ describe("the ten faults", () => {
     const i = expectOne(check(typo), "lettering", "error", "confirmed", "sign");
     expect(i.message).toContain("HELO");
     expect(byRule(check(applyFix(typo, i)), "lettering").filter((x) => x.severity === "error")).toEqual([]);
-    const unreadable = check(base.input, { ...FULL, renderedText: { sign: "HFLL0" } });
+    const unreadable = check(base.input, full(base.input, { text: { sign: "HFLL0" } }));
     expectOne(unreadable, "lettering", "error", "confirmed", "sign");
   });
 
@@ -111,7 +115,8 @@ describe("the ten faults", () => {
 
   it("6. figures passing through props", () => {
     const input = variant((s) => { s.members.cake!.initial = pose([-0.035, 0, 0]); });
-    const i = expectOne(check(input), "passing-through", "error", "confirmed", "the cake");
+    // Overlapping boxes prove nothing about the meshes inside them: a possible problem, never a confirmed one.
+    const i = expectOne(check(input), "passing-through", "warning", "possible", "the cake");
     expect(i.memberIds).toEqual(["ava", "cake"]);
     // An authored contact for that moment is allowed.
     const allowed = variant((s) => {
@@ -123,9 +128,14 @@ describe("the ten faults", () => {
   });
 
   it("7. wrong framing across the viewer sweep", () => {
+    // A prop's box holds its whole mesh, so a box wholly past one edge of the view proves it is out.
+    const prop = variant((s) => { s.members.cake!.initial = pose([0.4, 0, 0.04]); });
+    const p = expectOne(check(prop), "framing", "error", "confirmed", "the cake");
+    expect(p.message).toMatch(/is out of the picture/);
+    // A posed figure's box is an estimate around its joints: probably out, never confirmed.
     const input = variant((s) => { s.members.bo!.initial = pose([0.3, 0, 0], -90); });
-    const i = expectOne(check(input), "framing", "error", "confirmed", "Bo");
-    expect(i.message).toMatch(/out of the picture/);
+    const i = expectOne(check(input), "framing", "warning", "possible", "Bo");
+    expect(i.message).toMatch(/probably out of the picture/);
     const edge = variant((s) => { s.members.bo!.initial = pose([0.115, 0, 0], -90); });
     expect(byRule(check(edge), "framing")[0]).toMatchObject({ severity: "warning", confidence: "possible" });
   });
@@ -146,9 +156,9 @@ describe("the ten faults", () => {
   });
 
   it("10. two figures too close in colour", () => {
-    const close = check(base.input, { ...FULL, colors: { ava: [0.8, 0.3, 0.25], bo: [0.82, 0.31, 0.26] } });
+    const close = check(base.input, full(base.input, { colors: { ava: [0.8, 0.3, 0.25], bo: [0.82, 0.31, 0.26] } }));
     expectOne(close, "distinguishable", "warning", "confirmed", "Ava");
-    expect(byRule(check(base.input, FULL), "distinguishable")).toEqual([]);
+    expect(byRule(check(base.input, full(base.input)), "distinguishable")).toEqual([]);
   });
 });
 
@@ -192,7 +202,7 @@ describe("other rules", () => {
     const input = variant((s) => {
       (s.members as Record<string, unknown>).blank = { name: "the tree", role: "set", source: { kind: "empty" }, heightM: 0.05, initial: pose([0.08, 0, -0.06]), shown: true };
       (s.members as Record<string, unknown>).photo = { name: "the moon", role: "set", source: { kind: "picture", asset: { itemId: "item-moon", digest: "a".repeat(64) } }, heightM: 0.05, initial: pose([-0.08, 0, -0.06]), shown: true };
-      s.members.sign!.heightM = 0.004;
+      s.members.sign!.heightM = 0.005;
     });
     const issues = check(input);
     expect(byRule(issues, "empty-member")[0]!.message).toContain("The tree");

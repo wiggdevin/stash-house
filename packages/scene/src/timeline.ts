@@ -1,6 +1,7 @@
 // One clock: the timeline is derived from the ordered shot snapshot. Beats are consecutive and never overlap; every beat
 // owns [start, end) except the last, which also owns its end. A storyboard fade stays film metadata and plays as a cut.
-import { LIMITS } from "./schema.ts";
+import { quantizeUnit } from "./hash.ts";
+import { EXTERNAL_IDS, LIMITS } from "./schema.ts";
 import type { Beat, Id, SceneV1, ShotInput } from "./types.ts";
 
 export const FPS = 24;
@@ -35,7 +36,7 @@ export function buildTimeline(scene: SceneV1, shots: readonly ShotInput[]): Time
   for (const s of shots) {
     if (seen.has(s.id)) errors.push(`shot "${s.id}" appears twice`);
     seen.add(s.id);
-    if (!Number.isFinite(s.durationS) || s.durationS < 0.1 || s.durationS > LIMITS.totalSeconds) errors.push(`shot "${s.id}" needs a duration between 0.1 and ${LIMITS.totalSeconds} seconds`);
+    if (!Number.isFinite(s.durationS) || s.durationS < EXTERNAL_IDS.shotMinS || s.durationS > EXTERNAL_IDS.shotMaxS) errors.push(`shot "${s.id}" needs a duration between ${EXTERNAL_IDS.shotMinS} and ${EXTERNAL_IDS.shotMaxS} seconds`);
   }
   const total = shots.reduce((a, s) => a + (Number.isFinite(s.durationS) ? s.durationS : 0), 0);
   if (total > LIMITS.totalSeconds + 1e-9) errors.push(`the shots add up to ${total.toFixed(2)} s, over the ${LIMITS.totalSeconds} s limit`);
@@ -61,8 +62,8 @@ export function locate(tl: Timeline, t: number): { index: number; u: number } {
     if (tl.beats[mid]!.startS <= tc) lo = mid; else hi = mid - 1;
   }
   const b = tl.beats[lo]!;
-  // Snap to a 1e-9 grid so a time computed as start + u * duration lands on the authored key, not just before it.
-  const u = Math.round(((tc - b.startS) / b.durationS) * 1e9) / 1e9;
+  // Snap to the authored 1e-6 grid so a time computed as start + u * duration lands on the authored key, not beside it.
+  const u = quantizeUnit((tc - b.startS) / b.durationS);
   if (u >= 1 && lo < n - 1) return { index: lo + 1, u: 0 };
   return { index: lo, u: Math.min(1, Math.max(0, u)) };
 }

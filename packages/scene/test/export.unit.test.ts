@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { check } from "../src/check.ts";
 import { beatsJson, cardJson, continuityJson, exportedDuration, exportStage, resolveTools, runProcess, scrubbedEnv } from "../src/export/index.ts";
-import { makeInput } from "../src/revision.ts";
+import { PLAYER_LAYER_FIELDS } from "../src/export/files.ts";
+import { build } from "./fixtures/build.ts";
 import { cleanScene } from "./fixtures/clean.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "stash-scene-unit-"));
@@ -56,21 +57,30 @@ describe("card files", () => {
   const { input, shots } = cleanScene();
 
   it("card.json has no version field, the card width, and a whole-frame duration", () => {
-    const card = cardJson(input, { id: "card-1", title: "A test card", triggerImage: "front.jpg", audio: [{ src: "song.m4a", loop: false }] });
+    const card = cardJson(input, { id: "card-1", title: "A test card", triggerImage: "front.jpg", audio: [{ file: "song.m4a", loop: false }] });
     expect(card).not.toHaveProperty("version");
     expect(card.trigger).toEqual({ image: "front.jpg", widthMeters: input.scene.card.widthM });
     expect(card.duration).toBe(3.5);
     expect(card.layers).toEqual([
-      { kind: "model", src: "stage.usdz", position: [0, 0, 0], fit: false, loop: false },
-      { kind: "audio", src: "song.m4a", loop: false },
+      { kind: "model", file: "stage.usdz", position: [0, 0, 0], fit: false, loop: false },
+      { kind: "audio", file: "song.m4a", loop: false },
     ]);
     expect(exportedDuration(1.01)).toBeCloseTo(25 / 24, 12);
     expect(exportedDuration(2)).toBe(2);
   });
 
+  it("card.json uses only fields the player reads", () => {
+    const card = cardJson(input, { id: "card-1", title: "A test card", triggerImage: "front.jpg", audio: [{ file: "song.m4a", loop: true, start: 0.5, end: 3, volume: 0.8 }] });
+    expect(Object.keys(card).sort()).toEqual(["duration", "id", "layers", "title", "trigger"]);
+    expect(Object.keys(card.trigger).sort()).toEqual(["image", "widthMeters"]);
+    const allowed = new Set<string>(PLAYER_LAYER_FIELDS);
+    for (const layer of card.layers) for (const k of Object.keys(layer)) expect(allowed.has(k), `layer field "${k}"`).toBe(true);
+    expect(card.layers.every((l) => typeof (l as { file?: unknown }).file === "string")).toBe(true);
+  });
+
   it("beats.json follows the storyboard and notes fades and missing action", () => {
     const fadeShots = [{ ...shots[0]!, transition: "fade" as const }, shots[1]!, { id: "shot-z", title: "Ending", caption: "Bow.", durationS: 1, transition: "cut" as const }];
-    const inp = makeInput(input.scene, fadeShots, input.assets);
+    const inp = build({ scene: input.scene, shots: fadeShots, assets: input.assets });
     const beats = beatsJson(inp, cardJson(inp, { id: "c", title: "t", triggerImage: "f.jpg" }));
     expect(beats.map((b) => [b.n, b.title, b.seconds])).toEqual([[1, shots[0]!.title, 2], [2, shots[1]!.title, 1.5], [3, "Ending", 1]]);
     expect(beats[0]!.notes).toMatch(/fades here/);
@@ -79,12 +89,24 @@ describe("card files", () => {
     expect(beats[0]!.sound).toBe("none");
   });
 
+  it("beats.json lists the layers by name, only those that play in each beat", () => {
+    // Shot a runs 0-2 s and shot b 2-3.5 s; the song plays 0.5-1.5 s and the chime from 2.5 s to the end.
+    const card = cardJson(input, { id: "c", title: "t", triggerImage: "f.jpg", audio: [{ file: "song.m4a", loop: false, start: 0.5, end: 1.5 }, { file: "chime.m4a", loop: false, start: 2.5 }] });
+    const beats = beatsJson(input, card);
+    expect(beats.map((b) => b.layers)).toEqual([["stage.usdz", "song.m4a"], ["stage.usdz", "chime.m4a"]]);
+    expect(beats.map((b) => b.sound)).toEqual(["song.m4a", "chime.m4a"]);
+    for (const b of beats) for (const l of b.layers) expect(typeof l).toBe("string");
+  });
+
   it("continuity.json counts by severity and refuses results from another revision", () => {
-    const issues = check(input);
-    const c = continuityJson(input, issues);
+    const report = check(input);
+    const c = continuityJson(input, report);
     expect(c.revision).toBe(input.revision);
-    expect(c.counts.unverified).toBe(issues.length);
-    const moved = makeInput(input.scene, [shots[1]!, shots[0]!], input.assets);
-    expect(() => continuityJson(moved, issues)).toThrow(/another revision/);
+    expect(c.counts.unverified).toBe(report.issues.length);
+    const moved = build({ scene: input.scene, shots: [shots[1]!, shots[0]!], assets: input.assets });
+    expect(() => continuityJson(moved, report)).toThrow(/belongs to another version/);
+    // A clean report still names its revision, so it is refused for another one too.
+    const clean = { revision: input.revision, issues: [] };
+    expect(() => continuityJson(moved, clean)).toThrow(/belongs to another version/);
   });
 });

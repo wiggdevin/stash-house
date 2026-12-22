@@ -1,9 +1,9 @@
 // A small scene with nothing wrong in it, the base that each fault test breaks in one way.
-import { makeInput } from "../../src/revision.ts";
-import type { AssetProfile, Beat, Member, SceneInput, SceneV1, ShotInput } from "../../src/types.ts";
+import type { AssetProfile, Beat, Member, SceneV1, ShotInput, Snapshot } from "../../src/types.ts";
+import { build, MAKE_ID } from "./build.ts";
 import { pose, proofAssets } from "./proof.ts";
 
-export type Clean = { scene: SceneV1; shots: ShotInput[]; profiles: Record<string, AssetProfile>; assets: ReturnType<typeof proofAssets>; input: SceneInput };
+export type Clean = { scene: SceneV1; shots: ShotInput[]; profiles: Record<string, AssetProfile>; assets: ReturnType<typeof proofAssets>; input: Snapshot };
 
 const model = (itemId: string, digest: string) => ({ kind: "model" as const, asset: { itemId, digest } });
 
@@ -32,7 +32,7 @@ export function cleanScene(assets = proofAssets()): Clean {
   };
   const scene: SceneV1 = {
     version: 1,
-    storyboardMakeId: "make-clean",
+    storyboardMakeId: MAKE_ID(1),
     card: { widthM: 0.2, heightM: 0.14 },
     viewer: { distanceM: 0.45, elevationDeg: 35, azimuthDeg: 0, sweepDeg: 40, verticalFovDeg: 50, aspect: 0.6 },
     members,
@@ -43,12 +43,12 @@ export function cleanScene(assets = proofAssets()): Clean {
     { id: "shot-b", title: "Bo waves", caption: "Bo waves.", durationS: 1.5, transition: "cut" },
   ];
   const profiles = Object.fromEntries(Object.values(assets).map((a) => [a.profile.digest, a.profile]));
-  return { scene, shots, profiles, assets, input: makeInput(scene, shots, profiles) };
+  return { scene, shots, profiles, assets, input: build({ scene, shots, assets: profiles }) };
 }
 
-/** Rebuild the input after editing a deep copy of the clean scene. */
-export function variant(edit: (s: SceneV1, shots: ShotInput[], profiles: Record<string, AssetProfile>) => void, base = cleanScene()): SceneInput {
+/** Rebuild the snapshot after editing a deep copy of the clean scene. */
+export function variant(edit: (s: SceneV1, shots: ShotInput[], profiles: Record<string, AssetProfile>) => void, base = cleanScene()): Snapshot {
   const scene = structuredClone(base.scene) as SceneV1, shots = structuredClone(base.shots), profiles = structuredClone(base.profiles);
   edit(scene, shots, profiles);
-  return makeInput(scene, shots, profiles);
+  return build({ scene, shots, assets: profiles });
 }

@@ -2,8 +2,8 @@
 // write), one held clip with hip travel, one looping clip with CUBICSPLINE and STEP channels, one single-key clip.
 import { inspectGlb } from "../../src/glb/index.ts";
 import { qaxis } from "../../src/math.ts";
-import { makeInput } from "../../src/revision.ts";
-import type { AssetMotion, AssetProfile, Beat, Member, Quat, SceneInput, SceneV1, ShotInput } from "../../src/types.ts";
+import type { AssetMotion, AssetProfile, Beat, Member, Quat, SceneV1, ShotInput, Snapshot } from "../../src/types.ts";
+import { build, MAKE_ID } from "./build.ts";
 import { makeFigureGlb, makePropGlb, type ClipDef } from "./glb-writer.ts";
 import { pose } from "./proof.ts";
 
@@ -64,7 +64,7 @@ export function clipScene(withMotion = true) {
   };
   const scene: SceneV1 = {
     version: 1,
-    storyboardMakeId: "make-clip",
+    storyboardMakeId: MAKE_ID(3),
     card: { widthM: 0.127, heightM: 0.178 },
     viewer: { distanceM: 0.45, elevationDeg: 35, azimuthDeg: 0, sweepDeg: 40, verticalFovDeg: 50, aspect: 0.6 },
     members,
@@ -78,6 +78,6 @@ export function clipScene(withMotion = true) {
   ];
   const assets: Record<string, AssetProfile> = { [fig.profile.digest]: fig.profile, [cupR.profile.digest]: cupR.profile };
   const motion: Record<string, AssetMotion> = withMotion ? { [fig.profile.digest]: fig.motion } : {};
-  const input: SceneInput = makeInput(scene, shots, assets, motion);
+  const input: Snapshot = build({ scene, shots, assets, motion });
   return { input, scene, shots, assets, motion, fig, cup: { bytes: cupBytes, profile: cupR.profile } };
 }

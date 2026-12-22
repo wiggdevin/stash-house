@@ -20,12 +20,14 @@ describe.skipIf(!tools.blender)("export proof (Blender)", () => {
     const { input, assets } = proofScene();
     const bytesByDigest = Object.fromEntries(Object.values(assets).map((a) => [a.profile.digest, a.bytes]));
     const r = await exportStage(input, bytesByDigest, { blenderPath, usdcheckerPath, timeoutMs: 240_000 });
-    if (r.status !== "ok") throw new Error(`${r.status}: ${r.message}`);
+    if (r.status === "needs-blender" || r.status === "failed") throw new Error(`${r.status}: ${r.message}`);
+    expect(r.status).toBe(tools.usdchecker ? "ok" : "unvalidated");
+    expect(r.revision).toBe(input.revision);
     console.log(`package ${(r.bytes / 1024).toFixed(1)} KB in ${r.ms} ms with Blender ${r.blenderVersion}`);
     console.log("members", JSON.stringify(r.members.map((m) => ({ id: m.id, tri: m.triangles, joints: m.joints, tex: m.textures.map((t) => `${t.width}x${t.height}`) }))));
     console.log("warnings", JSON.stringify(r.warnings));
-    console.log("usdchecker", JSON.stringify(r.check));
-    if (tools.usdchecker) expect(r.check).toMatchObject({ ran: true, ok: true });
+    console.log("validation", JSON.stringify(r.validation));
+    if (tools.usdchecker) expect(r.validation.state).toBe("passed");
 
     const frames = [0, 12, 30, 47, 60, 85, 100, 110, 125, 140, r.plan.baked.times.length - 1];
     const keys = r.plan.keys;

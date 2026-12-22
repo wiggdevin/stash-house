@@ -54,8 +54,12 @@ export type Hold = Span & {
   objectId: Id;
   holderId: Id;
   hand: Hand;
-  /** Object root pose relative to the calibrated hand socket, in metres. */
-  offset: Pose;
+  /**
+   * Object root pose relative to the calibrated hand socket, in metres. May be left out only when the hold takes the
+   * object straight from another hand (it starts where another hold of the same object ends): the receiving offset is
+   * then worked out from where the giver holds the object at that instant, so nothing jumps.
+   */
+  offset?: Pose;
 };
 
 export type NeedBody =
@@ -176,7 +180,8 @@ export type ClipJoint = { joint: string; rotation?: readonly number[]; translati
 /**
  * An imported clip, sampled once at intake at a fixed 24 fps: sample k is at min(k / fps, durationS) after the
  * clip's first key. `loops` is true when the first and last poses match (rotations within 1°, joint offsets within
- * 1% of the model height; root and pelvis travel excluded).
+ * 1% of the model height; root and pelvis travel is compared by pelvis height only, since the stage drops the
+ * sideways travel and keeps the height).
  */
 export type ClipSamples = {
   id: string;
@@ -190,13 +195,24 @@ export type ClipSamples = {
 /** Sampled motion bound to one asset digest. Evaluation input beside the profile; never stored in the scene. */
 export type AssetMotion = { digest: string; clips: readonly ClipSamples[] };
 
-export type SceneInput = {
-  scene: SceneV1;
-  shots: readonly ShotInput[];
-  assets: Readonly<Record<string, AssetProfile>>;
-  /** Clip samples by asset digest. Part of the revision. */
-  motion?: Readonly<Record<string, AssetMotion>>;
-  revision: string;
+declare const SNAPSHOT: unique symbol;
+/**
+ * The only thing evaluate, check and export accept, made by buildSnapshot: validated, normalised (times on the 1e-6
+ * grid, numbers on the 1e-9 grid), external references resolved, motion checked and the revision computed. Deeply
+ * frozen and never shared with the caller's objects.
+ */
+export type Snapshot = {
+  readonly scene: SceneV1;
+  readonly shots: readonly ShotInput[];
+  /** Profiles of the assets the scene uses, by digest. Unused profiles are dropped. */
+  readonly assets: Readonly<Record<string, AssetProfile>>;
+  /** Clip samples by asset digest, for used assets only. Part of the revision. */
+  readonly motion: Readonly<Record<string, AssetMotion>>;
+  readonly revision: string;
+  /** The stored form of the scene: store exactly these bytes. */
+  readonly sceneJson: string;
+  readonly sceneBytes: number;
+  readonly [SNAPSHOT]: true;
 };
 
 // ---- Outputs -----------------------------------------------------------------------------------------------------
@@ -233,6 +249,12 @@ export type SceneIssue = {
   startS: number;
   endS: number;
   message: string;
-  /** Present only where applying it cannot make things worse. Apply with the issue's revision as expected revision. */
+  /**
+   * Present only when it was tried: applying it to this revision removes no shot's checks and adds no new error or
+   * warning anywhere in the show. Apply with the issue's revision as the expected revision.
+   */
   fix?: readonly import("./ops.ts").EditOp[];
 };
+
+/** What check() returns, clean or not. Exports and the page refuse a report whose revision is not the stage's. */
+export type CheckReport = { revision: string; issues: readonly SceneIssue[] };

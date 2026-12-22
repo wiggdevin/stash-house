@@ -43,11 +43,31 @@ export function sha256(data: Uint8Array): string {
 
 export const utf8 = (s: string): Uint8Array => new TextEncoder().encode(s);
 
-/** Round to 1e-9 so the same scene authored on two machines fingerprints the same; -0 becomes 0. */
-const normNumber = (n: number): number => {
+/** Round to 1e-9 so the same scene authored on two machines fingerprints the same; -0 becomes 0. Idempotent. */
+export const normNumber = (n: number): number => {
   const r = Math.round(n * 1e9) / 1e9;
   return Object.is(r, -0) ? 0 : r;
 };
+
+/** The authored time grid: local beat times (0..1) are stored, hashed, evaluated and queried on steps of 1e-6. */
+export const TIME_GRID = 1e6;
+export const quantizeUnit = (u: number): number => {
+  const r = Math.round(u * TIME_GRID) / TIME_GRID;
+  return Object.is(r, -0) ? 0 : r;
+};
+
+/** A deep copy of plain JSON data with every number on the 1e-9 grid, so what is stored is exactly what is hashed. */
+export function normalizeJson<T>(value: T): T {
+  if (typeof value === "number") return normNumber(value) as T;
+  if (Array.isArray(value)) return value.map((v) => normalizeJson(v)) as T;
+  if (value !== null && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    // defineProperty, not assignment: a "__proto__" key stays a plain key and never becomes the prototype.
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) if (v !== undefined) Object.defineProperty(out, k, { value: normalizeJson(v), enumerable: true, writable: true, configurable: true });
+    return out as T;
+  }
+  return value;
+}
 
 /** JSON with sorted object keys, normalized numbers and no undefined values. Throws on non-finite numbers. */
 export function canonicalJson(value: unknown): string {

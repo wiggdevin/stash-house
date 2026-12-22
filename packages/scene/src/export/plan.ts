@@ -2,9 +2,10 @@
 // Blender axes are Z up with the viewer at -Y; the card frame is Y up with the viewer at +Z. C maps card to Blender.
 import { bake, jointGlobals, profileOf, rigOf, type Baked } from "../evaluate.ts";
 import { rewriteForExport } from "../glb/index.ts";
+import { sha256 } from "../hash.ts";
 import { mfromPose, mfromTRS, minvert, mmul } from "../math.ts";
 import { globals } from "../rig.ts";
-import type { Id, Pose, Quat, SceneInput, Vec3 } from "../types.ts";
+import type { Id, Pose, Quat, Snapshot, Vec3 } from "../types.ts";
 
 export const EXPORT_DATA_VERSION = 1;
 /** Scale used for a member that is not shown. Never zero and never hidden: both break the target player. */
@@ -46,8 +47,8 @@ export type ExportPlan = {
   data: ExportData;
   /** GLB files to place next to the data, by file name. */
   files: Record<string, Uint8Array>;
-  /** Members left out of the package, with a plain reason. */
-  skipped: { id: Id; reason: string }[];
+  /** Members left out of the package on purpose (nothing in them, or a flat picture), with a plain reason. */
+  omitted: { id: Id; reason: string }[];
   /** Export key (USD prim name) of each exported member. */
   keys: Record<Id, string>;
   baked: Baked;
@@ -63,31 +64,41 @@ function moverFrames(world: readonly Pose[], shown: readonly boolean[]): number[
   return world.map((p, k) => [...toB(p.positionM), ...quatToB(p.rotation), shown[k] ? 1 : HIDDEN_SCALE].map(round));
 }
 
+export type PlanFailure = { ok: false; reason: "asset-mismatch" | "missing-model" | "empty" | "error"; message: string };
+export type PlanResult = { ok: true; plan: ExportPlan } | PlanFailure;
+
 /**
- * Plan an export. `assets` maps an asset digest to its GLB bytes; each GLB is re-checked here and renamed for export.
- * Members without a usable source are skipped with a reason; nothing is invented for them.
+ * Plan an export. `assets` maps an asset digest to its GLB bytes. Every model the scene uses must be there, and its
+ * bytes must hash to the digest the scene asks for, which is also the digest its profile was made from; otherwise
+ * nothing is exported. Each GLB is re-checked here and renamed for export. Empty members and pictures are left out
+ * with a reason (the result says so); nothing is invented for them. A plan with no members at all is refused.
  */
-export function planExport(input: SceneInput, assets: Readonly<Record<string, Uint8Array>>, opts: { maxTexturePx?: number } = {}): ExportPlan {
+export function planExport(input: Snapshot, assets: Readonly<Record<string, Uint8Array>>, opts: { maxTexturePx?: number } = {}): PlanResult {
   const baked = bake(input);
   const data: ExportData = { version: EXPORT_DATA_VERSION, revision: input.revision, fps: baked.fps, frames: baked.times.length, maxTexturePx: opts.maxTexturePx ?? 1024, members: [] };
   const files: Record<string, Uint8Array> = {};
-  const skipped: ExportPlan["skipped"] = [];
+  const omitted: ExportPlan["omitted"] = [];
   const keys: Record<Id, string> = {};
-  const ids = Object.keys(input.scene.members).sort();
+  const ids = Object.keys(input.scene.members).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  let failure: PlanFailure | null = null;
+  const fail = (reason: PlanFailure["reason"], message: string) => { failure ??= { ok: false, reason, message }; };
   ids.forEach((id, i) => {
+    if (failure) return;
     const m = input.scene.members[id]!, b = baked.members[id]!, key = `member_${i}`;
     const mover = moverFrames(b.world, b.shown);
-    if (m.source.kind === "empty") return void skipped.push({ id, reason: `${m.name} has nothing in it yet` });
-    if (m.source.kind === "picture") return void skipped.push({ id, reason: `${m.name} is a picture; pictures are not in the 3D package yet` });
+    if (m.source.kind === "empty") return void omitted.push({ id, reason: `${m.name} has nothing in it yet` });
+    if (m.source.kind === "picture") return void omitted.push({ id, reason: `${m.name} is a picture; pictures are not in the 3D package yet` });
     if (m.source.kind === "text") {
       keys[id] = key;
       data.members.push({ key, id, name: m.name, kind: "text", text: m.source.text, color: hexColor(m.source.color), heightM: m.heightM, mover });
       return;
     }
-    const prof = profileOf(input, id), bytes = assets[m.source.asset.digest];
-    if (!prof || !bytes) return void skipped.push({ id, reason: `the model for ${m.name} is missing` });
+    const want = m.source.asset.digest;
+    const prof = profileOf(input, id), bytes = Object.prototype.hasOwnProperty.call(assets, want) ? assets[want] : undefined;
+    if (!prof || !bytes) return fail("missing-model", `The model for ${m.name} is missing, so the stage cannot be exported.`);
+    if (prof.digest !== want || sha256(bytes) !== want) return fail("asset-mismatch", `The file given for ${m.name} is not the model the stage uses; export stopped.`);
     const rw = rewriteForExport(bytes, key);
-    if (!rw.ok) return void skipped.push({ id, reason: `the model for ${m.name} cannot be used: ${rw.errors[0]}` });
+    if (!rw.ok) return fail("error", `The model for ${m.name} cannot be used: ${rw.errors[0]}`);
     const file = `${key}.glb`;
     files[file] = rw.glb.bytes;
     // import space = C * model space; member space = s * modelToMember * model space.
@@ -95,7 +106,7 @@ export function planExport(input: SceneInput, assets: Readonly<Record<string, Ui
     const out: ExportMemberData = { key, id, name: m.name, kind: "model", glb: file, fit: rows(fit), mover };
     const rig = rigOf(input, id);
     if (rig && b.jointLocal) {
-      if (rw.glb.jointNodes.length !== rig.joints.length) return void skipped.push({ id, reason: `the skeleton of ${m.name} changed between checks` });
+      if (rw.glb.jointNodes.length !== rig.joints.length) return fail("asset-mismatch", `The skeleton of ${m.name} does not match its checked profile; export stopped.`);
       const rest = globals(rig.joints).map((g) => mfromTRS(g.pos, g.rot, [g.scale, g.scale, g.scale]));
       const restInv = rest.map((r) => minvert(r)!);
       out.joints = {
@@ -108,5 +119,7 @@ export function planExport(input: SceneInput, assets: Readonly<Record<string, Ui
     keys[id] = key;
     data.members.push(out);
   });
-  return { data, files, skipped, keys, baked };
+  if (failure) return failure;
+  if (!data.members.length) return { ok: false, reason: "empty", message: "Nothing on the stage can go into the AR file yet." };
+  return { ok: true, plan: { data, files, omitted, keys, baked } };
 }

@@ -2,11 +2,18 @@
 // card.json and beats.json follow the player's shapes (no version field); positions are in card widths.
 import { timelineOf } from "../evaluate.ts";
 import { FPS, sampleTimes } from "../timeline.ts";
-import type { Id, SceneInput, SceneIssue } from "../types.ts";
+import type { CheckReport, Id, SceneIssue, Snapshot } from "../types.ts";
+
+/**
+ * The player's layer fields, all of them. card.json layers use only these; a test holds the files to this list.
+ * Layers name their file with `file`.
+ */
+export const PLAYER_LAYER_FIELDS = ["kind", "file", "preset", "placement", "start", "end", "fadeIn", "fadeOut", "position", "to", "rate", "travel", "fit", "turn", "scale", "depth", "loop", "volume", "muted"] as const;
 
 export type CardLayer =
-  | { kind: "model"; src: string; position: [number, number, number]; fit: false; loop: false }
-  | { kind: "audio"; src: string; loop: boolean };
+  | { kind: "model"; file: string; position: [number, number, number]; fit: false; loop: false }
+  /** start and end in show seconds; left out, the sound plays from the start to the end of the show. */
+  | { kind: "audio"; file: string; loop: boolean; start?: number; end?: number; volume?: number };
 
 export type CardJson = {
   id: Id;
@@ -22,8 +29,8 @@ export type BeatJson = {
   title: string;
   /** Seconds this beat lasts. */
   seconds: number;
-  /** Layers playing during the beat, by index into card.json layers. */
-  layers: number[];
+  /** Names of the layers that play or appear during the beat: each layer's file name, as in card.json. */
+  layers: string[];
   action: string;
   sound: string;
   notes?: string;
@@ -35,44 +42,55 @@ export type ContinuityJson = {
   issues: SceneIssue[];
 };
 
-export type CardFileOptions = { id: Id; title: string; triggerImage: string; modelFile?: string; audio?: { src: string; loop: boolean }[] };
+export type CardAudio = { file: string; loop: boolean; start?: number; end?: number; volume?: number };
+export type CardFileOptions = { id: Id; title: string; triggerImage: string; modelFile?: string; audio?: CardAudio[] };
 
 /** The exported show's length: its last time code over 24 fps, from the same samples the bake uses, so the player
  *  never cuts the final pose short. */
 export const exportedDuration = (totalS: number): number => (sampleTimes(totalS).length - 1) / FPS;
 
-export function cardJson(input: SceneInput, o: CardFileOptions): CardJson {
+export function cardJson(input: Snapshot, o: CardFileOptions): CardJson {
   const tl = timelineOf(input);
   const layers: CardLayer[] = [
     // The show is staged in metres around the card centre, so the model layer sits at the centre unscaled.
-    { kind: "model", src: o.modelFile ?? "stage.usdz", position: [0, 0, 0], fit: false, loop: false },
-    ...(o.audio ?? []).map((a) => ({ kind: "audio" as const, src: a.src, loop: a.loop })),
+    { kind: "model", file: o.modelFile ?? "stage.usdz", position: [0, 0, 0], fit: false, loop: false },
+    ...(o.audio ?? []).map((a): CardLayer => ({ kind: "audio", file: a.file, loop: a.loop, ...(a.start !== undefined ? { start: a.start } : {}), ...(a.end !== undefined ? { end: a.end } : {}), ...(a.volume !== undefined ? { volume: a.volume } : {}) })),
   ];
   return { id: o.id, title: o.title, trigger: { image: o.triggerImage, widthMeters: input.scene.card.widthM }, duration: exportedDuration(tl.totalS), layers };
 }
 
-export function beatsJson(input: SceneInput, card: CardJson): BeatJson[] {
+/** A layer plays during a beat when their times overlap (both half-open). The model layer plays throughout. */
+function playsIn(l: CardLayer, startS: number, endS: number, showEnd: number): boolean {
+  if (l.kind === "model") return true;
+  const a = l.start ?? 0, b = l.end ?? showEnd;
+  return a < endS && startS < b;
+}
+
+export function beatsJson(input: Snapshot, card: CardJson): BeatJson[] {
   const tl = timelineOf(input);
   const shots = new Map(input.shots.map((s) => [s.id, s]));
   return tl.beats.map((b) => {
     const shot = shots.get(b.shotId)!;
     const needs = (b.beat?.needs ?? []).length;
-    const notes = [shot.transition === "fade" ? "The storyboard fades here; AR plays it as a cut." : "", b.beat ? "" : "No action yet; poses carry over.", needs ? "" : "No written needs."].filter(Boolean).join(" ");
+    const notes = [shot.transition === "fade" ? "The storyboard fades here; AR plays it as a cut." : "", b.beat ? "" : "No action yet; poses carry over.", needs ? "" : "No written requirements."].filter(Boolean).join(" ");
+    const playing = card.layers.filter((l) => playsIn(l, b.startS, b.endS, card.duration));
+    const sounds = playing.filter((l) => l.kind === "audio").map((l) => l.file);
     return {
       n: b.index + 1,
       title: b.title,
       seconds: Math.round(b.durationS * 1000) / 1000,
-      layers: card.layers.map((_, i) => i),
+      layers: playing.map((l) => l.file),
       action: shot.caption,
-      sound: card.layers.some((l) => l.kind === "audio") ? "audio layer" : "none",
+      sound: sounds.length ? sounds.join(", ") : "none",
       ...(notes ? { notes } : {}),
     };
   });
 }
 
-export function continuityJson(input: SceneInput, issues: readonly SceneIssue[]): ContinuityJson {
-  const stale = issues.filter((i) => i.revision !== input.revision);
-  if (stale.length) throw new Error("continuity results belong to another revision of the scene; check again first");
+/** The continuity report shipped beside the package. Refuses a report made for another revision. */
+export function continuityJson(input: Snapshot, report: CheckReport): ContinuityJson {
+  if (report.revision !== input.revision || report.issues.some((i) => i.revision !== input.revision)) throw new Error("this continuity report belongs to another version of the stage; check again first");
+  const issues = report.issues;
   return {
     revision: input.revision,
     counts: {

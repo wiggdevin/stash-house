@@ -1,5 +1,7 @@
 // Node only. Runs the fixed Blender script and usdchecker as child processes: absolute tool paths, a scrubbed
-// environment, a private temp folder, a timeout, cancellation, bounded output, and a kill by child handle only.
+// environment, a private temp folder, a timeout, cancellation and bounded output. Each tool runs in a process group
+// of its own; a timeout or cancel kills that whole group (the tool and anything it started), and so does the tool's
+// exit, so nothing it started outlives it. Only that group id is ever signalled.
 import { spawn } from "node:child_process";
 import { accessSync, constants } from "node:fs";
 import { isAbsolute } from "node:path";
@@ -37,8 +39,15 @@ export function runProcess(bin: string, args: readonly string[], opts: { cwd: st
     if (opts.signal?.aborted) return resolve({ code: null, signal: null, stdout: "", stderr: "", timedOut: false, cancelled: true, ms: 0 });
     const start = Date.now();
     let stdout = "", stderr = "", timedOut = false, cancelled = false;
-    const child = spawn(bin, [...args], { cwd: opts.cwd, env: opts.env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
-    const kill = () => { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); };
+    const child = spawn(bin, [...args], { cwd: opts.cwd, env: opts.env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true, detached: true });
+    const pid = child.pid;
+    const killGroup = () => {
+      if (pid === undefined) return;
+      try { process.kill(-pid, "SIGKILL"); } catch { /* the group is already gone */ }
+    };
+    const kill = () => { killGroup(); if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); };
+    // Anything the tool left running dies with it; its output pipes then close.
+    child.on("exit", killGroup);
     const timer = setTimeout(() => { timedOut = true; kill(); }, opts.timeoutMs);
     const onAbort = () => { cancelled = true; kill(); };
     opts.signal?.addEventListener("abort", onAbort, { once: true });
@@ -46,6 +55,7 @@ export function runProcess(bin: string, args: readonly string[], opts: { cwd: st
     child.stderr.setEncoding("utf8").on("data", (c: string) => { stderr = keepTail(stderr + c); });
     child.on("error", (e) => { clearTimeout(timer); opts.signal?.removeEventListener("abort", onAbort); reject(e); });
     child.on("close", (code, signal) => {
+      killGroup();
       clearTimeout(timer);
       opts.signal?.removeEventListener("abort", onAbort);
       resolve({ code, signal, stdout, stderr, timedOut, cancelled, ms: Date.now() - start });

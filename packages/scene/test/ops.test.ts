@@ -1,21 +1,22 @@
 // Typed edits: expected revision, all or nothing, exact inverse. And the shot lifecycle (S2).
 import { describe, expect, it } from "vitest";
-import { check } from "../src/check.ts";
+import { check as checkReport } from "../src/check.ts";
 import { evaluate, timelineOf } from "../src/evaluate.ts";
 import { applyOps, type EditOp } from "../src/ops.ts";
-import { makeInput } from "../src/revision.ts";
-import type { SceneInput, ShotInput } from "../src/types.ts";
+import type { SceneV1, ShotInput, Snapshot } from "../src/types.ts";
+import { build } from "./fixtures/build.ts";
 import { cleanScene } from "./fixtures/clean.ts";
 import { pose } from "./fixtures/proof.ts";
 
 const base = cleanScene();
-const apply = (input: SceneInput, ops: EditOp[]) => {
+const check = (input: Snapshot) => checkReport(input).issues;
+const apply = (input: Snapshot, ops: EditOp[]) => {
   const r = applyOps(input, ops, input.revision);
   if (!r.ok) throw new Error(r.errors.join("; "));
-  return { ...r, input: makeInput(r.scene, input.shots, input.assets) };
+  return { inverse: r.inverse, input: r.snapshot, scene: r.snapshot.scene, revision: r.snapshot.revision };
 };
-const withShots = (input: SceneInput, shots: ShotInput[]) => makeInput(input.scene, shots, input.assets);
-const at = (input: SceneInput, shotId: string, u: number) => { const b = timelineOf(input).beats.find((x) => x.shotId === shotId)!; return b.startS + u * b.durationS; };
+const withShots = (input: Snapshot, shots: ShotInput[], scene: SceneV1 = input.scene) => build({ scene, shots, assets: input.assets, motion: input.motion });
+const at = (input: Snapshot, shotId: string, u: number) => { const b = timelineOf(input).beats.find((x) => x.shotId === shotId)!; return b.startS + u * b.durationS; };
 
 describe("applyOps", () => {
   it("refuses a stale revision as a conflict and changes nothing", () => {
@@ -91,11 +92,11 @@ describe("shot lifecycle", () => {
     const dupShots = [shots[0]!, { ...shots[0]!, id: "shot-a2", title: "Ava walks again" }, shots[1]!];
     const r = apply(withShots(base.input, dupShots), [{ op: "cloneBeat", fromShotId: "shot-a", toShotId: "shot-a2" }]);
     expect(r.scene.beats["shot-a2"]).toEqual(r.scene.beats["shot-a"]);
-    const inp = withShots(makeInput(r.scene, dupShots, base.profiles), dupShots);
+    const inp = r.input;
     // Ava's key at the end of the copy is the same place, so she arrives there again (from where she already is).
     expect(evaluate(inp, at(inp, "shot-a2", 1)).members.ava!.world.positionM).toEqual(evaluate(inp, at(inp, "shot-a", 1)).members.ava!.world.positionM);
     expect(applyOps(r.input, [{ op: "cloneBeat", fromShotId: "shot-a", toShotId: "shot-a2" }], r.input.revision).ok).toBe(false);
-    const undone = apply(makeInput(r.scene, dupShots, base.profiles), r.inverse);
+    const undone = apply(r.input, r.inverse);
     expect(undone.scene.beats["shot-a2"]).toBeUndefined();
   });
 

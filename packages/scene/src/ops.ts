@@ -1,8 +1,8 @@
 // Typed edit operations. A batch applies against an expected revision, all or nothing, and returns its inverse.
 // Inverses are plain "set" operations restoring every touched member, beat, card and viewer, so undo is exact.
-import { fingerprint } from "./revision.ts";
-import { parseScene } from "./schema.ts";
-import type { Beat, Contact, Hold, Id, Member, Move, Need, PoseKey, SceneInput, SceneV1, Track, Viewer, VisibilityKey } from "./types.ts";
+import { quantizeUnit } from "./hash.ts";
+import { assertSnapshot, buildSnapshot } from "./snapshot.ts";
+import type { Beat, Contact, Hold, Id, Member, Move, Need, PoseKey, SceneV1, Snapshot, Track, Viewer, VisibilityKey } from "./types.ts";
 
 export type MemberPatch = Partial<Pick<Member, "name" | "role" | "source" | "heightM" | "initial" | "shown">>;
 
@@ -31,7 +31,8 @@ export type EditOp =
 export const MAX_OPS_PER_BATCH = 256;
 
 export type ApplyResult =
-  | { ok: true; scene: SceneV1; revision: string; inverse: EditOp[] }
+  /** The edited snapshot (same shots, assets and motion) and the batch that undoes the edit. */
+  | { ok: true; snapshot: Snapshot; inverse: EditOp[] }
   | { ok: false; conflict: boolean; errors: string[] };
 
 const clone = <T>(v: T): T => structuredClone(v);
@@ -53,8 +54,10 @@ function dropEmptyTrack(d: Draft, shotId: Id, memberId: Id) {
   const t = d.beats[shotId]?.tracks[memberId];
   if (t && !t.poses?.length && !t.visibility?.length && !t.moves?.length) delete (d.beats[shotId]!.tracks as Record<Id, Track>)[memberId];
 }
+/** Authored times compare on the stored 1e-6 grid, so 0.5 and 0.5000000001 are the same key. */
+const sameAt = (a: number, b: number) => Number.isFinite(a) && Number.isFinite(b) && quantizeUnit(a) === quantizeUnit(b);
 function upsertAt<T extends { at: number }>(list: T[] | undefined, key: T): T[] {
-  return [...(list ?? []).filter((k) => k.at !== key.at), key].sort((a, b) => a.at - b.at);
+  return [...(list ?? []).filter((k) => !sameAt(k.at, key.at)), key].sort((a, b) => a.at - b.at);
 }
 function removeAt<T>(list: T[] | undefined, index: number, what: string): T[] {
   if (!list || !Number.isInteger(index) || index < 0 || index >= list.length) throw new OpError(`${what} ${index} does not exist`);
@@ -85,8 +88,8 @@ function applyOne(d: Draft, op: EditOp): void {
     case "setKey": { const t = trackOf(d, op.shotId, op.memberId); t.poses = upsertAt(t.poses, clone(op.key)); return; }
     case "removeKey": {
       const t = trackOf(d, op.shotId, op.memberId);
-      if (!t.poses?.some((k) => k.at === op.at)) throw new OpError(`no key at ${op.at} for "${op.memberId}"`);
-      t.poses = t.poses.filter((k) => k.at !== op.at);
+      if (!t.poses?.some((k) => sameAt(k.at, op.at))) throw new OpError(`no key at ${op.at} for "${op.memberId}"`);
+      t.poses = t.poses.filter((k) => !sameAt(k.at, op.at));
       if (!t.poses.length) delete t.poses;
       dropEmptyTrack(d, op.shotId, op.memberId);
       return;
@@ -94,8 +97,8 @@ function applyOne(d: Draft, op: EditOp): void {
     case "setVisibility": { const t = trackOf(d, op.shotId, op.memberId); t.visibility = upsertAt(t.visibility, clone(op.key)); return; }
     case "removeVisibility": {
       const t = trackOf(d, op.shotId, op.memberId);
-      if (!t.visibility?.some((k) => k.at === op.at)) throw new OpError(`no visibility change at ${op.at} for "${op.memberId}"`);
-      t.visibility = t.visibility.filter((k) => k.at !== op.at);
+      if (!t.visibility?.some((k) => sameAt(k.at, op.at))) throw new OpError(`no visibility change at ${op.at} for "${op.memberId}"`);
+      t.visibility = t.visibility.filter((k) => !sameAt(k.at, op.at));
       if (!t.visibility.length) delete t.visibility;
       dropEmptyTrack(d, op.shotId, op.memberId);
       return;
@@ -142,7 +145,8 @@ function touches(op: EditOp): { members: Id[]; beats: Id[]; card?: true; viewer?
  * a conflict, nothing applied). The result must pass the full schema and reference checks and the size budget, or
  * nothing is applied. The inverse, applied to the result, restores the input scene exactly.
  */
-export function applyOps(input: SceneInput, ops: readonly EditOp[], expectedRevision: string): ApplyResult {
+export function applyOps(input: Snapshot, ops: readonly EditOp[], expectedRevision: string): ApplyResult {
+  assertSnapshot(input);
   if (expectedRevision !== input.revision) return { ok: false, conflict: true, errors: ["the stage changed since this edit was prepared; reload and try again"] };
   if (ops.length === 0) return { ok: false, conflict: false, errors: ["no edits to apply"] };
   if (ops.length > MAX_OPS_PER_BATCH) return { ok: false, conflict: false, errors: [`at most ${MAX_OPS_PER_BATCH} edits at once`] };
@@ -161,13 +165,13 @@ export function applyOps(input: SceneInput, ops: readonly EditOp[], expectedRevi
     if (e instanceof OpError) return { ok: false, conflict: false, errors: [e.message] };
     throw e;
   }
-  const parsed = parseScene({ ...before, members: d.members, beats: d.beats, card: d.card, viewer: d.viewer });
-  if (!parsed.ok) return { ok: false, conflict: false, errors: parsed.errors };
+  const built = buildSnapshot({ scene: { ...before, members: d.members, beats: d.beats, card: d.card, viewer: d.viewer }, shots: input.shots, assets: input.assets, motion: input.motion });
+  if (!built.ok) return { ok: false, conflict: false, errors: built.errors };
   const inverse: EditOp[] = [];
   // Beats first, then members: restoring a member never fails validation because beats referencing it are restored too.
   for (const id of [...tb].sort()) inverse.push({ op: "setBeat", shotId: id, beat: has(before.beats, id) ? clone(before.beats[id]!) : null });
   for (const id of [...tm].sort()) inverse.push({ op: "setMember", id, member: has(before.members, id) ? clone(before.members[id]!) : null });
   if (card) inverse.push({ op: "setCard", card: clone(before.card) });
   if (viewer) inverse.push({ op: "setViewer", viewer: clone(before.viewer) });
-  return { ok: true, scene: parsed.scene, revision: fingerprint(parsed.scene, input.shots, input.assets, input.motion), inverse };
+  return { ok: true, snapshot: built.snapshot, inverse };
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { LIMITS, parseScene, sceneBytes } from "../src/schema.ts";
-import { makeInput } from "../src/revision.ts";
+import { build } from "./fixtures/build.ts";
 import { cleanScene } from "./fixtures/clean.ts";
 import { pose } from "./fixtures/proof.ts";
 
@@ -12,9 +12,12 @@ describe("SceneV1 schema", () => {
     const r = parseScene(JSON.parse(JSON.stringify(scene)));
     expect(r.ok).toBe(true);
     if (!r.ok) return;
-    expect(JSON.stringify(r.scene)).toBe(JSON.stringify(scene)); // -0 becomes 0 in JSON
+    // Stored numbers are normalised once (rounded, -0 to 0); a second pass changes nothing.
+    const again = parseScene(JSON.parse(JSON.stringify(r.scene)));
+    expect(again.ok && JSON.stringify(again.scene)).toBe(JSON.stringify(r.scene));
+    expect(r.scene.members.ava!.initial.rotation[1]).toBeCloseTo(scene.members.ava!.initial.rotation[1]!, 8);
     // A scene reloaded from storage keeps its revision, so a reload never looks like a conflicting edit.
-    expect(makeInput(r.scene, shots, input.assets).revision).toBe(input.revision);
+    expect(build({ scene: r.scene, shots, assets: input.assets }).revision).toBe(input.revision);
   });
   it("gives readable errors with a path", () => {
     const s = clone();

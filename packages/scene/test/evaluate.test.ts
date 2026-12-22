@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { bake, evaluate, jointWorldPositions, rigOf, timelineOf } from "../src/evaluate.ts";
-import { dist, lerp } from "../src/math.ts";
+import { dist, lerp, qangle } from "../src/math.ts";
 import type { Vec3 } from "../src/types.ts";
-import { makeInput } from "../src/revision.ts";
+import { build } from "./fixtures/build.ts";
 import { proofScene } from "./fixtures/proof.ts";
 
 const { input } = proofScene();
@@ -27,11 +27,16 @@ describe("evaluate on the proof scene", () => {
       expect(f.members.key!.heldBy).toBe("ava");
       expect(dist(f.members.key!.world.positionM, f.members.ava!.hands!.right.positionM)).toBeLessThan(1e-9);
     }
-    const before = evaluate(input, at("shot-hand", 0.5) - 1e-4), after = evaluate(input, at("shot-hand", 0.5));
+    // The instant of the switch seen from both sides: the end of Ava's hold and the start of Bo's.
+    const t = at("shot-hand", 0.5);
+    const before = evaluate(input, t, "out"), after = evaluate(input, t);
+    expect(before.members.key!.heldBy).toBe("ava");
     expect(after.members.key!.heldBy).toBe("bo");
     const jump = dist(before.members.key!.world.positionM, after.members.key!.world.positionM);
-    console.log(`handover: key moves ${(jump * 1000).toFixed(2)} mm at the switch`);
-    expect(jump).toBeLessThan(0.004);
+    const turn = (qangle(before.members.key!.world.rotation, after.members.key!.world.rotation) * 180) / Math.PI;
+    console.log(`handover: key moves ${(jump * 1000).toFixed(4)} mm and turns ${turn.toFixed(4)}° at the switch`);
+    expect(jump).toBeLessThan(1e-9);
+    expect(turn).toBeLessThan(1e-6);
   });
 
   it("reaches the meeting point with both rest poses (hand error)", () => {
@@ -50,7 +55,7 @@ describe("evaluate on the proof scene", () => {
     const scene = structuredClone(input.scene) as any;
     const b0 = input.scene.members.bo!.initial;
     scene.beats["shot-walk"].tracks.bo = { poses: [{ at: 0.9, positionM: [b0.positionM[0], 0, b0.positionM[2] + 0.04], rotation: b0.rotation }], moves: [{ from: 0, to: 1, kind: "walk" }] };
-    return makeInput(scene, input.shots, input.assets);
+    return build({ scene, shots: input.shots, assets: input.assets });
   })();
   for (const [id, inp] of [["ava", input], ["bo", boWalks]] as const) {
     it(`plants feet while walking (foot slide, ${id})`, () => {

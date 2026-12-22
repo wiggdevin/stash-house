@@ -2,8 +2,8 @@
 // them, lettering, a late entrance, a reordered shot and a rig that cannot animate. All synthetic.
 import { inspectGlb } from "../../src/glb/index.ts";
 import { qaxis, qyaw } from "../../src/math.ts";
-import { makeInput } from "../../src/revision.ts";
-import type { AssetProfile, Beat, Member, Pose, SceneInput, SceneV1, ShotInput, Vec3 } from "../../src/types.ts";
+import type { AssetProfile, Beat, Member, Pose, SceneV1, ShotInput, Snapshot, Vec3 } from "../../src/types.ts";
+import { build, MAKE_ID } from "./build.ts";
 import { makeFigureGlb, makePropGlb, makeSnakeGlb } from "./glb-writer.ts";
 
 export type Asset = { bytes: Uint8Array; profile: AssetProfile };
@@ -26,7 +26,7 @@ export function proofAssets() {
 export const pose = (p: Vec3, yawDeg = 0): Pose => ({ positionM: p, rotation: qyaw((yawDeg * Math.PI) / 180) });
 const model = (itemId: string, a: Asset) => ({ kind: "model" as const, asset: { itemId, digest: a.profile.digest } });
 
-export function proofScene(assets = proofAssets()): { scene: SceneV1; shots: ShotInput[]; input: SceneInput; assets: ReturnType<typeof proofAssets> } {
+export function proofScene(assets = proofAssets()): { scene: SceneV1; shots: ShotInput[]; input: Snapshot; assets: ReturnType<typeof proofAssets> } {
   const members: Record<string, Member> = {
     ava: { name: "Ava", role: "character", source: model("item-ava", assets.ava), heightM: 0.08, initial: pose([-0.07, 0, 0], 90), shown: true },
     bo: { name: "Bo", role: "character", source: model("item-bo", assets.bo), heightM: 0.075, initial: pose([0.026, 0, 0], -90), shown: true },
@@ -56,7 +56,8 @@ export function proofScene(assets = proofAssets()): { scene: SceneV1; shots: Sho
     },
     holds: [
       { from: 0, to: 0.5, objectId: "key", holderId: "ava", hand: "right", offset: grip },
-      { from: 0.5, to: 1, objectId: "key", holderId: "bo", hand: "left", offset: grip },
+      // No offset: Bo takes the key exactly as Ava holds it at the moment of the handover.
+      { from: 0.5, to: 1, objectId: "key", holderId: "bo", hand: "left" },
     ],
   };
   const wave: Beat = {
@@ -66,7 +67,7 @@ export function proofScene(assets = proofAssets()): { scene: SceneV1; shots: Sho
   };
   const scene: SceneV1 = {
     version: 1,
-    storyboardMakeId: "make-proof",
+    storyboardMakeId: MAKE_ID(2),
     card: { widthM: 0.2, heightM: 0.14 },
     viewer: { distanceM: 0.45, elevationDeg: 35, azimuthDeg: 0, sweepDeg: 40, verticalFovDeg: 50, aspect: 0.6 },
     members,
@@ -79,5 +80,5 @@ export function proofScene(assets = proofAssets()): { scene: SceneV1; shots: Sho
     { id: "shot-hand", title: "The handover", caption: "Ava gives Bo the key. A cake appears.", durationS: 2.5, transition: "cut" },
   ];
   const profiles = Object.fromEntries(Object.values(assets).map((a) => [a.profile.digest, a.profile]));
-  return { scene, shots, input: makeInput(scene, shots, profiles), assets };
+  return { scene, shots, input: build({ scene, shots, assets: profiles }), assets };
 }
