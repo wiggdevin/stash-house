@@ -13,7 +13,8 @@ const MIME: Record<string, string> = {
 export const mimeFor = (path: string): string | null => MIME[extname(path).toLowerCase()] ?? null;
 export class MediaPathError extends Error { constructor(message: string, readonly status: 400 | 403 | 404 | 415) { super(message); } }
 
-export function resolveMediaPath(root: string, relative: string): { path: string; mime: string; size: number } {
+/** `mtimeMs` and `ino` let a derived copy (a preview) tell a replaced file from the one it was made from. */
+export function resolveMediaPath(root: string, relative: string): { path: string; mime: string; size: number; mtimeMs: number; ino: number } {
   if (relative.includes("\0") || relative.startsWith("/") || relative.split(/[\\/]/).includes("..")) throw new MediaPathError("bad path", 400);
   const realRoot = realpathSync(root);
   let real: string;
@@ -23,7 +24,7 @@ export function resolveMediaPath(root: string, relative: string): { path: string
   if (!mime) throw new MediaPathError("type not served", 415);
   const st = statSync(real);
   if (!st.isFile()) throw new MediaPathError("not a file", 404);
-  return { path: real, mime, size: st.size };
+  return { path: real, mime, size: st.size, mtimeMs: st.mtimeMs, ino: st.ino };
 }
 export function parseRange(header: string | null, size: number): { start: number; end: number } | "invalid" | null {
   const m = header ? /^bytes=(\d*)-(\d*)$/.exec(header.trim()) : null;

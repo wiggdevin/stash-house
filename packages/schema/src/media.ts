@@ -15,3 +15,42 @@ export function mediaUrl(ref: MediaRef, scope?: Pick<StoreScope, "workspaceId">,
 
 export const joinLibraryPath = (folder: string, file: string): string =>
   `${folder.replace(/\/+$/, "")}/${file.replace(/^\.?\/+/, "")}`;
+
+/**
+ * Preview widths a `/media/...` URL may ask for with `?w=`. A fixed list, so the server's derived cache stays bounded
+ * (one file per picture and width) and nobody can make it convert at an arbitrary size. 160 covers Inbox rows and small
+ * strips at 2x, 1280 the widest masonry column (about 600 CSS px with four columns on a wide screen) at 2x.
+ */
+export const MEDIA_PREVIEW_WIDTHS = [160, 320, 640, 960, 1280] as const;
+export type MediaPreviewWidth = (typeof MEDIA_PREVIEW_WIDTHS)[number];
+export const isMediaPreviewWidth = (n: number): n is MediaPreviewWidth => (MEDIA_PREVIEW_WIDTHS as readonly number[]).includes(n);
+
+/** Extensions the server may turn into a preview. GIF, SVG, video and anything else always come as the original. */
+const PREVIEWABLE = /\.(?:jpe?g|png|webp|avif)$/i;
+const LOCAL_MEDIA = /^(?:\/w\/[A-Za-z0-9_-]{1,128})?\/media\/(?:library|store)\/[^?#]+$/;
+
+/** True for an app media URL (`/media/...`, optionally under `/w/<workspace>`) whose file type can have a preview. */
+export const previewableMediaUrl = (url: string): boolean => LOCAL_MEDIA.test(url) && PREVIEWABLE.test(url);
+
+/** The preview URL of a local media URL at one of the fixed widths; any other URL comes back unchanged. */
+export const mediaPreviewUrl = (url: string, width: MediaPreviewWidth): string => (previewableMediaUrl(url) ? `${url}?w=${width}` : url);
+
+/**
+ * `src` and `srcSet` for a cover shown small. `intrinsicWidth` (the original's pixel width, when known) keeps the set
+ * honest: the server never enlarges, so a width at or past the original is listed once, at the original's width.
+ * `fallback` is the `src` for browsers that ignore `srcset`. Returns null when the URL cannot have a preview.
+ */
+export function mediaPreviewSet(url: string, intrinsicWidth?: number | null, fallback: MediaPreviewWidth = 640): { src: string; srcSet: string } | null {
+  if (!previewableMediaUrl(url)) return null;
+  const known = typeof intrinsicWidth === "number" && Number.isFinite(intrinsicWidth) && intrinsicWidth > 0 ? Math.round(intrinsicWidth) : null;
+  if (known !== null && known <= MEDIA_PREVIEW_WIDTHS[0]) return null;
+  const set: string[] = [];
+  let src: string | null = null;
+  for (const w of MEDIA_PREVIEW_WIDTHS) {
+    const last = known !== null && w >= known;
+    set.push(`${url}?w=${w} ${last ? known : w}w`);
+    if (w === fallback || (last && src === null)) src ??= `${url}?w=${w}`;
+    if (last) break;
+  }
+  return { src: src ?? `${url}?w=${fallback}`, srcSet: set.join(", ") };
+}

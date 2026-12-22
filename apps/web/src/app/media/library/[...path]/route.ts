@@ -1,9 +1,10 @@
 import { scopedRoute, scopedOptions } from "@/lib/auth/route-boundary";
 import { dataHome } from "@stash/data/config";
+import { requestStoreScope } from "@/lib/auth/context";
 import { serveMedia } from "@/library/server/serve-media";
 
 async function GET(req: Request, ctx: { params: Promise<{ path: string[] }> }) {
-  return serveMedia(dataHome(), (await ctx.params).path, req);
+  return serveMedia(dataHome(), (await ctx.params).path, req, { root: "library", workspaceId: requestStoreScope(req).workspaceId });
 }
 const HEAD = GET;
 

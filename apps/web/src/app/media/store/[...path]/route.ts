@@ -15,7 +15,7 @@ async function GET(req: Request, ctx: { params: Promise<{ path: string[] }> }) {
     console.warn("store media read failed");
     return new Response(null,{status:500});
   }
-  return serveMedia(workspaceMediaPath(scope),segments,req);
+  return serveMedia(workspaceMediaPath(scope),segments,req,{root:"store",workspaceId:scope.workspaceId});
 }
 const HEAD = GET;
 
