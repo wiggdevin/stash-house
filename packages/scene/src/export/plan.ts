@@ -78,6 +78,11 @@ export type ExportPlan = {
   omitted: { id: Id; reason: string }[];
   /** Export key (USD prim name) of each exported member. */
   keys: Record<Id, string>;
+  /**
+   * For each member with a skeleton, by export key: the file's node indices the exporter keeps at MIN_JOINT_SCALE (the
+   * shrunk joints of the animated armature only). The readback floors exactly these.
+   */
+  floored: Record<string, number[]>;
   baked: Baked;
 };
 
@@ -131,6 +136,7 @@ export function planExport(input: Snapshot, assets: Readonly<Record<string, Uint
   const files: Record<string, Uint8Array> = {};
   const omitted: ExportPlan["omitted"] = [];
   const keys: Record<Id, string> = {};
+  const floored: Record<string, number[]> = {};
   const ids = Object.keys(input.scene.members).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   let failure: PlanFailure | null = null;
   // Work per file, done once however many members share it: the hash, the inspection (with its renamer) and the floor.
@@ -230,6 +236,7 @@ export function planExport(input: Snapshot, assets: Readonly<Record<string, Uint
       // only for a joint that hides its part.
       const small = floorOf(want, bytes, id, prof.nativeHeight);
       if (!floorFits(small, prof.nativeHeight)) return fail("error", `${m.name} has a visible part on a joint scaled to almost nothing, and an AR file cannot carry that joint's motion. Apply the joint's scale in the model and check it again before exporting.`);
+      floored[key] = small!.armature;
       out.joints = {
         minScale: Object.fromEntries(small!.nodes.map((n) => [rw.glb.nodeNames[n]!, MIN_JOINT_SCALE])),
         names: rw.glb.jointNodes,
@@ -247,5 +254,5 @@ export function planExport(input: Snapshot, assets: Readonly<Record<string, Uint
   // UTF-8 is at most three bytes per UTF-16 unit, so most data files are measured without encoding them.
   const dataBytes = dataJson.length * 3 <= maxDataBytes ? dataJson.length : new TextEncoder().encode(dataJson).length;
   if (dataBytes > maxDataBytes) return { ok: false, reason: "error", message: `The stage's motion takes ${Math.ceil(dataBytes / 1048576)} MB, more than the ${Math.floor(maxDataBytes / 1048576)} MB an AR file's data can hold. Shorten the show, or use fewer figures or figures with fewer joints.` };
-  return { ok: true, plan: { data, dataJson, files, omitted, keys, baked } };
+  return { ok: true, plan: { data, dataJson, files, omitted, keys, floored, baked } };
 }

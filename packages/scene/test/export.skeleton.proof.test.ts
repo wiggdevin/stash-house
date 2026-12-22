@@ -140,6 +140,25 @@ describe.skipIf(!tools.blender)("export proof: skeletons at their node rest, ski
     ok(await exportStage(input, bytes, { assetsTrusted: true, blenderPath, usdcheckerPath, timeoutMs: 240_000 }));
   }, 300_000);
 
+  it("floors a tiny joint only on the skeleton Blender animates: a second skeleton's hidden part stays hidden", async () => {
+    // Two independent skeletons. The first (the rig) draws its part under the feet at full size; the second hides its
+    // part far below by a joint scaled to 1e-5, where it has no area, though it would at the floor's 0.0005. Blender
+    // keeps only the animated skeleton's joints at the floor, so the readback must not expect the second part there.
+    const one = figure({ through: { part: "below", scale: 1e-5 }, clips: [] }).bytes;
+    const model = load(editGlbJson(twice(one), (j) => {
+      const nodes = j.nodes as Json[];
+      nodes.find((n) => n.name === "Pin_pin")!.scale = [1, 1, 1];
+      const far = nodes.find((n) => n.name === "Pin_pin_2")!;
+      far.translation = (far.translation as number[]).map((x) => x * 2);
+    }));
+    const { input, bytes } = stage({ two: { model, walk: true } });
+    const p = planExport(input, bytes);
+    if (!p.ok) throw new Error(p.message);
+    // The file's tiny joint is on the second skeleton only, so the readback floors nothing.
+    expect(p.plan.floored).toEqual({ member_0: [] });
+    ok(await exportStage(input, bytes, { assetsTrusted: true, blenderPath, usdcheckerPath, timeoutMs: 240_000 }));
+  }, 300_000);
+
   it("exports a part drawn at full size through a joint just large enough to keep", async () => {
     const { input, bytes } = stage({ pin: { model: figure({ through: { part: "full", scale: 0.0005 } }), walk: true }, rigid: { model: figure({ through: { part: "rigid", scale: 0.0005 } }), walk: true } });
     ok(await exportStage(input, bytes, { assetsTrusted: true, blenderPath, usdcheckerPath, timeoutMs: 240_000 }));

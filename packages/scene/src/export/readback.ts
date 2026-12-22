@@ -101,8 +101,9 @@ function expected(input: Snapshot, plan: ExportPlan, q: ReadbackQuery): Expected
         if (!animated || m.kind !== "model") return rest;
         // A rig moves: skin the file's meshes at the evaluator's joints for this frame.
         const g = jointGlobals(rig!, b.jointLocal![k]!);
-        const minScale = Object.keys(m.joints!.minScale).length ? MIN_JOINT_SCALE : 0;
-        const posed = posedBounds(plan.files[m.glb]!, g.map((x) => mfromTRS(x.pos, x.rot, [x.scale, x.scale, x.scale])), minScale);
+        // Floored where the exporter floors: the plan's own node set, on the animated armature only.
+        const floored = plan.floored[m.key] ?? [];
+        const posed = posedBounds(plan.files[m.glb]!, g.map((x) => mfromTRS(x.pos, x.rot, [x.scale, x.scale, x.scale])), floored.length ? MIN_JOINT_SCALE : 0, {}, floored);
         return posed ? boxToRoot(posed, prof.modelToMember.positionM, b.scale) : null;
       });
     }

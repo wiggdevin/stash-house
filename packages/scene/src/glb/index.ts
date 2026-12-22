@@ -275,11 +275,13 @@ const qn = (a: readonly number[]): Quat => {
  * largest skin a mesh uses, in the rig's joint order) at the given model-space matrices instead of their rest. Nodes
  * under a moved joint move with it. With `minScale`, for a package whose shrunk joints were kept at that scale (see
  * scaleFloor), a face counts when it has an area at that scale: a part hidden by its joint is a speck there, though it
- * is measured where the file puts it. Null when the file is refused. For comparing a package's skinned shape.
+ * is measured where the file puts it. `floored`, when given, names the only nodes kept at that scale (the exporter's,
+ * from scaleFloor's `armature`); otherwise every shrunk joint of every skin is. Null when the file is refused. For
+ * comparing a package's skinned shape.
  */
-export function posedBounds(bytes: Uint8Array, jointWorld: readonly Mat4[], minScale = 0, limits: Partial<GlbLimits> = {}): { min: Vec3; max: Vec3 } | null {
+export function posedBounds(bytes: Uint8Array, jointWorld: readonly Mat4[], minScale = 0, limits: Partial<GlbLimits> = {}, floored?: readonly number[]): { min: Vec3; max: Vec3 } | null {
   try {
-    const r = profile(bytes, limitsOf(limits), { pose: jointWorld, minScale }).profile, t = r.modelToMember.positionM;
+    const r = profile(bytes, limitsOf(limits), { pose: jointWorld, minScale, floored }).profile, t = r.modelToMember.positionM;
     return { min: [r.bounds.min[0] - t[0], r.bounds.min[1] - t[1], r.bounds.min[2] - t[2]], max: [r.bounds.max[0] - t[0], r.bounds.max[1] - t[1], r.bounds.max[2] - t[2]] };
   } catch {
     return null;
@@ -292,9 +294,14 @@ export type ScaleFloor = {
   nodes: number[];
   /** No drawn point moves further than this, in model units, in any pose, when those nodes are scaled up to `min`. */
   reach: number;
+  /**
+   * Those of `nodes` in the rig's own armature: the joints and in-between nodes connected to the rig's skin. The
+   * exporter keeps only these at the floor (an independent skeleton is another armature, left as the file has it).
+   */
+  armature: number[];
 };
 /** pose: joints placed there. minScale: judge faces with joints at no less than this. travel, out: a scaleFloor query. */
-type ProfileQuery = { pose?: readonly Mat4[]; minScale?: number; travel?: readonly number[]; out?: ScaleFloor; digest?: string };
+type ProfileQuery = { pose?: readonly Mat4[]; minScale?: number; travel?: readonly number[]; out?: ScaleFloor; digest?: string; floored?: readonly number[] };
 
 /**
  * What raising every joint scale under `min` to `min` could move, for an exporter that cannot write smaller ones.
@@ -304,7 +311,7 @@ type ProfileQuery = { pose?: readonly Mat4[]; minScale?: number; travel?: readon
  * or a child mesh undoing the scale) gives at least its own size. Null when the file is refused.
  */
 export function scaleFloor(bytes: Uint8Array, min: number, travel: readonly number[], limits: Partial<GlbLimits> = {}): ScaleFloor | null {
-  const out: ScaleFloor = { nodes: [], reach: 0 };
+  const out: ScaleFloor = { nodes: [], reach: 0, armature: [] };
   try {
     profile(bytes, limitsOf(limits), { minScale: min, travel, out });
     return out;
@@ -359,7 +366,7 @@ function forExport(v: unknown, top = false): unknown {
   return out;
 }
 
-function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel, out, digest: known }: ProfileQuery = {}): { profile: AssetProfile; report: GlbReport; motion: AssetMotion } {
+function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel, out, digest: known, floored }: ProfileQuery = {}): { profile: AssetProfile; report: GlbReport; motion: AssetMotion } {
   const { json, bin } = readContainer(bytes, lim);
   const notes: string[] = [];
   const asset = json.asset;
@@ -521,6 +528,8 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
   // Joints shrunk below the scale asked for. The importer makes a bone of every joint and of every node between joints;
   // a node above all the joints of its skins is no bone.
   const shrunk = new Map<number, Vec3>();
+  /** The nodes the importer makes bones of: every joint, and every node between joints. */
+  const bones = new Set<number>();
   if (minScale > 0) {
     const jointSet = new Set(skinData.flatMap((s) => s.joints)), between = new Set<number>();
     for (const s of skinData) {
@@ -533,8 +542,11 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
         for (let p = parent[j]; p !== null && p !== undefined; p = parent[p]) { if (jointSet.has(p)) { way.forEach((n) => between.add(n)); break; } way.push(p); }
       }
     }
+    const only = floored ? new Set(floored) : null;
     nodes.forEach((_, n) => {
       if (!jointSet.has(n) && !between.has(n)) return;
+      bones.add(n);
+      if (only && !only.has(n)) return;
       const s = mdecompose(local[n]!).s;
       if (s.every((x) => x > 0) && s.some((x) => x < minScale)) shrunk.set(n, s.map((x) => Math.max(x, minScale) / x) as unknown as Vec3);
     });
@@ -572,6 +584,10 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
     out.nodes = [...shrunk.keys()].sort((a, b) => a - b);
     const used = [...new Set(nodes.flatMap((n) => ((n as J).skin !== undefined && (n as J).mesh !== undefined ? [(n as J).skin as number] : [])))];
     const rigIndex = new Map((used.length ? skinData[used.reduce((a, b) => (skinData[b]!.joints.length > skinData[a]!.joints.length ? b : a))]!.joints : []).map((n, k) => [n, k]));
+    // The rig's armature: bones connected, through bones, to a joint of the rig's skin.
+    const top = (n: number) => { let t = n; for (let p = parent[t]; p !== null && p !== undefined && bones.has(p); p = parent[t]) t = p; return t; };
+    const rigTops = new Set([...rigIndex.keys()].map(top));
+    out.armature = out.nodes.filter((n) => rigTops.has(top(n)));
     type Chain = { inside: boolean; g: number; gf: number; a: number; af: number; back: number };
     const work = roots.map((n) => ({ n, up: { inside: false, g: 1, gf: 1, a: 0, af: 0, back: 1 } as Chain }));
     while (work.length) {
