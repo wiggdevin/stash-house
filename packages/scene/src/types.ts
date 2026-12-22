@@ -12,6 +12,11 @@ export type Hand = "left" | "right";
 export type Side = Hand;
 
 export type Pose = { positionM: Vec3; rotation: Quat };
+/**
+ * A joint's local pose as a clip leaves it. `size` is the joint's own scale on each axis (x, y, z of its local frame),
+ * in place of its rest scale; it is present only while a skeleton's clip changes a joint's size.
+ */
+export type JointPose = Pose & { size?: Vec3 };
 
 export type AssetRef = { itemId: Id; digest: string };
 
@@ -198,9 +203,10 @@ export type AssetProfile = {
 /**
  * One joint's samples in a clip. Same space as Joint.restLocal: relative to the parent rig joint (non-joint
  * ancestors folded in), model units. Rotation xyzw, 4 numbers per sample; translation 3 per sample. A missing
- * channel keeps the rest value. Clip scale is ignored.
+ * channel keeps the rest value. `scale` (3 per sample, never negative) is the joint's size on each of its own axes, in
+ * place of Joint.scale; only a skeleton's own clip carries it (a calibrated figure ignores scale keys).
  */
-export type ClipJoint = { joint: string; rotation?: readonly number[]; translation?: readonly number[] };
+export type ClipJoint = { joint: string; rotation?: readonly number[]; translation?: readonly number[]; scale?: readonly number[] };
 
 /**
  * An imported clip, sampled once at intake at a fixed 24 fps: sample k is at min(k / fps, durationS) after the
@@ -254,8 +260,8 @@ export type EvaluatedMember = {
   shown: boolean;
   /** Fit scale from model units to metres; 1 for members without a model. */
   scale: number;
-  /** Per-joint local pose relative to the parent joint, model units, same frame as Joint.restLocal. */
-  jointLocal?: readonly Pose[];
+  /** Per-joint local pose relative to the parent joint, model units, same frame as Joint.restLocal; with a size where a clip changes it. */
+  jointLocal?: readonly JointPose[];
   /** World pose of each calibrated hand socket. */
   hands?: Record<Hand, Pose>;
   heldBy?: Id;

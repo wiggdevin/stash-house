@@ -4,7 +4,7 @@ export { EXTERNAL_IDS, LIMITS, SceneSchema, parseScene, referenceErrors, sceneBy
 export { assertSnapshot, buildSnapshot, isSnapshot, type SnapshotResult, type SnapshotSource } from "./snapshot.ts";
 export { buildTimeline, locate, sampleTimes, FPS, type Timeline, type TimelineBeat, type TimelineResult } from "./timeline.ts";
 export { evaluate, bake, footSlideM, clipSamplesOf, clipTime, jointGlobals, jointWorldPositions, timelineOf, profileOf, rigOf, skeletonOf, fitScale, solveTwoBone, EVAL_PROFILE, REACH_HEIGHT, type Baked, type BakedMember, type Diagnostics, type Edge } from "./evaluate.ts";
-export { detectRig, parseJointName, globals, skeletonAnchor, type SkeletonInput, type SkeletonJointInput } from "./rig.ts";
+export { detectRig, parseJointName, globals, jointMatrices, skeletonAnchor, type SizeFloor, type SkeletonInput, type SkeletonJointInput } from "./rig.ts";
 export { fingerprint, usedDigests } from "./revision.ts";
 export { clipJoints } from "./assets.ts";
 export { canonicalJson, hashJson, quantizeUnit, sha256 } from "./hash.ts";

@@ -22,6 +22,8 @@ const skel = (p: AssetProfile) => (p.rig.status === "detected" ? p.rig.skeleton 
 const idx = (p: AssetProfile, name: string) => { const k = skel(p)!.joints.findIndex((j) => j.name === name); if (k < 0) throw new Error(name); return k; };
 const reasonsOf = (p: AssetProfile) => Object.fromEntries((p.refusedClips ?? []).map((r) => [r.id, r.reason]));
 const inspect = (bytes: Uint8Array) => { const r = inspectGlb(bytes); if (!r.ok) throw new Error(r.errors.join("; ")); return r; };
+/** The joints a clip changes the size of, as intake sampled it. */
+const sizedIn = (r: ReturnType<typeof inspect>, clip: string) => r.motion.clips.find((c) => c.id === clip)!.joints.filter((j) => j.scale).map((j) => j.joint);
 
 describe("review: intake", () => {
   it("1. reads a skin whose joints are listed child first, with both joints keyed in place", () => {
@@ -69,7 +71,7 @@ describe("review: intake", () => {
     }
   });
 
-  it("6. refuses a clip that changes a joint's size on a skeleton, and plays one that keeps it", () => {
+  it("6. plays a clip that changes a joint's size on a skeleton with its sizes, and one that keeps it without", () => {
     const grow: SkClip = { name: "grow", channels: [
       { node: "tail", path: "rotation", times: [0, 1], values: [...I, ...swing(20)] },
       { node: "tail", path: "scale", times: [0, 1], values: [1, 1, 1, 1.5, 1.5, 1.5] },
@@ -78,9 +80,10 @@ describe("review: intake", () => {
       { node: "tail", path: "rotation", times: [0, 1], values: [...I, ...swing(20)] },
       { node: "tail", path: "scale", times: [0, 1], values: [1, 1, 1, 1, 1, 1] },
     ] };
-    const p = inspect(makeAnimalGlb([grow, keep])).profile;
-    expect(p.clipIds).toEqual(["keep"]);
-    expect(reasonsOf(p)).toEqual({ grow: "it changes the size of a joint, which the stage cannot play yet" });
+    const r = inspect(makeAnimalGlb([grow, keep]));
+    expect(r.profile.clipIds).toEqual(["grow", "keep"]);
+    expect(sizedIn(r, "grow")).toEqual(["tail"]);
+    expect(sizedIn(r, "keep")).toEqual([]);
   });
 
   it("6. plays a clip whose scale keys hold a joint's rest size up to an exporter's float noise", () => {
@@ -95,9 +98,10 @@ describe("review: intake", () => {
       { node: "tail", path: "scale", times: [0, 1], values: [s, s, s, s * 1.01, s * 1.01, s * 1.01] },
     ] };
     const bytes = editGlbJson(makeAnimalGlb([noisy, grown]), (j) => { (j.nodes as Json[]).find((n) => n.name === "tail")!.scale = [s, s, s]; });
-    const p = inspect(bytes).profile;
-    expect(p.clipIds).toEqual(["noisy"]);
-    expect(reasonsOf(p)).toEqual({ grown: "it changes the size of a joint, which the stage cannot play yet" });
+    const r = inspect(bytes);
+    expect(r.profile.clipIds).toEqual(["noisy", "grown"]);
+    expect(sizedIn(r, "noisy")).toEqual([]);
+    expect(sizedIn(r, "grown")).toEqual(["tail"]);
   });
 
   it("7. names a joint with an empty name as it names one with no name, and the snapshot accepts it", () => {
@@ -223,7 +227,7 @@ describe("review round 2: the read-back reads every frame", () => {
 });
 
 describe("review round 2: intake", () => {
-  it("C. refuses a cubic scale channel whose keys hold the rest size but whose tangents grow the joint between them", () => {
+  it("C. plays the sizes of a cubic scale channel whose keys hold the rest size but whose tangents grow the joint between them", () => {
     // Unit keys at 0 and 1 s with tangents 4 and -4: the tail is twice its size at 0.5 s.
     const swell: SkClip = { name: "swell", channels: [
       { node: "tail", path: "rotation", times: [0, 1], values: [...I, ...swing(20)] },
@@ -233,9 +237,13 @@ describe("review round 2: intake", () => {
       { node: "tail", path: "rotation", times: [0, 1], values: [...I, ...swing(20)] },
       { node: "tail", path: "scale", interpolation: "CUBICSPLINE", times: [0, 1], values: [0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0] },
     ] };
-    const p = inspect(makeAnimalGlb([swell, flat])).profile;
-    expect(p.clipIds).toEqual(["flat"]);
-    expect(reasonsOf(p)).toEqual({ swell: "it changes the size of a joint, which the stage cannot play yet" });
+    const r = inspect(makeAnimalGlb([swell, flat]));
+    expect(r.profile.clipIds).toEqual(["swell", "flat"]);
+    expect(sizedIn(r, "swell")).toEqual(["tail"]);
+    expect(sizedIn(r, "flat")).toEqual([]);
+    // Twice its size halfway, as the curve has it.
+    const tail = r.motion.clips[0]!.joints.find((j) => j.joint === "tail")!.scale!;
+    expect(tail[3 * 12]).toBeCloseTo(2, 6);
   });
 });
 
@@ -288,15 +296,15 @@ describe("review round 3: a bind matrix and a joint size, as read and as stored"
     expect(checkProfile(p.digest, p).ok).toBe(true);
   });
 
-  it("4. refuses cubic scale tangents that grow a tiny joint by 45% between keys that hold its rest size", () => {
+  it("4. plays cubic scale tangents that grow a tiny joint by 45% between keys that hold its rest size", () => {
     const r = 1e-9;
     const grow: SkClip = { name: "grow", channels: [
       { node: "tail", path: "rotation", times: [0, 2], values: [...I, ...swing(20)] },
       { node: "tail", path: "scale", interpolation: "CUBICSPLINE", times: [0, 2], values: [0, 0, 0, r, r, r, 9e-10, 9e-10, 9e-10, -9e-10, -9e-10, -9e-10, r, r, r, 0, 0, 0] },
     ] };
-    const p = inspect(scaled(makeAnimalGlb([grow]), "tail", r)).profile;
-    expect(p.clipIds).toEqual([]);
-    expect(reasonsOf(p)).toEqual({ grow: "it changes the size of a joint, which the stage cannot play yet" });
+    const got = inspect(scaled(makeAnimalGlb([grow]), "tail", r));
+    expect(got.profile.clipIds).toEqual(["grow"]);
+    expect(sizedIn(got, "grow")).toEqual(["tail"]);
   });
 
   it("4. keeps cubic scale tangents of float noise that leave the size within 1e-4 of rest", () => {
@@ -304,7 +312,9 @@ describe("review round 3: a bind matrix and a joint size, as read and as stored"
       { node: "tail", path: "rotation", times: [0, 1], values: [...I, ...swing(20)] },
       { node: "tail", path: "scale", interpolation: "CUBICSPLINE", times: [0, 1], values: [0, 0, 0, 1, 1, 1, 2e-5, 2e-5, 2e-5, -2e-5, -2e-5, -2e-5, 1, 1, 1, 0, 0, 0] },
     ] };
-    expect(inspect(makeAnimalGlb([noise])).profile.clipIds).toEqual(["noise"]);
+    const got = inspect(makeAnimalGlb([noise]));
+    expect(got.profile.clipIds).toEqual(["noise"]);
+    expect(sizedIn(got, "noise")).toEqual([]);
   });
 });
 

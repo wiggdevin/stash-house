@@ -8,6 +8,7 @@ import os
 import sys
 
 import bpy
+import numpy as np
 from mathutils import Matrix, Quaternion, Vector
 
 # Equal to MAX_DATA_BYTES in plan.ts, which refuses a larger file first with a plain reason.
@@ -48,6 +49,8 @@ sc.collection.objects.link(show)
 # Written into the package so the readback can tell this stage from any other version of it.
 show["stash_revision"] = str(data["revision"])
 stats = {"members": {}, "notes": []}
+# Per armature whose joints change size, per bone: the scale keyed at every frame (see dense_scales).
+sized_scales = {}
 max_tex = int(data["maxTexturePx"])
 
 
@@ -172,6 +175,8 @@ def animate_skeleton(m, arm, full):
         else:
             driver[b.name] = driver.get(b.parent.name) if b.parent is not None else None
     rest = {b.name: b.matrix_local.copy() for b in order}
+    if "kept" in j:
+        return animate_sized(m, arm, full, order, driver, index, rest, floor, A0)
     pbs = arm.pose.bones
     prevq = {}
     for f in range(frames):
@@ -198,6 +203,92 @@ def animate_skeleton(m, arm, full):
             pb.keyframe_insert("location", frame=f)
             pb.keyframe_insert("rotation_quaternion", frame=f)
             pb.keyframe_insert("scale", frame=f)
+
+
+def np_rows(r):
+    return np.array(r, dtype=np.float64).reshape(4, 4)
+
+
+def np_mat(M):
+    return np.array([list(row) for row in M], dtype=np.float64)
+
+
+def animate_sized(m, arm, full, order, driver, index, rest, floor, A0):
+    """Key a skeleton whose clips change joint sizes, from each joint's whole matrix (`kept`, import space).
+
+    Blender's matrices are single precision, and a delta from a joint at a tiny rest scale loses the joint's place, so
+    the poses are composed here in double precision and only each bone's own local motion goes to Blender.
+    """
+    j = m["joints"]
+    A0n = np_mat(A0)
+    A0in = np.linalg.inv(A0n)
+    rest_w = [np_rows(r) for r in j["rest"]]
+    if len(rest_w) != len(j["names"]):
+        fail("%s: the skeleton's rest does not match its joints" % m["key"])
+    rest_wi = [np.linalg.inv(r) for r in rest_w]
+    # Each bone in its driving joint's frame at rest. A joint's own bone is the joint turned (the importer's bone axes)
+    # with its head on the joint (checked above): kept a pure turn, its place cannot drift by the rest scale's inverse.
+    rel = {}
+    axes = 0.0
+    for b in order:
+        k = driver[b.name]
+        if k is None:
+            rel[b.name] = None
+            continue
+        here = rest_wi[k] @ (A0n @ np_mat(full[b.name]))
+        if b.name in index:
+            u, _, vt = np.linalg.svd(here[:3, :3])
+            turn = u @ vt
+            if np.linalg.det(turn) < 0:
+                fail("%s: bone %s is mirrored against its joint" % (m["key"], b.name))
+            axes = max(axes, float(np.abs(here[:3, :3] - turn).max()))
+            here = np.eye(4)
+            here[:3, :3] = turn
+        rel[b.name] = here
+    if axes > 1e-3:
+        fail("%s: a bone's axes are not its joint's, turned (off by %.3g)" % (m["key"], axes))
+    rest_n = {n: np_mat(M) for n, M in rest.items()}
+    rest_ni = {n: np.linalg.inv(M) for n, M in rest_n.items()}
+    full_n = {n: np_mat(M) for n, M in full.items()}
+    pbs = arm.pose.bones
+    if arm.name in sized_scales:
+        fail("%s: two skeletons share the name %s" % (m["key"], arm.name))
+    keyed = sized_scales[arm.name] = {b.name: [] for b in order}
+    prevq = {}
+    worst = 0.0
+    worst_at = None
+    for f in range(frames):
+        kept = j["kept"][f]
+        P = {}
+        for b in order:
+            k = driver[b.name]
+            # Bones above every joint stay at rest.
+            P[b.name] = full_n[b.name] if k is None else A0in @ np_rows(kept[k]) @ rel[b.name]
+            if b.parent is not None:
+                basis = rest_ni[b.name] @ rest_n[b.parent.name] @ np.linalg.inv(P[b.parent.name]) @ P[b.name]
+            else:
+                basis = rest_ni[b.name] @ P[b.name]
+            loc, rot, scl = Matrix(basis.tolist()).decompose()
+            # A bone keys a place, a turn and a size along its own axes: anything else (shear) would be lost silently.
+            back = np_mat(Matrix.LocRotScale(loc, rot, scl))
+            size = max(abs(scl[0]), abs(scl[1]), abs(scl[2]), 1e-12)
+            err = float(np.abs(back[:3, :3] - basis[:3, :3]).max()) / size
+            if err > worst:
+                worst, worst_at = err, (b.name, f)
+            q = prevq.get(b.name)
+            if q is not None and q.dot(rot) < 0:
+                rot.negate()
+            prevq[b.name] = rot
+            pb = pbs[b.name]
+            pb.location = loc
+            pb.rotation_quaternion = rot
+            pb.scale = [max(x, floor[b.name]) for x in scl] if b.name in floor else scl
+            pb.keyframe_insert("location", frame=f)
+            pb.keyframe_insert("rotation_quaternion", frame=f)
+            pb.keyframe_insert("scale", frame=f)
+            keyed[b.name].append(tuple(float(x) for x in pb.scale))
+    if worst > 1e-4:
+        fail("%s: bone %s cannot keep its shape at frame %d (it would shear by %.3g)" % (m["key"], worst_at[0], worst_at[1], worst))
 
 
 def add_model(m):
@@ -319,6 +410,68 @@ bpy.ops.wm.usd_export(
 )
 if not os.path.exists(usdz):
     fail("the USDZ was not written")
+
+
+def dense_scales(path):
+    """Write every frame's joint scales into the package as keyed.
+
+    Blender writes a skeleton's scales as half floats through OpenUSD's sparse writer, which treats a change below about
+    0.01 as none and holds the earlier size: a slow or small change of size would play frozen. Each skeleton that changes
+    size gets one sample per frame instead; the package is unpacked, rewritten with OpenUSD and packed again.
+    """
+    import shutil
+    import zipfile
+    from pxr import Gf, Sdf, Usd, UsdSkel, UsdUtils, Vt
+    work = os.path.join(out_dir, "_dense")
+    if os.path.exists(work):
+        shutil.rmtree(work)
+    with zipfile.ZipFile(path) as z:
+        names = z.namelist()
+        for n in names:
+            if os.path.isabs(n) or ".." in n.replace("\\", "/").split("/"):
+                fail("the USDZ holds a file outside itself")
+        z.extractall(work)
+    root = os.path.join(work, names[0])
+    stage = Usd.Stage.Open(root)
+    done = set()
+    for p in stage.Traverse():
+        if not p.IsA(UsdSkel.Skeleton):
+            continue
+        # The armature is the skeleton's SkelRoot, named as the armature; its bones are the exporter's own names.
+        sr = p.GetParent()
+        while sr and not sr.IsA(UsdSkel.Root):
+            sr = sr.GetParent()
+        name = sr.GetName() if sr else None
+        if name not in sized_scales:
+            continue
+        if name in done:
+            fail("the skeleton %s appears twice in the package" % name)
+        keyed = sized_scales[name]
+        src = UsdSkel.BindingAPI(p).GetAnimationSourceRel().GetTargets()
+        anim = UsdSkel.Animation(stage.GetPrimAtPath(src[0])) if len(src) == 1 else None
+        if not anim:
+            fail("the skeleton %s has no animation in the package" % name)
+        joints = [str(t).split("/")[-1] for t in anim.GetJointsAttr().Get() or []]
+        # Every joint is one of its bones, each written once, and every bone is a joint: nothing is left as thinned.
+        if sorted(joints) != sorted(keyed) or len(set(joints)) != len(joints):
+            fail("the skeleton %s does not hold the joints that were keyed" % name)
+        if any(len(v) != frames for v in keyed.values()):
+            fail("the skeleton %s was not keyed on every frame" % name)
+        attr = anim.GetScalesAttr()
+        for f in range(frames):
+            attr.Set(Vt.Vec3hArray([Gf.Vec3h(*keyed[n][f]) for n in joints]), Usd.TimeCode(f))
+        done.add(name)
+    if done != set(sized_scales):
+        fail("a skeleton that changes size was not found in the package")
+    stage.GetRootLayer().Save()
+    os.remove(path)
+    if not UsdUtils.CreateNewUsdzPackage(Sdf.AssetPath(root), path):
+        fail("the USDZ could not be packed again")
+    shutil.rmtree(work)
+
+
+if sized_scales:
+    dense_scales(usdz)
 stats["blender"] = bpy.app.version_string
 with open(os.path.join(out_dir, "stats.json"), "w", encoding="utf-8") as f:
     json.dump(stats, f)

@@ -2,7 +2,7 @@
 // same animal with only a clip that never moves), and a machine with an odd hierarchy (two root joints, and a node that
 // is not a joint between two joints). All synthetic.
 import { inspectGlb } from "../../src/glb/index.ts";
-import { minvert, mfromTRS, qaxis, sub, type Mat4 } from "../../src/math.ts";
+import { minvert, mfromTRS, mmul, qaxis, qconj, qrot, scale, sub, type Mat4 } from "../../src/math.ts";
 import type { AssetMotion, AssetProfile, Beat, Member, Quat, SceneV1, ShotInput, Snapshot, Vec3 } from "../../src/types.ts";
 import { build, MAKE_ID } from "./build.ts";
 import { addBoxMesh, GlbBuilder, type Box, type Json } from "./glb-writer.ts";
@@ -19,7 +19,20 @@ export type SkClip = { name: string; channels: SkChannel[] };
 export type SkBox = Omit<Box, "joint"> & { joint: string };
 export const box = (joint: string, min: Vec3, max: Vec3): SkBox => ({ joint, min, max });
 
-export function makeSkeletonGlb(joints: readonly SkJoint[], boxes: readonly SkBox[], clips: readonly SkClip[], color: [number, number, number]): Uint8Array {
+/**
+ * Rest choices beyond plain positions, all optional. `armature`: the "Armature" node's scale and turn (joint positions
+ * stay where `pos` says in model space; translations are written in the armature's units). `rest`: a joint's own rest
+ * turn and scale. `viaScale`: a `via` node's scale. `exactBind`: bind matrices are the inverse of each joint's world at
+ * rest (scale and turn included), as exporters write them; otherwise they undo only the position, as before.
+ */
+export type SkRest = { armature?: { scale: number; rotation?: Quat }; rest?: Record<string, { rotation?: Quat; scale?: Vec3 }>; viaScale?: Record<string, Vec3>; exactBind?: boolean };
+/** Inverse of an affine matrix with tiny but nonzero scales (columns normalized first). */
+function invAffine(m: readonly number[]): Mat4 {
+  const l = [0, 4, 8].map((i) => Math.hypot(m[i]!, m[i + 1]!, m[i + 2]!));
+  const inv = minvert(m.map((x, i) => (i < 12 ? x / l[i >> 2]! : x)))!;
+  return inv.map((x, i) => (i % 4 < 3 ? x / l[i % 4]! : x)) as Mat4;
+}
+export function makeSkeletonGlb(joints: readonly SkJoint[], boxes: readonly SkBox[], clips: readonly SkClip[], color: [number, number, number], opts: SkRest = {}): Uint8Array {
   const g = new GlbBuilder();
   const mat = g.material({ pbrMetallicRoughness: { baseColorFactor: [...color, 1], metallicFactor: 0, roughnessFactor: 0.8 } });
   const at = new Map(joints.map((j) => [j.name, j]));
@@ -30,9 +43,13 @@ export function makeSkeletonGlb(joints: readonly SkJoint[], boxes: readonly SkBo
     translation.set(j.name, sub(j.pos, base));
     if (j.via) translation.set(j.via.name, sub(j.via.pos, j.parent === null ? [0, 0, 0] : at.get(j.parent)!.pos));
   }
+  // In the armature's units: translations are turned back and divided by its scale.
+  const a = opts.armature, aq = a?.rotation ?? ([0, 0, 0, 1] as Quat), as = a?.scale ?? 1;
+  const inArm = (v: Vec3): Vec3 => (a ? scale(qrot(qconj(aq), v), 1 / as) : v);
   for (const j of joints) {
-    nodeOf.set(j.name, g.node({ name: j.name, translation: [...translation.get(j.name)!] }));
-    if (j.via) nodeOf.set(j.via.name, g.node({ name: j.via.name, translation: [...translation.get(j.via.name)!] }));
+    const r = opts.rest?.[j.name], vs = j.via ? opts.viaScale?.[j.via.name] : undefined;
+    nodeOf.set(j.name, g.node({ name: j.name, translation: [...inArm(translation.get(j.name)!)], ...(r?.rotation ? { rotation: [...r.rotation] } : {}), ...(r?.scale ? { scale: [...r.scale] } : {}) }));
+    if (j.via) nodeOf.set(j.via.name, g.node({ name: j.via.name, translation: [...inArm(translation.get(j.via.name)!)], ...(vs ? { scale: [...vs] } : {}) }));
   }
   const nodes = g.json.nodes as Json[];
   const addChild = (parent: number, child: number) => { const p = nodes[parent]!; p.children = [...((p.children as number[] | undefined) ?? []), child]; };
@@ -48,9 +65,23 @@ export function makeSkeletonGlb(joints: readonly SkJoint[], boxes: readonly SkBo
   const index = new Map(joints.map((j, k) => [j.name, k]));
   const mesh = addBoxMesh(g, boxes.map((b) => ({ ...b, joint: index.get(b.joint)! })), mat, true);
   const ibm: number[] = [];
-  for (const j of joints) ibm.push(...(minvert(mfromTRS(j.pos, [0, 0, 0, 1])) as Mat4));
+  if (opts.exactBind) {
+    // Each joint's world at rest, composed node by node as glTF does.
+    const worldOf = new Map<string, Mat4>();
+    const localOf = (name: string): Mat4 => {
+      const nd = nodes[nodeOf.get(name)!]!;
+      return mfromTRS(nd.translation as Vec3, (nd.rotation as Quat | undefined) ?? [0, 0, 0, 1], (nd.scale as Vec3 | undefined) ?? [1, 1, 1]);
+    };
+    const arm = mfromTRS([0, 0, 0], aq, [as, as, as]);
+    for (const j of joints) {
+      const up = j.parent === null ? arm : worldOf.get(j.parent)!;
+      const above = j.via ? mmul(up, localOf(j.via.name)) : up;
+      worldOf.set(j.name, mmul(above, localOf(j.name)));
+    }
+    for (const j of joints) ibm.push(...invAffine(worldOf.get(j.name)!));
+  } else for (const j of joints) ibm.push(...(minvert(mfromTRS(j.pos, [0, 0, 0, 1])) as Mat4));
   g.json.skins = [{ joints: joints.map((j) => nodeOf.get(j.name)!), inverseBindMatrices: g.accessor(new Float32Array(ibm), "MAT4") }];
-  g.node({ name: "Armature", children: roots }, true);
+  g.node({ name: "Armature", children: roots, ...(a ? { scale: [as, as, as], ...(a.rotation ? { rotation: [...aq] } : {}) } : {}) }, true);
   g.node({ name: "Body", mesh, skin: 0 }, true);
   for (const clip of clips) {
     const samplers: Json[] = [], channels: Json[] = [];
