@@ -631,7 +631,7 @@ export const TOOL_HANDLERS: ToolHandlers = withWriteMarks(withTelemetry({
   },
   async list_boards(ctx) {
     const { boards } = await call<{ boards: Json[] }>(ctx, "/boards");
-    return untrusted({ boards: boards.map((b) => ({ id: b.id, title: clip(b.title, 200), description: clip(b.description), origin: b.origin, parentId: b.parentId, itemCount: b.itemCount })) });
+    return untrusted({ boards: boards.map((b) => ({ id: b.id, title: clip(b.title, 200), description: clip(b.description), origin: b.origin, ...(b.kind === "smart" ? { smart: true } : {}), parentId: b.parentId, itemCount: b.itemCount })) });
   },
   async get_canvas(ctx, input) {
     const summarize = (doc: Doc, canvasId: string, isCurrent: boolean) => {
