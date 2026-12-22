@@ -82,8 +82,8 @@ describe("POST /api/ext/image-queries", () => {
     const alive = handles.map((h) => { try { media.readEphemeral(fixtureScope(), h, "query"); return true; } catch { return false; } });
     expect(alive).toEqual([false, false, true, true, true, true]);
     const ledger = await import("@/assistant-server/ledger");
-    expect(ledger.quotaUsed(store().scope, credential.id, "imageQueries")).toBe(6);
-    expect(ledger.takeQuota(store().scope, credential.id, "imageQueries", route.EXT_IMAGE_QUERIES_PER_DAY, route.EXT_IMAGE_QUERIES_PER_DAY - 6)).toBe(true);
+    expect(ledger.quotaUsed(store(), credential.id, "imageQueries")).toBe(6);
+    expect(ledger.takeQuota(store(), credential.id, "imageQueries", route.EXT_IMAGE_QUERIES_PER_DAY, route.EXT_IMAGE_QUERIES_PER_DAY - 6)).toBe(true);
     const capped = await post(token, solidPng(8, 8));
     expect([capped.status, (await capped.json()).error]).toEqual([429, `limit reached: ${route.EXT_IMAGE_QUERIES_PER_DAY} image searches a day`]);
     const other = pairing(), kept = (await (await post(other.token, solidPng(9, 9))).json()).imageQueryId;

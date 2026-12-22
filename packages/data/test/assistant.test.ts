@@ -19,8 +19,9 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 const DAY = 24 * 60 * 60 * 1000, t0 = new Date("2026-12-15T00:00:00.000Z");
 const at = (ms: number) => new Date(t0.getTime() + ms), atDays = (d: number) => at(d * DAY);
+// The lazily created credential tables; the assistant ledger (assistant_quota, assistant_boards) ships with every fresh store.
 const tables = (s: { db: { prepare(q: string): { all(): unknown[] } } }) =>
-  (s.db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'assistant_%' ORDER BY name").all() as { name: string }[]).map((r) => r.name);
+  (s.db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'assistant_%' AND name NOT IN ('assistant_quota','assistant_boards') ORDER BY name").all() as { name: string }[]).map((r) => r.name);
 
 describe("credentials & assistant tables", () => {
   it("hashes tokens without storing plaintext, enforces prefixes/kinds, expiry, 90d cap, malformed rows, and daily byte quota", () => {

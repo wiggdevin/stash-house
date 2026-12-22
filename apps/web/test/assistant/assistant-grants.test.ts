@@ -10,6 +10,18 @@ import { fixtureScope } from "../fixture-store";
 import { solidPng } from "../ephemeral/images";
 import { tempStore } from "../agent/server/helpers";
 
+// Lets a test move the clock while a previews call is in flight (finding 9: a refund across UTC midnight).
+const during = vi.hoisted(() => ({ previews: null as null | (() => void) }));
+vi.mock("@/assistant-server/previews", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/assistant-server/previews")>();
+  return { ...real, buildPreviews: async (...args: Parameters<typeof real.buildPreviews>) => {
+    const move = during.previews;
+    if (!move) return real.buildPreviews(...args);
+    move(); // the clock passes midnight while the call works; nothing could be served
+    return { images: [], skipped: args[1].map((id) => ({ id, reason: "unknown item" })) };
+  } };
+});
+
 tempStore("assistant-grants");
 const { getStore, createCredential, buildUserItem, saveUpload } = await import("@stash/data");
 const guard = await import("@/assistant-server/guard");
@@ -109,9 +121,23 @@ describe("previews", () => {
 
   it("stops at the daily preview quota with when it resets", async () => {
     const t = token([...OLD_READ, "previews:read"]), a = imageItem("Q");
-    expect(ledger.takeQuota(store().scope, t.credential.id, "previews", guard.ASSISTANT_LIMITS.previewsPerDay, guard.ASSISTANT_LIMITS.previewsPerDay)).toBe(true);
+    expect(ledger.takeQuota(store(), t.credential.id, "previews", guard.ASSISTANT_LIMITS.previewsPerDay, guard.ASSISTANT_LIMITS.previewsPerDay)).toBe(true);
     const r = await aPreviews.POST(cli("/api/assistant/previews", t.token, { body: { ids: [a] } }));
     expect([r.status, (await r.json()).error]).toEqual([429, `limit reached: ${guard.ASSISTANT_LIMITS.previewsPerDay} previews a day`]);
+  });
+});
+
+describe("refunds across midnight", () => {
+  it("a previews call that ends after midnight UTC gives unused previews back to the day it took them", async () => {
+    const t = token([...OLD_READ, "previews:read"]), missing = `u_${"9".repeat(32)}`; // never looked up: the call is stubbed
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date("2026-12-21T23:59:59.500Z"));
+      during.previews = () => vi.setSystemTime(new Date("2026-12-22T00:00:00.500Z"));
+      const r = await aPreviews.POST(cli("/api/assistant/previews", t.token, { body: { ids: [missing] } }));
+      expect(r.status).toBe(200);
+      expect([ledger.quotaUsed(store(), t.credential.id, "previews", "2026-12-21"), ledger.quotaUsed(store(), t.credential.id, "previews", "2026-12-22")]).toEqual([0, 0]);
+    } finally { during.previews = null; vi.useRealTimers(); }
   });
 });
 
@@ -124,11 +150,11 @@ describe("boards", () => {
     expect([board.title, board.kind, board.count, href]).toEqual(["Blue moods", "user", 0, `/b/${board.id}`]);
     const saved = store().getBoard(board.id)!;
     expect([saved.parentId ?? null, saved.origin]).toEqual([null, "user"]);
-    expect(ledger.assistantBoardCreator(store().scope, board.id, saved.createdAt!)).toBe(t.credential.id);
-    expect(ledger.assistantBoardCreator(store().scope, board.id, "2000-01-01T00:00:00.000Z")).toBeNull();
+    expect(ledger.assistantBoardCreator(store(), board.id, saved.createdAt!)).toBe(t.credential.id);
+    expect(ledger.assistantBoardCreator(store(), board.id, "2000-01-01T00:00:00.000Z")).toBeNull();
     for (const bad of [{}, { title: "" }, { title: "   " }, { title: "x".repeat(201) }, { title: "ok", parentId: "b_x" }])
       expect((await aBoards.POST(cli("/api/assistant/boards", t.token, { body: bad }))).status).toBe(400);
-    expect(ledger.takeQuota(store().scope, t.credential.id, "boards", guard.ASSISTANT_LIMITS.boardsPerDay, guard.ASSISTANT_LIMITS.boardsPerDay - 1)).toBe(true);
+    expect(ledger.takeQuota(store(), t.credential.id, "boards", guard.ASSISTANT_LIMITS.boardsPerDay, guard.ASSISTANT_LIMITS.boardsPerDay - 1)).toBe(true);
     const over = await aBoards.POST(cli("/api/assistant/boards", t.token, { body: { title: "One too many" } }));
     expect([over.status, (await over.json()).error]).toEqual([429, `limit reached: ${guard.ASSISTANT_LIMITS.boardsPerDay} new boards a day`]);
   });

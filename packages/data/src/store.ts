@@ -12,8 +12,10 @@ import { applyGenerationFollowSchema } from "./generation-follow";
 import { applyGenerationApprovalSchema, hasGenerationApprovalSchema } from "./generation-approval";
 import { ASSISTANT_SCHEMA } from "./assistant";
 import { ensureAgentFirstTables } from "./agent-first-schema";
+import { applyAssistantLedgerSchema, hasAssistantLedgerSchema } from "./assistant-ledger"; // assistant ledger (feat/vu-agent)
 import { neighborIndex, nowIso, strictWorkspace, uid } from "./util";
 
+const ASSISTANT_LEDGER_READY = new WeakSet<DatabaseSync>(); // assistant ledger (feat/vu-agent)
 const ASSISTANT_READY = new WeakSet<DatabaseSync>(), AGENT_FIRST_READY = new WeakSet<DatabaseSync>(), TX_DEPTH = new WeakMap<DatabaseSync, number>();
 /**
  * Lazily created tables made inside a transaction this module opened: they count as ready for the rest of that
@@ -250,6 +252,7 @@ export function openIdentityStore(path: string): IdentityStore {
         db.prepare("INSERT INTO schema_migrations VALUES (?,?,?,?)").run(v, nowIso(), v === STORE_PHASE_VERSION ? layoutDigest : "fresh", "");
       applyGenerationFollowSchema(db);
       applyGenerationApprovalSchema(db);
+      applyAssistantLedgerSchema(db); // assistant ledger (feat/vu-agent)
     });
     if (fresh && !memory) chmodSync(path, 0o600);
     requireMarkers(db);
@@ -288,6 +291,17 @@ export class Store {
   // DDL run inside a transaction rolls back with it, so tables made there count as ready only until it ends, and for
   // good once it commits (markReady, runInTransaction).
   ensureAssistantTables(): void { runStatement(this.#db, () => { if (!isReady(this.#db, ASSISTANT_READY)) { this.assertActive(); this.#db.exec(ASSISTANT_SCHEMA); markReady(this.#db, ASSISTANT_READY); } }); }
+  // ---- assistant ledger (feat/vu-agent): additive, versioned tables; see assistant-ledger.ts ----
+  /** Creates the ledger tables and their receipt on first use in an existing store; a fresh store has them already. */
+  ensureAssistantLedger(): void {
+    runStatement(this.#db, () => {
+      if (isReady(this.#db, ASSISTANT_LEDGER_READY)) return;
+      this.assertActive();
+      if (!hasAssistantLedgerSchema(this.#db)) runInTransaction(this.#db, () => applyAssistantLedgerSchema(this.#db));
+      markReady(this.#db, ASSISTANT_LEDGER_READY);
+    });
+  }
+  // ---- end assistant ledger ----
   ensureAgentFirstTables(): void { runStatement(this.#db, () => { if (!isReady(this.#db, AGENT_FIRST_READY)) { this.assertActive(); ensureAgentFirstTables(this.#db); markReady(this.#db, AGENT_FIRST_READY); } }); }
   hasGenerationApproval(): boolean { this.assertActive(); return hasGenerationApprovalSchema(this.#db); }
   close(): void { this.#db.close(); this.onClose?.(); }

@@ -65,7 +65,7 @@ export function assistantAllowance(store: Store, id: string, now = new Date()) {
 }
 /** Today's room for the separately granted abilities; only the ones this connection holds are reported. */
 export function assistantGrantAllowance(store: Store, credential: Credential, now = new Date()) {
-  const left = (kind: QuotaKind, cap: number) => Math.max(0, cap - quotaUsed(store.scope, credential.id, kind, now));
+  const left = (kind: QuotaKind, cap: number) => Math.max(0, cap - quotaUsed(store, credential.id, kind, now));
   return {
     imageSearchesLeft: left("imageQueries", ASSISTANT_LIMITS.imageQueriesPerDay),
     ...(credential.scopes.includes(ASSISTANT_PREVIEW_SCOPE) ? { previewsLeft: left("previews", ASSISTANT_LIMITS.previewsPerDay) } : {}),
@@ -74,9 +74,11 @@ export function assistantGrantAllowance(store: Store, credential: Credential, no
 }
 /** Takes from a daily quota or answers 429 with when it resets. */
 export function takeAssistantQuota(store: Store, credential: Credential, kind: QuotaKind, cap: number, n = 1, now = new Date()): Response | null {
-  return takeQuota(store.scope, credential.id, kind, cap, n, now) ? null
-    : noStore({ error: `limit reached: ${cap} ${QUOTA_WORDS[kind]} a day`, resetAt: nextUtcDay(now) }, 429);
+  return takeQuota(store, credential.id, kind, cap, n, now) ? null : quotaRefusal(kind, cap, now);
 }
+/** The 429 a used-up daily quota answers, with when it resets. */
+export const quotaRefusal = (kind: QuotaKind, cap: number, now = new Date()): Response =>
+  noStore({ error: `limit reached: ${cap} ${QUOTA_WORDS[kind]} a day`, resetAt: nextUtcDay(now) }, 429);
 const QUOTA_WORDS: Record<QuotaKind, string> = { previews: "previews", boards: "new boards", boardDeletes: "board deletions", imageQueries: "image searches" };
 export const assistantSaveSwitchedOn = () => process.env.STASH_ASSISTANT_SAVE_URL === "1";
 

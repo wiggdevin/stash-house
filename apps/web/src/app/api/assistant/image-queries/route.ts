@@ -15,13 +15,13 @@ export const ASSISTANT_LIVE_QUERIES = 4;
 export const POST = assistantRoute(path, "POST", "library:read", "search_by_image", async ({ credential, store }, req) => {
   const body = await readImageBody(req);
   if (!body.ok) return body.res;
-  const refused = takeAssistantQuota(store, credential, "imageQueries", ASSISTANT_LIMITS.imageQueriesPerDay);
+  const takenAt = new Date(), refused = takeAssistantQuota(store, credential, "imageQueries", ASSISTANT_LIMITS.imageQueriesPerDay, 1, takenAt);
   if (refused) return refused;
   try {
     const held = holdQueryFor(store.scope, credential.id, body.bytes, ASSISTANT_LIVE_QUERIES);
     return Response.json({ imageQueryId: held.handle, ...publicInfo(held) }, { status: 201 });
   } catch (e) {
-    returnQuota(store.scope, credential.id, "imageQueries", 1);
+    returnQuota(store, credential.id, "imageQueries", 1, takenAt);
     return ephemeralErrorResponse(e);
   }
 });
