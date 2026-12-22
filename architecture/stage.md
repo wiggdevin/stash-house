@@ -17,10 +17,14 @@ Code is the source (`packages/scene/src`); this note holds the rules that code m
 
 ## One snapshot
 
-- `buildSnapshot({scene, shots, assets?, motion?})` is the only way in. It parses and normalises the scene, refuses
-  reserved keys (`__proto__`, `constructor`, `prototype`) anywhere, checks the storyboard shots strictly, keeps only
-  the profiles and clip samples the scene uses, refuses malformed or mismatched clip samples, computes the revision
-  and returns a deeply frozen `Snapshot` that shares nothing with its input. `evaluate`, `bake`, `check`, `applyOps`,
+- `buildSnapshot({scene, shots, assets?, motion?})` is the only way in. It normalises numbers onto the stored grid
+  before it validates anything (arrays read by index, holes included), refuses reserved keys (`__proto__`,
+  `constructor`, `prototype`) anywhere, checks the storyboard shots strictly, refuses malformed or mismatched profiles
+  and clip samples the scene uses, computes the revision and returns a deeply frozen `Snapshot` that shares nothing
+  with its input. Every accepted input rebuilds to the same snapshot from its serialised form.
+- Two asset maps: `assets` and `motion` hold only what the scene uses now; they are what evaluation, checks, export
+  and the revision see. `catalog` also keeps every valid supplied entry the scene does not use (invalid unused ones
+  are ignored), so an edit that removes the last member of an asset can be undone to the same revision. `evaluate`, `bake`, `check`, `applyOps`,
   `planExport` and `exportStage` accept only a snapshot it made (`assertSnapshot`); anything else is a `TypeError`.
 - `snapshot.sceneJson` is the stored form: store exactly those bytes. The 200 KB limit measures them
   (`snapshot.sceneBytes`, UTF-8), not some other serialisation.
@@ -78,12 +82,14 @@ Code is the source (`packages/scene/src`); this note holds the rules that code m
   Clips play only on rigs that are ready. Samples whose digest, fps, frame count or numbers do not match are refused
   when the snapshot is built; clip ids the profile does not list are dropped.
 - A clip move plays at natural speed from its start: repeating if it loops, else holding the last pose until the move
-  ends. No speed, trim or repeat fields. Walking legs and waving or reaching arms are solved on top of a clip.
+  ends; its last sample is taken at the exact source end, so a STEP clip ends on its final key. No speed, trim or
+  repeat fields. A clip is a base move, so it never overlaps a walk; waving or reaching arms are solved on top of it.
   Holds follow the clip-driven hand.
+- Clips with morph (`weights`) channels are left out with a note: the stage cannot play mesh shape changes yet.
 - Root travel inside a clip never moves the member: the pelvis keeps its rest horizontal position and the clip's height.
 - A clip the asset does not have plays as if the move were absent and `check` reports `clip-unsupported`.
 - While a clip drives the body (no walk), leg IK is off: feet follow the clip and are not pinned to the floor.
-- Export imports models with Blender's bind-pose guessing off, so bones rest at the node rest the rig is calibrated on.
+- Export plays clips from the evaluator's samples on a skeleton posed at the node rest the rig is calibrated on (see Export).
 
 ## Checks
 
@@ -94,8 +100,11 @@ Code is the source (`packages/scene/src`); this note holds the rules that code m
   revision throws. `continuityJson` refuses a report from another revision.
 - Every run uses a fresh evaluator context, samples at the frames and every event time, and blames a problem on the
   shot that owns that sample (beat ownership from the evaluator, including the two sides of a boundary).
-  Requirement spans are half-open, except that the final show end still counts. Requirements, show/hide changes and
-  pose changes shorter than one frame are checked at their own times and warned about by shot.
+  One half-open predicate (`from ≤ t < to`, the final show end included) serves every requirement kind, its samples,
+  its evidence, handover transfers and support excuses; its tolerance is never more than a quarter of the span.
+  Requirements, show/hide changes and pose changes shorter than one frame are checked at their own times and warned
+  about by shot, including changes that cross a shot boundary and a first key less than a frame after the member's
+  starting pose. Rotation angles are measured from the relative rotation (atan2), exact for nearly equal turns.
 - Jumps compare full transforms on both sides of every instant (position and turn) and frame to frame, where turning
   faster than 720 degrees a second also counts; a held object is judged at its holder's size. Repeats of one problem are merged into intervals or get distinct ids.
 - Issue ids are `rule:` plus URI-encoded parts, unique within a report. A `fix` is offered only if, after applying
@@ -115,16 +124,23 @@ Code is the source (`packages/scene/src`); this note holds the rules that code m
 - Exports require `assetsTrusted: true`: the caller vouches that the owner made every model file. Blender opens those
   files and is not a sandbox. Files from elsewhere first need an isolated worker (no network; limits on files, CPU,
   memory, disk and time), which does not exist yet. Without the flag the result is `failed: untrusted`.
-- `@stash/scene/export` runs one fixed Blender script with absolute tool paths from options or
+- `@stash/scene/export` runs two fixed Blender scripts (`export_stage.py` writes the package, `readback_usd.py`
+  reopens it with OpenUSD) with absolute tool paths from options or
   `STASH_BLENDER_PATH` / `STASH_USDCHECKER_PATH`. No tool means `{status: "needs-blender"}`, not an error.
 - `planExport` checks every model's bytes against the requested digest, the profile and sha256 before Blender starts:
-  `asset-mismatch`, `missing-model` and `empty` are failures, never a partial "ok". It also inspects each file again,
-  with the default size limits, and compares the intake calibration and clip samples with the supplied profile
-  (ignoring `up`, which the owner may set); a difference is `asset-mismatch`.
+  `asset-mismatch`, `missing-model`, `missing-motion` and `empty` are failures, never a partial "ok". It also inspects
+  each file again, with the default size limits, and compares the intake calibration and clip samples with the
+  supplied profile (ignoring `up`, which the owner may set); a difference is `asset-mismatch`, and a file over the
+  default limits (checked at intake with larger ones) is `asset-mismatch` naming the limit. A clip move in a shot
+  whose samples are missing or drive no joint of the rig is `missing-motion`: the evaluator keeps the rest pose for a
+  preview, but a package would freeze the figure silently.
+- Blender imports each model with bind-pose guessing off, removes its clips, and sets every skeleton to the glTF node
+  rest pose with each node's own scale (the importer leaves scale off bone rests and can leave a clip's first pose).
 - Results: `ok` (complete, reads back as the bake, and `usdchecker --arkit` passed), `incomplete` (members left out on purpose, listed in
   `omitted`: empty members and pictures), `unvalidated` (no validator), `invalid` (validator failed), or `failed` with
-  a `reason` (`timeout`, `cancelled`, `error`, `asset-mismatch`, `missing-model`, `empty`, `readback`, `untrusted`).
-  A package missing any planned member, or with no bytes, is `failed: empty`. When several of the first group apply,
+  a `reason` (`timeout`, `cancelled`, `error`, `asset-mismatch`, `missing-model`, `missing-motion`, `empty`,
+  `readback`, `untrusted`). A package report (`stats.json`) missing any planned member, or a package with no bytes, is
+  `failed: empty`; a member missing from the package itself is found by the readback (`failed: readback`). When several of the first group apply,
   the order is `invalid`, `unvalidated`, `incomplete`.
 - Isolation, honestly: Blender runs in its own process group (killed as a group on timeout, cancel and exit), with
   a scrubbed environment (home and temp inside the job folder), `--factory-startup --disable-autoexec
@@ -132,17 +148,26 @@ Code is the source (`packages/scene/src`); this note holds the rules that code m
   inside `data.json`, never on the command line or in the script. It is not a container: Blender can still read
   files the user can read and could reach the network if its own offline mode were bypassed.
 - Every export reopens its own package and compares it with the bake: every frame up to 240, or 240 spread frames in a
-  longer show. Tolerances: roots 0.01 mm, joint positions 0.1 mm, root rotation 0.05 degrees, rest bounds 0.1% of the
-  height. It also checks members, faces, skin binding, units, frame rate, time range and the default prim. Any
-  difference is `failed: readback`. Joint rotations are not compared. Hidden members get scale 0.001 in the export only.
+  longer show, for root position, rotation and visibility scale and every exported joint's world position and turn
+  from its bind pose (joints scaled below 0.001 are not turned); the drawn shape at the first, middle and last frame,
+  with skinned meshes deformed as a player does (UsdSkel) and compared with the file skinned at the evaluator's
+  joints for that frame. Tolerances: roots 0.01 mm, joint positions 0.1 mm, rotations 0.05 degrees, shapes 0.1% of
+  the height. It also checks that the package was written for this revision (written on the show), that the member
+  roots listed from the package are exactly the planned ones with no meshes outside them, that each carries its
+  member id (and lettering, whose width must match the width Blender set), faces, skin binding, units, frame rate,
+  time range and the default prim. Any difference is `failed: readback`. Measured on good packages: joint turns
+  within 0.0001 degrees, skinned shapes within 0.0001 mm. Hidden members get scale 0.001 in the export only.
 - `card.json` layers name their file in `file`, with only the player's fields (`PLAYER_LAYER_FIELDS`). `beats.json`
   `layers` are the names of the layers that play or appear in that beat. Neither has a version field.
-  The last beat runs to the exported length, rounded to whole frames (6.1 s becomes 6.125 s), and `cardJson` throws on
-  a sound outside the show. Export stays at 24 fps; events shorter than one frame are warned about by `check`.
+  Beats and their sounds share one set of boundaries: each shot's end rounded to the millisecond, and the exported
+  length (whole frames, rounded up: 6.1 s becomes 6.125 s) at full precision for the last beat, so beat seconds add
+  up to the card's duration. A sound is listed in the beats its own times overlap. `cardJson` refuses (throws on) a
+  sound that starts before 0 or at or after the show's end, ends before it starts, or ends after the show; sounds
+  are never clipped. Export stays at 24 fps; events shorter than one frame are warned about by `check`.
 
 ## Tests
 
-- `pnpm --filter @stash/scene test`. The Blender proofs (`export.proof.test.ts` and the clip export in
-  `clip.test.ts`) skip with a stated reason when the tools are absent; run them wherever Blender is installed.
+- `pnpm --filter @stash/scene test`. The Blender proofs (`export.proof.test.ts`, `export.skeleton.proof.test.ts` and
+  the clip export in `clip.test.ts`) skip with a stated reason when the tools are absent; run them wherever Blender is installed.
   `export.safety.test.ts` uses a fake Blender script and runs everywhere with `/bin/sh`.
   Core and `glb` sources may import only each other and `zod` (`purity.test.ts`).
