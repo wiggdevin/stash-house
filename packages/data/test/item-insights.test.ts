@@ -11,6 +11,7 @@ import {
   ITEM_INSIGHTS_VERSION, LIBRARY_INSIGHT_SCOPE, applyItemInsightsSchema, buildUserItem, claimInsight, countInsights, createItemWithChange,
   enqueueInsight, heartbeatInsight, itemInsightsState, markFieldsCleared, openIdentityStore, publishInsight, readFieldMarks,
   readInsightRevision, readInsightRow, releaseInsight, revertAgentChange, runInTransaction, verifyItemInsightsSchema,
+  Store, createSmartBoard, deleteBoardsWithUndo, dismissInboxItems, ensurePersonalOwner, listUnfiledItemIds, readSmartBoard, readSmartPicks, setSmartPick,
 } from "../src/index";
 import { fixtureStore, type FixtureStore } from "./fixture-store";
 
@@ -98,14 +99,23 @@ describe("old-release compatibility", () => {
   const old = added ? `${added}^` : "HEAD";
   const hasOld = git("cat-file", "-e", `${old}:packages/data/src/store.ts`).status === 0 && git("cat-file", "-e", `${old}:packages/data/src/item-insights.ts`).status !== 0;
 
-  it.skipIf(!hasOld)("the previous release's store opens, writes, deletes and undoes on a migrated database", async () => {
+  it.skipIf(!hasOld)("the previous release's store opens, writes, deletes and undoes on a migrated database, and leaves smart boards whole", async () => {
     // The old source lives beside the package so its bare imports (@stash/schema, zod) resolve the same way.
     const oldRoot = join(repo, "packages", "data", `.old-release-${process.pid}`);
     try {
       const tar = spawnSync("sh", ["-c", `git -C "${repo}" archive "${old}" packages/data/src | tar -x -C "${dir}" && mkdir -p "${oldRoot}" && cp -R "${dir}/packages/data/src" "${oldRoot}/src"`]);
       expect(tar.status).toBe(0);
       const path = join(dir, "stash.db");
-      const fresh = openIdentityStore(path); fresh.db.close(); // this release: insights applied
+      // This release: insights and smart boards applied, with a smart board, its picks, a dismissal and a recorded delete.
+      const fresh = openIdentityStore(path), now = new Store(ensurePersonalOwner(fresh), fresh.db);
+      const pinned = now.putItem(buildUserItem(CreateItemInputSchema.parse({ ...CREATE_INPUTS.link, title: "pinned" })));
+      const smart = createSmartBoard(now, { title: "Smart" }, JSON.stringify({ q: "poster" }));
+      setSmartPick(now, smart.id, pinned.id, "pin");
+      dismissInboxItems(now, [pinned.id]);
+      const gone = now.createBoard({ title: "Gone" }), { undoId } = deleteBoardsWithUndo(now, [gone.id]);
+      const smartRows = (db: DatabaseSync) => JSON.stringify(["smart_boards", "smart_board_picks", "inbox_dismissals", "board_deletions"].map((t) => db.prepare(`SELECT * FROM ${t}`).all()));
+      const before = smartRows(fresh.db);
+      fresh.db.close();
       const OldData = await import(/* @vite-ignore */ join(oldRoot, "src", "index.ts"));
       expect([typeof OldData.openIdentityStore, OldData.applyItemInsightsSchema]).toEqual(["function", undefined]);
       const identity = OldData.openIdentityStore(path), scope = OldData.ensurePersonalOwner(identity);
@@ -116,10 +126,24 @@ describe("old-release compatibility", () => {
       for (const id of [a.id, made.item.id]) enqueueInsight(identity.db, ws, id, "m", 1);
       s.deleteItem(a.id);
       OldData.revertAgentChange(s, made.change);
-      expect([identity.db.prepare("SELECT count(*) n FROM items").get().n, identity.db.prepare("SELECT count(*) n FROM item_insights").get().n]).toEqual([0, 0]);
+      expect([identity.db.prepare("SELECT count(*) n FROM items").get().n, identity.db.prepare("SELECT count(*) n FROM item_insights").get().n]).toEqual([1, 0]);
+      // The old release sees the smart board as an ordinary empty board: it lists, saves into it, and deletes others.
+      expect(s.listBoards().map((b: { id: string }) => b.id)).toContain(smart.id);
+      expect(s.listSaves(smart.id)).toEqual([]);
+      s.addSaves(smart.id, [pinned.id]);
+      const other = s.createBoard({ title: "old board" }); s.addSaves(other.id, [pinned.id]); expect(s.deleteBoard(other.id)).toBe(true);
       identity.db.close();
       const back = new DatabaseSync(path); verifyItemInsightsSchema(back);
-      expect(back.prepare("PRAGMA integrity_check").get()?.integrity_check).toBe("ok"); back.close();
+      expect(back.prepare("PRAGMA integrity_check").get()?.integrity_check).toBe("ok");
+      expect(back.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+      back.close();
+      // Back on this release: rule, pins, dismissal and the delete record are untouched; the stray save files nothing.
+      const reopened = openIdentityStore(path), again = new Store(ensurePersonalOwner(reopened), reopened.db);
+      try {
+        expect(smartRows(reopened.db)).toBe(before);
+        expect([JSON.parse(readSmartBoard(again, smart.id)!.ruleJson), readSmartPicks(again, smart.id).map((p) => p.itemId), listUnfiledItemIds(again, { dismissed: true })]).toEqual([{ q: "poster" }, [pinned.id], [pinned.id]]);
+        expect(typeof undoId).toBe("string");
+      } finally { reopened.db.close(); }
     } finally { rmSync(oldRoot, { recursive: true, force: true }); }
   });
 });

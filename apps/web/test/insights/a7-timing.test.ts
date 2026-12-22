@@ -22,7 +22,8 @@ vi.stubEnv("STASH_DATA_HOME", home);
 
 const data = await import("@stash/data");
 const { fixtureScope } = await import("../fixture-store");
-const { facets, listItems, similarItems } = await import("@/library/server/catalog");
+const { facets, listItems, similarItems, userBoards } = await import("@/library/server/catalog");
+const { inboxPage } = await import("@/library/server/inbox");
 
 const store = data.getStore(fixtureScope()), db = data.getIdentityStore().db;
 const p95 = (f: () => unknown) => {
@@ -68,5 +69,21 @@ describe("A7: enriched listings cost at most 50 ms p95 more than plain ones", ()
     for (const k of Object.keys(plain)) expect(enriched[k]! - plain[k]!, k).toBeLessThanOrEqual(BUDGET_MS);
     expect(enriched["near colour"]!).toBeLessThanOrEqual(plain["word search"]! + BUDGET_MS * 4);
     expect(listItems({ limit: 1 }, store).items[0]?.insight?.status).toBe("ready");
+  });
+});
+
+describe("A7: smart boards and the inbox on the same catalogue", () => {
+  it("lists boards with five smart boards, pages one, and builds the inbox within budget", () => {
+    const rules = [{ q: "poster" }, { q: "study", kinds: ["image"] }, { nearColor: "f76b15" }, { tags: ["warm"] }, { q: "grid", sources: ["fixture"] }];
+    const ids = rules.map((r, i) => data.createSmartBoard(store, { title: `Smart ${i}` }, JSON.stringify(r)).id);
+    const cold = performance.now(); userBoards(store); const coldMs = performance.now() - cold;
+    const warm = p95(() => userBoards(store));
+    const page = p95(() => listItems({ board: ids[0], limit: 60 }, store));
+    const inbox = p95(() => inboxPage(store, { limit: 60 }));
+    console.log(`A7 smart: boards first ${coldMs.toFixed(1)} ms, boards p95 ${warm.toFixed(1)} ms, smart page p95 ${page.toFixed(1)} ms, inbox p95 ${inbox.toFixed(1)} ms`);
+    expect(userBoards(store).filter((b) => b.kind === "smart").length).toBe(5);
+    expect(listItems({ board: ids[0], limit: 60 }, store).total).toBeGreaterThan(0);
+    for (const [k, v] of Object.entries({ warm, page, inbox })) expect(v, k).toBeLessThanOrEqual(BUDGET_MS);
+    expect(coldMs).toBeLessThanOrEqual(BUDGET_MS * 40);
   });
 });
