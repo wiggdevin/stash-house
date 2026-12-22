@@ -114,6 +114,42 @@ it("moves focus to the next Inbox card, supports selection and undoes dismissal"
   expect(hidden.size).toBe(0);
 });
 
+it("can dismiss fifty cards by keyboard without waiting for a single response", async () => {
+  const entries = Array.from({ length: 50 }, (_, i) => ({ item: makeSummary(String(i)), suggestions: [] }));
+  const sent: string[] = [];
+  let release!: () => void;
+  const slow = new Promise<void>(resolve => { release = resolve; });
+  fetcher.mockImplementation(async (_, init) => {
+    if (init?.body) {
+      const ids: string[] = JSON.parse(String(init.body)).itemIds;
+      sent.push(...ids);
+      await slow;
+      return Response.json({ dismissed: ids });
+    }
+    const remaining = entries.filter(e => !sent.includes(e.item.id));
+    return Response.json({ entries: remaining, pageInfo: { total: remaining.length, nextCursor: null }, dismissed: sent.length });
+  });
+  render(wrap(<Inbox />));
+  (await screen.findByText("Tile 0")).closest("article")!.focus();
+  for (let i = 0; i < entries.length; i++) {
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("Tile " + i);
+    fireEvent.keyDown(document.activeElement!, { key: "d" });
+  }
+  expect(sent).toEqual(entries.map(e => e.item.id));
+  expect(screen.getByText("Updating Inbox…")).toBeTruthy();
+  await act(async () => release());
+  expect(await screen.findByText(/No saves to sort/)).toBeTruthy();
+});
+
+it("distinguishes denied Inbox access from an empty or offline Inbox", async () => {
+  fetcher.mockResolvedValueOnce(Response.json({}, { status: 403 })).mockRejectedValueOnce(new TypeError("offline"));
+  render(wrap(<Inbox />));
+  expect(await screen.findByText(/don’t have access to Inbox/)).toBeTruthy();
+  fireEvent.click(button("Retry"));
+  expect(await screen.findByText(/Can’t reach Inbox/)).toBeTruthy();
+  expect(screen.queryByText(/No saves to sort/)).toBeNull();
+});
+
 it("previews valid rules and exposes pin and exclude only on smart boards", async () => {
   const board = makeBoard("smart", "Study", { kind: "smart" });
   fetcher.mockImplementation(async url => Response.json(url.includes("/items") ? { items: [makeSummary("a")], pageInfo } : { board, rule: { q: "mist" }, pins: [], excludes: [], semantic: "none" }));
