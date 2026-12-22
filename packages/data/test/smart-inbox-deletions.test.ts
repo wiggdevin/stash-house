@@ -187,6 +187,37 @@ describe("F9 multi-board delete", () => {
   });
 });
 
+describe("F9 undo checks the items it puts back", () => {
+  it("refuses to put a save or a cover back against another item made under the same id since, writing nothing", () => {
+    const s = fixtureStore();
+    try {
+      for (const via of ["save", "cover"] as const) {
+        const x = item(s, `x-${via}`), board = s.createBoard({ title: `B-${via}` });
+        if (via === "save") s.addSaves(board.id, [x.id], "palette");
+        else s.db.prepare("UPDATE boards SET cover=? WHERE workspace_id=? AND id=?").run(x.id, s.scope.workspaceId, board.id);
+        const done = deleteBoardsWithUndo(s, [board.id], null);
+        s.deleteItem(x.id);
+        s.putItem({ ...buildUserItem(CreateItemInputSchema.parse({ ...CREATE_INPUTS.link, title: "Another item" })), id: x.id });
+        const before = [rows(s, "boards"), rows(s, "saves")];
+        expect(() => undoBoardDeletion(s, done.undoId!)).toThrow(UndoConflictError);
+        expect([rows(s, "boards"), rows(s, "saves")]).toEqual(before);
+      }
+    } finally { s.db.close(); }
+  });
+
+  it("still puts back a save on the same item instance", () => {
+    const s = fixtureStore();
+    try {
+      const x = item(s, "same"), board = s.createBoard({ title: "B" });
+      s.addSaves(board.id, [x.id]);
+      s.db.prepare("UPDATE boards SET cover=? WHERE workspace_id=? AND id=?").run(x.id, s.scope.workspaceId, board.id);
+      const done = deleteBoardsWithUndo(s, [board.id], null);
+      undoBoardDeletion(s, done.undoId!);
+      expect([s.getBoard(board.id)?.cover, s.listSaves(board.id).map((v) => v.itemId)]).toEqual([x.id, [x.id]]);
+    } finally { s.db.close(); }
+  });
+});
+
 describe("F9 too large to record", () => {
   it("refuses a tree with more saves than an undo can hold, whole and before writing anything, preview included", () => {
     const s = fixtureStore();
