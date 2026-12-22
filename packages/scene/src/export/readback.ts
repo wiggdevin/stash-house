@@ -17,6 +17,7 @@ export const READBACK_MAX_FRAMES = 240;
  */
 export const READBACK_TOLERANCE = { rootM: 1e-5, jointM: 1e-4, rotationDeg: 0.05, scale: 1e-3, boundsOfHeight: 1e-3 } as const;
 /** Joints scaled below this (parts a model hides by shrinking them) have no turn worth comparing. */
+/** A joint scaled below this fraction of its skeleton root's scale is a hidden part: its turn is not compared. */
 const TINY_JOINT_SCALE = 1e-3;
 
 /** frames: transforms are read at these. shapeFrames: the drawn (skinned) shape is measured at these. */
@@ -83,7 +84,7 @@ const boxToRoot = (b: Box, shift: Vec3, s: number): Box => {
 type Expected = {
   key: string; id: string; kind: "model" | "text"; text: string | null;
   triangles: number | null; rigged: boolean;
-  /** Drawn shape per shape frame in the member root's own frame (Blender axes), metres; null for lettering. */
+  /** Drawn shape per shape frame in the member root's own frame (Blender axes), metres; null for lettering and for a model whose posed shape could not be worked out. */
   shapes: (Box | null)[];
   /** Size the shapes are compared against: rest height for models, letter height for text. */
   heightM: number;
@@ -97,6 +98,9 @@ function expected(input: Snapshot, plan: ExportPlan, q: ReadbackQuery): Expected
     const rig = m.kind === "model" && m.joints ? rigOf(input, m.id) : null;
     const animated = !!(rig && prof && b.jointLocal && m.kind === "model" && m.joints);
     const restG = rig ? jointGlobals(rig, rig.joints.map((j) => j.restLocal)) : [];
+    // Each joint's scale relative to its skeleton root, so a rig drawn in small units is not taken for hidden parts.
+    const rootOf = (j: number): number => { let r = j; for (let n = 0; rig!.joints[r]!.parent !== null && n < rig!.joints.length; n++) r = rig!.joints[r]!.parent!; return r; };
+    const tiny = restG.map((x, j) => x.scale < TINY_JOINT_SCALE * restG[rootOf(j)]!.scale);
     let shapes: Expected["shapes"] = q.shapeFrames.map(() => null);
     if (prof) {
       const rest = boxToRoot(prof.bounds, [0, 0, 0], b.scale);
@@ -116,7 +120,7 @@ function expected(input: Snapshot, plan: ExportPlan, q: ReadbackQuery): Expected
         m.joints.names.forEach((n, j) => {
           if (!names.includes(n)) return;
           // The joint's world turn away from its rest at the member's current placement: W g g_rest^-1 W^-1.
-          const turn = restG[j]!.scale < TINY_JOINT_SCALE ? null : qmul(qmul(world.rotation, qmul(g[j]!.rot, qconj(restG[j]!.rot))), qconj(world.rotation));
+          const turn = tiny[j] ? null : qmul(qmul(world.rotation, qmul(g[j]!.rot, qconj(restG[j]!.rot))), qconj(world.rotation));
           joints[n] = { pos: poseApply(world, scale(poseApply(prof!.modelToMember, g[j]!.pos), b.scale)), turn };
         });
       }
@@ -190,12 +194,14 @@ export function verifyReadback(input: Snapshot, plan: ExportPlan, q: ReadbackQue
     if (got.meshes < 1 || got.faces < 1) out.push(`${name(e.id)} has no geometry in the package`);
     if (e.triangles !== null && got.faces !== e.triangles) out.push(`${name(e.id)} has ${got.faces} faces in the package, not its ${e.triangles} triangles`);
     if (e.rigged && got.boundMeshes < 1) out.push(`${name(e.id)} has no mesh bound to its skeleton`);
-    let shapeOff = 0, shapeAt = -1, shapeless = 0;
+    let shapeOff = 0, shapeAt = -1, shapeless = 0, unshaped = 0;
     const widthM = opts.textWidthM?.[e.id];
     e.shapes.forEach((want, i) => {
       const f = q.shapeFrames[i]!, sh = got.shapes[String(f)];
       if (!sh) { shapeless++; return; }
-      if (want) {
+      if (e.kind === "model") {
+        // A model's shape that could not be worked out (its file refused when posed) is never let through.
+        if (!want) { unshaped++; return; }
         const off = boxOff(sh, want);
         if (off > shapeOff) { shapeOff = off; shapeAt = f; }
         return;
@@ -204,6 +210,7 @@ export function verifyReadback(input: Snapshot, plan: ExportPlan, q: ReadbackQue
       if (Math.abs(tall - e.heightM) > T.boundsOfHeight * e.heightM) out.push(`${name(e.id)} is ${(tall * 1000).toFixed(2)} mm tall in the package at frame ${f}, not ${(e.heightM * 1000).toFixed(2)} mm`);
       if (widthM !== undefined && Math.abs(wide - widthM) > T.boundsOfHeight * Math.max(widthM, e.heightM)) out.push(`${name(e.id)} is ${(wide * 1000).toFixed(2)} mm wide in the package at frame ${f}, not the ${(widthM * 1000).toFixed(2)} mm its lettering was set at`);
     });
+    if (unshaped) out.push(`the drawn shape of ${name(e.id)} could not be worked out from its model at ${unshaped} of the checked frames`);
     if (shapeless) out.push(`${name(e.id)} has no measurable geometry at ${shapeless} of the checked frames`);
     if (shapeOff > T.boundsOfHeight * Math.max(e.heightM, 1e-9)) out.push(`${name(e.id)} is ${(shapeOff * 1000).toFixed(2)} mm off its authored size, pose and placement in the package at frame ${shapeAt}`);
     let rootErr = 0, rotErr = 0, jointErr = 0, turnErr = 0, scaleBad = 0, missing = 0;

@@ -199,6 +199,6 @@ describe("a model checked with larger intake limits (small item)", () => {
     const assets = { ...proofAssets(), cake: { bytes: big, profile: intake.profile } };
     const { input } = proofScene(assets);
     const p = planExport(input, Object.fromEntries(Object.values(assets).map((a) => [a.profile.digest, a.bytes])));
-    expect(p).toMatchObject({ ok: false, reason: "asset-mismatch", message: expect.stringMatching(/The model for the cake is over the limits the export reads models with \(the GLB has 5001 nodes, over the 4096 limit\)/) });
+    expect(p).toMatchObject({ ok: false, reason: "asset-mismatch", message: expect.stringMatching(/The export cannot read the model for the cake \(the GLB has 5001 nodes, over the 4096 limit\)/) });
   });
 });

@@ -141,7 +141,7 @@ export function planExport(input: Snapshot, assets: Readonly<Record<string, Uint
     if (!prof || !bytes) return fail("missing-model", `The model for ${m.name} is missing, so the stage cannot be exported.`);
     if (prof.digest !== want || sha256(bytes) !== want) return fail("asset-mismatch", `The file given for ${m.name} is not the model the stage uses; export stopped.`);
     const same = sameAsIntake(want, bytes, prof);
-    if (typeof same === "string") return fail("asset-mismatch", `The model for ${m.name} is over the limits the export reads models with (${same}); it may have been checked with larger limits. Reduce the model and check it again before exporting.`);
+    if (typeof same === "string") return fail("asset-mismatch", `The export cannot read the model for ${m.name} (${same}); it may have been checked with larger limits than the export reads models with. Reduce the model and check it again before exporting.`);
     if (!same) return fail("asset-mismatch", `The checked description of ${m.name} (its size, shape, skeleton or clips) does not match its file; check the model again before exporting.`);
     const rw = rewriteForExport(bytes, key);
     if (!rw.ok) return fail("error", `The model for ${m.name} cannot be used: ${rw.errors[0]}`);

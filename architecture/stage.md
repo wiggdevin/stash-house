@@ -149,12 +149,13 @@ Code is the source (`packages/scene/src`); this note holds the rules that code m
   files the user can read and could reach the network if its own offline mode were bypassed.
 - Every export reopens its own package and compares it with the bake: every frame up to 240, or 240 spread frames in a
   longer show, for root position, rotation and visibility scale and every exported joint's world position and turn
-  from its bind pose (joints scaled below 0.001 are not turned); the drawn shape at the first, middle and last frame,
+  from its bind pose (joints scaled below 0.001 of their skeleton root are hidden parts and not turned); the drawn shape at the first, middle and last frame,
   with skinned meshes deformed as a player does (UsdSkel) and compared with the file skinned at the evaluator's
-  joints for that frame. Tolerances: roots 0.01 mm, joint positions 0.1 mm, rotations 0.05 degrees, shapes 0.1% of
+  joints for that frame, every joint-weight set counted (a model whose posed shape cannot be worked out fails).
+  Tolerances: roots 0.01 mm, joint positions 0.1 mm, rotations 0.05 degrees, shapes 0.1% of
   the height. It also checks that the package was written for this revision (written on the show), that the member
   roots listed from the package are exactly the planned ones with no meshes outside them, that each carries its
-  member id (and lettering, whose width must match the width Blender set), faces, skin binding, units, frame rate,
+  member id (and lettering, whose width must match the width Blender set and which the report must give), faces, skin binding, units, frame rate,
   time range and the default prim. Any difference is `failed: readback`. Measured on good packages: joint turns
   within 0.0001 degrees, skinned shapes within 0.0001 mm. Hidden members get scale 0.001 in the export only.
 - `card.json` layers name their file in `file`, with only the player's fields (`PLAYER_LAYER_FIELDS`). `beats.json`

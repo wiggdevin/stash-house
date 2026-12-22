@@ -143,6 +143,9 @@ export async function exportStage(input: Snapshot, assets: Readonly<Record<strin
     if (rb.state === "cancelled") return { status: "failed", reason: "cancelled", message: "Export was cancelled." };
     if (rb.state === "timeout") return { status: "failed", reason: "timeout", message: "Reading the package back took too long and was stopped." };
     if (rb.state === "failed") return { status: "failed", reason: "readback", message: `The package could not be read back, so nothing was exported: ${rb.message}` };
+    // Lettering is held to the width Blender set it at, so a report that leaves it out cannot pass.
+    const unmeasured = plan.data.members.filter((m) => m.kind === "text" && members.find((x) => x.id === m.id)?.textWidthM === undefined);
+    if (unmeasured.length) return { status: "failed", reason: "readback", message: `The package report does not say how wide ${unmeasured.map((m) => input.scene.members[m.id]?.name ?? m.id).join(", ")} was set, so nothing was exported.` };
     const textWidthM = Object.fromEntries(members.flatMap((m) => (m.textWidthM !== undefined ? [[m.id, m.textWidthM]] : [])));
     const problems = verifyReadback(input, plan, query, rb.raw, { textWidthM });
     if (problems.length) return { status: "failed", reason: "readback", message: `The package does not match the stage, so nothing was exported: ${problems.slice(0, 3).join("; ")}${problems.length > 3 ? ` (and ${problems.length - 3} more)` : ""}.` };

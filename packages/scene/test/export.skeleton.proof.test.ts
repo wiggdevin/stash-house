@@ -95,7 +95,7 @@ describe.skipIf(!tools.blender)("export proof: skeletons at their node rest, ski
     expect(Math.abs(a.max[1] - b.max[1]) + Math.abs(a.min[1] - b.min[1])).toBeGreaterThan(1e-3);
   }, 300_000);
 
-  it("drops the pose a file's clip leaves on an unanimated skeleton (C: non-humanoid with a leftover pose)", async () => {
+  it("drops the pose a file's clip leaves on an unanimated skeleton (A: a creature imported with its clip's pose)", async () => {
     const raw = makeCreatureGlb({ clip: true, tinyHorn: true });
     const { input, bytes } = stage({ beast: { model: load(raw) } });
     const planned = planExport(input, bytes);

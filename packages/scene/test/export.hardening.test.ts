@@ -3,11 +3,14 @@
 import { existsSync, readFileSync } from "node:fs";
 import { afterAll, describe, expect, it } from "vitest";
 import { exportStage, expectedReadback, READBACK_MAX_FRAMES, planExport, readbackQuery, verifyReadback, type Readback } from "../src/export/index.ts";
+import { inspectGlb } from "../src/glb/index.ts";
 import { qaxis, qmul } from "../src/math.ts";
 import { build } from "./fixtures/build.ts";
 import { cleanScene } from "./fixtures/clean.ts";
 import { clipScene } from "./fixtures/clip.ts";
 import { fakeTools } from "./fixtures/fake-blender.ts";
+import { makeFigureGlb } from "./fixtures/glb-writer.ts";
+import { proofAssets } from "./fixtures/proof.ts";
 
 const { cleanup, fakeBlender, fakeChecker } = fakeTools();
 afterAll(cleanup);
@@ -48,6 +51,10 @@ describe("reading the written package back (6)", () => {
     expect(fake.read("readback-script")).toBe(readFileSync(new URL("../src/export/blender/readback_usd.py", import.meta.url), "utf8"));
     const args = fake.read("readback-argv").trim().split("\n");
     expect(args.at(-2)!.endsWith("/query.json") && args.at(-1)!.endsWith("/out.json")).toBe(true);
+  });
+
+  it("fails when the report does not say how wide Blender set the lettering", async () => {
+    expect(await run(fakeBlender("no-text-width", base.input, bytes).bin)).toMatchObject({ status: "failed", reason: "readback", message: expect.stringMatching(/does not say how wide the sign/) });
   });
 
   it("refuses the 12-byte package when the reader cannot open it, and a reader that writes nonsense", async () => {
@@ -110,6 +117,23 @@ describe("reading the written package back (6)", () => {
     expect(verifyReadback(base.input, plan, q, expectedReadback(base.input, plan, q, { sign: 0.5 }), { textWidthM: { sign: 0.5 } })).toEqual([]);
     // GOODBYE drawn where HELLO was set: same height, the wrong width.
     expect(verifyReadback(base.input, plan, q, expectedReadback(base.input, plan, q, { sign: 0.8 }), { textWidthM: { sign: 0.5 } }).join(" | ")).toMatch(/mm wide in the package at frame 0, not the 500.00 mm its lettering was set at/);
+  });
+
+  it("checks joint turns on a rig whose whole skeleton is scaled small, by scale relative to its root", () => {
+    // A rig drawn in tenths of a millimetre: every joint's accumulated scale is 0.0005, none is a hidden part.
+    const fig = makeFigureGlb({ rest: "arms-out", naming: "mixamo", rollDeg: 0, color: [0.85, 0.35, 0.25], jointScales: { hips: 0.0005 } });
+    const r = inspectGlb(fig);
+    if (!r.ok) throw new Error(r.errors.join("; "));
+    const small = cleanScene({ ...proofAssets(), ava: { bytes: fig, profile: r.profile } });
+    const sb = Object.fromEntries(Object.values(small.assets).map((a) => [a.profile.digest, a.bytes]));
+    const pl = planExport(small.input, sb);
+    if (!pl.ok) throw new Error(pl.message);
+    const sq = readbackQuery(pl.plan), ok = expectedReadback(small.input, pl.plan, sq);
+    expect(verifyReadback(small.input, pl.plan, sq, ok)).toEqual([]);
+    const k = pl.plan.keys.ava!, j = Object.keys(ok.members[k]!.frames["20"]!.joints)[0]!;
+    const turned = structuredClone(ok), t = turned.members[k]!.frames["20"]!.joints[j]!;
+    t.splice(3, 4, ...qmul([t[3], t[4], t[5], t[6]], qaxis([1, 0, 0], Math.PI / 180)));
+    expect(verifyReadback(small.input, pl.plan, sq, turned).join(" | ")).toMatch(/a joint of Ava is turned/);
   });
 
   it("names each way a package can differ from its bake", () => {
