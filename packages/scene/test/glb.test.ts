@@ -420,6 +420,42 @@ describe("every joint-weight set skins the shape (B, more than four influences)"
     expect(r.profile.nativeHeight).toBeCloseTo(1.5, 6);
   });
 
+  /** Two joints as above (B lifts what it carries by 1); the top corner weighted as given, the others whole on A. */
+  const weightedTop = (joints: number[], weights: number[]) => {
+    const g = new GlbBuilder();
+    const a = g.node({ name: "A" }), b = g.node({ name: "B", translation: [0, 2, 0] });
+    ((g.json.nodes as Json[])[a]!).children = [b];
+    const pos = g.accessor(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]), "VEC3");
+    const j0 = g.accessor(new Uint8Array([0, 0, 0, 0, 0, 0, 0, 0, ...joints]), "VEC4"), w0 = g.accessor(new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, ...weights]), "VEC4");
+    const mesh = g.mesh({ primitives: [{ attributes: { POSITION: pos, JOINTS_0: j0, WEIGHTS_0: w0 }, indices: g.accessor(new Uint16Array([0, 1, 2]), "SCALAR") }] });
+    const ibm = [...(minvert(mfromTRS([0, 0, 0], [0, 0, 0, 1])) as number[]), ...(minvert(mfromTRS([0, 1, 0], [0, 0, 0, 1])) as number[])];
+    g.json.skins = [{ joints: [a, b], inverseBindMatrices: g.accessor(new Float32Array(ibm), "MAT4") }];
+    ((g.json.scenes as Json[])[0]!.nodes as number[]).push(a);
+    g.node({ name: "Body", mesh, skin: 0 }, true);
+    return inspectGlb(g.build());
+  };
+
+  it("scales weights that do not add up to 1 to 1, as the exporter's importer does (repaired)", () => {
+    // 0.15 on A and 0.15 on B: half and half once scaled, so the corner sits at 1.5 as with 0.5 and 0.5.
+    const r = weightedTop([0, 1, 0, 0], [0.15, 0.15, 0, 0]);
+    if (!r.ok) throw new Error(r.errors.join("; "));
+    expect(r.profile.nativeHeight).toBeCloseTo(1.5, 6);
+  });
+
+  it("refuses weights glTF does not allow, which the importer would change its own way, with a plain reason", () => {
+    const why = (joints: number[], weights: number[]) => { const r = weightedTop(joints, weights); return r.ok ? "accepted" : r.errors.join("; "); };
+    // Clamped to 0 by the importer: B would keep all of it.
+    expect(why([0, 1, 0, 0], [-0.25, 1.25, 0, 0])).toMatch(/a vertex has a negative joint weight, which glTF does not allow/);
+    // Clamped to 1: 1 and 0.5 would become two thirds and one third, not 0.75 and 0.25.
+    expect(why([0, 1, 0, 0], [1.5, 0.5, 0, 0])).toMatch(/a vertex has a joint weight above 1, which glTF does not allow/);
+    // Only the last kept: B's 0.5 against A's 0.25, not the 0.5 the two of A add up to.
+    expect(why([0, 0, 1, 0], [0.25, 0.25, 0.5, 0])).toMatch(/a vertex is weighted to the same joint twice, which glTF does not allow/);
+    // Given whole to its first joint by the importer; left where it was by the stage.
+    expect(why([1, 0, 0, 0], [0, 0, 0, 0])).toMatch(/a vertex of a skinned mesh is weighted to no joint, so nothing says how it moves/);
+    // An unused slot naming a joint again, at no weight, is how files pad a vertex: accepted.
+    expect(why([1, 1, 1, 0], [1, 0, 0, 0])).toBe("accepted");
+  });
+
   it("refuses more than eight joint-weight sets on one shape, which would multiply the work of reading it", () => {
     const g = new GlbBuilder();
     const a = g.node({ name: "A" });

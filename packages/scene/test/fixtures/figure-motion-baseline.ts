@@ -1,8 +1,8 @@
 // Fingerprints (motion-sums.ts) of the baked motion of the calibrated figure fixtures, taken from the code before
 // skeleton clips existed (it baked byte-identical output on the 1e-9 grid). Ready figures must keep this motion.
-// One change since, in the cast's joint turns: at the instant its 1 s looping clip repeats (show times 1 s and 2 s), a
+// One change since (stash-stage-eval-8), in the cast's joint turns: at the instant its 1 s looping clip repeats, a
 // frame reads the start of the next pass, not the end of the last when rounding lands just short of the seam. The clip
-// closes, so the two differ by at most 0.00002 degrees on one joint.
+// closes, so the two differ by 0.000021 degrees (one joint, at 1 s) and 0.000024 degrees (another joint, at 2 s).
 export const FIGURE_MOTION_BASELINE = {
   "clip": {
     "times": [

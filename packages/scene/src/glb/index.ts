@@ -104,6 +104,34 @@ const isObj = (v: unknown): v is J => typeof v === "object" && v !== null && !Ar
 const arr = (v: unknown, what: string): unknown[] => (v === undefined ? [] : Array.isArray(v) ? v : refuse(`${what} is not a list`));
 /** Joint-weight sets (four influences each) read per shape: 32 influences, beyond what players skin with. */
 const MAX_WEIGHT_SETS = 8;
+/** Float slack on a joint weight: far below any weight that moves a point visibly, above rounding in a writer. */
+const WEIGHT_SLACK = 1e-6;
+/** A vertex's weights must add up to at least this: anything less says nothing about how it moves. */
+const MIN_WEIGHT_SUM = 1e-4;
+
+/**
+ * Joint weights the stage skins with as the file says, and the exporter's importer keeps as it says. Weights that do
+ * not add up to 1 are scaled to 1 by both (repaired). What glTF does not allow is refused, because the importer
+ * changes it in its own way: a negative weight or one above 1 (clamped to 0 or 1), a joint listed twice with weight
+ * (only the last kept), and a vertex weighted to no joint (given whole to its first joint).
+ */
+function checkWeights(J: readonly Float64Array[], W: readonly Float64Array[], count: number): void {
+  const joints: number[] = [];
+  for (let k = 0; k < count; k++) {
+    let sum = 0;
+    joints.length = 0;
+    for (let s = 0; s < W.length; s++) for (let c = 0; c < 4; c++) {
+      const w = W[s]![k * 4 + c]!, j = J[s]![k * 4 + c]!;
+      if (w < -WEIGHT_SLACK) refuse("a vertex has a negative joint weight, which glTF does not allow");
+      if (w > 1 + WEIGHT_SLACK) refuse("a vertex has a joint weight above 1, which glTF does not allow");
+      if (w <= 0) continue;
+      if (joints.includes(j)) refuse("a vertex is weighted to the same joint twice, which glTF does not allow");
+      joints.push(j);
+      sum += w;
+    }
+    if (sum < MIN_WEIGHT_SUM) refuse("a vertex of a skinned mesh is weighted to no joint, so nothing says how it moves");
+  }
+}
 const idx = (v: unknown, n: number, what: string): number => (Number.isInteger(v) && (v as number) >= 0 && (v as number) < n ? (v as number) : refuse(`${what} points at something that does not exist`));
 const uint = (v: unknown, what: string, dflt?: number): number => {
   if (v === undefined && dflt !== undefined) return dflt;
@@ -785,6 +813,7 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
             }
             set.J.push(Js); set.W.push(Ws);
           }
+          checkWeights(set.J, set.W, acc.count);
           weighted.set(n.skin as number, flags);
         }
         sets.set(setKey, set);

@@ -93,8 +93,8 @@ export function png(width: number, height: number, pixel: (x: number, y: number)
 }
 
 // ---- Geometry helpers --------------------------------------------------------------------------------------------
-/** joint2: half the weight goes to this joint in a second joint-weight set (JOINTS_1 / WEIGHTS_1). */
-export type Box = { min: Vec3; max: Vec3; joint?: number; joint2?: number; frame?: { origin: Vec3; rot: Quat } };
+/** joint2: half the weight goes to this joint in a second joint-weight set (JOINTS_1 / WEIGHTS_1). w: the two weights as written instead. */
+export type Box = { min: Vec3; max: Vec3; joint?: number; joint2?: number; w?: [number, number]; frame?: { origin: Vec3; rot: Quat } };
 function boxGeometry(boxes: readonly Box[]) {
   const pos: number[] = [], nrm: number[] = [], uv: number[] = [], idx: number[] = [], jts: number[] = [], wts: number[] = [], jts2: number[] = [], wts2: number[] = [];
   const faces: [Vec3, Vec3[]][] = [
@@ -110,8 +110,9 @@ function boxGeometry(boxes: readonly Box[]) {
       if (b.frame) { p = add3(qrot(b.frame.rot, p), b.frame.origin); nn = qrot(b.frame.rot, n); }
       pos.push(...p); nrm.push(...nn); uv.push(k === 1 || k === 2 ? 1 : 0, k >= 2 ? 1 : 0);
       const half = b.joint2 !== undefined;
-      jts.push(b.joint ?? 0, 0, 0, 0); wts.push(half ? 0.5 : 1, 0, 0, 0);
-      jts2.push(b.joint2 ?? 0, 0, 0, 0); wts2.push(half ? 0.5 : 0, 0, 0, 0);
+      const [w1, w2] = b.w ?? (half ? [0.5, 0.5] : [1, 0]);
+      jts.push(b.joint ?? 0, 0, 0, 0); wts.push(w1, 0, 0, 0);
+      jts2.push(b.joint2 ?? 0, 0, 0, 0); wts2.push(w2, 0, 0, 0);
     });
     // Winding: counter-clockwise seen from outside.
     idx.push(base, base + 2, base + 1, base, base + 3, base + 2);
@@ -155,6 +156,8 @@ export type FigureOptions = {
   through?: { part: "full" | "child" | "rigid" | "below" | "split" | "dust"; scale: number };
   /** Each box weighted half to its joint (set 0) and half to the joint's parent in a second set (JOINTS_1 / WEIGHTS_1). */
   spreadWeights?: boolean;
+  /** With spreadWeights: the two weights as written, which need not add up to 1 (the root's box has the first alone). */
+  weightPair?: [number, number];
   /** This many more joints in a chain above the head (keys "x0", "x1", ...), with nothing weighted to them. */
   extraJoints?: number;
 };
@@ -259,7 +262,8 @@ export function makeFigureGlb(opts: FigureOptions): Uint8Array {
     const w = d.key === "hips" || d.key === "spine" || d.key === "chest" ? 0.13 : t;
     boxes.push({ min: [-w, 0, -t], max: [w, L, t], joint: i, frame: { origin: a, rot } });
   });
-  if (opts.spreadWeights) for (const b of boxes) { const p = defs[b.joint!]!.parent; b.joint2 = p === null ? b.joint : byKey.get(p)!; }
+  // The root's box has no parent joint to share with: it is weighted to its own joint once (glTF lists a joint once).
+  if (opts.spreadWeights) for (const b of boxes) { const p = defs[b.joint!]!.parent; if (p !== null) b.joint2 = byKey.get(p)!; if (opts.weightPair) b.w = p === null ? [opts.weightPair[0], 0] : opts.weightPair; }
   const mesh = addBoxMesh(g, boxes, mat, true);
   const ibms: number[] = [];
   defs.forEach((d, i) => {

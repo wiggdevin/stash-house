@@ -70,6 +70,9 @@ Code is the source (`packages/scene/src`); this note holds the rules that code m
   profile (the clip plays). Read under the old profile it would play nothing where the file moves, so it must not pass
   for a current one. With the new profile every revision changes; at export the file is inspected again, its profile
   differs, and the export stops with `asset-mismatch` ("check the model again"). There is no compatibility code.
+  Moves as staged bumped it to `stash-stage-eval-8`: a STEP key holds until its own time, a loop is judged closed on
+  every joint, and at the instant a loop repeats a frame reads the next pass. A clip with STEP keys now carries them
+  in its samples, so its motion fingerprint changes too.
   Everything without sizes is otherwise stored, evaluated and exported as before (only the revision differs).
   Results, reports and exports carry their revision.
 - Every change is a batch of typed `EditOp`s through `applyOps(snapshot, ops, expectedRevision)`:

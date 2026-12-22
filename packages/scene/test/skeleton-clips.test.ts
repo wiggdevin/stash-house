@@ -379,14 +379,14 @@ describe("checks and the profile contract", () => {
   });
 
   it("gives every saved stage a new revision, so an old revision never matches (the changed-profile rule)", () => {
-    expect(EVAL_PROFILE).toBe("stash-stage-eval-7");
-    // A figure stage saved under eval-6 with exactly today's inputs: its revision was the same fingerprint, under the
+    expect(EVAL_PROFILE).toBe("stash-stage-eval-8");
+    // A figure stage saved under eval-7 with exactly today's inputs: its revision was the same fingerprint, under the
     // old profile name. It no longer matches, so an edit prepared against it is a conflict.
     const { input, scene, shots, assets, motion } = clipScene();
     const used = (r: Record<string, unknown>) => Object.fromEntries(usedDigests(scene).map((d) => [d, r[d] ?? null]));
     const payload = (profile: string) => ({ profile, scene, shots: shots.map((x) => ({ id: x.id, title: x.title, caption: x.caption, durationS: x.durationS, transition: x.transition })), assets: used(assets), motion: Object.fromEntries(usedDigests(scene).map((d) => [d, motion[d] ? hashJson(motion[d]) : null])) });
     expect(hashJson(payload(EVAL_PROFILE))).toBe(input.revision);
-    const old = hashJson(payload("stash-stage-eval-6"));
+    const old = hashJson(payload("stash-stage-eval-7"));
     expect(old).not.toBe(input.revision);
     expect(applyOps(input, [], old)).toMatchObject({ ok: false, conflict: true });
   });

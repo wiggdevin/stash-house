@@ -184,6 +184,18 @@ describe.skipIf(!tools.blender)("export proof: skeletons at their node rest, ski
     ok(await exportStage(input, bytes, { assetsTrusted: true, blenderPath, usdcheckerPath, timeoutMs: 240_000 }));
   }, 300_000);
 
+  it("skins weights that do not add up to 1 as the package does: scaled to 1, point for point", async () => {
+    // Every corner shared between its joint and the joint's parent, the two weights adding up to 0.6 or 1.4.
+    for (const w of [[0.3, 0.3], [0.7, 0.7]] as [number, number][]) {
+      const { input, bytes } = stage({ w: { model: figure({ spreadWeights: true, weightPair: w }), walk: true } });
+      const r = ok(await exportStage(input, bytes, { assetsTrusted: true, blenderPath, usdcheckerPath, timeoutMs: 240_000 }));
+      const q = readbackQuery(r.plan);
+      const rb = await readBackUsdz(r.usdz, q, { assetsTrusted: true, blenderPath });
+      if (!rb.ok) throw new Error(rb.message);
+      expect(verifyReadback(input, r.plan, q, rb.readback), String(w)).toEqual([]);
+    }
+  }, 600_000);
+
   it("draws a part parented to a joint of a centimetre rig where the model draws it, not a bone's length off", async () => {
     // Blender's importer moves such a part back from the bone's tip by the file's length, not the bone's own (the
     // file's over the rig's 0.01 scale): unfixed, the brooch lands 99 hundredths of its bone's length off the chest.
