@@ -3,8 +3,9 @@
 // Pure: the readback arrives as data and is checked here.
 import { z } from "zod";
 import { profileOf, skeletonOf, jointGlobals } from "../evaluate.ts";
+import { jointMatrices } from "../rig.ts";
 import { posedBounds } from "../glb/index.ts";
-import { add, dist, mfromTRS, poseApply, qangle, qaxis, qconj, qmul, scale } from "../math.ts";
+import { add, dist, mfromTRS, mmul, poseApply, qangle, qaxis, qconj, qmul, scale, type Mat4 } from "../math.ts";
 import type { Quat, Snapshot, Vec3 } from "../types.ts";
 import { HIDDEN_SCALE, MIN_JOINT_SCALE, type ExportPlan } from "./plan.ts";
 import { LIMITS } from "../schema.ts";
@@ -23,13 +24,17 @@ export const READBACK_MAX_FRAMES = LIMITS.totalSeconds * FPS + 1;
  * How far a package may be from its bake. Measured on real Blender 5 packages: roots and joints within a few
  * micrometres, rotations within 0.003 degrees (float32 in USD), shapes within a micrometre.
  */
-export const READBACK_TOLERANCE = { rootM: 1e-5, jointM: 1e-4, rotationDeg: 0.05, scale: 1e-3, boundsOfHeight: 1e-3 } as const;
+export const READBACK_TOLERANCE = { rootM: 1e-5, jointM: 1e-4, rotationDeg: 0.05, scale: 1e-3, boundsOfHeight: 1e-3, sizeRatio: 2e-3 } as const;
 /** frames: transforms are read at these. shapeFrames: the drawn (skinned) shape is measured at these. */
-export type ReadbackQuery = { frames: number[]; shapeFrames: number[]; members: Record<string, string[]> };
+/** sized: the members whose joints change size, read back with each joint's whole move (turn, size and shear). */
+export type ReadbackQuery = { frames: number[]; shapeFrames: number[]; members: Record<string, string[]>; sized?: string[] };
 
 const Vec3S = z.tuple([z.number(), z.number(), z.number()]);
 const BoxS = z.object({ min: Vec3S, max: Vec3S }).strict();
-const JointS = z.tuple([z.number(), z.number(), z.number(), z.number(), z.number(), z.number(), z.number()]);
+const JointS = z.union([
+  z.tuple([z.number(), z.number(), z.number(), z.number(), z.number(), z.number(), z.number()]),
+  z.tuple([z.number(), z.number(), z.number(), z.number(), z.number(), z.number(), z.number(), z.number(), z.number(), z.number(), z.number(), z.number(), z.number(), z.number(), z.number(), z.number()]),
+]);
 const FrameS = z.object({ pos: Vec3S, rot: z.tuple([z.number(), z.number(), z.number(), z.number()]), scale: z.number(), joints: z.record(z.string(), JointS) }).strict();
 const MemberS = z.object({
   meshes: z.number().int().nonnegative(),
@@ -70,7 +75,8 @@ export function readbackQuery(plan: ExportPlan): ReadbackQuery {
   const frames = Array.from({ length: n }, (_, i) => i);
   const members: Record<string, string[]> = {};
   for (const m of plan.data.members) members[m.key] = m.kind === "model" && m.joints ? [...m.joints.names] : [];
-  return { frames, shapeFrames: [...new Set([0, Math.floor((n - 1) / 2), n - 1])], members };
+  const sized = plan.data.members.flatMap((m) => (m.kind === "model" && m.joints?.kept ? [m.key] : []));
+  return { frames, shapeFrames: [...new Set([0, Math.floor((n - 1) / 2), n - 1])], members, ...(sized.length ? { sized } : {}) };
 }
 
 /** The stage exports in Blender axes and the target reads Y up: the member root carries this turn after its pose. */
@@ -90,8 +96,21 @@ type Expected = {
   shapes: (Box | null)[];
   /** Size the shapes are compared against: rest height for models, letter height for text. */
   heightM: number;
-  frames: { pos: Vec3; rot: Quat; shown: boolean; joints: Record<string, { pos: Vec3; turn: Quat }> }[];
+  /** Joints of a member that changes their size: `lin` is their whole move from rest (3x3, rows), not their turn. */
+  frames: { pos: Vec3; rot: Quat; shown: boolean; joints: Record<string, { pos: Vec3; turn: Quat; lin?: number[] }> }[];
 };
+
+/** Sizes kept where the exporter keeps them: the plan's floored joints of this member, no smaller than the floor. */
+function keptFloor(plan: ExportPlan, key: string, names: readonly string[]): { min: number; joints: Set<number> } {
+  const m = plan.data.members.find((x) => x.key === key);
+  const floored = new Set(m && m.kind === "model" && m.joints ? Object.keys(m.joints.minScale) : []);
+  return { min: MIN_JOINT_SCALE, joints: new Set(names.flatMap((n, j) => (floored.has(n) ? [j] : []))) };
+}
+/** Rows of a 3x3: m's linear part turned into the frame of q (q m q^-1). */
+function turnedRows(q: Quat, m: Mat4): number[] {
+  const r = mfromTRS([0, 0, 0], q), rt = mfromTRS([0, 0, 0], qconj(q)), t = mmul(r, mmul(m, rt));
+  return [0, 1, 2].flatMap((i) => [0, 1, 2].map((c) => t[c * 4 + i]!));
+}
 
 function expected(input: Snapshot, plan: ExportPlan, q: ReadbackQuery): Expected[] {
   return plan.data.members.map((m) => {
@@ -99,16 +118,24 @@ function expected(input: Snapshot, plan: ExportPlan, q: ReadbackQuery): Expected
     const prof = m.kind === "model" ? profileOf(input, m.id) : null;
     const rig = m.kind === "model" && m.joints ? skeletonOf(input, m.id) : null;
     const animated = !!(rig && prof && b.jointLocal && m.kind === "model" && m.joints);
+    // A member whose joints change size is posed through whole matrices: as the stage has it, and as the exporter keeps it.
+    const sized = animated && m.kind === "model" && !!m.joints?.kept;
+    const floor = sized && m.kind === "model" ? keptFloor(plan, m.key, m.joints!.names) : undefined;
     const restG = rig ? jointGlobals(rig, rig.joints.map((j) => j.restLocal)) : [];
     let shapes: Expected["shapes"] = q.shapeFrames.map(() => null);
     if (prof) {
       const rest = boxToRoot(prof.bounds, [0, 0, 0], b.scale);
       shapes = q.shapeFrames.map((k) => {
         if (!animated || m.kind !== "model") return rest;
-        // A rig moves: skin the file's meshes at the evaluator's joints for this frame.
-        const g = jointGlobals(rig!, b.jointLocal![k]!);
         // Floored where the exporter floors: the plan's own node set, on the animated armature only.
         const floored = plan.floored[m.key] ?? [];
+        if (sized) {
+          const at = jointMatrices(rig!.joints, b.jointLocal![k]!), kept = jointMatrices(rig!.joints, b.jointLocal![k]!, undefined, floor);
+          const posed = posedBounds(plan.files[m.glb]!, at, MIN_JOINT_SCALE, {}, floored, kept);
+          return posed ? boxToRoot(posed, prof.modelToMember.positionM, b.scale) : null;
+        }
+        // A rig moves: skin the file's meshes at the evaluator's joints for this frame.
+        const g = jointGlobals(rig!, b.jointLocal![k]!);
         const posed = posedBounds(plan.files[m.glb]!, g.map((x) => mfromTRS(x.pos, x.rot, [x.scale, x.scale, x.scale])), floored.length ? MIN_JOINT_SCALE : 0, {}, floored);
         return posed ? boxToRoot(posed, prof.modelToMember.positionM, b.scale) : null;
       });
@@ -116,7 +143,15 @@ function expected(input: Snapshot, plan: ExportPlan, q: ReadbackQuery): Expected
     const names = q.members[m.key] ?? [];
     const frames = q.frames.map((k) => {
       const world = b.world[k]!, joints: Expected["frames"][number]["joints"] = {};
-      if (animated && m.kind === "model" && m.joints) {
+      if (sized && m.kind === "model" && m.joints) {
+        const kept = jointMatrices(rig!.joints, b.jointLocal![k]!, undefined, floor);
+        m.joints.names.forEach((n, j) => {
+          if (!names.includes(n)) return;
+          // The joint's whole move from its rest turn at the member's current placement: W K R_rest^-1 W^-1.
+          const lin = turnedRows(world.rotation, mmul(kept[j]!, mfromTRS([0, 0, 0], qconj(restG[j]!.rot))));
+          joints[n] = { pos: poseApply(world, scale(poseApply(prof!.modelToMember, [kept[j]![12]!, kept[j]![13]!, kept[j]![14]!]), b.scale)), turn: [0, 0, 0, 1], lin };
+        });
+      } else if (animated && m.kind === "model" && m.joints) {
         const g = jointGlobals(rig!, b.jointLocal![k]!);
         m.joints.names.forEach((n, j) => {
           if (!names.includes(n)) return;
@@ -148,7 +183,7 @@ export function expectedReadback(input: Snapshot, plan: ExportPlan, q: ReadbackQ
       })),
       frames: Object.fromEntries(e.frames.map((f, i) => [String(q.frames[i]), {
         pos: [...f.pos], rot: [...f.rot], scale: f.shown ? 1 : HIDDEN_SCALE,
-        joints: Object.fromEntries(Object.entries(f.joints).map(([n, j]) => [n, [...j.pos, ...j.turn]])),
+        joints: Object.fromEntries(Object.entries(f.joints).map(([n, j]) => [n, [...j.pos, ...j.turn, ...(j.lin ?? [])]])),
       }])),
     } as Readback["members"][string];
   }
@@ -214,7 +249,7 @@ export function verifyReadback(input: Snapshot, plan: ExportPlan, q: ReadbackQue
     if (unshaped) out.push(`the drawn shape of ${name(e.id)} could not be worked out from its model at ${unshaped} of the checked frames`);
     if (shapeless) out.push(`${name(e.id)} has no measurable geometry at ${shapeless} of the checked frames`);
     if (shapeOff > T.boundsOfHeight * Math.max(e.heightM, 1e-9)) out.push(`${name(e.id)} is ${(shapeOff * 1000).toFixed(2)} mm off its authored size, pose and placement in the package at frame ${shapeAt}`);
-    let rootErr = 0, rotErr = 0, jointErr = 0, turnErr = 0, scaleBad = 0, missing = 0;
+    let rootErr = 0, rotErr = 0, jointErr = 0, turnErr = 0, sizeErr = 0, scaleBad = 0, missing = 0;
     e.frames.forEach((f, i) => {
       const s = got.frames[String(q.frames[i])];
       if (!s) { missing++; return; }
@@ -226,6 +261,13 @@ export function verifyReadback(input: Snapshot, plan: ExportPlan, q: ReadbackQue
         const j = s.joints[n];
         if (!j) { missing++; continue; }
         jointErr = Math.max(jointErr, dist([j[0], j[1], j[2]], p.pos));
+        if (p.lin) {
+          // A joint that changes size: its turn, size and shear together, against the largest of them.
+          if (j.length !== 16) { missing++; continue; }
+          const most = Math.max(...p.lin.map(Math.abs), 1e-12);
+          sizeErr = Math.max(sizeErr, Math.max(...p.lin.map((x, i) => Math.abs(j[7 + i]! - x))) / most);
+          continue;
+        }
         turnErr = Math.max(turnErr, (qangle([j[3], j[4], j[5], j[6]], p.turn) * 180) / Math.PI);
       }
     });
@@ -235,6 +277,7 @@ export function verifyReadback(input: Snapshot, plan: ExportPlan, q: ReadbackQue
     if (rotErr > T.rotationDeg) out.push(`${name(e.id)} is turned ${rotErr.toFixed(2)} degrees from how the stage turns it`);
     if (jointErr > T.jointM) out.push(`a joint of ${name(e.id)} is ${(jointErr * 1000).toFixed(3)} mm from where the stage puts it`);
     if (turnErr > T.rotationDeg) out.push(`a joint of ${name(e.id)} is turned ${turnErr.toFixed(2)} degrees from how the stage turns it`);
+    if (sizeErr > T.sizeRatio) out.push(`a joint of ${name(e.id)} is ${(sizeErr * 100).toFixed(2)}% off the size and turn the stage gives it`);
   }
   for (const key of Object.keys(members)) if (!planned.has(key)) out.push(`the readback has a member the plan does not: ${key}`);
   return out;

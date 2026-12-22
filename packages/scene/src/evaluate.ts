@@ -3,10 +3,10 @@
 import { sampleRun, type Run } from "./interp.ts";
 import { add, clamp, cross, dot, len, lerp, norm, poseApply, poseInv, poseMul, qconj, qfromTo, qmul, qnorm, qrot, quatFromRot, scale, slerp, smoothstep, sub } from "./math.ts";
 import { clipJoints } from "./assets.ts";
-import { globals, topoOrder, type Global } from "./rig.ts";
+import { globals, hasSize, jointPositions, topoOrder, type Global } from "./rig.ts";
 import { inPlace, skeletonFrame, type SkeletonFrame } from "./skeleton.ts";
 import { buildTimeline, locate, sampleTimes, spanOwns, FPS, type Timeline, type TimelineBeat } from "./timeline.ts";
-import type { AssetProfile, ClipSamples, EvaluatedFrame, EvaluatedMember, Hand, Hold, HumanoidRig, Id, Joint, Member, Move, Pose, Quat, Snapshot, Vec3 } from "./types.ts";
+import type { AssetProfile, ClipSamples, EvaluatedFrame, EvaluatedMember, Hand, Hold, HumanoidRig, Id, Joint, JointPose, Member, Move, Pose, Quat, Snapshot, Vec3 } from "./types.ts";
 import { assertSnapshot, deepFreeze } from "./snapshot.ts";
 
 export { EVAL_PROFILE } from "./revision.ts";
@@ -42,7 +42,7 @@ export type Ctx = {
   startShown: Map<string, boolean>;
   full: Map<string, EvaluatedMember>;
   walks: Map<string, WalkTable>;
-  clips: Map<string, { cs: ClipSamples; joints: { j: number; rot?: readonly number[]; pos?: readonly number[] }[] } | null>;
+  clips: Map<string, { cs: ClipSamples; joints: { j: number; rot?: readonly number[]; pos?: readonly number[]; size?: readonly number[] }[] } | null>;
   visiting: Set<string>;
   offsets: Map<Hold, Pose>;
   /** Show time at the start of each beat, not counting blank shots (they hold still). */
@@ -150,7 +150,7 @@ function clipOf(c: Ctx, id: Id, rig: { joints: readonly Joint[] }, clipId: strin
   if (!c.clips.has(key)) {
     const cs = clipSamplesOf(c.input, id, clipId);
     const byName = new Map(rig.joints.map((j, k) => [j.name, k]));
-    c.clips.set(key, cs ? { cs, joints: cs.joints.flatMap((cj) => (byName.has(cj.joint) ? [{ j: byName.get(cj.joint)!, rot: cj.rotation, pos: cj.translation }] : [])) } : null);
+    c.clips.set(key, cs ? { cs, joints: cs.joints.flatMap((cj) => (byName.has(cj.joint) ? [{ j: byName.get(cj.joint)!, rot: cj.rotation, pos: cj.translation, size: cj.scale }] : [])) } : null);
   }
   return c.clips.get(key)!;
 }
@@ -163,19 +163,22 @@ export function clipTime(cs: ClipSamples, elapsedS: number): number {
 }
 
 /** Joint-local poses (rig joint index → pose) of a clip at clip time t, between its 24 fps samples. */
-function clipPose(rig: { joints: readonly Joint[] }, clip: NonNullable<ReturnType<typeof clipOf>>, t: number): [number, Pose][] {
+function clipPose(rig: { joints: readonly Joint[] }, clip: NonNullable<ReturnType<typeof clipOf>>, t: number): [number, JointPose][] {
   const { cs } = clip;
   const at = (k: number) => Math.min(k / cs.fps, cs.durationS);
   const k = Math.min(Math.floor(t * cs.fps + 1e-9), cs.frames - 1), k1 = Math.min(k + 1, cs.frames - 1);
   const span = at(k1) - at(k), f = span > 1e-12 ? clamp((t - at(k)) / span, 0, 1) : 0;
   const q = (a: readonly number[], i: number): Quat => [a[4 * i]!, a[4 * i + 1]!, a[4 * i + 2]!, a[4 * i + 3]!];
   const v = (a: readonly number[], i: number): Vec3 => [a[3 * i]!, a[3 * i + 1]!, a[3 * i + 2]!];
-  return clip.joints.map(({ j, rot, pos }) => {
+  return clip.joints.map(({ j, rot, pos, size }) => {
     const rest = rig.joints[j]!.restLocal;
-    return [j, {
+    const p: JointPose = {
       positionM: pos ? lerp(v(pos, k), v(pos, k1), f) : rest.positionM,
       rotation: rot ? slerp(q(rot, k), q(rot, k1), f) : rest.rotation,
-    }];
+    };
+    // Sizes are linear between samples, as glTF plays a linear scale channel.
+    if (size) p.size = lerp(v(size, k), v(size, k1), f);
+    return [j, p];
   });
 }
 
@@ -619,7 +622,7 @@ function pose(c: Ctx, id: Id, i: number, u: number, side: Edge, world: Pose, rd:
  * clip's sideways travel is taken out by moving the whole skeleton (every root joint) so the anchor keeps its rest
  * position across the floor; the clip's height and turns play as they are.
  */
-function skeletonPose(c: Ctx, id: Id, i: number, u: number, side: Edge, sk: SkeletonRest, prof: AssetProfile): Pose[] {
+function skeletonPose(c: Ctx, id: Id, i: number, u: number, side: Edge, sk: SkeletonRest, prof: AssetProfile): JointPose[] {
   const D = c.tl.beats[i]!.durationS;
   const rest: Pose[] = sk.joints.map((j) => j.restLocal);
   const out = rest.map((l) => ({ positionM: l.positionM, rotation: l.rotation }));
@@ -628,11 +631,16 @@ function skeletonPose(c: Ctx, id: Id, i: number, u: number, side: Edge, sk: Skel
   if (!clip || !mv) return out;
   const w = ramp(mv, u, D);
   if (w <= 0) return out;
-  const posed: Pose[] = [...rest];
+  const posed: JointPose[] = [...rest];
   for (const [j, p] of clipPose(sk, clip, clipTime(clip.cs, (u - mv.from) * D))) posed[j] = p;
   // Blend from rest first, then take the anchor's sideways move (member axes; height kept) off every root, so the
-  // anchor stays over the path while a turning root blends in too.
-  return inPlace(sk.frame, posed.map((p, k) => blendPose(rest[k]!, p, w)));
+  // anchor stays over the path while a turning root blends in too. A size blends from the rest scale like a place.
+  return inPlace(sk.frame, posed.map((p, k) => {
+    const b: JointPose = blendPose(rest[k]!, p, w);
+    if (!p.size) return b;
+    const r = sk.joints[k]!.scale;
+    return { positionM: b.positionM, rotation: b.rotation, size: w >= 1 ? p.size : lerp([r, r, r], p.size, w) };
+  }));
 }
 
 /** Where a hand reaches for a member: people meet halfway at hand height; objects are reached at their middle or holder's hand. */
@@ -681,7 +689,7 @@ export type BakedMember = {
   world: Pose[];
   scale: number;
   heldBy: (Id | null)[];
-  jointLocal?: Pose[][];
+  jointLocal?: JointPose[][];
 };
 export type Baked = {
   fps: number;
@@ -710,14 +718,18 @@ export function bakeIn(c: Ctx, times: readonly number[]): Baked {
     for (const id of ids) {
       const e = f.members[id]!, b = members[id]!;
       b.shown.push(e.shown); b.world.push(e.world); b.heldBy.push(e.heldBy ?? null);
-      if (e.jointLocal) (b.jointLocal ??= []).push(e.jointLocal as Pose[]);
+      if (e.jointLocal) (b.jointLocal ??= []).push(e.jointLocal as JointPose[]);
     }
   }
   return { fps: FPS, totalS: c.tl.totalS, times: [...times], shotIds, members, revision: input.revision };
 }
 
-/** Model-space joint globals (model units) for an evaluated member: what a skinning step and the export need. */
+/**
+ * Model-space joint globals (model units) for an evaluated member whose joints keep their rest scale: what a skinning
+ * step and the export need. A pose with sizes has no single scale per joint: use jointMatrices.
+ */
 export function jointGlobals(rig: { joints: readonly Joint[] }, jointLocal: readonly Pose[]): Global[] {
+  if (hasSize(jointLocal)) throw new Error("this pose changes joint sizes: compose it with jointMatrices");
   return globals(rig.joints, jointLocal);
 }
 
@@ -725,7 +737,7 @@ export function jointGlobals(rig: { joints: readonly Joint[] }, jointLocal: read
 export function jointWorldPositions(input: Snapshot, memberId: Id, e: EvaluatedMember): Vec3[] {
   const rig = skeletonOf(input, memberId), prof = profileOf(input, memberId);
   if (!rig || !prof || !e.jointLocal) return [];
-  return jointGlobals(rig, e.jointLocal).map((g) => poseApply(e.world, scale(poseApply(prof.modelToMember, g.pos), e.scale)));
+  return jointPositions(rig.joints, e.jointLocal).map((p) => poseApply(e.world, scale(poseApply(prof.modelToMember, p), e.scale)));
 }
 
 /**

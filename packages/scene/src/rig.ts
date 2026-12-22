@@ -2,8 +2,8 @@
 // A detected skeleton that is itself understood (valid joints, unique names) is kept, so it can play its own clips.
 // Every refusal is a plain reason. Assumptions made on the way (shape instead of names, facing) are kept in notes.
 import { normNumber } from "./hash.ts";
-import { add, dist, len, minvert, norm, poseApply, qmul, qrot, scale, sub } from "./math.ts";
-import type { Hand, HumanoidRig, Joint, Limb, Pose, Quat, RigStatus, Skeleton, Vec3 } from "./types.ts";
+import { add, dist, len, mfromTRS, minvert, mmul, norm, poseApply, qmul, qrot, scale, sub, type Mat4 } from "./math.ts";
+import type { Hand, HumanoidRig, Joint, JointPose, Limb, Pose, Quat, RigStatus, Skeleton, Vec3 } from "./types.ts";
 
 export type SkeletonJointInput = {
   name: string;
@@ -54,6 +54,36 @@ export function globals(joints: readonly Joint[], locals?: readonly Pose[], orde
     }
   }
   return out;
+}
+
+/** Does any joint carry a size? Only a skeleton's clip that changes a joint's size gives one. */
+export const hasSize = (locals: readonly JointPose[] | undefined): boolean => !!locals && locals.some((l) => l.size !== undefined);
+
+/** Sizes kept no smaller than `min` on each axis for these joints: the floor an exported package keys (see plan.ts). */
+export type SizeFloor = { min: number; joints: ReadonlySet<number> };
+
+/**
+ * Model-space joint matrices, composed as glTF composes nodes: parent x T x R x S, with no scale compensation, so a
+ * turned joint under an unevenly sized parent is sheared as the file shears it. A joint without a size has its rest
+ * scale. With `floor`, those joints' sizes are kept no smaller than its minimum (what a package draws).
+ */
+export function jointMatrices(joints: readonly Joint[], locals?: readonly JointPose[], order?: readonly number[], floor?: SizeFloor): Mat4[] {
+  const ord = order ?? topoOrder(joints.map((j) => j.parent)) ?? [];
+  const out = new Array<Mat4>(joints.length);
+  for (const i of ord) {
+    const j = joints[i]!, l = locals?.[i] ?? j.restLocal;
+    let s: Vec3 = (l as JointPose).size ?? [j.scale, j.scale, j.scale];
+    if (floor?.joints.has(i)) s = [Math.max(s[0], floor.min), Math.max(s[1], floor.min), Math.max(s[2], floor.min)];
+    const m = mfromTRS(l.positionM, l.rotation, s);
+    out[i] = j.parent === null ? m : mmul(out[j.parent]!, m);
+  }
+  return out;
+}
+
+/** Joint positions in model space: the matrices' when a joint carries a size, else the rigid chain's (as before). */
+export function jointPositions(joints: readonly Joint[], locals?: readonly JointPose[], order?: readonly number[]): Vec3[] {
+  if (!hasSize(locals)) return globals(joints, locals, order).map((g) => g.pos);
+  return jointMatrices(joints, locals, order).map((m) => [m[12]!, m[13]!, m[14]!]);
 }
 
 function distToSegment(p: Vec3, a: Vec3, b: Vec3): number {

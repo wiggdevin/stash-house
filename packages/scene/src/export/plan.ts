@@ -2,10 +2,10 @@
 // Blender axes are Z up with the viewer at -Y; the card frame is Y up with the viewer at +Z. C maps card to Blender.
 import { bake, clipSamplesOf, jointGlobals, profileOf, skeletonOf, timelineOf, type Baked } from "../evaluate.ts";
 import { checkMotion, checkProfile } from "../assets.ts";
-import { inspectForExport, scaleFloor, type Renamer, type ScaleFloor } from "../glb/index.ts";
+import { inspectForExport, scaleFloor, type JointSizes, type Renamer, type ScaleFloor } from "../glb/index.ts";
 import { hashJson, sha256 } from "../hash.ts";
 import { dist, mfromPose, mfromTRS, minvert, mmul } from "../math.ts";
-import { globals } from "../rig.ts";
+import { globals, hasSize, jointMatrices } from "../rig.ts";
 import { sampleTimes } from "../timeline.ts";
 import type { AssetProfile, Id, Pose, Quat, Snapshot, Vec3 } from "../types.ts";
 
@@ -58,8 +58,12 @@ export type ExportMemberData =
        * Present for skeletons that play clips (calibrated rigs, and any other skeleton the stage understands): joint
        * node names, rest heads in Blender import space, per-frame deltas. minScale:
        * the bones keyed at no less than this scale (joints that hide a part by shrinking it).
+       * A skeleton whose clips change the size of its joints carries, instead of deltas, each joint's whole matrix
+       * (`kept`: per frame, in import space, model units, sizes no smaller than the floor) and its matrix at rest
+       * (`rest`, with its rest scale): a delta from a joint at a tiny rest scale cannot be carried in Blender's
+       * single-precision matrices.
        */
-      joints?: { names: string[]; restHeads: Vec3[]; delta: number[][][]; tolerance: number; minScale: Record<string, number> };
+      joints?: { names: string[]; restHeads: Vec3[]; delta?: number[][][]; kept?: number[][][]; rest?: number[][]; tolerance: number; minScale: Record<string, number> };
     }
   | { key: string; id: Id; name: string; kind: "text"; text: string; color: [number, number, number]; heightM: number; mover: number[][] };
 
@@ -130,7 +134,7 @@ export function planExport(input: Snapshot, assets: Readonly<Record<string, Uint
       for (const mv of track.moves ?? []) {
         if (mv.kind !== "clip") continue;
         const cs = clipSamplesOf(input, id, mv.clipId), rig = skeletonOf(input, id);
-        const drives = !!cs && !!rig && cs.frames > 0 && cs.joints.some((cj) => rig.joints.some((j) => j.name === cj.joint) && (cj.rotation?.length || cj.translation?.length));
+        const drives = !!cs && !!rig && cs.frames > 0 && cs.joints.some((cj) => rig.joints.some((j) => j.name === cj.joint) && (cj.rotation?.length || cj.translation?.length || cj.scale?.length));
         if (!drives) return { ok: false, reason: "missing-motion", message: `${m.name} plays the clip "${mv.clipId}" in "${tb.title}", but its motion was not supplied or cannot drive the skeleton; check the model again before exporting.` };
       }
     }
@@ -177,14 +181,29 @@ export function planExport(input: Snapshot, assets: Readonly<Record<string, Uint
    * How far each joint of a member's figure ever gets from its rest offset. A file's floor is measured once, with each
    * joint at the most any member sharing the file moves it: the floored joints do not depend on travel and what they
    * could move only grows with it, so a file that passes there passes for every member. Only when it does not is a
-   * member measured with its own travel, which gives the same answers as measuring every member alone.
+   * member measured with its own travel, which gives the same answers as measuring every member alone. Sizes a clip
+   * gives the joints go the same way: measured at the widest any member reaches, a joint some member never scales below
+   * the floor may be floored for it too, which leaves that member as it is.
    */
   const travelOf = (id: Id): number[] | null => {
     const rig = skeletonOf(input, id), b = baked.members[id];
     return rig && b?.jointLocal ? rig.joints.map((r, j) => Math.max(...b.jointLocal!.map((locals) => dist(locals[j]!.positionM, r.restLocal.positionM)))) : null;
   };
+  /** The most and least each joint of a member's figure is scaled along any axis, when its clips change a size. */
+  const sizesOf = (id: Id): JointSizes | undefined => {
+    const rig = skeletonOf(input, id), b = baked.members[id];
+    if (!rig || !b?.jointLocal || !b.jointLocal.some((locals) => hasSize(locals))) return undefined;
+    return rig.joints.map((r, j) => {
+      if (!b.jointLocal!.some((locals) => locals[j]!.size)) return null;
+      let most = r.scale, least = r.scale;
+      for (const locals of b.jointLocal!) for (const x of locals[j]!.size ?? [r.scale]) { most = Math.max(most, x); least = Math.min(least, x); }
+      return { most, least };
+    });
+  };
   const travels = new Map<Id, number[]>();
   const widest = new Map<string, number[]>();
+  const sized = new Map<Id, JointSizes>();
+  const widestSizes = new Map<string, JointSizes>();
   for (const id of ids) {
     const m = input.scene.members[id]!;
     if (m.source.kind !== "model") continue;
@@ -193,12 +212,20 @@ export function planExport(input: Snapshot, assets: Readonly<Record<string, Uint
     travels.set(id, t);
     const w = widest.get(m.source.asset.digest);
     widest.set(m.source.asset.digest, w && w.length === t.length ? w.map((x, j) => Math.max(x, t[j]!)) : w ?? t);
+    const z = sizesOf(id);
+    if (!z) continue;
+    sized.set(id, z);
+    const wz = widestSizes.get(m.source.asset.digest);
+    widestSizes.set(m.source.asset.digest, wz && wz.length === z.length ? wz.map((a, j) => {
+      const c = z[j];
+      return a && c ? { most: Math.max(a.most, c.most), least: Math.min(a.least, c.least) } : a ?? c ?? null;
+    }) : wz ?? z);
   }
   const floorFits = (f: ScaleFloor | null, height: number) => !!f && (!f.nodes.length || f.reach <= FLOOR_REACH_OF_HEIGHT * height);
   const floorOf = (digest: string, bytes: Uint8Array, id: Id, height: number): ScaleFloor | null => {
-    if (!floors.has(digest)) floors.set(digest, scaleFloor(bytes, MIN_JOINT_SCALE, widest.get(digest)!));
+    if (!floors.has(digest)) floors.set(digest, scaleFloor(bytes, MIN_JOINT_SCALE, widest.get(digest)!, {}, widestSizes.get(digest)));
     const shared = floors.get(digest)!;
-    return floorFits(shared, height) ? shared : scaleFloor(bytes, MIN_JOINT_SCALE, travels.get(id)!);
+    return floorFits(shared, height) ? shared : scaleFloor(bytes, MIN_JOINT_SCALE, travels.get(id)!, {}, sized.get(id));
   };
   const fail = (reason: PlanFailure["reason"], message: string) => { failure ??= { ok: false, reason, message }; };
   ids.forEach((id, i) => {
@@ -241,13 +268,26 @@ export function planExport(input: Snapshot, assets: Readonly<Record<string, Uint
       const small = floorOf(want, bytes, id, prof.nativeHeight);
       if (!floorFits(small, prof.nativeHeight)) return fail("error", `${m.name} has a visible part on a joint scaled to almost nothing, and an AR file cannot carry that joint's motion. Apply the joint's scale in the model and check it again before exporting.`);
       floored[key] = small!.armature;
-      out.joints = {
-        minScale: Object.fromEntries(small!.nodes.map((n) => [rw.glb.nodeNames[n]!, MIN_JOINT_SCALE])),
-        names: rw.glb.jointNodes,
-        restHeads: rest.map((r) => toB([r[12]!, r[13]!, r[14]!]).map(round) as unknown as Vec3),
-        delta: b.jointLocal.map((locals) => jointGlobals(rig, locals).map((g, j) => rows(conj(mmul(mfromTRS(g.pos, g.rot, [1, 1, 1]), restInv[j]!))))),
-        tolerance: 1e-4 * prof.nativeHeight,
-      };
+      const minScale = Object.fromEntries(small!.nodes.map((n) => [rw.glb.nodeNames[n]!, MIN_JOINT_SCALE]));
+      const restHeads = rest.map((r) => toB([r[12]!, r[13]!, r[14]!]).map(round) as unknown as Vec3);
+      if (sized.has(id)) {
+        // Sizes: each joint's whole matrix, kept no smaller than the floor where the exporter floors it.
+        if (rig.joints.some((j) => !(j.scale > 0))) return fail("error", `${m.name} changes the size of its joints, and one of them has no size at rest, which an AR file cannot carry. Give every joint a size in the model and check it again before exporting.`);
+        const flooredNames = new Set(small!.armature.map((n) => rw.glb.nodeNames[n]!));
+        const floor = { min: MIN_JOINT_SCALE, joints: new Set(rw.glb.jointNodes.flatMap((n, j) => (flooredNames.has(n) ? [j] : []))) };
+        out.joints = {
+          minScale, names: rw.glb.jointNodes, restHeads,
+          kept: b.jointLocal.map((locals) => jointMatrices(rig.joints, locals, undefined, floor).map((k) => rows(conj(k)))),
+          rest: jointMatrices(rig.joints).map((r) => rows(conj(r))),
+          tolerance: 1e-4 * prof.nativeHeight,
+        };
+      } else {
+        out.joints = {
+          minScale, names: rw.glb.jointNodes, restHeads,
+          delta: b.jointLocal.map((locals) => jointGlobals(rig, locals).map((g, j) => rows(conj(mmul(mfromTRS(g.pos, g.rot, [1, 1, 1]), restInv[j]!))))),
+          tolerance: 1e-4 * prof.nativeHeight,
+        };
+      }
     }
     keys[id] = key;
     data.members.push(out);
