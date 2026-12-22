@@ -145,12 +145,14 @@ export async function exportStage(input: Snapshot, assets: Readonly<Record<strin
   const planned = planExport(input, assets, { maxTexturePx: budget.texturePx });
   if (!planned.ok) return { status: "failed", reason: planned.reason, message: planned.message };
   const plan = planned.plan;
-  return withJob(async (dir): Promise<ExportResult> => {
+  const result = await withJob(async (dir): Promise<ExportResult> => {
     try { return await job(dir); } catch (e) {
       if (opts.signal?.aborted) return cancelled;
       return { status: "failed", reason: "error", message: `Export stopped on an unexpected problem: ${hide(e, dir)}` };
     }
   }, opts.keepDir);
+  // Asked once more with the job folder gone: a package is never handed over late or after a cancel. A failure keeps its own reason.
+  return ("usdz" in result ? stopped("Export") : null) ?? result;
 
   async function job(dir: string): Promise<ExportResult> {
     await writeFile(join(dir, "data.json"), plan.dataJson);
@@ -206,8 +208,6 @@ export async function exportStage(input: Snapshot, assets: Readonly<Record<strin
       const c = await runProcess(tools.usdchecker, ["--arkit", "stage.usdz"], { cwd: dir, env, timeoutMs: left(), signal: opts.signal });
       if (c.cancelled) return cancelled;
       if (c.timedOut) return timedOut("Validating the package");
-      const lateValidation = stopped("Validating the package");
-      if (lateValidation) return lateValidation;
       const output = lastLines(`${c.stdout}\n${c.stderr}`, dir, 12);
       validation = c.code === 0 ? { state: "passed", output } : { state: "failed", output };
     }
@@ -276,15 +276,21 @@ export async function readBackUsdz(usdz: Uint8Array, query: ReadbackQuery, opts:
   if (usdz.length > MAX_PACKAGE_BYTES) return { ok: false, message: `the package is larger than ${MAX_PACKAGE_BYTES} bytes` };
   const tools = resolveTools(opts);
   if (!tools.blender) return { ok: false, message: "Reading a package back needs Blender (it carries OpenUSD)." };
-  return withJob(async (dir) => {
+  const left = () => timeoutMs - (Date.now() - started);
+  const was = (what: "cancelled" | "timeout") => ({ ok: false as const, message: `the readback was ${what === "timeout" ? "stopped after too long" : "cancelled"}` });
+  const result = await withJob(async (dir) => {
     try {
       await writeFile(join(dir, "stage.usdz"), usdz);
-      const r = await runReadback(tools.blender!, dir, q.data, { left: () => timeoutMs - (Date.now() - started), signal: opts.signal });
-      if (r.state !== "done") return { ok: false as const, message: r.state === "failed" ? r.message : `the readback was ${r.state === "timeout" ? "stopped after too long" : "cancelled"}` };
+      const r = await runReadback(tools.blender!, dir, q.data, { left, signal: opts.signal });
+      if (r.state === "failed") return { ok: false as const, message: r.message };
+      if (r.state !== "done") return was(opts.signal?.aborted ? "cancelled" : r.state);
       const p = parseReadback(r.raw);
       return p.ok ? { ok: true as const, readback: p.readback } : { ok: false as const, message: p.message };
     } catch (e) {
+      if (opts.signal?.aborted) return was("cancelled");
       return { ok: false as const, message: `Reading the package back stopped on an unexpected problem: ${hide(e, dir)}` };
     }
   });
+  if (!result.ok) return result;
+  return opts.signal?.aborted ? was("cancelled") : left() <= 0 ? was("timeout") : result;
 }

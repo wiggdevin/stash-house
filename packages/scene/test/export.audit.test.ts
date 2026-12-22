@@ -119,15 +119,42 @@ describe("time limits and tools (10)", () => {
     const r = await run(fakeBlender("slow", base.input, bytes, "slow").bin, { timeoutMs: 2000 });
     expect(r).toMatchObject({ status: "failed", reason: "timeout" });
   }, 20_000);
-  it("returns no package once the deadline has passed while the readback was compared, with or without a validator", async () => {
-    for (const usdcheckerPath of [undefined, fakeChecker(0)]) {
-      const fake = fakeBlender("ok", base.input, bytes), real = Date.now;
-      // The clock jumps past the deadline once the readback has started.
-      const clock = vi.spyOn(Date, "now").mockImplementation(() => real() + (existsSync(join(fake.rec, "vars-readback_usd.py")) ? 60_000 : 0));
-      try {
-        expect(await run(fake.bin, { usdcheckerPath })).toMatchObject({ status: "failed", reason: "timeout", message: expect.stringMatching(/^Checking the package took longer/) });
-      } finally { clock.mockRestore(); }
+  /** Run with a clock that jumps past every deadline from the moment `late` holds. */
+  const withJump = async <T>(late: () => boolean, fn: () => Promise<T>): Promise<T> => {
+    const real = Date.now, clock = vi.spyOn(Date, "now").mockImplementation(() => real() + (late() ? 60_000 : 0));
+    try { return await fn(); } finally { clock.mockRestore(); }
+  };
+  const readbackRan = (fake: { rec: string }) => () => existsSync(join(fake.rec, "vars-readback_usd.py"));
+  it("returns no package once the deadline has passed, whichever step it passes in", async () => {
+    // While the readback was compared, before a validator would run, and with no validator at all.
+    for (const checker of [fakeChecker(0), "/no/such/usdchecker"]) {
+      const fake = fakeBlender("ok", base.input, bytes);
+      expect(await withJump(readbackRan(fake), () => run(fake.bin, { usdcheckerPath: checker }))).toMatchObject({ status: "failed", reason: "timeout", message: expect.stringMatching(/^Checking the package took longer/) });
+      expect(existsSync(`${checker}.ran`)).toBe(false);
     }
+    // While the validator ran.
+    const checker = fakeChecker(0);
+    expect(await withJump(() => existsSync(`${checker}.ran`), () => run(fakeBlender("ok", base.input, bytes).bin, { usdcheckerPath: checker }))).toMatchObject({ status: "failed", reason: "timeout" });
+    // While the job folder was put away, after the package was complete.
+    let done = false;
+    const keepDir = (dir: string) => { done = true; rmSync(dir, { recursive: true, force: true }); };
+    expect(await withJump(() => done, () => run(fakeBlender("ok", base.input, bytes).bin, { keepDir }))).toMatchObject({ status: "failed", reason: "timeout" });
+  });
+  it("returns no package once the caller has cancelled, even as the job folder is put away, and keeps a real failure's reason", async () => {
+    for (const [outcome, want] of [["ok", "cancelled"], ["empty-usdz", "empty"]] as const) {
+      const ac = new AbortController();
+      const keepDir = (dir: string) => { ac.abort(); rmSync(dir, { recursive: true, force: true }); };
+      expect(await run(fakeBlender(outcome, base.input, bytes).bin, { signal: ac.signal, keepDir }), outcome).toMatchObject({ status: "failed", reason: want });
+    }
+  });
+  it("holds a readback on its own to the same rules", async () => {
+    const late = fakeBlender("ok", base.input, bytes);
+    expect(await withJump(readbackRan(late), () => readBackUsdz(new Uint8Array([1]), query, { assetsTrusted: true, blenderPath: late.bin, timeoutMs: 20_000 }))).toEqual({ ok: false, message: "the readback was stopped after too long" });
+    const fake = fakeBlender("ok", base.input, bytes), ac = new AbortController(), parse = JSON.parse;
+    const spy = vi.spyOn(JSON, "parse").mockImplementation((...a: Parameters<typeof JSON.parse>) => { if (readbackRan(fake)()) ac.abort(); return parse(...a); });
+    try {
+      expect(await readBackUsdz(new Uint8Array([1]), query, { assetsTrusted: true, blenderPath: fake.bin, signal: ac.signal })).toEqual({ ok: false, message: "the readback was cancelled" });
+    } finally { spy.mockRestore(); }
   });
   it("reports an export cancelled before it starts as cancelled, however little time it had, without running Blender", async () => {
     const fake = fakeBlender("ok", base.input, bytes);
@@ -215,6 +242,18 @@ describe("motion is bounded across its clips (11)", () => {
 });
 
 describe("the GLB reader's work is bounded (5)", () => {
+  it("keeps a default for a limit that is missing or not a number", () => {
+    // Two clips of 3,125 s on one joint hold 75,001 samples each: only one fits what a stored motion may hold.
+    const long = (name: string) => ({ name, channels: [{ joint: "head", path: "rotation" as const, times: [0, 3125], values: [0, 0, 0, 1, 0, 0.1, 0, 0.99498743710662] }] });
+    const file = clipFigure([long("a"), long("b")]).bytes;
+    for (const maxClipSamples of [undefined, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const r = inspectGlb(file, { maxClipSamples } as Partial<typeof DEFAULT_GLB_LIMITS>);
+      if (!r.ok) throw new Error(r.errors.join());
+      expect(r.motion.clips.length, String(maxClipSamples)).toBe(1);
+      const p = checkProfile(r.profile.digest, r.profile);
+      expect(p.ok && checkMotion(r.profile.digest, r.motion, p.value).ok, String(maxClipSamples)).toBe(true);
+    }
+  });
   it("reads an output once however many channels on parts that are not joints share it", () => {
     // Forty thousand channels holding one still node at rest through one output of 100,000 keys: read per channel,
     // this is four thousand million keys.

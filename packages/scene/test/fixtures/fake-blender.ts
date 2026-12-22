@@ -78,9 +78,10 @@ ${play}
     return { bin, rec, read };
   }
 
+  /** A fake usdchecker; it writes `<its path>.ran` when it runs. */
   function fakeChecker(code: number) {
     const bin = join(root, `usdchecker-${++n}.sh`);
-    writeFileSync(bin, `#!/bin/sh\necho 'fake checker'\nexit ${code}\n`);
+    writeFileSync(bin, `#!/bin/sh\ntouch '${bin}.ran'\necho 'fake checker'\nexit ${code}\n`);
     chmodSync(bin, 0o755);
     return bin;
   }

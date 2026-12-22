@@ -17,7 +17,7 @@ vi.mock("../src/glb/index.ts", async (orig) => {
   return { ...m, scaleFloor: (...a: Parameters<typeof m.scaleFloor>) => { calls.floor++; return m.scaleFloor(...a); } };
 });
 
-const { MAX_DATA_BYTES, MAX_JOINT_FRAMES, planExport } = await import("../src/export/plan.ts");
+const { lowerLimit, MAX_DATA_BYTES, MAX_JOINT_FRAMES, planExport } = await import("../src/export/plan.ts");
 const { castScene, clipFigure, clipScene } = await import("./fixtures/clip.ts");
 const { build } = await import("./fixtures/build.ts");
 beforeEach(() => { calls.sha.length = 0; calls.bake = 0; calls.floor = 0; });
@@ -33,27 +33,26 @@ describe("motion that cannot fit the data file is refused before it is built (3a
     expect(calls.bake).toBe(0);
   });
 
-  it("carries a cast of five with 70 joints each, every joint moving, for 60 s", () => {
-    const c = castScene(5, 70, 60);
+  it("carries a cast of five with 70 joints each, every joint turning about an axis of its own, for 60 s", () => {
+    // General axes fill every entry of a joint's matrix, so this is what real motion weighs: over the old 64 MB.
+    const q = (i: number, k: number) => {
+      const a = [Math.sin(i + 1.3), Math.cos(i * 2.1 + 0.4), Math.sin(i * 0.7 + 2)], l = Math.hypot(...a), t = (k * (4 + (i % 6)) * Math.PI) / 360;
+      return [...a.map((x) => (x / l) * Math.sin(t)), Math.cos(t)];
+    };
+    const keys = ["hips", "spine", "chest", "neck", "head", ...["L", "R"].flatMap((x) => ["clav", "upper", "lower", "hand", "tip", "thigh", "shin", "foot", "toe"].map((y) => `${x}.${y}`)), ...Array.from({ length: 47 }, (_, i) => `x${i}`)];
+    const clips = [{ name: "wave", channels: keys.map((joint, i) => ({ joint, path: "rotation" as const, times: [0, 0.37, 0.71, 1], values: [1, 3, -2, 1].flatMap((n) => q(i, n)) })) }];
+    const c = castScene(5, 70, 60, { clips });
     expect(5 * 70 * 1441).toBeLessThanOrEqual(MAX_JOINT_FRAMES);
     const p = planExport(c.input, { [c.digest]: c.bytes });
     if (!p.ok) throw new Error(p.message);
     expect(p.plan.dataJson).toBe(JSON.stringify(p.plan.data));
+    expect(p.plan.dataJson.length).toBeGreaterThan(64 * 1024 * 1024);
     expect(p.plan.dataJson.length).toBeLessThan(MAX_DATA_BYTES);
   }, 60_000);
 
-  it("fits any motion the joint-frame limit lets through: a moving joint takes at most 175 bytes a frame", () => {
-    // The longest a joint's matrix can be written: nine rotation numbers and three offsets at nine decimals.
-    const worst = JSON.stringify([...Array.from({ length: 3 }, () => [-0.123456789, -0.123456789, -0.123456789, -12.123456789]).flat(), 0, 0, 0, 1]).length + 1;
-    expect(worst).toBeLessThanOrEqual(175);
-    expect(MAX_JOINT_FRAMES * 175).toBeLessThan(MAX_DATA_BYTES);
-  });
-
-  it("keeps its own limits when an option is not a number", () => {
-    const c = castScene(1, 23, 2);
-    expect(planExport(c.input, { [c.digest]: c.bytes }, { maxModelBytes: -1 }).ok).toBe(false);
-    expect(planExport(c.input, { [c.digest]: c.bytes }, { maxDataBytes: -1 }).ok).toBe(false);
-    expect(planExport(c.input, { [c.digest]: c.bytes }, { maxModelBytes: Number.NaN, maxDataBytes: Number.NaN }).ok).toBe(true);
+  it("lets an option lower a limit, never raise it or switch it off", () => {
+    expect([undefined, Number.NaN, Number.POSITIVE_INFINITY, 101, "5" as unknown as number].map((v) => lowerLimit(v, 100))).toEqual([100, 100, 100, 100, 100]);
+    expect([99, 0, -1].map((v) => lowerLimit(v, 100))).toEqual([99, 0, -1]);
   });
 
   it("measures the data file against the script's own limit, which is the same number", () => {
@@ -74,22 +73,21 @@ describe("model bytes for one export are bounded (3b)", () => {
     expect(planExport(c.input, { [c.digest]: c.bytes }, { maxModelBytes: c.bytes.length * 4 }).ok).toBe(true);
   });
 
-  it("counts the copies Blender reads, so the order of the members never changes the answer", () => {
-    // The same figure with and without its clips: two files of different sizes whose export copies are equal.
+  it("counts the files as given, so the order of the members never changes the answer", () => {
+    // Files of different sizes whose export copies are equal, and enough members that their numbers have two digits.
     const moving = clipFigure(), still = clipFigure([]), { scene, shots } = clipScene();
     expect(moving.bytes.length).toBeGreaterThan(still.bytes.length);
-    const plan = (order: (typeof moving)[], maxModelBytes?: number) => {
-      const members = Object.fromEntries(order.map((f, i) => [`m${i}`, { ...scene.members.fig!, source: { kind: "model" as const, asset: { itemId: `item-${i}`, digest: f.profile.digest } } }]));
+    const plan = (order: (typeof moving)[], maxModelBytes: number) => {
+      const members = Object.fromEntries(order.map((f, i) => [`m${String(i).padStart(2, "0")}`, { ...scene.members.fig!, source: { kind: "model" as const, asset: { itemId: "item-x", digest: f.profile.digest } } }]));
       const beats = Object.fromEntries(shots.map((x) => [x.id, { needs: [], holds: [], tracks: {} }]));
       const input = build({ scene: { ...scene, members, beats }, shots, assets: Object.fromEntries(order.map((f) => [f.profile.digest, f.profile])), motion: {} });
-      return planExport(input, Object.fromEntries(order.map((f) => [f.profile.digest, f.bytes])), maxModelBytes === undefined ? {} : { maxModelBytes });
+      return planExport(input, Object.fromEntries(order.map((f) => [f.profile.digest, f.bytes])), { maxModelBytes });
     };
-    const free = plan([moving, still]);
-    if (!free.ok) throw new Error(free.message);
-    const written = Object.values(free.plan.files).reduce((n, f) => n + f.length, 0);
-    for (const order of [[moving, still], [still, moving]]) {
-      expect(plan(order, written).ok).toBe(true);
-      expect(plan(order, written - 1).ok).toBe(false);
+    const rest = Array.from({ length: 10 }, () => still), given = moving.bytes.length + 10 * still.bytes.length;
+    for (const order of [[moving, ...rest], [...rest, moving]]) {
+      const p = plan(order, given);
+      if (!p.ok) throw new Error(p.message);
+      expect(plan(order, given - 1).ok).toBe(false);
     }
   });
 });

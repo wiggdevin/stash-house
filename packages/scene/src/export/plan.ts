@@ -24,12 +24,15 @@ export const FLOOR_REACH_OF_HEIGHT = 5e-4;
 export const MAX_DATA_BYTES = 96 * 1024 * 1024;
 /**
  * Most joint-frames (one figure joint at one frame) one export carries, checked before any motion is built. A moving
- * joint takes at most about 170 bytes a frame in the data file, so motion within this fits MAX_DATA_BYTES (five figures
- * of 70 joints for 60 s is 504,350); the data file's exact size is checked as well.
+ * joint takes up to about 170 bytes a frame in the data file, more only when positions are far out of scale, so this is
+ * an estimate that stops hopeless shows early (five figures of 70 joints for 60 s is 504,350). MAX_DATA_BYTES is checked
+ * on its own, on the data file's exact size.
  */
 export const MAX_JOINT_FRAMES = 520_000;
-/** Most bytes of model files one export writes (each member gets its own renamed copy). */
+/** Most bytes of model files one export copies, counted once per member (each member gets its own renamed copy). */
 export const MAX_MODEL_BYTES = 256 * 1024 * 1024;
+/** A limit an option may lower but never raise; an option that is missing or not a number leaves it as it is. */
+export const lowerLimit = (v: number | undefined, max: number): number => (typeof v === "number" && v < max ? v : max);
 
 /** Card (Y up, viewer at +Z) to Blender (Z up, viewer at -Y): (x, y, z) -> (x, -z, y). Column-major. */
 const C: readonly number[] = [1, 0, 0, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1];
@@ -116,9 +119,7 @@ export function planExport(input: Snapshot, assets: Readonly<Record<string, Uint
     const joints = jointFrames / frameCount;
     return { ok: false, reason: "error", message: `The stage has too much motion for one AR file: ${joints} figure joints over ${frameCount} frames is more than the ${MAX_JOINT_FRAMES} joint-frames a package can carry. Shorten the show to at most ${Math.max(1, Math.floor((MAX_JOINT_FRAMES / joints - 1) / 24))} s, or use fewer figures or figures with fewer joints.` };
   }
-  // Options only lower a limit; one that is not a number leaves it as it is.
-  const lowered = (v: number | undefined, max: number) => (typeof v === "number" && v < max ? v : max);
-  const maxModelBytes = lowered(opts.maxModelBytes, MAX_MODEL_BYTES), maxDataBytes = lowered(opts.maxDataBytes, MAX_DATA_BYTES);
+  const maxModelBytes = lowerLimit(opts.maxModelBytes, MAX_MODEL_BYTES), maxDataBytes = lowerLimit(opts.maxDataBytes, MAX_DATA_BYTES);
   // Every clip move in a shot that plays must have samples that drive the member's skeleton. The evaluator keeps the
   // rest pose when they are missing (a preview can show that); a package would freeze the figure silently, so it stops.
   for (const tb of timelineOf(input).beats) {
@@ -218,11 +219,11 @@ export function planExport(input: Snapshot, assets: Readonly<Record<string, Uint
     const { same, rename } = sameAsIntake(want, bytes, prof);
     if (typeof same === "string") return fail("asset-mismatch", `The export cannot read the model for ${m.name} (${same}); it may have been checked with larger limits than the export reads models with. Reduce the model and check it again before exporting.`);
     if (!same) return fail("asset-mismatch", `The checked description of ${m.name} (its size, shape, skeleton or clips) does not match its file; check the model again before exporting.`);
+    // Counted on the files as given: the copies' names carry the member's number, so their sizes depend on its place.
+    modelBytes += bytes.length;
+    if (modelBytes > maxModelBytes) return fail("error", `The models add up to more than the ${Math.floor(maxModelBytes / 1048576)} MB one AR file can hold (each figure on the stage is a copy of its model). Use fewer or smaller models.`);
     const rw = rename!(key);
     if (!rw.ok) return fail("error", `The model for ${m.name} cannot be used: ${rw.errors[0]}`);
-    // Only the bytes written count, so the order of the members never changes the answer.
-    modelBytes += rw.glb.bytes.length;
-    if (modelBytes > maxModelBytes) return fail("error", `The models add up to more than the ${Math.floor(maxModelBytes / 1048576)} MB one AR file can hold (each figure on the stage is a copy of its model). Use fewer or smaller models.`);
     const file = `${key}.glb`;
     files[file] = rw.glb.bytes;
     // import space = C * model space; member space = s * modelToMember * model space.
