@@ -2,9 +2,9 @@
 // Blender axes are Z up with the viewer at -Y; the card frame is Y up with the viewer at +Z. C maps card to Blender.
 import { bakeIn, clipSamplesOf, context, jointGlobals, jumpsIn, profileOf, skeletonOf, timelineOf, type Baked, type Edge } from "../evaluate.ts";
 import { checkMotion, checkProfile } from "../assets.ts";
-import { inspectForExport, scaleFloor, type JointSizes, type Renamer, type ScaleFloor } from "../glb/index.ts";
+import { bindSpread, inspectForExport, posedPoints, scaleFloor, type JointSizes, type Renamer, type ScaleFloor } from "../glb/index.ts";
 import { hashJson, sha256 } from "../hash.ts";
-import { dist, mfromPose, mfromTRS, minvert, mmul } from "../math.ts";
+import { dist, mfromPose, mfromTRS, minvert, mmul, type Mat4 } from "../math.ts";
 import { globals, hasSize, jointMatrices } from "../rig.ts";
 import { FPS, sampleTimes } from "../timeline.ts";
 import type { AssetProfile, Id, Pose, Quat, Snapshot, Vec3 } from "../types.ts";
@@ -178,6 +178,14 @@ function moverFrames(world: readonly Pose[], shown: readonly boolean[]): number[
   return world.map((p, k) => [...toB(p.positionM), ...quatToB(p.rotation), shown[k] ? 1 : HIDDEN_SCALE].map(round));
 }
 
+/**
+ * How far a package may be from its bake. Measured on real Blender 5 packages: roots and joints within a few
+ * micrometres, rotations within 0.003 degrees (float32 in USD), shapes within a micrometre. `ownAxisDeg`: each own
+ * axis of a sized joint came back within 0.002 degrees across the test packages, and within 0.0001 on a real 77-joint
+ * character; half-float sizes alone could lean an axis by at most about 1/2048 radian (0.03 degrees), and the
+ * smallest turn a review found hidden by a flattened joint was 90.
+ */
+export const READBACK_TOLERANCE = { rootM: 1e-5, jointM: 1e-4, rotationDeg: 0.05, scale: 1e-3, boundsOfHeight: 1e-3, sizeRatio: 2e-3, ownAxisDeg: 0.25 } as const;
 export type PlanFailure = { ok: false; reason: "asset-mismatch" | "missing-model" | "missing-motion" | "empty" | "error"; message: string };
 export type PlanResult = { ok: true; plan: ExportPlan } | PlanFailure;
 
@@ -308,6 +316,32 @@ export function planExport(input: Snapshot, assets: Readonly<Record<string, Uint
     const shared = floors.get(digest)!;
     return floorFits(shared, height) ? shared : scaleFloor(bytes, MIN_JOINT_SCALE, travels.get(id)!, {}, sized.get(id));
   };
+  const spreads = new Map<string, number | null>(), restOff = new Map<string, number>();
+  /**
+   * The most a model's drawn points are off its own skinning in the exporter's (see bindSpread), in model units, over
+   * these joint poses (its rest when there are none). A vertex whose joints agree at their bones is never off; where
+   * they disagree, a joint carries the disagreement no further than its own size, so frames are compared one by one
+   * only when that bound is beyond `tol`. Zero when the file cannot be read here (the read-back still compares).
+   */
+  const skinOff = (digest: string, bytes: Uint8Array, poses: Mat4[][] | null, tol: number): number => {
+    if (!spreads.has(digest)) spreads.set(digest, bindSpread(bytes));
+    const spread = spreads.get(digest);
+    if (!spread) return 0;
+    const size = (x: Mat4) => Math.max(Math.hypot(x[0]!, x[1]!, x[2]!), Math.hypot(x[4]!, x[5]!, x[6]!), Math.hypot(x[8]!, x[9]!, x[10]!));
+    if (poses && spread * Math.max(0, ...poses.flatMap((p) => p.map(size))) <= tol) return 0;
+    const at = (pose: Mat4[] | undefined) => {
+      const want = posedPoints(bytes, pose), got = posedPoints(bytes, pose, 0, {}, undefined, undefined, true);
+      if (!want || !got || want.length !== got.length) return 0;
+      return want.reduce((most, x, k) => Math.max(most, dist(x, got[k]!)), 0);
+    };
+    if (!poses) {
+      if (!restOff.has(digest)) restOff.set(digest, at(undefined));
+      return restOff.get(digest)!;
+    }
+    let most = 0;
+    for (const p of poses) if ((most = Math.max(most, at(p))) > tol) break;
+    return most;
+  };
   const fail = (reason: PlanFailure["reason"], message: string) => { failure ??= { ok: false, reason, message }; };
   ids.forEach((id, i) => {
     if (failure) return;
@@ -339,6 +373,10 @@ export function planExport(input: Snapshot, assets: Readonly<Record<string, Uint
     const fit = conj(mmul(mfromTRS([0, 0, 0], [0, 0, 0, 1], [b.scale, b.scale, b.scale]), mfromPose(prof.modelToMember)));
     const out: ExportMemberData = { key, id, name: m.name, kind: "model", glb: file, fit: rows(fit), mover, nodeScales: Object.fromEntries(Object.entries(rw.glb.nodeScales).map(([n, v]) => [n, v.map(round)])) };
     const rig = skeletonOf(input, id);
+    // Points that blend joints bound apart: the exporter's importer bakes them to its bones once (see bindSpread).
+    const tol = READBACK_TOLERANCE.boundsOfHeight * prof.nativeHeight;
+    const off = skinOff(want, rw.glb.bytes, rig && b.jointLocal ? (sized.has(id) ? b.jointLocal.map((l) => jointMatrices(rig.joints, l)) : b.jointLocal.map((l) => jointGlobals(rig, l).map((g) => mfromTRS(g.pos, g.rot, [g.scale, g.scale, g.scale])))) : null, tol);
+    if (off > tol) return fail("error", `${m.name} has points that blend joints bound in different poses or at different sizes, and the exporter binds every joint at its rest pose without its size, so its shape would be up to ${(off * b.scale * 1000).toFixed(2)} mm off where the model puts it. Bind the model at its rest pose and apply its joints' scale, then check it again before exporting.`);
     if (rig && b.jointLocal) {
       if (rw.glb.jointNodes.length !== rig.joints.length) return fail("asset-mismatch", `The skeleton of ${m.name} does not match its checked profile; export stopped.`);
       // A joint's scale never changes, so it cancels out of every delta; left out, a joint shrunk to nothing still inverts.

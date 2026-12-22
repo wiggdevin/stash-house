@@ -221,6 +221,17 @@ describe.skipIf(!tools.blender)("export proof: skeletons at their node rest, ski
     expect(problems).toMatch(/a joint of nod is turned 60\.\d\d degrees from how the stage turns it/);
   }, 300_000);
 
+  it("exports a standing creature whose blended middle was bound in another pose: at rest the importer skins it as the file does", async () => {
+    // Playing, its blend moves off the file's skinning and the plan refuses it (see export.bind.test.ts); standing, it is kept.
+    const { input, bytes } = stage({ beast: { model: load(makeCreatureGlb({ bend: 25, clip: true, blend: true })) } });
+    const r = ok(await exportStage(input, bytes, { assetsTrusted: true, blenderPath, usdcheckerPath, timeoutMs: 240_000 }));
+    const q = readbackQuery(r.plan);
+    const rb = await readBackUsdz(r.usdz, q, { assetsTrusted: true, blenderPath });
+    if (!rb.ok) throw new Error(rb.message);
+    expect(rb.readback.members[r.plan.keys.beast!]!.boundMeshes).toBeGreaterThan(0);
+    expect(verifyReadback(input, r.plan, q, rb.readback)).toEqual([]);
+  }, 300_000);
+
   it("drops the pose a file's clip leaves on an unanimated skeleton (A: a creature imported with its clip's pose)", async () => {
     // Only the clip's first key: it cannot play (a single frame), so the creature keeps no skeleton and the plan keys
     // no joints, yet Blender's importer still leaves that first pose (root 2.4 down, middle turned 50 degrees).

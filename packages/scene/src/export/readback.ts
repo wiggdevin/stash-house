@@ -7,7 +7,7 @@ import { jointMatrices } from "../rig.ts";
 import { posedBounds, posedPoints } from "../glb/index.ts";
 import { add, dist, lerp, M_IDENTITY, mdecompose, mfromTRS, minvert, mmul, poseApply, qangle, qaxis, qconj, qmul, qrot, scale, slerp, type Mat4 } from "../math.ts";
 import type { Quat, Snapshot, Vec3 } from "../types.ts";
-import { HIDDEN_SCALE, MAX_HOLDS, MIN_JOINT_SCALE, type ExportPlan } from "./plan.ts";
+import { HIDDEN_SCALE, MAX_HOLDS, MIN_JOINT_SCALE, READBACK_TOLERANCE, type ExportPlan } from "./plan.ts";
 import { LIMITS } from "../schema.ts";
 import { FPS } from "../timeline.ts";
 
@@ -20,14 +20,7 @@ import { FPS } from "../timeline.ts";
  */
 export const READBACK_MAX_FRAMES = LIMITS.totalSeconds * FPS + 1 + 2 * MAX_HOLDS;
 
-/**
- * How far a package may be from its bake. Measured on real Blender 5 packages: roots and joints within a few
- * micrometres, rotations within 0.003 degrees (float32 in USD), shapes within a micrometre. `ownAxisDeg`: each own
- * axis of a sized joint came back within 0.002 degrees across the test packages, and within 0.0001 on a real 77-joint
- * character; half-float sizes alone could lean an axis by at most about 1/2048 radian (0.03 degrees), and the
- * smallest turn a review found hidden by a flattened joint was 90.
- */
-export const READBACK_TOLERANCE = { rootM: 1e-5, jointM: 1e-4, rotationDeg: 0.05, scale: 1e-3, boundsOfHeight: 1e-3, sizeRatio: 2e-3, ownAxisDeg: 0.25 } as const;
+export { READBACK_TOLERANCE };
 /**
  * Time codes (frames, fractional where the package has a sample between frames). frames: transforms are read at these
  * (every sample the package has). between: the members' roots alone are read at these (halfway between samples, where a

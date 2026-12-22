@@ -349,11 +349,26 @@ export function posedBounds(bytes: Uint8Array, jointWorld: readonly Mat4[], minS
  * keeps it (shrunk joints at the floor): the model's own skinning at the given joints, worked out here and not by the
  * exporter. Null when the file is refused.
  */
-export function posedPoints(bytes: Uint8Array, jointWorld: readonly Mat4[] | undefined, minScale = 0, limits: Partial<GlbLimits> = {}, floored?: readonly number[], keptWorld?: readonly Mat4[]): Vec3[] | null {
+export function posedPoints(bytes: Uint8Array, jointWorld: readonly Mat4[] | undefined, minScale = 0, limits: Partial<GlbLimits> = {}, floored?: readonly number[], keptWorld?: readonly Mat4[], asImported = false): Vec3[] | null {
   try {
     const points: Vec3[] = [];
-    profile(bytes, limitsOf(limits), { pose: jointWorld, minScale, floored, keptPose: keptWorld, points });
+    profile(bytes, limitsOf(limits), { pose: jointWorld, minScale, floored, keptPose: keptWorld, points, boneRest: asImported });
     return points;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * How far apart, at most, the joints of one vertex put it when each stands at its bone as the exporter's importer
+ * rests them, in model units: 0 when every vertex's joints were bound in one pose. Above that, the exporter's skinning
+ * (`posedPoints(..., asImported)`) differs from the file's own as those joints move apart. Null when the file is refused.
+ */
+export function bindSpread(bytes: Uint8Array, limits: Partial<GlbLimits> = {}): number | null {
+  try {
+    const spread = { most: 0 };
+    profile(bytes, limitsOf(limits), { bindSpread: spread });
+    return spread.most;
   } catch {
     return null;
   }
@@ -391,7 +406,7 @@ export type JointSizes = readonly ({ most: number; least: number } | null)[];
  * pose: joints placed there. minScale: judge faces with joints at no less than this. travel, sizes, out: a scaleFloor
  * query. keptPose: the posed joints as the exporter keeps them (see posedBounds).
  */
-type ProfileQuery = { pose?: readonly Mat4[]; minScale?: number; travel?: readonly number[]; sizes?: JointSizes; out?: ScaleFloor; digest?: string; floored?: readonly number[]; keptPose?: readonly Mat4[]; points?: Vec3[] };
+type ProfileQuery = { pose?: readonly Mat4[]; minScale?: number; travel?: readonly number[]; sizes?: JointSizes; out?: ScaleFloor; digest?: string; floored?: readonly number[]; keptPose?: readonly Mat4[]; points?: Vec3[]; boneRest?: boolean; bindSpread?: { most: number } };
 
 /**
  * What raising every joint scale under `min` to `min` could move, for an exporter that cannot write smaller ones.
@@ -458,7 +473,7 @@ function forExport(v: unknown, top = false): unknown {
   return out;
 }
 
-function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel, sizes, out, digest: known, floored, keptPose, points }: ProfileQuery = {}): { profile: AssetProfile; report: GlbReport; motion: AssetMotion } {
+function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel, sizes, out, digest: known, floored, keptPose, points, boneRest, bindSpread }: ProfileQuery = {}): { profile: AssetProfile; report: GlbReport; motion: AssetMotion } {
   const { json, bin } = readContainer(bytes, lim);
   const notes: string[] = [];
   const asset = json.asset;
@@ -688,6 +703,22 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
     for (const c of arr((nodes[n] as J).children, "children")) stack.push({ n: c as number, m: w });
   }
   const keeps = shrunk.size > 0 || keptAt.size > 0;
+  /**
+   * A node's bone as Blender's glTF importer rests it (no bind pose guessed): each node's own place and turn, its scale
+   * left out, from the top. The importer skins every vertex into these bones once; a vertex whose joints were bound in
+   * different poses then moves unlike the file's own skinning as the joints move apart.
+   */
+  const boneAt = new Map<number, Mat4>();
+  const boneOf = (n: number): Mat4 => {
+    const done = boneAt.get(n);
+    if (done) return done;
+    const nd = nodes[n] as J, d = nd.matrix !== undefined ? mdecompose(local[n]!) : null;
+    const t = (d ? d.t : (nd.translation as Vec3 | undefined) ?? [0, 0, 0]) as Vec3, q = (d ? d.q : (nd.rotation as Quat | undefined) ?? [0, 0, 0, 1]) as Quat;
+    const own = mfromTRS(t, q.every(Number.isFinite) ? qnorm(q) : [0, 0, 0, 1], [1, 1, 1]), p = parent[n];
+    const b = p === null || p === undefined ? own : mmul(boneOf(p), own);
+    boneAt.set(n, b);
+    return b;
+  };
 
   // Per node under a shrunk joint: how far a point at distance r from it can be from that joint, a + g * r (as the file
   // has it, plus as the least scale leaves it). Lengths going down are multiplied by the most a node stretches; a joint's
@@ -768,8 +799,12 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
     const mesh = meshes[n.mesh as number];
     if (!isObj(mesh)) refuse(`mesh ${String(n.mesh)} is malformed`);
     const skin = n.skin !== undefined ? skinData[n.skin as number]! : null;
-    const jointMats = skin ? skin.joints.map((j, k) => mmul(world[j] ?? refuse("a joint is not part of the scene"), skin.ibm[k]!)) : null;
-    const keptMats = skin && keeps ? skin.joints.map((j, k) => mmul(kept[j] ?? world[j]!, skin.ibm[k]!)) : null;
+    // The importer's bones and what it bakes each vertex to: its skinning by every joint at the bone rest (see boneOf).
+    const bones = skin && (boneRest || bindSpread) ? skin.joints.map((j) => boneOf(j)) : null;
+    const toRest = bones ? bones.map((b, k) => mmul(b, skin!.ibm[k]!)) : null;
+    const boneInv = boneRest && bones ? bones.map((b) => inverseOf(b) ?? refuse("a joint's bone cannot be inverted")) : null;
+    const jointMats = skin ? skin.joints.map((j, k) => mmul(world[j] ?? refuse("a joint is not part of the scene"), boneInv ? boneInv[k]! : skin.ibm[k]!)) : null;
+    const keptMats = skin && keeps ? skin.joints.map((j, k) => mmul(kept[j] ?? world[j]!, boneInv ? boneInv[k]! : skin.ibm[k]!)) : null;
     const sets = new Map<string, VertexSet>();
     for (const [pi, prim] of arr((mesh as J).primitives, "primitives").entries()) {
       if (!isObj(prim)) refuse(`mesh primitive ${pi} is malformed`);
@@ -795,6 +830,7 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
         if (s >= MAX_WEIGHT_SETS) refuse(`a shape has more than ${MAX_WEIGHT_SETS} joint-weight sets`);
         pairs.push([idx((attrs as J)[`JOINTS_${s}`], accessors.length, "joint indices"), idx((attrs as J)[`WEIGHTS_${s}`], accessors.length, "joint weights")]);
       }
+      if ((attrs as J)[`JOINTS_${pairs.length}`] !== undefined || (attrs as J)[`WEIGHTS_${pairs.length}`] !== undefined) refuse("a shape has joints without weights, or weights without joints, which glTF does not allow");
       const weightedPrim = !!skin && pairs.length > 0;
       const setKey = weightedPrim ? `${String(pa)}/${pairs.map((p) => p.join(",")).join("/")}` : String(pa);
       let set = sets.get(setKey);
@@ -829,8 +865,8 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
       const place = (k: number): Vec3 => {
         const done = at[k];
         if (done) return big[k] ?? done;
-        const v: Vec3 = [pos[k * 3]!, pos[k * 3 + 1]!, pos[k * 3 + 2]!];
-        const skinned = (mats: readonly Mat4[] | null, own: Mat4): Vec3 => {
+        const v0: Vec3 = [pos[k * 3]!, pos[k * 3 + 1]!, pos[k * 3 + 2]!];
+        const skinned = (mats: readonly Mat4[] | null, own: Mat4, v: Vec3 = v0): Vec3 => {
           let x = 0, y = 0, z = 0, wsum = 0;
           if (mats) for (let s = 0; s < Js.length; s++) for (let c = 0; c < 4; c++) {
             const w = Ws[s]![k * 4 + c]!;
@@ -840,18 +876,29 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
           }
           return wsum > 1e-6 ? [x / wsum, y / wsum, z / wsum] : mpoint(own, v);
         };
-        const drawn = (at[k] = skinned(jointMats, world[ni]!));
+        if (bindSpread && toRest && jointMats) {
+          // How far apart the joints of one vertex put it at their bones' rest: none when they were bound in one pose.
+          let first: Vec3 | null = null;
+          for (let s = 0; s < Js.length; s++) for (let c = 0; c < 4; c++) {
+            if (!(Ws[s]![k * 4 + c]! > 0)) continue;
+            const p = mpoint(toRest[Js[s]![k * 4 + c]!]!, v0);
+            if (first) bindSpread.most = Math.max(bindSpread.most, dist(p, first)); else first = p;
+          }
+        }
+        // As the importer has it: baked to the bone rest once, then moved by each joint from its bone.
+        const v = boneRest && toRest && jointMats ? skinned(toRest, world[ni]!) : v0;
+        const drawn = (at[k] = skinned(jointMats, world[ni]!, v));
         if (out) {
           // Whether or not its triangle draws: once enlarged it might.
           let d = 0, sum = 0;
           if (jointMats) for (let s = 0; s < Js.length; s++) for (let c = 0; c < 4; c++) {
             const w = Ws[s]![k * 4 + c]!, j = Js[s]![k * 4 + c]!, u = under[skin!.joints[j]!];
-            if (w > 0) { sum += w; if (u) d += w * (u.a + u.g * len(mpoint(skin!.ibm[j]!, v))); }
+            if (w > 0) { sum += w; if (u) d += w * (u.a + u.g * len(mpoint(skin!.ibm[j]!, v0))); }
           }
           const u = under[ni];
-          out.reach = Math.max(out.reach, sum > 1e-6 ? d / sum : u ? u.a + u.g * len(v) : 0);
+          out.reach = Math.max(out.reach, sum > 1e-6 ? d / sum : u ? u.a + u.g * len(v0) : 0);
         }
-        return keeps ? (big[k] = skinned(keptMats, kept[ni] ?? world[ni]!)) : drawn;
+        return keeps ? (big[k] = skinned(keptMats, kept[ni] ?? world[ni]!, v)) : drawn;
       };
       triangles += keptTriangles(mode, indexCount, ix, lim.maxTriangles - triangles, (a, b, c) => {
         // Only a triangle with an area is seen, so only its corners have a size.

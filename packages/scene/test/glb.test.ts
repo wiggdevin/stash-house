@@ -421,13 +421,14 @@ describe("every joint-weight set skins the shape (B, more than four influences)"
   });
 
   /** Two joints as above (B lifts what it carries by 1); the top corner weighted as given, the others whole on A. */
-  const weightedTop = (joints: number[], weights: number[]) => {
+  const weightedTop = (joints: number[], weights: number[], only?: "JOINTS_0" | "WEIGHTS_0") => {
     const g = new GlbBuilder();
     const a = g.node({ name: "A" }), b = g.node({ name: "B", translation: [0, 2, 0] });
     ((g.json.nodes as Json[])[a]!).children = [b];
     const pos = g.accessor(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]), "VEC3");
     const j0 = g.accessor(new Uint8Array([0, 0, 0, 0, 0, 0, 0, 0, ...joints]), "VEC4"), w0 = g.accessor(new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, ...weights]), "VEC4");
-    const mesh = g.mesh({ primitives: [{ attributes: { POSITION: pos, JOINTS_0: j0, WEIGHTS_0: w0 }, indices: g.accessor(new Uint16Array([0, 1, 2]), "SCALAR") }] });
+    const attributes: Json = only === "JOINTS_0" ? { POSITION: pos, JOINTS_0: j0 } : only === "WEIGHTS_0" ? { POSITION: pos, WEIGHTS_0: w0 } : { POSITION: pos, JOINTS_0: j0, WEIGHTS_0: w0 };
+    const mesh = g.mesh({ primitives: [{ attributes, indices: g.accessor(new Uint16Array([0, 1, 2]), "SCALAR") }] });
     const ibm = [...(minvert(mfromTRS([0, 0, 0], [0, 0, 0, 1])) as number[]), ...(minvert(mfromTRS([0, 1, 0], [0, 0, 0, 1])) as number[])];
     g.json.skins = [{ joints: [a, b], inverseBindMatrices: g.accessor(new Float32Array(ibm), "MAT4") }];
     ((g.json.scenes as Json[])[0]!.nodes as number[]).push(a);
@@ -454,6 +455,15 @@ describe("every joint-weight set skins the shape (B, more than four influences)"
     expect(why([1, 0, 0, 0], [0, 0, 0, 0])).toMatch(/a vertex of a skinned mesh is weighted to no joint, so nothing says how it moves/);
     // An unused slot naming a joint again, at no weight, is how files pad a vertex: accepted.
     expect(why([1, 1, 1, 0], [1, 0, 0, 0])).toBe("accepted");
+  });
+
+  it("refuses weights that are not numbers, and joints without weights or weights without joints", () => {
+    const why = (r: ReturnType<typeof weightedTop>) => (r.ok ? "accepted" : r.errors.join("; "));
+    expect(why(weightedTop([0, 1, 0, 0], [Number.NaN, 1, 0, 0]))).toMatch(/holds a value that is not a number/);
+    expect(why(weightedTop([0, 1, 0, 0], [Number.POSITIVE_INFINITY, 1, 0, 0]))).toMatch(/holds a value that is not a number/);
+    // Read as unskinned by the stage, while the exporter's importer skins it its own way.
+    expect(why(weightedTop([0, 1, 0, 0], [0.5, 0.5, 0, 0], "JOINTS_0"))).toMatch(/a shape has joints without weights, or weights without joints, which glTF does not allow/);
+    expect(why(weightedTop([0, 1, 0, 0], [0.5, 0.5, 0, 0], "WEIGHTS_0"))).toMatch(/a shape has joints without weights, or weights without joints, which glTF does not allow/);
   });
 
   it("refuses more than eight joint-weight sets on one shape, which would multiply the work of reading it", () => {

@@ -370,8 +370,10 @@ export function makeTopologyGlb(prims: { mode: number; idx: number[] }[]): Uint8
  * - `tinyHorn`: the horn joint has node scale 0.0001, hiding its weighted box (a part hidden by scaling to near zero).
  * - `jointScale`: uniform node scale on the second joint (its children and their boxes scale with it).
  * - `clip`: an animation whose first frame moves the root 2.4 units down and turns the third joint 50 degrees.
+ * - `blend`: the third joint's box is weighted half to it and half to the second joint, so with `bend` one vertex
+ *   follows two joints bound in different poses (a mixed bind).
  */
-export function makeCreatureGlb(opts: { bend?: number; tinyHorn?: boolean; jointScale?: number; clip?: boolean } = {}): Uint8Array {
+export function makeCreatureGlb(opts: { bend?: number; tinyHorn?: boolean; jointScale?: number; clip?: boolean; blend?: boolean } = {}): Uint8Array {
   const g = new GlbBuilder();
   const mat = g.material({ pbrMetallicRoughness: { baseColorFactor: [0.6, 0.4, 0.2, 1] } });
   // Bind (and mesh) positions: body joints along +Z at height 0.3, the horn above joint 3.
@@ -395,7 +397,7 @@ export function makeCreatureGlb(opts: { bend?: number; tinyHorn?: boolean; joint
   const boxes: Box[] = [
     { min: [-0.1, 0.2, -0.6], max: [0.1, 0.4, -0.3], joint: 0 },
     { min: [-0.1, 0.2, -0.3], max: [0.1, 0.4, 0], joint: 1 },
-    { min: [-0.1, 0.2, 0], max: [0.1, 0.4, 0.3], joint: 2 },
+    { min: [-0.1, 0.2, 0], max: [0.1, 0.4, 0.3], joint: 2, ...(opts.blend ? { joint2: 1 } : {}) },
     { min: [-0.08, 0.22, 0.3], max: [0.08, 0.38, 0.6], joint: 3 },
     { min: [-0.03, 0.4, 0.1], max: [0.03, 0.7, 0.2], joint: 4 },
     { min: [-0.12, 0, -0.5], max: [0.12, 0.2, 0.5], joint: 0 },
