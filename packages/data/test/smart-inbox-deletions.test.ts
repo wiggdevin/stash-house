@@ -1,6 +1,6 @@
 // F7 inbox membership, F8 smart-board storage and refusals, F9 multi-board delete with exact undo.
 import { describe, expect, it } from "vitest";
-import { CreateItemInputSchema, MADE_BOARD_ID } from "@stash/schema";
+import { AGENT_CHANGE_ROWS_MAX, CreateItemInputSchema, MADE_BOARD_ID } from "@stash/schema";
 import { CREATE_INPUTS } from "@stash/schema/fixtures";
 import {
   BatchSavesError, BoardToolError, SMART_REFUSALS, Store, UndoConflictError, buildUserItem, copyOrMoveSaves, createSmartBoard,
@@ -157,6 +157,22 @@ describe("F9 multi-board delete", () => {
       expectStatus(() => undoBoardDeletion(s, "bd_" + "0".repeat(32)), 404, isBoardDeletionError);
     } finally { s.db.close(); }
   });
+});
+
+describe("F9 too large to record", () => {
+  it("still deletes a tree with more saves than a change can hold, without an undo", () => {
+    const s = fixtureStore();
+    try {
+      const big = s.createBoard({ title: "Big" }), kept = item(s, "kept");
+      s.db.prepare(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+        INSERT INTO saves (workspace_id, created_by, id, board_id, item_id, part, ord, note, saved_at)
+        SELECT ?, ?, 's_big_' || i, ?, ?, 'p' || i, printf('b%06d', i), NULL, '2026-01-01T00:00:00.000Z' FROM n`)
+        .run(AGENT_CHANGE_ROWS_MAX + 1, s.scope.workspaceId, s.scope.userId, big.id, kept.id);
+      const done = deleteBoardsWithUndo(s, [big.id]);
+      expect([done.undoId, done.removedSaves, s.getBoard(big.id), s.getItem(kept.id)?.id]).toEqual([null, AGENT_CHANGE_ROWS_MAX + 1, null, kept.id]);
+      expect(s.db.prepare("SELECT count(*) n FROM board_deletions").get()?.n).toBe(0);
+    } finally { s.db.close(); }
+  }, 30_000);
 });
 
 const sortById = (r: Record<string, unknown>[]) => [...r].sort((p, q) => String(p.id).localeCompare(String(q.id)));

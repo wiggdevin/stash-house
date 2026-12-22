@@ -177,5 +177,10 @@ describe("F9: board deletion from the owner UI", () => {
     // The single-board DELETE also answers with an undo.
     const one = await call(boardOne.DELETE, `boards/${b.id}`, "DELETE", undefined, { id: b.id });
     expect([one.status, typeof one.body.undoId]).toEqual([200, "string"]);
+    // A board made since under the same id wins: undo refuses with the conflict and writes nothing.
+    store.createBoard({ id: b.id, title: "Newer" });
+    const clash = await call(undo.POST, `boards/deletions/${one.body.undoId}/undo`, "POST", {}, { id: one.body.undoId });
+    expect([clash.status, clash.body.code, store.getBoard(b.id)?.title]).toEqual([409, "conflict", "Newer"]);
+    expect((await call(undo.POST, "boards/deletions/nope/undo", "POST", {}, { id: "nope" })).status).toBe(400);
   });
 });

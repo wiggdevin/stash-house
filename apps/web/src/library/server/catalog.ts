@@ -355,7 +355,8 @@ export function similarItems(seedId: string, limit: number, store: Store): Simil
   const own = store.listItems().map((item) => view.enrich(summaryFromItem(item))).map((summary) => features({ summary, types: summary.referenceType ? [summary.referenceType] : [] }));
   const ownDf = countTags(own), rows = [...own, ...part.rows];
   const seedTypes = lib.summary(seed.id) ? lib.referenceTypes(seed.id) : seed.referenceType ? [seed.referenceType] : [];
-  const boardMates = new Set(store.boardsOfItem(seed.id).flatMap((b) => store.listSaves(b).map((s) => s.itemId)));
+  // Ordinary boards only: a smart board's contents follow its rule, and a save left on one is stray.
+  const smart = readSmartBoards(store), boardMates = new Set(store.boardsOfItem(seed.id).filter((b) => !smart.has(b)).flatMap((b) => store.listSaves(b).map((s) => s.itemId)));
   const ranked = rankSimilar(features({ summary: seed, types: seedTypes }), { rows, n: rows.length, df: (t) => (part.df.get(t) ?? 0) + (ownDf.get(t) ?? 0) }, { limit, boardMates, extra: insightSignal(seed, view) });
   return { items: ranked.map((r) => r.summary), nextCursor: null, total: ranked.length, reasons: Object.fromEntries(ranked.map((r) => [r.summary.id, r.reasons])) };
 }

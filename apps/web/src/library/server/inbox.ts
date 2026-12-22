@@ -11,7 +11,7 @@ import { insightRows, insightView, type InsightView } from "./insights";
  * A suggestion comes from what a board already holds: the mean of its pictures' caption embeddings (subject), their
  * pooled palette (colours) and their common tags. Meaning decides, and relative to the item itself: the item must be
  * closer to the board than to the catalogue at large, by a margin, as semantic search judges a query (the item's median
- * likeness to every analysed picture plus SUGGEST_MARGIN, never below SUGGEST_FLOOR). Colours and tags only add
+ * likeness to the analysed pictures (an even sample of at most BASELINE_SAMPLE) plus SUGGEST_MARGIN, never below SUGGEST_FLOOR). Colours and tags only add
  * reasons and break ties. An item with no analysis, or a board with fewer than SUGGEST_MIN_ANALYSED analysed
  * pictures, gets no suggestion: none is better than a bad one. Suggestions never file anything.
  */
@@ -19,6 +19,8 @@ export const SUGGEST_FLOOR = 0.5;
 export const SUGGEST_MARGIN = 0.1;
 export const SUGGEST_MIN_ANALYSED = 3;
 const BASELINE_MIN = 12;
+/** The median likeness is estimated on an even sample of the analysed pictures: cheap per entry, and stable. */
+export const BASELINE_SAMPLE = 512;
 const COLOUR_REASON_MIN = 0.6;
 
 interface Profile { id: string; title: string; mean: Float32Array; palette: { hex: string; weight: number }[]; tags: Map<string, string> }
@@ -59,7 +61,7 @@ function boardProfiles(store: Store, view: InsightView): Profile[] {
   return out;
 }
 
-/** `baseline`: every analysed picture's embedding (`raw`, as cached) and its unit vector. */
+/** `baseline`: analysed pictures' embeddings (`raw`, as cached) and unit vectors, an even sample of at most BASELINE_SAMPLE. */
 export function suggestBoards(s: ItemSummary, profiles: readonly Profile[], baseline: readonly { raw: Float32Array; u: Float32Array }[], view: InsightView): InboxPage["entries"][number]["suggestions"] {
   const p = view.of(s), e = p?.row.embedding;
   if (!e || profiles.length === 0) return [];
@@ -76,12 +78,25 @@ export function suggestBoards(s: ItemSummary, profiles: readonly Profile[], base
   }).sort((a, b) => b.score - a.score || a.title.localeCompare(b.title)).slice(0, INBOX_SUGGESTIONS_MAX);
 }
 
+type Baseline = { raw: Float32Array; u: Float32Array }[];
+const BASELINES = new WeakMap<Store, { key: string; rows: Baseline }>();
+/** Analysed embeddings (own and library), sampled and unit-scaled once per insight generation. */
+function baselineOf(store: Store, view: InsightView): Baseline {
+  const key = `${view.ownStamp}|${view.libraryStamp}`, hit = BASELINES.get(store);
+  if (hit?.key === key) return hit.rows;
+  const all = insightRows(store), raw: Float32Array[] = [];
+  for (const part of [all.own, all.library]) for (const r of part.values()) if (r.embedding) raw.push(r.embedding);
+  const m = Math.min(raw.length, BASELINE_SAMPLE), rows: Baseline = [];
+  for (let k = 0; k < m; k++) { const e = raw[Math.floor((k * raw.length) / m)]!; rows.push({ raw: e, u: unit(e) }); }
+  BASELINES.set(store, { key, rows });
+  return rows;
+}
+
 export function inboxPage(store: Store, query: { cursor?: string; limit?: number; dismissed?: "1" }): InboxPage {
   const view = insightView(store), ids = listUnfiledItemIds(store, { dismissed: query.dismissed === "1" });
   const offset = query.cursor ? Math.max(0, Number.parseInt(query.cursor, 10) || 0) : 0, limit = query.limit ?? PAGE_SIZE_DEFAULT;
   const pageIds = ids.slice(offset, offset + limit), profiles = pageIds.length ? boardProfiles(store, view) : [];
-  const all = profiles.length ? insightRows(store) : null, baseline: { raw: Float32Array; u: Float32Array }[] = [];
-  if (all) for (const part of [all.own, all.library]) for (const r of part.values()) if (r.embedding) baseline.push({ raw: r.embedding, u: unit(r.embedding) });
+  const baseline = profiles.length ? baselineOf(store, view) : [];
   const entries = pageIds.flatMap((id) => {
     const found = findSummary(id, store);
     if (!found) return [];

@@ -112,6 +112,7 @@ describe("old-release compatibility", () => {
       const pinned = now.putItem(buildUserItem(CreateItemInputSchema.parse({ ...CREATE_INPUTS.link, title: "pinned" })));
       const smart = createSmartBoard(now, { title: "Smart" }, JSON.stringify({ q: "poster" }));
       setSmartPick(now, smart.id, pinned.id, "pin");
+      const dropped = createSmartBoard(now, { title: "Dropped" }, JSON.stringify({ q: "a" })), reverted = createSmartBoard(now, { title: "Reverted" }, JSON.stringify({ q: "b" }));
       dismissInboxItems(now, [pinned.id]);
       const gone = now.createBoard({ title: "Gone" }), { undoId } = deleteBoardsWithUndo(now, [gone.id]);
       const smartRows = (db: DatabaseSync) => JSON.stringify(["smart_boards", "smart_board_picks", "inbox_dismissals", "board_deletions"].map((t) => db.prepare(`SELECT * FROM ${t}`).all()));
@@ -133,6 +134,9 @@ describe("old-release compatibility", () => {
       expect(s.listSaves(smart.id)).toEqual([]);
       s.addSaves(smart.id, [pinned.id]);
       const other = s.createBoard({ title: "old board" }); s.addSaves(other.id, [pinned.id]); expect(s.deleteBoard(other.id)).toBe(true);
+      // It can delete a smart board as a board, and delete one through its typed change and put it back.
+      expect(s.deleteBoard(dropped.id)).toBe(true);
+      const del = OldData.deleteBoardWithChange(s, reverted.id); OldData.revertAgentChange(s, del.change);
       identity.db.close();
       const back = new DatabaseSync(path); verifyItemInsightsSchema(back);
       expect(back.prepare("PRAGMA integrity_check").get()?.integrity_check).toBe("ok");
@@ -143,6 +147,8 @@ describe("old-release compatibility", () => {
       try {
         expect(smartRows(reopened.db)).toBe(before);
         expect([JSON.parse(readSmartBoard(again, smart.id)!.ruleJson), readSmartPicks(again, smart.id).map((p) => p.itemId), listUnfiledItemIds(again, { dismissed: true })]).toEqual([{ q: "poster" }, [pinned.id], [pinned.id]]);
+        // The deleted one is gone as a board (its rule row stays unattached); the reverted one has its rule back.
+        expect([readSmartBoard(again, dropped.id), again.getBoard(dropped.id), JSON.parse(readSmartBoard(again, reverted.id)!.ruleJson)]).toEqual([null, null, { q: "b" }]);
         expect(typeof undoId).toBe("string");
       } finally { reopened.db.close(); }
     } finally { rmSync(oldRoot, { recursive: true, force: true }); }
