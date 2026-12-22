@@ -3,8 +3,8 @@ import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@t
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { makeBoard, makeSummary, wrap } from "./_ui";
 
-const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }));
-vi.mock("next/navigation", () => ({ useRouter: () => router, usePathname: () => "/", useSearchParams: () => new URLSearchParams() }));
+const router = vi.hoisted(() => ({ path: "/", push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }));
+vi.mock("next/navigation", () => ({ useRouter: () => router, usePathname: () => router.path, useSearchParams: () => new URLSearchParams() }));
 vi.mock("next/link", () => ({ default: ({ scroll: _s, prefetch: _p, ...p }: Record<string, unknown>) => <a {...p} /> }));
 
 const { SearchBar, searchPath } = await import("@/library/SearchBar");
@@ -23,6 +23,7 @@ const pageInfo = { total: 1, nextCursor: null };
 const file = new File(["fixture"], "study.png", { type: "image/png" });
 const fetcher = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({}));
 beforeEach(() => {
+  router.path = "/";
   vi.stubGlobal("fetch", fetcher);
   vi.stubGlobal("URL", class extends URL { static createObjectURL = () => "blob:fixture"; static revokeObjectURL = vi.fn(); });
   vi.stubGlobal("matchMedia", () => ({ matches: false, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} }));
@@ -38,11 +39,17 @@ it("searches as you type and only hands the draft to chat on request", async () 
     render(wrap(<SearchBar />));
     const input = screen.getByRole("searchbox");
     fireEvent.focus(input); fireEvent.change(input, { target: { value: "mist" } });
-    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/search?q=mist", { scroll: false }));
+    await waitFor(() => expect(router.push).toHaveBeenCalledWith("/search?q=mist", { scroll: false }));
     fireEvent.submit(input.closest("form")!);
-    expect(router.push).toHaveBeenCalledWith("/search?q=mist");
+    expect(router.push).toHaveBeenCalledTimes(2);
     expect(receive).not.toHaveBeenCalled();
-    fireEvent.focus(input); fireEvent.keyDown(input, { key: "Tab" });
+    fireEvent.focus(input);
+    expect(fireEvent.keyDown(input, { key: "Tab" })).toBe(true);
+    fireEvent.keyDown(input, { key: "Enter", shiftKey: true, isComposing: true });
+    expect(receive).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(document.activeElement?.textContent).toContain("Shift+Enter");
+    fireEvent.keyDown(input, { key: "Enter", shiftKey: true });
     expect((receive.mock.calls[0]![0] as CustomEvent).detail).toEqual({ text: "mist", files: [] });
   } finally { window.removeEventListener("stash:ask-draft", receive); }
 });
@@ -52,7 +59,7 @@ it("keeps only the latest pasted picture and never sends two ranking requests to
   fetcher.mockImplementationOnce(() => new Promise(resolve => { first = resolve; })).mockResolvedValueOnce(Response.json({ imageQueryId: "latest_id" }));
   render(wrap(<SearchBar />));
   for (let i=0;i<2;i++) fireEvent.paste(document.body, { clipboardData: { files: [file] } });
-  await waitFor(() => expect(router.push).toHaveBeenCalledWith("/search?imageQueryId=latest_id"));
+  await waitFor(() => expect(router.push).toHaveBeenCalledWith("/search?imageQueryId=latest_id", { scroll: false }));
   await act(async () => first(Response.json({ imageQueryId: "older_id" })));
   expect(router.push).toHaveBeenCalledTimes(1);
   expect(searchPath("nearColor=abcdef&kind=image", "", "latest_id")).toBe("/search?kind=image&imageQueryId=latest_id");
@@ -325,4 +332,14 @@ it("offers no undo for saves already on the board", async () => {
   fireEvent.click((await screen.findAllByText("Mood"))[0]!);
   expect(await screen.findByText("Already on Mood")).toBeTruthy();
   expect(screen.queryByText("Undo")).toBeNull();
+});
+
+it("keeps the history entry while refining an existing search", async () => {
+  router.path = "/search";
+  render(wrap(<SearchBar />));
+  const input = screen.getByRole("searchbox");
+  fireEvent.change(input, { target: { value: "cloud" } });
+  await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/search?q=cloud", { scroll: false }));
+  fireEvent.submit(input.closest("form")!);
+  expect(router.push).not.toHaveBeenCalled();
 });

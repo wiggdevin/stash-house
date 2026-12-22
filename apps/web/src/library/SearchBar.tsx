@@ -26,6 +26,7 @@ export function SearchBar() {
   const [q, setQ] = useState(urlQ), [focused, focus] = useState(false), [drag, setDrag] = useState(false);
   const [picture, setPicture] = useState<{ file: File; id?: string; error?: string }>();
   const input = useRef<HTMLInputElement>(null), picker = useRef<HTMLInputElement>(null), record = useRecordSearch();
+  const askButton = useRef<HTMLButtonElement>(null), composing = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined), controller = useRef<AbortController | null>(null);
   const { agent } = useAgentCapabilities();
   const file = picture && (!picture.id || picture.id === imageId || controller.current) ? picture.file : undefined;
@@ -42,11 +43,20 @@ export function SearchBar() {
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   }, []);
+  const navigate = (path: string) => {
+    if (searching) router.replace(path, { scroll: false });
+    else router.push(path, { scroll: false });
+  };
+  const suggest = (text: string) => {
+    clearTimeout(timer.current);
+    setQ(text);
+    if (!composing.current) timer.current = setTimeout(() => navigate(searchPath(url, text, picture?.id ?? imageId)), 250);
+  };
   const go = (text: string) => {
     clearTimeout(timer.current);
     if (text.trim()) record.mutate(text.trim());
     input.current?.blur(); focus(false);
-    router.push(searchPath(url, text, picture?.id ?? imageId));
+    navigate(searchPath(url, text, picture?.id ?? imageId));
   };
   const ask = (files: File[]) => {
     clearTimeout(timer.current);
@@ -65,7 +75,7 @@ export function SearchBar() {
       if (c.signal.aborted) return;
       clearTimeout(timer.current);
       setPicture({ file: picked, id });
-      router.push(searchPath(state.current.url, state.current.q, id));
+      navigate(searchPath(state.current.url, state.current.q, id));
     } catch (e) {
       if (!c.signal.aborted) setPicture({ file: picked, error: e instanceof Error && !(e instanceof TypeError) ? e.message : "Check your connection and try again." });
     }
@@ -104,7 +114,7 @@ export function SearchBar() {
   });
   const canAsk = agent && (!imageId || !!file);
   return (
-    <form role="search" onSubmit={e => { e.preventDefault(); go(q); }} className="relative min-w-0 flex-1"
+    <form role="search" onSubmit={e => { e.preventDefault(); if (!composing.current) go(q); }} className="relative min-w-0 flex-1"
       onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) focus(false); }}>
       <div className="flex h-11 items-center gap-1 rounded-full border border-white/10 bg-white/5 pr-1 pl-3 focus-within:border-white/40">
         {file || imageId ? <button type="button" aria-label="Remove search picture" title="Picture isn’t saved to your library" className="relative grid size-11 shrink-0 place-items-center" onClick={() => {
@@ -113,20 +123,21 @@ export function SearchBar() {
           input.current?.focus();
         }}>{file && <Picture file={file} className="size-8 rounded-lg object-cover" />}<X className="absolute top-1 right-0 size-4 rounded-full bg-gray-950" /></button> : <Search aria-hidden className="size-4 shrink-0 text-gray-400 max-sm:hidden" />}
         <input ref={input} aria-label="Search the library" type="search" name="q" data-testid="nav-search" value={q} maxLength={500}
-          onChange={e => {
-            const text = e.target.value; setQ(text); clearTimeout(timer.current);
-            timer.current = setTimeout(() => router.replace(searchPath(url, text, picture?.id ?? imageId), { scroll: false }), 250);
-          }}
+          onChange={e => suggest(e.target.value)}
+          onCompositionStart={() => { composing.current = true; clearTimeout(timer.current); }}
+          onCompositionEnd={e => { composing.current = false; suggest(e.currentTarget.value); }}
           onFocus={() => focus(true)} onKeyDown={e => {
+            if (composing.current || e.nativeEvent.isComposing || e.keyCode === 229) return;
             if (e.key === "Escape") { e.preventDefault(); e.currentTarget.blur(); }
-            if (e.key === "Tab" && !e.shiftKey && canAsk && (q.trim() || file)) { e.preventDefault(); ask(file ? [file] : []); }
+            if (e.key === "ArrowDown" && canAsk) { e.preventDefault(); askButton.current?.focus(); }
+            if (e.key === "Enter" && e.shiftKey && canAsk) { e.preventDefault(); ask(file ? [file] : []); }
           }} placeholder="Search" autoComplete="off" className="min-w-0 flex-1 bg-transparent text-sm text-white placeholder:text-gray-400 focus:outline-none [&::-webkit-search-cancel-button]:hidden" />
         <input hidden type="file" accept="image/*" ref={picker} onChange={e => { if (e.target.files?.length) void find(Array.from(e.target.files)); e.target.value = ""; }} />
         <button type="button" aria-label="Search by image" title="Search by image" className="grid size-11 shrink-0 place-items-center rounded-full text-gray-300 hover:text-white" onClick={() => picker.current?.click()}><ImagePlus className="size-5" aria-hidden /></button>
       </div>
       {(focused || picture?.error || picture && !picture.id) && <div className="absolute top-full right-0 z-40 mt-3 w-full min-w-64 rounded-2xl border border-border bg-gray-950 p-1.5 text-sm text-white shadow-xl max-sm:-right-12 max-sm:w-[calc(100vw-3rem)]">
         {(file || imageId) && <p role={picture?.error ? "alert" : "status"} className="px-3 py-2 text-xs text-muted-foreground">{picture?.error ?? (picture && !picture.id ? "Uploading…" : "Picture isn’t saved to your library.")}</p>}
-        {focused && canAsk && <button type="button" onPointerDown={e => e.preventDefault()} onClick={() => ask(file ? [file] : [])} className="flex min-h-11 w-full items-center gap-2 rounded-xl px-3 hover:bg-white/5"><MessageCircle aria-hidden className="size-4" />Ask<span className="flex-1 truncate text-left text-gray-400">{q}</span>{(q.trim() || file) && <kbd className="text-xs text-muted-foreground">Tab</kbd>}</button>}
+        {focused && canAsk && <button ref={askButton} type="button" onKeyDown={e => { if (e.key === "ArrowUp") { e.preventDefault(); input.current?.focus(); } }} onPointerDown={e => e.preventDefault()} onClick={() => ask(file ? [file] : [])} className="flex min-h-11 w-full items-center gap-2 rounded-xl px-3 hover:bg-white/5"><MessageCircle aria-hidden className="size-4" />Ask<span className="flex-1 truncate text-left text-gray-400">{q}</span><kbd className="text-xs text-muted-foreground">Shift+Enter</kbd></button>}
         <RecentSearches open={focused} filter={q} onPick={r => { setQ(r); go(r); }} />
       </div>}
       {drag && createPortal(<div className="fixed inset-0 z-[100] flex flex-col items-center justify-center gap-5 bg-page/95 p-6 text-white backdrop-blur-md">
