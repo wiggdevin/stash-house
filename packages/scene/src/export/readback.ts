@@ -71,6 +71,7 @@ export function readbackQuery(plan: ExportPlan): ReadbackQuery {
 const Z_UP_TO_Y_UP: Quat = qaxis([1, 0, 0], -Math.PI / 2);
 const toB = (v: Vec3): Vec3 => [v[0], -v[2], v[1]];
 type Box = { min: Vec3; max: Vec3 };
+const zip = (f: (a: number, b: number) => number, a: Vec3, b: Vec3): Vec3 => [f(a[0], b[0]), f(a[1], b[1]), f(a[2], b[2])];
 /** A model-space box placed in the member root's own frame (Blender axes): profile placement, fit scale, axes. */
 const boxToRoot = (b: Box, shift: Vec3, s: number): Box => {
   const lo = toB(scale(add(b.min, shift), s)), hi = toB(scale(add(b.max, shift), s));
@@ -102,7 +103,10 @@ function expected(input: Snapshot, plan: ExportPlan, q: ReadbackQuery): Expected
         // A rig moves: skin the file's meshes at the evaluator's joints for this frame.
         const g = jointGlobals(rig!, b.jointLocal![k]!);
         const posed = posedBounds(plan.files[m.glb]!, g.map((x) => mfromTRS(x.pos, x.rot, [x.scale, x.scale, x.scale])));
-        return posed ? boxToRoot(posed, prof.modelToMember.positionM, b.scale) : null;
+        if (!posed) return null;
+        // A part hidden by shrinking its joint is a speck at that joint in the package, wherever the joint is.
+        for (const j of plan.specks[m.id] ?? []) { const p = g[j]!.pos; posed.min = zip(Math.min, posed.min, p); posed.max = zip(Math.max, posed.max, p); }
+        return boxToRoot(posed, prof.modelToMember.positionM, b.scale);
       });
     }
     const names = q.members[m.key] ?? [];

@@ -119,8 +119,11 @@ Code is the source (`packages/scene/src`); this note holds the rules that code m
   required extensions, no sparse accessors, bounded counts, offsets and texture sizes (from headers alone), no SVG
   images, single-parent cycle-free nodes. It never throws on bad bytes; deep or looping structures are refused fast.
 - A clip with channels that move nodes other than joints is refused with a note.
-- Size, bounds and support points come from the corners of kept triangles only. A vertex used by no face, or only by a
-  collapsed one, a point or a line is never drawn and has no size; a file with no face at all is refused.
+- Size, bounds and support points come from the corners of faces that have an area. A face draws nothing when its
+  smallest height is at most a millionth of its longest edge or of its distance from the origin: its corners are one
+  point or one line as far as float32 positions can tell. Loose vertices, points, lines and collapsed faces have no
+  size either, and a file with nothing else is refused. Any other face is part of the model, however small or far away.
+  `readback_usd.py` measures a package by the same rule.
 - Rig detection matches names, then structure. Feet and hands are calibrated from the rest pose.
 
 ## Export (Node only)
@@ -141,9 +144,11 @@ Code is the source (`packages/scene/src`); this note holds the rules that code m
   preview, but a package would freeze the figure silently.
 - Blender imports each model with bind-pose guessing off, removes its clips, and sets every skeleton to the glTF node
   rest pose with each node's own scale (the importer leaves scale off bone rests and can leave a clip's first pose).
-  Animated joints are keyed at a scale of at least 0.0005: OpenUSD cannot split a transform whose scales multiply to
-  under 1e-10, and one such joint costs the whole skeleton its motion. That is fine for a part hidden by shrinking its
-  joint; a rig that draws a visible part through a smaller joint fails the readback.
+  OpenUSD cannot split a transform whose scales multiply to under 1e-10, and one such joint costs the whole skeleton its
+  motion. `planExport` therefore keys a joint scaled below 0.0005 at 0.0005, but only when that moves no drawn point by
+  more than 0.0005 of the model's height in any pose (`scaleFloor`): a part hidden by shrinking its joint. The package
+  may show such a part as a speck at its joint, and the readback expects that. When a visible part hangs on the joint
+  (its bind matrix, a child joint or a child mesh undoes the scale) the export is refused with that reason.
 - Results: `ok` (complete, reads back as the bake, and `usdchecker --arkit` passed), `incomplete` (members left out on purpose, listed in
   `omitted`: empty members and pictures), `unvalidated` (no validator), `invalid` (validator failed), or `failed` with
   a `reason` (`timeout`, `cancelled`, `error`, `asset-mismatch`, `missing-model`, `missing-motion`, `empty`,

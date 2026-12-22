@@ -2,15 +2,22 @@
 // Blender axes are Z up with the viewer at -Y; the card frame is Y up with the viewer at +Z. C maps card to Blender.
 import { bake, clipSamplesOf, jointGlobals, profileOf, rigOf, timelineOf, type Baked } from "../evaluate.ts";
 import { checkMotion, checkProfile } from "../assets.ts";
-import { inspectGlb, rewriteForExport } from "../glb/index.ts";
+import { inspectGlb, rewriteForExport, scaleFloor } from "../glb/index.ts";
 import { hashJson, sha256 } from "../hash.ts";
-import { mfromPose, mfromTRS, minvert, mmul } from "../math.ts";
+import { dist, mfromPose, mfromTRS, minvert, mmul } from "../math.ts";
 import { globals } from "../rig.ts";
 import type { AssetProfile, Id, Pose, Quat, Snapshot, Vec3 } from "../types.ts";
 
 export const EXPORT_DATA_VERSION = 1;
 /** Scale used for a member that is not shown. Never zero and never hidden: both break the target player. */
 export const HIDDEN_SCALE = 0.001;
+/**
+ * The smallest joint scale a package can animate. OpenUSD cannot split a transform whose scales multiply to under
+ * 1e-10, and one such joint makes Blender's exporter drop the whole skeleton's motion.
+ */
+export const MIN_JOINT_SCALE = 5e-4;
+/** A joint may be kept at MIN_JOINT_SCALE only if no drawn point can move further than this part of the model's height. */
+export const FLOOR_REACH_OF_HEIGHT = 5e-4;
 
 /** Card (Y up, viewer at +Z) to Blender (Z up, viewer at -Y): (x, y, z) -> (x, -z, y). Column-major. */
 const C: readonly number[] = [1, 0, 0, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1];
@@ -32,8 +39,11 @@ export type ExportMemberData =
       key: string; id: Id; name: string; kind: "model"; glb: string; fit: number[]; mover: number[][];
       /** The node's own scale for every node not scaled 1, by export node name: every skeleton is posed at its node rest. */
       nodeScales: Record<string, number[]>;
-      /** Present for calibrated rigs: joint node names, rest heads in Blender import space, per-frame deltas. */
-      joints?: { names: string[]; restHeads: Vec3[]; delta: number[][][]; tolerance: number };
+      /**
+       * Present for calibrated rigs: joint node names, rest heads in Blender import space, per-frame deltas. minScale:
+       * the bones keyed at no less than this scale (joints that hide a part by shrinking it).
+       */
+      joints?: { names: string[]; restHeads: Vec3[]; delta: number[][][]; tolerance: number; minScale: Record<string, number> };
     }
   | { key: string; id: Id; name: string; kind: "text"; text: string; color: [number, number, number]; heightM: number; mover: number[][] };
 
@@ -54,6 +64,8 @@ export type ExportPlan = {
   omitted: { id: Id; reason: string }[];
   /** Export key (USD prim name) of each exported member. */
   keys: Record<Id, string>;
+  /** Per member, rig joints whose hidden part the package may show as a speck at the joint (see MIN_JOINT_SCALE). */
+  specks: Record<Id, number[]>;
   baked: Baked;
 };
 
@@ -98,6 +110,7 @@ export function planExport(input: Snapshot, assets: Readonly<Record<string, Uint
   const files: Record<string, Uint8Array> = {};
   const omitted: ExportPlan["omitted"] = [];
   const keys: Record<Id, string> = {};
+  const specks: ExportPlan["specks"] = {};
   const ids = Object.keys(input.scene.members).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   let failure: PlanFailure | null = null;
   const intake = new Map<string, boolean | string>();
@@ -158,7 +171,14 @@ export function planExport(input: Snapshot, assets: Readonly<Record<string, Uint
       // A joint's scale never changes, so it cancels out of every delta; left out, a joint shrunk to nothing still inverts.
       const rest = globals(rig.joints).map((g) => mfromTRS(g.pos, g.rot, [1, 1, 1]));
       const restInv = rest.map((r) => minvert(r)!);
+      // Every joint must keep a scale Blender can write (even a standing figure's pose is not its rest), which is right
+      // only for a joint that hides its part.
+      const travel = rig.joints.map((r, j) => Math.max(...b.jointLocal!.map((locals) => dist(locals[j]!.positionM, r.restLocal.positionM))));
+      const small = scaleFloor(bytes, MIN_JOINT_SCALE, travel);
+      if (!small || (small.nodes.length && small.reach > FLOOR_REACH_OF_HEIGHT * prof.nativeHeight)) return fail("error", `${m.name} has a visible part on a joint scaled to almost nothing, and an AR file cannot carry that joint's motion. Apply the joint's scale in the model and check it again before exporting.`);
+      specks[id] = small.parts;
       out.joints = {
+        minScale: Object.fromEntries(small.nodes.map((n) => [rw.glb.nodeNames[n]!, MIN_JOINT_SCALE])),
         names: rw.glb.jointNodes,
         restHeads: rest.map((r) => toB([r[12]!, r[13]!, r[14]!]).map(round) as unknown as Vec3),
         delta: b.jointLocal.map((locals) => jointGlobals(rig, locals).map((g, j) => rows(conj(mmul(mfromTRS(g.pos, g.rot, [1, 1, 1]), restInv[j]!))))),
@@ -170,5 +190,5 @@ export function planExport(input: Snapshot, assets: Readonly<Record<string, Uint
   });
   if (failure) return failure;
   if (!data.members.length) return { ok: false, reason: "empty", message: "Nothing on the stage can go into the AR file yet." };
-  return { ok: true, plan: { data, files, omitted, keys, baked } };
+  return { ok: true, plan: { data, files, omitted, keys, specks, baked } };
 }

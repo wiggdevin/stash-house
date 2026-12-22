@@ -13,6 +13,7 @@
 import json
 import sys
 
+import numpy as np
 from pxr import Gf, Usd, UsdGeom, UsdSkel, Vt
 
 
@@ -67,27 +68,50 @@ skel_cache = UsdSkel.Cache()
 predicate = Usd.PrimDefaultPredicate
 
 
-drawn_cache = {}
+faces_cache = {}
+# The same rule as hasArea in glb/index.ts: a triangle draws nothing unless its smallest height is more than this part of
+# both its longest edge and its distance from the origin.
+NO_AREA = 1e-6
 
 
-def drawn(prim):
-    """Indices of the points a mesh's faces use. A loose point is never drawn, so it has no size."""
+def triangles_of(prim):
+    """A mesh's faces as triangles (a fan for faces with more corners), as an n x 3 array of point indices."""
     path = prim.GetPath()
-    if path not in drawn_cache:
-        drawn_cache[path] = sorted(set(UsdGeom.Mesh(prim).GetFaceVertexIndicesAttr().Get() or []))
-    return drawn_cache[path]
+    if path not in faces_cache:
+        mesh = UsdGeom.Mesh(prim)
+        counts = np.array(mesh.GetFaceVertexCountsAttr().Get() or [], dtype=np.int64)
+        ix = np.array(mesh.GetFaceVertexIndicesAttr().Get() or [], dtype=np.int64)
+        if counts.sum() != len(ix) or (len(counts) and counts.min() < 3):
+            fail("the faces of %s are malformed" % prim.GetName())
+        starts = np.cumsum(counts) - counts
+        fans = [np.stack([ix[s], ix[s + k], ix[s + k + 1]], axis=1)
+                for k in range(1, int(counts.max()) - 1 if len(counts) else 0)
+                for s in [starts[counts > k + 1]]]
+        faces_cache[path] = np.concatenate(fans) if fans else np.zeros((0, 3), dtype=np.int64)
+    return faces_cache[path]
 
 
 def grow(box, prim, pts, m):
-    used = drawn(prim)
-    if used and (used[0] < 0 or used[-1] >= len(pts)):
+    """Grow a box by the corners of every face that has an area: nothing else is drawn, so nothing else has a size."""
+    tri = triangles_of(prim)
+    if not len(tri):
+        return
+    if tri.min() < 0 or tri.max() >= len(pts):
         fail("a face of %s points past its vertices" % prim.GetName())
-    for i in used:
-        v = pts[i]
-        w = m.Transform(Gf.Vec3d(v[0], v[1], v[2]))
-        for a in range(3):
-            box[0][a] = min(box[0][a], w[a])
-            box[1][a] = max(box[1][a], w[a])
+    # Row vectors, as OpenUSD writes them.
+    M = np.array([[m[i][k] for k in range(4)] for i in range(4)], dtype=np.float64)
+    p = np.array(pts, dtype=np.float64).reshape(-1, 3) @ M[:3, :3] + M[3, :3]
+    c = p[tri]
+    ab, ac, bc = c[:, 1] - c[:, 0], c[:, 2] - c[:, 0], c[:, 2] - c[:, 1]
+    longest = np.max([np.linalg.norm(e, axis=1) for e in (ab, ac, bc)], axis=0)
+    height = np.linalg.norm(np.cross(ab, ac), axis=1) / np.where(longest > 0, longest, 1)
+    c = c[(longest > 0) & (height > NO_AREA * np.maximum(longest, np.abs(c).max(axis=(1, 2))))]
+    if not len(c):
+        return
+    lo, hi = c.min(axis=(0, 1)), c.max(axis=(0, 1))
+    for a in range(3):
+        box[0][a] = min(box[0][a], float(lo[a]))
+        box[1][a] = max(box[1][a], float(hi[a]))
 
 
 def shape_at(mover, fr):

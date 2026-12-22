@@ -2,7 +2,7 @@
 // Everything is bounded before it is read: file size, JSON size, counts, buffer ranges, decoded texture pixels.
 import { clipFrameCount } from "../assets.ts";
 import { normNumber, sha256 } from "../hash.ts";
-import { mdecompose, minvert, mmul, mfromTRS, mpoint, M_IDENTITY, qangle, qmul, qnorm, slerp, type Mat4 } from "../math.ts";
+import { cross, dist, len, mdecompose, minvert, mmul, mfromTRS, mpoint, M_IDENTITY, qangle, qmul, qnorm, slerp, sub, type Mat4 } from "../math.ts";
 import { detectRig, globals, type SkeletonInput } from "../rig.ts";
 import type { AssetMotion, AssetProfile, ClipJoint, ClipSamples, Quat, Vec3 } from "../types.ts";
 
@@ -168,14 +168,13 @@ type Interp = "LINEAR" | "STEP" | "CUBICSPLINE";
 type ChannelDef = { node: number; path: "rotation" | "translation" | "scale"; sampler: { input: number; output: number; interp: Interp } };
 type ClipDef = { id: string; keys: number; channels: ChannelDef[]; morph: boolean };
 
-/** Sample one glTF channel at time t (LINEAR, STEP or CUBICSPLINE; rotations slerped and normalized). */
 /**
  * Triangles of one primitive as the glTF importer keeps them: a triangle whose corners repeat an index is dropped, and so
  * is a second triangle on the same three corners in any order. Each primitive gets its own vertices once imported, so
- * repeats are looked for within a primitive only. Points and lines draw no triangles. `corner` is called with the
- * corners of every kept triangle: a vertex no kept triangle uses is never drawn, so it has no size.
+ * repeats are looked for within a primitive only. Points and lines draw no triangles. `kept` is called with the corners
+ * of every kept triangle.
  */
-function keptTriangles(mode: number, count: number, ix: Float64Array | null, corner: (k: number) => void): number {
+function keptTriangles(mode: number, count: number, ix: Float64Array | null, kept: (a: number, b: number, c: number) => void): number {
   if (mode !== 4 && mode !== 5 && mode !== 6) return 0;
   const at = (i: number) => (ix ? ix[i]! : i);
   const n = mode === 4 ? Math.floor(count / 3) : Math.max(0, count - 2);
@@ -188,9 +187,22 @@ function keptTriangles(mode: number, count: number, ix: Float64Array | null, cor
       if (seen.has(key)) continue;
       seen.add(key);
     }
-    corner(a); corner(b); corner(c);
+    kept(a, b, c);
   }
   return seen ? seen.size : n;
+}
+
+/**
+ * Does a triangle draw anything? Its smallest height must be more than a millionth of both its longest edge and its
+ * distance from the origin: below that its corners are one point or one line as far as float32 positions can tell.
+ * Any other triangle is part of the model, however small. readback_usd.py applies the same rule to the package.
+ */
+const NO_AREA = 1e-6;
+function hasArea(a: Vec3, b: Vec3, c: Vec3): boolean {
+  const ab = sub(b, a), ac = sub(c, a), longest = Math.max(len(ab), len(ac), dist(b, c));
+  if (!(longest > 0)) return false;
+  const far = Math.max(...a.map(Math.abs), ...b.map(Math.abs), ...c.map(Math.abs));
+  return len(cross(ab, ac)) / longest > NO_AREA * Math.max(longest, far);
 }
 
 /** Sample one glTF channel at time t (LINEAR, STEP or CUBICSPLINE; rotations slerped and normalized). */
@@ -237,7 +249,35 @@ export function posedBounds(bytes: Uint8Array, jointWorld: readonly Mat4[], limi
   }
 }
 
-function profile(bytes: Uint8Array, lim: GlbLimits, pose?: readonly Mat4[]): { profile: AssetProfile; report: GlbReport; motion: AssetMotion } {
+/** Joints scaled below `min`, and what keeping them at `min` could move. */
+export type ScaleFloor = {
+  /** Node indices of the skeleton's joints (and nodes between joints) with a scale below the minimum. */
+  nodes: number[];
+  /** No drawn point moves further than this, in model units, in any pose, when those nodes are scaled up to `min`. */
+  reach: number;
+  /** Rig joints (indices in the rig) holding a part that is wholly under such a joint, topmost ones only. */
+  parts: number[];
+};
+type FloorQuery = { min: number; travel: readonly number[]; out: ScaleFloor };
+
+/**
+ * What raising every joint scale under `min` to `min` could move, for an exporter that cannot write smaller ones.
+ * `travel` is how far each rig joint ever gets from its rest position, in its parent joint's own units. The answer is
+ * a bound over all poses: a point under a shrunk joint stays within its chain of offsets from that joint, before and
+ * after. A part the joint hides gives next to nothing; a part drawn at size through it (its bind matrix, a child joint
+ * or a child mesh undoing the scale) gives at least its own size. Null when the file is refused.
+ */
+export function scaleFloor(bytes: Uint8Array, min: number, travel: readonly number[], limits: Partial<GlbLimits> = {}): ScaleFloor | null {
+  const out: ScaleFloor = { nodes: [], reach: 0, parts: [] };
+  try {
+    profile(bytes, { ...DEFAULT_GLB_LIMITS, ...limits }, undefined, { min, travel, out });
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+function profile(bytes: Uint8Array, lim: GlbLimits, pose?: readonly Mat4[], floor?: FloorQuery): { profile: AssetProfile; report: GlbReport; motion: AssetMotion } {
   const { json, bin } = readContainer(bytes, lim);
   const notes: string[] = [];
   const asset = json.asset;
@@ -401,6 +441,56 @@ function profile(bytes: Uint8Array, lim: GlbLimits, pose?: readonly Mat4[]): { p
     return { joints, ibm };
   });
 
+  // Per node: how far a point at distance r from it can be from the shrunk joint above it (a + g * r, as the file has
+  // it plus as the floor leaves it), and which joint that is.
+  let partOf: (top: number) => number | undefined = () => undefined;
+  const under: ({ top: number; a: number; g: number } | null)[] = nodes.map(() => null);
+  if (floor) shrunkChains(floor);
+  function shrunkChains(f: FloorQuery): void {
+    const joints = new Set(skinData.flatMap((s) => s.joints)), below = new Array<number>(nodes.length).fill(0);
+    for (const j of joints) for (let p = parent[j]; p !== null && p !== undefined; p = parent[p]) below[p]!++;
+    // The importer makes a bone of every joint and of every node between joints; what is above them all is no bone.
+    const bone = (n: number) => joints.has(n) || (below[n]! > 0 && below[n]! < joints.size);
+    const usedSkins = [...new Set(nodes.flatMap((n) => ((n as J).skin !== undefined && (n as J).mesh !== undefined ? [(n as J).skin as number] : [])))];
+    const rigJoints = usedSkins.length ? skinData[usedSkins.reduce((a, b) => (skinData[b]!.joints.length > skinData[a]!.joints.length ? b : a))]!.joints : [];
+    const rigIndex = new Map(rigJoints.map((n, k) => [n, k]));
+    type Chain = { g: number; gf: number; a: number; af: number; top: number | null; joint: number | null };
+    const work = roots.map((n) => ({ n, up: { g: 1, gf: 1, a: 0, af: 0, top: null, joint: null } as Chain, upJointG: 1 }));
+    while (work.length) {
+      const { n, up, upJointG } = work.pop()!;
+      const m = local[n]!, s = mdecompose(m).s;
+      const tiny = bone(n) && s.every((x) => x > 0) && s.some((x) => x < f.min);
+      if (tiny) f.out.nodes.push(n);
+      // The most a node's own scale can stretch (all of its matrix when it was given as one, which may shear).
+      const own = (nodes[n] as J).matrix !== undefined ? Math.hypot(...[0, 1, 2, 4, 5, 6, 8, 9, 10].map((i) => m[i]!)) : Math.max(...s.map(Math.abs));
+      const k = rigIndex.get(n), offset = Math.hypot(m[12]!, m[13]!, m[14]!) + (k !== undefined ? ((f.travel[k] ?? 0) * upJointG) / (up.g || 1) : 0);
+      const c: Chain = { g: up.g * own, gf: up.gf * (tiny ? Math.max(own, f.min) : own), a: 0, af: 0, top: up.top, joint: k ?? up.joint };
+      if (up.top !== null) { c.a = up.a + up.g * offset; c.af = up.af + up.gf * offset; }
+      else if (tiny) c.top = n;
+      if (c.top !== null) under[n] = { top: c.top, a: c.a + c.af, g: c.g + c.gf };
+      for (const ch of arr((nodes[n] as J).children, "children")) work.push({ n: ch as number, up: c, upJointG: k !== undefined ? c.g : upJointG });
+    }
+    partOf = (top) => rigIndex.get(top);
+  }
+  /** One corner of a kept triangle, whether or not the triangle draws: once enlarged it might. */
+  function reachOf(ni: number, v: Vec3, skin: (typeof skinData)[number] | null, Js: readonly Float64Array[], Ws: readonly Float64Array[], k: number): void {
+    const f = floor!;
+    let d = 0, sum = 0, inside = 0, top: number | null = null;
+    const at = (n: number, r: number, w: number) => {
+      sum += w;
+      const u = under[n];
+      if (u) { d += w * (u.a + u.g * r); inside += w; top = u.top; }
+    };
+    if (skin) for (let s = 0; s < Js.length; s++) for (let c = 0; c < 4; c++) {
+      const w = Ws[s]![k * 4 + c]!, j = Js[s]![k * 4 + c]!;
+      if (w > 0) at(skin.joints[j]!, len(mpoint(skin.ibm[j]!, v)), w);
+    }
+    if (!(sum > 1e-6)) { d = 0; sum = 0; inside = 0; at(ni, len(v), 1); }
+    f.out.reach = Math.max(f.out.reach, d / sum);
+    const part = top !== null && inside > 0.999 * sum ? partOf(top) : undefined;
+    if (part !== undefined && !f.out.parts.includes(part)) f.out.parts.push(part);
+  }
+
   // Meshes: geometry in the rest pose, triangles, joint weights.
   // Primitives of one mesh often share one vertex buffer (a mesh split by material), so a buffer is charged once per
   // node that draws it, and each vertex is measured once and only if a primitive uses it. Every primitive is still
@@ -408,7 +498,7 @@ function profile(bytes: Uint8Array, lim: GlbLimits, pose?: readonly Mat4[]): { p
   let triangles = 0, vertices = 0, indexWork = 0;
   const pts: Vec3[] = [];
   /** Joint and weight sets (JOINTS_n / WEIGHTS_n, four influences each), all of which skin the vertex. */
-  type VertexSet = { pos: Float64Array; J: Float64Array[]; W: Float64Array[]; seen: Uint8Array };
+  type VertexSet = { pos: Float64Array; J: Float64Array[]; W: Float64Array[]; at: (Vec3 | undefined)[]; seen: Uint8Array };
   const weighted = new Map<number, boolean[]>();
   nodes.forEach((nd, ni) => {
     const n = nd as J;
@@ -448,7 +538,7 @@ function profile(bytes: Uint8Array, lim: GlbLimits, pose?: readonly Mat4[]): { p
       if (!set) {
         vertices += acc.count;
         if (vertices > lim.maxVertices) refuse(`the GLB has more than ${lim.maxVertices} vertices`);
-        set = { pos: read(pa as number), J: [], W: [], seen: new Uint8Array(acc.count) };
+        set = { pos: read(pa as number), J: [], W: [], at: new Array<Vec3 | undefined>(acc.count), seen: new Uint8Array(acc.count) };
         if (skin && weightedPrim) {
           const flags = weighted.get(n.skin as number) ?? skin.joints.map(() => false);
           for (const [ja, wa] of pairs) {
@@ -467,23 +557,29 @@ function profile(bytes: Uint8Array, lim: GlbLimits, pose?: readonly Mat4[]): { p
       // Bounded before the indices are read: repeated or collapsed triangles cost work even though they draw nothing.
       indexWork += indexCount;
       if (indexWork > lim.maxTriangles * 3) refuse(`the GLB draws more than ${lim.maxTriangles * 3} points, more than ${lim.maxTriangles} triangles allow`);
-      const { pos, J: Js, W: Ws, seen } = set;
+      const { pos, J: Js, W: Ws, at, seen } = set;
       const ix = ia === null ? null : read(ia);
       if (ix) for (let i = 0; i < indexCount; i++) if (ix[i]! >= acc.count) refuse("a mesh index points past its vertices");
-      triangles += keptTriangles(mode, indexCount, ix, (k) => {
-        if (seen[k]) return;
-        seen[k] = 1;
+      /** Where a vertex is drawn, worked out once. */
+      const place = (k: number): Vec3 => {
+        const done = at[k];
+        if (done) return done;
         const v: Vec3 = [pos[k * 3]!, pos[k * 3 + 1]!, pos[k * 3 + 2]!];
-        if (jointMats && Js.length) {
-          let x = 0, y = 0, z = 0, wsum = 0;
-          for (let s = 0; s < Js.length; s++) for (let c = 0; c < 4; c++) {
-            const w = Ws[s]![k * 4 + c]!;
-            if (w <= 0) continue;
-            const p = mpoint(jointMats[Js[s]![k * 4 + c]!]!, v);
-            x += p[0] * w; y += p[1] * w; z += p[2] * w; wsum += w;
-          }
-          pts.push(wsum > 1e-6 ? [x / wsum, y / wsum, z / wsum] : mpoint(world[ni]!, v));
-        } else pts.push(mpoint(world[ni]!, v));
+        if (floor) reachOf(ni, v, jointMats ? skin : null, Js, Ws, k);
+        let x = 0, y = 0, z = 0, wsum = 0;
+        if (jointMats) for (let s = 0; s < Js.length; s++) for (let c = 0; c < 4; c++) {
+          const w = Ws[s]![k * 4 + c]!;
+          if (w <= 0) continue;
+          const p = mpoint(jointMats[Js[s]![k * 4 + c]!]!, v);
+          x += p[0] * w; y += p[1] * w; z += p[2] * w; wsum += w;
+        }
+        return (at[k] = wsum > 1e-6 ? [x / wsum, y / wsum, z / wsum] : mpoint(world[ni]!, v));
+      };
+      triangles += keptTriangles(mode, indexCount, ix, (a, b, c) => {
+        // Only a triangle with an area is seen, so only its corners have a size.
+        if (seen[a] && seen[b] && seen[c]) return;
+        if (!hasArea(place(a), place(b), place(c))) return;
+        for (const k of [a, b, c]) if (!seen[k]) { seen[k] = 1; pts.push(at[k]!); }
       });
       if (triangles > lim.maxTriangles) refuse(`the GLB has more than ${lim.maxTriangles} triangles`);
     }

@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { checkMotion, checkProfile } from "../src/assets.ts";
 import { sha256 } from "../src/hash.ts";
 import { inspectGlb, rewriteForExport } from "../src/glb/index.ts";
-import { GlbBuilder, makeFigureGlb, makePropGlb, makeTopologyGlb, packGlb, png, TOPOLOGY, type ClipDef } from "./fixtures/glb-writer.ts";
+import { GlbBuilder, makeFigureGlb, makePropGlb, makeNoAreaGlb, makeTopologyGlb, NO_AREA, packGlb, png, TOPOLOGY, type ClipDef } from "./fixtures/glb-writer.ts";
 import { mfromTRS, minvert } from "../src/math.ts";
 
 type Json = Record<string, any>;
@@ -317,6 +317,27 @@ describe("triangles are counted as the importer keeps them (L)", () => {
       expect(r.profile.supportPoints).toEqual(square.profile.supportPoints);
       expect(r.profile.nativeHeight).toBe(square.profile.nativeHeight);
     }
+  });
+  for (const kind of Object.keys(NO_AREA)) it(`does not measure a face with no area (${kind}), and refuses a model with nothing else`, () => {
+    const plain = inspectGlb(makeTopologyGlb([{ mode: 4, idx: [0, 1, 2, 0, 2, 3] }]));
+    if (!plain.ok) throw new Error(plain.errors.join("; "));
+    for (const far of [99, -99, 3]) {
+      const r = inspectGlb(makeNoAreaGlb(kind, far));
+      if (!r.ok) throw new Error(r.errors.join("; "));
+      expect(r.profile.bounds).toEqual(plain.profile.bounds);
+      expect(r.profile.supportPoints).toEqual(plain.profile.supportPoints);
+      expect(r.profile.triangles).toBe(3); // still counted as the importer keeps it
+    }
+    expect(inspectGlb(makeNoAreaGlb(kind, 1, false))).toMatchObject({ ok: false, errors: [expect.stringMatching(/no visible geometry/)] });
+  });
+  it("does not let a part shrunk to nothing under the feet set the size, and measures a small real face", () => {
+    const o = { rest: "arms-down", naming: "mixamo", rollDeg: 0, color: [0.3, 0.6, 0.8] } as const;
+    const plain = inspectGlb(makeFigureGlb({ ...o, color: [...o.color] })), hid = inspectGlb(makeFigureGlb({ ...o, color: [...o.color], through: { part: "below", scale: 1e-7 } }));
+    if (!plain.ok || !hid.ok) throw new Error("refused");
+    expect(hid.profile.bounds).toEqual(plain.profile.bounds);
+    const speck = inspectGlb(makeFigureGlb({ ...o, color: [...o.color], through: { part: "below", scale: 0.01 } }));
+    if (!speck.ok) throw new Error("refused");
+    expect(speck.profile.nativeHeight).toBeGreaterThan(plain.profile.nativeHeight + 0.19);
   });
   it("refuses a model that draws no face at all", () => {
     for (const none of [[{ mode: 0, idx: [0, 1, 2] }], [{ mode: 1, idx: [0, 1] }], [{ mode: 4, idx: [3, 3, 3] }]])

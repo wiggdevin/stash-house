@@ -143,6 +143,14 @@ export type FigureOptions = {
   jointScales?: Record<string, number>;
   /** An extra leaf joint above the head scaled to 1e-4 with a box weighted to it at full size in the bind: a part the model hides. */
   tinyLeaf?: boolean;
+  /**
+   * A part drawn through an extra leaf joint on the chest whose node scale is `scale`:
+   * - "full": the inverse bind undoes the scale, so a box on the chest draws at full size, inside the figure's outline.
+   * - "child": the same through a further joint of scale 1 / `scale` at the parent's own place.
+   * - "rigid": an unskinned box on a child node of scale 1 / `scale` that is not a joint.
+   * - "below": hidden (drawn `scale` times its size), with its joint under the feet.
+   */
+  through?: { part: "full" | "child" | "rigid" | "below"; scale: number };
   /** Each box weighted half to its joint (set 0) and half to the joint's parent in a second set (JOINTS_1 / WEIGHTS_1). */
   spreadWeights?: boolean;
 };
@@ -152,7 +160,7 @@ const NAMES: Record<Naming, (key: string, i: number) => string> = {
   mixamo: (k) => {
     const side = k.startsWith("L.") ? "Left" : k.startsWith("R.") ? "Right" : "";
     const base = ({ hat: "HeadTop_End", hips: "Hips", spine: "Spine", chest: "Spine1", neck: "Neck", head: "Head", clav: "Shoulder", upper: "Arm", lower: "ForeArm", hand: "Hand", tip: "HandIndex1", thigh: "UpLeg", shin: "Leg", foot: "Foot", toe: "ToeBase" } as Record<string, string>)[k.split(".").pop()!]!;
-    return `mixamorig:${side}${base}`;
+    return base === undefined ? `Pin_${k}` : `mixamorig:${side}${base}`;
   },
   rigify: (k) => ({ hat: "head_top", hips: "spine", spine: "spine.001", chest: "spine.002", neck: "neck", head: "head", clav: "shoulder", upper: "upper_arm", lower: "forearm", hand: "hand", tip: "f_index.01", thigh: "thigh", shin: "shin", foot: "foot", toe: "toe" } as Record<string, string>)[k.split(".").pop()!]! + (k.startsWith("L.") ? ".L" : k.startsWith("R.") ? ".R" : ""),
   generic: (_k, i) => (i === 0 ? "Bone" : `Bone.${String(i).padStart(3, "0")}`),
@@ -187,11 +195,15 @@ export function figureJoints(rest: FigureOptions["rest"]): JDef[] {
 export function makeFigureGlb(opts: FigureOptions): Uint8Array {
   const defs = figureJoints(opts.rest);
   if (opts.tinyLeaf) defs.push({ key: "hat", parent: "head", pos: [0, 1.8, 0] });
-  const own = (d: JDef) => (d.key === "hat" ? 1e-4 : opts.jointScales?.[d.key] ?? 1);
+  const th = opts.through;
+  if (th) defs.push({ key: "pin", parent: "chest", pos: th.part === "below" ? [0, -0.2, 0] : [0, 1.4, 0] });
+  if (th?.part === "child") defs.push({ key: "pin2", parent: "pin", pos: [0, 1.4, 0] });
+  const own = (d: JDef) => (d.key === "hat" ? 1e-4 : d.key === "pin" ? th!.scale : d.key === "pin2" ? 1 / th!.scale : opts.jointScales?.[d.key] ?? 1);
   // Cumulative node scale of each joint; the bind leaves out the hidden leaf's own shrink.
   const cum: number[] = [];
   defs.forEach((d) => { const p = d.parent === null ? 1 : cum[defs.findIndex((x) => x.key === d.parent)]!; cum.push(p * own(d)); });
-  const bindScale = (i: number) => (defs[i]!.key === "hat" ? cum[i]! / own(defs[i]!) : cum[i]!);
+  const hides = (d: JDef) => d.key === "hat" || (d.key === "pin" && th!.part === "below");
+  const bindScale = (i: number) => (hides(defs[i]!) ? cum[i]! / own(defs[i]!) : cum[i]!);
   const byKey = new Map(defs.map((d, i) => [d.key, i]));
   // Global joint orientation: identity, or local +Y along the bone plus a roll about it (a different "bone roll").
   const childOf = (i: number) => defs.findIndex((d) => d.parent === defs[i]!.key && !d.key.endsWith("clav"));
@@ -222,6 +234,11 @@ export function makeFigureGlb(opts: FigureOptions): Uint8Array {
     const c = childOf(i);
     if (d.key.endsWith("foot")) { const x = d.pos[0]; boxes.push({ min: [x - 0.05, 0, -0.05], max: [x + 0.05, 0.1, 0.16], joint: i }); return; }
     if (d.key === "head") { boxes.push({ min: [-0.1, 1.58, -0.1], max: [0.1, 1.8, 0.1], joint: i }); return; }
+    if (d.key === "pin" || d.key === "pin2") {
+      if ((d.key === "pin2") !== (th!.part === "child") || th!.part === "rigid") return;
+      boxes.push({ min: [-0.04, d.pos[1], 0], max: [0.04, d.pos[1] + 0.06, 0.04], joint: i });
+      return;
+    }
     if (d.key === "hat") { boxes.push({ min: [-0.06, 1.8, -0.06], max: [0.06, 1.95, 0.06], joint: i }); return; }
     if (c < 0 || d.key.endsWith("toe") || d.key.endsWith("tip")) return;
     const a = d.pos, b = defs[c]!.pos, L = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
@@ -243,6 +260,11 @@ export function makeFigureGlb(opts: FigureOptions): Uint8Array {
   (g.json.skins as Json[]).push({ joints: nodeIdx, inverseBindMatrices: ibmAcc, skeleton: nodeIdx[0] });
   g.node({ name: "Armature", children: [nodeIdx[0]!], ...(opts.unitScale ? { scale: [opts.unitScale, opts.unitScale, opts.unitScale] } : {}) }, true);
   const body = g.node({ name: "Body", mesh, skin: 0 }, true);
+  if (th?.part === "rigid") {
+    const up = 1 / th.scale / (opts.unitScale ?? 1);
+    const part = g.node({ name: "Brooch", mesh: addBoxMesh(g, [{ min: [-0.04, 0, 0], max: [0.04, 0.06, 0.04] }], mat, false), scale: [up, up, up] });
+    ((g.json.nodes as Json[])[nodeIdx[byKey.get("pin")!]!]!).children = [part];
+  }
   for (const clip of opts.clips ?? []) {
     const samplers: Json[] = [], channels: Json[] = [];
     for (const ch of clip.channels) {
@@ -297,6 +319,23 @@ export const TOPOLOGY: Record<string, { mode: number; idx: number[] }[]> = {
   loose: [{ mode: 4, idx: [0, 1, 2, 0, 2, 3, 7, 7, 7] }], // 3 listed, 2 kept: vertex 7 is drawn by no kept face, so it has no size
   twoPrimitives: [{ mode: 4, idx: [0, 1, 2] }, { mode: 4, idx: [0, 1, 2, 0, 2, 3] }], // 3 kept: primitives do not share vertices once imported
 };
+
+/** A sheet one unit square, plus faces with no area whose corners are `far` away: they draw nothing. */
+export const NO_AREA: Record<string, (far: number) => { pos: number[]; idx: number[] | null }> = {
+  coincident: (y) => ({ pos: [0, y, 0, 0, y, 0, 0, y, 0], idx: [0, 1, 2] }),
+  collinear: (y) => ({ pos: [0, y, 0, 0.1, y, 0, 0.3, y, 0], idx: [0, 1, 2] }),
+  slanted: (y) => ({ pos: [0.1, y + 0.1, 0.1, 0.2, y + 0.2, 0.2, 0.4, y + 0.4, 0.4], idx: [0, 1, 2] }),
+  unindexed: (y) => ({ pos: [0, y, 0, 0, y, 0, 0, y, 0], idx: null }),
+};
+export function makeNoAreaGlb(kind: keyof typeof NO_AREA, far: number, sheet = true): Uint8Array {
+  const g = new GlbBuilder(), mat = g.material({ pbrMetallicRoughness: { baseColorFactor: [0.8, 0.8, 0.8, 1], metallicFactor: 0 } });
+  const prim = (pos: number[], ix: number[] | null): Json => ({ attributes: { POSITION: g.accessor(new Float32Array(pos), "VEC3") }, ...(ix ? { indices: g.accessor(new Uint16Array(ix), "SCALAR") } : {}), material: mat });
+  const none = NO_AREA[kind]!(far), primitives: Json[] = [];
+  if (sheet) primitives.push(prim([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0], [0, 1, 2, 0, 2, 3]));
+  primitives.push(prim(none.pos, none.idx));
+  g.node({ name: "Sheet", mesh: g.mesh({ primitives }) }, true);
+  return g.build();
+}
 export function makeTopologyGlb(prims: { mode: number; idx: number[] }[]): Uint8Array {
   const g = new GlbBuilder();
   const mat = g.material({ pbrMetallicRoughness: { baseColorFactor: [0.8, 0.8, 0.8, 1], metallicFactor: 0 } });

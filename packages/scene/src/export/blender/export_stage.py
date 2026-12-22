@@ -142,12 +142,6 @@ def pose_node_rest(arm, scales):
         pb.scale = (float(s[0]), float(s[1]), float(s[2])) if s else (1.0, 1.0, 1.0)
 
 
-# OpenUSD cannot split a transform whose scales multiply to under 1e-10, and one such joint makes the exporter drop the
-# whole skeleton's motion. A joint shrunk to hide its part is keyed at this scale instead: still far too small to see.
-# A part that would become visibly larger fails the readback.
-MIN_JOINT_SCALE = 5e-4
-
-
 def animate_skeleton(m, arm, full):
     """Key the evaluator's joint motion. `full` is each bone's armature-space matrix at the node rest pose with scale."""
     j = m["joints"]
@@ -167,6 +161,8 @@ def animate_skeleton(m, arm, full):
     if worst > j["tolerance"]:
         fail("%s: imported skeleton differs from the calibrated one by %.6g model units" % (m["key"], worst))
     order = bone_order(arm)
+    # Joints that hide a part by shrinking it, keyed no smaller than OpenUSD can read back (see MIN_JOINT_SCALE in plan.ts).
+    floor = j["minScale"]
     # Joint (or nearest joint ancestor) driving each bone; bones above every joint stay at rest.
     driver = {}
     for b in order:
@@ -197,7 +193,7 @@ def animate_skeleton(m, arm, full):
             pb = pbs[b.name]
             pb.location = loc
             pb.rotation_quaternion = rot
-            pb.scale = [max(x, MIN_JOINT_SCALE) for x in scl]
+            pb.scale = [max(x, floor[b.name]) for x in scl] if b.name in floor else scl
             pb.keyframe_insert("location", frame=f)
             pb.keyframe_insert("rotation_quaternion", frame=f)
             pb.keyframe_insert("scale", frame=f)

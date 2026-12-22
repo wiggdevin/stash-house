@@ -5,12 +5,12 @@ import { afterAll, describe, expect, it } from "vitest";
 import { exportStage, expectedReadback, READBACK_MAX_FRAMES, planExport, readbackQuery, verifyReadback, type Readback } from "../src/export/index.ts";
 import { inspectGlb } from "../src/glb/index.ts";
 import { qaxis, qmul } from "../src/math.ts";
-import { build } from "./fixtures/build.ts";
+import { build, MAKE_ID } from "./fixtures/build.ts";
 import { cleanScene } from "./fixtures/clean.ts";
 import { clipScene } from "./fixtures/clip.ts";
 import { fakeTools } from "./fixtures/fake-blender.ts";
-import { makeFigureGlb } from "./fixtures/glb-writer.ts";
-import { proofAssets } from "./fixtures/proof.ts";
+import { makeFigureGlb, type FigureOptions } from "./fixtures/glb-writer.ts";
+import { pose, proofAssets } from "./fixtures/proof.ts";
 
 const { cleanup, fakeBlender, fakeChecker } = fakeTools();
 afterAll(cleanup);
@@ -32,6 +32,40 @@ describe("refusals before Blender runs (17, trusted assets)", () => {
       expect(r, String(assetsTrusted)).toMatchObject({ status: "failed", reason: "untrusted", message: expect.stringMatching(/isolated worker/) });
       expect(existsSync(fake.rec), "Blender ran").toBe(false);
     }
+  });
+});
+
+describe("a joint shrunk to nothing (Blender cannot write its motion)", () => {
+  const walker = (o: Partial<FigureOptions>, walk = true) => {
+    const file = makeFigureGlb({ rest: "arms-down", naming: "mixamo", rollDeg: 0, color: [0.3, 0.7, 0.4], unitScale: 0.01, ...o }), r = inspectGlb(file);
+    if (!r.ok) throw new Error(r.errors.join("; "));
+    const input = build({
+      scene: {
+        version: 1, storyboardMakeId: MAKE_ID(5), card: { widthM: 0.127, heightM: 0.178 },
+        viewer: { distanceM: 0.45, elevationDeg: 35, azimuthDeg: 0, sweepDeg: 40, verticalFovDeg: 50, aspect: 0.6 },
+        members: { bo: { name: "Bo", role: "character", source: { kind: "model", asset: { itemId: "bo", digest: r.profile.digest } }, heightM: 0.06, initial: pose([0, 0, 0]), shown: true } },
+        beats: { a: { needs: [], holds: [], tracks: walk ? { bo: { moves: [{ from: 0, to: 1, kind: "walk" }], poses: [{ at: 1, ...pose([0, 0, 0.04]) }] } } : {} } },
+      },
+      shots: [{ id: "a", title: "Bo walks", caption: "Bo walks.", durationS: 1, transition: "cut" }],
+      assets: { [r.profile.digest]: r.profile },
+    });
+    return planExport(input, { [r.profile.digest]: file });
+  };
+  const floors = (p: ReturnType<typeof walker>) => { if (!p.ok) throw new Error(p.message); const m = p.plan.data.members[0]!; return m.kind === "model" ? m.joints!.minScale : null; };
+
+  it("keeps a hidden part's joint at a scale Blender can write", () => {
+    for (const o of [{ tinyLeaf: true }, { through: { part: "below", scale: 1e-7 } }, { through: { part: "below", scale: 1e-4 } }] as const) expect(Object.values(floors(walker(o))!)).toEqual([5e-4]);
+  });
+  it("leaves every other joint alone", () => {
+    expect(floors(walker({}))).toEqual({});
+    expect(floors(walker({ jointScales: { head: 5e-4 } }))).toEqual({});
+  });
+  it("refuses when a part drawn at full size hangs on it, however it is attached", () => {
+    for (const part of ["full", "child", "rigid"] as const) for (const scale of [2.5e-4, 1e-4, 4.9e-4])
+      expect(walker({ through: { part, scale } }), `${part} ${scale}`).toMatchObject({ ok: false, reason: "error", message: expect.stringMatching(/Bo .*visible part.*joint/) });
+  });
+  it("refuses it standing still too: the standing pose is not the model's rest pose", () => {
+    expect(walker({ through: { part: "full", scale: 1e-4 } }, false)).toMatchObject({ ok: false, message: expect.stringMatching(/visible part/) });
   });
 });
 

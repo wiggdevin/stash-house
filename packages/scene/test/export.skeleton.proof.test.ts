@@ -123,6 +123,19 @@ describe.skipIf(!tools.blender)("export proof: skeletons at their node rest, ski
     ok(await exportStage(input, bytes, { assetsTrusted: true, blenderPath, usdcheckerPath, timeoutMs: 240_000 }));
   }, 300_000);
 
+  it("keeps a walking figure's motion when a hidden part's joint is under its feet, outside the drawn shape", async () => {
+    const { input, bytes } = stage({
+      least: { model: figure({ through: { part: "below", scale: 1e-7 } }), walk: true },
+      small: { model: figure({ through: { part: "below", scale: 1e-4 } }), walk: true },
+    });
+    ok(await exportStage(input, bytes, { assetsTrusted: true, blenderPath, usdcheckerPath, timeoutMs: 240_000 }));
+  }, 300_000);
+
+  it("exports a part drawn at full size through a joint just large enough to keep", async () => {
+    const { input, bytes } = stage({ pin: { model: figure({ through: { part: "full", scale: 0.0005 } }), walk: true }, rigid: { model: figure({ through: { part: "rigid", scale: 0.0005 } }), walk: true } });
+    ok(await exportStage(input, bytes, { assetsTrusted: true, blenderPath, usdcheckerPath, timeoutMs: 240_000 }));
+  }, 300_000);
+
   it("compares the turn of a full-size part whose joint is scaled to 0.0005, not taking it for a hidden one", async () => {
     // The inverse bind undoes the joint's scale, so the head draws at full size.
     const turned = (d: number): ClipDef[] => FIGURE_CLIPS.map((c) => (c.name !== "sway" ? c : { ...c, channels: c.channels.map((ch) => (ch.joint !== "head" ? ch : { ...ch, values: [[0, 0, 0, 1], headQ(d), [0, 0, 0, 1]].flatMap((q) => [...q]) })) }));

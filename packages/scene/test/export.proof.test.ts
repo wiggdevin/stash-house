@@ -9,7 +9,7 @@ import { dist } from "../src/math.ts";
 import type { Vec3 } from "../src/types.ts";
 import { build } from "./fixtures/build.ts";
 import { pose, proofAssets, proofScene } from "./fixtures/proof.ts";
-import { makeTopologyGlb, TOPOLOGY } from "./fixtures/glb-writer.ts";
+import { makeNoAreaGlb, makeTopologyGlb, TOPOLOGY } from "./fixtures/glb-writer.ts";
 import { inspectGlb } from "../src/glb/index.ts";
 
 const KNOWN_BLENDER = ["/Applications/Blender.app/Contents/MacOS/Blender"];
@@ -150,5 +150,20 @@ describe.skipIf(!tools.blender)("export proof: topology the importer cleans up (
     if (r.status === "needs-blender" || r.status === "failed") throw new Error(`${r.status}: ${r.message}`);
     expect(r.members.find((m) => m.id === "cake")!.triangles).toBe(2);
     expect(r.members.find((m) => m.id === "key")!.triangles).toBe(4);
+  }, 300_000);
+
+  it("exports a model whose far faces have no area at the size of what it draws, not of those faces", async () => {
+    const load = (kind: string) => {
+      const bytes = makeNoAreaGlb(kind, 99), r = inspectGlb(bytes);
+      if (!r.ok) throw new Error(r.errors.join("; "));
+      expect(r.profile.nativeHeight).toBeCloseTo(1, 6);
+      return { bytes, profile: r.profile };
+    };
+    for (const [a, b] of [["coincident", "slanted"], ["collinear", "unindexed"]] as const) {
+      const assets = { ...proofAssets(), cake: load(a), key: load(b) };
+      const { input } = proofScene(assets);
+      const r = await exportStage(input, Object.fromEntries(Object.values(assets).map((x) => [x.profile.digest, x.bytes])), { assetsTrusted: true, blenderPath, usdcheckerPath, timeoutMs: 240_000 });
+      if (r.status === "needs-blender" || r.status === "failed") throw new Error(`${a}, ${b}: ${r.status}: ${r.message}`);
+    }
   }, 300_000);
 });
