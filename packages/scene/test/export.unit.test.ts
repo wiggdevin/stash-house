@@ -110,3 +110,29 @@ describe("card files", () => {
     expect(() => continuityJson(moved, clean)).toThrow(/belongs to another version/);
   });
 });
+
+describe("beats cover the whole exported show (15)", () => {
+  const c = cleanScene();
+  const shots = [{ ...c.shots[0]!, durationS: 2.05 }, { ...c.shots[1]!, durationS: 4.05 }];
+  const input = build({ scene: c.scene, shots, assets: c.profiles });
+
+  it("extends the last beat to the whole-frame duration, so the seconds add up to the card", () => {
+    const card = cardJson(input, { id: "c", title: "T", triggerImage: "front.jpg" });
+    expect(card.duration).toBe(6.125);
+    const beats = beatsJson(input, card);
+    expect(beats.map((b) => b.seconds)).toEqual([2.05, 4.075]);
+    expect(beats.reduce((s, b) => s + b.seconds, 0)).toBeCloseTo(card.duration, 9);
+  });
+
+  it("puts a sound that starts after the storyboard ends, but inside the show, in the last beat", () => {
+    const card = cardJson(input, { id: "c", title: "T", triggerImage: "front.jpg", audio: [{ file: "late.m4a", loop: false, start: 6.11 }] });
+    expect(beatsJson(input, card).at(-1)!.layers).toContain("late.m4a");
+  });
+
+  it("refuses a sound outside the show", () => {
+    for (const start of [6.125, 6.2, -0.5, Number.NaN]) {
+      expect(() => cardJson(input, { id: "c", title: "T", triggerImage: "front.jpg", audio: [{ file: "x.m4a", loop: false, start }] }), String(start)).toThrow(/outside/);
+    }
+    expect(() => cardJson(input, { id: "c", title: "T", triggerImage: "front.jpg", audio: [{ file: "x.m4a", loop: false, start: 1, end: 1 }] })).toThrow(/not after/);
+  });
+});
