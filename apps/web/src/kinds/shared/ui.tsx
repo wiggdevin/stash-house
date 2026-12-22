@@ -1,10 +1,10 @@
 "use client";
 import { ScopedAnchor, ScopedImg, ScopedVideo } from "@/lib/auth/scoped-tags";
-import { PreviewImg, useMediaVersion } from "@/lib/preview-img";
+import { PreviewImg } from "@/lib/preview-img";
 import { useEffect, useId, useState, useSyncExternalStore, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { CANVAS_SPEC, mediaPreviewUrl, mediaUrl, type Asset, type CanvasItemNode, type Chapter, type ItemKind, type ItemSummary, type MediaRef, type SizedMedia, type Swatch, type Typeface } from "@stash/schema";
+import { CANVAS_SPEC, mediaUrl, type Asset, type CanvasItemNode, type Chapter, type ItemKind, type ItemSummary, type MediaRef, type SizedMedia, type Swatch, type Typeface } from "@stash/schema";
 import type { SheetProps } from "@/contracts";
 import { cn } from "@/lib/cn";
 import { PartsList, partNamer } from "./assets";
@@ -258,14 +258,16 @@ export function PosterTile({ summary, inView, chip, playable = "video", children
   const cover = summary.cover;
   const coverSrc = cover ? displayUrl(cover.media) : null;
   const [failedCover, setFailedCover] = useState<string | null>(null);
-  const loaded = usePageLoaded(), mediaVersion = useMediaVersion();
+  const loaded = usePageLoaded();
   const play = loaded && inView && playable !== "none" && summary.playable ? displayUrl(summary.playable) : null;
+  // The cover underneath stays visible until the video has a frame: no second poster download, no empty flash.
+  const [framed, setFramed] = useState<string | null>(null);
   return (
     <div className="relative h-full w-full overflow-hidden" style={{ aspectRatio: ratioOf(cover?.width, cover?.height) }}>
       {coverSrc && coverSrc !== failedCover ? (
         <PreviewImg data-testid="card-poster" src={coverSrc} still={playable === "image" && !!summary.playable} intrinsicWidth={cover?.width} sizes="(max-width: 640px) 50vw, 320px" onFail={() => setFailedCover(coverSrc)} alt={summary.title} loading="lazy" decoding="async" className="absolute inset-0 block h-full w-full animate-image-entrance object-cover" />
       ) : <div className="absolute inset-0 grid place-items-center bg-gray-900 p-4 text-center text-sm text-muted-foreground [overflow-wrap:anywhere]">{summary.title}</div>}
-      {play && playable === "video" && <ScopedVideo data-testid="card-player" src={play} poster={coverSrc === failedCover || !coverSrc ? undefined : mediaPreviewUrl(coverSrc, 640, mediaVersion)} autoPlay muted loop playsInline preload="metadata" aria-label={`${summary.title} preview`} className="absolute inset-0 h-full w-full object-cover" />}
+      {play && playable === "video" && <ScopedVideo data-testid="card-player" data-framed={framed === play || undefined} src={play} onLoadedData={() => setFramed(play)} onPlaying={() => setFramed(play)} autoPlay muted loop playsInline preload="metadata" aria-label={`${summary.title} preview`} className={cn("absolute inset-0 h-full w-full object-cover", framed !== play && "opacity-0")} />}
       {play && playable === "image" && <ScopedImg key={play} data-testid="card-player" src={play} onError={(e) => { e.currentTarget.hidden = true; }} alt="" aria-hidden className="absolute inset-0 h-full w-full object-cover" />}
       {children}
       {chip && <TileChip label={chip} raised={Boolean(children)} />}

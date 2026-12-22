@@ -8,18 +8,18 @@ import { useScopedPath } from "@/lib/auth/scoped-tags";
  * by `sizes`; the original stays the `data-original` and the drag-out payload. When a preview fails, the image falls
  * back to the original once; when that fails too, `onFail` runs (the caller shows its placeholder).
  *
- * Only for small covers. The item's main picture, zoom, crop, download, canvas nodes, export, agents, MCP, extension,
- * search by image and copy keep originals and do not use this.
+ * Only for small covers. The item's main picture, zoom, crop, download, export, agents, MCP, extension, search by image
+ * and copy keep originals and do not use this; canvas nodes render the same cards inside KeepOriginals.
  */
 
 /** CSS width the surrounding tile has, when the layout knows it (the masonry grid does). */
 export const PreviewWidthContext = createContext<number | null>(null);
 
-/** The library's media version token (server: media-version.ts), so library preview URLs can be cached for long. */
-export const MediaVersionContext = createContext<string | null>(null);
-export const MediaVersionProvider = ({ value, children }: { value: string | null; children: ReactNode }) =>
-  <MediaVersionContext.Provider value={value}>{children}</MediaVersionContext.Provider>;
-export const useMediaVersion = () => useContext(MediaVersionContext);
+/** Inside this, every PreviewImg shows its original: canvas nodes can be zoomed far past any preview width. */
+const OriginalsContext = createContext(false);
+export const KeepOriginals = ({ children }: { children: ReactNode }) => <OriginalsContext.Provider value>{children}</OriginalsContext.Provider>;
+/** True inside KeepOriginals (callers with their own preview URLs check it too). */
+export const useKeepOriginals = () => useContext(OriginalsContext);
 
 type Props = Omit<ComponentPropsWithRef<"img">, "src" | "srcSet" | "sizes" | "onError"> & {
   /** The original's URL. A remote URL, a GIF, an SVG, a video or a non-media URL is shown as it is. */
@@ -46,21 +46,28 @@ const imageMime = (path: string): string | null => IMAGE_MIME[/\.([a-z0-9]+)$/i.
 
 const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
-/** The drag-out payload names the original, never the preview the tile shows. */
+/**
+ * The drag-out payload names the original, never the preview the tile shows. The browser has already filled
+ * `text/uri-list` (and, for an image outside a link, `text/plain`) with the image's current source, often a preview;
+ * both are replaced, as the item page's own drag handler does. In-app payloads (`application/x-stash-item`, set by the
+ * tile's link) are left alone.
+ */
 export function dragOriginal(event: DragEvent<HTMLImageElement>, original: string): void {
   const dt = event.dataTransfer;
   if (!dt) return;
   const abs = new URL(original, window.location.origin).href, mime = imageMime(new URL(abs).pathname);
   if (mime) dt.setData("DownloadURL", `${mime}:${fileName(abs)}:${abs}`);
+  dt.setData("text/uri-list", abs);
   const link = event.currentTarget.closest("a")?.href;
+  if (!link) dt.setData("text/plain", abs);
   const img = `<img src="${escapeHtml(abs)}" alt="${escapeHtml(event.currentTarget.alt)}">`;
   dt.setData("text/html", link ? `<a href="${escapeHtml(link)}">${img}</a>` : img);
 }
 
 export function PreviewImg({ src, intrinsicWidth, sizes, fallbackWidth, onFail, still, onDragStart, ref, ...rest }: Props) {
-  const scoped = useScopedPath(), tileWidth = useContext(PreviewWidthContext), version = useContext(MediaVersionContext);
+  const scoped = useScopedPath(), tileWidth = useContext(PreviewWidthContext), keep = useContext(OriginalsContext);
   const [originalFor, setOriginalFor] = useState<string | null>(null);
-  const set = originalFor === src ? null : mediaPreviewSet(src, intrinsicWidth, fallbackWidth, version, still);
+  const set = keep || originalFor === src ? null : mediaPreviewSet(src, intrinsicWidth, fallbackWidth, still);
   const original = scoped(src);
   const fail = () => { if (set) setOriginalFor(src); else onFail?.(); };
   return (
