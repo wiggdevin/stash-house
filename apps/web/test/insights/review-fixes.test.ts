@@ -11,6 +11,9 @@ const { findBoard, findSummary, listItems, similarItems, userBoards } = await im
 const boardOne = await import("@/app/api/boards/[id]/route");
 const itemsRoute = await import("@/app/api/items/route");
 const itemOne = await import("@/app/api/items/[id]/route");
+const { setOllamaTransport } = await import("@/insights-server/ollama");
+const { clearQueryVectors } = await import("@/library/server/insight-search");
+const { fakeOllama } = await import("./fake-ollama");
 const { AGENT_CHANGE_ROWS_MAX, CreateItemInputSchema } = await import("@stash/schema");
 const { CREATE_INPUTS } = await import("@stash/schema/fixtures");
 
@@ -108,5 +111,34 @@ describe("13: an owner edit and its field marks commit together", () => {
     expect(store.getItem(own.id)?.tags).toEqual(["keep"]);
     const ok = await call(itemOne.PATCH, `items/${own.id}`, "PATCH", { tags: [] }, { id: own.id });
     expect([ok.status, store.getItem(own.id)?.tags]).toEqual([200, []]);
+  });
+});
+
+describe("10: a semantic rule's vector is queued off the listing and retried with backoff", () => {
+  it("a listing starts no request itself; after the model was down it recovers on the next attempt", async () => {
+    let down = true;
+    const fake = fakeOllama({ down: () => down });
+    setOllamaTransport(fake.transport);
+    clearQueryVectors();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const smart = data.createSmartBoard(store, { title: "Dusk" }, JSON.stringify({ semantic: "evening sky" }));
+      const list = () => listItems({ board: smart.id, limit: 50 }, store);
+      list();
+      expect(fake.calls.length).toBe(0); // nothing started inside the synchronous listing
+      await vi.advanceTimersByTimeAsync(10);
+      const failed = fake.calls.length;
+      expect(failed).toBe(1);
+      expect(data.readSmartBoard(store, smart.id)?.vector).toBeNull();
+      list(); list(); // reads while it waits do not start more requests
+      await vi.advanceTimersByTimeAsync(10);
+      expect(fake.calls.length).toBe(failed);
+      down = false;
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(data.readSmartBoard(store, smart.id)?.vector).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+      setOllamaTransport(null);
+    }
   });
 });

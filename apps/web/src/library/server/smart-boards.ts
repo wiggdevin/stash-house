@@ -33,7 +33,7 @@ export function smartState(rec: SmartBoardRecord, store: Store): SmartState {
   };
 }
 
-const memo = new WeakMap<Store, Map<string, { stamp: string; rows: ItemSummary[] }>>();
+const memo = new WeakMap<Store, Map<string, { stamp: string; rows: ItemSummary[]; pending: boolean }>>();
 const stampOf = (store: Store, view: InsightView) => `${smartInputsStamp(store)}|${view.ownStamp}|${view.libraryStamp}|${getLibrary().generated}|${embedModel()}`;
 
 /** A smart board's contents, or null when `boardId` is not a smart board. */
@@ -41,10 +41,10 @@ export function smartContents(store: Store, boardId: string, deps: SmartDeps): I
   const rec = readSmartBoard(store, boardId);
   if (!rec) return null;
   const stamp = stampOf(store, deps.view), boards = memo.get(store) ?? (memo.set(store, new Map()), memo.get(store)!), hit = boards.get(boardId);
-  if (hit?.stamp === stamp) return hit.rows;
-  const rows = evaluate(store, rec, deps);
-  boards.set(boardId, { stamp, rows });
-  if (smartState(rec, store).semantic === "pending") void refreshSmartVector(store, boardId).catch(() => undefined);
+  if (hit?.stamp === stamp) { if (hit.pending) wantSmartVector(store, boardId, rec.ruleJson); return hit.rows; }
+  const rows = evaluate(store, rec, deps), pending = smartState(rec, store).semantic === "pending";
+  boards.set(boardId, { stamp, rows, pending });
+  if (pending) wantSmartVector(store, boardId, rec.ruleJson);
   return rows;
 }
 
@@ -108,6 +108,49 @@ export function refreshSmartVector(store: Store, boardId: string): Promise<boole
   inflight.set(key, job);
   return job;
 }
+
+/**
+ * Semantic rules still waiting for their vector, embedded off the read path: a listing only notes the board here (no
+ * request starts inside it), and a timer works the queue one board at a time. A failure (the model down) waits
+ * SMART_RETRY_BASE_MS, doubling to SMART_RETRY_MAX_MS, then tries again; an edited rule starts over at once.
+ */
+export const SMART_RETRY_BASE_MS = 5_000, SMART_RETRY_MAX_MS = 10 * 60_000;
+interface Wanted { store: Store; boardId: string; ruleJson: string; attempts: number; at: number }
+const wanted = new Map<string, Wanted>();
+let drainTimer: ReturnType<typeof setTimeout> | null = null, draining = false;
+export function wantSmartVector(store: Store, boardId: string, ruleJson: string): void {
+  const key = `${store.scope.workspaceId}\n${boardId}`, had = wanted.get(key);
+  if (had && had.ruleJson === ruleJson && had.store === store) return;
+  wanted.set(key, { store, boardId, ruleJson, attempts: 0, at: Date.now() });
+  scheduleDrain();
+}
+function scheduleDrain(): void {
+  if (draining || !wanted.size) return;
+  if (drainTimer) clearTimeout(drainTimer);
+  const next = Math.min(...[...wanted.values()].map((w) => w.at));
+  drainTimer = setTimeout(() => { drainTimer = null; void drain(); }, Math.max(0, next - Date.now()));
+  drainTimer.unref?.();
+}
+async function drain(): Promise<void> {
+  draining = true;
+  try {
+    for (const [key, w] of [...wanted]) {
+      if (w.at > Date.now()) continue;
+      try {
+        await refreshSmartVector(w.store, w.boardId);
+        if (wanted.get(key) === w) wanted.delete(key); // done, or nothing left to do (deleted board, rule without text)
+      } catch {
+        w.attempts++;
+        w.at = Date.now() + Math.min(SMART_RETRY_MAX_MS, SMART_RETRY_BASE_MS * 2 ** Math.min(10, w.attempts - 1));
+      }
+    }
+  } finally {
+    draining = false;
+    scheduleDrain();
+  }
+}
+/** For tests: the boards waiting for a vector, with their attempts. */
+export const smartVectorQueue = () => [...wanted.values()].map((w) => ({ boardId: w.boardId, attempts: w.attempts, at: w.at }));
 
 /** Every smart board's contents by board id (for board facets, boardIds filters and "on boards"). */
 export function allSmartContents(store: Store, deps: SmartDeps): Map<string, ItemSummary[]> {
