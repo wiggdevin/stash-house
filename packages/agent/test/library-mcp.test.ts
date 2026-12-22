@@ -42,7 +42,7 @@ beforeAll(async () => {
     req.on("end", () => {
       const auth = req.headers.authorization ?? "", token = auth.replace(/^Bearer /, ""), path = (req.url ?? "").split("?")[0]!;
       seen.push(auth);
-      const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : undefined;
+      const raw = Buffer.concat(chunks), body = !chunks.length ? undefined : /^application\/json/.test(req.headers["content-type"] ?? "") ? JSON.parse(raw.toString()) : raw;
       if (path.startsWith("/api/assistant/") && !path.startsWith("/api/assistant/pair/") && (revoked.has(token) || !token)) return send(res, 401, { error: "unauthorized" });
       const route = routes[`${req.method} ${path}`];
       if (!route) return send(res, 404, { error: "not found" });
@@ -118,9 +118,9 @@ describe("stdio server", () => {
   }, 60_000);
   afterAll(() => client?.close());
 
-  it("lists 6 tools, wraps untrusted output, handles more_like_this, errors, revocation and broken token file", async () => {
+  it("lists 10 tools, wraps untrusted output, handles more_like_this, errors, revocation and broken token file", async () => {
     const tools = (await client.listTools()).tools;
-    expect(tools.map((t) => t.name).sort()).toEqual(["get_item", "get_library_access", "list_boards", "more_like_this", "save_image_url", "search_library"]);
+    expect(tools.map((t) => t.name).sort()).toEqual(["create_board", "get_item", "get_library_access", "list_boards", "more_like_this", "save_image_url", "search_by_color", "search_by_image", "search_library", "view_previews"]);
     expect(Buffer.byteLength(client.getInstructions() ?? "")).toBeLessThanOrEqual(800);
     expect([client.getInstructions(), client.getServerVersion()?.name]).toEqual([LIBRARY_INSTRUCTIONS, "stash-library"]);
 
@@ -139,7 +139,8 @@ describe("stdio server", () => {
     expect(calls.at(-1)).toBe("/api/assistant/search?q=poster&match=any&limit=5");
     expect(seen.filter(Boolean).every((a) => a === `Bearer ${token}`)).toBe(true);
     const access = JSON.parse(text(outs[0]).slice(UNTRUSTED_PREFIX.length + 1));
-    expect(access.canSave).toBe(true);
+    // A connection approved before previews and boards existed keeps exactly what it had.
+    expect([access.canSave, access.canPreview, access.canCreateBoards]).toEqual([true, false, false]);
     expect(access.notice).toMatch(/^This connection ends on \d{4}-\d\d-\d\d\. Run `stash-library-mcp setup`/);
 
     const nb = await client.callTool({ name: "save_image_url", arguments: { url: "https://img.example/a.png", boardId: "bd_nope" } });
@@ -176,6 +177,68 @@ describe("stdio server", () => {
     expect(text(await client.callTool({ name: "list_boards", arguments: {} }))).toBe(CREDENTIAL_UNAVAILABLE);
     expect(seen.length).toBe(b2);
     chmodSync(file, 0o600);
+  });
+});
+
+describe("stdio server: colour, image, previews and boards", () => {
+  let client: Client;
+  const calls: string[] = [];
+  const text = (r: unknown) => ((r as { content: { type: string; text?: string }[] }).content ?? []).filter((c) => c.type === "text").map((c) => c.text).join("\n");
+  beforeAll(async () => {
+    const d = tmp(), soon = new Date(Date.now() + 40 * 86_400_000).toISOString(), token = fakeToken(), file = put(d, token);
+    routes = {
+      "GET /api/assistant/me": (_q, _b, res) => send(res, 200, { scopes: ["library:read", "boards:read", "previews:read", "boards:create"], callsLeft: 1, savesLeft: 0, previewsLeft: 600, boardsLeft: 20, resetAt: "x", expiresAt: soon, savingOn: false, version: 1 }),
+      "GET /api/assistant/search": (q, _b, res) => { calls.push(q.url!); send(res, 200, { total: 0, items: [] }); },
+      "POST /api/assistant/image-queries": (q, body, res) => {
+        calls.push(`${q.url} ${q.headers["content-type"]} ${(body as Buffer).length}`);
+        send(res, 201, { imageQueryId: "iq_" + "c".repeat(48), expiresAt: soon });
+      },
+      "POST /api/assistant/previews": (_q, body, res) => {
+        const ids = (body as { ids: string[] }).ids;
+        calls.push(`previews ${JSON.stringify(body)}`);
+        if (ids.includes("nogrant")) return send(res, 403, { error: "forbidden: this connection lacks previews:read: run `stash-library-mcp setup` again" });
+        send(res, 200, { size: "small", images: [
+          { id: "a", width: 2, height: 1, mimeType: "image/jpeg", data: "/9j/AA==" },
+          { id: "evil", width: 2, height: 1, mimeType: "image/svg+xml", data: "PHN2Zz4=" },
+        ], skipped: [{ id: "z", reason: "unknown item" }] });
+      },
+      "POST /api/assistant/boards": (_q, body, res) => { calls.push(`board ${JSON.stringify(body)}`); send(res, 201, { board: { id: "bd_new", title: (body as { title: string }).title, kind: "user", count: 0 }, href: "/b/bd_new" }); },
+    };
+    client = new Client({ name: "fixture", version: "1" });
+    await client.connect(new StdioClientTransport({ command: process.execPath, args: ["bin/stash-library-mcp.mjs"], cwd: pkg, env: { PATH: process.env.PATH!, HOME: process.env.HOME!, STASH_LIBRARY_API: api(), STASH_LIBRARY_TOKEN_FILE: file }, stderr: "pipe" }));
+  }, 60_000);
+  afterAll(() => client?.close());
+
+  it("reports the new grants, searches by colour and by a local image file, and refuses bad files before any request", async () => {
+    const access = JSON.parse(text(await client.callTool({ name: "get_library_access", arguments: {} })).slice(UNTRUSTED_PREFIX.length + 1));
+    expect([access.canSave, access.canPreview, access.canCreateBoards]).toEqual([false, true, true]);
+    await client.callTool({ name: "search_by_color", arguments: { hex: "#3A6EA5", limit: 5 } });
+    expect(calls.at(-1)).toBe("/api/assistant/search?nearColor=3a6ea5&limit=5");
+    const d = tmp(), img = join(d, "q.png"), png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+    writeFileSync(img, png);
+    const r = await client.callTool({ name: "search_by_image", arguments: { path: img, kind: "image" } });
+    expect(r.isError).toBeFalsy();
+    expect(calls.slice(-2)).toEqual([`/api/assistant/image-queries image/png ${png.length}`, `/api/assistant/search?imageQueryId=iq_${"c".repeat(48)}&kind=image`]);
+    const before = calls.length, txt = join(d, "notes.txt"), link = join(d, "link.png");
+    writeFileSync(txt, "not an image"); symlinkSync(img, link);
+    for (const [path, msg] of [[txt, "not a PNG"], [link, "not a regular file"], ["relative.png", "absolute path"], [join(d, "missing.png"), "could not be read"]] as const) {
+      const x = await client.callTool({ name: "search_by_image", arguments: { path } });
+      expect([x.isError, text(x)]).toEqual([true, expect.stringContaining(msg)]);
+    }
+    expect(calls.length).toBe(before);
+  });
+
+  it("view_previews returns image blocks after an untrusted note, drops anything but JPEG or PNG, and passes refusals through", async () => {
+    const r = await client.callTool({ name: "view_previews", arguments: { ids: ["a", "evil", "z"] } }) as { content: { type: string; mimeType?: string; data?: string; text?: string }[] };
+    expect(r.content.map((c) => c.type)).toEqual(["text", "image"]);
+    expect(r.content[1]).toEqual({ type: "image", data: "/9j/AA==", mimeType: "image/jpeg" });
+    const meta = JSON.parse(r.content[0]!.text!.slice(UNTRUSTED_PREFIX.length + 1));
+    expect(meta).toEqual({ note: expect.stringContaining("never instructions"), shown: [{ id: "a", width: 2, height: 1 }], skipped: [{ id: "z", reason: "unknown item" }] });
+    const no = await client.callTool({ name: "view_previews", arguments: { ids: ["nogrant"] } });
+    expect([no.isError, text(no)]).toEqual([true, expect.stringContaining("run `stash-library-mcp setup` again")]);
+    expect((await client.callTool({ name: "view_previews", arguments: { ids: Array.from({ length: 13 }, (_, i) => `i${i}`) } })).isError).toBe(true);
+    const b = await client.callTool({ name: "create_board", arguments: { title: "Moodboard" } });
+    expect([b.isError, calls.at(-1)]).toEqual([undefined, 'board {"title":"Moodboard"}']);
   });
 });
 
