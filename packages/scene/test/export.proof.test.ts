@@ -2,7 +2,7 @@
 import { existsSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { evaluate, jointWorldPositions, rigOf } from "../src/evaluate.ts";
-import { exportStage, readBackUsdz, resolveTools } from "../src/export/index.ts";
+import { cardJson, exportStage, readBackUsdz, resolveTools } from "../src/export/index.ts";
 import { dist } from "../src/math.ts";
 import type { Vec3 } from "../src/types.ts";
 import { proofScene } from "./fixtures/proof.ts";
@@ -40,6 +40,10 @@ describe.skipIf(!tools.blender)("export proof (Blender)", () => {
     const { meta, members } = rb.readback;
     console.log("usd meta", JSON.stringify(meta));
     expect(meta.upAxis).toBe("Y");
+    // card.json's duration is the package's own length, so the player neither cuts nor pads the show.
+    const card = cardJson(input, { id: "proof", title: "Proof", triggerImage: "front.jpg" });
+    expect(card.duration).toBe((meta.endTimeCode - meta.startTimeCode) / meta.timeCodesPerSecond);
+    expect(meta.endTimeCode).toBe(r.plan.baked.times.length - 1);
     const mpu = meta.metersPerUnit;
     let rootErr = 0, jointErr = 0, propErr = 0, hiddenOk = 0;
     for (const k of frames) {

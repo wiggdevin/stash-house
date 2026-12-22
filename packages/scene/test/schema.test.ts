@@ -1,16 +1,20 @@
 import { describe, expect, it } from "vitest";
 import { LIMITS, parseScene, sceneBytes } from "../src/schema.ts";
+import { makeInput } from "../src/revision.ts";
 import { cleanScene } from "./fixtures/clean.ts";
 import { pose } from "./fixtures/proof.ts";
 
-const { scene } = cleanScene();
+const { scene, shots, input } = cleanScene();
 const clone = () => structuredClone(scene) as any;
 
 describe("SceneV1 schema", () => {
   it("accepts the clean scene and round-trips it", () => {
     const r = parseScene(JSON.parse(JSON.stringify(scene)));
     expect(r.ok).toBe(true);
-    if (r.ok) expect(JSON.stringify(r.scene)).toBe(JSON.stringify(scene)); // -0 becomes 0 in JSON; canonical hashing agrees
+    if (!r.ok) return;
+    expect(JSON.stringify(r.scene)).toBe(JSON.stringify(scene)); // -0 becomes 0 in JSON
+    // A scene reloaded from storage keeps its revision, so a reload never looks like a conflicting edit.
+    expect(makeInput(r.scene, shots, input.assets).revision).toBe(input.revision);
   });
   it("gives readable errors with a path", () => {
     const s = clone();

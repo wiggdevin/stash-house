@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { bake, evaluate, jointWorldPositions, rigOf, timelineOf } from "../src/evaluate.ts";
 import { dist, lerp } from "../src/math.ts";
 import type { Vec3 } from "../src/types.ts";
+import { makeInput } from "../src/revision.ts";
 import { proofScene } from "./fixtures/proof.ts";
 
 const { input } = proofScene();
@@ -44,32 +45,46 @@ describe("evaluate on the proof scene", () => {
     expect(errB).toBeLessThan(0.0001);
   });
 
-  it("plants feet while walking (foot slide)", () => {
-    const rig = rigOf(input, "ava")!;
-    const b = bake(input);
-    const walkEnd = tl.beats[0]!.endS;
-    let worst = 0, samples = 0;
-    for (const side of ["left", "right"] as const) {
-      const ankle = rig.legs[side].end;
-      let prev: Vec3 | null = null;
-      for (let k = 0; k < b.times.length && b.times[k]! < walkEnd; k++) {
-        const t = b.times[k]!;
-        // Skip the ramps at both ends of the walk, where feet blend to and from the standing pose.
-        if (t < 0.25 || t > walkEnd - 0.25) { prev = null; continue; }
-        const p = jointWorldPositions(input, "ava", evaluate(input, t).members.ava!)[ankle]!;
-        const rest = (0.08 / 1.8) * 0.08; // ankle height at rest, metres
-        // Planted frames are the ones where the ankle sits at its rest height (a swinging foot is lifted).
-        if (prev && Math.abs(p[1] - rest) < 2e-6 && Math.abs(prev[1] - rest) < 2e-6) {
-          worst = Math.max(worst, Math.hypot(p[0] - prev[0], p[2] - prev[2]));
-          samples++;
+  // Ava (arms-out rest, one naming scheme) walks in the proof scene; a variant walks Bo (arms-down, another scheme).
+  const boWalks = (() => {
+    const scene = structuredClone(input.scene) as any;
+    const b0 = input.scene.members.bo!.initial;
+    scene.beats["shot-walk"].tracks.bo = { poses: [{ at: 0.9, positionM: [b0.positionM[0], 0, b0.positionM[2] + 0.04], rotation: b0.rotation }], moves: [{ from: 0, to: 1, kind: "walk" }] };
+    return makeInput(scene, input.shots, input.assets);
+  })();
+  for (const [id, inp] of [["ava", input], ["bo", boWalks]] as const) {
+    it(`plants feet while walking (foot slide, ${id})`, () => {
+      const rig = rigOf(inp, id)!;
+      const b = bake(inp);
+      const walkEnd = timelineOf(inp).beats[0]!.endS;
+      const rest = (inp.scene.members[id]!.heightM / 1.8) * 0.08; // ankle height at rest, metres
+      let worst = 0, samples = 0;
+      for (const side of ["left", "right"] as const) {
+        const ankle = rig.legs[side].end;
+        let prev: Vec3 | null = null;
+        for (let k = 0; k < b.times.length && b.times[k]! < walkEnd; k++) {
+          const t = b.times[k]!;
+          // Skip the ramps at both ends of the walk, where feet blend to and from the standing pose.
+          if (t < 0.25 || t > walkEnd - 0.25) { prev = null; continue; }
+          const p = jointWorldPositions(inp, id, evaluate(inp, t).members[id]!)[ankle]!;
+          // Planted frames are the ones where the ankle sits at its rest height (a swinging foot is lifted).
+          if (prev && Math.abs(p[1] - rest) < 2e-6 && Math.abs(prev[1] - rest) < 2e-6) {
+            worst = Math.max(worst, Math.hypot(p[0] - prev[0], p[2] - prev[2]));
+            samples++;
+          }
+          prev = p;
         }
-        prev = p;
       }
-    }
-    console.log(`foot slide while planted: worst ${(worst * 1e6).toFixed(2)} um per frame over ${samples} frames`);
-    expect(samples).toBeGreaterThan(10);
-    expect(worst).toBeLessThan(0.0001);
-  });
+      console.log(`foot slide while planted (${id}): worst ${(worst * 1e6).toFixed(2)} um per frame over ${samples} frames`);
+      expect(samples).toBeGreaterThan(10);
+      expect(worst).toBeLessThan(0.0001);
+      // It really walked: the root travelled and a foot was lifted somewhere in between.
+      const startP = evaluate(inp, 0).members[id]!.world.positionM, endP = evaluate(inp, walkEnd - 1e-6).members[id]!.world.positionM;
+      expect(dist(startP, endP)).toBeGreaterThan(0.03);
+      const lifts = b.times.filter((t) => t < walkEnd).map((t) => jointWorldPositions(inp, id, evaluate(inp, t).members[id]!)[rig.legs.left.end]![1] - rest);
+      expect(Math.max(...lifts)).toBeGreaterThan(0.001);
+    });
+  }
 
   it("brings the late entrance in at its key and keeps the unsupported rig rigid", () => {
     expect(evaluate(input, at("shot-hand", 0.49)).members.cake!.shown).toBe(false);

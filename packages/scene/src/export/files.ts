@@ -1,6 +1,7 @@
 // Card files for the target player, plus our own continuity report. Pure: objects in, objects out.
 // card.json and beats.json follow the player's shapes (no version field); positions are in card widths.
 import { timelineOf } from "../evaluate.ts";
+import { FPS, sampleTimes } from "../timeline.ts";
 import type { Id, SceneInput, SceneIssue } from "../types.ts";
 
 export type CardLayer =
@@ -36,8 +37,9 @@ export type ContinuityJson = {
 
 export type CardFileOptions = { id: Id; title: string; triggerImage: string; modelFile?: string; audio?: { src: string; loop: boolean }[] };
 
-/** The exported show runs whole frames at 24 fps, rounded up, so the player never cuts the final pose short. */
-export const exportedDuration = (totalS: number, fps = 24): number => Math.ceil(totalS * fps - 1e-9) / fps;
+/** The exported show's length: its last time code over 24 fps, from the same samples the bake uses, so the player
+ *  never cuts the final pose short. */
+export const exportedDuration = (totalS: number): number => (sampleTimes(totalS).length - 1) / FPS;
 
 export function cardJson(input: SceneInput, o: CardFileOptions): CardJson {
   const tl = timelineOf(input);
