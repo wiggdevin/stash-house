@@ -1,3 +1,4 @@
+import { acceptsSaves } from "@/library/types";
 import { getStore } from "@stash/data";
 import { MADE_BOARD_ID } from "@stash/schema";
 import { ChevronLeft } from "lucide-react";
@@ -69,7 +70,7 @@ export default async function BoardPage({ params }: Props) {
       <LibraryGrid
         query={query}
         smartId={board.kind === "smart" ? board.id : undefined}
-        writableBoard={board.kind !== "smart" && board.origin === "user" && !made ? { id: board.id, title: board.title } : undefined}
+        writableBoard={acceptsSaves(board) ? { id: board.id, title: board.title } : undefined}
         initial={{ items: initial.items, pageInfo: { nextCursor: initial.nextCursor, total: initial.total } }}
         label={board.title}
         empty={board.kind === "smart" ? "No items match this rule yet." : made ? "Nothing made yet. Select a frame on a canvas and press Save to Made." : board.origin === "user" ? "Nothing saved here yet. Open an item and press S to save it." : "This board is empty."}

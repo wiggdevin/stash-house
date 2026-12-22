@@ -531,3 +531,13 @@ it("explains a re-created item in board history", async () => {
   await screen.findByText(/item was re-created/);
   fireEvent.click(button("Dismiss Drafts"));
 });
+it("honours the writable flag and smart kind independently", async () => {
+  const { useUserBoards } = await import("@/library/queries");
+  const client = (await import("./_ui")).qc();
+  fetcher.mockResolvedValueOnce(Response.json({ boards: [
+    { ...makeBoard("locked","Locked"), writable: false }, makeBoard("smart","Smart",{ kind: "smart" }), makeBoard("writable","Writable"),
+  ] }));
+  const { result } = renderHook(useUserBoards, { wrapper: ({ children }) => wrap(children, client) });
+  await waitFor(() => expect(result.current.isSuccess).toBe(true));
+  expect(result.current.data?.map(b => b.id)).toEqual(["writable"]);
+});

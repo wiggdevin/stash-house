@@ -82,3 +82,9 @@ describe("/new draft & client", () => {
     await expect(p).resolves.toMatchObject({ kind: "video", poster: null });
   });
 });
+
+it("reports that no item was created when a smart board refuses a save", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ code: "smart_board" }, { status: 409 })));
+  try { await expect(saveDraft("link", filled(), "smart")).rejects.toThrow(/Nothing was saved. Choose a regular board/); }
+  finally { vi.unstubAllGlobals(); }
+});

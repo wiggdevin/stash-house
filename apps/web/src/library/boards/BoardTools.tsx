@@ -1,4 +1,5 @@
 "use client";
+import { acceptsSaves } from "@/library/types";
 import { appPath, BOARD_SORTS, type Board, type DuplicateImpact, type MergeImpact } from "@stash/schema";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowDownUp, Check, Copy, Merge, MoreHorizontal, Shuffle } from "lucide-react";
@@ -69,7 +70,7 @@ export function BoardTools({ board }: { board: Pick<Board, "id" | "title" | "ori
 function BoardPicker({ targetId, onPick }: { targetId: string; onPick: (boards: Board[]) => void }) {
   const boards = useQuery({ queryKey: keys.boards(), queryFn: ({ signal }) => api.boards(signal), retry: false });
   const [chosen, setChosen] = useState<string[]>([]);
-  const list = (boards.data ?? []).filter((b) => b.origin === "user" && b.kind !== "smart" && b.id !== targetId);
+  const list = (boards.data ?? []).filter((b) => acceptsSaves(b) && b.id !== targetId);
   return (
     <div className="flex h-[352px] flex-col">
       <p className="px-2.5 pt-1 pb-2 text-[13px] font-medium text-[#a3a3a3]">Choose boards to merge</p>

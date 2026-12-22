@@ -1,4 +1,5 @@
 "use client";
+import { acceptsSaves } from "@/library/types";
 import { hashKey, useInfiniteQuery, useMutation, useQuery, useQueryClient, type InfiniteData } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import { appPath, InsightsStatusResponseSchema, type ItemsPage } from "@stash/schema";
@@ -67,7 +68,7 @@ export function useItems(query: ItemsQuery, initial?: ItemsPage) {
 
 export function useUserBoards() {
   const q = useQuery({ queryKey: keys.boards(), queryFn: ({ signal }) => api.boards(signal) });
-  return { ...q, data: q.data?.filter((b) => b.origin === "user" && b.kind !== "smart") };
+  return { ...q, data: q.data?.filter(acceptsSaves) };
 }
 
 export function useLatestMutation<TVars, TData>(fn: (v: TVars) => Promise<TData>, onLatestSuccess?: (data: TData, vars: TVars) => void) {
