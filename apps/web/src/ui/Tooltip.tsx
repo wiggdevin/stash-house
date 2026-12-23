@@ -43,7 +43,8 @@ export function Tooltip({ label, shortcut, muted = false, instant, children }: {
         }}>
         {children}
       </Radix.Trigger>
-      <Radix.Portal>
+      {/* The browser paints only the full-screen element and its children. */}
+      <Radix.Portal container={open ? document.fullscreenElement : null}>
         <Radix.Content sideOffset={8} collisionPadding={8}
           className={cn(theme, "ui-tooltip inner-rim flex items-center gap-2 rounded-row bg-raised px-3 py-2 text-xs text-white")}>
           {label}
