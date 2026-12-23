@@ -68,8 +68,12 @@ describe("dock state machine and focus targets", () => {
     expect(dockReducer(DOCK_INITIAL, { type: "busy", busy: true })).toMatchObject({ view: "working", busy: true });
 
     const s7 = run([{ type: "open" }, { type: "expand" }, { type: "pin" }]);
-    for (const e of [{ type: "esc" }, { type: "outside", draftEmpty: true }, { type: "open" }, { type: "close" }, { type: "collapse" }, { type: "stop" }] as DockEvent[])
+    for (const e of [{ type: "esc" }, { type: "outside", draftEmpty: true }, { type: "open" }, { type: "close" }, { type: "stop" }] as DockEvent[])
       expect(dockReducer(s7, e), e.type).toBe(s7);
+    const collapsed = dockReducer(s7, { type: "collapse" });
+    expect(collapsed).toMatchObject({ view: "focus", pinned: false });
+    expect(dockReducer(collapsed, { type: "expand" })).toMatchObject({ view: "thread", pinned: true });
+    expect(run([{ type: "send" }, { type: "collapse" }, { type: "busy", busy: false }, { type: "openThread" }], s7)).toMatchObject({ view: "thread", pinned: true });
     expect(dockReducer(dockReducer(s7, { type: "send" }), { type: "busy", busy: false })).toMatchObject({ pinned: true, busy: false });
     expect(dockReducer(s7, { type: "unpin" })).toMatchObject({ pinned: false, view: "thread" });
     expect(dockReducer(at({ pinned: true, view: "thread", busy: true }), { type: "stop" }).pinned).toBe(true);
@@ -113,6 +117,7 @@ describe("canvas chat dock", () => {
     expect(dock.getAttribute("aria-label")).toBe("Agent chat");
     expect(f.calls[0]!.url).toBe("/api/agent/conversations?scope=canvas%3Amain");
     fireEvent.click(within(dock).getByTestId("agent-expand"));
+    fireEvent.click(within(dock).getByTestId("agent-thread-title"));
     expect(await within(dock).findByText("Moodboard pass")).toBeTruthy();
     for (const b of dock.querySelectorAll("button, textarea, select, input")) {
       const name = b.getAttribute("aria-label") || b.textContent?.trim() || (b.id && dock.querySelector(`label[for="${b.id}"]`)?.textContent);
@@ -236,6 +241,72 @@ describe("canvas chat dock", () => {
     await waitFor(() => expect(screen.getByTestId("agent-turn-error").textContent).toBe("The agent is not available yet."));
     fireEvent.click(screen.getByTestId("agent-history"));
     expect((await screen.findByTestId("agent-history-empty")).textContent).toBe("Chat history is not available yet.");
+  });
+
+  it("keeps the same focused control through Send, Stop and an empty draft, then handles Escape", async () => {
+    const { body, f } = running();
+    renderLayer();
+    openDock();
+    await waitFor(() => expect(screen.getByTestId("agent-dock").dataset.thread).toBe("empty"));
+    const input = screen.getByTestId("agent-composer") as HTMLTextAreaElement;
+    expect(input.rows).toBe(1);
+    fireEvent.change(input, { target: { value: "First line\nSecond line" } });
+    expect(input.rows).toBe(2);
+    const action = screen.getByRole("button", { name: "Send" });
+    act(() => action.focus());
+    fireEvent.click(action);
+    expect(await screen.findByRole("button", { name: "Stop" })).toBe(action);
+    expect(document.activeElement).toBe(action);
+    expect(input.rows).toBe(1);
+    await act(async () => {
+      body.push(JSON.stringify({ type: "done", conversationId: CONV, answer: "Done" }));
+      body.close();
+    });
+    expect(await screen.findByRole("button", { name: "Send" })).toBe(action);
+    expect(document.activeElement).toBe(action);
+    expect(action.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(action);
+    expect(f.find("POST", "/api/agent/chat")).toHaveLength(1);
+    esc();
+    expect(screen.getByTestId("agent-dock").dataset.dockView).toBe("focus");
+  });
+
+  it("keeps a large transparent remove target over a small attachment icon", async () => {
+    vi.stubGlobal("URL", class extends URL {
+      static createObjectURL() { return "blob:picture"; }
+      static revokeObjectURL() {}
+    });
+    mockFetch({ "GET /api/agent/conversations": () => json({ conversations: [] }), "POST /api/agent/attachments": () => json({ attachmentId: "pic" }), "DELETE /api/agent/attachments/pic": () => json({}) });
+    renderLayer();
+    openDock();
+    fireEvent.change(await screen.findByTestId("agent-attachment-file"), { target: { files: [new File(["photo"], "photo.png", { type: "image/png" })] } });
+    const remove = await screen.findByRole("button", { name: "Remove photo.png" });
+    expect(remove.classList.contains("ui-lg")).toBe(true);
+    expect(remove.classList.contains("bg-transparent")).toBe(true);
+    expect(remove.classList.contains("[&>svg]:bg-surface")).toBe(true);
+    fireEvent.click(remove);
+    expect(screen.queryByRole("button", { name: "Remove photo.png" })).toBeNull();
+  });
+
+  it("restores a collapsed side pin at the bottom on a phone without offering a side pin", async () => {
+    mockFetch({ "GET /api/agent/conversations": () => json({ conversations: [] }) });
+    renderLayer();
+    openDock();
+    fireEvent.click(await screen.findByTestId("agent-expand"));
+    fireEvent.click(await screen.findByRole("button", { name: "Pin to the side" }));
+    fireEvent.click(screen.getByTestId("agent-dock-close"));
+    vi.stubGlobal("innerWidth", 390);
+    fireEvent(window, new Event("resize"));
+    fireEvent.click(await screen.findByTestId("agent-expand"));
+    const pin = await screen.findByRole("button", { name: "Unpin from the bottom" });
+    expect(screen.getByTestId("agent-dock").dataset.dockEdge).toBe("bottom");
+    fireEvent.click(screen.getByTestId("agent-more"));
+    expect(screen.queryByTestId("agent-pin-other")).toBeNull();
+    fireEvent.click(screen.getByTestId("agent-more"));
+    fireEvent.click(pin);
+    expect(screen.getByRole("button", { name: "Pin to the bottom" })).toBeTruthy();
+    fireEvent.click(screen.getByTestId("agent-more"));
+    expect(screen.queryByTestId("agent-pin-other")).toBeNull();
   });
 
   it("Esc ladder, working/done focus, Mod+. while pinned, and narrow resize unpin", async () => {

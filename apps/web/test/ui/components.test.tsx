@@ -122,12 +122,21 @@ it("keeps disabled quiet icons and pills dim and unframed", () => {
   expect(PRIMARY_PILL).toContain("disabled:bg-raised");
 });
 
-it("provides hints in isolated component renders", async () => {
-  renderUI(<IconButton icon={Bookmark} label="Mark" shortcut="M" />);
+it.each([["M", "M"], ["Meta+.", "⌘."], ["Escape", "Esc"]])("formats %s in hints and preserves the ARIA shortcut", async (shortcut, hint) => {
+  renderUI(<IconButton icon={Bookmark} label="Mark" shortcut={shortcut} />);
   const trigger = screen.getByLabelText("Mark");
   act(() => trigger.focus());
-  expect(await screen.findByRole("tooltip")).toBeTruthy();
-  expect(trigger.getAttribute("aria-keyshortcuts")).toBe("M");
+  expect((await screen.findByRole("tooltip")).textContent).toContain(hint);
+  expect(trigger.getAttribute("aria-keyshortcuts")).toBe(shortcut);
+});
+
+it("drops the hint while the button's own menu is open", async () => {
+  const at = (open: boolean) => <TooltipProvider><IconButton icon={Bookmark} label="More" aria-expanded={open} /></TooltipProvider>;
+  const { rerender } = render(at(false));
+  act(() => screen.getByLabelText("More").focus());
+  await screen.findByRole("tooltip");
+  rerender(at(true));
+  expect(screen.queryByRole("tooltip")).toBeNull();
 });
 
 it("lets one Escape dismiss the hint and reach a dialog", async () => {

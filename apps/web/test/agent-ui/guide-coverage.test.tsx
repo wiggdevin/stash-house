@@ -45,10 +45,21 @@ function headerNames(): Set<string> {
   const names = new Set<string>();
   for (const on of [true, false]) for (const view of ["thread", "history"] as const) {
     const ctl = { threadTitle: "Moodboard help", view } as ChatController, toggle = { on, toggle: vi.fn() };
-    const { container, unmount } = render(<ThreadHeader scope={{ type: "canvas", canvasId: "c1" }} title="Canvas" ctl={ctl} onNew={vi.fn()} onCollapse={vi.fn()} follow={toggle} autonomy={toggle} pin={{ pinned: on, toggle: vi.fn() }} />);
+    const { container, unmount } = render(<ThreadHeader scope={{ type: "canvas", canvasId: "c1" }} title="Canvas" ctl={ctl} onNew={vi.fn()} onCollapse={vi.fn()} follow={toggle} autonomy={toggle} pin={{ pinned: on, toggle: vi.fn(), switchEdge: vi.fn() }} />);
     const found = controls(container);
-    expect(found).toHaveLength(8);
-    for (const el of found) names.add(nameOf(el, true));
+    expect(found).toHaveLength(5);
+    const action = view === "history" ? "Back to chat" : "Switch chat";
+    const title = screen.getByRole("button", { name: `Moodboard help, Canvas: ${action.toLowerCase()}` });
+    expect(title).toBe(screen.getByTestId("agent-thread-title"));
+    for (const el of found) names.add(el === title ? action : nameOf(el));
+    const more = screen.getByTestId("agent-more");
+    expect(more.getAttribute("aria-description")).toBe(on ? "Autonomous mode on" : null);
+    fireEvent.click(more);
+    const rows = controls(screen.getByTestId("agent-more-options"));
+    expect(rows).toHaveLength(4);
+    for (const el of rows) names.add(nameOf(el).replace(/ (On|Off)$/, ""));
+    fireEvent.keyDown(more, { key: "Escape" });
+    expect(screen.queryByTestId("agent-more-options")).toBeNull();
     unmount();
   }
   return names;
@@ -56,7 +67,7 @@ function headerNames(): Set<string> {
 
 it("the guide names every button in the chat header", () => {
   const names = headerNames();
-  expect([...names].sort()).toEqual(expect.arrayContaining(["Autonomous mode", "Chat history", "Follow agent", "New chat"]));
+  expect([...names].sort()).toEqual(expect.arrayContaining(["Autonomous mode", "Switch chat", "Back to chat", "Follow agent", "New chat"]));
   expect(unnamed(names, guide("chat-controls"))).toEqual([]);
 });
 

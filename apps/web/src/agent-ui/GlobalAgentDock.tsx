@@ -1,6 +1,7 @@
 "use client";
 import { appPath, type AgentContext } from "@stash/schema";
 import { QueryClientContext } from "@tanstack/react-query";
+import { IconButton } from "@/ui";
 import { X } from "lucide-react";
 import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -107,15 +108,17 @@ function EnabledGlobalAgentDock({ draft }: { draft: React.RefObject<{ text: stri
   }, [dock.open, boardId]);
 
   const boardLabel = board?.id === boardId ? board : null;
+  const [removed, setRemoved] = useState<readonly string[]>();
   const ctx = useMemo((): { surface: "library" | "item"; itemIds: readonly string[]; pinned: boolean } =>
     dock.pinned
       ? { ...dock.pinned, pinned: true }
-      : selection.ids.length
+      : selection.ids.length && selection.ids !== removed
         ? { surface: "library", itemIds: selection.ids, pinned: false }
         : item
           ? { surface: "item", itemIds: [item], pinned: false }
           : { surface: "library", itemIds: [], pinned: false },
-  [dock.pinned, selection.ids, item]);
+  [dock.pinned, selection.ids, item, removed]);
+  useEffect(() => { if (!dock.open) setRemoved(undefined); }, [dock.open]);
 
   const live = useRef({ ctx, build: ws.buildAgentContext });
   live.current = { ctx, build: ws.buildAgentContext };
@@ -159,14 +162,14 @@ function EnabledGlobalAgentDock({ draft }: { draft: React.RefObject<{ text: stri
   const contextLabel = ctx.itemIds.length
     ? ctx.surface === "item"
       ? "Asking about the open item"
-      : `Asking about ${plural(ctx.itemIds.length, "selected item", "selected items")}`
+      : `${plural(ctx.itemIds.length, "selected item", "selected items")}`
     : ws.activeMakeId
       ? "Using this site workspace"
       : boardId
         ? `Using board ${boardLabel ? `${boardLabel.title} (${boardLabel.itemCount})` : ""}`.trim()
         : ws.query?.q
           ? `Using search “${ws.query.q}”`
-          : "Sees your whole library";
+          : null;
 
   return (
     <ResultCardActionsContext.Provider value={cardActions}>
@@ -176,7 +179,7 @@ function EnabledGlobalAgentDock({ draft }: { draft: React.RefObject<{ text: stri
         title={title}
         getContext={getContext}
         suggestions={SUGGESTIONS}
-        placeholder="Ask about your library"
+        placeholder="Ask the agent"
         bottom={{ wide: 24, narrow: 16 }}
         canPin
         hidden={(selection.active || item !== null) && !dock.open}
@@ -185,20 +188,13 @@ function EnabledGlobalAgentDock({ draft }: { draft: React.RefObject<{ text: stri
         onOpenChange={onOpenChange}
         autonomy={authorityKey === null ? { on: autonomous, toggle: toggleAgentAutonomy } : undefined}
         status={generation && !item && !selection.ids.length ? <GenerationStatus flow={gen.flow} where="library" onDismiss={gen.reset} onRetry={gen.retry} /> : null}
-        contextLine={
-          <div data-testid="agent-context" className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+        contextLine={contextLabel &&
+          <div data-testid="agent-context" className="flex min-w-0 items-center gap-1 rounded-control bg-raised pl-3 text-xs text-muted-foreground">
             <span className="min-w-0 truncate">{contextLabel}</span>
-            {ctx.pinned && (
-              <button
-                type="button"
-                data-testid="agent-context-clear"
-                aria-label="Stop using these items as context"
-                onClick={clearPinnedContext}
-                className="grid size-6 shrink-0 place-items-center rounded-full hover:bg-gray-800 hover:text-white max-sm:size-11"
-              >
-                <X className="size-3.5" aria-hidden />
-              </button>
-            )}
+            {ctx.pinned || (ctx.itemIds.length > 0 && ctx.surface === "library") ? (
+              <IconButton icon={X} data-testid="agent-context-clear" label="Stop using these items as context"
+                onClick={() => { setRemoved(selection.ids); clearPinnedContext(); }} />
+            ) : <span className="w-2 py-4" />}
           </div>
         }
       />

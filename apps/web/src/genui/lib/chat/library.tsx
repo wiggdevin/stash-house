@@ -1,16 +1,16 @@
 "use client";
+import { Button, Field } from "@/ui";
 import { createLibrary, defineComponent } from "@openuidev/react-lang";
 import type { ToolResultItem } from "@stash/schema";
 import { useContext, useEffect, useRef, useState } from "react";
 import { ToolResultCards } from "@/agent-ui/thread/actions";
-import { useResultColumns } from "@/agent-ui/thread/ResultCards";
+
 import { summaryFromItem } from "@/canvas/summary";
 import { PanelControls } from "../../host";
-import { fetchLibraryItem, PANEL_BUTTON, PanelHead, PanelRenderer } from "../panel-ui";
+import { fetchLibraryItem, PanelHead, PanelRenderer } from "../panel-ui";
 import { campaignProps, chatLibraryId, itemGridProps, paletteProps } from "./source";
 
 export { itemGridProps };
-const INPUT_CLS = "w-full min-w-0 rounded-lg border border-gray-800 bg-gray-950 px-3 py-2 text-sm text-white";
 
 const Palette = defineComponent({
   name: "Palette", description: "Preview colours and apply them to the selected frame.", props: paletteProps,
@@ -22,14 +22,14 @@ const Palette = defineComponent({
         <ul aria-label="Palette colours" className="my-3 grid grid-flow-col auto-cols-fr gap-1.5">
           {props.swatches.map((hex, i) => (
             <li key={i} className="flex min-w-0 flex-col gap-1" title={hex}>
-              <span data-testid="genui-swatch" className="h-10 rounded-md shadow-[inset_0_0_0_1px_rgb(255_255_255/.12)]" style={{ backgroundColor: hex }} />
-              <span className="truncate font-mono text-[10px] leading-3 text-gray-400 uppercase">{hex}</span>
+              <span data-testid="genui-swatch" className="h-10 rounded-row inner-rim" style={{ backgroundColor: hex }} />
+              <span className="truncate font-mono text-xs leading-3 text-muted-foreground uppercase">{hex}</span>
             </li>
           ))}
         </ul>
-        <button type="button" className={PANEL_BUTTON} disabled={!controls.canApply} onClick={() => controls.act({ kind: "apply_palette", swatches: props.swatches })}>
+        <Button type="button" disabled={!controls.canApply} onClick={() => controls.act({ kind: "apply_palette", swatches: props.swatches })}>
           {controls.status === "Palette applied" ? controls.status : (controls.applyLabel ?? "Apply to selected frame")}
-        </button>
+        </Button>
       </>
     );
   },
@@ -44,13 +44,13 @@ const CampaignBriefForm = defineComponent({
     return (
       <form onSubmit={(e) => { e.preventDefault(); if (controls.canAnswer) controls.act({ kind: "answer", objective, audience }); }}>
         <PanelHead kind="Made by the agent" title={props.title} />
-        <fieldset disabled={!controls.canAnswer} className="my-3 grid min-w-0 gap-2 text-xs text-muted-foreground">
-          <label className="flex min-w-0 flex-col gap-1">Campaign objective<input className={INPUT_CLS} maxLength={500} required value={objective} onChange={(e) => setObjective(e.target.value)} /></label>
-          <label className="flex min-w-0 flex-col gap-1">Audience<input className={INPUT_CLS} maxLength={500} required value={audience} onChange={(e) => setAudience(e.target.value)} /></label>
+        <fieldset disabled={!controls.canAnswer} className="my-3 grid min-w-0 gap-stack text-xs text-muted-foreground">
+          <Field label="Campaign objective" maxLength={500} required value={objective} onChange={(e) => setObjective(e.target.value)} />
+          <Field label="Audience" maxLength={500} required value={audience} onChange={(e) => setAudience(e.target.value)} />
         </fieldset>
-        <button type="submit" className={PANEL_BUTTON} disabled={!controls.canAnswer || !objective.trim() || !audience.trim()}>
+        <Button type="submit" disabled={!controls.canAnswer || !objective.trim() || !audience.trim()}>
           {controls.status === "Brief sent" ? controls.status : "Send brief"}
-        </button>
+        </Button>
       </form>
     );
   },
@@ -58,7 +58,7 @@ const CampaignBriefForm = defineComponent({
 
 export function ItemGridCards({ itemIds }: { itemIds: readonly string[] }) {
   const [cards, setCards] = useState<ToolResultItem[] | null>(null);
-  const loading = useRef<HTMLDivElement>(null), cols = useResultColumns(loading, cards === null), key = itemIds.join(",");
+  const loading = useRef<HTMLDivElement>(null), key = itemIds.join(",");
   useEffect(() => {
     const c = new AbortController();
     Promise.all([...new Set(key.split(","))].map(async (id): Promise<ToolResultItem | null> => {
@@ -71,9 +71,9 @@ export function ItemGridCards({ itemIds }: { itemIds: readonly string[] }) {
   }, [key]);
   if (!cards) {
     return (
-      <div ref={loading} data-testid="genui-item-grid-loading" role="status" className={cols === 2 ? "grid grid-cols-2 gap-2" : "grid grid-cols-3 gap-2"}>
+      <div ref={loading} data-testid="genui-item-grid-loading" role="status" className="grid grid-cols-2 gap-stack">
         <span className="sr-only">Loading items…</span>
-        {Array.from({ length: new Set(key.split(",")).size }, (_, i) => <span key={i} aria-hidden className="aspect-square rounded-md bg-gray-900 pointer-coarse:mb-12" />)}
+        {Array.from({ length: new Set(key.split(",")).size }, (_, i) => <span key={i} aria-hidden className="aspect-square rounded-row bg-gray-900 pointer-coarse:mb-12" />)}
         <span aria-hidden className="col-span-full h-4 max-sm:h-11" />
       </div>
     );

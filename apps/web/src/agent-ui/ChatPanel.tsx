@@ -1,13 +1,12 @@
 "use client";
 import { AGENT_DEFAULT_MODEL, AGENT_MODEL_REGISTRY, AgentModelSchema, appPath, PAID_RUN_OFF_MESSAGE, scopeKey, type AgentModelInfo, type AgentScope, type Conversation, type ConversationRef, type GenEstimate, type GenEstimateRequest, type GenJob } from "@stash/schema";
-import { Cable, Check, ChevronDown, History, Loader2, MessageSquarePlus, Navigation, Pin, PinOff, TriangleAlert, Undo2, Zap } from "lucide-react";
+import { Cable, Check, ChevronDown, Ellipsis, PanelBottom, PanelRight, Loader2, MessageSquarePlus, Navigation, Pin, PinOff, TriangleAlert, Undo2, Zap } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useMoreBelow } from "@/canvas/useEdgeFade";
 import { GeneratedBlock, PanelAnswer } from "@/genui";
-import { Markdown } from "@/kinds/shared/ui";
+import { Bubble, Button, IconButton, Prose, Row, Surface, Tooltip } from "@/ui";
 import Link from "@/lib/auth/scoped-link";
-import { ScopedAnchor } from "@/lib/auth/scoped-tags";
 import { cn } from "@/lib/cn";
 import { MotionFullscreen } from "@/maker/motion/Fullscreen";
 import { userMessageLine } from "@/maker/storyboard/beat-sheet-message";
@@ -27,7 +26,7 @@ import { ResearchResults } from "./ResearchResults";
 import { researchOf } from "./research-results";
 import { publishCard, runAll, stopRunAll, useRunAll } from "./run-all";
 import { runBody } from "./run-body";
-import { ICON_BTN, patchChoice, plural, PRIMARY_PILL } from "./shared";
+import { patchChoice, plural } from "./shared";
 import { clearUnsent, deleteThread, ensureThreads, getSession, markReceiptUndone, openThread, pendingOp, refreshThreads, renameThread, restoreThread, sendBlocked, setModel, useChatSession, type ChatSession } from "./store";
 import { CONTINUE_MESSAGE, GEN_ERROR_WORDS, inspirationText, isMockJob, modelLabel, savedSteps, TOOL_LABELS, toolSummaryText, type AssistantTurn, type Turn, type TurnPart, type TurnReceipt } from "./thread";
 import { Picture, askWith } from "./dock/Pictures";
@@ -36,8 +35,7 @@ import { Collection, NumberBadge, StartWithReply } from "./thread/collection";
 import { useGeneration, type GenFlow } from "./useGeneration";
 
 const REGISTRY_FALLBACK: AgentModelInfo[] = AGENT_MODEL_REGISTRY.map((m) => ({ id: m.id, label: m.label, provider: m.provider, runner: m.runner, vision: m.vision, default: m.id === AGENT_DEFAULT_MODEL, available: true, reason: null }));
-const SEC_PILL = "inline-flex h-8 shrink-0 items-center rounded-full bg-gray-800 px-3 text-white hover:bg-gray-700 max-sm:h-11";
-const CARD_BOX = "rounded-xl border border-gray-800 bg-gray-900 px-3 py-2.5 text-xs";
+const CARD_BOX = "rounded-card border border-gray-800 bg-gray-900 px-3 py-2.5 text-xs";
 export type ChatController = ReturnType<typeof useChatController>;
 
 export function useChatController(scope: AgentScope, active: boolean) {
@@ -55,30 +53,60 @@ export function useChatController(scope: AgentScope, active: boolean) {
   return { session, draft, setDraft, notice, setNotice, view, setView, convs: session.threads, historyNote: session.threadsNote, models, loadList, openConversation, renameConversation, deleteConversation, retry, threadTitle, lastSent };
 }
 
-export function ThreadHeader({ scope, title, ctl, onNew, pin, onCollapse, follow, autonomy }: { scope: AgentScope; title: string; ctl: ChatController; onNew: () => void; pin?: { pinned: boolean; toggle: () => void }; onCollapse?: () => void; follow?: { on: boolean; toggle: () => void }; autonomy?: { on: boolean; toggle: () => void } }) {
+export function ThreadHeader({ scope, title, ctl, onNew, pin, onCollapse, follow, autonomy }: { scope: AgentScope; title: string; ctl: ChatController; onNew: () => void; pin?: { pinned: boolean; toggle: () => void; bottom?: boolean; switchEdge?: () => void }; onCollapse?: () => void; follow?: { on: boolean; toggle: () => void }; autonomy?: { on: boolean; toggle: () => void } }) {
   const ids = useId(), hist = ctl.view === "history", toggle = () => { ctl.setView(hist ? "thread" : "history"); void ctl.loadList(); };
+  const [more, setMore] = useState(false);
+  const menu = useRef<HTMLDivElement>(null), trigger = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!more) return;
+    const dismiss = (e: Event) => {
+      if (!menu.current?.contains(e.target as Node) && !trigger.current?.contains(e.target as Node)) setMore(false);
+    };
+    document.addEventListener("pointerdown", dismiss, true);
+    document.addEventListener("focusin", dismiss);
+    return () => {
+      document.removeEventListener("pointerdown", dismiss, true);
+      document.removeEventListener("focusin", dismiss);
+    };
+  }, [more]);
+  const historyLabel = hist ? "Back to chat" : "Switch chat";
   return (
-    <header className="agent-thread-header flex h-11 shrink-0 items-center gap-1 border-b border-gray-800 pr-1.5 pl-3 max-sm:h-14">
-      <h2 className="min-w-0 flex-1 text-xs font-medium text-gray-300" id={`${ids}-title`} data-testid="agent-scope">
-        <button type="button" data-testid="agent-thread-title" aria-expanded={hist} aria-label={`${ctl.threadTitle}, ${title}: ${hist ? "back to chat" : "switch chat"}`} title={hist ? "Back to chat" : "Switch chat"} onClick={toggle} className="-ml-1.5 flex max-w-full min-w-0 items-center gap-1 rounded-full px-1.5 py-1 text-left hover:bg-gray-800 hover:text-white focus-visible:outline-2 focus-visible:outline-[rgb(255_255_255/.32)] max-sm:min-h-11">
-          <span className="min-w-0 truncate">{ctl.threadTitle}</span><ChevronDown className={cn("size-3.5 shrink-0 text-gray-500 transition-transform duration-over", hist && "rotate-180")} aria-hidden />
-        </button>
+    <header className="agent-thread-header relative flex shrink-0 items-center gap-1 py-float pr-stack pl-panel"
+      onKeyDown={e => {
+        if (more && e.key === "Escape") {
+          e.preventDefault();
+          setMore(false);
+          trigger.current?.focus();
+        }
+      }}>
+      <h2 className="min-w-0 flex-1" id={`${ids}-title`} data-testid="agent-scope">
+        <Tooltip label={historyLabel}>
+          <Button variant="quiet" data-testid="agent-thread-title" aria-expanded={hist} aria-label={`${ctl.threadTitle}, ${title}: ${historyLabel.toLowerCase()}`} onClick={toggle} className="-ml-2 max-w-full min-w-0 px-2 text-sm2">
+            <span data-testid="agent-history" className="min-w-0 truncate">{ctl.threadTitle}</span>
+            <ChevronDown className={cn("size-3.5 shrink-0 transition-transform motion-reduce:transition-none", hist && "rotate-180")} aria-hidden />
+          </Button>
+        </Tooltip>
       </h2>
-      {follow && (
-        <button type="button" data-testid="agent-follow" aria-label={follow.on ? "Following agent navigation" : "Follow agent navigation"} title={follow.on ? "Follow agent: on" : "Follow agent: off"} aria-pressed={follow.on} onClick={follow.toggle} className={cn(ICON_BTN, follow.on && "bg-gray-800/70 text-white")}>
-          <Navigation className="size-4" aria-hidden />
-        </button>
-      )}
-      {autonomy && (
-        <button type="button" data-testid="agent-autonomy" aria-label={autonomy.on ? "Autonomous mode on" : "Autonomous mode off"} title={autonomy.on ? "Autonomous mode: on" : "Autonomous mode: off"} aria-pressed={autonomy.on} onClick={autonomy.toggle} className={cn(ICON_BTN, autonomy.on && "bg-gray-800/70 text-white")}>
-          <Zap className="size-4" aria-hidden />
-        </button>
-      )}
-      <button type="button" data-testid="agent-history" aria-label={hist ? "Back to chat" : "Chat history"} title={hist ? "Back to chat" : "Chat history"} aria-pressed={hist} onClick={toggle} className={cn(ICON_BTN, hist && "bg-gray-800 text-white")}><History className="size-4" aria-hidden /></button>
-      <button type="button" data-testid="agent-new-chat" aria-label="New chat" title="New chat" onClick={onNew} className={ICON_BTN}><MessageSquarePlus className="size-4" aria-hidden /></button>
-      {process.env.NEXT_PUBLIC_STASH_ENABLE_BYOA === "1" && <ScopedAnchor data-testid="agent-connect-own" href={scope.type === "canvas" ? `/connect-agents?canvas=${encodeURIComponent(scope.canvasId)}` : "/connect-agents"} aria-label="Connect your own agent" title="Connect your own agent" className={ICON_BTN}><Cable className="size-4" aria-hidden /></ScopedAnchor>}
-      {pin && <button type="button" data-testid="agent-pin" aria-label={pin.pinned ? "Unpin from the side" : "Pin to the side"} title={pin.pinned ? "Unpin" : "Pin to the side"} aria-pressed={pin.pinned} onClick={pin.toggle} className={ICON_BTN}>{pin.pinned ? <PinOff className="size-4" aria-hidden /> : <Pin className="size-4" aria-hidden />}</button>}
-      {onCollapse && <button type="button" data-testid="agent-dock-close" aria-label="Collapse chat" title="Collapse (Esc)" onClick={onCollapse} className={ICON_BTN}><ChevronDown className="size-4" aria-hidden /></button>}
+      <IconButton data-testid="agent-new-chat" label="New chat" icon={MessageSquarePlus} onClick={onNew} />
+      {pin && <IconButton data-testid="agent-pin" label={pin.bottom ? pin.pinned ? "Unpin from the bottom" : "Pin to the bottom" : pin.pinned ? "Unpin from the side" : "Pin to the side"} icon={pin.pinned ? PinOff : Pin} onClick={pin.toggle} />}
+      {onCollapse && <IconButton data-testid="agent-dock-close" label="Collapse chat" shortcut={pin?.pinned ? undefined : "Escape"} icon={ChevronDown} onClick={onCollapse} />}
+      <IconButton ref={trigger} data-testid="agent-more" label="More" icon={Ellipsis} indicator={autonomy?.on ? "Autonomous mode on" : undefined}
+        aria-description={autonomy?.on ? "Autonomous mode on" : undefined} aria-expanded={more} aria-controls={more ? ids : undefined}
+        onClick={() => setMore(!more)} />
+      {more && <Surface id={ids} ref={menu} variant="raised" role="group" aria-label="More" data-testid="agent-more-options"
+        className="absolute top-full right-stack z-30 grid w-64 gap-1 p-1 shadow-xl">
+        {follow && <Row data-testid="agent-follow" aria-label={follow.on ? "Following agent navigation" : "Follow agent navigation"} aria-pressed={follow.on} onClick={follow.toggle}>
+          <Navigation aria-hidden className="size-4" />Follow agent <span className="ml-auto">{follow.on ? "On" : "Off"}</span>
+        </Row>}
+        {autonomy && <Row data-testid="agent-autonomy" aria-label={autonomy.on ? "Autonomous mode on" : "Autonomous mode off"} aria-pressed={autonomy.on} onClick={autonomy.toggle}>
+          <Zap aria-hidden className="size-4" />Autonomous mode <span className="ml-auto">{autonomy.on ? "On" : "Off"}</span>
+        </Row>}
+        {pin?.switchEdge && <Row data-testid="agent-pin-other" onClick={() => { setMore(false); pin.switchEdge?.(); }}>
+          {pin.bottom ? <PanelRight aria-hidden className="size-4" /> : <PanelBottom aria-hidden className="size-4" />}
+          {pin.bottom ? "Pin to the side" : "Pin to the bottom"}
+        </Row>}
+        {process.env.NEXT_PUBLIC_STASH_ENABLE_BYOA === "1" && <Row data-testid="agent-connect-own" href={scope.type === "canvas" ? `/connect-agents?canvas=${encodeURIComponent(scope.canvasId)}` : "/connect-agents"} aria-label="Connect your own agent"><Cable className="size-4" aria-hidden />Connect your own agent</Row>}
+      </Surface>}
     </header>
   );
 }
@@ -92,38 +120,42 @@ export function ThreadBody({ scope, ctl, suggestions, onSend, reduced }: { scope
   const busy = session.busy || !!pendingOp(session);
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
-      <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4" data-testid="agent-messages" data-scope={scopeKey(scope)}>
+      <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-panel" data-testid="agent-messages" data-scope={scopeKey(scope)}>
         {view === "history" ? <ConversationList convs={ctl.convs} note={ctl.historyNote} activeId={session.conversationId} busy={busy} onOpen={(c) => void ctl.openConversation(c)} onRename={(id, t) => void ctl.renameConversation(id, t)} onDelete={ctl.deleteConversation} />
           : session.turns.length ? (
             <PanelAnswer.Provider value={session.busy ? null : onSend}>
-              <ol className="flex flex-col gap-5 py-4" aria-busy={working || undefined} data-testid="agent-thread" role="log">
+              <ol className="flex flex-col gap-block py-stack" aria-busy={working || undefined} data-testid="agent-thread" role="log">
                 {session.turns.map((t) => <li key={t.id}><TurnView turn={t} canvasId={scope.type === "canvas" ? scope.canvasId : undefined} onClearUnsent={session.unsent.some((d) => d.user.id === t.id) ? () => clearUnsent(scope, t.id) : undefined} onContinue={continueOffered(session, t) ? () => onSend(CONTINUE_MESSAGE, true) : undefined} onUndoReceipt={(receiptId, summary) => markReceiptUndone(scope, receiptId, summary)} /></li>)}
-                <li aria-hidden={!working || undefined} className="h-5">{working ? <ActivityRow activity={activityOf(session.turns)} reduced={reduced} /> : null}</li>
+                <li aria-hidden={!working || undefined} className="h-5 empty:hidden">{working ? <ActivityRow activity={activityOf(session.turns)} reduced={reduced} /> : null}</li>
               </ol>
             </PanelAnswer.Provider>
           ) : (
-            <div className="flex min-h-full flex-col justify-end gap-6 py-6" data-testid="agent-empty">
-              <div><p className="text-sm font-medium text-white">Ask the agent</p><p className="mt-1 text-sm text-muted-foreground">It sees your selection and your library, and can place, arrange and remix.</p></div>
-              {suggestions.length > 0 && <ul className="flex flex-wrap items-start gap-2">{suggestions.map((s) => <li key={s}><button type="button" data-testid="agent-suggestion" onClick={() => onSend(s)} className="inline-flex min-h-8 items-center rounded-full border border-border px-3 py-1 text-left text-sm text-gray-300 transition-colors duration-over hover:bg-gray-800 hover:text-white focus-visible:outline-2 focus-visible:outline-[rgb(255_255_255/.32)] max-sm:min-h-11">{s}</button></li>)}</ul>}
-              {ctl.convs?.length ? <div><p className="mb-1 text-xs text-muted-foreground">Recent</p><ConversationList convs={ctl.convs.slice(0, 5)} note={null} activeId={null} busy={busy} onOpen={(c) => void ctl.openConversation(c)} compact /></div> : null}
+            <div className="flex min-h-full flex-col justify-end gap-stack py-block" data-testid="agent-empty">
+              <p className="text-sm2 font-medium">Ask the agent</p>
+              {suggestions.length > 0 && <ul className="flex flex-col items-start gap-float">{suggestions.map((s) => <li key={s}><Button variant="secondary" data-testid="agent-suggestion" onClick={() => onSend(s)} className="py-2 text-left">{s}</Button></li>)}</ul>}
             </div>
           )}
       </div>
-      {above && <div aria-hidden data-testid="agent-messages-fade-top" className="pointer-events-none absolute inset-x-0 top-0 h-3 bg-gradient-to-b from-gray-950 to-transparent" />}
-      {more && <div aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 h-3 bg-gradient-to-t from-gray-950 to-transparent" />}
+      {above && <div aria-hidden data-testid="agent-messages-fade-top" className="pointer-events-none absolute inset-x-px top-0 h-3 bg-gradient-to-b from-surface to-transparent" />}
+      {more && <div aria-hidden className="pointer-events-none absolute inset-x-px bottom-0 h-3 bg-gradient-to-t from-surface to-transparent" />}
     </div>
   );
 }
 
 export function ModelPicker({ scope, ctl }: { scope: AgentScope; ctl: ChatController }) {
-  const { session, models } = ctl, chosen = models.find((m) => m.id === session.model);
+  const { session, models } = ctl;
+  const chosen = models.find(m => m.id === session.model);
+  const short = (chosen?.label ?? session.model).replace(/^(Claude|Gemini|GPT)\s+(?=\D)/, "");
   return (
-    <label className="relative inline-flex h-8 items-center gap-1 rounded-full px-2 text-xs text-gray-300 hover:text-white max-sm:h-11">
+    <label className="relative inline-flex h-11 min-w-11 shrink-0 items-center px-1 text-xs text-muted-foreground">
       <span className="sr-only">Model</span>
-      <select data-testid="agent-model" aria-label="Model" value={session.model} disabled={session.busy} title={chosen?.available === false ? (chosen.reason ?? "Not available") : "Model for the next message"} onChange={(e) => { const m = AgentModelSchema.safeParse(e.target.value); if (m.success) setModel(scope, m.data); }} className="max-w-36 cursor-pointer appearance-none truncate rounded-full bg-transparent pr-4 outline-none focus-visible:ring-2 focus-visible:ring-[rgb(255_255_255/.32)] disabled:cursor-not-allowed max-sm:min-h-11">
-        {models.map((m) => <option key={m.id} value={m.id} disabled={!m.available} title={m.reason ?? undefined}>{m.available ? m.label : `${m.label} (${m.reason ?? "not available"})`}</option>)}
-      </select>
-      <ChevronDown data-testid="agent-model-chevron" className="pointer-events-none absolute right-2 size-3.5 text-gray-400" aria-hidden />
+      <span aria-hidden className="max-w-20 truncate pr-1">{short}</span>
+      <Tooltip label={chosen?.reason || chosen?.label || "Model for the next message"}>
+        <select data-testid="agent-model" aria-label="Model" value={session.model} disabled={session.busy} onChange={(e) => { const m = AgentModelSchema.safeParse(e.target.value); if (m.success) setModel(scope, m.data); }} className="absolute inset-0 size-full cursor-pointer appearance-none rounded-control bg-transparent text-transparent outline-none focus-visible:ring-2 focus-visible:ring-foreground disabled:cursor-not-allowed">
+          {models.map((m) => <option key={m.id} value={m.id} className="bg-surface text-foreground" disabled={!m.available}>{m.available ? m.label : `${m.label} (${m.reason ?? "not available"})`}</option>)}
+        </select>
+      </Tooltip>
+      <ChevronDown data-testid="agent-model-chevron" className="pointer-events-none size-3.5 text-muted-foreground" aria-hidden />
     </label>
   );
 }
@@ -150,7 +182,7 @@ export function Verb({ text, reduced }: { text: string; reduced: boolean }) {
   return (
     <span className="relative inline-grid min-w-0">
       <AnimatePresence initial={false} mode="popLayout">
-        <motion.span key={text} data-testid="agent-verb" initial={reduced ? { opacity: 0 } : { opacity: 0, y: 4, filter: "blur(2px)" }} animate={reduced ? { opacity: 1 } : { opacity: 1, y: 0, filter: "blur(0px)", backgroundPosition: ["100% 0%", "-100% 0%"] }} exit={reduced ? { opacity: 0 } : { opacity: 0, y: -4, filter: "blur(2px)" }} transition={reduced ? { duration: 0.12, ease: "linear" } : { duration: 0.16, ease: [0.23, 1, 0.32, 1], backgroundPosition: { duration: 1.6, ease: "linear", repeat: Infinity } }} className={cn("truncate", reduced ? "text-gray-300" : "bg-clip-text text-transparent")} style={reduced ? undefined : { backgroundImage: "linear-gradient(90deg, #9b9b9b 0%, #9b9b9b 35%, #fdfdfd 50%, #9b9b9b 65%, #9b9b9b 100%)", backgroundSize: "200% 100%" }}>{text}</motion.span>
+        <motion.span key={text} data-testid="agent-verb" initial={reduced ? { opacity: 0 } : { opacity: 0, y: 4, filter: "blur(2px)" }} animate={reduced ? { opacity: 1 } : { opacity: 1, y: 0, filter: "blur(0px)", backgroundPosition: ["100% 0%", "-100% 0%"] }} exit={reduced ? { opacity: 0 } : { opacity: 0, y: -4, filter: "blur(2px)" }} transition={reduced ? { duration: 0.12, ease: "linear" } : { duration: 0.16, ease: [0.23, 1, 0.32, 1], backgroundPosition: { duration: 1.6, ease: "linear", repeat: Infinity } }} className={cn("truncate", reduced ? "text-gray-300" : "bg-clip-text text-transparent")} style={reduced ? undefined : { backgroundImage: "linear-gradient(90deg, var(--color-muted-foreground) 0%, var(--color-muted-foreground) 35%, var(--color-foreground) 50%, var(--color-muted-foreground) 65%, var(--color-muted-foreground) 100%)", backgroundSize: "200% 100%" }}>{text}</motion.span>
       </AnimatePresence>
     </span>
   );
@@ -160,15 +192,29 @@ export const continueOffered = (s: Pick<ChatSession, "turns" | "busy" | "stale" 
   turn === s.turns.at(-1) && turn.role === "assistant" && !!turn.cutOff && turn.status === "error" && !s.busy && !s.stale && !sendBlocked(s as ChatSession);
 export function TurnView({ turn, canvasId, onClearUnsent, onContinue, onUndoReceipt }: { turn: Turn; canvasId?: string; onClearUnsent?: () => void; onContinue?: () => void; onUndoReceipt?: (receiptId: string, summary?: string) => void }) {
   if (turn.role !== "user") return <AssistantView canvasId={canvasId} key={turn.conversationId} turn={turn} onContinue={onContinue} onUndoReceipt={onUndoReceipt} />;
-  return <div className="flex flex-col items-end pl-12" data-testid="agent-turn-user">
-    {turn.files?.length && <><div className="flex flex-wrap justify-end gap-1">{turn.files.map((file,i) => <Picture key={i} file={file} className="size-20 rounded-xl object-cover" />)}</div>
-    <button type="button" className="min-h-11 px-2 text-xs text-gray-300" onClick={() => askWith({ text: turn.text, files: turn.files!, canvasId })}>Use again</button></>}
-    {turn.text && <p className="max-w-full rounded-2xl bg-gray-800 px-3.5 py-2 text-sm break-words whitespace-pre-wrap text-white">{userMessageLine(turn.text)}</p>}{onClearUnsent && <button type="button" onClick={onClearUnsent} className="h-7 rounded-full px-2 text-xs text-gray-400 hover:text-white max-sm:h-11">Clear unsent message</button>}</div>;
+  return <div className="flex flex-col items-end gap-stack" data-testid="agent-turn-user">
+    {turn.files?.length && <><div className="flex flex-wrap justify-end gap-1">{turn.files.map((file,i) => <Picture key={i} file={file} className="size-20 rounded-card object-cover" />)}</div>
+    <Button size="sm" type="button" variant="quiet" onClick={() => askWith({ text: turn.text, files: turn.files!, canvasId })}>Use again</Button></>}
+    {turn.text && <Bubble>{userMessageLine(turn.text)}</Bubble>}{onClearUnsent && <Button size="sm" type="button" onClick={onClearUnsent} variant="quiet">Clear unsent message</Button>}</div>;
 }
 export function repeatedPlacements(parts: readonly TurnPart[]): Set<number> {
   const shown = new Set<string>(), out = new Set<number>();
   parts.forEach((p, i) => { if (p.kind !== "tool" || p.status !== "ok" || !p.items?.length) return; if (p.name === "place_item" && p.items.every((it) => shown.has(it.itemId))) out.add(i); for (const it of p.items) shown.add(it.itemId); });
   return out;
+}
+
+// Keep the original index for keys, repeated placements and streaming state.
+function threadBlocks(parts: readonly TurnPart[], repeats: Set<number>) {
+  type Step = Extract<TurnPart, { kind: "tool" }>;
+  const blocks: { part: TurnPart; index: number; steps?: Step[] }[] = [];
+  parts.forEach((part, index) => {
+    if (part.kind === "tool" && part.status === "ok" && !part.motionRender && (!part.items?.length || repeats.has(index)) && !researchOf(part) && part.name !== "search_web_references") {
+      const previous = blocks.at(-1)?.steps;
+      if (previous) previous.push(part);
+      else blocks.push({ part, index, steps: [part] });
+    } else blocks.push({ part, index });
+  });
+  return blocks;
 }
 
 function AssistantView({ turn, canvasId, onContinue, onUndoReceipt }: { turn: AssistantTurn; canvasId?: string; onContinue?: () => void; onUndoReceipt?: (receiptId: string, summary?: string) => void }) {
@@ -179,14 +225,22 @@ function AssistantView({ turn, canvasId, onContinue, onUndoReceipt }: { turn: As
   const steps = turn.cutOff && turn.status === "error" ? savedSteps(turn) : null, frameKeys = turn.parts.flatMap((p) => (p.kind === "estimate" && p.frameRequest?.canvas?.frameId && p.estimate.approvalKey ? [p.estimate.approvalKey] : []));
   const replyStart = turn.status === "done" && <StartWithReply items={collection?.references?.readyIn(turn) ?? []} />, summary = completed ? <GenerationSummary results={completed}>{replyStart}</GenerationSummary> : replyStart;
   return (
-    <div className="flex flex-col gap-2" data-testid="agent-turn-assistant" data-status={turn.status} data-provider={turn.provider ?? undefined}>
-      {(model || using) && <p className="flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground" data-testid="agent-turn-meta">{model && <span data-testid="agent-turn-model" className="shrink-0 text-gray-400">{model}</span>}{model && using && <span aria-hidden>·</span>}{using && <span data-testid="agent-inspiration" className="min-w-0 truncate">{using}</span>}</p>}
-      {turn.parts.map((p, i) => p.kind === "panel" && (turn.status === "error" || turn.status === "stopped") ? null : <Part canvasId={canvasId} key={partKey(p, i)} part={p} reference={collection?.references?.card(turn, p)} live={turn.status === "running" && (p.kind === "panel" || i === turn.parts.length - 1)} hideCards={repeats.has(i)} conversationId={turn.conversationId} onSettled={settled} />)}
+    <div className="flex flex-col gap-block" data-testid="agent-turn-assistant" data-status={turn.status} data-provider={turn.provider ?? undefined}>
+      {(model || using) && <p className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground" data-testid="agent-turn-meta">{model && <span data-testid="agent-turn-model" className="shrink-0 text-muted-foreground">{model}</span>}{model && using && <span aria-hidden>·</span>}{using && <span data-testid="agent-inspiration" className="min-w-0 truncate">{using}</span>}</p>}
+      {threadBlocks(turn.parts, repeats).map(({ part: p, index: i, steps: group }) => group ? (
+        <details key={partKey(p, i)} className="group text-sm text-muted-foreground">
+          <summary className="flex min-h-11 cursor-pointer list-none items-center gap-1.5 py-stack hover:text-foreground [&::-webkit-details-marker]:hidden">
+            {group.length === 1 && p.kind === "tool" ? p.name === "ui_command" ? "Updated the workspace" : TOOL_LABELS[p.name] : plural(group.length, "step")}
+            <ChevronDown aria-hidden className="size-3.5 shrink-0 transition-transform group-open:rotate-180 motion-reduce:transition-none" />
+          </summary>
+          <div className="grid gap-stack">{group.map((step) => <Part key={step.callId} part={step} live={false} hideCards />)}</div>
+        </details>
+      ) : p.kind === "panel" && (turn.status === "error" || turn.status === "stopped") ? null : <Part canvasId={canvasId} key={partKey(p, i)} part={p} reference={collection?.references?.card(turn, p)} live={turn.status === "running" && (p.kind === "panel" || i === turn.parts.length - 1)} hideCards={repeats.has(i)} conversationId={turn.conversationId} onSettled={settled} />)}
       {frameKeys.length >= 2 ? <RunAllRow keys={frameKeys} completed={completed} summary={summary}>{replyStart}</RunAllRow> : summary}
       {turn.status !== "running" && turn.receipt && <ReceiptBar receipt={turn.receipt} canvasId={canvasId} onUndone={onUndoReceipt} />}
       {turn.status === "running" && empty && turn.parts.at(-1)?.kind !== "tool" && <span className="sr-only">Thinking…</span>}
       {turn.error && <p data-testid="agent-turn-error" role={turn.status === "error" ? "alert" : undefined} className={cn("text-xs", turn.status === "error" ? "text-destructive" : "text-muted-foreground")}>{turn.error}</p>}
-      {steps && <div data-testid="agent-cut-off" className={cn(CARD_BOX, "flex flex-col gap-1.5")}>{steps.length ? <><p className="text-muted-foreground">Saved before it stopped</p><ul className="flex flex-col gap-0.5 text-gray-200">{steps.map((s, i) => <li key={i} className="break-words">{s}</li>)}</ul></> : <p className="text-muted-foreground">Nothing was saved before it stopped.</p>}{onContinue && <div className="flex justify-end"><button type="button" data-testid="agent-continue" onClick={onContinue} className={PRIMARY_PILL}>Continue</button></div>}</div>}
+      {steps && <div data-testid="agent-cut-off" className={cn(CARD_BOX, "flex flex-col gap-1.5")}>{steps.length ? <><p className="text-muted-foreground">Saved before it stopped</p><ul className="flex flex-col gap-0.5 text-gray-200">{steps.map((s, i) => <li key={i} className="break-words">{s}</li>)}</ul></> : <p className="text-muted-foreground">Nothing was saved before it stopped.</p>}{onContinue && <div className="flex justify-end"><Button size="sm" type="button" data-testid="agent-continue" onClick={onContinue} variant="primary">Continue</Button></div>}</div>}
     </div>
   );
 }
@@ -235,17 +289,17 @@ function ReceiptBar({ receipt, canvasId, onUndone }: { receipt: TurnReceipt; can
           {undone ? `Undone · ${undoText || receipt.summary}` : receipt.summary}
         </p>
         {receipt.undoable && !undone && (
-          <button
+          <Button size="sm"
             type="button"
             data-testid="agent-undo-run"
             aria-label="Undo this run"
             disabled={undoing}
             onClick={() => void undo()}
-            className={cn(SEC_PILL, "gap-1.5 text-xs disabled:opacity-50")}
+            variant="secondary"
           >
             {undoing ? <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" aria-hidden /> : <Undo2 className="size-3.5" aria-hidden />}
             <span>{undoing ? "Undoing…" : "Undo this run"}</span>
-          </button>
+          </Button>
         )}
       </div>
       {error && <p role="alert" data-testid="agent-undo-error" className="text-xs text-destructive">{error}</p>}
@@ -259,10 +313,10 @@ function RunAllRow({ keys, completed, summary, children }: { keys: string[]; com
   const credits = cards.reduce((n, c) => n + c.estimate.credits, 0);
   return (
     <div data-testid="agent-run-all" data-phase={state.phase} className={cn(CARD_BOX, "flex flex-col gap-1.5")}>
-      {state.phase === "running" ? <div className="flex items-center gap-2"><Loader2 className="size-3.5 shrink-0 animate-spin text-muted-foreground motion-reduce:animate-none" aria-hidden /><p role="status" className="min-w-0 flex-1 truncate text-gray-200">{state.stopping ? "Stopping: open pictures finish" : `Generating ${state.total} pictures${state.waiting ? ` · ${state.waiting} waiting` : ""}`}</p>{!state.stopping && state.waiting > 0 && <button type="button" data-testid="agent-run-all-stop" onClick={() => stopRunAll(id)} className={SEC_PILL}>Stop</button>}</div>
-        : state.phase === "refused" ? <p role="status" data-testid="agent-run-all-refused" className="text-amber-200">{state.message}</p>
+      {state.phase === "running" ? <div className="flex items-center gap-2"><Loader2 className="size-3.5 shrink-0 animate-spin text-muted-foreground motion-reduce:animate-none" aria-hidden /><p role="status" className="min-w-0 flex-1 truncate text-gray-200">{state.stopping ? "Stopping: open pictures finish" : `Generating ${state.total} pictures${state.waiting ? ` · ${state.waiting} waiting` : ""}`}</p>{!state.stopping && state.waiting > 0 && <Button size="sm" type="button" data-testid="agent-run-all-stop" onClick={() => stopRunAll(id)} variant="secondary">Stop</Button>}</div>
+        : state.phase === "refused" ? <p role="status" data-testid="agent-run-all-refused" className="text-destructive">{state.message}</p>
         : state.phase === "done" ? <p role="status" data-testid="agent-run-all-summary" className="text-gray-200">{state.summary}</p> : null}
-      {offer && <div className="flex items-center justify-end gap-2"><p className="min-w-0 flex-1 truncate text-muted-foreground">{plural(cards.length, "picture")}</p><button type="button" data-testid="agent-run-all-button" onClick={() => void runAll(id, cards)} className={PRIMARY_PILL}>Run all · {plural(credits, "credit")}</button></div>}
+      {offer && <div className="flex items-center justify-end gap-2"><p className="min-w-0 flex-1 truncate text-muted-foreground">{plural(cards.length, "picture")}</p><Button size="sm" type="button" data-testid="agent-run-all-button" onClick={() => void runAll(id, cards)} variant="primary">Run all · {plural(credits, "credit")}</Button></div>}
       {children}
     </div>
   );
@@ -277,22 +331,22 @@ const partKey = (p: TurnPart, i: number) => p.kind === "tool" ? `tool:${p.callId
 
 export function Part({ part, canvasId, reference, live, hideCards = false, conversationId, onSettled }: { part: TurnPart; canvasId?: string; reference?: ConversationRef; live: boolean; hideCards?: boolean; conversationId?: string; onSettled?: EstimateProps["onSettled"] }) {
   switch (part.kind) {
-    case "text": return <div data-testid="agent-answer" data-open={part.open || undefined} className="text-sm leading-[22px] text-gray-200 [&_p]:text-gray-200"><Markdown>{part.text}</Markdown></div>;
+    case "text": return <div data-testid="agent-answer" data-open={part.open || undefined} className="min-w-0"><Prose>{part.text}</Prose></div>;
     case "tool": {
       const webSet = part.name === "search_web_references" && part.status === "ok" ? setIdOfSummary(part.summary) : null, words = toolSummaryText(part);
       const line = (
-        <p data-testid="agent-tool-line" data-tool={part.name} data-status={part.status} className="flex min-w-0 items-center gap-2 text-xs text-gray-400">
+        <div data-testid="agent-tool-line" data-tool={part.name} data-status={part.status} className={cn("flex min-w-0 items-center gap-2 text-sm", part.status === "error" ? "text-destructive" : "text-foreground")}>
           <span className="grid size-3.5 shrink-0 place-items-center" aria-hidden>{part.status === "running" ? <Loader2 className={cn("size-3.5", live && "animate-spin motion-reduce:animate-none")} /> : part.status === "ok" ? <Check className="size-3.5" /> : <TriangleAlert className="size-3.5 text-destructive" />}</span>
           <span className="sr-only">{part.status === "running" ? "Running:" : part.status === "ok" ? "Done:" : "Failed:"}</span>
-          <span className="shrink-0 text-gray-300">{TOOL_LABELS[part.name]}</span>{words && <span className="min-w-0 truncate" title={words}>{words}</span>}
+          <span>{TOOL_LABELS[part.name]}</span>{words && <span className={cn("min-w-0", part.status === "error" ? "break-words" : "truncate")}>{words}</span>}
           {canvasId && part.motionRender && <MotionFullscreen source={{ canvasId, render: part.motionRender }} />}
-        </p>
+        </div>
       );
       const research = !hideCards && researchOf(part);
       const cards = !hideCards && part.status === "ok" && part.items?.length ? <ToolResultCards items={part.items} label={`${TOOL_LABELS[part.name]} results`} /> : null;
       if (!webSet && !cards && !research) return line;
       return (
-        <div className="flex flex-col gap-2">
+        <div className="flex flex-col gap-stack">
           {line}
           {research && <ResearchResults key={JSON.stringify([conversationId, canvasId, part.callId, research.results.map((r) => r.url)])} {...research} canvasId={canvasId} />}
           {webSet && <WebRefGrid setId={webSet} />}
@@ -325,7 +379,7 @@ function EstimateCard({ estimate, request, reference, live, conversationId, onSe
     for (const c of history.cards) { const j = jobs.get(c.estimate); if (j?.status === "success") (c.action === "fix" ? result.fixes : result.retries).push(j); }
     onSettled(estimate, result);
   }, [estimate, jobs, history.cards, onSettled]);
-  if (!generation) return <div data-testid="agent-estimate-card" className="relative rounded-xl border border-gray-800 bg-gray-900 py-2.5 pr-3 pl-16 text-xs"><NumberBadge reference={reference} />Estimate · {estimate.credits} credits · Image generation is unavailable in this mode.</div>;
+  if (!generation) return <div data-testid="agent-estimate-card" className="relative rounded-card border border-gray-800 bg-gray-900 py-2.5 pr-3 pl-16 text-xs"><NumberBadge reference={reference} />Estimate · {estimate.credits} credits · Image generation is unavailable in this mode.</div>;
   const controls = { settle, append: (card: FollowUp) => setHistory((p) => ({ ...p, cards: [...p.cards, card] })), pending: (id: string) => history.cards.some((c) => c.parentJobId === id && !jobs.has(c.estimate)), marked: (id: string) => history.good.includes(id), mark: (id: string) => setHistory((p) => ({ ...p, good: p.good.includes(id) ? p.good.filter((x) => x !== id) : [...p.good, id] })) };
   return (
     <>
@@ -385,12 +439,12 @@ function ActiveEstimateCard({ estimate, request, reference, live = false, settle
       {finished && runReq ? <GenerationResultActions key={finished.id} job={finished} request={runReq} approvalKey={key} status={jobStatus(finished)} marked={marked(finished.id)} onMark={() => mark(finished.id)} pendingQuote={pending(finished.id)} onEstimate={(next, r) => append({ estimate: next, request: r, parentJobId: finished.id, action: finished.status === "success" ? "fix" : "retry", previousResult: finished.status === "success" ? finished.itemId : previousResult })} />
         : request ? (
           <div className="flex flex-1 items-end justify-end gap-2 pt-2">
-            {status && <p data-testid="agent-estimate-status" role="status" className={cn("min-w-0 flex-1 text-muted-foreground", flow.phase === "held" || rec?.state === "unconfirmed" || job?.outcome === "unknown" ? "text-amber-200" : note || flow.phase === "error" ? "whitespace-normal break-words" : job?.landing?.placed === false ? "" : "truncate")}>{status}</p>}
+            {status && <p data-testid="agent-estimate-status" role="status" className={cn("min-w-0 flex-1 text-muted-foreground", flow.phase === "held" || rec?.state === "unconfirmed" || job?.outcome === "unknown" ? "text-foreground" : flow.phase === "error" ? "whitespace-normal break-words text-destructive" : note ? "whitespace-normal break-words" : job?.landing?.placed === false ? "" : "truncate")}>{status}</p>}
             {job && <ChargeNotice job={job} className="shrink-0" />}
-            {flow.phase === "held" && <button type="button" data-testid="generation-held-clear" onClick={gen.clearHeld} className={SEC_PILL}>I checked</button>}
-            {dismiss && (expired || offers) && <button type="button" onClick={dismiss} className="h-8 rounded-full px-3 text-gray-300 hover:text-white focus-visible:outline-2 focus-visible:outline-white/60 max-sm:h-11">Dismiss</button>}
+            {flow.phase === "held" && <Button size="sm" type="button" data-testid="generation-held-clear" onClick={gen.clearHeld} variant="secondary">I checked</Button>}
+            {dismiss && (expired || offers) && <Button size="sm" type="button" onClick={dismiss} variant="quiet">Dismiss</Button>}
             {offers && runs && !status && <span className="min-w-0 flex-1 break-words text-gray-300">Unused · {target}</span>}
-            {offers && <button type="button" data-testid="agent-estimate-run" aria-label={`${runLabel} · ${target}`} disabled={stale || (runs && (!e.allowed || paidOff))} onClick={onRun} className={cn(PRIMARY_PILL, "focus-visible:outline-2 focus-visible:outline-white/60 disabled:cursor-not-allowed disabled:bg-gray-800 disabled:text-muted-foreground")}>{runLabel}</button>}
+            {offers && <Button size="sm" type="button" data-testid="agent-estimate-run" aria-label={`${runLabel} · ${target}`} disabled={stale || (runs && (!e.allowed || paidOff))} onClick={onRun} variant="primary">{runLabel}</Button>}
           </div>
         ) : null}
     </div>
@@ -412,7 +466,7 @@ function jobStatus(job: GenJob): string {
 export function GenerationCard({ job, reference }: { job: GenJob; reference?: ConversationRef }) {
   const running = job.status === "initiated" || job.status === "in_progress", mock = isMockJob(job);
   return (
-    <div data-testid="agent-generation-card" data-status={job.status} data-placeholder={mock} className="relative flex items-center gap-2.5 rounded-xl border border-gray-800 bg-gray-900 py-2.5 pr-3 pl-16 text-xs">
+    <div data-testid="agent-generation-card" data-status={job.status} data-placeholder={mock} className="relative flex items-center gap-2.5 rounded-card border border-gray-800 bg-gray-900 py-2.5 pr-3 pl-16 text-xs">
       <NumberBadge reference={reference} />
       {running && <Loader2 className="size-3.5 shrink-0 animate-spin text-muted-foreground motion-reduce:animate-none" aria-hidden />}
       <div className="min-w-0 flex-1">
@@ -420,7 +474,7 @@ export function GenerationCard({ job, reference }: { job: GenJob; reference?: Co
         <p className="truncate text-muted-foreground" title={job.prompt}>{job.prompt}</p>
         <ChargeNotice job={job} testId="agent-generation-charged" className="block" />
       </div>
-      {job.status === "success" && <Link href={`/i/${encodeURIComponent(job.itemId)}`} data-testid="agent-generation-open" className="shrink-0 rounded-full bg-gray-800 px-3 py-1.5 text-white hover:bg-gray-700">Open</Link>}
+      {job.status === "success" && <Link href={`/i/${encodeURIComponent(job.itemId)}`} data-testid="agent-generation-open" className="shrink-0 rounded-control bg-gray-800 px-3 py-1.5 text-white hover:bg-gray-700">Open</Link>}
     </div>
   );
 }
