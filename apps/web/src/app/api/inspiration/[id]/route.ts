@@ -10,7 +10,9 @@ export const GET = apiRoute(path, "GET", async (req, ctx: Ctx) => {
   catch (e) { return errorResponse(e); }
 });
 export const DELETE = apiRoute(path, "DELETE", async (req, ctx: Ctx) => {
-  if (req.headers.has(AGENT_RUN_HEADER)) return errorResponse(new AgentHttpError(403, "only a person can delete a collection"));
-  return deleteInspiration(requestStoreScope(req), safeDecode((await ctx.params).id)) ? Response.json({ deleted: true }) : notFound("unknown collection");
+  try {
+    if (req.headers.has(AGENT_RUN_HEADER)) throw new AgentHttpError(403, "only a person can delete a collection");
+    return deleteInspiration(requestStoreScope(req), safeDecode((await ctx.params).id)) ? Response.json({ deleted: true }) : notFound("unknown collection");
+  } catch (e) { return errorResponse(e); }
 });
 export const OPTIONS = scopedOptions(path);

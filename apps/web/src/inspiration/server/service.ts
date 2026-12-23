@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { getStore, sniffUpload } from "@stash/data";
+import { getStore, sniffUpload, type Store } from "@stash/data";
 import { INSPIRATION_ID, INSPIRATION_RESULTS_MAX, InspirationCollectionSchema, type AddInspirationInput, type InspirationCollection, type InspirationResult, type InspirationSourceReport, type InspirationSummary, type StoreScope } from "@stash/schema";
 import { AgentHttpError } from "@/agent-server/errors";
 import { isSavableUrl, safeFetch, saveWebAsset } from "@/agent-server/research";
@@ -16,24 +16,30 @@ function inTurn<T>(key: string, fn: () => Promise<T>): Promise<T> {
   void tail.then(() => { if (chains.get(key) === tail) chains.delete(key); });
   return next;
 }
+/** The store, once it has the collections table: an older one gets it from the operator's migration, never from a request. */
+function collections(scope: StoreScope): Store {
+  const store = getStore(scope);
+  if (!store.hasInspiration()) throw new AgentHttpError(503, "Inspiration needs a database migration. Stop Stash House, then run: node tools/workspaces/migrate.mjs --phase inspiration --data <folder that holds stash.db> --apply", "internal");
+  return store;
+}
 const keyOf = (scope: StoreScope, id: string) => JSON.stringify([scope.workspaceId, scope.userId, id]);
 
 function parse(body: string): InspirationCollection | null {
   try { const p = InspirationCollectionSchema.safeParse(JSON.parse(body)); return p.success ? p.data : null; } catch { return null; }
 }
 function read(scope: StoreScope, id: string): InspirationCollection {
-  const body = INSPIRATION_ID.test(id) ? getStore(scope).readInspiration(id) : null, c = body ? parse(body) : null;
+  const body = INSPIRATION_ID.test(id) ? collections(scope).readInspiration(id) : null, c = body ? parse(body) : null;
   if (!c) throw new AgentHttpError(404, "unknown collection");
   return c;
 }
 function write(scope: StoreScope, c: InspirationCollection): InspirationCollection {
   const valid = InspirationCollectionSchema.parse(c);
-  getStore(scope).writeInspiration({ id: valid.id, createdAt: valid.createdAt, updatedAt: valid.updatedAt, body: JSON.stringify(valid) });
+  collections(scope).writeInspiration({ id: valid.id, createdAt: valid.createdAt, updatedAt: valid.updatedAt, body: JSON.stringify(valid) });
   return valid;
 }
 /** Forgets a saved mark whose item has since left the library. */
 function current(scope: StoreScope, c: InspirationCollection): InspirationCollection {
-  const store = getStore(scope);
+  const store = collections(scope);
   return { ...c, results: c.results.map((r) => (r.savedItemId && !store.getItem(r.savedItemId) ? { ...r, savedItemId: null } : r)) };
 }
 
@@ -55,7 +61,7 @@ export function blend(brief: string, outcomes: readonly SourceOutcome[]): Fresh[
 const newId = () => `ic_${randomBytes(8).toString("hex")}`;
 const numbered = (results: readonly Fresh[], from = 0): InspirationResult[] => results.map((r, i) => ({ ...r, index: from + i, savedItemId: null }));
 function create(scope: StoreScope, brief: string, sources: InspirationSourceReport[], results: readonly Fresh[]): InspirationCollection {
-  const at = new Date().toISOString(), store = getStore(scope);
+  const at = new Date().toISOString(), store = collections(scope);
   const made = write(scope, { id: newId(), brief, createdAt: at, updatedAt: at, sources, results: numbered(results) });
   for (const body of store.listInspiration(KEEP + 20).slice(KEEP)) { const old = parse(body); if (old) store.deleteInspiration(old.id); }
   return made;
@@ -63,6 +69,7 @@ function create(scope: StoreScope, brief: string, sources: InspirationSourceRepo
 
 /** Reads every gallery for the brief and keeps what it found as a new collection. Nothing enters the library. */
 export async function collectInspiration(scope: StoreScope, brief: string): Promise<InspirationCollection> {
+  collections(scope); // nothing is fetched for a store that cannot keep the answer
   // One fan-out at a time per person: a second click waits, and then answers from the pages just read.
   return inTurn(keyOf(scope, "collect"), async () => {
     const outcomes = await fanOut(topicsOf(brief)), results = blend(brief, outcomes);
@@ -79,6 +86,7 @@ export async function collectInspiration(scope: StoreScope, brief: string): Prom
 
 /** Finds an agent with its own browser brings in, as a new collection or onto one that exists. */
 export async function addInspiration(scope: StoreScope, input: AddInspirationInput): Promise<{ collection: InspirationCollection; added: number; left: number }> {
+  collections(scope);
   const unsafe = input.results.find((r) => !isSavableUrl(r.imageUrl) || !isSavableUrl(r.pageUrl));
   if (unsafe) throw new AgentHttpError(400, `not a public https address: ${unsafe.title}`);
   const add = (base: InspirationCollection) => {
@@ -111,11 +119,11 @@ export async function addInspiration(scope: StoreScope, input: AddInspirationInp
 
 export const getInspiration = (scope: StoreScope, id: string): InspirationCollection => current(scope, read(scope, id));
 export const listInspiration = (scope: StoreScope): InspirationSummary[] =>
-  getStore(scope).listInspiration(50).flatMap((body) => {
+  collections(scope).listInspiration(50).flatMap((body) => {
     const c = parse(body);
     return c ? [{ id: c.id, brief: c.brief, createdAt: c.createdAt, updatedAt: c.updatedAt, count: c.results.length, saved: c.results.filter((r) => r.savedItemId).length }] : [];
   });
-export const deleteInspiration = (scope: StoreScope, id: string): boolean => INSPIRATION_ID.test(id) && getStore(scope).deleteInspiration(id);
+export const deleteInspiration = (scope: StoreScope, id: string): boolean => INSPIRATION_ID.test(id) && collections(scope).deleteInspiration(id);
 
 const resultOf = (c: InspirationCollection, index: number): InspirationResult => {
   const r = c.results[index];

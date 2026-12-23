@@ -116,6 +116,22 @@ describe("collections", () => {
   });
 });
 
+describe("a store from before collections", () => {
+  it("answers 503 with the command to run on every route, before any site is asked", async () => {
+    const id = "ic_0123456789abcdef", token = createCredential(store(), { kind: "assistant", name: "Older store", scopes: ["library:read", "saves:create"] } as never).token;
+    const spy = vi.spyOn(Object.getPrototypeOf(store()), "hasInspiration").mockReturnValue(false);
+    try {
+      const answers = [
+        await collect("a wine app"), await root.GET(req("/api/inspiration")), await one.GET(req(`/api/inspiration/${id}`), at(id)), await one.DELETE(req(`/api/inspiration/${id}`, "DELETE"), at(id)),
+        await thumb.GET(req(`/api/inspiration/${id}/0/thumb`), at(id, 0)), await save.POST(req(`/api/inspiration/${id}/0/save`, "POST"), at(id, 0)),
+        await ingest.POST(req("/api/assistant/inspiration", "POST", { brief: "x", results: [{ source: "Pinterest", title: "Pin", pageUrl: "https://www.pinterest.com/pin/1/", imageUrl: "https://i.pinimg.com/1.jpg" }] }, { authorization: `Bearer ${token}` })),
+      ];
+      for (const res of answers) expect([res.status, (await res.json()).error]).toEqual([503, expect.stringContaining("node tools/workspaces/migrate.mjs --phase inspiration --data")]);
+      expect(asked).toEqual([]);
+    } finally { spy.mockRestore(); }
+  });
+});
+
 describe("finds from an agent with a browser", () => {
   const find = (n: number, over = {}) => ({ source: "Pinterest", title: `Pin ${n}`, pageUrl: `https://www.pinterest.com/pin/${n}/`, imageUrl: `https://i.pinimg.com/736x/${n}.jpg`, ...over });
   const cred = (scopes = ["library:read", "saves:create"]) => createCredential(store(), { kind: "assistant", name: "Test client", scopes } as never).token;

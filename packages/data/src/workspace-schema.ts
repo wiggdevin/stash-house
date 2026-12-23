@@ -53,6 +53,4 @@ CREATE TABLE IF NOT EXISTS canvas_subdocs (workspace_id TEXT NOT NULL, canvas_id
 CREATE TABLE IF NOT EXISTS uploads (workspace_id TEXT NOT NULL, id TEXT NOT NULL, path TEXT NOT NULL, uploader_id TEXT NOT NULL, kind TEXT NOT NULL, bytes INTEGER NOT NULL CHECK(bytes >= 0), created_at TEXT NOT NULL, status TEXT NOT NULL, PRIMARY KEY (workspace_id,id), UNIQUE (workspace_id,path), FOREIGN KEY (workspace_id,uploader_id) REFERENCES workspace_members(workspace_id,user_id));
 CREATE TABLE IF NOT EXISTS schema_migrations (version TEXT PRIMARY KEY, applied_at TEXT NOT NULL, receipt_digest TEXT NOT NULL, owner_email TEXT NOT NULL);`;
 
-export const INSPIRATION_SCHEMA = `CREATE TABLE IF NOT EXISTS inspiration_collections (workspace_id TEXT NOT NULL, user_id TEXT NOT NULL, id TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(workspace_id,id), FOREIGN KEY(workspace_id,user_id) REFERENCES workspace_members(workspace_id,user_id));`;
-
 export const MEDIA_SCHEMA = `CREATE TABLE IF NOT EXISTS web_ref_sets (workspace_id TEXT NOT NULL, user_id TEXT NOT NULL, id TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(workspace_id,id), FOREIGN KEY(workspace_id,user_id) REFERENCES workspace_members(workspace_id,user_id));`;
