@@ -78,6 +78,7 @@ export const routePolicies: Record<string, Partial<Record<string, RoutePolicy>>>
 };
 
 export const pagePolicies: Record<string, RoutePolicy> = {
+  "/design": "self",
   "/": "shared", "/b/[boardId]": "shared", "/boards": "shared", "/inbox": "shared", "/new": "shared", "/search": "shared",
   "/i/[itemId]": "shared", "/canvas": "shared", "/canvas/[canvasId]": "shared", "/agent-log": "owner",
   "/connect-agents": "fenced-5", "/connect-assistant": "fenced-5", "/connect-extension": "fenced-5", "/makes/site/[makeId]": "fenced-6",

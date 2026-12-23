@@ -49,7 +49,7 @@ const AdContactSheet = defineComponent({
                     {tile.status === "ready" && target ? <AdThumb layout={tile.layout} width={target.width} height={target.height} label={`${name} layout preview`} /> : (
                       <span className="grid w-full place-items-center rounded-md bg-gray-950 px-1 text-center text-[10px] leading-3 text-gray-400 shadow-[inset_0_0_0_1px_rgb(255_255_255/.12)]" style={{ aspectRatio: target ? `${target.width} / ${target.height}` : "1 / 1" }}>{tile.status === "error" ? tile.message : "Preparing…"}</span>
                     )}
-                    <AnimatePresence>{applied && <motion.span key="applied" data-testid="ad-sheet-applied" {...appliedMotion(reduced)} className="absolute top-1 right-1 grid size-5 place-items-center rounded-full bg-[#fdfdfd] text-[#0e0e0e]"><Check aria-hidden className="size-3" strokeWidth={3} /></motion.span>}</AnimatePresence>
+                    <AnimatePresence>{applied && <motion.span key="applied" data-testid="ad-sheet-applied" {...appliedMotion(reduced)} className="absolute top-1 right-1 grid size-5 place-items-center rounded-full bg-white text-black"><Check aria-hidden className="size-3" strokeWidth={3} /></motion.span>}</AnimatePresence>
                   </span>
                   <span className="flex min-w-0 items-center justify-between gap-1 px-0.5 text-[11px] leading-4">
                     <span className="truncate text-gray-200">{name}</span>

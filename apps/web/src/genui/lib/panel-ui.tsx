@@ -5,8 +5,8 @@ import { motion, useReducedMotion } from "motion/react";
 import { REDUCED, RISE } from "@/agent-ui/dock/motion";
 import { usePanelErrors } from "@/genui/PanelBoundary";
 
-export const PANEL_BUTTON = "min-h-9 max-sm:min-h-11 rounded-full bg-[#fdfdfd] px-3 text-xs font-medium text-[#0e0e0e] hover:bg-[#fdfdfd]/85 focus-visible:ring-2 focus-visible:ring-white/40 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50";
-export const PANEL_SECONDARY = "inline-flex min-h-9 items-center justify-center gap-1.5 rounded-full border border-[#2f2f2f] px-3 text-xs font-medium text-[#d4d4d4] transition-colors duration-150 hover:bg-white/[.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 disabled:cursor-not-allowed disabled:opacity-40 max-sm:min-h-11";
+export const PANEL_BUTTON = "min-h-9 max-sm:min-h-11 rounded-full bg-white px-3 text-xs font-medium text-black hover:bg-white/85 focus-visible:ring-2 focus-visible:ring-white/40 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50";
+export const PANEL_SECONDARY = "inline-flex min-h-9 items-center justify-center gap-1.5 rounded-full border border-gray-800 px-3 text-xs font-medium text-gray-300 transition-colors duration-150 hover:bg-white/[.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 disabled:cursor-not-allowed disabled:opacity-40 max-sm:min-h-11";
 export const PANEL_LABEL = "text-[11px] leading-4 font-normal text-gray-400";
 export const PANEL_RUBRIC = "text-[10px] leading-3 font-medium tracking-[.08em] text-gray-500 uppercase";
 export const PANEL_CHIP = "shrink-0 rounded-full border border-gray-800 px-2 py-0.5 text-[11px] leading-4 text-gray-300";

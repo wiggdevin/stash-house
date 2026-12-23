@@ -7,6 +7,7 @@ import { FRAME_SETTLING_MESSAGE } from "../frame-settling";
 import { AgentHttpError, deleteConversation, getConversation, listConversations, renameConversation, streamChat } from "./client";
 import { readEntry, writeEntry } from "./generation-history";
 import { createStore, lsGet, lsSet, sleep, useStore } from "./shared";
+import { dockThreadActions } from "./thread-actions";
 import { applyEvent, finishTurn, newAssistantTurn, turnsFromMessages, type AssistantTurn, type Turn, type TurnPart, type UserTurn } from "./thread";
 import { forgetCollection } from "./thread/collection";
 
@@ -72,7 +73,16 @@ export interface ClientCommandMeta {
    * never.
    */
   readonly signal?: AbortSignal;
+  /**
+   * Called once the server has confirmed the acknowledgement of a command that asked for a new chat (NEW_CHAT_ACTION),
+   * and never on a guess: the run starts the new chat when it has finished and this has been called, in either order.
+   * Absent: this command came from no chat run that can do so.
+   */
+  readonly newChatConfirmed?: () => void;
 }
+/** The activate_action id that starts a new chat once the reply that asked for it has finished. */
+export const NEW_CHAT_ACTION = "chat:new";
+export const isNewChatCommand = (command: ClientCommand): boolean => command.type === "activate_action" && command.actionId === NEW_CHAT_ACTION;
 export type ClientCommandRefusalReason = "expired" | "displaced" | "workspace_mismatch" | "unavailable";
 export interface ClientCommandRefusal { readonly reason: ClientCommandRefusalReason; readonly error: string }
 export type ClientCommandExecutor = (commandId: string, command: ClientCommand, meta: ClientCommandMeta) => void | Promise<unknown>;
@@ -84,15 +94,15 @@ export type ClientCommandRefuser = (commandId: string, command: ClientCommand, r
  * `ended` aborts when the run is stopped (its controller's signal) or its stream ends, whichever comes first.
  * `offset` is the smallest (receipt - issuedAt) seen on it: transit and delay plus the difference between the clocks.
  */
-interface CommandStream { readonly base: string; readonly scope: AgentScope; readonly ended: AbortController; offset: number | null }
+interface CommandStream { readonly base: string; readonly scope: AgentScope; readonly ended: AbortController; readonly newChatConfirmed?: () => void; offset: number | null }
 /** `refusal`: refused on receipt (the tab is keeping as many command ids as it can; see receiveClientCommand). */
 interface QueuedCommand { readonly commandId: string; readonly command: ClientCommand; readonly meta: ClientCommandMeta; readonly stream: CommandStream; readonly displaced?: boolean; readonly refusal?: ClientCommandRefusal }
-function commandStream(scope: AgentScope, signal: AbortSignal): CommandStream {
+function commandStream(scope: AgentScope, signal: AbortSignal, newChatConfirmed?: () => void): CommandStream {
   const ended = new AbortController();
   // A stop reaches the commands in the same call: abort listeners run synchronously.
   if (signal.aborted) ended.abort();
   else signal.addEventListener("abort", () => ended.abort(), { once: true });
-  return { base: appPath("/"), scope, ended, offset: null };
+  return { base: appPath("/"), scope, ended, newChatConfirmed, offset: null };
 }
 const endCommandStream = (stream: CommandStream) => stream.ended.abort();
 
@@ -160,6 +170,7 @@ function commandMeta(e: Extract<ChatEvent, { type: "client_command" }>, stream: 
     workspaceId: e.origin ? e.origin.workspaceId : workspaceOfBase(stream.base),
     canvasId: e.origin ? e.origin.canvasId : stream.scope.type === "canvas" ? stream.scope.canvasId : null,
     signal: stream.ended.signal,
+    newChatConfirmed: stream.newChatConfirmed,
   };
 }
 
@@ -182,8 +193,9 @@ export function clientCommandRefusal(command: ClientCommand, meta: ClientCommand
     return { reason: "workspace_mismatch", error: "The command was issued for another canvas than the chat that received it." };
   }
   // A canvas command acts only on the canvas its run was issued for. A run with no canvas (a library chat) has no
-  // authority over a canvas the tab shows now; off a canvas, its preview and chrome commands still run.
-  if (CANVAS_COMMANDS.has(command.type) && typeof window !== "undefined" && shownCanvasId() !== meta.canvasId) {
+  // authority over a canvas the tab shows now; off a canvas, its preview and chrome commands still run. A new chat is not a canvas command: it acts on
+  // the run's own chat, whatever the tab shows.
+  if (CANVAS_COMMANDS.has(command.type) && !isNewChatCommand(command) && typeof window !== "undefined" && shownCanvasId() !== meta.canvasId) {
     return {
       reason: "workspace_mismatch",
       error: meta.canvasId === null
@@ -392,7 +404,10 @@ export async function refreshReferences(scope: AgentScope, id: string) {
     if (reads.get(before.key) === token && cur.conversationId === id && cur.references === before.references) update(scope, (s) => ({ ...s, references: referenceIndex(detail) }));
   } catch { /* keep last snapshot */ } finally { if (reads.get(before.key) === token) reads.delete(before.key); }
 }
+/** Kept in place of a chat id after New chat, so a reload stays on the empty chat until something is sent or opened. */
+const FRESH = "new";
 export function resetSession(scope: AgentScope) {
+  lsSet(THREAD_KEY(scope), FRESH);
   if (controllers.has(scopeKey(scope))) stopChat(scope);
   for (const r of getSession(scope).frames) if (!r.conversationId) r.controller.abort();
   const s = getSession(scope);
@@ -441,6 +456,7 @@ export const sendBlocked = (s: ChatSession): ThreadOpKind | "failed" | null => p
 export async function restoreThread(scope: AgentScope): Promise<void> {
   const s = getSession(scope);
   if (s.busy || s.conversationId || s.turns.length) return ensureThreads(scope);
+  if (lsGet(THREAD_KEY(scope)) === FRESH) { if (s.thread === "idle") update(scope, (x) => ({ ...x, thread: "new" })); return ensureThreads(scope); }
   const isLibrary = scope.type === "library";
   const key = scopeKey(scope), joined = s.op?.kind === "list" ? listReads.get(key) : undefined, loaded = s.threads !== null && s.listNote === null ? s.threads : null, op = take(scope, "restore", !!joined);
   if (!op) return;
@@ -527,7 +543,7 @@ export function startChat(scope: AgentScope, message: string, context: AgentCont
   if (s.busy && (!frame || live.length !== 1 || !live[0]!.conversationId || live[0]!.frame.id === frame.id)) return null;
   if (target && (target.epoch !== epoch || target.conversationId !== s.conversationId)) return null;
   const userTurn: UserTurn = { id: nextId(), role: "user", text, context, ...(target?.pictures?.length && { files: target.pictures.map(p => p.file) }) }, reply = newAssistantTurn(nextId());
-  const req: ChatRequest = { scope, message: text, context, ...(target?.pictures?.length && { attachments: target.pictures.map(p => p.id) }), model: s.model, ...(s.conversationId && !target?.newFrameThread && !live.some((r) => r.conversationId === s.conversationId) ? { conversationId: s.conversationId } : {}), ...(frame && { parallel: true }), ...(target?.point && { mark: target.point.mark }), ...(target?.autonomous ? { autonomous: true } : {}), ...(s.conversationId && pickedRefs?.length ? { pickedRefs } : {}) };
+  const req: ChatRequest = { scope, message: text, context, ...(target?.pictures?.length && { attachments: target.pictures.map(p => p.id) }), model: s.model, ...(s.conversationId && !target?.newFrameThread && !live.some((r) => r.conversationId === s.conversationId) ? { conversationId: s.conversationId } : {}), ...(frame && { parallel: true }), ...(target?.point && { mark: target.point.mark }), ...(target?.autonomous !== undefined ? { autonomous: target.autonomous } : {}), ...(s.conversationId && pickedRefs?.length ? { pickedRefs } : {}) };
   if (target?.frame) return sendFrame(scope, req, target, userTurn, reply);
   const ctl = new AbortController(); controllers.set(key, ctl);
   update(scope, (x) => { const last = x.turns.at(-1), turns = !x.conversationId && last?.role === "assistant" && last.status === "stopped" ? x.turns.slice(0, -2) : x.turns; return { ...x, busy: true, thread: "ready", turns: [...turns, userTurn, reply] }; });
@@ -537,9 +553,9 @@ export const sendChat = (scope: AgentScope, message: string, context: AgentConte
   startChat(scope, message, context)?.then((r) => r.end) ?? Promise.resolve("refused");
 
 async function runChat(scope: AgentScope, req: ChatRequest, stale: boolean, was: ThreadState, userTurn: UserTurn, reply: AssistantTurn, ctl: AbortController, point?: SendTarget["point"]): Promise<SendResult> {
-  const key = scopeKey(scope), storageKey = THREAD_KEY(scope), runEpoch = epoch, mine = () => controllers.get(key) === ctl, commands = commandStream(scope, ctl.signal);
+  const key = scopeKey(scope), storageKey = THREAD_KEY(scope), runEpoch = epoch, mine = () => controllers.get(key) === ctl, commands = commandStream(scope, ctl.signal, () => { confirmed = true; onConfirmed?.(); });
   const result = (end: SendResult["end"]): SendResult => ({ end, withdraw: () => update(scope, (x) => ({ ...x, turns: x.turns.filter((t) => t.id !== userTurn.id && t.id !== reply.id), unsent: x.unsent.filter((t) => t.user.id !== userTurn.id) })) });
-  let thread = req.conversationId ?? null, accepted = false;
+  let thread = req.conversationId ?? null, accepted = false, failed = false, completed = false, confirmed = false, onConfirmed: (() => void) | null = null;
   const acceptThread = (id: string) => {
     if (accepted || !mine() || (thread && thread !== id)) return;
     accepted = true; point?.accepted(); if (!thread) lsSet(storageKey, id);
@@ -568,6 +584,7 @@ async function runChat(scope: AgentScope, req: ChatRequest, stale: boolean, was:
           if (scope.type === "canvas" && e.type === "tool_result" && e.name === "render_motion" && e.ok && e.motionRender) notifyMotionRender(scope.canvasId, e.motionRender.makeId);
           if (getSession(scope).conversationId !== thread) continue;
           if (e.type === "done") done = true;
+          else if (e.type === "error") failed = true;
           updateRunning(scope, reply.id, (t) => applyEvent(t, e));
         }
         break;
@@ -579,7 +596,8 @@ async function runChat(scope: AgentScope, req: ChatRequest, stale: boolean, was:
       }
     }
     if (mine()) updateRunning(scope, reply.id, (t) => finishTurn(t, ctl.signal.aborted ? "stopped" : "ended"));
-    return { ...result("ended"), completed: accepted && done && mine() && !ctl.signal.aborted };
+    completed = accepted && done && mine() && !ctl.signal.aborted;
+    return { ...result("ended"), completed };
   } catch (err) {
     const msg = ctl.signal.aborted ? null : err instanceof AgentHttpError ? (err.status === 501 ? "The agent is not available yet." : err.message) : "The agent could not be reached.";
     if (!mine()) return result("ended");
@@ -596,6 +614,20 @@ async function runChat(scope: AgentScope, req: ChatRequest, stale: boolean, was:
   } finally {
     endCommandStream(commands);
     if (mine()) { controllers.delete(key); update(scope, (x) => ({ ...x, busy: false })); }
+    // The new chat the agent asked for. Checked again when it starts, since the confirmation may come after the run: the
+    // same chat, with this reply still its last, and nothing the user has begun since.
+    const startNewChat = () => {
+      const s = getSession(scope);
+      if (runEpoch !== epoch || ctl.signal.aborted || controllers.has(key) || s.busy || pendingOp(s) || s.conversationId !== thread || s.turns.at(-1)?.id !== reply.id) return false;
+      const dock = dockThreadActions(scope);
+      if (dock) dock.startFresh(); else resetSession(scope);
+      return true;
+    };
+    if (completed && !failed) {
+      // Before the reads below: starting a new chat drops a list read that is under way, and the old chat needs no references.
+      if (confirmed) startNewChat();
+      else onConfirmed = () => { onConfirmed = null; if (startNewChat()) void refreshThreads(scope); };
+    }
     if (accepted && thread && runEpoch === epoch) void refreshReferences(scope, thread);
     if ((thread || ctl.signal.aborted) && runEpoch === epoch) void refreshThreads(scope);
   }
