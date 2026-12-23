@@ -199,6 +199,8 @@ it("reserves phone and desktop card space before loading thumbnails", async () =
   try {
     const data = fixture(4);
     data.results[0]!.tags = ["landing page"];
+    data.results[0]!.foundBy = "agent";
+    data.results[0]!.savedItemId = "saved";
     await open(data);
     const list = screen.getByRole("list", { name: "Finds" });
     const card = list.querySelector("li")!;
@@ -209,7 +211,9 @@ it("reserves phone and desktop card space before loading thumbnails", async () =
     fireEvent.resize(window);
     expect(parseFloat(list.style.height)).toBeGreaterThan(0);
     const height = card.style.height;
-    expect(parseFloat(height)).toBeGreaterThan(parseFloat(card.style.width));
+    expect(parseFloat(height)).toBeCloseTo(parseFloat(card.style.width) / 0.8 + 56);
+    click("Select");
+    expect(card.style.height).toBe(height);
     fireEvent.error(card.querySelector("img")!);
     expect(card.style.height).toBe(height);
   } finally { width.mockRestore(); }
@@ -331,7 +335,8 @@ it("keeps lazy images and failed placeholders across selection, and identifies a
   data.results[1]!.foundBy = "agent";
   await open(data);
   const link = screen.getByRole("link", { name: /Open Find 1 on Posters, added by an agent/ });
-  expect(within(link).getByText("added by an agent")).toBeTruthy();
+  const thumbnail = link.querySelector("img")!.parentElement!;
+  expect(within(thumbnail).getByText("added by an agent")).toBeTruthy();
   const list = screen.getByRole("list", { name: "Finds" });
   const images = list.querySelectorAll("img");
   fireEvent.error(images[0]!);

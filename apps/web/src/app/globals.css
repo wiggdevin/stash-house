@@ -86,6 +86,9 @@
   --placeholder-mix: 8%;
 }
 
+/* Keep light error text readable on gray-900 without changing other delete controls. */
+.theme-light .inspiration { --destructive: 190 18 60; }
+
 @theme inline {
   --font-sans: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
 

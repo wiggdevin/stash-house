@@ -19,15 +19,15 @@ export type Batch = { action: "move" | "copy" | "remove" | "delete"; saves: read
 const button = "min-h-11 rounded-full px-4 font-medium hover:bg-gray-800 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40";
 const numberOf = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
 
-export function SaveDialogFrame({ title, children, close, busy }: { title: string; children: ReactNode; close: () => void; busy?: boolean }) {
+export function SaveDialogFrame({ title, children, close, busy, className }: { className?: string; title: string; children: ReactNode; close: () => void; busy?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   useFocusTrap(ref); useHotkeyScope("board-saves", { blocking: true }); useHotkey("escape", close, "board-saves", !busy);
   return createPortal(
     <div className="fixed inset-0 z-[60] grid place-items-center bg-black/60 p-3" onClick={() => !busy && close()}>
-      <div ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="board-save-title" aria-busy={busy} className="max-h-[90dvh] w-full min-w-0 max-w-sm animate-chip-in overflow-y-auto overscroll-contain rounded-[20px] border border-white/[.06] bg-gray-950 p-5 text-sm text-gray-300 shadow-2xl outline-none [overflow-wrap:anywhere]" onClick={(e) => e.stopPropagation()}>
+      <div ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="board-save-title" aria-busy={busy} className={cn("max-h-[90dvh] w-full min-w-0 max-w-sm motion-safe:transition-transform motion-safe:duration-200 ease-out-expo motion-safe:starting:translate-y-1 motion-safe:starting:scale-95 overflow-y-auto overscroll-contain rounded-[20px] border border-white/[.06] bg-gray-950 p-5 text-sm text-gray-300 shadow-2xl outline-none [overflow-wrap:anywhere]", className)} onClick={(e) => e.stopPropagation()}>
         <h2 id="board-save-title" className="mb-3 text-xl font-medium text-white">{title}</h2>
         {children}
-        <button type="button" disabled={busy} className={cn(button, "mt-2 w-full text-white")} onClick={close}>Cancel</button>
+        <button type="button" disabled={busy} className={cn(button, "mt-2 w-full text-white transition duration-over focus-visible:outline-none focus-visible:ring-offset-2 focus-visible:ring-offset-popover motion-safe:active:scale-[0.97]")} onClick={close}>Cancel</button>
       </div>
     </div>, document.body,
   );
