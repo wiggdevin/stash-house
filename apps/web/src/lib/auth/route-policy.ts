@@ -66,7 +66,7 @@ export const routePolicies: Record<string, Partial<Record<string, RoutePolicy>>>
   ...uniform("self", {
     "/api/boards/[id]/prefs": "GET PUT", "/api/favorites/[itemId]": "PUT DELETE", "/api/favorites": "GET",
     "/api/pills/[id]": "PATCH DELETE", "/api/pills": "GET POST", "/api/searches/recent": "GET POST DELETE", "/api/web-references/[setId]": "GET",
-    ...prefix("/api/inspiration", { "": "GET POST", "/[id]": "GET DELETE", "/[id]/[index]/save": "POST", "/[id]/[index]/thumb": "GET" }),
+    ...prefix("/api/inspiration", { "": "GET POST", "/[id]": "GET DELETE", "/[id]/[index]/save": "POST", "/[id]/[index]/thumb": "GET", "/[id]/taste": "GET" }),
   }),
   ...uniform("owner", { "/api/agent/telemetry": "GET POST", "/api/boards/[id]/merge": "POST", "/api/boards/deletions": "POST", "/api/boards/deletions/[id]/undo": "POST" }),
   "/api/boards/[id]": { GET: "shared", PATCH: "shared", DELETE: "owner" },

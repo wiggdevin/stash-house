@@ -14,7 +14,7 @@ const { topicsOf, forgetPagesForTests } = await import("@/inspiration/server/sou
 const { blend, forgetThumbsForTests } = await import("@/inspiration/server/service");
 const root = await import("@/app/api/inspiration/route"), one = await import("@/app/api/inspiration/[id]/route");
 const thumb = await import("@/app/api/inspiration/[id]/[index]/thumb/route"), save = await import("@/app/api/inspiration/[id]/[index]/save/route");
-const ingest = await import("@/app/api/assistant/inspiration/route"), guard = await import("@/assistant-server/guard");
+const taste = await import("@/app/api/inspiration/[id]/taste/route"), ingest = await import("@/app/api/assistant/inspiration/route"), guard = await import("@/assistant-server/guard");
 
 const BASE = "http://127.0.0.1:5590", store = () => getStore(fixtureScope());
 const at = (id: string, index?: number | string) => ({ params: Promise.resolve({ id, index: String(index) }) }) as never;
@@ -223,7 +223,7 @@ describe("a store from before collections", () => {
     try {
       const answers = [
         await collect("a wine app"), await root.GET(req("/api/inspiration")), await one.GET(req(`/api/inspiration/${id}`), at(id)), await one.DELETE(req(`/api/inspiration/${id}`, "DELETE"), at(id)),
-        await thumb.GET(req(`/api/inspiration/${id}/0/thumb`), at(id, 0)), await save.POST(req(`/api/inspiration/${id}/0/save`, "POST"), at(id, 0)),
+        await taste.GET(req(`/api/inspiration/${id}/taste`), at(id)), await thumb.GET(req(`/api/inspiration/${id}/0/thumb`), at(id, 0)), await save.POST(req(`/api/inspiration/${id}/0/save`, "POST"), at(id, 0)),
         await ingest.POST(req("/api/assistant/inspiration", "POST", { brief: "x", results: [{ source: "Pinterest", title: "Pin", pageUrl: "https://www.pinterest.com/pin/1/", imageUrl: "https://i.pinimg.com/1.jpg" }] }, { authorization: `Bearer ${token}` })),
       ];
       for (const res of answers) expect([res.status, (await res.json()).error]).toEqual([503, expect.stringContaining("node tools/workspaces/migrate.mjs --phase inspiration --data")]);
