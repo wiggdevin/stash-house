@@ -12,6 +12,7 @@ import { GENERATION_FOLLOW_VERSION } from "../src/generation-follow";
 import { GENERATION_APPROVAL_VERSION } from "../src/generation-approval";
 import { ASSISTANT_LEDGER_VERSION } from "../src/assistant-ledger";
 import { ITEM_INSIGHTS_VERSION } from "../src/item-insights";
+import { INSPIRATION_VERSION } from "../src/inspiration-schema";
 import { sha256File } from "./fixture-store";
 // @ts-expect-error plain ESM tool without types
 import * as core from "../../../tools/switch/core.mjs";
@@ -67,7 +68,7 @@ function makeLaunchctlMock(cfg: any, init: string[], hooks: { onBootstrap?: (pli
   return { loaded, boots, calls, run };
 }
 
-// The seed is a store from before the generation and insights phases: drop what a fresh store now creates.
+// The seed is a store from before the generation, insights and inspiration phases: drop what a fresh store now creates.
 const INSIGHT_DROP = "DROP TRIGGER items_insights_cleanup; DROP TABLE item_insights; DROP TABLE item_field_marks; DROP TABLE item_insights_revision; DROP TABLE smart_boards; DROP TABLE smart_board_picks; DROP TABLE inbox_dismissals; DROP TABLE board_deletions; DROP TABLE assistant_quota; DROP TABLE assistant_boards;";
 
 beforeAll(() => {
@@ -75,7 +76,7 @@ beforeAll(() => {
   vi.stubEnv("HOME", work);
   vi.stubEnv("STASH_STORE_MEDIA", join(work, "store"));
   const store = openIdentityStore(seed);
-  store.db.exec(`DROP INDEX generation_jobs_approval; DROP TABLE generation_follow; ${INSIGHT_DROP} DELETE FROM schema_migrations WHERE version IN ('${GENERATION_FOLLOW_VERSION}','${GENERATION_APPROVAL_VERSION}','${ITEM_INSIGHTS_VERSION}','${ASSISTANT_LEDGER_VERSION}'); PRAGMA wal_checkpoint(TRUNCATE);`);
+  store.db.exec(`DROP INDEX generation_jobs_approval; DROP TABLE generation_follow; ${INSIGHT_DROP} DROP TABLE inspiration_collections; DELETE FROM schema_migrations WHERE version IN ('${GENERATION_FOLLOW_VERSION}','${GENERATION_APPROVAL_VERSION}','${ITEM_INSIGHTS_VERSION}','${ASSISTANT_LEDGER_VERSION}','${INSPIRATION_VERSION}'); PRAGMA wal_checkpoint(TRUNCATE);`);
   store.db.close();
   for (const s of ["-wal", "-shm"]) rmSync(seed + s, { force: true });
 });
@@ -172,17 +173,18 @@ describe("checks 6, 7 & 9: backup, phase parity & failure handling", { timeout: 
 
   it("matches migrate.mjs schema/receipts/rows, enforces phase order, and handles close/tx faults", () => {
     const a = freshCase("staged"), b = freshCase("inplace");
-    for (const phase of ["generation-follow", "generation-approval", "item-insights"])
+    for (const phase of ["generation-follow", "generation-approval", "item-insights", "inspiration"])
       expect(spawnSync(process.execPath, [migrate, "--phase", phase, "--data", join(work, "staged", "data"), "--apply"], { encoding: "utf8" }).status).toBe(0);
     expect([core.applyPhase(b, "follow", deps).state, core.applyPhase(b, "approval", deps).state]).toEqual(["follow", "both"]);
-    expect(core.applyPhase(b, "insights", deps)).toMatchObject({ status: "applied", state: "both", insights: "full" });
+    expect(core.applyPhase(b, "insights", deps)).toMatchObject({ status: "applied", state: "both", insights: "full", inspiration: "none" });
+    expect(core.applyPhase(b, "inspiration", deps)).toMatchObject({ status: "applied", state: "both", insights: "full", inspiration: "full" });
     const read = (db: string) => {
       const d = new DatabaseSync(db, { readOnly: true });
       try { return { schema: d.prepare("SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name").all(), receipts: d.prepare("SELECT version, receipt_digest, owner_email FROM schema_migrations ORDER BY version").all(), rows: core.contentDigest(d).rows }; } finally { d.close(); }
     };
     const staged = read(a.db), inplace = read(b.db), { schema_migrations: _1, ...restA } = staged.rows, { schema_migrations: _2, ...restB } = inplace.rows;
-    expect([inplace.schema, inplace.receipts, restB, core.applyPhase(b, "follow", deps).status, core.applyPhase(b, "approval", deps).status, core.applyPhase(b, "insights", deps).status])
-      .toEqual([staged.schema, staged.receipts, restA, "already-applied", "already-applied", "already-applied"]);
+    expect([inplace.schema, inplace.receipts, restB, core.applyPhase(b, "follow", deps).status, core.applyPhase(b, "approval", deps).status, core.applyPhase(b, "insights", deps).status, core.applyPhase(b, "inspiration", deps).status])
+      .toEqual([staged.schema, staged.receipts, restA, "already-applied", "already-applied", "already-applied", "already-applied"]);
     expect(() => core.applyPhase(freshCase("ins-order"), "insights", deps)).toThrow(/requires generation-follow-v1/);
 
     const ord = freshCase("order"), beforeOrd = sha256File(ord.db);
@@ -203,6 +205,10 @@ describe("checks 6, 7 & 9: backup, phase parity & failure handling", { timeout: 
     const r = new DatabaseSync(half.db, { readOnly: true });
     expect([core.phaseState(r), core.insightsState(r)]).toEqual(["both", "partial"]); r.close();
     expect(() => core.applyPhase(half, "insights", deps)).toThrow(/item-insights/);
+
+    // A different table of the same name is never written over.
+    const other = freshCase("insp-partial"), ow = new DatabaseSync(other.db); ow.exec("CREATE TABLE Inspiration_Collections (x)"); ow.close();
+    expect(() => core.applyPhase(other, "inspiration", deps)).toThrow(/exists and differs/);
   });
 });
 
@@ -211,6 +217,8 @@ describe("status, baseline probe, rollback & hold flows", { timeout: 60000 }, ()
     expect(await core.status(freshCase("status-stopped"), { ...deps, probeTries: 1, sleep: async () => {} })).toMatchObject({ outcome: "STOPPED", exit: 20, phases: "none" });
     const half = freshCase("status-ins-partial"), hw = new DatabaseSync(half.db); hw.exec("CREATE TABLE item_field_marks (x)"); hw.close();
     expect(await core.status(half, { ...deps, probeTries: 1, sleep: async () => {} })).toMatchObject({ outcome: "HOLD", exit: 30, why: "partial schema object", insights: "partial" });
+    const other = freshCase("status-insp-partial"), ow = new DatabaseSync(other.db); ow.exec("CREATE TABLE inspiration_collections (x)"); ow.close();
+    expect(await core.status(other, { ...deps, probeTries: 1, sleep: async () => {} })).toMatchObject({ outcome: "HOLD", exit: 30, why: "partial schema object", inspiration: "partial" });
     expect(Object.values(core.OUTCOMES).map((o: any) => o.exit)).toEqual([0, 10, 20, 30]);
 
     const bCfg = freshCase("baseline"), snap = () => readdirSync(join(work, "baseline", "data")).map((f) => `${f}:${sha256File(join(work, "baseline", "data", f))}`);
@@ -247,6 +255,18 @@ describe("status, baseline probe, rollback & hold flows", { timeout: 60000 }, ()
     });
   });
 
+  it("starts the old release again when the inspiration step fails", async () => {
+    const cfg = fakeCase("insp-fails", true), mock = makeLaunchctlMock(cfg, [cfg.webLabel, cfg.syncLabel]);
+    const at = (name: string) => { if (name === "in-inspiration-tx") throw new Error("disk full"); };
+    await withServers(cfg, (_q, res) => { res.writeHead(200); res.end("ok"); }, async () => {
+      const result = await core.runSwitch(cfg, { ...deps, at, run: mock.run, probeTries: 2, baselineTries: 2, probeGapMs: 0 });
+      expect(result).toMatchObject({ result: "old", reason: "inspiration step failed" });
+    });
+    expect(mock.boots).toEqual([cfg.oldRelease, cfg.oldRelease]);
+    const db = new DatabaseSync(cfg.db, { readOnly: true });
+    expect(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='inspiration_collections'").get()).toBeUndefined(); db.close();
+  });
+
   it("rehearses a switch and rollback with a disposable database and simulated service jobs", async () => {
     const cfg = fakeCase("rehearsal", true);
     const mock = makeLaunchctlMock(cfg, [cfg.webLabel, cfg.syncLabel]);
@@ -255,6 +275,7 @@ describe("status, baseline probe, rollback & hold flows", { timeout: 60000 }, ()
       const result = await core.runSwitch(cfg, options);
       expect(result.result).toBe("new");
       expect(existsSync(result.backup)).toBe(true);
+      expect(result.steps.find((s: { step: string }) => s.step === "inspiration")).toMatchObject({ status: "applied", inspiration: "full" });
       expect(await core.startOld(cfg, options)).toMatchObject({ release: "old", probe: { ok: true } });
     });
     expect(mock.boots).toEqual([cfg.newRelease, cfg.newRelease, cfg.oldRelease, cfg.oldRelease]);
