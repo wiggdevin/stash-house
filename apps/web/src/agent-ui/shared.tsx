@@ -1,13 +1,14 @@
 "use client";
 import type { GenEstimateRequest, GenModelOption } from "@stash/schema";
 import { useEffect, useRef, useSyncExternalStore, type KeyboardEvent } from "react";
+import { control, focusRing } from "@/ui/controls";
 import { cn } from "@/lib/cn";
 import type { GenChoice } from "./genOptions";
 
-export const RING = "focus-visible:outline-2 focus-visible:outline-[rgb(255_255_255/.32)]";
-export const ICON_BTN = `grid size-8 shrink-0 place-items-center rounded-full text-gray-400 transition-colors duration-over hover:bg-gray-800 hover:text-white ${RING} disabled:opacity-35 disabled:hover:bg-transparent max-sm:size-11`;
-export const PILL_BTN = `inline-flex min-h-8 shrink-0 items-center justify-center gap-1 rounded-full px-2.5 text-xs font-medium text-gray-300 hover:bg-gray-800 hover:text-white ${RING} disabled:opacity-40 max-sm:min-h-11 pointer-coarse:min-h-11`;
-export const PRIMARY_PILL = cn(PILL_BTN, "bg-white text-black hover:bg-gray-200 hover:text-black");
+export const RING = focusRing;
+export const ICON_BTN = control("quiet", "sm", true);
+export const PILL_BTN = control("quiet", "sm");
+export const PRIMARY_PILL = control("primary", "sm");
 
 export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 export const maxSourcesOf = (m: GenModelOption) => m.slots?.find((s) => s.id === "sources")?.max ?? m.limits?.sourcesMax ?? m.maxSources;
@@ -59,5 +60,5 @@ export function useDismiss(active: boolean, onClose: (viaKey: boolean) => void, 
 }
 
 export function PromptLimit({ limit, id, testId, className }: { limit: { over: boolean; text: string | null }; id?: string; testId?: string; className?: string }) {
-  return limit.text ? <p id={id} data-testid={testId} role={limit.over ? "alert" : "status"} className={cn("text-xs tabular-nums", limit.over ? "text-amber-200" : "text-muted-foreground", className)}>{limit.text}</p> : null;
+  return limit.text ? <p id={id} data-testid={testId} role={limit.over ? "alert" : "status"} className={cn("text-xs tabular-nums", limit.over ? "text-destructive" : "text-muted-foreground", className)}>{limit.text}</p> : null;
 }

@@ -16,7 +16,7 @@ function seenFill(background: string | null): string | null {
   if (!background || !/^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(background)) return background;
   if (!page) {
     const v = typeof document === "undefined" ? [] : getComputedStyle(document.documentElement).getPropertyValue("--page").trim().split(/\s+/).map(Number);
-    page = v.length === 3 && v.every(Number.isFinite) ? v : [14, 14, 14];
+    page = v.length === 3 && v.every(Number.isFinite) ? v : [9, 9, 10];
   }
   const a = background.length === 9 ? parseInt(background.slice(7), 16) / 255 : 1;
   return "#" + [1, 3, 5].map((i, j) => Math.round(parseInt(background.slice(i, i + 2), 16) * a + page![j]! * (1 - a)).toString(16).padStart(2, "0")).join("");

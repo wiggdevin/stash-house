@@ -1,30 +1,17 @@
 "use client";
 import { motion } from "motion/react";
-import { useContext, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { useContext, useRef, useState, type KeyboardEvent } from "react";
+import { Button, MediaGrid } from "@/ui";
 import { cardMotion, motionProps } from "../dock/motion";
 import { Collection, NumberBadge } from "./collection";
 import { ResultCard, type ResultCardItem } from "./ResultCard";
 
 interface ResultCardsProps { items: readonly ResultCardItem[]; reduced: boolean; onPlace?: (item: ResultCardItem) => void; onOpen?: (item: ResultCardItem) => void; onSave?: (item: ResultCardItem) => void; onHover?: (item: ResultCardItem | null) => void; onPlaceAll?: (items: readonly ResultCardItem[]) => void; onSaveAll?: (items: readonly ResultCardItem[]) => void; savedIds?: ReadonlySet<string>; label?: string; }
-export const columnsFor = (width: number, coarse: boolean) => (coarse && width > 0 && width < 380 ? 2 : 3);
-export function useResultColumns(ref: RefObject<HTMLElement | null>, dep: unknown): number {
-  const [cols, setCols] = useState(3);
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const coarse = !!window.matchMedia?.("(pointer: coarse)").matches;
-    const update = () => setCols(columnsFor(el.clientWidth, coarse || !!window.matchMedia?.("(max-width: 639px)").matches));
-    update();
-    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(update) : null;
-    ro?.observe(el);
-    return () => ro?.disconnect();
-  }, [ref, dep]);
-  return cols;
-}
+export const RESULT_COLUMNS = 2;
 
 export function ResultCards({ items, reduced, onPlace, onOpen, onSave, onHover, onPlaceAll, onSaveAll, savedIds, label = "Results" }: ResultCardsProps) {
-  const collection = useContext(Collection), [active, setActive] = useState(0), cells = useRef<(HTMLElement | null)[]>([]), grid = useRef<HTMLDivElement>(null);
-  const cols = useResultColumns(grid, items.length > 0);
+  const collection = useContext(Collection), [active, setActive] = useState(0), cells = useRef<(HTMLElement | null)[]>([]);
+  const cols = RESULT_COLUMNS;
   const onKey = (i: number) => (e: KeyboardEvent<HTMLElement>) => {
     if (e.target !== e.currentTarget) return;
     const go: Record<string, number> = { ArrowRight: i + 1, ArrowLeft: i - 1, ArrowDown: i + cols, ArrowUp: i - cols, Home: 0, End: items.length - 1 };
@@ -35,10 +22,10 @@ export function ResultCards({ items, reduced, onPlace, onOpen, onSave, onHover, 
   if (!items.length) return null;
   const rows = Math.ceil(items.length / cols);
   return (
-    <div data-testid="agent-result-cards" className="flex flex-col gap-2">
-      <div ref={grid} role="grid" aria-label={label} aria-rowcount={rows} className="flex flex-col gap-2">
+    <div data-testid="agent-result-cards" className="flex flex-col gap-stack">
+      <div role="grid" aria-label={label} aria-rowcount={rows} className="flex flex-col gap-stack">
         {Array.from({ length: rows }, (_, r) => (
-          <div role="row" key={r} className={cols === 2 ? "grid grid-cols-2 gap-2" : "grid grid-cols-3 gap-2"}>
+          <MediaGrid role="row" key={r}>
             {items.slice(r * cols, r * cols + cols).map((item, c) => {
               const i = r * cols + c;
               return (
@@ -48,13 +35,13 @@ export function ResultCards({ items, reduced, onPlace, onOpen, onSave, onHover, 
                 </motion.div>
               );
             })}
-          </div>
+          </MediaGrid>
         ))}
       </div>
       {(onPlaceAll || onSaveAll) && (
-        <p className="flex gap-3 text-xs">
-          {onPlaceAll && <button type="button" data-testid="agent-result-place-all" onClick={() => onPlaceAll(items)} className="text-gray-300 hover:text-white max-sm:min-h-11 max-sm:px-1">Place all</button>}
-          {onSaveAll && <button type="button" data-testid="agent-result-save-all" aria-haspopup="dialog" onClick={() => onSaveAll(items)} className="text-gray-300 hover:text-white max-sm:min-h-11 max-sm:px-1">Save to board</button>}
+        <p className="-ml-3 flex gap-3 text-xs">
+          {onPlaceAll && <Button size="sm" variant="quiet" data-testid="agent-result-place-all" onClick={() => onPlaceAll(items)}>Place all</Button>}
+          {onSaveAll && <Button size="sm" variant="quiet" data-testid="agent-result-save-all" aria-haspopup="dialog" onClick={() => onSaveAll(items)}>Save to board</Button>}
         </p>
       )}
     </div>

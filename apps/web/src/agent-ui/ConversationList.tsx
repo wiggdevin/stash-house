@@ -1,12 +1,12 @@
 "use client";
+import { Button, IconButton, Row } from "@/ui";
 import { cleanTitle } from "@stash/data/title";
 import type { Conversation } from "@stash/schema";
 import { Pencil, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { cn } from "@/lib/cn";
-import { ICON_BTN, onEscape, RING } from "./shared";
+import { onEscape } from "./shared";
 
-const CONFIRM_BTN = `h-8 shrink-0 rounded-full px-2.5 text-xs hover:bg-gray-800 ${RING} max-sm:h-11`;
 function shortDate(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";
@@ -41,27 +41,27 @@ export function ConversationList({ convs, note, activeId, busy, onOpen, onRename
               {renaming === c.id ? (
                 <input data-testid="agent-thread-rename" aria-label="Chat name" defaultValue={c.title} maxLength={80} autoFocus onFocus={(e) => e.currentTarget.select()} onBlur={() => setRenaming(null)}
                   onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); endRename(c.id); } else if (e.key === "Enter") { e.preventDefault(); const t = cleanTitle(e.currentTarget.value); endRename(c.id); if (t && t !== c.title) onRename?.(c.id, t); } }}
-                  className="min-w-0 flex-1 rounded-lg bg-gray-900 px-2 py-2 text-sm text-white outline-none focus-visible:ring-2 focus-visible:ring-[rgb(255_255_255/.32)] max-sm:min-h-11" />
+                  className="min-w-0 flex-1 rounded-row bg-gray-900 px-2 py-2 text-sm text-white outline-none focus-visible:ring-2 focus-visible:ring-foreground max-sm:min-h-11" />
               ) : confirming === c.id ? (
                 <div role="group" data-testid="agent-delete-confirm" aria-label={`Delete ${name}?`} onKeyDown={onEscape(() => endConfirm(c.id))} className="flex min-w-0 flex-1 items-center gap-0.5">
                   <p className="min-w-0 flex-1 px-2 py-1 text-xs leading-4 text-gray-300">Delete this chat and its messages? Canvas items stay.</p>
-                  <button type="button" data-testid="agent-conversation-delete-confirm" aria-label={`Delete ${name} for good`} disabled={busy} className={cn(CONFIRM_BTN, "text-red-300")}
+                  <Button size="sm" type="button" data-testid="agent-conversation-delete-confirm" aria-label={`Delete ${name} for good`} disabled={busy} variant="danger"
                     onClick={() => {
                       setConfirming(null);
                       const i = convs.findIndex((x) => x.id === c.id), near = convs[i + 1]?.id ?? convs[i - 1]?.id, wasOpen = c.id === activeId;
                       void onDelete?.(c.id).then((ok) => { if (!ok) setRefocus({ id: c.id, testId: "agent-conversation-delete" }); else if (!wasOpen && near) setRefocus({ id: near, testId: "agent-conversation" }); });
-                    }}>Delete</button>
-                  <button type="button" data-testid="agent-conversation-keep" aria-label="Keep this chat" autoFocus onClick={() => endConfirm(c.id)} className={cn(CONFIRM_BTN, "text-gray-400 hover:text-white")}>Keep</button>
+                    }}>Delete</Button>
+                  <Button size="sm" type="button" data-testid="agent-conversation-keep" aria-label="Keep this chat" autoFocus onClick={() => endConfirm(c.id)} variant="quiet">Keep</Button>
                 </div>
               ) : (
                 <>
-                  <button type="button" data-testid="agent-conversation" data-conversation-id={c.id} disabled={busy} aria-current={c.id === activeId || undefined} onClick={() => onOpen(c)}
-                    className="flex min-w-0 flex-1 items-center justify-between gap-3 rounded-lg px-2 py-2 text-left text-sm text-gray-200 transition-colors duration-over hover:bg-gray-900 disabled:opacity-50 aria-[current]:bg-gray-900 max-sm:min-h-11">
+                  <Row data-testid="agent-conversation" data-conversation-id={c.id} disabled={busy} aria-current={c.id === activeId || undefined} onClick={() => onOpen(c)}
+                    className="flex min-w-0 flex-1 items-center justify-between gap-3 rounded-row px-2 py-2 text-left text-sm text-gray-200 transition-colors duration-over hover:bg-gray-900 disabled:opacity-50 aria-[current]:bg-gray-900 max-sm:min-h-11">
                     <span className="min-w-0 truncate">{c.title || "Untitled chat"}</span><time className="shrink-0 text-xs text-muted-foreground" dateTime={c.updatedAt}>{shortDate(c.updatedAt)}</time>
-                  </button>
+                  </Row>
                   {!compact && <>
-                    <button type="button" data-testid="agent-conversation-rename" aria-label={`Rename ${name}`} title="Rename" disabled={busy} onClick={() => setRenaming(c.id)} className={cn(ICON_BTN, "text-gray-500")}><Pencil className="size-3.5" aria-hidden /></button>
-                    <button type="button" data-testid="agent-conversation-delete" aria-label={`Delete ${name}`} title="Delete" disabled={busy} onClick={() => setConfirming(c.id)} className={cn(ICON_BTN, "text-gray-500")}><Trash2 className="size-3.5" aria-hidden /></button>
+                    <IconButton icon={Pencil} type="button" data-testid="agent-conversation-rename" label={`Rename ${name}`} disabled={busy} onClick={() => setRenaming(c.id)} />
+                    <IconButton icon={Trash2} type="button" data-testid="agent-conversation-delete" label={`Delete ${name}`} disabled={busy} onClick={() => setConfirming(c.id)} />
                   </>}
                 </>
               )}

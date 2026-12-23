@@ -49,7 +49,7 @@ export const TOOL_LABELS: Readonly<Record<UiToolName, string>> = Object.assign(O
   duplicate_nodes: "Duplicate layers", set_node_lock: "Set layer lock", set_node_visibility: "Set layer visibility",
   transform_node: "Transform layer", set_item_display: "Set item display", set_item_view: "Set item view",
   detach_node: "Detach layer", reorder_nodes: "Reorder layers", resize_frame_preset: "Resize frame",
-  update_storyboard_shot: "Update shot", manage_live_panel: "Update live panel", ui_command: "Update workspace UI",
+  update_storyboard_shot: "Update shot", manage_live_panel: "Update live panel", ui_command: "Update workspace",
   research_web: "Research web", collect_inspiration: "Collect inspiration", save_web_asset: "Save web asset", manage_chrome: "Customize toolbar",
   list_components: "List components", get_component: "Inspect component",
   create_component: "Create component", update_component: "Update component", video_to_component: "Convert video to component",
@@ -61,6 +61,7 @@ export function toolSummaryText(part: Pick<ToolPart, "name" | "summary" | "error
   if (part.error) return part.error;
   const s = part.summary;
   switch (part.name) {
+    case "ui_command": return "";
     case "place_item": return /^placed\b/.test(s) ? (part.items?.[0]?.title.trim() ? `Placed ${part.items[0].title.trim()}` : "Placed on the canvas") : s;
     case "search_web_references": return s.replace(/,\s*set (?:wr_[0-9a-f]{16}|\?)$/, "");
     case "build_site": case "edit_site": case "rebuild_site_section": case "change_site": case "duplicate_site": return s.replace(/, make [A-Za-z0-9_-]{1,100}$/, "");
@@ -174,7 +175,7 @@ const READ_ONLY_TOOLS: ReadonlySet<UiToolName> = new Set<UiToolName>([
 ]);
 const NO_CHANGE = /^(?:removed 0,|card unchanged$|row already gone$)/;
 export const savedSteps = (turn: Pick<AssistantTurn, "parts">) =>
-  turn.parts.flatMap((p) => (p.kind === "tool" && p.status === "ok" && p.name !== OTHER_TOOL && !READ_ONLY_TOOLS.has(p.name) && !NO_CHANGE.test(p.summary) ? [`${TOOL_LABELS[p.name]}: ${toolSummaryText(p)}`] : []));
+  turn.parts.flatMap((p) => (p.kind === "tool" && p.status === "ok" && p.name !== OTHER_TOOL && p.name !== "ui_command" && !READ_ONLY_TOOLS.has(p.name) && !NO_CHANGE.test(p.summary) ? [`${TOOL_LABELS[p.name]}: ${toolSummaryText(p)}`] : []));
 export const CONTINUE_MESSAGE = "Continue where you stopped.";
 
 export function finishTurn(turn: AssistantTurn, how: "ended" | "stopped" | { error: string }): AssistantTurn {

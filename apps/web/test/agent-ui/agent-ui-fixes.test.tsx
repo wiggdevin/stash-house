@@ -110,6 +110,7 @@ describe("1. Shared Autonomy toggle on Library & Canvas docks", () => {
     fireEvent.click(screen.getByTestId("agent-dock-toggle"));
     fireEvent.click(screen.getByTestId("agent-expand"));
 
+    fireEvent.click(await screen.findByTestId("agent-more"));
     const toggle = await screen.findByTestId("agent-autonomy");
     expect(toggle.getAttribute("aria-pressed")).toBe("true");
 
@@ -121,6 +122,7 @@ describe("1. Shared Autonomy toggle on Library & Canvas docks", () => {
     await waitFor(() => expect(screen.queryByTestId("agent-stop")).toBeNull());
 
     // Toggle autonomy OFF — persists and updates shared store
+    if (!screen.queryByTestId("agent-autonomy")) fireEvent.click(screen.getByTestId("agent-more"));
     fireEvent.click(screen.getByTestId("agent-autonomy"));
     expect(screen.getByTestId("agent-autonomy").getAttribute("aria-pressed")).toBe("false");
     expect(localStorage.getItem("stash:agent-autonomy")).toBe("0");
@@ -128,7 +130,7 @@ describe("1. Shared Autonomy toggle on Library & Canvas docks", () => {
     fireEvent.change(screen.getByTestId("agent-composer"), { target: { value: "Second canvas prompt" } });
     fireEvent.click(screen.getByTestId("agent-send"));
     await waitFor(() => expect(f.find("POST", "/api/agent/chat")).toHaveLength(2));
-    expect((f.find("POST", "/api/agent/chat")[1]!.body as { autonomous?: boolean }).autonomous).toBeUndefined();
+    expect((f.find("POST", "/api/agent/chat")[1]!.body as { autonomous?: boolean }).autonomous).toBe(false);
     await waitFor(() => expect(screen.queryByTestId("agent-stop")).toBeNull());
 
     // Switching to GlobalAgentDock sees the exact same toggled-off shared state
@@ -142,6 +144,7 @@ describe("1. Shared Autonomy toggle on Library & Canvas docks", () => {
     );
     fireEvent.click(await screen.findByTestId("agent-dock-toggle"));
     fireEvent.click(screen.getByTestId("agent-expand"));
+    fireEvent.click(await screen.findByTestId("agent-more"));
     expect((await screen.findByTestId("agent-autonomy")).getAttribute("aria-pressed")).toBe("false");
   });
 });

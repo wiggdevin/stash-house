@@ -3,8 +3,9 @@ import { ScopedAnchor, ScopedImg, ScopedVideo } from "@/lib/auth/scoped-tags";
 import { PreviewImg } from "@/lib/preview-img";
 import { usePageLoaded } from "@/lib/page-loaded";
 import { useEffect, useId, useState, type ReactNode } from "react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
+import { displayUrl, safeHref } from "@/lib/display";
+export { displayUrl, isSvg, safeHref } from "@/lib/display";
+export { Markdown } from "@/lib/Markdown";
 import { CANVAS_SPEC, mediaUrl, type Asset, type CanvasItemNode, type Chapter, type ItemKind, type ItemSummary, type MediaRef, type SizedMedia, type Swatch, type Typeface } from "@stash/schema";
 import type { SheetProps } from "@/contracts";
 import { cn } from "@/lib/cn";
@@ -12,20 +13,8 @@ import { PartsList, partNamer } from "./assets";
 
 export type SheetDetail = "tiny" | "compact" | "full";
 export const sheetDetail = (w: number): SheetDetail => (w < 160 ? "tiny" : w < 360 ? "compact" : "full");
-export const isSvg = (ref: MediaRef) => /\.svg$/i.test((ref.root === "remote" ? ref.url : ref.path).split("?")[0] ?? "");
 export const ratioOf = (w: number | null | undefined, h: number | null | undefined, fb = 4 / 5) => (w && h ? w / h : fb);
 export const fmtVal = (v: unknown) => (v == null ? "–" : typeof v === "string" ? v : JSON.stringify(v));
-
-export function displayUrl(ref: MediaRef | null | undefined, poster?: MediaRef | null): string | null {
-  if (!ref) return poster ? displayUrl(poster) : null;
-  return isSvg(ref) ? (poster && !isSvg(poster) ? mediaUrl(poster) : null) : mediaUrl(ref);
-}
-
-export function safeHref(url: string | null | undefined): string | null {
-  if (!url) return null;
-  try { const u = new URL(url); return u.protocol === "http:" || u.protocol === "https:" ? u.toString() : null; }
-  catch { return null; }
-}
 
 export const domainOf = (url: string | null | undefined) => { const h = safeHref(url); return h ? new URL(h).hostname.replace(/^www\./, "") : null; };
 
@@ -232,15 +221,6 @@ export function ChapterList({ chapters, onPick, activeIndex, testIdPrefix = "cha
   );
 }
 
-export function Markdown({ children, testId }: { children: string; testId?: string }) {
-  return (
-    <div data-testid={testId} className="space-y-2 text-sm text-gray-300 [&_a]:text-white [&_a]:underline [&_code]:rounded-xs [&_code]:bg-gray-800 [&_code]:px-1 [&_li]:ml-4 [&_ol]:list-decimal [&_strong]:text-white [&_table]:w-full [&_td]:border [&_td]:border-gray-800 [&_td]:px-2 [&_th]:border [&_th]:border-gray-800 [&_th]:px-2 [&_ul]:list-disc">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml urlTransform={(u) => safeHref(u) ?? ""} components={{ a: ({ href, children: c }) => { const s = safeHref(href); return s ? <ScopedAnchor href={s} target="_blank" rel="noopener noreferrer" data-testid="markdown-link">{c}</ScopedAnchor> : <span>{c}</span>; }, img: ({ alt }) => <span className="text-muted-foreground">[{alt || "image"}]</span> }}>
-        {children}
-      </ReactMarkdown>
-    </div>
-  );
-}
 
 export const CardShell = ({ summary, children, className }: { summary: ItemSummary; children: ReactNode; className?: string }) =>
   <figure data-testid="item-card" data-kind={summary.kind} data-item-id={summary.id} className={cn("relative overflow-hidden rounded-grid bg-placeholder", className)}>{children}</figure>;

@@ -20,6 +20,7 @@ import { registerCanvasChat } from "@/maker/site/start";
 import { siteKey } from "@/maker/site/useSite";
 import { useAgentCapabilities } from "./capabilities";
 import { AgentHttpError, previewEstimate } from "./client";
+import { Button, Tooltip } from "@/ui";
 import { DockShell, PIN_WIDTH, type Stub } from "./dock/DockShell";
 import { visibleBand } from "./dock/visibleBand";
 import { EstimateConfirm } from "./EstimateConfirm";
@@ -222,6 +223,6 @@ export const canvasContextText = (selected: number, onCanvas: number, scope: Age
 function CanvasContextChip({ selected, onCanvas, scope, reveal }: { selected: number; onCanvas: number; scope: AgentFocusScope | null; reveal?: () => void }) {
   const pick = useSiteSelectionEntry()?.selection, label = [pick ? [pick.tag, pick.text.trim() || pick.stashId].join(" · ") : null, canvasContextText(selected, onCanvas, scope)].filter(Boolean).join(" · ");
   const cls = "min-w-0 truncate text-left text-xs text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring";
-  return reveal ? <button type="button" data-testid="agent-context" onClick={reveal} aria-live="polite" aria-label={`Show selection · ${label}`} title={label} className={cls}>{label}</button>
+  return reveal ? <Tooltip label={label}><Button variant="quiet" size="sm" type="button" data-testid="agent-context" onClick={reveal} aria-live="polite" aria-label={`Show selection · ${label}`} className={cls}><span className="truncate">{label}</span></Button></Tooltip>
     : <p data-testid="agent-context" role="status" tabIndex={0} aria-label={label} title={label} aria-live="polite" className={cls}>{label}</p>;
 }

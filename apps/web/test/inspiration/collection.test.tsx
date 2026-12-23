@@ -431,8 +431,6 @@ const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync
 it("only requests taste when pressed, keeps the grid while loading and restores collected order", async () => {
   await open();
   const group = screen.getByRole("group", { name: "Sort finds and filter by source" });
-  expect(group.classList).toContain("sm:flex-wrap");
-  expect(group.classList).toContain("max-sm:overflow-x-auto");
   const control = within(group).getByRole("button", { name: closest });
   expect(control.getAttribute("aria-pressed")).toBe("false");
   expect(fetch).toHaveBeenCalledTimes(1);
@@ -448,12 +446,12 @@ it("only requests taste when pressed, keeps the grid while loading and restores 
   resolve(Response.json(ranked([4, 1, 2])));
   await waitFor(() => expect(numbers()).toEqual([4, 1, 2, 0, 3, 5]));
   expect(cards()[0]).toBe(original[4]);
-  expect(cards()[0]?.querySelector("a")?.title).toBe("Close to Poster 4");
-  expect(cards()[3]?.querySelector("a")?.title).toBe("Find 0");
+  expect(cards()[0]?.querySelector("a")?.getAttribute("aria-description")).toBe("Close to Poster 4");
+  expect(cards()[3]?.querySelector("a")?.hasAttribute("aria-description")).toBe(false);
   expect(control.getAttribute("aria-pressed")).toBe("true");
   click(closest);
   expect(numbers()).toEqual([0, 1, 2, 3, 4, 5]);
-  expect(cards()[4]?.querySelector("a")?.title).toBe("Find 4");
+  expect(cards()[4]?.querySelector("a")?.hasAttribute("aria-description")).toBe(false);
 });
 
 it("keeps thumbnails, saved links, single saves and filtered shift ranges tied to the original finds", async () => {
@@ -586,9 +584,9 @@ it("keeps the agent note, similarity reason and full title on a ranked card", as
   click(closest);
   await waitFor(() => expect(numbers()[0]).toBe(4));
   const link = within(cards()[0]!).getByRole("link");
-  expect(link.title).toContain("Close to Poster 4");
-  expect(link.title).toContain("Look at the spacing");
-  expect(within(link).getByText("Find 4").title).toBe("Find 4");
+  fireEvent.pointerMove(link);
+  expect((await screen.findByRole("tooltip")).textContent).toContain("Close to Poster 4 · Look at the spacing");
+  expect(link.getAttribute("aria-label")).toContain("Find 4");
 });
 
 it.each(["Add to canvas", "Save to library", "Save to board"])("keeps ranked picks through a failed refresh for %s", async (action) => {

@@ -1,4 +1,5 @@
 "use client";
+import { Surface, Button } from "@/ui";
 import { getFrame } from "@stash/doc";
 import { ComponentArtifactSchema, type ComponentArtifact } from "@stash/schema";
 import { lazy, Suspense, useContext, useRef, useState, type ReactNode } from "react";
@@ -99,7 +100,7 @@ function GeneratedPanel(blockProps: GeneratedBlockProps) {
       return <div {...meta} className="text-xs text-muted-foreground">{live ? LOADING : "Component unavailable."}</div>;
     }
     return (
-      <section {...meta} data-artifact-id={componentBlock.artifactId} className="overflow-hidden rounded-xl border border-gray-800 bg-gray-900 text-gray-200">
+      <Surface variant="raised" {...meta} data-artifact-id={componentBlock.artifactId} className="overflow-hidden p-0">
         <ComponentWidgetFrame
           artifactId={componentBlock.artifactId}
           artifact={componentBlock.artifact}
@@ -121,13 +122,13 @@ function GeneratedPanel(blockProps: GeneratedBlockProps) {
             />
           </div>
         )}
-      </section>
+      </Surface>
     );
   }
   const gated = panelProgram({ libraryId, version, source }, live), program = gated?.program ?? null;
   const frame = canvas.doc && canvas.frameId ? getFrame(canvas.doc, canvas.frameId) : null;
   const pin = live || !gated ? null : <PinToCanvasButton panel={{ libraryId, version, source }} />;
-  const card = (body: ReactNode) => <section {...meta} className="rounded-xl border border-gray-800 bg-gray-900 px-3 py-3 text-gray-200"><Suspense fallback={LOADING}>{body}</Suspense>{pin}</section>;
+  const card = (body: ReactNode) => <Surface variant="raised" {...meta} className="grid gap-stack p-stack"><Suspense fallback={LOADING}>{body}</Suspense>{pin}</Surface>;
 
   if (gated?.library === "direction") return <DirectionBlock source={source}>{pin}</DirectionBlock>;
   if (gated?.library === "campaign") return card(<CampaignRenderer program={gated.program} />);
@@ -144,7 +145,7 @@ function GeneratedPanel(blockProps: GeneratedBlockProps) {
       const kind = /^\s*root\s*=\s*(\w+)/.exec(source)?.[1];
       answer((kind && REBUILD_MSG[kind]) || "Rebuild the palette panel");
     };
-    return <div {...meta} className="text-xs text-muted-foreground">{live ? LOADING : <>Panel unavailable. <button type="button" className="underline max-sm:min-h-11" disabled={!answer || submitted.current} onClick={rebuild}>{status || "Rebuild"}</button></>}</div>;
+    return <div {...meta} className="text-xs text-muted-foreground">{live ? LOADING : <>Panel unavailable. <Button size="sm" variant="quiet" disabled={!answer || submitted.current} onClick={rebuild}>{status || "Rebuild"}</Button></>}</div>;
   }
 
   const ready = !live && !submitted.current;
@@ -156,10 +157,10 @@ function GeneratedPanel(blockProps: GeneratedBlockProps) {
   };
   const target = frame?.locked ? "Selected frame is locked" : frame?.name ?? "Select a frame to apply these colours.";
   return (
-    <section {...meta} aria-busy={live} className="rounded-xl border border-gray-800 bg-gray-900 px-3 py-3 text-gray-200">
+    <Surface variant="raised" {...meta} aria-busy={live} className="grid gap-stack p-stack">
       <PanelControls.Provider value={{ canApply: ready && !!frame && !frame.locked, canAnswer: ready && !!answer, status, act }}><Suspense fallback={LOADING}><ChatRenderer program={program} live={live} /></Suspense></PanelControls.Provider>
       {program.startsWith("root = Palette(") && <p className="mt-2 text-xs text-muted-foreground" role="status">{status && status !== "Palette applied" ? status : target}</p>}
       {pin}
-    </section>
+    </Surface>
   );
 }

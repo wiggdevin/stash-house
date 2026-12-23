@@ -28,9 +28,10 @@ describe("CampaignBrief panel", () => {
     expect(screen.getByTestId("campaign-chip").textContent).toBe("2 ads");
     expect(btn("campaign-update").textContent).toBe("Update 2 ads");
     expect(screen.getByTestId("campaign-background-chevron")).toBeTruthy();
-    for (const el of document.querySelectorAll('[data-testid="campaign-panel"] select')) expect(el.parentElement?.querySelector("svg")).toBeTruthy();
-    for (const id of ["campaign-update", "campaign-headline", "campaign-background", "campaign-frame-chip-0", "campaign-template-0-split", "campaign-colours", "campaign-font"]) expect(screen.getByTestId(id).className).toContain("max-sm:min-h-11");
-    expect(screen.getByTestId("campaign-template-0-split").className).toContain("max-sm:min-w-11");
+    for (const el of document.querySelectorAll('[data-testid="campaign-panel"] select')) expect(el.parentElement?.parentElement?.querySelector("svg")).toBeTruthy();
+    for (const id of ["campaign-update", "campaign-headline", "campaign-background", "campaign-template-0-split", "campaign-colours", "campaign-font"]) expect(screen.getByTestId(id).className).toContain("max-sm:min-h-11");
+    expect(screen.getByTestId("campaign-frame-chip-0").className).toContain("min-h-row");
+    expect(screen.getByTestId("campaign-template-0-split").className).toContain("ui-control");
     fireEvent.click(btn("campaign-frame-chip-1")); expect(focusNodes).toHaveBeenCalledExactlyOnceWith([f.story]);
 
     const lockedCta = JSON.stringify(frameChildren(doc, f.story).find((n) => n.id === f.ctaId));

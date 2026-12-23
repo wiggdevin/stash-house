@@ -251,6 +251,32 @@ describe("tool wording, scopeText, frame chip, and chatFrameId", () => {
   type ToolPart = Extract<TurnPart, { kind: "tool" }>;
   const tool = (name: ToolPart["name"], summary: string, items?: ToolPart["items"]): ToolPart => ({ kind: "tool", callId: "c1", name, status: "ok", summary, error: null, items });
 
+  it("folds only adjacent completed steps and keeps intervening answers in order", () => {
+    const step = tool("ui_command", "UI command acknowledged");
+    const turn: AssistantTurn = { ...newAssistantTurn("turn"), status: "done", parts: [
+      step, { ...step, callId: "c2" }, { kind: "text", text: "Between steps", open: false }, { ...step, callId: "c3" },
+    ] };
+    const { container } = render(<TurnView turn={turn} />);
+    const blocks = container.querySelectorAll("summary, [data-testid=agent-answer]");
+    expect([...blocks].map(el => el.textContent?.trim())).toEqual(["Done: Steps 2", "Between steps", "Done: Updated the workspace"]);
+    for (const summary of container.querySelectorAll("summary")) {
+      expect(summary.firstElementChild?.classList.contains("lucide-check")).toBe(true);
+      expect(summary.lastElementChild?.classList.contains("lucide-chevron-down")).toBe(true);
+      expect(summary.classList.contains("min-h-control-lg")).toBe(true);
+    }
+  });
+
+  it("folds completed workspace changes, keeps failures visible and omits acknowledgments from recovery", () => {
+    const success = tool("ui_command", "UI command acknowledged");
+    const failure: ToolPart = { ...success, callId: "c2", status: "error", error: "Could not open the board" };
+    const turn: AssistantTurn = { ...newAssistantTurn("turn"), status: "done", parts: [success, failure] };
+    const { container } = render(<TurnView turn={turn} />);
+    expect(screen.getByText("Updated the workspace").closest("details")?.open).toBe(false);
+    expect(screen.getByText(failure.error!).closest("details")).toBeNull();
+    expect(container.textContent).not.toContain(success.summary);
+    expect(savedSteps(turn)).toEqual([]);
+  });
+
   it("runner summaries and toolSummaryText hide raw ids while preserving webref set id", () => {
     for (const [name, data, want] of [["place_item", { itemId: "i1", nodeId: UUID }, "placed on the canvas"], ["get_item", { item: { id: UUID }, doc: "x" }, "1 item with doc"], ["create_section", { sectionId: UUID }, "section added"], ["generate_image", { job: { id: UUID, status: "queued" } }, "job queued"]] as const) {
       const s = summarize(name, JSON.stringify(data));

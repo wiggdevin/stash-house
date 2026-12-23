@@ -52,10 +52,10 @@ const NEXT: Record<SitePending, string> = {
   change: "Pick the element again in Interact, then try again.",
 };
 
-const focusRing = "focus-visible:ring-2 focus-visible:ring-[#fdfdfd]/60 focus-visible:outline-none";
-const btn = `inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-[13px] pointer-coarse:h-11 pointer-coarse:min-w-11 leading-4 text-[#e5e5e5] transition-colors duration-over hover:bg-[#fdfdfd]/10 hover:text-[#fdfdfd] ${focusRing} disabled:pointer-events-none disabled:opacity-50`;
-const btnPrimary = `inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full bg-[#fdfdfd] px-3 pointer-coarse:h-11 pointer-coarse:min-w-11 text-[13px] leading-4 font-medium text-[#0e0e0e] transition-colors duration-over hover:bg-[#fdfdfd]/85 ${focusRing} focus-visible:ring-offset-2 focus-visible:ring-offset-[#151515] disabled:pointer-events-none disabled:opacity-50`;
-const seg = `inline-flex h-6 shrink-0 items-center rounded-full px-2.5 pointer-coarse:h-11 pointer-coarse:min-w-11 text-[12px] leading-4 font-medium text-[#d4d4d4] transition-colors duration-over hover:text-[#fdfdfd] ${focusRing} aria-pressed:bg-[#fdfdfd]/85 aria-pressed:text-[#0e0e0e]`;
+const focusRing = "focus-visible:ring-2 focus-visible:ring-white/60 focus-visible:outline-none";
+const btn = `inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-[13px] pointer-coarse:h-11 pointer-coarse:min-w-11 leading-4 text-gray-200 transition-colors duration-over hover:bg-white/10 hover:text-white ${focusRing} disabled:pointer-events-none disabled:opacity-50`;
+const btnPrimary = `inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full bg-white px-3 pointer-coarse:h-11 pointer-coarse:min-w-11 text-[13px] leading-4 font-medium text-black transition-colors duration-over hover:bg-white/85 ${focusRing} focus-visible:ring-offset-2 focus-visible:ring-offset-raised disabled:pointer-events-none disabled:opacity-50`;
+const seg = `inline-flex h-6 shrink-0 items-center rounded-full px-2.5 pointer-coarse:h-11 pointer-coarse:min-w-11 text-[12px] leading-4 font-medium text-gray-300 transition-colors duration-over hover:text-white ${focusRing} aria-pressed:bg-white/85 aria-pressed:text-black`;
 const frameEl = (frameId: string) => document.querySelector<HTMLElement>(`[data-testid="maker-frame-${CSS.escape(frameId)}"]`);
 const TABBABLE = 'a[href],button:not([disabled]),input:not([disabled]),textarea:not([disabled]),select:not([disabled]),[tabindex]:not([tabindex="-1"])';
 const tabbables = (root: ParentNode) => Array.from(root.querySelectorAll<HTMLElement>(TABBABLE)).filter((el) => !el.closest("[inert]"));
@@ -233,13 +233,13 @@ function FrameBar({ canvasId, doc, frame, kids, zoom, px, others, view, ownerOf,
 
   const structureItems: ReactNode[] = [];
   if (asking) structureItems.push(
-    <p key="struct-ask" role="status" className="w-0 min-w-full px-2.5 py-1 text-[13px] leading-[18px] text-[#e5e5e5]" data-testid={`site-bar-structure-question-${frame.id}`}>{removeQuestion(asking.target, asking.action)}</p>,
+    <p key="struct-ask" role="status" className="w-0 min-w-full px-2.5 py-1 text-[13px] leading-[18px] text-gray-200" data-testid={`site-bar-structure-question-${frame.id}`}>{removeQuestion(asking.target, asking.action)}</p>,
     <span key="ask-buttons" className="inline-flex items-center gap-1">
       <button type="button" className={btnPrimary} onClick={() => void send(asking.action, asking.target)} disabled={busy || refreshPending} data-testid={`site-bar-structure-confirm-${frame.id}`}><Trash2 className="size-3.5" aria-hidden />Remove</button>
       <button ref={cancelRef} type="button" className={btn} onClick={cancelAsk} data-testid={`site-bar-structure-cancel-${frame.id}`}>Cancel</button>
     </span>,
   );
-  else if (target?.legacy) structureItems.push(<p key="legacy" role="note" className={`${compact ? "w-0 min-w-full" : "w-[260px]"} px-2.5 py-1 text-[13px] leading-[18px] text-[#d4d4d4]`} data-testid={`site-bar-structure-legacy-${frame.id}`}>{LEGACY_HELP}</p>);
+  else if (target?.legacy) structureItems.push(<p key="legacy" role="note" className={`${compact ? "w-0 min-w-full" : "w-[260px]"} px-2.5 py-1 text-[13px] leading-[18px] text-gray-300`} data-testid={`site-bar-structure-legacy-${frame.id}`}>{LEGACY_HELP}</p>);
   else if (target) {
     const item = (action: StructureAction, label: string, iconEl: ReactNode) => (
       <button key={action} type="button" className={btn} onClick={() => press(action)} disabled={busy || !canDo(target, action)} data-structure-action={action} data-testid={`site-bar-${action}-${frame.id}`}>{iconEl}{label}</button>
@@ -256,25 +256,25 @@ function FrameBar({ canvasId, doc, frame, kids, zoom, px, others, view, ownerOf,
   if (canReplace) actions.push(<button key="replace" type="button" className={btn} onClick={() => void cmd.press(rev, undefined, "replace")} disabled={busy} data-testid={`site-bar-replace-${frame.id}`}><Layers className="size-3.5" aria-hidden />{asks("replace") ?? "Replace from canvas"}</button>);
   if (makeId && state) actions.push(<Link key="open" href={`/makes/site/${makeId}`} className={btn} data-testid={`site-bar-open-${frame.id}`}><Maximize2 className="size-3.5" aria-hidden />Open full</Link>);
   if (makeId && rev > 0) actions.push(<button key="export" type="button" className={btn} onClick={() => void exportSite()} disabled={busy} aria-label="Export the site folder" data-testid={`site-bar-export-${frame.id}`}>{cmd.pending === "export" ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <FolderDown className="size-3.5" aria-hidden />}Export</button>);
-  if (unavailable) actions.push(<span key="unavailable" className="inline-flex h-7 items-center gap-1 px-2 text-[12px] leading-4 text-[#d4d4d4]" title="This site cannot be read from this canvas. Open the site panel." data-testid={`site-bar-unavailable-${frame.id}`}><AlertTriangle className="size-3.5" aria-hidden />Unavailable</span>);
+  if (unavailable) actions.push(<span key="unavailable" className="inline-flex h-7 items-center gap-1 px-2 text-[12px] leading-4 text-gray-300" title="This site cannot be read from this canvas. Open the site panel." data-testid={`site-bar-unavailable-${frame.id}`}><AlertTriangle className="size-3.5" aria-hidden />Unavailable</span>);
   if (!frame.locked && !pageView) actions.push(<button key="ask" type="button" className={btn} onClick={ask} aria-label={`Ask the canvas chat about ${name}`} data-testid={`site-bar-ask-${frame.id}`}><MessageSquare className="size-3.5" aria-hidden />Ask</button>);
   if (pageView && makeId && viewState) {
     if (showing) actions.push(interactControl, <Link key="open" href={previewUrl(makeId, viewState.rev, showing.file)} target="_blank" rel="noopener noreferrer" className={btn} aria-label={`Open the ${showing.title || showing.path} page in a new tab`} data-testid={`site-bar-open-${frame.id}`}><Maximize2 className="size-3.5" aria-hidden />Open full</Link>);
-    actions.push(siteOwner ? <button key="owner" type="button" className={seg} onClick={() => select?.([siteOwner.id])} data-testid={`site-bar-select-owner-${frame.id}`}>Select site owner</button> : <span key="owner" className="inline-flex h-7 items-center gap-1 px-2 text-[12px] leading-4 text-[#d4d4d4]" data-testid={`site-bar-owner-gone-${frame.id}`}>Site owner unavailable</span>);
+    actions.push(siteOwner ? <button key="owner" type="button" className={seg} onClick={() => select?.([siteOwner.id])} data-testid={`site-bar-select-owner-${frame.id}`}>Select site owner</button> : <span key="owner" className="inline-flex h-7 items-center gap-1 px-2 text-[12px] leading-4 text-gray-300" data-testid={`site-bar-owner-gone-${frame.id}`}>Site owner unavailable</span>);
   }
   if (showing && state) {
-    actions.push(interactControl, <button key="devices" type="button" className={cn(btn, "aria-pressed:bg-[#fdfdfd]/85 aria-pressed:text-[#0e0e0e]")} aria-pressed={devicesOn} onClick={() => setFrameDevices(frame.id, !devicesOn)} title="Tablet and phone beside the frame" data-testid={`site-bar-devices-${frame.id}`}><MonitorSmartphone className="size-3.5" aria-hidden />Devices</button>);
+    actions.push(interactControl, <button key="devices" type="button" className={cn(btn, "aria-pressed:bg-white/85 aria-pressed:text-black")} aria-pressed={devicesOn} onClick={() => setFrameDevices(frame.id, !devicesOn)} title="Tablet and phone beside the frame" data-testid={`site-bar-devices-${frame.id}`}><MonitorSmartphone className="size-3.5" aria-hidden />Devices</button>);
     if (state.pages.length > 1) actions.push(
       <span key="page" className="relative inline-flex shrink-0 items-center">
         <label className="sr-only" htmlFor={`site-bar-page-${frame.id}`}>Page shown in {name}</label>
-        <select id={`site-bar-page-${frame.id}`} value={showing.path} onChange={(e) => pickPage(e.target.value)} className={cn(btn, "max-w-[160px] cursor-pointer appearance-none truncate bg-[#151515] pr-6")} data-testid={`site-bar-page-${frame.id}`}>{state.pages.map((p) => <option key={p.path} value={p.path}>{p.title || p.path}</option>)}</select>
-        <ChevronDown className="pointer-events-none absolute right-2 size-3.5 text-[#a3a3a3]" aria-hidden />
+        <select id={`site-bar-page-${frame.id}`} value={showing.path} onChange={(e) => pickPage(e.target.value)} className={cn(btn, "max-w-[160px] cursor-pointer appearance-none truncate bg-raised pr-6")} data-testid={`site-bar-page-${frame.id}`}>{state.pages.map((p) => <option key={p.path} value={p.path}>{p.title || p.path}</option>)}</select>
+        <ChevronDown className="pointer-events-none absolute right-2 size-3.5 text-gray-400" aria-hidden />
       </span>,
     );
   }
   if (state && rev > 0 && state.pages.length > 1) actions.push(<button key="show-pages" type="button" className={seg} onClick={showAll} title="A frame for every page, right of this one" data-testid={`site-bar-show-pages-${frame.id}`}>Show all pages</button>);
   if (kids.length && makeId && (rev > 0 || built)) actions.push(
-    <div key="view" role="group" aria-label="Frame view" className="inline-flex items-center gap-0.5 rounded-full bg-[#fdfdfd]/5 p-0.5">
+    <div key="view" role="group" aria-label="Frame view" className="inline-flex items-center gap-0.5 rounded-full bg-white/5 p-0.5">
       <button type="button" className={seg} aria-pressed={!built} onClick={() => (setFrameBuiltView(frame.id, false), setFrameDevices(frame.id, false))} data-testid={`site-bar-source-${frame.id}`}>Source</button>
       <button type="button" className={seg} aria-pressed={built} onClick={() => setFrameBuiltView(frame.id, true)} data-testid={`site-bar-built-${frame.id}`}>Built</button>
     </div>,
@@ -285,10 +285,10 @@ function FrameBar({ canvasId, doc, frame, kids, zoom, px, others, view, ownerOf,
       <button ref={structTrigger} type="button" className={btn} aria-expanded={structOpen && structureItems.length > 0} aria-label={target ? `Section and element actions for ${name}` : `Section and element actions for ${name}: pick an element in Interact first`} title={target ? "Section and element actions" : "Pick an element in Interact first"} onClick={() => (structOpen ? closeStructure() : setStructOpen(true))} disabled={busy || (!target && !asking)} data-testid={`site-bar-structure-${frame.id}`}>
         {cmd.pending === "change" ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <MoreHorizontal className="size-3.5" aria-hidden />}
       </button>
-      {structOpen && structureItems.length > 0 && <div ref={structMenu} data-testid={`site-bar-structure-menu-${frame.id}`} className="absolute top-full right-0 mt-2 flex w-max flex-col items-stretch gap-1 rounded-[14px] border border-[#2f2f2f] bg-[#151515] p-1 shadow-lg">{structureItems}</div>}
+      {structOpen && structureItems.length > 0 && <div ref={structMenu} data-testid={`site-bar-structure-menu-${frame.id}`} className="absolute top-full right-0 mt-2 flex w-max flex-col items-stretch gap-1 rounded-[14px] border border-gray-800 bg-raised p-1 shadow-lg">{structureItems}</div>}
     </span>,
   );
-  if (frame.locked) actions.push(<span key="locked" className="inline-flex h-7 items-center gap-1 px-2 text-[12px] leading-4 text-[#a3a3a3]" data-testid={`site-bar-locked-${frame.id}`}><Lock className="size-3.5" aria-hidden />Locked</span>);
+  if (frame.locked) actions.push(<span key="locked" className="inline-flex h-7 items-center gap-1 px-2 text-[12px] leading-4 text-gray-400" data-testid={`site-bar-locked-${frame.id}`}><Lock className="size-3.5" aria-hidden />Locked</span>);
 
   const shown = actions.length > 0, side = compact ? placeCompact(r, pill, px, others).side : null;
   useLayoutEffect(() => {
@@ -328,7 +328,7 @@ function FrameBar({ canvasId, doc, frame, kids, zoom, px, others, view, ownerOf,
 
   if (!compact) return (
     <div className="absolute size-0" style={{ left: r.r, top: r.t - BAR_LIFT * px }}>
-      <div {...barProps} className="pointer-events-auto absolute right-0 bottom-0 flex w-max origin-bottom-right items-center gap-1 rounded-[18px] border border-[#2f2f2f] bg-[#151515] p-1 text-[#fdfdfd] shadow-lg">{actions}</div>
+      <div {...barProps} className="pointer-events-auto absolute right-0 bottom-0 flex w-max origin-bottom-right items-center gap-1 rounded-[18px] border border-gray-800 bg-raised p-1 text-white shadow-lg">{actions}</div>
     </div>
   );
 
@@ -337,12 +337,12 @@ function FrameBar({ canvasId, doc, frame, kids, zoom, px, others, view, ownerOf,
     <>
       <div aria-hidden data-testid={`site-bar-tie-${frame.id}`} className="absolute bg-[rgb(var(--brand))]" style={tieLine(r, spot.box, spot.side, px)} />
       <div className="absolute size-0" style={{ left: spot.box.l, top: spot.box.t }}>
-        <div {...barProps} data-compact="" data-side={spot.side} className="pointer-events-auto absolute top-0 left-0 flex w-max origin-top-left items-center gap-1 rounded-[18px] border border-[rgb(var(--brand))] bg-[#151515] p-1 text-[#fdfdfd] shadow-lg">
+        <div {...barProps} data-compact="" data-side={spot.side} className="pointer-events-auto absolute top-0 left-0 flex w-max origin-top-left items-center gap-1 rounded-[18px] border border-[rgb(var(--brand))] bg-raised p-1 text-white shadow-lg">
           <button ref={toggle} type="button" className={btn} aria-expanded={open} aria-label={`Site actions for ${name}`} onClick={() => setOpen((o) => !o)} data-testid={`site-bar-more-${frame.id}`}>
             {building || cmd.pending === "export" || chatRunning ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <MoreHorizontal className="size-3.5" aria-hidden />}Site
           </button>
           {interacting && !open && exitButton}
-          {open && <div ref={menuRef} data-testid={`site-bar-menu-${frame.id}`} className="absolute flex w-max flex-col items-stretch gap-1 rounded-[14px] border border-[#2f2f2f] bg-[#151515] p-1 shadow-lg" style={{ left: menuAt.x, top: menuAt.y }}>{actions}</div>}
+          {open && <div ref={menuRef} data-testid={`site-bar-menu-${frame.id}`} className="absolute flex w-max flex-col items-stretch gap-1 rounded-[14px] border border-gray-800 bg-raised p-1 shadow-lg" style={{ left: menuAt.x, top: menuAt.y }}>{actions}</div>}
         </div>
       </div>
     </>
@@ -372,7 +372,7 @@ function StartCard({ canvasId, frame, zoom, px }: { canvasId: string; frame: Fra
 
   if (variant === "hint") return (
     <div className="absolute size-0" style={centre}>
-      <p data-testid={`site-start-hint-${frame.id}`} className="absolute top-0 left-0 w-max max-w-[220px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-[#151515]/90 px-3 py-1.5 text-center text-[12px] leading-4 text-[#d4d4d4]" style={{ transform: `translate(-50%, -50%) scale(${px})` }}>Zoom in to start this site here, or press Ask.</p>
+      <p data-testid={`site-start-hint-${frame.id}`} className="absolute top-0 left-0 w-max max-w-[220px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-raised/90 px-3 py-1.5 text-center text-[12px] leading-4 text-gray-300" style={{ transform: `translate(-50%, -50%) scale(${px})` }}>Zoom in to start this site here, or press Ask.</p>
     </div>
   );
   const compact = variant === "compact", limit = promptLimitText(text, AGENT_MESSAGE_MAX);
@@ -388,15 +388,15 @@ function StartCard({ canvasId, frame, zoom, px }: { canvasId: string; frame: Fra
 
   return (
     <div className="absolute size-0" style={centre}>
-      <form ref={form} data-testid={`site-start-card-${frame.id}`} aria-label={`Start the site ${frame.name || ""}`.trim()} data-hotkey-boundary="" data-compact={compact || undefined} className={cn("pointer-events-auto absolute top-0 left-0 flex flex-col rounded-[16px] border border-[#2f2f2f] bg-[#151515] text-[#fdfdfd] shadow-xl", compact ? "gap-2 p-3" : "gap-3 p-4")} style={{ width: Math.min(CARD_W, w - 24), transform: `translate(-50%, -50%) scale(${px})` }} onPointerDown={(e) => { e.stopPropagation(); if (!(e.target as Element).closest("button, textarea, label")) { e.preventDefault(); frameEl(frame.id)?.dispatchEvent(new PointerEvent("pointerdown", e.nativeEvent)); } }} onKeyDown={(e) => backToFrame(e, frame.id)} onSubmit={(e) => (e.preventDefault(), submit())}>
-        {!compact && <div className="flex flex-col gap-1"><h2 className="text-[15px] leading-5 font-medium">Start this site</h2><p className="text-[13px] leading-[18px] text-[#a3a3a3]">Say what it is for. The canvas chat builds it into this frame.</p></div>}
+      <form ref={form} data-testid={`site-start-card-${frame.id}`} aria-label={`Start the site ${frame.name || ""}`.trim()} data-hotkey-boundary="" data-compact={compact || undefined} className={cn("pointer-events-auto absolute top-0 left-0 flex flex-col rounded-[16px] border border-gray-800 bg-raised text-white shadow-xl", compact ? "gap-2 p-3" : "gap-3 p-4")} style={{ width: Math.min(CARD_W, w - 24), transform: `translate(-50%, -50%) scale(${px})` }} onPointerDown={(e) => { e.stopPropagation(); if (!(e.target as Element).closest("button, textarea, label")) { e.preventDefault(); frameEl(frame.id)?.dispatchEvent(new PointerEvent("pointerdown", e.nativeEvent)); } }} onKeyDown={(e) => backToFrame(e, frame.id)} onSubmit={(e) => (e.preventDefault(), submit())}>
+        {!compact && <div className="flex flex-col gap-1"><h2 className="text-[15px] leading-5 font-medium">Start this site</h2><p className="text-[13px] leading-[18px] text-gray-400">Say what it is for. The canvas chat builds it into this frame.</p></div>}
         <label className="sr-only" htmlFor={`site-start-field-${frame.id}`}>What should this site be?</label>
-        <textarea ref={field} id={`site-start-field-${frame.id}`} aria-invalid={limit.over || undefined} aria-describedby={limit.text ? `site-start-limit-${frame.id}` : undefined} rows={compact ? 2 : 3} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) (e.preventDefault(), submit()); }} placeholder={compact ? "Start this site: a site for…" : "A site for…"} className="w-full resize-none rounded-[10px] border border-[#2f2f2f] bg-[#0e0e0e] px-2.5 py-2 text-[16px] leading-[22px] text-[#fdfdfd] transition-colors duration-100 placeholder:text-[#737373] focus:border-[#737373] focus:outline-none" data-testid={`site-start-field-${frame.id}`} />
-        {limit.text && <p id={`site-start-limit-${frame.id}`} data-testid={`site-start-limit-${frame.id}`} role={limit.over ? "alert" : "status"} className={cn("text-xs tabular-nums", limit.over ? "text-amber-200" : "text-[#a3a3a3]")}>{limit.text}</p>}
-        {!compact && <ul className="flex flex-col gap-1" aria-label="Starters">{STARTERS.map((s, i) => <li key={s}><button type="button" className={cn("w-full rounded-[10px] px-2.5 py-1.5 text-left text-[13px] leading-[18px] text-[#d4d4d4] transition-colors duration-over hover:bg-[#fdfdfd]/5 hover:text-[#fdfdfd]", focusRing)} onClick={() => (setText(s), field.current?.focus())} data-testid={`site-start-starter-${i}`}>{s}</button></li>)}</ul>}
+        <textarea ref={field} id={`site-start-field-${frame.id}`} aria-invalid={limit.over || undefined} aria-describedby={limit.text ? `site-start-limit-${frame.id}` : undefined} rows={compact ? 2 : 3} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) (e.preventDefault(), submit()); }} placeholder={compact ? "Start this site: a site for…" : "A site for…"} className="w-full resize-none rounded-[10px] border border-gray-800 bg-black px-2.5 py-2 text-[16px] leading-[22px] text-white transition-colors duration-100 placeholder:text-muted-foreground focus:border-muted-foreground focus:outline-none" data-testid={`site-start-field-${frame.id}`} />
+        {limit.text && <p id={`site-start-limit-${frame.id}`} data-testid={`site-start-limit-${frame.id}`} role={limit.over ? "alert" : "status"} className={cn("text-xs tabular-nums", limit.over ? "text-amber-200" : "text-gray-400")}>{limit.text}</p>}
+        {!compact && <ul className="flex flex-col gap-1" aria-label="Starters">{STARTERS.map((s, i) => <li key={s}><button type="button" className={cn("w-full rounded-[10px] px-2.5 py-1.5 text-left text-[13px] leading-[18px] text-gray-300 transition-colors duration-over hover:bg-white/5 hover:text-white", focusRing)} onClick={() => (setText(s), field.current?.focus())} data-testid={`site-start-starter-${i}`}>{s}</button></li>)}</ul>}
         {note && <p role="status" className="text-[13px] leading-[18px] text-amber-200" data-testid={`site-start-note-${frame.id}`}>{note}</p>}
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[12px] leading-4 text-[#737373]">{session.busy ? "The chat is answering…" : "Enter to start"}</span>
+          <span className="text-[12px] leading-4 text-muted-foreground">{session.busy ? "The chat is answering…" : "Enter to start"}</span>
           <button type="submit" className={btnPrimary} disabled={!text.trim() || limit.over} data-testid={`site-start-send-${frame.id}`}><Sparkles className="size-3.5" aria-hidden />Start</button>
         </div>
       </form>
@@ -436,9 +436,9 @@ function FrameStatus({ canvasId, frame, empty, zoom, px, start, shown }: {
     const u = Math.min(frame.width, frame.height * 1.6) / 40;
     return (
       <div data-testid={`site-frame-progress-${frame.id}`} data-compact={small || undefined} role="status" aria-live="polite" aria-label={small ? step : undefined} className="pointer-events-none absolute overflow-hidden" style={{ left: r.l, top: r.t, width: frame.width, height: frame.height, background: empty ? "rgba(21, 21, 21, 0.92)" : "rgba(21, 21, 21, 0.55)" }}>
-        {empty && !small && <div aria-hidden className="absolute inset-0">{SKELETON_BARS(u, frame.width, frame.height).map((s, i) => <div key={i} className="absolute rounded-[4px] bg-[#fdfdfd]/8 motion-safe:animate-pulse" style={s} />)}</div>}
+        {empty && !small && <div aria-hidden className="absolute inset-0">{SKELETON_BARS(u, frame.width, frame.height).map((s, i) => <div key={i} className="absolute rounded-[4px] bg-white/8 motion-safe:animate-pulse" style={s} />)}</div>}
         <div className="absolute top-1/2 left-1/2 size-0">
-          <span className={cn("absolute top-0 left-0 inline-flex w-max items-center gap-2 rounded-full border border-[#2f2f2f] bg-[#151515] text-[13px] leading-4 text-[#fdfdfd] shadow-lg", small ? "p-1.5" : "px-3 py-1.5")} style={{ transform: `translate(-50%, -50%) scale(${px})` }}>
+          <span className={cn("absolute top-0 left-0 inline-flex w-max items-center gap-2 rounded-full border border-gray-800 bg-raised text-[13px] leading-4 text-white shadow-lg", small ? "p-1.5" : "px-3 py-1.5")} style={{ transform: `translate(-50%, -50%) scale(${px})` }}>
             <Loader2 className="size-3.5 animate-spin" aria-hidden />{!small && step}
           </span>
         </div>
@@ -447,14 +447,14 @@ function FrameStatus({ canvasId, frame, empty, zoom, px, start, shown }: {
   }
   if (!problem) return null;
   const card = (
-    <div role="alert" data-testid={`site-frame-error-${frame.id}`} data-hotkey-boundary="" className="pointer-events-auto absolute bottom-0 left-0 flex origin-bottom items-start gap-2 rounded-[12px] border border-red-400/40 bg-[#2a0f12] px-3 py-2.5 text-[#fdfdfd] shadow-xl" style={{ width: maxW, transform: `translateX(-50%) scale(${px})`, transformOrigin: "bottom center" }} onPointerDown={stop} onKeyDown={(e) => backToFrame(e, frame.id, problem.dismiss)}>
+    <div role="alert" data-testid={`site-frame-error-${frame.id}`} data-hotkey-boundary="" className="pointer-events-auto absolute bottom-0 left-0 flex origin-bottom items-start gap-2 rounded-[12px] border border-red-400/40 bg-[#2a0f12] px-3 py-2.5 text-white shadow-xl" style={{ width: maxW, transform: `translateX(-50%) scale(${px})`, transformOrigin: "bottom center" }} onPointerDown={stop} onKeyDown={(e) => backToFrame(e, frame.id, problem.dismiss)}>
       <AlertTriangle className="mt-0.5 size-4 shrink-0 text-red-300" aria-hidden />
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <p className="line-clamp-4 text-[13px] leading-[18px] break-words">{problem.text}</p>
-        <p className="text-[12px] leading-4 text-[#d4d4d4]">{problem.next}</p>
+        <p className="text-[12px] leading-4 text-gray-300">{problem.next}</p>
         {problem.action && <button type="button" className={cn(btnPrimary, "mt-1 self-start")} onClick={problem.action.run} data-testid={`site-frame-error-action-${frame.id}`}>{problem.action.label}</button>}
       </div>
-      <button type="button" onClick={problem.dismiss} aria-label="Dismiss" className={cn("-mt-0.5 -mr-1 inline-flex size-6 shrink-0 items-center justify-center rounded-full text-[#d4d4d4] hover:bg-[#fdfdfd]/10 hover:text-[#fdfdfd]", focusRing)} data-testid={`site-frame-error-dismiss-${frame.id}`}><X className="size-3.5" aria-hidden /></button>
+      <button type="button" onClick={problem.dismiss} aria-label="Dismiss" className={cn("-mt-0.5 -mr-1 inline-flex size-6 shrink-0 items-center justify-center rounded-full text-gray-300 hover:bg-white/10 hover:text-white", focusRing)} data-testid={`site-frame-error-dismiss-${frame.id}`}><X className="size-3.5" aria-hidden /></button>
     </div>
   );
   if (!small) return <div className="absolute size-0" style={{ left: (r.l + r.r) / 2, top: r.b - 12 * px }}>{card}</div>;

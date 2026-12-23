@@ -9,6 +9,10 @@ const runState = new WeakMap<Sink, { synthetic: boolean; filler: boolean }>();
 export const TOOL_NAME_LINE = `Tool names: every tool is called as ${PREFIX}<name> (view_items is ${PREFIX}view_items). A short name alone fails.`;
 export const CORRECTIVE_TURN = `Your tool calls failed only because of their names. Every tool is called as ${PREFIX}<name>, for example ${PREFIX}view_items. The connection works. Do the request now.`;
 
+/** The rules change per message (Autonomous mode, attachments, tools). By default the CLI stores the first ones and reuses them on every resume. */
+const FRESH_RULES = ["--system-prompt-snapshot", "off"];
+export const CLI_TOO_OLD = "The Claude CLI on this computer is too old for Stash House. Run claude update in a terminal, then send the message again.";
+
 export function handleClaude(e: any, sink: Sink): void {
   if (!e || typeof e !== "object") return;
   let state = runState.get(sink);
@@ -50,12 +54,13 @@ export function handleClaude(e: any, sink: Sink): void {
 export const claudeDriver: Driver = {
   label: "Claude CLI",
   corrective: CORRECTIVE_TURN,
+  startProblem: (stderr) => (/unknown option '?--system-prompt-snapshot\b/.test(stderr) ? CLI_TOO_OLD : null),
   async prepare(i) {
     const mcpConfig = JSON.stringify({ mcpServers: { [AGENT_MCP_NAME]: { type: "stdio", ...i.mcp } } }), allowed = [...i.allowed];
     return {
       launch: {
         bin: agentServerConfig().claudeBin, env: childEnv(), cwd: i.workRoot, stdin: i.prompt,
-        args: ["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--restricted", "--tools", "", "--strict-mcp-config", "--mcp-config", mcpConfig, "--permission-mode", "dontAsk", "--allowedTools", allowed.length ? allowed.map((t) => agentToolFullName(t)).join(",") : `${PREFIX}*`, "--append-system-prompt", `${i.system}\n${TOOL_NAME_LINE}`, "--model", i.model, ...(i.resume ? ["--resume", i.resume] : [])],
+        args: ["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--restricted", "--tools", "", "--strict-mcp-config", "--mcp-config", mcpConfig, "--permission-mode", "dontAsk", "--allowedTools", allowed.length ? allowed.map((t) => agentToolFullName(t)).join(",") : `${PREFIX}*`, "--append-system-prompt", `${i.system}\n${TOOL_NAME_LINE}`, ...FRESH_RULES, "--model", i.model, ...(i.resume ? ["--resume", i.resume] : [])],
       },
       handle: handleClaude,
     };

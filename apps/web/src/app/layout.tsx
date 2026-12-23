@@ -2,6 +2,7 @@
 import type { Metadata, Viewport } from "next";
 import type { ReactNode } from "react";
 import "./globals.css";
+import { TooltipProvider } from "@/ui/Tooltip";
 import { Providers } from "./providers";
 import { AgentCapabilityProvider, type AgentCapabilities } from "@/agent-ui/capabilities";
 import { GlobalAgentDock, WorkspaceAgentProvider } from "@/agent-ui/GlobalAgentDock";
@@ -17,7 +18,7 @@ export const metadata: Metadata = {
   other: { "design-source": "Stash House (architecture/design-tokens.md)" },
 };
 
-export const viewport: Viewport = { themeColor: "#0e0e0e", colorScheme: "dark" };
+export const viewport: Viewport = { themeColor: "rgb(9 9 10)", colorScheme: "dark" };
 
 export default async function RootLayout({ children, modal }: { children: ReactNode; modal: ReactNode }) {
   const cfg = readAuthConfig();
@@ -42,12 +43,14 @@ export default async function RootLayout({ children, modal }: { children: ReactN
       <body>
         <Providers key={workspaceId} workspaceId={workspaceId}>
           <AgentCapabilityProvider initial={capabilities} key={capabilities.authorityKey ?? "open"}>
-            <WorkspaceAgentProvider>
-              <StashAgent />
-              {children}
-              {modal}
-              {capabilities.agent && <GlobalAgentDock />}
-            </WorkspaceAgentProvider>
+            <TooltipProvider>
+              <WorkspaceAgentProvider>
+                <StashAgent />
+                {children}
+                {modal}
+                {capabilities.agent && <GlobalAgentDock />}
+              </WorkspaceAgentProvider>
+            </TooltipProvider>
           </AgentCapabilityProvider>
         </Providers>
         {telemetry && ingest ? <Telemetry token={telemetry.key} apiHost={ingest} privateOrigins={privateOrigins} /> : null}

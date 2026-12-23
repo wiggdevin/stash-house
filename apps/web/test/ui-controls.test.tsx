@@ -62,8 +62,9 @@ it("keeps Connect aligned with the other chat header targets on touch screens", 
   vi.stubEnv("NEXT_PUBLIC_STASH_ENABLE_BYOA", "1");
   const ctl = { threadTitle: "New chat", view: "thread" } as ChatController;
   const { container } = render(<ThreadHeader scope={{ type: "library" }} title="Library" ctl={ctl} onNew={vi.fn()} onCollapse={vi.fn()} />);
+  fireEvent.click(screen.getByTestId("agent-more"));
   const link = screen.getByRole("link", { name: "Connect your own agent" });
-  expect(link.className).toBe(screen.getByRole("button", { name: "New chat" }).className);
+  expect(link.closest("[data-testid=agent-more-options]")).toBeTruthy();
   for (const control of container.querySelectorAll("button, a")) {
     expect(getComputedStyle(control).minHeight).toBe("44px");
     expect(getComputedStyle(control).minWidth).toBe("44px");
