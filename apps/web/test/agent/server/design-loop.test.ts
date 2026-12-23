@@ -93,10 +93,10 @@ describe("writeLock, notes, roundTurn & lock route", () => {
       "Read seat 2's and seat 3's sites. Peer note: big type", "Read no other seat's site. Peer note: big type", 400,
     ]);
 
-    const row = (round: number, seat: number, note: string) => ({ round, seat, model: "claude-opus-5-5" as const, frameIds: [] as string[], note });
+    const row = (round: number, seat: number, note: string) => ({ round, seat, model: "claude-opus-5-6" as const, frameIds: [] as string[], note });
     const r1 = appendNotes("", [row(1, 1, "a"), row(1, 2, "b")]);
-    expect(r1).toBe("Round 1 · seat 1 · claude-opus-5-5 · no frame · a\n\nRound 1 · seat 2 · claude-opus-5-5 · no frame · b");
-    expect(appendNotes(r1, [row(2, 1, "c")])).toBe(`${r1}\n\nRound 2 · seat 1 · claude-opus-5-5 · no frame · c`);
+    expect(r1).toBe("Round 1 · seat 1 · claude-opus-5-6 · no frame · a\n\nRound 1 · seat 2 · claude-opus-5-6 · no frame · b");
+    expect(appendNotes(r1, [row(2, 1, "c")])).toBe(`${r1}\n\nRound 2 · seat 1 · claude-opus-5-6 · no frame · c`);
     expect(appendNotes(r1, [])).toBe(r1);
     const big = Array.from({ length: 9 }, (_, i) => row(1 + Math.floor(i / 3), 1 + (i % 3), "x".repeat(400)));
     let body = "";
@@ -186,7 +186,7 @@ describe("design loop end-to-end (real sync & MCP, fake seat CLI)", () => {
   });
 
   type Script = { bare?: string[]; corrective?: Script; seatFile?: string; guarded?: { code: string; args: string[]; ready: string }; hold?: string; calls?: [string, Record<string, unknown>][]; answer?: string; pids?: string; crash?: boolean; descendant?: { pidFile: string; termDelay: number | "ignore" } };
-  const SEATS = [{ model: "claude-opus-5-5" }, { model: "claude-sonnet-5-5" }];
+  const SEATS = [{ model: "claude-opus-5-6" }, { model: "claude-sonnet-5-6" }];
   const loopBody = (scripts: Record<string, Script>, extra: Record<string, unknown> = {}) => ({ canvasId: CANVAS, brief: JSON.stringify(scripts), seats: SEATS, rounds: 2, ...extra });
   const postLoop = (b: unknown, signal?: AbortSignal) => loopRoute.POST(post(`${srv.origin}/api/agent/loop`, b, {}, signal));
   const stop = (id: string) => stopRoute.POST(new Request(`${srv.origin}/api/agent/loop/${id}/stop`, { method: "POST" }), { params: Promise.resolve({ id }) });
@@ -219,17 +219,17 @@ describe("design loop end-to-end (real sync & MCP, fake seat CLI)", () => {
     const shape = await withFixtureDoc(srv.sync.hocuspocus, CANVAS, (doc) => { const c = getCard(doc, done.notesCardId!)!; return { cardKind: c.cardKind, title: c.title, width: c.width, height: c.height, rows: cardRows(c).length }; });
     expect(shape).toEqual({ cardKind: "note", title: "Design loop notes", width: 560, height: 720, rows: 0 });
     expect(await notes(done.notesCardId)).toEqual([
-      expect.stringMatching(/^Round 1 · seat 1 · claude-opus-5-5 · no frame · warm clay tones$/),
-      expect.stringMatching(/^Round 1 · seat 2 · claude-sonnet-5-5 · no frame · big type$/),
-      expect.stringMatching(/^Round 2 · seat 1 · claude-opus-5-5 · no frame · Read no other seat's site\. Own note: borrow the big type$/),
-      expect.stringMatching(/^Round 2 · seat 2 · claude-sonnet-5-5 · no frame · Read no other seat's site\. Own note: borrow the clay tones$/),
+      expect.stringMatching(/^Round 1 · seat 1 · claude-opus-5-6 · no frame · warm clay tones$/),
+      expect.stringMatching(/^Round 1 · seat 2 · claude-sonnet-5-6 · no frame · big type$/),
+      expect.stringMatching(/^Round 2 · seat 1 · claude-opus-5-6 · no frame · Read no other seat's site\. Own note: borrow the big type$/),
+      expect.stringMatching(/^Round 2 · seat 2 · claude-sonnet-5-6 · no frame · Read no other seat's site\. Own note: borrow the clay tones$/),
     ]);
     expect(getIdentityStore().db.prepare("SELECT model, seat, round FROM telemetry_runs WHERE loopId = ? ORDER BY round, seat").all(loopId)).toEqual([
       { model: SEATS[0]!.model, seat: 1, round: 1 }, { model: SEATS[1]!.model, seat: 2, round: 1 },
       { model: SEATS[0]!.model, seat: 1, round: 2 }, { model: SEATS[1]!.model, seat: 2, round: 2 },
     ]);
 
-    const hold = barrier(), seatFiles = [pidFile(), pidFile(), pidFile()], three = [...SEATS, { model: "claude-opus-5-5" }];
+    const hold = barrier(), seatFiles = [pidFile(), pidFile(), pidFile()], three = [...SEATS, { model: "claude-opus-5-6" }];
     const s3 = stream(await postLoop(loopBody({ s1r1: { seatFile: seatFiles[0], answer: "Note: one" }, s2r1: { seatFile: seatFiles[1], answer: "Note: two" }, s3r1: { seatFile: seatFiles[2], hold: hold.path, answer: "Note: three" }, s1r2: { answer: "Peer note: from two" }, s2r2: { answer: "Peer note: from three" }, s3r2: { answer: "Peer note: from one" } }, { seats: three })));
     await waitAt([hold.path]);
     expect((await postLoop(loopBody({}, { seats: three }))).status).toBe(409);
@@ -324,7 +324,7 @@ describe("design loop end-to-end (real sync & MCP, fake seat CLI)", () => {
     const [op1, op2, file] = [pidFile(), pidFile(), pidFile()], seen: number[] = [], all: ChatEvent[] = [];
     agentGlobals().loops.set(SCOPE, { loopId: "l_0123456789abcdef0123456789abcdef", storeScope: fixtureScope(), stop: () => {}, lock: null } as never);
     try {
-      const req = ChatRequestSchema.parse({ scope: { type: "canvas", canvasId: CANVAS }, model: "claude-opus-5-5", context: { surface: "canvas", selectedNodeIds: [], itemIds: [] }, message: JSON.stringify({ s1r1: { pids: op1, bare: ["view_items"], answer: "short", corrective: { pids: op2, calls: [["get_canvas", {}]], answer: "Note: corrected" } } }) });
+      const req = ChatRequestSchema.parse({ scope: { type: "canvas", canvasId: CANVAS }, model: "claude-opus-5-6", context: { surface: "canvas", selectedNodeIds: [], itemIds: [] }, message: JSON.stringify({ s1r1: { pids: op1, bare: ["view_items"], answer: "short", corrective: { pids: op2, calls: [["get_canvas", {}]], answer: "Note: corrected" } } }) });
       for await (const e of runChat(fixtureScope(), req, { apiBase: srv.origin, signal: new AbortController().signal, seat: { loopId: "l_0123456789abcdef0123456789abcdef", seat: 1, round: 1, rounds: 1, lane: { x: 0, y: 0 }, ownFrames: [], peers: [], pidFile: file, onChild: (pid) => seen.push(pid) } })) all.push(e);
     } finally { agentGlobals().loops.delete(SCOPE); }
     expect(all.at(-1)).toMatchObject({ type: "done", answer: "Note: corrected" });
@@ -336,8 +336,8 @@ describe("design loop end-to-end (real sync & MCP, fake seat CLI)", () => {
     expect(ev1.filter((e) => e.type === "error")).toEqual([]);
     expect(ev1.find((e) => e.type === "tool_result" && (e as { seat?: number; round?: number }).seat === 1 && (e as { round?: number }).round === 2)).toMatchObject({ name: "read_site", ok: true });
     expect((await notes(loopDone(ev1)[0]!.notesCardId)).filter((r) => r.startsWith("Round 2"))).toEqual([
-      expect.stringMatching(/^Round 2 · seat 1 · claude-opus-5-5 · \S+ · Read seat 2's site\. Own note: my own aim$/),
-      expect.stringMatching(/^Round 2 · seat 2 · claude-sonnet-5-5 · \S+ · Read no other seat's site\. Own note: kept mine$/),
+      expect.stringMatching(/^Round 2 · seat 1 · claude-opus-5-6 · \S+ · Read seat 2's site\. Own note: my own aim$/),
+      expect.stringMatching(/^Round 2 · seat 2 · claude-sonnet-5-6 · \S+ · Read no other seat's site\. Own note: kept mine$/),
     ]);
     const seatRuns = readRuns(dir).filter((r) => r.stdin.includes("build a spring campaign"));
     expect(seatRuns).toHaveLength(4);

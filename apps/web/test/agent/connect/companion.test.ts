@@ -16,7 +16,7 @@ const allowed = new Set<AgentToolName>(["search_library", "get_item"]);
 
 describe("companion drivers (Claude, Codex, Agy, Grok)", () => {
   it.each([
-    ["Claude", "claude-sonnet-5-5", { type: "library" as const }, "Find a reference", "I found a reference.",
+    ["Claude", "claude-sonnet-5-6", { type: "library" as const }, "Find a reference", "I found a reference.",
       [{ type: "system", subtype: "init", tools: ["mcp__stash__search_library"], mcp_servers: [{ name: "stash", status: "connected" }] }, { type: "assistant", message: { content: [{ type: "text", text: "I found a reference." }] } }, { type: "result", subtype: "success", result: "I found a reference." }],
       () => handleClaude, (i: Parameters<Driver["prepare"]>[0]) => { expect(i.allowed.has("search_library")).toBe(true); expect(i.allowed.has("remove_nodes") || i.allowed.has("build_site")).toBe(false); expect(JSON.stringify(i.mcp)).not.toContain("fixture-token"); }],
     ["Codex", "gpt-6.3-astra", { type: "canvas" as const }, "Arrange a frame", "I arranged the frame.",

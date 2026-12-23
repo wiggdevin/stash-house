@@ -33,8 +33,8 @@ export interface AgentModelEntry {
 }
 
 export const AGENT_MODEL_REGISTRY = [
-  { id: "claude-opus-5-5", label: "Claude Opus 5.5", provider: "claude", runner: "claude-cli", vision: true },
-  { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5", provider: "claude", runner: "claude-cli", vision: true },
+  { id: "claude-opus-5-6", label: "Claude Opus 5.6", provider: "claude", runner: "claude-cli", vision: true },
+  { id: "claude-sonnet-5-6", label: "Claude Sonnet 5.6", provider: "claude", runner: "claude-cli", vision: true },
   { id: "gpt-6.3-astra", label: "GPT-6.3 Astra", provider: "gpt", runner: "codex-cli", vision: true },
   { id: "gemini-4-neon-high", label: "Gemini 4 Neon", provider: "gemini", runner: "agy-cli", vision: true },
 ] as const satisfies readonly AgentModelEntry[];
@@ -42,9 +42,13 @@ export const AGENT_MODEL_REGISTRY = [
 const AGENT_MODELS = AGENT_MODEL_REGISTRY.map((m) => m.id) as unknown as readonly [AgentModel, ...AgentModel[]];
 export type AgentModel = (typeof AGENT_MODEL_REGISTRY)[number]["id"];
 export const AgentModelSchema = z.enum(AGENT_MODELS);
-export const StoredAgentModelSchema = z.preprocess((v) => (v === "gpt-6.2-sol" ? "gpt-6.3-astra" : v), AgentModelSchema);
-export const AGENT_DEFAULT_MODEL: AgentModel = "claude-opus-5-5";
-const AGENT_LIGHT_MODEL: AgentModel = "claude-sonnet-5-5";
+/** Models the app no longer offers, and the one that took each one's place: saved chats and saved picks still name them. */
+const RETIRED_AGENT_MODELS: ReadonlyMap<unknown, AgentModel> = new Map<unknown, AgentModel>([
+  ["gpt-6.2-sol", "gpt-6.3-astra"], ["claude-opus-5-5", "claude-opus-5-6"], ["claude-sonnet-5-5", "claude-sonnet-5-6"],
+]);
+export const StoredAgentModelSchema = z.preprocess((v) => RETIRED_AGENT_MODELS.get(v) ?? v, AgentModelSchema);
+export const AGENT_DEFAULT_MODEL: AgentModel = "claude-opus-5-6";
+const AGENT_LIGHT_MODEL: AgentModel = "claude-sonnet-5-6";
 const AgentModelChoiceSchema = z.enum(["default", "light", ...AGENT_MODELS]);
 export type AgentModelChoice = z.infer<typeof AgentModelChoiceSchema>;
 export const agentModelFor = (choice: AgentModelChoice | undefined): AgentModel =>

@@ -109,7 +109,7 @@ describe("warning summaries, tool-name line, prompt length & synthetic entries",
     expect([sys.split("\n").at(-1), sys.split(TOOL_NAME_LINE).length]).toEqual([TOOL_NAME_LINE, 2]);
     expect(sys.indexOf(frictionInstructions.trim().split("\n")[0]!)).toBeLessThan(sys.indexOf(TOOL_NAME_LINE));
 
-    const base = { model: "claude-opus-5-5", system: "Fixed rules", prompt: "p", workRoot: dir, conversationId: "c", own: new Set(), stopped: () => false, mcp: { command: "node", args: [], env: {} }, allowed: new Set<AgentToolName>(["view_items"]) };
+    const base = { model: "claude-opus-5-6", system: "Fixed rules", prompt: "p", workRoot: dir, conversationId: "c", own: new Set(), stopped: () => false, mcp: { command: "node", args: [], env: {} }, allowed: new Set<AgentToolName>(["view_items"]) };
     for (const resume of [null, "0b6f6f4e-2c1d-4c1a-9a51-6f1e2d3c4b5a"]) expect(systemArg((await claudeDriver.prepare({ ...base, resume } as never)).launch.args)).toBe(`Fixed rules\n${TOOL_NAME_LINE}`);
     const shared = [systemRules(canvas, true, true, true), systemRules(canvas, false, false, false), systemRules(library, true, true, false), fencedRules(canvas, "fr_1", new Set<AgentToolName>(["view_frame", "place_item"]), true)].map((x) => `${x}\n${frictionInstructions}`);
     for (const x of shared) expect(x).not.toContain(PREFIX);

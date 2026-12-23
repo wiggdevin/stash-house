@@ -47,7 +47,7 @@ describe("schema, conversations, messages, jobs, spend & telemetry", () => {
     vi.setSystemTime(new Date("2026-12-10T09:00:00.000Z")); const older = agent.createConversation("canvas:main", "Older");
     vi.setSystemTime(new Date("2026-12-10T10:00:00.000Z")); const newer = agent.createConversation("canvas:main", "Newer");
     agent.appendMessage({ conversationId: newer.id, role: "user", text: "hi" });
-    agent.setAgentSession(older.id, "claude-opus-5-5", "11111111-1111-4111-8111-111111111111");
+    agent.setAgentSession(older.id, "claude-opus-5-6", "11111111-1111-4111-8111-111111111111");
     const before = agent.getConversation(older.id)!, sessionBefore = agent.agentSession(older.id);
     vi.setSystemTime(new Date("2026-12-10T11:00:00.000Z"));
     expect(agent.renameConversation(older.id, "  Hero\n\tpass   final ")).toEqual({ ...before, title: "Hero pass final" });

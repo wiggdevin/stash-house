@@ -69,11 +69,11 @@ local lead handles merges and approved release operations.
 | Coordinator for plans, briefs and handoffs | Fable 5.2 `claude-fable-5-2` | the session itself |
 | Planning help: a second plan or a critique of the lead's plan before a non-trivial build | GPT Astra 6.3, effort high | `codex` |
 | Design: look, layout, motion, UI rounds, and the UI code for them | GPT Astra 6.3 `gpt-6.3-astra`, effort high | `codex` |
-| Builders: features, fix batches, kits, previews | Opus 5.5 `claude-opus-5-5` | `claudeAgent` |
+| Builders: features, fix batches, kits, previews | Opus 5.6 `claude-opus-5-6` | `claudeAgent` |
 | Review and verify of Claude-built work | GPT Astra 6.3, effort high | `codex` |
-| Review of Astra-built work (a model does not review its own work) | Opus 5.5 | `claudeAgent` |
+| Review of Astra-built work (a model does not review its own work) | Opus 5.6 | `claudeAgent` |
 | Bug hunts and audits | GPT Astra 6.3 and Gemini 4 Neon `gemini-4-neon-high`, each alone, then compared | `codex`, `agy` |
-| Mechanical edits, glue, log reading | Sonnet 5.5 `claude-sonnet-5-5` | `claudeAgent` |
+| Mechanical edits, glue, log reading | Sonnet 5.6 `claude-sonnet-5-6` | `claudeAgent` |
 
 Rules:
 - Every delegation names its model and carries `[pin]` in its title or description. Keep local routing enabled.

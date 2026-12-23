@@ -3090,7 +3090,7 @@ describe("ack delivery and wire safety", () => {
       "POST /api/agent/chat": () =>
         ndjson(
           [
-            { type: "start", conversationId: "c_" + "9".repeat(32), runId: "r_replay", model: "claude-opus-5-5" },
+            { type: "start", conversationId: "c_" + "9".repeat(32), runId: "r_replay", model: "claude-opus-5-6" },
             command,
             command,
             { type: "done", conversationId: "c_" + "9".repeat(32), answer: "done" },
@@ -3149,7 +3149,7 @@ function liveChat(opts: { scope?: AgentScope; chatPath?: string; ack?: (body: Ac
     "GET /api/*": () => json({ conversations: [] }),
   });
   const sent = sendChat(scope, "go", { surface: scope.type === "canvas" ? "canvas" : "library", selectedNodeIds: [], itemIds: [] });
-  stream.push(JSON.stringify({ type: "start", conversationId: LIVE_CONV, runId: "r_live", model: "claude-opus-5-5" }));
+  stream.push(JSON.stringify({ type: "start", conversationId: LIVE_CONV, runId: "r_live", model: "claude-opus-5-6" }));
   let marks = 0;
   const flush = async () => {
     let seen = false;
