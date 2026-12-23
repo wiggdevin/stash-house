@@ -6,7 +6,7 @@ before editing. Do not log raw remote URLs. Older exports and deployment checkou
 off limits for development. This file also provides the instructions for `AGENTS.md`.
 
 Read [verification](architecture/verification.md) and the relevant [architecture notes](architecture/README.md).
-For UI changes use [design tokens](architecture/design-tokens.md) and the existing components.
+For UI changes use the [design system guide](architecture/design-tokens.md), the components in `@/ui` and the local `/design` reference.
 
 ## What this is
 

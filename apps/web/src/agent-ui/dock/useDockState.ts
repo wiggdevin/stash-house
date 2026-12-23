@@ -2,16 +2,22 @@
 import { useCallback, useRef, useState } from "react";
 
 export type DockView = "rest" | "focus" | "thread" | "working" | "done";
-export interface DockState { view: DockView; pinned: boolean; busy: boolean; via: "pointer" | "key"; }
+export interface DockState { view: DockView; pinned: boolean; restorePin?: boolean; busy: boolean; via: "pointer" | "key"; }
 export type DockEvent = { type: "open"; via?: "pointer" | "key"; thread?: boolean } | { type: "expand" | "collapse" | "esc" | "send" | "stop" | "pin" | "unpin" | "openThread" | "doneTimeout" | "close" } | { type: "busy"; busy: boolean } | { type: "outside"; draftEmpty: boolean };
 export const DOCK_INITIAL: DockState = { view: "rest", pinned: false, busy: false, via: "pointer" };
 export const isOpen = (s: DockState) => s.pinned || s.view === "focus" || s.view === "thread";
 
 export function dockReducer(s: DockState, e: DockEvent): DockState {
+  const next = transition(s, e);
+  // Collapsing releases page space until the next entry into the thread.
+  return next.restorePin && next.view === "thread" ? { ...next, pinned: true, restorePin: false } : next;
+}
+
+function transition(s: DockState, e: DockEvent): DockState {
   switch (e.type) {
     case "open": return s.pinned ? s : { ...s, view: e.thread || s.busy || s.view === "working" || s.view === "thread" ? "thread" : "focus", via: e.via ?? "pointer" };
     case "expand": return s.pinned ? s : { ...s, view: "thread" };
-    case "collapse": return s.pinned || s.view !== "thread" ? s : { ...s, view: s.busy ? "working" : "focus" };
+    case "collapse": return s.view !== "thread" ? s : { ...s, pinned: false, restorePin: s.pinned, view: s.busy ? "working" : "focus" };
     case "esc": return s.pinned ? s : s.view === "thread" ? { ...s, view: s.busy ? "working" : "focus" } : s.view === "focus" ? { ...s, view: s.busy ? "working" : "rest" } : s;
     case "send": return { ...s, busy: true, view: s.pinned ? s.view : "thread" };
     case "busy": return e.busy === s.busy ? s : e.busy ? { ...s, busy: true, view: s.pinned || s.view === "working" ? s.view : s.view === "rest" || s.view === "done" ? "working" : "thread" } : { ...s, busy: false, view: s.view === "working" ? "done" : s.view };

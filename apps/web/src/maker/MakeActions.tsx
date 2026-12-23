@@ -25,8 +25,8 @@ const SAVE_HINT: Record<FrameNode["makeType"], string> = {
 };
 type Result = { kind: "export"; url: string; size: string } | { kind: "save"; itemId: string; title: string } | { kind: "error"; text: string; renderAgain?: boolean } | { kind: "rendering" };
 const LINK = "inline-flex items-center underline underline-offset-2 max-sm:min-h-11 pointer-coarse:min-h-11";
-const BTN = "inline-flex h-8 max-sm:h-11 pointer-coarse:h-11 items-center gap-1.5 rounded-full px-3.5 text-[14px] leading-5 font-medium transition-colors duration-100 ease-[cubic-bezier(.4,0,.2,1)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#fdfdfd] disabled:opacity-50";
-const SECONDARY = `${BTN} border border-[#2f2f2f] text-[#fdfdfd] hover:bg-white/5`;
+const BTN = "inline-flex h-8 max-sm:h-11 pointer-coarse:h-11 items-center gap-1.5 rounded-full px-3.5 text-[14px] leading-5 font-medium transition-colors duration-100 ease-[cubic-bezier(.4,0,.2,1)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white disabled:opacity-50";
+const SECONDARY = `${BTN} border border-gray-800 text-white hover:bg-white/5`;
 const staleRender = (frame: FrameNode, e: unknown) => frame.makeType === "motion" && e instanceof MakeActionError && e.status === 409 && /render it again/.test(e.message);
 
 export function MakeActions({ canvasId, doc, frame }: { canvasId: string; doc: Y.Doc; frame: FrameNode }) {
@@ -74,10 +74,10 @@ export function MakeActions({ canvasId, doc, frame }: { canvasId: string; doc: Y
   return (
     <InSlot doc={doc} actions>
       <section data-testid="make-actions" aria-label="Make" className="border-t border-gray-900 px-3 py-2.5">
-        <h3 className="mb-2 text-[13px] leading-4 font-medium text-[#d4d4d4]">Make</h3>
+        <h3 className="mb-2 text-[13px] leading-4 font-medium text-gray-300">Make</h3>
         <div className="flex flex-wrap gap-2">
           {EXPORTS.has(frame.makeType) && <button type="button" data-testid="make-export-png" aria-label={`Export ${frame.name} as PNG`} disabled={!!busy} onClick={() => void run("export")} className={SECONDARY}>{busy === "export" && <Loader2 className="size-4 animate-spin" aria-hidden />}Export PNG</button>}
-          <button type="button" data-testid="make-save" aria-label={`Save ${frame.name} to the Made board`} aria-describedby={waits ? `make-save-waits-${frame.id}` : undefined} disabled={!!busy || !!waits} onClick={() => void run("save")} className={`${BTN} bg-[#fdfdfd] text-[#0e0e0e] hover:bg-[#e5e5e5]`}>{busy === "save" && <Loader2 className="size-4 animate-spin" aria-hidden />}Save to Made</button>
+          <button type="button" data-testid="make-save" aria-label={`Save ${frame.name} to the Made board`} aria-describedby={waits ? `make-save-waits-${frame.id}` : undefined} disabled={!!busy || !!waits} onClick={() => void run("save")} className={`${BTN} bg-white text-black hover:bg-gray-200`}>{busy === "save" && <Loader2 className="size-4 animate-spin" aria-hidden />}Save to Made</button>
         </div>
         {waits ? (
           <div className="mt-2 flex flex-wrap items-center gap-2">
@@ -85,7 +85,7 @@ export function MakeActions({ canvasId, doc, frame }: { canvasId: string; doc: Y
             {fresh === "stale" && <button type="button" data-testid="make-render-first" onClick={renderAgain} className={SECONDARY}>Render again</button>}
           </div>
         ) : <p className="mt-2 text-[12px] leading-4 text-muted-foreground">{SAVE_HINT[frame.makeType]}</p>}
-        <p role="status" aria-live="polite" data-testid="make-actions-status" className="mt-1.5 text-[13px] leading-5 text-[#d4d4d4] empty:hidden">
+        <p role="status" aria-live="polite" data-testid="make-actions-status" className="mt-1.5 text-[13px] leading-5 text-gray-300 empty:hidden">
           {result?.kind === "export" ? <ScopedAnchor href={result.url} target="_blank" rel="noreferrer" data-testid="make-export-link" className={LINK}>PNG ready ({result.size})</ScopedAnchor>
             : result?.kind === "save" ? <>Saved “{result.title}”. <Link href={`/i/${encodeURIComponent(result.itemId)}`} data-testid="make-saved-link" className={LINK}>Open</Link> · <Link href="/b/made" data-testid="make-made-link" className={LINK}>Made board</Link></>
             : result?.kind === "error" ? <span data-testid="make-actions-error">{result.text}</span>

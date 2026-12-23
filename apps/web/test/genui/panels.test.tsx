@@ -92,9 +92,9 @@ describe("chat library, gate & routing", () => {
     expect(button.disabled).toBe(true);
     ui.rerender(show(PALETTE, false));
     expect((await screen.findByTestId("genui-made-by")).textContent).toBe("Made by the agent · Reef");
-    expect(screen.getByTestId("genui-made-by").className).toContain("text-[11px]");
-    expect(screen.getAllByTestId("genui-swatch").every((s) => /shadow-\[inset_0_0_0_1px/.test(s.className))).toBe(true);
-    expect(button.className).toContain("bg-[#fdfdfd]");
+    expect(screen.getByTestId("genui-made-by").className).toContain("text-xs");
+    expect(screen.getAllByTestId("genui-swatch").every((s) => s.classList.contains("inner-rim"))).toBe(true);
+    expect([...button.classList]).toEqual(expect.arrayContaining(["bg-white", "text-black"]));
     expect(screen.getByTestId("genui-pin-to-canvas").closest("[data-testid=agent-generated-block]")).toBeTruthy();
 
     const origins: unknown[] = [];
@@ -183,7 +183,7 @@ describe("ItemGrid", () => {
     render(<QueryClientProvider client={new QueryClient()}><ResultCardActionsContext.Provider value={{ place, hover }}><ChatRenderer program={`root = ItemGrid(${JSON.stringify([img.id, other.id, "missing_1"])})`} live={false} /></ResultCardActionsContext.Provider></QueryClientProvider>);
     const cards = within(await screen.findByRole("grid", { name: "Items from the agent" })).getAllByTestId("agent-result-card");
     expect(cards.map((c) => c.dataset.itemId)).toEqual([img.id, other.id]);
-    expect([cards[0]!.querySelector("img")?.getAttribute("src"), cards[0]!.querySelector("img")?.dataset.original]).toEqual([`${mediaUrl(img.cover.media)}?w=320`, mediaUrl(img.cover.media)]);
+    expect([cards[0]!.querySelector("img")?.getAttribute("src"), cards[0]!.querySelector("img")?.dataset.original]).toEqual([`${mediaUrl(img.cover.media)}?w=640`, mediaUrl(img.cover.media)]);
     fireEvent.pointerEnter(cards[0]!); expect(hover).toHaveBeenCalledWith(expect.objectContaining({ itemId: img.id }));
     fireEvent.click(within(cards[0]!).getByTestId("agent-result-open")); expect(router.push).toHaveBeenCalledWith(`/i/${encodeURIComponent(img.id)}`, { scroll: false });
     fireEvent.click(within(cards[1]!).getByTestId("agent-result-place")); expect(place).toHaveBeenCalledWith(expect.objectContaining({ itemId: other.id }));

@@ -1,4 +1,4 @@
-import { AGENT_MODEL_REGISTRY, type AppGuideTopic } from "@stash/schema";
+import { AGENT_MODEL_REGISTRY, BATCH_SAVES_MAX, GEN_MAX_SOURCES, type AppGuideTopic } from "@stash/schema";
 
 interface GuideLine { text: string; source: string; evidence: string }
 
@@ -22,7 +22,7 @@ export const APP_GUIDE: Record<AppGuideTopic, { title: string; lines: GuideLine[
   "agent-connect": {
     title: "Using the library from Claude Code, Codex or another agent (Agent Connect)",
     lines: [
-      { text: "Open Connect your own agent (the cable button in the chat header) or the /connect-agents page. It shows only when this server has Agent Connect on.", source: "apps/web/src/agent-ui/ChatPanel.tsx", evidence: 'aria-label="Connect your own agent"' },
+      { text: "Open More in the chat header, then Connect your own agent, or go to /connect-agents. It shows only when this server has Agent Connect on.", source: "apps/web/src/agent-ui/ChatPanel.tsx", evidence: 'aria-label="Connect your own agent"' },
       { text: "Pick Existing agent · MCP (Claude Code, Codex, Antigravity or Grok), In-app chat · Companion (an approved chat on your computer), or Observer · read only.", source: "apps/web/src/agent-ui/AgentConnections.tsx", evidence: 'mcp: ["Existing agent · MCP", "Connect Claude Code, Codex, Antigravity or Grok."]' },
       { text: "Name the connection, choose Library only (read-only) or a Canvas ID, then Create connection. The token is shown once and expires after 24 hours.", source: "apps/web/src/app/connect-agents/page.tsx", evidence: "expire after 24 hours" },
       { text: "Set STASH_CONNECT_TOKEN in the agent's environment and add the HTTP MCP endpoint /api/agent/connect/mcp to its config (.mcp.json for Claude Code, config.toml for Codex and Grok Build); the page shows each config. Never paste the token into chat or a shell argument.", source: "apps/web/src/agent-ui/AgentConnections.tsx", evidence: "Set STASH_CONNECT_TOKEN in your Claude Code, Codex or Grok client environment." },
@@ -57,7 +57,7 @@ export const APP_GUIDE: Record<AppGuideTopic, { title: string; lines: GuideLine[
     title: "Chat history",
     lines: [
       { text: "Chats are kept per user and per scope (the library, or each canvas), newest first.", source: "packages/data/src/agent-store.ts", evidence: "AND scope = ? ORDER BY updated_at DESC" },
-      { text: "The Chat history button in the chat header lists them.", source: "apps/web/src/agent-ui/ChatPanel.tsx", evidence: '"Chat history"' },
+      { text: "Press the chat title to open Chat history.", source: "apps/web/src/agent-ui/ChatPanel.tsx", evidence: 'data-testid="agent-thread-title"' },
       { text: "From that list a chat can be reopened, renamed or deleted (deleting asks once more). New chat starts an empty thread.", source: "apps/web/src/agent-ui/ConversationList.tsx", evidence: 'data-testid="agent-conversation-delete"' },
       { text: "The agent can read the user's own other chats on the same canvas with get_canvas_history (requests, clipped, and what each built).", source: "packages/agent/src/tools.ts", evidence: "async get_canvas_history(ctx, input)" },
     ],
@@ -110,8 +110,43 @@ export const APP_GUIDE: Record<AppGuideTopic, { title: string; lines: GuideLine[
     title: "Live UI commands & follow mode",
     lines: [
       { text: "ui_command dispatches live browser actions (navigate, apply_filters, select_items, open_item, close_modal, focus_nodes, set_viewport, open_inspector, activate_action, interact_preview) and waits up to 15 seconds for browser acknowledgement.", source: "apps/web/src/agent-server/client-bridge.ts", evidence: "const DEFAULT_TIMEOUT_MS = 15_000;" },
-      { text: "The Follow Agent toggle (stored under stash:agent:follow, on by default) controls whether navigate commands move the open browser tab; when off, navigate returns skipped: true.", source: "apps/web/src/agent-ui/client-bridge-ui.tsx", evidence: 'const FOLLOW_KEY = "stash:agent:follow";' },
+      { text: "In the chat header, open More for Follow agent. This toggle (stored under stash:agent:follow, on by default) controls whether navigate commands move the open browser tab; when off, navigate returns skipped: true.", source: "apps/web/src/agent-ui/client-bridge-ui.tsx", evidence: 'const FOLLOW_KEY = "stash:agent:follow";' },
       { text: "Only internal workspace paths starting with / are allowed for navigate commands; external URLs are rejected.", source: "apps/web/src/agent-ui/client-bridge-ui.tsx", evidence: '"Only in-app paths are allowed"' },
+    ],
+  },
+  "chat-controls": {
+    title: "Chat header controls: Autonomous mode, Follow agent, New chat, Chat history",
+    lines: [
+      { text: "The header shows the chat title, New chat, Pin, Collapse chat and More. Open More for Follow agent and Autonomous mode. A dot on More means Autonomous mode is on.", source: "apps/web/src/agent-ui/ChatPanel.tsx", evidence: 'data-testid="agent-thread-title"' },
+      { text: "Press the title (Switch chat) to open Chat history. Press it again for Back to chat.", source: "apps/web/src/agent-ui/ChatPanel.tsx", evidence: '"Switch chat"' },
+      { text: "Follow agent, on or off: on lets the agent's navigation move this browser tab; off keeps the tab where it is. It does not stop other commands the user asks for.", source: "apps/web/src/agent-ui/client-bridge-ui.tsx", evidence: 'const FOLLOW_KEY = "stash:agent:follow";' },
+      { text: "Autonomous mode, on: on a canvas the agent may edit, lock, unlock and remove any node, also ones the user made and did not select. A locked node must be unlocked before it can be edited or removed.", source: "packages/doc/src/agent-ops.ts", evidence: "if (autonomous) return null;" },
+      { text: "Autonomous mode, off: on a canvas the agent edits only nodes it made and nodes the user selected. In a frame the user selected, it can also move, resize, restyle and reword unlocked layers, but not in a built site frame, a hidden frame or a locked frame, and not with Google sign-in. It removes only nodes it made. Select a node to let the agent change it.", source: "packages/doc/src/agent-ops.ts", evidence: "was not made by this agent and is not selected" },
+      { text: "Autonomous mode changes only those canvas edits. Work on boards, saves and library items is the same with it on or off.", source: "packages/doc/src/agent-ops.ts", evidence: "const owned = ownerAutonomy ||" },
+      { text: "Autonomous mode is on until the user turns it off, and the choice is remembered in this browser. A change counts from the next message sent in the chat. Work started from the site planner does not use this setting.", source: "apps/web/src/agent-ui/store.ts", evidence: 'return stored === null ? true : stored !== "0"' },
+      { text: "Autonomous mode never buys pictures: a paid picture always needs the user's Run click on its estimate card, on or off.", source: "apps/web/src/agent-server/runner.ts", evidence: "You never start an image generation yourself." },
+      { text: "The Autonomous mode row is missing when the app runs with Google sign-in; the agent then works as if it is off. Parallel runs and design loop seats also work as if it is off.", source: "apps/web/src/agent-server/runner.ts", evidence: "const autonomous = !google && !seat && !fence" },
+      { text: "New chat starts an empty chat and stops an ordinary reply that is still running. Parallel runs that have already started keep going in the background; stop one with its own Stop button. The old chat is kept and stays in Chat history. This is what clearing the chat means.", source: "apps/web/src/agent-ui/store.ts", evidence: 'thread: "new", op:' },
+      { text: "The agent can start a new chat when the user asks (ui_command activate_action with actionId chat:new). It starts when the reply has finished; if the reply is stopped or fails, or the app does not confirm the request, the chat stays as it is. It is not available with Google sign-in or in a parallel run.", source: "apps/web/src/agent-ui/store.ts", evidence: 'export const NEW_CHAT_ACTION = "chat:new";' },
+      { text: "Only the user can delete a chat: open Chat history, press the delete button on its row, then confirm with Delete. The messages are gone for good; canvas items stay.", source: "apps/web/src/agent-ui/ConversationList.tsx", evidence: "Delete this chat and its messages? Canvas items stay." },
+      { text: "When enabled, More includes Connect your own agent to pair an outside agent.", source: "apps/web/src/agent-ui/ChatPanel.tsx", evidence: 'aria-label="Connect your own agent"' },
+      { text: "Pin to the side keeps chat beside the page. Choose Pin to the bottom in More to dock below it. On phones, only Pin to the bottom is available. Unpin from the side or Unpin from the bottom returns to floating chat. Collapse chat keeps your messages and restores the pin when you reopen the thread. Escape steps back in floating chat.", source: "apps/web/src/agent-ui/ChatPanel.tsx", evidence: '"Pin to the side"' },
+    ],
+  },
+  "selecting": {
+    title: "Selecting items in the library and on boards",
+    lines: [
+      { text: "In the library: open Grid settings (G) and choose Multi-select, or press M. Click items to pick them. There is no Select all in the library.", source: "apps/web/src/library/LibraryGrid.tsx", evidence: "Multi-select" },
+      { text: "The library's selection bar offers Ask (puts the items in the chat), Remix, Setup, Save (choose a board) and Cancel.", source: "apps/web/src/library/LibraryGrid.tsx", evidence: 'data-testid="selection-bar"' },
+      { text: "On one of the user's own boards: press Select (or M), then click items. Select all picks every save on the board. It reads Select loaded when only part of the board is loaded or a filter is on; scroll to load more. Clear all empties the selection, and Done leaves select mode.", source: "apps/web/src/library/boards/BoardSelection.tsx", evidence: '"Clear all"' },
+      { text: `The board's selection bar offers Move, Copy, Remove, Delete everywhere, Ask, Remix, Setup, Save and Cancel. One batch takes at most ${BATCH_SAVES_MAX} saves.`, source: "apps/web/src/library/boards/BoardSelection.tsx", evidence: 'aria-label="Board selection"' },
+      { text: "Move and Copy ask for another board. Remove takes the saves off this board only.", source: "apps/web/src/library/boards/BatchDialog.tsx", evidence: "The items stay in your library and on every other board." },
+      { text: "Delete everywhere permanently deletes the user's own items and removes all their saves from every board. It skips library originals and items picked only by part; those stay in the library. A preview shows the boards affected and how many are skipped, and the user must confirm.", source: "apps/web/src/library/boards/BatchDialog.tsx", evidence: "Library originals and items selected only by part stay in your library." },
+      { text: "Refresh board shows in the bar when the saves could not be loaded or the board changed; press it and select again.", source: "apps/web/src/library/boards/BoardSelection.tsx", evidence: "Refresh board" },
+      { text: "An item saved more than once on a board asks which saves to pick; Apply selection confirms.", source: "apps/web/src/library/boards/BoardSelection.tsx", evidence: "Apply selection" },
+      { text: `Remix shows only when image generation is on and 1 to ${GEN_MAX_SOURCES} images, or videos with a cover, are picked. Ask shows only when the chat is on.`, source: "apps/web/src/agent-ui/SelectionAgentActions.tsx", evidence: "generation && remixable" },
+      { text: "Setup makes a new board and canvas from the picks for an outside agent the user invites. It shows only on the computer that runs Stash House, where outside agents are turned on.", source: "apps/web/src/agent-ui/review/connect.ts", evidence: "usePersonalReviews() && typeof window" },
+      { text: "Cancel or Escape clears the selection and leaves select mode.", source: "apps/web/src/library/boards/BoardSelection.tsx", evidence: 'data-testid="selection-cancel"' },
     ],
   },
 };

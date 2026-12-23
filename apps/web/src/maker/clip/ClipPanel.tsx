@@ -75,7 +75,7 @@ function Timeline({ timeline: t, sources, problems, time, selection, onSelect, o
             );
           })}
         </div>
-        <div aria-hidden data-testid="clip-playhead" className="pointer-events-none absolute top-0 bottom-0 z-20 w-[1.5px] bg-[#fdfdfd]" style={{ left: PAD + Math.min(time, totalS) * pps }}><span className="absolute -top-0.5 -left-[3.5px] size-2 rounded-full bg-[#fdfdfd]" /></div>
+        <div aria-hidden data-testid="clip-playhead" className="pointer-events-none absolute top-0 bottom-0 z-20 w-[1.5px] bg-white" style={{ left: PAD + Math.min(time, totalS) * pps }}><span className="absolute -top-0.5 -left-[3.5px] size-2 rounded-full bg-white" /></div>
       </div>
     </div>
   );
@@ -150,7 +150,7 @@ function RecipeSection({ c, view, picked }: { c: ClipController; view: ClipView;
             <li key={p.itemId} className="flex h-9 items-center gap-2 rounded-[10px] px-2.5 hover:bg-white/[0.05]">
               <Wand2 className="size-3.5 shrink-0 text-gray-400" aria-hidden /><span className="min-w-0 flex-1 truncate text-sm text-white">{p.item!.title}</span>
               <span className="text-xs text-gray-500">{p.item!.kind === "recipe" ? "recipe" : "tactic"}</span>
-              <button type="button" data-testid={`clip-recipe-preview-${p.itemId}`} aria-label={`Preview ${p.item!.title}`} disabled={r.busy} onClick={() => void c.previewRecipe(p.itemId)} className={`h-7 max-sm:h-11 rounded-full px-3 text-xs font-medium text-gray-200 shadow-[inset_0_0_0_1px_#2f2f2f] hover:bg-white/10 disabled:opacity-40 ${focusRing}`}>Preview</button>
+              <button type="button" data-testid={`clip-recipe-preview-${p.itemId}`} aria-label={`Preview ${p.item!.title}`} disabled={r.busy} onClick={() => void c.previewRecipe(p.itemId)} className={`h-7 max-sm:h-11 rounded-full px-3 text-xs font-medium text-gray-200 ring-1 ring-inset ring-border hover:bg-white/10 disabled:opacity-40 ${focusRing}`}>Preview</button>
             </li>
           ))}
         </ul>
@@ -165,7 +165,7 @@ function RecipeSection({ c, view, picked }: { c: ClipController; view: ClipView;
                 {r.plan.applied.map((a, i) => <li key={`a${i}`} className="text-white"><span className="text-gray-500">Step {a.step} · </span>{OP_TEXT[a.op.op]?.(a.op as Record<string, unknown>) ?? a.op.op}</li>)}
                 {r.plan.skipped.map((s, i) => <li key={`s${i}`} className="text-gray-500">Step {s.step} skipped: {s.reason}</li>)}
               </ul>
-              <button type="button" data-testid="clip-recipe-apply" disabled={r.busy || !r.plan.applied.length} onClick={() => void c.applyRecipe()} className={`h-8 max-sm:h-11 rounded-full bg-[#fdfdfd] px-3.5 text-sm font-medium text-[#0e0e0e] disabled:opacity-40 ${focusRing}`}>{r.plan.applied.length ? `Apply ${r.plan.applied.length} change${r.plan.applied.length === 1 ? "" : "s"}` : "Nothing to apply"}</button>
+              <button type="button" data-testid="clip-recipe-apply" disabled={r.busy || !r.plan.applied.length} onClick={() => void c.applyRecipe()} className={`h-8 max-sm:h-11 rounded-full bg-white px-3.5 text-sm font-medium text-black disabled:opacity-40 ${focusRing}`}>{r.plan.applied.length ? `Apply ${r.plan.applied.length} change${r.plan.applied.length === 1 ? "" : "s"}` : "Nothing to apply"}</button>
             </>
           )}
         </div>
@@ -177,14 +177,14 @@ function RecipeSection({ c, view, picked }: { c: ClipController; view: ClipView;
 function RenderBar({ doc, c, view, totalS, blocked }: { doc: Y.Doc; c: ClipController; view: ClipView; totalS: number; blocked: string | null }) {
   const job = view.job, active = isRenderActive(job), failed = job?.status === "failed" ? job.error : null;
   return (
-    <FootBar doc={doc} inPlace="sticky bottom-0 z-10" className="flex flex-col gap-2 border-t border-white/[0.06] bg-[#151515] px-4 py-3" data-testid="clip-render">
+    <FootBar doc={doc} inPlace="sticky bottom-0 z-10" className="flex flex-col gap-2 border-t border-white/[0.06] bg-raised px-4 py-3" data-testid="clip-render">
       <div className="flex items-center gap-2">
         {view.renderStatus ? (
           <button type="button" data-testid="clip-render-check" disabled={view.renderStatus === "checking"} onClick={() => void c.checkRenderStatus()} className={`h-8 max-sm:h-11 flex-1 rounded-full bg-white/10 px-3.5 text-sm font-medium text-white disabled:opacity-40 ${focusRing}`}>{view.renderStatus === "checking" ? "Checking status…" : "Check status"}</button>
         ) : active ? (
           <RenderProgress status={job?.status} pct={Math.round((job?.progress ?? 0) * 100)} progressId="clip-render-progress" cancelId="clip-render-cancel" onCancel={() => void c.cancel()} />
         ) : (
-          <button type="button" data-testid="clip-render-start" disabled={!!blocked || view.save === "conflict"} onClick={() => void c.render()} className={`h-8 max-sm:h-11 flex-1 rounded-full bg-[#fdfdfd] px-3.5 text-sm font-medium text-[#0e0e0e] transition-opacity duration-150 hover:bg-white disabled:opacity-40 ${focusRing}`}>{view.output ? "Render again" : "Render MP4"} <span className="text-[#0e0e0e]/55 tabular-nums">· {E.formatTime(totalS)}</span></button>
+          <button type="button" data-testid="clip-render-start" disabled={!!blocked || view.save === "conflict"} onClick={() => void c.render()} className={`h-8 max-sm:h-11 flex-1 rounded-full bg-white px-3.5 text-sm font-medium text-black transition-opacity duration-150 hover:bg-white disabled:opacity-40 ${focusRing}`}>{view.output ? "Render again" : "Render MP4"} <span className="text-black/55 tabular-nums">· {E.formatTime(totalS)}</span></button>
         )}
       </div>
       {blocked && !active && <p className="text-xs text-gray-400" data-testid="clip-render-blocked">{blocked}</p>}
@@ -221,7 +221,7 @@ function Shell({ title, children, status }: { title: string; children: ReactNode
   useEffect(() => setMounted(true), []);
   if (!mounted) return null;
   return (
-    <aside aria-label={`Clip: ${title}`} data-testid="clip-panel" data-hotkey-boundary="" onPointerDown={(e) => e.stopPropagation()} onWheel={(e) => e.stopPropagation()} className="mx-2 my-2 flex flex-col overflow-hidden rounded-2xl bg-[#151515] text-white ring-1 ring-white/[0.06]">
+    <aside aria-label={`Clip: ${title}`} data-testid="clip-panel" data-hotkey-boundary="" onPointerDown={(e) => e.stopPropagation()} onWheel={(e) => e.stopPropagation()} className="mx-2 my-2 flex flex-col overflow-hidden rounded-2xl bg-raised text-white ring-1 ring-white/[0.06]">
       {embedded ? (status && <div className="flex justify-end px-3 py-2">{status}</div>) : (
         <header className="flex h-12 shrink-0 items-center gap-2 pr-2 pl-4"><Clapperboard className="size-4 shrink-0 text-gray-400" aria-hidden /><h2 className="min-w-0 flex-1 truncate text-sm2 font-medium" data-testid="clip-title">{title}</h2>{status}</header>
       )}
@@ -255,7 +255,7 @@ function Editor({ doc, c, view, picked }: { doc: Y.Doc; c: ClipController; view:
 
   return (
     <div onKeyDown={onKeyDown} className="flex min-h-full flex-col" data-testid="clip-editor">
-      {view.save === "conflict" && <Banner tone="error" testId="clip-conflict" action={<button type="button" data-testid="clip-reload" onClick={() => void c.reload()} className={`flex h-7 max-sm:h-11 items-center gap-1 rounded-full bg-white/90 px-3 font-medium text-[#0e0e0e] ${focusRing}`}><RefreshCw className="size-3" aria-hidden /> Reload</button>}>This clip changed somewhere else (another tab or the agent). Reload to continue; edits made here since the last save are dropped.</Banner>}
+      {view.save === "conflict" && <Banner tone="error" testId="clip-conflict" action={<button type="button" data-testid="clip-reload" onClick={() => void c.reload()} className={`flex h-7 max-sm:h-11 items-center gap-1 rounded-full bg-white/90 px-3 font-medium text-black ${focusRing}`}><RefreshCw className="size-3" aria-hidden /> Reload</button>}>This clip changed somewhere else (another tab or the agent). Reload to continue; edits made here since the last save are dropped.</Banner>}
       {view.save === "error" && <Banner tone="error" testId="clip-save-error" action={<button type="button" data-testid="clip-save-retry" onClick={() => void c.flush()} className={`h-7 max-sm:h-11 rounded-full px-3 font-medium text-white shadow-[inset_0_0_0_1px_rgba(255,255,255,.3)] ${focusRing}`}>Retry</button>}>{view.saveError}</Banner>}
       {view.notice && <Banner tone="info" testId="clip-notice" action={<IconButton label="Dismiss" data-testid="clip-notice-dismiss" className="size-6" onClick={() => c.clearNotice()}><X className="size-3.5" aria-hidden /></IconButton>}>{view.notice}</Banner>}
       <div className="px-4"><Preview timeline={t} sources={view.sources} time={pb.time} playing={pb.playing} /></div>
@@ -296,7 +296,7 @@ function MakeView({ doc, makeId, frame, layers, canvasId, api }: { doc: Y.Doc; m
       ) : view.phase === "error" ? (
         <div className="flex flex-col items-start gap-3 p-4" data-testid="clip-load-error">
           <p role="alert" className="text-sm text-gray-200">{view.unavailable ? "The clip editor cannot reach its service in this build. " : "The clip could not be loaded. "}<span className="text-gray-400">{view.loadError}</span></p>
-          <button type="button" data-testid="clip-retry" onClick={() => void c.load()} className={`h-8 max-sm:h-11 rounded-full px-3.5 text-sm font-medium text-white shadow-[inset_0_0_0_1px_#2f2f2f] hover:bg-white/10 ${focusRing}`}>Try again</button>
+          <button type="button" data-testid="clip-retry" onClick={() => void c.load()} className={`h-8 max-sm:h-11 rounded-full px-3.5 text-sm font-medium text-white ring-1 ring-inset ring-border hover:bg-white/10 ${focusRing}`}>Try again</button>
         </div>
       ) : view.history.present ? <Editor doc={doc} c={c} view={view} picked={picked} /> : (
         <ItemDrop label="Start clip with media" onItems={(items) => mediaDrop(items, (segments) => c.edit(() => E.newTimeline(frame, segments)))}>
@@ -330,7 +330,7 @@ function NoMake({ canvasId, doc, frame, api }: { canvasId: string; doc: Y.Doc; f
         <span className="grid size-11 place-items-center rounded-full bg-white/[0.06]"><Clapperboard className="size-5 text-gray-300" aria-hidden /></span>
         <p className="text-base font-medium">Make this frame a clip</p>
         <p className="max-w-[18rem] text-sm text-gray-400">A clip keeps its timeline with the frame, renders to MP4 on this Mac, and saves back to your library.</p>
-        <button type="button" data-testid="clip-create" disabled={busy} onClick={() => void start()} className={`h-8 max-sm:h-11 rounded-full bg-[#fdfdfd] px-4 text-sm font-medium text-[#0e0e0e] disabled:opacity-50 ${focusRing}`}>{busy ? "Starting…" : "Start clip"}</button>
+        <button type="button" data-testid="clip-create" disabled={busy} onClick={() => void start()} className={`h-8 max-sm:h-11 rounded-full bg-white px-4 text-sm font-medium text-black disabled:opacity-50 ${focusRing}`}>{busy ? "Starting…" : "Start clip"}</button>
         {err && <p role="alert" className="text-xs text-destructive" data-testid="clip-create-error">{err.unavailable ? "Clips cannot be created in this build yet (the makes service is not built). " : ""}{err.text}</p>}
       </div>
     </Shell>

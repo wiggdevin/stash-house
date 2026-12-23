@@ -11,7 +11,8 @@ import { ToolError } from "./errors";
 import { assertFencedTool, assertSeatTool, withSeatLock } from "./fence";
 import { CanvasPeer, fetchOpenPeerGrant, fetchRunPeerGrant, freshGrantToken } from "./peer";
 import { CanvasPeerManager } from "./peer-manager";
-import { ImageResult, MAX_VIEW_CALLS, TOOL_DESCRIPTIONS, TOOL_HANDLERS, UNTRUSTED_PREFIX, untrusted, type ToolContext, type ToolHandlers } from "./tools";
+import { ImageResult, MAX_VIEW_CALLS, TOOL_HANDLERS, UNTRUSTED_PREFIX, untrusted, type ToolContext, type ToolHandlers } from "./tools";
+import { toolDescription } from "./tool-authority";
 
 export const toolsForScope = (scope: ToolContext["config"]["scope"]): AgentToolName[] =>
   scope.type === "canvas" ? [...AGENT_ACTIVE_TOOL_NAMES] : AGENT_ACTIVE_TOOL_NAMES.filter((n) => !CANVAS_WRITE_TOOLS.includes(n) && (!CANVAS_READ_TOOLS.includes(n) || n === "get_canvas"));
@@ -59,7 +60,7 @@ export function buildServer(ctx: ToolContext, handlers: ToolHandlers = TOOL_HAND
     const handler = handlers[name] as (c: ToolContext, i: unknown) => Promise<unknown>;
     const description = access && name === "view_frame"
       ? "Pass frameIds for up to 3 frames on this canvas. For a site pass its owner frame alone to see the first screen of the revision this pairing wrote. For one motion frame pass timesMs. Skipped frames were not seen."
-      : access && name === "get_selection" ? "Connect has no chat selection. Use get_live_canvas if available for read-only live selection." : TOOL_DESCRIPTIONS[name];
+      : access && name === "get_selection" ? "Connect has no chat selection. Use get_live_canvas if available for read-only live selection." : toolDescription(ctx, name);
     server.registerTool(name, { description, inputSchema: AGENT_TOOL_INPUTS[name] }, async (input: unknown, extra: { signal: AbortSignal }) => {
       if (++calls > maxCalls) return { isError: true, content: [{ type: "text" as const, text: `this run may make at most ${maxCalls} tool calls` }] };
       try {

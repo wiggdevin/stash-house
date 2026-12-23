@@ -1,0 +1,64 @@
+/* The portal stays viewport-relative. Give page controls the remaining space. */
+body:has([data-dock-reserve="side"][data-dock-scope="library"]) {
+  margin-right: var(--dock-side);
+}
+body:has([data-dock-reserve="side"][data-dock-scope="library"]) [data-testid="selection-bar"] {
+  left: calc((100% - var(--dock-side)) / 2);
+  max-width: calc(100% - var(--dock-side) - 1rem);
+}
+@media (width < 1080px) {
+  body:has([data-dock-reserve="side"]) [data-testid="nav-pill"] {
+    & > a:not(:first-child) { display: none; }
+    & > div:last-child { display: block; }
+    & > a:first-child { font-size: var(--text-base); }
+    & > a:first-child span { display: none; }
+  }
+}
+body:has([data-dock-reserve="bottom"]) {
+  padding-bottom: var(--dock-bottom);
+  & [data-testid="selection-bar"] { bottom: var(--dock-bottom); }
+  & [data-testid="canvas-host"] { height: calc(100dvh - var(--dock-bottom)); }
+}
+html:has([data-dock-reserve="bottom"]) { scroll-padding-bottom: var(--dock-bottom); }
+@media (width < 640px) {
+  body:has([data-testid="agent-dock"]) [data-testid="selection-bar"] button {
+    min-width: var(--spacing-control-lg);
+    padding-inline: var(--spacing-float);
+  }
+}
+.ui-dock .ui-prose {
+  & pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+  & > * + :is(h1,h2,h3,h4,h5,h6) { margin-top: var(--spacing-panel); }
+  & li + li { margin-top: var(--spacing-stack); }
+}
+.ui-dock .agent-messages {
+  &[data-above] { --fade-top: var(--spacing-panel); }
+  &[data-below] { --fade-bottom: var(--spacing-panel); }
+  &:is([data-above], [data-below]) {
+    mask-image: linear-gradient(to bottom, transparent, black var(--fade-top, 0px),
+      black calc(100% - var(--fade-bottom, 0px)), transparent);
+  }
+}
+/* Cards, pictures and other rich blocks get one extra spacing unit before prose. */
+.agent-reply > :not(.agent-meta, .agent-step, details, .agent-answer) + .agent-answer {
+  margin-top: var(--spacing);
+}
+.ui-dock {
+  background-color: var(--color-surface);
+  border-radius: var(--radius-panel);
+  box-shadow: inset 0 0 0 1px rgb(var(--white) / 10%), 0 25px 50px -12px rgb(var(--base-black) / 25%);
+}
+.ui-dock .glass-pill {
+  height: auto;
+  min-height: 56px;
+  border-radius: calc(var(--spacing-panel) + var(--spacing-float));
+  box-shadow: inset 0 0 0 1px rgb(var(--white) / 15%);
+  &:focus-within { box-shadow: inset 0 0 0 1px rgb(var(--white) / 50%); }
+}
+.ui-dock textarea[data-pill-ring] { field-sizing: content; }
+@media (prefers-reduced-motion: no-preference) {
+  .ui-dock-action > svg { animation: image-entrance var(--motion-row) var(--motion-ease); }
+}
+.ui-dock [data-testid="agent-slot"] { container-type: size; }
+.ui-dock [data-testid="agent-more-options"] { max-height: calc(100cqh - 76px); overflow-y: auto; }
+.ui-dock textarea[data-pill-ring]:placeholder-shown { white-space: nowrap; overflow-x: hidden; text-overflow: ellipsis; }

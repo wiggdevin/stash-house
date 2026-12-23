@@ -60,7 +60,7 @@ function BoardPanel({ doc, frame }: MakerPanelProps) {
               <option value="">{palettes.isLoading ? "Loading palettes…" : palettes.isError ? "Palettes could not load" : palettes.data?.length ? "Library palette…" : "No palettes in the library"}</option>
               {palettes.data?.map((s) => <option key={s.id} value={s.id}>{s.title}</option>)}
             </select>
-            <button type="button" data-testid="maker-board-apply-palette" disabled={locked || !paletteId || busy} onClick={() => void applyLibrary()} className="h-8 shrink-0 rounded-[10px] bg-[#fdfdfd] px-3 text-[13px] font-medium text-[#0e0e0e] transition-opacity duration-100 disabled:opacity-35">{busy ? "Applying…" : "Apply"}</button>
+            <button type="button" data-testid="maker-board-apply-palette" disabled={locked || !paletteId || busy} onClick={() => void applyLibrary()} className="h-8 shrink-0 rounded-[10px] bg-white px-3 text-[13px] font-medium text-black transition-opacity duration-100 disabled:opacity-35">{busy ? "Applying…" : "Apply"}</button>
           </div>
         </ItemDrop>
         {note && <p role={note.error ? "alert" : "status"} data-testid="maker-board-note" className={"text-[12px] " + (note.error ? "text-[rgb(var(--destructive))]" : "text-muted-foreground")}>{note.text}</p>}

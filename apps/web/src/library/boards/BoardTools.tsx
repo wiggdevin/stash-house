@@ -36,7 +36,7 @@ export function BoardTools({ board }: { board: Pick<Board, "id" | "title" | "ori
     <>
       <div className="relative">
         <button type="button" data-testid="board-sort" aria-label={`Sort: ${SORT_LABEL[current]}`} aria-haspopup="dialog" aria-expanded={open === "sort"} onClick={() => setOpen(open === "sort" ? null : "sort")} className={trigger}><ArrowDownUp aria-hidden className="size-4" /><span className="hidden sm:inline">{SORT_LABEL[current]}</span></button>
-        <Popover open={open === "sort"} onClose={close} label="Sort board" testId="board-sort-menu" className="w-[198px] rounded-2xl border-0 bg-[#151515]/90 p-1.5 backdrop-blur-[24px]">
+        <Popover open={open === "sort"} onClose={close} label="Sort board" testId="board-sort-menu" className="w-[198px] rounded-2xl border-0 bg-raised/90 p-1.5 backdrop-blur-[24px]">
           <div role="radiogroup" aria-label="Sort">
             {BOARD_SORTS.map((s) => <button key={s} type="button" role="radio" aria-checked={current === s} data-testid={`board-sort-${s}`} className={menuRow} onClick={() => { setSort.mutate({ sort: s }); close(); }}><span className="flex-1">{SORT_LABEL[s]}</span>{current === s && <Check aria-hidden className="size-4" />}</button>)}
           </div>
@@ -46,11 +46,11 @@ export function BoardTools({ board }: { board: Pick<Board, "id" | "title" | "ori
       {board.origin === "user" && (
         <div className="relative">
           <button type="button" data-testid="board-more" aria-label="More board actions" aria-haspopup="dialog" aria-expanded={open === "more" || open === "pick"} onClick={() => setOpen(open ? null : "more")} className={cn(trigger, "w-10 justify-center px-0")}><MoreHorizontal aria-hidden className="size-4" /></button>
-          <Popover open={open === "more"} onClose={close} label="Board actions" testId="board-more-menu" className="w-[240px] border-0 bg-[#151515] p-1.5">
+          <Popover open={open === "more"} onClose={close} label="Board actions" testId="board-more-menu" className="w-[240px] border-0 bg-raised p-1.5">
             <button type="button" data-testid="board-duplicate" className={menuRow} onClick={() => { close(); dupPreview.mutate(); }}><Copy aria-hidden className="size-4" /> Duplicate</button>
             <button type="button" data-testid="board-merge" className={menuRow} onClick={() => setOpen("pick")}><Merge aria-hidden className="size-4" /> Merge boards into this one</button>
           </Popover>
-          <Popover open={open === "pick"} onClose={close} label="Merge boards into this one" testId="board-merge-picker" className="w-[240px] border-0 bg-[#151515] p-1.5">
+          <Popover open={open === "pick"} onClose={close} label="Merge boards into this one" testId="board-merge-picker" className="w-[240px] border-0 bg-raised p-1.5">
             {open === "pick" && <BoardPicker targetId={board.id} onPick={(sources) => { close(); mergePreview.mutate(sources); }} />}
           </Popover>
         </div>
@@ -60,7 +60,7 @@ export function BoardTools({ board }: { board: Pick<Board, "id" | "title" | "ori
       {merge && (
         <ConfirmDialog testId="board-merge-dialog" title={`Merge ${merge.sources.length === 1 ? `"${merge.sources[0]!.title}"` : `${merge.sources.length} boards`} into "${board.title}"?`} confirm="Merge" busy={mergeRun.isPending} error={err} onConfirm={() => mergeRun.mutate(merge)} onCancel={() => { setMerge(null); setErr(null); }}>
           <p data-testid="board-merge-impact">{n(merge.impact.moved)} {merge.impact.moved === 1 ? "save moves" : "saves move"} here{merge.impact.duplicates ? `, ${n(merge.impact.duplicates)} already here ${merge.impact.duplicates === 1 ? "is" : "are"} skipped` : ""}. This board then has {n(merge.impact.totalAfter)}.</p>
-          {merge.impact.deletedBoards.length > 0 && <p className="mt-2 text-[#a3a3a3]">{merge.impact.deletedBoards.length === 1 ? "The merged board is deleted." : `The ${merge.impact.deletedBoards.length} merged boards are deleted.`} The library itself is not changed.</p>}
+          {merge.impact.deletedBoards.length > 0 && <p className="mt-2 text-gray-400">{merge.impact.deletedBoards.length === 1 ? "The merged board is deleted." : `The ${merge.impact.deletedBoards.length} merged boards are deleted.`} The library itself is not changed.</p>}
         </ConfirmDialog>
       )}
     </>
@@ -73,16 +73,16 @@ function BoardPicker({ targetId, onPick }: { targetId: string; onPick: (boards: 
   const list = (boards.data ?? []).filter((b) => acceptsSaves(b) && b.id !== targetId);
   return (
     <div className="flex h-[352px] flex-col">
-      <p className="px-2.5 pt-1 pb-2 text-[13px] font-medium text-[#a3a3a3]">Choose boards to merge</p>
+      <p className="px-2.5 pt-1 pb-2 text-[13px] font-medium text-gray-400">Choose boards to merge</p>
       <ul aria-label="Your boards" className="min-h-0 flex-1 overflow-y-auto">
-        {boards.isLoading && <li className="px-2.5 py-2 text-[13px] text-[#737373]">Loading</li>}
-        {!boards.isLoading && !list.length && <li className="px-2.5 py-2 text-[13px] text-[#737373]">No other boards of yours</li>}
+        {boards.isLoading && <li className="px-2.5 py-2 text-[13px] text-muted-foreground">Loading</li>}
+        {!boards.isLoading && !list.length && <li className="px-2.5 py-2 text-[13px] text-muted-foreground">No other boards of yours</li>}
         {list.map((b) => {
           const on = chosen.includes(b.id);
-          return <li key={b.id}><button type="button" role="checkbox" aria-checked={on} data-testid={`board-merge-pick-${b.id}`} className={menuRow} onClick={() => setChosen((c) => (on ? c.filter((x) => x !== b.id) : c.length < 20 ? [...c, b.id] : c))}><span className={cn("grid size-4 shrink-0 place-items-center rounded border", on ? "border-white bg-white text-black" : "border-[#4f4f4f]")}>{on && <Check aria-hidden className="size-3" />}</span><span className="min-w-0 flex-1 truncate">{b.title}</span><span className="text-[13px] text-[#737373] tabular-nums">{n(b.itemCount)}</span></button></li>;
+          return <li key={b.id}><button type="button" role="checkbox" aria-checked={on} data-testid={`board-merge-pick-${b.id}`} className={menuRow} onClick={() => setChosen((c) => (on ? c.filter((x) => x !== b.id) : c.length < 20 ? [...c, b.id] : c))}><span className={cn("grid size-4 shrink-0 place-items-center rounded border", on ? "border-white bg-white text-black" : "border-gray-600")}>{on && <Check aria-hidden className="size-3" />}</span><span className="min-w-0 flex-1 truncate">{b.title}</span><span className="text-[13px] text-muted-foreground tabular-nums">{n(b.itemCount)}</span></button></li>;
         })}
       </ul>
-      <button type="button" data-testid="board-merge-next" disabled={!chosen.length} onClick={() => onPick(list.filter((b) => chosen.includes(b.id)))} className="mt-1.5 h-10 rounded-full bg-[#fdfdfd] text-[14px] font-medium text-[#0e0e0e] transition-opacity duration-150 disabled:opacity-40">{chosen.length ? `Preview merge (${chosen.length})` : "Preview merge"}</button>
+      <button type="button" data-testid="board-merge-next" disabled={!chosen.length} onClick={() => onPick(list.filter((b) => chosen.includes(b.id)))} className="mt-1.5 h-10 rounded-full bg-white text-[14px] font-medium text-black transition-opacity duration-150 disabled:opacity-40">{chosen.length ? `Preview merge (${chosen.length})` : "Preview merge"}</button>
     </div>
   );
 }

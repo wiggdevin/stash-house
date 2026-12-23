@@ -25,6 +25,8 @@ jobs:
       STASH_CI_NO_LIBRARY: "1"
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
@@ -36,6 +38,12 @@ jobs:
           curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" | tar -xz -C "$RUNNER_TEMP/gitleaks" gitleaks
           echo "$RUNNER_TEMP/gitleaks" >> "$GITHUB_PATH"
       - run: pnpm install --frozen-lockfile
+      - name: Check UI totals against the merge base
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: node tools/ui-baseline.mjs --check-base "$BASE_SHA" "$HEAD_SHA"
       - name: pnpm check (isolated data)
         run: |
           d="$RUNNER_TEMP/stash-data"

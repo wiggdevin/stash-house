@@ -74,12 +74,12 @@ function Flow({ canvasId, doc, frame, selectedNodeIds, focusNodes, makeId }: Mak
       <ItemDrop label="Screen references" onItems={(refs) => refs.forEach((item) => addPick(canvasId, { itemId: item.id, part: null, role: "component" }))}>
         <Group label="References"><ReferenceShortlist picks={picks.slice(-6)} items={items} busy={busy} onPlace={(item) => { setBusy(item.id); report(appIntents["app.placeReference"]({ frameId: screen.id, item }, ctx)); setBusy(null); }} /></Group>
       </ItemDrop>
-      <FootBar doc={doc} inPlace="sticky -bottom-4 -mx-4 -mb-4" className="flex flex-wrap items-center gap-2 border-t border-white/[.06] bg-[#151515] px-4 pt-3 pb-4">
+      <FootBar doc={doc} inPlace="sticky -bottom-4 -mx-4 -mb-4" className="flex flex-wrap items-center gap-2 border-t border-white/[.06] bg-raised px-4 pt-3 pb-4">
         <button type="button" data-testid="app-play" className={cn(PANEL_BUTTON, "inline-flex items-center gap-1.5")} disabled={!n} onClick={() => report(appIntents["app.play"]({}, ctx))}><Play aria-hidden className="size-3.5" fill="currentColor" /> Play flow</button>
         <button type="button" data-testid="app-export" aria-busy={busy === "png" || undefined} disabled={busy === "png" || busy === "pdf"} className={SECONDARY} onClick={() => void exportFlow("png")}>{busy === "png" ? "Exporting…" : "Export flow sheet"}</button>
         <button type="button" data-testid="app-export-pdf" aria-label="Export flow sheet as PDF" disabled={busy === "png" || busy === "pdf"} className={SECONDARY} onClick={() => void exportFlow("pdf")}>{busy === "pdf" ? "…" : "PDF"}</button>
-        <div aria-live="polite" data-testid="app-status" className={cn("min-h-[18px] w-full text-[13px] leading-[18px]", status?.error ? "text-[#fca5a5]" : "text-[#a3a3a3]")}>
-          {status?.text}{status?.url && <>{" · "}<ScopedAnchor href={status.url} target="_blank" rel="noreferrer" data-testid="app-sheet-link" className="inline-flex items-center text-[#fdfdfd] underline underline-offset-2 max-sm:min-h-11 max-sm:px-2 pointer-coarse:min-h-11 pointer-coarse:px-2">Open</ScopedAnchor></>}
+        <div aria-live="polite" data-testid="app-status" className={cn("min-h-[18px] w-full text-[13px] leading-[18px]", status?.error ? "text-[#fca5a5]" : "text-gray-400")}>
+          {status?.text}{status?.url && <>{" · "}<ScopedAnchor href={status.url} target="_blank" rel="noreferrer" data-testid="app-sheet-link" className="inline-flex items-center text-white underline underline-offset-2 max-sm:min-h-11 max-sm:px-2 pointer-coarse:min-h-11 pointer-coarse:px-2">Open</ScopedAnchor></>}
         </div>
       </FootBar>
     </div>

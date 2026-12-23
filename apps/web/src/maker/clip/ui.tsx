@@ -52,7 +52,7 @@ export const IconButton = ({ label, className, children, ...rest }: ButtonHTMLAt
 
 export const Segmented = <T extends string | number>({ label, value, options, onChange, testId }: { label: string; value: T; options: readonly { value: T; label: string }[]; onChange: (v: T) => void; testId: string }) => (
   <div role="radiogroup" aria-label={label} className="flex flex-wrap gap-1" data-testid={testId}>
-    {options.map((o) => <button key={String(o.value)} type="button" role="radio" aria-checked={o.value === value} data-testid={`${testId}-${o.value}`} onClick={() => onChange(o.value)} className={cn("h-6 rounded-full px-3.5 text-xs font-medium transition-colors duration-150 max-sm:h-11 max-sm:min-w-11 pointer-coarse:h-11 pointer-coarse:min-w-11", o.value === value ? "bg-white/85 text-[#0e0e0e]" : "text-gray-300 hover:bg-white/10", focusRing)}>{o.label}</button>)}
+    {options.map((o) => <button key={String(o.value)} type="button" role="radio" aria-checked={o.value === value} data-testid={`${testId}-${o.value}`} onClick={() => onChange(o.value)} className={cn("h-6 rounded-full px-3.5 text-xs font-medium transition-colors duration-150 max-sm:h-11 max-sm:min-w-11 pointer-coarse:h-11 pointer-coarse:min-w-11", o.value === value ? "bg-white/85 text-black" : "text-gray-300 hover:bg-white/10", focusRing)}>{o.label}</button>)}
   </div>
 );
 
@@ -78,7 +78,7 @@ export const Section = ({ title, children, action }: { title: string; children: 
 export const RenderProgress = ({ status, pct, progressId, cancelId, onCancel }: { status?: string; pct: number; progressId: string; cancelId: string; onCancel: () => void }) => (
   <>
     <div role="progressbar" aria-label="Render progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct} data-testid={progressId} className="relative flex h-8 max-sm:h-11 flex-1 items-center overflow-hidden rounded-full bg-white/10 px-3.5 text-sm font-medium text-white">
-      <span className="absolute inset-y-0 left-0 bg-[#fdfdfd] transition-[width] duration-300 ease-out" style={{ width: `${Math.max(4, pct)}%` }} />
+      <span className="absolute inset-y-0 left-0 bg-white transition-[width] duration-300 ease-out" style={{ width: `${Math.max(4, pct)}%` }} />
       <span className="relative flex items-center gap-1.5 mix-blend-difference"><Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" aria-hidden />{status === "queued" ? "Starting render" : `Rendering ${pct}%`}</span>
     </div>
     <IconButton label="Cancel render" data-testid={cancelId} onClick={onCancel}><X className="size-4" aria-hidden /></IconButton>

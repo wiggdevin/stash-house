@@ -604,7 +604,7 @@ export function ComponentWidgetFrame({
             <div
               data-testid="widget-source-view"
               data-panel-scroll
-              className="max-h-56 shrink-0 overflow-auto border-b border-gray-800 bg-[#0c0c0e] px-3 py-2"
+              className="max-h-56 shrink-0 overflow-auto border-b border-gray-800 bg-page px-3 py-2"
             >
               <div className="mb-1.5 flex items-center justify-between gap-2">
                 <span className="text-[10px] font-medium uppercase tracking-wider text-gray-400">
@@ -634,7 +634,7 @@ export function ComponentWidgetFrame({
 
           {showCompare && hasSourceCompare ? (
             <div data-testid="widget-compare-view" className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-gray-800 sm:grid-cols-2 sm:divide-x sm:divide-y-0">
-              <div data-testid="widget-compare-source" data-panel-scroll className="flex min-h-[180px] flex-col gap-2 overflow-auto bg-[#0e0e11] p-2.5">
+              <div data-testid="widget-compare-source" data-panel-scroll className="flex min-h-[180px] flex-col gap-2 overflow-auto bg-surface p-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[10px] font-medium uppercase tracking-wider text-gray-400">Original MP4</span>
                   {sourceItem && <span className="truncate text-[11px] text-gray-300">{sourceItem.title}</span>}

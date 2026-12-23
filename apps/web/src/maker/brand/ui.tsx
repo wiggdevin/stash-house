@@ -8,7 +8,7 @@ import { tabClass } from "@/tray/style";
 
 const OUT = "ease-[cubic-bezier(.25,.25,0,1)]", STD = "ease-[cubic-bezier(.4,0,.2,1)]", COARSE = "max-sm:h-11 pointer-coarse:h-11";
 const RING = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40";
-const FIELD = "rounded-[10px] border border-[#2f2f2f] bg-[#0e0e0e] text-white focus-visible:ring-2 focus-visible:ring-gray-400 focus:border-[#737373] focus:outline-none";
+const FIELD = "rounded-[10px] border border-gray-800 bg-black text-white focus-visible:ring-2 focus-visible:ring-gray-400 focus:border-muted-foreground focus:outline-none";
 
 export function PanelShell({ testId, title, subtitle, collapsed, onCollapsedChange, children }: {
   testId: string; title: string; subtitle?: string; collapsed: boolean; onCollapsedChange: (v: boolean) => void; children: ReactNode;
@@ -37,9 +37,9 @@ export function PanelShell({ testId, title, subtitle, collapsed, onCollapsedChan
           className={cn("flex h-12 shrink-0 items-center gap-2 px-4 text-left transition-colors duration-100 hover:bg-white/5", RING, STD)}>
           <span className="min-w-0 flex-1">
             <span className="block truncate text-[16px] leading-[22px] font-medium">{title}</span>
-            {subtitle && <span className="block truncate text-[13px] leading-[16px] text-[#a3a3a3]">{subtitle}</span>}
+            {subtitle && <span className="block truncate text-[13px] leading-[16px] text-gray-400">{subtitle}</span>}
           </span>
-          <ChevronDown aria-hidden className={cn("size-4 text-[#a3a3a3] transition-transform duration-over", OUT, collapsed && "-rotate-90")} />
+          <ChevronDown aria-hidden className={cn("size-4 text-gray-400 transition-transform duration-over", OUT, collapsed && "-rotate-90")} />
         </button>
       )}
       <div id={bodyId} hidden={collapsed} className={header ? "px-3" : "px-4 pb-4"}>{children}</div>
@@ -60,7 +60,7 @@ export function TextField({ testId, label, value, onChange, placeholder, maxLeng
   const id = useId(), cls = cn("w-full px-2.5 text-sm placeholder:text-muted-foreground transition-colors duration-100", FIELD);
   return (
     <label htmlFor={id} className="mb-2 block last:mb-0">
-      <span className="mb-1 block text-[13px] leading-4 text-[#a3a3a3]">{label}</span>
+      <span className="mb-1 block text-[13px] leading-4 text-gray-400">{label}</span>
       {multiline
         ? <textarea id={id} data-testid={testId} rows={2} value={value} maxLength={maxLength} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} className={cn(cls, "resize-none py-1.5")} />
         : <input id={id} data-testid={testId} value={value} maxLength={maxLength} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && onEnter) { e.preventDefault(); onEnter(); } }} className={cn(cls, "h-8", COARSE)} />}
@@ -74,10 +74,10 @@ export function NumberField({ testId, label, value, onChange, min, max, step, su
   const id = useId();
   return (
     <label htmlFor={id} className="flex h-[34px] items-center justify-between gap-3">
-      <span className="text-[14px] leading-5 text-[#d4d4d4]">{label}</span>
+      <span className="text-[14px] leading-5 text-gray-300">{label}</span>
       <span className="flex items-center gap-2">
-        <input id={id} type="range" data-testid={testId} min={min} max={max} step={step} value={value} onChange={(e) => onChange(Number(e.target.value))} className="h-1 w-28 cursor-pointer accent-[#fdfdfd]" />
-        <output htmlFor={id} className="w-12 text-right text-[13px] tabular-nums text-[#a3a3a3]">{value}{suffix}</output>
+        <input id={id} type="range" data-testid={testId} min={min} max={max} step={step} value={value} onChange={(e) => onChange(Number(e.target.value))} className="h-1 w-28 cursor-pointer accent-white" />
+        <output htmlFor={id} className="w-12 text-right text-[13px] tabular-nums text-gray-400">{value}{suffix}</output>
       </span>
     </label>
   );
@@ -90,7 +90,7 @@ export function SelectField({ testId, label, value, options, onChange }: {
   return (
     <label htmlFor={id} className={cn("flex h-[34px] items-center justify-between gap-3", COARSE)}>
       <span className="w-16 shrink-0 text-xs text-muted-foreground">{label}</span>
-      <select id={id} data-testid={testId} value={value} onChange={(e) => onChange(e.target.value)} className={cn("h-8 min-w-0 flex-1 truncate px-2 text-[14px] text-[#fdfdfd]", FIELD, COARSE)}>
+      <select id={id} data-testid={testId} value={value} onChange={(e) => onChange(e.target.value)} className={cn("h-8 min-w-0 flex-1 truncate px-2 text-[14px] text-white", FIELD, COARSE)}>
         {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
       </select>
     </label>
@@ -113,7 +113,7 @@ export const Button = ({ testId, children, onClick, disabled, busy, variant = "p
 }) => (
   <button type="button" data-testid={testId} aria-label={label} aria-busy={busy || undefined} disabled={disabled || busy} onClick={onClick}
     className={cn("inline-flex h-[34px] items-center justify-center gap-1.5 rounded-full px-4 text-[14px] leading-5 font-medium transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-40", RING, COARSE, STD,
-      variant === "primary" ? "bg-[#fdfdfd] text-[#0e0e0e] hover:bg-[#e5e5e5]" : "border border-[#2f2f2f] text-[#d4d4d4] hover:bg-white/[.06]")}>
+      variant === "primary" ? "bg-white text-black hover:bg-gray-200" : "border border-gray-800 text-gray-300 hover:bg-white/[.06]")}>
     {busy && <Loader2 aria-hidden className="size-4 animate-spin" />}{children}
   </button>
 );
@@ -126,7 +126,7 @@ export const PickChip = ({ testId, title, role, onClick, pressed }: {
     <Tag {...(onClick ? { type: "button" as const, onClick, "aria-pressed": pressed } : {})} data-testid={testId} data-role={role}
       title={`${title} (${role === "background" ? "Background" : "Component"})`}
       className={cn("inline-flex h-8 max-sm:h-11 max-w-full items-center gap-1.5 rounded-full px-3.5 text-[14px] leading-5 font-medium transition-colors duration-over", OUT,
-        role === "background" ? "bg-[#fdfdfd] text-[#0e0e0e]" : "border border-[#2f2f2f] text-[#d4d4d4]", onClick && RING, pressed === false && "opacity-45")}>
+        role === "background" ? "bg-white text-black" : "border border-gray-800 text-gray-300", onClick && RING, pressed === false && "opacity-45")}>
       <span className="truncate">{title}</span>
     </Tag>
   );
@@ -134,14 +134,14 @@ export const PickChip = ({ testId, title, role, onClick, pressed }: {
 
 export const Notes = ({ testId, notes, tone = "muted" }: { testId: string; notes: readonly string[]; tone?: "muted" | "error" }) =>
   notes.length ? (
-    <ul role={tone === "error" ? "alert" : "status"} data-testid={testId} className={cn("mt-2 space-y-1 text-[13px] leading-[18px]", tone === "error" ? "text-[#fca5a5]" : "text-[#a3a3a3]")}>
+    <ul role={tone === "error" ? "alert" : "status"} data-testid={testId} className={cn("mt-2 space-y-1 text-[13px] leading-[18px]", tone === "error" ? "text-[#fca5a5]" : "text-gray-400")}>
       {notes.map((n, i) => <li key={i}>{n}</li>)}
     </ul>
   ) : null;
 
 export const EmptyState = ({ testId, title, children }: { testId: string; title: string; children: ReactNode }) => (
-  <div data-testid={testId} className="rounded-[16px] border border-dashed border-[#2f2f2f] p-4 text-center">
+  <div data-testid={testId} className="rounded-[16px] border border-dashed border-gray-800 p-4 text-center">
     <p className="text-[16px] leading-[22px] font-medium">{title}</p>
-    <p className="mt-1 text-[14px] leading-5 text-[#a3a3a3]">{children}</p>
+    <p className="mt-1 text-[14px] leading-5 text-gray-400">{children}</p>
   </div>
 );

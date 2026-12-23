@@ -196,6 +196,22 @@ describe("Move 2: decouple allowGeneration from autonomous", () => {
     expect(systemArg(run2.argv)).not.toContain("Owner-autonomy is active");
     expect(systemArg(run2.argv)).toContain("never start an image generation yourself");
   });
+
+  it.each([
+    ["1", undefined, true], ["1", false, false], ["1", true, true],
+    ["", undefined, false], ["", false, false], ["", true, true],
+  ])("STASH_AGENT_AUTONOMOUS=%j with autonomous %j in the request: autonomy %j", async (env, autonomous, on) => {
+    process.env.STASH_CLAUDE_BIN = FAKE("ok");
+    vi.stubEnv("STASH_AGENT_AUTONOMOUS", env);
+    try {
+      const res = await chat.POST(post("/api/agent/chat", { scope: LIB, context: CTX_LIB, message: "organize boards", ...(autonomous === undefined ? {} : { autonomous }) }));
+      expect(res.status).toBe(200);
+      await ndjson(res).rest();
+    } finally { vi.unstubAllEnvs(); }
+    const run = readRuns(dir).at(-1)!;
+    expect(mcpEnvOf(run.argv).STASH_AGENT_OWNER_AUTONOMY).toBe(on ? "1" : undefined);
+    expect(systemArg(run.argv).includes("Owner-autonomy is active")).toBe(on);
+  });
 });
 
 describe("Move 3: READ_ONLY_TOOLS, library get_canvas, capability prompt, SUMMARIZERS, resultItems & widget panel", () => {
@@ -252,9 +268,18 @@ describe("Move 3: READ_ONLY_TOOLS, library get_canvas, capability prompt, SUMMAR
       expect(autoRules).toContain(token);
     }
 
+    // Both states name the button the user sees, and a new chat is offered only with the live UI tool.
+    const offRules = systemRules(canvasReq(), false, true, false, true, false);
+    expect(autoRules).toContain('"Autonomous mode" in the chat header is on for this message');
+    expect(autoRules).toContain("Only the canvas-node part depends on this mode");
+    expect(offRules).toContain('"Autonomous mode" in the chat header is off for this message');
+    expect(offRules).not.toContain("Owner-autonomy is active");
+    for (const r of [autoRules, offRules, systemRules(libraryReq(), false)]) expect(r).toContain('"chat:new"');
+
     // Restricted tool set omits unavailable workspace capabilities
     const minimalRules = systemRules(canvasReq(), false, true, false, true, false, new Set(["search_library", "get_canvas"]));
     expect(minimalRules).not.toContain("ui_command");
+    expect(minimalRules).not.toContain("chat:new");
     expect(minimalRules).not.toContain("manage_chrome");
     expect(minimalRules).not.toContain("undo_run");
     expect(intentRules(canvasReq(), true, true, false, new Set(["search_library"]))).toBeInstanceOf(Array);
