@@ -1,0 +1,797 @@
+{
+  "agent-ui/AgentConnections.tsx": {
+    "radius": 12,
+    "button": 14,
+    "color": 1
+  },
+  "agent-ui/CanvasAgentLayer.tsx": {
+    "button": 1,
+    "title": 1
+  },
+  "agent-ui/ChatPanel.tsx": {
+    "radius": 13,
+    "button": 17,
+    "title": 10,
+    "color": 10,
+    "text": 1
+  },
+  "agent-ui/ConversationList.tsx": {
+    "radius": 3,
+    "color": 2,
+    "button": 5,
+    "title": 2
+  },
+  "agent-ui/EstimateConfirm.tsx": {
+    "text": 3,
+    "radius": 6,
+    "color": 5,
+    "button": 2
+  },
+  "agent-ui/GenerationPlaceholder.tsx": {
+    "color": 1
+  },
+  "agent-ui/GenerationResultActions.tsx": {
+    "radius": 2,
+    "button": 7
+  },
+  "agent-ui/GenerationStatus.tsx": {
+    "color": 1,
+    "radius": 3,
+    "button": 5
+  },
+  "agent-ui/GlobalAgentDock.tsx": {
+    "button": 1,
+    "radius": 1
+  },
+  "agent-ui/ItemAgentActions.tsx": {
+    "button": 1,
+    "title": 1
+  },
+  "agent-ui/LibraryAgentDock.tsx": {
+    "button": 1,
+    "radius": 1
+  },
+  "agent-ui/RecipeMenu.tsx": {
+    "button": 2,
+    "title": 2,
+    "radius": 2,
+    "text": 7,
+    "color": 2
+  },
+  "agent-ui/RemixPopover.tsx": {
+    "radius": 5,
+    "button": 3,
+    "title": 1
+  },
+  "agent-ui/ResearchResults.tsx": {
+    "radius": 5,
+    "button": 9,
+    "color": 2
+  },
+  "agent-ui/SelectionAgentActions.tsx": {
+    "radius": 1,
+    "button": 1,
+    "title": 1
+  },
+  "agent-ui/dock/Composer.tsx": {
+    "radius": 1,
+    "color": 1,
+    "button": 2,
+    "title": 2
+  },
+  "agent-ui/dock/DesignLoop.tsx": {
+    "radius": 4,
+    "button": 6,
+    "color": 3,
+    "text": 1
+  },
+  "agent-ui/dock/DockShell.tsx": {
+    "radius": 15,
+    "button": 12,
+    "title": 6,
+    "color": 2,
+    "text": 5
+  },
+  "agent-ui/dock/ImageForm.tsx": {
+    "radius": 10,
+    "title": 6,
+    "button": 5,
+    "text": 7,
+    "color": 2
+  },
+  "agent-ui/dock/Pictures.tsx": {
+    "radius": 3,
+    "button": 3,
+    "title": 1
+  },
+  "agent-ui/dock/WorkingPill.tsx": {
+    "button": 3,
+    "title": 2,
+    "radius": 3,
+    "text": 1,
+    "color": 1
+  },
+  "agent-ui/review/FrameReview.tsx": {
+    "button": 6,
+    "color": 3,
+    "text": 1
+  },
+  "agent-ui/review/Reviews.tsx": {
+    "radius": 5,
+    "text": 2,
+    "button": 6,
+    "color": 3
+  },
+  "agent-ui/setup/SetupAction.tsx": {
+    "color": 5,
+    "button": 8,
+    "text": 3,
+    "radius": 1
+  },
+  "agent-ui/shared.tsx": {
+    "color": 1
+  },
+  "agent-ui/thread/Gallery.tsx": {
+    "button": 6
+  },
+  "agent-ui/thread/ResultCard.tsx": {
+    "radius": 3,
+    "text": 2,
+    "color": 1,
+    "button": 3
+  },
+  "agent-ui/thread/ResultCards.tsx": {
+    "button": 2
+  },
+  "agent-ui/thread/actions.tsx": {
+    "radius": 5,
+    "button": 3
+  },
+  "agent-ui/thread/collection.tsx": {
+    "button": 13,
+    "title": 1,
+    "radius": 5,
+    "color": 1
+  },
+  "app/(library)/(browse)/b/[boardId]/page.tsx": {
+    "radius": 1
+  },
+  "app/(library)/(browse)/new/_components/NewItemForm.tsx": {
+    "button": 2,
+    "radius": 2
+  },
+  "app/(library)/(browse)/new/_components/fields.tsx": {
+    "radius": 7,
+    "button": 2
+  },
+  "app/(library)/(browse)/new/_components/image-address.tsx": {
+    "button": 1
+  },
+  "app/(library)/(browse)/new/_components/kind-forms.tsx": {
+    "button": 4,
+    "radius": 2
+  },
+  "app/agent-log/page.tsx": {
+    "radius": 3
+  },
+  "app/connect-assistant/Activity.tsx": {
+    "button": 2
+  },
+  "app/connect-assistant/ConnectAssistant.tsx": {
+    "radius": 8,
+    "text": 1,
+    "button": 5,
+    "color": 3
+  },
+  "app/connect-extension/ConnectExtension.tsx": {
+    "radius": 4,
+    "button": 3,
+    "color": 1
+  },
+  "canvas/CanvasDots.tsx": {
+    "color": 1
+  },
+  "canvas/CanvasHost.tsx": {
+    "button": 3,
+    "radius": 5,
+    "title": 2,
+    "color": 3
+  },
+  "canvas/CanvasList.tsx": {
+    "radius": 8,
+    "button": 3,
+    "text": 1,
+    "color": 2
+  },
+  "canvas/CanvasNode.tsx": {
+    "text": 2,
+    "radius": 1,
+    "color": 2
+  },
+  "canvas/CanvasTray.tsx": {
+    "radius": 8,
+    "button": 7,
+    "title": 3,
+    "color": 1,
+    "text": 4
+  },
+  "canvas/FramePoint.tsx": {
+    "radius": 1
+  },
+  "canvas/Handles.tsx": {
+    "button": 1,
+    "radius": 1
+  },
+  "canvas/LockMark.tsx": {
+    "radius": 1
+  },
+  "canvas/ReferenceEditor.tsx": {
+    "radius": 8,
+    "button": 6
+  },
+  "canvas/ReferenceGroups.tsx": {
+    "radius": 5,
+    "button": 7,
+    "title": 6,
+    "color": 2
+  },
+  "canvas/cards/CanvasCardNode.tsx": {
+    "radius": 6,
+    "text": 2,
+    "button": 3,
+    "color": 1
+  },
+  "canvas/part.tsx": {
+    "radius": 1,
+    "text": 1
+  },
+  "canvas/sidebar/CanvasRail.tsx": {
+    "radius": 4,
+    "button": 4,
+    "title": 5
+  },
+  "canvas/sidebar/CanvasSidebar.tsx": {
+    "radius": 5,
+    "color": 3,
+    "button": 5,
+    "title": 3
+  },
+  "canvas/sidebar/LayersPanel.tsx": {
+    "radius": 5,
+    "text": 2,
+    "button": 4,
+    "title": 2
+  },
+  "canvas/sidebar/RailMoreMenu.tsx": {
+    "button": 2,
+    "title": 2,
+    "radius": 7,
+    "text": 2
+  },
+  "favorites/FavoriteButton.tsx": {
+    "button": 1,
+    "title": 1,
+    "radius": 1
+  },
+  "favorites/LibraryFilters.tsx": {
+    "radius": 2,
+    "button": 2
+  },
+  "genui/GeneratedBlock.tsx": {
+    "radius": 3,
+    "button": 1
+  },
+  "genui/PanelBoundary.tsx": {
+    "button": 1
+  },
+  "genui/canvas/ComponentWidgetFrame.tsx": {
+    "radius": 14,
+    "text": 21,
+    "title": 7,
+    "button": 7,
+    "color": 6
+  },
+  "genui/canvas/LivePanelNode.tsx": {
+    "radius": 1,
+    "color": 1
+  },
+  "genui/canvas/PinToCanvasButton.tsx": {
+    "radius": 1,
+    "color": 1,
+    "button": 2,
+    "title": 1
+  },
+  "genui/lib/ad/library.tsx": {
+    "radius": 7,
+    "button": 1,
+    "color": 5,
+    "text": 3
+  },
+  "genui/lib/app/library.tsx": {
+    "text": 1,
+    "color": 1
+  },
+  "genui/lib/app/parts.tsx": {
+    "text": 7,
+    "button": 4,
+    "radius": 6,
+    "color": 2
+  },
+  "genui/lib/campaign/library.tsx": {
+    "radius": 6,
+    "text": 9,
+    "color": 2,
+    "button": 4
+  },
+  "genui/lib/chat/library.tsx": {
+    "radius": 3,
+    "text": 1,
+    "button": 2,
+    "color": 1
+  },
+  "genui/lib/direction/library.tsx": {
+    "text": 7,
+    "radius": 2,
+    "button": 1,
+    "color": 1
+  },
+  "genui/lib/motion/parts.tsx": {
+    "radius": 11,
+    "text": 5,
+    "button": 4,
+    "color": 2,
+    "title": 1
+  },
+  "genui/lib/panel-ui.tsx": {
+    "radius": 3,
+    "text": 3,
+    "color": 1
+  },
+  "genui/lib/storyboard/library.tsx": {
+    "text": 7,
+    "button": 6,
+    "radius": 6,
+    "color": 7,
+    "title": 1
+  },
+  "genui/lib/tray/library.tsx": {
+    "radius": 5,
+    "color": 4,
+    "text": 1,
+    "button": 2
+  },
+  "inspo/ComponentSearch.tsx": {
+    "text": 5,
+    "radius": 3,
+    "button": 1,
+    "color": 1
+  },
+  "inspo/GetDirection.tsx": {
+    "color": 1,
+    "radius": 4,
+    "button": 2
+  },
+  "kinds/brand-guideline/index.tsx": {
+    "radius": 2
+  },
+  "kinds/design-kit/index.tsx": {
+    "text": 9,
+    "radius": 6,
+    "color": 12
+  },
+  "kinds/editing-tactic/index.tsx": {
+    "radius": 2
+  },
+  "kinds/font-family/index.tsx": {
+    "radius": 1,
+    "button": 2,
+    "text": 1
+  },
+  "kinds/image/index.tsx": {
+    "button": 1,
+    "radius": 1
+  },
+  "kinds/link/index.tsx": {
+    "radius": 2
+  },
+  "kinds/prompt/index.tsx": {
+    "radius": 2
+  },
+  "kinds/recipe/index.tsx": {
+    "button": 2
+  },
+  "kinds/shared/assets.tsx": {
+    "button": 2,
+    "radius": 1,
+    "text": 1,
+    "title": 1
+  },
+  "kinds/shared/player.tsx": {
+    "radius": 2,
+    "button": 5
+  },
+  "kinds/shared/ui.tsx": {
+    "radius": 5,
+    "text": 3,
+    "button": 6
+  },
+  "kinds/shared/video-sheet.tsx": {
+    "button": 1,
+    "radius": 1
+  },
+  "kinds/site-template/index.tsx": {
+    "button": 2
+  },
+  "lib/Markdown.tsx": {
+    "radius": 1
+  },
+  "library/BoardActions.tsx": {
+    "radius": 4,
+    "button": 6
+  },
+  "library/CropActions.tsx": {
+    "radius": 3,
+    "button": 4,
+    "color": 1
+  },
+  "library/ExactColour.tsx": {
+    "button": 2
+  },
+  "library/Inbox.tsx": {
+    "button": 13,
+    "radius": 1
+  },
+  "library/InfoPanel.tsx": {
+    "radius": 5,
+    "color": 1
+  },
+  "library/ItemDetail.tsx": {
+    "radius": 1,
+    "button": 4
+  },
+  "library/LibraryGrid.tsx": {
+    "button": 12,
+    "radius": 9,
+    "title": 5,
+    "color": 2
+  },
+  "library/MadeFrom.tsx": {
+    "radius": 3,
+    "button": 1
+  },
+  "library/MasonryGrid.tsx": {
+    "radius": 4,
+    "button": 1
+  },
+  "library/MediaActions.tsx": {
+    "radius": 1,
+    "button": 1,
+    "title": 2
+  },
+  "library/Nav.tsx": {
+    "radius": 4,
+    "button": 1
+  },
+  "library/Panel.tsx": {
+    "radius": 4,
+    "button": 1
+  },
+  "library/PictureStatus.tsx": {
+    "button": 1
+  },
+  "library/PlaceOnCanvas.tsx": {
+    "button": 1,
+    "title": 1,
+    "radius": 1
+  },
+  "library/Popover.tsx": {
+    "radius": 1
+  },
+  "library/RelatedMatches.tsx": {
+    "button": 2
+  },
+  "library/SaveToBoard.tsx": {
+    "button": 7,
+    "radius": 6
+  },
+  "library/SearchBar.tsx": {
+    "radius": 8,
+    "button": 3,
+    "title": 2
+  },
+  "library/ShareButton.tsx": {
+    "button": 1,
+    "radius": 1,
+    "text": 1
+  },
+  "library/Toast.tsx": {
+    "radius": 3,
+    "color": 2,
+    "button": 1
+  },
+  "library/boards/BatchDialog.tsx": {
+    "radius": 3,
+    "button": 7,
+    "color": 2
+  },
+  "library/boards/BoardSelection.tsx": {
+    "radius": 3,
+    "button": 6,
+    "color": 1
+  },
+  "library/boards/BoardTools.tsx": {
+    "radius": 4,
+    "button": 8,
+    "color": 1,
+    "text": 6
+  },
+  "library/boards/ConfirmDialog.tsx": {
+    "radius": 2,
+    "text": 4,
+    "color": 1,
+    "button": 2
+  },
+  "library/boards/Deletions.tsx": {
+    "radius": 4,
+    "button": 12
+  },
+  "library/boards/Smart.tsx": {
+    "button": 6,
+    "radius": 2
+  },
+  "library/pills/FilterPill.tsx": {
+    "text": 1
+  },
+  "library/pills/PillMenu.tsx": {
+    "radius": 6,
+    "button": 10,
+    "color": 2,
+    "text": 10
+  },
+  "library/pills/PillRow.tsx": {
+    "button": 1
+  },
+  "library/pills/RecentSearches.tsx": {
+    "text": 2,
+    "button": 3,
+    "radius": 2
+  },
+  "library/pills/pill-style.ts": {
+    "radius": 2,
+    "text": 1
+  },
+  "maker-canvas/FrameLayer.tsx": {
+    "radius": 7,
+    "text": 6,
+    "button": 1,
+    "color": 9
+  },
+  "maker-canvas/Inspector.tsx": {
+    "button": 4,
+    "radius": 9,
+    "text": 3,
+    "title": 1,
+    "color": 1
+  },
+  "maker-canvas/ItemDrop.tsx": {
+    "radius": 1
+  },
+  "maker-canvas/NewFrameMenu.tsx": {
+    "radius": 2,
+    "text": 3,
+    "button": 3,
+    "title": 1
+  },
+  "maker-canvas/fields.tsx": {
+    "text": 2,
+    "radius": 3,
+    "button": 2,
+    "title": 2
+  },
+  "maker/MakeActions.tsx": {
+    "radius": 1,
+    "text": 5,
+    "button": 4,
+    "color": 1
+  },
+  "maker/MakerPanelHost.tsx": {
+    "radius": 2,
+    "text": 2,
+    "button": 1
+  },
+  "maker/app/overlay.tsx": {
+    "radius": 3,
+    "text": 2,
+    "button": 2,
+    "title": 1,
+    "color": 2
+  },
+  "maker/app/player.tsx": {
+    "button": 2,
+    "radius": 4,
+    "text": 2,
+    "title": 1,
+    "color": 6
+  },
+  "maker/app/screen.tsx": {
+    "color": 1,
+    "radius": 1
+  },
+  "maker/brand/ui.tsx": {
+    "radius": 6,
+    "button": 4,
+    "text": 11,
+    "title": 1,
+    "color": 1
+  },
+  "maker/clip/ClipPanel.tsx": {
+    "radius": 23,
+    "text": 3,
+    "button": 12,
+    "color": 4
+  },
+  "maker/clip/Preview.tsx": {
+    "radius": 2,
+    "color": 3,
+    "text": 1
+  },
+  "maker/clip/ui.tsx": {
+    "button": 2,
+    "title": 1,
+    "radius": 6
+  },
+  "maker/motion/Fullscreen.tsx": {
+    "radius": 7,
+    "button": 4,
+    "color": 1
+  },
+  "maker/motion/MotionPanel.tsx": {
+    "color": 4,
+    "radius": 5,
+    "button": 4,
+    "text": 1
+  },
+  "maker/motion/overlay.tsx": {
+    "color": 2
+  },
+  "maker/panels/ad-sheet.tsx": {
+    "button": 2,
+    "radius": 1
+  },
+  "maker/panels/ad.tsx": {
+    "radius": 1,
+    "text": 1,
+    "color": 1
+  },
+  "maker/panels/app-screen.tsx": {
+    "button": 3,
+    "text": 1,
+    "color": 1
+  },
+  "maker/panels/board.tsx": {
+    "button": 3,
+    "title": 1,
+    "radius": 4,
+    "text": 4
+  },
+  "maker/panels/brand-kit.tsx": {
+    "button": 3,
+    "radius": 9,
+    "text": 5,
+    "color": 4
+  },
+  "maker/panels/shared.tsx": {
+    "text": 1,
+    "color": 3
+  },
+  "maker/panels/site.tsx": {
+    "button": 2,
+    "radius": 4,
+    "text": 5,
+    "color": 1
+  },
+  "maker/panels/storyboard.tsx": {
+    "radius": 4,
+    "button": 6,
+    "text": 9
+  },
+  "maker/site/Inspector.tsx": {
+    "radius": 3,
+    "text": 9,
+    "button": 2
+  },
+  "maker/site/SiteEditor.tsx": {
+    "text": 14,
+    "radius": 12,
+    "button": 12,
+    "title": 2,
+    "color": 7
+  },
+  "maker/site/SitePlanner.tsx": {
+    "radius": 22,
+    "text": 36,
+    "button": 19,
+    "color": 6,
+    "title": 3
+  },
+  "maker/site/SiteSide.tsx": {
+    "text": 15,
+    "radius": 8,
+    "button": 3,
+    "color": 1
+  },
+  "maker/site/SiteWorkspace.tsx": {
+    "radius": 1,
+    "text": 1
+  },
+  "maker/site/from-canvas.ts": {
+    "text": 1,
+    "color": 10,
+    "radius": 5
+  },
+  "maker/site/interact-layer.tsx": {
+    "button": 1,
+    "radius": 1,
+    "text": 1,
+    "color": 3
+  },
+  "maker/site/overlay.tsx": {
+    "radius": 17,
+    "text": 18,
+    "button": 21,
+    "title": 3,
+    "color": 10
+  },
+  "maker/storyboard/Player.tsx": {
+    "radius": 4,
+    "button": 1,
+    "color": 3,
+    "text": 2
+  },
+  "maker/storyboard/ShotFace.tsx": {
+    "color": 1,
+    "text": 2
+  },
+  "maker/storyboard/ShotPicture.tsx": {
+    "color": 1
+  },
+  "maker/storyboard/Strip.tsx": {
+    "button": 1,
+    "title": 1,
+    "radius": 2,
+    "text": 1,
+    "color": 8
+  },
+  "maker/storyboard/overlay.tsx": {
+    "radius": 1,
+    "text": 2,
+    "color": 6
+  },
+  "maker/web-refs/WebRefGrid.tsx": {
+    "radius": 4,
+    "button": 2,
+    "text": 1
+  },
+  "tray/ResizeHandle.tsx": {
+    "radius": 1
+  },
+  "tray/TrayBars.tsx": {
+    "radius": 3,
+    "text": 4,
+    "button": 7,
+    "color": 1
+  },
+  "tray/TrayLists.tsx": {
+    "text": 3,
+    "button": 2
+  },
+  "tray/TrayTile.tsx": {
+    "radius": 2,
+    "color": 2,
+    "button": 4
+  },
+  "tray/style.ts": {
+    "radius": 5,
+    "text": 3
+  }
+}

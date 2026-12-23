@@ -1,9 +1,10 @@
 import type { Transition } from "motion/react";
+import { transitions } from "@/ui/motion";
 
-export const EO = [0.23, 1, 0.32, 1] as const, CLOSE = { duration: 0.25, ease: [0.3, 0, 0, 1] } as const;
-export const SIZE = { type: "spring", stiffness: 384.16, damping: 25.48 } as const, RISE = { type: "spring", stiffness: 635.04, damping: 22.68 } as const;
+export const EO = [0.23, 1, 0.32, 1] as const, CLOSE = transitions.close;
+export const SIZE = transitions.panelSize, RISE = transitions.panelRise;
 export const SHEET = { type: "spring", stiffness: 384.16, damping: 39.2 } as const, FLY = { type: "spring", stiffness: 170, damping: 22 } as const;
-export const SHELL = { duration: 0.35, ease: [0.3, 0, 0, 1] } as const, REDUCED = { duration: 0.12, ease: "linear" } as const;
+export const SHELL = transitions.open, REDUCED = transitions.jump;
 
 type Target = Record<string, number | string>;
 export interface Variant { initial: Target | false; animate: Target; exit: Target; transition: Transition; exitTransition: Transition; }

@@ -54,8 +54,8 @@ function FormatRow({ host, row, disabled }: { host: CampaignHost; row: CampaignH
         {CAMPAIGN_TEMPLATES.map((t) => {
           const on = row.template === t;
           return (
-            <button key={t} type="button" role="radio" aria-checked={on} data-testid={`campaign-template-${row.index}-${t}`} disabled={off} onClick={() => !on && host.act("campaign.setTemplate", { index: row.index, template: t })} className={"relative min-h-8 rounded-full px-2.5 text-[11px] leading-4 ring-1 ring-gray-800 transition-colors duration-100 max-sm:min-h-11 max-sm:min-w-11 disabled:cursor-not-allowed disabled:opacity-50 " + (on ? "text-[#0e0e0e]" : "text-gray-300 hover:bg-white/[.04]")}>
-              <AnimatePresence initial={false}>{on && <motion.span key="on" data-testid="campaign-chip-fill" aria-hidden className="absolute inset-0 rounded-full bg-[#fdfdfd]" {...chipMotion(reduced)} />}</AnimatePresence>
+            <button key={t} type="button" role="radio" aria-checked={on} data-testid={`campaign-template-${row.index}-${t}`} disabled={off} onClick={() => !on && host.act("campaign.setTemplate", { index: row.index, template: t })} className={"relative min-h-8 rounded-full px-2.5 text-[11px] leading-4 ring-1 ring-gray-800 transition-colors duration-100 max-sm:min-h-11 max-sm:min-w-11 disabled:cursor-not-allowed disabled:opacity-50 " + (on ? "text-black" : "text-gray-300 hover:bg-white/[.04]")}>
+              <AnimatePresence initial={false}>{on && <motion.span key="on" data-testid="campaign-chip-fill" aria-hidden className="absolute inset-0 rounded-full bg-white" {...chipMotion(reduced)} />}</AnimatePresence>
               <span className="relative">{TEMPLATE_LABEL[t]}</span>
             </button>
           );
