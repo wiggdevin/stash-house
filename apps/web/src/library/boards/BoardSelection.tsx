@@ -7,6 +7,7 @@ import { SelectionAgentActions } from "@/agent-ui/SelectionAgentActions";
 import { SetupAction } from "@/agent-ui/setup/SetupAction";
 import { cn } from "@/lib/cn";
 import { useInvalidateLibrary } from "../queries";
+import { SelectionCanvas } from "../SelectionCanvas";
 import { SaveButton } from "../SaveToBoard";
 import { clearSelection, toggleSelectMode, useSelection } from "../stores";
 import { BatchDialog, SaveDialogFrame, useDeletePreview, type Batch } from "./BatchDialog";
@@ -51,8 +52,8 @@ export function BoardSelection({ board, items, partial, children }: { board: Sou
     <BoardSelectionContext.Provider value={{ source: { ...board, remove: (save) => openBatch("remove", [save]) }, controls, byItem, selectedIds, choose }}>
       {children}
       {sel.active && (
-        <div className="pb-56 sm:pb-36 lg:pb-20">
-          <div data-testid="selection-bar" role="group" aria-label="Board selection" className="fixed bottom-4 left-1/2 z-40 flex w-max max-w-[calc(100%-1rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-1 rounded-[28px] border border-white/[.06] bg-gray-950 p-1.5 text-sm text-white shadow-2xl sm:bottom-6 [&_button]:min-h-11">
+        <div className="pb-80 sm:pb-60 lg:pb-44">
+          <div data-testid="selection-bar" role="group" aria-label="Board selection" className="fixed bottom-24 left-1/2 z-40 flex w-max max-w-[calc(100%-1rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-1 rounded-[28px] border border-white/[.06] bg-gray-950 p-1.5 text-sm text-white shadow-2xl [&_button]:min-h-11 [&_button]:min-w-11">
             {query.isFetching ? <span role="status" className="px-3">Loading saves…</span> : !ready ? (
               <><span role="alert" className="px-3">{query.isError ? "Could not load saves." : "The board changed."}</span><button className={button} onClick={refresh}>Refresh board</button></>
             ) : (
@@ -70,6 +71,10 @@ export function BoardSelection({ board, items, partial, children }: { board: Sou
                   </>
                 )}
               </>
+            )}
+            {selected.length > 0 && !overLimit && (
+              <SelectionCanvas title={board.title.trim().slice(0, 200) || "Board selection"} disabled={!ready || !!batch}
+                picks={(query.data ?? []).filter((save) => selectedIds.has(save.id))} retain={selectSaves} />
             )}
             <button type="button" data-testid="selection-cancel" onClick={clearSelection} className={cn(button, "text-muted-foreground hover:text-white")}>Cancel</button>
           </div>

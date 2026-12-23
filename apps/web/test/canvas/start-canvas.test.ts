@@ -2,7 +2,7 @@ import { LOCAL, listItemNodes, placeItem } from "@stash/doc";
 import { FIXTURES } from "@stash/schema/fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { addPicksToCanvas, placeOnCanvas, START_CANVAS_PICKS_MAX, StartCanvasError, startCanvasWithPicks } from "@/canvas";
+import { addPicksToCanvas, batchCanvasPicks, placeOnCanvas, START_CANVAS_PICKS_MAX, StartCanvasError, startCanvasWithPicks } from "@/canvas";
 
 type Mode = "ok" | "lose-ack" | "refuse" | "move" | "silent" | "stall-ack" | "manual";
 let server: Y.Doc;
@@ -284,5 +284,88 @@ describe("placeOnCanvas overlap, retry, and expiry", () => {
     connections[6]!.ack();
     await later;
     expect(count(5)).toBe(2);
+  });
+});
+
+describe("batchCanvasPicks", () => {
+  it("places one pick on an existing canvas without registering one", async () => {
+    const result = await batchCanvasPicks(picks(1), { canvasId: "existing" }, vi.fn(), new AbortController().signal);
+    expect(result.placed).toEqual(picks(1));
+    expect(result.failed).toEqual([]);
+    expect(result.receipt?.canvasId).toBe("existing");
+    expect(posts).toHaveLength(0);
+    expect(listItemNodes(server)).toHaveLength(1);
+  });
+
+  it("places 41 in order on one new canvas, carrying the same grid across batches", async () => {
+    usePerRoom = true;
+    const progress = vi.fn();
+    const result = await batchCanvasPicks(picks(41), { title: "Selection" }, progress, new AbortController().signal);
+    expect(progress.mock.calls).toEqual([[0, 41], [40, 41], [41, 41]]);
+    expect(result.placed).toEqual(picks(41));
+    expect(result.receipt?.picks.map((p) => p.slot)).toEqual(Array.from({ length: 41 }, (_, i) => i));
+    expect([posts.length, providers, servers.size]).toEqual([1, 2, 1]);
+    server = roomDoc(connections[0]!.name);
+    expect(rowMajor().map((n) => n.itemId)).toEqual(picks(41).map((p) => p.itemId));
+    expect(overlaps()).toBe(false);
+  });
+
+  it("keeps a whole item and its parts distinct, retrying only the missing part in its slot", async () => {
+    const { fetchItem } = await import("@/canvas/CanvasNode");
+    const kit = FIXTURES["design-kit"];
+    vi.mocked(fetchItem).mockResolvedValueOnce({ ...kit, payload: { ...kit.payload, palette: [] } }).mockResolvedValueOnce(kit);
+    const input = [null, "palette", "typefaces[0]"].map((part, index) => ({ itemId: kit.id, part, index }));
+    const signal = new AbortController().signal;
+    const first = await batchCanvasPicks(input, { title: "Parts" }, vi.fn(), signal);
+    expect(first.placed).toEqual([input[0], input[2]]);
+    expect(first.failed).toEqual([{ pick: input[1], reason: "the item has no part palette" }]);
+    const next = await batchCanvasPicks(first.failed.map((f) => f.pick), { receipt: first.receipt! }, vi.fn(), signal);
+    expect(next.placed).toEqual([input[1]]);
+    expect(next.receipt?.operationId).toEqual(first.receipt?.operationId);
+    expect(rowMajor().map((n) => n.part ?? null)).toEqual([null, "palette", "typefaces[0]"]);
+    expect(posts.length).toBe(1);
+  });
+
+  it("reuses an unregistered receipt after a lost creation response, including unsent picks", async () => {
+    loseRegistration = true;
+    const signal = new AbortController().signal;
+    const result = await batchCanvasPicks(picks(41), { title: "Retry" }, vi.fn(), signal);
+    expect(result.receipt?.registered).toBe(false);
+    expect(result.placed).toHaveLength(0);
+    expect(result.failed.map(({ pick }) => pick)).toEqual(picks(41));
+    const retry = await batchCanvasPicks(picks(41), { receipt: result.receipt! }, vi.fn(), signal);
+    expect(posts[1]).toEqual(posts[0]);
+    expect(retry.placed).toHaveLength(41);
+    expect(listItemNodes(server)).toHaveLength(41);
+  });
+
+  it("does not register a canvas for an already aborted selection", async () => {
+    const result = await batchCanvasPicks(picks(1), { title: "Stop" }, vi.fn(), AbortSignal.abort());
+    expect(result.failed).toEqual([{ pick: picks(1)[0], reason: "Canceled" }]);
+    expect(result.receipt).toBeUndefined();
+    expect(posts).toEqual([]);
+  });
+
+  it("stops after the first batch on abort and accounts for every remaining pick", async () => {
+    const ctrl = new AbortController();
+    const result = await batchCanvasPicks(picks(41), { title: "Stop" }, (n) => { if (n === 40) ctrl.abort(); }, ctrl.signal);
+    expect(result.placed).toHaveLength(40);
+    expect(result.failed).toEqual([{ pick: picks(1, 41)[0], reason: "Canceled" }]);
+    expect([providers, listItemNodes(server).length]).toEqual([1, 40]);
+  });
+
+  it("keeps unconfirmed writes retryable on in-flight abort without duplicating them", async () => {
+    mode = "manual";
+    const ctrl = new AbortController();
+    const work = batchCanvasPicks(picks(2), { title: "Interrupted" }, vi.fn(), ctrl.signal);
+    await vi.waitFor(() => expect(listItemNodes(server)).toHaveLength(2));
+    ctrl.abort();
+    const result = await work;
+    expect(result.placed).toEqual([]);
+    expect(result.failed).toHaveLength(2);
+    mode = "ok";
+    const retry = await batchCanvasPicks(picks(2), { receipt: result.receipt! }, vi.fn(), new AbortController().signal);
+    expect(retry.placed).toEqual(picks(2));
+    expect([posts.length, listItemNodes(server).length]).toEqual([1, 2]);
   });
 });
