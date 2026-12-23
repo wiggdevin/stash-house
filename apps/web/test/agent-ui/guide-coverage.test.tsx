@@ -93,7 +93,7 @@ it("the guide names every button in the library's selection bar", async () => {
   act(() => toggleSelected(items[0]!.id));
   await waitFor(() => expect(screen.getByTestId("selection-bar").textContent).toContain("1 selected"));
   for (const n of barNames()) names.add(n);
-  expect([...names].sort()).toEqual(["Ask", "Cancel", "Remix", "Save", "Setup"]);
+  expect([...names].sort()).toEqual(["Ask", "Cancel", "Canvas", "Remix", "Save", "Setup"]);
   expect(unnamed(names, guide("selecting"))).toEqual([]);
 });
 
@@ -109,7 +109,7 @@ it("the guide names every button of a board's selection", async () => {
   await screen.findByRole("button", { name: "Clear all" });
   collect();
   for (const n of barNames()) names.add(n);
-  expect([...names].sort()).toEqual(expect.arrayContaining(["Ask", "Cancel", "Clear all", "Copy", "Delete", "Done", "Move", "Remix", "Remove", "Save", "Select", "Select all", "Setup"]));
+  expect([...names].sort()).toEqual(expect.arrayContaining(["Ask", "Cancel", "Canvas", "Clear all", "Copy", "Delete", "Done", "Move", "Remix", "Remove", "Save", "Select", "Select all", "Setup"]));
   expect(unnamed(names, guide("selecting"))).toEqual([]);
 });
 
