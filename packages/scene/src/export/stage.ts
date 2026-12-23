@@ -11,7 +11,7 @@ import { assertSnapshot } from "../snapshot.ts";
 import type { Id, Snapshot } from "../types.ts";
 import { planExport, type ExportPlan } from "./plan.ts";
 import { MAX_JOINTS } from "../rig.ts";
-import { parseReadback, READBACK_MAX_FRAMES, readbackQuery, verifyReadback, type Readback, type ReadbackQuery } from "./readback.ts";
+import { keyedReadback, parseReadback, READBACK_MAX_FRAMES, readbackQuery, verifyReadback, type Readback, type ReadbackQuery } from "./readback.ts";
 import { blenderArgs, ERROR_LINE_CHARS, errorLine, JobFileError, lastLines, readJobFile, resolveTools, runProcess, scrubbedEnv, USER_DIR, type ToolOptions } from "./run.ts";
 
 export type Budget = { trianglesPerMember: number; texturePx: number; packageBytes: number };
@@ -228,7 +228,7 @@ export async function exportStage(input: Snapshot, assets: Readonly<Record<strin
 
 type ReadbackRun = { state: "done"; raw: unknown } | { state: "failed"; message: string } | { state: "cancelled" } | { state: "timeout" };
 
-/** Run readback_usd.py on the job folder's stage.usdz; the raw out.json is returned unchecked. */
+/** Run readback_usd.py on the job folder's stage.usdz; out.json is returned unchecked, its answers keyed by the query's time codes (keyedReadback). */
 async function runReadback(blender: string, dir: string, query: ReadbackQuery, o: { left: () => number; signal?: AbortSignal }): Promise<ReadbackRun> {
   // Built from the known fields only: the package opened is always the job folder's own.
   await writeFile(join(dir, "query.json"), JSON.stringify({ usdz: join(dir, "stage.usdz"), frames: query.frames, between: query.between ?? [], shapeFrames: query.shapeFrames, members: query.members, ...(query.sized?.length ? { sized: query.sized } : {}) }));
@@ -250,7 +250,7 @@ async function runReadback(blender: string, dir: string, query: ReadbackQuery, o
     if (e instanceof JobFileError) return { state: "failed", message: e.message.endsWith("was not written") ? "the reader wrote no usable result" : e.message };
     throw e;
   }
-  try { return { state: "done", raw: JSON.parse(text) }; } catch { return { state: "failed", message: "the reader wrote no usable result" }; }
+  try { return { state: "done", raw: keyedReadback(JSON.parse(text), query) }; } catch { return { state: "failed", message: "the reader wrote no usable result" }; }
 }
 
 /** The time codes, shape frames, members and joint names a readback may ask for: what readbackQuery can produce. */

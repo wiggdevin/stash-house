@@ -11,8 +11,8 @@
 #     to a skeleton, as a player deforms them) in the root's own frame with a sample of its drawn corners, and at each
 #     of `frames` the world position, rotation (xyzw), scale along each axis and the number of its meshes a player
 #     would not draw (hidden, or not for rendering), plus, for each requested joint, its world position and its world
-#     rotation away from the skeleton's bind pose (xyzw); the same without joints at each of `between`. Every time code is
-#     keyed as Python writes it, which is how JavaScript writes the same number in this range. Also, as
+#     rotation away from the skeleton's bind pose (xyzw); the same at each of `between`. Every per-time answer is a list in
+#     the query's order (Python and JavaScript write some numbers differently, so nothing is keyed by its text). Also, as
 #     written (not as OpenUSD reads it): how many neighbouring quaternion samples under the root are on opposite sides
 #     (`flips`), and how many turns are written as angles (`eulers`).
 import json
@@ -154,15 +154,21 @@ def shape_at(mover, fr):
             rel, _ = xf.ComputeRelativeTransform(p, mover)
             grow(box, p, UsdGeom.Mesh(p).GetPointsAttr().Get(t) or [], rel, corners)
     if box[0][0] > box[1][0]:
-        return None, []
+        return None, [], True
     c = np.concatenate(corners)
-    # An even sample of the drawn corners, the same for every frame of one package.
+    # Each drawn place once (Blender splits a corner into one vertex per face it meets): all of them when there are few
+    # enough to compare both ways, else an even sample, the same for every frame of one package.
+    distinct = c[np.unique(np.round(c * 1e7), axis=0, return_index=True)[1]]
+    if len(distinct) <= MAX_ALL_POINTS:
+        return {"min": box[0], "max": box[1]}, [[float(x) for x in v] for v in distinct], True
     step = max(1, -(-len(c) // MAX_POINTS))
-    return {"min": box[0], "max": box[1]}, [[float(x) for x in v] for v in c[::step]]
+    return {"min": box[0], "max": box[1]}, [[float(x) for x in v] for v in c[::step]], False
 
 
 # Corners of a member's drawn shape sent back per shape frame: enough to find a part out of place, small enough to read.
 MAX_POINTS = 2048
+# Up to this many distinct drawn places are all sent, so a corner missing from the package is found too.
+MAX_ALL_POINTS = 16384
 
 
 def hidden_meshes(mover, t):
@@ -248,18 +254,21 @@ for key, joint_names in q["members"].items():
             targets = UsdSkel.BindingAPI(p).GetSkeletonRel().GetTargets()
             if skel is not None and skel[0].GetPath() in targets:
                 bound += 1
-    drawn = {str(fr): shape_at(mover, fr) for fr in q["shapeFrames"]}
-    frames = {}
-    for fr in q["frames"]:
+    drawn = [shape_at(mover, fr) for fr in q["shapeFrames"]]
+    bind = None
+    if skel is not None:
+        # The bind pose is the skeleton's rest (Blender writes its rest transforms from the pose at export).
+        bind = UsdSkel.Skeleton(skel[0]).GetBindTransformsAttr().Get() or []
+        if len(bind) != len(skel[1]):
+            fail("member %s: the skeleton has no bind pose for every joint" % key)
+
+    def read_at(fr):
+        """The root and every requested joint at a time code, whole frame or not."""
         xf, entry = placed(mover, fr)
         entry["joints"] = {}
         if skel is not None:
             sq = skel_cache.GetSkelQuery(UsdSkel.Skeleton(skel[0]))
             world = sq.ComputeJointWorldTransforms(xf)
-            # The bind pose is the skeleton's rest (Blender writes its rest transforms from the pose at export).
-            bind = UsdSkel.Skeleton(skel[0]).GetBindTransformsAttr().Get() or []
-            if len(bind) != len(skel[1]):
-                fail("member %s: the skeleton has no bind pose for every joint" % key)
             skel_world = xf.GetLocalToWorldTransform(skel[0])
             for name, w, r in zip(skel[1], world, bind):
                 if name in want:
@@ -271,13 +280,15 @@ for key, joint_names in q["members"].items():
                         # A joint that changes size: its whole move from the bind, turn, size and shear, as the rows
                         # of the column-vector matrix (Gf is row-vector, so its transpose).
                         entry["joints"][name] += [delta[c][r] for r in range(3) for c in range(3)]
-        frames[str(fr)] = entry
+        return entry
+
     flips, eulers = as_written(mover)
     out["members"][key] = {
         "meshes": meshes, "faces": faces, "boundMeshes": bound,
         "memberId": text_attr(mover, "stash_member"), "text": text_attr(mover, "stash_text"),
-        "shapes": {k: d[0] for k, d in drawn.items()}, "points": {k: d[1] for k, d in drawn.items()}, "frames": frames,
-        "between": {str(fr): placed(mover, fr)[1] for fr in q.get("between", [])},
+        "shapes": [d[0] for d in drawn], "points": [d[1] for d in drawn], "pointsAll": [d[2] for d in drawn],
+        "frames": [read_at(fr) for fr in q["frames"]],
+        "between": [read_at(fr) for fr in q.get("between", [])],
         "flips": flips, "eulers": eulers,
     }
 
