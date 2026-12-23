@@ -6,6 +6,8 @@ import { Tooltip as Radix } from "radix-ui";
 import { cn } from "@/lib/cn";
 
 const Provided = createContext(false);
+/** Which side hints open on. A vertical toolbar sets "right" so a hint does not cover the next tool. */
+export const HintSide = createContext<"top" | "right">("top");
 
 export function TooltipProvider({ children }: { children: ReactNode }) {
   return <Provided.Provider value><Radix.Provider disableHoverableContent delayDuration={50} skipDelayDuration={350}>{children}</Radix.Provider></Provided.Provider>;
@@ -17,7 +19,7 @@ export function Shortcut({ shortcut, className }: { shortcut: string; className?
 }
 
 export function Tooltip({ label, shortcut, muted = false, instant, children }: { label: string; instant?: boolean; shortcut?: string; muted?: boolean; children: ReactElement }) {
-  const provided = useContext(Provided);
+  const provided = useContext(Provided), side = useContext(HintSide);
   const [open, setOpen] = useState(false);
   useEffect(() => {
     if (!open) return;
@@ -44,8 +46,8 @@ export function Tooltip({ label, shortcut, muted = false, instant, children }: {
         {children}
       </Radix.Trigger>
       <Radix.Portal>
-        <Radix.Content sideOffset={8} collisionPadding={8}
-          className={cn(theme, "ui-tooltip inner-rim flex items-center gap-2 rounded-row bg-raised px-3 py-2 text-xs text-white")}>
+        <Radix.Content side={side} sideOffset={8} collisionPadding={8}
+          className={cn(theme, "ui-tooltip pointer-events-none inner-rim flex items-center gap-2 rounded-row bg-raised px-3 py-2 text-xs text-white")}>
           {label}
           {shortcut && <Shortcut shortcut={shortcut} />}
         </Radix.Content>
