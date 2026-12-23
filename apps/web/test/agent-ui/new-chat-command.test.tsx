@@ -162,6 +162,26 @@ describe("chat:new", () => {
     expect(screen.getByTestId("agent-view").textContent).toBe("New chat · View");
   });
 
+  it("a first message refused while the dock is closed is not reported as a new chat", async () => {
+    showCanvas("c1");
+    let refuse!: (r: Response) => void;
+    const f = mockFetch({ "POST /api/agent/chat": () => new Promise<Response>((r) => { refuse = r; }), "GET /api/agent/conversations": () => json({ conversations: [] }), "GET /api/*": () => json({}, 404) });
+    renderLayer({ canvasId: "c1" });
+    act(() => resetSession(CANVAS)); // the user's own New chat
+    fireEvent.click(screen.getByTestId("agent-dock-toggle"));
+    fireEvent.change(screen.getByTestId("agent-composer"), { target: { value: "hello" } });
+    await settled();
+    fireEvent.keyDown(screen.getByTestId("agent-composer"), { key: "Enter" });
+    await vi.waitFor(() => expect(f.find("POST", "/api/agent/chat")).toHaveLength(1));
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    await settled();
+    await act(async () => refuse(json({ error: "Busy", code: "busy" }, 409)));
+    await settled();
+    expect(getSession(CANVAS)).toMatchObject({ busy: false, conversationId: null, turns: [] });
+    expect(screen.getByTestId("agent-pill").dataset.kind).toBe("done");
+    expect(screen.getByTestId("agent-pill").textContent).not.toContain("New chat");
+  });
+
   it("is refused for a command that came from no chat in this tab", async () => {
     mockFetch({ "POST /api/agent/client-ack": () => json({ acked: true }) });
     const out = await executeClientCommand("cmd_other", { type: "activate_action", actionId: "chat:new" }, { router: { push: vi.fn(), back: vi.fn() }, pathname: "/" });

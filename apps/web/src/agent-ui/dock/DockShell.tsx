@@ -230,14 +230,15 @@ export function DockShell(props: DockShellProps) {
     openConversation: async (c: Conversation) => { const previous = getSession(scope).conversationId, result = await ctl.openConversation(c); if (result === "opened" && c.id !== previous) { live.current.point?.clear(); choice.clear(); if (drafts.current.has(c.id) || session.frames.some((r) => r.conversationId === c.id)) switchDraft(previous, c.id); } return result; },
     deleteConversation: async (id: string) => { const isCur = getSession(scope).conversationId === id, ok = await ctl.deleteConversation(id); if (ok) drafts.current.delete(id); if (ok && isCur) { live.current.point?.clear(); apply("composer"); } return ok; },
   };
+  const [agentFresh, setAgentFresh] = useState(false);
   const startFresh = () => { cancelWaiting(); setNotice(null); point?.clear(); choice.clear(); resetSession(scope); const kept = drafts.current.get(""); if (kept !== undefined && !ctl.draft) { ctl.setDraft(kept); drafts.current.delete(""); } };
   const newChat = () => { startFresh(); ctl.setView("thread"); inputRef.current?.focus(); };
   const hostActions = useRef<DockThreadActions | null>(null);
   hostActions.current = { open: async (c) => { if (!loop.busy) loop.setOpen(false); const r = await threadCtl.openConversation(c); if (r !== "stale") apply(dispatch({ type: "open", thread: hasThread() })); return r; }, newChat: () => { if (!loop.busy) loop.setOpen(false); newChat(); apply(dispatch({ type: "open", thread: false })); apply("composer"); }, startFresh, remove: threadCtl.deleteConversation };
-  useEffect(() => registerDockThreadActions(scope, { open: (c) => hostActions.current!.open(c), newChat: () => hostActions.current!.newChat(), startFresh: () => hostActions.current!.startFresh(), remove: (id) => hostActions.current!.remove(id) }), [scope]);
+  useEffect(() => registerDockThreadActions(scope, { open: (c) => hostActions.current!.open(c), newChat: () => hostActions.current!.newChat(), startFresh: () => { hostActions.current!.startFresh(); setAgentFresh(true); }, remove: (id) => hostActions.current!.remove(id) }), [scope]);
   const stop = useCallback(() => { if (loop.busy) return loop.stop(); if (choice.full) return; cancelWaiting(); stopChat(scope, choice.stop); dispatch({ type: "stop" }); }, [scope, dispatch, cancelWaiting, choice.stop, choice.full, loop.busy, loop.stop]);
 
-  useEffect(() => { apply(dispatch({ type: "busy", busy }), false); }, [busy, dispatch, apply]);
+  useEffect(() => { if (busy) setAgentFresh(false); apply(dispatch({ type: "busy", busy }), false); }, [busy, dispatch, apply]);
   const liveTurn = useRef<string | null>(null), lastFrameRun = useRef<AbortController | null>(null), lastThread = useRef(session.thread);
   useEffect(() => { const was = lastThread.current; lastThread.current = session.thread; if (was === "loading" && session.thread === "ready" && session.turns.length > 0 && stateRef.current.view === "focus" && !live.current.text.trim()) apply(dispatch({ type: "openThread" }), false); }, [session.thread, session.turns.length, dispatch, apply, stateRef]);
   useEffect(() => { if (state.view !== "done") { setHold(false); return; } if (hold) return; const t = setTimeout(() => apply(dispatch({ type: "doneTimeout" }), false), DONE_MS); return () => clearTimeout(t); }, [state.view, hold, dispatch, apply]);
@@ -319,7 +320,7 @@ export function DockShell(props: DockShellProps) {
   const endedRow = !session.busy && lastFrameRun.current ? session.frames.find((r) => !r.live && r.controller === lastFrameRun.current) : undefined;
   const endedTurn = endedRow ? endedRow.turns.at(-1) : lastTurn, ended = endedRow ? activityOf(endedRow.turns) : activity;
   // The agent started a new chat while the dock was closed: there is no reply here to report on.
-  const freshChat = !loop.open && !endedTurn && session.thread === "new";
+  const freshChat = agentFresh && !loop.open && !endedTurn;
   const outcome = loop.open ? loop.outcome : freshChat ? "done" : endedTurn?.role === "assistant" && endedTurn.status === "done" ? "done" : endedTurn?.role === "assistant" && endedTurn.status === "stopped" ? "stopped" : "error";
   if (session.busy) liveTurn.current = lastTurn?.id ?? null;
   const threadLine = view === "focus" && !panelTall && lastTurn ? { last: (lastTurn.role === "user" ? userMessageLine(lastTurn.text) : turnText(lastTurn)).replace(/\s+/g, " ").trim().slice(0, 140) } : null;
