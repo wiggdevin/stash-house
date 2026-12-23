@@ -34,7 +34,7 @@ export function Nav() {
         <SearchBar />
         <Link href="/inbox" className={cn(link(pathname === "/inbox"), "hidden md:inline-flex")}>Inbox <InboxCount /></Link>
         <Link href="/boards" data-testid="nav-boards" aria-label="Boards (B)" className={cn(link(navItems[0]!.on), "hidden md:inline-flex")}>Boards</Link>
-        <Link href="/canvas" data-testid="nav-canvas" aria-label="Canvas" className={cn(link(false), "hidden md:inline-flex")}><Shapes aria-hidden className="size-4 sm:hidden" /><span className="hidden sm:inline">Canvas</span></Link>
+        <Link href="/canvas" data-testid="nav-canvas" aria-label="Canvas" className={cn(link(false), "hidden md:inline-flex")}>Canvas</Link>
         <Link href="/inspiration" data-testid="nav-inspiration" aria-label="Inspiration" aria-current={inspiration ? "page" : undefined} className={cn(link(inspiration), "hidden focus-visible:ring-2 focus-visible:ring-ring md:inline-flex")}><Compass aria-hidden className="size-4" /><span className="max-lg:sr-only">Inspiration</span></Link>
         <Link href="/new" data-testid="nav-new" aria-label="New item" className={cn(link(navItems[2]!.on), "hidden md:inline-flex")}><SquarePlus aria-hidden className="size-4" /></Link>
         <div className="relative md:hidden">

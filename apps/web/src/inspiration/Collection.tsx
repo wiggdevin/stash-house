@@ -3,7 +3,7 @@ import { appPath, INSPIRATION_ID, InspirationCollectionSchema, type Board, type 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, Loader2, SquareMousePointer, Trash2, X } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { z } from "zod";
 import Link from "@/lib/auth/scoped-link";
 import { cn } from "@/lib/cn";
@@ -11,6 +11,7 @@ import { ApiError, call } from "@/library/api-client";
 import { SaveDialogFrame } from "@/library/boards/BatchDialog";
 import { useHotkey } from "@/library/hotkeys";
 import { BoardPicker } from "@/library/SaveToBoard";
+import { selection } from "@/library/stores";
 import { FindGrid } from "./FindGrid";
 import { useCollectionActions } from "./useCollectionActions";
 
@@ -27,9 +28,9 @@ export function Collection({ id }: { id: string }) {
     <div className="pt-4 text-white">
       <Link href="/inspiration" className={cn(button, "-ml-3 text-gray-400 hover:text-white")}><ArrowLeft aria-hidden className="size-4" /> Inspiration</Link>
       {!valid || (query.error instanceof ApiError && query.error.status === 404) ? <h1 className="mt-4 text-3xl">Collection not found</h1>
+        : query.data ? <Review collection={query.data} />
         : query.isPending ? <p role="status" className="mt-4 text-muted-foreground">Loading collection…</p>
-        : query.isError ? <p role="alert">Could not load this collection. <button className={button} onClick={() => void query.refetch()}>Try again</button></p>
-        : <Review collection={query.data} />}
+        : <p role="alert">Could not load this collection. <button className={button} onClick={() => void query.refetch()}>Try again</button></p>}
     </div>
   );
 }
@@ -47,8 +48,20 @@ function Review({ collection }: { collection: InspirationCollection }) {
   const anchor = useRef<number | null>(null);
   const [picker, setPicker] = useState<InspirationResult[]>();
   const [deleting, setDeleting] = useState(false);
-  const { ids, progress, report, run, dismiss } = useCollectionActions(collection);
-  const busy = !!progress;
+  const { saving, saveOne, progress, report, run, dismiss } = useCollectionActions(collection);
+  const busy = !!progress || saving.size > 0;
+  const bar = useRef<HTMLDivElement>(null);
+  const showBar = selecting || !!progress || !!report;
+  // Both library docks yield to selection mode. Finds are not library item IDs.
+  useLayoutEffect(() => {
+    if (!showBar) return;
+    const previous = selection.get();
+    const owner = { active: true, ids: [] };
+    selection.set(owner);
+    return () => { if (selection.get() === owner) selection.set(previous); };
+  }, [showBar]);
+  const running = !!progress;
+  useEffect(() => { if (running) bar.current?.focus({ preventScroll: true }); }, [running]);
   const picks = shown.filter((row) => selected.has(row.index));
   const clear = () => { setSelected(new Set()); anchor.current = null; };
   const selectShown = () => {
@@ -59,24 +72,28 @@ function Review({ collection }: { collection: InspirationCollection }) {
   useHotkey("m", () => mode(!selecting), "global", !!results.length && !busy);
   useHotkey("escape", () => mode(false), "global", selecting);
   function toggle(row: InspirationResult, range: boolean) {
-    const next = new Set(selected);
     const from = shown.findIndex((r) => r.index === anchor.current);
-    if (range && from >= 0) {
-      const to = shown.indexOf(row);
-      for (const r of shown.slice(Math.min(from, to), Math.max(from, to) + 1)) next.add(r.index);
-    } else if (next.has(row.index)) next.delete(row.index);
-    else next.add(row.index);
     anchor.current = row.index;
-    setSelected(next);
+    setSelected((previous) => {
+      const next = new Set(previous);
+      if (range && from >= 0) {
+        const to = shown.indexOf(row);
+        for (const r of shown.slice(Math.min(from, to), Math.max(from, to) + 1)) next.add(r.index);
+      } else if (next.has(row.index)) next.delete(row.index);
+      else next.add(row.index);
+      return next;
+    });
   }
-  function submit(destination: Parameters<typeof run>[0], rows: InspirationResult[]) {
+  function submit(destination: Parameters<typeof run>[0], rows: InspirationResult[], retry = false) {
     setPicker(undefined);
     mode(false);
-    void run(destination, rows);
+    void run(destination, rows, retry);
   }
 
+  const status = progress ? `${progress} Keep this page open.` : selecting ? `${picks.length} selected` : report?.message;
   return (
     <>
+      <span role="status" className="sr-only">{status && `Collection actions · ${status}`}</span>
       <header className="mt-2 flex flex-wrap items-center justify-between gap-4">
         <h1 className="min-w-0 text-3xl text-white [overflow-wrap:anywhere] sm:text-4xl">{brief}</h1>
         <div className="flex flex-wrap items-center gap-2">
@@ -107,13 +124,13 @@ function Review({ collection }: { collection: InspirationCollection }) {
             </button>
           ))}
         </div>
-        <FindGrid rows={shown} collectionId={collection.id} ids={ids} busy={busy} selected={selected} selecting={selecting} toggle={toggle} save={(row) => submit("library", [row])} />
+        <FindGrid rows={shown} collectionId={collection.id} saving={saving} failed={report?.failed} busy={running} selected={selected} selecting={selecting} toggle={toggle} save={saveOne} />
       </>}
-      {(selecting || busy || report) && <div className="pb-48 sm:pb-32">
-        <div role="group" aria-label="Collection actions" className="fixed bottom-4 left-1/2 z-40 flex w-max max-w-[calc(100%-1rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-1 rounded-[28px] border border-white/[.06] bg-gray-950 p-1.5 text-sm text-white shadow-2xl sm:bottom-6">
-          {busy ? <span role="status" aria-live="polite" className="flex min-h-11 items-center gap-2 px-4 tabular-nums"><Loader2 aria-hidden className="size-4 motion-safe:animate-spin" />{progress}</span>
+      {showBar && <div className="pb-48 sm:pb-32">
+        <div ref={bar} tabIndex={-1} role="group" aria-label="Collection actions" className="fixed bottom-4 left-1/2 z-40 flex w-max max-w-[calc(100%-1rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-1 rounded-[28px] border border-white/[.06] bg-gray-950 p-1.5 text-sm text-white shadow-2xl sm:bottom-6">
+          {running ? <span className="flex min-h-11 items-center gap-2 px-4 tabular-nums"><Loader2 aria-hidden className="size-4 motion-safe:animate-spin" />{status}</span>
             : selecting ? <>
-              <span aria-live="polite" className="px-3 tabular-nums">{picks.length} selected</span>
+              <span className="px-3 tabular-nums">{status}</span>
               <button className={button} onClick={selectShown}>{picks.length === shown.length ? "Clear all" : "Select all shown"}</button>
               {!!picks.length && <>
                 <button className={button} onClick={() => submit("library", picks)}>Save to library</button>
@@ -122,8 +139,8 @@ function Review({ collection }: { collection: InspirationCollection }) {
               </>}
               <button className={cn(button, "text-muted-foreground hover:text-white")} onClick={() => mode(false)}>Cancel</button>
             </> : report && <>
-              <span role="status" className="px-3">{report.completed} {report.destination === "canvas" ? "placed" : report.destination === "library" ? "saved" : "saved to board"}{report.failed.length > 0 && ` · ${report.failed.length} failed`}</span>
-              {report.failed.length > 0 && <button className={pill} onClick={() => submit(report.destination, report.failed)}>Retry failed</button>}
+              <span className="min-w-0 px-3 [overflow-wrap:anywhere]">{status}</span>
+              {report.failed.length > 0 && <button className={cn(button, "bg-white text-black hover:bg-gray-200")} disabled={busy} onClick={() => submit(report.destination, report.failed, true)}>Retry failed</button>}
               {report.href && <Link href={report.href} className={button}>{report.destination === "canvas" ? "Open canvas" : "Open board"}</Link>}
               <button className={button} aria-label="Dismiss" onClick={dismiss}><X aria-hidden className="size-4" /></button>
             </>}
