@@ -2,11 +2,12 @@
 // 17,576 distinct corners (past the 16,384 the reverse check used to stop at) with one corner collapsed onto its
 // neighbour is refused; a lamp whose joints change size, nudged between two frames, is refused (sized members were not
 // checked between frames); and the good package's counts show both checks ran, on every point and every joint.
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { checkReadback, exportStage, readBackUsdz, readbackQuery, resolveTools, type ExportResult, type ReadbackQuery } from "../src/export/index.ts";
 import { qaxis } from "../src/math.ts";
@@ -39,7 +40,8 @@ describe.skipIf(!tools.blender)("read-back checks proof: every point and every j
   const damaged = async (kind: string, member: string): Promise<string> => {
     const from = join(root, "good.usdz"), to = join(root, `${kind}.usdz`);
     writeFileSync(from, good.usdz);
-    execFileSync(blenderPath!, ["-b", "--factory-startup", "--python-exit-code", "1", "--python", DAMAGE, "--", from, to, kind, good.plan.keys[member]!], { stdio: "pipe", timeout: 120_000 });
+    // Not waited for in step: a slow machine keeps the test worker answering while Blender runs.
+    await promisify(execFile)(blenderPath!, ["-b", "--factory-startup", "--python-exit-code", "1", "--python", DAMAGE, "--", from, to, kind, good.plan.keys[member]!], { timeout: 120_000 });
     const rb = await readBackUsdz(new Uint8Array(readFileSync(to)), q, { assetsTrusted: true, blenderPath });
     if (!rb.ok) throw new Error(rb.message);
     return checkReadback(staged.input, good.plan, q, rb.readback).problems.join("\n");

@@ -13,14 +13,18 @@ import { describe, expect, it } from "vitest";
 import { checkShow, showOf } from "./fixtures/clock.ts";
 
 const SEEDS = Number(process.env.STASH_GATE_SEEDS ?? 120);
+/** Shows per test: each is its own test, and the worker is let go between shows, so a slow machine is never stalled. */
+const CHUNK = 20;
+const chunks = Array.from({ length: Math.ceil(SEEDS / CHUNK) }, (_, k) => [k * CHUNK + 1, Math.min(SEEDS, (k + 1) * CHUNK)] as const);
 
 describe("one clock for every event (acceptance gate)", () => {
-  it(`plans ${SEEDS} random shows with events a fraction of a millisecond apart exactly as the evaluator plays them`, () => {
+  it.each(chunks)("plans random shows %i to %i with events a fraction of a millisecond apart exactly as the evaluator plays them", async (from, to) => {
     const failed: string[] = [], tally: Record<string, number> = {};
-    for (let seed = 1; seed <= SEEDS; seed++) {
+    for (let seed = from; seed <= to; seed++) {
       const f = checkShow(showOf(seed));
       for (const c of new Set(f.map((x) => x.cause))) tally[c] = (tally[c] ?? 0) + 1;
       if (f.length) failed.push(`seed ${seed}: ${f.slice(0, 3).map((x) => `[${x.cause}] ${x.what}`).join("; ")}`);
+      await new Promise((r) => setImmediate(r));
     }
     expect(failed, `shows failing, by kind: ${JSON.stringify(tally)}\n${failed.join("\n")}`).toEqual([]);
   }, 120_000);
