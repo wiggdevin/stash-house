@@ -47,7 +47,7 @@ export function IconButton({ label, shortcut, pressed, indicator, variant = "qui
       <Control iconOnly {...props} size={size} variant={variant}
         className={cn(indicator && "relative", pressed && "bg-pressed text-paper actionable:hover:bg-pressed actionable:hover:text-paper ring-1 ring-inset ring-paper", className)}
         aria-label={label} aria-pressed={pressed}>
-        {indicator && <span aria-hidden className="absolute top-1.5 right-1.5 size-1.5 rounded-control bg-foreground ring-2 ring-surface" />}
+        {indicator && <span aria-hidden className="absolute top-1/2 left-1/2 -mt-3.5 ml-1 size-1.5 rounded-control bg-foreground ring-2 ring-surface" />}
       </Control>
     </Tooltip>
   );

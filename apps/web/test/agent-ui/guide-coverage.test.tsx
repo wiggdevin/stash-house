@@ -57,6 +57,11 @@ function headerNames(): Set<string> {
     fireEvent.click(more);
     const rows = controls(screen.getByTestId("agent-more-options"));
     expect(rows).toHaveLength(4);
+    for (const row of rows.slice(0, 2)) {
+      expect(row.getAttribute("aria-pressed")).toBe(String(on));
+      expect(row.lastElementChild?.textContent).toBe(on ? "On" : "Off");
+    }
+    expect(rows[2]?.previousElementSibling).toBe(screen.getByRole("separator"));
     for (const el of rows) names.add(nameOf(el).replace(/ (On|Off)$/, ""));
     fireEvent.keyDown(more, { key: "Escape" });
     expect(screen.queryByTestId("agent-more-options")).toBeNull();

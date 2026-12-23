@@ -446,11 +446,11 @@ export function DockShell(props: DockShellProps) {
                 <motion.div key={`panel-${dragGen}`} custom={instantExit} variants={panelVariants} initial="initial" animate="animate" exit="exit" onAnimationComplete={(def) => { if (def === "animate") setFadeIn(false); ping(); }} data-sheet={sheet || undefined} style={{ originX: 0.5, originY: 1 }} className={cn("pointer-events-auto flex min-h-0 w-full flex-col", pinned && "flex-1")}>
                   <motion.div layout={!reduced} layoutDependency={layoutKey} transition={panelLayout} onLayoutAnimationComplete={ping} data-testid="agent-panel"
                     style={{ height: pinned ? "100%" : sheet ? `min(max(52dvh, min(calc(85dvh - 100px), ${viewportH - kb - 120}px)), ${viewportH - kb - 120}px)` : undefined }}
-                    className="flex min-h-0 flex-col overflow-hidden rounded-t-panel">
+                    className="flex min-h-0 flex-col overflow-clip rounded-t-panel">
                     <InertWhileLeaving>
                       <AnimatePresence initial={false}>
                         {panelTall && (
-                          <motion.div key="slot" data-testid="agent-slot" layout={!reduced} layoutDependency={layoutKey} transition={panelLayout} initial={slot.initial} animate={{ ...slot.animate, transition: fill || pinMoved ? { duration: 0 } : slot.transition }} exit={{ ...slot.exit, transition: slot.exitTransition }} style={{ height: slotHeight }} className={cn("flex min-h-0 flex-col overflow-hidden", fill && "flex-1")}>
+                          <motion.div key="slot" data-testid="agent-slot" layout={!reduced} layoutDependency={layoutKey} transition={panelLayout} initial={slot.initial} animate={{ ...slot.animate, transition: fill || pinMoved ? { duration: 0 } : slot.transition }} exit={{ ...slot.exit, transition: slot.exitTransition }} style={{ height: slotHeight }} className={cn("flex min-h-0 flex-col overflow-clip", fill && "flex-1")}>
                             <SlotHeightNow height={unpinHeight} />
                             <motion.div layout={reduced ? false : "position"} layoutDependency={layoutKey} transition={panelLayout} {...(sheet ? drag.handlers : {})} className={cn("shrink-0", sheet && "touch-none select-none")}>
                               {sheet && <div aria-hidden className="mx-auto mt-2 mb-1 h-1 w-9 rounded-control bg-gray-700" />}

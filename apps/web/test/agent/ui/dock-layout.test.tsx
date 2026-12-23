@@ -129,6 +129,11 @@ describe("dock layout, unpin, pill swap, touch targets, rings, and controls", ()
     const tray = screen.getByTestId("agent-tray");
     expect(screen.getByTestId("agent-dock-stack").classList.contains("ui-dock")).toBe(true);
     expect(slot.querySelector("header")).toBeTruthy();
+    for (const frame of [panel, slot]) {
+      expect(frame.classList.contains("overflow-clip")).toBe(true);
+      expect(frame.classList.contains("overflow-hidden")).toBe(false);
+    }
+    expect(screen.getByTestId("agent-messages").classList.contains("overflow-y-auto")).toBe(true);
     expect(slot.contains(screen.getByTestId("agent-messages"))).toBe(true);
     expect(slot.contains(tray)).toBe(false);
     expect(slot.compareDocumentPosition(tray) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();

@@ -7,7 +7,11 @@ import { PreviewImg } from "@/lib/preview-img";
 import { cn } from "@/lib/cn";
 
 export function Bubble({ children }: { children: ReactNode }) {
-  return <div className="inner-rim ml-auto w-fit max-w-5/6 rounded-card bg-raised px-panel py-stack text-sm2 break-words whitespace-pre-wrap text-white">{children}</div>;
+  return (
+    <div className="ml-auto w-fit max-w-5/6 rounded-card bg-raised text-sm2 break-words whitespace-pre-wrap text-white">
+      <div className="rounded-card bg-white/5 px-panel py-stack">{children}</div>
+    </div>
+  );
 }
 
 export function Prose({ children }: { children: string }) {

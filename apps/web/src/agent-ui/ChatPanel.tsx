@@ -3,7 +3,7 @@ import { AGENT_DEFAULT_MODEL, AGENT_MODEL_REGISTRY, AgentModelSchema, appPath, P
 import { Cable, Check, ChevronDown, Ellipsis, PanelBottom, PanelRight, Loader2, MessageSquarePlus, Navigation, Pin, PinOff, TriangleAlert, Undo2, Zap } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { useMoreBelow } from "@/canvas/useEdgeFade";
+import { edgeFadeOfY } from "@/canvas/useEdgeFade";
 import { GeneratedBlock, PanelAnswer } from "@/genui";
 import { Bubble, Button, IconButton, Prose, Row, Surface, Tooltip } from "@/ui";
 import Link from "@/lib/auth/scoped-link";
@@ -71,7 +71,7 @@ export function ThreadHeader({ scope, title, ctl, onNew, pin, onCollapse, follow
   }, [more]);
   const historyLabel = hist ? "Back to chat" : "Switch chat";
   return (
-    <header className="agent-thread-header relative flex shrink-0 items-center gap-1 py-float pr-stack pl-panel"
+    <header className="agent-thread-header relative flex shrink-0 items-center gap-1 py-float pr-2.5 pl-panel max-sm:pr-1 pointer-coarse:pr-1"
       onKeyDown={e => {
         if (more && e.key === "Escape") {
           e.preventDefault();
@@ -95,12 +95,13 @@ export function ThreadHeader({ scope, title, ctl, onNew, pin, onCollapse, follow
         onClick={() => setMore(!more)} />
       {more && <Surface id={ids} ref={menu} variant="raised" role="group" aria-label="More" data-testid="agent-more-options"
         className="absolute top-full right-stack z-30 grid w-64 gap-1 p-1 shadow-xl">
-        {follow && <Row data-testid="agent-follow" aria-label={follow.on ? "Following agent navigation" : "Follow agent navigation"} aria-pressed={follow.on} onClick={follow.toggle}>
-          <Navigation aria-hidden className="size-4" />Follow agent <span className="ml-auto">{follow.on ? "On" : "Off"}</span>
+        {follow && <Row className="aria-pressed:bg-transparent" data-testid="agent-follow" aria-label={follow.on ? "Following agent navigation" : "Follow agent navigation"} aria-pressed={follow.on} onClick={follow.toggle}>
+          <Navigation aria-hidden className="size-4" />Follow agent <span className="ml-auto text-sm text-muted-foreground">{follow.on ? "On" : "Off"}</span>
         </Row>}
-        {autonomy && <Row data-testid="agent-autonomy" aria-label={autonomy.on ? "Autonomous mode on" : "Autonomous mode off"} aria-pressed={autonomy.on} onClick={autonomy.toggle}>
-          <Zap aria-hidden className="size-4" />Autonomous mode <span className="ml-auto">{autonomy.on ? "On" : "Off"}</span>
+        {autonomy && <Row className="aria-pressed:bg-transparent" data-testid="agent-autonomy" aria-label={autonomy.on ? "Autonomous mode on" : "Autonomous mode off"} aria-pressed={autonomy.on} onClick={autonomy.toggle}>
+          <Zap aria-hidden className="size-4" />Autonomous mode <span className="ml-auto text-sm text-muted-foreground">{autonomy.on ? "On" : "Off"}</span>
         </Row>}
+        {pin?.switchEdge && (follow || autonomy) && <hr className="mx-stack border-white/10" />}
         {pin?.switchEdge && <Row data-testid="agent-pin-other" onClick={() => { setMore(false); pin.switchEdge?.(); }}>
           {pin.bottom ? <PanelRight aria-hidden className="size-4" /> : <PanelBottom aria-hidden className="size-4" />}
           {pin.bottom ? "Pin to the side" : "Pin to the bottom"}
@@ -113,31 +114,44 @@ export function ThreadHeader({ scope, title, ctl, onNew, pin, onCollapse, follow
 
 export function ThreadBody({ scope, ctl, suggestions, onSend, reduced }: { scope: AgentScope; ctl: ChatController; suggestions: readonly string[]; onSend: (text: string, continuing?: boolean) => void; reduced: boolean }) {
   const { session, view } = ctl, working = session.busy && (!session.frames.some((r) => r.live) || session.frames.some((r) => r.live && r.conversationId && r.conversationId === session.conversationId));
-  const { ref: scroller, el: scrollEl, more } = useMoreBelow<HTMLDivElement>(), [above, setAbove] = useState(false);
-  useEffect(() => { if (!scrollEl) return; const u = () => setAbove(scrollEl.scrollTop > 1); u(); scrollEl.addEventListener("scroll", u, { passive: true }); return () => scrollEl.removeEventListener("scroll", u); }, [scrollEl]);
+  const scroller = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const scrollEl = scroller.current;
+    if (!scrollEl || !content.current) return;
+    const update = () => {
+      const { start, end } = edgeFadeOfY(scrollEl);
+      scrollEl.toggleAttribute("data-above", start);
+      scrollEl.toggleAttribute("data-below", end);
+    };
+    update();
+    scrollEl.addEventListener("scroll", update, { passive: true });
+    // The viewport can stay fixed as pictures load or a step expands.
+    const resize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
+    resize?.observe(scrollEl);
+    resize?.observe(content.current);
+    return () => { resize?.disconnect(); scrollEl.removeEventListener("scroll", update); };
+  }, []);
   const last = session.turns.at(-1), lastSig = last ? `${last.id}:${last.role === "assistant" ? `${last.status}:${last.parts.length}:${last.parts.at(-1)?.kind === "text" ? (last.parts.at(-1) as { text: string }).text.length : 0}` : ""}` : "";
-  useEffect(() => { if (scrollEl) scrollEl.scrollTop = scrollEl.scrollHeight; }, [lastSig, view, scrollEl, session.busy]);
+  useEffect(() => { const el = scroller.current; if (el) el.scrollTop = el.scrollHeight; }, [lastSig, view, session.busy]);
   const busy = session.busy || !!pendingOp(session);
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col">
-      <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-panel" data-testid="agent-messages" data-scope={scopeKey(scope)}>
+    <div ref={scroller} className="agent-messages min-h-0 flex-1 scroll-py-panel overflow-y-auto overscroll-contain px-panel" data-testid="agent-messages" data-scope={scopeKey(scope)}>
+      <div ref={content} className="flex min-h-full flex-col pb-panel">
         {view === "history" ? <ConversationList convs={ctl.convs} note={ctl.historyNote} activeId={session.conversationId} busy={busy} onOpen={(c) => void ctl.openConversation(c)} onRename={(id, t) => void ctl.renameConversation(id, t)} onDelete={ctl.deleteConversation} />
           : session.turns.length ? (
             <PanelAnswer.Provider value={session.busy ? null : onSend}>
-              <ol className="flex flex-col gap-block py-stack" aria-busy={working || undefined} data-testid="agent-thread" role="log">
+              <ol className="flex flex-col gap-7 pt-stack" aria-busy={working || undefined} data-testid="agent-thread" role="log">
                 {session.turns.map((t) => <li key={t.id}><TurnView turn={t} canvasId={scope.type === "canvas" ? scope.canvasId : undefined} onClearUnsent={session.unsent.some((d) => d.user.id === t.id) ? () => clearUnsent(scope, t.id) : undefined} onContinue={continueOffered(session, t) ? () => onSend(CONTINUE_MESSAGE, true) : undefined} onUndoReceipt={(receiptId, summary) => markReceiptUndone(scope, receiptId, summary)} /></li>)}
                 <li aria-hidden={!working || undefined} className="h-5 empty:hidden">{working ? <ActivityRow activity={activityOf(session.turns)} reduced={reduced} /> : null}</li>
               </ol>
             </PanelAnswer.Provider>
           ) : (
-            <div className="flex min-h-full flex-col justify-end gap-stack py-block" data-testid="agent-empty">
-              <p className="text-sm2 font-medium">Ask the agent</p>
+            <div className="flex flex-1 flex-col justify-end pt-block" data-testid="agent-empty">
               {suggestions.length > 0 && <ul className="flex flex-col items-start gap-float">{suggestions.map((s) => <li key={s}><Button variant="secondary" data-testid="agent-suggestion" onClick={() => onSend(s)} className="py-2 text-left">{s}</Button></li>)}</ul>}
             </div>
           )}
       </div>
-      {above && <div aria-hidden data-testid="agent-messages-fade-top" className="pointer-events-none absolute inset-x-px top-0 h-3 bg-gradient-to-b from-surface to-transparent" />}
-      {more && <div aria-hidden className="pointer-events-none absolute inset-x-px bottom-0 h-3 bg-gradient-to-t from-surface to-transparent" />}
     </div>
   );
 }
@@ -203,10 +217,21 @@ export function repeatedPlacements(parts: readonly TurnPart[]): Set<number> {
   return out;
 }
 
+type Step = Extract<TurnPart, { kind: "tool" }>;
+
+function StepContent({ status, label, detail, live }: { status: Step["status"]; label: string; detail?: string; live?: boolean }) {
+  const Icon = status === "running" ? Loader2 : status === "ok" ? Check : TriangleAlert;
+  return <>
+    <Icon aria-hidden className={cn("size-3.5 shrink-0", status === "running" && live && "animate-spin motion-reduce:animate-none")} />
+    <span className="sr-only">{status === "running" ? "Running:" : status === "ok" ? "Done:" : "Failed:"}</span>{" "}
+    <span>{label}</span>
+    {detail && <>{" "}<span className={cn("min-w-0", status === "error" ? "break-words" : "truncate text-muted-foreground")}>{detail}</span></>}
+  </>;
+}
+
 // Keep the original index for keys, repeated placements and streaming state.
 function threadBlocks(parts: readonly TurnPart[], repeats: Set<number>) {
-  type Step = Extract<TurnPart, { kind: "tool" }>;
-  const blocks: { part: TurnPart; index: number; steps?: Step[] }[] = [];
+  const blocks: { part: TurnPart; index: number; steps?: [Step, ...Step[]] }[] = [];
   parts.forEach((part, index) => {
     if (part.kind === "tool" && part.status === "ok" && !part.motionRender && (!part.items?.length || repeats.has(index)) && !researchOf(part) && part.name !== "search_web_references") {
       const previous = blocks.at(-1)?.steps;
@@ -225,12 +250,13 @@ function AssistantView({ turn, canvasId, onContinue, onUndoReceipt }: { turn: As
   const steps = turn.cutOff && turn.status === "error" ? savedSteps(turn) : null, frameKeys = turn.parts.flatMap((p) => (p.kind === "estimate" && p.frameRequest?.canvas?.frameId && p.estimate.approvalKey ? [p.estimate.approvalKey] : []));
   const replyStart = turn.status === "done" && <StartWithReply items={collection?.references?.readyIn(turn) ?? []} />, summary = completed ? <GenerationSummary results={completed}>{replyStart}</GenerationSummary> : replyStart;
   return (
-    <div className="flex flex-col gap-block" data-testid="agent-turn-assistant" data-status={turn.status} data-provider={turn.provider ?? undefined}>
-      {(model || using) && <p className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground" data-testid="agent-turn-meta">{model && <span data-testid="agent-turn-model" className="shrink-0 text-muted-foreground">{model}</span>}{model && using && <span aria-hidden>·</span>}{using && <span data-testid="agent-inspiration" className="min-w-0 truncate">{using}</span>}</p>}
+    <div className="agent-reply flex flex-col gap-stack" data-testid="agent-turn-assistant" data-status={turn.status} data-provider={turn.provider ?? undefined}>
+      {(model || using) && <p className="agent-meta -mb-1 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground" data-testid="agent-turn-meta">{model && <span data-testid="agent-turn-model" className="shrink-0 text-muted-foreground">{model}</span>}{model && using && <span aria-hidden>·</span>}{using && <span data-testid="agent-inspiration" className="min-w-0 truncate">{using}</span>}</p>}
       {threadBlocks(turn.parts, repeats).map(({ part: p, index: i, steps: group }) => group ? (
-        <details key={partKey(p, i)} className="group text-sm text-muted-foreground">
-          <summary className="flex min-h-11 cursor-pointer list-none items-center gap-1.5 py-stack hover:text-foreground [&::-webkit-details-marker]:hidden">
-            {group.length === 1 && p.kind === "tool" ? p.name === "ui_command" ? "Updated the workspace" : TOOL_LABELS[p.name] : plural(group.length, "step")}
+        <details key={partKey(p, i)} className="group -my-stack text-sm text-muted-foreground open:mb-0">
+          <summary className="flex min-h-control-lg cursor-pointer list-none items-center gap-float hover:text-foreground [&::-webkit-details-marker]:hidden">
+            <StepContent status="ok" label={group.length > 1 ? "Steps" : group[0].name === "ui_command" ? "Updated the workspace" : TOOL_LABELS[group[0].name]}
+              detail={group.length > 1 ? String(group.length) : undefined} />
             <ChevronDown aria-hidden className="size-3.5 shrink-0 transition-transform group-open:rotate-180 motion-reduce:transition-none" />
           </summary>
           <div className="grid gap-stack">{group.map((step) => <Part key={step.callId} part={step} live={false} hideCards />)}</div>
@@ -331,14 +357,12 @@ const partKey = (p: TurnPart, i: number) => p.kind === "tool" ? `tool:${p.callId
 
 export function Part({ part, canvasId, reference, live, hideCards = false, conversationId, onSettled }: { part: TurnPart; canvasId?: string; reference?: ConversationRef; live: boolean; hideCards?: boolean; conversationId?: string; onSettled?: EstimateProps["onSettled"] }) {
   switch (part.kind) {
-    case "text": return <div data-testid="agent-answer" data-open={part.open || undefined} className="min-w-0"><Prose>{part.text}</Prose></div>;
+    case "text": return <div data-testid="agent-answer" data-open={part.open || undefined} className="agent-answer min-w-0"><Prose>{part.text}</Prose></div>;
     case "tool": {
       const webSet = part.name === "search_web_references" && part.status === "ok" ? setIdOfSummary(part.summary) : null, words = toolSummaryText(part);
       const line = (
-        <div data-testid="agent-tool-line" data-tool={part.name} data-status={part.status} className={cn("flex min-w-0 items-center gap-2 text-sm", part.status === "error" ? "text-destructive" : "text-foreground")}>
-          <span className="grid size-3.5 shrink-0 place-items-center" aria-hidden>{part.status === "running" ? <Loader2 className={cn("size-3.5", live && "animate-spin motion-reduce:animate-none")} /> : part.status === "ok" ? <Check className="size-3.5" /> : <TriangleAlert className="size-3.5 text-destructive" />}</span>
-          <span className="sr-only">{part.status === "running" ? "Running:" : part.status === "ok" ? "Done:" : "Failed:"}</span>
-          <span>{TOOL_LABELS[part.name]}</span>{words && <span className={cn("min-w-0", part.status === "error" ? "break-words" : "truncate")}>{words}</span>}
+        <div data-testid="agent-tool-line" data-tool={part.name} data-status={part.status} className={cn("agent-step flex min-w-0 items-center gap-float text-sm", part.status === "error" ? "text-destructive" : "text-muted-foreground")}>
+          <StepContent status={part.status} label={TOOL_LABELS[part.name]} detail={words} live={live} />
           {canvasId && part.motionRender && <MotionFullscreen source={{ canvasId, render: part.motionRender }} />}
         </div>
       );

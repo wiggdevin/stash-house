@@ -258,7 +258,12 @@ describe("tool wording, scopeText, frame chip, and chatFrameId", () => {
     ] };
     const { container } = render(<TurnView turn={turn} />);
     const blocks = container.querySelectorAll("summary, [data-testid=agent-answer]");
-    expect([...blocks].map(el => el.textContent?.trim())).toEqual(["2 steps", "Between steps", "Updated the workspace"]);
+    expect([...blocks].map(el => el.textContent?.trim())).toEqual(["Done: Steps 2", "Between steps", "Done: Updated the workspace"]);
+    for (const summary of container.querySelectorAll("summary")) {
+      expect(summary.firstElementChild?.classList.contains("lucide-check")).toBe(true);
+      expect(summary.lastElementChild?.classList.contains("lucide-chevron-down")).toBe(true);
+      expect(summary.classList.contains("min-h-control-lg")).toBe(true);
+    }
   });
 
   it("folds completed workspace changes, keeps failures visible and omits acknowledgments from recovery", () => {

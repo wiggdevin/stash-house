@@ -149,9 +149,9 @@ describe("canvas chat dock", () => {
     });
     await waitFor(() => expect(screen.getByTestId("agent-turn-assistant").dataset.status).toBe("done"));
     expect(screen.getAllByTestId("agent-tool-line").map((l) => l.textContent)).toEqual([
-      "Done:Read selection2 nodes, 2 items",
-      "Done:Search library12 results",
-      "Done:Remix imagejob started, placeholder placed",
+      "Done: Read selection 2 nodes, 2 items",
+      "Done: Search library 12 results",
+      "Done: Remix image job started, placeholder placed",
     ]);
     expect(document.body.textContent).not.toContain("RAW_INPUT_MUST_NOT_SHOW");
     expect(document.body.textContent).not.toContain("{");

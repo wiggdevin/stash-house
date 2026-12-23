@@ -26,7 +26,23 @@ html:has([data-dock-reserve="bottom"]) { scroll-padding-bottom: var(--dock-botto
     padding-inline: var(--spacing-float);
   }
 }
-.ui-dock .ui-prose pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.ui-dock .ui-prose {
+  & pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+  & > * + :is(h1,h2,h3,h4,h5,h6) { margin-top: var(--spacing-panel); }
+  & li + li { margin-top: var(--spacing-stack); }
+}
+.ui-dock .agent-messages {
+  &[data-above] { --fade-top: var(--spacing-panel); }
+  &[data-below] { --fade-bottom: var(--spacing-panel); }
+  &:is([data-above], [data-below]) {
+    mask-image: linear-gradient(to bottom, transparent, black var(--fade-top, 0px),
+      black calc(100% - var(--fade-bottom, 0px)), transparent);
+  }
+}
+/* Cards, pictures and other rich blocks get one extra spacing unit before prose. */
+.agent-reply > :not(.agent-meta, .agent-step, details, .agent-answer) + .agent-answer {
+  margin-top: var(--spacing);
+}
 .ui-dock {
   background-color: var(--color-surface);
   border-radius: var(--radius-panel);

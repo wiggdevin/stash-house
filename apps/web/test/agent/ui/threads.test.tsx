@@ -94,7 +94,9 @@ describe("restore, remembering, switching, rename & delete", () => {
     expect(dockView()).toBe("focus");
     expect(screen.queryByTestId("agent-thread-line")).toBeNull();
     fireEvent.click(screen.getByTestId("agent-expand"));
-    expect(await screen.findByTestId("agent-empty")).toBeTruthy();
+    const empty = await screen.findByTestId("agent-empty");
+    expect(within(empty).queryByText("Ask the agent")).toBeNull();
+    expect(screen.getByRole("textbox", { name: "Message the agent" })).toBe(composer());
     expect(screen.getByTestId("agent-thread-title").textContent).toContain("New chat");
 
     reload();
