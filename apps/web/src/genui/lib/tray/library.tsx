@@ -1,13 +1,12 @@
 "use client";
-import { Button, Badge, Surface } from "@/ui";
+import { Button, Badge, MediaTile, Surface } from "@/ui";
 import { ScopedAnchor } from "@/lib/auth/scoped-tags";
-import { PreviewImg } from "@/lib/preview-img";
 import { useAgentCapabilities } from "@/agent-ui/capabilities";
 import { WorkspacePathContext } from "@/lib/auth/scoped-link";
 import { appPath, isLoopbackHost, ItemsPageSchema, type MediaRef, type StashItem } from "@stash/schema";
 import { createLibrary, defineComponent } from "@openuidev/react-lang";
 import { Check } from "lucide-react";
-import { useContext, useEffect, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { z } from "zod";
 import { ResultCardActionsContext } from "@/agent-ui/thread/actions";
 import { coverSrc } from "@/agent-ui/thread/ResultCard";
@@ -26,9 +25,10 @@ export function trayEntry(item: StashItem): TrayEntry {
 }
 
 const dayKey = (d: Date) => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+const time = (e: TrayEntry) => (e.createdAt ? Date.parse(e.createdAt) : NaN);
+const newestFirst = (entries: readonly TrayEntry[]) => [...entries].sort((a, b) => (Number.isNaN(time(b)) ? -1 : Number.isNaN(time(a)) ? 1 : time(b) - time(a)));
 export function groupByDay(entries: readonly TrayEntry[], now = new Date(), locale?: string): { label: string; entries: TrayEntry[] }[] {
-  const time = (e: TrayEntry) => (e.createdAt ? Date.parse(e.createdAt) : NaN);
-  const sorted = [...entries].sort((a, b) => (Number.isNaN(time(b)) ? -1 : Number.isNaN(time(a)) ? 1 : time(b) - time(a)));
+  const sorted = newestFirst(entries);
   const today = dayKey(now), yesterday = dayKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1));
   const fmt = new Intl.DateTimeFormat(locale, { weekday: "short", month: "short", day: "numeric" });
   const groups: { label: string; entries: TrayEntry[] }[] = [];
@@ -40,7 +40,7 @@ export function groupByDay(entries: readonly TrayEntry[], now = new Date(), loca
   return groups;
 }
 
-const ACTION = "inline-flex min-h-9 max-sm:min-h-11 items-center rounded-control px-3 text-xs font-medium";
+const FIRST_SHOWN = 6;
 type Load = { status: "loading" } | { status: "ready"; entries: TrayEntry[] } | { status: "error" };
 
 function TrayRow({ entry }: { entry: TrayEntry }) {
@@ -52,28 +52,27 @@ function TrayRow({ entry }: { entry: TrayEntry }) {
     try { await place(card); setStatus("placed"); }
     catch (e) { setStatus(`Could not place: ${e instanceof Error ? e.message : String(e)}`); }
   };
+  const title = entry.title || "Untitled save", failed = status && status !== "placing" && status !== "placed";
   return (
-    <li data-testid="tray-row" data-unreviewed={entry.unreviewed ? "1" : "0"} className="grid grid-cols-[48px_minmax(0,1fr)_auto] items-center gap-stack rounded-row px-1.5 py-1.5 hover:bg-white/[.04] focus-within:bg-white/[.04]" onPointerEnter={() => hover?.(card)} onPointerLeave={() => hover?.(null)}>
-      <span className="relative size-12 overflow-hidden rounded-row bg-gray-800 inner-rim">{src && <PreviewImg src={src} sizes="48px" fallbackWidth={160} alt="" loading="lazy" decoding="async" draggable={false} className="size-full object-cover" />}</span>
-      <span className="flex min-w-0 flex-col gap-1">
-        <span className="truncate text-sm leading-5 text-gray-100" title={entry.title}>{entry.title || "Untitled save"}</span>
-        <span className="flex min-w-0 items-center gap-1.5 text-xs leading-4 text-muted-foreground">
-          {entry.unreviewed && <Badge data-testid="tray-unreviewed" title="Rights not reviewed yet">Unreviewed</Badge>}
-          <span className="truncate">{[entry.site, entry.how].filter(Boolean).join(" · ")}</span>
-        </span>
-        {status && status !== "placing" && status !== "placed" && <span role="alert" className="text-xs text-destructive">{status}</span>}
-      </span>
-      <span className="flex items-center gap-1">
-        {place && (status === "placed" ? <span data-testid="tray-placed" role="status" className={`${ACTION} gap-1 text-muted-foreground`}><Check className="size-3.5" aria-hidden />Placed</span>
-          : <Button type="button" data-testid="tray-place" variant="secondary" size="sm" disabled={status === "placing"} onClick={() => void onPlace()} aria-label={`Place ${entry.title || "save"}`}>Place</Button>)}
-        <Button size="sm" variant="quiet" href={`/i/${encodeURIComponent(entry.id)}`} aria-label={`Open ${entry.title || "save"}`}>Open</Button>
-      </span>
+    <li data-testid="tray-row" data-unreviewed={entry.unreviewed ? "1" : "0"} className="grid min-w-0 content-start gap-1" onPointerEnter={() => hover?.(card)} onPointerLeave={() => hover?.(null)}>
+      <div className="group relative">
+        <MediaTile src={src} label={title}
+          badge={entry.unreviewed && <Badge data-testid="tray-unreviewed" title="Rights not reviewed yet" className="absolute top-float left-float z-10">Unreviewed</Badge>}
+          actions={<>
+            {place && status !== "placed" && <Button data-testid="tray-place" variant="secondary" size="sm" disabled={status === "placing"} onClick={() => void onPlace()} aria-label={`Place ${title}`}>Place</Button>}
+            <Button size="sm" variant="secondary" href={`/i/${encodeURIComponent(entry.id)}`} aria-label={`Open ${title}`}>Open</Button>
+          </>} />
+      </div>
+      <p className="truncate text-sm text-white" title={title}>{title}</p>
+      <p className="truncate text-xs text-muted-foreground">{[entry.site, entry.how].filter(Boolean).join(" · ")}</p>
+      {status === "placed" && <p data-testid="tray-placed" role="status" className="flex items-center gap-1 text-xs text-muted-foreground"><Check className="size-4" aria-hidden />Placed</p>}
+      {failed && <p role="alert" className="text-xs text-destructive">{status}</p>}
     </li>
   );
 }
 
 function ArrivalTrayPanel({ limit = TRAY_LIMIT }: { limit?: number }) {
-  const [refresh, setRefresh] = useState(0), [state, setState] = useState<Load>({ status: "loading" });
+  const [refresh, setRefresh] = useState(0), [all, setAll] = useState(false), [state, setState] = useState<Load>({ status: "loading" });
   const workspace = useContext(WorkspacePathContext), google = useAgentCapabilities().authorityKey !== null;
   useEffect(() => {
     const c = new AbortController();
@@ -88,27 +87,32 @@ function ArrivalTrayPanel({ limit = TRAY_LIMIT }: { limit?: number }) {
     })().catch(() => { if (!c.signal.aborted) setState({ status: "error" }); });
     return () => c.abort();
   }, [limit, refresh]);
+  // The button leaves once pressed, so focus moves on to the first save it revealed.
+  const panel = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (all) panel.current?.querySelectorAll<HTMLElement>("[data-testid=tray-row]")[FIRST_SHOWN]?.querySelector<HTMLElement>("a[href]")?.focus(); }, [all]);
+  const hidden = state.status === "ready" ? state.entries.length - FIRST_SHOWN : 0;
   const unreviewed = state.status === "ready" ? state.entries.filter((e) => e.unreviewed).length : 0;
   return (
-    <Surface variant="raised" data-testid="arrival-tray" aria-busy={state.status === "loading"} className="grid gap-stack p-stack">
-      <header className="mb-2 flex items-baseline justify-between gap-stack">
+    <Surface ref={panel} variant="raised" data-testid="arrival-tray" aria-busy={state.status === "loading"} className="grid gap-stack p-stack">
+      <header className="grid gap-1">
         <PanelHead kind="Made by the agent" title="Recent saves" />
         <span className="text-xs text-muted-foreground" role="status">{state.status === "ready" && state.entries.length ? `${state.entries.length} from the browser${unreviewed ? ` · ${unreviewed} unreviewed` : ""}` : ""}</span>
       </header>
       {state.status === "loading" && <p className="text-xs text-muted-foreground">Loading saves…</p>}
-      {state.status === "error" && <p className="text-xs text-muted-foreground">Recent saves did not load. <Button type="button" variant="quiet" className="underline max-sm:min-h-11" onClick={() => setRefresh((n) => n + 1)}>Try again</Button></p>}
+      {state.status === "error" && <p className="text-xs text-muted-foreground">Recent saves did not load. <Button type="button" size="sm" variant="quiet" onClick={() => setRefresh((n) => n + 1)}>Try again</Button></p>}
       {state.status === "ready" && !state.entries.length && (
         <p className="text-xs text-muted-foreground">
           Nothing saved from the browser yet. Pair the Saver on <ScopedAnchor className="underline" href="/connect-extension">Connect extension</ScopedAnchor>.{" "}
           {!google && workspace === null && isLoopbackHost(window.location.hostname) && <ScopedAnchor className="connect-link inline-flex items-center underline" href="/connect-assistant">Connect an assistant</ScopedAnchor>}
         </p>
       )}
-      {state.status === "ready" && groupByDay(state.entries).map((g) => (
-        <div key={g.label} className="mt-2 first:mt-0">
-          <h4 className={`${PANEL_RUBRIC} mb-1 px-1.5`}>{g.label}</h4>
-          <ul aria-label={`Saved ${g.label}`} className="flex flex-col">{g.entries.map((e) => <TrayRow key={e.id} entry={e} />)}</ul>
+      {state.status === "ready" && groupByDay(all ? state.entries : newestFirst(state.entries).slice(0, FIRST_SHOWN)).map((g) => (
+        <div key={g.label} className="grid gap-2">
+          <h4 className={PANEL_RUBRIC}>{g.label}</h4>
+          <ul aria-label={`Saved ${g.label}`} className="grid grid-cols-2 gap-stack">{g.entries.map((e) => <TrayRow key={e.id} entry={e} />)}</ul>
         </div>
       ))}
+      {!all && hidden > 0 && <Button data-testid="tray-show-all" size="sm" variant="quiet" onClick={() => setAll(true)}>Show {hidden} more</Button>}
     </Surface>
   );
 }

@@ -10,7 +10,6 @@ import { ScreenView } from "@/maker/app/screen";
 import { frameDecor } from "@/maker-canvas/frame-decor";
 
 export const SECONDARY = control("secondary", "sm");
-const TILE_W = 56;
 
 export function flowColumns(screens: readonly FrameNode[]): FrameNode[][] {
   const cols: FrameNode[][] = [], byName = new Map<string, FrameNode[]>();
@@ -38,32 +37,32 @@ function useEdgeFade() {
   return { ref, style: { maskImage: mask, WebkitMaskImage: mask } };
 }
 
-export function FlowMap({ screens, kids, current, links, targets, onFocus }: {
+export function FlowMap({ screens, kids, current, links, targets, onFocus, tile = 56 }: {
   screens: readonly FrameNode[]; kids: ReadonlyMap<string, NativeNode[]>; current: string;
-  links: ReadonlyMap<string, number>; targets?: ReadonlyMap<string, readonly string[]>; onFocus?: (frameId: string) => void;
+  links: ReadonlyMap<string, number>; targets?: ReadonlyMap<string, readonly string[]>; onFocus?: (frameId: string) => void; tile?: number;
 }) {
   const label = (f: FrameNode) => { const s = splitStateName(f.name).state; return s ? STATE_LABEL[s] : f.name; };
-  const fade = useEdgeFade();
+  const fade = useEdgeFade(), captionWidth = Math.max(84, tile);
   return (
     <div ref={fade.ref} style={fade.style} data-testid="app-flow-map" className="-mx-1 flex gap-stack overflow-x-auto px-1 pt-1 pb-2 [scrollbar-width:none]">
       {flowColumns(screens).map((col) => (
         <div key={col[0]!.id} className="flex shrink-0 flex-col gap-stack">
           {col.map((f) => {
-            const k = TILE_W / f.width, n = screens.indexOf(f) + 1, out = links.get(f.id) ?? 0;
+            const k = tile / f.width, n = screens.indexOf(f) + 1, out = links.get(f.id) ?? 0;
             const to = (targets?.get(f.id) ?? []).map((id) => screens.find((s) => s.id === id)).filter((s): s is FrameNode => !!s);
             const body = (
               <>
-                <span className={cn("relative block overflow-hidden bg-black ring-1 ring-white/10 transition-shadow duration-150", f.id === current && "ring-2 ring-foreground")} style={{ width: TILE_W, height: Math.round(f.height * k), borderRadius: Math.max(4, (frameDecor(f)?.radius ?? 0) * k) }}>
+                <span className={cn("relative block overflow-hidden bg-black ring-1 ring-white/10 transition-shadow duration-150", f.id === current && "ring-2 ring-foreground")} style={{ width: tile, height: Math.round(f.height * k), borderRadius: Math.max(4, (frameDecor(f)?.radius ?? 0) * k) }}>
                   <span className="absolute top-0 left-0 block origin-top-left" style={{ transform: `scale(${k})` }}><ScreenView frame={f} kids={kids.get(f.id) ?? []} media={false} /></span>
                 </span>
-                <span className="mt-1 flex w-[84px] items-start gap-1 text-xs leading-4 text-muted-foreground"><span className="tabular-nums text-gray-300">{n}</span><span className="min-w-0 break-words">{label(f)}</span></span>
+                <span style={{ width: captionWidth }} className="mt-1 flex items-start gap-1 text-xs leading-4 text-muted-foreground"><span className="tabular-nums text-gray-300">{n}</span><span className="min-w-0 break-words">{label(f)}</span></span>
                 {to.length ? (
-                  <span data-testid="app-flow-to" className="w-[84px] text-xs leading-4 break-words text-gray-300"><span aria-hidden>→ </span><span className="sr-only">{`${out} ${out === 1 ? "link" : "links"} to `}</span>{to.map((s) => `${screens.indexOf(s) + 1} ${label(s)}`).join(", ")}</span>
+                  <span data-testid="app-flow-to" style={{ width: captionWidth }} className="text-xs leading-4 break-words text-gray-300"><span aria-hidden>→ </span><span className="sr-only">{`${out} ${out === 1 ? "link" : "links"} to `}</span>{to.map((s) => `${screens.indexOf(s) + 1} ${label(s)}`).join(", ")}</span>
                 ) : out ? <span className="sr-only">{`${out} ${out === 1 ? "link" : "links"} out`}</span> : null}
               </>
             );
             return onFocus ? (
-              <Button key={f.id} type="button" data-testid="app-flow-tile" data-current={f.id === current || undefined} aria-label={`Screen ${n}: ${f.name}`} aria-current={f.id === current || undefined} onClick={() => onFocus(f.id)} variant="quiet" className="flex min-h-11 flex-col items-start rounded-row text-left focus-visible:ring-2 focus-visible:ring-white/40 focus-visible:outline-none">{body}</Button>
+              <Button key={f.id} type="button" data-testid="app-flow-tile" data-current={f.id === current || undefined} aria-label={`Screen ${n}: ${f.name}`} aria-current={f.id === current || undefined} onClick={() => onFocus(f.id)} variant="quiet" className="flex min-h-11 flex-col items-start rounded-row p-0 text-left">{body}</Button>
             ) : <div key={f.id} data-testid="app-flow-tile" data-current={f.id === current || undefined} aria-label={`Screen ${n}: ${f.name}`} className="flex flex-col items-start">{body}</div>;
           })}
         </div>
