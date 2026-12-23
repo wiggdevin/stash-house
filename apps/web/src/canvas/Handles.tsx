@@ -27,7 +27,7 @@ export function Handles({ zoom, testId, label, onDown }: { zoom: number; testId:
               width: hit, height: hit, marginLeft: -hit / 2, marginTop: -hit / 2, cursor: HANDLE_CURSOR[h],
             }}
           >
-            <span className="block rounded-[2px] border-brand bg-white shadow-sm" style={{ width: dot, height: dot, borderWidth: 1.5 / zoom }} />
+            <span className="block border-brand bg-paper shadow-sm" style={{ width: dot, height: dot, borderWidth: 1.5 / zoom }} />
           </button>
         );
       })}

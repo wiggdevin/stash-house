@@ -11,7 +11,8 @@ import { useFocusTrap } from "@/library/focus-trap";
 import { cn } from "@/lib/cn";
 import type { MakerNodes } from "@/maker-canvas/useMakerNodes";
 import { ResizeHandle } from "@/tray/ResizeHandle";
-import { rowClass, tabClass } from "@/tray/style";
+import { Button, IconButton, Row, Tooltip } from "@/ui";
+import { PANEL, SELECTED } from "../chrome";
 import { CanvasTray, type CanvasTrayProps } from "../CanvasTray";
 import type { SidebarFit } from "../layout";
 import { navIndex, useDocStore } from "../utils";
@@ -23,7 +24,6 @@ import type { CanvasSidebar as SidebarModel } from "./useCanvasSidebar";
 
 const TAB_LABEL: Record<SidebarTab, string> = { layers: "Layers", chats: "Chats", assets: "Assets" };
 const NO_SECTIONS: readonly SectionLite[] = [], NO_ROWS: readonly LayerRow[] = [];
-const HEADER_BTN = "grid size-8 max-sm:size-11 pointer-coarse:size-11 shrink-0 place-items-center rounded-full text-[#a3a3a3] outline-none transition-colors duration-150 hover:bg-white/[.06] hover:text-white focus-visible:ring-2 focus-visible:ring-gray-400";
 
 function tabStop(el: HTMLElement, root: HTMLElement): boolean {
   if (el.closest("[inert]")) return false;
@@ -48,14 +48,14 @@ const watchSections = (doc: Y.Doc, cb: () => void) => { const m = doc.getMap("se
 function ChatsPanel({ canvasId, onOpenDock }: { canvasId: string; onOpenDock: () => void }) {
   const chatOn = useAgentCapabilities().agent, scope = useMemo(() => ({ type: "canvas" as const, canvasId }), [canvasId]), session = useChatSession(scope);
   useEffect(() => { if (chatOn) void ensureThreads(scope); }, [chatOn, scope]);
-  if (!chatOn) return <p data-testid="canvas-chats-off" className="px-4 py-6 text-center text-sm text-[#737373]">Chat is not on for this page.</p>;
+  if (!chatOn) return <p data-testid="canvas-chats-off" className="px-4 py-6 text-center text-sm text-muted-foreground">Chat is off.</p>;
   const op = pendingOp(session);
   return (
-    <div data-testid="canvas-chats" className="flex flex-col px-3 py-2 max-sm:[&_button]:min-h-11 max-sm:[&_button]:min-w-11 pointer-coarse:[&_button]:min-h-11 pointer-coarse:[&_button]:min-w-11">
-      <button type="button" data-testid="canvas-sidebar-new-chat" disabled={!!op} className={`${rowClass} disabled:opacity-50`}
+    <div data-testid="canvas-chats" className="flex flex-col px-3 pb-2">
+      <Row data-testid="canvas-sidebar-new-chat" disabled={!!op} className="min-h-control shrink-0 px-2 text-sm max-sm:min-h-11 pointer-coarse:min-h-11 focus-visible:-outline-offset-2"
         onClick={() => { const d = dockThreadActions(scope); if (d) d.newChat(); else resetSession(scope); onOpenDock(); }}>
-        <MessageSquarePlus className="size-4 shrink-0 text-[#a3a3a3]" aria-hidden />New chat
-      </button>
+        <MessageSquarePlus className="size-4 shrink-0 text-muted-foreground" aria-hidden />New chat
+      </Row>
       <ConversationList convs={session.threads} note={session.threadsNote} activeId={session.conversationId} busy={session.busy || !!op}
         onOpen={(c) => void (dockThreadActions(scope)?.open(c) ?? openThread(scope, c.id)).then((r) => { if (r !== "stale") onOpenDock(); })}
         onRename={(id, t) => void renameThread(scope, id, t)} onDelete={(id) => dockThreadActions(scope)?.remove(id) ?? deleteThread(scope, id)} />
@@ -100,7 +100,7 @@ export function CanvasSidebar({ model, narrow, fit, left = 0, canvasId, doc, mak
     <aside
       ref={sheetRef} data-testid="canvas-sidebar" data-hotkey-boundary data-pinned={pinned || undefined} data-fit={fit.mode} data-tab={model.tab}
       aria-label="Canvas sidebar" tabIndex={-1} style={narrow ? undefined : { width, left, bottom: "var(--canvas-rail-height, 0px)" }}
-      className={cn("absolute top-0 bottom-0 left-0 z-20 flex max-w-full flex-col border-r border-white/[.06] bg-gray-950", narrow ? "!w-full rounded-none z-[45]" : !pinned ? "rounded-r-[20px] shadow-[8px_0_40px_rgba(0,0,0,.35)]" : "rounded-none")}
+      className={cn("absolute top-0 bottom-0 left-0 flex max-w-full flex-col outline-none", narrow ? "!w-full z-[45] bg-surface text-foreground" : ["z-20 my-3 rounded-panel", PANEL, pinned && "shadow-none"])}
       onPointerDown={(e) => e.stopPropagation()} onWheel={(e) => e.stopPropagation()}
       onKeyDown={(e) => {
         if (narrow && e.key === "Tab" && !e.defaultPrevented) {
@@ -113,7 +113,7 @@ export function CanvasSidebar({ model, narrow, fit, left = 0, canvasId, doc, mak
       }}
     >
       {!narrow && <ResizeHandle width={width} onWidth={(w) => model.setWidth(Math.min(w, fit.max))} onCommit={(w) => model.commitWidth(Math.min(w, fit.max))} />}
-      <div className="flex items-center gap-1 px-3 pt-3 pb-2">
+      <div className="flex shrink-0 items-center gap-1 p-3">
         <div ref={tabs} role="tablist" aria-label="Sidebar" className="flex min-w-0 flex-1 gap-1" onKeyDown={(e: KeyboardEvent<HTMLDivElement>) => {
           const idx = navIndex(e.key, SIDEBAR_TABS.indexOf(model.tab), SIDEBAR_TABS.length);
           if (idx === null) return;
@@ -123,19 +123,19 @@ export function CanvasSidebar({ model, narrow, fit, left = 0, canvasId, doc, mak
           tabs.current?.querySelector<HTMLElement>(`[data-tab="${next}"]`)?.focus();
         }}>
           {SIDEBAR_TABS.map((t) => (
-            <button key={t} type="button" role="tab" id={`canvas-sidebar-tab-${t}`} data-tab={t} data-testid={`canvas-sidebar-tab-${t}`} aria-selected={model.tab === t} aria-controls="canvas-sidebar-panel" tabIndex={model.tab === t ? 0 : -1} className={cn(tabClass(model.tab === t), "max-sm:min-h-11 max-sm:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11", !narrow && width < 334 && "justify-center px-1")} onClick={() => model.setTab(t)}>
+            <Button key={t} role="tab" id={`canvas-sidebar-tab-${t}`} data-tab={t} data-testid={`canvas-sidebar-tab-${t}`}
+              aria-selected={model.tab === t} aria-controls="canvas-sidebar-panel" tabIndex={model.tab === t ? 0 : -1}
+              size="sm" variant="quiet" className={cn(model.tab === t && SELECTED, !narrow && width < 334 && "px-2 pointer-coarse:px-1")} onClick={() => model.setTab(t)}>
               {TAB_LABEL[t]}
-            </button>
+            </Button>
           ))}
         </div>
         {!narrow && (
-          <button type="button" data-testid="canvas-sidebar-pin" aria-label={pinned ? "Unpin sidebar" : "Pin sidebar"} aria-pressed={pinned} title={pinned ? "Unpin sidebar" : "Pin sidebar"} onClick={() => model.setPinned(!pinned)} className={HEADER_BTN}>
-            {pinned ? <PinOff className="size-4" aria-hidden /> : <Pin className="size-4" aria-hidden />}
-          </button>
+          <IconButton data-testid="canvas-sidebar-pin" label={pinned ? "Unpin sidebar" : "Pin sidebar"} icon={pinned ? PinOff : Pin} pressed={pinned} onClick={() => model.setPinned(!pinned)} />
         )}
-        <button type="button" data-testid="canvas-sidebar-close" aria-label="Hide sidebar" title="Hide sidebar" onClick={() => model.hide()} className={HEADER_BTN}><X className="size-4" aria-hidden /></button>
+        <IconButton data-testid="canvas-sidebar-close" label="Hide sidebar" icon={X} onClick={() => model.hide()} />
       </div>
-      <div id="canvas-sidebar-panel" role="tabpanel" aria-labelledby={`canvas-sidebar-tab-${model.tab}`} className="flex min-h-0 flex-1 flex-col">
+      <div id="canvas-sidebar-panel" role="tabpanel" aria-labelledby={`canvas-sidebar-tab-${model.tab}`} className={cn("flex min-h-0 flex-1 flex-col", !narrow && "overflow-hidden rounded-b-panel")}>
         {onLayers ? <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3"><LayersPanel rows={rows} selected={selected} onPick={pick} onHover={onHover} edit={edit} sheet={narrow} /></div>
           : model.tab === "chats" ? <div className="min-h-0 flex-1 overflow-y-auto"><ChatsPanel canvasId={canvasId} onOpenDock={openDock} /></div>
           : <CanvasTray key={doc?.guid} embedded={{ width }} canvasId={canvasId} onAdd={onAdd} onAddSelection={onAddSelection} onDragStart={onDragStart} onClose={() => model.hide()} onSeen={onSeen} />}
@@ -145,26 +145,16 @@ export function CanvasSidebar({ model, narrow, fit, left = 0, canvasId, doc, mak
           data-testid="canvas-sidebar-tools"
           role="toolbar"
           aria-label="Sidebar tools"
-          className="flex shrink-0 flex-wrap items-center gap-1.5 border-t border-white/[.06] px-3 py-2"
+          className="flex shrink-0 flex-wrap items-center gap-1.5 border-t border-white/10 px-3 py-2"
         >
-          {extraTools.map((tool) => {
-            const title = tool.shortcut ? `${tool.name} (${tool.shortcut})` : tool.name;
-            return (
-              <button
-                key={tool.id}
-                type="button"
-                data-testid={`custom-tool-${tool.id}`}
-                aria-label={tool.name}
-                title={title}
-                aria-keyshortcuts={tool.shortcut}
-                onClick={() => onActivateTool?.(tool)}
-                className="inline-flex h-8 max-sm:min-h-11 pointer-coarse:min-h-11 items-center gap-1.5 rounded-full border border-white/[.08] bg-white/[.04] px-2.5 text-xs font-medium text-gray-200 outline-none transition-colors hover:bg-white/[.1] hover:text-white focus-visible:ring-2 focus-visible:ring-gray-400"
-              >
+          {extraTools.map((tool) => (
+            <Tooltip key={tool.id} label={tool.name} shortcut={tool.shortcut}>
+              <Button size="sm" variant="secondary" className="max-w-full" data-testid={`custom-tool-${tool.id}`} aria-label={tool.name} onClick={() => onActivateTool?.(tool)}>
                 <ChromeToolIcon icon={tool.icon} />
                 <span className="truncate">{tool.name}</span>
-              </button>
-            );
-          })}
+              </Button>
+            </Tooltip>
+          ))}
         </div>
       )}
     </aside>
