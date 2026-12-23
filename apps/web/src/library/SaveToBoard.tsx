@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
 import type { Board } from "@stash/schema";
 import { cn } from "@/lib/cn";
-import { Button, Row } from "@/ui";
+import { Button, Row, Tooltip } from "@/ui";
 import { api } from "./api-client";
 import { useBoardSaves, type RemoveFrom } from "./boards/board-saves";
 import { useFocusTrap } from "./focus-trap";
@@ -30,7 +30,11 @@ export function SaveButton({ itemIds, itemTitle, part = null, compact = false, c
         <Row data-testid="save-button" aria-label={menuName} aria-haspopup="dialog" onClick={() => setOpen(true)}>
           <BookmarkPlus aria-hidden className="size-4" />{menuLabel}
         </Row>
-      ) : <button type="button" data-testid="save-button" aria-label={hotkey ? `${name} (S)` : name} aria-haspopup="dialog" onClick={(e) => { e.preventDefault(); e.stopPropagation(); setOpen(true); }} className={cn("inline-flex h-9 items-center gap-1.5 rounded-full bg-white px-4 text-sm font-medium text-black transition-colors duration-over hover:bg-gray-200", compact && "h-8 w-8 justify-center px-0", className)}>
+      ) : hotkey ? (
+        <Tooltip instant label={name} shortcut="S" muted={open}>
+          <Button size="lg" className="text-sm" data-testid="save-button" aria-haspopup="dialog" onClick={() => setOpen(true)}>{label}</Button>
+        </Tooltip>
+      ) : <button type="button" data-testid="save-button" aria-label={name} aria-haspopup="dialog" onClick={(e) => { e.preventDefault(); e.stopPropagation(); setOpen(true); }} className={cn("inline-flex h-9 items-center gap-1.5 rounded-full bg-white px-4 text-sm font-medium text-black transition-colors duration-over hover:bg-gray-200", compact && "h-8 w-8 justify-center px-0", className)}>
         {compact ? <Plus aria-hidden className="size-4" /> : label}
       </button>}
       {open && <SaveDialog itemIds={itemIds} part={part} removeFrom={removeFrom} wholeItems={wholeItems} selection={selection} onClose={() => { setOpen(false); onDone?.(); }} />}
