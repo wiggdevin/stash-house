@@ -12,6 +12,7 @@ import { PreviewImg } from "@/lib/preview-img";
 import { cn } from "@/lib/cn";
 import { useKeyboardInset } from "@/lib/useKeyboardInset";
 import { useFocusTrap } from "@/library/focus-trap";
+import { SearchBar, type SearchMode } from "@/library/SearchBar";
 import { onOpenAgentDock } from "@/library/hotkeys";
 import { userMessageLine } from "@/maker/storyboard/beat-sheet-message";
 import { activityOf, announcement, continueOffered, ModelPicker, ThreadBody, ThreadHeader, useChatController } from "../ChatPanel";
@@ -46,7 +47,17 @@ const ESC_POPOVERS = '[data-testid="agent-more-options"], [data-testid="agent-mo
 const SCRIM_CLEAR = "[data-testid=maker-inspector], [data-testid^=canvas-live-panel-], [data-testid=selection-bar]";
 const ID_ATTRS = ["id", "for", "data-testid", "aria-labelledby", "aria-describedby", "aria-controls", "href", "tabindex"];
 
+const PIN_KEY = "stash.library.pin.v1";
+function rememberPin(edge: "side" | "bottom" | null) {
+  try {
+    if (edge) localStorage.setItem(PIN_KEY, edge);
+    else localStorage.removeItem(PIN_KEY);
+  } catch { /* Storage may be disabled. */ }
+}
+
 interface DockShellProps {
+  librarySearch?: boolean;
+  agentEnabled?: boolean;
   libraryDraft?: RefObject<DraftInput | null>;
   frame?: FrameChoice; point?: PointControl; scope: AgentScope; title: string;
   getContext: (excluded: ReadonlySet<string>, checkedSiteSelection?: SiteSelectionContext | null) => AgentContext;
@@ -125,10 +136,15 @@ function Scrim({ origin, transition }: { origin: { left: number; top: number }; 
 
 export function DockShell(props: DockShellProps) {
   const { scope, title, getContext, checkSend, point, suggestions = [], stubs = [], contextLine, countLabel, placeholder, anchorRef, insetLeft = 0, bottom, canPin = false, hidden = false, trapOver, make, confirm, status, kbd, openRequest = 0, onOpenChange, onPinnedChange, closeRequest = 0, makeRequest = 0, hotkey = false, onViewPlaced, autonomy } = props;
+  const { librarySearch = false, agentEnabled = true } = props;
   const followOn = useFollowAgent();
-  const reduced = !!useReducedMotion(), [state, dispatch, stateRef] = useDockState(), open = isOpen(state), [everOpened, setEverOpened] = useState(false);
+  const reduced = !!useReducedMotion(), [state, dispatch, stateRef] = useDockState(undefined, librarySearch), open = isOpen(state), [everOpened, setEverOpened] = useState(false);
   useEffect(() => { if (open) setEverOpened(true); }, [open]);
-  const ctl = useChatController(scope, everOpened || open), { session, notice, setNotice } = ctl;
+  // A workspace can navigate into the library with a compact chat already open.
+  useLayoutEffect(() => {
+    if (librarySearch && state.view === "focus") dispatch({ type: "close" });
+  }, [librarySearch, state.view, dispatch]);
+  const ctl = useChatController(scope, agentEnabled && (everOpened || open)), { session, notice, setNotice } = ctl;
   const loopCanvas = props.loopTargetExists && scope.type === "canvas" ? scope.canvasId : undefined, loop = useDesignLoop(loopCanvas, ctl.models);
   const busy = session.busy || loop.busy, composingLoop = loop.open && (loop.busy || !loop.progress.seats.length);
   const collection = useCollection(session), currentCollection = useRef(collection); currentCollection.current = collection;
@@ -139,7 +155,20 @@ export function DockShell(props: DockShellProps) {
   const [hostSheetOpen, setHostSheetOpen] = useState(false), [overTrap, setOverTrap] = useState(false);
   const [preferredEdge, setEdge] = useState<"side" | "bottom">("side");
   const box = useAnchorBox(anchorRef), narrow = (box?.width ?? 1024) < NARROW, edge = narrow ? "bottom" : preferredEdge;
-  const pinned = state.pinned, bottomPin = pinned && edge === "bottom", sidePin = pinned && !bottomPin, sheet = !loop.open && narrow && state.view === "thread" && !pinned, kb = useKeyboardInset(narrow && open);
+  const pinned = state.pinned, bottomPin = pinned && edge === "bottom", sidePin = pinned && !bottomPin, sheet = !loop.open && narrow && state.view === "thread" && !pinned, kb = useKeyboardInset(narrow && (open || librarySearch));
+
+  const readPin = useRef(false);
+  useLayoutEffect(() => {
+    if (!canPin || !box || readPin.current || scope.type !== "library") return;
+    readPin.current = true;
+    if (narrow) return;
+    try {
+      const saved = localStorage.getItem(PIN_KEY);
+      if (saved !== "side" && saved !== "bottom") return;
+      setEdge(saved);
+      dispatch({ type: "pin" });
+    } catch { /* Fall back to floating. */ }
+  }, [canPin, box, narrow, scope.type, dispatch]);
 
   const selectionInset = useSelectionInset(open && !pinned && scope.type === "library");
   const asideRef = useRef<HTMLElement>(null), toggleRef = useRef<HTMLButtonElement>(null), expandedFromButton = useRef(false), ownInput = useRef<HTMLTextAreaElement>(null), inputRef = props.inputRef ?? ownInput, [container, setContainer] = useState<HTMLElement | null>(null);
@@ -189,6 +218,7 @@ export function DockShell(props: DockShellProps) {
     if (props.libraryDraft) props.libraryDraft.current = { text: ctl.draft, files: pictures.entries.map(p => p.file) };
   }, [props.libraryDraft, ctl.draft, pictures.entries]);
   useEffect(() => {
+    if (!agentEnabled) return;
     const receive = (e: Event) => {
       const { text, files, canvasId } = (e as CustomEvent<DraftInput>).detail;
       if (canvasId !== (scope.type === "canvas" ? scope.canvasId : undefined) || composingLoop) return;
@@ -202,7 +232,7 @@ export function DockShell(props: DockShellProps) {
     };
     window.addEventListener("stash:ask-draft", receive);
     return () => window.removeEventListener("stash:ask-draft", receive);
-  }, [scope, composingLoop, ctl, pictures, dispatch, apply]);
+  }, [agentEnabled, scope, composingLoop, ctl, pictures, dispatch, apply]);
 
   const blocked = sendBlocked(session), checking = useRef(false), waitingRef = useRef<SendTarget | null>(null), [waiting, setWaiting] = useState(false);
   const cancelWaiting = useCallback(() => { waitingRef.current = null; checking.current = false; setWaiting(false); }, []);
@@ -258,6 +288,25 @@ export function DockShell(props: DockShellProps) {
     } }, () => void done());
   };
 
+  // Only an explicit Ask can arm a picture send. Discard the intent if the
+  // draft, attachment, thread or capability changes during the upload.
+  const pendingAsk = useRef<{ file: File; text: string; target: SendTarget } | null>(null);
+  useEffect(() => {
+    const request = pendingAsk.current;
+    if (!request) return;
+    const current = sendTarget(scope);
+    const entry = pictures.entries[0];
+    if (!agentEnabled || !open || busy || ctl.draft !== request.text || current.epoch !== request.target.epoch ||
+        current.conversationId !== request.target.conversationId || pictures.entries.length !== 1 ||
+        entry?.file !== request.file || entry.error) {
+      pendingAsk.current = null;
+      return;
+    }
+    if (!entry.id || blocked) return;
+    pendingAsk.current = null;
+    send(request.text, false, true);
+  });
+
   const threadCtl = {
     ...ctl,
     openConversation: async (c: Conversation) => { const previous = getSession(scope).conversationId, result = await ctl.openConversation(c); if (result === "opened" && c.id !== previous) { live.current.point?.clear(); choice.clear(); if (drafts.current.has(c.id) || session.frames.some((r) => r.conversationId === c.id)) switchDraft(previous, c.id); } return result; },
@@ -268,7 +317,7 @@ export function DockShell(props: DockShellProps) {
   const newChat = () => { startFresh(); ctl.setView("thread"); inputRef.current?.focus(); };
   const hostActions = useRef<DockThreadActions | null>(null);
   hostActions.current = { open: async (c) => { if (!loop.busy) loop.setOpen(false); const r = await threadCtl.openConversation(c); if (r !== "stale") apply(dispatch({ type: "open", thread: hasThread() })); return r; }, newChat: () => { if (!loop.busy) loop.setOpen(false); newChat(); apply(dispatch({ type: "open", thread: false })); apply("composer"); }, startFresh, remove: threadCtl.deleteConversation };
-  useEffect(() => registerDockThreadActions(scope, { open: (c) => hostActions.current!.open(c), newChat: () => hostActions.current!.newChat(), startFresh: () => { hostActions.current!.startFresh(); setAgentFresh(true); }, remove: (id) => hostActions.current!.remove(id) }), [scope]);
+  useEffect(() => agentEnabled ? registerDockThreadActions(scope, { open: (c) => hostActions.current!.open(c), newChat: () => hostActions.current!.newChat(), startFresh: () => { hostActions.current!.startFresh(); setAgentFresh(true); }, remove: (id) => hostActions.current!.remove(id) }) : undefined, [scope, agentEnabled]);
   const stop = useCallback(() => { if (loop.busy) return loop.stop(); if (choice.full) return; cancelWaiting(); stopChat(scope, choice.stop); dispatch({ type: "stop" }); }, [scope, dispatch, cancelWaiting, choice.stop, choice.full, loop.busy, loop.stop]);
 
   useEffect(() => { if (busy) setAgentFresh(false); apply(dispatch({ type: "busy", busy }), false); }, [busy, dispatch, apply]);
@@ -322,6 +371,7 @@ export function DockShell(props: DockShellProps) {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key === ".") { if (live.current.busy) { e.preventDefault(); stop(); } return; }
       const aside = asideRef.current, at = document.activeElement;
+      if (e.isComposing || e.keyCode === 229 || (librarySearch && !isOpen(stateRef.current))) return;
       if (e.key !== "Escape" || !aside || !at || !aside.contains(at) || at.closest(ESC_POPOVERS)) return;
       e.stopPropagation(); e.preventDefault();
       if (live.current.imageOpen) { closeImage(); aside.querySelector<HTMLElement>('[data-testid="agent-image-toggle"]')?.focus(); } else collapse("esc");
@@ -334,7 +384,7 @@ export function DockShell(props: DockShellProps) {
     };
     document.addEventListener("keydown", onKey, true); document.addEventListener("pointerdown", onDown, true);
     return () => { document.removeEventListener("keydown", onKey, true); document.removeEventListener("pointerdown", onDown, true); };
-  }, [collapse, stop, closeImage, dispatch, apply, stateRef]);
+  }, [collapse, stop, closeImage, dispatch, apply, stateRef, librarySearch]);
 
   const trap = open && !pinned && (sheet || (!!trapOver && overTrap));
   useFocusTrap(asideRef, trap && !!container && !hostSheetOpen, toggleRef);
@@ -344,14 +394,15 @@ export function DockShell(props: DockShellProps) {
     const pick = (id: string) => asideRef.current?.querySelector<HTMLElement>(`[data-testid="${id}"]`);
     const el = p.t === "composer" ? inputRef.current : p.t === "expand" ? pick("agent-expand") : p.t === "capsule" ? toggleRef.current : p.t === "open" ? (pick("agent-open") ?? pick("agent-stop")) : p.t === "stop" ? pick("agent-stop") : p.t === "view" ? pick("agent-view") : null;
     if (el || --p.left <= 0) pending.current = null;
-    el?.focus({ preventScroll: true });
+    if (p.t === "capsule" && librarySearch) { pending.current = null; inputRef.current?.blur(); }
+    else el?.focus({ preventScroll: true });
   });
 
   const drag = useSheetDrag(() => { setInstantExit(true); setFadeIn(true); setDragGen((n) => n + 1); apply(dispatch({ type: "esc" })); }, reduced);
   useEffect(() => { if (!sheet) drag.y.set(0); }, [sheet, drag.y]);
 
   const activity = loop.open ? { ...activityOf([]), verb: loop.stopping ? "Stopping…" : "Design loop", toolLine: loop.counter } : choice.stop ? { ...activityOf(choice.stop.turns), toolLine: choice.stop.frame.name } : activityOf(session.turns);
-  const view = state.view, pillKind = pinned || view === "focus" || view === "thread" ? "composer" : view === "working" ? "working" : view === "done" ? "done" : "capsule";
+  const view = state.view, pillKind = librarySearch || pinned || view === "focus" || view === "thread" ? "composer" : view === "working" ? "working" : view === "done" ? "done" : "capsule";
   const panelShown = pinned || view === "focus" || view === "thread", panelTall = !loop.open && (pinned || view === "thread"), pendingTurn = choice.stop?.turns.at(-1) ?? lastTurn;
   if (choice.stop) lastFrameRun.current = choice.stop.controller; else if (session.busy) lastFrameRun.current = null;
   const endedRow = !session.busy && lastFrameRun.current ? session.frames.find((r) => !r.live && r.controller === lastFrameRun.current) : undefined;
@@ -380,14 +431,29 @@ export function DockShell(props: DockShellProps) {
   if (!container || !box) return null;
   const floatInset = Math.max(selectionInset, sheet ? 8 : narrow ? bottom.narrow : bottom.wide);
   const viewportH = box.height - floatInset, threadH = Math.max(220, Math.min(box.height * 0.68, 680, viewportH - 132) - 64);
-  const quickAsk = pillKind === "capsule" && scope.type === "library" && !text.trim() && !pictures.entries.length &&
-    (["/", "/boards", "/search", "/inbox", "/new"].includes(pathname ?? "/") || pathname?.startsWith("/b/"));
+  const searching = librarySearch && !open;
+  const Input = librarySearch ? SearchBar : Composer;
+  const mode: SearchMode = {
+    agent: agentEnabled, chat: open, hidden,
+    openSearch: () => { dispatch({ type: "collapse" }); dispatch({ type: "close" }); },
+    ask: (file) => {
+      if (!agentEnabled || busy) return;
+      ctl.setView("thread");
+      dispatch({ type: "openThread" });
+      apply("composer");
+      if (file) {
+        pendingAsk.current = { file, text, target: sendTarget(scope) };
+        pictures.add([file]);
+      } else if (text.trim() && !pictures.entries.length) send(text);
+    },
+  };
   const pinAt = (where: "side" | "bottom") => {
+    if (scope.type === "library" && !narrow) rememberPin(where);
     setEdge(where);
     apply(dispatch({ type: "pin" }));
   };
   const pinBottom = pinned ? bottomPin : narrow;
-  const pillW = quickAsk ? 96 : panelShown ? "100%" : pillKind === "capsule" ? (narrow ? "calc(100% - 24px)" : 440) : "auto";
+  const pillW = searching ? undefined : panelShown ? "100%" : pillKind === "capsule" ? (narrow ? "calc(100% - 24px)" : 440) : "auto";
   const pillH = pillKind === "composer" ? undefined : 54;
   const swap = swapMotion(reduced), pv = sheet ? sheetMotion(reduced) : panelMotion(reduced, fadeIn ? "key" : state.via);
   const panelVariants = { initial: pv.initial || {}, animate: { ...pv.animate, transition: pv.transition }, exit: (instant: boolean) => (instant ? { opacity: 0, transition: { duration: 0 } } : { ...pv.exit, transition: pv.exitTransition }) };
@@ -398,7 +464,7 @@ export function DockShell(props: DockShellProps) {
 
   return createPortal(
     <MotionConfig reducedMotion="user">
-      <aside ref={asideRef} role={trap ? "dialog" : "complementary"} aria-modal={trap ? true : undefined} aria-label="Agent chat" data-testid={open ? "agent-dock" : undefined} data-dock-view={view} data-thread={session.thread} data-pinned={pinned || undefined} data-dock-edge={pinned && !hidden ? edge : undefined} data-dock-scope={scope.type} data-dock-reserve={pinned && !hidden ? bottomPin ? "bottom" : "side" : undefined} data-hotkey-boundary="" tabIndex={-1}
+      <aside ref={asideRef} role={trap ? "dialog" : "complementary"} aria-modal={trap ? true : undefined} aria-label={searching ? "Library search" : "Agent chat"} data-testid={open ? "agent-dock" : undefined} data-dock-view={view} data-thread={session.thread} data-pinned={pinned || undefined} data-dock-edge={pinned && !hidden ? edge : undefined} data-dock-scope={scope.type} data-dock-reserve={pinned && !hidden ? bottomPin ? "bottom" : "side" : undefined} data-hotkey-boundary="" tabIndex={-1}
         onPointerDown={(e) => e.stopPropagation()} onKeyDown={(e) => { if (e.key !== "Tab") e.stopPropagation(); }}
         style={{ position: "fixed", top: bottomPin ? "auto" : box.top, bottom: bottomPin ? kb : undefined, height: bottomPin ? "var(--dock-bottom)" : box.height, left: sidePin ? box.left + box.width - PIN_WIDTH : box.left, width: sidePin ? PIN_WIDTH : box.width, zIndex: 60, pointerEvents: "none", visibility: hostSheetOpen ? "hidden" : undefined }}
         className={cn("outline-none data-[gallery=hidden]:invisible", sidePin
@@ -415,22 +481,22 @@ export function DockShell(props: DockShellProps) {
             className={cn("absolute inset-x-0 mx-auto flex flex-col-reverse items-center", pinned && "top-float", panelShown && "ui-dock pointer-events-auto gap-float pb-panel")}>
             <div className={cn("relative flex w-full shrink-0 justify-center", panelShown && "px-panel")}>
               {confirm && <div data-testid="agent-confirm-slot" style={pillW === "auto" ? undefined : { width: pillW }} className="pointer-events-auto absolute bottom-full left-1/2 z-10 mb-2 -translate-x-1/2 [&>[data-testid=estimate-confirm]]:w-full">{confirm}</div>}
-              <motion.div layout={!reduced} layoutDependency={pillPinMove ? layoutKey : undefined} transition={pillPinMove ? growLayout(reduced) : shellLayout(reduced)} onLayoutAnimationComplete={() => { setPillPinMove(false); ping(); }}
+              <motion.div layout={!reduced && !searching} layoutDependency={pillPinMove ? layoutKey : undefined} transition={pillPinMove ? growLayout(reduced) : shellLayout(reduced)} onLayoutAnimationComplete={() => { setPillPinMove(false); ping(); }}
                 data-testid="agent-pill" data-kind={pillKind} onPointerEnter={() => view === "done" && setHold(true)} onPointerLeave={() => setHold(false)} onFocus={() => view === "done" && setHold(true)} onBlur={() => setHold(false)}
                 style={{ width: pillW, height: pillH, minWidth: pillKind === "working" ? 240 : undefined, maxWidth: pillKind === "working" || pillKind === "done" ? (narrow ? "calc(100% - 24px)" : 460) : undefined }}
-                className={cn("pointer-events-auto relative flex min-h-[52px] items-center text-white has-[[data-pill-ring]:focus-visible]:ring-2 has-[[data-pill-ring]:focus-visible]:ring-white/35", "glass-pill", !panelShown && "bg-raised!")}>
+                className={cn("pointer-events-auto relative flex min-h-[52px] items-center text-white has-[[data-pill-ring]:focus-visible]:ring-2 has-[[data-pill-ring]:focus-visible]:ring-white/35", "glass-pill", searching && "mx-3 max-w-[calc(100%-24px)]", !panelShown && !searching && "bg-raised!")}>
                 {pillKind !== "composer" && <motion.span layout={reduced ? false : "position"} className="grid size-9 shrink-0 place-items-center self-center pl-2"><MatrixMark pattern={pattern} reduced={reduced} /></motion.span>}
                 <AnimatePresence mode="popLayout" initial={false}>
                   <motion.div key={pillKind} layout={reduced ? false : "position"} initial={swap.initial} animate={swap.animate} exit={{ ...swap.exit, transition: swap.exitTransition }} transition={swap.transition} className="flex h-full min-w-0 flex-1 items-center">
                     <LeavingSnapshot>
                       {pillKind === "capsule" ? <>
                         <Button variant="quiet" ref={toggleRef} type="button" data-testid="agent-dock-toggle" aria-label="Open agent chat" aria-expanded={false} data-pill-ring onClick={() => { setInstantExit(false); apply(dispatch({ type: "open", via: "pointer", thread: hasThread() })); }} className="absolute inset-0 w-full rounded-control bg-transparent! outline-none" />
-                        <span className="pointer-events-none min-w-0 flex-1 truncate pl-1 text-sm text-gray-400">{text.trim() ? text : pictures.entries.length ? `${pictures.entries.length} attached` : quickAsk ? "Ask" : placeholder}</span>
+                        <span className="pointer-events-none min-w-0 flex-1 truncate pl-1 text-sm text-gray-400">{text.trim() ? text : pictures.entries.length ? `${pictures.entries.length} attached` : placeholder}</span>
                         {countLabel && <span aria-live="polite" className="pointer-events-none mr-1.5 max-w-[55%] shrink-0 truncate rounded-control bg-raised px-2 py-1 text-xs tabular-nums text-gray-300">{countLabel}</span>}
-                        {kbd && !narrow && !quickAsk ? <kbd className="pointer-events-none mr-3 grid h-7 min-w-7 shrink-0 place-items-center rounded-row border border-gray-700 bg-gray-800 px-1.5 font-sans text-xs font-medium text-gray-300">{kbd}</kbd> : <span className="w-3" />}
+                        {kbd && !narrow ? <kbd className="pointer-events-none mr-3 grid h-7 min-w-7 shrink-0 place-items-center rounded-row border border-gray-700 bg-gray-800 px-1.5 font-sans text-xs font-medium text-gray-300">{kbd}</kbd> : <span className="w-3" />}
                       </> : pillKind === "working" ? <WorkingPill stopping={loop.stopping} activity={activity} reduced={reduced} narrow={narrow} onOpen={() => apply(dispatch({ type: "openThread" }))} onStop={choice.full ? undefined : stop} />
                         : pillKind === "done" ? <DonePill caption={loop.open ? loop.label : freshChat ? "New chat" : undefined} outcome={outcome} placed={ended.placed} narrow={narrow} showsPlaced={outcome === "done" && !!onViewPlaced && ended.placedIds.length > 0} onView={() => { if (outcome === "done" && onViewPlaced && ended.placedIds.length) { onViewPlaced(ended.placedIds); dispatch({ type: "doneTimeout" }); apply("capsule"); } else apply(dispatch({ type: "openThread" })); }} />
-                        : <Composer model={!composingLoop && <ModelPicker scope={scope} ctl={ctl} />} pictures={composingLoop ? undefined : pictures} value={ctl.draft} setValue={ctl.setDraft} loop={composingLoop} stopping={loop.stopping} busy={composingLoop ? loop.busy : showStop || waiting} sending={waiting || (showStop && pendingTurn?.role === "assistant" && !pendingTurn.model)} blocked={composingLoop ? busy || !loop.valid : !!blocked || sendDisabled} placeholder={loop.busy ? "Design loop in progress…" : composingLoop ? "Describe the site to build…" : placeholder} inputRef={inputRef} reduced={reduced} onStop={stop} onSend={() => { if (composingLoop) return void loop.start(text, () => ctl.setDraft((d) => (d === text ? "" : d))); loop.setOpen(false); send(text, false, true); }} onEmptyBackspace={() => { const lastStub = visible.at(-1); if (!composingLoop && lastStub) exclude(lastStub.id); }} onRecall={() => {
+                        : <Input mode={mode} model={!composingLoop && <ModelPicker scope={scope} ctl={ctl} />} pictures={composingLoop ? undefined : pictures} value={ctl.draft} setValue={ctl.setDraft} loop={composingLoop} stopping={loop.stopping} busy={composingLoop ? loop.busy : showStop || waiting} sending={waiting || (showStop && pendingTurn?.role === "assistant" && !pendingTurn.model)} blocked={composingLoop ? busy || !loop.valid : !!blocked || sendDisabled} placeholder={loop.busy ? "Design loop in progress…" : composingLoop ? "Describe the site to build…" : placeholder} inputRef={inputRef} reduced={reduced} onStop={stop} onSend={() => { if (composingLoop) return void loop.start(text, () => ctl.setDraft((d) => (d === text ? "" : d))); loop.setOpen(false); send(text, false, true); }} onEmptyBackspace={() => { const lastStub = visible.at(-1); if (!composingLoop && lastStub) exclude(lastStub.id); }} onRecall={() => {
                           if (composingLoop || pictures.entries.length) return;
                           const last = session.turns.findLast(t => t.role === "user");
                           if (last?.role === "user" && last.files) pictures.add(last.files);
@@ -456,7 +522,11 @@ export function DockShell(props: DockShellProps) {
                               {sheet && <div aria-hidden className="mx-auto mt-2 mb-1 h-1 w-9 rounded-control bg-gray-700" />}
                               <ThreadHeader scope={scope} title={title} ctl={ctl} onNew={newChat} follow={{ on: followOn, toggle: toggleFollowAgent }} autonomy={autonomy} pin={canPin ? {
                                 pinned, bottom: pinBottom,
-                                toggle: () => pinned ? apply(dispatch({ type: "unpin" })) : pinAt(pinBottom ? "bottom" : "side"),
+                                toggle: () => {
+                                  if (!pinned) return pinAt(pinBottom ? "bottom" : "side");
+                                  if (scope.type === "library" && !narrow) rememberPin(null);
+                                  apply(dispatch({ type: "unpin" }));
+                                },
                                 switchEdge: narrow ? undefined : () => pinAt(pinBottom ? "side" : "bottom"),
                               } : undefined} onCollapse={() => collapse("collapse")} />
                             </motion.div>
@@ -500,6 +570,10 @@ export function DockShell(props: DockShellProps) {
                 </motion.div>
               )}
             </AnimatePresence>
+            {searching && (view === "working" || view === "done") && <div className="glass pointer-events-auto mb-float flex rounded-control px-stack">
+              {view === "working" ? <WorkingPill activity={activity} reduced={reduced} narrow={narrow} onOpen={() => apply(dispatch({ type: "openThread" }))} onStop={stop} />
+                : <DonePill outcome={outcome} placed={ended.placed} narrow={narrow} onView={() => apply(dispatch({ type: "openThread" }))} />}
+            </div>}
             {status && <div className="pointer-events-auto flex justify-center">{status}</div>}
           </motion.div>
         </motion.div>

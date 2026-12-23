@@ -65,29 +65,30 @@ export function WorkspaceAgentProvider({ children }: { children: ReactNode }) {
 }
 
 export function GlobalAgentDock() {
-  const { agent } = useAgentCapabilities();
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
-  if (!mounted || !agent) return null;
+  if (!mounted) return null;
   return <MountedGlobalAgentDock />;
 }
 
 function MountedGlobalAgentDock() {
   const ws = useWorkspaceContext();
+  const { agent } = useAgentCapabilities();
+  const browse = /^\/(?:$|(?:search|boards|inbox|new|b|inspiration)(?:\/|$))/.test(ws.route);
   // Canvas temporarily owns the dock. Keep the unsent library draft above that boundary.
   const draft = useRef<{ text: string; files: File[] } | null>(null);
   const librarySession = useChatSession(SCOPE);
   const yieldToCanvas = ws.activeCanvasId !== null && !ws.itemModalOpen && !ws.openItemId && !librarySession.busy;
-  if (yieldToCanvas) return null;
-  return <EnabledGlobalAgentDock draft={draft} />;
+  if (yieldToCanvas || (!agent && !browse)) return null;
+  return <WorkspaceDock draft={draft} browse={browse} />;
 }
 
-function EnabledGlobalAgentDock({ draft }: { draft: React.RefObject<{ text: string; files: File[] } | null> }) {
+function WorkspaceDock({ draft, browse }: { browse: boolean; draft: React.RefObject<{ text: string; files: File[] } | null> }) {
   const dock = useLibraryDock();
   const selection = useSelection();
   const item = useOpenItem();
   const ws = useWorkspaceContext();
-  const { generation, authorityKey } = useAgentCapabilities();
+  const { agent, generation, authorityKey } = useAgentCapabilities();
   const autonomous = useAgentAutonomy(authorityKey);
 
   const gen = useGeneration({ scope: generation ? "library" : undefined });
@@ -131,9 +132,9 @@ function EnabledGlobalAgentDock({ draft }: { draft: React.RefObject<{ text: stri
   const [request, setRequest] = useState(0);
   const wasOpen = useRef(false);
   useEffect(() => {
-    if (dock.open && !wasOpen.current) setRequest((n) => n + 1);
+    if (agent && dock.open && !wasOpen.current) setRequest((n) => n + 1);
     wasOpen.current = dock.open;
-  }, [dock.open]);
+  }, [agent, dock.open]);
 
   const onOpenChange = useCallback((open: boolean) => {
     wasOpen.current = open;
@@ -144,7 +145,7 @@ function EnabledGlobalAgentDock({ draft }: { draft: React.RefObject<{ text: stri
 
   useHotkey("a", () => {
     if (!libraryDock.get().open) openLibraryDock(null);
-  });
+  }, "global", agent);
 
   const cardActions = useMemo((): ResultCardActions => ({ place: (card) => placeItemOrThrow(card.itemId) }), []);
 
@@ -175,13 +176,15 @@ function EnabledGlobalAgentDock({ draft }: { draft: React.RefObject<{ text: stri
     <ResultCardActionsContext.Provider value={cardActions}>
       <DockShell
         libraryDraft={draft}
+        librarySearch={browse}
+        agentEnabled={agent}
         scope={SCOPE}
         title={title}
         getContext={getContext}
         suggestions={SUGGESTIONS}
         placeholder="Ask the agent"
         bottom={{ wide: 24, narrow: 16 }}
-        canPin
+        canPin={agent}
         hidden={(selection.active || item !== null) && !dock.open}
         trapOver='[data-testid="item-modal"]'
         openRequest={request}

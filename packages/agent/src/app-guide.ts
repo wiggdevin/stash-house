@@ -131,13 +131,16 @@ export const APP_GUIDE: Record<AppGuideTopic, { title: string; lines: GuideLine[
       { text: "The agent can start a new chat when the user asks (ui_command activate_action with actionId chat:new). It starts when the reply has finished; if the reply is stopped or fails, or the app does not confirm the request, the chat stays as it is. It is not available with Google sign-in or in a parallel run.", source: "apps/web/src/agent-ui/store.ts", evidence: 'export const NEW_CHAT_ACTION = "chat:new";' },
       { text: "Only the user can delete a chat: open Chat history, press the delete button on its row, then confirm with Delete. The messages are gone for good; canvas items stay.", source: "apps/web/src/agent-ui/ConversationList.tsx", evidence: "Delete this chat and its messages? Canvas items stay." },
       { text: "When enabled, More includes Connect your own agent to pair an outside agent.", source: "apps/web/src/agent-ui/ChatPanel.tsx", evidence: 'aria-label="Connect your own agent"' },
+      { text: "The library remembers a desktop side or bottom pin in this browser across reloads. Unpin to forget it.", source: "apps/web/src/agent-ui/dock/DockShell.tsx", evidence: "localStorage.setItem(PIN_KEY, edge)" },
       { text: "Pin to the side keeps chat beside the page. Choose Pin to the bottom in More to dock below it. On phones, only Pin to the bottom is available. Unpin from the side or Unpin from the bottom returns to floating chat. Collapse chat keeps your messages and restores the pin when you reopen the thread. Escape steps back in floating chat.", source: "apps/web/src/agent-ui/ChatPanel.tsx", evidence: '"Pin to the side"' },
     ],
   },
   "selecting": {
     title: "Selecting items in the library and on boards",
     lines: [
-      { text: "On phones, open Grid modes by the search field to choose Filters, Colour or View. Boards offer Colour and View. Choose the active mode again to close the line.", source: "apps/web/src/library/Tray.tsx", evidence: 'label="Grid modes"' },
+      { text: "Search or ask sits at the bottom of library pages. Press / or Command-K or Ctrl-K to focus it. Enter searches by default. Use the arrows to choose a row. With chat available, choose Ask or press Command-Enter or Ctrl-Enter to ask. With the chat header open, Enter sends a message. Escape keeps the draft.", source: "apps/web/src/library/SearchBar.tsx", evidence: 'placeholder="Search or ask"' },
+      { text: "For a colour search enter #rgb, #rrggbb or six hex digits including a number. Enter chooses Colour first. Words like decade and facade stay text.", source: "apps/web/src/library/SearchBar.tsx", evidence: 'NearColorSchema.safeParse(expanded)' },
+      { text: "On phones, open Grid modes in the top bar to choose Filters, Colour or View. Boards offer Colour and View. Choose the active mode again to close the line.", source: "apps/web/src/library/Tray.tsx", evidence: 'label="Grid modes"' },
       { text: "Clear removes the colour filter. The Colour indicator stays visible when the line is closed.", source: "apps/web/src/library/Tray.tsx", evidence: '>Clear</Button>' },
       { text: "Clear search removes the text and leaves the other filters in place.", source: "apps/web/src/library/SearchBar.tsx", evidence: 'label="Clear search"' },
       { text: "On eligible searches, Smart board keeps the search as a smart board.", source: "apps/web/src/library/boards/Smart.tsx", evidence: '>Smart board</Button>' },

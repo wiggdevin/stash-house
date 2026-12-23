@@ -37,8 +37,18 @@ export const focusTarget = (prev: DockState, next: DockState, e: DockEvent, hasO
   : next.view === "working" ? (hasOpen ? "open" : "stop") : next.view === "rest" ? "capsule" : next.view === "done" ? (prev.view === "working" ? "view" : null) : "composer";
 
 const ALWAYS = () => true;
-export function useDockState(hasOpen: () => boolean = ALWAYS) {
+export function useDockState(hasOpen: () => boolean = ALWAYS, unified = false) {
   const [state, setState] = useState(DOCK_INITIAL), ref = useRef(state);
-  const dispatch = useCallback((e: DockEvent): FocusTarget => { const prev = ref.current, next = dockReducer(prev, e); if (next !== prev) { ref.current = next; setState(next); } return focusTarget(prev, next, e, hasOpen()); }, [hasOpen]);
+  const dispatch = useCallback((e: DockEvent): FocusTarget => {
+    const prev = ref.current;
+    let next = dockReducer(prev, e);
+    // Only an explicit chat entry shows the agent. There is no headerless chat
+    // state in the library, and collapsing always returns to search.
+    if (unified && next.view === "focus") {
+      next = dockReducer(next, { type: e.type === "open" ? "expand" : "close" });
+    }
+    if (next !== prev) { ref.current = next; setState(next); }
+    return focusTarget(prev, next, e, hasOpen());
+  }, [hasOpen, unified]);
   return [state, dispatch, ref] as const;
 }

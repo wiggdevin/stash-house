@@ -1,3 +1,4 @@
+import { GlobalAgentDock } from "@/agent-ui/GlobalAgentDock";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FacetsResponse, Pill } from "@stash/schema";
@@ -178,7 +179,8 @@ describe("pill helpers & PillRow", () => {
 
 describe("Nav recent searches & New breakpoint", () => {
   it("filters, submits, removes and clears recent searches, and aligns New link breakpoint with menu", async () => {
-    render(wrap(<Nav />));
+    render(wrap(<><Nav /><GlobalAgentDock /></>));
+    expect(screen.getByTestId("nav-pill").querySelector("textarea,input")).toBeNull();
     const shownFrom = /\b(sm|md|lg|xl):inline-flex\b/.exec(screen.getByTestId("nav-new").className)?.[1];
     const menuHiddenFrom = /\b(sm|md|lg|xl):hidden\b/.exec(screen.getByTestId("nav-menu").parentElement!.className)?.[1];
     expect(menuHiddenFrom).toBeDefined();
@@ -189,7 +191,9 @@ describe("Nav recent searches & New breakpoint", () => {
     await waitFor(() => expect(screen.getByTestId("recent-searches")).toBeTruthy());
     fireEvent.change(field, { target: { value: "ser" } });
     expect(screen.queryByTestId("recent-search-grain")).toBeNull();
-    fireEvent.click(screen.getByTestId("recent-search-serif posters"));
+    fireEvent.change(field, { target: { value: "" } });
+    fireEvent.keyDown(field, { key: "ArrowDown" });
+    fireEvent.keyDown(field, { key: "Enter" });
     expect(router.push).toHaveBeenCalledWith("/search?q=serif%20posters");
     fireEvent.change(field, { target: { value: "risograph" } });
     fireEvent.submit(field.closest("form")!);

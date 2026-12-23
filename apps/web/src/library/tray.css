@@ -64,10 +64,10 @@
   @media (pointer: coarse) { gap: 0; }
 }
 
-@container browse (min-width: 800px) {
+@container browse (min-width: 768px) {
   .browse-shell:has(.browse-tray) .browse-bar { padding-right: calc(var(--modes) + var(--spacing-panel)); }
 }
-@container browse (width < 800px) {
+@container browse (width < 768px) {
   .tray-modes, .browse-bar > a:not(:first-child) { display: none; }
   .browse-bar > div:last-child { display: block; }
   .browse-shell:has(.browse-tray) .browse-bar > div:last-child { margin-left: var(--spacing-control-lg); }
@@ -78,7 +78,9 @@
     right: calc(var(--spacing-row) + var(--spacing-float));
   }
   .browse-tray [data-testid="pill-menu"] { max-width: 100%; }
-  .browse-bar { position: relative; gap: var(--spacing); padding-left: var(--spacing-stack); }
-  .browse-bar > form { position: static; }
-  .browse-bar .search-suggestions { inset-inline: 0; width: auto; min-width: 0; }
+  .browse-bar { position: relative; gap: var(--spacing); padding-left: var(--spacing-panel); }
+}
+@container browse (768px <= width < 880px) {
+  .browse-bar { gap: var(--spacing); }
+  .browse-bar > a:not(:first-child) { padding-inline: var(--spacing-float); }
 }

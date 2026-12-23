@@ -2,7 +2,11 @@
 body:has([data-dock-reserve="side"][data-dock-scope="library"]) {
   margin-right: var(--dock-side);
 }
-body:has([data-dock-reserve="side"][data-dock-scope="library"]) [data-testid="selection-bar"] {
+/* Position the fixed wrapper, not the surface measured by useSelectionInset. */
+body:has([data-testid="agent-dock"][data-dock-scope="library"]) .fixed:has(> [data-testid="selection-bar"]) {
+  bottom: calc(var(--dock-bottom, 0px) + var(--spacing-block));
+}
+body:has([data-dock-reserve="side"][data-dock-scope="library"]) .fixed:has(> [data-testid="selection-bar"]) {
   left: calc((100% - var(--dock-side)) / 2);
   max-width: calc(100% - var(--dock-side) - 1rem);
 }
@@ -16,7 +20,6 @@ body:has([data-dock-reserve="side"][data-dock-scope="library"]) [data-testid="se
 }
 body:has([data-dock-reserve="bottom"]) {
   padding-bottom: var(--dock-bottom);
-  & [data-testid="selection-bar"] { bottom: var(--dock-bottom); }
   & [data-testid="canvas-host"] { height: calc(100dvh - var(--dock-bottom)); }
 }
 html:has([data-dock-reserve="bottom"]) { scroll-padding-bottom: var(--dock-bottom); }
@@ -62,3 +65,9 @@ html:has([data-dock-reserve="bottom"]) { scroll-padding-bottom: var(--dock-botto
 .ui-dock [data-testid="agent-slot"] { container-type: size; }
 .ui-dock [data-testid="agent-more-options"] { max-height: calc(100cqh - 76px); overflow-y: auto; }
 .ui-dock textarea[data-pill-ring]:placeholder-shown { white-space: nowrap; overflow-x: hidden; text-overflow: ellipsis; }
+
+/* External library dialogs own focus and the visible controls above the page. */
+body:has([role="dialog"][aria-modal="true"]:not([hidden], [data-testid="item-modal"], [data-agent-dock-root] *)) [data-dock-scope="library"],
+body:has([data-testid="item-modal"]) [data-dock-scope="library"]:not([data-testid="agent-dock"]) {
+  visibility: hidden;
+}

@@ -1,3 +1,4 @@
+import { GlobalAgentDock } from "@/agent-ui/GlobalAgentDock";
 import { FIXTURES } from "@stash/schema/fixtures";
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -7,7 +8,7 @@ const router = vi.hoisted(() => ({ path: "/", push: vi.fn(), replace: vi.fn(), r
 vi.mock("next/navigation", () => ({ useRouter: () => router, usePathname: () => router.path, useSearchParams: () => new URLSearchParams() }));
 vi.mock("next/link", () => ({ default: ({ scroll: _s, prefetch: _p, ...p }: Record<string, unknown>) => <a {...p} /> }));
 
-const { SearchBar, searchPath } = await import("@/library/SearchBar");
+const { searchPath } = await import("@/library/SearchBar");
 const { ExactColour } = await import("@/library/ExactColour");
 const { LibraryGrid } = await import("@/library/LibraryGrid");
 const { usePictures } = await import("@/agent-ui/dock/Pictures");
@@ -32,31 +33,24 @@ beforeEach(() => {
 afterEach(() => { cleanup(); hideToast(); fetcher.mockReset(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
 const button = (name: string) => screen.getByRole("button", { name });
 
-it("searches as you type and only hands the draft to chat on request", async () => {
-  const receive = vi.fn((e: Event) => e.preventDefault());
-  window.addEventListener("stash:ask-draft", receive);
-  try {
-    render(wrap(<SearchBar />));
-    const input = screen.getByRole("searchbox");
-    fireEvent.focus(input); fireEvent.change(input, { target: { value: "mist" } });
-    await waitFor(() => expect(router.push).toHaveBeenCalledWith("/search?q=mist", { scroll: false }));
-    fireEvent.submit(input.closest("form")!);
-    expect(router.push).toHaveBeenCalledTimes(2);
-    expect(receive).not.toHaveBeenCalled();
-    fireEvent.focus(input);
-    expect(fireEvent.keyDown(input, { key: "Tab" })).toBe(true);
-    fireEvent.keyDown(input, { key: "Enter", shiftKey: true, isComposing: true });
-    expect(receive).not.toHaveBeenCalled();
-    fireEvent.keyDown(input, { key: "ArrowDown" });
-    expect(document.activeElement?.textContent).toContain("Shift+Enter");
-    fireEvent.keyDown(input, { key: "Enter", shiftKey: true });
-    expect((receive.mock.calls[0]![0] as CustomEvent).detail).toEqual({ text: "mist", files: [] });
-  } finally { window.removeEventListener("stash:ask-draft", receive); }
+it("debounces and submits without a model request, including during composition", async () => {
+  render(wrap(<GlobalAgentDock />));
+  const input = screen.getByRole("searchbox");
+  fireEvent.focus(input);
+  fireEvent.compositionStart(input);
+  fireEvent.change(input, { target: { value: "mist" } });
+  fireEvent.keyDown(input, { key: "Enter", metaKey: true });
+  expect(router.push).not.toHaveBeenCalled();
+  fireEvent.compositionEnd(input);
+  await waitFor(() => expect(router.push).toHaveBeenCalledWith("/search?q=mist", { scroll: false }));
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(router.push).toHaveBeenCalledTimes(2);
+  expect(fetcher.mock.calls.filter(([url]) => url.includes("/api/agent/"))).toEqual([]);
 });
 
 it("clears typed search, cancels the debounce and refocuses the field", () => {
   router.path = "/search";
-  render(wrap(<SearchBar />));
+  render(wrap(<GlobalAgentDock />));
   const input = screen.getByRole("searchbox");
   fireEvent.change(input, { target: { value: "ink" } });
   fireEvent.click(button("Clear search"));
@@ -75,7 +69,7 @@ it.each([0, 3])("only shows a nonzero Inbox count (%i)", async total => {
 it("keeps only the latest pasted picture and never sends two ranking requests together", async () => {
   let first!: (r: Response) => void;
   fetcher.mockImplementationOnce(() => new Promise(resolve => { first = resolve; })).mockResolvedValueOnce(Response.json({ imageQueryId: "latest_id" }));
-  render(wrap(<SearchBar />));
+  render(wrap(<GlobalAgentDock />));
   for (let i=0;i<2;i++) fireEvent.paste(document.body, { clipboardData: { files: [file] } });
   await waitFor(() => expect(router.push).toHaveBeenCalledWith("/search?imageQueryId=latest_id", { scroll: false }));
   await act(async () => first(Response.json({ imageQueryId: "older_id" })));
@@ -397,7 +391,7 @@ it("offers no undo for saves already on the board", async () => {
 
 it("keeps the history entry while refining an existing search", async () => {
   router.path = "/search";
-  render(wrap(<SearchBar />));
+  render(wrap(<GlobalAgentDock />));
   const input = screen.getByRole("searchbox");
   fireEvent.change(input, { target: { value: "cloud" } });
   await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/search?q=cloud", { scroll: false }));

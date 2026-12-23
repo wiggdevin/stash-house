@@ -21,7 +21,7 @@ vi.mock("motion/react", async (orig) => {
     motion: new Proxy(actual.motion, { get: (target, key) => key === "li" ? Card : Reflect.get(target, key) }),
   };
 });
-vi.mock("next/navigation", () => ({ useRouter: () => router, usePathname: () => "/inspiration" }));
+vi.mock("next/navigation", () => ({ useRouter: () => router, usePathname: () => "/inspiration", useSearchParams: () => new URLSearchParams() }));
 vi.mock("@/canvas", () => canvas);
 afterEach(() => { cleanup(); motionPref.reduce = false; vi.useRealTimers(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
 
@@ -239,7 +239,7 @@ it.each([1168, 1440, 390])("makes the chat pill inert while the action bar owns 
   const { AgentCapabilityProvider } = await import("@/agent-ui/capabilities");
   const { unmount } = await open();
   render(wrap(<AgentCapabilityProvider initial={{ agent: true, generation: false, authorityKey: null }}><GlobalAgentDock /></AgentCapabilityProvider>));
-  const pill = await screen.findByLabelText("Open agent chat");
+  const pill = await screen.findByRole("searchbox");
   expect(pill.closest("[inert]")).toBeNull();
   const status = screen.getByRole("status", { name: "" });
   expect(selection.get().active).toBe(false);

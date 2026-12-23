@@ -14,6 +14,7 @@ const navState = vi.hoisted(() => ({
 
 vi.mock("next/navigation", () => ({
   usePathname: () => navState.pathname,
+  useSearchParams: () => new URLSearchParams(),
   useRouter: () => ({ push: navState.push, back: navState.back, refresh: navState.refresh }),
 }));
 
@@ -142,8 +143,7 @@ describe("1. Shared Autonomy toggle on Library & Canvas docks", () => {
         </AgentCapabilityProvider>
       </QueryClientProvider>,
     );
-    fireEvent.click(await screen.findByTestId("agent-dock-toggle"));
-    fireEvent.click(screen.getByTestId("agent-expand"));
+    fireEvent.keyDown(document, { key: "a" });
     fireEvent.click(await screen.findByTestId("agent-more"));
     expect((await screen.findByTestId("agent-autonomy")).getAttribute("aria-pressed")).toBe("false");
   });
@@ -233,7 +233,7 @@ describe("2. Auto-refresh on workspace mutations & keeping GlobalAgentDock mount
       </QueryClientProvider>,
     );
 
-    expect(await screen.findByTestId("agent-dock-toggle")).toBeTruthy();
+    expect(await screen.findByRole("searchbox")).toBeTruthy();
 
     // Start an in-flight library agent run
     const chatDone = sendChat({ type: "library" }, "Open canvas main", { surface: "library", selectedNodeIds: [], itemIds: [] });
@@ -710,7 +710,7 @@ it("appends Ask text to the existing draft, carries it across a canvas visit and
     </AgentCapabilityProvider>
   </QueryClientProvider>;
   const view = render(tree());
-  fireEvent.click(await screen.findByTestId("agent-dock-toggle"));
+  fireEvent.keyDown(document, { key: "a" });
   fireEvent.change(await screen.findByTestId("agent-composer"), { target: { value: "Previous draft" } });
   act(() => { expect(askWith({ text: "Iris", files: [] })).toBe(true); });
   expect(screen.getByTestId<HTMLTextAreaElement>("agent-composer").value).toBe("Previous draft\nIris");

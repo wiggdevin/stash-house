@@ -11,7 +11,7 @@ import { announcement, Part } from "@/agent-ui/ChatPanel";
 import { EstimateConfirm } from "@/agent-ui/EstimateConfirm";
 import { GenerationPlaceholder } from "@/agent-ui/GenerationPlaceholder";
 import { ItemAgentActions, itemIsRemixable } from "@/agent-ui/ItemAgentActions";
-import { LibraryAgentDock } from "@/agent-ui/LibraryAgentDock";
+import { GlobalAgentDock } from "@/agent-ui/GlobalAgentDock";
 import { RemixPopover } from "@/agent-ui/RemixPopover";
 import { SelectionAgentActions } from "@/agent-ui/SelectionAgentActions";
 import { AgentCapabilityProvider } from "@/agent-ui/capabilities";
@@ -52,7 +52,7 @@ afterEach(() => {
 function setupLibrary(items: StashItem[], ui: ReactNode) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   for (const it of items) client.setQueryData(["item", it.id], it);
-  return render(<QueryClientProvider client={client}>{ui}<LibraryAgentDock /></QueryClientProvider>);
+  return render(<QueryClientProvider client={client}>{ui}<GlobalAgentDock /></QueryClientProvider>);
 }
 const chatRoutes = () => ({ "GET /api/agent/conversations": () => json({ conversations: [] }), "POST /api/agent/chat": () => ndjson(fixture("chat-run.ndjson")) });
 
@@ -79,7 +79,7 @@ describe("library dock, item/selection actions, accessibility, and capabilities"
     mockFetch({ "GET /api/agent/conversations": () => json({ conversations: [] }) });
     const view = setupLibrary([IMAGE], <ItemAgentActions item={IMAGE} />);
     expect(!!screen.getByTestId("agent-pill").closest("[inert]")).toBe(true);
-    view.rerender(<QueryClientProvider client={new QueryClient()}><LibraryAgentDock /></QueryClientProvider>);
+    view.rerender(<QueryClientProvider client={new QueryClient()}><GlobalAgentDock /></QueryClientProvider>);
     expect(!!screen.getByTestId("agent-pill").closest("[inert]")).toBe(false);
     cleanup();
 
@@ -186,7 +186,7 @@ describe("library dock, item/selection actions, accessibility, and capabilities"
       mockFetch({});
       const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
       qc.setQueryData(["item", IMAGE.id], IMAGE);
-      render(<QueryClientProvider client={qc}><AgentCapabilityProvider capabilities={caps}><ItemAgentActions item={IMAGE} /><SelectionAgentActions itemIds={[IMAGE.id]} /><LibraryAgentDock /></AgentCapabilityProvider></QueryClientProvider>);
+      render(<QueryClientProvider client={qc}><AgentCapabilityProvider capabilities={caps}><ItemAgentActions item={IMAGE} /><SelectionAgentActions itemIds={[IMAGE.id]} /><GlobalAgentDock /></AgentCapabilityProvider></QueryClientProvider>);
       expect([!!screen.queryByTestId("item-ask"), !!screen.queryByTestId("selection-ask"), screen.queryAllByTestId("remix-button").length]).toEqual([caps.agent, caps.agent, caps.generation ? 2 : 0]);
       cleanup();
     }
@@ -362,3 +362,5 @@ describe("AgentConnections token persistence and serialized polling", () => {
     expect(open).toBe(0);
   });
 });
+
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }), usePathname: () => "/", useSearchParams: () => new URLSearchParams() }));
