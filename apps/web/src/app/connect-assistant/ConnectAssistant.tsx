@@ -2,6 +2,7 @@
 import { Check } from "lucide-react";
 import { appPath } from "@stash/schema";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Badge, Button, Field, SectionHeader, Surface } from "@/ui";
 
 type Pending = { pairId: string; userCode: string; clientName: string; expiresAt: string };
 type Token = { id: string; name: string; scopes: string[]; createdAt: string; lastUsedAt: string | null; expiresAt: string; revokedAt: string | null };
@@ -11,13 +12,12 @@ async function post(path: string, body: unknown): Promise<void> {
   if (!res.ok) throw new Error(((await res.json().catch(() => ({}))) as { error?: string }).error ?? "Request failed");
 }
 
-const button = "min-h-11 rounded-full bg-white px-4 py-2 text-sm font-medium text-black disabled:opacity-50";
-const quiet = "min-h-11 rounded-full border border-border px-4 py-2 text-sm hover:bg-gray-800 disabled:opacity-50";
+// SectionHeader's look, for the two headings that take focus after an action.
+const heading = "text-sm2 font-medium text-muted-foreground";
 const hint = "text-sm text-muted-foreground";
-const panel = "space-y-3 rounded-xl border border-border p-4 sm:p-5";
 type SetupProps = { bin: string; stable: boolean; port: string };
 
-function Setup({ bin, stable, port }: SetupProps) {
+function Setup({ bin, stable, port, waiting }: SetupProps & { waiting: boolean }) {
   const [name, setName] = useState("My assistant");
   const [copy, setCopy] = useState<"idle" | "copied" | "failed">("idle");
   const path = /^[a-zA-Z0-9_./-]+$/.test(bin) ? bin : `'${bin.replaceAll("'", "'\\''")}'`;
@@ -33,32 +33,28 @@ function Setup({ bin, stable, port }: SetupProps) {
   }
   return (
     <section aria-labelledby="new-h" className="space-y-3">
-      <h2 id="new-h" className="font-semibold">Connect a new assistant</h2>
-      <ol className="list-decimal space-y-3 pl-5 text-sm marker:text-gray-400">
+      <SectionHeader><span id="new-h">Connect a new assistant</span></SectionHeader>
+      <ol className="list-decimal space-y-4 pl-5 text-sm marker:text-muted-foreground">
         <li>
-          <label className="flex flex-wrap items-center gap-2">
-            Assistant name
-            <input className="w-48 rounded-xl border border-border bg-gray-950 px-3 py-2 text-base"
-              value={name} maxLength={60} placeholder="My assistant"
-              onChange={(e) => {
-                setName(e.target.value.replace(/[^a-zA-Z0-9 _.\-]/g, ""));
-                setCopy("idle");
-              }} />
-          </label>
+          <Field label="Assistant name" value={name} maxLength={60} placeholder="My assistant"
+            onChange={(e) => {
+              setName(e.target.value.replace(/[^a-zA-Z0-9 _.\-]/g, ""));
+              setCopy("idle");
+            }} />
         </li>
         <li>
-          Run this command in a terminal on the computer running Stash House.
-          <div className="my-2 flex flex-wrap items-start gap-3 rounded-xl bg-gray-950 p-3">
-            <code className="min-w-0 grow basis-96 select-all whitespace-pre-wrap text-[13px] leading-5 text-gray-300 [overflow-wrap:anywhere]">{command}</code>
-            <button className={button} aria-live="polite" onClick={copyCommand}>{copy === "copied" ? "Copied" : "Copy"}</button>
-          </div>
-          {copy === "failed" && <p role="alert">Select the command and copy it manually.</p>}
-          <p className={hint}>Running setup again replaces the previous connection on this computer. To let an assistant that is
-            already connected see previews or create boards, run setup again and tick those boxes when you approve.</p>
+          Run this in a terminal on the computer running Stash House.
+          <Surface variant="raised" className="my-2 flex flex-wrap items-center gap-stack p-3">
+            <code className="min-w-0 grow basis-96 select-all whitespace-pre-wrap text-xs leading-5 [overflow-wrap:anywhere]">{command}</code>
+            <Button variant={waiting ? "secondary" : "primary"} aria-live="polite" onClick={copyCommand}>{copy === "copied" ? "Copied" : "Copy"}</Button>
+          </Surface>
+          {copy === "failed" && <p role="alert" className="text-destructive">Select the command and copy it manually.</p>}
+          <p className={hint}>Running it again replaces the previous connection on this computer. To let a connected assistant
+            see previews or create boards, run it again and tick those boxes when you approve.</p>
         </li>
         <li>
-          Match the code below with your terminal, then approve.
-          <p className={hint}>After approval, the terminal prints setup lines for Claude Code, Codex and other MCP clients.</p>
+          Approve the request above when the codes match.
+          <p className={hint}>The terminal then prints setup lines for Claude Code, Codex and other MCP clients.</p>
         </li>
       </ol>
     </section>
@@ -67,7 +63,7 @@ function Setup({ bin, stable, port }: SetupProps) {
 
 function GrantBox({ id, checked, disabled, change }: { id: string; checked: boolean; disabled: boolean; change: (next: boolean) => void }) {
   return <span className="relative grid size-5 shrink-0 place-items-center">
-    <input type="checkbox" className="size-5 appearance-none rounded border border-gray-400 bg-transparent checked:border-white checked:bg-white focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 forced-colors:appearance-auto"
+    <input type="checkbox" className="size-5 appearance-none border border-gray-400 bg-transparent checked:border-white checked:bg-white focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 forced-colors:appearance-auto"
       data-testid={id} checked={checked} disabled={disabled} onChange={e => change(e.target.checked)} />
     {checked && <Check aria-hidden className="pointer-events-none absolute size-4 text-black forced-colors:hidden" strokeWidth={3} />}
   </span>;
@@ -81,9 +77,10 @@ function RequestCard({ request, savesEnabled, busy, decide }: {
   const [previews, setPreviews] = useState(false);
   const [boards, setBoards] = useState(false);
   return (
-    <article className={panel} data-testid="pair-request" aria-label={request.clientName}>
+    <Surface role="article" variant="raised" className="space-y-3" data-testid="pair-request" aria-label={request.clientName}>
       <p className="font-medium [overflow-wrap:anywhere]">{request.clientName}</p>
       <p className="font-mono text-3xl tracking-widest" data-testid="user-code">{request.userCode}</p>
+      <p className={hint}>Check that your terminal shows the same code.</p>
       <label className="flex min-h-11 items-center gap-2 text-sm">
         <GrantBox id="allow-previews" disabled={busy} checked={previews} change={setPreviews} />
         Allow this assistant to see image previews
@@ -101,16 +98,15 @@ function RequestCard({ request, savesEnabled, busy, decide }: {
       {!savesEnabled && <p className={hint}>Saving by web address is switched off on this server.</p>}
       {savesEnabled && checked && <p className={hint}>Saved images are marked “rights not reviewed”.</p>}
       <div className="flex gap-2">
-        <button className={button} disabled={busy} onClick={() => decide(true, { saves: savesEnabled && checked, previews, boards })}>Approve</button>
-        <button className={quiet} disabled={busy} onClick={() => decide(false, { saves: false, previews: false, boards: false })}>Deny</button>
+        <Button disabled={busy} onClick={() => decide(true, { saves: savesEnabled && checked, previews, boards })}>Approve</Button>
+        <Button variant="quiet" disabled={busy} onClick={() => decide(false, { saves: false, previews: false, boards: false })}>Deny</Button>
       </div>
-    </article>
+    </Surface>
   );
 }
 
 const date = (iso: string) => new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
 const EXTRA_GRANTS: ReadonlySet<string> = new Set(["saves:create", "previews:read", "boards:create"]);
-const badge = "rounded-full bg-gray-800 px-2.5 py-1 text-xs text-gray-200";
 
 function Connection({ token, busy, revoke }: { token: Token; busy: boolean; revoke: () => void }) {
   const [confirm, setConfirm] = useState(false);
@@ -120,26 +116,25 @@ function Connection({ token, busy, revoke }: { token: Token; busy: boolean; revo
   const created = new Date(token.createdAt).toLocaleString();
   return (
     <article data-testid="connected-assistant" aria-label={token.name}
-      className={`flex flex-wrap items-center gap-3 rounded-xl border border-border p-4 ${token.revokedAt ? "opacity-80" : ""}`}>
-      <div className="min-w-0 grow basis-96 space-y-2">
+      className="flex flex-wrap items-center gap-stack rounded-row bg-surface px-4 py-3">
+      <div className="min-w-0 grow basis-52 space-y-1">
         <div className="flex flex-wrap items-center gap-2">
-          <h3 className="font-medium [overflow-wrap:anywhere]">{token.name}</h3>
+          <h3 className="text-sm font-medium [overflow-wrap:anywhere]">{token.name}</h3>
           {token.scopes.some((s) => EXTRA_GRANTS.has(s))
-            ? <><span className={badge}>Reads</span>{token.scopes.includes("previews:read") && <span className={badge}>Previews</span>}
-              {token.scopes.includes("boards:create") && <span className={badge}>Boards</span>}
-              {token.scopes.includes("saves:create") && <span className={badge}>Saves</span>}</>
-            : <span className={badge}>Reads only</span>}
+            ? <><Badge>Reads</Badge>{token.scopes.includes("previews:read") && <Badge>Previews</Badge>}
+              {token.scopes.includes("boards:create") && <Badge>Boards</Badge>}
+              {token.scopes.includes("saves:create") && <Badge>Saves</Badge>}</>
+            : <Badge>Reads only</Badge>}
         </div>
-        <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
-          <span>Connected {created}</span>
-          <span>Last used {token.lastUsedAt ? new Date(token.lastUsedAt).toLocaleString() : "never"}</span>
+        <p className="text-xs text-muted-foreground">
+          Connected {created} · Last used {token.lastUsedAt ? new Date(token.lastUsedAt).toLocaleString() : "never"} ·{" "}
           {token.revokedAt ? <span>Revoked {date(token.revokedAt)}</span> : (
-            <span className={days < 14 ? "font-medium text-amber-200" : ""}>
+            <span className={days < 14 ? "font-medium text-foreground" : ""}>
               {days > 0 ? "Expires" : "Expired"} {date(token.expiresAt)}
               {days > 0 && ` (in ${days} ${days === 1 ? "day" : "days"})`}
             </span>
           )}
-        </div>
+        </p>
       </div>
       {!token.revokedAt && (
         <div className="space-y-2 text-sm" onKeyDown={(event) => {
@@ -150,13 +145,13 @@ function Connection({ token, busy, revoke }: { token: Token; busy: boolean; revo
         }}>
           {confirm && <p id={`confirm-${token.id}`}>Revoke this connection?</p>}
           <div className="flex gap-2">
-            <button ref={trigger} className={quiet} disabled={busy} onClick={() => setConfirm(!confirm)}
+            <Button ref={trigger} variant="quiet" disabled={busy} onClick={() => setConfirm(!confirm)}
               aria-describedby={confirm ? `confirm-${token.id}` : undefined}
               aria-label={confirm ? "Cancel" : `Revoke ${token.name}, connected ${created}`}>
               {confirm ? "Cancel" : "Revoke"}
-            </button>
-            {confirm && <button className={button} disabled={busy} onClick={revoke}
-              aria-label={`Yes, revoke ${token.name}, connected ${created}`}>Yes, revoke</button>}
+            </Button>
+            {confirm && <Button variant="danger" disabled={busy} onClick={revoke}
+              aria-label={`Yes, revoke ${token.name}, connected ${created}`}>Yes, revoke</Button>}
           </div>
         </div>
       )}
@@ -231,11 +226,10 @@ export function ConnectAssistant({ pair, savesEnabled, ...setup }: SetupProps & 
       revoke={() => void act(appPath(`/api/assistant/tokens/${encodeURIComponent(t.id)}/revoke`), {}, "revoke")} />
   );
   return (
-    <div className="mt-7 space-y-7">
-      <Setup {...setup} />
-      {unavailable && <p role="alert" className="text-sm text-red-400">Assistant connections are unavailable. Retrying…</p>}
+    <div className="mt-8 space-y-8">
+      {unavailable && <p role="alert" className="text-sm text-destructive">Assistant connections are unavailable. Retrying…</p>}
       <section className="space-y-3" aria-labelledby="pending-h">
-        <h2 ref={pendingHeading} tabIndex={-1} id="pending-h" className="font-semibold">Waiting for approval</h2>
+        <h2 ref={pendingHeading} tabIndex={-1} id="pending-h" className={heading}>Waiting for approval</h2>
         <p role="status" className={hint}>
           {busy ? "Updating connection…" : approved ? "Approved. Return to your terminal." :
             notice === "revoked" ? "Connection revoked." : !data && !unavailable ? "Loading connections…" : ""}
@@ -249,14 +243,16 @@ export function ConnectAssistant({ pair, savesEnabled, ...setup }: SetupProps & 
               { pairId: p.pairId, approve, allowSaves: g.saves, allowPreviews: g.previews, allowBoards: g.boards }, approve ? { approvedId: p.pairId } : "deny")} />
         ))}
       </section>
-      {error && <p role="alert" className="text-sm text-red-400">{error}</p>}
+      {/* Approve sits above setup and Revoke below it, so the error stays in view for both. */}
+      {error && <p role="alert" className="sticky top-3 z-10 rounded-row bg-raised px-4 py-3 text-sm text-destructive">{error}</p>}
+      <Setup {...setup} waiting={pending.length > 0} />
       {data && <section className="space-y-3" aria-labelledby="tokens-h">
-        <h2 ref={tokensHeading} tabIndex={-1} id="tokens-h" className="font-semibold">Connected assistants</h2>
+        <h2 ref={tokensHeading} tabIndex={-1} id="tokens-h" className={heading}>Connected assistants</h2>
         {!active.length && <p className={hint}>No connected assistants.</p>}
         {active.map(row)}
         {!!revoked.length && (
           <details className="space-y-3">
-            <summary className="cursor-pointer py-3 text-sm text-gray-300 focus-visible:outline-2">Revoked ({revoked.length})</summary>
+            <summary className="cursor-pointer py-3 text-sm text-muted-foreground focus-visible:outline-2">Revoked ({revoked.length})</summary>
             {revoked.map(row)}
           </details>
         )}

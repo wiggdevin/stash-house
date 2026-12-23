@@ -1,26 +1,4 @@
 {
-  "agent-ui/AgentConnections.tsx": {
-    "radius": 12,
-    "button": 14,
-    "color": 1
-  },
-  "agent-ui/review/FrameReview.tsx": {
-    "button": 6,
-    "color": 3,
-    "text": 1
-  },
-  "agent-ui/review/Reviews.tsx": {
-    "radius": 5,
-    "text": 2,
-    "button": 6,
-    "color": 3
-  },
-  "agent-ui/setup/SetupAction.tsx": {
-    "color": 5,
-    "button": 8,
-    "text": 3,
-    "radius": 1
-  },
   "app/(library)/(browse)/new/_components/NewItemForm.tsx": {
     "button": 2,
     "radius": 2
@@ -35,23 +13,6 @@
   "app/(library)/(browse)/new/_components/kind-forms.tsx": {
     "button": 4,
     "radius": 2
-  },
-  "app/agent-log/page.tsx": {
-    "radius": 3
-  },
-  "app/connect-assistant/Activity.tsx": {
-    "button": 2
-  },
-  "app/connect-assistant/ConnectAssistant.tsx": {
-    "radius": 8,
-    "text": 1,
-    "button": 5,
-    "color": 3
-  },
-  "app/connect-extension/ConnectExtension.tsx": {
-    "radius": 4,
-    "button": 3,
-    "color": 1
   },
   "canvas/CanvasDots.tsx": {
     "color": 1

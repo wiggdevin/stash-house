@@ -6,6 +6,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { moreTool } from "./more-tool";
 import { summarize } from "@/agent-server/runner";
 import type { CanvasAgentLayerProps } from "@/agent-ui/CanvasAgentLayer";
 import { TOOL_LABELS } from "@/agent-ui/thread";
@@ -286,7 +287,7 @@ describe("dock seams, inspector slot, floating thread, touch targets, and labels
 
     const cover = new DOMRect(492, 200, 520, 608);
     panelEl.getBoundingClientRect = () => cover;
-    fireEvent.click(screen.getByTestId("canvas-tool-fit"));
+    fireEvent.click(moreTool("canvas-tool-fit"));
     const { x, y, zoom } = canvas.viewport();
     expect(x >= cover.left && x <= cover.right && y >= cover.top && y <= cover.bottom).toBe(false);
     dragNode(`canvas-node-${id}`, [x, y], [x + 30, y], { pointerId: 1 });
