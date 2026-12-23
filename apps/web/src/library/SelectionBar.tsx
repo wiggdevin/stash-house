@@ -23,7 +23,7 @@ export function SelectionBar({ label, count, notice, children }: {
         <Surface data-testid="selection-bar" role="group" aria-label={label}
           className="flex items-center rounded-control p-1 text-sm shadow-2xl sm:gap-1 sm:p-1.5 [&_.ui-control:focus-visible]:-outline-offset-4">
           {notice && <Surface role="alert" className="absolute bottom-full left-1/2 mb-2 w-max max-w-[calc(100vw-1rem)] -translate-x-1/2 px-4 py-2 text-sm">{notice}</Surface>}
-          {count !== undefined && <span aria-live="polite" className="px-1 font-medium tabular-nums sm:px-3">
+          {count !== undefined && <span aria-live="polite" className="pr-1 pl-2 font-medium tabular-nums sm:px-3">
             {count}<span className="max-sm:sr-only"> selected</span>
           </span>}
           {children}
