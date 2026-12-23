@@ -77,7 +77,7 @@ export function FontFamilyDetail({ item }: DetailProps<"font-family">) {
         </Section>
       )}
       <MetaList testId="font-meta" rows={[["Classification", p.classification], ["Designer", p.designer], ["Licence", p.licence], ["Styles", p.styles.join(", ")], ["Variable", p.variable ? "Yes" : "No"], ["Files", p.files.length ? p.files.map((f) => f.label).join(", ") : null]]} />
-      {p.pairsWith.length > 0 && <Section title="Pairs with" testId="font-pairs"><div className="flex flex-wrap gap-2">{p.pairsWith.map((pair, i) => <Badge key={`${pair.family}-${i}`} data-testid={`font-pair-${i}`}>{pair.family}{pair.role && <span className="ml-1.5 text-muted-foreground">{pair.role}</span>}</Badge>)}</div></Section>}
+      {p.pairsWith.length > 0 && <Section title="Pairs with" testId="font-pairs"><div className="flex flex-wrap gap-2">{p.pairsWith.map((pair, i) => <Badge key={`${pair.family}-${i}`} data-testid={`font-pair-${i}`} className="max-w-full truncate">{pair.family}{pair.role && <span className="ml-1.5 text-muted-foreground">{pair.role}</span>}</Badge>)}</div></Section>}
       {p.specimens.length > 0 && <Section title="Specimens" testId="font-specimens"><div className="grid gap-stack md:grid-cols-2">{p.specimens.map((s, i) => <MediaImage key={i} media={s} alt={`${p.family} specimen ${i + 1}`} className="w-full" />)}</div></Section>}
     </DetailShell>
   );

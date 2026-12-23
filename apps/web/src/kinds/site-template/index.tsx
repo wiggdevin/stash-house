@@ -30,7 +30,7 @@ export function SiteTemplateDetail({ item, part, onPartChange }: DetailProps<"si
     <DetailShell kind="site-template" title={item.title} summary={item.summary} label={`Site template · ${VARIANT[p.variant]}`}>
       <div className="flex flex-wrap items-center gap-stack empty:hidden">
         <LinkButton href={safeHref(p.demoUrl)} testId="site-demo" label={`Open ${item.title} demo`}>Open demo</LinkButton>
-        {p.tech.length > 0 && <ul data-testid="site-tech" className="flex flex-wrap gap-2">{p.tech.map((t) => <li key={t} className="flex"><Badge>{t}</Badge></li>)}</ul>}
+        {p.tech.length > 0 && <ul data-testid="site-tech" className="flex flex-wrap gap-2">{p.tech.map((t) => <li key={t} className="flex max-w-full"><Badge className="max-w-full truncate">{t}</Badge></li>)}</ul>}
       </div>
       {motionSrc && <Section title="Hero motion" testId="site-motion"><Player src={motionSrc} poster={displayUrl(item.cover?.media ?? null)} title={`${item.title} hero`} defaultLoop defaultMuted testIdPrefix="site-motion-player" /></Section>}
       <Section title={`Pages (${pages.length})`} testId="site-pages">
@@ -77,7 +77,7 @@ export function SiteTemplateSheet({ item, node, screenWidth, onViewChange }: She
       </div>
       {detail === "full" && p.pages.length > 1 && (
         <div role="tablist" aria-label="Pages" className="flex flex-wrap gap-2">
-          {p.pages.map((pg, i) => <Button key={`${pg.name}-${i}`} size="sm" variant={i === pageIdx ? "primary" : "secondary"} role="tab" data-testid={`site-sheet-page-${i}`} aria-label={`Show page ${pg.name}`} aria-selected={i === pageIdx} onClick={() => onViewChange({ viewPage: i, viewScroll: 0 })} >{pg.name}</Button>)}
+          {p.pages.map((pg, i) => <Button key={`${pg.name}-${i}`} size="sm" variant={i === pageIdx ? "primary" : "secondary"} role="tab" data-testid={`site-sheet-page-${i}`} aria-label={`Show page ${pg.name}`} aria-selected={i === pageIdx} onClick={() => onViewChange({ viewPage: i, viewScroll: 0 })}  className="max-w-full"><span className="truncate">{pg.name}</span></Button>)}
         </div>
       )}
       {detail === "full" && <ExternalLink href={p.demoUrl} testId="site-sheet-demo" label={`Open ${item.title} demo`} className="text-sm">Open demo</ExternalLink>}
