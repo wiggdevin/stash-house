@@ -10,7 +10,7 @@ const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }));
 const canvas = vi.hoisted(() => ({ startCanvasWithPicks: vi.fn(), addPicksToCanvas: vi.fn(), StartCanvasError: class extends Error {} }));
 vi.mock("next/navigation", () => ({ useRouter: () => router, usePathname: () => "/inspiration" }));
 vi.mock("@/canvas", () => canvas);
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
 
 const id = "ic_0123456789abcdef", brief = "Wine management", root = `/api/inspiration/${id}`;
 function fixture(count = 6): InspirationCollection {
@@ -402,4 +402,208 @@ it("keeps a failed card retryable while another card succeeds", async () => {
   click("Retry failed");
   await screen.findByText("1 saved");
   expect(saves).toEqual([0, 1, 0]);
+});
+
+const closest = "Closest to your saves";
+const learnedFrom = { items: 7, boards: 2 };
+const ranked = (indices: number[], partial = false) => ({
+  ready: true, partial, learnedFrom,
+  order: indices.map((index) => ({ index, near: { itemId: `item-${index}`, boardId: null, title: `Poster ${index}` } })),
+  unread: [0, 1, 2, 3, 4, 5].filter((index) => !indices.includes(index)),
+});
+const cards = () => within(screen.getByRole("list", { name: "Finds" })).getAllByRole("listitem");
+const numbers = () => cards().map((card) => Number(card.dataset.index));
+const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+
+it("only requests taste when pressed, keeps the grid while loading and restores collected order", async () => {
+  await open();
+  const control = within(screen.getByRole("group", { name: "Filter by source" })).getByRole("button", { name: closest });
+  expect(control.getAttribute("aria-pressed")).toBe("false");
+  expect(fetch).toHaveBeenCalledTimes(1);
+  const original = cards();
+  let resolve!: (response: Response) => void;
+  vi.mocked(fetch).mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
+  click(closest);
+  expect(control.getAttribute("aria-busy")).toBe("true");
+  expect(fetch).toHaveBeenLastCalledWith(`${root}/taste`, expect.objectContaining({ signal: expect.anything() }));
+  expect(numbers()).toEqual([0, 1, 2, 3, 4, 5]);
+  resolve(Response.json(ranked([4, 1, 2])));
+  await waitFor(() => expect(numbers()).toEqual([4, 1, 2, 0, 3, 5]));
+  expect(cards()[0]).toBe(original[4]);
+  expect(cards()[0]?.querySelector("a")?.title).toBe("Close to Poster 4");
+  expect(cards()[3]?.querySelector("a")?.title).toBe("Find 0");
+  expect(control.getAttribute("aria-pressed")).toBe("true");
+  click(closest);
+  expect(numbers()).toEqual([0, 1, 2, 3, 4, 5]);
+  expect(cards()[4]?.querySelector("a")?.title).toBe("Find 4");
+});
+
+it("keeps thumbnails, saved links, single saves and filtered shift ranges tied to the original finds", async () => {
+  const data = fixture();
+  const saved = data.results[3];
+  if (!saved) throw new Error("Missing find");
+  saved.savedItemId = "kept";
+  const { saves } = await open(data);
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json(ranked([5, 4, 3, 0])));
+  click(closest);
+  await waitFor(() => expect(numbers()).toEqual([5, 4, 3, 0, 1, 2]));
+  const [top, , kept] = cards();
+  if (!top || !kept) throw new Error("Missing ranked cards");
+  const first = within(top);
+  expect(first.getByRole("link").getAttribute("href")).toBe("https://example.org/5");
+  expect(top.querySelector("img")?.getAttribute("src")).toBe(`${root}/5/thumb`);
+  expect(within(kept).getByRole("link", { name: /Saved/ }).getAttribute("href")).toBe("/i/kept");
+  fireEvent.click(first.getByRole("button"));
+  expect((await first.findByRole("link", { name: /Saved/ })).getAttribute("href")).toBe("/i/item-5");
+  click("Sites 3");
+  expect(numbers()).toEqual([4, 0, 2]);
+  click("Select"); click("Select Find 4");
+  fireEvent.click(screen.getByRole("button", { name: "Select Find 0" }), { shiftKey: true });
+  click(closest);
+  expect(numbers()).toEqual([0, 2, 4]);
+  expect(screen.getByRole("button", { name: "Select Find 4" }).getAttribute("aria-pressed")).toBe("true");
+  click("Save to library");
+  await screen.findByText("2 saved");
+  expect(saves).toEqual([5, 0, 4]);
+});
+
+it("appends new finds without dropping the displayed order", async () => {
+  const data = fixture();
+  await open(data);
+  vi.useFakeTimers();
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json(ranked([5, 3])));
+  click(closest);
+  await tick(10);
+  expect(numbers()).toEqual([5, 3, 0, 1, 2, 4]);
+  data.results = fixture(8).results;
+  await tick(30_000);
+  expect(numbers()).toEqual([5, 3, 0, 1, 2, 4, 6, 7]);
+  click("Posters 4");
+  expect(numbers()).toEqual([5, 3, 1, 7]);
+});
+
+it("backs off after partial results and stops after three more requests", async () => {
+  await open();
+  vi.useFakeTimers();
+  const original = vi.mocked(fetch).getMockImplementation();
+  if (!original) throw new Error("Missing collection fixture");
+  const taste = vi.fn(() => Response.json(ranked([3], true)));
+  vi.mocked(fetch).mockImplementation(async (path, init) => path === `${root}/taste` ? taste() : original(path, init));
+  click(closest);
+  await tick(10);
+  expect(numbers()).toEqual([3, 0, 1, 2, 4, 5]);
+  for (const [i, gap] of [2000, 5000, 10000].entries()) {
+    await tick(gap - 20);
+    expect(taste).toHaveBeenCalledTimes(i + 1);
+    await tick(20);
+    expect(taste).toHaveBeenCalledTimes(i + 2);
+  }
+  await tick(120_000);
+  expect(taste).toHaveBeenCalledTimes(4);
+});
+
+it.each(["selection", "dialog", "scroll"])("holds a fuller order during %s and applies it when safe", async (mode) => {
+  await open();
+  vi.useFakeTimers();
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json(ranked([3], true))).mockResolvedValueOnce(Response.json(ranked([1, 3])));
+  click(closest);
+  await tick(10);
+  if (mode === "selection") { click("Select"); click("Select Find 3"); }
+  if (mode === "dialog") click("Delete collection");
+  if (mode === "scroll") { vi.stubGlobal("scrollY", 500); fireEvent.scroll(window); }
+  await tick(2100);
+  expect(fetch).toHaveBeenCalledTimes(3);
+  expect(numbers()[0]).toBe(3);
+  if (mode === "scroll") { vi.stubGlobal("scrollY", 0); fireEvent.scroll(window); }
+  else click("Cancel");
+  expect(numbers()).toEqual([1, 3, 0, 2, 4, 5]);
+});
+
+it.each([
+  ["too_few_saves", "Save 3 more pictures to use this"],
+  ["too_few_read", "Your saves are still being read"],
+])("explains %s and keeps collected order", async (reason, message) => {
+  await open();
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({ ready: false, reason, learnedFrom, needed: 10 }));
+  click(closest);
+  await screen.findByText(message);
+  expect(numbers()).toEqual([0, 1, 2, 3, 4, 5]);
+  click(closest);
+  expect(screen.queryByText(message)).toBeNull();
+});
+
+it("returns to collected order on a failed refresh and lets the user retry", async () => {
+  await open();
+  vi.useFakeTimers();
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json(ranked([4], true)))
+    .mockResolvedValueOnce(Response.json({ error: "Unavailable" }, { status: 503 }))
+    .mockResolvedValueOnce(Response.json(ranked([2])));
+  click(closest);
+  await tick(10);
+  expect(numbers()[0]).toBe(4);
+  await tick(2100);
+  expect(screen.getByRole("alert").textContent).toContain("Showing collected order");
+  expect(numbers()).toEqual([0, 1, 2, 3, 4, 5]);
+  click("Retry");
+  await tick(10);
+  expect(numbers()[0]).toBe(2);
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("cancels a pending refresh when switched off and ignores its late answer", async () => {
+  await open();
+  vi.useFakeTimers();
+  let resolve!: (response: Response) => void;
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json(ranked([4], true)))
+    .mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
+  click(closest);
+  await tick(2100);
+  expect(numbers()[0]).toBe(4);
+  const signal = vi.mocked(fetch).mock.calls.at(-1)?.[1]?.signal;
+  click(closest);
+  expect(signal?.aborted).toBe(true);
+  resolve(Response.json(ranked([2], true)));
+  await tick(60_000);
+  expect(numbers()).toEqual([0, 1, 2, 3, 4, 5]);
+  expect(fetch).toHaveBeenCalledTimes(3);
+});
+
+it.each([[390, 366], [768, 724], [1440, 1372]] as const)("lays out a reordered grid at %ipx", async (width, container) => {
+  vi.stubGlobal("innerWidth", width);
+  const measure = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(container);
+  try {
+    const data = fixture();
+    for (const row of data.results) if (row.index === 5) row.tags = ["landing page"];
+    await open(data);
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json(ranked([5, 1])));
+    click(closest);
+    await waitFor(() => expect(numbers()[0]).toBe(5));
+    const [first] = cards();
+    if (width === 390) expect(first?.style.gridRow).toBe("span 74");
+    else {
+      expect(first?.style.left).toBe("0px");
+      expect(first?.style.top).toBe("0px");
+      for (const card of cards()) {
+        expect(parseFloat(card.style.left) + parseFloat(card.style.width)).toBeLessThanOrEqual(container + 0.01);
+      }
+    }
+  } finally { measure.mockRestore(); }
+});
+
+it("keeps a confirmed save when a slower collection refresh has the old links", async () => {
+  const { client } = await open();
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json(ranked([4])));
+  click(closest);
+  await waitFor(() => expect(numbers()[0]).toBe(4));
+  let resolve!: (response: Response) => void;
+  vi.mocked(fetch).mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
+  const refresh = client.refetchQueries({ queryKey: ["inspiration", id], exact: true });
+  click("Save Find 4 to library");
+  const saved = await screen.findByRole("link", { name: /Saved · Open Find 4/ });
+  await act(async () => {
+    resolve(Response.json(fixture()));
+    await refresh;
+  });
+  expect(client.getQueryData<InspirationCollection>(["inspiration", id])?.results[4]?.savedItemId).toBe("item-4");
+  expect(cards()[0]?.contains(saved)).toBe(true);
 });
