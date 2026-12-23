@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { SearchFilters } from "@/app/(library)/(browse)/search/SearchFilters";
@@ -54,6 +54,37 @@ it("morphs the same panel between filters, colour and view, and closes on the ac
   expect(screen.getByTestId("pill-all").getAttribute("aria-current")).toBe("page");
 });
 
+it("offers all modes on the compact trigger, toggles the active line and restores focus", () => {
+  state.reduced = true;
+  render(tray());
+  const trigger = screen.getByTestId("grid-modes");
+  expect(trigger.classList.contains("ui-lg")).toBe(true);
+  const menu = () => within(screen.getByRole("dialog", { name: "Grid modes" }));
+  fireEvent.click(trigger);
+  expect(menu().getAllByRole("button").map(b => b.textContent)).toEqual(["Filters", "Colour", "View"]);
+  fireEvent.click(menu().getByText("View"));
+  expect(document.activeElement).toBe(trigger);
+  expect(screen.getByTestId("grid-settings-menu")).toBeTruthy();
+  fireEvent.click(trigger);
+  fireEvent.click(menu().getByText("View"));
+  expect(screen.queryByTestId("grid-settings-menu")).toBeNull();
+  fireEvent.click(trigger);
+  fireEvent.keyDown(menu().getByText("Colour"), { key: "Escape" });
+  expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  expect(document.activeElement).toBe(trigger);
+});
+
+it("keeps one open height across all three modes", async () => {
+  state.reduced = true;
+  render(tray());
+  const panel = document.getElementById(button("Filters").getAttribute("aria-controls")!)!;
+  expect(panel.style.height).toBe("60px");
+  for (const mode of ["Colour", "View", "Filters"]) {
+    click(mode);
+    await waitFor(() => expect(panel.style.height).toBe("60px"));
+  }
+});
+
 it("remembers open and closed per viewer, with the same server snapshot and no hydration error", async () => {
   const tree = () => wrap(<Tray filters={filters} color={null} />);
   const html = renderToString(tree());
@@ -102,6 +133,7 @@ it("keeps a colour dot when closed and in other modes, and clears only colour pa
   click("Filters");
   expect(dot()).toBeTruthy();
   click("Colour");
+  expect(button("Remove colour Red").textContent).toBe("Clear");
   fireEvent.click(screen.getByTestId("grid-color-clear"));
   expect(state.push).toHaveBeenCalledWith("/search?q=ink&favorite=1#more", { scroll: false });
   history.replaceState(null, "", "/search?q=ink&favorite=1#more");
@@ -119,7 +151,7 @@ it("leaves board selection controls available without offering Filters", () => {
   click("Colour");
   expect(button("Select")).toBeTruthy();
   click("View");
-  expect(button("Multi-select")).toBeTruthy();
+  expect(screen.queryByTestId("grid-select")).toBeNull();
   expect(button("Select")).toBeTruthy();
 });
 

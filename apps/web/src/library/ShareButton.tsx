@@ -2,7 +2,7 @@
 import { appPath } from "@stash/schema";
 import { Check, Share } from "lucide-react";
 import { useEffect, useState } from "react";
-import { cn } from "@/lib/cn";
+import { Button } from "@/ui";
 
 async function copyText(text: string): Promise<boolean> {
   try { if (navigator.clipboard?.writeText) { await navigator.clipboard.writeText(text); return true; } } catch { /* fallback */ }
@@ -26,9 +26,9 @@ export function ShareButton({ path, className }: { path?: string; className?: st
   }, [state]);
   const onClick = async () => setState((await copyText(path ? new URL(appPath(path), window.location.origin).toString() : window.location.href)) ? "copied" : "failed");
   return (
-    <button type="button" data-testid="share-button" data-state={state} aria-label={state === "copied" ? "Link copied" : "Share: copy link"} onClick={() => void onClick()} className={cn("inline-flex h-8 items-center gap-1.5 rounded-full bg-gray-900 px-3 text-[13px] font-medium text-white transition-colors duration-over hover:bg-gray-800 sm:h-10 sm:gap-2 sm:px-4 sm:text-sm", className)}>
-      {state === "copied" ? <Check aria-hidden className="size-4" /> : <Share aria-hidden className="size-4" />}
+    <Button variant="secondary" size="sm" icon={state === "copied" ? Check : Share} data-testid="share-button" data-state={state}
+      aria-label={state === "copied" ? "Link copied" : "Share: copy link"} onClick={() => void onClick()} className={className}>
       <span aria-live="polite">{state === "copied" ? "Copied" : state === "failed" ? "Copy failed" : "Share"}</span>
-    </button>
+    </Button>
   );
 }

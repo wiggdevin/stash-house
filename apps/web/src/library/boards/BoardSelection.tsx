@@ -1,6 +1,5 @@
 "use client";
 import { BATCH_SAVES_MAX, type ItemSummary, type Save } from "@stash/schema";
-import { SquareMousePointer } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useMemo, useState, type ReactNode } from "react";
 import { SelectionAgentActions } from "@/agent-ui/SelectionAgentActions";
@@ -8,7 +7,7 @@ import { SetupAction } from "@/agent-ui/setup/SetupAction";
 import { cn } from "@/lib/cn";
 import { useInvalidateLibrary } from "../queries";
 import { SaveButton } from "../SaveToBoard";
-import { clearSelection, toggleSelectMode, useSelection } from "../stores";
+import { clearSelection, useSelection } from "../stores";
 import { BatchDialog, SaveDialogFrame, useDeletePreview, type Batch } from "./BatchDialog";
 import { BoardSelectionContext, selectSaves, useBoardSaves, type SourceBoard } from "./board-saves";
 
@@ -40,15 +39,14 @@ export function BoardSelection({ board, items, partial, children }: { board: Sou
     if (entries.length > 1) setPicker(item);
     else selectSaves(sel.ids.includes(item.id) ? selected.filter((s) => s.itemId !== item.id) : [...selected, entries[0]!]);
   };
-  const controls = (
-    <>
-      {sel.active && ready && <button type="button" disabled={!loaded.length} className={cn(button, "text-sm text-white")} onClick={() => selectSaves(all ? [] : loaded)}>{all ? "Clear all" : `Select ${scope} ${loaded.length}`}</button>}
-      <button type="button" aria-pressed={sel.active} aria-keyshortcuts="M" onClick={toggleSelectMode} className={cn(button, "bg-gray-900 text-sm text-white aria-pressed:bg-white aria-pressed:text-black")}><SquareMousePointer aria-hidden className="size-4" />{sel.active ? "Done" : "Select"}</button>
-    </>
-  );
+  const selectAll = sel.active && ready ? {
+    label: all ? "Clear all" : `Select ${scope} ${loaded.length}`,
+    disabled: !loaded.length,
+    onClick: () => selectSaves(all ? [] : loaded),
+  } : null;
 
   return (
-    <BoardSelectionContext.Provider value={{ source: { ...board, remove: (save) => openBatch("remove", [save]) }, controls, byItem, selectedIds, choose }}>
+    <BoardSelectionContext.Provider value={{ source: { ...board, remove: (save) => openBatch("remove", [save]) }, selectAll, byItem, selectedIds, choose }}>
       {children}
       {sel.active && (
         <div className="pb-56 sm:pb-36 lg:pb-20">

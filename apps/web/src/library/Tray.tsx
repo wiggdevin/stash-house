@@ -1,13 +1,14 @@
 "use client";
-import { ListFilter, Columns3, Minus, Palette, Plus, SquareMousePointer, X } from "lucide-react";
+import { ListFilter, Columns3, Minus, Palette, Plus, SlidersHorizontal, SquareMousePointer, X } from "lucide-react";
 import { AnimatePresence, motion, useIsPresent, useReducedMotion } from "motion/react";
 import { useRouter } from "next/navigation";
-import { useContext, useId, useRef, type ReactNode } from "react";
+import { useCallback, useContext, useId, useRef, useState, type ReactNode } from "react";
 import { useAgentCapabilities } from "@/agent-ui/capabilities";
-import { Button, FilterChip, FilterRow, IconButton, Swatch, Tooltip, transitionFor } from "@/ui";
+import { Button, FilterChip, FilterRow, IconButton, Row, Swatch, Tooltip, transitionFor } from "@/ui";
 import { BoardSelectionContext, selectSaves } from "./boards/board-saves";
 import { COLOR_BUCKETS, type ColorBucket } from "./color-filter";
 import { ExactColour } from "./ExactColour";
+import { Popover } from "./Popover";
 import { useHotkey } from "./hotkeys";
 import { clearSelection, nudgeColumns, selection, toggleSelectMode, useSelection, useTrayMode, type TrayMode } from "./stores";
 
@@ -17,12 +18,12 @@ const modes = [
   { label: "View", icon: Columns3, id: "grid-settings" },
 ] as const;
 
-function View() {
+function View({ board }: { board: boolean }) {
   const sel = useSelection();
   return <FilterRow label="View">
-    <FilterChip data-testid="grid-select" selected={sel.active} icon={SquareMousePointer} aria-keyshortcuts="M" onClick={toggleSelectMode}>
+    {!board && <FilterChip data-testid="grid-select" selected={sel.active} icon={SquareMousePointer} aria-keyshortcuts="M" onClick={toggleSelectMode}>
       <span>Multi-select</span>
-    </FilterChip>
+    </FilterChip>}
     <span className="ml-2 text-xs text-muted-foreground">Columns</span>
     <IconButton data-testid="grid-fewer" label="Fewer columns" shortcut="=" icon={Minus} onClick={() => nudgeColumns(-0.1)} />
     <IconButton data-testid="grid-more" label="More columns" shortcut="-" icon={Plus} onClick={() => nudgeColumns(0.1)} />
@@ -41,7 +42,7 @@ function Colour({ color, exact, label }: ColourProps & { label?: string }) {
     router.push(url.pathname + url.search + url.hash, { scroll: false });
   }
   return <FilterRow label="Colour">
-    {label && <Button size="sm" variant="secondary" icon={X} aria-label={`Remove colour ${label}`} data-testid="grid-color-clear" onClick={() => apply()}>Clear colour</Button>}
+    {label && <Button size="sm" variant="secondary" icon={X} aria-label={`Remove colour ${label}`} data-testid="grid-color-clear" onClick={() => apply()}>Clear</Button>}
     {COLOR_BUCKETS.map(b => (
       <Tooltip key={b.id} label={b.label}>
         <Button size="sm" variant="quiet" className="size-9 p-0 aria-pressed:ring-1 aria-pressed:ring-inset aria-pressed:ring-foreground"
@@ -69,17 +70,25 @@ const beforePaint = `{const el=document.currentScript;let saved;
 try{saved=localStorage.getItem(el.dataset.key)}catch{}
 el.hidden=saved==="closed"||(el.hasAttribute("data-board")&&saved!=="open")}`;
 
-export function Tray({ filters, color, exact }: ColourProps & { filters?: ReactNode }) {
+export function Tray({ filters, color, exact, board = false }: ColourProps & { filters?: ReactNode; board?: boolean }) {
   const { openActorKey, authorityKey } = useAgentCapabilities();
   const { mode, setMode, key, hydrating } = useTrayMode(openActorKey ?? authorityKey ?? "open", !!filters);
   const id = useId(), buttons = useRef<HTMLDivElement>(null), interacted = useRef(false);
   const preferReduced = useReducedMotion(), reduced = !hydrating && !!preferReduced;
   const instant = reduced || !interacted.current;
-  const height = !mode ? 0 : mode === "Colour" ? 60 : mode === "View" ? 52 : 56;
+  const height = mode ? 60 : 0;
+  const compact = useRef<HTMLButtonElement>(null);
+  const [choosing, setChoosing] = useState(false);
+  const dismiss = useCallback(() => {
+    setChoosing(false);
+    compact.current?.focus({ preventScroll: true });
+  }, []);
+  const available = filters ? modes : modes.filter(m => m.label !== "Filters");
   const active = exact ? { label: "#" + exact, swatch: "#" + exact } : COLOR_BUCKETS.find(b => b.id === color);
   function toggle(label: TrayMode) {
     interacted.current = true;
     setMode(label === mode ? null : label);
+    if (choosing || compact.current?.getClientRects().length) return dismiss();
     buttons.current?.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)?.focus({ preventScroll: true });
   }
   useHotkey("g", () => toggle("View"), "grid");
@@ -87,13 +96,24 @@ export function Tray({ filters, color, exact }: ColourProps & { filters?: ReactN
     if (selection.get().active) clearSelection();
     else if (mode) toggle(mode);
   }, "grid");
-  const content = mode === "Filters" ? filters : mode === "View" ? <View /> : <Colour color={color} exact={exact} label={active?.label} />;
+  const content = mode === "Filters" ? filters : mode === "View" ? <View board={board} /> : <Colour color={color} exact={exact} label={active?.label} />;
   const line = mode && <Line key={mode} mode={mode} instant={reduced}>{content}</Line>;
   return <div className="browse-tray" data-closed={mode ? undefined : ""}>
     {hydrating && <script data-key={key} data-board={filters ? undefined : ""} suppressHydrationWarning dangerouslySetInnerHTML={{ __html: beforePaint }} />}
     <div className="tray-triggers">
+      <div className="tray-compact">
+        <IconButton ref={compact} size="lg" label="Grid modes" icon={available.find(m => m.label === mode)?.icon ?? SlidersHorizontal}
+          data-testid="grid-modes" aria-haspopup="dialog" aria-expanded={choosing} aria-description={mode ?? undefined}
+          indicator={active?.label} indicatorColor={active?.swatch} pressed={!!mode} onClick={() => setChoosing(!choosing)} />
+        <Popover open={choosing} onClose={dismiss} label="Grid modes" className="w-44 bg-raised">
+          {available.map(({ label, icon: Icon }) =>
+            <Row key={label} aria-pressed={mode === label} aria-controls={id} onClick={() => toggle(label)}>
+              <Icon aria-hidden className="size-4" />{label}
+            </Row>)}
+        </Popover>
+      </div>
       <div className="tray-modes" ref={buttons} role="group" aria-label="Grid settings">
-        {modes.map(({ label, icon, id: testId }) => label === "Filters" && !filters ? null :
+        {available.map(({ label, icon, id: testId }) =>
           <IconButton key={label} label={label} icon={icon} data-testid={testId} pressed={mode === label}
             aria-controls={id} aria-description={label === "Colour" ? active?.label : undefined}
             shortcut={label === "View" ? "G" : undefined} onClick={() => toggle(label)}

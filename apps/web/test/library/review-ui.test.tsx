@@ -15,9 +15,9 @@ vi.mock("next/navigation", () => ({ useRouter: () => router, usePathname: () => 
 vi.mock("next/link", () => ({ default: ({ scroll: _s, prefetch: _p, ...p }: Record<string, unknown>) => <a {...p} /> }));
 
 const { getStore } = await import("@stash/data");
-const [boardsRoute, boardRoute, { useFocusTrap }, { Nav }, { BoardActions }, { childBoards }, { SaveButton }, { MasonryGrid, scrollerOf, HOVER_ACTION }, { FIXTURES }, { summaryFromItem }] = await Promise.all([
+const [boardsRoute, boardRoute, { useFocusTrap }, { Nav }, { BoardTools }, { SaveButton }, { MasonryGrid, scrollerOf, HOVER_ACTION }, { FIXTURES }, { summaryFromItem }] = await Promise.all([
   import("@/app/api/boards/route"), import("@/app/api/boards/[id]/route"), import("@/library/focus-trap"),
-  import("@/library/Nav"), import("@/library/BoardActions"), import("@/library/server/catalog"),
+  import("@/library/Nav"), import("@/library/boards/BoardTools"),
   import("@/library/SaveToBoard"), import("@/library/MasonryGrid"), import("@stash/schema/fixtures"), import("@/canvas/summary"),
 ]);
 
@@ -81,11 +81,15 @@ describe("focus trap & nav search keys", () => {
 });
 
 describe("board delete, save dialog & masonry grid", () => {
+  function openDelete() {
+    fireEvent.click(screen.getByTestId("board-more"));
+    fireEvent.click(screen.getByTestId("board-delete"));
+  }
   it.each(["none", "child", "grandchild"] as const)("explains deletion with descendants through %s", async (depth) => {
     const store = getStore(fixtureScope()), board = store.createBoard({ title: "Root" });
     if (depth !== "none") { const child = store.createBoard({ title: "Child", parentId: board.id }); if (depth === "grandchild") store.createBoard({ title: "Grandchild", parentId: child.id }); }
-    render(wrap(<BoardActions board={board} subBoardCount={childBoards(board.id, store).length} />));
-    fireEvent.click(screen.getByTestId("board-delete"));
+    render(wrap(<BoardTools board={board} canDelete />));
+    openDelete();
     const n = depth === "none" ? 1 : depth === "child" ? 2 : 3;
     await screen.findByText(new RegExp(n + " boards? will be deleted"));
     expect(screen.getByText(/Items stay in your library and on other boards/)).toBeTruthy();
@@ -94,13 +98,15 @@ describe("board delete, save dialog & masonry grid", () => {
   it("cancels delete via button/Escape, surfaces delete & save-after-create errors, and tracks nearest scroller + hover actions", async () => {
     const res = await boardsRoute.POST(new Request("http://127.0.0.1/api/boards", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ title: "Review delete" }) }));
     const { board } = (await res.json()) as { board: import("@stash/schema").Board };
-    render(wrap(<BoardActions board={board} subBoardCount={0} />));
-    fireEvent.click(screen.getByTestId("board-delete")); fireEvent.click(screen.getByTestId("board-delete-cancel"));
+    render(wrap(<BoardTools board={board} canDelete />));
+    openDelete(); fireEvent.click(screen.getByTestId("board-delete-cancel"));
     expect(screen.queryByTestId("board-delete-confirm")).toBeNull();
-    fireEvent.click(screen.getByTestId("board-delete"));
+    expect(document.activeElement).toBe(screen.getByTestId("board-more"));
+    openDelete();
     expect(fireEvent.keyDown(screen.getByTestId("board-delete-confirm"), { key: "Escape" })).toBe(false);
     expect(screen.queryByTestId("board-delete-confirm")).toBeNull();
-    failDelete = true; fireEvent.click(screen.getByTestId("board-delete")); await screen.findByText(/1 board will be deleted/); fireEvent.click(screen.getByTestId("board-delete-confirm"));
+    expect(document.activeElement).toBe(screen.getByTestId("board-more"));
+    failDelete = true; openDelete(); await screen.findByText(/1 board will be deleted/); fireEvent.click(screen.getByTestId("board-delete-confirm"));
     expect((await screen.findByTestId("board-action-error")).textContent).toContain("boards changed");
     expect(router.push).not.toHaveBeenCalled();
 

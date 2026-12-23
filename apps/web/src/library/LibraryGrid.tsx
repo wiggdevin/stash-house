@@ -1,11 +1,12 @@
 "use client";
-import { AlertCircle, Loader2 } from "lucide-react";
+import { AlertCircle, Loader2, SquareMousePointer } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { createContext, useCallback, useContext, useEffect, useMemo, type ReactNode } from "react";
 import type { ItemSummary, ItemsPage } from "@stash/schema";
 import { SelectionAgentActions } from "@/agent-ui/SelectionAgentActions";
 import { SetupAction } from "@/agent-ui/setup/SetupAction";
 import { appPath, NearColorSchema } from "@stash/schema";
+import { Button } from "@/ui";
 import { Tray } from "./Tray";
 import { RelatedMatches } from "./RelatedMatches";
 import { ApiError, type ItemsQuery } from "./api-client";
@@ -66,20 +67,20 @@ export function LibraryGrid({ filters, heading, smartId, query, writableBoard, i
           else void q.refetch();
         }}>{replacePicture ? "Add picture" : "Retry"}</button>}
     </p>;
-  const boardHeader = !!heading && !filters;
-  const unit = board && !boardHeader ? "items" : noun;
+  const boardPage = !!query.board && !filters;
+  const unit = board && !heading ? "items" : noun;
   const active = nearColor ? "#" + nearColor : color;
   const count = <span className="text-xs text-muted-foreground tabular-nums" data-testid="grid-count" aria-live="polite">
-    {related ? <>Matches {total.toLocaleString("en-US")}</> : <>{total.toLocaleString("en-US")} {total === 1 ? unit.replace(/s$/, "") : unit}</>}
+    {total.toLocaleString("en-US")} {total === 1 ? unit.replace(/s$/, "") : unit}
     {active && <span className="sr-only"> in {active}</span>}
   </span>;
   const grid = (
     <Count.Provider value={count}>
-      {toolbar && !secondary && <Tray filters={filters} color={color} exact={nearColor} />}
-      {toolbar && !boardHeader && <GridStatus secondary={secondary} />}
+      {toolbar && !secondary && <Tray board={boardPage} filters={filters} color={color} exact={nearColor} />}
+      {toolbar && !heading && <GridStatus secondary={secondary} />}
       {heading}
       <section aria-label={label ?? "Grid"} data-testid={secondary ? "related-grid" : "library-grid"}>
-        {toolbar && boardHeader && <GridStatus secondary={secondary} hideCount />}
+        {toolbar && heading && !secondary && <CatchUp />}
         {items.length > 0
           ? <MasonryGrid key={queryKey} items={items} onNearEnd={related || problem ? undefined : onNearEnd} label={label} trackOrder={!secondary} />
           : problem ? null : q.isPending ? <p className="py-10 text-center text-sm text-muted-foreground" aria-live="polite"><Loader2 aria-hidden className="mr-1 inline size-4 motion-safe:animate-spin" />{query.imageQueryId ? "Looking at this picture…" : "Loading…"}</p>
@@ -96,13 +97,22 @@ export function LibraryGrid({ filters, heading, smartId, query, writableBoard, i
   return board ? <BoardSelection key={board.id} board={board} items={items} partial={!!nearColor || !!color || hasNextPage || items.length !== total}>{grid}</BoardSelection> : grid;
 }
 
-function GridStatus({ secondary, hideCount }: { secondary: boolean; hideCount?: boolean }) {
+export function BoardSelect() {
+  const { active } = useSelection();
+  return <Button size="sm" variant={active ? "primary" : "secondary"} aria-pressed={active} aria-keyshortcuts="M"
+    icon={SquareMousePointer} onClick={toggleSelectMode}>{active ? "Done" : "Select"}</Button>;
+}
+
+function GridStatus({ secondary }: { secondary: boolean }) {
   const board = useContext(BoardSelectionContext);
   return (
     <div className="grid-status flex flex-wrap items-center gap-2 py-stack empty:hidden">
-      {!hideCount && <GridCount />}
+      <GridCount />
       {!secondary && <CatchUp />}
-      {board && <div className="ml-auto flex flex-wrap items-center gap-1" role="group" aria-label="Board controls">{board.controls}</div>}
+      {board && <div className="ml-auto flex flex-wrap items-center gap-1" role="group" aria-label="Board controls">
+        {board.selectAll && <Button variant="quiet" disabled={board.selectAll.disabled} onClick={board.selectAll.onClick}>{board.selectAll.label}</Button>}
+        <BoardSelect />
+      </div>}
     </div>
   );
 }

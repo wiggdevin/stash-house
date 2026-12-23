@@ -6,7 +6,7 @@ const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), back: vi.fn(
 vi.mock("next/navigation", () => ({ useRouter: () => router, usePathname: () => "/b/b_target", useSearchParams: () => new URLSearchParams() }));
 
 const { BoardTools } = await import("@/library/boards/BoardTools");
-const { BoardActions, NewBoardForm } = await import("@/library/BoardActions");
+const { NewBoardForm } = await import("@/library/BoardActions");
 const { SaveButton } = await import("@/library/SaveToBoard");
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
@@ -30,11 +30,13 @@ describe("BoardTools sort, duplicate and merge", () => {
 
   it("changes sort, reshuffles, and hides duplicate/merge on library boards", async () => {
     const calls = stubTools();
-    render(wrap(<BoardTools board={TARGET} />));
+    render(wrap(<BoardTools canDelete board={TARGET} />));
+    fireEvent.click(screen.getByTestId("board-more"));
     await waitFor(() => expect(screen.getByTestId("board-sort").getAttribute("aria-label")).toBe("Sort: Custom"));
     fireEvent.click(screen.getByTestId("board-sort"));
     expect(screen.getByRole("radio", { name: "Custom" }).getAttribute("aria-checked")).toBe("true");
     fireEvent.click(screen.getByTestId("board-sort-random"));
+    fireEvent.click(screen.getByTestId("board-more"));
     await waitFor(() => expect(screen.getByTestId("board-sort").getAttribute("aria-label")).toBe("Sort: Random"));
     expect(calls.find((c) => c.method === "PUT")?.body).toEqual({ sort: "random" });
     expect(router.refresh).toHaveBeenCalled();
@@ -42,13 +44,41 @@ describe("BoardTools sort, duplicate and merge", () => {
     fireEvent.click(screen.getByTestId("board-sort-reshuffle"));
     await waitFor(() => expect(calls.filter((c) => c.method === "PUT")).toHaveLength(2));
     cleanup();
-    render(wrap(<BoardTools board={makeBoard("lib", "Library one", { origin: "library" })} />));
-    expect([!!screen.getByTestId("board-sort"), screen.queryByTestId("board-more")]).toEqual([true, null]);
+    render(wrap(<BoardTools canDelete board={makeBoard("lib", "Library one", { origin: "library" })} />));
+    fireEvent.click(screen.getByTestId("board-more"));
+    expect(within(screen.getByTestId("board-more-menu")).getAllByRole("button")).toEqual([screen.getByTestId("board-sort")]);
+  });
+
+  it("groups edits under More, separates Delete last and returns focus after editing", () => {
+    stubTools();
+    render(wrap(<BoardTools board={TARGET} canDelete />));
+    const more = screen.getByTestId("board-more");
+    expect(screen.getAllByRole("button")).toEqual([more]);
+    fireEvent.click(more);
+    const menu = screen.getByTestId("board-more-menu"), remove = screen.getByTestId("board-delete");
+    expect(menu.lastElementChild).toBe(remove);
+    expect(remove.previousElementSibling).toBe(within(menu).getByRole("separator"));
+    expect(remove.classList.contains("text-destructive")).toBe(true);
+    fireEvent.click(within(menu).getByTestId("board-rename"));
+    expect(document.activeElement).toBe(screen.getByTestId("board-action-input"));
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(document.activeElement).toBe(more);
+    expect(screen.queryByTestId("board-more-menu")).toBeNull();
+  });
+
+  it("keeps smart rule editing and respects parent and owner restrictions", () => {
+    stubTools();
+    render(wrap(<BoardTools board={{ ...TARGET, parentId: "parent", kind: "smart" }} canDelete={false} />));
+    fireEvent.click(screen.getByTestId("board-more"));
+    expect(screen.getByTestId("board-rename")).toBeTruthy();
+    for (const id of ["sort", "new-sub", "delete", "merge", "duplicate"]) expect(screen.queryByTestId("board-" + id)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Edit rule" }));
+    expect(screen.getByRole("dialog", { name: "Edit rule" })).toBeTruthy();
   });
 
   it("previews/confirms duplicate, cancels with Escape, and previews/executes merge", async () => {
     const calls = stubTools();
-    render(wrap(<BoardTools board={TARGET} />));
+    render(wrap(<BoardTools canDelete board={TARGET} />));
     fireEvent.click(screen.getByTestId("board-more"));
     fireEvent.click(screen.getByTestId("board-duplicate"));
     await screen.findByTestId("board-duplicate-dialog");
@@ -132,7 +162,8 @@ describe("SaveButton & BoardActions in-flight guards", () => {
     expect([posts.length, (screen.getByTestId("boards-new-submit") as HTMLButtonElement).disabled]).toEqual([1, true]);
 
     cleanup(); posts.length = 0;
-    render(wrap(<BoardActions board={makeBoard("b_parent", "Parent")} subBoardCount={0} />));
+    render(wrap(<BoardTools board={makeBoard("b_parent", "Parent")} canDelete />));
+    fireEvent.click(screen.getByTestId("board-more"));
     fireEvent.click(screen.getByTestId("board-new-sub"));
     fireEvent.change(screen.getByTestId("board-action-input"), { target: { value: "Child" } });
     fireEvent.submit(screen.getByTestId("board-action-form"));

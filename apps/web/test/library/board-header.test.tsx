@@ -1,20 +1,55 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { qc, wrap } from "./_ui";
+import { makeSummary, qc, wrap } from "./_ui";
+import { api } from "@/library/api-client";
+import SearchPage from "@/app/(library)/(browse)/search/page";
 import BoardPage from "@/app/(library)/(browse)/b/[boardId]/page";
 
 const board = { id: "b_test", title: "References", origin: "user", itemCount: 1, description: "" };
 vi.mock("@stash/data", () => ({ getStore: () => ({}) }));
 vi.mock("@/lib/auth/page-context", () => ({ pageStoreScope: async () => ({}) }));
 vi.mock("@/library/server/http", () => ({ safeDecode: decodeURIComponent }));
-vi.mock("@/library/server/catalog", () => ({ findBoard: () => board, childBoards: () => [], listItems: () => ({ items: [], total: 1 }) }));
-vi.mock("@/library/BoardActions", () => ({ BoardActions: () => null }));
-vi.mock("@/library/boards/BoardTools", () => ({ BoardTools: () => null }));
+vi.mock("@/library/server/image-query", () => ({}));
+vi.mock("@/library/server/catalog", () => ({
+  findBoard: () => board, childBoards: () => [], allBoards: () => [],
+  listItems: (query: { q?: string }) => ({ items: [makeSummary("one")], total: query.q ? 3 : 1, nextCursor: null }),
+}));
 vi.mock("next/navigation", () => ({ useRouter: () => ({}), useSearchParams: () => new URLSearchParams(), usePathname: () => "/b/b_test" }));
 vi.mock("@/library/PictureStatus", () => ({ CatchUp: () => null }));
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 const header = async (description: string) => { board.description = description; render(wrap(await BoardPage({ params: Promise.resolve({ boardId: board.id }) }), qc(60000))); };
+
+it("keeps the selection toggle in the header and bulk selection in More", async () => {
+  vi.spyOn(api, "saves").mockResolvedValue([{
+    id: "s1", boardId: board.id, itemId: "one", part: null, note: null, order: "a0", savedAt: "2026-12-01",
+  }]);
+  await header("");
+  const headerRow = screen.getByTestId("board-header");
+  expect(within(headerRow).getAllByRole("button")).toEqual([
+    screen.getByRole("button", { name: "Select" }), screen.getByTestId("share-button"), screen.getByTestId("board-more"),
+  ]);
+  fireEvent.click(screen.getByRole("button", { name: "Select" }));
+  const more = screen.getByTestId("board-more");
+  fireEvent.click(more);
+  const menu = () => within(screen.getByTestId("board-more-menu"));
+  expect(menu().queryByTestId("board-delete")).toBeNull();
+  fireEvent.click(await menu().findByRole("button", { name: "Select all 1" }));
+  expect(screen.getByTestId("selection-bar").textContent).toContain("1 selected");
+  expect(document.activeElement).toBe(more);
+  fireEvent.click(more);
+  fireEvent.click(menu().getByRole("button", { name: "Clear all" }));
+  expect(screen.getByTestId("selection-bar").textContent).toContain("0 selected");
+  fireEvent.click(screen.getByRole("button", { name: "Done" }));
+});
+
+it("groups the live save count with the search heading and short Smart board action", async () => {
+  render(wrap(await SearchPage({ searchParams: Promise.resolve({ q: "footer" }) }), qc(60000)));
+  const row = within(screen.getByTestId("search-heading").parentElement!);
+  expect(row.getByTestId("grid-count").textContent).toBe("3 saves");
+  expect(row.getByRole("button", { name: "Keep this as a smart board" }).textContent).toBe("Smart board");
+  expect(screen.getAllByTestId("grid-count")).toHaveLength(1);
+});
 
 it("links a Savee-synced board without exposing its marker and keeps other descriptions plain", async () => {
   const url = "https://savee.com/owner/boards/refs/", id = "abcdef1234567890abcdef12";

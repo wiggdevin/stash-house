@@ -6,12 +6,11 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { pageStoreScope } from "@/lib/auth/page-context";
 import Link from "@/lib/auth/scoped-link";
-import { BoardActions } from "@/library/BoardActions";
-import { SmartButton } from "@/library/boards/Smart";
+import { control } from "@/ui";
 import { BoardManager } from "@/library/boards/Deletions";
 import { BoardTools } from "@/library/boards/BoardTools";
 import { shortAge } from "@/library/format";
-import { GridCount, LibraryGrid } from "@/library/LibraryGrid";
+import { BoardSelect, GridCount, LibraryGrid } from "@/library/LibraryGrid";
 import { boardCard, childBoards, findBoard, libraryGenerated, listItems } from "@/library/server/catalog";
 import { safeDecode } from "@/library/server/http";
 import { ShareButton } from "@/library/ShareButton";
@@ -38,28 +37,26 @@ export default async function BoardPage({ params }: Props) {
   const age = shortAge(when);
   const heading = (
     <>
-      <div className="grid grid-cols-[auto_1fr] items-start gap-x-4 gap-y-5 pt-6 pb-16 sm:pt-14 xl:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] xl:gap-y-4 lg:pt-12 lg:pb-20" data-testid="board-header" data-origin={board.origin}>
-        <Link href={parent ? `/b/${encodeURIComponent(parent.id)}` : "/boards"} aria-label={parent ? `Back to ${parent.title}` : "Back to boards"} data-testid="board-back" className="-ml-2.5 inline-flex size-10 items-center justify-center justify-self-start rounded-full text-gray-400 hover:bg-gray-900 hover:text-white">
-          <ChevronLeft aria-hidden className="size-5" />
-        </Link>
-        <div className="col-span-2 row-start-2 mx-auto min-w-0 max-w-[480px] text-center [overflow-wrap:anywhere] xl:col-span-1 xl:col-start-2 xl:row-start-1">
-          {parent && <p className="text-xs text-muted-foreground">{parent.title}</p>}
-          <h1 className="text-4xl2 text-white">{board.title}</h1>
-          <p className="mt-1 text-xs text-muted-foreground" data-testid="board-meta">
+      <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-1 pt-7 pb-block sm:gap-stack xl:grid-cols-3" data-testid="board-header" data-origin={board.origin}>
+        <Link href={parent ? `/b/${encodeURIComponent(parent.id)}` : "/boards"} aria-label={parent ? `Back to ${parent.title}` : "Back to boards"}
+          className={control("quiet", "sm", true)} data-testid="board-back"><ChevronLeft aria-hidden className="size-5" /></Link>
+        <div className="min-w-0 xl:text-center">
+          {parent && <p className="truncate text-xs text-muted-foreground">{parent.title}</p>}
+          <h1 className="truncate text-base font-medium text-white sm:text-2xl" title={board.title}>{board.title}</h1>
+          <p className="truncate text-xs text-muted-foreground" data-testid="board-meta">
             <GridCount />
-            {age && <><span aria-hidden className="mx-2">·</span><time dateTime={when ?? undefined}>Updated {age === "now" ? "just now" : `${age} ago`}</time></>}
+            {age && <span className="max-sm:sr-only"><span aria-hidden className="mx-2">·</span><time dateTime={when ?? undefined}>Updated {age === "now" ? "just now" : `${age} ago`}</time></span>}
           </p>
           {board.description && (
-            <p className="mx-auto mt-3 max-w-xl text-sm text-muted-foreground">
+            <p className="truncate text-sm text-muted-foreground" title={saveeUrl ? undefined : board.description}>
               {saveeUrl ? <a href={saveeUrl} target="_blank" rel="noopener noreferrer" className="underline underline-offset-2 hover:text-white">Synced from Savee</a> : board.description}
             </p>
           )}
         </div>
-        <div className="col-span-2 row-start-3 flex min-w-0 flex-wrap items-center justify-center gap-1.5 sm:gap-2 xl:col-span-1 xl:col-start-3 xl:row-start-1 xl:justify-end">
-          {board.kind === "smart" ? <SmartButton id={board.id} /> : <BoardTools board={{ id: board.id, title: board.title, origin: board.origin, itemCount: board.itemCount }} />}
-          {board.origin === "user" && <BoardActions board={board} canDelete={scope.role === "owner"} />}
+        <BoardTools key={board.id} board={board} canDelete={scope.role === "owner"}>
+          <BoardSelect />
           <ShareButton path={`/b/${encodeURIComponent(board.id)}`} />
-        </div>
+        </BoardTools>
       </div>
       {children.length > 0 && (
         <section aria-labelledby="sub-boards" className="pb-8">

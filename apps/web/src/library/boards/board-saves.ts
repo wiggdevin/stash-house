@@ -1,12 +1,18 @@
 import { useQuery } from "@tanstack/react-query";
 import type { Board, ItemSummary, Save } from "@stash/schema";
-import { createContext, type ReactNode } from "react";
+import { createContext } from "react";
 import { api, keys } from "../api-client";
 import { selection } from "../stores";
 
 export type SourceBoard = Pick<Board, "id" | "title">;
 export type RemoveFrom = { title: string; id: string; remove: (save: Save) => void };
-export const BoardSelectionContext = createContext<{ source: RemoveFrom; controls: ReactNode; byItem: Map<string, Save[]>; selectedIds: Set<string>; choose: (item: ItemSummary) => void } | null>(null);
+export const BoardSelectionContext = createContext<{
+  source: RemoveFrom;
+  selectAll: { label: string; disabled: boolean; onClick: () => void } | null;
+  byItem: Map<string, Save[]>;
+  selectedIds: Set<string>;
+  choose: (item: ItemSummary) => void;
+} | null>(null);
 
 export const selectSaves = (saves: readonly Save[]) => selection.set({ active: true, saves, ids: [...new Set(saves.map((s) => s.itemId))] });
 

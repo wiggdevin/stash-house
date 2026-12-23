@@ -30,23 +30,22 @@
 .tray-triggers, .tray-panel {
   position: sticky;
   top: var(--bar-height);
-  @media (width < 600px) { margin-inline: var(--spacing); }
   @media (min-width: 1025px) and (width < 1600px) {
     margin-inline: max(-10px, (100% - 920px) / 2);
   }
 }
-.tray-triggers { height: 0; z-index: 21; }
+.tray-triggers { height: 0; z-index: 31; }
 .tray-modes {
   position: absolute;
   right: var(--spacing-stack);
-  top: calc((56px - var(--mode-size)) / 2);
+  top: calc(-2rem - var(--mode-size) / 2);
   display: flex;
 }
 .tray-panel {
   z-index: 20;
   overflow: clip;
   border-radius: 0 0 var(--radius-panel) var(--radius-panel);
-  padding-inline: var(--spacing-stack) calc(var(--modes) + var(--spacing-panel));
+  padding-inline: var(--spacing-stack);
 }
 .tray-line { position: relative; height: 100%; }
 .tray-panel:has([data-testid="pill-menu"]) { overflow: visible; }
@@ -60,25 +59,27 @@
   scroll-margin-top: calc(var(--bar-height) + 60px + var(--spacing-stack));
 }
 
+.tray-compact { display: none; }
+.tray-line [data-testid="grid-color-menu"] .ui-filters > div {
+  gap: var(--spacing);
+  @media (pointer: coarse) { gap: 0; }
+}
+
 @container browse (min-width: 800px) {
   .browse-shell:has(.browse-tray) .browse-bar { padding-right: calc(var(--modes) + var(--spacing-panel)); }
-  .tray-triggers { z-index: 31; }
-  .tray-modes { top: calc(-2rem - var(--mode-size) / 2); }
-  .tray-panel { padding-right: var(--spacing-stack); }
 }
 @container browse (width < 800px) {
-  .browse-tray:is([data-closed], :has(script[hidden])) {
-    & .tray-modes { border-radius: var(--radius-control); background-color: rgb(var(--page) / 95%); }
-    & + .grid-status { min-height: 56px; padding-right: calc(var(--modes) + var(--spacing-panel)); }
-    & + [data-testid="board-header"] { padding-top: 56px; }
-  }
-  .browse-tray:not([data-closed], :has(script[hidden])) .tray-modes { box-shadow: -1px 0 rgb(var(--white) / 10%); }
-  .browse-tray [data-testid="pill-menu"] {
-    right: calc(-1 * var(--modes) - var(--spacing-stack));
-    max-width: calc(100cqw - 2 * var(--bar-edge) - var(--spacing-panel));
-  }
-}
-@container browse (width < 760px) {
-  .browse-bar > a:not(:first-child) { display: none; }
+  .tray-modes, .browse-bar > a:not(:first-child) { display: none; }
   .browse-bar > div:last-child { display: block; }
+  .browse-shell:has(.browse-tray) .browse-bar > div:last-child { margin-left: var(--spacing-control-lg); }
+  .tray-compact {
+    display: flex;
+    position: absolute;
+    top: calc(-2rem - var(--spacing-control-lg) / 2);
+    right: calc(var(--spacing-row) + var(--spacing-float));
+  }
+  .browse-tray [data-testid="pill-menu"] { max-width: 100%; }
+  .browse-bar { position: relative; gap: var(--spacing); padding-left: var(--spacing-stack); }
+  .browse-bar > form { position: static; }
+  .browse-bar .search-suggestions { inset-inline: 0; width: auto; min-width: 0; }
 }
