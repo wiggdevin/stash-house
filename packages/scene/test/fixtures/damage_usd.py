@@ -2,7 +2,7 @@
 #   blender -b --factory-startup --python-exit-code 1 --python damage_usd.py -- in.usdz out.usdz kind member_N
 # kinds: euler (turns written as angles), flip (one turn sample on the far side), invisible (a mesh hidden),
 # shown (never hidden), uneven (stretched along one axis at one sample), unheld (samples between frames removed),
-# points (drawn points moved).
+# points (drawn points moved), corner (every copy of one corner moved onto a neighbouring corner).
 import os
 import sys
 import tempfile
@@ -73,6 +73,16 @@ elif kind == "points":
             # Every other point lifted by 2% of the mesh's size: the outline barely changes, the points do.
             d = 0.02 * max(hi[k] - lo[k] for k in range(3))
             a.Set(type(pts)([Gf.Vec3f(x[0], x[1] + d * (i % 2), x[2]) for i, x in enumerate(pts)]), t)
+elif kind == "corner":
+    # The outline and every remaining point stay where they were: only a corner is missing.
+    for p in meshes():
+        a = UsdGeom.Mesh(p).GetPointsAttr()
+        for t in a.GetTimeSamples() or [Usd.TimeCode.Default()]:
+            pts = a.Get(t)
+            c0 = pts[0]
+            c1 = next(x for x in pts if sum(1 for k in range(3) if abs(x[k] - c0[k]) > 1e-7) == 1)
+            a.Set(type(pts)([Gf.Vec3f(c1) if (x - c0).GetLength() < 1e-7 else x for x in pts]), t)
+        break
 else:
     raise SystemExit("unknown damage: " + kind)
 stage.GetRootLayer().Save()

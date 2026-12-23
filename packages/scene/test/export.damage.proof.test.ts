@@ -121,6 +121,12 @@ describe.skipIf(!tools.blender)("export proof: a damaged package is refused, one
     expect(await damaged("unheld", "cake")).toMatch(/the cake grows or shrinks between frames in the package where the stage shows or hides it at once/);
   }, 300_000);
 
+  it("refuses a box with every copy of one corner moved onto its neighbour, which leaves the outline and every point in place", async () => {
+    const p = await damaged("corner", "cake");
+    expect(p).not.toMatch(/drawn points of the cake are up to/);
+    expect(p).toMatch(/1 corners its own skinning draws have no drawn point of the cake within \d+\.\d\d mm in the package at frame \d+/);
+  }, 300_000);
+
   it("refuses drawn points moved off the model's own skinning", async () => {
     expect(await damaged("points", "walker")).toMatch(/\d+ drawn points of Walker are up to \d+\.\d\d mm from where its own skinning puts them in the package at frame \d+/);
   }, 300_000);
