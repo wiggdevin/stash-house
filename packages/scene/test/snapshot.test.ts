@@ -32,7 +32,9 @@ describe("time quantisation (B2, D2)", () => {
     expect(s.scene.beats["shot-a"]!.tracks.cake!.visibility![0]!.at).toBe(0.333333);
     // Shot a lasts 2 s, so the key is at 2/3 s. At 8c00bde this read false.
     expect(evaluate(s, 2 / 3).members.cake!.shown).toBe(true);
-    expect(evaluate(s, 0.6666).members.cake!.shown).toBe(false);
+    // 0.6666 s is within INSTANT_S of frame 16 (2/3 s), so it is that frame and the key has happened; 0.6665 is before.
+    expect(evaluate(s, 0.6666).members.cake!.shown).toBe(true);
+    expect(evaluate(s, 0.6665).members.cake!.shown).toBe(false);
   });
 
   it("keys that collapse onto one instant are refused, not silently merged", () => {

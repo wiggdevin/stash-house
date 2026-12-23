@@ -248,8 +248,10 @@ describe("between frames: keys and edges that fall off the 24 fps grid", () => {
   it("shows a member at its own instant and writes the jump there, so it never grows in between frames", () => {
     const b = timelineOf(inp).beats.find((x) => x.shotId === "shot-sway")!, t = b.startS + 0.21 * b.durationS, code = t * 24;
     expect(code % 1).toBeGreaterThan(0.1);
-    expect(evaluate(inp, t - 1e-4).members.cup!.shown).toBe(false);
-    expect(evaluate(inp, t + 1e-4).members.cup!.shown).toBe(true);
+    // Within INSTANT_S (1e-4 s) of it a time is the instant itself; past that it is before or after.
+    expect(evaluate(inp, t - 2e-4).members.cup!.shown).toBe(false);
+    expect(evaluate(inp, t - 0.5e-4).members.cup!.shown).toBe(true);
+    expect(evaluate(inp, t + 2e-4).members.cup!.shown).toBe(true);
     const k = plan.held!.codes.findIndex(([, b]) => Math.abs(b - code) < 1e-6);
     expect(k).toBeGreaterThanOrEqual(0);
     // The two sides of the hold: hidden just before, shown at the instant; the frames around it agree.

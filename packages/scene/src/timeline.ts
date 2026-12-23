@@ -6,6 +6,38 @@ import type { Beat, Id, SceneV1, ShotInput } from "./types.ts";
 
 export const FPS = 24;
 
+/**
+ * The one tolerance of the show's clock, in seconds. An instant this close to a whole frame is that frame, and two
+ * instants this close are one. Every part that asks whether a jump (a cut, a key, a span's edge, a STEP key, a loop's
+ * end) has happened yet asks it here: the evaluator, the export plan that writes each jump's two sides, clip intake and
+ * the read-back. Authored instants sit on a 1e-6 grid of a shot's local time, up to 7.5e-6 s off in the longest shot,
+ * and a file's key times are 32-bit floats, a few microseconds off over a show: well inside it. A tenth of a
+ * millisecond is a 400th of a frame.
+ */
+export const INSTANT_S = 1e-4;
+
+/** The canonical time of an instant: the whole frame it is within INSTANT_S of, else itself. */
+export function instantOf(t: number): number {
+  const f = Math.round(t * FPS);
+  return Math.abs(t - f / FPS) <= INSTANT_S ? f / FPS : t;
+}
+
+/** Whether two instants are one: their canonical times are within INSTANT_S. */
+export const sameInstant = (a: number, b: number): boolean => Math.abs(instantOf(a) - instantOf(b)) <= INSTANT_S;
+
+/**
+ * Whether the instant `a` has happened by show time `t`. "in" is the instant itself, so an instant is reached at its
+ * own time; "out" is the limit from just before, so it is reached only after.
+ */
+export const reached = (a: number, t: number, side: "in" | "out"): boolean =>
+  sameInstant(a, t) ? side === "in" : instantOf(a) < instantOf(t);
+
+/** The whole frame an instant is (see instantOf), or null when it falls between frames. */
+export function frameOfInstant(t: number): number | null {
+  const f = Math.round(t * FPS);
+  return Math.abs(t - f / FPS) <= INSTANT_S ? f : null;
+}
+
 export type TimelineBeat = {
   index: number;
   shotId: Id;
@@ -56,12 +88,15 @@ export function locate(tl: Timeline, t: number): { index: number; u: number } {
   const n = tl.beats.length;
   if (n === 0) throw new Error("the timeline has no shots");
   const tc = Math.min(Math.max(t, 0), tl.totalS);
+  // A shot starts at the instant of its start (see reached): a time that is one instant with a cut is after it.
   let lo = 0, hi = n - 1;
   while (lo < hi) {
     const mid = (lo + hi + 1) >> 1;
-    if (tl.beats[mid]!.startS <= tc) lo = mid; else hi = mid - 1;
+    if (reached(tl.beats[mid]!.startS, tc, "in")) lo = mid; else hi = mid - 1;
   }
   const b = tl.beats[lo]!;
+  if (sameInstant(b.startS, tc)) return { index: lo, u: 0 };
+  if (sameInstant(b.endS, tc)) return { index: lo, u: 1 };
   // Snap to the authored 1e-6 grid so a time computed as start + u * duration lands on the authored key, not beside it.
   const u = quantizeUnit((tc - b.startS) / b.durationS);
   if (u >= 1 && lo < n - 1) return { index: lo + 1, u: 0 };

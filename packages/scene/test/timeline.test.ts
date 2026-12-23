@@ -22,8 +22,9 @@ describe("timeline", () => {
     if (!r.ok) throw new Error();
     const tl = r.timeline;
     expect(locate(tl, 0)).toEqual({ index: 0, u: 0 });
-    expect(locate(tl, 1.99999)).toMatchObject({ index: 0 });
-    // Times land on the same 1e-6 grid as stored instants: a hair before the boundary is the boundary.
+    expect(locate(tl, 1.9998)).toMatchObject({ index: 0 });
+    // A time within INSTANT_S (1e-4 s) of the boundary is the boundary.
+    expect(locate(tl, 1.99995)).toEqual({ index: 1, u: 0 });
     expect(locate(tl, 1.999999)).toEqual({ index: 1, u: 0 });
     expect(locate(tl, 2)).toEqual({ index: 1, u: 0 });
     expect(locate(tl, 3.5)).toEqual({ index: 1, u: 1 });

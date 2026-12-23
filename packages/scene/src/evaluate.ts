@@ -5,7 +5,7 @@ import { add, clamp, qangle, cross, dot, len, lerp, norm, poseApply, poseInv, po
 import { clipJoints } from "./assets.ts";
 import { globals, hasSize, jointPositions, topoOrder, type Global } from "./rig.ts";
 import { inPlace, skeletonFrame, type SkeletonFrame } from "./skeleton.ts";
-import { buildTimeline, locate, sampleTimes, spanOwns, FPS, type Timeline, type TimelineBeat } from "./timeline.ts";
+import { buildTimeline, instantOf, locate, reached, sameInstant, sampleTimes, FPS, type Timeline, type TimelineBeat } from "./timeline.ts";
 import type { AssetProfile, ClipSamples, ClipStepChannels, ClipSteps, EvaluatedFrame, EvaluatedMember, Hand, Hold, HumanoidRig, Id, Joint, JointPose, Member, Move, Pose, Quat, Snapshot, Vec3 } from "./types.ts";
 import { assertSnapshot, deepFreeze } from "./snapshot.ts";
 
@@ -156,29 +156,35 @@ function clipOf(c: Ctx, id: Id, rig: { joints: readonly Joint[] }, clipId: strin
 }
 
 /**
- * How close, in seconds, a clip time must come to a STEP key or to the end of a loop to have reached it. Show times
- * reach the evaluator on the 1e-6 grid of a shot's local time (see locate), up to 3e-5 s off in the longest shot, so an
- * instant computed at a key lands on it: the key is reached at most 0.1 ms early, a 400th of a frame.
+ * Where a clip is at show time `now` for a move that started at show time `startS`: which pass of it (0 unless it loops)
+ * and the clip time in that pass, at its natural speed, holding the end when it does not loop. At the instant a loop
+ * repeats (see reached), the "in" side is the start of the next pass and the "out" side the end of the last.
  */
-export const CLIP_EDGE_S = 1e-4;
+function clipAt(cs: ClipSamples, startS: number, now: number, side: Edge): { pass: number; t: number } {
+  const t = Math.max(0, now - startS);
+  if (cs.durationS <= 0) return { pass: 0, t: 0 };
+  if (!cs.loops) return { pass: 0, t: Math.min(t, cs.durationS) };
+  const n = Math.round(t / cs.durationS);
+  if (n >= 1 && sameInstant(startS + n * cs.durationS, now)) return side === "out" ? { pass: n - 1, t: cs.durationS } : { pass: n, t: 0 };
+  const pass = Math.floor(t / cs.durationS);
+  return { pass, t: t - pass * cs.durationS };
+}
 
 /**
  * Clip time for a move that started `elapsedS` ago: natural speed, repeating when the clip loops, else holding the end.
  * At the instant a loop repeats, the "in" side is the start of the next pass and the "out" side the end of the last.
  */
 export function clipTime(cs: ClipSamples, elapsedS: number, side: Edge = "in"): number {
-  const t = Math.max(0, elapsedS);
-  if (cs.durationS <= 0) return 0;
-  if (!cs.loops) return Math.min(t, cs.durationS);
-  const n = Math.round(t / cs.durationS);
-  if (n >= 1 && Math.abs(t - n * cs.durationS) <= CLIP_EDGE_S) return side === "out" ? cs.durationS : 0;
-  return t % cs.durationS;
+  return clipAt(cs, 0, Math.max(0, elapsedS), side).t;
 }
 
-/** The value of a STEP channel at clip time t: the last key reached ("out": reached before t, not at it). */
-function stepAt(s: ClipSteps, n: number, t: number, side: Edge): number[] {
+/**
+ * The value of a STEP channel: the last key whose instant (the pass's start plus the key's time, in show time) is
+ * reached at `now` on this side (see reached).
+ */
+function stepAt(s: ClipSteps, n: number, passS: number, now: number, side: Edge): number[] {
   let k = 0;
-  for (let i = 1; i < s.at.length; i++) if (side === "in" ? s.at[i]! <= t + CLIP_EDGE_S : s.at[i]! < t - CLIP_EDGE_S) k = i;
+  for (let i = 1; i < s.at.length; i++) if (reached(passS + s.at[i]!, now, side)) k = i;
   return s.values.slice(n * k, n * k + n) as number[];
 }
 
@@ -186,8 +192,9 @@ function stepAt(s: ClipSteps, n: number, t: number, side: Edge): number[] {
  * Joint-local poses (rig joint index → pose) of a clip at clip time t, between its 24 fps samples. A channel the file
  * keys as STEP holds each key until the key's own time instead ("out": until just before it).
  */
-function clipPose(rig: { joints: readonly Joint[] }, clip: NonNullable<ReturnType<typeof clipOf>>, t: number, side: Edge = "in"): [number, JointPose][] {
+function clipPose(rig: { joints: readonly Joint[] }, clip: NonNullable<ReturnType<typeof clipOf>>, startS: number, now: number, side: Edge = "in"): [number, JointPose][] {
   const { cs } = clip;
+  const { pass, t } = clipAt(cs, startS, now, side), passS = startS + pass * cs.durationS;
   const at = (k: number) => Math.min(k / cs.fps, cs.durationS);
   const k = Math.min(Math.floor(t * cs.fps + 1e-9), cs.frames - 1), k1 = Math.min(k + 1, cs.frames - 1);
   const span = at(k1) - at(k), f = span > 1e-12 ? clamp((t - at(k)) / span, 0, 1) : 0;
@@ -196,11 +203,11 @@ function clipPose(rig: { joints: readonly Joint[] }, clip: NonNullable<ReturnTyp
   return clip.joints.map(({ j, rot, pos, size, steps }) => {
     const rest = rig.joints[j]!.restLocal;
     const p: JointPose = {
-      positionM: steps?.translation ? (stepAt(steps.translation, 3, t, side) as unknown as Vec3) : pos ? lerp(v(pos, k), v(pos, k1), f) : rest.positionM,
-      rotation: steps?.rotation ? (stepAt(steps.rotation, 4, t, side) as unknown as Quat) : rot ? slerp(q(rot, k), q(rot, k1), f) : rest.rotation,
+      positionM: steps?.translation ? (stepAt(steps.translation, 3, passS, now, side) as unknown as Vec3) : pos ? lerp(v(pos, k), v(pos, k1), f) : rest.positionM,
+      rotation: steps?.rotation ? (stepAt(steps.rotation, 4, passS, now, side) as unknown as Quat) : rot ? slerp(q(rot, k), q(rot, k1), f) : rest.rotation,
     };
     // Sizes are linear between samples, as glTF plays a linear scale channel.
-    if (steps?.scale) p.size = stepAt(steps.scale, 3, t, side) as unknown as Vec3;
+    if (steps?.scale) p.size = stepAt(steps.scale, 3, passS, now, side) as unknown as Vec3;
     else if (size) p.size = lerp(v(size, k), v(size, k1), f);
     return [j, p];
   });
@@ -214,8 +221,16 @@ function clipPose(rig: { joints: readonly Joint[] }, clip: NonNullable<ReturnTyp
  * differ only at span edges; a release, a handover and a jump check compare them.
  */
 export type Edge = "in" | "out";
-const covers = (s: { from: number; to: number }, u: number, side: Edge) =>
-  side === "in" ? spanOwns(s, u) : s.from < u && u <= s.to;
+/** Show time of local time u in beat i. */
+const showAt = (c: Ctx, i: number, u: number): number => c.tl.beats[i]!.startS + u * c.tl.beats[i]!.durationS;
+/** Whether the local instant `a` of beat i has happened by local time u, on this side (see reached). */
+const past = (c: Ctx, i: number, a: number, u: number, side: Edge): boolean => reached(showAt(c, i, a), showAt(c, i, u), side);
+/**
+ * Whether a span of beat i owns local time u on this side: "in" owns its start and not its end (the last instant of a
+ * beat is closed), "out" its end and not its start. The edges are instants (see reached).
+ */
+const covers = (c: Ctx, i: number, s: { from: number; to: number }, u: number, side: Edge) =>
+  (past(c, i, s.from, u, side) && !past(c, i, s.to, u, side)) || (side === "in" && u === 1 && s.to === 1);
 /** The out side of the first instant of a beat is the previous beat's end, which callers reach through start poses. */
 const sideAt = (u: number, side: Edge): Edge => (u === 0 ? "in" : side);
 
@@ -264,19 +279,19 @@ export function rootPose(c: Ctx, id: Id, i: number, u: number, side: Edge = "in"
   if (i > 0 && !c.tl.beats[i]!.beat) return rootPose(c, id, i - 1, 1, "in");
   side = sideAt(u, side);
   const holds = holdsOn(c, i, id);
-  const active = [...holds].reverse().find((h) => covers(h, u, side));
+  const active = [...holds].reverse().find((h) => covers(c, i, h, u, side));
   if (active) {
     const s = socketAt(c, active.holderId, active.hand, i, u, side);
     if (s) return { pose: poseMul(s, offsetOf(c, i, active)), heldBy: active.holderId };
   }
   // The release anchor: where the hand had the object at the last instant it held it (its out side).
-  const prev = [...holds].reverse().find((h) => (side === "in" ? h.to <= u && !(u === 1 && h.to === 1) : h.to < u));
+  const prev = [...holds].reverse().find((h) => past(c, i, h.to, u, side) && !(side === "in" && u === 1 && h.to === 1));
   let startAt = 0, start = startPose(c, id, i), fromRelease = false;
   if (prev) {
     const s = socketAt(c, prev.holderId, prev.hand, i, prev.to, "out");
     if (s) { startAt = prev.to; start = poseMul(s, offsetOf(c, i, prev)); fromRelease = true; }
   }
-  const nextFrom = Math.min(...holds.filter((h) => (side === "in" ? h.from > u : h.from >= u)).map((h) => h.from), Infinity);
+  const nextFrom = holds.reduce((first, h) => (past(c, i, h.from, u, side) ? first : Math.min(first, h.from)), Infinity);
   const keys = (trackOf(c, i, id)?.poses ?? []).filter((k) => (fromRelease ? k.at > startAt : k.at >= startAt) && k.at < nextFrom && !holds.some((h) => k.at >= h.from && k.at < h.to));
   const run: { at: number; pose: Pose }[] = keys.length && keys[0]!.at === startAt && !fromRelease ? [] : [{ at: startAt, pose: start }];
   for (const k of keys) run.push({ at: k.at, pose: { positionM: k.positionM, rotation: k.rotation } });
@@ -288,7 +303,7 @@ export function shownAt(c: Ctx, id: Id, i: number, u: number, side: Edge = "in")
   side = sideAt(u, side);
   const keys = trackOf(c, i, id)?.visibility ?? [];
   let last: boolean | undefined;
-  for (const k of keys) if (side === "in" ? k.at <= u : k.at < u) last = k.shown;
+  for (const k of keys) if (past(c, i, k.at, u, side)) last = k.shown;
   if (last !== undefined) return last;
   if (i === 0) return c.input.scene.members[id]!.shown;
   const k = `${id}|${i}`;
@@ -468,7 +483,7 @@ function pose(c: Ctx, id: Id, i: number, u: number, side: Edge, world: Pose, rd:
   // Breathing and waving run on show time without the blank shots, which hold the pose still.
   const t = c.activeStart[i]! + u * D;
   const H = c.input.scene.members[id]!.heightM;
-  const moves = (trackOf(c, i, id)?.moves ?? []).filter((m) => covers(m, u, side));
+  const moves = (trackOf(c, i, id)?.moves ?? []).filter((m) => covers(c, i, m, u, side));
 
   // Rest globals in member space (metres).
   const mrest: MGlobal[] = model.map((g) => ({ pos: scale(poseApply(m2m, g.pos), s), rot: qnorm(qmul(m2m.rotation, g.rot)), eff: s * g.scale }));
@@ -580,7 +595,7 @@ function pose(c: Ctx, id: Id, i: number, u: number, side: Edge, world: Pose, rd:
     if (wClip > 0) {
       const base = [...locals];
       for (let j = 0; j < locals.length; j++) locals[j] = rest[j]!;
-      for (const [j, p] of clipPose(rig, clip, clipTime(clip.cs, (u - clipMove.from) * D, side), side)) locals[j] = p;
+      for (const [j, p] of clipPose(rig, clip, showAt(c, i, clipMove.from), showAt(c, i, u), side)) locals[j] = p;
       const g = fk(), pp = g[rig.pelvis]!.pos;
       setGlobalPos(g, rig.pelvis, [mrest[rig.pelvis]!.pos[0], pp[1], mrest[rig.pelvis]!.pos[2]]);
       for (let j = 0; j < locals.length; j++) locals[j] = blendPose(base[j]!, locals[j]!, wClip);
@@ -650,13 +665,13 @@ function skeletonPose(c: Ctx, id: Id, i: number, u: number, side: Edge, sk: Skel
   const D = c.tl.beats[i]!.durationS;
   const rest: Pose[] = sk.joints.map((j) => j.restLocal);
   const out = rest.map((l) => ({ positionM: l.positionM, rotation: l.rotation }));
-  const mv = (trackOf(c, i, id)?.moves ?? []).find((m) => m.kind === "clip" && covers(m, u, side));
+  const mv = (trackOf(c, i, id)?.moves ?? []).find((m) => m.kind === "clip" && covers(c, i, m, u, side));
   const clip = mv?.kind === "clip" ? clipOf(c, id, sk, mv.clipId) : null;
   if (!clip || !mv) return out;
   const w = ramp(mv, u, D);
   if (w <= 0) return out;
   const posed: JointPose[] = [...rest];
-  for (const [j, p] of clipPose(sk, clip, clipTime(clip.cs, (u - mv.from) * D, side), side)) posed[j] = p;
+  for (const [j, p] of clipPose(sk, clip, showAt(c, i, mv.from), showAt(c, i, u), side)) posed[j] = p;
   // Blend from rest first, then take the anchor's sideways move (member axes; height kept) off every root, so the
   // anchor stays over the path while a turning root blends in too. A size blends from the rest scale like a place.
   return inPlace(sk.frame, posed.map((p, k) => {
@@ -677,7 +692,7 @@ function reachPoint(c: Ctx, id: Id, targetId: Id, i: number, u: number, side: Ed
     const mid = lerp(mine, other, 0.5);
     return [mid[0], REACH_HEIGHT * Math.min(me.heightM, tm.heightM) + Math.min(mine[1], other[1]), mid[2]];
   }
-  const active = [...holdsOn(c, i, targetId)].reverse().find((h) => covers(h, u, side));
+  const active = [...holdsOn(c, i, targetId)].reverse().find((h) => covers(c, i, h, u, side));
   // Reaching for what someone else holds goes to their hand; reaching while holding it is refused when the scene is built.
   if (active) return socketAt(c, active.holderId, active.hand, i, u, side)?.positionM ?? null;
   const p = rootPose(c, targetId, i, u, side).pose;
@@ -798,8 +813,9 @@ export function jumpsIn(c: Ctx): number[] {
     }
   }
   const out: number[] = [];
-  for (const t of [...at].filter((t) => t > 0 && t <= c.tl.totalS).sort((a, b) => a - b)) {
-    if (out.length && t - out[out.length - 1]! < 1e-9) continue;
+  // Each candidate at its canonical time (see instantOf), once: two candidates that are one instant are one jump.
+  for (const t of [...at].map(instantOf).filter((t) => t > 0 && t <= c.tl.totalS).sort((a, b) => a - b)) {
+    if (out.length && sameInstant(out[out.length - 1]!, t)) continue;
     if (ids.some((id) => !sameSides(memberIn(c, id, t, "out"), memberIn(c, id, t, "in")))) out.push(t);
   }
   return out;
