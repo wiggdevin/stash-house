@@ -86,6 +86,7 @@ export const pagePolicies: Record<string, RoutePolicy> = {
 export const modalPolicies: Record<string, RoutePolicy> = { "@modal/(.)i/[itemId]": "shared", "@modal/[...catchAll]": "shared", "@modal": "shared" };
 export const metadataPolicies: Record<string, RoutePolicy> = {
   "(library)/(browse)/b/[boardId]/page.tsx": "shared", "(library)/(browse)/boards/page.tsx": "shared",
+  "(library)/(browse)/inspiration/page.tsx": "shared", "(library)/(browse)/inspiration/[id]/page.tsx": "shared",
   "(library)/(browse)/inbox/page.tsx": "shared", "(library)/(browse)/search/page.tsx": "shared", "(library)/i/[itemId]/page.tsx": "shared",
   "layout.tsx": "shared", "makes/site/[makeId]/page.tsx": "fenced-6",
 };
