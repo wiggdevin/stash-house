@@ -68,7 +68,7 @@ it("filters by pair, denies without saves, disables when off, handles revoke con
   cleanup();
   const p2 = await open([], [conn("Live", 20), conn("Old", 4, new Date().toISOString()), conn("Soon", 13), conn("Later", 16), conn("Edge", 13.5)]);
   const group = (await screen.findByText("Revoked (1)")).closest("details");
-  expect([group?.open, group?.contains(screen.getByText("Old")), (await screen.findByText(/in 13 days/)).className.includes("text-amber-200"), screen.getByText(/in 14 days/).className.includes("text-amber-200"), screen.getByText(/in 16 days/).className.includes("text-amber-200")]).toEqual([false, true, true, false, false]);
+  expect([group?.open, group?.contains(screen.getByText("Old")), (await screen.findByText(/in 13 days/)).className.includes("text-foreground"), screen.getByText(/in 14 days/).className.includes("text-foreground"), screen.getByText(/in 16 days/).className.includes("text-foreground")]).toEqual([false, true, true, false, false]);
   fireEvent.click(screen.getAllByText("Revoke")[0]!); fireEvent.click(screen.getByText("Cancel"));
   fireEvent.click(screen.getAllByText("Revoke")[0]!);
   const yes = () => screen.getByRole("button", { name: /Yes, revoke Live/ });

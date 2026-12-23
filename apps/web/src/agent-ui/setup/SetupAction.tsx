@@ -1,19 +1,17 @@
 "use client";
 import { PanelsTopLeft } from "lucide-react";
-import { Row } from "@/ui";
+import { Button, Field, Row, SectionHeader } from "@/ui";
 import { appPath } from "@stash/schema";
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { SETUP_GRANT_MS, SETUP_MAX_PICKS, setupAction, setupPlan, type SetupPlan, type SetupPreview, type SetupStatus } from "@/contracts/workspace-setup";
-import { ScopedAnchor } from "@/lib/auth/scoped-tags";
 import { cn } from "@/lib/cn";
 import { discardSetup as discard, establishOwner, failure, formatTime, mcpUrl, ReviewError, setupRequest as request, smaller, tooLarge, useConnectPoll, useExpired, usePersonalSetup } from "../review/connect";
-import { CARD, clients, field as baseField, primary, ReviewDialog, target } from "../review/Reviews";
+import { CARD, ClientSetup, clients, ReviewDialog } from "../review/Reviews";
 import { plural } from "../shared";
 
 type Picks = SetupPlan["picks"];
 type Detail = { requestId: string; setup?: SetupStatus; token: RefObject<string> };
-const field = "mt-1 " + baseField;
-export function SetupList() { return usePersonalSetup() ? <section className="space-y-2"><h2 className="font-semibold">Workspace setups</h2><Setups /></section> : null; }
+export function SetupList() { return usePersonalSetup() ? <section className="space-y-2"><SectionHeader>Workspace setups</SectionHeader><Setups /></section> : null; }
 
 function Setups({ detail }: { detail?: Detail }) {
   const [rows, setRows] = useState<SetupStatus[] | null>(detail?.setup ? [detail.setup] : null), [readError, setReadError] = useState("");
@@ -42,17 +40,17 @@ function Setups({ detail }: { detail?: Detail }) {
   }
   return (
     <>
-      {error && <p role="alert" className="text-xs text-amber-200">{error}</p>}
-      {rows?.length === 0 && <p className="text-sm text-muted-foreground" role="status">{detail ? "This setup is unavailable." : "Select items in the library or saves on a board and choose Setup."}</p>}
+      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      {rows?.length === 0 && <p className="text-sm text-muted-foreground" role="status">{detail ? "This setup is unavailable." : "Select library items or board saves, then Setup."}</p>}
       {rows?.map((row) => <SetupCard key={row.requestId} row={row} busy={busy} revoke={revoke} token={detail?.setup && token} />)}
-      {(readError || (detail && !rows?.length)) && <button type="button" className={target} onClick={() => setRetry((n) => n + 1)}>Refresh status</button>}
+      {(readError || (detail && !rows?.length)) && <Button variant="secondary" size="sm" onClick={() => setRetry((n) => n + 1)}>Refresh status</Button>}
     </>
   );
 }
 
 function SetupCard({ row, busy, revoke, token }: { row: SetupStatus; busy: boolean; revoke: (id: string) => void; token?: RefObject<string> }) {
   const expired = useExpired(row.expires), status = row.status === "waiting" && expired ? "expired" : row.status, heading = useRef<HTMLHeadingElement>(null), result = row.result;
-  const link = cn(target, "inline-flex items-center bg-gray-800 hover:bg-gray-700"), [copyState, setCopyState] = useState<"ready" | "copying" | "copied" | "failed">("ready"), copying = useRef(false);
+  const [copyState, setCopyState] = useState<"ready" | "copying" | "copied" | "failed">("ready"), copying = useRef(false);
   useLayoutEffect(() => { if (token && status !== "waiting") token.current = ""; if (token && document.activeElement === document.body) heading.current?.focus({ preventScroll: true }); }, [token, status, busy]);
   async function copy() {
     if (!token?.current || busy || copying.current || Date.now() >= row.expires) return;
@@ -62,27 +60,32 @@ function SetupCard({ row, busy, revoke, token }: { row: SetupStatus; busy: boole
   return (
     <article className={cn(CARD, "text-sm wrap-anywhere")}>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 ref={heading} tabIndex={-1} className="font-medium text-white outline-none">{row.agentName} · {clients[row.client]}</h3>
+        <h3 ref={heading} tabIndex={-1} className="font-medium outline-none">{row.agentName} · {clients[row.client]}</h3>
         <p className="text-xs text-muted-foreground" role="status">{status[0]!.toUpperCase() + status.slice(1)}{status === "waiting" && " · Expires " + formatTime(row.expires)}</p>
       </div>
-      <div className="text-[13px] text-gray-300"><p>Board · {row.boardTitle} · {plural(row.count, "pick")}</p><p>Blank canvas · {row.canvasTitle}</p></div>
+      <div><p>Board · {row.boardTitle} · {plural(row.count, "pick")}</p><p>Blank canvas · {row.canvasTitle}</p></div>
       {status === "waiting" && <>
         {token && (
-          <div className="space-y-2 border-t border-white/[.06] pt-3 text-[13px] leading-5">
-            <p>Copy once before closing. Set the invitation privately as <code>STASH_SETUP_TOKEN</code> in a fresh {clients[row.client]} client. Keep it out of chat, links and commands.</p>
-            <p>HTTP MCP · <code className="select-all text-xs text-white">{mcpUrl()}</code></p>
-            <p>{row.client === "codex" ? <>Set <code>bearer_token_env_var = "STASH_SETUP_TOKEN"</code>.</> : <>Set the Authorization header to <code>{"Bearer ${STASH_SETUP_TOKEN}"}</code>.</>} Call <code>setup_workspace</code> with <code>{"{}"}</code>.</p>
-            <button type="button" className={primary} aria-disabled={busy || copyState === "copying" || copyState === "copied"} onClick={copy}>{copyState === "copied" ? <span role="status">Invitation copied.</span> : "Copy invitation"}</button>
-            {copyState === "failed" && <p role="alert" className="text-amber-200">Allow clipboard access and try again.</p>}
+          <div>
+            <p>Copy once before closing, for a fresh {clients[row.client]} client. Keep it private and out of chat, links and commands.</p>
+            <ClientSetup>
+              <p>Set the invitation privately as <code>STASH_SETUP_TOKEN</code> in a fresh {clients[row.client]} client.</p>
+              <p>HTTP MCP · <code className="select-all text-xs">{mcpUrl()}</code></p>
+              <p>{row.client === "codex" ? <>Set <code>bearer_token_env_var = "STASH_SETUP_TOKEN"</code>.</> : <>Set the Authorization header to <code>{"Bearer ${STASH_SETUP_TOKEN}"}</code>.</>} Call <code>setup_workspace</code> with <code>{"{}"}</code>.</p>
+            </ClientSetup>
           </div>
         )}
-        <button type="button" aria-label={"Revoke setup for " + row.agentName} className={cn(target, "border border-gray-700")} disabled={busy} onClick={() => revoke(row.requestId)}>Revoke</button>
+        <div className="flex flex-wrap items-center gap-2">
+          {token && <Button aria-disabled={busy || copyState === "copying" || copyState === "copied"} onClick={copy}>{copyState === "copied" ? <span role="status">Invitation copied.</span> : "Copy invitation"}</Button>}
+          <Button variant="danger" size={token ? "md" : "sm"} aria-label={"Revoke setup for " + row.agentName} disabled={busy} onClick={() => revoke(row.requestId)}>Revoke</Button>
+        </div>
+        {token && copyState === "failed" && <p role="alert" className="text-destructive">Allow clipboard access and try again.</p>}
       </>}
       {status === "completed" && result?.requestId === row.requestId && (
         <div className="flex flex-wrap items-center gap-2">
           <p className="mr-auto">{result.added} added · {result.existing} existing</p>
-          {result.board.href === appPath("/b/" + encodeURIComponent(result.board.id)) && <ScopedAnchor className={link} href={result.board.href}>Open board</ScopedAnchor>}
-          {result.canvas.href === appPath("/canvas/" + encodeURIComponent(result.canvas.id)) && <ScopedAnchor className={link} href={result.canvas.href}>Open canvas</ScopedAnchor>}
+          {result.board.href === appPath("/b/" + encodeURIComponent(result.board.id)) && <Button variant="secondary" size="sm" href={result.board.href}>Open board</Button>}
+          {result.canvas.href === appPath("/canvas/" + encodeURIComponent(result.canvas.id)) && <Button variant="secondary" size="sm" href={result.canvas.href}>Open canvas</Button>}
         </div>
       )}
     </article>
@@ -96,8 +99,8 @@ export function SetupAction({ picks, stale, menu }: { menu?: boolean; picks: Pic
   return <>
     {menu ? <Row aria-haspopup="dialog" disabled={stale} onClick={() => setOpened(selection)}>
       <PanelsTopLeft aria-hidden className="size-4" />Setup
-    </Row> : <button type="button" className={cn(target, "bg-gray-800 hover:bg-gray-700")} aria-haspopup="dialog" disabled={stale} onClick={() => setOpened(selection)}>Setup</button>}
-    {stale && <span role="status" className="text-xs text-amber-200">Select visible items for setup.</span>}
+    </Row> : <Button variant="secondary" size="sm" aria-haspopup="dialog" disabled={stale} onClick={() => setOpened(selection)}>Setup</Button>}
+    {stale && <span role="status" className="px-3 text-xs text-foreground">Select visible items for setup.</span>}
     {opened && selection === opened && <SetupDialog picks={picks} close={() => setOpened(null)} />}
   </>;
 }
@@ -142,17 +145,17 @@ function SetupDialog({ picks, close }: { picks: Picks; close: () => void }) {
 
   return (
     <ReviewDialog title={approved ? "Workspace setup" : preview ? "Check workspace setup" : "New board and canvas"} comparing={!!approved} busy={busy && !!preview} close={close}>
-      {approved ? <>{!approved.setup && <p role="alert">Could not confirm approval. Check the status here or in Connect before trying again. Revoke any unused invitation.</p>}<Setups detail={{ ...approved, token }} /><p className="text-xs text-muted-foreground">Reopen Workspace setups in Connect to check progress. This history clears on restart.</p></>
+      {approved ? <>{!approved.setup && <p role="alert" className="text-destructive">Could not confirm approval. Check the status here or in Connect before trying again. Revoke any unused invitation.</p>}<Setups detail={{ ...approved, token }} /><p className="text-xs text-muted-foreground">Check progress in Connect. History clears on restart.</p></>
         : preview ? <Confirmation preview={preview} busy={busy} approve={approve} edit={() => { release(); setPreview(null); }} /> : (
           <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); void prepare(); }}>
-            <p>Save {plural(picks.length, "pick")} on a new board and create a blank canvas. Preview before inviting an agent.</p>
-            <fieldset className="grid min-w-0 gap-3 text-xs sm:grid-cols-2" disabled={busy}>
+            <p>Save {plural(picks.length, "pick")} on a new board and create a blank canvas.</p>
+            <fieldset className="grid min-w-0 gap-3 sm:grid-cols-2" disabled={busy}>
               {([["boardTitle", "Board name"], ["canvasTitle", "Canvas name"], ["agentName", "Agent name"]] as const).map(([key, label]) => (
-                <label key={key} className="min-w-0">{label}<input className={field} autoComplete="off" required maxLength={key === "agentName" ? 60 : 200} value={names[key]} onChange={(e) => { setNames({ ...names, [key]: e.target.value }); setError(""); }} /></label>
+                <Field key={key} label={label} autoComplete="off" required maxLength={key === "agentName" ? 60 : 200} value={names[key]} onChange={(e) => { setNames({ ...names, [key]: e.target.value }); setError(""); }} />
               ))}
-              <label className="min-w-0">Destination<select aria-label="Destination" className={field} value={names.client} onChange={(e) => { setNames({ ...names, client: e.target.value as SetupPlan["client"] }); setError(""); }}>{Object.entries(clients).map(([k, label]) => <option key={k} value={k}>{label}</option>)}</select></label>
+              <Field as="select" label="Destination" value={names.client} onChange={(e) => { setNames({ ...names, client: e.target.value as SetupPlan["client"] }); setError(""); }}>{Object.entries(clients).map(([k, label]) => <option key={k} value={k}>{label}</option>)}</Field>
             </fieldset>
-            <div className="flex flex-wrap items-center justify-end gap-2">{(problem || error) && <p role="alert" className="flex-1 text-xs text-amber-200">{problem || error}</p>}<button type="submit" className={primary} disabled={busy || !!problem || !parsed.success}>{busy ? "Preparing…" : "Preview"}</button></div>
+            <div className="flex flex-wrap items-center justify-end gap-2">{(problem || error) && <p role="alert" className="flex-1 text-sm text-destructive">{problem || error}</p>}<Button type="submit" busy={busy} disabled={!!problem || !parsed.success}>Preview</Button></div>
           </form>
         )}
     </ReviewDialog>
@@ -164,22 +167,22 @@ function Confirmation({ preview, busy, approve, edit }: { preview: SetupPreview;
   return (
     <>
       <div className="grid gap-4 sm:grid-cols-2">
-        <dl className="grid grid-cols-2 gap-x-3 gap-y-2 sm:block sm:space-y-3">{[["Board", plan.boardTitle], ["Blank canvas", plan.canvasTitle], ["Workspace", destination], ["Agent", `${plan.agentName} · ${clients[plan.client]}`]].map(([label, value]) => <div key={label}><dt className="text-xs text-muted-foreground">{label}</dt><dd className="whitespace-pre-wrap font-medium text-white">{value}</dd></div>)}</dl>
+        <dl className="grid grid-cols-2 gap-x-3 gap-y-2 sm:block sm:space-y-3">{[["Board", plan.boardTitle], ["Blank canvas", plan.canvasTitle], ["Workspace", destination], ["Agent", `${plan.agentName} · ${clients[plan.client]}`]].map(([label, value]) => <div key={label}><dt className="text-xs text-muted-foreground">{label}</dt><dd className="whitespace-pre-wrap font-medium">{value}</dd></div>)}</dl>
         <div className="min-w-0">
-          <div className="flex items-center justify-between gap-1"><h3 className="text-xs text-muted-foreground">{plural(plan.picks.length, "pick")} to save on the board</h3><button type="button" className={target} onClick={() => setShowIds((v) => !v)}>{showIds ? "Hide IDs" : "Show IDs"}</button></div>
-          <ol tabIndex={0} aria-label="Board picks" className="max-h-[32dvh] divide-y divide-white/[.06] overflow-auto rounded-xl bg-gray-900 px-3 focus-visible:ring-2 focus-visible:ring-gray-300">
-            {plan.picks.map(({ itemId, part }, i) => <li className="py-2" key={i}><div className="flex min-h-6 items-center justify-between gap-3"><span className="whitespace-pre-wrap text-white">{titles[i] || itemId}</span><span className="max-w-1/2 shrink-0 text-right text-xs text-gray-300">{part ?? "Whole item"}</span></div>{showIds && <p className="text-xs text-muted-foreground">{itemId}</p>}</li>)}
+          <div className="flex items-center justify-between gap-1"><h3 className="text-xs text-muted-foreground">{plural(plan.picks.length, "pick")}</h3><Button variant="quiet" size="sm" onClick={() => setShowIds((v) => !v)}>{showIds ? "Hide IDs" : "Show IDs"}</Button></div>
+          <ol tabIndex={0} aria-label="Board picks" className="max-h-[32dvh] divide-y divide-white/[.06] overflow-auto rounded-card bg-raised px-3 focus-visible:ring-2 focus-visible:ring-gray-300">
+            {plan.picks.map(({ itemId, part }, i) => <li className="py-2" key={i}><div className="flex min-h-6 items-center justify-between gap-3"><span className="whitespace-pre-wrap">{titles[i] || itemId}</span><span className="max-w-1/2 shrink-0 text-right text-xs text-muted-foreground">{part ?? "Whole item"}</span></div>{showIds && <p className="text-xs text-muted-foreground">{itemId}</p>}</li>)}
           </ol>
         </div>
       </div>
-      <div className="space-y-2 border-t border-white/[.06] pt-3 text-[13px] leading-5">
+      <div className="space-y-2">
         <p>The agent can save these picks on a new board and create a blank canvas once. The invitation grants no canvas access. Item placement needs separate approval.</p>
         <p>Share privately. Anyone with the invitation can use it for up to {SETUP_GRANT_MS / 60_000} minutes or until restart. Stash House won’t contact the agent or change existing connections.</p>
       </div>
-      <div className="sticky bottom-0 -mx-4 -mb-4 flex flex-wrap items-center justify-end gap-2 border-t border-white/[.06] bg-gray-950 px-4 py-3">
-        {expired && <p role="alert" className="mr-auto text-amber-200">Preview expired. Preview again to approve.</p>}
-        <button type="button" disabled={busy} className={target} onClick={edit}>Edit</button>
-        {!expired && <button type="button" disabled={busy} className={primary} onClick={approve}>{busy ? "Approving…" : "Approve once"}</button>}
+      <div className="sticky bottom-0 -mx-panel -mb-panel flex flex-wrap items-center justify-end gap-2 bg-surface px-panel py-3">
+        {expired && <p role="alert" className="mr-auto text-destructive">Preview expired. Preview again to approve.</p>}
+        <Button variant="secondary" disabled={busy} onClick={edit}>Edit</Button>
+        {!expired && <Button busy={busy} onClick={approve}>Approve once</Button>}
       </div>
     </>
   );
