@@ -33,7 +33,7 @@ export function DirectionBlock({ source, children }: { source: string; children?
           <Suspense fallback={<p className="text-xs text-muted-foreground">Preparing direction…</p>}><Renderer program={program} /></Suspense>
         </PanelBoundary>
       </PanelControls.Provider>
-      <p data-testid="direction-target" className="mt-2 text-xs text-muted-foreground" role="status">{status && status !== "Palette applied" ? status : target}</p>
+      <p data-testid="direction-target" className="text-xs text-muted-foreground" role="status">{status && status !== "Palette applied" ? status : target}</p>
       {children}
     </Surface>
   );

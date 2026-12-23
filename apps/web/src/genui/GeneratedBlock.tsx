@@ -109,7 +109,7 @@ function GeneratedPanel(blockProps: GeneratedBlockProps) {
           height={320}
         />
         {!live && componentBlock.artifactId && (
-          <div className="border-t border-gray-800 px-3 pb-2.5 pt-0.5">
+          <div className="px-3 py-2">
             <PinToCanvasButton
               panel={{
                 libraryId: "widget",
@@ -159,7 +159,7 @@ function GeneratedPanel(blockProps: GeneratedBlockProps) {
   return (
     <Surface variant="raised" {...meta} aria-busy={live} className="grid gap-stack p-stack">
       <PanelControls.Provider value={{ canApply: ready && !!frame && !frame.locked, canAnswer: ready && !!answer, status, act }}><Suspense fallback={LOADING}><ChatRenderer program={program} live={live} /></Suspense></PanelControls.Provider>
-      {program.startsWith("root = Palette(") && <p className="mt-2 text-xs text-muted-foreground" role="status">{status && status !== "Palette applied" ? status : target}</p>}
+      {program.startsWith("root = Palette(") && <p className="text-xs text-muted-foreground" role="status">{status && status !== "Palette applied" ? status : target}</p>}
       {pin}
     </Surface>
   );

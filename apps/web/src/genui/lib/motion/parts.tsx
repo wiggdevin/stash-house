@@ -1,16 +1,16 @@
 "use client";
-import { Button, IconButton, Field } from "@/ui";
+import { Button, FilterChip, IconButton, Field } from "@/ui";
 import { EASES, MOTION_DEFAULTS, MOTION_LIMITS, MOTION_PRESET_LABEL, MOTION_PRESETS, presetSteps, type AnimStep, type EaseName, type FrameNode, type MotionPreset, type NativeNode } from "@stash/schema";
 import { Check, ChevronDown, X } from "lucide-react";
 import { useReducedMotion } from "motion/react";
-import { useContext, useEffect, useMemo, useState } from "react";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { cn } from "@/lib/cn";
 import { layerLabel } from "@/maker-canvas/layer-label";
-import { focusRing, Segmented } from "@/maker/clip/ui";
+import { Segmented } from "@/maker/clip/ui";
 import { NO_FILL_CANVAS } from "@/maker/node-css";
 import { PosedNode } from "@/maker/motion/overlay";
 import { MotionPlayer } from "@/maker/motion/player";
-import { MotionContext } from "./host";
+import { MotionContext, type MotionHost } from "./host";
 
 export const AUDITION_PRESETS: readonly MotionPreset[] = ["fade-up", "slide-in-left", "scale-pop"];
 const MORE_PRESETS = MOTION_PRESETS.filter((p) => !AUDITION_PRESETS.includes(p));
@@ -46,9 +46,33 @@ function MiniPreview({ frame, kids, targets, preset, width }: { frame: FrameNode
   );
 }
 
-export function MotionAudition({ tileWidth = 92 }: { tileWidth?: number }) {
-  const host = useContext(MotionContext), [more, setMore] = useState(false);
-  if (!host) return null;
+const TILE_GAP = 12, SCROLLBAR_SHARE = 10;
+// The player needs a pixel width, so measure the column its tile fills.
+function useTileWidth(fallback: number) {
+  const ref = useRef<HTMLDivElement>(null), [width, setWidth] = useState(fallback);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const measure = () => Math.floor((el.clientWidth - TILE_GAP) / 2);
+    if (el.clientWidth) setWidth(measure());
+    // Taller tiles can bring in a scrollbar, which narrows them again. Ignore growth that small so they settle.
+    const observer = new ResizeObserver(() => {
+      const next = measure();
+      if (next > 0) setWidth((width) => next < width || next > width + SCROLLBAR_SHARE ? next : width);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  return { ref, width };
+}
+
+export function MotionAudition() {
+  const host = useContext(MotionContext);
+  return host ? <Audition host={host} /> : null;
+}
+
+function Audition({ host }: { host: MotionHost }) {
+  const [more, setMore] = useState(false), tile = useTileWidth(140);
   const { frame, kids, targets, chosen, readOnly } = host, none = targets.length === 0;
   const apply = (preset: MotionPreset) => host.act("motion.applyPreset", { preset, nodeIds: targets.map((n) => n.id) });
   const targetNote = (
@@ -57,12 +81,12 @@ export function MotionAudition({ tileWidth = 92 }: { tileWidth?: number }) {
     </p>
   );
   const grid = (
-    <div className="grid grid-cols-3 gap-stack">
+    <div ref={tile.ref} className="grid grid-cols-2 gap-stack">
       {AUDITION_PRESETS.map((p) => readOnly ? (
-        <figure key={p} data-testid={`motion-preset-${p}`} className="flex min-w-0 flex-col items-center gap-1.5 p-1.5 text-xs leading-4 text-gray-300"><MiniPreview frame={frame} kids={kids} targets={targets} preset={p} width={tileWidth} /><figcaption>{MOTION_PRESET_LABEL[p]}</figcaption></figure>
+        <figure key={p} data-testid={`motion-preset-${p}`} className="flex min-w-0 flex-col gap-1.5 text-xs leading-4 text-foreground"><MiniPreview frame={frame} kids={kids} targets={targets} preset={p} width={tile.width} /><figcaption>{MOTION_PRESET_LABEL[p]}</figcaption></figure>
       ) : (
-        <Button key={p} type="button" disabled={none} aria-pressed={chosen === p} data-testid={`motion-preset-${p}`} onClick={() => apply(p)} variant="quiet" className={cn("group flex min-w-0 flex-col items-center gap-1.5 rounded-row p-1.5 text-xs leading-4 text-gray-300 transition-colors duration-150 hover:bg-white/[0.06] disabled:opacity-40 max-sm:min-h-11", chosen === p && "bg-white/[0.08] text-white ring-1 ring-white/25", focusRing)}>
-          <MiniPreview frame={frame} kids={kids} targets={targets} preset={p} width={tileWidth} />
+        <Button key={p} type="button" disabled={none} aria-pressed={chosen === p} data-testid={`motion-preset-${p}`} onClick={() => apply(p)} variant="quiet" className={cn("flex min-w-0 flex-col items-start gap-1.5 rounded-row p-0 leading-4", chosen === p && "text-white ring-2 ring-foreground")}>
+          <MiniPreview frame={frame} kids={kids} targets={targets} preset={p} width={tile.width} />
           {MOTION_PRESET_LABEL[p]}
           {chosen === p && <span data-testid="motion-preset-applied" className="inline-flex items-center gap-0.5 text-xs font-medium text-foreground"><Check className="size-3" aria-hidden /> Applied</span>}
         </Button>
@@ -74,12 +98,12 @@ export function MotionAudition({ tileWidth = 92 }: { tileWidth?: number }) {
       {readOnly ? <>{grid}{targetNote}</> : <>{targetNote}{grid}</>}
       {!readOnly && (
         <>
-          <Button type="button" aria-expanded={more} data-testid="motion-more-presets" onClick={() => setMore((m) => !m)} variant="quiet" className={cn("flex h-7 w-fit items-center gap-1 rounded-control px-2 text-xs text-muted-foreground hover:bg-white/10 hover:text-white max-sm:h-11", focusRing)}>
-            More presets <ChevronDown className={cn("size-3.5 transition-transform duration-150", more && "rotate-180")} aria-hidden />
+          <Button type="button" aria-expanded={more} data-testid="motion-more-presets" onClick={() => setMore((m) => !m)} variant="quiet" size="sm" className="w-fit">
+            More presets <ChevronDown className={cn("size-4 transition-transform duration-150", more && "rotate-180")} aria-hidden />
           </Button>
           {more && (
             <div className="flex flex-wrap gap-1.5">
-              {MORE_PRESETS.map((p) => <Button key={p} type="button" disabled={none} aria-pressed={chosen === p} data-testid={`motion-preset-${p}`} onClick={() => apply(p)} variant="quiet" className={cn("h-8 rounded-control px-3 text-xs text-gray-200 ring-1 ring-white/15 hover:bg-white/10 disabled:opacity-40 max-sm:h-11", chosen === p && "bg-white/85 text-black ring-0", focusRing)}>{MOTION_PRESET_LABEL[p]}{chosen === p ? " · Applied" : ""}</Button>)}
+              {MORE_PRESETS.map((p) => <FilterChip key={p} selected={chosen === p} disabled={none} data-testid={`motion-preset-${p}`} onClick={() => apply(p)}>{MOTION_PRESET_LABEL[p]}</FilterChip>)}
             </div>
           )}
         </>

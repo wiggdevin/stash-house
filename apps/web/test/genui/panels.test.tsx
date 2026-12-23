@@ -2,7 +2,8 @@ import { createCanvasDoc, createFrame, frameChildren, getLivePanel, LOCAL, pinLi
 import { ChatEventSchema, mediaUrl, type ChatEvent, type ChatRequest } from "@stash/schema";
 import { FIXTURES } from "@stash/schema/fixtures";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { registerPinHost } from "@/genui/canvas/pin";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { panelKind, PanelStream, panelRules } from "@/agent-server/genui";
 import { applyEvent, newAssistantTurn, turnsFromMessages } from "@/agent-ui/thread";
@@ -109,6 +110,20 @@ describe("chat library, gate & routing", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Apply to selected frame" }));
     expect(frameChildren(doc, frameId).filter((c) => c.type === "swatch")).toHaveLength(2);
     ui2.unmount(); doc.destroy();
+  });
+
+  it("says why a panel cannot be pinned without a canvas", async () => {
+    render(<GeneratedBlock {...panel} source={PALETTE} />);
+    const pin = screen.getByTestId("genui-pin-to-canvas");
+    expect(pin.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(pin);
+    expect(await screen.findByText("Open a canvas to pin this panel.")).toBeTruthy();
+    act(() => pin.focus());
+    let close = () => {};
+    act(() => { close = registerPinHost({ doc: createCanvasDoc(), frameId: () => null, viewCentre: () => ({ x: 0, y: 0 }), select: () => {}, nodeEl: () => null, reveal: () => {} }); });
+    expect(screen.queryByText("Open a canvas to pin this panel.")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByTestId("genui-pin-to-canvas"));
+    act(close);
   });
 
   it("CampaignBriefForm submits once, and GeneratedBlock routes ad/direction/campaign/tray & pinned labels", async () => {

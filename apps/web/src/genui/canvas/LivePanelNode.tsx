@@ -5,6 +5,7 @@ import { lazy, memo, Suspense, useCallback, useState, type PointerEvent as React
 import type * as Y from "yjs";
 import { campaignLibraryId } from "@/genui/lib/campaign/source";
 import { Handles } from "@/canvas/Handles";
+import { cn } from "@/lib/cn";
 import { fadeMaskY, useEdgeFadeY } from "@/canvas/useEdgeFade";
 import type { Handle } from "@/canvas/resize";
 import { PanelControls } from "../host";
@@ -60,7 +61,7 @@ function LivePanelNodeImpl({ doc, canvasId = null, focusNodes, panel, frames, zo
 
   return (
     <div data-testid={`canvas-live-panel-${panel.id}`} data-live-panel-id={panel.id} ref={(el) => { if (el && takePendingFileIn(panel.id)) el.style.opacity = "0"; }} data-selected={selected || undefined} data-applied={applied || undefined} data-lod={chip ? "chip" : "panel"} role="group" aria-label={`Generated panel: ${name}`} aria-roledescription="pinned panel" tabIndex={0} onPointerDown={(e) => onPointerDown(e, panel.id)} className="absolute select-none focus-visible:outline-none" style={{ left: panel.left - w / 2, top: panel.top - h / 2, width: w, height: h, transform: panel.angle ? `rotate(${panel.angle}deg)` : undefined, cursor: panel.locked ? "default" : "grab" }}>
-      <section data-testid="canvas-live-panel-body" className="flex size-full flex-col overflow-hidden rounded-xl border border-gray-800 bg-gray-900 text-gray-200" style={{ boxShadow: selected ? `0 0 0 ${2 / zoom}px rgb(var(--brand))` : undefined }}>
+      <section data-testid="canvas-live-panel-body" className={cn("flex size-full flex-col overflow-hidden rounded-card border border-white/10 bg-raised text-foreground", selected && "outline-brand outline-solid")} style={{ outlineWidth: selected ? 2 / zoom : undefined }}>
         {chip ? <p className="grid size-full place-items-center p-2 text-center text-xs text-muted-foreground">{name}</p> : panel.artifactId ? (
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
             <PanelBoundary library="component" resetKey={panel.artifactId}>
@@ -75,9 +76,9 @@ function LivePanelNodeImpl({ doc, canvasId = null, focusNodes, panel, frames, zo
             </PanelBoundary>
           </div>
         ) : content ? (
-          <div ref={scroll.ref} data-panel-scroll style={fadeMaskY(scroll.fade)} className="min-h-0 flex-1 touch-pan-y overflow-auto overscroll-contain px-3 py-3">
+          <div ref={scroll.ref} data-panel-scroll style={fadeMaskY(scroll.fade)} className="min-h-0 flex-1 touch-pan-y overflow-auto overscroll-contain p-stack">
             <PanelControls.Provider value={controls}><PanelBoundary library={gate?.library ?? "unknown"} resetKey={panel.source}><Suspense fallback={LOADING}>{content}</Suspense></PanelBoundary></PanelControls.Provider>
-            {gate?.library !== campaignLibraryId && line && <p data-testid="canvas-live-panel-target" className="mt-2 text-xs text-muted-foreground" role="status">{line}</p>}
+            {gate?.library !== campaignLibraryId && line && <p data-testid="canvas-live-panel-target" className="mt-stack text-xs text-muted-foreground" role="status">{line}</p>}
           </div>
         ) : <p className="grid size-full place-items-center p-3 text-center text-xs text-muted-foreground">This panel needs a newer version of the app.</p>}
       </section>
