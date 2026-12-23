@@ -1,36 +1,34 @@
 "use client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Clock, X } from "lucide-react";
+import { X } from "lucide-react";
+import { Button, IconButton, Row } from "@/ui";
 import { makerApi, makerKeys } from "../maker-api";
-import { menuRow } from "./pill-style";
+import { searchColour, SearchIcon } from "../SearchIcon";
 
-export function useRecordSearch() {
-  const qc = useQueryClient();
-  return useMutation({ mutationFn: (q: string) => makerApi.addRecentSearch(q), onSuccess: (s) => qc.setQueryData(makerKeys.recent(), s) });
-}
-
-export function RecentSearches({ open, filter, onPick }: { open: boolean; filter: string; onPick: (q: string) => void }) {
+export function useSearchHistory(open: boolean) {
   const qc = useQueryClient();
   const recent = useQuery({ queryKey: makerKeys.recent(), queryFn: ({ signal }) => makerApi.recentSearches(signal), enabled: open, staleTime: 10_000, retry: false });
+  const record = useMutation({ mutationFn: (q: string) => makerApi.addRecentSearch(q), onSuccess: (s) => qc.setQueryData(makerKeys.recent(), s) });
   const clear = useMutation({ mutationFn: (q?: string) => makerApi.clearRecentSearches(q), onSuccess: (s) => qc.setQueryData(makerKeys.recent(), s) });
-  const f = filter.trim().toLowerCase();
-  const rows = Array.from(new Map((recent.data ?? []).map(s => [s.q, s])).values()).filter((s) => !f || (s.q.toLowerCase().includes(f) && s.q.toLowerCase() !== f));
-  if (!open || rows.length === 0) return null;
+  return { rows: [...new Set(recent.data?.map(s => s.q))], record: record.mutate, clear: clear.mutate };
+}
+
+export function RecentSearches({ rows, clear, active, onPick }: {
+  rows: string[]; clear: (q?: string) => void; active: number; onPick: (q: string) => void;
+}) {
   return (
-    <div data-testid="recent-searches" onPointerDown={(e) => e.preventDefault()} className="max-h-[42dvh] overflow-auto border-t border-border">
-      <div className="flex items-center justify-between px-2.5 pt-1 pb-1.5">
-        <span className="text-[13px] font-medium text-gray-400">Recent</span>
-        <button type="button" data-testid="recent-searches-clear" className="rounded-md px-1 text-[13px] text-gray-400 hover:text-white" onClick={() => clear.mutate(undefined)}>Clear</button>
+    <div data-testid="recent-searches">
+      <div className="flex items-center justify-between pl-3 text-sm text-muted-foreground">
+        Recent
+        <Button size="sm" variant="quiet" className="w-control-lg px-0 text-muted-foreground" data-testid="recent-searches-clear" onClick={() => clear()}>Clear</Button>
       </div>
       <ul aria-label="Recent searches">
-        {rows.map((s) => (
-          <li key={s.q} className="group flex items-center">
-            <button type="button" data-testid={`recent-search-${s.q}`} className={menuRow} onClick={() => onPick(s.q)}>
-              <Clock aria-hidden className="size-4 shrink-0 text-gray-400" /><span className="truncate">{s.q}</span>
-            </button>
-            <button type="button" aria-label={`Remove ${s.q} from recent searches`} data-testid={`recent-search-remove-${s.q}`} onClick={() => clear.mutate(s.q)} className="ml-1 inline-flex size-7 shrink-0 items-center justify-center rounded-lg text-gray-400 hover:bg-white/[.08] hover:text-white">
-              <X aria-hidden className="size-3.5" />
-            </button>
+        {rows.map((q, i) => (
+          <li key={q} className="flex items-center">
+            <Row data-testid={`recent-search-${q}`} aria-current={active === i || undefined} className="min-w-0 flex-1 aria-current:bg-white/10" onClick={() => onPick(q)}>
+              <SearchIcon muted colour={searchColour(q)} /><span className="truncate">{q}</span>
+            </Row>
+            <IconButton size="lg" icon={X} label={`Remove ${q} from recent searches`} data-testid={`recent-search-remove-${q}`} onClick={() => clear(q)} />
           </li>
         ))}
       </ul>

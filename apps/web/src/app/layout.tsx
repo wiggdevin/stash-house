@@ -48,7 +48,7 @@ export default async function RootLayout({ children, modal }: { children: ReactN
                 <StashAgent />
                 {children}
                 {modal}
-                {capabilities.agent && <GlobalAgentDock />}
+                <GlobalAgentDock />
               </WorkspaceAgentProvider>
             </TooltipProvider>
           </AgentCapabilityProvider>

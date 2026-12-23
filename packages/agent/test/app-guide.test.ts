@@ -42,6 +42,10 @@ describe("get_app_guide", () => {
     const controls = steps("chat-controls");
     expect(controls).toContain("On phones, only Pin to the bottom is available.");
     expect(controls).toContain("restores the pin");
+    expect(controls).toContain("desktop side or bottom pin in this browser across reloads");
+    for (const phrase of ["Search or ask sits at the bottom", "Enter searches by default", "Ctrl-Enter", "#rgb, #rrggbb", "decade and facade", "Grid modes in the top bar", "Cmd+A or Ctrl+A to select all loaded items"]) {
+      expect(steps("selecting")).toContain(phrase);
+    }
     expect(APP_GUIDE["agent-connect"].lines[0]!.text).toContain("Open More in the chat header, then Connect your own agent, or go to /connect-agents.");
     for (const re of [/Autonomous mode, on: /, /Autonomous mode, off: /, /on until the user turns it off/, /paid picture always needs the user's Run click/, /missing when the app runs with Google sign-in/, /New chat starts an empty chat/, /Parallel runs that have already started keep going/, /not in a built site frame, a hidden frame or a locked frame/, /Only the user can delete a chat/, /chat:new/]) expect(controls).toMatch(re);
     for (const re of [/Multi-select/, /Select all/, /Select loaded/, /at most 500 saves/, /1 to 4 images/, /Delete everywhere permanently deletes the user's own items/, /skips library originals and items picked only by part/]) expect(steps("selecting")).toMatch(re);

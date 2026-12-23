@@ -26,10 +26,6 @@
     "button": 1,
     "title": 1
   },
-  "agent-ui/LibraryAgentDock.tsx": {
-    "button": 1,
-    "radius": 1
-  },
   "agent-ui/RecipeMenu.tsx": {
     "button": 2,
     "title": 2,
@@ -321,10 +317,6 @@
     "button": 1,
     "title": 2
   },
-  "library/Nav.tsx": {
-    "radius": 3,
-    "button": 1
-  },
   "library/Panel.tsx": {
     "radius": 4,
     "button": 1
@@ -346,11 +338,6 @@
   "library/SaveToBoard.tsx": {
     "button": 7,
     "radius": 6
-  },
-  "library/SearchBar.tsx": {
-    "radius": 8,
-    "button": 3,
-    "title": 2
   },
   "library/Toast.tsx": {
     "radius": 3,
@@ -390,11 +377,6 @@
     "button": 10,
     "color": 2,
     "text": 10
-  },
-  "library/pills/RecentSearches.tsx": {
-    "text": 2,
-    "button": 3,
-    "radius": 2
   },
   "library/pills/pill-style.ts": {
     "radius": 1

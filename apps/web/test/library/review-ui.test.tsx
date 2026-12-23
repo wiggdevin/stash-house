@@ -1,3 +1,4 @@
+import { GlobalAgentDock } from "@/agent-ui/GlobalAgentDock";
 import { fixtureScope } from "../fixture-store";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -71,11 +72,11 @@ describe("focus trap & nav search keys", () => {
     fireEvent.keyDown(document, { key: "Tab", shiftKey: true }); expect(document.activeElement).toBe(screen.getByTestId("last"));
 
     cleanup(); const client = qc();
-    const view = render(wrap(<Nav />, client));
+    const view = render(wrap(<><Nav /><GlobalAgentDock /></>, client));
     const search = screen.getByTestId("nav-search");
     fireEvent.keyDown(window, { key: "k", metaKey: true }); expect(document.activeElement).toBe(search);
     expect(fireEvent.keyDown(search, { key: "Escape" })).toBe(false); expect(document.activeElement).not.toBe(search);
-    view.rerender(wrap(<><Nav /><Trap><button>inside</button></Trap></>, client));
+    view.rerender(wrap(<><Nav /><GlobalAgentDock /><Trap><button>inside</button></Trap></>, client));
     fireEvent.keyDown(window, { key: "k", metaKey: true }); expect(document.activeElement).not.toBe(search);
   });
 });

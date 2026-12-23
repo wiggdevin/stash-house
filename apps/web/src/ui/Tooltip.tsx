@@ -11,6 +11,11 @@ export function TooltipProvider({ children }: { children: ReactNode }) {
   return <Provided.Provider value><Radix.Provider disableHoverableContent delayDuration={50} skipDelayDuration={350}>{children}</Radix.Provider></Provided.Provider>;
 }
 
+export function Shortcut({ shortcut, className }: { shortcut: string; className?: string }) {
+  const label = shortcut === "Escape" ? "Esc" : shortcut.replace("Meta+", "⌘").replace("Control+", "Ctrl+");
+  return <kbd className={cn("font-sans text-muted-foreground", className)}>{label}</kbd>;
+}
+
 export function Tooltip({ label, shortcut, muted = false, instant, children }: { label: string; instant?: boolean; shortcut?: string; muted?: boolean; children: ReactElement }) {
   const provided = useContext(Provided);
   const [open, setOpen] = useState(false);
@@ -42,7 +47,7 @@ export function Tooltip({ label, shortcut, muted = false, instant, children }: {
         <Radix.Content sideOffset={8} collisionPadding={8}
           className={cn(theme, "ui-tooltip inner-rim flex items-center gap-2 rounded-row bg-raised px-3 py-2 text-xs text-white")}>
           {label}
-          {shortcut && <kbd className="font-sans text-muted-foreground">{shortcut === "Escape" ? "Esc" : shortcut.replace("Meta+", "⌘")}</kbd>}
+          {shortcut && <Shortcut shortcut={shortcut} />}
         </Radix.Content>
       </Radix.Portal>
     </Radix.Root>

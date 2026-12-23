@@ -65,6 +65,13 @@ it("groups the live save count with the search heading and short Smart board act
   expect(screen.getAllByTestId("grid-count")).toHaveLength(1);
 });
 
+it("titles a colour search with its swatch and hex code alongside the count", async () => {
+  render(wrap(await SearchPage({ searchParams: Promise.resolve({ nearColor: "ff5500" }) }), qc(60000)));
+  const heading = screen.getByRole("heading", { level: 1, name: /#ff5500/ });
+  expect(heading.querySelector<HTMLElement>('[aria-hidden="true"]')?.style.backgroundColor).toBe("rgb(255, 85, 0)");
+  expect(within(heading.parentElement!).getByTestId("grid-count").textContent).toBe("1 save in #ff5500");
+});
+
 it("links a Savee-synced board without exposing its marker and keeps other descriptions plain", async () => {
   const url = "https://savee.com/owner/boards/refs/", id = "abcdef1234567890abcdef12";
   await header(`Synced from Savee, one way: ${url} (savee board ${id})`);

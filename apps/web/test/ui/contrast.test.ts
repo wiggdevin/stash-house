@@ -49,6 +49,12 @@ for (const theme of ["dark", "light"]) it(`${theme} text clears 4.5 on its surfa
   check("danger at rest", "destructive", ...[page, surface, raised, rgb("gray-800"), rgb("field"), glass, pill]
     .map(bg => composite(rgb("destructive"), 0.12, bg)));
   check("row", "gray-300", glass, hover, composite(rgb("white"), 0.1, surface));
+  const fill = parseFloat(variables(".search-suggestions")["glass-fill"]!) / 100;
+  for (const shade of [0, 255]) {
+    const panel = composite(surface, fill, [shade, shade, shade]);
+    check(`suggestions over ${shade}`, "gray-300", panel, composite(rgb("white"), 0.1, panel));
+    check(`recents header over ${shade}`, "muted-foreground", panel);
+  }
   check("danger button", "black", rgb("destructive"));
   check("primary", "black", rgb("white"), rgb("gray-200"));
   check("pressed", "base-white", rgb("base-gray-700"));

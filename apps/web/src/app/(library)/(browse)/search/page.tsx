@@ -6,6 +6,7 @@ import { GridCount, LibraryGrid } from "@/library/LibraryGrid";
 import { SearchTypeRow } from "@/library/pills/ReferenceTypeChips";
 import { allBoards, listItems, type Page } from "@/library/server/catalog";
 import { resolveImageQuery } from "@/library/server/image-query";
+import { Swatch } from "@/ui";
 import { SearchFilters } from "./SearchFilters";
 import { emptyText, itemsQueryFor, parseSearchParams, type SearchParamsInput } from "./search-query";
 
@@ -31,9 +32,11 @@ export default async function SearchPage({ searchParams }: Props) {
     if (resolved?.ok) initial = listItems(query, store, { image: resolved.features });
   } else initial = listItems(query, store);
   const heading = (
-    <div className="flex items-center gap-float py-stack has-[[role=alert]]:flex-wrap">
+    <div className="flex items-center gap-stack py-stack has-[[role=alert]]:flex-wrap">
       <h1 className="min-w-0 truncate text-base text-white sm:text-xl" data-testid="search-heading">
-        {q ? <><span className="sr-only">Results for </span>{q}</> : filters.favorite ? "Your favourites" : "Search the library"}
+        {q ? <><span className="sr-only">Results for </span>{q}</> : query.nearColor ? (
+          <span className="flex items-center gap-float"><Swatch color={"#" + query.nearColor} />#{query.nearColor}</span>
+        ) : filters.favorite ? "Your favourites" : "Search the library"}
       </h1>
       <div className="mr-auto shrink-0"><GridCount /></div>
       {initial.total > 0 && <KeepSearch query={query} />}
