@@ -53,6 +53,17 @@ describe("item modal & direct page", () => {
     const view = render(wrap(<ItemModal item={item} boards={boardsForItem(item, sharedFixtureStore())} />));
     const dialog = await screen.findByRole("dialog", { name: /save details/i });
     expect([dialog.contains(document.activeElement), document.documentElement.style.overflow]).toEqual([true, "hidden"]);
+    expect(within(dialog).getByTestId("item-back").getAttribute("aria-keyshortcuts")).toBe("Escape");
+    const info = within(dialog).getByTestId("item-info-toggle");
+    fireEvent.keyDown(dialog, { key: "i" });
+    expect(within(dialog).queryByTestId("info-panel")).toBeNull();
+    fireEvent.click(info);
+    expect(within(dialog).getByTestId("info-panel")).toBeTruthy();
+    fireEvent.keyDown(dialog, { key: "s" });
+    const save = await screen.findByTestId("save-dialog");
+    fireEvent.keyDown(save, { key: "Escape" });
+    expect(screen.queryByTestId("save-dialog")).toBeNull();
+    expect(router.back).not.toHaveBeenCalled();
     act(() => { fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" }); });
     act(() => { fireEvent.keyDown(document.body, { key: "Escape" }); });
     expect(router.back).toHaveBeenCalledTimes(1);
