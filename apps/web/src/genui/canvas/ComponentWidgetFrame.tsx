@@ -444,7 +444,7 @@ export function ComponentWidgetFrame({
           {showProps && (
             <div data-testid="widget-props-editor" data-panel-scroll className="max-h-64 shrink-0 overflow-auto border-t border-white/10 p-stack">
               {propFields.length === 0 ? <p className="text-sm text-muted-foreground">No editable props.</p> : (
-                <div className="grid items-start gap-stack @sm:grid-cols-2">
+                <div className="grid grid-cols-1 items-start gap-stack @sm:grid-cols-2">
                   {propFields.map((field) => (
                     <PropControl key={field.key} field={field} value={propsState[field.key]} disabled={readOnly} onChange={(next) => updateHostProp(field.key, next)} />
                   ))}
@@ -471,7 +471,7 @@ export function ComponentWidgetFrame({
           {runtimeError && <p role="alert" data-testid="widget-runtime-error" className="shrink-0 bg-destructive/10 px-3 py-2 text-xs text-destructive">{runtimeError}</p>}
 
           {showCompare && hasSourceCompare ? (
-            <div data-testid="widget-compare-view" className="grid flex-1 gap-stack border-t border-white/10 p-stack @sm:grid-cols-2">
+            <div data-testid="widget-compare-view" className="grid flex-1 grid-cols-1 gap-stack border-t border-white/10 p-stack @sm:grid-cols-2">
               <div data-testid="widget-compare-source" data-panel-scroll className="flex min-h-45 min-w-0 flex-col gap-2 overflow-auto">
                 <p className="truncate text-xs text-muted-foreground">Original{sourceItem && <> · <span className="text-foreground">{sourceItem.title}</span></>}</p>
                 {sourceLoading ? (
