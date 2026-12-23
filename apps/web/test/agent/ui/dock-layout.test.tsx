@@ -115,7 +115,7 @@ describe("dock layout, unpin, pill swap, touch targets, rings, and controls", ()
     mockFetch({ "GET /api/agent/conversations": () => json({ conversations: [] }) });
     renderLayer();
     const toggle = await screen.findByTestId("agent-dock-toggle");
-    expect(toggle.className).toContain("rounded-full");
+    expect(toggle.className).toContain("rounded-control");
     expect(toggle.className).not.toMatch(/rounded-\[inherit\]|focus-visible:ring/);
     expect(toggle.hasAttribute("data-pill-ring")).toBe(true);
     expect(screen.getByTestId("agent-pill").className).toContain("has-[[data-pill-ring]:focus-visible]:ring-2");
@@ -127,22 +127,28 @@ describe("dock layout, unpin, pill swap, touch targets, rings, and controls", ()
     const slot = await screen.findByTestId("agent-slot");
     const panel = screen.getByTestId("agent-panel");
     const tray = screen.getByTestId("agent-tray");
-    expect(panel.classList.contains("bg-gray-950")).toBe(true);
+    expect(screen.getByTestId("agent-dock-stack").classList.contains("ui-dock")).toBe(true);
     expect(slot.querySelector("header")).toBeTruthy();
+    for (const frame of [panel, slot]) {
+      expect(frame.classList.contains("overflow-clip")).toBe(true);
+      expect(frame.classList.contains("overflow-hidden")).toBe(false);
+    }
+    expect(screen.getByTestId("agent-messages").classList.contains("overflow-y-auto")).toBe(true);
     expect(slot.contains(screen.getByTestId("agent-messages"))).toBe(true);
     expect(slot.contains(tray)).toBe(false);
     expect(slot.compareDocumentPosition(tray) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(panel.style.height).toBe("");
 
-    // Header icon link + model chevron + outlined starters
+    fireEvent.click(screen.getByTestId("agent-more"));
     const link = await screen.findByTestId("agent-connect-own");
-    expect(link.getAttribute("aria-label")).toBe("Connect your own agent");
-    expect(link.textContent).toBe("");
-    expect(link.className).toContain("size-8");
-    expect(link.className).toContain(screen.getByTestId("agent-new-chat").className);
-    expect((await screen.findByTestId("agent-model")).parentElement!.querySelector('[data-testid="agent-model-chevron"]')).toBeTruthy();
-    for (const b of await screen.findAllByTestId("agent-suggestion"))
-      expect(b.className).toMatch(/\brounded-full\b.*\bborder-border\b|\bborder-border\b.*\brounded-full\b/);
+    expect(link.textContent).toBe("Connect your own agent");
+    expect(screen.getByTestId("agent-more-options").contains(link)).toBe(true);
+    fireEvent.click(screen.getByTestId("agent-pin-other"));
+    expect(screen.getByTestId("agent-dock").dataset.dockEdge).toBe("bottom");
+    fireEvent.click(screen.getByTestId("agent-pin"));
+    expect(screen.getByTestId("agent-pill").contains(screen.getByTestId("agent-model"))).toBe(true);
+    expect(screen.getByTestId("agent-model-chevron")).toBeTruthy();
+    expect((await screen.findAllByTestId("agent-suggestion")).length).toBeGreaterThan(0);
 
     // Pin -> Unpin sets pixel height synchronously in the same commit
     fireEvent.click(await screen.findByTestId("agent-pin"));
@@ -245,7 +251,7 @@ describe("dock layout, unpin, pill swap, touch targets, rings, and controls", ()
     fireEvent.keyDown(box, { key: "Enter" });
     await act(async () => body.push('{"type":"text_delta","text":"Working"}'));
     expect(within(await screen.findByTestId("agent-activity")).getByTestId("agent-mark").dataset.pattern).not.toBe("idle");
-    expect(within(screen.getByTestId("agent-pill")).getAllByTestId("agent-mark")[0]!.dataset.pattern).toBe("idle");
+    expect(within(screen.getByTestId("agent-pill")).queryByTestId("agent-mark")).toBeNull();
     fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
     await screen.findByTestId("agent-working");
     expect(within(screen.getByTestId("agent-pill")).getAllByTestId("agent-mark")[0]!.dataset.pattern).not.toBe("idle");

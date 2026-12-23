@@ -46,6 +46,8 @@ describe("motion panel presets, steps, freshness, requests & frame switch", () =
   it("reopens legacy slide as Custom, preserves hold-then-cut starts, outlines presets, and explains reduced motion", async () => {
     const original: AnimStep[] = [{ prop: "opacity", t: 0, dur: 0.5, from: 0, to: 1, ease: "easeOutExpo" }, { prop: "x", t: 0, dur: 0.65, from: -120, to: 0, ease: "easeOutExpo" }];
     const s1 = mountText(original);
+    const preset = screen.getByRole("combobox", { name: `Preset for ${s1.node.name || "this layer"}` });
+    expect(preset).toBe(screen.getByLabelText("Preset"));
     const sel = (key: string) => (screen.getByTestId(key) as HTMLSelectElement).selectedOptions[0]?.textContent;
     expect([sel(`motion-swap-${s1.text}`), sel(`motion-step-${s1.text}-1-ease`), s1.node.anim]).toEqual(["Custom", "Fast ease-out", original]);
     for (const fps of [24, 30]) for (let i = 0; i < fps; i++) { const t = Math.round((i / fps) * 1000) / 1000; expect(poseAt(s1.node.anim, t).x).toBe(-120 + 120 * cubicBezier(0.16, 1, 0.3, 1, t / 0.65)); }
