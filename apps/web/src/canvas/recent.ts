@@ -21,10 +21,17 @@ export function recentCanvasId(workspaceId = "personal", mode: CanvasAuthority["
 export async function resolveRecentCanvas(workspaceId: string, mode: CanvasAuthority["mode"], signal: AbortSignal): Promise<string | null> {
   const id = recentCanvasId(workspaceId, mode);
   if (!id) return null;
-  const res = await fetch(canvasApiPath(workspaceId, mode), { cache: "no-store", signal });
+  const list = await fetchCanvasList(canvasApiPath(workspaceId, mode), signal);
+  return list?.some((c) => c.id === id) ? id : null;
+}
+
+export async function fetchCanvasList(path: string, signal: AbortSignal): Promise<{ id: string; title: string }[] | null> {
+  const res = await fetch(path, { cache: "no-store", signal });
   if (!res.ok || signal.aborted) return null;
   const body = await res.json();
-  return !signal.aborted && Array.isArray(body.canvases) && body.canvases.some((r: { id?: unknown }) => r.id === id) ? id : null;
+  if (signal.aborted || !Array.isArray(body?.canvases)) return null;
+  return body.canvases.filter((c: { id?: unknown }) => typeof c?.id === "string" && CANVAS_ID_RE.test(c.id))
+    .map((c: { id: string; title?: string }) => ({ id: c.id, title: typeof c.title === "string" && c.title || c.id }));
 }
 
 export const canvasPath = (canvasId: string) => appPath(`/canvas/${encodeURIComponent(canvasId)}`);

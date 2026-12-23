@@ -6,7 +6,7 @@ import type { ItemSummary, ItemsPage } from "@stash/schema";
 import { SelectionAgentActions } from "@/agent-ui/SelectionAgentActions";
 import { SetupAction } from "@/agent-ui/setup/SetupAction";
 import { cn } from "@/lib/cn";
-import { appPath, NearColorSchema } from "@stash/schema";
+import { appPath, BATCH_SAVES_MAX, NearColorSchema } from "@stash/schema";
 import { ExactColour } from "./ExactColour";
 import { RelatedMatches } from "./RelatedMatches";
 import { ApiError, type ItemsQuery } from "./api-client";
@@ -19,6 +19,7 @@ import { MasonryGrid } from "./MasonryGrid";
 import { CatchUp } from "./PictureStatus";
 import { Popover } from "./Popover";
 import { useItems } from "./queries";
+import { SelectionCanvas } from "./SelectionCanvas";
 import { SaveButton } from "./SaveToBoard";
 import { clearSelection, nudgeColumns, selection, toggleSelectMode, useSelection } from "./stores";
 
@@ -137,13 +138,19 @@ function SelectionBar({ items, unavailable }: { items: ItemSummary[]; unavailabl
   const sel = useSelection();
   if (!sel.active) return null;
   const visible = new Set(items.map((item) => item.id));
+  const stale = unavailable || sel.ids.some((id) => !visible.has(id));
   return (
-    <div data-testid="selection-bar" className="fixed bottom-6 left-1/2 z-40 flex w-max max-w-[calc(100%-1rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-3 rounded-[28px] border-[1.5px] border-white/10 bg-gray-900/80 py-2 pr-2 pl-5 text-sm text-white backdrop-blur-[50px] max-sm:gap-1 max-sm:px-2 max-sm:[&_button]:min-h-11">
-      <span aria-live="polite">{sel.ids.length} selected</span>
-      {sel.ids.length > 0 && <SelectionAgentActions itemIds={sel.ids} />}
-      {sel.ids.length > 0 && !sel.saves && <SetupAction picks={sel.ids.map((itemId) => ({ itemId, part: null }))} stale={unavailable || sel.ids.some((id) => !visible.has(id))} />}
-      {sel.ids.length > 0 && <SaveButton itemIds={[...sel.ids]} onDone={clearSelection} />}
-      <button type="button" data-testid="selection-cancel" onClick={clearSelection} className="h-9 rounded-full px-4 text-muted-foreground hover:text-white">Cancel</button>
+    <div className="pb-72 sm:pb-44">
+      <div data-testid="selection-bar" role="group" aria-label="Library selection" className="fixed bottom-24 left-1/2 z-40 flex w-max max-w-[calc(100%-1rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-3 rounded-[28px] border-[1.5px] border-white/10 bg-gray-900/80 py-2 pr-2 pl-5 text-sm text-white backdrop-blur-[50px] max-sm:gap-1 max-sm:px-2 max-sm:[&>div]:static [&_button]:min-h-11 [&_button]:min-w-11">
+        <span aria-live="polite">{sel.ids.length} selected</span>
+        {sel.ids.length > 0 && <SelectionAgentActions itemIds={sel.ids} />}
+        {sel.ids.length > 0 && !sel.saves && <SetupAction picks={sel.ids.map((itemId) => ({ itemId, part: null }))} stale={stale} />}
+        {sel.ids.length > BATCH_SAVES_MAX ? <span role="alert">Choose up to {BATCH_SAVES_MAX} items for a canvas.</span>
+          : sel.ids.length > 0 && !sel.saves && <SelectionCanvas title="Library selection" disabled={stale}
+            picks={sel.ids.map((itemId) => ({ itemId }))} retain={(remaining) => selection.set({ active: true, ids: remaining.map((p) => p.itemId) })} />}
+        {sel.ids.length > 0 && <SaveButton itemIds={[...sel.ids]} onDone={clearSelection} />}
+        <button type="button" data-testid="selection-cancel" onClick={clearSelection} className="h-9 rounded-full px-4 text-muted-foreground hover:text-white">Cancel</button>
+      </div>
     </div>
   );
 }
