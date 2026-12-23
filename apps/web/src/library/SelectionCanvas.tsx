@@ -5,11 +5,11 @@ import { Frame, Plus } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { CanvasPick, CanvasTarget, StartCanvasReceipt } from "@/canvas";
 import { canvasPath, fetchCanvasList } from "@/canvas/recent";
+import { Button, Row } from "@/ui";
 import { SaveDialogFrame } from "./boards/BatchDialog";
 import { clearSelection, selection, useSelection } from "./stores";
 import { showToast } from "./Toast";
 
-const row = "flex min-h-11 w-full items-center gap-2 rounded-lg px-3 text-left hover:bg-gray-800 focus-visible:ring-2 focus-visible:ring-ring";
 type Retry = { selection: ReturnType<typeof selection.get>; receipt: StartCanvasReceipt; name: string };
 
 function commonReason(failed: { reason: string }[]) {
@@ -73,22 +73,22 @@ export function SelectionCanvas<T extends CanvasPick>({ picks, title, retain, di
 
   return (
     <>
-      <button type="button" aria-haspopup="dialog" disabled={blocked} onClick={() => setOpen(true)}
-        className="inline-flex min-h-11 items-center gap-2 rounded-full bg-gray-800 px-4 font-medium hover:bg-gray-700 disabled:opacity-40">
-        <Frame aria-hidden className="size-4" />{pending ? "Retry canvas" : "Canvas"}
-      </button>
+      <Button variant="secondary" icon={Frame} aria-haspopup="dialog" disabled={blocked} onClick={() => setOpen(true)}
+        className="min-h-control-lg gap-float">
+        {pending ? "Retry canvas" : "Canvas"}
+      </Button>
       {open && <SaveDialogFrame title="Add to canvas" close={close}>
         {progress !== null ? <p role="status" className="py-3 tabular-nums">Adding to canvas · {progress.processed} of {progress.total}</p>
           : blocked ? <p role="alert">Check your selection before adding to a canvas.</p> : <>
-            {pending && <button type="button" className={row} onClick={() => send({ receipt: pending.receipt }, pending.name)}>Retry · {pending.name}</button>}
-            <button type="button" aria-label="New canvas" className={row} onClick={() => send({ title }, title)}>
+            {pending && <Row onClick={() => send({ receipt: pending.receipt }, pending.name)}>Retry · {pending.name}</Row>}
+            <Row aria-label="New canvas" onClick={() => send({ title }, title)}>
               <Plus className="size-4 shrink-0" aria-hidden />New canvas<span className="truncate text-muted-foreground">{title}</span>
-            </button>
+            </Row>
             <ul aria-label="Canvases" className="mt-2 border-t border-border pt-2">
               {list.isPending && <li role="status" className="p-3">Loading canvases…</li>}
-              {list.isError && <li role="alert">Could not load canvases. <button type="button" className="min-h-11 underline" onClick={() => void list.refetch()}>Try again</button></li>}
+              {list.isError && <li role="alert">Could not load canvases. <Button variant="quiet" className="min-h-control-lg underline" onClick={() => void list.refetch()}>Try again</Button></li>}
               {list.data?.map((c) => c.id !== pending?.receipt.canvasId && <li key={c.id}>
-                <button type="button" className={row} onClick={() => send({ canvasId: c.id }, c.title)}>{c.title}</button>
+                <Row onClick={() => send({ canvasId: c.id }, c.title)}>{c.title}</Row>
               </li>)}
             </ul>
           </>}
