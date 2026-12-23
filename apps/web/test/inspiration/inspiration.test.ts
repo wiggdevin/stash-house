@@ -197,6 +197,15 @@ describe("saving and pictures under load", () => {
     const statuses = await Promise.all(Array.from({ length: 120 }, async (_, i) => (await thumb.GET(req(`/api/inspiration/${id}/${i}/thumb`), at(id, i))).status));
     expect([most, statuses.filter((s) => s === 200).length, statuses.every((s, i) => (s === 200) === (i % 10 !== 0))]).toEqual([6, 108, true]);
   });
+  it("tries once more when a site cannot be reached, and only then", async () => {
+    const id = await made(3, "flaky"), asks = [0, 0, 0];
+    pages["https://i.pinimg.com/flaky/0.img"] = () => { if (!asks[0]!++) throw new AggregateError([], ""); return picture(png(71, 9)); };
+    pages["https://i.pinimg.com/flaky/1.img"] = () => { asks[1]!++; throw new AggregateError([], ""); };
+    pages["https://i.pinimg.com/flaky/2.img"] = () => { asks[2]!++; return new Response("busy", { status: 429 }); };
+    const [ok, down, busy] = [await press(id, 0), await press(id, 1), await press(id, 2)];
+    expect([ok.status, down.status, busy.status, asks]).toEqual([201, 502, 502, [2, 2, 1]]);
+    expect((await down.json()).error).toBe("the picture's site did not answer; try again");
+  });
   it("counts a find as saved in the list only while its item is in the library", async () => {
     const id = await made(1, "count"), saved = async () => (await (await root.GET(req("/api/inspiration"))).json()).collections.find((c: { id: string }) => c.id === id).saved;
     pages["https://i.pinimg.com/count/0.img"] = () => picture(png(61, 9));

@@ -145,6 +145,14 @@ async function inSlot<T>(memory: ThumbMemory, fn: () => Promise<T>): Promise<T> 
   finally { const next = memory.waiting.shift(); if (next) next(); else memory.active--; }
 }
 
+/** One more try when the site could not be reached (a dropped connection usually passes at once), none when it answered. */
+async function fetchPicture(url: string): ReturnType<typeof safeFetch> {
+  const unreachable = (e: unknown) => e instanceof AgentHttpError && e.extra.retryable === true && e.extra.remoteStatus === undefined;
+  const get = () => safeFetch(url, { accept: "image/avif,image/webp,image/*", timeoutMs: 15_000, maxBytes: IMAGE_MAX });
+  try { return await get(); } catch (e) { if (!unreachable(e)) throw e; }
+  try { return await get(); } catch (e) { throw unreachable(e) ? new AgentHttpError(502, "the picture's site did not answer; try again") : e; }
+}
+
 /** The picture of one result, fetched by this server so the browser never calls the site, and only for addresses a collection holds. */
 export async function inspirationThumb(scope: StoreScope, id: string, index: number): Promise<Thumb> {
   const { imageUrl } = resultOf(read(scope, id), index), memory = thumbs(), held = memory.held.get(imageUrl);
@@ -152,7 +160,7 @@ export async function inspirationThumb(scope: StoreScope, id: string, index: num
   const running = memory.loading.get(imageUrl);
   if (running) return running;
   const load = inSlot(memory, async () => {
-    const res = await safeFetch(imageUrl, { accept: "image/avif,image/webp,image/*", timeoutMs: 15_000, maxBytes: IMAGE_MAX });
+    const res = await fetchPicture(imageUrl);
     const sniffed = sniffUpload(res.bytes);
     if (!sniffed?.mime.startsWith("image/")) throw new AgentHttpError(502, "the address did not answer with a usable image");
     const thumb = { bytes: res.bytes, mime: sniffed.mime, finalUrl: res.finalUrl };
