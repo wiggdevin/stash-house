@@ -372,6 +372,11 @@ export class Store {
       this.prepare("INSERT INTO inspiration_collections VALUES (:workspace,:actor,?,?,?,?) ON CONFLICT(workspace_id,id) DO UPDATE SET updated_at=excluded.updated_at, body=excluded.body").run(row.id, row.createdAt, row.updatedAt, row.body);
     });
   }
+  /** Deletes this person's oldest collections beyond the newest `keep`; `justMade` always stays, whatever its time. */
+  pruneInspiration(keep: number, justMade: string): void {
+    this.prepare(`DELETE FROM inspiration_collections WHERE workspace_id=:workspace AND user_id=:actor AND id IN
+      (SELECT id FROM inspiration_collections WHERE workspace_id=:workspace AND user_id=:actor AND id<>? ORDER BY updated_at DESC,id DESC LIMIT -1 OFFSET ?)`).run(justMade, Math.max(0, keep - 1));
+  }
   deleteInspiration(id: string): boolean {
     return Number(this.prepare("DELETE FROM inspiration_collections WHERE workspace_id=:workspace AND user_id=:actor AND id=?").run(id).changes) > 0;
   }

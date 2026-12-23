@@ -5,7 +5,7 @@ import { AgentHttpError } from "@/agent-server/errors";
 import { isSavableUrl, safeFetch, saveWebAsset } from "@/agent-server/research";
 import { fanOut, NEEDS_BROWSER, topicsOf, type SourceOutcome } from "./sources";
 
-const KEEP = 200, IMAGE_MAX = 8 * 1024 * 1024, THUMBS_MAX = 64 * 1024 * 1024;
+const KEEP = 200, THUMBS_AT_ONCE = 6, IMAGE_MAX = 8 * 1024 * 1024, THUMBS_MAX = 64 * 1024 * 1024;
 type Fresh = Omit<InspirationResult, "index" | "savedItemId">;
 
 const chains = new Map<string, Promise<unknown>>();
@@ -63,7 +63,7 @@ const numbered = (results: readonly Fresh[], from = 0): InspirationResult[] => r
 function create(scope: StoreScope, brief: string, sources: InspirationSourceReport[], results: readonly Fresh[]): InspirationCollection {
   const at = new Date().toISOString(), store = collections(scope);
   const made = write(scope, { id: newId(), brief, createdAt: at, updatedAt: at, sources, results: numbered(results) });
-  for (const body of store.listInspiration(KEEP + 20).slice(KEEP)) { const old = parse(body); if (old) store.deleteInspiration(old.id); }
+  store.pruneInspiration(KEEP, made.id);
   return made;
 }
 
@@ -87,8 +87,9 @@ export async function collectInspiration(scope: StoreScope, brief: string): Prom
 /** Finds an agent with its own browser brings in, as a new collection or onto one that exists. */
 export async function addInspiration(scope: StoreScope, input: AddInspirationInput): Promise<{ collection: InspirationCollection; added: number; left: number }> {
   collections(scope);
-  const unsafe = input.results.find((r) => !isSavableUrl(r.imageUrl) || !isSavableUrl(r.pageUrl));
-  if (unsafe) throw new AgentHttpError(400, `not a public https address: ${unsafe.title}`);
+  // Named by place, never by its title: that is text from another site, and the caller may be a model.
+  for (const [i, r] of input.results.entries()) for (const field of ["imageUrl", "pageUrl"] as const)
+    if (!isSavableUrl(r[field])) throw new AgentHttpError(400, `results[${i}].${field} is not a public https address`);
   const add = (base: InspirationCollection) => {
     const seen = new Set(base.results.map((r) => r.imageUrl)), fresh: Fresh[] = [];
     let left = 0;
@@ -120,7 +121,7 @@ export async function addInspiration(scope: StoreScope, input: AddInspirationInp
 export const getInspiration = (scope: StoreScope, id: string): InspirationCollection => current(scope, read(scope, id));
 export const listInspiration = (scope: StoreScope): InspirationSummary[] =>
   collections(scope).listInspiration(50).flatMap((body) => {
-    const c = parse(body);
+    const held = parse(body), c = held && current(scope, held);
     return c ? [{ id: c.id, brief: c.brief, createdAt: c.createdAt, updatedAt: c.updatedAt, count: c.results.length, saved: c.results.filter((r) => r.savedItemId).length }] : [];
   });
 export const deleteInspiration = (scope: StoreScope, id: string): boolean => INSPIRATION_ID.test(id) && collections(scope).deleteInspiration(id);
@@ -131,10 +132,18 @@ const resultOf = (c: InspirationCollection, index: number): InspirationResult =>
   return r;
 };
 
-type Thumb = { bytes: Uint8Array; mime: string };
+type Thumb = { bytes: Uint8Array; mime: string; finalUrl: string };
 const THUMBS = Symbol.for("stash.inspiration.thumbs");
-type ThumbMemory = { held: Map<string, Thumb>; size: number; loading: Map<string, Promise<Thumb>> };
-const thumbs = (): ThumbMemory => ((globalThis as { [THUMBS]?: ThumbMemory })[THUMBS] ??= { held: new Map(), size: 0, loading: new Map() });
+type ThumbMemory = { held: Map<string, Thumb>; size: number; loading: Map<string, Promise<Thumb>>; active: number; waiting: (() => void)[] };
+const thumbs = (): ThumbMemory => ((globalThis as { [THUMBS]?: ThumbMemory })[THUMBS] ??= { held: new Map(), size: 0, loading: new Map(), active: 0, waiting: [] });
+export const forgetThumbsForTests = () => { delete (globalThis as { [THUMBS]?: ThumbMemory })[THUMBS]; };
+/** Runs a few picture downloads at a time for the whole process. The rest wait their turn, and a download's own time limit starts only then. */
+async function inSlot<T>(memory: ThumbMemory, fn: () => Promise<T>): Promise<T> {
+  if (memory.active < THUMBS_AT_ONCE) memory.active++;
+  else await new Promise<void>((go) => memory.waiting.push(go)); // the finished download hands its slot over
+  try { return await fn(); }
+  finally { const next = memory.waiting.shift(); if (next) next(); else memory.active--; }
+}
 
 /** The picture of one result, fetched by this server so the browser never calls the site, and only for addresses a collection holds. */
 export async function inspirationThumb(scope: StoreScope, id: string, index: number): Promise<Thumb> {
@@ -142,15 +151,15 @@ export async function inspirationThumb(scope: StoreScope, id: string, index: num
   if (held) { memory.held.delete(imageUrl); memory.held.set(imageUrl, held); return held; }
   const running = memory.loading.get(imageUrl);
   if (running) return running;
-  const load = (async () => {
+  const load = inSlot(memory, async () => {
     const res = await safeFetch(imageUrl, { accept: "image/avif,image/webp,image/*", timeoutMs: 15_000, maxBytes: IMAGE_MAX });
     const sniffed = sniffUpload(res.bytes);
     if (!sniffed?.mime.startsWith("image/")) throw new AgentHttpError(502, "the address did not answer with a usable image");
-    const thumb = { bytes: res.bytes, mime: sniffed.mime };
+    const thumb = { bytes: res.bytes, mime: sniffed.mime, finalUrl: res.finalUrl };
     memory.held.set(imageUrl, thumb); memory.size += thumb.bytes.byteLength;
     for (const [url, t] of memory.held) { if (memory.size <= THUMBS_MAX) break; memory.held.delete(url); memory.size -= t.bytes.byteLength; }
     return thumb;
-  })().finally(() => memory.loading.delete(imageUrl));
+  }).finally(() => memory.loading.delete(imageUrl));
   memory.loading.set(imageUrl, load);
   return load;
 }
@@ -160,14 +169,14 @@ export async function saveInspiration(scope: StoreScope, id: string, index: numb
   return inTurn(keyOf(scope, id) + index, async () => {
     const c = current(scope, read(scope, id)), r = resultOf(c, index);
     if (r.savedItemId) return { itemId: r.savedItemId, already: true };
-    await inspirationThumb(scope, id, index); // refuses anything that is not a picture before the library is touched
-    const out = await saveWebAsset(scope, { url: r.imageUrl, title: r.title, tags: [...new Set([r.source.toLowerCase(), ...r.tags])], ...(r.note ? { notes: r.note } : {}), kind: "image" },
-      { foundOn: { pageUrl: r.pageUrl, query: c.brief, retrievedAt: c.createdAt, verified: r.foundBy === "app" } });
-    const itemId = (out.item as { id: string }).id;
-    await inTurn(keyOf(scope, id), async () => {
+    const picture = await inspirationThumb(scope, id, index); // refuses anything that is not a picture before the library is touched
+    // The mark goes in with the item: a collection deleted meanwhile answers 404 here, and then nothing is saved.
+    const mark = (itemId: string) => {
       const now = read(scope, id);
       write(scope, { ...now, results: now.results.map((x) => (x.index === index ? { ...x, savedItemId: itemId } : x)) });
-    });
-    return { itemId, already: out.deduplicated === true };
+    };
+    const out = await saveWebAsset(scope, { url: r.imageUrl, title: r.title, tags: [...new Set([r.source.toLowerCase(), ...r.tags])], ...(r.note ? { notes: r.note } : {}), kind: "image" },
+      { foundOn: { pageUrl: r.pageUrl, query: c.brief, retrievedAt: c.createdAt, verified: r.foundBy === "app" }, fetched: { finalUrl: picture.finalUrl, contentType: picture.mime, bytes: picture.bytes }, within: mark });
+    return { itemId: (out.item as { id: string }).id, already: out.deduplicated === true };
   });
 }
