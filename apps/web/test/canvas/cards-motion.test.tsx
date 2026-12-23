@@ -44,6 +44,16 @@ beforeEach(() => { localStorage.clear(); stubFetch(ITEMS_MAP); });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); delete window.stash; });
 
 describe("note and checklist cards", () => {
+  it("moves an unselected card by its header mark and keeps the selection when the sync status is pressed", () => {
+    const doc = createCanvasDoc(), id = addCard(doc, { cardKind: "note", title: "Plan", x: 0, y: 0 }, LOCAL), { host } = renderHost(doc, { viewportSize: SIZE });
+    const card = screen.getByTestId(`canvas-card-${id}`), mark = card.querySelector("header > svg")!;
+    fireEvent.pointerDown(mark, { button: 0, pointerId: 1, clientX: 600, clientY: 360 });
+    fireEvent.pointerMove(host, { pointerId: 1, clientX: 640, clientY: 390 }); fireEvent.pointerUp(host, { pointerId: 1, clientX: 640, clientY: 390 });
+    expect([getCard(doc, id)!.left, getCard(doc, id)!.top, card.dataset.selected]).toEqual([40, 30, "true"]);
+    fireEvent.pointerDown(screen.getByTestId("canvas-status"), { button: 0, pointerId: 2 }); fireEvent.pointerUp(host, { pointerId: 2 });
+    expect(card.dataset.selected).toBe("true");
+  });
+
   it("creates, edits, ticks, adds/deletes rows, syncs agent updates, locks, fits, moves, resizes, undoes and lists in Layers", async () => {
     const doc = createCanvasDoc(), { host } = renderHost(doc, { viewportSize: SIZE });
     fireEvent.click(screen.getByTestId("canvas-tool-new-frame")); fireEvent.click(screen.getByTestId("canvas-tool-add-note"));
@@ -189,13 +199,13 @@ describe("Make motion (N3 & fixes)", () => {
     const layer = addLayer(doc, { frameId: f, itemId: WIDE.id, itemKind: "image", media: FIXTURES.image.payload.media, mediaKind: "image", x: 0, y: 0, width: 200, height: 200 }, LOCAL);
     mkHost(doc);
 
-    expect(motionTool().disabled).toBe(true);
+    fireEvent.click(screen.getByTestId("canvas-tool-more")); expect(screen.queryByTestId("canvas-tool-motion")).toBeNull();
     pickNode(`canvas-node-${a}`); expect(motionTool().disabled).toBe(false);
     pickNode(`canvas-node-${b}`); expect(motionTool().disabled).toBe(false);
     pickNode(`canvas-node-${a}`, 2, { shiftKey: true }); expect(motionTool().disabled).toBe(true);
-    pickNode(`canvas-node-${pal}`); expect(motionTool().title).toContain("only image and video");
-    pickNode(`canvas-node-${locked}`); expect(motionTool().title).toContain("locked");
-    pickNode(`canvas-node-${gen}`); expect(motionTool().title).toContain("wait for the generation");
+    pickNode(`canvas-node-${pal}`); expect(motionTool().getAttribute("aria-label")).toContain("only image and video");
+    pickNode(`canvas-node-${locked}`); expect(motionTool().getAttribute("aria-label")).toContain("locked");
+    pickNode(`canvas-node-${gen}`); expect(motionTool().getAttribute("aria-label")).toContain("wait for the generation");
     pickNode(`maker-node-${layer}`); expect(motionTool().disabled).toBe(true);
     expect([motionPresetFor(1920, 1080), motionPresetFor(4, 3), motionPresetFor(1080, 1920), motionPresetFor(3, 4), motionPresetFor(1, 1), motionPresetFor(5, 4), motionPresetFor(4, 5)]).toEqual([
       "motion-wide", "motion-wide", "motion-vertical", "motion-vertical", "motion-square", "motion-square", "motion-square",
@@ -204,8 +214,8 @@ describe("Make motion (N3 & fixes)", () => {
 
     const narrowDoc = createCanvasDoc(), na = placeItemCard(narrowDoc, WIDE, 0);
     mkHost(narrowDoc, { width: 500, height: 800 });
-    expect([screen.queryByTestId("canvas-tool-motion"), Boolean(motionTool().closest("[role=menu]"))]).toEqual([null, true]);
-    pickNode(`canvas-node-${na}`); expect(motionTool().disabled).toBe(false);
+    pickNode(`canvas-node-${na}`);
+    expect([screen.queryByTestId("canvas-tool-motion"), Boolean(motionTool().closest("[role=menu]")), motionTool().disabled]).toEqual([null, true, false]);
   });
 
   it.each([

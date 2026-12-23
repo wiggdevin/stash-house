@@ -96,15 +96,19 @@ describe("phone sheets non-stacking", () => {
     await resize(390);
     await waitFor(() => expect(dock().style.visibility).toBe("hidden"));
     const inSheet = [...sidebar()!.querySelectorAll<HTMLElement>("button:not([disabled])")];
-    inSheet.at(-1)!.focus();
+    act(() => inSheet.at(-1)!.focus());
     fireEvent.keyDown(document.activeElement!, { key: "Tab" });
     expect(sidebar()!.contains(document.activeElement)).toBe(true);
     document.body.focus();
     fireEvent.keyDown(document.body, { key: "Tab" });
     expect(sidebar()!.contains(document.activeElement)).toBe(true);
+    const returned = vi.fn();
+    screen.getByTestId("canvas-sidebar-toggle").addEventListener("focus", returned);
     fireEvent.keyDown(document.activeElement!, { key: "Escape" });
     await waitFor(() => expect(sidebar()).toBeNull());
-    await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId("canvas-sidebar-toggle")));
+    // Focus returns to the toggle, then the chat sheet that was underneath takes it.
+    expect(returned).toHaveBeenCalled();
+    await waitFor(() => expect(document.activeElement).toBe(dock()));
   });
 });
 

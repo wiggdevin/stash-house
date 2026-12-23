@@ -1,4 +1,4 @@
-import { createCanvasDoc, LOCAL, ops, setItemParts } from "@stash/doc";
+import { addCard, createCanvasDoc, getCard, LOCAL, ops, setItemParts } from "@stash/doc";
 import type { CanvasItemNode, StashItem } from "@stash/schema";
 import { FIXTURES } from "@stash/schema/fixtures";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -19,6 +19,7 @@ import CanvasPage from "@/app/canvas/[canvasId]/page";
 import { CanvasDots, dotGrid } from "@/canvas/CanvasDots";
 import { CanvasList } from "@/canvas/CanvasList";
 import { CanvasNode } from "@/canvas/CanvasNode";
+import { CanvasCardNode } from "@/canvas/cards/CanvasCardNode";
 import { COARSE_HIT, coarseHit, Handles } from "@/canvas/Handles";
 import { partCaption, partCaptionText, partRatios, resolvePart } from "@/canvas/part";
 import { rememberCanvas, resolveRecentCanvas } from "@/canvas/recent";
@@ -214,7 +215,7 @@ describe("CanvasList", () => {
     fireEvent.click(screen.getByRole("button", { name: "Delete Field Notes" }));
     fireEvent.click(screen.getByRole("button", { name: "Delete canvas" }));
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Canvas title" })));
-    expect(screen.getByText("No canvases yet")).toBeTruthy();
+    expect(screen.getByText("Name a canvas to start.")).toBeTruthy();
     cleanup();
 
     for (const [status, msg] of [[403, "Only the workspace owner"], [404, "Canvas not found"], [500, "Could not delete canvas"]] as const) {
@@ -240,6 +241,18 @@ describe("CanvasList", () => {
   });
 });
 
+describe("card titles", () => {
+  it("names the kind in the empty title, and labels a small card only when the label fits", () => {
+    const doc = createCanvasDoc(), id = addCard(doc, { cardKind: "checklist", x: 0, y: 0 }, LOCAL), card = getCard(doc, id)!;
+    const at = (zoom: number) => <CanvasCardNode doc={doc} card={card} zoom={zoom} selected={false} handles={false} edit={() => {}} onPointerDown={() => {}} onResizeDown={() => {}} />;
+    const { rerender } = render(at(1)), body = () => screen.getByTestId("canvas-card-body").textContent;
+    expect(screen.getByRole("textbox", { name: "Card title" }).getAttribute("placeholder")).toBe("Untitled checklist");
+    rerender(at(100 / card.width)); expect(body()).toBe("Checklist");
+    rerender(at(40 / card.width)); expect(body()).toBe("");
+    expect(screen.getByRole("group", { name: "Checklist" })).toBeTruthy();
+  });
+});
+
 describe("placeholder node, exploded parts & unknown future node kinds", () => {
   it("labels mock generated items as placeholder and real generated images without placeholder", async () => {
     const show = (itemId: string, provider: "mock" | "higgsfield") => {
@@ -252,11 +265,12 @@ describe("placeholder node, exploded parts & unknown future node kinds", () => {
       return node;
     };
     const mockNode = show("item-mock-1", "mock");
-    await waitFor(() => expect(screen.getByTestId(`canvas-node-placeholder-${mockNode.id}`).textContent).toBe("placeholder"));
+    await waitFor(() => expect(screen.getByTestId(`canvas-node-placeholder-${mockNode.id}`).textContent).toBe("Placeholder"));
     expect(screen.queryByTestId(`canvas-node-missing-${mockNode.id}`)).toBeNull();
     cleanup();
     const realNode = show("item-real-1", "higgsfield");
     await waitFor(() => expect(screen.getByTestId(`canvas-node-${realNode.id}`)).toBeTruthy());
+    expect([screen.getByTestId(`canvas-node-caption-${realNode.id}`).textContent, screen.getByTestId(`canvas-node-${realNode.id}`).getAttribute("aria-label")]).toEqual(["A red chair", "Image: A red chair"]);
     await new Promise((r) => setTimeout(r, 50));
     expect(screen.queryByTestId(`canvas-node-placeholder-${realNode.id}`)).toBeNull();
   });
@@ -300,7 +314,7 @@ describe("placeholder node, exploded parts & unknown future node kinds", () => {
     await waitFor(() => expect(parts.map((pid) => node(pid).querySelector("[data-part-body]")?.getAttribute("data-part-body"))).toEqual(["palette", "typeface", "asset", "asset"]));
     expect(node(parts[2]!).querySelector("img")?.getAttribute("src")).toContain("hero.png");
     expect(node(parts[3]!).querySelector("img")?.getAttribute("src")).toContain("detail.png");
-    await waitFor(() => expect(screen.getByTestId(`canvas-node-caption-${parts[3]}`).textContent).toBe("Asset2 · shot"));
+    await waitFor(() => expect(screen.getByTestId(`canvas-node-caption-${parts[3]}`).textContent).toBe("Asset 2 · shot"));
     expect(node(id).querySelector("[data-part-body]")).toBeNull();
   });
 
