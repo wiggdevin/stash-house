@@ -12,6 +12,7 @@ import { PreviewImg } from "@/lib/preview-img";
 import { cn } from "@/lib/cn";
 import { useKeyboardInset } from "@/lib/useKeyboardInset";
 import { useFocusTrap } from "@/library/focus-trap";
+import { GRID_GUTTER } from "@/library/masonry";
 import { SearchBar, type SearchMode } from "@/library/SearchBar";
 import { onOpenAgentDock } from "@/library/hotkeys";
 import { userMessageLine } from "@/maker/storyboard/beat-sheet-message";
@@ -89,7 +90,7 @@ function useSelectionInset(active: boolean) {
     if (!active) return;
     let bar: Element | null = null;
     // Read height only. Its position may still reflect the previous pin during unpin.
-    const measure = () => setInset(bar ? bar.getBoundingClientRect().height + 24 + 8 : 0);
+    const measure = () => setInset(bar ? bar.getBoundingClientRect().height + 8 : 0);
     const resize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
     const findBar = () => {
       const current = document.querySelector('[data-testid="selection-bar"]');
@@ -426,12 +427,20 @@ export function DockShell(props: DockShellProps) {
     const root = document.documentElement;
     const prop = bottomPin ? "--dock-bottom" : "--dock-side";
     root.style.setProperty(prop, bottomPin ? "min(52dvh, 480px)" : PIN_WIDTH + "px");
-    return () => { root.style.removeProperty(prop); };
-  }, [pinned, bottomPin, hidden]);
+    if (bottomPin) root.style.setProperty("--dock-keyboard", kb + "px");
+    return () => {
+      root.style.removeProperty(prop);
+      if (bottomPin) root.style.removeProperty("--dock-keyboard");
+    };
+  }, [pinned, bottomPin, hidden, kb]);
   if (!container || !box) return null;
-  const floatInset = Math.max(selectionInset, sheet ? 8 : narrow ? bottom.narrow : bottom.wide);
+  const baseInset = narrow ? bottom.narrow : bottom.wide;
+  const floatInset = sheet && !selectionInset ? 8 : baseInset + selectionInset;
   const viewportH = box.height - floatInset, threadH = Math.max(220, Math.min(box.height * 0.68, 680, viewportH - 132) - 64);
   const searching = librarySearch && !open;
+  // A floating chat clears the measured bar. A bottom pin reserves its own height in dock.css.
+  const stackBottom = pinned ? 8 : searching || selectionInset
+    ? `calc(var(--library-bottom) + ${selectionInset + kb}px)` : floatInset + kb;
   const Input = librarySearch ? SearchBar : Composer;
   const mode: SearchMode = {
     agent: agentEnabled, chat: open, hidden,
@@ -475,17 +484,17 @@ export function DockShell(props: DockShellProps) {
         <AnimatePresence>{scrimOn ? <Scrim key="scrim" origin={box} transition={scrimTransition(reduced)} /> : null}</AnimatePresence>
         <motion.div className="pointer-events-none absolute inset-0" animate={hidden ? (reduced ? { opacity: 0 } : { opacity: 0, y: 16 }) : reduced ? { opacity: 1 } : { opacity: 1, y: 0 }} transition={reduced ? REDUCED : { duration: 0.16, ease: [0.23, 1, 0.32, 1] }} inert={hidden || undefined}>
           <motion.div data-testid="agent-dock-stack" layout={reduced ? false : "position"} layoutDependency={layoutKey} transition={panelLayout}
-            style={{ bottom: pinned ? 8 : floatInset + kb,
+            style={{ bottom: stackBottom,
               maxHeight: panelShown && !pinned ? Math.max(120, viewportH - kb - 8) : undefined,
               left: pinned || narrow ? 0 : Math.max(0, Math.min(insetLeft, box.width - 536)), y: sheet ? drag.y : 0,
               width: panelShown ? sidePin ? PIN_WIDTH - 16 : bottomPin ? "min(680px, 100% - 16px)" : "min(520px, 100% - 16px)" : undefined }}
             className={cn("absolute inset-x-0 mx-auto flex flex-col-reverse items-center", pinned && "top-float", panelShown && "ui-dock pointer-events-auto gap-float pb-panel")}>
-            <div className={cn("relative flex w-full shrink-0 justify-center", panelShown && "px-panel")}>
+            <div className={cn("relative flex w-full shrink-0 justify-center", searching && GRID_GUTTER, panelShown && "px-panel")}>
               {confirm && <div data-testid="agent-confirm-slot" style={pillW === "auto" ? undefined : { width: pillW }} className="pointer-events-auto absolute bottom-full left-1/2 z-10 mb-2 -translate-x-1/2 [&>[data-testid=estimate-confirm]]:w-full">{confirm}</div>}
               <motion.div layout={!reduced && !searching} layoutDependency={pillPinMove ? layoutKey : undefined} transition={pillPinMove ? growLayout(reduced) : shellLayout(reduced)} onLayoutAnimationComplete={() => { setPillPinMove(false); ping(); }}
                 data-testid="agent-pill" data-kind={pillKind} onPointerEnter={() => view === "done" && setHold(true)} onPointerLeave={() => setHold(false)} onFocus={() => view === "done" && setHold(true)} onBlur={() => setHold(false)}
                 style={{ width: pillW, height: pillH, minWidth: pillKind === "working" ? 240 : undefined, maxWidth: pillKind === "working" || pillKind === "done" ? (narrow ? "calc(100% - 24px)" : 460) : undefined }}
-                className={cn("pointer-events-auto relative flex min-h-[52px] items-center text-white has-[[data-pill-ring]:focus-visible]:ring-2 has-[[data-pill-ring]:focus-visible]:ring-white/35", "glass-pill", searching && "mx-3 max-w-[calc(100%-24px)]", !panelShown && !searching && "bg-raised!")}>
+                className={cn("pointer-events-auto relative flex min-h-[52px] items-center text-white has-[[data-pill-ring]:focus-visible]:ring-2 has-[[data-pill-ring]:focus-visible]:ring-white/35", "glass-pill", searching && "border-0 max-sm:w-full!", !panelShown && !searching && "bg-raised!")}>
                 {pillKind !== "composer" && <motion.span layout={reduced ? false : "position"} className="grid size-9 shrink-0 place-items-center self-center pl-2"><MatrixMark pattern={pattern} reduced={reduced} /></motion.span>}
                 <AnimatePresence mode="popLayout" initial={false}>
                   <motion.div key={pillKind} layout={reduced ? false : "position"} initial={swap.initial} animate={swap.animate} exit={{ ...swap.exit, transition: swap.exitTransition }} transition={swap.transition} className="flex h-full min-w-0 flex-1 items-center">

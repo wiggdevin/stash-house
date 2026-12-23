@@ -9,16 +9,18 @@ import { SetupAction } from "@/agent-ui/setup/SetupAction";
 import type { SetupPlan } from "@/contracts/workspace-setup";
 import { IconButton, Surface, transitionFor } from "@/ui";
 import { useFocusTrap } from "./focus-trap";
+import { useHotkey } from "./hotkeys";
 import { Popover } from "./Popover";
 import { clearSelection } from "./stores";
 
-export function SelectionBar({ label, count, notice, children }: {
-  label: string; count?: number; notice?: string; children: ReactNode;
+export function SelectionBar({ label, count, notice, selectAll, children }: {
+  label: string; count?: number; notice?: string; selectAll: () => void; children: ReactNode;
 }) {
   const reduced = !!useReducedMotion();
+  useHotkey("mod+a", selectAll, "grid");
   return (
     <div className="pb-44">
-      <motion.div className="fixed bottom-24 left-1/2 z-40 w-max max-w-[calc(100%-1rem)] -translate-x-1/2"
+      <motion.div className="fixed bottom-[var(--library-bottom)] left-1/2 z-40 w-max max-w-[calc(100%-1rem)] -translate-x-1/2"
         initial={reduced ? false : { y: 20 }} animate={{ y: 0 }} transition={transitionFor("rise", reduced)}>
         <Surface data-testid="selection-bar" role="group" aria-label={label}
           className="flex items-center rounded-control p-1 text-sm shadow-2xl sm:gap-1 sm:p-1.5 [&_.ui-control:focus-visible]:-outline-offset-4">

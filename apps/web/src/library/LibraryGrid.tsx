@@ -124,6 +124,7 @@ function LibrarySelection({ items, unavailable }: { items: ItemSummary[]; unavai
   const overLimit = sel.ids.length > BATCH_SAVES_MAX;
   return (
     <SelectionBar label="Library selection" count={sel.ids.length}
+      selectAll={() => { if (!unavailable) selection.set({ active: true, ids: [...visible] }); }}
       notice={overLimit ? `Choose up to ${BATCH_SAVES_MAX} items for a canvas.` : undefined}>
       {sel.ids.length > 0 && (
         <SelectionActions itemIds={sel.ids} stale={stale} picks={sel.saves ? undefined : sel.ids.map(itemId => ({ itemId, part: null }))}>

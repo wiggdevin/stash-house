@@ -3,8 +3,8 @@ body:has([data-dock-reserve="side"][data-dock-scope="library"]) {
   margin-right: var(--dock-side);
 }
 /* Position the fixed wrapper, not the surface measured by useSelectionInset. */
-body:has([data-testid="agent-dock"][data-dock-scope="library"]) .fixed:has(> [data-testid="selection-bar"]) {
-  bottom: calc(var(--dock-bottom, 0px) + var(--spacing-block));
+body:has([data-dock-reserve="bottom"][data-dock-scope="library"]) .fixed:has(> [data-testid="selection-bar"]) {
+  bottom: calc(var(--dock-bottom) + var(--dock-keyboard, 0px) + var(--library-bottom));
 }
 body:has([data-dock-reserve="side"][data-dock-scope="library"]) .fixed:has(> [data-testid="selection-bar"]) {
   left: calc((100% - var(--dock-side)) / 2);
@@ -55,8 +55,9 @@ html:has([data-dock-reserve="bottom"]) { scroll-padding-bottom: var(--dock-botto
   height: auto;
   min-height: 56px;
   border-radius: calc(var(--spacing-panel) + var(--spacing-float));
-  box-shadow: inset 0 0 0 1px rgb(var(--white) / 15%);
-  &:focus-within { box-shadow: inset 0 0 0 1px rgb(var(--white) / 50%); }
+  box-shadow: none;
+  &::before { box-shadow: inset 0 0 0 1px rgb(var(--white) / 15%); }
+  &:focus-within::before { box-shadow: inset 0 0 0 1px rgb(var(--white) / 50%); }
 }
 .ui-dock textarea[data-pill-ring] { field-sizing: content; }
 @media (prefers-reduced-motion: no-preference) {

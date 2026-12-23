@@ -33,6 +33,7 @@ export function BoardSelection({ board, items, partial, children }: { board: Sou
   const ready = !query.isFetching && !query.isError && !stale, all = loaded.length > 0 && selected.length === loaded.length;
   const scope = partial || loaded.length !== query.data?.length ? "loaded" : "all", overLimit = selected.length > BATCH_SAVES_MAX;
 
+  const selectAll = () => { if (ready && loaded.length) selectSaves(loaded); };
   const notice = query.isFetching ? undefined
     : !ready ? (query.isError ? "Could not load saves." : "The board changed.")
     : overLimit ? `Choose up to ${BATCH_SAVES_MAX} saves at a time.` : undefined;
@@ -54,13 +55,13 @@ export function BoardSelection({ board, items, partial, children }: { board: Sou
     <BoardSelectionContext.Provider value={{ source: { ...board, remove: (save) => openBatch("remove", [save]) }, byItem, selectedIds, choose }}>
       {children}
       {sel.active && (
-        <SelectionBar label="Board selection" count={ready ? selected.length : undefined} notice={notice}>
+        <SelectionBar label="Board selection" count={ready ? selected.length : undefined} notice={notice} selectAll={selectAll}>
           {query.isFetching ? <span role="status" className="px-3">Loading saves…</span> : !ready ? (
             <Button variant="quiet" size="lg" className="px-3 text-sm" onClick={refresh}>Refresh board</Button>
           ) : (
             <Button variant="quiet" size="lg" className={cn("whitespace-nowrap px-2 text-sm sm:px-3", scope === "loaded" && !all && "max-sm:px-1 max-sm:text-xs max-sm:tracking-tight")}
               disabled={!loaded.length}
-              aria-label={all ? "Clear all" : `Select ${scope} ${loaded.length}`} onClick={() => selectSaves(all ? [] : loaded)}>
+              aria-label={all ? "Clear all" : `Select ${scope} ${loaded.length}`} onClick={all ? () => selectSaves([]) : selectAll}>
               {all ? "Clear all" : `Select ${scope}`}
             </Button>
           )}

@@ -1,8 +1,9 @@
 "use client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Search, X } from "lucide-react";
+import { X } from "lucide-react";
 import { Button, IconButton, Row } from "@/ui";
 import { makerApi, makerKeys } from "../maker-api";
+import { searchColour, SearchIcon } from "../SearchIcon";
 
 export function useSearchHistory(open: boolean) {
   const qc = useQueryClient();
@@ -17,15 +18,15 @@ export function RecentSearches({ rows, clear, active, onPick }: {
 }) {
   return (
     <div data-testid="recent-searches">
-      <div className="flex items-center justify-between px-3 text-sm text-muted-foreground">
+      <div className="flex items-center justify-between pl-3 text-sm text-muted-foreground">
         Recent
-        <Button size="sm" variant="quiet" data-testid="recent-searches-clear" onClick={() => clear()}>Clear</Button>
+        <Button size="sm" variant="quiet" className="w-control-lg px-0 text-muted-foreground" data-testid="recent-searches-clear" onClick={() => clear()}>Clear</Button>
       </div>
       <ul aria-label="Recent searches">
         {rows.map((q, i) => (
           <li key={q} className="flex items-center">
             <Row data-testid={`recent-search-${q}`} aria-current={active === i || undefined} className="min-w-0 flex-1 aria-current:bg-white/10" onClick={() => onPick(q)}>
-              <Search aria-hidden className="size-4 shrink-0 text-gray-400" /><span className="truncate">{q}</span>
+              <SearchIcon muted colour={searchColour(q)} /><span className="truncate">{q}</span>
             </Row>
             <IconButton size="lg" icon={X} label={`Remove ${q} from recent searches`} data-testid={`recent-search-remove-${q}`} onClick={() => clear(q)} />
           </li>

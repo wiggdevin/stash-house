@@ -4,6 +4,8 @@ import { AgentCapabilityProvider } from "@/agent-ui/capabilities";
 import { GlobalAgentDock } from "@/agent-ui/GlobalAgentDock";
 import { __resetAgentStores, openLibraryDock } from "@/agent-ui/store";
 import { searchColour } from "@/library/SearchBar";
+import { SelectionBar } from "@/library/SelectionBar";
+import { clearSelection, toggleSelectMode } from "@/library/stores";
 import { fixture, json, mockFetch, ndjson } from "../agent/ui/helpers";
 import { wrap } from "./_ui";
 
@@ -40,7 +42,7 @@ beforeEach(() => {
   });
 });
 afterEach(() => {
-  cleanup(); __resetAgentStores(); localStorage.clear();
+  cleanup(); clearSelection(); __resetAgentStores(); localStorage.clear();
   vi.unstubAllGlobals(); vi.restoreAllMocks();
 });
 
@@ -49,6 +51,49 @@ it.each([
   ["a1b2c3", "a1b2c3"], ["123456", "123456"], ["decade", undefined], ["facade", undefined],
   ["abc", undefined], ["a1b", undefined], ["#abcd", undefined], ["#ff0022ff", undefined], ["#ffg", undefined],
 ])("interprets %s", (value, expected) => expect(searchColour(value)).toBe(expected));
+
+it("uses the same swatch for hex recents and the field, leaving text searches with a magnifier", async () => {
+  mockFetch({ "GET /api/searches/recent": () => json({ searches: [{ q: "#FA3", at: "now" }, { q: "facade", at: "then" }] }) });
+  mount();
+  const leading = () => input().parentElement!.firstElementChild!;
+  const fill = (slot: Element) => slot.querySelector<HTMLElement>("span[style]")?.style.backgroundColor;
+  act(() => input().focus());
+  const recent = await screen.findByTestId("recent-search-#FA3");
+  expect(fill(recent)).toBe("rgb(255, 170, 51)");
+  expect(screen.getByTestId("recent-search-facade").querySelector(".lucide-search")).toBeTruthy();
+  type("#FA3");
+  expect(fill(leading())).toBe(fill(recent));
+  expect(leading().querySelector(".lucide-search")).toBeNull();
+  type("facade");
+  expect(leading().querySelector(".lucide-search")).toBeTruthy();
+  expect(fill(leading())).toBeUndefined();
+});
+
+it.each(["bottom", "side"])("replaces hidden search and clears floating chat and a %s pin", async edge => {
+  vi.stubGlobal("innerWidth", 1440);
+  mount();
+  const stack = screen.getByTestId("agent-dock-stack");
+  expect(stack.style.bottom).toContain("var(--library-bottom)");
+  act(() => toggleSelectMode());
+  render(wrap(<SelectionBar label="Library selection" selectAll={vi.fn()}>{null}</SelectionBar>));
+  const bar = screen.getByTestId("selection-bar");
+  expect(stack.closest("[inert]")).toBeTruthy();
+  expect(bar.parentElement!.classList.contains("bottom-[var(--library-bottom)]")).toBe(true);
+  vi.spyOn(bar, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 300, 56));
+  act(() => openLibraryDock(null));
+  expect(stack.closest("[inert]")).toBeNull();
+  expect(stack.style.bottom).toBe("calc(var(--library-bottom) + 64px)");
+  if (edge === "bottom") fireEvent.click(await screen.findByTestId("agent-more"));
+  fireEvent.click(await screen.findByTestId(edge === "side" ? "agent-pin" : "agent-pin-other"));
+  expect(screen.getByTestId("agent-dock").dataset.dockReserve).toBe(edge);
+  const root = document.documentElement.style;
+  expect(root.getPropertyValue("--dock-bottom")).toBe(edge === "bottom" ? "min(52dvh, 480px)" : "");
+  expect(root.getPropertyValue("--dock-side")).toBe(edge === "side" ? "400px" : "");
+  fireEvent.click(screen.getByTestId("agent-pin"));
+  expect(root.getPropertyValue("--dock-bottom")).toBe("");
+  expect(root.getPropertyValue("--dock-side")).toBe("");
+  expect(stack.style.bottom).toBe("calc(var(--library-bottom) + 64px)");
+});
 
 it("hydrates a deep link, replaces text and image ranking with colour, and clears without dropping filters", () => {
   nav.path = "/search"; nav.params = "kind=image&q=summer&cursor=next&imageQueryId=previous";

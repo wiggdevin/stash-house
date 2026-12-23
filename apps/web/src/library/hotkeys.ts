@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { hasOpenTrap } from "./focus-trap";
 
 type Scope = { token: number; name: string; blocking: boolean };
 type Binding = { token: number; scope: string; keys: string[]; handler: (e: KeyboardEvent) => void };
@@ -7,11 +8,22 @@ let nextToken = 1, listening = false;
 const stack: Scope[] = [{ token: 0, name: "global", blocking: false }];
 const bindings: Binding[] = [];
 
-const isTyping = (el: EventTarget | null) => el instanceof HTMLElement && (["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName) || el.isContentEditable);
+const isTyping = (el: EventTarget | null) => el instanceof HTMLElement && (
+  el.isContentEditable || !!el.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"]')
+);
+
+function hasDialog() {
+  // Closed popovers stay mounted to keep their portal owners alive.
+  return hasOpenTrap() || !!document.querySelector(
+    'dialog[open], :is([role="dialog"], [role="alertdialog"]):not([hidden], [hidden] *, [aria-hidden="true"], [inert])'
+  );
+}
 
 function onKeyDown(e: KeyboardEvent): void {
-  if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
-  const k = e.key.toLowerCase(), key = k === "esc" ? "escape" : k;
+  if (e.defaultPrevented || e.altKey || e.isComposing || e.keyCode === 229) return;
+  const k = e.key.toLowerCase(), modified = e.metaKey || e.ctrlKey;
+  if (modified ? e.shiftKey : e.repeat) return;
+  const key = modified ? `mod+${k}` : k === "esc" ? "escape" : k;
   if (key !== "escape" && isTyping(e.target)) return;
   if (key === "enter" && e.target instanceof HTMLElement && e.target.closest("button, a, select")) return;
   if (e.target instanceof Element && e.target.closest("[data-hotkey-boundary]")) return;
@@ -19,7 +31,11 @@ function onKeyDown(e: KeyboardEvent): void {
     const scope = stack[i]!;
     for (let j = bindings.length - 1; j >= 0; j--) {
       const b = bindings[j]!;
-      if (b.scope === scope.name && b.keys.includes(key)) { e.preventDefault(); b.handler(e); return; }
+      if (b.scope !== scope.name || !b.keys.includes(key)) continue;
+      if (modified && (isTyping(document.activeElement) || hasDialog())) return;
+      e.preventDefault();
+      if (!e.repeat) b.handler(e);
+      return;
     }
     if (scope.blocking) return;
   }

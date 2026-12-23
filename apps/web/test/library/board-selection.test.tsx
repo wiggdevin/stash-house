@@ -69,6 +69,47 @@ async function selectAll(count = 32) {
   expect(screen.getByTestId("selection-bar").textContent).toContain(`${count} selected`);
 }
 
+it.each([{ metaKey: true }, { ctrlKey: true }])("selects only loaded saves with %j+A and never toggles them off", async modifier => {
+  saves = [entry(1), entry(2, "item-1", "palette"), entry(3), entry(4)];
+  render(grid(source, saves.slice(0, 3)));
+  const select = () => fireEvent.keyDown(document, { key: "a", ...modifier });
+  expect(select()).toBe(true);
+  fireEvent.click(btn("Select"));
+  await screen.findByRole("button", { name: "Select loaded 3" });
+  expect(select()).toBe(false);
+  expect(selection.get().saves).toEqual(saves.slice(0, 3));
+  expect(select()).toBe(false);
+  expect(selection.get().ids).toEqual(["item-1", "item-3"]);
+  openMore();
+  expect(select()).toBe(true);
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+  fireEvent.click(btn("Clear all"));
+  expect(select()).toBe(false);
+  expect(selection.get().saves).toEqual(saves.slice(0, 3));
+});
+
+it("keeps native selection in text fields and dialogs and selects loaded library items only in select mode", () => {
+  render(<>{grid(makeBoard("lib", "Library", { origin: "library" }), rows.slice(0, 2))}
+    <input aria-label="Title" /><textarea aria-label="Note" /><div tabIndex={0} contentEditable data-testid="editable" />
+    <dialog aria-label="Preview" /></>);
+  const select = (target: HTMLElement | Document = document) => fireEvent.keyDown(target, { key: "a", ctrlKey: true });
+  fireEvent.keyDown(document, { key: "m" });
+  for (const field of [screen.getByLabelText("Title"), screen.getByLabelText("Note"), screen.getByTestId("editable")]) {
+    field.focus();
+    expect(select(field)).toBe(true);
+    field.blur();
+  }
+  const preview = screen.getByLabelText("Preview") as HTMLDialogElement;
+  preview.open = true;
+  expect(select()).toBe(true);
+  expect(selection.get().ids).toEqual([]);
+  preview.open = false;
+  expect(select()).toBe(false);
+  expect(selection.get()).toEqual({ active: true, ids: ["item-0", "item-1"] });
+  fireEvent.click(btn("Cancel"));
+  expect(select()).toBe(true);
+});
+
 it("opens every board action from More, separates Delete everywhere last and returns focus", async () => {
   vi.stubEnv("NEXT_PUBLIC_STASH_ENABLE_BYOA", "1");
   saves = rows.slice(0, 2);
