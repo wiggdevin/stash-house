@@ -128,7 +128,7 @@ describe("ad contact sheet, reopen, style & board switch", () => {
     change("ad-headline", "Quiet light"); await act(async () => click("ad-compose"));
     await waitFor(() => expect(readAd(s.doc, s.a).backgroundItemId).toBe("fx-photo"));
     v1.unmount(); clearPicks(CANVAS); renderAd(s.doc, s.a);
-    await waitFor(() => expect(screen.getByTestId("ad-bg-fx-photo").getAttribute("title")).toBe("Dune photo (Background)"));
+    await waitFor(() => expect(screen.getByTestId("ad-bg-fx-photo").getAttribute("aria-label")).toBe("Dune photo (Background)"));
     cleanup();
 
     const { brandCalls } = storedAd();

@@ -7,14 +7,14 @@ import { ItemDrop } from "@/maker-canvas/ItemDrop";
 import { AdvancedFields, FootBar } from "@/maker-canvas/panel-slot";
 import { loadFonts, useItemTitles } from "../brand/data";
 import { readAd } from "../brand/read";
-import { Button, Group, Notes, PanelShell, PickChip, PillChoice, SelectField, TextField } from "../brand/ui";
+import { Button, DROP_ZONE, FOOT, Group, Notes, PanelShell, PickChip, PillChoice, SelectField, TextField } from "../brand/ui";
 import { kitsOnCanvas, useAd, type AdInputs } from "../brand/use-ad";
 import { addPick, usePicks } from "../picks";
 import type { MakerPanel, MakerPanelProps } from "../types";
 import { AdSheet } from "./ad-sheet";
 import { AUTO_STYLE, sheetStyle } from "./ad-sheet-panel";
 
-const COMPONENTS_MAX = 6, DROP_BOX = "flex min-h-11 flex-wrap items-center justify-center gap-1 rounded-[10px] border border-dashed border-gray-700 p-1 text-xs text-muted-foreground";
+const COMPONENTS_MAX = 6;
 
 function AdPanel({ canvasId, doc, frame }: MakerPanelProps) {
   const picks = usePicks(canvasId), ad = useAd({ doc, canvasId, frame }), [collapsed, setCollapsed] = useState(false);
@@ -64,31 +64,31 @@ function AdPanel({ canvasId, doc, frame }: MakerPanelProps) {
       <Group label="Layout">
         <PillChoice testId="ad-template" label="Ad layout" value={shown} options={AD_TEMPLATES.map((t) => ({ id: t.id, label: t.label, hint: t.needsMedia && !hasBg ? `${t.hint}. Needs a Background pick` : t.hint, disabled: t.needsMedia && !hasBg }))} onChange={(templateId) => { const next = { ...inputs, templateId }; setInputs(next); if (built && inputs.headline.trim()) compose(next); else setDirty(true); }} />
       </Group>
-      <Group label="Copy"><TextField testId="ad-headline" label="Headline" value={inputs.headline} maxLength={200} placeholder="Say the one thing" onChange={(headline) => set({ headline })} onEnter={() => compose()} /></Group>
-      <Group label="Media">
+      <Group bare label="Copy"><TextField testId="ad-headline" label="Headline" value={inputs.headline} maxLength={200} placeholder="Say the one thing" onChange={(headline) => set({ headline })} onEnter={() => compose()} /></Group>
+      <Group bare label="Media">
         <div className="grid grid-cols-2 gap-2" data-testid={!bgChoices.length && !compChoices.length ? "ad-empty" : undefined}>
-          <ItemDrop label="Background" onItems={background}><div className={DROP_BOX}>Drop background{bgChoices.map((id) => <PickChip key={id} testId={`ad-bg-${id}`} title={titles.get(id) ?? "Loading…"} role="background" pressed={inputs.backgroundItemId === id} onClick={() => set({ backgroundItemId: inputs.backgroundItemId === id ? null : id })} />)}</div></ItemDrop>
-          <ItemDrop label="Components" onItems={logos}><div className={DROP_BOX}>Drop logo{compChoices.map((id) => { const on = inputs.componentItemIds.includes(id); return <PickChip key={id} testId={`ad-component-${id}`} title={titles.get(id) ?? "Loading…"} role="component" pressed={on} onClick={() => set({ componentItemIds: on ? inputs.componentItemIds.filter((x) => x !== id) : [...inputs.componentItemIds, id].slice(0, COMPONENTS_MAX) })} />; })}</div></ItemDrop>
+          <ItemDrop label="Background" onItems={background}><div className={DROP_ZONE}>Drop background{bgChoices.map((id) => <PickChip key={id} testId={`ad-bg-${id}`} title={titles.get(id) ?? "Loading…"} role="background" pressed={inputs.backgroundItemId === id} onClick={() => set({ backgroundItemId: inputs.backgroundItemId === id ? null : id })} />)}</div></ItemDrop>
+          <ItemDrop label="Components" onItems={logos}><div className={DROP_ZONE}>Drop logo{compChoices.map((id) => { const on = inputs.componentItemIds.includes(id); return <PickChip key={id} testId={`ad-component-${id}`} title={titles.get(id) ?? "Loading…"} role="component" pressed={on} onClick={() => set({ componentItemIds: on ? inputs.componentItemIds.filter((x) => x !== id) : [...inputs.componentItemIds, id].slice(0, COMPONENTS_MAX) })} />; })}</div></ItemDrop>
         </div>
       </Group>
       <AdvancedFields doc={doc} hidden={collapsed}>
-        <Group label="Optional copy">
+        <Group bare label="Optional copy"><div className="grid gap-stack">
           <TextField testId="ad-subline" label="Subline" value={inputs.subline} maxLength={400} multiline placeholder="Optional" onChange={(subline) => set({ subline })} />
           <TextField testId="ad-cta" label="Call to action" value={inputs.cta} maxLength={60} placeholder="Optional, e.g. Shop now" onChange={(cta) => set({ cta })} onEnter={() => compose()} />
-        </Group>
-        <Group label="Style">
+        </div></Group>
+        <Group bare label="Style"><div className="grid gap-stack">
           <SelectField testId="ad-colors" label="Colours" value={inputs.colors} options={[{ value: "auto", label: "Stash House dark" }, ...kits.map((k) => ({ value: `kit:${k.frameId}`, label: `Kit: ${k.spec.name}` })), ...[...picks.map((p) => p.itemId), ...(paletteId && !picks.some((p) => p.itemId === paletteId) ? [paletteId] : [])].map((id) => ({ value: `item:${id}`, label: `From ${titles.get(id) ?? "pick"}` }))]} onChange={(colors) => set({ colors })} />
           <SelectField testId="ad-font" label="Font" value={inputs.fontItemId} options={[{ value: "auto", label: inputs.colors.startsWith("kit:") ? "Kit display face" : "Inter" }, ...allFonts.map((f) => ({ value: f.itemId, label: f.family }))]} onChange={(fontItemId) => set({ fontItemId })} />
-        </Group>
-        <ItemDrop label="Contact sheet background" destination="Background" onItems={background}><Group label="Contact sheet">{!styleLoading && <AdSheet canvasId={canvasId} doc={doc} frame={frame} inputs={inputs} fonts={allFonts} ad={ad} onApplied={(templateId) => setInputs((s) => ({ ...s, templateId }))} />}</Group></ItemDrop>
+        </div></Group>
+        <ItemDrop label="Contact sheet background" destination="Background" onItems={background}><Group bare label="Contact sheet">{!styleLoading && <AdSheet canvasId={canvasId} doc={doc} frame={frame} inputs={inputs} fonts={allFonts} ad={ad} onApplied={(templateId) => setInputs((s) => ({ ...s, templateId }))} />}</Group></ItemDrop>
       </AdvancedFields>
-      <FootBar doc={doc} hidden={collapsed} inPlace="sticky -bottom-4 -mx-4 -mb-4" className="flex items-center gap-2 border-t border-white/[.06] bg-gray-950 p-3">
+      <FootBar doc={doc} hidden={collapsed} {...FOOT}>
         <Button testId="ad-compose" onClick={() => compose()} busy={ad.busy} disabled={!inputs.headline.trim() || styleLoading}>{built ? "Update ad" : "Compose ad"}</Button>
-        {dirty && built && <span role="status" data-testid="ad-dirty" className="text-[13px] text-[#a3a3a3]">Changes not on the frame yet</span>}
+        {dirty && built && <span role="status" data-testid="ad-dirty" className="text-xs text-muted-foreground">Not on the frame yet</span>}
       </FootBar>
       <Notes testId="ad-notes" notes={ad.notes} />
       <Notes testId="ad-error" notes={ad.error ? [ad.error] : []} tone="error" />
-      {styleRead !== "loading" && styleRead !== "done" && <Notes testId="ad-style-error" notes={[`The ad's saved colours and font could not be read: ${styleRead} Check them under Style before you update.`]} tone="error" />}
+      {styleRead !== "loading" && styleRead !== "done" && <Notes testId="ad-style-error" notes={[`The ad's saved colours and font could not be read: ${styleRead} Check them under Advanced before you update.`]} tone="error" />}
       {ad.make?.makeId === null && <Notes testId="ad-make-note" notes={[`${ad.make.reason} The ad lives on this canvas.`]} />}
     </PanelShell>
   );

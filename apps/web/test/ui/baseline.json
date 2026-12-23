@@ -409,41 +409,16 @@
     "button": 2,
     "title": 2
   },
-  "maker/MakeActions.tsx": {
-    "radius": 1,
-    "text": 5,
-    "button": 4,
+  "maker/app/overlay.tsx": {
     "color": 1
   },
-  "maker/MakerPanelHost.tsx": {
-    "radius": 2,
-    "text": 2,
-    "button": 1
-  },
-  "maker/app/overlay.tsx": {
-    "radius": 3,
-    "text": 2,
-    "button": 2,
-    "title": 1,
-    "color": 2
-  },
   "maker/app/player.tsx": {
-    "button": 2,
-    "radius": 4,
-    "text": 2,
-    "title": 1,
-    "color": 6
+    "radius": 2,
+    "color": 2
   },
   "maker/app/screen.tsx": {
     "color": 1,
     "radius": 1
-  },
-  "maker/brand/ui.tsx": {
-    "radius": 6,
-    "button": 4,
-    "text": 11,
-    "title": 1,
-    "color": 1
   },
   "maker/clip/ClipPanel.tsx": {
     "radius": 23,
@@ -474,47 +449,6 @@
   },
   "maker/motion/overlay.tsx": {
     "color": 2
-  },
-  "maker/panels/ad-sheet.tsx": {
-    "button": 2,
-    "radius": 1
-  },
-  "maker/panels/ad.tsx": {
-    "radius": 1,
-    "text": 1,
-    "color": 1
-  },
-  "maker/panels/app-screen.tsx": {
-    "button": 3,
-    "text": 1,
-    "color": 1
-  },
-  "maker/panels/board.tsx": {
-    "button": 3,
-    "title": 1,
-    "radius": 4,
-    "text": 4
-  },
-  "maker/panels/brand-kit.tsx": {
-    "button": 3,
-    "radius": 9,
-    "text": 5,
-    "color": 4
-  },
-  "maker/panels/shared.tsx": {
-    "text": 1,
-    "color": 3
-  },
-  "maker/panels/site.tsx": {
-    "button": 2,
-    "radius": 4,
-    "text": 5,
-    "color": 1
-  },
-  "maker/panels/storyboard.tsx": {
-    "radius": 4,
-    "button": 6,
-    "text": 9
   },
   "maker/site/Inspector.tsx": {
     "radius": 3,

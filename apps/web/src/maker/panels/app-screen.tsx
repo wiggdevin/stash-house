@@ -1,19 +1,19 @@
 "use client";
 import { LOCAL } from "@stash/doc";
 import { mediaUrl } from "@stash/schema";
-import { Play } from "lucide-react";
+import { FileImage, FileText, Play } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { BrokenLinks, FlowMap, LinkPicker, ReferenceShortlist, ScreenStates, SECONDARY, type RefItem } from "@/genui/lib/app/parts";
-import { PANEL_BUTTON } from "@/genui/lib/panel-ui";
+import { BrokenLinks, FlowMap, LinkPicker, ReferenceShortlist, ScreenStates, type RefItem } from "@/genui/lib/app/parts";
 import { ScopedAnchor } from "@/lib/auth/scoped-tags";
 import { cn } from "@/lib/cn";
 import { ItemDrop } from "@/maker-canvas/ItemDrop";
 import { FootBar } from "@/maker-canvas/panel-slot";
+import { Button, Row } from "@/ui";
 import { splitStateName, type AppState } from "../app/flow";
 import { appIntents, type AppIntentCtx } from "../app/intents";
 import { useFlow } from "../app/use-flow";
 import { fetchItem } from "../brand/data";
-import { Group } from "../brand/ui";
+import { ActionMenu, FOOT, Group } from "../brand/ui";
 import { addPick, usePicks } from "../picks";
 import type { MakerPanel, MakerPanelProps } from "../types";
 import { MakePanelShell, postMakeExport } from "./shared";
@@ -62,24 +62,26 @@ function Flow({ canvasId, doc, frame, selectedNodeIds, focusNodes, makeId }: Mak
     if (!r.ok) setStatus({ text: r.reason, error: true });
     setBusy(null);
   };
-  const n = flow.screens.length;
+  const n = flow.screens.length, exporting = busy === "png" || busy === "pdf";
   return (
     <div data-testid="app-flow" data-screens={n}>
-      <Group label={`Flow · ${n} ${n === 1 ? "screen" : "screens"} · ${flow.links.length} ${flow.links.length === 1 ? "link" : "links"}`}>
+      <Group label={`${n} ${n === 1 ? "screen" : "screens"} · ${flow.links.length} ${flow.links.length === 1 ? "link" : "links"}`}>
         <FlowMap screens={flow.screens} kids={flow.kids} current={screen.id} links={outLinks} onFocus={focusNodes ? (id) => report(appIntents["app.focusScreen"]({ frameId: id }, ctx)) : undefined} />
         <BrokenLinks count={flow.broken.length} onClear={clearBroken} />
       </Group>
-      <Group label="Link"><LinkPicker node={node} screens={flow.screens} from={screen} onLink={(to) => node && report(appIntents["app.link"]({ nodeId: node.id, toFrameId: to }, ctx))} /></Group>
-      <Group label={`States of ${base}`}><ScreenStates have={have} disabled={!!screen.locked} onAdd={(state) => report(appIntents["app.addState"]({ frameId: screen.id, state }, ctx))} /></Group>
+      <Group bare label="Link"><LinkPicker node={node} screens={flow.screens} from={screen} onLink={(to) => node && report(appIntents["app.link"]({ nodeId: node.id, toFrameId: to }, ctx))} /></Group>
+      <Group label="States"><ScreenStates have={have} disabled={!!screen.locked} onAdd={(state) => report(appIntents["app.addState"]({ frameId: screen.id, state }, ctx))} /></Group>
       <ItemDrop label="Screen references" onItems={(refs) => refs.forEach((item) => addPick(canvasId, { itemId: item.id, part: null, role: "component" }))}>
-        <Group label="References"><ReferenceShortlist picks={picks.slice(-6)} items={items} busy={busy} onPlace={(item) => { setBusy(item.id); report(appIntents["app.placeReference"]({ frameId: screen.id, item }, ctx)); setBusy(null); }} /></Group>
+        <Group bare={!picks.length} label="References"><ReferenceShortlist picks={picks.slice(-6)} items={items} busy={busy} onPlace={(item) => { setBusy(item.id); report(appIntents["app.placeReference"]({ frameId: screen.id, item }, ctx)); setBusy(null); }} /></Group>
       </ItemDrop>
-      <FootBar doc={doc} inPlace="sticky -bottom-4 -mx-4 -mb-4" className="flex flex-wrap items-center gap-2 border-t border-white/[.06] bg-raised px-4 pt-3 pb-4">
-        <button type="button" data-testid="app-play" className={cn(PANEL_BUTTON, "inline-flex items-center gap-1.5")} disabled={!n} onClick={() => report(appIntents["app.play"]({}, ctx))}><Play aria-hidden className="size-3.5" fill="currentColor" /> Play flow</button>
-        <button type="button" data-testid="app-export" aria-busy={busy === "png" || undefined} disabled={busy === "png" || busy === "pdf"} className={SECONDARY} onClick={() => void exportFlow("png")}>{busy === "png" ? "Exporting…" : "Export flow sheet"}</button>
-        <button type="button" data-testid="app-export-pdf" aria-label="Export flow sheet as PDF" disabled={busy === "png" || busy === "pdf"} className={SECONDARY} onClick={() => void exportFlow("pdf")}>{busy === "pdf" ? "…" : "PDF"}</button>
-        <div aria-live="polite" data-testid="app-status" className={cn("min-h-[18px] w-full text-[13px] leading-[18px]", status?.error ? "text-[#fca5a5]" : "text-gray-400")}>
-          {status?.text}{status?.url && <>{" · "}<ScopedAnchor href={status.url} target="_blank" rel="noreferrer" data-testid="app-sheet-link" className="inline-flex items-center text-white underline underline-offset-2 max-sm:min-h-11 max-sm:px-2 pointer-coarse:min-h-11 pointer-coarse:px-2">Open</ScopedAnchor></>}
+      <FootBar doc={doc} {...FOOT}>
+        <Button size="sm" icon={Play} data-testid="app-play" disabled={!n} onClick={() => report(appIntents["app.play"]({}, ctx))}>Play flow</Button>
+        <ActionMenu testId="app-more" label="Export flow sheet">
+          <Row data-testid="app-export" aria-label="Export flow sheet as PNG" aria-busy={busy === "png" || undefined} disabled={exporting} onClick={() => void exportFlow("png")}><FileImage aria-hidden className="size-4" />PNG</Row>
+          <Row data-testid="app-export-pdf" aria-label="Export flow sheet as PDF" aria-busy={busy === "pdf" || undefined} disabled={exporting} onClick={() => void exportFlow("pdf")}><FileText aria-hidden className="size-4" />PDF</Row>
+        </ActionMenu>
+        <div aria-live="polite" data-testid="app-status" className={cn("w-full text-xs empty:sr-only", status?.error ? "text-destructive" : "text-muted-foreground")}>
+          {status?.text}{status?.url && <>{" · "}<ScopedAnchor href={status.url} target="_blank" rel="noreferrer" data-testid="app-sheet-link" className="inline-flex items-center text-foreground underline underline-offset-2 max-sm:min-h-11 max-sm:px-2 pointer-coarse:min-h-11 pointer-coarse:px-2">Open</ScopedAnchor></>}
         </div>
       </FootBar>
     </div>

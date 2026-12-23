@@ -8,7 +8,7 @@ import type * as Y from "yjs";
 import { PanelBoundary } from "@/genui/PanelBoundary";
 import { AdSheetContext, type AdSheetHost, type AdSheetTile } from "@/genui/lib/ad/host";
 import { adLibraryId, adProgram, adSheetSource, adVersion, readAdSheet } from "@/genui/lib/ad/source";
-import { PANEL_BUTTON } from "@/genui/lib/panel-ui";
+import { Button, Surface } from "@/ui";
 import { loadSources } from "../brand/data";
 import { kitEdit, onKitEdits } from "../brand/kit-edits";
 import { kitsOnCanvas, type AdInputs, type ComparedKit, type useAd } from "../brand/use-ad";
@@ -122,14 +122,14 @@ export function AdSheet({ canvasId, doc, frame, inputs, fonts, ad, onApplied }: 
   };
   return (
     <div data-testid="ad-sheet" className="space-y-2">
-      <button type="button" data-testid="ad-sheet-compare" className={PANEL_BUTTON} disabled={!canCompare} onClick={compare}>{sheet && sheet.frameId === frame.id ? "Compare again" : "Compare layouts"}</button>
+      <Button size="sm" variant="secondary" data-testid="ad-sheet-compare" disabled={!canCompare} onClick={compare}>{sheet && sheet.frameId === frame.id ? "Compare again" : "Compare layouts"}</Button>
       {!canCompare && <p data-testid="ad-sheet-hint" className="text-xs text-muted-foreground">{kitDirty ? KIT_EDIT_HINT : headline ? "Pick a Background to compare three layouts." : "Write a headline to compare layouts."}</p>}
       {sheet && (program ? (
-        <section data-testid="agent-generated-block" data-library={sheet.libraryId} data-version={sheet.version} data-sheet-frame={sheet.frameId === frame.id ? "selected" : "other"} className="rounded-xl border border-gray-800 bg-gray-900 px-3 py-3 text-gray-200">
+        <Surface variant="raised" data-testid="agent-generated-block" data-library={sheet.libraryId} data-version={sheet.version} data-sheet-frame={sheet.frameId === frame.id ? "selected" : "other"} className="p-3">
           <AdSheetContext.Provider value={host}><PanelBoundary library="ad" resetKey={`${sheet.seq}`}><Suspense fallback={<p className="text-xs text-muted-foreground">Preparing panel…</p>}><AdRenderer key={sheet.seq} program={program} /></Suspense></PanelBoundary></AdSheetContext.Provider>
-        </section>
+        </Surface>
       ) : (
-        <p data-testid="ad-sheet-unavailable" className="text-xs text-muted-foreground">Contact sheet unavailable. <button type="button" data-testid="ad-sheet-rebuild" className="underline max-sm:min-h-11" disabled={!canCompare} onClick={compare}>Rebuild</button></p>
+        <div data-testid="ad-sheet-unavailable" className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">Contact sheet unavailable. <Button size="sm" variant="quiet" data-testid="ad-sheet-rebuild" disabled={!canCompare} onClick={compare}>Rebuild</Button></div>
       ))}
       {status && !sheet && <p role="status" className="text-xs text-muted-foreground">{status}</p>}
     </div>

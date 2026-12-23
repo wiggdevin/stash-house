@@ -1,12 +1,10 @@
 "use client";
 import { SHOT_DEFAULTS, STORYBOARD_LIMITS, mediaUrl } from "@stash/schema";
-import { Copy, Plus } from "lucide-react";
+import { Copy, FileText, Film, Plus } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { PANEL_BUTTON } from "@/genui/lib/panel-ui";
-import { ScopedAnchor } from "@/lib/auth/scoped-tags";
-import { cn } from "@/lib/cn";
 import { FootBar } from "@/maker-canvas/panel-slot";
-import { Group, Notes } from "../brand/ui";
+import { Button, Field, IconButton, Row } from "@/ui";
+import { ActionMenu, FOOT, Group, Notes, SelectField } from "../brand/ui";
 import { useResizeWidth } from "../clip/ui";
 import { makeActionsApi } from "../make-actions-api";
 import { storyboardIntents, type StoryboardIntentCtx } from "../storyboard/intents";
@@ -17,8 +15,6 @@ import { setBoardView, useBoard, useBoardView } from "../storyboard/store";
 import { Strip } from "../storyboard/Strip";
 import type { MakerPanel, MakerPanelProps } from "../types";
 import { ExportStatus, MakePanelShell, postMakeExport } from "./shared";
-
-const SECONDARY = "inline-flex min-h-9 items-center justify-center gap-1.5 rounded-full border border-gray-800 px-3 text-xs font-medium text-gray-300 transition-colors duration-150 hover:bg-white/[.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 disabled:cursor-not-allowed disabled:opacity-40 max-sm:min-h-11";
 
 function Board({ doc, frame, makeId }: MakerPanelProps & { makeId: string }) {
   const { shots, kids } = useBoard(doc, makeId), layout = boardLayout(shots), view = useBoardView(makeId);
@@ -80,20 +76,22 @@ function Board({ doc, frame, makeId }: MakerPanelProps & { makeId: string }) {
       {shots.length ? (
         <>
           <div className="pt-1"><PlayerView shots={shots} kids={kids} layout={layout} time={time} width={width} playhead={playhead} /></div>
-          <Group label={`Shots · ${shots.length} ${shots.length === 1 ? "shot" : "shots"} · ${formatS(layout.totalS)}`}>
+          <Group label={`${shots.length} ${shots.length === 1 ? "shot" : "shots"} · ${formatS(layout.totalS)}`}>
             <Strip shots={shots} kids={kids} current={current?.id ?? null} playingId={playing ? shotUnder(time) : null} onSelect={select} onReorder={(order) => { playhead.pause(); report(storyboardIntents["storyboard.reorder"]({ order }, ctx)); }} />
             <div className="mt-2"><ScrubBar shots={shots} layout={layout} time={time} current={current?.id ?? null} onSeek={(t) => { seek(t); if (!playing) setBoardView(makeId, { current: shotUnder(t) }); }} /></div>
-            <div className="mt-2 flex gap-2">
-              <button type="button" data-testid="sb-add" className={SECONDARY} disabled={!current || full || tooLong(SHOT_DEFAULTS.shotDurationS)} onClick={() => add("blank")}><Plus aria-hidden className="size-3.5" /> Add shot</button>
-              <button type="button" data-testid="sb-duplicate" className={SECONDARY} disabled={!current || full || tooLong(current?.durationS ?? 0)} onClick={() => add("duplicate")}><Copy aria-hidden className="size-3.5" /> Duplicate</button>
+            <div className="mt-2 flex items-center gap-2">
+              <Button size="sm" variant="secondary" icon={Plus} data-testid="sb-add" disabled={!current || full || tooLong(SHOT_DEFAULTS.shotDurationS)} onClick={() => add("blank")}>Add shot</Button>
+              <IconButton icon={Copy} label="Duplicate" data-testid="sb-duplicate" disabled={!current || full || tooLong(current?.durationS ?? 0)} onClick={() => add("duplicate")} />
             </div>
           </Group>
           {current && <ShotFields key={current.id} shot={current} index={index} onEdit={(patch) => report(storyboardIntents["storyboard.setShot"]({ frameId: current.id, patch }, ctx))} />}
-          <FootBar doc={doc} inPlace="sticky -bottom-4 -mx-4 -mb-4" className="flex flex-wrap items-center gap-2 border-t border-white/[.06] bg-raised px-4 pt-3 pb-4">
-            <button type="button" data-testid="sb-export-sheet" aria-busy={busy === "png" || undefined} disabled={!!busy} className={PANEL_BUTTON} onClick={() => void runExport("png")}>{busy === "png" ? "Exporting…" : "Export contact sheet"}</button>
-            <button type="button" data-testid="sb-export-pdf" aria-label="Export contact sheet as PDF" disabled={!!busy} className={SECONDARY} onClick={() => void runExport("pdf")}>{busy === "pdf" ? "…" : "PDF"}</button>
-            <button type="button" data-testid="sb-export-animatic" aria-busy={busy === "mp4" || undefined} disabled={!!busy} className={SECONDARY} onClick={() => void runExport("mp4")}>{busy === "mp4" ? "Rendering…" : "Export MP4"}</button>
-            {animaticUrl && <ScopedAnchor href={animaticUrl} target="_blank" rel="noreferrer" data-testid="sb-animatic-link" className={SECONDARY}>Open animatic</ScopedAnchor>}
+          <FootBar doc={doc} {...FOOT}>
+            <Button size="sm" data-testid="sb-export-sheet" busy={busy === "png" || undefined} disabled={!!busy && busy !== "png"} onClick={() => void runExport("png")}>Export contact sheet</Button>
+            <ActionMenu testId="sb-more" label="More exports">
+              <Row data-testid="sb-export-pdf" aria-label="Export contact sheet as PDF" aria-busy={busy === "pdf" || undefined} disabled={!!busy} onClick={() => void runExport("pdf")}><FileText aria-hidden className="size-4 shrink-0" />Contact sheet as PDF</Row>
+              <Row data-testid="sb-export-animatic" aria-busy={busy === "mp4" || undefined} disabled={!!busy} onClick={() => void runExport("mp4")}><Film aria-hidden className="size-4 shrink-0" />{busy === "mp4" ? "Rendering…" : "Export MP4"}</Row>
+            </ActionMenu>
+            {animaticUrl && <Button size="sm" variant="secondary" href={animaticUrl} target="_blank" rel="noreferrer" data-testid="sb-animatic-link" className="w-full">Open animatic</Button>}
             <ExportStatus status={status} testId="sb-status" linkTestId="sb-sheet-link" />
           </FootBar>
         </>
@@ -106,32 +104,29 @@ function ShotFields({ shot, index, onEdit }: { shot: Shot; index: number; onEdit
   const [caption, setCaption] = useState(shot.caption);
   useEffect(() => setCaption(shot.caption), [shot.caption]);
   const commit = () => caption !== shot.caption && onEdit({ shotCaption: caption });
-  const select = (testId: string, label: string, value: string, options: readonly { value: string; label: string }[], key: string) => (
-    <label className="flex min-h-[34px] items-center justify-between gap-3 max-sm:min-h-11">
-      <span className="shrink-0 text-[14px] leading-5 text-gray-300">{label}</span>
-      <select data-testid={testId} value={value} onChange={(e) => onEdit({ [key]: e.target.value })} className="h-[30px] max-w-[190px] min-w-0 flex-1 truncate rounded-[10px] border border-gray-800 bg-black px-2 text-[14px] text-white focus:border-muted-foreground focus:outline-none max-sm:h-11">
-        {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-      </select>
-    </label>
-  );
   return (
     <Group label={`Shot ${index + 1}`}>
-      <label className="mb-2 block"><span className="mb-1 block text-[13px] leading-4 text-gray-400">Caption</span>
-        <textarea data-testid="sb-caption" rows={2} maxLength={300} value={caption} placeholder="What happens in this shot" onChange={(e) => setCaption(e.target.value)} onBlur={commit} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); commit(); } }} className="w-full resize-none rounded-[10px] border border-gray-800 bg-black px-2.5 py-1.5 text-[16px] leading-[22px] text-white placeholder:text-muted-foreground focus:border-muted-foreground focus:outline-none" />
-      </label>
-      {select("sb-type", "Shot", shot.shotType, SHOT_TYPE_OPTIONS, "shotType")}
-      {select("sb-camera", "Camera", shot.shotCamera, CAMERA_OPTIONS, "shotCamera")}
-      <label className="flex min-h-[34px] items-center justify-between gap-3 max-sm:min-h-11">
-        <span className="text-[14px] leading-5 text-gray-300">Length</span>
-        <span className="flex items-center gap-2"><input type="range" data-testid="sb-duration" aria-label="Shot length in seconds" min={0.5} max={15} step={0.5} value={shot.durationS} onChange={(e) => onEdit({ shotDurationS: Number(e.target.value) })} className="h-6 w-24 cursor-pointer accent-white max-sm:h-11" /><output className="w-10 text-right text-[13px] tabular-nums text-gray-400">{formatS(shot.durationS)}</output></span>
-      </label>
-      <div className="mt-1 flex min-h-[34px] items-center justify-between gap-3 max-sm:min-h-11">
-        <span className="text-[14px] leading-5 text-gray-300">Transition in</span>
-        {index === 0 ? <span className="text-[13px] text-muted-foreground" data-testid="sb-transition-first">First shot cuts in</span> : (
-          <div role="radiogroup" aria-label="Transition into this shot" data-testid="sb-transition" className="flex gap-1">
-            {(["cut", "fade"] as const).map((t) => <button key={t} type="button" role="radio" aria-checked={shot.transition === t} data-testid={`sb-transition-${t}`} onClick={() => onEdit({ shotTransition: t })} className={cn("h-7 rounded-full px-3.5 text-[13px] leading-4 font-medium transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-white/40 focus-visible:outline-none max-sm:h-11 max-sm:px-4", shot.transition === t ? "bg-white/85 text-black" : "text-gray-300 hover:bg-white/[.08]")}>{t === "cut" ? "Cut" : "Fade"}</button>)}
-          </div>
-        )}
+      <div className="grid gap-stack">
+        <Field as="textarea" label="Caption" data-testid="sb-caption" rows={2} maxLength={300} value={caption} placeholder="What happens in this shot" onChange={(e) => setCaption(e.target.value)} onBlur={commit} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); commit(); } }} className="resize-none" />
+        <div className="grid grid-cols-2 gap-2">
+          <SelectField testId="sb-type" label="Shot" value={shot.shotType} options={SHOT_TYPE_OPTIONS} onChange={(shotType) => onEdit({ shotType })} />
+          <SelectField testId="sb-camera" label="Camera" value={shot.shotCamera} options={CAMERA_OPTIONS} onChange={(shotCamera) => onEdit({ shotCamera })} />
+        </div>
+        <label className="flex min-h-control-sm items-center justify-between gap-stack text-sm max-sm:min-h-11 pointer-coarse:min-h-11">
+          <span className="text-muted-foreground">Length</span>
+          <span className="flex min-w-0 items-center gap-2">
+            <input type="range" data-testid="sb-duration" aria-label="Shot length in seconds" min={0.5} max={15} step={0.5} value={shot.durationS} onChange={(e) => onEdit({ shotDurationS: Number(e.target.value) })} className="h-6 w-28 min-w-0 cursor-pointer accent-white max-sm:h-11 pointer-coarse:h-11" />
+            <output className="w-12 text-right tabular-nums">{formatS(shot.durationS)}</output>
+          </span>
+        </label>
+        <div className="flex min-h-control-sm items-center justify-between gap-stack text-sm max-sm:min-h-11 pointer-coarse:min-h-11">
+          <span className="text-muted-foreground">Transition in</span>
+          {index === 0 ? <span className="text-xs text-muted-foreground" data-testid="sb-transition-first">First shot cuts in</span> : (
+            <div role="radiogroup" aria-label="Transition into this shot" data-testid="sb-transition" className="flex gap-1">
+              {(["cut", "fade"] as const).map((t) => <Button key={t} role="radio" size="sm" variant={shot.transition === t ? "primary" : "secondary"} aria-checked={shot.transition === t} data-testid={`sb-transition-${t}`} onClick={() => onEdit({ shotTransition: t })}>{t === "cut" ? "Cut" : "Fade"}</Button>)}
+            </div>
+          )}
+        </div>
       </div>
     </Group>
   );
