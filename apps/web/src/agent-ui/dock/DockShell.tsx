@@ -290,13 +290,13 @@ export function DockShell(props: DockShellProps) {
 
   // Only an explicit Ask can arm a picture send. Discard the intent if the
   // draft, attachment, thread or capability changes during the upload.
-  const pendingAsk = useRef<{ file: File; text: string; target: SendTarget } | null>(null);
+  const pendingAsk = useRef<{ file: File; text: string; draft: string; target: SendTarget } | null>(null);
   useEffect(() => {
     const request = pendingAsk.current;
     if (!request) return;
     const current = sendTarget(scope);
     const entry = pictures.entries[0];
-    if (!agentEnabled || !open || busy || ctl.draft !== request.text || current.epoch !== request.target.epoch ||
+    if (!agentEnabled || !open || busy || ctl.draft !== request.draft || current.epoch !== request.target.epoch ||
         current.conversationId !== request.target.conversationId || pictures.entries.length !== 1 ||
         entry?.file !== request.file || entry.error) {
       pendingAsk.current = null;
@@ -436,13 +436,14 @@ export function DockShell(props: DockShellProps) {
   const mode: SearchMode = {
     agent: agentEnabled, chat: open, hidden,
     openSearch: () => { dispatch({ type: "collapse" }); dispatch({ type: "close" }); },
-    ask: (file) => {
+    ask: (text, file) => {
       if (!agentEnabled || busy) return;
+      if (!ctl.draft) ctl.setDraft(text);
       ctl.setView("thread");
       dispatch({ type: "openThread" });
       apply("composer");
       if (file) {
-        pendingAsk.current = { file, text, target: sendTarget(scope) };
+        pendingAsk.current = { file, text, draft: ctl.draft || text, target: sendTarget(scope) };
         pictures.add([file]);
       } else if (text.trim() && !pictures.entries.length) send(text);
     },

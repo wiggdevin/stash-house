@@ -33,7 +33,8 @@ beforeEach(() => {
 afterEach(() => { cleanup(); hideToast(); fetcher.mockReset(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
 const button = (name: string) => screen.getByRole("button", { name });
 
-it("debounces and submits without a model request, including during composition", async () => {
+it("refines an existing search after composition without a model request", async () => {
+  router.path = "/search";
   render(wrap(<GlobalAgentDock />));
   const input = screen.getByRole("searchbox");
   fireEvent.focus(input);
@@ -42,9 +43,9 @@ it("debounces and submits without a model request, including during composition"
   fireEvent.keyDown(input, { key: "Enter", metaKey: true });
   expect(router.push).not.toHaveBeenCalled();
   fireEvent.compositionEnd(input);
-  await waitFor(() => expect(router.push).toHaveBeenCalledWith("/search?q=mist", { scroll: false }));
+  await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/search?q=mist", { scroll: false }));
   fireEvent.keyDown(input, { key: "Enter" });
-  expect(router.push).toHaveBeenCalledTimes(2);
+  expect(router.replace).toHaveBeenCalledTimes(2);
   expect(fetcher.mock.calls.filter(([url]) => url.includes("/api/agent/"))).toEqual([]);
 });
 

@@ -8,7 +8,7 @@ import { createPortal } from "react-dom";
 import { Composer, type ComposerProps } from "@/agent-ui/dock/Composer";
 import { motionProps, panelMotion } from "@/agent-ui/dock/motion";
 import { Picture, uploadPicture } from "@/agent-ui/dock/Pictures";
-import { Button, IconButton, Row, Surface, Swatch } from "@/ui";
+import { Button, IconButton, Row, Shortcut, Surface, Swatch } from "@/ui";
 import { hasOpenTrap } from "./focus-trap";
 import { useHotkey } from "./hotkeys";
 import { RecentSearches, useSearchHistory } from "./pills/RecentSearches";
@@ -36,16 +36,20 @@ export function searchPath(params: string, text: string, id?: string, colour = s
 
 export interface SearchMode {
   chat: boolean; agent: boolean; hidden: boolean;
-  openSearch: () => void; ask: (file?: File) => void;
+  openSearch: () => void; ask: (text: string, file?: File) => void;
 }
 
 // Stay mounted as the thread opens. The same composer owns focus and the dock owns the draft.
 export function SearchBar({ mode, ...props }: ComposerProps & { mode: SearchMode }) {
-  const { inputRef: input, value: q, setValue: setQ, reduced } = props;
+  const { inputRef: input, value: draft, setValue: setDraft, reduced } = props;
   const router = useRouter(), searching = unscopedPath(usePathname() ?? "/") === "/search";
   const params = useSearchParams(), url = searching ? params.toString() : "";
   const near = NearColorSchema.safeParse(params.get("nearColor")).data;
   const urlQ = searching ? params.get("q") || (near ? "#" + near : "") : "";
+  // Only unsent edits can transfer back to chat. Remember the draft they
+  // started from so a newer or separate chat draft always wins.
+  const [query, setQuery] = useState<{ text: string; editingDraft?: string }>();
+  const q = query?.text ?? (draft || urlQ);
   const imageId = searching ? params.get("imageQueryId") ?? undefined : undefined;
   const [focused, focus] = useState(false), [drag, setDrag] = useState(false), [index, select] = useState(-1);
   const [expiredId, setExpired] = useState<string>();
@@ -56,20 +60,22 @@ export function SearchBar({ mode, ...props }: ComposerProps & { mode: SearchMode
   const history = useSearchHistory(enabled && focused && !q.trim() && !imageId && !picture);
   const state = useRef({ q, url });
   state.current = { q, url };
-  const previous = useRef({ urlQ: "", chat: false });
+  const previousUrlQ = useRef(urlQ);
   useLayoutEffect(() => {
-    const changed = previous.current.urlQ !== urlQ;
-    const returning = previous.current.chat && !state.current.q;
-    previous.current = { urlQ, chat: mode.chat };
-    if (!mode.chat && (returning || (changed && document.activeElement !== input.current))) {
+    const changed = previousUrlQ.current !== urlQ;
+    previousUrlQ.current = urlQ;
+    if (mode.chat && query) {
+      if (query.editingDraft === draft && query.text && query.text !== urlQ) setDraft(query.text);
+      setQuery(undefined);
+    } else if (!mode.chat && changed && document.activeElement !== input.current) {
       clearTimeout(timer.current);
-      setQ(urlQ);
+      setQuery({ text: urlQ });
     }
-  }, [urlQ, input, mode.chat, setQ]);
-  useEffect(() => () => { clearTimeout(timer.current); controller.current?.abort(); }, []);
+  }, [urlQ, input, mode.chat, query, draft, setDraft]);
+  useLayoutEffect(() => () => clearTimeout(timer.current), [searching, enabled]);
+  useEffect(() => () => controller.current?.abort(), []);
   useEffect(() => {
     if (!enabled) {
-      clearTimeout(timer.current);
       focus(false); setDrag(false);
       if (controller.current && !picture?.id) { controller.current.abort(); setPicture(undefined); }
     }
@@ -121,8 +127,9 @@ export function SearchBar({ mode, ...props }: ComposerProps & { mode: SearchMode
   };
   const suggest = (text: string) => {
     clearTimeout(timer.current);
-    setQ(text); select(-1); focus(true);
-    if (!composing.current) timer.current = setTimeout(() => {
+    const editingDraft = query ? query.editingDraft ?? "" : draft;
+    setQuery({ text, editingDraft }); select(-1); focus(true);
+    if (searching && !composing.current) timer.current = setTimeout(() => {
       if (searchColour(text)) removePicture();
       navigate(searchPath(url, text, picture?.id ?? imageId));
     }, 250);
@@ -135,7 +142,7 @@ export function SearchBar({ mode, ...props }: ComposerProps & { mode: SearchMode
     dismiss();
     if (colour) removePicture();
     const value = colour ? "#" + colour : text.trim();
-    setQ(value);
+    setQuery({ text: value });
     if (value) history.record(value);
     navigate(searchPath(url, value, picture?.id ?? imageId, colour), true);
   };
@@ -144,7 +151,7 @@ export function SearchBar({ mode, ...props }: ComposerProps & { mode: SearchMode
     const picked = files[0]!;
     clearTimeout(timer.current); controller.current?.abort();
     const c = new AbortController(); controller.current = c;
-    if (searchColour(q)) setQ("");
+    if (searchColour(q)) setQuery({ text: "" });
     setPicture({ file: picked }); select(-1);
     input.current?.focus();
     try {
@@ -152,6 +159,7 @@ export function SearchBar({ mode, ...props }: ComposerProps & { mode: SearchMode
       if (c.signal.aborted) return;
       clearTimeout(timer.current);
       setPicture({ file: picked, id });
+      setQuery({ text: state.current.q });
       navigate(searchPath(state.current.url, state.current.q, id));
     } catch (e) {
       if (!c.signal.aborted) setPicture({ file: picked, error: e instanceof Error && !(e instanceof TypeError) ? e.message : "Check your connection and try again." });
@@ -189,7 +197,8 @@ export function SearchBar({ mode, ...props }: ComposerProps & { mode: SearchMode
   const ask = () => {
     if (!canAsk) return;
     clearTimeout(timer.current); focus(false); select(-1);
-    mode.ask(file);
+    setQuery(undefined);
+    mode.ask(q, file);
   };
   const text = q.trim(), hasQuery = !!(text || file || imageId);
   const rows: { label: string; icon: ReactNode; run: () => void }[] = [];
@@ -210,7 +219,8 @@ export function SearchBar({ mode, ...props }: ComposerProps & { mode: SearchMode
     if (focused && index >= 0) panel.current?.querySelector('[aria-current="true"]')?.scrollIntoView?.({ block: "nearest" });
   }, [focused, index]);
   if (mode.chat) return <Composer {...props} />;
-  return <Composer {...props} pictures={undefined} setValue={suggest} onSend={submit} placeholder="Search or ask" search={{
+  const askShortcut = /Mac/.test(navigator.platform) ? "Meta+Enter" : "Control+Enter";
+  return <Composer {...props} value={q} pictures={undefined} setValue={suggest} onSend={submit} placeholder={mode.agent ? "Search or ask" : "Search"} search={{
     onBlur: e => { if (!e.currentTarget.contains(e.relatedTarget)) { focus(false); select(-1); } },
     field: {
       role: "searchbox", name: "q", maxLength: 500, autoComplete: "off", enterKeyHint: "search",
@@ -228,13 +238,13 @@ export function SearchBar({ mode, ...props }: ComposerProps & { mode: SearchMode
     },
     before: file || imageId ? <Button variant="quiet" size="lg" aria-label="Remove search picture" className="relative size-11 p-1" onClick={() => {
       clearTimeout(timer.current); removePicture();
-      if (imageId || picture?.id) navigate(searchPath(url, q));
+      if (searching && (imageId || picture?.id)) navigate(searchPath(url, q));
       input.current?.focus();
     }}>{file && !picture?.error && (!imageId || imageId !== expiredId) ? <Picture file={file} className="size-8 rounded-row object-cover" /> : <ImageOff className="size-5 text-destructive" aria-hidden />}<X className="absolute top-1 right-0 size-4 rounded-control bg-gray-950" /></Button>
       : <Search aria-hidden className="mx-2 size-5 shrink-0 self-center text-gray-400" />,
     after: <>
       {q && <IconButton size="lg" label="Clear search" icon={X} onClick={() => {
-        clearTimeout(timer.current); setQ(""); select(-1);
+        clearTimeout(timer.current); setQuery({ text: "" }); select(-1);
         if (searching) navigate(searchPath(url, "", picture?.id ?? imageId));
         input.current?.focus();
       }} />}
@@ -248,9 +258,9 @@ export function SearchBar({ mode, ...props }: ComposerProps & { mode: SearchMode
           onPointerDown={e => e.preventDefault()} className="absolute inset-x-0 bottom-full z-10 mb-float">
           <SuggestionPanel>
             {picture && <p role={picture.error ? "alert" : "status"} className="px-3 py-2 text-xs text-muted-foreground">{picture.error ?? (picture.id ? "Picture isn’t saved to your library." : "Uploading…")}</p>}
-            {hasQuery ? rows.map((row, i) => <Row key={i} aria-current={selected === i || undefined} className="aria-current:bg-white/10" onClick={row.run}>
+            {hasQuery ? rows.map((row, i) => <Row key={i} aria-keyshortcuts={row.run === ask ? askShortcut : undefined} aria-current={selected === i || undefined} className="aria-current:bg-white/10" onClick={row.run}>
               {row.icon}<span className="min-w-0 flex-1 truncate">{row.label}</span>
-              {row.run === ask && <kbd className="text-xs text-muted-foreground max-sm:hidden">{/Mac/.test(navigator.platform) ? "⌘" : "Ctrl+"}Enter</kbd>}
+              {row.run === ask && <Shortcut shortcut={askShortcut} className="text-xs max-sm:hidden" />}
             </Row>) : <RecentSearches rows={history.rows} clear={history.clear} active={selected} onPick={value => go(value)} />}
           </SuggestionPanel>
         </motion.div>}

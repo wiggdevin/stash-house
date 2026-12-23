@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AgentCapabilityProvider } from "@/agent-ui/capabilities";
 import { GlobalAgentDock } from "@/agent-ui/GlobalAgentDock";
-import { __resetAgentStores } from "@/agent-ui/store";
+import { __resetAgentStores, openLibraryDock } from "@/agent-ui/store";
 import { searchColour } from "@/library/SearchBar";
 import { fixture, json, mockFetch, ndjson } from "../agent/ui/helpers";
 import { wrap } from "./_ui";
@@ -18,9 +18,10 @@ function type(value: string) {
   act(() => input().focus());
   fireEvent.change(input(), { target: { value } });
 }
-const mount = (agent = true) => render(wrap(
+const tree = (agent = true) => wrap(
   <AgentCapabilityProvider initial={{ agent, generation: false, authorityKey: null }}><GlobalAgentDock /></AgentCapabilityProvider>
-));
+);
+const mount = (agent = true) => render(tree(agent));
 let requests: ReturnType<typeof mockFetch>;
 const chats = () => requests.find("POST", "/api/agent/chat");
 beforeEach(() => {
@@ -28,6 +29,7 @@ beforeEach(() => {
   nav.path = "/"; nav.params = "";
   localStorage.clear(); __resetAgentStores();
   requests = mockFetch({
+    "GET /api/boards/board_1": () => json({ board: { title: "Study" } }),
     "GET /api/searches/recent": () => json({ searches: [] }),
     "POST /api/searches/recent": () => json({ searches: [] }),
     "POST /api/agent/attachments": () => json({ attachmentId: "attachment_1" }),
@@ -85,7 +87,10 @@ it("keeps Escape and IME safe, gives Search priority and sends only a chosen Ask
   const field = input();
   type("identify the font");
   fireEvent.keyDown(field, { key: "ArrowDown" });
-  expect(screen.getByRole("button", { name: /^Ask / }).getAttribute("aria-current")).toBe("true");
+  const ask = screen.getByRole("button", { name: /^Ask / });
+  expect(ask.getAttribute("aria-current")).toBe("true");
+  expect(ask.getAttribute("aria-keyshortcuts")).toMatch(/^(Meta|Control)\+Enter$/);
+  expect(ask.querySelector("kbd")?.classList.contains("font-sans")).toBe(true);
   enter();
   expect(await screen.findByTestId("agent-composer")).toBe(field);
   expect(screen.getByTestId("agent-slot").querySelector("header")).toBeTruthy();
@@ -103,8 +108,102 @@ it.each([{ metaKey: true }, { ctrlKey: true }])("asks once via Mod+Enter %j", as
   expect(nav.push).not.toHaveBeenCalled();
 });
 
+it("stays on the board through typing and clearing, then asks with board context", async () => {
+  nav.path = "/b/board_1";
+  mount();
+  type("blue");
+  fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
+  type("Which are blue?");
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 300)); });
+  expect(nav.push).not.toHaveBeenCalled();
+  expect(nav.replace).not.toHaveBeenCalled();
+  enter({ metaKey: true });
+  await waitFor(() => expect(chats()).toHaveLength(1));
+  expect(chats()[0]!.body).toMatchObject({ message: "Which are blue?", context: { boardId: "board_1" } });
+});
+
+const composer = () => screen.getByTestId<HTMLTextAreaElement>("agent-composer");
+const backToSearch = () => fireEvent.keyDown(composer(), { key: "k", ctrlKey: true });
+
+it.each(["a", "dock", "pin"])("keeps URL text in search when opening chat via %s", via => {
+  nav.path = "/search"; nav.params = "q=blue";
+  if (via === "pin") localStorage.setItem("stash.library.pin.v1", "side");
+  mount();
+  if (via === "a") fireEvent.keyDown(document, { key: "a" });
+  if (via === "dock") act(() => { openLibraryDock(null); });
+  expect(composer().value).toBe("");
+  backToSearch();
+  expect(input().value).toBe("blue");
+  expect(chats()).toHaveLength(0);
+});
+
+it("leaves a live refinement in search once the URL catches up", () => {
+  nav.path = "/search"; nav.params = "q=blue";
+  const view = mount();
+  type("green");
+  nav.params = "q=green"; view.rerender(tree());
+  act(() => { openLibraryDock(null); });
+  expect(composer().value).toBe("");
+  backToSearch();
+  expect(input().value).toBe("green");
+});
+
+it("keeps a real chat draft even when its text matches the URL", () => {
+  nav.path = "/search"; nav.params = "q=blue";
+  mount();
+  fireEvent.keyDown(document, { key: "a" });
+  fireEvent.change(composer(), { target: { value: "blue" } });
+  backToSearch();
+  act(() => { openLibraryDock(null); });
+  expect(composer().value).toBe("blue");
+});
+
+it("keeps submitted text out of chat even before navigation finishes", () => {
+  mount(); type("blue"); enter();
+  fireEvent.keyDown(document, { key: "a" });
+  expect(composer().value).toBe("");
+});
+
+it("carries unsent edits both ways and preserves a chat draft across a search and canvas visit", () => {
+  nav.path = "/search"; nav.params = "q=blue";
+  const view = mount();
+  type("what pairs with blue?");
+  act(() => { openLibraryDock(null); });
+  expect(composer().value).toBe("what pairs with blue?");
+  fireEvent.change(composer(), { target: { value: "my draft" } });
+  backToSearch();
+  expect(input().value).toBe("my draft");
+  type("my draft continued");
+  act(() => { openLibraryDock(null); });
+  expect(composer().value).toBe("my draft continued");
+  backToSearch();
+  type("green"); enter();
+  nav.params = "q=green"; view.rerender(tree());
+  expect(input().value).toBe("green");
+  act(() => { openLibraryDock(null); });
+  expect(composer().value).toBe("my draft continued");
+  nav.path = "/canvas/main"; nav.params = ""; view.rerender(tree());
+  expect(screen.queryByTestId("agent-composer")).toBeNull();
+  nav.path = "/search"; nav.params = "q=blue"; view.rerender(tree());
+  expect(composer().value).toBe("my draft continued");
+  expect(chats()).toHaveLength(0);
+});
+
+it.each(["row", "shortcut"])("explicit Ask via %s sends even the URL search", async via => {
+  nav.path = "/search"; nav.params = "q=blue";
+  mount();
+  act(() => input().focus());
+  if (via === "row") fireEvent.click(screen.getByRole("button", { name: /^Ask / }));
+  else enter({ ctrlKey: true });
+  await waitFor(() => expect(chats()).toHaveLength(1));
+  expect(chats()[0]!.body).toMatchObject({ message: "blue" });
+  expect(composer().value).toBe("");
+});
+
 it("still searches with the agent disabled and ignores the Ask shortcut", () => {
-  mount(false); type("decade");
+  mount(false);
+  expect(input().placeholder).toBe("Search");
+  type("decade");
   expect(screen.queryByRole("button", { name: /^Ask / })).toBeNull();
   enter({ ctrlKey: true }); enter();
   expect(nav.push).toHaveBeenCalledWith("/search?q=decade");
@@ -149,6 +248,22 @@ it("uploads a search picture to chat only after Ask and sends it once", async ()
   fireEvent.click(screen.getByRole("button", { name: /^Ask about this picture/ }));
   await waitFor(() => expect(chats()).toHaveLength(1));
   expect(chats()[0]?.body).toMatchObject({ attachments: ["attachment_1"] });
+});
+
+it("asks about a picture with the search text while keeping an earlier chat draft", async () => {
+  vi.stubGlobal("URL", class extends URL { static createObjectURL = () => "blob:fixture"; static revokeObjectURL = vi.fn(); });
+  mount();
+  fireEvent.keyDown(document, { key: "a" });
+  fireEvent.change(composer(), { target: { value: "keep this draft" } });
+  backToSearch();
+  type("blue");
+  const file = new File(["x"], "blue.png", { type: "image/png" });
+  fireEvent.change(screen.getByTestId("search-file"), { target: { files: [file] } });
+  await waitFor(() => expect(nav.push).toHaveBeenCalled());
+  enter({ metaKey: true });
+  await waitFor(() => expect(chats()).toHaveLength(1));
+  expect(chats()[0]?.body).toMatchObject({ message: "blue", attachments: ["attachment_1"] });
+  expect(composer().value).toBe("keep this draft");
 });
 
 it("returns to search from an open chat via the shortcut with the same draft", async () => {
