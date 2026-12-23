@@ -307,6 +307,17 @@ export function makePropGlb(size: Vec3, color: [number, number, number], texture
   return g.build();
 }
 
+/** A prop of n x n x n small boxes in a grid: 8 n^3 distinct corners (17,576 for n = 13, past 16,384). */
+export function makeGridPropGlb(n: number, color: [number, number, number] = [0.6, 0.6, 0.65]): Uint8Array {
+  const g = new GlbBuilder();
+  const mat = g.material({ pbrMetallicRoughness: { baseColorFactor: [...color, 1], metallicFactor: 0 } });
+  const boxes: Box[] = [];
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) for (let k = 0; k < n; k++) boxes.push({ min: [i, j, k], max: [i + 0.6, j + 0.6, k + 0.6] });
+  const mesh = addBoxMesh(g, boxes, mat, false);
+  g.node({ name: "Grid", mesh }, true);
+  return g.build();
+}
+
 /** A skinned creature that is not a humanoid: a five-joint chain. */
 export function makeSnakeGlb(): Uint8Array {
   const g = new GlbBuilder();

@@ -2,12 +2,13 @@
 #   blender -b --factory-startup --python-exit-code 1 --python damage_usd.py -- in.usdz out.usdz kind member_N
 # kinds: euler (turns written as angles), flip (one turn sample on the far side), invisible (a mesh hidden),
 # shown (never hidden), uneven (stretched along one axis at one sample), unheld (samples between frames removed),
-# points (drawn points moved), corner (every copy of one corner moved onto a neighbouring corner).
+# points (drawn points moved), corner (every copy of one corner moved onto a neighbouring corner), nudge (one joint
+# moved between two frames: a time sample added halfway, a quarter of the skeleton's reach off where the two join).
 import os
 import sys
 import tempfile
 
-from pxr import Gf, Sdf, Usd, UsdGeom, UsdUtils
+from pxr import Gf, Sdf, Usd, UsdGeom, UsdSkel, UsdUtils
 
 src, dst, kind, key = sys.argv[sys.argv.index("--") + 1:]
 work = tempfile.mkdtemp()
@@ -83,6 +84,24 @@ elif kind == "corner":
             c1 = next(x for x in pts if sum(1 for k in range(3) if abs(x[k] - c0[k]) > 1e-7) == 1)
             a.Set(type(pts)([Gf.Vec3f(c1) if (x - c0).GetLength() < 1e-7 else x for x in pts]), t)
         break
+elif kind == "nudge":
+    anim = next(UsdSkel.Animation(p) for p in Usd.PrimRange(mover) if p.IsA(UsdSkel.Animation))
+    tr = anim.GetTranslationsAttr()
+    ts = sorted({t for a in (tr, anim.GetRotationsAttr(), anim.GetScalesAttr()) for t in a.GetTimeSamples()})
+    t0, t1 = ts[len(ts) // 2], ts[len(ts) // 2 + 1]
+    t = (t0 + t1) / 2
+    # Every channel written halfway as OpenUSD joins it there (and at both frames, so an unsampled channel stays put),
+    # so only the one joint moves, and only between the two.
+    for a in (tr, anim.GetRotationsAttr(), anim.GetScalesAttr()):
+        vs = [(x, a.Get(Usd.TimeCode(x))) for x in (t0, t, t1)]
+        for x, v in vs:
+            a.Set(v, x)
+    v = tr.Get(Usd.TimeCode(t))
+    reach = max(x.GetLength() for x in v)
+    k = len(v) - 1
+    v[k] = v[k] + Gf.Vec3f(0.25 * reach, 0, 0)
+    tr.Set(v, t)
+    print("NUDGED %s at %g by %g" % (anim.GetJointsAttr().Get()[k], t, 0.25 * reach))
 else:
     raise SystemExit("unknown damage: " + kind)
 stage.GetRootLayer().Save()
