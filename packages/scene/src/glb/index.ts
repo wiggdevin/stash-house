@@ -5,6 +5,7 @@ import { normNumber, sha256 } from "../hash.ts";
 import { add, cross, dist, dot, len, mdecompose, minvert, mmul, mfromTRS, mpoint, M_IDENTITY, qangle, qmul, qnorm, slerp, sub, type Mat4 } from "../math.ts";
 import { detectRig, globals, topoOrder, type SkeletonInput } from "../rig.ts";
 import { CLIP_LOOP_TOLERANCE, judgeSkeletonClip } from "../skeleton.ts";
+import { reached } from "../timeline.ts";
 import type { AssetMotion, AssetProfile, ClipJoint, ClipSamples, ClipSteps, Joint, Quat, RefusedClip, Vec3 } from "../types.ts";
 
 export type GlbLimits = {
@@ -104,6 +105,8 @@ const isObj = (v: unknown): v is J => typeof v === "object" && v !== null && !Ar
 const arr = (v: unknown, what: string): unknown[] => (v === undefined ? [] : Array.isArray(v) ? v : refuse(`${what} is not a list`));
 /** Joint-weight sets (four influences each) read per shape: 32 influences, beyond what players skin with. */
 const MAX_WEIGHT_SETS = 8;
+/** The stepped keys a clip keeps (ClipJoint.steps): stored and evaluated beside its samples, so charged like them. */
+const stepKeysOf = (joints: readonly ClipJoint[]): number => joints.reduce((n, j) => n + (j.steps?.rotation?.at.length ?? 0) + (j.steps?.translation?.at.length ?? 0) + (j.steps?.scale?.at.length ?? 0), 0);
 /** Float slack on a joint weight: far below any weight that moves a point visibly, above rounding in a writer. */
 const WEIGHT_SLACK = 1e-6;
 /** A vertex's weights must add up to at least this: anything less says nothing about how it moves. */
@@ -350,10 +353,14 @@ export function posedBounds(bytes: Uint8Array, jointWorld: readonly Mat4[], minS
  * exporter. Null when the file is refused.
  */
 export function posedPoints(bytes: Uint8Array, jointWorld: readonly Mat4[] | undefined, minScale = 0, limits: Partial<GlbLimits> = {}, floored?: readonly number[], keptWorld?: readonly Mat4[], asImported = false): Vec3[] | null {
+  return posedMesh(bytes, jointWorld, minScale, limits, floored, keptWorld, asImported)?.points ?? null;
+}
+/** posedPoints with every triangle, as three indices into its points. */
+export function posedMesh(bytes: Uint8Array, jointWorld: readonly Mat4[] | undefined, minScale = 0, limits: Partial<GlbLimits> = {}, floored?: readonly number[], keptWorld?: readonly Mat4[], asImported = false): { points: Vec3[]; faces: [number, number, number][] } | null {
   try {
-    const points: Vec3[] = [];
-    profile(bytes, limitsOf(limits), { pose: jointWorld, minScale, floored, keptPose: keptWorld, points, boneRest: asImported });
-    return points;
+    const points: Vec3[] = [], faces: [number, number, number][] = [];
+    profile(bytes, limitsOf(limits), { pose: jointWorld, minScale, floored, keptPose: keptWorld, points, faces, boneRest: asImported });
+    return { points, faces };
   } catch {
     return null;
   }
@@ -406,7 +413,7 @@ export type JointSizes = readonly ({ most: number; least: number } | null)[];
  * pose: joints placed there. minScale: judge faces with joints at no less than this. travel, sizes, out: a scaleFloor
  * query. keptPose: the posed joints as the exporter keeps them (see posedBounds).
  */
-type ProfileQuery = { pose?: readonly Mat4[]; minScale?: number; travel?: readonly number[]; sizes?: JointSizes; out?: ScaleFloor; digest?: string; floored?: readonly number[]; keptPose?: readonly Mat4[]; points?: Vec3[]; boneRest?: boolean; bindSpread?: { most: number } };
+type ProfileQuery = { pose?: readonly Mat4[]; minScale?: number; travel?: readonly number[]; sizes?: JointSizes; out?: ScaleFloor; digest?: string; floored?: readonly number[]; keptPose?: readonly Mat4[]; points?: Vec3[]; faces?: [number, number, number][]; boneRest?: boolean; bindSpread?: { most: number } };
 
 /**
  * What raising every joint scale under `min` to `min` could move, for an exporter that cannot write smaller ones.
@@ -473,7 +480,7 @@ function forExport(v: unknown, top = false): unknown {
   return out;
 }
 
-function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel, sizes, out, digest: known, floored, keptPose, points, boneRest, bindSpread }: ProfileQuery = {}): { profile: AssetProfile; report: GlbReport; motion: AssetMotion } {
+function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel, sizes, out, digest: known, floored, keptPose, points, faces, boneRest, bindSpread }: ProfileQuery = {}): { profile: AssetProfile; report: GlbReport; motion: AssetMotion } {
   const { json, bin } = readContainer(bytes, lim);
   const notes: string[] = [];
   const asset = json.asset;
@@ -823,14 +830,24 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
         if (ac.type !== "SCALAR" || ![5121, 5123, 5125].includes(ac.componentType)) refuse("mesh indices have the wrong type");
         indexCount = ac.count;
       }
-      // Every consecutive JOINTS_n / WEIGHTS_n pair: a vertex with more than four influences uses several.
+      // Every JOINTS_n / WEIGHTS_n pair, numbered from 0 with no gaps (a vertex with more than four influences uses
+      // several). A set out of that order, or one half of a pair, is skinned differently by each reader, so it is refused.
       const pairs: [number, number][] = [];
-      for (let s = 0; (attrs as J)[`JOINTS_${s}`] !== undefined && (attrs as J)[`WEIGHTS_${s}`] !== undefined; s++) {
-        // Each set is a full read of the vertices, so their number is bounded like any other work.
-        if (s >= MAX_WEIGHT_SETS) refuse(`a shape has more than ${MAX_WEIGHT_SETS} joint-weight sets`);
-        pairs.push([idx((attrs as J)[`JOINTS_${s}`], accessors.length, "joint indices"), idx((attrs as J)[`WEIGHTS_${s}`], accessors.length, "joint weights")]);
+      const numbered = Object.keys(attrs as J).flatMap((k) => { const m = /^(JOINTS|WEIGHTS)_(\d+)$/.exec(k); return m ? [Number(m[2])] : []; });
+      const setCount = numbered.length ? Math.max(...numbered) + 1 : 0;
+      // Each set is a full read of the vertices, so their number is bounded like any other work.
+      if (setCount > MAX_WEIGHT_SETS) refuse(`a shape has more than ${MAX_WEIGHT_SETS} joint-weight sets`);
+      for (let s = 0; s < setCount; s++) {
+        const ja = (attrs as J)[`JOINTS_${s}`], wa = (attrs as J)[`WEIGHTS_${s}`];
+        if (ja === undefined && wa === undefined) refuse(`a shape's joint-weight sets skip set ${s} (they must be numbered from 0 with no gaps), which glTF does not allow`);
+        if (ja === undefined || wa === undefined) refuse("a shape has joints without weights, or weights without joints, which glTF does not allow");
+        const jx = idx(ja, accessors.length, "joint indices"), wx = idx(wa, accessors.length, "joint weights");
+        const J0 = accessors[jx]!, W0 = accessors[wx]!;
+        if (J0.type !== "VEC4" || ![5121, 5123].includes(J0.componentType) || J0.normalized) refuse("a shape's joint numbers must be four whole numbers per vertex (unsigned bytes or shorts), as glTF requires");
+        if (W0.type !== "VEC4" || !(W0.componentType === 5126 || ([5121, 5123].includes(W0.componentType) && W0.normalized))) refuse("a shape's joint weights must be four floats or normalized unsigned bytes or shorts per vertex, as glTF requires");
+        pairs.push([jx, wx]);
       }
-      if ((attrs as J)[`JOINTS_${pairs.length}`] !== undefined || (attrs as J)[`WEIGHTS_${pairs.length}`] !== undefined) refuse("a shape has joints without weights, or weights without joints, which glTF does not allow");
+      if (skin && !pairs.length) refuse("a shape on a skinned object has no joint weights, so no reader knows how its skeleton moves it");
       const weightedPrim = !!skin && pairs.length > 0;
       const setKey = weightedPrim ? `${String(pa)}/${pairs.map((p) => p.join(",")).join("/")}` : String(pa);
       let set = sets.get(setKey);
@@ -859,7 +876,7 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
       if (indexWork > lim.maxTriangles * 3) refuse(`the GLB draws more than ${lim.maxTriangles * 3} points, more than ${lim.maxTriangles} triangles allow`);
       const { pos, J: Js, W: Ws, at, big, seen } = set;
       const ix = ia === null ? null : read(ia);
-      const listed = new Set<number>();
+      const listed = new Map<number, number>();
       if (ix) for (let i = 0; i < indexCount; i++) if (ix[i]! >= acc.count) refuse("a mesh index points past its vertices");
       /** Where a vertex is drawn. With shrunk joints, `big` is where it is once they are kept at the least scale. */
       const place = (k: number): Vec3 => {
@@ -903,7 +920,8 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
       triangles += keptTriangles(mode, indexCount, ix, lim.maxTriangles - triangles, (a, b, c) => {
         // Only a triangle with an area is seen, so only its corners have a size.
         // Every corner listed for a read-back, area or not: a package may judge a sliver's area a little differently.
-        if (points) for (const k of [a, b, c]) if (!listed.has(k)) { listed.add(k); points.push(place(k)); }
+        if (points) for (const k of [a, b, c]) if (!listed.has(k)) { listed.set(k, points.length); points.push(place(k)); }
+        if (points && faces) faces.push([listed.get(a)!, listed.get(b)!, listed.get(c)!]);
         if (seen[a] && seen[b] && seen[c]) return;
         if (!hasArea(place(a), place(b), place(c))) return;
         for (const k of [a, b, c]) if (!seen[k]) { seen[k] = 1; pts.push(at[k]!); }
@@ -1303,23 +1321,28 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
             const flat: number[] = [];
             // A size is the node's own times the even scale of the nodes folded in above it (see `skewed`).
             const fold = (v: number[]): number[] => (path === "rotation" ? [...qnorm(qmul(qA, v as unknown as Quat))] : path === "scale" ? v.map((x) => x * sA[0]) : [...mpoint(A, v as unknown as Vec3)]);
+            // A STEP channel also keeps its keys: it holds each until the next key's own time, which may fall between
+            // two of the stage's frames (see ClipSteps). Its samples are those keys as the evaluator applies them: a
+            // key is reached at a sample that is one instant with it (see reached), so a 32-bit key time a hair after
+            // a whole frame is that frame, in the samples as on the stage.
+            const step = c.sampler.interp === "STEP" ? { at: [] as number[], values: [] as number[] } : null;
+            if (step) for (let k = 0; k < ti.length; k++) {
+              step.at.push(normNumber(ti[k]! - start));
+              for (const x of fold(sampleChannel(ti, vals, dims, "STEP", ti[k]!, path === "rotation"))) { if (!Number.isFinite(x)) refuse(`clip "${cd.id}" produced a value that is not a number`); step.values.push(x); }
+            }
+            let reachedKey = 0;
             for (const t of times) {
-              const r = fold(sampleChannel(ti, vals, dims, c.sampler.interp, t, path === "rotation"));
+              let r: number[];
+              if (step) {
+                while (reachedKey + 1 < step.at.length && reached(step.at[reachedKey + 1]!, t - start, "in")) reachedKey++;
+                r = step.values.slice(dims * reachedKey, dims * reachedKey + dims);
+              } else r = fold(sampleChannel(ti, vals, dims, c.sampler.interp, t, path === "rotation"));
               for (const x of r) { if (!Number.isFinite(x)) refuse(`clip "${cd.id}" produced a value that is not a number`); flat.push(x); }
               // A cubic size curve can swing below zero between keys that are not: that would mirror the joint too.
               if (path === "scale" && r.some((x) => x < 0)) overshoot = true;
             }
             out[path] = flat;
-            // A STEP channel also keeps its keys: it holds each until the next key's own time, which may fall between
-            // two of the stage's frames (see ClipSteps).
-            if (c.sampler.interp === "STEP") {
-              const at: number[] = [], values: number[] = [];
-              for (let k = 0; k < ti.length; k++) {
-                at.push(normNumber(ti[k]! - start));
-                for (const x of fold(sampleChannel(ti, vals, dims, "STEP", ti[k]!, path === "rotation"))) { if (!Number.isFinite(x)) refuse(`clip "${cd.id}" produced a value that is not a number`); values.push(x); }
-              }
-              (out.steps ??= {})[path] = { at, values };
-            }
+            if (step) (out.steps ??= {})[path] = step;
           }
           return out;
         });
@@ -1368,8 +1391,10 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
         if (overshoot) leftOut(`clip "${cd.id}" gives a joint a negative size (mirrors it) between its keys, which the stage cannot play truthfully, so the clip was left out`, "it gives a joint a negative size (mirrors it), which the stage cannot play truthfully");
         else if (lost) leftOut(`clip "${cd.id}" changes the size of a joint between the stage's frames by more than ${LOST_SWING_OF_SIZE * 100}%, a swing no frame would show, so the clip was left out`, `it changes the size of a joint between the stage's frames (a swing of more than ${LOST_SWING_OF_SIZE * 100}% that no frame shows), which the stage cannot play truthfully`);
         else if (judged?.still) leftOut(`clip "${cd.id}" holds one pose and never moves`, "it holds one pose for its whole length, so it never changes the pose");
+        // The stepped keys it keeps are stored and evaluated beside its samples, so they are charged to the budget too.
+        else if (frames * jointIdx.length + stepKeysOf(joints) > budget) leftOut(`clip "${cd.id}" is too long to keep and was skipped`, "it is too long: the model's clips together are over the sample budget");
         else {
-          budget -= frames * jointIdx.length;
+          budget -= frames * jointIdx.length + stepKeysOf(joints);
           if (shortKey) buf.notes.push(`clip "${cd.id}" changes the size of a joint faster than the stage's frames follow: between two frames it is more than ${LOST_SWING_OF_SIZE * 100}% off the file's curve, which the stage joins with a straight line`);
           buf.sampled.push({ id: cd.id, fps: CLIP_FPS, frames, durationS, loops, joints });
           usable = true;

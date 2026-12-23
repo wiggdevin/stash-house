@@ -4,6 +4,7 @@
 import { normalizeJson } from "./hash.ts";
 import { add, dist, qangle, qconj, qrot, scale, sub } from "./math.ts";
 import { chainGlobals, globals, hasSize, jointMatrices, jointPositions, topoOrder, type Global } from "./rig.ts";
+import { reached } from "./timeline.ts";
 import type { ClipJoint, Joint, JointPose, Quat, Skeleton, Vec3 } from "./types.ts";
 
 /**
@@ -133,6 +134,41 @@ export function clipLoops(f: SkeletonFrame, joints: readonly ClipJoint[], frames
     && (qangle(x.rot, b.g[j]!.rot) * 180) / Math.PI <= CLIP_LOOP_TOLERANCE.rotationDeg);
 }
 
+/** Clip samples are this many a second (CLIP_FPS in assets.ts, which imports this file). */
+const SAMPLE_FPS = 24;
+
+/**
+ * A clip's samples with one more pose after them at every STEP key's own time, for asking whether it ever moves: a
+ * key that holds for less than a sample's interval (a pulse between two samples) shows on the stage, which plays
+ * STEP keys at their own times, though no sample has it. At each added time a STEP channel has the key it has
+ * reached there (see reached) and every other channel its sample at or before it.
+ */
+export function withStepPoses(joints: readonly ClipJoint[], frames: number): { joints: ClipJoint[]; frames: number } {
+  const keyTimes = [...new Set(joints.flatMap((cj) => [cj.steps?.rotation, cj.steps?.translation, cj.steps?.scale].flatMap((st) => (st ? [...st.at] : []))))].sort((a, b) => a - b);
+  if (!keyTimes.length) return { joints: [...joints], frames };
+  const out = joints.map((cj) => {
+    const next: { -readonly [K in keyof ClipJoint]: ClipJoint[K] } = { ...cj };
+    for (const path of ["rotation", "translation", "scale"] as const) {
+      const a = cj[path];
+      if (!a) continue;
+      const n = path === "rotation" ? 4 : 3, st = cj.steps?.[path], ext = [...a];
+      for (const t of keyTimes) {
+        if (st) {
+          let k = 0;
+          for (let i = 1; i < st.at.length; i++) if (reached(st.at[i]!, t, "in")) k = i;
+          ext.push(...st.values.slice(n * k, n * k + n));
+        } else {
+          const f = Math.min(frames - 1, Math.max(0, Math.floor(t * SAMPLE_FPS + 1e-9)));
+          ext.push(...a.slice(n * f, n * f + n));
+        }
+      }
+      next[path] = ext;
+    }
+    return next as ClipJoint;
+  });
+  return { joints: out, frames: frames + keyTimes.length };
+}
+
 /**
  * Is a skeleton's clip still, and does it loop? Judged on the numbers the snapshot stores (every number on the 1e-9
  * grid), so intake and the stored-profile check give the same answer for the same clip: intake calls this with what
@@ -142,5 +178,7 @@ export function judgeSkeletonClip(sk: Pick<Skeleton, "joints" | "anchor">, toMem
   const g = normalizeJson({ joints: sk.joints, toMember, height, clip: joints });
   const f = skeletonFrame(g.joints, sk.anchor, g.toMember);
   if (!f) return null;
-  return { still: clipIsStill(f, g.clip, frames, g.height), loops: clipLoops(f, g.clip, frames, g.height) };
+  // Still only if no STEP key moves it between samples either; the loop is judged on the first and last samples.
+  const stepped = withStepPoses(g.clip, frames);
+  return { still: clipIsStill(f, stepped.joints, stepped.frames, g.height), loops: clipLoops(f, g.clip, frames, g.height) };
 }
