@@ -128,6 +128,10 @@ export class AgentStore {
     if (!Number.isFinite(credits) || credits < 0) throw new Error("credits must be a finite number >= 0");
     this.store.prepare(`UPDATE generation_spend SET credits = ? WHERE ${REQ_W} AND job_id = ?`).run(credits, jobId);
   }
+  /** Credits still counted for one job: 0 once refunded. */
+  spendOf(jobId: string): number {
+    return Number(this.store.prepare(`SELECT COALESCE(SUM(credits), 0) AS n FROM generation_spend WHERE ${REQ_W} AND job_id = ?`).get(jobId)!.n);
+  }
   refundSpend(jobId: string): void { this.store.prepare(`DELETE FROM generation_spend WHERE ${REQ_W} AND job_id = ?`).run(jobId); }
   spentOn(day: string, provider?: GenProvider): number {
     const r = (provider ? this.store.prepare("SELECT COALESCE(SUM(credits), 0) AS n FROM generation_spend WHERE workspace_id = :workspace AND day = ? AND provider = ?").get(day, provider)

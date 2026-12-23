@@ -18,3 +18,6 @@ export function savedImage(scope: StoreScope, title: string, bytes: Uint8Array, 
   return store.putItem(buildUserItem(CreateItemInputSchema.parse({ kind: "image", title, payload: { media: { root: "store", path: up.path }, ...size } }),
     { id: `u_${createHash("md5").update(title).update(bytes).digest("hex")}`, now: new Date().toISOString() }));
 }
+
+/** Not a key: the right shape for the scorer to switch on, against a stubbed fetch. */
+export const FAKE_KEY = "x".repeat(16);
