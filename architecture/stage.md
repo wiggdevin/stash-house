@@ -42,11 +42,17 @@ Code is the source (`packages/scene/src`); this note holds the rules that code m
 - Queries land on the same 1e-6 grid. Intervals are half-open (`from ≤ u < to`) except at the end of the last shot.
   Every instant has two sides: `evaluate(input, t, "in")` (default) is what starts at `t`, `"out"` is what ends there.
   At a shot boundary the out side is the end of the previous shot.
-- One instant rule (`INSTANT_S`, 1e-4 s, in `timeline.ts`): two show times that close are the same instant, and
-  `instantOf` turns a jump time into its canonical frame time when it is that close to a frame. The evaluator (clip
-  starts and ends, STEP keys, shows and hides, holds), the export plan, clip intake and the read-back all use it; there
-  is no second tolerance. The before sample of a held jump (1/1000 frame early) is the same instant as the jump, so it
-  plays the jump's out side. Keys at u=0 and u=1 snap to the shot's ends the same way.
+- One clock (`timeline.ts`): every show time is read once as its nearest tick, `tickOf(t)`, 24,000 a second (1,000 a
+  frame), and times are compared only as ticks, exactly. The evaluator (clip starts and ends, STEP keys, shows and
+  hides, holds, which root keys a move or hold starts from, how far a hold carries), the export plan, clip intake and
+  the read-back all read the same tick; there is no tolerance anywhere else. Two events less than half a tick apart
+  are the same instant, and an event shorter than a tick collapses: a show and hide inside one tick never shows, a
+  hold of under a tick holds for that one tick, and a root key inside a hold's or release's first tick belongs to it.
+  A span that collapses still owns its one tick, so what it does there is not lost. The before sample of a jump is
+  the tick before it (1/1000 frame early) and plays the jump's out side. Keys at u=0 and u=1 are the shot's ends.
+- One table of samples (`ExportPlan.samples`, `{tick, code}`): every whole frame, the end, and both sides of every
+  jump, in order. The bake is indexed by it, the exporter keys at its codes (`ExportData.codes`, data version 2), and
+  the read-back works the same table out again from the snapshot and refuses a package whose samples differ.
 - A beat without a key at 0 starts from the previous end pose. A blank shot carries over the whole last solved pose,
   joints included, and is flagged.
 - Bake and export sample at 24 fps with an explicit final sample; the exported length rounds up to whole frames.
@@ -387,12 +393,17 @@ Playing the model's own clips is a capability of its skeleton, separate from bei
   characters. The readback query is built from known keys only, bounded, and checked before it is written.
   It is not a container: Blender can still read files the user can read and could reach the network if its own
   offline mode were bypassed.
-- Every export reopens its own package and compares it with the bake at every frame, up to the longest show the
+- Every export reopens its own package and compares it with the bake at every sample, up to the longest show the
   stage allows (60 s at 24 fps, 1441 frames). Nothing is picked, so no move, however short, falls between read
-  frames. Measured with Blender 5 on the largest motion a package may carry (six figures of 60 joints for 60 s,
-  518,760 joint-frames): reading all frames took about 6 s against 2 s for 240, wrote 82 MB of results (limit
-  256 MB) and was compared in about 1 s, inside a 170 s export. Joint names at their 128-character limit would make
-  the results about 130 MB (estimated, not measured). Checked for root position, rotation and visibility scale and every exported joint's world position and turn
+  frames. The reader writes its numbers apart from their description: `out.json` holds counts, names and boxes, and
+  `out.json.bin` little-endian 32-bit floats (per member and time: place 3, turn 4, scale 3, undrawn 1, then each
+  asked joint in the query's order with 7 numbers, 16 for a sized member, whose 9 more are its whole 3×3 from its
+  bind; then every distinct drawn point per shape frame). Its size is bounded by the joint-frame limit (520,000
+  joint-samples, read at and between samples: at most about 66 MB of joints at 16 numbers each) and the triangle
+  limit; the reader works the size out first and refuses in plain words a read-back over `MAX_READBACK_BYTES`
+  (256 MB) before writing it. Measured with Blender 5 on four figures of 90 joints whose clips size every joint, 10 s
+  (241 samples, all joints read at and between samples): 10.7 MB of numbers and 9 KB of description, read in 15 s at
+  a 330 MB peak, against 62 MB of JSON, 18 s and 444 MB before, when sized joints were not read between frames. Checked for root position, rotation and visibility scale and every exported joint's world position and turn
   from its bind pose, however small the joint's scale; for a joint whose clip sizes it, its whole 3×3 (turn and size)
   instead of the turn, within 0.2% of its largest entry at every frame (a size frozen 0.4% short fails), measured from
   the bone's rest as the package has it (the rig's armature, `ExportPlan.sized`'s `enclosing`, times the bone's
@@ -408,16 +419,23 @@ Playing the model's own clips is a capability of its skeleton, separate from bei
   figure, sized to nothing at a shape frame is a speck, not a failure.
   Tolerances: roots 0.01 mm, joint positions 0.1 mm, rotations 0.05 degrees, shapes 0.1% of
   the height. Shapes are compared as whole-member boxes over the points faces use and, at the same three frames, point
-  by point: up to 2048 drawn points read back per frame, each within 0.1% of the height of a point the file puts
-  there, so a shape bent inside its own box fails. It also runs the other way: every distinct corner of a triangle
-  wider than the tolerance every way, as the evaluator skins it, must have a drawn point in the package within the
-  tolerance, so a corner moved onto another corner fails. That check needs every distinct drawn place from the package
-  (up to 16,384 per member and frame); a frame whose drawn points were not measured at all fails. Each member's root is also read halfway between every two
+  by point: every distinct drawn point read back, each within 0.1% of the height of a point the file puts there, so a
+  shape bent inside its own box fails. It also runs the other way: every distinct corner of a triangle wider than the
+  tolerance every way, as the evaluator skins it, must have a drawn point in the package within the tolerance, so a
+  corner moved onto another corner fails. Both ways compare every point of every model intake accepts (up to its
+  1,000,000 triangles), matched in cells as wide as the tolerance, so the work grows as n log n; there is no cap past
+  which a check stops. A frame whose drawn points were not measured at all fails. Each member's root is also read halfway between every two
   neighbouring samples, where a player joins them, and must sit where the two samples join to (position, turn per
   axis, and scale on each axis): a member that grows between frames where the stage shows it at once, a turn written
   as angles, or one written on the far side of the one before all fail. Joints are read between frames too, on the
   samples beside every jump and between neighbouring frames: each must sit (0.1 mm) and turn (0.05 degrees) where a
-  player joining the two samples' local poses puts it. Answers from the reader are lists in the order asked and are
+  player joining the two samples' local poses puts it. A joint whose clip sizes it is checked there too: the two
+  samples' local poses (against `enclosing` for a root) are each split into place, turn and size, joined as a player
+  joins them (place and size along a line, turn the short way), put back together and chained, and the joint must sit
+  there (0.1 mm) with its whole 3×3 within 0.2% and its own size and axes as at a sample. A time sample the package
+  writes at no time code of the table (`offCodes`) moves a part where nothing is checked and fails in plain words.
+  Every comparison owed is counted against those made (`ExportPackage.checked`: joints at samples and between them,
+  points read and drawn, per member and in all); a shortfall fails, so a check that could not run never passes. Answers from the reader are lists in the order asked and are
   matched to the questions by position, never by the text of a time. Visibility is checked both ways (a hidden
   member drawn, a shown one hidden), and a member stretched more along one axis than another fails. It also checks that the package was written for this revision (written on the show), that the member
   roots listed from the package are exactly the planned ones with no meshes outside them, that each carries its
