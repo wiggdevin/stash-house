@@ -29,17 +29,16 @@ export function SaveButton({ itemIds, itemTitle, part = null, compact = false, c
 }
 
 function SaveDialog({ itemIds, part, removeFrom, wholeItems, onClose }: { itemIds: string[]; removeFrom?: RemoveFrom; wholeItems?: boolean; part: string | null; onClose: () => void }) {
-  const ref = useRef<HTMLDivElement>(null), router = useRouter(), boards = useUserBoards(), invalidate = useInvalidateLibrary();
-  const [title, setTitle] = useState(""), [savedTo, setSavedTo] = useState<string[]>([]), [error, setError] = useState<string | null>(null), [mounted, setMounted] = useState(false);
+  const ref = useRef<HTMLDivElement>(null), router = useRouter(), invalidate = useInvalidateLibrary();
+  const [savedTo, setSavedTo] = useState<string[]>([]), [error, setError] = useState<string | null>(null), [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
   useHotkeyScope("save-dialog", { blocking: true }); useHotkey("escape", onClose, "save-dialog"); useFocusTrap(ref, mounted);
 
   const save = useLatestMutation(async (b: Board) => { await api.save(b.id, itemIds, part); return b; }, (b) => { setSavedTo((s) => [...s, b.id]); setError(null); invalidate(); router.refresh(); });
-  const create = useLatestMutation((t: string) => api.createBoard({ title: t }), (b) => { setTitle(""); save.mutate(b, { onError: (err) => setError(`Created "${b.title}" but could not save to it: ${err.message}`) }); invalidate(); });
-  const busy = create.isPending || save.isPending;
-  const ordered = useMemo(() => { const list = boards.data ?? []; return list.filter((b) => !b.parentId).flatMap((b) => [b, ...list.filter((c) => c.parentId === b.id)]); }, [boards.data]);
-  const onCreate = (e: FormEvent) => { e.preventDefault(); const t = title.trim(); if (t && !busy) create.mutate(t, { onError: (err) => setError(err.message) }); };
-
+  const [creating, setCreating] = useState(false);
+  const choose = (board: Board, created: boolean) => save.mutate(board, {
+    onError: (err) => setError(created ? `Created "${board.title}" but could not save to it: ${err.message}` : err.message),
+  });
   if (!mounted) return null;
   return createPortal(
     <div className="fixed inset-0 z-[100] grid place-items-center bg-black/60 p-page max-sm:[&_button]:min-h-11 max-sm:[&_button]:min-w-11 pointer-coarse:[&_button]:min-h-11" onClick={onClose} data-testid="save-dialog-backdrop">
@@ -49,24 +48,8 @@ function SaveDialog({ itemIds, part, removeFrom, wholeItems, onClose }: { itemId
           <button type="button" onClick={onClose} data-testid="save-dialog-close" aria-label="Close" className="text-sm text-muted-foreground hover:text-white">Esc</button>
         </div>
         {wholeItems && <p className="mb-2 text-sm text-muted-foreground">Save adds whole items. Use Copy to keep the selected parts.</p>}
-        {removeFrom && itemIds.length === 1 && <RemoveRows source={removeFrom} itemId={itemIds[0]!} disabled={busy} close={onClose} />}
-        <ul className="max-h-72 space-y-1 overflow-y-auto" aria-label="Your boards">
-          {boards.isPending && <li className="py-2 text-sm text-muted-foreground">Loading boards…</li>}
-          {boards.isError && !boards.data && <li role="alert" data-testid="save-boards-error" className="flex items-center gap-2 py-2 text-sm text-destructive">Could not load your boards. <button type="button" onClick={() => void boards.refetch()} className="text-muted-foreground underline hover:text-white">Try again</button></li>}
-          {boards.isSuccess && ordered.length === 0 && <li className="py-2 text-sm text-muted-foreground">No boards yet. Library boards are read-only; make your own below.</li>}
-          {ordered.map((b) => (
-            <li key={b.id}>
-              <button type="button" data-testid={`save-to-${b.id}`} aria-label={`Save to ${b.title}`} disabled={busy} onClick={() => save.mutate(b, { onError: (err) => setError(err.message) })} className={cn("flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm text-foreground transition-colors duration-over hover:bg-gray-900", b.parentId && "pl-7")}>
-                <span className="truncate">{b.title}</span>
-                <span className="flex items-center gap-2 text-xs text-muted-foreground">{b.itemCount}{savedTo.includes(b.id) && <Check aria-label="Saved" className="size-4 text-white" />}</span>
-              </button>
-            </li>
-          ))}
-        </ul>
-        <form onSubmit={onCreate} className="mt-3 flex gap-2 border-t border-border pt-3">
-          <input data-autofocus data-testid="new-board-title" aria-label="New board name" placeholder="New board" value={title} onChange={(e) => setTitle(e.target.value)} className="h-9 min-w-0 flex-1 rounded-full border border-input bg-gray-900 px-4 text-sm text-white placeholder:text-muted-foreground focus:outline-none focus-visible:ring-1 focus-visible:ring-ring" />
-          <button type="submit" data-testid="new-board-submit" disabled={!title.trim() || busy} className="h-9 rounded-full bg-white px-4 text-sm font-medium text-black disabled:opacity-40">Create</button>
-        </form>
+        {removeFrom && itemIds.length === 1 && <RemoveRows source={removeFrom} itemId={itemIds[0]!} disabled={save.isPending || creating} close={onClose} />}
+        <BoardPicker onCreating={setCreating} saving={save.isPending} savedTo={savedTo} setError={setError} choose={choose} />
         <p role="status" aria-live="polite" className="mt-2 min-h-5 text-xs text-muted-foreground">{error ? <span className="text-destructive">{error}</span> : savedTo.length ? "Saved." : ""}</p>
       </div>
     </div>, document.body,
@@ -80,5 +63,40 @@ function RemoveRows({ source, itemId, disabled, close }: { source: RemoveFrom; i
       {query.isFetching ? <p role="status">Loading saves…</p> : query.isError || !entries?.length ? <p role="alert">Could not find this save. <button className="min-h-11 underline" onClick={() => void query.refetch()}>Refresh saves</button></p>
         : entries.map((save) => <button type="button" key={save.id} disabled={disabled} className="flex min-h-11 w-full items-center gap-2 rounded-lg px-3 text-left text-white hover:bg-gray-900 disabled:opacity-40" onClick={() => { close(); source.remove(save); }}><CircleMinus aria-hidden className="size-4 shrink-0" /><span className="[overflow-wrap:anywhere]">Remove {save.part ? `${save.part} ` : entries.length > 1 ? "whole item " : ""}from {source.title}</span></button>)}
     </div>
+  );
+}
+
+export function BoardPicker({ initialTitle = "", saving, savedTo = [], choose, setError, onCreating }: {
+  initialTitle?: string; saving: boolean; savedTo?: string[]; choose: (board: Board, created: boolean) => void;
+  setError: (error: string) => void; onCreating: (busy: boolean) => void;
+}) {
+  const boards = useUserBoards(), invalidate = useInvalidateLibrary();
+  const [title, setTitle] = useState(initialTitle);
+  const create = useLatestMutation((t: string) => api.createBoard({ title: t }), (b) => { setTitle(""); choose(b, true); invalidate(); });
+  const busy = create.isPending || saving;
+  const ordered = useMemo(() => { const list = boards.data ?? []; return list.filter((b) => !b.parentId).flatMap((b) => [b, ...list.filter((c) => c.parentId === b.id)]); }, [boards.data]);
+  const onCreate = (e: FormEvent) => { e.preventDefault(); const t = title.trim(); if (t && !busy) create.mutate(t, { onError: (err) => setError(err.message) }); };
+
+  useEffect(() => onCreating(create.isPending), [create.isPending, onCreating]);
+  return (
+    <>
+      <ul className="max-h-72 space-y-1 overflow-y-auto" aria-label="Your boards">
+        {boards.isPending && <li className="py-2 text-sm text-muted-foreground">Loading boards…</li>}
+        {boards.isError && !boards.data && <li role="alert" data-testid="save-boards-error" className="flex items-center gap-2 py-2 text-sm text-destructive">Could not load your boards. <button type="button" onClick={() => void boards.refetch()} className="text-muted-foreground underline hover:text-white">Try again</button></li>}
+        {boards.isSuccess && ordered.length === 0 && <li className="py-2 text-sm text-muted-foreground">No boards yet. Library boards are read-only; make your own below.</li>}
+        {ordered.map((b) => (
+          <li key={b.id}>
+            <button type="button" data-testid={`save-to-${b.id}`} aria-label={`Save to ${b.title}`} disabled={busy} onClick={() => choose(b, false)} className={cn("flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm text-foreground transition-colors duration-over hover:bg-gray-900", b.parentId && "pl-7")}>
+              <span className="truncate">{b.title}</span>
+              <span className="flex items-center gap-2 text-xs text-muted-foreground">{b.itemCount}{savedTo.includes(b.id) && <Check aria-label="Saved" className="size-4 text-white" />}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+      <form onSubmit={onCreate} className="mt-3 flex gap-2 border-t border-border pt-3">
+        <input data-autofocus data-testid="new-board-title" aria-label="New board name" placeholder="New board" maxLength={initialTitle ? 200 : undefined} value={title} onChange={(e) => setTitle(e.target.value)} className="h-9 min-w-0 flex-1 rounded-full border border-input bg-gray-900 px-4 text-sm text-white placeholder:text-muted-foreground focus:outline-none focus-visible:ring-1 focus-visible:ring-ring" />
+        <button type="submit" data-testid="new-board-submit" disabled={!title.trim() || busy} className="h-9 rounded-full bg-white px-4 text-sm font-medium text-black disabled:opacity-40">Create</button>
+      </form>
+    </>
   );
 }
