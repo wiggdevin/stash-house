@@ -96,3 +96,12 @@ it("the guide names every button of a board's selection", async () => {
   expect([...names].sort()).toEqual(expect.arrayContaining(["Ask", "Cancel", "Clear all", "Copy", "Delete", "Done", "Move", "Remix", "Remove", "Save", "Select", "Select all", "Setup"]));
   expect(unnamed(names, guide("selecting"))).toEqual([]);
 });
+
+it("the guide names the button a board's selection shows when its saves cannot be loaded", async () => {
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => (url.startsWith("/api/saves?boardId=") ? Response.json({ error: "down" }, { status: 500 }) : Response.json(url.startsWith("/api/items?") ? page : { boards: [board] }))));
+  render(wrap(<LibraryGrid query={{ board: board.id }} writableBoard={board} initial={page} />, qc(60_000)));
+  fireEvent.click(screen.getByRole("button", { name: "Select" }));
+  await screen.findByRole("button", { name: "Refresh board" });
+  expect(barNames()).toContain("Refresh board");
+  expect(unnamed(barNames(), guide("selecting"))).toEqual([]);
+});

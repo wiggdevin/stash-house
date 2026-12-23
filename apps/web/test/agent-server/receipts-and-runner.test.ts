@@ -255,6 +255,7 @@ describe("Move 3: READ_ONLY_TOOLS, library get_canvas, capability prompt, SUMMAR
     // Both states name the button the user sees, and a new chat is offered only with the live UI tool.
     const offRules = systemRules(canvasReq(), false, true, false, true, false);
     expect(autoRules).toContain('"Autonomous mode" in the chat header is on for this message');
+    expect(autoRules).toContain("Only the canvas-node part depends on this mode");
     expect(offRules).toContain('"Autonomous mode" in the chat header is off for this message');
     expect(offRules).not.toContain("Owner-autonomy is active");
     for (const r of [autoRules, offRules, systemRules(libraryReq(), false)]) expect(r).toContain('"chat:new"');
