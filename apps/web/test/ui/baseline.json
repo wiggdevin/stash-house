@@ -147,9 +147,6 @@
   "kinds/site-template/index.tsx": {
     "button": 2
   },
-  "lib/Markdown.tsx": {
-    "radius": 1
-  },
   "maker-canvas/FrameLayer.tsx": {
     "button": 1,
     "color": 3,

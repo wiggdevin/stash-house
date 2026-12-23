@@ -15,7 +15,7 @@ export function Bubble({ children }: { children: ReactNode }) {
 }
 
 export function Prose({ children }: { children: string }) {
-  return <Markdown prose>{children}</Markdown>;
+  return <Markdown>{children}</Markdown>;
 }
 
 export function MediaGrid({ className, ...props }: ComponentPropsWithRef<"div">) {

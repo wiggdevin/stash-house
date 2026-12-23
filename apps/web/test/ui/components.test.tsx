@@ -7,6 +7,7 @@ import { WorkspacePathContext } from "@/lib/auth/scoped-link";
 import { ICON_BTN, PILL_BTN, PRIMARY_PILL } from "@/agent-ui/shared";
 import { renderUI } from "./render";
 import { Field, HintSide, Row, Surface, Button, IconButton, MediaCard, Prose, TooltipProvider } from "@/ui";
+import { Markdown } from "@/lib/Markdown";
 import DesignPage from "@/app/design/page";
 
 beforeEach(() => {
@@ -59,6 +60,14 @@ it("reuses safe Markdown and sized previews, with no raw HTML or remote markdown
   expect(images).toHaveLength(1);
   expect(images[0]?.sizes).toContain("314px");
   expect(images[0]?.srcset).toContain("640w");
+});
+
+it("gives every Markdown block the shared prose style, with fenced code and quotes", () => {
+  render(<Markdown testId="step">{"Run `it`:\n\n```sh\nffmpeg -i in.mp4 out.mp4\n```\n\n> Keep the original."}</Markdown>);
+  const root = screen.getByTestId("step");
+  expect(root.className).toBe("ui-prose");
+  expect(root.querySelector("pre > code")?.textContent).toBe("ffmpeg -i in.mp4 out.mp4\n");
+  expect(root.querySelector("blockquote")?.textContent?.trim()).toBe("Keep the original.");
 });
 
 it("exercises both themes, search, filter focus and field errors", () => {
