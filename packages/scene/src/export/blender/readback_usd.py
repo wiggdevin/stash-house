@@ -199,7 +199,9 @@ def as_written(mover, codes):
                 prev = None
                 for t in ts:
                     v = a.Get(Usd.TimeCode(t))
-                    q = np.array([[x.GetReal(), *x.GetImaginary()] for x in (v if tn.endswith("[]") else [v])], dtype=np.float64)
+                    # An array is read whole (its parts in OpenUSD's own order; a dot product is the same in any order).
+                    q = (np.asarray(v, dtype=np.float64).reshape(-1, 4) if tn.endswith("[]")
+                         else np.array([[v.GetReal(), *v.GetImaginary()]], dtype=np.float64))
                     if prev is not None and prev.shape == q.shape:
                         flips += int(np.count_nonzero(np.sum(prev * q, axis=1) < 0))
                     prev = q

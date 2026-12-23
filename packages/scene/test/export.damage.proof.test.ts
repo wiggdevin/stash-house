@@ -105,6 +105,11 @@ describe.skipIf(!tools.blender)("export proof: a damaged package is refused, one
     expect(await damaged("flip", "spinner")).toMatch(/the spinner has 2 turns written on the far side of the one before in the package/);
   }, 300_000);
 
+  it("refuses a joint's turn on the far side of the one before, read from the skeleton's whole array of turns", async () => {
+    // The same check on a joint: one joint turned over at one sample, its neighbours on the near side.
+    expect(await damaged("jointflip", "walker")).toMatch(/Walker has 2 turns written on the far side of the one before in the package/);
+  }, 300_000);
+
   it("refuses a mesh a player would not draw where the stage shows the member", async () => {
     expect(await damaged("invisible", "walker")).toMatch(/Walker has meshes a player would not draw \(hidden, or not for rendering\) on \d+ frames where the stage shows it/);
   }, 300_000);

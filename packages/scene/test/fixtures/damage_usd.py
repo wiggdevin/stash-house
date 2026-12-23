@@ -3,7 +3,8 @@
 # kinds: euler (turns written as angles), flip (one turn sample on the far side), invisible (a mesh hidden),
 # shown (never hidden), uneven (stretched along one axis at one sample), unheld (samples between frames removed),
 # points (drawn points moved), corner (every copy of one corner moved onto a neighbouring corner), nudge (one joint
-# moved between two frames: a time sample added halfway, a quarter of the skeleton's reach off where the two join).
+# moved between two frames: a time sample added halfway, a quarter of the skeleton's reach off where the two join),
+# jointflip (one joint's turn on the far side at one sample of the skeleton's animation).
 import os
 import sys
 import tempfile
@@ -102,6 +103,15 @@ elif kind == "nudge":
     v[k] = v[k] + Gf.Vec3f(0.25 * reach, 0, 0)
     tr.Set(v, t)
     print("NUDGED %s at %g by %g" % (anim.GetJointsAttr().Get()[k], t, 0.25 * reach))
+elif kind == "jointflip":
+    anim = next(UsdSkel.Animation(p) for p in Usd.PrimRange(mover) if p.IsA(UsdSkel.Animation))
+    rot = anim.GetRotationsAttr()
+    ts = rot.GetTimeSamples()
+    t = ts[len(ts) // 2]
+    v = rot.Get(Usd.TimeCode(t))
+    k = len(v) - 1
+    v[k] = -v[k]
+    rot.Set(v, t)
 else:
     raise SystemExit("unknown damage: " + kind)
 stage.GetRootLayer().Save()
