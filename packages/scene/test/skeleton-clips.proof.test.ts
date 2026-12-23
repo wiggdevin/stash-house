@@ -10,6 +10,7 @@ import type { Quat, Vec3 } from "../src/types.ts";
 import { build } from "./fixtures/build.ts";
 import { editGlbJson, type Json } from "./fixtures/glb-writer.ts";
 import { load, makeAnimalGlb, makeMachineGlb, stageOf, type SkClip } from "./fixtures/animal.ts";
+import { lastCode, timeAtCode } from "./fixtures/samples.ts";
 
 const I: Quat = [0, 0, 0, 1];
 
@@ -44,7 +45,7 @@ describe.skipIf(!tools.blender)("skeleton clip export proof (Blender)", () => {
     expect(verifyReadback(input, r.plan, q, rb.readback)).toEqual([]);
     // Read every joint again at more frames than the export's own read-back, and measure them against the evaluator.
     const mpu = rb.readback.meta.metersPerUnit;
-    const frames = [0, 6, 9, 12, 15, 18, 24, 30, 36, 42, r.plan.baked.times.length - 1];
+    const frames = [0, 6, 9, 12, 15, 18, 24, 30, 36, 42, lastCode(r.plan)];
     const names: Record<string, string[]> = {};
     for (const id of ["a", "m"]) {
       const m = r.plan.data.members.find((x) => x.id === id)!;
@@ -58,9 +59,9 @@ describe.skipIf(!tools.blender)("skeleton clip export proof (Blender)", () => {
     // The exported names carry the member's number; their order is the skeleton's.
     const paw = skeletonOf(input, "a")!.joints.findIndex((j) => j.name === "front_l_paw");
     /** Where the paw is relative to the member: it moves only if the leg swings. */
-    const pawOf = (k: number) => { const e = evaluate(input, r.plan.baked.times[k]!).members.a!; return sub(jointWorldPositions(input, "a", e)[paw]!, e.world.positionM); };
+    const pawOf = (k: number) => { const e = evaluate(input, timeAtCode(r.plan, k)).members.a!; return sub(jointWorldPositions(input, "a", e)[paw]!, e.world.positionM); };
     for (const id of ["a", "m"]) for (const k of frames) {
-      const e = evaluate(input, r.plan.baked.times[k]!).members[id]!, jw = jointWorldPositions(input, id, e);
+      const e = evaluate(input, timeAtCode(r.plan, k)).members[id]!, jw = jointWorldPositions(input, id, e);
       const got = all.readback.members[r.plan.keys[id]!]!.frames[String(k)]!.joints;
       names[id]!.forEach((n, j) => { err = Math.max(err, dist(got[n]!.slice(0, 3).map((x) => x * mpu) as unknown as Vec3, jw[j]!)); });
       if (id === "a") pawTravel = Math.max(pawTravel, dist(pawOf(k), pawOf(0)));

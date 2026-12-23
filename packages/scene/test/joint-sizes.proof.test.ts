@@ -62,12 +62,13 @@ describe.skipIf(!tools.blender)("joint size export proof (Blender)", () => {
     const q = readbackQuery(good.plan);
     // Both lamps are read as sized, the animal is not; every frame is read.
     expect([...(q.sized ?? [])].sort()).toEqual([good.plan.keys.a, good.plan.keys.b].sort());
-    // Every whole frame, and both sides of each instant something jumps (see ExportData.holds).
-    expect(q.frames).toEqual([...new Set([...good.plan.baked.times.keys(), ...(good.plan.held?.codes.flat() ?? [])])].sort((x, y) => x - y));
+    // Every sample of the package: every whole frame, the end, and both sides of each jump (see ExportPlan.samples).
+    expect(q.frames).toEqual(good.plan.samples.map((x) => x.code));
+    expect(good.plan.data.codes).toEqual(q.frames);
     const rb = await readBackUsdz(good.usdz, q, { assetsTrusted: true, blenderPath });
     if (!rb.ok) throw new Error(rb.message);
     expect(verifyReadback(input, good.plan, q, rb.readback)).toEqual([]);
-    console.log(`joint size export: ${good.plan.baked.times.length} frames, ${(good.bytes / 1024).toFixed(1)} KB`);
+    console.log(`joint size export: ${good.plan.samples.length} samples, ${(good.bytes / 1024).toFixed(1)} KB`);
   }, 900_000);
 
   it("refuses a package whose base holds its size for six frames, 0.6% short", async () => {

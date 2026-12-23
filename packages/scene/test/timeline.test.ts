@@ -21,15 +21,16 @@ describe("timeline", () => {
     const r = buildTimeline(scene, [shot("shot-a", 2), shot("shot-b", 1.5)]);
     if (!r.ok) throw new Error();
     const tl = r.timeline;
-    expect(locate(tl, 0)).toEqual({ index: 0, u: 0 });
+    expect(locate(tl, 0)).toEqual({ index: 0, u: 0, tick: 0 });
     expect(locate(tl, 1.9998)).toMatchObject({ index: 0 });
-    // A time within INSTANT_S (1e-4 s) of the boundary is the boundary.
-    expect(locate(tl, 1.99995)).toEqual({ index: 1, u: 0 });
-    expect(locate(tl, 1.999999)).toEqual({ index: 1, u: 0 });
-    expect(locate(tl, 2)).toEqual({ index: 1, u: 0 });
-    expect(locate(tl, 3.5)).toEqual({ index: 1, u: 1 });
-    expect(locate(tl, 99)).toEqual({ index: 1, u: 1 });
-    expect(locate(tl, -1)).toEqual({ index: 0, u: 0 });
+    // Every time is read as its nearest tick (1/24,000 s): 1.2 ticks before the boundary is before it, under half a
+    // tick before is the boundary itself.
+    expect(locate(tl, 1.99995)).toMatchObject({ index: 0, tick: 47999 });
+    expect(locate(tl, 1.99999)).toEqual({ index: 1, u: 0, tick: 48000 });
+    expect(locate(tl, 2)).toEqual({ index: 1, u: 0, tick: 48000 });
+    expect(locate(tl, 3.5)).toEqual({ index: 1, u: 1, tick: 84000 });
+    expect(locate(tl, 99)).toEqual({ index: 1, u: 1, tick: 84000 });
+    expect(locate(tl, -1)).toEqual({ index: 0, u: 0, tick: 0 });
     // start + u * duration in floating point still lands on the authored instant.
     expect(locate(tl, 2 + 0.3 * 1.5).u).toBe(0.3);
   });

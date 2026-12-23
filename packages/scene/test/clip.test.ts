@@ -6,10 +6,12 @@ import { exportStage, planExport, readBackUsdz, resolveTools } from "../src/expo
 import { bake, evaluate, jointWorldPositions, rigOf, timelineOf } from "../src/evaluate.ts";
 import { inspectGlb } from "../src/glb/index.ts";
 import { dist, qangle, qnorm } from "../src/math.ts";
+import { tickOf, TICK_RATE } from "../src/timeline.ts";
 import type { Quat, Snapshot, Vec3 } from "../src/types.ts";
 import { build, refusal } from "./fixtures/build.ts";
 import { clipFigure, clipScene, FIGURE_CLIPS, headQ, HEAD_DEG, raiseQ, swayQ, SWAY_DEG } from "./fixtures/clip.ts";
 import { makeFigureGlb } from "./fixtures/glb-writer.ts";
+import { lastCode, timeAtCode } from "./fixtures/samples.ts";
 
 const check = (input: Snapshot) => checkReport(input).issues;
 const deg = (a: Quat, b: Quat) => (qangle(a, b) * 180) / Math.PI;
@@ -206,13 +208,13 @@ describe.skipIf(!tools.blender)("clip export (Blender)", () => {
     if (m.kind !== "model" || !m.joints) throw new Error("the figure was exported without its skeleton");
     const js = [rig.arms.right.end, rig.arms.left.end, head, rig.legs.left.end];
     const names = js.map((j) => m.joints!.names[j]!);
-    const frames = [0, 6, 12, 24, 36, 48, 54, 60, 72, 90, r.plan.baked.times.length - 1];
+    const frames = [0, 6, 12, 24, 36, 48, 54, 60, 72, 90, lastCode(r.plan)];
     const rb = await readBackUsdz(r.usdz, { frames, shapeFrames: [], members: { [key]: names, [r.plan.keys.cup!]: [] } }, { assetsTrusted: true, blenderPath });
     if (!rb.ok) throw new Error(rb.message);
     const mpu = rb.readback.meta.metersPerUnit;
     let err = 0;
     for (const k of frames) {
-      const e = evaluate(input, r.plan.baked.times[k]!).members.fig!, jw = jointWorldPositions(input, "fig", e);
+      const e = evaluate(input, timeAtCode(r.plan, k)).members.fig!, jw = jointWorldPositions(input, "fig", e);
       names.forEach((n, i) => { err = Math.max(err, dist(rb.readback.members[key]!.frames[String(k)]!.joints[n]!.slice(0, 3).map((x) => x * mpu) as unknown as Vec3, jw[js[i]!]!)); });
     }
     const hand = frames.map((k) => rb.readback.members[key]!.frames[String(k)]!.joints[names[0]!]! as unknown as Vec3);
@@ -240,24 +242,26 @@ describe("between frames: keys and edges that fall off the 24 fps grid", () => {
     expect(deg(hd(t - 2e-3), hd(at(inp, "shot-raise", 0.45)))).toBeLessThan(1e-6);
     expect(deg(hd(t + 2e-3), hd(at(inp, "shot-raise", 0.6)))).toBeLessThan(1e-6);
     expect(deg(hd(t - 2e-3), hd(t + 2e-3))).toBeCloseTo(60, 3);
-    // The package holds the pose before up to the key's own time code, then writes the pose after.
-    const code = t * 24;
-    expect(plan.held!.codes.some(([a, b]) => Math.abs(b - code) < 1e-6 && b - a > 0 && b - a <= 1e-3)).toBe(true);
+    // The package writes the pose before one tick ahead of the key's own tick, then the pose after at it.
+    const tick = tickOf(t), k = plan.samples.findIndex((x) => x.tick === tick);
+    expect(k).toBeGreaterThan(0);
+    expect(plan.samples[k - 1]!.tick).toBe(tick - 1);
   });
 
   it("shows a member at its own instant and writes the jump there, so it never grows in between frames", () => {
     const b = timelineOf(inp).beats.find((x) => x.shotId === "shot-sway")!, t = b.startS + 0.21 * b.durationS, code = t * 24;
     expect(code % 1).toBeGreaterThan(0.1);
-    // Within INSTANT_S (1e-4 s) of it a time is the instant itself; past that it is before or after.
-    expect(evaluate(inp, t - 2e-4).members.cup!.shown).toBe(false);
-    expect(evaluate(inp, t - 0.5e-4).members.cup!.shown).toBe(true);
+    // A time is read as its nearest tick: a tick before the instant is before it, under half a tick off is the instant.
+    expect(evaluate(inp, t - 1 / TICK_RATE).members.cup!.shown).toBe(false);
+    expect(evaluate(inp, t - 0.4 / TICK_RATE).members.cup!.shown).toBe(true);
     expect(evaluate(inp, t + 2e-4).members.cup!.shown).toBe(true);
-    const k = plan.held!.codes.findIndex(([, b]) => Math.abs(b - code) < 1e-6);
-    expect(k).toBeGreaterThanOrEqual(0);
-    // The two sides of the hold: hidden just before, shown at the instant; the frames around it agree.
-    const cup = plan.held!.baked.members.cup!;
-    expect([cup.shown[2 * k], cup.shown[2 * k + 1]]).toEqual([false, true]);
-    expect(plan.baked.members.cup!.shown[Math.floor(code)]).toBe(false);
-    expect(plan.baked.members.cup!.shown[Math.ceil(code)]).toBe(true);
+    const tick = tickOf(t), k = plan.samples.findIndex((x) => x.tick === tick);
+    expect(k).toBeGreaterThan(0);
+    // The two sides of the jump, one tick apart: hidden just before, shown at the instant; the frames around it agree.
+    const cup = plan.baked.members.cup!, frame = (f: number) => plan.samples.findIndex((x) => x.code === f);
+    expect(plan.samples[k - 1]!.tick).toBe(tick - 1);
+    expect([cup.shown[k - 1], cup.shown[k]]).toEqual([false, true]);
+    expect(cup.shown[frame(Math.floor(code))]).toBe(false);
+    expect(cup.shown[frame(Math.ceil(code))]).toBe(true);
   });
 });

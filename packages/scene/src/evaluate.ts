@@ -5,7 +5,7 @@ import { add, clamp, qangle, cross, dot, len, lerp, norm, poseApply, poseInv, po
 import { clipJoints } from "./assets.ts";
 import { globals, hasSize, jointPositions, topoOrder, type Global } from "./rig.ts";
 import { inPlace, skeletonFrame, type SkeletonFrame } from "./skeleton.ts";
-import { buildTimeline, instantOf, locate, reached, sameInstant, sampleTimes, FPS, type Timeline, type TimelineBeat } from "./timeline.ts";
+import { buildTimeline, locate, passed, sampleTimes, tickIn, tickOf, FPS, TICK_RATE, type Timeline, type TimelineBeat } from "./timeline.ts";
 import type { AssetProfile, ClipSamples, ClipStepChannels, ClipSteps, EvaluatedFrame, EvaluatedMember, Hand, Hold, HumanoidRig, Id, Joint, JointPose, Member, Move, Pose, Quat, Snapshot, Vec3 } from "./types.ts";
 import { assertSnapshot, deepFreeze } from "./snapshot.ts";
 
@@ -156,18 +156,22 @@ function clipOf(c: Ctx, id: Id, rig: { joints: readonly Joint[] }, clipId: strin
 }
 
 /**
- * Where a clip is at show time `now` for a move that started at show time `startS`: which pass of it (0 unless it loops)
- * and the clip time in that pass, at its natural speed, holding the end when it does not loop. At the instant a loop
- * repeats (see reached), the "in" side is the start of the next pass and the "out" side the end of the last.
+ * Where a clip is at tick `now` for a move that started at tick `start`: which pass of it (0 unless it loops), the
+ * pass's own ticks so far (`local`) and the clip time in that pass, at its natural speed, holding the end when it does
+ * not loop. Pass n starts round(n * duration) ticks after the move, worked out once here and in jumpsIn alike. At the
+ * tick a loop repeats, the "in" side is the start of the next pass and the "out" side the end of the last.
  */
-function clipAt(cs: ClipSamples, startS: number, now: number, side: Edge): { pass: number; t: number } {
-  const t = Math.max(0, now - startS);
-  if (cs.durationS <= 0) return { pass: 0, t: 0 };
-  if (!cs.loops) return { pass: 0, t: Math.min(t, cs.durationS) };
-  const n = Math.round(t / cs.durationS);
-  if (n >= 1 && sameInstant(startS + n * cs.durationS, now)) return side === "out" ? { pass: n - 1, t: cs.durationS } : { pass: n, t: 0 };
-  const pass = Math.floor(t / cs.durationS);
-  return { pass, t: t - pass * cs.durationS };
+function clipAt(cs: ClipSamples, start: number, now: number, side: Edge): { pass: number; local: number; t: number } {
+  const e = Math.max(0, now - start);
+  if (!(cs.durationS > 0)) return { pass: 0, local: e, t: 0 };
+  if (!cs.loops) return { pass: 0, local: e, t: Math.min(e / TICK_RATE, cs.durationS) };
+  const d = cs.durationS * TICK_RATE;
+  let n = Math.floor(e / d);
+  while (n > 0 && Math.round(n * d) > e) n--;
+  while (Math.round((n + 1) * d) <= e) n++;
+  const p = Math.round(n * d);
+  if (n >= 1 && p === e && side === "out") return { pass: n - 1, local: Math.round(d), t: cs.durationS };
+  return { pass: n, local: e - p, t: Math.min((e - p) / TICK_RATE, cs.durationS) };
 }
 
 /**
@@ -175,16 +179,13 @@ function clipAt(cs: ClipSamples, startS: number, now: number, side: Edge): { pas
  * At the instant a loop repeats, the "in" side is the start of the next pass and the "out" side the end of the last.
  */
 export function clipTime(cs: ClipSamples, elapsedS: number, side: Edge = "in"): number {
-  return clipAt(cs, 0, Math.max(0, elapsedS), side).t;
+  return clipAt(cs, 0, Math.max(0, Math.round(elapsedS * TICK_RATE)), side).t;
 }
 
-/**
- * The value of a STEP channel: the last key whose instant (the pass's start plus the key's time, in show time) is
- * reached at `now` on this side (see reached).
- */
-function stepAt(s: ClipSteps, n: number, passS: number, now: number, side: Edge): number[] {
+/** The value of a STEP channel: the last key whose tick is reached at the pass's own tick `local` on this side. */
+function stepAt(s: ClipSteps, n: number, local: number, side: Edge): number[] {
   let k = 0;
-  for (let i = 1; i < s.at.length; i++) if (reached(passS + s.at[i]!, now, side)) k = i;
+  for (let i = 1; i < s.at.length; i++) if (passed(tickOf(s.at[i]!), local, side)) k = i; else break;
   return s.values.slice(n * k, n * k + n) as number[];
 }
 
@@ -192,9 +193,9 @@ function stepAt(s: ClipSteps, n: number, passS: number, now: number, side: Edge)
  * Joint-local poses (rig joint index → pose) of a clip at clip time t, between its 24 fps samples. A channel the file
  * keys as STEP holds each key until the key's own time instead ("out": until just before it).
  */
-function clipPose(rig: { joints: readonly Joint[] }, clip: NonNullable<ReturnType<typeof clipOf>>, startS: number, now: number, side: Edge = "in"): [number, JointPose][] {
+function clipPose(rig: { joints: readonly Joint[] }, clip: NonNullable<ReturnType<typeof clipOf>>, start: number, now: number, side: Edge = "in"): [number, JointPose][] {
   const { cs } = clip;
-  const { pass, t } = clipAt(cs, startS, now, side), passS = startS + pass * cs.durationS;
+  const { local, t } = clipAt(cs, start, now, side);
   const at = (k: number) => Math.min(k / cs.fps, cs.durationS);
   const k = Math.min(Math.floor(t * cs.fps + 1e-9), cs.frames - 1), k1 = Math.min(k + 1, cs.frames - 1);
   const span = at(k1) - at(k), f = span > 1e-12 ? clamp((t - at(k)) / span, 0, 1) : 0;
@@ -203,11 +204,11 @@ function clipPose(rig: { joints: readonly Joint[] }, clip: NonNullable<ReturnTyp
   return clip.joints.map(({ j, rot, pos, size, steps }) => {
     const rest = rig.joints[j]!.restLocal;
     const p: JointPose = {
-      positionM: steps?.translation ? (stepAt(steps.translation, 3, passS, now, side) as unknown as Vec3) : pos ? lerp(v(pos, k), v(pos, k1), f) : rest.positionM,
-      rotation: steps?.rotation ? (stepAt(steps.rotation, 4, passS, now, side) as unknown as Quat) : rot ? slerp(q(rot, k), q(rot, k1), f) : rest.rotation,
+      positionM: steps?.translation ? (stepAt(steps.translation, 3, local, side) as unknown as Vec3) : pos ? lerp(v(pos, k), v(pos, k1), f) : rest.positionM,
+      rotation: steps?.rotation ? (stepAt(steps.rotation, 4, local, side) as unknown as Quat) : rot ? slerp(q(rot, k), q(rot, k1), f) : rest.rotation,
     };
     // Sizes are linear between samples, as glTF plays a linear scale channel.
-    if (steps?.scale) p.size = stepAt(steps.scale, 3, passS, now, side) as unknown as Vec3;
+    if (steps?.scale) p.size = stepAt(steps.scale, 3, local, side) as unknown as Vec3;
     else if (size) p.size = lerp(v(size, k), v(size, k1), f);
     return [j, p];
   });
@@ -221,13 +222,18 @@ function clipPose(rig: { joints: readonly Joint[] }, clip: NonNullable<ReturnTyp
  * differ only at span edges; a release, a handover and a jump check compare them.
  */
 export type Edge = "in" | "out";
-/** Show time of local time u in beat i. */
-const showAt = (c: Ctx, i: number, u: number): number => c.tl.beats[i]!.startS + u * c.tl.beats[i]!.durationS;
-/** Whether the local instant `a` of beat i has happened by local time u, on this side (see reached). */
-const past = (c: Ctx, i: number, a: number, u: number, side: Edge): boolean => reached(showAt(c, i, a), showAt(c, i, u), side);
+/** The tick of local time u in beat i (see tickOf): every instant of the evaluator is one. */
+const tickAt = (c: Ctx, i: number, u: number): number => tickIn(c.tl.beats[i]!, u);
+/** Local time u taken to its tick: the one time the evaluator works at, so two times in one tick are one instant. */
+const canon = (c: Ctx, i: number, u: number): number => {
+  const b = c.tl.beats[i]!, n = b.endTick - b.startTick;
+  return Math.round(u * n) / n;
+};
+/** Whether the local instant `a` of beat i has happened by local time u, on this side: their ticks, compared exactly. */
+const past = (c: Ctx, i: number, a: number, u: number, side: Edge): boolean => passed(tickAt(c, i, a), tickAt(c, i, u), side);
 /**
  * Whether a span of beat i owns local time u on this side: "in" owns its start and not its end (the last instant of a
- * beat is closed), "out" its end and not its start. The edges are instants (see reached).
+ * beat is closed), "out" its end and not its start. The edges are ticks (see past).
  */
 const covers = (c: Ctx, i: number, s: { from: number; to: number }, u: number, side: Edge) =>
   (past(c, i, s.from, u, side) && !past(c, i, s.to, u, side)) || (side === "in" && u === 1 && s.to === 1);
@@ -277,6 +283,7 @@ const IDENTITY: Pose = { positionM: [0, 0, 0], rotation: [0, 0, 0, 1] };
 /** Root world pose. Held objects follow the hand socket and ignore their own keys; on release they stay where let go. */
 export function rootPose(c: Ctx, id: Id, i: number, u: number, side: Edge = "in"): { pose: Pose; heldBy?: Id } {
   if (i > 0 && !c.tl.beats[i]!.beat) return rootPose(c, id, i - 1, 1, "in");
+  u = canon(c, i, u);
   side = sideAt(u, side);
   const holds = holdsOn(c, i, id);
   const active = [...holds].reverse().find((h) => covers(c, i, h, u, side));
@@ -300,6 +307,7 @@ export function rootPose(c: Ctx, id: Id, i: number, u: number, side: Edge = "in"
 
 export function shownAt(c: Ctx, id: Id, i: number, u: number, side: Edge = "in"): boolean {
   if (i > 0 && !c.tl.beats[i]!.beat) return shownAt(c, id, i - 1, 1, "in");
+  u = canon(c, i, u);
   side = sideAt(u, side);
   const keys = trackOf(c, i, id)?.visibility ?? [];
   let last: boolean | undefined;
@@ -443,6 +451,7 @@ type MGlobal = { pos: Vec3; rot: Quat; eff: number };
 
 /** Evaluate one member fully at beat i, local time u, on one side of that instant. Memoized per context, frozen. */
 export function full(c: Ctx, id: Id, i: number, u: number, side: Edge = "in"): EvaluatedMember {
+  u = canon(c, i, u);
   side = sideAt(u, side);
   // A blank shot shows the previous shot's last solved pose, joints included.
   if (i > 0 && !c.tl.beats[i]!.beat) return full(c, id, i - 1, 1, "in");
@@ -595,7 +604,7 @@ function pose(c: Ctx, id: Id, i: number, u: number, side: Edge, world: Pose, rd:
     if (wClip > 0) {
       const base = [...locals];
       for (let j = 0; j < locals.length; j++) locals[j] = rest[j]!;
-      for (const [j, p] of clipPose(rig, clip, showAt(c, i, clipMove.from), showAt(c, i, u), side)) locals[j] = p;
+      for (const [j, p] of clipPose(rig, clip, tickAt(c, i, clipMove.from), tickAt(c, i, u), side)) locals[j] = p;
       const g = fk(), pp = g[rig.pelvis]!.pos;
       setGlobalPos(g, rig.pelvis, [mrest[rig.pelvis]!.pos[0], pp[1], mrest[rig.pelvis]!.pos[2]]);
       for (let j = 0; j < locals.length; j++) locals[j] = blendPose(base[j]!, locals[j]!, wClip);
@@ -671,7 +680,7 @@ function skeletonPose(c: Ctx, id: Id, i: number, u: number, side: Edge, sk: Skel
   const w = ramp(mv, u, D);
   if (w <= 0) return out;
   const posed: JointPose[] = [...rest];
-  for (const [j, p] of clipPose(sk, clip, showAt(c, i, mv.from), showAt(c, i, u), side)) posed[j] = p;
+  for (const [j, p] of clipPose(sk, clip, tickAt(c, i, mv.from), tickAt(c, i, u), side)) posed[j] = p;
   // Blend from rest first, then take the anchor's sideways move (member axes; height kept) off every root, so the
   // anchor stays over the path while a turning root blends in too. A size blends from the rest scale like a place.
   return inPlace(sk.frame, posed.map((p, k) => {
@@ -779,44 +788,51 @@ const sameSides = (a: EvaluatedMember, b: EvaluatedMember): boolean => {
 };
 const dist3 = (a: Vec3, b: Vec3) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 
+/** Most instants jumpsIn asks both sides of: far more than a package can hold (MAX_HOLDS), so a show over it is refused unasked. */
+export const MAX_JUMP_CANDIDATES = 20_000;
+
 /**
- * Every instant of the show at which some member jumps: its two sides (see Edge) differ, in visibility, place, turn or
+ * Every tick of the show at which some member jumps: its two sides (see Edge) differ, in visibility, place, turn or
  * pose. A player joins two samples by a line, so a jump between two frames (or at one) is smeared over the frame before
  * it unless both of its sides are written: what shows and hides, cuts, a clip that starts or stops at once, a STEP key,
- * a loop that does not close. Found by asking both sides at every instant where anything can change: shot edges, the
- * ends of moves, holds, pose and visibility keys, and each clip's STEP keys and loop ends. Sorted, in seconds.
+ * a loop that does not close. Found by asking both sides at every tick where anything can change: shot edges, the
+ * ends of moves, holds, pose and visibility keys, and each clip's STEP keys and loop ends, each at the tick the
+ * evaluator has it at. Sorted ticks; null when there are more than MAX_JUMP_CANDIDATES places to ask.
  */
-export function jumpsIn(c: Ctx): number[] {
+export function jumpsIn(c: Ctx): number[] | null {
   const at = new Set<number>();
   const ids = Object.keys(c.input.scene.members).sort();
+  const add = (t: number) => { if (t > 0 && t <= c.tl.totalTick) at.add(t); return at.size <= MAX_JUMP_CANDIDATES; };
   for (const b of c.tl.beats) {
-    const D = b.durationS, show = (u: number) => b.startS + u * D;
-    if (b.index > 0) at.add(b.startS);
+    const tk = (u: number) => tickIn(b, u);
+    if (b.index > 0 && !add(b.startTick)) return null;
     if (!b.beat) continue;
-    for (const h of b.beat.holds) { at.add(show(h.from)); at.add(show(h.to)); }
+    for (const h of b.beat.holds) if (!add(tk(h.from)) || !add(tk(h.to))) return null;
     for (const [id, tr] of Object.entries(b.beat.tracks)) {
-      for (const k of tr.poses ?? []) at.add(show(k.at));
-      for (const k of tr.visibility ?? []) at.add(show(k.at));
+      for (const k of tr.poses ?? []) if (!add(tk(k.at))) return null;
+      for (const k of tr.visibility ?? []) if (!add(tk(k.at))) return null;
       for (const mv of tr.moves ?? []) {
-        at.add(show(mv.from)); at.add(show(mv.to));
+        const start = tk(mv.from), end = tk(mv.to);
+        if (!add(start) || !add(end)) return null;
         if (mv.kind !== "clip" || !c.input.scene.members[id]) continue;
         const cs = clipSamplesOf(c.input, id, mv.clipId);
         if (!cs || !(cs.durationS > 0)) continue;
-        const span = (mv.to - mv.from) * D, start = show(mv.from);
-        const keys = [...new Set(cs.joints.flatMap((cj) => [cj.steps?.rotation, cj.steps?.translation, cj.steps?.scale].flatMap((st) => (st ? [...st.at] : []))))];
-        if (cs.loops) keys.push(cs.durationS);
-                for (let n = 0; n * cs.durationS <= span && n <= 1e5; n++) {
-          for (const k of keys) { const e = n * cs.durationS + k; if (e > 0 && e <= span) at.add(start + e); }
+        // Each key at its tick in its pass, and each pass at the tick clipAt starts it at.
+        const keys = [...new Set(cs.joints.flatMap((cj) => [cj.steps?.rotation, cj.steps?.translation, cj.steps?.scale].flatMap((st) => (st ? st.at.slice(1).map(tickOf) : []))))].sort((x, y) => x - y);
+        const d = cs.durationS * TICK_RATE;
+        for (let n = 0; ; n++) {
+          const p = start + Math.round(n * d);
+          if (p > end) break;
+          if (n > 0 && !add(p)) return null;
+          for (const k of keys) { if (p + k > end) break; if (!add(p + k)) return null; }
           if (!cs.loops) break;
         }
       }
     }
   }
   const out: number[] = [];
-  // Each candidate at its canonical time (see instantOf), once: two candidates that are one instant are one jump.
-  for (const t of [...at].map(instantOf).filter((t) => t > 0 && t <= c.tl.totalS).sort((a, b) => a - b)) {
-    if (out.length && sameInstant(out[out.length - 1]!, t)) continue;
-    if (ids.some((id) => !sameSides(memberIn(c, id, t, "out"), memberIn(c, id, t, "in")))) out.push(t);
+  for (const t of [...at].sort((a, b) => a - b)) {
+    if (ids.some((id) => !sameSides(memberIn(c, id, t / TICK_RATE, "out"), memberIn(c, id, t / TICK_RATE, "in")))) out.push(t);
   }
   return out;
 }

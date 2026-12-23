@@ -9,7 +9,7 @@ import { applyOps, type EditOp } from "./ops.ts";
 import { globals } from "./rig.ts";
 import { assertSnapshot } from "./snapshot.ts";
 import { TIME_GRID } from "./hash.ts";
-import { FPS, locate, sampleTimes, spanOwns, type Timeline } from "./timeline.ts";
+import { FPS, locate, sampleTimes, spanOwns, tickIn, TICK_RATE, type Timeline } from "./timeline.ts";
 import type { CheckReport, Confidence, EvaluatedMember, Id, Need, Pose, SceneIssue, Snapshot, Vec3 } from "./types.ts";
 
 export type Rgb = readonly [number, number, number];
@@ -70,6 +70,8 @@ type Ctx = {
   owner: number[];
   /** Each sample's local time in its shot, on the evaluator's 1e-6 grid. */
   local: number[];
+  /** Each sample's tick on the show's clock (see tickOf). */
+  tick: number[];
   /** Whether each sample is a whole frame of the 24 fps bake (the rest are authored event times). */
   isFrame: boolean[];
   issues: SceneIssue[];
@@ -102,7 +104,7 @@ type LocalSpan = { from: number; to: number };
  */
 function framesIn(c: Ctx, shotIndex: number, span: LocalSpan): number[] {
   const out: number[] = [];
-  c.owner.forEach((o, k) => { if (o === shotIndex && spanOwns(span, c.local[k]!)) out.push(k); });
+  c.owner.forEach((o, k) => { if (o === shotIndex && spanOwns(c.tl.beats[shotIndex]!, span, c.tick[k]!)) out.push(k); });
   return out;
 }
 
@@ -111,10 +113,11 @@ function framesIn(c: Ctx, shotIndex: number, span: LocalSpan): number[] {
  * frames means nothing shorter than a frame slips between two samples.
  */
 function eventTimes(input: Snapshot, tl: Timeline): number[] {
-  const out: number[] = [tl.totalS];
+  // Each at its tick (see tickOf), so an instant is the one time the evaluator and the export have it at.
+  const out: number[] = [tl.totalTick / TICK_RATE];
   for (const b of tl.beats) {
-    out.push(b.startS);
-    const at = (u: number) => out.push(b.startS + u * b.durationS);
+    out.push(b.startTick / TICK_RATE);
+    const at = (u: number) => out.push(tickIn(b, u) / TICK_RATE);
     for (const n of b.beat?.needs ?? []) { at(n.from); at(n.to); }
     for (const h of b.beat?.holds ?? []) { at(h.from); at(h.to); }
     for (const x of b.beat?.allowedContacts ?? []) { at(x.from); at(x.to); }
@@ -242,8 +245,8 @@ function needMembers(n: Need): Id[] {
 function observed<K extends Observation["kind"]>(c: Ctx, kind: K, id: Id, shotId: Id, span: LocalSpan): Extract<Observation, { kind: K }>[] {
   return (c.ev?.observations ?? []).filter((o): o is Extract<Observation, { kind: K }> => {
     if (o.kind !== kind || o.memberId !== id || o.shotId !== shotId || !(o.timeS >= 0 && o.timeS <= c.tl.totalS)) return false;
-    const { index, u } = locate(c.tl, o.timeS);
-    return c.tl.beats[index]!.shotId === shotId && spanOwns(span, u);
+    const { index, tick } = locate(c.tl, o.timeS);
+    return c.tl.beats[index]!.shotId === shotId && spanOwns(c.tl.beats[index]!, span, tick);
   });
 }
 
@@ -373,7 +376,7 @@ function checkHandover(c: Ctx, shotIndex: number, n: Extract<Need, { kind: "hand
   const fail = (msg: string) => push(c, { ...base, id: issueId("handover", ...key), rule: "handover", severity: "error", confidence: "confirmed", memberIds: ids, message: msg });
   const b = c.tl.beats[shotIndex]!;
   const holds = (b.beat?.holds ?? []).filter((h) => h.objectId === n.objectId);
-  const give = holds.find((g) => g.holderId === n.giverId && holds.some((r) => r.holderId === n.receiverId && r.from === g.to && spanOwns(n, g.to)));
+  const give = holds.find((g) => g.holderId === n.giverId && holds.some((r) => r.holderId === n.receiverId && r.from === g.to && spanOwns(b, n, tickIn(b, g.to))));
   if (!give || !rigOf(c.input, n.giverId) || !rigOf(c.input, n.receiverId)) {
     const giverHas = holds.some((h) => h.holderId === n.giverId), receiverHas = holds.some((h) => h.holderId === n.receiverId);
     return fail(!giverHas
@@ -455,7 +458,7 @@ function checkGround(c: Ctx) {
     const found = new Map<string, { ks: number[]; worst: number }>();
     bm.world.forEach((_, k) => {
       if (!bm.shown[k] || bm.heldBy[k]) return;
-      if ((supportedOnMember.get(id) ?? []).some((s) => s.index === c.owner[k] && spanOwns(s, c.local[k]!))) return;
+      if ((supportedOnMember.get(id) ?? []).some((s) => s.index === c.owner[k] && spanOwns(c.tl.beats[s.index]!, s, c.tick[k]!))) return;
       const lo = lowest(c, id, k);
       if (lo === null) return;
       for (const kind of ["sinking", "floating"] as const) {
@@ -767,7 +770,7 @@ function run(input: Snapshot, evidence: CheckEvidence | null, opts: CheckOptions
   const times = [...new Set([...frames, ...eventTimes(input, tl)])].filter((t) => t >= 0 && t <= tl.totalS).sort((a, b) => a - b);
   const baked = bakeIn(ec, times);
   const index = new Map(tl.beats.map((b) => [b.shotId, b.index]));
-  const c: Ctx = { input, ev: evidence, ec, tl, baked, owner: baked.shotIds.map((s) => index.get(s)!), local: times.map((t) => locate(tl, t).u), isFrame: times.map((t) => frameSet.has(t)), issues: [], name: (id) => input.scene.members[id]?.name ?? `“${id}”` };
+  const c: Ctx = { input, ev: evidence, ec, tl, baked, owner: baked.shotIds.map((s) => index.get(s)!), local: times.map((t) => locate(tl, t).u), tick: times.map((t) => locate(tl, t).tick), isFrame: times.map((t) => frameSet.has(t)), issues: [], name: (id) => input.scene.members[id]?.name ?? `“${id}”` };
   checkBeatsAndNeeds(c);
   checkSubFrame(c);
   checkGround(c);

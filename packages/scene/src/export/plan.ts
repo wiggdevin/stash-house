@@ -1,16 +1,16 @@
 // Turns a baked scene into the data-only input of the fixed Blender script. Pure: no files, no processes.
 // Blender axes are Z up with the viewer at -Y; the card frame is Y up with the viewer at +Z. C maps card to Blender.
-import { bakeIn, clipSamplesOf, context, jointGlobals, jumpsIn, profileOf, skeletonOf, timelineOf, type Baked, type Edge } from "../evaluate.ts";
+import { bakeIn, clipSamplesOf, context, MAX_JUMP_CANDIDATES, jointGlobals, jumpsIn, profileOf, skeletonOf, timelineOf, type Baked } from "../evaluate.ts";
 import { checkMotion, checkProfile } from "../assets.ts";
 import { bindSpread, inspectForExport, posedPoints, scaleFloor, type JointSizes, type Renamer, type ScaleFloor } from "../glb/index.ts";
 import { hashJson, sha256 } from "../hash.ts";
 import { assertSnapshot } from "../snapshot.ts";
 import { dist, mfromPose, mfromTRS, minvert, mmul, type Mat4 } from "../math.ts";
 import { globals, hasSize, jointMatrices } from "../rig.ts";
-import { FPS, frameOfInstant, sameInstant, sampleTimes } from "../timeline.ts";
+import { FPS, frameTicks, TICK_RATE, TICKS_PER_FRAME } from "../timeline.ts";
 import type { AssetProfile, Id, Pose, Quat, Snapshot, Vec3 } from "../types.ts";
 
-export const EXPORT_DATA_VERSION = 1;
+export const EXPORT_DATA_VERSION = 2;
 /** Scale used for a member that is not shown. Never zero and never hidden: both break the target player. */
 export const HIDDEN_SCALE = 0.001;
 /**
@@ -73,13 +73,6 @@ export type ExportMemberData =
     }
   | { key: string; id: Id; name: string; kind: "text"; text: string; color: [number, number, number]; heightM: number; mover: number[][] };
 
-/**
- * How far before a jump, in frames, the package holds the pose from before it. A player joins two samples by a line,
- * so a jump (a member shown or hidden, a cut, a STEP key) keeps its old value until just before its instant only if
- * that value is written there too: 1/1000 of a frame, about 42 µs, far below anything a screen can show, and under
- * half the INSTANT_S that separates two jumps or a jump from a whole frame.
- */
-export const HOLD_FRAMES = 1e-3;
 /** Most jumps one package holds: one a frame on average over the longest show. */
 export const MAX_HOLDS = 60 * 24;
 
@@ -87,15 +80,10 @@ export type ExportData = {
   version: typeof EXPORT_DATA_VERSION;
   revision: string;
   fps: number;
-  /** Samples per member: the whole frames (frame i is sample i), then two per hold. */
+  /** Samples per member, in time order (see ExportPlan.samples). */
   frames: number;
-  /**
-   * Where the show jumps, as pairs of time codes (frames, fractional): just before the jump, and the jump; in order,
-   * with no whole frame inside a pair; present only when the show jumps. Hold j is carried by samples
-   * wholeFrames + 2j (the pose just before) and wholeFrames + 2j + 1 (the pose from the jump on), which the script
-   * writes at those two codes.
-   */
-  holds?: [number, number][];
+  /** The time code of each sample (frames, fractional; see codeOfTick), which the script writes sample i at. */
+  codes: number[];
   maxTexturePx: number;
   members: ExportMemberData[];
 };
@@ -122,50 +110,38 @@ export type ExportPlan = {
    * joint below them carries (see ScaleFloor.between). The readback expects exactly these.
    */
   sized?: Record<string, { folds: number[]; enclosing: number[]; between: { joint: number | null; rel: number[]; grow: number[]; below: number[] }[] }>;
-  /** The whole frames: times[i] is time code i. */
+  /**
+   * Every sample the package carries, in time order, each at a tick of the show's clock and its time code: the whole
+   * frames, the end, and for every jump its tick and the tick before it (see samplesFor). The one table the bake, the
+   * data, the script and the read-back all use.
+   */
+  samples: { tick: number; code: number }[];
+  /** The bake at the samples, each on the "in" side of its tick: sample i is baked.times[i]. */
   baked: Baked;
-  /** The two sides of each jump (data.holds), in the order the data carries them: before, then from it on. */
-  held?: { codes: [number, number][]; baked: Baked };
 };
 
 /**
- * Where a show time lands on the package's time line: frame i is time code i, and the last frame (the exact end, which
- * may fall short of a whole frame) is the last code; a time in the last part frame lands in proportion.
+ * Where a tick lands on the package's time line: frame i is time code i, and the end (which may fall short of a whole
+ * frame) is the last code; a tick in the last part frame lands in proportion.
  */
-export function timeCodeOf(times: readonly number[], t: number): number {
-  const w = times.length;
-  if (w < 2 || t <= times[w - 2]!) return t * FPS;
-  const a = times[w - 2]!, b = times[w - 1]!;
-  return w - 2 + (b > a ? (t - a) / (b - a) : 0);
+export function codeOfTick(totalTick: number, tick: number): number {
+  const whole = frameTicks(totalTick).length - 2, at = whole * TICKS_PER_FRAME;
+  if (tick <= at || totalTick <= at) return tick / TICKS_PER_FRAME;
+  return whole + (tick - at) / (totalTick - at);
 }
+/** The same for a show time, taken to its tick first. */
+export const timeCodeOf = (times: readonly number[], t: number): number => codeOfTick(Math.round(times[times.length - 1]! * TICK_RATE), Math.round(t * TICK_RATE));
 
 /**
- * The jumps of a show as holds: their show times, and the time codes the package writes each one's two sides at (the
- * pose before HOLD_FRAMES earlier, and the jump). A jump is at its canonical instant (see instantOf), so one that is a
- * whole frame is held at that frame, as the evaluator applies it there, and one at the show's end at its last code.
- * One at the start needs none: nothing comes before it.
+ * The samples of a show with these jumps (ticks): every whole frame and the end, and both sides of each jump: its own
+ * tick (the "in" side, from the jump on) and the tick before it, which keeps the pose from before the jump. A player
+ * joins two samples by a line, so the jump plays inside one tick (1/24,000 s). Two jumps a tick apart share their
+ * sample, written once; a jump on a whole frame or the end is that sample. Sorted and distinct.
  */
-function holdsOf(c: ReturnType<typeof context>, times: readonly number[]): { at: number[]; codes: [number, number][] } {
-  const at: number[] = [], codes: [number, number][] = [];
-  const last = times.length - 1, endS = times[last]!;
-  for (const t of jumpsIn(c)) {
-    const f = frameOfInstant(t);
-    const code = sameInstant(t, endS) ? last : f !== null && f < last ? f : timeCodeOf(times, t);
-    if (code <= 0) continue;
-    // Distinct instants are more than INSTANT_S apart, so the hold never reaches back past the sample or hold before it.
-    at.push(t); codes.push([code - HOLD_FRAMES, code]);
-  }
-  return { at, codes };
-}
-
-/** Two bakes of one context as one: the second's samples after the first's. */
-function joined(a: Baked, b: Baked): Baked {
-  const members: Record<Id, Baked["members"][Id]> = {};
-  for (const [id, x] of Object.entries(a.members)) {
-    const y = b.members[id]!;
-    members[id] = { shown: [...x.shown, ...y.shown], world: [...x.world, ...y.world], scale: x.scale, heldBy: [...x.heldBy, ...y.heldBy], ...(x.jointLocal ? { jointLocal: [...x.jointLocal, ...(y.jointLocal ?? [])] } : {}) };
-  }
-  return { ...a, times: [...a.times, ...b.times], shotIds: [...a.shotIds, ...b.shotIds], members };
+export function samplesFor(totalTick: number, jumps: readonly number[]): { tick: number; code: number }[] {
+  const ticks = new Set(frameTicks(totalTick));
+  for (const t of jumps) if (t > 0 && t <= totalTick) { ticks.add(t); ticks.add(t - 1); }
+  return [...ticks].sort((a, b) => a - b).map((tick) => ({ tick, code: codeOfTick(totalTick, tick) }));
 }
 
 const srgbToLinear = (c: number): number => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
@@ -212,17 +188,18 @@ type PlanOptions = { maxTexturePx?: number; maxModelBytes?: number; maxDataBytes
 
 function planned(input: Snapshot, assets: Readonly<Record<string, Uint8Array>>, opts: PlanOptions): PlanResult {
   // The motion's size is known before any of it is built: every joint of every figure at every sample, the whole
-  // frames and both sides of every jump (each jump is two more samples of the whole cast).
+  // frames and both sides of every jump.
   const ctx = context(input);
-  const times = sampleTimes(ctx.tl.totalS);
-  const hold = holdsOf(ctx, times);
-  if (hold.at.length > MAX_HOLDS) return { ok: false, reason: "error", message: `The show jumps (a cut, something shown or hidden, a stepped key) at ${hold.at.length} moments, more than the ${MAX_HOLDS} one AR file can hold. Use fewer cuts or stepped keys, or a shorter show.` };
-  const frameCount = times.length, sampleCount = frameCount + 2 * hold.at.length;
+  const jumps = jumpsIn(ctx);
+  if (!jumps) return { ok: false, reason: "error", message: `The show could jump (a cut, a key, a span's edge, a stepped key or a loop's end) at more than ${MAX_JUMP_CANDIDATES} moments, too many to check for one AR file. Use fewer cuts, keys or stepped keys, or a shorter show.` };
+  if (jumps.length > MAX_HOLDS) return { ok: false, reason: "error", message: `The show jumps (a cut, something shown or hidden, a stepped key) at ${jumps.length} moments, more than the ${MAX_HOLDS} one AR file can hold. Use fewer cuts or stepped keys, or a shorter show.` };
+  const samples = samplesFor(ctx.tl.totalTick, jumps);
+  const frameCount = frameTicks(ctx.tl.totalTick).length, sampleCount = samples.length;
   let joints = 0;
   for (const [id, m] of Object.entries(input.scene.members)) if (m.source.kind === "model") joints += skeletonOf(input, id)?.joints.length ?? 0;
   if (joints * sampleCount > MAX_JOINT_FRAMES) {
-    const jumps = hold.at.length;
-    return { ok: false, reason: "error", message: `The stage has too much motion for one AR file: ${joints} figure joints over ${frameCount} frames${jumps ? ` and both sides of ${jumps} jumps (${sampleCount} samples)` : ""} is more than the ${MAX_JOINT_FRAMES} joint-frames a package can carry. ${jumps * 2 > frameCount ? "Use fewer cuts, shows and hides or stepped keys, " : `Shorten the show to at most ${Math.max(1, Math.floor((MAX_JOINT_FRAMES / joints - 1 - 2 * jumps) / 24))} s, `}or use fewer figures or figures with fewer joints.` };
+    const n = jumps.length;
+    return { ok: false, reason: "error", message: `The stage has too much motion for one AR file: ${joints} figure joints over ${frameCount} frames${n ? ` and both sides of ${n} jumps (${sampleCount} samples)` : ""} is more than the ${MAX_JOINT_FRAMES} joint-frames a package can carry. ${n * 2 > frameCount ? "Use fewer cuts, shows and hides or stepped keys, " : `Shorten the show to at most ${Math.max(1, Math.floor((MAX_JOINT_FRAMES / joints - 1 - 2 * n) / 24))} s, `}or use fewer figures or figures with fewer joints.` };
   }
   const maxModelBytes = lowerLimit(opts.maxModelBytes, MAX_MODEL_BYTES), maxDataBytes = lowerLimit(opts.maxDataBytes, MAX_DATA_BYTES);
   // Every clip move in a shot that plays must have samples that drive the member's skeleton. The evaluator keeps the
@@ -239,11 +216,9 @@ function planned(input: Snapshot, assets: Readonly<Record<string, Uint8Array>>, 
       }
     }
   }
-  const whole = bakeIn(ctx, times);
-  const held = hold.at.length ? bakeIn(ctx, hold.at.flatMap((t) => [t, t]), hold.at.flatMap((): Edge[] => ["out", "in"])) : null;
-  // Every sample the package carries: whole frames, then both sides of each hold.
-  const baked = held ? joined(whole, held) : whole;
-  const data: ExportData = { version: EXPORT_DATA_VERSION, revision: input.revision, fps: baked.fps, frames: baked.times.length, ...(held ? { holds: hold.codes } : {}), maxTexturePx: opts.maxTexturePx ?? 1024, members: [] };
+  // Every sample the package carries, each evaluated at its own tick on its "in" side: what is written is what was asked.
+  const baked = bakeIn(ctx, samples.map((x) => x.tick / TICK_RATE));
+  const data: ExportData = { version: EXPORT_DATA_VERSION, revision: input.revision, fps: baked.fps, frames: samples.length, codes: samples.map((x) => x.code), maxTexturePx: opts.maxTexturePx ?? 1024, members: [] };
   const files: Record<string, Uint8Array> = {};
   const omitted: ExportPlan["omitted"] = [];
   const keys: Record<Id, string> = {};
@@ -435,5 +410,5 @@ function planned(input: Snapshot, assets: Readonly<Record<string, Uint8Array>>, 
   // UTF-8 is at most three bytes per UTF-16 unit, so most data files are measured without encoding them.
   const dataBytes = dataJson.length * 3 <= maxDataBytes ? dataJson.length : new TextEncoder().encode(dataJson).length;
   if (dataBytes > maxDataBytes) return { ok: false, reason: "error", message: `The stage's motion takes ${Math.ceil(dataBytes / 1048576)} MB, more than the ${Math.floor(maxDataBytes / 1048576)} MB an AR file's data can hold. Shorten the show, or use fewer figures or figures with fewer joints.` };
-  return { ok: true, plan: { data, dataJson, files, omitted, keys, floored, ...(Object.keys(sizedKeys).length ? { sized: sizedKeys } : {}), baked: whole, ...(held ? { held: { codes: hold.codes, baked: held } } : {}) } };
+  return { ok: true, plan: { data, dataJson, files, omitted, keys, floored, ...(Object.keys(sizedKeys).length ? { sized: sizedKeys } : {}), samples, baked } };
 }

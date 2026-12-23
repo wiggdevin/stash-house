@@ -5,7 +5,7 @@ import { normNumber, sha256 } from "../hash.ts";
 import { add, cross, dist, dot, len, mdecompose, minvert, mmul, mfromTRS, mpoint, M_IDENTITY, qangle, qmul, qnorm, slerp, sub, type Mat4 } from "../math.ts";
 import { detectRig, globals, topoOrder, type SkeletonInput } from "../rig.ts";
 import { CLIP_LOOP_TOLERANCE, judgeSkeletonClip } from "../skeleton.ts";
-import { reached } from "../timeline.ts";
+import { tickOf } from "../timeline.ts";
 import type { AssetMotion, AssetProfile, ClipJoint, ClipSamples, ClipSteps, Joint, Quat, RefusedClip, Vec3 } from "../types.ts";
 
 export type GlbLimits = {
@@ -1298,7 +1298,11 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
     else {
       const frames = clipFrameCount(durationS);
       const jointIdx = [...new Set(chans.map((c) => jointOfNode.get(c.node)!))].sort((a, b) => a - b);
-      if (frames * jointIdx.length > budget) leftOut(`clip "${cd.id}" is too long to keep and was skipped`, "it is too long: the model's clips together are over the sample budget");
+      // STEP keys are kept beside the samples and charged with them, counted before any of them is read or judged.
+      const stepped = new Map<string, number>();
+      for (const c of chans) { const k = `${c.node}|${c.path}`; if (c.sampler.interp === "STEP") stepped.set(k, readOnce(c.sampler.input).length); else stepped.delete(k); }
+      const stepKeys = [...stepped.values()].reduce((n, x) => n + x, 0);
+      if (frames * jointIdx.length + stepKeys > budget) leftOut(`clip "${cd.id}" is too long to keep and was skipped`, "it is too long: the model's clips together are over the sample budget");
       else {
         // The last instant is the exact source end, not start + the rounded duration: rounding can land just before
         // the final key, which a STEP channel would then never reach.
@@ -1323,8 +1327,8 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
             const fold = (v: number[]): number[] => (path === "rotation" ? [...qnorm(qmul(qA, v as unknown as Quat))] : path === "scale" ? v.map((x) => x * sA[0]) : [...mpoint(A, v as unknown as Vec3)]);
             // A STEP channel also keeps its keys: it holds each until the next key's own time, which may fall between
             // two of the stage's frames (see ClipSteps). Its samples are those keys as the evaluator applies them: a
-            // key is reached at a sample that is one instant with it (see reached), so a 32-bit key time a hair after
-            // a whole frame is that frame, in the samples as on the stage.
+            // key is reached at a sample in its tick or after it (see tickOf), so a 32-bit key time a hair after a
+            // whole frame is that frame, in the samples as on the stage.
             const step = c.sampler.interp === "STEP" ? { at: [] as number[], values: [] as number[] } : null;
             if (step) for (let k = 0; k < ti.length; k++) {
               step.at.push(normNumber(ti[k]! - start));
@@ -1334,7 +1338,7 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
             for (const t of times) {
               let r: number[];
               if (step) {
-                while (reachedKey + 1 < step.at.length && reached(step.at[reachedKey + 1]!, t - start, "in")) reachedKey++;
+                while (reachedKey + 1 < step.at.length && tickOf(step.at[reachedKey + 1]!) <= tickOf(t - start)) reachedKey++;
                 r = step.values.slice(dims * reachedKey, dims * reachedKey + dims);
               } else r = fold(sampleChannel(ti, vals, dims, c.sampler.interp, t, path === "rotation"));
               for (const x of r) { if (!Number.isFinite(x)) refuse(`clip "${cd.id}" produced a value that is not a number`); flat.push(x); }

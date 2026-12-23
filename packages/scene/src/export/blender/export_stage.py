@@ -29,7 +29,7 @@ if os.path.getsize(data_path) > MAX_DATA_BYTES:
     fail("the data file is too large")
 with open(data_path, "r", encoding="utf-8") as f:
     data = json.load(f)
-if data.get("version") != 1:
+if data.get("version") != 2:
     fail("unknown data version")
 
 bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -37,20 +37,22 @@ sc = bpy.context.scene
 sc.render.fps = int(data["fps"])
 sc.render.fps_base = 1.0
 frames = int(data["frames"])
-# Where the show jumps (see ExportData.holds in plan.ts): pairs of time codes, the pose just before and the jump; two
-# samples each, after the whole frames.
-holds = data.get("holds") or []
+# Where each sample goes (see ExportData.codes in plan.ts): one time code per sample, in order. Sample i is keyed at
+# Blender frame i and moved to its code when the package is finished. Every whole frame of the show is one of them; the
+# rest sit a thousandth of a frame (one tick of the stage's clock) before a jump, so a player keeps the pose from before
+# the jump until just before it.
+codes = data.get("codes")
 num = lambda h: isinstance(h, (int, float)) and not isinstance(h, bool) and math.isfinite(h)
-if not isinstance(holds, list) or len(holds) > 24 * 60 or any(not isinstance(h, list) or len(h) != 2 or not all(num(x) for x in h) for h in holds):
-    fail("the holds are not a list of pairs of times")
-holds = [(float(a), float(b)) for a, b in holds]
-whole = frames - 2 * len(holds)
-if whole < 1 or whole > 24 * 61 + 1:
+if not isinstance(codes, list) or len(codes) != frames or not all(num(c) for c in codes):
+    fail("the time codes are not one number per sample")
+codes = [float(c) for c in codes]
+if frames < 1 or frames > 24 * 61 + 1 + 2 * 24 * 60:
     fail("frame count out of range")
-# Each pair inside the show, after the one before, with no whole frame between its two codes. A jump may be held at
-# the last frame: the show ends on its new side.
-if any(not (0 < a < b <= whole - 1) or math.ceil(a) < b for a, b in holds) or any(c <= b for (_, b), (c, _) in zip(holds, holds[1:])):
-    fail("the holds are not in order inside the show")
+last = codes[-1]
+# In order from 0, ending on a whole frame, with every whole frame of the show among them.
+if codes[0] != 0 or any(b <= a for a, b in zip(codes, codes[1:])) or last != int(last) or last > 24 * 61 or not set(range(int(last) + 1)) <= set(codes):
+    fail("the time codes are not in order inside the show")
+last = int(last)
 sc.frame_start = 0
 sc.frame_end = frames - 1
 sc.unit_settings.system = "METRIC"
@@ -447,9 +449,8 @@ def finish(path):
     - Joint scales: Blender writes a skeleton's scales as half floats through OpenUSD's sparse writer, which treats a
       change below about 0.01 as none and holds the earlier size: a slow or small change of size would play frozen.
       Each skeleton that changes size gets one sample per frame instead.
-    - Holds: the samples after the whole frames are moved to their jumps (the pose before at the first code of its pair, the
-      pose from the jump on at code), so a member shown at a cut, or a step key, does not grow or turn over the frame
-      before it.
+    - Samples: sample i is keyed at frame i and moved to its time code (data codes), so a member shown at a cut, or a
+      step key, keeps its old value until one tick before it and does not grow or turn over the frame before it.
     - Turns: every quaternion sample is put on the same side as the one before it, in time order. Both are one turn,
       but a player that joins them without taking the short way spins the member all the way round between them.
     """
@@ -499,24 +500,21 @@ def finish(path):
         fail("a skeleton that changes size was not found in the package")
     if len(stage.GetLayerStack(includeSessionLayers=False)) != 1:
         fail("the package's motion is not all in one layer")
-    last = whole - 1
     for p in stage.Traverse():
         for a in p.GetAttributes():
             ts = a.GetTimeSamples()
             if not ts:
                 continue
-            tn = a.GetTypeName()
-            if tn.scalarType in (Sdf.ValueTypeNames.Token, Sdf.ValueTypeNames.String, Sdf.ValueTypeNames.Asset, Sdf.ValueTypeNames.Bool):
-                if any(t > last for t in ts):
-                    fail("%s changes after the show ends" % a.GetPath())
-                continue
-            sides = [(a.Get(Usd.TimeCode(whole + 2 * j)), a.Get(Usd.TimeCode(whole + 2 * j + 1))) for j in range(len(holds))]
+            # Every sample Blender wrote is one of the plan's (a whole Blender frame inside the samples), moved to its code
+            # in order; a code is never before the frame it moves from, so the latest go first and none is overwritten.
+            if any(t != int(t) or not (0 <= t < frames) for t in ts):
+                fail("%s has a sample outside the show" % a.GetPath())
+            vals = [(int(t), a.Get(Usd.TimeCode(t))) for t in ts]
             for t in ts:
-                if t > last:
-                    a.ClearAtTime(Usd.TimeCode(t))
-            for (tb, ta), (before, after) in zip(holds, sides):
-                a.Set(before, Usd.TimeCode(tb))
-                a.Set(after, Usd.TimeCode(ta))
+                a.ClearAtTime(Usd.TimeCode(t))
+            for i, v in vals:
+                a.Set(v, Usd.TimeCode(codes[i]))
+            tn = a.GetTypeName()
             if tn.scalarType in (Sdf.ValueTypeNames.Quatf, Sdf.ValueTypeNames.Quatd, Sdf.ValueTypeNames.Quath):
                 same_side(a, tn.isArray)
     stage.SetEndTimeCode(last)

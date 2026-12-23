@@ -2,14 +2,14 @@
 // compares what a player would read with the bake the package was made from; any difference refuses the export.
 // Pure: the readback arrives as data and is checked here.
 import { z } from "zod";
-import { bakeIn, context, memberIn, profileOf, skeletonOf, jointGlobals, type Baked } from "../evaluate.ts";
+import { context, jumpsIn, memberIn, profileOf, skeletonOf, jointGlobals, type Baked } from "../evaluate.ts";
 import { jointMatrices } from "../rig.ts";
 import { posedBounds, posedMesh } from "../glb/index.ts";
 import { add, dist, lerp, M_IDENTITY, mdecompose, mfromTRS, minvert, mmul, poseApply, qangle, qaxis, qconj, qmul, qrot, scale, slerp, type Mat4 } from "../math.ts";
 import type { Quat, Snapshot, Vec3 } from "../types.ts";
-import { HIDDEN_SCALE, MAX_HOLDS, MIN_JOINT_SCALE, READBACK_TOLERANCE, type ExportPlan } from "./plan.ts";
+import { HIDDEN_SCALE, MAX_HOLDS, MIN_JOINT_SCALE, READBACK_TOLERANCE, samplesFor, type ExportPlan } from "./plan.ts";
 import { LIMITS } from "../schema.ts";
-import { FPS } from "../timeline.ts";
+import { FPS, TICK_RATE } from "../timeline.ts";
 
 /**
  * Every frame is read back: the longest show the stage allows (LIMITS.totalSeconds at FPS, plus the exact end) has
@@ -97,24 +97,28 @@ export function parseReadback(raw: unknown): { ok: true; readback: Readback } | 
   return { ok: true, readback: r.data };
 }
 
-/** One sample a package carries: its time code and where the plan has its values. */
-type Sample = { code: number; baked: Baked; k: number; before: boolean };
-/** Every sample of a plan in time order: the whole frames, and both sides of each hold (see ExportData.holds). */
+/** One sample a package carries: its time code, its tick, and where the plan has its values (baked, index k). */
+type Sample = { code: number; tick: number; baked: Baked; k: number };
+/** Every sample of a plan in time order (see ExportPlan.samples). */
 export function samplesOf(plan: ExportPlan): Sample[] {
-  const out: Sample[] = plan.baked.times.map((_, k) => ({ code: k, baked: plan.baked, k, before: false }));
-  plan.held?.codes.forEach(([before, at], j) => {
-    out.push({ code: before, baked: plan.held!.baked, k: 2 * j, before: true }, { code: at, baked: plan.held!.baked, k: 2 * j + 1, before: false });
-  });
-  // A hold on a whole frame replaces it.
-  const byCode = new Map<number, Sample>();
-  for (const x of out) byCode.set(x.code, x);
-  return [...byCode.values()].sort((a, b) => a.code - b.code);
+  return plan.samples.map((x, k) => ({ code: x.code, tick: x.tick, baked: plan.baked, k }));
 }
-/** The show time of a time code: frame i is i / FPS, and the last code is the exact end. */
+/** The show time of a time code: between two samples, in proportion to their ticks. */
 export function timeOfCode(plan: ExportPlan, code: number): number {
-  const t = plan.baked.times, w = t.length;
-  if (w < 2 || code <= w - 2) return code / FPS;
-  return t[w - 2]! + (code - (w - 2)) * (t[w - 1]! - t[w - 2]!);
+  const s = plan.samples;
+  let lo = 0, hi = s.length - 1;
+  if (code <= s[0]!.code) return s[0]!.tick / TICK_RATE;
+  if (code >= s[hi]!.code) return s[hi]!.tick / TICK_RATE;
+  while (hi - lo > 1) { const m = (lo + hi) >> 1; if (s[m]!.code <= code) lo = m; else hi = m; }
+  const a = s[lo]!, b = s[hi]!;
+  return (a.tick + ((code - a.code) / (b.code - a.code)) * (b.tick - a.tick)) / TICK_RATE;
+}
+/** Whether the plan's samples are the ones its show has: the table worked out again from the snapshot. */
+function sameSamples(input: Snapshot, plan: ExportPlan): boolean {
+  const c = context(input), jumps = jumpsIn(c);
+  if (!jumps) return false;
+  const want = samplesFor(c.tl.totalTick, jumps);
+  return want.length === plan.samples.length && want.every((x, i) => x.tick === plan.samples[i]!.tick && x.code === plan.samples[i]!.code) && plan.data.codes.length === want.length && want.every((x, i) => x.code === plan.data.codes[i]);
 }
 
 /**
@@ -123,11 +127,11 @@ export function timeOfCode(plan: ExportPlan, code: number): number {
  * shape at the first, middle and last frame.
  */
 export function readbackQuery(plan: ExportPlan): ReadbackQuery {
-  const n = plan.baked.times.length;
-  const all = samplesOf(plan);
+  const all = samplesOf(plan), n = Math.round(all[all.length - 1]!.code) + 1;
   const frames = all.map((x) => x.code);
+  // Halfway between every two samples, but not inside a jump: there the two samples are one tick apart.
   const between: number[] = [];
-  for (let i = 1; i < all.length; i++) if (!all[i - 1]!.before) between.push((all[i - 1]!.code + all[i]!.code) / 2);
+  for (let i = 1; i < all.length; i++) if (all[i]!.tick - all[i - 1]!.tick > 1) between.push((all[i - 1]!.code + all[i]!.code) / 2);
   const members: Record<string, string[]> = {};
   for (const m of plan.data.members) members[m.key] = m.kind === "model" && m.joints ? [...m.joints.names] : [];
   const sized = plan.data.members.flatMap((m) => (m.kind === "model" && m.joints?.kept ? [m.key] : []));
@@ -234,11 +238,9 @@ function expected(input: Snapshot, plan: ExportPlan, q: ReadbackQuery): Expected
   };
   // A time code the package has no sample at (a query made for another plan) is held from the sample before it.
   const sampleAt = (code: number) => at.get(code) ?? around(code)[0];
-  // Between two samples a player joins the sample before (as the package has it) to the one after; the one after is
-  // asked of the evaluator itself on its near side, so a jump the plan did not hold where the evaluator has it (a
-  // package that moves through it between frames) is a difference here and never matches by construction.
+  // Between two samples a player joins the two as the plan has them. That the samples are the show's own (each the
+  // evaluator at its tick, every jump held) is checked on the table itself (see sameSamples).
   const nears = (q.between ?? []).map((code) => around(code));
-  const near = nears.length ? bakeIn(ctx, nears.map(([, hi]) => timeOfCode(plan, hi.code)), nears.map(() => "out")) : null;
   return plan.data.members.map((m) => {
     const b = plan.baked.members[m.id]!;
     const prof = m.kind === "model" ? profileOf(input, m.id) : null;
@@ -306,13 +308,13 @@ function expected(input: Snapshot, plan: ExportPlan, q: ReadbackQuery): Expected
       return { pos: world.positionM, rot: qmul(world.rotation, Z_UP_TO_Y_UP), place: world.rotation, shown: x.shown[k]!, joints };
     });
     const between = (q.between ?? []).map((code, i) => {
-      const [lo, , f] = nears[i]!, x = lo.baked.members[m.id]!, y = near!.members[m.id]!, a = x.world[lo.k]!, c = y.world[i]!;
+      const [lo, hi, f] = nears[i]!, x = lo.baked.members[m.id]!, y = hi.baked.members[m.id]!, a = x.world[lo.k]!, c = y.world[hi.k]!;
       const world = { positionM: lerp(a.positionM, c.positionM, f), rotation: slerp(a.rotation, c.rotation, f) };
       const joints: Expected["between"][number]["joints"] = {};
       // Joints as a player poses them there: each joint's own move joined (place by a line, turn the short way), then
       // carried down the rig. Members whose joints change size are judged at their samples only.
       if (animated && !sized && m.kind === "model" && m.joints && x.jointLocal && y.jointLocal) {
-        const l0 = x.jointLocal[lo.k]!, l1 = y.jointLocal[i]!;
+        const l0 = x.jointLocal[lo.k]!, l1 = y.jointLocal[hi.k]!;
         const g = jointGlobals(rig!, l0.map((p, j) => ({ positionM: lerp(p.positionM, l1[j]!.positionM, f), rotation: slerp(p.rotation, l1[j]!.rotation, f) })));
         m.joints.names.forEach((n, j) => {
           if (!names.includes(n)) return;
@@ -320,7 +322,8 @@ function expected(input: Snapshot, plan: ExportPlan, q: ReadbackQuery): Expected
           joints[n] = { pos: poseApply(world, scale(poseApply(prof!.modelToMember, g[j]!.pos), b.scale)), turn };
         });
       }
-      return { pos: world.positionM, rot: qmul(world.rotation, Z_UP_TO_Y_UP), shown: memberIn(ctx, m.id, timeOfCode(plan, code), "in").shown, joints };
+      // Shown as the stage shows it there: no jump falls strictly between two samples, so any tick inside them will do.
+      return { pos: world.positionM, rot: qmul(world.rotation, Z_UP_TO_Y_UP), shown: memberIn(ctx, m.id, Math.floor((lo.tick + hi.tick) / 2) / TICK_RATE, "in").shown, joints };
     });
     const restH = prof ? Math.max(prof.bounds.max[1] - prof.bounds.min[1], 0) * b.scale : 0;
     const sizedRig = sized && m.kind === "model" ? { names: m.joints!.names, parent: rig!.joints.map((j) => j.parent), bone, folds: plan.sized?.[m.key]?.folds } : null;
@@ -359,7 +362,7 @@ export function expectedReadback(input: Snapshot, plan: ExportPlan, q: ReadbackQ
     } as Readback["members"][string];
   }
   return {
-    meta: { upAxis: "Y", metersPerUnit: 1, timeCodesPerSecond: plan.data.fps, startTimeCode: 0, endTimeCode: plan.baked.times.length - 1, defaultPrim: "/root", revision: plan.data.revision, roots: plan.data.members.map((m) => m.key), meshesOutside: 0 },
+    meta: { upAxis: "Y", metersPerUnit: 1, timeCodesPerSecond: plan.data.fps, startTimeCode: 0, endTimeCode: plan.samples[plan.samples.length - 1]!.code, defaultPrim: "/root", revision: plan.data.revision, roots: plan.data.members.map((m) => m.key), meshesOutside: 0 },
     members,
   };
 }
@@ -470,7 +473,8 @@ export function verifyReadback(input: Snapshot, plan: ExportPlan, q: ReadbackQue
   if (meta.upAxis !== "Y") out.push(`the package is ${meta.upAxis} up, not Y up`);
   if (meta.metersPerUnit !== 1) out.push(`the package uses ${meta.metersPerUnit} metres per unit, not 1`);
   if (meta.timeCodesPerSecond !== plan.data.fps) out.push(`the package runs at ${meta.timeCodesPerSecond} fps, not ${plan.data.fps}`);
-  const lastCode = plan.baked.times.length - 1;
+  const lastCode = plan.samples[plan.samples.length - 1]!.code;
+  if (!sameSamples(input, plan)) out.push("the package's samples are not the ones the stage's show has (its frames, its end and both sides of every jump)");
   if (meta.startTimeCode !== 0 || meta.endTimeCode !== lastCode) out.push(`the package runs from frame ${meta.startTimeCode} to ${meta.endTimeCode}, not 0 to ${lastCode}`);
   if (!meta.defaultPrim) out.push("the package has no default prim");
   if (meta.revision !== plan.data.revision) out.push(meta.revision === null ? "the package does not say which version of the stage it holds" : "the package holds a different version of the stage");

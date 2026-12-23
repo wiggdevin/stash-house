@@ -11,6 +11,7 @@ import { build } from "./fixtures/build.ts";
 import { pose, proofAssets, proofScene } from "./fixtures/proof.ts";
 import { makeNoAreaGlb, makeTopologyGlb, TOPOLOGY } from "./fixtures/glb-writer.ts";
 import { inspectGlb } from "../src/glb/index.ts";
+import { lastCode, timeAtCode } from "./fixtures/samples.ts";
 
 const KNOWN_BLENDER = ["/Applications/Blender.app/Contents/MacOS/Blender"];
 const KNOWN_USDCHECKER = ["/usr/bin/usdchecker"];
@@ -36,7 +37,7 @@ describe.skipIf(!tools.blender)("export proof (Blender)", () => {
     // Blender's own triangle count is the model's: the bone display shapes the importer adds are not counted.
     for (const m of r.members) if (m.id !== "sign") expect(m.triangles, m.id).toBe(profileOf(input, m.id)!.triangles);
 
-    const frames = [0, 12, 30, 47, 60, 85, 100, 110, 125, 140, r.plan.baked.times.length - 1];
+    const frames = [0, 12, 30, 47, 60, 85, 100, 110, 125, 140, lastCode(r.plan)];
     const keys = r.plan.keys;
     const handJoints = (id: string): number[] => { const rig = rigOf(input, id)!; return [rig.arms.left.end, rig.arms.right.end, rig.legs.left.end, rig.legs.right.end]; };
     const memberQuery: Record<string, string[]> = {};
@@ -52,11 +53,11 @@ describe.skipIf(!tools.blender)("export proof (Blender)", () => {
     // card.json's duration is the package's own length, so the player neither cuts nor pads the show.
     const card = cardJson(input, { id: "proof", title: "Proof", triggerImage: "front.jpg" });
     expect(card.duration).toBe((meta.endTimeCode - meta.startTimeCode) / meta.timeCodesPerSecond);
-    expect(meta.endTimeCode).toBe(r.plan.baked.times.length - 1);
+    expect(meta.endTimeCode).toBe(lastCode(r.plan));
     const mpu = meta.metersPerUnit;
     let rootErr = 0, jointErr = 0, propErr = 0, hiddenOk = 0;
     for (const k of frames) {
-      const t = r.plan.baked.times[k]!;
+      const t = timeAtCode(r.plan, k);
       const f = evaluate(input, t);
       for (const [id, key] of Object.entries(keys)) {
         const e = f.members[id]!, s = members[key]!.frames[String(k)]!;

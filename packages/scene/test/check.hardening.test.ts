@@ -89,7 +89,7 @@ describe("changes shorter than a frame (item 11)", () => {
   });
 });
 
-describe("one clock for checks and evaluator (local time on the 1e-6 grid)", () => {
+describe("one clock for checks and evaluator (ticks of 1/24,000 s)", () => {
   const cakeHiddenAtHalf = (durationS: number) => variant((s, shots) => {
     shots[0]!.durationS = durationS;
     (s.beats["shot-a"] as any).needs = [{ from: 0, to: 0.5, kind: "visible", memberId: "cake" }];
@@ -116,7 +116,9 @@ describe("one clock for checks and evaluator (local time on the 1e-6 grid)", () 
     const b = shotB(input);
     const occluded = (at: number, value: number, shotId = "shot-b") => check(input, { revision: input.revision, observations: [{ memberId: "cake", shotId, timeS: at, view: "the front", kind: "visibleFraction", value }] })
       .issues.some((i) => i.rule === "occluded" && i.confidence === "confirmed" && i.memberIds.includes("cake"));
-    expect(occluded(b.startS + 0.2499995, 0)).toBe(false);
+    // The span starts at tick 6,000 of the shot; a time is read as its nearest tick.
+    expect(occluded(b.startS + 0.24997, 0)).toBe(false);
+    expect(occluded(b.startS + 0.24999, 0)).toBe(true);
     expect(occluded(b.startS + 0.25, 0)).toBe(true);
     expect(occluded(b.endS, 0)).toBe(true);
     // Outside the show, or filed under a shot that does not own the instant: not evidence for this span.

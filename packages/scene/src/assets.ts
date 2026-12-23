@@ -131,8 +131,9 @@ const Clip = z.object({
   joints: z.array(ClipJoint).max(MAX_JOINTS),
 }).strict();
 const Motion = z.object({ digest: z.string(), clips: z.array(Clip).max(ASSET_CAPS.clips) }).strict().superRefine((m, ctx) => {
-  // The same sum intake keeps under its budget: every clip's frames times the joints it moves.
-  const total = m.clips.reduce((n, c) => n + c.frames * c.joints.length, 0);
+  // The same sum intake keeps under its budget: every clip's frames times the joints it moves, and every STEP key kept.
+  const keys = (c: (typeof m.clips)[number]) => c.joints.reduce((n, j) => n + (j.steps?.rotation?.at.length ?? 0) + (j.steps?.translation?.at.length ?? 0) + (j.steps?.scale?.at.length ?? 0), 0);
+  const total = m.clips.reduce((n, c) => n + c.frames * c.joints.length + keys(c), 0);
   if (total > ASSET_CAPS.clipSamples) ctx.addIssue({ code: "custom", path: ["clips"], message: `the clips hold ${total} joint samples, over the ${ASSET_CAPS.clipSamples} limit` });
 });
 

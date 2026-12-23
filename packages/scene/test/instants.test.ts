@@ -1,6 +1,6 @@
-// One clock for every jump. A jump time within INSTANT_S of a whole frame is that frame for the evaluator, the planner,
-// clip intake and the read-back alike, so a float32 key just after a frame is applied and held at that frame, and the
-// read-back checks joints between frames too. Also: a jump at the show's end, stepped pulses between samples, every
+// One clock for every jump. Every time is read once as its nearest tick (1/24,000 s) for the evaluator, the planner,
+// clip intake and the read-back alike, so a float32 key just after a frame is applied at that frame's tick, the package
+// writes both sides of it, and the read-back checks joints between frames too. Also: a jump at the show's end, stepped pulses between samples, every
 // drawn corner found in the package, weight sets glTF allows, answers matched by position, and work limits that count
 // the holds.
 import { describe, expect, it } from "vitest";
@@ -9,12 +9,13 @@ import { evaluate, timelineOf } from "../src/evaluate.ts";
 import { expectedReadback, keyedReadback, MAX_JOINT_FRAMES, parseReadback, planExport, readbackQuery, samplesOf, verifyReadback, type ExportPlan, type Readback } from "../src/export/index.ts";
 import { inspectGlb } from "../src/glb/index.ts";
 import { qangle, qaxis, slerp } from "../src/math.ts";
-import { frameOfInstant, instantOf, INSTANT_S } from "../src/timeline.ts";
+import { tickOf, TICK_RATE } from "../src/timeline.ts";
 import type { Quat, Snapshot } from "../src/types.ts";
 import { load, makeMachineGlb, stageOf, type SkClip } from "./fixtures/animal.ts";
 import { build } from "./fixtures/build.ts";
 import { castScene, clipFigure, clipScene, FIGURE_CLIPS, headQ } from "./fixtures/clip.ts";
 import { editGlbJson, type Json } from "./fixtures/glb-writer.ts";
+import { framesOnly, sampleAt } from "./fixtures/samples.ts";
 
 const I: Quat = [0, 0, 0, 1];
 const deg = (q: Quat) => (qangle(q, I) * 180) / Math.PI;
@@ -23,7 +24,6 @@ const planned = (input: Snapshot, bytes: Record<string, Uint8Array>): ExportPlan
   if (!p.ok) throw new Error(p.message);
   return p.plan;
 };
-
 /** The figure turns its head 90 degrees at once at 52/24 s, written as a float32 key (frame 52.0000019), in a 3 s shot. */
 function stepAtFrame52() {
   const raise = { name: "raise", channels: [...FIGURE_CLIPS[0]!.channels, { joint: "head", path: "rotation" as const, interpolation: "STEP" as const, times: [0, 52 / 24, 3], values: [I, headQ(90), headQ(90)].flatMap((q) => [...q]) }] };
@@ -36,12 +36,13 @@ function stepAtFrame52() {
 }
 
 describe("one instant for every jump (B1)", () => {
-  it("takes a time within INSTANT_S of a whole frame as that frame, and nothing else", () => {
+  it("reads every time as its nearest tick, 1/24,000 s, one thousandth of a frame", () => {
+    expect(TICK_RATE).toBe(24_000);
     expect(Math.fround(52 / 24) * 24).toBeCloseTo(52.0000019, 6);
-    expect(frameOfInstant(Math.fround(52 / 24))).toBe(52);
-    expect(instantOf(Math.fround(52 / 24))).toBe(52 / 24);
-    expect(frameOfInstant(52 / 24 + 2 * INSTANT_S)).toBeNull();
-    expect(instantOf(1 + 0.666667)).toBe(40 / 24);
+    expect(tickOf(Math.fround(52 / 24))).toBe(52_000);
+    expect(tickOf(52 / 24 + 2 / TICK_RATE)).toBe(52_002);
+    expect(tickOf(1 + 0.666667)).toBe(40_000);
+    expect(tickOf(0.500101)).toBe(12_002);
   });
 
   it("holds a float32 STEP key just after frame 52 at frame 52, where the evaluator applies it", () => {
@@ -50,10 +51,11 @@ describe("one instant for every jump (B1)", () => {
     const hd = (t: number) => deg(evaluate(input, t).members.fig!.jointLocal![head]!.rotation);
     expect(hd(52 / 24)).toBeCloseTo(90, 1);
     expect(hd(51.5 / 24)).toBeCloseTo(0, 6);
-    expect(plan.held!.codes.filter(([, b]) => Math.abs(b - 52) < 1)).toEqual([[52 - 1e-3, 52]]);
+    // The package writes the jump inside one tick: the pose before at tick 51,999, the pose after at 52,000.
+    expect(plan.samples.filter((x) => Math.abs(x.code - 52) < 1)).toEqual([{ tick: 51_999, code: 51.999 }, { tick: 52_000, code: 52 }]);
     // Both package samples around 51.5 hold the pose from before, so a player joining them shows 0 degrees there.
     const all = samplesOf(plan), lo = all.filter((x) => x.code <= 51.5).at(-1)!, hi = all.find((x) => x.code > 51.5)!;
-    expect([lo.code, hi.code]).toEqual([51, 52 - 1e-3]);
+    expect([lo.code, hi.code]).toEqual([51, 51.999]);
     for (const x of [lo, hi]) expect(deg(x.baked.members.fig!.jointLocal![x.k]![head]!.rotation)).toBeCloseTo(0, 6);
   });
 
@@ -65,10 +67,12 @@ describe("one instant for every jump (B1)", () => {
     const input = build({ scene, shots, assets: s.assets, motion: s.motion });
     const plan = planned(input, { [s.fig.profile.digest]: s.fig.bytes, [s.cup.profile.digest]: s.cup.bytes });
     expect((timelineOf(input).beats[1]!.startS + 0.666667) * 24).toBeCloseTo(64.000008, 5);
-    expect(plan.held!.codes).toContainEqual([64 - 1e-3, 64]);
+    expect(plan.samples).toContainEqual({ tick: 63_999, code: 63.999 });
+    expect(plan.samples).toContainEqual({ tick: 64_000, code: 64 });
     expect(evaluate(input, 64 / 24).members.cup!.shown).toBe(true);
     expect(evaluate(input, 63.9 / 24).members.cup!.shown).toBe(false);
-    expect(plan.baked.members.cup!.shown[63]).toBe(false);
+    expect(plan.baked.members.cup!.shown[sampleAt(plan, 63.999)]).toBe(false);
+    expect(plan.baked.members.cup!.shown[sampleAt(plan, 64)]).toBe(true);
   });
 
   it("checks joints between frames: a package that moves a stepped head through a jump is refused, the held one passes", () => {
@@ -87,9 +91,9 @@ describe("one instant for every jump (B1)", () => {
       return verifyReadback(input, p, q, rb).filter((x) => x !== "the package holds a different version of the stage");
     };
     expect(asPlayed(plan)).toEqual([]);
-    // The same stage written with no holds: the head turns through 45 degrees at 51.5 where the stage shows 0.
-    const unheld: ExportPlan = { ...plan, held: undefined, data: { ...plan.data, holds: undefined } };
-    expect(asPlayed(unheld).join(" | ")).toMatch(/a joint of Fig is turned \d+\.\d\d degrees between frames from the turn a player joining the stage's poses gives it \(first near 2\.146 s\)/);
+    // The same stage written at whole frames only: the head turns through 45 degrees at 51.5 where the stage shows 0.
+    // Its sample table is not the show's, which the read-back recomputes from the stage and refuses.
+    expect(asPlayed(framesOnly(plan)).join(" | ")).toMatch(/the package's samples are not the ones the stage's show has \(its frames, its end and both sides of every jump\)/);
   });
 });
 
@@ -103,14 +107,15 @@ describe("a jump at either end of the show (B3)", () => {
   };
   it("holds a member hidden at the very end of the show at its last frame", () => {
     const { input, plan } = withCup([{ at: 1, shown: false }], "shot-sway");
-    const last = plan.baked.times.length - 1;
-    expect(plan.held!.codes.at(-1)).toEqual([last - 1e-3, last]);
+    const end = plan.samples.at(-1)!;
+    expect(plan.samples.slice(-2)).toEqual([{ tick: end.tick - 1, code: end.code - 1e-3 }, end]);
     expect(evaluate(input, timelineOf(input).totalS).members.cup!.shown).toBe(false);
-    expect(plan.baked.members.cup!.shown[last]).toBe(false);
+    expect(plan.baked.members.cup!.shown.at(-1)).toBe(false);
+    expect(plan.baked.members.cup!.shown.at(-2)).toBe(true);
   });
   it("needs no hold for a member hidden at the very start", () => {
     const { plan } = withCup([{ at: 0, shown: false }], "shot-raise");
-    expect(plan.held?.codes.some(([, b]) => b <= 0) ?? false).toBe(false);
+    expect(plan.samples[1]!.tick).toBe(1000);
     expect(plan.baked.members.cup!.shown[0]).toBe(false);
   });
 });
@@ -208,12 +213,13 @@ describe("work limits count what is built (B2, W9)", () => {
   }, 120_000);
 
   it("charges both sides of every jump to the joint-frame budget before building them", () => {
-    // Eight figures of 70 joints for 1 s: 14,000 joint-frames at whole frames, 539,280 with 469 stepped jumps held.
+    // Eight figures of 70 joints for 1 s: 14,000 joint-frames at whole frames, 538,720 with both sides of 469 stepped
+    // jumps (962 samples: one jump lands on a whole frame, which it shares).
     const times = Array.from({ length: 471 }, (_, k) => k / 470);
     const wave = { name: "wave", channels: [{ joint: "head", path: "rotation" as const, interpolation: "STEP" as const, times, values: times.flatMap((_, k) => [...headQ(k % 2 && k < 470 ? 10 : 0)]) }] };
     const c = castScene(8, 70, 1, { clips: [wave] });
-    expect(560 * (25 + 2 * 469)).toBeGreaterThan(MAX_JOINT_FRAMES);
+    expect(560 * 962).toBeGreaterThan(MAX_JOINT_FRAMES);
     const p = planExport(c.input, { [c.digest]: c.bytes });
-    expect(!p.ok && p.message).toMatch(/too much motion for one AR file: 560 figure joints over 25 frames and both sides of 469 jumps \(963 samples\) is more than the 520000 joint-frames a package can carry\. Use fewer cuts, shows and hides or stepped keys, or use fewer figures or figures with fewer joints\./);
+    expect(!p.ok && p.message).toMatch(/too much motion for one AR file: 560 figure joints over 25 frames and both sides of 469 jumps \(962 samples\) is more than the 520000 joint-frames a package can carry\. Use fewer cuts, shows and hides or stepped keys, or use fewer figures or figures with fewer joints\./);
   }, 120_000);
 });

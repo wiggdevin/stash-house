@@ -32,7 +32,8 @@ describe.skipIf(!tools.blender)("export proof: one instant for every jump", () =
     const s = clipScene(true, [raise, FIGURE_CLIPS[1]!]);
     const input = build({ scene: s.scene, shots: s.shots.map((x) => (x.id === "shot-raise" ? { ...x, durationS: 3 } : x)), assets: s.assets, motion: s.motion });
     const r = ok(await run(input, { [s.fig.profile.digest]: s.fig.bytes, [s.cup.profile.digest]: s.cup.bytes }));
-    expect(r.plan.held!.codes).toContainEqual([52 - 1e-3, 52]);
+    expect(r.plan.samples).toContainEqual({ tick: 51_999, code: 51.999 });
+    expect(r.plan.samples).toContainEqual({ tick: 52_000, code: 52 });
     const q = readbackQuery(r.plan), rb = await readBackUsdz(r.usdz, q, { assetsTrusted: true, blenderPath });
     if (!rb.ok) throw new Error(rb.message);
     const fig = rb.readback.members[r.plan.keys.fig!]!;
@@ -47,9 +48,10 @@ describe.skipIf(!tools.blender)("export proof: one instant for every jump", () =
     const scene = { ...s.scene, beats: { ...s.scene.beats, "shot-sway": { ...sway, tracks: { ...sway.tracks, cup: { visibility: [{ at: 0, shown: false }, { at: 0.666667, shown: true }, { at: 1, shown: false }] } } } } };
     const input = build({ scene, shots: s.shots.map((x) => (x.id === "shot-sway" ? { ...x, durationS: 1 } : x)), assets: s.assets, motion: s.motion });
     const r = ok(await run(input, { [s.fig.profile.digest]: s.fig.bytes, [s.cup.profile.digest]: s.cup.bytes }));
-    const last = r.plan.baked.times.length - 1;
-    expect(r.plan.held!.codes).toContainEqual([64 - 1e-3, 64]);
-    expect(r.plan.held!.codes).toContainEqual([last - 1e-3, last]);
+    const end = r.plan.samples.at(-1)!;
+    expect(r.plan.samples).toContainEqual({ tick: 63_999, code: 63.999 });
+    expect(r.plan.samples).toContainEqual({ tick: 64_000, code: 64 });
+    expect(r.plan.samples.at(-2)!.tick).toBe(end.tick - 1);
   }, 300_000);
 
   it("refuses, in plain words, a part hanging from a joint of a skeleton mirrored along all three axes", async () => {
