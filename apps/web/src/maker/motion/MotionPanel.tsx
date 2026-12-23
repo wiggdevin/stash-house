@@ -1,16 +1,16 @@
 "use client";
 import { frameChildren, getFrame, LOCAL, setFrameMake } from "@stash/doc";
 import { isRenderActive, MOTION_DEFAULTS, type FrameNode, type MotionPreset, type NativeNode } from "@stash/schema";
-import { Image as ImageIcon, Pause, Play, Repeat, Square } from "lucide-react";
+import { CircleCheck, CircleDashed, Image as ImageIcon, Pause, Play, Repeat, Square, TriangleAlert } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type * as Y from "yjs";
 import type { MotionIntentName } from "@/genui/intents";
 import { MotionContext, type MotionHost } from "@/genui/lib/motion/host";
 import { MotionAudition, StepList, TimingControls } from "@/genui/lib/motion/parts";
-import { ScopedAnchor } from "@/lib/auth/scoped-tags";
 import { cn } from "@/lib/cn";
 import { FootBar } from "@/maker-canvas/panel-slot";
-import { focusRing, IconButton, isTypingTarget, OutputMedia, RenderProgress, Section, useDocTick } from "../clip/ui";
+import { Button, IconButton } from "@/ui";
+import { isTypingTarget, OutputMedia, RenderProgress, Section, useDocTick } from "../clip/ui";
 import { motionApi, MotionHttpError, type MotionApi, type MotionRenderState } from "./api";
 import { MotionFullscreen } from "./Fullscreen";
 import { motionFingerprintMatches } from "./fingerprint";
@@ -20,7 +20,7 @@ import { FRESHNESS_LABEL, onMotionRenderRequest, onMotionRenderResult, setMotion
 
 const fmt = (t: number) => t.toFixed(2);
 const errMsg = (e: unknown, fallback: string) => (e instanceof MotionHttpError ? e.message : fallback);
-const FRESH_STYLE: Record<MotionFreshness, readonly [string, string]> = { current: ["text-emerald-300", "bg-emerald-400"], stale: ["text-amber-200", "bg-amber-300"], none: ["text-gray-300", "bg-gray-400"] };
+const FRESH_ICON = { current: CircleCheck, stale: TriangleAlert, none: CircleDashed } as const;
 
 function useMotionRender(api: MotionApi, canvasId: string, doc: Y.Doc, frame: FrameNode) {
   const [status, setStatus] = useState<{ makeId: string; state: MotionRenderState } | null>(null), [error, setError] = useState<string | null>(null);
@@ -76,25 +76,27 @@ function Transport({ doc, canvasId, frame, kids, player }: { doc: Y.Doc; canvasI
     return player.onTime((t) => open && paint(t));
   }, [player, open]);
   const ensureOpen = (at = 0) => { if (!open) player.open(canvasId, frame.id, durationS, at); };
-  const pill = "flex h-7 items-center gap-1.5 rounded-full px-2.5 text-xs text-gray-300 hover:bg-white/10 max-sm:h-11";
   return (
-    <div className="flex flex-col gap-2 px-4 pb-3" data-testid="motion-transport">
-      <div className="flex items-center gap-1.5">
-        <button type="button" data-testid="motion-play" aria-label={view?.playing && open ? "Pause" : "Play"} aria-describedby={reduced ? `motion-reduced-${frame.id}` : undefined} disabled={reduced} onClick={() => { ensureOpen(player.time); player.toggle(); }} className={cn("grid size-9 shrink-0 place-items-center rounded-full bg-white text-black transition-opacity duration-150 hover:bg-white disabled:opacity-40 max-sm:size-11", focusRing)}>
-          {view?.playing && open ? <Pause className="size-4" aria-hidden /> : <Play className="size-4 translate-x-px" aria-hidden />}
-        </button>
+    <div className="flex flex-col gap-2 px-4 py-3" data-testid="motion-transport">
+      <div className="flex items-center gap-stack">
         <label className="flex min-w-0 flex-1 items-center"><span className="sr-only">Time</span>
-          <input ref={scrub} type="range" min={0} max={durationS} step={0.001} defaultValue={0} data-testid="motion-scrub" onPointerDown={() => (dragging.current = true)} onPointerUp={() => (dragging.current = false)} onBlur={() => (dragging.current = false)} onInput={(e) => { const v = Number(e.currentTarget.value); ensureOpen(v); player.seek(v); if (readout.current) readout.current.textContent = fmt(v); }} className="motion-scrub h-9 w-full min-w-0 cursor-pointer accent-white max-sm:h-11" />
+          <input ref={scrub} type="range" min={0} max={durationS} step={0.001} defaultValue={0} data-testid="motion-scrub" onPointerDown={() => (dragging.current = true)} onPointerUp={() => (dragging.current = false)} onBlur={() => (dragging.current = false)} onInput={(e) => { const v = Number(e.currentTarget.value); ensureOpen(v); player.seek(v); if (readout.current) readout.current.textContent = fmt(v); }} className="motion-scrub h-control-sm w-full min-w-0 cursor-pointer accent-white max-sm:h-11 pointer-coarse:h-11" />
         </label>
-        <span className="shrink-0 text-right text-xs whitespace-nowrap text-gray-400 tabular-nums" data-testid="motion-time"><span ref={readout}>0.00</span> / {fmt(durationS)} s</span>
+        <span className="shrink-0 text-right text-xs whitespace-nowrap text-muted-foreground tabular-nums" data-testid="motion-time"><span ref={readout}>0.00</span> / {fmt(durationS)} s</span>
+      </div>
+      <div className="flex items-center gap-1">
+        <IconButton
+          label={view?.playing && open ? "Pause" : "Play"} icon={view?.playing && open ? Pause : Play} variant="secondary" size="md"
+          data-testid="motion-play" aria-describedby={reduced ? `motion-reduced-${frame.id}` : undefined} disabled={reduced}
+          onClick={() => { ensureOpen(player.time); player.toggle(); }}
+        />
+        <IconButton label="Loop" icon={Repeat} pressed={!!view?.loop && open} data-testid="motion-loop" onClick={() => { ensureOpen(player.time); player.setLoop(!(view?.loop ?? false)); }} />
+        <IconButton label="Stop" icon={Square} disabled={!open} data-testid="motion-stop" onClick={() => player.close()} />
+        <span className="flex-1" />
         <MotionFullscreen source={{ doc, canvasId, frame, kids }} />
       </div>
-      {reduced && <p id={`motion-reduced-${frame.id}`} data-testid="motion-reduced-note" className="text-xs text-gray-300">Reduced motion is on. Drag the timeline to preview.</p>}
-      <div className="flex items-center gap-1">
-        <button type="button" data-testid="motion-loop" aria-pressed={!!view?.loop && open} onClick={() => { ensureOpen(player.time); player.setLoop(!(view?.loop ?? false)); }} className={cn(pill, view?.loop && open && "bg-white/85 text-black hover:bg-white/85", focusRing)}><Repeat className="size-3.5" aria-hidden /> Loop</button>
-        <button type="button" data-testid="motion-stop" disabled={!open} onClick={() => player.close()} className={cn(pill, "disabled:opacity-35", focusRing)}><Square className="size-3" aria-hidden /> Stop</button>
-        <span className="ml-auto text-[11px] text-gray-500" aria-live="polite">{open ? "Previewing on the canvas" : "Edit on the canvas"}</span>
-      </div>
+      {reduced && <p id={`motion-reduced-${frame.id}`} data-testid="motion-reduced-note" className="text-xs text-muted-foreground">Reduced motion is on. Drag the timeline to preview.</p>}
+      <span className="sr-only" aria-live="polite">{open ? "Previewing on the canvas" : "Edit on the canvas"}</span>
     </div>
   );
 }
@@ -106,9 +108,10 @@ export function MotionPanel({ canvasId, doc, frame, selectedNodeIds, api = motio
   const kids = useMemo<NativeNode[]>(() => frameChildren(doc, frame.id), [doc, frame.id, tick]);
   const targets = useMemo(() => presetTargets(frame, kids, selectedNodeIds), [frame, kids, selectedNodeIds]);
   const [chosen, setChosen] = useState<MotionPreset | null>(null), [status, setStatus] = useState<{ text: string; tone: "ok" | "error" } | null>(null);
-  const r = useMotionRender(api, canvasId, doc, frame), durationS = frame.durationS ?? MOTION_DEFAULTS.durationS, fps = frame.fps ?? MOTION_DEFAULTS.fps;
+  const r = useMotionRender(api, canvasId, doc, frame), durationS = frame.durationS ?? MOTION_DEFAULTS.durationS;
   const stored = r.state?.fingerprint, matches = useMemo(() => !!stored && motionFingerprintMatches(stored, frame, kids), [stored, frame, kids]);
   const freshness: MotionFreshness | null = !r.loaded ? null : !r.state?.output ? "none" : matches ? "current" : "stale";
+  const FreshIcon = freshness && FRESH_ICON[freshness];
   const stale = freshness === "stale", job = r.state?.job, failed = job?.status === "failed" ? job.error : null, stopped = failed === "render cancelled", out = r.state?.output;
   useEffect(() => setMotionFreshness(frame.id, freshness), [frame.id, freshness]);
   useEffect(() => () => setMotionFreshness(frame.id, null), [frame.id]);
@@ -133,34 +136,42 @@ export function MotionPanel({ canvasId, doc, frame, selectedNodeIds, api = motio
       e.preventDefault(); e.stopPropagation();
       if (player.state?.frameId !== frame.id) player.open(canvasId, frame.id, durationS, 0);
       player.toggle();
-    }} className="mx-2 my-2 flex flex-col overflow-clip rounded-2xl bg-raised text-white ring-1 ring-white/[0.06]">
-      <div className="flex items-center justify-between px-3 py-2 text-xs"><h3 className="font-medium">Playback</h3><span className="text-muted-foreground tabular-nums">{fmt(durationS)} s · {fps} fps</span></div>
+    }} className="mx-2 my-2 flex flex-col overflow-clip rounded-card bg-raised text-white ring-1 ring-white/10">
       <MotionContext.Provider value={{ frame, kids, targets, chosen, act } satisfies MotionHost}>
         <Transport doc={doc} canvasId={canvasId} frame={frame} kids={kids} player={player} />
-        {status && <p role={status.tone === "error" ? "alert" : "status"} data-testid="motion-status" className={cn("px-4 pb-2 text-xs", status.tone === "error" ? "text-destructive" : "text-gray-400")}>{status.text}</p>}
+        {status && <p role={status.tone === "error" ? "alert" : "status"} data-testid="motion-status" className={cn("px-4 pb-2 text-xs", status.tone === "error" ? "text-destructive" : "text-muted-foreground")}>{status.text}</p>}
         <Section title="Presets"><MotionAudition /></Section>
         <Section title="Timing"><TimingControls /></Section>
         <Section title="Steps"><StepList /></Section>
         {(out || r.posterUrl) && (
           <Section title={stale ? "Previous render" : "Latest render"}>
-            {out && <OutputMedia prefix="motion" out={out} label="Rendered motion" loop staleText={stale ? "· before your edits" : undefined} staleClass="text-amber-200" downloadLabel={stale ? "Download previous MP4" : "Download"} extra={<MotionFullscreen source={out} />} />}
-            {r.posterUrl && <ScopedAnchor href={r.posterUrl} target="_blank" rel="noreferrer" className={cn("w-fit text-xs text-gray-300 underline-offset-2 hover:underline", focusRing)} data-testid="motion-poster-link">Open the poster PNG</ScopedAnchor>}
+            {out && (
+              <OutputMedia
+                prefix="motion" out={out} label="Rendered motion" loop staleText={stale ? "before your edits" : undefined}
+                downloadLabel={stale ? "Download previous MP4" : "Download"} extra={<MotionFullscreen source={out} />}
+              />
+            )}
+            {r.posterUrl && (
+              <Button href={r.posterUrl} target="_blank" rel="noreferrer" variant="quiet" size="sm" className="-ml-3 w-fit" data-testid="motion-poster-link">Open the poster PNG</Button>
+            )}
           </Section>
         )}
-        <FootBar doc={doc} inPlace="sticky bottom-0 z-10" className="flex flex-col gap-2 border-t border-white/[0.06] bg-raised px-4 py-3" data-testid="motion-render">
+        <FootBar doc={doc} inPlace="sticky bottom-0 z-10" className="flex flex-col gap-2 border-t border-white/10 bg-raised px-4 py-3" data-testid="motion-render">
           <div className="flex items-center gap-2">
             {r.active ? <RenderProgress status={job?.status} pct={Math.round((job?.progress ?? 0) * 100)} progressId="motion-render-progress" cancelId="motion-render-cancel" onCancel={() => void r.cancel()} /> : (
               <>
-                <button type="button" data-testid="motion-render-start" onClick={() => act("motion.render", {})} className={cn("h-8 flex-1 rounded-full bg-white px-3.5 text-sm font-medium text-black transition-opacity duration-150 hover:bg-white max-sm:h-11", focusRing)}>
-                  {out && stale ? "Render again" : "Render MP4"} <span className="text-black/55 tabular-nums">· {fmt(durationS)} s · {fps} fps</span>
-                </button>
-                <IconButton label="Export a poster PNG at the scrub time" data-testid="motion-poster" onClick={() => act("motion.poster", { t: Math.min(player.time, durationS) })}><ImageIcon className="size-4" aria-hidden /></IconButton>
+                <Button data-testid="motion-render-start" className="flex-1" onClick={() => act("motion.render", {})}>{out && stale ? "Render again" : "Render MP4"}</Button>
+                <IconButton label="Export a poster PNG at the scrub time" icon={ImageIcon} size="md" data-testid="motion-poster" onClick={() => act("motion.poster", { t: Math.min(player.time, durationS) })} />
               </>
             )}
           </div>
-          {freshness && !r.active && <p data-testid="motion-render-freshness" data-freshness={freshness} className={cn("flex items-center gap-1.5 text-xs", FRESH_STYLE[freshness][0])}><span aria-hidden className={cn("size-1.5 rounded-full", FRESH_STYLE[freshness][1])} />{FRESHNESS_LABEL[freshness]}</p>}
+          {freshness && FreshIcon && !r.active && (
+            <p data-testid="motion-render-freshness" data-freshness={freshness} className={cn("flex items-center gap-1.5 text-xs", stale ? "text-white" : "text-muted-foreground")}>
+              <FreshIcon className="size-3.5 shrink-0" aria-hidden />{FRESHNESS_LABEL[freshness]}
+            </p>
+          )}
           {r.error || (failed && !stopped) ? <p role="alert" className="text-xs text-destructive" data-testid="motion-render-error">{r.error ?? `Render failed: ${failed}`}</p>
-            : stopped && !r.active ? <p role="status" className="text-xs text-gray-400" data-testid="motion-render-stopped">Render stopped.</p> : null}
+            : stopped && !r.active ? <p role="status" className="text-xs text-muted-foreground" data-testid="motion-render-stopped">Render stopped.</p> : null}
         </FootBar>
       </MotionContext.Provider>
     </aside>

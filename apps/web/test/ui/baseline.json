@@ -445,35 +445,15 @@
     "title": 1,
     "color": 1
   },
-  "maker/clip/ClipPanel.tsx": {
-    "radius": 23,
-    "text": 3,
-    "button": 12,
-    "color": 4
-  },
   "maker/clip/Preview.tsx": {
-    "radius": 2,
     "color": 3,
     "text": 1
   },
-  "maker/clip/ui.tsx": {
-    "button": 2,
-    "title": 1,
-    "radius": 6
-  },
   "maker/motion/Fullscreen.tsx": {
-    "radius": 7,
-    "button": 4,
     "color": 1
   },
-  "maker/motion/MotionPanel.tsx": {
-    "color": 4,
-    "radius": 5,
-    "button": 4,
-    "text": 1
-  },
   "maker/motion/overlay.tsx": {
-    "color": 2
+    "color": 1
   },
   "maker/panels/ad-sheet.tsx": {
     "button": 2,
@@ -563,30 +543,12 @@
     "title": 3,
     "color": 10
   },
-  "maker/storyboard/Player.tsx": {
-    "radius": 4,
-    "button": 1,
-    "color": 3,
-    "text": 2
-  },
   "maker/storyboard/ShotFace.tsx": {
     "color": 1,
     "text": 2
   },
   "maker/storyboard/ShotPicture.tsx": {
     "color": 1
-  },
-  "maker/storyboard/Strip.tsx": {
-    "button": 1,
-    "title": 1,
-    "radius": 2,
-    "text": 1,
-    "color": 8
-  },
-  "maker/storyboard/overlay.tsx": {
-    "radius": 1,
-    "text": 2,
-    "color": 6
   },
   "maker/web-refs/WebRefGrid.tsx": {
     "radius": 4,

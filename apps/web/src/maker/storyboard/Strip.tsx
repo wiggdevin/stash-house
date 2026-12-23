@@ -1,15 +1,20 @@
 "use client";
 import type { NativeNode } from "@stash/schema";
+import { Play } from "lucide-react";
 import { animate, motion, useMotionValue, useReducedMotion, type MotionValue } from "motion/react";
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ComponentPropsWithRef, type FC, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { REDUCED, RISE } from "@/agent-ui/dock/motion";
+import { fadeMask } from "@/canvas/useEdgeFade";
 import { cn } from "@/lib/cn";
-import { focusRing } from "../clip/ui";
+import { Row, Tooltip } from "@/ui";
 import { shotTypeLabel } from "./labels";
 import { formatS, type Shot } from "./model";
 import { ShotPicture } from "./ShotPicture";
 
 const THUMB_H = 48, THUMB_GAP = 8, DRAG_SLOP = 4, HOLD_MS = 260, EDGE = 28;
+// Room at each end of the scroller for the outline of the first and last thumbnail (left-1 on the thumbnail).
+const RIM = 4;
+const MotionRow = motion.create(Row as FC<Omit<ComponentPropsWithRef<"button">, "title">>);
 const moveId = (ids: readonly string[], id: string, to: number) => { const rest = ids.filter((x) => x !== id), at = Math.max(0, Math.min(rest.length, to)); return [...rest.slice(0, at), id, ...rest.slice(at)]; };
 interface Drag { id: string; pointerId: number; touch: boolean; startX: number; startScroll: number; grab: number; mode: "press" | "drag" | "pan"; hold: ReturnType<typeof setTimeout> | null; clientX: number }
 
@@ -27,13 +32,25 @@ function Thumb({ shot, index, kids, width, slotX, dragX, dragging, current, play
     return () => c.stop();
   }, [slotX, dragX, reduced, x]);
   return (
-    <motion.button type="button" role="option" aria-selected={current} aria-label={`Shot ${index + 1} of ${count}: ${shotTypeLabel(shot.shotType)}, ${formatS(shot.durationS)}${shot.caption ? `, ${shot.caption}` : ""}`} title={shot.caption || `Shot ${index + 1}`} data-testid={`sb-thumb-${index + 1}`} data-shot-id={shot.id} data-dragging={dragging || undefined} onPointerDown={(e) => onPointerDown(e, shot.id)} onKeyDown={(e) => onKeyDown(e, shot.id)} className={cn("absolute top-0 left-0 rounded-[10px] text-left select-none", focusRing, dragging ? "z-10 cursor-grabbing" : "cursor-grab")} style={{ x: dragX ?? x, width, touchAction: "none" }} animate={{ scale: dragging ? 1.06 : 1, boxShadow: dragging ? "0 10px 24px rgba(0,0,0,0.55)" : "0 0 0 rgba(0,0,0,0)" }} transition={reduced ? REDUCED : RISE}>
-      <ShotPicture frame={shot.frame} kids={kids} width={width} height={THUMB_H} className="rounded-[10px]" style={{ outline: current ? "1.5px solid #fdfdfd" : "1px solid rgb(255 255 255 / 0.08)", outlineOffset: current ? 1 : -1 }} />
-      <span className="mt-1 flex items-baseline justify-between gap-1 px-0.5 text-[11px] leading-4 tabular-nums">
-        <span className={current ? "font-medium text-[#fdfdfd]" : "text-gray-300"}>{index + 1}</span>
-        {playing ? <span data-testid="sb-thumb-playing" className="font-medium text-amber-300">Playing</span> : <span className="text-gray-500">{formatS(shot.durationS)}</span>}
-      </span>
-    </motion.button>
+    <Tooltip label={shot.caption || `Shot ${index + 1}`} muted={dragging}>
+      <MotionRow
+        role="option" aria-selected={current} data-testid={`sb-thumb-${index + 1}`} data-shot-id={shot.id} data-dragging={dragging || undefined}
+        aria-label={`Shot ${index + 1} of ${count}: ${shotTypeLabel(shot.shotType)}, ${formatS(shot.durationS)}${shot.caption ? `, ${shot.caption}` : ""}`}
+        onPointerDown={(e) => onPointerDown(e, shot.id)} onKeyDown={(e) => onKeyDown(e, shot.id)}
+        className={cn("absolute top-0 left-1 block min-h-0 p-0 select-none actionable:hover:bg-transparent", dragging ? "z-10 cursor-grabbing" : "cursor-grab")}
+        style={{ x: dragX ?? x, width, touchAction: "none" }}
+        animate={{ scale: dragging ? 1.06 : 1, boxShadow: dragging ? "0 10px 24px rgba(0,0,0,0.55)" : "0 0 0 rgba(0,0,0,0)" }}
+        transition={reduced ? REDUCED : RISE}
+      >
+        <ShotPicture frame={shot.frame} kids={kids} width={width} height={THUMB_H} className={cn("rounded-row", current ? "outline-2 outline-offset-1 outline-white" : "outline -outline-offset-1 outline-white/10")} />
+        <span className="mt-1 flex items-center justify-between gap-1 px-0.5 text-xs leading-4 whitespace-nowrap tabular-nums">
+          <span className={current ? "font-medium text-white" : "text-gray-300"}>{index + 1}</span>
+          {playing
+            ? <span data-testid="sb-thumb-playing" className="text-white"><Play aria-hidden className="size-3 fill-current" /><span className="sr-only">Playing</span></span>
+            : <span className="text-muted-foreground">{formatS(shot.durationS)}</span>}
+        </span>
+      </MotionRow>
+    </Tooltip>
   );
 }
 
@@ -41,16 +58,16 @@ export function Strip({ shots, kids, current, playingId = null, onSelect, onReor
   shots: readonly Shot[]; kids: ReadonlyMap<string, NativeNode[]>; current: string | null; playingId?: string | null; onSelect: (id: string) => void; onReorder: (ids: string[]) => void;
 }) {
   const scroller = useRef<HTMLDivElement>(null), drag = useRef<Drag | null>(null), raf = useRef(0), dragX = useMotionValue(0);
-  const [dragId, setDragId] = useState<string | null>(null), [preview, setPreview] = useState<string[] | null>(null), [edges, setEdges] = useState({ left: false, right: false });
-  const first = shots[0]?.frame, w = Math.max(28, Math.min(86, Math.round(THUMB_H * (first ? first.width / first.height : 16 / 9)))), pitch = w + THUMB_GAP;
-  const ids = shots.map((s) => s.id), order = preview ?? ids, byId = new Map(shots.map((s) => [s.id, s])), innerW = shots.length * pitch - THUMB_GAP;
+  const [dragId, setDragId] = useState<string | null>(null), [preview, setPreview] = useState<string[] | null>(null), [edges, setEdges] = useState({ start: false, end: false });
+  const first = shots[0]?.frame, w = Math.max(56, Math.min(86, Math.round(THUMB_H * (first ? first.width / first.height : 16 / 9)))), pitch = w + THUMB_GAP;
+  const ids = shots.map((s) => s.id), order = preview ?? ids, innerW = shots.length * pitch - THUMB_GAP;
 
-  const readEdges = () => { const el = scroller.current; if (el) setEdges({ left: el.scrollLeft > 1, right: el.scrollLeft + el.clientWidth < el.scrollWidth - 1 }); };
+  const readEdges = () => { const el = scroller.current; if (el) setEdges({ start: el.scrollLeft > 1, end: el.scrollLeft + el.clientWidth < el.scrollWidth - 1 }); };
   useLayoutEffect(readEdges, [shots.length, w]);
   useEffect(() => {
     const el = scroller.current, i = current ? ids.indexOf(current) : -1;
     if (!el || i < 0 || drag.current) return;
-    const left = i * pitch, right = left + w;
+    const left = i * pitch, right = left + w + 2 * RIM;
     if (left < el.scrollLeft) el.scrollTo({ left: left - 8 }); else if (right > el.scrollLeft + el.clientWidth) el.scrollTo({ left: right - el.clientWidth + 8 });
   }, [current, ids.join(), pitch, w]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -102,10 +119,18 @@ export function Strip({ shots, kids, current, playingId = null, onSelect, onReor
   };
 
   return (
-    <div className="relative" data-testid="sb-strip">
-      <div ref={scroller} role="listbox" aria-label="Shots" aria-orientation="horizontal" onScroll={readEdges} onPointerMove={onPointerMove} onPointerUp={() => end(true)} onPointerCancel={() => end(false)} onLostPointerCapture={() => drag.current && end(true)} className="overflow-x-auto overflow-y-hidden pt-1.5 pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" style={{ maskImage: `linear-gradient(to right, ${edges.left ? "transparent 0, #000 24px" : "#000 0"}, ${edges.right ? "#000 calc(100% - 24px), transparent 100%" : "#000 100%"})` }}>
-        <div className="relative" style={{ width: innerW, height: THUMB_H + 22 }}>
-          {order.map((id, i) => { const shot = byId.get(id); return shot ? <Thumb key={id} shot={shot} index={i} kids={kids.get(id) ?? []} width={w} slotX={i * pitch} dragX={dragId === id ? dragX : null} dragging={dragId === id} current={current === id} playing={playingId === id} count={shots.length} onPointerDown={onPointerDown} onKeyDown={onKeyDown} /> : null; })}
+    <div className="relative min-w-0" data-testid="sb-strip">
+      <div
+        ref={scroller} role="listbox" aria-label="Shots" aria-orientation="horizontal"
+        onScroll={readEdges} onPointerMove={onPointerMove} onPointerUp={() => end(true)} onPointerCancel={() => end(false)} onLostPointerCapture={() => drag.current && end(true)}
+        className="-mx-1 overflow-x-auto overflow-y-hidden pt-1.5 pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" style={fadeMask(edges)}
+      >
+        <div className="relative" style={{ width: innerW + 2 * RIM, height: THUMB_H + 22 }}>
+          {/* Keep the DOM in saved order while dragging. Moving the held node makes the browser drop pointer capture. */}
+          {shots.map((shot) => {
+            const { id } = shot, at = Math.max(0, order.indexOf(id));
+            return <Thumb key={id} shot={shot} index={at} kids={kids.get(id) ?? []} width={w} slotX={at * pitch} dragX={dragId === id ? dragX : null} dragging={dragId === id} current={current === id} playing={playingId === id} count={shots.length} onPointerDown={onPointerDown} onKeyDown={onKeyDown} />;
+          })}
         </div>
       </div>
     </div>

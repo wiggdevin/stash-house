@@ -20,7 +20,7 @@ export const Overlay: MakerOverlay | null = function StoryboardOverlay({ frames,
   if (!boards.size) return null;
 
   const ring = (key: string, testId: string, f: FrameNode, color: string) => (
-    <motion.div key={key} data-testid={testId} className="absolute rounded-[2px]" style={{ left: f.left - f.width / 2 - 2 * px, top: f.top - f.height / 2 - 2 * px, width: f.width + 4 * px, height: f.height + 4 * px, boxShadow: `0 0 0 ${2 * px}px ${color}` }} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={reduced ? REDUCED : RISE} />
+    <motion.div key={key} data-testid={testId} className="absolute" style={{ left: f.left - f.width / 2 - 2 * px, top: f.top - f.height / 2 - 2 * px, width: f.width + 4 * px, height: f.height + 4 * px, boxShadow: `0 0 0 ${2 * px}px ${color}` }} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={reduced ? REDUCED : RISE} />
   );
   return (
     <div data-testid="sb-overlay" className="pointer-events-none absolute top-0 left-0" style={{ width: 0, height: 0 }} aria-hidden>
@@ -32,13 +32,13 @@ export const Overlay: MakerOverlay | null = function StoryboardOverlay({ frames,
             <div key={f.id}>
               <AnimatePresence>
                 {current === f.id && ring("ring", "sb-ring", f, "rgb(var(--brand))")}
-                {playingId === f.id && playingId !== current && ring("play-ring", "sb-play-ring", f, "rgb(252 211 77)")}
+                {playingId === f.id && playingId !== current && ring("play-ring", "sb-play-ring", f, "rgb(var(--white))")}
               </AnimatePresence>
               {card && screenW >= 96 && (
-                <div data-testid={`sb-card-${i + 1}`} className="absolute top-0 left-0 origin-top-left text-[12px] leading-4 text-[#d4d4d4]" style={{ transform: `translate(${l}px, ${t + f.height + 10 * px}px) scale(${px})`, width: screenW }}>
-                  <div className="flex items-baseline justify-between gap-2"><span className={current === f.id ? "font-semibold text-[#fdfdfd]" : "font-semibold text-[#a3a3a3]"}>Shot {i + 1}</span><span className="tabular-nums text-[#a3a3a3]">{formatS(shot.durationS)}</span></div>
-                  {card === "full" && shot.caption && <div className="mt-0.5 line-clamp-2 text-[#d4d4d4]">{shot.caption}</div>}
-                  {card === "full" && <div className="mt-0.5 truncate text-[11px] text-[#737373]">{shotTypeLabel(shot.shotType)} · {cameraLabel(shot.shotCamera)}{i > 0 && shot.transition === "fade" ? " · Fade in" : ""}</div>}
+                <div data-testid={`sb-card-${i + 1}`} className="absolute top-0 left-0 origin-top-left text-xs leading-4 text-gray-300" style={{ transform: `translate(${l}px, ${t + f.height + 10 * px}px) scale(${px})`, width: screenW }}>
+                  <div className="flex items-baseline justify-between gap-2"><span className={current === f.id ? "font-semibold text-white" : "font-semibold text-gray-300"}>Shot {i + 1}</span><span className="tabular-nums text-muted-foreground">{formatS(shot.durationS)}</span></div>
+                  {card === "full" && shot.caption && <div className="mt-0.5 line-clamp-2">{shot.caption}</div>}
+                  {card === "full" && <div className="mt-0.5 truncate text-muted-foreground">{shotTypeLabel(shot.shotType)} · {cameraLabel(shot.shotCamera)}{i > 0 && shot.transition === "fade" ? " · Fade in" : ""}</div>}
                 </div>
               )}
             </div>
