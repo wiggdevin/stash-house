@@ -94,7 +94,7 @@ export const APP_GUIDE: Record<AppGuideTopic, { title: string; lines: GuideLine[
     lines: [
       { text: "research_web searches web sources or inspects a URL via /api/agent/research; pass query, url or both.", source: "apps/web/src/app/api/agent/research/route.ts", evidence: 'const path = "/api/agent/research";' },
       { text: "collect_inspiration reads design galleries for a brief and gathers references at /inspiration/<id>, where the person reviews them and saves the ones they want.", source: "packages/agent/src/workspace-tools.ts", evidence: "async collect_inspiration(ctx, input)" },
-      { text: "On the collection page, turn on Closest to your saves beside the source filters to see similar pictures first. Find numbers stay the same. Turn it off to restore collected order.", source: "apps/web/src/inspiration/Collection.tsx", evidence: "Closest to your saves" },
+      { text: "On the collection page, turn on Closest to your saves beside the source filters to see similar pictures first. Turn it off to restore collected order.", source: "apps/web/src/inspiration/Collection.tsx", evidence: "Closest to your saves" },
       { text: "Outbound fetches block localhost, link-local, metadata and private IPv4/IPv6 addresses and follow at most 3 redirects.", source: "apps/web/src/agent-server/research.ts", evidence: "const MAX_REDIRECTS = 3;" },
       { text: "save_web_asset downloads or saves a URL into the user library (optionally onto a board and placed on a canvas).", source: "packages/agent/src/workspace-tools.ts", evidence: "async save_web_asset(ctx, input)" },
     ],

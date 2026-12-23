@@ -1,7 +1,7 @@
 import { appPath, type InspirationResult } from "@stash/schema";
 import { ArrowUpRight, Check, Loader2 } from "lucide-react";
 import { motion, useReducedMotion } from "motion/react";
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { SHELL } from "@/agent-ui/dock/motion";
 import Link from "@/lib/auth/scoped-link";
 import { ScopedAnchor, ScopedImg } from "@/lib/auth/scoped-tags";
@@ -13,7 +13,10 @@ type Controls = {
   collectionId: string; busy: boolean; selecting: boolean;
   toggle: (row: InspirationResult, range: boolean) => void; save: (row: InspirationResult) => void;
 };
-type GridProps = Controls & { rows: InspirationResult[]; near: Map<number, string>; selected: Set<number>; saving: Set<number>; failed?: InspirationResult[] };
+type GridProps = Controls & {
+  gridRef: RefObject<HTMLUListElement | null>; rows: InspirationResult[]; near: Map<number, string>;
+  selected: Set<number>; saving: Set<number>; failed?: InspirationResult[];
+};
 
 // No intrinsic dimensions come back from the galleries. Reserve a crop and a fixed caption
 // before fetching anything, including for images that never load.
@@ -30,20 +33,19 @@ function phoneTracks(container: number, row: InspirationResult) {
   return `span ${Math.ceil((cardHeight(width, row) + 16) / 4)}`;
 }
 
-export function FindGrid({ rows, near, selected, saving, failed, ...controls }: GridProps) {
-  const ref = useRef<HTMLUListElement>(null);
+export function FindGrid({ gridRef, rows, near, selected, saving, failed, ...controls }: GridProps) {
   const reduced = useReducedMotion();
   const [broken, setBroken] = useState(new Set<number>());
   const [box, setBox] = useState({ width: 0, height: 0, container: 0 });
   useLayoutEffect(() => {
-    const el = ref.current!;
+    const el = gridRef.current!;
     const measure = () => setBox({ width: window.innerWidth, height: window.innerHeight, container: el.clientWidth });
     measure();
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
     observer?.observe(el);
     window.addEventListener("resize", measure);
     return () => { observer?.disconnect(); window.removeEventListener("resize", measure); };
-  }, []);
+  }, [gridRef]);
   const layout = useMemo(() => {
     // The library's four phone columns are too narrow for a title and a touch target.
     if (!box.container || box.width < 600) return null;
@@ -51,7 +53,7 @@ export function FindGrid({ rows, near, selected, saving, failed, ...controls }: 
     return layoutMasonry(rows.map((r) => ({ id: String(r.index), aspect: width / cardHeight(width, r) })), box, undefined, box.container);
   }, [box, rows]);
   return (
-    <ul ref={ref} aria-label="Finds" className={layout ? "relative" : "grid auto-rows-[4px] grid-cols-2 gap-x-3"} style={{ height: layout?.height }}>
+    <ul ref={gridRef} aria-label="Finds" className={layout ? "relative" : "grid auto-rows-[4px] grid-cols-2 gap-x-3"} style={{ height: layout?.height }}>
       {rows.map((r) => {
         const rect = layout?.rects.get(String(r.index));
         return (
@@ -74,6 +76,7 @@ function Find({ collectionId, row, near, selected, selecting, toggle, save, busy
 }) {
   const { savedItemId, title, source } = row;
   const reason = near ? `Close to ${near}` : undefined;
+  const tooltip = [reason, row.note].filter(Boolean).join(" · ") || title;
   const credit = row.foundBy === "agent" ? "added by an agent" : "";
   const actionSlot = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -89,7 +92,7 @@ function Find({ collectionId, row, near, selected, selecting, toggle, save, busy
       <ScopedAnchor href={selecting ? undefined : row.pageUrl} target="_blank" rel="noopener noreferrer"
         aria-hidden={selecting || undefined} aria-label={selecting ? undefined : `Open ${title} on ${source}${credit ? `, ${credit}` : ""} in a new tab`}
         className={cn(focus, "group flex min-w-0 flex-1 flex-col justify-center rounded-grid text-left", !selecting && "hover:underline")}
-        style={{ height: footerHeight }} title={selecting ? undefined : reason || row.note || title} aria-description={reason}>
+        style={{ height: footerHeight }} title={selecting ? undefined : tooltip} aria-description={reason}>
         <span className="@container absolute top-0 left-0 block w-full overflow-hidden rounded-grid bg-gray-900 transition-transform duration-over motion-safe:group-active:scale-[0.97]" style={{ aspectRatio: aspect(row) }}>
           {broken ? <span className={cn("flex size-full flex-col items-center justify-center gap-1 px-2 text-center text-sm text-gray-300", credit && "pb-7", selecting && "pl-9")}>
             <span className="max-w-full truncate">Preview unavailable</span>
@@ -102,7 +105,7 @@ function Find({ collectionId, row, near, selected, selecting, toggle, save, busy
           {selecting && <span aria-hidden className={cn("absolute top-2 left-2 grid size-6 place-items-center rounded-full border text-[rgb(var(--base-white))]",
             selected ? "border-brand bg-brand" : "border-current bg-[rgb(var(--base-black)/0.65)] ring-1 ring-[rgb(var(--base-black)/0.5)]")}>{selected && <Check className="size-4" />}</span>}
         </span>
-        <span className="truncate text-sm font-medium text-gray-200" title={reason ? undefined : title}>{title}</span>
+        <span className="truncate text-sm font-medium text-gray-200" title={title}>{title}</span>
         <span className="flex items-center gap-1 overflow-hidden text-xs text-gray-400"><span className="truncate">{source}</span>{!selecting && <ArrowUpRight aria-hidden className="size-3 shrink-0" />}</span>
       </ScopedAnchor>
       {selecting ? <button type="button" className={cn(focus, press, "absolute inset-0 w-full select-none rounded-grid active:bg-brand/10", selected && "ring-2 ring-brand")}

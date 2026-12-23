@@ -22,7 +22,8 @@ const pill = cn(button, "bg-gray-900 text-white aria-pressed:bg-white aria-press
 
 export function Collection({ id }: { id: string }) {
   const valid = INSPIRATION_ID.test(id);
-  const [closest, setClosest] = useState(false);
+  const [scrollAtToggle, setScrollAtToggle] = useState<number | null>(null);
+  const closest = scrollAtToggle !== null;
   const query = useQuery<InspirationCollection>({
     queryKey: ["inspiration", id], enabled: valid, retry: false, gcTime: 0,
     refetchInterval: ({ state }) => closest && state.status === "success" && state.data && state.data.results.length < INSPIRATION_RESULTS_MAX ? 30_000 : false,
@@ -33,14 +34,18 @@ export function Collection({ id }: { id: string }) {
     <div className="inspiration pt-4 text-white">
       <Link href="/inspiration" className={cn(button, "-ml-3 text-gray-400 hover:text-white")}><ArrowLeft aria-hidden className="size-4" /> Inspiration</Link>
       {!valid || (query.error instanceof ApiError && query.error.status === 404) ? <h1 className="mt-4 text-3xl font-medium">Collection not found</h1>
-        : query.data ? <Review collection={query.data} closest={closest} setClosest={setClosest} />
+        : query.data ? <Review collection={query.data} scrollAtToggle={scrollAtToggle} setScrollAtToggle={setScrollAtToggle} />
         : query.isPending ? <p role="status" className="mt-4 text-gray-400">Loading collection…</p>
         : <p role="alert">Could not load this collection. <button type="button" className={button} onClick={() => void query.refetch()}>Try again</button></p>}
     </div>
   );
 }
 
-function Review({ collection, closest, setClosest }: { collection: InspirationCollection; closest: boolean; setClosest: (on: boolean) => void }) {
+function Review({ collection, scrollAtToggle, setScrollAtToggle }: {
+  collection: InspirationCollection; scrollAtToggle: number | null; setScrollAtToggle: (value: number | null) => void;
+}) {
+  const closest = scrollAtToggle !== null;
+  const sortButton = useRef<HTMLButtonElement>(null);
   const { results, brief, sources } = collection;
   const [source, setSource] = useState<string | null>(null);
   const counts = useMemo(() => {
@@ -54,7 +59,7 @@ function Review({ collection, closest, setClosest }: { collection: InspirationCo
   const [deleting, setDeleting] = useState(false);
   const { saving, saveOne, progress, report, run, dismiss } = useCollectionActions(collection);
   const busy = !!progress || saving.size > 0;
-  const taste = useTasteOrder(collection, closest, selecting || !!picker || deleting || busy);
+  const taste = useTasteOrder(collection, scrollAtToggle, selecting || !!picker || deleting || busy);
   const shown = useMemo(() => source === null ? taste.rows : taste.rows.filter((r) => r.source === source), [taste.rows, source]);
   const bar = useRef<HTMLFieldSetElement>(null);
   const showBar = selecting || !!progress || !!report;
@@ -100,6 +105,7 @@ function Review({ collection, closest, setClosest }: { collection: InspirationCo
   return (
     <>
       <span role="status" className="sr-only">{status && `Collection actions · ${status}`}</span>
+      <span role="status" aria-label="Find order" className="sr-only">{taste.announcement && `Find order · ${taste.announcement}`}</span>
       <header className="mt-2 flex flex-wrap items-center justify-between gap-4">
         <h1 className="min-w-0 text-3xl font-medium text-white [overflow-wrap:anywhere] sm:text-4xl">{brief}</h1>
         <div className="flex flex-wrap items-center gap-2">
@@ -123,10 +129,11 @@ function Review({ collection, closest, setClosest }: { collection: InspirationCo
         </ul>
       </details>
       {!results.length ? <p className="py-10 text-gray-400">No finds for this brief. Try another search.</p> : <>
-        <fieldset aria-label="Filter by source" className="my-4 -mx-1 flex min-w-0 items-center gap-2 overflow-x-auto overscroll-x-contain p-1 sm:my-5">
-          <button type="button" className={cn(pill, "relative shrink-0")} aria-pressed={closest} aria-busy={taste.loading} onClick={() => setClosest(!closest)}>
-            <span className={taste.loading ? "opacity-0" : undefined}>Closest to your saves</span>
-            {taste.loading && <Loader2 aria-hidden className="absolute size-4 motion-safe:animate-spin" />}
+        <fieldset aria-label="Sort finds and filter by source" className="my-4 -mx-1 flex min-w-0 items-center gap-2 p-1 max-sm:overflow-x-auto max-sm:overscroll-x-contain sm:my-5 sm:flex-wrap">
+          <button ref={sortButton} type="button" className={cn(pill, "shrink-0")} aria-pressed={closest} aria-busy={taste.loading}
+            onClick={() => setScrollAtToggle(closest ? null : Math.max(0, window.scrollY))}>
+            {taste.loading && <Loader2 aria-hidden className="size-4 motion-safe:animate-spin" />}
+            Closest to your saves
           </button>
           <span aria-hidden className="mx-1 h-5 shrink-0 border-l border-border" />
           {[[null, results.length] as const, ...counts].map(([name, count]) => (
@@ -135,11 +142,14 @@ function Review({ collection, closest, setClosest }: { collection: InspirationCo
             </button>
           ))}
         </fieldset>
-        {taste.message && <p role={taste.retry ? "alert" : "status"} className="mb-4 flex items-center gap-2 text-sm text-gray-400">
+        {taste.message && <p className="mb-4 flex items-center gap-2 text-sm text-gray-400">
           {taste.message}
-          {taste.retry && <button type="button" className={cn(button, "text-white underline")} disabled={taste.loading} onClick={() => void taste.retry?.()}>Retry</button>}
+          {taste.retry && <button type="button" className={cn(button, "text-white underline")} disabled={taste.loading} onClick={() => {
+            sortButton.current?.focus({ preventScroll: true });
+            void taste.retry?.();
+          }}>Retry</button>}
         </p>}
-        <FindGrid rows={shown} near={taste.near} collectionId={collection.id} saving={saving} failed={report?.failed} busy={running} selected={selected} selecting={selecting} toggle={toggle} save={saveOne} />
+        <FindGrid gridRef={taste.gridRef} rows={shown} near={taste.near} collectionId={collection.id} saving={saving} failed={report?.failed} busy={running} selected={selected} selecting={selecting} toggle={toggle} save={saveOne} />
       </>}
       {showBar && <div className="pb-48 sm:pb-32">
         <fieldset ref={bar} tabIndex={-1} aria-label="Collection actions" className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] left-1/2 z-40 flex w-max min-w-0 max-w-[calc(100%-1rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-1 rounded-[28px] border border-white/[.06] bg-gray-950 p-1.5 text-sm text-white shadow-2xl sm:bottom-[max(1.5rem,env(safe-area-inset-bottom))]">
