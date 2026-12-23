@@ -15,7 +15,7 @@ import {
 import { onlineManager, useQueryClient } from "@tanstack/react-query";
 import { motion, useReducedMotion } from "motion/react";
 import {
-  ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, Circle, Film, Layers, Library, ListChecks, Lock, LockOpen,
+  ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, Check, Circle, Film, Layers, Library, ListChecks, Lock, LockOpen,
   Magnet, Maximize2, Minus, PanelBottom, PanelLeft, Pipette, Plus, RotateCcw, Scissors, Slash, Sparkles, Square, StickyNote, Trash2, Type, Unlink,
 } from "lucide-react";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
@@ -58,10 +58,13 @@ import { beginItemDrop, dropOnTarget, ITEM_DROP_ATTR } from "@/maker/site/item-d
 import { frameDropTarget } from "@/maker/site/page-view";
 import { placeInGroups, resolveGroup, type AddSelection, type GroupResult } from "@/tray/placement";
 import { TRAY_DRAG_MAX } from "@/tray/selection";
+import { cn } from "@/lib/cn";
+import { Button, EmptyState, IconButton, Tooltip } from "@/ui";
 import { CanvasDots } from "./CanvasDots";
 import { CanvasNode, fetchItem, itemQueryKey } from "./CanvasNode";
 import { STASH_ITEM_MIME } from "./CanvasTray";
 import { CanvasCardNode } from "./cards/CanvasCardNode";
+import { FLOAT } from "./chrome";
 import { CLIENT_COMMAND_EVENT, matchesToolShortcut, normalizeBuiltInRef, useCanvasChrome, type ClientCommandEventDetail, type ClientCommandResponse } from "./chrome-config";
 import { interactWithPreview } from "./client-command";
 import { contentRect, cullNodes, nodeRect, revealViewport } from "./cull";
@@ -77,7 +80,7 @@ import { ReferenceEditor } from "./ReferenceEditor";
 import { dropOnGroup, groupAt, GroupOutline, SelectionTools, titleInView } from "./ReferenceGroups";
 import { boundsFromBox, boundsOf, boxOf, groupLocksRatio, isMediaNode, resizeBox, resizeGroup, type Box, type Handle } from "./resize";
 import { scriptApi } from "./script-api";
-import { CanvasRail, ChromeToolIcon, CustomRailTool, RAIL_BUTTON } from "./sidebar/CanvasRail";
+import { CanvasRail, ChromeToolIcon, CustomRailTool, RailButton } from "./sidebar/CanvasRail";
 import { CanvasSidebar } from "./sidebar/CanvasSidebar";
 import { RailMoreMenu, type MoreItem } from "./sidebar/RailMoreMenu";
 import { readRailPosition, writeRailPosition, type RailPosition } from "./sidebar/state";
@@ -113,7 +116,7 @@ const MEDIA_PREFIX = () => appPath("/media/x").slice(0, -"/media/x".length);
 const PANNABLE = '[data-testid="canvas-world"]', PANEL_SEL = '[data-testid="canvas-tray"], [data-testid="canvas-rail"], [data-hotkey-boundary]';
 const TEXT_ENTRY = "textarea, [contenteditable]:not([contenteditable=false]), input:not([type]), input[type=text], input[type=search], input[type=email], input[type=url], input[type=tel], input[type=password], input[type=number]";
 const FIELD_SEL = "input, textarea, select, [contenteditable]:not([contenteditable=false])", CONTROL_SEL = "button, a[href], [role=button], [role=menuitem], [role=option], [role=radio], [role=tab]";
-const ALERT_CLS = "max-w-80 rounded-grid bg-gray-900 px-3 py-2 text-xs text-[rgb(var(--destructive))]";
+const ALERT_CLS = cn(FLOAT, "max-w-[min(20rem,calc(100vw-1.5rem))] rounded-card px-4 py-3 text-sm [overflow-wrap:anywhere] text-destructive");
 const HELD_NOTICE = "did nothing while a drag was held. Try again.", OFFLINE_NOTICE = "you are offline. Nothing was placed.";
 const STALE_NOTICE = "Resize: someone else moved or resized this. Release and try again.";
 const BOX_KEYS = new Set(["left", "top", "width", "height", "scaleX", "scaleY", "angle", "parentId"]);
@@ -1663,7 +1666,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       case "fit":
         return { name: "fit", label: opts?.narrowFitLabel && (horizontal || sheetOpen) ? `Fit to content · ${zoomPct}%` : "Fit to content", icon: <Maximize2 className="size-4" />, onClick: fit };
       case "snap":
-        return { name: "snap", label: snapLabel, keys: KEYS.snap, checked: snapOn, icon: snapIcon, onClick: toggleSnap };
+        return { name: "snap", label: snapLabel, text: "Snap", keys: KEYS.snap, checked: snapOn, icon: snapIcon, onClick: toggleSnap };
       case "new-frame":
         return { name: "new-frame", label: "New frame", disabled: !doc, icon: <Plus className="size-4" />, onClick: () => createFrame("board", "board-free") };
       case "recipe":
@@ -1694,13 +1697,15 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     }
   };
 
+  const moreItem = (ref: string): MoreItem | null => (!sel.length && NEEDS_SELECTION.has(ref) ? null : renderBuiltInMoreItem(ref, { narrowFitLabel: narrow }));
+
   const renderBuiltInRailTool = (ref: string, key: string, showSepAfter: boolean): ReactNode => {
     switch (ref) {
       case "zoom-out":
         return !narrow ? <Tool key={key} name="zoom-out" label="Zoom out" onClick={() => zoomBy(1 / 1.25)}><Minus className="size-4" aria-hidden /></Tool> : null;
       case "zoom":
         return !(narrow && (sheetOpen || horizontal)) ? (
-          <button key={key} type="button" data-testid="canvas-tool-zoom" aria-label={`Zoom ${zoomPct}%, fit to content`} onClick={fit} className={`${RAIL_BUTTON} text-xs tabular-nums sm:min-w-12`}>{zoomPct}%</button>
+          <RailButton key={key} data-testid="canvas-tool-zoom" label={`Zoom ${zoomPct}%, fit to content`} onClick={fit} className="text-xs tabular-nums">{zoomPct}%</RailButton>
         ) : null;
       case "zoom-in":
         return !narrow ? <Tool key={key} name="zoom-in" label="Zoom in" onClick={() => zoomBy(1.25)}><Plus className="size-4" aria-hidden /></Tool> : null;
@@ -1710,15 +1715,15 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         return !narrow ? (
           <Fragment key={key}>
             <Tool name="snap" label={snapLabel} pressed={snapOn} onClick={toggleSnap}>{snapIcon}</Tool>
-            {showSepAfter && <span aria-hidden className={horizontal ? "mx-1 h-5 w-px shrink-0 bg-gray-800" : "my-1 h-px w-5 shrink-0 bg-gray-800"} />}
+            {showSepAfter && <span aria-hidden className={horizontal ? "mx-1 h-5 w-px shrink-0 bg-gray-700" : "my-1 h-px w-5 shrink-0 bg-gray-700"} />}
           </Fragment>
         ) : null;
       case "new-frame":
         return (
           <NewFrameMenu key={key} onCreate={createFrame} side={railW} choices={[
-            { name: "note", label: "Add note card", Icon: StickyNote, disabled: !doc, onClick: () => createCard("note") },
-            { name: "checklist", label: "Add checklist card", Icon: ListChecks, disabled: !doc, onClick: () => createCard("checklist") },
-            ...(narrow && !activeFrame ? [] : INSERTS).map(([name, label, Icon]) => ({ name, label: activeFrame ? `Add ${label}` : `Add ${label} (select a frame first)`, Icon, disabled: !activeFrame || activeFrame.locked, onClick: () => insert(name) })),
+            { name: "note", label: "Add note card", text: "Note", Icon: StickyNote, disabled: !doc, onClick: () => createCard("note") },
+            { name: "checklist", label: "Add checklist card", text: "Checklist", Icon: ListChecks, disabled: !doc, onClick: () => createCard("checklist") },
+            ...(activeFrame ? INSERTS : []).map(([name, label, Icon]) => ({ name, label: `Add ${label}`, text: label[0]!.toUpperCase() + label.slice(1), Icon, disabled: activeFrame?.locked ?? true, onClick: () => insert(name) })),
           ]} />
         );
       case "recipe":
@@ -1759,7 +1764,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   for (const tool of canvasChrome.moreTools) {
     if (tool.action.kind === "builtin") {
       const ref = normalizeBuiltInRef(tool.action.ref);
-      const item = renderBuiltInMoreItem(ref, { narrowFitLabel: narrow });
+      const item = moreItem(ref);
       if (item) moreItems.push(item);
       if (ref === "tray" && narrowPromotedItems.length && !insertedNarrow) {
         moreItems.push(...narrowPromotedItems);
@@ -1786,7 +1791,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   for (const tool of extraSidebarTools) {
     if (tool.action.kind === "builtin") {
       const ref = normalizeBuiltInRef(tool.action.ref);
-      const item = renderBuiltInMoreItem(ref, { narrowFitLabel: narrow });
+      const item = moreItem(ref);
       if (item) moreItems.push(item);
     } else {
       moreItems.push({
@@ -1825,7 +1830,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         settings={<RailMoreMenu settings side={railW} items={[
           { name: "rail-left", label: "Left", icon: <PanelLeft />, radio: true, checked: !horizontal, onClick: () => moveRail("left") },
           { name: "rail-bottom", label: "Bottom", icon: <PanelBottom />, radio: true, checked: horizontal, onClick: () => moveRail("bottom") },
-          { name: "settings-snap", label: snapLabel, keys: KEYS.snap, icon: snapIcon, checked: snapOn, onClick: toggleSnap },
+          { name: "settings-snap", label: snapLabel, text: "Snap", keys: KEYS.snap, icon: snapIcon, checked: snapOn, onClick: toggleSnap },
           { name: "restore-toolbar", label: "Restore default toolbar", icon: <RotateCcw className="size-4" />, onClick: () => void canvasChrome.resetChrome().catch((err) => setError(`Restore toolbar: ${errMsg(err)}`)) },
         ]} />}
       >
@@ -1879,11 +1884,11 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
           </ResultCardActionsContext.Provider>
         )}
         {guides.map((g, i) => g.from === undefined || g.to === undefined ? null : (
-          <div key={i} data-testid="canvas-guide" data-axis={g.axis} data-at={g.at} aria-hidden className="pointer-events-none absolute z-20 bg-[rgb(var(--like))]"
+          <div key={i} data-testid="canvas-guide" data-axis={g.axis} data-at={g.at} aria-hidden className="pointer-events-none absolute z-20 bg-like"
             style={g.axis === "x" ? { left: g.at - 0.5 / vp.zoom, top: g.from, width: 1 / vp.zoom, height: g.to - g.from } : { top: g.at - 0.5 / vp.zoom, left: g.from, height: 1 / vp.zoom, width: g.to - g.from }} />
         ))}
         {group && !selecting && (
-          <div data-testid="canvas-group-bounds" className="pointer-events-none absolute" style={{ left: group.bounds.x, top: group.bounds.y, width: group.bounds.w, height: group.bounds.h, boxShadow: `0 0 0 ${1 / vp.zoom}px rgb(var(--brand))` }}>
+          <div data-testid="canvas-group-bounds" className="pointer-events-none absolute text-brand" style={{ left: group.bounds.x, top: group.bounds.y, width: group.bounds.w, height: group.bounds.h, boxShadow: `0 0 0 ${1 / vp.zoom}px currentColor` }}>
             <div className="pointer-events-auto">
               <Handles zoom={vp.zoom} label={`Resize ${group.members.length} selected`} testId={(h) => (h === "se" ? "canvas-group-resize" : `canvas-group-resize-${h}`)} onDown={onGroupResizeDown} />
             </div>
@@ -1894,13 +1899,13 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
           if (!n) return null;
           const b = boxOf(n), o = 6 / vp.zoom;
           return (
-            <motion.div key={id} data-testid={`canvas-highlight-${id}`} aria-hidden className="pointer-events-none absolute z-10" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={reduceMotion ? REDUCED : { duration: 0.12, ease: EO }}
-              style={{ left: b.x - o, top: b.y - o, width: b.w + 2 * o, height: b.h + 2 * o, borderRadius: 6 / vp.zoom, boxShadow: `0 0 0 ${1.5 / vp.zoom}px rgb(var(--white)), 0 0 0 ${5 / vp.zoom}px rgb(var(--white) / .14)` }} />
+            <motion.div key={id} data-testid={`canvas-highlight-${id}`} aria-hidden className="pointer-events-none absolute z-10 text-white" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={reduceMotion ? REDUCED : { duration: 0.12, ease: EO }}
+              style={{ left: b.x - o, top: b.y - o, width: b.w + 2 * o, height: b.h + 2 * o, borderRadius: 6 / vp.zoom, boxShadow: `0 0 0 ${2 / vp.zoom}px currentColor` }} />
           );
         })}
       </div>
 
-      {marquee && <div data-testid="canvas-marquee" aria-hidden className="pointer-events-none absolute z-20 rounded-[2px] border border-brand bg-brand/10" style={{ left: marquee.left, top: marquee.top, width: marquee.right - marquee.left, height: marquee.bottom - marquee.top }} />}
+      {marquee && <div data-testid="canvas-marquee" aria-hidden className="pointer-events-none absolute z-20 border border-brand bg-brand/10" style={{ left: marquee.left, top: marquee.top, width: marquee.right - marquee.left, height: marquee.bottom - marquee.top }} />}
       {fonts.css && <style data-testid="maker-font-faces">{fonts.css}</style>}
 
       {doc && !sidebarSheet && !sheetOpen && !renaming && !editor && !marquee && (selecting || reference || sel.length > 1) && (
@@ -1923,7 +1928,9 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       )}
       {doc && canvasEmpty(nodes.length, maker.frames.length, floats.length + groups.length) && (
         <div data-testid="canvas-empty" className="pointer-events-none absolute inset-0 grid place-items-center px-4" style={{ left: sidebarSheet ? railW : leftW, right: narrow ? 0 : chatW, bottom: railH }}>
-          <p className="text-center text-sm text-muted-foreground">Drag items from the library onto the canvas, or start a frame from the toolbar.</p>
+          <EmptyState action={!sidebar.open && <Button size="sm" variant="secondary" className="pointer-events-auto" onPointerDown={(e) => e.stopPropagation()} onClick={() => sidebar.show("assets")}>Open library</Button>}>
+            <p className="text-balance">Drag references here, or start with a frame.</p>
+          </EmptyState>
         </div>
       )}
 
@@ -1932,11 +1939,9 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       {doc && panelFrame && (
         <Inspector review={review.controls} doc={doc} frame={panelFrame} kids={panelKids} node={oneMaker && oneMaker.type !== "frame" ? oneMaker : null} selectedIds={panelSel} fonts={fonts} narrow={narrow} phoneLeft={size.width - DOCK_GAP - INSPECT_CHIP_WIDTH} railHeight={railH}
           insertions={activeFrame && !activeFrame.locked && activeFrame.id === panelFrame.id ? (
-            <div role="group" aria-label="Add to frame" className="flex flex-wrap items-center justify-between border-b border-white/[.06] px-3 py-1">
+            <div role="group" aria-label="Add to frame" className="flex flex-wrap items-center justify-between border-b border-border px-3 py-1">
               {INSERTS.map(([kind, label, Icon]) => (
-                <button key={kind} type="button" aria-label={`Add ${label}`} title={`Add ${label}`} onClick={() => insert(kind)} className="grid size-11 place-items-center rounded-full text-foreground outline-none hover:bg-gray-800 focus-visible:ring-2 focus-visible:ring-gray-400 sm:size-9 pointer-coarse:min-h-11 pointer-coarse:min-w-11">
-                  <Icon className="size-4" strokeWidth={2.15} aria-hidden />
-                </button>
+                <IconButton key={kind} size="md" label={`Add ${label}`} icon={Icon} onClick={() => insert(kind)} />
               ))}
             </div>
           ) : null}
@@ -1952,12 +1957,15 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       )}
 
       <motion.div className={`pointer-events-none absolute ${stackStatus ? "top-16" : "top-3"} flex flex-col items-end gap-2 ${sidebarSheet && sidebar.open ? "z-[46]" : "z-30"}`} initial={false} animate={{ right: statusRight }} transition={slide} style={{ right: statusRight }}>
-        <span data-testid="canvas-status" role="status" aria-label={`Sync ${status}`} style={{ maxWidth: statusWidth }} title={syncLabel} className={`truncate rounded-full bg-gray-900 px-3 py-1.5 text-xs text-muted-foreground shadow-lg ring-1 ring-gray-800 max-sm:py-3 pointer-coarse:py-3 ${sidebarSheet && sidebar.open ? "hidden" : ""}`}>
-          {syncLabel}
-        </span>
+        <Tooltip label={syncLabel}>
+          <span data-testid="canvas-status" role="status" aria-label={`Sync ${status}`} style={{ maxWidth: statusWidth }}
+            className={cn(FLOAT, "rounded-control text-xs text-muted-foreground", status === "synced" ? "pointer-events-auto grid size-10 place-items-center max-sm:size-12 pointer-coarse:size-12" : "truncate px-4 py-2.5 max-sm:py-3.5 pointer-coarse:py-3.5", sidebarSheet && sidebar.open && "hidden")}>
+            {status === "synced" ? <><Check aria-hidden className="size-4" /><span className="sr-only">{syncLabel}</span></> : syncLabel}
+          </span>
+        </Tooltip>
         {refusal?.stopped && <span data-testid="canvas-sync-stopped" role="alert" className={ALERT_CLS}>{REFUSED_STOPPED_MESSAGE}</span>}
         {uploading.length > 0 && (
-          <span data-testid="canvas-file-uploading" role="status" className="rounded-full bg-gray-900 px-3 py-1 text-xs text-muted-foreground shadow-lg ring-1 ring-gray-800">
+          <span data-testid="canvas-file-uploading" role="status" className={cn(FLOAT, "rounded-control px-4 py-2 text-xs text-muted-foreground")}>
             {([[false, "Uploading"], [true, "Waiting to place"]] as const).map(([w, lbl]) => [lbl, uploading.filter((u) => u.waiting === w).reduce((n, u) => n + u.files, 0)] as const).filter(([, n]) => n > 0).map(([lbl, n]) => `${lbl} ${n} file(s)…`).join(" ")}
           </span>
         )}
@@ -1969,10 +1977,11 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
 }
 
 const Tool = ({ name, label, onClick, disabled, pressed, hidden, children }: { name: string; label: string; onClick: () => void; disabled?: boolean; pressed?: boolean; hidden?: boolean; children: ReactNode }) =>
-  hidden ? null : <button type="button" data-testid={`canvas-tool-${name}`} aria-label={label} title={label} aria-pressed={pressed} disabled={disabled} onClick={onClick} className={RAIL_BUTTON}>{children}</button>;
+  hidden ? null : <RailButton data-testid={`canvas-tool-${name}`} label={label} pressed={pressed} disabled={disabled} onClick={onClick}>{children}</RailButton>;
 
 const INSERTS: [InsertKind, string, typeof Type][] = [["text", "text", Type], ["rect", "rectangle", Square], ["ellipse", "ellipse", Circle], ["line", "line", Slash], ["swatch", "swatch", Pipette]];
 const ARRANGE_TOOLS: [ArrangeWhere, string, typeof Type][] = [["front", "Bring to front (Cmd+])", ArrowUpToLine], ["forward", "Bring forward (])", ArrowUp], ["backward", "Send backward ([)", ArrowDown], ["back", "Send to back (Cmd+[)", ArrowDownToLine]];
+const NEEDS_SELECTION = new Set(["display", "explode", "detach", "motion", "lock", "front", "forward", "backward", "back"]);
 const KEYS = {
   snap: { show: "S", aria: "S" }, lock: { show: "⇧⌘L", aria: "Meta+Shift+L Control+Shift+L" },
   front: { show: "⌘]", aria: "Meta+BracketRight Control+BracketRight" }, forward: { show: "]", aria: "BracketRight" },

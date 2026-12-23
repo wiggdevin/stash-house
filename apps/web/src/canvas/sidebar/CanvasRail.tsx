@@ -1,10 +1,13 @@
 "use client";
 import { appPath, unscopedPath, type CanvasToolDef } from "@stash/schema";
 import { ArrowLeft, ChevronLeft, ChevronRight, Images, LayoutGrid, ListTree, MessagesSquare, PanelLeftClose, PanelLeftOpen } from "lucide-react";
-import { useCallback, useId, type ReactNode } from "react";
+import { useCallback, useId, type MouseEvent, type ReactNode } from "react";
 import { matchingPage } from "@/lib/auth/route-policy";
 import Link from "@/lib/auth/scoped-link";
 import { cn } from "@/lib/cn";
+import { Button, control, IconButton, Tooltip } from "@/ui";
+import type { ActionButtonProps } from "@/ui/Button";
+import { FLOAT } from "../chrome";
 import { resolveChromeIcon } from "../chrome-config";
 import { BOTTOM_RAIL_HEIGHT, DOCK_GAP, railWidth } from "../layout";
 import { fadeMask, fadeMaskY, useEdgeFade, useEdgeFadeY } from "../useEdgeFade";
@@ -12,7 +15,7 @@ import { SIDEBAR_TABS, type SidebarTab } from "./state";
 import type { CanvasSidebar } from "./useCanvasSidebar";
 
 const TAB: Record<SidebarTab, { label: string; Icon: typeof ListTree }> = { layers: { label: "layers", Icon: ListTree }, chats: { label: "chats", Icon: MessagesSquare }, assets: { label: "assets", Icon: Images } };
-export const RAIL_BUTTON = "grid size-11 shrink-0 place-items-center rounded-full text-gray-300 outline-none transition-colors duration-150 hover:bg-gray-800 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-gray-300 aria-pressed:bg-gray-700 aria-pressed:text-white aria-expanded:bg-gray-700 disabled:opacity-35 disabled:hover:bg-transparent sm:size-9 pointer-coarse:min-h-11 pointer-coarse:min-w-11 [&_svg]:size-[18px] [&_svg]:stroke-[2.15]";
+export const RAIL_BUTTON = cn(control("quiet", "md", true), "aria-expanded:bg-gray-800 aria-expanded:text-white aria-pressed:bg-gray-800 aria-pressed:text-white");
 
 export function ChromeToolIcon({ icon }: { icon: string }) {
   if (icon && !/^[A-Za-z0-9_-]+$/.test(icon) && [...icon].length <= 2) {
@@ -22,23 +25,22 @@ export function ChromeToolIcon({ icon }: { icon: string }) {
   return <Icon className="size-4" aria-hidden />;
 }
 
-export function CustomRailTool({ tool, onActivate }: { tool: CanvasToolDef; onActivate: () => void }) {
-  const title = tool.shortcut ? `${tool.name} (${tool.shortcut})` : tool.name;
+/** A rail tool whose picture is not a plain Lucide icon: the zoom percentage, the snap mark, a custom tool's glyph. */
+export function RailButton({ label, shortcut, children, className, ...props }: ActionButtonProps & { label: string; shortcut?: string }) {
   return (
-    <button
-      type="button"
-      data-testid={`custom-tool-${tool.id}`}
-      aria-label={tool.name}
-      title={title}
-      aria-keyshortcuts={tool.shortcut}
-      onClick={onActivate}
-      className={RAIL_BUTTON}
-    >
-      <ChromeToolIcon icon={tool.icon} />
-    </button>
+    <Tooltip label={label} shortcut={shortcut}>
+      <Button variant="quiet" {...props} aria-label={label} className={cn("ui-icon p-0", className)}>{children}</Button>
+    </Tooltip>
   );
 }
-const navControl = "inline-flex h-8 min-w-8 items-center justify-center gap-1 rounded-full text-xs font-medium text-gray-300 transition-colors hover:bg-gray-800 hover:text-white focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-gray-300 max-sm:min-h-11 max-sm:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11";
+
+export function CustomRailTool({ tool, onActivate }: { tool: CanvasToolDef; onActivate: () => void }) {
+  return (
+    <RailButton data-testid={`custom-tool-${tool.id}`} label={tool.name} shortcut={tool.shortcut} onClick={onActivate}>
+      <ChromeToolIcon icon={tool.icon} />
+    </RailButton>
+  );
+}
 
 export function railMenuPlace(button: HTMLElement | null, side: number, height: number, width = 300) {
   const tool = button?.getBoundingClientRect(), rail = button?.closest<HTMLElement>("[data-testid=canvas-rail]");
@@ -66,16 +68,26 @@ interface RailProps {
   model: CanvasSidebar; narrow: boolean; bottom: number | string; horizontal: boolean; room: number; settings: ReactNode; children: ReactNode;
 }
 
+const goBack = (e: MouseEvent) => {
+  if (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || !canReturnInApp()) return;
+  e.preventDefault();
+  window.history.back();
+};
+
 export function CanvasRail({ model, narrow, bottom, horizontal, collapsed, columnWidth, navLayout, onToggleRail, room, settings, children }: RailProps) {
-  const compactNav = navLayout !== "full", label = collapsed ? "Expand toolbar" : "Collapse toolbar", toolbarId = useId();
+  const full = navLayout === "full", toolbarId = useId();
+  const canvases = <Link href="/canvas" aria-label="Canvases" className={control("quiet", "sm", !full)}>{full ? "Canvases" : <LayoutGrid aria-hidden className="size-4" />}</Link>;
   return (
+    // The box keeps its size for layout and menus, but only the floating pieces inside it take the pointer.
     <nav data-testid="canvas-rail" data-position={collapsed ? "collapsed" : horizontal ? "bottom" : "left"} data-expanded={model.open || undefined} aria-label="Canvas rail" onPointerDown={(e) => e.stopPropagation()}
       style={collapsed ? { left: columnWidth, top: 0 } : horizontal ? { height: BOTTOM_RAIL_HEIGHT } : { width: railWidth(narrow), bottom: narrow ? bottom : 0 }}
-      className={collapsed ? "absolute z-[29]" : cn("absolute left-0 z-[29] flex items-center border-white/[.06] bg-raised", horizontal ? "inset-x-0 bottom-0 justify-center border-t px-2 max-[388px]:px-1" : "top-0 flex-col border-r py-2", room < 438 && "py-px", !horizontal && narrow && "rounded-br-[20px] border-b")}>
-      <div data-testid="canvas-navigation" className={cn("fixed flex items-center rounded-full bg-gray-900 shadow-lg ring-1 ring-gray-800", navLayout === "below" ? "top-16" : "top-3")} style={{ left: columnWidth + (horizontal || collapsed ? 0 : railWidth(narrow)) + DOCK_GAP }}>
-        <Link href="/" aria-label="Back to library" className={cn(navControl, "px-2 text-white")} onClick={(e) => { if (!e.button && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && canReturnInApp()) { e.preventDefault(); window.history.back(); } }}><ArrowLeft aria-hidden className="size-4 max-[360px]:hidden" />Back</Link>
-        <Link href="/canvas" aria-label="Canvases" title="Canvases" className={cn(navControl, !compactNav && "px-2.5")}>{compactNav ? <LayoutGrid aria-hidden className="size-4" /> : "Canvases"}</Link>
-        {!horizontal && <button ref={collapsed ? model.toggleRef : undefined} type="button" data-testid="canvas-rail-toggle" aria-label={label} title={label} aria-expanded={!collapsed} aria-controls={collapsed ? undefined : toolbarId} onClick={onToggleRail} className={navControl}>{collapsed ? <ChevronRight className="size-4" aria-hidden /> : <ChevronLeft className="size-4" aria-hidden />}</button>}
+      className={cn("pointer-events-none absolute z-[29] [&_.ui-control:focus-visible]:-outline-offset-4", !collapsed && "left-0 flex items-center",
+        !collapsed && (horizontal ? "inset-x-0 bottom-0 justify-center px-1" : cn("top-0 flex-col", room < 438 ? "py-px" : "pt-3 pb-1")))}>
+      {/* Stays outside the glass capsule: glass would become the containing block of this fixed pill. */}
+      <div data-testid="canvas-navigation" className={cn(FLOAT, "pointer-events-auto fixed flex items-center rounded-control p-1 max-sm:p-0.5", navLayout === "below" ? "top-16" : "top-3")} style={{ left: columnWidth + (horizontal || collapsed ? 0 : railWidth(narrow)) + DOCK_GAP }}>
+        <Link href="/" aria-label="Back to library" className={cn(control("quiet", "sm"), "text-white")} onClick={goBack}><ArrowLeft aria-hidden className="size-4 max-[360px]:hidden" />Back</Link>
+        {full ? canvases : <Tooltip label="Canvases">{canvases}</Tooltip>}
+        {!horizontal && <IconButton ref={collapsed ? model.toggleRef : undefined} data-testid="canvas-rail-toggle" label={collapsed ? "Expand toolbar" : "Collapse toolbar"} icon={collapsed ? ChevronRight : ChevronLeft} aria-expanded={!collapsed} aria-controls={collapsed ? undefined : toolbarId} onClick={onToggleRail} />}
       </div>
       {!collapsed && <RailContents toolbarId={toolbarId} model={model} horizontal={horizontal} narrow={narrow} room={room} settings={settings}>{children}</RailContents>}
     </nav>
@@ -86,26 +98,28 @@ function RailContents({ toolbarId, model, horizontal, narrow, room, settings, ch
   const singleToggle = room < 416, compact = narrow && (horizontal || (!singleToggle && room < 484)), scrollSettings = room < 184;
   const vertical = useEdgeFadeY<HTMLDivElement>(), sideways = useEdgeFade<HTMLDivElement>(), expanded = model.open, scroll = horizontal ? sideways : vertical;
   const attach = useCallback((el: HTMLDivElement | null) => { sideways.ref.current = el; if (!scrollSettings) vertical.ref(el); }, [sideways.ref, vertical.ref, scrollSettings]);
+  const line = horizontal ? "flex items-center" : "flex flex-col items-center", noBar = "[scrollbar-width:none] [&::-webkit-scrollbar]:hidden";
   return (
-    <>
-      {!compact && <button ref={model.toggleRef} type="button" data-testid="canvas-sidebar-toggle" aria-label={expanded ? "Hide sidebar" : "Show sidebar"} aria-expanded={expanded} aria-keyshortcuts="Meta+Backslash Control+Backslash" title={expanded ? "Hide sidebar (⌘\\)" : "Show sidebar (⌘\\)"} onClick={() => (expanded ? model.hide(false) : model.show())} className={RAIL_BUTTON}>{expanded ? <PanelLeftClose aria-hidden /> : <PanelLeftOpen aria-hidden />}</button>}
+    <div className={cn(FLOAT, line, "pointer-events-auto rounded-panel p-1 max-sm:p-0.5", horizontal ? "max-w-full min-w-0" : "min-h-0")}>
+      {!compact && <IconButton ref={model.toggleRef} size="md" data-testid="canvas-sidebar-toggle" label={expanded ? "Hide sidebar" : "Show sidebar"} icon={expanded ? PanelLeftClose : PanelLeftOpen} shortcut={"Meta+\\"} aria-keyshortcuts="Meta+Backslash Control+Backslash"
+        aria-expanded={expanded} onClick={() => (expanded ? model.hide(false) : model.show())} />}
       {!singleToggle && (
-        <div role="group" aria-label="Sidebar panels" className={cn("flex shrink-0 items-center gap-0.5 sm:gap-1", !horizontal ? "flex-col" : "max-[388px]:gap-0", !compact && (horizontal ? "ml-1" : "mt-1"))}>
+        <div role="group" aria-label="Sidebar panels" className={cn(line, "shrink-0")}>
           {SIDEBAR_TABS.map((t) => {
             const active = expanded && model.tab === t, { label, Icon } = TAB[t];
-            return <button key={t} ref={compact && t === model.tab ? model.toggleRef : undefined} type="button" data-testid={`canvas-rail-${t}`} aria-label={`${active ? "Hide" : "Show"} ${label}`} title={`${active ? "Hide" : "Show"} ${label}`} aria-pressed={active} onClick={() => (active ? model.hide(false) : model.show(t))} className={RAIL_BUTTON}><Icon aria-hidden /></button>;
+            return <IconButton key={t} ref={compact && t === model.tab ? model.toggleRef : undefined} size="md" data-testid={`canvas-rail-${t}`} label={`${active ? "Hide" : "Show"} ${label}`} icon={Icon} pressed={active} onClick={() => (active ? model.hide(false) : model.show(t))} />;
           })}
         </div>
       )}
-      {room >= 438 && <span aria-hidden className={cn("shrink-0 bg-gray-800", horizontal ? "mx-1 h-6 w-px max-[388px]:hidden sm:mx-2" : "my-1 h-px w-6 sm:my-2")} />}
+      {room >= 438 && <span aria-hidden className={cn("shrink-0 bg-gray-700", horizontal ? "mx-1 h-5 w-px max-[388px]:hidden" : "my-1 h-px w-5")} />}
       <div data-testid="canvas-toolbar" id={toolbarId} ref={scrollSettings ? vertical.ref : undefined} role="toolbar" aria-label="Canvas tools" aria-orientation={horizontal ? "horizontal" : "vertical"} style={scrollSettings ? fadeMaskY(vertical.fade) : undefined}
-        className={cn(horizontal ? "flex min-w-0 items-center gap-0.5 max-[388px]:gap-0 max-sm:flex-1 max-sm:justify-between sm:gap-1" : "flex min-h-0 w-full flex-1 flex-col items-center gap-0.5 sm:gap-1", scrollSettings && "overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden")}>
+        className={cn(line, horizontal ? "min-w-0" : "min-h-0", scrollSettings && cn("overflow-y-auto", noBar))}>
         <div ref={attach} data-testid="canvas-toolbar-scroll" data-fade-start={scroll.fade.start || undefined} data-fade-end={scroll.fade.end || undefined} style={scrollSettings ? undefined : horizontal ? fadeMask(scroll.fade) : fadeMaskY(scroll.fade)}
-          className={scrollSettings ? "contents" : cn("flex items-center gap-0.5 [scrollbar-width:none] sm:gap-1 [&::-webkit-scrollbar]:hidden", horizontal ? "min-w-0 overflow-x-auto max-[388px]:gap-0" : "min-h-0 w-full flex-1 flex-col overflow-x-hidden overflow-y-auto")}>
+          className={scrollSettings ? "contents" : cn(line, noBar, horizontal ? "min-w-0 overflow-x-auto" : "min-h-0 overflow-x-hidden overflow-y-auto")}>
           {children}
         </div>
         {settings}
       </div>
-    </>
+    </div>
   );
 }

@@ -4,14 +4,14 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import type * as Y from "yjs";
 import { cn } from "@/lib/cn";
 import { itemDragOver } from "@/maker-canvas/ItemDrop";
+import { Button, IconButton, Row, Tooltip } from "@/ui";
 import { composing, navIndex, on } from "../utils";
 import { arrangeRefusal, blockReason, commitRename, editStart, moveAmong, NAME_MAX, renameRefusal, renameValue, siblingsOf, type EditStart } from "./layer-edit";
 import type { LayerKind, LayerRow } from "./layer-tree";
 
 const ICON: Record<LayerKind, typeof Frame> = { frame: Frame, text: Type, layer: ImageIcon, shape: Shapes, swatch: Shapes, card: RectangleHorizontal, "canvas-card": ListChecks, section: Folder };
 const KIND_LABEL: Record<LayerKind, string> = { frame: "Frame", text: "Text", layer: "Image layer", shape: "Shape", swatch: "Swatch", card: "Card", "canvas-card": "Card", section: "Section" };
-const ROW = "flex w-full min-w-0 cursor-default items-center gap-2 rounded-[10px] pr-2 text-left text-[13px] outline-none transition-colors duration-100 ease-[cubic-bezier(.4,0,.2,1)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-gray-300";
-const SIDE = "grid size-11 shrink-0 place-items-center rounded-[10px] text-muted-foreground outline-none hover:text-white focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-gray-300";
+const ROW = "min-h-0 min-w-0 flex-1 cursor-default gap-2 px-2 text-sm focus-visible:-outline-offset-2";
 const LOOSE = ":loose";
 const parent = (r: LayerRow) => r.parentId ?? (r.band === "card" || r.band === "canvas-card" ? LOOSE : null);
 const ROW_KEYS: (keyof LayerRow)[] = ["id", "name", "detail", "depth", "kind", "hidden", "locked", "selectable", "parentId", "band", "custom", "resetName", "renameBlock"];
@@ -50,47 +50,54 @@ function RenameField({ row, rows, actions }: { row: LayerRow; rows: readonly Lay
         queueMicrotask(() => { if (!st.current.blurred) return; st.current.blurred = false; end(() => (st.current.composing ? actions.cancel(row.id, false) : actions.commit(row.id, input.current?.value ?? draft, start, false))); });
       }}
       onPointerDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}
-      className="h-6 max-sm:h-11 pointer-coarse:h-11 min-w-0 flex-1 rounded-[6px] bg-gray-950 px-1.5 text-[13px] text-foreground outline-none ring-2 ring-gray-400" />
+      className="h-6 min-w-0 flex-1 rounded-control bg-field px-2 text-sm text-white ring-1 ring-white/50 outline-none max-sm:h-9 max-sm:text-base pointer-coarse:h-9 pointer-coarse:text-base" />
   );
 }
 
-const Row = memo(function Row({ row, count, collapsed, selected, tabbable, editing, dragging, sheet, canEdit, rows, actions }: {
+const LayerItem = memo(function LayerItem({ row, count, collapsed, selected, tabbable, editing, dragging, sheet, canEdit, rows, actions }: {
   count: number; collapsed: boolean; row: LayerRow; selected: boolean; tabbable: boolean;
   editing: boolean; dragging: boolean; sheet: boolean; canEdit: boolean; rows: readonly LayerRow[] | null; actions: RowActions;
 }) {
   const group = row.kind === "frame" || row.kind === "section", loose = row.id === LOOSE, depth = Math.min(row.depth, 5), Mark = loose ? Layers : ICON[row.kind];
-  const icon = <Mark className={cn("size-4 shrink-0", group ? "text-foreground" : "text-muted-foreground")} aria-hidden />;
-  const rowClass = cn(ROW, sheet ? "h-11" : "h-8 pointer-coarse:h-11", group && "font-medium text-white", selected ? "bg-gray-800 text-white" : "hover:bg-white/[.06] hover:text-white", ((!group && !selected) || row.hidden) && "text-gray-400");
-  const glyphs = <>{group && <span className="shrink-0 text-xs font-normal text-muted-foreground tabular-nums">{!loose && `${row.detail ?? "Section"} · `}{count}</span>}{row.hidden && <EyeOff className="size-4 shrink-0 text-gray-400" aria-label="Hidden" />}{row.locked && <Lock className="size-4 shrink-0 text-gray-400" aria-label="Locked" />}</>;
+  const reason = canEdit ? blockReason(row) : null;
+  const icon = <Mark className="size-4 shrink-0 text-muted-foreground" aria-hidden />;
+  const rowClass = cn(ROW, sheet ? "h-11" : "h-8 pointer-coarse:h-11", group && "font-medium text-white", selected && "bg-white/10 text-white", row.hidden && "text-muted-foreground");
+  const glyphs = (
+    <>
+      {group && <span className="shrink-0 text-xs font-normal text-muted-foreground tabular-nums">{!loose && (row.detail ? `${row.detail} · ` : <span className="sr-only">Section · </span>)}{count}</span>}
+      {row.hidden && <EyeOff className="size-4 shrink-0 text-muted-foreground" aria-label="Hidden" />}
+      {row.locked && <Lock className="size-4 shrink-0 text-muted-foreground" aria-label="Locked" />}
+    </>
+  );
   const label = <>{icon}<span className="min-w-0 flex-1 truncate">{row.name}</span>{glyphs}</>;
+  const layer = (
+    <Row data-testid={`canvas-layer-row-${row.id}`} data-layer-id={row.id} data-kind={row.kind} aria-current={selected || undefined} tabIndex={tabbable ? 0 : -1}
+      aria-label={`${KIND_LABEL[row.kind]} ${row.name}${row.detail && row.kind === "frame" ? `, ${row.detail}` : ""}${row.hidden ? ", hidden" : ""}${row.locked ? ", locked" : ""}`}
+      aria-keyshortcuts={canEdit ? "F2 Enter BracketRight BracketLeft" : undefined} aria-description={reason ?? undefined}
+      onClick={() => actions.pick(row.id)} onDoubleClick={canEdit ? () => actions.startEdit(row.id) : undefined} onPointerDown={canEdit ? (e: ReactPointerEvent) => actions.press(row.id, e, false) : undefined}
+      className={rowClass}>{label}</Row>
+  );
   return (
     <li data-hover-id={row.id} data-group={group ? row.kind : undefined}
-      className={cn("flex min-w-0 items-center", dragging && "opacity-50", group && "mt-2 rounded-[10px] bg-gray-900 first:mt-0", row.kind === "section" && "mt-4 bg-transparent", !group && "border-l border-gray-800")}
+      className={cn("flex min-w-0 items-center", dragging && "opacity-50", group && "mt-2 first:mt-0")}
       style={{ marginLeft: group ? depth * 14 : Math.max(0, depth - 1) * 14 + 16 }}>
       {!row.selectable ? (
-        <button type="button" data-testid={loose ? "canvas-layer-loose" : `canvas-layer-row-${row.id}`} data-kind={row.kind} aria-expanded={count ? !collapsed : undefined} disabled={!count} onClick={() => actions.toggle(row.id)} className={cn(rowClass, "px-2 text-sm")}>
+        <Row data-testid={loose ? "canvas-layer-loose" : `canvas-layer-row-${row.id}`} data-kind={row.kind} aria-expanded={count ? !collapsed : undefined} disabled={!count} onClick={() => actions.toggle(row.id)} className={cn(rowClass, sheet ? "pr-3.5" : "pointer-coarse:pr-3.5")}>
           {label}{count > 0 && <ChevronRight aria-hidden className={cn("size-4 text-muted-foreground", !collapsed && "rotate-90")} />}
-        </button>
+        </Row>
       ) : (
         <>
-          {group && count > 0 && (
-            <button type="button" aria-label={`${collapsed ? "Expand" : "Collapse"} ${row.name}`} aria-expanded={!collapsed} onClick={() => actions.toggle(row.id)} className={cn(SIDE, !sheet && "size-8 pointer-coarse:size-11", "hover:bg-white/[.06]")}>
-              <ChevronRight className={cn("size-4 transition-transform duration-150 motion-reduce:transition-none", !collapsed && "rotate-90")} aria-hidden />
-            </button>
-          )}
           {editing && rows ? (
-            <div data-testid={`canvas-layer-row-${row.id}`} data-editing data-kind={row.kind} className={cn(rowClass, "pl-2")}>{icon}<RenameField row={row} rows={rows} actions={actions} />{glyphs}</div>
-          ) : (
-            <button type="button" data-testid={`canvas-layer-row-${row.id}`} data-layer-id={row.id} data-kind={row.kind} aria-current={selected || undefined} tabIndex={tabbable ? 0 : -1}
-              aria-label={`${KIND_LABEL[row.kind]} ${row.name}${row.detail && row.kind === "frame" ? `, ${row.detail}` : ""}${row.hidden ? ", hidden" : ""}${row.locked ? ", locked" : ""}`}
-              aria-keyshortcuts={canEdit ? "F2 Enter BracketRight BracketLeft" : undefined} title={canEdit ? blockReason(row) ?? undefined : undefined}
-              onClick={() => actions.pick(row.id)} onDoubleClick={canEdit ? () => actions.startEdit(row.id) : undefined} onPointerDown={canEdit ? (e) => actions.press(row.id, e, false) : undefined}
-              className={cn(rowClass, "pl-2", group && count > 0 && "pl-0")}>{label}</button>
+            <div data-testid={`canvas-layer-row-${row.id}`} data-editing data-kind={row.kind} className={cn("flex items-center", rowClass)}>{icon}<RenameField row={row} rows={rows} actions={actions} />{glyphs}</div>
+          ) : reason ? <Tooltip label={reason}>{layer}</Tooltip> : layer}
+          {group && count > 0 && (
+            <IconButton label={`${collapsed ? "Expand" : "Collapse"} ${row.name}`} icon={ChevronRight} aria-expanded={!collapsed} onClick={() => actions.toggle(row.id)} className={cn("focus-visible:-outline-offset-2", !collapsed && "[&_svg]:rotate-90")} />
           )}
+          {/* Button, not IconButton: a hint per row is too costly on large canvases. */}
           {sheet && canEdit && !editing && (
             <>
-              <button type="button" tabIndex={-1} data-testid={`canvas-layer-rename-button-${row.id}`} aria-label={`Rename ${row.name}`} title="Rename" onClick={() => actions.startEdit(row.id)} className={SIDE}><PenLine className="size-4" aria-hidden /></button>
-              <span data-testid={`canvas-layer-handle-${row.id}`} aria-hidden onPointerDown={(e) => actions.press(row.id, e, true)} className={cn(SIDE, "touch-none")}><GripVertical className="size-4" aria-hidden /></span>
+              <Button variant="quiet" size="lg" icon={PenLine} tabIndex={-1} data-testid={`canvas-layer-rename-button-${row.id}`} aria-label={`Rename ${row.name}`} onClick={() => actions.startEdit(row.id)} className="size-11 px-0 text-muted-foreground" />
+              <span data-testid={`canvas-layer-handle-${row.id}`} aria-hidden onPointerDown={(e) => actions.press(row.id, e, true)} className="grid size-11 shrink-0 touch-none place-items-center text-muted-foreground"><GripVertical className="size-4" aria-hidden /></span>
             </>
           )}
         </>
@@ -308,7 +315,7 @@ export const LayersPanel = memo(function LayersPanel({ rows, selected, onPick, o
     if (idx !== null) { e.preventDefault(); buttons[idx]?.focus(); }
   };
 
-  if (!rows.length) return <p ref={(el) => void (tabEl.current = el)} data-testid="canvas-layers-empty" className="px-4 py-6 text-center text-sm text-muted-foreground">Nothing on this canvas yet. Frames, their layers and cards show here.</p>;
+  if (!rows.length) return <p ref={(el) => void (tabEl.current = el)} data-testid="canvas-layers-empty" className="px-4 py-6 text-center text-sm text-muted-foreground">Nothing on this canvas yet.</p>;
   return (
     <ul ref={(el) => void ((list.current = el), el && (tabEl.current = el))} aria-label="Layers" data-testid="canvas-layers" onKeyDown={onKeyDown}
       onPointerOver={(e) => {
@@ -319,8 +326,8 @@ export const LayersPanel = memo(function LayersPanel({ rows, selected, onPick, o
         onHover(!id ? [] : id === LOOSE || byId.get(id)?.kind === "section" ? groups.get(id) ?? [] : [id]);
       }}
       onPointerLeave={() => onHover?.([])} onPointerDown={() => onHover?.([])} className="relative flex flex-col px-1 pb-2">
-      {visible.map((r) => <Row key={r.id} row={r} collapsed={collapsed.has(r.id)} count={groups.get(r.id)?.length ?? 0} selected={sel.has(r.id)} tabbable={r.id === tabbableId} editing={r.id === editing} dragging={r.id === dragId} sheet={sheet} canEdit={!!edit} rows={r.id === editing ? rows : null} actions={actions} />)}
-      {line && <li aria-hidden data-testid="canvas-layers-drop-line" className="pointer-events-none absolute right-2 h-0.5 rounded-full bg-[rgb(var(--brand))]" style={{ top: line.top, left: line.left }} />}
+      {visible.map((r) => <LayerItem key={r.id} row={r} collapsed={collapsed.has(r.id)} count={groups.get(r.id)?.length ?? 0} selected={sel.has(r.id)} tabbable={r.id === tabbableId} editing={r.id === editing} dragging={r.id === dragId} sheet={sheet} canEdit={!!edit} rows={r.id === editing ? rows : null} actions={actions} />)}
+      {line && <li aria-hidden data-testid="canvas-layers-drop-line" className="pointer-events-none absolute right-2 h-0.5 rounded-control bg-brand" style={{ top: line.top, left: line.left }} />}
     </ul>
   );
 });

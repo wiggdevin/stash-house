@@ -1,18 +1,24 @@
 "use client";
-import { tabClass } from "@/tray/style";
+import type { LucideIcon } from "lucide-react";
 import { cn } from "@/lib/cn";
+import { Button, focusRing, IconButton } from "@/ui";
 import { useEffect, useRef, useState, type InputHTMLAttributes, type ReactNode } from "react";
 
-const ROW = "flex min-h-8 min-w-0 items-center gap-2 text-[13px] leading-4";
-const INPUT = "h-8 max-sm:h-11 pointer-coarse:h-11 min-w-0 flex-1 rounded-[10px] bg-gray-900 px-2 text-[13px] text-foreground outline-none transition-colors duration-100 ease-[cubic-bezier(.4,0,.2,1)] focus-visible:ring-2 focus-visible:ring-gray-400 disabled:opacity-40";
+const ROW = "flex min-h-8 min-w-0 items-center gap-2 text-xs";
+const LABEL = "shrink-0 whitespace-nowrap text-muted-foreground";
+export const inputClass = cn("h-8 min-w-0 flex-1 rounded-row bg-field px-2.5 text-xs text-foreground placeholder:text-muted-foreground disabled:opacity-40 max-sm:h-11 pointer-coarse:h-11", focusRing);
 const HEX = /^#([0-9a-f]{6}|[0-9a-f]{8})$/i, fmt = (v: number) => String(Math.round(v * 100) / 100);
 
 const Row = ({ label, htmlFor, tight, note, children }: { label: string; htmlFor?: string; tight?: boolean; note?: ReactNode; children: ReactNode }) => (
-  <div className={note ? ROW + " flex-wrap" : ROW}><label htmlFor={htmlFor} className={(tight ? "w-4" : "w-16") + " shrink-0 text-muted-foreground"}>{label}</label>{children}{note || null}</div>
+  <div className={note ? ROW + " flex-wrap" : ROW}><label htmlFor={htmlFor} className={cn(LABEL, tight ? "w-4" : "w-18")}>{label}</label>{children}{note || null}</div>
 );
 
-export const Section = ({ title, children, testid }: { title: string; children: ReactNode; testid?: string }) => (
-  <section data-testid={testid} aria-label={title} className="flex flex-col gap-1 border-t border-white/[.06] px-3 py-3 first:border-t-0"><h3 className="pb-1 text-xs font-medium text-white">{title}</h3>{children}</section>
+// `bare` keeps the heading for screen readers only, where the fields already say what the group is.
+export const Section = ({ title, children, testid, bare }: { title: string; children: ReactNode; testid?: string; bare?: boolean }) => (
+  <section data-testid={testid} aria-label={title} className="flex flex-col gap-1 px-3 py-2">
+    <h3 className={bare ? "sr-only" : "pb-1 text-xs font-medium text-white"}>{title}</h3>
+    {children}
+  </section>
 );
 
 function useDraft(value: string) {
@@ -25,8 +31,8 @@ function useDraft(value: string) {
 function DraftInput({ id, label, value, tight, className, onCommitDraft, ...rest }: { id: string; label: string; value: string; tight?: boolean; onCommitDraft: (draft: string, f: ReturnType<typeof useDraft>, replace: boolean) => void } & Omit<InputHTMLAttributes<HTMLInputElement>, "id" | "value" | "onChange" | "onBlur" | "onKeyDown">) {
   const f = useDraft(value);
   return (
-    <Row label={label} htmlFor={id} tight={tight} note={f.conflict && <p id={`${id}-conflict`} data-testid={`${id}-conflict`} role="status" className="basis-full text-xs leading-4 text-muted-foreground">Changed by someone else. Enter replaces theirs, Escape takes theirs.</p>}>
-      <input {...rest} id={id} data-testid={id} value={f.draft} aria-describedby={f.conflict ? `${id}-conflict` : undefined} onChange={(e) => f.setDraft(e.target.value)} onBlur={() => onCommitDraft(f.draft, f, false)} onKeyDown={(e) => { if (e.key === "Enter") onCommitDraft(f.draft, f, true); else if (e.key === "Escape" && (f.conflict || f.draft !== value)) { e.preventDefault(); f.settle(value); } }} className={cn(INPUT, className)} />
+    <Row label={label} htmlFor={id} tight={tight} note={f.conflict && <p id={`${id}-conflict`} data-testid={`${id}-conflict`} role="status" className="basis-full text-xs text-muted-foreground">Changed by someone else. Enter replaces theirs, Escape takes theirs.</p>}>
+      <input {...rest} id={id} data-testid={id} value={f.draft} aria-describedby={f.conflict ? `${id}-conflict` : undefined} onChange={(e) => f.setDraft(e.target.value)} onBlur={() => onCommitDraft(f.draft, f, false)} onKeyDown={(e) => { if (e.key === "Enter") onCommitDraft(f.draft, f, true); else if (e.key === "Escape" && (f.conflict || f.draft !== value)) { e.preventDefault(); f.settle(value); } }} className={cn(inputClass, className)} />
     </Row>
   );
 }
@@ -55,6 +61,9 @@ export const TextField = (p: { id: string; label: string; value: string; max: nu
   }} />
 );
 
+const WELL = "size-8 shrink-0 cursor-pointer appearance-none rounded-row bg-field p-1.5 disabled:cursor-not-allowed disabled:opacity-40 max-sm:size-11 pointer-coarse:size-11 "
+  + "[&::-webkit-color-swatch-wrapper]:p-0 [&::-webkit-color-swatch]:rounded-control [&::-webkit-color-swatch]:border-white/20 [&::-moz-color-swatch]:rounded-control [&::-moz-color-swatch]:border-white/20";
+
 export function ColorField(p: { id: string; label: string; value: string | null; disabled?: boolean; allowNone?: boolean; onCommit: (v: string | null) => void }) {
   const [draft, setDraft] = useState(p.value ?? "");
   useEffect(() => setDraft(p.value ?? ""), [p.value]);
@@ -66,27 +75,31 @@ export function ColorField(p: { id: string; label: string; value: string | null;
   };
   return (
     <Row label={p.label} htmlFor={p.id}>
-      <input type="color" data-testid={`${p.id}-well`} aria-label={`${p.label} colour`} disabled={p.disabled} value={(p.value ?? "#000000").slice(0, 7)} onChange={(e) => commit(e.target.value + ((p.value?.length ?? 0) === 9 ? p.value!.slice(7) : ""))} className="size-8 max-sm:size-11 pointer-coarse:size-11 focus-visible:ring-2 focus-visible:ring-gray-400 shrink-0 cursor-pointer rounded-[10px] border border-gray-800 bg-transparent p-0.5 disabled:opacity-40" />
-      <input id={p.id} data-testid={p.id} value={draft} placeholder={p.allowNone ? "None" : "#RRGGBB"} spellCheck={false} disabled={p.disabled} onChange={(e) => setDraft(e.target.value)} onBlur={(e) => commit(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") commit((e.target as HTMLInputElement).value); else if (e.key === "Escape" && draft !== (p.value ?? "")) { e.preventDefault(); setDraft(p.value ?? ""); } }} className={INPUT + " font-mono"} />
+      <input type="color" data-testid={`${p.id}-well`} aria-label={`${p.label} colour`} disabled={p.disabled} value={(p.value ?? "#000000").slice(0, 7)} onChange={(e) => commit(e.target.value + ((p.value?.length ?? 0) === 9 ? p.value!.slice(7) : ""))} className={cn(WELL, focusRing)} />
+      <input id={p.id} data-testid={p.id} value={draft} placeholder={p.allowNone ? "None" : "#RRGGBB"} spellCheck={false} disabled={p.disabled} onChange={(e) => setDraft(e.target.value)} onBlur={(e) => commit(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") commit((e.target as HTMLInputElement).value); else if (e.key === "Escape" && draft !== (p.value ?? "")) { e.preventDefault(); setDraft(p.value ?? ""); } }} className={cn(inputClass, "tabular-nums")} />
     </Row>
   );
 }
 
 export const SelectField = <T extends string>(p: { id: string; label: string; value: T; options: readonly { value: T; label: string }[]; disabled?: boolean; onCommit: (v: T) => void }) => (
   <Row label={p.label} htmlFor={p.id}>
-    <select id={p.id} data-testid={p.id} value={p.value} disabled={p.disabled} onChange={(e) => p.onCommit(e.target.value as T)} className={INPUT + " truncate"}>{p.options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}</select>
+    <select id={p.id} data-testid={p.id} value={p.value} disabled={p.disabled} onChange={(e) => p.onCommit(e.target.value as T)} className={cn(inputClass, "truncate")}>{p.options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}</select>
   </Row>
 );
 
-export const Segments = <T extends string>(p: { id: string; label: string; value: T; options: readonly { value: T; label: string; icon?: ReactNode }[]; disabled?: boolean; onCommit: (v: T) => void }) => (
-  <div className={ROW}>
-    <span className="w-16 shrink-0 text-muted-foreground" id={`${p.id}-label`}>{p.label}</span>
-    <div role="radiogroup" aria-labelledby={`${p.id}-label`} className="flex flex-wrap gap-1">
-      {p.options.map((o) => <button key={o.value} type="button" role="radio" aria-checked={p.value === o.value} aria-label={o.label} title={o.label} data-testid={`${p.id}-${o.value}`} disabled={p.disabled} onClick={() => p.onCommit(o.value)} className={cn(tabClass(p.value === o.value), "justify-center px-2 max-sm:h-11 max-sm:min-w-11 pointer-coarse:h-11 disabled:opacity-40")}>{o.icon ?? o.label}</button>)}
+// A choice too wide to sit beside its label moves to the line below as a whole.
+export const Segments = <T extends string>(p: { id: string; label: string; value: T; options: readonly { value: T; label: string; icon?: LucideIcon }[]; disabled?: boolean; onCommit: (v: T) => void }) => (
+  <div className={cn(ROW, "flex-wrap gap-y-1")}>
+    <span className={cn(LABEL, "w-18")} id={`${p.id}-label`}>{p.label}</span>
+    <div role="radiogroup" aria-labelledby={`${p.id}-label`} className="flex max-w-full flex-wrap gap-1">
+      {p.options.map(({ value, label, icon }) => {
+        const checked = p.value === value;
+        const radio = { role: "radio", "aria-checked": checked, "data-testid": `${p.id}-${value}`, disabled: p.disabled, onClick: () => p.onCommit(value) } as const;
+        const variant = checked ? "secondary" : "quiet";
+        return icon
+          ? <IconButton key={value} {...radio} variant={variant} label={label} icon={icon} />
+          : <Button key={value} {...radio} variant={variant} size="sm" className="px-2.5">{label}</Button>;
+      })}
     </div>
   </div>
-);
-
-export const IconButton = (p: { testid: string; label: string; onClick: () => void; disabled?: boolean; pressed?: boolean; children: ReactNode }) => (
-  <button type="button" data-testid={p.testid} aria-label={p.label} title={p.label} aria-pressed={p.pressed} disabled={p.disabled} onClick={p.onClick} className="grid size-8 max-sm:size-11 pointer-coarse:size-11 focus-visible:ring-2 focus-visible:ring-gray-400 shrink-0 place-items-center rounded-[10px] text-muted-foreground transition-colors duration-100 hover:bg-gray-900 hover:text-foreground disabled:opacity-35 disabled:hover:bg-transparent aria-pressed:text-foreground">{p.children}</button>
 );

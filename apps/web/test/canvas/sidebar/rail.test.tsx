@@ -21,6 +21,7 @@ const OLD_TOOLBAR = [
 ];
 const MORE_WIDE = OLD_TOOLBAR.filter((id) => /-(zoom-out|zoom-in|fit|snap|tray|display|explode|detach|motion|lock)$|-arrange-/.test(id));
 const NEEDS_SELECTION = MORE_WIDE.slice(MORE_WIDE.indexOf("canvas-tool-tray") + 1);
+const MORE_IDLE = MORE_WIDE.filter((id) => !NEEDS_SELECTION.includes(id));
 const ADD = OLD_TOOLBAR.filter((id) => id.includes("-add-"));
 const RAIL_WIDE = OLD_TOOLBAR.filter((id) => !MORE_WIDE.includes(id) && !ADD.includes(id));
 
@@ -30,10 +31,10 @@ const menuIds = () => rows().map((b) => b.dataset.testid);
 const toolIds = () => [...within(screen.getByTestId("canvas-toolbar")).getAllByRole("button")].map((b) => b.dataset.testid).filter((id) => id?.startsWith("canvas-tool-"));
 const viewport = () => window.stash!.canvas!.viewport();
 
-const openAdd = () => {
+const openAdd = (want = ADD) => {
   click("canvas-tool-new-frame");
   const actions = [...screen.getByTestId("maker-new-frame-menu").querySelectorAll<HTMLButtonElement>('[data-testid^="canvas-tool-add-"]')];
-  expect(actions.map((b) => b.dataset.testid)).toEqual(ADD);
+  expect(actions.map((b) => b.dataset.testid)).toEqual(want);
   return actions;
 };
 
@@ -68,28 +69,38 @@ afterEach(() => {
 
 describe("left rail & More menu", () => {
   it("shows all 25 tools across rail, Add, and More in original order (wide & 390)", async () => {
-    renderWithCard();
+    const doc = createCanvasDoc();
+    ops.placeItem(doc, { itemId: "item-a", itemKind: "image", x: 0, y: 0, cache: { title: "Blue chair", width: 400, height: 500 } }, LOCAL);
+    const f = createFrame(doc, { makeType: "board", presetId: "board-free", x: 0, y: 0, name: "Board" }, LOCAL);
+    renderHost(1440, doc, { height: 900, chat: false });
     const bar = screen.getByTestId("canvas-toolbar");
     expect([rail().contains(bar), bar.getAttribute("role"), bar.getAttribute("aria-label"), bar.getAttribute("aria-orientation")]).toEqual([true, "toolbar", "Canvas tools", "vertical"]);
+    const idle = openAdd(ADD.slice(0, 2));
+    expect(idle.map((b) => [b.getAttribute("aria-label"), b.textContent, b.disabled])).toEqual([["Add note card", "Note", false], ["Add checklist card", "Checklist", false]]);
+    fireEvent.keyDown(idle[0]!, { key: "Escape" });
+    click("canvas-tool-more");
+    expect([menuIds(), document.activeElement]).toEqual([MORE_IDLE, rows()[0]]);
+    fireEvent.keyDown(menu(), { key: "Escape" });
+    selectByTestId(`maker-frame-${f}`);
     const actions = openAdd();
-    expect(actions.slice(2).every((b) => b.disabled)).toBe(true);
+    expect(actions.every((b) => !b.disabled)).toBe(true);
     const rect = screen.getByTestId("canvas-tool-add-rect");
-    expect([rect.classList.contains("text-left"), rect.querySelector("svg")?.classList.contains("shrink-0"), rect.querySelector(".truncate")?.textContent]).toEqual([true, true, "Add rectangle (select a frame first)"]);
+    expect([rect.classList.contains("text-left"), rect.querySelector("svg")?.classList.contains("shrink-0"), rect.getAttribute("aria-label"), rect.textContent]).toEqual([true, true, "Add rectangle", "Rectangle"]);
     fireEvent.keyDown(actions[0]!, { key: "Escape" });
     expect(toolIds()).toEqual([...RAIL_WIDE, "canvas-tool-more", "canvas-tool-settings"]);
     click("canvas-tool-more");
     expect(menuIds()).toEqual(MORE_WIDE);
     expect([...toolIds().filter((id) => id !== "canvas-tool-more" && id !== "canvas-tool-settings"), ...actions.map((b) => b.dataset.testid), ...menuIds()].sort()).toEqual([...OLD_TOOLBAR].sort());
-    expect([screen.getByTestId("canvas-tool-snap").title.includes("(S;"), screen.getByTestId("canvas-tool-arrange-forward").title.includes("(])")]).toEqual([true, true]);
+    const snap = screen.getByTestId("canvas-tool-snap");
+    expect([snap.getAttribute("aria-label"), snap.textContent, screen.getByTestId("canvas-tool-arrange-forward").getAttribute("aria-label")]).toEqual(["Snapping on (S; hold Alt to drag without)", "SnapS", "Bring forward (])"]);
     resetCase();
 
-    const doc = createCanvasDoc();
-    ops.placeItem(doc, { itemId: "item-a", itemKind: "image", x: 0, y: 0, cache: { title: "Blue chair", width: 400, height: 500 } }, LOCAL);
-    const f = createFrame(doc, { makeType: "board", presetId: "board-free", x: 0, y: 0, name: "Board" }, LOCAL);
     renderHost(390, doc, { height: 900, chat: false });
-    click("canvas-tool-more"); expect(menuIds()).toEqual(MORE_WIDE);
+    click("canvas-tool-more"); expect(menuIds()).toEqual(MORE_IDLE);
     fireEvent.keyDown(menu(), { key: "Escape" });
     selectByTestId(`maker-frame-${f}`);
+    click("canvas-tool-more"); expect(menuIds()).toEqual(MORE_WIDE);
+    fireEvent.keyDown(menu(), { key: "Escape" });
     const narrowAdd = openAdd();
     expect(narrowAdd.every((b) => !b.disabled)).toBe(true);
     const all = new Set([...toolIds(), ...MORE_WIDE, ...narrowAdd.map((b) => b.dataset.testid), "canvas-tool-recipe"]);
@@ -103,10 +114,15 @@ describe("left rail & More menu", () => {
     expect([more.getAttribute("aria-haspopup"), more.getAttribute("aria-expanded")]).toEqual(["menu", "false"]);
     click("canvas-tool-more");
     expect([more.getAttribute("aria-expanded"), more.getAttribute("aria-controls"), menu().style.left]).toEqual(["true", menu().id, "72px"]);
+    fireEvent.keyDown(menu(), { key: "Escape" });
+    const [node] = ops.listItemNodes(doc);
+    selectByTestId(`canvas-node-${node!.id}`);
+    click("canvas-tool-more");
+    expect(menuIds()).toEqual(MORE_WIDE);
     const kbd = (id: string) => screen.getByTestId(id).querySelector("kbd")?.textContent;
     expect([kbd("canvas-tool-lock"), kbd("canvas-tool-arrange-front"), kbd("canvas-tool-arrange-forward"), kbd("canvas-tool-arrange-backward"), kbd("canvas-tool-arrange-back"), kbd("canvas-tool-explode")]).toEqual(["⇧⌘L", "⌘]", "]", "[", "⌘[", undefined]);
     expect(screen.getByTestId("canvas-tool-arrange-forward").getAttribute("aria-keyshortcuts")).toBe("BracketRight");
-    for (const id of NEEDS_SELECTION) expect((screen.getByTestId(id) as HTMLButtonElement).disabled).toBe(true);
+    expect(NEEDS_SELECTION.filter((id) => (screen.getByTestId(id) as HTMLButtonElement).disabled)).toEqual(["canvas-tool-explode", "canvas-tool-detach"]);
     expect([screen.getByTestId("canvas-tool-tray").getAttribute("role"), screen.getByTestId("canvas-tool-tray").getAttribute("aria-checked"), document.activeElement]).toEqual(["menuitemcheckbox", "false", screen.getByTestId("canvas-tool-zoom-out")]);
     for (const dismiss of [() => fireEvent.keyDown(menu(), { key: "Escape" }), () => fireEvent.keyDown(menu(), { key: "Tab" }), () => fireEvent.pointerDown(document.body, { button: 0 }), () => act(() => void window.dispatchEvent(new Event("resize")))]) {
       dismiss(); expect([screen.queryByTestId("canvas-more-menu"), document.activeElement]).toEqual([null, more]); click("canvas-tool-more");
@@ -120,7 +136,6 @@ describe("left rail & More menu", () => {
     click("canvas-tool-more"); click("canvas-tool-tray");
     expect([sidebar(), document.activeElement]).toEqual([null, more]);
 
-    const [node] = ops.listItemNodes(doc);
     selectByTestId(`canvas-node-${node!.id}`);
     click("canvas-tool-more");
     const live = rows().filter((r) => !r.disabled);
@@ -135,9 +150,20 @@ describe("left rail & More menu", () => {
 
     click("canvas-rail-layers");
     fireEvent.pointerDown(screen.getByTestId("canvas-tool-zoom"), { button: 0 }); expect(sidebar()).toBeTruthy();
-    click("canvas-tool-more"); fireEvent.pointerDown(screen.getByTestId("canvas-tool-explode"), { button: 0 }); expect(sidebar()).toBeTruthy();
+    click("canvas-tool-more"); fireEvent.pointerDown(screen.getByTestId("canvas-tool-fit"), { button: 0 }); expect(sidebar()).toBeTruthy();
     fireEvent.pointerDown(screen.getByTestId("canvas-world"), { button: 0 });
     await waitFor(() => expect(sidebar()).toBeNull());
+  });
+
+  it("floats inside its column and opens the library from an empty canvas", async () => {
+    renderWithCard(1440, { empty: true });
+    const nav = screen.getByTestId("canvas-navigation"), capsule = screen.getByTestId("canvas-toolbar").parentElement!;
+    expect([rail().classList.contains("pointer-events-none"), nav.closest(".glass"), capsule.closest(".glass"), capsule.classList.contains("pointer-events-auto")]).toEqual([true, nav, capsule, true]);
+    const empty = screen.getByTestId("canvas-empty"), open = within(empty).getByRole("button", { name: "Open library" });
+    fireEvent.pointerDown(open, { button: 0, clientX: 600, clientY: 400 });
+    expect(screen.queryByTestId("canvas-marquee")).toBeNull();
+    fireEvent.click(open);
+    expect([(await screen.findByTestId("canvas-sidebar")).dataset.tab, within(empty).queryByRole("button")]).toEqual(["assets", null]);
   });
 
   it("moved-tool shortcuts work with More closed (wide & 390 Snap)", () => {
@@ -166,7 +192,7 @@ describe("left rail & More menu", () => {
   });
 
   it("expands/collapses sidebar, persists, checks document order, bottom desktop fit, chat foot, and target sizing", async () => {
-    expect([/\bsize-11\b/.test(RAIL_BUTTON), /\bsm:size-9\b/.test(RAIL_BUTTON)]).toEqual([true, true]);
+    expect(["ui-md", "ui-icon", "max-sm:min-h-11", "pointer-coarse:min-h-11"].filter((c) => !RAIL_BUTTON.split(" ").includes(c))).toEqual([]);
     const first = renderWithCard(1440, { empty: true });
     expect(within(rail()).getAllByRole("button").length * 40 + 16 + 17 + 13).toBeLessThanOrEqual(900);
     expect(screen.getByTestId("canvas-empty").style.left).toBe("64px");
@@ -364,7 +390,7 @@ describe("rail geometry, dock clearance & phone regression", () => {
     mountMeasured(d2); click("canvas-rail-layers");
     for (const el of screen.getAllByRole("tab")) expect(el.className).toContain("max-sm:min-h-11");
     const hidden = screen.getByTestId(`canvas-layer-row-${txt}`);
-    expect([screen.getByTestId("canvas-sidebar-close").className.includes("max-sm:size-11"), hidden.className.includes("opacity-50"), hidden.className.includes("text-gray-400"), hidden.className.includes("focus-visible:ring-inset")]).toEqual([true, false, true, true]);
+    expect([screen.getByTestId("canvas-sidebar-close").className.includes("max-sm:size-11"), hidden.className.includes("opacity-50"), hidden.className.includes("text-muted-foreground"), hidden.className.includes("focus-visible:-outline-offset-2")]).toEqual([true, false, true, true]);
     click(`canvas-layer-row-${img}`); click("maker-inspector-open");
     expect([!!screen.getByTestId("canvas-tool-recipe"), !!screen.getByTestId("canvas-tool-delete"), !!screen.getByTestId("canvas-tool-more"), within(rail()).getAllByRole("button").length * 44 + 16 + 9 + 8 + 1 <= 664 - Math.ceil(664 * 0.46) - 16]).toEqual([true, true, true, true]);
     resetCase();

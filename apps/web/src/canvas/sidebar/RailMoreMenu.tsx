@@ -1,15 +1,17 @@
 "use client";
-import { Ellipsis, Settings } from "lucide-react";
+import { Check, Ellipsis, Settings } from "lucide-react";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "@/lib/cn";
+import { Button, IconButton, Row, Shortcut } from "@/ui";
+import { FLOAT_MENU } from "../chrome";
 import { bottomFadeMask, useMoreBelow } from "../useEdgeFade";
 import { navIndex, on } from "../utils";
-import { RAIL_BUTTON, railMenuPlace } from "./CanvasRail";
+import { railMenuPlace } from "./CanvasRail";
 
-export type MoreItem = { name: string; label: string; testId?: string; keys?: { show: string; aria: string }; icon: ReactNode; onClick: () => void; disabled?: boolean; checked?: boolean; radio?: boolean };
+export type MoreItem = { name: string; label: string; text?: string; testId?: string; keys?: { show: string; aria: string }; icon: ReactNode; onClick: () => void; disabled?: boolean; checked?: boolean; radio?: boolean };
 const ROW = "[role=menuitem],[role=menuitemcheckbox],[role=menuitemradio]";
-const menuHeight = (n: number) => n * (window.innerWidth < 640 || window.matchMedia?.("(pointer: coarse)").matches ? 44 : 34) + 12;
+const menuHeight = (n: number) => n * (window.innerWidth < 640 || window.matchMedia?.("(pointer: coarse)").matches ? 44 : 40) + 16;
 
 export function RailMoreMenu({ items, side, settings = false }: { items: MoreItem[]; side: number; settings?: boolean }) {
   const [name, label, Icon] = settings ? (["settings", "Canvas settings", Settings] as const) : (["more", "More tools", Ellipsis] as const);
@@ -28,10 +30,8 @@ export function RailMoreMenu({ items, side, settings = false }: { items: MoreIte
 
   return (
     <div className="relative shrink-0">
-      <button ref={btn} type="button" data-testid={`canvas-tool-${name}`} aria-label={label} title={label} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? menuId : undefined} className={RAIL_BUTTON}
-        onClick={() => { setPlace(railMenuPlace(btn.current, side, settings ? Math.max(156, menuHeight(items.length)) : menuHeight(items.length), 280)); setOpen((o) => !o); }}>
-        <Icon aria-hidden />
-      </button>
+      <IconButton ref={btn} size="md" data-testid={`canvas-tool-${name}`} label={label} icon={Icon} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? menuId : undefined} className="aria-expanded:bg-gray-800 aria-expanded:text-white"
+        onClick={() => { setPlace(railMenuPlace(btn.current, side, menuHeight(items.length), 280)); setOpen((o) => !o); }} />
       {open && typeof document !== "undefined" && createPortal(
         <div
           ref={(el) => { menu.current = el; fade.ref(el); }} id={menuId} role="menu" aria-label={label} tabIndex={-1}
@@ -42,26 +42,27 @@ export function RailMoreMenu({ items, side, settings = false }: { items: MoreIte
             const list = rows(), idx = navIndex(e.key, list.indexOf(document.activeElement as HTMLElement), list.length, { vertical: true });
             if (idx !== null) { e.preventDefault(); list[idx]?.focus(); }
           }}
-          className={cn("fixed z-[65] w-[min(280px,calc(100vw-72px))] overflow-y-auto rounded-2xl bg-gray-950 p-1.5 shadow-2xl ring-1 ring-white/[.06] outline-none motion-safe:animate-[chip-in_180ms_cubic-bezier(.25,.25,0,1)]", settings && "grid grid-cols-2 gap-x-1 gap-y-2 rounded-[20px] p-3")}
+          className={cn(FLOAT_MENU, "fixed z-[65] w-[min(280px,calc(100vw-72px))] overflow-y-auto", settings && "grid grid-cols-2 gap-x-1")}
         >
-          {settings && <p className="col-span-2 px-1 text-sm font-medium text-foreground">Rail position</p>}
-          {items.map((it) => (
-            <button key={it.name} type="button" tabIndex={-1} data-testid={it.testId ?? `canvas-tool-${it.name}`}
-              role={it.radio ? "menuitemradio" : it.checked === undefined ? "menuitem" : "menuitemcheckbox"}
-              aria-checked={it.checked} aria-label={it.label} title={it.label} aria-keyshortcuts={it.keys?.aria} disabled={it.disabled}
-              onClick={() => { close(); it.onClick(); }}
-              className={cn(
-                "flex h-[34px] w-full items-center gap-2.5 rounded-[10px] px-2.5 text-left text-[15px] leading-[22px] text-foreground outline-none transition-colors duration-100 ease-[cubic-bezier(.4,0,.2,1)] hover:bg-gray-900 focus-visible:bg-gray-900 disabled:opacity-35 disabled:hover:bg-transparent aria-checked:text-white max-sm:h-11 pointer-coarse:h-11 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-gray-400",
-                it.radio && "h-11 justify-center rounded-full bg-gray-900 text-center text-sm aria-checked:bg-white aria-checked:text-black",
-                settings && !it.radio && "col-span-2 h-11",
-              )}>
-              <span className="grid size-4 shrink-0 place-items-center [&_svg]:size-4 [&_svg]:stroke-[2.15]" aria-hidden>{it.icon}</span>
-              <span className={cn("min-w-0 truncate", !it.radio && "flex-1")}>{it.keys ? it.label.replace(/\s*\([^)]*\)$/, "") : it.label}</span>
-              {it.checked && !settings && <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-foreground" />}
-              {it.keys && <kbd aria-hidden className="shrink-0 font-sans text-[13px] text-muted-foreground tabular-nums">{it.keys.show}</kbd>}
-              {settings && !it.radio && it.checked !== undefined && <span aria-hidden className={cn("flex h-5 w-8 items-center rounded-full p-0.5", it.checked ? "justify-end bg-white" : "bg-gray-400")}><span className="size-4 rounded-full bg-black" /></span>}
-            </button>
-          ))}
+          {settings && <p className="col-span-2 px-3 pt-1 pb-2 text-xs text-muted-foreground">Rail position</p>}
+          {items.map((it) => {
+            const shared = {
+              tabIndex: -1, "data-testid": it.testId ?? `canvas-tool-${it.name}`, "aria-checked": it.checked, "aria-label": it.label, "aria-keyshortcuts": it.keys?.aria,
+              disabled: it.disabled, onClick: () => { close(); it.onClick(); },
+            };
+            const icon = <span className="grid size-4 shrink-0 place-items-center [&_svg]:size-4" aria-hidden>{it.icon}</span>;
+            if (it.radio) return <Button key={it.name} {...shared} role="menuitemradio" variant={it.checked ? "secondary" : "quiet"}>{icon}{it.label}</Button>;
+            return (
+              <Row key={it.name} {...shared} role={it.checked === undefined ? "menuitem" : "menuitemcheckbox"}
+                className={cn("min-h-10 max-sm:min-h-11 pointer-coarse:min-h-11 disabled:opacity-50", settings && "col-span-2")}>
+                {icon}
+                <span className="min-w-0 flex-1">{it.text ?? (it.keys ? it.label.replace(/\s*\([^)]*\)$/, "") : it.label)}</span>
+                {it.keys && <Shortcut shortcut={it.keys.show} className="shrink-0 text-xs tabular-nums" />}
+                {!settings && it.checked && <Check aria-hidden className="size-4 shrink-0" />}
+                {settings && it.checked !== undefined && <span aria-hidden className={cn("flex h-5 w-8 shrink-0 items-center rounded-control p-0.5", it.checked ? "justify-end bg-white" : "bg-gray-600")}><span className={cn("size-4 rounded-control", it.checked ? "bg-black" : "bg-white")} /></span>}
+              </Row>
+            );
+          })}
         </div>,
         document.body,
       )}

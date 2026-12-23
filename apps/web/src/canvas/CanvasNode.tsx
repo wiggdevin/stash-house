@@ -6,6 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 import { memo, type PointerEvent as ReactPointerEvent } from "react";
 import { GenerationPlaceholder } from "@/agent-ui/GenerationPlaceholder";
 import type { SheetProps } from "@/contracts";
+import { Badge } from "@/ui";
 import { KIND_RENDERERS } from "@/kinds/registry";
 import { LOD_PLAY_PX, lodFor, screenWidthOf, tileSizeFor } from "./cull";
 import { Handles } from "./Handles";
@@ -46,7 +47,7 @@ export const CanvasNode = memo(function CanvasNode({ node, zoom, selected, handl
 
   let body: React.ReactNode;
   if (node.genStatus) body = <GenerationPlaceholder node={node} />;
-  else if (lod === "dot") body = <div className="size-full rounded-grid" style={{ background: node.cache.colors?.[0] ?? "rgb(var(--gray-800))" }} />;
+  else if (lod === "dot") body = <div className="size-full rounded-grid bg-gray-800" style={{ background: node.cache.colors?.[0] }} />;
   else if (node.part) body = <PartBody item={item} part={node.part} label={partText} embedded={node.detachedFrom ? node.embedded : null} />;
   else if (lod === "sheet" && item) { const Sheet = renderer.Sheet as React.ComponentType<SheetProps>; body = <Sheet item={item as SheetProps["item"]} node={node} screenWidth={screenWidth} onViewChange={(view) => onViewChange(node.id, view)} />; }
   else if (summary) { const Card = renderer.Card; body = <Card summary={summary} size={tileSizeFor(screenWidth)} inView={screenWidth >= LOD_PLAY_PX} />; }
@@ -59,19 +60,18 @@ export const CanvasNode = memo(function CanvasNode({ node, zoom, selected, handl
       className={`${node.locked ? "group/lock " : ""}absolute select-none focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-gray-300`}
       style={{ left: node.left - w / 2, top: node.top - h / 2, width: w, height: h, transform: node.angle ? `rotate(${node.angle}deg)` : undefined, cursor: node.locked ? "default" : "grab" }}>
       {showCaption && (
-        <div data-testid={`canvas-node-caption-${node.id}`} aria-hidden className="pointer-events-none absolute bottom-full left-0 flex items-baseline gap-1.5 truncate pb-1.5 text-[11px] leading-none whitespace-nowrap"
+        <div data-testid={`canvas-node-caption-${node.id}`} aria-hidden className={"pointer-events-none absolute bottom-full left-0 truncate pb-1.5 text-xs leading-none " + (selected ? "text-white" : "text-muted-foreground")}
           style={{ width: screenWidth, transform: `scale(${1 / zoom})`, transformOrigin: "bottom left" }}>
-          <span className="font-medium text-muted-foreground uppercase">{part ? part.kind : renderer.label}</span>
-          <span className="truncate text-foreground">{part ? `${custom ?? part.detail}${node.detachedFrom ? `${custom || part.detail ? " " : ""}(detached)` : ""}` : title}</span>
+          {part ? [part.kind, custom ?? part.detail, node.detachedFrom && "(detached)"].filter(Boolean).join(" ") : title}
         </div>
       )}
-      <div className={`size-full rounded-grid bg-gray-900 [&_[data-testid=tile-chip]]:hidden ${lod === "sheet" ? "overflow-auto" : "pointer-events-none overflow-hidden"}`}
-        style={{ boxShadow: selected ? `0 0 0 ${2 / zoom}px rgb(var(--brand))` : undefined }}>
+      <div className={`size-full rounded-grid bg-gray-900 [&_[data-testid=tile-chip]]:hidden ${lod === "sheet" ? "overflow-auto" : "pointer-events-none overflow-hidden"} ${selected ? "outline-solid outline-brand" : ""}`}
+        style={selected ? { outlineWidth: 2 / zoom } : undefined}>
         {/* A node can be zoomed far past any preview width: cards, sheets and parts show originals here. */}
         <KeepOriginals>{body}</KeepOriginals>
       </div>
       {lod !== "dot" && (missing || placeholder) && (
-        <span data-testid={`canvas-node-${missing ? "missing" : "placeholder"}-${node.id}`} className="pointer-events-none absolute right-1 bottom-1 rounded-full bg-black/70 px-2 py-0.5 text-[11px] text-muted-foreground">{missing ? "missing" : "placeholder"}</span>
+        <Badge data-testid={`canvas-node-${missing ? "missing" : "placeholder"}-${node.id}`} className="pointer-events-none absolute right-1 bottom-1 origin-bottom-right" style={{ transform: `scale(${1 / zoom})` }}>{missing ? "Missing" : "Placeholder"}</Badge>
       )}
       {(node.referenceNote || node.referenceRole) && <ReferencePin node={node} zoom={zoom} open={openReference} />}
       {node.locked && (lod !== "dot" || selected) && <LockMark testId={`canvas-node-lock-${node.id}`} zoom={zoom} shown={selected} />}

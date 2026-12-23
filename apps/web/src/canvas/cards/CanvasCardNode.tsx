@@ -8,8 +8,9 @@ import { Handles } from "@/canvas/Handles";
 import type { Handle } from "@/canvas/resize";
 import { fadeMaskY, useEdgeFadeY } from "@/canvas/useEdgeFade";
 import { composing, scaledSize } from "@/canvas/utils";
+import { Button } from "@/ui";
 
-const CARD_CHIP_PX = 140;
+const CARD_CHIP_PX = 140, CARD_LABEL_PX = 64;
 
 function Field({ value, commit, multiline = false, readOnly, label, placeholder, maxLength, className, testId, inputRef, onEmptyBackspace }: {
   value: string; commit: (next: string) => void; multiline?: boolean; readOnly: boolean; label: string; placeholder: string; maxLength: number; className: string; testId: string;
@@ -30,7 +31,7 @@ function Field({ value, commit, multiline = false, readOnly, label, placeholder,
   const common = {
     "data-testid": testId, "aria-label": label, placeholder, maxLength, readOnly, value: shown,
     onChange: (e: { currentTarget: { value: string } }) => setDraft(e.currentTarget.value), onBlur: save, onKeyDown,
-    className: `min-w-0 bg-transparent outline-none placeholder:text-gray-500 focus-visible:rounded-sm focus-visible:ring-1 focus-visible:ring-[rgb(var(--brand))] read-only:cursor-default ${className}`,
+    className: `-mx-1 min-w-0 bg-transparent px-1 outline-none placeholder:text-muted-foreground focus-visible:rounded-media focus-visible:ring-1 focus-visible:ring-brand read-only:cursor-default ${className}`,
   };
   return multiline ? <textarea ref={inputRef} {...common} /> : <input ref={inputRef} type="text" {...common} />;
 }
@@ -50,40 +51,47 @@ export const CanvasCardNode = memo(function CanvasCardNode({ doc, card, zoom, se
       role="group" aria-label={label} aria-roledescription={card.cardKind === "checklist" ? "checklist card" : "note card"} tabIndex={0}
       onPointerDown={(e) => onPointerDown(e, card.id)} className="absolute select-none focus-visible:outline-none"
       style={{ left: card.left - w / 2, top: card.top - h / 2, width: w, height: h, transform: card.angle ? `rotate(${card.angle}deg)` : undefined, cursor: locked ? "default" : "grab" }}>
-      <section data-testid="canvas-card-body" className="flex size-full flex-col overflow-hidden rounded-xl border border-gray-800 bg-gray-900 text-gray-200"
-        style={{ boxShadow: selected ? `0 0 0 ${2 / zoom}px rgb(var(--brand))` : undefined }}>
-        {chip || !known ? (
-          <p className={`grid size-full place-items-center ${chip ? "p-2" : "p-3"} text-center text-xs text-muted-foreground`}>{chip ? label : "This card needs a newer version of the app."}</p>
+      <section data-testid="canvas-card-body" className={"flex size-full flex-col overflow-hidden rounded-card bg-raised text-foreground inner-rim " + (selected ? "outline-solid outline-brand" : "")}
+        style={selected ? { outlineWidth: 2 / zoom } : undefined}>
+        {chip ? (
+          <p className="grid shrink-0 origin-top-left place-items-center p-1 text-center text-xs text-muted-foreground" style={{ width: w * zoom, height: h * zoom, transform: `scale(${1 / zoom})` }}>
+            {w * zoom >= CARD_LABEL_PX && <span className="max-w-full truncate">{label}</span>}
+          </p>
+        ) : !known ? (
+          <p className="grid size-full place-items-center p-3 text-center text-xs text-muted-foreground">This card needs a newer version of the app.</p>
         ) : (
           <>
-            <header className="flex shrink-0 items-center gap-2 px-3 pt-3 pb-1">
-              <span className="shrink-0 text-[11px] leading-4 font-medium text-muted-foreground uppercase">{card.cardKind === "note" ? "Note" : "Checklist"}</span>
-              {rows.length > 0 && <span data-testid="canvas-card-progress" className="ml-auto shrink-0 text-[11px] leading-4 text-muted-foreground tabular-nums">{rows.filter((r) => r.done).length}/{rows.length}</span>}
+            <header className="flex shrink-0 items-center gap-2 px-3 pt-2 pb-1">
+              <Field testId="canvas-card-title" label="Card title" placeholder={card.cardKind === "note" ? "Untitled note" : "Untitled checklist"} value={card.title} maxLength={CARD_LIMITS.title} readOnly={locked} className="flex-1 py-1 text-sm font-medium text-white" commit={(title) => write("Edit card", () => setCardFields(doc, card.id, { title }, LOCAL))} />
+              {rows.length > 0 && <span data-testid="canvas-card-progress" className="shrink-0 text-xs text-muted-foreground tabular-nums">{rows.filter((r) => r.done).length}/{rows.length}</span>}
             </header>
-            <Field testId="canvas-card-title" label="Card title" placeholder="Untitled" value={card.title} maxLength={CARD_LIMITS.title} readOnly={locked} className="mx-3 shrink-0 py-1 text-sm font-medium text-white" commit={(title) => write("Edit card", () => setCardFields(doc, card.id, { title }, LOCAL))} />
             {card.cardKind === "note" ? (
               <div ref={scroll.ref} data-panel-scroll style={fadeMaskY(scroll.fade)} className="flex min-h-0 flex-1 touch-pan-y flex-col overflow-auto overscroll-contain px-3 pb-3">
-                <Field testId="canvas-card-body-text" label="Note text" placeholder="Write a note" multiline value={card.body ?? ""} maxLength={CARD_LIMITS.body} readOnly={locked} className="min-h-16 flex-1 resize-none py-1 text-xs text-gray-300" commit={(body) => write("Edit card", () => setCardFields(doc, card.id, { body }, LOCAL))} />
+                <Field testId="canvas-card-body-text" label="Note text" placeholder="Write a note" multiline value={card.body ?? ""} maxLength={CARD_LIMITS.body} readOnly={locked} className="min-h-16 flex-1 resize-none py-1 text-xs text-foreground" commit={(body) => write("Edit card", () => setCardFields(doc, card.id, { body }, LOCAL))} />
               </div>
             ) : (
-              <div ref={scroll.ref} data-panel-scroll style={fadeMaskY(scroll.fade)} className="min-h-0 flex-1 touch-pan-y overflow-auto overscroll-contain px-2 pb-2">
+              <div ref={scroll.ref} data-panel-scroll style={fadeMaskY(scroll.fade)} className="min-h-0 flex-1 touch-pan-y overflow-auto overscroll-contain px-1 pb-2">
                 <ul className="flex flex-col" aria-label="Rows">
                   {rows.map((r) => (
-                    <li key={r.id} data-testid={`canvas-card-row-${r.id}`} data-done={r.done || undefined} className="group flex min-h-8 items-center gap-2 rounded-[10px] px-1 hover:bg-gray-800/60">
-                      <button type="button" role="checkbox" aria-checked={r.done} aria-label={`${r.done ? "Untick" : "Tick"} ${r.text || "row"}`} data-testid={`canvas-card-tick-${r.id}`} disabled={locked}
+                    <li key={r.id} data-testid={`canvas-card-row-${r.id}`} data-done={r.done || undefined} className="group flex min-h-8 items-center">
+                      <Button variant="quiet" size="sm" role="checkbox" aria-checked={r.done} aria-label={`${r.done ? "Untick" : "Tick"} ${r.text || "row"}`} data-testid={`canvas-card-tick-${r.id}`} disabled={locked}
                         onClick={() => edit(r.done ? "Untick row" : "Tick row", () => setCardRow(doc, card.id, r.id, { done: !r.done }, LOCAL))}
-                        className={`grid size-4 shrink-0 place-items-center rounded-[4px] border outline-none focus-visible:ring-2 focus-visible:ring-white/40 disabled:cursor-default ${r.done ? "border-transparent bg-[rgb(var(--brand))] text-white" : "border-gray-600 bg-transparent"}`}>
-                        {r.done && <Check className="size-3" strokeWidth={3} aria-hidden />}
-                      </button>
-                      <Field testId={`canvas-card-row-text-${r.id}`} label="Row text" placeholder="List item" value={r.text} maxLength={CARD_LIMITS.rowText} readOnly={locked} className={`flex-1 py-1 text-xs ${r.done ? "text-muted-foreground line-through" : "text-gray-200"}`}
+                        className="w-8 p-0 focus-visible:-outline-offset-2 disabled:cursor-default disabled:opacity-100">
+                        <span className={`grid size-4 place-items-center rounded-media border ${r.done ? "border-transparent bg-brand text-paper" : "border-gray-500"}`}>
+                          {r.done && <Check className="size-3" strokeWidth={3} aria-hidden />}
+                        </span>
+                      </Button>
+                      <Field testId={`canvas-card-row-text-${r.id}`} label="Row text" placeholder="List item" value={r.text} maxLength={CARD_LIMITS.rowText} readOnly={locked} className={`flex-1 py-1 text-xs ${r.done ? "text-muted-foreground line-through" : "text-foreground"}`}
                         inputRef={(el) => { if (el) rowInputs.current.set(r.id, el); else rowInputs.current.delete(r.id); }}
                         commit={(text) => write("Edit row", () => setCardRow(doc, card.id, r.id, { text }, LOCAL), r.id)}
                         onEmptyBackspace={locked ? undefined : () => edit("Delete row", () => removeCardRow(doc, card.id, r.id, LOCAL))} />
-                      {!locked && <button type="button" aria-label={`Delete ${r.text || "row"}`} data-testid={`canvas-card-delete-${r.id}`} onClick={() => edit("Delete row", () => removeCardRow(doc, card.id, r.id, LOCAL))} className="grid size-6 shrink-0 place-items-center rounded-full text-gray-500 opacity-0 outline-none group-hover:opacity-100 hover:text-gray-200 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-white/40 pointer-coarse:opacity-100"><X className="size-3.5" aria-hidden /></button>}
+                      {!locked && <Button variant="quiet" size="sm" icon={X} aria-label={`Delete ${r.text || "row"}`} data-testid={`canvas-card-delete-${r.id}`} onClick={() => edit("Delete row", () => removeCardRow(doc, card.id, r.id, LOCAL))}
+                        className="w-8 p-0 focus-visible:-outline-offset-2 text-muted-foreground opacity-0 group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100" />}
                     </li>
                   ))}
                 </ul>
-                {!locked && rows.length < CARD_LIMITS.rows && <button type="button" data-testid="canvas-card-add-row" onClick={() => edit("Add row", () => { focusRow.current = addCardRow(doc, card.id, { text: "" }, LOCAL); })} className="mt-0.5 flex min-h-8 w-full items-center gap-2 rounded-[10px] px-1 text-xs text-muted-foreground outline-none hover:bg-gray-800/60 hover:text-gray-200 focus-visible:ring-2 focus-visible:ring-white/40"><Plus className="size-4" aria-hidden />Add row</button>}
+                {!locked && rows.length < CARD_LIMITS.rows && <Button variant="quiet" size="sm" icon={Plus} data-testid="canvas-card-add-row" className="w-full justify-start gap-2 px-2 focus-visible:-outline-offset-2 text-muted-foreground"
+                  onClick={() => edit("Add row", () => { focusRow.current = addCardRow(doc, card.id, { text: "" }, LOCAL); })}>Add row</Button>}
               </div>
             )}
           </>

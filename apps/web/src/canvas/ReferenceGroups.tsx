@@ -4,7 +4,9 @@ import { GROUP_NAME_MAX } from "@stash/schema";
 import { Group, Lock, Pin, Replace, SquareMousePointer, Ungroup, Unlink } from "lucide-react";
 import { useLayoutEffect, useRef } from "react";
 import { nodeRect } from "./cull";
-import { RAIL_BUTTON } from "./sidebar/CanvasRail";
+import { cn } from "@/lib/cn";
+import { Button, focusRing, IconButton, Tooltip } from "@/ui";
+import { FLOAT } from "./chrome";
 import type { Size, Viewport } from "./viewport";
 
 type Point = { x: number; y: number };
@@ -41,13 +43,13 @@ export function GroupOutline({ group, zoom, editing, target, edit, rename, disso
   const original = useRef(""), input = useRef<HTMLInputElement>(null), { left, top } = nodeRect(group.bounds);
   useLayoutEffect(() => { if (editing && input.current) { original.current = input.current.value; input.current.focus({ preventScroll: true }); input.current.select(); } }, [editing]);
   return (
-    <div data-testid={`reference-group-${group.id}`} className={`pointer-events-none absolute rounded-xl ${target ? "bg-brand/10" : "bg-white/[.035]"}`}
-      style={{ left, top, width: group.bounds.width, height: group.bounds.height, boxShadow: `0 0 0 ${(target ? 2 : 1) / zoom}px ${target ? "rgb(var(--brand))" : "rgb(var(--white) / .22)"}` }}>
+    <div data-testid={`reference-group-${group.id}`} className={`pointer-events-none absolute rounded-row ${target ? "bg-brand/10 text-brand" : "bg-white/5 text-white/20"}`}
+      style={{ left, top, width: group.bounds.width, height: group.bounds.height, boxShadow: `0 0 0 ${(target ? 2 : 1) / zoom}px currentColor` }}>
       <div className={`pointer-events-auto absolute bottom-full left-0 ${editing ? "z-20" : "z-10"} flex origin-bottom-left items-center gap-0.5 pb-1 text-sm font-medium text-foreground`}
         style={{ transform: `scale(${1 / zoom})` }} onPointerDown={(e) => e.stopPropagation()}>
         {editing ? (
           <input ref={input} aria-label="Group title" data-group-title defaultValue={group.name} maxLength={GROUP_NAME_MAX}
-            className="h-11 w-48 rounded-lg border border-gray-400 bg-gray-950 px-3 text-base text-white outline-none focus:ring-2 focus:ring-gray-300 sm:h-9 sm:text-sm"
+            className={cn("h-11 w-48 rounded-row bg-field px-3 text-base text-white sm:h-9 sm:text-sm", focusRing)}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing) return;
               if (e.key === "Escape") e.currentTarget.value = original.current;
@@ -55,12 +57,14 @@ export function GroupOutline({ group, zoom, editing, target, edit, rename, disso
             }}
             onBlur={(e) => { const title = e.currentTarget.value.trim(); edit(null); if (title && title !== original.current && title !== group.name) rename(title); }} />
         ) : (
-          <button aria-label={`Rename group ${group.name}`} title={group.name} disabled={group.locked} style={{ maxWidth: Math.max(60, Math.min(256, group.bounds.width * zoom - 44)) }}
-            className="min-h-11 rounded-lg px-1 text-left text-white outline-none hover:bg-gray-800 focus-visible:ring-2 focus-visible:ring-gray-300 sm:min-h-9 pointer-coarse:min-h-11" onClick={() => edit(group.id)}>
-            <span className="line-clamp-2 text-xs leading-tight [overflow-wrap:anywhere] sm:text-sm">{group.name}</span>
-          </button>
+          <Tooltip label={group.name}>
+            <Button variant="quiet" size="sm" aria-label={`Rename group ${group.name}`} disabled={group.locked} style={{ maxWidth: Math.max(60, Math.min(256, group.bounds.width * zoom - 44)) }}
+              className="shrink justify-start rounded-row px-1 text-left text-white disabled:opacity-100 sm:min-h-9 sm:text-sm" onClick={() => edit(group.id)}>
+              <span className="line-clamp-2 leading-tight [overflow-wrap:anywhere]">{group.name}</span>
+            </Button>
+          </Tooltip>
         )}
-        {group.locked ? <Lock aria-label="Locked" className="size-4" /> : !editing && <button className={RAIL_BUTTON} aria-label={`Ungroup ${group.name}`} title="Ungroup" onClick={dissolve}><Ungroup aria-hidden /></button>}
+        {group.locked ? <Lock aria-label="Locked" className="size-4 shrink-0" /> : !editing && <IconButton label={`Ungroup ${group.name}`} icon={Ungroup} onClick={dissolve} />}
       </div>
     </div>
   );
@@ -75,17 +79,17 @@ export function SelectionTools({ left, right, count, selecting, toggle, group, n
   left: number; right: number; count: number; selecting: boolean; toggle: () => void;
   group?: () => void; attachedPart?: boolean; note?: () => void; remove?: () => void; replace?: () => void;
 }) {
-  const action = `${RAIL_BUTTON} !flex !w-auto min-w-11 justify-center gap-1.5 px-2.5 text-sm font-medium max-sm:gap-1 max-sm:px-1.5`;
+  const tight = "max-sm:px-2";
   return (
-    <div className={`pointer-events-none absolute z-20 flex flex-col items-center gap-1 sm:top-3 ${count > 1 ? "top-29" : "top-12"}`} style={{ left, right }}>
-      <div role="group" aria-label="Selection actions" onPointerDown={(e) => e.stopPropagation()} className="pointer-events-auto flex max-w-full items-center rounded-full border border-white/10 bg-gray-950 p-1 shadow-xl">
-        {group && <button className={action} aria-pressed={selecting} onClick={toggle} title="Tap cards to add or remove them"><SquareMousePointer aria-hidden />{selecting ? `Done (${count})` : "Select"}</button>}
-        {note && <button className={action} onClick={note}><Pin aria-hidden />Note</button>}
-        {replace && <button className={RAIL_BUTTON} aria-label="Replace item" title="Replace item" onClick={replace}><Replace aria-hidden /></button>}
-        {(remove || attachedPart) && <button disabled={!remove} className={RAIL_BUTTON} aria-label="Remove from group" title="Remove from group" onClick={remove}><Unlink aria-hidden /></button>}
-        {group && <button className={action} disabled={!count} onClick={group} aria-keyshortcuts="Meta+g Control+g" title="Group (⌘/Ctrl G)"><Group aria-hidden />Group</button>}
+    <div className={`pointer-events-none absolute z-20 flex flex-col items-center gap-1 sm:top-3 ${count > 1 ? "top-29" : "top-16"}`} style={{ left, right }}>
+      <div role="group" aria-label="Selection actions" onPointerDown={(e) => e.stopPropagation()} className={cn(FLOAT, "pointer-events-auto flex max-w-full items-center rounded-control p-1 max-sm:p-0.5 [&_.ui-control:focus-visible]:-outline-offset-4")}>
+        {group && <Tooltip label="Tap cards to add or remove them"><Button variant="quiet" size="sm" icon={SquareMousePointer} pressed={selecting} className={tight} onClick={toggle}>{selecting ? `Done (${count})` : "Select"}</Button></Tooltip>}
+        {note && <Button variant="quiet" size="sm" icon={Pin} className={tight} onClick={note}>Note</Button>}
+        {replace && <IconButton label="Replace item" icon={Replace} onClick={replace} />}
+        {(remove || attachedPart) && <IconButton label="Remove from group" icon={Unlink} disabled={!remove} onClick={remove} />}
+        {group && <Tooltip label="Group selection" shortcut="Meta+G"><Button variant="quiet" size="sm" icon={Group} className={tight} disabled={!count} onClick={group} aria-keyshortcuts="Meta+g Control+g">Group</Button></Tooltip>}
       </div>
-      {attachedPart && <p role="status" className="rounded-lg bg-gray-950 px-3 py-2 text-center text-xs text-white">Remove from group is unavailable. Deselect the attached part first.</p>}
+      {attachedPart && <p role="status" className={cn(FLOAT, "rounded-row px-3 py-2 text-center text-xs")}>Deselect the attached part to remove the rest from the group.</p>}
     </div>
   );
 }

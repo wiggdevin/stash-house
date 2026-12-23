@@ -22,10 +22,13 @@ import { BoardList, KindList } from "@/tray/TrayLists";
 import { TrayTile } from "@/tray/TrayTile";
 import { useTraySelection } from "@/tray/useTraySelection";
 import { readTrayWidth, trayColumns, writeTrayWidth } from "@/tray/width";
+import { Button, IconButton, Tooltip } from "@/ui";
+import { FLOAT, PANEL } from "./chrome";
 import { navIndex } from "./utils";
 
 export const STASH_ITEM_MIME = "application/x-stash-item";
 const TAB_LABEL: Record<TrayTab, string> = { all: "All", favourites: "Favorites", boards: "Boards", kinds: "Kind", made: "Made" };
+const REMOVE_FAVORITES = "Remove Favorites filter";
 const otherRole = (p: PickT) => (p.role === "background" ? "component" : "background");
 
 export interface CanvasTrayProps {
@@ -97,46 +100,52 @@ export function CanvasTray({ onAdd, onAddSelection, onDragStart, onClose, onSeen
   const kind = filters.kind && KIND_RENDERERS[filters.kind].label;
   const sub = place.tab === "boards" ? board : place.tab === "kinds" ? kind : null;
   const context = [filters.favorite && place.tab !== "favourites" && "Favorites", place.tab !== "boards" && board, place.tab !== "kinds" && kind].filter(Boolean).join(" · ");
-  const emptyText = combined ? "No items match these filters" : place.tab === "favourites" ? "No favourites yet"
-    : place.tab === "made" ? (debounced ? "Nothing made matches" : "Nothing made yet. Save a make from the canvas and it lands here.") : debounced ? "No items match" : "No items";
+  const emptyText = combined ? "No matches" : place.tab === "favourites" ? "No favourites yet"
+    : place.tab === "made" ? (debounced ? "No matches" : "Nothing made yet.") : debounced ? "No matches" : "No items";
   const statusMsg = items.isLoading ? "Loading" : items.isError ? "The library did not load." : items.data && !list.length ? emptyText : null;
   const Root = embedded ? "div" : "aside";
 
   return (
     <Root data-testid="canvas-tray" data-hotkey-boundary data-canvas-undo aria-label="Library" style={embedded ? { marginBottom: keyboard } : { width, bottom: keyboard }}
       className={cn(
-        "max-[641px]:[&_button]:min-h-11 max-[641px]:[&_button]:min-w-11 pointer-coarse:[&_button]:min-h-11 pointer-coarse:[&_button]:min-w-11 [&_button:focus-visible]:outline-2 [&_button:focus-visible]:-outline-offset-3 [&_button:focus-visible]:outline-gray-300",
-        embedded ? "flex min-h-0 flex-1 flex-col" : "absolute top-0 bottom-0 left-0 z-20 flex max-w-full flex-col rounded-r-[20px] border-r border-white/[.06] bg-gray-950 shadow-[8px_0_40px_rgba(0,0,0,.35)] max-[640px]:!w-full max-[640px]:rounded-none max-[640px]:z-[45]",
+        // Touch size and focus for the library tiles and lists. Shared controls bring their own.
+        "max-[641px]:[&_button:not(.ui-control)]:min-h-11 max-[641px]:[&_button:not(.ui-control)]:min-w-11 pointer-coarse:[&_button:not(.ui-control)]:min-h-11 pointer-coarse:[&_button:not(.ui-control)]:min-w-11 [&_button:not(.ui-control):focus-visible]:outline-2 [&_button:not(.ui-control):focus-visible]:-outline-offset-3 [&_button:not(.ui-control):focus-visible]:outline-gray-300",
+        embedded ? "flex min-h-0 flex-1 flex-col" : ["absolute top-0 bottom-0 left-0 z-20 flex max-w-full flex-col min-[641px]:rounded-r-panel max-[640px]:!w-full max-[640px]:z-[45]", PANEL],
       )}
       onPointerDown={(e) => e.stopPropagation()} onWheel={(e) => e.stopPropagation()}
       onKeyDown={(e) => { if (e.key === "Escape" && !(e.target instanceof HTMLElement && e.target.closest("input, textarea, select"))) onClose(); }}>
       {!embedded && <ResizeHandle width={width} onWidth={setWidth} onCommit={writeTrayWidth} />}
-      <div className="flex shrink-0 items-center border-b border-white/[.06] px-3">
-        <div role="tablist" aria-label="Library views" className="flex min-w-0 flex-1 justify-between gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      <div className={cn("flex shrink-0 items-center gap-1 px-3 pb-2", !embedded && "pt-3")}>
+        <div role="tablist" aria-label="Library views" className="flex min-w-0 flex-1 gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
           onKeyDown={(e) => {
             const tabs = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')), idx = navIndex(e.key, tabs.indexOf(e.target as HTMLButtonElement), tabs.length);
             if (idx !== null) { e.preventDefault(); tabs[idx]?.focus(); }
           }}>
-          {TRAY_TABS.map((t) => (
-            <button key={t} type="button" role="tab" aria-selected={place.tab === t} title={t === "favourites" && filters.favorite ? "Remove Favorites filter" : undefined}
-              tabIndex={place.tab === t ? 0 : -1} data-testid={`canvas-tray-tab-${t}`} onClick={() => go({ tab: t, board: null, kind: null })}
-              className={cn("h-9 shrink-0 border-b-2 px-1 text-xs font-medium outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-gray-400 focus-visible:ring-inset max-sm:h-11 pointer-coarse:h-11", place.tab === t ? "border-white text-white" : "border-transparent text-muted-foreground hover:text-white")}>
-              {TAB_LABEL[t]}
-            </button>
-          ))}
+          {TRAY_TABS.map((t) => {
+            const removes = t === "favourites" && filters.favorite;
+            const tab = (
+              <Button key={t} role="tab" aria-selected={place.tab === t} aria-description={removes ? REMOVE_FAVORITES : undefined}
+                tabIndex={place.tab === t ? 0 : -1} data-testid={`canvas-tray-tab-${t}`} onClick={() => go({ tab: t, board: null, kind: null })}
+                size="sm" variant={place.tab === t ? "secondary" : "quiet"} className="px-2.5 focus-visible:-outline-offset-2">
+                {TAB_LABEL[t]}
+              </Button>
+            );
+            // Muted, not unwrapped: a change of wrapper would remount the tab and drop its focus.
+            return t === "favourites" ? <Tooltip key={t} label={REMOVE_FAVORITES} muted={!removes}>{tab}</Tooltip> : tab;
+          })}
         </div>
-        {!embedded && <button type="button" data-testid="canvas-tray-close" aria-label="Close library" onClick={onClose} className="ml-1 grid size-8 shrink-0 place-items-center rounded-full text-muted-foreground hover:bg-white/[.06] hover:text-white"><X className="size-4" strokeWidth={2.15} aria-hidden /></button>}
+        {!embedded && <IconButton data-testid="canvas-tray-close" label="Close library" icon={X} onClick={onClose} />}
       </div>
       {context && (
-        <div className="flex items-center gap-2 px-3 pt-2 text-xs text-muted-foreground">
+        <div className="flex items-center gap-2 px-3 text-xs text-muted-foreground">
           <span className="min-w-0 flex-1 truncate">{context}</span>
-          <button type="button" className="shrink-0 text-foreground hover:text-white" onClick={() => go(TRAY_START)}>Clear filters</button>
+          <Button size="sm" variant="quiet" onClick={() => go(TRAY_START)}>Clear filters</Button>
         </div>
       )}
       {sub !== null && (
         <div className="flex items-center gap-1 px-2 pb-1">
-          <button type="button" data-testid="canvas-tray-back" aria-label={place.tab === "boards" ? "Back to boards" : "Back to kinds"} onClick={() => go({ ...place, board: null, kind: null })} className="grid size-8 place-items-center rounded-full text-[#a3a3a3] hover:bg-white/[.06] hover:text-white"><ChevronLeft className="size-4" strokeWidth={2.15} aria-hidden /></button>
-          <h2 className="min-w-0 flex-1 truncate text-[15px] font-medium text-white">{sub}</h2>
+          <IconButton data-testid="canvas-tray-back" label={place.tab === "boards" ? "Back to boards" : "Back to kinds"} icon={ChevronLeft} onClick={() => go({ ...place, board: null, kind: null })} />
+          <h2 className="min-w-0 flex-1 truncate text-sm font-medium text-white">{sub}</h2>
         </div>
       )}
       <div ref={scroller} role="tabpanel" aria-label={sub ?? TAB_LABEL[place.tab]} data-testid="canvas-tray-list" onScroll={more} className="min-h-0 flex-1 scroll-pb-20 overflow-y-auto overscroll-contain px-3 pt-2 pb-20">
@@ -145,7 +154,7 @@ export function CanvasTray({ onAdd, onAddSelection, onDragStart, onClose, onSeen
           : (
             <>
               {statusMsg && <p data-testid={items.data && !list.length ? "canvas-tray-empty" : undefined} className="px-4 py-6 text-center text-sm text-muted-foreground">{statusMsg}</p>}
-              {list.length > 0 && <p className="pb-2 text-[12px] text-muted-foreground tabular-nums" data-testid="canvas-tray-count">{list.length < total ? `${list.length} of ${total}` : `${total}`} {place.tab === "made" || query?.board === MADE_BOARD_ID ? "made" : "items"}</p>}
+              {list.length > 0 && <p className="pb-2 text-xs text-muted-foreground tabular-nums" data-testid="canvas-tray-count">{list.length < total ? `${list.length} of ${total}` : `${total}`} {place.tab === "made" || query?.board === MADE_BOARD_ID ? "made" : "items"}</p>}
               <div className="flex gap-2" role="group" aria-label="Items">
                 {splitColumns(list, cols).map((col, i) => (
                   <ul key={i} className="flex min-w-0 flex-1 flex-col">
@@ -158,16 +167,16 @@ export function CanvasTray({ onAdd, onAddSelection, onDragStart, onClose, onSeen
                   </ul>
                 ))}
               </div>
-              {isFetchingNextPage && <p className="py-3 text-center text-[12px] text-muted-foreground">Loading more</p>}
+              {isFetchingNextPage && <p className="py-3 text-center text-xs text-muted-foreground">Loading more</p>}
             </>
           )}
       </div>
       {(selected.length > 0 || selection.message || (picksOn && picks.length > 0)) && (
         <div className="mb-16 max-h-[35%] shrink-0 overflow-y-auto overscroll-contain">
           {(busy || selection.message) && (
-            <div role="status" className="sticky top-0 z-10 flex items-center justify-between gap-2 border-t border-white/[.06] bg-gray-950 px-3 py-2 text-[13px] text-white tabular-nums">
+            <div role="status" className="sticky top-0 z-10 flex items-center justify-between gap-2 border-t border-white/10 bg-surface px-3 py-2 text-xs text-white tabular-nums">
               {selection.message}
-              {busy && <button type="button" data-testid="canvas-tray-stop" autoFocus className="h-8 shrink-0 rounded-full bg-gray-800 px-4 font-medium hover:bg-gray-700" onClick={selection.stop}>Stop</button>}
+              {busy && <Button size="sm" variant="secondary" data-testid="canvas-tray-stop" autoFocus onClick={selection.stop}>Stop</Button>}
             </div>
           )}
           {!busy && selected.length > 0 && <SelectionBar count={selected.length} picksOn={picksOn} canPick={canPick} onAddAll={selection.addAll} onClear={() => selection.clear()} onPickAll={(role) => { if (!canvasId || !canPick) return; for (const itemId of selected) addPick(canvasId, { itemId, role }); selection.clear(); }} />}
@@ -175,15 +184,12 @@ export function CanvasTray({ onAdd, onAddSelection, onDragStart, onClose, onSeen
         </div>
       )}
       <div className="pointer-events-none relative z-10 -mt-16 flex h-16 shrink-0 items-center px-3" data-testid="canvas-tray-search-bar">
-        <div role="search" aria-label="Assets" className="pointer-events-auto flex h-11 w-full max-[641px]:h-12 pointer-coarse:h-12 items-center rounded-full border border-gray-700 bg-gray-900 pl-3.5 text-muted-foreground shadow-xl focus-within:ring-2 focus-within:ring-gray-400">
-          <Search className="mr-2 size-[18px] shrink-0" strokeWidth={2.15} aria-hidden />
-          <input data-testid="canvas-tray-search" aria-label="Search the library" placeholder="Search" value={q} onChange={(e) => setQ(e.target.value)} className="h-11 min-w-11 flex-1 bg-transparent text-sm text-white outline-none placeholder:text-muted-foreground max-sm:text-base" />
-          <button type="button" data-testid="canvas-tray-select-mode" aria-label="Select several" title="Select several" aria-pressed={selectMode} onClick={() => setSelectMode((v) => !v)} className="grid size-10 shrink-0 place-items-center rounded-full hover:text-white focus-visible:ring-2 focus-visible:ring-gray-400 aria-pressed:bg-gray-700 aria-pressed:text-white max-sm:size-11"><SquareMousePointer className="size-[18px]" strokeWidth={2.15} aria-hidden /></button>
-          <button type="button" data-testid="canvas-tray-select-all" title={selectLabel} aria-label={selectLabel} aria-pressed={allSelected} disabled={busy || pendingSearch || !query || !total || !order.length}
-            onClick={() => query && selection.selectAll(query, onSeen, () => void items.refetch())}
-            className="mr-1 flex h-9 shrink-0 items-center justify-center gap-1 rounded-full bg-gray-800 px-2.5 text-xs font-medium text-white hover:bg-gray-700 disabled:opacity-40">
-            {width >= 320 && <SquareCheck className="size-4" strokeWidth={2.15} aria-hidden />}{allSelected ? "Clear" : selectLabel}
-          </button>
+        <div role="search" aria-label="Assets" className={cn(FLOAT, "pointer-events-auto flex h-11 w-full items-center gap-1 rounded-control pr-1.5 pl-4 outline-white/50 has-[input:focus]:outline-1 max-sm:h-13 max-sm:pr-1 pointer-coarse:h-13 pointer-coarse:pr-1")}>
+          <Search className="mr-1 size-4 shrink-0 text-muted-foreground" aria-hidden />
+          <input data-testid="canvas-tray-search" aria-label="Search the library" placeholder="Search" value={q} onChange={(e) => setQ(e.target.value)} className="h-11 min-w-11 flex-1 bg-transparent text-sm text-white outline-none placeholder:text-muted-foreground max-sm:text-base pointer-coarse:text-base" />
+          <IconButton data-testid="canvas-tray-select-mode" label="Select several" icon={SquareMousePointer} pressed={selectMode} onClick={() => setSelectMode((v) => !v)} />
+          <IconButton data-testid="canvas-tray-select-all" label={selectLabel} icon={SquareCheck} pressed={allSelected} disabled={busy || pendingSearch || !query || !total || !order.length}
+            onClick={() => query && selection.selectAll(query, onSeen, () => void items.refetch())} />
         </div>
       </div>
     </Root>

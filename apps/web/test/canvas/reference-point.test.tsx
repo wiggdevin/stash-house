@@ -64,6 +64,10 @@ describe("reference notes, pins, and reference groups", () => {
     expect([card(id).contains(pin), card(id).getAttribute("aria-label")]).toEqual([true, expect.stringMatching(/chart/i)]);
     fireEvent.click(pin);
     expect((noteInput() as HTMLTextAreaElement).value).toBe("Bold peaks");
+    const near = REFERENCE_NOTE_MAX * 0.8;
+    fireEvent.change(noteInput(), { target: { value: "x".repeat(near - 1) } }); expect(noteInput().hasAttribute("aria-describedby")).toBe(false);
+    fireEvent.change(noteInput(), { target: { value: "x".repeat(near) } });
+    expect(document.getElementById(noteInput().getAttribute("aria-describedby")!)?.textContent).toBe(`${near} / ${REFERENCE_NOTE_MAX}`);
     fireEvent.change(noteInput(), { target: { value: "Discard" } }); fireEvent.keyDown(noteInput(), { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(ops.listItemNodes(doc)[0]!.referenceNote).toBe("Bold peaks");

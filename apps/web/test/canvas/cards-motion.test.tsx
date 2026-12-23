@@ -189,13 +189,13 @@ describe("Make motion (N3 & fixes)", () => {
     const layer = addLayer(doc, { frameId: f, itemId: WIDE.id, itemKind: "image", media: FIXTURES.image.payload.media, mediaKind: "image", x: 0, y: 0, width: 200, height: 200 }, LOCAL);
     mkHost(doc);
 
-    expect(motionTool().disabled).toBe(true);
+    fireEvent.click(screen.getByTestId("canvas-tool-more")); expect(screen.queryByTestId("canvas-tool-motion")).toBeNull();
     pickNode(`canvas-node-${a}`); expect(motionTool().disabled).toBe(false);
     pickNode(`canvas-node-${b}`); expect(motionTool().disabled).toBe(false);
     pickNode(`canvas-node-${a}`, 2, { shiftKey: true }); expect(motionTool().disabled).toBe(true);
-    pickNode(`canvas-node-${pal}`); expect(motionTool().title).toContain("only image and video");
-    pickNode(`canvas-node-${locked}`); expect(motionTool().title).toContain("locked");
-    pickNode(`canvas-node-${gen}`); expect(motionTool().title).toContain("wait for the generation");
+    pickNode(`canvas-node-${pal}`); expect(motionTool().getAttribute("aria-label")).toContain("only image and video");
+    pickNode(`canvas-node-${locked}`); expect(motionTool().getAttribute("aria-label")).toContain("locked");
+    pickNode(`canvas-node-${gen}`); expect(motionTool().getAttribute("aria-label")).toContain("wait for the generation");
     pickNode(`maker-node-${layer}`); expect(motionTool().disabled).toBe(true);
     expect([motionPresetFor(1920, 1080), motionPresetFor(4, 3), motionPresetFor(1080, 1920), motionPresetFor(3, 4), motionPresetFor(1, 1), motionPresetFor(5, 4), motionPresetFor(4, 5)]).toEqual([
       "motion-wide", "motion-wide", "motion-vertical", "motion-vertical", "motion-square", "motion-square", "motion-square",
@@ -204,8 +204,8 @@ describe("Make motion (N3 & fixes)", () => {
 
     const narrowDoc = createCanvasDoc(), na = placeItemCard(narrowDoc, WIDE, 0);
     mkHost(narrowDoc, { width: 500, height: 800 });
-    expect([screen.queryByTestId("canvas-tool-motion"), Boolean(motionTool().closest("[role=menu]"))]).toEqual([null, true]);
-    pickNode(`canvas-node-${na}`); expect(motionTool().disabled).toBe(false);
+    pickNode(`canvas-node-${na}`);
+    expect([screen.queryByTestId("canvas-tool-motion"), Boolean(motionTool().closest("[role=menu]")), motionTool().disabled]).toEqual([null, true, false]);
   });
 
   it.each([

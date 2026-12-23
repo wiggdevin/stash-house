@@ -155,7 +155,7 @@ describe("inline rename", () => {
     expect([!!screen.getByTestId("canvas-sidebar"), document.activeElement]).toEqual([true, editing]);
   });
 
-  it("refuses locked, slot, app-screen, owned-prefix renames; view-only hides controls", () => {
+  it("refuses locked, slot, app-screen, owned-prefix renames; view-only hides controls", async () => {
     const s = seed();
     setLocked(s.doc, [s.two], true, LOCAL);
     const app = createFrame(s.doc, { makeType: "app-screen", presetId: "app-iphone", name: "Screen", x: 3000, y: 0, makeId: "m_" + "d".repeat(32) }, LOCAL);
@@ -164,7 +164,9 @@ describe("inline rename", () => {
     const refuseF2 = (id: string, msg: string) => { row(id).focus(); fireEvent.keyDown(row(id), { key: "F2" }); expect([screen.queryByTestId(`canvas-layer-rename-${id}`), error()]).toEqual([null, `Rename: ${msg}`]); };
     refuseF2(s.two, "Card two is locked; unlock it first");
     const appWhy = "Screen is an app screen; its flow finds its states by this name";
-    expect(row(app).title).toBe(appWhy);
+    expect([row(app).title, row(app).getAttribute("aria-description"), row(s.text).hasAttribute("aria-description")]).toEqual(["", appWhy, false]);
+    fireEvent.pointerMove(row(app), { pointerType: "mouse" });
+    expect((await screen.findByRole("tooltip")).textContent).toBe(appWhy);
     refuseF2(app, appWhy);
     for (const owned of ["ad.headline", "brand.swatch.0", "sb.still"]) {
       commitText(s.text, owned);
@@ -180,7 +182,7 @@ describe("inline rename", () => {
 
     const rows = buildLayerRows({ frames: [get(s.doc, "artboards", s.frame)!], children: new Map([[s.frame, frameChildIds(s.doc, s.frame).map((id) => get(s.doc, "artboards", id)!)]]), items: [], sections: [] } as unknown as Parameters<typeof buildLayerRows>[0]);
     render(<LayersPanel rows={rows} selected={[]} onPick={() => {}} sheet />);
-    expect([document.querySelector("[aria-keyshortcuts]"), row(s.text).title, screen.queryByTestId(`canvas-layer-rename-button-${s.text}`), screen.queryByTestId(`canvas-layer-handle-${s.text}`)]).toEqual([null, "", null, null]);
+    expect([document.querySelector("[aria-keyshortcuts]"), row(s.text).getAttribute("aria-description"), screen.queryByTestId(`canvas-layer-rename-button-${s.text}`), screen.queryByTestId(`canvas-layer-handle-${s.text}`)]).toEqual([null, null, null, null]);
   });
 
   it("handles peer rename/reorder/delete/lock/replace/slot/untouched during active edit", async () => {
