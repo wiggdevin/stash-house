@@ -97,7 +97,7 @@ describe("motion panel presets, steps, freshness, requests & frame switch", () =
     const save = screen.getByTestId("make-save") as HTMLButtonElement;
     await waitFor(() => expect(save.disabled).toBe(disabled));
     if (kind === "none") expect([screen.getByTestId("make-save-waits").textContent, save.getAttribute("aria-describedby")]).toEqual(["Render an MP4 before saving.", screen.getByTestId("make-save-waits").id]);
-    if (kind === "stale") expect([screen.getByText("Previous render"), screen.getByTestId("motion-output-download").textContent, screen.getByTestId("make-render-first").textContent]).toEqual([expect.anything(), expect.stringContaining("Download previous MP4"), "Render again"]);
+    if (kind === "stale") expect([screen.getByText("Previous render"), screen.getByTestId("motion-output-download").getAttribute("aria-label"), screen.getByTestId("make-render-first").textContent]).toEqual([expect.anything(), expect.stringContaining("Download previous MP4"), "Render again"]);
     if (kind === "current") expect([screen.queryByTestId("make-save-waits"), screen.getByText("Latest render")]).toEqual([null, expect.anything()]);
   });
 

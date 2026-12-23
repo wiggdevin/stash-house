@@ -19,7 +19,7 @@ function Media({ seg, src, sourceS, playing, volume = 1, testId }: { seg: ClipSe
     if (playing && v.paused) void v.play().catch(() => {});
     if (!playing && !v.paused) v.pause();
   }, [sourceS, playing, src?.url]);
-  if (!src) return <div data-testid={testId} className="absolute inset-0 grid place-items-center text-xs text-gray-500"><span className="flex items-center gap-1.5"><ImageOff className="size-4" aria-hidden /> Source not available</span></div>;
+  if (!src) return <div data-testid={testId} className="absolute inset-0 grid place-items-center text-xs text-muted-foreground"><span className="flex items-center gap-1.5"><ImageOff className="size-4" aria-hidden /> Source not available</span></div>;
   return src.kind === "video"
     ? <ScopedVideo ref={ref} data-testid={testId} src={src.url} poster={src.poster ?? undefined} muted={seg.muted} playsInline preload="auto" aria-hidden className={`absolute inset-0 size-full ${fit}`} />
     : <ScopedImg data-testid={testId} src={src.url} alt="" className={`absolute inset-0 size-full ${fit}`} />;
@@ -42,8 +42,8 @@ function Caption({ overlay, timeline }: { overlay: ClipOverlay; timeline: ClipTi
 export function Preview({ timeline: t, sources, time, playing }: { timeline: ClipTimeline; sources: Record<string, ClipSource>; time: number; playing: boolean }) {
   const at = clockAt(t, time), under = at.under ? t.segments[at.under.index]! : null;
   return (
-    <div className="flex justify-center rounded-[10px] bg-black/40 p-2">
-      <div data-testid="clip-preview" role="img" aria-label={`Clip preview at ${time.toFixed(1)} seconds, segment ${at.index + 1} of ${t.segments.length}`} className="relative overflow-hidden rounded-md [container-type:inline-size]" style={{ aspectRatio: `${t.width} / ${t.height}`, background: t.background, width: t.height > t.width ? `${Math.round((t.width / t.height) * 62)}%` : "100%" }}>
+    <div className="flex justify-center rounded-row bg-page p-2">
+      <div data-testid="clip-preview" role="img" aria-label={`Clip preview at ${time.toFixed(1)} seconds, segment ${at.index + 1} of ${t.segments.length}`} className="relative overflow-hidden rounded-media [container-type:inline-size]" style={{ aspectRatio: `${t.width} / ${t.height}`, background: t.background, width: t.height > t.width ? `${Math.round((t.width / t.height) * 62)}%` : "100%" }}>
         {under && <Media key={`u-${under.id}`} seg={under} src={sources[clipSourceKey(under)]} sourceS={at.under!.sourceS} playing={playing} volume={1 - at.mix} testId="clip-preview-under" />}
         <div className="absolute inset-0" style={{ backgroundColor: t.background, opacity: at.mix }}><Media key={`m-${at.segment.id}`} seg={at.segment} src={sources[clipSourceKey(at.segment)]} sourceS={at.sourceS} playing={playing} volume={at.mix} testId="clip-preview-media" /></div>
         {overlaysAt(t, time).map((o) => <Caption key={o.id} overlay={o} timeline={t} />)}
