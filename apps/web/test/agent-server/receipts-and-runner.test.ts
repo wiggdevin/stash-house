@@ -252,9 +252,17 @@ describe("Move 3: READ_ONLY_TOOLS, library get_canvas, capability prompt, SUMMAR
       expect(autoRules).toContain(token);
     }
 
+    // Both states name the button the user sees, and a new chat is offered only with the live UI tool.
+    const offRules = systemRules(canvasReq(), false, true, false, true, false);
+    expect(autoRules).toContain('"Autonomous mode" in the chat header is on for this message');
+    expect(offRules).toContain('"Autonomous mode" in the chat header is off for this message');
+    expect(offRules).not.toContain("Owner-autonomy is active");
+    for (const r of [autoRules, offRules, systemRules(libraryReq(), false)]) expect(r).toContain('"chat:new"');
+
     // Restricted tool set omits unavailable workspace capabilities
     const minimalRules = systemRules(canvasReq(), false, true, false, true, false, new Set(["search_library", "get_canvas"]));
     expect(minimalRules).not.toContain("ui_command");
+    expect(minimalRules).not.toContain("chat:new");
     expect(minimalRules).not.toContain("manage_chrome");
     expect(minimalRules).not.toContain("undo_run");
     expect(intentRules(canvasReq(), true, true, false, new Set(["search_library"]))).toBeInstanceOf(Array);

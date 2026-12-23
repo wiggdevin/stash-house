@@ -1,4 +1,4 @@
-import { AGENT_MODEL_REGISTRY, type AppGuideTopic } from "@stash/schema";
+import { AGENT_MODEL_REGISTRY, BATCH_SAVES_MAX, GEN_MAX_SOURCES, type AppGuideTopic } from "@stash/schema";
 
 interface GuideLine { text: string; source: string; evidence: string }
 
@@ -111,6 +111,40 @@ export const APP_GUIDE: Record<AppGuideTopic, { title: string; lines: GuideLine[
       { text: "ui_command dispatches live browser actions (navigate, apply_filters, select_items, open_item, close_modal, focus_nodes, set_viewport, open_inspector, activate_action, interact_preview) and waits up to 15 seconds for browser acknowledgement.", source: "apps/web/src/agent-server/client-bridge.ts", evidence: "const DEFAULT_TIMEOUT_MS = 15_000;" },
       { text: "The Follow Agent toggle (stored under stash:agent:follow, on by default) controls whether navigate commands move the open browser tab; when off, navigate returns skipped: true.", source: "apps/web/src/agent-ui/client-bridge-ui.tsx", evidence: 'const FOLLOW_KEY = "stash:agent:follow";' },
       { text: "Only internal workspace paths starting with / are allowed for navigate commands; external URLs are rejected.", source: "apps/web/src/agent-ui/client-bridge-ui.tsx", evidence: '"Only in-app paths are allowed"' },
+    ],
+  },
+  "chat-controls": {
+    title: "Chat header controls: Autonomous mode, Follow agent, New chat, Chat history",
+    lines: [
+      { text: "Buttons in the chat header, left to right: the chat's title, Follow agent, Autonomous mode, Chat history, New chat, Connect your own agent, Pin to the side and Collapse. A button that does not apply on a page is not shown.", source: "apps/web/src/agent-ui/ChatPanel.tsx", evidence: 'data-testid="agent-thread-title"' },
+      { text: "The chat's title opens the list of chats (Switch chat); press it again to go back (Back to chat). The Chat history button does the same.", source: "apps/web/src/agent-ui/ChatPanel.tsx", evidence: '"Switch chat"' },
+      { text: "Follow agent, on or off: on lets the agent's navigation move this browser tab; off keeps the tab where it is. It does not stop other commands the user asks for.", source: "apps/web/src/agent-ui/client-bridge-ui.tsx", evidence: 'const FOLLOW_KEY = "stash:agent:follow";' },
+      { text: "Autonomous mode, on: on a canvas the agent may edit, lock, unlock and remove any node, also ones the user made and did not select. A locked node must be unlocked before it can be edited or removed.", source: "packages/doc/src/agent-ops.ts", evidence: "if (autonomous) return null;" },
+      { text: "Autonomous mode, off: on a canvas the agent edits only nodes it made, nodes the user selected, and unlocked layers of frames the user selected; it removes only nodes it made. Select a node to let the agent change it.", source: "packages/doc/src/agent-ops.ts", evidence: "was not made by this agent and is not selected" },
+      { text: "Autonomous mode changes only those canvas edits. Work on boards, saves and library items is the same with it on or off.", source: "packages/doc/src/agent-ops.ts", evidence: "const owned = ownerAutonomy ||" },
+      { text: "Autonomous mode is on until the user turns it off, and the choice is remembered in this browser. A change counts from the next message.", source: "apps/web/src/agent-ui/store.ts", evidence: 'return stored === null ? true : stored !== "0"' },
+      { text: "Autonomous mode never buys pictures: a paid picture always needs the user's Run click on its estimate card, on or off.", source: "apps/web/src/agent-server/runner.ts", evidence: "You never start an image generation yourself." },
+      { text: "The Autonomous mode button is missing when the app runs with Google sign-in; the agent then works as if it is off. Parallel runs and design loop seats also work as if it is off.", source: "apps/web/src/agent-server/runner.ts", evidence: "const autonomous = !google && !seat && !fence" },
+      { text: "New chat starts an empty chat and stops a reply that is still running. The old chat is kept and stays in Chat history. This is what clearing the chat means.", source: "apps/web/src/agent-ui/store.ts", evidence: 'thread: "new", op:' },
+      { text: "The agent can start a new chat when the user asks (ui_command activate_action with actionId chat:new). It starts when the reply has finished; if the reply is stopped or fails, nothing happens. It is not available with Google sign-in or in a parallel run.", source: "apps/web/src/agent-ui/store.ts", evidence: 'export const NEW_CHAT_ACTION = "chat:new";' },
+      { text: "Only the user can delete a chat: open Chat history, press the delete button on its row, then confirm with Delete. The messages are gone for good; canvas items stay.", source: "apps/web/src/agent-ui/ConversationList.tsx", evidence: "Delete this chat and its messages? Canvas items stay." },
+      { text: "Connect your own agent opens the page for pairing an outside agent; it shows only where that feature is turned on.", source: "apps/web/src/agent-ui/ChatPanel.tsx", evidence: 'aria-label="Connect your own agent"' },
+      { text: "Pin to the side keeps the chat open beside the page; Unpin lets it float again. Collapse (Esc) closes the chat view; the chat itself is kept.", source: "apps/web/src/agent-ui/ChatPanel.tsx", evidence: '"Pin to the side"' },
+    ],
+  },
+  "selecting": {
+    title: "Selecting items in the library and on boards",
+    lines: [
+      { text: "In the library: open Grid settings (G) and choose Multi-select, or press M. Click items to pick them. There is no Select all in the library.", source: "apps/web/src/library/LibraryGrid.tsx", evidence: "Multi-select" },
+      { text: "The library's selection bar offers Ask (puts the items in the chat), Remix, Setup, Save (choose a board) and Cancel.", source: "apps/web/src/library/LibraryGrid.tsx", evidence: 'data-testid="selection-bar"' },
+      { text: "On one of the user's own boards: press Select (or M), then click items. Select all picks every save on the board. It reads Select loaded when only part of the board is loaded or a filter is on; scroll to load more. Clear all empties the selection, and Done leaves select mode.", source: "apps/web/src/library/boards/BoardSelection.tsx", evidence: '"Clear all"' },
+      { text: `The board's selection bar offers Move, Copy, Remove, Delete everywhere, Ask, Remix, Setup, Save and Cancel. One batch takes at most ${BATCH_SAVES_MAX} saves.`, source: "apps/web/src/library/boards/BoardSelection.tsx", evidence: 'aria-label="Board selection"' },
+      { text: "Move and Copy ask for another board. Remove takes the saves off this board only. Delete everywhere deletes the items themselves from every board, after a preview the user confirms.", source: "apps/web/src/library/boards/BatchDialog.tsx", evidence: "Delete everywhere" },
+      { text: "Refresh board shows in the bar when the saves could not be loaded or the board changed; press it and select again.", source: "apps/web/src/library/boards/BoardSelection.tsx", evidence: "Refresh board" },
+      { text: "An item saved more than once on a board asks which saves to pick; Apply selection confirms.", source: "apps/web/src/library/boards/BoardSelection.tsx", evidence: "Apply selection" },
+      { text: `Remix shows only when image generation is on and 1 to ${GEN_MAX_SOURCES} images, or videos with a cover, are picked. Ask shows only when the chat is on.`, source: "apps/web/src/agent-ui/SelectionAgentActions.tsx", evidence: "generation && remixable" },
+      { text: "Setup makes a new board and canvas from the picks for an outside agent the user invites. It shows only on the computer that runs Stash House, where outside agents are turned on.", source: "apps/web/src/agent-ui/review/connect.ts", evidence: "usePersonalReviews() && typeof window" },
+      { text: "Cancel or Escape clears the selection and leaves select mode.", source: "apps/web/src/library/boards/BoardSelection.tsx", evidence: 'data-testid="selection-cancel"' },
     ],
   },
 };

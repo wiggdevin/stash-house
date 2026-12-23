@@ -36,4 +36,13 @@ describe("get_app_guide", () => {
     expect(AGENT_TOOL_INPUTS.get_app_guide.safeParse({ topic: "secrets" }).success).toBe(false);
     expect(TOOL_DESCRIPTIONS.get_app_guide.length).toBeLessThan(300);
   });
+
+  it("answers the chat header and selection questions, and points to them", () => {
+    const steps = (topic: "chat-controls" | "selecting") => (appGuide(topic) as { steps: string[] }).steps.join("\n");
+    const controls = steps("chat-controls");
+    for (const re of [/Autonomous mode, on: /, /Autonomous mode, off: /, /on until the user turns it off/, /paid picture always needs the user's Run click/, /missing when the app runs with Google sign-in/, /New chat starts an empty chat/, /Only the user can delete a chat/, /chat:new/]) expect(controls).toMatch(re);
+    for (const re of [/Multi-select/, /Select all/, /Select loaded/, /at most 500 saves/, /1 to 4 images/]) expect(steps("selecting")).toMatch(re);
+    expect(TOOL_DESCRIPTIONS.get_app_guide).toContain("Autonomous mode");
+    expect(TOOL_DESCRIPTIONS.ui_command).toContain('"chat:new"');
+  });
 });
