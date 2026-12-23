@@ -58,9 +58,9 @@ export const AddInspirationInputSchema = z.strictObject({
 }).refine((v) => (v.brief === undefined) !== (v.collectionId === undefined), "give either brief (a new collection) or collectionId (add to one)");
 export type AddInspirationInput = z.infer<typeof AddInspirationInputSchema>;
 
-/** "Closest to your saves": a collection ordered by how near each picture is to what this workspace already saved. */
+/** "Closest to your saves": a collection ordered by how near each picture is to what its owner already saved. */
 export const TASTE_BOARDS_MAX = 100;
-/** `?boards=a&boards=b`: ordinary or library boards to learn from. None given means every ordinary board plus favourites. */
+/** `?boards=a&boards=b`: ordinary or library boards to learn from. None given means every ordinary board plus favourites. Only the owner's own saves count. */
 export const TasteBoardsSchema = z.array(z.string().min(1).max(200)).max(TASTE_BOARDS_MAX);
 const count = z.number().int().min(0), place = count.max(INSPIRATION_RESULTS_MAX - 1);
 /** How many saved pictures the order rests on, and how many boards they came from. */

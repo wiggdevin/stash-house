@@ -586,6 +586,8 @@ export class Store {
     return [...out].map(([itemId, boardIds]) => ({ itemId, boardIds }));
   }
   listSaves(boardId: string): Save[] { return (this.prepare("SELECT * FROM saves WHERE workspace_id = :workspace AND board_id = ? ORDER BY ord").all(boardId) as Row[]).map(this.toSave); }
+  /** The saves on a board that the person in scope made. Other members' saves are left out. */
+  listOwnSaves(boardId: string): Save[] { return (this.prepare("SELECT * FROM saves WHERE workspace_id = :workspace AND created_by = :actor AND board_id = ? ORDER BY ord").all(boardId) as Row[]).map(this.toSave); }
   getSave(id: string): Save | null { const r = this.prepare("SELECT * FROM saves WHERE workspace_id = :workspace AND id = ?").get(id) as Row | undefined; return r ? this.toSave(r) : null; }
   putItem(item: StashItem): StashItem {
     const parsed = StashItemSchema.parse(item);

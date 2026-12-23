@@ -21,6 +21,14 @@ export function newWorkspace(): StoreScope {
   return { workspaceId, userId };
 }
 
+/** Someone else in the same workspace. */
+export function teammate(scope: StoreScope): StoreScope {
+  const userId = `u-${randomUUID()}`, now = Date.now();
+  db().prepare("INSERT INTO users(id,created_at) VALUES (?,?)").run(userId, now);
+  db().prepare("INSERT INTO workspace_members(workspace_id,user_id,role,joined_at,updated_at) VALUES (?,?,'member',?,?)").run(scope.workspaceId, userId, now, now);
+  return { workspaceId: scope.workspaceId, userId };
+}
+
 /** One saved item. `boards` may be empty; `pixels` null leaves it waiting for analysis. */
 export function keep(scope: StoreScope, title: string, pixels: PixelFeatures | null, boards: string[] = [], change: (item: StashItem) => StashItem = (i) => i): string {
   const store = getStore(scope), item = store.putItem(change(buildUserItem({ kind: "link", title, payload: { url: "https://saved.test/page" } } as never)));

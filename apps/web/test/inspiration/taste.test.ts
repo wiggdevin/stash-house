@@ -7,19 +7,20 @@ import { fixtureScope } from "../fixture-store";
 import { useInsightHome } from "../insights/flow-kit";
 import { between, cool, png, warm } from "./pictures";
 
-const mocks = vi.hoisted(() => ({ lookup: vi.fn(), ffmpeg: true }));
+const mocks = vi.hoisted(() => ({ lookup: vi.fn(), ffmpeg: true, decoding: null as null | (() => Promise<void>) }));
 vi.mock("node:dns/promises", () => ({ lookup: mocks.lookup }));
 vi.mock("@stash/maker/clip", async (original) => { const real = await original<typeof import("@stash/maker/clip")>(); return { ...real, resolveFfmpeg: () => (mocks.ffmpeg ? real.resolveFfmpeg() : null) }; });
+vi.mock("@/insights-server/pixels", async (original) => { const real = await original<typeof import("@/insights-server/pixels")>(); return { ...real, pixelStage: async (...a: Parameters<typeof real.pixelStage>) => { await mocks.decoding?.(); return real.pixelStage(...a); } }; });
 useInsightHome("taste");
 const { createSmartBoard, getStore, LIBRARY_INSIGHT_SCOPE, setFavorite } = await import("@stash/data");
-const { analysed, keep, newWorkspace, pixelsOf } = await import("./taste-home");
-const { addInspiration, forgetThumbsForTests, saveInspiration } = await import("@/inspiration/server/service");
+const { analysed, keep, newWorkspace, pixelsOf, teammate } = await import("./taste-home");
+const { addInspiration, forgetThumbsForTests, inspirationThumb, saveInspiration } = await import("@/inspiration/server/service");
 const { forgetLooksForTests, inspirationTaste } = await import("@/inspiration/server/taste");
 const route = await import("@/app/api/inspiration/[id]/taste/route");
 
 let pages: Record<string, () => Response | Promise<Response>>, asked: string[], serial = 0;
 beforeEach(() => {
-  mocks.lookup.mockResolvedValue([{ address: "93.184.216.34", family: 4 }]); mocks.ffmpeg = true;
+  mocks.lookup.mockResolvedValue([{ address: "93.184.216.34", family: 4 }]); mocks.ffmpeg = true; mocks.decoding = null;
   forgetThumbsForTests(); forgetLooksForTests(); vi.stubEnv("STASH_AUTH_MODE", "open");
   pages = {}; asked = [];
   vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => { const url = input instanceof Request ? input.url : String(input); asked.push(url); return pages[url]?.() ?? new Response("no", { status: 404 }); }));
@@ -65,6 +66,62 @@ describe("closest to your saves", () => {
     expect(t.order.every((o) => ids.includes(o.near.itemId))).toBe(true);
     await expect(inspirationTaste(other, id)).rejects.toMatchObject({ status: 404 });
     await expect(inspirationTaste(mine, id, [theirs.board])).rejects.toMatchObject({ status: 404 });
+  });
+  it("learns from the collection's owner alone, not from others in the workspace", async () => {
+    const owner = newWorkspace(), mate = teammate(owner), { board } = saves(owner, WARM.concat(WARM.slice(0, 2))), { id } = await collection(owner, [cool(1), warm(1)]);
+    const theirs = keep(mate, "Theirs", pixelsOf(cool(1)), [board]); setFavorite(getStore(mate), theirs, true);
+    const none = { ready: false, learnedFrom: { items: 11, boards: 1 }, reason: "too_few_saves" };
+    expect(await inspirationTaste(owner, id)).toMatchObject(none);
+    expect(await inspirationTaste(owner, id, [board])).toMatchObject(none);
+    keep(owner, "Twelfth", WARM[3]!, [board]);
+    const t = ready(await inspirationTaste(owner, id));
+    expect([t.learnedFrom.items, t.order.some((o) => o.near.itemId === theirs), t.order[0]!.index]).toEqual([12, false, 1]);
+    await expect(inspirationTaste(mate, id)).rejects.toMatchObject({ status: 404 });
+  });
+  it("counts a damaged analysis as not read", async () => {
+    const scope = newWorkspace(), { board } = saves(scope, WARM.concat(WARM.slice(0, 2))), { id } = await collection(scope, [warm(1)]);
+    analysed(scope.workspaceId, keep(scope, "Empty", null, [board]), { ...WARM[0]!, palette: [], descriptor: [] });
+    analysed(scope.workspaceId, keep(scope, "No colour", null, [board]), { ...WARM[0]!, palette: [{ hex: "nothex", weight: 1 }] });
+    expect(await inspirationTaste(scope, id)).toMatchObject({ ready: false, learnedFrom: { items: 11 }, reason: "too_few_read" });
+    keep(scope, "Twelfth", WARM[3]!, [board]);
+    expect(ready(await inspirationTaste(scope, id)).order).toHaveLength(1);
+  });
+  it("leaves out a crop of a crop of what was saved from this collection, also once the ones before it are deleted", async () => {
+    const scope = newWorkspace(), store = getStore(scope), { board } = saves(scope), { id } = await collection(scope, [between(), warm(12)]), { itemId } = await saveInspiration(scope, id, 0);
+    keep(scope, "Last crop", pixelsOf(between()), [board], (x) => ({ ...x, provenance: { ...x.provenance, origin: "derived", derivedFrom: { itemId: "deleted-crop", part: null }, sourceMeta: { cropOfItemId: itemId } } }));
+    expect(ready(await inspirationTaste(scope, id)).learnedFrom.items).toBe(18);
+    expect(store.deleteItem(itemId)).not.toBeNull();
+    expect(ready(await inspirationTaste(scope, id)).learnedFrom.items).toBe(18);
+  });
+  it("describes the picture that is shown when an address starts to answer with another one", async () => {
+    const scope = newWorkspace(), { ids } = saves(scope), { id, urls } = await collection(scope, [warm(1)]), warmSave = async () => ids.indexOf(ready(await inspirationTaste(scope, id)).order[0]!.near.itemId) < 9;
+    expect(await warmSave()).toBe(true);
+    pages[urls[0]!] = () => answer(png(cool(1)));
+    // Still held, so still shown: the first picture.
+    expect([await warmSave(), asked.length]).toEqual([true, 1]);
+    forgetThumbsForTests(); // as when newer thumbnails push it out
+    await inspirationThumb(scope, id, 0); // the page shows the new one
+    expect(await warmSave()).toBe(false);
+    pages[urls[0]!] = () => answer(png(warm(1)));
+    forgetThumbsForTests();
+    // Nobody looked since. The look stands for a short while, and then the picture is read again.
+    expect([await warmSave(), asked.length]).toEqual([false, 2]);
+    const now = Date.now(), clock = vi.spyOn(Date, "now").mockImplementation(() => now + 121_000);
+    try { expect([await warmSave(), asked.length]).toEqual([true, 3]); } finally { clock.mockRestore(); }
+  });
+  it("holds only a few pictures at a time, from download to decoded, across collections", async () => {
+    const scope = newWorkspace(); saves(scope);
+    const a = await collection(scope, Array.from({ length: 8 }, (_, i) => warm(i))), b = await collection(scope, Array.from({ length: 8 }, (_, i) => cool(i)));
+    let decoding = 0, most = 0, free!: () => void;
+    const gate = new Promise<void>((go) => { free = go; });
+    mocks.decoding = async () => { most = Math.max(most, ++decoding); await gate; decoding--; };
+    const both = Promise.all([inspirationTaste(scope, a.id), inspirationTaste(scope, b.id)]);
+    await vi.waitFor(() => expect(decoding).toBe(6));
+    await new Promise((go) => setTimeout(go, 200));
+    expect([asked.length, decoding]).toEqual([6, 6]); // no seventh picture was even asked for while six wait for a decoder
+    free();
+    expect((await both).map((t) => ready(t).order.length)).toEqual([8, 8]);
+    expect([most, asked.length]).toEqual([6, 16]);
   });
   it("leaves out own work, made items, crops of either and what was saved from this collection", async () => {
     const scope = newWorkspace(), { board } = saves(scope), look = pixelsOf(between()), at = [board];
@@ -144,7 +201,7 @@ describe("GET /api/inspiration/[id]/taste", () => {
     expect([(await get(id, "?boards=")).status, (await get(id, "?" + "boards=x&".repeat(101))).status, (await get("ic_0123456789abcdef")).status, (await get("nope")).status]).toEqual([400, 400, 404, 404]);
     expect(asked).toHaveLength(before);
   });
-  it("answers an agent run as the collection itself does, and says which methods it takes", async () => {
+  it("in open mode answers a request marked as a run like any other, and says which methods it takes", async () => {
     const { id } = await collection(fixtureScope(), [warm(1)]), res = await get(id, "", { "x-stash-agent-run": "r_1" });
     expect([res.status, res.headers.get("cache-control")]).toEqual([200, "no-store"]);
     const options = await route.OPTIONS(new Request(`http://127.0.0.1:5590/api/inspiration/${id}/taste`, { method: "OPTIONS" }));

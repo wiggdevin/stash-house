@@ -2,7 +2,7 @@
  * The maths behind "Closest to your saves". Pure, and imported by relative path with extensions, so the offline check
  * (tools/taste-check.mjs) measures exactly what the route answers with.
  */
-import { descriptorSimilarity, labPalette, labPaletteSimilarity, type LabPalette } from "../../insights-server/vision.ts";
+import { descriptorSimilarity, labPalette, labPaletteSimilarity, VISUAL_DESCRIPTOR_LENGTH, type LabPalette } from "../../insights-server/vision.ts";
 
 export const NEAREST = 8;
 /** The fewest saved pictures an order can rest on. */
@@ -11,7 +11,17 @@ export const TASTE_ITEMS_MIN = 12;
 const FLAT = 1e-6;
 
 export interface Look { palette: LabPalette; descriptor: readonly number[] }
-export const lookOf = (p: { palette: readonly { hex: string; weight: number }[]; descriptor: readonly number[] }): Look => ({ palette: labPalette(p.palette), descriptor: p.descriptor });
+const isColour = (c: unknown): c is { hex: string; weight: number } => {
+  const { hex, weight } = (c ?? {}) as { hex?: unknown; weight?: unknown };
+  return typeof hex === "string" && /^#?[0-9a-f]{6}$/i.test(hex) && typeof weight === "number" && Number.isFinite(weight) && weight > 0;
+};
+/** The look of an analysed picture, or null when the stored analysis is not a whole one: such a row counts for nothing. */
+export function lookOf(pixels: unknown): Look | null {
+  const { palette, descriptor } = (pixels ?? {}) as { palette?: unknown; descriptor?: unknown };
+  if (!Array.isArray(palette) || !palette.length || !palette.every(isColour)) return null;
+  if (!Array.isArray(descriptor) || descriptor.length !== VISUAL_DESCRIPTOR_LENGTH || !descriptor.every((v) => Number.isFinite(v))) return null;
+  return { palette: labPalette(palette), descriptor };
+}
 /** One find's likeness to each saved item, one signal at a time. */
 export interface Likes { palette: Float64Array; layout: Float64Array }
 export interface Ranked { find: number; score: number; near: number }
@@ -56,17 +66,20 @@ export function rankLikes(rows: readonly Likes[], uses: (taste: number) => boole
 
 /** The parts of an item that say whether it can speak for taste. Stored JSON, so every field may be missing. */
 export interface Origin {
-  provenance?: { madeFrom?: unknown; generation?: unknown; componentArtifactId?: unknown; sourceMeta?: { makeId?: unknown } | null; derivedFrom?: { itemId?: string } | null } | null;
+  provenance?: { madeFrom?: unknown; generation?: unknown; componentArtifactId?: unknown; sourceMeta?: { makeId?: unknown; cropOfItemId?: unknown } | null; derivedFrom?: { itemId?: string } | null } | null;
   rights?: { use?: string } | null;
 }
 /** Made in the app or marked as the owner's own work: it shows what they do, not what they like. */
 const ownOrMade = ({ provenance: p, rights }: Origin): boolean =>
   rights?.use === "owned" || !!p && (p.madeFrom != null || p.generation != null || p.componentArtifactId != null || p.sourceMeta?.makeId != null);
-/** The item and everything it was cut from. */
+/** The item and everything it was cut from. A crop also names its first original, which holds when a crop in between is deleted. */
 export function lineage(id: string, find: (id: string) => Origin | null | undefined): string[] {
-  const out: string[] = [];
-  for (let at: string | undefined = id; at !== undefined && !out.includes(at); at = find(at)?.provenance?.derivedFrom?.itemId) out.push(at);
-  return out;
+  const out = new Set([id]);
+  for (const at of out) { // a Set also visits what is added on the way, and nothing twice
+    const p = find(at)?.provenance;
+    for (const from of [p?.derivedFrom?.itemId, p?.sourceMeta?.cropOfItemId]) if (typeof from === "string") out.add(from);
+  }
+  return [...out];
 }
 /** Whether an item speaks for taste. A crop goes with the item it was cut from. */
 export const speaksForTaste = (id: string, find: (id: string) => Origin | null | undefined, leftOut: ReadonlySet<string> = new Set()): boolean =>
