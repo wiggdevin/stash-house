@@ -2,7 +2,9 @@
 import { GEN_PROMPT_MAX, type GenSource } from "@stash/schema";
 import { useQueryClient } from "@tanstack/react-query";
 import { Loader2, Shuffle } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type RefObject } from "react";
+import { createPortal } from "react-dom";
+import { Row } from "@/ui";
 import { cn } from "@/lib/cn";
 import { promptLimitText } from "./dock/Composer";
 import { EstimateConfirm } from "./EstimateConfirm";
@@ -14,7 +16,7 @@ import { useGeneration } from "./useGeneration";
 
 export const actionBtn = "inline-flex h-9 items-center gap-2 rounded-full bg-gray-900 px-4 text-sm font-medium text-white transition-colors duration-over hover:bg-gray-800 disabled:opacity-60";
 
-export function RemixPopover({ sources, placement, className }: { sources: GenSource[]; placement: "up" | "down"; className?: string }) {
+export function RemixPopover({ sources, placement, className, menuTrigger }: { menuTrigger?: RefObject<HTMLButtonElement | null>; sources: GenSource[]; placement: "up" | "down"; className?: string }) {
   const [open, setOpen] = useState(false), [prompt, setPrompt] = useState(""), qc = useQueryClient();
   const gen = useGeneration({ scope: "library", onDroppedJob: (job) => void (job.status === "success" && qc.invalidateQueries({ queryKey: ["items"] })) });
   const genOptions = useGenOptions(open || gen.flow.phase !== "idle");
@@ -24,18 +26,20 @@ export function RemixPopover({ sources, placement, className }: { sources: GenSo
 
   const f = gen.flow, confirming = f.phase === "confirm" || f.phase === "starting" || f.phase === "stale";
   const estimating = f.phase === "estimating", recovering = f.phase === "held" || f.phase === "retry", shown = open || confirming;
-  const closeAll = (focusBtn: boolean) => { setOpen(false); gen.cancelPending(); if (focusBtn) btn.current?.focus({ preventScroll: true }); };
+  const opener = menuTrigger ?? btn;
+  const closeAll = (focusBtn: boolean) => { setOpen(false); gen.cancelPending(); if (focusBtn || menuTrigger) opener.current?.focus({ preventScroll: true }); };
   useDismiss(shown, closeAll, (node) => !!wrap.current?.contains(node));
 
   const limit = promptLimitText(prompt, (genOptions ? findModel(genOptions, resolveChoice(genOptions, "remix", storedChoice()).model)?.limits?.promptMax : undefined) ?? GEN_PROMPT_MAX);
   const pos = placement === "up" ? "bottom-full mb-2" : "top-full mt-2";
 
-  return (
-    <div ref={wrap} className={cn("relative", className)} onPointerDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}>
-      <button ref={btn} type="button" data-testid="remix-button" aria-label={`Remix ${n === 1 ? "this image" : `${n} images`}`} title="Remix with a prompt" aria-expanded={shown} aria-haspopup="dialog" disabled={recovering}
-        onClick={() => { setOpen((o) => !o); if (f.phase === "error" || f.phase === "done") gen.reset(); }} className={actionBtn}>
-        <Shuffle className="size-4" aria-hidden /><span className="hidden sm:inline">Remix</span>
-      </button>
+  const label = `Remix ${n === 1 ? "this image" : `${n} images`}`;
+  const toggle = () => {
+    setOpen(value => !value);
+    if (f.phase === "error" || f.phase === "done") gen.reset();
+  };
+  const panels = (
+    <>
       {open && !confirming && (
         <form role="dialog" aria-label="Remix prompt" data-testid="remix-prompt" data-hotkey-boundary=""
           onSubmit={(e) => { e.preventDefault(); const t = prompt.trim(); if (t && !limit.over) { asked.current = prompt; void gen.ask(remixRequest(t, sources, genOptions, storedChoice())); } }}
@@ -60,9 +64,32 @@ export function RemixPopover({ sources, placement, className }: { sources: GenSo
           busy={f.phase === "starting"} stale={f.phase === "stale"} error={f.phase === "stale" ? f.error : null} options={genOptions} mode="remix"
           choice={choiceOf(f.req, f.phase === "stale" ? null : f.estimate)}
           onChoice={(c) => { if ((f.phase === "confirm" || f.phase === "stale") && f.estimate) { storeChoice(c); gen.change(patchChoice(f.req, c), f.estimate); } }}
-          onRun={() => { setOpen(false); btn.current?.focus({ preventScroll: true }); void gen.run(); }} onCancel={() => closeAll(true)} className={cn("absolute right-0", pos)} />
+          onRun={() => { setOpen(false); opener.current?.focus({ preventScroll: true }); void gen.run(); }} onCancel={() => closeAll(true)} returnRef={menuTrigger} className={cn("absolute right-0", pos)} />
       )}
       {(!open || recovering) && !confirming && <GenerationStatus flow={f} where="library" onDismiss={gen.reset} onClearHeld={gen.clearHeld} onRetry={gen.retry} className={cn("absolute right-0 z-50 w-max max-w-[min(360px,calc(100vw-1rem))]", pos)} />}
+    </>
+  );
+
+  if (menuTrigger) return <>
+    <Row data-testid="remix-button" aria-label={label} aria-haspopup="dialog" disabled={recovering}
+      onClick={toggle}>
+      <Shuffle className="size-4" aria-hidden />Remix
+    </Row>
+    {/* The menu is hidden while remixing. Keep the prompt, confirmation and job status
+        together above the bar and outside the menu's scroll container. */}
+    {typeof document !== "undefined" && createPortal(
+      <div ref={wrap} className="fixed bottom-24 left-1/2 z-50 h-14 w-[min(360px,calc(100vw-1rem))] -translate-x-1/2 pointer-events-none [&>*]:pointer-events-auto [&>*]:max-h-[calc(100dvh-11rem)] [&>*]:overflow-y-auto [&_button]:min-h-11">
+        {panels}
+      </div>, document.body)}
+  </>;
+
+  return (
+    <div ref={wrap} className={cn("relative", className)} onPointerDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}>
+      <button ref={btn} type="button" data-testid="remix-button" aria-label={label} title="Remix with a prompt" aria-expanded={shown} aria-haspopup="dialog" disabled={recovering}
+        onClick={toggle} className={actionBtn}>
+        <Shuffle className="size-4" aria-hidden /><span className="hidden sm:inline">Remix</span>
+      </button>
+      {panels}
     </div>
   );
 }

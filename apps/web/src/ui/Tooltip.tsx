@@ -11,7 +11,7 @@ export function TooltipProvider({ children }: { children: ReactNode }) {
   return <Provided.Provider value><Radix.Provider disableHoverableContent delayDuration={50} skipDelayDuration={350}>{children}</Radix.Provider></Provided.Provider>;
 }
 
-export function Tooltip({ label, shortcut, muted = false, children }: { label: string; shortcut?: string; muted?: boolean; children: ReactElement }) {
+export function Tooltip({ label, shortcut, muted = false, instant, children }: { label: string; instant?: boolean; shortcut?: string; muted?: boolean; children: ReactElement }) {
   const provided = useContext(Provided);
   const [open, setOpen] = useState(false);
   useEffect(() => {
@@ -30,7 +30,7 @@ export function Tooltip({ label, shortcut, muted = false, children }: { label: s
     setTheme(owner?.classList.contains("theme-light") ? "theme-light" : "theme-dark");
   }
   const hint = (
-    <Radix.Root open={open && !muted} onOpenChange={setOpen}>
+    <Radix.Root delayDuration={instant ? 0 : undefined} open={open && !muted} onOpenChange={setOpen}>
       <Radix.Trigger asChild aria-keyshortcuts={shortcut} onPointerEnter={e => rememberTheme(e.currentTarget)}
         onFocus={e => {
           if (e.currentTarget.matches(":focus-visible")) rememberTheme(e.currentTarget);

@@ -3,6 +3,7 @@ import type { Board, ItemsPage, Save } from "@stash/schema";
 import { FIXTURES } from "@stash/schema/fixtures";
 import { StrictMode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { AgentCapabilityProvider } from "@/agent-ui/capabilities";
 import { summaryFromItem } from "@/canvas/summary";
 import { LibraryGrid } from "@/library/LibraryGrid";
 import { BoardTile } from "@/library/BoardTile";
@@ -19,7 +20,6 @@ vi.mock("next/link", () => ({ default: ({ scroll: _s, ...p }: Record<string, unk
 vi.mock("@/kinds/registry", () => ({ KIND_RENDERERS: { image: { Card: () => null } } }));
 vi.mock("@/favorites/FavoriteButton", () => ({ FavoriteButton: () => null }));
 vi.mock("@/library/PlaceOnCanvas", () => ({ PlaceOnCanvasButton: () => null }));
-vi.mock("@/agent-ui/RemixPopover", () => ({ RemixPopover: () => <button>Remix</button> }));
 
 const source = makeBoard("b_source", "Studio picks", { itemCount: 32 });
 const other = makeBoard("b_other", "Art direction", { itemCount: 31 });
@@ -44,7 +44,7 @@ beforeEach(() => {
     throw new Error(`Unexpected request ${url}`);
   }));
 });
-afterEach(() => { cleanup(); client.clear(); hideToast(); post.mockReset(); vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.clearAllMocks(); });
+afterEach(() => { cleanup(); client.clear(); hideToast(); post.mockReset(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.clearAllMocks(); });
 
 function grid(board: Board = source, loaded = saves) {
   const items = [...new Set(loaded.map((s) => s.itemId))].map((id) => ({ ...summaryFromItem(FIXTURES.image), id, title: `Image ${id}`, origin: id === "item-31" ? "library" as const : "user" as const }));
@@ -55,13 +55,104 @@ const reset = () => { cleanup(); client.clear(); hideToast(); requests.length = 
 const btn = (name: string) => screen.getByRole("button", { name });
 const dlg = () => within(screen.getByRole("dialog"));
 const bar = () => within(screen.getByTestId("selection-bar"));
-const clickAction = (name: string) => fireEvent.click(bar().getByRole("button", { name }));
+function openMore() {
+  fireEvent.click(bar().getByRole("button", { name: "More" }));
+  return within(screen.getByRole("dialog", { name: "Selection actions" }));
+}
+function clickAction(name: string) {
+  fireEvent.click(bar().queryByRole("button", { name }) ?? openMore().getByRole("button", { name }));
+}
 const confirm = (name: string) => fireEvent.click(dlg().getByRole("button", { name }));
 async function selectAll(count = 32) {
   fireEvent.click(btn("Select"));
   fireEvent.click(await screen.findByRole("button", { name: `Select all ${count}` }));
-  expect(bar().getByText(`${count} selected`)).toBeTruthy();
+  expect(screen.getByTestId("selection-bar").textContent).toContain(`${count} selected`);
 }
+
+it("opens every board action from More, separates Delete everywhere last and returns focus", async () => {
+  vi.stubEnv("NEXT_PUBLIC_STASH_ENABLE_BYOA", "1");
+  saves = rows.slice(0, 2);
+  post.mockReturnValueOnce(Response.json({ ...impact, eligible: 2, skipped: 0, boards: [{ ...impact.boards[0], count: 2 }] }));
+  render(grid()); await selectAll(2);
+  const more = bar().getByRole("button", { name: "More" });
+  const menu = openMore(), actions = menu.getAllByRole("button");
+  const panel = screen.getByRole("dialog", { name: "Selection actions" });
+  expect(panel.parentElement).toBe(more.parentElement);
+  expect(panel.parentElement?.classList.contains("sm:relative")).toBe(true);
+  expect([...panel.classList]).toEqual(expect.arrayContaining(["right-0", "max-sm:left-1/2", "max-sm:-translate-x-1/2"]));
+  expect(menu.getByRole("button", { name: "Save to… · 2 items" })).toBe(actions[0]);
+  expect(actions.map(b => b.textContent)).toEqual(["Save to…", "Move", "Copy", "Remove", "Remix", "Setup", "Delete everywhere"]);
+  expect(actions.at(-1)?.previousElementSibling).toBe(menu.getByRole("separator"));
+  expect(actions.at(-1)?.classList.contains("text-destructive")).toBe(true);
+  expect(document.activeElement).toBe(actions[0]);
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+  expect(document.activeElement).toBe(more);
+  for (const [label, title, cancel] of [
+    ["Save to…", /Save 2 items/, "Close"],
+    ["Move", /Move 2 saves/, "Cancel"],
+    ["Copy", /Copy 2 saves/, "Cancel"],
+    ["Remove", /Remove 2 saves/, "Cancel"],
+    ["Remix", /Remix prompt/, "Cancel"],
+    ["Setup", /New board and canvas/, "Cancel"],
+    ["Delete everywhere", /Delete/, "Cancel"],
+  ] as const) {
+    fireEvent.click(openMore().getByText(label));
+    const dialog = await screen.findByRole("dialog", { name: title });
+    expect(more.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.getAllByRole("dialog")).toEqual([dialog]);
+    expect(screen.getByTestId("selection-bar").contains(dialog)).toBe(false);
+    fireEvent.click(within(dialog).getByRole("button", { name: cancel }));
+    expect(document.activeElement, label).toBe(more);
+  }
+});
+
+it("keeps Canvas enabled behind a batch dialog and only opens one dialog at a time", async () => {
+  saves = rows.slice(0, 2);
+  render(grid()); await selectAll(2);
+  const canvas = bar().getByRole("button", { name: "Canvas" });
+  expect([...canvas.classList]).toEqual(expect.arrayContaining(["max-sm:mx-1", "focus-visible:outline-black"]));
+  const move = openMore().getByRole("button", { name: "Move" });
+  fireEvent.click(move);
+  const batch = await screen.findByRole("dialog", { name: /Move 2 saves/ });
+  expect(canvas).toHaveProperty("disabled", false);
+  expect(canvas.getAttribute("aria-disabled")).not.toBe("true");
+  fireEvent.click(canvas);
+  expect(screen.getAllByRole("dialog")).toEqual([batch]);
+  confirm("Cancel");
+  fireEvent.click(canvas);
+  const add = await screen.findByRole("dialog", { name: "Add to canvas" });
+  fireEvent.click(move);
+  expect(screen.getAllByRole("dialog")).toEqual([add]);
+  confirm("Cancel");
+});
+
+it("keeps the board Save dialog through refresh and returns to More after saving", async () => {
+  saves = rows.slice(0, 2);
+  const save = vi.spyOn(api, "save").mockResolvedValue([]);
+  render(grid()); await selectAll(2);
+  const more = bar().getByRole("button", { name: "More" });
+  fireEvent.click(openMore().getByText("Save to…"));
+  fireEvent.click(await screen.findByTestId(`save-to-${other.id}`));
+  await screen.findByText("Saved.");
+  expect(save).toHaveBeenCalledWith(other.id, ["item-0", "item-1"], null);
+  await waitFor(() => expect(bar().getByRole("button", { name: "More" })).toBe(more));
+  fireEvent.click(screen.getByTestId("save-dialog-close"));
+  expect(document.activeElement).toBe(more);
+});
+
+it("keeps library Save short and omits More when both menu actions are unavailable", () => {
+  vi.stubEnv("NEXT_PUBLIC_STASH_ENABLE_BYOA", "0");
+  render(<AgentCapabilityProvider capabilities={{ agent: false, generation: false, authorityKey: null }}>
+    {grid(makeBoard("lib", "Library", { origin: "library" }), rows.slice(0, 2))}
+  </AgentCapabilityProvider>);
+  fireEvent.keyDown(document, { key: "m" });
+  expect(bar().getAllByRole("button")).toEqual([bar().getByRole("button", { name: "Cancel" })]);
+  for (const tile of screen.getAllByTestId("grid-tile-link")) fireEvent.click(tile);
+  const save = bar().getByRole("button", { name: "Save 2 items" });
+  expect(save.textContent).toBe("Save");
+  expect([...save.classList]).toEqual(expect.arrayContaining(["max-sm:mx-1", "focus-visible:outline-black"]));
+  expect(bar().getAllByRole("button")).toEqual([bar().getByRole("button", { name: "Canvas" }), save, bar().getByTestId("selection-cancel")]);
+});
 
 it("preserves search on color click, handles BoardTile failed covers, and pluralizes counts", () => {
   const orig = location.href;
@@ -94,7 +185,7 @@ it("preserves search on color click, handles BoardTile failed covers, and plural
 it.each(["Move", "Copy"])("%s sends 32 exact save IDs once and reports existing matches", async (action) => {
   post.mockReturnValueOnce(Response.json({ changed: action === "Move" ? 32 : 1, existing: 31 }));
   render(grid()); await selectAll();
-  expect([!!bar().getByTestId("selection-ask"), !!bar().getByRole("button", { name: "Save 32 items" })]).toEqual([true, true]);
+  expect([!!bar().getByTestId("selection-ask"), !!openMore().getByRole("button", { name: "Save to… · 32 items" })]).toEqual([true, true]);
   clickAction(action);
   const dest = await dlg().findByRole("button", { name: other.title });
   expect(dlg().getAllByRole("button").map((b) => b.textContent)).toEqual([other.title, "Cancel"]);
@@ -166,7 +257,7 @@ it("uses Space chooser for part saves and refuses whole-item delete on part-only
   confirm("Apply selection");
   expect([document.activeElement, selection.get().ids, tile.getAttribute("aria-pressed")]).toEqual([tile, ["item-1"], "mixed"]);
   expect(tile.getAttribute("aria-label")).toContain("1 of 2 saves selected");
-  expect(bar().getByRole("button", { name: "Save whole item" })).toBeTruthy();
+  expect(openMore().getByRole("button", { name: "Save to… · 1 whole item" })).toBeTruthy();
   clickAction("Delete everywhere");
   await dlg().findByText(/1 skipped/);
   expect(dlg().getByRole("button", { name: "Delete everywhere" })).toHaveProperty("disabled", true);
@@ -224,6 +315,7 @@ it("enforces 500-entry cap, clears on board switch, recovers stale saves, cancel
   reset(); saves = Array.from({ length: 501 }, (_, i) => entry(i, "shared", `assets[${i}]`)); render(grid());
   await selectAll(501); expect(bar().getByRole("alert").textContent).toMatch(/500/);
   expect(bar().queryByRole("button", { name: "Canvas" })).toBeNull();
+  openMore();
   for (const name of ["Move", "Copy", "Remove", "Delete everywhere"]) expect(bar().getByRole("button", { name })).toHaveProperty("disabled", true);
   expect(requests).toEqual([]);
 
@@ -255,7 +347,7 @@ it("enforces 500-entry cap, clears on board switch, recovers stale saves, cancel
   fireEvent.click(btn("Select")); await bar().findByText("Could not load saves.");
   saves = [entry(1), entry(2)]; clickAction("Refresh board");
   fireEvent.click(await screen.findByRole("button", { name: "Select all 2" }));
-  expect([bar().getByText("2 selected").textContent, requests]).toEqual(["2 selected", []]);
+  expect([bar().getByText("2").textContent, requests]).toEqual(["2 selected", []]);
 });
 
 it("sends interleaved saves in board order, keeps only failures and retries with the same receipt", async () => {

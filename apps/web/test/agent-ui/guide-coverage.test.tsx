@@ -81,7 +81,11 @@ it("a button without a guide line is caught", () => {
   expect(unnamed(controls(container).map((el) => nameOf(el, true)), guide("chat-controls"))).toEqual(["Share chat", "Archive", "(unnamed button)"]);
 });
 
-const barNames = () => controls(screen.getByTestId("selection-bar")).map((el) => nameOf(el));
+const barNames = () => within(screen.getByTestId("selection-bar")).getAllByRole("button").map(el => nameOf(el));
+function moreNames() {
+  fireEvent.click(within(screen.getByTestId("selection-bar")).getByRole("button", { name: "More" }));
+  return controls(screen.getByRole("dialog", { name: "Selection actions" })).map(el => nameOf(el));
+}
 
 it("the guide names every button in the library's selection bar", async () => {
   render(wrap(<LibraryGrid query={{}} initial={page} />, qc(60_000)));
@@ -92,8 +96,9 @@ it("the guide names every button in the library's selection bar", async () => {
   const names = new Set(barNames());
   act(() => toggleSelected(items[0]!.id));
   await waitFor(() => expect(screen.getByTestId("selection-bar").textContent).toContain("1 selected"));
-  for (const n of barNames()) names.add(n);
-  expect([...names].sort()).toEqual(["Ask", "Cancel", "Canvas", "Remix", "Save", "Setup"]);
+  expect(barNames()).toEqual(["Ask", "Canvas", "Save", "More", "Cancel"]);
+  for (const n of [...barNames(), ...moreNames()]) names.add(n);
+  expect([...names].sort()).toEqual(["Ask", "Cancel", "Canvas", "More", "Remix", "Save", "Setup"]);
   expect(unnamed(names, guide("selecting"))).toEqual([]);
 });
 
@@ -102,14 +107,15 @@ it("the guide names every button of a board's selection", async () => {
   const select = screen.getByRole("button", { name: "Select" });
   const names = new Set([nameOf(select)]);
   fireEvent.click(select);
-  names.add(nameOf(screen.getByRole("button", { name: "Done" })));
+  expect(select.getAttribute("aria-pressed")).toBe("true");
   const bar = within(screen.getByRole("group", { name: "Board selection" }));
   const all = await bar.findByRole("button", { name: "Select all 2" });
   for (const n of barNames()) names.add(n);
   fireEvent.click(all);
   await bar.findByRole("button", { name: "Clear all" });
-  for (const n of barNames()) names.add(n);
-  expect([...names].sort()).toEqual(expect.arrayContaining(["Ask", "Cancel", "Canvas", "Clear all", "Copy", "Delete", "Done", "Move", "Remix", "Remove", "Save", "Select", "Select all", "Setup"]));
+  expect(barNames()).toEqual(["Clear all", "Ask", "Canvas", "More", "Cancel"]);
+  for (const n of [...barNames(), ...moreNames()]) names.add(n);
+  expect([...names].sort()).toEqual(["Ask", "Cancel", "Canvas", "Clear all", "Copy", "Delete everywhere", "More", "Move", "Remix", "Remove", "Save to", "Select", "Select all", "Setup"]);
   expect(unnamed(names, guide("selecting"))).toEqual([]);
 });
 
