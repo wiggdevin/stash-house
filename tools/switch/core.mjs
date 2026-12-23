@@ -298,7 +298,7 @@ export async function status(cfg, deps) {
     if (!p.ok) return row("HOLD", { why: "probes fail", probe: p });
     if (obs.files !== "ok") return row("HOLD", { why: obs.files });
     return row(which === "new" ? "SWITCHED" : "NOT_SWITCHED", { release: which, probe: p,
-      ...(which === "new" ? { phases: "inferred from the helper's order; see the run's approval step output" } : {}) });
+      ...(which === "new" ? { phases: "inferred from the helper's order; see the run's step output" } : {}) });
   }
   const proof = proveStopped(cfg, deps);
   if (!proof.stopped) return row("HOLD", { why: proof.reasons });
@@ -346,7 +346,14 @@ export async function runSwitch(cfg, deps) {
   const saved = await takeBackup(cfg, deps);
   step("backup", saved); deps.at("after-backup");
   step("follow", applyPhase(cfg, "follow", deps)); step("approval", applyPhase(cfg, "approval", deps));
-  step("insights", applyPhase(cfg, "insights", deps)); step("inspiration", applyPhase(cfg, "inspiration", deps));
+  step("insights", applyPhase(cfg, "insights", deps));
+  try { step("inspiration", applyPhase(cfg, "inspiration", deps)); }
+  catch (e) {
+    // Rolled back or refused, and the old release never reads this table, so it can serve again. A Hold still holds.
+    if (e instanceof Hold) throw e;
+    step("inspiration-failed", { error: e.message }); step("old-started", await startOld(cfg, deps));
+    return { result: "old", reason: "inspiration step failed", backup: saved.dir, steps };
+  }
   let p; try { p = await startRelease(cfg, "new", deps); } catch (e) { p = { ok: false, error: e.message }; }
   if (p.ok) { step("new-ready", { probe: p }); return { result: "new", stopToReadyMs: Date.now() - t0, backup: saved.dir, steps }; }
   step("new-failed", { probe: p }); step("old-started", await startOld(cfg, deps));

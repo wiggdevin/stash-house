@@ -207,7 +207,7 @@ describe("checks 6, 7 & 9: backup, phase parity & failure handling", { timeout: 
     expect(() => core.applyPhase(half, "insights", deps)).toThrow(/item-insights/);
 
     // A different table of the same name is never written over.
-    const other = freshCase("insp-partial"), ow = new DatabaseSync(other.db); ow.exec("CREATE TABLE inspiration_collections (x)"); ow.close();
+    const other = freshCase("insp-partial"), ow = new DatabaseSync(other.db); ow.exec("CREATE TABLE Inspiration_Collections (x)"); ow.close();
     expect(() => core.applyPhase(other, "inspiration", deps)).toThrow(/exists and differs/);
   });
 });
@@ -253,6 +253,18 @@ describe("status, baseline probe, rollback & hold flows", { timeout: 60000 }, ()
       for (const f of [cfg.db, cfg.db + "-wal", cfg.db + "-shm"]) writeFileSync(f, "");
       expect(await core.status(cfg, d)).toMatchObject(which === "new" ? { outcome: "SWITCHED", exit: 0 } : { outcome: "NOT_SWITCHED", exit: 10 });
     });
+  });
+
+  it("starts the old release again when the inspiration step fails", async () => {
+    const cfg = fakeCase("insp-fails", true), mock = makeLaunchctlMock(cfg, [cfg.webLabel, cfg.syncLabel]);
+    const at = (name: string) => { if (name === "in-inspiration-tx") throw new Error("disk full"); };
+    await withServers(cfg, (_q, res) => { res.writeHead(200); res.end("ok"); }, async () => {
+      const result = await core.runSwitch(cfg, { ...deps, at, run: mock.run, probeTries: 2, baselineTries: 2, probeGapMs: 0 });
+      expect(result).toMatchObject({ result: "old", reason: "inspiration step failed" });
+    });
+    expect(mock.boots).toEqual([cfg.oldRelease, cfg.oldRelease]);
+    const db = new DatabaseSync(cfg.db, { readOnly: true });
+    expect(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='inspiration_collections'").get()).toBeUndefined(); db.close();
   });
 
   it("rehearses a switch and rollback with a disposable database and simulated service jobs", async () => {
