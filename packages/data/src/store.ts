@@ -10,6 +10,7 @@ import { CANVAS_PHASE_VERSION, CANVAS_UPDATE_SCHEMA, SYNC_GRANT_SCHEMA, requireR
 import { WORKSPACE_SCHEMA, MEDIA_SCHEMA, STORE_PHASE_VERSION, TABLES_PHASE_VERSION, TENANT_TABLES } from "./workspace-schema";
 import { applyGenerationFollowSchema } from "./generation-follow";
 import { applyInspirationSchema, hasInspirationSchema } from "./inspiration-schema";
+import { applyRestyleSchema, hasRestyleSchema } from "./restyle-schema";
 import { applyGenerationApprovalSchema, hasGenerationApprovalSchema } from "./generation-approval";
 import { applyItemInsightsSchema, hasItemInsightsSchema, itemInsightsState, markFieldsCleared, unmarkFields } from "./item-insights";
 import { assertNotSmart, freshBoardCreatedAt } from "./smart-boards";
@@ -258,6 +259,7 @@ export function openIdentityStore(path: string): IdentityStore {
       applyItemInsightsSchema(db);
       applyAssistantLedgerSchema(db);
       applyInspirationSchema(db);
+      applyRestyleSchema(db);
     });
     if (fresh && !memory) chmodSync(path, 0o600);
     requireMarkers(db);
@@ -326,6 +328,8 @@ export class Store {
   }
   /** Whether this store has the inspiration table; an older one needs `migrate.mjs --phase inspiration` first. */
   hasInspiration(): boolean { this.assertActive(); return hasInspirationSchema(this.#db); }
+  /** Whether this store has the restyle table; an older one needs `migrate.mjs --phase restyle` first. */
+  hasRestyle(): boolean { this.assertActive(); return hasRestyleSchema(this.#db); }
   hasGenerationApproval(): boolean { this.assertActive(); return hasGenerationApprovalSchema(this.#db); }
   close(): void { this.#db.close(); this.onClose?.(); }
   private assertActive(): void {
@@ -374,6 +378,24 @@ export class Store {
   }
   deleteInspiration(id: string): boolean {
     return Number(this.prepare("DELETE FROM inspiration_collections WHERE workspace_id=:workspace AND user_id=:actor AND id=?").run(id).changes) > 0;
+  }
+  /** One person's restyle sets, newest change first, as stored JSON. */
+  listRestyleSets(limit: number): string[] {
+    return this.prepare("SELECT body FROM restyle_sets WHERE workspace_id=:workspace AND user_id=:actor ORDER BY updated_at DESC,id DESC LIMIT ?").all(limit).map((r) => String(r.body));
+  }
+  readRestyleSet(id: string): string | null {
+    const row = this.prepare("SELECT body FROM restyle_sets WHERE workspace_id=:workspace AND user_id=:actor AND id=?").get(id);
+    return row ? String(row.body) : null;
+  }
+  writeRestyleSet(row: { id: string; createdAt: string; updatedAt: string; body: string }): void {
+    this.transaction(() => {
+      const held = this.prepare("SELECT user_id FROM restyle_sets WHERE workspace_id=:workspace AND id=?").get(row.id);
+      if (held && held.user_id !== this.scope.userId) throw new StoreAccessError(404);
+      this.prepare("INSERT INTO restyle_sets VALUES (:workspace,:actor,?,?,?,?) ON CONFLICT(workspace_id,id) DO UPDATE SET updated_at=excluded.updated_at, body=excluded.body").run(row.id, row.createdAt, row.updatedAt, row.body);
+    });
+  }
+  deleteRestyleSet(id: string): boolean {
+    return Number(this.prepare("DELETE FROM restyle_sets WHERE workspace_id=:workspace AND user_id=:actor AND id=?").run(id).changes) > 0;
   }
   instanceCapAllows(day: string, credits: number, cap: number): boolean {
     this.assertActive();
