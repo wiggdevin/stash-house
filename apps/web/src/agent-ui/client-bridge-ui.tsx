@@ -8,6 +8,8 @@ import { selection } from "@/library/stores";
 import { createStore, lsGet, lsSet, useStore } from "./shared";
 import {
   clientCommandRefusal,
+  isNewChatCommand,
+  NEW_CHAT_ACTION,
   registerClientCommandExecutor,
   type ClientCommandMeta,
   type ClientCommandRefusal,
@@ -3144,6 +3146,15 @@ export async function executeClientCommand(
       case "interact_preview": {
         if (typeof window === "undefined") {
           return finish(failure("unavailable", "Window is not available."));
+        }
+        if (isNewChatCommand(command)) {
+          const requests = meta.newChatRequests;
+          if (!requests) return finish(failure("unavailable", "Only a chat in this tab can start a new chat."));
+          // Asked for before the answer goes out, since the run may end while it does; taken back if it does not arrive.
+          requests.add(commandId);
+          const outcome = await finish(succeed(commandId, { actionId: NEW_CHAT_ACTION, starts: "when this reply has finished", oldChat: "kept in Chat history" }, { kind: "no_push" }));
+          if (!outcome.ok || outcome.delivery !== "delivered") requests.delete(commandId);
+          return outcome;
         }
         // A handler never gets longer than the command's deadline leaves.
         const timeoutMs = Math.max(
