@@ -65,6 +65,22 @@ describe("tray source, model & ArrivalTray panel", () => {
     expect((await screen.findByRole("alert")).textContent).toBe("Could not place: no canvas");
   });
 
+  it("shows the newest six first and the rest on request", async () => {
+    const many = Array.from({ length: 8 }, (_, i) => ext(`m${i}`, `Save ${i}`, hoursAgo(i * 0.1), "owned", "hover"));
+    stub({ items: many.map(summaryRow), pageInfo: { nextCursor: null, total: many.length } });
+    vi.mocked(fetch).mockImplementation(async (input) => {
+      const url = String(input);
+      return Response.json(url.startsWith("/api/items?") ? { items: many.map(summaryRow), pageInfo: { nextCursor: null, total: 8 } } : { item: many.find((i) => url.endsWith(i.id)) });
+    });
+    render(<TrayBlock source={TRAY_SOURCE} />);
+    expect(await screen.findAllByTestId("tray-row")).toHaveLength(6);
+    expect(screen.getByRole("status").textContent).toBe("8 from the browser");
+    fireEvent.click(screen.getByRole("button", { name: "Show 2 more" }));
+    expect(screen.getAllByTestId("tray-row")).toHaveLength(8);
+    expect(screen.queryByTestId("tray-show-all")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("link", { name: "Open Save 6" }));
+  });
+
   it("handles empty, remote/google access, list/item failures and unchecked source", async () => {
     stub({ items: [], pageInfo: { nextCursor: null, total: 0 } });
     render(<TrayBlock source={TRAY_SOURCE} />);

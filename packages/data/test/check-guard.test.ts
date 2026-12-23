@@ -77,7 +77,7 @@ describe("tools/check.sh live data guard", () => {
     const git = (...args: string[]) => expect(spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "init.defaultBranch=main", ...args], { encoding: "utf8", env: { PATH: process.env.PATH, HOME: T } }).status).toBe(0);
     git("-C", main, "init", "-q"); git("-C", main, "add", "tools"); git("-C", main, "commit", "-qm", "init"); git("-C", main, "worktree", "add", "-q", join(T, "wt"));
     refused(run(join(T, "wt/tools/check.sh"), { ...safe(), db: join(main, "data/stash.db") }), /live data\/ folder \(.*\/main\/data\)/);
-  });
+  }, 20_000); // Starts the real script many times. CI takes 3 to 5 s.
 
   it("protects the separate service checkout from the public clone, including links", () => {
     const dir = fakeRepo(join(T, "public"), null);
