@@ -50,7 +50,7 @@ export const TOOL_LABELS: Readonly<Record<UiToolName, string>> = Object.assign(O
   transform_node: "Transform layer", set_item_display: "Set item display", set_item_view: "Set item view",
   detach_node: "Detach layer", reorder_nodes: "Reorder layers", resize_frame_preset: "Resize frame",
   update_storyboard_shot: "Update shot", manage_live_panel: "Update live panel", ui_command: "Update workspace",
-  research_web: "Research web", save_web_asset: "Save web asset", manage_chrome: "Customize toolbar",
+  research_web: "Research web", collect_inspiration: "Collect inspiration", save_web_asset: "Save web asset", manage_chrome: "Customize toolbar",
   list_components: "List components", get_component: "Inspect component",
   create_component: "Create component", update_component: "Update component", video_to_component: "Convert video to component",
   undo_run: "Undo run",

@@ -491,7 +491,7 @@ function checkPublicUrlShape(raw: string): { url: URL; host: string; literal: Re
 }
 
 /** Whether save_web_asset would try this URL: an http(s) URL the shared schema accepts that passes checkPublicUrlShape. */
-function isSavableUrl(url: string): boolean {
+export function isSavableUrl(url: string): boolean {
   if (!HttpUrlSchema.safeParse(url).success) return false;
   try {
     checkPublicUrlShape(url);
@@ -759,7 +759,7 @@ async function pinnedHttpsRequest(
   }
 }
 
-async function safeFetch(
+export async function safeFetch(
   rawUrl: string,
   opts: { accept: string; timeoutMs: number; maxBytes: number; fetchFn?: typeof fetch },
 ): Promise<{ finalUrl: string; contentType: string; bytes: Uint8Array }> {
@@ -824,7 +824,7 @@ async function safeFetch(
   throw new AgentHttpError(502, "too many redirects");
 }
 
-function cleanText(raw: string | null | undefined, max = 300): string {
+export function cleanText(raw: string | null | undefined, max = 300): string {
   if (!raw) return "";
   return raw
     .replace(/&amp;/gi, "&")
@@ -1453,7 +1453,14 @@ export type SaveChange = { change: Record<string, unknown>; label: string } | nu
  * `describe(result)` inside that transaction (or throws, so nothing commits). The default commits without recording.
  */
 export type SaveCommit = <T>(store: Store, write: () => T, describe: (result: T) => SaveChange) => T;
+type FetchedAsset = Awaited<ReturnType<typeof safeFetch>>;
 export interface SaveWebAssetOptions {
+  /** Where the server itself already recorded this URL (an inspiration collection); used instead of the claim in the input. */
+  foundOn?: { pageUrl: string; query: string; retrievedAt: string; verified: boolean };
+  /** What the server already read from this URL and checked: it is stored as it is, and the URL is not fetched again. */
+  fetched?: FetchedAsset;
+  /** Runs in the save's own transaction with the item it made or reused; when it throws, nothing is saved. */
+  within?: (itemId: string) => void;
   /** Given (an agent run), the save also builds the exact typed change of what it wrote and passes it to `describe`. */
   commit?: SaveCommit;
 }
@@ -1473,15 +1480,18 @@ export async function saveWebAsset(scope: StoreScope, input: SaveWebAssetInput, 
   for (const name of input.provenance ? [input.provenance.source, ...(input.provenance.alsoFoundIn ?? [])] : []) {
     if (!researchSourceOf(name)) throw new AgentHttpError(400, unknownSourceMessage(name), null, { reason: "unknown_source" });
   }
-  const research = savedProvenance(scope, input, Date.now());
+  const found = options.foundOn;
+  const research: SavedResearchProvenance | null = found
+    ? { source: null, query: cleanText(found.query, 500) || null, pageUrl: found.pageUrl, retrievedAt: found.retrievedAt, resultId: null, alsoFoundIn: [], verified: found.verified, evidence: found.verified ? "matched" : "insufficient" }
+    : savedProvenance(scope, input, Date.now());
   const commit = options.commit ?? commitWithoutRecord;
-  return withSaveLock(`${scope.workspaceId}\n${researchUrlIdentity(input.url)}`, () => saveFetchedAsset(store, input, research, commit));
+  return withSaveLock(`${scope.workspaceId}\n${researchUrlIdentity(input.url)}`, () => saveFetchedAsset(store, input, research, commit, options));
 }
 
-async function saveFetchedAsset(store: Store, input: SaveWebAssetInput, research: SavedResearchProvenance | null, commit: SaveCommit): Promise<SaveWebAssetOutput> {
+async function saveFetchedAsset(store: Store, input: SaveWebAssetInput, research: SavedResearchProvenance | null, commit: SaveCommit, { fetched: given, within }: SaveWebAssetOptions): Promise<SaveWebAssetOutput> {
   // A caller that commits through its own function records the save's change (an agent run): build it exactly.
   const recording = commit !== commitWithoutRecord;
-  const fetched = await safeFetch(input.url, {
+  const fetched = given ?? await safeFetch(input.url, {
     accept: "image/*,video/*,text/html;q=0.8,*/*;q=0.5",
     timeoutMs: ASSET_TIMEOUT_MS,
     maxBytes: ASSET_MAX_BYTES,
@@ -1550,6 +1560,7 @@ async function saveFetchedAsset(store: Store, input: SaveWebAssetInput, research
           throw new AgentHttpError(409, "the matching library item changed while saving; try again", null, { retryable: true });
         }
         const board = duplicate ? addToBoard(item) : createNew(item);
+        within?.(item.id);
         // A duplicate keeps its own provenance; the response says so and how it matched, never passing it off as this save's.
         const out: SaveWebAssetOutput = duplicate
           ? { item, deduplicated: true, matchedBy: duplicate.matchedBy, ...board.fields, provenance: researchMetaOf(item) }

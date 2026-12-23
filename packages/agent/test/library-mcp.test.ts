@@ -118,9 +118,10 @@ describe("stdio server", () => {
   }, 60_000);
   afterAll(() => client?.close());
 
-  it("lists 12 tools, wraps untrusted output, handles more_like_this, errors, revocation and broken token file", async () => {
+  it("lists 13 tools, wraps untrusted output, handles more_like_this, errors, revocation and broken token file", async () => {
     const tools = (await client.listTools()).tools;
-    expect(tools.map((t) => t.name).sort()).toEqual(["create_board", "delete_board", "get_item", "get_library_access", "list_boards", "more_like_this", "save_image_url", "search_by_color", "search_by_image", "search_library", "show_gallery", "view_previews"]);
+    expect(tools.map((t) => t.name).sort()).toEqual(["collect_inspiration", "create_board", "delete_board", "get_item", "get_library_access", "list_boards", "more_like_this", "save_image_url", "search_by_color", "search_by_image", "search_library", "show_gallery", "view_previews"]);
+    expect(tools.find((t) => t.name === "collect_inspiration")?._meta).toEqual({ ui: { visibility: ["model"] } }); // the gallery widget cannot call it
     expect(Buffer.byteLength(client.getInstructions() ?? "")).toBeLessThanOrEqual(800);
     expect([client.getInstructions(), client.getServerVersion()?.name]).toEqual([LIBRARY_INSTRUCTIONS, "stash-library"]);
 

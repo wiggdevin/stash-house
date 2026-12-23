@@ -7,3 +7,4 @@ export {
   addPicksToCanvas, placeOnCanvas, START_CANVAS_PICKS_MAX, StartCanvasError, startCanvasWithPicks,
   type CanvasPick, type PlaceOnCanvasOptions, type StartCanvasOptions, type StartCanvasReceipt, type StartCanvasReceiptPick, type StartCanvasResult,
 } from "./start-canvas";
+export { batchCanvasPicks, type CanvasTarget } from "./batch-picks";

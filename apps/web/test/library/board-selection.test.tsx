@@ -11,6 +11,8 @@ import { selection } from "@/library/stores";
 import { hideToast, Toaster } from "@/library/Toast";
 import { makeBoard, qc, wrap } from "./_ui";
 
+const send = vi.hoisted(() => vi.fn());
+vi.mock("@/canvas", () => ({ batchCanvasPicks: send }));
 const { refresh, push } = vi.hoisted(() => ({ refresh: vi.fn(), push: vi.fn() }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh, push }), useSearchParams: () => new URLSearchParams(location.search) }));
 vi.mock("next/link", () => ({ default: ({ scroll: _s, ...p }: Record<string, unknown>) => <a {...p} /> }));
@@ -31,12 +33,13 @@ const requests: unknown[] = [];
 let saves: Save[], client: ReturnType<typeof qc>, page: ItemsPage;
 
 beforeEach(() => {
-  saves = rows; requests.length = 0; client = qc(60_000);
+  send.mockReset(); saves = rows; requests.length = 0; client = qc(60_000);
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     if (url === "/api/saves/batch" && init?.method === "POST") { requests.push(JSON.parse(String(init.body))); return post(); }
     if (url === `/api/saves?boardId=${source.id}`) return Response.json({ saves });
     if (url.startsWith("/api/items?")) return Response.json(page);
     if (url.startsWith("/api/saves?itemIds=")) return Response.json({ saved: [] });
+    if (url === "/api/canvases") return Response.json({ canvases: [{ id: "existing", title: "Layouts" }] });
     if (url === "/api/boards") return Response.json({ boards: [source, other, makeBoard("lib", "Library", { itemCount: 2, origin: "library" }), makeBoard("made", "Made")] });
     throw new Error(`Unexpected request ${url}`);
   }));
@@ -220,6 +223,7 @@ it("enforces 500-entry cap, clears on board switch, recovers stale saves, cancel
 
   reset(); saves = Array.from({ length: 501 }, (_, i) => entry(i, "shared", `assets[${i}]`)); render(grid());
   await selectAll(501); expect(bar().getByRole("alert").textContent).toMatch(/500/);
+  expect(bar().queryByRole("button", { name: "Canvas" })).toBeNull();
   for (const name of ["Move", "Copy", "Remove", "Delete everywhere"]) expect(bar().getByRole("button", { name })).toHaveProperty("disabled", true);
   expect(requests).toEqual([]);
 
@@ -252,4 +256,61 @@ it("enforces 500-entry cap, clears on board switch, recovers stale saves, cancel
   saves = [entry(1), entry(2)]; clickAction("Refresh board");
   fireEvent.click(await screen.findByRole("button", { name: "Select all 2" }));
   expect([bar().getByText("2 selected").textContent, requests]).toEqual(["2 selected", []]);
+});
+
+it("sends interleaved saves in board order, keeps only failures and retries with the same receipt", async () => {
+  saves = [entry(1), entry(2), entry(3, "item-1", "palette"), entry(4, "item-1", "prompt")];
+  const receipt = { registered: true, canvasId: "created" };
+  let finish!: () => void;
+  send.mockImplementationOnce((picks: Save[], _target, progress) => {
+    progress(2, picks.length);
+    return new Promise((resolve) => { finish = () => resolve({
+      receipt, placed: [picks[0]], failed: picks.slice(1).map((pick, n) => ({ pick, reason: n ? "Missing part" : "Unavailable" })),
+    }); });
+  }).mockResolvedValueOnce({ receipt, placed: saves.slice(1), failed: [] });
+  render(grid()); await selectAll(4); clickAction("Canvas");
+  fireEvent.click(dlg().getByRole("button", { name: /New canvas/ }));
+  await screen.findByText("Adding to canvas · 2 of 4");
+  expect(send.mock.calls[0]?.slice(0, 2)).toEqual([saves, { title: source.title }]);
+  await act(async () => finish());
+  expect(screen.getByTestId("toast").textContent).toContain("1 added · 3 failed · Missing part");
+  expect(screen.getByTestId("toast-link").getAttribute("href")).toBe("/canvas/created");
+  expect(screen.getByTestId("toast-layer").style.bottom).toBe("");
+  expect(selection.get().saves).toEqual(saves.slice(1));
+  clickAction("Retry canvas"); confirm(`Retry · ${source.title}`);
+  await waitFor(() => expect(selection.get().active).toBe(false));
+  expect(send.mock.calls[1]?.slice(0, 2)).toEqual([saves.slice(1), { receipt }]);
+  expect(screen.getByTestId("toast").textContent).toContain("3 added to canvas");
+});
+
+it("offers existing canvases in the library and cancels the active request", async () => {
+  const board = makeBoard("lib", "Library", { origin: "library" });
+  render(grid(board, rows.slice(0, 1)));
+  fireEvent.keyDown(document, { key: "m" });
+  fireEvent.click(screen.getByTestId("grid-tile-link"));
+  const pick = { itemId: "item-0" };
+  send.mockImplementationOnce((_picks, _target, _progress, signal: AbortSignal) => new Promise((resolve) => {
+    signal.addEventListener("abort", () => resolve({ placed: [], failed: [{ pick, reason: "Canceled" }] }));
+  }));
+  clickAction("Canvas");
+  fireEvent.click(await dlg().findByRole("button", { name: "Layouts" }));
+  await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+  expect(send.mock.calls[0]?.slice(0, 2)).toEqual([[pick], { canvasId: "existing" }]);
+  confirm("Cancel");
+  await screen.findByTestId("toast");
+  expect(selection.get().ids).toEqual([pick.itemId]);
+  expect(screen.queryByTestId("toast-link")).toBeNull();
+  send.mockResolvedValueOnce({ receipt: { registered: true, canvasId: "fresh" }, placed: [pick], failed: [] });
+  clickAction("Canvas"); fireEvent.click(dlg().getByRole("button", { name: /New canvas/ }));
+  await screen.findByTestId("toast-link");
+  expect(send.mock.calls[1]?.[1]).toEqual({ title: "Library selection" });
+});
+
+it("blocks a stale save before canvas placement", async () => {
+  saves = [entry(1)];
+  render(grid()); await selectAll(1);
+  act(() => selection.set({ active: true, ids: ["item-1"], saves: [entry(1, "item-1", "palette")] }));
+  expect(bar().getByText("The board changed.")).toBeTruthy();
+  expect(bar().getByRole("button", { name: "Canvas" })).toHaveProperty("disabled", true);
+  expect(send).not.toHaveBeenCalled();
 });

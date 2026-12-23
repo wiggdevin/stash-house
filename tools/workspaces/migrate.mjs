@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** Offline workspace migration CLI: tables, store, canvas, generation-follow, generation-approval, item-insights. */
+/** Offline workspace migration CLI: tables, store, canvas, generation-follow, generation-approval, item-insights, inspiration. */
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statfsSync, writeFileSync } from "node:fs";
@@ -15,6 +15,7 @@ import { CANVAS_PHASE_VERSION, CANVAS_UPDATE_SCHEMA, SYNC_GRANT_SCHEMA, requireR
 import { applyGenerationFollowSchema, verifyGenerationFollowSchema, GENERATION_FOLLOW_VERSION, GENERATION_FOLLOW_DIGEST } from "../../packages/data/src/generation-follow.ts";
 import { applyGenerationApprovalSchema, verifyGenerationApprovalSchema, GENERATION_APPROVAL_VERSION, GENERATION_APPROVAL_DIGEST } from "../../packages/data/src/generation-approval.ts";
 import { applyItemInsightsSchema, verifyItemInsightsSchema, ITEM_INSIGHTS_VERSION, ITEM_INSIGHTS_DIGEST } from "../../packages/data/src/item-insights.ts";
+import { applyInspirationSchema, verifyInspirationSchema, INSPIRATION_VERSION, INSPIRATION_DIGEST } from "../../packages/data/src/inspiration-schema.ts";
 import { canvasMigrationState } from "../../packages/doc/src/migration.ts";
 
 const tables = Object.keys(TENANT_TABLES), personal = PERSONAL_WORKSPACE_ID;
@@ -732,7 +733,7 @@ async function canvasPhase(args) {
   }
 }
 
-// ---------- generation-follow / generation-approval / item-insights phases ----------
+// ---------- generation-follow / generation-approval / item-insights / inspiration phases ----------
 async function generationSchemaPhase(args) {
   const phase = args.phase;
   const [version, receiptDigest, applySchema, verifySchema, after] = {
@@ -740,6 +741,8 @@ async function generationSchemaPhase(args) {
     "generation-approval": [GENERATION_APPROVAL_VERSION, GENERATION_APPROVAL_DIGEST, applyGenerationApprovalSchema, verifyGenerationApprovalSchema, [GENERATION_FOLLOW_VERSION]],
     // Additive: a table for derived insights plus an AFTER DELETE trigger on items that older releases leave alone.
     "item-insights": [ITEM_INSIGHTS_VERSION, ITEM_INSIGHTS_DIGEST, applyItemInsightsSchema, verifyItemInsightsSchema, [GENERATION_FOLLOW_VERSION, GENERATION_APPROVAL_VERSION]],
+    // Additive: one new table nothing else refers to.
+    "inspiration": [INSPIRATION_VERSION, INSPIRATION_DIGEST, applyInspirationSchema, verifyInspirationSchema, []],
   }[phase];
   const prereqs = [TABLES_PHASE_VERSION, STORE_PHASE_VERSION, CANVAS_PHASE_VERSION, ...after];
   const path = databasePath(args.data), dataPrefix = join(args.data, sep), out = args.receipt ? safePath(args.receipt, "receipt") : null;
@@ -774,9 +777,9 @@ async function main() {
       .concat([["phase", { type: "string", default: "tables" }]])),
     strict: true,
   });
-  if (!["tables", "store", "canvas", "generation-follow", "generation-approval", "item-insights"].includes(args.phase)) throw new Error("unknown migration phase");
+  if (!["tables", "store", "canvas", "generation-follow", "generation-approval", "item-insights", "inspiration"].includes(args.phase)) throw new Error("unknown migration phase");
   if ([args["dry-run"], args.apply, args.verify].filter(Boolean).length !== 1) throw new Error("choose exactly one of --dry-run, --apply, --verify");
-  if (["generation-follow", "generation-approval", "item-insights"].includes(args.phase)) return generationSchemaPhase(args);
+  if (["generation-follow", "generation-approval", "item-insights", "inspiration"].includes(args.phase)) return generationSchemaPhase(args);
   if (args.phase === "canvas") return canvasPhase(args);
   if (args["interrupt-at"]) throw new Error("interrupt injection is only for canvas phase");
   if (args.phase === "store") return storePhase(args);

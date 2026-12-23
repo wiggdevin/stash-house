@@ -460,6 +460,7 @@ export const WORKSPACE_AGENT_TOOL_INPUTS = {
     sources: ResearchSourceIdsInputSchema.optional(),
     limit: z.number().int().min(1).max(20).optional(),
   }).refine((v) => Boolean(v.query || v.url), { message: "give query or url" }),
+  collect_inspiration: z.strictObject({ brief: trimStr(300) }),
   save_web_asset: z.strictObject({
     url: HttpUrlSchema,
     kind: z.enum(["image", "video", "link"]).optional(),

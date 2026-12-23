@@ -163,6 +163,7 @@ export function systemRules(req: ChatRequest, allowGeneration: boolean, vision =
   const avail = tools ?? allowedTools(req, vision, panels);
   const where = req.scope.type === "canvas" ? `canvas "${req.scope.canvasId}"` : "the library (no canvas)";
   const wsParts: string[] = [];
+  if (avail.has("collect_inspiration")) wsParts.push("inspiration fan-out into a review page (collect_inspiration)");
   if (avail.has("research_web") || avail.has("save_web_asset")) wsParts.push("web research/save (research_web → save_web_asset)");
   if (avail.has("manage_saves") || avail.has("merge_boards")) wsParts.push("boards/saves (list_boards, get_board [saveId/part], manage_saves, merge_boards [preview: true])");
   if (avail.has("place_assets")) wsParts.push("cross-canvas (get_canvas(canvasId), place_assets)");
@@ -369,6 +370,7 @@ const SUMMARIZERS: Partial<Record<AgentToolName, string | ((d: any) => string)>>
   duplicate_site: (d) => `site copy rev ${Number(d.rev) || 0}${makeMark(d.makeId)}`,
   read_site: (d) => `read site rev ${Number(d.rev) || 0}: ${Array.isArray(d.fragments) ? d.fragments.reduce((k: number, f: { elements?: unknown }) => k + arrLen(f?.elements), 0) : 0} elements${d.truncated === true ? " (truncated)" : ""}`,
   ui_command: (d) => (d.ok === true ? "UI command acknowledged" : "UI command failed"),
+  collect_inspiration: (d) => `${typeof d.count === "number" ? d.count : 0} references collected`,
   research_web: (d) => `${arrLen(d.results)} web results`,
   save_web_asset: (d) => (d.deduplicated ? "already in library" : "saved web asset"),
   video_to_component: (d) => `component ${cmpId(d)}v${Number(d.artifact?.version) || 1} (${Number(d.keyframes) || 0} keyframes)`,
