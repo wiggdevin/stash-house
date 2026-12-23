@@ -7,8 +7,9 @@ import { assertOutsideDataHome, defaultStorePath, requireMediaLayout } from "./c
 import { IDENTITY_SCHEMA } from "./auth-schema";
 import { getLibrary } from "./library";
 import { CANVAS_PHASE_VERSION, CANVAS_UPDATE_SCHEMA, SYNC_GRANT_SCHEMA, requireRunAuthorityShape, withMakeCanvasForeignKey } from "./canvas-schema";
-import { WORKSPACE_SCHEMA, INSPIRATION_SCHEMA, MEDIA_SCHEMA, STORE_PHASE_VERSION, TABLES_PHASE_VERSION, TENANT_TABLES } from "./workspace-schema";
+import { WORKSPACE_SCHEMA, MEDIA_SCHEMA, STORE_PHASE_VERSION, TABLES_PHASE_VERSION, TENANT_TABLES } from "./workspace-schema";
 import { applyGenerationFollowSchema } from "./generation-follow";
+import { applyInspirationSchema, hasInspirationSchema } from "./inspiration-schema";
 import { applyGenerationApprovalSchema, hasGenerationApprovalSchema } from "./generation-approval";
 import { applyItemInsightsSchema, hasItemInsightsSchema, itemInsightsState, markFieldsCleared, unmarkFields } from "./item-insights";
 import { assertNotSmart, freshBoardCreatedAt } from "./smart-boards";
@@ -249,13 +250,14 @@ export function openIdentityStore(path: string): IdentityStore {
   try {
     db.exec("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;");
     if (fresh) runInTransaction(db, () => {
-      db.exec(IDENTITY_SCHEMA + withMakeCanvasForeignKey(WORKSPACE_SCHEMA) + SYNC_GRANT_SCHEMA + MEDIA_SCHEMA + INSPIRATION_SCHEMA);
+      db.exec(IDENTITY_SCHEMA + withMakeCanvasForeignKey(WORKSPACE_SCHEMA) + SYNC_GRANT_SCHEMA + MEDIA_SCHEMA);
       for (const v of [TABLES_PHASE_VERSION, STORE_PHASE_VERSION, CANVAS_PHASE_VERSION])
         db.prepare("INSERT INTO schema_migrations VALUES (?,?,?,?)").run(v, nowIso(), v === STORE_PHASE_VERSION ? layoutDigest : "fresh", "");
       applyGenerationFollowSchema(db);
       applyGenerationApprovalSchema(db);
       applyItemInsightsSchema(db);
       applyAssistantLedgerSchema(db);
+      applyInspirationSchema(db);
     });
     if (fresh && !memory) chmodSync(path, 0o600);
     requireMarkers(db);
@@ -322,6 +324,8 @@ export class Store {
     markFieldsCleared(this.#db, this.scope.workspaceId, itemId, change.cleared);
     unmarkFields(this.#db, this.scope.workspaceId, itemId, change.set);
   }
+  /** Whether this store has the inspiration table; an older one needs `migrate.mjs --phase inspiration` first. */
+  hasInspiration(): boolean { this.assertActive(); return hasInspirationSchema(this.#db); }
   hasGenerationApproval(): boolean { this.assertActive(); return hasGenerationApprovalSchema(this.#db); }
   close(): void { this.#db.close(); this.onClose?.(); }
   private assertActive(): void {
@@ -367,6 +371,11 @@ export class Store {
       if (held && held.user_id !== this.scope.userId) throw new StoreAccessError(404);
       this.prepare("INSERT INTO inspiration_collections VALUES (:workspace,:actor,?,?,?,?) ON CONFLICT(workspace_id,id) DO UPDATE SET updated_at=excluded.updated_at, body=excluded.body").run(row.id, row.createdAt, row.updatedAt, row.body);
     });
+  }
+  /** Deletes this person's oldest collections beyond the newest `keep`; `justMade` always stays, whatever its time. */
+  pruneInspiration(keep: number, justMade: string): void {
+    this.prepare(`DELETE FROM inspiration_collections WHERE workspace_id=:workspace AND user_id=:actor AND id IN
+      (SELECT id FROM inspiration_collections WHERE workspace_id=:workspace AND user_id=:actor AND id<>? ORDER BY updated_at DESC,id DESC LIMIT -1 OFFSET ?)`).run(justMade, Math.max(0, keep - 1));
   }
   deleteInspiration(id: string): boolean {
     return Number(this.prepare("DELETE FROM inspiration_collections WHERE workspace_id=:workspace AND user_id=:actor AND id=?").run(id).changes) > 0;
