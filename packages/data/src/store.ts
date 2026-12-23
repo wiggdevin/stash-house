@@ -9,6 +9,7 @@ import { getLibrary } from "./library";
 import { CANVAS_PHASE_VERSION, CANVAS_UPDATE_SCHEMA, SYNC_GRANT_SCHEMA, requireRunAuthorityShape, withMakeCanvasForeignKey } from "./canvas-schema";
 import { WORKSPACE_SCHEMA, MEDIA_SCHEMA, STORE_PHASE_VERSION, TABLES_PHASE_VERSION, TENANT_TABLES } from "./workspace-schema";
 import { applyGenerationFollowSchema } from "./generation-follow";
+import { applyInspirationSchema, hasInspirationSchema } from "./inspiration-schema";
 import { applyGenerationApprovalSchema, hasGenerationApprovalSchema } from "./generation-approval";
 import { applyItemInsightsSchema, hasItemInsightsSchema, itemInsightsState, markFieldsCleared, unmarkFields } from "./item-insights";
 import { assertNotSmart, freshBoardCreatedAt } from "./smart-boards";
@@ -256,6 +257,7 @@ export function openIdentityStore(path: string): IdentityStore {
       applyGenerationApprovalSchema(db);
       applyItemInsightsSchema(db);
       applyAssistantLedgerSchema(db);
+      applyInspirationSchema(db);
     });
     if (fresh && !memory) chmodSync(path, 0o600);
     requireMarkers(db);
@@ -322,6 +324,8 @@ export class Store {
     markFieldsCleared(this.#db, this.scope.workspaceId, itemId, change.cleared);
     unmarkFields(this.#db, this.scope.workspaceId, itemId, change.set);
   }
+  /** Whether this store has the inspiration table; an older one needs `migrate.mjs --phase inspiration` first. */
+  hasInspiration(): boolean { this.assertActive(); return hasInspirationSchema(this.#db); }
   hasGenerationApproval(): boolean { this.assertActive(); return hasGenerationApprovalSchema(this.#db); }
   close(): void { this.#db.close(); this.onClose?.(); }
   private assertActive(): void {
@@ -353,6 +357,29 @@ export class Store {
   }
   listWebRefSetIds(): string[] { return this.prepare("SELECT id FROM web_ref_sets WHERE workspace_id=:workspace AND user_id=:actor ORDER BY created_at DESC,id DESC").all().map((r) => String(r.id)); }
   deleteWebRefSet(id: string): void { this.prepare("DELETE FROM web_ref_sets WHERE workspace_id=:workspace AND user_id=:actor AND id=?").run(id); }
+  /** One person's inspiration collections, newest change first, as stored JSON. */
+  listInspiration(limit: number): string[] {
+    return this.prepare("SELECT body FROM inspiration_collections WHERE workspace_id=:workspace AND user_id=:actor ORDER BY updated_at DESC,id DESC LIMIT ?").all(limit).map((r) => String(r.body));
+  }
+  readInspiration(id: string): string | null {
+    const row = this.prepare("SELECT body FROM inspiration_collections WHERE workspace_id=:workspace AND user_id=:actor AND id=?").get(id);
+    return row ? String(row.body) : null;
+  }
+  writeInspiration(row: { id: string; createdAt: string; updatedAt: string; body: string }): void {
+    this.transaction(() => {
+      const held = this.prepare("SELECT user_id FROM inspiration_collections WHERE workspace_id=:workspace AND id=?").get(row.id);
+      if (held && held.user_id !== this.scope.userId) throw new StoreAccessError(404);
+      this.prepare("INSERT INTO inspiration_collections VALUES (:workspace,:actor,?,?,?,?) ON CONFLICT(workspace_id,id) DO UPDATE SET updated_at=excluded.updated_at, body=excluded.body").run(row.id, row.createdAt, row.updatedAt, row.body);
+    });
+  }
+  /** Deletes this person's oldest collections beyond the newest `keep`; `justMade` always stays, whatever its time. */
+  pruneInspiration(keep: number, justMade: string): void {
+    this.prepare(`DELETE FROM inspiration_collections WHERE workspace_id=:workspace AND user_id=:actor AND id IN
+      (SELECT id FROM inspiration_collections WHERE workspace_id=:workspace AND user_id=:actor AND id<>? ORDER BY updated_at DESC,id DESC LIMIT -1 OFFSET ?)`).run(justMade, Math.max(0, keep - 1));
+  }
+  deleteInspiration(id: string): boolean {
+    return Number(this.prepare("DELETE FROM inspiration_collections WHERE workspace_id=:workspace AND user_id=:actor AND id=?").run(id).changes) > 0;
+  }
   instanceCapAllows(day: string, credits: number, cap: number): boolean {
     this.assertActive();
     return Number(this.#db.prepare("SELECT COALESCE(SUM(credits),0) AS n FROM generation_spend WHERE day=?").get(day)!.n) + credits <= cap;

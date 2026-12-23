@@ -1,0 +1,188 @@
+"use client";
+import { appPath, INSPIRATION_ID, InspirationCollectionSchema, type Board, type InspirationCollection, type InspirationResult } from "@stash/schema";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowLeft, CircleAlert, Loader2, SquareMousePointer, Trash2, X } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { z } from "zod";
+import Link from "@/lib/auth/scoped-link";
+import { cn } from "@/lib/cn";
+import { ApiError, call } from "@/library/api-client";
+import { SaveDialogFrame } from "@/library/boards/BatchDialog";
+import { useHotkey } from "@/library/hotkeys";
+import { BoardPicker } from "@/library/SaveToBoard";
+import { selection } from "@/library/stores";
+import { Button, control, FilterChip, FilterRow, focusRing, IconButton, Surface } from "@/ui";
+import { FindGrid } from "./FindGrid";
+import { useCollectionActions } from "./useCollectionActions";
+
+export function Collection({ id }: { id: string }) {
+  const valid = INSPIRATION_ID.test(id);
+  const query = useQuery({
+    queryKey: ["inspiration", id], enabled: valid, retry: false, gcTime: 0,
+    queryFn: ({ signal }) => call(appPath(`/api/inspiration/${id}`), InspirationCollectionSchema, { signal }),
+  });
+  return (
+    <div className="inspiration pt-4 text-white">
+      <Link href="/inspiration" className={cn(control("quiet", "md"), "-ml-4")}><ArrowLeft aria-hidden className="size-4" /> Inspiration</Link>
+      {!valid || (query.error instanceof ApiError && query.error.status === 404) ? <h1 className="mt-4 text-3xl font-medium">Collection not found</h1>
+        : query.data ? <Review collection={query.data} />
+        : query.isPending ? <p role="status" className="mt-4 text-muted-foreground">Loading collection…</p>
+        : <p role="alert">Could not load this collection. <Button variant="quiet" onClick={() => void query.refetch()}>Try again</Button></p>}
+    </div>
+  );
+}
+
+function Review({ collection }: { collection: InspirationCollection }) {
+  const { results, brief, sources } = collection;
+  const [source, setSource] = useState<string | null>(null);
+  const counts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const r of results) counts.set(r.source, (counts.get(r.source) ?? 0) + 1);
+    return counts;
+  }, [results]);
+  const shown = useMemo(() => source === null ? results : results.filter((r) => r.source === source), [results, source]);
+  const [selecting, setSelecting] = useState(false), [selected, setSelected] = useState(new Set<number>());
+  const anchor = useRef<number | null>(null);
+  const [picker, setPicker] = useState<InspirationResult[]>();
+  const [deleting, setDeleting] = useState(false);
+  const { saving, saveOne, progress, report, run, dismiss } = useCollectionActions(collection);
+  const busy = !!progress || saving.size > 0;
+  const bar = useRef<HTMLDivElement>(null);
+  const showBar = selecting || !!progress || !!report;
+  // Both library docks yield to selection mode. Finds are not library item IDs.
+  useLayoutEffect(() => {
+    if (!showBar) return;
+    const previous = selection.get();
+    const owner = { active: true, ids: [] };
+    selection.set(owner);
+    return () => { if (selection.get() === owner) selection.set(previous); };
+  }, [showBar]);
+  const running = !!progress;
+  useEffect(() => { if (running) bar.current?.focus({ preventScroll: true }); }, [running]);
+  const picks = shown.filter((row) => selected.has(row.index));
+  const clear = () => { setSelected(new Set()); anchor.current = null; };
+  const selectShown = () => {
+    if (picks.length === shown.length) clear();
+    else { anchor.current = null; setSelected(new Set(shown.map((r) => r.index))); }
+  };
+  const mode = (on: boolean) => { clear(); setSelecting(on); };
+  useHotkey("m", () => mode(!selecting), "global", !!results.length && !busy);
+  useHotkey("escape", () => mode(false), "global", selecting);
+  function toggle(row: InspirationResult, range: boolean) {
+    const from = shown.findIndex((r) => r.index === anchor.current);
+    anchor.current = row.index;
+    setSelected((previous) => {
+      const next = new Set(previous);
+      if (range && from >= 0) {
+        const to = shown.indexOf(row);
+        for (const r of shown.slice(Math.min(from, to), Math.max(from, to) + 1)) next.add(r.index);
+      } else if (next.has(row.index)) next.delete(row.index);
+      else next.add(row.index);
+      return next;
+    });
+  }
+  function submit(destination: Parameters<typeof run>[0], rows: InspirationResult[], retry = false) {
+    setPicker(undefined);
+    mode(false);
+    void run(destination, rows, retry);
+  }
+
+  const status = progress ? `${progress} Keep this page open.` : selecting ? `${picks.length} selected` : report?.message;
+  return (
+    <>
+      <span role="status" className="sr-only">{status && `Collection actions · ${status}`}</span>
+      <header className="mt-2 flex flex-wrap items-center justify-between gap-4">
+        <h1 className="min-w-0 text-3xl font-medium text-white [overflow-wrap:anywhere] sm:text-4xl">{brief}</h1>
+        <div className="flex flex-wrap items-center gap-2">
+          {!!results.length && <>
+            <Button variant={selecting ? "primary" : "secondary"} icon={SquareMousePointer} disabled={busy} aria-pressed={selecting} aria-keyshortcuts="M" onClick={() => mode(!selecting)}>
+              {selecting ? "Done" : "Select"}
+            </Button>
+            <Button variant={selecting ? "secondary" : "primary"} disabled={busy} aria-haspopup="dialog" onClick={() => setPicker(results)}>Save all to a board</Button>
+          </>}
+          <IconButton label="Delete collection" icon={Trash2} size="md" className="actionable:hover:text-destructive" disabled={busy} aria-haspopup="dialog" onClick={() => setDeleting(true)} />
+        </div>
+      </header>
+      <details className="mt-2 text-sm text-muted-foreground">
+        <summary className={cn(focusRing, "w-fit cursor-pointer rounded-row py-3 hover:text-white")}>Source details · {sources.length}</summary>
+        <ul className="mb-4 max-h-72 divide-y divide-border overflow-auto rounded-row bg-surface px-4 [overflow-wrap:anywhere]">
+          {sources.map((s, i) => <li key={i} className="grid gap-1 py-3 sm:grid-cols-[13rem_6rem_1fr]">
+            <span className="text-white">{s.source}</span>
+            <span className={s.status === "failed" ? "text-destructive" : "text-foreground"}>{s.status === "ok" ? `Read · ${s.count}` : s.status === "empty" ? "No finds" : s.status === "failed" ? "Failed" : "Skipped"}</span>
+            <span>{s.detail}</span>
+          </li>)}
+        </ul>
+      </details>
+      {!results.length ? <p className="py-10 text-muted-foreground">No finds for this brief. Try another search.</p> : <>
+        <div className="-mx-1 my-3 sm:my-4">
+          <FilterRow label="Filter by source">
+            {[[null, results.length] as const, ...counts].map(([name, count]) => (
+              <FilterChip key={name ?? ""} selected={source === name} className="max-w-[80vw]" onClick={() => { if (source !== name) { clear(); setSource(name); } }}>
+                <span className="truncate">{name ?? "All"}</span> <span className="tabular-nums opacity-75">{count}</span>
+              </FilterChip>
+            ))}
+          </FilterRow>
+        </div>
+        <FindGrid rows={shown} collectionId={collection.id} saving={saving} failed={report?.failed} busy={running} selected={selected} selecting={selecting} toggle={toggle} save={saveOne} />
+      </>}
+      {showBar && <div className="pb-48 sm:pb-32">
+        <Surface variant="glass" ref={bar} tabIndex={-1} role="group" aria-label="Collection actions" className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] left-1/2 z-40 flex w-max max-w-[calc(100%-1rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-1 p-1.5 text-sm text-white sm:bottom-[max(1.5rem,env(safe-area-inset-bottom))]">
+          {running ? <span className="flex min-h-11 items-center gap-2 px-4 tabular-nums"><Loader2 aria-hidden className="size-4 motion-safe:animate-spin" />{status}</span>
+            : selecting ? <>
+              <span className="border-r border-border px-3 tabular-nums">{status}</span>
+              <Button variant="quiet" onClick={selectShown}>{picks.length === shown.length ? "Clear all" : "Select all shown"}</Button>
+              {!!picks.length && <>
+                <Button variant="quiet" onClick={() => submit("library", picks)}>Save to library</Button>
+                <Button aria-haspopup="dialog" onClick={() => setPicker(picks)}>Save to board</Button>
+                <Button variant="quiet" onClick={() => submit("canvas", picks)}>Add to canvas</Button>
+              </>}
+              <Button variant="quiet" onClick={() => mode(false)}>Cancel</Button>
+            </> : report && <>
+              <span className="flex min-w-0 items-center gap-2 px-3 [overflow-wrap:anywhere]">
+                {!!report.failed.length && <CircleAlert aria-hidden className="size-4 shrink-0 text-destructive" />}
+                {status}
+              </span>
+              {report.failed.length > 0 && <Button disabled={busy} onClick={() => submit(report.destination, report.failed, true)}>Retry failed</Button>}
+              {report.href && <Link href={report.href} className={control(report.failed.length ? "quiet" : "primary", "md")}>{report.destination === "canvas" ? "Open canvas" : "Open board"}</Link>}
+              <IconButton label="Dismiss" icon={X} size="md" onClick={dismiss} />
+            </>}
+        </Surface>
+      </div>}
+      {picker && <ChooseBoard title={brief} count={picker.length} close={() => setPicker(undefined)} choose={(board) => submit(board, picker)} />}
+      {deleting && <DeleteCollection collection={collection} close={() => setDeleting(false)} />}
+    </>
+  );
+}
+
+function ChooseBoard({ title, count, choose, close }: { title: string; count: number; choose: (board: Board) => void; close: () => void }) {
+  const [error, setError] = useState(""), [creating, setCreating] = useState(false);
+  return (
+    <SaveDialogFrame className="inspiration" title="Save to board" close={close} busy={creating}>
+      <p className="mb-3">{count} {count === 1 ? "find" : "finds"} will also be saved to your library.</p>
+      <div className="[&_button]:min-h-11 [&_input]:min-h-11">
+        <BoardPicker initialTitle={title.slice(0, 200)} saving={false} choose={choose} setError={setError} onCreating={setCreating} />
+      </div>
+      {error && <p role="alert" className="mt-3 text-destructive">{error}</p>}
+    </SaveDialogFrame>
+  );
+}
+
+function DeleteCollection({ collection, close }: { collection: InspirationCollection; close: () => void }) {
+  const router = useRouter(), client = useQueryClient();
+  const remove = useMutation({
+    mutationFn: () => call(appPath(`/api/inspiration/${collection.id}`), z.object({ deleted: z.literal(true) }), { method: "DELETE" }),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ["inspiration"], exact: true });
+      router.replace(appPath("/inspiration"));
+    },
+  });
+  const busy = remove.isPending || remove.isSuccess;
+  return (
+    <SaveDialogFrame className="inspiration" title="Delete collection?" close={close} busy={busy}>
+      <p>Delete “{collection.brief}”? Saved items stay in your library.</p>
+      <Button variant="danger" className="mt-4 w-full" disabled={busy} onClick={() => remove.mutate()}>{busy ? "Deleting…" : "Delete collection"}</Button>
+      {remove.isError && <p role="alert" className="mt-3 text-destructive">Could not delete the collection. Try again.</p>}
+    </SaveDialogFrame>
+  );
+}

@@ -13,7 +13,7 @@ type SearchInput = z.infer<(typeof WEB_REFERENCE_TOOL_INPUTS)["search_web_refere
 type WebRefDeps = { client?: PageClient; fetchFn?: typeof fetch; now?: () => Date };
 const SOURCE = "awwwards";
 const CLIENT = Symbol.for("stash.web-refs.client");
-const awwwardsClient = (): PageClient => ((globalThis as { [CLIENT]?: PageClient })[CLIENT] ??= new AwwwardsClient());
+export const getAwwwardsClient = (): PageClient => ((globalThis as { [CLIENT]?: PageClient })[CLIENT] ??= new AwwwardsClient());
 
 export class WebRefError extends Error { constructor(readonly status: 400 | 404 | 409 | 429 | 502 | 503, message: string) { super(message); } }
 
@@ -40,7 +40,7 @@ export async function searchWebReferences(input: SearchInput, scope: StoreScope,
   }
   const plan = planSearch(input.q, { award: input.award, tags: input.tags, color: input.color, technology: input.technology }), extra = input.kind === "component" ? ["kind component"] : [];
   let html: string;
-  try { html = await (deps.client ?? awwwardsClient()).page(plan.url); } catch (e) { throw upstream(e, "search"); }
+  try { html = await (deps.client ?? getAwwwardsClient()).page(plan.url); } catch (e) { throw upstream(e, "search"); }
   const cards = parseListing(html);
   if (!cards.length) throw new WebRefError(502, "Awwwards answered, but no sites could be read from the page (its layout may have changed)");
   const picked = rankCards(cards.filter((c) => cardMatches(c, plan.checks)), plan.words).slice(0, limit);
@@ -85,7 +85,7 @@ export function saveWebReference(storeScope: StoreScope, setId: string, index: n
     const { set, result: row } = resultOf(setId, index, storeScope), store = getStore(storeScope), existing = row.savedItemId ? store.getItem(row.savedItemId) : null;
     if (existing) return { item: existing, already: true };
     let detail: SiteDetail | null = null, img;
-    try { detail = parseDetail(await (deps.client ?? awwwardsClient()).page(row.detailPath!)); }
+    try { detail = parseDetail(await (deps.client ?? getAwwwardsClient()).page(row.detailPath!)); }
     catch (e) { if (e instanceof BlockedError) throw upstream(e, "site page"); console.warn(`[web-refs] site page ${row.detailPath} unread: ${e instanceof Error ? e.message : String(e)}`); }
     try { img = await fetchScreenshot(row.thumbnailPath!, 880, deps.fetchFn); } catch (e) { throw upstream(e, "screenshot"); }
     resultOf(setId, index, storeScope);
