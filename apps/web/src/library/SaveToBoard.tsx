@@ -66,6 +66,9 @@ function RemoveRows({ source, itemId, disabled, close }: { source: RemoveFrom; i
   );
 }
 
+const pickerFocus = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-popover";
+const pickerButton = cn(pickerFocus, "transition duration-over motion-safe:active:scale-[0.97]");
+
 export function BoardPicker({ initialTitle = "", saving, savedTo = [], choose, setError, onCreating }: {
   initialTitle?: string; saving: boolean; savedTo?: string[]; choose: (board: Board, created: boolean) => void;
   setError: (error: string) => void; onCreating: (busy: boolean) => void;
@@ -80,22 +83,22 @@ export function BoardPicker({ initialTitle = "", saving, savedTo = [], choose, s
   useEffect(() => onCreating(create.isPending), [create.isPending, onCreating]);
   return (
     <>
-      <ul className="max-h-72 space-y-1 overflow-y-auto" aria-label="Your boards">
-        {boards.isPending && <li className="py-2 text-sm text-muted-foreground">Loading boards…</li>}
-        {boards.isError && !boards.data && <li role="alert" data-testid="save-boards-error" className="flex items-center gap-2 py-2 text-sm text-destructive">Could not load your boards. <button type="button" onClick={() => void boards.refetch()} className="text-muted-foreground underline hover:text-white">Try again</button></li>}
-        {boards.isSuccess && ordered.length === 0 && <li className="py-2 text-sm text-muted-foreground">No boards yet. Library boards are read-only; make your own below.</li>}
+      <ul className="-mx-1 max-h-72 space-y-1 overflow-y-auto p-1" aria-label="Your boards">
+        {boards.isPending && <li className="py-2 text-sm text-gray-400">Loading boards…</li>}
+        {boards.isError && !boards.data && <li role="alert" data-testid="save-boards-error" className="flex items-center gap-2 py-2 text-sm text-destructive">Could not load your boards. <button type="button" onClick={() => void boards.refetch()} className={cn(pickerButton, "text-gray-400 underline hover:text-white")}>Try again</button></li>}
+        {boards.isSuccess && ordered.length === 0 && <li className="py-2 text-sm text-gray-400">No boards yet. Library boards are read-only; make your own below.</li>}
         {ordered.map((b) => (
           <li key={b.id}>
-            <button type="button" data-testid={`save-to-${b.id}`} aria-label={`Save to ${b.title}`} disabled={busy} onClick={() => choose(b, false)} className={cn("flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm text-foreground transition-colors duration-over hover:bg-gray-900", b.parentId && "pl-7")}>
+            <button type="button" data-testid={`save-to-${b.id}`} aria-label={`Save to ${b.title}`} disabled={busy} onClick={() => choose(b, false)} className={cn(pickerButton, "flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm text-foreground hover:bg-gray-900", b.parentId && "pl-7")}>
               <span className="truncate">{b.title}</span>
-              <span className="flex items-center gap-2 text-xs text-muted-foreground">{b.itemCount}{savedTo.includes(b.id) && <Check aria-label="Saved" className="size-4 text-white" />}</span>
+              <span className="flex items-center gap-2 text-xs text-gray-400">{b.itemCount}{savedTo.includes(b.id) && <Check aria-label="Saved" className="size-4 text-white" />}</span>
             </button>
           </li>
         ))}
       </ul>
       <form onSubmit={onCreate} className="mt-3 flex gap-2 border-t border-border pt-3">
-        <input data-autofocus data-testid="new-board-title" aria-label="New board name" placeholder="New board" maxLength={initialTitle ? 200 : undefined} value={title} onChange={(e) => setTitle(e.target.value)} className="h-9 min-w-0 flex-1 rounded-full border border-input bg-gray-900 px-4 text-sm text-white placeholder:text-muted-foreground focus:outline-none focus-visible:ring-1 focus-visible:ring-ring" />
-        <button type="submit" data-testid="new-board-submit" disabled={!title.trim() || busy} className="h-9 rounded-full bg-white px-4 text-sm font-medium text-black disabled:opacity-40">Create</button>
+        <input data-autofocus data-testid="new-board-title" aria-label="New board name" placeholder="New board" maxLength={initialTitle ? 200 : undefined} value={title} onChange={(e) => setTitle(e.target.value)} className={cn(pickerFocus, "h-9 min-w-0 flex-1 rounded-full border border-input bg-gray-900 px-4 text-sm text-white placeholder:text-gray-400")} />
+        <button type="submit" data-testid="new-board-submit" disabled={!title.trim() || busy} className={cn(pickerButton, "h-9 rounded-full bg-white px-4 text-sm font-medium text-black hover:bg-gray-200 disabled:opacity-40")}>Create</button>
       </form>
     </>
   );
