@@ -35,7 +35,9 @@ export function RemixPopover({ sources, placement, className, menuTrigger }: { m
   useDismiss(shown, closeAll, (node) => !!wrap.current?.contains(node));
 
   const limit = promptLimitText(prompt, (genOptions ? findModel(genOptions, resolveChoice(genOptions, "remix", storedChoice()).model)?.limits?.promptMax : undefined) ?? GEN_PROMPT_MAX);
-  const pos = placement === "up" ? "bottom-full mb-2" : "top-full mt-2";
+  // On phones the item page keeps its picture in view: the panels sit in a sheet of at most half the screen.
+  const sheet = "max-sm:static max-sm:mt-0 max-sm:w-full max-sm:max-w-none max-sm:max-h-[50dvh] max-sm:overscroll-contain max-sm:rounded-t-panel max-sm:rounded-b-[0] max-sm:pb-[max(1rem,env(safe-area-inset-bottom))]";
+  const pos = placement === "up" ? "bottom-full mb-2" : cn("top-full mt-2", placement === "header" && sheet);
 
   const label = `Remix ${n === 1 ? "this image" : `${n} images`}`;
   const toggle = () => {
@@ -66,7 +68,7 @@ export function RemixPopover({ sources, placement, className, menuTrigger }: { m
           onChoice={(c) => { if ((f.phase === "confirm" || f.phase === "stale") && f.estimate) { storeChoice(c); gen.change(patchChoice(f.req, c), f.estimate); } }}
           onRun={() => { setOpen(false); opener.current?.focus({ preventScroll: true }); void gen.run(); }} onCancel={() => closeAll(true)} returnRef={menuTrigger} className={cn("absolute right-0", pos)} />
       )}
-      {(!open || recovering) && !confirming && <GenerationStatus flow={f} where="library" onDismiss={gen.reset} onClearHeld={gen.clearHeld} onRetry={gen.retry} className={cn("absolute right-0 z-50 w-max max-w-[min(360px,calc(100vw-1rem))]", pos)} />}
+      {(!open || recovering) && !confirming && <GenerationStatus flow={f} where="library" onDismiss={gen.reset} onClearHeld={gen.clearHeld} onRetry={gen.retry} className={cn("absolute right-0 z-50 w-max max-w-[min(360px,calc(100vw-1rem))]", pos, placement === "header" && "max-sm:[&>:last-child]:ml-auto")} />}
     </>
   );
 
@@ -79,10 +81,10 @@ export function RemixPopover({ sources, placement, className, menuTrigger }: { m
         outside the menu’s scroll container. */}
     {mounted && createPortal(
       <div ref={wrap} className={cn(
-        "pointer-events-none fixed w-[min(360px,calc(100vw-1rem))] [&>*]:pointer-events-auto [&>*]:overflow-y-auto [&_button]:min-h-11",
+        "pointer-events-none fixed [&>*]:pointer-events-auto [&>*]:overflow-y-auto [&_button]:min-h-11",
         placement === "header"
-          ? "top-16 right-4 z-[60] max-w-[calc(100vw-2rem)] sm:right-block [&>*]:max-h-[calc(100dvh-6rem)] [&>*]:max-w-full"
-          : "bottom-24 left-1/2 z-50 h-14 -translate-x-1/2 [&>*]:max-h-[calc(100dvh-11rem)]",
+          ? "inset-x-0 bottom-0 z-[60] sm:top-16 sm:right-block sm:bottom-auto sm:left-auto sm:w-90 sm:[&>*]:max-h-[calc(100dvh-6rem)] sm:[&>*]:max-w-full"
+          : "bottom-24 left-1/2 z-50 h-14 w-[min(360px,calc(100vw-1rem))] -translate-x-1/2 [&>*]:max-h-[calc(100dvh-11rem)]",
       )}>
         {panels}
       </div>, document.body)}
