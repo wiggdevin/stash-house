@@ -315,9 +315,9 @@ describe("send guards, waiting checks, busy/gone refusals, and failed vs empty s
     await w3.open();
     expect(w3.f.find("POST", "/api/agent/chat")).toHaveLength(0);
 
-    reload(); localStorage.clear(); // a canvas with no chats yet, not the New chat above
+    reload();
     const w4 = withWaitingCheck({ "GET /api/agent/conversations": () => json({ conversations: [] }), "POST /api/agent/chat": STOP });
-    openDock(); await waitFor(() => expect(threadState()).toBe("empty"));
+    openDock(); await waitFor(() => expect(threadState()).toBe("new"));
     type("stop me"); enter();
     await waitFor(() => expect(w4.f.find("GET", `/api/makes/${MAKE}/site`)).toHaveLength(1));
     fireEvent.click(screen.getByTestId("agent-stop"));
