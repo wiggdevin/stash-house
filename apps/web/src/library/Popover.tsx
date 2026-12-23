@@ -2,8 +2,8 @@
 import { useEffect, useRef, type ReactNode, type RefObject } from "react";
 import { cn } from "@/lib/cn";
 
-export function Popover({ open, onClose, children, label, className, testId, trigger }: {
-  open: boolean; onClose: () => void; children: ReactNode; label: string; className?: string; testId?: string; trigger?: RefObject<HTMLElement | null>;
+export function Popover({ open, onClose, children, label, className, testId, trigger, keepMounted }: {
+  open: boolean; onClose: () => void; children: ReactNode; label: string; className?: string; testId?: string; keepMounted?: boolean; trigger?: RefObject<HTMLElement | null>;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -19,9 +19,9 @@ export function Popover({ open, onClose, children, label, className, testId, tri
     document.addEventListener("keydown", onKey, true);
     return () => { document.removeEventListener("pointerdown", onDown); document.removeEventListener("keydown", onKey, true); };
   }, [open, onClose, trigger]);
-  if (!open) return null;
+  if (!open && !keepMounted) return null;
   return (
-    <div ref={ref} role="dialog" aria-label={label} data-testid={testId} className={cn("absolute top-full right-0 z-40 mt-2 rounded-2xl border-[1.5px] border-white/10 bg-gray-950/85 p-2 text-sm text-white shadow-lg backdrop-blur-[50px]", className)}>
+    <div ref={ref} hidden={!open} role="dialog" aria-label={label} data-testid={testId} className={cn("absolute top-full right-0 z-40 mt-2 rounded-2xl border-[1.5px] border-white/10 bg-gray-950/85 p-2 text-sm text-white shadow-lg backdrop-blur-[50px]", className)}>
       {children}
     </div>
   );

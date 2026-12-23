@@ -3,8 +3,7 @@ import { AlertCircle, Loader2, SquareMousePointer } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { createContext, useCallback, useContext, useEffect, useMemo, type ReactNode } from "react";
 import type { ItemSummary, ItemsPage } from "@stash/schema";
-import { SelectionAgentActions } from "@/agent-ui/SelectionAgentActions";
-import { SetupAction } from "@/agent-ui/setup/SetupAction";
+import { SelectionActions, SelectionBar } from "./SelectionBar";
 import { appPath, BATCH_SAVES_MAX, NearColorSchema } from "@stash/schema";
 import { Button } from "@/ui";
 import { Tray } from "./Tray";
@@ -90,7 +89,7 @@ export function LibraryGrid({ filters, heading, smartId, query, writableBoard, i
         {related && !problem && hasNextPage && <button className="my-3 min-h-11 rounded-full bg-gray-900 px-4 text-sm text-white" disabled={isFetchingNextPage} onClick={onNearEnd}>More matches</button>}
         {related && <RelatedMatches query={effective} />}
         {isFetchingNextPage && <p className="py-6 text-center text-xs text-muted-foreground" aria-live="polite">Loading more…</p>}
-        {!secondary && !board && <SelectionBar items={items} unavailable={q.isError || q.isPending} />}
+        {!secondary && !board && <LibrarySelection items={items} unavailable={q.isError || q.isPending} />}
       </section>
     </Count.Provider>
   );
@@ -100,8 +99,8 @@ export function LibraryGrid({ filters, heading, smartId, query, writableBoard, i
 
 export function BoardSelect() {
   const { active } = useSelection();
-  return <Button size="sm" variant={active ? "primary" : "secondary"} aria-pressed={active} aria-keyshortcuts="M"
-    icon={SquareMousePointer} onClick={toggleSelectMode}>{active ? "Done" : "Select"}</Button>;
+  return <Button size="sm" variant="secondary" pressed={active} aria-keyshortcuts="M"
+    icon={SquareMousePointer} onClick={toggleSelectMode}>Select</Button>;
 }
 
 function GridStatus({ secondary }: { secondary: boolean }) {
@@ -117,23 +116,22 @@ function GridStatus({ secondary }: { secondary: boolean }) {
   );
 }
 
-function SelectionBar({ items, unavailable }: { items: ItemSummary[]; unavailable: boolean }) {
+function LibrarySelection({ items, unavailable }: { items: ItemSummary[]; unavailable: boolean }) {
   const sel = useSelection();
   if (!sel.active) return null;
   const visible = new Set(items.map((item) => item.id));
   const stale = unavailable || sel.ids.some((id) => !visible.has(id));
+  const overLimit = sel.ids.length > BATCH_SAVES_MAX;
   return (
-    <div className="pb-72 sm:pb-44">
-      <div data-testid="selection-bar" role="group" aria-label="Library selection" className="fixed bottom-24 left-1/2 z-40 flex w-max max-w-[calc(100%-1rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-3 rounded-[28px] border-[1.5px] border-white/10 bg-gray-900/80 py-2 pr-2 pl-5 text-sm text-white backdrop-blur-[50px] max-sm:gap-1 max-sm:px-2 max-sm:[&>div]:static [&_button]:min-h-11 [&_button]:min-w-11">
-        <span aria-live="polite">{sel.ids.length} selected</span>
-        {sel.ids.length > 0 && <SelectionAgentActions itemIds={sel.ids} />}
-        {sel.ids.length > 0 && !sel.saves && <SetupAction picks={sel.ids.map((itemId) => ({ itemId, part: null }))} stale={stale} />}
-        {sel.ids.length > BATCH_SAVES_MAX ? <span role="alert">Choose up to {BATCH_SAVES_MAX} items for a canvas.</span>
-          : sel.ids.length > 0 && !sel.saves && <SelectionCanvas title="Library selection" disabled={stale}
-            picks={sel.ids.map((itemId) => ({ itemId }))} retain={(remaining) => selection.set({ active: true, ids: remaining.map((p) => p.itemId) })} />}
-        {sel.ids.length > 0 && <SaveButton itemIds={[...sel.ids]} onDone={clearSelection} />}
-        <button type="button" data-testid="selection-cancel" onClick={clearSelection} className="h-9 rounded-full px-4 text-muted-foreground hover:text-white">Cancel</button>
-      </div>
-    </div>
+    <SelectionBar label="Library selection" count={sel.ids.length}
+      notice={overLimit ? `Choose up to ${BATCH_SAVES_MAX} items for a canvas.` : undefined}>
+      {sel.ids.length > 0 && (
+        <SelectionActions itemIds={sel.ids} stale={stale} picks={sel.saves ? undefined : sel.ids.map(itemId => ({ itemId, part: null }))}>
+          {!overLimit && !sel.saves && <SelectionCanvas variant="quiet" title="Library selection" disabled={stale}
+            picks={sel.ids.map(itemId => ({ itemId }))} retain={remaining => selection.set({ active: true, ids: remaining.map(p => p.itemId) })} />}
+          <SaveButton selection="bar" itemIds={[...sel.ids]} onDone={clearSelection} />
+        </SelectionActions>
+      )}
+    </SelectionBar>
   );
 }

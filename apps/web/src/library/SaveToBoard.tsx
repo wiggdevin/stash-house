@@ -1,34 +1,44 @@
 "use client";
-import { Check, CircleMinus, Plus } from "lucide-react";
+import { BookmarkPlus, Check, CircleMinus, Plus } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
 import type { Board } from "@stash/schema";
 import { cn } from "@/lib/cn";
+import { Button, Row } from "@/ui";
 import { api } from "./api-client";
 import { useBoardSaves, type RemoveFrom } from "./boards/board-saves";
 import { useFocusTrap } from "./focus-trap";
 import { useHotkey, useHotkeyScope } from "./hotkeys";
 import { useInvalidateLibrary, useLatestMutation, useUserBoards } from "./queries";
 
-export function SaveButton({ itemIds, itemTitle, part = null, compact = false, className, hotkey = false, onDone, removeFrom, wholeItems }: {
-  itemIds: string[]; itemTitle?: string; part?: string | null; compact?: boolean; className?: string; hotkey?: boolean; onDone?: () => void; removeFrom?: RemoveFrom; wholeItems?: boolean;
+export function SaveButton({ itemIds, itemTitle, part = null, compact = false, className, hotkey = false, onDone, removeFrom, wholeItems, selection }: {
+  selection?: "bar" | "menu"; itemIds: string[]; itemTitle?: string; part?: string | null; compact?: boolean; className?: string; hotkey?: boolean; onDone?: () => void; removeFrom?: RemoveFrom; wholeItems?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   useHotkey("s", () => setOpen(true), "detail", hotkey);
   const label = wholeItems ? `Save whole item${itemIds.length > 1 ? "s" : ""}` : itemIds.length > 1 ? `Save ${itemIds.length} items` : "Save";
+  const menuLabel = "Save to…";
+  const menuName = wholeItems || itemIds.length > 1
+    ? `${menuLabel} · ${itemIds.length} ${wholeItems ? "whole " : ""}item${itemIds.length === 1 ? "" : "s"}` : menuLabel;
   const name = itemTitle ? `${label} · ${itemTitle}` : label;
   return (
     <>
-      <button type="button" data-testid="save-button" aria-label={hotkey ? `${name} (S)` : name} aria-haspopup="dialog" onClick={(e) => { e.preventDefault(); e.stopPropagation(); setOpen(true); }} className={cn("inline-flex h-9 items-center gap-1.5 rounded-full bg-white px-4 text-sm font-medium text-black transition-colors duration-over hover:bg-gray-200", compact && "h-8 w-8 justify-center px-0", className)}>
+      {selection === "bar" ? (
+        <Button size="lg" className="px-3 text-sm focus-visible:outline-black max-sm:mx-1 sm:px-5" data-testid="save-button" aria-label={name} aria-haspopup="dialog" onClick={() => setOpen(true)}>Save</Button>
+      ) : selection === "menu" ? (
+        <Row data-testid="save-button" aria-label={menuName} aria-haspopup="dialog" onClick={() => setOpen(true)}>
+          <BookmarkPlus aria-hidden className="size-4" />{menuLabel}
+        </Row>
+      ) : <button type="button" data-testid="save-button" aria-label={hotkey ? `${name} (S)` : name} aria-haspopup="dialog" onClick={(e) => { e.preventDefault(); e.stopPropagation(); setOpen(true); }} className={cn("inline-flex h-9 items-center gap-1.5 rounded-full bg-white px-4 text-sm font-medium text-black transition-colors duration-over hover:bg-gray-200", compact && "h-8 w-8 justify-center px-0", className)}>
         {compact ? <Plus aria-hidden className="size-4" /> : label}
-      </button>
-      {open && <SaveDialog itemIds={itemIds} part={part} removeFrom={removeFrom} wholeItems={wholeItems} onClose={() => { setOpen(false); onDone?.(); }} />}
+      </button>}
+      {open && <SaveDialog itemIds={itemIds} part={part} removeFrom={removeFrom} wholeItems={wholeItems} selection={selection} onClose={() => { setOpen(false); onDone?.(); }} />}
     </>
   );
 }
 
-function SaveDialog({ itemIds, part, removeFrom, wholeItems, onClose }: { itemIds: string[]; removeFrom?: RemoveFrom; wholeItems?: boolean; part: string | null; onClose: () => void }) {
+function SaveDialog({ itemIds, part, removeFrom, wholeItems, selection, onClose }: { selection?: "bar" | "menu"; itemIds: string[]; removeFrom?: RemoveFrom; wholeItems?: boolean; part: string | null; onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null), router = useRouter(), invalidate = useInvalidateLibrary();
   const [savedTo, setSavedTo] = useState<string[]>([]), [error, setError] = useState<string | null>(null), [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
@@ -42,7 +52,7 @@ function SaveDialog({ itemIds, part, removeFrom, wholeItems, onClose }: { itemId
   if (!mounted) return null;
   return createPortal(
     <div className="fixed inset-0 z-[100] grid place-items-center bg-black/60 p-page max-sm:[&_button]:min-h-11 max-sm:[&_button]:min-w-11 pointer-coarse:[&_button]:min-h-11" onClick={onClose} data-testid="save-dialog-backdrop">
-      <div ref={ref} role="dialog" aria-modal="true" aria-labelledby="save-dialog-title" tabIndex={-1} data-testid="save-dialog" onClick={(e) => e.stopPropagation()} className={cn("w-full max-w-sm animate-chip-in rounded-2xl border border-border bg-popover p-4 shadow-2xl outline-none", (wholeItems || removeFrom) && "max-h-[90dvh] overflow-y-auto")}>
+      <div ref={ref} role="dialog" aria-modal="true" aria-labelledby="save-dialog-title" tabIndex={-1} data-testid="save-dialog" onClick={(e) => e.stopPropagation()} className={cn("w-full max-w-sm animate-chip-in rounded-2xl border border-border bg-popover p-4 shadow-2xl outline-none", (selection || wholeItems || removeFrom) && "max-h-[90dvh] overflow-y-auto")}>
         <div className="mb-3 flex items-center justify-between">
           <h2 id="save-dialog-title" className="text-base font-medium text-white">{itemIds.length > 1 ? `Save ${itemIds.length} items` : "Save to board"}</h2>
           <button type="button" onClick={onClose} data-testid="save-dialog-close" aria-label="Close" className="text-sm text-muted-foreground hover:text-white">Esc</button>

@@ -5,6 +5,7 @@ import { Frame, Plus } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { CanvasPick, CanvasTarget, StartCanvasReceipt } from "@/canvas";
 import { canvasPath, fetchCanvasList } from "@/canvas/recent";
+import { cn } from "@/lib/cn";
 import { Button, Row } from "@/ui";
 import { SaveDialogFrame } from "./boards/BatchDialog";
 import { clearSelection, selection, useSelection } from "./stores";
@@ -18,11 +19,14 @@ function commonReason(failed: { reason: string }[]) {
   return [...counts].sort((a, b) => b[1] - a[1])[0]?.[0];
 }
 
-export function SelectionCanvas<T extends CanvasPick>({ picks, title, retain, disabled }: {
+export function SelectionCanvas<T extends CanvasPick>({ picks, title, retain, disabled, variant, dialog }: {
+  dialog?: { open: boolean; setOpen: (open: boolean) => void };
+  variant?: "primary" | "quiet";
   picks: readonly T[]; title: string; retain: (remaining: T[]) => void; disabled?: boolean;
 }) {
   const sel = useSelection(), job = useRef<AbortController | null>(null);
-  const [open, setOpen] = useState(false), [progress, setProgress] = useState<{ processed: number; total: number } | null>(null);
+  const [localOpen, setLocalOpen] = useState(false), [progress, setProgress] = useState<{ processed: number; total: number } | null>(null);
+  const { open, setOpen } = dialog ?? { open: localOpen, setOpen: setLocalOpen };
   const [retry, setRetry] = useState<Retry | null>(null);
   const pending = retry?.selection === sel ? retry : null;
   const blocked = disabled || !picks.length || picks.length > BATCH_SAVES_MAX;
@@ -71,11 +75,13 @@ export function SelectionCanvas<T extends CanvasPick>({ picks, title, retain, di
     }
   }
 
+  const label = pending ? "Retry canvas" : "Canvas";
   return (
     <>
-      <Button variant="secondary" icon={Frame} aria-haspopup="dialog" disabled={blocked} onClick={() => setOpen(true)}
-        className="min-h-control-lg gap-float">
-        {pending ? "Retry canvas" : "Canvas"}
+      <Button variant={variant ?? "secondary"} icon={variant ? undefined : Frame} aria-label={variant ? label : undefined} aria-haspopup="dialog" disabled={blocked} onClick={() => setOpen(true)}
+        className={cn(variant ? "min-h-control-lg px-2 text-sm sm:px-4" : "min-h-control-lg gap-float",
+          variant === "primary" && "max-sm:mx-1 focus-visible:outline-black")}>
+        {pending && variant ? <span>Retry<span className="max-sm:sr-only"> canvas</span></span> : label}
       </Button>
       {open && <SaveDialogFrame title="Add to canvas" close={close}>
         {progress !== null ? <p role="status" className="py-3 tabular-nums">Adding to canvas · {progress.processed} of {progress.total}</p>

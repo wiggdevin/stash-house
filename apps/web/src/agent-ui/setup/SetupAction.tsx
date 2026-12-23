@@ -1,4 +1,6 @@
 "use client";
+import { PanelsTopLeft } from "lucide-react";
+import { Row } from "@/ui";
 import { appPath } from "@stash/schema";
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { SETUP_GRANT_MS, SETUP_MAX_PICKS, setupAction, setupPlan, type SetupPlan, type SetupPreview, type SetupStatus } from "@/contracts/workspace-setup";
@@ -87,12 +89,14 @@ function SetupCard({ row, busy, revoke, token }: { row: SetupStatus; busy: boole
   );
 }
 
-export function SetupAction({ picks, stale }: { picks: Picks; stale?: boolean }) {
+export function SetupAction({ picks, stale, menu }: { menu?: boolean; picks: Picks; stale?: boolean }) {
   const enabled = usePersonalSetup(), [opened, setOpened] = useState<string | null>(null), selection = enabled && picks.length && !stale ? JSON.stringify(picks) : null;
   useLayoutEffect(() => { if (opened && selection !== opened) setOpened(null); }, [selection, opened]);
   if (!enabled || !picks.length) return null;
   return <>
-    <button type="button" className={cn(target, "bg-gray-800 hover:bg-gray-700")} aria-haspopup="dialog" disabled={stale} onClick={() => setOpened(selection)}>Setup</button>
+    {menu ? <Row aria-haspopup="dialog" disabled={stale} onClick={() => setOpened(selection)}>
+      <PanelsTopLeft aria-hidden className="size-4" />Setup
+    </Row> : <button type="button" className={cn(target, "bg-gray-800 hover:bg-gray-700")} aria-haspopup="dialog" disabled={stale} onClick={() => setOpened(selection)}>Setup</button>}
     {stale && <span role="status" className="text-xs text-amber-200">Select visible items for setup.</span>}
     {opened && selection === opened && <SetupDialog picks={picks} close={() => setOpened(null)} />}
   </>;

@@ -35,13 +35,16 @@ it("offers Select all in the empty selection bar and reveals Canvas in one tap",
   fireEvent.click(screen.getByRole("button", { name: "Select" }));
   const bar = within(screen.getByRole("group", { name: "Board selection" }));
   const all = await bar.findByRole("button", { name: "Select all 1" });
-  expect(bar.getByText("0 selected")).toBeTruthy();
-  expect(bar.queryByRole("button", { name: "Canvas" })).toBeNull();
+  expect(bar.getByText("0")).toBeTruthy();
+  expect(bar.getAllByRole("button")).toEqual([all, bar.getByRole("button", { name: "Cancel" })]);
+  expect(all.textContent).toBe("Select all");
+  const select = within(headerRow).getByRole("button", { name: "Select", pressed: true });
+  expect([...select.classList]).toEqual(expect.arrayContaining(["bg-pressed", "text-paper", "ring-inset"]));
   fireEvent.click(all);
-  expect(bar.getByText("1 selected")).toBeTruthy();
+  expect(bar.getByText("1")).toBeTruthy();
   expect(bar.getByRole("button", { name: "Canvas" })).toBeTruthy();
   fireEvent.click(bar.getByRole("button", { name: "Clear all" }));
-  expect(bar.getByText("0 selected")).toBeTruthy();
+  expect(bar.getByText("0")).toBeTruthy();
   const more = screen.getByTestId("board-more");
   fireEvent.click(more);
   const menu = within(screen.getByTestId("board-more-menu"));
@@ -49,7 +52,9 @@ it("offers Select all in the empty selection bar and reveals Canvas in one tap",
   expect(menu.queryByRole("button", { name: /Select all/ })).toBeNull();
   fireEvent.click(more);
   expect(document.activeElement).toBe(more);
-  fireEvent.click(screen.getByRole("button", { name: "Done" }));
+  fireEvent.click(bar.getByTestId("selection-cancel"));
+  expect(screen.queryByTestId("selection-bar")).toBeNull();
+  expect(within(headerRow).getByRole("button", { name: "Select", pressed: false }).classList.contains("bg-pressed")).toBe(false);
 });
 
 it("groups the live save count with the search heading and short Smart board action", async () => {
