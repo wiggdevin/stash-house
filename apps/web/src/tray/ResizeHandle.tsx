@@ -23,7 +23,7 @@ export function ResizeHandle({ width, onWidth, onCommit }: { width: number; onWi
       onKeyDown={(e) => { const w = keyWidth(width, e.key, e.shiftKey); if (w === null) return; e.preventDefault(); e.stopPropagation(); onWidth(w); onCommit(w); }}
       className="group absolute top-0 -right-1.5 bottom-0 z-10 hidden w-3 cursor-col-resize touch-none outline-none min-[641px]:block"
     >
-      <span className="absolute top-1/2 left-1/2 h-10 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white/15 transition-colors duration-150 group-hover:bg-white/40 group-focus-visible:bg-white/70" />
+      <span className="absolute top-1/2 left-1/2 h-10 w-1 -translate-x-1/2 -translate-y-1/2 rounded-control bg-white/30 transition-colors duration-150 group-hover:bg-white/50 group-focus-visible:bg-white" />
     </div>
   );
 }

@@ -1,7 +1,7 @@
 "use client";
 import { appPath, INSPIRATION_ID, INSPIRATION_RESULTS_MAX, InspirationCollectionSchema, type Board, type InspirationCollection, type InspirationResult } from "@stash/schema";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, CircleAlert, Loader2, SquareMousePointer, Trash2, X } from "lucide-react";
+import { ArrowLeft, BookmarkPlus, CircleAlert, Ellipsis, Frame, Loader2, SquareMousePointer, Trash2, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { z } from "zod";
@@ -9,10 +9,12 @@ import Link from "@/lib/auth/scoped-link";
 import { cn } from "@/lib/cn";
 import { ApiError, call } from "@/library/api-client";
 import { SaveDialogFrame } from "@/library/boards/BatchDialog";
+import { useFocusTrap } from "@/library/focus-trap";
 import { useHotkey } from "@/library/hotkeys";
+import { Popover } from "@/library/Popover";
 import { BoardPicker } from "@/library/SaveToBoard";
 import { selection } from "@/library/stores";
-import { Button, control, FilterChip, FilterRow, focusRing, IconButton, Surface } from "@/ui";
+import { Button, control, FilterChip, FilterRow, focusRing, IconButton, Row, Surface } from "@/ui";
 import { FindGrid } from "./FindGrid";
 import { useCollectionActions } from "./useCollectionActions";
 import { useTasteOrder } from "./useTasteOrder";
@@ -107,10 +109,10 @@ function Review({ collection, scrollAtToggle, setScrollAtToggle }: {
         <h1 className="min-w-0 text-3xl font-medium text-white [overflow-wrap:anywhere] sm:text-4xl">{brief}</h1>
         <div className="flex flex-wrap items-center gap-2">
           {!!results.length && <>
-            <Button variant={selecting ? "primary" : "secondary"} icon={SquareMousePointer} disabled={busy} aria-pressed={selecting} aria-keyshortcuts="M" onClick={() => mode(!selecting)}>
+            <Button variant="secondary" pressed={selecting} icon={SquareMousePointer} disabled={busy} aria-keyshortcuts="M" onClick={() => mode(!selecting)}>
               {selecting ? "Done" : "Select"}
             </Button>
-            <Button variant={selecting ? "secondary" : "primary"} disabled={busy} aria-haspopup="dialog" onClick={() => setPicker(results)}>Save all to a board</Button>
+            {!selecting && <Button disabled={busy} aria-haspopup="dialog" onClick={() => setPicker(results)}>Save all to a board</Button>}
           </>}
           <IconButton label="Delete collection" icon={Trash2} size="md" className="actionable:hover:text-destructive" disabled={busy} aria-haspopup="dialog" onClick={() => setDeleting(true)} />
         </div>
@@ -150,19 +152,18 @@ function Review({ collection, scrollAtToggle, setScrollAtToggle }: {
         <FindGrid gridRef={taste.gridRef} rows={shown} near={taste.near} collectionId={collection.id} saving={saving} failed={report?.failed} busy={running} selected={selected} selecting={selecting} toggle={toggle} save={saveOne} />
       </>}
       {showBar && <div className="pb-48 sm:pb-32">
-        <Surface variant="glass" ref={bar} tabIndex={-1} role="group" aria-label="Collection actions" className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] left-1/2 z-40 flex w-max max-w-[calc(100%-1rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-1 p-1.5 text-sm text-white sm:bottom-[max(1.5rem,env(safe-area-inset-bottom))]">
+        <Surface ref={bar} tabIndex={-1} role="group" aria-label="Collection actions" className="fixed bottom-(--library-bottom) left-1/2 z-40 flex w-max max-w-[calc(100%-1rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-1 rounded-panel p-1.5 text-sm text-white max-sm:[&_.ui-control:not(.ui-icon)]:px-3">
           {running ? <span className="flex min-h-11 items-center gap-2 px-4 tabular-nums"><Loader2 aria-hidden className="size-4 motion-safe:animate-spin" />{status}</span>
             : selecting ? <>
-              <span className="border-r border-border px-3 tabular-nums">{status}</span>
-              <Button variant="quiet" onClick={selectShown}>{picks.length === shown.length ? "Clear all" : "Select all shown"}</Button>
+              <span className="px-2 text-muted-foreground tabular-nums sm:px-3">{picks.length} <span className="max-sm:sr-only">selected</span></span>
+              <Button variant="quiet" onClick={selectShown}>{picks.length === shown.length ? "Clear all" : <span>Select all <span className="max-sm:sr-only">shown</span></span>}</Button>
               {!!picks.length && <>
-                <Button variant="quiet" onClick={() => submit("library", picks)}>Save to library</Button>
                 <Button aria-haspopup="dialog" onClick={() => setPicker(picks)}>Save to board</Button>
-                <Button variant="quiet" onClick={() => submit("canvas", picks)}>Add to canvas</Button>
+                <MoreActions save={() => submit("library", picks)} place={() => submit("canvas", picks)} />
               </>}
-              <Button variant="quiet" onClick={() => mode(false)}>Cancel</Button>
+              <IconButton size="md" label="Cancel" icon={X} onClick={() => mode(false)} />
             </> : report && <>
-              <span className="flex min-w-0 items-center gap-2 px-3 [overflow-wrap:anywhere]">
+              <span className={cn("flex min-w-0 items-center gap-2 px-3 [overflow-wrap:anywhere]", report.failed.length > 0 && "max-sm:basis-full max-sm:justify-center max-sm:py-2")}>
                 {!!report.failed.length && <CircleAlert aria-hidden className="size-4 shrink-0 text-destructive" />}
                 {status}
               </span>
@@ -175,6 +176,25 @@ function Review({ collection, scrollAtToggle, setScrollAtToggle }: {
       {picker && <ChooseBoard title={brief} count={picker.length} close={() => setPicker(undefined)} choose={(board) => submit(board, picker)} />}
       {deleting && <DeleteCollection collection={collection} close={() => setDeleting(false)} />}
     </>
+  );
+}
+
+function MoreActions({ save, place }: { save: () => void; place: () => void }) {
+  const [open, setOpen] = useState(false);
+  const more = useRef<HTMLButtonElement>(null), rows = useRef<HTMLDivElement>(null);
+  useFocusTrap(rows, open, more);
+  useEffect(() => { if (open) rows.current?.querySelector("button")?.focus({ preventScroll: true }); }, [open]);
+  return (
+    <div className="flex sm:relative">
+      <IconButton ref={more} label="More" icon={Ellipsis} size="md" aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(!open)} />
+      <Popover open={open} trigger={more} onClose={() => setOpen(false)} label="Selection actions"
+        className="top-auto bottom-full mt-0 mb-2 w-56 rounded-card border-0 bg-raised inner-rim max-sm:right-1.5 sm:mb-3.5">
+        <div ref={rows} tabIndex={-1}>
+          <Row onClick={save}><BookmarkPlus aria-hidden className="size-4" />Save to library</Row>
+          <Row onClick={place}><Frame aria-hidden className="size-4" />Add to canvas</Row>
+        </div>
+      </Popover>
+    </div>
   );
 }
 

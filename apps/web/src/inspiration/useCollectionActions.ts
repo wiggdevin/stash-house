@@ -28,7 +28,9 @@ export function useCollectionActions(collection: InspirationCollection) {
   const invalidate = useInvalidateLibrary(), client = useQueryClient();
   const workspace = appPath("/");
   const [progress, setProgress] = useState("");
-  const [report, setReport] = useState<Report>();
+  // Failed card saves show first. The last bulk report waits behind them with its Retry and link.
+  const [bulk, setBulk] = useState<Report>(), [cards, setCards] = useState<Report>();
+  const report = cards ?? bulk;
   const [saving, setSaving] = useState(new Set<number>());
   const singles = useRef(new Map<number, AbortController>());
   const errors = useRef(new Map<number, { row: InspirationResult; reason: string }>());
@@ -77,7 +79,9 @@ export function useCollectionActions(collection: InspirationCollection) {
       if (!controller.signal.aborted && workspace === appPath("/")) {
         setSaving(new Set(singles.current.keys()));
         const failed = [...errors.current.values()];
-        setReport(failed.length ? {
+        // Card saves also resolve failures left by a bulk save to the library.
+        setBulk((last) => last?.destination === "library" ? undefined : last);
+        setCards(failed.length ? {
           destination: "library", failed: failed.map((f) => f.row), message: failureMessage(failed.map((f) => f.reason)),
         } : undefined);
       }
@@ -86,7 +90,8 @@ export function useCollectionActions(collection: InspirationCollection) {
 
   function dismiss() {
     errors.current.clear();
-    setReport(undefined);
+    if (cards) setCards(undefined);
+    else setBulk(undefined);
   }
 
   async function run(destination: Destination, rows: InspirationResult[], retry = false) {
@@ -94,8 +99,12 @@ export function useCollectionActions(collection: InspirationCollection) {
     const controller = new AbortController();
     const current = () => !controller.signal.aborted && workspace === appPath("/");
     active.current = controller;
+    // A retry of failed card saves leaves the waiting bulk report in place.
+    const waiting = retry && cards ? bulk : undefined;
     let receipt = retry ? report?.receipt : undefined;
-    dismiss();
+    errors.current.clear();
+    setCards(undefined);
+    setBulk(waiting);
     const resolved = new Map<number, string>(), done = new Set<string>();
     const failures = new Map<number, string>(), placementErrors = new Map<string, string>();
     let cursor = 0, completed = 0, href: string | undefined, destinationError = "";
@@ -186,7 +195,10 @@ export function useCollectionActions(collection: InspirationCollection) {
         }
         if (failed.length) parts.push(failureMessage(failed.map(({ index }) =>
           failures.get(index) ?? placementErrors.get(resolved.get(index) ?? "") ?? destinationError)));
-        setReport({ destination, failed, message: parts.join(" · "), href, receipt });
+        if (destination === "library") for (const row of failed) errors.current.set(row.index, { row, reason: failures.get(row.index) ?? "" });
+        const next = { destination, failed, message: parts.join(" · "), href, receipt };
+        if (!waiting) setBulk(next);
+        else if (failed.length) setCards(next);
         refresh();
       } else if (wrote && !controller.signal.aborted) refresh();
     }

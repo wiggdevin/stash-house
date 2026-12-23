@@ -4,12 +4,11 @@ import { BookOpen, Image as ImageIcon, LayoutTemplate, Link2, Palette, Scissors,
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { KIND_RENDERERS } from "@/kinds/registry";
-import { cn } from "@/lib/cn";
 import { api } from "@/library/api-client";
 import { useInvalidateLibrary, useUserBoards } from "@/library/queries";
+import { Button, Field, FilterChip, FilterRow } from "@/ui";
 import { saveDraft } from "../_lib/client";
 import { draftPreviewUrls, emptyDraft, previewSummary, validate, type Draft } from "../_lib/draft";
-import { Field, TextArea, TextInput, fieldClass } from "./fields";
 import { KindForm } from "./kind-forms";
 
 const ICONS: Record<CreatableKind, typeof Link2> = { recipe: BookOpen, "editing-tactic": Scissors, prompt: TextQuote, palette: Palette, link: Link2, image: ImageIcon, video: Video, "site-template": LayoutTemplate };
@@ -20,9 +19,9 @@ export function NewItemForm({ initialKind, saveByAddress = false }: { initialKin
   const router = useRouter(), invalidate = useInvalidateLibrary(), boards = useUserBoards();
   const [kind, setKind] = useState<CreatableKind>(initialKind), [draft, setDraft] = useState<Draft>(emptyDraft);
   const [boardId, setBoardId] = useState(""), [newBoard, setNewBoard] = useState("");
-  const [busy, setBusy] = useState(false), [fetching, setFetching] = useState(false), [touched, setTouched] = useState(false);
-  const [error, setError] = useState<string[] | null>(null);
-  const previews = useRef(new Set<string>()), mounted = useRef(false);
+  const [busy, setBusy] = useState(false), [fetching, setFetching] = useState(false), [attempt, setAttempt] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+  const previews = useRef(new Set<string>()), mounted = useRef(false), kinds = useRef<HTMLDivElement>(null), save = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     const now = new Set(draftPreviewUrls(draft));
@@ -34,20 +33,24 @@ export function NewItemForm({ initialKind, saveByAddress = false }: { initialKin
     return () => { mounted.current = false; setTimeout(() => { if (!mounted.current) { for (const u of previews.current) URL.revokeObjectURL(u); previews.current.clear(); } }, 0); };
   }, []);
   useEffect(() => { router.replace(appPath(`/new?kind=${kind}`), { scroll: false }); }, [kind, router]);
+  useEffect(() => { kinds.current?.querySelector("[aria-pressed=true]")?.scrollIntoView?.({ block: "nearest", inline: "nearest" }); }, []);
 
   const summary = useMemo(() => previewSummary(kind, draft), [kind, draft]);
   const check = useMemo(() => validate(kind, draft), [kind, draft]);
   const { Card, label } = KIND_RENDERERS[kind];
   const aspect = summary.cover?.width && summary.cover?.height ? summary.cover.width / summary.cover.height : 4 / 5;
-  const userBoards = boards.data ?? [], noBoards = !boards.isPending && userBoards.length === 0;
-  const target = boardId || (noBoards && newBoard.trim() ? NEW_BOARD : "");
+  const userBoards = boards.data ?? [], noBoards = boards.data?.length === 0;
+  const target = noBoards && (!boardId || boardId === NEW_BOARD) ? (newBoard.trim() ? NEW_BOARD : "") : boardId;
+  const problems = error ? [error] : attempt > 0 && !check.ok ? check.errors : [];
+  // The search pill covers the bottom edge, so bring Save and its problems clear of it.
+  useEffect(() => { if (problems.length) save.current?.scrollIntoView?.({ block: "nearest" }); }, [attempt, error]);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (fetching || busy) return;
-    setTouched(true);
-    if (!check.ok) return setError(check.errors);
-    setBusy(true); setError(null);
+    setAttempt((n) => n + 1); setError(null);
+    if (!check.ok) return;
+    setBusy(true);
     try {
       let board: string | null = target && target !== NEW_BOARD ? target : null;
       if (target === NEW_BOARD) {
@@ -59,49 +62,38 @@ export function NewItemForm({ initialKind, saveByAddress = false }: { initialKin
       invalidate();
       router.push(appPath(board ? `/b/${encodeURIComponent(board)}` : `/i/${encodeURIComponent(item.id)}`));
       router.refresh();
-    } catch (err) { setError([err instanceof Error ? err.message : "Could not save."]); setBusy(false); }
+    } catch (err) { setError(err instanceof Error ? err.message : "Could not save."); setBusy(false); }
   };
 
   return (
-    <form onSubmit={submit} className="mx-auto max-w-[1180px] pt-6 pb-10 sm:pt-10" data-testid="new-item-form" noValidate>
-      <header className="mb-6 text-center sm:mb-8">
-        <h1 className="text-4xl2 font-medium tracking-tight text-white">New item</h1>
-        <p className="mt-1 text-sm text-muted-foreground">Kept in your own store. Library items stay read-only.</p>
-      </header>
-      <div role="radiogroup" aria-label="Kind" className="mb-8 flex flex-wrap justify-center gap-2" data-testid="new-kind-picker">
-        {ORDER.filter((k) => CREATABLE_KINDS.includes(k)).map((k) => {
-          const Icon = ICONS[k], active = k === kind;
-          return <button key={k} type="button" role="radio" aria-checked={active} data-testid={`new-kind-${k}`} onClick={() => { setKind(k); setError(null); setTouched(false); }} className={cn("inline-flex h-10 items-center gap-2 rounded-full px-4 text-sm2 font-medium transition-colors duration-over", active ? "bg-white text-black" : "bg-gray-900 text-gray-400 hover:bg-gray-800 hover:text-white")}><Icon aria-hidden className="size-4" />{KIND_RENDERERS[k].label}</button>;
-        })}
+    <form onSubmit={submit} className="mx-auto max-w-[1180px] pt-6 pb-10 sm:pt-10 [&_:is(button,input,select,textarea)]:scroll-mb-28" data-testid="new-item-form" noValidate>
+      <h1 className="text-center text-4xl2 font-medium text-white">New item</h1>
+      <div ref={kinds} className="mx-auto mt-5 mb-6 w-fit max-w-full" data-testid="new-kind-picker">
+        <FilterRow label="Kind">
+          {ORDER.filter((k) => CREATABLE_KINDS.includes(k)).map((k) => <FilterChip key={k} selected={k === kind} icon={ICONS[k]} data-testid={`new-kind-${k}`} onClick={() => { setKind(k); setError(null); setAttempt(0); }}>{KIND_RENDERERS[k].label}</FilterChip>)}
+        </FilterRow>
       </div>
       <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_340px] lg:gap-0">
         <div className="space-y-5 lg:pr-10">
-          <Field label="Title">{(id) => <TextInput id={id} data-testid="new-title" placeholder={`${label} title`} value={draft.title} onChange={(e) => setDraft((d) => ({ ...d, title: e.target.value }))} className="h-11 text-base" />}</Field>
-          <Field label="Summary" hint="optional">{(id) => <TextArea id={id} data-testid="new-summary" value={draft.summary} onChange={(e) => setDraft((d) => ({ ...d, summary: e.target.value }))} className="min-h-16" />}</Field>
-          <Field label="Tags" hint="comma separated">{(id) => <TextInput id={id} data-testid="new-tags" value={draft.tags} onChange={(e) => setDraft((d) => ({ ...d, tags: e.target.value }))} />}</Field>
+          <Field label="Title" data-testid="new-title" placeholder={`${label} title`} value={draft.title} onChange={(e) => setDraft((d) => ({ ...d, title: e.target.value }))} />
+          <Field as="textarea" label="Summary" data-testid="new-summary" placeholder="Optional" value={draft.summary} onChange={(e) => setDraft((d) => ({ ...d, summary: e.target.value }))} />
+          <Field label="Tags" data-testid="new-tags" placeholder="Comma separated" value={draft.tags} onChange={(e) => setDraft((d) => ({ ...d, tags: e.target.value }))} />
           <KindForm kind={kind} draft={draft} set={setDraft} saveByAddress={saveByAddress} onFetching={setFetching} />
         </div>
         <aside className="space-y-5 border-border lg:border-l lg:pl-8" aria-label="Preview and save">
-          <div>
-            <p className="mb-2 text-xs font-medium text-muted-foreground">Preview</p>
-            <div data-testid="new-preview" className="mx-auto w-full max-w-[300px] overflow-hidden rounded-grid bg-placeholder [&>*]:h-full [&>*]:w-full" style={{ aspectRatio: String(Math.min(Math.max(aspect, 0.4), 2.5)) }}><Card summary={summary} size="medium" inView /></div>
-          </div>
-          <div className="space-y-3 border-t border-border pt-5">
-            <Field label="Save to board" hint={noBoards ? "you have no boards yet" : undefined}>
-              {(id) => noBoards ? <TextInput id={id} data-testid="new-board-name" placeholder="New board name (optional)" value={newBoard} onChange={(e) => setNewBoard(e.target.value)} />
-                : <select id={id} data-testid="new-board" value={boardId} onChange={(e) => setBoardId(e.target.value)} className={`${fieldClass} h-10`}><option value="">No board (library only)</option>{userBoards.map((b) => <option key={b.id} value={b.id}>{b.parentId ? "  ↳ " : ""}{b.title}</option>)}<option value={NEW_BOARD}>New board…</option></select>}
-            </Field>
-            {boardId === NEW_BOARD && <TextInput aria-label="New board name" data-testid="new-board-name" placeholder="New board name" value={newBoard} onChange={(e) => setNewBoard(e.target.value)} />}
-            <label className="flex items-start gap-2.5 text-sm text-foreground">
+          <div data-testid="new-preview" className="mx-auto w-full max-w-[300px] max-sm:max-w-48 overflow-hidden rounded-media bg-placeholder [&>*]:h-full [&>*]:w-full" style={{ aspectRatio: String(Math.min(Math.max(aspect, 0.4), 2.5)) }}><Card summary={summary} size="medium" inView /></div>
+          <div className="space-y-4 border-t border-border pt-5">
+            {boards.isError && !boards.data ? <p role="alert" className="flex items-center justify-between gap-2 text-sm text-destructive">Could not load your boards.<Button variant="quiet" busy={boards.isFetching} onClick={() => void boards.refetch()}>Try again</Button></p>
+              : !noBoards && <Field as="select" label="Save to board" data-testid="new-board" value={boardId} onChange={(e) => setBoardId(e.target.value)}><option value="">No board (library only)</option>{userBoards.map((b) => <option key={b.id} value={b.id}>{b.parentId ? "  ↳ " : ""}{b.title}</option>)}<option value={NEW_BOARD}>New board…</option></Field>}
+            {(noBoards || boardId === NEW_BOARD) && <Field label="New board name" data-testid="new-board-name" placeholder={noBoards ? "Optional" : undefined} value={newBoard} onChange={(e) => setNewBoard(e.target.value)} />}
+            <label className="flex items-start gap-2.5 text-sm text-foreground max-sm:min-h-11">
               <input type="checkbox" data-testid="new-owned" checked={draft.owned} onChange={(e) => setDraft((d) => ({ ...d, owned: e.target.checked }))} className="mt-0.5 size-4 accent-white" />
               <span>I made this<span className="block text-xs text-muted-foreground">Rights become “owned”. Leave off for someone else’s work (reference only).</span></span>
             </label>
-            <button type="submit" data-testid="new-save" disabled={busy || fetching} aria-busy={busy || fetching} className="inline-flex h-11 w-full items-center justify-center rounded-full bg-white px-5 text-sm font-medium text-black transition-colors duration-over hover:bg-gray-200 disabled:opacity-50">
+            <div role="status" aria-live="polite" data-testid="new-errors" className="space-y-1 text-sm text-destructive">{problems.map((m) => <p key={m}>{m}</p>)}</div>
+            <Button ref={save} type="submit" size="lg" data-testid="new-save" disabled={busy || fetching} busy={busy || fetching} className="w-full">
               {busy ? "Saving…" : fetching ? "Waiting for the image…" : "Save"}
-            </button>
-            <div role="status" aria-live="polite" data-testid="new-errors" className="min-h-5 space-y-1 text-xs">
-              {(error ?? (!error && touched && !check.ok ? check.errors : [])).map((m) => <p key={m} className="text-destructive">{m}</p>)}
-            </div>
+            </Button>
           </div>
         </aside>
       </div>
