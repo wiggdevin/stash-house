@@ -39,7 +39,7 @@ export function PillRow({ active, initial, query = {} }: { active: string; initi
         <button type="button" data-testid="pill-menu-button" aria-label="Edit filters" aria-haspopup="dialog" aria-expanded={menu !== null} onClick={() => setMenu((m) => (m ? null : { focus: null }))} className={cn(pillClass(menu !== null), "w-[39px] justify-center px-0")}>
           <SlidersHorizontal aria-hidden className="size-4" strokeWidth={1.75} />
         </button>
-        <Popover open={menu !== null} onClose={close} label="Edit filters" testId="pill-menu" className="w-[min(340px,calc(100vw-32px))] border-0 bg-[#151515] p-1.5 backdrop-blur-none">
+        <Popover open={menu !== null} onClose={close} label="Edit filters" testId="pill-menu" className="w-[min(340px,calc(100vw-32px))] border-0 bg-raised p-1.5 backdrop-blur-none">
           {menu && <PillMenu pills={pills.data ?? []} focus={menu.focus} onDone={close} />}
         </Popover>
       </div>

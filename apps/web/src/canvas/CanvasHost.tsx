@@ -1710,7 +1710,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         return !narrow ? (
           <Fragment key={key}>
             <Tool name="snap" label={snapLabel} pressed={snapOn} onClick={toggleSnap}>{snapIcon}</Tool>
-            {showSepAfter && <span aria-hidden className={horizontal ? "mx-1 h-5 w-px shrink-0 bg-[#2f2f2f]" : "my-1 h-px w-5 shrink-0 bg-[#2f2f2f]"} />}
+            {showSepAfter && <span aria-hidden className={horizontal ? "mx-1 h-5 w-px shrink-0 bg-gray-800" : "my-1 h-px w-5 shrink-0 bg-gray-800"} />}
           </Fragment>
         ) : null;
       case "new-frame":

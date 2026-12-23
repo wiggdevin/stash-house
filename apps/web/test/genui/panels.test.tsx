@@ -94,7 +94,7 @@ describe("chat library, gate & routing", () => {
     expect((await screen.findByTestId("genui-made-by")).textContent).toBe("Made by the agent · Reef");
     expect(screen.getByTestId("genui-made-by").className).toContain("text-[11px]");
     expect(screen.getAllByTestId("genui-swatch").every((s) => /shadow-\[inset_0_0_0_1px/.test(s.className))).toBe(true);
-    expect(button.className).toContain("bg-[#fdfdfd]");
+    expect([...button.classList]).toEqual(expect.arrayContaining(["bg-white", "text-black"]));
     expect(screen.getByTestId("genui-pin-to-canvas").closest("[data-testid=agent-generated-block]")).toBeTruthy();
 
     const origins: unknown[] = [];

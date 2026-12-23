@@ -84,7 +84,7 @@ export function MotionAudition({ tileWidth = 92 }: { tileWidth?: number }) {
           </button>
           {more && (
             <div className="flex flex-wrap gap-1.5">
-              {MORE_PRESETS.map((p) => <button key={p} type="button" disabled={none} aria-pressed={chosen === p} data-testid={`motion-preset-${p}`} onClick={() => apply(p)} className={cn("h-8 rounded-full px-3 text-xs text-gray-200 ring-1 ring-white/15 hover:bg-white/10 disabled:opacity-40 max-sm:h-11", chosen === p && "bg-white/85 text-[#0e0e0e] ring-0", focusRing)}>{MOTION_PRESET_LABEL[p]}{chosen === p ? " · Applied" : ""}</button>)}
+              {MORE_PRESETS.map((p) => <button key={p} type="button" disabled={none} aria-pressed={chosen === p} data-testid={`motion-preset-${p}`} onClick={() => apply(p)} className={cn("h-8 rounded-full px-3 text-xs text-gray-200 ring-1 ring-white/15 hover:bg-white/10 disabled:opacity-40 max-sm:h-11", chosen === p && "bg-white/85 text-black ring-0", focusRing)}>{MOTION_PRESET_LABEL[p]}{chosen === p ? " · Applied" : ""}</button>)}
             </div>
           )}
         </>

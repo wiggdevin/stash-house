@@ -18,7 +18,7 @@ import { Strip } from "../storyboard/Strip";
 import type { MakerPanel, MakerPanelProps } from "../types";
 import { ExportStatus, MakePanelShell, postMakeExport } from "./shared";
 
-const SECONDARY = "inline-flex min-h-9 items-center justify-center gap-1.5 rounded-full border border-[#2f2f2f] px-3 text-xs font-medium text-[#d4d4d4] transition-colors duration-150 hover:bg-white/[.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 disabled:cursor-not-allowed disabled:opacity-40 max-sm:min-h-11";
+const SECONDARY = "inline-flex min-h-9 items-center justify-center gap-1.5 rounded-full border border-gray-800 px-3 text-xs font-medium text-gray-300 transition-colors duration-150 hover:bg-white/[.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 disabled:cursor-not-allowed disabled:opacity-40 max-sm:min-h-11";
 
 function Board({ doc, frame, makeId }: MakerPanelProps & { makeId: string }) {
   const { shots, kids } = useBoard(doc, makeId), layout = boardLayout(shots), view = useBoardView(makeId);
@@ -89,7 +89,7 @@ function Board({ doc, frame, makeId }: MakerPanelProps & { makeId: string }) {
             </div>
           </Group>
           {current && <ShotFields key={current.id} shot={current} index={index} onEdit={(patch) => report(storyboardIntents["storyboard.setShot"]({ frameId: current.id, patch }, ctx))} />}
-          <FootBar doc={doc} inPlace="sticky -bottom-4 -mx-4 -mb-4" className="flex flex-wrap items-center gap-2 border-t border-white/[.06] bg-[#151515] px-4 pt-3 pb-4">
+          <FootBar doc={doc} inPlace="sticky -bottom-4 -mx-4 -mb-4" className="flex flex-wrap items-center gap-2 border-t border-white/[.06] bg-raised px-4 pt-3 pb-4">
             <button type="button" data-testid="sb-export-sheet" aria-busy={busy === "png" || undefined} disabled={!!busy} className={PANEL_BUTTON} onClick={() => void runExport("png")}>{busy === "png" ? "Exporting…" : "Export contact sheet"}</button>
             <button type="button" data-testid="sb-export-pdf" aria-label="Export contact sheet as PDF" disabled={!!busy} className={SECONDARY} onClick={() => void runExport("pdf")}>{busy === "pdf" ? "…" : "PDF"}</button>
             <button type="button" data-testid="sb-export-animatic" aria-busy={busy === "mp4" || undefined} disabled={!!busy} className={SECONDARY} onClick={() => void runExport("mp4")}>{busy === "mp4" ? "Rendering…" : "Export MP4"}</button>
@@ -108,28 +108,28 @@ function ShotFields({ shot, index, onEdit }: { shot: Shot; index: number; onEdit
   const commit = () => caption !== shot.caption && onEdit({ shotCaption: caption });
   const select = (testId: string, label: string, value: string, options: readonly { value: string; label: string }[], key: string) => (
     <label className="flex min-h-[34px] items-center justify-between gap-3 max-sm:min-h-11">
-      <span className="shrink-0 text-[14px] leading-5 text-[#d4d4d4]">{label}</span>
-      <select data-testid={testId} value={value} onChange={(e) => onEdit({ [key]: e.target.value })} className="h-[30px] max-w-[190px] min-w-0 flex-1 truncate rounded-[10px] border border-[#2f2f2f] bg-[#0e0e0e] px-2 text-[14px] text-[#fdfdfd] focus:border-[#737373] focus:outline-none max-sm:h-11">
+      <span className="shrink-0 text-[14px] leading-5 text-gray-300">{label}</span>
+      <select data-testid={testId} value={value} onChange={(e) => onEdit({ [key]: e.target.value })} className="h-[30px] max-w-[190px] min-w-0 flex-1 truncate rounded-[10px] border border-gray-800 bg-black px-2 text-[14px] text-white focus:border-muted-foreground focus:outline-none max-sm:h-11">
         {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
       </select>
     </label>
   );
   return (
     <Group label={`Shot ${index + 1}`}>
-      <label className="mb-2 block"><span className="mb-1 block text-[13px] leading-4 text-[#a3a3a3]">Caption</span>
-        <textarea data-testid="sb-caption" rows={2} maxLength={300} value={caption} placeholder="What happens in this shot" onChange={(e) => setCaption(e.target.value)} onBlur={commit} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); commit(); } }} className="w-full resize-none rounded-[10px] border border-[#2f2f2f] bg-[#0e0e0e] px-2.5 py-1.5 text-[16px] leading-[22px] text-[#fdfdfd] placeholder:text-[#737373] focus:border-[#737373] focus:outline-none" />
+      <label className="mb-2 block"><span className="mb-1 block text-[13px] leading-4 text-gray-400">Caption</span>
+        <textarea data-testid="sb-caption" rows={2} maxLength={300} value={caption} placeholder="What happens in this shot" onChange={(e) => setCaption(e.target.value)} onBlur={commit} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); commit(); } }} className="w-full resize-none rounded-[10px] border border-gray-800 bg-black px-2.5 py-1.5 text-[16px] leading-[22px] text-white placeholder:text-muted-foreground focus:border-muted-foreground focus:outline-none" />
       </label>
       {select("sb-type", "Shot", shot.shotType, SHOT_TYPE_OPTIONS, "shotType")}
       {select("sb-camera", "Camera", shot.shotCamera, CAMERA_OPTIONS, "shotCamera")}
       <label className="flex min-h-[34px] items-center justify-between gap-3 max-sm:min-h-11">
-        <span className="text-[14px] leading-5 text-[#d4d4d4]">Length</span>
-        <span className="flex items-center gap-2"><input type="range" data-testid="sb-duration" aria-label="Shot length in seconds" min={0.5} max={15} step={0.5} value={shot.durationS} onChange={(e) => onEdit({ shotDurationS: Number(e.target.value) })} className="h-6 w-24 cursor-pointer accent-[#fdfdfd] max-sm:h-11" /><output className="w-10 text-right text-[13px] tabular-nums text-[#a3a3a3]">{formatS(shot.durationS)}</output></span>
+        <span className="text-[14px] leading-5 text-gray-300">Length</span>
+        <span className="flex items-center gap-2"><input type="range" data-testid="sb-duration" aria-label="Shot length in seconds" min={0.5} max={15} step={0.5} value={shot.durationS} onChange={(e) => onEdit({ shotDurationS: Number(e.target.value) })} className="h-6 w-24 cursor-pointer accent-white max-sm:h-11" /><output className="w-10 text-right text-[13px] tabular-nums text-gray-400">{formatS(shot.durationS)}</output></span>
       </label>
       <div className="mt-1 flex min-h-[34px] items-center justify-between gap-3 max-sm:min-h-11">
-        <span className="text-[14px] leading-5 text-[#d4d4d4]">Transition in</span>
-        {index === 0 ? <span className="text-[13px] text-[#737373]" data-testid="sb-transition-first">First shot cuts in</span> : (
+        <span className="text-[14px] leading-5 text-gray-300">Transition in</span>
+        {index === 0 ? <span className="text-[13px] text-muted-foreground" data-testid="sb-transition-first">First shot cuts in</span> : (
           <div role="radiogroup" aria-label="Transition into this shot" data-testid="sb-transition" className="flex gap-1">
-            {(["cut", "fade"] as const).map((t) => <button key={t} type="button" role="radio" aria-checked={shot.transition === t} data-testid={`sb-transition-${t}`} onClick={() => onEdit({ shotTransition: t })} className={cn("h-7 rounded-full px-3.5 text-[13px] leading-4 font-medium transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-white/40 focus-visible:outline-none max-sm:h-11 max-sm:px-4", shot.transition === t ? "bg-[#fdfdfd]/85 text-[#0e0e0e]" : "text-[#d4d4d4] hover:bg-white/[.08]")}>{t === "cut" ? "Cut" : "Fade"}</button>)}
+            {(["cut", "fade"] as const).map((t) => <button key={t} type="button" role="radio" aria-checked={shot.transition === t} data-testid={`sb-transition-${t}`} onClick={() => onEdit({ shotTransition: t })} className={cn("h-7 rounded-full px-3.5 text-[13px] leading-4 font-medium transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-white/40 focus-visible:outline-none max-sm:h-11 max-sm:px-4", shot.transition === t ? "bg-white/85 text-black" : "text-gray-300 hover:bg-white/[.08]")}>{t === "cut" ? "Cut" : "Fade"}</button>)}
           </div>
         )}
       </div>

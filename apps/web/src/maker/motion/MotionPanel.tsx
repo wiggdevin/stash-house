@@ -80,18 +80,18 @@ function Transport({ doc, canvasId, frame, kids, player }: { doc: Y.Doc; canvasI
   return (
     <div className="flex flex-col gap-2 px-4 pb-3" data-testid="motion-transport">
       <div className="flex items-center gap-1.5">
-        <button type="button" data-testid="motion-play" aria-label={view?.playing && open ? "Pause" : "Play"} aria-describedby={reduced ? `motion-reduced-${frame.id}` : undefined} disabled={reduced} onClick={() => { ensureOpen(player.time); player.toggle(); }} className={cn("grid size-9 shrink-0 place-items-center rounded-full bg-[#fdfdfd] text-[#0e0e0e] transition-opacity duration-150 hover:bg-white disabled:opacity-40 max-sm:size-11", focusRing)}>
+        <button type="button" data-testid="motion-play" aria-label={view?.playing && open ? "Pause" : "Play"} aria-describedby={reduced ? `motion-reduced-${frame.id}` : undefined} disabled={reduced} onClick={() => { ensureOpen(player.time); player.toggle(); }} className={cn("grid size-9 shrink-0 place-items-center rounded-full bg-white text-black transition-opacity duration-150 hover:bg-white disabled:opacity-40 max-sm:size-11", focusRing)}>
           {view?.playing && open ? <Pause className="size-4" aria-hidden /> : <Play className="size-4 translate-x-px" aria-hidden />}
         </button>
         <label className="flex min-w-0 flex-1 items-center"><span className="sr-only">Time</span>
-          <input ref={scrub} type="range" min={0} max={durationS} step={0.001} defaultValue={0} data-testid="motion-scrub" onPointerDown={() => (dragging.current = true)} onPointerUp={() => (dragging.current = false)} onBlur={() => (dragging.current = false)} onInput={(e) => { const v = Number(e.currentTarget.value); ensureOpen(v); player.seek(v); if (readout.current) readout.current.textContent = fmt(v); }} className="motion-scrub h-9 w-full min-w-0 cursor-pointer accent-[#fdfdfd] max-sm:h-11" />
+          <input ref={scrub} type="range" min={0} max={durationS} step={0.001} defaultValue={0} data-testid="motion-scrub" onPointerDown={() => (dragging.current = true)} onPointerUp={() => (dragging.current = false)} onBlur={() => (dragging.current = false)} onInput={(e) => { const v = Number(e.currentTarget.value); ensureOpen(v); player.seek(v); if (readout.current) readout.current.textContent = fmt(v); }} className="motion-scrub h-9 w-full min-w-0 cursor-pointer accent-white max-sm:h-11" />
         </label>
         <span className="shrink-0 text-right text-xs whitespace-nowrap text-gray-400 tabular-nums" data-testid="motion-time"><span ref={readout}>0.00</span> / {fmt(durationS)} s</span>
         <MotionFullscreen source={{ doc, canvasId, frame, kids }} />
       </div>
       {reduced && <p id={`motion-reduced-${frame.id}`} data-testid="motion-reduced-note" className="text-xs text-gray-300">Reduced motion is on. Drag the timeline to preview.</p>}
       <div className="flex items-center gap-1">
-        <button type="button" data-testid="motion-loop" aria-pressed={!!view?.loop && open} onClick={() => { ensureOpen(player.time); player.setLoop(!(view?.loop ?? false)); }} className={cn(pill, view?.loop && open && "bg-white/85 text-[#0e0e0e] hover:bg-white/85", focusRing)}><Repeat className="size-3.5" aria-hidden /> Loop</button>
+        <button type="button" data-testid="motion-loop" aria-pressed={!!view?.loop && open} onClick={() => { ensureOpen(player.time); player.setLoop(!(view?.loop ?? false)); }} className={cn(pill, view?.loop && open && "bg-white/85 text-black hover:bg-white/85", focusRing)}><Repeat className="size-3.5" aria-hidden /> Loop</button>
         <button type="button" data-testid="motion-stop" disabled={!open} onClick={() => player.close()} className={cn(pill, "disabled:opacity-35", focusRing)}><Square className="size-3" aria-hidden /> Stop</button>
         <span className="ml-auto text-[11px] text-gray-500" aria-live="polite">{open ? "Previewing on the canvas" : "Edit on the canvas"}</span>
       </div>
@@ -133,7 +133,7 @@ export function MotionPanel({ canvasId, doc, frame, selectedNodeIds, api = motio
       e.preventDefault(); e.stopPropagation();
       if (player.state?.frameId !== frame.id) player.open(canvasId, frame.id, durationS, 0);
       player.toggle();
-    }} className="mx-2 my-2 flex flex-col overflow-clip rounded-2xl bg-[#151515] text-white ring-1 ring-white/[0.06]">
+    }} className="mx-2 my-2 flex flex-col overflow-clip rounded-2xl bg-raised text-white ring-1 ring-white/[0.06]">
       <div className="flex items-center justify-between px-3 py-2 text-xs"><h3 className="font-medium">Playback</h3><span className="text-muted-foreground tabular-nums">{fmt(durationS)} s · {fps} fps</span></div>
       <MotionContext.Provider value={{ frame, kids, targets, chosen, act } satisfies MotionHost}>
         <Transport doc={doc} canvasId={canvasId} frame={frame} kids={kids} player={player} />
@@ -147,12 +147,12 @@ export function MotionPanel({ canvasId, doc, frame, selectedNodeIds, api = motio
             {r.posterUrl && <ScopedAnchor href={r.posterUrl} target="_blank" rel="noreferrer" className={cn("w-fit text-xs text-gray-300 underline-offset-2 hover:underline", focusRing)} data-testid="motion-poster-link">Open the poster PNG</ScopedAnchor>}
           </Section>
         )}
-        <FootBar doc={doc} inPlace="sticky bottom-0 z-10" className="flex flex-col gap-2 border-t border-white/[0.06] bg-[#151515] px-4 py-3" data-testid="motion-render">
+        <FootBar doc={doc} inPlace="sticky bottom-0 z-10" className="flex flex-col gap-2 border-t border-white/[0.06] bg-raised px-4 py-3" data-testid="motion-render">
           <div className="flex items-center gap-2">
             {r.active ? <RenderProgress status={job?.status} pct={Math.round((job?.progress ?? 0) * 100)} progressId="motion-render-progress" cancelId="motion-render-cancel" onCancel={() => void r.cancel()} /> : (
               <>
-                <button type="button" data-testid="motion-render-start" onClick={() => act("motion.render", {})} className={cn("h-8 flex-1 rounded-full bg-[#fdfdfd] px-3.5 text-sm font-medium text-[#0e0e0e] transition-opacity duration-150 hover:bg-white max-sm:h-11", focusRing)}>
-                  {out && stale ? "Render again" : "Render MP4"} <span className="text-[#0e0e0e]/55 tabular-nums">· {fmt(durationS)} s · {fps} fps</span>
+                <button type="button" data-testid="motion-render-start" onClick={() => act("motion.render", {})} className={cn("h-8 flex-1 rounded-full bg-white px-3.5 text-sm font-medium text-black transition-opacity duration-150 hover:bg-white max-sm:h-11", focusRing)}>
+                  {out && stale ? "Render again" : "Render MP4"} <span className="text-black/55 tabular-nums">· {fmt(durationS)} s · {fps} fps</span>
                 </button>
                 <IconButton label="Export a poster PNG at the scrub time" data-testid="motion-poster" onClick={() => act("motion.poster", { t: Math.min(player.time, durationS) })}><ImageIcon className="size-4" aria-hidden /></IconButton>
               </>
