@@ -3,7 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 
 /**
  * Inspiration collections: one additive table that older releases never read. A fresh store gets it at creation; an
- * existing one through `migrate.mjs --phase inspiration`. A store made while the table had no receipt yet keeps its
+ * existing one through the live switch or `migrate.mjs --phase inspiration`. A store made while the table had no receipt yet keeps its
  * rows and only gains the receipt.
  */
 export const INSPIRATION_VERSION = "inspiration-v1";
@@ -18,6 +18,13 @@ function tableMatches(db: DatabaseSync): boolean {
 }
 export function hasInspirationSchema(db: DatabaseSync): boolean {
   return tableMatches(db) && db.prepare("SELECT receipt_digest FROM schema_migrations WHERE version=?").get(INSPIRATION_VERSION)?.receipt_digest === INSPIRATION_DIGEST;
+}
+/** "partial" is a same-named object that differs, or a receipt without its table. A matching table with no receipt only needs applying. */
+export function inspirationState(db: DatabaseSync): "none" | "full" | "partial" {
+  if (hasInspirationSchema(db)) return "full";
+  const receipt = db.prepare("SELECT 1 FROM schema_migrations WHERE version=?").get(INSPIRATION_VERSION);
+  const object = db.prepare("SELECT 1 FROM sqlite_schema WHERE name=?").get(TABLE);
+  return receipt || (object && !tableMatches(db)) ? "partial" : "none";
 }
 export function verifyInspirationSchema(db: DatabaseSync): void {
   if (!hasInspirationSchema(db)) throw new Error("inspiration table or receipt missing or different");

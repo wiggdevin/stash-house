@@ -1,4 +1,4 @@
-/** Small fixed-path live switch: stop, prove stopped, backup, apply follow/approval/insights phases, start, probe. */
+/** Small fixed-path live switch: stop, prove stopped, backup, apply follow/approval/insights/inspiration phases, start, probe. */
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, realpathSync, renameSync, rmSync } from "node:fs";
@@ -11,6 +11,7 @@ import { CANVAS_PHASE_VERSION } from "../../packages/data/src/canvas-schema.ts";
 import { applyGenerationFollowSchema, verifyGenerationFollowSchema, GENERATION_FOLLOW_VERSION } from "../../packages/data/src/generation-follow.ts";
 import { applyGenerationApprovalSchema, verifyGenerationApprovalSchema, GENERATION_APPROVAL_VERSION } from "../../packages/data/src/generation-approval.ts";
 import { applyItemInsightsSchema, verifyItemInsightsSchema, itemInsightsState, ITEM_INSIGHTS_VERSION } from "../../packages/data/src/item-insights.ts";
+import { applyInspirationSchema, verifyInspirationSchema, inspirationState, INSPIRATION_VERSION } from "../../packages/data/src/inspiration-schema.ts";
 import { liveValues } from "./live-values.mjs";
 
 export { liveValues };
@@ -128,7 +129,7 @@ export function insightsState(db) {
   const s = itemInsightsState(db);
   return s === "full" && phaseState(db) !== "both" ? "partial" : s;
 }
-const anyPartial = db => phaseState(db) === "partial" || insightsState(db) === "partial";
+const anyPartial = db => [phaseState(db), insightsState(db), inspirationState(db)].includes("partial");
 const openJobs = db => {
   const count = (t, sql) => has(db, "SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?", t) ? db.prepare(sql).get().n : 0;
   return {
@@ -207,8 +208,9 @@ export function applyPhase(cfg, phase, deps) {
     follow: [applyGenerationFollowSchema, verifyGenerationFollowSchema, GENERATION_FOLLOW_VERSION, []],
     approval: [applyGenerationApprovalSchema, verifyGenerationApprovalSchema, GENERATION_APPROVAL_VERSION, [GENERATION_FOLLOW_VERSION]],
     insights: [applyItemInsightsSchema, verifyItemInsightsSchema, ITEM_INSIGHTS_VERSION, [GENERATION_FOLLOW_VERSION, GENERATION_APPROVAL_VERSION]],
+    inspiration: [applyInspirationSchema, verifyInspirationSchema, INSPIRATION_VERSION, []],
   }[phase];
-  if (!spec) throw new Error("phase must be follow, approval or insights");
+  if (!spec) throw new Error("phase must be follow, approval, insights or inspiration");
   const [apply, verify, version, after] = spec;
   const prereqs = [TABLES_PHASE_VERSION, STORE_PHASE_VERSION, CANVAS_PHASE_VERSION, ...after];
   fileChecks(cfg.db); assertStopped(cfg, deps);
@@ -231,7 +233,7 @@ export function applyPhase(cfg, phase, deps) {
     verify(again);
     const problems = integrityProblems(again);
     if (problems.length) throw new Hold(`${phase} reopened: ${problems.join("; ")}`);
-    return { phase, status, committed: true, closeError, state: phaseState(again), insights: insightsState(again) };
+    return { phase, status, committed: true, closeError, state: phaseState(again), insights: insightsState(again), inspiration: inspirationState(again) };
   });
 }
 
@@ -305,8 +307,8 @@ export async function status(cfg, deps) {
     return withDb(cfg.db, true, db => {
       const problems = integrityProblems(db);
       if (problems.length) return row("HOLD", { why: problems });
-      const phases = phaseState(db), insights = insightsState(db);
-      return phases === "partial" || insights === "partial" ? row("HOLD", { why: "partial schema object", phases, insights }) : row("STOPPED", { phases, insights, openJobs: openJobs(db) });
+      const phases = phaseState(db), insights = insightsState(db), inspiration = inspirationState(db);
+      return anyPartial(db) ? row("HOLD", { why: "partial schema object", phases, insights, inspiration }) : row("STOPPED", { phases, insights, inspiration, openJobs: openJobs(db) });
     });
   } catch (e) { return row("HOLD", { why: "cannot read database: " + e.message }); }
 }
@@ -344,7 +346,7 @@ export async function runSwitch(cfg, deps) {
   const saved = await takeBackup(cfg, deps);
   step("backup", saved); deps.at("after-backup");
   step("follow", applyPhase(cfg, "follow", deps)); step("approval", applyPhase(cfg, "approval", deps));
-  step("insights", applyPhase(cfg, "insights", deps));
+  step("insights", applyPhase(cfg, "insights", deps)); step("inspiration", applyPhase(cfg, "inspiration", deps));
   let p; try { p = await startRelease(cfg, "new", deps); } catch (e) { p = { ok: false, error: e.message }; }
   if (p.ok) { step("new-ready", { probe: p }); return { result: "new", stopToReadyMs: Date.now() - t0, backup: saved.dir, steps }; }
   step("new-failed", { probe: p }); step("old-started", await startOld(cfg, deps));
