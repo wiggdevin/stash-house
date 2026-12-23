@@ -150,7 +150,6 @@ describe("every drawn corner is found in the package (B5)", () => {
     expect(verifyReadback(s.input, plan, q, rb)).toEqual([]);
     const m = rb.members[key]!;
     for (const f of q.shapeFrames) {
-      expect(m.pointsAll[String(f)]).toBe(true);
       const ps = m.points[String(f)]!, a = ps[0]!;
       const b = ps.find((p) => [0, 1, 2].filter((c) => Math.abs(p[c]! - a[c]!) > 1e-9).length === 1)!;
       m.points[String(f)] = ps.map((p) => (p === a ? [...b] : p)) as never;
@@ -162,7 +161,7 @@ describe("every drawn corner is found in the package (B5)", () => {
   it("refuses a model whose drawn points were not measured", () => {
     const { s, plan, q, rb, key } = cupPlan();
     rb.members[key]!.points[String(q.shapeFrames[1])] = [];
-    delete (rb.members[key]!.pointsAll as Record<string, boolean>)[String(q.shapeFrames[2])];
+    delete (rb.members[key]!.points as Record<string, unknown>)[String(q.shapeFrames[2])];
     expect(verifyReadback(s.input, plan, q, rb).join(" | ")).toMatch(/the drawn points of the cup were not measured in the package at 2 of the checked frames/);
   });
 });
@@ -173,7 +172,7 @@ describe("read-back answers are matched by position, not by how a number is writ
     const placed = (x: number) => ({ pos: [x, 0, 0], rot: [0, 0, 0, 1], scale: [1, 1, 1], hidden: 0, joints: {} });
     const raw = {
       meta: { upAxis: "Y", metersPerUnit: 1, timeCodesPerSecond: 24, startTimeCode: 0, endTimeCode: 1, defaultPrim: "/root", revision: null, roots: ["member_0"], meshesOutside: 0 },
-      members: { member_0: { meshes: 1, faces: 1, boundMeshes: 0, memberId: "a", text: null, shapes: [null], points: [[]], pointsAll: [true], frames: [placed(0), placed(1), placed(2)], between: [placed(3)], flips: 0, eulers: 0 } },
+      members: { member_0: { meshes: 1, faces: 1, boundMeshes: 0, memberId: "a", text: null, shapes: [null], points: [[]], frames: [placed(0), placed(1), placed(2)], between: [placed(3)], flips: 0, eulers: 0 } },
     };
     const r = parseReadback(keyedReadback(raw, q));
     if (!r.ok) throw new Error(r.message);

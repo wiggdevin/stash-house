@@ -9,7 +9,7 @@ import { LIMITS, parseScene } from "../src/schema.ts";
 import { DEFAULT_GLB_LIMITS, inspectGlb, rewriteForExport } from "../src/glb/index.ts";
 import { editGlbJson, makePropGlb } from "./fixtures/glb-writer.ts";
 import { clipFigure } from "./fixtures/clip.ts";
-import { cardJson, exportStage, MAX_PACKAGE_BYTES, planExport, readBackUsdz, readbackQuery, resolveTools, type ReadbackQuery } from "../src/export/index.ts";
+import { cardJson, exportStage, MAX_PACKAGE_BYTES, MAX_READBACK_BYTES, planExport, readBackUsdz, readbackQuery, resolveTools, type ReadbackQuery } from "../src/export/index.ts";
 import { cleanScene } from "./fixtures/clean.ts";
 import { fakeTools } from "./fixtures/fake-blender.ts";
 
@@ -32,7 +32,8 @@ describe("the readback opens only the package it was given (1)", () => {
     const r = await readBackUsdz(new Uint8Array([1, 2, 3]), sneaky, { assetsTrusted: true, blenderPath: fake.bin });
     expect(r.ok).toBe(true);
     const written = JSON.parse(fake.read("query")) as Record<string, unknown>;
-    expect(Object.keys(written).sort()).toEqual(["between", "frames", "members", "shapeFrames", "usdz"]);
+    expect(Object.keys(written).sort()).toEqual(["between", "frames", "maxBytes", "members", "shapeFrames", "usdz"]);
+    expect(written.maxBytes).toBe(MAX_READBACK_BYTES);
     expect(String(written.usdz)).toMatch(/\/stash-stage-[^/]+\/stage\.usdz$/);
   });
 

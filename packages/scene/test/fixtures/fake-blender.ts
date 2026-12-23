@@ -6,6 +6,7 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expectedReadback, planExport, readbackQuery, type Readback } from "../../src/export/index.ts";
+import { packReadback } from "./pack.ts";
 import type { Snapshot } from "../../src/types.ts";
 
 export type Outcome = "ok" | "fail" | "hang" | "no-output" | "missing-member" | "empty-usdz" | "bad-stats" | "null-stats" | "no-text-width"
@@ -46,8 +47,12 @@ export function fakeTools() {
     if (readback === "huge") rbPlay = `dd if=/dev/zero of="$last" bs=1 count=0 seek=300000000 2>/dev/null; exit 0`;
     else if (readback !== "fail") {
       const perfect = planned.ok ? expectedReadback(input, planned.plan, readbackQuery(planned.plan)) : null;
-      writeFileSync(rbFile, readback === "garbage" ? '{"meta":{}}' : JSON.stringify(typeof readback === "function" && perfect ? readback(perfect) : perfect));
-      rbPlay = `${readback === "slow" ? "sleep 1; " : ""}cp '${rbFile}' "$last"; exit 0`;
+      const played = readback === "garbage" ? null : typeof readback === "function" && perfect ? readback(perfect) : perfect;
+      // A played readback that is still a Readback is written as the reader writes one: packed, its numbers apart.
+      const packed = played && typeof played === "object" && "members" in played && "meta" in played && planned.ok ? packReadback(played as Readback, readbackQuery(planned.plan)) : null;
+      writeFileSync(rbFile, readback === "garbage" ? '{"meta":{}}' : JSON.stringify(packed ? packed.head : played));
+      writeFileSync(`${rbFile}.bin`, packed ? Buffer.from(packed.data.buffer) : Buffer.alloc(0));
+      rbPlay = `${readback === "slow" ? "sleep 1; " : ""}cp '${rbFile}' "$last"; cp '${rbFile}.bin' "$last.bin"; exit 0`;
     }
     writeFileSync(bin, `#!/bin/sh
 REC='${rec}'
