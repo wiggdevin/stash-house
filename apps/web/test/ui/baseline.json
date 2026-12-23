@@ -88,85 +88,17 @@
     "button": 3,
     "color": 1
   },
-  "canvas/CanvasDots.tsx": {
-    "color": 1
-  },
   "canvas/CanvasHost.tsx": {
-    "button": 3,
-    "radius": 5,
-    "title": 2,
-    "color": 3
-  },
-  "canvas/CanvasList.tsx": {
-    "radius": 8,
-    "button": 3,
-    "text": 1,
-    "color": 2
+    "radius": 1
   },
   "canvas/CanvasNode.tsx": {
-    "text": 2,
-    "radius": 1,
-    "color": 2
-  },
-  "canvas/CanvasTray.tsx": {
-    "radius": 8,
-    "button": 7,
-    "title": 3,
-    "color": 1,
-    "text": 4
-  },
-  "canvas/FramePoint.tsx": {
-    "radius": 1
-  },
-  "canvas/Handles.tsx": {
-    "button": 1,
-    "radius": 1
-  },
-  "canvas/LockMark.tsx": {
-    "radius": 1
-  },
-  "canvas/ReferenceEditor.tsx": {
-    "radius": 8,
-    "button": 6
-  },
-  "canvas/ReferenceGroups.tsx": {
-    "radius": 5,
-    "button": 7,
-    "title": 6,
-    "color": 2
-  },
-  "canvas/cards/CanvasCardNode.tsx": {
-    "radius": 6,
-    "text": 2,
-    "button": 3,
     "color": 1
   },
-  "canvas/part.tsx": {
-    "radius": 1,
-    "text": 1
+  "canvas/Handles.tsx": {
+    "button": 1
   },
-  "canvas/sidebar/CanvasRail.tsx": {
-    "radius": 4,
-    "button": 4,
-    "title": 5
-  },
-  "canvas/sidebar/CanvasSidebar.tsx": {
-    "radius": 5,
-    "color": 3,
-    "button": 5,
-    "title": 3
-  },
-  "canvas/sidebar/LayersPanel.tsx": {
-    "radius": 5,
-    "text": 2,
-    "button": 4,
-    "title": 2
-  },
-  "canvas/sidebar/RailMoreMenu.tsx": {
-    "button": 2,
-    "title": 2,
-    "radius": 7,
-    "text": 2
+  "canvas/ReferenceEditor.tsx": {
+    "button": 1
   },
   "genui/PanelBoundary.tsx": {
     "button": 1
@@ -350,32 +282,12 @@
     "radius": 1
   },
   "maker-canvas/FrameLayer.tsx": {
-    "radius": 7,
-    "text": 6,
     "button": 1,
-    "color": 9
+    "color": 3,
+    "radius": 3
   },
   "maker-canvas/Inspector.tsx": {
-    "button": 4,
-    "radius": 9,
-    "text": 3,
-    "title": 1,
     "color": 1
-  },
-  "maker-canvas/ItemDrop.tsx": {
-    "radius": 1
-  },
-  "maker-canvas/NewFrameMenu.tsx": {
-    "radius": 2,
-    "text": 3,
-    "button": 3,
-    "title": 1
-  },
-  "maker-canvas/fields.tsx": {
-    "text": 2,
-    "radius": 3,
-    "button": 2,
-    "title": 2
   },
   "maker/MakeActions.tsx": {
     "radius": 1,
