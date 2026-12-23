@@ -10,4 +10,5 @@ Layer A of A.N.T.: how to do recurring jobs in this repo. When a fix teaches a l
 | `agent-research.md` | changing the agent research route, its sources, result contract or save evidence |
 | `stage.md` | changing the stage scene, its clock, checks, edits or the AR export (`@stash/scene`) |
 | `design-tokens.md` | choosing UI components, extending theme tokens, migrating screens or updating the UI baseline |
+| `cloud-run.md` | building in parallel with Claude cloud sessions, or landing their PRs |
 | `verification.md` | before any commit or hand-off |
