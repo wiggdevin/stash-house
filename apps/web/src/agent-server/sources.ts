@@ -4,12 +4,16 @@ import { copyFile, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { dataHome, getStore as scopedStore, MediaPathError, resolveAuthorizedStoreMedia, resolveMediaPath, type Store } from "@stash/data";
+import { resolveFfmpeg } from "@stash/maker/clip";
 import type { GenSource, MediaRef, Rights, StashItem, StoreScope } from "@stash/schema";
 import { findItem } from "@/library/server/catalog";
+import { BadMediaError, convertStill, DecoderUnavailableError } from "@/insights-server/pixels";
 import { AgentHttpError } from "./errors";
 
 const IMAGE_MIMES: ReadonlySet<string> = new Set(["image/png", "image/jpeg", "image/webp"]);
 export const VIEW_IMAGE_MIMES: ReadonlySet<string> = new Set([...IMAGE_MIMES, "image/avif", "image/gif"]);
+/** What a picture can be made from. An image provider is never sent AVIF: snapshotSources makes a PNG or JPEG of it. */
+const GEN_IMAGE_MIMES: ReadonlySet<string> = new Set([...IMAGE_MIMES, "image/avif"]);
 export const VIDEO_MIMES: ReadonlySet<string> = new Set(["image/gif", "video/mp4", "video/webm", "video/quicktime"]);
 export interface ResolvedSource { itemId: string; part: string | null; title: string; rights: Rights; file: string; mime: string; }
 
@@ -36,7 +40,7 @@ export function resolveVideoMedia(item: StashItem, part: string | null, store: S
 export function resolveSource(storeScope: StoreScope, src: GenSource): ResolvedSource {
   const store = scopedStore(storeScope), item = findItem(src.itemId, store);
   if (!item) throw new AgentHttpError(404, `source ${src.itemId} not found`, "source_not_found");
-  return resolveItemImage(item, src.part ?? null, store);
+  return resolveItemImage(item, src.part ?? null, store, GEN_IMAGE_MIMES);
 }
 
 export function resolveItemImage(item: StashItem, part: string | null, store: Store, mimes: ReadonlySet<string> = IMAGE_MIMES): ResolvedSource {
@@ -49,7 +53,7 @@ export function resolveItemImage(item: StashItem, part: string | null, store: St
     throw new AgentHttpError(404, `source ${item.id} file not found`, "source_not_found");
   }
   if (!mimes.has(resolved.mime)) {
-    const kinds = mimes === IMAGE_MIMES ? "png, jpeg or webp" : [...mimes].map((m) => m.slice("image/".length)).join(", ");
+    const kinds = mimes === IMAGE_MIMES ? "png, jpeg or webp" : mimes === GEN_IMAGE_MIMES ? "png, jpeg, webp or avif" : [...mimes].map((m) => m.slice("image/".length)).join(", ");
     throw new AgentHttpError(422, `source ${item.id} is not a ${kinds} image`, "source_not_image");
   }
   return { itemId: item.id, part, title: item.title, rights: item.rights, file: resolved.path, mime: resolved.mime };
@@ -59,6 +63,22 @@ export const sourceApproval = (sources: readonly ResolvedSource[], digests: read
 export const sourceDigests = (sources: readonly ResolvedSource[]): Promise<string[]> =>
   Promise.all(sources.map(async (s) => { const h = createHash("sha256"); for await (const chunk of createReadStream(s.file)) h.update(chunk); return h.digest("hex"); }));
 
+/** Says before any money is asked for that a source cannot be converted on this machine. */
+export function requireConverter(sources: readonly ResolvedSource[]): void {
+  if (sources.some((s) => s.mime === "image/avif") && !resolveFfmpeg()) throw noConverter();
+}
+const noConverter = () => new AgentHttpError(503, "An AVIF source has to be converted before it can be sent, and that needs ffmpeg, which is not installed on this machine. Nothing was spent.", "internal");
+
+async function sendable(source: ResolvedSource, dir: string): Promise<ResolvedSource> {
+  if (source.mime !== "image/avif") return source;
+  try { return { ...source, ...(await convertStill(source.file, dir)) }; } catch (e) {
+    if (e instanceof DecoderUnavailableError) throw noConverter();
+    if (e instanceof BadMediaError) throw new AgentHttpError(422, `source ${source.itemId} is an AVIF that could not be converted. Nothing was spent.`, "source_not_image");
+    throw e;
+  }
+}
+
+/** Copies the sources aside. The digests are of the files as saved, which is what was approved; only then is an AVIF converted. */
 export async function snapshotSources(sources: readonly ResolvedSource[]) {
   const dir = await mkdtemp(join(tmpdir(), "stash-gen-sources-"));
   const cleanup = () => rm(dir, { recursive: true, force: true }).catch(() => console.warn("[generate] could not remove source snapshot"));
@@ -69,6 +89,8 @@ export async function snapshotSources(sources: readonly ResolvedSource[]) {
       await mkdir(folder); await copyFile(source.file, file);
       copied.push({ ...source, file });
     }
-    return { sources: copied, digests: await sourceDigests(copied), cleanup };
+    const digests = await sourceDigests(copied), ready: ResolvedSource[] = [];
+    for (const [i, source] of copied.entries()) ready.push(await sendable(source, join(dir, String(i))));
+    return { sources: ready, digests, cleanup };
   } catch (error) { await cleanup(); throw error; }
 }

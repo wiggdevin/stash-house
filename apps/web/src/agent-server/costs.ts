@@ -4,7 +4,7 @@ import { agentServerConfig } from "./config";
 import { AgentHttpError } from "./errors";
 import { getProvider, ProviderError } from "./providers";
 import { ChoiceError, frameFit, normalizeChoice, pixelSize, type GenChoice } from "./providers/options";
-import { resolveSource, type ResolvedSource } from "./sources";
+import { requireConverter, resolveSource, type ResolvedSource } from "./sources";
 
 export interface EstimateArgs {
   mode: "generate" | "remix"; prompt: string; sources: GenSource[];
@@ -20,6 +20,7 @@ export function choiceFor(args: Omit<EstimateArgs, "prompt" | "sources"> & { sou
 export async function estimateWithSources(store: AgentStore, args: EstimateArgs): Promise<{ estimate: GenEstimate; sources: ResolvedSource[]; choice: GenChoice }> {
   const cfg = agentServerConfig(), choice = choiceFor({ ...args, sourceCount: args.sources.length });
   const sources = args.sources.map((source) => resolveSource(store.store.scope, source)), provider = getProvider(cfg.provider);
+  requireConverter(sources);
   let priced: { credits: number };
   try { priced = await provider.estimate({ mode: args.mode, prompt: args.prompt, choice }); }
   catch (e) {
