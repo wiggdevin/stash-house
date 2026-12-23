@@ -844,7 +844,8 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
         const jx = idx(ja, accessors.length, "joint indices"), wx = idx(wa, accessors.length, "joint weights");
         const J0 = accessors[jx]!, W0 = accessors[wx]!;
         if (J0.type !== "VEC4" || ![5121, 5123].includes(J0.componentType) || J0.normalized) refuse("a shape's joint numbers must be four whole numbers per vertex (unsigned bytes or shorts), as glTF requires");
-        if (W0.type !== "VEC4" || !(W0.componentType === 5126 || ([5121, 5123].includes(W0.componentType) && W0.normalized))) refuse("a shape's joint weights must be four floats or normalized unsigned bytes or shorts per vertex, as glTF requires");
+        // Floats are never marked normalized in glTF (normalized is for integer types only); no real model carries it.
+        if (W0.type !== "VEC4" || !((W0.componentType === 5126 && !W0.normalized) || ([5121, 5123].includes(W0.componentType) && W0.normalized))) refuse("a shape's joint weights must be four floats or normalized unsigned bytes or shorts per vertex, as glTF requires");
         pairs.push([jx, wx]);
       }
       if (skin && !pairs.length) refuse("a shape on a skinned object has no joint weights, so no reader knows how its skeleton moves it");

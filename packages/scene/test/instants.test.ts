@@ -201,6 +201,8 @@ describe("joint weights glTF allows (W6)", () => {
   it("refuses joint numbers that are not whole numbers, and weights of a type glTF does not allow", () => {
     expect(errors(edited((p) => { const a = p.attributes as Json; a.JOINTS_0 = a.WEIGHTS_0; }))).toMatch(/joint numbers must be four whole numbers per vertex/);
     expect(errors(edited((p) => { const a = p.attributes as Json; a.WEIGHTS_0 = a.JOINTS_0; }))).toMatch(/joint weights must be four floats or normalized unsigned bytes or shorts/);
+    // glTF allows normalized only on integer types: a float weight set marked normalized is refused.
+    expect(errors(edited((p, j) => { (j.accessors as Json[])[(p.attributes as Json).WEIGHTS_0 as number]!.normalized = true; }))).toMatch(/joint weights must be four floats or normalized unsigned bytes or shorts/);
   });
 });
 
