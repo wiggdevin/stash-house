@@ -182,7 +182,8 @@ export function DockShell(props: DockShellProps) {
     const problem = point?.check();
     if (problem) return setNotice(problem);
     if (point?.mark) target.point = { mark: point.mark, check: point.check, accepted: point.clear };
-    if (autonomy?.on) target.autonomous = true;
+    // Always said, so the server never answers for the header: off here is off, whatever its own default is.
+    target.autonomous = autonomy?.on === true;
     const run = startChat(scope, text, getContext(excluded, checked), target, collection.picked);
     if (!run) return setNotice("Not sent: the chat changed. Your message is still here.");
     if (target.pictures?.length) pictures.sent();

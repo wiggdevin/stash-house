@@ -581,7 +581,7 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
   try { if (google) credentialPath = createRunCredential(authority.token, runId); conversation ??= store.createConversation(scope, userMessageLine(userText)); }
   catch (e) { abortSetup(); throw e; }
   const conversationId = conversation.id, agentName = `chat.${conversationId}`;
-  const autonomous = !google && !seat && !fence && (req.autonomous === true || process.env.STASH_AGENT_AUTONOMOUS === "1");
+  const autonomous = !google && !seat && !fence && (req.autonomous ?? process.env.STASH_AGENT_AUTONOMOUS === "1");
   const allowGeneration = false, earlier = resume ? [] : history;
   record((l) => l.start({ id: runId, scope, model, driver: entry.runner, door: "chat", conversationId, startedAt: startedIso, ...(seat ? { loop: { loopId: seat.loopId, seat: seat.seat, round: seat.round } } : {}) }), storeScope.workspaceId);
   let userMessageId: string;
