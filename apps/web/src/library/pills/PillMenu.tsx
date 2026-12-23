@@ -5,48 +5,81 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { KIND_RENDERERS } from "@/kinds/registry";
 import { cn } from "@/lib/cn";
-import { menuRow } from "./pill-style";
+import { Button, Field, FilterChip, IconButton, Row, SectionHeader } from "@/ui";
 import { usePillMutations } from "./use-pills";
 
-const iconBtn = "inline-flex size-7 max-sm:size-11 pointer-coarse:size-11 shrink-0 items-center justify-center rounded-lg text-gray-400 outline-none transition-colors duration-100 hover:bg-white/[.08] hover:text-white focus-visible:ring-2 focus-visible:ring-gray-400 disabled:pointer-events-none disabled:opacity-30";
-
 export function PillMenu({ pills, focus, onDone }: { pills: Pill[]; focus: string | null; onDone: () => void }) {
-  const [view, setView] = useState<"manage" | "new">("manage"), [error, setError] = useState<Error | null>(null);
+  const [view, setView] = useState<"manage" | "new" | "back">("manage"), [error, setError] = useState<Error | null>(null);
+  const [last, setLast] = useState<Last>();
   const sorted = [...pills].sort((a, b) => (a.position < b.position ? -1 : 1));
-  if (view === "new") return <NewPill onCancel={() => setView("manage")} onDone={onDone} />;
+  if (view === "new") return <NewPill onCancel={() => setView("back")} onDone={onDone} />;
   return (
     <div>
-      <button type="button" data-testid="pill-new" className={menuRow} onClick={() => setView("new")}><Plus aria-hidden className="size-4" /> New filter</button>
-      <div className="my-1.5 h-px bg-white/[.07]" />
-      <ul aria-label="Pills" className="max-h-[min(420px,60vh)] overflow-y-auto">
-        {sorted.map((p, i) => <PillRowItem key={p.id} pill={p} prev={sorted[i - 1]} next={sorted[i + 1]} focused={focus === p.id} onResult={setError} />)}
+      <Row autoFocus={view === "back"} data-testid="pill-new" onClick={() => setView("new")}><Plus aria-hidden className="size-4" />New filter</Row>
+      <ul aria-label="Pills" className="mt-1.5 max-h-[min(420px,60vh)] overflow-y-auto border-t border-border pt-1.5">
+        {sorted.map((p, i) => <PillRowItem key={p.id} pill={p} prev={sorted[i - 1]} next={sorted[i + 1]} focused={view === "manage" && focus === p.id} last={last?.pillId === p.id ? last.kind : undefined} onAction={kind => setLast({ pillId: p.id, kind })} onResult={setError} />)}
       </ul>
-      {error && <p role="alert" className="px-2.5 pt-1.5 text-[13px] text-red-300">{error.message}</p>}
+      {error && <p role="alert" className="px-3 py-1.5 text-xs text-destructive">{error.message}</p>}
     </div>
   );
 }
 
-function PillRowItem({ pill, prev, next, focused, onResult }: { pill: Pill; prev?: Pill; next?: Pill; focused: boolean; onResult: (e: Error | null) => void }) {
+type Action = "rename" | "left" | "right" | "hide" | "delete";
+type Last = { pillId: string; kind: Action };
+
+function PillRowItem({ pill, prev, next, focused, last, onAction, onResult }: { pill: Pill; prev?: Pill; next?: Pill; focused: boolean; last?: Action; onAction: (kind: Action) => void; onResult: (e: Error | null) => void }) {
   const m = usePillMutations(), report = { onSuccess: () => onResult(null), onError: (e: Error) => onResult(e) };
   const [editing, setEditing] = useState(false), [label, setLabel] = useState(pill.label), ref = useRef<HTMLLIElement>(null);
   useEffect(() => { if (focused) ref.current?.querySelector<HTMLElement>("button")?.focus(); }, [focused]);
+  // Reordering or disabling the pressed button drops focus. Put it back in this row.
+  useEffect(() => {
+    if (!last || editing) return;
+    const row = ref.current, pressed = row?.querySelector<HTMLButtonElement>(`[data-testid="pill-${last}-${pill.slug}"]`);
+    const at = document.activeElement;
+    if (at && at !== document.body && at !== pressed) return;
+    (pressed?.disabled ? row?.querySelector<HTMLElement>("button:enabled") : pressed)?.focus();
+  });
   const busy = m.update.isPending || m.remove.isPending;
-  const save = (e: FormEvent) => { e.preventDefault(); const t = label.trim(); if (t && t !== pill.label) m.update.mutate({ id: pill.id, patch: { label: t } }, report); setEditing(false); };
+  const action = (kind: Action, name: string, off = false) => ({
+    label: name, "data-testid": `pill-${kind}-${pill.slug}`, busy: busy && last === kind, disabled: off || (busy && last !== kind),
+  });
+  const update = (kind: Action, patch: Parameters<typeof m.update.mutate>[0]["patch"]) => {
+    onAction(kind);
+    m.update.mutate({ id: pill.id, patch }, report);
+  };
+  const stopEditing = () => { onAction("rename"); setEditing(false); };
+  const save = (e: FormEvent) => {
+    e.preventDefault();
+    const t = label.trim();
+    if (t && t !== pill.label) update("rename", { label: t });
+    stopEditing();
+  };
+  const remove = () => {
+    onAction("delete");
+    m.remove.mutate(pill.id, { ...report, onSuccess: () => {
+      onResult(null);
+      const row = ref.current, near = row?.nextElementSibling ?? row?.previousElementSibling;
+      if (row?.contains(document.activeElement)) near?.querySelector<HTMLElement>("button:enabled")?.focus();
+    } });
+  };
   return (
-    <li ref={ref} data-testid={`pill-manage-${pill.slug}`} className={cn("flex h-[34px] max-sm:h-11 pointer-coarse:h-11 items-center gap-1 rounded-[10px] pr-1 pl-2.5", focused && "bg-white/[.06]")}>
+    <li ref={ref} data-testid={`pill-manage-${pill.slug}`} className={cn("flex min-h-row flex-wrap items-center rounded-row pr-1 pl-3", focused && "bg-white/10")}>
       {editing ? (
-        <form onSubmit={save} className="flex min-w-0 flex-1 items-center gap-1">
-          <input autoFocus data-escape-local data-testid={`pill-rename-input-${pill.slug}`} aria-label={`New name for ${pill.label}`} value={label} maxLength={40} onChange={(e) => setLabel(e.target.value)} onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); setEditing(false); setLabel(pill.label); } }} className="h-7 max-sm:min-h-11 pointer-coarse:min-h-11 min-w-0 flex-1 rounded-lg bg-white/[.06] px-2 text-[15px] text-white outline-none focus:ring-1 focus:ring-white/25" />
-          <button type="submit" aria-label="Save name" data-testid={`pill-rename-save-${pill.slug}`} className={iconBtn}><Check aria-hidden className="size-4" /></button>
+        <form onSubmit={save} className="flex min-w-0 flex-1 items-center gap-1 [&_label]:sr-only [&>div]:flex-1">
+          <Field autoFocus data-escape-local data-testid={`pill-rename-input-${pill.slug}`} label={`New name for ${pill.label}`} value={label} maxLength={40} onChange={(e) => setLabel(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setLabel(pill.label); stopEditing(); } }} />
+          <IconButton type="submit" label="Save name" icon={Check} data-testid={`pill-rename-save-${pill.slug}`} />
         </form>
       ) : (
         <>
-          <span className={cn("min-w-0 flex-1 truncate text-[15px]", pill.hidden ? "text-muted-foreground" : "text-white")}>{pill.label}{pill.source === "saved" && <span className="ml-1.5 text-[12px] text-muted-foreground">saved</span>}</span>
-          <button type="button" aria-label={`Rename ${pill.label}`} data-testid={`pill-rename-${pill.slug}`} className={iconBtn} onClick={() => setEditing(true)}><Pencil aria-hidden className="size-3.5" /></button>
-          <button type="button" aria-label={`Move ${pill.label} left`} data-testid={`pill-left-${pill.slug}`} disabled={!prev || busy} className={iconBtn} onClick={() => prev && m.update.mutate({ id: pill.id, patch: { after: prev.id } }, report)}><ArrowLeft aria-hidden className="size-3.5" /></button>
-          <button type="button" aria-label={`Move ${pill.label} right`} data-testid={`pill-right-${pill.slug}`} disabled={!next || busy} className={iconBtn} onClick={() => next && m.update.mutate({ id: pill.id, patch: { before: next.id } }, report)}><ArrowRight aria-hidden className="size-3.5" /></button>
-          <button type="button" aria-label={pill.hidden ? `Show ${pill.label}` : `Hide ${pill.label}`} aria-pressed={pill.hidden} data-testid={`pill-hide-${pill.slug}`} disabled={pill.slug === "all" || busy} className={iconBtn} onClick={() => m.update.mutate({ id: pill.id, patch: { hidden: !pill.hidden } }, report)}>{pill.hidden ? <EyeOff aria-hidden className="size-3.5" /> : <Eye aria-hidden className="size-3.5" />}</button>
-          {pill.source === "saved" && <button type="button" aria-label={`Delete ${pill.label}`} data-testid={`pill-delete-${pill.slug}`} disabled={busy} className={iconBtn} onClick={() => m.remove.mutate(pill.id, report)}><Trash2 aria-hidden className="size-3.5" /></button>}
+          <span className={cn("max-w-full flex-auto truncate py-1 text-sm2 sm:w-0", pill.hidden ? "text-muted-foreground" : "text-foreground")}>{pill.label}</span>
+          <span className="ml-auto flex">
+            <IconButton {...action("rename", `Rename ${pill.label}`)} icon={Pencil} onClick={() => { setLabel(pill.label); setEditing(true); }} />
+            <IconButton {...action("left", `Move ${pill.label} left`, !prev)} icon={ArrowLeft} onClick={() => prev && update("left", { after: prev.id })} />
+            <IconButton {...action("right", `Move ${pill.label} right`, !next)} icon={ArrowRight} onClick={() => next && update("right", { before: next.id })} />
+            <IconButton {...action("hide", `${pill.hidden ? "Show" : "Hide"} ${pill.label}`, pill.slug === "all")} icon={pill.hidden ? EyeOff : Eye} onClick={() => update("hide", { hidden: !pill.hidden })} />
+            {pill.source === "saved" && <IconButton {...action("delete", `Delete ${pill.label}`)} icon={Trash2} onClick={remove} />}
+          </span>
         </>
       )}
     </li>
@@ -57,22 +90,24 @@ function NewPill({ onCancel, onDone }: { onCancel: () => void; onDone: () => voi
   const router = useRouter(), { create } = usePillMutations();
   const [label, setLabel] = useState(""), [q, setQ] = useState(""), [kinds, setKinds] = useState<ItemKind[]>([]);
   const ready = label.trim().length > 0 && (kinds.length > 0 || q.trim().length > 0);
-  const field = "h-[38px] max-sm:min-h-11 pointer-coarse:min-h-11 w-full rounded-[10px] bg-white/[.06] px-3 text-[15px] text-white placeholder:text-muted-foreground outline-none focus:ring-1 focus:ring-white/25";
   const submit = (e: FormEvent) => {
-    e.preventDefault(); if (!ready) return;
+    e.preventDefault(); if (!ready || create.isPending) return;
     create.mutate({ label: label.trim(), filter: { ...(kinds.length ? { kinds } : {}), ...(q.trim() ? { q: q.trim() } : {}) } }, { onSuccess: (pill) => { onDone(); router.push(appPath(`/?tab=${encodeURIComponent(pill.slug)}`), { scroll: false }); } });
   };
   return (
-    <form onSubmit={submit} aria-label="New filter" className="flex flex-col gap-2 p-1.5" data-testid="pill-new-form">
-      <div className="flex items-center justify-between"><h2 className="text-[16px] leading-[22px] font-medium text-white">New filter</h2><button type="button" aria-label="Back to filters" data-testid="pill-new-cancel" className={iconBtn} onClick={onCancel}><X aria-hidden className="size-4" /></button></div>
-      <input autoFocus aria-label="Filter name" data-testid="pill-new-label" placeholder="Name" maxLength={40} value={label} onChange={(e) => setLabel(e.target.value)} className={field} />
-      <input aria-label="Search words (optional)" data-testid="pill-new-q" placeholder="Search words (optional)" maxLength={200} value={q} onChange={(e) => setQ(e.target.value)} className={field} />
+    <form onSubmit={submit} aria-label="New filter" className="grid gap-stack p-2" data-testid="pill-new-form">
+      <SectionHeader action={<IconButton label="Back to filters" icon={X} data-testid="pill-new-cancel" onClick={onCancel} />}>New filter</SectionHeader>
+      <Field autoFocus label="Filter name" data-testid="pill-new-label" maxLength={40} value={label} onChange={(e) => setLabel(e.target.value)} />
+      <Field label="Search words (optional)" data-testid="pill-new-q" maxLength={200} value={q} onChange={(e) => setQ(e.target.value)} />
       <fieldset className="flex flex-wrap gap-1.5">
-        <legend className="mb-1.5 text-[13px] text-gray-400">Kinds</legend>
-        {ITEM_KINDS.map((k) => { const on = kinds.includes(k); return <button key={k} type="button" aria-pressed={on} data-testid={`pill-new-kind-${k}`} onClick={() => setKinds((ks) => (on ? ks.filter((x) => x !== k) : [...ks, k]))} className={cn("h-7 max-sm:min-h-11 pointer-coarse:min-h-11 rounded-full px-3 text-[13px] font-medium transition-colors duration-150", on ? "bg-white text-black" : "border border-gray-800 text-gray-300 hover:border-gray-600")}>{KIND_RENDERERS[k].label}</button>; })}
+        <legend className="mb-2 text-sm text-muted-foreground">Kinds</legend>
+        {ITEM_KINDS.map((k) => {
+          const on = kinds.includes(k);
+          return <FilterChip key={k} selected={on} data-testid={`pill-new-kind-${k}`} onClick={() => setKinds((ks) => (on ? ks.filter((x) => x !== k) : [...ks, k]))}>{KIND_RENDERERS[k].label}</FilterChip>;
+        })}
       </fieldset>
-      {create.error && <p role="alert" className="text-[13px] text-red-300">{create.error.message}</p>}
-      <button type="submit" data-testid="pill-new-save" disabled={!ready || create.isPending} className="mt-1 min-h-11 rounded-full bg-white text-[15px] font-medium text-black transition-opacity duration-150 disabled:opacity-40">{create.isPending ? "Saving…" : "Save filter"}</button>
+      {create.error && <p role="alert" className="text-xs text-destructive">{create.error.message}</p>}
+      <Button type="submit" size="lg" data-testid="pill-new-save" disabled={!ready} busy={create.isPending}>Save filter</Button>
     </form>
   );
 }

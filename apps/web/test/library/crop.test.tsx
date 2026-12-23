@@ -81,6 +81,7 @@ describe("linked image crop UI", () => {
     draw(img);
     expect(img.setPointerCapture).toHaveBeenCalledWith(7);
     expect((img.nextElementSibling as HTMLElement).style).toMatchObject({ left: "60%", top: "10%", width: "30%", height: "50%" });
+    expect(img.nextElementSibling!.classList.contains("theme-dark")).toBe(true);
     expect(editor().getByText("360 × 400 px · X 720 · Y 80")).toBeTruthy();
     fireEvent.click(btn("Save crop"));
     await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/w/art/i/crop%20%232", { scroll: false }));

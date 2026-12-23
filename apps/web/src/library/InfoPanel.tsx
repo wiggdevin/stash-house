@@ -8,7 +8,7 @@ import { ScopedAnchor } from "@/lib/auth/scoped-tags";
 import { cn } from "@/lib/cn";
 import { PreviewImg } from "@/lib/preview-img";
 import { Button, control, focusRing, Row, SectionHeader, Swatch, Tooltip } from "@/ui";
-import { creditLine, sourceHost } from "./credit";
+import { shortCredit, sourceHost } from "./credit";
 import { compactCount } from "./format";
 import { MadeFromSections } from "./MadeFrom";
 import { usePictureDetails } from "./PictureStatus";
@@ -41,26 +41,26 @@ export function InfoPanel({ item, boards }: { item: StashItem; boards: BoardCard
   const [allTags, setAllTags] = useState(false);
   const { sourceUrl, source } = item.provenance, domain = sourceHost(sourceUrl);
   const colours = item.colors.map(c => NearColorSchema.safeParse(c).data).filter(c => c !== undefined).slice(0, 8);
-  const credit = creditLine(item.rights.attribution, sourceUrl);
+  const credit = shortCredit(item.rights.attribution, sourceUrl, item.title);
   return (
     <aside data-testid="info-panel" aria-label="Item info" className="w-full min-w-0 shrink-0 lg:w-[340px]">
       <div className="space-y-block p-block wrap-anywhere lg:sticky lg:top-0 lg:max-h-dvh lg:overflow-y-auto">
         <div className="space-y-float">
           <h1 className="text-base font-medium text-balance text-white">{picture.title}</h1>
-          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-muted-foreground">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
             {domain && sourceUrl ? (
               <ScopedAnchor href={sourceUrl} target="_blank" rel="noreferrer noopener" data-testid="info-source"
                 className={cn("inline-flex min-w-0 items-center gap-0.5 rounded-row hover:text-white max-sm:min-h-11 pointer-coarse:min-h-11", focusRing)}>
                 <span>{domain}</span><ArrowUpRight aria-hidden className="size-3.5 shrink-0" />
               </ScopedAnchor>
             ) : <span>{source === "stash-studio" ? "Stash House" : source}</span>}
-            <span><span aria-hidden>· </span>{KIND_RENDERERS[item.kind].label}</span>
-            <span><span aria-hidden>· </span>{item.rights.commercialUse ? "Commercial use OK" : "Reference only"}</span>
+            <span>{KIND_RENDERERS[item.kind].label}</span>
+            <span>{item.rights.commercialUse ? "Commercial use OK" : "Reference only"}</span>
           </div>
           {picture.status}
         </div>
         {item.summary && <CollapsibleText text={item.summary} />}
-        {colours.length > 0 && <ul aria-label="Colours" className="-mx-1 flex flex-wrap">
+        {colours.length > 0 && <ul aria-label="Colours" className="-mx-1.5 flex flex-wrap max-sm:-mx-2.5 pointer-coarse:-mx-2.5">
           {colours.map((hex, index) => (
             <li key={index}>
               <Tooltip instant label={`#${hex}`}>

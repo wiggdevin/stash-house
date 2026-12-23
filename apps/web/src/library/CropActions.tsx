@@ -6,7 +6,7 @@ import { useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { createPortal } from "react-dom";
 import Link from "@/lib/auth/scoped-link";
 import { ScopedImg } from "@/lib/auth/scoped-tags";
-import { Button, Row } from "@/ui";
+import { Button, Field, Row } from "@/ui";
 import { adjust, between, CROP_MIN_SIDE, cropOriginal, initialBox, pixelAt, saveCrop, validBox, type Box, type Point, type SourceSize } from "./crop";
 import { useFocusTrap } from "./focus-trap";
 import { useHotkey, useHotkeyScope } from "./hotkeys";
@@ -74,7 +74,7 @@ function CropEditor({ item, onClose }: { item: ImageItem; onClose: () => void })
         <div role="group" aria-label="Crop selection" aria-describedby="crop-help crop-size" tabIndex={0} data-autofocus onKeyDown={keyDown} className="relative mx-auto max-w-full overflow-hidden rounded-grid focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring" style={{ width: size ? `min(100%, ${(56 * size.sourceWidth) / size.sourceHeight}dvh)` : "100%" }}>
           <ScopedImg src={mediaUrl(item.payload.media)} alt={item.title} draggable={false} className="block h-auto w-full touch-none cursor-crosshair select-none" onLoad={({ currentTarget: img }) => { const next = { sourceWidth: img.naturalWidth, sourceHeight: img.naturalHeight }; setSize(next); setBox(initialBox(next)); setError(""); }} onError={() => { setSize(null); setBox(null); setError("Could not load the original image."); }} onPointerDown={(e) => { if (busy || drag || !size || !box || e.button !== 0) return; const anchor = pixelAt(e, e.currentTarget.getBoundingClientRect(), size); if (!anchor) return; e.currentTarget.setPointerCapture(e.pointerId); setDrag({ id: e.pointerId, anchor, previous: box }); setBox(between(anchor, anchor)); }} onPointerMove={(e) => draw(e, false)} onPointerUp={(e) => draw(e, true)} onPointerCancel={cancelDrag} onLostPointerCapture={cancelDrag} />
           {size && box && valid && (
-            <div aria-hidden className="pointer-events-none absolute shadow-[0_0_0_100vmax_#0009] outline-2 -outline-offset-2 outline-white" style={{ left: `${(100 * box.x) / size.sourceWidth}%`, top: `${(100 * box.y) / size.sourceHeight}%`, width: `${(100 * box.width) / size.sourceWidth}%`, height: `${(100 * box.height) / size.sourceHeight}%` }}>
+            <div aria-hidden className="pointer-events-none theme-dark absolute shadow-[0_0_0_100vmax] shadow-black/60 outline-2 -outline-offset-2 outline-white" style={{ left: `${(100 * box.x) / size.sourceWidth}%`, top: `${(100 * box.y) / size.sourceHeight}%`, width: `${(100 * box.width) / size.sourceWidth}%`, height: `${(100 * box.height) / size.sourceHeight}%` }}>
               <span className="absolute inset-x-1/3 inset-y-0 border-x border-white/50" /><span className="absolute inset-x-0 inset-y-1/3 border-y border-white/50" />
               <span className="absolute -top-1 -left-1 size-2 bg-white" /><span className="absolute -right-1 -bottom-1 size-2 bg-white" />
             </div>
@@ -82,23 +82,23 @@ function CropEditor({ item, onClose }: { item: ImageItem; onClose: () => void })
         </div>
         <div className="space-y-1 text-center">
           <p id="crop-size" role="status" className="tabular-nums">{valid && box ? `${box.width} × ${box.height} px · X ${box.x} · Y ${box.y}` : size ? `Draw a box at least ${CROP_MIN_SIDE} px on each side.` : !error && "Loading image…"}</p>
-          <p id="crop-help" className="text-muted-foreground">Drag to select. Arrow keys move the box. Shift + arrows resize it.</p>
+          <p id="crop-help" className="text-muted-foreground pointer-coarse:hidden">Drag to select. Arrow keys move the box. Shift + arrows resize it.</p>
           <p className="text-muted-foreground">The new image keeps the original’s usage rights.</p>
         </div>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <select aria-label="Save crop to" className="h-11 min-w-0 max-w-full flex-1 basis-48 rounded-full bg-gray-900 px-4 text-base sm:max-w-xs sm:text-sm" value={boardId} disabled={busy} onChange={(e) => setBoardId(e.target.value)}>
+        <div className="flex flex-wrap items-end justify-between gap-stack">
+          <div className="min-w-0 flex-1 basis-48 sm:max-w-xs"><Field as="select" label="Save crop to" className="sm:text-sm" value={boardId} disabled={busy} onChange={(e) => setBoardId(e.target.value)}>
             <option value="">Library</option>
             {missingBoard && <option value={boardId} disabled>Board unavailable</option>}
             {boards.data?.map((b) => <option key={b.id} value={b.id}>{b.title}</option>)}
-          </select>
-          <div className="ml-auto flex flex-wrap justify-end gap-2">
+          </Field></div>
+          <div className="ml-auto flex gap-2">
             <Button variant="secondary" disabled={busy} onClick={onClose}>Cancel</Button>
-            <Button disabled={busy || !!drag || !valid || missingBoard} onClick={submit}>{busy ? "Saving…" : "Save crop"}</Button>
+            <Button busy={busy} disabled={!!drag || !valid || missingBoard} onClick={submit}>Save crop</Button>
           </div>
         </div>
         {boards.isError && <p role="alert">Could not load boards. You can still save to the library.</p>}
         {missingBoard && <p role="alert">That board is unavailable. Choose another destination.</p>}
-        {error && <p role="alert" className="wrap-anywhere text-center">{error}</p>}
+        {error && <p role="alert" className="text-center wrap-anywhere text-destructive">{error}</p>}
       </div>
     </div>
   );

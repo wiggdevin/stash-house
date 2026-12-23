@@ -13,7 +13,7 @@ const { ExactColour } = await import("@/library/ExactColour");
 const { LibraryGrid } = await import("@/library/LibraryGrid");
 const { usePictures } = await import("@/agent-ui/dock/Pictures");
 const { Inbox, InboxCount } = await import("@/library/Inbox");
-const { SmartButton, searchRule, SmartPicks, PickButtons } = await import("@/library/boards/Smart");
+const { SmartRule, searchRule, SmartPicks, PickButtons } = await import("@/library/boards/Smart");
 const { BoardManager } = await import("@/library/boards/Deletions");
 const { Activity } = await import("@/app/connect-assistant/Activity");
 const { InfoPanel } = await import("@/library/InfoPanel");
@@ -32,6 +32,7 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); hideToast(); fetcher.mockReset(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
 const button = (name: string) => screen.getByRole("button", { name });
+const boardsMenu = () => fireEvent.click(button("More"));
 
 it("refines an existing search after composition without a model request", async () => {
   router.path = "/search";
@@ -218,10 +219,10 @@ it("distinguishes denied Inbox access from an empty or offline Inbox", async () 
 it("previews valid rules and exposes pin and exclude only on smart boards", async () => {
   const board = makeBoard("smart", "Study", { kind: "smart" });
   fetcher.mockImplementation(async url => Response.json(url.includes("/items") ? { items: [makeSummary("a")], pageInfo } : { board, rule: { q: "mist" }, pins: [], excludes: [], semantic: "none" }));
-  render(wrap(<><SmartButton /><SmartPicks id="smart"><PickButtons id="a" /></SmartPicks></>));
+  render(wrap(<><BoardManager boards={[]} label="Your boards" /><SmartPicks id="smart"><PickButtons id="a" /></SmartPicks></>));
   fireEvent.click(await screen.findByRole("button", { name: "Pin" }));
   await waitFor(() => expect(fetcher.mock.calls.some(([, init]) => init?.body === '{"itemId":"a","mode":"pin"}')).toBe(true));
-  fireEvent.click(button("Smart board")); fireEvent.change(screen.getByLabelText("Contains words"), { target: { value: "mist" } });
+  boardsMenu(); fireEvent.click(button("Smart board")); fireEvent.change(screen.getByLabelText("Contains words"), { target: { value: "mist" } });
   expect(await screen.findByText("1 match")).toBeTruthy();
   expect(searchRule({ q: "mist", favorite: "1" })).toBeNull();
   expect(searchRule({ q: "mist", kind: "image" })).toMatchObject({ q: "mist", kinds: ["image"] });
@@ -233,7 +234,9 @@ it("confirms the exact preview and can restore from history without a toast", as
   render(wrap(<BoardManager boards={[{ ...makeBoard("a","One"), coverUrl: null }]} label="Your boards" />));
   fireEvent.click(button("Options for One")); fireEvent.click(button("Delete board"));
   await screen.findByText(/4 items stay/); fireEvent.click(button("Delete"));
-  fireEvent.click(await screen.findByText("Deleted boards")); fireEvent.click(button("Undo"));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Delete board?" })).toBeNull());
+  expect(document.activeElement).toBe(button("More"));
+  boardsMenu(); fireEvent.click(button("Deleted boards")); fireEvent.click(button("Undo"));
   await screen.findByText("No deleted boards left.");
   expect(fetcher.mock.calls[1]?.[1]?.body).toBe(JSON.stringify({ boardIds: ["a"], digest: impact.digest }));
   expect(fetcher.mock.calls[2]?.[0]).toContain(id + "/undo");
@@ -383,6 +386,88 @@ it("keeps filing Undo through a view change and removes only fresh saves", async
   fireEvent.click(button("Undo Saved to Mood"));
   expect(fetcher.mock.calls.find(([,init]) => init?.method === "DELETE")?.[1]?.body).toBe('{"saveIds":["fresh"]}');
 });
+it("keeps the rest of an Inbox selection after acting on one save", async () => {
+  inboxFixture();
+  fireEvent.click(await screen.findByText("Select all shown"));
+  expect(screen.getByText("Deselect 2")).toBeTruthy();
+  fireEvent.click(button("Dismiss Tile a"));
+  expect(screen.getByText("Deselect 1")).toBeTruthy();
+  const label = await screen.findByText("Dismissed");
+  expect([label.getAttribute("role"), label.closest("button")]).toEqual(["status", null]);
+  expect(button("Undo Dismissed")).toBeTruthy();
+});
+it("keeps focus on the Inbox controls that change under it, so its shortcuts still work", async () => {
+  inboxFixture();
+  const all = await screen.findByRole("button", { name: "Select all shown" });
+  all.focus(); fireEvent.click(all);
+  expect([document.activeElement, all.textContent, all.getAttribute("aria-keyshortcuts")]).toEqual([all, "Deselect 2", "Escape"]);
+  const bulk = screen.getAllByRole("button", { name: "Choose board" })[0]!;
+  bulk.focus(); fireEvent.keyDown(bulk, { key: "Escape" });
+  expect([document.activeElement, all.textContent]).toEqual([all, "Select all shown"]);
+  fireEvent.click(all); fireEvent.keyDown(all, { key: "b" });
+  expect(screen.getByRole("dialog", { name: "Choose board" })).toBeTruthy();
+  fireEvent.click(await screen.findByText("Mood", { selector: "[role=dialog] button" }));
+  const undo = await screen.findByRole("button", { name: "Undo Saved to Mood" });
+  let removed!: (r: Response) => void;
+  fetcher.mockImplementationOnce(() => new Promise(resolve => { removed = resolve; }));
+  undo.focus(); fireEvent.click(undo);
+  expect([undo.isConnected, !!document.activeElement?.closest("[data-hotkey-boundary]")]).toEqual([false, true]);
+  await act(async () => removed(Response.json({ removed: 1 })));
+  const view = button("Dismissed · 0");
+  view.focus(); fireEvent.click(view);
+  expect(document.activeElement).toBe(button("Back to Inbox"));
+});
+it("keeps focus in Inbox while Retry loads", async () => {
+  fetcher.mockRejectedValueOnce(new TypeError("offline")).mockImplementation(() => new Promise(() => {}));
+  render(wrap(<Inbox />));
+  const retry = await screen.findByRole("button", { name: "Retry" });
+  retry.focus(); fireEvent.click(retry);
+  await waitFor(() => expect(retry.isConnected).toBe(false));
+  expect(document.activeElement?.hasAttribute("data-hotkey-boundary")).toBe(true);
+});
+it("renders only the Inbox row that changed", async () => {
+  const seen = new Set<string>();
+  const watch = (id: string) => ({ ...makeSummary(id), get title() { seen.add(id); return "Tile " + id; } });
+  const client = (await import("./_ui")).qc();
+  fetcher.mockImplementation(() => new Promise(() => {}));
+  client.setQueryDefaults(["inbox"], { structuralSharing: false });
+  client.setQueryData(["inbox", false], { entries: ["a","b","c"].map(id => ({ item: watch(id), suggestions: [] })), pageInfo, dismissed: 0 });
+  render(wrap(<Inbox />, client));
+  const row = screen.getByRole("article", { name: "Tile b" });
+  seen.clear(); fireEvent.keyDown(row, { key: "x" });
+  expect([...seen]).toEqual(["b"]);
+});
+it("leaves room for an Inbox title beside three suggestions and keeps their digits legible", async () => {
+  const suggestions = ["One","Two","Three"].map(title => ({ boardId: title, title, score: 1, reasons: [] }));
+  fetcher.mockImplementation(async () => Response.json({ entries: [{ item: makeSummary("a"), suggestions }], pageInfo, dismissed: 0 }));
+  render(wrap(<Inbox />));
+  const shown = (await screen.findAllByText(/^(One|Two|Three)$/)).map(el => el.closest("button")!);
+  expect(shown.map(b => b.classList.contains("max-lg:hidden"))).toEqual([false, true, true]);
+  expect(screen.getByRole("article").className).toContain("sm:grid-cols-[auto_auto_minmax(10rem,1fr)_auto_auto]");
+  for (const b of shown) expect([...b.querySelector("kbd")!.classList].filter(c => /^(opacity|text-muted)/.test(c))).toEqual(["text-muted-foreground"]);
+});
+it("lists suggested boards first and files to the first match on Enter", async () => {
+  const entry = { item: makeSummary("a"), suggestions: [{ boardId: "z", title: "Study zinc", score: 1, reasons: [] }] };
+  fetcher.mockImplementation(async (url, init) => url === "/api/boards" ? Response.json({ boards: [makeBoard("m","Study mood"), makeBoard("z","Study zinc")] })
+    : init?.method === "POST" ? Response.json({ saves: [], createdIds: [], created: false }) : Response.json({ entries: [entry], pageInfo, dismissed: 0 }));
+  render(wrap(<Inbox />));
+  fireEvent.click(await screen.findByRole("button", { name: "Choose board" }));
+  const input = await screen.findByLabelText("Find a board");
+  await waitFor(() => expect([...screen.getByRole("dialog").querySelectorAll("button")].map(b => b.textContent).filter(t => t?.startsWith("Study"))).toEqual(["Study zinc", "Study mood"]));
+  fireEvent.change(input, { target: { value: "study" } }); fireEvent.keyDown(input, { key: "Enter" });
+  expect(await screen.findByText("Already on Study zinc")).toBeTruthy();
+  expect(JSON.parse(String(fetcher.mock.calls.find(([u]) => u === "/api/saves")?.[1]?.body))).toMatchObject({ boardId: "z", itemIds: ["a"] });
+});
+it("drops an Inbox selection that leaves the list", async () => {
+  let ids = ["a","b"];
+  fetcher.mockImplementation(async () => Response.json({ entries: ids.map(id => ({ item: makeSummary(id), suggestions: [] })), pageInfo, dismissed: 0 }));
+  const client = (await import("./_ui")).qc();
+  render(wrap(<Inbox />, client));
+  fireEvent.click(await screen.findByText("Select all shown"));
+  ids = ["b"];
+  await act(async () => { await client.invalidateQueries({ queryKey: ["inbox"] }); });
+  expect(await screen.findByText("Deselect 1")).toBeTruthy();
+});
 it("offers no undo for saves already on the board", async () => {
   inboxFixture([]);
   fireEvent.click((await screen.findAllByText("Mood"))[0]!);
@@ -441,7 +526,7 @@ it("keeps a saved multi-kind rule and avoids double-counting overlapping results
   const page = { items: [makeSummary("same")], pageInfo };
   fetcher.mockImplementation(async url => Response.json(url.includes("/smart") ? { board, rule: { kinds: ["image","gif"], semantic: "mist" }, pins: [], excludes: [], semantic: "ready" }
     : url.includes("semantic") ? { group: "semantic", ...page, coverage: { analysed: 1, total: 1 } } : page));
-  render(wrap(<SmartButton id="smart" />)); fireEvent.click(button("Edit rule"));
+  render(wrap(<SmartRule id="smart" open close={vi.fn()} />));
   const kind = await screen.findByLabelText(/^Kind/);
   fireEvent.change(kind,{ target: { value: "image,gif" } });
   expect((kind as HTMLSelectElement).value).toBe("image,gif");
@@ -524,18 +609,53 @@ it("hides owner controls and assistant activity without permission", async () =>
   render(wrap(<AgentCapabilityProvider capabilities={{ agent: false, generation: false, authorityKey: "member" }}>
     <BoardManager boards={[{ ...makeBoard("a","One"), coverUrl: null }]} label="Your boards" />
   </AgentCapabilityProvider>));
+  boardsMenu();
+  expect(button("Smart board")).toBeTruthy();
   expect(screen.queryByText("Select boards")).toBeNull();
   expect(screen.queryByLabelText("Options for One")).toBeNull();
   expect(screen.queryByText("Assistant activity")).toBeNull();
+  cleanup();
+  render(wrap(<BoardManager boards={[]} label="Your boards" />));
+  boardsMenu();
+  expect(screen.getByRole("link", { name: "Assistant activity" }).getAttribute("href")).toBe("/connect-assistant#activity");
 });
 it("checks only selected board thumbnails", () => {
   render(wrap(<BoardManager boards={[{ ...makeBoard("a","One"), coverUrl: null }]} label="Your boards" />));
-  fireEvent.click(button("Select boards"));
+  boardsMenu(); fireEvent.click(button("Select boards"));
   const choice = button("Select One");
+  expect(document.activeElement).toBe(choice);
   expect(choice.querySelector(".lucide-check")).toBeNull();
   fireEvent.click(choice);
   expect(choice.querySelector(".lucide-check")).toBeTruthy();
   expect(choice.className).toContain("aspect-[4/3]");
+  expect(button("Delete 1")).toBeTruthy();
+  fireEvent.click(button("Cancel"));
+  expect(document.activeElement).toBe(button("More"));
+});
+it("keeps focus on a board tile when its options close or start a selection", () => {
+  render(wrap(<BoardManager boards={["One","Two"].map(t => ({ ...makeBoard(t,t), coverUrl: null }))} label="Sub-boards" />));
+  fireEvent.click(button("Options for Two"));
+  const select = button("Select");
+  select.focus(); fireEvent.keyDown(select, { key: "Escape" });
+  expect(document.activeElement).toBe(button("Options for Two"));
+  fireEvent.click(button("Options for Two")); fireEvent.click(button("Select"));
+  expect(document.activeElement).toBe(button("Select Two"));
+  fireEvent.click(button("Cancel"));
+  expect(document.activeElement).toBe(button("Select boards"));
+});
+it("names smart boards on their tiles", () => {
+  render(wrap(<BoardManager boards={[{ ...makeBoard("a","One",{ kind: "smart" }), coverUrl: null }, { ...makeBoard("b","Two",{ itemCount: 1 }), coverUrl: null }]} label="Your boards" />));
+  expect(screen.getAllByTestId("board-tile").map(t => t.getAttribute("aria-label"))).toEqual(["One, 0 items, smart board", "Two, 1 item"]);
+});
+it("ignores empty entries in comma-separated smart rules", async () => {
+  fetcher.mockImplementation(async () => Response.json({ items: [], pageInfo: { ...pageInfo, total: 0 } }));
+  render(wrap(<SmartRule open close={vi.fn()} />));
+  fireEvent.change(screen.getByLabelText("Board name"), { target: { value: "Study" } });
+  fireEvent.change(screen.getByLabelText(/^Tags/), { target: { value: "mist, ," } });
+  const create = button("Create smart board") as HTMLButtonElement;
+  expect(create.disabled).toBe(false);
+  fireEvent.click(create);
+  await waitFor(() => expect(fetcher.mock.calls.find(([, init]) => init?.method === "POST")?.[1]?.body).toBe('{"title":"Study","rule":{"tags":["mist"]}}'));
 });
 
 it("moves the dock aside for a gallery, collapses when narrow and restores the trigger", () => {
@@ -656,6 +776,13 @@ it("recovers a related ranking without replacing the first tile", async () => {
   fireEvent.click(button("More like this"));
   await screen.findByLabelText("Tile next");
   expect(screen.getByLabelText("Tile first")).toBe(first);
+});
+it("renders nothing when no picture is related", async () => {
+  const { RelatedMatches } = await import("@/library/RelatedMatches");
+  fetcher.mockImplementation(async () => Response.json({ group: "semantic", items: [], pageInfo: { ...pageInfo, total: 0 }, coverage: { analysed: 12, total: 12 } }));
+  const { container } = render(wrap(<RelatedMatches query={{ q: "warm" }} />));
+  expect(screen.getByText("Looking for similar pictures…")).toBeTruthy();
+  await waitFor(() => expect(container.childElementCount).toBe(0));
 });
 it("retries pending facets using just one ranking", async () => {
   const { useFacets } = await import("@/library/pills/use-pills");

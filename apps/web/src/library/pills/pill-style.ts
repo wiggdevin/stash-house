@@ -1,1 +1,0 @@
-export const menuRow = "flex h-[34px] max-sm:min-h-11 pointer-coarse:min-h-11 w-full items-center gap-2.5 rounded-[10px] px-2.5 text-left text-base leading-[22px] font-normal text-white transition-colors duration-100 ease-[cubic-bezier(.4,0,.2,1)] hover:bg-white/[.06] focus-visible:bg-white/[.06] outline-none disabled:opacity-40";

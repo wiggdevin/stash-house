@@ -1,7 +1,7 @@
 "use client";
 import { appPath, BATCH_SAVES_MAX } from "@stash/schema";
 import { useQuery } from "@tanstack/react-query";
-import { Frame, Plus } from "lucide-react";
+import { LayoutDashboard, Plus } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { CanvasPick, CanvasTarget, StartCanvasReceipt } from "@/canvas";
 import { canvasPath, fetchCanvasList } from "@/canvas/recent";
@@ -78,7 +78,7 @@ export function SelectionCanvas<T extends CanvasPick>({ picks, title, retain, di
   const label = pending ? "Retry canvas" : "Canvas";
   return (
     <>
-      <Button variant={variant ?? "secondary"} icon={variant ? undefined : Frame} aria-label={variant ? label : undefined} aria-haspopup="dialog" disabled={blocked} onClick={() => setOpen(true)}
+      <Button variant={variant ?? "secondary"} icon={variant ? undefined : LayoutDashboard} aria-label={variant ? label : undefined} aria-haspopup="dialog" disabled={blocked} onClick={() => setOpen(true)}
         className={cn(variant ? "min-h-control-lg px-2 text-sm sm:px-4" : "min-h-control-lg gap-float",
           variant === "primary" && "max-sm:mx-1 focus-visible:outline-black")}>
         {pending && variant ? <span>Retry<span className="max-sm:sr-only"> canvas</span></span> : label}
@@ -90,13 +90,13 @@ export function SelectionCanvas<T extends CanvasPick>({ picks, title, retain, di
             <Row aria-label="New canvas" onClick={() => send({ title }, title)}>
               <Plus className="size-4 shrink-0" aria-hidden />New canvas<span className="truncate text-muted-foreground">{title}</span>
             </Row>
-            <ul aria-label="Canvases" className="mt-2 border-t border-border pt-2">
+            {(!list.data || list.data.some(c => c.id !== pending?.receipt.canvasId)) && <ul aria-label="Canvases" className="mt-2 border-t border-border pt-2">
               {list.isPending && <li role="status" className="p-3">Loading canvases…</li>}
               {list.isError && <li role="alert">Could not load canvases. <Button variant="quiet" className="min-h-control-lg underline" onClick={() => void list.refetch()}>Try again</Button></li>}
               {list.data?.map((c) => c.id !== pending?.receipt.canvasId && <li key={c.id}>
                 <Row onClick={() => send({ canvasId: c.id }, c.title)}>{c.title}</Row>
               </li>)}
-            </ul>
+            </ul>}
           </>}
       </SaveDialogFrame>}
     </>
