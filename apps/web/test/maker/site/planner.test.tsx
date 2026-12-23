@@ -11,7 +11,7 @@ import { runOutcome, SitePlanner } from "@/maker/site/SitePlanner";
 import { EMPTY_PLAN, jsonRes, makeQc, resetSiteUi, siteStateOf, siteVer } from "./ui-helpers";
 
 const chat = vi.hoisted(() => ({
-  session: { key: "canvas:c1", scope: { type: "canvas", canvasId: "c1" }, turns: [] as unknown[], busy: false, conversationId: null, allowGeneration: false, model: "claude-opus-5-5" },
+  session: { key: "canvas:c1", scope: { type: "canvas", canvasId: "c1" }, turns: [] as unknown[], busy: false, conversationId: null, allowGeneration: false, model: "claude-opus-5-6" },
   sendChat: vi.fn(),
 }));
 vi.mock("@/agent-ui/store", () => ({ useChatSession: () => chat.session, getSession: () => chat.session, sendChat: chat.sendChat }));
@@ -32,7 +32,7 @@ const wrap = (ui: ReactNode) => { const qc = makeQc(); qc.setQueryData(["site", 
 
 beforeEach(() => {
   plan = { ...EMPTY_PLAN }; rev = 0; puts.length = 0;
-  chat.session.turns = []; chat.session.busy = false; chat.session.model = "claude-opus-5-5";
+  chat.session.turns = []; chat.session.busy = false; chat.session.model = "claude-opus-5-6";
   chat.sendChat.mockReset(); clearPicks("c1");
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     if (url.endsWith("/site/plan")) { if (init?.method === "PUT") puts.push((plan = JSON.parse(String(init.body)))); return jsonRes({ plan }); }
@@ -178,7 +178,7 @@ describe("SitePlanner", () => {
     expect(JSON.stringify(chat.sendChat.mock.calls[0])).toContain("This is a scroll site");
 
     cleanup();
-    const spy = vi.spyOn(schema, "agentModelEntry").mockReturnValue({ ...schema.agentModelEntry("claude-opus-5-5"), vision: false });
+    const spy = vi.spyOn(schema, "agentModelEntry").mockReturnValue({ ...schema.agentModelEntry("claude-opus-5-6"), vision: false });
     wrap(<SitePlanner makeId={MAKE} state={siteState(0)} busy={false} pendingEdits={0} />);
     expect((await screen.findByTestId("site-plan-no-vision")).textContent).toContain("cannot see images");
     spy.mockRestore();

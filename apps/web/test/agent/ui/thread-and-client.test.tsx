@@ -58,7 +58,7 @@ describe("client: streamChat, parseChatLine, estimate, generate, pollJob", () =>
     const ctl = new AbortController();
     const seen: string[] = [];
     const done = (async () => { for await (const e of streamChat(REQ, ctl.signal)) { seen.push(e.type); if (e.type === "text_delta") ctl.abort(); } })();
-    body.push(`{"type":"start","conversationId":"${CONV}","runId":"r","model":"claude-opus-5-5"}`);
+    body.push(`{"type":"start","conversationId":"${CONV}","runId":"r","model":"claude-opus-5-6"}`);
     body.push('{"type":"text_delta","text":"a"}');
     await done;
     expect(seen).toEqual(["start", "text_delta"]);
@@ -103,7 +103,7 @@ describe("store: stop, retry busy, unsent cleanup, and model persistence", () =>
     __resetAgentStores();
     vi.useFakeTimers();
     let n = 0;
-    const done = [{ type: "start", conversationId: CONV, runId: "r_1", model: "claude-opus-5-5" }, { type: "done", conversationId: CONV, answer: "ok" }].map((e) => JSON.stringify(e)).join("\n") + "\n";
+    const done = [{ type: "start", conversationId: CONV, runId: "r_1", model: "claude-opus-5-6" }, { type: "done", conversationId: CONV, answer: "ok" }].map((e) => JSON.stringify(e)).join("\n") + "\n";
     mockFetch({ "POST /api/agent/chat": () => (++n === 1 ? json({ error: "busy", code: "busy" }, 409) : ndjson(done)) });
     const r1 = sendChat(SCOPE, "first draft", CTX);
     await vi.advanceTimersByTimeAsync(3100);
@@ -137,18 +137,21 @@ describe("store: stop, retry busy, unsent cleanup, and model persistence", () =>
     expect(last?.role === "assistant" && [last.status, last.error]).toEqual(["done", null]);
   });
 
-  it("persists model per scope, ignores unknown stored values, migrates retired Sol, and computes modelLabel", () => {
+  it("persists model per scope, ignores unknown stored values, moves retired models to their replacements, and computes modelLabel", () => {
     const library = { type: "library" as const };
-    expect(getSession(SCOPE).model).toBe("claude-opus-5-5");
+    expect(getSession(SCOPE).model).toBe("claude-opus-5-6");
     setModel(SCOPE, "gemini-4-neon-high");
     __resetAgentStores();
-    expect([getSession(SCOPE).model, getSession(library).model]).toEqual(["gemini-4-neon-high", "claude-opus-5-5"]);
+    expect([getSession(SCOPE).model, getSession(library).model]).toEqual(["gemini-4-neon-high", "claude-opus-5-6"]);
     localStorage.setItem("stash.agent.model.library", "grok-5");
     __resetAgentStores();
-    expect(getSession(library).model).toBe("claude-opus-5-5");
+    expect(getSession(library).model).toBe("claude-opus-5-6");
     localStorage.setItem("stash.agent.model.library", "gpt-6.2-sol");
     __resetAgentStores();
     expect(getSession(library).model).toBe("gpt-6.3-astra");
+    localStorage.setItem("stash.agent.model.library", "claude-sonnet-5-5");
+    __resetAgentStores();
+    expect(getSession(library).model).toBe("claude-sonnet-5-6");
 
     const started = applyEvent(newAssistantTurn("a"), { type: "start", conversationId: "c", runId: "r", model: "gpt-6.3-astra", provider: "gpt", inspiration: { source: "canvas", count: 3, total: 3 } });
     expect([started.model, started.provider, started.inspiration?.source, modelLabel(started)]).toEqual(["gpt-6.3-astra", "gpt", "canvas", "GPT-6.3 Astra"]);
@@ -160,7 +163,7 @@ describe("store: stop, retry busy, unsent cleanup, and model persistence", () =>
 describe("thread reducer, tool_other, panel parts, and cut-off Continue", () => {
   const STOP = "Stopped: nothing came from the agent for 300 s. The work it saved so far is kept.";
   const cutRun: ChatEvent[] = [
-    { type: "start", conversationId: CONV, runId: "r_" + "1".repeat(32), model: "claude-opus-5-5", provider: "claude" },
+    { type: "start", conversationId: CONV, runId: "r_" + "1".repeat(32), model: "claude-opus-5-6", provider: "claude" },
     { type: "tool_call", callId: "t1", name: "search_library", input: {} },
     { type: "tool_result", callId: "t1", name: "search_library", ok: true, summary: "3 of 3 items", error: null },
     { type: "tool_call", callId: "t2", name: "generate_image", input: {} },
@@ -174,7 +177,7 @@ describe("thread reducer, tool_other, panel parts, and cut-off Continue", () => 
   it("folds recorded run, finishTurn, stored replay, result items, and safe panel parts", () => {
     const events = fixture("chat-run.ndjson").trim().split("\n").flatMap((l) => { try { const r = ChatEventSchema.safeParse(JSON.parse(l)); return r.success ? [r.data] : []; } catch { return []; } });
     const t = fold(events);
-    expect([t.status, t.model, t.parts.map((p) => p.kind)]).toEqual(["done", "claude-opus-5-5", ["text", "tool", "tool", "estimate", "tool", "generation", "text"]]);
+    expect([t.status, t.model, t.parts.map((p) => p.kind)]).toEqual(["done", "claude-opus-5-6", ["text", "tool", "tool", "estimate", "tool", "generation", "text"]]);
     expect(t.parts.filter((p) => p.kind === "text").map((p) => p.text)).toEqual(["Looking at your selection.", "Done: I remixed **Blue hour** at dusk."]);
     expect(applyEvent(newAssistantTurn("a"), { type: "done", conversationId: CONV, answer: "Only answer" }).parts).toEqual([{ kind: "text", text: "Only answer", open: false }]);
     expect(finishTurn(applyEvent(newAssistantTurn("b"), { type: "text_delta", text: "half" }), "ended")).toMatchObject({ status: "error", error: "The reply was interrupted." });

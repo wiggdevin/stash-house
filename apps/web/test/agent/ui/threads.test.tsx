@@ -129,7 +129,7 @@ describe("restore, remembering, switching, rename & delete", () => {
     renderLayer(); openDock();
     await waitFor(() => expect(threadState()).toBe("empty"));
     type("start something"); enter();
-    await act(async () => body.push(JSON.stringify({ type: "start", conversationId: A, runId: "r_1", model: "claude-sonnet-5-5" })));
+    await act(async () => body.push(JSON.stringify({ type: "start", conversationId: A, runId: "r_1", model: "claude-sonnet-5-6" })));
     await waitFor(() => expect(stored()).toContain(A));
     fireEvent.click(screen.getByTestId("agent-stop"));
 
@@ -386,7 +386,7 @@ describe("send guards, waiting checks, busy/gone refusals, and failed vs empty s
     reload();
     const post = deferred<Response>();
     let sends = 0, reads = 0;
-    const okStream = () => ndjson(`${JSON.stringify({ type: "start", conversationId: A, runId: "r_1", model: "claude-sonnet-5-5" })}\n${JSON.stringify({ type: "done", conversationId: A, answer: "Sent." })}\n`);
+    const okStream = () => ndjson(`${JSON.stringify({ type: "start", conversationId: A, runId: "r_1", model: "claude-sonnet-5-6" })}\n${JSON.stringify({ type: "done", conversationId: A, answer: "Sent." })}\n`);
     const f2 = mockFetch({
       "GET /api/agent/conversations": () => json({ conversations: [CONV_A] }),
       [`GET /api/agent/conversations/${A}`]: () => json({ conversation: CONV_A, messages: msgs(A, CONV_A.title).slice(0, ++reads === 1 ? 1 : 2) }),

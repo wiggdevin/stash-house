@@ -71,9 +71,9 @@ describe("view_items, model availability & vision grants", () => {
     expect(runnerAvailability("agy-cli", cfg({ STASH_AGY_BIN: "/nonexistent/agy" }), home).available).toBe(false);
 
     const body = AgentModelsResponseSchema.parse(await (await modelsRoute.GET(new Request(`${BASE}/api/agent/models`))).json());
-    expect(body.models.map((m) => m.id)).toEqual(["claude-opus-5-5", "claude-sonnet-5-5", "gpt-6.3-astra", "gemini-4-neon-high"]);
+    expect(body.models.map((m) => m.id)).toEqual(["claude-opus-5-6", "claude-sonnet-5-6", "gpt-6.3-astra", "gemini-4-neon-high"]);
     expect(body.models.find((m) => m.id === "gpt-6.3-astra")).toMatchObject({ available: false, reason: expect.any(String) });
-    expect(body.models.filter((m) => m.default).map((m) => m.id)).toEqual(["claude-opus-5-5"]);
+    expect(body.models.filter((m) => m.default).map((m) => m.id)).toEqual(["claude-opus-5-6"]);
     expect(agentModels()).toHaveLength(4);
 
     const req: ChatRequest = { scope: { type: "canvas", canvasId: "c1" }, message: "hi", context: { surface: "canvas", selectedNodeIds: [], itemIds: [] } };

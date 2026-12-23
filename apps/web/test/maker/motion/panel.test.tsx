@@ -24,7 +24,7 @@ const [MAKE, JOB, STALE, FRESH] = ["m_" + "a".repeat(32), "r_" + "b".repeat(32),
 const IDLE: MotionRenderState = { job: null, output: null, fingerprint: null };
 const OUT = { kind: "mp4", media: { root: "store", path: `makes/${MAKE}/motion/film.mp4` }, url: `/media/store/makes/${MAKE}/motion/film.mp4`, width: 1920, height: 1080, bytes: 1000, rev: 1, createdAt: "t" } as const;
 const event = { type: "tool_result", name: "render_motion", callId: "film", ok: true, summary: "MP4 ready", error: null, motionRender: { makeId: MAKE, jobId: JOB }, url: "https://example.invalid/wrong.mp4" };
-const stream = (result = event) => ndjson([{ type: "start", conversationId: CONV, runId: "r_1", model: "claude-opus-5-5" }, result, { type: "done", conversationId: CONV, answer: "Ready" }].map((e) => JSON.stringify(e)).join("\n") + "\n");
+const stream = (result = event) => ndjson([{ type: "start", conversationId: CONV, runId: "r_1", model: "claude-opus-5-6" }, result, { type: "done", conversationId: CONV, answer: "Ready" }].map((e) => JSON.stringify(e)).join("\n") + "\n");
 const send = () => sendChat(scope, "Render", { surface: "canvas", selectedNodeIds: [], itemIds: [] });
 const makeRow = (id: string, makeType: string, frameId = "f") => ({ id, canvasId: "c", frameId, makeType, title: "Motion", status: "draft", itemId: null, rev: 0, outputs: [], madeFrom: [], spec: null, createdAt: "t", updatedAt: "t" });
 const mockApi = (over: Partial<MotionApi> = {}): MotionApi => ({ ensureMake: vi.fn(async () => makeRow(MAKE, "motion") as never), renderState: vi.fn(async () => IDLE), startRender: vi.fn(async () => IDLE), cancelRender: vi.fn(async () => IDLE), poster: vi.fn(), ...over });

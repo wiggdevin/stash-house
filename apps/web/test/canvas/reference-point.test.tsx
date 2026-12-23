@@ -221,7 +221,7 @@ describe("canvas point and box marks", () => {
   it("serializes point request at 1x/0.75x/2x, sends once, and handles Escape/motion/threads", async () => {
     const f1 = await placePoint(1);
     send(); await waitFor(() => expect(f1.requests()).toHaveLength(1));
-    expect(JSON.stringify(f1.requests()[0]).replaceAll(f1.frameId, "FRAME").replaceAll(f1.layerId, "DOT")).toMatchInlineSnapshot(`"{"scope":{"type":"canvas","canvasId":"point"},"message":"Put an X here","context":{"surface":"canvas","selectedNodeIds":["FRAME"],"itemIds":[],"viewport":{"x":451,"y":332,"zoom":1},"visible":{"x":-363,"y":-308,"width":912,"height":720}},"model":"claude-opus-5-5","mark":{"frameId":"FRAME","width":840,"height":600,"x":642,"y":318,"layerId":"DOT"},"autonomous":true}"`);
+    expect(JSON.stringify(f1.requests()[0]).replaceAll(f1.frameId, "FRAME").replaceAll(f1.layerId, "DOT")).toMatchInlineSnapshot(`"{"scope":{"type":"canvas","canvasId":"point"},"message":"Put an X here","context":{"surface":"canvas","selectedNodeIds":["FRAME"],"itemIds":[],"viewport":{"x":451,"y":332,"zoom":1},"visible":{"x":-363,"y":-308,"width":912,"height":720}},"model":"claude-opus-5-6","mark":{"frameId":"FRAME","width":840,"height":600,"x":642,"y":318,"layerId":"DOT"},"autonomous":true}"`);
     resetPoint();
 
     for (const zoom of [0.75, 2]) {

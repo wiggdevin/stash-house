@@ -160,7 +160,7 @@ describe("canvas chat dock", () => {
     expect(f.find("POST", "/api/agent/chat")[0]!.body).toEqual({
       scope: { type: "canvas", canvasId: "main" },
       message: "What is selected?",
-      model: "claude-opus-5-5",
+      model: "claude-opus-5-6",
       autonomous: true,
       context: {
         surface: "canvas",
@@ -195,7 +195,7 @@ describe("canvas chat dock", () => {
     openDock();
     await waitFor(() => expect(screen.getByTestId("agent-dock").dataset.thread).toBe("empty"));
     send("Long task");
-    await act(async () => body.push(JSON.stringify({ type: "start", conversationId: CONV, runId: "r_1", model: "claude-sonnet-5-5" })));
+    await act(async () => body.push(JSON.stringify({ type: "start", conversationId: CONV, runId: "r_1", model: "claude-sonnet-5-6" })));
     fireEvent.click(await screen.findByTestId("agent-dock-close"));
     if (outcome === "Stopped") fireEvent.click(await screen.findByTestId("agent-stop"));
     else await act(async () => {
@@ -214,16 +214,16 @@ describe("canvas chat dock", () => {
     openDock();
     await screen.findByTestId("agent-dock");
     expect(screen.queryByTestId("agent-allow-generation")).toBeNull();
-    fireEvent.change(screen.getByTestId("agent-model"), { target: { value: "claude-sonnet-5-5" } });
+    fireEvent.change(screen.getByTestId("agent-model"), { target: { value: "claude-sonnet-5-6" } });
     send("Make three variations");
     await waitFor(() => expect(screen.getByTestId("agent-turn-error").textContent).toBe("The agent took too long and was stopped."));
     send("Again");
     await waitFor(() => expect(f.find("POST", "/api/agent/chat")).toHaveLength(2));
     const [first, second] = f.find("POST", "/api/agent/chat").map((c) => c.body as Record<string, unknown>);
-    expect(first).toMatchObject({ model: "claude-sonnet-5-5" });
+    expect(first).toMatchObject({ model: "claude-sonnet-5-6" });
     expect(first).not.toHaveProperty("conversationId");
     expect(first).not.toHaveProperty("allowGeneration");
-    expect(second).toMatchObject({ model: "claude-sonnet-5-5", conversationId: CONV });
+    expect(second).toMatchObject({ model: "claude-sonnet-5-6", conversationId: CONV });
     expect(second).not.toHaveProperty("allowGeneration");
 
     cleanup();

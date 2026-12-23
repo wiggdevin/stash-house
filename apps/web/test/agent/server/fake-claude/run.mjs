@@ -289,7 +289,7 @@ if (name.startsWith("codex")) {
       else if (mode === "orphan") { finish("Done."); spawn("sleep", ["30"], { stdio: ["ignore", "inherit", "ignore"] }).unref(); process.exit(0); }
       else if (mode === "synthetic-delta" || mode === "synthetic-api") { const t = mode === "synthetic-delta" ? "No response requested." : "API Error: the service is overloaded."; out({ type: "stream_event", event: { type: "message_start", message: { id: "m1", model: "<synthetic>", role: "assistant", content: [] } } }); delta(t); say(t, "<synthetic>"); done(t); }
       else if (mode === "synthetic-end") { say("No response requested.", "<synthetic>"); done("No response requested."); }
-      else if (mode === "synthetic") { say("No response requested.", "<synthetic>"); say("Checked the canvas; picking up where I stopped.", "claude-opus-5-5"); done("Checked the canvas; picking up where I stopped."); }
+      else if (mode === "synthetic") { say("No response requested.", "<synthetic>"); say("Checked the canvas; picking up where I stopped.", "claude-opus-5-6"); done("Checked the canvas; picking up where I stopped."); }
       else if (mode === "worked") { toolPair("t1", "mcp__stash__search_library", { query: "blue" }, [{ type: "text", text: JSON.stringify({ items: [], total: 0 }) }]); toolPair("t2", "mcp__stash__generate_image", { prompt: "a blue poster" }, [{ type: "text", text: JSON.stringify({ job: { status: "succeeded" }, placeholder: true }) }]); delta("Made the first poster; starting "); delta("the second"); await sleep(600_000); }
       else { delta("Half of "); delta("a reply"); await sleep(600_000); }
       break;

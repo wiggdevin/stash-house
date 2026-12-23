@@ -145,7 +145,7 @@ describe("WorkspaceContext, ClientCommand, ChatEvent and ChatRequest extensions"
   });
 
   it("keeps LoopRequestSchema accepting up to 4 seats for runtime 400 validation", () => {
-    const seat = { model: "claude-opus-5-5" };
+    const seat = { model: "claude-opus-5-6" };
     ok(LoopRequestSchema, { canvasId: "main", brief: "explore", seats: [seat, seat, seat, seat], rounds: 1 });
     bad(LoopRequestSchema, { canvasId: "main", brief: "explore", seats: [seat, seat, seat, seat, seat], rounds: 1 });
   });

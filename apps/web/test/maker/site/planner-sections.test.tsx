@@ -15,7 +15,7 @@ import { siteKey } from "@/maker/site/useSite";
 import { EMPTY_PLAN, HOME_PAGE, jsonRes, makeQc, resetSiteUi, settle, siteVer, TWO_PAGES } from "./ui-helpers";
 
 const chat = vi.hoisted(() => ({
-  session: { key: "canvas:c1", scope: { type: "canvas", canvasId: "c1" }, turns: [] as unknown[], busy: false, conversationId: null, allowGeneration: false, model: "claude-opus-5-5" },
+  session: { key: "canvas:c1", scope: { type: "canvas", canvasId: "c1" }, turns: [] as unknown[], busy: false, conversationId: null, allowGeneration: false, model: "claude-opus-5-6" },
   sendChat: vi.fn(),
 }));
 vi.mock("@/agent-ui/store", () => ({ useChatSession: () => chat.session, getSession: () => chat.session, sendChat: chat.sendChat }));

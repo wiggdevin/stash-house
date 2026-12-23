@@ -65,7 +65,7 @@ describe("recovery finishes only what is certainly the run's own", () => {
     const c = conversation("Saved first"), { runId, journal } = leftJournal(c);
     // The run's first save committed (its start, a tool call, the live placeholder); the server stopped before the
     // journal got the reply's id. The person then went on in the same conversation.
-    const start: ChatEvent = { type: "start", conversationId: c.id, runId, model: "claude-opus-5-5" };
+    const start: ChatEvent = { type: "start", conversationId: c.id, runId, model: "claude-opus-5-6" };
     const call: ChatEvent = { type: "tool_call", callId: "t1", name: "create_board", input: {} };
     const saved = c.agent.appendMessage({ conversationId: c.id, role: "assistant", text: "Making it", events: [start, call, interrupted], context: null });
     c.agent.appendMessage({ conversationId: c.id, role: "user", text: "and then?", context: CTX });
@@ -244,7 +244,7 @@ describe("recovery finishes only what is certainly the run's own", () => {
   it("a reply holding an event of a tool this server no longer has is left as it was, and never holds the receipt back (Astra warning on 297c2e0)", () => {
     const c = conversation("Retired tool"), store = getStore(c.scope), { runId, journal } = leftJournal(c);
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    const start = { type: "start", conversationId: c.id, runId, model: "claude-opus-5-5" } as ChatEvent;
+    const start = { type: "start", conversationId: c.id, runId, model: "claude-opus-5-6" } as ChatEvent;
     const reply = c.agent.appendMessage({ conversationId: c.id, role: "assistant", text: "Working", events: [start, interrupted], context: null });
     // Saved by an earlier server whose agent still had this tool: read back as tool_other, which the store refuses to write.
     const stored = [start, { type: "tool_call", callId: "call_retired", name: "retired_tool", input: {} }, interrupted];
@@ -265,7 +265,7 @@ describe("recovery finishes only what is certainly the run's own", () => {
   it("a reply whose settling fails on storage still fails the whole attempt, uncounted", () => {
     const c = conversation("Reply on storage"), store = getStore(c.scope), { runId, journal } = leftJournal(c);
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    const start = { type: "start", conversationId: c.id, runId, model: "claude-opus-5-5" } as ChatEvent;
+    const start = { type: "start", conversationId: c.id, runId, model: "claude-opus-5-6" } as ChatEvent;
     const reply = c.agent.appendMessage({ conversationId: c.id, role: "assistant", text: "Working", events: [start, interrupted], context: null });
     journal.reply(reply.id);
     expect(journal.change({ action: "create_board", boardId: "b_reply_full" }, "Created board")).toBe(1);
@@ -363,7 +363,7 @@ describe("recovery finishes only what is certainly the run's own", () => {
 
   it("never settles a reply that another run started, or that no run started, even when the journal names it", () => {
     for (const events of [
-      (c: ReturnType<typeof conversation>) => [{ type: "start", conversationId: c.id, runId: `r_${randomBytes(16).toString("hex")}`, model: "claude-opus-5-5" }, interrupted] as ChatEvent[],
+      (c: ReturnType<typeof conversation>) => [{ type: "start", conversationId: c.id, runId: `r_${randomBytes(16).toString("hex")}`, model: "claude-opus-5-6" }, interrupted] as ChatEvent[],
       () => [interrupted] as ChatEvent[],
     ]) {
       const c = conversation("Not its reply"), { runId, journal } = leftJournal(c);
@@ -380,8 +380,8 @@ describe("recovery finishes only what is certainly the run's own", () => {
 
   it("settles its own reply, found by its start, when the journal names another run's", () => {
     const c = conversation("Own by start"), { runId, journal } = leftJournal(c), other = `r_${randomBytes(16).toString("hex")}`;
-    const mine: ChatEvent = { type: "start", conversationId: c.id, runId, model: "claude-opus-5-5" };
-    const theirsStart: ChatEvent = { type: "start", conversationId: c.id, runId: other, model: "claude-opus-5-5" };
+    const mine: ChatEvent = { type: "start", conversationId: c.id, runId, model: "claude-opus-5-6" };
+    const theirsStart: ChatEvent = { type: "start", conversationId: c.id, runId: other, model: "claude-opus-5-6" };
     const own = c.agent.appendMessage({ conversationId: c.id, role: "assistant", text: "Mine", events: [mine, interrupted], context: null });
     const theirs = c.agent.appendMessage({ conversationId: c.id, role: "assistant", text: "Theirs", events: [theirsStart, interrupted], context: null });
     journal.reply(theirs.id);
@@ -395,7 +395,7 @@ describe("recovery finishes only what is certainly the run's own", () => {
 
   it("does not take the reply after its message for an appended one when another run started it", () => {
     const c = conversation("Next is theirs"), { runId, journal } = leftJournal(c);
-    const theirsStart: ChatEvent = { type: "start", conversationId: c.id, runId: `r_${randomBytes(16).toString("hex")}`, model: "claude-opus-5-5" };
+    const theirsStart: ChatEvent = { type: "start", conversationId: c.id, runId: `r_${randomBytes(16).toString("hex")}`, model: "claude-opus-5-6" };
     const theirs = c.agent.appendMessage({ conversationId: c.id, role: "assistant", text: "Theirs", events: [theirsStart, restartError], context: null });
     expect(journal.change({ action: "create_board", boardId: "b_next" }, "Created board")).toBe(1);
     markAgentChange(getStore(c.scope), runId, 1);

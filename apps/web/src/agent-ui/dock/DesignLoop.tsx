@@ -18,7 +18,7 @@ function update(p: Progress, e: LoopUpdate): Progress {
 }
 
 export function useDesignLoop(canvasId: string | undefined, models: AgentModelInfo[]) {
-  const [open, setOpen] = useState(false), [picks, setPicks] = useState<AgentModel[]>(["claude-opus-5-5", "gpt-6.3-astra"]), [rounds, setRounds] = useState(2);
+  const [open, setOpen] = useState(false), [picks, setPicks] = useState<AgentModel[]>(["claude-opus-5-6", "gpt-6.3-astra"]), [rounds, setRounds] = useState(2);
   const [progress, setProgress] = useState<Progress>({ seats: [] }), [busy, setBusy] = useState(false), [stopping, setStopping] = useState(false), [stopError, setStopError] = useState(false), current = useRef<Run | null>(null);
   useEffect(() => () => { current.current?.controller.abort(); current.current = null; }, [canvasId]);
   const stop = useCallback(() => {

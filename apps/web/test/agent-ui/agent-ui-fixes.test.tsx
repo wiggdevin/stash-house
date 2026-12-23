@@ -87,7 +87,7 @@ describe("1. Shared Autonomy toggle on Library & Canvas docks", () => {
       "GET /api/agent/models": () => json({ models: [] }),
       "POST /api/agent/chat": () =>
         ndjson(
-          `${JSON.stringify({ type: "start", conversationId: CONV_ID, runId: "r1", model: "claude-opus-5-5" })}\n` +
+          `${JSON.stringify({ type: "start", conversationId: CONV_ID, runId: "r1", model: "claude-opus-5-6" })}\n` +
             `${JSON.stringify({ type: "done", conversationId: CONV_ID, answer: "ok" })}\n`,
         ),
     });
@@ -160,7 +160,7 @@ describe("2. Auto-refresh on workspace mutations & keeping GlobalAgentDock mount
       "POST /api/agent/chat": () =>
         ndjson(
           [
-            { type: "start", conversationId: CONV_ID, runId: "r1", model: "claude-opus-5-5" },
+            { type: "start", conversationId: CONV_ID, runId: "r1", model: "claude-opus-5-6" },
             { type: "tool_result", callId: "c1", name: "list_boards", ok: true, summary: "3 boards", error: null },
             { type: "tool_result", callId: "c2", name: "list_components", ok: true, summary: "2 components", error: null },
             { type: "tool_result", callId: "c3", name: "create_board", ok: true, summary: "created board", error: null },
@@ -235,7 +235,7 @@ describe("2. Auto-refresh on workspace mutations & keeping GlobalAgentDock mount
     // Start an in-flight library agent run
     const chatDone = sendChat({ type: "library" }, "Open canvas main", { surface: "library", selectedNodeIds: [], itemIds: [] });
     await act(async () => {
-      stream.push(JSON.stringify({ type: "start", conversationId: CONV_ID, runId: "r_nav", model: "claude-opus-5-5" }));
+      stream.push(JSON.stringify({ type: "start", conversationId: CONV_ID, runId: "r_nav", model: "claude-opus-5-6" }));
     });
 
     // Navigate to a canvas route mid-stream — GlobalAgentDock MUST remain mounted while busy
@@ -521,7 +521,7 @@ describe("4. client-bridge-ui post-navigation revision & non-canvas fallback", (
     };
     window.addEventListener("stash:workspace-mutated", onMarker);
     const sent = sendChat({ type: "library" }, "Run early commands", { surface: "library", selectedNodeIds: [], itemIds: [] });
-    stream.push(JSON.stringify({ type: "start", conversationId: CONV_ID, runId: "r_early", model: "claude-opus-5-5" }));
+    stream.push(JSON.stringify({ type: "start", conversationId: CONV_ID, runId: "r_early", model: "claude-opus-5-6" }));
     for (const c of commands) stream.push(JSON.stringify(c));
     // A later event with a visible side effect: once it has fired, every command before it has been received.
     stream.push(JSON.stringify({ type: "tool_result", callId: "call_marker", name: "create_board", ok: true, summary: "Created", error: null }));
