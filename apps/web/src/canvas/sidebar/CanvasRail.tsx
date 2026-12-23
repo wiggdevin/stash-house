@@ -5,7 +5,7 @@ import { useCallback, useId, type MouseEvent, type ReactNode } from "react";
 import { matchingPage } from "@/lib/auth/route-policy";
 import Link from "@/lib/auth/scoped-link";
 import { cn } from "@/lib/cn";
-import { Button, control, IconButton, Tooltip } from "@/ui";
+import { Button, control, HintSide, IconButton, Tooltip } from "@/ui";
 import type { ActionButtonProps } from "@/ui/Button";
 import { FLOAT, INNER_FOCUS } from "../chrome";
 import { resolveChromeIcon } from "../chrome-config";
@@ -89,7 +89,11 @@ export function CanvasRail({ model, narrow, bottom, horizontal, collapsed, colum
         {full ? canvases : <Tooltip label="Canvases">{canvases}</Tooltip>}
         {!horizontal && <IconButton ref={collapsed ? model.toggleRef : undefined} data-testid="canvas-rail-toggle" label={collapsed ? "Expand toolbar" : "Collapse toolbar"} icon={collapsed ? ChevronRight : ChevronLeft} aria-expanded={!collapsed} aria-controls={collapsed ? undefined : toolbarId} onClick={onToggleRail} />}
       </div>
-      {!collapsed && <RailContents toolbarId={toolbarId} model={model} horizontal={horizontal} narrow={narrow} room={room} settings={settings}>{children}</RailContents>}
+      {!collapsed && (
+        <HintSide value={horizontal ? "top" : "right"}>
+          <RailContents toolbarId={toolbarId} model={model} horizontal={horizontal} narrow={narrow} room={room} settings={settings}>{children}</RailContents>
+        </HintSide>
+      )}
     </nav>
   );
 }
