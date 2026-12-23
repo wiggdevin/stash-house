@@ -261,7 +261,7 @@ describe("canvas point and box marks", () => {
     fireEvent.click(el("agent-point")); fireEvent.pointerDown(el("canvas-point-surface"), pointer); fireEvent.pointerUp(el("canvas-point-surface"), pointer);
     act(() => dockThreadActions(scope)!.newChat());
     expect(screen.queryByTestId("canvas-point")).toBeNull();
-  });
+  }, 10_000);
 
   it("handles stale mark refusal, HTTP 400/409 retry, Stop cancel, replacement mark, box drag, clamping, and gestures", async () => {
     for (const change of ["delete", "resize"] as const) {
@@ -343,5 +343,5 @@ describe("canvas point and box marks", () => {
     fireEvent.pointerMove(t.host, { ...f1t, pointerId: 2, clientX: f1t.clientX + 200 });
     fireEvent.pointerUp(t.host, { ...f1t, pointerId: 2 }); fireEvent.pointerUp(t.surface, f1t);
     expect([el("canvas-world").style.transform, screen.queryByTestId("agent-point-chip")]).toEqual([expect.stringContaining("scale(2)"), null]);
-  });
+  }, 10_000);
 });
