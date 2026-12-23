@@ -21,7 +21,12 @@ export interface DriverInput {
   model: AgentModel | "grok-4.7"; resume: string | null; system: string; prompt: string; mcp: McpLaunch;
   workRoot: string; conversationId: string; allowed: ReadonlySet<AgentToolName>; own: Set<ChildProcess>; stopped(): boolean;
 }
-export interface Driver { label: string; corrective?: string; prepare(input: DriverInput): Promise<DriverRun>; }
+export interface Driver {
+  label: string; corrective?: string;
+  /** What to tell the user when the CLI ended before it started, from the end of its stderr; null when the cause is not known. */
+  startProblem?(stderr: string): string | null;
+  prepare(input: DriverInput): Promise<DriverRun>;
+}
 
 export const SESSION_RE = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 export const str = (v: unknown) => (typeof v === "string" ? v : "");
