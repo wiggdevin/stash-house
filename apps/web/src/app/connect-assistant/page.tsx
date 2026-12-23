@@ -1,7 +1,9 @@
 import { resolve } from "node:path";
+import { ArrowLeft } from "lucide-react";
 import { notFound } from "next/navigation";
 import { readAuthConfig } from "@/lib/auth/config";
 import Link from "@/lib/auth/scoped-link";
+import { control } from "@/ui";
 import { Activity } from "./Activity";
 import { ConnectAssistant } from "./ConnectAssistant";
 
@@ -19,14 +21,12 @@ export default async function ConnectAssistantPage({ searchParams }: { searchPar
   if (!/^[1-9][0-9]{0,4}$/.test(port) || Number(port) > 65535) throw new Error("Invalid web port");
   return (
     <main className="agent-connections mx-auto max-w-3xl px-5 py-4 sm:py-10 text-white">
-      <Link href="/" className="text-sm text-muted-foreground hover:text-white">
-        ← Back to Stash House
-      </Link>
-      <h1 className="mt-3 sm:mt-6 text-3xl font-semibold">Connect an assistant</h1>
-      <p className="mt-2 text-sm text-muted-foreground">
-        Assistants can search your library, read items and list boards. Seeing small image previews, creating boards
-        and saving images are separate permissions you choose when you approve. Assistants never get your original media
-        files or the canvas, and never delete items or boards they did not create.
+      <Link href="/" className={`${control("quiet", "sm")} connect-link -ml-3`}><ArrowLeft aria-hidden className="size-4" />Back to Stash House</Link>
+      <h1 className="mt-block text-base font-medium">Connect an assistant</h1>
+      <p className="mt-1 text-sm text-muted-foreground">
+        Assistants can search your library, read items and list boards. Seeing small image previews, creating boards and
+        saving images each need your permission when you approve. They never get your original media files or the canvas,
+        and never delete items or boards they did not create.
       </p>
       <ConnectAssistant pair={pair} bin={bin} stable={stable} port={port} savesEnabled={process.env.STASH_ASSISTANT_SAVE_URL === "1"} />
       <Activity />

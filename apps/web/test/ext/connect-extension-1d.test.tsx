@@ -1,4 +1,4 @@
-/** WARN 17 (design/1d): two paired browsers with the same name can be told apart; buttons match the app's pill radius. */
+/** WARN 17 (design/1d): two paired browsers with the same name can be told apart; rows and buttons use the shared radii. */
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { ConnectExtension } from "@/app/connect-extension/ConnectExtension";
@@ -19,7 +19,7 @@ it("each paired browser shows when it was paired, and Revoke names it by that ti
   expect(lines[0]).not.toBe(lines[1]);
   const revokes = screen.getAllByRole("button", { name: /^Revoke Stash House Saver, paired / });
   expect(new Set(revokes.map((b) => b.getAttribute("aria-label"))).size).toBe(2);
-  for (const r of rows) expect(r.className).toContain("rounded-xl");
-  for (const b of revokes) expect(b.className).toContain("rounded-full");
+  for (const r of rows) expect(r.className).toContain("rounded-row");
+  for (const b of revokes) expect(b.className).toContain("ui-control");
   expect(lines.join(" ")).not.toMatch(/cr_a|cr_b/);
 });

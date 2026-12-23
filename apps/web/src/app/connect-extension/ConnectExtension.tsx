@@ -1,10 +1,11 @@
 "use client";
 import { appPath } from "@stash/schema";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Button, SectionHeader, Surface } from "@/ui";
 
 type Pending = { pairId: string; userCode: string; clientName: string; browser: string; expiresAt: string };
 type Token = { id: string; name: string; browser: string | null; createdAt: string; lastUsedAt: string | null; expiresAt: string; revokedAt: string | null };
-const SCOPES = "See your boards, make boards, save items, list its own saves";
+const SCOPES = "see your boards, make boards, save items and list its own saves";
 
 async function post(path: string, body: unknown): Promise<void> {
   const res = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), cache: "no-store" });
@@ -52,42 +53,40 @@ export function ConnectExtension() {
       void load();
     }
   }
-  const button = "rounded-full bg-white px-4 py-2 text-sm font-medium text-black disabled:opacity-50";
-  const quiet = "rounded-full border border-border px-4 py-2 text-sm disabled:opacity-50";
   return (
     <div className="mt-8 space-y-8">
       <section className="space-y-3" aria-labelledby="pending-h">
-        <h2 id="pending-h" className="font-semibold">Waiting for approval</h2>
+        <SectionHeader><span id="pending-h">Waiting for approval</span></SectionHeader>
         {pending.length === 0 && <p className="text-sm text-muted-foreground">No requests. Click Pair in the Saver panel to start one.</p>}
         {pending.map((p) => (
-          <div key={p.pairId} className="space-y-3 rounded-xl border border-border p-5" data-testid="pair-request">
-            <p className="text-xs text-muted-foreground">Check that the Saver panel shows the same code.</p>
-            <p className="font-mono text-3xl tracking-widest" data-testid="user-code">{p.userCode}</p>
-            <p className="text-sm">
+          <Surface key={p.pairId} variant="raised" className="space-y-3" data-testid="pair-request">
+            <p className="text-sm font-medium [overflow-wrap:anywhere]">
               {p.clientName} · {p.browser}
             </p>
-            <p className="text-xs text-muted-foreground">It will be able to: {SCOPES}. Nothing else.</p>
+            <p className="font-mono text-3xl tracking-widest" data-testid="user-code">{p.userCode}</p>
+            <p className="text-sm text-muted-foreground">Check that the Saver panel shows the same code.</p>
+            <p className="text-sm text-muted-foreground">It can {SCOPES}. Nothing else.</p>
             <div className="flex gap-2">
-              <button className={button} disabled={busy} onClick={() => void act(appPath("/api/ext/pair/decide"), { pairId: p.pairId, approve: true })}>
+              <Button disabled={busy} onClick={() => void act(appPath("/api/ext/pair/decide"), { pairId: p.pairId, approve: true })}>
                 Approve
-              </button>
-              <button className={quiet} disabled={busy} onClick={() => void act(appPath("/api/ext/pair/decide"), { pairId: p.pairId, approve: false })}>
+              </Button>
+              <Button variant="quiet" disabled={busy} onClick={() => void act(appPath("/api/ext/pair/decide"), { pairId: p.pairId, approve: false })}>
                 Deny
-              </button>
+              </Button>
             </div>
-          </div>
+          </Surface>
         ))}
       </section>
       {(error || unavailable) && (
-        <p role="alert" className="text-sm text-red-400">
+        <p role="alert" className="text-sm text-destructive">
           {error || "Extension connections are not available."}
         </p>
       )}
       <section className="space-y-3" aria-labelledby="tokens-h">
-        <h2 id="tokens-h" className="font-semibold">Paired browsers</h2>
+        <SectionHeader><span id="tokens-h">Paired browsers</span></SectionHeader>
         {tokens.length === 0 && <p className="text-sm text-muted-foreground">None yet.</p>}
         {tokens.map((t) => (
-          <div key={t.id} data-testid="paired-browser" className="flex items-center gap-3 rounded-xl border border-border p-3">
+          <div key={t.id} data-testid="paired-browser" className="flex items-center gap-stack rounded-row bg-surface px-4 py-3">
             <div className="min-w-0 flex-1">
               <p className="truncate text-sm font-medium">
                 {t.name} {t.browser ? `· ${t.browser}` : ""}
@@ -99,9 +98,9 @@ export function ConnectExtension() {
               </p>
             </div>
             {!t.revokedAt && (
-              <button className={quiet} disabled={busy} aria-label={`Revoke ${t.name}, paired ${when(t.createdAt)}`} onClick={() => void act(appPath(`/api/ext/tokens/${encodeURIComponent(t.id)}/revoke`), {})}>
+              <Button variant="quiet" disabled={busy} aria-label={`Revoke ${t.name}, paired ${when(t.createdAt)}`} onClick={() => void act(appPath(`/api/ext/tokens/${encodeURIComponent(t.id)}/revoke`), {})}>
                 Revoke
-              </button>
+              </Button>
             )}
           </div>
         ))}
