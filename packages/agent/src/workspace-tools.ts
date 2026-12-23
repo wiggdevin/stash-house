@@ -1139,7 +1139,8 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
   },
 
   async collect_inspiration(ctx, input) {
-    const c = (await (await apiFetch(ctx, "/inspiration", post({ brief: input.brief }))).json()) as { id: string; brief: string; sources: unknown[]; results: { index: number; source: string; title: string; pageUrl: string }[] };
+    const c = await call<{ id: string; brief: string; sources: unknown[]; results: { index: number; source: string; title: string; pageUrl: string }[] } | null>(ctx, "/inspiration", post({ brief: input.brief }));
+    if (typeof c?.id !== "string" || !Array.isArray(c.results)) throw new ToolError("the collection came back in an unexpected form; open the Inspiration page to see whether it was made");
     return untrusted({
       id: c.id, brief: c.brief, href: `/inspiration/${c.id}`, count: c.results.length, sources: c.sources,
       results: c.results.slice(0, 40).map(({ index, source, title, pageUrl }) => ({ index, source, title, pageUrl })),

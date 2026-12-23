@@ -640,6 +640,19 @@ describe("All 42 Workspace Agent Tools", () => {
     expect(calls.some((c) => c.method === "PUT" && c.body.scope === "canvas:c_fresh")).toBe(true);
   });
 
+  it("collect_inspiration returns the collection, and a refusal or an odd answer is an error, not a result", async () => {
+    let answer: [number, unknown] = [201, { id: "ic_0123456789abcdef", brief: "wine", sources: [], results: [{ index: 0, source: "Httpster", title: "Vine", pageUrl: "https://httpster.net/website/vine/", imageUrl: "https://httpster.net/a.webp" }] }];
+    const { ctx, calls } = makeTestCtx({ routes: { "POST /inspiration": () => answer as never } });
+    expect(parseUntrusted(await H.collect_inspiration(ctx, { brief: "wine" }))).toMatchObject({ href: "/inspiration/ic_0123456789abcdef", count: 1, results: [{ index: 0, title: "Vine" }] });
+    expect(calls[0]!.body).toEqual({ brief: "wine" });
+    answer = [502, { error: "No gallery could be read: Httpster (refused)" }];
+    await expect(H.collect_inspiration(ctx, { brief: "wine" })).rejects.toThrow("No gallery could be read: Httpster (refused)");
+    for (const odd of [null, {}, { id: "ic_0123456789abcdef" }]) {
+      answer = [201, odd];
+      await expect(H.collect_inspiration(ctx, { brief: "wine" })).rejects.toThrow(/unexpected form/);
+    }
+  });
+
   it("research_web supports url-only inspection without query", async () => {
     const { ctx, calls } = makeTestCtx({
       routes: {
