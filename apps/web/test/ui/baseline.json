@@ -160,56 +160,13 @@
     "radius": 4,
     "button": 2
   },
-  "kinds/brand-guideline/index.tsx": {
-    "radius": 2
-  },
   "kinds/design-kit/index.tsx": {
-    "text": 9,
-    "radius": 6,
-    "color": 12
-  },
-  "kinds/editing-tactic/index.tsx": {
-    "radius": 2
-  },
-  "kinds/font-family/index.tsx": {
-    "radius": 1,
-    "button": 2,
+    "color": 10,
+    "radius": 3,
     "text": 1
   },
-  "kinds/image/index.tsx": {
-    "button": 1,
-    "radius": 1
-  },
-  "kinds/link/index.tsx": {
-    "radius": 2
-  },
-  "kinds/prompt/index.tsx": {
-    "radius": 2
-  },
-  "kinds/recipe/index.tsx": {
-    "button": 2
-  },
-  "kinds/shared/assets.tsx": {
-    "button": 2,
-    "radius": 1,
-    "text": 1,
-    "title": 1
-  },
-  "kinds/shared/player.tsx": {
-    "radius": 2,
-    "button": 5
-  },
-  "kinds/shared/ui.tsx": {
-    "radius": 5,
-    "text": 3,
-    "button": 6
-  },
-  "kinds/shared/video-sheet.tsx": {
-    "button": 1,
-    "radius": 1
-  },
-  "kinds/site-template/index.tsx": {
-    "button": 2
+  "kinds/font-family/index.tsx": {
+    "text": 1
   },
   "lib/Markdown.tsx": {
     "radius": 1
