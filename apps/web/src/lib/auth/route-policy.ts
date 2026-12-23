@@ -25,6 +25,7 @@ export const routePolicies: Record<string, Partial<Record<string, RoutePolicy>>>
   }),
   ...uniform("fenced-4", {
     "/api/generate/[jobId]": "GET", "/api/generate/estimate": "POST", "/api/generate/options": "GET", "/api/generate": "POST",
+    "/api/restyle": "GET POST", "/api/restyle/[id]": "GET DELETE", "/api/restyle/[id]/start": "POST", "/api/restyle/[id]/retry": "POST",
   }),
   ...uniform("fenced-5", {
     ...prefix("/api/agent/connect", { "/companion": "POST", "/download": "GET", "/mcp": "POST GET DELETE", "": "GET POST" }),
