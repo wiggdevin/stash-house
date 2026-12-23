@@ -30,7 +30,7 @@ function showCanvas(id: string) {
 const settled = () => act(() => new Promise<void>((r) => setTimeout(r, 30)));
 
 /** A chat with the bridge mounted, whose agent has asked for a new chat and been told yes (or `ack`'s answer). */
-async function asked(scope: AgentScope, ack: () => Response = () => json({ acked: true }), viaDock = false) {
+async function asked(scope: AgentScope, ack: () => Response | Promise<Response> = () => json({ acked: true }), viaDock = false) {
   const stream = controlledBody();
   const f = mockFetch({
     "POST /api/agent/chat": () => ndjson(stream.body),
@@ -128,6 +128,110 @@ describe("chat:new", () => {
     const chat = await asked(LIBRARY, () => json({ acked: false }, 404));
     await chat.finish(done);
     expect(getSession(LIBRARY).conversationId).toBe(CONV);
+  });
+
+  describe("when the acknowledgement is answered late", () => {
+    const yes = () => json({ acked: true }), no = () => json({ acked: false }, 404);
+    /** A chat whose acknowledgement stays open until the test answers it. */
+    async function held(scope: AgentScope = LIBRARY, viaDock = false) {
+      let resolve!: (r: Response) => void, reject!: (e: Error) => void;
+      const response = new Promise<Response>((a, b) => { resolve = a; reject = b; });
+      const chat = await asked(scope, () => response, viaDock);
+      const answer = async (r: Response | Error) => { await act(async () => { if (r instanceof Error) reject(r); else resolve(r); }); await settled(); };
+      return { ...chat, answer };
+    }
+    const kept = () => { expect(getSession(LIBRARY)).toMatchObject({ busy: false, conversationId: CONV }); expect(getSession(LIBRARY).turns).toHaveLength(2); };
+    const fresh = () => { expect(getSession(LIBRARY)).toMatchObject({ busy: false, conversationId: null, turns: [], thread: "new" }); expect(getSession(LIBRARY).threads?.map((c) => c.id)).toEqual([CONV]); };
+
+    it.each([
+      ["accepted before the reply finishes", yes, "before", fresh],
+      ["accepted after the reply finishes", yes, "after", fresh],
+      ["refused before the reply finishes", no, "before", kept],
+      ["refused after the reply finishes", no, "after", kept],
+      ["lost before the reply finishes", () => new Error("network"), "before", kept],
+      ["lost after the reply finishes", () => new Error("network"), "after", kept],
+    ] as const)("%s", async (_name, response, when, check) => {
+      const chat = await held();
+      if (when === "before") {
+        await chat.answer(response());
+        expect(getSession(LIBRARY)).toMatchObject({ busy: true, conversationId: CONV });
+        await chat.finish(done);
+      } else {
+        await chat.finish(done);
+        kept(); // not on a guess
+        await chat.answer(response());
+      }
+      check();
+    });
+
+    it("never answered: the chat stays, and is free for the next message", async () => {
+      const chat = await held();
+      await chat.finish(done);
+      kept();
+      expect(getSession(LIBRARY).threads?.map((c) => c.id)).toEqual([CONV]);
+    });
+
+    it("accepted only past the command's deadline: the chat stays", async () => {
+      const chat = await held(), now = Date.now();
+      await chat.finish(done);
+      vi.spyOn(Date, "now").mockReturnValue(now + 60_000);
+      await chat.answer(yes());
+      kept();
+    });
+
+    it("accepted after the reply was stopped: the chat stays", async () => {
+      const chat = await held();
+      act(() => stopChat(LIBRARY));
+      await chat.finish(done);
+      await chat.answer(yes());
+      kept();
+    });
+
+    it("accepted after the user moved to another chat: that chat is left alone", async () => {
+      const chat = await held(), startFresh = vi.fn();
+      offs.push(registerDockThreadActions(LIBRARY, { open: vi.fn(), newChat: vi.fn(), startFresh, remove: vi.fn() }));
+      await chat.finish(done);
+      act(() => resetSession(LIBRARY));
+      await chat.answer(yes());
+      expect(startFresh).not.toHaveBeenCalled();
+    });
+
+    it("accepted after the stores were reset for another workspace: nothing starts there", async () => {
+      const chat = await held(), startFresh = vi.fn();
+      await chat.finish(done);
+      act(() => __resetAgentStores());
+      offs.push(registerDockThreadActions(LIBRARY, { open: vi.fn(), newChat: vi.fn(), startFresh, remove: vi.fn() }));
+      await chat.answer(yes());
+      expect(startFresh).not.toHaveBeenCalled();
+    });
+
+    it.each(["running", "finished"] as const)("accepted once a newer message is %s: neither it nor the chat is cut off", async (state) => {
+      const chat = await held();
+      await chat.finish(done);
+      const next = controlledBody();
+      vi.stubGlobal("fetch", vi.fn(async (url: string) => String(url).includes("/api/agent/chat") ? ndjson(next.body) : json({ conversations: [] })));
+      const sent = sendChat(LIBRARY, "one more thing", { surface: "library", selectedNodeIds: [], itemIds: [] });
+      await act(async () => next.push(JSON.stringify({ type: "start", conversationId: CONV, runId: "r_2", model: "claude-opus-5-6" })));
+      const end = async () => { await act(async () => { next.push(JSON.stringify(done)); next.close(); await sent; }); await settled(); };
+      if (state === "finished") await end();
+      await chat.answer(yes());
+      expect(getSession(LIBRARY)).toMatchObject({ busy: state === "running", conversationId: CONV });
+      expect(getSession(LIBRARY).turns).toHaveLength(4);
+      if (state === "running") await end();
+      expect(getSession(LIBRARY).turns).toHaveLength(4);
+      expect(JSON.stringify(getSession(LIBRARY).turns.at(-1))).not.toContain("stopped");
+    });
+
+    it("in the real dock, accepted after the reply finishes: an unsent draft is kept", async () => {
+      showCanvas("c1");
+      const chat = await held(CANVAS, true);
+      await chat.finish(text("Starting a new chat."), done);
+      fireEvent.change(screen.getByTestId("agent-composer"), { target: { value: "next idea" } });
+      expect(getSession(CANVAS).conversationId).toBe(CONV);
+      await chat.answer(yes());
+      expect(getSession(CANVAS)).toMatchObject({ busy: false, conversationId: null, turns: [] });
+      expect((screen.getByTestId("agent-composer") as HTMLTextAreaElement).value).toBe("next idea");
+    });
   });
 
   it("uses the open dock's quiet start, so nothing opens and no focus moves", async () => {

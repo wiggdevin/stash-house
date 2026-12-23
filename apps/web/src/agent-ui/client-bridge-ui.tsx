@@ -3148,12 +3148,11 @@ export async function executeClientCommand(
           return finish(failure("unavailable", "Window is not available."));
         }
         if (isNewChatCommand(command)) {
-          const requests = meta.newChatRequests;
-          if (!requests) return finish(failure("unavailable", "Only a chat in this tab can start a new chat."));
-          // Asked for before the answer goes out, since the run may end while it does; taken back if it does not arrive.
-          requests.add(commandId);
+          const confirmed = meta.newChatConfirmed;
+          if (!confirmed) return finish(failure("unavailable", "Only a chat in this tab can start a new chat."));
           const outcome = await finish(succeed(commandId, { actionId: NEW_CHAT_ACTION, starts: "when this reply has finished", oldChat: "kept in Chat history" }, { kind: "no_push" }));
-          if (!outcome.ok || outcome.delivery !== "delivered") requests.delete(commandId);
+          // Only on the server's yes, in time: a refused, lost or late answer leaves the chat as it is.
+          if (outcome.ok && outcome.delivery === "delivered" && !pastDeadline(meta.expiresAt)) confirmed();
           return outcome;
         }
         // A handler never gets longer than the command's deadline leaves.

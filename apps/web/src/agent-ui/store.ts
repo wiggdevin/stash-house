@@ -74,10 +74,11 @@ export interface ClientCommandMeta {
    */
   readonly signal?: AbortSignal;
   /**
-   * The ids of the commands that asked for a new chat (NEW_CHAT_ACTION). The run starts one when it has finished, if
-   * any id is left. Absent: this command came from no chat run that can do so.
+   * Called once the server has confirmed the acknowledgement of a command that asked for a new chat (NEW_CHAT_ACTION),
+   * and never on a guess: the run starts the new chat when it has finished and this has been called, in either order.
+   * Absent: this command came from no chat run that can do so.
    */
-  readonly newChatRequests?: Set<string>;
+  readonly newChatConfirmed?: () => void;
 }
 /** The activate_action id that starts a new chat once the reply that asked for it has finished. */
 export const NEW_CHAT_ACTION = "chat:new";
@@ -93,15 +94,15 @@ export type ClientCommandRefuser = (commandId: string, command: ClientCommand, r
  * `ended` aborts when the run is stopped (its controller's signal) or its stream ends, whichever comes first.
  * `offset` is the smallest (receipt - issuedAt) seen on it: transit and delay plus the difference between the clocks.
  */
-interface CommandStream { readonly base: string; readonly scope: AgentScope; readonly ended: AbortController; readonly newChatRequests?: Set<string>; offset: number | null }
+interface CommandStream { readonly base: string; readonly scope: AgentScope; readonly ended: AbortController; readonly newChatConfirmed?: () => void; offset: number | null }
 /** `refusal`: refused on receipt (the tab is keeping as many command ids as it can; see receiveClientCommand). */
 interface QueuedCommand { readonly commandId: string; readonly command: ClientCommand; readonly meta: ClientCommandMeta; readonly stream: CommandStream; readonly displaced?: boolean; readonly refusal?: ClientCommandRefusal }
-function commandStream(scope: AgentScope, signal: AbortSignal, newChatRequests?: Set<string>): CommandStream {
+function commandStream(scope: AgentScope, signal: AbortSignal, newChatConfirmed?: () => void): CommandStream {
   const ended = new AbortController();
   // A stop reaches the commands in the same call: abort listeners run synchronously.
   if (signal.aborted) ended.abort();
   else signal.addEventListener("abort", () => ended.abort(), { once: true });
-  return { base: appPath("/"), scope, ended, newChatRequests, offset: null };
+  return { base: appPath("/"), scope, ended, newChatConfirmed, offset: null };
 }
 const endCommandStream = (stream: CommandStream) => stream.ended.abort();
 
@@ -169,7 +170,7 @@ function commandMeta(e: Extract<ChatEvent, { type: "client_command" }>, stream: 
     workspaceId: e.origin ? e.origin.workspaceId : workspaceOfBase(stream.base),
     canvasId: e.origin ? e.origin.canvasId : stream.scope.type === "canvas" ? stream.scope.canvasId : null,
     signal: stream.ended.signal,
-    newChatRequests: stream.newChatRequests,
+    newChatConfirmed: stream.newChatConfirmed,
   };
 }
 
@@ -548,9 +549,9 @@ export const sendChat = (scope: AgentScope, message: string, context: AgentConte
   startChat(scope, message, context)?.then((r) => r.end) ?? Promise.resolve("refused");
 
 async function runChat(scope: AgentScope, req: ChatRequest, stale: boolean, was: ThreadState, userTurn: UserTurn, reply: AssistantTurn, ctl: AbortController, point?: SendTarget["point"]): Promise<SendResult> {
-  const key = scopeKey(scope), storageKey = THREAD_KEY(scope), runEpoch = epoch, mine = () => controllers.get(key) === ctl, newChatRequests = new Set<string>(), commands = commandStream(scope, ctl.signal, newChatRequests);
+  const key = scopeKey(scope), storageKey = THREAD_KEY(scope), runEpoch = epoch, mine = () => controllers.get(key) === ctl, commands = commandStream(scope, ctl.signal, () => { confirmed = true; onConfirmed?.(); });
   const result = (end: SendResult["end"]): SendResult => ({ end, withdraw: () => update(scope, (x) => ({ ...x, turns: x.turns.filter((t) => t.id !== userTurn.id && t.id !== reply.id), unsent: x.unsent.filter((t) => t.user.id !== userTurn.id) })) });
-  let thread = req.conversationId ?? null, accepted = false, failed = false, completed = false;
+  let thread = req.conversationId ?? null, accepted = false, failed = false, completed = false, confirmed = false, onConfirmed: (() => void) | null = null;
   const acceptThread = (id: string) => {
     if (accepted || !mine() || (thread && thread !== id)) return;
     accepted = true; point?.accepted(); if (!thread) lsSet(storageKey, id);
@@ -609,10 +610,19 @@ async function runChat(scope: AgentScope, req: ChatRequest, stale: boolean, was:
   } finally {
     endCommandStream(commands);
     if (mine()) { controllers.delete(key); update(scope, (x) => ({ ...x, busy: false })); }
-    // Before the reads below: starting a new chat drops a list read that is under way, and the old chat needs no references.
-    if (newChatRequests.size && completed && !failed && runEpoch === epoch && getSession(scope).conversationId === thread) {
+    // The new chat the agent asked for. Checked again when it starts, since the confirmation may come after the run: the
+    // same chat, with this reply still its last, and nothing the user has begun since.
+    const startNewChat = () => {
+      const s = getSession(scope);
+      if (runEpoch !== epoch || ctl.signal.aborted || controllers.has(key) || s.busy || pendingOp(s) || s.conversationId !== thread || s.turns.at(-1)?.id !== reply.id) return false;
       const dock = dockThreadActions(scope);
       if (dock) dock.startFresh(); else resetSession(scope);
+      return true;
+    };
+    if (completed && !failed) {
+      // Before the reads below: starting a new chat drops a list read that is under way, and the old chat needs no references.
+      if (confirmed) startNewChat();
+      else onConfirmed = () => { onConfirmed = null; if (startNewChat()) void refreshThreads(scope); };
     }
     if (accepted && thread && runEpoch === epoch) void refreshReferences(scope, thread);
     if ((thread || ctl.signal.aborted) && runEpoch === epoch) void refreshThreads(scope);
