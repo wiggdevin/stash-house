@@ -51,7 +51,7 @@ async function setup(options: { unavailable?: string; reply?: (body: ReadableStr
 
 it("bounds seats/rounds, shares draft, shows seat logos, blocks duplicates/unavailable defaults, and counts brief code points", async () => {
   const { http } = await setup();
-  expect(seats().map((s) => s.value)).toEqual(["claude-opus-5-5", "gpt-6.3-astra"]);
+  expect(seats().map((s) => s.value)).toEqual(["claude-opus-5-6", "gpt-6.3-astra"]);
   expect(seats().map((s) => s.parentElement!.querySelector(":scope > img")?.getAttribute("src"))).toEqual(["/brand/models/anthropic-claude.svg", "/brand/models/openai.svg"]);
   expect(seats().every((s) => s.parentElement!.querySelector(":scope > img")?.getAttribute("alt") === "")).toBe(true);
   const rounds = within(screen.getByRole("radiogroup", { name: "Rounds" }));
@@ -60,9 +60,9 @@ it("bounds seats/rounds, shares draft, shows seat logos, blocks duplicates/unava
   expect(rounds.getByRole("radio", { checked: true })).toHaveProperty("value", "3");
   expect(Array.from(seats()[0]!.options).find((o) => o.text.includes("unavailable"))?.disabled).toBe(true);
   for (let i = 2; i < LOOP_SEATS_MAX; i++) click("Add seat");
-  expect([seats().length, screen.queryByText("Add seat"), seats()[2]!.value, document.activeElement]).toEqual([LOOP_SEATS_MAX, null, "claude-sonnet-5-5", seats()[2]]);
+  expect([seats().length, screen.queryByText("Add seat"), seats()[2]!.value, document.activeElement]).toEqual([LOOP_SEATS_MAX, null, "claude-sonnet-5-6", seats()[2]]);
   click("Remove seat 2");
-  expect([document.activeElement, seats().map((s) => s.value)]).toEqual([button("Add seat"), ["claude-opus-5-5", "claude-sonnet-5-5"]]);
+  expect([document.activeElement, seats().map((s) => s.value)]).toEqual([button("Add seat"), ["claude-opus-5-6", "claude-sonnet-5-6"]]);
 
   // Duplicate model blocked even on synthetic change
   const [first, second] = seats();
@@ -81,7 +81,7 @@ it("bounds seats/rounds, shares draft, shows seat logos, blocks duplicates/unava
   // Unavailable default requires replacement; rounds=1 sent; synchronous double submit sends once
   const s2 = await setup({ unavailable: "astra" });
   expect([seats()[1]!.value, (button("Run") as HTMLButtonElement).disabled]).toEqual(["", true]);
-  fireEvent.change(seats()[1]!, { target: { value: "claude-sonnet-5-5" } });
+  fireEvent.change(seats()[1]!, { target: { value: "claude-sonnet-5-6" } });
   fireEvent.click(within(screen.getByTestId("agent-loop-rounds")).getByRole("radio", { name: "1" }));
   const form = screen.getByTestId("agent-form");
   act(() => { form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
@@ -108,9 +108,9 @@ it("bounds seats/rounds, shares draft, shows seat logos, blocks duplicates/unava
 
 it("streams tools, keeps sites across rounds, jumps to results/notes, handles removed site, and ignores image request during loop", async () => {
   const { run, push, http, focusNodes, stream, site, notes, doc } = await setup({ selectedImage: true });
-  fireEvent.change(seats()[1]!, { target: { value: "claude-sonnet-5-5" } });
+  fireEvent.change(seats()[1]!, { target: { value: "claude-sonnet-5-6" } });
   run();
-  expect(http.find("POST", path)[0]?.body).toEqual({ canvasId: "main", brief: "Build a gallery", rounds: 2, seats: [{ model: "claude-opus-5-5" }, { model: "claude-sonnet-5-5" }] });
+  expect(http.find("POST", path)[0]?.body).toEqual({ canvasId: "main", brief: "Build a gallery", rounds: 2, seats: [{ model: "claude-opus-5-6" }, { model: "claude-sonnet-5-6" }] });
   push({ type: "tool_call", round: 1, seat: 1, name: "build_site" });
   push({ type: "tool_result", round: 1, seat: 2, name: "read_site", summary: "Read three pages" });
   expect((await screen.findByText("Round 1 · Build site")).parentElement?.textContent).toContain("Opus");

@@ -27,7 +27,7 @@ const RUNNER = fileURLToPath(new URL("./fake-attach/run.mjs", import.meta.url)),
 mkdirSync(bins, { recursive: true }); chmodSync(RUNNER, 0o755);
 const bin = (name: string) => { const p = join(bins, `${name}.mjs`); if (!existsSync(p)) symlinkSync(RUNNER, p); return p; };
 const LIB = { type: "library" } as const, CTX = { surface: "library", selectedNodeIds: [], itemIds: [] } as const;
-const MODELS = { claude: "claude-opus-5-5", codex: "gpt-6.3-astra", agy: "gemini-4-neon-high" } as const;
+const MODELS = { claude: "claude-opus-5-6", codex: "gpt-6.3-astra", agy: "gemini-4-neon-high" } as const;
 type Cli = keyof typeof MODELS;
 const CLIS: Cli[] = process.platform === "darwin" ? ["claude", "codex", "agy"] : ["claude", "codex"];
 

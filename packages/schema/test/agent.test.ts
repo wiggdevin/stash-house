@@ -24,7 +24,7 @@ describe("chat request, models and scope", () => {
     for (const patch of [{ message: "  " }, { message: "x".repeat(AGENT_MESSAGE_MAX + 1) }, { scope: { type: "canvas", canvasId: "../x" } }, { apiKey: "x" }, { conversationId: "c_nothex" }])
       bad(ChatRequestSchema, { ...base, ...patch });
     bad(AgentContextSchema, { ...ctx, shell: "ls" });
-    expect([agentModelFor(undefined), agentModelFor("light")]).toEqual(["claude-opus-5-5", "claude-sonnet-5-5"]);
+    expect([agentModelFor(undefined), agentModelFor("light")]).toEqual(["claude-opus-5-6", "claude-sonnet-5-6"]);
     expect(scopeKey({ type: "canvas", canvasId: "main" })).toBe("canvas:main");
     expect([parseScopeKey("canvas:main"), parseScopeKey("library"), parseScopeKey("canvas:a/b")]).toEqual([
       { type: "canvas", canvasId: "main" }, { type: "library" }, null,
@@ -40,14 +40,14 @@ describe("chat request, models and scope", () => {
 
   it("checks model registry, legacy choices, models response and Sol->Astra read compat", () => {
     expect(AGENT_MODEL_REGISTRY.map((m) => [m.id, m.provider, m.runner])).toEqual([
-      ["claude-opus-5-5", "claude", "claude-cli"], ["claude-sonnet-5-5", "claude", "claude-cli"],
+      ["claude-opus-5-6", "claude", "claude-cli"], ["claude-sonnet-5-6", "claude", "claude-cli"],
       ["gpt-6.3-astra", "gpt", "codex-cli"], ["gemini-4-neon-high", "gemini", "agy-cli"],
     ]);
-    expect(AGENT_DEFAULT_MODEL).toBe("claude-opus-5-5");
+    expect(AGENT_DEFAULT_MODEL).toBe("claude-opus-5-6");
     expect(agentModelFor(ChatRequestSchema.parse({ ...libReq, model: "gpt-6.3-astra" }).model)).toBe("gpt-6.3-astra");
-    expect(agentModelFor(ChatRequestSchema.parse({ ...libReq, model: "light" }).model)).toBe("claude-sonnet-5-5");
-    expect(agentModelFor(ChatRequestSchema.parse(libReq).model)).toBe("claude-opus-5-5");
-    for (const model of ["grok-5", "deepseek-flash", "gpt-6-terra", "", "gpt-6.2-sol"]) bad(ChatRequestSchema, { ...libReq, model });
+    expect(agentModelFor(ChatRequestSchema.parse({ ...libReq, model: "light" }).model)).toBe("claude-sonnet-5-6");
+    expect(agentModelFor(ChatRequestSchema.parse(libReq).model)).toBe("claude-opus-5-6");
+    for (const model of ["grok-5", "deepseek-flash", "gpt-6-terra", "", "gpt-6.2-sol", "claude-opus-5-5", "claude-sonnet-5-5"]) bad(ChatRequestSchema, { ...libReq, model });
     expect(AgentModelsResponseSchema.parse({
       models: [{ id: "gpt-6.3-astra", label: "GPT-6.3 Astra", provider: "gpt", runner: "codex-cli", vision: true, default: false, available: false, reason: "Codex is not signed in" }],
     }).models[0]!.available).toBe(false);
@@ -58,6 +58,8 @@ describe("chat request, models and scope", () => {
     const restored = ConversationResponseSchema.parse({ conversation: { id, scope: "library", title: "Test", createdAt: "now", updatedAt: "now" }, messages: [row] });
     expect(restored.messages[0]?.events).toEqual([{ ...ev, model: "gpt-6.3-astra" }]);
     expect(readStoredEvents(row.events)).toEqual(restored.messages[0]?.events);
+    for (const [was, now] of [["claude-opus-5-5", "claude-opus-5-6"], ["claude-sonnet-5-5", "claude-sonnet-5-6"]])
+      expect(readStoredEvents([{ ...ev, model: was, provider: "claude" }])).toEqual([{ ...ev, model: now, provider: "claude" }]);
   });
 
   it("checks context boardId, picks and visible band bounds", () => {
@@ -106,7 +108,7 @@ describe("tools, events, stored events and frame scope", () => {
 
   it("parses chat events, result cards and inspiration start events", () => {
     for (const e of [
-      { type: "start", conversationId: "c_1", runId: "r1", model: "claude-opus-5-5" },
+      { type: "start", conversationId: "c_1", runId: "r1", model: "claude-opus-5-6" },
       { type: "tools", tools: ["mcp__stash__get_item"] }, { type: "text_delta", text: "Hel" }, { type: "text", text: "Hello" },
       { type: "tool_call", callId: "t1", name: "place_item", input: { itemId: "a" } },
       { type: "tool_result", callId: "t1", name: "place_item", ok: true, summary: "placed 1 node", error: null },
@@ -165,12 +167,13 @@ describe("tools, events, stored events and frame scope", () => {
       const parsed = ChatMessageSchema.parse(m);
       expect(readStoredEvents(parsed.events)).toEqual(parsed.events);
     }
-    for (const e of fixture.startEvents) expect(ChatEventSchema.parse(e)).toEqual(e);
+    // Those runs were on a model since retired; everything else about them reads back as written.
+    for (const e of fixture.startEvents) expect(ChatEventSchema.parse(e)).toEqual({ ...(e as object), model: "claude-opus-5-6" });
     expect((ChatMessageSchema.parse(fixture.messages[1]).events[0] as { inspiration?: unknown }).inspiration).toEqual({ source: "canvas", count: 35, total: 51 });
     const scope = { frames: [{ id: "f1", name: "Storyboard", makeType: "storyboard", layers: 3 }], frameCount: 1, via: "selected" as const, others: 2 };
     expect(AgentInspirationSchema.parse({ source: "selection", count: 1, total: 1, scope }).scope).toEqual(scope);
     expect(AgentInspirationSchema.parse({ source: "canvas", count: 3, total: 3 })).toEqual({ source: "canvas", count: 3, total: 3 });
-    ok(ChatEventSchema, { type: "start", conversationId: "c", runId: "r", model: "claude-opus-5-5", inspiration: { source: "selection", count: 1, total: 1, scope } });
+    ok(ChatEventSchema, { type: "start", conversationId: "c", runId: "r", model: "claude-opus-5-6", inspiration: { source: "selection", count: 1, total: 1, scope } });
     bad(AgentInspirationSchema, { source: "none", count: 0, total: 0, scope: { ...scope, frames: Array.from({ length: 9 }, (_, i) => ({ id: `f${i}`, name: "F", makeType: "board", layers: 0 })) } });
     bad(AgentInspirationSchema, { source: "none", count: 0, total: 0, scope: { ...scope, frames: [{ ...scope.frames[0], name: "x".repeat(201) }] } });
     const child = { frames: [{ id: "f1", name: "Ad", makeType: "ad", layers: 3 }], frameCount: 1, via: "child" as const, others: 1, inside: 1 };

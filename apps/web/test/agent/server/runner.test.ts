@@ -72,7 +72,7 @@ describe("chat runner", () => {
     for (const e of events) ChatEventSchema.parse(e);
     expect(events.map((e) => e.type)).toEqual(["start", "tools", "text_delta", "text_delta", "tool_call", "tool_result", "tool_call", "tool_result", "text", "done"]);
     const start = events[0] as Extract<ChatEvent, { type: "start" }>;
-    expect([res.headers.get("x-stash-conversation-id"), start.model]).toEqual([start.conversationId, "claude-sonnet-5-5"]);
+    expect([res.headers.get("x-stash-conversation-id"), start.model]).toEqual([start.conversationId, "claude-sonnet-5-6"]);
     expect(start.runId).toMatch(/^r_[0-9a-f]{32}$/);
     expect((events[1] as { tools: string[] }).tools.every((t) => t.startsWith("mcp__stash__"))).toBe(true);
     expect([events[4], events[5]]).toEqual([{ type: "tool_call", callId: "toolu_1", name: "search_library", input: { q: "red" } }, { type: "tool_result", callId: "toolu_1", name: "search_library", ok: true, summary: "2 of 2 items", error: null }]);
@@ -81,7 +81,7 @@ describe("chat runner", () => {
     expect(events.at(-1)).toEqual({ type: "done", conversationId: start.conversationId, answer: "Found two.", toolCalls: 2, toolErrors: 1, failedTools: ["get_item"] });
 
     const run = runs().at(-1)!, cfgAt = run.argv.indexOf("--mcp-config"), srv = JSON.parse(run.argv[cfgAt + 1]!).mcpServers.stash;
-    expect([...run.argv.slice(0, cfgAt + 1), "<json>", ...run.argv.slice(cfgAt + 2)]).toEqual(["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--restricted", "--tools", "", "--strict-mcp-config", "--mcp-config", "<json>", "--permission-mode", "dontAsk", "--allowedTools", run.argv[run.argv.indexOf("--allowedTools") + 1], "--append-system-prompt", run.argv[run.argv.indexOf("--append-system-prompt") + 1], "--model", "claude-sonnet-5-5"]);
+    expect([...run.argv.slice(0, cfgAt + 1), "<json>", ...run.argv.slice(cfgAt + 2)]).toEqual(["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--restricted", "--tools", "", "--strict-mcp-config", "--mcp-config", "<json>", "--permission-mode", "dontAsk", "--allowedTools", run.argv[run.argv.indexOf("--allowedTools") + 1], "--append-system-prompt", run.argv[run.argv.indexOf("--append-system-prompt") + 1], "--model", "claude-sonnet-5-6"]);
     const allowedArg = run.argv[run.argv.indexOf("--allowedTools") + 1]!.split(",");
     expect(allowedArg).toContain("mcp__stash__search_library");
     expect(allowedArg.every((t) => t.startsWith("mcp__stash__") && !t.endsWith("*"))).toBe(true);
@@ -99,7 +99,7 @@ describe("chat runner", () => {
     expect((await (await convs.GET(new Request(`${BASE}/api/agent/conversations?scope=library`))).json()).conversations.map((c: { id: string }) => c.id)).toContain(start.conversationId);
 
     await all(await send("ok", { conversationId: start.conversationId }));
-    expect(runs().at(-1)!.argv.slice(-4)).toEqual(["--model", "claude-opus-5-5", "--resume", "0b6f6f4e-2c1d-4c1a-9a51-6f1e2d3c4b5a"]);
+    expect(runs().at(-1)!.argv.slice(-4)).toEqual(["--model", "claude-opus-5-6", "--resume", "0b6f6f4e-2c1d-4c1a-9a51-6f1e2d3c4b5a"]);
     const ctx = { params: Promise.resolve({ id: start.conversationId }) };
     expect([(await conv.DELETE(new Request(`${BASE}/api/agent/conversations/${start.conversationId}?scope=library`, { method: "DELETE" }), ctx)).status, (await conv.GET(new Request(`${BASE}/api/agent/conversations/${start.conversationId}?scope=library`), ctx)).status]).toEqual([204, 404]);
 

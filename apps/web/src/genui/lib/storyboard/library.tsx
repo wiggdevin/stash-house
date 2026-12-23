@@ -1,5 +1,5 @@
 "use client";
-import { ScopedImg } from "@/lib/auth/scoped-tags";
+import { PreviewImg } from "@/lib/preview-img";
 import { createLibrary, defineComponent } from "@openuidev/react-lang";
 import { STORYBOARD_LIMITS } from "@stash/schema";
 import { AlertTriangle, Check, Copy, Crosshair, ImageOff, Loader2, Plus } from "lucide-react";
@@ -121,7 +121,7 @@ const ShotStillPicker = defineComponent({
               return (
                 <button key={key(c)} type="button" role="radio" aria-checked={on} data-testid="sbp-pick" data-item={c.itemId} title={c.why ?? c.title} aria-description={c.why ?? (now ? "Current still" : undefined)} disabled={!!c.why || now || host.busy} onClick={() => setChosen(key(c))} className="relative grid min-h-11 content-start gap-1 rounded-lg p-1 text-left focus-visible:ring-2 focus-visible:ring-white/40 focus-visible:outline-none disabled:cursor-not-allowed">
                   <span className={"relative block aspect-square overflow-hidden rounded-md bg-gray-950" + (c.why ? " opacity-40" : "")}>
-                    {c.thumb ? <ScopedImg src={c.thumb} alt="" draggable={false} className="size-full object-cover" /> : <ImageOff aria-hidden className="absolute inset-0 m-auto size-4 text-gray-500" />}
+                    {c.thumb ? <PreviewImg src={c.thumb} sizes="120px" fallbackWidth={320} alt="" draggable={false} className="size-full object-cover" /> : <ImageOff aria-hidden className="absolute inset-0 m-auto size-4 text-gray-500" />}
                   </span>
                   <span className="truncate text-[11px] leading-4 text-gray-300">{c.title || "Untitled"}</span>
                   {c.why ? <span data-testid="sbp-pick-why" className="line-clamp-2 text-[11px] leading-4 text-amber-200">{c.why}</span> : now ? <span data-testid="sbp-pick-current" className="flex items-center gap-1 text-[11px] leading-4 font-medium text-[#fdfdfd]"><Check aria-hidden className="size-3" /> Current still</span> : null}

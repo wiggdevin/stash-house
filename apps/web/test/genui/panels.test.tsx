@@ -183,7 +183,7 @@ describe("ItemGrid", () => {
     render(<QueryClientProvider client={new QueryClient()}><ResultCardActionsContext.Provider value={{ place, hover }}><ChatRenderer program={`root = ItemGrid(${JSON.stringify([img.id, other.id, "missing_1"])})`} live={false} /></ResultCardActionsContext.Provider></QueryClientProvider>);
     const cards = within(await screen.findByRole("grid", { name: "Items from the agent" })).getAllByTestId("agent-result-card");
     expect(cards.map((c) => c.dataset.itemId)).toEqual([img.id, other.id]);
-    expect(cards[0]!.querySelector("img")?.getAttribute("src")).toBe(mediaUrl(img.cover.media));
+    expect([cards[0]!.querySelector("img")?.getAttribute("src"), cards[0]!.querySelector("img")?.dataset.original]).toEqual([`${mediaUrl(img.cover.media)}?w=320`, mediaUrl(img.cover.media)]);
     fireEvent.pointerEnter(cards[0]!); expect(hover).toHaveBeenCalledWith(expect.objectContaining({ itemId: img.id }));
     fireEvent.click(within(cards[0]!).getByTestId("agent-result-open")); expect(router.push).toHaveBeenCalledWith(`/i/${encodeURIComponent(img.id)}`, { scroll: false });
     fireEvent.click(within(cards[1]!).getByTestId("agent-result-place")); expect(place).toHaveBeenCalledWith(expect.objectContaining({ itemId: other.id }));

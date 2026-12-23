@@ -80,7 +80,7 @@ describe("audit helpers, providers, intake & canvas digest cut notes", () => {
   });
 
   it("checks sessionProvider, Claude USER availability, and unlisted frame layers in canvas digest cut notes", () => {
-    expect([sessionProvider("gpt-6.2-sol"), sessionProvider("gpt-6.3-astra"), sessionProvider("claude-sonnet-5-5"), sessionProvider(null), sessionProvider("not-a-model")]).toEqual(["gpt", "gpt", "claude", "claude", null]);
+    expect([sessionProvider("gpt-6.2-sol"), sessionProvider("gpt-6.3-astra"), sessionProvider("claude-sonnet-5-6"), sessionProvider("claude-opus-5-5"), sessionProvider(null), sessionProvider("not-a-model")]).toEqual(["gpt", "gpt", "claude", "claude", "claude", null]);
     const cfg = { ...agentServerConfig(), claudeBin: process.execPath };
     process.env.USER = "someone"; expect(runnerAvailability("claude-cli", cfg)).toEqual({ available: true, reason: null });
     for (const v of [undefined, "  "]) {

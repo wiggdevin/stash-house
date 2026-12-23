@@ -12,7 +12,7 @@ import { SitePlanner } from "@/maker/site/SitePlanner";
 import { rectOf } from "./helpers";
 
 const chat = vi.hoisted(() => ({
-  session: { key: "canvas:c1", scope: { type: "canvas", canvasId: "c1" }, turns: [] as unknown[], frames: [], busy: false, conversationId: null, allowGeneration: false, model: "claude-opus-5-5" },
+  session: { key: "canvas:c1", scope: { type: "canvas", canvasId: "c1" }, turns: [] as unknown[], frames: [], busy: false, conversationId: null, allowGeneration: false, model: "claude-opus-5-6" },
 }));
 vi.mock("@/agent-ui/store", async (orig) => ({ ...(await orig<object>()), useChatSession: () => chat.session, getSession: () => chat.session, sendChat: vi.fn() }));
 

@@ -6,7 +6,7 @@ import { controlledBody, json, mockFetch, ndjson } from "../../agent/ui/helpers"
 import { A, B, CONV_A, CONV_B, SCOPE, chatDetail, click, dock, flush, listGets, renderHost, resetCase, selectByTestId, setWindow, sidebar } from "./harness";
 
 const CTX = { surface: "canvas" as const, selectedNodeIds: [], itemIds: [] };
-const runNdjson = (id: string) => [{ type: "start", conversationId: id, runId: "r_1", model: "claude-opus-5-5" }, { type: "text", text: "ok" }, { type: "done", conversationId: id, answer: "ok" }].map((e) => JSON.stringify(e)).join("\n") + "\n";
+const runNdjson = (id: string) => [{ type: "start", conversationId: id, runId: "r_1", model: "claude-opus-5-6" }, { type: "text", text: "ok" }, { type: "done", conversationId: id, answer: "ok" }].map((e) => JSON.stringify(e)).join("\n") + "\n";
 const sideRow = (id: string) => sidebar()!.querySelector<HTMLElement>(`[data-testid="agent-conversation-row"][data-conversation-id="${id}"]`)!;
 
 async function openChatsTab(waitForId?: string) {
@@ -187,13 +187,13 @@ describe("shared list reads & run-end refreshes", () => {
     const f4 = mockFetch({ "GET /api/agent/conversations": () => json({ conversations: list }), "POST /api/agent/chat": () => ndjson(body.body) });
     await ensureThreads(SCOPE);
     const done = sendChat(SCOPE, "hello", CTX);
-    body.push(JSON.stringify({ type: "start", conversationId: A, runId: "r_1", model: "claude-opus-5-5" }));
+    body.push(JSON.stringify({ type: "start", conversationId: A, runId: "r_1", model: "claude-opus-5-6" }));
     await waitFor(() => expect(getSession(SCOPE).conversationId).toBe(A));
     list = [CONV_A]; stopChat(SCOPE); await done;
     await waitFor(() => expect(getSession(SCOPE).threads?.map((c) => c.id)).toEqual([A]));
     expect(listGets(f4.calls)).toBe(2);
     __resetAgentStores(); list = [];
-    const f5 = mockFetch({ "GET /api/agent/conversations": () => json({ conversations: list }), "POST /api/agent/chat": () => { list = [CONV_A]; return ndjson(JSON.stringify({ type: "start", conversationId: A, runId: "r_1", model: "claude-opus-5-5" }) + "\n" + JSON.stringify({ type: "error", message: "boom" }) + "\n"); } });
+    const f5 = mockFetch({ "GET /api/agent/conversations": () => json({ conversations: list }), "POST /api/agent/chat": () => { list = [CONV_A]; return ndjson(JSON.stringify({ type: "start", conversationId: A, runId: "r_1", model: "claude-opus-5-6" }) + "\n" + JSON.stringify({ type: "error", message: "boom" }) + "\n"); } });
     await ensureThreads(SCOPE); await sendChat(SCOPE, "hello", CTX);
     await waitFor(() => expect(getSession(SCOPE).threads?.map((c) => c.id)).toEqual([A]));
     expect(listGets(f5.calls)).toBe(2);

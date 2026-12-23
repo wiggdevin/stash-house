@@ -67,7 +67,7 @@ describe("result cards in the canvas dock and replay", () => {
     expect(grid.parentElement?.parentElement?.querySelector('[data-testid="agent-tool-line"]')?.getAttribute("data-tool")).toBe("search_library");
     const cards = within(grid).getAllByTestId("agent-result-card");
     expect(cards.map((c) => c.dataset.itemId)).toEqual([img.id, "item-b"]);
-    expect(cards[0]!.querySelector("img")?.getAttribute("src")).toBe("/media/library/p/a.jpg");
+    expect([cards[0]!.querySelector("img")?.getAttribute("src"), cards[0]!.querySelector("img")?.dataset.original]).toEqual(["/media/library/p/a.jpg?w=320", "/media/library/p/a.jpg"]);
     expect(cards[1]!.querySelector("img")).toBeNull();
 
     fireEvent.pointerEnter(cards[1]!);

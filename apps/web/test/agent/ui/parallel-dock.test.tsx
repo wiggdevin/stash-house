@@ -22,7 +22,7 @@ const input = () => el("agent-composer") as HTMLTextAreaElement;
 const type = (value: string) => fireEvent.change(input(), { target: { value } });
 const send = () => fireEvent.keyDown(input(), { key: "Enter" });
 const on = () => el("agent-parallel").getAttribute("aria-pressed");
-const turn = (conversationId: string) => JSON.stringify({ type: "start", conversationId, runId: "r_" + conversationId.slice(2), model: "claude-opus-5-5" });
+const turn = (conversationId: string) => JSON.stringify({ type: "start", conversationId, runId: "r_" + conversationId.slice(2), model: "claude-opus-5-6" });
 const text = (t: string) => JSON.stringify({ type: "text", text: t });
 const finished = (conversationId: string, answer: string) => JSON.stringify({ type: "done", conversationId, answer });
 const timeout = JSON.stringify({ type: "error", code: "timeout", message: "Time limit" });
@@ -80,7 +80,7 @@ describe("parallel dock", () => {
     type("Keep all tools"); send();
     await waitFor(() => expect(requests()).toHaveLength(1));
     expect(JSON.stringify(requests()[0]).replace(a, "FRAME")).toBe(
-      `{"scope":{"type":"canvas","canvasId":"frames"},"message":"Keep all tools","context":{"surface":"canvas","selectedNodeIds":["FRAME"],"itemIds":[],"viewport":{"x":0,"y":0,"zoom":1},"visible":{"x":24,"y":24,"width":976,"height":720}},"model":"claude-opus-5-5","autonomous":true}`,
+      `{"scope":{"type":"canvas","canvasId":"frames"},"message":"Keep all tools","context":{"surface":"canvas","selectedNodeIds":["FRAME"],"itemIds":[],"viewport":{"x":0,"y":0,"zoom":1},"visible":{"x":24,"y":24,"width":976,"height":720}},"model":"claude-opus-5-6","autonomous":true}`,
     );
     select([b]);
     expect([!!el("agent-stop"), screen.queryByTestId("agent-send")]).toEqual([true, null]);

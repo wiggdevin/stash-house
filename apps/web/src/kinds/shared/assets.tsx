@@ -1,5 +1,5 @@
 "use client";
-import { ScopedImg } from "@/lib/auth/scoped-tags";
+import { PreviewImg } from "@/lib/preview-img";
 import type { Asset } from "@stash/schema";
 import { cn } from "@/lib/cn";
 import { displayUrl, ratioOf } from "./ui";
@@ -13,7 +13,7 @@ export function AssetGrid({ assets, limit = 24, testId = "asset-grid", onSelect 
   return (
     <ul data-testid={testId} className="columns-2 gap-3 md:columns-3 [&>li]:mb-3">
       {shown.map(({ a, i, src }) => {
-        const img = <ScopedImg src={src} alt={a.label} loading="lazy" decoding="async" className="block h-auto w-full rounded-grid" style={{ aspectRatio: ratioOf(a.width, a.height, 1) }} />;
+        const img = <PreviewImg src={src} intrinsicWidth={a.width} sizes="(min-width: 768px) 33vw, 50vw" alt={a.label} loading="lazy" decoding="async" className="block h-auto w-full rounded-grid" style={{ aspectRatio: ratioOf(a.width, a.height, 1) }} />;
         return (
           <li key={`${a.label}-${i}`} className="break-inside-avoid">
             {onSelect ? <button type="button" data-testid={`${testId}-open-${i}`} aria-label={`Select ${a.label}`} onClick={() => onSelect(i)} className="block w-full">{img}</button> : img}
