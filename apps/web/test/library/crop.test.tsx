@@ -48,6 +48,7 @@ function detail(item: StashItem = source, modal = false) {
 const btn = (name: string) => screen.getByRole("button", { name }) as HTMLButtonElement;
 const editor = () => within(screen.getByRole("dialog", { name: "Crop image" }));
 function openEditor() {
+  fireEvent.click(btn("More"));
   btn("Crop").focus(); fireEvent.click(btn("Crop"));
   const img = editor().getByRole("img") as HTMLImageElement;
   Object.defineProperties(img, { naturalWidth: { value: size.sourceWidth }, naturalHeight: { value: size.sourceHeight }, setPointerCapture: { value: vi.fn() }, getBoundingClientRect: { value: () => new DOMRect(10, 30, 300, 200) } });
@@ -84,7 +85,7 @@ describe("linked image crop UI", () => {
     fireEvent.click(btn("Save crop"));
     await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/w/art/i/crop%20%232", { scroll: false }));
     expect([post.mock.calls[0]![0], post.mock.calls[0]![1].headers, JSON.parse(String(post.mock.calls[0]![1].body))]).toEqual(["/api/w/art/items/source%20%231/crop", { "content-type": "application/json" }, { ...region, ...size, sourceUpdatedAt: null }]);
-    show(crop);
+    show(crop); fireEvent.click(btn("More"));
     expect(screen.getByRole("link", { name: "Open original" }).getAttribute("href")).toBe("/w/art/i/source%20%231");
 
     cleanup(); post.mockClear(); router.replace.mockClear();
@@ -109,7 +110,7 @@ describe("linked image crop UI", () => {
     fireEvent.keyDown(document.body, { key: "ArrowLeft" }); fireEvent.keyDown(document.body, { key: "s" });
     expect([screen.queryByTestId("save-dialog"), router.replace.mock.calls.length]).toEqual([null, 0]);
     fireEvent.click(btn("Reset")); expect(editor().getByText("900 × 600 px · X 150 · Y 100")).toBeTruthy();
-    fireEvent.keyDown(sel, { key: "Escape" }); expect([document.activeElement, router.back.mock.calls.length]).toEqual([btn("Crop"), 0]);
+    fireEvent.keyDown(sel, { key: "Escape" }); expect([document.activeElement, router.back.mock.calls.length]).toEqual([btn("More"), 0]);
     fireEvent.keyDown(document.body, { key: "Escape" }); expect(router.back).toHaveBeenCalledOnce();
   });
 
@@ -146,9 +147,13 @@ describe("linked image crop UI", () => {
     expect(router.replace).not.toHaveBeenCalled();
 
     for (const bad of [remote, { ...source, payload: { ...source.payload, media: { root: "store" as const, path: "raw.svg" } } }, { ...source, payload: { ...source.payload, media: { root: "store" as const, path: "photo.avif" } } }, FIXTURES.gif]) {
-      show(bad); expect(screen.queryByRole("button", { name: "Crop" })).toBeNull();
+      show(bad);
+      const more = screen.queryByTestId("item-more");
+      if (more) fireEvent.click(more);
+      expect(screen.queryByRole("button", { name: "Crop" })).toBeNull();
+      if (more) fireEvent.click(more);
     }
-    show(source); fireEvent.click(btn("Crop"));
+    show(source); fireEvent.click(btn("More")); fireEvent.click(btn("Crop"));
     expect(btn("Save crop").disabled).toBe(true);
     fireEvent.error(editor().getByRole("img"));
     expect(editor().getByRole("alert").textContent).toMatch(/load the original/);

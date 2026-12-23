@@ -9,7 +9,7 @@ const board = { id: "b_test", title: "References", origin: "user", itemCount: 1,
 vi.mock("@stash/data", () => ({ getStore: () => ({}) }));
 vi.mock("@/lib/auth/page-context", () => ({ pageStoreScope: async () => ({}) }));
 vi.mock("@/library/server/http", () => ({ safeDecode: decodeURIComponent }));
-vi.mock("@/library/server/image-query", () => ({}));
+vi.mock("@/library/server/image-query", () => ({ resolveImageQuery: () => ({ ok: true, features: {} }) }));
 vi.mock("@/library/server/catalog", () => ({
   findBoard: () => board, childBoards: () => [], allBoards: () => [],
   listItems: (query: { q?: string }) => ({ items: [makeSummary("one")], total: query.q ? 3 : 1, nextCursor: null }),
@@ -84,4 +84,11 @@ it("links a Savee-synced board without exposing its marker and keeps other descr
     cleanup(); await header(text);
     expect(screen.getByText(text).closest("a")).toBeNull();
   }
+});
+
+it("titles picture search results Similar pictures", async () => {
+  vi.spyOn(api, "items").mockResolvedValue({ items: [makeSummary("one")], pageInfo: { total: 1, nextCursor: null } });
+  render(wrap(await SearchPage({ searchParams: Promise.resolve({ imageQueryId: "picture_id" }) }), qc(60000)));
+  expect(screen.getByTestId("search-heading").textContent).toBe("Similar pictures");
+  expect(await screen.findByText("1 save")).toBe(screen.getByTestId("grid-count"));
 });
