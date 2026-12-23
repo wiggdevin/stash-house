@@ -1,4 +1,5 @@
-import { useId, type ComponentPropsWithRef, type ReactNode } from "react";
+import { useId, type ComponentPropsWithRef, type ReactElement, type ReactNode } from "react";
+import { Slot } from "radix-ui";
 import { cn } from "@/lib/cn";
 import { Action, type ActionProps } from "./Action";
 import { focusRing } from "./controls";
@@ -14,8 +15,11 @@ export function Surface({ variant = "surface", className, ...props }: ComponentP
   return <div {...props} className={cn("min-w-0 text-foreground", surfaces[variant], className)} />;
 }
 
-export function Row({ className, ...props }: ActionProps) {
-  return <Action {...props} className={cn("ui-row flex min-h-row w-full items-center gap-stack rounded-row px-3 text-left ui-body text-gray-300 actionable:hover:bg-white/10 aria-pressed:bg-white/10 disabled:cursor-not-allowed disabled:text-muted-foreground aria-disabled:text-muted-foreground", focusRing, className)} />;
+type RowProps = (ActionProps & { asChild?: false }) | { asChild: true; children: ReactElement; className?: string };
+
+export function Row({ asChild, className, ...props }: RowProps) {
+  const classes = cn("ui-row flex min-h-row w-full items-center gap-stack rounded-row px-3 text-left ui-body text-gray-300 actionable:hover:bg-white/10 aria-pressed:bg-white/10 disabled:cursor-not-allowed disabled:text-muted-foreground aria-disabled:text-muted-foreground", focusRing, className);
+  return asChild ? <Slot.Root className={classes}>{props.children}</Slot.Root> : <Action {...props} className={classes} />;
 }
 
 type FieldProps = { label: string; error?: string } & (

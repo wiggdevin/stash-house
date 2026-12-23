@@ -22,15 +22,19 @@ export function MediaGrid({ className, ...props }: ComponentPropsWithRef<"div">)
   return <div {...props} className={cn("grid w-full max-w-160 grid-cols-2 gap-stack", className)} />;
 }
 
+export function MediaFrame({ className, ...props }: ComponentPropsWithRef<"span">) {
+  return <span {...props} className={cn("block w-full overflow-hidden rounded-card bg-raised", className)} />;
+}
+
 export function MediaTile({ src, label, actions, badge, thumbId }: {
   src: string | null; label: string; actions?: ReactNode; badge?: ReactNode; thumbId?: string;
 }) {
   return <>
     {badge}
-    <span data-testid={thumbId} className="block aspect-square w-full overflow-hidden rounded-card bg-raised">
+    <MediaFrame data-testid={thumbId} className="aspect-square">
       {src ? <PreviewImg src={src} sizes="auto, (max-width: 540px) calc(50vw - 34px), 314px" fallbackWidth={640} alt="" loading="lazy" decoding="async" draggable={false} className="size-full object-cover" />
         : <span className="grid size-full place-items-center p-stack text-center text-sm text-muted-foreground">{label}</span>}
-    </span>
+    </MediaFrame>
     {actions && <span className="ui-card-actions absolute inset-x-1 bottom-1 flex flex-wrap justify-center gap-1 pointer-coarse:static pointer-coarse:mt-1 pointer-coarse:opacity-100">
       {actions}
     </span>}
