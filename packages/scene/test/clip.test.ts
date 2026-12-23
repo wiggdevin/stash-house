@@ -2,14 +2,16 @@
 import { existsSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { check as checkReport } from "../src/check.ts";
-import { exportStage, readBackUsdz, resolveTools } from "../src/export/index.ts";
+import { exportStage, planExport, readBackUsdz, resolveTools } from "../src/export/index.ts";
 import { bake, evaluate, jointWorldPositions, rigOf, timelineOf } from "../src/evaluate.ts";
 import { inspectGlb } from "../src/glb/index.ts";
 import { dist, qangle, qnorm } from "../src/math.ts";
+import { tickOf, TICK_RATE } from "../src/timeline.ts";
 import type { Quat, Snapshot, Vec3 } from "../src/types.ts";
 import { build, refusal } from "./fixtures/build.ts";
 import { clipFigure, clipScene, FIGURE_CLIPS, headQ, HEAD_DEG, raiseQ, swayQ, SWAY_DEG } from "./fixtures/clip.ts";
 import { makeFigureGlb } from "./fixtures/glb-writer.ts";
+import { lastCode, timeAtCode } from "./fixtures/samples.ts";
 
 const check = (input: Snapshot) => checkReport(input).issues;
 const deg = (a: Quat, b: Quat) => (qangle(a, b) * 180) / Math.PI;
@@ -206,13 +208,13 @@ describe.skipIf(!tools.blender)("clip export (Blender)", () => {
     if (m.kind !== "model" || !m.joints) throw new Error("the figure was exported without its skeleton");
     const js = [rig.arms.right.end, rig.arms.left.end, head, rig.legs.left.end];
     const names = js.map((j) => m.joints!.names[j]!);
-    const frames = [0, 6, 12, 24, 36, 48, 54, 60, 72, 90, r.plan.baked.times.length - 1];
+    const frames = [0, 6, 12, 24, 36, 48, 54, 60, 72, 90, lastCode(r.plan)];
     const rb = await readBackUsdz(r.usdz, { frames, shapeFrames: [], members: { [key]: names, [r.plan.keys.cup!]: [] } }, { assetsTrusted: true, blenderPath });
     if (!rb.ok) throw new Error(rb.message);
     const mpu = rb.readback.meta.metersPerUnit;
     let err = 0;
     for (const k of frames) {
-      const e = evaluate(input, r.plan.baked.times[k]!).members.fig!, jw = jointWorldPositions(input, "fig", e);
+      const e = evaluate(input, timeAtCode(r.plan, k)).members.fig!, jw = jointWorldPositions(input, "fig", e);
       names.forEach((n, i) => { err = Math.max(err, dist(rb.readback.members[key]!.frames[String(k)]!.joints[n]!.slice(0, 3).map((x) => x * mpu) as unknown as Vec3, jw[js[i]!]!)); });
     }
     const hand = frames.map((k) => rb.readback.members[key]!.frames[String(k)]!.joints[names[0]!]! as unknown as Vec3);
@@ -221,4 +223,45 @@ describe.skipIf(!tools.blender)("clip export (Blender)", () => {
     expect(err).toBeLessThan(1e-4);
     expect(travel).toBeGreaterThan(0.015);
   }, 300_000);
+});
+
+describe("between frames: keys and edges that fall off the 24 fps grid", () => {
+  // The head snaps (STEP) at 0.52 s of the raise, 12.48 frames in; the cup comes into view 0.525 s into the sway,
+  // 60.6 frames into the show. Neither lands on a frame.
+  const SNAP_S = 0.52;
+  const snap = { name: "raise", channels: [...FIGURE_CLIPS[0]!.channels, { joint: "head", path: "rotation" as const, interpolation: "STEP" as const, times: [0, SNAP_S, 1], values: [I, headQ(60), headQ(60)].flatMap((q) => [...q]) }] };
+  const s = clipScene(true, [snap, FIGURE_CLIPS[1]!]);
+  const sway = s.scene.beats["shot-sway"]!;
+  const scene = { ...s.scene, beats: { ...s.scene.beats, "shot-sway": { ...sway, tracks: { ...sway.tracks, cup: { visibility: [{ at: 0, shown: false }, { at: 0.21, shown: true }] } } } } };
+  const inp = build({ scene, shots: s.shots, assets: s.assets, motion: s.motion });
+  const hd = (t: number) => evaluate(inp, t).members.fig!.jointLocal![head]!.rotation;
+  const plan = (() => { const p = planExport(inp, { [s.fig.profile.digest]: s.fig.bytes, [s.cup.profile.digest]: s.cup.bytes }); if (!p.ok) throw new Error(p.message); return p.plan; })();
+
+  it("holds a STEP key until its own time, not until the frame after it", () => {
+    const t = at(inp, "shot-raise", SNAP_S);
+    expect(deg(hd(t - 2e-3), hd(at(inp, "shot-raise", 0.45)))).toBeLessThan(1e-6);
+    expect(deg(hd(t + 2e-3), hd(at(inp, "shot-raise", 0.6)))).toBeLessThan(1e-6);
+    expect(deg(hd(t - 2e-3), hd(t + 2e-3))).toBeCloseTo(60, 3);
+    // The package writes the pose before one tick ahead of the key's own tick, then the pose after at it.
+    const tick = tickOf(t), k = plan.samples.findIndex((x) => x.tick === tick);
+    expect(k).toBeGreaterThan(0);
+    expect(plan.samples[k - 1]!.tick).toBe(tick - 1);
+  });
+
+  it("shows a member at its own instant and writes the jump there, so it never grows in between frames", () => {
+    const b = timelineOf(inp).beats.find((x) => x.shotId === "shot-sway")!, t = b.startS + 0.21 * b.durationS, code = t * 24;
+    expect(code % 1).toBeGreaterThan(0.1);
+    // A time is read as its nearest tick: a tick before the instant is before it, under half a tick off is the instant.
+    expect(evaluate(inp, t - 1 / TICK_RATE).members.cup!.shown).toBe(false);
+    expect(evaluate(inp, t - 0.4 / TICK_RATE).members.cup!.shown).toBe(true);
+    expect(evaluate(inp, t + 2e-4).members.cup!.shown).toBe(true);
+    const tick = tickOf(t), k = plan.samples.findIndex((x) => x.tick === tick);
+    expect(k).toBeGreaterThan(0);
+    // The two sides of the jump, one tick apart: hidden just before, shown at the instant; the frames around it agree.
+    const cup = plan.baked.members.cup!, frame = (f: number) => plan.samples.findIndex((x) => x.code === f);
+    expect(plan.samples[k - 1]!.tick).toBe(tick - 1);
+    expect([cup.shown[k - 1], cup.shown[k]]).toEqual([false, true]);
+    expect(cup.shown[frame(Math.floor(code))]).toBe(false);
+    expect(cup.shown[frame(Math.ceil(code))]).toBe(true);
+  });
 });

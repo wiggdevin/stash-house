@@ -33,6 +33,8 @@ function trial(seed: number, sized = false) {
   nodes.forEach((n) => rest.push(n.parent < 0 ? localOf(n) : mmul(rest[n.parent]!, localOf(n))));
   const ibm = jn.map((n) => mfromTRS(v(1), turn(), Array(3).fill(r() < 0.5 ? 1 : 10 ** (4 * r())) as unknown as Vec3));
   const pts = [v(1), v(1), v(1)], w = pts.map(() => { const a = r(); return [a, 1 - a]; }), ji = pts.map(() => [Math.floor(r() * jn.length), jn.length - 1]);
+  // A joint drawn twice is weighted once, in full: the same skinning, as glTF allows it.
+  ji.forEach((a, k) => { if (a[0] === a[1]) w[k] = [1, 0]; });
   const travel = jn.map(() => (r() < 0.5 ? r() : 0));
   // With `sized`, half the joints have a clip that changes their size: from `least` to `most` along each axis, their
   // rest size between. Drawn from a second generator, so the unsized trials stay as they were.

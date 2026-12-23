@@ -14,7 +14,7 @@ import type { AssetProfile, Quat, Snapshot, Vec3 } from "../src/types.ts";
 import { build, refusal } from "./fixtures/build.ts";
 import { castScene, clipFigure, clipScene, FIGURE_CLIPS } from "./fixtures/clip.ts";
 import { load, makeAnimalGlb, makeMachineGlb, ANIMAL_JOINTS, RUN, RUN_S, RUN_SWING_DEG, stageOf, STAND, type SkClip } from "./fixtures/animal.ts";
-import { editGlbJson, GlbBuilder, addBoxMesh, makePropGlb, type Json } from "./fixtures/glb-writer.ts";
+import { editGlbJson, GlbBuilder, addBoxMesh, makeFigureGlb, makePropGlb, type Json } from "./fixtures/glb-writer.ts";
 import { pose, proofScene } from "./fixtures/proof.ts";
 import { FIGURE_MOTION_BASELINE } from "./fixtures/figure-motion-baseline.ts";
 import { motionSums, sumsDiffer } from "./fixtures/motion-sums.ts";
@@ -159,6 +159,28 @@ describe("intake: which clips a skeleton can play, and why the others cannot", (
     expect(fig.profile.clipIds).toContain("hold");
     expect(fig.profile.refusedClips).toEqual([{ id: "still", reason: "it has a single frame, so it never changes the pose" }]);
     expect(fig.motion.clips.find((c) => c.id === "hold")?.frames).toBe(25);
+  });
+
+  it("judges a loop by every root: a second root that drifts away does not loop, one that comes back does", () => {
+    // A figure plus one extra joint moved out from under the hips to sit beside them as a second root. Its clip
+    // closes on the figure's own joints; only the second root's travel decides whether the seam closes.
+    const loops = (back: boolean) => {
+      const drift = { joint: "x0", path: "translation" as const, times: [0, 0.5, 1], values: [0, 10, 0, 10, 10, 0, back ? 0 : 20, 10, 0] };
+      const clip = { name: "drift", channels: [...FIGURE_CLIPS[1]!.channels, drift] };
+      const raw = makeFigureGlb({ rest: "arms-down", naming: "mixamo", rollDeg: 0, color: [0.3, 0.7, 0.4], unitScale: 0.01, clips: [clip], extraJoints: 1 });
+      const bytes = editGlbJson(raw, (j) => {
+        const nodes = j.nodes as Json[];
+        const x = nodes.findIndex((n) => /x0/.test(String(n.name)));
+        for (const n of nodes) if (n.children) n.children = (n.children as number[]).filter((c) => c !== x);
+        (nodes.find((n) => n.name === "Armature")!.children as number[]).push(x);
+      });
+      const r = inspectGlb(bytes);
+      if (!r.ok) throw new Error(r.errors.join("; "));
+      expect(r.profile.rig.status).toBe("ready");
+      return r.motion.clips.find((c) => c.id === "drift")!.loops;
+    };
+    expect(loops(false)).toBe(false);
+    expect(loops(true)).toBe(true);
   });
 });
 
@@ -379,14 +401,14 @@ describe("checks and the profile contract", () => {
   });
 
   it("gives every saved stage a new revision, so an old revision never matches (the changed-profile rule)", () => {
-    expect(EVAL_PROFILE).toBe("stash-stage-eval-7");
-    // A figure stage saved under eval-6 with exactly today's inputs: its revision was the same fingerprint, under the
+    expect(EVAL_PROFILE).toBe("stash-stage-eval-8");
+    // A figure stage saved under eval-7 with exactly today's inputs: its revision was the same fingerprint, under the
     // old profile name. It no longer matches, so an edit prepared against it is a conflict.
     const { input, scene, shots, assets, motion } = clipScene();
     const used = (r: Record<string, unknown>) => Object.fromEntries(usedDigests(scene).map((d) => [d, r[d] ?? null]));
     const payload = (profile: string) => ({ profile, scene, shots: shots.map((x) => ({ id: x.id, title: x.title, caption: x.caption, durationS: x.durationS, transition: x.transition })), assets: used(assets), motion: Object.fromEntries(usedDigests(scene).map((d) => [d, motion[d] ? hashJson(motion[d]) : null])) });
     expect(hashJson(payload(EVAL_PROFILE))).toBe(input.revision);
-    const old = hashJson(payload("stash-stage-eval-6"));
+    const old = hashJson(payload("stash-stage-eval-7"));
     expect(old).not.toBe(input.revision);
     expect(applyOps(input, [], old)).toMatchObject({ ok: false, conflict: true });
   });

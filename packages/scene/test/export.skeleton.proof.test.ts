@@ -184,6 +184,29 @@ describe.skipIf(!tools.blender)("export proof: skeletons at their node rest, ski
     ok(await exportStage(input, bytes, { assetsTrusted: true, blenderPath, usdcheckerPath, timeoutMs: 240_000 }));
   }, 300_000);
 
+  it("skins weights that do not add up to 1 as the package does: scaled to 1, point for point", async () => {
+    // Every corner shared between its joint and the joint's parent, the two weights adding up to 0.6 or 1.4.
+    for (const w of [[0.3, 0.3], [0.7, 0.7]] as [number, number][]) {
+      const { input, bytes } = stage({ w: { model: figure({ spreadWeights: true, weightPair: w }), walk: true } });
+      const r = ok(await exportStage(input, bytes, { assetsTrusted: true, blenderPath, usdcheckerPath, timeoutMs: 240_000 }));
+      const q = readbackQuery(r.plan);
+      const rb = await readBackUsdz(r.usdz, q, { assetsTrusted: true, blenderPath });
+      if (!rb.ok) throw new Error(rb.message);
+      expect(verifyReadback(input, r.plan, q, rb.readback), String(w)).toEqual([]);
+    }
+  }, 600_000);
+
+  it("draws a part parented to a joint of a centimetre rig where the model draws it, not a bone's length off", async () => {
+    // Blender's importer moves such a part back from the bone's tip by the file's length, not the bone's own (the
+    // file's over the rig's 0.01 scale): unfixed, the brooch lands 99 hundredths of its bone's length off the chest.
+    const { input, bytes } = stage({ brooch: { model: figure({ through: { part: "rigid", scale: 1 } }), walk: true } });
+    const r = ok(await exportStage(input, bytes, { assetsTrusted: true, blenderPath, usdcheckerPath, timeoutMs: 240_000 }));
+    const q = readbackQuery(r.plan);
+    const rb = await readBackUsdz(r.usdz, q, { assetsTrusted: true, blenderPath });
+    if (!rb.ok) throw new Error(rb.message);
+    expect(verifyReadback(input, r.plan, q, rb.readback)).toEqual([]);
+  }, 300_000);
+
   it("compares the turn of a full-size part whose joint is scaled to 0.0005, not taking it for a hidden one", async () => {
     // The inverse bind undoes the joint's scale, so the head draws at full size.
     const turned = (d: number): ClipDef[] => FIGURE_CLIPS.map((c) => (c.name !== "sway" ? c : { ...c, channels: c.channels.map((ch) => (ch.joint !== "head" ? ch : { ...ch, values: [[0, 0, 0, 1], headQ(d), [0, 0, 0, 1]].flatMap((q) => [...q]) })) }));
@@ -196,6 +219,17 @@ describe.skipIf(!tools.blender)("export proof: skeletons at their node rest, ski
     const problems = verifyReadback(plus.input, g.plan, q, rb.readback).join(" | ");
     expect(problems).not.toMatch(/mm from where|mm off its/);
     expect(problems).toMatch(/a joint of nod is turned 60\.\d\d degrees from how the stage turns it/);
+  }, 300_000);
+
+  it("exports a standing creature whose blended middle was bound in another pose: at rest the importer skins it as the file does", async () => {
+    // Playing, its blend moves off the file's skinning and the plan refuses it (see export.bind.test.ts); standing, it is kept.
+    const { input, bytes } = stage({ beast: { model: load(makeCreatureGlb({ bend: 25, clip: true, blend: true })) } });
+    const r = ok(await exportStage(input, bytes, { assetsTrusted: true, blenderPath, usdcheckerPath, timeoutMs: 240_000 }));
+    const q = readbackQuery(r.plan);
+    const rb = await readBackUsdz(r.usdz, q, { assetsTrusted: true, blenderPath });
+    if (!rb.ok) throw new Error(rb.message);
+    expect(rb.readback.members[r.plan.keys.beast!]!.boundMeshes).toBeGreaterThan(0);
+    expect(verifyReadback(input, r.plan, q, rb.readback)).toEqual([]);
   }, 300_000);
 
   it("drops the pose a file's clip leaves on an unanimated skeleton (A: a creature imported with its clip's pose)", async () => {

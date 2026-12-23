@@ -206,7 +206,17 @@ export type AssetProfile = {
  * channel keeps the rest value. `scale` (3 per sample, never negative) is the joint's size on each of its own axes, in
  * place of Joint.scale; only a skeleton's own clip carries it (a calibrated figure ignores scale keys).
  */
-export type ClipJoint = { joint: string; rotation?: readonly number[]; translation?: readonly number[]; scale?: readonly number[] };
+export type ClipJoint = { joint: string; rotation?: readonly number[]; translation?: readonly number[]; scale?: readonly number[]; steps?: ClipStepChannels };
+
+/**
+ * A channel the file keys as STEP holds each key's value until the next key's own time, which 24 fps samples cannot
+ * say (a key between two samples would be joined to them by a line). Such a channel keeps its keys as well: `at` in
+ * seconds after the clip's first key (increasing, within the clip), `values` per key in the samples' own form (4 per
+ * key for a rotation, 3 otherwise). The evaluator plays these keys in place of the channel's samples. Present only for
+ * channels the file keys as STEP, so a clip without one is stored as before.
+ */
+export type ClipSteps = { at: readonly number[]; values: readonly number[] };
+export type ClipStepChannels = { rotation?: ClipSteps; translation?: ClipSteps; scale?: ClipSteps };
 
 /**
  * An imported clip, sampled once at intake at a fixed 24 fps: sample k is at min(k / fps, durationS) after the

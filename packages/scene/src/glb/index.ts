@@ -2,10 +2,11 @@
 // Everything is bounded before it is read: file size, JSON size, counts, buffer ranges, decoded texture pixels.
 import { ASSET_CAPS, clipFrameCount } from "../assets.ts";
 import { normNumber, sha256 } from "../hash.ts";
-import { cross, dist, dot, len, mdecompose, minvert, mmul, mfromTRS, mpoint, M_IDENTITY, qangle, qmul, qnorm, slerp, sub, type Mat4 } from "../math.ts";
-import { detectRig, globals, type SkeletonInput } from "../rig.ts";
+import { add, cross, dist, dot, len, mdecompose, minvert, mmul, mfromTRS, mpoint, M_IDENTITY, qangle, qmul, qnorm, slerp, sub, type Mat4 } from "../math.ts";
+import { detectRig, globals, topoOrder, type SkeletonInput } from "../rig.ts";
 import { CLIP_LOOP_TOLERANCE, judgeSkeletonClip } from "../skeleton.ts";
-import type { AssetMotion, AssetProfile, ClipJoint, ClipSamples, Joint, Quat, RefusedClip, Vec3 } from "../types.ts";
+import { tickOf } from "../timeline.ts";
+import type { AssetMotion, AssetProfile, ClipJoint, ClipSamples, ClipSteps, Joint, Quat, RefusedClip, Vec3 } from "../types.ts";
 
 export type GlbLimits = {
   maxBytes: number;
@@ -104,6 +105,36 @@ const isObj = (v: unknown): v is J => typeof v === "object" && v !== null && !Ar
 const arr = (v: unknown, what: string): unknown[] => (v === undefined ? [] : Array.isArray(v) ? v : refuse(`${what} is not a list`));
 /** Joint-weight sets (four influences each) read per shape: 32 influences, beyond what players skin with. */
 const MAX_WEIGHT_SETS = 8;
+/** The stepped keys a clip keeps (ClipJoint.steps): stored and evaluated beside its samples, so charged like them. */
+const stepKeysOf = (joints: readonly ClipJoint[]): number => joints.reduce((n, j) => n + (j.steps?.rotation?.at.length ?? 0) + (j.steps?.translation?.at.length ?? 0) + (j.steps?.scale?.at.length ?? 0), 0);
+/** Float slack on a joint weight: far below any weight that moves a point visibly, above rounding in a writer. */
+const WEIGHT_SLACK = 1e-6;
+/** A vertex's weights must add up to at least this: anything less says nothing about how it moves. */
+const MIN_WEIGHT_SUM = 1e-4;
+
+/**
+ * Joint weights the stage skins with as the file says, and the exporter's importer keeps as it says. Weights that do
+ * not add up to 1 are scaled to 1 by both (repaired). What glTF does not allow is refused, because the importer
+ * changes it in its own way: a negative weight or one above 1 (clamped to 0 or 1), a joint listed twice with weight
+ * (only the last kept), and a vertex weighted to no joint (given whole to its first joint).
+ */
+function checkWeights(J: readonly Float64Array[], W: readonly Float64Array[], count: number): void {
+  const joints: number[] = [];
+  for (let k = 0; k < count; k++) {
+    let sum = 0;
+    joints.length = 0;
+    for (let s = 0; s < W.length; s++) for (let c = 0; c < 4; c++) {
+      const w = W[s]![k * 4 + c]!, j = J[s]![k * 4 + c]!;
+      if (w < -WEIGHT_SLACK) refuse("a vertex has a negative joint weight, which glTF does not allow");
+      if (w > 1 + WEIGHT_SLACK) refuse("a vertex has a joint weight above 1, which glTF does not allow");
+      if (w <= 0) continue;
+      if (joints.includes(j)) refuse("a vertex is weighted to the same joint twice, which glTF does not allow");
+      joints.push(j);
+      sum += w;
+    }
+    if (sum < MIN_WEIGHT_SUM) refuse("a vertex of a skinned mesh is weighted to no joint, so nothing says how it moves");
+  }
+}
 const idx = (v: unknown, n: number, what: string): number => (Number.isInteger(v) && (v as number) >= 0 && (v as number) < n ? (v as number) : refuse(`${what} points at something that does not exist`));
 const uint = (v: unknown, what: string, dflt?: number): number => {
   if (v === undefined && dflt !== undefined) return dflt;
@@ -316,6 +347,40 @@ export function posedBounds(bytes: Uint8Array, jointWorld: readonly Mat4[], minS
   }
 }
 
+/**
+ * Every corner of every triangle of a posed model (rest when no joints are given), in model space, as the exporter
+ * keeps it (shrunk joints at the floor): the model's own skinning at the given joints, worked out here and not by the
+ * exporter. Null when the file is refused.
+ */
+export function posedPoints(bytes: Uint8Array, jointWorld: readonly Mat4[] | undefined, minScale = 0, limits: Partial<GlbLimits> = {}, floored?: readonly number[], keptWorld?: readonly Mat4[], asImported = false): Vec3[] | null {
+  return posedMesh(bytes, jointWorld, minScale, limits, floored, keptWorld, asImported)?.points ?? null;
+}
+/** posedPoints with every triangle, as three indices into its points. */
+export function posedMesh(bytes: Uint8Array, jointWorld: readonly Mat4[] | undefined, minScale = 0, limits: Partial<GlbLimits> = {}, floored?: readonly number[], keptWorld?: readonly Mat4[], asImported = false): { points: Vec3[]; faces: [number, number, number][] } | null {
+  try {
+    const points: Vec3[] = [], faces: [number, number, number][] = [];
+    profile(bytes, limitsOf(limits), { pose: jointWorld, minScale, floored, keptPose: keptWorld, points, faces, boneRest: asImported });
+    return { points, faces };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * How far apart, at most, the joints of one vertex put it when each stands at its bone as the exporter's importer
+ * rests them, in model units: 0 when every vertex's joints were bound in one pose. Above that, the exporter's skinning
+ * (`posedPoints(..., asImported)`) differs from the file's own as those joints move apart. Null when the file is refused.
+ */
+export function bindSpread(bytes: Uint8Array, limits: Partial<GlbLimits> = {}): number | null {
+  try {
+    const spread = { most: 0 };
+    profile(bytes, limitsOf(limits), { bindSpread: spread });
+    return spread.most;
+  } catch {
+    return null;
+  }
+}
+
 /** Joints scaled below `min`, and what keeping them at `min` could move. */
 export type ScaleFloor = {
   /** Node indices of the skeleton's joints (and nodes between joints) with a scale below the minimum. */
@@ -348,7 +413,7 @@ export type JointSizes = readonly ({ most: number; least: number } | null)[];
  * pose: joints placed there. minScale: judge faces with joints at no less than this. travel, sizes, out: a scaleFloor
  * query. keptPose: the posed joints as the exporter keeps them (see posedBounds).
  */
-type ProfileQuery = { pose?: readonly Mat4[]; minScale?: number; travel?: readonly number[]; sizes?: JointSizes; out?: ScaleFloor; digest?: string; floored?: readonly number[]; keptPose?: readonly Mat4[] };
+type ProfileQuery = { pose?: readonly Mat4[]; minScale?: number; travel?: readonly number[]; sizes?: JointSizes; out?: ScaleFloor; digest?: string; floored?: readonly number[]; keptPose?: readonly Mat4[]; points?: Vec3[]; faces?: [number, number, number][]; boneRest?: boolean; bindSpread?: { most: number } };
 
 /**
  * What raising every joint scale under `min` to `min` could move, for an exporter that cannot write smaller ones.
@@ -415,7 +480,7 @@ function forExport(v: unknown, top = false): unknown {
   return out;
 }
 
-function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel, sizes, out, digest: known, floored, keptPose }: ProfileQuery = {}): { profile: AssetProfile; report: GlbReport; motion: AssetMotion } {
+function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel, sizes, out, digest: known, floored, keptPose, points, faces, boneRest, bindSpread }: ProfileQuery = {}): { profile: AssetProfile; report: GlbReport; motion: AssetMotion } {
   const { json, bin } = readContainer(bytes, lim);
   const notes: string[] = [];
   const asset = json.asset;
@@ -645,6 +710,22 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
     for (const c of arr((nodes[n] as J).children, "children")) stack.push({ n: c as number, m: w });
   }
   const keeps = shrunk.size > 0 || keptAt.size > 0;
+  /**
+   * A node's bone as Blender's glTF importer rests it (no bind pose guessed): each node's own place and turn, its scale
+   * left out, from the top. The importer skins every vertex into these bones once; a vertex whose joints were bound in
+   * different poses then moves unlike the file's own skinning as the joints move apart.
+   */
+  const boneAt = new Map<number, Mat4>();
+  const boneOf = (n: number): Mat4 => {
+    const done = boneAt.get(n);
+    if (done) return done;
+    const nd = nodes[n] as J, d = nd.matrix !== undefined ? mdecompose(local[n]!) : null;
+    const t = (d ? d.t : (nd.translation as Vec3 | undefined) ?? [0, 0, 0]) as Vec3, q = (d ? d.q : (nd.rotation as Quat | undefined) ?? [0, 0, 0, 1]) as Quat;
+    const own = mfromTRS(t, q.every(Number.isFinite) ? qnorm(q) : [0, 0, 0, 1], [1, 1, 1]), p = parent[n];
+    const b = p === null || p === undefined ? own : mmul(boneOf(p), own);
+    boneAt.set(n, b);
+    return b;
+  };
 
   // Per node under a shrunk joint: how far a point at distance r from it can be from that joint, a + g * r (as the file
   // has it, plus as the least scale leaves it). Lengths going down are multiplied by the most a node stretches; a joint's
@@ -725,8 +806,12 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
     const mesh = meshes[n.mesh as number];
     if (!isObj(mesh)) refuse(`mesh ${String(n.mesh)} is malformed`);
     const skin = n.skin !== undefined ? skinData[n.skin as number]! : null;
-    const jointMats = skin ? skin.joints.map((j, k) => mmul(world[j] ?? refuse("a joint is not part of the scene"), skin.ibm[k]!)) : null;
-    const keptMats = skin && keeps ? skin.joints.map((j, k) => mmul(kept[j] ?? world[j]!, skin.ibm[k]!)) : null;
+    // The importer's bones and what it bakes each vertex to: its skinning by every joint at the bone rest (see boneOf).
+    const bones = skin && (boneRest || bindSpread) ? skin.joints.map((j) => boneOf(j)) : null;
+    const toRest = bones ? bones.map((b, k) => mmul(b, skin!.ibm[k]!)) : null;
+    const boneInv = boneRest && bones ? bones.map((b) => inverseOf(b) ?? refuse("a joint's bone cannot be inverted")) : null;
+    const jointMats = skin ? skin.joints.map((j, k) => mmul(world[j] ?? refuse("a joint is not part of the scene"), boneInv ? boneInv[k]! : skin.ibm[k]!)) : null;
+    const keptMats = skin && keeps ? skin.joints.map((j, k) => mmul(kept[j] ?? world[j]!, boneInv ? boneInv[k]! : skin.ibm[k]!)) : null;
     const sets = new Map<string, VertexSet>();
     for (const [pi, prim] of arr((mesh as J).primitives, "primitives").entries()) {
       if (!isObj(prim)) refuse(`mesh primitive ${pi} is malformed`);
@@ -745,13 +830,25 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
         if (ac.type !== "SCALAR" || ![5121, 5123, 5125].includes(ac.componentType)) refuse("mesh indices have the wrong type");
         indexCount = ac.count;
       }
-      // Every consecutive JOINTS_n / WEIGHTS_n pair: a vertex with more than four influences uses several.
+      // Every JOINTS_n / WEIGHTS_n pair, numbered from 0 with no gaps (a vertex with more than four influences uses
+      // several). A set out of that order, or one half of a pair, is skinned differently by each reader, so it is refused.
       const pairs: [number, number][] = [];
-      for (let s = 0; (attrs as J)[`JOINTS_${s}`] !== undefined && (attrs as J)[`WEIGHTS_${s}`] !== undefined; s++) {
-        // Each set is a full read of the vertices, so their number is bounded like any other work.
-        if (s >= MAX_WEIGHT_SETS) refuse(`a shape has more than ${MAX_WEIGHT_SETS} joint-weight sets`);
-        pairs.push([idx((attrs as J)[`JOINTS_${s}`], accessors.length, "joint indices"), idx((attrs as J)[`WEIGHTS_${s}`], accessors.length, "joint weights")]);
+      const numbered = Object.keys(attrs as J).flatMap((k) => { const m = /^(JOINTS|WEIGHTS)_(\d+)$/.exec(k); return m ? [Number(m[2])] : []; });
+      const setCount = numbered.length ? Math.max(...numbered) + 1 : 0;
+      // Each set is a full read of the vertices, so their number is bounded like any other work.
+      if (setCount > MAX_WEIGHT_SETS) refuse(`a shape has more than ${MAX_WEIGHT_SETS} joint-weight sets`);
+      for (let s = 0; s < setCount; s++) {
+        const ja = (attrs as J)[`JOINTS_${s}`], wa = (attrs as J)[`WEIGHTS_${s}`];
+        if (ja === undefined && wa === undefined) refuse(`a shape's joint-weight sets skip set ${s} (they must be numbered from 0 with no gaps), which glTF does not allow`);
+        if (ja === undefined || wa === undefined) refuse("a shape has joints without weights, or weights without joints, which glTF does not allow");
+        const jx = idx(ja, accessors.length, "joint indices"), wx = idx(wa, accessors.length, "joint weights");
+        const J0 = accessors[jx]!, W0 = accessors[wx]!;
+        if (J0.type !== "VEC4" || ![5121, 5123].includes(J0.componentType) || J0.normalized) refuse("a shape's joint numbers must be four whole numbers per vertex (unsigned bytes or shorts), as glTF requires");
+        // Floats are never marked normalized in glTF (normalized is for integer types only); no real model carries it.
+        if (W0.type !== "VEC4" || !((W0.componentType === 5126 && !W0.normalized) || ([5121, 5123].includes(W0.componentType) && W0.normalized))) refuse("a shape's joint weights must be four floats or normalized unsigned bytes or shorts per vertex, as glTF requires");
+        pairs.push([jx, wx]);
       }
+      if (skin && !pairs.length) refuse("a shape on a skinned object has no joint weights, so no reader knows how its skeleton moves it");
       const weightedPrim = !!skin && pairs.length > 0;
       const setKey = weightedPrim ? `${String(pa)}/${pairs.map((p) => p.join(",")).join("/")}` : String(pa);
       let set = sets.get(setKey);
@@ -770,6 +867,7 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
             }
             set.J.push(Js); set.W.push(Ws);
           }
+          checkWeights(set.J, set.W, acc.count);
           weighted.set(n.skin as number, flags);
         }
         sets.set(setKey, set);
@@ -779,13 +877,14 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
       if (indexWork > lim.maxTriangles * 3) refuse(`the GLB draws more than ${lim.maxTriangles * 3} points, more than ${lim.maxTriangles} triangles allow`);
       const { pos, J: Js, W: Ws, at, big, seen } = set;
       const ix = ia === null ? null : read(ia);
+      const listed = new Map<number, number>();
       if (ix) for (let i = 0; i < indexCount; i++) if (ix[i]! >= acc.count) refuse("a mesh index points past its vertices");
       /** Where a vertex is drawn. With shrunk joints, `big` is where it is once they are kept at the least scale. */
       const place = (k: number): Vec3 => {
         const done = at[k];
         if (done) return big[k] ?? done;
-        const v: Vec3 = [pos[k * 3]!, pos[k * 3 + 1]!, pos[k * 3 + 2]!];
-        const skinned = (mats: readonly Mat4[] | null, own: Mat4): Vec3 => {
+        const v0: Vec3 = [pos[k * 3]!, pos[k * 3 + 1]!, pos[k * 3 + 2]!];
+        const skinned = (mats: readonly Mat4[] | null, own: Mat4, v: Vec3 = v0): Vec3 => {
           let x = 0, y = 0, z = 0, wsum = 0;
           if (mats) for (let s = 0; s < Js.length; s++) for (let c = 0; c < 4; c++) {
             const w = Ws[s]![k * 4 + c]!;
@@ -795,21 +894,35 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
           }
           return wsum > 1e-6 ? [x / wsum, y / wsum, z / wsum] : mpoint(own, v);
         };
-        const drawn = (at[k] = skinned(jointMats, world[ni]!));
+        if (bindSpread && toRest && jointMats) {
+          // How far apart the joints of one vertex put it at their bones' rest: none when they were bound in one pose.
+          let first: Vec3 | null = null;
+          for (let s = 0; s < Js.length; s++) for (let c = 0; c < 4; c++) {
+            if (!(Ws[s]![k * 4 + c]! > 0)) continue;
+            const p = mpoint(toRest[Js[s]![k * 4 + c]!]!, v0);
+            if (first) bindSpread.most = Math.max(bindSpread.most, dist(p, first)); else first = p;
+          }
+        }
+        // As the importer has it: baked to the bone rest once, then moved by each joint from its bone.
+        const v = boneRest && toRest && jointMats ? skinned(toRest, world[ni]!) : v0;
+        const drawn = (at[k] = skinned(jointMats, world[ni]!, v));
         if (out) {
           // Whether or not its triangle draws: once enlarged it might.
           let d = 0, sum = 0;
           if (jointMats) for (let s = 0; s < Js.length; s++) for (let c = 0; c < 4; c++) {
             const w = Ws[s]![k * 4 + c]!, j = Js[s]![k * 4 + c]!, u = under[skin!.joints[j]!];
-            if (w > 0) { sum += w; if (u) d += w * (u.a + u.g * len(mpoint(skin!.ibm[j]!, v))); }
+            if (w > 0) { sum += w; if (u) d += w * (u.a + u.g * len(mpoint(skin!.ibm[j]!, v0))); }
           }
           const u = under[ni];
-          out.reach = Math.max(out.reach, sum > 1e-6 ? d / sum : u ? u.a + u.g * len(v) : 0);
+          out.reach = Math.max(out.reach, sum > 1e-6 ? d / sum : u ? u.a + u.g * len(v0) : 0);
         }
-        return keeps ? (big[k] = skinned(keptMats, kept[ni] ?? world[ni]!)) : drawn;
+        return keeps ? (big[k] = skinned(keptMats, kept[ni] ?? world[ni]!, v)) : drawn;
       };
       triangles += keptTriangles(mode, indexCount, ix, lim.maxTriangles - triangles, (a, b, c) => {
         // Only a triangle with an area is seen, so only its corners have a size.
+        // Every corner listed for a read-back, area or not: a package may judge a sliver's area a little differently.
+        if (points) for (const k of [a, b, c]) if (!listed.has(k)) { listed.set(k, points.length); points.push(place(k)); }
+        if (points && faces) faces.push([listed.get(a)!, listed.get(b)!, listed.get(c)!]);
         if (seen[a] && seen[b] && seen[c]) return;
         if (!hasArea(place(a), place(b), place(c))) return;
         for (const k of [a, b, c]) if (!seen[k]) { seen[k] = 1; pts.push(at[k]!); }
@@ -1186,7 +1299,11 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
     else {
       const frames = clipFrameCount(durationS);
       const jointIdx = [...new Set(chans.map((c) => jointOfNode.get(c.node)!))].sort((a, b) => a - b);
-      if (frames * jointIdx.length > budget) leftOut(`clip "${cd.id}" is too long to keep and was skipped`, "it is too long: the model's clips together are over the sample budget");
+      // STEP keys are kept beside the samples and charged with them, counted before any of them is read or judged.
+      const stepped = new Map<string, number>();
+      for (const c of chans) { const k = `${c.node}|${c.path}`; if (c.sampler.interp === "STEP") stepped.set(k, readOnce(c.sampler.input).length); else stepped.delete(k); }
+      const stepKeys = [...stepped.values()].reduce((n, x) => n + x, 0);
+      if (frames * jointIdx.length + stepKeys > budget) leftOut(`clip "${cd.id}" is too long to keep and was skipped`, "it is too long: the model's clips together are over the sample budget");
       else {
         // The last instant is the exact source end, not start + the rounded duration: rounding can land just before
         // the final key, which a STEP channel would then never reach.
@@ -1200,22 +1317,37 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
           // Fold the non-joint nodes between this joint and its parent joint into the sample (as rest calibration did).
           const A = foldedAbove(n);
           const { q: qA, s: sA } = mdecompose(A);
-          const out: { joint: string; rotation?: number[]; translation?: number[]; scale?: number[] } = { joint: rj.name };
+          const out: { joint: string; rotation?: number[]; translation?: number[]; scale?: number[]; steps?: { rotation?: ClipSteps; translation?: ClipSteps; scale?: ClipSteps } } = { joint: rj.name };
           for (const path of ["rotation", "translation", "scale"] as const) {
             const c = [...chans].reverse().find((x) => x.node === n && x.path === path);
             if (!c) continue;
             const ti = readOnce(c.sampler.input), vals = readOnce(c.sampler.output), dims = path === "rotation" ? 4 : 3;
             if (vals.length < ti.length * dims * (c.sampler.interp === "CUBICSPLINE" ? 3 : 1)) refuse(`clip "${cd.id}" has too few values`);
             const flat: number[] = [];
+            // A size is the node's own times the even scale of the nodes folded in above it (see `skewed`).
+            const fold = (v: number[]): number[] => (path === "rotation" ? [...qnorm(qmul(qA, v as unknown as Quat))] : path === "scale" ? v.map((x) => x * sA[0]) : [...mpoint(A, v as unknown as Vec3)]);
+            // A STEP channel also keeps its keys: it holds each until the next key's own time, which may fall between
+            // two of the stage's frames (see ClipSteps). Its samples are those keys as the evaluator applies them: a
+            // key is reached at a sample in its tick or after it (see tickOf), so a 32-bit key time a hair after a
+            // whole frame is that frame, in the samples as on the stage.
+            const step = c.sampler.interp === "STEP" ? { at: [] as number[], values: [] as number[] } : null;
+            if (step) for (let k = 0; k < ti.length; k++) {
+              step.at.push(normNumber(ti[k]! - start));
+              for (const x of fold(sampleChannel(ti, vals, dims, "STEP", ti[k]!, path === "rotation"))) { if (!Number.isFinite(x)) refuse(`clip "${cd.id}" produced a value that is not a number`); step.values.push(x); }
+            }
+            let reachedKey = 0;
             for (const t of times) {
-              const v = sampleChannel(ti, vals, dims, c.sampler.interp, t, path === "rotation");
-              // A size is the node's own times the even scale of the nodes folded in above it (see `skewed`).
-              const r = path === "rotation" ? qnorm(qmul(qA, v as unknown as Quat)) : path === "scale" ? v.map((x) => x * sA[0]) : mpoint(A, v as unknown as Vec3);
+              let r: number[];
+              if (step) {
+                while (reachedKey + 1 < step.at.length && tickOf(step.at[reachedKey + 1]!) <= tickOf(t - start)) reachedKey++;
+                r = step.values.slice(dims * reachedKey, dims * reachedKey + dims);
+              } else r = fold(sampleChannel(ti, vals, dims, c.sampler.interp, t, path === "rotation"));
               for (const x of r) { if (!Number.isFinite(x)) refuse(`clip "${cd.id}" produced a value that is not a number`); flat.push(x); }
               // A cubic size curve can swing below zero between keys that are not: that would mirror the joint too.
               if (path === "scale" && r.some((x) => x < 0)) overshoot = true;
             }
             out[path] = flat;
+            if (step) (out.steps ??= {})[path] = step;
           }
           return out;
         });
@@ -1239,26 +1371,35 @@ function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel
           }
           return true;
         }) && (() => {
-          // Root and pelvis travel is dropped sideways only: the stage keeps the clip's height, so the pelvis must
-          // also come back to the height it started at for the clip to loop without a jump.
-          const at = (f: number) => {
+          // On the pose the stage shows: the pelvis's sideways travel is dropped (the stage pins it over its rest place
+          // and keeps the clip's height), and nothing else is. So every joint, the pelvis's height and any travel of a
+          // second root or of a joint beside the pelvis included, must come back to where it started for the clip to
+          // loop without a jump.
+          const below = new Set([travelJoint]);
+          for (const k of topoOrder(poseJoints!.map((j) => j.parent)) ?? []) { const p = poseJoints![k]!.parent; if (p !== null && below.has(p)) below.add(k); }
+          const rest = restGlobals[travelJoint]!.pos;
+          const at = (f: number): Vec3[] => {
             const locals = poseJoints!.map((j) => ({ positionM: j.restLocal.positionM, rotation: j.restLocal.rotation }));
             for (const cj of joints) {
               const k = byName.get(cj.joint)!;
               if (cj.rotation) locals[k] = { ...locals[k]!, rotation: cj.rotation.slice(4 * f, 4 * f + 4) as unknown as Quat };
               if (cj.translation) locals[k] = { ...locals[k]!, positionM: cj.translation.slice(3 * f, 3 * f + 3) as unknown as Vec3 };
             }
-            return globals(poseJoints!, locals)[travelJoint]!.pos[1];
+            const g = globals(poseJoints!, locals), p = g[travelJoint]!.pos, shift: Vec3 = [rest[0] - p[0], 0, rest[2] - p[2]];
+            return g.map((x, k) => (below.has(k) ? add(x.pos, shift) : x.pos));
           };
-          return Math.abs(at(L) - at(0)) <= CLIP_LOOP_TOLERANCE.offsetOfHeight * height;
+          const a = at(0), b = at(L);
+          return a.every((x, k) => dist(x, b[k]!) <= CLIP_LOOP_TOLERANCE.offsetOfHeight * height);
         })();
         // A skeleton that is not a calibrated figure plays only clips that move: one that holds a single pose for its
         // whole length would leave it sliding stiffly, and a figure that is ready keeps its earlier rule.
         if (overshoot) leftOut(`clip "${cd.id}" gives a joint a negative size (mirrors it) between its keys, which the stage cannot play truthfully, so the clip was left out`, "it gives a joint a negative size (mirrors it), which the stage cannot play truthfully");
         else if (lost) leftOut(`clip "${cd.id}" changes the size of a joint between the stage's frames by more than ${LOST_SWING_OF_SIZE * 100}%, a swing no frame would show, so the clip was left out`, `it changes the size of a joint between the stage's frames (a swing of more than ${LOST_SWING_OF_SIZE * 100}% that no frame shows), which the stage cannot play truthfully`);
         else if (judged?.still) leftOut(`clip "${cd.id}" holds one pose and never moves`, "it holds one pose for its whole length, so it never changes the pose");
+        // The stepped keys it keeps are stored and evaluated beside its samples, so they are charged to the budget too.
+        else if (frames * jointIdx.length + stepKeysOf(joints) > budget) leftOut(`clip "${cd.id}" is too long to keep and was skipped`, "it is too long: the model's clips together are over the sample budget");
         else {
-          budget -= frames * jointIdx.length;
+          budget -= frames * jointIdx.length + stepKeysOf(joints);
           if (shortKey) buf.notes.push(`clip "${cd.id}" changes the size of a joint faster than the stage's frames follow: between two frames it is more than ${LOST_SWING_OF_SIZE * 100}% off the file's curve, which the stage joins with a straight line`);
           buf.sampled.push({ id: cd.id, fps: CLIP_FPS, frames, durationS, loops, joints });
           usable = true;

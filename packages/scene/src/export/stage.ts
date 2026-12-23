@@ -11,7 +11,7 @@ import { assertSnapshot } from "../snapshot.ts";
 import type { Id, Snapshot } from "../types.ts";
 import { planExport, type ExportPlan } from "./plan.ts";
 import { MAX_JOINTS } from "../rig.ts";
-import { parseReadback, READBACK_MAX_FRAMES, readbackQuery, verifyReadback, type Readback, type ReadbackQuery } from "./readback.ts";
+import { checkReadback, keyedReadback, READBACK_MAX_FRAMES, readbackQuery, unpackReadback, type Readback, type ReadbackChecked, type ReadbackQuery } from "./readback.ts";
 import { blenderArgs, ERROR_LINE_CHARS, errorLine, JobFileError, lastLines, readJobFile, resolveTools, runProcess, scrubbedEnv, USER_DIR, type ToolOptions } from "./run.ts";
 
 export type Budget = { trianglesPerMember: number; texturePx: number; packageBytes: number };
@@ -42,6 +42,8 @@ export type ExportPackage = {
   blenderVersion: string;
   ms: number;
   plan: ExportPlan;
+  /** What the read-back compared: joints at every sample and between every two, and every drawn corner both ways. */
+  checked: ReadbackChecked;
 };
 /**
  * ok: every member is in the package, the package reads back as the bake it was made from, and ARKit validation
@@ -73,8 +75,13 @@ const script = (name: string) => fileURLToPath(new URL(`./blender/${name}`, impo
 export const MAX_PACKAGE_BYTES = 512 * 1024 * 1024;
 /** Largest package report (stats.json) read from a job folder. */
 export const MAX_STATS_BYTES = 1024 * 1024;
-/** Largest readback result (out.json) read from a job folder: every joint of the largest show at every frame fits (82 MB measured). */
+/**
+ * Largest readback result read from a job folder: the reader's numbers (out.json.bin, float32) and, apart, its
+ * description (out.json). The reader refuses in plain words, before writing, a show whose numbers would be larger.
+ */
 export const MAX_READBACK_BYTES = 256 * 1024 * 1024;
+/** Largest description of a readback (out.json): its counts, names and boxes, never its numbers. */
+export const MAX_READBACK_HEAD_BYTES = 16 * 1024 * 1024;
 /** Longest time limit an export or readback takes, ms. */
 export const MAX_TIMEOUT_MS = 60 * 60 * 1000;
 
@@ -199,7 +206,7 @@ export async function exportStage(input: Snapshot, assets: Readonly<Record<strin
     const unmeasured = plan.data.members.filter((m) => m.kind === "text" && members.find((x) => x.id === m.id)?.textWidthM === undefined);
     if (unmeasured.length) return { status: "failed", reason: "readback", message: `The package report does not say how wide ${unmeasured.map((m) => input.scene.members[m.id]?.name ?? m.id).join(", ")} was set, so nothing was exported.` };
     const textWidthM = Object.fromEntries(members.flatMap((m) => (m.textWidthM !== undefined ? [[m.id, m.textWidthM]] : [])));
-    const problems = verifyReadback(input, plan, query, rb.raw, { textWidthM });
+    const { problems, checked } = checkReadback(input, plan, query, rb.raw, { textWidthM });
     if (problems.length) return { status: "failed", reason: "readback", message: `The package does not match the stage, so nothing was exported: ${problems.slice(0, 3).join("; ")}${problems.length > 3 ? ` (and ${problems.length - 3} more)` : ""}.` };
     const lateCheck = stopped("Checking the package");
     if (lateCheck) return lateCheck;
@@ -222,16 +229,19 @@ export async function exportStage(input: Snapshot, assets: Readonly<Record<strin
     if (validation.state === "failed") warnings.push("The package failed the ARKit check.");
     if (validation.state === "unavailable") warnings.push("The package was not checked for ARKit; install usdchecker to check it.");
     const status = validation.state === "failed" ? "invalid" : validation.state === "unavailable" ? "unvalidated" : plan.omitted.length ? "incomplete" : "ok";
-    return { status, usdz, bytes, revision: input.revision, members, omitted: plan.omitted, validation, warnings, blenderVersion: stats.blender, ms: Date.now() - started, plan };
+    return { status, usdz, bytes, revision: input.revision, members, omitted: plan.omitted, validation, warnings, blenderVersion: stats.blender, ms: Date.now() - started, plan, checked };
   }
 }
 
 type ReadbackRun = { state: "done"; raw: unknown } | { state: "failed"; message: string } | { state: "cancelled" } | { state: "timeout" };
 
-/** Run readback_usd.py on the job folder's stage.usdz; the raw out.json is returned unchecked. */
+/**
+ * Run readback_usd.py on the job folder's stage.usdz. Its description (out.json) and numbers (out.json.bin) are
+ * returned unchecked, together, as one packed readback (checkReadback and unpackReadback check them).
+ */
 async function runReadback(blender: string, dir: string, query: ReadbackQuery, o: { left: () => number; signal?: AbortSignal }): Promise<ReadbackRun> {
   // Built from the known fields only: the package opened is always the job folder's own.
-  await writeFile(join(dir, "query.json"), JSON.stringify({ usdz: join(dir, "stage.usdz"), frames: query.frames, shapeFrames: query.shapeFrames, members: query.members, ...(query.sized?.length ? { sized: query.sized } : {}) }));
+  await writeFile(join(dir, "query.json"), JSON.stringify({ usdz: join(dir, "stage.usdz"), frames: query.frames, between: query.between ?? [], shapeFrames: query.shapeFrames, members: query.members, ...(query.sized?.length ? { sized: query.sized } : {}), maxBytes: MAX_READBACK_BYTES }));
   const scriptPath = join(dir, "readback_usd.py");
   await writeFile(scriptPath, await readFile(script("readback_usd.py")));
   // Asked for only now, so the time spent writing the files above counts.
@@ -245,19 +255,30 @@ async function runReadback(blender: string, dir: string, query: ReadbackQuery, o
     const err = r.stderr.split(/\r?\n/).find((l) => l.startsWith("STAGE-READBACK-ERROR: "));
     return { state: "failed", message: err ? errorLine(err, "STAGE-READBACK-ERROR: ", dir) : lastLines(r.stderr || r.stdout, dir) };
   }
-  let text: string;
-  try { text = await readText(join(dir, "out.json"), MAX_READBACK_BYTES, "the reader's result"); } catch (e) {
+  let text: string, bin: Uint8Array;
+  try {
+    text = await readText(join(dir, "out.json"), MAX_READBACK_HEAD_BYTES, "the reader's result");
+    bin = await readJobFile(join(dir, "out.json.bin"), MAX_READBACK_BYTES, "the reader's numbers");
+  } catch (e) {
     if (e instanceof JobFileError) return { state: "failed", message: e.message.endsWith("was not written") ? "the reader wrote no usable result" : e.message };
     throw e;
   }
-  try { return { state: "done", raw: JSON.parse(text) }; } catch { return { state: "failed", message: "the reader wrote no usable result" }; }
+  let head: unknown;
+  try { head = JSON.parse(text); } catch { return { state: "failed", message: "the reader wrote no usable result" }; }
+  if (!head || typeof head !== "object") return { state: "failed", message: "the reader wrote no usable result" };
+  const floats = "floats" in head ? head.floats : undefined;
+  if (bin.byteLength % 4 || floats !== bin.byteLength / 4) return { state: "failed", message: "the reader's numbers are not as many as it says it wrote" };
+  // Copied so the numbers start on a float boundary whatever buffer the file was read into.
+  const data = new Float32Array(new Uint8Array(bin).buffer);
+  return { state: "done", raw: keyedReadback({ ...head, data }, query) };
 }
 
-/** The frames, shape frames, members and joint names a readback may ask for: what readbackQuery can produce. */
-const FrameIndex = z.number().int().min(0).max(24 * 61);
+/** The time codes, shape frames, members and joint names a readback may ask for: what readbackQuery can produce. */
+const TimeCode = z.number().finite().min(0).max(24 * 61);
 const QueryS = z.object({
-  frames: z.array(FrameIndex).max(READBACK_MAX_FRAMES),
-  shapeFrames: z.array(FrameIndex).max(8),
+  frames: z.array(TimeCode).max(READBACK_MAX_FRAMES),
+  between: z.array(TimeCode).max(READBACK_MAX_FRAMES).optional(),
+  shapeFrames: z.array(TimeCode).max(8),
   members: z.record(z.string().regex(/^member_[0-9]{1,4}$/), z.array(z.string().min(1).max(128)).max(MAX_JOINTS)).refine((m) => Object.keys(m).length <= 64, "too many members"),
   sized: z.array(z.string().regex(/^member_[0-9]{1,4}$/)).max(64).optional(),
 });
@@ -285,7 +306,7 @@ export async function readBackUsdz(usdz: Uint8Array, query: ReadbackQuery, opts:
       const r = await runReadback(tools.blender!, dir, q.data, { left, signal: opts.signal });
       if (r.state === "failed") return { ok: false as const, message: r.message };
       if (r.state !== "done") return was(opts.signal?.aborted ? "cancelled" : r.state);
-      const p = parseReadback(r.raw);
+      const p = unpackReadback(r.raw, q.data);
       return p.ok ? { ok: true as const, readback: p.readback } : { ok: false as const, message: p.message };
     } catch (e) {
       if (opts.signal?.aborted) return was("cancelled");

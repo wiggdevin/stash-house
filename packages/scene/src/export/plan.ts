@@ -1,15 +1,16 @@
 // Turns a baked scene into the data-only input of the fixed Blender script. Pure: no files, no processes.
 // Blender axes are Z up with the viewer at -Y; the card frame is Y up with the viewer at +Z. C maps card to Blender.
-import { bake, clipSamplesOf, jointGlobals, profileOf, skeletonOf, timelineOf, type Baked } from "../evaluate.ts";
+import { bakeIn, clipSamplesOf, context, MAX_JUMP_CANDIDATES, jointGlobals, jumpsIn, profileOf, skeletonOf, timelineOf, type Baked } from "../evaluate.ts";
 import { checkMotion, checkProfile } from "../assets.ts";
-import { inspectForExport, scaleFloor, type JointSizes, type Renamer, type ScaleFloor } from "../glb/index.ts";
+import { bindSpread, inspectForExport, posedPoints, scaleFloor, type JointSizes, type Renamer, type ScaleFloor } from "../glb/index.ts";
 import { hashJson, sha256 } from "../hash.ts";
-import { dist, mfromPose, mfromTRS, minvert, mmul } from "../math.ts";
+import { assertSnapshot } from "../snapshot.ts";
+import { dist, mfromPose, mfromTRS, minvert, mmul, type Mat4 } from "../math.ts";
 import { globals, hasSize, jointMatrices } from "../rig.ts";
-import { sampleTimes } from "../timeline.ts";
+import { FPS, frameTicks, TICK_RATE, TICKS_PER_FRAME } from "../timeline.ts";
 import type { AssetProfile, Id, Pose, Quat, Snapshot, Vec3 } from "../types.ts";
 
-export const EXPORT_DATA_VERSION = 1;
+export const EXPORT_DATA_VERSION = 2;
 /** Scale used for a member that is not shown. Never zero and never hidden: both break the target player. */
 export const HIDDEN_SCALE = 0.001;
 /**
@@ -72,11 +73,17 @@ export type ExportMemberData =
     }
   | { key: string; id: Id; name: string; kind: "text"; text: string; color: [number, number, number]; heightM: number; mover: number[][] };
 
+/** Most jumps one package holds: one a frame on average over the longest show. */
+export const MAX_HOLDS = 60 * 24;
+
 export type ExportData = {
   version: typeof EXPORT_DATA_VERSION;
   revision: string;
   fps: number;
+  /** Samples per member, in time order (see ExportPlan.samples). */
   frames: number;
+  /** The time code of each sample (frames, fractional; see codeOfTick), which the script writes sample i at. */
+  codes: number[];
   maxTexturePx: number;
   members: ExportMemberData[];
 };
@@ -103,8 +110,39 @@ export type ExportPlan = {
    * joint below them carries (see ScaleFloor.between). The readback expects exactly these.
    */
   sized?: Record<string, { folds: number[]; enclosing: number[]; between: { joint: number | null; rel: number[]; grow: number[]; below: number[] }[] }>;
+  /**
+   * Every sample the package carries, in time order, each at a tick of the show's clock and its time code: the whole
+   * frames, the end, and for every jump its tick and the tick before it (see samplesFor). The one table the bake, the
+   * data, the script and the read-back all use.
+   */
+  samples: { tick: number; code: number }[];
+  /** The bake at the samples, each on the "in" side of its tick: sample i is baked.times[i]. */
   baked: Baked;
 };
+
+/**
+ * Where a tick lands on the package's time line: frame i is time code i, and the end (which may fall short of a whole
+ * frame) is the last code; a tick in the last part frame lands in proportion.
+ */
+export function codeOfTick(totalTick: number, tick: number): number {
+  const whole = frameTicks(totalTick).length - 2, at = whole * TICKS_PER_FRAME;
+  if (tick <= at || totalTick <= at) return tick / TICKS_PER_FRAME;
+  return whole + (tick - at) / (totalTick - at);
+}
+/** The same for a show time, taken to its tick first. */
+export const timeCodeOf = (times: readonly number[], t: number): number => codeOfTick(Math.round(times[times.length - 1]! * TICK_RATE), Math.round(t * TICK_RATE));
+
+/**
+ * The samples of a show with these jumps (ticks): every whole frame and the end, and both sides of each jump: its own
+ * tick (the "in" side, from the jump on) and the tick before it, which keeps the pose from before the jump. A player
+ * joins two samples by a line, so the jump plays inside one tick (1/24,000 s). Two jumps a tick apart share their
+ * sample, written once; a jump on a whole frame or the end is that sample. Sorted and distinct.
+ */
+export function samplesFor(totalTick: number, jumps: readonly number[]): { tick: number; code: number }[] {
+  const ticks = new Set(frameTicks(totalTick));
+  for (const t of jumps) if (t > 0 && t <= totalTick) { ticks.add(t); ticks.add(t - 1); }
+  return [...ticks].sort((a, b) => a - b).map((tick) => ({ tick, code: codeOfTick(totalTick, tick) }));
+}
 
 const srgbToLinear = (c: number): number => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
 function hexColor(hex: string): [number, number, number] {
@@ -116,6 +154,14 @@ function moverFrames(world: readonly Pose[], shown: readonly boolean[]): number[
   return world.map((p, k) => [...toB(p.positionM), ...quatToB(p.rotation), shown[k] ? 1 : HIDDEN_SCALE].map(round));
 }
 
+/**
+ * How far a package may be from its bake. Measured on real Blender 5 packages: roots and joints within a few
+ * micrometres, rotations within 0.003 degrees (float32 in USD), shapes within a micrometre. `ownAxisDeg`: each own
+ * axis of a sized joint came back within 0.002 degrees across the test packages, and within 0.0001 on a real 77-joint
+ * character; half-float sizes alone could lean an axis by at most about 1/2048 radian (0.03 degrees), and the
+ * smallest turn a review found hidden by a flattened joint was 90.
+ */
+export const READBACK_TOLERANCE = { rootM: 1e-5, jointM: 1e-4, rotationDeg: 0.05, scale: 1e-3, boundsOfHeight: 1e-3, sizeRatio: 2e-3, ownAxisDeg: 0.25 } as const;
 export type PlanFailure = { ok: false; reason: "asset-mismatch" | "missing-model" | "missing-motion" | "empty" | "error"; message: string };
 export type PlanResult = { ok: true; plan: ExportPlan } | PlanFailure;
 
@@ -127,14 +173,33 @@ export type PlanResult = { ok: true; plan: ExportPlan } | PlanFailure;
  * intake never sets, is the owner's own. Each GLB is re-checked here and renamed for export. Empty members and pictures are left out
  * with a reason (the result says so); nothing is invented for them. A plan with no members at all is refused.
  */
-export function planExport(input: Snapshot, assets: Readonly<Record<string, Uint8Array>>, opts: { maxTexturePx?: number; maxModelBytes?: number; maxDataBytes?: number } = {}): PlanResult {
-  // The motion's size is known before any of it is built: every joint of every figure at every frame.
-  const frameCount = sampleTimes(timelineOf(input).totalS).length;
-  let jointFrames = 0;
-  for (const [id, m] of Object.entries(input.scene.members)) if (m.source.kind === "model") jointFrames += (skeletonOf(input, id)?.joints.length ?? 0) * frameCount;
-  if (jointFrames > MAX_JOINT_FRAMES) {
-    const joints = jointFrames / frameCount;
-    return { ok: false, reason: "error", message: `The stage has too much motion for one AR file: ${joints} figure joints over ${frameCount} frames is more than the ${MAX_JOINT_FRAMES} joint-frames a package can carry. Shorten the show to at most ${Math.max(1, Math.floor((MAX_JOINT_FRAMES / joints - 1) / 24))} s, or use fewer figures or figures with fewer joints.` };
+export function planExport(input: Snapshot, assets: Readonly<Record<string, Uint8Array>>, opts: PlanOptions = {}): PlanResult {
+  assertSnapshot(input);
+  // A planning step that breaks is a refusal in words, never an exception out of the export.
+  try {
+    return planned(input, assets, opts);
+  } catch (e) {
+    const why = e instanceof Error ? e.message : String(e);
+    return { ok: false, reason: "error", message: `The stage could not be planned for export (${why.replace(/[.\s]+$/, "")}), so nothing was exported.` };
+  }
+}
+
+type PlanOptions = { maxTexturePx?: number; maxModelBytes?: number; maxDataBytes?: number };
+
+function planned(input: Snapshot, assets: Readonly<Record<string, Uint8Array>>, opts: PlanOptions): PlanResult {
+  // The motion's size is known before any of it is built: every joint of every figure at every sample, the whole
+  // frames and both sides of every jump.
+  const ctx = context(input);
+  const jumps = jumpsIn(ctx);
+  if (!jumps) return { ok: false, reason: "error", message: `The show could jump (a cut, a key, a span's edge, a stepped key or a loop's end) at more than ${MAX_JUMP_CANDIDATES} moments, too many to check for one AR file. Use fewer cuts, keys or stepped keys, or a shorter show.` };
+  if (jumps.length > MAX_HOLDS) return { ok: false, reason: "error", message: `The show jumps (a cut, something shown or hidden, a stepped key) at ${jumps.length} moments, more than the ${MAX_HOLDS} one AR file can hold. Use fewer cuts or stepped keys, or a shorter show.` };
+  const samples = samplesFor(ctx.tl.totalTick, jumps);
+  const frameCount = frameTicks(ctx.tl.totalTick).length, sampleCount = samples.length;
+  let joints = 0;
+  for (const [id, m] of Object.entries(input.scene.members)) if (m.source.kind === "model") joints += skeletonOf(input, id)?.joints.length ?? 0;
+  if (joints * sampleCount > MAX_JOINT_FRAMES) {
+    const n = jumps.length;
+    return { ok: false, reason: "error", message: `The stage has too much motion for one AR file: ${joints} figure joints over ${frameCount} frames${n ? ` and both sides of ${n} jumps (${sampleCount} samples)` : ""} is more than the ${MAX_JOINT_FRAMES} joint-frames a package can carry. ${n * 2 > frameCount ? "Use fewer cuts, shows and hides or stepped keys, " : `Shorten the show to at most ${Math.max(1, Math.floor((MAX_JOINT_FRAMES / joints - 1 - 2 * n) / 24))} s, `}or use fewer figures or figures with fewer joints.` };
   }
   const maxModelBytes = lowerLimit(opts.maxModelBytes, MAX_MODEL_BYTES), maxDataBytes = lowerLimit(opts.maxDataBytes, MAX_DATA_BYTES);
   // Every clip move in a shot that plays must have samples that drive the member's skeleton. The evaluator keeps the
@@ -151,8 +216,9 @@ export function planExport(input: Snapshot, assets: Readonly<Record<string, Uint
       }
     }
   }
-  const baked = bake(input);
-  const data: ExportData = { version: EXPORT_DATA_VERSION, revision: input.revision, fps: baked.fps, frames: baked.times.length, maxTexturePx: opts.maxTexturePx ?? 1024, members: [] };
+  // Every sample the package carries, each evaluated at its own tick on its "in" side: what is written is what was asked.
+  const baked = bakeIn(ctx, samples.map((x) => x.tick / TICK_RATE));
+  const data: ExportData = { version: EXPORT_DATA_VERSION, revision: input.revision, fps: baked.fps, frames: samples.length, codes: samples.map((x) => x.code), maxTexturePx: opts.maxTexturePx ?? 1024, members: [] };
   const files: Record<string, Uint8Array> = {};
   const omitted: ExportPlan["omitted"] = [];
   const keys: Record<Id, string> = {};
@@ -200,7 +266,7 @@ export function planExport(input: Snapshot, assets: Readonly<Record<string, Uint
    */
   const travelOf = (id: Id): number[] | null => {
     const rig = skeletonOf(input, id), b = baked.members[id];
-    return rig && b?.jointLocal ? rig.joints.map((r, j) => Math.max(...b.jointLocal!.map((locals) => dist(locals[j]!.positionM, r.restLocal.positionM)))) : null;
+    return rig && b?.jointLocal ? rig.joints.map((r, j) => b.jointLocal!.reduce((most, locals) => Math.max(most, dist(locals[j]!.positionM, r.restLocal.positionM)), 0)) : null;
   };
   /** The most and least each joint of a member's figure is scaled along any axis, when its clips change a size. */
   const sizesOf = (id: Id): JointSizes | undefined => {
@@ -240,6 +306,33 @@ export function planExport(input: Snapshot, assets: Readonly<Record<string, Uint
     const shared = floors.get(digest)!;
     return floorFits(shared, height) ? shared : scaleFloor(bytes, MIN_JOINT_SCALE, travels.get(id)!, {}, sized.get(id));
   };
+  const spreads = new Map<string, number | null>(), restOff = new Map<string, number>();
+  /**
+   * The most a model's drawn points are off its own skinning in the exporter's (see bindSpread), in model units, over
+   * these joint poses (its rest when there are none). A vertex whose joints agree at their bones is never off; where
+   * they disagree, a joint carries the disagreement no further than its own size, so frames are compared one by one
+   * only when that bound is beyond `tol`. Zero when the file cannot be read here (the read-back still compares).
+   */
+  const skinOff = (digest: string, bytes: Uint8Array, poses: Mat4[][] | null, tol: number): number => {
+    if (!spreads.has(digest)) spreads.set(digest, bindSpread(bytes));
+    const spread = spreads.get(digest);
+    if (!spread) return 0;
+    const size = (x: Mat4) => Math.max(Math.hypot(x[0]!, x[1]!, x[2]!), Math.hypot(x[4]!, x[5]!, x[6]!), Math.hypot(x[8]!, x[9]!, x[10]!));
+    // A running maximum: a show's poses are every joint at every frame, far more numbers than one call can take.
+    if (poses && spread * poses.reduce((most, p) => p.reduce((m, x) => Math.max(m, size(x)), most), 0) <= tol) return 0;
+    const at = (pose: Mat4[] | undefined) => {
+      const want = posedPoints(bytes, pose), got = posedPoints(bytes, pose, 0, {}, undefined, undefined, true);
+      if (!want || !got || want.length !== got.length) return 0;
+      return want.reduce((most, x, k) => Math.max(most, dist(x, got[k]!)), 0);
+    };
+    if (!poses) {
+      if (!restOff.has(digest)) restOff.set(digest, at(undefined));
+      return restOff.get(digest)!;
+    }
+    let most = 0;
+    for (const p of poses) if ((most = Math.max(most, at(p))) > tol) break;
+    return most;
+  };
   const fail = (reason: PlanFailure["reason"], message: string) => { failure ??= { ok: false, reason, message }; };
   ids.forEach((id, i) => {
     if (failure) return;
@@ -271,6 +364,10 @@ export function planExport(input: Snapshot, assets: Readonly<Record<string, Uint
     const fit = conj(mmul(mfromTRS([0, 0, 0], [0, 0, 0, 1], [b.scale, b.scale, b.scale]), mfromPose(prof.modelToMember)));
     const out: ExportMemberData = { key, id, name: m.name, kind: "model", glb: file, fit: rows(fit), mover, nodeScales: Object.fromEntries(Object.entries(rw.glb.nodeScales).map(([n, v]) => [n, v.map(round)])) };
     const rig = skeletonOf(input, id);
+    // Points that blend joints bound apart: the exporter's importer bakes them to its bones once (see bindSpread).
+    const tol = READBACK_TOLERANCE.boundsOfHeight * prof.nativeHeight;
+    const off = skinOff(want, rw.glb.bytes, rig && b.jointLocal ? (sized.has(id) ? b.jointLocal.map((l) => jointMatrices(rig.joints, l)) : b.jointLocal.map((l) => jointGlobals(rig, l).map((g) => mfromTRS(g.pos, g.rot, [g.scale, g.scale, g.scale])))) : null, tol);
+    if (off > tol) return fail("error", `${m.name} has points that blend joints bound in different poses or at different sizes, and the exporter binds every joint at its rest pose without its size, so its shape would be up to ${(off * b.scale * 1000).toFixed(2)} mm off where the model puts it. Bind the model at its rest pose and apply its joints' scale, then check it again before exporting.`);
     if (rig && b.jointLocal) {
       if (rw.glb.jointNodes.length !== rig.joints.length) return fail("asset-mismatch", `The skeleton of ${m.name} does not match its checked profile; export stopped.`);
       // A joint's scale never changes, so it cancels out of every delta; left out, a joint shrunk to nothing still inverts.
@@ -313,5 +410,5 @@ export function planExport(input: Snapshot, assets: Readonly<Record<string, Uint
   // UTF-8 is at most three bytes per UTF-16 unit, so most data files are measured without encoding them.
   const dataBytes = dataJson.length * 3 <= maxDataBytes ? dataJson.length : new TextEncoder().encode(dataJson).length;
   if (dataBytes > maxDataBytes) return { ok: false, reason: "error", message: `The stage's motion takes ${Math.ceil(dataBytes / 1048576)} MB, more than the ${Math.floor(maxDataBytes / 1048576)} MB an AR file's data can hold. Shorten the show, or use fewer figures or figures with fewer joints.` };
-  return { ok: true, plan: { data, dataJson, files, omitted, keys, floored, ...(Object.keys(sizedKeys).length ? { sized: sizedKeys } : {}), baked } };
+  return { ok: true, plan: { data, dataJson, files, omitted, keys, floored, ...(Object.keys(sizedKeys).length ? { sized: sizedKeys } : {}), samples, baked } };
 }

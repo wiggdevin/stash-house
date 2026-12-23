@@ -360,7 +360,7 @@ describe("review 1: what is kept, in what order, and through which public paths"
   });
 
   it("9. a profile checked before sizes played is visibly old: a new revision, and its export asks to check the model again", () => {
-    expect(EVAL_PROFILE).toBe("stash-stage-eval-7");
+    expect(EVAL_PROFILE).toBe("stash-stage-eval-8");
     const s = staged(makeLampGlb([SQUASH]), "squash", 1);
     const digest = Object.keys(s.assets)[0]!, prof = s.assets[digest]!;
     // As intake wrote it before: the size clip refused, no clips to play.

@@ -42,6 +42,17 @@ Code is the source (`packages/scene/src`); this note holds the rules that code m
 - Queries land on the same 1e-6 grid. Intervals are half-open (`from ≤ u < to`) except at the end of the last shot.
   Every instant has two sides: `evaluate(input, t, "in")` (default) is what starts at `t`, `"out"` is what ends there.
   At a shot boundary the out side is the end of the previous shot.
+- One clock (`timeline.ts`): every show time is read once as its nearest tick, `tickOf(t)`, 24,000 a second (1,000 a
+  frame), and times are compared only as ticks, exactly. The evaluator (clip starts and ends, STEP keys, shows and
+  hides, holds, which root keys a move or hold starts from, how far a hold carries), the export plan, clip intake and
+  the read-back all read the same tick; there is no tolerance anywhere else. Two events less than half a tick apart
+  are the same instant, and an event shorter than a tick collapses: a show and hide inside one tick never shows, a
+  hold of under a tick holds for that one tick, and a root key inside a hold's or release's first tick belongs to it.
+  A span that collapses still owns its one tick, so what it does there is not lost. The before sample of a jump is
+  the tick before it (1/1000 frame early) and plays the jump's out side. Keys at u=0 and u=1 are the shot's ends.
+- One table of samples (`ExportPlan.samples`, `{tick, code}`): every whole frame, the end, and both sides of every
+  jump, in order. The bake is indexed by it, the exporter keys at its codes (`ExportData.codes`, data version 2), and
+  the read-back works the same table out again from the snapshot and refuses a package whose samples differ.
 - A beat without a key at 0 starts from the previous end pose. A blank shot carries over the whole last solved pose,
   joints included, and is flagged.
 - Bake and export sample at 24 fps with an explicit final sample; the exported length rounds up to whole frames.
@@ -70,6 +81,11 @@ Code is the source (`packages/scene/src`); this note holds the rules that code m
   profile (the clip plays). Read under the old profile it would play nothing where the file moves, so it must not pass
   for a current one. With the new profile every revision changes; at export the file is inspected again, its profile
   differs, and the export stops with `asset-mismatch` ("check the model again"). There is no compatibility code.
+  Moves as staged bumped it to `stash-stage-eval-8`: a STEP key holds until its own time, a loop is judged closed on
+  every joint (a second root, or motion outside the main root, too), and at the instant a loop repeats a frame reads
+  the next pass. A clip with STEP keys now carries them in its samples, so its motion fingerprint changes too. A skin
+  whose weights glTF does not allow is now refused at intake (see GLB input), and one whose weights do not add up to 1
+  is skinned with them scaled to 1, as players and the exporter do.
   Everything without sizes is otherwise stored, evaluated and exported as before (only the revision differs).
   Results, reports and exports carry their revision.
 - Every change is a batch of typed `EditOp`s through `applyOps(snapshot, ops, expectedRevision)`:
@@ -155,9 +171,11 @@ Playing the model's own clips is a capability of its skeleton, separate from bei
   - "all its keys fall at one instant, so it never changes the pose"
   - "it is too long: the model's clips together are over the sample budget". Clips that change no size are admitted
     first and size clips from the budget left, so new size clips never push out a clip that played before them;
-    clips, refusals and notes stay in the file's order.
+    clips, refusals and notes stay in the file's order. The STEP keys a clip keeps beside its samples are charged to
+    the same budget.
   - "it holds one pose for its whole length, so it never changes the pose". This one applies only to skeletons that
-    are not `ready`. Every turn stays within 1e-6 rad of its first sample, and no joint moves more than 1e-6 of the
+    are not `ready`. The judgment includes the STEP keys a clip keeps, so a clip whose only motion is a STEP pulse
+    between two samples moves, and so does its stored form. Every turn stays within 1e-6 rad of its first sample, and no joint moves more than 1e-6 of the
     model height once the anchor's sideways travel is taken out. A clip that only slides the skeleton is therefore
     refused too. A `ready` figure still
     plays such a clip, as before, because breathing and IK move it anyway. `check`'s `clip-unsupported` message gives
@@ -253,6 +271,14 @@ Playing the model's own clips is a capability of its skeleton, separate from bei
   size either, and a file with nothing else is refused. Any other face is part of the model, however small or far away.
   `readback_usd.py` measures a package by the same rule, from the member's own origin: a model drawn thousands of its
   own sizes away from its file's origin can be refused at export for thin parts only one side counts.
+- Joint weights are read as glTF writes them and as the exporter's importer takes them. Refused with a plain sentence:
+  a negative weight, a weight above 1 (both with a millionth of slack), a vertex weighted twice to one joint, a vertex
+  whose weights add up to less than 0.0001 (nothing says how it moves), a weight that is not a number, a joint index
+  past the skin's joints, and joints without weights or weights without joints. A vertex whose weights add up to
+  anything else is scaled to 1, as players and Blender's importer do, so the stage, the package and a player agree.
+  The weight sets themselves must be as glTF requires: `JOINTS_n` and `WEIGHTS_n` in pairs numbered from 0 with no
+  gaps, joint numbers four unsigned bytes or shorts per vertex, weights four floats or normalized unsigned bytes or
+  shorts, and a shape on a skinned object must have at least one set ("no reader knows how its skeleton moves it").
 - Rig detection matches names, then structure. Feet and hands are calibrated from the rest pose.
 
 ## Export (Node only)
@@ -273,11 +299,16 @@ Playing the model's own clips is a capability of its skeleton, separate from bei
   preview, but a package would freeze the figure silently.
 - `planExport` refuses three sizes with a plain sentence, all before Blender starts. Before any motion is built: a
   stage whose skeleton joints times frames exceed 520,000 joint-frames (five figures of 70 joints for 60 s fit; the
-  sentence gives the longest show that would). Before each model is copied: models over 256 MB in total,
+  sentence gives the longest show that would). Both sides of every held jump count as frames here, and the holds are
+  counted before the held bake is built; when the jumps outweigh the frames the sentence says to use fewer cuts,
+  shows and hides or stepped keys. Before each model is copied: models over 256 MB in total,
   counted on the files as given, once per figure, so member order does not matter. After the motion is built
   and written as text: motion data over 96 MB (`MAX_DATA_BYTES`, the same number `export_stage.py` enforces).
   The joint-frame limit is an estimate that stops hopeless shows early; the data limit is exact and checked on its own. Options may lower these limits, never raise them.
   The hash, the inspection and the scale floor run once per file however many members share it.
+  Planning keeps running maxima, never spreads a data-sized array into a call, so an 88-joint rig over four 15 s
+  shots plans. Anything planning still throws becomes a plain refusal ("The stage could not be planned for export
+  (…), so nothing was exported."), never an exception.
 - The rewrite Blender reads keeps only listed extensions (texture transform, mesh quantization and the PBR material
   extensions) and drops every `extras`. Lights (`KHR_lights_punctual`) and material variants are no longer carried
   into a package, and neither are custom properties.
@@ -294,6 +325,25 @@ Playing the model's own clips is a capability of its skeleton, separate from bei
   share an armature. The plan records exactly the floored nodes of the rig's armature per member (`floored`, from
   `scaleFloor`'s `armature`), and the readback floors those and no others: a tiny joint in a second skeleton with
   its own armature is expected as the file draws it, and one sharing the rig's armature as a speck at the floor.
+- Blender's importer rests each bone at its node's position and turn without its scale, and bakes each skinned point
+  once into that rest from its weighted joints. That matches glTF only where every joint a point blends was bound at
+  its rest and at the same size. `planExport` skins every shape both ways at each exported frame (and at rest for a
+  member that stands still) and refuses, before Blender starts, a model whose points would land more than 0.1% of its
+  height apart, naming how many millimetres ("Bind the model at its rest pose and apply its joints' scale"). A model
+  whose joints are bound apart but whose points each follow one joint is exported as before. The importer also puts an
+  object parented to a bone at the bone's unscaled length while the bone itself is scaled down by the armature's
+  largest scale; `export_stage.py` moves each such object back to its bone's tail. On a skeleton mirrored along all
+  three axes neither the largest scale nor the largest size puts it back (1.3 and 2 mm off on a test rig), so such a
+  part is refused in plain words; one or two mirrored axes export as before.
+- Turns are written as quaternions (`xform_op_mode="TOS"`), each one on the same side as the one before, so a player
+  never spins the long way round between frames. Every jump the stage makes off the 24 fps grid (a STEP key, a
+  member shown or hidden, a hold starting or ending, a shot cut) is written as two samples a thousandth of a frame
+  apart at its own time code (`ExportData.holds`, at most 1440), so a player holds the pose before up to that instant
+  and never grows a member out of nothing between frames. A jump on a whole frame replaces that frame's sample. A
+  jump at the very end is held into the last frame, and one at the start needs no hold.
+  Holds are shared by all tracks rather than kept per track: per-track holds would change the data format, the
+  Python keying and the read-back's sample model together, and a missed track would bring back the smear the holds
+  exist to stop. Their cost is charged to the joint-frame limit instead.
 - A skeleton whose clip changes joint sizes is exported from each joint's whole matrix at every frame (`joints.kept`,
   with `joints.rest`), not from turn deltas. Blender's matrices are single precision, so the script composes the
   poses in double precision and gives Blender only each bone's own place, turn and size; a bone that would need a
@@ -343,12 +393,17 @@ Playing the model's own clips is a capability of its skeleton, separate from bei
   characters. The readback query is built from known keys only, bounded, and checked before it is written.
   It is not a container: Blender can still read files the user can read and could reach the network if its own
   offline mode were bypassed.
-- Every export reopens its own package and compares it with the bake at every frame, up to the longest show the
+- Every export reopens its own package and compares it with the bake at every sample, up to the longest show the
   stage allows (60 s at 24 fps, 1441 frames). Nothing is picked, so no move, however short, falls between read
-  frames. Measured with Blender 5 on the largest motion a package may carry (six figures of 60 joints for 60 s,
-  518,760 joint-frames): reading all frames took about 6 s against 2 s for 240, wrote 82 MB of results (limit
-  256 MB) and was compared in about 1 s, inside a 170 s export. Joint names at their 128-character limit would make
-  the results about 130 MB (estimated, not measured). Checked for root position, rotation and visibility scale and every exported joint's world position and turn
+  frames. The reader writes its numbers apart from their description: `out.json` holds counts, names and boxes, and
+  `out.json.bin` little-endian 32-bit floats (per member and time: place 3, turn 4, scale 3, undrawn 1, then each
+  asked joint in the query's order with 7 numbers, 16 for a sized member, whose 9 more are its whole 3×3 from its
+  bind; then every distinct drawn point per shape frame). Its size is bounded by the joint-frame limit (520,000
+  joint-samples, read at and between samples: at most about 66 MB of joints at 16 numbers each) and the triangle
+  limit; the reader works the size out first and refuses in plain words a read-back over `MAX_READBACK_BYTES`
+  (256 MB) before writing it. Measured with Blender 5 on four figures of 90 joints whose clips size every joint, 10 s
+  (241 samples, all joints read at and between samples): 10.7 MB of numbers and 9 KB of description, read in 15 s at
+  a 330 MB peak, against 62 MB of JSON, 18 s and 444 MB before, when sized joints were not read between frames. Checked for root position, rotation and visibility scale and every exported joint's world position and turn
   from its bind pose, however small the joint's scale; for a joint whose clip sizes it, its whole 3×3 (turn and size)
   instead of the turn, within 0.2% of its largest entry at every frame (a size frozen 0.4% short fails), measured from
   the bone's rest as the package has it (the rig's armature, `ExportPlan.sized`'s `enclosing`, times the bone's
@@ -363,8 +418,29 @@ Playing the model's own clips is a capability of its skeleton, separate from bei
   worked out fails). A posed shape is measured as drawn before anything needs the rest, so a part, or the whole
   figure, sized to nothing at a shape frame is a speck, not a failure.
   Tolerances: roots 0.01 mm, joint positions 0.1 mm, rotations 0.05 degrees, shapes 0.1% of
-  the height. Shapes are compared as whole-member boxes over the points faces use, at those three frames only: a
-  difference inside the box, or between those frames, is found only if it moves or turns a joint. It also checks that the package was written for this revision (written on the show), that the member
+  the height. Shapes are compared as whole-member boxes over the points faces use and, at the same three frames, point
+  by point: every distinct drawn point read back, each within 0.1% of the height of a point the file puts there, so a
+  shape bent inside its own box fails. It also runs the other way: every distinct corner of a triangle wider than the
+  tolerance every way, as the evaluator skins it, must have a drawn point in the package within the tolerance, so a
+  corner moved onto another corner fails. Both ways compare every point of every model intake accepts (up to its
+  1,000,000 triangles), matched in cells as wide as the tolerance, so the work grows as n log n; there is no cap past
+  which a check stops. A frame whose drawn points were not measured at all fails. Each member's root is also read halfway between every two
+  neighbouring samples, where a player joins them, and must sit where the two samples join to (position, turn per
+  axis, and scale on each axis): a member that grows between frames where the stage shows it at once, a turn written
+  as angles, or one written on the far side of the one before all fail. Joints are read between frames too, on the
+  samples beside every jump and between neighbouring frames: each must sit (0.1 mm) and turn (0.05 degrees) where a
+  player joining the two samples' local poses puts it. A joint whose clip sizes it is checked there too: the two
+  samples' local poses (against `enclosing` for a root) are each split into place, turn and size, joined as a player
+  joins them (place and size along a line, turn the short way), put back together and chained, and the joint must sit
+  there (0.1 mm) with its whole 3×3 within 0.2% and its own size and axes as at a sample. Sizes are joined as OpenUSD
+  joins them: from the package's half floats, with the result kept as a half again (`joinedKept`). That is one more
+  rounding than at a sample, up to 1 part in 2048 a joint, carried down the rig. Joined at full precision, a figure
+  three joints deep, settling about 5% of size a frame before a cut, read 0.22% off and its good package was refused. A time sample the package
+  writes at no time code of the table (`offCodes`) moves a part where nothing is checked and fails in plain words.
+  Every comparison owed is counted against those made (`ExportPackage.checked`: joints at samples and between them,
+  points read and drawn, per member and in all); a shortfall fails, so a check that could not run never passes. Answers from the reader are lists in the order asked and are
+  matched to the questions by position, never by the text of a time. Visibility is checked both ways (a hidden
+  member drawn, a shown one hidden), and a member stretched more along one axis than another fails. It also checks that the package was written for this revision (written on the show), that the member
   roots listed from the package are exactly the planned ones with no meshes outside them, that each carries its
   member id (and lettering, whose width must match the width Blender set and which the report must give), faces, skin binding, units, frame rate,
   time range and the default prim. Any difference is `failed: readback`. Measured on good packages: joint turns

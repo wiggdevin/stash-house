@@ -93,8 +93,8 @@ export function png(width: number, height: number, pixel: (x: number, y: number)
 }
 
 // ---- Geometry helpers --------------------------------------------------------------------------------------------
-/** joint2: half the weight goes to this joint in a second joint-weight set (JOINTS_1 / WEIGHTS_1). */
-export type Box = { min: Vec3; max: Vec3; joint?: number; joint2?: number; frame?: { origin: Vec3; rot: Quat } };
+/** joint2: half the weight goes to this joint in a second joint-weight set (JOINTS_1 / WEIGHTS_1). w: the two weights as written instead. */
+export type Box = { min: Vec3; max: Vec3; joint?: number; joint2?: number; w?: [number, number]; frame?: { origin: Vec3; rot: Quat } };
 function boxGeometry(boxes: readonly Box[]) {
   const pos: number[] = [], nrm: number[] = [], uv: number[] = [], idx: number[] = [], jts: number[] = [], wts: number[] = [], jts2: number[] = [], wts2: number[] = [];
   const faces: [Vec3, Vec3[]][] = [
@@ -110,8 +110,9 @@ function boxGeometry(boxes: readonly Box[]) {
       if (b.frame) { p = add3(qrot(b.frame.rot, p), b.frame.origin); nn = qrot(b.frame.rot, n); }
       pos.push(...p); nrm.push(...nn); uv.push(k === 1 || k === 2 ? 1 : 0, k >= 2 ? 1 : 0);
       const half = b.joint2 !== undefined;
-      jts.push(b.joint ?? 0, 0, 0, 0); wts.push(half ? 0.5 : 1, 0, 0, 0);
-      jts2.push(b.joint2 ?? 0, 0, 0, 0); wts2.push(half ? 0.5 : 0, 0, 0, 0);
+      const [w1, w2] = b.w ?? (half ? [0.5, 0.5] : [1, 0]);
+      jts.push(b.joint ?? 0, 0, 0, 0); wts.push(w1, 0, 0, 0);
+      jts2.push(b.joint2 ?? 0, 0, 0, 0); wts2.push(w2, 0, 0, 0);
     });
     // Winding: counter-clockwise seen from outside.
     idx.push(base, base + 2, base + 1, base, base + 3, base + 2);
@@ -155,6 +156,8 @@ export type FigureOptions = {
   through?: { part: "full" | "child" | "rigid" | "below" | "split" | "dust"; scale: number };
   /** Each box weighted half to its joint (set 0) and half to the joint's parent in a second set (JOINTS_1 / WEIGHTS_1). */
   spreadWeights?: boolean;
+  /** With spreadWeights: the two weights as written, which need not add up to 1 (the root's box has the first alone). */
+  weightPair?: [number, number];
   /** This many more joints in a chain above the head (keys "x0", "x1", ...), with nothing weighted to them. */
   extraJoints?: number;
 };
@@ -259,7 +262,8 @@ export function makeFigureGlb(opts: FigureOptions): Uint8Array {
     const w = d.key === "hips" || d.key === "spine" || d.key === "chest" ? 0.13 : t;
     boxes.push({ min: [-w, 0, -t], max: [w, L, t], joint: i, frame: { origin: a, rot } });
   });
-  if (opts.spreadWeights) for (const b of boxes) { const p = defs[b.joint!]!.parent; b.joint2 = p === null ? b.joint : byKey.get(p)!; }
+  // The root's box has no parent joint to share with: it is weighted to its own joint once (glTF lists a joint once).
+  if (opts.spreadWeights) for (const b of boxes) { const p = defs[b.joint!]!.parent; if (p !== null) b.joint2 = byKey.get(p)!; if (opts.weightPair) b.w = p === null ? [opts.weightPair[0], 0] : opts.weightPair; }
   const mesh = addBoxMesh(g, boxes, mat, true);
   const ibms: number[] = [];
   defs.forEach((d, i) => {
@@ -300,6 +304,17 @@ export function makePropGlb(size: Vec3, color: [number, number, number], texture
     : g.material({ pbrMetallicRoughness: { baseColorFactor: [...color, 1], metallicFactor: 0 } });
   const mesh = addBoxMesh(g, [{ min: [-size[0] / 2, 0, -size[2] / 2], max: [size[0] / 2, size[1], size[2] / 2] }], mat, false, textured);
   g.node({ name: "Prop", mesh }, true);
+  return g.build();
+}
+
+/** A prop of n x n x n small boxes in a grid: 8 n^3 distinct corners (17,576 for n = 13, past 16,384). */
+export function makeGridPropGlb(n: number, color: [number, number, number] = [0.6, 0.6, 0.65]): Uint8Array {
+  const g = new GlbBuilder();
+  const mat = g.material({ pbrMetallicRoughness: { baseColorFactor: [...color, 1], metallicFactor: 0 } });
+  const boxes: Box[] = [];
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) for (let k = 0; k < n; k++) boxes.push({ min: [i, j, k], max: [i + 0.6, j + 0.6, k + 0.6] });
+  const mesh = addBoxMesh(g, boxes, mat, false);
+  g.node({ name: "Grid", mesh }, true);
   return g.build();
 }
 
@@ -366,8 +381,10 @@ export function makeTopologyGlb(prims: { mode: number; idx: number[] }[]): Uint8
  * - `tinyHorn`: the horn joint has node scale 0.0001, hiding its weighted box (a part hidden by scaling to near zero).
  * - `jointScale`: uniform node scale on the second joint (its children and their boxes scale with it).
  * - `clip`: an animation whose first frame moves the root 2.4 units down and turns the third joint 50 degrees.
+ * - `blend`: the third joint's box is weighted half to it and half to the second joint, so with `bend` one vertex
+ *   follows two joints bound in different poses (a mixed bind).
  */
-export function makeCreatureGlb(opts: { bend?: number; tinyHorn?: boolean; jointScale?: number; clip?: boolean } = {}): Uint8Array {
+export function makeCreatureGlb(opts: { bend?: number; tinyHorn?: boolean; jointScale?: number; clip?: boolean; blend?: boolean } = {}): Uint8Array {
   const g = new GlbBuilder();
   const mat = g.material({ pbrMetallicRoughness: { baseColorFactor: [0.6, 0.4, 0.2, 1] } });
   // Bind (and mesh) positions: body joints along +Z at height 0.3, the horn above joint 3.
@@ -391,7 +408,7 @@ export function makeCreatureGlb(opts: { bend?: number; tinyHorn?: boolean; joint
   const boxes: Box[] = [
     { min: [-0.1, 0.2, -0.6], max: [0.1, 0.4, -0.3], joint: 0 },
     { min: [-0.1, 0.2, -0.3], max: [0.1, 0.4, 0], joint: 1 },
-    { min: [-0.1, 0.2, 0], max: [0.1, 0.4, 0.3], joint: 2 },
+    { min: [-0.1, 0.2, 0], max: [0.1, 0.4, 0.3], joint: 2, ...(opts.blend ? { joint2: 1 } : {}) },
     { min: [-0.08, 0.22, 0.3], max: [0.08, 0.38, 0.6], joint: 3 },
     { min: [-0.03, 0.4, 0.1], max: [0.03, 0.7, 0.2], joint: 4 },
     { min: [-0.12, 0, -0.5], max: [0.12, 0.2, 0.5], joint: 0 },
