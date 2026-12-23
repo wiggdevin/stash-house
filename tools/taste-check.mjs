@@ -10,7 +10,7 @@
  * ids or board names.
  * Library items are read from their analysis alone, so one marked as own work in library.json still counts here.
  *
- * SQLite never opens the database it is given: even a read-only connection may write the -wal and -shm files beside
+ * This never opens the database it is given: even a read-only connection may write the -wal and -shm files beside
  * it. The files are copied to a private temporary folder, as tools/workspaces/migrate.mjs does, and the copy is deleted
  * at the end. A database that is written to meanwhile is refused; stop the writer or give a backup.
  */
@@ -87,8 +87,9 @@ let db;
 try {
   db = openCopy(resolve(values.db), dir);
   if (!hasItemInsightsSchema(db)) throw new Error("this database has no picture analysis (item insights) yet");
-  const owners = db.prepare("SELECT w.id, m.user_id FROM workspaces w JOIN workspace_members m ON m.workspace_id=w.id AND m.role='owner' AND m.status='active' ORDER BY w.created_at, w.id").all();
+  const owners = db.prepare("SELECT w.id, m.user_id FROM workspaces w LEFT JOIN workspace_members m ON m.workspace_id=w.id AND m.role='owner' AND m.status='active' ORDER BY w.created_at, w.id").all();
   for (const [n, { id, user_id: owner }] of owners.entries()) {
+    if (!owner) { console.log(`workspace ${n + 1}: no active owner, not checked`); continue; }
     const r = check(db, id, owner);
     console.log(`workspace ${n + 1}: ${r.taste} saved pictures, ${r.others} others to compare with, ${r.held} held out`);
     console.log(r.share === null ? "  not enough to check" : `  a held-out save comes before another item ${percent(r.share)} of the time (50% is chance)\n  a held-out save lands in the first tenth ${percent(r.first)} of the time (about 10% is chance)`);

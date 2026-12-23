@@ -108,6 +108,12 @@ describe("tools/taste-check.mjs", () => {
     const lines = run("--db", process.env.STASH_DB!).stdout.split("\n"), line = lines.findIndex((l) => l.endsWith("15 saved pictures, 20 others to compare with, 15 held out"));
     expect(lines.slice(line + 1, line + 3).map((l) => /([\d.]+)% of the time/.exec(l)?.[1])).toEqual(["86.7", "86.7"]);
   });
+  it("says which workspace has no active owner to check", () => {
+    const { workspaceId } = newWorkspace();
+    db().prepare("UPDATE workspace_members SET status='left' WHERE workspace_id=?").run(workspaceId);
+    const n = db().prepare("SELECT id FROM workspaces ORDER BY created_at, id").all().findIndex((w) => w.id === workspaceId) + 1, out = run("--db", process.env.STASH_DB!);
+    expect([out.status, out.stdout.split("\n").includes(`workspace ${n}: no active owner, not checked`)]).toEqual([0, true]);
+  });
   it("leaves the database and everything beside it as they were, and no copy behind", () => {
     const live = process.env.STASH_DB!, root = mkdtempSync(join(dirname(live), "check-")), temp = join(root, "tmp");
     const state = (dir: string) => readdirSync(dir).filter((f) => f !== "tmp").sort().map((f) => { const s = statSync(join(dir, f)); return [f, s.ino, s.size, s.mtimeMs, createHash("sha256").update(readFileSync(join(dir, f))).digest("hex")]; });
