@@ -1,11 +1,15 @@
 "use client";
 import { appPath, type StashItem } from "@stash/schema";
-import { ChevronLeft, ChevronRight, Info, PanelRightClose } from "lucide-react";
+import { ArrowLeft, ChevronLeft, ChevronRight, Ellipsis, Info, PanelRightClose, X } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { ItemAgentActions } from "@/agent-ui/ItemAgentActions";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useItemAgentActions } from "@/agent-ui/ItemAgentActions";
+import { RemixPopover } from "@/agent-ui/RemixPopover";
 import { FavoriteButton } from "@/favorites/FavoriteButton";
-import { cn } from "@/lib/cn";
-import { CropActions } from "./CropActions";
+import { IconButton, SectionHeader, Surface } from "@/ui";
+import { cropOriginal } from "./crop";
+import { canCrop, CropActions } from "./CropActions";
+import { useFocusTrap } from "./focus-trap";
 import { useHotkey, useHotkeyScope } from "./hotkeys";
 import { InfoPanel } from "./InfoPanel";
 import { ItemView } from "./ItemView";
@@ -13,52 +17,121 @@ import { LibraryGrid } from "./LibraryGrid";
 import { GRID_GUTTER } from "./masonry";
 import { dragMedia, MediaActions, useMediaFile } from "./MediaActions";
 import { PlaceOnCanvasButton } from "./PlaceOnCanvas";
+import { Popover } from "./Popover";
 import { useItems } from "./queries";
 import { SaveButton } from "./SaveToBoard";
 import { infoPanel, neighbourIds, useInfoPanel } from "./stores";
 import type { BoardCard } from "./types";
 
+// CSS hides desktop buttons before hydration. Render each action only once after that.
+const phoneQuery = "(width < 640px)";
+function subscribePhone(change: () => void) {
+  const query = window.matchMedia?.(phoneQuery);
+  query?.addEventListener("change", change);
+  return () => query?.removeEventListener("change", change);
+}
+
+export function ItemActions({ item, phone, file }: { item: StashItem; phone: boolean; file: ReturnType<typeof useMediaFile> }) {
+  const { ask, remix } = useItemAgentActions(item, phone);
+  const [open, setOpen] = useState(false);
+  const more = useRef<HTMLButtonElement>(null), rows = useRef<HTMLDivElement>(null);
+  const crop = item.kind === "image" && (canCrop(item) || !!cropOriginal(item));
+  const hasMenu = !!(phone || remix || crop || file);
+  const expanded = open && hasMenu;
+  useFocusTrap(rows, expanded, more);
+  useEffect(() => {
+    if (!hasMenu) setOpen(false);
+    else if (expanded) rows.current?.querySelector<HTMLElement>("button:enabled, a[href]")?.focus();
+  }, [expanded, hasMenu, phone]);
+  const close = () => {
+    setOpen(false);
+    more.current?.focus({ preventScroll: true });
+  };
+
+  return <>
+    {!phone && ask}
+    <FavoriteButton itemId={item.id} />
+    {!phone && <PlaceOnCanvasButton itemId={item.id} className="max-sm:hidden" />}
+    {hasMenu && <>
+      <IconButton ref={more} data-testid="item-more" label="More" icon={Ellipsis} size="lg"
+        aria-haspopup="dialog" aria-expanded={expanded} onClick={() => expanded ? close() : setOpen(true)} />
+      <Popover keepMounted open={expanded} trigger={more} onClose={close} label="Item actions"
+        className="right-4 mt-0 max-h-[calc(100dvh-5rem)] w-64 max-w-[calc(100vw-2rem)] overflow-y-auto overscroll-contain rounded-card border-0 bg-raised p-0 sm:right-block">
+        <Surface ref={rows} variant="raised" tabIndex={-1} data-hotkey-boundary="" className="p-2"
+          onClickCapture={event => {
+            // Portalled dialogs bubble through the menu too. Only close for its own rows.
+            const row = (event.target as Element).closest("button:enabled, a[href]");
+            if (row && event.currentTarget.contains(row)) close();
+          }}>
+          {phone && ask}
+          {phone && <PlaceOnCanvasButton itemId={item.id} menu />}
+          {remix && <RemixPopover menuTrigger={more} sources={[{ itemId: item.id, part: null }]} placement="header" />}
+          {item.kind === "image" && crop && <CropActions key={JSON.stringify([item.id, item.updatedAt, item.payload.media])} item={item} />}
+          {file && <MediaActions file={file} />}
+        </Surface>
+      </Popover>
+    </>}
+  </>;
+}
+
 export function ItemDetail({ item, boards, mode, onClose }: { item: StashItem; boards: BoardCard[]; mode: "page" | "modal"; onClose?: () => void }) {
   const router = useRouter(), showInfo = useInfoPanel();
+  const phone = useSyncExternalStore(subscribePhone, () => window.matchMedia?.(phoneQuery).matches ?? false, () => false);
+  const toggleInfo = () => infoPanel.set(v => !v);
   useHotkeyScope("detail", { blocking: mode === "modal" });
-  useHotkey("i", () => infoPanel.set((v) => !v), "detail");
+  useHotkey("i", toggleInfo, "detail", !phone);
   useHotkey("escape", () => onClose?.(), "detail", mode === "modal");
   const go = (dir: "prev" | "next") => { const id = neighbourIds(item.id)[dir]; if (id) router.replace(appPath(`/i/${encodeURIComponent(id)}`), { scroll: false }); };
   useHotkey("arrowleft", () => go("prev"), "detail");
   useHotkey("arrowright", () => go("next"), "detail");
   const back = () => (mode === "modal" ? onClose?.() : typeof window !== "undefined" && window.history.length > 1 ? router.back() : router.push(appPath("/")));
-  const btn = "inline-flex size-10 items-center justify-center rounded-full text-gray-400 transition-colors duration-over hover:bg-gray-900 hover:text-white";
-  const relatedBoard = item.boards[0], file = useMediaFile(item), wrap = item.kind === "image" || !!file;
+  const relatedBoard = item.boards[0], file = useMediaFile(item);
 
   return (
     <div data-testid={mode === "modal" ? "item-modal-body" : "item-page"} data-item-id={item.id} className="min-h-dvh">
-      <div className="flex flex-col lg:flex-row">
-        <div className="min-w-0 flex-1">
-          <header className={cn("flex items-center justify-between px-page", wrap ? "min-h-nav flex-wrap gap-y-1 py-1" : "h-nav")}>
-            <div className={cn("flex items-center gap-1", wrap && "flex-wrap max-sm:[&>button]:min-h-11 max-sm:[&>button]:min-w-11")}>
-              <button type="button" data-testid="item-back" aria-label={mode === "modal" ? "Close (Esc)" : "Back"} onClick={back} className={btn}><ChevronLeft aria-hidden className="size-6" strokeWidth={1.5} /></button>
-              <button type="button" data-testid="item-prev" aria-label="Previous item (←)" onClick={() => go("prev")} className={cn(btn, "hidden sm:inline-flex")}><ChevronLeft aria-hidden className="size-4" /></button>
-              <button type="button" data-testid="item-next" aria-label="Next item (→)" onClick={() => go("next")} className={cn(btn, "hidden sm:inline-flex")}><ChevronRight aria-hidden className="size-4" /></button>
-              {item.kind === "image" && <CropActions key={JSON.stringify([item.id, item.updatedAt, item.payload.media])} item={item} />}
-              {file && <MediaActions file={file} />}
-            </div>
-            <div className={cn("flex items-center gap-2", wrap && "ml-auto flex-wrap justify-end max-sm:gap-0.5 max-sm:[&>button]:min-h-11 max-sm:[&>button]:min-w-11 max-sm:[&>button]:justify-center max-sm:[&>button]:px-2 max-sm:[&>div>button]:min-h-11")}>
-              <ItemAgentActions item={item} /><FavoriteButton itemId={item.id} /><PlaceOnCanvasButton itemId={item.id} /><SaveButton itemIds={[item.id]} hotkey />
-              <button type="button" data-testid="item-info-toggle" aria-label="Info (I)" aria-pressed={showInfo} onClick={() => infoPanel.set((v) => !v)} className={btn}>{showInfo ? <PanelRightClose aria-hidden className="size-5" strokeWidth={1.5} /> : <Info aria-hidden className="size-5" strokeWidth={1.5} />}</button>
-            </div>
-          </header>
-          <div className="px-page pb-10"><div className="mx-auto max-w-[1400px] overflow-hidden rounded-grid" onDragStart={file ? (e) => dragMedia(e, file) : undefined}><ItemView key={item.id} item={item} /></div></div>
+      <header className="relative flex h-16 items-center justify-between px-4 sm:px-block">
+        <div className="flex items-center">
+          <IconButton size="lg" data-testid="item-back" label={mode === "modal" ? "Close" : "Back"}
+            icon={mode === "modal" ? X : ArrowLeft} shortcut={mode === "modal" ? "Escape" : undefined} onClick={back} />
+          {!phone && <>
+            <IconButton size="lg" data-testid="item-prev" label="Previous item" shortcut="ArrowLeft" icon={ChevronLeft} className="ml-2 text-muted-foreground max-sm:hidden" onClick={() => go("prev")} />
+            <IconButton size="lg" data-testid="item-next" label="Next item" shortcut="ArrowRight" icon={ChevronRight} className="text-muted-foreground max-sm:hidden" onClick={() => go("next")} />
+          </>}
         </div>
-        {showInfo && <InfoPanel item={item} boards={boards} />}
+        <div className="flex items-center gap-1">
+          <ItemActions item={item} phone={phone} file={file} />
+          <SaveButton itemIds={[item.id]} hotkey />
+          {!phone && <IconButton size="lg" data-testid="item-info-toggle" label="Info" shortcut="I"
+            pressed={showInfo} className="bg-transparent text-gray-300 ring-0 actionable:hover:bg-gray-800 max-sm:hidden"
+            icon={showInfo ? PanelRightClose : Info} onClick={toggleInfo} />}
+        </div>
+      </header>
+      <div className="flex flex-col lg:flex-row">
+        <div className="min-w-0 flex-1 px-4 sm:px-block lg:pb-block">
+          <div className="mx-auto max-w-[1400px] overflow-hidden rounded-media" onDragStart={file ? e => dragMedia(e, file) : undefined}>
+            <ItemView key={item.id} item={item} />
+          </div>
+        </div>
+        {(phone || showInfo) && <InfoPanel key={item.id} item={item} boards={boards} />}
       </div>
       <MoreLikeThis itemId={item.id} last={!relatedBoard} />
-      {relatedBoard && <div className={`${GRID_GUTTER} pb-16`}><h2 className="pt-8 text-sm text-muted-foreground">More from this board</h2><LibraryGrid query={{ board: relatedBoard, limit: 30 }} toolbar={false} secondary exclude={item.id} label="Related items" /></div>}
+      {relatedBoard && <div className={`${GRID_GUTTER} pb-16`}>
+        <RelatedHeading>More from this board</RelatedHeading>
+        <LibraryGrid query={{ board: relatedBoard, limit: 30 }} toolbar={false} secondary exclude={item.id} label="Related items" />
+      </div>}
     </div>
   );
+}
+
+function RelatedHeading({ children }: { children: string }) {
+  return <div className="pt-block pb-stack"><SectionHeader>{children}</SectionHeader></div>;
 }
 
 export function MoreLikeThis({ itemId, last = false }: { itemId: string; last?: boolean }) {
   const query = { similarTo: itemId, limit: 30 }, q = useItems(query);
   if (!q.data?.pages[0]?.items.length) return null;
-  return <div className={`${GRID_GUTTER} ${last ? "pb-16" : "pb-4"}`} data-testid="more-like-this"><h2 className="pt-8 text-sm text-muted-foreground">More like this</h2><LibraryGrid query={query} toolbar={false} secondary exclude={itemId} label="Similar items" /></div>;
+  return <div className={`${GRID_GUTTER} ${last ? "pb-16" : "pb-4"}`} data-testid="more-like-this">
+    <RelatedHeading>More like this</RelatedHeading>
+    <LibraryGrid query={query} toolbar={false} secondary exclude={itemId} label="Similar items" />
+  </div>;
 }

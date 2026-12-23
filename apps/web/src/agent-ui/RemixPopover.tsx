@@ -4,6 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Loader2, Shuffle } from "lucide-react";
 import { useEffect, useId, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
+import { useFocusTrap } from "@/library/focus-trap";
 import { Row } from "@/ui";
 import { cn } from "@/lib/cn";
 import { promptLimitText } from "./dock/Composer";
@@ -14,10 +15,13 @@ import { remixRequest } from "./recipe";
 import { onEnterSubmit, patchChoice, plural, PromptLimit, useDismiss } from "./shared";
 import { useGeneration } from "./useGeneration";
 
-export const actionBtn = "inline-flex h-9 items-center gap-2 rounded-full bg-gray-900 px-4 text-sm font-medium text-white transition-colors duration-over hover:bg-gray-800 disabled:opacity-60";
+const actionBtn = "inline-flex h-9 items-center gap-2 rounded-full bg-gray-900 px-4 text-sm font-medium text-white transition-colors duration-over hover:bg-gray-800 disabled:opacity-60";
 
-export function RemixPopover({ sources, placement, className, menuTrigger }: { menuTrigger?: RefObject<HTMLButtonElement | null>; sources: GenSource[]; placement: "up" | "down"; className?: string }) {
+export function RemixPopover({ sources, placement, className, menuTrigger }: { menuTrigger?: RefObject<HTMLButtonElement | null>; sources: GenSource[]; placement: "up" | "down" | "header"; className?: string }) {
   const [open, setOpen] = useState(false), [prompt, setPrompt] = useState(""), qc = useQueryClient();
+  // The server has no body to portal into, so the first client render must leave the panels out too.
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
   const gen = useGeneration({ scope: "library", onDroppedJob: (job) => void (job.status === "success" && qc.invalidateQueries({ queryKey: ["items"] })) });
   const genOptions = useGenOptions(open || gen.flow.phase !== "idle");
   const asked = useRef<string | null>(null), wrap = useRef<HTMLDivElement>(null), btn = useRef<HTMLButtonElement>(null), ids = useId(), n = sources.length;
@@ -27,6 +31,8 @@ export function RemixPopover({ sources, placement, className, menuTrigger }: { m
   const f = gen.flow, confirming = f.phase === "confirm" || f.phase === "starting" || f.phase === "stale";
   const estimating = f.phase === "estimating", recovering = f.phase === "held" || f.phase === "retry", shown = open || confirming;
   const opener = menuTrigger ?? btn;
+  const form = useRef<HTMLFormElement>(null);
+  useFocusTrap(form, placement === "header" && open && !confirming, menuTrigger);
   const closeAll = (focusBtn: boolean) => { setOpen(false); gen.cancelPending(); if (focusBtn || menuTrigger) opener.current?.focus({ preventScroll: true }); };
   useDismiss(shown, closeAll, (node) => !!wrap.current?.contains(node));
 
@@ -41,7 +47,7 @@ export function RemixPopover({ sources, placement, className, menuTrigger }: { m
   const panels = (
     <>
       {open && !confirming && (
-        <form role="dialog" aria-label="Remix prompt" data-testid="remix-prompt" data-hotkey-boundary=""
+        <form ref={form} role="dialog" aria-label="Remix prompt" data-testid="remix-prompt" data-hotkey-boundary=""
           onSubmit={(e) => { e.preventDefault(); const t = prompt.trim(); if (t && !limit.over) { asked.current = prompt; void gen.ask(remixRequest(t, sources, genOptions, storedChoice())); } }}
           className={cn("absolute right-0 z-50 w-[min(360px,calc(100vw-1rem))] rounded-2xl border-[1.5px] border-white/10 bg-gray-950/90 p-3 text-sm text-white shadow-2xl backdrop-blur-[50px]", pos)}>
           <label htmlFor={`${ids}-p`} className="mb-2 block text-xs text-muted-foreground">Remix {n === 1 ? "this image" : `${n} images`} into a new item</label>
@@ -76,9 +82,14 @@ export function RemixPopover({ sources, placement, className, menuTrigger }: { m
       <Shuffle className="size-4" aria-hidden />Remix
     </Row>
     {/* The menu is hidden while remixing. Keep the prompt, confirmation and job status
-        together above the bar and outside the menu's scroll container. */}
-    {typeof document !== "undefined" && createPortal(
-      <div ref={wrap} className="fixed bottom-24 left-1/2 z-50 h-14 w-[min(360px,calc(100vw-1rem))] -translate-x-1/2 pointer-events-none [&>*]:pointer-events-auto [&>*]:max-h-[calc(100dvh-11rem)] [&>*]:overflow-y-auto [&_button]:min-h-11">
+        outside the menu’s scroll container. */}
+    {mounted && createPortal(
+      <div ref={wrap} className={cn(
+        "pointer-events-none fixed w-[min(360px,calc(100vw-1rem))] [&>*]:pointer-events-auto [&>*]:overflow-y-auto [&_button]:min-h-11",
+        placement === "header"
+          ? "top-16 right-4 z-[60] max-w-[calc(100vw-2rem)] sm:right-block [&>*]:max-h-[calc(100dvh-6rem)] [&>*]:max-w-full"
+          : "bottom-24 left-1/2 z-50 h-14 -translate-x-1/2 [&>*]:max-h-[calc(100dvh-11rem)]",
+      )}>
         {panels}
       </div>, document.body)}
   </>;
