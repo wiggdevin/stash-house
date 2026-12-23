@@ -60,6 +60,33 @@ describe("reading galleries", () => {
     expect(pickFromSrcset("https://a.test/width=400,fit=cover/x.jpg 400w, https://a.test/width=840,fit=cover/x.jpg 840w, https://a.test/width=2000,fit=cover/x.jpg 2000w")).toBe("https://a.test/width=840,fit=cover/x.jpg");
     expect(pickFromSrcset(null)).toBeNull();
   });
+  const G = "https://g.test/", LINK = { detail: /^\/c\//, image: /\/i\//, order: "link-first" as const }, IMAGE = { ...LINK, order: "image-first" as const };
+  const pairs = (page: string, rule: typeof LINK | typeof IMAGE) => parseCards(page, G, rule, 9).map((c) => [new URL(c.pageUrl).pathname, new URL(c.imageUrl).pathname]);
+  it("never gives a card the picture of another link", () => {
+    expect(pairs(`<a href="/c/1">One</a><a href="/about"><img src="/i/about.png"></a><a href="/c/2"><img src="/i/2.png"></a>`, LINK)).toEqual([["/c/2", "/i/2.png"]]);
+    expect(pairs(`<a href="/c/1">One</a><a name="top"><img src="/i/top.png"></a>`, LINK)).toEqual([]);
+    expect(pairs(`<a href="/about"><img src="/i/about.png"></a><a href="/c/1">One</a>`, IMAGE)).toEqual([]);
+    expect(pairs(`<img src="/i/1.png"><a href="/c/1">One</a><img src="/i/logo.png"><a href="/c/1">One again</a><a href="/c/2">Two</a>`, IMAGE)).toEqual([["/c/1", "/i/1.png"]]);
+    // A link to another part of the gallery between a picture and its card changes nothing.
+    expect(pairs(`<img src="/i/1.png"><a href="/type/food">Food</a><a href="/c/1">One</a>`, IMAGE)).toEqual([["/c/1", "/i/1.png"]]);
+  });
+  it("reads on after a tag, script or comment that never closes", () => {
+    const card = `<a href="/c/1"><img src="/i/1.png"></a>`;
+    for (const broken of ["<script>", "<!-- ", `<img alt="a"b" src="/x.png">`, "<a", "<img src='"]) expect(pairs(`${broken} ${card}`, LINK), broken).toEqual([["/c/1", "/i/1.png"]]);
+  });
+  const MB3 = 3 * 1024 * 1024, fill = (s: string, head = "", tail = "") => head + s.repeat(Math.floor((MB3 - head.length - tail.length) / s.length)) + tail;
+  it.each([
+    ["scripts that never close", fill("<script>")], ["mixed openers that never close", fill("<script><style><template><noscript>")], ["comments that never close", fill("<!--")],
+    ["closers with long gaps", fill("</script" + " ".repeat(500), "<script>")], ["tags that never end", fill("<a ")], ["quotes that never end", fill(`<a "`) + "'"], ["alternating quotes", fill(`<a "<img '`)],
+    ["one far quote", fill("<img ", `<a "`, `"`)], ["one end for every tag", fill("<a ", "", ">")], ["a giant attribute", fill(" src='", `<a href="/c/1"><img alt="`, `">`)], ["attribute names without values", fill(" src = ", "<img ", ">")],
+    ["blank attributes", fill(" ", "<img src", ">")], ["a srcset without a space", fill("a", `<img srcset="`, `">`)], ["a srcset of near misses", fill("a 1", `<img srcset="`, `">`)], ["a srcset of digits", fill("1", `<img srcset="a `, `">`)],
+    ["a srcset of many candidates", fill("a 1w,", `<img srcset="`, `">`)], ["very many cards", fill(`<a href="/c/1">x</a><img src="/i/1">`)],
+  ])("reads 3 MB of %s in time that grows with the page, not its square", (_, page) => {
+    const t = performance.now();
+    parseCards(page, G, LINK, 9);
+    parseCards(page, G, IMAGE, 9);
+    expect(performance.now() - t).toBeLessThan(8_000);
+  }, 60_000);
   it("blends sources in turn, best match first, without repeats", () => {
     const f = (title: string, n = title) => ({ title, pageUrl: `https://p.test/${n}`, imageUrl: `https://i.test/${n}`, tags: [] });
     const out = blend("wine cellar", [{ source: "A", status: "ok", detail: "", finds: [f("Oil"), f("Wine")] }, { source: "B", status: "ok", detail: "", finds: [f("Same", "Wine"), f("Tea")] }]);
