@@ -404,7 +404,10 @@ export async function refreshReferences(scope: AgentScope, id: string) {
     if (reads.get(before.key) === token && cur.conversationId === id && cur.references === before.references) update(scope, (s) => ({ ...s, references: referenceIndex(detail) }));
   } catch { /* keep last snapshot */ } finally { if (reads.get(before.key) === token) reads.delete(before.key); }
 }
+/** Kept in place of a chat id after New chat, so a reload stays on the empty chat until something is sent or opened. */
+const FRESH = "new";
 export function resetSession(scope: AgentScope) {
+  lsSet(THREAD_KEY(scope), FRESH);
   if (controllers.has(scopeKey(scope))) stopChat(scope);
   for (const r of getSession(scope).frames) if (!r.conversationId) r.controller.abort();
   const s = getSession(scope);
@@ -453,6 +456,7 @@ export const sendBlocked = (s: ChatSession): ThreadOpKind | "failed" | null => p
 export async function restoreThread(scope: AgentScope): Promise<void> {
   const s = getSession(scope);
   if (s.busy || s.conversationId || s.turns.length) return ensureThreads(scope);
+  if (lsGet(THREAD_KEY(scope)) === FRESH) { if (s.thread === "idle") update(scope, (x) => ({ ...x, thread: "new" })); return ensureThreads(scope); }
   const isLibrary = scope.type === "library";
   const key = scopeKey(scope), joined = s.op?.kind === "list" ? listReads.get(key) : undefined, loaded = s.threads !== null && s.listNote === null ? s.threads : null, op = take(scope, "restore", !!joined);
   if (!op) return;

@@ -123,6 +123,29 @@ describe("restore, remembering, switching, rename & delete", () => {
     expect(stored()).not.toContain(B);
   });
 
+  it("stays on the new chat after a reload, keeps the old ones listed, and remembers the next one opened", async () => {
+    const f = baseRoutes();
+    renderLayer(); openDock();
+    await screen.findByText("Hero pass answer 1");
+    fireEvent.click(screen.getByTestId("agent-new-chat"));
+    expect(threadState()).toBe("new");
+
+    const before = f.find("GET", `/api/agent/conversations/${A}`).length;
+    reload(); renderLayer(); openDock();
+    await waitFor(() => expect(getSession(SCOPE).threads).toHaveLength(2));
+    await tick();
+    expect(threadState()).toBe("new");
+    expect(screen.queryByText("Hero pass answer 1")).toBeNull();
+    expect(f.find("GET", `/api/agent/conversations/${A}`)).toHaveLength(before);
+
+    fireEvent.click(screen.getByTestId("agent-expand"));
+    await openSwitcher();
+    fireEvent.click(within(row(B)).getByTestId("agent-conversation"));
+    await screen.findByText("Palette notes answer 1");
+    reload(); renderLayer(); openDock();
+    expect(await screen.findByText("Palette notes answer 1")).toBeTruthy();
+  });
+
   it("remembers new chat id on stream start and never lets late restore replace New chat", async () => {
     const body = controlledBody();
     mockFetch({ "GET /api/agent/conversations": () => json({ conversations: [] }), "POST /api/agent/chat": () => ndjson(body.body) });
@@ -292,7 +315,7 @@ describe("send guards, waiting checks, busy/gone refusals, and failed vs empty s
     await w3.open();
     expect(w3.f.find("POST", "/api/agent/chat")).toHaveLength(0);
 
-    reload();
+    reload(); localStorage.clear(); // a canvas with no chats yet, not the New chat above
     const w4 = withWaitingCheck({ "GET /api/agent/conversations": () => json({ conversations: [] }), "POST /api/agent/chat": STOP });
     openDock(); await waitFor(() => expect(threadState()).toBe("empty"));
     type("stop me"); enter();
