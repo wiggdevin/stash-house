@@ -1,5 +1,7 @@
 "use client";
 import { ScopedAnchor, ScopedImg, ScopedVideo } from "@/lib/auth/scoped-tags";
+import { PreviewImg } from "@/lib/preview-img";
+import { usePageLoaded } from "@/lib/page-loaded";
 import { useEffect, useId, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -200,7 +202,7 @@ export function PageViewer({ pages, index, onPage, testIdPrefix, title, tall = f
             return (
               <li key={`${pg.label}-${n}`} className="shrink-0">
                 <button type="button" data-testid={`${testIdPrefix}-thumb-${n}`} aria-label={`Show page ${n + 1}: ${pg.label}`} aria-current={n === i ? "page" : undefined} onClick={() => onPage(n)} className={cn("block h-16 w-24 overflow-hidden rounded-sm border", n === i ? "border-white" : "border-transparent opacity-70 hover:opacity-100")}>
-                  {t && <ScopedImg src={t} alt="" loading="lazy" className="h-full w-full object-cover object-top" />}
+                  {t && <PreviewImg src={t} intrinsicWidth={pg.media.width} sizes="96px" fallbackWidth={320} alt="" loading="lazy" className="h-full w-full object-cover object-top" />}
                 </button>
               </li>
             );
@@ -243,17 +245,29 @@ export function Markdown({ children, testId }: { children: string; testId?: stri
 export const CardShell = ({ summary, children, className }: { summary: ItemSummary; children: ReactNode; className?: string }) =>
   <figure data-testid="item-card" data-kind={summary.kind} data-item-id={summary.id} className={cn("relative overflow-hidden rounded-grid bg-placeholder", className)}>{children}</figure>;
 
+export { usePageLoaded } from "@/lib/page-loaded";
+
+/**
+ * A tile's video. The cover underneath stays visible until this player has a frame: no second poster download, no empty
+ * flash. Mounted with each video, so a player that comes back into view waits for its own frame again.
+ */
+function TilePlayer({ src, title }: { src: string; title: string }) {
+  const [framed, setFramed] = useState(false);
+  return <ScopedVideo data-testid="card-player" data-framed={framed || undefined} src={src} onLoadedData={() => setFramed(true)} onPlaying={() => setFramed(true)} autoPlay muted loop playsInline preload="metadata" aria-label={`${title} preview`} className={cn("absolute inset-0 h-full w-full object-cover", !framed && "opacity-0")} />;
+}
+
 export function PosterTile({ summary, inView, chip, playable = "video", children }: { summary: ItemSummary; inView: boolean; chip?: string | null; playable?: "video" | "image" | "none"; children?: ReactNode }) {
   const cover = summary.cover;
   const coverSrc = cover ? displayUrl(cover.media) : null;
   const [failedCover, setFailedCover] = useState<string | null>(null);
-  const play = inView && playable !== "none" && summary.playable ? displayUrl(summary.playable) : null;
+  const loaded = usePageLoaded();
+  const play = loaded && inView && playable !== "none" && summary.playable ? displayUrl(summary.playable) : null;
   return (
     <div className="relative h-full w-full overflow-hidden" style={{ aspectRatio: ratioOf(cover?.width, cover?.height) }}>
       {coverSrc && coverSrc !== failedCover ? (
-        <ScopedImg data-testid="card-poster" src={coverSrc} ref={(img) => { if (img?.complete && !img.naturalWidth) setFailedCover(coverSrc); }} onError={() => setFailedCover(coverSrc)} alt={summary.title} loading="lazy" decoding="async" className="absolute inset-0 block h-full w-full animate-image-entrance object-cover" />
+        <PreviewImg data-testid="card-poster" src={coverSrc} still={playable === "image" && !!summary.playable} intrinsicWidth={cover?.width} sizes="(max-width: 640px) 50vw, 320px" onFail={() => setFailedCover(coverSrc)} alt={summary.title} loading="lazy" decoding="async" className="absolute inset-0 block h-full w-full animate-image-entrance object-cover" />
       ) : <div className="absolute inset-0 grid place-items-center bg-gray-900 p-4 text-center text-sm text-muted-foreground [overflow-wrap:anywhere]">{summary.title}</div>}
-      {play && playable === "video" && <ScopedVideo data-testid="card-player" src={play} poster={coverSrc === failedCover ? undefined : coverSrc ?? undefined} autoPlay muted loop playsInline preload="metadata" aria-label={`${summary.title} preview`} className="absolute inset-0 h-full w-full object-cover" />}
+      {play && playable === "video" && <TilePlayer key={play} src={play} title={summary.title} />}
       {play && playable === "image" && <ScopedImg key={play} data-testid="card-player" src={play} onError={(e) => { e.currentTarget.hidden = true; }} alt="" aria-hidden className="absolute inset-0 h-full w-full object-cover" />}
       {children}
       {chip && <TileChip label={chip} raised={Boolean(children)} />}

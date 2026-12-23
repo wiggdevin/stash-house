@@ -3,7 +3,8 @@ import { ArrowUpRight } from "lucide-react";
 import type { StashItem } from "@stash/schema";
 import { KIND_RENDERERS } from "@/kinds/registry";
 import Link from "@/lib/auth/scoped-link";
-import { ScopedAnchor, ScopedImg } from "@/lib/auth/scoped-tags";
+import { ScopedAnchor } from "@/lib/auth/scoped-tags";
+import { PreviewImg } from "@/lib/preview-img";
 import { usePictureDetails } from "./PictureStatus";
 import { creditLine } from "./credit";
 import { compactCount } from "./format";
@@ -32,7 +33,7 @@ export function InfoPanel({ item, boards }: { item: StashItem; boards: BoardCard
           <h2 id="info-boards" className="flex items-center gap-2 border-b border-gray-800 pb-3 text-sm text-white">All boards<span className="rounded-md bg-gray-800 px-1.5 text-xs text-muted-foreground">{boards.length}</span></h2>
           <ul className="mt-2 space-y-1">
             {boards.map((b) => (
-              <li key={b.id}><Link href={`/b/${encodeURIComponent(b.id)}`} data-testid="info-board" className="flex items-center gap-3 rounded-lg py-1.5 text-sm text-foreground hover:text-white"><span aria-hidden className="size-7 shrink-0 overflow-hidden rounded-sm bg-gray-800">{b.coverUrl && <ScopedImg src={b.coverUrl} alt="" className="size-full object-cover" />}</span><span className="min-w-0 flex-1 truncate">{b.title}</span><span className="text-xs text-muted-foreground">{compactCount(b.itemCount)}</span></Link></li>
+              <li key={b.id}><Link href={`/b/${encodeURIComponent(b.id)}`} data-testid="info-board" className="flex items-center gap-3 rounded-lg py-1.5 text-sm text-foreground hover:text-white"><span aria-hidden className="size-7 shrink-0 overflow-hidden rounded-sm bg-gray-800">{b.coverUrl && <PreviewImg src={b.coverUrl} sizes="28px" fallbackWidth={160} loading="lazy" alt="" className="size-full object-cover" />}</span><span className="min-w-0 flex-1 truncate">{b.title}</span><span className="text-xs text-muted-foreground">{compactCount(b.itemCount)}</span></Link></li>
             ))}
           </ul>
         </section>

@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ListFilter, Pin, PinOff, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
-import { ScopedImg } from "@/lib/auth/scoped-tags";
+import { PreviewImg } from "@/lib/preview-img";
 import { api, ApiError, call, itemsUrl, type ItemsQuery } from "../api-client";
 import { field, Panel, pill, primary } from "../Panel";
 import { useInvalidateLibrary } from "../queries";
@@ -101,7 +101,7 @@ function Editor({ id, initial, close }: { id?: string; initial: SmartRule; close
       }} /></label>)}</div>
     </details>
     <p aria-live="polite" className="text-muted-foreground">{!key ? "Add a valid rule to see matches." : preview.isError || preview.isPaused ? "Preview unavailable." : !preview.data ? "Looking…" : `${preview.data.partial ? "At least " : ""}${preview.data.count} ${preview.data.count === 1 ? "match" : "matches"}${approximate ? " before extra rules" : ""}${id ? " · Pinned and hidden items can change this count" : ""}`}</p>
-    <div className="flex gap-1">{preview.data?.items.map(item => item.cover && <ScopedImg key={item.id} loading="lazy" decoding="async" src={mediaUrl(item.cover.media)} alt={item.title} className="aspect-square w-[15%] rounded-lg object-cover" />)}</div>
+    <div className="flex gap-1">{preview.data?.items.map(item => item.cover && <PreviewImg key={item.id} loading="lazy" decoding="async" src={mediaUrl(item.cover.media)} intrinsicWidth={item.cover.width} sizes="96px" fallbackWidth={160} alt={item.title} className="aspect-square w-[15%] rounded-lg object-cover" />)}</div>
     {save.error && <p role="alert">{failure(save.error)}</p>}
     <button className={primary + " w-full"} disabled={!key || (!id && !title.trim()) || save.isPending}>{save.isPending ? "Saving…" : id ? "Save rule" : "Create smart board"}</button>
   </form>;

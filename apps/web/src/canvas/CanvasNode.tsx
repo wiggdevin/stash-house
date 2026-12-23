@@ -1,5 +1,6 @@
 "use client";
 import { ScopedImg } from "@/lib/auth/scoped-tags";
+import { KeepOriginals } from "@/lib/preview-img";
 import { appPath, ItemResponseSchema, type CanvasItemNode, type ItemSummary, type StashItem } from "@stash/schema";
 import { useQuery } from "@tanstack/react-query";
 import { memo, type PointerEvent as ReactPointerEvent } from "react";
@@ -65,7 +66,10 @@ export const CanvasNode = memo(function CanvasNode({ node, zoom, selected, handl
         </div>
       )}
       <div className={`size-full rounded-grid bg-gray-900 [&_[data-testid=tile-chip]]:hidden ${lod === "sheet" ? "overflow-auto" : "pointer-events-none overflow-hidden"}`}
-        style={{ boxShadow: selected ? `0 0 0 ${2 / zoom}px rgb(var(--brand))` : undefined }}>{body}</div>
+        style={{ boxShadow: selected ? `0 0 0 ${2 / zoom}px rgb(var(--brand))` : undefined }}>
+        {/* A node can be zoomed far past any preview width: cards, sheets and parts show originals here. */}
+        <KeepOriginals>{body}</KeepOriginals>
+      </div>
       {lod !== "dot" && (missing || placeholder) && (
         <span data-testid={`canvas-node-${missing ? "missing" : "placeholder"}-${node.id}`} className="pointer-events-none absolute right-1 bottom-1 rounded-full bg-black/70 px-2 py-0.5 text-[11px] text-muted-foreground">{missing ? "missing" : "placeholder"}</span>
       )}

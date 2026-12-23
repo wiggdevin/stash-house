@@ -1,7 +1,7 @@
 "use client";
 import { appPath, mediaUrl, unscopedPath, type MediaRef } from "@stash/schema";
 import { forwardRef, type KeyboardEvent, type ReactNode } from "react";
-import { ScopedImg } from "@/lib/auth/scoped-tags";
+import { PreviewImg } from "@/lib/preview-img";
 import { cn } from "@/lib/cn";
 import { RING } from "../shared";
 
@@ -17,7 +17,7 @@ export const ResultCard = forwardRef<HTMLElement, ResultCardProps>(function Resu
       className={cn("group relative aspect-square w-full min-w-0 overflow-hidden rounded-md bg-gray-900 outline-none focus-visible:ring-2 focus-visible:ring-[rgb(255_255_255/.32)] pointer-coarse:aspect-auto pointer-coarse:overflow-visible pointer-coarse:bg-transparent", className)}>
       {badge}
       <div data-testid="agent-result-thumb" className="size-full overflow-hidden rounded-md bg-gray-900 pointer-coarse:aspect-square pointer-coarse:h-auto">
-        {src ? <ScopedImg src={src} alt="" draggable={false} className="size-full object-cover" /> : <span className="grid size-full place-items-center p-2 text-center text-[11px] text-gray-400">{item.title}</span>}
+        {src ? <PreviewImg src={src} sizes="200px" fallbackWidth={320} alt="" loading="lazy" decoding="async" draggable={false} className="size-full object-cover" /> : <span className="grid size-full place-items-center p-2 text-center text-[11px] text-gray-400">{item.title}</span>}
       </div>
       <span className="pointer-events-none absolute inset-x-1 bottom-1 flex flex-wrap gap-1 opacity-0 transition-opacity duration-over group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:static pointer-coarse:mt-1 pointer-coarse:flex-nowrap pointer-coarse:opacity-100">
         {onPlace && <button type="button" tabIndex={-1} data-testid="agent-result-place" aria-label={`Place ${item.title}`} onClick={() => onPlace(item)} className={ACTION}>Place</button>}

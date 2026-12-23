@@ -25,7 +25,7 @@ describe("cards", () => {
       const cover = { media: { root: "library" as const, path: "packets/fonts/geist/assets/specimen.png" }, width: 1600, height: 1200 };
       const { container } = renderCard(summaryOf(FIXTURES[kind], { cover }), "large", false);
       cardRoot(container);
-      const imgs = [...container.querySelectorAll("img")].map((i) => i.getAttribute("src"));
+      const imgs = [...container.querySelectorAll("img")].map((i) => i.dataset.original ?? i.getAttribute("src"));
       if (kind !== "palette") expect(imgs).toContain(mediaUrl(cover.media));
     });
   });
@@ -38,7 +38,7 @@ describe("cards", () => {
       const summary = summaryOf(FIXTURES[kind], { cover, playable });
       const off = renderCard(summary, "medium", false);
       expect(off.container.innerHTML).not.toContain(mediaUrl(playable));
-      expect(off.container.querySelector("[data-testid='card-poster']")?.getAttribute("src")).toBe(mediaUrl(cover.media));
+      expect((off.container.querySelector("[data-testid='card-poster']") as HTMLImageElement | null)?.dataset.original).toBe(mediaUrl(cover.media));
       cleanup();
       const player = renderCard(summary, "medium", true).container.querySelector("[data-testid='card-player']");
       expect(player?.getAttribute("src")).toBe(mediaUrl(playable));
@@ -52,10 +52,12 @@ describe("cards", () => {
       cleanup();
       const tile = renderCard(summary);
       fireEvent.error(tile.getByTestId("card-poster"));
+      expect(tile.getByTestId("card-poster").getAttribute("src")).toBe(mediaUrl(cover.media));
+      fireEvent.error(tile.getByTestId("card-poster"));
       expect(tile.queryByTestId("card-poster")).toBeNull(); expect(tile.getByText(summary.title)).toBeTruthy();
       const next = { ...cover, media: { ...cover.media, path: "media/savee/new.jpg" } }, { Card } = KIND_RENDERERS.image;
       tile.rerender(<Card summary={{ ...summary, cover: next }} size="medium" inView />);
-      expect(tile.getByTestId("card-poster").getAttribute("src")).toBe(mediaUrl(next.media));
+      expect(tile.getByTestId("card-poster").dataset.original).toBe(mediaUrl(next.media));
     });
 
     it("video tiles carry responsive VIDEO chip and never serve raw svg covers", () => {

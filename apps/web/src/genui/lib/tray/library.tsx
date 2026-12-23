@@ -1,5 +1,6 @@
 "use client";
-import { ScopedAnchor, ScopedImg } from "@/lib/auth/scoped-tags";
+import { ScopedAnchor } from "@/lib/auth/scoped-tags";
+import { PreviewImg } from "@/lib/preview-img";
 import { useAgentCapabilities } from "@/agent-ui/capabilities";
 import { WorkspacePathContext } from "@/lib/auth/scoped-link";
 import { appPath, isLoopbackHost, ItemsPageSchema, type MediaRef, type StashItem } from "@stash/schema";
@@ -52,7 +53,7 @@ function TrayRow({ entry }: { entry: TrayEntry }) {
   };
   return (
     <li data-testid="tray-row" data-unreviewed={entry.unreviewed ? "1" : "0"} className="grid grid-cols-[48px_minmax(0,1fr)_auto] items-center gap-3 rounded-lg px-1.5 py-1.5 hover:bg-white/[.04] focus-within:bg-white/[.04]" onPointerEnter={() => hover?.(card)} onPointerLeave={() => hover?.(null)}>
-      <span className="relative size-12 overflow-hidden rounded-md bg-gray-800 shadow-[inset_0_0_0_1px_rgb(255_255_255/.08)]">{src && <ScopedImg src={src} alt="" draggable={false} className="size-full object-cover" />}</span>
+      <span className="relative size-12 overflow-hidden rounded-md bg-gray-800 shadow-[inset_0_0_0_1px_rgb(255_255_255/.08)]">{src && <PreviewImg src={src} sizes="48px" fallbackWidth={160} alt="" loading="lazy" decoding="async" draggable={false} className="size-full object-cover" />}</span>
       <span className="flex min-w-0 flex-col gap-1">
         <span className="truncate text-sm leading-5 text-gray-100" title={entry.title}>{entry.title || "Untitled save"}</span>
         <span className="flex min-w-0 items-center gap-1.5 text-xs leading-4 text-gray-500">

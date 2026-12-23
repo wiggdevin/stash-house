@@ -1,7 +1,7 @@
 "use client";
 import { ImagePlus, X } from "lucide-react";
 import { useEffect, useId, useRef, useState, type InputHTMLAttributes, type ReactNode, type TextareaHTMLAttributes } from "react";
-import { ScopedImg } from "@/lib/auth/scoped-tags";
+import { PreviewImg } from "@/lib/preview-img";
 import { cn } from "@/lib/cn";
 import { readLocalMedia, releasePreview } from "../_lib/client";
 import type { LocalMedia } from "../_lib/draft";
@@ -43,7 +43,7 @@ export function MediaPicker({ value, onChange, accept, label, testId, compact = 
       <input ref={input} type="file" accept={ACCEPT[accept]} data-testid={testId} aria-label={label} className="sr-only" onChange={(e) => { void pick(e.target.files?.[0]); e.target.value = ""; }} />
       {value ? (
         <div className="flex items-center gap-3 rounded-lg bg-gray-900 p-2">
-          {thumb ? <ScopedImg src={thumb} alt="" className={cn("rounded-md object-cover", compact ? "size-10" : "size-14")} /> : <div className={cn("rounded-md bg-gray-800", compact ? "size-10" : "size-14")} />}
+          {thumb ? <PreviewImg src={thumb} sizes={compact ? "40px" : "56px"} fallbackWidth={160} alt="" className={cn("rounded-md object-cover", compact ? "size-10" : "size-14")} /> : <div className={cn("rounded-md bg-gray-800", compact ? "size-10" : "size-14")} />}
           <div className="min-w-0 flex-1 text-xs">
             <p className="truncate text-white">{value.file.name}</p>
             <p className="text-muted-foreground">{value.kind}{value.width && value.height ? ` · ${value.width}×${value.height}` : ""}{value.durationS ? ` · ${value.durationS.toFixed(1)} s` : ""}</p>
