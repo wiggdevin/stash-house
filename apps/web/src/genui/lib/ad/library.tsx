@@ -38,21 +38,21 @@ const AdContactSheet = defineComponent({
   component: function ContactSheet({ props }) {
     const host = useContext(AdSheetContext), reduced = !!useReducedMotion(), target = host.target;
     return (
-      <>
+      <div className="grid gap-stack">
         <PanelHead kind="Contact sheet" title={props.headline} chip={target?.name} chipTestId="ad-sheet-target" chipTitle={target ? `Made for ${target.name}` : undefined} chipClassName="max-w-[45%] truncate" />
-        <ul aria-label="Ad layouts" className="my-3 grid grid-cols-2 gap-stack">
+        <ul aria-label="Ad layouts" className="grid grid-cols-2 gap-stack">
           {props.templates.map((t, i) => {
             const tile = host.tiles.get(t) ?? { status: "loading" as const }, applied = host.applied === t, busy = host.busy === t, name = LABEL[t] ?? t;
             return (
               <motion.li key={t} className="min-w-0" {...motionProps(cardMotion(reduced, i))} data-testid={`ad-sheet-tile-${t}`}>
-                <Button type="button" data-testid={`ad-sheet-apply-${t}`} aria-label={target ? `Use the ${name} layout on ${target.name}` : `Use the ${name} layout`} aria-pressed={applied} disabled={!!host.blocked || !!host.busy || tile.status !== "ready"} onClick={() => host.apply(t)} variant="quiet" className="group flex w-full min-w-0 flex-col items-stretch gap-1.5 rounded-row p-1 text-left transition-colors duration-100 ease-[cubic-bezier(.4,0,.2,1)] hover:bg-white/[.04] focus-visible:ring-2 focus-visible:ring-white/40 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent max-sm:min-h-11">
+                <Button type="button" data-testid={`ad-sheet-apply-${t}`} aria-label={target ? `Use the ${name} layout on ${target.name}` : `Use the ${name} layout`} aria-pressed={applied} disabled={!!host.blocked || !!host.busy || tile.status !== "ready"} onClick={() => host.apply(t)} variant="quiet" className="group flex w-full min-w-0 flex-col items-stretch gap-1.5 rounded-row p-0 text-left">
                   <span className={`relative block rounded-row transition-shadow duration-150 ${applied ? "ring-2 ring-foreground" : ""}`}>
                     {tile.status === "ready" && target ? <AdThumb layout={tile.layout} width={target.width} height={target.height} label={`${name} layout preview`} /> : (
                       <span className="grid w-full place-items-center rounded-row bg-gray-950 px-1 text-center text-xs leading-3 text-muted-foreground inner-rim" style={{ aspectRatio: target ? `${target.width} / ${target.height}` : "1 / 1" }}>{tile.status === "error" ? tile.message : "Preparing…"}</span>
                     )}
                     <AnimatePresence>{applied && <motion.span key="applied" data-testid="ad-sheet-applied" {...appliedMotion(reduced)} className="absolute top-1 right-1 grid size-5 place-items-center rounded-control bg-white text-black"><Check aria-hidden className="size-3" strokeWidth={3} /></motion.span>}</AnimatePresence>
                   </span>
-                  <span className="flex min-w-0 items-center justify-between gap-1 px-0.5 text-xs leading-4">
+                  <span className="flex min-w-0 items-center justify-between gap-1 text-xs leading-4">
                     <span className="truncate text-gray-200">{name}</span>
                     <span className="shrink-0 text-muted-foreground">{busy ? <Loader2 aria-hidden className="size-3 animate-spin motion-reduce:animate-none" /> : applied ? "Applied" : "Use"}</span>
                   </span>
@@ -62,7 +62,7 @@ const AdContactSheet = defineComponent({
           })}
         </ul>
         <p data-testid="ad-sheet-status" role="status" className="text-xs text-muted-foreground">{host.blocked ?? host.status}</p>
-      </>
+      </div>
     );
   },
 });

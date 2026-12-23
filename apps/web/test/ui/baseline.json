@@ -177,24 +177,7 @@
     "title": 1,
     "radius": 1
   },
-  "genui/PanelBoundary.tsx": {
-    "button": 1
-  },
   "genui/canvas/ComponentWidgetFrame.tsx": {
-    "radius": 14,
-    "text": 21,
-    "title": 7,
-    "button": 7,
-    "color": 6
-  },
-  "genui/canvas/LivePanelNode.tsx": {
-    "radius": 1,
-    "color": 1
-  },
-  "genui/canvas/PinToCanvasButton.tsx": {
-    "radius": 1,
-    "color": 1,
-    "button": 2,
     "title": 1
   },
   "genui/lib/ad/library.tsx": {

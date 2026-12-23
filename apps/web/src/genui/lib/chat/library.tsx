@@ -7,7 +7,7 @@ import { ToolResultCards } from "@/agent-ui/thread/actions";
 
 import { summaryFromItem } from "@/canvas/summary";
 import { PanelControls } from "../../host";
-import { fetchLibraryItem, PanelHead, PanelRenderer } from "../panel-ui";
+import { fetchLibraryItem, PanelHead, PanelRenderer, SWATCH_GRID } from "../panel-ui";
 import { campaignProps, chatLibraryId, itemGridProps, paletteProps } from "./source";
 
 export { itemGridProps };
@@ -17,20 +17,20 @@ const Palette = defineComponent({
   component: function PaletteCard({ props }) {
     const controls = useContext(PanelControls);
     return (
-      <>
+      <div className="grid gap-stack">
         <PanelHead kind="Made by the agent" title={props.title} />
-        <ul aria-label="Palette colours" className="my-3 grid grid-flow-col auto-cols-fr gap-1.5">
+        <ul aria-label="Palette colours" className={SWATCH_GRID}>
           {props.swatches.map((hex, i) => (
             <li key={i} className="flex min-w-0 flex-col gap-1" title={hex}>
-              <span data-testid="genui-swatch" className="h-10 rounded-row inner-rim" style={{ backgroundColor: hex }} />
-              <span className="truncate font-mono text-xs leading-3 text-muted-foreground uppercase">{hex}</span>
+              <span data-testid="genui-swatch" className="h-12 rounded-row inner-rim" style={{ backgroundColor: hex }} />
+              <span className="truncate font-mono text-xs leading-4 text-muted-foreground uppercase">{hex}</span>
             </li>
           ))}
         </ul>
         <Button type="button" disabled={!controls.canApply} onClick={() => controls.act({ kind: "apply_palette", swatches: props.swatches })}>
           {controls.status === "Palette applied" ? controls.status : (controls.applyLabel ?? "Apply to selected frame")}
         </Button>
-      </>
+      </div>
     );
   },
 });
@@ -42,9 +42,9 @@ const CampaignBriefForm = defineComponent({
     const [objective, setObjective] = useState(controls.brief?.objective ?? "");
     const [audience, setAudience] = useState(controls.brief?.audience ?? "");
     return (
-      <form onSubmit={(e) => { e.preventDefault(); if (controls.canAnswer) controls.act({ kind: "answer", objective, audience }); }}>
+      <form className="grid gap-stack" onSubmit={(e) => { e.preventDefault(); if (controls.canAnswer) controls.act({ kind: "answer", objective, audience }); }}>
         <PanelHead kind="Made by the agent" title={props.title} />
-        <fieldset disabled={!controls.canAnswer} className="my-3 grid min-w-0 gap-stack text-xs text-muted-foreground">
+        <fieldset disabled={!controls.canAnswer} className="grid min-w-0 gap-stack">
           <Field label="Campaign objective" maxLength={500} required value={objective} onChange={(e) => setObjective(e.target.value)} />
           <Field label="Audience" maxLength={500} required value={audience} onChange={(e) => setAudience(e.target.value)} />
         </fieldset>
@@ -84,7 +84,7 @@ export function ItemGridCards({ itemIds }: { itemIds: readonly string[] }) {
 export const itemsLabel = (n: number) => (n === 1 ? "1 item" : `${n} items`);
 const ItemGrid = defineComponent({
   name: "ItemGrid", description: "Show library items as result cards (item ids only).", props: itemGridProps,
-  component: ({ props }) => <><PanelHead kind="Made by the agent" title={itemsLabel(new Set(props.itemIds).size)} /><div className="mt-2"><ItemGridCards itemIds={props.itemIds} /></div></>,
+  component: ({ props }) => <div className="grid gap-stack"><PanelHead kind="Made by the agent" title={itemsLabel(new Set(props.itemIds).size)} /><ItemGridCards itemIds={props.itemIds} /></div>,
 });
 
 const library = createLibrary({ id: chatLibraryId, components: [Palette, CampaignBriefForm, ItemGrid] });

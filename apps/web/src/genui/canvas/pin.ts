@@ -56,7 +56,7 @@ export function pinFrameFor(doc: Y.Doc, activeFrameId: string | null, selectedId
   return null;
 }
 
-export const PINNED_HEIGHT: Readonly<Record<string, number>> = { Palette: 216, AdContactSheet: 240, ItemGrid: 304, Direction: 480, FlowMap: 280, MotionAudition: 300 };
+export const PINNED_HEIGHT: Readonly<Record<string, number>> = { Palette: 264, AdContactSheet: 480, ItemGrid: 304, Direction: 480, FlowMap: 460, MotionAudition: 420 };
 
 export function namedFramePin(doc: Y.Doc, panel: PinPanelInput): { source: string; targetIds: string[]; name: string } | { error: string } | null {
   if (panel.libraryId === appLibraryId) {

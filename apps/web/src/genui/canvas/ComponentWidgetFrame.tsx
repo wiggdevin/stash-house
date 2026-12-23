@@ -1,7 +1,9 @@
 "use client";
 import { appPath, ComponentArtifactSchema, mediaUrl, type ComponentArtifact, type MediaRef, type StashItem } from "@stash/schema";
 import { Check, Code2, Copy, Film, RefreshCw, RotateCcw, SlidersHorizontal } from "lucide-react";
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactElement } from "react";
+import { cn } from "@/lib/cn";
+import { Button, Field, IconButton, Swatch, Tooltip } from "@/ui";
 import { fetchLibraryItem } from "../lib/panel-ui";
 import {
   buildSandboxSrcDoc,
@@ -28,11 +30,6 @@ export interface ComponentWidgetFrameProps {
 }
 
 const COLOR_SWATCHES = ["#f4f4f5", "#6366f1", "#10b981", "#f59e0b", "#ef4444", "#0ea5e9"] as const;
-const BTN_TOGGLE =
-  "inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/30";
-const BTN_IDLE = "border-gray-800 bg-gray-900/70 text-gray-300 hover:border-gray-700 hover:bg-gray-800 hover:text-gray-100";
-const BTN_ACTIVE = "border-gray-600 bg-gray-800 text-gray-100";
-
 function normalizeHexColor(val: unknown): string {
   if (typeof val !== "string") return "#6366f1";
   const s = val.trim();
@@ -86,21 +83,18 @@ function PropControl({
   disabled: boolean;
   onChange: (next: unknown) => void;
 }) {
-  const inputId = useId();
+  const { label } = field;
+  const withHint = (control: ReactElement) => field.description ? <Tooltip label={field.description}>{control}</Tooltip> : control;
 
   if (field.kind === "boolean") {
     return (
-      <label htmlFor={inputId} className="flex items-center justify-between gap-2 text-xs text-gray-200">
-        <span className="truncate text-gray-300" title={field.description}>{field.label}</span>
-        <input
-          id={inputId}
-          type="checkbox"
-          disabled={disabled}
-          checked={Boolean(value)}
-          aria-label={field.label}
-          onChange={(e) => onChange(e.target.checked)}
-          className="size-3.5 cursor-pointer accent-gray-200 disabled:cursor-not-allowed"
-        />
+      <label className="flex min-h-row items-center justify-between gap-stack text-sm text-foreground">
+        <span className="truncate">{label}</span>
+        {withHint(
+          <input type="checkbox" disabled={disabled} checked={Boolean(value)}
+            onChange={(e) => onChange(e.target.checked)}
+            className="size-5 shrink-0 cursor-pointer accent-white disabled:cursor-not-allowed" />,
+        )}
       </label>
     );
   }
@@ -110,83 +104,44 @@ function PropControl({
     const min = field.min ?? (num < 0 ? Math.floor(num * 2) : 0);
     const max = field.max ?? Math.max(100, Math.ceil(Math.abs(num) * 2) || 100);
     const step = field.step ?? (Number.isInteger(num) && Number.isInteger(min) && Number.isInteger(max) ? 1 : 0.1);
+    const commit = (text: string) => {
+      const parsed = Number(text);
+      if (Number.isFinite(parsed)) onChange(parsed);
+    };
     return (
-      <div className="flex flex-col gap-1">
-        <div className="flex items-center justify-between gap-2">
-          <label htmlFor={inputId} className="truncate text-[11px] text-gray-300" title={field.description}>{field.label}</label>
-          <input
-            id={inputId}
-            type="number"
-            disabled={disabled}
-            min={field.min}
-            max={field.max}
-            step={step}
-            value={num}
-            aria-label={field.label}
-            onChange={(e) => {
-              const parsed = Number(e.target.value);
-              if (Number.isFinite(parsed)) onChange(parsed);
-            }}
-            className="w-16 rounded border border-gray-700 bg-gray-950 px-1.5 py-0.5 text-right text-[11px] text-gray-100 focus:border-gray-500 focus:outline-none"
-          />
-        </div>
-        <input
-          type="range"
-          disabled={disabled}
-          min={min}
-          max={max}
-          step={step}
-          value={Math.min(max, Math.max(min, num))}
-          aria-label={`${field.label} slider`}
-          onChange={(e) => {
-            const parsed = Number(e.target.value);
-            if (Number.isFinite(parsed)) onChange(parsed);
-          }}
-          className="h-1.5 w-full cursor-pointer accent-gray-200 disabled:cursor-not-allowed"
-        />
+      <div className="grid min-w-0 gap-2">
+        {withHint(
+          <Field label={label} type="number" disabled={disabled} min={field.min} max={field.max} step={step} value={num}
+            onChange={(e) => commit(e.target.value)} className="w-full tabular-nums" />,
+        )}
+        <input type="range" disabled={disabled} min={min} max={max} step={step} value={Math.min(max, Math.max(min, num))}
+          aria-label={`${label} slider`} onChange={(e) => commit(e.target.value)}
+          className="w-full cursor-pointer accent-white disabled:cursor-not-allowed max-sm:min-h-11 pointer-coarse:min-h-11" />
       </div>
     );
   }
 
   if (field.kind === "color") {
     const strVal = typeof value === "string" ? value : String(field.defaultValue ?? "#6366f1");
-    const pickerVal = normalizeHexColor(strVal);
     return (
-      <div className="flex flex-col gap-1">
-        <div className="flex items-center justify-between gap-2">
-          <label htmlFor={inputId} className="truncate text-[11px] text-gray-300" title={field.description}>{field.label}</label>
-          <div className="flex items-center gap-1.5">
-            <input
-              type="color"
-              disabled={disabled}
-              value={pickerVal}
-              aria-label={`${field.label} color picker`}
-              onChange={(e) => onChange(e.target.value)}
-              className="size-5 cursor-pointer rounded border border-gray-700 bg-transparent p-0"
-            />
-            <input
-              id={inputId}
-              type="text"
-              disabled={disabled}
-              value={strVal}
-              aria-label={field.label}
-              onChange={(e) => onChange(e.target.value)}
-              className="w-20 rounded border border-gray-700 bg-gray-950 px-1.5 py-0.5 font-mono text-[11px] text-gray-100 focus:border-gray-500 focus:outline-none"
-            />
-          </div>
+      <div className="grid min-w-0 gap-2">
+        <div className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-2">
+          {withHint(
+            <Field label={label} type="text" disabled={disabled} value={strVal}
+              onChange={(e) => onChange(e.target.value)} className="w-full font-mono" />,
+          )}
+          <input type="color" disabled={disabled} value={normalizeHexColor(strVal)} aria-label={`${label} color picker`}
+            onChange={(e) => onChange(e.target.value)}
+            className="size-control cursor-pointer rounded-row border border-white/10 bg-field p-1 max-sm:size-11 pointer-coarse:size-11" />
         </div>
-        <div className="flex items-center gap-1">
+        <div className="flex flex-wrap gap-1">
           {COLOR_SWATCHES.map((hex) => (
-            <button
-              key={hex}
-              type="button"
-              disabled={disabled}
-              title={hex}
-              aria-label={`Set ${field.label} to ${hex}`}
-              onClick={() => onChange(hex)}
-              className="size-4 rounded-sm border border-white/20 transition-transform hover:scale-110 disabled:opacity-40"
-              style={{ backgroundColor: hex }}
-            />
+            <Tooltip key={hex} label={hex}>
+              <Button size="sm" variant="quiet" disabled={disabled} aria-label={`Set ${label} to ${hex}`}
+                pressed={strVal.toLowerCase() === hex} onClick={() => onChange(hex)} className="px-1">
+                <Swatch color={hex} />
+              </Button>
+            </Tooltip>
           ))}
         </div>
       </div>
@@ -194,62 +149,33 @@ function PropControl({
   }
 
   if (field.kind === "enum" && field.options?.length) {
-    const strVal = value !== undefined && value !== null ? String(value) : field.options[0]!;
-    return (
-      <div className="flex items-center justify-between gap-2">
-        <label htmlFor={inputId} className="truncate text-[11px] text-gray-300" title={field.description}>{field.label}</label>
-        <select
-          id={inputId}
-          disabled={disabled}
-          value={strVal}
-          aria-label={field.label}
-          onChange={(e) => onChange(e.target.value)}
-          className="max-w-[140px] rounded border border-gray-700 bg-gray-950 px-2 py-1 text-[11px] text-gray-100 focus:border-gray-500 focus:outline-none"
-        >
-          {field.options.map((opt) => (
-            <option key={opt} value={opt}>{opt}</option>
-          ))}
-        </select>
-      </div>
+    return withHint(
+      <Field as="select" label={label} disabled={disabled} className="w-full truncate"
+        value={value !== undefined && value !== null ? String(value) : field.options[0]!}
+        onChange={(e) => onChange(e.target.value)}>
+        {field.options.map((opt) => <option key={opt} value={opt}>{opt}</option>)}
+      </Field>,
     );
   }
 
   if (field.kind === "json") {
     const serialized = typeof value === "string" ? value : JSON.stringify(value ?? field.defaultValue ?? {});
-    return (
-      <div className="flex flex-col gap-1">
-        <label htmlFor={inputId} className="truncate text-[11px] text-gray-300" title={field.description}>{field.label}</label>
-        <input
-          id={inputId}
-          type="text"
-          disabled={disabled}
-          defaultValue={serialized}
-          key={serialized}
-          aria-label={field.label}
-          onBlur={(e) => {
-            try { onChange(JSON.parse(e.target.value)); } catch { /* keep last valid JSON */ }
-          }}
-          className="w-full rounded border border-gray-700 bg-gray-950 px-2 py-1 font-mono text-[11px] text-gray-100 focus:border-gray-500 focus:outline-none"
-        />
-      </div>
+    return withHint(
+      <Field key={serialized} label={label} type="text" disabled={disabled} defaultValue={serialized} className="w-full font-mono"
+        onBlur={(e) => {
+          try { onChange(JSON.parse(e.target.value)); } catch { /* keep last valid JSON */ }
+        }} />,
     );
   }
 
-  return (
-    <div className="flex flex-col gap-1">
-      <label htmlFor={inputId} className="truncate text-[11px] text-gray-300" title={field.description}>{field.label}</label>
-      <input
-        id={inputId}
-        type="text"
-        disabled={disabled}
-        value={value !== undefined && value !== null ? String(value) : ""}
-        aria-label={field.label}
-        onChange={(e) => onChange(e.target.value)}
-        className="w-full rounded border border-gray-700 bg-gray-950 px-2 py-1 text-xs text-gray-100 focus:border-gray-500 focus:outline-none"
-      />
-    </div>
+  return withHint(
+    <Field label={label} type="text" disabled={disabled} className="w-full"
+      value={value !== undefined && value !== null ? String(value) : ""} onChange={(e) => onChange(e.target.value)} />,
   );
 }
+
+const MESSAGE = "flex min-h-40 flex-1 flex-col items-center justify-center gap-stack p-4 text-center text-sm text-muted-foreground";
+const REFERENCE = "max-h-56 w-full rounded-row bg-page object-contain";
 
 export function ComponentWidgetFrame({
   artifactId,
@@ -275,7 +201,7 @@ export function ComponentWidgetFrame({
   const [showProps, setShowProps] = useState(false);
   const [showSource, setShowSource] = useState(false);
   const [showCompare, setShowCompare] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
 
   const [sourceItem, setSourceItem] = useState<StashItem | null>(null);
   const [sourceLoading, setSourceLoading] = useState(false);
@@ -443,15 +369,15 @@ export function ComponentWidgetFrame({
   const copySource = useCallback(async () => {
     if (!artifact) return;
     const text = formatExportSource(artifact);
+    let next: "copied" | "failed" = "failed";
     try {
-      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(text);
+        next = "copied";
       }
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
-    } catch {
-      setCopied(false);
-    }
+    } catch { /* reported by the button */ }
+    setCopyState(next);
+    window.setTimeout(() => setCopyState("idle"), 1800);
   }, [artifact]);
 
   const srcDoc = useMemo(
@@ -469,6 +395,10 @@ export function ComponentWidgetFrame({
   const sourceMedia = sourceItem ? sourceMediaOf(sourceItem) : null;
   const interactionSummary = useMemo(() => summarizeInteractionModel(artifact?.interactionModel), [artifact?.interactionModel]);
 
+  // An open editor adds its own height, so the preview keeps its size.
+  const expanded = showProps || showSource || showCompare;
+  const canReset = !readOnly && Object.keys(artifact?.defaultProps ?? {}).length > 0;
+
   const renderIframe = () => (
     <iframe
       ref={iframeRef}
@@ -478,7 +408,7 @@ export function ComponentWidgetFrame({
       sandbox="allow-scripts"
       title={displayTitle}
       srcDoc={srcDoc}
-      className="block size-full min-h-[180px] flex-1 border-0 bg-[#111113]"
+      className="theme-dark block size-full min-h-45 flex-1 border-0 bg-surface"
     />
   );
 
@@ -486,161 +416,66 @@ export function ComponentWidgetFrame({
     <div
       data-testid="component-widget-frame"
       data-artifact-id={activeArtifactId}
-      className={`flex min-h-0 flex-col overflow-hidden bg-gray-950 text-gray-200 ${className}`}
-      style={height !== undefined ? { height } : undefined}
+      className={cn("@container flex min-h-0 flex-col overflow-hidden text-foreground", className)}
+      style={height === undefined ? undefined : expanded ? { minHeight: height } : { height }}
     >
-      <header className="flex shrink-0 items-center justify-between gap-2 border-b border-gray-800 bg-gray-900/95 px-2.5 py-1.5">
-        <div className="flex min-w-0 items-center gap-1.5">
-          <span className="truncate text-xs font-medium text-gray-100" title={displayTitle}>{displayTitle}</span>
-          {artifact && (
-            <span className="shrink-0 rounded border border-gray-800 bg-gray-950 px-1.5 py-0.5 text-[10px] uppercase tracking-wider text-gray-400">
-              {artifact.runtime}
-            </span>
-          )}
-        </div>
-        <div className="flex shrink-0 items-center gap-1">
-          {artifact && (
-            <>
-              <button
-                type="button"
-                data-testid="widget-toggle-props"
-                aria-pressed={showProps}
-                onClick={() => setShowProps((v) => !v)}
-                className={`${BTN_TOGGLE} ${showProps ? BTN_ACTIVE : BTN_IDLE}`}
-              >
-                <SlidersHorizontal className="size-3" aria-hidden />
-                <span>Props</span>
-              </button>
-              <button
-                type="button"
-                data-testid="widget-toggle-source"
-                aria-pressed={showSource}
-                onClick={() => setShowSource((v) => !v)}
-                className={`${BTN_TOGGLE} ${showSource ? BTN_ACTIVE : BTN_IDLE}`}
-              >
-                <Code2 className="size-3" aria-hidden />
-                <span>Source</span>
-              </button>
-              {hasSourceCompare && (
-                <button
-                  type="button"
-                  data-testid="widget-toggle-compare"
-                  aria-pressed={showCompare}
-                  onClick={() => setShowCompare((v) => !v)}
-                  className={`${BTN_TOGGLE} ${showCompare ? BTN_ACTIVE : BTN_IDLE}`}
-                >
-                  <Film className="size-3" aria-hidden />
-                  <span>Original MP4</span>
-                </button>
-              )}
-            </>
-          )}
-        </div>
+      <header className="flex shrink-0 items-center justify-between gap-2 py-1 pr-1 pl-3">
+        <h3 className="min-w-0 truncate text-sm font-medium text-white" title={displayTitle}>{displayTitle}</h3>
+        {artifact && (
+          <div className="flex shrink-0 items-center gap-1">
+            <IconButton data-testid="widget-toggle-props" label="Props" icon={SlidersHorizontal} pressed={showProps} onClick={() => setShowProps((v) => !v)} />
+            <IconButton data-testid="widget-toggle-source" label="Source" icon={Code2} pressed={showSource} onClick={() => setShowSource((v) => !v)} />
+            {hasSourceCompare && <IconButton data-testid="widget-toggle-compare" label="Compare with original" icon={Film} pressed={showCompare} onClick={() => setShowCompare((v) => !v)} />}
+          </div>
+        )}
       </header>
 
       {loading && !artifact ? (
-        <div data-testid="widget-loading" className="grid min-h-[160px] flex-1 place-items-center p-4 text-xs text-gray-400">
-          Loading component…
-        </div>
+        <div data-testid="widget-loading" className={MESSAGE}>Loading component…</div>
       ) : error && !artifact ? (
-        <div data-testid="widget-error" role="alert" className="flex min-h-[160px] flex-1 flex-col items-center justify-center gap-2 p-4 text-center text-xs text-gray-400">
+        <div data-testid="widget-error" role="alert" className={MESSAGE}>
           <p>{error}</p>
-          {artifactId && (
-            <button
-              type="button"
-              onClick={() => setReloadSeq((n) => n + 1)}
-              className={`${BTN_TOGGLE} ${BTN_IDLE}`}
-            >
-              <RefreshCw className="size-3" aria-hidden />
-              <span>Retry</span>
-            </button>
-          )}
+          {artifactId && <Button size="sm" variant="secondary" icon={RefreshCw} onClick={() => setReloadSeq((n) => n + 1)}>Retry</Button>}
         </div>
       ) : !artifact ? (
-        <div className="grid min-h-[160px] flex-1 place-items-center p-4 text-xs text-gray-400">
-          No component artifact selected.
-        </div>
+        <div className={MESSAGE}>No component selected.</div>
       ) : (
-        <div className="flex min-h-0 flex-1 flex-col">
+        <div data-panel-scroll className="flex min-h-0 flex-1 flex-col overflow-y-auto">
           {showProps && (
-            <div
-              data-testid="widget-props-editor"
-              data-panel-scroll
-              className="max-h-52 shrink-0 overflow-auto border-b border-gray-800 bg-gray-900/80 px-3 py-2.5"
-            >
-              <div className="mb-2 flex items-center justify-between gap-2">
-                <span className="text-[10px] font-medium uppercase tracking-wider text-gray-400">Props</span>
-                {!readOnly && artifact.defaultProps && Object.keys(artifact.defaultProps).length > 0 && (
-                  <button
-                    type="button"
-                    data-testid="widget-reset-props"
-                    onClick={resetProps}
-                    className="inline-flex items-center gap-1 text-[11px] text-gray-400 hover:text-gray-200"
-                  >
-                    <RotateCcw className="size-3" aria-hidden />
-                    <span>Reset</span>
-                  </button>
-                )}
-              </div>
-              {propFields.length === 0 ? (
-                <p className="text-xs text-gray-500">No editable props defined.</p>
-              ) : (
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <div data-testid="widget-props-editor" data-panel-scroll className="max-h-64 shrink-0 overflow-auto border-t border-white/10 p-stack">
+              {propFields.length === 0 ? <p className="text-sm text-muted-foreground">No editable props.</p> : (
+                <div className="grid items-start gap-stack @sm:grid-cols-2">
                   {propFields.map((field) => (
-                    <PropControl
-                      key={field.key}
-                      field={field}
-                      value={propsState[field.key]}
-                      disabled={readOnly}
-                      onChange={(next) => updateHostProp(field.key, next)}
-                    />
+                    <PropControl key={field.key} field={field} value={propsState[field.key]} disabled={readOnly} onChange={(next) => updateHostProp(field.key, next)} />
                   ))}
                 </div>
               )}
+              {canReset && <Button size="sm" variant="quiet" icon={RotateCcw} data-testid="widget-reset-props" onClick={resetProps} className="mt-stack">Reset</Button>}
             </div>
           )}
 
           {showSource && (
-            <div
-              data-testid="widget-source-view"
-              data-panel-scroll
-              className="max-h-56 shrink-0 overflow-auto border-b border-gray-800 bg-page px-3 py-2"
-            >
-              <div className="mb-1.5 flex items-center justify-between gap-2">
-                <span className="text-[10px] font-medium uppercase tracking-wider text-gray-400">
-                  {artifact.runtime} · v{artifact.version}
-                </span>
-                <button
-                  type="button"
-                  data-testid="widget-copy-source"
-                  onClick={copySource}
-                  className={`${BTN_TOGGLE} ${BTN_IDLE}`}
-                >
-                  {copied ? <Check className="size-3 text-emerald-400" aria-hidden /> : <Copy className="size-3" aria-hidden />}
-                  <span>{copied ? "Copied" : "Copy source"}</span>
-                </button>
+            <div data-testid="widget-source-view" data-panel-scroll className="max-h-64 shrink-0 overflow-auto border-t border-white/10 p-stack">
+              <div className="mb-2 flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                <span>{artifact.runtime} · v{artifact.version}</span>
+                <Button size="sm" variant="secondary" icon={copyState === "copied" ? Check : Copy} data-testid="widget-copy-source" onClick={copySource}>
+                  {copyState === "copied" ? "Copied" : copyState === "failed" ? "Copy failed" : "Copy source"}
+                </Button>
               </div>
-              <pre className="m-0 overflow-x-auto rounded border border-gray-800/80 bg-black/50 p-2 font-mono text-[11px] leading-relaxed text-gray-200">
+              <pre className="overflow-x-auto rounded-row bg-page p-stack font-mono text-xs text-foreground">
                 <code>{formatExportSource(artifact)}</code>
               </pre>
             </div>
           )}
 
-          {runtimeError && (
-            <div role="alert" data-testid="widget-runtime-error" className="shrink-0 border-b border-red-900/50 bg-red-950/40 px-3 py-1.5 text-[11px] text-red-200">
-              {runtimeError}
-            </div>
-          )}
+          {runtimeError && <p role="alert" data-testid="widget-runtime-error" className="shrink-0 bg-destructive/10 px-3 py-2 text-xs text-destructive">{runtimeError}</p>}
 
           {showCompare && hasSourceCompare ? (
-            <div data-testid="widget-compare-view" className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-gray-800 sm:grid-cols-2 sm:divide-x sm:divide-y-0">
-              <div data-testid="widget-compare-source" data-panel-scroll className="flex min-h-[180px] flex-col gap-2 overflow-auto bg-surface p-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[10px] font-medium uppercase tracking-wider text-gray-400">Original MP4</span>
-                  {sourceItem && <span className="truncate text-[11px] text-gray-300">{sourceItem.title}</span>}
-                </div>
+            <div data-testid="widget-compare-view" className="grid flex-1 gap-stack border-t border-white/10 p-stack @sm:grid-cols-2">
+              <div data-testid="widget-compare-source" data-panel-scroll className="flex min-h-45 min-w-0 flex-col gap-2 overflow-auto">
+                <p className="truncate text-xs text-muted-foreground">Original{sourceItem && <> · <span className="text-foreground">{sourceItem.title}</span></>}</p>
                 {sourceLoading ? (
-                  <div className="grid flex-1 place-items-center text-xs text-gray-500">Loading reference…</div>
+                  <div className="grid flex-1 place-items-center text-sm text-muted-foreground">Loading original…</div>
                 ) : sourceMedia?.kind === "video" ? (
                   <video
                     src={mediaUrl(sourceMedia.media)}
@@ -649,39 +484,31 @@ export function ComponentWidgetFrame({
                     loop
                     muted
                     playsInline
-                    className="max-h-56 w-full rounded-md border border-gray-800 bg-black object-contain"
+                    className={REFERENCE}
                   />
                 ) : sourceMedia?.kind === "image" ? (
-                  <img
-                    src={mediaUrl(sourceMedia.media)}
-                    alt={sourceItem?.title ?? "Original reference"}
-                    className="max-h-56 w-full rounded-md border border-gray-800 bg-black object-contain"
-                  />
+                  <img src={mediaUrl(sourceMedia.media)} alt={sourceItem?.title ?? "Original"} className={REFERENCE} />
                 ) : (
-                  <div className="rounded-md border border-dashed border-gray-800 bg-gray-900/40 p-3 text-xs text-gray-400">
-                    Reference item: <span className="font-mono text-gray-300">{artifact.sourceItemId}</span>
-                  </div>
+                  <p className="text-xs text-muted-foreground">Original not found: <span className="font-mono break-all">{artifact.sourceItemId}</span></p>
                 )}
                 {interactionSummary.length > 0 && (
-                  <dl className="grid grid-cols-2 gap-1.5 rounded-md border border-gray-800/80 bg-gray-900/50 p-2 text-[11px]">
+                  <dl className="grid grid-cols-2 gap-2 text-xs">
                     {interactionSummary.map((row) => (
                       <div key={row.label} className="min-w-0">
-                        <dt className="truncate text-[10px] uppercase tracking-wide text-gray-500">{row.label}</dt>
-                        <dd className="truncate text-gray-200">{row.value}</dd>
+                        <dt className="truncate text-muted-foreground">{row.label}</dt>
+                        <dd className="truncate text-foreground">{row.value}</dd>
                       </div>
                     ))}
                   </dl>
                 )}
               </div>
-              <div data-testid="widget-compare-live" className="flex min-h-[180px] flex-col">
-                <div className="border-b border-gray-800/80 bg-gray-900/50 px-2.5 py-1 text-[10px] font-medium uppercase tracking-wider text-gray-400">
-                  Reconstructed component
-                </div>
+              <div data-testid="widget-compare-live" className="flex min-h-45 min-w-0 flex-col gap-2">
+                <p className="text-xs text-muted-foreground">Rebuilt</p>
                 {renderIframe()}
               </div>
             </div>
           ) : (
-            <div className="flex min-h-0 flex-1 flex-col">
+            <div className="flex min-h-45 flex-1 flex-col">
               {renderIframe()}
             </div>
           )}
