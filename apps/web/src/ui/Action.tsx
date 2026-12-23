@@ -16,10 +16,10 @@ export function Action(props: ActionProps & { busy?: boolean }) {
     const { busy, disabled, href, ...link } = props;
     const inactive = busy || disabled;
     return <ScopedAnchor {...link} href={inactive ? undefined : href} role={inactive ? "link" : link.role}
-      tabIndex={inactive ? (busy ? 0 : -1) : link.tabIndex} aria-busy={busy} aria-disabled={inactive || link["aria-disabled"]}
+      tabIndex={inactive ? (busy ? 0 : -1) : link.tabIndex} aria-busy={busy ?? link["aria-busy"]} aria-disabled={inactive || link["aria-disabled"]}
       onClick={inactive ? block : link.onClick} />;
   }
   const { busy, ...button } = props;
-  return <button type="button" {...button} aria-busy={busy} aria-disabled={busy || button["aria-disabled"]}
+  return <button type="button" {...button} aria-busy={busy ?? button["aria-busy"]} aria-disabled={busy || button["aria-disabled"]}
     onClick={busy ? block : button.onClick} />;
 }

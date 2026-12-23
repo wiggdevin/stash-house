@@ -48,8 +48,11 @@ export function useCollectionActions(collection: InspirationCollection) {
 
   // Keep one source of truth for links, including changes from background refetches.
   function updateIds(changes: Map<number, string | null>) {
-    client.setQueryData<InspirationCollection>(["inspiration", collection.id], (old) => old && ({
-      ...old, results: old.results.map((r) => changes.has(r.index) ? { ...r, savedItemId: changes.get(r.index)! } : r),
+    const queryKey = ["inspiration", collection.id];
+    // A collection refresh started before the save can still carry the old link.
+    void client.cancelQueries({ queryKey, exact: true });
+    client.setQueryData<InspirationCollection>(queryKey, (old) => old && ({
+      ...old, results: old.results.map((r) => changes.has(r.index) ? { ...r, savedItemId: changes.get(r.index) ?? null } : r),
     }));
   }
   const save = (index: number, signal: AbortSignal) =>

@@ -27,7 +27,7 @@ export const remoteRouteDecisions: Record<string, string> = {
   }),
   ...prefix("/api/generate", { "/[jobId]": "GET", "/estimate": "POST", "/options": "GET", "": "POST" }),
   // Collect, look and save fetch only public https addresses, through the same guarded fetch as uploads/from-url.
-  ...prefix("/api/inspiration", { "": "GET POST", "/[id]": "GET DELETE", "/[id]/[index]/save": "POST", "/[id]/[index]/thumb": "GET" }),
+  ...prefix("/api/inspiration", { "": "GET POST", "/[id]": "GET DELETE", "/[id]/[index]/save": "POST", "/[id]/[index]/thumb": "GET", "/[id]/taste": "GET" }),
   ...prefix("/api/items", { "/[id]/crop": "POST", "/[id]/doc": "GET", "/[id]": "GET PATCH DELETE", "": "GET POST" }),
   ...prefix("/api/makes/[makeId]/", {
     "app/flow-sheet": "POST", "brand-kit": "POST", "clip/render": "POST GET DELETE", clip: "GET PUT", export: "POST",

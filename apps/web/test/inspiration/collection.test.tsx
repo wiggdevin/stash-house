@@ -1,5 +1,6 @@
 import type { InspirationCollection } from "@stash/schema";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import type { HTMLMotionProps } from "motion/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { Collection } from "@/inspiration/Collection";
 import { Inspiration } from "@/inspiration/Inspiration";
@@ -8,9 +9,21 @@ import { makeBoard, qc, wrap } from "../library/_ui";
 
 const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }));
 const canvas = vi.hoisted(() => ({ startCanvasWithPicks: vi.fn(), addPicksToCanvas: vi.fn(), StartCanvasError: class extends Error {} }));
+const motionPref = vi.hoisted(() => ({ reduce: false, layout: vi.fn() }));
+vi.mock("motion/react", async (orig) => {
+  const actual = await orig<typeof import("motion/react")>();
+  function Card(props: HTMLMotionProps<"li">) {
+    motionPref.layout(props.layout);
+    return <actual.motion.li {...props} />;
+  }
+  return {
+    ...actual, useReducedMotion: () => motionPref.reduce,
+    motion: new Proxy(actual.motion, { get: (target, key) => key === "li" ? Card : Reflect.get(target, key) }),
+  };
+});
 vi.mock("next/navigation", () => ({ useRouter: () => router, usePathname: () => "/inspiration" }));
 vi.mock("@/canvas", () => canvas);
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
+afterEach(() => { cleanup(); motionPref.reduce = false; vi.useRealTimers(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
 
 const id = "ic_0123456789abcdef", brief = "Wine management", root = `/api/inspiration/${id}`;
 function fixture(count = 6): InspirationCollection {
@@ -68,9 +81,9 @@ it("saves one find and links to the returned library item", async () => {
 it("limits parallel saves, continues after failure and retries only the missing find", async () => {
   const { saves, peak } = await open(fixture(), 1);
   click("Select"); click("Select all shown"); click("Save to library");
-  expect(screen.getByRole("status").textContent).toContain("of 6");
+  expect(screen.getByRole("status", { name: "" }).textContent).toContain("of 6");
   expect(document.activeElement).toBe(screen.getByRole("group", { name: "Collection actions" }));
-  expect(screen.getByRole("status").textContent).toContain("Keep this page open");
+  expect(screen.getByRole("status", { name: "" }).textContent).toContain("Keep this page open");
   await screen.findByText("5 saved · 1 failed · Unavailable");
   expect(peak()).toBeLessThanOrEqual(4);
   expect(saves).toEqual([0, 1, 2, 3, 4, 5]);
@@ -228,7 +241,7 @@ it.each([1168, 1440, 390])("makes the chat pill inert while the action bar owns 
   render(wrap(<AgentCapabilityProvider initial={{ agent: true, generation: false, authorityKey: null }}><GlobalAgentDock /></AgentCapabilityProvider>));
   const pill = await screen.findByLabelText("Open agent chat");
   expect(pill.closest("[inert]")).toBeNull();
-  const status = screen.getByRole("status");
+  const status = screen.getByRole("status", { name: "" });
   expect(selection.get().active).toBe(false);
   click("Select");
   expect(selection.get()).toEqual({ active: true, ids: [] });
@@ -242,7 +255,7 @@ it.each([1168, 1440, 390])("makes the chat pill inert while the action bar owns 
   expect(pill.closest("[inert]")).toBeTruthy();
   click("Dismiss");
   expect(pill.closest("[inert]")).toBeNull();
-  expect(screen.getByRole("status")).toBe(status);
+  expect(screen.getByRole("status", { name: "" })).toBe(status);
   expect(selection.get().active).toBe(false);
   click("Select"); unmount();
   expect(pill.closest("[inert]")).toBeNull();
@@ -385,7 +398,7 @@ it("keeps an in-flight bulk save mounted across a background error", async () =>
     await new Promise((resolve) => setTimeout(resolve, 0));
   });
   expect(signal?.aborted).toBe(false);
-  expect(screen.getByRole("status").textContent).toContain("Keep this page open");
+  expect(screen.getByRole("status", { name: "" }).textContent).toContain("Keep this page open");
   complete(Response.json({ itemId: "item-0", already: false }));
   await screen.findByText("1 saved");
 });
@@ -402,4 +415,339 @@ it("keeps a failed card retryable while another card succeeds", async () => {
   click("Retry failed");
   await screen.findByText("1 saved");
   expect(saves).toEqual([0, 1, 0]);
+});
+
+const closest = "Closest to your saves";
+const learnedFrom = { items: 7, boards: 2 };
+const ranked = (indices: number[], partial = false) => ({
+  ready: true, partial, learnedFrom,
+  order: indices.map((index) => ({ index, near: { itemId: `item-${index}`, boardId: null, title: `Poster ${index}` } })),
+  unread: [0, 1, 2, 3, 4, 5].filter((index) => !indices.includes(index)),
+});
+const cards = () => within(screen.getByRole("list", { name: "Finds" })).getAllByRole("listitem");
+const numbers = () => cards().map((card) => Number(card.dataset.index));
+const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+
+it("only requests taste when pressed, keeps the grid while loading and restores collected order", async () => {
+  await open();
+  const group = screen.getByRole("group", { name: "Sort finds and filter by source" });
+  const control = within(group).getByRole("button", { name: closest });
+  expect(control.getAttribute("aria-pressed")).toBe("false");
+  expect(fetch).toHaveBeenCalledTimes(1);
+  const original = cards();
+  let resolve!: (response: Response) => void;
+  vi.mocked(fetch).mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
+  click(closest);
+  expect(control.getAttribute("aria-busy")).toBe("true");
+  expect(within(control).getByText(closest).classList).not.toContain("opacity-0");
+  expect(control.querySelector(".motion-safe\\:animate-spin")!.classList).not.toContain("absolute");
+  expect(fetch).toHaveBeenLastCalledWith(`${root}/taste`, expect.objectContaining({ signal: expect.anything() }));
+  expect(numbers()).toEqual([0, 1, 2, 3, 4, 5]);
+  resolve(Response.json(ranked([4, 1, 2])));
+  await waitFor(() => expect(numbers()).toEqual([4, 1, 2, 0, 3, 5]));
+  expect(cards()[0]).toBe(original[4]);
+  expect(cards()[0]?.querySelector("a")?.getAttribute("aria-description")).toBe("Close to Poster 4");
+  expect(cards()[3]?.querySelector("a")?.hasAttribute("aria-description")).toBe(false);
+  expect(control.getAttribute("aria-pressed")).toBe("true");
+  click(closest);
+  expect(numbers()).toEqual([0, 1, 2, 3, 4, 5]);
+  expect(cards()[4]?.querySelector("a")?.hasAttribute("aria-description")).toBe(false);
+});
+
+it("keeps thumbnails, saved links, single saves and filtered shift ranges tied to the original finds", async () => {
+  const data = fixture();
+  const saved = data.results[3];
+  if (!saved) throw new Error("Missing find");
+  saved.savedItemId = "kept";
+  const { saves } = await open(data);
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json(ranked([5, 4, 3, 0])));
+  click(closest);
+  await waitFor(() => expect(numbers()).toEqual([5, 4, 3, 0, 1, 2]));
+  const [top, , kept] = cards();
+  if (!top || !kept) throw new Error("Missing ranked cards");
+  const first = within(top);
+  expect(first.getByRole("link").getAttribute("href")).toBe("https://example.org/5");
+  expect(top.querySelector("img")?.getAttribute("src")).toBe(`${root}/5/thumb`);
+  expect(within(kept).getByRole("link", { name: /Saved/ }).getAttribute("href")).toBe("/i/kept");
+  fireEvent.click(first.getByRole("button"));
+  expect((await first.findByRole("link", { name: /Saved/ })).getAttribute("href")).toBe("/i/item-5");
+  click("Sites 3");
+  expect(numbers()).toEqual([4, 0, 2]);
+  click("Select"); click("Select Find 4");
+  fireEvent.click(screen.getByRole("button", { name: "Select Find 0" }), { shiftKey: true });
+  click(closest);
+  expect(numbers()).toEqual([0, 2, 4]);
+  expect(screen.getByRole("button", { name: "Select Find 4" }).getAttribute("aria-pressed")).toBe("true");
+  click("Save to library");
+  await screen.findByText("2 saved");
+  expect(saves).toEqual([5, 0, 4]);
+});
+
+it("appends new finds without dropping the displayed order", async () => {
+  const data = fixture();
+  await open(data);
+  vi.useFakeTimers();
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json(ranked([5, 3])));
+  click(closest);
+  await tick(10);
+  expect(numbers()).toEqual([5, 3, 0, 1, 2, 4]);
+  data.results = fixture(8).results;
+  await tick(30_000);
+  expect(numbers()).toEqual([5, 3, 0, 1, 2, 4, 6, 7]);
+  click("Posters 4");
+  expect(numbers()).toEqual([5, 3, 1, 7]);
+});
+
+it("backs off after partial results and stops after three more requests", async () => {
+  await open();
+  vi.useFakeTimers();
+  const original = vi.mocked(fetch).getMockImplementation();
+  if (!original) throw new Error("Missing collection fixture");
+  const taste = vi.fn(() => Response.json(ranked([3], true)));
+  vi.mocked(fetch).mockImplementation(async (path, init) => path === `${root}/taste` ? taste() : original(path, init));
+  click(closest);
+  await tick(10);
+  expect(numbers()).toEqual([3, 0, 1, 2, 4, 5]);
+  for (const [i, gap] of [2000, 5000, 10000].entries()) {
+    await tick(gap - 20);
+    expect(taste).toHaveBeenCalledTimes(i + 1);
+    await tick(20);
+    expect(taste).toHaveBeenCalledTimes(i + 2);
+  }
+  await tick(120_000);
+  expect(taste).toHaveBeenCalledTimes(4);
+});
+
+const failedSort = () => Response.json({ error: "Unavailable" }, { status: 503 });
+const orderStatus = () => screen.getByRole("status", { name: "Find order" });
+
+it.each(["first", "fuller"].flatMap((stage) =>
+  ["selection", "dialog", "scroll", "hover", "focus"].map((mode) => ({ stage, mode })),
+))("holds the $stage order during $mode and applies it when safe", async ({ stage, mode }) => {
+  await open();
+  vi.useFakeTimers();
+  const first = stage === "first";
+  if (!first) vi.mocked(fetch).mockResolvedValueOnce(Response.json(ranked([3], true)));
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json(ranked([1, 3])));
+  if (mode === "scroll") vi.stubGlobal("scrollY", 40);
+  click(closest);
+  if (!first) await tick(10);
+  const grid = screen.getByRole("list", { name: "Finds" });
+  if (mode === "selection") { click("Select"); click("Select Find 3"); }
+  if (mode === "dialog") click("Delete collection");
+  if (mode === "scroll") { vi.stubGlobal("scrollY", 500); fireEvent.scroll(window); }
+  if (mode === "focus") within(grid).getAllByRole("link")[0]!.focus();
+  // jsdom doesn't set :hover on synthetic mouse events.
+  let hovered = mode === "hover";
+  const matches = grid.matches.bind(grid);
+  if (hovered) vi.spyOn(grid, "matches").mockImplementation((selector) =>
+    selector.includes(":hover") ? hovered : matches(selector));
+  await tick(first ? 10 : 2100);
+  expect(fetch).toHaveBeenCalledTimes(first ? 2 : 3);
+  expect(numbers()[0]).toBe(first ? 0 : 3);
+  if (mode === "scroll") { vi.stubGlobal("scrollY", 40); fireEvent.scroll(window); }
+  else if (mode === "hover") { hovered = false; fireEvent.mouseLeave(grid); }
+  else if (mode === "focus") {
+    within(grid).getAllByRole("link")[1]!.focus();
+    expect(numbers()[0]).toBe(first ? 0 : 3);
+    screen.getByRole("button", { name: closest }).focus();
+  } else click("Cancel");
+  await tick(1);
+  expect(numbers()).toEqual([1, 3, 0, 2, 4, 5]);
+});
+
+it("announces the applied order only after the hold ends, including with reduced motion", async () => {
+  motionPref.reduce = true;
+  await open();
+  vi.useFakeTimers();
+  vi.stubGlobal("scrollY", 45);
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json(ranked([4])));
+  click(closest);
+  click("Select");
+  await tick(10);
+  expect(numbers()[0]).toBe(0);
+  const status = orderStatus();
+  expect(status.textContent).not.toContain("applied");
+  click("Cancel");
+  expect(numbers()[0]).toBe(4);
+  expect(orderStatus()).toBe(status);
+  expect(status.textContent).toContain("Closest to your saves applied");
+  expect(motionPref.layout).toHaveBeenCalledWith(false);
+  expect(motionPref.layout).not.toHaveBeenCalledWith("position");
+});
+
+it("keeps the agent note, similarity reason and full title on a ranked card", async () => {
+  const data = fixture();
+  Object.assign(data.results[4]!, { foundBy: "agent", note: "Look at the spacing" });
+  await open(data);
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json(ranked([4])));
+  click(closest);
+  await waitFor(() => expect(numbers()[0]).toBe(4));
+  const link = within(cards()[0]!).getByRole("link");
+  fireEvent.pointerMove(link);
+  expect((await screen.findByRole("tooltip")).textContent).toContain("Close to Poster 4 · Look at the spacing");
+  expect(link.getAttribute("aria-label")).toContain("Find 4");
+});
+
+it.each(["Add to canvas", "Save to library", "Save to board"])("keeps ranked picks through a failed refresh for %s", async (action) => {
+  const data = fixture();
+  data.results[1]!.savedItemId = "existing";
+  const { saves, boards } = await open(data);
+  vi.useFakeTimers();
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json(ranked([5, 1, 4], true))).mockResolvedValueOnce(failedSort());
+  click(closest);
+  await tick(10);
+  expect(numbers()).toEqual([5, 1, 4, 0, 2, 3]);
+  click("Select"); click("Select Find 5");
+  await tick(2100);
+  fireEvent.click(screen.getByRole("button", { name: "Select Find 4" }), { shiftKey: true });
+  const ids = ["item-5", "existing", "item-4"];
+  if (action === "Add to canvas") canvas.startCanvasWithPicks.mockResolvedValueOnce({ receipt: {
+    canvasId: "one", registered: true, picks: ids.map((itemId) => ({ itemId, state: "placed" })),
+  } });
+  vi.useRealTimers();
+  click(action);
+  if (action === "Save to board") fireEvent.click(await screen.findByRole("button", { name: "Save to Design" }));
+  await screen.findByText(/^\d+ (placed|saved( to board)?)$/);
+  expect(saves).toEqual([5, 4]);
+  if (action === "Add to canvas") {
+    expect(canvas.startCanvasWithPicks).toHaveBeenCalledWith(expect.objectContaining({ picks: ids.map((itemId) => ({ itemId })) }));
+  } else if (action === "Save to board") expect(boards).toEqual([ids]);
+  else {
+    const links = screen.getAllByRole("link", { name: /Saved · Open/ });
+    expect(links.map((link) => link.getAttribute("href")).sort()).toEqual(["/i/existing", "/i/item-4", "/i/item-5"]);
+  }
+});
+
+it.each([
+  ["too_few_saves", "Needs 3 more saves from outside this collection", 10],
+  ["too_few_saves", "Needs 1 more save from outside this collection", 8],
+  ["too_few_read", "Your saves are still being read", 10],
+] as const)("explains %s with %s and keeps collected order", async (reason, message, needed) => {
+  await open();
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({ ready: false, reason, learnedFrom, needed }));
+  click(closest);
+  await screen.findByText(message);
+  expect(numbers()).toEqual([0, 1, 2, 3, 4, 5]);
+  click(closest);
+  expect(screen.queryByText(message)).toBeNull();
+});
+
+it.each(["Cancel", closest])("reports a failed refresh immediately and holds the reset until %s", async (release) => {
+  await open();
+  vi.useFakeTimers();
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json(ranked([4], true))).mockResolvedValueOnce(failedSort());
+  click(closest);
+  await tick(10);
+  click("Select");
+  await tick(2100);
+  expect(numbers()[0]).toBe(4);
+  const retry = screen.getByRole("button", { name: "Retry" });
+  expect(retry.parentElement?.textContent).toContain("Couldn’t sort");
+  expect(retry.parentElement?.textContent).not.toContain("Showing collected order");
+  expect(orderStatus().textContent).toContain("Couldn’t sort");
+  click(release);
+  expect(numbers()).toEqual([0, 1, 2, 3, 4, 5]);
+  if (release === closest) expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  else expect(retry.parentElement?.textContent).toContain("Showing collected order");
+});
+
+it("holds a successful Retry and its announcement until selection ends", async () => {
+  await open();
+  vi.useFakeTimers();
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json(ranked([4], true)))
+    .mockResolvedValueOnce(failedSort()).mockResolvedValueOnce(Response.json(ranked([2])));
+  click(closest);
+  await tick(10);
+  click("Select");
+  await tick(2100);
+  click("Retry");
+  await tick(10);
+  expect(numbers()[0]).toBe(4);
+  expect(orderStatus().textContent).not.toContain("applied");
+  click("Cancel");
+  expect(numbers()[0]).toBe(2);
+  expect(orderStatus().textContent).toContain("Closest to your saves applied");
+});
+
+it.each(["first request", "refresh"])("announces a failed %s and returns Retry focus to the toggle", async (stage) => {
+  await open();
+  vi.useFakeTimers();
+  if (stage === "refresh") vi.mocked(fetch).mockResolvedValueOnce(Response.json(ranked([4], true)));
+  vi.mocked(fetch).mockResolvedValueOnce(failedSort()).mockResolvedValueOnce(Response.json(ranked([2])));
+  click(closest);
+  await tick(10);
+  if (stage === "refresh") {
+    expect(numbers()[0]).toBe(4);
+    await tick(2100);
+  }
+  const retry = screen.getByRole("button", { name: "Retry" });
+  expect(retry.parentElement?.textContent).toContain("Showing collected order");
+  expect(numbers()).toEqual([0, 1, 2, 3, 4, 5]);
+  expect(orderStatus().textContent).toContain("Couldn’t sort");
+  retry.focus();
+  click("Retry");
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: closest }));
+  await tick(10);
+  expect(numbers()[0]).toBe(2);
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  expect(orderStatus().textContent).toContain("Closest to your saves applied");
+});
+
+it("cancels a pending refresh when switched off and ignores its late answer", async () => {
+  await open();
+  vi.useFakeTimers();
+  let resolve!: (response: Response) => void;
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json(ranked([4], true)))
+    .mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
+  click(closest);
+  await tick(2100);
+  expect(numbers()[0]).toBe(4);
+  const signal = vi.mocked(fetch).mock.calls.at(-1)?.[1]?.signal;
+  click(closest);
+  expect(signal?.aborted).toBe(true);
+  resolve(Response.json(ranked([2], true)));
+  await tick(60_000);
+  expect(numbers()).toEqual([0, 1, 2, 3, 4, 5]);
+  expect(fetch).toHaveBeenCalledTimes(3);
+});
+
+it.each([[390, 366], [768, 724], [1440, 1372]] as const)("lays out a reordered grid at %ipx", async (width, container) => {
+  vi.stubGlobal("innerWidth", width);
+  const measure = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(container);
+  try {
+    const data = fixture();
+    for (const row of data.results) if (row.index === 5) row.tags = ["landing page"];
+    await open(data);
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json(ranked([5, 1])));
+    click(closest);
+    await waitFor(() => expect(numbers()[0]).toBe(5));
+    const [first] = cards();
+    if (width === 390) expect(first?.style.gridRow).toBe("span 74");
+    else {
+      expect(first?.style.left).toBe("0px");
+      expect(first?.style.top).toBe("0px");
+      for (const card of cards()) {
+        expect(parseFloat(card.style.left) + parseFloat(card.style.width)).toBeLessThanOrEqual(container + 0.01);
+      }
+    }
+  } finally { measure.mockRestore(); }
+});
+
+it("keeps a confirmed save when a slower collection refresh has the old links", async () => {
+  const { client } = await open();
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json(ranked([4])));
+  click(closest);
+  await waitFor(() => expect(numbers()[0]).toBe(4));
+  let resolve!: (response: Response) => void;
+  vi.mocked(fetch).mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
+  const refresh = client.refetchQueries({ queryKey: ["inspiration", id], exact: true });
+  click("Save Find 4 to library");
+  const saved = await screen.findByRole("link", { name: /Saved · Open Find 4/ });
+  await act(async () => {
+    resolve(Response.json(fixture()));
+    await refresh;
+  });
+  expect(client.getQueryData<InspirationCollection>(["inspiration", id])?.results[4]?.savedItemId).toBe("item-4");
+  expect(cards()[0]?.contains(saved)).toBe(true);
 });
