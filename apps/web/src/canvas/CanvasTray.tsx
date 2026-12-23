@@ -23,7 +23,7 @@ import { TrayTile } from "@/tray/TrayTile";
 import { useTraySelection } from "@/tray/useTraySelection";
 import { readTrayWidth, trayColumns, writeTrayWidth } from "@/tray/width";
 import { Button, IconButton, Tooltip } from "@/ui";
-import { FLOAT, PANEL } from "./chrome";
+import { FLOAT, PANEL, SELECTED } from "./chrome";
 import { navIndex } from "./utils";
 
 export const STASH_ITEM_MIME = "application/x-stash-item";
@@ -126,7 +126,7 @@ export function CanvasTray({ onAdd, onAddSelection, onDragStart, onClose, onSeen
             const tab = (
               <Button key={t} role="tab" aria-selected={place.tab === t} aria-description={removes ? REMOVE_FAVORITES : undefined}
                 tabIndex={place.tab === t ? 0 : -1} data-testid={`canvas-tray-tab-${t}`} onClick={() => go({ tab: t, board: null, kind: null })}
-                size="sm" variant={place.tab === t ? "secondary" : "quiet"} className="px-2.5 focus-visible:-outline-offset-2">
+                size="sm" variant="quiet" className={cn(width < 334 ? "px-1" : "px-2.5", "focus-visible:-outline-offset-2", place.tab === t && SELECTED)}>
                 {TAB_LABEL[t]}
               </Button>
             );

@@ -123,7 +123,7 @@ function InspectorTitle({ node, frame, selectedIds, act, doc }: InspectorProps) 
           <input autoFocus aria-label="Frame name" data-testid="maker-frame-name" maxLength={120} defaultValue={frame.name} onFocus={(e) => e.currentTarget.select()} onBlur={(e) => finish(e.currentTarget.value, false)} onKeyDown={(e) => { if (!e.nativeEvent.isComposing && (e.key === "Enter" || e.key === "Escape")) { e.preventDefault(); finish(e.key === "Escape" ? "" : e.currentTarget.value, true); } }} className={cn(inputClass, "-ml-1 block w-full px-2 text-sm focus-visible:-outline-offset-2")} />
         ) : (
           <Tooltip label={title}>
-            <Button ref={button} variant="quiet" size="sm" aria-label={`Rename frame ${title}`} onClick={() => { opened.current = frame.name; setEditing(true); }} className="-ml-2.5 max-w-full px-2.5 text-sm text-white">
+            <Button ref={button} variant="quiet" size="sm" aria-label={`Rename frame ${title}`} onClick={() => { opened.current = frame.name; setEditing(true); }} className="-ml-2.5 max-w-full px-2.5 text-sm text-white focus-visible:-outline-offset-2">
               <span className="truncate">{title}</span><PenLine className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
             </Button>
           </Tooltip>

@@ -1,5 +1,6 @@
 "use client";
 import type { LucideIcon } from "lucide-react";
+import { SELECTED } from "@/canvas/chrome";
 import { cn } from "@/lib/cn";
 import { Button, focusRing, IconButton } from "@/ui";
 import { useEffect, useRef, useState, type InputHTMLAttributes, type ReactNode } from "react";
@@ -95,10 +96,9 @@ export const Segments = <T extends string>(p: { id: string; label: string; value
       {p.options.map(({ value, label, icon }) => {
         const checked = p.value === value;
         const radio = { role: "radio", "aria-checked": checked, "data-testid": `${p.id}-${value}`, disabled: p.disabled, onClick: () => p.onCommit(value) } as const;
-        const variant = checked ? "secondary" : "quiet";
         return icon
-          ? <IconButton key={value} {...radio} variant={variant} label={label} icon={icon} />
-          : <Button key={value} {...radio} variant={variant} size="sm" className="px-2.5">{label}</Button>;
+          ? <IconButton key={value} {...radio} className={cn(checked && SELECTED)} label={label} icon={icon} />
+          : <Button key={value} {...radio} variant="quiet" size="sm" className={cn("px-2.5", checked && SELECTED)}>{label}</Button>;
       })}
     </div>
   </div>

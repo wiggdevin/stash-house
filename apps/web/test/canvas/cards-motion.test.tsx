@@ -44,6 +44,16 @@ beforeEach(() => { localStorage.clear(); stubFetch(ITEMS_MAP); });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); delete window.stash; });
 
 describe("note and checklist cards", () => {
+  it("moves an unselected card by its header mark and keeps the selection when the sync status is pressed", () => {
+    const doc = createCanvasDoc(), id = addCard(doc, { cardKind: "note", title: "Plan", x: 0, y: 0 }, LOCAL), { host } = renderHost(doc, { viewportSize: SIZE });
+    const card = screen.getByTestId(`canvas-card-${id}`), mark = card.querySelector("header > svg")!;
+    fireEvent.pointerDown(mark, { button: 0, pointerId: 1, clientX: 600, clientY: 360 });
+    fireEvent.pointerMove(host, { pointerId: 1, clientX: 640, clientY: 390 }); fireEvent.pointerUp(host, { pointerId: 1, clientX: 640, clientY: 390 });
+    expect([getCard(doc, id)!.left, getCard(doc, id)!.top, card.dataset.selected]).toEqual([40, 30, "true"]);
+    fireEvent.pointerDown(screen.getByTestId("canvas-status"), { button: 0, pointerId: 2 }); fireEvent.pointerUp(host, { pointerId: 2 });
+    expect(card.dataset.selected).toBe("true");
+  });
+
   it("creates, edits, ticks, adds/deletes rows, syncs agent updates, locks, fits, moves, resizes, undoes and lists in Layers", async () => {
     const doc = createCanvasDoc(), { host } = renderHost(doc, { viewportSize: SIZE });
     fireEvent.click(screen.getByTestId("canvas-tool-new-frame")); fireEvent.click(screen.getByTestId("canvas-tool-add-note"));

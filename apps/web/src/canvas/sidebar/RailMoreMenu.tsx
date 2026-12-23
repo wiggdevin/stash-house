@@ -4,7 +4,7 @@ import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "@/lib/cn";
 import { Button, IconButton, Row, Shortcut } from "@/ui";
-import { FLOAT_MENU } from "../chrome";
+import { FLOAT_MENU, SELECTED } from "../chrome";
 import { bottomFadeMask, useMoreBelow } from "../useEdgeFade";
 import { navIndex, on } from "../utils";
 import { railMenuPlace } from "./CanvasRail";
@@ -51,13 +51,13 @@ export function RailMoreMenu({ items, side, settings = false }: { items: MoreIte
               disabled: it.disabled, onClick: () => { close(); it.onClick(); },
             };
             const icon = <span className="grid size-4 shrink-0 place-items-center [&_svg]:size-4" aria-hidden>{it.icon}</span>;
-            if (it.radio) return <Button key={it.name} {...shared} role="menuitemradio" variant={it.checked ? "secondary" : "quiet"}>{icon}{it.label}</Button>;
+            if (it.radio) return <Button key={it.name} {...shared} role="menuitemradio" variant="quiet" className={cn(it.checked && SELECTED)}>{icon}{it.label}</Button>;
             return (
               <Row key={it.name} {...shared} role={it.checked === undefined ? "menuitem" : "menuitemcheckbox"}
-                className={cn("min-h-10 max-sm:min-h-11 pointer-coarse:min-h-11 disabled:opacity-50", settings && "col-span-2")}>
+                className={cn("group min-h-10 max-sm:min-h-11 pointer-coarse:min-h-11 disabled:opacity-50", settings && "col-span-2")}>
                 {icon}
                 <span className="min-w-0 flex-1">{it.text ?? (it.keys ? it.label.replace(/\s*\([^)]*\)$/, "") : it.label)}</span>
-                {it.keys && <Shortcut shortcut={it.keys.show} className="shrink-0 text-xs tabular-nums" />}
+                {it.keys && <Shortcut shortcut={it.keys.show} className="shrink-0 text-xs tabular-nums group-hover:text-foreground" />}
                 {!settings && it.checked && <Check aria-hidden className="size-4 shrink-0" />}
                 {settings && it.checked !== undefined && <span aria-hidden className={cn("flex h-5 w-8 shrink-0 items-center rounded-control p-0.5", it.checked ? "justify-end bg-white" : "bg-gray-600")}><span className={cn("size-4 rounded-control", it.checked ? "bg-black" : "bg-white")} /></span>}
               </Row>

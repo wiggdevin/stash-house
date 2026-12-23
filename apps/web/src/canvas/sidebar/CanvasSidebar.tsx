@@ -12,7 +12,7 @@ import { cn } from "@/lib/cn";
 import type { MakerNodes } from "@/maker-canvas/useMakerNodes";
 import { ResizeHandle } from "@/tray/ResizeHandle";
 import { Button, IconButton, Row, Tooltip } from "@/ui";
-import { PANEL } from "../chrome";
+import { PANEL, SELECTED } from "../chrome";
 import { CanvasTray, type CanvasTrayProps } from "../CanvasTray";
 import type { SidebarFit } from "../layout";
 import { navIndex, useDocStore } from "../utils";
@@ -125,7 +125,7 @@ export function CanvasSidebar({ model, narrow, fit, left = 0, canvasId, doc, mak
           {SIDEBAR_TABS.map((t) => (
             <Button key={t} role="tab" id={`canvas-sidebar-tab-${t}`} data-tab={t} data-testid={`canvas-sidebar-tab-${t}`}
               aria-selected={model.tab === t} aria-controls="canvas-sidebar-panel" tabIndex={model.tab === t ? 0 : -1}
-              size="sm" variant={model.tab === t ? "secondary" : "quiet"} className={cn(!narrow && width < 334 && "px-2 pointer-coarse:px-1")} onClick={() => model.setTab(t)}>
+              size="sm" variant="quiet" className={cn(model.tab === t && SELECTED, !narrow && width < 334 && "px-2 pointer-coarse:px-1")} onClick={() => model.setTab(t)}>
               {TAB_LABEL[t]}
             </Button>
           ))}

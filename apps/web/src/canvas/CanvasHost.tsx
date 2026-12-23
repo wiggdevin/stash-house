@@ -1958,7 +1958,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
 
       <motion.div className={`pointer-events-none absolute ${stackStatus ? "top-16" : "top-3"} flex flex-col items-end gap-2 ${sidebarSheet && sidebar.open ? "z-[46]" : "z-30"}`} initial={false} animate={{ right: statusRight }} transition={slide} style={{ right: statusRight }}>
         <Tooltip label={syncLabel}>
-          <span data-testid="canvas-status" role="status" aria-label={`Sync ${status}`} style={{ maxWidth: statusWidth }}
+          <span data-testid="canvas-status" role="status" aria-label={`Sync ${status}`} onPointerDown={(e) => e.stopPropagation()} style={{ maxWidth: statusWidth }}
             className={cn(FLOAT, "rounded-control text-xs text-muted-foreground", status === "synced" ? "pointer-events-auto grid size-10 place-items-center max-sm:size-12 pointer-coarse:size-12" : "truncate px-4 py-2.5 max-sm:py-3.5 pointer-coarse:py-3.5", sidebarSheet && sidebar.open && "hidden")}>
             {status === "synced" ? <><Check aria-hidden className="size-4" /><span className="sr-only">{syncLabel}</span></> : syncLabel}
           </span>

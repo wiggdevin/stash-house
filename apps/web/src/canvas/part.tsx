@@ -56,10 +56,9 @@ export function PartBody({ item, part, label, embedded }: { item: StashItem | nu
   if (!p) return <Placeholder label={label} />;
   if (p.kind === "palette") return (
     <div data-part-body="palette" className="flex size-full">
-      {/* A 320 px card fits a level code beside at most two others. */}
       {p.swatches.slice(0, 12).map((s, i) => (
-        <div key={`${s.hex}-${i}`} className={`flex min-w-0 flex-1 flex-col justify-end py-2 ${p.swatches.length > 3 ? "items-center" : "items-start px-2"}`} style={{ backgroundColor: s.hex }}>
-          <span className={`inner-rim max-h-full max-w-full truncate rounded-control bg-surface px-2 text-xs text-white ${p.swatches.length > 3 ? "[writing-mode:vertical-rl]" : "py-0.5"}`}>{s.hex.toUpperCase()}</span>
+        <div key={`${s.hex}-${i}`} className="flex min-w-0 flex-1 flex-col justify-end p-2" style={{ backgroundColor: s.hex }}>
+          <span className="truncate rounded-sm bg-black/50 px-1 font-mono text-[10px] text-white">{s.hex.toUpperCase()}</span>
         </div>
       ))}
     </div>

@@ -13,6 +13,7 @@ import { Handles } from "./Handles";
 import { LockMark } from "./LockMark";
 import { PartBody, partCaption, partCaptionText } from "./part";
 import { ReferencePin } from "./ReferenceEditor";
+import { SelectionRing } from "./SelectionRing";
 import type { Handle } from "./resize";
 import { cardCustom } from "./sidebar/layer-tree";
 import { summaryFromItem } from "./summary";
@@ -65,11 +66,11 @@ export const CanvasNode = memo(function CanvasNode({ node, zoom, selected, handl
           {part ? [part.kind, custom ?? part.detail, node.detachedFrom && "(detached)"].filter(Boolean).join(" ") : title}
         </div>
       )}
-      <div className={`size-full rounded-grid bg-gray-900 [&_[data-testid=tile-chip]]:hidden ${lod === "sheet" ? "overflow-auto" : "pointer-events-none overflow-hidden"} ${selected ? "outline-solid outline-brand" : ""}`}
-        style={selected ? { outlineWidth: 2 / zoom } : undefined}>
+      <div className={`size-full rounded-grid bg-gray-900 [&_[data-testid=tile-chip]]:hidden ${lod === "sheet" ? "overflow-auto" : "pointer-events-none overflow-hidden"}`}>
         {/* A node can be zoomed far past any preview width: cards, sheets and parts show originals here. */}
         <KeepOriginals>{body}</KeepOriginals>
       </div>
+      {selected && <SelectionRing width={2 / zoom} className="rounded-grid" />}
       {lod !== "dot" && (missing || placeholder) && (
         <Badge data-testid={`canvas-node-${missing ? "missing" : "placeholder"}-${node.id}`} className="pointer-events-none absolute right-1 bottom-1 origin-bottom-right" style={{ transform: `scale(${1 / zoom})` }}>{missing ? "Missing" : "Placeholder"}</Badge>
       )}

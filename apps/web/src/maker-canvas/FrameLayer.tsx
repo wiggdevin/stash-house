@@ -6,6 +6,7 @@ import { memo, useCallback, useEffect, useMemo, useLayoutEffect, useRef, type CS
 import { coarseHit, Handles } from "@/canvas/Handles";
 import { ReferencePin } from "@/canvas/ReferenceEditor";
 import { LockMark } from "@/canvas/LockMark";
+import { SelectionRing } from "@/canvas/SelectionRing";
 import type { Handle as ResizeHandle } from "@/canvas/resize";
 import { Badge } from "@/ui";
 import { frameDecor } from "./frame-decor";
@@ -118,11 +119,12 @@ const FrameView = memo(function FrameView(p: FrameViewProps) {
         {(busy || working) && <Badge data-testid={`maker-frame-busy-${f.id}`} role="status" className={CORNER + " inline-flex items-center gap-1"} style={{ transform: `scale(${px})`, transformOrigin: "top right" }}><Loader2 className="size-3 animate-spin motion-reduce:animate-none" aria-hidden />{working ? "Working" : "Generating"}</Badge>}
       </div>
       <div className="pointer-events-none absolute inset-0" aria-hidden={!frameSelected && !childSelected}>
-        {(frameSelected || dropTarget) && <div className="absolute inset-0 outline-solid outline-brand" style={{ outlineWidth: (dropTarget ? 3 : 2) * px, borderRadius: decor?.radius }} />}
+        {(frameSelected || dropTarget) && <SelectionRing width={(dropTarget ? 3 : 2) * px} radius={decor?.radius} />}
         {frameSelected && decor && (["safeTop", "safeBottom"] as const).filter((k) => decor[k] > 0).map((k) => <div key={k} data-testid={`maker-frame-safe-${k === "safeTop" ? "top" : "bottom"}-${f.id}`} className="absolute right-0 left-0 border-t border-dashed border-brand/60" style={{ [k === "safeTop" ? "top" : "bottom"]: decor[k], borderTopWidth: px }} />)}
         {dropTarget && <Badge className="absolute top-2 left-2 whitespace-nowrap" style={{ transform: `scale(${px})`, transformOrigin: "top left" }}>Drop as layer</Badge>}
         {kids.filter((k) => selected.has(k.id)).map((k) => (
-          <div key={k.id} className="absolute outline-solid outline-brand" style={{ ...frameLocalBox(f, k), outlineWidth: 1.5 * px }}>
+          <div key={k.id} className="absolute" style={frameLocalBox(f, k)}>
+            <SelectionRing width={1.5 * px} />
             {handles && !k.locked && editingId !== k.id && <button type="button" data-testid={`maker-resize-${k.id}`} aria-label={`Resize ${NODE_LABEL[k.type]} ${k.name}`} onPointerDown={(e) => p.onResizeDown(e, k.id)} className={"pointer-events-auto absolute cursor-nwse-resize border-paper bg-brand " + coarse.className} style={{ ...coarse.style, width: s, height: s, right: -s / 2, bottom: -s / 2, borderWidth: px }} />}
           </div>
         ))}

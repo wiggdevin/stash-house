@@ -7,7 +7,7 @@ import Link from "@/lib/auth/scoped-link";
 import { cn } from "@/lib/cn";
 import { Button, control, IconButton, Tooltip } from "@/ui";
 import type { ActionButtonProps } from "@/ui/Button";
-import { FLOAT } from "../chrome";
+import { FLOAT, INNER_FOCUS } from "../chrome";
 import { resolveChromeIcon } from "../chrome-config";
 import { BOTTOM_RAIL_HEIGHT, DOCK_GAP, railWidth } from "../layout";
 import { fadeMask, fadeMaskY, useEdgeFade, useEdgeFadeY } from "../useEdgeFade";
@@ -81,7 +81,7 @@ export function CanvasRail({ model, narrow, bottom, horizontal, collapsed, colum
     // The box keeps its size for layout and menus, but only the floating pieces inside it take the pointer.
     <nav data-testid="canvas-rail" data-position={collapsed ? "collapsed" : horizontal ? "bottom" : "left"} data-expanded={model.open || undefined} aria-label="Canvas rail" onPointerDown={(e) => e.stopPropagation()}
       style={collapsed ? { left: columnWidth, top: 0 } : horizontal ? { height: BOTTOM_RAIL_HEIGHT } : { width: railWidth(narrow), bottom: narrow ? bottom : 0 }}
-      className={cn("pointer-events-none absolute z-[29] [&_.ui-control:focus-visible]:-outline-offset-4", !collapsed && "left-0 flex items-center",
+      className={cn("pointer-events-none absolute z-[29]", INNER_FOCUS, !collapsed && "left-0 flex items-center",
         !collapsed && (horizontal ? "inset-x-0 bottom-0 justify-center px-1" : cn("top-0 flex-col", room < 438 ? "py-px" : "pt-3 pb-1")))}>
       {/* Stays outside the glass capsule: glass would become the containing block of this fixed pill. */}
       <div data-testid="canvas-navigation" className={cn(FLOAT, "pointer-events-auto fixed flex items-center rounded-control p-1 max-sm:p-0.5", navLayout === "below" ? "top-16" : "top-3")} style={{ left: columnWidth + (horizontal || collapsed ? 0 : railWidth(narrow)) + DOCK_GAP }}>

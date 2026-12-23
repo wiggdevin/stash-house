@@ -50,7 +50,7 @@ function RenameField({ row, rows, actions }: { row: LayerRow; rows: readonly Lay
         queueMicrotask(() => { if (!st.current.blurred) return; st.current.blurred = false; end(() => (st.current.composing ? actions.cancel(row.id, false) : actions.commit(row.id, input.current?.value ?? draft, start, false))); });
       }}
       onPointerDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}
-      className="h-6 min-w-0 flex-1 rounded-control bg-field px-2 text-sm text-white ring-1 ring-white/50 outline-none max-sm:h-9 max-sm:text-base pointer-coarse:h-9 pointer-coarse:text-base" />
+      className="h-6 min-w-0 flex-1 rounded-control bg-field px-2 text-sm text-white ring-1 ring-white/50 outline-none max-sm:h-11 max-sm:text-base pointer-coarse:h-11 pointer-coarse:text-base" />
   );
 }
 

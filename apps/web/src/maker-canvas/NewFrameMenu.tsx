@@ -51,8 +51,8 @@ export function NewFrameMenu({ onCreate, side, choices }: { onCreate: (makeType:
               {FRAME_PRESETS.filter((x) => x.makeType === t).map((x) => {
                 const name = x.label.replace(/\s*\d+\s*×\s*\d+$/, "") || x.label;
                 return (
-                  <Row key={x.id} role="menuitem" tabIndex={-1} data-testid={`maker-new-frame-${x.id}`} aria-label={`${MAKE_LABEL[t]} · ${name} ${x.width} × ${x.height}`} onClick={() => pick(() => onCreate(t, x.id))} className={cn(ROW_CLS, "justify-between")}>
-                    <span className="truncate">{name}</span><span className="shrink-0 text-xs text-muted-foreground tabular-nums">{x.width} × {x.height}</span>
+                  <Row key={x.id} role="menuitem" tabIndex={-1} data-testid={`maker-new-frame-${x.id}`} aria-label={`${MAKE_LABEL[t]} · ${name} ${x.width} × ${x.height}`} onClick={() => pick(() => onCreate(t, x.id))} className={cn(ROW_CLS, "group justify-between")}>
+                    <span className="truncate">{name}</span><span className="shrink-0 text-xs text-muted-foreground tabular-nums group-hover:text-foreground">{x.width} × {x.height}</span>
                   </Row>
                 );
               })}

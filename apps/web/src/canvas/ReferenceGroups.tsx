@@ -6,7 +6,7 @@ import { useLayoutEffect, useRef } from "react";
 import { nodeRect } from "./cull";
 import { cn } from "@/lib/cn";
 import { Button, focusRing, IconButton, Tooltip } from "@/ui";
-import { FLOAT } from "./chrome";
+import { FLOAT, INNER_FOCUS } from "./chrome";
 import type { Size, Viewport } from "./viewport";
 
 type Point = { x: number; y: number };
@@ -82,7 +82,7 @@ export function SelectionTools({ left, right, count, selecting, toggle, group, n
   const tight = "max-sm:px-2";
   return (
     <div className={`pointer-events-none absolute z-20 flex flex-col items-center gap-1 sm:top-3 ${count > 1 ? "top-29" : "top-16"}`} style={{ left, right }}>
-      <div role="group" aria-label="Selection actions" onPointerDown={(e) => e.stopPropagation()} className={cn(FLOAT, "pointer-events-auto flex max-w-full items-center rounded-control p-1 max-sm:p-0.5 [&_.ui-control:focus-visible]:-outline-offset-4")}>
+      <div role="group" aria-label="Selection actions" onPointerDown={(e) => e.stopPropagation()} className={cn(FLOAT, "pointer-events-auto flex max-w-full items-center rounded-control p-1 max-sm:p-0.5", INNER_FOCUS)}>
         {group && <Tooltip label="Tap cards to add or remove them"><Button variant="quiet" size="sm" icon={SquareMousePointer} pressed={selecting} className={tight} onClick={toggle}>{selecting ? `Done (${count})` : "Select"}</Button></Tooltip>}
         {note && <Button variant="quiet" size="sm" icon={Pin} className={tight} onClick={note}>Note</Button>}
         {replace && <IconButton label="Replace item" icon={Replace} onClick={replace} />}
