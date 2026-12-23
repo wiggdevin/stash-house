@@ -9,7 +9,8 @@ import { cn } from "@/lib/cn";
 export interface LibraryFilterValue { favorite: boolean; board: string | null; kind: ItemKind | null; }
 export const NO_FILTERS: LibraryFilterValue = { favorite: false, board: null, kind: null };
 
-const select = (active: boolean) => cn(control(active ? "primary" : "secondary", "sm"), "max-w-44 cursor-pointer appearance-none pr-7");
+const select = (active: boolean, defaultWidth: string) => cn(control(active ? "primary" : "secondary", "sm"),
+  "max-w-44 cursor-pointer appearance-none pr-7 max-sm:pl-2 max-sm:pr-6", !active && defaultWidth);
 
 const SelectChip = ({ children }: { children: ReactNode }) => (
   <span className="relative inline-flex">
@@ -30,13 +31,13 @@ export function LibraryFilters({ value, onChange, onClear, boards, testIdPrefix 
   const unknownBoard = value.board !== null && !boards.some((b) => b.id === value.board);
   const groups = [{ label: "Your boards", items: user }, { label: "Library boards", items: library }];
   return (
-    <div role="group" aria-label="Filters" className="flex items-center gap-2">
-      <FilterChip data-testid={`${testIdPrefix}-favorite`} selected={value.favorite} onClick={() => onChange({ ...value, favorite: !value.favorite })}>
+    <div role="group" aria-label="Filters" className="flex items-center gap-1 sm:gap-2">
+      <FilterChip className="max-sm:gap-1 max-sm:px-2" data-testid={`${testIdPrefix}-favorite`} selected={value.favorite} onClick={() => onChange({ ...value, favorite: !value.favorite })}>
         <Star aria-hidden className={cn("size-3.5", value.favorite && "fill-like text-like")} />
         Favourites
       </FilterChip>
       <SelectChip>
-        <select data-testid={`${testIdPrefix}-board`} aria-label="Board" value={value.board ?? ""} onChange={(e) => onChange({ ...value, board: e.target.value || null })} className={select(!!value.board)}>
+        <select data-testid={`${testIdPrefix}-board`} aria-label="Board" value={value.board ?? ""} onChange={(e) => onChange({ ...value, board: e.target.value || null })} className={select(!!value.board, "max-sm:w-25")}>
           <option value="">All boards</option>
           {unknownBoard && <option value={value.board!}>{value.board}</option>}
           {groups.map((g) => g.items.length > 0 && (
@@ -47,7 +48,7 @@ export function LibraryFilters({ value, onChange, onClear, boards, testIdPrefix 
         </select>
       </SelectChip>
       <SelectChip>
-        <select data-testid={`${testIdPrefix}-kind`} aria-label="Kind" value={value.kind ?? ""} onChange={(e) => onChange({ ...value, kind: (e.target.value || null) as ItemKind | null })} className={select(!!value.kind)}>
+        <select data-testid={`${testIdPrefix}-kind`} aria-label="Kind" value={value.kind ?? ""} onChange={(e) => onChange({ ...value, kind: (e.target.value || null) as ItemKind | null })} className={select(!!value.kind, "max-sm:w-23")}>
           <option value="">All kinds</option>
           {ITEM_KINDS.map((k) => <option key={k} value={k}>{KIND_RENDERERS[k].label}</option>)}
         </select>

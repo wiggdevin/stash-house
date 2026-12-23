@@ -4,7 +4,6 @@
   --bar-edge: 1rem;
   --mode-size: var(--spacing-control-sm);
   --modes: calc(3 * var(--mode-size));
-  &:has(.tray-modes > :last-child:nth-child(2)) { --modes: calc(2 * var(--mode-size)); }
   @media (min-width: 600px) { --bar-edge: var(--page-margin); }
   @media (max-width: 639px), (pointer: coarse) { --mode-size: var(--spacing-control-lg); }
 }

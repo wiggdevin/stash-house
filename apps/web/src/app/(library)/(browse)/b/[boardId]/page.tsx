@@ -6,6 +6,7 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { pageStoreScope } from "@/lib/auth/page-context";
 import Link from "@/lib/auth/scoped-link";
+import { cn } from "@/lib/cn";
 import { control } from "@/ui";
 import { BoardManager } from "@/library/boards/Deletions";
 import { BoardTools } from "@/library/boards/BoardTools";
@@ -39,7 +40,9 @@ export default async function BoardPage({ params }: Props) {
     <>
       <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-1 pt-7 pb-block sm:gap-stack xl:grid-cols-3" data-testid="board-header" data-origin={board.origin}>
         <Link href={parent ? `/b/${encodeURIComponent(parent.id)}` : "/boards"} aria-label={parent ? `Back to ${parent.title}` : "Back to boards"}
-          className={control("quiet", "sm", true)} data-testid="board-back"><ChevronLeft aria-hidden className="size-5" /></Link>
+          className={cn(control("quiet", "sm", true), "-ml-3 max-sm:-ml-4 pointer-coarse:-ml-4")} data-testid="board-back">
+          <ChevronLeft aria-hidden className="size-5 max-sm:-translate-x-0.5 pointer-coarse:-translate-x-0.5" />
+        </Link>
         <div className="min-w-0 xl:text-center">
           {parent && <p className="truncate text-xs text-muted-foreground">{parent.title}</p>}
           <h1 className="truncate text-base font-medium text-white sm:text-2xl" title={board.title}>{board.title}</h1>

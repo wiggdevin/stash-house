@@ -7,7 +7,7 @@ import { LibraryGrid } from "@/library/LibraryGrid";
 import { PillRow } from "@/library/pills/PillRow";
 import { clearSelection, selection } from "@/library/stores";
 import { Tray } from "@/library/Tray";
-import { qc, wrap } from "./_ui";
+import { makeBoard, qc, wrap } from "./_ui";
 
 const state = vi.hoisted(() => ({ viewer: "a", reduced: false, push: vi.fn() }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: state.push }), useSearchParams: () => new URLSearchParams(location.search) }));
@@ -147,7 +147,8 @@ it("keeps a colour dot when closed and in other modes, and clears only colour pa
 
 it("leaves board selection controls available without offering Filters", () => {
   render(wrap(<LibraryGrid query={{ board: "one" }} writableBoard={{ id: "one", title: "Board" }} initial={initial} />, qc(60000)));
-  expect(screen.queryByRole("button", { name: "Filters" })).toBeNull();
+  const settings = screen.getByRole("group", { name: "Grid settings" });
+  expect(within(settings).getAllByRole("button", { hidden: true })).toEqual([button("Colour"), button("View")]);
   click("Colour");
   expect(button("Select")).toBeTruthy();
   click("View");
@@ -176,6 +177,21 @@ it("returns keyboard focus after Shift+F10 and Escape, and preserves the grid sh
   press("Escape");
   expect(document.activeElement).toBe(button("View"));
   expect(button("View").getAttribute("aria-pressed")).toBe("false");
+});
+
+it("keeps the default search filters compact in the scrolling row even with long board names", () => {
+  const longBoard = makeBoard("blue", "A board with a very long name");
+  const row = (board: string | null) => wrap(<SearchTypeRow query={{}}>
+    <SearchFilters q="" boards={[longBoard]} filters={{ board, kind: null, favorite: false }} />
+  </SearchTypeRow>);
+  const { rerender } = render(row(null));
+  const line = screen.getByRole("navigation", { name: "Search filters" });
+  expect(line.classList.contains("overflow-x-auto")).toBe(true);
+  expect(within(line).getByRole("button", { name: "Favourites" })).toBeTruthy();
+  expect(within(line).getByDisplayValue("All boards").classList.contains("max-sm:w-25")).toBe(true);
+  expect(within(line).getByDisplayValue("All kinds").classList.contains("max-sm:w-23")).toBe(true);
+  rerender(row("blue"));
+  expect(within(line).getByDisplayValue(longBoard.title).classList.contains("max-sm:w-25")).toBe(false);
 });
 
 it("puts search and reference filters in one line and keeps the query on board-scoped searches", () => {

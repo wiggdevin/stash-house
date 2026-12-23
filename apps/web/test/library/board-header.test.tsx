@@ -26,6 +26,9 @@ it("keeps the selection toggle in the header and bulk selection in More", async 
   }]);
   await header("");
   const headerRow = screen.getByTestId("board-header");
+  const back = within(headerRow).getByRole("link", { name: "Back to boards" });
+  expect(back.classList.contains("max-sm:size-11")).toBe(true);
+  expect(back.classList.contains("max-sm:-ml-4")).toBe(true);
   expect(within(headerRow).getAllByRole("button")).toEqual([
     screen.getByRole("button", { name: "Select" }), screen.getByTestId("share-button"), screen.getByTestId("board-more"),
   ]);

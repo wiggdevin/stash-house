@@ -95,8 +95,8 @@ describe("BoardTools sort, duplicate and merge", () => {
     await waitFor(() => expect(router.push).toHaveBeenCalledWith("/b/b_copy"));
 
     fireEvent.click(screen.getByTestId("board-more"));
-    fireEvent.click(screen.getByTestId("board-merge"));
-    const picker = screen.getByTestId("board-merge-picker");
+    fireEvent.click(screen.getByRole("button", { name: "Merge boards" }));
+    const picker = screen.getByRole("dialog", { name: "Merge boards" });
     await within(picker).findByTestId("board-merge-pick-b_a");
     expect([within(picker).queryByTestId("board-merge-pick-b_target"), within(picker).queryByTestId("board-merge-pick-lib"), (within(picker).getByTestId("board-merge-next") as HTMLButtonElement).disabled]).toEqual([null, null, true]);
     fireEvent.click(within(picker).getByRole("checkbox", { name: /Posters/ }));

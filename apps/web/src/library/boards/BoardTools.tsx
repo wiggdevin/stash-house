@@ -48,7 +48,8 @@ export function BoardTools({ board, canDelete, children }: { board: Board; canDe
 
   return (
     <>
-      <div className="flex items-center gap-1 justify-self-end sm:gap-float max-sm:[&>.ui-control>svg]:hidden max-sm:[&>.ui-control]:px-2" role="group" aria-label="Board controls">
+      <div className="flex items-center gap-1 justify-self-end sm:gap-float max-sm:[&>.ui-control>svg]:hidden max-sm:[&>.ui-control]:px-2
+        max-sm:[&>.ui-control]:border-y-6 max-sm:[&>.ui-control]:border-transparent max-sm:[&>.ui-control]:bg-clip-padding" role="group" aria-label="Board controls">
         {children}
         <div className="relative">
           <IconButton ref={trigger} data-testid="board-more" label="More board actions" icon={MoreHorizontal}
@@ -64,7 +65,7 @@ export function BoardTools({ board, canDelete, children }: { board: Board; canDe
               {!board.parentId && <Row data-testid="board-new-sub" aria-label="New sub-board" onClick={() => show("sub")}><FolderPlus aria-hidden className="size-4" />Sub-board</Row>}
               {!smart && <>
                 <Row data-testid="board-duplicate" onClick={() => { close(); dupPreview.mutate(); }}><Copy aria-hidden className="size-4" />Duplicate</Row>
-                <Row data-testid="board-merge" onClick={() => show("pick")}><Merge aria-hidden className="size-4" />Merge boards into this one</Row>
+                <Row data-testid="board-merge" onClick={() => show("pick")}><Merge aria-hidden className="size-4" />Merge boards</Row>
               </>}
               {canDelete && <>
                 <hr className="my-1 border-white/10" />
@@ -81,7 +82,7 @@ export function BoardTools({ board, canDelete, children }: { board: Board; canDe
             </div>
             {current === "random" && <Row data-testid="board-sort-reshuffle" onClick={() => setSort.mutate({ sort: "random" })}><Shuffle aria-hidden className="size-4" />Reshuffle</Row>}
           </Popover>
-          <Popover open={open === "pick"} onClose={close} label="Merge boards into this one" testId="board-merge-picker" className="w-64 border-0 bg-raised">
+          <Popover open={open === "pick"} onClose={close} label="Merge boards" testId="board-merge-picker" className="w-64 border-0 bg-raised">
             {open === "pick" && <BoardPicker targetId={board.id} onPick={sources => { close(); mergePreview.mutate(sources); }} />}
           </Popover>
         </div>
