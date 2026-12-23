@@ -3,6 +3,7 @@ import { mediaUrl, type StashItem } from "@stash/schema";
 import { Copy, Download } from "lucide-react";
 import type { DragEvent } from "react";
 import { useScopedPath } from "@/lib/auth/scoped-tags";
+import { Button } from "@/ui";
 import { showToast } from "./Toast";
 
 type MediaFile = { url: string; name: string; imageType: string | null };
@@ -64,12 +65,12 @@ async function copyImage(url: string) {
   }
 }
 
-const action = "inline-flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-full bg-gray-900 px-3 text-sm font-medium text-white hover:bg-gray-800 sm:px-4";
+const row = "min-h-row w-full justify-start gap-stack rounded-row px-3 text-sm2 font-normal actionable:hover:bg-white/10";
 export function MediaActions({ file }: { file: MediaFile }) {
   return (
     <>
-      {file.imageType && <button type="button" aria-label="Copy image" title="Copy image" className={action} onClick={() => copyImage(file.url)}><Copy aria-hidden size={18} strokeWidth={2.15} /><span className="hidden sm:inline">Copy image</span></button>}
-      <a href={file.url} download={file.name} aria-label="Download" title="Download" className={action}><Download aria-hidden size={18} strokeWidth={2.15} /><span className="hidden sm:inline">Download</span></a>
+      {file.imageType && <Button data-testid="item-copy" variant="quiet" className={row} icon={Copy} onClick={() => copyImage(file.url)}>Copy image</Button>}
+      <Button data-testid="item-download" variant="quiet" className={row} icon={Download} href={file.url} download={file.name}>Download</Button>
     </>
   );
 }
