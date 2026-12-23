@@ -15,8 +15,8 @@ type Props = { searchParams: Promise<SearchParamsInput> };
 
 export async function generateMetadata({ searchParams }: Props): Promise<Metadata> {
   await pageStoreScope();
-  const { q, filters } = parseSearchParams(await searchParams);
-  return { title: q ? `Search: ${q}` : filters.favorite ? "Favourites" : "Search" };
+  const { q, filters, extra } = parseSearchParams(await searchParams);
+  return { title: extra?.imageQueryId ? "Similar pictures" : q ? `Search: ${q}` : filters.favorite ? "Favourites" : "Search" };
 }
 
 export default async function SearchPage({ searchParams }: Props) {
@@ -34,7 +34,7 @@ export default async function SearchPage({ searchParams }: Props) {
   const heading = (
     <div className="flex items-center gap-stack py-stack has-[[role=alert]]:flex-wrap">
       <h1 className="min-w-0 truncate text-base text-white sm:text-xl" data-testid="search-heading">
-        {q ? <><span className="sr-only">Results for </span>{q}</> : query.nearColor ? (
+        {query.imageQueryId ? "Similar pictures" : q ? <><span className="sr-only">Results for </span>{q}</> : query.nearColor ? (
           <span className="flex items-center gap-float"><Swatch color={"#" + query.nearColor} />#{query.nearColor}</span>
         ) : filters.favorite ? "Your favourites" : "Search the library"}
       </h1>
@@ -48,6 +48,6 @@ export default async function SearchPage({ searchParams }: Props) {
         <SearchFilters q={q} filters={filters} boards={allBoards(store)} extra={state.extra} />
       </SearchTypeRow>
     } query={query} initial={{ items: initial.items, pageInfo: { nextCursor: initial.nextCursor, total: initial.total } }}
-      label={q ? `Results for ${q}` : filters.favorite ? "Favourites" : "Library"} empty={emptyText(state)} />
+      label={query.imageQueryId ? "Similar pictures" : q ? `Results for ${q}` : filters.favorite ? "Favourites" : "Library"} empty={emptyText(state)} />
   );
 }

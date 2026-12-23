@@ -22,10 +22,6 @@
     "radius": 3,
     "button": 5
   },
-  "agent-ui/ItemAgentActions.tsx": {
-    "button": 1,
-    "title": 1
-  },
   "agent-ui/RecipeMenu.tsx": {
     "button": 2,
     "title": 2,
@@ -172,11 +168,6 @@
     "radius": 7,
     "text": 2
   },
-  "favorites/FavoriteButton.tsx": {
-    "button": 1,
-    "title": 1,
-    "radius": 1
-  },
   "genui/PanelBoundary.tsx": {
     "button": 1
   },
@@ -284,38 +275,20 @@
     "button": 1
   },
   "library/CropActions.tsx": {
-    "radius": 3,
-    "button": 4,
-    "color": 1
+    "color": 1,
+    "radius": 1
   },
   "library/Inbox.tsx": {
     "button": 13,
     "radius": 1
   },
-  "library/InfoPanel.tsx": {
-    "radius": 5,
-    "color": 1
-  },
-  "library/ItemDetail.tsx": {
-    "radius": 1,
-    "button": 4
-  },
   "library/LibraryGrid.tsx": {
     "button": 3,
     "radius": 1
   },
-  "library/MadeFrom.tsx": {
-    "radius": 3,
-    "button": 1
-  },
   "library/MasonryGrid.tsx": {
     "radius": 4,
     "button": 1
-  },
-  "library/MediaActions.tsx": {
-    "radius": 1,
-    "button": 1,
-    "title": 2
   },
   "library/Panel.tsx": {
     "radius": 4,
@@ -323,11 +296,6 @@
   },
   "library/PictureStatus.tsx": {
     "button": 1
-  },
-  "library/PlaceOnCanvas.tsx": {
-    "button": 1,
-    "title": 1,
-    "radius": 1
   },
   "library/Popover.tsx": {
     "radius": 1

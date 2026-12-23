@@ -2,7 +2,9 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ItemSummary, StashItem } from "@stash/schema";
 import { FIXTURES } from "@stash/schema/fixtures";
-import { makeSummary, qc, wrap } from "./_ui";
+import { AgentCapabilityProvider } from "@/agent-ui/capabilities";
+import { infoPanel } from "@/library/stores";
+import { makeBoard, makeSummary, qc, wrap } from "./_ui";
 
 const place = vi.hoisted(() => vi.fn<(id: string, canvasId?: string) => Promise<string>>());
 vi.mock("@/canvas", () => ({ placeOnCanvas: place }));
@@ -19,6 +21,7 @@ const { hideToast, showToast, Toaster, TOAST_BOTTOM_PX } = await import("@/libra
 afterEach(() => {
   act(() => hideToast());
   cleanup();
+  infoPanel.set(true);
   place.mockReset();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -137,17 +140,89 @@ describe("Toaster & PlaceOnCanvas", () => {
   });
 });
 
-describe("ItemDetail media download, drag & clipboard copy", () => {
-  const show = (item: StashItem) => {
+describe("ItemDetail actions, media download, drag & clipboard copy", () => {
+  const show = (item: StashItem, agent = true, generation = true) => {
     window.history.replaceState(null, "", "/w/art/i/sample");
     vi.stubGlobal("fetch", async (url: string) => url.includes("/media/") ? new Response("image", { headers: { "Content-Type": "image/png" } }) : Response.json({ boards: [], itemIds: [] }));
-    render(wrap(<><Toaster /><ItemDetail item={{ ...item, boards: [] }} boards={[]} mode="page" /></>));
+    render(wrap(<AgentCapabilityProvider capabilities={{ agent, generation, authorityKey: null }}>
+      <Toaster /><ItemDetail item={{ ...item, boards: [] }} boards={[]} mode="page" />
+    </AgentCapabilityProvider>));
   };
+  const openMenu = () => {
+    fireEvent.click(screen.getByTestId("item-more"));
+    return screen.getByRole("dialog", { name: "Item actions" });
+  };
+  const headerButtons = () => within(screen.getByTestId("item-back").closest("header")!).getAllByRole("button").map(b => b.dataset.testid);
+
+  it.each([
+    [FIXTURES.image, true, true, ["Remix", "Crop", "Copy image", "Download"]],
+    [FIXTURES.image, true, false, ["Crop", "Copy image", "Download"]],
+    [FIXTURES.video, true, true, ["Remix", "Download"]],
+    [{ ...FIXTURES.video, payload: { ...FIXTURES.video.payload, poster: null } }, true, true, ["Download"]],
+    [FIXTURES.gif, false, false, ["Copy image", "Download"]],
+    [FIXTURES.link, true, true, []],
+    [{ ...FIXTURES.image, payload: { ...FIXTURES.image.payload, media: { root: "remote", url: "https://example.invalid/p.png" } } }, false, true, []],
+  ] satisfies [StashItem, boolean, boolean, string[]][])("shows applicable actions for %s with chat %s and generation %s", (item, agent, generation, actions) => {
+    show(item, agent, generation);
+    expect(headerButtons()).toEqual(["item-back", "item-prev", "item-next", ...(agent ? ["item-ask"] : []),
+      `favorite-${item.id}`, "place-on-canvas", ...(actions.length ? ["item-more"] : []), "save-button", "item-info-toggle"]);
+    expect(screen.getByTestId("item-page").querySelector("header [title]")).toBeNull();
+    for (const [id, key] of Object.entries({ "item-prev": "ArrowLeft", "item-next": "ArrowRight", "save-button": "S", "item-info-toggle": "I" })) {
+      expect(screen.getByTestId(id).getAttribute("aria-keyshortcuts")).toBe(key);
+    }
+    if (!actions.length) return;
+    const menu = openMenu();
+    const rows = [...menu.querySelectorAll("button, a")];
+    expect(rows.map(row => row.textContent)).toEqual(actions);
+    expect(document.activeElement).toBe(rows[0]);
+    fireEvent.keyDown(rows[0]!, { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(rows.at(-1));
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(document.activeElement).toBe(screen.getByTestId("item-more"));
+  });
+
+  it("moves Ask and Canvas into More on phones and preserves the desktop Info setting", () => {
+    let phone = true;
+    const changes = new EventTarget();
+    vi.stubGlobal("matchMedia", (query: string) => query.includes("640px")
+      ? Object.assign(changes, { matches: phone }) : Object.assign(new EventTarget(), { matches: false }));
+    infoPanel.set(false);
+    show(FIXTURES.image);
+    expect(headerButtons()).toEqual(["item-back", "favorite-fx-image", "item-more", "save-button"]);
+    expect(screen.getByTestId("info-panel")).toBeTruthy();
+    fireEvent.keyDown(document.body, { key: "i" });
+    expect(infoPanel.get()).toBe(false);
+    const menu = openMenu();
+    expect(within(menu).getAllByRole("button").map(b => b.textContent)).toEqual(["Ask", "Place on canvas", "Remix", "Crop", "Copy image"]);
+    fireEvent.keyDown(menu, { key: "Escape" });
+    phone = false;
+    act(() => { changes.dispatchEvent(new Event("change")); });
+    expect(screen.queryByTestId("info-panel")).toBeNull();
+    expect(headerButtons()).toContain("item-ask");
+    expect(headerButtons()).toContain("place-on-canvas");
+  });
+
+  it("opens Remix outside the closed menu and returns focus to More without closing the modal", () => {
+    vi.stubGlobal("fetch", async () => Response.json({ boards: [], itemIds: [] }));
+    render(wrap(<ItemModal item={FIXTURES.image} boards={[]} />));
+    const menu = openMenu();
+    fireEvent.click(within(menu).getByTestId("remix-button"));
+    const input = screen.getByTestId("remix-prompt-input");
+    expect(menu.hidden).toBe(true);
+    expect(menu.contains(input)).toBe(false);
+    expect(document.activeElement).toBe(input);
+    fireEvent.keyDown(input, { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(screen.getByTestId("remix-cancel"));
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(screen.queryByTestId("remix-prompt")).toBeNull();
+    expect(document.activeElement).toBe(within(screen.getByTestId("item-modal")).getByTestId("item-more"));
+  });
   const download = () => screen.getByRole("link", { name: "Download" }) as HTMLAnchorElement;
   const copy = () => screen.queryByRole("button", { name: "Copy image" });
 
   it("names downloads, sets drag URLs, exports SVG as PNG, handles GIF/video/remote and long titles", () => {
     show({ ...FIXTURES.image, title: "  Field: / Notes.jpg ", payload: { ...FIXTURES.image.payload, media: { root: "store", path: "art/full size.jpg" } } });
+    openMenu();
     const url = location.origin + "/w/art/media/store/art/full%20size.jpg";
     expect([download().download, download().href]).toEqual(["Field Notes.jpg", url]);
     const setData = vi.fn();
@@ -157,19 +232,24 @@ describe("ItemDetail media download, drag & clipboard copy", () => {
 
     cleanup();
     show({ ...FIXTURES.image, title: "Mark.svg", payload: { ...FIXTURES.image.payload, media: { root: "library", path: "mark.svg" } }, cover: { media: { root: "library", path: "mark.svg.png" }, width: 10, height: 10 } });
+    openMenu();
     expect([download().pathname, download().download, !!copy()]).toEqual(["/w/art/media/library/mark.svg.png", "Mark.png", true]);
 
     cleanup();
     show({ ...FIXTURES.image, payload: { ...FIXTURES.image.payload, media: { root: "remote", url: "https://example.invalid/p.png" } } });
+    openMenu();
     expect([screen.queryByRole("link", { name: "Download" }), copy()]).toEqual([null, null]);
 
     cleanup(); show(FIXTURES.video);
+    openMenu();
     expect([download().pathname, copy()]).toEqual(["/w/art/media/store/fixtures/sample.mp4", null]);
 
     cleanup(); show(FIXTURES.gif);
+    openMenu();
     expect([download().download, !!copy()]).toEqual(["Sample gif.gif", true]);
 
     cleanup(); show({ ...FIXTURES.image, title: "a".repeat(59) + " tail\u202egnp" });
+    openMenu();
     expect(download().download).toMatch(/^a{59}\.[a-z0-9]+$/);
   });
 
@@ -177,14 +257,14 @@ describe("ItemDetail media download, drag & clipboard copy", () => {
     show(FIXTURES.image);
     vi.stubGlobal("ClipboardItem", class {});
     vi.stubGlobal("navigator", { clipboard: { write: vi.fn().mockRejectedValue(new DOMException("Denied", "NotAllowedError")) } });
-    fireEvent.click(copy()!);
+    openMenu(); fireEvent.click(copy()!);
     expect((await screen.findByRole("alert")).textContent).toContain("Clipboard access denied");
 
     cleanup(); show(FIXTURES.image);
     vi.stubGlobal("fetch", async () => new Response("gone", { status: 404 }));
     vi.stubGlobal("ClipboardItem", class { constructor(readonly parts: Record<string, Promise<Blob>>) {} });
     vi.stubGlobal("navigator", { clipboard: { write: async ([item]: { parts: Record<string, Promise<Blob>> }[]) => { await item!.parts["image/png"]!.catch(() => {}); throw new DOMException("Denied", "NotAllowedError"); } } });
-    fireEvent.click(copy()!);
+    openMenu(); fireEvent.click(copy()!);
     const errText = (await screen.findByRole("alert")).textContent;
     expect(errText).toContain("Couldn’t copy the image");
     expect(errText).not.toContain("Clipboard access denied");
@@ -198,7 +278,7 @@ describe("ItemDetail media download, drag & clipboard copy", () => {
     vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((done) => done(new Blob(["png"], { type: "image/png" })));
     let written: Blob | undefined;
     vi.stubGlobal("navigator", { clipboard: { write: async ([item]: { parts: Record<string, Promise<Blob>> }[]) => { expect(Object.keys(item!.parts)).toEqual(["image/png"]); written = await item!.parts["image/png"]; } } });
-    fireEvent.click(copy()!);
+    openMenu(); fireEvent.click(copy()!);
     expect(await screen.findByText("Copied")).toBeTruthy();
     expect([written?.type, drawImage.mock.calls.length, close.mock.calls.length]).toEqual(["image/png", 1, 1]);
   });
@@ -222,4 +302,50 @@ it("pauses action toasts during hover and keyboard focus, allowing ten seconds o
     act(() => vi.advanceTimersByTime(1001));
     expect(toast.isConnected).toBe(false);
   } finally { vi.useRealTimers(); }
+});
+
+describe("item details", () => {
+  it("links valid colours and tags, expands after six and hides empty boards", () => {
+    vi.stubGlobal("fetch", async () => Response.json({}));
+    const tags = ["one", "two", "three", "four", "five", "six", "a & b", "eight"];
+    render(wrap(<InfoPanel item={{ ...FIXTURES.image, tags, colors: ["#AAbbCC", "invalid", "#ab", "123456"] }} boards={[]} />));
+    const colours = within(screen.getByRole("list", { name: "Colours" })).getAllByRole("link");
+    expect(colours.map(a => [a.getAttribute("aria-label"), a.getAttribute("href")])).toEqual([
+      ["#aabbcc", "/search?nearColor=aabbcc"], ["#123456", "/search?nearColor=123456"],
+    ]);
+    expect(screen.getAllByTestId("info-tag").map(t => t.textContent)).toEqual(tags.slice(0, 6));
+    fireEvent.click(screen.getByRole("button", { name: "+2" }));
+    expect(screen.getAllByTestId("info-tag").map(t => t.textContent)).toEqual(tags);
+    expect(screen.getByRole("link", { name: "a & b" }).getAttribute("href")).toBe("/search?q=a%20%26%20b");
+    expect(screen.queryByRole("heading", { name: /boards/i })).toBeNull();
+    expect(screen.getByText("Reference only")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "More" })).toBeNull();
+  });
+
+  it("keeps full credit last and only offers More when the clamped text overflows", () => {
+    vi.stubGlobal("fetch", async () => Response.json({}));
+    const attribution = "Photo by A. Maker  https://example.invalid/" + "a".repeat(500) + "\nLicence terms apply.";
+    const item = { ...FIXTURES.image, summary: "A long summary. ".repeat(30), rights: { ...FIXTURES.image.rights, commercialUse: true, attribution } };
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) {
+      return this.tagName === "P" ? 200 : 0;
+    });
+    render(wrap(<InfoPanel item={item} boards={[{ ...makeBoard("b1", "Posters", { itemCount: 12 }), coverUrl: null }]} />));
+    expect(screen.getByText("Commercial use OK")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Boards" })).toBeTruthy();
+    expect(screen.getByTestId("info-board").textContent).toBe("Posters12");
+    const [summary, credit] = screen.getByTestId("info-panel").querySelectorAll("p");
+    expect(summary?.classList.contains("line-clamp-4")).toBe(true);
+    expect(credit?.classList.contains("line-clamp-2")).toBe(true);
+    expect(credit?.classList.contains("wrap-anywhere")).toBe(true);
+    expect(credit?.textContent).toBe(attribution);
+    expect(credit?.parentElement?.nextElementSibling).toBeNull();
+    const controls = screen.getAllByRole("button", { name: "More" });
+    expect(controls).toHaveLength(2);
+    fireEvent.click(controls[1]!);
+    expect(credit?.classList.contains("line-clamp-2")).toBe(false);
+    expect(credit?.textContent).toBe(attribution);
+    expect(summary?.classList.contains("line-clamp-4")).toBe(true);
+    fireEvent.click(controls[0]!);
+    expect(summary?.classList.contains("line-clamp-4")).toBe(false);
+  });
 });
