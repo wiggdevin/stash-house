@@ -7,13 +7,12 @@ import type { KeyCard, KeyState } from "./key-state";
 import { useKeyStates } from "./makeBar";
 import { GEN_ERROR_WORDS, isMockJob } from "./thread";
 import type { GenFlow } from "./useGeneration";
+import { Button, control, IconButton } from "@/ui";
 
 export const ChargeNotice = ({ job, testId = "generation-charged", className }: { job: GenJob; testId?: string; className?: string }) =>
-  job.chargedCredits != null && job.chargedCredits > job.credits ? <span data-testid={testId} className={cn("text-amber-200", className)}>Charged {job.chargedCredits} credits (estimate {job.credits})</span> : null;
+  job.chargedCredits != null && job.chargedCredits > job.credits ? <span data-testid={testId} className={cn("text-foreground", className)}>Charged {job.chargedCredits} credits (estimate {job.credits})</span> : null;
 export const showsStatus = (flow: { phase: string }) => ["running", "done", "error", "starting", "held", "retry"].includes(flow.phase);
-const PILL_BTN = "shrink-0 rounded-full bg-gray-800 px-3 py-1 text-white hover:bg-gray-700 max-sm:inline-flex max-sm:min-h-11 max-sm:items-center";
-const DISMISS_BTN = "grid size-6 shrink-0 place-items-center rounded-full text-muted-foreground hover:text-white max-sm:size-11";
-const SHELL = "pointer-events-auto flex max-w-full items-center gap-2 rounded-full bg-gray-900 py-1.5 pr-1.5 pl-3.5 text-xs text-white shadow-lg";
+const SHELL = "pointer-events-auto flex min-h-11 max-w-full items-center gap-2 rounded-panel bg-raised inner-rim py-1.5 pr-1.5 pl-4 text-xs text-foreground";
 
 export function GenerationStatus({ flow, onDismiss, onClearHeld, onRetry, where, className }: { flow: GenFlow; onDismiss: () => void; onClearHeld?: () => void; onRetry?: () => void; where: "canvas" | "library"; className?: string }) {
   if (!showsStatus(flow)) return null;
@@ -25,14 +24,16 @@ export function GenerationStatus({ flow, onDismiss, onClearHeld, onRetry, where,
     : ok ? (unplaced ? (job.landing?.reason ?? "Saved to the library") : where === "canvas" && job.landing?.placed ? "Ready on the canvas" : "Ready: saved as a new item")
     : unknown ? "Generation status is unknown. Checking again…" : job?.frameId ? "Generating for the frame…" : "Generating…";
   return (
-    <div data-testid="generation-status" data-phase={flow.phase} role={failed ? "alert" : "status"} className={cn(SHELL, failed && "text-destructive", className)}>
+    <div data-testid="generation-status" data-phase={flow.phase} role={failed ? "alert" : "status"} className={cn(SHELL, flow.phase === "starting" && "pr-4", failed && "text-destructive", className)}>
       {!failed && !ok && <Loader2 className="size-3.5 shrink-0 animate-spin text-muted-foreground" aria-hidden />}
-      <span className={cn("min-w-0", failed || retry || unknown || unplaced ? "whitespace-normal break-words py-0.5" : "truncate")}>{ok && isMockJob(job) ? `Placeholder only: the mock provider made no real image${unplaced ? ` · ${text}` : ""}` : text}</span>
-      {job && <ChargeNotice job={job} className="shrink-0" />}
-      {ok && job && <Link href={`/i/${encodeURIComponent(job.itemId)}`} data-testid="generation-open" className={PILL_BTN}>Open item</Link>}
-      {retry && onRetry && <button type="button" data-testid="generation-retry" onClick={onRetry} className={PILL_BTN}>Retry Run</button>}
-      {held && onClearHeld && <button type="button" data-testid="generation-held-clear" onClick={onClearHeld} className={PILL_BTN}>I checked</button>}
-      {!held && flow.phase !== "starting" && <button type="button" data-testid="generation-dismiss" aria-label="Dismiss" onClick={onDismiss} className={DISMISS_BTN}><X className="size-3.5" aria-hidden /></button>}
+      <div className="flex min-w-0 flex-col">
+        <span className="min-w-0 whitespace-normal break-words">{ok && isMockJob(job) ? `Placeholder only: mock provider, no real image${unplaced ? ` · ${text}` : ""}` : text}</span>
+        {job && <ChargeNotice job={job} />}
+      </div>
+      {ok && job && <Link href={`/i/${encodeURIComponent(job.itemId)}`} data-testid="generation-open" className={control("secondary", "sm")}>Open item</Link>}
+      {retry && onRetry && <Button variant="secondary" size="sm" data-testid="generation-retry" onClick={onRetry}>Retry Run</Button>}
+      {held && onClearHeld && <Button variant="secondary" size="sm" data-testid="generation-held-clear" onClick={onClearHeld}>I checked</Button>}
+      {!held && flow.phase !== "starting" && <IconButton icon={X} label="Dismiss" data-testid="generation-dismiss" onClick={onDismiss} />}
     </div>
   );
 }
@@ -60,9 +61,9 @@ export function MakeBatchStatus({ sent, held, heldText, onClearHeld, onDismiss }
       {n("generating") + n("starting") > 0 && <Loader2 className="size-3.5 shrink-0 animate-spin text-muted-foreground motion-reduce:animate-none" aria-hidden />}
       {held && heldText && <span data-testid="make-batch-held-text" className="min-w-0">{heldText}</span>}
       {live && <span data-testid="make-batch-live" className={cn("min-w-0", held && "text-white")}>{held ? `Now: ${live}` : live}</span>}
-      {saved.map((j) => <Link key={j.id} href={`/i/${encodeURIComponent(j.itemId)}`} className={cn(PILL_BTN, "inline-flex min-h-7 items-center py-0")}>Open item</Link>)}
-      {jobs.map((j) => <ChargeNotice key={j.id} job={j} className="shrink-0" />)}
-      {held ? <button type="button" data-testid="make-batch-held-clear" onClick={onClearHeld} className={PILL_BTN}>I checked</button> : <button type="button" data-testid="make-batch-dismiss" aria-label="Dismiss" onClick={onDismiss} className={DISMISS_BTN}><X className="size-3.5" aria-hidden /></button>}
+      {saved.map((j) => <Link key={j.id} href={`/i/${encodeURIComponent(j.itemId)}`} className={control("secondary", "sm")}>Open item</Link>)}
+      {jobs.map((j) => <ChargeNotice key={j.id} job={j} />)}
+      {held ? <Button variant="secondary" size="sm" data-testid="make-batch-held-clear" onClick={onClearHeld}>I checked</Button> : <IconButton icon={X} label="Dismiss" data-testid="make-batch-dismiss" onClick={onDismiss} />}
     </div>
   );
 }
