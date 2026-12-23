@@ -711,11 +711,11 @@ describe("All 42 Workspace Agent Tools", () => {
     const reordered = parseUntrusted(await H.manage_chrome(freshReorder.ctx, {
       action: "reorder_tools",
       placement: "rail",
-      order: ["fit", "snap"],
+      order: ["delete", "recipe"],
     }));
     expect(reordered.config.tools).toHaveLength(DEFAULT_CANVAS_TOOLS.length);
     const railIds = reordered.config.tools.filter((t: { placement: string }) => t.placement === "rail").map((t: { id: string }) => t.id);
-    expect(railIds.slice(0, 2)).toEqual(["fit", "snap"]);
+    expect(railIds.slice(0, 2)).toEqual(["delete", "recipe"]);
 
     // 5. Removing the sole remaining tool refuses to save an empty toolbar without calling PUT
     const single = makeFresh({
