@@ -197,15 +197,17 @@ export function SearchBar({ mode, ...props }: ComposerProps & { mode: SearchMode
     mode.ask(q, file);
   };
   const text = q.trim(), hasQuery = !!(text || file || imageId);
+  // A picture that is uploading or failed cannot be searched yet.
+  const searchable = !!(text || (file ? picture?.id : imageId));
   const rows: { label: string; icon: ReactNode; run: () => void }[] = [];
   if (colour) rows.push({ label: "Colour #" + colour, icon: <SearchIcon colour={colour} />, run: () => go(q) });
   if (hasQuery) {
-    rows.push({ label: text ? `Search “${text}”` : "Search by picture", icon: <SearchIcon />, run: () => go(q, "") });
+    if (searchable) rows.push({ label: text ? `Search “${text}”` : "Search by picture", icon: <SearchIcon />, run: () => go(q, "") });
     if (canAsk) rows.push({ label: text ? `Ask “${text}”` : "Ask about this picture", icon: <SearchIcon icon={MessageCircle} />, run: ask });
   }
   const count = hasQuery ? rows.length : history.rows.length;
   const active = !focused || index >= count ? -1 : index;
-  const selected = hasQuery ? Math.max(0, active) : active;
+  const selected = searchable ? Math.max(0, active) : active;
   const submit = () => {
     if (hasQuery) rows[selected]?.run();
     else if (history.rows[selected]) go(history.rows[selected]);
@@ -250,7 +252,7 @@ export function SearchBar({ mode, ...props }: ComposerProps & { mode: SearchMode
     panel: <>
       <span aria-live="polite" className="sr-only">{focused && (rows[selected]?.label ?? history.rows[selected])}</span>
       <AnimatePresence>
-        {focused && !!count && <motion.div ref={panel} {...motionProps(panelMotion(reduced))} style={{ originX: 0.5, originY: 1 }}
+        {focused && (!!count || !!file) && <motion.div ref={panel} {...motionProps(panelMotion(reduced))} style={{ originX: 0.5, originY: 1 }}
           onPointerDown={e => e.preventDefault()} className="absolute inset-x-0 bottom-full z-10 mb-float">
           <SuggestionPanel>
             {picture && <p role={picture.error ? "alert" : "status"} className="px-3 py-2 text-xs text-muted-foreground">{picture.error ?? (picture.id ? "Picture isn’t saved to your library." : "Uploading…")}</p>}

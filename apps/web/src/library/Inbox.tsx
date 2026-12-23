@@ -1,13 +1,16 @@
 "use client";
 import { appPath, InboxPageSchema, mediaUrl, type InboxPage } from "@stash/schema";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Circle, Search, Undo2, X } from "lucide-react";
-import { useEffect, useRef, useState, type Dispatch, type SetStateAction, type KeyboardEvent } from "react";
+import { Check, Circle, RotateCcw, Search, Undo2, X } from "lucide-react";
+import { memo, useEffect, useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction, type KeyboardEvent } from "react";
 import { z } from "zod";
 import Link from "@/lib/auth/scoped-link";
+import { cn } from "@/lib/cn";
 import { PreviewImg } from "@/lib/preview-img";
+import { Button, control, focusRing, IconButton, Row, Tooltip } from "@/ui";
 import { api, ApiError, call } from "./api-client";
-import { field, Panel, pill, primary } from "./Panel";
+import { boardInput } from "./BoardActions";
+import { Panel } from "./Panel";
 import { useInvalidateLibrary, useUserBoards } from "./queries";
 
 const load = (limit: number, dismissed: boolean, signal: AbortSignal) =>
@@ -19,24 +22,26 @@ export function InboxCount() {
   return <span className="text-xs tabular-nums text-gray-400">{q.data?.pageInfo.total ?? (q.isError ? "–" : "…")}</span>;
 }
 
+const verbFor = (hidden: boolean) => hidden ? "Restore" : "Dismiss";
 type Action = { label: string; undo: () => Promise<unknown> };
 const change = (itemIds: string[], restore: boolean) => call(restore ? appPath("/api/inbox/undismiss") : appPath("/api/inbox/dismiss"),
   z.object({ restored: z.array(z.string()).optional(), dismissed: z.array(z.string()).optional() }), { method: "POST", body: JSON.stringify({ itemIds }) });
 
 export function Inbox() {
-  const [hidden, showHidden] = useState(false);
+  const [view, show] = useState<"inbox" | "dismissed">(), hidden = view === "dismissed";
   const [history, remember] = useState<Action[]>([]);
-  return <Queue history={history} remember={remember} key={String(hidden)} hidden={hidden} switchView={() => showHidden(!hidden)} />;
+  return <Queue history={history} remember={remember} key={String(hidden)} hidden={hidden} switched={!!view} switchView={() => show(hidden ? "inbox" : "dismissed")} />;
 }
 
-function Queue({ hidden, switchView, history, remember }: { hidden: boolean; switchView: () => void; history: Action[]; remember: Dispatch<SetStateAction<Action[]>> }) {
+function Queue({ hidden, switched, switchView, history, remember }: { hidden: boolean; switched: boolean; switchView: () => void; history: Action[]; remember: Dispatch<SetStateAction<Action[]>> }) {
   const client = useQueryClient(), invalidate = useInvalidateLibrary();
   const key = ["inbox", hidden];
   const q = useQuery({ queryKey: key, queryFn: ({ signal }) => load(100, hidden, signal), retry: false, staleTime: 0 });
-  const [selected, select] = useState<string[]>([]), [choosing, choose] = useState<string[]>([]);
+  const [marked, select] = useState<string[]>([]), [choosing, choose] = useState<string[]>([]);
   const [working, setWorking] = useState<string[]>([]), [notice, inform] = useState(""), [error, fail] = useState("");
-  const root = useRef<HTMLDivElement>(null), next = useRef<number | null>(null);
+  const root = useRef<HTMLDivElement>(null), next = useRef<number | null>(null), all = useRef<HTMLButtonElement>(null);
   const entries = (q.data?.entries ?? []).filter(e => !working.includes(e.item.id));
+  const selected = marked.filter(id => entries.some(e => e.item.id === id));
   const actions = history.at(-1);
   useEffect(() => {
     if (next.current === null) return;
@@ -44,10 +49,10 @@ function Queue({ hidden, switchView, history, remember }: { hidden: boolean; swi
     (rows?.[Math.min(next.current, rows.length - 1)] ?? root.current)?.focus();
     next.current = null;
   });
-  const act = async (ids: string[], board?: { id: string; title: string }) => {
+  const act = async (ids: string[], board?: BoardRef) => {
     if (!ids.length || ids.some(id => working.includes(id))) return;
     next.current = Math.max(0, entries.findIndex(e => ids.includes(e.item.id)));
-    choose([]); select([]); fail(""); inform(""); setWorking(w => [...w, ...ids]);
+    choose([]); select(s => s.filter(id => !ids.includes(id))); fail(""); inform(""); setWorking(w => [...w, ...ids]);
     try {
       let action: Action | undefined;
       if (board) {
@@ -68,11 +73,15 @@ function Queue({ hidden, switchView, history, remember }: { hidden: boolean; swi
   };
   const undo = async () => {
     if (!actions) return;
+    if (!document.activeElement?.closest("[data-inbox-row]")) next.current = 0;
     remember(h => h.slice(0,-1)); fail("");
     try { await actions.undo(); invalidate(); next.current = 0; }
     catch { remember(h => [...h, actions]); fail("Couldn’t undo that change. Try again."); }
   };
   const toggle = (id: string) => select(s => s.includes(id) ? s.filter(x => x !== id) : [...s, id]);
+  const latest = useRef({ act, toggle });
+  useLayoutEffect(() => { latest.current = { act, toggle }; });
+  const [run] = useState<Run>(() => ({ act: (ids, board) => void latest.current.act(ids, board), toggle: id => latest.current.toggle(id), choose }));
   const shortcuts = (e: KeyboardEvent<HTMLDivElement>) => {
     if (choosing.length || e.altKey || e.metaKey || e.ctrlKey || e.repeat || e.nativeEvent.isComposing) return;
     const target = e.target as HTMLElement;
@@ -84,7 +93,7 @@ function Queue({ hidden, switchView, history, remember }: { hidden: boolean; swi
     const ids = selected.length ? selected : entry ? [entry.item.id] : [];
 
     if (k === "u" && actions) void undo();
-    else if (k === "escape") select([]);
+    else if (k === "escape") { select([]); if (!row) all.current?.focus(); }
     else if (k === "d" && ids.length) void act(ids);
     else if (k === "b" && ids.length && !hidden) choose(ids);
     else if (!entry) return;
@@ -100,48 +109,68 @@ function Queue({ hidden, switchView, history, remember }: { hidden: boolean; swi
     e.preventDefault();
   };
   const denied = q.error instanceof ApiError && [401,403].includes(q.error.status);
-  return <div ref={root} tabIndex={-1} className="mx-auto max-w-5xl space-y-3 pt-7 pb-32 outline-none" data-hotkey-boundary onKeyDown={shortcuts}>
-    <header className="flex flex-wrap items-center justify-between gap-2">
-      <h1 className="text-3xl text-white">{hidden ? "Dismissed" : "Inbox"}{!!q.data?.pageInfo.total && <span className="text-gray-400"> {q.data.pageInfo.total}</span>}</h1>
-      <button className={pill} onClick={switchView}>{hidden ? "Back to Inbox" : `Dismissed · ${q.data?.dismissed ?? "…"}`}</button>
+  const offline = q.isPaused || q.isError, verb = verbFor(hidden);
+  return <div ref={root} tabIndex={-1} className="mx-auto max-w-5xl space-y-stack pt-7 pb-32 text-sm text-white outline-none" data-hotkey-boundary onKeyDown={shortcuts}>
+    <header className="flex flex-wrap items-center justify-between gap-float">
+      <h1 className="text-3xl">{hidden ? "Dismissed" : "Inbox"}{!!q.data?.pageInfo.total && <span className="text-muted-foreground"> {q.data.pageInfo.total}</span>}</h1>
+      <Button variant="quiet" className="-mr-4" autoFocus={switched} onClick={switchView}>{hidden ? "Back to Inbox" : `Dismissed · ${q.data?.dismissed ?? "…"}`}</Button>
     </header>
-    {!!entries.length && !q.isPaused && !q.isError && <p className="hidden text-sm text-muted-foreground sm:block pointer-coarse:hidden">↑ ↓ Move · X Select · {hidden ? "D Restore" : "1–3 File · B Choose board · D Dismiss"} · U Undo</p>}
-    <div className="sticky top-[84px] z-10 flex min-h-11 flex-wrap items-center gap-2 bg-page/95 text-sm text-white backdrop-blur">
-      {!!entries.length && <button className={pill} onClick={() => select(selected.length ? [] : entries.map(e => e.item.id))}>{selected.length ? `Deselect ${selected.length}` : "Select all shown"}</button>}
-      {!!selected.length && <>{!hidden && <button className={primary} onClick={() => choose(selected)}>Choose board</button>}<button className={pill} onClick={() => void act(selected)}>{hidden ? "Restore" : "Dismiss"}</button></>}
-      {actions && <button aria-label={`Undo ${actions.label}`} className={pill} onClick={() => void undo()}><Undo2 className="size-4" />Undo<span className="max-w-48 truncate text-gray-400" role="status">{actions.label}</span></button>}
+    <div className="sticky top-[84px] z-10 flex flex-wrap items-center gap-float bg-page/95 py-1 backdrop-blur">
+      {!!entries.length && <Tooltip label="Clear selection" shortcut={selected.length ? "Escape" : undefined} muted={!selected.length}>
+        <Button ref={all} variant="quiet" className="-ml-4" onClick={() => select(selected.length ? [] : entries.map(e => e.item.id))}>{selected.length ? `Deselect ${selected.length}` : "Select all shown"}</Button>
+      </Tooltip>}
+      {!!selected.length && <>
+        {!hidden && <Tooltip label="Choose board" shortcut="B"><Button onClick={() => choose(selected)}>Choose board</Button></Tooltip>}
+        <Tooltip label={verb} shortcut="D"><Button variant="secondary" onClick={() => void act(selected)}>{verb}</Button></Tooltip>
+      </>}
+      <div className="ml-auto flex min-w-0 items-center gap-float text-muted-foreground">
+        <span role="status" className="max-w-48 truncate">{actions?.label}</span>
+        {actions ? <Tooltip label="Undo" shortcut="U"><Button variant="secondary" icon={Undo2} aria-label={`Undo ${actions.label}`} onClick={() => void undo()}>Undo</Button></Tooltip>
+          : !!entries.length && !offline && <span className="max-sm:hidden pointer-coarse:hidden">↑ ↓ Move</span>}
+      </div>
     </div>
     {notice && <p role="status">{notice}</p>}
-    {error && <p role="alert">{error}</p>}
-    {denied ? <p role="alert">You don’t have access to Inbox. <Link className={pill} href="/">Back to library</Link></p>
-      : q.isPaused || q.isError ? <p role="alert">Can’t reach Inbox. <button className={pill} onClick={() => void q.refetch()}>Retry</button></p>
-      : !entries.length && <p className="py-16 text-center text-muted-foreground" role="status">{q.isFetching || working.length ? "Updating Inbox…" : hidden ? "No dismissed saves." : "No saves to sort. New saves without a board will appear here."}</p>}
-    {entries.map(({ item, suggestions }) => <article key={item.id} data-inbox-row={item.id} tabIndex={0} aria-label={item.title} className="flex scroll-mt-44 items-center gap-2 rounded-grid border border-border p-2 text-sm text-white focus-visible:ring-2 focus-visible:ring-ring sm:gap-4">
-      <button aria-label={`Select ${item.title}`} aria-pressed={selected.includes(item.id)} onClick={() => toggle(item.id)} className="grid size-11 shrink-0 place-items-center rounded-full bg-gray-900 aria-pressed:bg-white aria-pressed:text-black">{selected.includes(item.id) ? <Check className="size-4" /> : <Circle className="size-4 text-gray-400" />}</button>
-      <Link aria-label={`Open ${item.title}`} href={`/i/${encodeURIComponent(item.id)}`} className="size-16 shrink-0 overflow-hidden rounded-grid bg-placeholder sm:size-20">{item.cover && <PreviewImg loading="lazy" decoding="async" src={mediaUrl(item.cover.media)} intrinsicWidth={item.cover.width} sizes="80px" fallbackWidth={160} alt="" className="size-full object-cover" />}</Link>
-      <div className="min-w-0 flex-1 sm:flex sm:items-center sm:justify-between sm:gap-3">
-        <div className="flex min-w-0 items-center justify-between"><h2 className="truncate text-base">{item.title || "Untitled"}</h2>
-          {!hidden && <button aria-label={`Dismiss ${item.title}`} className="grid size-11 shrink-0 place-items-center sm:hidden" onClick={() => void act([item.id])}><X className="size-4" /></button>}
-        </div>
-        <div className="flex min-w-0 gap-1 overflow-x-auto overscroll-x-contain sm:justify-end-safe">
-          {!hidden && suggestions.map((b,i) => <button key={b.boardId} className={primary + " max-w-40 shrink-0 max-sm:px-3"} onClick={() => void act([item.id], { id: b.boardId, title: b.title })}><kbd className="hidden text-xs opacity-70 sm:inline pointer-coarse:hidden">{i+1}</kbd><span className="truncate">{b.title}</span></button>)}
-          {!hidden && <button className={pill + " shrink-0 max-sm:px-3"} onClick={() => choose([item.id])}>Choose board</button>}
-          <button className={pill + " shrink-0" + (hidden ? "" : " max-sm:hidden")} onClick={() => void act([item.id])}>{hidden ? "Restore" : "Dismiss"}</button>
-        </div>
-      </div>
-    </article>)}
-    {q.data?.pageInfo.nextCursor && <p className="text-sm text-muted-foreground">Showing the first 100. More appear as you sort.</p>}
-    {!!choosing.length && <Choose close={() => choose([])} file={board => void act(choosing, board)} />}
+    {error && <p role="alert" className="text-destructive">{error}</p>}
+    {denied || offline ? <div role="alert" className="grid justify-items-center gap-stack py-16 text-center text-sm2 text-muted-foreground">
+      {denied ? <>You don’t have access to Inbox.<Link className={control("secondary", "md")} href="/">Back to library</Link></>
+        : <>Can’t reach Inbox.<Button variant="secondary" onClick={() => { next.current = 0; void q.refetch(); }}>Retry</Button></>}
+    </div> : !entries.length && <p className="py-16 text-center text-sm2 text-muted-foreground" role="status">{q.isFetching || working.length ? "Updating Inbox…" : hidden ? "No dismissed saves." : "No saves to sort."}</p>}
+    {entries.map(e => <Entry key={e.item.id} item={e.item} suggestions={e.suggestions} on={selected.includes(e.item.id)} hidden={hidden} run={run} />)}
+    {q.data?.pageInfo.nextCursor && <p className="text-muted-foreground">Showing the first 100. More appear as you sort.</p>}
+    {!!choosing.length && <Choose suggested={choosing.length === 1 ? entries.find(e => e.item.id === choosing[0])?.suggestions.map(b => b.boardId) : undefined}
+      close={() => choose([])} file={board => void act(choosing, board)} />}
   </div>;
 }
 
-function Choose({ close, file }: { close: () => void; file: (board: { id: string; title: string }) => void }) {
+type BoardRef = { id: string; title: string };
+type Run = { act: (ids: string[], board?: BoardRef) => void; toggle: (id: string) => void; choose: (ids: string[]) => void };
+type EntryProps = InboxPage["entries"][number] & { on: boolean; hidden: boolean; run: Run };
+const Entry = memo(function Entry({ item, suggestions, on, hidden, run }: EntryProps) {
+  const verb = verbFor(hidden);
+  return <article data-inbox-row={item.id} tabIndex={0} aria-label={item.title}
+    className={cn("grid scroll-mt-44 grid-cols-[auto_auto_minmax(0,1fr)_auto] items-center gap-x-float rounded-card p-1 hover:bg-surface sm:grid-cols-[auto_auto_minmax(10rem,1fr)_auto_auto] sm:gap-x-stack", focusRing, on && "bg-surface")}>
+    <IconButton size="lg" label={`Select ${item.title}`} shortcut="X" pressed={on} icon={on ? Check : Circle} className="max-sm:row-span-2" onClick={() => run.toggle(item.id)} />
+    <Link aria-label={`Open ${item.title}`} href={`/i/${encodeURIComponent(item.id)}`} className={cn("size-16 overflow-hidden rounded-row bg-placeholder max-sm:row-span-2 sm:size-20", focusRing)}>{item.cover && <PreviewImg loading="lazy" decoding="async" src={mediaUrl(item.cover.media)} intrinsicWidth={item.cover.width} sizes="80px" fallbackWidth={160} alt="" className="size-full object-cover" />}</Link>
+    <h2 className="truncate text-sm2">{item.title || "Untitled"}</h2>
+    <div className="flex min-w-0 items-center gap-1 max-sm:col-span-2 max-sm:col-start-3 max-sm:row-start-2 sm:justify-end">
+      {!hidden && suggestions.map((b,i) => <Button key={b.boardId} variant={i ? "quiet" : "secondary"} aria-keyshortcuts={String(i+1)}
+        className={cn("max-w-40 min-w-0 shrink max-sm:px-3", i && "max-lg:hidden")} onClick={() => run.act([item.id], { id: b.boardId, title: b.title })}>
+        <kbd aria-hidden className="text-xs text-muted-foreground max-sm:hidden pointer-coarse:hidden">{i+1}</kbd><span className="truncate">{b.title}</span>
+      </Button>)}
+      {!hidden && <Tooltip label="Choose board" shortcut="B"><Button variant={suggestions.length ? "quiet" : "secondary"} className="max-sm:px-3" onClick={() => run.choose([item.id])}>Choose board</Button></Tooltip>}
+    </div>
+    <IconButton size="lg" label={`${verb} ${item.title}`} shortcut="D" icon={hidden ? RotateCcw : X} className="max-sm:col-start-4 max-sm:row-start-1" onClick={() => run.act([item.id])} />
+  </article>;
+});
+
+function Choose({ suggested = [], close, file }: { suggested?: string[]; close: () => void; file: (board: BoardRef) => void }) {
   const [text, set] = useState(""), q = useUserBoards();
-  const matches = q.data?.filter(b => b.title.toLowerCase().includes(text.toLowerCase()));
+  const rank = (id: string) => suggested.includes(id) ? suggested.indexOf(id) : suggested.length;
+  const matches = q.data?.filter(b => b.title.toLowerCase().includes(text.toLowerCase())).sort((a, b) => rank(a.id) - rank(b.id));
   return <Panel title="Choose board" close={close}>
-    <div className="relative"><Search aria-hidden className="pointer-events-none absolute top-3.5 left-3 size-4 text-muted-foreground" />
-    <input data-autofocus className={field + " pl-10"} aria-label="Find a board" placeholder="Search boards by name" value={text} onChange={e => set(e.target.value)} onKeyDown={e => { if (e.key === "Enter" && text.trim() && !e.nativeEvent.isComposing && e.keyCode !== 229 && matches?.[0]) file(matches[0]); }} /></div>
-    {q.isPaused || q.isError ? <button className={pill} onClick={() => void q.refetch()}>Retry loading boards</button> : q.isPending ? <p>Loading…</p> : !matches?.length && <Link className={pill} href="/boards">No matches · Go to Boards</Link>}
-    {matches?.map(b => <button key={b.id} className={pill + " w-full"} onClick={() => file(b)}>{b.title}</button>)}
+    <div className="relative"><Search aria-hidden className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+    <input data-autofocus className={cn(boardInput, "pl-10")} aria-label="Find a board" placeholder="Search boards" value={text} onChange={e => set(e.target.value)} onKeyDown={e => { if (e.key === "Enter" && text.trim() && !e.nativeEvent.isComposing && e.keyCode !== 229 && matches?.[0]) file(matches[0]); }} /></div>
+    {q.isPaused || q.isError ? <Button variant="secondary" onClick={() => void q.refetch()}>Retry loading boards</Button> : q.isPending ? <p>Loading…</p> : !matches?.length && <Link className={control("secondary", "md")} href="/boards">No matches · Go to Boards</Link>}
+    {!!matches?.length && <div>{matches.map(b => <Row key={b.id} onClick={() => file(b)}>{b.title}</Row>)}</div>}
   </Panel>;
 }

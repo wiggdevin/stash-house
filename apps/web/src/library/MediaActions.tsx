@@ -3,7 +3,7 @@ import { mediaUrl, type StashItem } from "@stash/schema";
 import { Copy, Download } from "lucide-react";
 import type { DragEvent } from "react";
 import { useScopedPath } from "@/lib/auth/scoped-tags";
-import { Button } from "@/ui";
+import { Row } from "@/ui";
 import { showToast } from "./Toast";
 
 type MediaFile = { url: string; name: string; imageType: string | null };
@@ -65,12 +65,11 @@ async function copyImage(url: string) {
   }
 }
 
-const row = "min-h-row w-full justify-start gap-stack rounded-row px-3 text-sm2 font-normal actionable:hover:bg-white/10";
 export function MediaActions({ file }: { file: MediaFile }) {
   return (
     <>
-      {file.imageType && <Button data-testid="item-copy" variant="quiet" className={row} icon={Copy} onClick={() => copyImage(file.url)}>Copy image</Button>}
-      <Button data-testid="item-download" variant="quiet" className={row} icon={Download} href={file.url} download={file.name}>Download</Button>
+      {file.imageType && <Row data-testid="item-copy" onClick={() => copyImage(file.url)}><Copy aria-hidden className="size-4" />Copy image</Row>}
+      <Row data-testid="item-download" href={file.url} download={file.name}><Download aria-hidden className="size-4" />Download</Row>
     </>
   );
 }

@@ -2,19 +2,18 @@
 import { acceptsSaves } from "@/library/types";
 import { appPath, BOARD_SORTS, type Board, type DuplicateImpact, type MergeImpact } from "@stash/schema";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowDownUp, Check, Copy, FolderPlus, ListFilter, Merge, MoreHorizontal, Pencil, Shuffle, Trash2 } from "lucide-react";
+import { ArrowDownUp, Check, Circle, Copy, FolderPlus, ListFilter, Merge, MoreHorizontal, Pencil, Shuffle, Trash2 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useCallback, useRef, useState, type ReactNode } from "react";
-import { cn } from "@/lib/cn";
-import { IconButton, Row } from "@/ui";
+import { Button, IconButton, Row } from "@/ui";
 import { BoardActionForm } from "../BoardActions";
 import { DeletePanel } from "./Deletions";
 import { SmartRule } from "./Smart";
 import { api, keys } from "../api-client";
 import { makerApi, makerKeys } from "../maker-api";
-import { menuRow } from "../pills/pill-style";
 import { Popover } from "../Popover";
 import { useInvalidateLibrary } from "../queries";
+import { showToast } from "../Toast";
 import { ConfirmDialog } from "./ConfirmDialog";
 
 type Sort = (typeof BOARD_SORTS)[number];
@@ -35,7 +34,7 @@ export function BoardTools({ board, canDelete, children }: { board: Board; canDe
   }, []);
   const close = useCallback(() => show(null), [show]);
   const prefs = useQuery({ queryKey: makerKeys.prefs(board.id), enabled: !smart, queryFn: ({ signal }) => makerApi.boardPrefs(board.id, signal), retry: false });
-  const setSort = useMutation({ mutationFn: ({ sort, seed }: { sort: Sort; seed?: number }) => makerApi.setBoardPrefs(board.id, sort, seed), onSuccess: (p) => { qc.setQueryData(makerKeys.prefs(board.id), p); invalidate(); router.refresh(); } });
+  const setSort = useMutation({ mutationFn: ({ sort, seed }: { sort: Sort; seed?: number }) => makerApi.setBoardPrefs(board.id, sort, seed), onSuccess: (p) => { qc.setQueryData(makerKeys.prefs(board.id), p); invalidate(); router.refresh(); }, onError: () => showToast({ message: "Couldn’t change the sort. Try again.", tone: "error" }) });
   const current = prefs.data?.sort ?? "custom";
   const [dup, setDup] = useState<DuplicateImpact | null>(null), [merge, setMerge] = useState<{ sources: Board[]; impact: MergeImpact } | null>(null), [err, setErr] = useState<string | null>(null);
   const dupPreview = useMutation({ mutationFn: () => makerApi.duplicateBoard(board.id, true), onSuccess: (r) => { setErr(null); setDup(r.impact); } });
@@ -95,29 +94,38 @@ export function BoardTools({ board, canDelete, children }: { board: Board; canDe
       {merge && (
         <ConfirmDialog testId="board-merge-dialog" title={`Merge ${merge.sources.length === 1 ? `"${merge.sources[0]!.title}"` : `${merge.sources.length} boards`} into "${board.title}"?`} confirm="Merge" busy={mergeRun.isPending} error={err} onConfirm={() => mergeRun.mutate(merge)} onCancel={() => { setMerge(null); setErr(null); }}>
           <p data-testid="board-merge-impact">{n(merge.impact.moved)} {merge.impact.moved === 1 ? "save moves" : "saves move"} here{merge.impact.duplicates ? `, ${n(merge.impact.duplicates)} already here ${merge.impact.duplicates === 1 ? "is" : "are"} skipped` : ""}. This board then has {n(merge.impact.totalAfter)}.</p>
-          {merge.impact.deletedBoards.length > 0 && <p className="mt-2 text-gray-400">{merge.impact.deletedBoards.length === 1 ? "The merged board is deleted." : `The ${merge.impact.deletedBoards.length} merged boards are deleted.`} The library itself is not changed.</p>}
+          {merge.impact.deletedBoards.length > 0 && <p className="mt-2 text-muted-foreground">{merge.impact.deletedBoards.length === 1 ? "The merged board is deleted." : `The ${merge.impact.deletedBoards.length} merged boards are deleted.`} The library itself is not changed.</p>}
         </ConfirmDialog>
       )}
     </>
   );
 }
 
+const MERGE_MAX = 20;
 function BoardPicker({ targetId, onPick }: { targetId: string; onPick: (boards: Board[]) => void }) {
   const boards = useQuery({ queryKey: keys.boards(), queryFn: ({ signal }) => api.boards(signal), retry: false });
   const [chosen, setChosen] = useState<string[]>([]);
-  const list = (boards.data ?? []).filter((b) => acceptsSaves(b) && b.id !== targetId);
+  const list = (boards.data ?? []).filter((b) => acceptsSaves(b) && b.id !== targetId), full = chosen.length >= MERGE_MAX;
+  const note = "px-3 py-2 text-sm text-muted-foreground";
   return (
-    <div className="flex h-[352px] flex-col">
-      <p className="px-2.5 pt-1 pb-2 text-[13px] font-medium text-gray-400">Choose boards to merge</p>
-      <ul aria-label="Your boards" className="min-h-0 flex-1 overflow-y-auto">
-        {boards.isLoading && <li className="px-2.5 py-2 text-[13px] text-muted-foreground">Loading</li>}
-        {!boards.isLoading && !list.length && <li className="px-2.5 py-2 text-[13px] text-muted-foreground">No other boards of yours</li>}
-        {list.map((b) => {
-          const on = chosen.includes(b.id);
-          return <li key={b.id}><button type="button" role="checkbox" aria-checked={on} data-testid={`board-merge-pick-${b.id}`} className={menuRow} onClick={() => setChosen((c) => (on ? c.filter((x) => x !== b.id) : c.length < 20 ? [...c, b.id] : c))}><span className={cn("grid size-4 shrink-0 place-items-center rounded border", on ? "border-white bg-white text-black" : "border-gray-600")}>{on && <Check aria-hidden className="size-3" />}</span><span className="min-w-0 flex-1 truncate">{b.title}</span><span className="text-[13px] text-muted-foreground tabular-nums">{n(b.itemCount)}</span></button></li>;
-        })}
-      </ul>
-      <button type="button" data-testid="board-merge-next" disabled={!chosen.length} onClick={() => onPick(list.filter((b) => chosen.includes(b.id)))} className="mt-1.5 h-10 rounded-full bg-white text-[14px] font-medium text-black transition-opacity duration-150 disabled:opacity-40">{chosen.length ? `Preview merge (${chosen.length})` : "Preview merge"}</button>
+    <div className="flex max-h-88 flex-col">
+      <p role="status" className={note}>{full ? `Up to ${MERGE_MAX} boards at a time` : "Choose boards to merge"}</p>
+      {boards.isError && !boards.data ? <div role="alert" className={note}>Couldn’t load your boards. <Button variant="secondary" className="mt-2" busy={boards.isFetching} onClick={() => void boards.refetch()}>Try again</Button></div> : <>
+        <ul aria-label="Your boards" className="min-h-0 flex-1 overflow-y-auto p-1">
+          {boards.isPending && <li className={note}>Loading…</li>}
+          {!boards.isPending && !list.length && <li className={note}>No other boards of yours</li>}
+          {list.map((b) => {
+            const on = chosen.includes(b.id);
+            return <li key={b.id}><Row role="checkbox" aria-checked={on} disabled={full && !on} data-testid={`board-merge-pick-${b.id}`}
+              onClick={() => setChosen((c) => on ? c.filter((x) => x !== b.id) : [...c, b.id])}>
+              <span className="min-w-0 flex-1 truncate">{b.title}</span>
+              <span className="text-sm text-muted-foreground tabular-nums">{n(b.itemCount)}</span>
+              {on ? <Check aria-hidden className="size-4 shrink-0 text-white" /> : <Circle aria-hidden className="size-4 shrink-0 text-muted-foreground" />}
+            </Row></li>;
+          })}
+        </ul>
+        <Button data-testid="board-merge-next" disabled={!chosen.length} onClick={() => onPick(list.filter((b) => chosen.includes(b.id)))} className="mt-1.5">{chosen.length ? `Preview merge (${chosen.length})` : "Preview merge"}</Button>
+      </>}
     </div>
   );
 }

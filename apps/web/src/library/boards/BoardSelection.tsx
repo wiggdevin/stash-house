@@ -13,7 +13,6 @@ import { useSelection } from "../stores";
 import { BatchDialog, SaveDialogFrame, useDeletePreview, type Batch } from "./BatchDialog";
 import { BoardSelectionContext, selectSaves, useBoardSaves, type SourceBoard } from "./board-saves";
 
-const button = "inline-flex min-h-11 items-center justify-center gap-1.5 rounded-full px-3 font-medium hover:bg-gray-800 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40";
 const actions = [["move", "Move", ArrowRightLeft], ["copy", "Copy", Copy], ["remove", "Remove", CircleMinus]] as const;
 
 export function BoardSelection({ board, items, partial, children }: { board: SourceBoard; items: ItemSummary[]; partial: boolean; children: ReactNode }) {
@@ -97,11 +96,11 @@ function EntryPicker({ item, entries, selected, close }: { item: ItemSummary; en
   return (
     <SaveDialogFrame title={`Choose saves for ${item.title || item.id}`} close={close}>
       {entries.map((entry) => (
-        <label key={entry.id} className="flex min-h-11 cursor-pointer items-center gap-3 rounded-lg px-2 hover:bg-gray-900">
+        <label key={entry.id} className="flex min-h-11 cursor-pointer items-center gap-3 rounded-row px-2 hover:bg-white/10">
           <input type="checkbox" className="size-4 shrink-0 accent-brand" checked={checked.has(entry.id)} onChange={(e) => { const n = new Set(checked); if (e.target.checked) n.add(entry.id); else n.delete(entry.id); setChecked(n); }} />{entry.part || "Whole item"}
         </label>
       ))}
-      <button type="button" className={cn(button, "mt-3 w-full bg-white text-black hover:bg-gray-200")} onClick={() => { selectSaves([...selected.filter((s) => s.itemId !== item.id), ...entries.filter((s) => checked.has(s.id))]); close(); }}>Apply selection</button>
+      <Button size="lg" className="mt-3 w-full text-sm" onClick={() => { selectSaves([...selected.filter((s) => s.itemId !== item.id), ...entries.filter((s) => checked.has(s.id))]); close(); }}>Apply selection</Button>
     </SaveDialogFrame>
   );
 }

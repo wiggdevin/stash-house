@@ -21,6 +21,8 @@ const [boardsRoute, boardRoute, { useFocusTrap }, { Nav }, { BoardTools }, { Sav
   import("@/library/Nav"), import("@/library/boards/BoardTools"),
   import("@/library/SaveToBoard"), import("@/library/MasonryGrid"), import("@stash/schema/fixtures"), import("@/canvas/summary"),
 ]);
+const { ConfirmDialog } = await import("@/library/boards/ConfirmDialog");
+const { hideToast, Toaster } = await import("@/library/Toast");
 
 const deletions = await import("@/app/api/boards/deletions/route");
 let failSaves = false, failDelete = false;
@@ -94,6 +96,32 @@ describe("board delete, save dialog & masonry grid", () => {
     const n = depth === "none" ? 1 : depth === "child" ? 2 : 3;
     await screen.findByText(new RegExp(n + " boards? will be deleted"));
     expect(screen.getByText(/Items stay in your library and on other boards/)).toBeTruthy();
+  });
+
+  it("focuses Cancel, or the dialog's own first field, and returns focus on close", () => {
+    const dialog = (field = false) => <ConfirmDialog testId="ask" title="Sure?" confirm="Go" onConfirm={vi.fn()} onCancel={vi.fn()}>{field ? <input data-autofocus aria-label="Name" /> : "Text"}</ConfirmDialog>;
+    const view = render(<button>More</button>);
+    screen.getByText("More").focus();
+    view.rerender(<><button>More</button>{dialog()}</>);
+    expect(document.activeElement).toBe(screen.getByTestId("ask-cancel"));
+    view.rerender(<button>More</button>);
+    expect(document.activeElement).toBe(screen.getByText("More"));
+    view.rerender(<><button>More</button>{dialog(true)}</>);
+    expect(document.activeElement).toBe(screen.getByLabelText("Name"));
+  });
+
+  it("reports a save that fails after the dialog closes and leaves the name field alone on touch", async () => {
+    failSaves = true;
+    const touch = vi.spyOn(window, "matchMedia").mockImplementation(q => ({ matches: q.includes("coarse"), addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList);
+    try {
+      render(wrap(<><Toaster /><SaveButton itemIds={[FIXTURES.image.id]} /></>));
+      fireEvent.click(screen.getByTestId("save-button"));
+      expect(document.activeElement).toBe(await screen.findByTestId("save-dialog"));
+      fireEvent.change(screen.getByTestId("new-board-title"), { target: { value: "Late" } });
+      fireEvent.click(screen.getByTestId("new-board-submit"));
+      fireEvent.click(screen.getByTestId("save-dialog-close"));
+      expect((await screen.findByTestId("toast")).textContent).toBe('Created "Late" but could not save to it: disk full');
+    } finally { touch.mockRestore(); act(() => hideToast()); }
   });
 
   it("cancels delete via button/Escape, surfaces delete & save-after-create errors, and tracks nearest scroller + hover actions", async () => {

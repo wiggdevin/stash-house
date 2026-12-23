@@ -263,6 +263,19 @@ it("drops onto the shared field as image search, without a chat upload", async (
   expect(requests.calls.filter(c => c.url.startsWith("/api/agent/"))).toEqual([]);
 });
 
+it.each([true, false])("offers no picture search after a failed upload, with the agent %s", async agent => {
+  vi.stubGlobal("URL", class extends URL { static createObjectURL = () => "blob:fixture"; static revokeObjectURL = vi.fn(); });
+  requests = mockFetch({ "POST /api/image-queries": () => json({ error: "bad" }, 415), "GET /api/searches/recent": () => json({ searches: [] }), "GET /api/agent/models": () => json({ models: [] }), "GET /api/agent/conversations": () => json({ conversations: [] }) });
+  mount(agent);
+  fireEvent.change(screen.getByTestId("search-file"), { target: { files: [new File(["x"], "blue.png", { type: "image/png" })] } });
+  expect(await screen.findByRole("alert")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Search by picture" })).toBeNull();
+  enter();
+  expect(nav.push).not.toHaveBeenCalled();
+  expect(chats()).toHaveLength(0);
+  expect(!!screen.queryByRole("button", { name: /^Ask about this picture/ })).toBe(agent);
+});
+
 it.each(["side", "bottom"])("remembers a desktop %s pin, ignores it on phones and forgets it on unpin", async edge => {
   vi.stubGlobal("innerWidth", 1440);
   mount();
