@@ -141,7 +141,7 @@ describe("canvas, frame, board inspiration & model switch", () => {
     expect(gpt.at(-1)).toMatchObject({ type: "done", answer: "Codex answer." });
     const fresh = readRuns(dir, "agent-work/codex-home/work/codex-runs.jsonl").at(-1)!;
     expect(fresh.argv).not.toContain("resume");
-    expect(fresh.argv.join(" ")).toContain("developer_instructions=");
+    expect(fresh.argv.join(" ")).toContain("model_instructions_file=");
     expect(parseBlock(fresh.stdin).recap).toEqual([{ role: "user", text: "find red things" }, { role: "assistant", text: "Found two." }]);
     expect(readFileSync(join(dir, "agent-work", "codex-home", "config.toml"), "utf8")).toContain('service_tier = "priority"');
 

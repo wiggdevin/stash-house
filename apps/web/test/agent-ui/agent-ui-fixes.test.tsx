@@ -128,7 +128,7 @@ describe("1. Shared Autonomy toggle on Library & Canvas docks", () => {
     fireEvent.change(screen.getByTestId("agent-composer"), { target: { value: "Second canvas prompt" } });
     fireEvent.click(screen.getByTestId("agent-send"));
     await waitFor(() => expect(f.find("POST", "/api/agent/chat")).toHaveLength(2));
-    expect((f.find("POST", "/api/agent/chat")[1]!.body as { autonomous?: boolean }).autonomous).toBeUndefined();
+    expect((f.find("POST", "/api/agent/chat")[1]!.body as { autonomous?: boolean }).autonomous).toBe(false);
     await waitFor(() => expect(screen.queryByTestId("agent-stop")).toBeNull());
 
     // Switching to GlobalAgentDock sees the exact same toggled-off shared state
