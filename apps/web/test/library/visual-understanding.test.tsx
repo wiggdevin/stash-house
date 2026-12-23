@@ -11,7 +11,7 @@ const { SearchBar, searchPath } = await import("@/library/SearchBar");
 const { ExactColour } = await import("@/library/ExactColour");
 const { LibraryGrid } = await import("@/library/LibraryGrid");
 const { usePictures } = await import("@/agent-ui/dock/Pictures");
-const { Inbox } = await import("@/library/Inbox");
+const { Inbox, InboxCount } = await import("@/library/Inbox");
 const { SmartButton, searchRule, SmartPicks, PickButtons } = await import("@/library/boards/Smart");
 const { BoardManager } = await import("@/library/boards/Deletions");
 const { Activity } = await import("@/app/connect-assistant/Activity");
@@ -54,6 +54,24 @@ it("searches as you type and only hands the draft to chat on request", async () 
   } finally { window.removeEventListener("stash:ask-draft", receive); }
 });
 
+it("clears typed search, cancels the debounce and refocuses the field", () => {
+  router.path = "/search";
+  render(wrap(<SearchBar />));
+  const input = screen.getByRole("searchbox");
+  fireEvent.change(input, { target: { value: "ink" } });
+  fireEvent.click(button("Clear search"));
+  expect(document.activeElement).toBe(input);
+  expect(input).toMatchObject({ value: "" });
+  expect(screen.queryByRole("button", { name: "Clear search" })).toBeNull();
+  expect(router.replace).toHaveBeenCalledWith("/search", { scroll: false });
+});
+
+it.each([0, 3])("only shows a nonzero Inbox count (%i)", async total => {
+  fetcher.mockResolvedValue(Response.json({ entries: [], pageInfo: { ...pageInfo, total }, dismissed: 0 }));
+  const { container } = render(wrap(<InboxCount />));
+  await waitFor(() => expect(container.textContent).toBe(total ? String(total) : ""));
+});
+
 it("keeps only the latest pasted picture and never sends two ranking requests together", async () => {
   let first!: (r: Response) => void;
   fetcher.mockImplementationOnce(() => new Promise(resolve => { first = resolve; })).mockResolvedValueOnce(Response.json({ imageQueryId: "latest_id" }));
@@ -84,7 +102,7 @@ it("leaves word matches in place beside a separately counted visual group", asyn
   fetcher.mockImplementation(async url => url.includes("semantic") ? Response.json({ group: "semantic", items: [makeSummary("similar")], pageInfo: { ...pageInfo, total: 8 }, coverage: { analysed: 12, total: 12 } }) : Response.json({}));
   render(wrap(<LibraryGrid query={{ q: "mist" }} initial={{ items: [makeSummary("word")], pageInfo }} />));
   expect((await screen.findByText(/Looks or feels like it/)).textContent).toContain("8");
-  expect(screen.getByTestId("grid-count").textContent).toBe("Matches 1");
+  expect(screen.getByTestId("grid-count").textContent).toBe("1 save");
 });
 
 it("limits pictures, isolates failures and obtains fresh handles for a reused file", async () => {
@@ -125,6 +143,13 @@ it("tells which pictures of a waiting send are still attached", async () => {
   const atSend = result.current, sent = atSend.ready;
   act(() => result.current.remove(result.current.entries[0]!));
   expect(atSend.held(sent).map(p => p.id)).toEqual([sent[1]!.id]);
+});
+
+it("omits a zero count from the Inbox heading", async () => {
+  fetcher.mockResolvedValue(Response.json({ entries: [], pageInfo: { ...pageInfo, total: 0 }, dismissed: 0 }));
+  render(wrap(<Inbox />));
+  await screen.findByText(/No saves to sort/);
+  expect(screen.getByRole("heading").textContent).toBe("Inbox");
 });
 
 it("moves focus to the next Inbox card, supports selection and undoes dismissal", async () => {
@@ -488,16 +513,16 @@ it("shows and keeps what another tab records while this one cannot store its own
 });
 
 it("checks board page impact and confirms using its digest", async () => {
-  const { BoardActions } = await import("@/library/BoardActions");
+  const { BoardTools } = await import("@/library/boards/BoardTools");
   const impact = { boardIds: ["one","two"], subBoards: 1, removedSaves: 5, keptItems: 3, digest: "a".repeat(64) };
   fetcher.mockImplementation(async () => Response.json({ impact, undoId: "bd_" + "a".repeat(32) }));
-  render(wrap(<BoardActions board={makeBoard("one","Root")} subBoardCount={1} />));
+  render(wrap(<BoardTools board={makeBoard("one","Root")} canDelete />));
+  fireEvent.click(button("More board actions"));
   fireEvent.click(button("Delete board"));
   await screen.findByText(/2 boards will be deleted/);
   expect(screen.getByText(/3 items stay/)).toBeTruthy();
   fireEvent.click(button("Delete"));
-  await waitFor(() => expect(fetcher.mock.calls[1]?.[1]?.body).toBe(JSON.stringify({ boardIds: ["one"], digest: impact.digest })));
-  expect(fetcher.mock.calls[1]?.[0]).toBe("/api/boards/deletions");
+  await waitFor(() => expect(fetcher.mock.calls.filter(([url]) => url === "/api/boards/deletions")[1]?.[1]?.body).toBe(JSON.stringify({ boardIds: ["one"], digest: impact.digest })));
 });
 it("hides owner controls and assistant activity without permission", async () => {
   const { AgentCapabilityProvider } = await import("@/agent-ui/capabilities");
@@ -562,6 +587,7 @@ it("shows a neutral picker and removable colour filter", () => {
   render(wrap(<><ExactColour apply={vi.fn()} /><LibraryGrid query={{ nearColor: "abcdef" }} initial={{items: [],pageInfo}} /></>));
   expect((screen.getByLabelText("Pick a colour") as HTMLInputElement).value).toBe("#7b7b7b");
   expect(screen.getByLabelText(/Colour code/)).toBeTruthy();
+  fireEvent.click(button("Colour"));
   fireEvent.click(button("Remove colour #abcdef"));
   expect(router.push).toHaveBeenCalledWith("/", { scroll: false });
 });

@@ -1,15 +1,15 @@
 "use client";
 import { BATCH_SAVES_MAX, type ItemSummary, type Save } from "@stash/schema";
-import { SquareMousePointer } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useMemo, useState, type ReactNode } from "react";
 import { SelectionAgentActions } from "@/agent-ui/SelectionAgentActions";
 import { SetupAction } from "@/agent-ui/setup/SetupAction";
 import { cn } from "@/lib/cn";
+import { Button } from "@/ui";
 import { useInvalidateLibrary } from "../queries";
 import { SelectionCanvas } from "../SelectionCanvas";
 import { SaveButton } from "../SaveToBoard";
-import { clearSelection, toggleSelectMode, useSelection } from "../stores";
+import { clearSelection, useSelection } from "../stores";
 import { BatchDialog, SaveDialogFrame, useDeletePreview, type Batch } from "./BatchDialog";
 import { BoardSelectionContext, selectSaves, useBoardSaves, type SourceBoard } from "./board-saves";
 
@@ -41,15 +41,9 @@ export function BoardSelection({ board, items, partial, children }: { board: Sou
     if (entries.length > 1) setPicker(item);
     else selectSaves(sel.ids.includes(item.id) ? selected.filter((s) => s.itemId !== item.id) : [...selected, entries[0]!]);
   };
-  const controls = (
-    <>
-      {sel.active && ready && <button type="button" disabled={!loaded.length} className={cn(button, "text-sm text-white")} onClick={() => selectSaves(all ? [] : loaded)}>{all ? "Clear all" : `Select ${scope} ${loaded.length}`}</button>}
-      <button type="button" aria-pressed={sel.active} aria-keyshortcuts="M" onClick={toggleSelectMode} className={cn(button, "bg-gray-900 text-sm text-white aria-pressed:bg-white aria-pressed:text-black")}><SquareMousePointer aria-hidden className="size-4" />{sel.active ? "Done" : "Select"}</button>
-    </>
-  );
 
   return (
-    <BoardSelectionContext.Provider value={{ source: { ...board, remove: (save) => openBatch("remove", [save]) }, controls, byItem, selectedIds, choose }}>
+    <BoardSelectionContext.Provider value={{ source: { ...board, remove: (save) => openBatch("remove", [save]) }, byItem, selectedIds, choose }}>
       {children}
       {sel.active && (
         <div className="pb-80 sm:pb-60 lg:pb-44">
@@ -59,6 +53,9 @@ export function BoardSelection({ board, items, partial, children }: { board: Sou
             ) : (
               <>
                 <span aria-live="polite" className="px-3 tabular-nums">{selected.length} selected</span>
+                <Button variant="secondary" size="lg" className="px-3 text-sm" disabled={!loaded.length} onClick={() => selectSaves(all ? [] : loaded)}>
+                  {all ? "Clear all" : `Select ${scope} ${loaded.length}`}
+                </Button>
                 {overLimit && <span role="alert">Choose up to {BATCH_SAVES_MAX} saves at a time.</span>}
                 {selected.length > 0 && (
                   <>

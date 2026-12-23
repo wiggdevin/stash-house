@@ -15,6 +15,7 @@ const load = (limit: number, dismissed: boolean, signal: AbortSignal) =>
 
 export function InboxCount() {
   const q = useQuery({ queryKey: ["inbox","count"], queryFn: ({ signal }) => load(1, false, signal), retry: false, refetchInterval: 60000 });
+  if (q.data?.pageInfo.total === 0) return null;
   return <span className="text-xs tabular-nums text-gray-400">{q.data?.pageInfo.total ?? (q.isError ? "–" : "…")}</span>;
 }
 
@@ -101,7 +102,7 @@ function Queue({ hidden, switchView, history, remember }: { hidden: boolean; swi
   const denied = q.error instanceof ApiError && [401,403].includes(q.error.status);
   return <div ref={root} tabIndex={-1} className="mx-auto max-w-5xl space-y-3 pt-7 pb-32 outline-none" data-hotkey-boundary onKeyDown={shortcuts}>
     <header className="flex flex-wrap items-center justify-between gap-2">
-      <h1 className="text-3xl text-white">{hidden ? "Dismissed" : "Inbox"} <span className="text-gray-400">{q.data?.pageInfo.total}</span></h1>
+      <h1 className="text-3xl text-white">{hidden ? "Dismissed" : "Inbox"}{!!q.data?.pageInfo.total && <span className="text-gray-400"> {q.data.pageInfo.total}</span>}</h1>
       <button className={pill} onClick={switchView}>{hidden ? "Back to Inbox" : `Dismissed · ${q.data?.dismissed ?? "…"}`}</button>
     </header>
     {!!entries.length && !q.isPaused && !q.isError && <p className="hidden text-sm text-muted-foreground sm:block pointer-coarse:hidden">↑ ↓ Move · X Select · {hidden ? "D Restore" : "1–3 File · B Choose board · D Dismiss"} · U Undo</p>}

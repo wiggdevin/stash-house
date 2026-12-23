@@ -1,9 +1,10 @@
 "use client";
 import { appPath, ITEM_KINDS, mediaUrl, REFERENCE_TYPES, SemanticSearchResponseSchema, SmartBoardResponseSchema, SmartRuleSchema, type SmartRule } from "@stash/schema";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ListFilter, Pin, PinOff, X } from "lucide-react";
+import { FolderPlus, ListFilter, Pin, PinOff, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { Button } from "@/ui";
 import { PreviewImg } from "@/lib/preview-img";
 import { api, ApiError, call, itemsUrl, type ItemsQuery } from "../api-client";
 import { field, Panel, pill, primary } from "../Panel";
@@ -39,19 +40,28 @@ export function KeepSearch({ query }: { query: ItemsQuery }) {
   const save = useSaveRule(), rule = searchRule(query);
   if (!rule) return null;
   const title = (rule.q || rule.type || rule.kinds?.join(", ") || rule.sources?.join(", ") || "#" + rule.nearColor).slice(0,200);
-  return <div><button type="button" className={pill} disabled={save.isPending} onClick={() => save.mutate({ title, rule })}><ListFilter className="size-4" />{save.isPending ? "Creating…" : "Keep this as a smart board"}</button>
-    {save.error && <p role="alert">{failure(save.error)}</p>}</div>;
+  return <>
+    <Button variant="secondary" size="sm" icon={FolderPlus} aria-label="Keep this as a smart board"
+      busy={save.isPending} onClick={() => save.mutate({ title, rule })}>Smart board</Button>
+    {save.error && <p role="alert" className="basis-full text-sm text-destructive">{failure(save.error)}</p>}
+  </>;
 }
 
 export function SmartButton({ id }: { id?: string }) {
   const [open, show] = useState(false);
-  const current = useQuery({ ...smart(id ?? ""), enabled: !!id });
   return <>
     <button className={pill} onClick={() => show(true)}><ListFilter className="size-4" />{id ? "Edit rule" : "Smart board"}</button>
-    {current.data?.semantic === "pending" && <p role="status" className="text-xs text-muted-foreground">Still looking for matches…</p>}
-    {open && <Panel title={id ? "Edit rule" : "New smart board"} close={() => show(false)}>
+    <SmartRule id={id} open={open} close={() => show(false)} />
+  </>;
+}
+
+export function SmartRule({ id, open, close }: { id?: string; open: boolean; close: () => void }) {
+  const current = useQuery({ ...smart(id ?? ""), enabled: !!id });
+  return <>
+    {current.data?.semantic === "pending" && <p role="status" className="col-span-full text-xs text-muted-foreground">Still looking for matches…</p>}
+    {open && <Panel title={id ? "Edit rule" : "New smart board"} close={close}>
       {id && !current.data ? current.isPaused || current.isError ? <button className={pill} onClick={() => void current.refetch()}>Retry loading rule</button> : <p role="status">Loading…</p>
-        : <Editor id={id} initial={current.data?.rule ?? {}} close={() => show(false)} />}
+        : <Editor id={id} initial={current.data?.rule ?? {}} close={close} />}
     </Panel>}
   </>;
 }
