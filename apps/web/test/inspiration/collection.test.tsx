@@ -620,8 +620,8 @@ it.each(["Add to canvas", "Save to library", "Save to board"])("keeps ranked pic
 });
 
 it.each([
-  ["too_few_saves", "Save 3 more pictures to use this", 10],
-  ["too_few_saves", "Save 1 more picture to use this", 8],
+  ["too_few_saves", "Needs 3 more saves from outside this collection", 10],
+  ["too_few_saves", "Needs 1 more save from outside this collection", 8],
   ["too_few_read", "Your saves are still being read", 10],
 ] as const)("explains %s with %s and keeps collected order", async (reason, message, needed) => {
   await open();

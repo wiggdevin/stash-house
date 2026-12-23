@@ -62,7 +62,7 @@ export function useTasteOrder({ id, results }: InspirationCollection, scrollAtTo
     ? order?.length ? "Couldn’t sort. Keeping the current order for now." : "Couldn’t sort. Showing collected order."
     : !data || data.ready ? null
     : data.reason === "too_few_read" ? "Your saves are still being read"
-    : `Save ${missing} more ${missing === 1 ? "picture" : "pictures"} to use this`;
+    : `Needs ${missing} more ${missing === 1 ? "save" : "saves"} from outside this collection`;
   const announcement = message ?? (order?.length && order === next ? "Closest to your saves applied." : "");
   return { gridRef, rows, near, message, announcement, loading: query.isFetching, retry: query.isError ? query.refetch : undefined };
 }
