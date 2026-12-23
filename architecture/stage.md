@@ -432,7 +432,10 @@ Playing the model's own clips is a capability of its skeleton, separate from bei
   player joining the two samples' local poses puts it. A joint whose clip sizes it is checked there too: the two
   samples' local poses (against `enclosing` for a root) are each split into place, turn and size, joined as a player
   joins them (place and size along a line, turn the short way), put back together and chained, and the joint must sit
-  there (0.1 mm) with its whole 3×3 within 0.2% and its own size and axes as at a sample. A time sample the package
+  there (0.1 mm) with its whole 3×3 within 0.2% and its own size and axes as at a sample. Sizes are joined as OpenUSD
+  joins them: from the package's half floats, with the result kept as a half again (`joinedKept`). That is one more
+  rounding than at a sample, up to 1 part in 2048 a joint, carried down the rig. Joined at full precision, a figure
+  three joints deep, settling about 5% of size a frame before a cut, read 0.22% off and its good package was refused. A time sample the package
   writes at no time code of the table (`offCodes`) moves a part where nothing is checked and fails in plain words.
   Every comparison owed is counted against those made (`ExportPackage.checked`: joints at samples and between them,
   points read and drawn, per member and in all); a shortfall fails, so a check that could not run never passes. Answers from the reader are lists in the order asked and are

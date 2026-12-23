@@ -15,6 +15,7 @@ import type { Quat } from "../src/types.ts";
 import { load, makeSkeletonGlb, stageOf, box, type SkClip, type SkJoint } from "./fixtures/animal.ts";
 import { makeGridPropGlb } from "./fixtures/glb-writer.ts";
 import { makeLampGlb, SPREAD } from "./fixtures/lamp.ts";
+import { build } from "./fixtures/build.ts";
 
 const KNOWN_BLENDER = ["/Applications/Blender.app/Contents/MacOS/Blender"];
 const blenderPath = process.env.STASH_BLENDER_PATH ?? KNOWN_BLENDER.find(existsSync);
@@ -115,4 +116,18 @@ describe.skipIf(!tools.blender)("read-back size proof: four 90-joint figures who
       if (kept) rmSync(kept, { recursive: true, force: true });
     }
   }, 1_200_000);
+
+  it("passes a figure whose sized joints settle fast before a cut, where OpenUSD joins half-float sizes", async () => {
+    // Two 3 s shots: each shot's clip settles back to rest over its last frames, about 15 degrees and 5% of size a frame,
+    // three joints deep. Between two samples OpenUSD joins the package's half-float sizes and keeps the result as a half
+    // again; joined at full precision instead, the joints read 0.22% off near 2.979 s and the good package was refused.
+    const one = stageOf({ f0: { model: load(wideFigure()), clip: "flex", heightM: 0.06 } }, 3);
+    const beat = one.scene.beats["shot-run"]!;
+    const scene = { ...one.scene, beats: { s0: beat, s1: beat } };
+    const shots = ["s0", "s1"].map((id, k) => ({ ...one.shots[0]!, id, title: `T${k}`, durationS: 3 }));
+    const r = await exportStage(build({ scene, shots, assets: one.assets, motion: one.motion }), one.bytes, { assetsTrusted: true, blenderPath, timeoutMs: 300_000 });
+    if (r.status === "needs-blender" || r.status === "failed") throw new Error(`${r.status}: ${r.message}`);
+    const q = readbackQuery(r.plan);
+    expect(r.checked.jointBetweens).toBe(90 * q.between!.length);
+  }, 600_000);
 });

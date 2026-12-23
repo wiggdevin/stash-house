@@ -450,11 +450,16 @@ function* expected(input: Snapshot, plan: ExportPlan, q: ReadbackQuery): Generat
   })();
 }
 
+/** A joint's sizes as a package keeps them: half floats. */
+const halves = (s: Vec3): Vec3 => [Math.f16round(s[0]), Math.f16round(s[1]), Math.f16round(s[2])];
+
 /**
  * Joint matrices as a player joins two samples of a skeleton: each joint's own move against its parent (the first
  * joint's against the armature, `enclosing`) taken apart into place, turn and sizes, joined by a line (the turn the
  * short way), put together again and carried down the rig. That is what OpenUSD does between two samples of a
- * skeleton's animation, which keeps exactly those three per joint.
+ * skeleton's animation, which keeps exactly those three per joint. Its sizes are half floats: OpenUSD joins the two
+ * half values and keeps the result as a half again, one more rounding than at a sample (up to 1 part in 2048 per joint,
+ * carried down the rig), so the sizes here are joined the same way.
  */
 function joinedKept(parent: readonly (number | null)[], enclosing: readonly number[], k0: readonly Mat4[], k1: readonly Mat4[], f: number): Mat4[] {
   const encInv = affineInv(enclosing) ?? [...M_IDENTITY];
@@ -464,7 +469,7 @@ function joinedKept(parent: readonly (number | null)[], enclosing: readonly numb
     const done = out[j];
     if (done) return done;
     const a = mdecompose(own(k0, j)), c = mdecompose(own(k1, j));
-    const L = mfromTRS(lerp(a.t, c.t, f), slerp(a.q, c.q, f), lerp(a.s, c.s, f));
+    const L = mfromTRS(lerp(a.t, c.t, f), slerp(a.q, c.q, f), halves(lerp(halves(a.s), halves(c.s), f)));
     const p = parent[j]!, m = mmul(p === null ? [...enclosing] : at(p), L);
     out[j] = m;
     return m;
