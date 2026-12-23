@@ -9,19 +9,20 @@ import { RAIL_WIDTH_NARROW } from "@/canvas/layout";
 import { RAIL_BUTTON } from "@/canvas/sidebar/CanvasRail";
 import { SIDEBAR_KEY } from "@/canvas/sidebar/state";
 import { json, mockFetch } from "../../agent/ui/helpers";
+import { moreTool } from "../more-tool";
 import { click, dock, installGeometry, phone, PIN, pinDock, rail, removeGeometry, renderHost, resetCase, selectByTestId, setWindow, settle, shortcut, sidebar, storeSidebar } from "./harness";
 
 const OLD_TOOLBAR = [
-  "canvas-tool-tray", "canvas-tool-zoom-out", "canvas-tool-zoom", "canvas-tool-zoom-in", "canvas-tool-fit", "canvas-tool-snap",
+  "canvas-tool-zoom-out", "canvas-tool-zoom", "canvas-tool-zoom-in", "canvas-tool-fit", "canvas-tool-snap", "canvas-tool-tray",
   "canvas-tool-new-frame", "canvas-tool-add-note", "canvas-tool-add-checklist", "canvas-tool-add-text", "canvas-tool-add-rect",
   "canvas-tool-add-ellipse", "canvas-tool-add-line", "canvas-tool-add-swatch", "canvas-tool-display", "canvas-tool-explode",
   "canvas-tool-detach", "canvas-tool-motion", "canvas-tool-recipe", "canvas-tool-lock",
   "canvas-tool-arrange-front", "canvas-tool-arrange-forward", "canvas-tool-arrange-backward", "canvas-tool-arrange-back", "canvas-tool-delete",
 ];
-const MORE_WIDE = OLD_TOOLBAR.filter((id) => /-(tray|display|explode|detach|motion|lock)$|-arrange-/.test(id));
+const MORE_WIDE = OLD_TOOLBAR.filter((id) => /-(zoom-out|zoom-in|fit|snap|tray|display|explode|detach|motion|lock)$|-arrange-/.test(id));
+const NEEDS_SELECTION = MORE_WIDE.slice(MORE_WIDE.indexOf("canvas-tool-tray") + 1);
 const ADD = OLD_TOOLBAR.filter((id) => id.includes("-add-"));
 const RAIL_WIDE = OLD_TOOLBAR.filter((id) => !MORE_WIDE.includes(id) && !ADD.includes(id));
-const MORE_NARROW = OLD_TOOLBAR.filter((id) => MORE_WIDE.includes(id) || /-(zoom-out|zoom-in|fit|snap)$/.test(id));
 
 const menu = () => screen.getByTestId("canvas-more-menu");
 const rows = () => [...menu().querySelectorAll<HTMLButtonElement>("[role=menuitem], [role=menuitemcheckbox]")];
@@ -86,12 +87,12 @@ describe("left rail & More menu", () => {
     ops.placeItem(doc, { itemId: "item-a", itemKind: "image", x: 0, y: 0, cache: { title: "Blue chair", width: 400, height: 500 } }, LOCAL);
     const f = createFrame(doc, { makeType: "board", presetId: "board-free", x: 0, y: 0, name: "Board" }, LOCAL);
     renderHost(390, doc, { height: 900, chat: false });
-    click("canvas-tool-more"); expect(menuIds()).toEqual(MORE_NARROW);
+    click("canvas-tool-more"); expect(menuIds()).toEqual(MORE_WIDE);
     fireEvent.keyDown(menu(), { key: "Escape" });
     selectByTestId(`maker-frame-${f}`);
     const narrowAdd = openAdd();
     expect(narrowAdd.every((b) => !b.disabled)).toBe(true);
-    const all = new Set([...toolIds(), ...MORE_NARROW, ...narrowAdd.map((b) => b.dataset.testid), "canvas-tool-recipe"]);
+    const all = new Set([...toolIds(), ...MORE_WIDE, ...narrowAdd.map((b) => b.dataset.testid), "canvas-tool-recipe"]);
     all.delete("canvas-tool-settings"); all.delete("canvas-tool-more");
     expect([...all].sort()).toEqual([...OLD_TOOLBAR].sort());
   });
@@ -105,8 +106,8 @@ describe("left rail & More menu", () => {
     const kbd = (id: string) => screen.getByTestId(id).querySelector("kbd")?.textContent;
     expect([kbd("canvas-tool-lock"), kbd("canvas-tool-arrange-front"), kbd("canvas-tool-arrange-forward"), kbd("canvas-tool-arrange-backward"), kbd("canvas-tool-arrange-back"), kbd("canvas-tool-explode")]).toEqual(["⇧⌘L", "⌘]", "]", "[", "⌘[", undefined]);
     expect(screen.getByTestId("canvas-tool-arrange-forward").getAttribute("aria-keyshortcuts")).toBe("BracketRight");
-    for (const id of MORE_WIDE.slice(1)) expect((screen.getByTestId(id) as HTMLButtonElement).disabled).toBe(true);
-    expect([screen.getByTestId("canvas-tool-tray").getAttribute("role"), screen.getByTestId("canvas-tool-tray").getAttribute("aria-checked"), document.activeElement]).toEqual(["menuitemcheckbox", "false", screen.getByTestId("canvas-tool-tray")]);
+    for (const id of NEEDS_SELECTION) expect((screen.getByTestId(id) as HTMLButtonElement).disabled).toBe(true);
+    expect([screen.getByTestId("canvas-tool-tray").getAttribute("role"), screen.getByTestId("canvas-tool-tray").getAttribute("aria-checked"), document.activeElement]).toEqual(["menuitemcheckbox", "false", screen.getByTestId("canvas-tool-zoom-out")]);
     for (const dismiss of [() => fireEvent.keyDown(menu(), { key: "Escape" }), () => fireEvent.keyDown(menu(), { key: "Tab" }), () => fireEvent.pointerDown(document.body, { button: 0 }), () => act(() => void window.dispatchEvent(new Event("resize")))]) {
       dismiss(); expect([screen.queryByTestId("canvas-more-menu"), document.activeElement]).toEqual([null, more]); click("canvas-tool-more");
     }
@@ -133,7 +134,7 @@ describe("left rail & More menu", () => {
     fireEvent.keyDown(menu(), { key: "Escape" });
 
     click("canvas-rail-layers");
-    fireEvent.pointerDown(screen.getByTestId("canvas-tool-zoom-in"), { button: 0 }); expect(sidebar()).toBeTruthy();
+    fireEvent.pointerDown(screen.getByTestId("canvas-tool-zoom"), { button: 0 }); expect(sidebar()).toBeTruthy();
     click("canvas-tool-more"); fireEvent.pointerDown(screen.getByTestId("canvas-tool-explode"), { button: 0 }); expect(sidebar()).toBeTruthy();
     fireEvent.pointerDown(screen.getByTestId("canvas-world"), { button: 0 });
     await waitFor(() => expect(sidebar()).toBeNull());
@@ -205,13 +206,13 @@ describe("left rail & More menu", () => {
     void fid;
     const frameId = ops.listItemNodes(doc).length ? "" : [...doc.getMap("artboards").keys()][0]!;
     fireEvent.click(await screen.findByTestId(`canvas-layer-row-${frameId}`));
-    click("canvas-tool-fit");
+    fireEvent.click(moreTool("canvas-tool-fit"));
     expect(screen.getByTestId("maker-inspector").style.bottom).toBe("68px");
     const vp = viewport();
     const frame = getFrame(doc, frameId)!;
     expect([vp.x - (frame.width * vp.zoom) / 2 > parseFloat(col.style.width), vp.x + (frame.width * vp.zoom) / 2 < 1440 - 292, vp.y + (frame.height * vp.zoom) / 2 < 900 - 56 - 76]).toEqual([true, true, true]);
     fireEvent.keyDown(screen.getByTestId("canvas-host"), { key: "s" });
-    expect(screen.getByTestId("canvas-tool-snap").getAttribute("aria-pressed")).toBe("false");
+    expect(moreTool("canvas-tool-snap").getAttribute("aria-checked")).toBe("false");
     resetCase();
 
     const d390 = createCanvasDoc();
@@ -326,7 +327,7 @@ describe("rail geometry, dock clearance & phone regression", () => {
       localStorage.setItem("stash.canvas.rail", pos);
       const u = mountMeasured();
       expect(viewport()).toEqual({ x, y, zoom: 1 });
-      click("canvas-tool-fit"); expect(viewport()).toEqual({ x, y, zoom: 1 });
+      fireEvent.click(moreTool("canvas-tool-fit")); expect(viewport()).toEqual({ x, y, zoom: 1 });
       u.unmount();
     }
     localStorage.setItem("stash.canvas.rail", "collapsed"); storeSidebar({ open: true, tab: "layers", pinned: true }); localStorage.setItem("stash.tray.width", "400");
@@ -338,7 +339,7 @@ describe("rail geometry, dock clearance & phone regression", () => {
     fireEvent.pointerDown(tog); fireEvent.click(tog); expect([sidebar(), parseFloat(rail().style.left) > 0]).toEqual([bar, true]);
     click("canvas-sidebar-close"); expect([document.activeElement, rail().style.left]).toEqual([tog, "0px"]);
     shortcut(window); expect([!!sidebar(), tog.getAttribute("aria-expanded")]).toEqual([true, "false"]);
-    click("canvas-sidebar-close"); fireEvent.click(tog); click("canvas-tool-fit"); expect(viewport().x).toBe(752);
+    click("canvas-sidebar-close"); fireEvent.click(tog); fireEvent.click(moreTool("canvas-tool-fit")); expect(viewport().x).toBe(752);
     resetCase();
 
     // Landscape 568x320 & short 390x664
@@ -414,7 +415,7 @@ describe("rail geometry, dock clearance & phone regression", () => {
     click("canvas-tool-more");
     const m = menu();
     expect([parseFloat(m.style.left) + 280 < 390, parseFloat(m.style.top) + parseFloat(m.style.maxHeight) < (h ? 788 : 439)]).toEqual([true, true]);
-    click("canvas-tool-fit");
+    fireEvent.click(moreTool("canvas-tool-fit"));
     const vp = viewport(); const frame = getFrame(d2, fid)!;
     expect([vp.y + (frame.height / 2) * vp.zoom < 844 - 844 * 0.46 - h - 8, vp.x - (frame.width / 2) * vp.zoom > (h ? 0 : 52)]).toEqual([true, true]);
     fireEvent.click(within(screen.getByTestId("maker-inspector")).getByRole("button", { name: "Add ellipse" }));

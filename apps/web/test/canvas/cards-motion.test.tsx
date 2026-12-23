@@ -95,7 +95,7 @@ describe("note and checklist cards", () => {
     expect(screen.queryByTestId(`canvas-card-${far}`)).toBeNull();
     dragNode(`canvas-card-${loose}`, [720, 450], [1320, 450]);
     expect([getCard(d3, loose)!.parentId !== frameId, entityProblem("artboards", loose, nodeJson(d3, loose)!)]).toEqual([true, null]);
-    fireEvent.click(screen.getByTestId("canvas-tool-fit"));
+    fireEvent.click(moreTool("canvas-tool-fit"));
     expect(screen.getByTestId(`canvas-card-${far}`)).toBeTruthy();
     fireEvent.click(screen.getByTestId("canvas-sidebar-toggle"));
     fireEvent.click(await screen.findByTestId("canvas-sidebar-tab-layers"));
