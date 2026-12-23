@@ -1,15 +1,15 @@
 "use client";
+import { Badge, control } from "@/ui";
 import { Renderer, type Library } from "@openuidev/react-lang";
 import { appPath, ItemResponseSchema, type StashItem } from "@stash/schema";
 import { motion, useReducedMotion } from "motion/react";
 import { REDUCED, RISE } from "@/agent-ui/dock/motion";
 import { usePanelErrors } from "@/genui/PanelBoundary";
 
-export const PANEL_BUTTON = "min-h-9 max-sm:min-h-11 rounded-full bg-white px-3 text-xs font-medium text-black hover:bg-white/85 focus-visible:ring-2 focus-visible:ring-white/40 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50";
-export const PANEL_SECONDARY = "inline-flex min-h-9 items-center justify-center gap-1.5 rounded-full border border-gray-800 px-3 text-xs font-medium text-gray-300 transition-colors duration-150 hover:bg-white/[.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 disabled:cursor-not-allowed disabled:opacity-40 max-sm:min-h-11";
-export const PANEL_LABEL = "text-[11px] leading-4 font-normal text-gray-400";
-export const PANEL_RUBRIC = "text-[10px] leading-3 font-medium tracking-[.08em] text-gray-500 uppercase";
-export const PANEL_CHIP = "shrink-0 rounded-full border border-gray-800 px-2 py-0.5 text-[11px] leading-4 text-gray-300";
+// Class helpers for the maker inspectors that share these actions.
+export const PANEL_BUTTON = control("primary", "sm");
+export const PANEL_LABEL = "text-xs leading-4 font-normal text-muted-foreground";
+export const PANEL_RUBRIC = "text-xs leading-3 font-medium tracking-[.08em] text-muted-foreground uppercase";
 
 export const statusMotion = (reduced: boolean) =>
   reduced
@@ -37,9 +37,9 @@ export const PanelRenderer = ({ library, program, live = false }: { library: Lib
 export const PanelHead = ({ kind, title, chip, chipTestId, chipTitle, chipClassName = "" }: {
   kind: string; title: string; chip?: string | null; chipTestId?: string; chipTitle?: string; chipClassName?: string;
 }) => (
-  <div className="flex min-w-0 items-center gap-2">
+  <div className="flex min-w-0 items-center gap-stack">
     <h3 data-testid="genui-made-by" className={`${PANEL_LABEL} min-w-0 flex-1 truncate`}>{kind} · <span className="text-gray-200">{title}</span></h3>
-    {chip && <span data-testid={chipTestId} title={chipTitle} className={`${PANEL_CHIP} ${chipClassName}`}>{chip}</span>}
+    {chip && <Badge data-testid={chipTestId} title={chipTitle} className={chipClassName}>{chip}</Badge>}
   </div>
 );
 
@@ -48,7 +48,7 @@ export function PanelStatus({ status, blocked, testId }: { status: { tone: "ok" 
   return (
     <div className="min-h-4" aria-live="polite">
       {blocked ? <p data-testid={testId} className="text-xs text-muted-foreground">{blocked}</p> : status ? (
-        <motion.p key={status.seq} data-testid={testId} data-tone={status.tone} role={status.tone === "error" ? "alert" : "status"} className={"text-xs " + (status.tone === "error" ? "text-[#fca5a5]" : "text-muted-foreground")} {...statusMotion(reduced)}>
+        <motion.p key={status.seq} data-testid={testId} data-tone={status.tone} role={status.tone === "error" ? "alert" : "status"} className={"text-xs " + (status.tone === "error" ? "text-destructive" : "text-muted-foreground")} {...statusMotion(reduced)}>
           {status.text}
         </motion.p>
       ) : null}

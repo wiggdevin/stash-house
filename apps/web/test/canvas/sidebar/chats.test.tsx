@@ -41,7 +41,7 @@ describe("Chats tab dock thread actions", () => {
 
     await setupPinnedHistory();
     click("canvas-sidebar-new-chat");
-    await waitFor(() => expect(within(dock()).getByTestId("agent-history").getAttribute("aria-label")).toBe("Chat history"));
+    await waitFor(() => expect(within(dock()).getByRole("button", { name: /: switch chat$/ })).toBe(within(dock()).getByTestId("agent-thread-title")));
     expect([!!within(dock()).getByTestId("agent-empty"), getSession(SCOPE).conversationId, getSession(SCOPE).thread]).toEqual([true, null, "new"]);
     await waitFor(() => expect(document.activeElement).toBe(within(dock()).getByTestId("agent-composer")));
     resetCase();
@@ -51,7 +51,7 @@ describe("Chats tab dock thread actions", () => {
     fireEvent.click(within(sideRow(A)).getByTestId("agent-conversation-delete"));
     fireEvent.click(await within(sideRow(A)).findByTestId("agent-conversation-delete-confirm"));
     await waitFor(() => expect(getSession(SCOPE).conversationId).toBeNull());
-    await waitFor(() => expect(within(dock()).getByTestId("agent-history").getAttribute("aria-label")).toBe("Chat history"));
+    await waitFor(() => expect(within(dock()).getByRole("button", { name: /: switch chat$/ })).toBe(within(dock()).getByTestId("agent-thread-title")));
     await waitFor(() => expect(document.activeElement).toBe(within(dock()).getByTestId("agent-composer")));
     resetCase();
 

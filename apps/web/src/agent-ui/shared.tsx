@@ -60,5 +60,5 @@ export function useDismiss(active: boolean, onClose: (viaKey: boolean) => void, 
 }
 
 export function PromptLimit({ limit, id, testId, className }: { limit: { over: boolean; text: string | null }; id?: string; testId?: string; className?: string }) {
-  return limit.text ? <p id={id} data-testid={testId} role={limit.over ? "alert" : "status"} className={cn("text-xs tabular-nums", limit.over ? "text-amber-200" : "text-muted-foreground", className)}>{limit.text}</p> : null;
+  return limit.text ? <p id={id} data-testid={testId} role={limit.over ? "alert" : "status"} className={cn("text-xs tabular-nums", limit.over ? "text-destructive" : "text-muted-foreground", className)}>{limit.text}</p> : null;
 }

@@ -1,5 +1,5 @@
 "use client";
-import { useState, type ReactNode } from "react";
+import { useState, type ComponentPropsWithRef, type ReactNode } from "react";
 import type { SizedMedia } from "@stash/schema";
 import { Markdown } from "@/lib/Markdown";
 import { displayUrl } from "@/lib/display";
@@ -7,15 +7,34 @@ import { PreviewImg } from "@/lib/preview-img";
 import { cn } from "@/lib/cn";
 
 export function Bubble({ children }: { children: ReactNode }) {
-  return <div className="inner-rim ml-auto w-fit max-w-5/6 rounded-card bg-raised px-panel py-stack text-sm2 break-words whitespace-pre-wrap text-white">{children}</div>;
+  return (
+    <div className="ml-auto w-fit max-w-5/6 rounded-card bg-raised text-sm2 break-words whitespace-pre-wrap text-white">
+      <div className="rounded-card bg-white/5 px-panel py-stack">{children}</div>
+    </div>
+  );
 }
 
 export function Prose({ children }: { children: string }) {
   return <Markdown prose>{children}</Markdown>;
 }
 
-export function MediaGrid({ children }: { children: ReactNode }) {
-  return <div className="grid w-full max-w-160 grid-cols-2 gap-stack">{children}</div>;
+export function MediaGrid({ className, ...props }: ComponentPropsWithRef<"div">) {
+  return <div {...props} className={cn("grid w-full max-w-160 grid-cols-2 gap-stack", className)} />;
+}
+
+export function MediaTile({ src, label, actions, badge, thumbId }: {
+  src: string | null; label: string; actions?: ReactNode; badge?: ReactNode; thumbId?: string;
+}) {
+  return <>
+    {badge}
+    <span data-testid={thumbId} className="block aspect-square w-full overflow-hidden rounded-card bg-raised">
+      {src ? <PreviewImg src={src} sizes="auto, (max-width: 540px) calc(50vw - 34px), 314px" fallbackWidth={640} alt="" loading="lazy" decoding="async" draggable={false} className="size-full object-cover" />
+        : <span className="grid size-full place-items-center p-stack text-center text-sm text-muted-foreground">{label}</span>}
+    </span>
+    {actions && <span className="ui-card-actions absolute inset-x-1 bottom-1 flex flex-wrap justify-center gap-1 pointer-coarse:static pointer-coarse:mt-1 pointer-coarse:opacity-100">
+      {actions}
+    </span>}
+  </>;
 }
 
 type MediaProps = {

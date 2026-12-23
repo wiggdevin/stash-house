@@ -1,4 +1,5 @@
 "use client";
+import { Button, IconButton } from "@/ui";
 import { appPath } from "@stash/schema";
 import { AlertCircle, ImageOff, Loader2, Paperclip, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -73,15 +74,15 @@ export function usePictures() {
 export type Pictures = ReturnType<typeof usePictures>;
 export function PictureStrip({ pictures: p }: { pictures: Pictures }) {
   return <>
-    <div className="flex flex-wrap gap-2 empty:hidden" aria-live="polite">
-      {p.entries.map(x => <div key={x.key} className="relative mb-1 grid size-14 overflow-hidden rounded-xl bg-gray-800">
+    <div className="flex flex-wrap gap-2 px-float pt-float empty:hidden" aria-live="polite">
+      {p.entries.map(x => <div key={x.key} className="relative mb-1 grid size-14 overflow-hidden rounded-card bg-gray-800 ring-1 ring-white/15">
         {x.error ? <ImageOff aria-hidden className="m-auto size-5 text-destructive" /> : <Picture file={x.file} className="size-full object-cover" />}
-        <button type="button" data-testid={`agent-attachment-remove-${x.key}`} className="absolute top-0 right-0 grid size-11 place-items-start justify-items-end p-1" aria-label={`Remove ${x.file.name}`} onClick={() => p.remove(x)}><X aria-hidden className="size-5 rounded-full bg-gray-950 p-1" /></button>
+        <IconButton icon={X} type="button" data-testid={`agent-attachment-remove-${x.key}`} label={`Remove ${x.file.name}`} onClick={() => p.remove(x)} size="lg" className="absolute top-0 right-0 items-start justify-end bg-transparent p-1 actionable:hover:bg-transparent [--control-icon-size:var(--spacing-panel)] [&>svg]:rounded-control [&>svg]:bg-surface [&>svg]:p-0.5" />
         {!x.id && !x.error && <progress aria-label={`Uploading ${x.file.name}`} className="absolute inset-x-0 bottom-0 h-2 w-full" />}
       </div>)}
     </div>
     {p.entries.some(x => !x.id && !x.error) && <p role="status" className="flex items-center gap-2 text-xs text-muted-foreground"><Loader2 aria-hidden className="size-4 motion-safe:animate-spin" />Uploading…</p>}
-    {p.entries.map(x => x.error && <p role="alert" key={x.key} className="text-xs break-words"><AlertCircle aria-hidden className="mr-1 inline size-4 text-destructive" />{x.file.name} · {x.error} <button type="button" data-testid={`agent-attachment-retry-${x.key}`} className="min-h-11 underline" onClick={() => { p.remove(x); p.add([x.file]); }}>Retry</button></p>)}
+    {p.entries.map(x => x.error && <p role="alert" key={x.key} className="text-xs break-words"><AlertCircle aria-hidden className="mr-1 inline size-4 text-destructive" />{x.file.name} · {x.error} <Button size="sm" variant="quiet" type="button" data-testid={`agent-attachment-retry-${x.key}`} className="min-h-11 underline" onClick={() => { p.remove(x); p.add([x.file]); }}>Retry</Button></p>)}
     {p.warning && <p role="alert" className="text-xs">{p.warning}</p>}
   </>;
 }
@@ -89,6 +90,6 @@ export function Attach({ pictures }: { pictures: Pictures }) {
   const input = useRef<HTMLInputElement>(null);
   return <>
     <input data-testid="agent-attachment-file" aria-label="Choose pictures" hidden type="file" accept="image/*" multiple ref={input} onChange={e => { pictures.add(Array.from(e.target.files ?? [])); e.target.value = ""; }} />
-    <button type="button" data-testid="agent-attach" aria-label="Attach pictures" title="Attach up to four pictures" className="grid size-11 shrink-0 place-items-center rounded-full text-gray-300 hover:bg-gray-800 disabled:opacity-40" disabled={pictures.entries.length >= 4} onClick={() => input.current?.click()}><Paperclip aria-hidden className="size-4" /></button>
+    <IconButton icon={Paperclip} type="button" data-testid="agent-attach" label="Attach pictures" disabled={pictures.entries.length >= 4} onClick={() => input.current?.click()} size="lg" />
   </>;
 }

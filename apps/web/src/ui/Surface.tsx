@@ -66,3 +66,7 @@ export function SectionHeader({ children, action }: { children: ReactNode; actio
 export function EmptyState({ children, action }: { children: ReactNode; action?: ReactNode }) {
   return <div className="grid justify-items-center gap-stack py-block text-center text-sm2 text-muted-foreground">{children}{action}</div>;
 }
+
+export function Badge({ className, ...props }: ComponentPropsWithRef<"span">) {
+  return <span {...props} className={cn("inner-rim shrink-0 rounded-control bg-surface px-2 py-1 text-xs text-foreground", className)} />;
+}
