@@ -8,4 +8,5 @@ test/insights/insights-flow.test.ts
 test/insights/pixels.test.ts
 test/insights/premerge-review.test.ts
 test/insights/worker-review.test.ts
+test/inspiration/taste.test.ts
 test/maker/site/scroll-proof.test.ts

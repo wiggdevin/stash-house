@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { getStore, sniffUpload, type Store } from "@stash/data";
 import { INSPIRATION_ID, INSPIRATION_RESULTS_MAX, InspirationCollectionSchema, type AddInspirationInput, type InspirationCollection, type InspirationResult, type InspirationSourceReport, type InspirationSummary, type StoreScope } from "@stash/schema";
 import { AgentHttpError } from "@/agent-server/errors";
@@ -119,6 +119,8 @@ export async function addInspiration(scope: StoreScope, input: AddInspirationInp
 }
 
 export const getInspiration = (scope: StoreScope, id: string): InspirationCollection => current(scope, read(scope, id));
+/** Every item a find of this collection was saved as, also one that has since left the library: a crop of it can remain. */
+export const savedFrom = (scope: StoreScope, id: string): Set<string> => new Set(read(scope, id).results.flatMap((r) => r.savedItemId ?? []));
 export const listInspiration = (scope: StoreScope): InspirationSummary[] =>
   collections(scope).listInspiration(50).flatMap((body) => {
     const held = parse(body), c = held && current(scope, held);
@@ -132,11 +134,13 @@ const resultOf = (c: InspirationCollection, index: number): InspirationResult =>
   return r;
 };
 
-type Thumb = { bytes: Uint8Array; mime: string; finalUrl: string };
+type Thumb = { bytes: Uint8Array; mime: string; finalUrl: string; digest: string };
 const THUMBS = Symbol.for("stash.inspiration.thumbs");
 type ThumbMemory = { held: Map<string, Thumb>; size: number; loading: Map<string, Promise<Thumb>>; active: number; waiting: (() => void)[] };
 const thumbs = (): ThumbMemory => ((globalThis as { [THUMBS]?: ThumbMemory })[THUMBS] ??= { held: new Map(), size: 0, loading: new Map(), active: 0, waiting: [] });
 export const forgetThumbsForTests = () => { delete (globalThis as { [THUMBS]?: ThumbMemory })[THUMBS]; };
+/** Which picture this server now shows for an address, while it still holds it. */
+export const shownPicture = (imageUrl: string): string | undefined => thumbs().held.get(imageUrl)?.digest;
 /** Runs a few picture downloads at a time for the whole process. The rest wait their turn, and a download's own time limit starts only then. */
 async function inSlot<T>(memory: ThumbMemory, fn: () => Promise<T>): Promise<T> {
   if (memory.active < THUMBS_AT_ONCE) memory.active++;
@@ -163,7 +167,7 @@ export async function inspirationThumb(scope: StoreScope, id: string, index: num
     const res = await fetchPicture(imageUrl);
     const sniffed = sniffUpload(res.bytes);
     if (!sniffed?.mime.startsWith("image/")) throw new AgentHttpError(502, "the address did not answer with a usable image");
-    const thumb = { bytes: res.bytes, mime: sniffed.mime, finalUrl: res.finalUrl };
+    const thumb = { bytes: res.bytes, mime: sniffed.mime, finalUrl: res.finalUrl, digest: createHash("sha256").update(res.bytes).digest("hex") };
     memory.held.set(imageUrl, thumb); memory.size += thumb.bytes.byteLength;
     for (const [url, t] of memory.held) { if (memory.size <= THUMBS_MAX) break; memory.held.delete(url); memory.size -= t.bytes.byteLength; }
     return thumb;

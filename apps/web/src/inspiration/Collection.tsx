@@ -1,5 +1,5 @@
 "use client";
-import { appPath, INSPIRATION_ID, InspirationCollectionSchema, type Board, type InspirationCollection, type InspirationResult } from "@stash/schema";
+import { appPath, INSPIRATION_ID, INSPIRATION_RESULTS_MAX, InspirationCollectionSchema, type Board, type InspirationCollection, type InspirationResult } from "@stash/schema";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, CircleAlert, Loader2, SquareMousePointer, Trash2, X } from "lucide-react";
 import { useRouter } from "next/navigation";
@@ -15,25 +15,34 @@ import { selection } from "@/library/stores";
 import { Button, control, FilterChip, FilterRow, focusRing, IconButton, Surface } from "@/ui";
 import { FindGrid } from "./FindGrid";
 import { useCollectionActions } from "./useCollectionActions";
+import { useTasteOrder } from "./useTasteOrder";
 
 export function Collection({ id }: { id: string }) {
   const valid = INSPIRATION_ID.test(id);
-  const query = useQuery({
+  const [scrollAtToggle, setScrollAtToggle] = useState<number | null>(null);
+  const closest = scrollAtToggle !== null;
+  const query = useQuery<InspirationCollection>({
     queryKey: ["inspiration", id], enabled: valid, retry: false, gcTime: 0,
+    refetchInterval: ({ state }) => closest && state.status === "success" && state.data && state.data.results.length < INSPIRATION_RESULTS_MAX ? 30_000 : false,
+    refetchOnWindowFocus: closest && "always",
     queryFn: ({ signal }) => call(appPath(`/api/inspiration/${id}`), InspirationCollectionSchema, { signal }),
   });
   return (
     <div className="inspiration pt-4 text-white">
       <Link href="/inspiration" className={cn(control("quiet", "md"), "-ml-4")}><ArrowLeft aria-hidden className="size-4" /> Inspiration</Link>
       {!valid || (query.error instanceof ApiError && query.error.status === 404) ? <h1 className="mt-4 text-3xl font-medium">Collection not found</h1>
-        : query.data ? <Review collection={query.data} />
+        : query.data ? <Review collection={query.data} scrollAtToggle={scrollAtToggle} setScrollAtToggle={setScrollAtToggle} />
         : query.isPending ? <p role="status" className="mt-4 text-muted-foreground">Loading collection…</p>
         : <p role="alert">Could not load this collection. <Button variant="quiet" onClick={() => void query.refetch()}>Try again</Button></p>}
     </div>
   );
 }
 
-function Review({ collection }: { collection: InspirationCollection }) {
+function Review({ collection, scrollAtToggle, setScrollAtToggle }: {
+  collection: InspirationCollection; scrollAtToggle: number | null; setScrollAtToggle: (value: number | null) => void;
+}) {
+  const closest = scrollAtToggle !== null;
+  const sortButton = useRef<HTMLButtonElement>(null);
   const { results, brief, sources } = collection;
   const [source, setSource] = useState<string | null>(null);
   const counts = useMemo(() => {
@@ -41,13 +50,14 @@ function Review({ collection }: { collection: InspirationCollection }) {
     for (const r of results) counts.set(r.source, (counts.get(r.source) ?? 0) + 1);
     return counts;
   }, [results]);
-  const shown = useMemo(() => source === null ? results : results.filter((r) => r.source === source), [results, source]);
   const [selecting, setSelecting] = useState(false), [selected, setSelected] = useState(new Set<number>());
   const anchor = useRef<number | null>(null);
   const [picker, setPicker] = useState<InspirationResult[]>();
   const [deleting, setDeleting] = useState(false);
   const { saving, saveOne, progress, report, run, dismiss } = useCollectionActions(collection);
   const busy = !!progress || saving.size > 0;
+  const taste = useTasteOrder(collection, scrollAtToggle, selecting || !!picker || deleting || busy);
+  const shown = useMemo(() => source === null ? taste.rows : taste.rows.filter((r) => r.source === source), [taste.rows, source]);
   const bar = useRef<HTMLDivElement>(null);
   const showBar = selecting || !!progress || !!report;
   // Both library docks yield to selection mode. Finds are not library item IDs.
@@ -92,6 +102,7 @@ function Review({ collection }: { collection: InspirationCollection }) {
   return (
     <>
       <span role="status" className="sr-only">{status && `Collection actions · ${status}`}</span>
+      <span role="status" aria-label="Find order" className="sr-only">{taste.announcement && `Find order · ${taste.announcement}`}</span>
       <header className="mt-2 flex flex-wrap items-center justify-between gap-4">
         <h1 className="min-w-0 text-3xl font-medium text-white [overflow-wrap:anywhere] sm:text-4xl">{brief}</h1>
         <div className="flex flex-wrap items-center gap-2">
@@ -107,7 +118,7 @@ function Review({ collection }: { collection: InspirationCollection }) {
       <details className="mt-2 text-sm text-muted-foreground">
         <summary className={cn(focusRing, "w-fit cursor-pointer rounded-row py-3 hover:text-white")}>Source details · {sources.length}</summary>
         <ul className="mb-4 max-h-72 divide-y divide-border overflow-auto rounded-row bg-surface px-4 [overflow-wrap:anywhere]">
-          {sources.map((s, i) => <li key={i} className="grid gap-1 py-3 sm:grid-cols-[13rem_6rem_1fr]">
+          {sources.map((s) => <li key={s.source} className="grid gap-1 py-3 sm:grid-cols-[13rem_6rem_1fr]">
             <span className="text-white">{s.source}</span>
             <span className={s.status === "failed" ? "text-destructive" : "text-foreground"}>{s.status === "ok" ? `Read · ${s.count}` : s.status === "empty" ? "No finds" : s.status === "failed" ? "Failed" : "Skipped"}</span>
             <span>{s.detail}</span>
@@ -116,7 +127,12 @@ function Review({ collection }: { collection: InspirationCollection }) {
       </details>
       {!results.length ? <p className="py-10 text-muted-foreground">No finds for this brief. Try another search.</p> : <>
         <div className="-mx-1 my-3 sm:my-4">
-          <FilterRow label="Filter by source">
+          <FilterRow label="Sort finds and filter by source">
+            <FilterChip ref={sortButton} selected={closest} aria-busy={taste.loading} onClick={() => setScrollAtToggle(closest ? null : Math.max(0, window.scrollY))}>
+              {taste.loading && <Loader2 aria-hidden className="size-4 motion-safe:animate-spin" />}
+              Closest to your saves
+            </FilterChip>
+            <span aria-hidden className="mx-1 h-5 shrink-0 self-center border-l border-border" />
             {[[null, results.length] as const, ...counts].map(([name, count]) => (
               <FilterChip key={name ?? ""} selected={source === name} className="max-w-[80vw]" onClick={() => { if (source !== name) { clear(); setSource(name); } }}>
                 <span className="truncate">{name ?? "All"}</span> <span className="tabular-nums opacity-75">{count}</span>
@@ -124,7 +140,14 @@ function Review({ collection }: { collection: InspirationCollection }) {
             ))}
           </FilterRow>
         </div>
-        <FindGrid rows={shown} collectionId={collection.id} saving={saving} failed={report?.failed} busy={running} selected={selected} selecting={selecting} toggle={toggle} save={saveOne} />
+        {taste.message && <p className="mb-4 flex items-center gap-2 text-sm text-muted-foreground">
+          {taste.message}
+          {taste.retry && <Button variant="quiet" disabled={taste.loading} onClick={() => {
+            sortButton.current?.focus({ preventScroll: true });
+            void taste.retry?.();
+          }}>Retry</Button>}
+        </p>}
+        <FindGrid gridRef={taste.gridRef} rows={shown} near={taste.near} collectionId={collection.id} saving={saving} failed={report?.failed} busy={running} selected={selected} selecting={selecting} toggle={toggle} save={saveOne} />
       </>}
       {showBar && <div className="pb-48 sm:pb-32">
         <Surface variant="glass" ref={bar} tabIndex={-1} role="group" aria-label="Collection actions" className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] left-1/2 z-40 flex w-max max-w-[calc(100%-1rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-1 p-1.5 text-sm text-white sm:bottom-[max(1.5rem,env(safe-area-inset-bottom))]">
