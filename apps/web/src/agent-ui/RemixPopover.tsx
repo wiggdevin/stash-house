@@ -19,6 +19,9 @@ const actionBtn = "inline-flex h-9 items-center gap-2 rounded-full bg-gray-900 p
 
 export function RemixPopover({ sources, placement, className, menuTrigger }: { menuTrigger?: RefObject<HTMLButtonElement | null>; sources: GenSource[]; placement: "up" | "down" | "header"; className?: string }) {
   const [open, setOpen] = useState(false), [prompt, setPrompt] = useState(""), qc = useQueryClient();
+  // The server has no body to portal into, so the first client render must leave the panels out too.
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
   const gen = useGeneration({ scope: "library", onDroppedJob: (job) => void (job.status === "success" && qc.invalidateQueries({ queryKey: ["items"] })) });
   const genOptions = useGenOptions(open || gen.flow.phase !== "idle");
   const asked = useRef<string | null>(null), wrap = useRef<HTMLDivElement>(null), btn = useRef<HTMLButtonElement>(null), ids = useId(), n = sources.length;
@@ -80,7 +83,7 @@ export function RemixPopover({ sources, placement, className, menuTrigger }: { m
     </Row>
     {/* The menu is hidden while remixing. Keep the prompt, confirmation and job status
         outside the menu’s scroll container. */}
-    {typeof document !== "undefined" && createPortal(
+    {mounted && createPortal(
       <div ref={wrap} className={cn(
         "pointer-events-none fixed w-[min(360px,calc(100vw-1rem))] [&>*]:pointer-events-auto [&>*]:overflow-y-auto [&_button]:min-h-11",
         placement === "header"
