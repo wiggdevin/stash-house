@@ -1138,6 +1138,14 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
     return untrusted(again.length ? { ...res, retry: { ...asked, sources: again } } : res);
   },
 
+  async collect_inspiration(ctx, input) {
+    const c = (await (await apiFetch(ctx, "/inspiration", post({ brief: input.brief }))).json()) as { id: string; brief: string; sources: unknown[]; results: { index: number; source: string; title: string; pageUrl: string }[] };
+    return untrusted({
+      id: c.id, brief: c.brief, href: `/inspiration/${c.id}`, count: c.results.length, sources: c.sources,
+      results: c.results.slice(0, 40).map(({ index, source, title, pageUrl }) => ({ index, source, title, pageUrl })),
+    });
+  },
+
   async save_web_asset(ctx, input) {
     const body: Json = { action: "save", url: input.url };
     if (input.kind !== undefined) body.kind = input.kind;
@@ -1403,6 +1411,7 @@ export const descriptions: Record<WorkspaceAgentToolName, string> = {
   manage_live_panel: "Pin, list, update state/props or remove interactive live panels and widgets on this canvas.",
   ui_command: "Send a live UI command to the user's open browser tab (navigate, apply_filters, select_items, open_item, close_modal, focus_nodes, set_viewport, open_inspector, activate_action, interact_preview). Succeeds only when the browser confirms it; a refusal, timeout or failed check is an error. A navigation the server redirects (to sign in, say) fails with reason redirected and the address the page went to.",
   research_web: "Search the web or inspect a URL for visual references, inspiration and metadata. Pass sources to search only those (url, web, inspo, awwwards, 21st). When some sources fail, the result lists them in sources.failed and, if any may work later, carries `retry`: the same search limited to those sources. An error says whether the same call can work later (retryable); retry only then.",
+  collect_inspiration: "Fan out across design galleries (brand identity, websites, landing pages, navigation, footers, calls to action) for a brief, such as 'a wine management app', and gather up to 120 references into a review page. Use this when the person asks to fan out, gather or collect inspiration. Nothing enters the library: the person reviews and saves there. Then give them the href, and what stood out with pageUrl links; sources says what was read, what failed and what needs a real browser.",
   save_web_asset: "Download or save a web URL into the library (optionally onto a board and placed on a canvas). Pass the research result's resultId and its provenance, whole and unchanged, to keep where it came from. Fields you leave out are filled from research_web's results in this run only when exactly one result fits what you pass; when the same result came back from more than one search, pass the provenance of the one you mean, or the save stays unverified. provenance.verified is true only when the claim matched what research saw (evidence: matched); an error with changed: false saved nothing. A repeat save returns the stored item (deduplicated, matchedBy) and its card is placed once per run; if the person deleted that card, a re-save places one replacement, which later repeats reuse. An error says whether the same call can work later (retryable).",
   manage_chrome: "Inspect, upsert, remove, reorder or reset declarative canvas chrome tools (optional scope or canvasId; defaults to the current canvas or 'default' from library scope).",
   list_components: "List saved interactive component/widget artifacts (metadata without code; optional limit up to 100).",

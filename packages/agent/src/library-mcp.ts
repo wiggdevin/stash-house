@@ -267,6 +267,14 @@ function buildLibraryServer(opts: { port: number; tokenFile: string; now?: () =>
     description: "Delete one board that this same connection made with create_board, when get_library_access says canCreateBoards. Any other board is refused. Items stay in the library; only the board and its saves go, and the owner can undo it in Stash House. boardId: the id create_board returned.",
     inputSchema: z.strictObject({ boardId: z.string().min(1).max(200) }), annotations: { destructiveHint: true, idempotentHint: false }, _meta: MODEL_ONLY,
   }, (i) => run("DELETE", `/assistant/boards/${encodeURIComponent(i.boardId)}`));
+  server.registerTool("collect_inspiration", {
+    description: "Put references you found with your own browser (Pinterest, Savee, Mobbin or any other site) on a review page in Stash. Nothing enters the library: the person reviews and saves there. Pass brief to start a collection, or collectionId to add to one, never both. results: 1-120 of {source (the site's name), title, pageUrl (the page you saw it on), imageUrl (the image file itself), tags?, note?}; both addresses must be public https. Images already there are skipped. Returns id, href, added, left (over the 120 limit) and count.",
+    inputSchema: z.strictObject({
+      brief: z.string().trim().min(1).max(300).optional(), collectionId: z.string().regex(/^ic_[0-9a-f]{16}$/).optional(),
+      results: z.array(z.strictObject({ source: z.string().trim().min(1).max(60), title: z.string().trim().min(1).max(200), pageUrl: z.string().max(2048), imageUrl: z.string().max(2048), tags: z.array(z.string().trim().min(1).max(60)).max(12).optional(), note: z.string().trim().max(500).optional() })).min(1).max(120),
+    }),
+    _meta: MODEL_ONLY,
+  }, (i) => run("POST", "/assistant/inspiration", i));
   server.registerTool("save_image_url", {
     description: "Save one image from a public http(s) address to the library, optionally onto a board of kind user (boardId from list_boards). Stash fetches it itself; PNG, JPEG, WebP, GIF or AVIF up to 25 MB. The same address and board within 24 hours returns the first save (duplicate: true).",
     inputSchema: z.strictObject({ url: z.string().min(1).max(2048), boardId: z.string().min(1).max(200).optional(), title: z.string().max(200).optional(), pageUrl: z.string().max(2048).optional() }), _meta: MODEL_ONLY,

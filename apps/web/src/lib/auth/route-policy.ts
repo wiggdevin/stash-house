@@ -30,7 +30,7 @@ export const routePolicies: Record<string, Partial<Record<string, RoutePolicy>>>
     ...prefix("/api/agent/connect", { "/companion": "POST", "/download": "GET", "/mcp": "POST GET DELETE", "": "GET POST" }),
     ...prefix("/api/assistant/", {
       "boards/[id]": "DELETE", boards: "GET POST", "image-queries": "POST", "items/[id]": "GET", "me/revoke": "POST", me: "GET", "pair/cancel": "POST", "pair/decide": "POST",
-      "pair/poll": "POST", "pair/start": "POST", previews: "POST", saves: "POST", search: "GET", "tokens/[id]/revoke": "POST", tokens: "GET",
+      "pair/poll": "POST", "pair/start": "POST", previews: "POST", inspiration: "POST", saves: "POST", search: "GET", "tokens/[id]/revoke": "POST", tokens: "GET",
     }),
     ...prefix("/api/ext/", {
       boards: "GET POST", "image-queries": "POST", "me/revoke": "POST", me: "GET", "pair/cancel": "POST", "pair/decide": "POST", "pair/poll": "POST",
@@ -66,6 +66,7 @@ export const routePolicies: Record<string, Partial<Record<string, RoutePolicy>>>
   ...uniform("self", {
     "/api/boards/[id]/prefs": "GET PUT", "/api/favorites/[itemId]": "PUT DELETE", "/api/favorites": "GET",
     "/api/pills/[id]": "PATCH DELETE", "/api/pills": "GET POST", "/api/searches/recent": "GET POST DELETE", "/api/web-references/[setId]": "GET",
+    ...prefix("/api/inspiration", { "": "GET POST", "/[id]": "GET DELETE", "/[id]/[index]/save": "POST", "/[id]/[index]/thumb": "GET" }),
   }),
   ...uniform("owner", { "/api/agent/telemetry": "GET POST", "/api/boards/[id]/merge": "POST", "/api/boards/deletions": "POST", "/api/boards/deletions/[id]/undo": "POST" }),
   "/api/boards/[id]": { GET: "shared", PATCH: "shared", DELETE: "owner" },
@@ -78,7 +79,7 @@ export const routePolicies: Record<string, Partial<Record<string, RoutePolicy>>>
 };
 
 export const pagePolicies: Record<string, RoutePolicy> = {
-  "/": "shared", "/b/[boardId]": "shared", "/boards": "shared", "/inbox": "shared", "/new": "shared", "/search": "shared",
+  "/": "shared", "/b/[boardId]": "shared", "/boards": "shared", "/inbox": "shared", "/inspiration": "self", "/inspiration/[id]": "self", "/new": "shared", "/search": "shared",
   "/i/[itemId]": "shared", "/canvas": "shared", "/canvas/[canvasId]": "shared", "/agent-log": "owner",
   "/connect-agents": "fenced-5", "/connect-assistant": "fenced-5", "/connect-extension": "fenced-5", "/makes/site/[makeId]": "fenced-6",
 };

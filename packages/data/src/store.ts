@@ -7,7 +7,7 @@ import { assertOutsideDataHome, defaultStorePath, requireMediaLayout } from "./c
 import { IDENTITY_SCHEMA } from "./auth-schema";
 import { getLibrary } from "./library";
 import { CANVAS_PHASE_VERSION, CANVAS_UPDATE_SCHEMA, SYNC_GRANT_SCHEMA, requireRunAuthorityShape, withMakeCanvasForeignKey } from "./canvas-schema";
-import { WORKSPACE_SCHEMA, MEDIA_SCHEMA, STORE_PHASE_VERSION, TABLES_PHASE_VERSION, TENANT_TABLES } from "./workspace-schema";
+import { WORKSPACE_SCHEMA, INSPIRATION_SCHEMA, MEDIA_SCHEMA, STORE_PHASE_VERSION, TABLES_PHASE_VERSION, TENANT_TABLES } from "./workspace-schema";
 import { applyGenerationFollowSchema } from "./generation-follow";
 import { applyGenerationApprovalSchema, hasGenerationApprovalSchema } from "./generation-approval";
 import { applyItemInsightsSchema, hasItemInsightsSchema, itemInsightsState, markFieldsCleared, unmarkFields } from "./item-insights";
@@ -249,7 +249,7 @@ export function openIdentityStore(path: string): IdentityStore {
   try {
     db.exec("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;");
     if (fresh) runInTransaction(db, () => {
-      db.exec(IDENTITY_SCHEMA + withMakeCanvasForeignKey(WORKSPACE_SCHEMA) + SYNC_GRANT_SCHEMA + MEDIA_SCHEMA);
+      db.exec(IDENTITY_SCHEMA + withMakeCanvasForeignKey(WORKSPACE_SCHEMA) + SYNC_GRANT_SCHEMA + MEDIA_SCHEMA + INSPIRATION_SCHEMA);
       for (const v of [TABLES_PHASE_VERSION, STORE_PHASE_VERSION, CANVAS_PHASE_VERSION])
         db.prepare("INSERT INTO schema_migrations VALUES (?,?,?,?)").run(v, nowIso(), v === STORE_PHASE_VERSION ? layoutDigest : "fresh", "");
       applyGenerationFollowSchema(db);
@@ -353,6 +353,24 @@ export class Store {
   }
   listWebRefSetIds(): string[] { return this.prepare("SELECT id FROM web_ref_sets WHERE workspace_id=:workspace AND user_id=:actor ORDER BY created_at DESC,id DESC").all().map((r) => String(r.id)); }
   deleteWebRefSet(id: string): void { this.prepare("DELETE FROM web_ref_sets WHERE workspace_id=:workspace AND user_id=:actor AND id=?").run(id); }
+  /** One person's inspiration collections, newest change first, as stored JSON. */
+  listInspiration(limit: number): string[] {
+    return this.prepare("SELECT body FROM inspiration_collections WHERE workspace_id=:workspace AND user_id=:actor ORDER BY updated_at DESC,id DESC LIMIT ?").all(limit).map((r) => String(r.body));
+  }
+  readInspiration(id: string): string | null {
+    const row = this.prepare("SELECT body FROM inspiration_collections WHERE workspace_id=:workspace AND user_id=:actor AND id=?").get(id);
+    return row ? String(row.body) : null;
+  }
+  writeInspiration(row: { id: string; createdAt: string; updatedAt: string; body: string }): void {
+    this.transaction(() => {
+      const held = this.prepare("SELECT user_id FROM inspiration_collections WHERE workspace_id=:workspace AND id=?").get(row.id);
+      if (held && held.user_id !== this.scope.userId) throw new StoreAccessError(404);
+      this.prepare("INSERT INTO inspiration_collections VALUES (:workspace,:actor,?,?,?,?) ON CONFLICT(workspace_id,id) DO UPDATE SET updated_at=excluded.updated_at, body=excluded.body").run(row.id, row.createdAt, row.updatedAt, row.body);
+    });
+  }
+  deleteInspiration(id: string): boolean {
+    return Number(this.prepare("DELETE FROM inspiration_collections WHERE workspace_id=:workspace AND user_id=:actor AND id=?").run(id).changes) > 0;
+  }
   instanceCapAllows(day: string, credits: number, cap: number): boolean {
     this.assertActive();
     return Number(this.#db.prepare("SELECT COALESCE(SUM(credits),0) AS n FROM generation_spend WHERE day=?").get(day)!.n) + credits <= cap;

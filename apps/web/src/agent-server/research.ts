@@ -491,7 +491,7 @@ function checkPublicUrlShape(raw: string): { url: URL; host: string; literal: Re
 }
 
 /** Whether save_web_asset would try this URL: an http(s) URL the shared schema accepts that passes checkPublicUrlShape. */
-function isSavableUrl(url: string): boolean {
+export function isSavableUrl(url: string): boolean {
   if (!HttpUrlSchema.safeParse(url).success) return false;
   try {
     checkPublicUrlShape(url);
@@ -759,7 +759,7 @@ async function pinnedHttpsRequest(
   }
 }
 
-async function safeFetch(
+export async function safeFetch(
   rawUrl: string,
   opts: { accept: string; timeoutMs: number; maxBytes: number; fetchFn?: typeof fetch },
 ): Promise<{ finalUrl: string; contentType: string; bytes: Uint8Array }> {
@@ -824,7 +824,7 @@ async function safeFetch(
   throw new AgentHttpError(502, "too many redirects");
 }
 
-function cleanText(raw: string | null | undefined, max = 300): string {
+export function cleanText(raw: string | null | undefined, max = 300): string {
   if (!raw) return "";
   return raw
     .replace(/&amp;/gi, "&")
@@ -1454,6 +1454,8 @@ export type SaveChange = { change: Record<string, unknown>; label: string } | nu
  */
 export type SaveCommit = <T>(store: Store, write: () => T, describe: (result: T) => SaveChange) => T;
 export interface SaveWebAssetOptions {
+  /** Where the server itself already recorded this URL (an inspiration collection); used instead of the claim in the input. */
+  foundOn?: { pageUrl: string; query: string; retrievedAt: string; verified: boolean };
   /** Given (an agent run), the save also builds the exact typed change of what it wrote and passes it to `describe`. */
   commit?: SaveCommit;
 }
@@ -1473,7 +1475,10 @@ export async function saveWebAsset(scope: StoreScope, input: SaveWebAssetInput, 
   for (const name of input.provenance ? [input.provenance.source, ...(input.provenance.alsoFoundIn ?? [])] : []) {
     if (!researchSourceOf(name)) throw new AgentHttpError(400, unknownSourceMessage(name), null, { reason: "unknown_source" });
   }
-  const research = savedProvenance(scope, input, Date.now());
+  const found = options.foundOn;
+  const research: SavedResearchProvenance | null = found
+    ? { source: null, query: cleanText(found.query, 500) || null, pageUrl: found.pageUrl, retrievedAt: found.retrievedAt, resultId: null, alsoFoundIn: [], verified: found.verified, evidence: found.verified ? "matched" : "insufficient" }
+    : savedProvenance(scope, input, Date.now());
   const commit = options.commit ?? commitWithoutRecord;
   return withSaveLock(`${scope.workspaceId}\n${researchUrlIdentity(input.url)}`, () => saveFetchedAsset(store, input, research, commit));
 }

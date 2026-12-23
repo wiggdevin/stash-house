@@ -50,8 +50,8 @@ const sampleItem = (id: string, extra: Record<string, unknown> = {}) => ({
 });
 
 describe("Stage 2 Lane 2A: config, error cap, CanvasPeerManager, autonomy & upgraded tools", () => {
-  it("registers all 42 workspace tools with handlers, descriptions, and proper scope filtering", () => {
-    expect(WORKSPACE_AGENT_TOOLS).toHaveLength(42);
+  it("registers all 43 workspace tools with handlers, descriptions, and proper scope filtering", () => {
+    expect(WORKSPACE_AGENT_TOOLS).toHaveLength(43);
     for (const name of WORKSPACE_AGENT_TOOLS) {
       expect(typeof H[name]).toBe("function");
       expect(typeof TOOL_DESCRIPTIONS[name]).toBe("string");

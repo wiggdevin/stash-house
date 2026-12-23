@@ -19,13 +19,15 @@ export const remoteRouteDecisions: Record<string, string> = {
     "/smart": "POST", "/[id]/smart": "GET PATCH", "/[id]/smart/picks": "PUT", "/deletions": "POST", "/deletions/[id]/undo": "POST" }),
   ...prefix("/api/assistant/", {
     "boards/[id]": "!DELETE", boards: "!GET !POST", "image-queries": "!POST", "items/[id]": "!GET", "me/revoke": "!POST", me: "!GET", "pair/cancel": "!POST", "pair/decide": "!POST",
-    "pair/poll": "!POST", "pair/start": "!POST", previews: "!POST", saves: "!POST", search: "!GET", "tokens/[id]/revoke": "!POST", tokens: "!GET",
+    "pair/poll": "!POST", "pair/start": "!POST", previews: "!POST", inspiration: "!POST", saves: "!POST", search: "!GET", "tokens/[id]/revoke": "!POST", tokens: "!GET",
   }),
   ...prefix("/api/ext/", {
     boards: "GET POST", "image-queries": "POST", "me/revoke": "POST", me: "GET", "pair/cancel": "POST", "pair/decide": "POST", "pair/poll": "POST",
     "pair/start": "POST", "saves/[id]/cover": "GET", "saves/recent": "GET", saves: "POST", "tokens/[id]/revoke": "POST", tokens: "GET",
   }),
   ...prefix("/api/generate", { "/[jobId]": "GET", "/estimate": "POST", "/options": "GET", "": "POST" }),
+  // Collect, look and save fetch only public https addresses, through the same guarded fetch as uploads/from-url.
+  ...prefix("/api/inspiration", { "": "GET POST", "/[id]": "GET DELETE", "/[id]/[index]/save": "POST", "/[id]/[index]/thumb": "GET" }),
   ...prefix("/api/items", { "/[id]/crop": "POST", "/[id]/doc": "GET", "/[id]": "GET PATCH DELETE", "": "GET POST" }),
   ...prefix("/api/makes/[makeId]/", {
     "app/flow-sheet": "POST", "brand-kit": "POST", "clip/render": "POST GET DELETE", clip: "GET PUT", export: "POST",
@@ -51,7 +53,7 @@ export const remoteRouteDecisions: Record<string, string> = {
   "/export/frame-motion/[canvasId]/[nodeId]": "!GET", "/export/storyboard/[canvasId]/[makeId]": "!GET",
   "/makes/site/[makeId]/[rev]/[[...path]]": "GET HEAD", "/media/library/[...path]": "GET HEAD", "/media/store/[...path]": "GET HEAD",
   "/ingest/[...path]": "GET POST",
-  "/": "GET", "/b/[boardId]": "GET", "/boards": "GET", "/inbox": "GET", "/new": "GET", "/search": "GET", "/i/[itemId]": "GET",
+  "/": "GET", "/b/[boardId]": "GET", "/boards": "GET", "/inbox": "GET", "/inspiration": "GET", "/inspiration/[id]": "GET", "/new": "GET", "/search": "GET", "/i/[itemId]": "GET",
   "/canvas": "GET", "/canvas/[canvasId]": "GET", "/agent-log": "!GET", "/connect-agents": "!GET",
   "/connect-assistant": "!GET", "/connect-extension": "GET", "/makes/site/[makeId]": "GET",
 };

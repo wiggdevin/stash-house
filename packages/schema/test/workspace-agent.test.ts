@@ -300,6 +300,7 @@ describe("Workspace agent tools registration, scoping and input validation", () 
     "place_assets",
     "ui_command",
     "research_web",
+    "collect_inspiration",
     "save_web_asset",
     "manage_chrome",
     "list_components",
@@ -310,8 +311,8 @@ describe("Workspace agent tools registration, scoping and input validation", () 
     "undo_run",
   ] as const;
 
-  it("registers all 42 workspace agent tools in exact scopes without changing fenced/seat/canvas-read sets", () => {
-    expect(WORKSPACE_AGENT_TOOLS).toHaveLength(42);
+  it("registers all 43 workspace agent tools in exact scopes without changing fenced/seat/canvas-read sets", () => {
+    expect(WORKSPACE_AGENT_TOOLS).toHaveLength(43);
     expect([...WORKSPACE_AGENT_TOOLS].sort()).toEqual([...EXPECTED_CANVAS_ONLY, ...EXPECTED_WORKSPACE_WIDE].sort());
     expect([...WORKSPACE_CANVAS_WRITE_TOOLS].sort()).toEqual([...EXPECTED_CANVAS_ONLY].sort());
 
@@ -380,6 +381,7 @@ describe("Workspace agent tools registration, scoping and input validation", () 
       manage_live_panel: { action: "pin", artifactId: "cmp_1", title: "Dial", x: 0, y: 0 },
       ui_command: { command: { type: "navigate", href: "/canvas/main" } },
       research_web: { query: "swiss poster grids", mode: "search", limit: 5 },
+      collect_inspiration: { brief: "a wine management app" },
       save_web_asset: { url: "https://example.com/poster.png", kind: "image", boardId: "b1", placeOnCanvas: true },
       manage_chrome: { action: "get" },
       list_components: { limit: 20 },
