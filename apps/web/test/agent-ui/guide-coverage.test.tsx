@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /** Every button in the chat header and in the two selection bars must be named in the agent's guide. */
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ItemsPage, Save } from "@stash/schema";
 import { FIXTURES } from "@stash/schema/fixtures";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -99,15 +99,15 @@ it("the guide names every button in the library's selection bar", async () => {
 
 it("the guide names every button of a board's selection", async () => {
   render(wrap(<LibraryGrid query={{ board: board.id }} writableBoard={board} initial={page} />, qc(60_000)));
-  const names = new Set<string>(), select = screen.getByRole("button", { name: "Select" }), row = () => controls(select.parentElement!).filter((el) => /select|clear|done/i.test(el.textContent ?? ""));
-  const collect = () => { for (const el of row()) names.add(nameOf(el)); };
-  collect();
+  const select = screen.getByRole("button", { name: "Select" });
+  const names = new Set([nameOf(select)]);
   fireEvent.click(select);
-  const all = await screen.findByRole("button", { name: "Select all 2" });
-  collect();
+  names.add(nameOf(screen.getByRole("button", { name: "Done" })));
+  const bar = within(screen.getByRole("group", { name: "Board selection" }));
+  const all = await bar.findByRole("button", { name: "Select all 2" });
+  for (const n of barNames()) names.add(n);
   fireEvent.click(all);
-  await screen.findByRole("button", { name: "Clear all" });
-  collect();
+  await bar.findByRole("button", { name: "Clear all" });
   for (const n of barNames()) names.add(n);
   expect([...names].sort()).toEqual(expect.arrayContaining(["Ask", "Cancel", "Canvas", "Clear all", "Copy", "Delete", "Done", "Move", "Remix", "Remove", "Save", "Select", "Select all", "Setup"]));
   expect(unnamed(names, guide("selecting"))).toEqual([]);

@@ -5,6 +5,7 @@ import { useMemo, useState, type ReactNode } from "react";
 import { SelectionAgentActions } from "@/agent-ui/SelectionAgentActions";
 import { SetupAction } from "@/agent-ui/setup/SetupAction";
 import { cn } from "@/lib/cn";
+import { Button } from "@/ui";
 import { useInvalidateLibrary } from "../queries";
 import { SelectionCanvas } from "../SelectionCanvas";
 import { SaveButton } from "../SaveToBoard";
@@ -40,14 +41,9 @@ export function BoardSelection({ board, items, partial, children }: { board: Sou
     if (entries.length > 1) setPicker(item);
     else selectSaves(sel.ids.includes(item.id) ? selected.filter((s) => s.itemId !== item.id) : [...selected, entries[0]!]);
   };
-  const selectAll = sel.active && ready ? {
-    label: all ? "Clear all" : `Select ${scope} ${loaded.length}`,
-    disabled: !loaded.length,
-    onClick: () => selectSaves(all ? [] : loaded),
-  } : null;
 
   return (
-    <BoardSelectionContext.Provider value={{ source: { ...board, remove: (save) => openBatch("remove", [save]) }, selectAll, byItem, selectedIds, choose }}>
+    <BoardSelectionContext.Provider value={{ source: { ...board, remove: (save) => openBatch("remove", [save]) }, byItem, selectedIds, choose }}>
       {children}
       {sel.active && (
         <div className="pb-80 sm:pb-60 lg:pb-44">
@@ -57,6 +53,9 @@ export function BoardSelection({ board, items, partial, children }: { board: Sou
             ) : (
               <>
                 <span aria-live="polite" className="px-3 tabular-nums">{selected.length} selected</span>
+                <Button variant="secondary" size="lg" className="px-3 text-sm" disabled={!loaded.length} onClick={() => selectSaves(all ? [] : loaded)}>
+                  {all ? "Clear all" : `Select ${scope} ${loaded.length}`}
+                </Button>
                 {overLimit && <span role="alert">Choose up to {BATCH_SAVES_MAX} saves at a time.</span>}
                 {selected.length > 0 && (
                   <>

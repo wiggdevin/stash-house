@@ -20,7 +20,7 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 const header = async (description: string) => { board.description = description; render(wrap(await BoardPage({ params: Promise.resolve({ boardId: board.id }) }), qc(60000))); };
 
-it("keeps the selection toggle in the header and bulk selection in More", async () => {
+it("offers Select all in the empty selection bar and reveals Canvas in one tap", async () => {
   vi.spyOn(api, "saves").mockResolvedValue([{
     id: "s1", boardId: board.id, itemId: "one", part: null, note: null, order: "a0", savedAt: "2026-12-01",
   }]);
@@ -33,16 +33,22 @@ it("keeps the selection toggle in the header and bulk selection in More", async 
     screen.getByRole("button", { name: "Select" }), screen.getByTestId("share-button"), screen.getByTestId("board-more"),
   ]);
   fireEvent.click(screen.getByRole("button", { name: "Select" }));
+  const bar = within(screen.getByRole("group", { name: "Board selection" }));
+  const all = await bar.findByRole("button", { name: "Select all 1" });
+  expect(bar.getByText("0 selected")).toBeTruthy();
+  expect(bar.queryByRole("button", { name: "Canvas" })).toBeNull();
+  fireEvent.click(all);
+  expect(bar.getByText("1 selected")).toBeTruthy();
+  expect(bar.getByRole("button", { name: "Canvas" })).toBeTruthy();
+  fireEvent.click(bar.getByRole("button", { name: "Clear all" }));
+  expect(bar.getByText("0 selected")).toBeTruthy();
   const more = screen.getByTestId("board-more");
   fireEvent.click(more);
-  const menu = () => within(screen.getByTestId("board-more-menu"));
-  expect(menu().queryByTestId("board-delete")).toBeNull();
-  fireEvent.click(await menu().findByRole("button", { name: "Select all 1" }));
-  expect(screen.getByTestId("selection-bar").textContent).toContain("1 selected");
-  expect(document.activeElement).toBe(more);
+  const menu = within(screen.getByTestId("board-more-menu"));
+  expect(menu.queryByTestId("board-delete")).toBeNull();
+  expect(menu.queryByRole("button", { name: /Select all/ })).toBeNull();
   fireEvent.click(more);
-  fireEvent.click(menu().getByRole("button", { name: "Clear all" }));
-  expect(screen.getByTestId("selection-bar").textContent).toContain("0 selected");
+  expect(document.activeElement).toBe(more);
   fireEvent.click(screen.getByRole("button", { name: "Done" }));
 });
 

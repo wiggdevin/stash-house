@@ -8,7 +8,6 @@ export type SourceBoard = Pick<Board, "id" | "title">;
 export type RemoveFrom = { title: string; id: string; remove: (save: Save) => void };
 export const BoardSelectionContext = createContext<{
   source: RemoveFrom;
-  selectAll: { label: string; disabled: boolean; onClick: () => void } | null;
   byItem: Map<string, Save[]>;
   selectedIds: Set<string>;
   choose: (item: ItemSummary) => void;

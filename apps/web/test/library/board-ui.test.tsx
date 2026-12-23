@@ -56,6 +56,7 @@ describe("BoardTools sort, duplicate and merge", () => {
     expect(screen.getAllByRole("button")).toEqual([more]);
     fireEvent.click(more);
     const menu = screen.getByTestId("board-more-menu"), remove = screen.getByTestId("board-delete");
+    expect(within(menu).queryByRole("button", { name: /^(Select all|Select loaded|Clear all)/ })).toBeNull();
     expect(menu.lastElementChild).toBe(remove);
     expect(remove.previousElementSibling).toBe(within(menu).getByRole("separator"));
     expect(remove.classList.contains("text-destructive")).toBe(true);

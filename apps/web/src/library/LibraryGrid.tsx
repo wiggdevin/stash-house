@@ -111,7 +111,6 @@ function GridStatus({ secondary }: { secondary: boolean }) {
       <GridCount />
       {!secondary && <CatchUp />}
       {board && <div className="ml-auto flex flex-wrap items-center gap-1" role="group" aria-label="Board controls">
-        {board.selectAll && <Button variant="quiet" disabled={board.selectAll.disabled} onClick={board.selectAll.onClick}>{board.selectAll.label}</Button>}
         <BoardSelect />
       </div>}
     </div>

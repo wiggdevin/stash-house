@@ -5,6 +5,7 @@ import { SearchFilters } from "@/app/(library)/(browse)/search/SearchFilters";
 import { SearchTypeRow } from "@/library/pills/ReferenceTypeChips";
 import { LibraryGrid } from "@/library/LibraryGrid";
 import { PillRow } from "@/library/pills/PillRow";
+import { api } from "@/library/api-client";
 import { clearSelection, selection } from "@/library/stores";
 import { Tray } from "@/library/Tray";
 import { makeBoard, qc, wrap } from "./_ui";
@@ -154,6 +155,16 @@ it("leaves board selection controls available without offering Filters", () => {
   click("View");
   expect(screen.queryByTestId("grid-select")).toBeNull();
   expect(button("Select")).toBeTruthy();
+});
+
+it("keeps Select all disabled in the selection bar on an empty board", async () => {
+  vi.spyOn(api, "saves").mockResolvedValue([]);
+  render(wrap(<LibraryGrid query={{ board: "one" }} writableBoard={{ id: "one", title: "Board" }} initial={initial} />, qc(60000)));
+  click("Select");
+  const bar = screen.getByRole("group", { name: "Board selection" });
+  const all = await screen.findByRole("button", { name: "Select all 0" });
+  expect(bar.contains(all)).toBe(true);
+  expect(all).toHaveProperty("disabled", true);
 });
 
 it("returns keyboard focus after Shift+F10 and Escape, and preserves the grid shortcuts", () => {

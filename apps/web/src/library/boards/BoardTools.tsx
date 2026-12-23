@@ -4,11 +4,10 @@ import { appPath, BOARD_SORTS, type Board, type DuplicateImpact, type MergeImpac
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowDownUp, Check, Copy, FolderPlus, ListFilter, Merge, MoreHorizontal, Pencil, Shuffle, Trash2 } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useCallback, useContext, useRef, useState, type ReactNode } from "react";
+import { useCallback, useRef, useState, type ReactNode } from "react";
 import { cn } from "@/lib/cn";
 import { IconButton, Row } from "@/ui";
 import { BoardActionForm } from "../BoardActions";
-import { BoardSelectionContext } from "./board-saves";
 import { DeletePanel } from "./Deletions";
 import { SmartRule } from "./Smart";
 import { api, keys } from "../api-client";
@@ -27,7 +26,6 @@ type Panel = "more" | "sort" | "pick" | "rename" | "sub" | "delete" | "edit";
 export function BoardTools({ board, canDelete, children }: { board: Board; canDelete: boolean; children?: ReactNode }) {
   const router = useRouter(), qc = useQueryClient(), invalidate = useInvalidateLibrary();
   const smart = board.kind === "smart", own = board.origin === "user";
-  const selectAll = useContext(BoardSelectionContext)?.selectAll;
   const trigger = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState<Panel | null>(null);
   const expanded = open === "more" || open === "sort" || open === "pick";
@@ -55,7 +53,6 @@ export function BoardTools({ board, canDelete, children }: { board: Board; canDe
           <IconButton ref={trigger} data-testid="board-more" label="More board actions" icon={MoreHorizontal}
             aria-haspopup="dialog" aria-expanded={expanded} onClick={() => show(expanded ? null : "more")} />
           <Popover open={open === "more"} onClose={close} label="Board actions" testId="board-more-menu" className="w-64 border-0 bg-raised">
-            {selectAll && <Row disabled={selectAll.disabled} onClick={() => { selectAll.onClick(); close(); }}>{selectAll.label}</Row>}
             {smart ? <Row onClick={() => show("edit")}><ListFilter aria-hidden className="size-4" />Edit rule</Row> :
               <Row data-testid="board-sort" aria-label={`Sort: ${SORT_LABEL[current]}`} aria-haspopup="dialog" onClick={() => show("sort")}>
                 <ArrowDownUp aria-hidden className="size-4" />Sort<span className="ml-auto text-muted-foreground">{SORT_LABEL[current]}</span>
