@@ -119,7 +119,7 @@ const FrameView = memo(function FrameView(p: FrameViewProps) {
         {(busy || working) && <Badge data-testid={`maker-frame-busy-${f.id}`} role="status" className={CORNER + " inline-flex items-center gap-1"} style={{ transform: `scale(${px})`, transformOrigin: "top right" }}><Loader2 className="size-3 animate-spin motion-reduce:animate-none" aria-hidden />{working ? "Working" : "Generating"}</Badge>}
       </div>
       <div className="pointer-events-none absolute inset-0" aria-hidden={!frameSelected && !childSelected}>
-        {(frameSelected || dropTarget) && <SelectionRing width={(dropTarget ? 3 : 2) * px} radius={decor?.radius} />}
+        {(frameSelected || dropTarget) && <SelectionRing width={(dropTarget ? 3 : 2) * px} style={{ borderRadius: decor?.radius }} />}
         {frameSelected && decor && (["safeTop", "safeBottom"] as const).filter((k) => decor[k] > 0).map((k) => <div key={k} data-testid={`maker-frame-safe-${k === "safeTop" ? "top" : "bottom"}-${f.id}`} className="absolute right-0 left-0 border-t border-dashed border-brand/60" style={{ [k === "safeTop" ? "top" : "bottom"]: decor[k], borderTopWidth: px }} />)}
         {dropTarget && <Badge className="absolute top-2 left-2 whitespace-nowrap" style={{ transform: `scale(${px})`, transformOrigin: "top left" }}>Drop as layer</Badge>}
         {kids.filter((k) => selected.has(k.id)).map((k) => (

@@ -100,6 +100,10 @@
   "canvas/ReferenceEditor.tsx": {
     "button": 1
   },
+  "canvas/part.tsx": {
+    "radius": 1,
+    "text": 1
+  },
   "genui/PanelBoundary.tsx": {
     "button": 1
   },
