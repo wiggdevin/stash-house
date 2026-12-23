@@ -228,3 +228,15 @@ it("moves the filter fade with the scroll position", () => {
   expect(row.hasAttribute("data-right")).toBe(false);
   expect(row.hasAttribute("data-left")).toBe(true);
 });
+
+it("shows a hint inside the element that fills the screen", async () => {
+  render(<TooltipProvider><div data-testid="stage"><IconButton icon={Bookmark} label="Replay" /></div></TooltipProvider>);
+  const stage = screen.getByTestId("stage");
+  Object.defineProperty(document, "fullscreenElement", { configurable: true, value: stage });
+  try {
+    const button = screen.getByRole("button", { name: "Replay" });
+    fireEvent.pointerMove(button, { pointerType: "mouse" });
+    const hint = await screen.findByRole("tooltip");
+    expect(stage.contains(hint)).toBe(true);
+  } finally { Reflect.deleteProperty(document, "fullscreenElement"); }
+});
