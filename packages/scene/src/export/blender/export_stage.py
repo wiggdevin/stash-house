@@ -47,8 +47,9 @@ holds = [(float(a), float(b)) for a, b in holds]
 whole = frames - 2 * len(holds)
 if whole < 1 or whole > 24 * 61 + 1:
     fail("frame count out of range")
-# Each pair inside the show, after the one before, with no whole frame between its two codes.
-if any(not (0 < a < b < whole - 1) or math.ceil(a) < b for a, b in holds) or any(c <= b for (_, b), (c, _) in zip(holds, holds[1:])):
+# Each pair inside the show, after the one before, with no whole frame between its two codes. A jump may be held at
+# the last frame: the show ends on its new side.
+if any(not (0 < a < b <= whole - 1) or math.ceil(a) < b for a, b in holds) or any(c <= b for (_, b), (c, _) in zip(holds, holds[1:])):
     fail("the holds are not in order inside the show")
 sc.frame_start = 0
 sc.frame_end = frames - 1
@@ -325,6 +326,11 @@ def add_model(m):
     for o in new:
         p = o.parent
         if o.parent_type == "BONE" and p is not None and p.type == "ARMATURE" and o.parent_bone in p.data.bones:
+            # A skeleton mirrored along all three axes has no positive scale to divide by, and the importer's length
+            # for it is neither this rule's nor its size's (both measured 1 to 2 mm off on a small figure), so such a
+            # part cannot be placed where the model draws it.
+            if max(p.scale) <= 0:
+                fail("%s: a part hangs from a joint of a skeleton mirrored along all three axes, which Blender's importer places off where the model draws it" % key)
             o.location.y -= p.data.bones[o.parent_bone].length * (1.0 - max(p.scale))
     # Every skeleton starts at its node rest pose, whatever the importer left on it.
     scales = m.get("nodeScales", {})

@@ -3,14 +3,15 @@
 import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const calls = vi.hoisted(() => ({ sha: [] as Uint8Array[], bake: 0, floor: 0 }));
+const calls = vi.hoisted(() => ({ sha: [] as Uint8Array[], bake: 0, floor: 0, fail: false }));
 vi.mock("../src/hash.ts", async (orig) => {
   const m = await orig<typeof import("../src/hash.ts")>();
   return { ...m, sha256: (b: Uint8Array) => { calls.sha.push(b); return m.sha256(b); } };
 });
 vi.mock("../src/evaluate.ts", async (orig) => {
   const m = await orig<typeof import("../src/evaluate.ts")>();
-  return { ...m, bake: (...a: Parameters<typeof m.bake>) => { calls.bake++; return m.bake(...a); } };
+  // The planner builds motion with bakeIn (bake is a wrapper the planner never calls), so that is what is counted.
+  return { ...m, bakeIn: (...a: Parameters<typeof m.bakeIn>) => { calls.bake++; if (calls.fail) throw new RangeError("Maximum call stack size exceeded"); return m.bakeIn(...a); } };
 });
 vi.mock("../src/glb/index.ts", async (orig) => {
   const m = await orig<typeof import("../src/glb/index.ts")>();
@@ -22,7 +23,7 @@ const { castScene, clipFigure, clipScene } = await import("./fixtures/clip.ts");
 const { build } = await import("./fixtures/build.ts");
 const { packGlb } = await import("./fixtures/glb-writer.ts");
 const { inspectGlb } = await import("../src/glb/index.ts");
-beforeEach(() => { calls.sha.length = 0; calls.bake = 0; calls.floor = 0; });
+beforeEach(() => { calls.sha.length = 0; calls.bake = 0; calls.floor = 0; calls.fail = false; });
 
 describe("motion that cannot fit the data file is refused before it is built (3a)", () => {
   it("refuses 32 figures of 23 joints for 60 s with a plain sentence, without building any motion", () => {
@@ -45,12 +46,21 @@ describe("motion that cannot fit the data file is refused before it is built (3a
     const clips = [{ name: "wave", channels: keys.map((joint, i) => ({ joint, path: "rotation" as const, times: [0, 0.37, 0.71, 1], values: [1, 3, -2, 1].flatMap((n) => q(i, n)) })) }];
     const c = castScene(5, 70, 60, { clips });
     expect(5 * 70 * 1441).toBeLessThanOrEqual(MAX_JOINT_FRAMES);
+    calls.bake = 0;
     const p = planExport(c.input, { [c.digest]: c.bytes });
     if (!p.ok) throw new Error(p.message);
+    // The count above is a real one: a show that fits is built through it.
+    expect(calls.bake).toBeGreaterThan(0);
     expect(p.plan.dataJson).toBe(JSON.stringify(p.plan.data));
     expect(p.plan.dataJson.length).toBeGreaterThan(64 * 1024 * 1024);
     expect(p.plan.dataJson.length).toBeLessThan(MAX_DATA_BYTES);
   }, 60_000);
+
+  it("turns an exception while planning into a plain refusal instead of letting it escape", () => {
+    const c = castScene(1, 23, 2);
+    calls.fail = true;
+    expect(planExport(c.input, { [c.digest]: c.bytes })).toEqual({ ok: false, reason: "error", message: "The stage could not be planned for export (Maximum call stack size exceeded), so nothing was exported." });
+  });
 
   it("lets an option lower a limit, never raise it or switch it off", () => {
     expect([undefined, Number.NaN, Number.POSITIVE_INFINITY, 101, "5" as unknown as number].map((v) => lowerLimit(v, 100))).toEqual([100, 100, 100, 100, 100]);
