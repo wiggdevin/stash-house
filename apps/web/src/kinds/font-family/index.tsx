@@ -3,7 +3,8 @@ import { useId, useState } from "react";
 import type { FontFamilyItem } from "@stash/schema";
 import type { CardProps, DetailProps, SheetProps } from "@/contracts";
 import { cn } from "@/lib/cn";
-import { Chip, chipToggleCls, DetailShell, KindCard, MediaImage, MetaList, Section, sheetDetail, SheetShell, viewNumber, viewRecord, viewString, viewWriter } from "../shared/ui";
+import { Badge, Field, FilterChip } from "@/ui";
+import { DetailShell, KindCard, MediaImage, MetaList, Section, sheetDetail, SheetShell, viewNumber, viewRecord, viewString, viewWriter } from "../shared/ui";
 import { FontFaces, fontStack } from "./font-face";
 
 interface TesterState { text: string; size: number; weight: number; style: "normal" | "italic"; axes: Record<string, number>; }
@@ -25,9 +26,9 @@ function Specimen({ item, state, testId, className }: { item: FontFamilyItem; st
 
 function Slider({ id, testId, label, unit = "", min, max, step, value, onChange }: { id: string; testId: string; label: string; unit?: string; min: number; max: number; step: number; value: number; onChange: (v: number) => void }) {
   return (
-    <label htmlFor={id} className="block space-y-1 text-xs text-muted-foreground">
-      <span className="flex justify-between"><span>{label}</span><span className="font-mono text-gray-300">{value}{unit}</span></span>
-      <input id={id} data-testid={testId} type="range" min={min} max={max} step={step} value={value} onChange={(e) => { const v = Number(e.target.value); if (Number.isFinite(v)) onChange(v); }} className="block w-full accent-white" />
+    <label htmlFor={id} className="grid min-w-0 gap-1 text-sm text-muted-foreground">
+      <span className="flex justify-between"><span>{label}</span><span className="text-foreground tabular-nums">{value}{unit}</span></span>
+      <input id={id} data-testid={testId} type="range" min={min} max={max} step={step} value={value} onChange={(e) => { const v = Number(e.target.value); if (Number.isFinite(v)) onChange(v); }} className="w-full accent-white max-sm:min-h-11 pointer-coarse:min-h-11" />
     </label>
   );
 }
@@ -35,11 +36,8 @@ function Slider({ id, testId, label, unit = "", min, max, step, value, onChange 
 function TesterControls({ item, state, onChange, testIdPrefix = "font" }: { item: FontFamilyItem; state: TesterState; onChange: (patch: Partial<TesterState>) => void; testIdPrefix?: string }) {
   const p = item.payload, id = useId(), italic = p.styles.includes("italic") || p.files.some((f) => f.style === "italic");
   return (
-    <div className="space-y-4">
-      <label htmlFor={`${id}-text`} className="block space-y-1 text-xs text-muted-foreground">
-        <span>Sample text</span>
-        <input id={`${id}-text`} data-testid={`${testIdPrefix}-sample-text`} value={state.text} onChange={(e) => onChange({ text: e.target.value })} className="block h-9 w-full rounded-md border border-input bg-gray-950 px-3 text-sm text-white" />
-      </label>
+    <div className="grid grid-cols-1 gap-4">
+      <Field label="Sample text" id={`${id}-text`} data-testid={`${testIdPrefix}-sample-text`} value={state.text} onChange={(e) => onChange({ text: e.target.value })} className="w-full" />
       <div className="grid gap-4 sm:grid-cols-2">
         <Slider id={`${id}-size`} testId={`${testIdPrefix}-size`} label="Size" unit="px" min={8} max={200} step={1} value={state.size} onChange={(v) => onChange({ size: v })} />
         {p.axes.map((a) => (
@@ -47,13 +45,13 @@ function TesterControls({ item, state, onChange, testIdPrefix = "font" }: { item
         ))}
       </div>
       {p.weights.length > 0 && (
-        <div role="group" aria-label="Weight" className="flex flex-wrap gap-1.5">
-          {p.weights.map((w) => <button key={w} type="button" data-testid={`${testIdPrefix}-weight-${w}`} aria-label={`Weight ${w}`} aria-pressed={state.weight === w} onClick={() => onChange(p.axes.some((a) => a.tag === "wght") ? { weight: w, axes: { ...state.axes, wght: w } } : { weight: w })} className={chipToggleCls(state.weight === w)}>{w}</button>)}
+        <div role="group" aria-label="Weight" className="flex flex-wrap gap-2">
+          {p.weights.map((w) => <FilterChip key={w} selected={state.weight === w} data-testid={`${testIdPrefix}-weight-${w}`} aria-label={`Weight ${w}`} onClick={() => onChange(p.axes.some((a) => a.tag === "wght") ? { weight: w, axes: { ...state.axes, wght: w } } : { weight: w })}>{w}</FilterChip>)}
         </div>
       )}
       {italic && (
-        <div role="group" aria-label="Style" className="flex gap-1.5">
-          {(["normal", "italic"] as const).map((s) => <button key={s} type="button" data-testid={`${testIdPrefix}-style-${s}`} aria-label={`Style ${s}`} aria-pressed={state.style === s} onClick={() => onChange({ style: s })} className={chipToggleCls(state.style === s)}>{s === "normal" ? "Roman" : "Italic"}</button>)}
+        <div role="group" aria-label="Style" className="flex gap-2">
+          {(["normal", "italic"] as const).map((s) => <FilterChip key={s} selected={state.style === s} data-testid={`${testIdPrefix}-style-${s}`} aria-label={`Style ${s}`} onClick={() => onChange({ style: s })}>{s === "normal" ? "Roman" : "Italic"}</FilterChip>)}
         </div>
       )}
     </div>
@@ -69,8 +67,8 @@ export function FontFamilyDetail({ item }: DetailProps<"font-family">) {
     <DetailShell kind="font-family" title={p.family} summary={item.summary} label="Font family">
       <FontFaces item={item} />
       <Section title="Type tester" testId="font-tester">
-        <div className="overflow-hidden rounded-grid bg-gray-900 p-6"><Specimen item={item} state={state} testId="font-specimen" /></div>
-        {!p.files.length && <p data-testid="font-no-files" className="text-xs text-muted-foreground">No font files on disk for this family. The tester uses a system fallback; see the specimens below.</p>}
+        <div className="overflow-hidden rounded-card bg-surface p-block"><Specimen item={item} state={state} testId="font-specimen" /></div>
+        {!p.files.length && <p data-testid="font-no-files" className="text-xs text-muted-foreground">No font files for this family. The tester uses a system font.</p>}
         <TesterControls item={item} state={state} onChange={(next) => setState((s) => ({ ...s, ...next }))} testIdPrefix="font" />
       </Section>
       {p.weights.length > 0 && (
@@ -79,8 +77,8 @@ export function FontFamilyDetail({ item }: DetailProps<"font-family">) {
         </Section>
       )}
       <MetaList testId="font-meta" rows={[["Classification", p.classification], ["Designer", p.designer], ["Licence", p.licence], ["Styles", p.styles.join(", ")], ["Variable", p.variable ? "Yes" : "No"], ["Files", p.files.length ? p.files.map((f) => f.label).join(", ") : null]]} />
-      {p.pairsWith.length > 0 && <Section title="Pairs with" testId="font-pairs"><div className="flex flex-wrap gap-2">{p.pairsWith.map((pair, i) => <Chip key={`${pair.family}-${i}`} testId={`font-pair-${i}`}>{pair.family}{pair.role && <span className="ml-1.5 text-muted-foreground">{pair.role}</span>}</Chip>)}</div></Section>}
-      {p.specimens.length > 0 && <Section title="Specimens" testId="font-specimens"><div className="grid gap-4 md:grid-cols-2">{p.specimens.map((s, i) => <MediaImage key={i} media={s} alt={`${p.family} specimen ${i + 1}`} className="w-full" />)}</div></Section>}
+      {p.pairsWith.length > 0 && <Section title="Pairs with" testId="font-pairs"><div className="flex flex-wrap gap-2">{p.pairsWith.map((pair, i) => <Badge key={`${pair.family}-${i}`} data-testid={`font-pair-${i}`}>{pair.family}{pair.role && <span className="ml-1.5 text-muted-foreground">{pair.role}</span>}</Badge>)}</div></Section>}
+      {p.specimens.length > 0 && <Section title="Specimens" testId="font-specimens"><div className="grid gap-stack md:grid-cols-2">{p.specimens.map((s, i) => <MediaImage key={i} media={s} alt={`${p.family} specimen ${i + 1}`} className="w-full" />)}</div></Section>}
     </DetailShell>
   );
 }
@@ -99,7 +97,7 @@ export function FontFamilySheet({ item, node, screenWidth, onViewChange }: Sheet
   return (
     <SheetShell kind="font-family" title={item.payload.family} detail={detail}>
       <FontFaces item={item} />
-      <Specimen item={item} state={detail === "tiny" ? { ...state, text: "Aa", size: Math.min(state.size, 48) } : state} testId="font-sheet-specimen" className="min-h-0 overflow-hidden" />
+      <Specimen item={item} state={detail === "tiny" ? { ...state, text: "Aa", size: Math.min(state.size, 48) } : state} testId="font-sheet-specimen" className={detail === "full" ? "shrink-0" : "min-h-0 overflow-hidden"} />
       {detail === "full" && <TesterControls item={item} state={state} onChange={onChange} testIdPrefix="font-sheet" />}
     </SheetShell>
   );

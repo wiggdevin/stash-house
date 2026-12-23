@@ -22,9 +22,8 @@ export function PaletteDetail({ item }: DetailProps<"palette">) {
   return (
     <DetailShell kind="palette" title={item.title} summary={item.summary} label="Palette">
       <div aria-hidden className="flex h-40 w-full overflow-hidden rounded-grid">{sw.map((s, i) => <span key={`${s.hex}-${i}`} className="h-full flex-1" style={{ backgroundColor: s.hex }} />)}</div>
-      <Section title={`Swatches (${sw.length})`} testId="palette-swatches">
+      <Section title={`Swatches (${sw.length})`} testId="palette-swatches" action={<CopyButton text={sw.map((s) => s.hex.toUpperCase()).join(", ")} label="Copy all hex values" testId="palette-copy-all">Copy all</CopyButton>}>
         <Swatches swatches={sw} testIdPrefix="palette-swatch" />
-        <CopyButton text={sw.map((s) => s.hex.toUpperCase()).join(", ")} label="Copy all hex values" testId="palette-copy-all">Copy all</CopyButton>
       </Section>
     </DetailShell>
   );
