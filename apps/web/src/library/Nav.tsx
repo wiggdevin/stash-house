@@ -26,8 +26,8 @@ export function Nav() {
   ];
 
   return (
-    <header className="sticky top-0 z-30 flex items-center justify-center px-4 pt-[18px] min-[600px]:px-page">
-      <nav aria-label="Main" data-testid="nav-pill" className="flex h-16 w-full max-w-[920px] items-center gap-2 rounded-full bg-gray-900/90 pr-2 pl-5 backdrop-blur-[50px]">
+    <header className="sticky top-0 z-30 flex items-center justify-center px-(--bar-edge) pt-[18px]">
+      <nav aria-label="Main" data-testid="nav-pill" className="browse-bar flex h-16 w-full items-center gap-2 pr-2 pl-5">
         <Link href="/" data-testid="nav-home" aria-label="Stash House home (H)" className="shrink-0 text-xl font-semibold tracking-tight text-white min-[600px]:text-2xl">Stash<span className="max-sm:sr-only"> House</span></Link>
         <SearchBar />
         <Link href="/inbox" className={cn(link(pathname === "/inbox"), "hidden sm:inline-flex")}>Inbox <InboxCount /></Link>

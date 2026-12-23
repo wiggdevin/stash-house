@@ -11,7 +11,7 @@ import { SmartButton } from "@/library/boards/Smart";
 import { BoardManager } from "@/library/boards/Deletions";
 import { BoardTools } from "@/library/boards/BoardTools";
 import { shortAge } from "@/library/format";
-import { LibraryGrid } from "@/library/LibraryGrid";
+import { GridCount, LibraryGrid } from "@/library/LibraryGrid";
 import { boardCard, childBoards, findBoard, libraryGenerated, listItems } from "@/library/server/catalog";
 import { safeDecode } from "@/library/server/http";
 import { ShareButton } from "@/library/ShareButton";
@@ -36,7 +36,7 @@ export default async function BoardPage({ params }: Props) {
   const made = board.id === MADE_BOARD_ID;
   const when = board.origin === "user" ? (board.updatedAt ?? board.createdAt) : made ? null : libraryGenerated();
   const age = shortAge(when);
-  return (
+  const heading = (
     <>
       <div className="grid grid-cols-[auto_1fr] items-start gap-x-4 gap-y-5 pt-6 pb-16 sm:pt-14 xl:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] xl:gap-y-4 lg:pt-12 lg:pb-20" data-testid="board-header" data-origin={board.origin}>
         <Link href={parent ? `/b/${encodeURIComponent(parent.id)}` : "/boards"} aria-label={parent ? `Back to ${parent.title}` : "Back to boards"} data-testid="board-back" className="-ml-2.5 inline-flex size-10 items-center justify-center justify-self-start rounded-full text-gray-400 hover:bg-gray-900 hover:text-white">
@@ -45,8 +45,8 @@ export default async function BoardPage({ params }: Props) {
         <div className="col-span-2 row-start-2 mx-auto min-w-0 max-w-[480px] text-center [overflow-wrap:anywhere] xl:col-span-1 xl:col-start-2 xl:row-start-1">
           {parent && <p className="text-xs text-muted-foreground">{parent.title}</p>}
           <h1 className="text-4xl2 text-white">{board.title}</h1>
-          <p className="mt-1 text-sm2 text-gray-500" data-testid="board-meta">
-            {board.itemCount.toLocaleString("en-US")} {board.itemCount === 1 ? "save" : "saves"}
+          <p className="mt-1 text-xs text-muted-foreground" data-testid="board-meta">
+            <GridCount />
             {age && <><span aria-hidden className="mx-2">·</span><time dateTime={when ?? undefined}>Updated {age === "now" ? "just now" : `${age} ago`}</time></>}
           </p>
           {board.description && (
@@ -67,14 +67,16 @@ export default async function BoardPage({ params }: Props) {
           <BoardManager canDelete={scope.role === "owner"} boards={children} label="Sub-boards" />
         </section>
       )}
-      <LibraryGrid
-        query={query}
-        smartId={board.kind === "smart" ? board.id : undefined}
-        writableBoard={acceptsSaves(board) ? { id: board.id, title: board.title } : undefined}
-        initial={{ items: initial.items, pageInfo: { nextCursor: initial.nextCursor, total: initial.total } }}
-        label={board.title}
-        empty={board.kind === "smart" ? "No items match this rule yet." : made ? "Nothing made yet. Select a frame on a canvas and press Save to Made." : board.origin === "user" ? "Nothing saved here yet. Open an item and press S to save it." : "This board is empty."}
-      />
     </>
+  );
+  return (
+    <LibraryGrid heading={heading}
+      query={query}
+      smartId={board.kind === "smart" ? board.id : undefined}
+      writableBoard={acceptsSaves(board) ? { id: board.id, title: board.title } : undefined}
+      initial={{ items: initial.items, pageInfo: { nextCursor: initial.nextCursor, total: initial.total } }}
+      label={board.title}
+      empty={board.kind === "smart" ? "No items match this rule yet." : made ? "Nothing made yet. Select a frame on a canvas and press Save to Made." : board.origin === "user" ? "Nothing saved here yet. Open an item and press S to save it." : "This board is empty."}
+    />
   );
 }

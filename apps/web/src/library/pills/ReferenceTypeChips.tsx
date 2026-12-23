@@ -1,9 +1,10 @@
 "use client";
 import { REFERENCE_TYPES, type FacetsResponse, type ReferenceType } from "@stash/schema";
-import { useRef } from "react";
+import { FilterRow } from "@/ui";
+import { useRef, type ReactNode } from "react";
 import type { ItemsQuery } from "../api-client";
 import { queryString } from "../maker-api";
-import { FilterPill, pillScrollerClass } from "./FilterPill";
+import { FilterPill } from "./FilterPill";
 import { useFacets, useSelectedPillScroll } from "./use-pills";
 
 const LABELS: Record<ReferenceType, string> = {
@@ -23,12 +24,13 @@ export function ReferenceTypeChips({ query, path, facets }: { query: ItemsQuery;
   );
 }
 
-export function SearchTypeRow({ query }: { query: ItemsQuery }) {
+export function SearchTypeRow({ query, children }: { query: ItemsQuery; children: ReactNode }) {
   const facets = useFacets(query), scroller = useRef<HTMLDivElement>(null);
   useSelectedPillScroll(scroller, query.type ? `type-${query.type}` : undefined, !facets.isPending);
   return (
-    <div ref={scroller} role="navigation" aria-label="Reference types" className={pillScrollerClass}>
+    <FilterRow navigation={scroller} label="Search filters">
+      {children}
       <ReferenceTypeChips query={query} path="/search" facets={facets.data} />
-    </div>
+    </FilterRow>
   );
 }

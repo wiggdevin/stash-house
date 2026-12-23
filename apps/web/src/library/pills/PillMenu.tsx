@@ -8,7 +8,7 @@ import { cn } from "@/lib/cn";
 import { menuRow } from "./pill-style";
 import { usePillMutations } from "./use-pills";
 
-const iconBtn = "inline-flex size-7 shrink-0 items-center justify-center rounded-lg text-gray-400 outline-none transition-colors duration-100 hover:bg-white/[.08] hover:text-white focus-visible:ring-2 focus-visible:ring-gray-400 disabled:pointer-events-none disabled:opacity-30";
+const iconBtn = "inline-flex size-7 max-sm:size-11 pointer-coarse:size-11 shrink-0 items-center justify-center rounded-lg text-gray-400 outline-none transition-colors duration-100 hover:bg-white/[.08] hover:text-white focus-visible:ring-2 focus-visible:ring-gray-400 disabled:pointer-events-none disabled:opacity-30";
 
 export function PillMenu({ pills, focus, onDone }: { pills: Pill[]; focus: string | null; onDone: () => void }) {
   const [view, setView] = useState<"manage" | "new">("manage"), [error, setError] = useState<Error | null>(null);
@@ -33,10 +33,10 @@ function PillRowItem({ pill, prev, next, focused, onResult }: { pill: Pill; prev
   const busy = m.update.isPending || m.remove.isPending;
   const save = (e: FormEvent) => { e.preventDefault(); const t = label.trim(); if (t && t !== pill.label) m.update.mutate({ id: pill.id, patch: { label: t } }, report); setEditing(false); };
   return (
-    <li ref={ref} data-testid={`pill-manage-${pill.slug}`} className={cn("flex h-[34px] items-center gap-1 rounded-[10px] pr-1 pl-2.5", focused && "bg-white/[.06]")}>
+    <li ref={ref} data-testid={`pill-manage-${pill.slug}`} className={cn("flex h-[34px] max-sm:h-11 pointer-coarse:h-11 items-center gap-1 rounded-[10px] pr-1 pl-2.5", focused && "bg-white/[.06]")}>
       {editing ? (
         <form onSubmit={save} className="flex min-w-0 flex-1 items-center gap-1">
-          <input autoFocus data-escape-local data-testid={`pill-rename-input-${pill.slug}`} aria-label={`New name for ${pill.label}`} value={label} maxLength={40} onChange={(e) => setLabel(e.target.value)} onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); setEditing(false); setLabel(pill.label); } }} className="h-7 min-w-0 flex-1 rounded-lg bg-white/[.06] px-2 text-[15px] text-white outline-none focus:ring-1 focus:ring-white/25" />
+          <input autoFocus data-escape-local data-testid={`pill-rename-input-${pill.slug}`} aria-label={`New name for ${pill.label}`} value={label} maxLength={40} onChange={(e) => setLabel(e.target.value)} onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); setEditing(false); setLabel(pill.label); } }} className="h-7 max-sm:min-h-11 pointer-coarse:min-h-11 min-w-0 flex-1 rounded-lg bg-white/[.06] px-2 text-[15px] text-white outline-none focus:ring-1 focus:ring-white/25" />
           <button type="submit" aria-label="Save name" data-testid={`pill-rename-save-${pill.slug}`} className={iconBtn}><Check aria-hidden className="size-4" /></button>
         </form>
       ) : (
@@ -57,7 +57,7 @@ function NewPill({ onCancel, onDone }: { onCancel: () => void; onDone: () => voi
   const router = useRouter(), { create } = usePillMutations();
   const [label, setLabel] = useState(""), [q, setQ] = useState(""), [kinds, setKinds] = useState<ItemKind[]>([]);
   const ready = label.trim().length > 0 && (kinds.length > 0 || q.trim().length > 0);
-  const field = "h-[38px] w-full rounded-[10px] bg-white/[.06] px-3 text-[15px] text-white placeholder:text-muted-foreground outline-none focus:ring-1 focus:ring-white/25";
+  const field = "h-[38px] max-sm:min-h-11 pointer-coarse:min-h-11 w-full rounded-[10px] bg-white/[.06] px-3 text-[15px] text-white placeholder:text-muted-foreground outline-none focus:ring-1 focus:ring-white/25";
   const submit = (e: FormEvent) => {
     e.preventDefault(); if (!ready) return;
     create.mutate({ label: label.trim(), filter: { ...(kinds.length ? { kinds } : {}), ...(q.trim() ? { q: q.trim() } : {}) } }, { onSuccess: (pill) => { onDone(); router.push(appPath(`/?tab=${encodeURIComponent(pill.slug)}`), { scroll: false }); } });
@@ -69,10 +69,10 @@ function NewPill({ onCancel, onDone }: { onCancel: () => void; onDone: () => voi
       <input aria-label="Search words (optional)" data-testid="pill-new-q" placeholder="Search words (optional)" maxLength={200} value={q} onChange={(e) => setQ(e.target.value)} className={field} />
       <fieldset className="flex flex-wrap gap-1.5">
         <legend className="mb-1.5 text-[13px] text-gray-400">Kinds</legend>
-        {ITEM_KINDS.map((k) => { const on = kinds.includes(k); return <button key={k} type="button" aria-pressed={on} data-testid={`pill-new-kind-${k}`} onClick={() => setKinds((ks) => (on ? ks.filter((x) => x !== k) : [...ks, k]))} className={cn("h-7 rounded-full px-3 text-[13px] font-medium transition-colors duration-150", on ? "bg-white text-black" : "border border-gray-800 text-gray-300 hover:border-gray-600")}>{KIND_RENDERERS[k].label}</button>; })}
+        {ITEM_KINDS.map((k) => { const on = kinds.includes(k); return <button key={k} type="button" aria-pressed={on} data-testid={`pill-new-kind-${k}`} onClick={() => setKinds((ks) => (on ? ks.filter((x) => x !== k) : [...ks, k]))} className={cn("h-7 max-sm:min-h-11 pointer-coarse:min-h-11 rounded-full px-3 text-[13px] font-medium transition-colors duration-150", on ? "bg-white text-black" : "border border-gray-800 text-gray-300 hover:border-gray-600")}>{KIND_RENDERERS[k].label}</button>; })}
       </fieldset>
       {create.error && <p role="alert" className="text-[13px] text-red-300">{create.error.message}</p>}
-      <button type="submit" data-testid="pill-new-save" disabled={!ready || create.isPending} className="mt-1 h-[42px] rounded-full bg-white text-[15px] font-medium text-black transition-opacity duration-150 disabled:opacity-40">{create.isPending ? "Saving…" : "Save filter"}</button>
+      <button type="submit" data-testid="pill-new-save" disabled={!ready || create.isPending} className="mt-1 min-h-11 rounded-full bg-white text-[15px] font-medium text-black transition-opacity duration-150 disabled:opacity-40">{create.isPending ? "Saving…" : "Save filter"}</button>
     </form>
   );
 }

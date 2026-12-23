@@ -189,10 +189,6 @@
     "title": 1,
     "radius": 1
   },
-  "favorites/LibraryFilters.tsx": {
-    "radius": 2,
-    "button": 2
-  },
   "genui/PanelBoundary.tsx": {
     "button": 1
   },
@@ -304,9 +300,6 @@
     "button": 4,
     "color": 1
   },
-  "library/ExactColour.tsx": {
-    "button": 2
-  },
   "library/Inbox.tsx": {
     "button": 13,
     "radius": 1
@@ -320,10 +313,8 @@
     "button": 4
   },
   "library/LibraryGrid.tsx": {
-    "button": 12,
-    "radius": 9,
-    "title": 5,
-    "color": 2
+    "button": 4,
+    "radius": 3
   },
   "library/MadeFrom.tsx": {
     "radius": 3,
@@ -339,7 +330,7 @@
     "title": 2
   },
   "library/Nav.tsx": {
-    "radius": 4,
+    "radius": 3,
     "button": 1
   },
   "library/Panel.tsx": {
@@ -409,17 +400,11 @@
     "button": 6,
     "radius": 2
   },
-  "library/pills/FilterPill.tsx": {
-    "text": 1
-  },
   "library/pills/PillMenu.tsx": {
     "radius": 6,
     "button": 10,
     "color": 2,
     "text": 10
-  },
-  "library/pills/PillRow.tsx": {
-    "button": 1
   },
   "library/pills/RecentSearches.tsx": {
     "text": 2,
@@ -427,8 +412,7 @@
     "radius": 2
   },
   "library/pills/pill-style.ts": {
-    "radius": 2,
-    "text": 1
+    "radius": 1
   },
   "maker-canvas/FrameLayer.tsx": {
     "radius": 7,

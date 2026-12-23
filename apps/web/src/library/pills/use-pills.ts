@@ -50,7 +50,10 @@ export function useSelectedPillScroll(scroller: RefObject<HTMLDivElement | null>
     const strip = scroller.current, chip = strip?.querySelector<HTMLElement>(`[data-testid="${selectedId}"]`);
     if (!strip || !chip) return;
     const bounds = strip.getBoundingClientRect(), rect = chip.getBoundingClientRect();
-    if (rect.left < bounds.left || rect.right > bounds.right - 32) strip.scrollLeft += rect.left - bounds.left;
+    const inset = parseFloat(getComputedStyle(strip).scrollPaddingInlineStart) || 0;
+    if (rect.left < bounds.left + inset || rect.right >= bounds.right - inset) {
+      strip.scrollLeft += rect.left - bounds.left - inset;
+    }
     last.current = selectedId;
   }, [scroller, selectedId, ready]);
 }

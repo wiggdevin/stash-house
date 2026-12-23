@@ -562,6 +562,7 @@ it("shows a neutral picker and removable colour filter", () => {
   render(wrap(<><ExactColour apply={vi.fn()} /><LibraryGrid query={{ nearColor: "abcdef" }} initial={{items: [],pageInfo}} /></>));
   expect((screen.getByLabelText("Pick a colour") as HTMLInputElement).value).toBe("#7b7b7b");
   expect(screen.getByLabelText(/Colour code/)).toBeTruthy();
+  fireEvent.click(button("Colour"));
   fireEvent.click(button("Remove colour #abcdef"));
   expect(router.push).toHaveBeenCalledWith("/", { scroll: false });
 });

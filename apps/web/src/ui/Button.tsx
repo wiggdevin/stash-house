@@ -37,9 +37,10 @@ type IconProps = Props & {
   shortcut?: string;
   pressed?: boolean;
   indicator?: string;
+  indicatorColor?: string;
 };
 
-export function IconButton({ label, shortcut, pressed, indicator, variant = "quiet", size = "sm", className, ...props }: IconProps) {
+export function IconButton({ label, shortcut, pressed, indicator, indicatorColor, variant = "quiet", size = "sm", className, ...props }: IconProps) {
   // The name would cover the menu this button has just opened.
   const menuOpen = props["aria-expanded"] === true || props["aria-expanded"] === "true";
   return (
@@ -47,7 +48,7 @@ export function IconButton({ label, shortcut, pressed, indicator, variant = "qui
       <Control iconOnly {...props} size={size} variant={variant}
         className={cn(indicator && "relative", pressed && "bg-pressed text-paper actionable:hover:bg-pressed actionable:hover:text-paper ring-1 ring-inset ring-paper", className)}
         aria-label={label} aria-pressed={pressed}>
-        {indicator && <span aria-hidden className="absolute top-1/2 left-1/2 -mt-3.5 ml-1 size-1.5 rounded-control bg-foreground ring-2 ring-surface" />}
+        {indicator && <span aria-hidden style={{ backgroundColor: indicatorColor }} className="absolute top-1/2 left-1/2 -mt-3.5 ml-1 size-1.5 rounded-control bg-foreground ring-2 ring-surface" />}
       </Control>
     </Tooltip>
   );

@@ -135,7 +135,7 @@ export const APP_GUIDE: Record<AppGuideTopic, { title: string; lines: GuideLine[
   "selecting": {
     title: "Selecting items in the library and on boards",
     lines: [
-      { text: "In the library: open Grid settings (G) and choose Multi-select, or press M. Click items to pick them. There is no Select all in the library.", source: "apps/web/src/library/LibraryGrid.tsx", evidence: "Multi-select" },
+      { text: "In the library, open View (G) and choose Multi-select, or press M. Click items to pick them. There is no Select all in the library.", source: "apps/web/src/library/Tray.tsx", evidence: 'data-testid="grid-select"' },
       { text: "The library's selection bar offers Ask (puts the items in the chat), Remix, Setup, Save (choose a board) and Cancel.", source: "apps/web/src/library/LibraryGrid.tsx", evidence: 'data-testid="selection-bar"' },
       { text: "On one of the user's own boards: press Select (or M), then click items. Select all picks every save on the board. It reads Select loaded when only part of the board is loaded or a filter is on; scroll to load more. Clear all empties the selection, and Done leaves select mode.", source: "apps/web/src/library/boards/BoardSelection.tsx", evidence: '"Clear all"' },
       { text: `The board's selection bar offers Move, Copy, Remove, Delete everywhere, Ask, Remix, Setup, Save and Cancel. One batch takes at most ${BATCH_SAVES_MAX} saves.`, source: "apps/web/src/library/boards/BoardSelection.tsx", evidence: 'aria-label="Board selection"' },
