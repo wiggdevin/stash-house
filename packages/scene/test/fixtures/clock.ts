@@ -6,7 +6,7 @@ import { dist, lerp, qangle, qaxis, qmul, slerp } from "../../src/math.ts";
 import type { AssetMotion, AssetProfile, Beat, Member, Quat, SceneV1, ShotInput, Snapshot, Vec3 } from "../../src/types.ts";
 import { ANIMAL_BOXES, ANIMAL_JOINTS, makeSkeletonGlb, type SkClip } from "./animal.ts";
 import { build, MAKE_ID } from "./build.ts";
-import { makePropGlb } from "./glb-writer.ts";
+import { makeFigureGlb, makePropGlb } from "./glb-writer.ts";
 import { pose } from "./proof.ts";
 
 const FPS = 24, TICKS = 24000;
@@ -88,12 +88,19 @@ export function showOf(seed: number): Show {
   const boxBytes = makePropGlb([0.3, 0.5, 0.3], [0.9, 0.2, 0.2], false);
   const bx = inspectGlb(boxBytes);
   if (!bx.ok) throw new Error(bx.errors.join("; "));
+  // Half the shows have a figure who takes and lets go of the boxes, its hold edges near frames and events too.
+  const holder = r.chance(0.5);
+  const hBytes = holder ? makeFigureGlb({ rest: "arms-out", naming: "mixamo", rollDeg: 0, color: [0.85, 0.35, 0.25] }) : undefined;
+  const hf = hBytes ? inspectGlb(hBytes) : undefined;
+  if (hf && !hf.ok) throw new Error(hf.errors.join("; "));
   const model = (digest: string) => ({ kind: "model" as const, asset: { itemId: `item-${digest.slice(0, 6)}`, digest } });
   const members: Record<string, Member> = {
     a: { name: "A", role: "prop", source: model(bx.profile.digest), heightM: 0.012, initial: pose([0.03, 0, 0.03]), shown: true },
     b: { name: "B", role: "prop", source: model(bx.profile.digest), heightM: 0.012, initial: pose([-0.03, 0, 0.03]), shown: r.chance(0.5) },
     sk: { name: "Sk", role: "character", source: model(sk.profile.digest), heightM: 0.05, initial: pose([0, 0, -0.02]), shown: true },
+    ...(hf?.ok ? { h: { name: "H", role: "character" as const, source: model(hf.profile.digest), heightM: 0.08, initial: pose([-0.06, 0, 0], 90), shown: true } } : {}),
   };
+  const grip = { positionM: [0.004, 0, 0] as Vec3, rotation: [0, 0, 0, 1] as Quat };
   const beats: Record<string, Beat> = {};
   shots.forEach((s, i) => {
     const tracks: Record<string, Beat["tracks"][string]> = {};
@@ -106,14 +113,21 @@ export function showOf(seed: number): Show {
     const edges = keys(2);
     const from = edges.length === 2 ? edges[0]! : 0, to = edges.length === 2 ? edges[1]! : 1;
     if (to - from > 0.05 && r.chance(0.85)) tracks.sk = { moves: [{ from, to, kind: "clip", clipId: "act" }], ...(r.chance(0.3) ? { visibility: keys(1).map((at) => ({ at, shown: r.chance(0.5) })) } : {}) };
-    beats[s.id] = { needs: [], tracks, holds: [] };
+    // Holds of a box by one hand each, near frames and events: a box jumps to the hand and stays where it is let go.
+    const holds: Beat["holds"][number][] = [];
+    if (holder) for (const [objectId, hand] of [["a", "right"], ["b", "left"]] as const) {
+      if (!r.chance(0.6)) continue;
+      const e = keys(2);
+      if (e.length === 2 && e[1]! - e[0]! > 1e-6) holds.push({ from: e[0]!, to: e[1]!, objectId, holderId: "h", hand, offset: grip });
+    }
+    beats[s.id] = { needs: [], tracks, holds };
   });
   const scene: SceneV1 = {
     version: 1, storyboardMakeId: MAKE_ID(21), card: { widthM: 0.127, heightM: 0.178 },
     viewer: { distanceM: 0.45, elevationDeg: 35, azimuthDeg: 0, sweepDeg: 40, verticalFovDeg: 50, aspect: 0.6 },
     members, beats,
   };
-  const assets: Record<string, AssetProfile> = { [sk.profile.digest]: sk.profile, [bx.profile.digest]: bx.profile };
+  const assets: Record<string, AssetProfile> = { [sk.profile.digest]: sk.profile, [bx.profile.digest]: bx.profile, ...(hf?.ok ? { [hf.profile.digest]: hf.profile } : {}) };
   const motion: Record<string, AssetMotion> = { [sk.profile.digest]: sk.motion };
   const input = build({ scene, shots, assets, motion });
   // Clip key and loop-end instants on the stage, for the ticks the gate looks at.
@@ -123,7 +137,7 @@ export function showOf(seed: number): Show {
     const start = starts[i]! + mv.from * s.durationS, end = starts[i]! + mv.to * s.durationS;
     for (let n = 0; start + n * clipS <= end && n < 50; n++) for (const k of clip.channels[0]!.times) if (start + n * clipS + k <= end) events.push(start + n * clipS + k);
   }
-  return { input, bytes: { [sk.profile.digest]: skBytes, [bx.profile.digest]: boxBytes }, events };
+  return { input, bytes: { [sk.profile.digest]: skBytes, [bx.profile.digest]: boxBytes, ...(hf?.ok && hBytes ? { [hf.profile.digest]: hBytes } : {}) }, events };
 }
 
 const Z_UP_TO_Y_UP: Quat = qaxis([1, 0, 0], -Math.PI / 2);

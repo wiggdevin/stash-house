@@ -7,11 +7,12 @@ import { checkMotion } from "../src/assets.ts";
 import { evaluate, skeletonOf } from "../src/evaluate.ts";
 import { expectedReadback, planExport, readbackQuery, verifyReadback, type ExportPlan } from "../src/export/index.ts";
 import { inspectGlb } from "../src/glb/index.ts";
-import { qangle, qaxis } from "../src/math.ts";
+import { dist, qangle, qaxis } from "../src/math.ts";
 import { TICK_RATE } from "../src/timeline.ts";
 import type { Quat } from "../src/types.ts";
 import { ANIMAL_BOXES, ANIMAL_JOINTS, makeSkeletonGlb, type SkClip } from "./fixtures/animal.ts";
 import { checkShow, showWith, type Show } from "./fixtures/clock.ts";
+import { variant } from "./fixtures/clean.ts";
 import { pose } from "./fixtures/proof.ts";
 import { lastCode, sampleAt } from "./fixtures/samples.ts";
 
@@ -118,6 +119,24 @@ describe("STEP keys are counted before they are read", () => {
     st.values = Array.from({ length: n }, () => [0, 0, 0, 1]).flat();
     const r = checkMotion(m.profile.digest, motion, m.profile);
     expect(r.ok ? "accepted" : r.errors.join(" | ")).toMatch(/the clips hold \d+ joint samples, over the 150000 limit/);
+  });
+});
+
+describe("holds and keys on the one clock", () => {
+  // A root key a millionth of the shot after a release is the release's own tick. Compared as raw times, it was
+  // taken as a later key: the box left the hand and crossed 105 mm inside that one tick, a jump no sample holds.
+  it("treats a root key in the tick of a release as part of that instant, so the box stays where it was let go", () => {
+    const input = variant((scene) => {
+      const s = scene as any; // the fixture's scene is read-only; this edit is the test's own copy
+      delete s.beats["shot-a"].tracks.ava.moves;
+      s.beats["shot-a"].holds = [{ from: 0, to: 0.5, objectId: "cake", holderId: "ava", hand: "right", offset: { positionM: [0, 0, 0], rotation: [0, 0, 0, 1] } }];
+      s.beats["shot-a"].tracks.cake = { poses: [{ at: 0.500001, ...pose([0.05, 0, 0.05]) }] };
+    });
+    const tick = 1 / TICK_RATE, release = 1; // shot-a is 2 s long, so u = .5 is 1 s
+    const at = (t: number) => evaluate(input, t).members.cake!.world.positionM;
+    let step = 0;
+    for (let k = -2; k < 2; k++) step = Math.max(step, dist(at(release + k * tick), at(release + (k + 1) * tick)));
+    expect(step).toBeLessThan(1e-6);
   });
 });
 

@@ -299,8 +299,13 @@ export function rootPose(c: Ctx, id: Id, i: number, u: number, side: Edge = "in"
     if (s) { startAt = prev.to; start = poseMul(s, offsetOf(c, i, prev)); fromRelease = true; }
   }
   const nextFrom = holds.reduce((first, h) => (past(c, i, h.from, u, side) ? first : Math.min(first, h.from)), Infinity);
-  const keys = (trackOf(c, i, id)?.poses ?? []).filter((k) => (fromRelease ? k.at > startAt : k.at >= startAt) && k.at < nextFrom && !holds.some((h) => k.at >= h.from && k.at < h.to));
-  const run: { at: number; pose: Pose }[] = keys.length && keys[0]!.at === startAt && !fromRelease ? [] : [{ at: startAt, pose: start }];
+  // Which keys the run takes is a question of instants, so it is asked in ticks (see tickAt), like every other edge.
+  const tk = (x: number) => tickAt(c, i, x), t0 = tk(startAt), tEnd = nextFrom === Infinity ? Infinity : tk(nextFrom);
+  const keys = (trackOf(c, i, id)?.poses ?? []).filter((k) => {
+    const t = tk(k.at);
+    return (fromRelease ? t > t0 : t >= t0) && t < tEnd && !holds.some((h) => t >= tk(h.from) && t < tk(h.to));
+  });
+  const run: { at: number; pose: Pose }[] = keys.length && tk(keys[0]!.at) === t0 && !fromRelease ? [] : [{ at: startAt, pose: start }];
   for (const k of keys) run.push({ at: k.at, pose: { positionM: k.positionM, rotation: k.rotation } });
   return { pose: sampleRun(run as Run, u) };
 }
@@ -424,7 +429,8 @@ function carryWeight(c: Ctx, id: Id, i: number, u: number, hand: Hand): number {
   const mine = (b: TimelineBeat | undefined) => (b?.beat?.holds ?? []).filter((h) => h.holderId === id && h.hand === hand);
   let w = 0;
   for (const h of mine(B)) {
-    if (u >= h.from && u <= h.to) return 1;
+    const t = tickAt(c, i, u);
+    if (t >= tickAt(c, i, h.from) && t <= tickAt(c, i, h.to)) return 1;
     const r = edgeS((h.to - h.from) * D);
     if (r <= 0) continue;
     w = Math.max(w, smoothstep(1 - ((u < h.from ? h.from - u : u - h.to) * D) / r));
