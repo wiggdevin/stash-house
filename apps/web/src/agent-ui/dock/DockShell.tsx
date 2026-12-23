@@ -182,7 +182,8 @@ export function DockShell(props: DockShellProps) {
     const problem = point?.check();
     if (problem) return setNotice(problem);
     if (point?.mark) target.point = { mark: point.mark, check: point.check, accepted: point.clear };
-    if (autonomy?.on) target.autonomous = true;
+    // Always said, so the server never answers for the header: off here is off, whatever its own default is.
+    target.autonomous = autonomy?.on === true;
     const run = startChat(scope, text, getContext(excluded, checked), target, collection.picked);
     if (!run) return setNotice("Not sent: the chat changed. Your message is still here.");
     if (target.pictures?.length) pictures.sent();
@@ -230,13 +231,15 @@ export function DockShell(props: DockShellProps) {
     openConversation: async (c: Conversation) => { const previous = getSession(scope).conversationId, result = await ctl.openConversation(c); if (result === "opened" && c.id !== previous) { live.current.point?.clear(); choice.clear(); if (drafts.current.has(c.id) || session.frames.some((r) => r.conversationId === c.id)) switchDraft(previous, c.id); } return result; },
     deleteConversation: async (id: string) => { const isCur = getSession(scope).conversationId === id, ok = await ctl.deleteConversation(id); if (ok) drafts.current.delete(id); if (ok && isCur) { live.current.point?.clear(); apply("composer"); } return ok; },
   };
-  const newChat = () => { cancelWaiting(); setNotice(null); point?.clear(); choice.clear(); resetSession(scope); const kept = drafts.current.get(""); if (kept !== undefined && !ctl.draft) { ctl.setDraft(kept); drafts.current.delete(""); } ctl.setView("thread"); inputRef.current?.focus(); };
+  const [agentFresh, setAgentFresh] = useState(false);
+  const startFresh = () => { cancelWaiting(); setNotice(null); point?.clear(); choice.clear(); resetSession(scope); const kept = drafts.current.get(""); if (kept !== undefined && !ctl.draft) { ctl.setDraft(kept); drafts.current.delete(""); } };
+  const newChat = () => { startFresh(); ctl.setView("thread"); inputRef.current?.focus(); };
   const hostActions = useRef<DockThreadActions | null>(null);
-  hostActions.current = { open: async (c) => { if (!loop.busy) loop.setOpen(false); const r = await threadCtl.openConversation(c); if (r !== "stale") apply(dispatch({ type: "open", thread: hasThread() })); return r; }, newChat: () => { if (!loop.busy) loop.setOpen(false); newChat(); apply(dispatch({ type: "open", thread: false })); apply("composer"); }, remove: threadCtl.deleteConversation };
-  useEffect(() => registerDockThreadActions(scope, { open: (c) => hostActions.current!.open(c), newChat: () => hostActions.current!.newChat(), remove: (id) => hostActions.current!.remove(id) }), [scope]);
+  hostActions.current = { open: async (c) => { if (!loop.busy) loop.setOpen(false); const r = await threadCtl.openConversation(c); if (r !== "stale") apply(dispatch({ type: "open", thread: hasThread() })); return r; }, newChat: () => { if (!loop.busy) loop.setOpen(false); newChat(); apply(dispatch({ type: "open", thread: false })); apply("composer"); }, startFresh, remove: threadCtl.deleteConversation };
+  useEffect(() => registerDockThreadActions(scope, { open: (c) => hostActions.current!.open(c), newChat: () => hostActions.current!.newChat(), startFresh: () => { hostActions.current!.startFresh(); setAgentFresh(true); }, remove: (id) => hostActions.current!.remove(id) }), [scope]);
   const stop = useCallback(() => { if (loop.busy) return loop.stop(); if (choice.full) return; cancelWaiting(); stopChat(scope, choice.stop); dispatch({ type: "stop" }); }, [scope, dispatch, cancelWaiting, choice.stop, choice.full, loop.busy, loop.stop]);
 
-  useEffect(() => { apply(dispatch({ type: "busy", busy }), false); }, [busy, dispatch, apply]);
+  useEffect(() => { if (busy) setAgentFresh(false); apply(dispatch({ type: "busy", busy }), false); }, [busy, dispatch, apply]);
   const liveTurn = useRef<string | null>(null), lastFrameRun = useRef<AbortController | null>(null), lastThread = useRef(session.thread);
   useEffect(() => { const was = lastThread.current; lastThread.current = session.thread; if (was === "loading" && session.thread === "ready" && session.turns.length > 0 && stateRef.current.view === "focus" && !live.current.text.trim()) apply(dispatch({ type: "openThread" }), false); }, [session.thread, session.turns.length, dispatch, apply, stateRef]);
   useEffect(() => { if (state.view !== "done") { setHold(false); return; } if (hold) return; const t = setTimeout(() => apply(dispatch({ type: "doneTimeout" }), false), DONE_MS); return () => clearTimeout(t); }, [state.view, hold, dispatch, apply]);
@@ -317,7 +320,9 @@ export function DockShell(props: DockShellProps) {
   if (choice.stop) lastFrameRun.current = choice.stop.controller; else if (session.busy) lastFrameRun.current = null;
   const endedRow = !session.busy && lastFrameRun.current ? session.frames.find((r) => !r.live && r.controller === lastFrameRun.current) : undefined;
   const endedTurn = endedRow ? endedRow.turns.at(-1) : lastTurn, ended = endedRow ? activityOf(endedRow.turns) : activity;
-  const outcome = loop.open ? loop.outcome : endedTurn?.role === "assistant" && endedTurn.status === "done" ? "done" : endedTurn?.role === "assistant" && endedTurn.status === "stopped" ? "stopped" : "error";
+  // The agent started a new chat while the dock was closed: there is no reply here to report on.
+  const freshChat = agentFresh && !loop.open && !endedTurn;
+  const outcome = loop.open ? loop.outcome : freshChat ? "done" : endedTurn?.role === "assistant" && endedTurn.status === "done" ? "done" : endedTurn?.role === "assistant" && endedTurn.status === "stopped" ? "stopped" : "error";
   if (session.busy) liveTurn.current = lastTurn?.id ?? null;
   const threadLine = view === "focus" && !panelTall && lastTurn ? { last: (lastTurn.role === "user" ? userMessageLine(lastTurn.text) : turnText(lastTurn)).replace(/\s+/g, " ").trim().slice(0, 140) } : null;
   const pattern: MarkPattern = view === "done" && outcome === "done" ? "done" : busy && !panelTall ? activity.pattern : "idle";
@@ -370,7 +375,7 @@ export function DockShell(props: DockShellProps) {
                         {countLabel && <span aria-live="polite" className="pointer-events-none mr-1.5 max-w-[55%] shrink-0 truncate rounded-full bg-gray-800 px-2 py-1 text-xs tabular-nums text-gray-300">{countLabel}</span>}
                         {kbd && !narrow && !quickAsk ? <kbd className="pointer-events-none mr-3 grid h-7 min-w-7 shrink-0 place-items-center rounded-md border border-gray-700 bg-gray-800 px-1.5 font-sans text-xs font-medium text-gray-300">{kbd}</kbd> : <span className="w-3" />}
                       </> : pillKind === "working" ? <WorkingPill stopping={loop.stopping} activity={activity} reduced={reduced} narrow={narrow} onOpen={() => apply(dispatch({ type: "openThread" }))} onStop={choice.full ? undefined : stop} />
-                        : pillKind === "done" ? <DonePill caption={loop.open ? loop.label : undefined} outcome={outcome} placed={ended.placed} narrow={narrow} showsPlaced={outcome === "done" && !!onViewPlaced && ended.placedIds.length > 0} onView={() => { if (outcome === "done" && onViewPlaced && ended.placedIds.length) { onViewPlaced(ended.placedIds); dispatch({ type: "doneTimeout" }); apply("capsule"); } else apply(dispatch({ type: "openThread" })); }} />
+                        : pillKind === "done" ? <DonePill caption={loop.open ? loop.label : freshChat ? "New chat" : undefined} outcome={outcome} placed={ended.placed} narrow={narrow} showsPlaced={outcome === "done" && !!onViewPlaced && ended.placedIds.length > 0} onView={() => { if (outcome === "done" && onViewPlaced && ended.placedIds.length) { onViewPlaced(ended.placedIds); dispatch({ type: "doneTimeout" }); apply("capsule"); } else apply(dispatch({ type: "openThread" })); }} />
                         : <Composer pictures={composingLoop ? undefined : pictures} value={ctl.draft} setValue={ctl.setDraft} loop={composingLoop} stopping={loop.stopping} busy={composingLoop ? loop.busy : showStop || waiting} sending={waiting || (showStop && pendingTurn?.role === "assistant" && !pendingTurn.model)} blocked={composingLoop ? busy || !loop.valid : !!blocked || sendDisabled} placeholder={loop.busy ? "Design loop in progress…" : composingLoop ? "Describe the site to build…" : placeholder} inputRef={inputRef} reduced={reduced} onStop={stop} onSend={() => { if (composingLoop) return void loop.start(text, () => ctl.setDraft((d) => (d === text ? "" : d))); loop.setOpen(false); send(text, false, true); }} onEmptyBackspace={() => { const lastStub = visible.at(-1); if (!composingLoop && lastStub) exclude(lastStub.id); }} onRecall={() => {
                           if (composingLoop || pictures.entries.length) return;
                           const last = session.turns.findLast(t => t.role === "user");

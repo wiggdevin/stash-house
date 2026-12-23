@@ -125,8 +125,8 @@ describe("warning summaries, tool-name line, prompt length & synthetic entries",
     process.env.HOME = home; process.env.STASH_CODEX_BIN = FAKE("codex");
     try {
       expect((await ndjson(await chat.POST(post("/api/agent/chat", { scope: LIB, context: CTX, model: "gpt-6.3-astra", message: "and blue?" }))).rest()).at(-1)).toMatchObject({ type: "done", answer: "Codex answer." });
-      const dev = readRuns<{ argv: string[] }>(dir, "agent-work/codex-home/work/codex-runs.jsonl").at(-1)!.argv.find((a) => a.startsWith("developer_instructions="))!;
-      expect(dev.length).toBeGreaterThan(1000); expect(dev).not.toContain(PREFIX);
+      const { rules = "" } = readRuns<{ rules?: string }>(dir, "agent-work/codex-home/work/codex-runs.jsonl").at(-1)!;
+      expect(rules.length).toBeGreaterThan(1000); expect(rules).not.toContain(PREFIX);
     } finally { process.env.HOME = realHome; }
   });
 

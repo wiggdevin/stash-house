@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -69,10 +70,13 @@ export function checkCodexInventory(names: string[], allowed: ReadonlySet<AgentT
 }
 
 const codexEnvFlags = (mcpEnv: Record<string, string>) => Object.entries(mcpEnv).flatMap(([k, v]) => ["-c", `mcp_servers.${AGENT_MCP_NAME}.env.${k}=${q(v)}`]);
-const setups = new Map<string, Promise<void>>(), setupOwn = new Set<ChildProcess>();
+const setups = new Map<string, Promise<string>>(), setupOwn = new Set<ChildProcess>();
 const exists = (fn: () => unknown) => { try { fn(); return true; } catch { return false; } };
 
-function setupHome(bin: string, home: string, model: string, mcp: McpLaunch): Promise<void> {
+const RULES_NOTE = "# Rules from Stash House\nThese are the current rules for this message. They win over the text above, and over any older copy of them in this chat.";
+
+/** Prepares the Codex home once per setup; gives the model's own base instructions. */
+function setupHome(bin: string, home: string, model: string, mcp: McpLaunch): Promise<string> {
   const key = q([bin, home, model, mcp.command, mcp.args]), hit = setups.get(key);
   if (hit) return hit;
   const p = (async () => {
@@ -82,9 +86,10 @@ function setupHome(bin: string, home: string, model: string, mcp: McpLaunch): Pr
     for (const f of ["config.toml", "catalog.json"]) rmSync(join(home, f), { force: true });
     const models = await runOnce(bin, ["debug", "models"], childEnv(process.env, { CODEX_HOME: home }), join(home, "work"), setupOwn);
     if (models.code !== 0) throw new Error("codex debug models failed");
-    const catalogPath = join(home, "catalog.json");
-    writeFileSync(catalogPath, q(lockedCatalog(JSON.parse(models.out), model)), { mode: 0o600 });
+    const catalogPath = join(home, "catalog.json"), catalog = lockedCatalog(JSON.parse(models.out), model);
+    writeFileSync(catalogPath, q(catalog), { mode: 0o600 });
     writeFileSync(join(home, "config.toml"), codexConfigToml({ model, catalogPath, mcp }), { mode: 0o600 });
+    return str(catalog.models[0]?.base_instructions);
   })();
   setups.set(key, p); p.catch(() => setups.delete(key));
   return p;
@@ -119,13 +124,21 @@ export const codexDriver: Driver = {
   label: "Codex CLI",
   async prepare(i) {
     const bin = agentServerConfig().codexBin, home = join(i.workRoot, "codex-home"), mcp = guarded(i.mcp);
-    await setupHome(bin, home, i.model, mcp);
+    const base = await setupHome(bin, home, i.model, mcp);
     if (i.stopped()) throw new Error("stopped");
     const runEnv = childEnv(process.env, { CODEX_HOME: home }), work = join(home, "work");
     const pi = await runOnce(bin, ["debug", "prompt-input", ...codexEnvFlags(mcp.env), "inventory"], runEnv, work, i.own);
     if (pi.code !== 0) throw new Error("codex debug prompt-input failed");
     const inventory = codexTools(JSON.parse(pi.out)), tools = checkCodexInventory(inventory.names, i.allowed, inventory.shown);
-    const flags = ["--json", "--skip-git-repo-check", "--ignore-rules", ...codexEnvFlags(mcp.env), "-c", `developer_instructions=${q(i.system)}`];
-    return { launch: { bin, args: i.resume ? ["exec", "resume", ...flags, i.resume, "-"] : ["exec", ...flags, "-"], env: runEnv, cwd: work, stdin: i.prompt }, handle: handleCodex(tools) };
+    // The rules change per message. developer_instructions are stored in the thread: a resume keeps the first ones, and
+    // they outrank a correction in the user's turn. The instructions file replaces the base text and is read on every run.
+    const rules = join(home, `rules-${randomUUID()}.md`);
+    writeFileSync(rules, [base, RULES_NOTE, i.system].filter(Boolean).join("\n\n"), { mode: 0o600, flag: "wx" });
+    const flags = ["--json", "--skip-git-repo-check", "--ignore-rules", ...codexEnvFlags(mcp.env), "-c", `model_instructions_file=${q(rules)}`];
+    return {
+      launch: { bin, args: i.resume ? ["exec", "resume", ...flags, i.resume, "-"] : ["exec", ...flags, "-"], env: runEnv, cwd: work, stdin: i.prompt },
+      handle: handleCodex(tools),
+      dispose() { try { rmSync(rules, { force: true }); } catch {} },
+    };
   },
 };
