@@ -66,7 +66,7 @@ export function PromptSheet({ item, screenWidth }: SheetProps<"prompt">) {
     <SheetShell kind="prompt" title={item.title} detail={detail}>
       {p.placeholder ? (detail !== "tiny" && <p data-testid="prompt-placeholder" className="text-xs text-muted-foreground">Placeholder prompt; no text.</p>) : (
         <>
-          {detail !== "tiny" && <pre className={cn("min-h-0 flex-1 whitespace-pre-wrap font-mono text-xs text-gray-300", detail === "full" ? "overflow-auto" : "overflow-hidden")}>{highlight(detail === "full" ? p.text : p.text.slice(0, 240))}</pre>}
+          {detail !== "tiny" && <pre data-panel-scroll={detail === "full" || undefined} className={cn("min-h-0 flex-1 whitespace-pre-wrap font-mono text-xs text-gray-300", detail === "full" ? "touch-pan-y overflow-auto overscroll-contain" : "overflow-hidden")}>{highlight(detail === "full" ? p.text : p.text.slice(0, 240))}</pre>}
           {detail === "full" && <CopyButton text={p.text} label="Copy prompt" testId="prompt-sheet-copy">Copy prompt</CopyButton>}
         </>
       )}
