@@ -59,7 +59,8 @@ export function SavePicker({ itemIds, newOnly = false, label, reduced, onClose }
           {query.trim() && !exact && <Button variant="quiet" type="submit" data-testid="agent-save-new" disabled={!!busy} className="mt-1 flex h-[38px] w-full items-center gap-2 rounded-row bg-white/5 px-2.5 text-sm text-white transition-colors duration-150 hover:bg-white/10 disabled:opacity-50 max-sm:h-11"><Plus aria-hidden className="size-4" /><span className="truncate">New board “{query.trim()}”</span></Button>}
         </form>
       )}
-      <p role="status" aria-live="polite" className="min-h-0 px-2.5 text-xs text-gray-400 empty:hidden">{error ? <span className="text-destructive">{error}</span> : status}</p>
+      {error && <p role="alert" className="px-2.5 text-xs text-destructive">{error}</p>}
+      <p role="status" aria-live="polite" className="min-h-0 px-2.5 text-xs text-gray-400 empty:hidden">{!error && status}</p>
     </motion.div>
   );
 }
@@ -70,7 +71,7 @@ export function useThreadActions() {
   const pick = (ids: string[], label: string) => { opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null; setPicking((p) => (p && p.ids.join() === ids.join() ? null : { ids, label })); };
   const closePicker = () => { setPicking(null); (opener.current?.closest<HTMLElement>('[role="gridcell"]') ?? opener.current)?.focus(); };
   const placeItems = place ? async (items: readonly ResultCardItem[]) => { setError(null); for (const item of items) try { await place(item); } catch (e) { setError(`Could not place ${item.title || "the item"}: ${e instanceof Error ? e.message : String(e)}`); return; } } : undefined;
-  const feedback = <><AnimatePresence initial={false}>{picking && <SavePicker key={picking.ids.join()} itemIds={picking.ids} label={picking.label} reduced={reduced} onClose={closePicker} />}</AnimatePresence>{error && <p role="status" data-testid="agent-result-error" className="text-xs text-destructive">{error}</p>}</>;
+  const feedback = <><AnimatePresence initial={false}>{picking && <SavePicker key={picking.ids.join()} itemIds={picking.ids} label={picking.label} reduced={reduced} onClose={closePicker} />}</AnimatePresence>{error && <p role="alert" data-testid="agent-result-error" className="text-xs text-destructive">{error}</p>}</>;
   return { placeItems, pick, hover, reduced, feedback };
 }
 

@@ -1,5 +1,5 @@
 "use client";
-import { BookmarkPlus, Check, CircleMinus, Plus, X } from "lucide-react";
+import { BookmarkPlus, Check, CircleMinus, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent } from "react";
 import { createPortal } from "react-dom";
@@ -39,7 +39,7 @@ export function SaveButton({ itemIds, itemTitle, part = null, compact = false, c
         <Tooltip instant label={name} shortcut="S" muted={open}>
           <Button size="lg" className="text-sm" data-testid="save-button" aria-haspopup="dialog" onClick={() => setOpen(true)}>{label}</Button>
         </Tooltip>
-      ) : compact ? <IconButton {...tile} variant="primary" icon={Plus} label={name} className={className} />
+      ) : compact ? <IconButton {...tile} variant="primary" icon={BookmarkPlus} label={name} className={className} />
         : <Button {...tile} size="sm" aria-label={name} className={cn("max-sm:px-0 pointer-coarse:px-0", className)}>{label}</Button>}
       {open && <SaveDialog itemIds={itemIds} part={part} removeFrom={removeFrom} wholeItems={wholeItems} onClose={() => { setOpen(false); onDone?.(); }} />}
     </>
@@ -74,7 +74,10 @@ function SaveDialog({ itemIds, part, removeFrom, wholeItems, onClose }: { itemId
         {wholeItems && <p className="mb-2 text-sm text-muted-foreground">Save adds whole items. Use Copy to keep the selected parts.</p>}
         {removeFrom && itemIds.length === 1 && <RemoveRows source={removeFrom} itemId={itemIds[0]!} disabled={save.isPending || creating} close={onClose} />}
         <BoardPicker onCreating={setCreating} saving={save.isPending} savedTo={savedTo} setError={report} choose={choose} />
-        <p role="status" aria-live="polite" className="mt-2 min-h-5 text-xs text-muted-foreground">{error ? <span className="text-destructive">{error}</span> : savedTo.length ? "Saved." : ""}</p>
+        <div className="mt-2 min-h-5 text-xs text-muted-foreground">
+          {error && <p role="alert" className="text-destructive">{error}</p>}
+          <p role="status" aria-live="polite">{!error && savedTo.length ? "Saved." : ""}</p>
+        </div>
       </div>
     </div>, document.body,
   );
