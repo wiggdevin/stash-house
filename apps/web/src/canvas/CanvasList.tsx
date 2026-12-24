@@ -1,12 +1,12 @@
 "use client";
 import { appPath } from "@stash/schema";
-import { ArrowLeft, Trash2 } from "lucide-react";
+import { Trash2 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "@/lib/auth/scoped-link";
 import { cn } from "@/lib/cn";
 import { ConfirmDialog } from "@/library/boards/ConfirmDialog";
-import { Button, control, EmptyState, focusRing, Tooltip } from "@/ui";
+import { Button, EmptyState, focusRing, Tooltip } from "@/ui";
 import { canvasApiPath, type CanvasAuthority } from "./sync-grant";
 
 type CanvasSummary = { id: string; title: string; createdAt: string; makes: number };
@@ -49,9 +49,8 @@ export function CanvasList({ initial, authority }: { initial: CanvasSummary[]; a
   }
 
   return (
-    <main className="mx-auto max-w-6xl px-4 pt-4 pb-32 text-white sm:px-page">
-      <Link href="/" className={cn(control("quiet", "md"), "-ml-4")}><ArrowLeft aria-hidden className="size-4" />Back to library</Link>
-      <header className="mt-2 mb-7 flex flex-col gap-5 md:flex-row md:items-center md:justify-between">
+    <div className="mx-auto max-w-6xl pt-7 text-white">
+      <header className="mb-7 flex flex-col gap-5 md:flex-row md:items-center md:justify-between">
         <h1 className="flex items-baseline gap-3 text-3xl font-medium sm:text-4xl">
           Canvases{canvases.length > 0 && <span className="text-xl font-normal text-muted-foreground tabular-nums">{canvases.length}</span>}
         </h1>
@@ -88,6 +87,6 @@ export function CanvasList({ initial, authority }: { initial: CanvasSummary[]; a
           Its link stops working.{target.makes > 0 && " Saved makes stay on disk."}
         </ConfirmDialog>
       )}
-    </main>
+    </div>
   );
 }

@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { KindForm } from "@/app/(library)/(browse)/new/_components/kind-forms";
 import { NewItemForm } from "@/app/(library)/(browse)/new/_components/NewItemForm";
 import { emptyDraft, placeholderResolve, toCreateInput, type Draft, type LocalMedia } from "@/app/(library)/(browse)/new/_lib/draft";
-import { ConnectExtension } from "@/app/connect-extension/ConnectExtension";
+import { ConnectExtension } from "@/app/(library)/(browse)/connect-extension/ConnectExtension";
 
 const router = vi.hoisted(() => ({ replace: () => undefined, push: () => undefined, refresh: () => undefined }));
 vi.mock("next/navigation", () => ({ useRouter: () => router }));

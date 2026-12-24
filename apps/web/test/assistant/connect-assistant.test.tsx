@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import Page from "@/app/connect-assistant/page";
+import Page from "@/app/(library)/(browse)/connect-assistant/page";
 
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 const request = { pairId: "pr_1", clientName: "Studio", userCode: "ABCD" };

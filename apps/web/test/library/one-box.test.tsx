@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AgentCapabilityProvider } from "@/agent-ui/capabilities";
 import { GlobalAgentDock } from "@/agent-ui/GlobalAgentDock";
-import { __resetAgentStores, openLibraryDock } from "@/agent-ui/store";
+import { __resetAgentStores, closeLibraryDock, openLibraryDock } from "@/agent-ui/store";
 import { searchColour } from "@/library/SearchBar";
 import { SelectionBar } from "@/library/SelectionBar";
 import { clearSelection, toggleSelectMode } from "@/library/stores";
@@ -350,5 +350,19 @@ it("falls back to floating with unavailable storage and still allows pinning", a
     expect(screen.getByTestId("agent-dock").dataset.dockEdge).toBe("side");
   } finally {
     read.mockRestore(); write.mockRestore();
+  }
+});
+
+it("offers the one box on the canvas list and none on settings, log and specimen pages", () => {
+  nav.path = "/canvas";
+  const view = mount();
+  expect(input().placeholder).toBe("Search or ask");
+  for (const path of ["/connect-agents", "/connect-assistant", "/connect-extension", "/agent-log", "/design"]) {
+    nav.path = "/canvas"; view.rerender(tree());
+    act(() => openLibraryDock(null));
+    nav.path = path; view.rerender(tree());
+    expect(screen.getByTestId("agent-dock-stack"), `${path} keeps an open chat`).toBeTruthy();
+    act(() => closeLibraryDock());
+    expect(screen.queryByTestId("agent-dock-stack"), path).toBeNull();
   }
 });

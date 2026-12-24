@@ -17,7 +17,7 @@ const ph = vi.hoisted(() => {
 vi.mock("posthog-js/full/no-external", () => { ph.imports++; return { default: ph }; });
 vi.mock("next/navigation", () => ({ usePathname: () => window.location.pathname }));
 
-import { ConnectExtension } from "@/app/connect-extension/ConnectExtension";
+import { ConnectExtension } from "@/app/(library)/(browse)/connect-extension/ConnectExtension";
 import { Telemetry } from "@/lib/telemetry/Telemetry";
 
 const CODE = "QWER-7788", props = { token: "phc_test", apiHost: "/ingest", privateOrigins: [] as string[] };

@@ -1,7 +1,7 @@
 /** WARN 17 (design/1d): two paired browsers with the same name can be told apart; rows and buttons use the shared radii. */
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { ConnectExtension } from "@/app/connect-extension/ConnectExtension";
+import { ConnectExtension } from "@/app/(library)/(browse)/connect-extension/ConnectExtension";
 
 afterEach(() => {
   cleanup();

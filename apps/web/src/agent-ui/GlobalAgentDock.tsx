@@ -74,12 +74,14 @@ export function GlobalAgentDock() {
 function MountedGlobalAgentDock() {
   const ws = useWorkspaceContext();
   const { agent } = useAgentCapabilities();
-  const browse = /^\/(?:$|(?:search|boards|inbox|new|b|inspiration)(?:\/|$))/.test(ws.route);
+  const browse = /^\/(?:$|canvas$|(?:search|boards|inbox|new|b|inspiration)(?:\/|$))/.test(ws.route);
   // Canvas temporarily owns the dock. Keep the unsent library draft above that boundary.
   const draft = useRef<{ text: string; files: File[] } | null>(null);
-  const librarySession = useChatSession(SCOPE);
+  const librarySession = useChatSession(SCOPE), libraryOpen = useLibraryDock().open;
   const yieldToCanvas = ws.activeCanvasId !== null && !ws.itemModalOpen && !ws.openItemId && !librarySession.busy;
-  if (yieldToCanvas || (!agent && !browse)) return null;
+  // Settings, log and specimen pages have nothing to search. An open or running chat stays.
+  const plain = /^\/(?:agent-log|connect-[a-z]+|design)(?:\/|$)/.test(ws.route) && !libraryOpen && !librarySession.busy;
+  if (yieldToCanvas || plain || (!agent && !browse)) return null;
   return <WorkspaceDock draft={draft} browse={browse} />;
 }
 
