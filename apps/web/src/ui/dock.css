@@ -67,8 +67,8 @@ html:has([data-dock-reserve="bottom"]) { scroll-padding-bottom: var(--dock-botto
 .ui-dock [data-testid="agent-more-options"] { max-height: calc(100cqh - 76px); overflow-y: auto; }
 .ui-dock textarea[data-pill-ring]:placeholder-shown { white-space: nowrap; overflow-x: hidden; text-overflow: ellipsis; }
 
-/* External library dialogs own focus and the visible controls above the page. */
-body:has([role="dialog"][aria-modal="true"]:not([hidden], [data-testid="item-modal"], [data-agent-dock-root] *)) [data-dock-scope="library"],
+/* External library dialogs own focus and the visible controls above the page. The gallery leaves room for the chat beside it. */
+body:has([role="dialog"][aria-modal="true"]:not([hidden], [data-testid="item-modal"], [data-agent-dock-root] *)) [data-dock-scope="library"]:not([data-gallery="beside"]),
 body:has([data-testid="item-modal"]) [data-dock-scope="library"]:not([data-testid="agent-dock"]) {
   visibility: hidden;
 }
