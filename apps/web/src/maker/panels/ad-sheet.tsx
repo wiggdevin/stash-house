@@ -16,7 +16,7 @@ import { useDocTick } from "../clip/ui";
 import { makeActionsApi } from "../make-actions-api";
 
 type SheetProposal = { seq: number; libraryId: string; version: number; source: string; frameId: string; frameName: string; inputs: AdInputs; applied: AdTemplateId | null };
-const sheets = new Map<string, SheetProposal>(), listeners = new Map<string, Set<() => void>>(), KIT_EDIT_HINT = "Use Save to make on the kit before comparing layouts.";
+const sheets = new Map<string, SheetProposal>(), listeners = new Map<string, Set<() => void>>(), KIT_EDIT_HINT = "Use Save kit on the kit before comparing layouts.";
 let seq = 0;
 const emit = (id: string) => listeners.get(id)?.forEach((fn) => fn());
 export const getSheet = (id: string): SheetProposal | null => sheets.get(id) ?? null;

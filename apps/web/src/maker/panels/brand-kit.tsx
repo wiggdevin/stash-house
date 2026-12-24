@@ -136,7 +136,7 @@ function BrandKitPanel({ canvasId, doc, frame }: MakerPanelProps) {
             {kit.saved.map((o) => <li key={o.kind} className="flex items-center gap-1"><FileCheck2 aria-hidden className="size-4 text-muted-foreground" /><ScopedAnchor href={o.url} target="_blank" rel="noreferrer" className="inline-flex items-center underline-offset-2 hover:underline max-sm:min-h-11 pointer-coarse:min-h-11">{o.kind === "design-md" ? "DESIGN.md" : "tokens.css"}</ScopedAnchor><span className="text-muted-foreground">{(o.bytes / 1024).toFixed(1)} KB</span></li>)}
           </ul>
         )}
-        {spec ? <Button key="save" testId="brand-save" onClick={() => void kit.save()} busy={kit.busy === "save"} disabled={!kit.make?.makeId || !!kit.busy}>Save to make</Button>
+        {spec ? <Button key="save" testId="brand-save" onClick={() => void kit.save()} busy={kit.busy === "save"} disabled={!kit.make?.makeId || !!kit.busy}>Save kit</Button>
           : <Button key="build" ref={buildButton} testId="brand-build" onClick={build} busy={kit.busy === "build"} disabled={!!kit.busy}>Build kit</Button>}
         {spec && (
           <ActionMenu testId="brand-more" label="More kit actions">

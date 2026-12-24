@@ -26,7 +26,7 @@ export function brandKitSave(make: Make, store: Store, cover: SizedMedia | null,
     if (n.locked) return false;
     const saved = spec.data.palette[Number(n.name.split(".").at(-1))];
     return !saved || n.hex.toLowerCase() !== saved.hex.toLowerCase() || n.label !== saved.name || n.swatchRole !== saved.role;
-  })) throw new SavePayloadError("Use Save to make before saving this kit to Made.");
+  })) throw new SavePayloadError("Use Save kit before saving this kit to Made.");
   const md = outputAt(make, "design-md") ?? writeText(make, store, journal, "DESIGN.md", "design-md", designMd(spec.data));
   const css = outputAt(make, "tokens-css") ?? writeText(make, store, journal, "tokens.css", "tokens-css", tokensCss(spec.data));
   return { payload: brandKitPayload(spec.data), links: [{ label: "DESIGN.md", url: mediaUrl(md.media) }, { label: "tokens.css", url: mediaUrl(css.media) }], cover };
