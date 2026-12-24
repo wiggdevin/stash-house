@@ -117,7 +117,7 @@ function ReplacementList({ replace, current }: Pick<Props, "replace"> & { curren
       {error && <p role="alert" className="px-1 pt-2 text-sm text-destructive">{error}</p>}
       <div className="mt-2 grid max-h-60 gap-1 overflow-y-auto p-0.5 text-sm">
         {items.isPending && <p role="status" className="p-2 text-muted-foreground">Loading…</p>}
-        {items.isError && <p role="alert" className="p-2 text-destructive">Couldn’t load items.</p>}
+        {items.isError && <div role="alert" className="flex items-center justify-between gap-2 p-2 text-destructive">Couldn’t load items.<Button variant="quiet" size="sm" busy={items.isFetching} onClick={() => void (items.isFetchNextPageError ? items.fetchNextPage() : items.refetch())}>Try again</Button></div>}
         {items.data?.pages[0]?.pageInfo.total === 0 && <p className="p-2 text-muted-foreground">No matches</p>}
         {items.data?.pages.map((page) => page.items.map((item) => {
           const cover = cacheFromSummary(item).cover;

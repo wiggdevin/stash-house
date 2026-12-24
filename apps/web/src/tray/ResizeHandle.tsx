@@ -3,7 +3,7 @@ import { TRAY_WIDTH } from "@stash/schema";
 import { useRef, type PointerEvent as ReactPointerEvent } from "react";
 import { clampTrayWidth, keyWidth } from "./width";
 
-export function ResizeHandle({ width, onWidth, onCommit }: { width: number; onWidth: (w: number) => void; onCommit: (w: number) => void }) {
+export function ResizeHandle({ width, max = TRAY_WIDTH.max, onWidth, onCommit }: { width: number; max?: number; onWidth: (w: number) => void; onCommit: (w: number) => void }) {
   const drag = useRef<{ x: number; w: number; id: number } | null>(null);
   const last = useRef(width);
   last.current = width;
@@ -15,7 +15,7 @@ export function ResizeHandle({ width, onWidth, onCommit }: { width: number; onWi
   return (
     <div
       role="separator" aria-orientation="vertical" aria-label="Resize library"
-      aria-valuemin={TRAY_WIDTH.min} aria-valuemax={TRAY_WIDTH.max} aria-valuenow={width}
+      aria-valuemin={TRAY_WIDTH.min} aria-valuemax={max} aria-valuenow={width}
       tabIndex={0} data-testid="canvas-tray-resize"
       onPointerDown={(e) => { if (e.button !== 0) return; e.preventDefault(); e.currentTarget.setPointerCapture?.(e.pointerId); drag.current = { x: e.clientX, w: width, id: e.pointerId }; }}
       onPointerMove={(e) => { const d = drag.current; if (d && e.pointerId === d.id) onWidth(clampTrayWidth(d.w + e.clientX - d.x)); }}

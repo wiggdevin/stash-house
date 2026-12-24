@@ -1,8 +1,9 @@
 "use client";
 import { ITEM_KINDS, type Board, type FacetsResponse, type ItemKind } from "@stash/schema";
 import { ChevronRight } from "lucide-react";
+import type { ReactNode } from "react";
 import { KIND_RENDERERS } from "@/kinds/registry";
-import { EmptyState, Row, SectionHeader } from "@/ui";
+import { Button, EmptyState, Row, SectionHeader } from "@/ui";
 
 const fmt = new Intl.NumberFormat("en-US");
 
@@ -16,8 +17,15 @@ const ListRow = ({ id, label, count, onClick }: { id: string; label: string; cou
   </li>
 );
 
-export function BoardList({ boards, loading, onOpen }: { boards: Board[]; loading: boolean; onOpen: (b: Board) => void }) {
+export const LoadError = ({ children, retry, busy }: { children: ReactNode; retry: () => void; busy: boolean }) => (
+  <div role="alert" className="flex flex-col items-center gap-stack px-4 py-6 text-center text-sm text-destructive">
+    {children}<Button variant="secondary" size="sm" busy={busy} onClick={retry}>Try again</Button>
+  </div>
+);
+
+export function BoardList({ boards, loading, error, onOpen }: { boards: Board[]; loading: boolean; error: ReactNode; onOpen: (b: Board) => void }) {
   if (loading) return <EmptyState>Loading</EmptyState>;
+  if (error) return error;
   if (!boards.length) return <div data-testid="canvas-tray-boards-empty"><EmptyState>No boards yet</EmptyState></div>;
   const group = (title: string, list: Board[]) => list.length > 0 && (
     <section aria-label={title} className="mb-3">
