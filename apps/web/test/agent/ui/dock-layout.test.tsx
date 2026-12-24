@@ -223,6 +223,7 @@ describe("dock layout, unpin, pill swap, touch targets, rings, and controls", ()
     fireEvent.click(await screen.findByTestId("agent-expand"));
     fireEvent.click(await screen.findByTestId("agent-pin"));
     await waitFor(() => expect(pins.at(-1)).toBe(true));
+    expect(screen.getByTestId("agent-composer").getAttribute("placeholder")).toBe("Ask the agent");
     rerender(<QueryClientProvider client={client}><CanvasAgentLayer canvasId="main" doc={createCanvasDoc()} selectedNodeIds={[]} nodes={[]} viewport={{ x: 640, y: 400, zoom: 1 }} {...props} closeRequest={1} /></QueryClientProvider>);
     await act(async () => {});
     expect(screen.queryByTestId("agent-messages")).toBeNull();

@@ -199,6 +199,8 @@ describe("Save on result cards", () => {
     const { f } = setup(stored);
     const cards = screen.getAllByTestId("agent-result-card");
     await waitFor(() => expect(within(cards[0]!).getByTestId("agent-result-save").textContent).toBe("Saved"));
+    const done = within(cards[0]!).getByTestId("agent-result-save");
+    expect([done.dataset.saved, !!done.querySelector("svg"), done.classList.contains("bg-white")]).toEqual(["true", true, false]);
     expect(within(cards[1]!).getByTestId("agent-result-save").textContent).toBe("Save");
     expect(f.find("GET", "/api/saves")).toHaveLength(1);
     fireEvent.click(within(cards[0]!).getByTestId("agent-result-save"));

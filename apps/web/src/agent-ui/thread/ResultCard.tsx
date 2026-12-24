@@ -1,5 +1,6 @@
 "use client";
 import { appPath, mediaUrl, unscopedPath, type MediaRef } from "@stash/schema";
+import { Check } from "lucide-react";
 import { forwardRef, type KeyboardEvent, type ReactNode } from "react";
 import { Button, MediaTile } from "@/ui";
 import { cn } from "@/lib/cn";
@@ -17,7 +18,7 @@ export const ResultCard = forwardRef<HTMLElement, ResultCardProps>(function Resu
       <MediaTile src={src} label={item.title} thumbId="agent-result-thumb" badge={badge} actions={<>
         {onPlace && <Button size="sm" variant="secondary" tabIndex={tabIndex} data-testid="agent-result-place" aria-label={`Place ${item.title}`} onClick={() => onPlace(item)} className={ACTION}>Place</Button>}
         {onOpen && <Button size="sm" variant="secondary" tabIndex={tabIndex} data-testid="agent-result-open" aria-label={`Open ${item.title}`} onClick={() => onOpen(item)} className={ACTION}>Open</Button>}
-        {onSave && <Button size="sm" variant="secondary" tabIndex={tabIndex} data-testid="agent-result-save" data-saved={saved || undefined} aria-label={saved ? `Saved ${item.title}. Save to another board` : `Save ${item.title}`} aria-haspopup="dialog" onClick={() => onSave(item)} className={cn(ACTION, saved && "bg-white text-black hover:bg-gray-200")}>{saved ? "Saved" : "Save"}</Button>}
+        {onSave && <Button size="sm" variant="secondary" tabIndex={tabIndex} data-testid="agent-result-save" data-saved={saved || undefined} aria-label={saved ? `Saved ${item.title}. Save to another board` : `Save ${item.title}`} aria-haspopup="dialog" onClick={() => onSave(item)} icon={saved ? Check : undefined} className={cn(ACTION, "max-sm:[&>svg]:hidden")}>{saved ? "Saved" : "Save"}</Button>}
       </>} />
     </article>
   );
