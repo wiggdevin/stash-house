@@ -8,6 +8,8 @@ import { createPortal } from "react-dom";
 import type * as Y from "yjs";
 import { fetchItem, itemQueryKey } from "@/canvas/CanvasNode";
 import { RAIL_BUTTON, railMenuPlace } from "@/canvas/sidebar/CanvasRail";
+import { IconButton, Row, Surface } from "@/ui";
+import { cn } from "@/lib/cn";
 import { useAgentCapabilities } from "./capabilities";
 import { ACTION_LABEL, actionsFor, type RecipeAction, type RecipeAnchor } from "./recipe";
 
@@ -47,19 +49,19 @@ export function RecipeMenu({ canvasId, doc, selectedIds, nodes, narrow, side }: 
   const close = () => { setOpen(false); btn.current?.focus(); }, pick = (action: RecipeAction) => { if (ok) { close(); requestRecipe({ canvasId, action, anchor, item: q.data ?? null }); } };
   return (
     <div className="relative shrink-0">
-      <button ref={btn} type="button" data-testid="canvas-tool-recipe" aria-label={label} title={label} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? menuId : undefined} disabled={!ok} onClick={() => { if (side !== undefined) setPlace(railMenuPlace(btn.current, side, 260)); setOpen((o) => !o); }} onKeyDown={(e) => { if (e.key === "Escape" && open) { e.preventDefault(); e.stopPropagation(); setOpen(false); } }} className={RAIL_BUTTON}><WandSparkles className="size-4" aria-hidden /></button>
+      <IconButton ref={btn} data-testid="canvas-tool-recipe" label={label} icon={WandSparkles} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? menuId : undefined} disabled={!ok} onClick={() => { if (side !== undefined) setPlace(railMenuPlace(btn.current, side, 260)); setOpen((o) => !o); }} onKeyDown={(e) => { if (e.key === "Escape" && open) { e.preventDefault(); e.stopPropagation(); setOpen(false); } }} className={cn(RAIL_BUTTON, "actionable:hover:aria-expanded:bg-gray-700")} />
       {open && ok && typeof document !== "undefined" && createPortal(
-        <div ref={menu} id={menuId} role="menu" aria-label="Make from this" aria-busy={!loaded || undefined} tabIndex={-1} data-testid="recipe-menu" data-hotkey-boundary
+        <Surface ref={menu} variant="raised" id={menuId} role="menu" aria-label="Make from this" aria-busy={!loaded || undefined} tabIndex={-1} data-testid="recipe-menu" data-hotkey-boundary
           onBlur={(e) => { const to = e.relatedTarget as Node | null; if (to && !menu.current?.contains(to) && !btn.current?.contains(to)) setOpen(false); }}
           onKeyDown={(e) => { const list = [...(menu.current?.querySelectorAll<HTMLElement>("[role=menuitem]") ?? [])], i = list.indexOf(document.activeElement as HTMLElement); if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); } else if (e.key === "Tab") setOpen(false); else if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); list[(i + (e.key === "ArrowDown" ? 1 : -1) + list.length) % list.length]?.focus(); } }}
           style={side !== undefined && place ? { ...place, bottom: "auto", translate: "none", width: `min(300px, calc(100vw - ${place.left + 12}px))` } : undefined}
-          className="fixed bottom-20 left-1/2 z-[65] w-[min(300px,calc(100vw-32px))] -translate-x-1/2 overflow-y-auto rounded-2xl bg-gray-950 p-1.5 shadow-2xl ring-1 ring-white/[.06] outline-none motion-safe:animate-[chip-in_180ms_cubic-bezier(.25,.25,0,1)]">
-          {!loaded ? <p className="px-2.5 py-2 text-[13px] text-muted-foreground" role="status">Reading the picture…</p> : <>
-            {state === "none" ? <p data-testid="recipe-none" className="px-2.5 pt-1.5 pb-1 text-[13px] text-muted-foreground">No recipe: not a generated image</p> : state === "unavailable" ? <p data-testid="recipe-unavailable" role="status" className="px-2.5 pt-1.5 pb-1 text-[13px] text-amber-200">Could not read this picture&apos;s recipe</p> : state === "gone" ? <p data-testid="recipe-gone" role="status" className="px-2.5 py-2 text-[13px] text-muted-foreground">This picture is no longer in the library</p> : null}
-            {refusal && state !== "gone" && <p data-testid="recipe-refusal" className="px-2.5 pt-1 pb-1 text-[13px] text-amber-200">This frame cannot take a picture now: {refusal}</p>}
-            {actions.map((a) => <button key={a.action} type="button" role="menuitem" tabIndex={-1} data-testid={`recipe-${a.action}`} aria-disabled={!a.enabled || undefined} title={a.enabled ? undefined : `${ACTION_LABEL[a.action]}: ${a.hint}`} onClick={() => a.enabled && pick(a.action)} className="flex h-[34px] w-full items-center justify-between gap-3 rounded-[10px] px-2.5 text-left text-[15px] leading-[22px] text-foreground transition-colors duration-100 ease-[cubic-bezier(.4,0,.2,1)] outline-none hover:bg-gray-900 focus-visible:bg-gray-900 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-gray-400 aria-disabled:cursor-not-allowed aria-disabled:text-gray-500 aria-disabled:hover:bg-transparent max-sm:h-11 pointer-coarse:h-11"><span className="truncate">{ACTION_LABEL[a.action]}</span><span className="shrink-0 text-[13px] text-muted-foreground">{a.hint}</span></button>)}
+          className="fixed bottom-20 left-1/2 z-[65] w-[min(300px,calc(100vw-32px))] -translate-x-1/2 overflow-y-auto p-1.5 outline-none motion-safe:animate-[chip-in_180ms_cubic-bezier(.25,.25,0,1)]">
+          {!loaded ? <p className="px-3 py-2 text-xs text-muted-foreground" role="status">Reading the picture…</p> : <>
+            {state === "none" ? <p data-testid="recipe-none" className="px-3 pt-1.5 pb-1 text-xs text-muted-foreground">No recipe: not a generated image</p> : state === "unavailable" ? <p data-testid="recipe-unavailable" role="status" className="px-3 pt-1.5 pb-1 text-xs text-destructive">Could not read this picture&apos;s recipe</p> : state === "gone" ? <p data-testid="recipe-gone" role="status" className="px-3 py-2 text-xs text-muted-foreground">This picture is no longer in the library</p> : null}
+            {refusal && state !== "gone" && <p data-testid="recipe-refusal" className="px-3 pt-1 pb-1 text-xs text-foreground">This frame cannot take a picture now: {refusal}</p>}
+            {actions.map((a) => <Row key={a.action} role="menuitem" tabIndex={-1} data-testid={`recipe-${a.action}`} aria-disabled={!a.enabled || undefined} onClick={() => a.enabled && pick(a.action)} className="justify-between aria-disabled:cursor-not-allowed"><span className="truncate">{ACTION_LABEL[a.action]}</span><span className="shrink-0 text-xs text-muted-foreground">{a.hint}</span></Row>)}
           </>}
-        </div>,
+        </Surface>,
         document.body,
       )}
     </div>
