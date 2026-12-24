@@ -9,6 +9,8 @@ export { Markdown } from "@/lib/Markdown";
 import { CANVAS_SPEC, mediaUrl, type Asset, type CanvasItemNode, type Chapter, type ItemKind, type ItemSummary, type MediaRef, type SizedMedia, type Swatch, type Typeface } from "@stash/schema";
 import type { SheetProps } from "@/contracts";
 import { cn } from "@/lib/cn";
+import { Button, IconButton, Row, SectionHeader } from "@/ui";
+import { ArrowUpRight, Check, ChevronLeft, ChevronRight, Copy, X } from "lucide-react";
 import { PartsList, partNamer } from "./assets";
 
 export type SheetDetail = "tiny" | "compact" | "full";
@@ -45,18 +47,10 @@ export function viewRecord(n: CanvasItemNode, k: `view${string}`): Record<string
   return Object.fromEntries(Object.entries(v).filter(([, x]) => typeof x === "number" && Number.isFinite(x)));
 }
 
-export const CHIP_CLS = "inline-flex h-7 items-center rounded-md border border-gray-700 bg-gray-800 px-2.5 text-[12px] font-medium text-gray-300";
-export const NAV_CLS = "inline-flex h-7 w-7 items-center justify-center rounded-md border border-gray-700 bg-gray-800 text-gray-300 hover:text-white disabled:opacity-40";
-export const chipToggleCls = (on: boolean) =>
-  cn("inline-flex h-7 items-center rounded-md border px-2.5 text-[12px] font-medium transition-colors duration-over", on ? "border-gray-400 bg-gray-700 text-white" : "border-gray-700 bg-gray-800 text-gray-300 hover:text-white");
-
-export const Chip = ({ children, className, testId }: { children: ReactNode; className?: string; testId?: string }) =>
-  <span data-testid={testId} className={cn(CHIP_CLS, className)}>{children}</span>;
-
 export function TileChip({ label, raised = false }: { label: string; raised?: boolean }) {
   const id = `tile-chip-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
   return (
-    <span data-testid="tile-chip" aria-label={label} className={cn("pointer-events-none absolute left-3 inline-flex h-5 items-center px-1.5 text-xs font-medium uppercase max-sm:left-1.5 max-sm:h-4 max-sm:px-1 max-sm:text-[10px]", raised ? "bottom-5 max-sm:bottom-3.5" : "bottom-3 max-sm:bottom-1.5")}>
+    <span data-testid="tile-chip" aria-label={label} className={cn("pointer-events-none absolute left-3 inline-flex h-5 items-center px-1.5 text-xs font-medium uppercase max-sm:left-1.5 max-sm:h-4 max-sm:px-1", raised ? "bottom-5 max-sm:bottom-3.5" : "bottom-3 max-sm:bottom-1.5")}>
       <span aria-hidden className="invisible leading-none">{label}</span>
       <svg aria-hidden className="absolute inset-0 h-full w-full overflow-visible" focusable="false">
         <defs><mask id={id}><rect width="100%" height="100%" rx="4" fill="white" /><text x="50%" y="50%" textAnchor="middle" dominantBaseline="central" fill="black" style={{ font: "inherit", textTransform: "uppercase" }}>{label.toUpperCase()}</text></mask></defs>
@@ -66,28 +60,29 @@ export function TileChip({ label, raised = false }: { label: string; raised?: bo
   );
 }
 
-export const Section = ({ title, children, testId, className }: { title: string; children: ReactNode; testId?: string; className?: string }) =>
-  <section data-testid={testId} className={cn("space-y-3", className)}><h2 className="text-sm font-medium text-muted-foreground">{title}</h2>{children}</section>;
+export const Section = ({ title, children, testId, action }: { title: string; children: ReactNode; testId?: string; action?: ReactNode }) =>
+  <section data-testid={testId} className="grid min-w-0 grid-cols-1 content-start gap-stack"><SectionHeader action={action}>{title}</SectionHeader>{children}</section>;
 
 export function MetaList({ rows, testId }: { rows: [string, ReactNode][]; testId?: string }) {
   const shown = rows.filter(([, v]) => v !== null && v !== undefined && v !== "");
   if (!shown.length) return null;
   return (
-    <dl data-testid={testId} className="grid grid-cols-[max-content_1fr] gap-x-6 gap-y-1.5 text-sm">
-      {shown.map(([k, v]) => <div key={k} className="contents"><dt className="text-muted-foreground">{k}</dt><dd className="text-white">{v}</dd></div>)}
+    <dl data-testid={testId} className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-block gap-y-float text-sm">
+      {shown.map(([k, v]) => <div key={k} className="contents"><dt className="text-muted-foreground">{k}</dt><dd className="break-words text-white">{v}</dd></div>)}
     </dl>
   );
 }
 
 export function ExternalLink({ href, children, testId, className, label }: { href: string | null | undefined; children: ReactNode; testId: string; className?: string; label?: string }) {
   const safe = safeHref(href);
-  return safe ? <ScopedAnchor data-testid={testId} href={safe} target="_blank" rel="noopener noreferrer" aria-label={label} className={cn("inline-flex items-center gap-1 text-white underline decoration-gray-600 underline-offset-4 hover:decoration-white", className)}>{children}<span aria-hidden>↗</span></ScopedAnchor> : null;
+  return safe ? <ScopedAnchor data-testid={testId} href={safe} target="_blank" rel="noopener noreferrer" aria-label={label} className={cn("inline-flex items-center gap-1 text-white underline decoration-gray-600 underline-offset-4 hover:decoration-white max-sm:min-h-11 pointer-coarse:min-h-11", className)}>{children}<ArrowUpRight aria-hidden className="size-4 shrink-0" /></ScopedAnchor> : null;
 }
 
-export function FileLink({ media, testId, children, label }: { media: MediaRef | null; testId: string; children: ReactNode; label: string }) {
-  const href = !media ? null : media.root === "remote" ? safeHref(media.url) : mediaUrl(media);
-  return href ? <ScopedAnchor data-testid={testId} href={href} target="_blank" rel="noopener noreferrer" aria-label={label} className={cn(CHIP_CLS, "gap-1 hover:text-white")}>{children}<span aria-hidden>↗</span></ScopedAnchor> : null;
+export function LinkButton({ href, children, testId, label }: { href: string | null | undefined; children: ReactNode; testId: string; label: string }) {
+  return href ? <Button data-testid={testId} href={href} target="_blank" rel="noopener noreferrer" aria-label={label} size="sm" variant="secondary" className="w-fit">{children}<ArrowUpRight aria-hidden className="size-4" /></Button> : null;
 }
+
+export const fileHref = (media: MediaRef | null) => !media ? null : media.root === "remote" ? safeHref(media.url) : mediaUrl(media);
 
 async function copyText(text: string): Promise<boolean> {
   try {
@@ -104,17 +99,23 @@ function useFlash<T>(initial: T, ms: number) {
   return [val, setVal] as const;
 }
 
-export function CopyButton({ text, label, testId, className, children }: { text: string; label: string; testId: string; className?: string; children?: ReactNode }) {
+const COPY_ICON = { idle: Copy, copied: Check, failed: X };
+const COPY_TEXT = { copied: "Copied", failed: "Copy failed" };
+
+/** Without children it is an icon whose hint names what it copies. */
+export function CopyButton({ text, label, testId, children }: { text: string; label: string; testId: string; children?: string }) {
   const [state, setState] = useFlash<"idle" | "copied" | "failed">("idle", 1400);
-  return (
-    <button type="button" data-testid={testId} data-state={state} aria-label={label} onClick={() => void copyText(text).then((ok) => setState(ok ? "copied" : "failed"))} className={cn(CHIP_CLS, "transition-colors duration-over hover:text-white", className)}>
-      {state === "copied" ? "Copied" : state === "failed" ? "Copy failed" : (children ?? "Copy")}
-    </button>
-  );
+  const shared = {
+    "data-testid": testId, "data-state": state, icon: COPY_ICON[state], size: "sm" as const,
+    onClick: () => void copyText(text).then((ok) => setState(ok ? "copied" : "failed")),
+  };
+  const result = state === "idle" ? null : COPY_TEXT[state];
+  return children ? <Button {...shared} variant="secondary" aria-label={label}>{result ?? children}</Button>
+    : <IconButton {...shared} label={result ?? label} />;
 }
 
 export const SwatchStrip = ({ colors, className }: { colors: readonly string[]; className?: string }) =>
-  colors.length ? <div data-testid="swatch-strip" aria-hidden className={cn("flex h-3 w-full overflow-hidden", className)}>{colors.slice(0, 8).map((c, i) => <span key={`${c}-${i}`} className="h-full flex-1" style={{ backgroundColor: c }} />)}</div> : null;
+  colors.length ? <div data-testid="swatch-strip" aria-hidden className={cn("flex h-3 w-full shrink-0 overflow-hidden", className)}>{colors.slice(0, 8).map((c, i) => <span key={`${c}-${i}`} className="h-full flex-1" style={{ backgroundColor: c }} />)}</div> : null;
 
 export function Swatches({ swatches, testIdPrefix = "swatch", compact = false }: { swatches: readonly Swatch[]; testIdPrefix?: string; compact?: boolean }) {
   if (!swatches.length) return null;
@@ -129,26 +130,26 @@ function SwatchButton({ swatch, testId, compact }: { swatch: Swatch; testId: str
   const [copied, setCopied] = useFlash(false, 1200);
   const hex = swatch.hex.toUpperCase();
   return (
-    <button type="button" data-testid={testId} aria-label={`Copy ${swatch.name} ${hex}`} onClick={() => void copyText(hex).then(setCopied)} className="group block w-full text-left">
+    <Button variant="quiet" data-testid={testId} aria-label={`Copy ${swatch.name} ${hex}`} onClick={() => void copyText(hex).then(setCopied)} className="group block w-full rounded-grid p-0 text-left actionable:hover:bg-transparent">
       <span className={cn("block w-full rounded-grid border border-white/10", compact ? "h-10" : "h-20")} style={{ backgroundColor: swatch.hex }} />
       {!compact && <span className="mt-2 block truncate text-sm text-white">{swatch.name}</span>}
-      <span className="block truncate font-mono text-xs text-muted-foreground group-hover:text-white">{copied ? "Copied" : hex}</span>
+      <span className="mt-1 block truncate font-mono text-xs text-muted-foreground group-hover:text-white">{copied ? "Copied" : hex}</span>
       {!compact && swatch.role ? <span className="block truncate text-xs text-muted-foreground">{swatch.role}</span> : null}
-    </button>
+    </Button>
   );
 }
 
 export function TypefaceList({ typefaces, testId = "typeface-list" }: { typefaces: readonly Typeface[]; testId?: string }) {
   if (!typefaces.length) return null;
   return (
-    <ul data-testid={testId} className="divide-y divide-gray-800 rounded-grid bg-gray-900">
+    <ul data-testid={testId} className="divide-y divide-white/10 rounded-card bg-surface">
       {typefaces.map((t, i) => (
         <li key={`${t.name}-${i}`} className="flex items-baseline justify-between gap-4 px-4 py-3">
           <div className="min-w-0">
             <p className="truncate text-xl text-white">{t.name}</p>
             <p className="truncate text-xs text-muted-foreground">{[t.role, t.foundry, t.classification, t.licence].filter(Boolean).join(" · ")}</p>
           </div>
-          <ExternalLink href={t.url} testId={`typeface-link-${i}`} label={`Open ${t.name} source`} className="shrink-0 text-xs">Source</ExternalLink>
+          <ExternalLink href={t.url} testId={`typeface-link-${i}`} label={`Open ${t.name} source`} className="shrink-0 text-sm">Source</ExternalLink>
         </li>
       ))}
     </ul>
@@ -175,24 +176,24 @@ export function PageViewer({ pages, index, onPage, testIdPrefix, title, tall = f
   const page = pages[i]!;
   const src = displayUrl(page.media.media);
   return (
-    <div data-testid={`${testIdPrefix}-viewer`} className="space-y-3">
+    <div data-testid={`${testIdPrefix}-viewer`} className="grid min-w-0 grid-cols-1 gap-stack">
       <div className={cn("overflow-hidden rounded-grid bg-placeholder", tall && "max-h-[75vh] overflow-y-auto")}>
         {src && <ScopedImg data-testid={`${testIdPrefix}-page-image`} src={src} alt={`${title}: ${page.label}`} width={page.media.width ?? undefined} height={page.media.height ?? undefined} className={cn("mx-auto block h-auto w-full", !tall && "max-h-[75vh] object-contain")} />}
       </div>
       <div className="flex items-center gap-2">
-        <button type="button" data-testid={`${testIdPrefix}-prev`} aria-label="Previous page" disabled={i === 0} onClick={() => onPage(i - 1)} className={NAV_CLS}>‹</button>
+        <IconButton data-testid={`${testIdPrefix}-prev`} label="Previous page" icon={ChevronLeft} disabled={i === 0} onClick={() => onPage(i - 1)} />
         <p className="flex-1 truncate text-center text-sm text-gray-300"><span className="text-white">{page.label}</span><span className="ml-2 text-muted-foreground">{i + 1} / {pages.length}</span></p>
-        <button type="button" data-testid={`${testIdPrefix}-next`} aria-label="Next page" disabled={i >= pages.length - 1} onClick={() => onPage(i + 1)} className={NAV_CLS}>›</button>
+        <IconButton data-testid={`${testIdPrefix}-next`} label="Next page" icon={ChevronRight} disabled={i >= pages.length - 1} onClick={() => onPage(i + 1)} />
       </div>
       {thumbs && pages.length > 1 && (
-        <ol className="flex gap-2 overflow-x-auto pb-1">
+        <ol className="flex gap-2 overflow-x-auto p-1">
           {pages.map((pg, n) => {
             const t = displayUrl(pg.media.media);
             return (
               <li key={`${pg.label}-${n}`} className="shrink-0">
-                <button type="button" data-testid={`${testIdPrefix}-thumb-${n}`} aria-label={`Show page ${n + 1}: ${pg.label}`} aria-current={n === i ? "page" : undefined} onClick={() => onPage(n)} className={cn("block h-16 w-24 overflow-hidden rounded-sm border", n === i ? "border-white" : "border-transparent opacity-70 hover:opacity-100")}>
+                <Button variant="quiet" data-testid={`${testIdPrefix}-thumb-${n}`} aria-label={`Show page ${n + 1}: ${pg.label}`} aria-current={n === i ? "page" : undefined} onClick={() => onPage(n)} className={cn("block h-16 w-24 overflow-hidden rounded-grid p-0", n === i ? "ring-2 ring-white" : "opacity-70 hover:opacity-100")}>
                   {t && <PreviewImg src={t} intrinsicWidth={pg.media.width} sizes="96px" fallbackWidth={320} alt="" loading="lazy" className="h-full w-full object-cover object-top" />}
-                </button>
+                </Button>
               </li>
             );
           })}
@@ -205,15 +206,15 @@ export function PageViewer({ pages, index, onPage, testIdPrefix, title, tall = f
 export function ChapterList({ chapters, onPick, activeIndex, testIdPrefix = "chapter" }: { chapters: readonly Chapter[]; onPick?: (chapter: Chapter, index: number) => void; activeIndex?: number | null; testIdPrefix?: string }) {
   if (!chapters.length) return null;
   return (
-    <ol data-testid={`${testIdPrefix}-list`} className="space-y-1">
+    <ol data-testid={`${testIdPrefix}-list`}>
       {chapters.map((c, i) => {
         const locator = c.startS != null ? formatTime(c.startS) : c.page != null ? `p. ${c.page}` : null;
         const body = <><span className="w-12 shrink-0 font-mono text-xs text-muted-foreground">{locator ?? "–"}</span><span className="min-w-0 flex-1 truncate">{c.title}</span>{c.label && <span className="shrink-0 text-xs text-muted-foreground">{c.label}</span>}</>;
         return (
           <li key={`${c.title}-${i}`}>
             {onPick && (c.startS != null || c.page != null) ? (
-              <button type="button" data-testid={`${testIdPrefix}-${i}`} aria-label={`Go to chapter ${c.title}`} aria-current={activeIndex === i ? "true" : undefined} onClick={() => onPick(c, i)} className={cn("flex w-full items-center gap-3 rounded-md px-2 py-1.5 text-left text-sm text-gray-300 transition-colors duration-over hover:bg-gray-800 hover:text-white", activeIndex === i && "bg-gray-800 text-white")}>{body}</button>
-            ) : <div className="flex items-center gap-3 px-2 py-1.5 text-sm text-gray-300">{body}</div>}
+              <Row data-testid={`${testIdPrefix}-${i}`} aria-label={`Go to chapter ${c.title}`} aria-current={activeIndex === i ? "true" : undefined} onClick={() => onPick(c, i)} className={cn(activeIndex === i && "bg-white/10 text-white")}>{body}</Row>
+            ) : <div className="flex min-h-row items-center gap-stack px-3 text-sm2 text-foreground">{body}</div>}
           </li>
         );
       })}
@@ -260,7 +261,7 @@ export const TileFooter = ({ children, className }: { children: ReactNode; class
 
 export const TextTile = ({ summary, size, label, meta, children }: { summary: ItemSummary; size: "small" | "medium" | "large"; label: string; meta?: string | null; children?: ReactNode }) => (
   <div className="flex h-full w-full flex-col gap-3 overflow-hidden bg-gray-900 p-4" style={{ aspectRatio: ratioOf(summary.cover?.width, summary.cover?.height) }}>
-    <span className="text-xs font-medium uppercase text-muted-foreground">{label}</span>
+    <span className="text-xs font-medium text-muted-foreground">{label}</span>
     <p className={cn("line-clamp-3 text-white", size === "small" ? "text-base" : "text-2xl")}>{summary.title}</p>
     {children}
     <div className="mt-auto space-y-1">
@@ -280,15 +281,15 @@ export const KindCard = ({ summary, size, inView, label, chip, meta, playable = 
 );
 
 export const DetailShell = ({ kind, title, summary, label, children, media = false }: { kind: ItemKind; title: string; summary?: string | null; label: string; children: ReactNode; media?: boolean }) => (
-  <article data-testid="item-detail" data-kind={kind} className="flex w-full flex-col gap-8 p-page text-foreground">
-    {!media && <header className="space-y-2"><span className="text-xs font-medium uppercase text-muted-foreground">{label}</span><h1 className="text-4xl text-white">{title}</h1>{summary && <p className="max-w-2xl text-base text-muted-foreground">{summary}</p>}</header>}
+  <article data-testid="item-detail" data-kind={kind} className="flex w-full flex-col gap-block p-page text-foreground">
+    {!media && <header className="space-y-2"><span className="text-sm text-muted-foreground">{label}</span><h1 className="text-4xl text-white">{title}</h1>{summary && <p className="max-w-2xl text-base text-muted-foreground">{summary}</p>}</header>}
     {children}
   </article>
 );
 
 export const SheetShell = ({ kind, title, detail, children, className }: { kind: ItemKind; title: string; detail: SheetDetail; children?: ReactNode; className?: string }) => (
-  <div data-testid="item-sheet" data-kind={kind} data-detail={detail} className={cn("flex h-full w-full flex-col gap-3 overflow-hidden rounded-grid bg-card p-3 text-sm", className)}>
-    {detail !== "tiny" && <p className="truncate text-white">{title}</p>}
+  <div data-testid="item-sheet" data-kind={kind} data-detail={detail} className={cn("flex h-full w-full flex-col gap-stack rounded-grid bg-card p-stack text-sm", detail === "tiny" ? "overflow-hidden" : "overflow-auto", className)}>
+    {detail !== "tiny" && <p className="shrink-0 truncate text-white">{title}</p>}
     {children}
   </div>
 );
