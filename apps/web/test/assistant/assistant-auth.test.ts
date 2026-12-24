@@ -140,5 +140,5 @@ describe("guard order, limits, revoke, telemetry, and Connect isolation", () => 
     for (const p of ["/api/assistant/me", "/w/personal/api/assistant/me", "/w/personal/api/assistant/pair/start"]) {
       expect(proxy(new NextRequest(origin + p, { method: p.endsWith("start") ? "POST" : "GET", headers: { host: "fixture.test", origin, cookie: `__Host-stash_session=${session}` } })).status, p).toBe(403);
     }
-  });
+  }, 20_000); // Loads many routes and makes about 100 calls. A slow CI runner passes 5 s.
 });

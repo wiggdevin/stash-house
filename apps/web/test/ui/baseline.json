@@ -69,9 +69,6 @@
   "kinds/font-family/index.tsx": {
     "text": 1
   },
-  "lib/Markdown.tsx": {
-    "radius": 1
-  },
   "maker-canvas/FrameLayer.tsx": {
     "button": 1,
     "color": 3,
