@@ -23,9 +23,9 @@ export function MakePanelShell({ props, testId, title, prefix, fallback, startin
   );
 }
 
-export const ExportStatus = ({ status, testId, linkTestId, linkClass }: { status: { text: string; url?: string; error?: boolean } | null; testId: string; linkTestId: string; linkClass?: string }) => (
-  <div aria-live="polite" data-testid={testId} className={cn("min-h-[18px] w-full text-[13px] leading-[18px]", status?.error ? "text-[#fca5a5]" : "text-[#a3a3a3]")}>
-    {status?.text}{status?.url && <>{" · "}<ScopedAnchor href={status.url} target="_blank" rel="noreferrer" data-testid={linkTestId} className={cn("text-[#fdfdfd] underline underline-offset-2 max-sm:inline-flex max-sm:min-h-11 max-sm:items-center max-sm:px-2", linkClass)}>Open</ScopedAnchor></>}
+export const ExportStatus = ({ status, testId, linkTestId }: { status: { text: string; url?: string; error?: boolean } | null; testId: string; linkTestId: string }) => (
+  <div aria-live="polite" data-testid={testId} className={cn("w-full text-xs empty:sr-only", status?.error ? "text-destructive" : "text-muted-foreground")}>
+    {status?.text}{status?.url && <>{" · "}<ScopedAnchor href={status.url} target="_blank" rel="noreferrer" data-testid={linkTestId} className="inline-flex items-center text-white underline underline-offset-2 max-sm:min-h-11 max-sm:px-2 pointer-coarse:min-h-11 pointer-coarse:px-2">Open</ScopedAnchor></>}
   </div>
 );
 

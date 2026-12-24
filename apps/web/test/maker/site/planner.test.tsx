@@ -206,7 +206,7 @@ describe("SitePlanner", () => {
     expect(screen.queryByTestId("site-plan-no-vision")).toBeNull();
     fireEvent.click(screen.getByTestId("site-plan-mode-scroll"));
     await waitFor(() => expect(puts.at(-1)?.mode).toBe("scroll"));
-    expect(screen.getByTestId("site-plan-mode-scroll").getAttribute("title")).toMatch(/videos follow the scroll/);
+    expect(screen.getByTestId("site-plan-mode-scroll").getAttribute("aria-description")).toMatch(/videos follow the scroll/);
     expect(screen.getByTestId("site-plan-mode-scroll").className).toContain("max-sm:h-11");
     fireEvent.click(screen.getByTestId("site-plan-add"));
     fireEvent.click(await screen.findByTestId("site-plan-add-hero"));

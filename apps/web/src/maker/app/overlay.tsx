@@ -1,9 +1,12 @@
 "use client";
 import { LOCAL, setLink } from "@stash/doc";
 import type { FrameNode, NativeNode } from "@stash/schema";
+import { ArrowRight, Play } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { coarseHit } from "@/canvas/Handles";
+import { cn } from "@/lib/cn";
 import { frameDecor } from "@/maker-canvas/frame-decor";
+import { Button, Tooltip } from "@/ui";
 import type { MakerOverlay } from "../types";
 import { arrowPoints, flowLinks, pathOf, rectOf, screensOf, type Pt } from "./flow";
 import { FlowPlayer } from "./player";
@@ -63,7 +66,7 @@ export const Overlay: MakerOverlay | null = function AppOverlay({ canvasId, doc,
   const dragFrom = drag ? frames.find((f) => f.id === drag.fromFrameId) : undefined, dragTo = drag?.target ? frames.find((f) => f.id === drag.target) : undefined;
   const livePath = drag && dragNode && dragFrom ? (dragTo ? arrowPoints(rectOf(dragNode), rectOf(dragFrom), rectOf(dragTo)) : [{ x: rectOf(dragNode).r, y: (rectOf(dragNode).t + rectOf(dragNode).b) / 2 }, drag.at]) : null;
   const toRect = dragTo ? rectOf(dragTo) : null, toDecor = dragTo ? frameDecor(dragTo) : null, toPad = (toDecor?.bezel ?? 0) + 6 * px;
-  const hit = pick ? coarseHit(HANDLE, px) : null, handleR = pick ? rectOf(pick.node) : null, handleSize = HANDLE * px, linked = !!pick?.node.linkTo;
+  const hit = pick ? coarseHit(HANDLE, px) : null, handleR = pick ? rectOf(pick.node) : null, handleSize = HANDLE * px, linked = !!pick?.node.linkTo, handleLabel = linked ? "Drag to a screen to change this link" : "Drag to a screen to link this layer";
   return (
     <div data-testid="app-flow-overlay" className="pointer-events-none absolute top-0 left-0" style={{ width: 0, height: 0 }}>
       <div ref={anchor} className="absolute top-0 left-0 size-0" aria-hidden />
@@ -89,19 +92,21 @@ export const Overlay: MakerOverlay | null = function AppOverlay({ canvasId, doc,
       </svg>
       {dragTo && toRect && (
         <div className="absolute size-0" style={{ left: toRect.l + 14 * px, top: toRect.t + 14 * px }}>
-          <div data-testid="app-link-target-label" className="absolute top-0 left-0 origin-top-left rounded-full bg-[rgb(var(--brand))] px-2.5 py-1.5 text-[11px] leading-none font-medium whitespace-nowrap text-white shadow-lg" style={{ transform: `scale(${px})` }}>Link to {dragTo.name}</div>
+          <div data-testid="app-link-target-label" className="absolute top-0 left-0 origin-top-left rounded-control bg-brand px-2.5 py-1.5 text-xs leading-none font-medium whitespace-nowrap text-paper shadow-lg" style={{ transform: `scale(${px})` }}>Link to {dragTo.name}</div>
         </div>
       )}
       {pick && handleR && hit && (
-        <div role="button" tabIndex={-1} data-testid="app-link-handle" data-node-id={pick.node.id} aria-label={linked ? "Drag to a screen to change this link" : "Drag to a screen to link this layer"} title={linked ? "Drag to a screen to change the link" : "Drag to a screen to link"} className={`pointer-events-auto absolute touch-none rounded-full ${drag ? "cursor-grabbing " : "cursor-grab "}${hit.className}`} style={{ ...hit.style, left: handleR.r + HANDLE_OFFSET * px - handleSize / 2, top: (handleR.t + handleR.b) / 2 - handleSize / 2, width: handleSize, height: handleSize, background: linked ? BRAND : "rgb(var(--gray-950))", boxShadow: `0 0 0 ${2 * px}px ${BRAND}, 0 0 0 ${4 * px}px rgb(0 0 0 / 0.35)` }} onPointerDown={onHandleDown} onPointerMove={onHandleMove} onPointerUp={onHandleUp} onPointerCancel={() => setDrag(null)} onLostPointerCapture={(e) => drag && e.buttons === 0 && setDrag(null)}>
-          <svg viewBox="0 0 14 14" className="pointer-events-none size-full" aria-hidden><path d="M4 7h6M8 4.5 10.5 7 8 9.5" fill="none" stroke={linked ? "white" : BRAND} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
-        </div>
+        <Tooltip label={handleLabel} muted={!!drag}>
+          <Button variant="quiet" tabIndex={-1} data-testid="app-link-handle" data-node-id={pick.node.id} aria-label={handleLabel} className={cn("pointer-events-auto absolute min-h-0 min-w-0 touch-none p-0 max-sm:min-h-0 pointer-coarse:min-h-0", drag ? "cursor-grabbing" : "cursor-grab", linked ? "bg-brand actionable:hover:bg-brand" : "bg-gray-950 actionable:hover:bg-gray-950", hit.className)} style={{ ...hit.style, left: handleR.r + HANDLE_OFFSET * px - handleSize / 2, top: (handleR.t + handleR.b) / 2 - handleSize / 2, width: handleSize, height: handleSize, boxShadow: `0 0 0 ${2 * px}px ${BRAND}, 0 0 0 ${4 * px}px rgb(0 0 0 / 0.35)` }} onPointerDown={onHandleDown} onPointerMove={onHandleMove} onPointerUp={onHandleUp} onPointerCancel={() => setDrag(null)} onLostPointerCapture={(e) => drag && e.buttons === 0 && setDrag(null)}>
+            <ArrowRight aria-hidden strokeWidth={2.75} className={cn("pointer-events-none size-full", linked ? "text-paper" : "text-brand")} />
+          </Button>
+        </Tooltip>
       )}
       {starts.map((f) => f.width * zoom >= 140 && (
         <div key={f.id} className="absolute size-0" style={{ left: rectOf(f).r, top: rectOf(f).t - (frameDecor(f)?.bezel ?? 0) - 6 * px }}>
-          <button type="button" data-testid="app-play-chip" data-frame-id={f.id} aria-label={`Play flow from ${f.name}`} className="pointer-events-auto absolute right-0 bottom-0 inline-flex h-[22px] origin-bottom-right pointer-coarse:before:absolute pointer-coarse:before:-inset-x-2 pointer-coarse:before:-inset-y-[11px] pointer-coarse:before:content-[''] items-center gap-1 rounded-full bg-white pr-2.5 pl-2 text-[11px] leading-none font-medium whitespace-nowrap text-black hover:bg-white/85 focus-visible:ring-2 focus-visible:ring-white/40 focus-visible:outline-none" style={{ transform: `scale(${px})` }} onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); appPlayer.open({ canvasId, makeId: f.makeId!, startFrameId: f.id }); }}>
-            <svg viewBox="0 0 10 10" className="size-2.5" aria-hidden><path d="M2.5 1.5v7l6-3.5z" fill="currentColor" /></svg>Play
-          </button>
+          <Button size="sm" data-testid="app-play-chip" data-frame-id={f.id} aria-label={`Play flow from ${f.name}`} className="pointer-events-auto absolute right-0 bottom-0 h-[22px] min-h-0 min-w-0 origin-bottom-right gap-1 pr-2.5 pl-2 leading-none whitespace-nowrap max-sm:min-h-0 pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:-inset-x-2 pointer-coarse:before:-inset-y-[11px] pointer-coarse:before:content-['']" style={{ transform: `scale(${px})` }} onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); appPlayer.open({ canvasId, makeId: f.makeId!, startFrameId: f.id }); }}>
+            <Play aria-hidden fill="currentColor" className="size-2.5" />Play
+          </Button>
         </div>
       ))}
       {playing && <FlowPlayer key={`${playing.makeId}:${playing.startFrameId}`} view={playing} frames={frames} childrenOf={childrenOf} />}

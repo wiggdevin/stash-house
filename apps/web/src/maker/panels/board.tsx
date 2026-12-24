@@ -2,19 +2,22 @@
 import { applyPalette, FRAME_LAYOUTS, frameChildren, layoutFrame, LOCAL, paletteOf, type FrameLayout, type LayerSourceItem } from "@stash/doc";
 import { appPath, ItemsPageSchema, type ItemSummary } from "@stash/schema";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlignHorizontalSpaceAround, AlignVerticalSpaceAround, Focus, Grid2x2, ImageIcon, Palette } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { AlignHorizontalSpaceAround, AlignVerticalSpaceAround, Focus, Grid2x2, ImageIcon, Palette, type LucideIcon } from "lucide-react";
+import { useState } from "react";
 import { fetchItem, itemQueryKey } from "@/canvas/CanvasNode";
+import { cn } from "@/lib/cn";
 import { ItemDrop } from "@/maker-canvas/ItemDrop";
 import { InSlot } from "@/maker-canvas/panel-slot";
+import { Button, Field, IconButton } from "@/ui";
+import { Group } from "../brand/ui";
 import type { MakerPanel, MakerPanelProps } from "../types";
 
-const LAYOUT_UI: Record<FrameLayout, { label: string; icon: ReactNode }> = {
-  "stack-vertical": { label: "Stack vertically", icon: <AlignVerticalSpaceAround className="size-4" aria-hidden /> },
-  "stack-horizontal": { label: "Stack horizontally", icon: <AlignHorizontalSpaceAround className="size-4" aria-hidden /> },
-  grid: { label: "Grid", icon: <Grid2x2 className="size-4" aria-hidden /> },
-  center: { label: "Centre", icon: <Focus className="size-4" aria-hidden /> },
-  "background-cover": { label: "Background cover", icon: <ImageIcon className="size-4" aria-hidden /> },
+const LAYOUT_UI: Record<FrameLayout, { label: string; icon: LucideIcon }> = {
+  "stack-vertical": { label: "Stack vertically", icon: AlignVerticalSpaceAround },
+  "stack-horizontal": { label: "Stack horizontally", icon: AlignHorizontalSpaceAround },
+  grid: { label: "Grid", icon: Grid2x2 },
+  center: { label: "Centre", icon: Focus },
+  "background-cover": { label: "Background cover", icon: ImageIcon },
 };
 const PALETTE_KINDS = ["palette", "design-kit", "brand-guideline"] as const;
 const listPalettes = async (): Promise<ItemSummary[]> => (await Promise.all(PALETTE_KINDS.map(async (k) => {
@@ -43,27 +46,30 @@ function BoardPanel({ doc, frame }: MakerPanelProps) {
   };
   return (
     <InSlot doc={doc}>
-      <section data-testid="maker-board-panel" aria-label="Board" className="flex flex-col gap-2 px-3 py-3">
-        <h3 className="text-xs font-medium text-white">Layout</h3>
-        <div role="group" aria-label="Layout" className="flex flex-wrap gap-1">
-          {FRAME_LAYOUTS.map((l) => <button key={l} type="button" data-testid={`maker-board-layout-${l}`} aria-label={LAYOUT_UI[l].label} title={LAYOUT_UI[l].label} disabled={locked || !kids.length} onClick={() => act(() => { const moved = layoutFrame(doc, frame.id, l, {}, LOCAL); return moved.length ? `${LAYOUT_UI[l].label}: ${moved.length} layer${moved.length === 1 ? "" : "s"} placed.` : "No unlocked, visible layers to arrange."; })} className="grid size-8 max-sm:size-11 pointer-coarse:size-11 place-items-center rounded-[10px] bg-gray-900 text-muted-foreground transition-colors duration-100 ease-[cubic-bezier(.4,0,.2,1)] hover:text-foreground disabled:opacity-35">{LAYOUT_UI[l].icon}</button>)}
-        </div>
-        <h3 className="pt-1 text-xs font-medium text-white">Colour</h3>
-        <button type="button" data-testid="maker-board-apply-swatches" disabled={locked || !swatches.length} onClick={() => applyColours(swatches, false, "the frame's swatches")} className="flex h-8 items-center gap-2 rounded-[10px] bg-gray-900 px-2.5 text-[13px] text-foreground transition-colors duration-100 hover:bg-gray-800 disabled:opacity-35">
-          <Palette className="size-4" aria-hidden />{swatches.length ? `Use the frame's ${swatches.length} swatch${swatches.length === 1 ? "" : "es"}` : "No swatches in this frame"}
-        </button>
-        <ItemDrop label="Board palette" onItems={([item, ...others]) => (!item || others.length || !PALETTE_KINDS.some((k) => item.kind === k) ? "Drop one palette, kit or brand guideline." : (setDropped(item), setPaletteId(item.id)))}>
-          <div className="flex items-center gap-1.5">
-            <label htmlFor="maker-board-palette" className="sr-only">Library palette</label>
-            <select id="maker-board-palette" data-testid="maker-board-palette" value={paletteId} disabled={locked || (!dropped && !palettes.data?.length)} onChange={(e) => setPaletteId(e.target.value)} className="h-8 min-w-0 flex-1 appearance-none rounded-[10px] bg-gray-900 px-2 text-[13px] text-foreground disabled:opacity-40">
-              {dropped && !palettes.data?.some((p) => p.id === dropped.id) && <option value={dropped.id}>{dropped.title}</option>}
-              <option value="">{palettes.isLoading ? "Loading palettes…" : palettes.isError ? "Palettes could not load" : palettes.data?.length ? "Library palette…" : "No palettes in the library"}</option>
-              {palettes.data?.map((s) => <option key={s.id} value={s.id}>{s.title}</option>)}
-            </select>
-            <button type="button" data-testid="maker-board-apply-palette" disabled={locked || !paletteId || busy} onClick={() => void applyLibrary()} className="h-8 shrink-0 rounded-[10px] bg-white px-3 text-[13px] font-medium text-black transition-opacity duration-100 disabled:opacity-35">{busy ? "Applying…" : "Apply"}</button>
+      <section data-testid="maker-board-panel" aria-label="Board" className="px-3 text-foreground">
+        <Group label="Layout" bare>
+          <div className="flex flex-wrap gap-1">
+            {FRAME_LAYOUTS.map((l) => <IconButton key={l} icon={LAYOUT_UI[l].icon} label={LAYOUT_UI[l].label} data-testid={`maker-board-layout-${l}`} disabled={locked || !kids.length} onClick={() => act(() => { const moved = layoutFrame(doc, frame.id, l, {}, LOCAL); return moved.length ? `${LAYOUT_UI[l].label}: ${moved.length} layer${moved.length === 1 ? "" : "s"} placed.` : "No unlocked, visible layers to arrange."; })} />)}
           </div>
-        </ItemDrop>
-        {note && <p role={note.error ? "alert" : "status"} data-testid="maker-board-note" className={"text-[12px] " + (note.error ? "text-[rgb(var(--destructive))]" : "text-muted-foreground")}>{note.text}</p>}
+        </Group>
+        <Group label="Colour" bare>
+          <div className="flex flex-col gap-stack">
+            <Button size="sm" variant="secondary" icon={Palette} data-testid="maker-board-apply-swatches" disabled={locked || !swatches.length} onClick={() => applyColours(swatches, false, "the frame's swatches")}>{swatches.length ? `Use the frame's ${swatches.length} swatch${swatches.length === 1 ? "" : "es"}` : "No swatches in this frame"}</Button>
+            <ItemDrop label="Board palette" onItems={([item, ...others]) => (!item || others.length || !PALETTE_KINDS.some((k) => item.kind === k) ? "Drop one palette, kit or brand guideline." : (setDropped(item), setPaletteId(item.id)))}>
+              <div className="flex items-end gap-2">
+                <div className="min-w-0 flex-1">
+                  <Field as="select" label="Library palette" id="maker-board-palette" data-testid="maker-board-palette" value={paletteId} disabled={locked || (!dropped && !palettes.data?.length)} onChange={(e) => setPaletteId(e.target.value)} className="truncate">
+                    {dropped && !palettes.data?.some((p) => p.id === dropped.id) && <option value={dropped.id}>{dropped.title}</option>}
+                    <option value="">{palettes.isLoading ? "Loading palettes…" : palettes.isError ? "Palettes could not load" : palettes.data?.length ? "Choose…" : "No palettes in the library"}</option>
+                    {palettes.data?.map((s) => <option key={s.id} value={s.id}>{s.title}</option>)}
+                  </Field>
+                </div>
+                <Button variant="secondary" data-testid="maker-board-apply-palette" busy={busy || undefined} disabled={!busy && (locked || !paletteId)} onClick={() => void applyLibrary()}>Apply</Button>
+              </div>
+            </ItemDrop>
+          </div>
+          {note && <p role={note.error ? "alert" : "status"} data-testid="maker-board-note" className={cn("mt-2 text-xs break-words", note.error ? "text-destructive" : "text-muted-foreground")}>{note.text}</p>}
+        </Group>
       </section>
     </InSlot>
   );

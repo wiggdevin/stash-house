@@ -55,7 +55,7 @@ afterEach(() => {
 describe("make-first inspector, footer, and media drops", () => {
   it.each([
     ["storyboard", "maker-panel-storyboard"], ["app-screen", "maker-panel-app-screen"], ["motion", "motion-transport"],
-    ["ad", "ad-template"], ["brand-kit", "brand-build"], ["board", "maker-board-palette"], ["clip", "clip-create"], ["site", "site-start"],
+    ["ad", "ad-template"], ["brand-kit", "brand-name"], ["board", "maker-board-palette"], ["clip", "clip-create"], ["site", "site-start"],
   ] as const)("%s puts make panel first, collapses settings, and places motion render bar in footer", async (makeType, panel) => {
     for (const view of [{ width: 390, height: 844 }, { width: 1440, height: 900 }]) {
       openFrame(makeType, view);

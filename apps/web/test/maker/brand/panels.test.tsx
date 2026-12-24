@@ -36,9 +36,9 @@ const setup = (makeType: "brand-kit" | "ad", presetId: string) => {
   return { doc, frameId, frame: () => getFrame(doc, frameId)! };
 };
 function expectNamed(root: HTMLElement) {
-  for (const el of root.querySelectorAll("button, input, select, textarea")) {
+  for (const el of root.querySelectorAll<HTMLInputElement>("button, input, select, textarea")) {
     expect(el.getAttribute("data-testid"), el.outerHTML.slice(0, 120)).toBeTruthy();
-    expect(el.getAttribute("aria-label") || el.closest("label")?.textContent?.trim() || el.textContent?.trim(), el.outerHTML.slice(0, 120)).toBeTruthy();
+    expect(el.getAttribute("aria-label") || el.labels?.[0]?.textContent?.trim() || el.textContent?.trim(), el.outerHTML.slice(0, 120)).toBeTruthy();
   }
 }
 
@@ -56,8 +56,9 @@ describe("brand-kit panel", () => {
     fireEvent.keyDown(screen.getByTestId("brand-name"), { key: "Escape" });
     expect(screen.getByTestId("maker-panel-brand-kit-toggle").getAttribute("aria-expanded")).toBe("false");
     click("maker-panel-brand-kit-toggle");
-    click("brand-build");
+    screen.getByTestId("brand-build").focus(); click("brand-build");
     await waitFor(() => expect(screen.getByTestId("brand-palette")).toBeTruthy());
+    expect([document.activeElement === screen.getByTestId("brand-build"), screen.getByTestId("brand-build").textContent]).toEqual([true, "Rebuild from picks"]);
     expect(screen.getByTestId("brand-make-note").textContent).toMatch(/not on this build/);
     expect((screen.getByTestId("brand-save") as HTMLButtonElement).disabled).toBe(true);
     cleanup();
@@ -85,6 +86,23 @@ describe("brand-kit panel", () => {
     setVal("brand-voice", `${derived}, bold, `);
     expect(voice.value).toBe(`${derived}, bold, `);
     expectNamed(screen.getByTestId("maker-panel-brand-kit"));
+  });
+
+  it("keeps the downloads in a menu that Escape, an outside press and a choice close without collapsing the panel", async () => {
+    const s = setup("brand-kit", "brand-page");
+    layoutKit(s.doc, s.frameId, deriveBrandKit({ name: "Ocean", sources: [], palette: ["#f2f6f8", "#0b2533", "#ff6a3d"] }).spec);
+    render(<BrandPanel canvasId={CANVAS} doc={s.doc} frame={s.frame()} selectedNodeIds={[s.frameId]} />);
+    const more = screen.getByTestId("brand-more"), isOpen = () => more.getAttribute("aria-expanded") === "true";
+    const panelOpen = () => screen.getByTestId("maker-panel-brand-kit-toggle").getAttribute("aria-expanded");
+    more.focus(); click("brand-more");
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId("brand-download-design")));
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect([isOpen(), document.activeElement === more, panelOpen()]).toEqual([false, true, "true"]);
+    click("brand-more"); fireEvent.pointerDown(screen.getByTestId("brand-name"));
+    expect(isOpen()).toBe(false);
+    URL.createObjectURL = vi.fn(() => "blob:x"); URL.revokeObjectURL = vi.fn();
+    click("brand-more"); click("brand-download-tokens");
+    expect([vi.mocked(URL.createObjectURL).mock.calls.length, isOpen()]).toEqual([1, false]);
   });
 
   it("saves with expectRev, preserves off-frame kit fields, gates Save-to-Made on unsaved edits, and rejects stale/unreadable/unlaid saves", async () => {
