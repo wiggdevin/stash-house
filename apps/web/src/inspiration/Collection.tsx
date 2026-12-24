@@ -9,6 +9,7 @@ import Link from "@/lib/auth/scoped-link";
 import { cn } from "@/lib/cn";
 import { ApiError, call } from "@/library/api-client";
 import { SaveDialogFrame } from "@/library/boards/BatchDialog";
+import { ConfirmDialog } from "@/library/boards/ConfirmDialog";
 import { useFocusTrap } from "@/library/focus-trap";
 import { useHotkey } from "@/library/hotkeys";
 import { Popover } from "@/library/Popover";
@@ -222,10 +223,9 @@ function DeleteCollection({ collection, close }: { collection: InspirationCollec
   });
   const busy = remove.isPending || remove.isSuccess;
   return (
-    <SaveDialogFrame className="inspiration" title="Delete collection?" close={close} busy={busy}>
-      <p>Delete “{collection.brief}”? Saved items stay in your library.</p>
-      <Button variant="danger" className="mt-4 w-full" disabled={busy} onClick={() => remove.mutate()}>{busy ? "Deleting…" : "Delete collection"}</Button>
-      {remove.isError && <p role="alert" className="mt-3 text-destructive">Could not delete the collection. Try again.</p>}
-    </SaveDialogFrame>
+    <ConfirmDialog testId="inspiration-delete-dialog" title="Delete collection?" confirm="Delete collection" danger busy={busy}
+      error={remove.isError ? "Could not delete the collection. Try again." : null} onConfirm={() => remove.mutate()} onCancel={close}>
+      Delete “{collection.brief}”? Saved items stay in your library.
+    </ConfirmDialog>
   );
 }
