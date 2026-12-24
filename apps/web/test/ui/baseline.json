@@ -1,19 +1,4 @@
 {
-  "app/(library)/(browse)/new/_components/NewItemForm.tsx": {
-    "button": 2,
-    "radius": 2
-  },
-  "app/(library)/(browse)/new/_components/fields.tsx": {
-    "radius": 7,
-    "button": 2
-  },
-  "app/(library)/(browse)/new/_components/image-address.tsx": {
-    "button": 1
-  },
-  "app/(library)/(browse)/new/_components/kind-forms.tsx": {
-    "button": 4,
-    "radius": 2
-  },
   "canvas/CanvasHost.tsx": {
     "radius": 1
   },
@@ -49,17 +34,6 @@
   },
   "genui/lib/motion/parts.tsx": {
     "color": 1
-  },
-  "inspo/ComponentSearch.tsx": {
-    "text": 5,
-    "radius": 3,
-    "button": 1,
-    "color": 1
-  },
-  "inspo/GetDirection.tsx": {
-    "color": 1,
-    "radius": 4,
-    "button": 2
   },
   "kinds/design-kit/index.tsx": {
     "color": 10,
@@ -109,27 +83,5 @@
   },
   "maker/storyboard/ShotPicture.tsx": {
     "color": 1
-  },
-  "tray/ResizeHandle.tsx": {
-    "radius": 1
-  },
-  "tray/TrayBars.tsx": {
-    "radius": 3,
-    "text": 4,
-    "button": 7,
-    "color": 1
-  },
-  "tray/TrayLists.tsx": {
-    "text": 3,
-    "button": 2
-  },
-  "tray/TrayTile.tsx": {
-    "radius": 2,
-    "color": 2,
-    "button": 4
-  },
-  "tray/style.ts": {
-    "radius": 5,
-    "text": 3
   }
 }

@@ -113,6 +113,69 @@ describe("/new image address", () => {
   });
 });
 
+describe("/new problems", () => {
+  it("clears validation errors as soon as the field is fixed", async () => {
+    render(<Page initialKind="link" />);
+    fireEvent.change(screen.getByTestId("new-title"), { target: { value: "A link" } });
+    expect(screen.getByTestId("new-errors").textContent).toBe("");
+    fireEvent.submit(screen.getByTestId("new-item-form"));
+    expect(screen.getByTestId("new-errors").textContent).toBe("Enter a full web address.");
+    fireEvent.change(screen.getByTestId("new-link-url"), { target: { value: "https://example.com" } });
+    expect(screen.getByTestId("new-errors").textContent).toBe("");
+    fireEvent.change(screen.getByTestId("new-link-url"), { target: { value: "nope" } });
+    expect(screen.getByTestId("new-errors").textContent).toBe("Enter a full web address.");
+  });
+
+  it("says when boards fail to load and tries again", async () => {
+    let fail = true;
+    vi.stubGlobal("fetch", async () => fail ? Response.json({ error: "Unavailable" }, { status: 503 }) : Response.json({ boards: [board("b_1", "Posters")] }));
+    render(<Page />);
+    expect((await screen.findByRole("alert")).textContent).toContain("Could not load your boards.");
+    expect(screen.queryByTestId("new-board-name")).toBeNull();
+    fail = false;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect((await screen.findByRole("option", { name: "Posters" })).closest("select")).toBe(screen.getByTestId("new-board"));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("creates the first board by name and saves the item to it", async () => {
+    let boards: Board[] = [];
+    const titles: string[] = [], saved: unknown[] = [];
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      const body = init?.body ? JSON.parse(String(init.body)) : null;
+      if (url === "/api/items") { saved.push(body.boardId); return Response.json({ item: FIXTURES.link }, { status: 201 }); }
+      if (init?.method !== "POST") return Response.json({ boards });
+      titles.push(body.title); boards = [board("b_first", body.title)];
+      return Response.json({ board: boards[0] }, { status: 201 });
+    });
+    render(<Page initialKind="link" />);
+    fireEvent.change(screen.getByTestId("new-title"), { target: { value: "A link" } });
+    fireEvent.change(screen.getByTestId("new-link-url"), { target: { value: "https://example.com" } });
+    fireEvent.change(await screen.findByTestId("new-board-name"), { target: { value: " First board " } });
+    expect(screen.queryByTestId("new-board")).toBeNull();
+    fireEvent.click(save());
+    await waitFor(() => expect(saved).toEqual(["b_first"]));
+    expect(titles).toEqual(["First board"]);
+  });
+
+  it("marks the chosen kind and passes focus between picking and removing a file", async () => {
+    render(<Page />);
+    const kinds = screen.getByRole("group", { name: "Kind" });
+    expect([...kinds.querySelectorAll("[aria-pressed=true]")].map((chip) => chip.textContent)).toEqual(["image"]);
+    read.fn = async (f) => mkMedia(f.name, "video");
+    const choose = (name: string) => act(async () => fireEvent.change(screen.getByTestId("new-media-file"), { target: { files: [new File([new Uint8Array([1])], name)] } }));
+    await choose("clip.mp4");
+    expect((await screen.findByRole("alert")).textContent).toBe("Pick an image file.");
+    read.fn = async (f) => mkMedia(f.name, "image");
+    screen.getByRole("button", { name: "Choose an image" }).focus();
+    await choose("a.png");
+    const remove = await screen.findByRole("button", { name: "Remove Choose an image" });
+    await waitFor(() => expect(document.activeElement).toBe(remove));
+    fireEvent.click(remove);
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Choose an image" }));
+  });
+});
+
 describe("/new races, retries & ConnectExtension", () => {
   it("reuses a newly created board on retry and handles step/media races & sourceUrl clearing", async () => {
     let posts = 0, failItems = true, boards: Board[] = [board("b_old", "Old")];

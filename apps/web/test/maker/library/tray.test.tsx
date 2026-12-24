@@ -114,6 +114,8 @@ describe("tray helpers & CanvasTray v2", () => {
     stub();
     const h = renderTray();
     await screen.findByTestId("canvas-tray-item-it_1");
+    const star = screen.getByTestId("favorite-it_1"), select = screen.getByTestId("canvas-tray-select-it_1");
+    expect([star.getAttribute("aria-label"), ...[star, select].map((b) => [b.classList.contains("actionable:hover:bg-transparent"), b.classList.contains("actionable:hover:bg-gray-800")])]).toEqual(["Add to favourites · Item 1", [true, false], [true, false]]);
     const tab = (id: string) => screen.getByTestId(`canvas-tray-tab-${id}`);
     expect([tab("all").tabIndex, tab("made").tabIndex, screen.getByTestId("canvas-tray").hasAttribute("data-hotkey-boundary")]).toEqual([0, -1, true]);
     tab("all").focus();
@@ -183,7 +185,9 @@ describe("tray helpers & CanvasTray v2", () => {
     expect(screen.queryByTestId("canvas-tray-selection")).toBeNull();
     fireEvent.click(t1, { metaKey: true });
     fireEvent.click(screen.getByTestId("canvas-tray-item-it_3"), { shiftKey: true });
-    fireEvent.click(screen.getByRole("button", { name: "Deselect Item 2" }));
+    const on = screen.getByRole("button", { name: "Deselect Item 2" }), tile2 = screen.getByTestId("canvas-tray-item-it_2");
+    expect([on.getAttribute("aria-pressed"), on.classList.contains("bg-pressed"), tile2.querySelectorAll(".ring-white").length, tile2.className.includes("outline")]).toEqual(["true", false, 1, false]);
+    fireEvent.click(on);
     fireEvent.pointerDown(screen.getByTestId("canvas-tray-item-it_3"), { button: 0 });
     expect(onDragStart.mock.calls[0]![0].map((s: ItemSummary) => s.id)).toEqual(["it_3", "it_1"]);
     fireEvent.pointerDown(screen.getByTestId("canvas-tray-item-it_2"), { button: 0 });

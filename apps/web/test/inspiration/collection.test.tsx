@@ -38,6 +38,8 @@ function fixture(count = 6): InspirationCollection {
   };
 }
 const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+const more = (name: string) => { click("More"); click(name); };
+const actions = () => screen.getByRole("group", { name: "Collection actions" });
 async function open(collection = fixture(), failOnce = -1) {
   const saves: number[] = [], boards: string[][] = [], created: string[] = [];
   const board = makeBoard("b_board", "Design");
@@ -80,7 +82,7 @@ it("saves one find and links to the returned library item", async () => {
 
 it("limits parallel saves, continues after failure and retries only the missing find", async () => {
   const { saves, peak } = await open(fixture(), 1);
-  click("Select"); click("Select all shown"); click("Save to library");
+  click("Select"); click("Select all shown"); more("Save to library");
   expect(screen.getByRole("status", { name: "" }).textContent).toContain("of 6");
   expect(document.activeElement).toBe(screen.getByRole("group", { name: "Collection actions" }));
   expect(screen.getByRole("status", { name: "" }).textContent).toContain("Keep this page open");
@@ -110,9 +112,9 @@ it("selects only shown finds, uses filtered shift ranges and clears on Escape", 
   click("Sites 3"); fireEvent.keyDown(document, { key: "m" });
   click("Select Find 0");
   fireEvent.click(screen.getByRole("button", { name: "Select Find 4" }), { shiftKey: true });
-  expect(screen.getByText("3 selected")).toBeTruthy();
+  expect(actions().textContent).toContain("3 selected");
   fireEvent.keyDown(document, { key: "Escape" });
-  click("Select"); click("Select all shown"); click("Save to library");
+  click("Select"); click("Select all shown"); more("Save to library");
   await screen.findByText("3 saved");
   expect(saves).toEqual([0, 2, 4]);
 });
@@ -150,13 +152,13 @@ it("revalidates only unplaced canvas picks and reuses the receipt only on retry"
   const receipt = { canvasId: "canvas1", registered: true, picks };
   canvas.startCanvasWithPicks.mockResolvedValue({ receipt });
   canvas.addPicksToCanvas.mockResolvedValue({ receipt: { ...receipt, picks: picks.map((p) => ({ ...p, state: "placed" })) } });
-  click("Select"); click("Select all shown"); click("Add to canvas");
+  click("Select"); click("Select all shown"); more("Add to canvas");
   await screen.findByText("2 saved to library · 1 placed · 1 failed · Item missing");
   click("Retry failed");
   await screen.findByText("1 placed");
   expect(canvas.addPicksToCanvas).toHaveBeenCalledWith("canvas1", [{ itemId: "item-1" }], receipt);
   expect(saves).toEqual([0, 1, 1]);
-  click("Select"); click("Select Find 0"); click("Add to canvas");
+  click("Select"); click("Select Find 0"); more("Add to canvas");
   await screen.findByText("1 placed");
   expect(canvas.addPicksToCanvas).toHaveBeenLastCalledWith("canvas1", [{ itemId: "item-0" }], undefined);
 });
@@ -196,8 +198,7 @@ it("places all 120 saved finds in order on one canvas in bounded batches", async
   canvas.startCanvasWithPicks.mockImplementation(({ picks }) => place(picks));
   canvas.addPicksToCanvas.mockImplementation((_, picks) => place(picks));
   fireEvent.keyDown(document, { key: "m" });
-  fireEvent.click(screen.getByText("Select all shown"));
-  fireEvent.click(screen.getByText("Add to canvas"));
+  click("Select all shown"); more("Add to canvas");
   await screen.findByText("120 placed");
   expect(saves).toEqual([]);
   expect(batches.map((batch) => batch.length)).toEqual([40, 40, 40]);
@@ -248,7 +249,7 @@ it.each([1168, 1440, 390])("makes the chat pill inert while the action bar owns 
   expect(pill.closest("[inert]")).toBeTruthy();
   click("Cancel");
   expect(selection.get().active).toBe(false);
-  click("Select"); click("Select all shown"); click("Save to library");
+  click("Select"); click("Select all shown"); more("Save to library");
   expect(selection.get().active).toBe(true);
   await screen.findByText("6 saved");
   expect(selection.get().active).toBe(true);
@@ -267,7 +268,7 @@ it("keeps same-tick picks through a background error, but honors a 404", async (
   click("Select");
   const buttons = screen.getAllByRole("button", { name: /^Select Find/ });
   act(() => { for (const button of buttons.slice(0, 4)) button.click(); });
-  expect(screen.getByText("4 selected")).toBeTruthy();
+  expect(actions().textContent).toContain("4 selected");
   const refetch = async (status: number) => {
     vi.mocked(fetch).mockResolvedValueOnce(Response.json({ error: "Unavailable" }, { status }));
     await act(async () => {
@@ -277,7 +278,7 @@ it("keeps same-tick picks through a background error, but honors a 404", async (
   };
   await refetch(502);
   expect(client.getQueryState(["inspiration", id])?.status).toBe("error");
-  expect(screen.getByText("4 selected")).toBeTruthy();
+  expect(actions().textContent).toContain("4 selected");
   await refetch(404);
   await screen.findByText("Collection not found");
   expect(selection.get().active).toBe(false);
@@ -337,7 +338,7 @@ it("shows the most common server error on one line", async () => {
   for (const error of ["Other", "Gallery\nfailed", "Gallery failed"]) {
     vi.mocked(fetch).mockResolvedValueOnce(Response.json({ error }, { status: 502 }));
   }
-  click("Select"); click("Select all shown"); click("Save to library");
+  click("Select"); click("Select all shown"); more("Save to library");
   await screen.findByText("0 saved · 3 failed · Gallery failed");
   click("Retry failed");
   await screen.findByText("3 saved");
@@ -366,7 +367,7 @@ it("invalidates the library when leaving after a partial save and aborts pending
   const invalidate = vi.spyOn(client, "invalidateQueries");
   vi.mocked(fetch).mockResolvedValueOnce(Response.json({ itemId: "first", already: false }))
     .mockImplementationOnce((_, init) => new Promise((_, reject) => init!.signal!.addEventListener("abort", () => reject(new Error("aborted")))));
-  click("Select"); click("Select all shown"); click("Save to library");
+  click("Select"); click("Select all shown"); more("Save to library");
   await screen.findByRole("link", { name: /Saved · Open Find 0/ });
   expect(invalidate).not.toHaveBeenCalled();
   unmount();
@@ -391,7 +392,7 @@ it("keeps an in-flight bulk save mounted across a background error", async () =>
   let complete!: (res: Response) => void;
   vi.mocked(fetch).mockImplementationOnce(() => new Promise<Response>((resolve) => { complete = resolve; }))
     .mockResolvedValueOnce(Response.json({ error: "Unavailable" }, { status: 502 }));
-  click("Select"); click("Select all shown"); click("Save to library");
+  click("Select"); click("Select all shown"); more("Save to library");
   const signal = vi.mocked(fetch).mock.calls.at(-1)?.[1]?.signal;
   await act(async () => {
     await client.refetchQueries({ queryKey: ["inspiration", id] });
@@ -415,6 +416,73 @@ it("keeps a failed card retryable while another card succeeds", async () => {
   click("Retry failed");
   await screen.findByText("1 saved");
   expect(saves).toEqual([0, 1, 0]);
+});
+
+it("closes the More menu before leaving selection and hides the whole-collection save", async () => {
+  await open();
+  click("Select");
+  expect(screen.queryByRole("button", { name: "Save all to a board" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "More" })).toBeNull();
+  click("Select Find 0");
+  const trigger = screen.getByRole("button", { name: "More" });
+  click("More");
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Save to library" }));
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(document.activeElement).toBe(trigger);
+  expect(actions().textContent).toContain("1 selected");
+  fireEvent.keyDown(document, { key: "Escape" });
+  expect(screen.getByRole("button", { name: "Save all to a board" })).toBeTruthy();
+});
+
+it("keeps the other bulk failures retryable after one of them is saved from its card", async () => {
+  const { saves } = await open(fixture(3));
+  for (let i = 0; i < 2; i++) vi.mocked(fetch).mockResolvedValueOnce(Response.json({ error: "Unavailable" }, { status: 502 }));
+  click("Select"); click("Select all shown"); more("Save to library");
+  await screen.findByText("1 saved · 2 failed · Unavailable");
+  click("Save Find 0 to library");
+  await screen.findByText("1 failed · Unavailable");
+  click("Retry failed");
+  await screen.findByText("1 saved");
+  expect(saves).toEqual([2, 0, 1]);
+});
+
+it("returns to the failed board report after single card saves", async () => {
+  const { boards } = await open(fixture(3), 0);
+  click("Select"); click("Select Find 0"); click("Select Find 1"); click("Save to board");
+  fireEvent.click(await screen.findByRole("button", { name: "Save to Design" }));
+  const message = "1 saved to board · 1 failed · Unavailable";
+  await screen.findByText(message);
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({ error: "Offline" }, { status: 502 }));
+  click("Save Find 2 to library");
+  await screen.findByText("1 failed · Offline");
+  click("Save Find 2 to library");
+  await screen.findByRole("link", { name: /Saved · Open Find 2/ });
+  expect(screen.getByText(message)).toBeTruthy();
+  expect(screen.getByRole("link", { name: "Open board" })).toBeTruthy();
+  click("Retry failed");
+  await screen.findByText("1 saved to board");
+  expect(boards).toEqual([["item-1"], ["item-0"]]);
+});
+
+it("brings back the board report after Retry failed saves the failed cards", async () => {
+  const { boards } = await open(fixture(3), 0);
+  click("Select"); click("Select Find 0"); click("Select Find 1"); click("Save to board");
+  fireEvent.click(await screen.findByRole("button", { name: "Save to Design" }));
+  const message = "1 saved to board · 1 failed · Unavailable";
+  await screen.findByText(message);
+  for (const error of ["Offline", "Still offline"]) vi.mocked(fetch).mockResolvedValueOnce(Response.json({ error }, { status: 502 }));
+  click("Save Find 2 to library");
+  await screen.findByText("1 failed · Offline");
+  click("Retry failed");
+  await screen.findByText("0 saved · 1 failed · Still offline");
+  click("Retry failed");
+  await screen.findByText(message);
+  expect(screen.getByRole("link", { name: /Saved · Open Find 2/ })).toBeTruthy();
+  expect(screen.getByRole("link", { name: "Open board" }).getAttribute("href")).toBe("/b/b_board");
+  click("Retry failed");
+  await screen.findByText("1 saved to board");
+  expect(boards).toEqual([["item-1"], ["item-0"]]);
 });
 
 const closest = "Closest to your saves";
@@ -478,7 +546,7 @@ it("keeps thumbnails, saved links, single saves and filtered shift ranges tied t
   click(closest);
   expect(numbers()).toEqual([0, 2, 4]);
   expect(screen.getByRole("button", { name: "Select Find 4" }).getAttribute("aria-pressed")).toBe("true");
-  click("Save to library");
+  more("Save to library");
   await screen.findByText("2 saved");
   expect(saves).toEqual([5, 0, 4]);
 });
@@ -606,7 +674,7 @@ it.each(["Add to canvas", "Save to library", "Save to board"])("keeps ranked pic
     canvasId: "one", registered: true, picks: ids.map((itemId) => ({ itemId, state: "placed" })),
   } });
   vi.useRealTimers();
-  click(action);
+  if (action === "Save to board") click(action); else more(action);
   if (action === "Save to board") fireEvent.click(await screen.findByRole("button", { name: "Save to Design" }));
   await screen.findByText(/^\d+ (placed|saved( to board)?)$/);
   expect(saves).toEqual([5, 4]);
