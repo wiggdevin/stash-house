@@ -70,8 +70,8 @@ export function CanvasTray({ onAdd, onAddSelection, onDragStart, onClose, onSeen
   const boards = useQuery({ queryKey: keys.boards(), queryFn: ({ signal }) => api.boards(signal), retry: false });
   const facets = useQuery({ queryKey: makerKeys.facets({ q: debounced }), queryFn: ({ signal }) => makerApi.facets(debounced ? { q: debounced } : {}, signal), enabled: place.tab === "kinds", retry: false });
   const favorites = useFavorites(), canvasId = useTrayCanvasId(givenCanvasId), picks = usePicks(canvasId ?? ""), picksOn = canvasId !== null;
-  // Picks outlive the pages this tray has loaded.
-  const pickTitles = useItemTitles(items.isLoading ? [] : picks.filter((p) => !known.current.has(p.itemId)).map((p) => p.itemId));
+  // Picks outlive the pages this tray has loaded. Only the first load waits, so a search keeps the titles.
+  const pickTitles = useItemTitles(items.isLoading && !known.current.size ? [] : picks.filter((p) => !known.current.has(p.itemId)).map((p) => p.itemId));
   const pickOf = (id: string) => picks.find((p) => p.itemId === id && !p.part) ?? null;
 
   const [selectMode, setSelectMode] = useState(false), order = useMemo(() => list.map((s) => s.id), [list]);

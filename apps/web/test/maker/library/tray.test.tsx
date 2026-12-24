@@ -263,6 +263,13 @@ describe("failures and unloaded picks", () => {
     expect(screen.getByRole("button", { name: "Remove Item 1 from picks" })).toBeTruthy();
     expect(screen.getByTestId("canvas-tray-picks").textContent).not.toContain("far_away");
     expect(asked).toEqual(["far_away"]);
+    // A search that is still loading keeps the title.
+    const loaded = fetch, searched = vi.fn(() => new Promise<Response>(() => {}));
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => String(input).includes("q=red") ? searched() : loaded(input)));
+    fireEvent.change(screen.getByTestId("canvas-tray-search"), { target: { value: "red" } });
+    await waitFor(() => expect(searched).toHaveBeenCalled());
+    await act(async () => { await new Promise((done) => setTimeout(done, 20)); });
+    expect(screen.getByRole("button", { name: "Remove Red chair from picks" })).toBeTruthy();
   });
 });
 

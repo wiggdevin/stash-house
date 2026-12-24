@@ -250,12 +250,12 @@ export function PosterTile({ summary, inView, chip, playable = "video", children
 export const TileFooter = ({ children, className }: { children: ReactNode; className?: string }) =>
   <div className={cn("pointer-events-none absolute inset-x-0 bottom-0", className)}>{children}</div>;
 
-/** In a grid tile too narrow for its hover actions the title starts below the ⋯ button, and the kind takes the last line. */
+/** In a grid tile too narrow for its hover actions the title starts below the ⋯ button with the kind under it, and the preview is left out. */
 export const TextTile = ({ summary, size, label, meta, children }: { summary: ItemSummary; size: "small" | "medium" | "large"; label: string; meta?: string | null; children?: ReactNode }) => (
   <div className="flex h-full w-full flex-col gap-3 overflow-hidden bg-gray-900 p-4 @max-[152px]/tile:gap-1 @max-[152px]/tile:p-2 @max-[152px]/tile:pt-9" style={{ aspectRatio: ratioOf(summary.cover?.width, summary.cover?.height) }}>
     <span data-tile-label className="shrink-0 truncate text-xs font-medium text-muted-foreground @max-[152px]/tile:order-1">{label}</span>
     <p className={cn("line-clamp-3 shrink-0 text-white @max-[152px]/tile:line-clamp-2 @max-[152px]/tile:text-sm", size === "small" ? "text-base" : "text-2xl")}>{summary.title}</p>
-    {children}
+    <div className="contents @max-[152px]/tile:hidden">{children}</div>
     <div className="mt-auto space-y-1 @max-[152px]/tile:hidden">
       {size !== "small" && summary.summary && <p className="line-clamp-3 text-sm text-muted-foreground">{summary.summary}</p>}
       {meta && <p className="truncate text-xs text-muted-foreground">{meta}</p>}
