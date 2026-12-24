@@ -1,5 +1,5 @@
 "use client";
-import { control, Button, Field } from "@/ui";
+import { Button, Field } from "@/ui";
 import { PreviewImg } from "@/lib/preview-img";
 import type { FrameNode, NativeNode, Pick } from "@stash/schema";
 import { Check, Link2, Unlink } from "lucide-react";
@@ -8,8 +8,6 @@ import { cn } from "@/lib/cn";
 import { APP_STATES, STATE_LABEL, splitStateName, type AppState } from "@/maker/app/flow";
 import { ScreenView } from "@/maker/app/screen";
 import { frameDecor } from "@/maker-canvas/frame-decor";
-
-export const SECONDARY = control("secondary", "sm");
 
 export function flowColumns(screens: readonly FrameNode[]): FrameNode[][] {
   const cols: FrameNode[][] = [], byName = new Map<string, FrameNode[]>();

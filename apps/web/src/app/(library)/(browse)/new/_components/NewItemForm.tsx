@@ -90,7 +90,7 @@ export function NewItemForm({ initialKind, saveByAddress = false }: { initialKin
               <input type="checkbox" data-testid="new-owned" checked={draft.owned} onChange={(e) => setDraft((d) => ({ ...d, owned: e.target.checked }))} className="mt-0.5 size-4 accent-white" />
               <span>I made this<span className="block text-xs text-muted-foreground">Rights become “owned”. Leave off for someone else’s work (reference only).</span></span>
             </label>
-            <div role="status" aria-live="polite" data-testid="new-errors" className="space-y-1 text-sm text-destructive">{problems.map((m) => <p key={m}>{m}</p>)}</div>
+            <div data-testid="new-errors">{problems.length > 0 && <div role="alert" className="space-y-1 text-sm text-destructive">{problems.map((m) => <p key={m}>{m}</p>)}</div>}</div>
             <Button ref={save} type="submit" size="lg" data-testid="new-save" disabled={busy || fetching} busy={busy || fetching} className="w-full">
               {busy ? "Saving…" : fetching ? "Waiting for the image…" : "Save"}
             </Button>

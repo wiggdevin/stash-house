@@ -10,6 +10,7 @@ import { api, keys } from "@/library/api-client";
 import { makerApi, makerKeys } from "@/library/maker-api";
 import { cn } from "@/lib/cn";
 import { useKeyboardInset } from "@/lib/useKeyboardInset";
+import { useItemTitles } from "@/maker/brand/data";
 import { addPick, clearPicks, removePick, setPickRole, usePicks } from "@/maker/picks";
 import { useTrayCanvasId } from "@/tray/canvas-id";
 import { splitColumns } from "@/tray/columns";
@@ -18,7 +19,7 @@ import { TRAY_START, fetchTrayPage, nearEnd, trayQuery, type TrayPlace } from "@
 import { ResizeHandle } from "@/tray/ResizeHandle";
 import { TRAY_DRAG_MAX, dragItems } from "@/tray/selection";
 import { PicksBar, SelectionBar } from "@/tray/TrayBars";
-import { BoardList, KindList } from "@/tray/TrayLists";
+import { BoardList, KindList, LoadError } from "@/tray/TrayLists";
 import { TrayTile } from "@/tray/TrayTile";
 import { useTraySelection } from "@/tray/useTraySelection";
 import { readTrayWidth, trayColumns, writeTrayWidth } from "@/tray/width";
@@ -27,8 +28,8 @@ import { FLOAT, PANEL, SELECTED } from "./chrome";
 import { navIndex } from "./utils";
 
 export const STASH_ITEM_MIME = "application/x-stash-item";
-const TAB_LABEL: Record<TrayTab, string> = { all: "All", favourites: "Favorites", boards: "Boards", kinds: "Kind", made: "Made" };
-const REMOVE_FAVORITES = "Remove Favorites filter";
+const TAB_LABEL: Record<TrayTab, string> = { all: "All", favourites: "Favourites", boards: "Boards", kinds: "Kind", made: "Made" };
+const REMOVE_FAVORITES = "Remove Favourites filter";
 const otherRole = (p: PickT) => (p.role === "background" ? "component" : "background");
 
 export interface CanvasTrayProps {
@@ -57,17 +58,20 @@ export function CanvasTray({ onAdd, onAddSelection, onDragStart, onClose, onSeen
     enabled: query !== null,
   });
   const { hasNextPage, isFetchingNextPage, fetchNextPage } = items;
+  const known = useRef(new Map<string, ItemSummary>());
   const list = useMemo(() => {
     const seen = new Set<string>(), out: ItemSummary[] = [];
-    for (const p of items.data?.pages ?? []) for (const s of p.items) if (!seen.has(s.id)) (seen.add(s.id), out.push(s));
+    for (const p of items.data?.pages ?? []) for (const s of p.items) if (!seen.has(s.id)) (seen.add(s.id), known.current.set(s.id, s), out.push(s));
     return out;
   }, [items.data]);
-  const total = items.data?.pages[0]?.pageInfo.total ?? 0, known = useRef(new Map<string, ItemSummary>());
-  useEffect(() => { if (list.length) { for (const s of list) known.current.set(s.id, s); onSeen(list); } }, [list, onSeen]);
+  const total = items.data?.pages[0]?.pageInfo.total ?? 0;
+  useEffect(() => { if (list.length) onSeen(list); }, [list, onSeen]);
 
   const boards = useQuery({ queryKey: keys.boards(), queryFn: ({ signal }) => api.boards(signal), retry: false });
   const facets = useQuery({ queryKey: makerKeys.facets({ q: debounced }), queryFn: ({ signal }) => makerApi.facets(debounced ? { q: debounced } : {}, signal), enabled: place.tab === "kinds", retry: false });
   const favorites = useFavorites(), canvasId = useTrayCanvasId(givenCanvasId), picks = usePicks(canvasId ?? ""), picksOn = canvasId !== null;
+  // Picks outlive the pages this tray has loaded. Only the first load waits, so a search keeps the titles.
+  const pickTitles = useItemTitles(items.isLoading && !known.current.size ? [] : picks.filter((p) => !known.current.has(p.itemId)).map((p) => p.itemId));
   const pickOf = (id: string) => picks.find((p) => p.itemId === id && !p.part) ?? null;
 
   const [selectMode, setSelectMode] = useState(false), order = useMemo(() => list.map((s) => s.id), [list]);
@@ -99,10 +103,10 @@ export function CanvasTray({ onAdd, onAddSelection, onDragStart, onClose, onSeen
   const board = filters.board && (boards.data?.find((b) => b.id === filters.board)?.title ?? "Board");
   const kind = filters.kind && KIND_RENDERERS[filters.kind].label;
   const sub = place.tab === "boards" ? board : place.tab === "kinds" ? kind : null;
-  const context = [filters.favorite && place.tab !== "favourites" && "Favorites", place.tab !== "boards" && board, place.tab !== "kinds" && kind].filter(Boolean).join(" · ");
+  const context = [filters.favorite && place.tab !== "favourites" && "Favourites", place.tab !== "boards" && board, place.tab !== "kinds" && kind].filter(Boolean).join(" · ");
   const emptyText = combined ? "No matches" : place.tab === "favourites" ? "No favourites yet"
     : place.tab === "made" ? (debounced ? "No matches" : "Nothing made yet.") : debounced ? "No matches" : "No items";
-  const statusMsg = items.isLoading ? "Loading" : items.isError ? "The library did not load." : items.data && !list.length ? emptyText : null;
+  const statusMsg = items.isLoading ? "Loading" : items.data && !list.length ? emptyText : null;
   const Root = embedded ? "div" : "aside";
 
   return (
@@ -149,11 +153,12 @@ export function CanvasTray({ onAdd, onAddSelection, onDragStart, onClose, onSeen
         </div>
       )}
       <div ref={scroller} role="tabpanel" aria-label={sub ?? TAB_LABEL[place.tab]} data-testid="canvas-tray-list" onScroll={more} className="min-h-0 flex-1 scroll-pb-20 overflow-y-auto overscroll-contain px-3 pt-2 pb-20">
-        {place.tab === "boards" && !place.board ? <BoardList boards={boards.data ?? []} loading={boards.isLoading} onOpen={(b) => go({ tab: "boards", board: b.id, kind: null })} />
+        {place.tab === "boards" && !place.board ? <BoardList boards={boards.data ?? []} loading={boards.isLoading} error={boards.isError && !boards.data && <LoadError busy={boards.isFetching} retry={() => void boards.refetch()}>The boards did not load.</LoadError>} onOpen={(b) => go({ tab: "boards", board: b.id, kind: null })} />
           : place.tab === "kinds" && !place.kind ? <KindList facets={facets.data} loading={facets.isLoading} onOpen={(k: ItemKind) => go({ tab: "kinds", board: null, kind: k })} />
           : (
             <>
               {statusMsg && <p data-testid={items.data && !list.length ? "canvas-tray-empty" : undefined} className="px-4 py-6 text-center text-sm text-muted-foreground">{statusMsg}</p>}
+              {items.isError && <LoadError busy={items.isFetching} retry={() => void (items.isFetchNextPageError ? fetchNextPage() : items.refetch())}>The library did not load.</LoadError>}
               {list.length > 0 && <p className="pb-2 text-xs text-muted-foreground tabular-nums" data-testid="canvas-tray-count">{list.length < total ? `${list.length} of ${total}` : `${total}`} {place.tab === "made" || query?.board === MADE_BOARD_ID ? "made" : "items"}</p>}
               <div className="flex gap-2" role="group" aria-label="Items">
                 {splitColumns(list, cols).map((col, i) => (
@@ -180,7 +185,7 @@ export function CanvasTray({ onAdd, onAddSelection, onDragStart, onClose, onSeen
             </div>
           )}
           {!busy && selected.length > 0 && <SelectionBar count={selected.length} picksOn={picksOn} canPick={canPick} onAddAll={selection.addAll} onClear={() => selection.clear()} onPickAll={(role) => { if (!canvasId || !canPick) return; for (const itemId of selected) addPick(canvasId, { itemId, role }); selection.clear(); }} />}
-          {picksOn && canvasId && <PicksBar picks={picks} titleOf={(id) => known.current.get(id)?.title ?? id} onRole={(p) => setPickRole(canvasId, p, otherRole(p))} onRemove={(p) => removePick(canvasId, p)} onClear={() => clearPicks(canvasId)} />}
+          {picksOn && canvasId && <PicksBar picks={picks} titleOf={(id) => known.current.get(id)?.title ?? pickTitles.get(id) ?? "Loading…"} onRole={(p) => setPickRole(canvasId, p, otherRole(p))} onRemove={(p) => removePick(canvasId, p)} onClear={() => clearPicks(canvasId)} />}
         </div>
       )}
       <div className="pointer-events-none relative z-10 -mt-16 flex h-16 shrink-0 items-center px-3" data-testid="canvas-tray-search-bar">

@@ -2,7 +2,7 @@
 import { ScopedAnchor, ScopedImg, ScopedVideo } from "@/lib/auth/scoped-tags";
 import { PreviewImg } from "@/lib/preview-img";
 import { usePageLoaded } from "@/lib/page-loaded";
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { displayUrl, safeHref } from "@/lib/display";
 export { displayUrl, isSvg, safeHref } from "@/lib/display";
 export { Markdown } from "@/lib/Markdown";
@@ -47,18 +47,9 @@ export function viewRecord(n: CanvasItemNode, k: `view${string}`): Record<string
   return Object.fromEntries(Object.entries(v).filter(([, x]) => typeof x === "number" && Number.isFinite(x)));
 }
 
-export function TileChip({ label, raised = false }: { label: string; raised?: boolean }) {
-  const id = `tile-chip-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
-  return (
-    <span data-testid="tile-chip" aria-label={label} className={cn("pointer-events-none absolute left-3 inline-flex h-5 items-center px-1.5 text-xs font-medium uppercase max-sm:left-1.5 max-sm:h-4 max-sm:px-1", raised ? "bottom-5 max-sm:bottom-3.5" : "bottom-3 max-sm:bottom-1.5")}>
-      <span aria-hidden className="invisible leading-none">{label}</span>
-      <svg aria-hidden className="absolute inset-0 h-full w-full overflow-visible" focusable="false">
-        <defs><mask id={id}><rect width="100%" height="100%" rx="4" fill="white" /><text x="50%" y="50%" textAnchor="middle" dominantBaseline="central" fill="black" style={{ font: "inherit", textTransform: "uppercase" }}>{label.toUpperCase()}</text></mask></defs>
-        <rect width="100%" height="100%" rx="4" fill="rgb(253 253 253 / 0.18)" mask={`url(#${id})`} />
-      </svg>
-    </span>
-  );
-}
+export const TileChip = ({ label, raised = false }: { label: string; raised?: boolean }) => (
+  <span data-testid="tile-chip" aria-label={label} className={cn("pointer-events-none absolute left-3 h-5 max-w-[calc(100%-1.5rem)] truncate rounded-row bg-gray-950/90 px-2 text-xs leading-5 font-medium text-white max-sm:left-1.5 max-sm:h-4 max-sm:max-w-[calc(100%-0.75rem)] max-sm:px-1.5 max-sm:leading-4", raised ? "bottom-5 max-sm:bottom-3.5" : "bottom-3 max-sm:bottom-1.5")}>{label}</span>
+);
 
 export const Section = ({ title, children, testId, action }: { title: string; children: ReactNode; testId?: string; action?: ReactNode }) =>
   <section data-testid={testId} className="grid min-w-0 grid-cols-1 content-start gap-stack"><SectionHeader action={action}>{title}</SectionHeader>{children}</section>;
@@ -259,12 +250,13 @@ export function PosterTile({ summary, inView, chip, playable = "video", children
 export const TileFooter = ({ children, className }: { children: ReactNode; className?: string }) =>
   <div className={cn("pointer-events-none absolute inset-x-0 bottom-0", className)}>{children}</div>;
 
+/** In a grid tile too narrow for its hover actions the title starts below the ⋯ button with the kind under it, and the preview is left out. */
 export const TextTile = ({ summary, size, label, meta, children }: { summary: ItemSummary; size: "small" | "medium" | "large"; label: string; meta?: string | null; children?: ReactNode }) => (
-  <div className="flex h-full w-full flex-col gap-3 overflow-hidden bg-gray-900 p-4" style={{ aspectRatio: ratioOf(summary.cover?.width, summary.cover?.height) }}>
-    <span className="text-xs font-medium text-muted-foreground">{label}</span>
-    <p className={cn("line-clamp-3 text-white", size === "small" ? "text-base" : "text-2xl")}>{summary.title}</p>
-    {children}
-    <div className="mt-auto space-y-1">
+  <div className="flex h-full w-full flex-col gap-3 overflow-hidden bg-gray-900 p-4 @max-[152px]/tile:gap-1 @max-[152px]/tile:p-2 @max-[152px]/tile:pt-9" style={{ aspectRatio: ratioOf(summary.cover?.width, summary.cover?.height) }}>
+    <span data-tile-label className="shrink-0 truncate text-xs font-medium text-muted-foreground @max-[152px]/tile:order-1">{label}</span>
+    <p className={cn("line-clamp-3 shrink-0 text-white @max-[152px]/tile:line-clamp-2 @max-[152px]/tile:text-sm", size === "small" ? "text-base" : "text-2xl")}>{summary.title}</p>
+    <div className="contents @max-[152px]/tile:hidden">{children}</div>
+    <div className="mt-auto space-y-1 @max-[152px]/tile:hidden">
       {size !== "small" && summary.summary && <p className="line-clamp-3 text-sm text-muted-foreground">{summary.summary}</p>}
       {meta && <p className="truncate text-xs text-muted-foreground">{meta}</p>}
     </div>

@@ -99,7 +99,7 @@ function ArrivalTrayPanel({ limit = TRAY_LIMIT }: { limit?: number }) {
         <span className="text-xs text-muted-foreground" role="status">{state.status === "ready" && state.entries.length ? `${state.entries.length} from the browser${unreviewed ? ` · ${unreviewed} unreviewed` : ""}` : ""}</span>
       </header>
       {state.status === "loading" && <p className="text-xs text-muted-foreground">Loading saves…</p>}
-      {state.status === "error" && <p className="text-xs text-muted-foreground">Recent saves did not load. <Button type="button" size="sm" variant="quiet" onClick={() => setRefresh((n) => n + 1)}>Try again</Button></p>}
+      {state.status === "error" && <p role="alert" className="text-xs text-destructive">Recent saves did not load. <Button type="button" size="sm" variant="quiet" onClick={() => setRefresh((n) => n + 1)}>Try again</Button></p>}
       {state.status === "ready" && !state.entries.length && (
         <p className="text-xs text-muted-foreground">
           Nothing saved from the browser yet. Pair the Saver on <ScopedAnchor className="underline" href="/connect-extension">Connect extension</ScopedAnchor>.{" "}

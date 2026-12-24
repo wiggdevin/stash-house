@@ -9,7 +9,8 @@ const { BoardTools } = await import("@/library/boards/BoardTools");
 const { BoardActionForm, NewBoardForm } = await import("@/library/BoardActions");
 const { BoardManager } = await import("@/library/boards/Deletions");
 const { SaveButton } = await import("@/library/SaveToBoard");
-const { Toaster } = await import("@/library/Toast");
+const { hideToast, showToast, Toaster } = await import("@/library/Toast");
+const { Panel } = await import("@/library/Panel");
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
 
@@ -94,6 +95,7 @@ describe("BoardTools sort, duplicate and merge", () => {
     const dupDlg = await screen.findByRole("dialog", { name: 'Duplicate "Type"?' });
     expect(dupDlg.textContent).toContain("Type copy");
     expect(dupDlg.textContent).toContain("4 saves");
+    expect(within(dupDlg).getByTestId("board-duplicate-dialog-confirm").classList.contains("ui-danger")).toBe(false);
     fireEvent.click(within(dupDlg).getByTestId("board-duplicate-dialog-confirm"));
     await waitFor(() => expect(router.push).toHaveBeenCalledWith("/b/b_copy"));
 
@@ -108,10 +110,48 @@ describe("BoardTools sort, duplicate and merge", () => {
     const mergeDlg = await screen.findByRole("dialog", { name: 'Merge 2 boards into "Type"?' });
     expect(within(mergeDlg).getByTestId("board-merge-impact").textContent).toBe("4 saves move here, 1 already here is skipped. This board then has 8.");
     expect(calls.find((c) => c.url.includes("/merge?preview=1"))?.body).toEqual({ sourceIds: ["b_a", "b_b"], deleteSources: true });
+    expect(within(mergeDlg).getByTestId("board-merge-dialog-confirm").classList.contains("ui-danger")).toBe(true);
     fireEvent.click(within(mergeDlg).getByTestId("board-merge-dialog-confirm"));
     await waitFor(() => expect(calls.some((c) => c.url === "/api/boards/b_target/merge")).toBe(true));
     await waitFor(() => expect(screen.queryByTestId("board-merge-dialog")).toBeNull());
     expect(router.refresh).toHaveBeenCalled();
+  });
+});
+
+describe("stacked dialogs", () => {
+  const level = (el: Element) => Number(/(?:^|\s)z-\[?(\d+)/.exec(el.className)?.[1]);
+
+  it("closes only the inner dialog on Escape", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ boards: [] })));
+    const close = vi.fn();
+    render(wrap(<Panel title="Actions" close={close}><SaveButton itemIds={["one"]} /></Panel>));
+    screen.getByTestId("save-button").focus();
+    fireEvent.click(screen.getByTestId("save-button"));
+    fireEvent.keyDown(within(screen.getByTestId("save-dialog")).getByTestId("new-board-title"), { key: "Escape" });
+    expect(screen.queryByTestId("save-dialog")).toBeNull();
+    expect(close).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(screen.getByTestId("save-button"));
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it("keeps toast buttons usable above an open dialog", () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ boards: [] })));
+    const close = vi.fn(), run = vi.fn();
+    render(wrap(<><Panel title="Actions" close={close}><SaveButton itemIds={["one"]} /></Panel><Toaster /></>));
+    fireEvent.click(screen.getByTestId("save-button"));
+    act(() => showToast({ message: "Removed", action: { label: "Undo", run } }));
+    const undo = screen.getByRole("button", { name: "Undo" }), held = document.activeElement;
+    expect(level(screen.getByTestId("toast-layer"))).toBeGreaterThan(level(screen.getByTestId("save-dialog-backdrop")));
+    fireEvent.pointerDown(undo);
+    expect(fireEvent.mouseDown(undo)).toBe(false);
+    fireEvent.click(undo);
+    expect(run).toHaveBeenCalledOnce();
+    expect(screen.queryByTestId("toast")).toBeNull();
+    expect(screen.getByTestId("save-dialog")).toBeTruthy();
+    expect(close).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(held);
+    act(() => hideToast());
   });
 });
 

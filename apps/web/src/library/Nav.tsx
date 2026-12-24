@@ -1,6 +1,6 @@
 "use client";
 import { appPath, unscopedPath } from "@stash/schema";
-import { Compass, Equal, Inbox, LayoutGrid, Shapes, SquarePlus, X } from "lucide-react";
+import { Compass, Equal, Inbox, LayoutDashboard, LayoutGrid, SquarePlus, X } from "lucide-react";
 import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import Link from "@/lib/auth/scoped-link";
@@ -21,7 +21,7 @@ export function Nav() {
   const inspiration = pathname.startsWith("/inspiration");
   const navItems = [
     { href: "/boards", label: "Boards", Icon: LayoutGrid, on: pathname.startsWith("/boards") || pathname.startsWith("/b/") },
-    { href: "/canvas", label: "Canvas", Icon: Shapes, on: pathname.startsWith("/canvas") },
+    { href: "/canvas", label: "Canvas", Icon: LayoutDashboard, on: pathname.startsWith("/canvas") },
     { href: "/new", label: "New item", Icon: SquarePlus, on: pathname === "/new" },
     { href: "/inspiration", label: "Inspiration", Icon: Compass, on: inspiration },
     { href: "/inbox", label: "Inbox", Icon: Inbox, on: pathname === "/inbox" },

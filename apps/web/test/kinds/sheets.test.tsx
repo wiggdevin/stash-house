@@ -88,7 +88,9 @@ describe("sheets", () => {
       fireEvent.click(screen.getByTestId("guideline-sheet-next")); expect(bg.onViewChange).toHaveBeenCalledWith({ viewPage: 1 });
       cleanup();
 
-      const pr = renderSheet(FIXTURES.prompt, 600);
+      const pr = renderSheet(FIXTURES.prompt, 600), text = pr.container.querySelector("pre")!;
+      // The canvas leaves touch drags to elements marked as scrollers.
+      expect([text.classList.contains("overflow-auto"), text.hasAttribute("data-panel-scroll")]).toEqual([true, true]);
       fireEvent.click(screen.getByTestId("prompt-sheet-copy")); expect(writeText).toHaveBeenCalledWith(FIXTURES.prompt.payload.text); expect(pr.onViewChange).not.toHaveBeenCalled();
       cleanup();
       renderSheet({ ...FIXTURES.prompt, payload: { ...FIXTURES.prompt.payload, text: "1", placeholder: true } }, 600);

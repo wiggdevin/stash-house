@@ -10,7 +10,7 @@ vi.mock("next/navigation", () => ({ useRouter: () => router }));
 const { CanvasTray } = await import("@/canvas/CanvasTray");
 const { TRAY_DRAG_MAX } = await import("@/canvas/CanvasHost");
 const { summaryFromItem } = await import("@/canvas/summary");
-const { clearPicks, getPicks } = await import("@/maker/picks");
+const { addPick, clearPicks, getPicks } = await import("@/maker/picks");
 const { dragItems, rangeSelected, toggleSelected } = await import("@/tray/selection");
 const { TRAY_WIDTH_KEY, clampTrayWidth, keyWidth, readTrayWidth, trayColumns, writeTrayWidth } = await import("@/tray/width");
 const { splitColumns } = await import("@/tray/columns");
@@ -135,7 +135,7 @@ describe("tray helpers & CanvasTray v2", () => {
     fireEvent.click(screen.getByTestId("canvas-tray-kind-image"));
     const latest = () => itemCalls().at(-1)!;
     await waitFor(() => expect([latest().get("kind"), latest().get("favorite")]).toEqual(["image", "1"]));
-    expect(tab("favourites").getAttribute("aria-description")).toBe("Remove Favorites filter");
+    expect(tab("favourites").getAttribute("aria-description")).toBe("Remove Favourites filter");
     fireEvent.click(tab("favourites"));
     await waitFor(() => expect([latest().has("favorite"), latest().get("board"), latest().get("kind")]).toEqual([false, "b_mine", "image"]));
     fireEvent.click(tab("made"));
@@ -214,6 +214,62 @@ describe("tray helpers & CanvasTray v2", () => {
     expect(getPicks("cv1").map((p) => `${p.itemId}:${p.role}`)).toEqual(["it_1:background", "it_2:component"]);
     act(() => fireEvent.click(screen.getByTestId("canvas-tray-picks-clear")));
     expect(getPicks("cv1")).toHaveLength(0);
+  });
+});
+
+describe("failures and unloaded picks", () => {
+  const failFirst = (path: string) => {
+    const real = fetch;
+    let failed = false;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      if (failed || new URL(String(input), "http://127.0.0.1").pathname !== path) return real(input);
+      failed = true;
+      return Response.json({ error: "boom" }, { status: 500 });
+    }));
+  };
+
+  it("reports a failed library and loads it again", async () => {
+    failFirst("/api/items");
+    renderTray();
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("The library did not load.");
+    fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
+    await screen.findByTestId("canvas-tray-item-it_1");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("reports failed boards instead of an empty list and loads them again", async () => {
+    failFirst("/api/boards");
+    renderTray();
+    fireEvent.click(screen.getByTestId("canvas-tray-tab-boards"));
+    const alert = await screen.findByRole("alert");
+    expect(screen.queryByTestId("canvas-tray-boards-empty")).toBeNull();
+    fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
+    expect(await screen.findByTestId("canvas-tray-board-b_mine")).toBeTruthy();
+  });
+
+  it("names picks that no loaded page holds, and asks only for those", async () => {
+    const real = fetch, asked: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const id = /\/api\/items\/(\w+)$/.exec(String(input))?.[1];
+      if (!id) return real(input);
+      asked[asked.length] = id;
+      return Response.json({ item: { ...FIXTURES.image, id, title: "Red chair" } });
+    }));
+    addPick("cv1", { itemId: "far_away", role: "component" });
+    addPick("cv1", { itemId: "it_1", role: "component" });
+    renderTray({ canvasId: "cv1" });
+    expect(await screen.findByRole("button", { name: "Remove Red chair from picks" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Remove Item 1 from picks" })).toBeTruthy();
+    expect(screen.getByTestId("canvas-tray-picks").textContent).not.toContain("far_away");
+    expect(asked).toEqual(["far_away"]);
+    // A search that is still loading keeps the title.
+    const loaded = fetch, searched = vi.fn(() => new Promise<Response>(() => {}));
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => String(input).includes("q=red") ? searched() : loaded(input)));
+    fireEvent.change(screen.getByTestId("canvas-tray-search"), { target: { value: "red" } });
+    await waitFor(() => expect(searched).toHaveBeenCalled());
+    await act(async () => { await new Promise((done) => setTimeout(done, 20)); });
+    expect(screen.getByRole("button", { name: "Remove Red chair from picks" })).toBeTruthy();
   });
 });
 

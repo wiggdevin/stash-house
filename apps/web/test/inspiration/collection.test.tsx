@@ -173,6 +173,22 @@ it("confirms deletion and returns to the index", async () => {
   await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/inspiration"));
 });
 
+it("reports a failed deletion and returns focus on Cancel", async () => {
+  await open();
+  const trigger = screen.getByRole("button", { name: "Delete collection" }), real = fetch;
+  vi.stubGlobal("fetch", vi.fn((url: string, init?: RequestInit) => init?.method === "DELETE" ? Promise.resolve(Response.json({ error: "busy" }, { status: 500 })) : real(url, init)));
+  trigger.focus(); fireEvent.click(trigger);
+  const dialog = within(screen.getByRole("dialog", { name: "Delete collection?" }));
+  const confirm = dialog.getByRole("button", { name: "Delete collection" });
+  expect(confirm.classList.contains("ui-danger")).toBe(true);
+  fireEvent.click(confirm);
+  expect((await dialog.findByRole("alert")).textContent).toBe("Could not delete the collection. Try again.");
+  expect(router.replace).not.toHaveBeenCalled();
+  fireEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(document.activeElement).toBe(trigger);
+});
+
 it("shows a failed collection request, then opens a successful collection", async () => {
   vi.stubGlobal("fetch", vi.fn().mockImplementation(() => Response.json({ collections: [] })).mockResolvedValueOnce(Response.json({ collections: [] }))
     .mockResolvedValueOnce(Response.json({ error: "No gallery could be read" }, { status: 502 }))

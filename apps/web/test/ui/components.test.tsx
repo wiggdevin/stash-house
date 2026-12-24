@@ -148,12 +148,18 @@ it.each([["M", "M"], ["Meta+.", "⌘."], ["Escape", "Esc"]])("formats %s in hint
 });
 
 it("drops the hint while the button's own menu is open", async () => {
-  const at = (open: boolean) => <TooltipProvider><IconButton icon={Bookmark} label="More" aria-expanded={open} /></TooltipProvider>;
+  const at = (open: boolean) => <TooltipProvider><IconButton icon={Bookmark} label="More" aria-haspopup="dialog" aria-expanded={open} /></TooltipProvider>;
   const { rerender } = render(at(false));
   act(() => screen.getByLabelText("More").focus());
   await screen.findByRole("tooltip");
   rerender(at(true));
   expect(screen.queryByRole("tooltip")).toBeNull();
+});
+
+it("keeps the hint of a show or hide button while its section is open", async () => {
+  renderUI(<IconButton icon={Bookmark} label="Hide sidebar" aria-expanded />);
+  act(() => screen.getByLabelText("Hide sidebar").focus());
+  expect((await screen.findByRole("tooltip")).textContent).toContain("Hide sidebar");
 });
 
 it("lets one Escape dismiss the hint and reach a dialog", async () => {

@@ -29,7 +29,7 @@ export function PinToCanvasButton({ panel }: { panel: PinPanelInput }) {
       ) : (
         <>
           <Tooltip label="Open a canvas to pin this panel" muted={ready}>{pinButton}</Tooltip>
-          {error && <span role="status" className="text-xs text-muted-foreground">{error}</span>}
+          {error && <span role="alert" className="text-xs text-destructive">{error}</span>}
         </>
       )}
     </div>

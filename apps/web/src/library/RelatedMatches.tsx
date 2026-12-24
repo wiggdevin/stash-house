@@ -29,7 +29,7 @@ export function RelatedMatches({ query }: { query: ItemsQuery }) {
       {result.hasNextPage && !result.isError && <Button variant="secondary" busy={result.isFetching} onClick={() => void result.fetchNextPage()}>More like this</Button>}
     </>}
     {result.isPaused ? <p role="status">Offline. Reconnect to see similar pictures.</p>
-      : result.isError ? <div role="status" className="flex flex-wrap items-center gap-stack">Similar pictures aren’t available. <Button variant="secondary" size="sm" onClick={() => result.hasNextPage ? void result.fetchNextPage() : void result.refetch()}>Retry</Button></div>
+      : result.isError ? <div role="alert" className="flex flex-wrap items-center gap-stack text-destructive">Similar pictures aren’t available. <Button variant="secondary" size="sm" onClick={() => result.hasNextPage ? void result.fetchNextPage() : void result.refetch()}>Retry</Button></div>
       : result.isFetching && <p role="status">Looking for similar pictures…</p>}
   </section>;
 }

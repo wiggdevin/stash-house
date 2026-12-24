@@ -144,7 +144,7 @@ describe("board delete, save dialog & masonry grid", () => {
     fireEvent.click(screen.getByTestId("save-button"));
     fireEvent.change(await screen.findByTestId("new-board-title"), { target: { value: "Review new board" } });
     fireEvent.click(screen.getByTestId("new-board-submit"));
-    await waitFor(() => expect(screen.getByRole("status").textContent).toMatch(/Created "Review new board" but could not save to it: disk full/));
+    await waitFor(() => expect(screen.getByText(/^Created "Review new board" but could not save to it: disk full/).getAttribute("role")).toBe("alert"));
 
     cleanup(); const items = [summaryFromItem(FIXTURES.image)];
     const winAdd = vi.spyOn(window, "addEventListener");

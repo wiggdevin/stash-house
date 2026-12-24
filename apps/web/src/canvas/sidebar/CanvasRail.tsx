@@ -1,6 +1,6 @@
 "use client";
 import { appPath, unscopedPath, type CanvasToolDef } from "@stash/schema";
-import { ArrowLeft, ChevronLeft, ChevronRight, Images, LayoutGrid, ListTree, MessagesSquare, PanelLeftClose, PanelLeftOpen } from "lucide-react";
+import { ArrowLeft, ChevronLeft, ChevronRight, Images, LayoutDashboard, ListTree, MessagesSquare, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { useCallback, useId, type MouseEvent, type ReactNode } from "react";
 import { matchingPage } from "@/lib/auth/route-policy";
 import Link from "@/lib/auth/scoped-link";
@@ -76,7 +76,7 @@ const goBack = (e: MouseEvent) => {
 
 export function CanvasRail({ model, narrow, bottom, horizontal, collapsed, columnWidth, navLayout, onToggleRail, room, settings, children }: RailProps) {
   const full = navLayout === "full", toolbarId = useId();
-  const canvases = <Link href="/canvas" aria-label="Canvases" className={control("quiet", "sm", !full)}>{full ? "Canvases" : <LayoutGrid aria-hidden className="size-4" />}</Link>;
+  const canvases = <Link href="/canvas" aria-label="Canvases" className={control("quiet", "sm", !full)}>{full ? "Canvases" : <LayoutDashboard aria-hidden className="size-4" />}</Link>;
   return (
     // The box keeps its size for layout and menus, but only the floating pieces inside it take the pointer.
     <nav data-testid="canvas-rail" data-position={collapsed ? "collapsed" : horizontal ? "bottom" : "left"} data-expanded={model.open || undefined} aria-label="Canvas rail" onPointerDown={(e) => e.stopPropagation()}

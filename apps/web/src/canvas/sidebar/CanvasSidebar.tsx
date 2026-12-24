@@ -112,7 +112,7 @@ export function CanvasSidebar({ model, narrow, fit, left = 0, canvasId, doc, mak
         if (e.key === "Escape" && !e.defaultPrevented && !(e.target instanceof HTMLElement && e.target.closest("input, textarea, select"))) { e.preventDefault(); model.hide(); }
       }}
     >
-      {!narrow && <ResizeHandle width={width} onWidth={(w) => model.setWidth(Math.min(w, fit.max))} onCommit={(w) => model.commitWidth(Math.min(w, fit.max))} />}
+      {!narrow && <ResizeHandle width={width} max={fit.max} onWidth={(w) => model.setWidth(Math.min(w, fit.max))} onCommit={(w) => model.commitWidth(Math.min(w, fit.max))} />}
       <div className="flex shrink-0 items-center gap-1 p-3">
         <div ref={tabs} role="tablist" aria-label="Sidebar" className="flex min-w-0 flex-1 gap-1" onKeyDown={(e: KeyboardEvent<HTMLDivElement>) => {
           const idx = navIndex(e.key, SIDEBAR_TABS.indexOf(model.tab), SIDEBAR_TABS.length);

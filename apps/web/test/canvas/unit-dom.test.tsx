@@ -187,6 +187,9 @@ describe("CanvasList", () => {
       fireEvent.click(trigger);
       const cancel = within(screen.getByRole("dialog", { name: /Night Drive/ })).getByRole("button", { name: "Cancel" });
       expect(document.activeElement).toBe(cancel);
+      // The agent pill hides itself under a dialog that says it is modal.
+      expect(screen.getByRole("dialog").getAttribute("aria-modal")).toBe("true");
+      expect(screen.getByRole("button", { name: "Delete canvas" }).classList.contains("ui-danger")).toBe(true);
       if (action === "Escape") fireEvent.keyDown(cancel, { key: "Escape" }); else fireEvent.click(cancel);
       await waitFor(() => expect(document.activeElement).toBe(trigger));
       expect(screen.queryByRole("dialog")).toBeNull();

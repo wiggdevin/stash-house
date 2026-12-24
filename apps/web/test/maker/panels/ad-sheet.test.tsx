@@ -67,7 +67,7 @@ describe("ad contact sheet, reopen, style & board switch", () => {
     layoutKit(doc, kit, deriveBrandKit({ name: "Kit", sources: [], palette: ["#ff0000", "#111111", "#eeeeee"] }).spec);
     markKitEdited(doc, kit);
     renderAd(doc, a); change("ad-headline", "Quiet light"); change("ad-colors", `kit:${kit}`);
-    expect([(screen.getByTestId("ad-sheet-compare") as HTMLButtonElement).disabled, screen.getByTestId("ad-sheet-hint").textContent]).toEqual([true, "Use Save to make on the kit before comparing layouts."]);
+    expect([(screen.getByTestId("ad-sheet-compare") as HTMLButtonElement).disabled, screen.getByTestId("ad-sheet-hint").textContent]).toEqual([true, "Use Save kit on the kit before comparing layouts."]);
     cleanup(); clearPicks(CANVAS);
 
     const s2 = setup(); renderAd(s2.doc, s2.a);

@@ -5,7 +5,7 @@ import { lazy, memo, Suspense, useCallback, useState, type PointerEvent as React
 import type * as Y from "yjs";
 import { campaignLibraryId } from "@/genui/lib/campaign/source";
 import { Handles } from "@/canvas/Handles";
-import { cn } from "@/lib/cn";
+import { SelectionRing } from "@/canvas/SelectionRing";
 import { fadeMaskY, useEdgeFadeY } from "@/canvas/useEdgeFade";
 import type { Handle } from "@/canvas/resize";
 import { PanelControls } from "../host";
@@ -61,7 +61,7 @@ function LivePanelNodeImpl({ doc, canvasId = null, focusNodes, panel, frames, zo
 
   return (
     <div data-testid={`canvas-live-panel-${panel.id}`} data-live-panel-id={panel.id} ref={(el) => { if (el && takePendingFileIn(panel.id)) el.style.opacity = "0"; }} data-selected={selected || undefined} data-applied={applied || undefined} data-lod={chip ? "chip" : "panel"} role="group" aria-label={`Generated panel: ${name}`} aria-roledescription="pinned panel" tabIndex={0} onPointerDown={(e) => onPointerDown(e, panel.id)} className="absolute select-none focus-visible:outline-none" style={{ left: panel.left - w / 2, top: panel.top - h / 2, width: w, height: h, transform: panel.angle ? `rotate(${panel.angle}deg)` : undefined, cursor: panel.locked ? "default" : "grab" }}>
-      <section data-testid="canvas-live-panel-body" className={cn("flex size-full flex-col overflow-hidden rounded-card border border-white/10 bg-raised text-foreground", selected && "outline-brand outline-solid")} style={{ outlineWidth: selected ? 2 / zoom : undefined }}>
+      <section data-testid="canvas-live-panel-body" className="flex size-full flex-col overflow-hidden rounded-card border border-white/10 bg-raised text-foreground">
         {chip ? <p className="grid size-full place-items-center p-2 text-center text-xs text-muted-foreground">{name}</p> : panel.artifactId ? (
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
             <PanelBoundary library="component" resetKey={panel.artifactId}>
@@ -82,6 +82,7 @@ function LivePanelNodeImpl({ doc, canvasId = null, focusNodes, panel, frames, zo
           </div>
         ) : <p className="grid size-full place-items-center p-3 text-center text-xs text-muted-foreground">This panel needs a newer version of the app.</p>}
       </section>
+      {selected && <SelectionRing width={2 / zoom} className="rounded-card" />}
       {selected && handles && !panel.locked && <Handles zoom={zoom} label={`Resize ${name}`} testId={(hd) => (hd === "se" ? `canvas-live-panel-resize-${panel.id}` : `canvas-live-panel-resize-${panel.id}-${hd}`)} onDown={(e, hd) => onResizeDown(e, panel.id, hd)} />}
     </div>
   );

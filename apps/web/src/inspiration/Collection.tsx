@@ -1,7 +1,7 @@
 "use client";
 import { appPath, INSPIRATION_ID, INSPIRATION_RESULTS_MAX, InspirationCollectionSchema, type Board, type InspirationCollection, type InspirationResult } from "@stash/schema";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, BookmarkPlus, CircleAlert, Ellipsis, Frame, Loader2, SquareMousePointer, Trash2, X } from "lucide-react";
+import { ArrowLeft, BookmarkPlus, CircleAlert, Ellipsis, LayoutDashboard, Loader2, SquareMousePointer, Trash2, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { z } from "zod";
@@ -9,6 +9,7 @@ import Link from "@/lib/auth/scoped-link";
 import { cn } from "@/lib/cn";
 import { ApiError, call } from "@/library/api-client";
 import { SaveDialogFrame } from "@/library/boards/BatchDialog";
+import { ConfirmDialog } from "@/library/boards/ConfirmDialog";
 import { useFocusTrap } from "@/library/focus-trap";
 import { useHotkey } from "@/library/hotkeys";
 import { Popover } from "@/library/Popover";
@@ -191,7 +192,7 @@ function MoreActions({ save, place }: { save: () => void; place: () => void }) {
         className="top-auto bottom-full mt-0 mb-2 w-56 rounded-card border-0 bg-raised inner-rim max-sm:right-1.5 sm:mb-3.5">
         <div ref={rows} tabIndex={-1}>
           <Row onClick={save}><BookmarkPlus aria-hidden className="size-4" />Save to library</Row>
-          <Row onClick={place}><Frame aria-hidden className="size-4" />Add to canvas</Row>
+          <Row onClick={place}><LayoutDashboard aria-hidden className="size-4" />Add to canvas</Row>
         </div>
       </Popover>
     </div>
@@ -222,10 +223,9 @@ function DeleteCollection({ collection, close }: { collection: InspirationCollec
   });
   const busy = remove.isPending || remove.isSuccess;
   return (
-    <SaveDialogFrame className="inspiration" title="Delete collection?" close={close} busy={busy}>
-      <p>Delete “{collection.brief}”? Saved items stay in your library.</p>
-      <Button variant="danger" className="mt-4 w-full" disabled={busy} onClick={() => remove.mutate()}>{busy ? "Deleting…" : "Delete collection"}</Button>
-      {remove.isError && <p role="alert" className="mt-3 text-destructive">Could not delete the collection. Try again.</p>}
-    </SaveDialogFrame>
+    <ConfirmDialog testId="inspiration-delete-dialog" title="Delete collection?" confirm="Delete collection" danger busy={busy}
+      error={remove.isError ? "Could not delete the collection. Try again." : null} onConfirm={() => remove.mutate()} onCancel={close}>
+      Delete “{collection.brief}”? Saved items stay in your library.
+    </ConfirmDialog>
   );
 }

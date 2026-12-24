@@ -307,6 +307,22 @@ it("blocks double remove & Escape in flight, and removes single part saves from 
   expect(requests).toEqual([{ action: "remove", boardId: source.id, saveIds: ["save-9"] }]);
 });
 
+it("opens the remove confirmation above the tile's action panel", async () => {
+  const level = (el: Element) => Number(/(?:^|\s)z-\[?(\d+)/.exec(el.className)?.[1]);
+  saves = [entry(1)];
+  render(grid());
+  fireEvent.click(btn("Actions for Image item-1"));
+  const panel = screen.getByRole("dialog", { name: "Image item-1" });
+  fireEvent.click(within(panel).getByTestId("save-button"));
+  fireEvent.click(await screen.findByRole("button", { name: "Remove from Studio picks" }));
+  const ask = screen.getByRole("dialog", { name: /^Remove 1 save/ });
+  expect(level(ask.parentElement!)).toBeGreaterThan(level(panel.parentElement!));
+  expect(ask.contains(document.activeElement)).toBe(true);
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+  expect(screen.queryByRole("dialog", { name: /^Remove 1 save/ })).toBeNull();
+  expect(screen.getByRole("dialog", { name: "Image item-1" })).toBeTruthy();
+});
+
 it("uses Space chooser for part saves and refuses whole-item delete on part-only or inconsistent previews", async () => {
   saves = [entry(1), entry(9, "item-1", "palette")];
   post.mockReturnValueOnce(Response.json({ eligible: 0, skipped: 1, boards: [], confirmation: "skip" }))

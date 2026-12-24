@@ -33,7 +33,7 @@ export function MakeActions({ canvasId, doc, frame }: { canvasId: string; doc: Y
   const fresh = useSyncExternalStore(onMotionFreshness, () => (frame.makeType === "motion" ? getMotionFreshness(frame.id) : null), () => null);
   const kitPending = () => frame.makeType === "brand-kit" && !!kitEdit(doc, frame.id);
   const kitDirty = useSyncExternalStore(onKitEdits, kitPending, () => false);
-  const waits = kitDirty ? "Use Save to make before saving this kit to Made."
+  const waits = kitDirty ? "Use Save kit before saving this kit to Made."
     : fresh === "none" ? "Render an MP4 before saving."
     : fresh === "stale" ? "The frame changed since the last render. Render again before saving." : null;
 

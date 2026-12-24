@@ -335,7 +335,7 @@ function FrameBar({ canvasId, doc, frame, kids, zoom, px, others, view, ownerOf,
 
   // Build shows its own spinner while it is on the bar.
   const running = (building && (compact || !buildFirst)) || cmd.pending === "export" || cmd.pending === "change" || chatRunning;
-  const toggleProps = { ref: toggle, icon: running ? Loader2 : Ellipsis, className: cn(running && "[&_svg]:motion-safe:animate-spin"), "aria-busy": running, "aria-expanded": open, onClick: () => (open ? closeMenu() : setOpen(true)), "data-testid": `site-bar-more-${frame.id}` };
+  const toggleProps = { ref: toggle, icon: running ? Loader2 : Ellipsis, className: cn(running && "[&_svg]:motion-safe:animate-spin"), "aria-busy": running, "aria-haspopup": "dialog" as const, "aria-expanded": open, onClick: () => (open ? closeMenu() : setOpen(true)), "data-testid": `site-bar-more-${frame.id}` };
   const spot = placeCompact(r, pill, px, others), bar = compact ? spot.box : { t: r.t - (BAR_LIFT + BAR_H) * px, b: r.t - BAR_LIFT * px };
   const below = view ? (view.b - bar.b) / px : Infinity, above = view ? (bar.t - view.t) / px : 0, up = below < MENU_ROOM && above > below;
   const maxHeight = view ? Math.max(MENU_ROOM / 2, (compact ? Math.max(above, below) : up ? above : below) - MENU_MARGIN) : undefined;

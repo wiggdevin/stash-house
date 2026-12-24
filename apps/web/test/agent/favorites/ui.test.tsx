@@ -84,7 +84,7 @@ describe("canvas tray & search page filters", () => {
     await waitFor(() => expect(starBtn.getAttribute("aria-pressed")).toBe("true"));
     fireEvent.pointerDown(starBtn, { button: 0 });
     expect([onDragStart.mock.calls.length, screen.queryByRole("combobox")]).toEqual([0, null]);
-    for (const name of ["Favorites", "Boards", "Kind"]) expect(screen.getByRole("tab", { name })).toBeTruthy();
+    for (const name of ["Favourites", "Boards", "Kind"]) expect(screen.getByRole("tab", { name })).toBeTruthy();
 
     fireEvent.click(screen.getByTestId("canvas-tray-tab-favourites"));
     await waitFor(() => expect(itemUrls().some((p) => p.get("favorite") === "1")).toBe(true));

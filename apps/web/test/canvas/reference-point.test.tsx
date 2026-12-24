@@ -9,7 +9,9 @@ import { RemixPopover } from "@/agent-ui/RemixPopover";
 import { __resetAgentStores } from "@/agent-ui/store";
 import { dockThreadActions } from "@/agent-ui/thread-actions";
 import { CanvasHost } from "@/canvas/CanvasHost";
+import { ReferenceEditor } from "@/canvas/ReferenceEditor";
 import { summaryFromItem } from "@/canvas/summary";
+import { hideToast, showToast, Toaster } from "@/library/Toast";
 import { motionPlayer } from "@/maker/motion/player";
 import { setFrameBuiltView } from "@/maker/site/frame-view";
 import { __resetInteract, getActivePreview } from "@/maker/site/interact";
@@ -49,6 +51,26 @@ describe("reference notes, pins, and reference groups", () => {
       if (url.includes("/api/items?")) return Response.json({ items: [summaryFromItem(item)], pageInfo: { total: 1, nextCursor: null } });
       return new Response(null, { status: 404 });
     }));
+  });
+
+  it("reloads failed replacements, and a press on a toast leaves the editor open", async () => {
+    const real = fetch, close = vi.fn(), run = vi.fn();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(new Response(null, { status: 500 })).mockImplementation(real));
+    const doc = createCanvasDoc(), id = place(doc, 0), node = ops.listItemNodes(doc).find((n) => n.id === id)!;
+    render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <ReferenceEditor node={node} vp={{ x: 0, y: 0, zoom: 1 }} size={{ width: 1000, height: 800 }} readOnly={false} replacing close={close} save={vi.fn()} replace={vi.fn()} /><Toaster />
+    </QueryClientProvider>);
+    expect((await screen.findByRole("alert")).textContent).toContain("Couldn’t load items.");
+    fireEvent.click(button("Try again"));
+    expect(await screen.findByText(FIXTURES.image.title)).toBeTruthy();
+    act(() => showToast({ message: "Removed", action: { label: "Undo", run } }));
+    const undo = screen.getByText("Undo");
+    fireEvent.pointerDown(undo); fireEvent.click(undo);
+    expect(run).toHaveBeenCalledOnce();
+    expect(close).not.toHaveBeenCalled();
+    fireEvent.pointerDown(document.body); fireEvent.click(document.body);
+    expect(close).toHaveBeenCalled();
+    act(() => hideToast());
   });
 
   it.each(["video", "gif", "image", "palette"] as const)("edits, cancels, and clears a %s reference note and role", async (kind) => {

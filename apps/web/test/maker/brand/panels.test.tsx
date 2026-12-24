@@ -119,7 +119,7 @@ describe("brand-kit panel", () => {
     const madeBtn = () => screen.getByTestId("make-save") as HTMLButtonElement;
     expect(madeBtn().disabled).toBe(false);
     setVal("brand-radius", "20");
-    expect([madeBtn().disabled, screen.getByTestId("make-save-waits").textContent]).toEqual([true, "Use Save to make before saving this kit to Made."]);
+    expect([madeBtn().disabled, screen.getByTestId("make-save-waits").textContent]).toEqual([true, "Use Save kit before saving this kit to Made."]);
 
     click("brand-save");
     await waitFor(() => expect(writes(calls)).toHaveLength(1));

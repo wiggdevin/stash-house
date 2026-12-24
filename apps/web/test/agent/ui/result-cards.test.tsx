@@ -199,6 +199,8 @@ describe("Save on result cards", () => {
     const { f } = setup(stored);
     const cards = screen.getAllByTestId("agent-result-card");
     await waitFor(() => expect(within(cards[0]!).getByTestId("agent-result-save").textContent).toBe("Saved"));
+    const done = within(cards[0]!).getByTestId("agent-result-save");
+    expect([done.dataset.saved, !!done.querySelector("svg"), done.classList.contains("bg-white")]).toEqual(["true", true, false]);
     expect(within(cards[1]!).getByTestId("agent-result-save").textContent).toBe("Save");
     expect(f.find("GET", "/api/saves")).toHaveLength(1);
     fireEvent.click(within(cards[0]!).getByTestId("agent-result-save"));
@@ -283,7 +285,7 @@ describe("Save on result cards", () => {
     setup([], true);
     fireEvent.click(within(screen.getAllByTestId("agent-result-card")[0]!).getByTestId("agent-result-save"));
     await act(async () => fireEvent.click(await screen.findByTestId("agent-save-board")));
-    await waitFor(() => expect(within(screen.getByTestId("agent-save-picker")).getByRole("status").textContent).toMatch(/Could not save to Moods/));
+    await waitFor(() => expect(within(screen.getByTestId("agent-save-picker")).getByRole("alert").textContent).toMatch(/Could not save to Moods/));
     expect(within(screen.getAllByTestId("agent-result-card")[0]!).getByTestId("agent-result-save").textContent).toBe("Save");
   });
 });

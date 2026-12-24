@@ -91,7 +91,7 @@ export function ThreadHeader({ scope, title, ctl, onNew, pin, onCollapse, follow
       {pin && <IconButton data-testid="agent-pin" label={pin.bottom ? pin.pinned ? "Unpin from the bottom" : "Pin to the bottom" : pin.pinned ? "Unpin from the side" : "Pin to the side"} icon={pin.pinned ? PinOff : Pin} onClick={pin.toggle} />}
       {onCollapse && <IconButton data-testid="agent-dock-close" label="Collapse chat" shortcut={pin?.pinned ? undefined : "Escape"} icon={ChevronDown} onClick={onCollapse} />}
       <IconButton ref={trigger} data-testid="agent-more" label="More" icon={Ellipsis} indicator={autonomy?.on ? "Autonomous mode on" : undefined}
-        aria-description={autonomy?.on ? "Autonomous mode on" : undefined} aria-expanded={more} aria-controls={more ? ids : undefined}
+        aria-description={autonomy?.on ? "Autonomous mode on" : undefined} aria-haspopup="dialog" aria-expanded={more} aria-controls={more ? ids : undefined}
         onClick={() => setMore(!more)} />
       {more && <Surface id={ids} ref={menu} variant="raised" role="group" aria-label="More" data-testid="agent-more-options"
         className="absolute top-full right-stack z-30 grid w-64 gap-1 p-1 shadow-xl">
