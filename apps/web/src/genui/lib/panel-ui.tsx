@@ -9,7 +9,10 @@ import { usePanelErrors } from "@/genui/PanelBoundary";
 // Class helpers for the maker inspectors that share these actions.
 export const PANEL_BUTTON = control("primary", "sm");
 export const PANEL_LABEL = "text-xs leading-4 font-normal text-muted-foreground";
-export const PANEL_RUBRIC = "text-xs leading-3 font-medium tracking-[.08em] text-muted-foreground uppercase";
+export const PANEL_RUBRIC = "text-xs leading-4 font-medium text-muted-foreground";
+
+// Each swatch keeps room for its full hex code.
+export const SWATCH_GRID = "grid grid-cols-[repeat(auto-fill,minmax(4rem,1fr))] gap-2";
 
 export const statusMotion = (reduced: boolean) =>
   reduced

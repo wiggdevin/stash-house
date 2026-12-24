@@ -1,13 +1,14 @@
 "use client";
 import { appPath, ITEM_KINDS, mediaUrl, REFERENCE_TYPES, SemanticSearchResponseSchema, SmartBoardResponseSchema, SmartRuleSchema, type SmartRule } from "@stash/schema";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { FolderPlus, ListFilter, Pin, PinOff, X } from "lucide-react";
+import { FolderPlus, Pin, PinOff, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
-import { Button } from "@/ui";
+import { Button, Field, focusRing, IconButton, Tooltip } from "@/ui";
+import { cn } from "@/lib/cn";
 import { PreviewImg } from "@/lib/preview-img";
 import { api, ApiError, call, itemsUrl, type ItemsQuery } from "../api-client";
-import { field, Panel, pill, primary } from "../Panel";
+import { Panel } from "../Panel";
 import { useInvalidateLibrary } from "../queries";
 import { showToast } from "../Toast";
 
@@ -47,26 +48,21 @@ export function KeepSearch({ query }: { query: ItemsQuery }) {
   </>;
 }
 
-export function SmartButton({ id }: { id?: string }) {
-  const [open, show] = useState(false);
-  return <>
-    <button className={pill} onClick={() => show(true)}><ListFilter className="size-4" />{id ? "Edit rule" : "Smart board"}</button>
-    <SmartRule id={id} open={open} close={() => show(false)} />
-  </>;
-}
-
 export function SmartRule({ id, open, close }: { id?: string; open: boolean; close: () => void }) {
   const current = useQuery({ ...smart(id ?? ""), enabled: !!id });
   return <>
     {current.data?.semantic === "pending" && <p role="status" className="col-span-full text-xs text-muted-foreground">Still looking for matches…</p>}
     {open && <Panel title={id ? "Edit rule" : "New smart board"} close={close}>
-      {id && !current.data ? current.isPaused || current.isError ? <button className={pill} onClick={() => void current.refetch()}>Retry loading rule</button> : <p role="status">Loading…</p>
+      {id && !current.data ? current.isPaused || current.isError ? <Button variant="secondary" onClick={() => void current.refetch()}>Retry loading rule</Button> : <p role="status">Loading…</p>
         : <Editor id={id} initial={current.data?.rule ?? {}} close={close} />}
     </Panel>}
   </>;
 }
 
-const list = (v: string) => v.trim() ? v.split(",").map(x => x.trim()) : undefined;
+const list = (v: string) => {
+  const parts = v.split(",").map(x => x.trim()).filter(Boolean);
+  return parts.length ? parts : undefined;
+};
 function Editor({ id, initial, close }: { id?: string; initial: SmartRule; close: () => void }) {
   const [title, name] = useState(""), [rule, change] = useState(initial);
   const [tags, setTags] = useState(initial.tags?.join(", ") ?? ""), [sources, setSources] = useState(initial.sources?.join(", ") ?? "");
@@ -87,33 +83,32 @@ function Editor({ id, initial, close }: { id?: string; initial: SmartRule; close
       return { count: Math.max(unique.size, words.pageInfo.total, more?.pageInfo.total ?? 0), partial, items: [...unique.values()].slice(0,6) };
     },
   });
-  const approximate = !!(tags.trim() || rule.date || (rule.semantic && (rule.q || rule.nearColor)));
-  return <form className="space-y-3" onSubmit={e => {
+  const approximate = !!(list(tags) || rule.date || (rule.semantic && (rule.q || rule.nearColor)));
+  return <form className="space-y-stack" onSubmit={e => {
     e.preventDefault();
     if (parsed.success && (id || title.trim()) && !save.isPending) save.mutate({ title, rule: parsed.data }, { onSuccess: close });
   }}>
-    {!id && <label className="block">Board name<input data-autofocus className={field} value={title} maxLength={200} onChange={e => name(e.target.value)} /></label>}
-    <p className="text-muted-foreground">Include items that match all these rules.</p>
-    <label className="block">Contains words<input className={field} value={rule.q ?? ""} onChange={e => change({ ...rule, q: e.target.value || undefined })} /></label>
-    <label className="block">Looks or feels like<input className={field} value={rule.semantic ?? ""} onChange={e => change({ ...rule, semantic: e.target.value || undefined })} /></label>
-    <div className="grid grid-cols-2 gap-2">
-      <label>Kind<select className={field} value={rule.kinds?.join(",") ?? ""} onChange={e => change({ ...rule, kinds: e.target.value ? ITEM_KINDS.filter(k => e.target.value.split(",").includes(k)) : undefined })}>
-        <option value="">Any kind</option>{(initial.kinds?.length ?? 0)>1 && <option>{initial.kinds?.join(",")}</option>}{ITEM_KINDS.map(k => <option key={k} value={k}>{k.replaceAll("-"," ")}</option>)}</select></label>
-      <label>Type<select className={field} value={rule.type ?? ""} onChange={e => change({ ...rule, type: REFERENCE_TYPES.find(t => t === e.target.value) })}><option value="">Any type</option>{REFERENCE_TYPES.map(t => <option key={t}>{t}</option>)}</select></label>
-      <label>Colour<input className={field} placeholder="Hex" value={rule.nearColor ?? ""} onChange={e => change({ ...rule, nearColor: e.target.value || undefined })} /></label>
-      <label>Sources<input className={field} placeholder="Any source" value={sources} onChange={e => setSources(e.target.value)} /></label>
+    {!id && <Field data-autofocus label="Board name" value={title} maxLength={200} onChange={e => name(e.target.value)} />}
+    <Field label="Contains words" value={rule.q ?? ""} onChange={e => change({ ...rule, q: e.target.value || undefined })} />
+    <Field label="Looks or feels like" value={rule.semantic ?? ""} onChange={e => change({ ...rule, semantic: e.target.value || undefined })} />
+    <div className="grid grid-cols-2 gap-stack">
+      <Field as="select" label="Kind" value={rule.kinds?.join(",") ?? ""} onChange={e => change({ ...rule, kinds: e.target.value ? ITEM_KINDS.filter(k => e.target.value.split(",").includes(k)) : undefined })}>
+        <option value="">Any kind</option>{(initial.kinds?.length ?? 0)>1 && <option>{initial.kinds?.join(",")}</option>}{ITEM_KINDS.map(k => <option key={k} value={k}>{k.replaceAll("-"," ")}</option>)}</Field>
+      <Field as="select" label="Type" value={rule.type ?? ""} onChange={e => change({ ...rule, type: REFERENCE_TYPES.find(t => t === e.target.value) })}><option value="">Any type</option>{REFERENCE_TYPES.map(t => <option key={t}>{t}</option>)}</Field>
+      <Field label="Colour" placeholder="Hex" value={rule.nearColor ?? ""} onChange={e => change({ ...rule, nearColor: e.target.value || undefined })} />
+      <Field label="Sources" placeholder="Any source" value={sources} onChange={e => setSources(e.target.value)} />
     </div>
-    <details open={!!initial.tags || !!initial.date} className="space-y-2"><summary className="cursor-pointer py-3">Tags and dates</summary>
-      <label className="block">Tags, separated by commas<input className={field} value={tags} onChange={e => setTags(e.target.value)} /></label>
-      <div className="grid grid-cols-2 gap-2">{(["from","to"] as const).map(k => <label key={k}>{k === "from" ? "Added from" : "Until"}<input className={field} type="date" value={rule.date?.[k] ?? ""} onChange={e => {
+    <details open={!!initial.tags || !!initial.date} className="space-y-stack"><summary className={cn("cursor-pointer rounded-row py-3 text-muted-foreground", focusRing)}>Tags and dates</summary>
+      <Field label="Tags, separated by commas" value={tags} onChange={e => setTags(e.target.value)} />
+      <div className="grid grid-cols-2 gap-stack">{(["from","to"] as const).map(k => <Field key={k} label={k === "from" ? "Added from" : "Until"} type="date" value={rule.date?.[k] ?? ""} onChange={e => {
         const date = { ...rule.date, [k]: e.target.value || undefined };
         change({ ...rule, date: date.from || date.to ? date : undefined });
-      }} /></label>)}</div>
+      }} />)}</div>
     </details>
     <p aria-live="polite" className="text-muted-foreground">{!key ? "Add a valid rule to see matches." : preview.isError || preview.isPaused ? "Preview unavailable." : !preview.data ? "Looking…" : `${preview.data.partial ? "At least " : ""}${preview.data.count} ${preview.data.count === 1 ? "match" : "matches"}${approximate ? " before extra rules" : ""}${id ? " · Pinned and hidden items can change this count" : ""}`}</p>
-    <div className="flex gap-1">{preview.data?.items.map(item => item.cover && <PreviewImg key={item.id} loading="lazy" decoding="async" src={mediaUrl(item.cover.media)} intrinsicWidth={item.cover.width} sizes="96px" fallbackWidth={160} alt={item.title} className="aspect-square w-[15%] rounded-lg object-cover" />)}</div>
-    {save.error && <p role="alert">{failure(save.error)}</p>}
-    <button className={primary + " w-full"} disabled={!key || (!id && !title.trim()) || save.isPending}>{save.isPending ? "Saving…" : id ? "Save rule" : "Create smart board"}</button>
+    <div className="flex gap-1">{preview.data?.items.map(item => item.cover && <PreviewImg key={item.id} loading="lazy" decoding="async" src={mediaUrl(item.cover.media)} intrinsicWidth={item.cover.width} sizes="96px" fallbackWidth={160} alt={item.title} className="aspect-square w-[15%] rounded-row object-cover" />)}</div>
+    {save.error && <p role="alert" className="text-destructive">{failure(save.error)}</p>}
+    <Button type="submit" size="lg" className="w-full text-sm" disabled={!key || (!id && !title.trim()) || save.isPending}>{save.isPending ? "Saving…" : id ? "Save rule" : "Create smart board"}</Button>
   </form>;
 }
 
@@ -134,8 +129,13 @@ export function PickButtons({ id, inline }: { id: string; inline?: boolean }) {
   const c = useContext(Picks);
   if (!c) return null;
   const pinned = c.pins.includes(id);
-  return <div className={inline ? "flex" : `absolute right-0 bottom-0 flex rounded-full bg-gray-950/90 text-white group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100 ${pinned ? "" : "opacity-0"}`}>
-    <button className="grid size-11 place-items-center" aria-label={pinned ? "Unpin" : "Pin"} disabled={c.pending} onClick={() => c.pick(id, pinned ? null : "pin")}>{pinned ? <><Pin aria-hidden className="col-start-1 row-start-1 size-4 group-hover:hidden group-focus-within:hidden" /><PinOff aria-hidden className="col-start-1 row-start-1 hidden size-4 group-hover:block group-focus-within:block" /></> : <Pin className="size-4" />}</button>
-    <button className="grid size-11 place-items-center" aria-label="Exclude from board" disabled={c.pending} onClick={() => c.pick(id, "exclude")}><X className="size-4" /></button>
+  return <div className={inline ? "flex" : `absolute right-0 bottom-0 flex rounded-control bg-gray-950/90 text-white group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100 ${pinned ? "" : "opacity-0"}`}>
+    <Tooltip label={pinned ? "Unpin" : "Pin"}>
+      <Button variant="quiet" size="lg" className="ui-icon p-0" aria-label={pinned ? "Unpin" : "Pin"} disabled={c.pending} onClick={() => c.pick(id, pinned ? null : "pin")}>
+        <Pin aria-hidden className={cn("size-4", pinned && "group-hover:hidden group-focus-within:hidden")} />
+        {pinned && <PinOff aria-hidden className="hidden size-4 group-hover:block group-focus-within:block" />}
+      </Button>
+    </Tooltip>
+    <IconButton size="lg" label="Exclude from board" icon={X} disabled={c.pending} onClick={() => c.pick(id, "exclude")} />
   </div>;
 }

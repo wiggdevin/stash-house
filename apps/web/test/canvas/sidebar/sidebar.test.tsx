@@ -191,7 +191,7 @@ describe("shortcuts, sheet mode & Inspector clearance", () => {
     expect([sheet.className.includes("!w-full"), sheet.style.left, screen.queryByTestId("canvas-sidebar-pin"), screen.getByTestId("canvas-host").hasAttribute("data-sheet-open")]).toEqual([true, "", null, true]);
     const tabbable = [...sheet.querySelectorAll<HTMLElement>("button, [tabindex]")].filter((el) => el.tabIndex >= 0);
     const [first, last] = [tabbable[0]!, tabbable.at(-1)!];
-    expect(last.dataset.testid).toMatch(/^canvas-layer-row-/);
+    expect([last.getAttribute("aria-label"), last.closest("li")!.dataset.hoverId]).toEqual(["Collapse Board", f]);
     last.focus(); fireEvent.keyDown(last, { key: "Tab" }); expect(document.activeElement).toBe(first);
     fireEvent.keyDown(first, { key: "Tab", shiftKey: true }); expect(document.activeElement).toBe(last);
     const card = act(() => ops.placeItem(doc, { itemId: "item-a", itemKind: "image", x: 0, y: 0, cache: { title: "Blue chair", width: 400, height: 500 } }, LOCAL)) as unknown as string;

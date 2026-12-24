@@ -4,7 +4,7 @@ import { ArrowUpRight } from "lucide-react";
 import { useState } from "react";
 import type { MadeFrom, StashItem } from "@stash/schema";
 import Link from "@/lib/auth/scoped-link";
-import { Button, SectionHeader } from "@/ui";
+import { Button, Row, SectionHeader } from "@/ui";
 import { api, keys } from "./api-client";
 
 const SOURCES_MAX = 24;
@@ -13,11 +13,13 @@ const ROLE: Record<MadeFrom["role"], string> = { background: "Background", compo
 function SourceRow({ source }: { source: MadeFrom }) {
   const q = useQuery({ queryKey: keys.item(source.itemId), queryFn: ({ signal }) => api.item(source.itemId, signal), retry: false, staleTime: 60_000 });
   return (
-    <li>
-      <Link href={`/i/${encodeURIComponent(source.itemId)}`} data-testid="info-made-from" className="flex min-h-row items-center gap-stack rounded-row text-sm2 text-foreground hover:text-white">
-        <span className="min-w-0 flex-1 truncate">{q.data?.title ?? source.itemId}</span>
-        <span className="shrink-0 text-xs text-muted-foreground">{ROLE[source.role]}</span>
-      </Link>
+    <li className="-mx-3">
+      <Row asChild>
+        <Link href={`/i/${encodeURIComponent(source.itemId)}`} data-testid="info-made-from">
+          <span className="min-w-0 flex-1 truncate">{q.data?.title ?? source.itemId}</span>
+          <span className="shrink-0 text-xs text-muted-foreground">{ROLE[source.role]}</span>
+        </Link>
+      </Row>
     </li>
   );
 }

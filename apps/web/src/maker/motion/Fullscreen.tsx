@@ -9,7 +9,8 @@ import type { Doc } from "yjs";
 import { ScopedIframe, ScopedVideo } from "@/lib/auth/scoped-tags";
 import { useFocusTrap } from "@/library/focus-trap";
 import { useHotkeyScope } from "@/library/hotkeys";
-import { focusRing, IconButton, Segmented, useViewport } from "../clip/ui";
+import { Button, IconButton, Row } from "@/ui";
+import { Segmented, useViewport } from "../clip/ui";
 import { NO_FILL_CANVAS } from "../node-css";
 import { resolveFramePage, siteGone } from "../site/binding";
 import { previewUrl, siteApi } from "../site/client";
@@ -24,7 +25,7 @@ type Source = Live | Film | { canvasId: string; render: MotionRenderRef };
 type Destination = { frameId: string; makeId: string; rev: number; path: string; file: string; label: string };
 
 const siteOwners = (doc: Doc) => listFrames(doc).filter((f) => f.makeType === "site" && f.makeId && !isSitePageView(f));
-const bar = "absolute left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-full bg-gray-950/95 p-1 text-xs text-gray-200 ring-1 ring-white/10";
+const bar = "absolute left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-control bg-surface p-1 text-xs text-foreground inner-rim";
 const destination = (state: SiteState, frame: FrameNode, canvasId: string, path: string): Destination | null => {
   const result = resolveFramePage(state, frame, canvasId, path, () => undefined);
   return "page" in result && result.page.path === path ? { frameId: frame.id, makeId: state.makeId, rev: state.rev, path, file: result.page.file, label: `${frame.name} · ${result.page.title || path}` } : null;
@@ -37,8 +38,8 @@ export function MotionFullscreen({ source }: { source: Source }) {
   return (
     <>
       {"render" in source
-        ? <button type="button" onClick={(e) => show(e.currentTarget)} className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-gray-800 px-3 font-medium text-white hover:bg-gray-700 max-sm:h-11"><Play className="size-3.5" aria-hidden /> Play</button>
-        : <IconButton label={"frame" in source ? "Play motion full screen" : "Play MP4 full screen"} onClick={(e) => show(e.currentTarget)}><Maximize className="size-4" aria-hidden /></IconButton>}
+        ? <Button size="sm" variant="secondary" icon={Play} onClick={(e) => show(e.currentTarget)}>Play</Button>
+        : <IconButton label={"frame" in source ? "Play motion full screen" : "Play MP4 full screen"} icon={Maximize} onClick={(e) => show(e.currentTarget)} />}
       {opened && createPortal(<Preview source={opened} root={root} opener={opener} close={close} />, document.body)}
     </>
   );
@@ -53,16 +54,23 @@ function PageChoice({ frames, canvasId, chosen, choose }: { frames: FrameNode[];
   if (!pages.length && !chosen) return null;
   return (
     <div onBlur={(e) => !e.currentTarget.contains(e.relatedTarget) && setOpen(false)} onKeyDown={(e) => { if (open && e.key === "Escape") { e.stopPropagation(); setOpen(false); trigger.current?.focus(); } }}>
-      <button type="button" ref={trigger} aria-label="Then show page" aria-expanded={open} data-testid="motion-then-page" className={`flex h-8 max-w-[min(14rem,calc(100vw-13rem))] items-center gap-1 rounded-full bg-gray-800 px-3 hover:bg-gray-700 max-sm:h-11 pointer-coarse:h-11 ${focusRing}`} onClick={() => setOpen(!open)}>
+      <Button
+        ref={trigger} size="sm" variant="secondary" aria-label="Then show page" aria-expanded={open} data-testid="motion-then-page"
+        className="max-w-[min(14rem,calc(100vw-13rem))]" onClick={() => setOpen(!open)}
+      >
         <span className="truncate">{chosen?.label ?? "Then show page"}</span><ChevronDown className="size-3 shrink-0" aria-hidden />
-      </button>
+      </Button>
       {open && (
-        <div className="absolute top-full left-1/2 mt-2 max-h-[55dvh] w-[min(18rem,92vw)] -translate-x-1/2 overflow-auto rounded-2xl bg-gray-950 p-1.5 shadow-xl ring-1 ring-white/10">
-          <p className="px-2.5 py-2 text-gray-400">Preview the handoff · This session only</p>
+        <div className="absolute top-full left-1/2 mt-2 max-h-[55dvh] w-[min(18rem,92vw)] -translate-x-1/2 overflow-auto rounded-card bg-surface p-2 inner-rim">
+          <p className="px-3 py-2 text-muted-foreground">This session only</p>
           {[null, ...pages].map((page) => (
-            <button type="button" key={page ? page.makeId + page.path : "none"} data-testid={page ? `motion-page-${page.makeId}-${page.path}` : "motion-page-none"} aria-pressed={page?.makeId === chosen?.makeId && page?.path === chosen?.path && page?.rev === chosen?.rev} className={`group flex min-h-8 w-full items-center justify-between gap-2 rounded-[10px] px-2.5 py-1.5 text-left text-sm hover:bg-gray-900 aria-pressed:bg-gray-800 max-sm:min-h-11 pointer-coarse:min-h-11 ${focusRing}`} onClick={() => { setOpen(false); trigger.current?.focus(); choose(page); }}>
-              <span className="break-all">{page?.label ?? "Motion only"}</span><Check aria-hidden className="hidden size-4 shrink-0 group-aria-pressed:block" />
-            </button>
+            <Row
+              key={page ? page.makeId + page.path : "none"} data-testid={page ? `motion-page-${page.makeId}-${page.path}` : "motion-page-none"}
+              aria-pressed={page?.makeId === chosen?.makeId && page?.path === chosen?.path && page?.rev === chosen?.rev}
+              className="group justify-between py-2" onClick={() => { setOpen(false); trigger.current?.focus(); choose(page); }}
+            >
+              <span className="min-w-0 wrap-anywhere">{page?.label ?? "Motion only"}</span><Check aria-hidden className="hidden size-4 shrink-0 group-aria-pressed:block" />
+            </Row>
           ))}
         </div>
       )}
@@ -151,11 +159,13 @@ function Preview({ source, root, opener, close }: { source: Source; root: RefObj
                 {live && (owners.length > 0 || page) && <PageChoice canvasId={live.canvasId} frames={owners} chosen={page} choose={(next) => { setPage(next); player.setLoop(next ? false : motionPlayer().state?.loop ?? false); if (next) replay(); }} />}
               </>
             )}
-            {page && player.reducedMotion && <button type="button" data-testid="motion-show-page" onClick={() => { if (showPage) player.seek(0); setShowPage(!showPage); }} className="h-8 rounded-full bg-white px-3 whitespace-nowrap text-gray-950 max-sm:h-11 pointer-coarse:h-11">{showPage ? "Hide page" : "Show page"}</button>}
-            <IconButton label="Replay" disabled={!!live && player.reducedMotion} onClick={replay}><RotateCcw className="size-4" /></IconButton>
+            {page && player.reducedMotion && (
+              <Button size="sm" data-testid="motion-show-page" onClick={() => { if (showPage) player.seek(0); setShowPage(!showPage); }}>{showPage ? "Hide page" : "Show page"}</Button>
+            )}
+            <IconButton label="Replay" icon={RotateCcw} disabled={!!live && player.reducedMotion} onClick={replay} />
           </>
         )}
-        <IconButton label="Close preview" onClick={close}><X className="size-4" /></IconButton>
+        <IconButton label="Close preview" icon={X} onClick={close} />
       </div>
       {live && !showPage && <LiveControls player={player} />}
     </div>
@@ -167,9 +177,9 @@ function LiveControls({ player }: { player: MotionPlayer }) {
   useEffect(() => player.onTime((t) => { if (time.current) time.current.textContent = t.toFixed(2); if (scrub.current) scrub.current.value = String(t); }), [player]);
   return (
     <div className={bar + " bottom-3 w-[min(28rem,94vw)] gap-3 pr-4"}>
-      <IconButton label={view?.playing ? "Pause" : "Play"} disabled={player.reducedMotion} onClick={() => player.toggle()}>{view?.playing ? <Pause className="size-4" /> : <Play className="size-4" />}</IconButton>
-      {player.reducedMotion && <span className="absolute bottom-full mb-2 rounded-full bg-gray-950 px-3 py-1">Reduced motion is on. Drag the timeline to preview.</span>}
-      <input type="range" aria-label="Time" ref={scrub} min={0} max={view?.durationS} step={0.001} defaultValue={0} className="h-8 min-w-0 flex-1 cursor-pointer accent-white max-sm:h-11" onInput={(e) => player.seek(e.currentTarget.valueAsNumber)} />
+      <IconButton label={view?.playing ? "Pause" : "Play"} icon={view?.playing ? Pause : Play} disabled={player.reducedMotion} onClick={() => player.toggle()} />
+      {player.reducedMotion && <span className="absolute inset-x-0 bottom-full mx-auto mb-2 w-fit rounded-control bg-surface px-3 py-1 inner-rim">Reduced motion is on. Drag the timeline to preview.</span>}
+      <input type="range" aria-label="Time" ref={scrub} min={0} max={view?.durationS} step={0.001} defaultValue={0} className="h-8 min-w-0 flex-1 cursor-pointer accent-white max-sm:h-11 pointer-coarse:h-11" onInput={(e) => player.seek(e.currentTarget.valueAsNumber)} />
       <span className="whitespace-nowrap tabular-nums"><span ref={time}>0.00</span> / {view?.durationS.toFixed(2)} s</span>
     </div>
   );

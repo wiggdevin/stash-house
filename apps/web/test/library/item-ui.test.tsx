@@ -16,6 +16,8 @@ const { creditLine, ItemModal, sourceHost } = await import("@/library/ItemModal"
 const { ItemDetail, MoreLikeThis } = await import("@/library/ItemDetail");
 const { MadeFromSections } = await import("@/library/MadeFrom");
 const { PlaceOnCanvasButton, placeItemOrThrow } = await import("@/library/PlaceOnCanvas");
+const { shortCredit } = await import("@/library/credit");
+const { ShareButton } = await import("@/library/ShareButton");
 const { hideToast, showToast, Toaster, TOAST_BOTTOM_PX } = await import("@/library/Toast");
 
 afterEach(() => {
@@ -42,6 +44,16 @@ describe("creditLine, ItemModal & InfoPanel credit", () => {
     expect(creditLine("Stash owner (generated).", "https://savee.com/i/abc")).toBe("Stash owner (generated).");
     expect(creditLine("Photo by Ana Ruiz, CC BY 4.0.", null)).toBe("Photo by Ana Ruiz, CC BY 4.0.");
     expect([sourceHost("http://www.cta.gallery/a"), sourceHost("ftp://x.org")]).toEqual(["cta.gallery", null]);
+  });
+
+  it("drops the linked source URL and a leftover title but keeps makers and licence terms", () => {
+    const url = "https://www.example.com/work/1", short = (line: string, title = "Quiet kitchen") => shortCredit(line, url, title);
+    expect(short(`Quiet kitchen (${url})`)).toBe("");
+    expect(short(`Quiet kitchen by Studio Ana, found on Awwwards (${url})`)).toBe("Quiet kitchen by Studio Ana, found on Awwwards");
+    expect(short(`Quiet kitchen (${url}), found on https://ana.example/list`)).toBe("Quiet kitchen, found on https://ana.example/list");
+    expect(short(`Ana Ruiz (${url}). CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/).`)).toBe("Ana Ruiz. CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/).");
+    expect(short("Ana Ruiz", "Ana Ruiz")).toBe("Ana Ruiz");
+    expect(shortCredit(`Quiet kitchen (${url})`, null, "Quiet kitchen")).toBe(`Quiet kitchen (${url})`);
   });
 
   it("renders real host in ItemModal and InfoPanel and avoids raw id in modal aria-label", () => {
@@ -116,6 +128,28 @@ describe("Toaster & PlaceOnCanvas", () => {
     expect(screen.getByTestId("toast").textContent).toContain("Placed on canvas");
   });
 
+  it("wraps long errors and keeps focus on the canvas button while placing", async () => {
+    let done!: (url: string) => void;
+    place.mockImplementationOnce(() => new Promise(resolve => { done = resolve; }));
+    render(<><PlaceOnCanvasButton itemId="a" /><Toaster /></>);
+    const button = screen.getByTestId("place-on-canvas") as HTMLButtonElement;
+    button.focus(); fireEvent.click(button);
+    expect([button.disabled, button.getAttribute("aria-busy")]).toEqual([false, "true"]);
+    fireEvent.click(button);
+    await waitFor(() => expect(place).toHaveBeenCalledOnce());
+    await act(async () => done("/canvas/main"));
+    expect(document.activeElement).toBe(button);
+    act(() => showToast({ message: "A long error", tone: "error" }));
+    expect(screen.getByText("A long error").className).toContain("wrap-anywhere");
+  });
+
+  it("names a failed share copy", async () => {
+    vi.stubGlobal("navigator", {});
+    render(<ShareButton />);
+    fireEvent.click(screen.getByRole("button", { name: "Share: copy link" }));
+    expect((await screen.findByRole("button", { name: "Copy failed" })).dataset.state).toBe("failed");
+  });
+
   it("places via button and placeItemOrThrow, showing canvas link or error toast", async () => {
     place.mockResolvedValueOnce("/canvas/main").mockRejectedValueOnce(new Error("placeOnCanvas: the sync server at ws://x did not answer"))
       .mockResolvedValueOnce("/c/main").mockRejectedValueOnce(new Error("placeOnCanvas: the canvas server is offline"));
@@ -179,6 +213,17 @@ describe("ItemDetail actions, media download, drag & clipboard copy", () => {
     expect(document.activeElement).toBe(rows.at(-1));
     fireEvent.keyDown(document.activeElement!, { key: "Escape" });
     expect(document.activeElement).toBe(screen.getByTestId("item-more"));
+  });
+
+  it("focuses the menu itself after a pointer opens it and reaches rows with arrows", () => {
+    show(FIXTURES.image);
+    fireEvent.click(screen.getByTestId("item-more"), { detail: 1 });
+    const menu = screen.getByRole("dialog", { name: "Item actions" }), rows = within(menu).getAllByRole("button");
+    expect(document.activeElement).toBe(menu.firstElementChild);
+    for (const [key, row] of [["ArrowDown", rows[0]], ["ArrowDown", rows[1]], ["ArrowUp", rows[0]], ["ArrowUp", screen.getByTestId("item-download")], ["ArrowDown", rows[0]]] as const) {
+      fireEvent.keyDown(document.activeElement!, { key });
+      expect(document.activeElement).toBe(row);
+    }
   });
 
   it("moves Ask and Canvas into More on phones and preserves the desktop Info setting", () => {

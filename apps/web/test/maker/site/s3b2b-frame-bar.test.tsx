@@ -109,13 +109,20 @@ const pick = (frameId: string, where: SelectionWhere | null, extra: { rev?: numb
 const inWork: SelectionWhere = { section: "work", shared: null };
 const byId = (id: string) => screen.queryByTestId(id) as HTMLButtonElement | null;
 const click = async (el: HTMLElement) => act(async () => void fireEvent.click(el));
-const openMenu = (frameId: string) => click(screen.getByTestId(`site-bar-structure-${frameId}`));
+const openMenu = async (frameId: string) => {
+  const more = screen.getByTestId(`site-bar-more-${frameId}`);
+  if (more.getAttribute("aria-expanded") === "false") await click(more);
+};
 const key = async (el: HTMLElement) => act(async () => (el.focus(), void fireEvent.click(el)));
 const focused = () => document.activeElement;
 const ACTIONS = ["remove-section", "move-up", "move-down", "remove-element"] as const;
+const offered = (frameId: string) => ACTIONS.filter((a) => byId(`site-bar-${a}-${frameId}`));
 
 async function gatePick(c: Canvas, data: Record<string, unknown>) {
-  if (!screen.queryByTestId(`site-device-label-phone-${c.ownerId}`)) await click(screen.getByTestId(`site-bar-devices-${c.ownerId}`));
+  if (!screen.queryByTestId(`site-device-label-phone-${c.ownerId}`)) {
+    await openMenu(c.ownerId);
+    await click(screen.getByTestId(`site-bar-devices-${c.ownerId}`));
+  }
   await click(screen.getByTestId(`site-device-label-phone-${c.ownerId}`));
   const phone = screen.getByTestId(`site-device-preview-phone-${c.ownerId}`) as HTMLIFrameElement;
   const msg = { type: "stash-site-select", stashId: "s9", rect: { x: 0, y: 0, width: 1, height: 1 }, text: "Selected work", tag: "p", editable: true, href: null, alt: null, ...data };
@@ -132,7 +139,7 @@ describe("frame bar structure actions", () => {
     show(c);
     await pick(c.ownerId, inWork);
     await openMenu(c.ownerId);
-    const menu = screen.getByTestId(`site-bar-structure-menu-${c.ownerId}`);
+    const menu = screen.getByTestId(`site-bar-menu-${c.ownerId}`);
     for (const a of ACTIONS) expect(menu.contains(byId(`site-bar-${a}-${c.ownerId}`))).toBe(true);
     await waitFor(() => expect(byId(`site-bar-remove-element-${c.ownerId}`)!.disabled).toBe(false));
     for (const a of ACTIONS) expect(byId(`site-bar-${a}-${c.ownerId}`)!.disabled).toBe(false);
@@ -142,6 +149,7 @@ describe("frame bar structure actions", () => {
     expect(changes(calls)[0]!.body).toEqual({ expectRev: 3, ops: [{ op: "move", key: "work", position: { before: "hero" } }] });
     await waitFor(() => expect(spy).toHaveBeenCalledWith({ message: "Changed the site. Version 4 is live in the preview." }));
     expect(getSiteSelectionEntry()).toBeNull();
+    expect(byId(`site-bar-menu-${c.ownerId}`)).toBeNull();
 
     await pick(c.ownerId, inWork, { rev: 4 });
     await openMenu(c.ownerId);
@@ -150,7 +158,7 @@ describe("frame bar structure actions", () => {
     expect(changes(calls)[1]!.body).toEqual({ expectRev: 4, ops: [{ op: "move", key: "work", position: { after: "quote" } }] });
   });
 
-  it("Remove section asks once, Cancel closes menu without sending, Confirm sends remove_section; double-click dedupes", async () => {
+  it("Remove section asks once, Cancel returns to the items without sending, Confirm sends remove_section; double-click dedupes", async () => {
     const c = canvas();
     let answer: (r: Response) => void = () => {};
     const calls = stubFetch(() => new Promise<Response>((r) => (answer = r)));
@@ -161,7 +169,8 @@ describe("frame bar structure actions", () => {
     await click(byId(`site-bar-remove-section-${c.ownerId}`)!);
     expect(screen.getByTestId(`site-bar-structure-question-${c.ownerId}`).textContent).toBe("Remove the section “Work” from Home?");
     await click(byId(`site-bar-structure-cancel-${c.ownerId}`)!);
-    expect(byId(`site-bar-structure-menu-${c.ownerId}`)).toBeNull();
+    expect(byId(`site-bar-structure-question-${c.ownerId}`)).toBeNull();
+    expect(offered(c.ownerId)).toEqual([...ACTIONS]);
     expect(changes(calls)).toHaveLength(0);
 
     await openMenu(c.ownerId);
@@ -217,19 +226,22 @@ describe("frame bar structure actions", () => {
     stubFetch();
     show(locked);
     await pick(locked.ownerId, inWork);
-    expect(byId(`site-bar-structure-${locked.ownerId}`)).toBeNull();
+    await openMenu(locked.ownerId);
+    expect(offered(locked.ownerId)).toEqual([]);
     cleanup();
 
     const v = canvas();
     stubFetch();
     show(v, { selected: [v.viewId] });
     await pick(v.viewId, { section: "story", shared: null }, { page: "about" });
-    expect(byId(`site-bar-structure-${v.viewId}`)).toBeNull();
+    await openMenu(v.viewId);
+    expect(offered(v.viewId)).toEqual([]);
     cleanup();
 
     const c = canvas();
     stubFetch();
     show(c);
+    await openMenu(c.ownerId);
     for (const run of [
       () => pick(c.viewId, { section: "story", shared: null }, { page: "about" }),
       () => pick(c.ownerId, inWork, { surface: "panel" }),
@@ -237,10 +249,10 @@ describe("frame bar structure actions", () => {
       () => pick(c.ownerId, null),
     ]) {
       await run();
-      expect(byId(`site-bar-structure-${c.ownerId}`)!.disabled).toBe(true);
+      expect(offered(c.ownerId)).toEqual([]);
     }
     await pick(c.ownerId, inWork);
-    expect(byId(`site-bar-structure-${c.ownerId}`)!.disabled).toBe(false);
+    expect(offered(c.ownerId)).toEqual([...ACTIONS]);
 
     for (const caps of [{ agent: false, generation: false, authorityKey: "member" }, { agent: true, generation: false, authorityKey: "operator" }] as AgentCapabilities[]) {
       cleanup();
@@ -248,19 +260,19 @@ describe("frame bar structure actions", () => {
       stubFetch();
       show(g, { caps });
       await pick(g.ownerId, inWork);
-      expect(byId(`site-bar-structure-${g.ownerId}`)).toBeNull();
+      expect(byId(`site-bar-${g.ownerId}`)).toBeNull();
     }
   });
 
-  it("folds bar accounting for structure trigger and exposes all actions in Site menu", async () => {
-    const zoom = 460 / 1440;
+  it("folds a small frame's bar and exposes all actions in the Site menu", async () => {
+    const zoom = 300 / 1440;
     const c = canvas();
     const calls = stubFetch();
     vi.spyOn(toast, "showToast").mockImplementation(() => undefined as never);
     show(c, { zoom });
     expect(screen.getByTestId(`site-bar-${c.ownerId}`).hasAttribute("data-compact")).toBe(true);
     await pick(c.ownerId, inWork);
-    expect(byId(`site-bar-structure-${c.ownerId}`)).toBeNull();
+    expect(offered(c.ownerId)).toEqual([]);
     await click(screen.getByTestId(`site-bar-more-${c.ownerId}`));
     const menu = screen.getByTestId(`site-bar-menu-${c.ownerId}`);
     for (const a of ACTIONS) expect(menu.contains(byId(`site-bar-${a}-${c.ownerId}`))).toBe(true);
@@ -274,7 +286,7 @@ describe("frame bar structure actions", () => {
     cleanup();
     const bare = canvas({ locked: true });
     stubFetch();
-    show(bare, { zoom });
+    show(bare, { zoom: 320 / 1440 });
     expect(screen.getByTestId(`site-bar-${bare.ownerId}`).hasAttribute("data-compact")).toBe(false);
   });
 
@@ -309,7 +321,8 @@ describe("preview gate, read-backed removability, and error handling", () => {
     show(c);
     await gatePick(c, { stashId: "sf7", tag: "a", text: "Contact us" });
     expect(getSiteSelectionEntry()?.where).toBeNull();
-    expect(byId(`site-bar-structure-${c.ownerId}`)!.disabled).toBe(true);
+    await openMenu(c.ownerId);
+    expect(offered(c.ownerId)).toEqual([]);
 
     setSiteSelection(null);
     await gatePick(c, { section: "work", shared: "footer" });
@@ -456,20 +469,22 @@ describe("preview gate, read-backed removability, and error handling", () => {
     await openMenu(c.ownerId);
     const note = screen.getByTestId(`site-bar-structure-legacy-${c.ownerId}`);
     expect(note.textContent).toContain("Rebuild from the stored description");
-    expect(screen.getByTestId(`site-bar-structure-menu-${c.ownerId}`).children).toHaveLength(1);
-    expect(note.classList.contains("w-0")).toBe(false);
-    expect(note.classList.contains("w-[260px]")).toBe(true);
+    const readable = (el: HTMLElement, menu: HTMLElement) => {
+      expect(menu.firstElementChild).toBe(el);
+      expect(menu.classList.contains("w-56")).toBe(true);
+      expect([...el.classList].filter((k) => /^(min-w-|w-|whitespace-nowrap|truncate)/.test(k))).toEqual([]);
+    };
+    readable(note, screen.getByTestId(`site-bar-menu-${c.ownerId}`));
     for (const a of ACTIONS) expect(byId(`site-bar-${a}-${c.ownerId}`)).toBeNull();
     expect(changes(calls)).toHaveLength(0);
 
     cleanup();
     const f = canvas();
     stubFetch();
-    show(f, { seed: f.state(3, { spec: legacy } as never), zoom: 460 / 1440 });
+    show(f, { seed: f.state(3, { spec: legacy } as never), zoom: 300 / 1440 });
     await pick(f.ownerId, inWork);
     await click(screen.getByTestId(`site-bar-more-${f.ownerId}`));
-    const folded = screen.getByTestId(`site-bar-structure-legacy-${f.ownerId}`);
-    expect([...folded.classList].filter((k) => k.startsWith("w-") || k.startsWith("min-w-"))).toEqual(["w-0", "min-w-full"]);
+    readable(screen.getByTestId(`site-bar-structure-legacy-${f.ownerId}`), screen.getByTestId(`site-bar-menu-${f.ownerId}`));
   });
 });
 
@@ -480,17 +495,16 @@ describe("keyboard focus & heading wording", () => {
     vi.spyOn(toast, "showToast").mockImplementation(() => undefined as never);
     show(c);
     await pick(c.ownerId, inWork, { tag: "h2", text: "Visit" });
-    const trigger = byId(`site-bar-structure-${c.ownerId}`)!;
+    const trigger = byId(`site-bar-more-${c.ownerId}`)!;
     await key(trigger);
     await key(byId(`site-bar-remove-section-${c.ownerId}`)!);
     expect(focused()).toBe(byId(`site-bar-structure-cancel-${c.ownerId}`));
     await key(byId(`site-bar-structure-cancel-${c.ownerId}`)!);
-    expect(byId(`site-bar-structure-menu-${c.ownerId}`)).toBeNull();
-    expect(focused()).toBe(trigger);
+    expect(focused()).toBe(byId(`site-bar-remove-section-${c.ownerId}`));
 
-    await key(trigger);
     await key(byId(`site-bar-remove-section-${c.ownerId}`)!);
     await act(async () => void fireEvent.keyDown(focused()!, { key: "Escape" }));
+    expect(byId(`site-bar-menu-${c.ownerId}`)).toBeNull();
     expect(focused()).toBe(screen.getByTestId(`maker-frame-${c.ownerId}`));
 
     await key(trigger);
@@ -501,10 +515,11 @@ describe("keyboard focus & heading wording", () => {
     await key(byId(`site-bar-structure-confirm-${c.ownerId}`)!);
     await waitFor(() => expect(changes(calls)).toHaveLength(1));
     await settle();
-    expect(focused()).toBe(screen.getByTestId(`maker-frame-${c.ownerId}`));
+    expect(byId(`site-bar-menu-${c.ownerId}`)).toBeNull();
+    expect(focused()).toBe(trigger);
 
     await pick(c.ownerId, inWork, { rev: 4 });
-    await key(byId(`site-bar-structure-${c.ownerId}`)!);
+    await key(byId(`site-bar-more-${c.ownerId}`)!);
     await key(byId(`site-bar-remove-section-${c.ownerId}`)!);
     const interact = byId(`site-bar-interact-${c.ownerId}`)!;
     act(() => interact.focus());
@@ -515,7 +530,7 @@ describe("keyboard focus & heading wording", () => {
   });
 
   it("manages focus on folded Cancel, Escape, success, and stale confirmation", async () => {
-    const zoom = 460 / 1440;
+    const zoom = 300 / 1440;
     const c = canvas();
     const calls = stubFetch();
     vi.spyOn(toast, "showToast").mockImplementation(() => undefined as never);

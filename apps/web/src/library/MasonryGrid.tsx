@@ -8,6 +8,7 @@ import { FavoriteButton } from "@/favorites/FavoriteButton";
 import { KIND_RENDERERS } from "@/kinds/registry";
 import { cn } from "@/lib/cn";
 import { PreviewWidthContext } from "@/lib/preview-img";
+import { Badge, IconButton } from "@/ui";
 import { PickButtons } from "./boards/Smart";
 import { BoardSelectionContext } from "./boards/board-saves";
 import { DEFAULT_ASPECT, layoutMasonry, tileSize, visibleIds, type MasonryLayout } from "./masonry";
@@ -25,7 +26,8 @@ function useViewport(ref: RefObject<HTMLElement | null>) {
   const [vp, setVp] = useState({ width: 1440, height: 900, scrollY: 0 });
   useEffect(() => {
     const sc = scrollerOf(ref.current), target: HTMLElement | Window = sc ?? window;
-    const read = () => setVp({ width: window.innerWidth || 1440, height: (sc ? sc.clientHeight : 0) || window.innerHeight || 900, scrollY: scrollYOf(sc) });
+    // The server's desktop layout can widen a phone's innerWidth. clientWidth keeps the real width.
+    const read = () => setVp({ width: document.documentElement.clientWidth || window.innerWidth || 1440, height: (sc ? sc.clientHeight : 0) || window.innerHeight || 900, scrollY: scrollYOf(sc) });
     read();
     let raf = 0;
     const onScroll = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(read); };
@@ -96,24 +98,24 @@ const Tile = memo(function Tile({ summary, rect, size, inView, selecting, select
   const { Card } = KIND_RENDERERS[summary.kind], board = useContext(BoardSelectionContext);
   const entries = board?.byItem.get(summary.id), shared = entries && entries.length > 1;
   const picked = shared ? entries.filter((e) => board?.selectedIds.has(e.id)).length : 0, mixed = shared && picked > 0 && picked < entries.length;
-  const onClick = useCallback((e: MouseEvent) => { if (!selecting) return; e.preventDefault(); if (board) board.choose(summary); else toggleSelected(summary.id); }, [selecting, summary, board]);
+  const name = summary.title || summary.id;
+  const choose = useCallback(() => { if (board) board.choose(summary); else toggleSelected(summary.id); }, [summary, board]);
+  const onClick = useCallback((e: MouseEvent) => { if (!selecting) return; e.preventDefault(); choose(); }, [selecting, choose]);
   return (
     <div role="listitem" data-testid="grid-tile" data-item-id={summary.id} data-size={size} className="group absolute" style={{ transform: `translate(${rect.x}px, ${rect.y}px)`, width: rect.width, height: rect.height }}>
-      <Link href={`/i/${encodeURIComponent(summary.id)}`} scroll={false} onClick={onClick} role={board && selecting ? "button" : undefined} onKeyDown={board && selecting ? (e) => { if (e.key === " ") { e.preventDefault(); if (!e.repeat) board.choose(summary); } } : undefined} aria-label={board && selecting && entries?.length ? `${summary.title || summary.id}, ${shared ? `${picked} of ${entries.length} saves selected` : entries[0]?.part || "whole item"}` : summary.title || summary.id} aria-pressed={selecting ? (mixed ? "mixed" : selected) : undefined} data-testid="grid-tile-link" className={cn("block h-full w-full overflow-hidden rounded-grid bg-placeholder outline-none focus-visible:ring-2 focus-visible:ring-ring", selected && "ring-2 ring-brand")}>
+      <Link href={`/i/${encodeURIComponent(summary.id)}`} scroll={false} onClick={onClick} role={selecting ? "button" : undefined} onKeyDown={selecting ? (e) => { if (e.key === " ") { e.preventDefault(); if (!e.repeat) choose(); } } : undefined} aria-label={board && selecting && entries?.length ? `${name}, ${shared ? `${picked} of ${entries.length} saves selected` : entries[0]?.part || "whole item"}` : name} aria-pressed={selecting ? (mixed ? "mixed" : selected) : undefined} data-testid="grid-tile-link" className={cn("block h-full w-full overflow-hidden rounded-grid bg-placeholder outline-none focus-visible:ring-2 focus-visible:ring-ring", selected && "ring-2 ring-brand")}>
         <div className="h-full w-full [&>*]:h-full [&>*]:w-full"><PreviewWidthContext.Provider value={rect.width}><Card summary={summary} size={size} inView={inView} /></PreviewWidthContext.Provider></div>
       </Link>
-      {board && selecting && (selected || shared) && (
-        <span aria-hidden className={cn("pointer-events-none absolute top-1 left-1 flex h-5 min-w-5 items-center justify-center gap-0.5 rounded-full px-1 text-xs font-medium text-white", selected ? "bg-brand" : "bg-gray-950")}>
+      {selecting && (selected || shared) && (
+        <Badge aria-hidden className={cn("pointer-events-none absolute top-1 left-1 flex h-5 min-w-5 items-center justify-center gap-0.5 px-1 py-0 font-medium tabular-nums", selected && "bg-brand text-paper")}>
           {selected && <Check className="size-3.5" strokeWidth={2.25} />}{shared ? `${picked}/${entries.length}` : null}
-        </span>
+        </Badge>
       )}
-      {!selecting && summary.insight?.status === "pending" && <span className="pointer-events-none absolute bottom-1 left-1 max-w-[calc(100%-0.5rem)] rounded-lg bg-gray-950/90 px-2 py-1 text-xs text-white group-focus-within:opacity-0 group-hover:opacity-0">Still looking at this picture</span>}
-      {!selecting && !compact && <PickButtons id={summary.id} />}
-      {!selecting && compact && <>
-        <button type="button" aria-label={`Actions for ${summary.title}`} aria-haspopup="dialog" onClick={() => setActions(true)}
-          className="absolute top-0 right-0 grid size-11 place-items-center rounded-full opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100">
-          <Ellipsis className="size-6 rounded-full bg-gray-950/85 p-1 text-white" />
-        </button>
+      {!selecting && summary.insight?.status === "pending" && <span className="pointer-events-none absolute bottom-1 left-1 max-w-[calc(100%-0.5rem)] rounded-row bg-gray-950/90 px-2 py-1 text-xs text-white group-focus-within:opacity-0 group-hover:opacity-0">Still looking at this picture</span>}
+      {!selecting && !compact && <div className="contents pointer-coarse:hidden"><PickButtons id={summary.id} /></div>}
+      {!selecting && <>
+        <IconButton icon={Ellipsis} label={`Actions for ${name}`} aria-haspopup="dialog" aria-expanded={actions} onClick={() => setActions(true)}
+          className={cn(!compact && "hidden pointer-coarse:inline-flex", "absolute top-0 right-0 bg-transparent text-white opacity-0 actionable:hover:bg-transparent group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100 [&>svg]:size-6 [&>svg]:rounded-control [&>svg]:bg-gray-950 [&>svg]:p-1")} />
         {actions && <Panel title={summary.title || "Item actions"} close={() => setActions(false)}>
           <div className="flex flex-wrap gap-2 [&_button]:min-h-11 [&_button]:min-w-11">
             <SaveButton removeFrom={board?.source} itemIds={[summary.id]} itemTitle={summary.title} />
@@ -124,7 +126,7 @@ const Tile = memo(function Tile({ summary, rect, size, inView, selecting, select
         </Panel>}
       </>}
       {!selecting && !compact && (
-        <div className={cn("pointer-events-none absolute inset-x-0 top-0 flex items-start justify-end flex-wrap gap-1 p-1 opacity-0 max-sm:gap-0 max-sm:p-0 [&>button]:shrink-0 max-sm:[&>button]:size-11 pointer-coarse:[&>button]:size-11 transition-opacity duration-over group-focus-within:opacity-100 group-hover:opacity-100", size === "large" && "p-3")}>
+        <div className={cn("pointer-events-none absolute inset-x-0 top-0 flex items-start justify-end flex-wrap gap-1 p-1 opacity-0 max-sm:gap-0 max-sm:p-0 [&>button]:shrink-0 max-sm:[&>button]:size-11 pointer-coarse:[&>button]:size-11 transition-opacity duration-over group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:hidden", size === "large" && "p-3")}>
           <PlaceOnCanvasButton itemId={summary.id} itemTitle={summary.title} compact className={cn(HOVER_ACTION, size === "small" && "size-8")} />
           <SaveButton removeFrom={board?.source} itemIds={[summary.id]} itemTitle={summary.title} compact={size === "small"} className={HOVER_ACTION} />
           <FavoriteButton itemId={summary.id} itemTitle={summary.title} compact className={HOVER_ACTION} />

@@ -133,10 +133,11 @@ describe("tray helpers & CanvasTray v2", () => {
     fireEvent.click(screen.getByTestId("canvas-tray-kind-image"));
     const latest = () => itemCalls().at(-1)!;
     await waitFor(() => expect([latest().get("kind"), latest().get("favorite")]).toEqual(["image", "1"]));
+    expect(tab("favourites").getAttribute("aria-description")).toBe("Remove Favorites filter");
     fireEvent.click(tab("favourites"));
     await waitFor(() => expect([latest().has("favorite"), latest().get("board"), latest().get("kind")]).toEqual([false, "b_mine", "image"]));
     fireEvent.click(tab("made"));
-    expect((await screen.findByTestId("canvas-tray-empty")).textContent).toMatch(/^Nothing made yet/);
+    expect((await screen.findByTestId("canvas-tray-empty")).textContent).toBe("Nothing made yet.");
     fireEvent.keyDown(screen.getByTestId("canvas-tray-search"), { key: "Escape" });
     expect(h.onClose).not.toHaveBeenCalled();
     fireEvent.keyDown(tab("all"), { key: "Escape" });
@@ -151,8 +152,13 @@ describe("tray helpers & CanvasTray v2", () => {
     await screen.findByTestId("canvas-tray-item-it_1");
     const tray = screen.getByTestId("canvas-tray"), search = screen.getByRole("search", { name: "Assets" }), list = screen.getByTestId("canvas-tray-list");
     expect([tray.querySelector("select"), screen.queryByTestId("canvas-tray-close"), list.classList.contains("pb-20"), !!(list.compareDocumentPosition(search) & Node.DOCUMENT_POSITION_FOLLOWING)]).toEqual([null, null, true, true]);
-    fireEvent.click(within(search).getByRole("button", { name: "Select all 5" }));
+    const all = within(search).getByRole("button", { name: "Select all 5" });
+    fireEvent.pointerMove(all, { pointerType: "mouse" });
+    expect((await screen.findByRole("tooltip")).textContent).toBe("Select all 5");
+    expect([all.textContent, all.getAttribute("aria-pressed")]).toEqual(["", "false"]);
+    fireEvent.click(all);
     expect((await screen.findByTestId("canvas-tray-selection")).textContent).toContain("5 selected");
+    expect([document.contains(all), all.getAttribute("aria-pressed")]).toEqual([true, "true"]);
     fireEvent.click(within(search).getByRole("button", { name: "Deselect all" }));
     expect(screen.queryByTestId("canvas-tray-selection")).toBeNull();
     viewport.height = 530; act(() => { viewport.dispatchEvent(new Event("resize")); });

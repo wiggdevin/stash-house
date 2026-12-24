@@ -5,13 +5,14 @@ import {
   SITE_SECTION_TYPES, SITE_SECTIONS_MAX, type AgentScope, type ItemSummary, type Pick, type SitePlan, type SitePlanSection, type SiteState,
 } from "@stash/schema";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, ChevronDown, Copy, GripVertical, Layers, Loader2, Plus, RefreshCw, Sparkles, Trash2, X } from "lucide-react";
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { AlertTriangle, ChevronDown, ChevronUp, Copy, GripVertical, Loader2, Plus, RefreshCw, Sparkles, Trash2, X } from "lucide-react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { cn } from "@/lib/cn";
 import { showToast } from "@/library/Toast";
 import { getSession, sendChat, useChatSession } from "@/agent-ui/store";
 import { TOOL_LABELS, type AssistantTurn } from "@/agent-ui/thread";
 import { STASH_ITEM_MIME } from "@/canvas/CanvasTray";
+import { Button, Field, FilterRow, focusRing, IconButton, Row, Swatch, Tooltip } from "@/ui";
 import { loadFonts, useItemTitles } from "../brand/data";
 import { Group, PillChoice } from "../brand/ui";
 import { usePicks } from "../picks";
@@ -21,7 +22,7 @@ import { useFramePage } from "./frame-view";
 import { beginItemDrop, droppedItems, ITEM_DROP_ATTR, ITEM_DROP_EVENT } from "./item-drop";
 import {
   addRefs, addSection, adoptBuiltSections, buildMessage, builtWithoutRows, duplicateSection, moveSection, planContext,
-  planProblem, rebuildMessage, removeRef, removeSection, restoreSection, setRefRole, specDescribesPages, typeLabel, updateSection,
+  planProblem, rebuildMessage, removeRef, removeSection, restoreSection, setRefRole, specDescribesPages, updateSection,
 } from "./plan";
 import { sectionAtPick } from "./section-at-pick";
 import { useSiteSelectionEntry } from "./selection-store";
@@ -30,11 +31,6 @@ import { siteKey } from "./useSite";
 import { canvasSourced } from "./versions";
 
 const SECTION_MIME = "application/x-stash-site-section", FLASH_MS = 1600;
-const field = "w-full rounded-[10px] border border-gray-800 bg-black px-2.5 text-[16px] leading-[22px] text-white placeholder:text-muted-foreground transition-colors duration-100 focus:border-muted-foreground focus:outline-none";
-const icon = "inline-flex size-7 shrink-0 items-center justify-center rounded-full text-gray-400 transition-colors duration-over hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 disabled:pointer-events-none disabled:opacity-40";
-const ghost = "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-gray-800 px-3 text-[14px] leading-5 text-gray-200 transition-colors duration-over hover:border-white/30 hover:text-white disabled:pointer-events-none disabled:opacity-50";
-const primary = "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-white px-3.5 text-[14px] leading-5 font-medium text-black transition-colors duration-over hover:bg-gray-200 disabled:pointer-events-none disabled:opacity-50";
-const ring = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40";
 const RUN_TOOL_LABELS: Record<string, string> = { view_items: "Looking at the references…", build_site: "Writing the page…", rebuild_site_section: "Writing the section…" };
 const ANSWERED = new Map<string, number>(), ASK_AGAIN = new Map<string, { rev: number; at: number }>();
 const MODES = [{ id: "static", label: "Static", hint: "A plain page: no scripts." }, { id: "scroll", label: "Scroll", hint: "Sections pin, videos follow the scroll and text reveals as you read." }] as const;
@@ -201,87 +197,87 @@ export function SitePlanEditor({ makeId, state, busy, pendingEdits, canvasPick =
     if (input) { focusRow.current = null; input.focus(); }
   });
   const remove = (key: string) => { const out = plan ? removeSection(plan, key) : null; if (out?.removed) { setRemoved(out.removed); change((p) => removeSection(p, key).plan); } };
-  if (query.isPending) return <div className="flex flex-col gap-2" aria-busy="true" aria-label="Loading the site plan" data-testid="site-plan-loading"><div className="h-5 w-32 animate-pulse rounded-full bg-white/5" /><div className="h-16 w-full animate-pulse rounded-2xl bg-white/5" /></div>;
-  if (!plan) return <div role="alert" className="flex flex-col items-start gap-2 rounded-2xl bg-white/5 p-4" data-testid="site-plan-load-error"><p className="text-[15px] leading-[22px] text-white">The site plan could not be loaded.</p><button type="button" className={ghost} onClick={() => void query.refetch()} data-testid="site-plan-retry">Try again</button></div>;
-  const running = run !== null, locked = running || busy || chat.busy;
+  if (query.isPending) return <div className="flex flex-col gap-2" aria-busy="true" aria-label="Loading the site plan" data-testid="site-plan-loading"><div className="h-5 w-32 rounded-control bg-white/5 motion-safe:animate-pulse" /><div className="h-16 w-full rounded-card bg-white/5 motion-safe:animate-pulse" /></div>;
+  if (!plan) return <div role="alert" className="flex flex-col items-start gap-stack rounded-card bg-raised p-4" data-testid="site-plan-load-error"><p className="text-sm2 text-foreground">The site plan could not be loaded.</p><Button size="sm" variant="secondary" onClick={() => void query.refetch()} data-testid="site-plan-retry">Try again</Button></div>;
+  const running = run !== null, building = run?.kind === "build", full = plan.sections.length >= SITE_SECTIONS_MAX, locked = running || busy || chat.busy;
   const adopt = state.rev > 0 && specDescribesPages(state) ? builtWithoutRows(plan, state.spec) : null, missing = adopt?.missing.length ?? 0;
   const addBuilt = () => { if (!adopt || !adopt.fit || locked || query.isFetching || cachedRev() !== state.rev) return; focusRow.current = adopt.missing[0]?.key ?? null; const spec = state.spec; change((p) => adoptBuiltSections(p, spec)); };
-  const status = running ? runLabel(turn, run.kind) : chat.busy ? "The canvas chat is answering. Build waits for it." : saving ? "Saving the plan…" : null, mode = plan.mode ?? "static";
+  const status = running ? runLabel(turn, run.kind) : chat.busy ? "The canvas chat is answering. Build waits for it." : saving ? "Saving the plan…" : null;
   return (
     <section ref={root} aria-label="Site plan" className="flex min-w-0 flex-col" data-testid="site-plan">
-      <Group label="Sections" aside={<button type="button" className={icon} aria-label="Add a section" aria-expanded={adding} aria-controls="site-plan-add-menu" disabled={plan.sections.length >= SITE_SECTIONS_MAX} onClick={() => setAdding((v) => !v)} data-testid="site-plan-add"><Plus className="size-4" aria-hidden /></button>}>
+      <Group label="Sections" aside={<IconButton label="Add a section" icon={Plus} aria-expanded={adding} aria-controls="site-plan-add-menu" disabled={full} onClick={() => setAdding((v) => !v)} data-testid="site-plan-add" />}>
         {at && (
-          <p ref={strip} role="status" className="sticky top-0 z-[1] mb-2 flex min-w-0 flex-col rounded-[10px] border border-gray-800 bg-raised px-3 py-1.5 text-[14px] leading-5 text-white" data-testid="site-plan-picked">
-            <span className="flex min-w-0 items-baseline gap-1.5"><span className="shrink-0 text-gray-400">Picked:</span><span className="min-w-0 truncate font-medium" data-testid="site-plan-picked-name">{at.kind === "shared" ? (at.part === "header" ? "Shared header" : "Shared footer") : at.name}</span></span>
-            {at.kind === "section" && !plan.sections.some((s) => s.key === at.key) && <span className="text-[13px] leading-4 text-gray-400" data-testid="site-plan-picked-no-row">not in the sections list yet</span>}
+          <p ref={strip} role="status" className="sticky top-0 z-1 mb-2 flex min-w-0 flex-col rounded-row bg-raised px-3 py-2 text-sm text-foreground" data-testid="site-plan-picked">
+            <span className="flex min-w-0 gap-1.5"><span className="shrink-0 text-muted-foreground">Picked:</span><span className="min-w-0 truncate" data-testid="site-plan-picked-name">{at.kind === "shared" ? (at.part === "header" ? "Shared header" : "Shared footer") : at.name}</span></span>
+            {at.kind === "section" && !plan.sections.some((s) => s.key === at.key) && <span className="text-xs text-muted-foreground" data-testid="site-plan-picked-no-row">not in the sections list yet</span>}
           </p>
         )}
         {adding && (
-          <div id="site-plan-add-menu" role="group" aria-label="Section type" className="mb-3 flex flex-wrap gap-1.5" data-testid="site-plan-add-menu">
-            {SITE_SECTION_TYPES.map((t) => <button key={t.id} type="button" className={cn("h-6 rounded-full border border-gray-800 px-3 text-[13px] leading-4 font-medium text-gray-300 transition-colors duration-150 hover:bg-white/[.08]", ring)} onClick={() => (change((p) => addSection(p, t.id)), setAdding(false))} data-testid={`site-plan-add-${t.id}`}>{t.label}</button>)}
+          <div id="site-plan-add-menu" className="mb-2" data-testid="site-plan-add-menu">
+            <FilterRow label="Section type">
+              {SITE_SECTION_TYPES.map((t) => <Button key={t.id} size="sm" variant="secondary" onClick={() => (change((p) => addSection(p, t.id)), setAdding(false))} data-testid={`site-plan-add-${t.id}`}>{t.label}</Button>)}
+            </FilterRow>
           </div>
         )}
-        <div className={adopt && missing > 0 ? "mb-2 flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-[10px] border border-gray-800 bg-raised px-3 py-2" : undefined} data-testid={adopt && missing > 0 ? "site-plan-adopt" : undefined}>
-          <div role="status" aria-live="polite" className="min-w-0 flex-1 basis-[12rem]" data-testid="site-plan-adopt-status">
+        <div className={adopt && missing > 0 ? "mb-2 flex flex-wrap items-center gap-2 rounded-row bg-raised px-3 py-2" : undefined} data-testid={adopt && missing > 0 ? "site-plan-adopt" : undefined}>
+          <div role="status" aria-live="polite" className="min-w-0 flex-1 basis-48" data-testid="site-plan-adopt-status">
             {adopt && missing > 0 && (
-              <p id={adoptId} className="text-[14px] leading-5 text-white" data-testid="site-plan-adopt-text">
+              <p id={adoptId} className="text-sm text-foreground" data-testid="site-plan-adopt-text">
                 {missing === 1 ? "1 built section is not in this list." : `${missing} built sections are not in this list.`}
-                {adopt.fit < missing && <span className="block text-[13px] leading-4 text-gray-400" data-testid="site-plan-adopt-left">{adopt.fit === 0 ? `The list is full (at most ${SITE_SECTIONS_MAX} sections).` : `Only ${adopt.fit} fit (at most ${SITE_SECTIONS_MAX} sections); ${missing - adopt.fit} will be left out.`}</span>}
+                {adopt.fit < missing && <span className="block text-xs text-muted-foreground" data-testid="site-plan-adopt-left">{adopt.fit === 0 ? `The list is full (at most ${SITE_SECTIONS_MAX} sections).` : `Only ${adopt.fit} fit (at most ${SITE_SECTIONS_MAX} sections); ${missing - adopt.fit} will be left out.`}</span>}
               </p>
             )}
           </div>
-          {adopt && missing > 0 && <button type="button" className={ghost} disabled={locked || query.isFetching || adopt.fit === 0} aria-describedby={adoptId} onClick={addBuilt} data-testid="site-plan-adopt-add"><Plus className="size-4" aria-hidden />{adopt.fit === 1 ? "Add it" : "Add them"}</button>}
+          {adopt && missing > 0 && <Button size="sm" variant="secondary" disabled={locked || query.isFetching || adopt.fit === 0} aria-describedby={adoptId} onClick={addBuilt} data-testid="site-plan-adopt-add">{adopt.fit === 1 ? "Add it" : "Add them"}</Button>}
         </div>
-        {plan.sections.length === 0 && missing > 0 ? null : plan.sections.length === 0 ? (
-          <p className="rounded-[16px] border border-dashed border-gray-800 p-4 text-[14px] leading-5 text-gray-400" data-testid="site-plan-empty">
-            {state.rev > 0 ? "This site is built from your frames. To plan it by sections instead, add one with the + button." : "No sections yet. Add a hero, features, work, text, a quote, a call to action or a footer with the + button."}
-          </p>
-        ) : (
+        {plan.sections.length > 0 ? (
           <ol className="flex flex-col gap-2" data-testid="site-plan-sections">
             {plan.sections.map((s, i) => <SectionRow key={s.key} section={s} index={i} count={plan.sections.length} picks={picks} built={builtKeys.has(s.key) && state.rev > 0} flash={flash?.key === s.key} locked={locked} rebuilding={run?.kind === "section" && run.key === s.key} change={change} onRemove={() => remove(s.key)} onRebuild={() => void send("section", s.key)} />)}
           </ol>
+        ) : missing === 0 && (
+          <p className="text-sm text-muted-foreground" data-testid="site-plan-empty">{state.rev > 0 ? "Built from your frames. Add a section to plan it here." : "No sections yet."}</p>
         )}
         {removed && (
-          <div role="status" className="mt-2 flex items-center justify-between gap-2 rounded-[10px] bg-white/5 px-3 py-1.5 text-[14px] leading-5 text-gray-200" data-testid="site-plan-removed">
-            <span className={plan.sections.length >= SITE_SECTIONS_MAX ? "min-w-0" : "min-w-0 truncate"}>Deleted {removed.section.name}.{plan.sections.length >= SITE_SECTIONS_MAX ? ` The list is full (at most ${SITE_SECTIONS_MAX} sections): delete one to undo.` : ""}</span>
-            <button type="button" className="shrink-0 text-[13px] font-medium text-white underline-offset-2 hover:underline disabled:opacity-50 disabled:hover:no-underline" disabled={plan.sections.length >= SITE_SECTIONS_MAX} onClick={() => (change((p) => restoreSection(p, removed)), setRemoved(null))} data-testid="site-plan-undo">Undo</button>
+          <div role="status" className="mt-2 flex items-center justify-between gap-2 rounded-row bg-raised py-1 pr-1 pl-3 text-sm text-foreground" data-testid="site-plan-removed">
+            <span className={cn("min-w-0", !full && "truncate")}>Deleted {removed.section.name}.{full && ` The list is full (at most ${SITE_SECTIONS_MAX} sections): delete one to undo.`}</span>
+            <Button size="sm" variant="quiet" disabled={full} onClick={() => (change((p) => restoreSection(p, removed)), setRemoved(null))} data-testid="site-plan-undo">Undo</Button>
           </div>
         )}
       </Group>
       <Group label="Site type">
-        <PillChoice testId="site-plan-mode" label="Site type" value={mode} options={MODES} onChange={(m) => change((p) => ({ ...p, mode: m }))} />
-        <p className="mt-2 text-[13px] leading-4 text-gray-400" data-testid="site-plan-mode-hint">{MODES.find((m) => m.id === mode)!.hint}</p>
+        <PillChoice testId="site-plan-mode" label="Site type" value={plan.mode ?? "static"} options={MODES} onChange={(m) => change((p) => ({ ...p, mode: m }))} />
       </Group>
       <PalettePicker plan={plan} change={change} />
       <FontPicker plan={plan} change={change} />
-      <div className="flex flex-col gap-2 border-t border-white/[.06] pt-3">
-        {!vision && <p className="flex items-start gap-1.5 text-[13px] leading-4 text-amber-200" data-testid="site-plan-no-vision"><AlertTriangle className="size-3.5 shrink-0" aria-hidden />The chat model ({agentModelEntry(chat.model).label}) cannot see images, so it builds from titles only. Pick a Claude or GPT model in the chat to use the references.</p>}
-        <div className="flex flex-wrap items-center gap-2">
-          {blocked ? (
-            <p className="w-full text-[13px] leading-4 text-amber-200" data-testid="site-plan-targeted">
-              {pendingEdits === null ? "This site has targeted changes" : `This site has ${pendingEdits} targeted change${pendingEdits === 1 ? "" : "s"}`} since its last build. To keep them, rebuild sections one at a time{canvasSourced(state) ? "; to start over from the frames, use Replace from canvas on the frame." : "."}
-            </p>
-          ) : confirming ? (
-            <div role="group" aria-label="Rebuild the whole site" className="flex w-full flex-col gap-2 rounded-[10px] border border-gray-800 bg-raised px-3 py-2" onKeyDown={(e) => e.key === "Escape" && (e.stopPropagation(), cancelConfirm())} data-testid="site-plan-build-confirm">
-              <p className="text-[14px] leading-5 text-white" data-testid="site-plan-build-confirm-text">The site is rebuilt as one page from this list. Sections not in the list, other pages and a shared header or footer are not kept.</p>
-              <div className="flex flex-wrap items-center gap-2">
-                <button type="button" className={primary} onClick={() => pressBuild(true)} disabled={locked || !plan.sections.length} data-testid="site-plan-build-confirm-go"><Sparkles className="size-4" aria-hidden />Rebuild site</button>
-                <button ref={cancelButton} type="button" className={ghost} onClick={cancelConfirm} data-testid="site-plan-build-confirm-cancel">Cancel</button>
-              </div>
+      <div className="flex flex-col gap-stack border-t border-white/5 pt-3">
+        {!vision && <Notice testId="site-plan-no-vision">{agentModelEntry(chat.model).label} cannot see images, so it builds from titles only. Pick a Claude or GPT model in the chat to use the references.</Notice>}
+        {blocked ? (
+          <Notice testId="site-plan-targeted">
+            {pendingEdits === null ? "This site has targeted changes" : `This site has ${pendingEdits} targeted change${pendingEdits === 1 ? "" : "s"}`} since its last build. To keep them, rebuild sections one at a time{canvasSourced(state) ? "; to start over from the frames, use Replace from canvas on the frame." : "."}
+          </Notice>
+        ) : confirming && (
+          <div role="group" aria-label="Rebuild the whole site" className="flex flex-col gap-stack rounded-row bg-raised p-3" onKeyDown={(e) => e.key === "Escape" && (e.stopPropagation(), cancelConfirm())} data-testid="site-plan-build-confirm">
+            <Notice testId="site-plan-build-confirm-text">The site is rebuilt as one page from this list. Sections not in the list, other pages and a shared header or footer will be lost.</Notice>
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" onClick={() => pressBuild(true)} disabled={locked || !plan.sections.length} data-testid="site-plan-build-confirm-go">Rebuild site</Button>
+              <Button ref={cancelButton} size="sm" variant="secondary" onClick={cancelConfirm} data-testid="site-plan-build-confirm-cancel">Cancel</Button>
             </div>
-          ) : (
-            <button ref={buildButton} type="button" className={primary} onClick={() => pressBuild(false)} disabled={locked || !plan.sections.length} data-testid="site-plan-build">
-              {run?.kind === "build" ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <Sparkles className="size-4" aria-hidden />}{state.rev > 0 ? "Build from plan" : "Build"}
-            </button>
-          )}
-          <p className="min-w-0 flex-1 text-[13px] leading-4 text-muted-foreground" role="status" aria-live="polite" data-testid="site-plan-status">{status ?? (plan.sections.length ? `${plan.sections.length} section${plan.sections.length === 1 ? "" : "s"}` : "Add a section to build.")}</p>
+          </div>
+        )}
+        <div className="flex flex-wrap items-center gap-x-stack">
+          {!blocked && !confirming && <Button ref={buildButton} icon={Sparkles} busy={building} onClick={() => pressBuild(false)} disabled={(locked && !building) || !plan.sections.length} data-testid="site-plan-build">{state.rev > 0 ? "Build from plan" : "Build"}</Button>}
+          <p className="min-w-0 flex-1 text-xs text-muted-foreground" role="status" aria-live="polite" data-testid="site-plan-status">{status}</p>
         </div>
-        {(error || saveError) && <p role="alert" className="flex items-start gap-1.5 text-[14px] leading-5 text-red-300" data-testid="site-plan-error"><AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />{error ?? saveError}</p>}
-        {note && <p className="text-[13px] leading-4 text-amber-200" data-testid="site-plan-note">{note}</p>}
+        {(error || saveError) && <Notice error testId="site-plan-error">{error ?? saveError}</Notice>}
+        {note && <Notice testId="site-plan-note">{note}</Notice>}
       </div>
     </section>
   );
 }
+
+const Notice = ({ testId, error, children }: { testId: string; error?: boolean; children: ReactNode }) => (
+  <p role={error ? "alert" : undefined} className={cn("flex items-start gap-2 text-sm", error ? "text-destructive" : "text-foreground")} data-testid={testId}><AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden /><span className="min-w-0 break-words">{children}</span></p>
+);
 
 function SectionRow({ section: s, index, count, picks, built, flash, locked, rebuilding, change, onRemove, onRebuild }: {
   section: SitePlanSection; index: number; count: number; picks: readonly Pick[]; built: boolean; flash: boolean; locked: boolean; rebuilding: boolean; change: Change; onRemove: () => void; onRebuild: () => void;
@@ -320,52 +316,54 @@ function SectionRow({ section: s, index, count, picks, built, flash, locked, reb
         const from = Number(e.dataTransfer.getData(SECTION_MIME));
         if (Number.isInteger(from) && e.dataTransfer.types.includes(SECTION_MIME)) (e.preventDefault(), change((p) => moveSection(p, from, index)));
       }}
-      className={cn("rounded-[16px] border bg-raised p-2 transition-colors duration-100", over === "refs" || flash ? "border-white/40" : over === "move" ? "border-white/25 border-dashed" : "border-gray-800", flash && "ring-2 ring-white/40")}>
+      className={cn("rounded-card border bg-raised p-2 transition-colors duration-100", over === "refs" || flash ? "border-white/40" : over === "move" ? "border-white/25 border-dashed" : "border-gray-800", flash && "ring-2 ring-white/40")}>
       <div className="flex items-center gap-1">
-        <button ref={handle} type="button" draggable className={cn(icon, "cursor-grab active:cursor-grabbing")} onDragStart={(e) => { e.dataTransfer.setData(SECTION_MIME, String(index)); e.dataTransfer.effectAllowed = "move"; }} onKeyDown={(e) => { if (e.key === "ArrowUp" && index > 0) (e.preventDefault(), move(index - 1)); else if (e.key === "ArrowDown" && index < count - 1) (e.preventDefault(), move(index + 1)); else if (e.key === "Delete" || e.key === "Backspace") (e.preventDefault(), onRemove()); }} aria-label={`Move ${s.name}, section ${index + 1} of ${count}. Arrow keys move it.`} aria-keyshortcuts="ArrowUp ArrowDown Delete" data-testid={`site-plan-move-${s.key}`}><GripVertical className="size-4" aria-hidden /></button>
-        <input id={nameId} value={name} maxLength={80} onChange={(e) => setName(e.target.value)} onFocus={() => void (nameCancelled.current = false)} onBlur={commitName} onKeyDown={(e) => { if (e.key === "Enter") (e.preventDefault(), e.currentTarget.blur()); else if (e.key === "Escape") (e.stopPropagation(), (nameCancelled.current = true), setName(s.name), e.currentTarget.blur()); }} aria-label={`Name of section ${index + 1}`} className={cn(field, "h-[30px] min-w-0 flex-1 px-2 text-[14px] leading-5")} data-testid={`site-plan-name-${s.key}`} />
-        <select value={s.type} disabled={locked} aria-label={`Type of ${s.name}`} title={typeLabel(s.type)} data-testid={`site-plan-type-${s.key}`} onChange={(e) => { const type = SITE_SECTION_TYPES.find((t) => t.id === e.target.value)?.id; if (type && type !== s.type) change((p) => updateSection(p, s.key, { type })); }} className="h-[30px] w-[6.5rem] shrink-0 truncate rounded-[10px] border border-gray-800 bg-black px-1.5 text-[13px] text-gray-300 focus:border-muted-foreground focus:outline-none disabled:opacity-40">
-          {SITE_SECTION_TYPES.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
-        </select>
-        <button type="button" className={icon} aria-label={`${open ? "Hide" : "Show"} details of ${s.name}`} aria-expanded={open} onClick={() => setOpen((v) => !v)} data-testid={`site-plan-toggle-${s.key}`}><ChevronDown className={cn("size-4 transition-transform duration-150", open && "rotate-180")} aria-hidden /></button>
+        <IconButton ref={handle} icon={GripVertical} label={`Move ${s.name}, section ${index + 1} of ${count}. Arrow keys move it.`} draggable className="cursor-grab active:cursor-grabbing" onDragStart={(e) => { e.dataTransfer.setData(SECTION_MIME, String(index)); e.dataTransfer.effectAllowed = "move"; }} onKeyDown={(e) => { if (e.key === "ArrowUp" && index > 0) (e.preventDefault(), move(index - 1)); else if (e.key === "ArrowDown" && index < count - 1) (e.preventDefault(), move(index + 1)); else if (e.key === "Delete" || e.key === "Backspace") (e.preventDefault(), onRemove()); }} aria-keyshortcuts="ArrowUp ArrowDown Delete" data-testid={`site-plan-move-${s.key}`} />
+        <input id={nameId} value={name} maxLength={80} onChange={(e) => setName(e.target.value)} onFocus={() => void (nameCancelled.current = false)} onBlur={commitName} onKeyDown={(e) => { if (e.key === "Enter") (e.preventDefault(), e.currentTarget.blur()); else if (e.key === "Escape") (e.stopPropagation(), (nameCancelled.current = true), setName(s.name), e.currentTarget.blur()); }} aria-label={`Name of section ${index + 1}`} className={cn("min-h-control-sm min-w-0 flex-1 truncate rounded-row border border-transparent bg-transparent px-2 text-sm2 text-foreground hover:bg-white/5 focus:bg-field max-sm:min-h-11 max-sm:text-base pointer-coarse:min-h-11 pointer-coarse:text-base", focusRing)} data-testid={`site-plan-name-${s.key}`} />
+        <IconButton icon={open ? ChevronUp : ChevronDown} label={`${open ? "Hide" : "Show"} details of ${s.name}`} aria-expanded={open} onClick={() => setOpen((v) => !v)} data-testid={`site-plan-toggle-${s.key}`} />
       </div>
-      <div className="mt-1.5 flex flex-wrap items-center gap-1.5 pl-8" aria-label={`References of ${s.name}`} role="group" data-testid={`site-plan-refs-${s.key}`}>
-        {s.refs.map((r, ri) => {
-          const title = titles.get(r.itemId) ?? "…", roleName = r.role === "background" ? "Background" : "Component", tid = `site-plan-ref-${s.key}-${ri}`;
-          return (
-            <span key={`${r.itemId}#${r.part ?? ""}`} data-testid={tid} data-role={r.role} className={cn("inline-flex h-8 max-w-full items-center rounded-full text-[14px] leading-5 font-medium transition-colors duration-over", r.role === "background" ? "bg-white text-black" : "border border-gray-800 text-gray-300")}>
-              <button type="button" onClick={() => change((p) => setRefRole(p, s.key, r, r.role === "background" ? "component" : "background"))} className={cn("min-w-0 truncate rounded-full py-1.5 pr-1 pl-3.5", ring)} title={`${title} (${roleName}). Click to switch the role.`} aria-label={`${title}, ${roleName}. Switch the role`} data-testid={`${tid}-role`}>{title}</button>
-              <button type="button" onClick={() => change((p) => removeRef(p, s.key, r))} aria-label={`Remove ${title}`} className={cn("mr-1 rounded-full p-1 opacity-70 hover:opacity-100", ring)} data-testid={`${tid}-remove`}><X className="size-3.5" aria-hidden /></button>
-            </span>
-          );
-        })}
-        {!s.refs.length && <span className="text-[13px] leading-4 text-muted-foreground">Drop items from the tray or the canvas here</span>}
-        <button type="button" disabled={!picks.length} className="inline-flex h-6 items-center gap-1 rounded-full px-2 text-[13px] leading-4 text-gray-400 transition-colors duration-150 hover:bg-white/[.08] hover:text-white disabled:pointer-events-none disabled:opacity-40" title={picks.length ? "Add the tray picks (their roles come along)" : "Pick items in the tray first"} aria-label={`Add ${picks.length} tray pick${picks.length === 1 ? "" : "s"} to ${s.name}`} onClick={() => change((p) => addRefs(p, s.key, picks))} data-testid={`site-plan-from-picks-${s.key}`}><Layers className="size-3.5" aria-hidden />Picks{picks.length ? ` (${picks.length})` : ""}</button>
+      <div className="flex min-w-0" data-testid={`site-plan-refs-${s.key}`}>
+        <FilterRow label={`References of ${s.name}`}>
+          {s.refs.map((r, ri) => {
+            const title = titles.get(r.itemId) ?? "…", background = r.role === "background", tid = `site-plan-ref-${s.key}-${ri}`;
+            const label = `${title}, ${background ? "Background" : "Component"}. Switch the role`;
+            return (
+              <span key={`${r.itemId}#${r.part ?? ""}`} data-testid={tid} data-role={r.role} className="flex items-center">
+                <Tooltip label={label}>
+                  <Button size="sm" variant={background ? "primary" : "secondary"} className="max-w-48" onClick={() => change((p) => setRefRole(p, s.key, r, background ? "component" : "background"))} aria-label={label} data-testid={`${tid}-role`}><span className="truncate">{title}</span></Button>
+                </Tooltip>
+                <IconButton icon={X} label={`Remove ${title}`} onClick={() => change((p) => removeRef(p, s.key, r))} data-testid={`${tid}-remove`} />
+              </span>
+            );
+          })}
+          {!s.refs.length && <span className="px-2 text-xs text-muted-foreground">Drop references here</span>}
+          {picks.length > 0 && <Button size="sm" variant="quiet" aria-label={`Add ${picks.length} tray pick${picks.length === 1 ? "" : "s"} to ${s.name}`} onClick={() => change((p) => addRefs(p, s.key, picks))} data-testid={`site-plan-from-picks-${s.key}`}>Add picks ({picks.length})</Button>}
+        </FilterRow>
       </div>
       {open && (
-        <div className="mt-2 flex flex-col gap-2 pl-8" data-testid={`site-plan-details-${s.key}`}>
-          <label className="block"><span className="mb-1 block text-[13px] leading-4 text-gray-400">Notes for the agent</span>
-            <textarea value={brief} rows={2} maxLength={SITE_PLAN_BRIEF_MAX} placeholder="What this section says or shows" onChange={(e) => setBrief(e.target.value)} onBlur={() => { const v = brief.slice(0, SITE_PLAN_BRIEF_MAX); if (v !== s.brief) change((p) => updateSection(p, s.key, { brief: v })); }} className={cn(field, "resize-none py-1.5 text-[14px] leading-5")} data-testid={`site-plan-notes-${s.key}`} />
-          </label>
-          <div className="flex flex-wrap items-center gap-1">
-            <button type="button" className={ghost} onClick={() => change((p) => duplicateSection(p, s.key))} disabled={count >= SITE_SECTIONS_MAX} data-testid={`site-plan-duplicate-${s.key}`}><Copy className="size-4" aria-hidden />Duplicate</button>
-            <button type="button" className={ghost} onClick={onRemove} data-testid={`site-plan-delete-${s.key}`}><Trash2 className="size-4" aria-hidden />Delete</button>
-            {built && <button type="button" className={ghost} onClick={onRebuild} disabled={locked} data-testid={`site-plan-rebuild-${s.key}`}>{rebuilding ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <RefreshCw className="size-4" aria-hidden />}Rebuild section</button>}
+        <div className="mt-2 flex flex-col gap-stack p-1" data-testid={`site-plan-details-${s.key}`}>
+          <Field as="select" label="Type" aria-label={`Type of ${s.name}`} value={s.type} disabled={locked} data-testid={`site-plan-type-${s.key}`} onChange={(e) => { const type = SITE_SECTION_TYPES.find((t) => t.id === e.target.value)?.id; if (type && type !== s.type) change((p) => updateSection(p, s.key, { type })); }}>
+            {SITE_SECTION_TYPES.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
+          </Field>
+          <Field as="textarea" label="Notes for the agent" value={brief} rows={2} maxLength={SITE_PLAN_BRIEF_MAX} placeholder="What this section says or shows" onChange={(e) => setBrief(e.target.value)} onBlur={() => { const v = brief.slice(0, SITE_PLAN_BRIEF_MAX); if (v !== s.brief) change((p) => updateSection(p, s.key, { brief: v })); }} className="resize-none" data-testid={`site-plan-notes-${s.key}`} />
+          <div className="flex items-center gap-1">
+            {built && <Button size="sm" variant="secondary" icon={RefreshCw} busy={rebuilding} onClick={onRebuild} disabled={locked && !rebuilding} data-testid={`site-plan-rebuild-${s.key}`}>Rebuild section</Button>}
+            <IconButton className="ml-auto" icon={Copy} label={`Duplicate ${s.name}`} onClick={() => change((p) => duplicateSection(p, s.key))} disabled={count >= SITE_SECTIONS_MAX} data-testid={`site-plan-duplicate-${s.key}`} />
+            <IconButton icon={Trash2} label={`Delete ${s.name}`} onClick={onRemove} data-testid={`site-plan-delete-${s.key}`} />
           </div>
-          {!built && <p className="text-[13px] leading-4 text-muted-foreground">Build the site once to rebuild this section on its own.</p>}
         </div>
       )}
     </li>
   );
 }
 
-const Swatches = ({ hexes, size = "size-4" }: { hexes: readonly string[]; size?: string }) => (
-  <span className="flex shrink-0 items-center gap-0.5" aria-hidden>{hexes.slice(0, 6).map((h, i) => <span key={`${h}-${i}`} className={cn(size, "rounded-full ring-1 ring-white/10")} style={{ background: h }} />)}</span>
+const Swatches = ({ hexes }: { hexes: readonly string[] }) => (
+  <span className="flex shrink-0 -space-x-2" aria-hidden>{hexes.slice(0, 6).map((h, i) => <Swatch key={`${h}-${i}`} color={h} />)}</span>
 );
 
 const QueryStatus = ({ prefix, query, loading }: { prefix: string; query: { isPending: boolean; isError: boolean; error: Error | null }; loading: string }) =>
-  query.isPending ? <p className="flex items-center gap-1.5 text-[13px] leading-4 text-gray-400" data-testid={`${prefix}-loading`}><Loader2 className="size-3.5 animate-spin" aria-hidden />{loading}</p>
-  : query.isError ? <p role="alert" className="text-[13px] leading-4 text-red-300" data-testid={`${prefix}-error`}>{query.error?.message}</p> : null;
+  query.isPending ? <p className="flex items-center gap-1.5 text-xs text-muted-foreground" data-testid={`${prefix}-loading`}><Loader2 className="size-4 motion-safe:animate-spin" aria-hidden />{loading}</p>
+  : query.isError ? <p role="alert" className="text-xs text-destructive" data-testid={`${prefix}-error`}>{query.error?.message}</p> : null;
 
 function PalettePicker({ plan, change }: { plan: SitePlan; change: Change }) {
   const [open, setOpen] = useState(false), [source, setSource] = useState<"library" | "made">("library"), [q, setQ] = useState(""), [debounced, setDebounced] = useState("");
@@ -374,26 +372,26 @@ function PalettePicker({ plan, change }: { plan: SitePlan; change: Change }) {
   const pick = (s: ItemSummary) => { change((p) => ({ ...p, palette: { itemId: s.id, title: s.title.slice(0, 120), hexes: s.colors.slice(0, 12) } })); setOpen(false); };
   return (
     <ItemDrop label="Site palette" onItems={([item, ...others]) => (!item?.colors.length || others.length ? "Drop one item with colours." : void pick(item))}>
-      <Group label="Palette" aside={<button type="button" className={icon} aria-label={open ? "Close the palette list" : "Choose a palette"} aria-expanded={open} onClick={() => setOpen((v) => !v)} data-testid="site-plan-palette-open"><ChevronDown className={cn("size-4 transition-transform duration-150", open && "rotate-180")} aria-hidden /></button>}>
+      <Group label="Palette" aside={<IconButton icon={open ? ChevronUp : ChevronDown} label={open ? "Close the palette list" : "Choose a palette"} aria-expanded={open} onClick={() => setOpen((v) => !v)} data-testid="site-plan-palette-open" />}>
         {plan.palette ? (
           <div className="flex items-center gap-2" data-testid="site-plan-palette-current">
-            <Swatches hexes={plan.palette.hexes} /><span className="min-w-0 flex-1 truncate text-[14px] leading-5 text-gray-300">{plan.palette.title}</span>
-            <button type="button" className={icon} aria-label="Clear the palette" onClick={() => change((p) => ({ ...p, palette: null }))} data-testid="site-plan-palette-clear"><X className="size-4" aria-hidden /></button>
+            <Swatches hexes={plan.palette.hexes} /><span className="min-w-0 flex-1 truncate text-sm text-foreground">{plan.palette.title}</span>
+            <IconButton icon={X} label="Clear the palette" onClick={() => change((p) => ({ ...p, palette: null }))} data-testid="site-plan-palette-clear" />
           </div>
-        ) : <p className="text-[14px] leading-5 text-gray-400" data-testid="site-plan-palette-none">None: the agent picks colours from the references.</p>}
+        ) : <p className="text-sm text-muted-foreground" data-testid="site-plan-palette-none">From the references</p>}
         {open && (
           <div className="mt-2 flex flex-col gap-2" data-testid="site-plan-palette-list">
             <PillChoice testId="site-plan-palette-source" label="Palette source" value={source} options={[{ id: "library", label: "Palettes and kits" }, { id: "made", label: "Made" }]} onChange={setSource} />
-            <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search palettes" aria-label="Search palettes" maxLength={120} className={cn(field, "h-[34px]")} data-testid="site-plan-palette-search" />
+            <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search palettes" aria-label="Search palettes" maxLength={120} className={cn("min-h-control min-w-0 rounded-row border border-white/10 bg-field px-3 text-base text-foreground placeholder:text-muted-foreground max-sm:min-h-11 pointer-coarse:min-h-11", focusRing)} data-testid="site-plan-palette-search" />
             {list.isPending || list.isError ? <QueryStatus prefix="site-plan-palette" query={list} loading="Loading palettes…" /> : !list.data.length ? (
-              <p className="text-[13px] leading-4 text-gray-400" data-testid="site-plan-palette-empty">{source === "made" ? "Nothing on the Made board has colours yet. Save a brand kit first." : "No palette matches."}</p>
+              <p className="text-xs text-muted-foreground" data-testid="site-plan-palette-empty">{source === "made" ? "Nothing on the Made board has colours yet. Save a brand kit first." : "No palette matches."}</p>
             ) : (
-              <ul className="flex max-h-[240px] flex-col gap-0.5 overflow-y-auto overscroll-contain">
+              <ul className="flex max-h-60 flex-col overflow-y-auto overscroll-contain p-1">
                 {list.data.map((s) => (
                   <li key={s.id}>
-                    <button type="button" onClick={() => pick(s)} aria-pressed={plan.palette?.itemId === s.id} className="flex h-[34px] w-full items-center gap-2 rounded-[10px] px-2 text-left text-[14px] leading-5 text-gray-300 transition-colors duration-100 hover:bg-white/[.06] aria-pressed:bg-white/[.08] aria-pressed:text-white" data-testid={`site-plan-palette-${s.id}`}>
-                      <Swatches hexes={s.colors} size="size-3.5" /><span className="min-w-0 flex-1 truncate">{s.title || "Untitled"}</span>
-                    </button>
+                    <Row onClick={() => pick(s)} aria-pressed={plan.palette?.itemId === s.id} data-testid={`site-plan-palette-${s.id}`}>
+                      <Swatches hexes={s.colors} /><span className="min-w-0 flex-1 truncate">{s.title || "Untitled"}</span>
+                    </Row>
                   </li>
                 ))}
               </ul>
@@ -412,25 +410,25 @@ function FontPicker({ plan, change }: { plan: SitePlan; change: Change }) {
     return { ...p, fontItemIds: next[0] ? (next[1] && next[1] !== next[0] ? [next[0], next[1]] : [next[0]]) : next[1] ? [next[1]] : [] };
   });
   const options = [{ value: "", label: "Default (Inter)" }, ...(fonts.data ?? []).map((f) => ({ value: f.itemId, label: f.family }))];
-  const id0 = useId(), id1 = useId();
   const rows = [
-    { id: id0, testId: "site-plan-font-display", label: "Headings", value: display, slot: 0 as const, disabled: false },
-    { id: id1, testId: "site-plan-font-text", label: "Text", value: plan.fontItemIds.length > 1 ? text : "", slot: 1 as const, disabled: !display },
+    { testId: "site-plan-font-display", label: "Headings", value: display, slot: 0 as const, disabled: false },
+    { testId: "site-plan-font-text", label: "Text", value: plan.fontItemIds.length > 1 ? text : "", slot: 1 as const, disabled: !display },
   ];
   return (
     <Group label="Fonts">
       {fonts.isPending || fonts.isError ? <QueryStatus prefix="site-plan-fonts" query={fonts} loading="Loading fonts…" /> : !fonts.data.length ? (
-        <p className="text-[14px] leading-5 text-gray-400" data-testid="site-plan-fonts-empty">No library font has a local file, so the site uses Inter.</p>
-      ) : rows.map((r) => (
-        <ItemDrop key={r.slot} label={`${r.label} font`} onItems={([item, ...others]) => (r.disabled || !item || others.length || !options.some((o) => o.value === item.id) ? "Choose an available library font." : void set(r.slot, item.id))}>
-          <label htmlFor={r.id} className="flex h-[34px] items-center justify-between gap-3">
-            <span className="shrink-0 text-[14px] leading-5 text-gray-300">{r.label}</span>
-            <select id={r.id} data-testid={r.testId} value={r.value} disabled={r.disabled} onChange={(e) => set(r.slot, e.target.value)} className="h-[30px] min-w-0 max-w-[190px] flex-1 truncate rounded-[10px] border border-gray-800 bg-black px-2 text-[14px] text-white focus:border-muted-foreground focus:outline-none disabled:opacity-40">
-              {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-            </select>
-          </label>
-        </ItemDrop>
-      ))}
+        <p className="text-sm text-muted-foreground" data-testid="site-plan-fonts-empty">No library font has a local file, so the site uses Inter.</p>
+      ) : (
+        <div className="grid grid-cols-2 gap-stack">
+          {rows.map((r) => (
+            <ItemDrop key={r.slot} label={`${r.label} font`} onItems={([item, ...others]) => (r.disabled || !item || others.length || !options.some((o) => o.value === item.id) ? "Choose an available library font." : void set(r.slot, item.id))}>
+              <Field as="select" label={r.label} data-testid={r.testId} value={r.value} disabled={r.disabled} onChange={(e) => set(r.slot, e.target.value)} className="w-full truncate">
+                {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+              </Field>
+            </ItemDrop>
+          ))}
+        </div>
+      )}
     </Group>
   );
 }

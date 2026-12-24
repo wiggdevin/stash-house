@@ -1,7 +1,7 @@
 import { LOCAL, addLayer, createCanvasDoc, createFrame, getFrame, setFrameMake } from "@stash/doc";
 import { clipSourceKey, type ClipSource } from "@stash/schema";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { itemQueryKey } from "@/canvas/CanvasNode";
@@ -161,6 +161,43 @@ describe("ClipPanel, Preview & NumberField", () => {
     fireEvent.click(await screen.findByTestId(`clip-recipe-preview-${recipeId}`));
     expect([await screen.findByTestId("clip-recipe-plan"), await screen.findByText(/Step 1 ·/), screen.getByText(/Step 2 skipped:/)].every(Boolean)).toBe(true);
     expectNamedControls();
+  });
+
+  it("runs the segment actions from one menu and keeps Escape inside it", async () => {
+    const { doc, frame } = setup({ makeId: MAKE_ID });
+    render(<ClipPanel canvasId="c1" doc={doc} frame={frame} api={fakeApi(state(2, timeline(3)))} />, { wrapper: wrap });
+    const order = () => within(screen.getByRole("listbox", { name: "Segments" })).getAllByRole("option").map((el) => el.getAttribute("data-testid")!.replace("clip-segment-", ""));
+    const trigger = () => screen.getByTestId("clip-seg-menu"), item = (name: string) => screen.getByRole("menuitem", { name });
+    const open = () => fireEvent.keyDown(trigger(), { key: "Enter" });
+    fireEvent.click(await screen.findByTestId("clip-segment-s1"));
+    expect([trigger().getAttribute("aria-label"), screen.queryByTestId("clip-seg-later")]).toEqual(["Segment actions", null]);
+
+    open();
+    expect([item("Move earlier"), item("Move later"), item("Duplicate segment"), item("Remove segment")].map((el) => [el.getAttribute("data-testid"), el.getAttribute("aria-disabled")]))
+      .toEqual([["clip-seg-earlier", "true"], ["clip-seg-later", null], ["clip-seg-duplicate", null], ["clip-seg-remove", null]]);
+    fireEvent.click(item("Move earlier")); expect(order()).toEqual(["s1", "s2", "s3"]);
+    fireEvent.click(item("Move later")); expect(order()).toEqual(["s2", "s1", "s3"]);
+    fireEvent.keyDown(item("Move later"), { key: "Enter" }); expect(order()).toEqual(["s2", "s3", "s1"]);
+    expect([item("Move later").getAttribute("aria-disabled"), screen.getByRole("region", { name: "Segment 3" })]).toEqual(["true", expect.anything()]);
+    fireEvent.click(item("Move earlier")); expect(order()).toEqual(["s2", "s1", "s3"]);
+
+    fireEvent.keyDown(item("Move earlier"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    expect(screen.getByTestId("clip-segment-s1").getAttribute("aria-selected")).toBe("true");
+
+    open(); fireEvent.click(item("Move earlier")); expect(order()).toEqual(["s1", "s2", "s3"]);
+    fireEvent.keyDown(item("Move later"), { key: "z", ctrlKey: true }); expect(order()).toEqual(["s2", "s1", "s3"]);
+    const field = screen.getByTestId("clip-seg-duration");
+    fireEvent.pointerDown(field); field.focus();
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    expect(document.activeElement).toBe(field);
+    fireEvent.pointerDown(trigger(), { button: 0, ctrlKey: false }); fireEvent.click(item("Duplicate segment"));
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    expect([order().length, order()[0], order()[1], order()[3]]).toEqual([4, "s2", "s1", "s3"]);
+    open(); fireEvent.click(item("Remove segment"));
+    expect([order().includes("s1"), order().length, screen.queryByTestId("clip-seg-menu")]).toEqual([false, 3, null]);
+    expect(screen.getByRole("region", { name: "Clip" })).toBeTruthy();
   });
 
   it.each(["pending", "conflict"])("Save to Made explains how to reload a conflicted clip starting in %s", async (start) => {

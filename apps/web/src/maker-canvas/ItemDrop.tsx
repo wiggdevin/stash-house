@@ -18,8 +18,8 @@ export function ItemDrop({ label, destination = label, onItems, children }: { de
     return () => el.removeEventListener(ITEM_DROP_EVENT, receive);
   }, [onItems]);
   return (
-    <div ref={ref} data-item-drop={destination} role="group" aria-label={label} className="min-w-0 rounded-[10px]">
-      {children}{error && <p role="alert" className="mt-1 text-xs text-muted-foreground">{error}</p>}
+    <div ref={ref} data-item-drop={destination} role="group" aria-label={label} className="min-w-0 rounded-row">
+      {children}{error && <p role="alert" className="mt-1 text-xs text-destructive">{error}</p>}
     </div>
   );
 }

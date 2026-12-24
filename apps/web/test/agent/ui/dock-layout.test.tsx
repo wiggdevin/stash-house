@@ -102,10 +102,10 @@ describe("motion, sheet dismiss, clearOfDock, visibleBand, and ExportCard", () =
 
     const res = { rev: 3, folder: "/tmp/site", files: 12, bytes: 2_000_000 };
     const { rerender } = render(<ExportCard result={res} />);
-    expect(screen.getByTestId("site-export-result").textContent).toMatch(/it needs no server/);
+    expect(screen.getByTestId("site-export-result").textContent).toContain("Exported version 3 · 12 files · 1.9 MB");
+    expect(screen.getByTestId("site-export-result").textContent).not.toMatch(/web host/);
     rerender(<ExportCard result={res} scroll />);
     expect(screen.getByTestId("site-export-result").textContent).toMatch(/still frames.*web host/s);
-    expect(screen.getByTestId("site-export-result").textContent).not.toMatch(/needs no server/);
   });
 });
 

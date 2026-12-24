@@ -195,6 +195,30 @@ it("keeps library Save short and omits More when both menu actions are unavailab
   expect(bar().getAllByRole("button")).toEqual([bar().getByRole("button", { name: "Canvas" }), save, bar().getByTestId("selection-cancel")]);
 });
 
+it("toggles library tiles with Space and marks them with a check", () => {
+  render(grid(makeBoard("lib", "Library", { origin: "library" }), rows.slice(0, 2)));
+  const tile = screen.getAllByTestId("grid-tile-link")[0]!;
+  expect([fireEvent.keyDown(tile, { key: " " }), tile.getAttribute("role")]).toEqual([true, null]);
+  fireEvent.keyDown(document, { key: "m" });
+  expect(fireEvent.keyDown(tile, { key: " " })).toBe(false);
+  fireEvent.keyDown(tile, { key: " ", repeat: true });
+  expect([tile.getAttribute("role"), tile.getAttribute("aria-pressed"), selection.get().ids]).toEqual(["button", "true", ["item-0"]]);
+  const check = tile.parentElement!.querySelector(".lucide-check")!;
+  expect([...check.parentElement!.classList]).toEqual(expect.arrayContaining(["bg-brand", "text-paper"]));
+  fireEvent.keyDown(tile, { key: " " });
+  expect([selection.get().ids, tile.parentElement!.querySelector(".lucide-check")]).toEqual([[], null]);
+});
+
+it("names the empty-grid reset after what it clears", () => {
+  const empty = { items: [], pageInfo: { nextCursor: null, total: 0 } };
+  const view = (query: object) => wrap(<LibraryGrid query={query} initial={empty} />, client);
+  const { rerender } = render(view({ nearColor: "ff5500" }));
+  fireEvent.click(btn("Show all"));
+  expect(push).toHaveBeenCalledWith("/");
+  rerender(view({ q: "zzz" }));
+  expect(btn("Clear search")).toBeTruthy();
+});
+
 it("preserves search on color click, handles BoardTile failed covers, and pluralizes counts", () => {
   const orig = location.href;
   try {

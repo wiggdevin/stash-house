@@ -48,7 +48,7 @@ afterEach(resetSiteUi);
 describe("SitePlanner", () => {
   it("adds, renames (with Escape cancel & Enter save), moves by keyboard, deletes and undoes sections", async () => {
     wrap(<SitePlanner makeId={MAKE} state={siteState(0)} busy={false} pendingEdits={0} />);
-    expect((await screen.findByTestId("site-plan-empty")).textContent).toMatch(/^No sections yet\./);
+    expect((await screen.findByTestId("site-plan-empty")).textContent).toBe("No sections yet.");
     for (const t of ["hero", "gallery", "footer"]) { fireEvent.click(screen.getByTestId("site-plan-add")); fireEvent.click(screen.getByTestId(`site-plan-add-${t}`)); }
     await waitFor(() => expect(plan.sections.map((s) => s.key)).toEqual(["hero", "gallery", "footer"]));
 
@@ -72,6 +72,7 @@ describe("SitePlanner", () => {
     fireEvent.keyDown(screen.getByTestId("site-plan-move-gallery"), { key: "ArrowUp" });
     await waitFor(() => expect(plan.sections.map((s) => s.key)).toEqual(["gallery", "hero", "footer"]));
     expect(screen.getByTestId("site-plan-move-gallery").getAttribute("aria-label")).toMatch(/^Move Selected work, section 1 of 3/);
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId("site-plan-move-gallery")));
 
     fireEvent.click(screen.getByTestId("site-plan-toggle-hero"));
     fireEvent.click(screen.getByTestId("site-plan-delete-hero"));
@@ -83,7 +84,31 @@ describe("SitePlanner", () => {
 
   it("shows built-from-frames empty copy when built with no plan sections", async () => {
     wrap(<SitePlanner makeId={MAKE} state={siteState(1)} busy={false} pendingEdits={0} />);
-    expect((await screen.findByTestId("site-plan-empty")).textContent).toBe("This site is built from your frames. To plan it by sections instead, add one with the + button.");
+    expect((await screen.findByTestId("site-plan-empty")).textContent).toBe("Built from your frames. Add a section to plan it here.");
+  });
+
+  it("keeps type, notes and section actions in the details, and the handle draggable", async () => {
+    plan = { ...EMPTY_PLAN, sections: [{ key: "hero", type: "hero", name: "Hero", brief: "", refs: [] }] };
+    const built = siteState(1);
+    built.spec = { title: "Shop", lang: "en", palette: [], fontItemIds: [], mode: "static", pages: [{ path: "index", title: "Home", sections: [{ key: "hero", name: "Hero", html: "<section>Hero</section>" }] }] };
+    wrap(<SitePlanner makeId={MAKE} state={built} busy={false} pendingEdits={0} />);
+    const toggle = await screen.findByTestId("site-plan-toggle-hero");
+    const inside = ["type", "notes", "duplicate", "delete", "rebuild"].map((k) => `site-plan-${k}-hero`);
+    for (const id of inside) expect(screen.queryByTestId(id)).toBeNull();
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(toggle.getAttribute("aria-label")).toBe("Hide details of Hero");
+    const details = screen.getByTestId("site-plan-details-hero");
+    for (const id of inside) expect(details.contains(screen.getByTestId(id))).toBe(true);
+    expect(screen.getByTestId("site-plan-type-hero").getAttribute("aria-label")).toBe("Type of Hero");
+    fireEvent.click(toggle);
+    expect(screen.queryByTestId("site-plan-details-hero")).toBeNull();
+
+    const handle = screen.getByTestId("site-plan-move-hero"), setData = vi.fn();
+    expect(handle.getAttribute("draggable")).toBe("true");
+    expect(handle.getAttribute("aria-keyshortcuts")).toBe("ArrowUp ArrowDown Delete");
+    fireEvent.dragStart(handle, { dataTransfer: { setData } });
+    expect(setData).toHaveBeenCalledWith("application/x-stash-site-section", "0");
   });
 
   it("takes tray drops and tray picks with roles, switches role, and picks palette & fonts", async () => {
@@ -93,7 +118,9 @@ describe("SitePlanner", () => {
     expect(row.getAttribute("data-item-drop")).toBe("hero");
     act(() => void row.dispatchEvent(new CustomEvent(ITEM_DROP_EVENT, { detail: [summary("img-1"), { not: "an item" }] })));
     await waitFor(() => expect(plan.sections[0]!.refs).toEqual([{ itemId: "img-1", part: null, role: "component" }]));
+    expect(screen.queryByTestId("site-plan-from-picks-hero")).toBeNull();
     act(() => addPick("c1", { itemId: "img-2", role: "background" }));
+    expect(screen.getByTestId("site-plan-from-picks-hero").getAttribute("aria-label")).toBe("Add 1 tray pick to Hero");
     fireEvent.click(screen.getByTestId("site-plan-from-picks-hero"));
     await waitFor(() => expect(plan.sections[0]!.refs.map((r) => `${r.itemId}:${r.role}`)).toEqual(["img-1:component", "img-2:background"]));
     fireEvent.click(await screen.findByTestId("site-plan-ref-hero-0-role"));
@@ -123,13 +150,24 @@ describe("SitePlanner", () => {
     expect(chat.sendChat.mock.calls[0]![2]).toMatchObject({ selectedNodeIds: ["f1"], picks: [{ itemId: "img-1", role: "background" }] });
     expect((await screen.findByTestId("site-plan-error")).textContent).toContain("finished without making a new version");
 
+    let finish!: () => void;
     chat.sendChat.mockImplementationOnce(async () => {
+      await new Promise<void>((done) => { finish = done; });
       rev = 1;
       chat.session.turns = [turn([{ kind: "tool", callId: "1", name: "build_site", status: "ok", summary: "done", error: null }])];
     });
     fireEvent.click(screen.getByTestId("site-plan-build"));
     await waitFor(() => expect(chat.sendChat).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(screen.getByTestId("site-plan-build").hasAttribute("disabled")).toBe(false));
+    const build = screen.getByTestId("site-plan-build");
+    expect(build.getAttribute("aria-busy")).toBe("true");
+    expect(build.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(build);
+    expect(chat.sendChat).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId("site-plan-status").textContent).toContain("planning the page");
+    await act(async () => finish());
+    await waitFor(() => expect(build.getAttribute("aria-disabled")).not.toBe("true"));
+    expect(build.hasAttribute("disabled")).toBe(false);
+    expect(screen.getByTestId("site-plan-status").textContent).toBe("");
     expect(screen.queryByTestId("site-plan-error")).toBeNull();
 
     cleanup();
@@ -168,7 +206,7 @@ describe("SitePlanner", () => {
     expect(screen.queryByTestId("site-plan-no-vision")).toBeNull();
     fireEvent.click(screen.getByTestId("site-plan-mode-scroll"));
     await waitFor(() => expect(puts.at(-1)?.mode).toBe("scroll"));
-    expect(screen.getByTestId("site-plan-mode-hint").textContent).toMatch(/videos follow the scroll/);
+    expect(screen.getByTestId("site-plan-mode-scroll").getAttribute("aria-description")).toMatch(/videos follow the scroll/);
     expect(screen.getByTestId("site-plan-mode-scroll").className).toContain("max-sm:h-11");
     fireEvent.click(screen.getByTestId("site-plan-add"));
     fireEvent.click(await screen.findByTestId("site-plan-add-hero"));

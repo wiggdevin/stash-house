@@ -2,10 +2,10 @@
 import { useState } from "react";
 import type { BrandGuidelineItem, Chapter } from "@stash/schema";
 import type { CardProps, DetailProps, SheetProps } from "@/contracts";
-import { ChapterList, DetailShell, FileLink, KindCard, KitSections, MetaList, PageViewer, Section, sheetDetail, SheetShell, SwatchStrip, TileFooter, viewNumber, viewWriter } from "../shared/ui";
+import { ChapterList, DetailShell, fileHref, KindCard, KitSections, LinkButton, PageViewer, Section, sheetDetail, SheetShell, SwatchStrip, TileFooter, viewNumber, viewWriter } from "../shared/ui";
 
 export const BrandGuidelineCard = ({ summary, size, inView }: CardProps) => (
-  <KindCard summary={summary} size={size} inView={inView} label="Brand guideline" chip="Guide" meta={summary.typefaces.join(" · ") || null} textChildren={<SwatchStrip colors={summary.colors} className="h-6 rounded-sm" />} posterChildren={summary.colors.length > 0 ? <TileFooter><SwatchStrip colors={summary.colors} /></TileFooter> : null} />
+  <KindCard summary={summary} size={size} inView={inView} label="Brand guideline" chip="Guide" meta={summary.typefaces.join(" · ") || null} textChildren={<SwatchStrip colors={summary.colors} className="h-6 rounded-media" />} posterChildren={summary.colors.length > 0 ? <TileFooter><SwatchStrip colors={summary.colors} /></TileFooter> : null} />
 );
 
 function pageForChapter(item: BrandGuidelineItem, chapter: Chapter): number {
@@ -23,11 +23,11 @@ export function BrandGuidelineDetail({ item, part, onPartChange }: DetailProps<"
   if (currentPage != null) p.chapters.forEach((c, i) => { if (c.page != null && c.page <= currentPage) activeChapter = i; });
   return (
     <DetailShell kind="brand-guideline" title={item.title} summary={item.summary} label="Brand guideline">
-      <div className="flex flex-wrap items-center gap-2">
-        <FileLink media={p.pdf} testId="guideline-pdf" label={`Open ${item.title} PDF`}>Open PDF</FileLink>
+      <div className="flex flex-wrap items-center gap-stack empty:hidden">
+        <LinkButton href={fileHref(p.pdf)} testId="guideline-pdf" label={`Open ${item.title} PDF`}>Open PDF</LinkButton>
         {p.format && <span className="text-xs text-muted-foreground">Format: {p.format}</span>}
       </div>
-      <div className="grid grid-cols-[minmax(0,1fr)] gap-8 lg:grid-cols-[minmax(0,1fr)_260px]">
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-block lg:grid-cols-[minmax(0,1fr)_260px]">
         <Section title="Pages" testId="guideline-pages">
           {pages.length > 0 ? <PageViewer pages={pages} index={page} onPage={setPage} testIdPrefix="guideline" title={item.title} /> : <p className="text-sm text-muted-foreground">No page images captured.</p>}
         </Section>
@@ -38,7 +38,6 @@ export function BrandGuidelineDetail({ item, part, onPartChange }: DetailProps<"
         )}
       </div>
       <KitSections prefix="guideline" palette={p.palette} typefaces={p.typefaces} parts={item.canvas.parts} assets={item.assets} part={part} onPartChange={onPartChange} />
-      <MetaList rows={[["Pages", String(p.pages.length)], ["Chapters", p.chapters.length ? String(p.chapters.length) : null]]} />
     </DetailShell>
   );
 }
@@ -47,7 +46,7 @@ export function BrandGuidelineSheet({ item, node, screenWidth, onViewChange }: S
   const p = item.payload, detail = sheetDetail(screenWidth), set = viewWriter("brand-guideline", onViewChange);
   return (
     <SheetShell kind="brand-guideline" title={item.title} detail={detail}>
-      {detail === "tiny" ? <SwatchStrip colors={p.palette.map((s) => s.hex)} className="h-4 rounded-sm" /> : (
+      {detail === "tiny" ? <SwatchStrip colors={p.palette.map((s) => s.hex)} className="h-4 rounded-media" /> : (
         <div className="min-h-0 flex-1 overflow-auto">
           <PageViewer pages={p.pages.map((pg) => ({ label: pg.label, media: pg.media }))} index={viewNumber(node, "viewPage", 0)} onPage={(i) => set("viewPage", i)} testIdPrefix="guideline-sheet" title={item.title} thumbs={detail === "full"} />
         </div>

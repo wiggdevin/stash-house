@@ -6,6 +6,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { moreTool } from "./more-tool";
 import { summarize } from "@/agent-server/runner";
 import type { CanvasAgentLayerProps } from "@/agent-ui/CanvasAgentLayer";
 import { TOOL_LABELS } from "@/agent-ui/thread";
@@ -234,7 +235,8 @@ describe("dock seams, inspector slot, floating thread, touch targets, and labels
     expect([!!screen.getByTestId("canvas-group-bounds"), screen.queryByTestId(`maker-resize-${f1}`)]).toEqual([true, null]);
 
     act(() => seams.current!.highlightNodeIds!([item, f1, "gone"]));
-    expect(screen.getByTestId(`canvas-highlight-${item}`).style.boxShadow).toContain("rgb(var(--white))");
+    const ring = screen.getByTestId(`canvas-highlight-${item}`);
+    expect([ring.style.boxShadow, ring.classList.contains("text-white")]).toEqual([expect.stringMatching(/ [1-9][\d.]*px/), true]);
     expect(screen.queryByTestId("canvas-highlight-gone")).toBeNull();
     fireEvent.pointerDown(screen.getByTestId("canvas-host"), { button: 0, clientX: 5, clientY: 5, pointerId: 1 });
     expect(screen.queryByTestId(`canvas-highlight-${item}`)).toBeNull();
@@ -286,7 +288,7 @@ describe("dock seams, inspector slot, floating thread, touch targets, and labels
 
     const cover = new DOMRect(492, 200, 520, 608);
     panelEl.getBoundingClientRect = () => cover;
-    fireEvent.click(screen.getByTestId("canvas-tool-fit"));
+    fireEvent.click(moreTool("canvas-tool-fit"));
     const { x, y, zoom } = canvas.viewport();
     expect(x >= cover.left && x <= cover.right && y >= cover.top && y <= cover.bottom).toBe(false);
     dragNode(`canvas-node-${id}`, [x, y], [x + 30, y], { pointerId: 1 });
@@ -299,7 +301,7 @@ describe("dock seams, inspector slot, floating thread, touch targets, and labels
     render(<NewFrameMenu onCreate={() => {}} />);
     fireEvent.click(screen.getByTestId("canvas-tool-new-frame"));
     const menu = screen.getByTestId("maker-new-frame-menu");
-    for (const r of menu.querySelectorAll("[role=menuitem]")) expect(r.className).toContain("pointer-coarse:h-11");
+    for (const r of menu.querySelectorAll("[role=menuitem]")) expect(r.className).toContain("max-sm:min-h-11 pointer-coarse:min-h-11");
     await waitFor(() => expect(menu.getAttribute("data-more")).toBe("true"));
     expect(menu.style.maskImage).toContain("linear-gradient");
     cleanup();

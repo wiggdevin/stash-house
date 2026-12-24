@@ -9,12 +9,13 @@ import { fetchItem, itemQueryKey } from "@/canvas/CanvasNode";
 import { cn } from "@/lib/cn";
 import { ItemDrop } from "@/maker-canvas/ItemDrop";
 import { FootBar, PanelHeader } from "@/maker-canvas/panel-slot";
+import { Button, EmptyState, Field, IconButton, Row, Swatch, Tooltip } from "@/ui";
 import { usePicks } from "../picks";
 import { clipApi, ClipHttpError, type ClipApi } from "./client";
 import type { ClipController, ClipView } from "./controller";
 import { Preview } from "./Preview";
 import * as E from "./timeline-edit";
-import { focusRing, IconButton, isTypingTarget, NumberField, OutputMedia, RenderProgress, Section, Segmented } from "./ui";
+import { ActionMenu, isTypingTarget, NumberField, OutputMedia, RenderProgress, Section, Segmented } from "./ui";
 import { useClip } from "./useClip";
 
 type Selection = { kind: "segment" | "overlay"; id: string } | null;
@@ -31,8 +32,11 @@ const OP_TEXT: Record<string, (o: Record<string, unknown>) => string> = {
 };
 const clipKindOf = (p: Picked): "image" | "video" | null => !p.item?.kind ? null : p.item.kind === "video" || p.item.kind === "motion" ? "video" : p.item.kind === "image" || p.part?.startsWith("assets[") ? "image" : null;
 const ColorSwatch = ({ label, testId, value, onChange }: { label: string; testId: string; value: string; onChange: (hex: string) => void }) => (
-  <label className={`relative size-7 shrink-0 overflow-hidden rounded-full shadow-[inset_0_0_0_1px_rgba(255,255,255,.2)] ${focusRing}`} style={{ background: value }}>
-    <span className="sr-only">{label}</span><input type="color" aria-label={label} data-testid={testId} value={value} className="absolute inset-0 cursor-pointer opacity-0" onChange={(e) => onChange(e.currentTarget.value.toLowerCase())} />
+  <label className="relative grid size-8 shrink-0 place-items-center rounded-control has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-white max-sm:size-11 pointer-coarse:size-11">
+    <Swatch color={value} />
+    <Tooltip label={label}>
+      <input type="color" aria-label={label} data-testid={testId} value={value} className="absolute inset-0 size-full cursor-pointer opacity-0" onChange={(e) => onChange(e.currentTarget.value.toLowerCase())} />
+    </Tooltip>
   </label>
 );
 
@@ -43,39 +47,58 @@ function usePicked(canvasId: string): Picked[] {
 }
 
 function Timeline({ timeline: t, sources, problems, time, selection, onSelect, onSeek }: { timeline: ClipTimeline; sources: Record<string, ClipSource>; problems: Set<string>; time: number; selection: Selection; onSelect: (s: Selection) => void; onSeek: (s: number) => void }) {
-  const { segments: times, totalS } = clipLayout(t), pps = Math.max(14, 330 / Math.max(totalS, 1)), ruler = useRef<HTMLDivElement>(null), tickEvery = pps < 24 ? 5 : 1;
+  const { segments: times, totalS } = clipLayout(t), pps = Math.max(14, 330 / Math.max(totalS, 1)), ruler = useRef<HTMLDivElement>(null), tickEvery = pps < 32 ? 5 : 1;
   return (
     <div className="-mx-4 overflow-x-auto px-4 pb-1 [scrollbar-width:thin]" data-testid="clip-timeline">
       <div className="relative" style={{ width: totalS * pps + PAD * 2 }} ref={ruler}>
-        <div data-testid="clip-ruler" aria-hidden className="relative h-5 cursor-pointer text-[10px] text-gray-500 tabular-nums" onPointerDown={(e) => { const r = ruler.current?.getBoundingClientRect(); if (r) onSeek(Math.min(totalS, Math.max(0, (e.clientX - r.left - PAD) / pps))); }}>
-          {Array.from({ length: Math.floor(totalS) + 1 }, (_, s) => s % tickEvery === 0 && <span key={s} className="absolute top-0 -translate-x-1/2" style={{ left: PAD + s * pps }}>{s}s</span>)}
+        <div
+          data-testid="clip-ruler" aria-hidden className="relative h-5 cursor-pointer text-xs text-muted-foreground tabular-nums max-sm:h-11 pointer-coarse:h-11"
+          onPointerDown={(e) => { const r = ruler.current?.getBoundingClientRect(); if (r) onSeek(Math.min(totalS, Math.max(0, (e.clientX - r.left - PAD) / pps))); }}
+        >
+          {Array.from({ length: Math.floor(totalS) + 1 }, (_, s) => s % tickEvery === 0 && <span key={s} className="absolute bottom-1 -translate-x-1/2" style={{ left: PAD + s * pps }}>{s}s</span>)}
         </div>
-        <div className="relative h-16 rounded-[10px] bg-white/[0.03]" role="listbox" aria-label="Segments" aria-orientation="horizontal">
+        <div className="relative h-16 rounded-row bg-surface" role="listbox" aria-label="Segments" aria-orientation="horizontal">
           {t.segments.map((s, i) => {
             const tm = times[i]!, key = clipSourceKey(s), src = sources[key], bad = problems.has(key), selected = selection?.kind === "segment" && selection.id === s.id;
-            const poster = src ? (src.kind === "image" ? src.url : src.poster) : null;
+            const poster = src ? (src.kind === "image" ? src.url : src.poster) : null, Mark = bad ? AlertTriangle : src?.kind === "video" ? Film : null;
             return (
-              <button key={s.id} type="button" role="option" aria-selected={selected} aria-label={`Segment ${i + 1}: ${src?.title ?? "missing source"}, ${s.durationS.toFixed(1)} seconds${s.transition === "fade" && i > 0 ? ", crossfade in" : ""}`} data-testid={`clip-segment-${s.id}`} onClick={() => (onSelect({ kind: "segment", id: s.id }), onSeek(tm.startS + tm.fadeS))} className={cn("group absolute top-0 h-16 overflow-hidden rounded-[10px] bg-gray-800 bg-cover bg-center text-left transition-shadow duration-100", selected ? "z-10 shadow-[inset_0_0_0_1.5px_#fdfdfd]" : "shadow-[inset_0_0_0_1px_rgba(255,255,255,0.08)]", bad && "shadow-[inset_0_0_0_1.5px_rgb(var(--destructive))]", focusRing)} style={{ left: PAD + tm.startS * pps, width: Math.max(10, s.durationS * pps - 2), backgroundImage: poster ? `url("${poster}")` : undefined }}>
-                <span className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/10 to-transparent" />
-                {tm.fadeS > 0 && <span aria-hidden className="absolute inset-y-0 left-0 bg-gradient-to-r from-black/60 to-transparent" style={{ width: tm.fadeS * pps }} />}
-                <span className="absolute bottom-1 left-1.5 flex items-center gap-1 text-[10px] font-medium text-white tabular-nums">
-                  {bad ? <AlertTriangle className="size-3 text-destructive" aria-hidden /> : src?.kind === "video" ? <Film className="size-3" aria-hidden /> : null}{s.durationS * pps > 34 && `${s.durationS.toFixed(1)}s`}
+              <Row
+                key={s.id} role="option" aria-selected={selected} data-testid={`clip-segment-${s.id}`}
+                aria-label={`Segment ${i + 1}: ${src?.title ?? "missing source"}, ${s.durationS.toFixed(1)} seconds${s.transition === "fade" && i > 0 ? ", crossfade in" : ""}`}
+                onClick={() => (onSelect({ kind: "segment", id: s.id }), onSeek(tm.startS + tm.fadeS))}
+                className={cn("absolute top-0 block h-16 min-h-0 w-auto overflow-hidden bg-gray-800 bg-cover bg-center p-0 focus-visible:z-10 actionable:hover:bg-gray-700", selected && "z-10")}
+                style={{ left: PAD + tm.startS * pps, width: Math.max(10, s.durationS * pps - 2), backgroundImage: poster ? `url("${poster}")` : undefined }}
+              >
+                {tm.fadeS > 0 && <span aria-hidden className="absolute inset-y-0 left-0 bg-black/40" style={{ width: tm.fadeS * pps }} />}
+                <span className="absolute inset-x-0 bottom-0 flex h-5 items-center gap-1 bg-black/70 px-1.5 text-xs font-medium whitespace-nowrap text-white tabular-nums">
+                  {Mark && <Mark className={cn("size-3 shrink-0", bad && "text-destructive")} aria-hidden />}{s.durationS * pps > (Mark ? 56 : 40) && `${s.durationS.toFixed(1)}s`}
                 </span>
-              </button>
+                {bad && selected && <span aria-hidden className="pointer-events-none absolute inset-0.5 rounded-row ring-2 ring-destructive ring-inset" />}
+                <span aria-hidden className={cn("pointer-events-none absolute inset-0 rounded-row ring-inset", selected ? "ring-2 ring-white" : bad ? "ring-2 ring-destructive" : "ring-1 ring-white/10")} />
+              </Row>
             );
           })}
         </div>
-        <div className="relative mt-1.5 h-7" role="listbox" aria-label="Text overlays" aria-orientation="horizontal">
+        <div className="relative mt-1.5 h-7 max-sm:h-11 pointer-coarse:h-11" role="listbox" aria-label="Text overlays" aria-orientation="horizontal">
           {t.overlays.map((o) => {
             const on = selection?.kind === "overlay" && selection.id === o.id;
             return (
-              <button key={o.id} type="button" role="option" aria-selected={on} aria-label={`Text "${o.text.slice(0, 40)}", ${E.formatTime(o.startS)} to ${E.formatTime(o.endS)}`} data-testid={`clip-overlay-${o.id}`} onClick={() => (onSelect({ kind: "overlay", id: o.id }), onSeek(o.startS))} className={cn("absolute top-0 flex h-7 items-center gap-1 overflow-hidden rounded-[8px] bg-white/[0.09] px-1.5 text-[11px] whitespace-nowrap text-gray-200", on && "z-10 shadow-[inset_0_0_0_1.5px_#fdfdfd]", focusRing)} style={{ left: PAD + o.startS * pps, width: Math.max(12, (o.endS - o.startS) * pps - 2) }}>
+              <Row
+                key={o.id} role="option" aria-selected={on} data-testid={`clip-overlay-${o.id}`}
+                aria-label={`Text "${o.text.slice(0, 40)}", ${E.formatTime(o.startS)} to ${E.formatTime(o.endS)}`}
+                onClick={() => (onSelect({ kind: "overlay", id: o.id }), onSeek(o.startS))}
+                className={cn("absolute top-0 h-full min-h-0 w-auto gap-1 overflow-hidden bg-gray-800 px-1.5 py-0 text-xs whitespace-nowrap focus-visible:z-10 actionable:hover:bg-gray-700", on && "z-10")}
+                style={{ left: PAD + o.startS * pps, width: Math.max(12, (o.endS - o.startS) * pps - 2) }}
+              >
                 <Type className="size-3 shrink-0" aria-hidden /><span className="truncate">{o.text}</span>
-              </button>
+                {on && <span aria-hidden className="pointer-events-none absolute inset-0 rounded-row ring-2 ring-white ring-inset" />}
+              </Row>
             );
           })}
         </div>
-        <div aria-hidden data-testid="clip-playhead" className="pointer-events-none absolute top-0 bottom-0 z-20 w-[1.5px] bg-white" style={{ left: PAD + Math.min(time, totalS) * pps }}><span className="absolute -top-0.5 -left-[3.5px] size-2 rounded-full bg-white" /></div>
+        <div aria-hidden data-testid="clip-playhead" className="pointer-events-none absolute top-0 bottom-0 z-20 w-0.5 -translate-x-1/2 bg-white" style={{ left: PAD + Math.min(time, totalS) * pps }}>
+          <span className="absolute -top-0.5 left-1/2 size-2 -translate-x-1/2 rounded-control bg-white" />
+        </div>
       </div>
     </div>
   );
@@ -89,14 +112,17 @@ function ClipInspector({ c, timeline: t, sources, problems, selection, onSelect 
     const upd = (p: Parameters<typeof E.updateSegment>[2]) => c.edit((x) => x && E.updateSegment(x, seg.id, p));
     return (
       <Section title={`Segment ${i + 1}`} action={
-        <div className="flex items-center">
-          <IconButton label="Move earlier" data-testid="clip-seg-earlier" disabled={i === 0} onClick={() => c.edit((x) => x && E.moveSegment(x, seg.id, -1))}><ArrowLeft className="size-4" aria-hidden /></IconButton>
-          <IconButton label="Move later" data-testid="clip-seg-later" disabled={i === t.segments.length - 1} onClick={() => c.edit((x) => x && E.moveSegment(x, seg.id, 1))}><ArrowRight className="size-4" aria-hidden /></IconButton>
-          <IconButton label="Duplicate segment" data-testid="clip-seg-duplicate" onClick={() => c.edit((x) => x && E.duplicateSegment(x, seg.id))}><Copy className="size-4" aria-hidden /></IconButton>
-          <IconButton label="Remove segment" data-testid="clip-seg-remove" disabled={t.segments.length <= 1} onClick={() => c.edit((x) => x && E.removeSegment(x, seg.id)) && onSelect(null)}><Trash2 className="size-4" aria-hidden /></IconButton>
-        </div>
+        <ActionMenu label="Segment actions" testId="clip-seg-menu" actions={[
+          { label: "Move earlier", icon: ArrowLeft, testId: "clip-seg-earlier", disabled: i === 0, keepOpen: true, onSelect: () => c.edit((x) => x && E.moveSegment(x, seg.id, -1)) },
+          { label: "Move later", icon: ArrowRight, testId: "clip-seg-later", disabled: i === t.segments.length - 1, keepOpen: true, onSelect: () => c.edit((x) => x && E.moveSegment(x, seg.id, 1)) },
+          { label: "Duplicate segment", icon: Copy, testId: "clip-seg-duplicate", onSelect: () => c.edit((x) => x && E.duplicateSegment(x, seg.id)) },
+          { label: "Remove segment", icon: Trash2, testId: "clip-seg-remove", disabled: t.segments.length <= 1, onSelect: () => c.edit((x) => x && E.removeSegment(x, seg.id)) && onSelect(null) },
+        ]} />
       }>
-        <p className="truncate text-sm text-white" data-testid="clip-seg-title">{src?.title ?? "Missing source"}<span className="ml-1.5 text-xs text-gray-500">{src ? (video ? `video${src.durationS ? ` · ${src.durationS.toFixed(1)}s` : ""}` : "image") : ""}</span></p>
+        <p className="flex gap-2 text-sm text-white" data-testid="clip-seg-title">
+          <span className="truncate">{src?.title ?? "Missing source"}</span>
+          {video && !!src.durationS && <span className="shrink-0 text-muted-foreground tabular-nums">{src.durationS.toFixed(1)}s</span>}
+        </p>
         {problem && <p role="alert" className="text-xs text-destructive" data-testid="clip-seg-problem">{problem}</p>}
         <div className="flex gap-2">
           <NumberField label="Length" unit="s" value={seg.durationS} min={0.2} max={CLIP_LIMITS.maxDurationS} testId="clip-seg-duration" onCommit={(durationS) => upd({ durationS })} />
@@ -105,7 +131,7 @@ function ClipInspector({ c, timeline: t, sources, problems, selection, onSelect 
         <div className="flex flex-wrap items-center justify-between gap-2">
           <Segmented label="Fit" testId="clip-seg-fit" value={seg.fit} options={[{ value: "cover", label: "Fill" }, { value: "contain", label: "Fit" }]} onChange={(fit) => upd({ fit })} />
           {i > 0 && <Segmented label="Transition in" testId="clip-seg-transition" value={seg.transition} options={[{ value: "cut", label: "Cut" }, { value: "fade", label: "Crossfade" }]} onChange={(transition) => upd({ transition })} />}
-          {video && <IconButton label={seg.muted ? "Turn sound on" : "Mute sound"} aria-pressed={!seg.muted} data-testid="clip-seg-sound" onClick={() => upd({ muted: !seg.muted })}>{seg.muted ? <VolumeX className="size-4" aria-hidden /> : <Volume2 className="size-4" aria-hidden />}</IconButton>}
+          {video && <IconButton label={seg.muted ? "Turn sound on" : "Mute sound"} icon={seg.muted ? VolumeX : Volume2} pressed={!seg.muted} data-testid="clip-seg-sound" onClick={() => upd({ muted: !seg.muted })} />}
         </div>
       </Section>
     );
@@ -113,10 +139,11 @@ function ClipInspector({ c, timeline: t, sources, problems, selection, onSelect 
   if (ov) {
     const upd = (p: Parameters<typeof E.updateOverlay>[2], opts?: { merge?: string }) => c.edit((x) => x && E.updateOverlay(x, ov.id, p), opts);
     return (
-      <Section title="Text" action={<IconButton label="Remove text" data-testid="clip-ov-remove" onClick={() => c.edit((x) => x && E.removeOverlay(x, ov.id)) && onSelect(null)}><Trash2 className="size-4" aria-hidden /></IconButton>}>
-        <label className="flex flex-col gap-1 text-xs text-gray-400"><span>Words</span>
-          <textarea key={ov.id + ov.text} defaultValue={ov.text} rows={2} maxLength={300} aria-label="Words" data-testid="clip-ov-text" className="resize-none rounded-[10px] bg-white/[0.06] px-2.5 py-1.5 text-sm text-white outline-none focus:ring-1 focus:ring-white/40" onBlur={(e) => { const v = e.currentTarget.value.trim(); if (v && v !== ov.text) upd({ text: v }); }} />
-        </label>
+      <Section title="Text" action={<IconButton label="Remove text" icon={Trash2} data-testid="clip-ov-remove" onClick={() => c.edit((x) => x && E.removeOverlay(x, ov.id)) && onSelect(null)} />}>
+        <Field
+          as="textarea" key={ov.id + ov.text} label="Words" defaultValue={ov.text} rows={2} maxLength={300} data-testid="clip-ov-text" className="resize-none sm:text-sm"
+          onBlur={(e) => { const v = e.currentTarget.value.trim(); if (v && v !== ov.text) upd({ text: v }); }}
+        />
         <div className="flex gap-2">
           <NumberField label="From" unit="s" value={ov.startS} min={0} testId="clip-ov-start" onCommit={(startS) => upd({ startS })} />
           <NumberField label="To" unit="s" value={ov.endS} min={0} testId="clip-ov-end" onCommit={(endS) => upd({ endS })} />
@@ -130,12 +157,11 @@ function ClipInspector({ c, timeline: t, sources, problems, selection, onSelect 
     );
   }
   return (
-    <Section title="Clip">
+    <Section title="Clip" action={<span className="text-xs text-muted-foreground tabular-nums">{t.width}×{t.height}</span>}>
       <div className="flex items-center justify-between gap-2">
         <Segmented label="Frame rate" testId="clip-fps" value={t.fps} options={FPS} onChange={(fps) => c.edit((x) => x && E.setClipSettings(x, { fps }))} />
         <ColorSwatch label="Background colour" testId="clip-background" value={t.background} onChange={(background) => c.edit((x) => x && E.setClipSettings(x, { background }), { merge: "background" })} />
       </div>
-      <p className="text-xs text-gray-500">{t.width}×{t.height} · {t.segments.length} segment{t.segments.length === 1 ? "" : "s"} · select a block to edit it.</p>
     </Section>
   );
 }
@@ -144,28 +170,34 @@ function RecipeSection({ c, view, picked }: { c: ClipController; view: ClipView;
   const recipes = picked.filter((p) => p.item && RECIPE_KINDS.has(p.item.kind)), r = view.recipe;
   return (
     <Section title="Recipes">
-      {!recipes.length ? <p className="text-xs text-gray-500" data-testid="clip-recipe-empty">Pick a recipe or editing tactic in the tray to apply its timing, transitions and captions here.</p> : (
-        <ul className="flex flex-col gap-1" aria-label="Recipe picks">
+      {!recipes.length ? <p className="text-sm text-muted-foreground" data-testid="clip-recipe-empty">Drop a recipe here or pick one in the tray.</p> : (
+        <ul className="-mx-3 flex flex-col" aria-label="Recipe picks">
           {recipes.map((p) => (
-            <li key={p.itemId} className="flex h-9 items-center gap-2 rounded-[10px] px-2.5 hover:bg-white/[0.05]">
-              <Wand2 className="size-3.5 shrink-0 text-gray-400" aria-hidden /><span className="min-w-0 flex-1 truncate text-sm text-white">{p.item!.title}</span>
-              <span className="text-xs text-gray-500">{p.item!.kind === "recipe" ? "recipe" : "tactic"}</span>
-              <button type="button" data-testid={`clip-recipe-preview-${p.itemId}`} aria-label={`Preview ${p.item!.title}`} disabled={r.busy} onClick={() => void c.previewRecipe(p.itemId)} className={`h-7 max-sm:h-11 rounded-full px-3 text-xs font-medium text-gray-200 ring-1 ring-inset ring-border hover:bg-white/10 disabled:opacity-40 ${focusRing}`}>Preview</button>
+            <li key={p.itemId}>
+              <Row data-testid={`clip-recipe-preview-${p.itemId}`} aria-label={`Preview ${p.item!.title}`} disabled={r.busy} onClick={() => void c.previewRecipe(p.itemId)}>
+                <Wand2 className="size-4 shrink-0" aria-hidden /><span className="min-w-0 flex-1 truncate">{p.item!.title}</span>
+                <span className="text-xs text-muted-foreground">{p.item!.kind === "recipe" ? "recipe" : "tactic"}</span>
+              </Row>
             </li>
           ))}
         </ul>
       )}
       {r.itemId && (r.plan || r.error || r.busy) && (
-        <div className="flex flex-col gap-2 rounded-[10px] bg-white/[0.04] p-3" data-testid="clip-recipe-plan" aria-live="polite">
-          <div className="flex items-center justify-between"><span className="text-xs font-medium text-gray-300">{r.busy ? "Reading recipe…" : "What would change"}</span><IconButton label="Close recipe preview" data-testid="clip-recipe-close" className="size-6" onClick={() => c.closeRecipe()}><X className="size-3.5" aria-hidden /></IconButton></div>
+        <div className="flex flex-col gap-2 rounded-row bg-surface p-3" data-testid="clip-recipe-plan" aria-live="polite">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-sm font-medium text-foreground">{r.busy ? "Reading recipe…" : "What would change"}</span>
+            <IconButton label="Close recipe preview" icon={X} data-testid="clip-recipe-close" onClick={() => c.closeRecipe()} />
+          </div>
           {r.error && <p role="alert" className="text-xs text-destructive">{r.error}</p>}
           {r.plan && (
             <>
               <ul className="flex flex-col gap-1 text-xs">
-                {r.plan.applied.map((a, i) => <li key={`a${i}`} className="text-white"><span className="text-gray-500">Step {a.step} · </span>{OP_TEXT[a.op.op]?.(a.op as Record<string, unknown>) ?? a.op.op}</li>)}
-                {r.plan.skipped.map((s, i) => <li key={`s${i}`} className="text-gray-500">Step {s.step} skipped: {s.reason}</li>)}
+                {r.plan.applied.map((a, i) => <li key={`a${i}`} className="text-white"><span className="text-muted-foreground">Step {a.step} · </span>{OP_TEXT[a.op.op]?.(a.op as Record<string, unknown>) ?? a.op.op}</li>)}
+                {r.plan.skipped.map((s, i) => <li key={`s${i}`} className="text-muted-foreground">Step {s.step} skipped: {s.reason}</li>)}
               </ul>
-              <button type="button" data-testid="clip-recipe-apply" disabled={r.busy || !r.plan.applied.length} onClick={() => void c.applyRecipe()} className={`h-8 max-sm:h-11 rounded-full bg-white px-3.5 text-sm font-medium text-black disabled:opacity-40 ${focusRing}`}>{r.plan.applied.length ? `Apply ${r.plan.applied.length} change${r.plan.applied.length === 1 ? "" : "s"}` : "Nothing to apply"}</button>
+              <Button variant="secondary" data-testid="clip-recipe-apply" disabled={r.busy || !r.plan.applied.length} onClick={() => void c.applyRecipe()}>
+                {r.plan.applied.length ? `Apply ${r.plan.applied.length} change${r.plan.applied.length === 1 ? "" : "s"}` : "Nothing to apply"}
+              </Button>
             </>
           )}
         </div>
@@ -174,20 +206,20 @@ function RecipeSection({ c, view, picked }: { c: ClipController; view: ClipView;
   );
 }
 
-function RenderBar({ doc, c, view, totalS, blocked }: { doc: Y.Doc; c: ClipController; view: ClipView; totalS: number; blocked: string | null }) {
+function RenderBar({ doc, c, view, blocked }: { doc: Y.Doc; c: ClipController; view: ClipView; blocked: string | null }) {
   const job = view.job, active = isRenderActive(job), failed = job?.status === "failed" ? job.error : null;
   return (
-    <FootBar doc={doc} inPlace="sticky bottom-0 z-10" className="flex flex-col gap-2 border-t border-white/[0.06] bg-raised px-4 py-3" data-testid="clip-render">
+    <FootBar doc={doc} inPlace="sticky bottom-0 z-10" className="flex flex-col gap-2 border-t border-white/10 bg-raised px-4 py-3" data-testid="clip-render">
       <div className="flex items-center gap-2">
         {view.renderStatus ? (
-          <button type="button" data-testid="clip-render-check" disabled={view.renderStatus === "checking"} onClick={() => void c.checkRenderStatus()} className={`h-8 max-sm:h-11 flex-1 rounded-full bg-white/10 px-3.5 text-sm font-medium text-white disabled:opacity-40 ${focusRing}`}>{view.renderStatus === "checking" ? "Checking status…" : "Check status"}</button>
+          <Button variant="secondary" className="flex-1" busy={view.renderStatus === "checking"} data-testid="clip-render-check" onClick={() => void c.checkRenderStatus()}>{view.renderStatus === "checking" ? "Checking status…" : "Check status"}</Button>
         ) : active ? (
           <RenderProgress status={job?.status} pct={Math.round((job?.progress ?? 0) * 100)} progressId="clip-render-progress" cancelId="clip-render-cancel" onCancel={() => void c.cancel()} />
         ) : (
-          <button type="button" data-testid="clip-render-start" disabled={!!blocked || view.save === "conflict"} onClick={() => void c.render()} className={`h-8 max-sm:h-11 flex-1 rounded-full bg-white px-3.5 text-sm font-medium text-black transition-opacity duration-150 hover:bg-white disabled:opacity-40 ${focusRing}`}>{view.output ? "Render again" : "Render MP4"} <span className="text-black/55 tabular-nums">· {E.formatTime(totalS)}</span></button>
+          <Button className="flex-1" data-testid="clip-render-start" disabled={!!blocked || view.save === "conflict"} onClick={() => void c.render()}>{view.output ? "Render again" : "Render MP4"}</Button>
         )}
       </div>
-      {blocked && !active && <p className="text-xs text-gray-400" data-testid="clip-render-blocked">{blocked}</p>}
+      {blocked && !active && <p className="text-xs text-muted-foreground" data-testid="clip-render-blocked">{blocked}</p>}
       {(view.renderStatus === "unknown" || view.renderError || failed) && <p role="alert" className="text-xs text-destructive" data-testid="clip-render-error">{view.renderStatus === "unknown" ? "The render status is unavailable." : view.renderError ?? `Render failed: ${failed}`}</p>}
     </FootBar>
   );
@@ -221,9 +253,13 @@ function Shell({ title, children, status }: { title: string; children: ReactNode
   useEffect(() => setMounted(true), []);
   if (!mounted) return null;
   return (
-    <aside aria-label={`Clip: ${title}`} data-testid="clip-panel" data-hotkey-boundary="" onPointerDown={(e) => e.stopPropagation()} onWheel={(e) => e.stopPropagation()} className="mx-2 my-2 flex flex-col overflow-hidden rounded-2xl bg-raised text-white ring-1 ring-white/[0.06]">
+    <aside aria-label={`Clip: ${title}`} data-testid="clip-panel" data-hotkey-boundary="" onPointerDown={(e) => e.stopPropagation()} onWheel={(e) => e.stopPropagation()} className="mx-2 my-2 flex flex-col overflow-hidden rounded-card bg-raised text-white ring-1 ring-white/10">
       {embedded ? (status && <div className="flex justify-end px-3 py-2">{status}</div>) : (
-        <header className="flex h-12 shrink-0 items-center gap-2 pr-2 pl-4"><Clapperboard className="size-4 shrink-0 text-gray-400" aria-hidden /><h2 className="min-w-0 flex-1 truncate text-sm2 font-medium" data-testid="clip-title">{title}</h2>{status}</header>
+        <header className="flex h-12 shrink-0 items-center gap-2 pr-2 pl-4">
+          <Clapperboard className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+          <h2 className="min-w-0 flex-1 truncate text-sm2 font-medium" data-testid="clip-title">{title}</h2>
+          {status}
+        </header>
       )}
       <div>{children}</div>
     </aside>
@@ -231,7 +267,9 @@ function Shell({ title, children, status }: { title: string; children: ReactNode
 }
 
 const Banner = ({ tone, children, action, testId }: { tone: "error" | "info"; children: ReactNode; action?: ReactNode; testId: string }) => (
-  <div role={tone === "error" ? "alert" : "status"} data-testid={testId} className={`mx-4 mb-3 flex items-start gap-2 rounded-[10px] px-3 py-2 text-xs ${tone === "error" ? "bg-destructive/15 text-red-200" : "bg-white/[0.06] text-gray-200"}`}><span className="flex-1 py-1">{children}</span>{action}</div>
+  <div role={tone === "error" ? "alert" : "status"} data-testid={testId} className={cn("mx-4 mb-3 flex items-center gap-2 rounded-row px-3 py-2 text-xs", tone === "error" ? "bg-destructive/12 text-destructive" : "bg-surface text-foreground")}>
+    <span className="min-w-0 flex-1 py-1 break-words">{children}</span>{action}
+  </div>
 );
 const mediaDrop = (items: ItemSummary[], apply: (segments: E.NewSegment[]) => void) =>
   items.some((item) => !MEDIA_KINDS.has(item.kind)) ? "Drop images or videos here." : void apply(items.map((item) => ({ itemId: item.id, part: null, kind: item.kind === "image" ? "image" : "video" })));
@@ -255,59 +293,70 @@ function Editor({ doc, c, view, picked }: { doc: Y.Doc; c: ClipController; view:
 
   return (
     <div onKeyDown={onKeyDown} className="flex min-h-full flex-col" data-testid="clip-editor">
-      {view.save === "conflict" && <Banner tone="error" testId="clip-conflict" action={<button type="button" data-testid="clip-reload" onClick={() => void c.reload()} className={`flex h-7 max-sm:h-11 items-center gap-1 rounded-full bg-white/90 px-3 font-medium text-black ${focusRing}`}><RefreshCw className="size-3" aria-hidden /> Reload</button>}>This clip changed somewhere else (another tab or the agent). Reload to continue; edits made here since the last save are dropped.</Banner>}
-      {view.save === "error" && <Banner tone="error" testId="clip-save-error" action={<button type="button" data-testid="clip-save-retry" onClick={() => void c.flush()} className={`h-7 max-sm:h-11 rounded-full px-3 font-medium text-white shadow-[inset_0_0_0_1px_rgba(255,255,255,.3)] ${focusRing}`}>Retry</button>}>{view.saveError}</Banner>}
-      {view.notice && <Banner tone="info" testId="clip-notice" action={<IconButton label="Dismiss" data-testid="clip-notice-dismiss" className="size-6" onClick={() => c.clearNotice()}><X className="size-3.5" aria-hidden /></IconButton>}>{view.notice}</Banner>}
+      {view.save === "conflict" && <Banner tone="error" testId="clip-conflict" action={<Button variant="secondary" size="sm" icon={RefreshCw} data-testid="clip-reload" onClick={() => void c.reload()}>Reload</Button>}>This clip changed elsewhere. Reloading drops unsaved edits.</Banner>}
+      {view.save === "error" && <Banner tone="error" testId="clip-save-error" action={<Button variant="secondary" size="sm" data-testid="clip-save-retry" onClick={() => void c.flush()}>Retry</Button>}>{view.saveError}</Banner>}
+      {view.notice && <Banner tone="info" testId="clip-notice" action={<IconButton label="Dismiss" icon={X} data-testid="clip-notice-dismiss" onClick={() => c.clearNotice()} />}>{view.notice}</Banner>}
       <div className="px-4"><Preview timeline={t} sources={view.sources} time={pb.time} playing={pb.playing} /></div>
       <ItemDrop label="Append clip media" onItems={(items) => mediaDrop(items, (segments) => c.edit((x) => x && E.appendSegments(x, segments)))}>
-        <div className="flex items-center gap-1 px-3 pt-2 pb-1">
-          <IconButton label={pb.playing ? "Pause" : "Play"} data-testid="clip-play" onClick={pb.toggle} className="bg-white/[0.08] text-white">{pb.playing ? <Pause className="size-4" aria-hidden /> : <Play className="size-4 translate-x-[1px]" aria-hidden />}</IconButton>
-          <span className="px-1.5 text-xs text-gray-300 tabular-nums" data-testid="clip-time">{E.formatTime(pb.time)} <span className="text-gray-500">/ {E.formatTime(totalS)}</span></span>
+        <div className="flex items-center gap-1 px-4 pt-3 pb-1">
+          <IconButton label={pb.playing ? "Pause" : "Play"} icon={pb.playing ? Pause : Play} variant="secondary" data-testid="clip-play" onClick={pb.toggle} />
+          <span className="px-2 text-xs text-white tabular-nums" data-testid="clip-time">{E.formatTime(pb.time)} <span className="text-muted-foreground">/ {E.formatTime(totalS)}</span></span>
           <span className="flex-1" />
-          <IconButton label="Add text at the playhead" data-testid="clip-add-text" onClick={() => { let id: string | null = null; if (c.edit((x) => { const r = x && E.addOverlay(x, pb.time); if (r && "timeline" in r) id = r.timeline.overlays.at(-1)!.id; return r; }) && id) setSelection({ kind: "overlay", id }); }}><Type className="size-4" aria-hidden /></IconButton>
-          <IconButton label={media.length ? `Add ${media.length} tray pick${media.length === 1 ? "" : "s"} to the end` : "Add tray picks (pick images or videos first)"} data-testid="clip-add-picks" disabled={!media.length} onClick={() => c.edit((x) => x && E.appendSegments(x, media.map((p) => ({ itemId: p.itemId, part: p.part, kind: clipKindOf(p) }))))}><Plus className="size-4" aria-hidden /></IconButton>
+          <IconButton
+            label="Add text at the playhead" icon={Type} data-testid="clip-add-text"
+            onClick={() => { let id: string | null = null; if (c.edit((x) => { const r = x && E.addOverlay(x, pb.time); if (r && "timeline" in r) id = r.timeline.overlays.at(-1)!.id; return r; }) && id) setSelection({ kind: "overlay", id }); }}
+          />
+          <IconButton
+            label={media.length ? `Add ${media.length} tray pick${media.length === 1 ? "" : "s"} to the end` : "Add tray picks (pick images or videos first)"} icon={Plus} data-testid="clip-add-picks" disabled={!media.length}
+            onClick={() => c.edit((x) => x && E.appendSegments(x, media.map((p) => ({ itemId: p.itemId, part: p.part, kind: clipKindOf(p) }))))}
+          />
         </div>
         <div className="px-4 pb-3"><Timeline timeline={t} sources={view.sources} problems={new Set(problemMap.keys())} time={pb.time} selection={sel} onSelect={setSelection} onSeek={(s) => (pb.pause(), pb.seek(s))} /></div>
       </ItemDrop>
       <ClipInspector c={c} timeline={t} sources={view.sources} problems={problemMap} selection={sel} onSelect={setSelection} />
       <ItemDrop label="Preview recipe" onItems={([item, ...others]) => (!item || others.length || !RECIPE_KINDS.has(item.kind) ? "Drop one recipe or editing tactic." : void c.previewRecipe(item.id))}><RecipeSection c={c} view={view} picked={picked} /></ItemDrop>
-      {view.output && <Section title="Latest render"><OutputMedia prefix="clip" out={view.output} label="Rendered clip" staleText={view.output.rev < view.rev ? "older than your edits" : undefined} staleClass="text-amber-300/90" /></Section>}
+      {view.output && <Section title="Latest render"><OutputMedia prefix="clip" out={view.output} label="Rendered clip" staleText={view.output.rev < view.rev ? "older than your edits" : undefined} /></Section>}
       <span className="flex-1" />
-      <RenderBar doc={doc} c={c} view={view} totalS={totalS} blocked={blocked} />
+      <RenderBar doc={doc} c={c} view={view} blocked={blocked} />
     </div>
   );
 }
 
 function MakeView({ doc, makeId, frame, layers, canvasId, api }: { doc: Y.Doc; makeId: string; frame: FrameNode; layers: LayerNode[]; canvasId: string; api: ClipApi }) {
   const { c, view } = useClip(doc, makeId, api), picked = usePicked(canvasId), media = picked.filter((p) => clipKindOf(p));
-  const startBtn = `flex h-10 w-full items-center gap-2.5 rounded-[10px] px-3 text-sm text-white bg-white/[0.06] hover:bg-white/[0.1] disabled:opacity-40 disabled:hover:bg-white/[0.06] ${focusRing}`;
   return (
     <Shell title={view.make?.title ?? String(frame.name ?? "Clip")} status={view.phase === "ready" && view.history.present ? (
-      <span className="flex items-center gap-1">
-        <span data-testid="clip-save-state" data-state={view.save} aria-live="polite" className={`px-1.5 text-xs ${view.save === "error" || view.save === "conflict" ? "text-destructive" : "text-gray-500"}`}>
-          {view.save === "saving" && <Loader2 className="mr-1 inline size-3 animate-spin motion-reduce:animate-none" aria-hidden />}{SAVE_LABELS[view.save]}
+      <span className="relative flex items-center gap-1">
+        <span data-testid="clip-save-state" data-state={view.save} aria-live="polite" className={view.save === "saved" ? "sr-only" : cn("px-1.5 text-xs whitespace-nowrap", view.save === "error" || view.save === "conflict" ? "text-destructive" : "text-muted-foreground")}>
+          {view.save === "saving" && <Loader2 className="mr-1 inline size-3 motion-safe:animate-spin" aria-hidden />}{SAVE_LABELS[view.save]}
         </span>
-        <IconButton label="Undo" data-testid="clip-undo" disabled={!c.canUndo || view.save === "conflict"} onClick={() => c.undo()}><Undo2 className="size-4" aria-hidden /></IconButton>
-        <IconButton label="Redo" data-testid="clip-redo" disabled={!c.canRedo || view.save === "conflict"} onClick={() => c.redo()}><Redo2 className="size-4" aria-hidden /></IconButton>
+        <IconButton label="Undo" icon={Undo2} data-testid="clip-undo" disabled={!c.canUndo || view.save === "conflict"} onClick={() => c.undo()} />
+        <IconButton label="Redo" icon={Redo2} data-testid="clip-redo" disabled={!c.canRedo || view.save === "conflict"} onClick={() => c.redo()} />
       </span>
     ) : null}>
       {view.phase === "loading" ? (
-        <div className="flex flex-col gap-3 p-4" data-testid="clip-loading" aria-busy="true"><div className="aspect-video animate-pulse rounded-[10px] bg-white/[0.05] motion-reduce:animate-none" /><div className="h-16 animate-pulse rounded-[10px] bg-white/[0.04] motion-reduce:animate-none" /><span className="sr-only">Loading the clip</span></div>
+        <div className="flex flex-col gap-stack p-4" data-testid="clip-loading" aria-busy="true">
+          <div className="aspect-video rounded-row bg-white/5 motion-safe:animate-pulse" />
+          <div className="h-16 rounded-row bg-white/5 motion-safe:animate-pulse" />
+          <span className="sr-only">Loading the clip</span>
+        </div>
       ) : view.phase === "error" ? (
-        <div className="flex flex-col items-start gap-3 p-4" data-testid="clip-load-error">
-          <p role="alert" className="text-sm text-gray-200">{view.unavailable ? "The clip editor cannot reach its service in this build. " : "The clip could not be loaded. "}<span className="text-gray-400">{view.loadError}</span></p>
-          <button type="button" data-testid="clip-retry" onClick={() => void c.load()} className={`h-8 max-sm:h-11 rounded-full px-3.5 text-sm font-medium text-white ring-1 ring-inset ring-border hover:bg-white/10 ${focusRing}`}>Try again</button>
+        <div className="flex flex-col items-start gap-stack p-4" data-testid="clip-load-error">
+          <p role="alert" className="text-sm text-foreground">{view.unavailable ? "The clip editor cannot reach its service in this build. " : "The clip could not be loaded. "}<span className="text-muted-foreground">{view.loadError}</span></p>
+          <Button variant="secondary" data-testid="clip-retry" onClick={() => void c.load()}>Try again</Button>
         </div>
       ) : view.history.present ? <Editor doc={doc} c={c} view={view} picked={picked} /> : (
         <ItemDrop label="Start clip with media" onItems={(items) => mediaDrop(items, (segments) => c.edit(() => E.newTimeline(frame, segments)))}>
-          <div className="flex flex-col items-stretch gap-3 px-4 py-6" data-testid="clip-start">
-            <div className="flex flex-col items-center gap-2 pb-2 text-center">
-              <span className="grid size-11 place-items-center rounded-full bg-white/[0.06]"><Clapperboard className="size-5 text-gray-300" aria-hidden /></span>
-              <p className="text-base font-medium text-white">Start the clip</p>
-              <p className="max-w-[18rem] text-sm text-gray-400">Images hold for 2 s and videos play 3 s; change any of it after. Up to 60 s.</p>
-            </div>
-            <button type="button" data-testid="clip-start-frame" disabled={!layers.length} className={startBtn} onClick={() => c.edit(() => E.newTimeline(frame, E.segmentsFromLayers(layers)))}><Layers className="size-4 text-gray-400" aria-hidden /><span className="flex-1 text-left">From this frame</span><span className="text-xs text-gray-500">{layers.length ? `${layers.length} layer${layers.length === 1 ? "" : "s"}` : "no media layers"}</span></button>
-            <button type="button" data-testid="clip-start-picks" disabled={!media.length} className={startBtn} onClick={() => c.edit(() => E.newTimeline(frame, media.map((p) => ({ itemId: p.itemId, part: p.part, kind: clipKindOf(p) }))))}><ListPlus className="size-4 text-gray-400" aria-hidden /><span className="flex-1 text-left">From tray picks</span><span className="text-xs text-gray-500">{media.length ? `${media.length} image${media.length === 1 ? "" : "s"} or video${media.length === 1 ? "" : "s"}` : "pick images or videos"}</span></button>
+          <div className="flex flex-col gap-2 p-4" data-testid="clip-start">
+            <h3 className="text-base font-medium">Start the clip</h3>
+            <Row data-testid="clip-start-frame" disabled={!layers.length} className="bg-surface text-white" onClick={() => c.edit(() => E.newTimeline(frame, E.segmentsFromLayers(layers)))}>
+              <Layers className="size-4 shrink-0" aria-hidden /><span className="min-w-0 flex-1">From this frame</span>
+              <span className="text-xs text-muted-foreground">{layers.length ? `${layers.length} layer${layers.length === 1 ? "" : "s"}` : "no media layers"}</span>
+            </Row>
+            <Row data-testid="clip-start-picks" disabled={!media.length} className="bg-surface text-white" onClick={() => c.edit(() => E.newTimeline(frame, media.map((p) => ({ itemId: p.itemId, part: p.part, kind: clipKindOf(p) }))))}>
+              <ListPlus className="size-4 shrink-0" aria-hidden /><span className="min-w-0 flex-1">From tray picks</span>
+              <span className="text-xs text-muted-foreground">{media.length ? `${media.length} image${media.length === 1 ? "" : "s"} or video${media.length === 1 ? "" : "s"}` : "none picked"}</span>
+            </Row>
             {view.notice && <p role="alert" className="text-xs text-destructive">{view.notice}</p>}
           </div>
         </ItemDrop>
@@ -326,12 +375,13 @@ function NoMake({ canvasId, doc, frame, api }: { canvasId: string; doc: Y.Doc; f
   };
   return (
     <Shell title={title}>
-      <div className="flex flex-col items-center gap-3 px-4 py-8 text-center" data-testid="clip-no-make">
-        <span className="grid size-11 place-items-center rounded-full bg-white/[0.06]"><Clapperboard className="size-5 text-gray-300" aria-hidden /></span>
-        <p className="text-base font-medium">Make this frame a clip</p>
-        <p className="max-w-[18rem] text-sm text-gray-400">A clip keeps its timeline with the frame, renders to MP4 on this Mac, and saves back to your library.</p>
-        <button type="button" data-testid="clip-create" disabled={busy} onClick={() => void start()} className={`h-8 max-sm:h-11 rounded-full bg-white px-4 text-sm font-medium text-black disabled:opacity-50 ${focusRing}`}>{busy ? "Starting…" : "Start clip"}</button>
-        {err && <p role="alert" className="text-xs text-destructive" data-testid="clip-create-error">{err.unavailable ? "Clips cannot be created in this build yet (the makes service is not built). " : ""}{err.text}</p>}
+      <div className="px-4" data-testid="clip-no-make">
+        <EmptyState action={
+          <>
+            <Button busy={busy} data-testid="clip-create" onClick={() => void start()}>{busy ? "Starting…" : "Start clip"}</Button>
+            {err && <p role="alert" className="text-xs text-destructive" data-testid="clip-create-error">{err.unavailable ? "Clips cannot be created in this build yet (the makes service is not built). " : ""}{err.text}</p>}
+          </>
+        }><p className="text-base font-medium text-foreground">Make this frame a clip</p></EmptyState>
       </div>
     </Shell>
   );

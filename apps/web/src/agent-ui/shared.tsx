@@ -1,11 +1,10 @@
 "use client";
 import type { GenEstimateRequest, GenModelOption } from "@stash/schema";
 import { useEffect, useRef, useSyncExternalStore, type KeyboardEvent } from "react";
-import { control, focusRing } from "@/ui/controls";
+import { control } from "@/ui/controls";
 import { cn } from "@/lib/cn";
 import type { GenChoice } from "./genOptions";
 
-export const RING = focusRing;
 export const ICON_BTN = control("quiet", "sm", true);
 export const PILL_BTN = control("quiet", "sm");
 export const PRIMARY_PILL = control("primary", "sm");

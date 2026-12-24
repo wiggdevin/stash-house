@@ -328,14 +328,14 @@ describe("Picked strip & section reveal", () => {
 
     // Zero-size box waits for ResizeObserver, then re-adjusts transiently and disconnects
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const seen: { cb: () => void; off: boolean }[] = [];
-    vi.stubGlobal("ResizeObserver", class { me: { cb: () => void; off: boolean }; constructor(cb: () => void) { seen.push((this.me = { cb, off: false })); } observe() {} disconnect() { this.me.off = true; } });
+    const seen: { cb: () => void; off: boolean; on: Element[] }[] = [];
+    vi.stubGlobal("ResizeObserver", class { me: (typeof seen)[number]; constructor(cb: () => void) { seen.push((this.me = { cb, off: false, on: [] })); } observe(el: Element) { this.me.on = [...this.me.on, el]; } disconnect() { this.me.off = true; } });
     show();
     const empty = boxes({});
     await act(async () => setPick(at("work")));
     expect(empty.scrollTo).not.toHaveBeenCalled();
     const open = boxes({ hero: 0, work: 500 });
-    act(() => seen[0]!.cb());
+    act(() => seen.find((o) => o.on.includes(screen.getByTestId("site-plan")))!.cb());
     expect(open.scrollTo).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId("site-plan-section-work").dataset.flash).toBe("true");
     const watch = seen.at(-1)!;
@@ -553,6 +553,7 @@ describe("Adopt built sections & type select", () => {
 
   it("type select offers all types, saves only type, and disables while locked", async () => {
     const { rerender } = showAdopt({ plan: { ...EMPTY_PLAN, sections: [{ key: "intro", type: "text", name: "Intro", brief: "b", refs: [] }] } });
+    fireEvent.click(screen.getByTestId("site-plan-toggle-intro"));
     const select = screen.getByTestId("site-plan-type-intro") as HTMLSelectElement;
     expect([...select.options].map((o) => o.textContent)).toEqual(["Hero", "Features", "Gallery / work", "Text", "Testimonial / quote", "Call to action", "Footer"]);
     fireEvent.change(select, { target: { value: "quote" } });

@@ -2,7 +2,7 @@
 import { appPath, type StashItem } from "@stash/schema";
 import { ArrowLeft, ChevronLeft, ChevronRight, Ellipsis, Info, PanelRightClose, X } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { useItemAgentActions } from "@/agent-ui/ItemAgentActions";
 import { RemixPopover } from "@/agent-ui/RemixPopover";
 import { FavoriteButton } from "@/favorites/FavoriteButton";
@@ -31,21 +31,31 @@ function subscribePhone(change: () => void) {
   return () => query?.removeEventListener("change", change);
 }
 
+const MENU_ROW = "button:enabled, a[href]";
+
 export function ItemActions({ item, phone, file }: { item: StashItem; phone: boolean; file: ReturnType<typeof useMediaFile> }) {
   const { ask, remix } = useItemAgentActions(item, phone);
   const [open, setOpen] = useState(false);
-  const more = useRef<HTMLButtonElement>(null), rows = useRef<HTMLDivElement>(null);
+  const more = useRef<HTMLButtonElement>(null), rows = useRef<HTMLDivElement>(null), byKeyboard = useRef(false);
   const crop = item.kind === "image" && (canCrop(item) || !!cropOriginal(item));
   const hasMenu = !!(phone || remix || crop || file);
   const expanded = open && hasMenu;
   useFocusTrap(rows, expanded, more);
   useEffect(() => {
     if (!hasMenu) setOpen(false);
-    else if (expanded) rows.current?.querySelector<HTMLElement>("button:enabled, a[href]")?.focus();
+    else if (expanded) (byKeyboard.current ? rows.current?.querySelector<HTMLElement>(MENU_ROW) : rows.current)?.focus();
   }, [expanded, hasMenu, phone]);
   const close = () => {
     setOpen(false);
     more.current?.focus({ preventScroll: true });
+  };
+  const moveFocus = (event: KeyboardEvent<HTMLDivElement>) => {
+    const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
+    // Keys from portalled dialogs bubble here too.
+    if (!step || !event.currentTarget.contains(event.target as Node)) return;
+    event.preventDefault();
+    const list = [...event.currentTarget.querySelectorAll<HTMLElement>(MENU_ROW)], at = list.indexOf(document.activeElement as HTMLElement);
+    list.at(at < 0 ? Math.min(step, 0) : (at + step) % list.length)?.focus();
   };
 
   return <>
@@ -54,13 +64,17 @@ export function ItemActions({ item, phone, file }: { item: StashItem; phone: boo
     {!phone && <PlaceOnCanvasButton itemId={item.id} className="max-sm:hidden" />}
     {hasMenu && <>
       <IconButton ref={more} data-testid="item-more" label="More" icon={Ellipsis} size="lg"
-        aria-haspopup="dialog" aria-expanded={expanded} onClick={() => expanded ? close() : setOpen(true)} />
+        aria-haspopup="dialog" aria-expanded={expanded} onClick={event => {
+          byKeyboard.current = event.detail === 0;
+          if (expanded) close();
+          else setOpen(true);
+        }} />
       <Popover keepMounted open={expanded} trigger={more} onClose={close} label="Item actions"
         className="right-4 mt-0 max-h-[calc(100dvh-5rem)] w-64 max-w-[calc(100vw-2rem)] overflow-y-auto overscroll-contain rounded-card border-0 bg-raised p-0 sm:right-block">
-        <Surface ref={rows} variant="raised" tabIndex={-1} data-hotkey-boundary="" className="p-2"
+        <Surface ref={rows} variant="raised" tabIndex={-1} data-hotkey-boundary="" className="p-2 outline-none" onKeyDown={moveFocus}
           onClickCapture={event => {
             // Portalled dialogs bubble through the menu too. Only close for its own rows.
-            const row = (event.target as Element).closest("button:enabled, a[href]");
+            const row = (event.target as Element).closest(MENU_ROW);
             if (row && event.currentTarget.contains(row)) close();
           }}>
           {phone && ask}
@@ -98,7 +112,7 @@ export function ItemDetail({ item, boards, mode, onClose }: { item: StashItem; b
             <IconButton size="lg" data-testid="item-next" label="Next item" shortcut="ArrowRight" icon={ChevronRight} className="text-muted-foreground max-sm:hidden" onClick={() => go("next")} />
           </>}
         </div>
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-2">
           <ItemActions item={item} phone={phone} file={file} />
           <SaveButton itemIds={[item.id]} hotkey />
           {!phone && <IconButton size="lg" data-testid="item-info-toggle" label="Info" shortcut="I"

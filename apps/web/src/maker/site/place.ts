@@ -4,7 +4,7 @@ export type Box = Rect;
 export type Size = { w: number; h: number };
 type CompactSide = "above" | "above-start" | "right" | "below" | "below-start" | "left";
 const box = (l: number, t: number, s: Size): Box => ({ l, t, r: l + s.w, b: t + s.h });
-export const FULL_CARD_H = 394, CARD_W = 340;
+export const FULL_CARD_H = 357, CARD_W = 340;
 
 export function placeCompact(frame: Box, size: Size, px: number, others: readonly Box[]): { side: CompactSide; box: Box } {
   const g = 12 * px, s = { w: size.w * px, h: size.h * px };
