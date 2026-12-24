@@ -42,8 +42,8 @@ type IconProps = Props & {
 };
 
 export function IconButton({ label, shortcut, indicator, indicatorColor, variant = "quiet", size = "sm", className, ...props }: IconProps) {
-  // The name would cover the menu this button has just opened.
-  const menuOpen = props["aria-expanded"] === true || props["aria-expanded"] === "true";
+  // The name would cover the menu this button has just opened. A show or hide button keeps its hint.
+  const menuOpen = !!props["aria-haspopup"] && (props["aria-expanded"] === true || props["aria-expanded"] === "true");
   return (
     <Tooltip label={indicator ? `${label} · ${indicator}` : label} shortcut={shortcut} muted={menuOpen}>
       <Control iconOnly {...props} size={size} variant={variant}
