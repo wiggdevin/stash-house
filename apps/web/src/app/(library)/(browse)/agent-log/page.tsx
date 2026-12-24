@@ -1,9 +1,7 @@
-import { ArrowLeft } from "lucide-react";
 import { headers } from "next/headers";
 import { forbidden } from "next/navigation";
 import { pageStoreScope } from "@/lib/auth/page-context";
-import Link from "@/lib/auth/scoped-link";
-import { Badge, control, SectionHeader, Surface } from "@/ui";
+import { Badge, SectionHeader, Surface } from "@/ui";
 import { localLogHost, telemetry } from "@/agent-server/telemetry";
 
 export const dynamic = "force-dynamic";
@@ -25,9 +23,8 @@ export default async function AgentLog() {
     groups.set(row.feature,group);
   }
   const automatic = rows.filter(r=>r.friction || (r.kind==="run" && r.unreported));
-  return <main className="mx-auto max-w-5xl px-5 py-8 text-sm text-foreground sm:px-page sm:py-16 [overflow-wrap:anywhere]">
-    <Link href="/" className={`${control("quiet", "sm")} connect-link -ml-3`}><ArrowLeft aria-hidden className="size-4" />Back to Stash House</Link>
-    <header className="mt-block mb-8 flex items-center justify-between">
+  return <div className="mx-auto max-w-5xl pt-7 text-sm text-foreground [overflow-wrap:anywhere]">
+    <header className="mb-8 flex items-center justify-between">
       <h1 className="text-base font-medium text-white">Agent log</h1>
       <Badge>Local only</Badge>
     </header>
@@ -62,5 +59,5 @@ export default async function AgentLog() {
         <p className="mt-4 text-xs text-muted-foreground">Showing the latest {rows.length} records</p>
       </section>
     </div>
-  </main>;
+  </div>;
 }

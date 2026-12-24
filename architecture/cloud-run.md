@@ -20,7 +20,7 @@ Paths are relative to `apps/web/src`. A worker edits its own paths and the match
 | Area | Branch | Owns |
 |---|---|---|
 | library | `feat/ui-library` | `library/`, `app/(library)/`, `inspo/`, `inspiration/`, `tray/` |
-| agent | `feat/ui-agent` | `agent-ui/`, `app/agent-log/`, `app/connect-*/` |
+| agent | `feat/ui-agent` | `agent-ui/`, `app/(library)/(browse)/{agent-log,connect-*}/` |
 | canvas | `feat/ui-canvas` | `canvas/`, `maker-canvas/` |
 | site | `feat/ui-site` | `maker/site/`, `maker/web-refs/` |
 | media | `feat/ui-media` | `maker/clip/`, `maker/motion/`, `maker/storyboard/` |
