@@ -42,7 +42,12 @@ function show(frames: FrameNode[], selected: string[], seeds: SiteState[]) {
   return { qc, doc, select, rerender: (sel: string[], v?: View, zoom?: number) => view.rerender(ui(sel, v, zoom)) };
 }
 
+const openMenu = (id = "f1") => {
+  const more = screen.getByTestId(`site-bar-more-${id}`);
+  if (more.getAttribute("aria-expanded") === "false") fireEvent.click(more);
+};
 const openPhone = () => {
+  openMenu();
   fireEvent.click(screen.getByTestId("site-bar-devices-f1"));
   fireEvent.click(screen.getByTestId("site-device-label-phone-f1"));
   return screen.getByTestId("site-device-preview-phone-f1") as HTMLIFrameElement;
@@ -83,6 +88,7 @@ describe("site overlay, interact and devices", () => {
     fireEvent.click(screen.getByTestId("site-bar-exit-f1"));
     expect(isInteracting()).toBe(false);
 
+    openMenu();
     fireEvent.click(screen.getByTestId("site-bar-devices-f1"));
     const phone = screen.getByTestId("site-device-preview-phone-f1");
     expect([phone.getAttribute("tabindex"), phone.hasAttribute("inert"), phone.getAttribute("sandbox")]).toEqual(["-1", true, "allow-scripts"]);
@@ -101,6 +107,7 @@ describe("site overlay, interact and devices", () => {
     expect(screen.getByTestId("site-device-preview-tablet-f1").hasAttribute("inert")).toBe(true);
 
     rerender(["f2"]);
+    openMenu("f2");
     fireEvent.click(screen.getByTestId("site-bar-devices-f2"));
     expect(getDevicesFrame()).toBe("f2");
     expect(screen.queryByTestId("site-device-view-phone-f1")).toBeNull();
@@ -110,6 +117,7 @@ describe("site overlay, interact and devices", () => {
     const { qc, rerender } = show([frame("f1"), frame("f2", { left: 6000, makeId: MAKE2 })], ["f1"], [built(MAKE, "f1"), built(MAKE2, "f2")]);
     fireEvent.click(screen.getByTestId("site-bar-interact-f1"));
     setSiteSelection({ makeId: MAKE, rev: 2, page: "index", stashId: "s3", tag: "h1", text: "Hi" }, { surface: "canvas", canvasId: "c1", frameId: "f1" });
+    openMenu();
     fireEvent.change(screen.getByTestId("site-bar-page-f1"), { target: { value: "about" } });
     expect(isInteracting()).toBe(false);
     expect(getSiteSelection()).toBeNull();
@@ -163,6 +171,7 @@ describe("site overlay, interact and devices", () => {
     fireEvent.click(screen.getByTestId("site-bar-interact-f1"));
     fireEvent.pointerDown(screen.getByTestId("site-bar-exit-f1"));
     expect(isInteracting()).toBe(true);
+    openMenu();
     fireEvent.pointerDown(screen.getByTestId("site-bar-devices-f1"));
     expect(isInteracting()).toBe(false);
 

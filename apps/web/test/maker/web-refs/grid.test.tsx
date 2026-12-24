@@ -64,6 +64,7 @@ describe("WebRefGrid & ChatPanel integration", () => {
     expect(grid.getAttribute("aria-label")).toBe("Web references for “portfolio <b>”");
     expect(within(picks[0]!).getByRole("img").getAttribute("src")).toBe(`/api/web-references/${SET}/0/thumb`);
     expect(within(picks[2]!).getByTestId("webref-open").getAttribute("href")).toBe("/i/u_done");
+    expect(within(picks[2]!).getByRole("link", { name: "Open Gamma in the library" })).toBe(within(picks[2]!).getByTestId("webref-open"));
     expect(calls.filter((c) => c.startsWith("POST"))).toEqual([]);
 
     fireEvent.click(within(picks[1]!).getByRole("button", { name: "Save Beta to library" }));
@@ -83,7 +84,11 @@ describe("WebRefGrid & ChatPanel integration", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Save all 2 references to library" }));
     expect((await screen.findByTestId("webref-save-error")).textContent).toMatch(/refused/);
     expect(failCalls.filter((c) => c.startsWith("POST"))).toEqual([`POST /api/web-references/${SET}/0/save`]);
-    expect(screen.getByRole("button", { name: "Save Alpha to library" }).textContent).toBe("Try again");
+    expect(screen.queryByRole("button", { name: "Save Alpha to library" })).toBeNull();
+    const retry = screen.getByRole("button", { name: "Try saving Alpha again" });
+    await waitFor(() => expect((retry as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(retry);
+    await waitFor(() => expect(failCalls.filter((c) => c === `POST /api/web-references/${SET}/0/save`)).toHaveLength(2));
     cleanup();
 
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({ error: "unknown result set" }, { status: 404 })));
@@ -109,7 +114,7 @@ describe("WebRefGrid & ChatPanel integration", () => {
       .toEqual(["Inspo catalogue", "inspo catalogue · Reference only, no commercial use", "approximate"]);
     expect([within(grid).queryByRole("img"), within(grid).queryByTestId("webref-save-all"), within(grid).getByTestId("webref-results").dataset.layout]).toEqual([null, null, "rows"]);
     expect(within(grid).getAllByTestId("webref-no-shot").map((s) => s.textContent))
-      .toEqual(["Site · no screenshot in the local catalogue", "Component pattern · no screenshot in the local catalogue", "Site · no screenshot in the local catalogue"]);
+      .toEqual(["Site · no screenshot", "Component pattern · no screenshot", "Site · no screenshot"]);
     expect(within(grid).getAllByTestId("webref-site").map((a) => a.getAttribute("href"))).toEqual(["https://cooking.nytimes.com"]);
     expect(calls).toEqual([`GET /api/web-references/${SET}`]);
     cleanup();

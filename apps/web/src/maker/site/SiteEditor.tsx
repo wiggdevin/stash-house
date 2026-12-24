@@ -1,9 +1,11 @@
 "use client";
 import { SITE_NEEDS_REBUILD, SitePreviewKeyMessageSchema, SitePreviewMessageSchema, type SiteEdit, type SitePreviewKeyMessage, type SitePreviewMessage } from "@stash/schema";
-import { AlertTriangle, Blocks, ExternalLink, FolderDown, Layers, Loader2, Undo2, X } from "lucide-react";
+import { AlertTriangle, Blocks, Ellipsis, ExternalLink, FolderDown, Layers, Undo2, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ScopedAnchor, ScopedIframe } from "@/lib/auth/scoped-tags";
+import { ScopedIframe } from "@/lib/auth/scoped-tags";
 import { cn } from "@/lib/cn";
+import { Popover } from "@/library/Popover";
+import { Button, EmptyState, FilterChip, FilterRow, focusRing, IconButton, Row, Surface, Tooltip } from "@/ui";
 import { useResizeWidth } from "../clip/ui";
 import { previewUrl, SiteApiError } from "./client";
 import { Inspector } from "./Inspector";
@@ -39,12 +41,12 @@ function DeviceFrames({ src, pageTitle, show, selectedId, onSelect, onKey, maxHe
   }, [onSelect, onKey]);
   useEffect(() => { for (const f of frames.current.values()) highlight(f); }, [highlight]);
   return (
-    <div ref={box} className="flex w-full min-w-0 items-start justify-center gap-6" data-testid="site-device-frames">
+    <div ref={box} className="flex w-full min-w-0 items-start justify-center gap-block" data-testid="site-device-frames">
       {scale > 0 && devices.map((d) => (
         <figure key={d.id} className="m-0 flex shrink-0 flex-col gap-2" data-testid={`site-device-${d.id}`}>
-          <figcaption className="text-[13px] leading-4 font-medium text-gray-300">{d.label} <span className="text-muted-foreground tabular-nums">{d.width}</span></figcaption>
-          <div className="overflow-hidden rounded-2xl bg-gray-950 p-1.5 ring-1 ring-white/5">
-            <div className="overflow-hidden rounded-[10px] bg-white" style={{ width: d.width * scale, height: d.height * scale }}>
+          {devices.length > 1 && <figcaption className="text-xs text-muted-foreground tabular-nums">{d.label} {d.width}</figcaption>}
+          <div className="overflow-hidden inner-rim rounded-card bg-surface p-1.5">
+            <div className="overflow-hidden rounded-row bg-paper" style={{ width: d.width * scale, height: d.height * scale }}>
               <ScopedIframe ref={(el) => { if (el) frames.current.set(d.id, el); else frames.current.delete(d.id); }} src={src} title={`${d.label} preview: ${pageTitle}`} sandbox="allow-scripts" referrerPolicy="no-referrer" onLoad={(e) => highlight(e.currentTarget)} className="block origin-top-left border-0" style={{ width: d.width, height: d.height, transform: `scale(${scale})` }} data-testid={`site-preview-${d.id}`} />
             </div>
           </div>
@@ -55,9 +57,6 @@ function DeviceFrames({ src, pageTitle, show, selectedId, onSelect, onKey, maxHe
 }
 
 export { contentRev, editsSinceBuild, stepBackTarget };
-export const pill = "inline-flex h-6 shrink-0 items-center rounded-full px-3.5 text-[13px] leading-4 font-medium text-gray-300 transition-colors duration-over hover:text-white aria-pressed:bg-white/85 aria-pressed:text-black";
-const action = "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-gray-800 px-3 text-[14px] leading-5 text-gray-200 transition-colors duration-over hover:border-white/30 hover:text-white disabled:pointer-events-none disabled:opacity-50";
-const primary = "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-white px-3.5 text-[14px] leading-5 font-medium text-black transition-colors duration-over hover:bg-gray-200 disabled:pointer-events-none disabled:opacity-50";
 const typing = (t: EventTarget | null) => t instanceof HTMLElement && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
 const PENDING_LABEL = { "build-canvas": "Building from frames…", rebuild: "Rebuilding…", edit: "Saving the change…", restore: "Stepping back…", export: "Exporting…" } as const;
 
@@ -67,6 +66,8 @@ export function SiteEditor({ makeId, variant, onClose, title }: { makeId: string
   const [pagePath, setPagePath] = useState("index"), [device, setDevice] = useState<DeviceId>("desktop");
   const [focus, setFocus] = useState<DeviceId | "all">("all"), [selection, setSelection] = useState<SiteSelection | null>(null);
   const latestRev = useRef(0), selectedRev = useRef(0), picks = useRef(0), published = useRef(0), host = useRef<HTMLDivElement>(null);
+  const [menu, setMenu] = useState(false), more = useRef<HTMLButtonElement>(null), rows = useRef<HTMLDivElement>(null), menuBox = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (menu) rows.current?.querySelector<HTMLElement>("button:enabled, a[href]")?.focus({ preventScroll: true }); }, [menu]);
 
   const page = state?.pages.find((p) => p.path === pagePath) ?? state?.pages[0] ?? null;
   const src = state && state.rev > 0 && page ? previewUrl(makeId, state.rev, page.file) : null;
@@ -74,13 +75,22 @@ export function SiteEditor({ makeId, variant, onClose, title }: { makeId: string
   const backTo = state ? stepBackTarget(state) : null, fromCanvas = !!state && canvasSourced(state), pendingEdits = state ? editsSinceBuild(state) : 0;
 
   const clear = useCallback(() => { setSelection(null); host.current?.focus(); }, []);
-  const onPick = useCallback((m: SitePreviewMessage) => (picks.current++, selectedRev.current = latestRev.current, setSelection({ stashId: m.stashId, tag: m.tag, text: m.text, editable: m.editable, href: m.href, alt: m.alt })), []);
-  const { run, busy } = site;
-  const stepBack = useCallback(() => { if (backTo !== null && !busy) { setSelection(null); void run({ kind: "restore", restoreRev: backTo }); } }, [backTo, busy, run]);
+  const { run, busy, cancelConfirm } = site;
+  const dismissMenu = useCallback(() => { cancelConfirm(); setMenu(false); }, [cancelConfirm]);
+  const onPick = useCallback((m: SitePreviewMessage) => (dismissMenu(), picks.current++, selectedRev.current = latestRev.current, setSelection({ stashId: m.stashId, tag: m.tag, text: m.text, editable: m.editable, href: m.href, alt: m.alt })), [dismissMenu]);
+  const closeMenu = useCallback(() => { dismissMenu(); more.current?.focus({ preventScroll: true }); }, [dismissMenu]);
+  useEffect(() => {
+    if (!menu) return;
+    // The canvas panel stops pointer events on their way up, so Popover never hears a press beside the menu there.
+    const onDown = (e: PointerEvent) => { if (!menuBox.current?.contains(e.target as Node)) dismissMenu(); };
+    document.addEventListener("pointerdown", onDown, true);
+    return () => document.removeEventListener("pointerdown", onDown, true);
+  }, [menu, dismissMenu]);
+  const stepBack = useCallback(() => { if (backTo !== null && !busy) { if (menu) closeMenu(); setSelection(null); void run({ kind: "restore", restoreRev: backTo }); } }, [backTo, busy, run, menu, closeMenu]);
   const onPreviewKey = useCallback((key: SitePreviewKeyMessage["key"]) => {
     if (key === "undo") return stepBack();
-    if (key === "Escape") { if (selection) clear(); else if (onClose) onClose(); else host.current?.focus(); }
-  }, [stepBack, selection, clear, onClose]);
+    if (key === "Escape") { if (menu) closeMenu(); else if (selection) clear(); else if (onClose) onClose(); else host.current?.focus(); }
+  }, [stepBack, menu, closeMenu, selection, clear, onClose]);
 
   const liveRev = state?.rev ?? 0; latestRev.current = liveRev;
   const pageKey = page?.path ?? null, ownCanvas = variant === "panel" ? (state?.canvasId ?? null) : null, ownFrame = variant === "panel" ? (state?.frameId ?? null) : null;
@@ -97,7 +107,7 @@ export function SiteEditor({ makeId, variant, onClose, title }: { makeId: string
   useEffect(() => () => clearSiteSelection(published.current), []);
 
   const asks = (choice: "again" | "replace") => (site.confirmFor === choice ? replaceQuestion(site.confirm) : null);
-  const build = (choice: "again" | "replace" = "again") => planBlocksBuild && (choice === "replace" || !state?.rev) ? undefined : site.press(state?.rev ?? 0, () => setSelection(null), choice);
+  const build = (choice: "again" | "replace" = "again") => planBlocksBuild && (choice === "replace" || !state?.rev) ? undefined : site.press(state?.rev ?? 0, () => (closeMenu(), setSelection(null)), choice);
   const apply = async (edits: SiteEdit[]) => {
     const pick = picks.current, res = await run({ kind: "edit", edits });
     if (!res || picks.current !== pick) return;
@@ -121,75 +131,93 @@ export function SiteEditor({ makeId, variant, onClose, title }: { makeId: string
   const gone = site.query.error instanceof SiteApiError && site.query.error.status === 404;
 
   return (
-    <div onKeyDown={onKeyDown} className="flex min-h-0 flex-col gap-4" data-testid="site-editor">
-      <div className="flex items-start justify-between gap-3">
+    <div onKeyDown={onKeyDown} className="flex min-h-0 flex-col gap-stack" data-testid="site-editor">
+      <div className="flex items-start justify-between gap-stack">
         <div className="min-w-0">
-          {variant === "page" ? <h2 className="truncate text-[18px] leading-6 font-medium text-white">{state?.title || title || "Site"}</h2> : <h3 className="text-xs font-medium text-white">Site plan</h3>}
-          <p className="text-[13px] leading-4 text-muted-foreground" role="status" aria-live="polite" data-testid="site-status">{status}</p>
+          {variant === "page" ? <h2 className="truncate text-xl font-medium text-foreground">{state?.title || title || "Site"}</h2> : <h3 className="text-sm2 font-medium text-foreground">Site plan</h3>}
+          <p className="text-xs text-muted-foreground" role="status" aria-live="polite" data-testid="site-status">{status}</p>
         </div>
-        {onClose && <button type="button" onClick={onClose} aria-label="Close the site panel" className="rounded-full p-1.5 text-gray-400 transition-colors duration-over hover:bg-white/10 hover:text-white" data-testid="site-panel-close"><X className="size-4" aria-hidden /></button>}
+        {onClose && <IconButton label="Close the site panel" icon={X} onClick={onClose} data-testid="site-panel-close" />}
       </div>
 
       {state && state.rev > 0 && (
         <div className="flex min-w-0 flex-wrap items-center gap-2" data-testid="site-toolbar">
           {state.pages.length > 1 && (
-            <div role="group" aria-label="Pages" className="flex min-w-0 max-w-full flex-wrap items-center gap-1">
-              {state.pages.map((p) => <button key={p.path} type="button" title={p.title} aria-pressed={page?.path === p.path} onClick={() => (setPagePath(p.path), setSelection(null))} className={cn(pill, "min-w-0 max-w-full")} data-testid={`site-page-${p.path}`}><span className="min-w-0 truncate">{p.title}</span></button>)}
-            </div>
+            <div className={cn("flex min-w-0 flex-1", variant === "panel" ? "basis-full" : "max-sm:basis-full")}><FilterRow label="Pages">
+              {state.pages.map((p) => (
+                <Tooltip key={p.path} label={p.title}>
+                  <FilterChip selected={page?.path === p.path} onClick={() => (setPagePath(p.path), setSelection(null))} className="max-w-60" data-testid={`site-page-${p.path}`}><span className="min-w-0 truncate">{p.title}</span></FilterChip>
+                </Tooltip>
+              ))}
+            </FilterRow></div>
           )}
-          <div className="ml-auto flex flex-wrap items-center gap-2">
-            <button type="button" onClick={stepBack} disabled={backTo === null || site.busy} className={action} aria-keyshortcuts="Meta+Z Control+Z" title="Step back (⌘Z)" data-testid="site-step-back"><Undo2 className="size-4" aria-hidden />Step back</button>
-            <button type="button" onClick={() => void build()} disabled={site.busy} className={cn(action, site.confirmFor === "again" && "border-amber-300/60 text-amber-100")} data-testid="site-build">{site.pending === "rebuild" ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <Blocks className="size-4" aria-hidden />}{asks("again") ?? "Build again"}</button>
-            {fromCanvas && <button type="button" onClick={() => void build("replace")} disabled={site.busy || planBlocksBuild} className={cn(action, site.confirmFor === "replace" && "border-amber-300/60 text-amber-100")} data-testid="site-replace">{site.pending === "build-canvas" ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <Layers className="size-4" aria-hidden />}{asks("replace") ?? "Replace from canvas"}</button>}
-            <button type="button" onClick={() => void site.exportSite(state.rev)} disabled={site.busy} className={primary} data-testid="site-export">{site.pending === "export" ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <FolderDown className="size-4" aria-hidden />}Export</button>
-            {src && <ScopedAnchor href={src} target="_blank" rel="noopener noreferrer" className={action} aria-label="Open the preview in a new tab" data-testid="site-open-preview"><ExternalLink className="size-4" aria-hidden />{variant === "page" ? "Preview" : null}</ScopedAnchor>}
+          <div className="ml-auto flex shrink-0 items-center gap-1">
+            <IconButton label="Step back" icon={Undo2} shortcut="Meta+Z" aria-keyshortcuts="Meta+Z Control+Z" onClick={stepBack} disabled={backTo === null || site.busy} data-testid="site-step-back" />
+            <Button size="sm" icon={FolderDown} busy={site.pending === "export"} disabled={site.busy && site.pending !== "export"} onClick={() => void site.exportSite(state.rev)} data-testid="site-export">Export</Button>
+            <div ref={menuBox} className="relative flex" onBlur={(e) => { if (menu && e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) dismissMenu(); }}>
+              <IconButton ref={more} label="More" icon={Ellipsis} aria-haspopup="dialog" aria-expanded={menu} onClick={() => (menu ? closeMenu() : setMenu(true))} data-testid="site-more" />
+              <Popover open={menu} trigger={more} onClose={closeMenu} label="Site actions" testId="site-more-menu" className="w-64 rounded-card border-0 bg-raised inner-rim">
+                <div ref={rows}>
+                  <Row onClick={() => void build()} disabled={site.busy} className={cn(site.confirmFor === "again" && "text-foreground")} data-testid="site-build">
+                    {site.confirmFor === "again" ? <AlertTriangle className="size-4 shrink-0" aria-hidden /> : <Blocks className="size-4 shrink-0" aria-hidden />}{asks("again") ?? "Build again"}
+                  </Row>
+                  {fromCanvas && <Row onClick={() => void build("replace")} disabled={site.busy || planBlocksBuild} className={cn(site.confirmFor === "replace" && "text-foreground")} data-testid="site-replace">
+                    {site.confirmFor === "replace" ? <AlertTriangle className="size-4 shrink-0" aria-hidden /> : <Layers className="size-4 shrink-0" aria-hidden />}{asks("replace") ?? "Replace from canvas"}
+                  </Row>}
+                  {src && <Row href={src} target="_blank" rel="noopener noreferrer" onClick={closeMenu} data-testid="site-open-preview">
+                    <ExternalLink className="size-4 shrink-0" aria-hidden /><span>Open preview<span className="sr-only"> in a new tab</span></span>
+                  </Row>}
+                </div>
+              </Popover>
+            </div>
           </div>
         </div>
       )}
 
       {(site.needsRebuild || site.error) && (
-        <div role="alert" className="flex items-start gap-2 rounded-[10px] border border-red-400/30 bg-red-950/40 px-3 py-2 text-[14px] leading-5 text-white" data-testid={site.needsRebuild ? "site-needs-rebuild" : "site-error"}>
-          <AlertTriangle className="mt-0.5 size-4 shrink-0 text-red-300" aria-hidden />
+        <Surface variant="raised" role="alert" className="flex items-start gap-stack p-stack text-sm" data-testid={site.needsRebuild ? "site-needs-rebuild" : "site-error"}>
+          <AlertTriangle className="mt-2 size-4 shrink-0 text-destructive" aria-hidden />
           {site.needsRebuild ? (
-            <div className="flex min-w-0 flex-1 flex-col items-start gap-1.5">
+            <div className="flex min-w-0 flex-1 flex-col items-start gap-1 py-1.5">
               <span className="font-medium">{SITE_NEEDS_REBUILD.message}</span>
-              <span className="text-[13px] leading-[18px] text-gray-300">{SITE_NEEDS_REBUILD.detail}</span>
-              <button type="button" onClick={() => void site.rebuildStored(() => setSelection(null))} disabled={site.busy} className={cn(primary, "mt-1")} data-testid="site-needs-rebuild-action">{SITE_NEEDS_REBUILD.action}</button>
+              <span className="text-muted-foreground">{SITE_NEEDS_REBUILD.detail}</span>
+              <Button size="sm" onClick={() => void site.rebuildStored(() => setSelection(null))} disabled={site.busy} className="mt-1" data-testid="site-needs-rebuild-action">{SITE_NEEDS_REBUILD.action}</Button>
             </div>
-          ) : <span className="min-w-0 flex-1">{site.error}</span>}
-          <button type="button" onClick={site.clearError} className="shrink-0 text-[13px] text-gray-300 hover:text-white" data-testid="site-error-dismiss">Dismiss</button>
-        </div>
+          ) : <span className="min-w-0 flex-1 py-1.5 break-words">{site.error}</span>}
+          <IconButton label="Dismiss" icon={X} onClick={site.clearError} data-testid="site-error-dismiss" />
+        </Surface>
       )}
 
       {site.query.isPending ? (
-        <div className="flex flex-col gap-3" aria-busy="true" aria-label="Loading the site" data-testid="site-loading"><div className="h-6 w-40 animate-pulse rounded-full bg-white/5" /><div className="aspect-[16/10] w-full animate-pulse rounded-2xl bg-white/5" /></div>
+        <div className="flex flex-col gap-stack motion-safe:animate-pulse" aria-busy="true" aria-label="Loading the site" data-testid="site-loading"><div className="h-6 w-40 rounded-control bg-raised" /><div className="aspect-video w-full rounded-card bg-raised" /></div>
       ) : !state ? (
-        <div role="alert" className="flex flex-col items-start gap-3 rounded-2xl bg-white/5 p-6" data-testid="site-load-error">
-          <p className="text-[16px] leading-[22px] text-white">{gone ? "This site no longer exists." : "The site could not be loaded."}</p>
-          {!gone && <button type="button" className={action} onClick={() => void site.query.refetch()} data-testid="site-retry">Try again</button>}
-        </div>
+        <Surface role="alert" className="flex flex-col items-start gap-stack" data-testid="site-load-error">
+          <p className="text-sm2">{gone ? "This site no longer exists." : "The site could not be loaded."}</p>
+          {!gone && <Button variant="secondary" size="sm" onClick={() => void site.query.refetch()} data-testid="site-retry">Try again</Button>}
+        </Surface>
       ) : state.rev === 0 ? (
-        <div className={cn("flex min-w-0 gap-6", variant === "page" ? "flex-col xl:flex-row" : "flex-col")}>
-          <div className="flex min-w-0 flex-1 flex-col items-start gap-4 rounded-2xl border border-dashed border-gray-800 p-6" data-testid="site-empty">
-            <h3 className="text-[20px] leading-[26px] font-medium text-white">Nothing built yet</h3>
-            <p className="max-w-[52ch] text-[15px] leading-[22px] text-gray-400">Plan the page in the sections list: add sections, drop references from the tray on each one, pick a palette and fonts, then Build. The agent looks at the references and writes the page.</p>
-            <p className="max-w-[52ch] text-[15px] leading-[22px] text-gray-400">Or build from this site&apos;s frames on the canvas: each frame becomes one section, top to bottom. Text, images, video and fonts come along.</p>
-            <button type="button" onClick={() => void build()} disabled={site.busy || planBlocksBuild} className={action} data-testid="site-build-first">{site.busy ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <Blocks className="size-4" aria-hidden />}Build from frames</button>
+        <div className={cn("flex min-w-0 flex-col gap-block", variant === "page" && "xl:flex-row")}>
+          <div className="min-w-0 flex-1" data-testid="site-empty">
+            <EmptyState action={<Button variant="secondary" size="sm" icon={Blocks} busy={site.pending === "build-canvas"} disabled={(site.busy && site.pending !== "build-canvas") || planBlocksBuild} onClick={() => void build()} data-testid="site-build-first">Build from frames</Button>}>
+              <h3 className="text-xl font-medium text-foreground">Nothing built yet</h3>
+              <p>Plan sections, or build from this site&apos;s frames on the canvas.</p>
+            </EmptyState>
           </div>
-          <aside className={cn("flex shrink-0 flex-col", variant === "page" && "xl:w-[340px]")} aria-label="Site plan"><SitePlanEditor makeId={makeId} state={state} busy={site.busy} pendingEdits={0} edits={planEdits} /></aside>
+          <aside className={cn("flex shrink-0 flex-col", variant === "page" && "xl:w-85")} aria-label="Site plan"><SitePlanEditor makeId={makeId} state={state} busy={site.busy} pendingEdits={0} edits={planEdits} /></aside>
         </div>
       ) : (
-        <div className={cn("flex min-w-0 gap-6", variant === "page" ? "flex-col xl:flex-row" : "flex-col")}>
-          <div ref={host} tabIndex={-1} aria-label="Site preview" className="flex min-w-0 flex-1 flex-col gap-3 rounded-2xl outline-none focus-visible:ring-1 focus-visible:ring-white/30" data-testid="site-preview-host">
-            <div role="group" aria-label="Preview width" className="flex flex-wrap items-center gap-1" data-testid="site-device-tabs">
-              {canShowAll && <button type="button" aria-pressed={focus === "all"} onClick={() => setFocus("all")} className={pill} data-testid="site-device-tab-all">All devices</button>}
-              {DEVICES.map((d) => <button key={d.id} type="button" aria-pressed={shown.length === 1 && shown[0] === d.id} onClick={() => pickDevice(d.id)} className={pill} data-testid={`site-device-tab-${d.id}`}>{d.label}</button>)}
+        <div className={cn("flex min-w-0 flex-col gap-block", variant === "page" && "xl:flex-row")}>
+          <div ref={host} tabIndex={-1} aria-label="Site preview" className={cn("flex min-w-0 flex-1 flex-col gap-stack rounded-card", focusRing)} data-testid="site-preview-host">
+            <div className="flex min-w-0" data-testid="site-device-tabs">
+              <FilterRow label="Preview width">
+                {canShowAll && <FilterChip selected={focus === "all"} onClick={() => setFocus("all")} data-testid="site-device-tab-all">All devices</FilterChip>}
+                {DEVICES.map((d) => <FilterChip key={d.id} selected={shown.length === 1 && shown[0] === d.id} onClick={() => pickDevice(d.id)} data-testid={`site-device-tab-${d.id}`}>{d.label}</FilterChip>)}
+              </FilterRow>
             </div>
             {src && page && <DeviceFrames src={src} pageTitle={page.title} show={shown} selectedId={selection?.stashId ?? null} onSelect={onPick} onKey={onPreviewKey} maxHeight={variant === "panel" ? 460 : shown.length === 1 ? 1200 : 760} />}
-            <p className="text-[13px] leading-4 text-muted-foreground">Click text, a link or an image in the preview to edit it. Links do not navigate here.</p>
           </div>
-          <aside className={cn("flex shrink-0 flex-col gap-5", variant === "page" && "xl:w-[340px]")} aria-label="Site editing">
-            {selection ? <Inspector key={selection.stashId} selection={selection} page={page?.path ?? "index"} busy={site.busy} onApply={(edits) => void apply(edits)} onClear={clear} /> : <OutlineList src={src} onSelect={(sel) => (picks.current++, selectedRev.current = latestRev.current, setSelection(sel))} />}
+          <aside className={cn("flex shrink-0 flex-col gap-block", variant === "page" && "xl:w-85")} aria-label="Site editing">
+            {selection ? <Inspector key={selection.stashId} selection={selection} page={page?.path ?? "index"} busy={site.busy} applying={site.pending === "edit"} onApply={(edits) => void apply(edits)} onClear={clear} /> : <OutlineList src={src} onSelect={(sel) => (picks.current++, selectedRev.current = latestRev.current, setSelection(sel))} />}
             <SitePlanEditor makeId={makeId} state={state} busy={site.busy} pendingEdits={pendingEdits} canvasPick={variant === "panel"} edits={planEdits} />
             <BuildNotes version={current} />
             <ExportCard result={site.lastExport} scroll={state.spec?.mode === "scroll"} />

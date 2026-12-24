@@ -268,7 +268,7 @@ describe("placement, cardVariant, startInFrame, and itemDrop", () => {
     expect(box.l >= view.l && box.r <= view.r && box.t >= view.t && box.b <= view.b).toBe(true);
     expect(handleBoxes(near, 1).some((h) => overlaps(box, h))).toBe(false);
 
-    expect(FULL_CARD_H).toBe(394);
+    expect(FULL_CARD_H).toBe(357);
     expect([cardVariant(576, 360, 0), cardVariant(720, 450, 0), cardVariant(720, 450, 440), cardVariant(344, 215, 0), cardVariant(216, 135, 0)]).toEqual(["compact", "full", "compact", "compact", "hint"]);
   });
 
