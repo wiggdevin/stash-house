@@ -141,52 +141,10 @@
     "button": 6,
     "text": 9
   },
-  "maker/site/Inspector.tsx": {
-    "radius": 3,
-    "text": 9,
-    "button": 2
-  },
-  "maker/site/SiteEditor.tsx": {
-    "text": 14,
-    "radius": 12,
-    "button": 12,
-    "title": 2,
-    "color": 7
-  },
-  "maker/site/SitePlanner.tsx": {
-    "radius": 22,
-    "text": 36,
-    "button": 19,
-    "color": 6,
-    "title": 3
-  },
-  "maker/site/SiteSide.tsx": {
-    "text": 15,
-    "radius": 8,
-    "button": 3,
-    "color": 1
-  },
-  "maker/site/SiteWorkspace.tsx": {
-    "radius": 1,
-    "text": 1
-  },
   "maker/site/from-canvas.ts": {
     "text": 1,
     "color": 10,
     "radius": 5
-  },
-  "maker/site/interact-layer.tsx": {
-    "button": 1,
-    "radius": 1,
-    "text": 1,
-    "color": 3
-  },
-  "maker/site/overlay.tsx": {
-    "radius": 17,
-    "text": 18,
-    "button": 21,
-    "title": 3,
-    "color": 10
   },
   "maker/storyboard/ShotFace.tsx": {
     "color": 1,
@@ -194,10 +152,5 @@
   },
   "maker/storyboard/ShotPicture.tsx": {
     "color": 1
-  },
-  "maker/web-refs/WebRefGrid.tsx": {
-    "radius": 4,
-    "button": 2,
-    "text": 1
   }
 }
