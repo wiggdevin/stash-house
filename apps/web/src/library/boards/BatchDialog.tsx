@@ -23,8 +23,8 @@ export function SaveDialogFrame({ title, children, close, busy, className }: { c
   const ref = useRef<HTMLDivElement>(null);
   useFocusTrap(ref); useHotkeyScope("board-saves", { blocking: true }); useHotkey("escape", close, "board-saves", !busy);
   return createPortal(
-    <div className="fixed inset-0 z-[60] grid place-items-center bg-black/60 p-3" onClick={() => !busy && close()}>
-      <div ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="board-save-title" aria-busy={busy} className={cn("max-h-[90dvh] w-full min-w-0 max-w-sm motion-safe:transition-transform motion-safe:duration-200 ease-out-expo motion-safe:starting:translate-y-1 motion-safe:starting:scale-95 overflow-y-auto overscroll-contain rounded-panel inner-rim bg-raised p-panel text-sm text-gray-300 shadow-2xl outline-none [overflow-wrap:anywhere]", className)} onClick={(e) => e.stopPropagation()}>
+    <div className="fixed inset-0 z-[100] grid place-items-center bg-black/60 p-3" onClick={() => !busy && close()}>
+      <div ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="board-save-title" aria-busy={busy} className={cn("max-h-[90dvh] w-full min-w-0 max-w-sm motion-safe:transition-transform motion-safe:duration-200 ease-out-expo motion-safe:starting:translate-y-1 motion-safe:starting:scale-95 overflow-y-auto overscroll-contain rounded-panel border border-white/10 bg-surface p-panel text-sm text-gray-300 shadow-2xl outline-none [overflow-wrap:anywhere]", className)} onClick={(e) => e.stopPropagation()}>
         <h2 id="board-save-title" className="mb-3 text-xl font-medium text-white">{title}</h2>
         {children}
         <Button variant="quiet" size="lg" disabled={busy} className="mt-2 w-full text-sm" onClick={close}>Cancel</Button>
