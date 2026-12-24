@@ -21,7 +21,7 @@ export function Popover({ open, onClose, children, label, className, testId, tri
   }, [open, onClose, trigger]);
   if (!open && !keepMounted) return null;
   return (
-    <div ref={ref} hidden={!open} role="dialog" aria-label={label} data-testid={testId} className={cn("absolute top-full right-0 z-40 mt-2 rounded-2xl border-[1.5px] border-white/10 bg-gray-950/85 p-2 text-sm text-white shadow-lg backdrop-blur-[50px]", className)}>
+    <div ref={ref} hidden={!open} role="dialog" aria-label={label} data-testid={testId} className={cn("absolute top-full right-0 z-40 mt-2 rounded-card border border-white/10 bg-raised p-2 text-sm text-white shadow-lg", className)}>
       {children}
     </div>
   );

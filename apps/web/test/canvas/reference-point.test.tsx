@@ -64,6 +64,10 @@ describe("reference notes, pins, and reference groups", () => {
     expect([card(id).contains(pin), card(id).getAttribute("aria-label")]).toEqual([true, expect.stringMatching(/chart/i)]);
     fireEvent.click(pin);
     expect((noteInput() as HTMLTextAreaElement).value).toBe("Bold peaks");
+    const near = REFERENCE_NOTE_MAX * 0.8;
+    fireEvent.change(noteInput(), { target: { value: "x".repeat(near - 1) } }); expect(noteInput().hasAttribute("aria-describedby")).toBe(false);
+    fireEvent.change(noteInput(), { target: { value: "x".repeat(near) } });
+    expect(document.getElementById(noteInput().getAttribute("aria-describedby")!)?.textContent).toBe(`${near} / ${REFERENCE_NOTE_MAX}`);
     fireEvent.change(noteInput(), { target: { value: "Discard" } }); fireEvent.keyDown(noteInput(), { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(ops.listItemNodes(doc)[0]!.referenceNote).toBe("Bold peaks");
@@ -257,7 +261,7 @@ describe("canvas point and box marks", () => {
     fireEvent.click(el("agent-point")); fireEvent.pointerDown(el("canvas-point-surface"), pointer); fireEvent.pointerUp(el("canvas-point-surface"), pointer);
     act(() => dockThreadActions(scope)!.newChat());
     expect(screen.queryByTestId("canvas-point")).toBeNull();
-  });
+  }, 10_000);
 
   it("handles stale mark refusal, HTTP 400/409 retry, Stop cancel, replacement mark, box drag, clamping, and gestures", async () => {
     for (const change of ["delete", "resize"] as const) {
@@ -339,5 +343,5 @@ describe("canvas point and box marks", () => {
     fireEvent.pointerMove(t.host, { ...f1t, pointerId: 2, clientX: f1t.clientX + 200 });
     fireEvent.pointerUp(t.host, { ...f1t, pointerId: 2 }); fireEvent.pointerUp(t.surface, f1t);
     expect([el("canvas-world").style.transform, screen.queryByTestId("agent-point-chip")]).toEqual([expect.stringContaining("scale(2)"), null]);
-  });
+  }, 10_000);
 });

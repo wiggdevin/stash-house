@@ -1,61 +1,4 @@
 {
-  "agent-ui/AgentConnections.tsx": {
-    "radius": 12,
-    "button": 14,
-    "color": 1
-  },
-  "agent-ui/EstimateConfirm.tsx": {
-    "text": 3,
-    "radius": 6,
-    "color": 5,
-    "button": 2
-  },
-  "agent-ui/GenerationPlaceholder.tsx": {
-    "color": 1
-  },
-  "agent-ui/GenerationResultActions.tsx": {
-    "radius": 2,
-    "button": 7
-  },
-  "agent-ui/GenerationStatus.tsx": {
-    "color": 1,
-    "radius": 3,
-    "button": 5
-  },
-  "agent-ui/RecipeMenu.tsx": {
-    "button": 2,
-    "title": 2,
-    "radius": 2,
-    "text": 7,
-    "color": 2
-  },
-  "agent-ui/RemixPopover.tsx": {
-    "radius": 5,
-    "button": 3,
-    "title": 1
-  },
-  "agent-ui/ResearchResults.tsx": {
-    "radius": 5,
-    "button": 9,
-    "color": 2
-  },
-  "agent-ui/review/FrameReview.tsx": {
-    "button": 6,
-    "color": 3,
-    "text": 1
-  },
-  "agent-ui/review/Reviews.tsx": {
-    "radius": 5,
-    "text": 2,
-    "button": 6,
-    "color": 3
-  },
-  "agent-ui/setup/SetupAction.tsx": {
-    "color": 5,
-    "button": 8,
-    "text": 3,
-    "radius": 1
-  },
   "app/(library)/(browse)/new/_components/NewItemForm.tsx": {
     "button": 2,
     "radius": 2
@@ -71,121 +14,23 @@
     "button": 4,
     "radius": 2
   },
-  "app/agent-log/page.tsx": {
-    "radius": 3
-  },
-  "app/connect-assistant/Activity.tsx": {
-    "button": 2
-  },
-  "app/connect-assistant/ConnectAssistant.tsx": {
-    "radius": 8,
-    "text": 1,
-    "button": 5,
-    "color": 3
-  },
-  "app/connect-extension/ConnectExtension.tsx": {
-    "radius": 4,
-    "button": 3,
-    "color": 1
-  },
-  "canvas/CanvasDots.tsx": {
-    "color": 1
-  },
   "canvas/CanvasHost.tsx": {
-    "button": 3,
-    "radius": 5,
-    "title": 2,
-    "color": 3
-  },
-  "canvas/CanvasList.tsx": {
-    "radius": 8,
-    "button": 3,
-    "text": 1,
-    "color": 2
+    "radius": 1
   },
   "canvas/CanvasNode.tsx": {
-    "text": 2,
-    "radius": 1,
-    "color": 2
-  },
-  "canvas/CanvasTray.tsx": {
-    "radius": 8,
-    "button": 7,
-    "title": 3,
-    "color": 1,
-    "text": 4
-  },
-  "canvas/FramePoint.tsx": {
-    "radius": 1
+    "color": 1
   },
   "canvas/Handles.tsx": {
-    "button": 1,
-    "radius": 1
-  },
-  "canvas/LockMark.tsx": {
-    "radius": 1
+    "button": 1
   },
   "canvas/ReferenceEditor.tsx": {
-    "radius": 8,
-    "button": 6
-  },
-  "canvas/ReferenceGroups.tsx": {
-    "radius": 5,
-    "button": 7,
-    "title": 6,
-    "color": 2
-  },
-  "canvas/cards/CanvasCardNode.tsx": {
-    "radius": 6,
-    "text": 2,
-    "button": 3,
-    "color": 1
+    "button": 1
   },
   "canvas/part.tsx": {
     "radius": 1,
     "text": 1
   },
-  "canvas/sidebar/CanvasRail.tsx": {
-    "radius": 4,
-    "button": 4,
-    "title": 5
-  },
-  "canvas/sidebar/CanvasSidebar.tsx": {
-    "radius": 5,
-    "color": 3,
-    "button": 5,
-    "title": 3
-  },
-  "canvas/sidebar/LayersPanel.tsx": {
-    "radius": 5,
-    "text": 2,
-    "button": 4,
-    "title": 2
-  },
-  "canvas/sidebar/RailMoreMenu.tsx": {
-    "button": 2,
-    "title": 2,
-    "radius": 7,
-    "text": 2
-  },
-  "genui/PanelBoundary.tsx": {
-    "button": 1
-  },
   "genui/canvas/ComponentWidgetFrame.tsx": {
-    "radius": 14,
-    "text": 21,
-    "title": 7,
-    "button": 7,
-    "color": 6
-  },
-  "genui/canvas/LivePanelNode.tsx": {
-    "radius": 1,
-    "color": 1
-  },
-  "genui/canvas/PinToCanvasButton.tsx": {
-    "radius": 1,
-    "color": 1,
-    "button": 2,
     "title": 1
   },
   "genui/lib/ad/library.tsx": {
@@ -270,112 +115,13 @@
   "lib/Markdown.tsx": {
     "radius": 1
   },
-  "library/BoardActions.tsx": {
-    "radius": 2,
-    "button": 1
-  },
-  "library/CropActions.tsx": {
-    "color": 1,
-    "radius": 1
-  },
-  "library/Inbox.tsx": {
-    "button": 13,
-    "radius": 1
-  },
-  "library/LibraryGrid.tsx": {
-    "button": 3,
-    "radius": 1
-  },
-  "library/MasonryGrid.tsx": {
-    "radius": 4,
-    "button": 1
-  },
-  "library/Panel.tsx": {
-    "radius": 4,
-    "button": 1
-  },
-  "library/PictureStatus.tsx": {
-    "button": 1
-  },
-  "library/Popover.tsx": {
-    "radius": 1
-  },
-  "library/RelatedMatches.tsx": {
-    "button": 2
-  },
-  "library/SaveToBoard.tsx": {
-    "button": 7,
-    "radius": 6
-  },
-  "library/Toast.tsx": {
-    "radius": 3,
-    "color": 2,
-    "button": 1
-  },
-  "library/boards/BatchDialog.tsx": {
-    "radius": 3,
-    "button": 7,
-    "color": 2
-  },
-  "library/boards/BoardSelection.tsx": {
-    "radius": 2,
-    "button": 1
-  },
-  "library/boards/BoardTools.tsx": {
-    "text": 5,
-    "button": 2,
-    "radius": 2
-  },
-  "library/boards/ConfirmDialog.tsx": {
-    "radius": 2,
-    "text": 4,
-    "color": 1,
-    "button": 2
-  },
-  "library/boards/Deletions.tsx": {
-    "radius": 4,
-    "button": 12
-  },
-  "library/boards/Smart.tsx": {
-    "button": 5,
-    "radius": 2
-  },
-  "library/pills/PillMenu.tsx": {
-    "radius": 6,
-    "button": 10,
-    "color": 2,
-    "text": 10
-  },
-  "library/pills/pill-style.ts": {
-    "radius": 1
-  },
   "maker-canvas/FrameLayer.tsx": {
-    "radius": 7,
-    "text": 6,
     "button": 1,
-    "color": 9
+    "color": 3,
+    "radius": 3
   },
   "maker-canvas/Inspector.tsx": {
-    "button": 4,
-    "radius": 9,
-    "text": 3,
-    "title": 1,
     "color": 1
-  },
-  "maker-canvas/ItemDrop.tsx": {
-    "radius": 1
-  },
-  "maker-canvas/NewFrameMenu.tsx": {
-    "radius": 2,
-    "text": 3,
-    "button": 3,
-    "title": 1
-  },
-  "maker-canvas/fields.tsx": {
-    "text": 2,
-    "radius": 3,
-    "button": 2,
-    "title": 2
   },
   "maker/MakeActions.tsx": {
     "radius": 1,
@@ -413,35 +159,15 @@
     "title": 1,
     "color": 1
   },
-  "maker/clip/ClipPanel.tsx": {
-    "radius": 23,
-    "text": 3,
-    "button": 12,
-    "color": 4
-  },
   "maker/clip/Preview.tsx": {
-    "radius": 2,
     "color": 3,
     "text": 1
   },
-  "maker/clip/ui.tsx": {
-    "button": 2,
-    "title": 1,
-    "radius": 6
-  },
   "maker/motion/Fullscreen.tsx": {
-    "radius": 7,
-    "button": 4,
     "color": 1
   },
-  "maker/motion/MotionPanel.tsx": {
-    "color": 4,
-    "radius": 5,
-    "button": 4,
-    "text": 1
-  },
   "maker/motion/overlay.tsx": {
-    "color": 2
+    "color": 1
   },
   "maker/panels/ad-sheet.tsx": {
     "button": 2,
@@ -489,30 +215,12 @@
     "color": 10,
     "radius": 5
   },
-  "maker/storyboard/Player.tsx": {
-    "radius": 4,
-    "button": 1,
-    "color": 3,
-    "text": 2
-  },
   "maker/storyboard/ShotFace.tsx": {
     "color": 1,
     "text": 2
   },
   "maker/storyboard/ShotPicture.tsx": {
     "color": 1
-  },
-  "maker/storyboard/Strip.tsx": {
-    "button": 1,
-    "title": 1,
-    "radius": 2,
-    "text": 1,
-    "color": 8
-  },
-  "maker/storyboard/overlay.tsx": {
-    "radius": 1,
-    "text": 2,
-    "color": 6
   },
   "tray/ResizeHandle.tsx": {
     "radius": 1

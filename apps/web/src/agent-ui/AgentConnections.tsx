@@ -1,8 +1,9 @@
 "use client";
 import { appPath } from "@stash/schema";
-import { Eye, Link2, Monitor, Terminal, Trash2 } from "lucide-react";
-import { Fragment, useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { ChevronDown, Link2, Trash2 } from "lucide-react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { ScopedAnchor } from "@/lib/auth/scoped-tags";
+import { Bubble, Button, EmptyState, Field, FilterChip, FilterRow, IconButton, Row, SectionHeader, Surface } from "@/ui";
 import { promptLimitText } from "./dock/Composer";
 import { connectPost, usePersonalReviews } from "./review/connect";
 import { ReviewList } from "./review/Reviews";
@@ -13,27 +14,27 @@ type Kind = "mcp" | "companion" | "observer";
 type Connection = { id: string; name: string; kind: Kind; scope: { type: "library" } | { type: "canvas"; canvasId: string }; live?: boolean; seeImages?: boolean; pixels?: true; motion?: true; images?: { count: number; lastAt: number | null }; task?: string | null; goal?: string | null; expires: number; lastSeen: number | null; history?: { message: string; text: string }[]; job?: { id: string; message: string; status: string; text: string } | null };
 
 const KIND_TEXT: Record<Kind, [string, string]> = {
-  mcp: ["Existing agent · MCP", "Connect Claude Code, Codex, Antigravity or Grok."],
-  companion: ["In-app chat · Companion", "Run an approved chat on your computer."],
-  observer: ["Observer · read only", "An MCP agent that reads your selection and goal on one canvas."],
+  mcp: ["Existing agent", "Connect Claude Code, Codex, Antigravity or Grok over MCP."],
+  companion: ["In-app chat", "Run an approved chat on your computer with the companion."],
+  observer: ["Observer", "A read-only MCP agent for one canvas."],
 };
-const LIST_ERROR = "Agent connections are not available.", INPUT = "w-full min-w-0 rounded-lg border border-border bg-transparent px-3 py-2 text-sm", BTN = "shrink-0 rounded-lg bg-white px-4 py-2 text-sm font-medium text-black disabled:opacity-50";
+const LIST_ERROR = "Agent connections are not available.", LINE = "flex items-center gap-stack rounded-row bg-surface px-4 py-3";
 
 function InlineEditor({ label, kind, value, busy, onChange, onSave, onClear }: { label: string; kind: "goal" | "task"; value: string; busy: boolean; onChange: (v: string) => void; onSave: () => void; onClear: () => void }) {
   return (
-    <form className="mt-2 space-y-2" onSubmit={(e) => { e.preventDefault(); onSave(); }}>
-      <textarea aria-label={label} className={INPUT} value={value} onChange={(e) => onChange(e.target.value)} maxLength={2000} rows={2} />
-      <div className="flex gap-3"><button className={BTN} disabled={busy}>Save {kind}</button><button type="button" className="text-xs text-muted-foreground underline" disabled={busy} onClick={onClear}>Clear {kind}</button></div>
+    <form className="mt-2 grid gap-2" onSubmit={(e) => { e.preventDefault(); onSave(); }}>
+      <Field as="textarea" label={label} value={value} onChange={(e) => onChange(e.target.value)} maxLength={2000} rows={2} />
+      <div className="flex gap-2"><Button type="submit" variant="secondary" size="sm" disabled={busy}>Save {kind}</Button><Button variant="quiet" size="sm" disabled={busy} onClick={onClear}>Clear {kind}</Button></div>
     </form>
   );
 }
 function CheckHelp({ checked, disabled, tall, label, help, onChange }: { checked: boolean; disabled?: boolean; tall?: boolean; label: string; help: string; onChange: (v: boolean) => void }) {
   const id = useId();
-  return <><label className={"flex items-center gap-2 text-sm" + (tall ? " min-h-11" : "") + (disabled ? " text-muted-foreground" : "")}><input type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} aria-describedby={id} />{label}</label><p id={id} className="text-xs text-muted-foreground">{help}</p></>;
+  return <div><label className={"flex items-center gap-2 text-sm" + (tall ? " min-h-11" : "") + (disabled ? " text-muted-foreground" : "")}><input type="checkbox" className="size-4 shrink-0 accent-white" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} aria-describedby={id} />{label}</label><p id={id} className="mt-1 pl-6 text-xs text-muted-foreground">{help}</p></div>;
 }
 
 export function AgentConnections({ initialCanvas }: { initialCanvas: string }) {
-  const reviews = usePersonalReviews(), [connections, setConnections] = useState<Connection[]>([]), [ready, setReady] = useState(false), sequence = useRef(0), reload = useRef(() => {});
+  const ids = useId(), reviews = usePersonalReviews(), [connections, setConnections] = useState<Connection[]>([]), [ready, setReady] = useState(false), sequence = useRef(0), reload = useRef(() => {});
   const [name, setName] = useState("My agent"), [kind, setKind] = useState<Kind>("mcp"), [canvas, setCanvas] = useState(initialCanvas), [library, setLibrary] = useState(false);
   const [live, setLive] = useState(false), [task, setTask] = useState(""), [seeImages, setSeeImages] = useState(false), [pixels, setPixels] = useState(false), [motion, setMotion] = useState(false);
   const setPictures = (checked: boolean) => { setSeeImages(false); setPixels(checked); if (!checked) setMotion(false); };
@@ -87,23 +88,22 @@ export function AgentConnections({ initialCanvas }: { initialCanvas: string }) {
   ] as const;
 
   return (
-    <div className="agent-connections mt-8 space-y-8 wrap-anywhere">
-      {reviews && ready && <><ReviewList /><SetupList /></>}
-      <form onSubmit={create} className="space-y-4 rounded-xl border border-border p-5">
-        <div className={"grid grid-cols-1 gap-3 " + (reviews ? "sm:grid-cols-3" : "sm:grid-cols-2")}>
-          {(reviews ? (["mcp", "companion", "observer"] as const) : (["mcp", "companion"] as const)).map((k) => (
-            <button key={k} type="button" aria-pressed={kind === k} onClick={() => { if (k !== kind) { setPictures(false); setToken(null); } setKind(k); }} className={"rounded-lg border p-4 text-left text-sm " + (kind === k ? "border-white" : "border-border")}>
-              {k === "mcp" ? <Terminal className="mb-2 size-5" /> : k === "companion" ? <Monitor className="mb-2 size-5" /> : <Eye className="mb-2 size-5" />}
-              <strong>{KIND_TEXT[k][0]}</strong><p className="mt-1 text-xs text-muted-foreground">{KIND_TEXT[k][1]}</p>
-            </button>
-          ))}
+    <div className="agent-connections mt-block grid min-w-0 grid-cols-1 gap-block wrap-anywhere">
+      <Surface><form onSubmit={create} className="grid grid-cols-1 gap-4">
+        <div className="min-w-0">
+          <FilterRow label="Connection type">
+            {(reviews ? (["mcp", "companion", "observer"] as const) : (["mcp", "companion"] as const)).map((k) => (
+              <FilterChip key={k} selected={kind === k} onClick={() => { if (k !== kind) { setPictures(false); setToken(null); } setKind(k); }}>{KIND_TEXT[k][0]}</FilterChip>
+            ))}
+          </FilterRow>
+          <p className="mt-2 text-xs text-muted-foreground">{KIND_TEXT[kind][1]}</p>
         </div>
-        <label className="block text-sm">Connection name<input className={INPUT + " mt-1"} value={name} onChange={(e) => setName(e.target.value)} maxLength={60} required /></label>
-        {!observer && <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={library} onChange={(e) => { setLibrary(e.target.checked); setSeeImages(false); }} />Library only (read-only)</label>}
-        {!onLibrary && <label className="block text-sm">Canvas ID<input className={INPUT + " mt-1"} value={canvas} onChange={(e) => { setCanvas(e.target.value); setPictures(false); }} required /></label>}
+        <Field label="Connection name" value={name} onChange={(e) => setName(e.target.value)} maxLength={60} required />
+        {!observer && <label className="flex items-center gap-2 text-sm"><input type="checkbox" className="size-4 shrink-0 accent-white" checked={library} onChange={(e) => { setLibrary(e.target.checked); setSeeImages(false); }} />Library only (read-only)</label>}
+        {!onLibrary && <Field label="Canvas ID" value={canvas} onChange={(e) => { setCanvas(e.target.value); setPictures(false); }} required />}
         {liveOption && <>
           <CheckHelp checked={live} onChange={setLive} label="Let this agent see what I select" help="While this canvas is open here, the agent can read which objects you select and their reference roles and notes. It cannot edit them." />
-          {live && <label className="block text-sm">What should the agent help solve? (optional)<textarea className={INPUT + " mt-1"} value={task} onChange={(e) => setTask(e.target.value)} maxLength={2000} rows={2} /></label>}
+          {live && <Field as="textarea" label="What should the agent help solve? (optional)" value={task} onChange={(e) => setTask(e.target.value)} maxLength={2000} rows={2} />}
           <CheckHelp checked={seeImages} onChange={setSeeImages} label="Let this agent see images" help="The agent can request library images, video samples and frame previews on this canvas for 24 hours. A remote model may see them. Revoke to stop future requests." />
         </>}
         {observer ? <>
@@ -111,81 +111,88 @@ export function AgentConnections({ initialCanvas }: { initialCanvas: string }) {
           <CheckHelp tall checked={pixels} onChange={setPictures} label="Let this observer request pictures of selected frames" help="Selecting a layer also shares its whole visible frame, including other layers and text. The observer can request pictures without another prompt for up to 24 hours. Revoke the connection to stop future requests. Pictures already sent cannot be recalled." />
           <CheckHelp tall checked={motion} disabled={!pixels} onChange={setMotion} label="Also allow timed previews of selected videos, GIFs and animated frames" help={(!pixels ? "Turn on pictures to allow timed previews. " : "") + "The observer can request previews without another prompt for up to 24 hours. The observer can see samples from the entire original clip, including footage you cropped, covered or trimmed out. A preview of an animated frame shows the whole frame over time, including layers that start outside the frame or are covered at rest. A remote model may process these images. Images already sent cannot be recalled. Revoke the connection to stop future requests."} />
         </> : <p className="text-xs text-muted-foreground">Agents can read references and create or edit their own canvas objects. No deletion or image-generation spend.</p>}
-        <button disabled={busy || !ready} className={BTN} type="submit"><Link2 className="mr-2 inline size-4" />Create connection</button>
-      </form>
+        <Button type="submit" icon={Link2} variant={token || active ? "secondary" : "primary"} disabled={busy || !ready} className="justify-self-start">Create connection</Button>
+      </form></Surface>
       {token && (
-        <section className="space-y-3 rounded-xl border border-border p-5">
-          <h2 className="font-semibold">Connection token</h2><p className="text-xs text-muted-foreground">This is shown once. Treat it like a password. Do not paste it into chat or commit it.</p>
-          <div className="flex gap-2"><input readOnly type="password" aria-label="Connection token" value={token.value} className={INPUT} /><button className={BTN} onClick={() => void navigator.clipboard.writeText(token.value)}>Copy</button></div>
+        <Surface className="grid grid-cols-1 gap-stack">
+          <div className="flex items-end gap-2"><div className="min-w-0 flex-1"><Field label="Connection token" aria-describedby={ids + "-token"} readOnly type="password" value={token.value} /></div><Button onClick={() => void navigator.clipboard.writeText(token.value)}>Copy</Button></div>
+          <p id={ids + "-token"} className="text-xs text-muted-foreground">Shown once. Treat it like a password. Do not paste it into chat or commit it.</p>
           {token.kind === "observer" && <p className="text-sm">{token.pixels && token.motion ? "This read-only connection offers get_live_canvas, view_live_selection, view_live_motion and view_live_frame_motion for one canvas. Pictures and timed previews come only from the active tab." : token.pixels ? "This read-only connection offers get_live_canvas and view_live_selection for one canvas. Pictures come only from the active tab." : "This connection is read only: it offers only get_live_canvas for its one canvas, and nothing it sends can change the canvas."}</p>}
           {token.kind !== "companion" ? <>
-            <p className="text-sm">HTTP MCP endpoint</p><code className="block break-all text-xs">{origin}/api/agent/connect/mcp</code>
-            <p className="text-xs text-muted-foreground">Set STASH_CONNECT_TOKEN in your Claude Code, Codex or Grok client environment. Use the following configuration, replacing only the URL if needed. Never paste the token into a shell argument.</p>
-            {mcpConfigs.map(([title, code, note]) => <Fragment key={title}><p className="text-xs font-medium">{title}</p><pre className="overflow-auto rounded-lg bg-white/5 p-3 text-xs">{code}</pre>{note && <p className="text-xs text-muted-foreground">{note}</p>}</Fragment>)}
+            <div className="text-sm">HTTP MCP endpoint<code className="mt-1 block break-all text-xs text-muted-foreground">{origin}/api/agent/connect/mcp</code></div>
+            <p className="text-xs text-muted-foreground">Set STASH_CONNECT_TOKEN in your Claude Code, Codex or Grok client environment. Never paste the token into a shell argument.</p>
+            <div>
+              {mcpConfigs.map(([title, code, note]) => (
+                <details key={title} className="group">
+                  <Row asChild className="cursor-pointer list-none [&::-webkit-details-marker]:hidden"><summary>{title}<ChevronDown aria-hidden className="ml-auto size-4 shrink-0 group-open:rotate-180" /></summary></Row>
+                  <pre className="overflow-auto rounded-row bg-raised p-3 text-xs">{code}</pre>{note && <p className="mt-2 text-xs text-muted-foreground">{note}</p>}
+                </details>
+              ))}
+            </div>
           </> : <>
-            <p className="text-sm">Download and unzip the companion on your computer. With Node 24+ installed, open a terminal in that folder and run:</p>
-            <ScopedAnchor href={appPath("/api/agent/connect/download")} className="text-sm underline">Download companion (.zip)</ScopedAnchor>
+            <Button href={appPath("/api/agent/connect/download")} variant="secondary" className="justify-self-start">Download companion (.zip)</Button>
+            <p className="text-sm">Unzip it on your computer. With Node 24+ installed, open a terminal in that folder and run:</p>
             <code className="block text-sm">node stash-house-companion.mjs</code>
-            <p className="text-xs text-muted-foreground">Enter {origin}, the token, and your preferred agent. Sign in to the CLI locally first. Approve each request in the terminal. Antigravity companion is experimental due to its vendor tool inventory.</p>
+            <p className="text-xs text-muted-foreground">Sign in to your agent’s CLI first. Then enter {origin}, the token and your preferred agent. Approve each request in the terminal. Antigravity companion is experimental due to its vendor tool inventory.</p>
           </>}
-          <button className="text-xs text-muted-foreground underline" onClick={() => setToken(null)}>Hide token</button>
-        </section>
+          <Button variant="quiet" size="sm" className="justify-self-start" onClick={() => setToken(null)}>Hide token</Button>
+        </Surface>
       )}
-      {error && <p role="alert" className="text-sm text-red-400">{error}</p>}
+      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       {goals.size > 0 && (
-        <section className="space-y-3">
-          <h2 className="font-semibold">Canvas goals</h2><p className="text-xs text-muted-foreground">One goal per canvas, read by your live and observer connections on it as your own words. It is cleared when the last of them ends.</p>
+        <section className="grid grid-cols-1 gap-2">
+          <SectionHeader>Canvas goals</SectionHeader><p className="text-xs text-muted-foreground">One goal per canvas. Its live and observer connections read it as your own words. It clears when the last one ends.</p>
           {[...goals].map(([canvasId, g]) => (
-            <div key={canvasId} className="flex items-start gap-3 rounded-lg border border-border p-3">
+            <div key={canvasId} className={LINE}>
               <div className="min-w-0 flex-1">
-                <p className="truncate text-sm font-medium">{canvasId}</p>
+                <p className="truncate text-sm font-medium text-foreground">{canvasId}</p>
                 {g.goal && goalEdit?.canvasId !== canvasId && <p className="mt-1 whitespace-pre-wrap text-xs text-muted-foreground">{g.goal}</p>}
                 <p className="mt-1 text-xs text-muted-foreground">Received by {g.names.join(", ")}</p>
                 {goalEdit?.canvasId === canvasId && <InlineEditor label={"Goal for " + canvasId} kind="goal" value={goalEdit.text} busy={busy} onChange={(text) => setGoalEdit({ canvasId, text })} onSave={() => void action({ action: "setLiveGoal", canvasId, goal: goalEdit.text }, () => setGoalEdit(null))} onClear={() => void action({ action: "setLiveGoal", canvasId, goal: "" }, () => setGoalEdit(null))} />}
               </div>
-              {goalEdit?.canvasId !== canvasId && <button aria-label={"Edit goal for " + canvasId} className="text-sm underline" onClick={() => setGoalEdit({ canvasId, text: g.goal ?? "" })}>Goal</button>}
+              {goalEdit?.canvasId !== canvasId && <Button variant="quiet" size="sm" aria-label={"Edit goal for " + canvasId} onClick={() => setGoalEdit({ canvasId, text: g.goal ?? "" })}>Goal</Button>}
             </div>
           ))}
         </section>
       )}
-      <section className="space-y-3">
-        <h2 className="font-semibold">Your connections</h2>
-        {connections.length === 0 && <p className="text-sm text-muted-foreground">No connections yet.</p>}
+      <section className="grid grid-cols-1 gap-2">
+        <SectionHeader>Your connections</SectionHeader>
+        {connections.length === 0 && <EmptyState>No connections yet.</EmptyState>}
         {connections.map((c) => revoking === c.id ? (
-          <div key={c.id} className="flex flex-wrap items-center gap-3 rounded-lg border border-border p-3">
-            <p className="min-w-0 grow basis-full wrap-anywhere text-sm font-medium sm:basis-auto">Revoke {c.name}?</p>
-            <button autoFocus disabled={busy} className="text-sm underline" onClick={() => setRevoking("")}>Keep connection</button>
-            <button disabled={busy} className={BTN} onClick={() => void action({ action: "revoke", id: c.id }, () => { clearDraft(c.id); setRevoking(""); setToken((t) => (t?.id === c.id ? null : t)); })}>Confirm revoke</button>
+          <div key={c.id} className={LINE + " flex-wrap"}>
+            <p className="min-w-0 grow basis-full text-sm font-medium text-foreground sm:basis-auto">Revoke {c.name}?</p>
+            <Button autoFocus variant="secondary" size="sm" disabled={busy} onClick={() => setRevoking("")}>Keep connection</Button>
+            <Button variant="danger" size="sm" disabled={busy} onClick={() => void action({ action: "revoke", id: c.id }, () => { clearDraft(c.id); setRevoking(""); setToken((t) => (t?.id === c.id ? null : t)); })}>Confirm revoke</Button>
           </div>
         ) : (
-          <div key={c.id} className="flex items-center gap-3 rounded-lg border border-border p-3">
+          <div key={c.id} className={LINE}>
             <div className="min-w-0 flex-1">
-              <p className="truncate text-sm font-medium">{c.name}</p>
-              <p className="text-xs text-muted-foreground">{c.kind} · {c.scope.type === "canvas" ? c.scope.canvasId : "Library"}{c.live ? " · sees your selection" : ""}{c.kind === "mcp" && c.scope.type === "canvas" && (c.seeImages ? " · Images on" : " · Images off")}{c.kind === "observer" ? " · read only" : ""} · {(c.job?.status === "running" || c.job?.status === "awaiting" || (c.lastSeen && Date.now() - c.lastSeen < 10_000)) ? "Connected" : "Not connected"}</p>
-              {c.kind === "observer" && c.pixels && c.images && <p className="mt-1 text-xs text-muted-foreground">Pictures on · {c.motion && "Motion previews on · "}{c.images.count} {c.motion ? "image" : "picture"}{c.images.count !== 1 && "s"} returned{c.images.count > 0 && c.images.lastAt !== null && " · Last returned " + new Date(c.images.lastAt).toLocaleString()}</p>}
+              <p className="truncate text-sm font-medium text-foreground">{c.name}</p>
+              <p className="text-xs text-muted-foreground">{c.kind} · {c.scope.type === "canvas" ? c.scope.canvasId : "Library"}{c.live ? " · sees your selection" : ""}{c.kind === "mcp" && c.scope.type === "canvas" && (c.seeImages ? " · Images on" : " · Images off")}{c.kind === "observer" ? " · read only" : ""} · {(c.job?.status === "running" || c.job?.status === "awaiting" || (c.lastSeen && Date.now() - c.lastSeen < 10_000)) ? "Connected" : "Not connected"}{c.kind === "observer" && c.pixels && c.images && <> · Pictures on · {c.motion && "Motion previews on · "}{c.images.count} {c.motion ? "image" : "picture"}{c.images.count !== 1 && "s"} returned{c.images.count > 0 && c.images.lastAt !== null && " · Last returned " + new Date(c.images.lastAt).toLocaleString()}</>}</p>
               {c.live && c.task && taskEdit?.id !== c.id && <p className="mt-1 whitespace-pre-wrap text-xs text-muted-foreground">{c.task}</p>}
               {c.live && taskEdit?.id === c.id && <InlineEditor label={"Task for " + c.name} kind="task" value={taskEdit.text} busy={busy} onChange={(text) => setTaskEdit({ id: c.id, text })} onSave={() => void action({ action: "setLiveTask", id: c.id, task: taskEdit.text }, () => setTaskEdit(null))} onClear={() => void action({ action: "setLiveTask", id: c.id, task: "" }, () => setTaskEdit(null))} />}
             </div>
-            {c.live && taskEdit?.id !== c.id && <button aria-label={"Edit task for " + c.name} className="text-sm underline" onClick={() => setTaskEdit({ id: c.id, text: c.task ?? "" })}>Task</button>}
-            {c.kind === "companion" && <button className="text-sm underline" onClick={() => setSelected(c.id)}>Chat</button>}
-            <button aria-label={"Revoke " + c.name} disabled={busy} className="grid place-items-center text-muted-foreground hover:text-white" onClick={() => setRevoking(c.id)}><Trash2 className="size-4" /></button>
+            {c.live && taskEdit?.id !== c.id && <Button variant="quiet" size="sm" aria-label={"Edit task for " + c.name} onClick={() => setTaskEdit({ id: c.id, text: c.task ?? "" })}>Task</Button>}
+            {c.kind === "companion" && <Button variant="quiet" size="sm" onClick={() => setSelected(c.id)}>Chat</Button>}
+            <IconButton label={"Revoke " + c.name} icon={Trash2} disabled={busy} onClick={() => setRevoking(c.id)} />
           </div>
         ))}
       </section>
       {active && (
-        <section className="space-y-3 rounded-xl border border-border p-5">
-          <h2 className="font-semibold">Chat with {active.name}</h2>
-          {(active.history ?? []).map((h, i) => <div key={i} className="space-y-2 border-b border-border pb-3 text-sm"><p className="whitespace-pre-wrap">{h.message}</p><p className="whitespace-pre-wrap rounded-lg bg-white/5 p-3">{h.text}</p></div>)}
-          {active.job && <div className="space-y-2 text-sm"><p className="whitespace-pre-wrap">{active.job.message}</p><p className="text-xs text-muted-foreground">{active.job.status === "awaiting" ? "Waiting for your local approval" : active.job.status}</p>{active.job.text && <p className="whitespace-pre-wrap rounded-lg bg-white/5 p-3">{active.job.text}</p>}{active.job.status === "error" && <p className="text-xs text-muted-foreground">A companion downloaded before Stash House added tools stops its runs. If this keeps happening, <ScopedAnchor href={appPath("/api/agent/connect/download")} className="underline">download the companion again</ScopedAnchor>.</p>}</div>}
-          {active.job && ["queued", "awaiting", "running"].includes(active.job.status) ? <button className={BTN} disabled={busy} onClick={() => void action({ action: "cancel", id: active.id })}>Cancel request</button> : (
-            <form className="space-y-2" onSubmit={(e) => { e.preventDefault(); if (draft.trim() && !draftLimit.over) void action({ action: "send", id: active.id, message: draft }, () => clearDraft(active.id, draft)); }}>
-              <textarea aria-label="Message" aria-invalid={draftLimit.over || undefined} className={INPUT} value={draft} onChange={(e) => setDrafts((cur) => ({ ...cur, [active.id]: e.target.value }))} rows={3} required />
+        <Surface className="grid grid-cols-1 gap-stack">
+          <SectionHeader>Chat with {active.name}</SectionHeader>
+          {(active.history ?? []).map((h, i) => <div key={i} className="space-y-2 text-sm2"><Bubble>{h.message}</Bubble><p className="whitespace-pre-wrap">{h.text}</p></div>)}
+          {active.job && <div className="space-y-2 text-sm2"><Bubble>{active.job.message}</Bubble><p className="text-xs text-muted-foreground">{active.job.status === "awaiting" ? "Waiting for your local approval" : active.job.status}</p>{active.job.text && <p className="whitespace-pre-wrap">{active.job.text}</p>}{active.job.status === "error" && <p className="text-xs text-muted-foreground">An outdated companion stops its runs. If this keeps happening, <ScopedAnchor href={appPath("/api/agent/connect/download")} className="underline">download the companion again</ScopedAnchor>.</p>}</div>}
+          {active.job && ["queued", "awaiting", "running"].includes(active.job.status) ? <Button variant="secondary" className="justify-self-start" disabled={busy} onClick={() => void action({ action: "cancel", id: active.id })}>Cancel request</Button> : (
+            <form className="grid gap-2" onSubmit={(e) => { e.preventDefault(); if (draft.trim() && !draftLimit.over) void action({ action: "send", id: active.id, message: draft }, () => clearDraft(active.id, draft)); }}>
+              <Field as="textarea" label="Message" aria-invalid={draftLimit.over || undefined} value={draft} onChange={(e) => setDrafts((cur) => ({ ...cur, [active.id]: e.target.value }))} rows={3} required />
               <PromptLimit limit={draftLimit} />
-              <button className={BTN} disabled={busy || !draft.trim() || draftLimit.over}>Send to my agent</button>
+              <Button type="submit" variant={token ? "secondary" : "primary"} className="justify-self-start" disabled={busy || !draft.trim() || draftLimit.over}>Send to my agent</Button>
             </form>
           )}
-        </section>
+        </Surface>
       )}
+      {reviews && ready && <><ReviewList /><SetupList /></>}
     </div>
   );
 }

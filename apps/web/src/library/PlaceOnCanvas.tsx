@@ -1,5 +1,5 @@
 "use client";
-import { Frame, Loader2 } from "lucide-react";
+import { LayoutDashboard, Loader2 } from "lucide-react";
 import { useState, type MouseEvent } from "react";
 import { cn } from "@/lib/cn";
 import { IconButton, Row } from "@/ui";
@@ -26,7 +26,6 @@ export function PlaceOnCanvasButton({ itemId, itemTitle, compact = false, menu =
   const label = busy ? "Placing on canvas…" : "Place on canvas";
   const props = {
     "data-testid": "place-on-canvas",
-    disabled: busy,
     onClick: async (event: MouseEvent) => {
       event.preventDefault();
       event.stopPropagation();
@@ -35,11 +34,11 @@ export function PlaceOnCanvasButton({ itemId, itemTitle, compact = false, menu =
       setBusy(false);
     },
   };
-  if (menu) return <Row {...props} aria-busy={busy}>
-    {busy ? <Loader2 aria-hidden className="size-4 motion-safe:animate-spin" /> : <Frame aria-hidden className="size-4" />}
+  if (menu) return <Row {...props} disabled={busy} aria-busy={busy}>
+    {busy ? <Loader2 aria-hidden className="size-4 motion-safe:animate-spin" /> : <LayoutDashboard aria-hidden className="size-4" />}
     {label}
   </Row>;
-  return <IconButton {...props} icon={Frame} size={compact ? "sm" : "lg"} busy={busy}
+  return <IconButton {...props} icon={LayoutDashboard} size={compact ? "sm" : "lg"} busy={busy}
     label={itemTitle ? `${label} · ${itemTitle}` : label}
-    className={cn(compact && "size-9 bg-gray-900/85 text-white backdrop-blur", className)} />;
+    className={cn(compact && "bg-gray-900/85 text-white backdrop-blur", className)} />;
 }

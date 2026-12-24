@@ -6,7 +6,7 @@ import { cn } from "@/lib/cn";
 import { WorkspacePathContext } from "@/lib/auth/scoped-link";
 import { ICON_BTN, PILL_BTN, PRIMARY_PILL } from "@/agent-ui/shared";
 import { renderUI } from "./render";
-import { Field, Row, Surface, Button, IconButton, MediaCard, Prose, TooltipProvider } from "@/ui";
+import { Field, HintSide, Row, Surface, Button, IconButton, MediaCard, Prose, TooltipProvider } from "@/ui";
 import DesignPage from "@/app/design/page";
 
 beforeEach(() => {
@@ -21,6 +21,14 @@ it("disables busy buttons without losing their name", () => {
   fireEvent.click(button);
   expect(button.getAttribute("aria-busy")).toBe("true");
   expect(save).not.toHaveBeenCalled();
+});
+
+it("lets presses through the hint and opens it beside a vertical toolbar", async () => {
+  render(<TooltipProvider><HintSide value="right"><IconButton icon={Bookmark} label="Mark" /></HintSide></TooltipProvider>);
+  act(() => screen.getByRole("button", { name: "Mark" }).focus());
+  const hint = (await screen.findByRole("tooltip")).closest<HTMLElement>(".ui-tooltip")!;
+  expect(hint.classList.contains("pointer-events-none")).toBe(true);
+  expect(hint.dataset.side).toBe("right");
 });
 
 it("names the toggle and portals its keyboard hint out of the canvas in the trigger theme", async () => {
@@ -219,4 +227,16 @@ it("moves the filter fade with the scroll position", () => {
   fireEvent.scroll(row);
   expect(row.hasAttribute("data-right")).toBe(false);
   expect(row.hasAttribute("data-left")).toBe(true);
+});
+
+it("shows a hint inside the element that fills the screen", async () => {
+  render(<TooltipProvider><div data-testid="stage"><IconButton icon={Bookmark} label="Replay" /></div></TooltipProvider>);
+  const stage = screen.getByTestId("stage");
+  Object.defineProperty(document, "fullscreenElement", { configurable: true, value: stage });
+  try {
+    const button = screen.getByRole("button", { name: "Replay" });
+    fireEvent.pointerMove(button, { pointerType: "mouse" });
+    const hint = await screen.findByRole("tooltip");
+    expect(stage.contains(hint)).toBe(true);
+  } finally { Reflect.deleteProperty(document, "fullscreenElement"); }
 });

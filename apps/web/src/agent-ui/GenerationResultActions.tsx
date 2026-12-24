@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "@/lib/auth/scoped-link";
 import { PreviewImg } from "@/lib/preview-img";
 import { cn } from "@/lib/cn";
+import { Button, control, Field } from "@/ui";
 import { api } from "@/library/api-client";
 import { estimate } from "./client";
 import { promptLimitText } from "./dock/Composer";
@@ -11,23 +12,23 @@ import { ChargeNotice } from "./GenerationStatus";
 import { findModel, resolveChoice, useGenOptions } from "./genOptions";
 import { errorWords } from "./key-state";
 import { remixRequest } from "./recipe";
-import { onEnterSubmit, onEscape, PILL_BTN as button, PRIMARY_PILL as primary, PromptLimit } from "./shared";
+import { onEnterSubmit, onEscape, PromptLimit } from "./shared";
 import { useThreadActions } from "./thread/actions";
 import { coverSrc, type ResultCardItem } from "./thread/ResultCard";
 
 function Thumbnail({ itemId }: { itemId: string }) {
   const [src, setSrc] = useState<string | null>();
   useEffect(() => { const c = new AbortController(); api.item(itemId, c.signal).then((item) => setSrc(coverSrc(item.cover?.media ?? (item.kind === "image" ? item.payload.media : null))), () => !c.signal.aborted && setSrc(null)); return () => c.abort(); }, [itemId]);
-  return <div className="grid size-20 shrink-0 place-items-center overflow-hidden rounded-md bg-gray-950 max-sm:size-24">{src ? <PreviewImg src={src} sizes="96px" fallbackWidth={320} alt="Generated image" onFail={() => setSrc(null)} className="size-full object-contain" /> : src === null ? <ImageOff className="size-4 text-gray-400" aria-label="Preview unavailable" /> : null}</div>;
+  return <div className="grid size-20 shrink-0 place-items-center overflow-hidden rounded-media bg-raised max-sm:size-24">{src ? <PreviewImg src={src} sizes="96px" fallbackWidth={320} alt="Generated image" onFail={() => setSrc(null)} className="size-full object-contain" /> : src === null ? <ImageOff className="size-4 text-muted-foreground" aria-label="Preview unavailable" /> : null}</div>;
 }
-function ResultButtons({ jobs, batch = false }: { jobs: GenJob[]; batch?: boolean }) {
+function ResultButtons({ jobs, batch = false, editing = false }: { jobs: GenJob[]; batch?: boolean; editing?: boolean }) {
   const { placeItems, pick, feedback } = useThreadActions(), items: ResultCardItem[] = jobs.map((j) => ({ itemId: j.itemId, title: j.prompt, cover: null }));
   return (
     <>
       <div className="flex flex-wrap items-center gap-1">
-        {!batch && <Link href={`/i/${encodeURIComponent(items[0]!.itemId)}`} scroll={false} data-testid="agent-generation-open" className={primary}>Open</Link>}
-        {placeItems && <button type="button" className={button} onClick={() => void placeItems(items)}>{batch ? "Place all" : "Place on canvas"}</button>}
-        <button type="button" className={button} aria-haspopup="dialog" onClick={() => pick(items.map((i) => i.itemId), batch ? `${items.length} items` : "this image")}>Save to board</button>
+        {!batch && <Link href={`/i/${encodeURIComponent(items[0]!.itemId)}`} scroll={false} data-testid="agent-generation-open" className={control(editing ? "secondary" : "primary", "sm")}>Open</Link>}
+        {placeItems && <Button size="sm" variant="quiet" onClick={() => void placeItems(items)}>{batch ? "Place all" : "Place on canvas"}</Button>}
+        <Button size="sm" variant="quiet" aria-haspopup="dialog" onClick={() => pick(items.map((i) => i.itemId), batch ? `${items.length} items` : "this image")}>Save to board</Button>
       </div>
       {feedback}
     </>
@@ -36,7 +37,7 @@ function ResultButtons({ jobs, batch = false }: { jobs: GenJob[]; batch?: boolea
 export interface GenerationResults { original: GenJob; fixes: GenJob[]; retries: GenJob[]; }
 export function GenerationSummary({ results, children }: { results: GenerationResults[]; children?: ReactNode }) {
   const ready = results.map((r) => r.original).filter((j) => j.status === "success"), failed = results.length - ready.length, fixes = results.flatMap((r) => r.fixes), retries = results.flatMap((r) => r.retries), allReady = [...ready, ...fixes, ...retries];
-  return <div data-testid="agent-generation-summary" className="flex flex-wrap items-center gap-1 text-xs"><p role="status" className="mr-auto font-medium text-gray-200">{[ready.length && `${ready.length} ready`, failed && `${failed} failed`, fixes.length && `${fixes.length} revised`, retries.length && `${retries.length} retried`].filter(Boolean).join(", ")}</p>{allReady.length > 0 && <ResultButtons jobs={allReady} batch />}{children}</div>;
+  return <div data-testid="agent-generation-summary" className="flex flex-wrap items-center gap-1 text-xs"><p role="status" className="mr-auto font-medium text-foreground">{[ready.length && `${ready.length} ready`, failed && `${failed} failed`, fixes.length && `${fixes.length} revised`, retries.length && `${retries.length} retried`].filter(Boolean).join(", ")}</p>{allReady.length > 0 && <ResultButtons jobs={allReady} batch />}{children}</div>;
 }
 
 export function GenerationResultActions({ job, request, approvalKey, status, marked, onMark, pendingQuote, onEstimate }: {
@@ -65,20 +66,20 @@ export function GenerationResultActions({ job, request, approvalKey, status, mar
       <div className="flex items-center gap-3">
         {ready && <Thumbnail itemId={job.itemId} />}
         <div className="min-w-0 flex-1">
-          <p role="status" className={cn("font-medium", ready ? "text-white" : "text-destructive")}>{ready ? "Ready" : "Failed"}</p>
+          <p role="status" className={cn("font-medium", ready ? "text-foreground" : "text-destructive")}>{ready ? "Ready" : "Failed"}</p>
           {status !== "Failed" && <p data-testid="agent-estimate-status" className="break-words text-muted-foreground">{status}</p>}
           <ChargeNotice job={job} className="block" />
-          {ready && <div className="-ml-2.5 flex flex-wrap"><button type="button" className={cn(button, marked && "bg-gray-800 text-white")} aria-pressed={marked} onClick={onMark}>{marked && <Check aria-hidden className="size-3.5" />}Good</button><button type="button" ref={fix} disabled={pendingQuote} className={button} aria-expanded={editing} onClick={() => (editing ? close() : setPrompt(""))}>Needs a fix</button></div>}
+          {ready && <div className={cn("flex flex-wrap gap-1", !marked && "-ml-3")}><Button size="sm" variant="quiet" icon={marked ? Check : undefined} pressed={marked} onClick={onMark}>Good</Button><Button ref={fix} size="sm" variant="quiet" disabled={pendingQuote} aria-expanded={editing} onClick={() => (editing ? close() : setPrompt(""))}>Needs a fix</Button></div>}
         </div>
       </div>
-      {ready ? <ResultButtons jobs={[job]} /> : <button type="button" className={cn(primary, "self-start")} disabled={busy || pendingQuote} onClick={() => void quote()}>{busy ? "Estimating…" : "Try again"}</button>}
+      {ready ? <ResultButtons jobs={[job]} editing={editing} /> : <Button size="sm" className="self-start" disabled={busy || pendingQuote} onClick={() => void quote()}>{busy ? "Estimating…" : "Try again"}</Button>}
       {editing && (
         <form ref={form} className="scroll-mb-4" data-hotkey-boundary="" data-testid="agent-fix-form" onSubmit={(e) => { e.preventDefault(); void quote(); }} onKeyDown={onEscape(close)}>
-          <textarea autoFocus rows={2} aria-label="What should change?" placeholder="What should change?" aria-invalid={limit.over || undefined} value={prompt} onChange={(e) => setPrompt(e.target.value)} readOnly={busy} onKeyDown={onEnterSubmit(() => form.current?.requestSubmit())} className="w-full resize-none rounded-xl border-[1.5px] border-white/10 bg-gray-950 px-3 py-2 text-sm text-white placeholder:text-muted-foreground focus:outline-2 focus:outline-white/40" />
+          <Field as="textarea" label="What should change?" autoFocus rows={2} aria-invalid={limit.over || undefined} value={prompt} onChange={(e) => setPrompt(e.target.value)} readOnly={busy} onKeyDown={onEnterSubmit(() => form.current?.requestSubmit())} className="resize-none" />
           <PromptLimit limit={limit} testId="agent-fix-limit" className="mt-1" />
           <div className="mt-1 flex flex-wrap items-center justify-end gap-1">
-            <span className="mr-auto text-muted-foreground">Uses this image{(job.frameId || request.canvas?.frameId) ? " · Saves to the library and leaves the frame unchanged" : ""}</span>
-            <button type="button" className={button} onClick={close}>Cancel</button><button type="submit" className={primary} disabled={!prompt.trim() || limit.over || busy || pendingQuote}>{busy ? "Estimating…" : "Estimate"}</button>
+            <span className="mr-auto text-muted-foreground">Uses this image{(job.frameId || request.canvas?.frameId) ? " · Saves to the library, frame unchanged" : ""}</span>
+            <Button size="sm" variant="quiet" onClick={close}>Cancel</Button><Button type="submit" size="sm" disabled={!prompt.trim() || limit.over || busy || pendingQuote}>{busy ? "Estimating…" : "Estimate"}</Button>
           </div>
         </form>
       )}

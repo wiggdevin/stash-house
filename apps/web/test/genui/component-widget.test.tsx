@@ -546,7 +546,15 @@ describe("ComponentWidgetFrame", () => {
     expect(within(screen.getByTestId("widget-compare-view")).getByText("item_broken_source")).toBeTruthy();
   });
 
-  it("hides Original MP4 toggle when artifact has no sourceItemId", () => {
+  it("says when the source could not be copied", async () => {
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
+    render(<ComponentWidgetFrame artifact={makeArtifact()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Source" }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy source" }));
+    expect(await screen.findByRole("button", { name: "Copy failed" })).toBeTruthy();
+  });
+
+  it("hides the original toggle when artifact has no sourceItemId", () => {
     render(<ComponentWidgetFrame artifact={makeArtifact({ sourceItemId: null })} />);
     expect(screen.queryByTestId("widget-toggle-compare")).toBeNull();
   });

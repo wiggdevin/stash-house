@@ -5,7 +5,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, type ReactN
 import type { ItemSummary, ItemsPage } from "@stash/schema";
 import { SelectionActions, SelectionBar } from "./SelectionBar";
 import { appPath, BATCH_SAVES_MAX, NearColorSchema } from "@stash/schema";
-import { Button } from "@/ui";
+import { Button, EmptyState } from "@/ui";
 import { Tray } from "./Tray";
 import { RelatedMatches } from "./RelatedMatches";
 import { ApiError, type ItemsQuery } from "./api-client";
@@ -58,14 +58,14 @@ export function LibraryGrid({ filters, heading, smartId, query, writableBoard, i
   const queryKey = JSON.stringify(query);
   useEffect(() => (secondary ? undefined : () => clearSelection()), [secondary, queryKey]);
 
-  const problem = q.isPaused ? <p role="status">Offline. Reconnect to see your results.</p>
+  const problem = q.isPaused ? <p role="status" className="py-10 text-center text-sm text-muted-foreground">Offline. Reconnect to see your results.</p>
     : q.isError && <p role="alert" className="py-10 text-center text-sm text-muted-foreground">
       <AlertCircle aria-hidden className="mr-1 inline size-4 text-destructive" />{message} {error !== 403 &&
-        <button className="min-h-11 min-w-11 text-white underline" onClick={() => {
+        <Button variant="quiet" size="sm" onClick={() => {
           if (replacePicture) window.dispatchEvent(new Event("stash:pick-picture"));
           else if (q.isFetchNextPageError) void fetchNextPage();
           else void q.refetch();
-        }}>{replacePicture ? "Add picture" : "Retry"}</button>}
+        }}>{replacePicture ? "Add picture" : "Retry"}</Button>}
     </p>;
   const boardPage = !!query.board && !filters;
   const unit = board && !heading ? "items" : noun;
@@ -84,11 +84,14 @@ export function LibraryGrid({ filters, heading, smartId, query, writableBoard, i
         {items.length > 0
           ? <MasonryGrid key={queryKey} items={items} onNearEnd={related || problem ? undefined : onNearEnd} label={label} trackOrder={!secondary} />
           : problem ? null : q.isPending ? <p className="py-10 text-center text-sm text-muted-foreground" aria-live="polite"><Loader2 aria-hidden className="mr-1 inline size-4 motion-safe:animate-spin" />{query.imageQueryId ? "Looking at this picture…" : "Loading…"}</p>
-          : <p className="py-10 text-center text-sm text-muted-foreground" data-testid="grid-empty">{query.imageQueryId ? "No similar pictures found." : color ? `No ${color} items here.` : empty}{!secondary && !query.board && (query.q || query.imageQueryId || color || nearColor) && <button className="ml-3 min-h-11 text-white underline" onClick={() => router.push(appPath("/"))}>Clear search</button>}</p>}
+          : <div data-testid="grid-empty"><EmptyState action={!secondary && !query.board && (query.q || query.imageQueryId || color || nearColor)
+              && <Button variant="secondary" size="sm" onClick={() => router.push(appPath("/"))}>{query.q || query.imageQueryId ? "Clear search" : "Show all"}</Button>}>
+              {query.imageQueryId ? "No similar pictures found." : color ? `No ${color} items here.` : empty}
+            </EmptyState></div>}
         {problem}
-        {related && !problem && hasNextPage && <button className="my-3 min-h-11 rounded-full bg-gray-900 px-4 text-sm text-white" disabled={isFetchingNextPage} onClick={onNearEnd}>More matches</button>}
+        {related && !problem && hasNextPage && <Button variant="secondary" size="sm" className="my-stack" busy={isFetchingNextPage} onClick={onNearEnd}>More matches</Button>}
         {related && <RelatedMatches query={effective} />}
-        {isFetchingNextPage && <p className="py-6 text-center text-xs text-muted-foreground" aria-live="polite">Loading more…</p>}
+        {!related && isFetchingNextPage && <p className="py-6 text-center text-xs text-muted-foreground" aria-live="polite">Loading more…</p>}
         {!secondary && !board && <LibrarySelection items={items} unavailable={q.isError || q.isPending} />}
       </section>
     </Count.Provider>

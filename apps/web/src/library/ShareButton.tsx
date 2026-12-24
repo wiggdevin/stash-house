@@ -27,7 +27,7 @@ export function ShareButton({ path, className }: { path?: string; className?: st
   const onClick = async () => setState((await copyText(path ? new URL(appPath(path), window.location.origin).toString() : window.location.href)) ? "copied" : "failed");
   return (
     <Button variant="secondary" size="sm" icon={state === "copied" ? Check : Share} data-testid="share-button" data-state={state}
-      aria-label={state === "copied" ? "Link copied" : "Share: copy link"} onClick={() => void onClick()} className={className}>
+      aria-label={state === "copied" ? "Link copied" : state === "failed" ? "Copy failed" : "Share: copy link"} onClick={() => void onClick()} className={className}>
       <span aria-live="polite">{state === "copied" ? "Copied" : state === "failed" ? "Copy failed" : "Share"}</span>
     </Button>
   );

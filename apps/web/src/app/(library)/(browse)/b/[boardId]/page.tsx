@@ -62,9 +62,9 @@ export default async function BoardPage({ params }: Props) {
         </BoardTools>
       </div>
       {children.length > 0 && (
-        <section aria-labelledby="sub-boards" className="pb-8">
-          <h2 id="sub-boards" className="pb-4 text-sm text-muted-foreground">Sub-boards</h2>
-          <BoardManager canDelete={scope.role === "owner"} boards={children} label="Sub-boards" />
+        <section aria-labelledby="sub-boards" className="space-y-stack pb-8">
+          <BoardManager canDelete={scope.role === "owner"} boards={children} label="Sub-boards"
+            heading={<h2 id="sub-boards" className="text-sm2 font-medium text-muted-foreground">Sub-boards</h2>} />
         </section>
       )}
     </>

@@ -1,8 +1,8 @@
 "use client";
 import { appPath, ItemResponseSchema, type StashItem } from "@stash/schema";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Button } from "@/ui";
 import { call, keys } from "./api-client";
-import { pill } from "./Panel";
 import { useInvalidateLibrary, usePictureProgress } from "./queries";
 
 export function CatchUp() {
@@ -34,8 +34,8 @@ export function usePictureDetails(item: StashItem) {
   const status = <>
     {detail?.status === "pending" && <p role="status" className="text-xs text-muted-foreground">Still looking at this picture</p>}
     {suggestion && suggestion !== title && <div className="flex flex-wrap items-center gap-3 text-sm text-muted-foreground">Suggested title · {suggestion}
-      {item.provenance.origin !== "library" && <button className={pill} disabled={accept.isPending} onClick={() => accept.mutate(suggestion)}>{accept.isPending ? "Saving…" : "Use title"}</button>}
-      {accept.isError && <p role="alert">Couldn’t change the title. Try again.</p>}
+      {item.provenance.origin !== "library" && <Button variant="secondary" size="sm" busy={accept.isPending} onClick={() => accept.mutate(suggestion)}>Use title</Button>}
+      {accept.isError && <p role="alert" className="text-destructive">Couldn’t change the title. Try again.</p>}
     </div>}
   </>;
   return { title, status, tags: detail?.automatic.includes("tags") ? detail.tags : item.tags, automatic: detail?.automatic.includes("tags") };
