@@ -104,7 +104,7 @@ const Tile = memo(function Tile({ summary, rect, size, inView, selecting, select
   return (
     <div role="listitem" data-testid="grid-tile" data-item-id={summary.id} data-size={size} className="group absolute" style={{ transform: `translate(${rect.x}px, ${rect.y}px)`, width: rect.width, height: rect.height }}>
       <Link href={`/i/${encodeURIComponent(summary.id)}`} scroll={false} onClick={onClick} role={selecting ? "button" : undefined} onKeyDown={selecting ? (e) => { if (e.key === " ") { e.preventDefault(); if (!e.repeat) choose(); } } : undefined} aria-label={board && selecting && entries?.length ? `${name}, ${shared ? `${picked} of ${entries.length} saves selected` : entries[0]?.part || "whole item"}` : name} aria-pressed={selecting ? (mixed ? "mixed" : selected) : undefined} data-testid="grid-tile-link" className={cn("block h-full w-full overflow-hidden rounded-grid bg-placeholder outline-none focus-visible:ring-2 focus-visible:ring-ring", selected && "ring-2 ring-brand")}>
-        <div className="h-full w-full [&>*]:h-full [&>*]:w-full"><PreviewWidthContext.Provider value={rect.width}><Card summary={summary} size={size} inView={inView} /></PreviewWidthContext.Provider></div>
+        <div className="@container/tile h-full w-full [&>*]:h-full [&>*]:w-full"><PreviewWidthContext.Provider value={rect.width}><Card summary={summary} size={size} inView={inView} /></PreviewWidthContext.Provider></div>
       </Link>
       {selecting && (selected || shared) && (
         <Badge aria-hidden className={cn("pointer-events-none absolute top-1 left-1 flex h-5 min-w-5 items-center justify-center gap-0.5 px-1 py-0 font-medium tabular-nums", selected && "bg-brand text-paper")}>

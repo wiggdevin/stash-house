@@ -3,7 +3,7 @@ import { ScopedImg } from "@/lib/auth/scoped-tags";
 import type { CardProps, DetailProps, SheetProps } from "@/contracts";
 import { CardShell, DetailShell, displayUrl, PosterTile, ratioOf, sheetDetail, SheetShell } from "../shared/ui";
 
-export const GifCard = ({ summary, inView }: CardProps) => <CardShell summary={summary}><PosterTile summary={summary} inView={inView} chip="Gif" playable="image" /></CardShell>;
+export const GifCard = ({ summary, inView }: CardProps) => <CardShell summary={summary}><PosterTile summary={summary} inView={inView} chip="GIF" playable="image" /></CardShell>;
 
 export function GifDetail({ item }: DetailProps<"gif">) {
   const p = item.payload, src = displayUrl(p.media, p.poster);

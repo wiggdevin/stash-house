@@ -19,7 +19,7 @@ export function TrayTile({ s, selected, disabled, selectMode, favorite, pick, pi
   const lowerEdge = caption ? "bottom-9" : "bottom-0", show = (on: boolean) => (on ? "opacity-100 disabled:opacity-100" : HOVER_SHOW);
   return (
     <li data-testid={`canvas-tray-item-${s.id}`} aria-label={`${KIND_RENDERERS[s.kind].label}: ${s.title}`} data-selected={selected || undefined} onPointerDown={(e) => { if (!disabled && !(e.target as HTMLElement).closest("button")) onPress(s, e); }} onClick={(e) => { if (!disabled && !(e.target as HTMLElement).closest("button") && (selectMode || e.metaKey || e.ctrlKey || e.shiftKey)) onSelect(s, e); }} className="group relative mb-2 min-h-[88px] cursor-grab touch-pan-y overflow-hidden rounded-row bg-gray-900 select-none">
-      <div className={cn("pointer-events-none", caption && "[&_figure>div]:min-h-[124px]")}><Card summary={s} size="small" inView={false} /></div>
+      <div className={cn("pointer-events-none", caption && "[&_figure>div]:min-h-[124px]", favorite ? "[&_[data-tile-label]]:px-6" : "max-[641px]:[&_[data-tile-label]]:px-6 pointer-coarse:[&_[data-tile-label]]:px-6")}><Card summary={s} size="small" inView={false} /></div>
       {selected && <span aria-hidden className="pointer-events-none absolute inset-0 z-[1] rounded-row ring-2 ring-white ring-inset" />}
       <FavoriteButton itemId={s.id} itemTitle={s.title} compact className={cn(iconButton, "top-0 left-0", show(favorite))} />
       <IconButton icon={Plus} label={`Add ${s.title} to the canvas`} data-testid={`canvas-tray-add-${s.id}`} disabled={disabled} onClick={() => onAdd(s)} className={cn(iconButton, "top-0 right-0 disabled:opacity-50")} />

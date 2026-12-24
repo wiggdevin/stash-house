@@ -60,6 +60,14 @@ describe("cards", () => {
       expect(tile.getByTestId("card-poster").dataset.original).toBe(mediaUrl(next.media));
     });
 
+    it("keeps the title of a text tile whole and writes chips as text that stays inside the tile", () => {
+      const text = renderCard(summaryOf(FIXTURES.prompt, { cover: null }), "small");
+      expect(text.getByText(FIXTURES.prompt.title).classList.contains("shrink-0")).toBe(true);
+      cleanup();
+      const chip = renderCard(summaryOf(FIXTURES["site-template"], { cover, hasPrompt: true }), "small", false).getByTestId("tile-chip");
+      expect([chip.textContent, chip.querySelector("svg"), chip.classList.contains("truncate")]).toEqual([chip.getAttribute("aria-label"), null, true]);
+    });
+
     it("video tiles carry responsive VIDEO chip and never serve raw svg covers", () => {
       const chip = renderCard(summaryOf(FIXTURES.video, { cover, playable }), "medium", false).container.querySelector("[data-testid='tile-chip']");
       expect(chip?.textContent).toMatch(/video/i); expect(chip?.classList.contains("max-sm:h-4")).toBe(true);
