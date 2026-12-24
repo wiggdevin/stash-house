@@ -1,13 +1,11 @@
 "use client";
-import { Badge, control } from "@/ui";
+import { Badge } from "@/ui";
 import { Renderer, type Library } from "@openuidev/react-lang";
 import { appPath, ItemResponseSchema, type StashItem } from "@stash/schema";
 import { motion, useReducedMotion } from "motion/react";
 import { REDUCED, RISE } from "@/agent-ui/dock/motion";
 import { usePanelErrors } from "@/genui/PanelBoundary";
 
-// Class helpers for the maker inspectors that share these actions.
-export const PANEL_BUTTON = control("primary", "sm");
 export const PANEL_LABEL = "text-xs leading-4 font-normal text-muted-foreground";
 export const PANEL_RUBRIC = "text-xs leading-4 font-medium text-muted-foreground";
 
