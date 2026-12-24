@@ -260,7 +260,7 @@ export function SitePlanEditor({ makeId, state, busy, pendingEdits, canvasPick =
             <Notice testId="site-plan-build-confirm-text">The site is rebuilt as one page from this list. Sections not in the list, other pages and a shared header or footer will be lost.</Notice>
             <div className="flex flex-wrap gap-2">
               <Button size="sm" onClick={() => pressBuild(true)} disabled={locked || !plan.sections.length} data-testid="site-plan-build-confirm-go">Rebuild site</Button>
-              <Button ref={cancelButton} size="sm" variant="secondary" onClick={cancelConfirm} data-testid="site-plan-build-confirm-cancel">Cancel</Button>
+              <Button ref={cancelButton} size="sm" variant="quiet" onClick={cancelConfirm} data-testid="site-plan-build-confirm-cancel">Cancel</Button>
             </div>
           </div>
         )}

@@ -92,7 +92,7 @@ function CropEditor({ item, onClose }: { item: ImageItem; onClose: () => void })
             {boards.data?.map((b) => <option key={b.id} value={b.id}>{b.title}</option>)}
           </Field></div>
           <div className="ml-auto flex gap-2">
-            <Button variant="secondary" disabled={busy} onClick={onClose}>Cancel</Button>
+            <Button variant="quiet" disabled={busy} onClick={onClose}>Cancel</Button>
             <Button busy={busy} disabled={!!drag || !valid || missingBoard} onClick={submit}>Save crop</Button>
           </div>
         </div>

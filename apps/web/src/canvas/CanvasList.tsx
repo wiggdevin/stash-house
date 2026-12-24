@@ -2,12 +2,11 @@
 import { appPath } from "@stash/schema";
 import { ArrowLeft, Trash2 } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { Dialog } from "radix-ui";
-import { useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "@/lib/auth/scoped-link";
 import { cn } from "@/lib/cn";
+import { ConfirmDialog } from "@/library/boards/ConfirmDialog";
 import { Button, control, EmptyState, focusRing, Tooltip } from "@/ui";
-import { PANEL } from "./chrome";
 import { canvasApiPath, type CanvasAuthority } from "./sync-grant";
 
 type CanvasSummary = { id: string; title: string; createdAt: string; makes: number };
@@ -17,6 +16,8 @@ export function CanvasList({ initial, authority }: { initial: CanvasSummary[]; a
   const router = useRouter(), input = useRef<HTMLInputElement>(null), returnFocus = useRef<HTMLElement | null>(null);
   const [deleted, setDeleted] = useState(() => new Set<string>()), [creating, setCreating] = useState(false), [createError, setCreateError] = useState("");
   const [target, setTarget] = useState<CanvasSummary | null>(null), [deleting, setDeleting] = useState(false), [deleteError, setDeleteError] = useState("");
+  // The deleted row is gone, so focus moves to the next one.
+  useEffect(() => { if (target) return () => returnFocus.current?.focus(); }, [target]);
   const canvases = initial.filter((c) => !deleted.has(c.id));
 
   async function create(event: FormEvent) {
@@ -83,21 +84,9 @@ export function CanvasList({ initial, authority }: { initial: CanvasSummary[]; a
         </ul>
       ) : <EmptyState>Name a canvas to start.</EmptyState>}
       {target && (
-        <Dialog.Root open onOpenChange={(open) => { if (!open && !deleting) setTarget(null); }}>
-          <Dialog.Portal>
-            <Dialog.Overlay className="fixed inset-0 z-50 bg-[rgb(var(--base-black)/0.6)]" />
-            <Dialog.Content data-hotkey-boundary aria-busy={deleting} onCloseAutoFocus={(e) => { e.preventDefault(); returnFocus.current?.focus(); }}
-              className={cn(PANEL, "fixed top-1/2 left-1/2 z-50 max-h-[90dvh] w-[calc(100%-2rem)] max-w-sm -translate-1/2 overflow-y-auto rounded-panel p-6")}>
-              <Dialog.Title className="text-xl font-medium text-white [overflow-wrap:anywhere]">Delete “{target.title}”?</Dialog.Title>
-              <Dialog.Description className="mt-2 text-sm text-muted-foreground">Its link stops working.{target.makes > 0 && " Saved makes stay on disk."}</Dialog.Description>
-              {deleteError && <p role="alert" className="mt-3 text-sm text-destructive">{deleteError}</p>}
-              <div className="mt-6 flex justify-end gap-2">
-                <Dialog.Close asChild><Button variant="secondary" disabled={deleting}>Cancel</Button></Dialog.Close>
-                <Button variant="danger" busy={deleting} onClick={deleteCanvas}>Delete canvas</Button>
-              </div>
-            </Dialog.Content>
-          </Dialog.Portal>
-        </Dialog.Root>
+        <ConfirmDialog testId="canvas-delete-dialog" title={`Delete “${target.title}”?`} confirm="Delete canvas" danger busy={deleting} error={deleteError} onConfirm={deleteCanvas} onCancel={() => setTarget(null)}>
+          Its link stops working.{target.makes > 0 && " Saved makes stay on disk."}
+        </ConfirmDialog>
       )}
     </main>
   );
