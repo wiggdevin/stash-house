@@ -1,7 +1,7 @@
 "use client";
 import { appPath, INSPIRATION_ID, INSPIRATION_RESULTS_MAX, InspirationCollectionSchema, type Board, type InspirationCollection, type InspirationResult } from "@stash/schema";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, BookmarkPlus, CircleAlert, Ellipsis, Frame, Loader2, SquareMousePointer, Trash2, X } from "lucide-react";
+import { ArrowLeft, BookmarkPlus, CircleAlert, Ellipsis, LayoutDashboard, Loader2, SquareMousePointer, Trash2, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { z } from "zod";
@@ -191,7 +191,7 @@ function MoreActions({ save, place }: { save: () => void; place: () => void }) {
         className="top-auto bottom-full mt-0 mb-2 w-56 rounded-card border-0 bg-raised inner-rim max-sm:right-1.5 sm:mb-3.5">
         <div ref={rows} tabIndex={-1}>
           <Row onClick={save}><BookmarkPlus aria-hidden className="size-4" />Save to library</Row>
-          <Row onClick={place}><Frame aria-hidden className="size-4" />Add to canvas</Row>
+          <Row onClick={place}><LayoutDashboard aria-hidden className="size-4" />Add to canvas</Row>
         </div>
       </Popover>
     </div>
