@@ -20,8 +20,8 @@ export function readScore(json: string | null): StoredScore | null {
     const s = JSON.parse(json) as Omit<StoredScore, "unread" | "unreadMore"> & { unread?: unknown; unreadMore?: unknown }, whole = (t: ScoreSummary["motion"]["moves"]) => [t.matched, t.of, t.notMeasured].every(Number.isFinite);
     // Scores from before the unread checks were named have none of them. What cannot be understood is counted, never dropped in silence, and a pass has nothing open.
     const given: unknown[] = Array.isArray(s.unread) ? s.unread : [], unread = given.filter(isUnread), more = Number.isInteger(s.unreadMore) && (s.unreadMore as number) > 0 ? (s.unreadMore as number) : 0;
-    if (s.verdict === "pass" && (given.length || (s.unread !== undefined && !Array.isArray(s.unread)) || (s.unreadMore !== undefined && s.unreadMore !== 0))) return null;
-    return VERDICTS.has(s.verdict) && whole(s.motion.moves) && whole(s.motion.parts) && Number.isFinite(s.picture.faults) && Number.isFinite(s.openGaps) && Array.isArray(s.corrections) ? { ...s, unread, unreadMore: more + given.length - unread.length } : null;
+    if (s.verdict === "pass" && (given.length || (s.unread !== undefined && !Array.isArray(s.unread)) || (s.unreadMore !== undefined && s.unreadMore !== 0) || s.openGaps || s.picture.faults || [s.motion.moves, s.motion.parts].some((t) => t.notMeasured || t.matched !== t.of))) return null;
+    return VERDICTS.has(s.verdict) && whole(s.motion.moves) && whole(s.motion.parts) && Number.isFinite(s.picture.faults) && Number.isFinite(s.openGaps) && Array.isArray(s.corrections) && s.corrections.every((c) => typeof c === "string") ? { ...s, unread, unreadMore: more + given.length - unread.length } : null;
   } catch { return null; }
 }
 /** An auditor's opinion is not a score and never becomes one. */

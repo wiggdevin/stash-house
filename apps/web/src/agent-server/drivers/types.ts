@@ -28,6 +28,8 @@ export interface ToolSurface<N extends string = AgentToolName> {
   names: readonly N[];
   /** Tools whose results carry images. Antigravity opens those from files, checked against the run's receipts. */
   sight: ReadonlySet<N>;
+  /** How many images one run may open, when that differs from the chat's. */
+  imageReads?: number;
   codex: {
     /** null: the server's own Codex CLI. A wrapper keeps its own sign-in, so `signIn` is false and no login is linked. */
     bin: string | null; signIn: boolean; effort: string; tier: string | null;

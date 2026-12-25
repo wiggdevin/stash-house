@@ -261,6 +261,9 @@ describe("what is said of a score", () => {
   it("reads older scores as before, and a damaged list neither breaks it nor reads as a pass", () => {
     expect(shown(open)).toMatchObject({ verdict: "not_fully_measured", notes: [open.corrections[0], expect.stringContaining("footage cut from the video")] });
     expect(readScore(JSON.stringify(miss))).toMatchObject({ verdict: "miss", unread: [], unreadMore: 0 });
+    // A pass that says itself that something is off or unread is no pass, and a correction is always a sentence.
+    for (const wrong of [{ openGaps: 1 }, { picture: { ok: true, faults: 1 } }, { motion: { ...pass.motion, moves: tally(4, 5) } }, { motion: { ...pass.motion, parts: tally(2, 2, 1) } }, { corrections: [7] }]) expect(readScore(JSON.stringify({ ...pass, ...wrong }))).toBeNull();
+    expect(readScore(JSON.stringify(pass))).toMatchObject({ verdict: "pass" });
     for (const bad of ["x", 5, null, {}, [null], [{ ...unread[1], why: 3 }], [{ ...unread[1], startMs: null }], [{ ...unread[1], kind: "other" }]]) {
       const s = { ...open, corrections: [], unread: bad, unreadMore: "many" }, got = readScore(JSON.stringify(s))!;
       expect(got).toMatchObject({ verdict: "not_fully_measured", unread: [], unreadMore: Array.isArray(bad) ? 1 : 0 });

@@ -17,7 +17,7 @@ import { GET as modelsRoute } from "@/app/api/motion/models/route";
 import { remoteTemplateDecision } from "@/lib/auth/remote-routes";
 import { policyForMethod, routePolicies } from "@/lib/auth/route-policy";
 import { BASE, post } from "../server/helpers";
-import { informed, motion, picture, project, removeTemps, run, scope, send, SIZE, spec, tempStores } from "./kit";
+import { informed, motion, picture, project, removeTemps, run, scope, send, SIZE, spec, tempStores, withMedia } from "./kit";
 
 tempStores("motion-projects"); afterEach(removeTemps);
 
@@ -156,21 +156,21 @@ describe("media and exports", () => {
     expect((await mediaRoute(long, ctx(p.id))).status).toBe(413);
   });
   it("exports one file with the media inside, as a download", async () => {
-    const path = saveUpload(await png(), getStore(scope())).path, p = await started(picture({ root: "store", path }));
+    const path = saveUpload(await png(), getStore(scope())).path, id = withMedia(picture({ root: "store", path }));
     for (const [kind, type, part] of [["html", "text/html", "<!doctype html>"], ["react", "text/plain", "export"]] as const) {
-      const res = await exportRoute(get(`?kind=${kind}`), at(p.id, 1)), body = await res.text();
+      const res = await exportRoute(get(`?kind=${kind}`), at(id, 1)), body = await res.text();
       expect([res.status, res.headers.get("content-type")!.split(";")[0], res.headers.get("x-content-type-options"), res.headers.get("content-security-policy")]).toEqual([200, type, "nosniff", "sandbox; default-src 'none'"]);
       expect(res.headers.get("content-disposition")).toMatch(/^attachment; filename="[\w.-]+"$/);
       expect(body).toContain(part); expect(body).toContain("data:image/png;base64,"); expect(body).not.toContain("uploads/");
     }
-    expect((await exportRoute(get("?kind=zip"), at(p.id, 1))).status).toBe(400);
-    expect(() => exportProject(scope(), p.id, 1, "html", { ...EXPORT_LIMITS, html: 10 })).toThrow("Export it as React");
-    expect(() => exportProject(scope(), p.id, 1, "react", { ...EXPORT_LIMITS, reactFolder: 10 })).toThrow("Use smaller files");
+    expect((await exportRoute(get("?kind=zip"), at(id, 1))).status).toBe(400);
+    expect(() => exportProject(scope(), id, 1, "html", { ...EXPORT_LIMITS, html: 10 })).toThrow("Export it as React");
+    expect(() => exportProject(scope(), id, 1, "react", { ...EXPORT_LIMITS, reactFolder: 10 })).toThrow("Use smaller files");
   });
   it("sends a component as a folder when its media is too large for one file", async () => {
     const noise = await sharp({ create: { width: 700, height: 700, channels: 3, background: "#808080", noise: { type: "gaussian", mean: 128, sigma: 60 } } }).png().toBuffer();
     expect(noise.length).toBeGreaterThan(EXPORT_LIMITS.reactFile);
-    const p = await started(picture({ root: "store", path: saveUpload(noise, getStore(scope())).path })), res = await exportRoute(get("?kind=react"), at(p.id, 1)), body = Buffer.from(await res.arrayBuffer());
+    const id = withMedia(picture({ root: "store", path: saveUpload(noise, getStore(scope())).path })), res = await exportRoute(get("?kind=react"), at(id, 1)), body = Buffer.from(await res.arrayBuffer());
     expect([res.status, res.headers.get("content-type"), res.headers.get("content-disposition")]).toEqual([200, "application/zip", expect.stringMatching(/^attachment; filename="\w+\.zip"$/)]);
     expect(body.includes(noise)).toBe(true); expect(body.includes(Buffer.from("public/motion/"))).toBe(true); expect(body.includes(Buffer.from("Put the public folder in your project"))).toBe(true); expect(body.includes(Buffer.from("data:image"))).toBe(false);
   });

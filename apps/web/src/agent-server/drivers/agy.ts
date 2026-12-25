@@ -129,11 +129,11 @@ function writeHome<N extends string>(i: DriverInput<N>, home: string, tools: N[]
   w(join(conf, "hooks.json"), q({ "stash-only": { PreToolUse: [{ matcher: ".*", hooks: [{ type: "command", command: `${shellWord(process.execPath)} ${shellWord(hook)}`, timeout: 10 }] }] } }, null, 2));
   w(join(conf, "mcp_config.json"), q({ mcpServers: { [surface.server]: { command: mcp.command, args: mcp.args, env: receipts ? { ...mcp.env, STASH_AGY_VIEWS: receipts } : mcp.env, tools: Object.fromEntries(tools.map((t) => [t, { eager: true }])) } } }, null, 2));
   w(join(cli, "settings.json"), q({ trustedWorkspaces: [work] }, null, 2));
-  w(join(gem, "GEMINI.md"), sight ? `${i.system}\n\n${agySightRule([...surface.sight])}\n` : `${i.system}\n`);
+  w(join(gem, "GEMINI.md"), sight ? `${i.system}\n\n${agySightRule(tools.filter((t) => surface.sight.has(t)))}\n` : `${i.system}\n`);
   return { work, receipts };
 }
 
-export function handleAgy<N extends string = AgentToolName>(model: string, configured: readonly N[], brains: readonly string[] = [], receipts?: string, surface: Pick<ToolSurface<N>, "server" | "names"> = STASH_SURFACE as unknown as ToolSurface<N>) {
+export function handleAgy<N extends string = AgentToolName>(model: string, configured: readonly N[], brains: readonly string[] = [], receipts?: string, surface: Pick<ToolSurface<N>, "server" | "names" | "imageReads"> = STASH_SURFACE as unknown as ToolSurface<N>) {
   const PREFIX = prefixOf(surface.server), KNOWN = new Set<string>(surface.names);
   const texts = new Map<number, string>(), started = new Set<number>(), imageReads = new Set<number>(), planSteps = new Set<number>(), opened = new Set<string>();
   const expected = () => (receipts ? readFileSync(receipts, "utf8").split("\n").filter(Boolean) : []);
@@ -164,7 +164,7 @@ export function handleAgy<N extends string = AgentToolName>(model: string, confi
               if (s.state === "DONE") { opened.add(hash); sink.imageOpened?.(hash); }
             } catch { return sink.violation("The agent was stopped because the image could not be verified for this run.", toolName); }
           }
-          if (imageReads.add(idx).size > AGY_MAX_IMAGE_READS) sink.violation("The agent was stopped: it opened more images than a run allows.", toolName);
+          if (imageReads.add(idx).size > (surface.imageReads ?? AGY_MAX_IMAGE_READS)) sink.violation("The agent was stopped: it opened more images than a run allows.", toolName);
           return;
         }
         if (toolName === "update_steps" && (params === undefined || params === null || planRefusal(params) === null)) {

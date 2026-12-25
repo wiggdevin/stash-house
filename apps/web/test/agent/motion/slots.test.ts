@@ -297,6 +297,8 @@ describe("a person's own picture", () => {
   it("cannot be claimed by a run for a picture that was cut from the video", () => {
     const cutOne = { root: "store" as const, path: `uploads/u_${"a".repeat(32)}.png` }, base = wants(cut(), { media: cutOne } as never);
     expect(slot(keepMedia(wants({ from: "user" }, { media: cutOne } as never), base).spec)).toMatchObject({ media: cutOne, provenance: { from: "reference" } });
+    // Nor can it call any other stored file the person's: on the first version, or on a later one.
+    for (const from of [null, base]) expect(slot(keepMedia(wants({ from: "user" }, { media: { root: "store", path: `uploads/u_${"b".repeat(32)}.mp4` } } as never), from).spec).media).toBeNull();
     // Nor can a run name a file as cut from the video that no version had there.
     expect(slot(keepMedia(wants(cut({ frameMs: 100 }), { media: cutOne } as never), base).spec).media).toBeNull();
   });

@@ -12,6 +12,8 @@ export { capturePartBoxes, type CapturedBox, type PartBoxes } from "./boxes";
 export { readPng, type Pixels } from "./png";
 
 export const CAPTURE_LIMITS = { maxFrames: 5_400, maxFps: 60, maxScratchBytes: 4 * 1024 ** 3 } as const;
+/** The rate to draw a piece at: that of its video, as far as one capture reaches. */
+export const mp4Fps = (sourceFps: number, durationMs: number): number => Math.min(sourceFps, CAPTURE_LIMITS.maxFps, Math.floor((CAPTURE_LIMITS.maxFrames * 1000) / durationMs));
 export interface CaptureInput { width: number; height: number; fps: number; /** Defaults to the page's own length. */ durationMs?: number }
 export interface CapturedFrame { index: number; timeMs: number; png: Buffer }
 

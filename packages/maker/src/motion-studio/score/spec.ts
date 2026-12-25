@@ -2,7 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { MotionStudioSpec } from "@stash/schema";
-import { exportMp4, frameTimes, type CaptureOptions, type PageSource } from "../frames";
+import { exportMp4, frameTimes, mp4Fps, type CaptureOptions, type PageSource } from "../frames";
 import { lanesFor } from "../frames/boxes";
 import { PAGE_ORIGIN, withMotionPages } from "../frames/page";
 import { colorOf, motionAssets } from "../compile";
@@ -81,7 +81,7 @@ export async function scoreSpec({ reference, measurement, spec: given, files, ou
   const began = performance.now(), spec = checked(given), page = specPage(spec, files);
   // Either job failing stops the other, so nothing goes on rendering for an answer that will not come.
   const other = new AbortController(), base = oneDeadline(options), opts = { ...base, signal: options.signal ? AbortSignal.any([options.signal, other.signal]) : other.signal }, left = () => ({ ...opts, timeoutMs: Math.max(1, opts.until - Date.now()) });
-  const fps = Math.min(60, 1000 / measurement.source.frameMs), size = { width: spec.width, height: spec.height }, dir = out ? null : await mkdtemp(join(tmpdir(), "motion-score-")), video = out ?? join(dir!, "render.mp4");
+  const fps = mp4Fps(1000 / measurement.source.frameMs, spec.durationMs), size = { width: spec.width, height: spec.height }, dir = out ? null : await mkdtemp(join(tmpdir(), "motion-score-")), video = out ?? join(dir!, "render.mp4");
   const since = (t: number) => +((performance.now() - t) / 1000).toFixed(1), halt = (e: unknown): never => { other.abort(); throw e; };
   try {
     let render = 0, laid = 0; const jobs = [

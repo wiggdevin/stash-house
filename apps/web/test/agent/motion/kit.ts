@@ -66,6 +66,12 @@ export const spec = (over: Record<string, unknown> = {}): MotionStudioSpec => ({
 }) as MotionStudioSpec;
 /** The small spec with a picture beside the card. */
 export const picture = (media: unknown) => { const s = spec(); return { ...s, html: `${s.html}<img data-part="photo" data-slot="photo">`, styles: { ...s.styles, photo: { position: "absolute", left: 400, top: 20, width: 100, height: 100 } }, slots: [...s.slots, { id: "photo", kind: "image", media, alt: "A mug", provenance: { from: "user" } }] } as unknown as MotionStudioSpec; };
+/** A first version that already holds what only a person can put in, such as a picture of their own. */
+export function withMedia(s: unknown): string {
+  const p = project(), r = informed(p.id);
+  motion().commitVersion(r.run.id, r.token, "motion_submit_spec", 0, { specJson: JSON.stringify(s), originalFootage: 0 });
+  return p.id;
+}
 /** A valid spec of exactly `bytes`, filled up with text slots of characters that take three bytes each. */
 export function specOf(bytes: number = MOTION_STUDIO_LIMITS.maxBytes): MotionStudioSpec {
   const s = spec(), slots = s.slots as { id: string; kind: "text"; value: string }[], MAX = MOTION_STUDIO_LIMITS.maxTextChars;

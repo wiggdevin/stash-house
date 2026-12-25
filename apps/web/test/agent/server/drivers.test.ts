@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { AgentToolName } from "@stash/schema";
-import { AGY_MAX_IMAGE_READS, AGY_MAX_PLAN_STEPS, AGY_SIGHT_RULE, agyBrain, agyConfig, agyDriver, agyHookScript, agySettings, handleAgy, isOffloadedImage, planRefusal, removeOffloadedCopies, shellWord } from "@/agent-server/drivers/agy";
+import { AGY_MAX_IMAGE_READS, AGY_MAX_PLAN_STEPS, agySightRule, agyBrain, agyConfig, agyDriver, agyHookScript, agySettings, handleAgy, isOffloadedImage, planRefusal, removeOffloadedCopies, shellWord } from "@/agent-server/drivers/agy";
 import { handleClaude } from "@/agent-server/drivers/claude";
 import { checkCodexInventory, codexConfigToml, codexToolNames, codexTools, handleCodex, lockedCatalog } from "@/agent-server/drivers/codex";
 import type { Sink } from "@/agent-server/drivers/types";
@@ -226,7 +226,7 @@ describe("antigravity driver, plan checklist & sight", () => {
         const args = seeing.launch.args, home = join(dir, "agy", "see");
         expect(args.slice(args.indexOf("--mode"), args.indexOf("--mode") + 2)).toEqual(["--mode", "accept-edits"]);
         expect(JSON.parse(args[args.indexOf("--settings") + 1]!)).toEqual(agySettings([home], [join(home, "work")]));
-        expect(readFileSync(join(home, ".gemini", "GEMINI.md"), "utf8")).toContain(AGY_SIGHT_RULE);
+        expect(readFileSync(join(home, ".gemini", "GEMINI.md"), "utf8")).toContain(agySightRule(["view_items"]));
         const rPath = () => JSON.parse(readFileSync(join(home, ".gemini/config/mcp_config.json"), "utf8")).mcpServers.stash.env.STASH_AGY_VIEWS;
         const first = rPath(); writeFileSync(first, "old"); seeing.dispose?.();
         const resumed = await agyDriver.prepare({ ...base, conversationId: "see", resume: CONV, allowed: new Set<AgentToolName>(["view_items"]) } as never);
@@ -235,7 +235,7 @@ describe("antigravity driver, plan checklist & sight", () => {
         resumed.dispose?.();
         const blindPrep = await agyDriver.prepare({ ...base, conversationId: "blind", allowed: new Set<AgentToolName>(["search_library"]) } as never);
         expect([blindPrep.launch.args.includes("--mode"), blindPrep.launch.args.includes("--settings")]).toEqual([false, false]);
-        expect(readFileSync(join(dir, "agy", "blind", ".gemini", "GEMINI.md"), "utf8")).not.toContain(AGY_SIGHT_RULE);
+        expect(readFileSync(join(dir, "agy", "blind", ".gemini", "GEMINI.md"), "utf8")).not.toContain(agySightRule(["view_items"]));
       }
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });

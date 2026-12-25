@@ -45,7 +45,8 @@ function settle(s: MotionStudioSlot, was: MediaSlot | undefined, old: readonly M
   if (s.kind === "text" || s.kind === "audio") return s;
   // A stored cut stays a cut, whatever the run calls it.
   const cut = s.media && old.find((o) => o.provenance.from === "reference" && same(o.media, s.media)), now = cut && s.provenance.from === "user" ? { ...s, provenance: cut.provenance } : s;
-  if (now.provenance.from === "user") return now;
+  // Only a person puts their own media in. A file that a run calls theirs and that is not is taken out, or footage of the video could pass for new work.
+  if (now.provenance.from === "user") return now.media && !old.some((o) => o.provenance.from === "user" && same(o.media, now.media)) ? { ...now, media: null } : now;
   const known = [...(was ? [was] : []), ...old].find((o) => o.media && o.kind === now.kind && sameCut(o.provenance, now.provenance));
   // How far stored footage reaches is known from the store, never from what a run says.
   if (now.kind === "video" && now.provenance.from === "reference") {

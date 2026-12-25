@@ -5,7 +5,7 @@
  */
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { MOTION_CREDENTIAL_HEADER, MOTION_MCP_NAME, MOTION_RUN_HEADER, MOTION_TOOL_INPUTS, MotionCallResponseSchema, type MotionToolName } from "@stash/schema";
+import { MOTION_CREDENTIAL_HEADER, MOTION_MCP_NAME, MOTION_RECEIPTS_MAX, MOTION_RUN_HEADER, MOTION_TOOL_INPUTS, MotionCallResponseSchema, type MotionToolName } from "@stash/schema";
 import { recordImageReceipts } from "../receipts";
 import { readMotionConfig, type MotionMcpConfig } from "./config";
 
@@ -17,8 +17,6 @@ const DESCRIPTIONS: Record<MotionToolName, string> = {
   motion_report_audit: "Report what you found when comparing the spec with the video. Changes nothing.",
   motion_answer_findings: "Say for each finding in the brief whether you fixed it or left it, and why. Call it once, after your last change is stored.",
 };
-/** Every picture a run can be shown: 3 for each of 20 looks at the video, 4 for each of 8 hand-ins, and those that show the look. */
-export const MOTION_RECEIPTS_MAX = 100;
 /** The server cuts its own answers at whole messages, below what every CLI shows. This only holds back an answer that is not its own. */
 const CALL_TIMEOUT_MS = 90_000, ANSWER_MAX = 9_500;
 /** Says only what this run can do: a tool named here is one it has. */

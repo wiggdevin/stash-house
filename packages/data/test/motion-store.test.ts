@@ -256,6 +256,16 @@ describe("a maker and its auditor", () => {
     const plain = informed({ baseRevision: 2 });
     expect(refusal(() => motion.recordAnswers(plain.run.id, plain.token, [answer(1)]))).toBe("tool");
   });
+  it("counts a check only when its run came to its end", () => {
+    submit(informed());
+    const check = () => { const r = informed({ model: "gpt-6.3-astra", role: "auditor", baseRevision: 1 }); motion.recordAudit(r.run.id, r.token, { verdict: "pass", summary: "", findings: [] }); return r.run.id; };
+    const [ended, broke, stopped] = [check(), check(), check()]; motion.endRun(ended, "done"); motion.endRun(broke, "failed"); motion.endRun(stopped, "stopped");
+    expect([ended, broke, stopped].map((id) => motion.run(id)!.audit?.verdict ?? null)).toEqual(["pass", null, null]);
+    // A server that went away never saw whether this one looked at its pictures.
+    const left = check(); expect(motion.run(left)!.audit!.verdict).toBe("pass");
+    motion.endAbandonedRuns(now + 1);
+    expect([motion.run(left)!.status, motion.run(left)!.audit]).toEqual(["failed", null]);
+  });
   it("counts answers alone as done when a server left the run open", () => {
     submit(informed());
     const r = fixing(); motion.recordAnswers(r.run.id, r.token, [answer(1), answer(2)]);

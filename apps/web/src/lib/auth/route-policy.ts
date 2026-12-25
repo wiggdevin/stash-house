@@ -87,7 +87,7 @@ export const routePolicies: Record<string, Partial<Record<string, RoutePolicy>>>
 
 export const pagePolicies: Record<string, RoutePolicy> = {
   "/design": "self",
-  "/motion": "self", "/motion/[id]": "self",
+  "/motion": "operator", "/motion/[id]": "operator",
   "/": "shared", "/b/[boardId]": "shared", "/boards": "shared", "/inbox": "shared", "/inspiration": "self", "/inspiration/[id]": "self", "/new": "shared", "/search": "shared",
   "/i/[itemId]": "shared", "/canvas": "shared", "/canvas/[canvasId]": "shared", "/agent-log": "owner",
   "/connect-agents": "fenced-5", "/connect-assistant": "fenced-5", "/connect-extension": "fenced-5", "/makes/site/[makeId]": "fenced-6",

@@ -11,21 +11,20 @@ import { motionGlobals } from "@/agent-server/motion/state";
 import { GET as exportRoute } from "@/app/api/motion/projects/[id]/versions/[revision]/export/route";
 import { readLines } from "@/motion-ui/client";
 import { BASE, sleep } from "../server/helpers";
-import { informed, picture, project, removeTemps, scope, send, temp, tempStores } from "./kit";
+import { picture, removeTemps, scope, temp, tempStores, withMedia } from "./kit";
 
 tempStores("motion-mp4"); afterEach(removeTemps);
 const jobs = () => join(dirname(process.env.STASH_DB!), "motion-work", "jobs"), left = () => (existsSync(jobs()) ? readdirSync(jobs()) : []);
 const ask = (id: string, signal?: AbortSignal) => exportRoute(new Request(`${BASE}/api/motion/projects/${id}/versions/1/export?kind=mp4`, { signal }), { params: Promise.resolve({ id, revision: "1" }) });
 type Line = { type: string; ratio?: number | null; bytes?: number };
-async function started() {
-  const photo = await sharp({ create: { width: 40, height: 40, channels: 3, background: "#ff0000" } }).png().toBuffer(), p = project();
-  expect((await send(informed(p.id), "motion_submit_spec", { baseRevision: 0, spec: picture({ root: "store", path: saveUpload(photo, getStore(scope())).path }) })).text).toContain("revision 1");
-  return p.id;
+async function withPhoto() {
+  const photo = await sharp({ create: { width: 40, height: 40, channels: 3, background: "#ff0000" } }).png().toBuffer();
+  return withMedia(picture({ root: "store", path: saveUpload(photo, getStore(scope())).path }));
 }
 
 describe.skipIf(!resolveFfmpeg() || !resolveChromium())("an MP4 of a version", () => {
   it("says how far it is, then sends a video of the same size and length, and leaves nothing", async () => {
-    const res = await ask(await started()), lines: Line[] = [], bytes = Buffer.concat(await readLines(res, (l) => { lines.push(l as Line); return (l as Line).type === "file"; }));
+    const res = await ask(await withPhoto()), lines: Line[] = [], bytes = Buffer.concat(await readLines(res, (l) => { lines.push(l as Line); return (l as Line).type === "file"; }));
     expect([res.status, lines.at(-1)]).toEqual([200, { type: "file", bytes: bytes.length }]);
     const ratios = lines.flatMap((l) => (typeof l.ratio === "number" ? [l.ratio] : [])); expect(ratios.length).toBeGreaterThan(3); expect([...ratios].sort((a, b) => a - b)).toEqual(ratios);
     const file = join(temp(), "out.mp4"), { ffmpeg, ffprobe } = resolveFfmpeg()!; writeFileSync(file, bytes);
@@ -36,7 +35,7 @@ describe.skipIf(!resolveFfmpeg() || !resolveChromium())("an MP4 of a version", (
     expect([left(), motionGlobals().jobs.busy, motionGlobals().jobs.kill.size]).toEqual([[], false, 0]);
   }, 90_000);
   it("stops the work when whoever asked goes away", async () => {
-    const quit = new AbortController(), res = await ask(await started(), quit.signal), reader = res.body!.getReader();
+    const quit = new AbortController(), res = await ask(await withPhoto(), quit.signal), reader = res.body!.getReader();
     await reader.read(); await sleep(500); quit.abort(); await reader.cancel();
     expect([left(), motionGlobals().jobs.busy, motionGlobals().jobs.kill.size]).toEqual([[], false, 0]);
   }, 60_000);

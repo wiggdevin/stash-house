@@ -99,7 +99,8 @@ const toRun = (r: Row): MotionRun => ({
   selection: r.selection_json == null ? null : z.array(z.string()).parse(json(r.selection_json)), instruction: String(r.instruction),
   tools: z.array(StoredMotionToolSchema).parse(json(r.tools)), status: MotionRunStatusSchema.parse(r.status),
   createdAt: Number(r.created_at), deadlineAt: Number(r.deadline_at), endedAt: r.ended_at == null ? null : Number(r.ended_at), calls: Number(r.calls), views: Number(r.views), writes: Number(r.writes),
-  audit: r.audit_json == null ? null : (json(r.audit_json) as MotionAudit),
+  // An auditor whose run did not end well did not do the check it reports, for one because it never opened the pictures it was given. Its verdict counts nowhere.
+  audit: r.audit_json == null || !["running", "done"].includes(String(r.status)) ? null : (json(r.audit_json) as MotionAudit),
   loopId: String(r.loop_id), auditor: r.auditor == null ? null : String(r.auditor), given: r.given_json == null ? null : (json(r.given_json) as MotionGiven), answers: r.answers_json == null ? null : (json(r.answers_json) as MotionAnswer[]),
   pagesNeeded: Numbers.parse(json(r.pages_needed)), pagesRead: Numbers.parse(json(r.pages_read)), framesSeen: z.array(Numbers).parse(json(r.frames_seen)),
 });
@@ -259,9 +260,9 @@ export class MotionStore {
       return this.run(id);
     });
   }
-  /** Runs an earlier server process left open: nothing is working on them any more. One that had stored something is done, as after any other end. */
+  /** Runs an earlier server process left open: nothing is working on them any more. A maker that had stored something is done, as after any other end. An auditor is not: whether it looked at what it was given is only known at its end. */
   endAbandonedRuns(startedBefore: number): void {
-    this.store.prepare("UPDATE motion_runs SET status = CASE WHEN audit_json IS NOT NULL OR answers_json IS NOT NULL OR base_revision > start_revision THEN 'done' ELSE 'failed' END, ended_at = ? WHERE workspace_id = :workspace AND user_id = :actor AND status = 'running' AND created_at < ?").run(this.clock(), startedBefore);
+    this.store.prepare("UPDATE motion_runs SET status = CASE WHEN answers_json IS NOT NULL OR base_revision > start_revision THEN 'done' ELSE 'failed' END, ended_at = ? WHERE workspace_id = :workspace AND user_id = :actor AND status = 'running' AND created_at < ?").run(this.clock(), startedBefore);
   }
   /** The server gave the run this brief page. */
   gavePage(id: string, page: number): void { this.note(id, (run) => (run.pagesRead.includes(page) ? null : ["pages_read", [...run.pagesRead, page].sort((a, b) => a - b)])); }

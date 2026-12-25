@@ -99,6 +99,9 @@ function stillRow(ref: RegionTrace, got: RegionTrace, b: Bounds): Partial<ScoreR
 const within = (times: readonly number[], b?: Bounds) => (b ? times.filter((t) => t >= b.startMs && t <= b.endMs) : times);
 const inMask = (m: Mask, box: ScoreGap["box"], a: number, b: number) => { const { x, y, w, h } = box ?? { x: 0, y: 0, w: 1, h: 1 }, e = 0.005; return m.roi[0] <= x + e && m.roi[1] <= y + e && m.roi[2] >= x + w - e && m.roi[3] >= y + h - e && m.startMs <= a + TOLERANCE_MS && m.endMs >= b - TOLERANCE_MS; };
 
+/** A gap of a single frame has no length, and still lies in the span it starts. */
+const gapIn = (g: Pick<ScoreGap, "startMs" | "endMs">, s: Bounds) => { const a = g.startMs ?? 0, b = g.endMs ?? Infinity; return a < s.endMs && (b > s.startMs || a >= s.startMs); };
+
 /** A difference has to cover this much of a part before it speaks against the part's own row. A smaller one is told as what it is. */
 const TOUCH = 0.1;
 /**
@@ -206,11 +209,11 @@ export async function scoreRun(input: ScoreInput, captured: Record<string, BoxSa
       if (r.status === "miss" && !touched && !wrong && !off) { r.status = "unmeasured"; r.why = `${measured[`${r.shot === null ? "" : `${r.shot}/`}${r.part}`] ?? "the two videos were not cut into the same pieces here"}, and ${unsure(r, own)}`; }
     }
   }
-  const gaps: ScoreResult["gaps"] = (input.gaps ?? []).filter((g) => spans.some((s) => (g.startMs ?? 0) < s.endMs && (g.endMs ?? Infinity) > s.startMs)).map((g) => ({ ...g, status: g.startMs === undefined && g.endMs === undefined && !g.box ? "note" : masks.some((m) => inMask(m, g.box, g.startMs ?? 0, g.endMs ?? 0)) ? "excluded" : "open" }));
+  const gaps: ScoreResult["gaps"] = (input.gaps ?? []).filter((g) => spans.some((s) => gapIn(g, s))).map((g) => ({ ...g, status: g.startMs === undefined && g.endMs === undefined && !g.box ? "note" : masks.some((m) => gapIn(g, m) && inMask(m, g.box, g.startMs ?? 0, g.endMs ?? ref.durationMs)) ? "excluded" : "open" }));
 
   const counts = count(rows), open = gaps.filter((g) => g.status === "open"), instructions: string[] = [];
   const judge = (c: Record<RowStatus, number>, faults: number, unread: number): ScoreVerdict => (c.miss || faults ? "miss" : c.unmeasured || unread || !c.pass ? "not_fully_measured" : "pass");
-  const perShot = asked.map((s) => { const own = rows.filter((r) => r.shot === s.id), c = count(own), faults = areas.filter((x) => x.fromMs < s.endMs && x.toMs >= s.startMs).length, v = judge(c, faults, open.filter((g) => (g.startMs ?? 0) < s.endMs && (g.endMs ?? Infinity) > s.startMs).length); return { id: s.id, verdict: v, pass: v === "pass", counts: c, areas: faults }; });
+  const perShot = asked.map((s) => { const own = rows.filter((r) => r.shot === s.id), c = count(own), faults = areas.filter((x) => x.fromMs < s.endMs && x.toMs >= s.startMs).length, v = judge(c, faults, open.filter((g) => gapIn(g, s)).length); return { id: s.id, verdict: v, pass: v === "pass", counts: c, areas: faults }; });
   const own = judge(counts, areas.length + (lengthOk ? 0 : 1) + (shapeOk ? 0 : 1), open.length), verdict: ScoreVerdict = own === "pass" && perShot.some((s) => !s.pass) ? "not_fully_measured" : own;
 
   if (!shapeOk) instructions.push(`The render has another shape: ${gates.shape.render}, and the reference is ${gates.shape.reference}. Use the reference's shape; places cannot be compared until then.`);

@@ -71,6 +71,7 @@ export async function createMotionProject(scope: StoreScope, from: MotionVideoFr
       const timed = onFrames(m), brief = measuredBrief(timed), files = getStore(scope);
       // A preview is not worth a failed project: without a still the screen shows the video itself.
       const still = await posterOf(file, facts, signal).catch((e: unknown) => { if (signal.aborted) throw e; console.warn("[motion] no still could be read"); return null; });
+      signal.throwIfAborted();
       const saved = [saveUpload(readFileSync(file), files).path];
       try {
         const poster = still && saveUpload(still, files).path;

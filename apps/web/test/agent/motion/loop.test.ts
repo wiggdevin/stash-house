@@ -102,6 +102,12 @@ describe.skipIf(!resolveFfmpeg() || !resolveChromium())("DeepSeek's 20 minutes",
 });
 
 describe.skipIf(!resolveFfmpeg())("a check that does not come to its end", () => {
+  it("counts for nothing, even with a report, when its run broke a rule", async () => {
+    const p = project(undefined, clip()); seats([{ calls: make }], [{ calls: [...read, look, audit("pass")], extraTools: ["Bash"] }]);
+    const events = await lines(await begin(p.id, { lineup }));
+    expect(story(events).slice(-1)).toEqual(["done: unfinished"]); expect(story(events).some((s) => s.startsWith("audit of"))).toBe(false);
+    expect([views(p.id), runsOf(p.id)[1]!.status]).toEqual([[[1, "unfinished", null]], "failed"]);
+  }, 60_000);
   it("keeps the maker's version, and never calls it checked", async () => {
     const p = project(undefined, clip()); seats([{ calls: make }], [{ calls: read }]);
     const events = await lines(await begin(p.id, { lineup }));

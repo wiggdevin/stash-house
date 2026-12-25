@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { MotionStudioSpecSchema } from "@stash/schema";
 import { cutFootage, type FootageInput } from "./footage";
-import { CAPTURE_LIMITS, exportMp4, withMotionPage } from "./frames";
+import { exportMp4, mp4Fps, withMotionPage } from "./frames";
 import type { MotionAssetFile } from "./export";
 import { measureVideo, MeasurementSchema } from "./measure";
 import { motionPage } from "./page";
@@ -28,8 +28,6 @@ export type { FootageCut, FootageResult } from "./footage";
 /** `progress` is a share from 0 to 1, and is only sent when it is really known. */
 export type MotionJobEvent = { type: "progress"; ratio: number } | { type: "done" } | { type: "failed"; reason: string; message: string };
 
-/** The rate an MP4 is made at: the video's own, unless that is more than one capture may hold. */
-export const mp4Fps = (sourceFps: number, durationMs: number): number => Math.min(sourceFps, CAPTURE_LIMITS.maxFps, Math.floor((CAPTURE_LIMITS.maxFrames * 1000) / durationMs));
 
 export async function runMotionJob(job: MotionJob, signal: AbortSignal, on: (ratio: number) => void): Promise<void> {
   if (job.kind === "measure") {

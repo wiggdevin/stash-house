@@ -34,7 +34,7 @@ const namesMatrix = (ffprobe: string, file: string, signal?: AbortSignal) => new
 const grab = (bin: FrameReader, file: string, seek: number, width: number, height: number, signal: AbortSignal) => new Promise<Buffer>((resolve, reject) => {
   execFile(bin.ffmpeg, [
     "-hide_banner", "-nostdin", "-v", "error", "-threads", "2", "-max_pixels", String(VIEW_VIDEO_MAX_PIXELS), "-protocol_whitelist", "file", "-format_whitelist", VIEW_VIDEO_FORMAT_WHITELIST,
-    "-ss", seek.toFixed(6), "-i", `file:${file}`, "-frames:v", "1", "-vf", `scale=${width}:${height}${bin.matrix ? `:in_color_matrix=${bin.matrix}` : ""},format=rgb24`, "-f", "rawvideo", "pipe:1",
+    "-ss", seek.toFixed(6), "-i", `file:${file}`, "-map", "0:V:0", "-frames:v", "1", "-vf", `scale=${width}:${height}${bin.matrix ? `:in_color_matrix=${bin.matrix}` : ""},format=rgb24`, "-f", "rawvideo", "pipe:1",
   ], { encoding: "buffer", signal, timeout: FRAME_TIMEOUT_MS, killSignal: "SIGKILL", maxBuffer: width * height * 3 + 1024, env: { PATH: "/usr/bin:/bin" } as unknown as NodeJS.ProcessEnv },
   (err, out) => (err ? reject(err) : out.length === width * height * 3 ? resolve(out) : reject(new Error(out.length ? "short frame" : NO_FRAME))));
 });
