@@ -91,7 +91,7 @@ describe("validation", () => {
     const style = (s: object) => errorsOf({ ...card(), styles: { ...card().styles, "row-a": s } });
     expect(style({ background: "url(https://example.com/x.png)" })).toContain("use a hex colour");
     expect(style({ fontFamily: "x;}</style>" })).toContain("font");
-    expect(errorsOf({ ...withHtml('<div data-part="tip"></div>'), styles: { tip: { width: 0, height: 0, borderLeftWidth: 20 } } })).toContain("draw a shape");
+    expect(errorsOf({ ...withHtml('<div data-part="tip"></div>'), styles: { tip: { width: 0, height: 0, borderLeftWidth: 20, borderBottomWidth: 20 } } })).toContain("draw a shape");
     expect(errorsOf(withHtml(`<div data-part="grid">${Array.from({ length: 61 }, (_, i) => `<div data-part="c${i}"></div>`).join("")}</div>`))).toContain("draw a picture");
     expect(errorsOf({ ...card(), slots: [{ ...card().slots[0], media: { root: "store", path: "a/logo.SVG" } }] })).toContain("SVG files are not allowed");
   });
@@ -122,6 +122,41 @@ describe("validation", () => {
     const r = validateMotionSpec(s); expect(r.ok && r.warnings.map((w) => w.message).join()).toContain('headline: the last of its 35 members finishes at 2060 ms, after scene "Opening" ends at 2000 ms');
     const c = card(); c.slots[0] = { id: "photo", kind: "image", media: { root: "store", path: "a.png" }, alt: "", provenance: { from: "reference", frameMs: 40, region: { x: 0, y: 0, width: 0.5, height: 0.5 } } };
     expect(good(c).report.reused).toEqual([{ slot: "photo", what: "photo, cut from the reference" }]);
+  });
+});
+
+describe("validation, the harder cases", () => {
+  const estimated = { status: "estimated" } as const, warningsOf = (spec: unknown) => { const r = validateMotionSpec(spec); return r.warnings.map((w) => w.message).join("\n"); };
+  const box = (style: object) => ({ ...withHtml('<div data-part="line"></div>'), styles: { line: style } });
+
+  it("turns away a document that is too large before reading it", () => {
+    const start = performance.now(), html = "<p>".repeat(4_000_000);
+    expect(errorsOf({ ...card(), html })).toContain("bytes and may be 524288"); expect(performance.now() - start).toBeLessThan(500); expect(errorsOf({ ...card(), html: undefined, x: "a".repeat(600_000) }).split("\n")).toHaveLength(1);
+    const loop: Record<string, unknown> = {}; loop.self = loop; expect(errorsOf(loop)).toContain("JSON");
+  });
+  it.each(["img", "video"])("refuses a text track on %s", (tag) => {
+    const c = card(); c.tracks.push({ id: "words", target: { part: "photo" }, prop: "text", keys: [{ t: 0, v: "a" }], source: estimated });
+    if (tag === "video") { c.html = c.html.replace("<img", "<video").replace('data-slot="photo">', 'data-slot="photo"></video>'); c.slots[0] = { ...c.slots[0], kind: "video" } as never; }
+    expect(errorsOf(c)).toContain("photo: it shows a picture, so it cannot have a text track");
+  });
+  it("allows a line drawn by one border, not a shape drawn by several", () => {
+    const line = { borderStyle: "solid", borderColor: "#cccccc" } as const;
+    expect(errorsOf(box({ ...line, width: 200, height: 0, borderTopWidth: 1 }))).toBe(""); expect(errorsOf(box({ ...line, width: 0, height: 200, borderLeftWidth: 1 }))).toBe(""); expect(errorsOf(box({ ...line, width: 200, height: 0, borderWidth: 0, borderBottomWidth: 2 }))).toBe("");
+    for (const edges of [{ borderWidth: 10 }, { borderTopWidth: 10, borderLeftWidth: 10 }, { borderWidth: 10, borderTopWidth: 0 }]) expect(errorsOf(box({ ...line, width: 0, height: 0, ...edges }))).toContain("several borders");
+  });
+  it("finds two tracks at once even when a third one sits between them", () => {
+    const c = card(), y = (id: string, from: number, to: number): MotionStudioTrack => ({ id, target: { part: "count" }, prop: "y", keys: [{ t: from, v: 0 }, { t: to, v: 5 }], source: estimated }); c.tracks.push(y("long", 0, 1000), y("short", 100, 200), y("late", 500, 600));
+    expect(errorsOf(c)).toContain('"long" and "short"'); expect(errorsOf(c)).toContain('"long" and "late"'); c.tracks.splice(-3, 3, y("a", 0, 100), y("b", 100, 200), y("c", 200, 300)); expect(errorsOf(c)).toBe("");
+  });
+  it("leaves members out of the checks of a track that leaves them out", () => {
+    const c = card(), words: MotionStudioTrack = { id: "say", target: { group: "said", except: ["title"] }, prop: "text", keys: [{ t: 0, v: "a" }], source: estimated };
+    c.html = c.html.replace('data-part="title"', 'data-part="title" data-group="said" data-slot="heading"').replace(">Today &amp; later<", "><").replace('<p data-part="count"', '<p data-part="count" data-group="said"'); c.slots.push({ id: "heading", kind: "text", value: "Today" }); c.tracks = [words];
+    expect(errorsOf(c)).toBe("");
+    const late = card(); late.tracks[0]!.stagger = { eachMs: 900 }; late.tracks[1]!.stagger = { eachMs: 0 }; expect(warningsOf(late)).toContain("finishes at 2200 ms"); late.tracks[0]!.target = { group: "rows", except: ["row-c"] }; expect(warningsOf(late)).toBe("");
+  });
+  it("refuses a slant that is too steep for its box", () => {
+    const tall = (slant: number) => ({ ...withHtml('<p data-part="word">Tall</p>'), styles: { word: { width: 40, height: 200 } }, fit: { word: { mode: "stretch", slant } } });
+    expect(errorsOf(tall(20))).toContain("word: a slant of 20 degrees moves the top of a 200 px tall box 73 px sideways, and the box is 40 px wide; use a smaller slant or a wider box"); expect(errorsOf(tall(-20))).toContain("a slant of -20 degrees"); expect(errorsOf(tall(10))).toBe("");
   });
 });
 
