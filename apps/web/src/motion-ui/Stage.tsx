@@ -50,7 +50,7 @@ export function Stage({ project, preview: incoming, selection, select, move, pla
   const ready = !preview || (shown?.generation === generation && failed !== generation);
   const previous = useRef({ generation, had: !!preview });
   const [playing, setPlaying] = useState(() => !!preview && !selection.length && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<{ message: string; retry: boolean }>();
   const settled = useRef(-1);
   const footage = spec?.slots.some(s => s.kind === "video" && s.media);
   const markers = useMemo(() => {
@@ -80,9 +80,9 @@ export function Stage({ project, preview: incoming, selection, select, move, pla
     if (video.current) video.current.currentTime = videoTime(at);
     show(at);
   }
-  function fail(message: string) {
+  function fail(message: string, retry = false) {
     setPlaying(false);
-    setError(message);
+    setError({ message, retry });
   }
   async function failedFrame(message: string) {
     if (failedGeneration.current === generation) return;
@@ -94,7 +94,7 @@ export function Stage({ project, preview: incoming, selection, select, move, pla
       refreshed.current = await refresh(generation);
       return;
     }
-    setError(`Component couldn’t load. ${message}`);
+    fail(`Component couldn’t load. ${message}`);
   }
   function choose(ids: string[]) { setPlaying(false); select(ids); }
 
@@ -118,7 +118,7 @@ export function Stage({ project, preview: incoming, selection, select, move, pla
       setPlaying(now => !selection.length && (now || first));
     }
     previous.current = { generation, had: !!preview };
-    setError("");
+    setError(undefined);
     settled.current = -1;
   }, [generation]);
   useEffect(() => {
@@ -133,7 +133,7 @@ export function Stage({ project, preview: incoming, selection, select, move, pla
       if (!footage && duration <= source.durationMs && el.paused) void el.play().catch(blocked);
     }
     function blocked() {
-      if (active) fail("The reference couldn’t play. Check the video and press play again.");
+      if (active) fail("The reference couldn’t play. Check the video and press play again.", true);
     }
     if (playhead.current >= duration) { el.currentTime = 0; show(0); }
     // Footage inside the component needs a completed seek before the next
@@ -253,7 +253,7 @@ export function Stage({ project, preview: incoming, selection, select, move, pla
       <div className="flex items-center justify-self-center">
         <IconButton size="lg" icon={StepBack} label="Previous frame" onClick={() => step(-1)} />
         <IconButton size="lg" variant="primary" icon={playing && ready ? Pause : Play} label={playing && ready ? "Pause" : "Play"}
-          disabled={!ready || !!error} onClick={() => setPlaying(!playing)} />
+          disabled={!ready || (!!error && !error.retry)} onClick={() => { setError(undefined); setPlaying(!playing); }} />
         <IconButton size="lg" icon={StepForward} label="Next frame" onClick={() => step(1)} />
       </div>
       <div className="flex items-center justify-self-end gap-1 sm:gap-2">
@@ -266,6 +266,6 @@ export function Stage({ project, preview: incoming, selection, select, move, pla
         </label>
       </div>
     </div>
-    {error && <p className="text-sm text-destructive" role="alert">{error} Reopen the project if this continues.</p>}
+    {error && <p className="text-sm text-destructive" role="alert">{error.message} Reopen the project if this continues.</p>}
   </section>;
 }

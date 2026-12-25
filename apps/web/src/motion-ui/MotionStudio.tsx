@@ -43,7 +43,8 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [pendingScores, setPendingScores] = useState<number[]>([]);
   const [moveNotice, setMoveNotice] = useState<{ revision: number; text: string }>();
-  const [running, setRunning] = useState(false);
+  const [runMode, setRunMode] = useState<"sent" | "following">();
+  const running = !!runMode;
   const [phase, setPhase] = useState("");
   const [loop, setLoop] = useState<Progress>();
   const [failure, setFailure] = useState("");
@@ -73,7 +74,9 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
     if (error || modelError) setCollapsed(false);
   }, [error, modelError]);
 
-  const dirty = Object.keys(changes).length > 0 || Object.values(drafts).some(text => text.trim() && (!running || text !== loop?.input.instruction));
+  const runScope = (loop?.input.selection ?? []).join(",");
+  const dirty = saving || Object.keys(changes).length > 0 ||
+    Object.entries(drafts).some(([key, text]) => text.trim() && (runMode !== "sent" || key !== runScope));
   useEffect(() => {
     const block = (e: DragEvent) => { if (e.dataTransfer?.files?.length || e.dataTransfer?.types?.includes("Files")) e.preventDefault(); };
     window.addEventListener("dragover", block);
@@ -135,7 +138,8 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
 
   const maker = models?.find(m => m.id === makerId && m.available && eligible(m, "maker"));
   const auditor = models?.find(m => m.id === auditorId && m.available && eligible(m, "auditor") && m.id !== makerId);
-  const draft = drafts[scope] ?? (!scope && view?.project.revision === 0 ? view.project.request : "");
+  const draft = running && loop && runScope === scope ? loop.input.instruction :
+    drafts[scope] ?? (!scope && view?.project.revision === 0 ? view.project.request : "");
   const busy = saving || loading || running;
   const historical = view?.revision !== view?.project.revision;
 
@@ -176,12 +180,12 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
     } catch (e) {
       showFailure(`Couldn’t confirm the stop. ${problem(e)} Reload to check the project before another run.`);
     } finally {
-      if (active.current === job) { active.current = null; setRunning(false); ask.current?.focus(); }
+      if (active.current === job) { active.current = null; setRunMode(undefined); ask.current?.focus(); }
     }
   }
 
   async function run(instruction: string, parts: string[], live?: NonNullable<typeof view>["project"]["run"]) {
-    if ((!maker && !live) || !view || historical || busy || active.current) return;
+    if ((!live && (!maker || looking)) || !view || historical || busy || active.current) return;
     if (!live && parts.some(p => !view.preview?.parents.has(p))) {
       showFailure("The selected parts changed. Select them again before retrying.");
       return;
@@ -195,9 +199,10 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
     const job = { controller, input };
     active.current = job;
     setMoveNotice(undefined);
-    setDrafts(all => ({ ...all, [parts.join(",")]: instruction }));
+    const following = !!live;
+    if (!following) setDrafts(all => ({ ...all, [parts.join(",")]: instruction }));
     setCollapsed(false);
-    setRunning(true); setFailure(""); setRetry(undefined);
+    setRunMode(following ? "following" : "sent"); setFailure(""); setRetry(undefined);
     setPhase(""); setPanel(undefined);
     let progress: Progress = { input, phase: live ? "Reconnecting" : "Starting", seats: {}, audits: {}, checks: 0 };
     setLoop(progress);
@@ -235,9 +240,27 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
           break;
         } catch (e) {
           if (controller.signal.aborted) return;
+          if (!live && e && typeof e === "object" && "code" in e && e.code === "busy") {
+            showFailure(problem(e), input);
+            return;
+          }
           refreshed = await load();
           if (controller.signal.aborted) return;
-          if (!refreshed?.project.run) throw e;
+          if (failure || isStale(e) || !refreshed) throw e;
+          if (!refreshed.project.run) {
+            if (refreshed.revision <= input.baseRevision) throw e;
+            // A cut can race the final store. Require a version from this stream
+            // or its replay before treating the newer project as our result.
+            if (!progress.version) {
+              opened = refreshed.revision;
+              progress = { input, phase: "Reconnecting", seats: {}, audits: {}, checks: 0 };
+              await client.follow(id, on, controller.signal);
+              if (controller.signal.aborted) return;
+              if (failure) throw failure;
+              if (!progress.version) throw e;
+            }
+            break;
+          }
           live = refreshed.project.run;
           opened = Math.max(opened, refreshed.revision);
           setPhase("Reconnecting…");
@@ -263,7 +286,7 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
         return;
       }
       if (progress.done?.note) setPanel("progress");
-      setDrafts(all => ({ ...all, [parts.join(",")]: "" }));
+      if (!following) setDrafts(all => ({ ...all, [parts.join(",")]: "" }));
       setPhase("");
     } catch (e) {
       if (controller.signal.aborted) return;
@@ -276,7 +299,7 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
         : `Run failed. ${problem(e)} Check the instruction or lineup and retry.`, input);
     } finally {
       if (active.current === job && !controller.signal.aborted) {
-        active.current = null; setRunning(false);
+        active.current = null; setRunMode(undefined);
       }
     }
   }
@@ -307,7 +330,7 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
     const launch = startOnOpen.current;
     startOnOpen.current = false;
     const live = view.project.run;
-    if (live && !error && !historical) {
+    if (live && !error && !failure && !historical) {
       setRounds(live.input.fixRounds);
       setMakerId(live.input.lineup.find(s => s.role === "maker")?.model ?? "");
       setAuditorId(live.input.lineup.find(s => s.role === "auditor")?.model ?? "");
@@ -319,7 +342,7 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
     if (launch && maker && !live && !view.revision) {
       void run(view.project.request || "Recreate the motion in this video.", []);
     }
-  }, [view, maker, busy, id, error]);
+  }, [view, maker, busy, id, error, failure]);
 
   if (!view) return <div className="mx-auto grid max-w-2xl gap-stack py-12">
     <Button href="/motion" variant="quiet" size="lg" icon={ArrowLeft} className="justify-self-start">Projects</Button>
@@ -346,8 +369,11 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
   }
   const apply: Save = async make => {
     if (historical || running) return false;
-    const ok = await save(async baseRevision => {
-      const edit = checkedEdit(await make(async file => (await client.uploadMedia(id, file)).media));
+    const ok = await save(async (baseRevision, latest) => {
+      if (!latest) throw new Error("Reload the latest version before editing.");
+      const change = await make(async file => (await client.uploadMedia(id, file)).media, latest);
+      if (!change) return;
+      const edit = checkedEdit(change);
       const version = await client.edit(id, { baseRevision, edit });
       if (edit.op === "offset") {
         const before = versions.find(v => v.revision === baseRevision)?.warnings ?? [];
@@ -428,7 +454,7 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
         {missing ? <><span className="sm:hidden">{missing} not recreated</span><span className="max-sm:hidden">{reportLabel}</span></> : reportLabel}
       </Button>}
       <IconButton icon={Images} label="Pictures for the look" size="lg" pressed={panel === "look"} onClick={(e: React.MouseEvent<HTMLButtonElement>) => toggle("look", e.currentTarget)} />
-      {current && <Export client={client} id={id} revision={revision} />}
+      {current && <Export client={client} id={id} revision={revision} saving={saving} />}
     </header>
     <div className="contents lg:flex lg:flex-1 lg:gap-stack">
       <div className="contents min-w-0 lg:flex lg:flex-1 lg:flex-col">
@@ -487,7 +513,7 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
           {(error || failure || modelError) && <p role="alert" className="mb-float text-sm leading-relaxed text-destructive">{error || failure || modelError}
             {error && <Button size="lg" variant="quiet" onClick={() => load()}>Reload</Button>}</p>}
           {retryMissing && retry && <Field as="textarea" label="The original parts are gone. Select new parts to reuse this instruction." readOnly value={retry.instruction} />}
-          {retry && !retryMissing && !sameRetry && <Button size="lg" variant="secondary" disabled={blocked || !maker}
+          {retry && !retryMissing && !sameRetry && <Button size="lg" variant="secondary" disabled={blocked || looking || !maker}
             onClick={() => { choose(retry.selection ?? []); void run(retry.instruction, retry.selection ?? []); }}>Retry</Button>}
           {inspecting && drafts[""] && <p className="text-xs text-muted-foreground">Project draft kept</p>}
           {typeof hidden === "number" && <p className="text-xs text-muted-foreground">Selection isn’t visible here.</p>}
@@ -550,7 +576,7 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
           <Button icon={SlidersHorizontal} size="lg" variant="quiet" className="min-w-11 px-3 text-sm" pressed={panel === "lineup"}
             onClick={() => setPanel(panel === "lineup" ? undefined : "lineup")}><span className="max-w-48 truncate max-md:sr-only">{maker?.label}{auditor && ` + ${auditor.label}`} · Lineup</span></Button>
           {running ? <Button size="lg" icon={Square} busy={phase === "Stopping"} onClick={stop}>Stop</Button> :
-            <Button size="lg" type="submit" icon={ArrowUp} className="min-w-11 px-3 text-sm" disabled={busy || !maker || (!draft.trim() && !sameRetry && !!revision)}>
+            <Button size="lg" type="submit" icon={ArrowUp} className="min-w-11 px-3 text-sm" disabled={busy || looking || !maker || (!draft.trim() && !sameRetry && !!revision)}>
               <span className="max-sm:sr-only">{sameRetry ? "Retry" : revision ? "Ask" : "Make component"}</span>
             </Button>}
         </Surface>

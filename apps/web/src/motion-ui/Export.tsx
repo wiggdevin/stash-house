@@ -3,7 +3,7 @@ import { Download } from "lucide-react";
 import { Button, Row, Surface } from "@/ui";
 import { percent, problem, type ExportKind, type MotionStudioClient } from "./client";
 
-export function Export({ client, id, revision }: { client: MotionStudioClient; id: string; revision: number }) {
+export function Export({ client, id, revision, saving }: { client: MotionStudioClient; id: string; revision: number; saving: boolean }) {
   const [open, setOpen] = useState(false);
   const [progress, setProgress] = useState<number | null>();
   const [error, setError] = useState("");
@@ -39,10 +39,10 @@ export function Export({ client, id, revision }: { client: MotionStudioClient; i
     onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false); }}>
     <div>
       {progress === undefined ? <Button ref={trigger} size="lg" icon={Download} variant="primary" className="max-sm:size-11 max-sm:p-0"
-        aria-expanded={open} onClick={() => setOpen(!open)}><span className="max-sm:sr-only">Export</span></Button>
+        busy={saving} aria-expanded={open} onClick={() => setOpen(!open)}><span className="max-sm:sr-only">{saving ? "Saving before export…" : "Export"}</span></Button>
         : <Button ref={trigger} size="lg" variant="secondary" onClick={() => { active.current?.abort(); active.current = null; setProgress(undefined); }}>Cancel{percent(progress)}</Button>}
       {open && <Surface variant="raised" className="absolute right-0 top-full z-20 mt-2 w-44 p-1">
-        {(["react", "html", "mp4"] as const).map(kind => <Row key={kind} onClick={() => download(kind)}>
+        {(["react", "html", "mp4"] as const).map(kind => <Row key={kind} disabled={saving} onClick={() => download(kind)}>
           {kind === "react" ? "React" : kind.toUpperCase()}
         </Row>)}
       </Surface>}

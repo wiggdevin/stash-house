@@ -91,7 +91,7 @@ export function MotionHome({ client = motionClient, item: start, links = true }:
   useEffect(() => {
     const over = (e: DragEvent) => { e.preventDefault(); setDragging(true); };
     const leave = (e: DragEvent) => { if (!e.relatedTarget) setDragging(false); };
-    const drop = (e: DragEvent) => { 
+    const drop = (e: DragEvent) => {
       e.preventDefault(); setDragging(false);
       const files = [...e.dataTransfer?.files ?? []], pictures = files.filter(f => f.type.startsWith("image/"));
       if (files.length > pictures.length) choose(files.find(f => !pictures.includes(f)));

@@ -94,7 +94,7 @@ export function useProject(client: MotionStudioClient, id: string) {
 
   // A drag may finish while the previous edit is saving. Resolve its base
   // only when the queue reaches it. Never replay across a failed write.
-  function save(action: (base: number) => Promise<Version>) {
+  function save(action: (base: number, preview?: Preview) => Promise<Version | undefined>) {
     const previous = queue.current ?? Promise.resolve(true);
     setSaving(true);
     const result = previous.then(async ok => {
@@ -102,7 +102,8 @@ export function useProject(client: MotionStudioClient, id: string) {
       if (!base || !ok) return false;
       setError("");
       try {
-        const version = await action(base.project.revision);
+        const version = await action(base.project.revision, base.preview);
+        if (!version) return true;
         const current = latest.current;
         if (!current || current.project.revision >= version.revision) return true;
         // The write is final. Keep the last frame while the new document opens.

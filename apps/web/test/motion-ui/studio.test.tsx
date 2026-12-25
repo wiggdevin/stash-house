@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { MOTION_MODEL_REGISTRY } from "@stash/schema";
 import { MotionHome } from "@/motion-ui/MotionHome";
 import { MotionStudio } from "@/motion-ui/MotionStudio";
-import { motionClient, scoreText, type MotionStudioClient, type RunEvent, type RunInput } from "@/motion-ui/client";
+import { motionClient, MotionError, scoreText, type MotionStudioClient, type RunEvent, type RunInput } from "@/motion-ui/client";
 import { buildPreview } from "@/motion-ui/preview";
 import { renderUI } from "../ui/render";
 import { ad, card, COLOUR_CLIP } from "../../../../packages/maker/test/fixtures/motion-studio";
@@ -1822,10 +1822,11 @@ it("uses the stored revision even if a frame refresh started during the write", 
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
+const leaving = () => window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+
 it("warns about an unsaved draft, prevents file drops and returns historical focus", async () => {
   await open();
   expect(fireEvent.drop(window, { dataTransfer: { files: [video()] } })).toBe(false);
-  const leaving = () => window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
   expect(leaving()).toBe(true);
   change(ask, "Draft");
   expect(leaving()).toBe(false);
@@ -1849,3 +1850,176 @@ it.each([[202, true, "stopping"], [200, false, "ended"], [200, true, "stopped"]]
     expect(await motionClient.stop("1")).toBe(expected);
   },
 );
+
+function holdEdit(client: MotionStudioClient) {
+  const edit = client.edit;
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  vi.spyOn(client, "edit").mockImplementationOnce(async (...args) => { await wait; return edit(...args); });
+  return () => act(async () => release());
+}
+
+it("computes queued X from the latest position of the original selection", async () => {
+  const client = await open(), finish = holdEdit(client), frame = connect();
+  frame.hit("title");
+  change("X", "10"); enter("X");
+  change("X", "20"); enter("X");
+  frame.hit("photo");
+  await finish();
+  expect((await client.version("1", 3)).spec.offsets).toEqual({ title: { x: 20, y: 0 } });
+});
+
+it("reports a missing queued property without writing to another part", async () => {
+  const client = await open(), finish = holdEdit(client);
+  connect().hit("title");
+  vi.spyOn(client, "version").mockResolvedValueOnce({ spec: ad(), urls: {} });
+  change("X", "10"); enter("X");
+  change("Copy", "New title"); enter("Copy");
+  await finish();
+  expect(screen.getByRole("alert").textContent).toContain("property is no longer available");
+  expect(client.edit).toHaveBeenCalledTimes(1);
+});
+
+it("saves a return to the original copy while the change is pending", async () => {
+  const client = await open(), finish = holdEdit(client);
+  connect().hit("title");
+  const original = value("Copy");
+  change("Copy", "Temporary"); enter("Copy");
+  change("Copy", original); enter("Copy");
+  await finish();
+  expect(client.edit).toHaveBeenCalledTimes(2);
+  expect(value("Copy")).toBe(original);
+});
+
+it("warns before leaving until queued drags have saved", async () => {
+  const client = await open(), finish = holdEdit(client), frame = connect();
+  frame.hit("title", false, 5);
+  frame.hit("title", false, 8);
+  expect(leaving()).toBe(false);
+  await finish();
+  expect(leaving()).toBe(true);
+});
+
+it("blocks export of a superseded version until the edit saves", async () => {
+  const client = await open(), finish = holdEdit(client);
+  const download = vi.spyOn(client, "exportFile").mockImplementation(() => new Promise(() => {}));
+  click("Export");
+  connect().hit("title", false, 5);
+  expect(button("Saving before export…").getAttribute("aria-busy")).toBe("true");
+  click("HTML");
+  expect(download).not.toHaveBeenCalled();
+  await finish();
+  click("HTML");
+  expect(download.mock.calls[0]?.[1]).toBe(2);
+});
+
+it("keeps this instruction when a busy project refuses a start", async () => {
+  const client = await open(), read = client.open;
+  client.open = async id => ({ ...await read(id), run: { input: initial, startedAt: 12 } });
+  const follow = vi.spyOn(client, "follow");
+  vi.spyOn(client, "run").mockRejectedValueOnce(new MotionError("Already working.", "busy"));
+  change(ask, "My instruction");
+  click("Ask");
+  expect((await screen.findByRole("alert")).textContent).toContain("Already working.");
+  expect(value(ask)).toBe("My instruction");
+  expect(follow).not.toHaveBeenCalled();
+});
+
+it("returns the local draft after following another run in the same field", async () => {
+  const client = await open();
+  change(ask, "My draft");
+  vi.spyOn(client, "version").mockRejectedValueOnce(new Error("Expired"));
+  connect().reply({ type: "error", message: "Expired" });
+  await screen.findByRole("alert");
+  const input = { ...initial, baseRevision: 1 };
+  const project = await client.open("1");
+  vi.spyOn(client, "open").mockResolvedValueOnce({ ...project, run: { input, startedAt: 12 } });
+  let release!: () => void;
+  vi.spyOn(client, "follow").mockImplementationOnce(async (id, on, signal) => {
+    await new Promise<void>(resolve => { release = resolve; });
+    await client.run(id, input, on, signal);
+  });
+  click("Reload");
+  await screen.findByRole("button", { name: "Stop" });
+  expect(value(ask)).toBe(input.instruction);
+  await act(async () => release());
+  expect(value(ask)).toBe("My draft");
+});
+
+it.each(["Ask", "Retry"])("waits for look pictures before %s", async action => {
+  const client = await open(), add = client.addLook;
+  const run = vi.spyOn(client, "run");
+  change(ask, "Use my picture");
+  if (action === "Retry") {
+    run.mockRejectedValueOnce(new Error("Try again"));
+    click("Ask");
+    await screen.findByRole("button", { name: "Retry" });
+    run.mockClear();
+  }
+  let release!: () => void;
+  client.addLook = async (...args) => {
+    await new Promise<void>(resolve => { release = resolve; });
+    return add(...args);
+  };
+  click("Pictures for the look");
+  fireEvent.change(screen.getByLabelText("Pictures for the look", { selector: "input" }), {
+    target: { files: [new File([], "Look.png", { type: "image/png" })] },
+  });
+  expect(button(action).disabled).toBe(true);
+  fireEvent.submit(field(ask).closest("form")!);
+  expect(run).not.toHaveBeenCalled();
+  await act(async () => release());
+  expect(button(action).disabled).toBe(false);
+});
+
+it("replays a run that finished during a disconnect before offering retry", async () => {
+  const client = await open(), start = client.run;
+  const log: RunEvent[] = [];
+  vi.spyOn(client, "run").mockImplementationOnce(async (id, input, _, signal) => {
+    await start(id, input, e => log.push(e), signal);
+    throw new MotionError("Connection ended", "cut");
+  });
+  vi.spyOn(client, "follow").mockImplementationOnce(async (_, on) => log.forEach(on));
+  change(ask, "Finish once");
+  click("Ask");
+  await version(2);
+  await screen.findByRole("button", { name: "Ask" });
+  expect(value(ask)).toBe("");
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(client.run).toHaveBeenCalledTimes(1);
+});
+
+it("ignores motion after release while waiting for the hit reply", async () => {
+  const client = await open(), frame = connect(), request = frame.press();
+  frame.release(5);
+  fireEvent.pointerMove(screen.getByTestId("motion-surface"), { pointerId: 1, clientX: 80, clientY: 30 });
+  frame.reply({ ...request, id: "title" });
+  await version(2);
+  expect((await client.version("1", 2)).spec.offsets.title?.x).toBe(10);
+});
+
+it("allows another Play after the reference rejected playback", async () => {
+  await open();
+  const frame = connect();
+  frame.reply({ type: "settled", seq: frame.latest("seek").seq });
+  const play = vi.mocked(HTMLMediaElement.prototype.play).mockRejectedValueOnce(new Error("Blocked"));
+  click("Play");
+  await screen.findByRole("alert");
+  click("Play");
+  expect(play).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it.each([false, true])("excludes only the sent scope from warnings (identical draft elsewhere: %s)", async other => {
+  const client = await open(), frame = connect();
+  holdRun(client);
+  if (other) {
+    frame.hit("title");
+    change(scoped, "Move left");
+  }
+  frame.hit("photo");
+  change(scoped, "Move left");
+  click("Ask");
+  expect(button("Stop")).toBeTruthy();
+  expect(leaving()).toBe(!other);
+});

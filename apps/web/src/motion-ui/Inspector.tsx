@@ -8,7 +8,7 @@ import { cn } from "@/lib/cn";
 import { pathTo, pick, type Preview } from "./preview";
 import { linkedCopy, properties, type Property } from "./properties";
 
-export type Save = (make: (upload: (file: File) => Promise<MediaRef>) => Promise<MotionStudioEdit>) => Promise<boolean>;
+export type Save = (make: (upload: (file: File) => Promise<MediaRef>, preview: Preview) => Promise<MotionStudioEdit | undefined>) => Promise<boolean>;
 export type Drafts = Record<string, string | File>;
 interface FormProps {
   drafts: Drafts;
@@ -53,8 +53,8 @@ function display(f: Property["fields"][number]) {
   return f.value;
 }
 
-function PropertyField({ row, index, id, drafts, save, set, clear, disabled }: FormProps & {
-  row: Property; index: number; id: string; disabled: boolean;
+function PropertyField({ row, index, id, resolve, drafts, save, set, clear, disabled }: FormProps & {
+  row: Property; index: number; id: string; resolve(preview: Preview): Property | undefined; disabled: boolean;
 }) {
   const f = row.fields[index]!;
   const original = display(f);
@@ -65,16 +65,19 @@ function PropertyField({ row, index, id, drafts, save, set, clear, disabled }: F
   const media = f.type === "image" || f.type === "video";
   async function commit(next = draft) {
     if (disabled || next === undefined || next === pending.current) return;
-    const sameNumber = f.type === "number" && (next === "" || (original !== "" && Number(next) === Number(original)));
-    if (next === original || next === f.value || sameNumber) {
-      clear([id], next);
-      return;
-    }
-    // Bind this edit to the row and selection that received the keystroke.
-    // Sibling fields retain their exact stored values, including subpixels.
-    const values = row.fields.map((field, i) => i === index ? String(next) : field.value);
     pending.current = next;
-    const ok = await save(async upload => row.edit(values, next instanceof File ? await upload(next) : undefined));
+    const ok = await save(async (upload, preview) => {
+      // Compare and compute deltas only after earlier writes have loaded.
+      const current = resolve(preview);
+      const field = current?.fields[index];
+      if (!current || !field || field.label !== f.label || field.type !== f.type)
+        throw new Error("This property is no longer available. Select the part again.");
+      const shown = display(field);
+      if (next === shown || next === field.value ||
+          (field.type === "number" && (next === "" || (shown !== "" && Number(next) === Number(shown))))) return;
+      const values = current.fields.map((item, i) => i === index ? String(next) : item.value);
+      return current.edit(values, next instanceof File ? await upload(next) : undefined);
+    });
     if (pending.current === next) pending.current = undefined;
     if (ok) clear([id], next);
   }
@@ -126,7 +129,9 @@ export function Inspector({ preview, selection, time, disabled, ...form }: FormP
   return <div className="grid grid-cols-1 gap-x-panel gap-y-2 md:max-lg:grid-cols-2">
     {rows.flatMap(row => row.fields.map((_, i) => {
       const id = selection.join(",") + ":" + row.id + ":" + i;
-      return <PropertyField key={id} id={id} row={row} index={i} disabled={disabled} {...form} />;
+      return <PropertyField key={id} id={id} row={row} index={i} disabled={disabled} {...form}
+        resolve={latest => latest === preview ? row : selection.every(part => latest.parents.has(part))
+          ? properties(latest, selection, time).find(r => r.id === row.id) : undefined} />;
     }))}
   </div>;
 }

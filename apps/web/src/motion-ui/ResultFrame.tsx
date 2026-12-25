@@ -200,7 +200,7 @@ export function ResultFrame({ preview, time, selection, select, pause, capture, 
   function pointer(e: PointerEvent<HTMLDivElement>, released: boolean) {
     const g = gesture.current;
     if (!g) { send({ type: "hover", point: point(e) }); return; }
-    if (g.pointer !== e.pointerId) return;
+    if (g.released || g.pointer !== e.pointerId) return;
     g.dx = e.clientX - g.x; g.dy = e.clientY - g.y;
     g.dragging ||= Math.hypot(g.dx, g.dy) >= 3;
     g.released = released;
