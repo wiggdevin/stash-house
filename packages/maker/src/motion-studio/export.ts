@@ -4,7 +4,7 @@ import { compileMotion, copyOf, memberCounts, motionAssets, motionCss, motionSco
 import { readMotionMarkup } from "./markup";
 import { pageAround } from "./page";
 import { oneLine } from "./runtime";
-import { RUNTIME_TS } from "./runtime.generated";
+import { RUNTIME_SPLIT_TS, RUNTIME_TS } from "./runtime.generated";
 
 export interface MotionAssetFile { bytes: Uint8Array; mime: string }
 /** The files of a piece by asset key; see `motionAssets`. */
@@ -77,6 +77,22 @@ const TAKEN = ["key", "ref", "children", "className", "style", "muted", "onSound
 const lit = (v: unknown) => JSON.stringify(v).replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
 const comment = (s: string) => oneLine(s).replaceAll("*/", "* /");
 
+/** Left out of a piece that splits no text, so that projects which refuse unused code accept the file. */
+const SPLIT_TSX = `function Split({ part, by, text }: { part: string; by: string; text: string }) {
+  return (
+    <>
+      <span className="sm-say">{oneLine(text)}</span>
+      <span aria-hidden="true">
+        {splitCopy(text, by).map((word, i) => word === "\\n" ? <br key={i} /> : word === " " ? " " : (
+          <span key={i} className="sm-word">{word.map(([unit, n]) => <span key={n} data-part={\`\${part}.\${n}\`}>{unit}</span>)}</span>
+        ))}
+      </span>
+    </>
+  );
+}
+
+`;
+
 /**
  * One typed component file. Each slot is an optional prop whose default is what the piece shows now. It needs React 18
  * or later and nothing else, renders on the server, and cleans up when it is removed.
@@ -84,7 +100,7 @@ const comment = (s: string) => oneLine(s).replaceAll("*/", "* /");
 export function exportMotionReact(spec: MotionStudioSpec, files: MotionAssetFiles = {}, options: { name?: string; inlineBytes?: number; /** Where the media folder is served from. Default `/motion/<name>/`. */ mediaUrl?: string } = {}): MotionExport {
   const wish = upper(words(options.name ?? spec.title ?? "").map(upper).join("").replace(/^\d+/, "")) || "Motion";
   // Never the name of something the file itself uses.
-  const name = new RegExp(`\\b${wish}\\b`).test(`${RUNTIME_TS} Split CSS DOC React`) ? `${wish}Piece` : wish;
+  const name = new RegExp(`\\b${wish}\\b`).test(`${RUNTIME_TS} ${RUNTIME_SPLIT_TS} Split CSS DOC React`) ? `${wish}Piece` : wish;
   const slug = name.replace(/([a-z0-9])([A-Z])/g, "$1-$2").toLowerCase(), base = (options.mediaUrl ?? `/motion/${slug}/`).replace(/\/?$/, "/");
   const p = pack(spec, files, options.inlineBytes ?? MOTION_EXPORT_LIMITS.reactInlineBytes, `public/motion/${slug}/`, base);
   const { markup } = readMotionMarkup(spec.html), scope = motionScope(spec), { scope: _scope, ...doc } = compileMotion(spec, markup, scope), sound = soundSlot(spec);
@@ -167,22 +183,10 @@ ${body}
   );
 }
 
-function Split({ part, by, text }: { part: string; by: string; text: string }) {
-  return (
-    <>
-      <span className="sm-say">{oneLine(text)}</span>
-      <span aria-hidden="true">
-        {splitCopy(text, by).map((word, i) => word === "\\n" ? <br key={i} /> : word === " " ? " " : (
-          <span key={i} className="sm-word">{word.map(([unit, n]) => <span key={n} data-part={\`\${part}.\${n}\`}>{unit}</span>)}</span>
-        ))}
-      </span>
-    </>
-  );
-}
+${body.includes("<Split ") ? SPLIT_TSX : ""}// The player. It is the same code that ran the preview.
 
-// The player. It is the same code that ran the preview.
-
-${RUNTIME_TS}`;
+${RUNTIME_TS}${counts.length ? `\n${RUNTIME_SPLIT_TS}` : ""}
+`;
   if (p.layout === "folder") p.notes.push(`Put the public folder in your project, so that the media is served from ${base}.`);
   if (audio) p.notes.push("Sound starts off. Set muted to false from a click; browsers refuse sound before the visitor has acted.");
   return { layout: p.layout, files: [{ path: `${name}.tsx`, content: file }, ...p.media], notes: p.notes };

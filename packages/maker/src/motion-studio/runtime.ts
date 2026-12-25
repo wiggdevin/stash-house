@@ -412,7 +412,8 @@ export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOp
       if (Math.abs(el.currentTime - at) < 0.0005 && !el.seeking && el.readyState >= 2) return;
       await new Promise<void>((resolve, reject) => {
         const done = (error?: Error) => { clearTimeout(timer); el.removeEventListener("seeked", ok); el.removeEventListener("error", bad); if (error) reject(error); else resolve(); };
-        const ok = () => done(), bad = () => done(new Error(`the video in slot "${slot}" cannot be played`));
+        // A server that cannot send part of a file puts the video back at its start and still says "seeked".
+        const ok = () => { if (!el.seeking) done(Math.abs(el.currentTime - mediaTime(slot, el).seconds) > 0.02 ? new Error(`the video in slot "${slot}" cannot be moved to ${Math.round(seconds * 1000)} ms; its server must answer byte range requests, or pass the video as a data: or blob: address`) : undefined); }, bad = () => done(new Error(`the video in slot "${slot}" cannot be played`));
         const timer = setTimeout(() => done(new Error(`the video in slot "${slot}" did not show its frame at ${Math.round(seconds * 1000)} ms`)), 10_000);
         el.addEventListener("seeked", ok); el.addEventListener("error", bad);
         el.currentTime = at;
@@ -451,7 +452,7 @@ export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOp
     const left = Math.abs(goal - head);
     if (step >= left) { step -= left; head = goal; arrived = true; } else head += Math.sign(goal - head) * step;
     if (arrived && loop && goal === loop.to) { head = loop.from + Math.sign(loop.to - loop.from) * (step % Math.max(Math.abs(loop.to - loop.from), 1)); arrived = false; }
-    if (arrived) { halt(); render(head); followVideos(); rest(); return; }
+    if (arrived) { halt(); render(head); followVideos(); rest(); if (!moving) void settleVideos().catch(() => undefined); return; }
     render(head); followVideos();
     frame = view.requestAnimationFrame(tick);
   }
@@ -509,9 +510,13 @@ export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOp
         const seen = new view.IntersectionObserver((entries) => { for (const e of entries) if (e.isIntersecting) on(); else off(); }, { rootMargin: "-15% 0px" });
         seen.observe(el); interactionCleanups.push(() => seen.disconnect());
       } else if (i.trigger === "scroll" && !reduced) {
+        let still = 0;
+        interactionCleanups.push(() => clearTimeout(still));
         const follow = () => {
           const box = root.getBoundingClientRect(), height = view.innerHeight;
           manual = false; loop = null; halt(); render(i.from + (i.to - i.from) * clamp((height - box.top) / (height + box.height), 0, 1)); followVideos();
+          // Footage that was still seeking on the last scroll event is put right once scrolling stops.
+          clearTimeout(still); still = view.setTimeout(() => { if (!moving) void settleVideos().catch(() => undefined); }, 120);
         };
         listen(view, "scroll", follow, { capture: true, passive: true }); listen(view, "resize", follow); follow();
       }

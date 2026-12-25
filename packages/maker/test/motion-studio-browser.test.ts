@@ -1,5 +1,6 @@
 // The player in a real browser: the capture page, the HTML file from disk, and the React component on both sides.
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -110,6 +111,7 @@ describe.skipIf(!resolveChromium())("Motion Studio in a browser", () => {
     slots: [{ id: "clip", kind: "video", media: { root: "store", path: "c.webm" }, alt: "Colours", provenance: { from: "user" }, startMs: 1000, inMs: 500, outMs: 1500, rate: 0.5, loop: true }, { id: "photo", kind: "image", media: { root: "store", path: "h.gif" }, alt: "Blue", provenance: { from: "user" }, crop: { x: 0.5, y: 0, width: 0.5, height: 1 }, fit: "fill" }, { id: "music", kind: "audio", media: { root: "store", path: "t.wav" }, provenance: { from: "user" } }],
   });
   const assets = { "slot:clip": data(COLOUR_CLIP, "video/webm"), "slot:photo": data(HALVES, "image/gif"), "slot:music": data(tone(), "audio/wav") };
+  const footageFiles = { "slot:clip": { bytes: COLOUR_CLIP, mime: "video/webm" }, "slot:photo": { bytes: HALVES, mime: "image/gif" }, "slot:music": { bytes: tone(), mime: "audio/wav" } };
   const pixel = async (page: Page, x: number, y: number) => { const shot = (await page.screenshot({ clip: { x, y, width: 1, height: 1 } })).toString("base64"); return page.evaluate(async (png) => { const img = new window.Image(); img.src = `data:image/png;base64,${png}`; await img.decode(); const c = document.createElement("canvas"); c.width = c.height = 1; const g = c.getContext("2d"); g.drawImage(img, 0, 0); return [...g.getImageData(0, 0, 1, 1).data.slice(0, 3)].map((v: number) => (v > 128 ? 1 : 0)).join(""); }, shot); };
 
   it("keeps footage in step, crops, loops, and shows chosen parts alone", async () => {
@@ -124,11 +126,13 @@ describe.skipIf(!resolveChromium())("Motion Studio in a browser", () => {
   });
 
   it("starts silent and offers sound on a click", async () => {
-    const { page, requests } = await fromDisk(exportMotionHtml(footage(), { "slot:clip": { bytes: COLOUR_CLIP, mime: "video/webm" }, "slot:photo": { bytes: HALVES, mime: "image/gif" }, "slot:music": { bytes: tone(), mime: "audio/wav" } }));
+    const { page, requests } = await fromDisk(exportMotionHtml(footage(), footageFiles));
     await page.evaluate(() => player.ready()); await page.waitForFunction(() => player.currentMs() > 100);
     expect(await page.evaluate(() => document.querySelector("audio").paused)).toBe(true);
     await page.evaluate(() => player.seek(0)); await page.click("body > button"); await page.waitForFunction(() => !document.querySelector("audio").paused && document.querySelector("audio").currentTime > 0.05);
     expect(await page.textContent("body > button")).toBe("Turn sound off"); await page.click("body > button"); expect(await page.evaluate(() => document.querySelector("audio").paused)).toBe(true); expect(requests).toHaveLength(1);
+    const stage = await page.locator(".sm-stage").boundingBox(); await page.evaluate(() => player.pause());
+    for (const [ms, want] of [[2500, "001"], [1100, "010"], [500, "111"]] as const) { await page.evaluate((t) => player.seek(t), ms); expect(await pixel(page, stage!.x + 50, stage!.y + 50), `at ${ms} ms`).toBe(want); }
     await page.close(); clean();
   });
 
@@ -152,14 +156,42 @@ describe.skipIf(!resolveChromium())("Motion Studio in a browser", () => {
     clean();
   }, 30_000);
 
+  /** A font that comes with Next.js, so that none is kept here. */
+  const testFont = () => { const dir = join(dirname(need.resolve("next/package.json")), "dist/compiled/@vercel/og"); return readFileSync(join(dir, readdirSync(dir).find((f) => f.endsWith(".ttf"))!)); };
   it("waits for a supplied font, uses it, and names one that is broken", async () => {
-    const dir = join(dirname(createRequire(new URL("../../../apps/web/package.json", import.meta.url)).resolve("next/package.json")), "dist/compiled/@vercel/og"), name = readdirSync(dir).find((f) => f.endsWith(".ttf"))!, font = readFileSync(join(dir, name));
+    const font = testFont();
     const s = ad(); s.brand!.fonts.display = { stack: "monospace", files: [{ media: { root: "store", path: "f.ttf" }, weight: [100, 900], style: "normal" }] };
     const spec = good({ ...s, scenes: [], background: "#ffffff", tracks: [], splits: {}, html: '<p data-part="price" data-slot="price"></p>', styles: { price: { ...s.styles.price, color: "#000000", x: 60, y: 50, width: 480, height: 210 } }, fit: { price: { mode: "stretch" } } });
     const page = await capture(spec, { "font:display:0": data(font, "font/ttf") }), own = await page.evaluate(() => document.querySelector('[data-part="price"]').style.transform), ink = await inkBox(page), plain = await capture(spec);
     expect(own).not.toBe(await plain.evaluate(() => document.querySelector('[data-part="price"]').style.transform)); for (const [got, want] of [[ink.l, 60], [ink.r, 540], [ink.t, 50], [ink.b, 260]] as const) expect(Math.abs(got - want)).toBeLessThan(3.6);
     const broken = await browser.newPage(); await broken.setContent(motionPage(spec, { "font:display:0": data(new Uint8Array(20), "font/ttf") }));
     expect(await broken.evaluate(() => window.__motion.ready().then(() => "ready", (e: Error) => e.message))).toContain("cannot be loaded"); await broken.close(); await page.close(); await plain.close(); clean();
+  });
+
+  it.each([true, false])("loads media from an allowed origin (byte ranges: %s)", async (ranges) => {
+    const page = await browser.newPage({ viewport: { width: 700, height: 500 } }), origin = "https://media.test", bodies: Record<string, [Uint8Array, string]> = { "/c.webm": [COLOUR_CLIP, "video/webm"], "/h.gif": [HALVES, "image/gif"] };
+    await page.route(`${origin}/**`, (route) => {
+      const [bytes, type] = bodies[new URL(route.request().url()).pathname]!, m = ranges ? /bytes=(\d+)-(\d*)/.exec(route.request().headers().range ?? "") : null, from = Number(m?.[1] ?? 0), to = m?.[2] ? Number(m[2]) : bytes.length - 1;
+      return route.fulfill({ status: m ? 206 : 200, contentType: type, headers: m ? { "accept-ranges": "bytes", "content-range": `bytes ${from}-${to}/${bytes.length}` } : {}, body: Buffer.from(bytes.subarray(from, to + 1)) });
+    });
+    const urls = { "slot:clip": `${origin}/c.webm`, "slot:photo": `${origin}/h.gif` };
+    await page.setContent(motionPage(footage(), urls, { mediaOrigins: [origin] })); if (ranges) await page.evaluate(() => window.__motion.ready());
+    if (!ranges) { expect(await page.evaluate(() => window.__motion.seek(2500).then(() => "shown", (e: Error) => e.message))).toContain("byte range"); await page.close(); return; }
+    for (const [ms, want] of [[2500, "001"], [1100, "010"], [2900, "001"]] as const) { await page.evaluate((t) => window.__motion.seek(t), ms); expect(await pixel(page, 50, 50), `at ${ms} ms`).toBe(want); }
+    expect(await pixel(page, 210, 25)).toBe("001"); await page.close();
+    const shut = await browser.newPage(); let asked = 0; await shut.route(`${origin}/**`, (route) => { asked++; return route.abort(); }); await shut.setContent(motionPage(footage(), urls)); expect(await shut.evaluate(() => window.__motion.ready().then(() => "ready", () => "refused"))).toBe("refused"); expect(asked).toBe(0); await shut.close();
+  });
+
+  it.each([true, false])("needs a cross-origin font to be shared by its server (shared: %s)", async (shared) => {
+    const s = ad(); s.brand!.fonts.display = { stack: "monospace", files: [{ media: { root: "store", path: "f.ttf" }, weight: 400, style: "normal" }] };
+    // A real server: a mocked answer gets the sharing header added for it.
+    const server = createServer((_, res) => { res.writeHead(200, { "content-type": "font/ttf", ...(shared ? { "access-control-allow-origin": "*" } : {}) }); res.end(testFont()); });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address(), origin = `http://127.0.0.1:${typeof address === "object" ? address?.port : ""}`, page = await browser.newPage();
+    try {
+      await page.setContent(motionPage(good(s), { "font:display:0": `${origin}/f.ttf` }, { mediaOrigins: [origin] }));
+      const said = await page.evaluate(() => window.__motion.ready().then(() => "ready", (e: Error) => e.message)); if (shared) expect(said).toBe("ready"); else expect(said).toContain("cannot be loaded");
+    } finally { await page.close(); await new Promise((resolve) => server.close(resolve)); }
   });
 
   // React, from the copy the web app uses. Its modules are put in the page by hand, so no bundler takes part.
@@ -191,9 +223,25 @@ describe.skipIf(!resolveChromium())("Motion Studio in a browser", () => {
     await page.waitForFunction(() => getComputedStyle(document.querySelector('#n1 [data-part="offer"]')).visibility === "hidden" && getComputedStyle(document.querySelector('#n1 [data-part="close"]')).visibility === "visible" && getComputedStyle(document.querySelector('#n1 [data-part="cta"]')).backgroundColor === "rgb(209, 73, 91)", undefined, { timeout: 15_000 });
     await page.waitForTimeout(1500); expect(await page.evaluate(readBoxes, "#n0 .sm-stage")).toEqual(await at(preview, 6000)); expect(await page.evaluate(() => document.querySelectorAll('#n1 [data-part^="headline."]').length)).toBe(18);
     await page.evaluate(() => window.draw([{ headline: "Short" }])); await page.waitForFunction(() => document.querySelectorAll('[data-part^="headline."]').length === 5 && !document.querySelector("#n1"));
-    await page.evaluate(() => { window.frames0 = 0; const raf = window.requestAnimationFrame.bind(window); window.requestAnimationFrame = (f: unknown) => { window.frames0++; return raf(f); }; window.root.unmount(); }); expect(await page.evaluate(() => document.getElementById("root").childNodes.length)).toBe(0);
     await page.close(); await preview.close(); clean();
   }, 60_000);
+
+  it("stops asking for frames when a playing component is removed", async () => {
+    const spec = good({ ...card(), markers: [{ id: "a", t: 0, label: "A" }, { id: "b", t: 1000, label: "B" }], interactions: [{ id: "i", trigger: "loop", from: "a", to: "b" }] }), { page } = await hydrated(exportMotionReact(spec), "ListCard", [{}]);
+    await page.evaluate(() => { window.asked = 0; const raf = window.requestAnimationFrame.bind(window); window.requestAnimationFrame = (f: unknown) => { window.asked++; return raf(f); }; });
+    await page.waitForFunction(() => window.asked > 5); // It really is playing.
+    await page.evaluate(() => window.root.unmount()); const asked = await page.evaluate(() => window.asked); await page.waitForTimeout(300);
+    expect(await page.evaluate(() => window.asked)).toBe(asked); expect(await page.evaluate(() => document.getElementById("root").childNodes.length)).toBe(0); expect(await page.evaluate(() => window.errors)).toEqual([]);
+    await page.close(); clean();
+  });
+
+  it("shows footage in the React component, cropped and silent", async () => {
+    for (const [t, want] of [[1100, "010"], [2500, "001"]] as const) {
+      const spec = good({ ...footage(), markers: [{ id: "here", t, label: "Here" }], interactions: [], stillAt: "here" }), { page } = await hydrated(exportMotionReact(spec, footageFiles, { name: "Footage" }), "Footage", [{}], { reducedMotion: "reduce" });
+      await expect.poll(() => pixel(page, 50, 50), { timeout: 5000 }).toBe(want); expect(await pixel(page, 210, 25)).toBe("001"); expect(await page.evaluate(() => document.querySelector("audio").paused)).toBe(true); expect(await page.evaluate(() => window.errors)).toEqual([]); await page.close();
+    }
+    clean();
+  });
 
   it("shows the React component at the same boxes as the preview along the way", async () => {
     // The handle is not part of the component, so the piece is made to rest at the time to compare.
@@ -207,7 +255,7 @@ describe.skipIf(!resolveChromium())("Motion Studio in a browser", () => {
   it("writes components that pass a strict type check", () => {
     const dir = tmpDir("stash-motion-types-"), types = dirname(need.resolve("@types/react/package.json"));
     const names = [["Ad", good(ad())], ["Card", good(card())], ["Footage", footage()]].map(([name, spec]) => { const file = join(dir, `${name as string}.tsx`); writeFileSync(file, String(exportMotionReact(spec as MotionStudioSpec, { "slot:clip": { bytes: COLOUR_CLIP, mime: "video/webm" }, "slot:music": { bytes: tone(), mime: "audio/wav" } }, { name: name as string }).files[0]!.content)); return file; });
-    const program = ts.createProgram(names, { strict: true, noUncheckedIndexedAccess: true, noEmit: true, skipLibCheck: true, isolatedModules: true, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler, lib: ["lib.es2022.d.ts", "lib.dom.d.ts", "lib.dom.iterable.d.ts"], types: [], paths: { react: [join(types, "index.d.ts")], "react/*": [join(types, "*")] } });
+    const program = ts.createProgram(names, { strict: true, noUncheckedIndexedAccess: true, noUnusedLocals: true, noUnusedParameters: true, noImplicitReturns: true, noEmit: true, skipLibCheck: true, isolatedModules: true, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler, lib: ["lib.es2022.d.ts", "lib.dom.d.ts", "lib.dom.iterable.d.ts"], types: [], paths: { react: [join(types, "index.d.ts")], "react/*": [join(types, "*")] } });
     expect(ts.getPreEmitDiagnostics(program).map((d) => `${d.file?.fileName.slice(dir.length)} ${ts.flattenDiagnosticMessageText(d.messageText, "\n")}`)).toEqual([]);
   }, 60_000);
 });
