@@ -30,7 +30,7 @@ export interface MotionDoc {
 export interface MotionOptions {
   /** Run the interactions (load, hover, scroll, …). Off, the piece waits at 0 for `seek` or `play`. Default off. */
   interactive?: boolean;
-  /** `auto` follows the visitor's setting and shows a still. `ignore` is for capture. Default `auto`. */
+  /** `auto` follows the visitor's setting: it shows a still, and `play` does nothing. `ignore` is for capture. Default `auto`. */
   reducedMotion?: "auto" | "always" | "ignore";
   /** Scale the stage down to the width of its container. Default off. */
   scaleToFit?: boolean;
@@ -42,7 +42,10 @@ export interface MotionHandle {
   readonly durationMs: number;
   /** Fonts, pictures and the first video frames are in. Rejects, naming the slot, when one cannot load. */
   ready(): Promise<void>;
-  /** Shows the piece at a time and stops there. The page is updated before it returns; the promise waits for video frames. */
+  /**
+   * Shows the piece at a time and stops there. The page is updated before it returns. The promise resolves once every video
+   * shows its own frame of that time, and rejects when one cannot, when a later move replaced this one, or after `destroy`.
+   */
   seek(ms: number): Promise<void>;
   play(range?: { fromMs?: number; toMs?: number; loop?: boolean }): void;
   pause(): void;
@@ -298,9 +301,11 @@ export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOp
   const stage = root.querySelector<HTMLElement>(".sm-stage") ?? root;
   const saved = new Map<HTMLElement, string | null>(), written = new Map<HTMLElement, Record<string, string>>(), originalText = new Map<HTMLElement, string>();
   const inkCache = new Map<string, Ink>(), fitCache = new Map<string, { key: string; scale: number }>();
+  const waits = new Set<(why?: Error) => void>(), loads = new Set<(why?: Error) => void>(), settled = new Map<HTMLVideoElement, { at: number; time: number }>();
+  const replaced = new Error("a later move replaced this one"), removed = new Error("the player was removed");
   let parts = new Map<string, HTMLElement>(), holders = new Map<HTMLElement, HTMLElement[]>(), plan: MotionPlan = {}, media: { slot: string; el: HTMLElement }[] = [];
   let head = 0, goal: number | null = null, loop: { from: number; to: number } | null = null, speed = 1, frame = 0, last = 0, moving = false;
-  let chosen: Set<string> | null = null, muted = true, epoch = 0, dead = false, reduced = false;
+  let chosen: Set<string> | null = null, muted = true, dead = false, reduced = false;
   const cleanups: (() => void)[] = [];
 
   const put = (el: HTMLElement, prop: string, value: string) => {
@@ -332,30 +337,32 @@ export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOp
     plan = planMotion(doc, counts);
   }
 
-  /** Scales shrink and wrap text into its box. Measured with its letters at rest, and only when text or box changed. */
-  function fitText(part: string, el: HTMLElement, mode: string, values: Readonly<Record<string, MotionValue>>) {
-    const target = inner(el), key = [target.textContent, values.width, values.height, epoch].join("|"), known = fitCache.get(part);
-    let scale = known?.scale ?? 1;
-    if (known?.key !== key) {
-      target.querySelectorAll<HTMLElement>("[data-part]").forEach((unit) => { put(unit, "transform", "none"); });
-      put(target, "transform", "none");
-      const box = getComputedStyle(el), n = (s: string) => parseFloat(s) || 0;
-      const w = n(box.width) - n(box.paddingLeft) - n(box.paddingRight) - n(box.borderLeftWidth) - n(box.borderRightWidth), h = n(box.height) - n(box.paddingTop) - n(box.paddingBottom) - n(box.borderTopWidth) - n(box.borderBottomWidth);
-      const height = () => n(getComputedStyle(target).height);
-      if (w <= 0 || h <= 0) scale = 0;
-      else if (mode === "shrink") { const natural = getComputedStyle(target); scale = Math.min(1, w / Math.max(n(natural.width), 0.01), h / Math.max(n(natural.height), 0.01)); }
+  /** Scales shrink and wrap text into its box. Runs after every part has its text and size, as text may hold parts of its own. */
+  function fitText(part: string, el: HTMLElement, mode: string) {
+    const target = inner(el), n = (v: string) => parseFloat(v) || 0, box = getComputedStyle(el);
+    const w = n(box.width) - n(box.paddingLeft) - n(box.paddingRight) - n(box.borderLeftWidth) - n(box.borderRightWidth), h = n(box.height) - n(box.paddingTop) - n(box.paddingBottom) - n(box.borderTopWidth) - n(box.borderBottomWidth);
+    let key = "", scale = 0;
+    if (w > 0 && h > 0 && mode === "shrink") { const natural = getComputedStyle(target); scale = Math.min(1, w / Math.max(n(natural.width), 0.01), h / Math.max(n(natural.height), 0.01)); }
+    else if (w > 0 && h > 0) {
+      const units = [...target.querySelectorAll<HTMLElement>("[data-part]")], known = fitCache.get(part);
+      key = [target.textContent, w, h, ...units.map((u) => { const size = getComputedStyle(u); return `${size.width} ${size.height}`; })].join("|");
+      if (known?.key === key) scale = known.scale;
       else {
-        const holds = (k: number) => { put(target, "width", `${w / k}px`); return height() * k <= h + 0.5 && target.scrollWidth <= Math.ceil(w / k) + 1; };
+        // What is moved aside still counts as overflow, so it is measured with everything in place.
+        const turns = units.map((u) => written.get(u)?.transform);
+        units.forEach((u, i) => { if (turns[i] !== undefined) put(u, "transform", "none"); });
+        const holds = (k: number) => { put(target, "width", `${w / k}px`); return n(getComputedStyle(target).height) * k <= h + 0.5 && target.scrollWidth <= Math.ceil(w / k) + 1; };
         scale = 1;
         if (!holds(1)) { let lo = 0.02, hi = 1; for (let i = 0; i < 12; i++) { const mid = (lo + hi) / 2; if (holds(mid)) lo = mid; else hi = mid; } scale = lo; put(target, "width", `${w / lo}px`); }
+        units.forEach((u, i) => { const turn = turns[i]; if (turn !== undefined) put(u, "transform", turn); });
       }
-      fitCache.set(part, { key, scale });
     }
+    fitCache.set(part, { key, scale });
     put(target, "transform", scale === 1 ? "none" : `scale(${fixed(scale)})`);
   }
 
   function stretch(el: HTMLElement, values: Readonly<Record<string, MotionValue>>, slant: number): string {
-    const style = getComputedStyle(el), text = cased(el.textContent ?? "", style.textTransform), key = [epoch, style.fontStyle, style.fontWeight, style.fontSize, style.letterSpacing, style.fontFamily, text].join("|");
+    const style = getComputedStyle(el), text = cased(el.textContent ?? "", style.textTransform), key = [style.fontStyle, style.fontWeight, style.fontSize, style.letterSpacing, style.fontFamily, text].join("|");
     let ink = inkCache.get(key);
     if (!ink) inkCache.set(key, (ink = inkOf(el, text)));
     const n = (p: string) => Number(values[p] ?? 0);
@@ -394,8 +401,8 @@ export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOp
       const above = holders.get(el), shown = !above || above.every((s) => active.has(s));
       if (chosen?.has(part)) put(el, "visibility", shown ? "visible" : "hidden");
       else if (above?.includes(el) || fit?.mode === "stretch" || written.get(el)?.visibility) put(el, "visibility", above?.includes(el) && !active.has(el) ? "hidden" : "inherit");
-      if (fit && fit.mode !== "stretch") fitText(part, el, fit.mode, values);
     }
+    for (const [part, el] of parts) { const mode = Object.hasOwn(doc.fit, part) ? doc.fit[part]?.mode : undefined; if (mode && mode !== "stretch") fitText(part, el, mode); }
     for (const m of media) crop(m.slot, m.el);
     options.onTime?.(head);
   }
@@ -412,22 +419,53 @@ export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOp
   };
   const visible = (el: HTMLElement) => getComputedStyle(el).visibility !== "hidden";
 
-  /** Stops every video on the exact frame of the playhead and waits until it can be seen. */
-  async function settleVideos(): Promise<void> {
-    await Promise.all(videos().map(async ({ slot, el }) => {
-      el.pause();
-      const { seconds } = mediaTime(slot, el), at = seconds + 0.0001;
-      if (Math.abs(el.currentTime - at) < 0.0005 && !el.seeking && el.readyState >= 2) return;
-      await new Promise<void>((resolve, reject) => {
-        const done = (error?: Error) => { clearTimeout(timer); el.removeEventListener("seeked", ok); el.removeEventListener("error", bad); if (error) reject(error); else resolve(); };
-        // A server that cannot send part of a file puts the video back at its start and still says "seeked".
-        const ok = () => { if (!el.seeking) done(Math.abs(el.currentTime - mediaTime(slot, el).seconds) > 0.02 ? new Error(`the video in slot "${slot}" cannot be moved to ${Math.round(seconds * 1000)} ms; its server must answer byte range requests, or pass the video as a data: or blob: address`) : undefined); }, bad = () => done(new Error(`the video in slot "${slot}" cannot be played`));
-        const timer = setTimeout(() => done(new Error(`the video in slot "${slot}" did not show its frame at ${Math.round(seconds * 1000)} ms`)), 10_000);
-        el.addEventListener("seeked", ok); el.addEventListener("error", bad);
+  /** Waits for something a video tells. Whoever holds `group` can end the wait early; either way it lets go of all it used. */
+  function waitOn(el: HTMLVideoElement, group: Set<(why?: Error) => void>, start: (done: (why?: Error) => void, on: (type: string, fn: () => void) => void, cleanUp: (fn: () => void) => void) => void): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const offs: (() => void)[] = [];
+      const done = (why?: Error) => { if (!group.delete(done)) return; for (const off of offs) off(); if (why) reject(why); else resolve(); };
+      group.add(done);
+      start(done, (type, fn) => { el.addEventListener(type, fn); offs.push(() => el.removeEventListener(type, fn)); }, (fn) => { offs.push(fn); });
+    });
+  }
+  const dropWaits = (why: Error) => { for (const stop of [...waits]) stop(why); };
+
+  async function settle(slot: string, el: HTMLVideoElement): Promise<void> {
+    el.pause();
+    const known = settled.get(el), ms = () => Math.round(mediaTime(slot, el).seconds * 1000), aimed = () => mediaTime(slot, el).seconds + 0.0001;
+    if (known && known.at === aimed() && known.time === el.currentTime && !el.seeking && el.readyState >= 2) return;
+    settled.delete(el);
+    await waitOn(el, waits, (done, on, cleanUp) => {
+      const timer = setTimeout(() => done(new Error(`the video in slot "${slot}" did not show its frame at ${ms()} ms`)), 10_000), bad = () => done(new Error(`the video in slot "${slot}" cannot be played`));
+      cleanUp(() => clearTimeout(timer));
+      const frames = "requestVideoFrameCallback" in el;
+      let at = -1, call = 0, paint = 0, early = false;
+      // A server that cannot send part of a file puts the video back at its start and still says "seeked".
+      const good = () => { if (Math.abs(el.currentTime - at) > 0.02) done(new Error(`the video in slot "${slot}" cannot be moved to ${ms()} ms; its server must answer byte range requests, or pass the video as a data: or blob: address`)); else { settled.set(el, { at, time: el.currentTime }); done(); } };
+      // "seeked" says that the frame is ready, and this callback that it is on the page.
+      const watch = () => { call = el.requestVideoFrameCallback(() => { if (el.seeking) { early = true; watch(); } else good(); }); };
+      const paints = (n: number, then: () => void) => { paint = view.requestAnimationFrame(() => { if (n > 1) paints(n - 1, then); else then(); }); };
+      const move = () => {
+        at = aimed();
+        // Already there, so no new frame will come: it is on the page after the next paints.
+        if (Math.abs(el.currentTime - at) < 0.00005 && el.readyState >= 2) { paints(3, good); return; }
+        if (frames) watch();
         el.currentTime = at;
-      });
-      if (visible(el) && "requestVideoFrameCallback" in el) await new Promise<void>((resolve) => { const timer = setTimeout(resolve, 60); el.requestVideoFrameCallback(() => { clearTimeout(timer); resolve(); }); });
-    }));
+      };
+      cleanUp(() => { if (call) el.cancelVideoFrameCallback(call); view.cancelAnimationFrame(paint); });
+      on("error", bad);
+      // One move at a time, and the frame of the last one shown first: Chrome can otherwise lose the end of a seek, or report
+      // the old frame as the new one.
+      on("seeked", () => { if (el.seeking) return; if (at < 0) paints(2, move); else if (!frames || Math.abs(el.currentTime - at) > 0.02) good(); else if (early) paints(3, good); });
+      if (el.error) bad(); else if (el.readyState === 0) on("loadedmetadata", move); else if (!el.seeking) move();
+    });
+  }
+  /** Stops every video on the exact frame of the playhead and waits until it can be seen. Nobody has to catch a failure. */
+  function settleVideos(): Promise<void> {
+    dropWaits(replaced);
+    const all = Promise.all(videos().map(({ slot, el }) => settle(slot, el))).then(() => undefined);
+    all.catch(() => undefined);
+    return all;
   }
 
   /** While playing forward the browser plays the footage; it is put right when it drifts. Backwards it is stepped. */
@@ -450,23 +488,23 @@ export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOp
 
   // The playhead
 
-  const halt = () => { if (frame) view.cancelAnimationFrame(frame); frame = 0; moving = false; goal = null; };
+  const halt = () => { if (frame) view.cancelAnimationFrame(frame); frame = 0; moving = false; goal = null; dropWaits(replaced); };
   function tick(now: number) {
     frame = 0;
     if (dead || goal === null) return;
-    // A tab that was asleep picks up where it left off instead of jumping.
-    let step = clamp(now - last, 0, 100) * speed, arrived = false;
+    // A slow page keeps time down to four frames a second. A tab that was asleep picks up where it left off instead of jumping.
+    let step = clamp(now - last, 0, 250) * speed, arrived = false;
     last = now;
     const left = Math.abs(goal - head);
     if (step >= left) { step -= left; head = goal; arrived = true; } else head += Math.sign(goal - head) * step;
     if (arrived && loop && goal === loop.to) { head = loop.from + Math.sign(loop.to - loop.from) * (step % Math.max(Math.abs(loop.to - loop.from), 1)); arrived = false; }
-    if (arrived) { halt(); render(head); followVideos(); rest(); if (!moving) void settleVideos().catch(() => undefined); return; }
+    if (arrived) { halt(); render(head); followVideos(); rest(); if (!moving) void settleVideos(); return; }
     render(head); followVideos();
     frame = view.requestAnimationFrame(tick);
   }
   function go(to: number) {
     goal = clamp(to, 0, doc.durationMs);
-    moving = true;
+    moving = true; dropWaits(replaced);
     if (!frame) { last = view.performance.now(); frame = view.requestAnimationFrame(tick); }
   }
   /** Coming to rest where the loop starts sets the loop going (again). */
@@ -483,9 +521,22 @@ export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOp
     const to = forward ? i.to : i.from, own = aim() === i.from || aim() === i.to;
     if (!forward && !own) return;
     manual = false; loop = null;
-    if (reduced) { halt(); render(to); void settleVideos().catch(() => undefined); return; }
+    if (reduced) { halt(); render(to); void settleVideos(); return; }
     if (!own && (head < Math.min(i.from, i.to) || head > Math.max(i.from, i.to))) head = i.from;
     go(to);
+  }
+
+  // Those that are being held, first to last, such as a press during a hover. One that ends under another goes back after it.
+  let held: { i: MotionDocInteraction; ended: boolean }[] = [];
+  function hold(i: MotionDocInteraction) {
+    const known = held.find((h) => h.i === i);
+    if (known) known.ended = false; else if (i.returns) held.push({ i, ended: false });
+    if (!known || known === held[held.length - 1]) run(i, true);
+  }
+  function release(i: MotionDocInteraction) {
+    const known = held.find((h) => h.i === i);
+    if (known) known.ended = true;
+    for (let top = held[held.length - 1]; top?.ended; top = held[held.length - 1]) { held.pop(); run(top.i, false); }
   }
 
   function listen(target: EventTarget, type: string, fn: (e: Event) => void, opts?: AddEventListenerOptions) { target.addEventListener(type, fn, opts); interactionCleanups.push(() => target.removeEventListener(type, fn, opts)); }
@@ -504,15 +555,15 @@ export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOp
         if (!named) el.setAttribute("role", "button");
         interactionCleanups.push(() => { el.removeAttribute("tabindex"); if (!named) el.removeAttribute("role"); });
       }
-      const on = () => run(i, true), off = () => { if (i.returns) run(i, false); };
+      const on = () => hold(i), off = () => release(i);
       if (i.trigger === "hover") {
         listen(el, "pointerenter", on); listen(el, "pointerleave", off);
         listen(el, "focusin", (e) => { if (e.target instanceof view.Element && e.target.matches(":focus-visible")) on(); }); listen(el, "focusout", off);
       } else if (i.trigger === "press") {
         let down = false;
-        const release = () => { if (down) { down = false; off(); } }, press = () => { down = true; on(); };
-        listen(el, "pointerdown", press); listen(view, "pointerup", release); listen(view, "pointercancel", release);
-        listen(el, "keydown", (e) => { if (e instanceof view.KeyboardEvent && !e.repeat && (e.key === " " || e.key === "Enter")) press(); }); listen(el, "keyup", release); listen(el, "blur", release);
+        const up = () => { if (down) { down = false; off(); } }, press = () => { down = true; on(); };
+        listen(el, "pointerdown", press); listen(view, "pointerup", up); listen(view, "pointercancel", up);
+        listen(el, "keydown", (e) => { if (e instanceof view.KeyboardEvent && !e.repeat && (e.key === " " || e.key === "Enter")) press(); }); listen(el, "keyup", up); listen(el, "blur", up);
       } else if (i.trigger === "click") clicks.set(el, [...(clicks.get(el) ?? []), i]);
       else if (i.trigger === "inview" && !reduced) {
         const seen = new view.IntersectionObserver((entries) => { for (const e of entries) if (e.isIntersecting) on(); else off(); }, { rootMargin: "-15% 0px" });
@@ -524,7 +575,7 @@ export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOp
           const box = root.getBoundingClientRect(), height = view.innerHeight;
           manual = false; loop = null; halt(); render(i.from + (i.to - i.from) * clamp((height - box.top) / (height + box.height), 0, 1)); followVideos();
           // Footage that was still seeking on the last scroll event is put right once scrolling stops.
-          clearTimeout(still); still = view.setTimeout(() => { if (!moving) void settleVideos().catch(() => undefined); }, 120);
+          clearTimeout(still); still = view.setTimeout(() => { if (!moving) void settleVideos(); }, 120);
         };
         listen(view, "scroll", follow, { capture: true, passive: true }); listen(view, "resize", follow); follow();
       }
@@ -544,24 +595,28 @@ export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOp
   }
 
   function begin() {
-    halt(); loop = null; manual = false;
+    halt(); loop = null; manual = false; held = [];
     const quiet = view.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
     reduced = options.reducedMotion === "always" || (options.reducedMotion !== "ignore" && quiet);
     if (!options.interactive) { render(reduced ? doc.stillMs : 0); return; }
     render(reduced ? doc.stillMs : startMs(doc));
     listenAll();
-    if (reduced) { void settleVideos().catch(() => undefined); return; }
-    const load = doc.interactions.find((i) => i.trigger === "load");
+    const load = reduced ? undefined : doc.interactions.find((i) => i.trigger === "load");
     if (load) go(load.to); else rest();
+    if (!moving) { followSound(); void settleVideos(); }
   }
 
   read();
   begin();
   const query = view.matchMedia?.("(prefers-reduced-motion: reduce)");
   if (query && options.interactive && (options.reducedMotion ?? "auto") === "auto") { query.addEventListener("change", begin); cleanups.push(() => query.removeEventListener("change", begin)); }
-  const redraw = () => { if (dead) return; epoch++; render(head); };
+  const redraw = () => { if (dead) return; inkCache.clear(); fitCache.clear(); render(head); };
   page.fonts?.addEventListener("loadingdone", redraw); cleanups.push(() => page.fonts?.removeEventListener("loadingdone", redraw));
-  const loaded = (e: Event) => { if (!dead && e.target instanceof view.HTMLElement && e.target.dataset.media !== undefined) render(head); };
+  const loaded = (e: Event) => {
+    if (dead || !(e.target instanceof view.HTMLElement) || e.target.dataset.media === undefined) return;
+    render(head);
+    if (e.target instanceof view.HTMLVideoElement) { settled.delete(e.target); if (options.interactive && !moving && !waits.size) void settleVideos(); }
+  };
   for (const type of ["load", "loadedmetadata"]) { root.addEventListener(type, loaded, true); cleanups.push(() => root.removeEventListener(type, loaded, true)); }
   if (options.scaleToFit && stage !== root) {
     const resize = () => { const k = Math.min(1, root.clientWidth / doc.width); if (k > 0) put(stage, "transform", k === 1 ? "none" : `scale(${k})`); };
@@ -579,24 +634,30 @@ export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOp
       await Promise.all(media.map(({ slot, el }) => {
         if (el instanceof view.HTMLImageElement && el.getAttribute("src")) return el.decode().catch(() => { throw new Error(`the picture in slot "${slot}" cannot be loaded`); });
         if (!(el instanceof view.HTMLVideoElement) || !el.getAttribute("src") || el.readyState >= 2) return undefined;
-        return new Promise<void>((resolve, reject) => {
-          el.addEventListener("loadeddata", () => resolve(), { once: true }); el.addEventListener("error", () => reject(new Error(`the video in slot "${slot}" cannot be loaded`)), { once: true });
-          if (el.error) reject(new Error(`the video in slot "${slot}" cannot be loaded`)); else if (el.preload !== "auto") { el.preload = "auto"; el.load(); }
+        const bad = () => new Error(`the video in slot "${slot}" cannot be loaded`);
+        return waitOn(el, loads, (done, on) => {
+          on("loadeddata", () => done()); on("error", () => done(bad()));
+          if (el.error) done(bad()); else if (el.preload !== "auto") { el.preload = "auto"; el.load(); }
         });
       }));
       if (dead) return;
       redraw();
-      if (!moving) await settleVideos();
+      if (!moving) await settleVideos().catch((why: unknown) => { if (why !== replaced && why !== removed) throw why; });
     },
-    async seek(ms) { manual = true; loop = null; halt(); render(ms); followSound(); await settleVideos(); },
+    seek(ms) {
+      if (dead) return Promise.reject(removed);
+      manual = true; loop = null; halt(); render(ms); followSound();
+      return settleVideos();
+    },
     play(range = {}) {
+      if (dead || reduced) return;
       manual = true;
       const to = clamp(range.toMs ?? doc.durationMs, 0, doc.durationMs), from = clamp(range.fromMs ?? (head >= to ? 0 : head), 0, doc.durationMs);
       loop = range.loop ? { from: clamp(range.fromMs ?? 0, 0, doc.durationMs), to } : null;
       if (from !== head) render(from);
       go(to);
     },
-    pause() { manual = true; loop = null; halt(); followSound(); void settleVideos().catch(() => undefined); },
+    pause() { manual = true; loop = null; halt(); followSound(); void settleVideos(); },
     currentMs: () => head,
     playing: () => moving,
     setSpeed(next) { speed = clamp(next, 0.05, 16); },
@@ -607,9 +668,9 @@ export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOp
       render(head);
     },
     fitScales: () => Object.fromEntries([...fitCache].map(([part, f]) => [part, f.scale])),
-    refresh() { read(); fitCache.clear(); if (options.interactive) listenAll(); render(head); if (!moving) void settleVideos().catch(() => undefined); },
+    refresh() { read(); fitCache.clear(); if (options.interactive) listenAll(); render(head); if (!moving) void settleVideos(); },
     destroy() {
-      dead = true; halt(); stopListening();
+      dead = true; dropWaits(removed); for (const stop of [...loads]) stop(); halt(); stopListening();
       for (const fn of cleanups) fn();
       for (const m of media) if (m.el instanceof view.HTMLMediaElement) m.el.pause();
       for (const [el, text] of originalText) if (el.isConnected && el.textContent !== text) el.textContent = text;

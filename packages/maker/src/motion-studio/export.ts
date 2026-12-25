@@ -65,7 +65,7 @@ export function exportMotionHtml(spec: MotionStudioSpec, files: MotionAssetFiles
   const p = pack(spec, files, options.inlineBytes ?? MOTION_EXPORT_LIMITS.htmlInlineBytes, "media/", "media/", (key) => Math.max(1, shown.filter((k) => k === key).length)), r = renderMotion(spec, p.urls), slot = soundSlot(spec), sound = slot !== undefined && p.urls[`slot:${slot.id}`] !== undefined;
   const html = pageAround(r, {
     title: spec.title ?? "Motion", sources: p.layout === "file" ? "data:" : "'self' file:", options: { interactive: true, scaleToFit: true },
-    css: `html,body{margin:0}body{min-height:100vh;display:grid;place-content:center;justify-items:center;grid-template-columns:minmax(0,1fr)}${sound ? "body>button{margin:12px;padding:8px 14px;font:14px system-ui,sans-serif;cursor:pointer}" : ""}`,
+    css: `html,body{margin:0}body{min-height:100vh;display:grid;place-content:center;justify-items:center;grid-template-columns:minmax(0,1fr)}${sound ? "body>button{margin:12px;padding:8px 14px;font:14px system-ui,sans-serif;cursor:pointer}@media (prefers-reduced-motion:reduce){body>button{display:none}}" : ""}`,
     ...(sound ? { after: '<button type="button" aria-pressed="false">Turn sound on</button>\n' } : {}),
     script: sound
       ? `const sound = document.querySelector("body > button");
@@ -74,7 +74,7 @@ sound.addEventListener("click", () => { const on = sound.getAttribute("aria-pres
 window.addEventListener("soundblocked", () => show(false));`
       : "",
   });
-  if (sound) p.notes.push("Sound starts off. Browsers allow it only after the visitor clicks, so the page has a button for it.");
+  if (sound) p.notes.push("Sound starts off. Browsers allow it only after the visitor clicks, so the page has a button for it. With reduced motion the piece is a still, without sound or button.");
   return { layout: p.layout, files: [{ path: "index.html", content: html }, ...p.media], notes: p.notes };
 }
 

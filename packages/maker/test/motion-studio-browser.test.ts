@@ -251,4 +251,83 @@ describe.skipIf(!resolveChromium())("Motion Studio in a browser", () => {
     }
     clean();
   }, 60_000);
+
+  // Timing, waiting and letting go
+  const marks = (...list: [string, number][]) => list.map(([id, t]) => ({ id, t, label: id })), hue = (page: Page) => pixel(page, 50, 50);
+  /** One video in the corner, from its start, at its own speed. */
+  const clipOnly = (over: Partial<MotionStudioSpec> = {}) => { const f = footage(); return good({ ...f, scenes: [], stillAt: undefined, slots: [{ ...f.slots[0], startMs: 0, inMs: 0, outMs: undefined, rate: 1, loop: false }, f.slots[1]], ...over }); };
+
+  it("waits for the frame itself, however long it takes to be shown", async () => {
+    const page = await capture(clipOnly(), assets);
+    await page.evaluate(() => { const real = window.HTMLVideoElement.prototype.requestVideoFrameCallback; window.HTMLVideoElement.prototype.requestVideoFrameCallback = function (this: any, f: any) { return real.call(this, (...a: unknown[]) => window.setTimeout(() => { window.shown = true; f(...a); }, 300)); }; });
+    expect(await page.evaluate(async () => { await window.__motion.seek(700); return window.shown === true; })).toBe(true); expect(await hue(page)).toBe("010"); await page.close(); clean();
+  });
+  it("does not wait for ever when the frame is shown before the seek is over", async () => {
+    const page = await capture(clipOnly(), assets);
+    // The only call comes during the seek, as when the frame was painted a moment too soon.
+    await page.evaluate(() => { window.HTMLVideoElement.prototype.requestVideoFrameCallback = function (this: any, f: any) { if (window.during === undefined) window.queueMicrotask(() => { window.during = this.seeking; f(0, {}); }); return 0; }; });
+    expect(await page.evaluate(() => Promise.race([window.__motion.seek(700).then(() => "shown"), new Promise((r) => window.setTimeout(() => r("hangs"), 2000))]))).toBe("shown"); expect(await page.evaluate(() => window.during)).toBe(true); expect(await hue(page)).toBe("010"); await page.close(); clean();
+  });
+  it("moves footage even for a step smaller than a millisecond, and not when nothing changes", async () => {
+    const page = await capture(clipOnly(), assets);
+    const seeks = await page.evaluate(async () => { let n = 0; document.querySelector("video").addEventListener("seeking", () => n++); const out: number[] = []; for (const ms of [499.8, 500, 500, 700, 700]) { n = 0; await window.__motion.seek(ms); out.push(n); } return out; });
+    expect(seeks.map((n) => n > 0)).toEqual([true, true, false, true, false]); expect(await hue(page)).toBe("010"); await page.close(); clean();
+  });
+  it("rejects a seek that a later one replaced, and any wait of a player that is gone", async () => {
+    const page = await capture(clipOnly(), assets);
+    expect(await page.evaluate(() => Promise.all([300, 700, 1200].map((ms) => window.__motion.seek(ms).then(() => "shown", (e: Error) => e.message))))).toEqual(["a later move replaced this one", "a later move replaced this one", "shown"]); expect(await hue(page)).toBe("001"); await page.close();
+    // Nobody has to catch it: dragging a playhead makes many of these.
+    const drag = await capture(clipOnly(), assets); await drag.evaluate(async () => { void window.__motion.seek(300); void window.__motion.seek(600); await window.__motion.seek(1200); }); await drag.close();
+    const gone = await fromDisk(exportMotionHtml(clipOnly({ markers: marks(["a", 0], ["b", 200]), interactions: [{ id: "i", trigger: "click", from: "a", to: "b" }] }), footageFiles)); await gone.page.evaluate(() => player.ready());
+    expect(await gone.page.evaluate(async () => {
+      const video = document.querySelector("video"), live = new Set<string>(), add = video.addEventListener.bind(video), remove = video.removeEventListener.bind(video); let timers = 0;
+      video.addEventListener = (t: string, f: unknown, o: unknown) => { live.add(t); add(t, f, o); }; video.removeEventListener = (t: string, f: unknown, o: unknown) => { live.delete(t); remove(t, f, o); };
+      const set = window.setTimeout, clear = window.clearTimeout, open = new Set<number>(); window.setTimeout = (...a: any[]) => { const id = set(...(a as [any])); open.add(id); return id; }; window.clearTimeout = (id: number) => { open.delete(id); clear(id); };
+      const wait = player.seek(900).then(() => "shown", (e: Error) => e.message); player.destroy(); timers = open.size; window.setTimeout = set; window.clearTimeout = clear; return [await wait, [...live], timers];
+    })).toEqual(["the player was removed", [], 0]); await gone.page.close(); clean();
+  });
+  it("shows the in point of footage before anything has happened", async () => {
+    const f = footage(), spec = good({ ...f, scenes: [], stillAt: undefined, slots: [{ ...f.slots[0], startMs: 0 }, f.slots[1]], markers: marks(["a", 0], ["b", 200]), interactions: [{ id: "i", trigger: "click", from: "a", to: "b" }] });
+    const { page } = await hydrated(exportMotionReact(spec, footageFiles, { name: "Footage" }), "Footage", [{}]); await expect.poll(() => hue(page), { timeout: 3000 }).toBe("010"); await page.close();
+    const html = await fromDisk(exportMotionHtml(spec, footageFiles)); const stage = await html.page.locator(".sm-stage").boundingBox(); await expect.poll(() => pixel(html.page, stage!.x + 50, stage!.y + 50), { timeout: 3000 }).toBe("010"); await html.page.close(); clean();
+  });
+  it("stops sound and motion when reduced motion is switched on, and stays still", async () => {
+    const { page } = await fromDisk(exportMotionHtml(footage(), footageFiles)); await page.evaluate(() => player.ready()); await page.evaluate(() => player.seek(0)); await page.click("body > button"); await page.waitForFunction(() => !document.querySelector("audio").paused);
+    await page.emulateMedia({ reducedMotion: "reduce" }); await page.waitForFunction(() => !player.playing()); expect(await page.evaluate(() => document.querySelector("audio").paused)).toBe(true); expect(await page.isVisible("body > button")).toBe(false);
+    const still = await page.evaluate(() => player.currentMs()); await page.evaluate(() => { document.querySelector("body > button").click(); player.play({ fromMs: 0 }); }); await page.waitForTimeout(150);
+    expect(await page.evaluate(() => [player.currentMs(), player.playing(), document.querySelector("audio").paused])).toEqual([still, false, true]); await page.close(); clean();
+  });
+
+  it("fits text the same whatever was shown before, when a part inside it changes width", async () => {
+    const spec = good({ ...ad(), scenes: [], splits: {}, brand: undefined, slots: [], stillAt: undefined, background: "#ffffff", html: '<p data-part="line">One <span data-part="gap"></span> two</p>', styles: { line: { width: 200, height: 40, fontSize: 24 }, gap: { height: 10 } }, fit: { line: { mode: "shrink" } }, tracks: [{ id: "grow", target: { part: "gap" }, prop: "width", keys: [{ t: 0, v: 0 }, { t: 1000, v: 600 }], source: { status: "estimated" } }] });
+    const page = await capture(spec), times = [0, 400, 1000], width = (b: Boxes) => b.gap!.w, first: number[] = []; for (const t of times) { const fresh = await capture(spec); first.push(width(await at(fresh, t))); await fresh.close(); }
+    for (const i of [2, 0, 1, 0, 2, 1]) expect(width(await at(page, times[i]!)), `at ${times[i]} ms`).toBe(first[i]); expect(first[2]).toBeLessThan(200); await page.close(); clean();
+  });
+  it("keeps the turn of letters after measuring them again", async () => {
+    const a = ad(); a.scenes = []; a.tracks = [{ id: "turn", target: { group: "headline" }, prop: "y", keys: [{ t: 0, v: 30 }], source: { status: "estimated" } }, { id: "grow", target: { part: "headline" }, prop: "width", keys: [{ t: 0, v: 560 }, { t: 1000, v: 100 }], source: { status: "estimated" } }];
+    const page = await capture(good(a)); for (const t of [0, 500, 1000, 250]) { await at(page, t); expect(await page.evaluate(() => document.querySelector('[data-part="headline.0"]').style.transform)).toBe("translate(0px, 30px)"); } await page.close(); clean();
+  });
+  it("finds the way back when a hover ends while its button is still pressed", async () => {
+    const { page } = await fromDisk(exportMotionHtml(good({ ...card(), markers: marks(["a", 0], ["b", 200], ["c", 400]), interactions: [{ id: "h", trigger: "hover", part: "add", from: "a", to: "b" }, { id: "p", trigger: "press", part: "add", from: "b", to: "c" }] })));
+    const settled = (ms: number) => page.waitForFunction((t) => player.currentMs() === t && !player.playing(), ms, { timeout: 3000 }), over = async () => { const b = await page.locator('[data-part="add"]').boundingBox(); await page.mouse.move(b!.x + 40, b!.y + 18); }, away = () => page.mouse.move(690, 490);
+    await over(); await settled(200); await page.mouse.down(); await settled(400); await away(); await settled(400); await page.mouse.up(); await settled(0);
+    await over(); await page.mouse.down(); await settled(400); await away(); await over(); await settled(400); await page.mouse.up(); await settled(200); await away(); await settled(0); await page.close(); clean();
+  }, 20_000);
+  it("keeps time at five frames a second", async () => {
+    const { page } = await fromDisk(exportMotionHtml(good({ ...card(), markers: marks(["a", 0], ["b", 1200]), interactions: [{ id: "i", trigger: "click", part: "add", from: "a", to: "b" }] })));
+    expect(await page.evaluate(() => { window.requestAnimationFrame = (f: (t: number) => void) => window.setTimeout(() => f(window.performance.now()), 200); const from = window.performance.now(); document.querySelector('[data-part="add"]').click(); return new Promise<number>((resolve) => { const look = () => (player.currentMs() === 1200 ? resolve(window.performance.now() - from) : window.setTimeout(look, 10)); look(); }); })).toBeLessThan(1700); await page.close(); clean();
+  });
+  it("loops between its two markers and never outside them", async () => {
+    const { page } = await fromDisk(exportMotionHtml(good({ ...card(), markers: marks(["a", 300], ["b", 500]), interactions: [{ id: "i", trigger: "loop", from: "a", to: "b" }] })));
+    const seen = await page.evaluate(() => new Promise<number[]>((resolve) => { const out: number[] = []; const look = () => { out.push(player.currentMs()); if (out.filter((t, i) => i > 0 && t < out[i - 1]!).length >= 4) resolve(out); else window.requestAnimationFrame(look); }; look(); }));
+    expect(Math.min(...seen)).toBeGreaterThanOrEqual(300); expect(Math.max(...seen)).toBeLessThanOrEqual(500); expect(Math.max(...seen) - Math.min(...seen)).toBeGreaterThan(120); expect(await page.evaluate(() => player.playing())).toBe(true); await page.close(); clean();
+  });
+  it("draws the first frame of every copy on the page, whatever comes after it", async () => {
+    const a = ad(); a.scenes = []; const { page, first } = await hydrated(exportMotionReact(good(a)), "AutumnAd", [{}, { cta: "Other" }]); expect(first.cta!.colour).toBe("rgb(20, 33, 61)"); await page.close(); clean();
+  });
+  it("moves two copies on one page apart from each other", async () => {
+    const spec = good({ ...card(), markers: marks(["a", 0], ["b", 200]), interactions: [{ id: "i", trigger: "click", part: "add", from: "a", to: "b" }] }), { page } = await hydrated(exportMotionReact(spec), "ListCard", [{}, {}]), rest = await page.evaluate(readBoxes, "#n0 .sm-stage");
+    await page.click('#n1 [data-part="add"]'); await page.waitForFunction(() => getComputedStyle(document.querySelector('#n1 [data-part="row-a"]')).opacity !== "0"); await page.waitForTimeout(400);
+    const two = await page.evaluate(readBoxes, "#n1 .sm-stage"); expect(await page.evaluate(readBoxes, "#n0 .sm-stage")).toEqual(rest); expect(two["row-a"]!.x).not.toBe(rest["row-a"]!.x); await page.close(); clean();
+  });
 });
