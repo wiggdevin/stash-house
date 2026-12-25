@@ -116,7 +116,7 @@ describe("library dock, item/selection actions, accessibility, and capabilities"
     fireEvent.click(screen.getByTestId("remix-continue"));
     const confirm = await screen.findByTestId("estimate-confirm");
     expect(f3.find("POST", "/api/generate")).toHaveLength(0);
-    expect(document.activeElement).toBe(within(confirm).getByTestId("estimate-cancel"));
+    await waitFor(() => expect(document.activeElement).toBe(within(confirm).getByTestId("estimate-cancel")));
     expect(within(confirm).getAllByTestId("estimate-media")).toHaveLength(1);
     expect(f3.find("POST", "/api/generate/estimate")[0]!.body).toMatchObject({ mode: "remix", prompt: "at dusk", sources: [{ itemId: IMAGE.id, part: null }] });
     fireEvent.click(within(confirm).getByTestId("estimate-run"));

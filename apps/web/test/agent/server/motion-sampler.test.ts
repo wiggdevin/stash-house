@@ -12,8 +12,8 @@ const { inspectImage } = await import("@/agent-server/providers/types");
 
 const dir = mkdtempSync(join(process.env.STASH_DB ? join(process.env.STASH_DB, "..") : tmpdir(), "motion-sampler-"));
 const clip = join(dir, "clip.mp4"), thirty = join(dir, "thirty.mp4"), empty = join(dir, "empty.mp4");
-execFileSync("/opt/homebrew/bin/ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=black:s=64x36:r=10:d=2", "-vf", "drawbox=x='mod(t*40,64)':y=10:w=8:h=8:c=white:t=fill,drawbox=x=0:y=0:w=iw:h=ih:c=red:t=fill:enable='eq(n,10)'", "-pix_fmt", "yuv420p", clip]);
-execFileSync("/opt/homebrew/bin/ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=64x36:r=30:d=2", "-pix_fmt", "yuv420p", thirty]);
+execFileSync("/opt/homebrew/bin/ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=black:s=64x36:r=10:d=2", "-vf", "drawbox=x='mod(t*40,64)':y=10:w=8:h=8:c=white:t=fill,drawbox=x=0:y=0:w=iw:h=ih:c=red:t=fill:enable='eq(n,10)'", "-pix_fmt", "yuv420p", clip], { timeout: 30_000, killSignal: "SIGKILL" });
+execFileSync("/opt/homebrew/bin/ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=64x36:r=30:d=2", "-pix_fmt", "yuv420p", thirty], { timeout: 30_000, killSignal: "SIGKILL" });
 writeFileSync(empty, new Uint8Array([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0, 0, 2, 0, 0x69, 0x73, 0x6f, 0x6d, 0x69, 0x73, 0x6f, 0x32, 0, 0, 0, 8, 0x6d, 0x6f, 0x6f, 0x76]));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 

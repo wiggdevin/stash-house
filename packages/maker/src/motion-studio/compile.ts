@@ -2,9 +2,10 @@
  * Turns a spec into what the player and the pages need: tokens looked up, defaults filled in, markup and stylesheet.
  * It evaluates nothing over time; that is the player's job alone.
  */
-import type { MediaRef, MotionStudioBrandFont, MotionStudioColor, MotionStudioSlot, MotionStudioSpec, MotionStudioStyle, MotionStudioTrack } from "@stash/schema";
+import type { MediaRef, MotionStudioColor, MotionStudioSlot, MotionStudioSpec, MotionStudioStyle, MotionStudioTrack } from "@stash/schema";
 import { escAttr, escText } from "../site/nodes";
-import { isInlineTag, isMediaTag, readMotionMarkup, wordsOf, type MotionEl, type MotionMarkup, type MotionNode } from "./markup";
+import { isInlineTag, isMediaTag, partsWithin, readMotionMarkup, wordsOf, type MotionEl, type MotionMarkup, type MotionNode } from "./markup";
+import { brandFamily, familyCss, motionFonts, ownFamily } from "./fonts";
 import { countMembers, firstFrameCss, membersOf, motionAt, oneLine, planMotion, splitCopy, staggerDelay, startMs, type MotionDoc, type MotionDocTrack } from "./runtime";
 
 export type MotionAssetKind = "image" | "video" | "audio" | "font";
@@ -37,6 +38,25 @@ export function memberCounts(spec: MotionStudioSpec, markup: MotionMarkup): Reco
   return out;
 }
 
+/** The parts a slot is said to show already. A part among them may hold a cut that shows more parts: this slot's pixels then show those too. */
+export function alreadyShown(spec: Pick<MotionStudioSpec, "slots">, markup: MotionMarkup, slot: string): string[] {
+  const out = new Set<string>(), done = new Set<string>(), next = [slot];
+  for (let id = next.pop(); id !== undefined; id = next.pop()) {
+    const s = spec.slots.find((x) => x.id === id);
+    if (done.has(id) || !s || !("alreadyShows" in s)) continue;
+    done.add(id);
+    for (const part of s.alreadyShows ?? []) {
+      out.add(part);
+      const info = markup.parts.get(part);
+      for (const p of info ? partsWithin(info.el) : []) { const inner = markup.parts.get(p)?.el.slot; if (inner !== undefined) next.push(inner); }
+    }
+  }
+  return [...out];
+}
+/** By slot, the parts that stay hidden because it still holds pixels of the reference that show them. */
+export const coveredParts = (spec: Pick<MotionStudioSpec, "slots">, markup: MotionMarkup): Record<string, string[]> =>
+  Object.fromEntries(spec.slots.flatMap((s) => ((s.kind === "image" || s.kind === "video") && s.media && s.provenance.from === "reference" && s.alreadyShows ? [[s.id, alreadyShown(spec, markup, s.id)]] : [])));
+
 export type MotionMembers = (group: string) => readonly string[];
 /** The members of each group and split part, worked out once for the document as it is now. */
 export function membersIn(spec: MotionStudioSpec, markup: MotionMarkup): MotionMembers {
@@ -66,7 +86,7 @@ export function compileMotion(spec: MotionStudioSpec, markup: MotionMarkup = rea
     : [{ trigger: "load", from: 0, to: spec.durationMs, returns: false }];
   const ends = interactions.find((i) => i.trigger === "load") ?? interactions.find((i) => i.trigger === "inview") ?? interactions.find((i) => i.trigger === "scroll"), loop = interactions.find((i) => i.trigger === "loop");
   const audio = spec.slots.find((s) => s.kind === "audio");
-  const crops: Record<string, MotionDoc["crops"][string]> = {}, videos: Record<string, MotionDoc["videos"][string]> = {};
+  const crops: Record<string, MotionDoc["crops"][string]> = {}, videos: Record<string, MotionDoc["videos"][string]> = {}, covered = coveredParts(spec, markup);
   for (const s of spec.slots) {
     if ((s.kind === "image" || s.kind === "video") && s.crop) crops[s.id] = { fit: s.fit ?? "cover", crop: s.crop };
     if (s.kind === "video") videos[s.id] = { startMs: s.startMs ?? 0, inMs: s.inMs ?? 0, ...(s.outMs === undefined ? {} : { outMs: s.outMs }), rate: s.rate ?? 1, loop: s.loop ?? false };
@@ -81,7 +101,7 @@ export function compileMotion(spec: MotionStudioSpec, markup: MotionMarkup = rea
     })),
     groups: { ...markup.groups }, splits: Object.fromEntries(Object.entries(spec.splits ?? {}).map(([part, s]) => [part, s.by])),
     rest, fit: spec.fit, scenes: (spec.scenes ?? []).map((s) => ({ startMs: s.startMs, endMs: s.endMs, parts: s.parts })), crops, videos,
-    ...(audio?.kind === "audio" ? { audio: { startMs: audio.startMs ?? 0, inMs: audio.inMs ?? 0, volume: audio.volume ?? 1 } } : {}), interactions,
+    ...(audio?.kind === "audio" ? { audio: { startMs: audio.startMs ?? 0, inMs: audio.inMs ?? 0, volume: audio.volume ?? 1 } } : {}), ...(Object.keys(covered).length ? { covered } : {}), interactions,
   };
 }
 
@@ -165,7 +185,6 @@ const LENGTHS = ["left", "top", "right", "bottom", "width", "height", "minWidth"
 const PLAIN = ["position", "zIndex", "aspectRatio", "display", "flexDirection", "flexWrap", "flexGrow", "flexShrink", "alignItems", "alignSelf", "justifyContent", "overflow", "fontWeight", "fontStyle", "lineHeight", "textAlign", "textTransform", "textDecoration", "fontVariantNumeric", "opacity", "mixBlendMode", "isolation", "cursor", "pointerEvents", "backfaceVisibility"] as const;
 const FLEX = { left: "flex-start", center: "center", right: "flex-end", top: "flex-start", bottom: "flex-end" } as const, ORIGIN = { left: "0", center: "50%", right: "100%", top: "0", bottom: "100%" } as const;
 
-const familyName = (scope: string, token: string) => `${scope.replace(/[^a-z0-9-]/gi, "")}-${token}`;
 export const cssUrl = (url: string): string => `url("${url.replace(/["\\\n\r\f<>]/g, (c) => `\\${c.charCodeAt(0).toString(16)} `)}")`;
 
 function styleCss(spec: MotionStudioSpec, s: MotionStudioStyle, scope: string): [string, string][] {
@@ -176,9 +195,7 @@ function styleCss(spec: MotionStudioSpec, s: MotionStudioStyle, scope: string): 
   if (s.borderStyle !== undefined) add("border-style", s.borderStyle);
   if (s.gridColumns !== undefined) add("grid-template-columns", `repeat(${s.gridColumns}, minmax(0, 1fr))`);
   if (s.gridColumnSpan !== undefined) add("grid-column", `span ${s.gridColumnSpan}`);
-  const font = s.fontFamily;
-  if (typeof font === "string") add("font-family", font);
-  else if (font) { const own: MotionStudioBrandFont | undefined = spec.brand?.fonts[font.token]; if (own) add("font-family", own.files?.length ? `"${familyName(scope, font.token)}", ${own.stack}` : own.stack); }
+  if (s.fontFamily) add("font-family", familyCss(spec, scope, s.fontFamily));
   if (s.color !== undefined) add("color", color(s.color));
   if (s.background !== undefined) add("background-color", color(s.background));
   if (s.borderColor !== undefined) add("border-color", color(s.borderColor));
@@ -199,8 +216,12 @@ export function motionCss(spec: MotionStudioSpec, markup: MotionMarkup, assets: 
   const S = scope, rules: string[] = [], rule = (selector: string, css: [string, string][]) => { if (css.length) rules.push(`${selector}{${css.map(([k, v]) => `${k}:${v}`).join(";")}}`); };
   for (const [token, font] of Object.entries(spec.brand?.fonts ?? {})) font.files?.forEach((f, i) => {
     const url = assets[`font:${token}:${i}`];
-    if (url) rules.push(`@font-face{font-family:"${familyName(S, token)}";src:${cssUrl(url)};font-weight:${Array.isArray(f.weight) ? f.weight.join(" ") : f.weight};font-style:${f.style};font-display:block}`);
+    if (url) rules.push(`@font-face{font-family:"${brandFamily(S, token)}";src:${cssUrl(url)};font-weight:${Array.isArray(f.weight) ? f.weight.join(" ") : f.weight};font-style:${f.style};font-display:block}`);
   });
+  for (const { key, font, style, range } of motionFonts(spec)) {
+    const url = assets[key];
+    if (url) rules.push(`@font-face{font-family:"${ownFamily(S, font)}";src:${cssUrl(url)};font-weight:${font.weight.join(" ")};font-style:${style};font-display:block;unicode-range:${range}}`);
+  }
   rules.push(
     `${S}{display:block;position:relative;width:100%;max-width:${spec.width}px;aspect-ratio:${spec.width}/${spec.height};overflow:hidden}`,
     `${S} .sm-stage{position:absolute;left:0;top:0;width:${spec.width}px;height:${spec.height}px;overflow:hidden;isolation:isolate;transform-origin:0 0;background:${colorOf(spec, spec.background)};color:#000;font:400 16px/1.2 system-ui,sans-serif;letter-spacing:normal;word-spacing:normal;text-align:left;text-indent:0;text-transform:none;text-shadow:none;white-space:normal;-webkit-text-size-adjust:none}`,

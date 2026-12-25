@@ -119,11 +119,11 @@ describe("animaticTimeline, held snapshots, rollback, and deadline/abort", () =>
 
 describe.skipIf(!hasFfmpeg)("exportAnimatic real ffmpeg", () => {
   const pixels = (file: string, t: number, crop: string) => {
-    const b = execFileSync(FFMPEG, ["-nostdin", "-loglevel", "error", "-ss", String(t), "-i", file, "-frames:v", "1", "-vf", `format=rgb24,crop=${crop}`, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]);
+    const b = execFileSync(FFMPEG, ["-nostdin", "-loglevel", "error", "-ss", String(t), "-i", file, "-frames:v", "1", "-vf", `format=rgb24,crop=${crop}`, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], { timeout: 30_000, killSignal: "SIGKILL" });
     return Array.from({ length: b.length / 3 }, (_, i) => [b[3 * i]!, b[3 * i + 1]!, b[3 * i + 2]!]);
   };
   const near = (p: number[], c: number[], tol = 24) => p.every((v, i) => Math.abs(v - c[i]!) <= tol);
-  const solid = (hex: string, w: number, h: number) => execFileSync(FFMPEG, ["-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", `color=c=0x${hex}:s=${w}x${h}`, "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "-"]);
+  const solid = (hex: string, w: number, h: number) => execFileSync(FFMPEG, ["-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", `color=c=0x${hex}:s=${w}x${h}`, "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "-"], { timeout: 30_000, killSignal: "SIGKILL" });
   const rgbOf = (hex: string) => [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16));
 
   async function run(name: string, shots: { s: number; t?: "cut" | "fade" }[], size: { w: number; h: number }, colors: string[], fit?: "contain") {
@@ -141,7 +141,7 @@ describe.skipIf(!hasFfmpeg)("exportAnimatic real ffmpeg", () => {
   it("encodes cuts, odd-sized cover without bars, and fades to accurate MP4 durations", async () => {
     const cuts = await run("cuts", [{ s: 2 }, { s: 3 }, { s: 1 }], { w: 640, h: 360 }, ["e53935", "43a047", "1e88e5"]), p = probe(cuts.file);
     expect(Math.abs(p.durationS - 6)).toBeLessThanOrEqual(durationTolerance(30));
-    expect([p.width, p.height, execFileSync("ls", [join(cuts.file, "..")]).toString().trim().split("\n").length]).toEqual([640, 360, 1]);
+    expect([p.width, p.height, execFileSync("ls", [join(cuts.file, "..")], { timeout: 30_000, killSignal: "SIGKILL" }).toString().trim().split("\n").length]).toEqual([640, 360, 1]);
     expect(p.codecs).toEqual(expect.arrayContaining(["h264", "aac"]));
 
     const oddColors = ["e00000", "00c000", "0000e0"];

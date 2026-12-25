@@ -46,7 +46,7 @@ describe("codex & claude drivers", () => {
     expect(() => lockedCatalog({ models: [] }, "other")).toThrow(/not in the codex catalog/);
 
     const toml = codexConfigToml({ model: "gpt-6.3-astra", catalogPath: "/h/catalog.json", mcp: MCP });
-    for (const s of ['service_tier = "priority"', 'web_search = "disabled"', 'sandbox_mode = "read-only"', "[mcp_servers.stash]"]) expect(toml).toContain(s);
+    for (const s of ['service_tier = "priority"', 'web_search = "disabled"', 'sandbox_mode = "read-only"', "[skills]\ninclude_instructions = false\n", "[mcp_servers.stash]"]) expect(toml).toContain(s);
     expect(toml).toMatch(/\nshell_tool = false\n/); expect(toml).toMatch(/\[agents\]\nenabled = false/); expect(toml).not.toContain("STASH_DB");
   });
 

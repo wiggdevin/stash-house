@@ -1339,26 +1339,12 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
   },
 
   async video_to_component(ctx, input) {
-    const body: Json = { itemId: input.itemId };
-    if (input.part !== undefined) body.part = input.part;
-    if (input.title !== undefined) body.title = input.title;
-    if (input.runtime !== undefined) body.runtime = input.runtime;
-    if (input.instructions !== undefined) body.instructions = input.instructions;
-    if (input.startMs !== undefined) body.startMs = input.startMs;
-    if (input.endMs !== undefined) body.endMs = input.endMs;
-    if (input.sampleFrames !== undefined) body.sampleFrames = input.sampleFrames;
-
-    const res = await call<{
-      artifact: ComponentArtifact;
-      interactionModel: Record<string, unknown>;
-      keyframes: number;
-      warnings: string[];
-    }>(ctx, "/agent/video-to-component", post(body));
-
-    const pinned = input.pinToCanvas && res.artifact?.id
-      ? await pinArtifactOnCanvas(ctx, input.canvasId, res.artifact, "video_to_component")
-      : undefined;
-    return untrusted({ ...res, ...(pinned ? { pinned } : {}) });
+    const { item } = await call<{ item: { id: string; kind: string; title: string } }>(ctx, `/items/${encodeURIComponent(input.itemId)}`);
+    if (item.kind !== "video" && item.kind !== "motion") throw new ToolError(`item ${input.itemId} is not a video`);
+    return untrusted({
+      itemId: item.id, title: item.title, open: `/motion?item=${encodeURIComponent(item.id)}`,
+      next: "Nothing was made. Motion rebuilds a video as an editable component on its own page. Give the person this link; they start it there.",
+    });
   },
 
   // === Undo ===
@@ -1419,6 +1405,6 @@ export const descriptions: Record<WorkspaceAgentToolName, string> = {
   get_component: "Fetch a saved interactive component/widget artifact in full by artifactId (code, CSS, propsSchema, defaultProps, interactionModel).",
   create_component: "Create an interactive component/widget artifact (declarative, html or react) and optionally pin it to a canvas.",
   update_component: "Update an existing interactive component/widget artifact's code, CSS, props or interaction model.",
-  video_to_component: "Extract keyframes and an interaction model from a video item to synthesize a runnable interactive component, optionally pinning it to a canvas.",
+  video_to_component: "Give the link that opens a video item in Motion, the page that rebuilds its motion as an editable component. It makes nothing itself: the person starts the work there.",
   undo_run: "Undo a previous agent action receipt by receiptId or runId.",
 };

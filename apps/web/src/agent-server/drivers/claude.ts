@@ -1,27 +1,34 @@
-import { AGENT_MCP_NAME, AGENT_TOOL_NAMES, agentToolFullName, type AgentToolName } from "@stash/schema";
+import { AGENT_MCP_NAME } from "@stash/schema";
 import { agentServerConfig } from "../config";
-import { childEnv, contentText, logRaw, SESSION_RE, str, type Driver, type Sink } from "./types";
+import { childEnv, contentText, logRaw, SESSION_RE, STASH_SURFACE, str, surfaceOf, type DriverInput, type DriverRun, type SurfaceDriver, type Sink, type ToolSurface } from "./types";
 
-const PREFIX = `mcp__${AGENT_MCP_NAME}__`, KNOWN = new Map<string, AgentToolName>(AGENT_TOOL_NAMES.map((n) => [agentToolFullName(n), n]));
-const BARE = new Set<string>(AGENT_TOOL_NAMES), SYNTHETIC_FILLER = "No response requested.";
-const runState = new WeakMap<Sink, { synthetic: boolean; filler: boolean }>();
+const prefixOf = (server: string) => `mcp__${server}__`, PREFIX = prefixOf(AGENT_MCP_NAME);
+const SYNTHETIC_FILLER = "No response requested.";
+const runState = new WeakMap<object, { synthetic: boolean; filler: boolean }>();
 
-export const TOOL_NAME_LINE = `Tool names: every tool is called as ${PREFIX}<name> (view_items is ${PREFIX}view_items). A short name alone fails.`;
+const toolNameLine = (prefix: string, example: string) => `Tool names: every tool is called as ${prefix}<name> (${example} is ${prefix}${example}). A short name alone fails.`;
+export const TOOL_NAME_LINE = toolNameLine(PREFIX, "view_items");
 export const CORRECTIVE_TURN = `Your tool calls failed only because of their names. Every tool is called as ${PREFIX}<name>, for example ${PREFIX}view_items. The connection works. Do the request now.`;
 
 /** The rules change per message (Autonomous mode, attachments, tools). By default the CLI stores the first ones and reuses them on every resume. */
 const FRESH_RULES = ["--system-prompt-snapshot", "off"];
 export const CLI_TOO_OLD = "The Claude CLI on this computer is too old for Stash House. Run claude update in a terminal, then send the message again.";
 
-export function handleClaude(e: any, sink: Sink): void {
+export function claudeHandler<N extends string>(surface: ToolSurface<N>) {
+  const known = new Map<string, N>(surface.names.map((n) => [prefixOf(surface.server) + n, n])), bare = new Set<string>(surface.names);
+  return (e: any, sink: Sink<N>): void => handle(e, sink, surface.server, known, bare);
+}
+export const handleClaude = claudeHandler(STASH_SURFACE);
+
+function handle<N extends string>(e: any, sink: Sink<N>, server: string, KNOWN: ReadonlyMap<string, N>, BARE: ReadonlySet<string>): void {
   if (!e || typeof e !== "object") return;
   let state = runState.get(sink);
   if (!state) runState.set(sink, (state = { synthetic: false, filler: false }));
   if (e.type === "system") {
     if (e.subtype !== "init") return;
     const tools: string[] | null = Array.isArray(e.tools) ? e.tools.map(String) : null, servers = Array.isArray(e.mcp_servers) ? e.mcp_servers : null;
-    if (!tools || servers?.length !== 1 || servers[0]?.name !== AGENT_MCP_NAME || servers[0]?.status !== "connected") {
-      const odd = servers?.find((s: any) => s?.name !== AGENT_MCP_NAME || s?.status !== "connected");
+    if (!tools || servers?.length !== 1 || servers[0]?.name !== server || servers[0]?.status !== "connected") {
+      const odd = servers?.find((s: any) => s?.name !== server || s?.status !== "connected");
       return sink.violation("The agent was stopped: it reported a tool outside Stash House.", !tools ? "init:no_tools" : odd ? `${logRaw(odd?.name, "server")}:${logRaw(odd?.status, "no_status")}` : `servers:${servers?.length ?? "none"}`);
     }
     return sink.init(tools.map((t) => KNOWN.get(t) ?? (BARE.has(t) ? `bare:${t}` : t)), SESSION_RE.test(str(e.session_id)) ? e.session_id : null, e.tools);
@@ -51,18 +58,20 @@ export function handleClaude(e: any, sink: Sink): void {
   }
 }
 
-export const claudeDriver: Driver = {
+export const claudeDriver: SurfaceDriver = {
   label: "Claude CLI",
   corrective: CORRECTIVE_TURN,
   startProblem: (stderr) => (/unknown option '?--system-prompt-snapshot\b/.test(stderr) ? CLI_TOO_OLD : null),
-  async prepare(i) {
-    const mcpConfig = JSON.stringify({ mcpServers: { [AGENT_MCP_NAME]: { type: "stdio", ...i.mcp } } }), allowed = [...i.allowed];
+  async prepare<N extends string>(i: DriverInput<N>): Promise<DriverRun<N>> {
+    const surface = surfaceOf(i), prefix = prefixOf(surface.server), allowed = [...i.allowed];
+    const mcpConfig = JSON.stringify({ mcpServers: { [surface.server]: { type: "stdio", ...i.mcp } } });
+    const example = surface.names.find((n) => surface.sight.has(n)) ?? surface.names[0]!;
     return {
       launch: {
         bin: agentServerConfig().claudeBin, env: childEnv(), cwd: i.workRoot, stdin: i.prompt,
-        args: ["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--restricted", "--tools", "", "--strict-mcp-config", "--mcp-config", mcpConfig, "--permission-mode", "dontAsk", "--allowedTools", allowed.length ? allowed.map((t) => agentToolFullName(t)).join(",") : `${PREFIX}*`, "--append-system-prompt", `${i.system}\n${TOOL_NAME_LINE}`, ...FRESH_RULES, "--model", i.model, ...(i.resume ? ["--resume", i.resume] : [])],
+        args: ["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--restricted", "--tools", "", "--strict-mcp-config", "--mcp-config", mcpConfig, "--permission-mode", "dontAsk", "--allowedTools", allowed.length ? allowed.map((t) => prefix + t).join(",") : `${prefix}*`, "--append-system-prompt", `${i.system}\n${toolNameLine(prefix, example)}`, ...FRESH_RULES, "--model", i.model, ...(surface.ephemeral ? ["--no-session-persistence"] : []), ...(i.resume ? ["--resume", i.resume] : [])],
       },
-      handle: handleClaude,
+      handle: claudeHandler(surface),
     };
   },
 };

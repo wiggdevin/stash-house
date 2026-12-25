@@ -42,3 +42,5 @@ export * from "./chrome-store";
 export * from "./component-store";
 export * from "./agent-changes";
 export * from "./agent-change-marks";
+export * from "./motion-schema";
+export * from "./motion-store";

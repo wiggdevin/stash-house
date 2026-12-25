@@ -3,14 +3,20 @@ import http from "node:http";
 import https from "node:https";
 import { isIP, type LookupFunction } from "node:net";
 import { sniffUpload } from "@stash/data";
+import { UPLOAD_MAX_BYTES } from "@stash/schema";
 
 export const FETCH_LIMITS = { maxBytes: 25 * 1024 * 1024, deadlineMs: 15_000, maxRedirects: 3, maxSide: 16_384, maxPixels: 100_000_000, maxUrl: 2048 };
 const IMAGE_EXTS = new Set(["png", "jpg", "webp", "gif", "avif"]), NOT_PUBLIC = "the address is not public";
 
 export class FetchRefused extends Error {
-  constructor(readonly status: 413 | 422 | 502 | 504, message: string) { super(message); }
+  /** `reason` is set where the answer itself says why there is no file: it wants a sign-in, or it is a web page. */
+  constructor(readonly status: 413 | 422 | 502 | 504, message: string, readonly reason?: "sign_in" | "page") { super(message); }
 }
-const refuse = (message: string, status: 413 | 422 | 502 | 504 = 422) => new FetchRefused(status, message);
+const refuse = (message: string, status: 413 | 422 | 502 | 504 = 422, reason?: FetchRefused["reason"]) => new FetchRefused(status, message, reason);
+/** What is asked for. The address checks and the way of connecting are the same for all. */
+interface Wanted { accept: string; maxBytes: number; tooLarge: string; deadlineMs: number; late: string }
+const IMAGE: Wanted = { accept: "image/*", maxBytes: FETCH_LIMITS.maxBytes, tooLarge: "larger than 25 MB", deadlineMs: FETCH_LIMITS.deadlineMs, late: "timed out after 15 seconds" };
+const VIDEO: Wanted = { accept: "video/*", maxBytes: UPLOAD_MAX_BYTES, tooLarge: "larger than 200 MB", deadlineMs: 120_000, late: "timed out after 2 minutes" };
 
 const v4Int = (s: string): number | null => {
   const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(s);
@@ -114,24 +120,28 @@ export interface FetchDeps {
   ca?: string | Buffer;
   connectPort?: (urlPort: number) => number;
   deadlineMs?: number;
+  /** Whoever asked can stop it. */
+  signal?: AbortSignal;
+  /** How much has arrived, from 0 to 1. Null: the site did not say how large the file is. */
+  onProgress?: (ratio: number | null) => void;
 }
 const systemResolve = async (host: string): Promise<Resolved[]> =>
   (await dnsLookup(host, { all: true, verbatim: true })).map((r) => ({ address: r.address, family: r.family === 6 ? 6 : 4 }));
 const unmapped = (a: string | undefined) => (a ?? "").replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/i, "").toLowerCase();
-const onAbort = <T>(signal: AbortSignal, p: Promise<T>) => new Promise<T>((resolve, reject) => {
-  const stop = () => reject(refuse("timed out after 15 seconds", 504));
+const onAbort = <T>(signal: AbortSignal, late: string, p: Promise<T>) => new Promise<T>((resolve, reject) => {
+  const stop = () => reject(refuse(late, 504));
   if (signal.aborted) return stop();
   signal.addEventListener("abort", stop, { once: true });
   p.then(resolve, reject).finally(() => signal.removeEventListener("abort", stop));
 });
 
 type Hop = { status: number; location: string | null; bytes: Uint8Array | null };
-async function hop(target: Checked, deps: FetchDeps, signal: AbortSignal): Promise<Hop> {
+async function hop(target: Checked, want: Wanted, deps: FetchDeps, signal: AbortSignal): Promise<Hop> {
   const isBlocked = deps.isBlocked ?? isBlockedAddress;
   let pinned: Resolved;
   if (target.literal) pinned = { address: target.host, family: isIP(target.host) === 6 ? 6 : 4 };
   else {
-    const records = await onAbort(signal, (deps.resolve ?? systemResolve)(target.host)).catch((e) => { throw e instanceof FetchRefused ? e : refuse("the name does not resolve", 502); });
+    const records = await onAbort(signal, want.late, (deps.resolve ?? systemResolve)(target.host)).catch((e) => { throw e instanceof FetchRefused ? e : refuse("the name does not resolve", 502); });
     if (!records.length) throw refuse("the name does not resolve", 502);
     if (records.some((r) => isBlocked(r.address))) throw refuse(NOT_PUBLIC);
     pinned = records[0]!;
@@ -143,7 +153,7 @@ async function hop(target: Checked, deps: FetchDeps, signal: AbortSignal): Promi
   const options: https.RequestOptions = {
     method: "GET", host: target.literal ? pinned.address : target.host, port: deps.connectPort ? deps.connectPort(urlPort) : urlPort,
     path: `${target.url.pathname}${target.url.search}`,
-    headers: { host: target.url.host, accept: "image/*", "accept-encoding": "identity", "user-agent": "StashHouse-Assistant/1 (+local)" },
+    headers: { host: target.url.host, accept: want.accept, "accept-encoding": "identity", "user-agent": "StashHouse-Assistant/1 (+local)" },
     agent: secure ? new https.Agent({ keepAlive: false }) : new http.Agent({ keepAlive: false }), lookup, family: pinned.family, signal,
     ...(secure && { servername: target.literal ? undefined : target.host, rejectUnauthorized: true, ...(deps.ca ? { ca: deps.ca } : {}) }),
   };
@@ -153,22 +163,23 @@ async function hop(target: Checked, deps: FetchDeps, signal: AbortSignal): Promi
       if (unmapped(res.socket?.remoteAddress) !== unmapped(pinned.address)) return failRes(refuse(NOT_PUBLIC));
       const status = res.statusCode ?? 0;
       if ([301, 302, 303, 307, 308].includes(status)) { res.destroy(); return resolve({ status, location: typeof res.headers.location === "string" ? res.headers.location : null, bytes: null }); }
-      if (status !== 200) return failRes(refuse(`the server answered ${status}, not 200`, 502));
+      if (status !== 200) return failRes(refuse(`the server answered ${status}, not 200`, 502, status === 401 || status === 403 ? "sign_in" : undefined));
+      if (want === VIDEO && /^\s*(?:text\/html|application\/xhtml)/i.test(res.headers["content-type"] ?? "")) return failRes(refuse("a web page, not a video", 422, SIGN_IN.test(target.url.hostname + target.url.pathname) ? "sign_in" : "page"));
       if (res.headers["content-encoding"]) return failRes(refuse("compressed responses are refused (Content-Encoding)"));
       const declared = Number(res.headers["content-length"] ?? NaN);
-      if (Number.isFinite(declared) && declared > FETCH_LIMITS.maxBytes) return failRes(refuse("larger than 25 MB", 413));
+      if (Number.isFinite(declared) && declared > want.maxBytes) return failRes(refuse(want.tooLarge, 413));
       const chunks: Buffer[] = [];
       let total = 0;
-      res.on("data", (c: Buffer) => { if ((total += c.length) > FETCH_LIMITS.maxBytes) { res.destroy(); req.destroy(); reject(refuse("larger than 25 MB", 413)); return; } chunks.push(c); });
+      res.on("data", (c: Buffer) => { if ((total += c.length) > want.maxBytes) { res.destroy(); req.destroy(); reject(refuse(want.tooLarge, 413)); return; } chunks.push(c); deps.onProgress?.(declared > 0 ? Math.min(1, total / declared) : null); });
       res.on("end", () => resolve({ status, location: null, bytes: new Uint8Array(Buffer.concat(chunks, total)) }));
       res.on("error", (e: NodeJS.ErrnoException) => {
-        if (signal.aborted) return reject(refuse("timed out after 15 seconds", 504));
+        if (signal.aborted) return reject(refuse(want.late, 504));
         console.warn("assistant fetch: the download failed", { host: target.host, code: e.code ?? null, detail: e.message });
         reject(refuse("the download failed", 502));
       });
     });
     req.on("error", (e: NodeJS.ErrnoException) => reject(
-      signal.aborted ? refuse("timed out after 15 seconds", 504)
+      signal.aborted ? refuse(want.late, 504)
         : /CERT|SSL|TLS|ERR_TLS|self.signed|altname|unable to verify/i.test(`${e.code ?? ""} ${e.message}`) ? refuse("the site's certificate is not valid for its name", 502)
         : refuse("could not connect to the site", 502),
     ));
@@ -176,14 +187,18 @@ async function hop(target: Checked, deps: FetchDeps, signal: AbortSignal): Promi
   });
 }
 
-export async function fetchPublicImage(raw: string, deps: FetchDeps = {}): Promise<{ bytes: Uint8Array; finalUrl: string; ext: string; mime: string; width: number | null; height: number | null }> {
+const SIGN_IN = /(?:^|[./_-])(?:log-?in|sign-?in|sso|oauth2?|auth|accounts?)(?:[./_-]|$)/i;
+
+async function fetchPublic(raw: string, want: Wanted, deps: FetchDeps): Promise<{ bytes: Uint8Array; url: URL }> {
   const isBlocked = deps.isBlocked ?? isBlockedAddress, controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), deps.deadlineMs ?? FETCH_LIMITS.deadlineMs);
+  const timer = setTimeout(() => controller.abort(), deps.deadlineMs ?? want.deadlineMs), stop = () => controller.abort();
+  deps.signal?.throwIfAborted();
+  deps.signal?.addEventListener("abort", stop, { once: true });
   try {
     let target = checkImageUrl(raw, isBlocked);
     for (let redirects = 0; ; redirects += 1) {
-      const out = await onAbort(controller.signal, hop(target, deps, controller.signal));
-      if (out.bytes) return { bytes: out.bytes, finalUrl: target.url.toString(), ...checkImageBytes(out.bytes) };
+      const out = await onAbort(controller.signal, want.late, hop(target, want, deps, controller.signal));
+      if (out.bytes) return { bytes: out.bytes, url: target.url };
       if (redirects >= FETCH_LIMITS.maxRedirects) throw refuse("more than 3 redirects");
       if (!out.location) throw refuse("a redirect without a Location", 502);
       let next: string;
@@ -192,7 +207,16 @@ export async function fetchPublicImage(raw: string, deps: FetchDeps = {}): Promi
       if (target.url.protocol === "https:" && checked.url.protocol !== "https:") throw refuse("a redirect from https to http is refused");
       target = checked;
     }
-  } finally { clearTimeout(timer); }
+  } catch (e) { deps.signal?.throwIfAborted(); throw e; } finally { clearTimeout(timer); deps.signal?.removeEventListener("abort", stop); }
+}
+export async function fetchPublicImage(raw: string, deps: FetchDeps = {}): Promise<{ bytes: Uint8Array; finalUrl: string; ext: string; mime: string; width: number | null; height: number | null }> {
+  const { bytes, url } = await fetchPublic(raw, IMAGE, deps);
+  return { bytes, finalUrl: url.toString(), ...checkImageBytes(bytes) };
+}
+/** The same guarded fetch for a video file. Whether the bytes are a video that can be used is for the caller to say. */
+export async function fetchPublicVideo(raw: string, deps: FetchDeps = {}): Promise<{ bytes: Uint8Array; name: string }> {
+  const { bytes, url } = await fetchPublic(raw, VIDEO, deps), last = url.pathname.split("/").at(-1) ?? "";
+  try { return { bytes, name: decodeURIComponent(last) }; } catch { return { bytes, name: last }; }
 }
 
 export const FETCH_CONCURRENCY = { perToken: 2, perProcess: 4 };

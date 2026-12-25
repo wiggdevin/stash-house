@@ -76,7 +76,7 @@ describe("clip graph & helpers", () => {
 
 const bins = resolveFfmpeg();
 let dir = "";
-const ff = (...a: string[]) => execFileSync(bins!.ffmpeg, ["-nostdin", "-loglevel", "error", "-y", ...a]);
+const ff = (...a: string[]) => execFileSync(bins!.ffmpeg, ["-nostdin", "-loglevel", "error", "-y", ...a], { timeout: 60_000, killSignal: "SIGKILL" });
 const pngLaunch = (w: number, h: number): OverlayLaunch => async () => ({
   newPage: async () => ({ route: async () => {}, setContent: async () => {}, screenshot: async () => { const p = join(dir, `fake-${w}x${h}.png`); if (!existsSync(p)) ff("-f", "lavfi", "-i", `color=c=white@0.5:s=${w}x${h},format=rgba`, "-frames:v", "1", p); return execFileSync("/bin/cat", [p]); } }),
   close: async () => {},

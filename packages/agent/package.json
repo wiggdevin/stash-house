@@ -5,7 +5,8 @@
   "description": "MCP stdio server the chat agent (claude -p) uses: library reads over the loopback API, canvas writes as a Hocuspocus peer. Spawned by path for local chat; scoped HTTP transport is used by the V2 connector.",
   "bin": {
     "stash-mcp": "bin/stash-mcp.mjs",
-    "stash-library-mcp": "bin/stash-library-mcp.mjs"
+    "stash-library-mcp": "bin/stash-library-mcp.mjs",
+    "stash-motion-mcp": "bin/stash-motion-mcp.mjs"
   },
   "exports": {
     "./tools": "./src/tools.ts",

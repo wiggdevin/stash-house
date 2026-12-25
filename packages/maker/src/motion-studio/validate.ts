@@ -3,11 +3,12 @@
  * completed. Messages are read by the model that wrote the document.
  */
 import { MOTION_STUDIO_LIMITS, MotionStudioSpecSchema, motionStudioBytes, type MediaRef, type MotionStudioSpec } from "@stash/schema";
-import { memberCounts, membersIn, motionLandings, moversOf } from "./compile";
+import { alreadyShown, memberCounts, membersIn, motionLandings, moversOf } from "./compile";
+import { fontsLeftBehind } from "./fonts";
 import { isMediaTag, partsWithin, readMotionMarkup, writeMotionMarkup, type MotionIssue, type MotionMarkup } from "./markup";
 
 export type MotionValidation = { ok: true; spec: MotionStudioSpec; warnings: MotionIssue[] } | { ok: false; errors: MotionIssue[]; warnings: MotionIssue[] };
-const MAX_ISSUES = 60, MAX_EMPTY = 60;
+const MAX_ISSUES = 60, MAX_EMPTY = MOTION_STUDIO_LIMITS.maxEmpty;
 const STRETCH_STYLES = new Set(["x", "y", "width", "height", "fontFamily", "fontSize", "fontWeight", "fontStyle", "letterSpacing", "textTransform", "fontVariantNumeric", "color", "textShadow", "opacity", "blur", "zIndex", "mixBlendMode", "cursor", "pointerEvents"]);
 const STRETCH_TRACKS = new Set(["x", "y", "width", "height", "opacity", "blur", "order", "color", "text"]);
 const mediaName = (m: MediaRef): string => (m.root === "remote" ? (m.url.split(/[?#]/, 1)[0] ?? "") : m.path);
@@ -52,11 +53,21 @@ export function validateMotionSpec(input: unknown): MotionValidation {
   return errors.length ? { ok: false, errors: errors.slice(0, MAX_ISSUES), warnings } : { ok: true, spec, warnings: warnings.slice(0, MAX_ISSUES) };
 }
 
+/** What people read for a picture: its label, else what it shows, else its id in words ("rec-dot-img" is "Rec dot"). */
+const pictureName = (s: { id: string; label?: string; alt?: string }) => {
+  const words = s.id.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[-_]+/g, " ").trim(), name = s.label?.trim() || s.alt?.trim().slice(0, 80) || words.replace(/(?<=\S) (?:img|image|picture|pic|slot)$/i, "") || s.id;
+  return name[0]!.toUpperCase() + name.slice(1);
+};
+
+/** The pictures of a rebranded piece that were cut from the reference: they still show the original, so somebody has to replace them. */
+export const originalsLeft = (spec: Pick<MotionStudioSpec, "rebranded" | "slots">): { slot: string; label: string }[] =>
+  spec.rebranded ? spec.slots.flatMap((s) => ((s.kind === "image" || s.kind === "video") && s.media && s.provenance.from === "reference" ? [{ slot: s.id, label: pictureName(s) }] : [])) : [];
+
 /** Names every slot filled from the reference as reused, whatever the writer of the report left out. */
 export function completeReport(spec: MotionStudioSpec): MotionStudioSpec["report"] {
   const named = new Set(spec.report.reused.map((r) => r.slot));
   const missing = spec.slots.filter((s) => (s.kind === "image" || s.kind === "video") && s.media && s.provenance.from === "reference" && !named.has(s.id));
-  return missing.length ? { ...spec.report, reused: [...spec.report.reused, ...missing.map((s) => ({ slot: s.id, what: `${s.label ?? s.id}, cut from the reference` }))] } : spec.report;
+  return missing.length ? { ...spec.report, reused: [...spec.report.reused, ...missing.map((s) => ({ slot: s.id, what: `${pictureName(s)}, cut from the original video` }))] } : spec.report;
 }
 
 function check(spec: MotionStudioSpec, markup: MotionMarkup): { errors: MotionIssue[]; warnings: MotionIssue[] } {
@@ -64,6 +75,8 @@ function check(spec: MotionStudioSpec, markup: MotionMarkup): { errors: MotionIs
   const say = (list: MotionIssue[], path: string, part: string | undefined, message: string) => list.push({ path, ...(part === undefined ? {} : { part }), message: part === undefined ? message : `${part}: ${message}` });
   const bad = (path: string, part: string | undefined, message: string) => say(errors, path, part, message), warn = (path: string, part: string | undefined, message: string) => say(warnings, path, part, message);
   const { parts, groups } = markup, splits = spec.splits ?? {}, counts = memberCounts(spec, markup), members = membersIn(spec, markup), slots = new Map(spec.slots.map((s) => [s.id, s]));
+
+  for (const { family, instead } of fontsLeftBehind(spec)) warn("styles", undefined, `the font "${family}" cannot travel with the piece, so ${instead} is shown instead, here and in every export; the lettering looks different`);
 
   // Names
   const known = (ref: string, path: string): boolean => {
@@ -139,7 +152,13 @@ function check(spec: MotionStudioSpec, markup: MotionMarkup): { errors: MotionIs
   for (const [i, s] of spec.slots.entries()) {
     if (s.kind === "text") { if (!used.has(s.id) && spec.brand?.logo !== s.id) warn(`slots.${i}`, undefined, `slot "${s.id}" is not used by any part`); continue; }
     if (s.media && /\.svgz?$/i.test(mediaName(s.media))) bad(`slots.${i}.media`, undefined, `slot "${s.id}": SVG files are not allowed; use a PNG, JPEG, WebP or AVIF`);
-    if (s.kind !== "audio" && !used.has(s.id)) warn(`slots.${i}`, undefined, `slot "${s.id}" is not used by any part`);
+    if (s.kind === "audio") continue;
+    if (!used.has(s.id)) warn(`slots.${i}`, undefined, `slot "${s.id}" is not used by any part`);
+    for (const part of alreadyShown(spec, markup, s.id)) {
+      const path = `slots.${i}.alreadyShows`, info = parts.get(part), own = s.alreadyShows?.includes(part);
+      if (!info) { if (own) bad(path, undefined, `alreadyShows of slot "${s.id}" names "${part}", which is no part of the markup; give the data-part of what the ${s.kind} already shows`); }
+      else if (partsWithin(info.el).some((p) => parts.get(p)?.el.slot === s.id)) bad(path, part, `alreadyShows of slot "${s.id}" would hide the ${s.kind} itself, which is inside "${part}"${own ? "" : ", a part named by a slot it names"}; name only the parts that lie over it`);
+    }
   }
   if (/\{brand\.name\}/.test(JSON.stringify([spec.html, spec.slots, spec.tracks])) && !spec.brand) bad("brand", undefined, "text uses {brand.name} but the spec has no brand; add one or write the name out");
 

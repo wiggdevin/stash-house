@@ -122,7 +122,7 @@ it("denies every fenced and operator route through its exported handler before d
   for (const [path, verbs] of Object.entries(routePolicies)) {
     for (const [verb, policy] of Object.entries(verbs)) {
       const url = path.replace(/\[[^/]+\]/g, "missing"), body = verb === "GET" || verb === "HEAD" ? undefined : { q: "fixture" };
-      if (policy !== "auth") { expect([(await invoke(path, verb, req(url, undefined, verb, body))).status, snap()], `${path} ${verb} anon`).toEqual([401, before]); }
+      if (policy !== "auth") { expect([(await invoke(path, verb, req(url, undefined, verb, body))).status, snap()], `${path} ${verb} anon`).toEqual([policy === "signed" ? 403 : 401, before]); }
       if (policy?.startsWith("fenced") || policy === "operator") {
         const actors = [[member, "personal"], [owner, "other"], [member, "third"], [owner, "third"], ...(policy.startsWith("fenced") ? [[owner, "personal"]] : [])];
         for (const [tok, sc] of actors) expect([(await invoke(path, verb, req(url, tok, verb, body, sc))).status, snap()], `${path} ${verb} ${sc}`).toEqual([403, before]);

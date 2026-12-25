@@ -133,17 +133,17 @@ describe("renderSequence (fake browser)", () => {
 });
 
 const bins = resolveFfmpeg();
-describe.skipIf(!bins)("renderMotion (fake browser, real ffmpeg)", () => {
+describe.skipIf(!bins)("renderMotion (fake browser, real ffmpeg)", { timeout: 60_000 }, () => {
   let dir = "";
   const pngs: Buffer[] = [];
   beforeAll(() => {
     dir = mkdtempSync(join(tmpdir(), "motion-enc-"));
     for (const [i, c] of ["red", "blue"].entries()) {
       const p = join(dir, `src-${i}.png`);
-      execFileSync(bins!.ffmpeg, ["-nostdin", "-loglevel", "error", "-y", "-f", "lavfi", "-i", `color=c=${c}:s=63x36`, "-frames:v", "1", p]);
+      execFileSync(bins!.ffmpeg, ["-nostdin", "-loglevel", "error", "-y", "-f", "lavfi", "-i", `color=c=${c}:s=63x36`, "-frames:v", "1", p], { timeout: 30_000, killSignal: "SIGKILL" });
       pngs.push(readFileSync(p));
     }
-  });
+  }, 60_000);
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
   it("captures and encodes H.264, reports progress, cleans up, and enforces byte cap", async () => {

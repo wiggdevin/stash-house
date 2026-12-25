@@ -7,6 +7,7 @@ import { actorMemberships, requestSession, resolveRequestContext, workspacePath,
 import { runMarked, runOnlyPath } from "@/lib/auth/run-context";
 import { operatorAllowed } from "@/lib/auth/context";
 import { matchingPage, pathPolicy } from "@/lib/auth/route-policy";
+import { readSignedMedia } from "@/lib/auth/signed-media";
 
 export function hostAllowed(host: string | null): boolean {
   return loopbackHostHeader(host);
@@ -49,6 +50,14 @@ export function proxy(req: NextRequest): NextResponse {
     if (pathPolicy(path, req.method) === "auth") return privateResponse(NextResponse.next({request:{headers}}));
     if (safe(req.method) && staticAsset(path)) return NextResponse.next({request:{headers}});
     const scoped = workspacePath(path);
+    // No session: the signature in the address is the permission, for this one file. The route checks it again.
+    if (scoped && pathPolicy(scoped.path, req.method) === "signed") {
+      if (!safe(req.method) || readSignedMedia(scoped.path)?.scope.workspaceId !== scoped.workspaceId) return denied(403);
+      headers.delete("cookie");
+      const target = new URL(req.url);
+      target.pathname = scoped.path;
+      return privateResponse(NextResponse.rewrite(target, {request:{headers}}));
+    }
     const session = requestSession(req);
     if (!session) {
       if (safe(req.method) && !dataPath(scoped?.path ?? path)) return privateResponse(NextResponse.redirect(cfg.origin + "/auth/sign-in", 303));

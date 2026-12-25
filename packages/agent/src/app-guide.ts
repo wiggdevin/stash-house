@@ -78,7 +78,7 @@ export const APP_GUIDE: Record<AppGuideTopic, { title: string; lines: GuideLine[
       { text: "Interactive widgets are stored as versioned component artifacts (declarative, html or react) in ComponentStore and managed via list_components, get_component, create_component and update_component.", source: "packages/schema/src/workspace-agent.ts", evidence: 'export const ComponentRuntimeSchema = z.enum(["declarative", "html", "react"]);' },
       { text: "Component code is capped at 200,000 characters and CSS at 100,000 characters, persisted via /api/components.", source: "packages/schema/src/workspace-agent.ts", evidence: "export const COMPONENT_CODE_MAX = 200_000;" },
       { text: "Pin a widget onto a canvas with pinToCanvas: true or manage_live_panel, which creates a live-panel node whose state and props can be updated live.", source: "packages/agent/src/workspace-tools.ts", evidence: "async manage_live_panel(ctx, input)" },
-      { text: "video_to_component samples keyframes and probes video metadata from a library video item to synthesize a runnable component artifact.", source: "apps/web/src/agent-server/video-to-component.ts", evidence: "export interface VideoToComponentOutput {" },
+      { text: "Motion rebuilds a video as an editable component. Open Motion in the navigation and add a video, or choose Recreate motion in a video item's More menu. video_to_component gives the link for an item.", source: "apps/web/src/library/ItemDetail.tsx", evidence: "Recreate motion</Link>" },
     ],
   },
   "toolbar-chrome": {

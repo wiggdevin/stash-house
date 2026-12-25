@@ -18,8 +18,9 @@ const config: NextConfig = {
   // Keep the actual loopback URL in Google-mode rewrites. NextURL normalizes 127.0.0.1
   // to localhost, which otherwise turns an internal rewrite into a second HTTP request.
   skipProxyUrlNormalize: readAuthConfig().mode === "google",
-  // Callback codes and invitation capabilities are query parameters; never include auth URLs in dev access logs.
-  logging: { incomingRequests: { ignore: [/^\/(?:api\/)?auth(?:\/|$)/] } },
+  // Callback codes and invitation capabilities are query parameters, and a signed media address opens its file; never
+  // include either in dev access logs.
+  logging: { incomingRequests: { ignore: [/^\/(?:api\/)?auth(?:\/|$)/, /^(?:\/w\/[^/]+)?\/media\/motion\//] } },
   // The dev indicator covered the bottom-left of every page and the canvas tray (QA 2026-12-06 gap 13).
   devIndicators: false,
   // Next dev blocks its dev resources (HMR socket, chunks) for hosts other than localhost, so a page opened at

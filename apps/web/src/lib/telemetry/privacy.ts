@@ -1,7 +1,7 @@
 export const VISIBLE_ATTRIBUTE = "data-telemetry-visible";
 const VISIBLE_SELECTOR = `[${VISIBLE_ATTRIBUTE}]`;
 export const ALLOWED_ROUTES = ["/", "/b/[boardId]", "/boards", "/new", "/search", "/i/[itemId]", "/canvas", "/canvas/[canvasId]", "/makes/site/[makeId]"] as const;
-export const BLOCKED_ROUTES = ["/design", "/inbox", "/inspiration", "/inspiration/[id]", "/connect-extension", "/connect-assistant", "/connect-agents", "/agent-log"] as const;
+export const BLOCKED_ROUTES = ["/motion", "/motion/[id]", "/design", "/inbox", "/inspiration", "/inspiration/[id]", "/connect-extension", "/connect-assistant", "/connect-agents", "/agent-log"] as const;
 const ROUTES: readonly string[] = [...ALLOWED_ROUTES, ...BLOCKED_ROUTES], ALLOWED = new Set<string>(ALLOWED_ROUTES);
 const WORKSPACE = /^\/w\/[A-Za-z0-9_-]+(?=\/|$)/, WORKSPACE_TEMPLATE = "/w/[workspace]", UNKNOWN_PATH = "/[path]";
 export const PLACEHOLDER_ORIGIN = "https://stash-house.invalid", PLACEHOLDER_HOST = "stash-house.invalid";

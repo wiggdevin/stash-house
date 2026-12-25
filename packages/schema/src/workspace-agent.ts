@@ -528,21 +528,7 @@ export const WORKSPACE_AGENT_TOOL_INPUTS = {
     (v) => v.title !== undefined || v.runtime !== undefined || v.code !== undefined || v.css !== undefined || v.propsSchema !== undefined || v.defaultProps !== undefined || v.interactionModel !== undefined,
     { message: "give at least one field to update" },
   ),
-  video_to_component: z.strictObject({
-    itemId,
-    part,
-    title: trimStr(200).optional(),
-    runtime: ComponentRuntimeSchema.optional(),
-    instructions: str(4000).optional(),
-    startMs: z.number().int().min(0).max(86_400_000).optional(),
-    endMs: z.number().int().min(1).max(86_400_000).optional(),
-    sampleFrames: z.number().int().min(1).max(16).optional(),
-    pinToCanvas: z.boolean().optional(),
-    canvasId: canvasId.optional(),
-  }).refine(
-    (v) => v.startMs === undefined || v.endMs === undefined || v.endMs > v.startMs,
-    { message: "endMs must be greater than startMs" },
-  ),
+  video_to_component: z.strictObject({ itemId }),
 
   // Undo
   undo_run: z.strictObject({

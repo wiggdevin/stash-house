@@ -1,7 +1,8 @@
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
+import { afterAll } from "vitest";
 import type { SiteSpec } from "@stash/schema";
 import { chromiumEnv, resolveChromium } from "../src/export";
 import { buildSite, type SiteBuildInput } from "../src/site";
@@ -12,7 +13,10 @@ export function launchSiteBrowser() {
   return chromium.launch({ executablePath, headless: true, chromiumSandbox: true, env: chromiumEnv() });
 }
 
-export const tmpDir = (prefix = "stash-site-") => mkdtempSync(join(tmpdir(), prefix));
+const made: string[] = [];
+afterAll(() => { for (const dir of made.splice(0)) rmSync(dir, { recursive: true, force: true, maxRetries: 3 }); });
+/** A folder that is gone when the test file that asked for it has ended. */
+export const tmpDir = (prefix = "stash-site-") => { const dir = mkdtempSync(join(tmpdir(), prefix)); made.push(dir); return dir; };
 
 export async function buildRev(spec: SiteSpec, opts: Partial<SiteBuildInput> & { root?: string; dir?: string } = {}) {
   const root = opts.root ?? tmpDir(), dir = opts.dir ?? "r1", outDir = opts.outDir ?? join(root, dir), mediaDir = opts.mediaDir ?? join(root, "media");

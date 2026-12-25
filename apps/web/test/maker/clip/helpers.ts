@@ -7,7 +7,7 @@ import type { BrowserLike, Launch } from "@stash/maker/export";
 export const FFMPEG = "/opt/homebrew/bin/ffmpeg";
 export const FFPROBE = "/opt/homebrew/bin/ffprobe";
 export const hasFfmpeg = existsSync(FFMPEG) && existsSync(FFPROBE);
-const ff = (...a: string[]) => execFileSync(FFMPEG, ["-nostdin", "-loglevel", "error", "-y", ...a]);
+const ff = (...a: string[]) => execFileSync(FFMPEG, ["-nostdin", "-loglevel", "error", "-y", ...a], { timeout: 30_000, killSignal: "SIGKILL" });
 
 export function makeMedia(storeDir: string): { video: string; image: string } {
   mkdirSync(join(storeDir, "uploads"), { recursive: true });
@@ -29,7 +29,7 @@ export const fakeBrowser = (png: () => Buffer, hooks: { goto?: (url: string) => 
     async close() {},
   });
 export function probe(file: string): { durationS: number; width: number; height: number; codecs: string[] } {
-  const out = JSON.parse(execFileSync(FFPROBE, ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", file]).toString()) as { format: { duration: string }; streams: { codec_name: string; width?: number; height?: number }[] };
+  const out = JSON.parse(execFileSync(FFPROBE, ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", file], { timeout: 30_000, killSignal: "SIGKILL" }).toString()) as { format: { duration: string }; streams: { codec_name: string; width?: number; height?: number }[] };
   const v = out.streams.find((s) => s.width)!;
   return { durationS: Number(out.format.duration), width: v.width!, height: v.height!, codecs: out.streams.map((s) => s.codec_name) };
 }

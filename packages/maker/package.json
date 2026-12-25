@@ -12,6 +12,9 @@
     "./clip": "./src/clip/index.ts",
     "./recipe": "./src/recipe/index.ts",
     "./motion": "./src/motion/index.ts",
+    "./motion-studio/job": "./src/motion-studio/job.ts",
+    "./motion-studio/measurement": "./src/motion-studio/measure/types.ts",
+    "./motion-studio/media": "./src/motion-studio/media.ts",
     "./motion-studio": "./src/motion-studio/index.ts"
   },
   "scripts": {

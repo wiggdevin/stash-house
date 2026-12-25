@@ -1,8 +1,9 @@
 "use client";
 import { appPath, unscopedPath } from "@stash/schema";
-import { Compass, Equal, Inbox, LayoutDashboard, LayoutGrid, SquarePlus, X } from "lucide-react";
+import { Compass, Equal, Inbox, LayoutDashboard, LayoutGrid, SquarePlay, SquarePlus, X } from "lucide-react";
 import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
+import { useAgentCapabilities } from "@/agent-ui/capabilities";
 import Link from "@/lib/auth/scoped-link";
 import { cn } from "@/lib/cn";
 import { Button, Row, Tooltip } from "@/ui";
@@ -18,28 +19,33 @@ export function Nav() {
   useHotkey("b", () => router.push(appPath("/boards")));
   const link = (active: boolean) => cn("hidden md:inline-flex h-11 items-center gap-2 rounded-control px-3 text-sm2 font-medium transition-colors duration-over", active ? "text-white" : "text-gray-400 hover:text-white");
   const current = (on: boolean) => on ? "page" as const : undefined;
-  const inspiration = pathname.startsWith("/inspiration");
+  // Motion runs the agents of this machine, so it is there for whoever may use them.
+  const { agent } = useAgentCapabilities();
+  const wide = [
+    { href: "/inspiration", label: "Inspiration", Icon: Compass, on: pathname.startsWith("/inspiration") },
+    ...(agent ? [{ href: "/motion", label: "Motion", Icon: SquarePlay, on: pathname.startsWith("/motion") }] : []),
+  ];
   const navItems = [
     { href: "/boards", label: "Boards", Icon: LayoutGrid, on: pathname.startsWith("/boards") || pathname.startsWith("/b/") },
     { href: "/canvas", label: "Canvas", Icon: LayoutDashboard, on: pathname.startsWith("/canvas") },
     { href: "/new", label: "New item", Icon: SquarePlus, on: pathname === "/new" },
-    { href: "/inspiration", label: "Inspiration", Icon: Compass, on: inspiration },
     { href: "/inbox", label: "Inbox", Icon: Inbox, on: pathname === "/inbox" },
+    ...wide,
   ];
 
   return (
     <header className="sticky top-0 z-30 flex items-center justify-center px-(--bar-edge) pt-[18px]">
       <nav aria-label="Main" data-testid="nav-pill" className="browse-bar flex h-16 w-full items-center gap-2 pr-2 pl-5">
         <Link href="/" data-testid="nav-home" aria-label="Stash House home (H)" className="mr-auto shrink-0 text-xl font-semibold tracking-tight text-white min-[600px]:text-2xl">Stash<span> House</span></Link>
-        <Link href="/inbox" aria-current={current(navItems[4]!.on)} className={link(navItems[4]!.on)}>Inbox <InboxCount /></Link>
+        <Link href="/inbox" aria-current={current(navItems[3]!.on)} className={link(navItems[3]!.on)}>Inbox <InboxCount /></Link>
         <Link href="/boards" data-testid="nav-boards" aria-label="Boards (B)" aria-current={current(navItems[0]!.on)} className={link(navItems[0]!.on)}>Boards</Link>
         <Link href="/canvas" data-testid="nav-canvas" aria-label="Canvas" aria-current={current(navItems[1]!.on)} className={link(navItems[1]!.on)}>Canvas</Link>
-        <Tooltip label="Inspiration">
-          <Link href="/inspiration" data-testid="nav-inspiration" aria-label="Inspiration" aria-current={current(inspiration)}
-            className={cn(link(inspiration), "min-w-11 justify-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-gray-900 motion-safe:active:scale-[0.97]")}>
-            <Compass aria-hidden className="size-4 lg:hidden" /><span className="max-lg:sr-only">Inspiration</span>
+        {wide.map(({ href, label, Icon, on }) => <Tooltip key={href} label={label}>
+          <Link href={href} data-testid={`nav-${label.toLowerCase()}`} aria-label={label} aria-current={current(on)}
+            className={cn(link(on), "min-w-11 justify-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-gray-900 motion-safe:active:scale-[0.97]")}>
+            <Icon aria-hidden className="size-4 lg:hidden" /><span className="max-lg:sr-only">{label}</span>
           </Link>
-        </Tooltip>
+        </Tooltip>)}
         <Tooltip label="New item">
           <Link href="/new" data-testid="nav-new" aria-label="New item" aria-current={current(navItems[2]!.on)} className={link(navItems[2]!.on)}><SquarePlus aria-hidden className="size-4" /></Link>
         </Tooltip>

@@ -1,0 +1,47 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { openVideo, sizeFor, streamFrames } from "../../src/motion-studio/measure/decode";
+import { bins, ffmpeg, rawClip, workDir } from "./fixture";
+
+describe.skipIf(!bins)("motion studio decode (real ffmpeg)", { timeout: 60_000 }, () => {
+  const work = workDir(), clip = work.path("clip.mp4");
+  beforeAll(() => { ffmpeg("-f", "lavfi", "-i", "color=c=red:s=160x90:r=25:d=2,drawbox=x=40:y=20:w=20:h=20:color=white:t=fill:enable='gte(t,1)'", "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p", "-c:v", "libx264", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv", clip); }, 60_000);
+  afterAll(work.clean);
+
+  it("gives one time per frame and hands every frame over in order", async () => {
+    const v = await openVideo(clip); let n = 0;
+    expect([v.width, v.height, v.times.length, v.times[0], v.matrix, v.matrixTagged]).toEqual([160, 90, 50, 0, "bt709", true]);
+    expect(v.durationMs).toBeCloseTo(2000, 3); expect(v.times[7]).toBeCloseTo(280, 6);
+    for await (const f of streamFrames(v, { width: 80, height: sizeFor(v, 80).h, pix: "gray" })) { expect([f.index, f.timeMs, f.data.length]).toEqual([n, v.times[n], 80 * sizeFor(v, 80).h]); n++; }
+    expect(n).toBe(50);
+  });
+  it("reads each file's colours with its own matrix, and says when the file names none", async () => {
+    const red = async (file: string) => { const v = await openVideo(file); for await (const f of streamFrames(v, { width: 160, height: 90, pix: "rgb24" })) return { v, rgb: [...f.data.subarray(89 * 160 * 3, 89 * 160 * 3 + 3)] }; throw new Error("no frame"); };
+    const bt601 = work.path("bt601.mp4"), bare = work.path("bare.mp4"), source = ["-f", "lavfi", "-i", "color=c=red:s=160x90:r=25:d=0.2"];
+    ffmpeg(...source, "-vf", "scale=out_color_matrix=bt601:out_range=tv,format=yuv420p", "-c:v", "libx264", "-colorspace", "smpte170m", bt601);
+    ffmpeg(...source, "-vf", "scale=out_color_matrix=bt709:out_range=tv,setparams=colorspace=unknown,format=yuv420p", "-c:v", "libx264", bare);
+    for (const [file, matrix, tagged] of [[clip, "bt709", true], [bt601, "bt601", true], [bare, "bt709", false]] as const) {
+      const { v, rgb } = await red(file); expect([v.matrix, v.matrixTagged]).toEqual([matrix, tagged]);
+      expect(Math.abs(rgb[0]! - 255)).toBeLessThan(5); expect(rgb[1]).toBeLessThan(5); expect(rgb[2]).toBeLessThan(5);
+    }
+  });
+  it("counts times from the first frame when the container starts late", async () => {
+    const late = work.path("late.mp4"); ffmpeg("-itsoffset", "0.4", "-i", clip, "-c", "copy", late);
+    const v = await openVideo(late); expect(v.times[0]).toBe(0); expect(v.times[5]).toBeCloseTo(200, 6);
+  });
+  it("refuses files over a limit and stops when cancelled", async () => {
+    await expect(openVideo(clip, { limits: { maxDurationMs: 1000 } })).rejects.toMatchObject({ reason: "too_long" });
+    await expect(openVideo(clip, { limits: { maxFrames: 10 } })).rejects.toMatchObject({ reason: "too_long" });
+    await expect(openVideo(clip, { limits: { maxBytes: 10 } })).rejects.toMatchObject({ reason: "too_large" });
+    await expect(openVideo(clip, { limits: { maxPixels: 100 } })).rejects.toMatchObject({ reason: "too_large" });
+    await expect(openVideo("clip.mp4")).rejects.toMatchObject({ reason: "failed" });
+    await expect(openVideo(clip, { bins: null as never })).rejects.toMatchObject({ reason: "unavailable" });
+    const stop = new AbortController(), v = await openVideo(clip); let seen = 0;
+    await expect((async () => { for await (const f of streamFrames(v, { width: 80, height: 46, pix: "gray" }, { signal: stop.signal })) { seen = f.index; if (f.index === 3) stop.abort(); } })()).rejects.toMatchObject({ reason: "cancelled" });
+    expect(seen).toBe(3);
+  });
+  it("refuses a damaged file, and keeps to one deadline over all its steps", async () => {
+    const { readFileSync, writeFileSync } = await import("node:fs"), good = rawClip(work.path("good.mp4"), { secs: 2 }, (p, t) => p(40 + t / 10, 90, 120, 90, 200)), bytes = readFileSync(good), at = bytes.indexOf("mdat") + 1500; for (let i = 0; i < 40; i++) bytes[at + i]! ^= 0x5a; writeFileSync(work.path("bad.mp4"), bytes);
+    const read = async (file: string, until?: number) => { let n = 0; for await (const _ of streamFrames(await openVideo(file, { until }), { width: 80, height: 46, pix: "gray" }, { until })) n++; return n; };
+    expect(await read(good)).toBe(48); await expect(read(work.path("bad.mp4"))).rejects.toMatchObject({ message: "the video is damaged: part of it could not be read" }); await expect(read(good, Date.now() - 1)).rejects.toMatchObject({ reason: "timeout" });
+  });
+});

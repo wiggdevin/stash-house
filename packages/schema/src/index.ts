@@ -26,3 +26,4 @@ export * from "./agent-research";
 export * from "./inspiration";
 export * from "./agent-bridge";
 export * from "./motion-studio";
+export * from "./motion-run";

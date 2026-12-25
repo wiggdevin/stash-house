@@ -358,7 +358,7 @@ function dispatchSideEffects(scope: AgentScope, e: ChatEvent, stream: CommandStr
   if (typeof window === "undefined" || e.type !== "tool_result" || !e.ok) return;
   if (e.name === "manage_chrome") {
     window.dispatchEvent(new CustomEvent("stash:chrome-updated"));
-  } else if (e.name === "create_component" || e.name === "update_component" || e.name === "video_to_component") {
+  } else if (e.name === "create_component" || e.name === "update_component") {
     const m = /\b(cmp_[A-Za-z0-9_-]+)\b/.exec(e.summary);
     window.dispatchEvent(new CustomEvent("stash:component-updated", { detail: { artifactId: m?.[1] } }));
   } else if (e.name === "manage_picks") {

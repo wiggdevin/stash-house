@@ -9,7 +9,7 @@ import { MediaRefSchema } from "./primitives";
 export const MOTION_STUDIO_LIMITS = {
   maxBytes: 524_288, maxHtmlChars: 200_000, minSide: 16, maxSide: 4096, minDurationMs: 100, maxDurationMs: 120_000,
   maxParts: 1500, maxTracks: 3000, maxKeys: 400, maxSlots: 200, maxTextChars: 4000, maxScenes: 60, maxMarkers: 200,
-  maxInteractions: 60, maxTokens: 40, maxFontFiles: 12, maxShadows: 3, maxMembers: 400, maxStretched: 200,
+  maxInteractions: 60, maxTokens: 40, maxFontFiles: 12, maxShadows: 3, maxMembers: 400, maxStretched: 200, maxEmpty: 60,
 } as const;
 const L = MOTION_STUDIO_LIMITS;
 
@@ -29,11 +29,13 @@ export function motionStudioBytes(value: unknown): number {
 // Ids
 
 const reserved = (id: string) => id in {} || id === "prototype";
-const idRule = (what: string) => z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,63}$/, `${what} starts with a letter and uses up to 64 letters, digits, - or _`).refine((s) => !reserved(s), `this ${what} is reserved; pick another`);
+/** A model that writes a quoted name inside a quoted name cannot see it in a message that quotes the name once more. */
+const nameError = (rule: string) => (issue: { input?: unknown }) => (/["'`\\]/.test(String(issue.input)) ? `this name has quote marks or backslashes inside it; send the bare name, such as card-1. ${rule}` : rule);
+const idRule = (what: string) => z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,63}$/, { error: nameError(`${what} starts with a letter and uses up to 64 letters, digits, - or _`) }).refine((s) => !reserved(s), `this ${what} is reserved; pick another`);
 export const MotionStudioIdSchema = idRule("id");
 /** A part, or one generated letter or word of a split part: `headline` or `headline.3` (counted from 0). */
 export const MotionStudioPartRefSchema = z.string()
-  .regex(/^[A-Za-z][A-Za-z0-9_-]{0,63}(\.(?:0|[1-9]\d{0,2}))?$/, "a part is a data-part name, or name.index for one letter or word of a split part")
+  .regex(/^[A-Za-z][A-Za-z0-9_-]{0,63}(\.(?:0|[1-9]\d{0,2}))?$/, { error: nameError("a part is a data-part name, or name.index for one letter or word of a split part") })
   .refine((s) => !reserved(s), "this part name is reserved; pick another");
 
 // Values
@@ -71,7 +73,7 @@ export const MotionStudioStyleSchema = z.strictObject({
   margin: px, marginTop: px, marginRight: px, marginBottom: px, marginLeft: px, padding: size, paddingTop: size, paddingRight: size, paddingBottom: size, paddingLeft: size,
   overflow: z.enum(["visible", "hidden"]),
   fontFamily: FontSchema, fontSize: z.number().min(1).max(4096), fontWeight: z.number().int().min(1).max(1000), fontStyle: z.enum(["normal", "italic"]),
-  lineHeight: z.number().min(0).max(10), letterSpacing: z.number().min(-200).max(500), textAlign: z.enum(["left", "center", "right"]), textTransform: z.enum(["none", "uppercase", "lowercase", "capitalize"]),
+  lineHeight: z.number().min(0).max(10, "lineHeight is a multiple of the font size, such as 1.2, not pixels; it may be 10 at most"), letterSpacing: z.number().min(-200).max(500), textAlign: z.enum(["left", "center", "right"]), textTransform: z.enum(["none", "uppercase", "lowercase", "capitalize"]),
   textDecoration: z.enum(["none", "underline", "line-through"]), fontVariantNumeric: z.enum(["normal", "tabular-nums"]),
   /** Where fitted text sits in its box, top to bottom. Default `center`. */
   textVerticalAlign: z.enum(["top", "center", "bottom"]),
@@ -185,9 +187,12 @@ export const MotionStudioRegionSchema = z.strictObject({ x: fraction, y: fractio
   .refine((r) => r.x + r.width <= 1.0001 && r.y + r.height <= 1.0001, "a region is given as fractions of the picture and must stay inside it");
 export type MotionStudioRegion = z.infer<typeof MotionStudioRegionSchema>;
 const UserProvenanceSchema = z.strictObject({ from: z.literal("user") });
-/** Where the pixels come from. `reference` means they were cropped from the reference clip, so they are reused, not recreated. */
+/**
+ * Where the pixels come from. `reference` means they were cropped from the reference clip, so they are reused, not
+ * recreated. `cutout` takes away the one flat colour around an icon or a symbol, so it can sit on another surface.
+ */
 export const MotionStudioProvenanceSchema = z.discriminatedUnion("from", [
-  UserProvenanceSchema, z.strictObject({ from: z.literal("reference"), frameMs: z.number().min(0), endMs: z.number().min(0).optional(), region: MotionStudioRegionSchema }),
+  UserProvenanceSchema, z.strictObject({ from: z.literal("reference"), frameMs: z.number().min(0), endMs: z.number().min(0).optional(), region: MotionStudioRegionSchema, cutout: z.boolean().optional() }),
 ], "provenance is {\"from\":\"user\"} or {\"from\":\"reference\",\"frameMs\":0,\"region\":{…}}");
 export type MotionStudioProvenance = z.infer<typeof MotionStudioProvenanceSchema>;
 /** `media: null` is a slot still waiting for its file. It shows nothing. */
@@ -195,6 +200,8 @@ const picture = {
   id: MotionStudioIdSchema, label: z.string().max(80).optional(), media: MediaRefSchema.nullable(), alt: z.string().max(500), provenance: MotionStudioProvenanceSchema,
   /** How the picture, or its crop, fills the part. Default `cover`. */
   fit: z.enum(["cover", "contain", "fill"]).optional(), crop: MotionStudioRegionSchema.optional(),
+  /** Parts of any kind (words, a logo, a badge, a button) that can already be seen in the pixels cut from the reference. They, and what is inside them, stay hidden until the slot holds other media. */
+  alreadyShows: z.array(MotionStudioIdSchema).min(1).max(L.maxParts).optional(),
 };
 export const MotionStudioSlotSchema = z.discriminatedUnion("kind", [
   /** Text may contain `{brand.name}`. */
@@ -209,7 +216,7 @@ export type MotionStudioSlot = z.infer<typeof MotionStudioSlotSchema>;
 
 export const MotionStudioBrandColorSchema = z.strictObject({ value: MotionStudioColorLiteralSchema, role: z.string().max(80).optional() });
 export const MotionStudioBrandFontSchema = z.strictObject({
-  /** System fonts, used alone or while `files` load. */
+  /** The family asked for. Only `files`, fonts the piece can carry and generic names are ever drawn. */
   stack: MotionStudioFontStackSchema, role: z.string().max(80).optional(),
   files: z.array(z.strictObject({ media: MediaRefSchema, weight: z.union([z.number().int().min(1).max(1000), z.tuple([z.number().int().min(1).max(1000), z.number().int().min(1).max(1000)])]), style: z.enum(["normal", "italic"]) })).max(L.maxFontFiles).optional(),
 });
@@ -254,7 +261,7 @@ export type MotionStudioInteraction = z.infer<typeof MotionStudioInteractionSche
 /** What the result honestly is. `reused` must name every slot filled from the reference; validation adds any left out. */
 export const MotionStudioReportSchema = z.strictObject({
   recreated: z.array(z.string().min(1).max(300)).max(200),
-  reused: z.array(z.strictObject({ slot: MotionStudioIdSchema, what: z.string().min(1).max(300) })).max(L.maxSlots),
+  reused: z.array(z.strictObject({ slot: MotionStudioIdSchema, what: z.string("say in a few words what the slot shows").min(1).max(300) }, "each entry is {\"slot\":\"its id\",\"what\":\"what it shows\"}")).max(L.maxSlots),
   notRecreated: z.array(z.strictObject({ what: z.string().min(1).max(300), why: z.string().min(1).max(500) })).max(200),
   confidence: z.enum(["low", "medium", "high"]),
 });
@@ -268,6 +275,8 @@ const OffsetSchema = z.strictObject({ x: px, y: px });
 
 export const MotionStudioSpecSchema = z.strictObject({
   version: z.literal(2), title: z.string().max(120).optional(),
+  /** Another brand was put in. Pictures cut from the reference still belong to the original, so an export with one of them is refused. */
+  rebranded: z.literal(true).optional(),
   width: z.number().int().min(L.minSide).max(L.maxSide), height: z.number().int().min(L.minSide).max(L.maxSide),
   durationMs: z.number().min(L.minDurationMs).max(L.maxDurationMs), background: MotionStudioColorSchema,
   /** Structure only. `data-part` names an element, `data-group` collects parts for a stagger, `data-slot` fills it from a slot. */
@@ -382,7 +391,8 @@ export const MotionStudioEditSchema = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("patch"), parts: selection, patch: MotionStudioScopedPatchSchema }),
   /**
    * Swaps any set of brand tokens, copy and media at once. Every stored key, ease, position and stagger step stays as it
-   * is. Copy with another number of letters or words therefore finishes earlier or later, and a warning says when.
+   * is. A piece without a brand gets one read from its own colours and fonts (`color-1`, `font-1`), and words that are
+   * replaced also leave its ids, marker labels and notes. Copy with another number of letters or words therefore finishes earlier or later, and a warning says when.
    */
   z.strictObject({
     op: z.literal("rebrand"), name: z.string().min(1).max(120).optional(), colors: z.record(MotionStudioIdSchema, MotionStudioColorLiteralSchema).optional(),

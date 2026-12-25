@@ -3,13 +3,13 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSy
 import { homedir } from "node:os";
 import { isAbsolute, join, normalize, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { AGENT_MCP_NAME, AGENT_TOOL_NAMES, type AgentToolName } from "@stash/schema";
+import type { AgentToolName } from "@stash/schema";
 import { agentServerConfig } from "../config";
-import { guarded, logRaw, SESSION_RE, str, type Driver, type DriverInput, type Sink } from "./types";
+import { guarded, logRaw, SESSION_RE, STASH_SURFACE, str, surfaceOf, type DriverInput, type DriverRun, type SurfaceDriver, type Sink, type ToolSurface } from "./types";
 
-const PREFIX = `mcp_${AGENT_MCP_NAME}_`, KNOWN = new Set<string>(AGENT_TOOL_NAMES);
+const prefixOf = (server: string) => `mcp_${server}_`;
 const ENV_KEYS = ["PATH", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG"];
-const SIGHT_TOOLS = new Set<string>(["view_items", "view_frame"]), PLAN_ITEM_KEYS = new Set(["id", "title", "status"]), q = JSON.stringify;
+const PLAN_ITEM_KEYS = new Set(["id", "title", "status"]), q = JSON.stringify;
 
 export const shellWord = (v: string) => `'${v.replace(/'/g, `'\\''`)}'`;
 export const agyBrain = (home: string) => join(home, ".gemini", "antigravity-cli", "brain");
@@ -50,8 +50,9 @@ export function removeOffloadedCopies(brains: readonly string[], receipts: strin
 }
 export const MEDIA_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/\.system_generated\/steps\/\d{1,6}\/media_\d{1,3}\.(?:jpe?g|png|webp)$/;
 export const AGY_MAX_IMAGE_READS = 60, AGY_MAX_PLAN_STEPS = 30;
-export const AGY_SIGHT_RULE =
-  "Images from view_items and view_frame arrive as files named in a '[Resource offloaded to file://...]' line. Use read_file only for the exact paths returned THIS TURN. Open each current result. For an earlier image call the view tool again. Other files are refused and stop the run.";
+export const agySightRule = (tools: readonly string[]) =>
+  `Images from ${tools.join(" and ")} arrive as files named in a '[Resource offloaded to file://...]' line. Use read_file only for the exact paths returned THIS TURN. Open each current result. For an earlier image call the view tool again. Other files are refused and stop the run.`;
+export const AGY_SIGHT_RULE = agySightRule([...STASH_SURFACE.sight]);
 
 export function planRefusal(params: unknown): string | null {
   const kind = (v: unknown) => (v === null ? "null" : Array.isArray(v) ? "array" : typeof v);
@@ -86,19 +87,19 @@ export const agySettings = (homes: readonly string[], works: readonly string[]) 
   },
 });
 
-export const agyConfig = (tools: readonly AgentToolName[], sight = false) => ({
+export const agyConfig = (tools: readonly string[], sight = false, server = STASH_SURFACE.server) => ({
   userSettings: {
     permissionPreset: "AGENT_PERMISSION_PRESET_REQUEST_REVIEW", autoExecutionPolicy: "CASCADE_COMMANDS_AUTO_EXECUTION_OFF",
     nonWorkspaceFileAccessPolicy: "AGENT_SETTING_POLICY_DENY", enableTerminalSandbox: true,
     globalPermissionGrants: {
-      allow: tools.map((t) => `mcp(${AGENT_MCP_NAME}/${t})`),
+      allow: tools.map((t) => `mcp(${server}/${t})`),
       deny: ["command(*)", "write_file(*)", ...(sight ? [] : ["read_file(*)"]), "read_url(*)", "write_file(/)", ...(sight ? [] : ["read_file(/)"]), "download_url(*)", "execute_url(*)"],
     },
   },
 });
 
-export const agyHookScript = (tools: readonly AgentToolName[], brain?: string, receipts?: string): string => `import { lstatSync, readFileSync, realpathSync } from "node:fs"; import { createHash } from "node:crypto"; import { isAbsolute } from "node:path"; import { fileURLToPath } from "node:url";
-const ok = new Set(${q(tools.map((t) => `${PREFIX}${t}`))}), brain = ${brain ? q(brain) : "null"}, receipts = ${receipts ? q(receipts) : "null"}, media = ${MEDIA_RE};
+export const agyHookScript = (tools: readonly string[], brain?: string, receipts?: string, surface: Pick<ToolSurface<string>, "server" | "hookChars"> = STASH_SURFACE): string => `import { lstatSync, readFileSync, realpathSync } from "node:fs"; import { createHash } from "node:crypto"; import { isAbsolute } from "node:path"; import { fileURLToPath } from "node:url";
+const ok = new Set(${q(tools.map((t) => `${prefixOf(surface.server)}${t}`))}), brain = ${brain ? q(brain) : "null"}, receipts = ${receipts ? q(receipts) : "null"}, media = ${MEDIA_RE};
 function image(args) {
   if (!brain || !receipts) return false;
   try {
@@ -110,12 +111,12 @@ function image(args) {
     return readFileSync(receipts, "utf8").split("\\n").includes(createHash("sha256").update(readFileSync(p)).digest("hex"));
   } catch { return false; }
 }
-let s = ""; process.stdin.setEncoding("utf8").on("data", (d) => { if (s.length < 1e6) s += d; }).on("end", () => {
+let s = ""; process.stdin.setEncoding("utf8").on("data", (d) => { if (s.length < ${surface.hookChars}) s += d; }).on("end", () => {
   let allow = false; try { const call = JSON.parse(s)?.toolCall ?? {}, name = String(call.name ?? ""); allow = ok.has(name) || (name === "read_file" && image(call.args)); } catch {}
   process.stdout.write(JSON.stringify(allow ? { decision: "allow" } : { decision: "deny", reason: "Only the stash tools are available." }) + "\\n");
 });\n`;
 
-function writeHome(i: DriverInput, home: string, tools: AgentToolName[], sight: boolean) {
+function writeHome<N extends string>(i: DriverInput<N>, home: string, tools: N[], sight: boolean, surface: ToolSurface<N>) {
   const gem = join(home, ".gemini"), conf = join(gem, "config"), cli = join(gem, "antigravity-cli"), work = join(home, "work");
   for (const d of [home, gem, conf, cli, work, join(home, "Library")]) mkdirSync(d, { recursive: true, mode: 0o700 });
   const keychains = join(home, "Library", "Keychains");
@@ -123,19 +124,20 @@ function writeHome(i: DriverInput, home: string, tools: AgentToolName[], sight: 
   const mcp = guarded(i.mcp), receipts = sight ? join(conf, `views-${randomUUID()}.sha256`) : undefined;
   if (receipts) writeFileSync(receipts, "", { mode: 0o600, flag: "wx" });
   const hook = join(conf, "stash-hook.mjs"), w = (p: string, body: string) => writeFileSync(p, body, { mode: 0o600 });
-  w(join(conf, "config.json"), q(agyConfig(tools, sight), null, 2));
-  w(hook, agyHookScript(tools, sight ? agyBrain(home) : undefined, receipts));
+  w(join(conf, "config.json"), q(agyConfig(tools, sight, surface.server), null, 2));
+  w(hook, agyHookScript(tools, sight ? agyBrain(home) : undefined, receipts, surface));
   w(join(conf, "hooks.json"), q({ "stash-only": { PreToolUse: [{ matcher: ".*", hooks: [{ type: "command", command: `${shellWord(process.execPath)} ${shellWord(hook)}`, timeout: 10 }] }] } }, null, 2));
-  w(join(conf, "mcp_config.json"), q({ mcpServers: { [AGENT_MCP_NAME]: { command: mcp.command, args: mcp.args, env: receipts ? { ...mcp.env, STASH_AGY_VIEWS: receipts } : mcp.env, tools: Object.fromEntries(tools.map((t) => [t, { eager: true }])) } } }, null, 2));
+  w(join(conf, "mcp_config.json"), q({ mcpServers: { [surface.server]: { command: mcp.command, args: mcp.args, env: receipts ? { ...mcp.env, STASH_AGY_VIEWS: receipts } : mcp.env, tools: Object.fromEntries(tools.map((t) => [t, { eager: true }])) } } }, null, 2));
   w(join(cli, "settings.json"), q({ trustedWorkspaces: [work] }, null, 2));
-  w(join(gem, "GEMINI.md"), sight ? `${i.system}\n\n${AGY_SIGHT_RULE}\n` : `${i.system}\n`);
+  w(join(gem, "GEMINI.md"), sight ? `${i.system}\n\n${agySightRule([...surface.sight])}\n` : `${i.system}\n`);
   return { work, receipts };
 }
 
-export function handleAgy(model: string, configured: readonly AgentToolName[], brains: readonly string[] = [], receipts?: string) {
+export function handleAgy<N extends string = AgentToolName>(model: string, configured: readonly N[], brains: readonly string[] = [], receipts?: string, surface: Pick<ToolSurface<N>, "server" | "names"> = STASH_SURFACE as unknown as ToolSurface<N>) {
+  const PREFIX = prefixOf(surface.server), KNOWN = new Set<string>(surface.names);
   const texts = new Map<number, string>(), started = new Set<number>(), imageReads = new Set<number>(), planSteps = new Set<number>(), opened = new Set<string>();
   const expected = () => (receipts ? readFileSync(receipts, "utf8").split("\n").filter(Boolean) : []);
-  return (e: any, sink: Sink): void => {
+  return (e: any, sink: Sink<N>): void => {
     if (!e || typeof e !== "object") return;
     if (e.event === "init") {
       const init = e.init ?? {};
@@ -172,7 +174,7 @@ export function handleAgy(model: string, configured: readonly AgentToolName[], b
         }
         if (!toolName.startsWith(PREFIX)) return sink.violation("The agent was stopped: it reached for a tool outside Stash House.", toolName === "update_steps" ? `update_steps:${planRefusal(params)}` : detail);
         const bare = toolName.slice(PREFIX.length), callId = `step_${idx}`;
-        if (!started.has(idx)) { started.add(idx); sink.toolCall(callId, KNOWN.has(bare) ? (bare as AgentToolName) : null, params ?? {}, toolName); }
+        if (!started.has(idx)) { started.add(idx); sink.toolCall(callId, KNOWN.has(bare) ? (bare as N) : null, params ?? {}, toolName); }
         if (s.state === "DONE" || s.state === "ERROR") { const err = s.tool_info?.error, ok = s.state === "DONE" && !err; sink.toolResult(callId, ok, ok ? str(s.tool_info?.output) : str(err?.message)); }
       } else if (s.step_type === "agent_response") {
         const d = str(s.text_delta);
@@ -190,21 +192,21 @@ export function handleAgy(model: string, configured: readonly AgentToolName[], b
   };
 }
 
-export const agyDriver: Driver = {
+export const agyDriver: SurfaceDriver = {
   label: "Antigravity CLI",
-  async prepare(i) {
-    const cfg = agentServerConfig(), home = join(i.workRoot, "agy", i.conversationId), tools = [...i.allowed], sight = tools.some((t) => SIGHT_TOOLS.has(t));
-    const { work, receipts } = writeHome(i, home, tools, sight);
+  async prepare<N extends string>(i: DriverInput<N>): Promise<DriverRun<N>> {
+    const cfg = agentServerConfig(), home = join(i.workRoot, "agy", i.conversationId), surface = surfaceOf(i), tools = [...i.allowed], sight = tools.some((t) => surface.sight.has(t));
+    const { work, receipts } = writeHome(i, home, tools, sight, surface);
     const realHome = realpathSync(home), homes = [...new Set([home, realHome])], works = [...new Set([work, join(realHome, "work")])];
     const runEnv: Record<string, string> = { HOME: home };
     for (const k of ENV_KEYS) if (process.env[k]) runEnv[k] = process.env[k]!;
     return {
       launch: {
         bin: cfg.agyBin, env: runEnv as unknown as NodeJS.ProcessEnv, cwd: work,
-        args: ["--input-format", "stream-json", "--output-format", "stream-json", "--model", i.model, "--disable-slash-commands", "--sandbox", "--print-timeout", `${Math.max(30, Math.round(cfg.runTimeoutMs / 1000))}s`, ...(sight ? ["--mode", "accept-edits", "--settings", q(agySettings(homes, works))] : []), ...(i.resume ? ["--conversation", i.resume] : [])],
+        args: ["--input-format", "stream-json", "--output-format", "stream-json", "--model", i.model, "--disable-slash-commands", "--sandbox", "--print-timeout", `${Math.max(30, Math.round((surface.timeoutMs ?? cfg.runTimeoutMs) / 1000))}s`, ...(sight ? ["--mode", "accept-edits", "--settings", q(agySettings(homes, works))] : []), ...(i.resume ? ["--conversation", i.resume] : [])],
         stdin: `${q({ event: "user", message: { role: "user", content: i.prompt } })}\n`,
       },
-      handle: handleAgy(i.model, tools, sight ? homes.map(agyBrain) : [], receipts),
+      handle: handleAgy(i.model, tools, sight ? homes.map(agyBrain) : [], receipts, surface),
       // The run's own offloaded image copies go first (their hashes are in the receipts file), then the receipts.
       dispose() { if (receipts) { try { removeOffloadedCopies(homes.map(agyBrain), receipts); } catch {} try { rmSync(receipts, { force: true }); } catch {} } },
     };

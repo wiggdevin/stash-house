@@ -15,11 +15,12 @@ import { applyItemInsightsSchema, hasItemInsightsSchema, itemInsightsState, mark
 import { assertNotSmart, freshBoardCreatedAt } from "./smart-boards";
 import { ASSISTANT_SCHEMA } from "./assistant";
 import { ensureAgentFirstTables } from "./agent-first-schema";
+import { ensureMotionTables } from "./motion-schema";
 import { applyAssistantLedgerSchema, hasAssistantLedgerSchema } from "./assistant-ledger";
 import { neighborIndex, nowIso, strictWorkspace, uid } from "./util";
 
 const ASSISTANT_LEDGER_READY = new WeakSet<DatabaseSync>();
-const ASSISTANT_READY = new WeakSet<DatabaseSync>(), AGENT_FIRST_READY = new WeakSet<DatabaseSync>(), TX_DEPTH = new WeakMap<DatabaseSync, number>();
+const ASSISTANT_READY = new WeakSet<DatabaseSync>(), AGENT_FIRST_READY = new WeakSet<DatabaseSync>(), MOTION_READY = new WeakSet<DatabaseSync>(), TX_DEPTH = new WeakMap<DatabaseSync, number>();
 /**
  * Lazily created tables made inside a transaction this module opened: they count as ready for the rest of that
  * transaction, become ready for good when it commits, and are forgotten when the savepoint that made them rolls back.
@@ -311,6 +312,9 @@ export class Store {
   }
   // ---- end assistant ledger ----
   ensureAgentFirstTables(): void { runStatement(this.#db, () => { if (!isReady(this.#db, AGENT_FIRST_READY)) { this.assertActive(); ensureAgentFirstTables(this.#db); markReady(this.#db, AGENT_FIRST_READY); } }); }
+  ensureMotionTables(): void { runStatement(this.#db, () => { if (!isReady(this.#db, MOTION_READY)) { this.assertActive(); ensureMotionTables(this.#db); markReady(this.#db, MOTION_READY); } }); }
+  /** Whether a lazily made table exists, for a reader that must not make it. */
+  hasTable(name: string): boolean { return !!this.#db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name); }
   /** Read-only access for derived insight projections (item_insights, item_field_marks): this scope must be active. */
   withInsights<T>(fn: (db: DatabaseSync) => T): T { this.assertActive(); return fn(this.#db); }
   /**
