@@ -83,6 +83,8 @@ function check(spec: MotionStudioSpec, markup: MotionMarkup): { errors: MotionIs
   }
   let total = parts.size;
   for (const [part, n] of Object.entries(counts)) { total += n; if (n > MOTION_STUDIO_LIMITS.maxMembers) bad(`splits.${part}`, part, `it splits into ${n} pieces and ${MOTION_STUDIO_LIMITS.maxMembers} are allowed; split by words, or shorten the copy`); }
+  const stretched = Object.values(spec.fit).filter((f) => f.mode === "stretch").length;
+  if (stretched > MOTION_STUDIO_LIMITS.maxStretched) bad("fit", undefined, `${stretched} texts are stretched and ${MOTION_STUDIO_LIMITS.maxStretched} are allowed; use shrink for the ones that need not fill their box exactly`);
   if (total > MOTION_STUDIO_LIMITS.maxParts) bad("splits", undefined, `there are ${total} parts with letters and words counted, and ${MOTION_STUDIO_LIMITS.maxParts} are allowed; split fewer texts, or by words`);
 
   // Text, media and shapes

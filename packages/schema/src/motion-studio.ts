@@ -9,7 +9,7 @@ import { MediaRefSchema } from "./primitives";
 export const MOTION_STUDIO_LIMITS = {
   maxBytes: 524_288, maxHtmlChars: 200_000, minSide: 16, maxSide: 4096, minDurationMs: 100, maxDurationMs: 120_000,
   maxParts: 1500, maxTracks: 3000, maxKeys: 400, maxSlots: 200, maxTextChars: 4000, maxScenes: 60, maxMarkers: 200,
-  maxInteractions: 60, maxTokens: 40, maxFontFiles: 12, maxShadows: 3, maxMembers: 400,
+  maxInteractions: 60, maxTokens: 40, maxFontFiles: 12, maxShadows: 3, maxMembers: 400, maxStretched: 200,
 } as const;
 const L = MOTION_STUDIO_LIMITS;
 

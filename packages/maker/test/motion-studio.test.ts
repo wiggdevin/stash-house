@@ -236,6 +236,13 @@ describe("edits", () => {
   it("says so when new copy no longer fits its scene", () => { expect(apply(good(ad()), { op: "rebrand", text: { headline: "A headline of forty letters for this scene" } }).warnings.map((w) => w.message).join()).toContain('after scene "Opening" ends at 2000 ms'); });
 });
 
+describe("limits", () => {
+  it("allows only so many stretched texts, as each is measured by its pixels", () => {
+    const many = (n: number) => { const ids = Array.from({ length: n }, (_, i) => `p${i}`); return { ...card(), html: Array.from({ length: Math.ceil(n / 50) }, (_, i) => `<div data-part="w${i}">${ids.slice(i * 50, i * 50 + 50).map((id) => `<p data-part="${id}">Hi</p>`).join("")}</div>`).join(""), styles: Object.fromEntries(ids.map((id) => [id, { width: 50, height: 20 }])), fit: Object.fromEntries(ids.map((id) => [id, { mode: "stretch" }])), tracks: [], interactions: [] }; };
+    expect(errorsOf(many(200))).toBe(""); expect(errorsOf(many(201))).toBe("201 texts are stretched and 200 are allowed; use shrink for the ones that need not fill their box exactly");
+  });
+});
+
 describe("edits stay inside what was asked for", () => {
   const estimated = { status: "estimated" } as const, words = (id: string, keys: [number, string][], target: MotionStudioTrack["target"] = { part: "count" }): MotionStudioTrack => ({ id, target, prop: "text", keys: keys.map(([t, v]) => ({ t, v })), source: estimated });
   const times = (spec: MotionStudioSpec, id: string) => track(spec, id).keys.map((k) => k.t), values = (spec: MotionStudioSpec, id: string) => track(spec, id).keys.map((k) => k.v);
