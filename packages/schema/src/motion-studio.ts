@@ -70,7 +70,7 @@ export const MotionStudioStyleSchema = z.strictObject({
   overflow: z.enum(["visible", "hidden"]),
   fontFamily: FontSchema, fontSize: z.number().min(1).max(4096), fontWeight: z.number().int().min(1).max(1000), fontStyle: z.enum(["normal", "italic"]),
   lineHeight: z.number().min(0).max(10), letterSpacing: z.number().min(-200).max(500), textAlign: z.enum(["left", "center", "right"]), textTransform: z.enum(["none", "uppercase", "lowercase", "capitalize"]),
-  textDecoration: z.enum(["none", "underline", "line-through"]), whiteSpace: z.enum(["normal", "nowrap", "pre", "pre-wrap"]), fontVariantNumeric: z.enum(["normal", "tabular-nums"]),
+  textDecoration: z.enum(["none", "underline", "line-through"]), fontVariantNumeric: z.enum(["normal", "tabular-nums"]),
   /** Where fitted text sits in its box, top to bottom. Default `center`. */
   textVerticalAlign: z.enum(["top", "center", "bottom"]),
   color: MotionStudioColorSchema, background: MotionStudioColorSchema,
@@ -236,7 +236,7 @@ export const MotionStudioMarkerSchema = z.strictObject({ id: MotionStudioIdSchem
 export type MotionStudioMarker = z.infer<typeof MotionStudioMarkerSchema>;
 export const MOTION_STUDIO_TRIGGERS = ["load", "loop", "hover", "press", "click", "inview", "scroll"] as const;
 /**
- * Moves the playhead between two markers. `part` is what the visitor acts on; without it, the whole component.
+ * Moves the playhead between two markers. `part` is what the visitor acts on; without it, the whole component (always so for load, loop and scroll).
  * `returns` sends the playhead back to `from` when the act ends (leave, release, second click, out of view). It is on
  * by default for hover, press and click, off for inview. `scroll` ties the playhead to the scroll position.
  * With no interactions at all the piece plays once on load.
@@ -245,7 +245,7 @@ export const MotionStudioInteractionSchema = z.strictObject({ id: MotionStudioId
   .superRefine((i, ctx) => {
     if (i.from === i.to) ctx.addIssue({ code: "custom", message: "from and to must be two different markers" });
     if (i.returns !== undefined && ["load", "loop", "scroll"].includes(i.trigger)) ctx.addIssue({ code: "custom", path: ["returns"], message: `returns does not apply to ${i.trigger}; remove it` });
-    if (i.part && ["load", "loop"].includes(i.trigger)) ctx.addIssue({ code: "custom", path: ["part"], message: `part does not apply to ${i.trigger}; remove it` });
+    if (i.part && ["load", "loop", "scroll"].includes(i.trigger)) ctx.addIssue({ code: "custom", path: ["part"], message: `part does not apply to ${i.trigger}; remove it` });
   });
 export type MotionStudioInteraction = z.infer<typeof MotionStudioInteractionSchema>;
 
@@ -334,7 +334,7 @@ const moves = {
   props: z.array(MotionStudioPropSchema).min(1).optional(),
 };
 const swapMedia = { media: MediaRefSchema.nullable(), alt: z.string().max(500).optional(), crop: MotionStudioRegionSchema.nullable().optional(), fit: z.enum(["cover", "contain", "fill"]).optional() };
-/** New media put in by a person. It counts as supplied by the user and leaves the reused list. */
+/** New media put in by a person. It counts as supplied by the user and leaves the reused list. The old crop, in and out points go. */
 export const MotionStudioMediaSwapSchema = z.strictObject({ ...swapMedia, inMs: z.number().min(0).optional(), outMs: z.number().min(0).nullable().optional() });
 export type MotionStudioMediaSwap = z.infer<typeof MotionStudioMediaSwapSchema>;
 
@@ -357,7 +357,7 @@ export const MotionStudioEditSchema = z.discriminatedUnion("op", [
     .refine((e) => e.startMs !== undefined || e.durationMs !== undefined, "give startMs, durationMs or both"),
   z.strictObject({ op: z.literal("ease"), ...moves, ease: MotionStudioEaseSchema }),
   z.strictObject({ op: z.literal("stagger"), ...moves, eachMs: z.number().min(0).max(10_000), from: z.enum(["first", "last", "center"]).optional() }),
-  /** Scales how far things travel. `anchor` is the end that stays put; without it, the end that is at rest. */
+  /** Scales how far things travel. `anchor` is the end that stays put; without it, the resting place, or the end if the move never rests. */
   z.strictObject({ op: z.literal("distance"), ...moves, factor: z.number().min(0).max(20), anchor: z.enum(["start", "end"]).optional() }),
   /** On an animated colour, changes every key that has the colour seen at `atMs` (default 0). */
   z.strictObject({ op: z.literal("color"), parts: selection, prop: z.enum(MOTION_STUDIO_COLOR_PROPS), value: MotionStudioColorSchema, atMs: time.optional() }),
