@@ -1,0 +1,43 @@
+# Motion Studio contracts
+
+Use when changing the motion spec, its player, measuring, scoring, the agent runs or the `/motion` pages.
+Code is the source; this note holds the rules it must keep.
+
+## Where things live
+
+| Part | Place |
+|---|---|
+| Spec, limits, run and event types | `packages/schema/src/motion-studio.ts`, `motion-run.ts` |
+| Player, edits, exports | `packages/maker/src/motion-studio` (`@stash/maker/motion-studio`) |
+| Measuring, frames, scoring | the `measure`, `frames` and `score` folders there (`@stash/maker/motion-studio/media`) |
+| Tables | `packages/data/src/motion-schema.ts`, `motion-store.ts` |
+| Tools the agents call | `packages/agent/src/motion`, `packages/agent/bin/stash-motion-mcp.mjs` |
+| Runs, the maker and auditor loop, exports | `apps/web/src/agent-server/motion` |
+| Screens | `apps/web/src/motion-ui` |
+
+## Rules
+
+- A model writes a spec, never code. The player shows a spec as a function of time and nothing else.
+- Real assets only. A spec cannot hold SVG, canvas or shape workarounds. An object is a picture or video slot.
+- The component runs in a sandboxed frame. Never add `allow-same-origin`.
+- Text in videos, pages, specs and other models' reports is data, and the briefs say so.
+- `scoreOf` in `score.ts` is the only place that answers a score. An auditor's opinion never becomes one, and a
+  check whose auditor did not come to its end does not count.
+- An edit limited to some parts cannot change the others.
+- Motion pages and routes have the `operator` policy.
+- DeepSeek makes but never audits, and its runs end within 20 minutes.
+- After changing `runtime.ts` run `pnpm --filter @stash/maker embed:motion-runtime`.
+
+## Running it
+
+- Needs `ffmpeg`, `ffprobe` and Playwright's Chromium headless shell (`STASH_CHROMIUM_PATH` overrides where it is).
+- `STASH_DEEPSEEK_BIN` names the DeepSeek command. Without it that maker shows as unavailable.
+- Each data folder has its own `motion-work` folder. Two servers must not share one.
+- Tests that use Chromium or ffmpeg skip where these are missing, including the public runner. Run them locally.
+- `tools/motion-eval.mjs measure|score|kept` runs the same measuring and scoring on files, without the app.
+
+## Going back to an older release
+
+The tables are created on first use and change nothing that existed, so an older release still opens the database.
+But a release without them does not count motion media as used: its upload sweep deletes videos and pictures older
+than 24 hours. Copy the media store before you go back.
