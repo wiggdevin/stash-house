@@ -33,7 +33,7 @@ const idRule = (what: string) => z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,63}$
 export const MotionStudioIdSchema = idRule("id");
 /** A part, or one generated letter or word of a split part: `headline` or `headline.3` (counted from 0). */
 export const MotionStudioPartRefSchema = z.string()
-  .regex(/^[A-Za-z][A-Za-z0-9_-]{0,63}(\.\d{1,3})?$/, "a part is a data-part name, or name.index for one letter or word of a split part")
+  .regex(/^[A-Za-z][A-Za-z0-9_-]{0,63}(\.(?:0|[1-9]\d{0,2}))?$/, "a part is a data-part name, or name.index for one letter or word of a split part")
   .refine((s) => !reserved(s), "this part name is reserved; pick another");
 
 // Values
@@ -50,8 +50,10 @@ export const MotionStudioColorSchema = z.union([MotionStudioColorLiteralSchema, 
 export type MotionStudioToken = z.infer<typeof MotionStudioTokenSchema>;
 export type MotionStudioColor = z.infer<typeof MotionStudioColorSchema>;
 
+/** One family of a font stack. The stack is cut at its commas first, so that no text can make the check slow. */
+const FAMILY = /^(?:[A-Za-z0-9 _-]+|"[A-Za-z0-9 _-]+"|'[A-Za-z0-9 _-]+')$/;
 export const MotionStudioFontStackSchema = z.string().min(1).max(200)
-  .regex(/^(?:[A-Za-z0-9 _-]+|"[A-Za-z0-9 _-]+"|'[A-Za-z0-9 _-]+')(?:\s*,\s*(?:[A-Za-z0-9 _-]+|"[A-Za-z0-9 _-]+"|'[A-Za-z0-9 _-]+'))*$/, "a font stack is family names separated by commas, for example Georgia, serif");
+  .refine((s) => s.split(",").every((family) => FAMILY.test(family.trim())), "a font stack is family names separated by commas, for example Georgia, serif");
 const FontSchema = z.union([MotionStudioFontStackSchema, MotionStudioTokenSchema], "use a font stack such as Georgia, serif or a brand token such as {\"token\":\"display\"}");
 const LengthSchema = z.union([px, z.string().regex(/^-?\d{1,4}(?:\.\d+)?%$/)], "use a number of pixels or a percentage such as \"50%\"");
 const SizeSchema = z.union([size, z.string().regex(/^\d{1,4}(?:\.\d+)?%$/)], "use a number of pixels or a percentage such as \"100%\"");
@@ -308,7 +310,11 @@ export const MotionStudioSpecSchema = z.strictObject({
 
   const marker = (id: string, path: (string | number)[]) => { if (!markers.has(id)) add(path, `there is no marker "${id}"; add it to markers or use one of: ${[...markers].slice(0, 12).join(", ") || "none yet"}`); };
   s.markers.forEach((m, i) => { if (m.t > s.durationMs) add(["markers", i, "t"], `marker "${m.id}" is after the end (${s.durationMs} ms)`); });
-  s.interactions.forEach((x, i) => { marker(x.from, ["interactions", i, "from"]); marker(x.to, ["interactions", i, "to"]); });
+  s.interactions.forEach((x, i) => {
+    marker(x.from, ["interactions", i, "from"]); marker(x.to, ["interactions", i, "to"]);
+    const from = s.markers.find((m) => m.id === x.from)?.t, to = s.markers.find((m) => m.id === x.to)?.t;
+    if (x.from !== x.to && from !== undefined && from === to) add(["interactions", i, "to"], `"${x.from}" and "${x.to}" are both at ${from} ms, so nothing would play between them; move one of the markers`);
+  });
   for (const trigger of ["load", "loop", "scroll"]) if (s.interactions.filter((x) => x.trigger === trigger).length > 1) add(["interactions"], `only one ${trigger} interaction is allowed`);
   if (s.stillAt) marker(s.stillAt, ["stillAt"]);
   const owner = new Map<string, string>();
@@ -329,7 +335,7 @@ const selection = z.array(MotionStudioPartRefSchema).min(1).max(L.maxParts);
 const moves = {
   /** The selected parts. Everything inside them is included. */
   parts: selection,
-  /** Only the keys inside this time range, for one move among several. For a group, times are those of its first member. */
+  /** Only the keys inside this time range, for one move among several. For a group, times are those of its first member. A stagger, or a new length of a staggered move, needs a range that holds the whole track. */
   range: z.strictObject({ fromMs: time, toMs: time }).refine((r) => r.toMs > r.fromMs, "range must end after it starts").optional(),
   props: z.array(MotionStudioPropSchema).min(1).optional(),
 };
@@ -352,22 +358,32 @@ export const MotionStudioScopedPatchSchema = z.strictObject({
 export type MotionStudioScopedPatch = z.infer<typeof MotionStudioScopedPatchSchema>;
 
 export const MotionStudioEditSchema = z.discriminatedUnion("op", [
-  /** Moves the selected motion to a new start, a new length, or both. */
+  /**
+   * Moves the selected motion to a new start, a new length, or both. `startMs` is when the first selected member starts;
+   * `durationMs` runs from that start to when the last one lands. A new length scales the stagger step with the keys.
+   */
   z.strictObject({ op: z.literal("retime"), ...moves, startMs: time.optional(), durationMs: z.number().min(1).max(L.maxDurationMs).optional() })
     .refine((e) => e.startMs !== undefined || e.durationMs !== undefined, "give startMs, durationMs or both"),
   z.strictObject({ op: z.literal("ease"), ...moves, ease: MotionStudioEaseSchema }),
   z.strictObject({ op: z.literal("stagger"), ...moves, eachMs: z.number().min(0).max(10_000), from: z.enum(["first", "last", "center"]).optional() }),
   /** Scales how far things travel. `anchor` is the end that stays put; without it, the resting place, or the end if the move never rests. */
   z.strictObject({ op: z.literal("distance"), ...moves, factor: z.number().min(0).max(20), anchor: z.enum(["start", "end"]).optional() }),
-  /** On an animated colour, changes every key that has the colour seen at `atMs` (default 0). */
+  /**
+   * On an animated colour, changes the track that plays at `atMs` (default 0) and no other: the colour of the key there,
+   * on every key of that track that has it. Between two keys that is the nearer one, or the earlier one while it holds.
+   * A group goes by its first selected member.
+   */
   z.strictObject({ op: z.literal("color"), parts: selection, prop: z.enum(MOTION_STUDIO_COLOR_PROPS), value: MotionStudioColorSchema, atMs: time.optional() }),
-  /** By slot, or by part. On a part whose text is animated, changes the words shown at `atMs` (default 0). */
+  /** By slot, or by part. On a part whose text is animated, changes the words shown at `atMs` (default 0). A slot that several parts show can only be changed by slot. */
   z.strictObject({ op: z.literal("copy"), target: z.union([z.strictObject({ slot: MotionStudioIdSchema }), z.strictObject({ part: MotionStudioIdSchema })]), value: z.string().max(L.maxTextChars), atMs: time.optional() }),
   z.strictObject({ op: z.literal("media"), slot: MotionStudioIdSchema, swap: MotionStudioMediaSwapSchema }),
   /** Adds to where the parts already are. */
   z.strictObject({ op: z.literal("offset"), parts: selection, by: OffsetSchema }),
   z.strictObject({ op: z.literal("patch"), parts: selection, patch: MotionStudioScopedPatchSchema }),
-  /** Swaps any set of brand tokens, copy and media at once. Never touches timing, easing or position. */
+  /**
+   * Swaps any set of brand tokens, copy and media at once. Every stored key, ease, position and stagger step stays as it
+   * is. Copy with another number of letters or words therefore finishes earlier or later, and a warning says when.
+   */
   z.strictObject({
     op: z.literal("rebrand"), name: z.string().min(1).max(120).optional(), colors: z.record(MotionStudioIdSchema, MotionStudioColorLiteralSchema).optional(),
     fonts: z.record(MotionStudioIdSchema, MotionStudioBrandFontSchema).optional(), text: z.record(MotionStudioIdSchema, z.string().max(L.maxTextChars)).optional(), media: z.record(MotionStudioIdSchema, MotionStudioMediaSwapSchema).optional(),
@@ -375,6 +391,9 @@ export const MotionStudioEditSchema = z.discriminatedUnion("op", [
 ]);
 export type MotionStudioEdit = z.infer<typeof MotionStudioEditSchema>;
 
-/** An exact change of the document, returned by every edit as its undo. Replaying one returns the redo. */
-export const MotionStudioUndoSchema = z.strictObject({ changes: z.array(z.strictObject({ path: z.array(z.union([z.string().max(200), z.number().int().min(0)])).max(12), value: z.unknown() })).max(20_000) });
+/**
+ * An exact change of the document, returned by every edit as its undo. Replaying one returns the redo. `was` is what must
+ * be at `path` now; if anything else is there, the document has changed since, and the undo is refused.
+ */
+export const MotionStudioUndoSchema = z.strictObject({ changes: z.array(z.strictObject({ path: z.array(z.union([z.string().max(200), z.number().int().min(0)])).max(12), was: z.unknown(), value: z.unknown() })).max(20_000) });
 export type MotionStudioUndo = z.infer<typeof MotionStudioUndoSchema>;

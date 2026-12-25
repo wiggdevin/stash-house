@@ -145,6 +145,13 @@ export function planMotion(doc: Pick<MotionDoc, "groups" | "splits" | "tracks">,
   return plan;
 }
 
+/** The one that plays at a time, of the tracks on one property of one part, sorted by start: the last to have started. */
+export function playingAt<T extends { start: number }>(list: readonly T[], ms: number): T | undefined {
+  let playing = list[0];
+  for (const next of list) if (next.start <= ms) playing = next;
+  return playing;
+}
+
 export type MotionState = Record<string, Record<string, MotionValue>>;
 /** Every driven value of every part at a time. Nothing here depends on an earlier call. */
 export function motionAt(doc: Pick<MotionDoc, "rest">, plan: MotionPlan, ms: number): MotionState {
@@ -153,8 +160,7 @@ export function motionAt(doc: Pick<MotionDoc, "rest">, plan: MotionPlan, ms: num
   for (const [part, props] of Object.entries(plan)) {
     const values = (out[part] ??= {});
     for (const [prop, list] of Object.entries(props)) {
-      let track = list[0];
-      for (const next of list) if (next.start <= ms) track = next;
+      const track = playingAt(list, ms);
       if (track) values[prop] = valueAt(track.keys, prop, ms - track.delay);
     }
   }
@@ -215,10 +221,11 @@ export function firstFrameCss(doc: MotionDoc, counts: Readonly<Record<string, nu
 
 /** Text for a box that holds one line. */
 export const oneLine = (text: string): string => text.replace(/\s+/g, " ").trim();
+/** The one way letters are told apart, on the server and in the browser, so that both number them alike. */
+const SEGMENTER = new Intl.Segmenter();
 /** Lines of words of members. Spaces separate words and are not members. */
 export function splitText(text: string, by: string): string[][][] {
-  const segmenter = typeof Intl !== "undefined" && "Segmenter" in Intl ? new Intl.Segmenter() : null;
-  const letters = (word: string) => (segmenter ? Array.from(segmenter.segment(word), (s) => s.segment) : Array.from(word));
+  const letters = (word: string) => Array.from(SEGMENTER.segment(word), (s) => s.segment);
   return text.split("\n").map((line) => line.split(/\s+/).filter(Boolean).map((word) => (by === "characters" ? letters(word) : [word])));
 }
 export const countMembers = (text: string, by: string): number => splitText(text, by).flat(2).length;

@@ -196,6 +196,101 @@ describe("edits", () => {
   it("says so when new copy no longer fits its scene", () => { expect(apply(good(ad()), { op: "rebrand", text: { headline: "A headline of forty letters for this scene" } }).warnings.map((w) => w.message).join()).toContain('after scene "Opening" ends at 2000 ms'); });
 });
 
+describe("edits stay inside what was asked for", () => {
+  const estimated = { status: "estimated" } as const, words = (id: string, keys: [number, string][], target: MotionStudioTrack["target"] = { part: "count" }): MotionStudioTrack => ({ id, target, prop: "text", keys: keys.map(([t, v]) => ({ t, v })), source: estimated });
+  const times = (spec: MotionStudioSpec, id: string) => track(spec, id).keys.map((k) => k.t), values = (spec: MotionStudioSpec, id: string) => track(spec, id).keys.map((k) => k.v);
+  const without = (part: string, move = "rows-x") => { const c = card(); const k = track(c, move); k.target = { group: "rows", except: [part] }; return good(c); };
+
+  it("keeps sound out of a scoped patch", () => {
+    const sound = { id: "music", kind: "audio" as const, media: null, provenance: { from: "user" as const } };
+    expect(refusal(good(card()), patched({ slots: [sound] }))).toContain('slot "music" is sound, which belongs to the whole piece');
+    const c = card(); c.slots.push(sound); expect(refusal(good(c), patched({ slots: [{ ...sound, volume: 0.5 }] }))).toContain("belongs to the whole piece");
+  });
+  it("goes by who owns a group, not by who is in it now", () => {
+    const a = ad(); a.slots[1] = { id: "headline", kind: "text", value: "" }; const spec = good(a);
+    expect(refusal(spec, patched({ setTracks: [{ id: "letters-in", target: { part: "cta" }, prop: "y", keys: [{ t: 0, v: 5 }], source: estimated }] }, ["cta"]))).toContain('track "letters-in" is shared with "headline"');
+    expect(refusal(spec, patched({ removeTracks: ["letters-in"] }, ["cta"]))).toContain("does not move the selection");
+    expect(apply(spec, patched({ removeTracks: ["letters-in"] }, ["headline"])).spec.tracks.some((k) => k.id === "letters-in")).toBe(false);
+  });
+  it("wants the whole split text for a track on its group", () => {
+    const spec = good(ad()), others = [1, 2, 3, 4, 5].map((i) => `headline.${i}`), mine = { id: "first-letter", target: { group: "headline", except: others }, prop: "scale" as const, keys: [{ t: 0, v: 1 }, { t: 100, v: 2 }], source: estimated };
+    expect(refusal(spec, patched({ setTracks: [mine] }, ["headline.0"]))).toContain('track "first-letter" targets the group "headline", which also moves letters or words that later copy adds; select "headline"');
+    expect(apply(spec, patched({ setTracks: [mine] }, ["headline"])).spec.tracks).toHaveLength(spec.tracks.length + 1);
+    // Taking the last letter out of a shared track leaves the track for the copy to come.
+    const lone = ad(); track(lone, "letters-in").target = { group: "headline", except: others };
+    expect(track(apply(good(lone), patched({ removeTracks: ["letters-in"] }, ["headline.0"])).spec, "letters-in").target).toEqual({ group: "headline", except: [...others, "headline.0"] });
+    expect(track(apply(good(lone), { op: "ease", parts: ["headline.0"], ease: "linear" }).spec, "letters-in").keys[1]!.ease).toEqual({ spring: { bounce: 0.2 } });
+  });
+
+  it("changes the words of the track that is playing", () => {
+    const c = card(); c.tracks.push(words("count-2", [[1400, "2"], [1800, "3"]])); const r = apply(good(c), { op: "copy", target: { part: "count" }, value: "9", atMs: 1900 });
+    expect([values(r.spec, "count-text"), values(r.spec, "count-2")]).toEqual([["0", "1"], ["2", "9"]]); expect([track(r.spec, "count-2").source.edited, track(r.spec, "count-text").source.edited]).toEqual([true, undefined]);
+  });
+  it("changes the words of the part itself, never of one inside it", () => {
+    const c = card(); c.tracks.push(words("label", [[0, "One"], [500, "Two"]], { part: "label-a" })); expect(refusal(good(c), { op: "copy", target: { part: "card" }, value: "9" })).toContain('"card" shows no text of its own');
+  });
+  it("asks before changing words that several parts share", () => {
+    const a = ad(); a.html = a.html.replace('data-slot="kicker"', 'data-slot="headline"'); const spec = good(a);
+    expect(refusal(spec, { op: "copy", target: { part: "kicker" }, value: "New" })).toBe('"kicker" and "headline" show the same slot "headline"; to change them all, change the slot "headline", or give "kicker" its own slot first');
+    expect(apply(spec, { op: "copy", target: { slot: "headline" }, value: "New" }).touched).toEqual(["headline", "kicker"]);
+  });
+  it("colours the track that plays at the time, and the nearer key of a change", () => {
+    const c = card(); c.tracks.push({ id: "bg2", target: { part: "add" }, prop: "background", keys: [{ t: 1700, v: "#2563eb" }, { t: 1900, v: "#111111", ease: "linear" }], source: estimated });
+    const spec = good(c), paint = (atMs?: number) => { const r = apply(spec, { op: "color", parts: ["add"], prop: "background", value: "#00aa00", ...(atMs === undefined ? {} : { atMs }) }).spec; return [values(r, "add-colour"), values(r, "bg2")]; };
+    const first = ["#2563eb", "#1e40af", "#2563eb"], second = ["#2563eb", "#111111"], green = "#00aa00";
+    expect(paint()).toEqual([[green, "#1e40af", green], second]); expect(paint(1140)).toEqual([["#2563eb", green, "#2563eb"], second]); expect(paint(1010)).toEqual([[green, "#1e40af", green], second]);
+    expect(paint(1720)).toEqual([first, [green, "#111111"]]); expect(paint(1890)).toEqual([first, ["#2563eb", green]]);
+    track(c, "bg2").keys[1]!.ease = "hold"; expect(values(apply(good(c), { op: "color", parts: ["add"], prop: "background", value: green, atMs: 1890 }).spec, "bg2")).toEqual([green, "#111111"]);
+  });
+  it("will not change a stagger outside the range", () => {
+    const c = card(); track(c, "rows-x").keys.push({ t: 800, v: 0 }, { t: 1200, v: 40 }); const spec = good(c), edit = (range?: { fromMs: number; toMs: number }, props?: ["x"]): MotionStudioEdit => ({ op: "stagger", parts: ["card"], eachMs: 20, ...(range ? { range } : {}), ...(props ? { props } : {}) });
+    expect(refusal(spec, edit({ fromMs: 0, toMs: 400 }, ["x"]))).toBe('the x move of "rows" also has keys outside 0 to 400 ms, and one stagger holds for the whole track; leave out the range to change all of it, or give this move its own track first');
+    expect(track(apply(spec, edit({ fromMs: 0, toMs: 1200 }, ["x"])).spec, "rows-x").stagger).toEqual({ eachMs: 20 });
+    expect(refusal(spec, { op: "retime", parts: ["card"], props: ["x"], range: { fromMs: 0, toMs: 400 }, durationMs: 300 })).toContain("one stagger holds for the whole track");
+    expect(times(apply(spec, { op: "retime", parts: ["card"], props: ["x"], range: { fromMs: 0, toMs: 400 }, startMs: 50 }).spec, "rows-x")).toEqual([50, 450, 800, 1200]);
+  });
+  it("starts the first selected member at startMs and lands the last one after durationMs", () => {
+    const seen = (spec: MotionStudioSpec, parts: string[], prop: string) => { const { doc } = renderMotion(spec, {}), plan = planMotion(doc, memberCounts(spec, readMotionMarkup(spec.html).markup)), all = parts.flatMap((p) => plan[p]![prop]!); return [Math.min(...all.map((k) => k.start)), Math.max(...all.map((k) => k.delay + k.keys[k.keys.length - 1]!.t))]; };
+    const move = (spec: MotionStudioSpec, parts: string[], over: object) => apply(spec, { op: "retime", parts, props: ["x"], ...over } as MotionStudioEdit).spec, rest = without("row-a"), all = ["row-a", "row-b", "row-c"];
+    expect(seen(move(rest, ["row-b", "row-c"], { startMs: 500 }), ["row-b", "row-c"], "x")).toEqual([500, 1000]);
+    expect(seen(move(rest, ["row-b", "row-c"], { startMs: 500, durationMs: 250 }), ["row-b", "row-c"], "x")).toEqual([500, 750]);
+    expect(refusal(rest, { op: "retime", parts: ["row-b", "row-c"], props: ["x"], startMs: 50 })).toContain("cannot start before 100 ms");
+    const whole = move(good(card()), ["card"], { startMs: 200, durationMs: 1200 }); expect(seen(whole, all, "x")).toEqual([200, 1400]); expect(track(whole, "rows-x")).toMatchObject({ keys: [{ t: 200 }, { t: 1000 }], stagger: { eachMs: 200 } });
+    // Members split off by the edit end up with the same timing as the group would.
+    expect(seen(move(good(card()), ["row-b", "row-c"], { startMs: 300, durationMs: 1000 }), ["row-b", "row-c"], "x")).toEqual([300, 1300]);
+    expect(refusal(good(card()), { op: "retime", parts: ["card"], props: ["x"], startMs: 1500 })).toContain("finish at 2100 ms");
+  });
+
+  it("refuses an undo that would lose a later edit", () => {
+    const one = apply(good(card()), { op: "copy", target: { part: "count" }, value: "7" }), two = apply(one.spec, { op: "copy", target: { part: "count" }, value: "8" });
+    const stale = applyMotionUndo(two.spec, one.undo); expect(stale).toEqual({ ok: false, error: "this undo no longer fits: the document has changed since that edit; undo the later edits first" });
+    const back = applyMotionUndo(two.spec, two.undo); expect(back.ok && applyMotionUndo(back.spec, one.undo).ok).toBe(true);
+    // A later edit that splits a track moves the ones after it along; the undo must not land on another track.
+    const c = card(); c.tracks.unshift({ ...c.tracks[2]!, id: "twin", target: { part: "count" } }); c.tracks.push({ ...c.tracks[3]!, id: "last-twin", target: { part: "photo" } });
+    const press = apply(good(c), { op: "retime", parts: ["add"], props: ["scale"], startMs: 1100 }), split = apply(press.spec, { op: "ease", parts: ["row-b"], props: ["x"], ease: "linear" });
+    expect(applyMotionUndo(split.spec, press.undo).ok).toBe(false);
+  });
+  it("lists the parts that use what a rebrand changes", () => {
+    const spec = good(ad()), touched = (e: object) => apply(spec, { op: "rebrand", ...e } as MotionStudioEdit).touched.sort();
+    expect(touched({ colors: { accent: "#2a9d8f" } })).toEqual(["cta", "kicker", "offer"]); expect(touched({ fonts: { display: { stack: "serif" } } })).toEqual(["headline", "price"]); expect(touched({ name: "Marl" })).toEqual(["kicker", "logo"]);
+    expect(touched({ colors: { accent: "#d1495b" }, name: "Pebble" })).toEqual([]);
+    const c = card(); c.brand = { name: "Pebble", colors: {}, fonts: {} }; c.html = c.html.replace("Read", "{brand.name}"); c.tracks.push(words("said", [[0, "Hi"], [90, "{brand.name}"]], { part: "title" })); expect(apply(good(c), { op: "rebrand", name: "Marl" }).touched.sort()).toEqual(["label-c", "title"]);
+  });
+  it("rebrands media with the words and colours, and takes all of it back", () => {
+    const a = ad(); a.html = a.html.replace('<p data-part="logo" data-slot="logo"></p>', '<img data-part="logo" data-slot="logo">'); delete a.fit.logo; a.styles.logo = { width: 100, height: 50 };
+    a.slots = [...a.slots.filter((s) => s.id !== "logo"), { id: "logo", kind: "image", media: { root: "store", path: "old.png" }, alt: "Pebble", provenance: { from: "reference", frameMs: 0, region: { x: 0, y: 0, width: 1, height: 1 } }, crop: { x: 0, y: 0, width: 0.5, height: 1 } }];
+    const spec = good(a), r = apply(spec, { op: "rebrand", name: "Marl", colors: { ink: "#000000" }, text: { cta: "Buy" }, media: { logo: { media: { root: "store", path: "new.png" }, alt: "Marl" } } });
+    expect(r.spec.slots.find((s) => s.id === "logo")).toEqual({ id: "logo", kind: "image", media: { root: "store", path: "new.png" }, alt: "Marl", provenance: { from: "user" } }); expect(r.spec.report.reused).toEqual([]); expect(r.touched).toEqual(expect.arrayContaining(["logo", "cta", "headline", "kicker"]));
+    for (const key of ["tracks", "markers", "styles", "html"] as const) expect(JSON.stringify(r.spec[key])).toBe(JSON.stringify(spec[key]));
+    const back = applyMotionUndo(r.spec, r.undo); expect(back.ok && JSON.stringify(back.spec)).toBe(JSON.stringify(spec));
+  });
+  it("renews the reused note when a patch puts other media in", () => {
+    const c = card(), slot = { id: "photo", kind: "image" as const, media: { root: "store" as const, path: "a.png" }, alt: "Old", provenance: { from: "reference" as const, frameMs: 0, region: { x: 0, y: 0, width: 1, height: 1 } } }; c.slots[0] = slot; c.report.reused = [{ slot: "photo", what: "the old photo" }];
+    const put = (over: object) => apply(good(c), patched({ slots: [{ ...slot, ...over } as never] }, ["photo"])).spec.report.reused;
+    expect(put({ media: { root: "store", path: "b.png" }, provenance: { from: "user" } })).toEqual([]); expect(put({ media: { root: "store", path: "b.png" } })).toEqual([{ slot: "photo", what: "photo, cut from the reference" }]); expect(put({ alt: "New" })).toEqual([{ slot: "photo", what: "the old photo" }]);
+  });
+});
+
 describe("pages and exports", () => {
   const files = { "slot:photo": { bytes: HALVES, mime: "image/gif" } }, spec = (): MotionStudioSpec => { const c = card(); c.slots[0] = { ...c.slots[0], media: { root: "store", path: "a.gif" } } as never; return good(c); };
   it("lists the files a piece needs", () => {

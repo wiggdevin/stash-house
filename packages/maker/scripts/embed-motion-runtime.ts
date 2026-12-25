@@ -14,7 +14,7 @@ const parse = (file: string) => ts.createSourceFile(file, readFileSync(file, "ut
 const printer = ts.createPrinter({ removeComments: true, newLine: ts.NewLineKind.LineFeed });
 
 /** Only a React file with split text calls these, so it gets them apart from the player. */
-const SPLIT = ["splitText", "countMembers", "MotionWord", "splitCopy"];
+const SPLIT = ["SEGMENTER", "splitText", "countMembers", "MotionWord", "splitCopy"];
 const namesOf = (s: ts.Statement): string[] => ts.isVariableStatement(s) ? s.declarationList.declarations.map((d) => d.name.getText()) : (ts.isFunctionDeclaration(s) || ts.isTypeAliasDeclaration(s)) && s.name ? [s.name.text] : [];
 
 function source(): { player: string; split: string } {

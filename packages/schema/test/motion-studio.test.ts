@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MOTION_STUDIO_LIMITS, MotionStudioEditSchema, MotionStudioSpecSchema, motionStudioBytes, type MotionStudioSpec, type MotionStudioTrack } from "../src";
+import { MOTION_STUDIO_LIMITS, MotionStudioEditSchema, MotionStudioFontStackSchema, MotionStudioSpecSchema, motionStudioBytes, type MotionStudioSpec, type MotionStudioTrack } from "../src";
 import { bad, ok } from "./_helpers";
 
 const estimated = { status: "estimated" } as const;
@@ -70,5 +70,18 @@ describe("Motion Studio spec", () => {
     bad(MotionStudioEditSchema, { op: "retime", parts: ["title"] });
     bad(MotionStudioEditSchema, { op: "rebrand", startMs: 4 });
     bad(MotionStudioEditSchema, { op: "ease", parts: ["title"], ease: [2, 0, 0, 1] });
+  });
+
+  it("reads a font stack in linear time", () => {
+    const start = performance.now();
+    for (const text of ["a ,".repeat(66) + "!", `${" ".repeat(190)}!`, `${"a ".repeat(100_000)}!`]) expect(MotionStudioFontStackSchema.safeParse(text).success).toBe(false);
+    expect(performance.now() - start).toBeLessThan(500);
+    for (const text of ["Georgia, serif", "\"Playfair Display\" , 'Open Sans',sans-serif", "-apple-system"]) expect(MotionStudioFontStackSchema.safeParse(text).success, text).toBe(true);
+    for (const text of ["", " ", "Georgia,", ",serif", "a,,b", "\"a", "a\"b\"", "'a\"", "x;}", "url(x)", "a\nb"]) expect(MotionStudioFontStackSchema.safeParse(text).success, text).toBe(false);
+  });
+  it("knows a member by one name only", () => { expect(issues(spec({ offsets: { "title.01": { x: 1, y: 0 } } }))).toContain("name.index"); expect(issues(spec({ offsets: { "title.0": { x: 1, y: 0 }, "title.10": { x: 1, y: 0 } } }))).toBe(""); });
+  it("refuses an interaction between two markers at one time", () => {
+    const markers = [{ id: "start", t: 0, label: "Start" }, { id: "end", t: 0, label: "End" }];
+    expect(issues(spec({ markers }))).toContain('interactions.0.to: "start" and "end" are both at 0 ms');
   });
 });

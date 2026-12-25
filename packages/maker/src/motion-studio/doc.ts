@@ -4,9 +4,9 @@
  */
 import type { MotionStudioEdit, MotionStudioKey, MotionStudioMediaSwap, MotionStudioScopedPatch, MotionStudioSlot, MotionStudioSpec, MotionStudioTrack, MotionStudioUndo } from "@stash/schema";
 import { MOTION_STUDIO_LIMITS, isMotionStudioColorProp } from "@stash/schema";
-import { colorOf, memberCounts, motionLandings } from "./compile";
+import { colorOf, memberCounts, membersIn, motionLandings, moversOf, type MotionMembers } from "./compile";
 import { isMediaTag, partsWithin, readMotionMarkup, writeMotionMarkup, type MotionEl, type MotionIssue, type MotionMarkup, type MotionNode } from "./markup";
-import { membersOf, oneLine, parseColor, staggerDelay } from "./runtime";
+import { oneLine, parseColor, playingAt } from "./runtime";
 import { completeReport, validateMotionSpec } from "./validate";
 
 export type MotionEditResult = { ok: true; spec: MotionStudioSpec; undo: MotionStudioUndo; /** Parts and slots whose look or timing changed. */ touched: string[]; warnings: MotionIssue[] } | { ok: false; error: string };
@@ -22,27 +22,29 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 type Change = MotionStudioUndo["changes"][number];
 
-/** What to write over `now` to get `then` back, order of keys included. */
+const named = (v: unknown) => isObject(v) && typeof v.id === "string";
+
+/** What to write over `now` to get `then` back, order of keys included. A track or a slot goes back whole, so that an undo can never land on its neighbour. */
 function changesBack(now: unknown, then: unknown, path: (string | number)[] = []): Change[] {
   if (same(now, then)) return [];
   if (Array.isArray(now) && Array.isArray(then) && now.length === then.length) return then.flatMap((v, i) => changesBack(now[i], v, [...path, i]));
-  if (isObject(now) && isObject(then) && same(Object.keys(now), Object.keys(then))) return Object.keys(then).flatMap((k) => changesBack(now[k], then[k], [...path, k]));
-  return [{ path, value: then }];
+  if (isObject(now) && isObject(then) && !named(then) && same(Object.keys(now), Object.keys(then))) return Object.keys(then).flatMap((k) => changesBack(now[k], then[k], [...path, k]));
+  return [{ path, was: now, value: then }];
 }
 const copy = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 
-/** Plays an undo back. Returns the redo with it. */
+/** Plays an undo back, and returns the redo with it. Refuses when anything it would replace has changed since. */
 export function applyMotionUndo(spec: MotionStudioSpec, undo: MotionStudioUndo): { ok: true; spec: MotionStudioSpec; undo: MotionStudioUndo } | { ok: false; error: string } {
-  let next: unknown = copy(spec);
-  for (const { path, value } of undo.changes) {
-    const last = path[path.length - 1];
-    if (last === undefined) { next = copy(value); continue; }
-    let at: unknown = next;
-    for (const step of path.slice(0, -1)) at = (isObject(at) || Array.isArray(at)) && Object.hasOwn(at, step) ? (at as Record<string | number, unknown>)[step] : undefined;
-    if (!(isObject(at) || Array.isArray(at)) || !Object.hasOwn(at, last)) return { ok: false, error: "this undo belongs to another version of the document" };
-    (at as Record<string | number, unknown>)[last] = copy(value);
-  }
-  return { ok: true, spec: next as MotionStudioSpec, undo: { changes: changesBack(next, spec) } };
+  const root = { spec: copy(spec) as unknown };
+  const spots = undo.changes.map(({ path, was, value }) => {
+    const steps = ["spec", ...path], last = steps.pop()!;
+    let at: unknown = root;
+    for (const step of steps) at = (isObject(at) || Array.isArray(at)) && Object.hasOwn(at, step) ? (at as Record<string | number, unknown>)[step] : undefined;
+    return (isObject(at) || Array.isArray(at)) && Object.hasOwn(at, last) && same((at as Record<string | number, unknown>)[last], was) ? { at: at as Record<string | number, unknown>, last, value } : null;
+  });
+  if (spots.includes(null)) return { ok: false, error: "this undo no longer fits: the document has changed since that edit; undo the later edits first" };
+  for (const spot of spots) if (spot) spot.at[spot.last] = copy(spot.value);
+  return { ok: true, spec: root.spec as MotionStudioSpec, undo: { changes: changesBack(root.spec, spec) } };
 }
 
 // Selection
@@ -67,8 +69,7 @@ function scopeOf(spec: MotionStudioSpec, markup: MotionMarkup, picked: readonly 
   return { parts, top, has: (ref) => parts.has(ref) || members.has(ref) || (ref.includes(".") && parts.has(baseOf(ref))) };
 }
 
-const splitsOf = (spec: MotionStudioSpec) => Object.fromEntries(Object.entries(spec.splits ?? {}).map(([p, s]) => [p, s.by]));
-const groupMembers = (spec: MotionStudioSpec, markup: MotionMarkup, group: string) => membersOf({ groups: markup.groups, splits: splitsOf(spec) }, memberCounts(spec, markup), group);
+const isSplit = (spec: MotionStudioSpec, group: string) => Object.hasOwn(spec.splits ?? {}, group);
 
 function freshId(taken: Set<string>, wish: string): string {
   const base = wish.replace(/[^A-Za-z0-9_-]/g, "-").slice(0, 56);
@@ -78,31 +79,37 @@ function freshId(taken: Set<string>, wish: string): string {
   return id;
 }
 
-interface Pick { track: MotionStudioTrack; /** How much later than the keys say this track's first mover starts. */ delay: number; /** Added to the keys when a member was split off. */ baked: number; part: string; parts: string[] }
+interface Pick {
+  track: MotionStudioTrack; /** The track it was split from, or itself. */ source: MotionStudioTrack;
+  /** How much later than the keys say the first and the last of its movers start. */ first: number; last: number;
+  /** Added to the keys when a member was split off. */ baked: number; part: string; parts: string[];
+}
 
 /**
  * The tracks that move the selection and nothing else. A shared track is split where the selection ends: the chosen
  * members get their own copy with their stagger written into the key times, and the rest keep the track, and so their
- * exact timing.
+ * exact timing. Letters picked one by one never own the track of their text, which also moves the letters of later copy.
  */
-function ownTracks(spec: MotionStudioSpec, markup: MotionMarkup, scope: Scope, wanted: (k: MotionStudioTrack, delay: number) => boolean): Pick[] {
+function ownTracks(spec: MotionStudioSpec, members: MotionMembers, scope: Scope, wanted: (k: MotionStudioTrack) => boolean): Pick[] {
   const out: Pick[] = [], next: MotionStudioTrack[] = [], taken = new Set(spec.tracks.map((k) => k.id));
   for (const track of spec.tracks) {
-    if ("part" in track.target) { next.push(track); if (scope.has(track.target.part) && wanted(track, 0)) out.push({ track, delay: 0, baked: 0, part: track.target.part, parts: [track.target.part] }); continue; }
-    const { group } = track.target, all = groupMembers(spec, markup, group), left = all.filter((m) => !track.target || !("group" in track.target) || !track.target.except?.includes(m));
-    const mine = left.filter((m) => scope.has(m)), delayOf = (m: string) => (track.stagger ? staggerDelay(all.indexOf(m), all.length, track.stagger.eachMs, track.stagger.from) : 0);
-    const first = mine[0];
-    if (first === undefined || !mine.some((m) => wanted(track, delayOf(m)))) { next.push(track); continue; }
-    if (mine.length === left.length) { next.push(track); out.push({ track, delay: Math.min(...mine.map(delayOf)), baked: 0, part: first, parts: mine }); continue; }
-    track.target = { group, except: [...(track.target.except ?? []), ...mine] };
     next.push(track);
-    for (const part of mine) {
-      const baked = delayOf(part), { stagger: _shared, ...rest } = copy(track);
+    if (!wanted(track)) continue;
+    const all = moversOf(track, members), mine = all.filter((m) => scope.has(m.part)), first = mine[0];
+    if (!first) continue;
+    if (!("group" in track.target) || (mine.length === all.length && (!isSplit(spec, track.target.group) || scope.parts.has(track.target.group)))) {
+      const delays = mine.map((m) => m.delay);
+      out.push({ track, source: track, first: Math.min(...delays), last: Math.max(...delays), baked: 0, part: first.part, parts: mine.map((m) => m.part) }); continue;
+    }
+    const { group, except } = track.target;
+    track.target = { group, except: [...(except ?? []), ...mine.map((m) => m.part)] };
+    for (const { part, delay: baked } of mine) {
+      const { stagger: _shared, ...rest } = copy(track);
       const own: MotionStudioTrack = { ...rest, id: freshId(taken, `${track.id}-${part}`), target: { part }, keys: rest.keys.map((k) => ({ ...k, t: round(k.t + baked) })) };
       const end = own.keys[own.keys.length - 1]?.t ?? 0;
       if (end > spec.durationMs) refuse(`"${part}" finishes at ${Math.round(end)} ms, after the piece ends at ${spec.durationMs} ms; shorten the stagger of "${group}" before editing it on its own`);
       next.push(own);
-      out.push({ track: own, delay: 0, baked, part, parts: [part] });
+      out.push({ track: own, source: track, first: 0, last: 0, baked, part, parts: [part] });
     }
   }
   if (next.length > MOTION_STUDIO_LIMITS.maxTracks) refuse(`this would need ${next.length} tracks and ${MOTION_STUDIO_LIMITS.maxTracks} are allowed; select the whole group instead`);
@@ -110,11 +117,28 @@ function ownTracks(spec: MotionStudioSpec, markup: MotionMarkup, scope: Scope, w
   return out;
 }
 
+interface Turn { track: MotionStudioTrack; delay: number; start: number }
+/** The tracks that take turns on one property, for each part, in the order the player uses. */
+function turnsOf(spec: MotionStudioSpec, members: MotionMembers, prop: string, has: (ref: string) => boolean): Map<string, Turn[]> {
+  const turns = new Map<string, Turn[]>();
+  for (const track of spec.tracks) if (track.prop === prop) for (const { part, delay } of moversOf(track, members)) if (has(part)) {
+    const list = turns.get(part) ?? [];
+    list.push({ track, delay, start: delay + (track.keys[0]?.t ?? 0) }); turns.set(part, list);
+  }
+  for (const list of turns.values()) list.sort((a, b) => a.start - b.start);
+  return turns;
+}
+/** The key seen at a time: the last one passed, or the nearer of the two a value is moving between. */
+function keyAt({ track, delay }: Turn, ms: number, moves: boolean): number {
+  const { keys } = track, t = ms - delay, i = Math.max(0, keys.findLastIndex((k) => k.t <= t)), a = keys[i], b = keys[i + 1];
+  return moves && a && b && b.ease !== "hold" && b.t - t < t - a.t ? i + 1 : i;
+}
+
 type Moves = { parts: string[]; range?: { fromMs: number; toMs: number }; props?: string[] };
 /** The keys an edit is about, as a run from `lo` to `hi`. */
-function runs(spec: MotionStudioSpec, markup: MotionMarkup, scope: Scope, e: Moves, props: (p: string) => boolean): (Pick & { lo: number; hi: number })[] {
+function runs(spec: MotionStudioSpec, members: MotionMembers, scope: Scope, e: Moves, props: (p: string) => boolean): (Pick & { lo: number; hi: number })[] {
   const inside = (t: number) => !e.range || (t >= e.range.fromMs && t <= e.range.toMs);
-  const picks = ownTracks(spec, markup, scope, (k) => (e.props ? e.props.includes(k.prop) : props(k.prop)) && k.keys.some((key) => inside(key.t)));
+  const picks = ownTracks(spec, members, scope, (k) => (e.props ? e.props.includes(k.prop) : props(k.prop)) && k.keys.some((key) => inside(key.t)));
   if (!picks.length) refuse(e.range ? `nothing in the selection moves between ${e.range.fromMs} and ${e.range.toMs} ms` : "nothing in the selection moves");
   return picks.map((p) => {
     const hits = p.track.keys.flatMap((k, i) => (inside(round(k.t - p.baked)) ? [i] : []));
@@ -122,6 +146,8 @@ function runs(spec: MotionStudioSpec, markup: MotionMarkup, scope: Scope, e: Mov
   });
 }
 const edited = (k: MotionStudioTrack) => { k.source.edited = true; };
+/** A stagger holds for a whole track, so it cannot change for some of its keys only. */
+const wholeTrack = (k: MotionStudioTrack, all: boolean, e: Moves) => { if (!all && e.range && "group" in k.target) refuse(`the ${k.prop} move of "${k.target.group}" also has keys outside ${e.range.fromMs} to ${e.range.toMs} ms, and one stagger holds for the whole track; leave out the range to change all of it, or give this move its own track first`); };
 
 // The edits
 
@@ -129,23 +155,25 @@ const REST: Record<string, number> = { scale: 1, scaleX: 1, scaleY: 1, opacity: 
 const TRAVEL = new Set(["x", "y", "z", "scale", "scaleX", "scaleY", "rotate", "rotateX", "rotateY", "skewX", "skewY"]);
 const byOp = {
   retime(spec: MotionStudioSpec, markup: MotionMarkup, scope: Scope, e: Extract<MotionStudioEdit, { op: "retime" }>) {
-    const picks = runs(spec, markup, scope, e, () => true), at = (p: (typeof picks)[number], i: number) => p.track.keys[i]?.t ?? 0;
-    const from = Math.min(...picks.map((p) => at(p, p.lo))), to = Math.max(...picks.map((p) => at(p, p.hi)));
+    const picks = runs(spec, membersIn(spec, markup), scope, e, () => true), at = (p: (typeof picks)[number], i: number) => p.track.keys[i]?.t ?? 0;
+    const from = Math.min(...picks.map((p) => at(p, p.lo) + p.first)), to = Math.max(...picks.map((p) => at(p, p.hi) + p.last));
     if (e.durationMs !== undefined && to <= from) refuse("the selection has a single key, so it has no length to change; give startMs only");
     const start = e.startMs ?? from, factor = e.durationMs === undefined ? 1 : e.durationMs / (to - from);
     for (const p of picks) {
-      const { keys } = p.track, before = keys[p.lo - 1], after = keys[p.hi + 1];
+      const { keys, stagger } = p.track, before = keys[p.lo - 1], after = keys[p.hi + 1], landed = at(p, p.hi) + p.last, earliest = round((from - at(p, p.lo)) * factor);
+      if (start < earliest) refuse(`"${p.part}" cannot start before ${earliest} ms, because the stagger of its group begins with members outside the selection`);
+      if (stagger?.eachMs && factor !== 1) { wholeTrack(p.track, p.lo === 0 && p.hi === keys.length - 1, e); stagger.eachMs = round(stagger.eachMs * factor); }
       for (let i = p.lo; i <= p.hi; i++) { const k = keys[i]; if (k) k.t = round(start + (k.t - from) * factor); }
-      const first = at(p, p.lo), last = at(p, p.hi);
+      const first = at(p, p.lo), last = at(p, p.hi), lands = last + p.last * factor;
       if (before && first <= before.t) refuse(`"${p.part}" ${p.track.prop} has an earlier move that ends at ${before.t} ms; start after that, or change both together`);
       if (after && last >= after.t) refuse(`"${p.part}" ${p.track.prop} has a later move that starts at ${after.t} ms; finish before that, or change both together`);
-      if (last > spec.durationMs) refuse(`this would finish at ${Math.round(last)} ms, after the piece ends at ${spec.durationMs} ms`);
+      if (lands > spec.durationMs + 0.5 && lands > landed) refuse(`this would finish at ${Math.round(lands)} ms, after the piece ends at ${spec.durationMs} ms`);
       edited(p.track);
     }
     return picks.flatMap((p) => p.parts);
   },
   ease(spec: MotionStudioSpec, markup: MotionMarkup, scope: Scope, e: Extract<MotionStudioEdit, { op: "ease" }>) {
-    const picks = runs(spec, markup, scope, e, (p) => p !== "order" && p !== "text");
+    const picks = runs(spec, membersIn(spec, markup), scope, e, (p) => p !== "order" && p !== "text");
     let changed = 0;
     for (const p of picks) for (let i = p.lo + 1; i <= p.hi; i++) {
       const k = p.track.keys[i];
@@ -157,21 +185,24 @@ const byOp = {
     return picks.flatMap((p) => p.parts);
   },
   stagger(spec: MotionStudioSpec, markup: MotionMarkup, scope: Scope, e: Extract<MotionStudioEdit, { op: "stagger" }>) {
-    const hits = spec.tracks.filter((k) => "group" in k.target && (!e.props || e.props.includes(k.prop)) && (!e.range || k.keys.some((key) => key.t >= e.range!.fromMs && key.t <= e.range!.toMs)) && groupMembers(spec, markup, k.target.group).some((m) => scope.has(m)));
-    if (!hits.length) refuse("the selection has no shared move; stagger needs a data-group or a split text");
-    const touched = hits.flatMap((k) => {
-      const group = "group" in k.target ? k.target.group : "", members = groupMembers(spec, markup, group);
-      if (!members.every((m) => scope.has(m))) refuse(`stagger belongs to the whole of "${group}"; select all ${members.length} of its members`);
+    const members = membersIn(spec, markup), inside = (key: MotionStudioKey) => !e.range || (key.t >= e.range.fromMs && key.t <= e.range.toMs);
+    const touched = spec.tracks.flatMap((k) => {
+      if (!("group" in k.target) || (e.props && !e.props.includes(k.prop)) || !k.keys.some(inside)) return [];
+      const { group } = k.target, all = members(group);
+      if (!all.some((m) => scope.has(m))) return [];
+      if (!all.every((m) => scope.has(m))) refuse(`stagger belongs to the whole of "${group}"; select all ${all.length} of its members`);
+      wholeTrack(k, k.keys.every(inside), e);
       k.stagger = { ...k.stagger, eachMs: e.eachMs, ...(e.from ? { from: e.from } : {}) };
       edited(k);
-      return members;
+      return all;
     });
+    if (!touched.length) refuse("the selection has no shared move; stagger needs a data-group or a split text");
     return touched;
   },
   distance(spec: MotionStudioSpec, markup: MotionMarkup, scope: Scope, e: Extract<MotionStudioEdit, { op: "distance" }>) {
     const odd = e.props?.find((p) => isMotionStudioColorProp(p) || p === "text" || p === "order");
     if (odd) refuse(`${odd} has no distance to change`);
-    const picks = runs(spec, markup, scope, e, (p) => TRAVEL.has(p));
+    const picks = runs(spec, membersIn(spec, markup), scope, e, (p) => TRAVEL.has(p));
     for (const p of picks) {
       const { keys, prop } = p.track, num = (i: number) => Number(keys[i]?.v ?? 0), first = num(p.lo), last = num(p.hi);
       const rest = (spec.styles[p.part] as Record<string, unknown> | undefined)?.[prop], still = typeof rest === "number" ? rest : (REST[prop] ?? 0);
@@ -188,13 +219,16 @@ const byOp = {
   color(spec: MotionStudioSpec, markup: MotionMarkup, scope: Scope, e: Extract<MotionStudioEdit, { op: "color" }>) {
     // Text colour is inherited, so it goes to everything inside. A background or border belongs to one box.
     const only: Scope = e.prop === "color" ? scope : { ...scope, has: (ref) => scope.top.includes(ref) || e.parts.includes(ref) };
-    const at = e.atMs ?? 0, solid = (v: MotionStudioKey["v"]) => parseColor(typeof v === "object" ? colorOf(spec, v) : String(v)).join();
-    const picks = ownTracks(spec, markup, only, (k) => k.prop === e.prop), animated = new Set<string>();
-    for (const p of picks) {
-      let seen = p.track.keys[0];
-      for (const k of p.track.keys) if (k.t + p.delay <= at) seen = k;
-      const now = seen ? solid(seen.v) : "";
-      for (const k of p.track.keys) if (solid(k.v) === now) k.v = copy(e.value);
+    const at = e.atMs ?? 0, solid = (v: MotionStudioKey["v"] | undefined) => (v === undefined ? "" : parseColor(typeof v === "object" ? colorOf(spec, v) : String(v)).join());
+    const members = membersIn(spec, markup), seen = new Map<MotionStudioTrack, string>(), done = new Set<string>(), animated = new Set<string>();
+    for (const [ref, list] of turnsOf(spec, members, e.prop, only.has)) {
+      const turn = done.has(ref) ? undefined : playingAt(list, at);
+      if (!turn) continue;
+      if (!seen.has(turn.track)) seen.set(turn.track, solid(turn.track.keys[keyAt(turn, at, true)]?.v));
+      for (const m of moversOf(turn.track, members)) done.add(m.part);
+    }
+    for (const p of ownTracks(spec, members, only, (k) => seen.has(k))) {
+      for (const k of p.track.keys) if (solid(k.v) === seen.get(p.source)) k.v = copy(e.value);
       edited(p.track);
       for (const m of p.parts) animated.add(m);
     }
@@ -206,15 +240,18 @@ const byOp = {
   copy(spec: MotionStudioSpec, markup: MotionMarkup, _scope: Scope, e: Extract<MotionStudioEdit, { op: "copy" }>) {
     if ("slot" in e.target) { setText(spec, e.target.slot, e.value); return [e.target.slot, ...usersOf(markup, e.target.slot)]; }
     const { part } = e.target, info = markup.parts.get(part) ?? refuse(`there is no part "${part}"`), at = e.atMs ?? 0;
-    const swap = ownTracks(spec, markup, scopeOf(spec, markup, [part]), (k) => k.prop === "text")[0];
-    if (swap) {
-      let seen = swap.track.keys[0];
-      for (const k of swap.track.keys) if (k.t + swap.delay <= at) seen = k;
+    const members = membersIn(spec, markup), exact: Scope = { parts: new Set(), top: [part], has: (ref) => ref === part }, turn = playingAt(turnsOf(spec, members, "text", exact.has).get(part) ?? [], at);
+    if (turn) {
       if (e.value.length > 500) refuse("words that change over time can be 500 characters long");
-      if (seen) seen.v = e.value;
+      const seen = keyAt(turn, at, false);
+      for (const { track } of ownTracks(spec, members, exact, (k) => k === turn.track)) { track.keys[seen]!.v = e.value; edited(track); }
       return [part];
     }
-    if (info.el.slot !== undefined) { setText(spec, info.el.slot, e.value); return [part, info.el.slot]; }
+    if (info.el.slot !== undefined) {
+      const { slot } = info.el, users = [part, ...usersOf(markup, slot).filter((p) => p !== part)].map((p) => `"${p}"`);
+      if (users.length > 1) refuse(`${users.slice(0, -1).join(", ")} and ${users[users.length - 1]} show the same slot "${slot}"; to change them all, change the slot "${slot}", or give "${part}" its own slot first`);
+      setText(spec, slot, e.value); return [part, slot];
+    }
     if (isMediaTag(info.el.tag) || !info.text) refuse(`"${part}" shows no text of its own`);
     if (info.el.children.some((c) => typeof c !== "string" && c.tag !== "br")) refuse(`"${part}" has other parts inside its text; change the words of one of those: ${partsWithin(info.el).slice(1).join(", ") || "it has formatting inside, which a patch can change"}`);
     if (!oneLine(e.value)) refuse(`"${part}" cannot be empty; to hide it, set its opacity, or put the words in a text slot`);
@@ -232,19 +269,31 @@ const byOp = {
     return scope.top;
   },
   rebrand(spec: MotionStudioSpec, markup: MotionMarkup, _scope: Scope, e: Extract<MotionStudioEdit, { op: "rebrand" }>) {
-    const touched: string[] = [], { brand } = spec, none = (what: string, id: string, have: object) => refuse(`there is no brand ${what} "${id}"; this piece has ${Object.keys(have).join(", ") || "none"}`);
+    const touched: string[] = [], { brand } = spec, was = copy(brand), none = (what: string, id: string, have: object) => refuse(`there is no brand ${what} "${id}"; this piece has ${Object.keys(have).join(", ") || "none"}`);
     if (!brand && (e.name !== undefined || e.colors || e.fonts)) refuse("this piece has no brand to change; add brand tokens first");
     if (brand) {
       if (e.name !== undefined) brand.name = e.name;
       for (const [id, value] of Object.entries(e.colors ?? {})) { const own = Object.hasOwn(brand.colors, id) ? brand.colors[id] : undefined; if (own) own.value = value; else none("colour", id, brand.colors); }
       for (const [id, font] of Object.entries(e.fonts ?? {})) { const own = Object.hasOwn(brand.fonts, id) ? brand.fonts[id] : undefined; if (own) brand.fonts[id] = { ...copy(font), ...(font.role === undefined && own.role !== undefined ? { role: own.role } : {}) }; else none("font", id, brand.fonts); }
     }
+    if (brand && was) touched.push(...brandUsers(spec, markup, brand.name !== was.name, (list, id) => !same(brand[list][id], was[list][id])));
     for (const [id, value] of Object.entries(e.text ?? {})) { setText(spec, id, value); touched.push(id, ...usersOf(markup, id)); }
     for (const [id, swap] of Object.entries(e.media ?? {})) { setMedia(spec, id, swap); touched.push(id, ...usersOf(markup, id)); }
     return touched;
   },
 };
 
+/** The parts whose own style, motion or words use a brand token that has changed. */
+function brandUsers(spec: MotionStudioSpec, markup: MotionMarkup, renamed: boolean, changed: (list: "colors" | "fonts", token: string) => boolean): string[] {
+  const out: string[] = [], says = (text: unknown) => renamed && typeof text === "string" && text.includes("{brand.name}"), tokenOf = (v: unknown) => (isObject(v) && typeof v.token === "string" ? v.token : undefined);
+  const uses = (v: unknown): boolean => { const token = tokenOf(v); return token !== undefined ? changed("colors", token) : Array.isArray(v) ? v.some(uses) : isObject(v) && Object.values(v).some(uses); };
+  for (const [ref, { fontFamily, ...style }] of Object.entries(spec.styles)) { const font = tokenOf(fontFamily); if ((font !== undefined && changed("fonts", font)) || uses(style)) out.push(ref); }
+  for (const k of spec.tracks) if (k.keys.some((key) => says(key.v) || uses(key.v))) out.push(...("part" in k.target ? [k.target.part] : (markup.groups[k.target.group] ?? [k.target.group]).filter((m) => !("group" in k.target && k.target.except?.includes(m)))));
+  const words = (nodes: MotionNode[], part: string | undefined) => { for (const n of nodes) if (typeof n !== "string") words(n.children, n.part ?? part); else if (part !== undefined && says(n)) out.push(part); };
+  words(markup.nodes, undefined);
+  for (const s of spec.slots) if (s.kind === "text" && says(s.value)) out.push(...usersOf(markup, s.id));
+  return out;
+}
 const usersOf = (markup: MotionMarkup, slot: string) => [...markup.parts].flatMap(([p, { el }]) => (el.slot === slot ? [p] : []));
 function slotIn(spec: MotionStudioSpec, id: string): MotionStudioSlot { return spec.slots.find((s) => s.id === id) ?? refuse(`there is no slot "${id}"; this piece has ${spec.slots.map((s) => s.id).join(", ") || "none"}`); }
 function setText(spec: MotionStudioSpec, id: string, value: string) {
@@ -274,18 +323,19 @@ function setMedia(spec: MotionStudioSpec, id: string, swap: MotionStudioMediaSwa
 // Scoped patch
 
 /** All that a scoped patch must leave alone, written out so that it can be compared. Labels are for the refusal. */
-function outside(spec: MotionStudioSpec, markup: MotionMarkup, inside: (ref: string) => boolean, freeSlots: Set<string>): Record<string, string> {
-  const out: Record<string, string> = {}, counts = memberCounts(spec, markup);
+function outside(spec: MotionStudioSpec, markup: MotionMarkup, inside: (ref: string) => boolean, freeSlots: Set<string>, marks: Map<string, number>): Record<string, string> {
+  const out: Record<string, string> = {}, members = membersIn(spec, markup);
   const shell = (nodes: MotionNode[]): MotionNode[] => nodes.map((n) => (typeof n === "string" ? n : n.part !== undefined && inside(n.part) ? { tag: "span", part: n.part, attrs: [], children: [] } : { ...n, children: shell(n.children) }));
   out["the markup around the selection"] = writeMotionMarkup(shell(markup.nodes));
   for (const section of ["styles", "fit", "splits", "offsets"] as const) for (const [ref, v] of Object.entries(spec[section] ?? {})) if (!inside(ref)) out[`${section} of "${ref}"`] = JSON.stringify(v);
-  const moves: Record<string, unknown[]> = {};
+  const moves = new Map<string, string[]>();
   for (const k of spec.tracks) {
-    const group = "group" in k.target ? k.target.group : null, all = "part" in k.target ? [k.target.part] : membersOf({ groups: markup.groups, splits: splitsOf(spec) }, counts, k.target.group);
-    const except = "group" in k.target ? k.target.except : undefined;
-    all.forEach((m, i) => { if (!inside(m) && !except?.includes(m)) (moves[m] ??= []).push([k.id, group, k.prop, k.keys, k.stagger ? staggerDelay(i, all.length, k.stagger.eachMs, k.stagger.from) : 0, k.source]); });
+    // One number stands for the whole track, so that a large group does not write its keys out once for every member.
+    const text = JSON.stringify([k.id, "group" in k.target ? k.target.group : null, k.prop, k.keys, k.source]), mark = marks.get(text) ?? marks.size;
+    marks.set(text, mark);
+    for (const { part, delay } of moversOf(k, members)) if (!inside(part)) { const list = moves.get(part); if (list) list.push(`${mark} ${delay}`); else moves.set(part, [`${mark} ${delay}`]); }
   }
-  for (const [m, list] of Object.entries(moves)) out[`motion of "${m}"`] = JSON.stringify(list);
+  for (const [m, list] of moves) out[`motion of "${m}"`] = list.join();
   for (const s of spec.slots) if (!freeSlots.has(s.id)) out[`slot "${s.id}"`] = JSON.stringify(s);
   const { html: _h, styles: _s, fit: _f, splits: _p, offsets: _o, tracks: _t, slots: _l, report: _r, ...whole } = spec;
   out["the settings of the whole piece"] = JSON.stringify(whole);
@@ -321,31 +371,38 @@ function patchParts(spec: MotionStudioSpec, markup: MotionMarkup, scope: Scope, 
   put(spec.styles, patch.styles, "the style of"); put(spec.fit, patch.fit, "the fit of"); put(spec.offsets, patch.offsets, "the offset of");
   if (patch.splits) { const splits = { ...spec.splits }; put(splits, patch.splits, "the split of"); if (Object.keys(splits).length) spec.splits = splits; else delete spec.splits; }
 
-  const covers = (k: MotionStudioTrack) => ("part" in k.target ? [k.target.part] : groupMembers(spec, markup, k.target.group).filter((m) => !("group" in k.target && k.target.except?.includes(m))));
-  /** Takes the selection out of a track. True when nobody is left in it. */
+  const members = membersIn(spec, markup), covers = (k: MotionStudioTrack) => moversOf(k, members).map((m) => m.part);
+  /** The split text a track belongs to. It owns the track even when it has no letters now. */
+  const textOf = (k: MotionStudioTrack) => ("group" in k.target && isSplit(spec, k.target.group) ? k.target.group : undefined);
+  /** Takes the selection out of a track. True when the track has nobody left to move, now or with later copy. */
   const leave = (k: MotionStudioTrack, who: string[]): boolean => {
-    const rest = covers(k).filter((m) => !who.includes(m));
-    if (rest.length && "group" in k.target) k.target = { group: k.target.group, except: [...(k.target.except ?? []), ...who] };
-    return !rest.length;
+    const text = textOf(k), empty = covers(k).every((m) => who.includes(m)) && (text === undefined || inside(text));
+    if (!empty && "group" in k.target) k.target = { group: k.target.group, except: [...(k.target.except ?? []), ...who] };
+    return empty;
   };
   for (const id of patch.removeTracks ?? []) {
-    const k = spec.tracks.find((x) => x.id === id) ?? refuse(`there is no track "${id}" to remove`), mine = covers(k).filter(inside);
-    if (!mine.length) refuse(`track "${id}" does not move the selection; leave it`);
+    const k = spec.tracks.find((x) => x.id === id) ?? refuse(`there is no track "${id}" to remove`), mine = covers(k).filter(inside), text = textOf(k);
+    if (!mine.length && (text === undefined || !inside(text))) refuse(`track "${id}" does not move the selection; leave it`);
     if (leave(k, mine)) spec.tracks = spec.tracks.filter((x) => x !== k);
     for (const m of mine) touched.add(m);
   }
   for (const track of patch.setTracks ?? []) {
-    const k = copy(track), who = covers(k), stray = who.find((m) => !inside(m)), at = spec.tracks.findIndex((x) => x.id === k.id), old = spec.tracks[at];
+    const k = copy(track), who = covers(k), stray = who.find((m) => !inside(m)), text = textOf(k), at = spec.tracks.findIndex((x) => x.id === k.id), old = spec.tracks[at];
+    if (text !== undefined && !inside(text)) refuse(`track "${k.id}" targets the group "${text}", which also moves letters or words that later copy adds; select "${text}", or target the selected members one by one`);
     if (stray !== undefined) refuse(`track "${k.id}" also moves "${stray}", which is outside the selection; target the selected parts one by one`);
-    if (old && covers(old).some((m) => !inside(m))) refuse(`track "${k.id}" is shared with parts outside the selection; give the new track its own id and target the selected part`);
-    if (old) spec.tracks[at] = k; else spec.tracks.push(k);
+    if (old) {
+      const was = textOf(old), other = was !== undefined && !inside(was) ? was : covers(old).find((m) => !inside(m));
+      if (other !== undefined) refuse(`track "${k.id}" is shared with "${other}", which is outside the selection; give the new track its own id and target the selected part`);
+      spec.tracks[at] = k;
+    } else spec.tracks.push(k);
     const from = k.keys[0]?.t ?? 0, to = k.keys[k.keys.length - 1]?.t ?? 0;
     if ("part" in k.target) {
       const { part } = k.target;
       spec.tracks = spec.tracks.filter((x) => {
-        if (x === k || x.prop !== k.prop || !("group" in x.target) || !covers(x).includes(part)) return true;
-        const all = groupMembers(spec, markup, x.target.group), delay = x.stagger ? staggerDelay(all.indexOf(part), all.length, x.stagger.eachMs, x.stagger.from) : 0;
-        const a = (x.keys[0]?.t ?? 0) + delay, b = (x.keys[x.keys.length - 1]?.t ?? 0) + delay;
+        if (x === k || x.prop !== k.prop || !("group" in x.target)) return true;
+        const mover = moversOf(x, members).find((m) => m.part === part);
+        if (!mover) return true;
+        const a = (x.keys[0]?.t ?? 0) + mover.delay, b = (x.keys[x.keys.length - 1]?.t ?? 0) + mover.delay;
         return !(from < b && a < to || from === a) || !leave(x, [part]);
       });
     }
@@ -353,10 +410,13 @@ function patchParts(spec: MotionStudioSpec, markup: MotionMarkup, scope: Scope, 
   }
   const freeSlots = new Set<string>();
   for (const slot of patch.slots ?? []) {
+    if (slot.kind === "audio") refuse(`slot "${slot.id}" is sound, which belongs to the whole piece; a patch of some parts cannot add or change it`);
     const at = spec.slots.findIndex((s) => s.id === slot.id), stray = usersOf(markup, slot.id).find((p) => !inside(p));
     if (stray !== undefined) refuse(`slot "${slot.id}" is also used by "${stray}", which is outside the selection; add a new slot instead`);
     if (at >= 0 && !usersOf(markup, slot.id).length) refuse(`slot "${slot.id}" is not used by the selection; leave it`);
-    if (at >= 0) spec.slots[at] = copy(slot); else spec.slots.push(copy(slot));
+    const old = spec.slots[at];
+    if (old && !same("media" in old ? old.media : null, "media" in slot ? slot.media : null)) spec.report.reused = spec.report.reused.filter((r) => r.slot !== slot.id);
+    if (old) spec.slots[at] = copy(slot); else spec.slots.push(copy(slot));
     freeSlots.add(slot.id); touched.add(slot.id);
   }
   return { touched: [...touched], inside, freeSlots };
@@ -389,7 +449,7 @@ export function applyMotionEdit(spec: MotionStudioSpec, edit: MotionStudioEdit):
     let touched: string[];
     if (edit.op === "patch") {
       const done = patchParts(next, markup, scope, edit.patch), after = readMotionMarkup(next.html).markup;
-      const a = outside(spec, readMotionMarkup(spec.html).markup, done.inside, done.freeSlots), b = outside(next, after, done.inside, done.freeSlots);
+      const marks = new Map<string, number>(), a = outside(spec, readMotionMarkup(spec.html).markup, done.inside, done.freeSlots, marks), b = outside(next, after, done.inside, done.freeSlots, marks);
       const moved = [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((k) => a[k] !== b[k]);
       if (moved.length) refuse(`this patch would also change ${moved.slice(0, 5).join(", ")}, which ${moved.length === 1 ? "is" : "are"} outside the selection (${scope.top.join(", ")})`);
       next.report = completeReport(next);

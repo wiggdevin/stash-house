@@ -2,10 +2,10 @@
  * Turns a spec into what the player and the pages need: tokens looked up, defaults filled in, markup and stylesheet.
  * It evaluates nothing over time; that is the player's job alone.
  */
-import type { MediaRef, MotionStudioBrandFont, MotionStudioColor, MotionStudioSlot, MotionStudioSpec, MotionStudioStyle } from "@stash/schema";
+import type { MediaRef, MotionStudioBrandFont, MotionStudioColor, MotionStudioSlot, MotionStudioSpec, MotionStudioStyle, MotionStudioTrack } from "@stash/schema";
 import { escAttr, escText } from "../site/nodes";
 import { isInlineTag, isMediaTag, readMotionMarkup, wordsOf, type MotionEl, type MotionMarkup, type MotionNode } from "./markup";
-import { countMembers, firstFrameCss, oneLine, splitCopy, staggerDelay, type MotionDoc, type MotionDocTrack } from "./runtime";
+import { countMembers, firstFrameCss, membersOf, oneLine, splitCopy, staggerDelay, type MotionDoc, type MotionDocTrack } from "./runtime";
 
 export type MotionAssetKind = "image" | "video" | "audio" | "font";
 export interface MotionAssetNeed { key: string; kind: MotionAssetKind; media: MediaRef; label: string }
@@ -35,6 +35,19 @@ export function memberCounts(spec: MotionStudioSpec, markup: MotionMarkup): Reco
   const out: Record<string, number> = {};
   for (const [part, split] of Object.entries(spec.splits ?? {})) { const info = markup.parts.get(part); if (info) out[part] = countMembers(copyOf(spec, info.el), split.by); }
   return out;
+}
+
+export type MotionMembers = (group: string) => readonly string[];
+/** The members of each group and split part, worked out once for the document as it is now. */
+export function membersIn(spec: MotionStudioSpec, markup: MotionMarkup): MotionMembers {
+  const doc = { groups: markup.groups, splits: Object.fromEntries(Object.entries(spec.splits ?? {}).map(([p, s]) => [p, s.by])) }, counts = memberCounts(spec, markup), known = new Map<string, readonly string[]>();
+  return (group) => { let all = known.get(group); if (!all) known.set(group, (all = membersOf(doc, counts, group))); return all; };
+}
+/** The parts a track moves, and how much later than its keys each one starts. */
+export function moversOf(track: MotionStudioTrack, members: MotionMembers): { part: string; delay: number }[] {
+  if ("part" in track.target) return [{ part: track.target.part, delay: 0 }];
+  const all = members(track.target.group), except = new Set(track.target.except), s = track.stagger;
+  return all.flatMap((part, i) => (except.has(part) ? [] : [{ part, delay: s ? staggerDelay(i, all.length, s.eachMs, s.from) : 0 }]));
 }
 
 const REST_PROPS = ["x", "y", "z", "scale", "scaleX", "scaleY", "rotate", "rotateX", "rotateY", "skewX", "skewY", "transformPerspective"] as const;
@@ -74,13 +87,11 @@ export function compileMotion(spec: MotionStudioSpec, markup: MotionMarkup = rea
 
 export interface MotionLanding { track: number; group: string; prop: string; members: number; lastMs: number }
 /** When the last member of each staggered track comes to rest. */
-export function motionLandings(spec: MotionStudioSpec, markup: MotionMarkup): MotionLanding[] {
-  const counts = memberCounts(spec, markup);
+export function motionLandings(spec: MotionStudioSpec, markup: MotionMarkup, members = membersIn(spec, markup)): MotionLanding[] {
   return spec.tracks.flatMap((k, track) => {
     if (!("group" in k.target) || !k.stagger?.eachMs) return [];
-    const { group } = k.target, members = Object.hasOwn(counts, group) ? (counts[group] ?? 0) : (markup.groups[group]?.length ?? 0), { eachMs, from } = k.stagger;
-    const delays = Array.from({ length: members }, (_, i) => staggerDelay(i, members, eachMs, from));
-    return [{ track, group, prop: k.prop, members, lastMs: Math.max(0, ...delays) + (k.keys[k.keys.length - 1]?.t ?? 0) }];
+    const movers = moversOf(k, members);
+    return movers.length ? [{ track, group: k.target.group, prop: k.prop, members: movers.length, lastMs: Math.max(...movers.map((m) => m.delay)) + (k.keys[k.keys.length - 1]?.t ?? 0) }] : [];
   });
 }
 
