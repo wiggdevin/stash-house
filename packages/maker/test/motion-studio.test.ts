@@ -1,0 +1,413 @@
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import ts from "typescript";
+import { describe, expect, it } from "vitest";
+import { MotionStudioEditSchema, cubicBezier, type MotionStudioEdit, type MotionStudioSpec, type MotionStudioTrack } from "@stash/schema";
+import { applyMotionEdit, applyMotionUndo, exportMotionHtml, exportMotionReact, memberCounts, motionAssets, motionPage, readMotionMarkup, renderMotion, validateMotionSpec } from "../src/motion-studio";
+import { easeAt, mixColor, motionAt, motionStyle, planMotion, splitText, springAt, staggerDelay, stretchMatrix, valueAt } from "../src/motion-studio/runtime";
+import * as embedded from "../src/motion-studio/runtime.generated";
+import { EMBED_FILE, buildEmbed } from "../scripts/embed-motion-runtime";
+import { HALVES, ad, card } from "./fixtures/motion-studio";
+
+const good = (spec: unknown): MotionStudioSpec => { const r = validateMotionSpec(spec); if (!r.ok) throw new Error(r.errors.map((e) => e.message).join("\n")); return r.spec; };
+const errorsOf = (spec: unknown): string => { const r = validateMotionSpec(spec); return r.ok ? "" : r.errors.map((e) => e.message).join("\n"); };
+const withHtml = (html: string) => ({ ...card(), html, styles: {}, fit: {}, tracks: [], slots: [], interactions: [] });
+const apply = (spec: MotionStudioSpec, edit: MotionStudioEdit) => { const r = applyMotionEdit(spec, MotionStudioEditSchema.parse(edit)); if (!r.ok) throw new Error(r.error); return r; };
+const refusal = (spec: MotionStudioSpec, edit: MotionStudioEdit): string => { const r = applyMotionEdit(spec, edit); return r.ok ? "" : r.error; };
+const states = (spec: MotionStudioSpec, times: number[]) => { const { doc } = renderMotion(spec, {}), plan = planMotion(doc, memberCounts(spec, readMotionMarkup(spec.html).markup)); return times.map((t) => motionAt(doc, plan, t)); };
+const track = (spec: MotionStudioSpec, id: string): MotionStudioTrack => spec.tracks.find((k) => k.id === id)!;
+const patched = (patch: Extract<MotionStudioEdit, { op: "patch" }>["patch"], parts = ["row-b"]): MotionStudioEdit => ({ op: "patch", parts, patch });
+
+describe("the player's values", () => {
+  it("gives the same picture whatever was shown before", () => {
+    for (const spec of [good(ad()), good(card())]) {
+      const times = Array.from({ length: 61 }, (_, i) => (i * spec.durationMs) / 60), forward = states(spec, times), order = times.map((_, i) => (i * 37) % times.length), mixed = states(spec, order.map((i) => times[i]!));
+      order.forEach((at, i) => expect(mixed[i]).toEqual(forward[at]));
+    }
+  });
+  it("moves a spring like a damped mass, and lands on the key", () => {
+    for (const bounce of [0, 0.2, 0.5, 0.9]) {
+      const zeta = 1 - bounce, damped = Math.sqrt(1 - zeta * zeta), omega = bounce === 0 ? 9.2334 : Math.min(-Math.log(0.001 * damped) / zeta, 9.2334 / zeta), h = 1e-5;
+      let x = 0, v = 0, peak = 0;
+      for (let i = 1; i < 1 / h; i++) { v += h * (omega * omega * (1 - x) - 2 * zeta * omega * v); x += h * v; peak = Math.max(peak, x); if (i % 5000 === 0) expect(springAt(bounce, i * h)).toBeCloseTo(x, 2); }
+      expect(peak > 1.001).toBe(bounce > 0.1);
+      expect(Math.abs(springAt(bounce, 0.99999) - 1)).toBeLessThan(0.0015);
+      expect(springAt(bounce, 1)).toBe(1);
+    }
+  });
+  it("eases into a key, holds, and keeps the last value", () => {
+    const keys = [{ t: 100, v: 0 }, { t: 200, v: 10, ease: "linear" }, { t: 300, v: 20, ease: "hold" }];
+    expect([0, 100, 150, 200, 299, 300, 900].map((t) => valueAt(keys, "x", t))).toEqual([0, 0, 5, 10, 10, 20, 20]);
+    expect(easeAt([0.2, 0.8, 0.2, 1], 0.3)).toBeCloseTo(cubicBezier(0.2, 0.8, 0.2, 1, 0.3), 10);
+  });
+  it("mixes colours with premultiplied alpha", () => {
+    expect(mixColor("#ff0000", "rgba(0,0,255,0)", 0.5)).toBe("rgba(255, 0, 0, 0.5)");
+    expect(mixColor("#000", "#fff", 0.5)).toBe("rgba(128, 128, 128, 1)");
+  });
+  it("always writes transforms in one order", () => {
+    expect(motionStyle({ scale: 2, skewX: 5, rotate: 10, rotateY: 20, rotateX: 30, z: 4, y: 2, x: 1, transformPerspective: 500, scaleX: 0.5 }).transform).toBe("perspective(500px) translate3d(1px, 2px, 4px) rotateX(30deg) rotateY(20deg) rotate(10deg) skewX(5deg) scale(1, 2)");
+  });
+  it("staggers from the first, the last or the middle", () => {
+    const delays = (n: number, from?: string) => Array.from({ length: n }, (_, i) => staggerDelay(i, n, 10, from));
+    expect(delays(4)).toEqual([0, 10, 20, 30]); expect(delays(4, "last")).toEqual([30, 20, 10, 0]); expect(delays(4, "center")).toEqual([10, 0, 0, 10]); expect(delays(3, "center")).toEqual([10, 0, 10]);
+  });
+  it("splits by what a reader sees as one letter", () => {
+    expect(splitText("é👩‍👩‍👧 b\nc", "characters")).toEqual([[["é", "👩‍👩‍👧"], ["b"]], [["c"]]]);
+    expect(splitText("one  two", "words")).toEqual([[["one"], ["two"]]]);
+  });
+  it("fills a box exactly, slanted or not", () => {
+    const ink: [number, number, number][] = [[-0.7, 0.1, 0.4], [-0.3, 0.05, 0.5], [0, 0.1, 0.45]];
+    for (const slant of [0, 15, -20]) {
+      const [a, , c, d, e, f] = stretchMatrix(ink, 50, { x: 10, y: 20, width: 300, height: 90 }, slant).slice(7, -1).split(",").map(Number) as [number, number, number, number, number, number];
+      const xs = ink.flatMap(([row, l, r]) => [l, r].map((x) => a * x * 50 + c * (row + 2) * 50 + e)), ys = ink.map(([row]) => d * (row + 2) * 50 + f);
+      expect(Math.min(...xs)).toBeCloseTo(10, 2); expect(Math.max(...xs)).toBeCloseTo(310, 2); expect(Math.min(...ys)).toBeCloseTo(20, 2); expect(Math.max(...ys)).toBeCloseTo(110, 2);
+      expect(Math.atan(-c / d) * 180 / Math.PI).toBeCloseTo(slant, 2);
+    }
+  });
+  it("is embedded in its current form", () => {
+    expect(readFileSync(EMBED_FILE, "utf8"), "run pnpm --filter @stash/maker embed:motion-runtime").toBe(buildEmbed());
+    expect(embedded.RUNTIME_TS).toContain("function cubicBezier(");
+  });
+});
+
+describe("validation", () => {
+  it("accepts the fixtures without a warning and is stable", () => {
+    for (const spec of [ad(), card()]) { const r = validateMotionSpec(spec); expect(r).toMatchObject({ ok: true, warnings: [] }); expect(JSON.stringify(good(good(spec)))).toBe(JSON.stringify(good(spec))); }
+  });
+  it.each([
+    ["script", "<script>alert(1)</script>"], ["style", "<style>p{color:red}</style>"], ["svg", "<svg><path d='M0 0'/></svg>"], ["canvas", "<canvas></canvas>"], ["iframe", "<iframe src='https://example.com'></iframe>"],
+    ["link", "<link rel=stylesheet href=x>"], ["object", "<object data=x></object>"], ["embed", "<embed src=x>"], ["a", "<a href='javascript:1'>x</a>"], ["template", "<template><b>x</b></template>"], ["math", "<math><mi>x</mi></math>"],
+  ])("refuses <%s>, naming the part around it", (tag, html) => { expect(errorsOf(withHtml(`<div data-part="box">${html}</div>`))).toContain(`box: <${tag}> is not allowed; `); });
+  it.each([["onclick", "use interactions"], ["style", "put its look in styles"], ["class", "data-part"], ["id", "data-part"], ["src", "use data-slot"], ["href", "use data-slot"], ["data-x", "is not allowed"], ["contenteditable", "is not allowed"]])("refuses the attribute %s", (name, help) => {
+    const text = errorsOf(withHtml(`<div data-part="box" ${name}="x"></div>`)); expect(text).toContain(`box: `); expect(text).toContain(name); expect(text).toContain(help);
+  });
+  it.each(['<p data-part="a">x<div data-part="b">y</div></p>', '<div data-part="a"><video data-part="b" data-slot="v"><p data-part="c">x</p></div>', '<div data-part="a">'])("reports broken nesting instead of moving parts: %s", (html) => { expect(errorsOf(withHtml(html))).toMatch(/^(a|b): <(p|video|div)> is not closed, or holds something HTML does not allow/); });
+  it("rebuilds the markup, so comments, indents and odd entities cannot get through", () => {
+    const r = good({ ...card(), html: card().html.replace("<h2", "<!--x-->\n  <h2").replace("Today &amp; later", "\n  Today &AMP; \n later ") });
+    expect(r.html).toBe(good(card()).html);
+  });
+  it.each(["clipPath", "maskImage", "animation", "transition", "backgroundImage", "content", "filter"])("refuses the style %s", (key) => {
+    const text = errorsOf({ ...card(), styles: { ...card().styles, card: { [key]: "url(x)" } } }); expect(text).toContain("card (styles.card)"); expect(text).toContain(`"${key}" is not a field here; remove it`);
+  });
+  it("refuses urls in values, drawn shapes and SVG files", () => {
+    const style = (s: object) => errorsOf({ ...card(), styles: { ...card().styles, "row-a": s } });
+    expect(style({ background: "url(https://example.com/x.png)" })).toContain("use a hex colour");
+    expect(style({ fontFamily: "x;}</style>" })).toContain("font");
+    expect(errorsOf({ ...withHtml('<div data-part="tip"></div>'), styles: { tip: { width: 0, height: 0, borderLeftWidth: 20, borderBottomWidth: 20 } } })).toContain("draw a shape");
+    expect(errorsOf(withHtml(`<div data-part="grid">${Array.from({ length: 61 }, (_, i) => `<div data-part="c${i}"></div>`).join("")}</div>`))).toContain("draw a picture");
+    expect(errorsOf({ ...card(), slots: [{ ...card().slots[0], media: { root: "store", path: "a/logo.SVG" } }] })).toContain("SVG files are not allowed");
+  });
+  it("asks for a fit and a box on every text", () => {
+    const { title: _t, ...fit } = card().fit;
+    expect(errorsOf({ ...card(), fit })).toContain('title: it shows text, so it needs an entry in fit: {"mode":"shrink"}');
+    expect(errorsOf({ ...card(), styles: { ...card().styles, title: { width: "100%", height: 20 } } })).toContain("title: fitted text needs its box");
+    expect(errorsOf({ ...card(), fit: { ...card().fit, card: { mode: "wrap" } } })).toContain("card: it shows no text of its own");
+    expect(errorsOf({ ...ad(), styles: { ...ad().styles, price: { ...ad().styles.price, rotate: 4 } } })).toContain("price: rotate does not apply to stretched text");
+  });
+  it("finds names that lead nowhere", () => {
+    const s = card(), add = (k: Partial<MotionStudioTrack>) => errorsOf({ ...s, tracks: [...s.tracks, { ...s.tracks[0], id: "more", ...k }] });
+    expect(add({ target: { part: "ghost" }, stagger: undefined })).toContain('ghost: there is no element with data-part="ghost"');
+    expect(add({ target: { part: "title.2" }, stagger: undefined })).toContain('"title" is not split');
+    expect(add({ target: { group: "ghosts" } })).toContain('moves group "ghosts", which does not exist');
+    expect(errorsOf({ ...s, slots: [] })).toContain('photo: there is no slot "photo"; add an image slot');
+    expect(errorsOf({ ...s, html: s.html.replace('data-part="count"', 'data-part="add"') })).toContain("used twice");
+    expect(errorsOf({ ...s, html: `${s.html}loose` })).toContain('the text "loose" is in no part');
+  });
+  it("refuses two tracks on one property at once, and only warns when the stagger causes it", () => {
+    const s = card(), again = (t: number) => ({ ...s, tracks: [...s.tracks, { id: "again", target: { part: "row-c" }, prop: "x", keys: [{ t, v: 0 }, { t: t + 200, v: 50 }], source: { status: "estimated" } }] });
+    expect(errorsOf(again(300))).toContain('row-c: tracks "rows-x" and "again" both drive x at the same time');
+    expect(validateMotionSpec(again(500))).toMatchObject({ ok: true, warnings: [{ part: "row-c" }] });
+    expect(validateMotionSpec(again(600))).toMatchObject({ ok: true, warnings: [] });
+  });
+  it("warns when a stagger runs past its scene, and completes the reused list", () => {
+    const s = ad(); s.slots[1] = { id: "headline", kind: "text", value: "A headline of forty letters for this scene" };
+    const r = validateMotionSpec(s); expect(r.ok && r.warnings.map((w) => w.message).join()).toContain('headline: the last of its 35 members finishes at 2060 ms, after scene "Opening" ends at 2000 ms');
+    const c = card(); c.slots[0] = { id: "photo", kind: "image", media: { root: "store", path: "a.png" }, alt: "", provenance: { from: "reference", frameMs: 40, region: { x: 0, y: 0, width: 0.5, height: 0.5 } } };
+    expect(good(c).report.reused).toEqual([{ slot: "photo", what: "photo, cut from the reference" }]);
+  });
+});
+
+describe("validation, the harder cases", () => {
+  const estimated = { status: "estimated" } as const, warningsOf = (spec: unknown) => { const r = validateMotionSpec(spec); return r.warnings.map((w) => w.message).join("\n"); };
+  const box = (style: object) => ({ ...withHtml('<div data-part="line"></div>'), styles: { line: style } });
+
+  it("turns away a document that is too large before reading it", () => {
+    const start = performance.now(), html = "<p>".repeat(4_000_000);
+    expect(errorsOf({ ...card(), html })).toContain("bytes and may be 524288"); expect(performance.now() - start).toBeLessThan(500); expect(errorsOf({ ...card(), html: undefined, x: "a".repeat(600_000) }).split("\n")).toHaveLength(1);
+    const loop: Record<string, unknown> = {}; loop.self = loop; expect(errorsOf(loop)).toContain("JSON");
+  });
+  it.each(["img", "video"])("refuses a text track on %s", (tag) => {
+    const c = card(); c.tracks.push({ id: "words", target: { part: "photo" }, prop: "text", keys: [{ t: 0, v: "a" }], source: estimated });
+    if (tag === "video") { c.html = c.html.replace("<img", "<video").replace('data-slot="photo">', 'data-slot="photo"></video>'); c.slots[0] = { ...c.slots[0], kind: "video" } as never; }
+    expect(errorsOf(c)).toContain("photo: it shows a picture, so it cannot have a text track");
+  });
+  it("allows a line drawn by one border, not a shape drawn by several", () => {
+    const line = { borderStyle: "solid", borderColor: "#cccccc" } as const;
+    expect(errorsOf(box({ ...line, width: 200, height: 0, borderTopWidth: 1 }))).toBe(""); expect(errorsOf(box({ ...line, width: 0, height: 200, borderLeftWidth: 1 }))).toBe(""); expect(errorsOf(box({ ...line, width: 200, height: 0, borderWidth: 0, borderBottomWidth: 2 }))).toBe("");
+    for (const edges of [{ borderWidth: 10 }, { borderTopWidth: 10, borderLeftWidth: 10 }, { borderWidth: 10, borderTopWidth: 0 }]) expect(errorsOf(box({ ...line, width: 0, height: 0, ...edges }))).toContain("several borders");
+  });
+  it("finds two tracks at once even when a third one sits between them", () => {
+    const c = card(), y = (id: string, from: number, to: number): MotionStudioTrack => ({ id, target: { part: "count" }, prop: "y", keys: [{ t: from, v: 0 }, { t: to, v: 5 }], source: estimated }); c.tracks.push(y("long", 0, 1000), y("short", 100, 200), y("late", 500, 600));
+    expect(errorsOf(c)).toContain('"long" and "short"'); expect(errorsOf(c)).toContain('"long" and "late"'); c.tracks.splice(-3, 3, y("a", 0, 100), y("b", 100, 200), y("c", 200, 300)); expect(errorsOf(c)).toBe("");
+  });
+  it("leaves members out of the checks of a track that leaves them out", () => {
+    const c = card(), words: MotionStudioTrack = { id: "say", target: { group: "said", except: ["title"] }, prop: "text", keys: [{ t: 0, v: "a" }], source: estimated };
+    c.html = c.html.replace('data-part="title"', 'data-part="title" data-group="said" data-slot="heading"').replace(">Today &amp; later<", "><").replace('<p data-part="count"', '<p data-part="count" data-group="said"'); c.slots.push({ id: "heading", kind: "text", value: "Today" }); c.tracks = [words];
+    expect(errorsOf(c)).toBe("");
+    const late = card(); late.tracks[0]!.stagger = { eachMs: 900 }; late.tracks[1]!.stagger = { eachMs: 0 }; expect(warningsOf(late)).toContain("finishes at 2200 ms"); late.tracks[0]!.target = { group: "rows", except: ["row-c"] }; expect(warningsOf(late)).toBe("");
+  });
+  it("refuses a slant that is too steep for its box", () => {
+    const tall = (slant: number) => ({ ...withHtml('<p data-part="word">Tall</p>'), styles: { word: { width: 40, height: 200 } }, fit: { word: { mode: "stretch", slant } } });
+    expect(errorsOf(tall(20))).toContain("word: a slant of 20 degrees moves the top of a 200 px tall box 73 px sideways, and the box is 40 px wide; use a smaller slant or a wider box"); expect(errorsOf(tall(-20))).toContain("a slant of -20 degrees"); expect(errorsOf(tall(10))).toBe("");
+  });
+});
+
+describe("edits", () => {
+  const everything = (): [string, MotionStudioSpec, MotionStudioEdit][] => [
+    ["retime", good(card()), { op: "retime", parts: ["card"], startMs: 200, durationMs: 800 }], ["retime one member", good(card()), { op: "retime", parts: ["row-b"], startMs: 500 }], ["ease", good(card()), { op: "ease", parts: ["add"], props: ["scale"], ease: [0.3, 0, 0, 1] }],
+    ["stagger", good(card()), { op: "stagger", parts: ["card"], eachMs: 30, from: "last" }], ["distance", good(card()), { op: "distance", parts: ["row-a", "row-c"], factor: 0.5 }], ["colour", good(card()), { op: "color", parts: ["card"], prop: "color", value: "#ff00aa" }], ["animated colour", good(card()), { op: "color", parts: ["add"], prop: "background", value: "#00aa00" }],
+    ["copy", good(card()), { op: "copy", target: { part: "title" }, value: "Now & <then>" }], ["animated copy", good(card()), { op: "copy", target: { part: "count" }, value: "9", atMs: 1200 }], ["slot copy", good(ad()), { op: "copy", target: { slot: "headline" }, value: "Hurry" }], ["letter colour", good(ad()), { op: "color", parts: ["headline.2"], prop: "color", value: { token: "accent" } }], ["letter timing", good(ad()), { op: "ease", parts: ["headline.1", "headline.2"], ease: "linear" }],
+    ["media", good(card()), { op: "media", slot: "photo", swap: { media: { root: "store", path: "b.png" }, alt: "New", crop: { x: 0, y: 0, width: 0.5, height: 1 } } }], ["offset", good(card()), { op: "offset", parts: ["card", "title"], by: { x: 4, y: -3 } }],
+    ["patch", good(card()), patched({ html: { "row-b": '<div data-part="row-b" data-group="rows"><span data-part="label-b">Call home</span><span data-part="tag">New</span></div>' }, styles: { tag: { width: 40, height: 20, fontSize: 12 } }, fit: { tag: { mode: "shrink" } } })],
+    ["rebrand", good(ad()), { op: "rebrand", name: "Marl", colors: { accent: "#2a9d8f" }, fonts: { display: { stack: "Verdana, sans-serif" } }, text: { headline: "Take your time" } }],
+  ];
+  it.each(everything())("%s comes back to the same bytes, and forward again", (_name, spec, edit) => {
+    const was = JSON.stringify(spec), r = apply(spec, edit); expect(JSON.stringify(spec)).toBe(was); expect(JSON.stringify(r.spec)).not.toBe(was);
+    const back = applyMotionUndo(r.spec, r.undo); if (!back.ok) throw new Error(back.error); expect(JSON.stringify(back.spec)).toBe(was);
+    const again = applyMotionUndo(back.spec, back.undo); expect(again.ok && JSON.stringify(again.spec)).toBe(JSON.stringify(r.spec));
+  });
+  it("splits a shared track for one member and leaves the others exactly where they were", () => {
+    const spec = good(card()), r = apply(spec, { op: "retime", parts: ["row-b"], props: ["x"], durationMs: 200 }), times = Array.from({ length: 41 }, (_, i) => i * 25);
+    expect(track(r.spec, "rows-x").target).toEqual({ group: "rows", except: ["row-b"] });
+    expect(track(r.spec, "rows-x-row-b")).toMatchObject({ target: { part: "row-b" }, keys: [{ t: 100, v: -80 }, { t: 300, v: 0 }], source: { status: "measured", edited: true } });
+    expect(JSON.stringify(track(r.spec, "rows-fade"))).toBe(JSON.stringify(track(spec, "rows-fade")));
+    const a = states(spec, times), b = states(r.spec, times); a.forEach((s, i) => { for (const p of ["row-a", "row-c", "add"]) expect(b[i]![p]).toEqual(s[p]); });
+  });
+  it("retimes one move among several, and refuses to run into the next", () => {
+    const spec = good(card()), r = apply(spec, { op: "retime", parts: ["add"], props: ["scale"], range: { fromMs: 1300, toMs: 1500 }, durationMs: 600 });
+    expect(track(r.spec, "add-press").keys.map((k) => k.t)).toEqual([1000, 1150, 1300, 1900]);
+    expect(refusal(spec, { op: "retime", parts: ["add"], props: ["scale"], range: { fromMs: 1000, toMs: 1150 }, durationMs: 400 })).toContain("a later move that starts at 1300 ms");
+    expect(refusal(spec, { op: "retime", parts: ["add"], startMs: 1800 })).toContain("after the piece ends at 2000 ms");
+  });
+  it("scales distance around the resting place and keeps holds level", () => {
+    const spec = good(card()), scale = (e: object) => track(apply(spec, { op: "distance", parts: ["add"], factor: 2, ...e } as MotionStudioEdit).spec, "add-press").keys.map((k) => k.v);
+    expect(scale({})).toEqual([1, 0.8, 0.8, 1]); expect(scale({ range: { fromMs: 1000, toMs: 1150 } })).toEqual([1, 0.8, 0.8, 1]);
+    expect(track(apply(spec, { op: "distance", parts: ["card"], factor: 0.5 }).spec, "rows-x").keys.map((k) => k.v)).toEqual([-40, 0]);
+  });
+  it("asks for the whole group before it changes a stagger", () => { expect(refusal(good(card()), { op: "stagger", parts: ["row-a"], eachMs: 10 })).toContain('stagger belongs to the whole of "rows"; select all 3'); });
+  it("colours what is inside, and every key of an animated colour that looks the same", () => {
+    const spec = good(card()), r = apply(spec, { op: "color", parts: ["row-b"], prop: "color", value: "#ff00aa" }).spec;
+    expect([r.styles["row-b"]?.color, r.styles["label-b"]?.color, r.styles["row-a"]?.color]).toEqual(["#ff00aa", "#ff00aa", "#333333"]);
+    expect(track(apply(spec, { op: "color", parts: ["add"], prop: "background", value: "#00aa00" }).spec, "add-colour").keys.map((k) => k.v)).toEqual(["#00aa00", "#1e40af", "#00aa00"]);
+  });
+  it("moves a selection once, however it was selected", () => { expect(apply(good(card()), { op: "offset", parts: ["title", "card"], by: { x: 5, y: 0 } }).spec.offsets).toEqual({ card: { x: 5, y: 0 } }); });
+  it("drops the old crop and the reused note with the old picture", () => {
+    const c = card(); c.slots[0] = { id: "photo", kind: "image", media: { root: "store", path: "a.png" }, alt: "Old", provenance: { from: "reference", frameMs: 0, region: { x: 0, y: 0, width: 1, height: 1 } }, crop: { x: 0, y: 0, width: 0.5, height: 1 } };
+    const r = apply(good(c), { op: "media", slot: "photo", swap: { media: { root: "store", path: "b.png" } } });
+    expect(r.spec.slots[0]).toEqual({ id: "photo", kind: "image", media: { root: "store", path: "b.png" }, alt: "Old", provenance: { from: "user" } }); expect(r.spec.report.reused).toEqual([]); expect(r.warnings.map((w) => w.message).join()).toContain("alt text of the old image");
+  });
+
+  it("patches the selection and leaves every other byte alone", () => {
+    const spec = good(card()), r = apply(spec, patched({ styles: { "label-b": { width: 180, height: 24, fontSize: 14 } }, setTracks: [{ id: "b-in", target: { part: "row-b" }, prop: "x", keys: [{ t: 0, v: 50 }, { t: 200, v: 0 }], source: { status: "estimated" } }] }));
+    const { styles, tracks, ...rest } = r.spec, { styles: s0, tracks: t0, ...rest0 } = spec; expect(JSON.stringify(rest)).toBe(JSON.stringify(rest0));
+    for (const p of Object.keys(s0)) if (p !== "label-b") expect(JSON.stringify(styles[p])).toBe(JSON.stringify(s0[p]));
+    expect(track(r.spec, "rows-x").target).toEqual({ group: "rows", except: ["row-b"] }); expect(JSON.stringify(tracks.slice(1, -1))).toBe(JSON.stringify(t0.slice(1)));
+  });
+  it.each([
+    ["a style outside", patched({ styles: { "row-a": { height: 10 } } }), '"row-a" is outside the selection'], ["an offset outside", patched({ offsets: { add: { x: 1, y: 1 } } }), '"add" is outside'],
+    ["a shared track", patched({ setTracks: [{ ...card().tracks[0]!, keys: [{ t: 0, v: 5 }] }] }), 'also moves "row-a"'], ["leaving the group, which would move the others up", patched({ html: { "row-b": '<div data-part="row-b"><span data-part="label-b">Call home</span></div>' } }), 'motion of "row-c"'],
+    ["a name in use", patched({ html: { "row-b": '<div data-part="row-b" data-group="rows"><span data-part="add">x</span></div>' } }), 'already the name of a part outside'], ["another root", patched({ html: { "row-b": '<div data-part="other"></div>' } }), 'must be one element with data-part="row-b"'],
+    ["a slot in use elsewhere", patched({ slots: [{ ...card().slots[0]!, alt: "x" } as never] }), 'also used by "photo"'], ["markup that is not allowed", patched({ html: { "row-b": '<div data-part="row-b"><svg></svg></div>' } }), "<svg> is not allowed"], ["a track of others", patched({ removeTracks: ["add-press"] }), "does not move the selection"],
+  ])("refuses a patch that changes %s", (_name, edit, why) => { expect(refusal(good(card()), edit)).toContain(why); });
+  it("removes a shared move for the selection only", () => { expect(track(apply(good(card()), patched({ removeTracks: ["rows-x"] })).spec, "rows-x").target).toEqual({ group: "rows", except: ["row-b"] }); });
+
+  it("rebrands colours, fonts, copy and media in one step without touching the motion", () => {
+    const spec = good(ad()), r = apply(spec, { op: "rebrand", name: "Marl & Sons", colors: { accent: "#2a9d8f", ink: "#000000" }, fonts: { display: { stack: "Verdana, sans-serif" } }, text: { headline: "Take all the time you need", price: "Now 20% less" } });
+    for (const key of ["tracks", "scenes", "markers", "interactions", "offsets", "styles", "fit", "splits", "html"] as const) expect(JSON.stringify(r.spec[key])).toBe(JSON.stringify(spec[key]));
+    expect(r.spec.brand?.fonts.display).toEqual({ stack: "Verdana, sans-serif", role: "headlines" });
+    const out = renderMotion(r.spec, {}); expect(out.html).toContain("New from Marl &amp; Sons"); expect(out.css).toContain("#2a9d8f"); expect(out.css).not.toContain("#d1495b");
+    expect(memberCounts(r.spec, readMotionMarkup(r.spec.html).markup).headline).toBe(21);
+    expect(r.warnings.map((w) => w.message)).toEqual([expect.stringContaining("headline: y now finishes at 1500 ms instead of 900 ms, because the copy went from 6 pieces to 21 at the same stagger"), expect.stringContaining("headline: opacity now finishes at 1200 ms")]);
+    expect(refusal(spec, { op: "rebrand", colors: { sky: "#fff" } })).toBe('there is no brand colour "sky"; this piece has ink, paper, accent');
+  });
+  it("says so when new copy no longer fits its scene", () => { expect(apply(good(ad()), { op: "rebrand", text: { headline: "A headline of forty letters for this scene" } }).warnings.map((w) => w.message).join()).toContain('after scene "Opening" ends at 2000 ms'); });
+});
+
+describe("limits", () => {
+  it("allows only so many stretched texts, as each is measured by its pixels", () => {
+    const many = (n: number) => { const ids = Array.from({ length: n }, (_, i) => `p${i}`); return { ...card(), html: Array.from({ length: Math.ceil(n / 50) }, (_, i) => `<div data-part="w${i}">${ids.slice(i * 50, i * 50 + 50).map((id) => `<p data-part="${id}">Hi</p>`).join("")}</div>`).join(""), styles: Object.fromEntries(ids.map((id) => [id, { width: 50, height: 20 }])), fit: Object.fromEntries(ids.map((id) => [id, { mode: "stretch" }])), tracks: [], interactions: [] }; };
+    expect(errorsOf(many(200))).toBe(""); expect(errorsOf(many(201))).toBe("201 texts are stretched and 200 are allowed; use shrink for the ones that need not fill their box exactly");
+  });
+});
+
+describe("edits stay inside what was asked for", () => {
+  const estimated = { status: "estimated" } as const, words = (id: string, keys: [number, string][], target: MotionStudioTrack["target"] = { part: "count" }): MotionStudioTrack => ({ id, target, prop: "text", keys: keys.map(([t, v]) => ({ t, v })), source: estimated });
+  const times = (spec: MotionStudioSpec, id: string) => track(spec, id).keys.map((k) => k.t), values = (spec: MotionStudioSpec, id: string) => track(spec, id).keys.map((k) => k.v);
+  const without = (part: string, move = "rows-x") => { const c = card(); const k = track(c, move); k.target = { group: "rows", except: [part] }; return good(c); };
+
+  it("keeps sound out of a scoped patch", () => {
+    const sound = { id: "music", kind: "audio" as const, media: null, provenance: { from: "user" as const } };
+    expect(refusal(good(card()), patched({ slots: [sound] }))).toContain('slot "music" is sound, which belongs to the whole piece');
+    const c = card(); c.slots.push(sound); expect(refusal(good(c), patched({ slots: [{ ...sound, volume: 0.5 }] }))).toContain("belongs to the whole piece");
+  });
+  it("goes by who owns a group, not by who is in it now", () => {
+    const a = ad(); a.slots[1] = { id: "headline", kind: "text", value: "" }; const spec = good(a);
+    expect(refusal(spec, patched({ setTracks: [{ id: "letters-in", target: { part: "cta" }, prop: "y", keys: [{ t: 0, v: 5 }], source: estimated }] }, ["cta"]))).toContain('track "letters-in" is shared with "headline"');
+    expect(refusal(spec, patched({ removeTracks: ["letters-in"] }, ["cta"]))).toContain("does not move the selection");
+    expect(apply(spec, patched({ removeTracks: ["letters-in"] }, ["headline"])).spec.tracks.some((k) => k.id === "letters-in")).toBe(false);
+  });
+  it("wants the whole split text for a track on its group", () => {
+    const spec = good(ad()), others = [1, 2, 3, 4, 5].map((i) => `headline.${i}`), mine = { id: "first-letter", target: { group: "headline", except: others }, prop: "scale" as const, keys: [{ t: 0, v: 1 }, { t: 100, v: 2 }], source: estimated };
+    expect(refusal(spec, patched({ setTracks: [mine] }, ["headline.0"]))).toContain('track "first-letter" targets the group "headline", which also moves letters or words that later copy adds; select "headline"');
+    expect(apply(spec, patched({ setTracks: [mine] }, ["headline"])).spec.tracks).toHaveLength(spec.tracks.length + 1);
+    // Taking the last letter out of a shared track leaves the track for the copy to come.
+    const lone = ad(); track(lone, "letters-in").target = { group: "headline", except: others };
+    expect(track(apply(good(lone), patched({ removeTracks: ["letters-in"] }, ["headline.0"])).spec, "letters-in").target).toEqual({ group: "headline", except: [...others, "headline.0"] });
+    expect(track(apply(good(lone), { op: "ease", parts: ["headline.0"], ease: "linear" }).spec, "letters-in").keys[1]!.ease).toEqual({ spring: { bounce: 0.2 } });
+  });
+
+  it("changes the words of the track that is playing", () => {
+    const c = card(); c.tracks.push(words("count-2", [[1400, "2"], [1800, "3"]])); const r = apply(good(c), { op: "copy", target: { part: "count" }, value: "9", atMs: 1900 });
+    expect([values(r.spec, "count-text"), values(r.spec, "count-2")]).toEqual([["0", "1"], ["2", "9"]]); expect([track(r.spec, "count-2").source.edited, track(r.spec, "count-text").source.edited]).toEqual([true, undefined]);
+  });
+  it("changes the words of the part itself, never of one inside it", () => {
+    const c = card(); c.tracks.push(words("label", [[0, "One"], [500, "Two"]], { part: "label-a" })); expect(refusal(good(c), { op: "copy", target: { part: "card" }, value: "9" })).toContain('"card" shows no text of its own');
+  });
+  it("asks before changing words that several parts share", () => {
+    const a = ad(); a.html = a.html.replace('data-slot="kicker"', 'data-slot="headline"'); const spec = good(a);
+    expect(refusal(spec, { op: "copy", target: { part: "kicker" }, value: "New" })).toBe('"kicker" and "headline" show the same slot "headline"; to change them all, change the slot "headline", or give "kicker" its own slot first');
+    expect(apply(spec, { op: "copy", target: { slot: "headline" }, value: "New" }).touched).toEqual(["headline", "kicker"]);
+  });
+  it("colours the track that plays at the time, and the nearer key of a change", () => {
+    const c = card(); c.tracks.push({ id: "bg2", target: { part: "add" }, prop: "background", keys: [{ t: 1700, v: "#2563eb" }, { t: 1900, v: "#111111", ease: "linear" }], source: estimated });
+    const spec = good(c), paint = (atMs?: number) => { const r = apply(spec, { op: "color", parts: ["add"], prop: "background", value: "#00aa00", ...(atMs === undefined ? {} : { atMs }) }).spec; return [values(r, "add-colour"), values(r, "bg2")]; };
+    const first = ["#2563eb", "#1e40af", "#2563eb"], second = ["#2563eb", "#111111"], green = "#00aa00";
+    expect(paint()).toEqual([[green, "#1e40af", green], second]); expect(paint(1140)).toEqual([["#2563eb", green, "#2563eb"], second]); expect(paint(1010)).toEqual([[green, "#1e40af", green], second]);
+    expect(paint(1720)).toEqual([first, [green, "#111111"]]); expect(paint(1890)).toEqual([first, ["#2563eb", green]]);
+    track(c, "bg2").keys[1]!.ease = "hold"; expect(values(apply(good(c), { op: "color", parts: ["add"], prop: "background", value: green, atMs: 1890 }).spec, "bg2")).toEqual([green, "#111111"]);
+  });
+  it("will not change a stagger outside the range", () => {
+    const c = card(); track(c, "rows-x").keys.push({ t: 800, v: 0 }, { t: 1200, v: 40 }); const spec = good(c), edit = (range?: { fromMs: number; toMs: number }, props?: ["x"]): MotionStudioEdit => ({ op: "stagger", parts: ["card"], eachMs: 20, ...(range ? { range } : {}), ...(props ? { props } : {}) });
+    expect(refusal(spec, edit({ fromMs: 0, toMs: 400 }, ["x"]))).toBe('the x move of "rows" also has keys outside 0 to 400 ms, and one stagger holds for the whole track; leave out the range to change all of it, or give this move its own track first');
+    expect(track(apply(spec, edit({ fromMs: 0, toMs: 1200 }, ["x"])).spec, "rows-x").stagger).toEqual({ eachMs: 20 });
+    expect(refusal(spec, { op: "retime", parts: ["card"], props: ["x"], range: { fromMs: 0, toMs: 400 }, durationMs: 300 })).toContain("one stagger holds for the whole track");
+    expect(times(apply(spec, { op: "retime", parts: ["card"], props: ["x"], range: { fromMs: 0, toMs: 400 }, startMs: 50 }).spec, "rows-x")).toEqual([50, 450, 800, 1200]);
+  });
+  it("starts the first selected member at startMs and lands the last one after durationMs", () => {
+    const seen = (spec: MotionStudioSpec, parts: string[], prop: string) => { const { doc } = renderMotion(spec, {}), plan = planMotion(doc, memberCounts(spec, readMotionMarkup(spec.html).markup)), all = parts.flatMap((p) => plan[p]![prop]!); return [Math.min(...all.map((k) => k.start)), Math.max(...all.map((k) => k.delay + k.keys[k.keys.length - 1]!.t))]; };
+    const move = (spec: MotionStudioSpec, parts: string[], over: object) => apply(spec, { op: "retime", parts, props: ["x"], ...over } as MotionStudioEdit).spec, rest = without("row-a"), all = ["row-a", "row-b", "row-c"];
+    expect(seen(move(rest, ["row-b", "row-c"], { startMs: 500 }), ["row-b", "row-c"], "x")).toEqual([500, 1000]);
+    expect(seen(move(rest, ["row-b", "row-c"], { startMs: 500, durationMs: 250 }), ["row-b", "row-c"], "x")).toEqual([500, 750]);
+    expect(refusal(rest, { op: "retime", parts: ["row-b", "row-c"], props: ["x"], startMs: 50 })).toContain("cannot start before 100 ms");
+    const whole = move(good(card()), ["card"], { startMs: 200, durationMs: 1200 }); expect(seen(whole, all, "x")).toEqual([200, 1400]); expect(track(whole, "rows-x")).toMatchObject({ keys: [{ t: 200 }, { t: 1000 }], stagger: { eachMs: 200 } });
+    // Members split off by the edit end up with the same timing as the group would.
+    expect(seen(move(good(card()), ["row-b", "row-c"], { startMs: 300, durationMs: 1000 }), ["row-b", "row-c"], "x")).toEqual([300, 1300]);
+    expect(refusal(good(card()), { op: "retime", parts: ["card"], props: ["x"], startMs: 1500 })).toContain("finish at 2100 ms");
+  });
+
+  it("refuses an undo that would lose a later edit", () => {
+    const one = apply(good(card()), { op: "copy", target: { part: "count" }, value: "7" }), two = apply(one.spec, { op: "copy", target: { part: "count" }, value: "8" });
+    const stale = applyMotionUndo(two.spec, one.undo); expect(stale).toEqual({ ok: false, error: "this undo no longer fits: the document has changed since that edit; undo the later edits first" });
+    const back = applyMotionUndo(two.spec, two.undo); expect(back.ok && applyMotionUndo(back.spec, one.undo).ok).toBe(true);
+    // A later edit that splits a track moves the ones after it along; the undo must not land on another track.
+    const c = card(); c.tracks.unshift({ ...c.tracks[2]!, id: "twin", target: { part: "count" } }); c.tracks.push({ ...c.tracks[3]!, id: "last-twin", target: { part: "photo" } });
+    const press = apply(good(c), { op: "retime", parts: ["add"], props: ["scale"], startMs: 1100 }), split = apply(press.spec, { op: "ease", parts: ["row-b"], props: ["x"], ease: "linear" });
+    expect(applyMotionUndo(split.spec, press.undo).ok).toBe(false);
+  });
+  it("lists the parts that use what a rebrand changes", () => {
+    const spec = good(ad()), touched = (e: object) => apply(spec, { op: "rebrand", ...e } as MotionStudioEdit).touched.sort();
+    expect(touched({ colors: { accent: "#2a9d8f" } })).toEqual(["cta", "kicker", "offer"]); expect(touched({ fonts: { display: { stack: "serif" } } })).toEqual(["headline", "price"]); expect(touched({ name: "Marl" })).toEqual(["kicker", "logo"]);
+    expect(touched({ colors: { accent: "#d1495b" }, name: "Pebble" })).toEqual([]);
+    const c = card(); c.brand = { name: "Pebble", colors: {}, fonts: {} }; c.html = c.html.replace("Read", "{brand.name}"); c.tracks.push(words("said", [[0, "Hi"], [90, "{brand.name}"]], { part: "title" })); expect(apply(good(c), { op: "rebrand", name: "Marl" }).touched.sort()).toEqual(["label-c", "title"]);
+  });
+  it("rebrands media with the words and colours, and takes all of it back", () => {
+    const a = ad(); a.html = a.html.replace('<p data-part="logo" data-slot="logo"></p>', '<img data-part="logo" data-slot="logo">'); delete a.fit.logo; a.styles.logo = { width: 100, height: 50 };
+    a.slots = [...a.slots.filter((s) => s.id !== "logo"), { id: "logo", kind: "image", media: { root: "store", path: "old.png" }, alt: "Pebble", provenance: { from: "reference", frameMs: 0, region: { x: 0, y: 0, width: 1, height: 1 } }, crop: { x: 0, y: 0, width: 0.5, height: 1 } }];
+    const spec = good(a), r = apply(spec, { op: "rebrand", name: "Marl", colors: { ink: "#000000" }, text: { cta: "Buy" }, media: { logo: { media: { root: "store", path: "new.png" }, alt: "Marl" } } });
+    expect(r.spec.slots.find((s) => s.id === "logo")).toEqual({ id: "logo", kind: "image", media: { root: "store", path: "new.png" }, alt: "Marl", provenance: { from: "user" } }); expect(r.spec.report.reused).toEqual([]); expect(r.touched).toEqual(expect.arrayContaining(["logo", "cta", "headline", "kicker"]));
+    for (const key of ["tracks", "markers", "styles", "html"] as const) expect(JSON.stringify(r.spec[key])).toBe(JSON.stringify(spec[key]));
+    const back = applyMotionUndo(r.spec, r.undo); expect(back.ok && JSON.stringify(back.spec)).toBe(JSON.stringify(spec));
+  });
+  it("renews the reused note when a patch puts other media in", () => {
+    const c = card(), slot = { id: "photo", kind: "image" as const, media: { root: "store" as const, path: "a.png" }, alt: "Old", provenance: { from: "reference" as const, frameMs: 0, region: { x: 0, y: 0, width: 1, height: 1 } } }; c.slots[0] = slot; c.report.reused = [{ slot: "photo", what: "the old photo" }];
+    const put = (over: object) => apply(good(c), patched({ slots: [{ ...slot, ...over } as never] }, ["photo"])).spec.report.reused;
+    expect(put({ media: { root: "store", path: "b.png" }, provenance: { from: "user" } })).toEqual([]); expect(put({ media: { root: "store", path: "b.png" } })).toEqual([{ slot: "photo", what: "photo, cut from the reference" }]); expect(put({ alt: "New" })).toEqual([{ slot: "photo", what: "the old photo" }]);
+  });
+});
+
+describe("pages and exports", () => {
+  const files = { "slot:photo": { bytes: HALVES, mime: "image/gif" } }, spec = (): MotionStudioSpec => { const c = card(); c.slots[0] = { ...c.slots[0], media: { root: "store", path: "a.gif" } } as never; return good(c); };
+  it("lists the files a piece needs", () => {
+    const s = spec(); s.brand = { name: "X", colors: {}, fonts: { body: { stack: "serif", files: [{ media: { root: "store", path: "f.woff2" }, weight: [100, 900], style: "normal" }] } } };
+    expect(motionAssets(s).map((a) => [a.key, a.kind])).toEqual([["slot:photo", "image"], ["font:body:0", "font"]]);
+  });
+  it("puts media beside the file above the limit", () => {
+    expect(exportMotionHtml(spec(), files)).toMatchObject({ layout: "file", files: [{ path: "index.html" }] }); expect(exportMotionHtml(spec(), files, { inlineBytes: 10 })).toMatchObject({ layout: "folder", files: [{ path: "index.html" }, { path: "media/slot-photo.gif", content: HALVES }] });
+    const react = exportMotionReact(spec(), files, { inlineBytes: 10 }); expect(react.files.map((f) => f.path)).toEqual(["ListCard.tsx", "public/motion/list-card/slot-photo.gif"]); expect(react.files[0]!.content).toContain('"/motion/list-card/slot-photo.gif"');
+  });
+  it("refuses SVG by its type, and says which slots are empty", () => {
+    expect(() => exportMotionHtml(spec(), { "slot:photo": { bytes: HALVES, mime: "image/svg+xml" } })).toThrow("image files can be png, jpg, webp, avif, gif"); expect(exportMotionHtml(spec()).notes).toEqual(['Slot "photo" is empty, because its file was not supplied.']);
+  });
+  it("writes a component that uses nothing but React", () => {
+    const code = String(exportMotionReact(good(ad())).files[0]!.content); expect(code.match(/^import .*$/gm)).toEqual(['import { useEffect, useId, useLayoutEffect, useMemo, useRef } from "react";']); expect(code).toContain("export function AutumnAd(props: AutumnAdProps)"); expect(code).toContain("headline?: string;"); expect(code.toLowerCase()).not.toContain("stash");
+  });
+  it("cannot be broken out of by copy", () => {
+    const s = apply(good(ad()), { op: "copy", target: { slot: "kicker" }, value: "</script><script>alert(1)</script>" }).spec, page = motionPage(s, {}); expect(page.match(/<script/g)).toHaveLength(1); expect(page).toContain("&lt;/script&gt;");
+    expect(() => motionPage(s, {}, { mediaOrigins: ["https://a.com; script-src *"] })).toThrow("is not an origin");
+  });
+});
+
+describe("exports, the harder cases", () => {
+  const user = { from: "user" } as const, code = (spec: MotionStudioSpec, files = {}, options = {}) => String(exportMotionReact(spec, files, options).files[0]!.content), mini = (body: string, over: object = {}) => good({ ...withHtml(`<p data-part="line"${body}</p>`), title: "Mini", styles: { line: { width: 200, height: 40 } }, fit: { line: { mode: "shrink" } }, ...over });
+  const music = { id: "music", kind: "audio" as const, media: null, provenance: user }, picture = (id: string) => ({ id, kind: "image" as const, media: { root: "store" as const, path: `${id}.gif` }, alt: id, provenance: user });
+
+  it("never names a prop after something every object has", () => {
+    for (const [id, key] of [["ValueOf", "valueOf2"], ["has-own-property", "hasOwnProperty2"], ["Class_Name", "className2"]] as const) { const text = code(mini(` data-slot="${id}">`, { slots: [{ id, kind: "text", value: "Hi" }] })); expect(text).toContain(`${key}: props.${key} ?? "Hi"`); expect(text).toContain(`  ${key}?: string;`); }
+  });
+  it("gives a declared sound its element and rule even while it is empty", () => {
+    const c = card(); c.slots.push({ ...music, startMs: 500, volume: 0.5 }); const text = code(good(c)), page = String(exportMotionHtml(good(c)).files[0]!.content);
+    expect(text).toContain("musicSrc?: string;"); expect(text).toContain('{content.musicSrc ? <audio data-media="music" src={content.musicSrc} preload="auto" /> : null}'); expect(text).toContain('"audio":{"startMs":500,"inMs":0,"volume":0.5}'); expect(text).toContain("muted?: boolean;"); expect(page).not.toContain("<audio"); expect(page).not.toContain("Turn sound on");
+  });
+  it("names media files that differ without their case", () => {
+    const c = card(); c.html = c.html.replace("</h2>", '</h2><img data-part="second" data-slot="Photo">'); c.styles.second = { width: 10, height: 10 }; c.slots = [picture("photo"), picture("Photo")];
+    const gif = { bytes: HALVES, mime: "image/gif" }, out = exportMotionHtml(good(c), { "slot:photo": gif, "slot:Photo": gif }, { inlineBytes: 0 }), names = out.files.map((f) => f.path.toLowerCase()); expect(names).toHaveLength(3); expect(new Set(names).size).toBe(3); for (const f of out.files.slice(1)) expect(String(out.files[0]!.content)).toContain(`src="${f.path}"`);
+  });
+  it("counts a picture once for every place it is written to", () => {
+    const c = card(); c.html = c.html.replace("</h2>", '</h2><img data-part="second" data-slot="photo">'); c.styles.second = { width: 10, height: 10 }; c.slots = [picture("photo")];
+    const files = { "slot:photo": { bytes: HALVES, mime: "image/gif" } }, size = HALVES.length; expect(exportMotionHtml(good(c), files, { inlineBytes: size * 2 }).layout).toBe("file"); expect(exportMotionHtml(good(c), files, { inlineBytes: size * 2 - 1 }).layout).toBe("folder"); expect(exportMotionReact(good(c), files, { inlineBytes: size }).layout).toBe("file");
+  });
+  it("prints a brand name as it is written", () => {
+    for (const name of ["A$&B", "$$", "$`x", "$1"]) expect(renderMotion(apply(good(ad()), { op: "rebrand", name }).spec, {}).html).toContain(`New from ${name.replaceAll("&", "&amp;")}<`);
+  });
+  it("starts with the words of the first frame", () => {
+    const c = card(); track(c, "count-text").keys[0]!.v = "Ready"; const spec = good(c);
+    expect(renderMotion(spec, {}).html).toContain('<span class="sm-fit sm-shrink">Ready</span>'); expect(code(spec)).toContain('{"Ready"}');
+  });
+  it("says what split text needs", () => { const note = expect.stringContaining("Intl.Segmenter"); expect(exportMotionReact(good(ad())).notes).toContainEqual(note); expect(exportMotionReact(good(card())).notes).not.toContainEqual(note); });
+
+  it("refuses pictures that move on their own clock", () => {
+    const text = (s: string) => [...s].map((c) => c.charCodeAt(0)), be = (n: number) => [n >>> 24, (n >> 16) & 255, (n >> 8) & 255, n & 255], le = (n: number) => be(n).reverse(), chunk = (type: string, body: number[]) => [...be(body.length), ...text(type), ...body, 0, 0, 0, 0];
+    const image = [...HALVES.slice(19, -1)], gif = (n: number) => [...HALVES.slice(0, 19), ...[0x21, 0xfe, 3, 0x2c, 0x2c, 0x2c, 0], ...Array.from({ length: n }, () => image).flat(), 0x3b];
+    const png = (...chunks: number[][]) => [137, 80, 78, 71, 13, 10, 26, 10, ...chunk("IHDR", Array(13).fill(0)), ...chunks.flat(), ...chunk("IDAT", text("acTL")), ...chunk("IEND", [])];
+    const part = (type: string, body: number[]) => [...text(type), ...le(body.length), ...body, ...(body.length % 2 ? [0] : [])], webp = (...chunks: number[][]) => { const body = chunks.flat(); return [...text("RIFF"), ...le(body.length + 4), ...text("WEBP"), ...body]; };
+    const avif = (brand: string) => [...be(20), ...text("ftyp"), ...text(brand), 0, 0, 0, 0, ...text("mif1")];
+    const put = (bytes: number[], mime: string) => { const c = card(); c.slots = [picture("photo")]; return () => exportMotionHtml(good(c), { "slot:photo": { bytes: Uint8Array.from(bytes), mime } }); };
+    for (const [bytes, mime] of [[gif(2), "image/gif"], [png(chunk("acTL", [...be(3), ...be(0)])), "image/png"], [webp(part("VP8X", Array(10).fill(0)), part("ANMF", [1, 2, 3]), part("ANMF", [1])), "image/webp"], [avif("avis"), "image/avif"], [gif(2), "image/png"]] as const) expect(put([...bytes], mime), mime).toThrow('"photo" is an animated picture, which runs on its own clock and would not follow the piece; save it as MP4 or WebM and use a video slot');
+    for (const [bytes, mime] of [[gif(1), "image/gif"], [png(), "image/png"], [png(chunk("acTL", [...be(1), ...be(0)])), "image/png"], [webp(part("VP8 ", text("ANMFANMF"))), "image/webp"], [avif("avif"), "image/avif"], [[], "image/gif"], [gif(2).slice(0, 25), "image/gif"], [[...webp().slice(0, 12), ...text("ANMF"), 255, 255, 255, 255], "image/webp"]] as const) expect(put([...bytes], mime), mime).not.toThrow();
+  });
+
+  it("writes components that pass a strict type check", () => {
+    const need = createRequire(fileURLToPath(new URL("../../../apps/web/package.json", import.meta.url))), dir = mkdtempSync(join(tmpdir(), "stash-motion-types-")), types = dirname(need.resolve("@types/react/package.json"));
+    const video = { ...card(), html: '<video data-part="clip" data-slot="clip"></video>', styles: { clip: { width: 100, height: 100 } }, fit: {}, tracks: [], interactions: [], slots: [{ ...picture("clip"), kind: "video", crop: { x: 0, y: 0, width: 0.5, height: 1 } }, { ...music, media: { root: "store", path: "t.wav" } }] };
+    const pieces: Record<string, MotionStudioSpec> = {
+      Ad: good(ad()), Card: good(card()), Footage: good(video), Literal: mini(">Hello"), Tagged: mini(">&lt;Split screen&gt;"), Slotted: mini(' data-slot="line">', { slots: [{ id: "line", kind: "text", value: "Hi" }] }), Letters: mini(">Hello", { splits: { line: { by: "characters" } } }),
+      Shapes: good({ ...withHtml('<div data-part="box"></div>'), styles: { box: { width: 10, height: 10 } } }), Silent: mini(">Hello", { slots: [music] }), Odd: mini(' data-slot="ValueOf">', { slots: [{ id: "ValueOf", kind: "text", value: "Hi" }] }), Lines: good({ ...withHtml('<p data-part="line">One</p>'), styles: { line: { width: 200, height: 40 } }, fit: { line: { mode: "wrap" } } }),
+    };
+    const names = Object.entries(pieces).map(([name, spec]) => { const file = join(dir, `${name}.tsx`); writeFileSync(file, code(spec, { "slot:clip": { bytes: new Uint8Array(4), mime: "video/webm" }, "slot:music": { bytes: new Uint8Array(4), mime: "audio/wav" } }, { name })); return file; });
+    const program = ts.createProgram(names, { strict: true, noUncheckedIndexedAccess: true, noUnusedLocals: true, noUnusedParameters: true, noImplicitReturns: true, noEmit: true, skipLibCheck: true, isolatedModules: true, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler, lib: ["lib.es2022.d.ts", "lib.dom.d.ts", "lib.dom.iterable.d.ts"], types: [], paths: { react: [join(types, "index.d.ts")], "react/*": [join(types, "*")] } });
+    expect(ts.getPreEmitDiagnostics(program).map((d) => `${d.file?.fileName.slice(dir.length)} ${ts.flattenDiagnosticMessageText(d.messageText, "\n")}`)).toEqual([]);
+  }, 60_000);
+});

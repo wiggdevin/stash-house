@@ -11,11 +11,13 @@
     "./site": "./src/site/index.ts",
     "./clip": "./src/clip/index.ts",
     "./recipe": "./src/recipe/index.ts",
-    "./motion": "./src/motion/index.ts"
+    "./motion": "./src/motion/index.ts",
+    "./motion-studio": "./src/motion-studio/index.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "embed:motion-runtime": "node scripts/embed-motion-runtime.ts"
   },
   "dependencies": {
     "@stash/schema": "workspace:*",
