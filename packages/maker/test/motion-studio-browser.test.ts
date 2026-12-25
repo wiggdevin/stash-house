@@ -1,0 +1,213 @@
+// The player in a real browser: the capture page, the HTML file from disk, and the React component on both sides.
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import type { Browser, Page } from "playwright-core";
+import ts from "typescript";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { MotionStudioSpec } from "@stash/schema";
+import { resolveChromium } from "../src/export";
+import { applyMotionEdit, applyMotionUndo, exportMotionHtml, exportMotionReact, motionPage, validateMotionSpec, type MotionExport, type MotionHandle, type MotionPageApi } from "../src/motion-studio";
+import { COLOUR_CLIP, HALVES, ad, card, tone } from "./fixtures/motion-studio";
+import { launchSiteBrowser, tmpDir } from "./site-browser";
+
+declare const document: any, window: any, getComputedStyle: any;
+declare const player: MotionHandle;
+
+const good = (spec: unknown): MotionStudioSpec => { const r = validateMotionSpec(spec); if (!r.ok) throw new Error(r.errors.map((e) => e.message).join("\n")); return r.spec; };
+const data = (bytes: Uint8Array, mime: string) => `data:${mime};base64,${Buffer.from(bytes).toString("base64")}`;
+type Boxes = Record<string, { x: number; y: number; w: number; h: number; opacity: string; shown: boolean; colour: string }>;
+const readBoxes = (root: string): Boxes => Object.fromEntries([...document.querySelectorAll(`${root} [data-part]`)].map((el: any) => { const b = el.getBoundingClientRect(), o = document.querySelector(root).getBoundingClientRect(), s = getComputedStyle(el), r = (n: number) => Math.round(n * 100) / 100; return [el.dataset.part, { x: r(b.x - o.x), y: r(b.y - o.y), w: r(b.width), h: r(b.height), opacity: s.opacity, shown: s.visibility !== "hidden", colour: s.backgroundColor }]; }));
+
+describe.skipIf(!resolveChromium())("Motion Studio in a browser", () => {
+  let browser: Browser;
+  beforeAll(async () => { browser = await launchSiteBrowser(); });
+  afterAll(async () => { await browser?.close(); });
+
+  const problems: string[] = [];
+  async function open(html: string, o: { reducedMotion?: "reduce"; width?: number } = {}): Promise<Page> {
+    const page = await browser.newPage({ viewport: { width: o.width ?? 700, height: 500 }, ...(o.reducedMotion ? { reducedMotion: o.reducedMotion } : {}) });
+    page.on("pageerror", (e) => problems.push(String(e))); page.on("console", (m) => { if (m.type() === "error") problems.push(m.text()); });
+    await page.setContent(html);
+    return page;
+  }
+  const capture = async (spec: MotionStudioSpec, assets: Record<string, string> = {}) => { const page = await open(motionPage(spec, assets)); await page.evaluate(() => (window.__motion as MotionPageApi).ready()); return page; };
+  const at = async (page: Page, ms: number): Promise<Boxes> => { await page.evaluate((t) => (window.__motion as MotionPageApi).seek(t), ms); return page.evaluate(readBoxes, ".sm-stage"); };
+  async function fromDisk(out: MotionExport, o: Parameters<typeof browser.newPage>[0] = {}) {
+    const dir = tmpDir("stash-motion-");
+    for (const f of out.files) { mkdirSync(dirname(join(dir, f.path)), { recursive: true }); writeFileSync(join(dir, f.path), f.content); }
+    const page = await browser.newPage({ viewport: { width: 700, height: 500 }, ...o }), requests: string[] = [];
+    page.on("request", (r) => { if (!r.url().startsWith("data:")) requests.push(r.url()); }); page.on("pageerror", (e) => problems.push(String(e))); page.on("console", (m) => { if (m.type() === "error") problems.push(m.text()); });
+    await page.goto(pathToFileURL(join(dir, out.files[0]!.path)).href);
+    return { page, requests };
+  }
+  const clean = () => expect(problems.splice(0)).toEqual([]);
+
+  it("shows the same boxes in any order of seeking", async () => {
+    const page = await capture(good(ad())), times = [0, 333, 700, 1999, 2000, 2300, 3900, 4200, 5000, 6000], first: Boxes[] = [];
+    for (const t of times) first.push(await at(page, t));
+    for (const i of [7, 2, 9, 0, 4, 1, 8, 3, 6, 5]) expect(await at(page, times[i]!)).toEqual(first[i]);
+    expect(await page.evaluate(() => window.__motion.durationMs)).toBe(6000);
+    await page.close(); clean();
+  });
+
+  it("runs the HTML file from disk with no requests and the same boxes as the preview", async () => {
+    const spec = good(card()), { page, requests } = await fromDisk(exportMotionHtml(spec)), preview = await capture(spec);
+    await page.evaluate(() => player.ready());
+    for (const t of [0, 150, 420, 1100, 1400, 2000]) { await page.evaluate((ms) => player.seek(ms), t); expect(await page.evaluate(readBoxes, ".sm-stage")).toEqual(await at(preview, t)); }
+    expect(requests).toEqual([page.url()]);
+    await page.close(); await preview.close(); clean();
+  });
+
+  it("loads media beside the file in the folder layout", async () => {
+    const c = card(); c.slots[0] = { ...c.slots[0], media: { root: "store", path: "a.gif" } } as never;
+    const { page, requests } = await fromDisk(exportMotionHtml(good(c), { "slot:photo": { bytes: HALVES, mime: "image/gif" } }, { inlineBytes: 1 }));
+    await page.evaluate(() => player.ready());
+    expect(await page.evaluate(() => document.querySelector("img").naturalWidth)).toBe(2); expect(requests.every((u) => u.startsWith("file:"))).toBe(true);
+    await page.close(); clean();
+  });
+
+  /** The ink on the page, from its pixels: dark on white. */
+  const inkBox = async (page: Page) => {
+    const shot = (await page.screenshot({ clip: { x: 0, y: 0, width: 640, height: 360 } })).toString("base64");
+    return page.evaluate(async (png) => {
+      const img = new window.Image(); img.src = `data:image/png;base64,${png}`; await img.decode();
+      const c = document.createElement("canvas"); c.width = 640; c.height = 360; const x = c.getContext("2d"); x.drawImage(img, 0, 0); const d = x.getImageData(0, 0, 640, 360).data;
+      let l = 640, t = 360, r = 0, b = 0; for (let i = 0; i < 640 * 360; i++) if (d[i * 4] < 128) { const px = i % 640, py = Math.floor(i / 640); l = Math.min(l, px); r = Math.max(r, px + 1); t = Math.min(t, py); b = Math.max(b, py + 1); }
+      return { l, t, r, b };
+    }, shot);
+  };
+  it.each(["Georgia, serif", "'Courier New', monospace"])("lands stretched text on its box in %s", async (fontFamily) => {
+    for (const [slant, text] of [[0, "Half price"], [14, "gypsum Jj"], [-10, "&"]] as const) {
+      const spec = good({ ...ad(), background: "#ffffff", scenes: [], splits: {}, tracks: [], slots: [], brand: undefined, stillAt: undefined, html: `<p data-part="word">${text.replace("&", "&amp;")}</p>`, styles: { word: { x: 60, y: 50, width: 480, height: 210, fontFamily, fontSize: 90, color: "#000000" } }, fit: { word: { mode: "stretch", slant } } });
+      const page = await capture(spec), ink = await inkBox(page);
+      for (const [got, want, side] of [[ink.l, 60, 640], [ink.r, 540, 640], [ink.t, 50, 360], [ink.b, 260, 360]] as const) expect(Math.abs(got - want) / side, `${text} ${JSON.stringify(ink)}`).toBeLessThan(0.01);
+      await page.close();
+    }
+    clean();
+  });
+
+  it("rebrands three scenes with longer and shorter copy, and takes it back", async () => {
+    const spec = good(ad()), cuts = [0, 1999, 2000, 3799, 3800, 4199, 4200, 6000], scenesAt = (b: Boxes) => ["open", "offer", "close"].filter((p) => b[p]!.shown).join("+");
+    const look = async (s: MotionStudioSpec) => { const page = await capture(s), out: Boxes[] = []; for (const t of cuts) out.push(await at(page, t)); await page.close(); return out; };
+    const inside = (b: Boxes, part: string, box: { x: number; y: number; w: number; h: number }) => { const members = Object.entries(b).filter(([k]) => k.startsWith(`${part}.`)); expect(members.length).toBeGreaterThan(0); for (const [k, m] of members) { expect(m.x, k).toBeGreaterThan(box.x - 1); expect(m.x + m.w, k).toBeLessThan(box.x + box.w + 1); expect(m.y, k).toBeGreaterThan(box.y - 1); expect(m.y + m.h, k).toBeLessThan(box.y + box.h + 1); } };
+    const before = await look(spec), shows = ["open", "open", "offer", "offer", "offer+close", "offer+close", "close", "close"]; expect(before.map(scenesAt)).toEqual(shows);
+    const swaps = [{ headline: "Take all the time you need this autumn", price: "A third off everything", terms: "Every day of the week in every one of our shops, and online for as long as stocks last, whichever comes first", cta: "Find your nearest shop" }, { headline: "Hi", price: "Free", terms: "Now", cta: "Go" }];
+    for (const text of swaps) {
+      const edit = applyMotionEdit(spec, { op: "rebrand", name: "Marl", colors: { accent: "#2a9d8f" }, fonts: { display: { stack: "Verdana, sans-serif" } }, text }); if (!edit.ok) throw new Error(edit.error);
+      const after = await look(edit.spec); expect(after.map(scenesAt)).toEqual(shows);
+      const plain = (b: Boxes) => Object.fromEntries(Object.entries(b).filter(([k]) => !k.includes(".") && k !== "price").map(([k, v]) => [k, { ...v, colour: "" }])); expect(after.map(plain)).toEqual(before.map(plain));
+      inside(after[1]!, "headline", { x: 40, y: 100, w: 560, h: 160 }); inside(after[3]!, "terms", { x: 60, y: 220, w: 520, h: 80 }); expect(after[3]!.offer!.colour).toBe("rgb(42, 157, 143)");
+      const back = applyMotionUndo(edit.spec, edit.undo); if (!back.ok) throw new Error(back.error); expect(await look(back.spec)).toEqual(before);
+    }
+    clean();
+  });
+
+  const footage = () => good({
+    ...ad(), background: "#ffffff", scenes: [{ id: "one", name: "One", startMs: 1000, endMs: 5000, parts: ["clip"] }], splits: {}, tracks: [], brand: undefined, html: '<video data-part="clip" data-slot="clip"></video><img data-part="photo" data-slot="photo"><div data-part="box"><p data-part="note">Note</p></div>',
+    styles: { clip: { position: "absolute", left: 0, top: 0, width: 100, height: 100 }, photo: { position: "absolute", left: 200, top: 0, width: 100, height: 50 }, box: { position: "absolute", left: 400, top: 0, width: 100, height: 100, background: "#00ffff" }, note: { width: 80, height: 40, fontSize: 20 } }, fit: { note: { mode: "shrink" } },
+    slots: [{ id: "clip", kind: "video", media: { root: "store", path: "c.webm" }, alt: "Colours", provenance: { from: "user" }, startMs: 1000, inMs: 500, outMs: 1500, rate: 0.5, loop: true }, { id: "photo", kind: "image", media: { root: "store", path: "h.gif" }, alt: "Blue", provenance: { from: "user" }, crop: { x: 0.5, y: 0, width: 0.5, height: 1 }, fit: "fill" }, { id: "music", kind: "audio", media: { root: "store", path: "t.wav" }, provenance: { from: "user" } }],
+  });
+  const assets = { "slot:clip": data(COLOUR_CLIP, "video/webm"), "slot:photo": data(HALVES, "image/gif"), "slot:music": data(tone(), "audio/wav") };
+  const pixel = async (page: Page, x: number, y: number) => { const shot = (await page.screenshot({ clip: { x, y, width: 1, height: 1 } })).toString("base64"); return page.evaluate(async (png) => { const img = new window.Image(); img.src = `data:image/png;base64,${png}`; await img.decode(); const c = document.createElement("canvas"); c.width = c.height = 1; const g = c.getContext("2d"); g.drawImage(img, 0, 0); return [...g.getImageData(0, 0, 1, 1).data.slice(0, 3)].map((v: number) => (v > 128 ? 1 : 0)).join(""); }, shot); };
+
+  it("keeps footage in step, crops, loops, and shows chosen parts alone", async () => {
+    const page = await capture(footage(), assets), colour = async (ms: number) => { await page.evaluate((t) => window.__motion.seek(t), ms); return pixel(page, 50, 50); };
+    expect(await colour(500)).toBe("111");
+    for (const [ms, want] of [[1100, "010"], [2500, "001"], [1500, "010"], [2900, "001"], [3200, "010"], [4900, "001"], [5000, "111"]] as const) expect(await colour(ms), `at ${ms} ms`).toBe(want);
+    expect(await pixel(page, 210, 25)).toBe("001"); expect(await pixel(page, 290, 25)).toBe("001");
+    await page.evaluate(() => window.__motion.only(["clip"])); expect(await colour(2500)).toBe("001"); expect(await pixel(page, 250, 25)).toBe("111"); expect(await pixel(page, 490, 90)).toBe("111"); expect(await colour(500)).toBe("111");
+    await page.evaluate(() => window.__motion.only(["box"])); expect(await pixel(page, 490, 90)).toBe("011"); expect(await page.evaluate(() => getComputedStyle(document.querySelector('[data-part="note"]')).visibility)).toBe("visible");
+    await page.evaluate(() => window.__motion.only(null)); expect(await pixel(page, 250, 25)).toBe("001"); expect(await page.evaluate(() => document.querySelector("audio"))).toBeNull();
+    await page.close(); clean();
+  });
+
+  it("starts silent and offers sound on a click", async () => {
+    const { page, requests } = await fromDisk(exportMotionHtml(footage(), { "slot:clip": { bytes: COLOUR_CLIP, mime: "video/webm" }, "slot:photo": { bytes: HALVES, mime: "image/gif" }, "slot:music": { bytes: tone(), mime: "audio/wav" } }));
+    await page.evaluate(() => player.ready()); await page.waitForFunction(() => player.currentMs() > 100);
+    expect(await page.evaluate(() => document.querySelector("audio").paused)).toBe(true);
+    await page.evaluate(() => player.seek(0)); await page.click("body > button"); await page.waitForFunction(() => !document.querySelector("audio").paused && document.querySelector("audio").currentTime > 0.05);
+    expect(await page.textContent("body > button")).toBe("Turn sound off"); await page.click("body > button"); expect(await page.evaluate(() => document.querySelector("audio").paused)).toBe(true); expect(requests).toHaveLength(1);
+    await page.close(); clean();
+  });
+
+  it("plays on load, answers a press and lets go, and shows a still for reduced motion", async () => {
+    const out = exportMotionHtml(good(card())), { page } = await fromDisk(out);
+    await page.waitForFunction(() => !player.playing() && player.currentMs() === 1000);
+    const button = await page.locator('[data-part="add"]').boundingBox(); await page.mouse.move(button!.x + 5, button!.y + 5); await page.mouse.down(); await page.waitForFunction(() => player.currentMs() === 1150); expect(await page.textContent('[data-part="count"]')).toBe("1");
+    await page.mouse.up(); await page.waitForFunction(() => player.currentMs() === 1000); expect(await page.textContent('[data-part="count"]')).toBe("0"); await page.close();
+    const still = await fromDisk(out, { reducedMotion: "reduce" }); await still.page.waitForTimeout(100); expect(await still.page.evaluate(() => [player.currentMs(), player.playing()])).toEqual([1000, false]); await still.page.close(); clean();
+  });
+
+  it("follows click, hover, loop, view and scroll", async () => {
+    const marks = [{ id: "a", t: 0, label: "A" }, { id: "b", t: 200, label: "B" }], make = (i: object) => exportMotionHtml(good({ ...card(), markers: marks, interactions: [{ id: "i", from: "a", to: "b", ...i }] }));
+    const settled = (page: Page, ms: number) => page.waitForFunction((t) => player.currentMs() === t && !player.playing(), ms, { timeout: 5000 });
+    let { page } = await fromDisk(make({ trigger: "click", part: "add" }));
+    await page.click('[data-part="add"]'); await settled(page, 200); await page.click('[data-part="add"]'); await settled(page, 0); await page.focus('[data-part="add"]'); await page.keyboard.press("Enter"); await settled(page, 200); await page.close();
+    ({ page } = await fromDisk(make({ trigger: "hover", part: "card" }))); await page.hover('[data-part="title"]'); await settled(page, 200); await page.mouse.move(690, 490); await settled(page, 0); await page.close();
+    ({ page } = await fromDisk(make({ trigger: "loop" }))); await page.evaluate(() => { window.seen = []; const tick = () => { window.seen.push(player.currentMs()); window.requestAnimationFrame(tick); }; tick(); }); await page.waitForFunction(() => window.seen.filter((t: number, i: number, all: number[]) => i > 0 && t < all[i - 1]!).length >= 3); await page.close();
+    ({ page } = await fromDisk(make({ trigger: "inview" }))); await settled(page, 200); await page.close();
+    ({ page } = await fromDisk(make({ trigger: "scroll" }))); await page.evaluate(() => { document.body.style.cssText = "display:block;align-content:start;height:3000px;padding-top:1000px"; window.scrollTo(0, 0); window.dispatchEvent(new window.Event("resize")); }); await settled(page, 0); await page.evaluate(() => window.scrollTo(0, 900)); await page.waitForFunction(() => player.currentMs() > 60 && player.currentMs() < 190); await page.evaluate(() => window.scrollTo(0, 2000)); await settled(page, 200); await page.close();
+    clean();
+  }, 30_000);
+
+  it("waits for a supplied font, uses it, and names one that is broken", async () => {
+    const dir = join(dirname(createRequire(new URL("../../../apps/web/package.json", import.meta.url)).resolve("next/package.json")), "dist/compiled/@vercel/og"), name = readdirSync(dir).find((f) => f.endsWith(".ttf"))!, font = readFileSync(join(dir, name));
+    const s = ad(); s.brand!.fonts.display = { stack: "monospace", files: [{ media: { root: "store", path: "f.ttf" }, weight: [100, 900], style: "normal" }] };
+    const spec = good({ ...s, scenes: [], background: "#ffffff", tracks: [], splits: {}, html: '<p data-part="price" data-slot="price"></p>', styles: { price: { ...s.styles.price, color: "#000000", x: 60, y: 50, width: 480, height: 210 } }, fit: { price: { mode: "stretch" } } });
+    const page = await capture(spec, { "font:display:0": data(font, "font/ttf") }), own = await page.evaluate(() => document.querySelector('[data-part="price"]').style.transform), ink = await inkBox(page), plain = await capture(spec);
+    expect(own).not.toBe(await plain.evaluate(() => document.querySelector('[data-part="price"]').style.transform)); for (const [got, want] of [[ink.l, 60], [ink.r, 540], [ink.t, 50], [ink.b, 260]] as const) expect(Math.abs(got - want)).toBeLessThan(3.6);
+    const broken = await browser.newPage(); await broken.setContent(motionPage(spec, { "font:display:0": data(new Uint8Array(20), "font/ttf") }));
+    expect(await broken.evaluate(() => window.__motion.ready().then(() => "ready", (e: Error) => e.message))).toContain("cannot be loaded"); await broken.close(); await page.close(); await plain.close(); clean();
+  });
+
+  // React, from the copy the web app uses. Its modules are put in the page by hand, so no bundler takes part.
+  const need = createRequire(fileURLToPath(new URL("../../../apps/web/package.json", import.meta.url))), needDom = createRequire(need.resolve("react-dom/package.json"));
+  const compiled = (tsx: string) => ts.transpileModule(tsx, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
+  const evaluate = (code: string) => { const module = { exports: {} as Record<string, any> }; new Function("module", "exports", "require", code)(module, module.exports, need); return module.exports; };
+  const cjs = (id: string, name: string, from = need) => readFileSync(join(dirname(from.resolve(`${id}/package.json`)), "cjs", `${name}.development.js`), "utf8");
+  const bundle = (component: string) => {
+    const modules: Record<string, string> = { react: cjs("react", "react"), "react/jsx-runtime": cjs("react", "react-jsx-runtime"), scheduler: cjs("scheduler", "scheduler", needDom), "react-dom": cjs("react-dom", "react-dom"), "react-dom/client": cjs("react-dom", "react-dom-client"), component };
+    return `window.process={env:{NODE_ENV:"development"}};const defs={${Object.entries(modules).map(([id, code]) => `${JSON.stringify(id)}:function(module,exports,require){${code}\n}`).join(",")}},cache={};window.need=(id)=>{if(!cache[id]){cache[id]={exports:{}};defs[id](cache[id],cache[id].exports,window.need)}return cache[id].exports};`.replaceAll("</script", "<\\/script");
+  };
+  async function hydrated(out: MotionExport, name: string, propsList: Record<string, string>[], o: Parameters<typeof open>[1] = {}) {
+    const code = compiled(String(out.files[0]!.content)), React = need("react"), app = (R: any, C: any, list: object[]) => R.createElement(R.StrictMode, null, list.map((props, i) => R.createElement("section", { key: i, id: `n${i}` }, R.createElement(C, props))));
+    const server: string = need("react-dom/server").renderToString(app(React, evaluate(code)[name], propsList));
+    const page = await open(`<!doctype html><body style="margin:0"><div id="root">${server}</div><script>${bundle(code)}</script></body>`, { width: 1000, ...o }), first = await page.evaluate(readBoxes, "#n0 .sm-stage");
+    await page.evaluate(([component, list]) => {
+      const R = window.need("react"), C = window.need("component")[component as string], tree = (all: object[]) => R.createElement(R.StrictMode, null, all.map((props, i) => R.createElement("section", { key: i, id: `n${i}` }, R.createElement(C, props))));
+      window.errors = []; window.root = window.need("react-dom/client").hydrateRoot(document.getElementById("root"), tree(list as object[]), { onRecoverableError: (e: Error) => window.errors.push(String(e)) }); window.draw = (all: object[]) => window.root.render(tree(all));
+    }, [name, propsList] as const);
+    await page.waitForFunction(() => document.querySelector("#n0 .sm-stage").hasAttribute("style"));
+    return { page, server, first };
+  }
+
+  it("renders the React component on the server, takes it over in the browser, twice on one page", async () => {
+    const out = exportMotionReact(good(ad())), { page, server, first } = await hydrated(out, "AutumnAd", [{}, { headline: "Another & longer line", kicker: "Hello" }]), preview = await capture(good(ad()));
+    expect(server).toContain('data-part="headline.5"'); expect(server).toContain("Shop now"); expect(await page.evaluate(() => window.errors)).toEqual([]);
+    const start = await at(preview, 0), pick = (b: Boxes) => Object.fromEntries(["open", "offer", "close", "headline.0", "cta"].map((p) => [p, { shown: b[p]!.shown, opacity: b[p]!.opacity }])); expect(pick(first)).toEqual(pick(start));
+    // The whole piece plays once on load; its end is a place both can be compared at without a handle.
+    await page.waitForFunction(() => getComputedStyle(document.querySelector('#n1 [data-part="offer"]')).visibility === "hidden" && getComputedStyle(document.querySelector('#n1 [data-part="close"]')).visibility === "visible" && getComputedStyle(document.querySelector('#n1 [data-part="cta"]')).backgroundColor === "rgb(209, 73, 91)", undefined, { timeout: 15_000 });
+    await page.waitForTimeout(1500); expect(await page.evaluate(readBoxes, "#n0 .sm-stage")).toEqual(await at(preview, 6000)); expect(await page.evaluate(() => document.querySelectorAll('#n1 [data-part^="headline."]').length)).toBe(18);
+    await page.evaluate(() => window.draw([{ headline: "Short" }])); await page.waitForFunction(() => document.querySelectorAll('[data-part^="headline."]').length === 5 && !document.querySelector("#n1"));
+    await page.evaluate(() => { window.frames0 = 0; const raf = window.requestAnimationFrame.bind(window); window.requestAnimationFrame = (f: unknown) => { window.frames0++; return raf(f); }; window.root.unmount(); }); expect(await page.evaluate(() => document.getElementById("root").childNodes.length)).toBe(0);
+    await page.close(); await preview.close(); clean();
+  }, 60_000);
+
+  it("shows the React component at the same boxes as the preview along the way", async () => {
+    // The handle is not part of the component, so the piece is made to rest at the time to compare.
+    for (const t of [150, 420, 1100, 1400]) {
+      const spec = good({ ...card(), markers: [...card().markers, { id: "here", t, label: "Here" }], stillAt: "here" }), { page } = await hydrated(exportMotionReact(spec), "ListCard", [{}], { reducedMotion: "reduce" }), preview = await capture(spec);
+      expect(await page.evaluate(readBoxes, "#n0 .sm-stage")).toEqual(await at(preview, t)); expect(await page.evaluate(() => window.errors)).toEqual([]); await page.close(); await preview.close();
+    }
+    clean();
+  }, 60_000);
+
+  it("writes components that pass a strict type check", () => {
+    const dir = tmpDir("stash-motion-types-"), types = dirname(need.resolve("@types/react/package.json"));
+    const names = [["Ad", good(ad())], ["Card", good(card())], ["Footage", footage()]].map(([name, spec]) => { const file = join(dir, `${name as string}.tsx`); writeFileSync(file, String(exportMotionReact(spec as MotionStudioSpec, { "slot:clip": { bytes: COLOUR_CLIP, mime: "video/webm" }, "slot:music": { bytes: tone(), mime: "audio/wav" } }, { name: name as string }).files[0]!.content)); return file; });
+    const program = ts.createProgram(names, { strict: true, noUncheckedIndexedAccess: true, noEmit: true, skipLibCheck: true, isolatedModules: true, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler, lib: ["lib.es2022.d.ts", "lib.dom.d.ts", "lib.dom.iterable.d.ts"], types: [], paths: { react: [join(types, "index.d.ts")], "react/*": [join(types, "*")] } });
+    expect(ts.getPreEmitDiagnostics(program).map((d) => `${d.file?.fileName.slice(dir.length)} ${ts.flattenDiagnosticMessageText(d.messageText, "\n")}`)).toEqual([]);
+  }, 60_000);
+});
