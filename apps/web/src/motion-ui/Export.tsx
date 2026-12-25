@@ -7,9 +7,11 @@ export function Export({ client, id, revision }: { client: MotionStudioClient; i
   const [open, setOpen] = useState(false);
   const [progress, setProgress] = useState<number | null>();
   const [error, setError] = useState("");
+  const trigger = useRef<HTMLButtonElement>(null);
   const active = useRef<AbortController | null>(null);
   useEffect(() => () => active.current?.abort(), []);
   async function download(kind: ExportKind) {
+    trigger.current?.focus();
     setOpen(false);
     if (active.current) return;
     const job = new AbortController();
@@ -33,12 +35,12 @@ export function Export({ client, id, revision }: { client: MotionStudioClient; i
       if (!job.signal.aborted) { active.current = null; setProgress(undefined); }
     }
   }
-  return <div className="relative" onKeyDown={e => { if (e.key === "Escape") setOpen(false); }}
+  return <div className="relative" onKeyDown={e => { if (open && e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setOpen(false); trigger.current?.focus(); } }}
     onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false); }}>
     <div>
-      {progress === undefined ? <Button size="lg" icon={Download} variant="primary" className="max-sm:size-11 max-sm:p-0"
+      {progress === undefined ? <Button ref={trigger} size="lg" icon={Download} variant="primary" className="max-sm:size-11 max-sm:p-0"
         aria-expanded={open} onClick={() => setOpen(!open)}><span className="max-sm:sr-only">Export</span></Button>
-        : <Button size="lg" variant="secondary" onClick={() => { active.current?.abort(); active.current = null; setProgress(undefined); }}>Cancel{percent(progress)}</Button>}
+        : <Button ref={trigger} size="lg" variant="secondary" onClick={() => { active.current?.abort(); active.current = null; setProgress(undefined); }}>Cancel{percent(progress)}</Button>}
       {open && <Surface variant="raised" className="absolute right-0 top-full z-20 mt-2 w-44 p-1">
         {(["react", "html", "mp4"] as const).map(kind => <Row key={kind} onClick={() => download(kind)}>
           {kind === "react" ? "React" : kind.toUpperCase()}

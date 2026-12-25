@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { MOTION_MODEL_REGISTRY } from "@stash/schema";
 import { ArrowLeft, ArrowUp, ListChecks, History, Images, RotateCcw, Square, ListTree, Palette, X, SlidersHorizontal, ChevronDown, Undo2 } from "lucide-react";
 import { Button, Field, FilterRow, IconButton, Surface } from "@/ui";
-import { isStale, motionClient, problem, scoreCounts, scoreText, scoreVerdict, type Model, type MotionStudioClient, type RunEvent, type RunInput } from "./client";
+import { isStale, motionClient, problem, scoreCounts, scoreText, scoreVerdict, type Look, type Model, type MotionStudioClient, type RunEvent, type RunInput } from "./client";
 import { Brand, brandFields, checkedEdit, Inspector, Parts, type Save, type Drafts } from "./Inspector";
 import { defaultMaker, eligible, Lineup } from "./Lineup";
 import { Export } from "./Export";
@@ -20,14 +20,15 @@ import { RENEW_MS, useProject } from "./useProject";
 type Job = { controller: AbortController; input: RunInput };
 
 export function MotionStudio({ client = motionClient, id }: { client?: MotionStudioClient; id: string }) {
-  const { view, loading, saving, save, load, error, selection, select, scores, rememberScores, readScores } = useProject(client, id);
+  const { view, loading, saving, save, load, refresh, updateLooks, error, selection, select, scores, rememberScores, readScores } = useProject(client, id);
   const [collapsed, setCollapsed] = useState(false);
   const [panel, setPanel] = useState<"parts" | "brand" | "lineup" | "report" | "score" | "look" | "audit" | "progress">();
   const [changes, setChanges] = useState<Drafts>({});
   const [, setTime] = useState(0);
   const jump = useRef<((t: number) => void) | null>(null);
   const ask = useRef<HTMLInputElement>(null);
-  const followed = useRef<number | undefined>(undefined);
+  const opener = useRef<HTMLButtonElement | null>(null);
+  const [renewal, setRenewal] = useState({ generation: 0, delay: 1000 });
   const startOnOpen = useRef(false);
   const controls = useRef<HTMLDivElement>(null);
   const selectedVersion = useRef<HTMLButtonElement>(null);
@@ -54,6 +55,12 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
   const inspectorScope = panel || running ? "" : scope;
   const auditRevision = running ? loop?.lastAudit : view?.revision;
   useLayoutEffect(() => {
+    if (!panel && opener.current) {
+      if (view?.revision !== view?.project.revision) opener.current.focus();
+      opener.current = null;
+    }
+  }, [panel, view]);
+  useLayoutEffect(() => {
     const reveal = { inline: "center", block: "nearest", container: "nearest" } as const;
     selectedVersion.current?.scrollIntoView?.(reveal);
   }, [view?.revision, panel, running, inspectorScope]);
@@ -65,6 +72,26 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
   useEffect(() => {
     if (error || modelError) setCollapsed(false);
   }, [error, modelError]);
+
+  const dirty = Object.keys(changes).length > 0 || Object.values(drafts).some(text => text.trim() && (!running || text !== loop?.input.instruction));
+  useEffect(() => {
+    const block = (e: DragEvent) => { if (e.dataTransfer?.files?.length || e.dataTransfer?.types?.includes("Files")) e.preventDefault(); };
+    window.addEventListener("dragover", block);
+    window.addEventListener("drop", block);
+    return () => { window.removeEventListener("dragover", block); window.removeEventListener("drop", block); };
+  }, []);
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = true; };
+    const leave = (e: MouseEvent) => {
+      const link = e.target instanceof Element && e.target.closest("a[href]");
+      if (link && !e.defaultPrevented && !e.metaKey && !e.ctrlKey && !e.shiftKey && link.getAttribute("target") !== "_blank" &&
+          !link.hasAttribute("download") && !window.confirm("Leave and discard your unsaved changes?")) e.preventDefault();
+    };
+    window.addEventListener("beforeunload", warn);
+    document.addEventListener("click", leave, true);
+    return () => { window.removeEventListener("beforeunload", warn); document.removeEventListener("click", leave, true); };
+  }, [dirty]);
 
   useEffect(() => {
     let current = true;
@@ -131,10 +158,21 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
     job.controller.abort();
     setPhase("Stopping");
     try {
-      await client.stop(id);
+      const result = await client.stop(id);
       if (active.current !== job) return;
-      const saved = await load();
-      stopped(job.input, saved?.revision);
+      let saved = await load();
+      while (result === "stopping" && saved?.project.run && active.current === job) {
+        await new Promise(resolve => setTimeout(resolve, 1000));
+        if (active.current !== job) return;
+        saved = await load();
+      }
+      if (active.current !== job) return;
+      if (result === "stopped") stopped(job.input, saved?.revision);
+      else {
+        setPanel("progress");
+        setPhase(result === "ended" ? "The run had already ended." : "Stopping. The run has ended but cleanup may still be in progress.");
+        setRetry(job.input);
+      }
     } catch (e) {
       showFailure(`Couldn’t confirm the stop. ${problem(e)} Reload to check the project before another run.`);
     } finally {
@@ -184,11 +222,32 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
       if (e.type === "done" || (e.type === "error" && e.code === "stale")) void readScores();
       if (e.type === "error") failure = Object.assign(new Error(e.message), { code: e.code });
     };
+    let refreshed: Awaited<ReturnType<typeof load>>;
     try {
-      if (live) await client.follow(id, on, controller.signal);
-      else await client.run(id, input, on, controller.signal);
-      if (controller.signal.aborted) return;
-      if (failure) throw failure;
+      // Only POST once. A follow replays the whole log, including findings.
+      for (let delay = 1000; ; delay = Math.min(delay * 2, 30_000)) {
+        try {
+          if (live) await client.follow(id, on, controller.signal);
+          else await client.run(id, input, on, controller.signal);
+          if (controller.signal.aborted) return;
+          if (failure) throw failure;
+          if (!progress.done) throw new Error("The connection ended before the run did.");
+          break;
+        } catch (e) {
+          if (controller.signal.aborted) return;
+          refreshed = await load();
+          if (controller.signal.aborted) return;
+          if (!refreshed?.project.run) throw e;
+          live = refreshed.project.run;
+          opened = Math.max(opened, refreshed.revision);
+          setPhase("Reconnecting…");
+          await new Promise(resolve => setTimeout(resolve, delay));
+          if (controller.signal.aborted) return;
+          setPhase("");
+          failure = undefined;
+          progress = { input, phase: "Reconnecting", seats: {}, audits: {}, checks: 0 };
+        }
+      }
       const stored = progress.version?.revision;
       const next = await load();
       if (controller.signal.aborted) return;
@@ -207,8 +266,6 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
       setDrafts(all => ({ ...all, [parts.join(",")]: "" }));
       setPhase("");
     } catch (e) {
-      if (controller.signal.aborted) return;
-      const refreshed = await load();
       if (controller.signal.aborted) return;
       if (isStale(e)) setPendingScores([...pending]);
       if (refreshed && e && typeof e === "object" && "code" in e && e.code === "stopped") {
@@ -238,17 +295,19 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
   useEffect(() => {
     const expires = view?.urlsExpireAt;
     if (!expires || busy) return;
-    const { project, revision } = view;
-    const timer = setTimeout(() => void load(project, revision), Math.max(1000, expires - Date.now() - RENEW_MS));
+    const { generation } = view;
+    const delay = renewal.generation === generation ? renewal.delay : 1000;
+    const timer = setTimeout(async () => {
+      if (!await refresh(generation)) setRenewal({ generation, delay: Math.min(delay * 2, 60_000) });
+    }, Math.max(delay, expires - Date.now() - RENEW_MS));
     return () => clearTimeout(timer);
-  }, [view, busy, load]);
+  }, [view, busy, refresh, renewal]);
   useEffect(() => {
     if (!view || busy || (!maker && !view.project.run)) return;
     const launch = startOnOpen.current;
     startOnOpen.current = false;
     const live = view.project.run;
-    if (live && followed.current !== live.startedAt) {
-      followed.current = live.startedAt;
+    if (live && !error && !historical) {
       setRounds(live.input.fixRounds);
       setMakerId(live.input.lineup.find(s => s.role === "maker")?.model ?? "");
       setAuditorId(live.input.lineup.find(s => s.role === "auditor")?.model ?? "");
@@ -260,7 +319,7 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
     if (launch && maker && !live && !view.revision) {
       void run(view.project.request || "Recreate the motion in this video.", []);
     }
-  }, [view, maker, busy, id]);
+  }, [view, maker, busy, id, error]);
 
   if (!view) return <div className="mx-auto grid max-w-2xl gap-stack py-12">
     <Button href="/motion" variant="quiet" size="lg" icon={ArrowLeft} className="justify-self-start">Projects</Button>
@@ -272,7 +331,9 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
   const current = versions.find(v => v.revision === revision);
   const runVersion = loop?.version?.revision === revision;
   const score = current?.score ?? scores[revision] ?? null;
-  const verdict = scoreVerdict(score, running && !loop?.done && loop?.measuring === revision);
+  const measuring = running && !loop?.done && loop?.measuring === revision;
+  const edited = current?.maker === "You" || current?.maker === "Another person" || preview?.spec.rebranded;
+  const verdict = !score && !measuring && edited ? "Not checked after editing" : scoreVerdict(score, measuring);
   const review = auditRevision ? auditFor(auditRevision, versions, loop, models) : undefined;
   const spec = preview?.spec;
   const report = spec?.report;
@@ -308,10 +369,9 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
       return next;
     }),
   };
-  async function changeLooks(act: () => Promise<unknown>) {
+  async function changeLooks(actions: (() => Promise<Look[]>)[]) {
     setLooking(true); setLookError("");
-    try { await act(); } catch (e) { setLookError(`Couldn’t change the pictures. ${problem(e)}`); }
-    await load(undefined, revision);
+    try { for (const action of actions) updateLooks(await action()); } catch (e) { setLookError(`Couldn’t change the pictures. ${problem(e)}`); }
     setLooking(false);
   }
   const choose = (ids: string[]) => { setPanel(undefined); setTime(playhead.current); select(ids); };
@@ -325,7 +385,7 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
   function undo() {
     setMoveNotice(undefined);
     clearRun();
-    void save(() => client.undo(id, revision));
+    void save(base => client.undo(id, base));
   }
   const missing = report?.notRecreated.length ?? 0;
   const reportLabel = missing ? `${missing} ${missing === 1 ? "thing" : "things"} not recreated` : "Recreation report";
@@ -340,12 +400,16 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
   const progress = running || error || failure || retry || modelError;
   const showingProgress = panel === "progress" || (!panel && !inspecting && !collapsed && !!progress);
   const showPanel = panel || inspecting || showingProgress;
+  function toggle(next: typeof panel, button: HTMLButtonElement) {
+    opener.current = button;
+    setPanel(panel === next ? undefined : next);
+  }
   function closePanel() {
     if (showingProgress) setCollapsed(true);
     if (inspecting) choose([]);
     else setPanel(undefined);
     if (panel === "score") measurementButton.current?.focus();
-    else ask.current?.focus();
+    else if (!historical) ask.current?.focus();
   }
   return <div className="motion-studio mx-auto flex max-w-7xl flex-col text-foreground wrap-anywhere">
     <span aria-live="polite" className="sr-only">
@@ -360,16 +424,16 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
       {report && <Button variant="quiet" size="lg" pressed={panel === "report"} icon={ChevronDown}
         aria-label={reportLabel}
         className="whitespace-nowrap px-2 text-xs max-sm:[&_svg]:hidden sm:text-sm"
-        onClick={() => { setMoveNotice(undefined); setPanel(panel === "report" ? undefined : "report"); }}>
+        onClick={(e: React.MouseEvent<HTMLButtonElement>) => { setMoveNotice(undefined); toggle("report", e.currentTarget); }}>
         {missing ? <><span className="sm:hidden">{missing} not recreated</span><span className="max-sm:hidden">{reportLabel}</span></> : reportLabel}
       </Button>}
-      <IconButton icon={Images} label="Pictures for the look" size="lg" pressed={panel === "look"} onClick={() => setPanel(panel === "look" ? undefined : "look")} />
-      {preview && <Export key={revision} client={client} id={id} revision={revision} />}
+      <IconButton icon={Images} label="Pictures for the look" size="lg" pressed={panel === "look"} onClick={(e: React.MouseEvent<HTMLButtonElement>) => toggle("look", e.currentTarget)} />
+      {current && <Export client={client} id={id} revision={revision} />}
     </header>
     <div className="contents lg:flex lg:flex-1 lg:gap-stack">
       <div className="contents min-w-0 lg:flex lg:flex-1 lg:flex-col">
         <Stage project={project} preview={preview} generation={view.generation} playhead={playhead} selection={selection}
-          refresh={async () => (await load(project, revision))?.generation} jump={jump} onTime={ms => { if (selection.length) setTime(ms); }}
+          refresh={refresh} jump={jump} onTime={ms => { if (selection.length) setTime(ms); }}
           select={choose} move={historical || running ? undefined : edit => apply(async () => edit)}
           score={current && <div aria-live="polite" className="text-xs text-muted-foreground">
             {score ? <Button ref={measurementButton} size="lg" variant="quiet" icon={ChevronDown} pressed={panel === "score"}
@@ -393,12 +457,12 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
           </FilterRow>
           {review?.label && review.revision === revision && <Button size="lg" variant="quiet" icon={ListChecks} pressed={panel === "audit" || (running && showingProgress)}
             className="max-w-1/2 px-2 text-xs max-md:[&_svg]:hidden md:text-sm" aria-label={`Audit · ${review.label}`}
-            onClick={() => setPanel(running ? "progress" : panel === "audit" ? undefined : "audit")}>
+            onClick={(e: React.MouseEvent<HTMLButtonElement>) => running ? setPanel("progress") : toggle("audit", e.currentTarget)}>
             <span className="truncate max-md:hidden">{review.label}</span>
             <span className="md:hidden">{review.shortLabel}</span>
           </Button>}
           {runVersion && !progress && !review?.label && <IconButton size="lg" icon={History} label="Show progress" pressed={panel === "progress"}
-            onClick={() => setPanel(panel === "progress" ? undefined : "progress")} />}
+            onClick={(e: React.MouseEvent<HTMLButtonElement>) => toggle("progress", e.currentTarget)} />}
           <IconButton size="lg" icon={Undo2} label="Undo" disabled={blocked || !current?.canUndo}
             onClick={undo} />
         </section>}
@@ -447,8 +511,8 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
           {panel === "report" && spec && <Report key={revision} spec={spec} version={current} unmeasured={project.unmeasured} />}
           {panel === "look" && <div className="grid gap-stack">
             <p className="text-sm text-muted-foreground">The maker takes the look from these and the motion from the video. They count from the next run.</p>
-            <Looks pictures={project.looks} disabled={looking || busy} add={files => void changeLooks(async () => { for (const f of files) await client.addLook(id, f); })}
-              remove={look => void changeLooks(() => client.removeLook(id, look))} />
+            <Looks pictures={project.looks} disabled={looking || busy} add={files => void changeLooks(files.map(file => () => client.addLook(id, file)))}
+              remove={look => void changeLooks([() => client.removeLook(id, look)])} />
             {lookError && <p role="alert" className="text-sm text-destructive">{lookError}</p>}
           </div>}
           {panel === "parts" && preview && <Parts preview={preview} selection={selection} select={choose} />}
@@ -467,7 +531,7 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
       {historical ? <Surface variant="pill" className="w-full! justify-between gap-1 px-1">
         <p className="pl-3 text-sm max-sm:sr-only">Viewing version {revision}</p>
         <span aria-hidden className="pl-2 text-sm sm:hidden">V{revision}</span>
-        <Button size="lg" className="ml-auto max-sm:px-2 max-sm:text-sm max-sm:[&_svg]:hidden" icon={RotateCcw} disabled={busy} onClick={() => save(() => client.restore(id, revision, project.revision))}>Restore as new version</Button>
+        <Button size="lg" className="ml-auto max-sm:px-2 max-sm:text-sm max-sm:[&_svg]:hidden" icon={RotateCcw} disabled={busy} onClick={() => save(base => client.restore(id, revision, base))}>Restore as new version</Button>
         <Button size="lg" variant="quiet" className="max-sm:px-2 max-sm:text-sm" disabled={busy} onClick={() => visit(project.revision)}>Back to latest</Button>
       </Surface> : <form className="min-w-0" onSubmit={e => {
         e.preventDefault();
@@ -485,7 +549,7 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
             value={draft} readOnly={running} onChange={e => setDrafts({ ...drafts, [scope]: e.target.value })} />
           <Button icon={SlidersHorizontal} size="lg" variant="quiet" className="min-w-11 px-3 text-sm" pressed={panel === "lineup"}
             onClick={() => setPanel(panel === "lineup" ? undefined : "lineup")}><span className="max-w-48 truncate max-md:sr-only">{maker?.label}{auditor && ` + ${auditor.label}`} · Lineup</span></Button>
-          {running ? <Button size="lg" icon={Square} onClick={stop}>Stop</Button> :
+          {running ? <Button size="lg" icon={Square} busy={phase === "Stopping"} onClick={stop}>Stop</Button> :
             <Button size="lg" type="submit" icon={ArrowUp} className="min-w-11 px-3 text-sm" disabled={busy || !maker || (!draft.trim() && !sameRetry && !!revision)}>
               <span className="max-sm:sr-only">{sameRetry ? "Retry" : revision ? "Ask" : "Make component"}</span>
             </Button>}

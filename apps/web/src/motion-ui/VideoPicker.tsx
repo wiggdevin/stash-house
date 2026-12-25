@@ -16,10 +16,11 @@ export const videoItem = ({ id, title, playable }: Pick<ItemSummary, "id" | "tit
 export function VideoPicker({ choose, close }: { choose: (item: VideoItem) => void; close: () => void }) {
   const scoped = useScopedPath();
   const [query, setQuery] = useState("");
-  const [cursor, setCursor] = useState<string | null>(null);
+  const [pageRequest, request] = useState<{ cursor: string | null }>({ cursor: null });
   const [page, setPage] = useState<{ items: ItemSummary[]; next: string | null }>();
   const [error, setError] = useState("");
   useEffect(() => {
+    const { cursor } = pageRequest;
     const stop = new AbortController();
     const timer = setTimeout(() => {
       api.items({ kinds: "video,motion", q: query.trim() || undefined, limit: 24 }, cursor, stop.signal).then(({ items, pageInfo }) => {
@@ -30,17 +31,17 @@ export function VideoPicker({ choose, close }: { choose: (item: VideoItem) => vo
       }, e => { if (!stop.signal.aborted) setError(`Couldn’t load your videos. ${problem(e)}`); });
     }, cursor || !query ? 0 : 250);
     return () => { clearTimeout(timer); stop.abort(); };
-  }, [query, cursor]);
+  }, [query, pageRequest]);
   return <Panel title="Choose a video" close={close}>
-    <Field type="search" label="Search your videos" value={query} onChange={e => { setCursor(null); setQuery(e.target.value); }} className="min-h-11" />
+    <Field type="search" label="Search your videos" value={query} onChange={e => { setPage(undefined); setError(""); request({ cursor: null }); setQuery(e.target.value); }} className="min-h-11" />
     {error && <p role="alert" className="text-destructive">{error}</p>}
-    {!error && !page?.items.length && <p role="status" className="text-muted-foreground">{page ? "No videos found." : "Loading videos…"}</p>}
+    {!error && !page?.next && !page?.items.length && <p role="status" className="text-muted-foreground">{page ? "No videos found." : "Loading videos…"}</p>}
     <MediaGrid className="sm:grid-cols-3">
       {page?.items.map(item => <Action key={item.id} className={`min-w-0 rounded-card text-left ${focusRing}`} onClick={() => choose(videoItem(item))}>
         <MediaTile src={item.cover && scoped(mediaUrl(item.cover.media))} label="No preview" />
         <span className="mt-1 block truncate text-sm">{item.title || "Untitled video"}</span>
       </Action>)}
     </MediaGrid>
-    {page?.next && <Button size="lg" variant="secondary" onClick={() => setCursor(page.next)}>Show more</Button>}
+    {page?.next && <Button size="lg" variant="secondary" onClick={() => { setError(""); request({ cursor: page.next }); }}>Show more</Button>}
   </Panel>;
 }

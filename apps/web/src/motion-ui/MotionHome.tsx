@@ -47,17 +47,20 @@ export function MotionHome({ client = motionClient, item: start, links = true }:
     return () => { current = false; active.current?.abort(); };
   }, [client]);
 
+  const choice = useRef(0);
   function choose(video?: File) {
     if (!video || active.current) return;
     const valid = video.type.startsWith("video/") || (!video.type && /\.(mp4|mov|webm|m4v)$/i.test(video.name));
     setError(valid ? "" : "Choose a video file to begin.");
     setFile(valid ? video : undefined);
-    if (valid) { setItem(undefined); setLink(""); }
+    if (valid) { choice.current++; setItem(undefined); setLink(""); }
   }
-  function chooseItem(next: VideoItem) { setItem(next); setFile(undefined); setLink(""); setError(""); setPicking(false); }
+  function chooseItem(next: VideoItem) { choice.current++; setItem(next); setFile(undefined); setLink(""); setError(""); setPicking(false); }
   function addLooks(files: File[]) {
     const pictures = files.filter(f => f.type.startsWith("image/")), room = LOOKS_MAX - looks.length;
-    setError(pictures.length > room ? `Use at most ${LOOKS_MAX} pictures for the look.` : "");
+    const invalid = files.find(file => !pictures.includes(file));
+    setError(invalid ? `Skipped ${invalid.name}. Choose a picture.` :
+      pictures[room] ? `Skipped ${pictures[room].name}. Use at most ${LOOKS_MAX} pictures for the look.` : "");
     setLooks([...looks, ...pictures.slice(0, room).map(file => ({ id: crypto.randomUUID(), name: file.name, url: URL.createObjectURL(file), file }))]);
   }
   const kept = useRef(looks);
@@ -65,14 +68,14 @@ export function MotionHome({ client = motionClient, item: start, links = true }:
   useEffect(() => () => kept.current.forEach(l => URL.revokeObjectURL(l.url)), []);
   useEffect(() => {
     if (!start) return;
-    let current = true;
+    const lookup = ++choice.current;
     api.item(start).then(found => {
-      if (!current) return;
+      if (lookup !== choice.current) return;
       const media = found.kind === "video" || found.kind === "motion" ? found.payload.media : null;
       if (media) chooseItem(videoItem({ id: found.id, title: found.title, playable: media }));
       else setError("This item has no video. Choose another one.");
-    }, e => { if (current) setError(`Couldn’t open this item. ${problem(e)} Choose a video instead.`); });
-    return () => { current = false; };
+    }, e => { if (lookup === choice.current) setError(`Couldn’t open this item. ${problem(e)} Choose a video instead.`); });
+    return () => { choice.current++; };
   }, [start]);
   const source: VideoSource | undefined = link.trim() ? { url: link.trim() } : item ? { item: item.id } : file && { file };
 
@@ -91,8 +94,8 @@ export function MotionHome({ client = motionClient, item: start, links = true }:
     const drop = (e: DragEvent) => { 
       e.preventDefault(); setDragging(false);
       const files = [...e.dataTransfer?.files ?? []], pictures = files.filter(f => f.type.startsWith("image/"));
-      if (pictures.length && !active.current) dropLooks.current(pictures);
       if (files.length > pictures.length) choose(files.find(f => !pictures.includes(f)));
+      if (pictures.length && !active.current) dropLooks.current(pictures);
     };
     window.addEventListener("dragover", over);
     window.addEventListener("dragleave", leave);
@@ -105,7 +108,7 @@ export function MotionHome({ client = motionClient, item: start, links = true }:
   }, []);
 
   async function create() {
-    if (!source || active.current) return;
+    if (!source || (models && !maker) || active.current) return;
     const job = new AbortController();
     active.current = job;
     setError("");
@@ -144,7 +147,7 @@ export function MotionHome({ client = motionClient, item: start, links = true }:
           <div className="flex flex-wrap items-end gap-2">
             <Button size="lg" variant="secondary" icon={LayoutGrid} disabled={!!progress} onClick={() => setPicking(true)}>From your library</Button>
             {links && <div className="min-w-48 flex-1"><Field type="url" inputMode="url" label="Or a link to a video file" disabled={!!progress}
-              value={link} onChange={e => { setLink(e.target.value); setError(""); }} className="min-h-11 bg-page" /></div>}
+              value={link} onChange={e => { choice.current++; setLink(e.target.value); setError(""); }} className="min-h-11 bg-page" /></div>}
             <Looks pictures={looks} add={addLooks} disabled={!!progress} remove={id => setLooks(looks.filter(l => {
               if (l.id === id) URL.revokeObjectURL(l.url);
               return l.id !== id;
@@ -165,8 +168,9 @@ export function MotionHome({ client = motionClient, item: start, links = true }:
                 else { setMaker(next); if (id === auditor?.id) setAuditor(undefined); }
               }} />}
             <Button type="submit" icon={ArrowRight} className="col-span-full row-start-2 flex-row-reverse px-3 text-sm lg:col-span-1 lg:col-start-3 lg:row-start-1"
-              disabled={!source} size="lg">{error && source ? "Retry" : "Make component"}</Button>
+              disabled={!source || (!!models && !maker)} size="lg">{error && source ? "Retry" : "Make component"}</Button>
           </div>}
+          {models && !maker && <p role="status" className="text-sm text-muted-foreground">No maker is available. Connect a maker to start.</p>}
           {models === null && <p role="status" className="text-sm text-muted-foreground">Couldn’t load makers. The studio will use the default maker.</p>}
           {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         </div>

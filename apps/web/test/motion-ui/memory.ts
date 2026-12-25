@@ -125,7 +125,7 @@ export function memoryClient(input = card()): MotionStudioClient {
       const job = running.get(id);
       if (job) await listen(job, on, signal);
     },
-    async stop(id) { running.delete(id); const e = entry(id); e.project = { ...e.project, run: null }; },
+    async stop(id) { running.delete(id); const e = entry(id); e.project = { ...e.project, run: null }; return "stopped"; },
     async edit(id, { baseRevision, edit }) {
       const e = entry(id, baseRevision);
       const result = applyMotionEdit(snapshot(e).spec, MotionStudioEditSchema.parse(edit));

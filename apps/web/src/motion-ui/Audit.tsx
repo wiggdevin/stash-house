@@ -42,7 +42,7 @@ function Findings({ audit, names, jump }: Actions & { audit: MotionAuditView }) 
           </span>
           <span>{f.issue}</span>
           <span className="text-muted-foreground"><span className="font-medium">Suggested fix</span> · {f.fix}</span>
-          {answer && <span><span className="font-medium">{answer.done === "fixed" ? "Fixed in a later version" : "Left as it is"}</span> · {answer.why}</span>}
+          {answer && <span><span className="font-medium">{answer.done === "fixed" ? "Maker says it was fixed later" : "Left as it is"}</span> · {answer.why}</span>}
         </Row>
       </li>;
     })}
@@ -59,7 +59,7 @@ function EarlierFindings({ revision, audit, ...actions }: Actions & { revision: 
     <Row aria-expanded={open} className="gap-float px-2 text-sm" onClick={() => setOpen(!open)}>
       <Icon aria-hidden className="size-4 shrink-0" />
       <span>{count} {count === 1 ? "difference" : "differences"} found in V{revision}
-        {fixed > 0 && ` · ${fixed} fixed`}{left > 0 && ` · ${left} left`}</span>
+        {fixed > 0 && ` · Maker reports ${fixed} fixed`}{left > 0 && ` · ${left} left`}</span>
     </Row>
     {open && <Findings audit={audit} {...actions} />}
   </div>;

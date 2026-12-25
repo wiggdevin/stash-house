@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { MOTION_MODEL_REGISTRY } from "@stash/schema";
 import { MotionHome } from "@/motion-ui/MotionHome";
 import { MotionStudio } from "@/motion-ui/MotionStudio";
-import { scoreText, type MotionStudioClient, type RunEvent, type RunInput } from "@/motion-ui/client";
+import { motionClient, scoreText, type MotionStudioClient, type RunEvent, type RunInput } from "@/motion-ui/client";
 import { buildPreview } from "@/motion-ui/preview";
 import { renderUI } from "../ui/render";
 import { ad, card, COLOUR_CLIP } from "../../../../packages/maker/test/fixtures/motion-studio";
@@ -249,6 +249,7 @@ const measuring = { type: "phase", phase: "Measuring the match with the video" }
 it("puts the measured verdict before even a perfect move count and handles footage", () => {
   expect(scoreText(null)).toBe("Match not checked yet");
   expect(scoreText(null, true)).toBe("Measuring the match…");
+  expect(scoreText({ ...miss, total: 0, matched: 0 })).toBe("Doesn’t match yet · No moves to compare");
   expect(scoreText(pass)).toBe("Matches · 5 of 5 moves matched");
   expect(scoreText(miss)).toBe("Doesn’t match yet · 5 of 5 moves matched");
   expect(scoreText({ ...miss, verdict: "not_fully_measured" })).toBe("Not fully measured · 5 of 5 moves matched");
@@ -945,6 +946,39 @@ it("keeps the shared clock moving beyond the reference and loops without startin
   expect(reference.play).not.toHaveBeenCalled();
 });
 
+it("skips a same-render edit after a failed write and allows a fresh retry", async () => {
+  const client = await open();
+  const edit = vi.spyOn(client, "edit").mockRejectedValueOnce(new Error("Write refused"));
+  connect().hit("title");
+  change("X", "10");
+  change("Y", "20");
+  await act(async () => { enter("X"); enter("Y"); });
+  expect(edit).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole("alert").textContent).toContain("Write refused");
+  expect(value("Y")).toBe("20");
+  enter("Y");
+  await version(2);
+  expect((await client.version("1", 2)).spec.offsets.title).toEqual({ x: 0, y: 20 });
+});
+
+it("uses the latest queued base for undo and restore, keeping the chosen restore source", async () => {
+  const client = await open();
+  const undo = vi.spyOn(client, "undo"), restore = vi.spyOn(client, "restore");
+  connect().hit("title");
+  change("X", "10");
+  enter("X");
+  await version(2);
+  change("Y", "20");
+  await act(async () => { enter("Y"); click("Undo"); });
+  expect(undo).toHaveBeenCalledWith("1", 3);
+  expect((await client.version("1", 4)).spec.offsets.title).toEqual({ x: 10, y: 0 });
+  click(/^V1 ·/);
+  await screen.findByText("Viewing version 1");
+  await act(async () => { click("Restore as new version"); click("Restore as new version"); });
+  expect(restore.mock.calls).toEqual([["1", 1, 4], ["1", 1, 5]]);
+  expect((await client.version("1", 6)).spec.offsets).toEqual({});
+});
+
 it("steps back through the edit stack without undoing an undo", async () => {
   const client = await open();
   connect().hit("title");
@@ -1282,7 +1316,7 @@ it("shows the current seat, next turn and phase through the loop, keeping answer
     expect(button(/Too low/)).toBeTruthy();
   }
   run.emit({ ...working, status: "Done" }, { type: "answer", finding: 1, done: "fixed", why: "Raised it 8 px." });
-  expect(button(/Too low/).textContent).toContain("Fixed in a later version");
+  expect(button(/Too low/).textContent).toContain("Maker says it was fixed later");
   expect(button(/Too big/).textContent).not.toContain("Left");
   run.emit({ type: "answer", finding: 2, done: "left", why: "The asset was removed." }, checking);
   expect(button(/Too big/).textContent).toContain("Left as it is");
@@ -1291,11 +1325,11 @@ it("shows the current seat, next turn and phase through the loop, keeping answer
   run.emit({ ...checking, status: "Done" }, { type: "audit", revision: 5, verdict: "pass", summary: "The timing looks right." },
     { type: "done", check: "passed" });
   await run.finish();
-  expect(screen.getByText("Match not checked yet")).toBeTruthy();
+  expect(screen.getByText("Not checked after editing")).toBeTruthy();
   click(/Audit · Codex found nothing more to fix/);
   expect(screen.getByText("The timing looks right.")).toBeTruthy();
   expect(screen.queryByText(/Too low|Raised it/)).toBeNull();
-  click("2 differences found in V2 · 1 fixed · 1 left");
+  click("2 differences found in V2 · Maker reports 1 fixed · 1 left");
   expect(button(/Too low/).textContent).toContain("Raised it 8 px.");
   const reveal = vi.fn();
   Object.defineProperty(button(/^V2 ·/), "scrollIntoView", { value: reveal });
@@ -1303,7 +1337,7 @@ it("shows the current seat, next turn and phase through the loop, keeping answer
   await screen.findByText("Viewing version 2");
   expect(reveal).toHaveBeenCalledWith(expect.objectContaining({ inline: "center" }));
   click(/Audit · Codex found 2 differences/);
-  expect(button(/Too low/).textContent).toMatch(/Fixed in a later version.*Raised it 8 px/);
+  expect(button(/Too low/).textContent).toMatch(/Maker says it was fixed later.*Raised it 8 px/);
   expect(button(/Too big/).textContent).toMatch(/Left as it is.*asset was removed/);
   click(/Part is gone/);
   expect(value("Playhead")).toBe("1000");
@@ -1332,8 +1366,8 @@ it.each(["passed", "open"] as const)("opens the preceding stored findings from a
   click(/^Audit · Astra/);
   expect(screen.queryByText("Too low")).toBeNull();
   if (check === "open") expect(button(/Too early/)).toBeTruthy();
-  click("8 differences found in V3 · 8 fixed");
-  expect(screen.getAllByText("Fixed in a later version")).toHaveLength(8);
+  click("8 differences found in V3 · Maker reports 8 fixed");
+  expect(screen.getAllByText("Maker says it was fixed later")).toHaveLength(8);
   click(/Part is gone/);
   expect(value("Playhead")).toBe("420");
   expect(field(ask)).toBeTruthy();
@@ -1360,7 +1394,7 @@ it("uses the Parts names for answered findings and keeps missing IDs intact", as
   click(/Audit · Astra found 3 differences/);
   const rows = within(screen.getByRole("list", { name: "Findings" })).getAllByRole("button");
   expect(rows[0]!.textContent).toContain(`1. ${label}`);
-  expect(rows[0]!.textContent).toContain("Fixed in a later version · Raised it.");
+  expect(rows[0]!.textContent).toContain("Maker says it was fixed later · Raised it.");
   expect(rows[1]!.textContent).toContain(`2. ${cardName}`);
   expect(rows[2]!.textContent).toContain("3. lost-label · Part is gone");
   fireEvent.click(rows[0]!);
@@ -1563,7 +1597,7 @@ it.each(["stale", "done"])("picks up a silent score after an edit ended the stre
     read.mockClear();
     await act(() => vi.advanceTimersByTimeAsync(5_000));
     expect(read).toHaveBeenCalledTimes(1);
-    expect(screen.getByText("Match not checked yet")).toBeTruthy();
+    expect(screen.getByText("Not checked after editing")).toBeTruthy();
     await act(() => vi.advanceTimersByTimeAsync(300_000));
     expect(read).toHaveBeenCalledTimes(1);
   } finally { vi.useRealTimers(); }
@@ -1587,7 +1621,7 @@ it.each(["stop", "failure"])("ends measurement on %s without implying a score is
     await run.finish();
   }
   await screen.findByRole("button", { name: "Retry" });
-  expect(screen.getByText("Match not checked yet")).toBeTruthy();
+  expect(screen.getByText("Not checked after editing")).toBeTruthy();
   expect(screen.queryByText(/Measuring/)).toBeNull();
 });
 
@@ -1607,3 +1641,211 @@ it("shows a new offset warning once by the result and offers immediate undo", as
   await screen.findByText("Viewing version 2");
   expect(screen.queryByText(warning)).toBeNull();
 });
+
+it("follows a live project again with backoff after repeated cuts on reload", async () => {
+  const client = memoryClient(), read = client.open;
+  const { id } = await client.create({ source: { file: video() }, request: "" }, () => {}, signal());
+  let live = true;
+  client.open = async id => ({ ...await read(id), run: live ? { input: initial, startedAt: 12 } : null });
+  const start = vi.spyOn(client, "run");
+  const follow = vi.spyOn(client, "follow").mockRejectedValueOnce(new Error("Dropped"))
+    .mockRejectedValueOnce(new Error("Dropped again")).mockImplementationOnce(async (_, on) => {
+      live = false;
+      on({ ...working, status: "Stopped" });
+      on({ type: "error", code: "stopped", message: "Stopped" });
+    });
+  vi.useFakeTimers();
+  try {
+    await act(async () => { renderUI(<MotionStudio client={client} id={id} />); });
+    expect(follow).toHaveBeenCalledTimes(1);
+    await act(() => vi.advanceTimersByTimeAsync(1000));
+    expect(follow).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(button("Stop")).toBeTruthy();
+    await act(() => vi.advanceTimersByTimeAsync(1999));
+    expect(follow).toHaveBeenCalledTimes(2);
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(follow).toHaveBeenCalledTimes(3);
+    expect(start).not.toHaveBeenCalled();
+    expect(screen.getByRole("status").textContent).toBe("Stopped");
+  } finally { vi.useRealTimers(); }
+});
+
+it("applies a late picture reply without reopening an earlier version", async () => {
+  const client = await open(), add = client.addLook;
+  let release!: () => void;
+  client.addLook = async (id, file) => {
+    await new Promise<void>(resolve => { release = resolve; });
+    return add(id, file);
+  };
+  click("Pictures for the look");
+  fireEvent.change(screen.getByLabelText("Pictures for the look", { selector: "input" }), {
+    target: { files: [new File([], "Late.png", { type: "image/png" })] },
+  });
+  click("Close panel");
+  connect().hit("title");
+  change("Copy", "After");
+  enter("Copy");
+  await version(2);
+  const read = vi.spyOn(client, "version");
+  await act(async () => release());
+  expect(button(/^V2 ·/).getAttribute("aria-pressed")).toBe("true");
+  expect(value("Copy")).toBe("After");
+  click("Pictures for the look");
+  expect(screen.getByAltText("Late.png")).toBeTruthy();
+  expect(read).not.toHaveBeenCalled();
+});
+
+it("preserves linked brand names through Copy and Brand edits, including a rename", async () => {
+  const client = await open(memoryClient(ad()));
+  click(/Parts ·/);
+  click("kicker");
+  expect(value("Copy")).toBe("New from Pebble");
+  change("Copy", "Only from Pebble");
+  enter("Copy");
+  await version(2);
+  expect((await client.version("1", 2)).spec.slots[0]).toMatchObject({ value: "Only from {brand.name}" });
+  click(/Brand ·/);
+  change("Copy · kicker", "Only from Pebble today");
+  change("Copy · logo", "Different");
+  change("Name", "River");
+  click("Apply brand");
+  await version(3);
+  expect(value("Copy · kicker")).toBe("Only from River today");
+  expect(value("Copy · logo")).toBe("Different");
+  expect(screen.getByText("Not checked after editing")).toBeTruthy();
+});
+
+it("keeps a stored edit and reloads its preview without resubmitting", async () => {
+  const client = await open(), edit = vi.spyOn(client, "edit");
+  vi.spyOn(client, "version").mockRejectedValueOnce(new Error("Preview unavailable"));
+  connect().hit("title");
+  change("Copy", "Stored");
+  enter("Copy");
+  await screen.findByText(/Preview unavailable/);
+  expect(button(/^V2 ·/).getAttribute("aria-pressed")).toBe("true");
+  click("Reload");
+  await screen.findByLabelText("Running component");
+  connect().hit("title");
+  expect(value("Copy")).toBe("Stored");
+  change("Copy", "Again");
+  enter("Copy");
+  await version(3);
+  expect(edit.mock.calls.map(([, input]) => input.baseRevision)).toEqual([1, 2]);
+});
+
+it("does not let an old frame refresh cancel a new version load", async () => {
+  const client = await open();
+  const old = connect(), versionOf = client.version;
+  let release!: () => void;
+  const read = vi.spyOn(client, "version").mockImplementationOnce(async (id, n) => {
+    await new Promise<void>(resolve => { release = resolve; });
+    return versionOf(id, n);
+  });
+  old.hit("title");
+  change("Copy", "Next");
+  enter("Copy");
+  await waitFor(() => expect(read).toHaveBeenCalledOnce());
+  old.reply({ type: "error", message: "Old URL expired" });
+  await act(async () => release());
+  expect(read).toHaveBeenCalledOnce();
+  expect(value("Copy")).toBe("Next");
+});
+
+it("backs off failed media renewals", async () => {
+  const client = memoryClient(), versionOf = client.version;
+  const { id } = await client.create({ source: { file: video() }, request: "" }, () => {}, signal());
+  await client.run(id, initial, () => {}, signal());
+  const load = vi.spyOn(client, "version").mockResolvedValueOnce({
+    ...await versionOf(id, 1), urls: { extra: "/media" }, urlsExpireAt: Date.now(),
+  }).mockRejectedValue(new Error("Unavailable"));
+  vi.useFakeTimers();
+  try {
+    await act(async () => { renderUI(<MotionStudio id={id} client={client} />); });
+    await act(() => vi.advanceTimersByTimeAsync(1000));
+    expect(load).toHaveBeenCalledTimes(2);
+    await act(() => vi.advanceTimersByTimeAsync(1999));
+    expect(load).toHaveBeenCalledTimes(2);
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(load).toHaveBeenCalledTimes(3);
+  } finally { vi.useRealTimers(); }
+});
+
+it("keeps an export on its original revision and returns menu focus without clearing selection", async () => {
+  const client = await open();
+  connect().hit("title");
+  click("Export");
+  button("HTML").focus();
+  fireEvent.keyDown(button("HTML"), { key: "Escape" });
+  expect(document.activeElement).toBe(button("Export"));
+  expect(field(scoped)).toBeTruthy();
+  let finish!: () => void;
+  const download = vi.spyOn(client, "exportFile").mockImplementation(async () => {
+    await new Promise<void>(resolve => { finish = resolve; });
+    return new Blob(["example"]);
+  });
+  vi.stubGlobal("URL", class extends URL {
+    static createObjectURL() { return "blob:download"; }
+    static revokeObjectURL() {}
+  });
+  let filename = "";
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) { filename = this.download; });
+  click("Export");
+  click("HTML");
+  expect(document.activeElement).toBe(button("Cancel"));
+  change("Copy", "Next");
+  enter("Copy");
+  await version(2);
+  expect(download.mock.calls[0]?.[1]).toBe(1);
+  expect(download.mock.calls[0]?.[4].aborted).toBe(false);
+  await act(async () => finish());
+  expect(filename).toBe("motion-v1.html");
+  expect(document.activeElement).toBe(button("Export"));
+});
+
+it("uses the stored revision even if a frame refresh started during the write", async () => {
+  const client = await open(), edit = client.edit;
+  let release!: () => void;
+  client.edit = async (id, input) => {
+    await new Promise<void>(resolve => { release = resolve; });
+    return edit(id, input);
+  };
+  const frame = connect();
+  frame.hit("title");
+  change("Copy", "Saved");
+  enter("Copy");
+  await act(async () => {});
+  frame.reply({ type: "error", message: "Expired" });
+  await act(async () => release());
+  expect(button(/^V2 ·/).getAttribute("aria-pressed")).toBe("true");
+  expect(value("Copy")).toBe("Saved");
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("warns about an unsaved draft, prevents file drops and returns historical focus", async () => {
+  await open();
+  expect(fireEvent.drop(window, { dataTransfer: { files: [video()] } })).toBe(false);
+  const leaving = () => window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+  expect(leaving()).toBe(true);
+  change(ask, "Draft");
+  expect(leaving()).toBe(false);
+  change(ask, "");
+  expect(leaving()).toBe(true);
+  connect().hit("title");
+  change("X", "2");
+  enter("X");
+  await version(2);
+  click(/^V1 ·/);
+  await screen.findByText("Viewing version 1");
+  click("Recreation report");
+  button("Close panel").focus();
+  click("Close panel");
+  expect(document.activeElement).toBe(button("Recreation report"));
+});
+
+it.each([[202, true, "stopping"], [200, false, "ended"], [200, true, "stopped"]] as const)(
+  "distinguishes the stop response %s with stopped=%s", async (status, stopped, expected) => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ stopped }, { status })));
+    expect(await motionClient.stop("1")).toBe(expected);
+  },
+);

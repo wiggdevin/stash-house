@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { api } from "@/library/api-client";
 import { MotionHome } from "@/motion-ui/MotionHome";
@@ -51,8 +51,8 @@ it("sends a link with the pictures for the look, and offers no link where they a
   const client = memoryClient(), create = vi.spyOn(client, "create");
   const home = renderUI(<MotionHome client={client} />);
   fireEvent.change(screen.getByLabelText("Or a link to a video file"), { target: { value: " https://example.test/a.mp4 " } });
-  fireEvent.change(screen.getByLabelText("Pictures for the look"), { target: { files: ["a", "b", "c", "d", "e"].map(picture) } });
-  expect(screen.getByRole("alert").textContent).toMatch(/at most 4/);
+  fireEvent.change(screen.getByLabelText("Pictures for the look"), { target: { files: ["a", "b", "c", "d", "e.png"].map(picture) } });
+  expect(screen.getByRole("alert").textContent).toMatch(/Skipped e\.png.*at most 4/);
   click("Remove a");
   click("Retry");
   await waitFor(() => expect(create).toHaveBeenCalled());
@@ -75,4 +75,40 @@ it("changes the pictures of a project in the studio", async () => {
   click("Remove Mood");
   await waitFor(() => expect(screen.queryByAltText("Mood")).toBeNull());
   expect((await client.open(id)).looks.map(l => l.name)).toEqual(["Second"]);
+});
+
+it("retries the failed page, skips false empty states and drops an old search cursor", async () => {
+  const items = vi.spyOn(api, "items")
+    .mockResolvedValueOnce({ items: [], pageInfo: { nextCursor: "more" } } as never)
+    .mockRejectedValueOnce(new Error("Offline"))
+    .mockResolvedValueOnce({ items: [{ id: "v1", title: "Next video", playable: media, cover: null }], pageInfo: { nextCursor: "old" } } as never)
+    .mockResolvedValueOnce({ items: [], pageInfo: { nextCursor: null } } as never);
+  renderUI(<MotionHome client={memoryClient()} />);
+  click("From your library");
+  fireEvent.click(await screen.findByText("Show more"));
+  expect(screen.queryByText("No videos found.")).toBeNull();
+  await screen.findByText(/Offline/);
+  click("Show more");
+  await screen.findByText("Next video");
+  expect(items.mock.calls[2]?.[1]).toBe("more");
+  fireEvent.change(screen.getByLabelText("Search your videos"), { target: { value: "none" } });
+  expect(screen.queryByText("Show more")).toBeNull();
+  await screen.findByText("No videos found.");
+  expect(items.mock.calls[3]?.[1]).toBeNull();
+});
+
+it("keeps a newer video choice when the initial item arrives and blocks unavailable makers", async () => {
+  let release!: () => void;
+  vi.spyOn(api, "item").mockImplementationOnce(async () => {
+    await new Promise<void>(resolve => { release = resolve; });
+    return { id: "old", title: "Older", kind: "video", payload: { media } } as never;
+  });
+  const client = memoryClient();
+  client.models = async () => [];
+  renderUI(<MotionHome client={client} item="old" />);
+  fireEvent.change(screen.getByLabelText("Reference video"), { target: { files: [new File([], "New.mp4", { type: "video/mp4" })] } });
+  await act(async () => release());
+  expect(screen.getByText("New.mp4")).toBeTruthy();
+  expect(screen.getByText(/No maker is available/)).toBeTruthy();
+  expect(make().disabled).toBe(true);
 });

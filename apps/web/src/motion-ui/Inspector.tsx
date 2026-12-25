@@ -6,7 +6,7 @@ import { Field, Row } from "@/ui";
 import { inputClass } from "@/maker-canvas/fields";
 import { cn } from "@/lib/cn";
 import { pathTo, pick, type Preview } from "./preview";
-import { properties, type Property } from "./properties";
+import { linkedCopy, properties, type Property } from "./properties";
 
 export type Save = (make: (upload: (file: File) => Promise<MediaRef>) => Promise<MotionStudioEdit>) => Promise<boolean>;
 export type Drafts = Record<string, string | File>;
@@ -155,9 +155,12 @@ export function Brand({ spec, save, drafts, set, clear, busy }: FormProps & { sp
     const form = e.currentTarget;
     const changes = (prefix: string) => Object.fromEntries(changed.filter(([k]) => k.startsWith(prefix))
       .map(([k]) => [k.slice(prefix.length), String(drafts["brand:" + k])]));
+    const text = changes("copy-");
+    for (const slot of spec.slots) if (slot.kind === "text" && Object.hasOwn(text, slot.id))
+      text[slot.id] = linkedCopy(slot.value, spec.brand?.name, text[slot.id]!);
     if (await save(async upload => ({
       op: "rebrand", ...(changed.some(([k]) => k === "name") ? { name: String(drafts["brand:name"]) } : {}),
-      colors: changes("color-"), text: changes("copy-"),
+      colors: changes("color-"), text,
       fonts: Object.fromEntries(Object.entries(changes("font-")).map(([k,stack]) => [k, { stack }])),
       ...(logo && file instanceof File ? { media: { [logo.id]: { media: await upload(file) } } } : {}),
     }))) {
@@ -169,6 +172,7 @@ export function Brand({ spec, save, drafts, set, clear, busy }: FormProps & { sp
       className="h-11 resize-none bg-page" value={String(drafts["brand:" + k] ?? value)} onChange={(e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => set("brand:" + k, e.target.value)} />)}
     {logo?.kind === "image" && <Field label="Logo file" type="file" className="min-h-11 w-full bg-page py-2" accept={imageTypes}
       onChange={e => { if (e.target.files?.[0]) set("brand:logo", e.target.files[0]); }} />}
+    {file instanceof File && <p className="text-sm text-muted-foreground">Selected logo · {file.name}</p>}
     {logo?.kind === "text" && <p className="self-center text-sm">The logo is text. Edit it under Copy · {logo.label ?? logo.id}.</p>}
   </form>;
 }

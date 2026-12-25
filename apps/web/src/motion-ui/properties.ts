@@ -25,6 +25,17 @@ export function activeRange(p: Preview, parts: string[]) {
   return { start: scene?.startMs ?? 0, end: scene?.endMs ?? p.spec.durationMs };
 }
 
+// Reinsert only names that were linked in the original copy, leaving literal names alone.
+export function linkedCopy(template: string, name: string | undefined, value: string) {
+  const token = "{brand.name}";
+  if (!name || !template.includes(token)) return value;
+  const linked = template.split(token).flatMap((piece, i) => [
+    ...(i ? [true] : []), ...piece.split(name).slice(1).map(() => false),
+  ]);
+  let i = 0;
+  return value.replaceAll(name, () => linked[i++] ? token : name);
+}
+
 export function properties(p: Preview, parts: string[], at: number) {
   const { spec, markup, doc, groups } = p;
   const inside = [...p.parents.keys()].filter(id => pathTo(p, id).some(a => parts.includes(a)));
@@ -49,8 +60,13 @@ export function properties(p: Preview, parts: string[], at: number) {
         edit: (_, media) => ({ op: "media", slot: slot.id, swap: { media: media! } }) });
     } else if (text && el.children.every(c => typeof c === "string" || c.tag === "br")) {
       const target = slot && inside.filter(s => markup.parts.get(s)?.el.slot === slot.id).length > 1 ? { slot: slot.id } : { part: id };
+      const tracks = p.plan[id]?.text;
+      const turn = tracks?.findLast(t => t.start <= at) ?? tracks?.[0];
+      const template = turn
+        ? String(spec.tracks[doc.tracks.findIndex(t => t.keys === turn.keys)]?.keys[Math.max(0, turn.keys.findLastIndex(k => k.t <= at - turn.delay))]?.v)
+        : slot?.kind === "text" ? slot.value : el.children.join("");
       rows.push({ id: "copy-" + id, fields: [{ label: "Copy" + suffix, value: String(state[id]?.text ?? copyText(spec, el)) }],
-        edit: ([value]) => ({ op: "copy", value: value!, target, atMs: at }) });
+        edit: ([value]) => ({ op: "copy", value: linkedCopy(template, spec.brand?.name, value!), target, atMs: at }) });
     }
   }
   const turns = tracksInside(p, inside);

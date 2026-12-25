@@ -18,7 +18,7 @@ interface StageProps {
   score: React.ReactNode;
   notice: React.ReactNode;
   generation: number;
-  refresh(): Promise<number | undefined>;
+  refresh(generation: number): Promise<number | undefined>;
   onTime(t: number): void;
   jump: RefObject<((t: number) => void) | null>;
   playhead: RefObject<number>;
@@ -91,7 +91,7 @@ export function Stage({ project, preview: incoming, selection, select, move, pla
     setFailed(generation);
     if (refreshed.current !== generation) {
       // Request fresh URLs once. A failed refresh already has a project alert.
-      refreshed.current = await refresh();
+      refreshed.current = await refresh(generation);
       return;
     }
     setError(`Component couldn’t load. ${message}`);
@@ -204,7 +204,7 @@ export function Stage({ project, preview: incoming, selection, select, move, pla
       <figure className={`studio-pane rounded-card border border-foreground/15 bg-surface md:grid ${pane === "reference" ? "grid" : "hidden"}`}>
         <video ref={video} src={appPath(source.url)} muted playsInline preload="auto" aria-label="Reference video"
           className="w-full object-contain" style={fit(source.width, source.height)}
-          onError={() => fail("The reference couldn’t load. Reopen the project or choose another video.")} />
+          onError={() => fail("The reference couldn’t load. Try another video.")} />
       </figure>
       <figure className={`studio-pane rounded-card border border-foreground/15 bg-surface md:grid ${pane === "component" ? "grid" : "hidden"}`}>
         <div className="relative grid w-full place-items-center" style={fit(spec?.width ?? source.width, spec?.height ?? source.height)}>

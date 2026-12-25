@@ -25,18 +25,23 @@ export function useProject(client: MotionStudioClient, id: string) {
   const [error, setError] = useState("");
   const [selection, select] = useState<string[]>([]);
   const sequence = useRef(0);
-  const queue = useRef(Promise.resolve(true));
+  const opening = useRef(false);
+  const queue = useRef<Promise<boolean> | null>(null);
   const load = useCallback(async (known?: Project, revision?: number) => {
     const n = ++sequence.current;
+    opening.current = true;
+    const oldLooks = latest.current?.project.looks;
     setLoading(true);
     try {
-      const project = known ?? await client.open(id);
-      const at = revision ?? project.revision;
+      const snapshot = known ?? await client.open(id);
+      const projectNow = () => latest.current && latest.current.project.looks !== oldLooks
+        ? { ...snapshot, looks: latest.current.project.looks } : snapshot;
+      const at = revision ?? snapshot.revision;
       if (n !== sequence.current) return;
       // A fresh project read also brings audit and score changes. Only an explicit
       // media refresh needs a new document for an already displayed revision.
-      if (!known && latest.current?.revision === at) {
-        const next = { ...latest.current, project };
+      if (!known && latest.current?.revision === at && (!at || latest.current.preview)) {
+        const next = { ...latest.current, project: projectNow() };
         latest.current = next;
         setView(next);
         setError("");
@@ -49,7 +54,7 @@ export function useProject(client: MotionStudioClient, id: string) {
       if (preview) for (const [id, name] of preview.names) {
         if (name === id && /[-_]/.test(id)) preview.names.set(id, id.charAt(0).toUpperCase() + id.slice(1).replace(/[-_]+/g, " "));
       }
-      const next = { project, revision: at, preview, urlsExpireAt: version && Object.keys(version.urls).length ? version.urlsExpireAt : undefined, generation: n };
+      const next = { project: projectNow(), revision: at, preview, urlsExpireAt: version && Object.keys(version.urls).length ? version.urlsExpireAt : undefined, generation: n };
       latest.current = next;
       setView(next);
       select(ids => ids.every(p => preview?.parents.has(p)) ? ids : []);
@@ -58,9 +63,21 @@ export function useProject(client: MotionStudioClient, id: string) {
     } catch (e) {
       if (n === sequence.current) setError(`Couldn’t open this version. ${problem(e)} Try reloading the project.`);
     } finally {
-      if (n === sequence.current) setLoading(false);
+      if (n === sequence.current) { opening.current = false; setLoading(false); }
     }
   }, [client, id]);
+
+  const refresh = useCallback(async (generation: number) => {
+    const current = latest.current;
+    if (!current || current.generation !== generation || opening.current) return;
+    return (await load(current.project, current.revision))?.generation;
+  }, [load]);
+  function updateLooks(looks: Project["looks"]) {
+    const current = latest.current;
+    if (!current) return;
+    latest.current = { ...current, project: { ...current.project, looks } };
+    setView(latest.current);
+  }
 
   useEffect(() => {
     void load();
@@ -78,20 +95,28 @@ export function useProject(client: MotionStudioClient, id: string) {
   // A drag may finish while the previous edit is saving. Resolve its base
   // only when the queue reaches it. Never replay across a failed write.
   function save(action: (base: number) => Promise<Version>) {
-    const previous = queue.current;
-    const queued = saving;
+    const previous = queue.current ?? Promise.resolve(true);
     setSaving(true);
     const result = previous.then(async ok => {
       const base = latest.current;
-      if (!base || (queued && !ok)) return false;
+      if (!base || !ok) return false;
       setError("");
-      const n = sequence.current;
       try {
-        const version = await action(base.revision);
-        if (n !== sequence.current) return false;
-        return !!await load({ ...base.project, revision: version.revision, versions: [...base.project.versions, version] });
+        const version = await action(base.project.revision);
+        const current = latest.current;
+        if (!current || current.project.revision >= version.revision) return true;
+        // The write is final. Keep the last frame while the new document opens.
+        const project = { ...current.project, revision: version.revision, versions: [...current.project.versions, version] };
+        const saved = { ...current, project, revision: version.revision, urlsExpireAt: undefined };
+        latest.current = saved;
+        setView(saved);
+        if (!await load(project) && latest.current?.generation === saved.generation && !opening.current) {
+          latest.current = { ...latest.current, preview: undefined };
+          setView(latest.current);
+          select([]);
+        }
+        return true;
       } catch (e) {
-        if (n !== sequence.current) return false;
         if (isStale(e)) {
           if (await load()) setError("The project changed. Check the latest version and apply your change again.");
         } else setError(`Couldn’t save. ${problem(e)}`);
@@ -99,7 +124,11 @@ export function useProject(client: MotionStudioClient, id: string) {
       }
     });
     queue.current = result;
-    return result.finally(() => { if (queue.current === result) setSaving(false); });
+    return result.finally(() => {
+      if (queue.current !== result) return;
+      queue.current = null;
+      setSaving(false);
+    });
   }
-  return { view, loading, saving, save, load, error, selection, select, scores, rememberScores, readScores };
+  return { view, loading, saving, save, load, refresh, updateLooks, error, selection, select, scores, rememberScores, readScores };
 }

@@ -32,7 +32,7 @@ export interface MotionStudioClient {
   version(id: string, revision: number): Promise<{ spec: MotionStudioSpec; urls: Record<string, string>; urlsExpireAt?: number }>;
   run(id: string, input: RunInput, on: (event: RunEvent) => void, signal: AbortSignal): Promise<void>;
   follow(id: string, on: (event: RunEvent) => void, signal: AbortSignal): Promise<void>;
-  stop(id: string): Promise<void>;
+  stop(id: string): Promise<"stopped" | "stopping" | "ended">;
   edit(id: string, input: { baseRevision: number; edit: MotionStudioEdit }): Promise<Version>;
   undo(id: string, baseRevision: number): Promise<Version>;
   restore(id: string, revision: number, baseRevision: number): Promise<Version>;
@@ -158,7 +158,11 @@ export const motionClient: MotionStudioClient = {
   version: (id, revision) => get(`${at(id)}/versions/${revision}`),
   run: async (id, input, on, signal) => events(await send(`${at(id)}/run`, { ...body(input), signal }), on),
   follow: async (id, on, signal) => events(await send(`${at(id)}/run`, { signal }), on),
-  stop: async id => { await send(`${at(id)}/run`, { method: "DELETE" }); },
+  stop: async id => {
+    const response = await send(`${at(id)}/run`, { method: "DELETE" });
+    if (response.status === 202) return "stopping";
+    return (await response.json()).stopped ? "stopped" : "ended";
+  },
   edit: (id, input) => post(`${at(id)}/edit`, input),
   undo: (id, baseRevision) => post(`${at(id)}/undo`, { baseRevision }),
   restore: (id, revision, baseRevision) => post(`${at(id)}/restore`, { revision, baseRevision }),
@@ -191,7 +195,7 @@ export function scoreVerdict(score: Score, measuring = false) {
   return score.verdict === "pass" ? "Matches" : score.verdict === "miss" ? "Doesn’t match yet" : "Not fully measured";
 }
 export function scoreCounts(score: NonNullable<Score>) {
-  const moves = score.total ? `${score.matched} of ${score.total} ${score.total === 1 ? "move" : "moves"} matched` : "Nothing to measure";
+  const moves = score.total ? `${score.matched} of ${score.total} ${score.total === 1 ? "move" : "moves"} matched` : score.verdict === "miss" ? "No moves to compare" : "Nothing to measure";
   return moves + (score.unmeasured && score.total ? ` · ${score.unmeasured} unmeasured` : "");
 }
 export function scoreText(score: Score, measuring = false) {
