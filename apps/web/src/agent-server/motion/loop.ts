@@ -143,7 +143,7 @@ export function endStaleRuns(scope: StoreScope, projectId: string): void {
 export function auditsOf(store: MotionStore, projectId: string): (revision: number) => { check: MotionCheck | null; audit: MotionRun | null; answers: MotionRun["answers"] } {
   const runs = store.auditRuns(projectId), g = motionGlobals(), alive = (r: MotionRun) => r.status === "running" || g.loops.get(r.loopId)?.over === false;
   return (revision) => {
-    const audit = runs.findLast((r) => r.role === "auditor" && r.startRevision === revision && r.audit) ?? null;
+    const audit = runs.findLast((r) => r.role === "auditor" && r.startRevision === revision && r.status === "done" && r.audit) ?? null;
     const wanted = runs.some((r) => !alive(r) && (r.role === "auditor" ? r.startRevision === revision : motionRunStored(r).revision === revision));
     return { check: audit ? checkOf(audit) : wanted ? "unfinished" : null, audit, answers: (audit && runs.findLast((r) => r.role === "maker" && r.given?.auditRunId === audit.id)?.answers) ?? null };
   };

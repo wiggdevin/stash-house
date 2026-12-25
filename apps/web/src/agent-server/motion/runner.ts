@@ -143,7 +143,9 @@ export function startMotionRun(scope: StoreScope, req: MotionRunRequest, opts: {
   /** Closes the run in the database and reads what it stored in the same step. False: the database did not agree yet. */
   function closeRow(): boolean {
     try {
-      const row = store.endRun(runId, (r) => (report.error && STATUS[report.error.code]) ?? (hasStored(r) ? "done" : "failed"));
+      const row = store.endRun(runId, (r) => (report.error && STATUS[report.error.code])
+        // What a maker stored stays stored however it ended. A check counts only when the auditor came to its end.
+        ?? (hasStored(r) && !(r.role === "auditor" && report.error) ? "done" : "failed"));
       if (!row) throw new Error("the run is gone");
       report.status = row.status; report.stored = hasStored(row) ? motionRunStored(row) : null; report.pending.database = false;
       if (!report.stored && !report.error) report.error = staleNote(row) ?? { code: "nothing_stored", message: "The agent finished without handing in anything the server accepted." };

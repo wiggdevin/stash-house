@@ -108,6 +108,12 @@ describe.skipIf(!resolveFfmpeg())("a check that does not come to its end", () =>
     expect(story(events).slice(-1)).toEqual(["done: unfinished"]); expect(story(events).some((s) => s.startsWith("audit of"))).toBe(false);
     expect([views(p.id), runsOf(p.id)[1]!.status]).toEqual([[[1, "unfinished", null]], "failed"]);
   }, 60_000);
+  it("counts for nothing, even with a report, when the auditor stopped with an error", async () => {
+    const p = project(undefined, clip()); seats([{ calls: make }], [{ calls: [...read, look, audit("pass")], cutOff: true }]);
+    const events = await lines(await begin(p.id, { lineup }));
+    expect(story(events).slice(-2)).toEqual(["auditor Did not finish", "done: unfinished"]);
+    expect([views(p.id), runsOf(p.id).map((r) => r.status)]).toEqual([[[1, "unfinished", null]], ["done", "failed"]]);
+  }, 60_000);
   it("keeps the maker's version, and never calls it checked", async () => {
     const p = project(undefined, clip()); seats([{ calls: make }], [{ calls: read }]);
     const events = await lines(await begin(p.id, { lineup }));

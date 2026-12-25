@@ -35,11 +35,12 @@ export async function motionCall(scope: StoreScope, runId: string, token: string
   if (tool === "motion_get_brief") {
     const { page } = args(tool), pages = briefPages(project, run, () => store.base(run.projectId, run.baseRevision));
     if (page > pages.length) throw new AgentHttpError(400, `the brief has ${pages.length} pages`);
-    store.gavePage(runId, page);
-    const looks = page === 1 ? store.looks(run.projectId) : [];
+    const looks = page === 1 ? store.looks(run.projectId) : [], gave = () => store.gavePage(runId, page);
+    if (!looks.length || run.role === "auditor") gave();
     if (!looks.length) return text(`${pages[page - 1]!}${await lateScore(run, stored, 0, signal, BRIEF_PAGE_BYTES - Buffer.byteLength(pages[page - 1]!))}`);
     if (run.role === "auditor") return text(`${pages[page - 1]!}\n\n${LOOKS_GIVEN}`);
     const images = await Promise.all(looks.map(async (l) => ({ data: (await lookJpeg(await readFile(workspaceMediaPath(scope, l.file)))).toString("base64"), mimeType: "image/jpeg" as const })));
+    gave();
     return { text: `${pages[page - 1]!}\n\n${LOOKS}`, images };
   }
   if (tool === "motion_view_frames") {
