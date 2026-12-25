@@ -5,3 +5,4 @@ export { easeAt, motionAt, mountMotion, planMotion, springAt, type MotionDoc, ty
 export { motionPage, type MotionPageApi } from "./page";
 export { applyMotionEdit, applyMotionUndo, type MotionEditResult } from "./doc";
 export { MOTION_EXPORT_LIMITS, exportMotionHtml, exportMotionReact, type MotionAssetFile, type MotionAssetFiles, type MotionExport } from "./export";
+export { isAnimatedImage } from "./animated";

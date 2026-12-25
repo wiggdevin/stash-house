@@ -5,7 +5,7 @@
 import type { MediaRef, MotionStudioBrandFont, MotionStudioColor, MotionStudioSlot, MotionStudioSpec, MotionStudioStyle, MotionStudioTrack } from "@stash/schema";
 import { escAttr, escText } from "../site/nodes";
 import { isInlineTag, isMediaTag, readMotionMarkup, wordsOf, type MotionEl, type MotionMarkup, type MotionNode } from "./markup";
-import { countMembers, firstFrameCss, membersOf, oneLine, splitCopy, staggerDelay, type MotionDoc, type MotionDocTrack } from "./runtime";
+import { countMembers, firstFrameCss, membersOf, motionAt, oneLine, planMotion, splitCopy, staggerDelay, startMs, type MotionDoc, type MotionDocTrack } from "./runtime";
 
 export type MotionAssetKind = "image" | "video" | "audio" | "font";
 export interface MotionAssetNeed { key: string; kind: MotionAssetKind; media: MediaRef; label: string }
@@ -22,7 +22,7 @@ export function motionAssets(spec: MotionStudioSpec): MotionAssetNeed[] {
 }
 
 export const colorOf = (spec: Pick<MotionStudioSpec, "brand">, c: MotionStudioColor): string => (typeof c === "string" ? c : (spec.brand?.colors[c.token]?.value ?? "transparent"));
-export const brandText = (spec: Pick<MotionStudioSpec, "brand">, text: string): string => text.replaceAll("{brand.name}", spec.brand?.name ?? "");
+export const brandText = (spec: Pick<MotionStudioSpec, "brand">, text: string): string => text.replaceAll("{brand.name}", () => spec.brand?.name ?? "");
 const slotOf = (spec: MotionStudioSpec, id: string | undefined) => spec.slots.find((s) => s.id === id);
 
 /** The words a part shows at rest: from its slot, or from the markup. */
@@ -65,7 +65,7 @@ export function compileMotion(spec: MotionStudioSpec, markup: MotionMarkup = rea
     ? spec.interactions.map((i) => ({ trigger: i.trigger, ...(i.part === undefined ? {} : { part: i.part }), from: at(i.from), to: at(i.to), returns: i.returns ?? ["hover", "press", "click"].includes(i.trigger) }))
     : [{ trigger: "load", from: 0, to: spec.durationMs, returns: false }];
   const ends = interactions.find((i) => i.trigger === "load") ?? interactions.find((i) => i.trigger === "inview") ?? interactions.find((i) => i.trigger === "scroll"), loop = interactions.find((i) => i.trigger === "loop");
-  const audio = spec.slots.find((s) => s.kind === "audio" && s.media);
+  const audio = spec.slots.find((s) => s.kind === "audio");
   const crops: Record<string, MotionDoc["crops"][string]> = {}, videos: Record<string, MotionDoc["videos"][string]> = {};
   for (const s of spec.slots) {
     if ((s.kind === "image" || s.kind === "video") && s.crop) crops[s.id] = { fit: s.fit ?? "cover", crop: s.crop };
@@ -112,7 +112,9 @@ export type MotionTree =
   | { kind: "copy"; slot?: string; text: string; lines: boolean; split?: { part: string; by: string } }
   | { kind: "media"; slot: PictureSlot };
 
-export function motionTree(spec: MotionStudioSpec, markup: MotionMarkup): MotionTree[] {
+/** `doc` gives the words of the first frame, for text that changes over time. */
+export function motionTree(spec: MotionStudioSpec, markup: MotionMarkup, doc: MotionDoc): MotionTree[] {
+  const first = doc.tracks.some((k) => k.prop === "text") ? motionAt(doc, planMotion(doc, memberCounts(spec, markup)), startMs(doc)) : {};
   const build = (n: MotionNode): MotionTree => {
     if (typeof n === "string") return { kind: "text", text: brandText(spec, n) };
     const attrs: [string, string][] = [...(n.part === undefined ? [] : [["data-part", n.part] as [string, string]]), ...(n.tag === "button" ? [["type", "button"] as [string, string]] : []), ...n.attrs];
@@ -124,8 +126,9 @@ export function motionTree(spec: MotionStudioSpec, markup: MotionMarkup): Motion
     }
     const fit = n.part === undefined ? undefined : spec.fit[n.part], split = n.part === undefined ? undefined : spec.splits?.[n.part];
     const plain = n.slot !== undefined || n.children.every((c) => typeof c === "string");
+    const now = n.part === undefined ? undefined : first[n.part]?.text;
     const inside: MotionTree[] = plain && (fit || n.slot !== undefined)
-      ? [{ kind: "copy", ...(n.slot === undefined ? {} : { slot: n.slot }), text: copyOf(spec, n), lines: fit?.mode === "wrap", ...(split && n.part !== undefined ? { split: { part: n.part, by: split.by } } : {}) }]
+      ? [{ kind: "copy", ...(n.slot === undefined ? {} : { slot: n.slot }), text: typeof now === "string" ? now : copyOf(spec, n), lines: fit?.mode === "wrap", ...(split && n.part !== undefined ? { split: { part: n.part, by: split.by } } : {}) }]
       : n.children.map(build);
     if (!fit) return el("", inside);
     if (fit.mode === "stretch") return el("sm-ink", inside);
@@ -134,7 +137,7 @@ export function motionTree(spec: MotionStudioSpec, markup: MotionMarkup): Motion
   return markup.nodes.map(build);
 }
 
-export function motionHtml(spec: MotionStudioSpec, markup: MotionMarkup, assets: MotionAssetUrls): string {
+export function motionHtml(spec: MotionStudioSpec, markup: MotionMarkup, assets: MotionAssetUrls, doc: MotionDoc): string {
   const attr = ([k, v]: [string, string]) => ` ${k}="${escAttr(v)}"`;
   const print = (n: MotionTree): string => {
     if (n.kind === "text") return escText(n.text);
@@ -151,7 +154,7 @@ export function motionHtml(spec: MotionStudioSpec, markup: MotionMarkup, assets:
     }
     return `<${n.tag}${n.attrs.map(attr).join("")}>${n.tag === "br" ? "" : `${n.children.map(print).join("")}</${n.tag}>`}`;
   };
-  return motionTree(spec, markup).map(print).join("");
+  return motionTree(spec, markup, doc).map(print).join("");
 }
 
 // Stylesheet
@@ -249,5 +252,5 @@ export function renderMotion(spec: MotionStudioSpec, assets: MotionAssetUrls, op
   const { markup } = readMotionMarkup(spec.html), scope = motionScope(spec), doc = compileMotion(spec, markup, scope), counts = memberCounts(spec, markup);
   const audio = spec.slots.find((s) => s.kind === "audio"), url = audio ? assets[`slot:${audio.id}`] : undefined;
   const sound = options.sound !== false && audio && url ? `<audio data-media="${audio.id}" src="${escAttr(url)}" preload="auto"></audio>` : "";
-  return { className: scope.slice(1), css: `${motionCss(spec, markup, assets, scope)}\n${firstFrameCss(doc, counts)}`, html: `<div class="sm-stage">${motionHtml(spec, markup, assets)}</div>${sound}`, doc };
+  return { className: scope.slice(1), css: `${motionCss(spec, markup, assets, scope)}\n${firstFrameCss(doc, counts)}`, html: `<div class="sm-stage">${motionHtml(spec, markup, assets, doc)}</div>${sound}`, doc };
 }

@@ -2,7 +2,7 @@
 /// <reference lib="dom.iterable" />
 /**
  * The one player for Motion Studio. The preview, the capture page and both exports run this source: it is embedded as
- * text by `scripts/embed-motion-runtime.mjs` (a test guards drift), so it may import nothing but `cubicBezier`, which
+ * text by `scripts/embed-motion-runtime.ts` (a test guards drift), so it may import nothing but `cubicBezier`, which
  * the embed copies in. What is on screen is a pure function of the playhead: every render starts from the rest state.
  */
 import { cubicBezier } from "@stash/schema";
@@ -205,15 +205,16 @@ export function startMs(doc: Pick<MotionDoc, "interactions">): number {
 
 /** The first picture as CSS, for pages that show before the player runs, and the still for reduced motion. */
 export function firstFrameCss(doc: MotionDoc, counts: Readonly<Record<string, number>>): string {
-  const plan = planMotion(doc, counts);
+  // Twice the class, so that the plain rules of another copy further down the page cannot win.
+  const plan = planMotion(doc, counts), scope = doc.scope + doc.scope;
   const rules = (ms: number) => {
     const state = motionAt(doc, plan, ms), out: string[] = [];
     for (const [part, values] of Object.entries(state)) {
       const css = Object.entries(doc.fit[part]?.mode === "stretch" ? {} : motionStyle(values)).map(([k, v]) => `${k}:${v}`).join(";");
-      if (css) out.push(`${doc.scope} [data-part="${part}"]{${css}}`);
+      if (css) out.push(`${scope} [data-part="${part}"]{${css}}`);
     }
-    for (const scene of doc.scenes) for (const part of scene.parts) out.push(`${doc.scope} [data-part="${part}"]{visibility:${sceneShows(scene, ms, doc.durationMs) ? "inherit" : "hidden"}}`);
-    for (const part of Object.keys(doc.fit)) if (doc.fit[part]?.mode === "stretch") out.push(`${doc.scope} [data-part="${part}"]{visibility:hidden}`);
+    for (const scene of doc.scenes) for (const part of scene.parts) out.push(`${scope} [data-part="${part}"]{visibility:${sceneShows(scene, ms, doc.durationMs) ? "inherit" : "hidden"}}`);
+    for (const part of Object.keys(doc.fit)) if (doc.fit[part]?.mode === "stretch") out.push(`${scope} [data-part="${part}"]{visibility:hidden}`);
     return out.join("");
   };
   return `${rules(startMs(doc))}@media (prefers-reduced-motion:reduce){${rules(doc.stillMs)}}`;
@@ -222,7 +223,7 @@ export function firstFrameCss(doc: MotionDoc, counts: Readonly<Record<string, nu
 /** Text for a box that holds one line. */
 export const oneLine = (text: string): string => text.replace(/\s+/g, " ").trim();
 /** The one way letters are told apart, on the server and in the browser, so that both number them alike. */
-const SEGMENTER = new Intl.Segmenter();
+const SEGMENTER = new Intl.Segmenter("en");
 /** Lines of words of members. Spaces separate words and are not members. */
 export function splitText(text: string, by: string): string[][][] {
   const letters = (word: string) => Array.from(SEGMENTER.segment(word), (s) => s.segment);

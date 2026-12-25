@@ -251,11 +251,4 @@ describe.skipIf(!resolveChromium())("Motion Studio in a browser", () => {
     }
     clean();
   }, 60_000);
-
-  it("writes components that pass a strict type check", () => {
-    const dir = tmpDir("stash-motion-types-"), types = dirname(need.resolve("@types/react/package.json"));
-    const names = [["Ad", good(ad())], ["Card", good(card())], ["Footage", footage()]].map(([name, spec]) => { const file = join(dir, `${name as string}.tsx`); writeFileSync(file, String(exportMotionReact(spec as MotionStudioSpec, { "slot:clip": { bytes: COLOUR_CLIP, mime: "video/webm" }, "slot:music": { bytes: tone(), mime: "audio/wav" } }, { name: name as string }).files[0]!.content)); return file; });
-    const program = ts.createProgram(names, { strict: true, noUncheckedIndexedAccess: true, noUnusedLocals: true, noUnusedParameters: true, noImplicitReturns: true, noEmit: true, skipLibCheck: true, isolatedModules: true, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler, lib: ["lib.es2022.d.ts", "lib.dom.d.ts", "lib.dom.iterable.d.ts"], types: [], paths: { react: [join(types, "index.d.ts")], "react/*": [join(types, "*")] } });
-    expect(ts.getPreEmitDiagnostics(program).map((d) => `${d.file?.fileName.slice(dir.length)} ${ts.flattenDiagnosticMessageText(d.messageText, "\n")}`)).toEqual([]);
-  }, 60_000);
 });

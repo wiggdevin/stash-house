@@ -1,4 +1,9 @@
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { MotionStudioEditSchema, cubicBezier, type MotionStudioEdit, type MotionStudioSpec, type MotionStudioTrack } from "@stash/schema";
 import { applyMotionEdit, applyMotionUndo, exportMotionHtml, exportMotionReact, memberCounts, motionAssets, motionPage, readMotionMarkup, renderMotion, validateMotionSpec } from "../src/motion-studio";
@@ -346,4 +351,56 @@ describe("pages and exports", () => {
     const s = apply(good(ad()), { op: "copy", target: { slot: "kicker" }, value: "</script><script>alert(1)</script>" }).spec, page = motionPage(s, {}); expect(page.match(/<script/g)).toHaveLength(1); expect(page).toContain("&lt;/script&gt;");
     expect(() => motionPage(s, {}, { mediaOrigins: ["https://a.com; script-src *"] })).toThrow("is not an origin");
   });
+});
+
+describe("exports, the harder cases", () => {
+  const user = { from: "user" } as const, code = (spec: MotionStudioSpec, files = {}, options = {}) => String(exportMotionReact(spec, files, options).files[0]!.content), mini = (body: string, over: object = {}) => good({ ...withHtml(`<p data-part="line"${body}</p>`), title: "Mini", styles: { line: { width: 200, height: 40 } }, fit: { line: { mode: "shrink" } }, ...over });
+  const music = { id: "music", kind: "audio" as const, media: null, provenance: user }, picture = (id: string) => ({ id, kind: "image" as const, media: { root: "store" as const, path: `${id}.gif` }, alt: id, provenance: user });
+
+  it("never names a prop after something every object has", () => {
+    for (const [id, key] of [["ValueOf", "valueOf2"], ["has-own-property", "hasOwnProperty2"], ["Class_Name", "className2"]] as const) { const text = code(mini(` data-slot="${id}">`, { slots: [{ id, kind: "text", value: "Hi" }] })); expect(text).toContain(`${key}: props.${key} ?? "Hi"`); expect(text).toContain(`  ${key}?: string;`); }
+  });
+  it("gives a declared sound its element and rule even while it is empty", () => {
+    const c = card(); c.slots.push({ ...music, startMs: 500, volume: 0.5 }); const text = code(good(c)), page = String(exportMotionHtml(good(c)).files[0]!.content);
+    expect(text).toContain("musicSrc?: string;"); expect(text).toContain('{content.musicSrc ? <audio data-media="music" src={content.musicSrc} preload="auto" /> : null}'); expect(text).toContain('"audio":{"startMs":500,"inMs":0,"volume":0.5}'); expect(text).toContain("muted?: boolean;"); expect(page).not.toContain("<audio"); expect(page).not.toContain("Turn sound on");
+  });
+  it("names media files that differ without their case", () => {
+    const c = card(); c.html = c.html.replace("</h2>", '</h2><img data-part="second" data-slot="Photo">'); c.styles.second = { width: 10, height: 10 }; c.slots = [picture("photo"), picture("Photo")];
+    const gif = { bytes: HALVES, mime: "image/gif" }, out = exportMotionHtml(good(c), { "slot:photo": gif, "slot:Photo": gif }, { inlineBytes: 0 }), names = out.files.map((f) => f.path.toLowerCase()); expect(names).toHaveLength(3); expect(new Set(names).size).toBe(3); for (const f of out.files.slice(1)) expect(String(out.files[0]!.content)).toContain(`src="${f.path}"`);
+  });
+  it("counts a picture once for every place it is written to", () => {
+    const c = card(); c.html = c.html.replace("</h2>", '</h2><img data-part="second" data-slot="photo">'); c.styles.second = { width: 10, height: 10 }; c.slots = [picture("photo")];
+    const files = { "slot:photo": { bytes: HALVES, mime: "image/gif" } }, size = HALVES.length; expect(exportMotionHtml(good(c), files, { inlineBytes: size * 2 }).layout).toBe("file"); expect(exportMotionHtml(good(c), files, { inlineBytes: size * 2 - 1 }).layout).toBe("folder"); expect(exportMotionReact(good(c), files, { inlineBytes: size }).layout).toBe("file");
+  });
+  it("prints a brand name as it is written", () => {
+    for (const name of ["A$&B", "$$", "$`x", "$1"]) expect(renderMotion(apply(good(ad()), { op: "rebrand", name }).spec, {}).html).toContain(`New from ${name.replaceAll("&", "&amp;")}<`);
+  });
+  it("starts with the words of the first frame", () => {
+    const c = card(); track(c, "count-text").keys[0]!.v = "Ready"; const spec = good(c);
+    expect(renderMotion(spec, {}).html).toContain('<span class="sm-fit sm-shrink">Ready</span>'); expect(code(spec)).toContain('{"Ready"}');
+  });
+  it("says what split text needs", () => { const note = expect.stringContaining("Intl.Segmenter"); expect(exportMotionReact(good(ad())).notes).toContainEqual(note); expect(exportMotionReact(good(card())).notes).not.toContainEqual(note); });
+
+  it("refuses pictures that move on their own clock", () => {
+    const text = (s: string) => [...s].map((c) => c.charCodeAt(0)), be = (n: number) => [n >>> 24, (n >> 16) & 255, (n >> 8) & 255, n & 255], le = (n: number) => be(n).reverse(), chunk = (type: string, body: number[]) => [...be(body.length), ...text(type), ...body, 0, 0, 0, 0];
+    const image = [...HALVES.slice(19, -1)], gif = (n: number) => [...HALVES.slice(0, 19), ...[0x21, 0xfe, 3, 0x2c, 0x2c, 0x2c, 0], ...Array.from({ length: n }, () => image).flat(), 0x3b];
+    const png = (...chunks: number[][]) => [137, 80, 78, 71, 13, 10, 26, 10, ...chunk("IHDR", Array(13).fill(0)), ...chunks.flat(), ...chunk("IDAT", text("acTL")), ...chunk("IEND", [])];
+    const part = (type: string, body: number[]) => [...text(type), ...le(body.length), ...body, ...(body.length % 2 ? [0] : [])], webp = (...chunks: number[][]) => { const body = chunks.flat(); return [...text("RIFF"), ...le(body.length + 4), ...text("WEBP"), ...body]; };
+    const avif = (brand: string) => [...be(20), ...text("ftyp"), ...text(brand), 0, 0, 0, 0, ...text("mif1")];
+    const put = (bytes: number[], mime: string) => { const c = card(); c.slots = [picture("photo")]; return () => exportMotionHtml(good(c), { "slot:photo": { bytes: Uint8Array.from(bytes), mime } }); };
+    for (const [bytes, mime] of [[gif(2), "image/gif"], [png(chunk("acTL", [...be(3), ...be(0)])), "image/png"], [webp(part("VP8X", Array(10).fill(0)), part("ANMF", [1, 2, 3]), part("ANMF", [1])), "image/webp"], [avif("avis"), "image/avif"], [gif(2), "image/png"]] as const) expect(put([...bytes], mime), mime).toThrow('"photo" is an animated picture, which runs on its own clock and would not follow the piece; save it as MP4 or WebM and use a video slot');
+    for (const [bytes, mime] of [[gif(1), "image/gif"], [png(), "image/png"], [png(chunk("acTL", [...be(1), ...be(0)])), "image/png"], [webp(part("VP8 ", text("ANMFANMF"))), "image/webp"], [avif("avif"), "image/avif"], [[], "image/gif"], [gif(2).slice(0, 25), "image/gif"], [[...webp().slice(0, 12), ...text("ANMF"), 255, 255, 255, 255], "image/webp"]] as const) expect(put([...bytes], mime), mime).not.toThrow();
+  });
+
+  it("writes components that pass a strict type check", () => {
+    const need = createRequire(fileURLToPath(new URL("../../../apps/web/package.json", import.meta.url))), dir = mkdtempSync(join(tmpdir(), "stash-motion-types-")), types = dirname(need.resolve("@types/react/package.json"));
+    const video = { ...card(), html: '<video data-part="clip" data-slot="clip"></video>', styles: { clip: { width: 100, height: 100 } }, fit: {}, tracks: [], interactions: [], slots: [{ ...picture("clip"), kind: "video", crop: { x: 0, y: 0, width: 0.5, height: 1 } }, { ...music, media: { root: "store", path: "t.wav" } }] };
+    const pieces: Record<string, MotionStudioSpec> = {
+      Ad: good(ad()), Card: good(card()), Footage: good(video), Literal: mini(">Hello"), Tagged: mini(">&lt;Split screen&gt;"), Slotted: mini(' data-slot="line">', { slots: [{ id: "line", kind: "text", value: "Hi" }] }), Letters: mini(">Hello", { splits: { line: { by: "characters" } } }),
+      Shapes: good({ ...withHtml('<div data-part="box"></div>'), styles: { box: { width: 10, height: 10 } } }), Silent: mini(">Hello", { slots: [music] }), Odd: mini(' data-slot="ValueOf">', { slots: [{ id: "ValueOf", kind: "text", value: "Hi" }] }), Lines: good({ ...withHtml('<p data-part="line">One</p>'), styles: { line: { width: 200, height: 40 } }, fit: { line: { mode: "wrap" } } }),
+    };
+    const names = Object.entries(pieces).map(([name, spec]) => { const file = join(dir, `${name}.tsx`); writeFileSync(file, code(spec, { "slot:clip": { bytes: new Uint8Array(4), mime: "video/webm" }, "slot:music": { bytes: new Uint8Array(4), mime: "audio/wav" } }, { name })); return file; });
+    const program = ts.createProgram(names, { strict: true, noUncheckedIndexedAccess: true, noUnusedLocals: true, noUnusedParameters: true, noImplicitReturns: true, noEmit: true, skipLibCheck: true, isolatedModules: true, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler, lib: ["lib.es2022.d.ts", "lib.dom.d.ts", "lib.dom.iterable.d.ts"], types: [], paths: { react: [join(types, "index.d.ts")], "react/*": [join(types, "*")] } });
+    expect(ts.getPreEmitDiagnostics(program).map((d) => `${d.file?.fileName.slice(dir.length)} ${ts.flattenDiagnosticMessageText(d.messageText, "\n")}`)).toEqual([]);
+  }, 60_000);
 });
