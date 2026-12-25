@@ -1,0 +1,608 @@
+/// <reference lib="dom" />
+/// <reference lib="dom.iterable" />
+/**
+ * The one player for Motion Studio. The preview, the capture page and both exports run this source: it is embedded as
+ * text by `scripts/embed-motion-runtime.mjs` (a test guards drift), so it may import nothing but `cubicBezier`, which
+ * the embed copies in. What is on screen is a pure function of the playhead: every render starts from the rest state.
+ */
+import { cubicBezier } from "@stash/schema";
+
+export type MotionValue = number | string;
+export type MotionEaseValue = string | readonly number[] | { readonly spring: { readonly bounce: number } };
+export interface MotionDocKey { t: number; v: MotionValue; ease?: MotionEaseValue }
+export interface MotionDocTrack { part?: string; group?: string; except?: readonly string[]; prop: string; keys: readonly MotionDocKey[]; eachMs?: number; from?: string }
+export interface MotionDocCrop { x: number; y: number; width: number; height: number }
+export interface MotionDocInteraction { trigger: string; part?: string; from: number; to: number; returns: boolean }
+/** What the player needs from a spec, with tokens resolved. Made by `compileMotion`. */
+export interface MotionDoc {
+  scope: string; width: number; height: number; durationMs: number; stillMs: number;
+  tracks: readonly MotionDocTrack[];
+  /** Members of each `data-group`, in document order. Split parts are groups too, counted when the player starts. */
+  groups: Readonly<Record<string, readonly string[]>>; splits: Readonly<Record<string, string>>;
+  rest: Readonly<Record<string, Readonly<Record<string, number>>>>;
+  fit: Readonly<Record<string, { readonly mode: string; readonly slant?: number }>>;
+  scenes: readonly { startMs: number; endMs: number; parts: readonly string[] }[];
+  crops: Readonly<Record<string, { readonly fit: string; readonly crop: MotionDocCrop }>>;
+  videos: Readonly<Record<string, { readonly startMs: number; readonly inMs: number; readonly outMs?: number; readonly rate: number; readonly loop: boolean }>>;
+  audio?: { startMs: number; inMs: number; volume: number };
+  interactions: readonly MotionDocInteraction[];
+}
+export interface MotionOptions {
+  /** Run the interactions (load, hover, scroll, …). Off, the piece waits at 0 for `seek` or `play`. Default off. */
+  interactive?: boolean;
+  /** `auto` follows the visitor's setting and shows a still. `ignore` is for capture. Default `auto`. */
+  reducedMotion?: "auto" | "always" | "ignore";
+  /** Scale the stage down to the width of its container. Default off. */
+  scaleToFit?: boolean;
+  onTime?: (ms: number) => void;
+  /** The browser refused sound because the visitor has not acted yet. The piece stays muted. */
+  onSoundBlocked?: () => void;
+}
+export interface MotionHandle {
+  readonly durationMs: number;
+  /** Fonts, pictures and the first video frames are in. Rejects, naming the slot, when one cannot load. */
+  ready(): Promise<void>;
+  /** Shows the piece at a time and stops there. The page is updated before it returns; the promise waits for video frames. */
+  seek(ms: number): Promise<void>;
+  play(range?: { fromMs?: number; toMs?: number; loop?: boolean }): void;
+  pause(): void;
+  currentMs(): number;
+  playing(): boolean;
+  setSpeed(speed: number): void;
+  /** Sound starts muted. Call with `false` from a click or key press; browsers refuse it otherwise. */
+  setMuted(muted: boolean): void;
+  /** Shows only these parts, with everything inside them. `null` shows the whole piece. */
+  only(parts: readonly string[] | null): void;
+  /** How far each shrink or wrap text is scaled down right now: 1 is full size. */
+  fitScales(): Record<string, number>;
+  /** Reads the page again after its copy or media changed. */
+  refresh(): void;
+  destroy(): void;
+}
+
+// Values over time
+
+const EASE_CURVES: Record<string, readonly number[]> = { ease: [0.25, 0.1, 0.25, 1], "ease-in": [0.42, 0, 1, 1], "ease-out": [0, 0, 0.58, 1], "ease-in-out": [0.42, 0, 0.58, 1] };
+const clamp = (n: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, n));
+
+/** A mass on a spring let go at 0, at rest on 1. Its frequency is chosen so that it has settled to 0.1% at p = 1. */
+export function springAt(bounce: number, p: number): number {
+  if (p <= 0) return 0;
+  if (p >= 1) return 1;
+  const zeta = 1 - clamp(bounce, 0, 0.9), critical = 9.2334;
+  if (zeta > 0.9999) return 1 - (1 + critical * p) * Math.exp(-critical * p);
+  const damped = Math.sqrt(1 - zeta * zeta), omega = Math.min(-Math.log(0.001 * damped) / zeta, critical / zeta), w = omega * damped;
+  return 1 - Math.exp(-zeta * omega * p) * (Math.cos(w * p) + (zeta / damped) * Math.sin(w * p));
+}
+
+export function easeAt(ease: MotionEaseValue | undefined, p: number): number {
+  if (p <= 0) return 0;
+  if (p >= 1) return 1;
+  if (ease === undefined || ease === "linear") return p;
+  if (ease === "hold") return 0;
+  if (typeof ease === "object" && "spring" in ease) return springAt(ease.spring.bounce, p);
+  const c = typeof ease === "string" ? EASE_CURVES[ease] : ease;
+  return c ? cubicBezier(c[0] ?? 0, c[1] ?? 0, c[2] ?? 1, c[3] ?? 1, p) : p;
+}
+
+/** [red, green, blue, alpha], 0 to 255 and 0 to 1. */
+export function parseColor(value: string): [number, number, number, number] {
+  const hex = /^#([0-9a-f]+)$/i.exec(value);
+  if (hex) {
+    let h = hex[1] ?? "";
+    if (h.length < 6) h = h.replace(/./g, "$&$&");
+    const at = (i: number) => parseInt(h.slice(i, i + 2), 16);
+    return [at(0), at(2), at(4), h.length > 6 ? at(6) / 255 : 1];
+  }
+  const n = (value.match(/-?\d*\.?\d+/g) ?? []).map(Number);
+  return n.length >= 3 ? [n[0] ?? 0, n[1] ?? 0, n[2] ?? 0, n[3] ?? 1] : [0, 0, 0, 0];
+}
+
+/** Mixes as CSS does: with premultiplied alpha, so a fade to transparent keeps its hue. */
+export function mixColor(from: string, to: string, p: number): string {
+  const a = parseColor(from), b = parseColor(to), alpha = clamp(a[3] + (b[3] - a[3]) * p, 0, 1);
+  const channel = (i: 0 | 1 | 2) => (alpha === 0 ? 0 : Math.round(clamp((a[i] * a[3] + (b[i] * b[3] - a[i] * a[3]) * p) / alpha, 0, 255)));
+  return `rgba(${channel(0)}, ${channel(1)}, ${channel(2)}, ${Math.round(alpha * 1000) / 1000})`;
+}
+
+const COLOR_PROPS = ["color", "background", "borderColor"];
+
+export function valueAt(keys: readonly MotionDocKey[], prop: string, ms: number): MotionValue {
+  const color = COLOR_PROPS.includes(prop), show = (v: MotionValue) => (color ? mixColor(String(v), String(v), 0) : v);
+  let lo = 0, hi = keys.length;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if ((keys[mid]?.t ?? 0) <= ms) lo = mid + 1; else hi = mid; }
+  const a = keys[lo - 1], b = keys[lo];
+  if (!a) return b ? show(b.v) : 0;
+  if (!b || prop === "text" || prop === "order") return show(a.v);
+  const p = easeAt(b.ease, (ms - a.t) / (b.t - a.t));
+  if (color) return mixColor(String(a.v), String(b.v), p);
+  return Number(a.v) + (Number(b.v) - Number(a.v)) * p;
+}
+
+/** When the member at `index` of `count` starts, after the first one to move. */
+export function staggerDelay(index: number, count: number, eachMs: number, from: string | undefined): number {
+  if (from === "last") return (count - 1 - index) * eachMs;
+  if (from === "center") return (Math.abs(index - (count - 1) / 2) - (count % 2 ? 0 : 0.5)) * eachMs;
+  return index * eachMs;
+}
+
+export type MotionPlan = Record<string, Record<string, { keys: readonly MotionDocKey[]; delay: number; start: number }[]>>;
+export const membersOf = (doc: Pick<MotionDoc, "groups" | "splits">, counts: Readonly<Record<string, number>>, group: string): readonly string[] =>
+  Object.hasOwn(doc.splits, group) ? Array.from({ length: counts[group] ?? 0 }, (_, i) => `${group}.${i}`) : Object.hasOwn(doc.groups, group) ? (doc.groups[group] ?? []) : [];
+
+/** Which tracks drive which property of which part. `counts` is the number of letters or words of each split part. */
+export function planMotion(doc: Pick<MotionDoc, "groups" | "splits" | "tracks">, counts: Readonly<Record<string, number>>): MotionPlan {
+  const plan: MotionPlan = {};
+  for (const track of doc.tracks) {
+    const members = track.group === undefined ? [track.part ?? ""] : membersOf(doc, counts, track.group);
+    members.forEach((part, i) => {
+      if (track.except?.includes(part)) return;
+      const delay = track.eachMs ? staggerDelay(i, members.length, track.eachMs, track.from) : 0;
+      ((plan[part] ??= {})[track.prop] ??= []).push({ keys: track.keys, delay, start: delay + (track.keys[0]?.t ?? 0) });
+    });
+  }
+  for (const props of Object.values(plan)) for (const list of Object.values(props)) list.sort((a, b) => a.start - b.start);
+  return plan;
+}
+
+export type MotionState = Record<string, Record<string, MotionValue>>;
+/** Every driven value of every part at a time. Nothing here depends on an earlier call. */
+export function motionAt(doc: Pick<MotionDoc, "rest">, plan: MotionPlan, ms: number): MotionState {
+  const out: MotionState = {};
+  for (const part of Object.keys(doc.rest)) out[part] = { ...doc.rest[part] };
+  for (const [part, props] of Object.entries(plan)) {
+    const values = (out[part] ??= {});
+    for (const [prop, list] of Object.entries(props)) {
+      let track = list[0];
+      for (const next of list) if (next.start <= ms) track = next;
+      if (track) values[prop] = valueAt(track.keys, prop, ms - track.delay);
+    }
+  }
+  return out;
+}
+
+export const sceneShows = (scene: { startMs: number; endMs: number }, ms: number, durationMs: number): boolean => ms >= scene.startMs && (ms < scene.endMs || (scene.endMs >= durationMs && ms >= durationMs));
+
+// Values to CSS
+
+const fixed = (n: number): string => String(Math.round(n * 1e4) / 1e4);
+const TRANSFORMS = ["transformPerspective", "x", "y", "z", "rotateX", "rotateY", "rotate", "skewX", "skewY", "scale", "scaleX", "scaleY"];
+
+export function motionStyle(values: Readonly<Record<string, MotionValue>>): Record<string, string> {
+  const css: Record<string, string> = {}, num = (key: string, fallback = 0) => { const v = values[key]; return typeof v === "number" ? v : fallback; };
+  if (TRANSFORMS.some((p) => p in values)) {
+    const list: string[] = [], scale = num("scale", 1);
+    if (num("transformPerspective") > 0) list.push(`perspective(${fixed(num("transformPerspective"))}px)`);
+    list.push("z" in values ? `translate3d(${fixed(num("x"))}px, ${fixed(num("y"))}px, ${fixed(num("z"))}px)` : `translate(${fixed(num("x"))}px, ${fixed(num("y"))}px)`);
+    for (const p of ["rotateX", "rotateY", "rotate", "skewX", "skewY"]) if (p in values) list.push(`${p}(${fixed(num(p))}deg)`);
+    if ("scale" in values || "scaleX" in values || "scaleY" in values) list.push(`scale(${fixed(scale * num("scaleX", 1))}, ${fixed(scale * num("scaleY", 1))})`);
+    css.transform = list.join(" ");
+  }
+  if ("opacity" in values) css.opacity = fixed(clamp(num("opacity"), 0, 1));
+  if ("blur" in values) css.filter = num("blur") > 0 ? `blur(${fixed(num("blur"))}px)` : "none";
+  if ("perspective" in values) css.perspective = num("perspective") > 0 ? `${fixed(num("perspective"))}px` : "none";
+  if ("width" in values) css.width = `${fixed(Math.max(0, num("width")))}px`;
+  if ("height" in values) css.height = `${fixed(Math.max(0, num("height")))}px`;
+  if ("radius" in values) css["border-radius"] = `${fixed(Math.max(0, num("radius")))}px`;
+  if ("order" in values) css["z-index"] = String(Math.round(num("order")));
+  if ("color" in values) css.color = String(values.color);
+  if ("background" in values) css["background-color"] = String(values.background);
+  if ("borderColor" in values) css["border-color"] = String(values.borderColor);
+  return css;
+}
+
+/** Where the playhead waits before anything happens. */
+export function startMs(doc: Pick<MotionDoc, "interactions">): number {
+  for (const trigger of ["load", "loop", "inview", "scroll"]) { const i = doc.interactions.find((x) => x.trigger === trigger); if (i) return i.from; }
+  return doc.interactions[0]?.from ?? 0;
+}
+
+/** The first picture as CSS, for pages that show before the player runs, and the still for reduced motion. */
+export function firstFrameCss(doc: MotionDoc, counts: Readonly<Record<string, number>>): string {
+  const plan = planMotion(doc, counts);
+  const rules = (ms: number) => {
+    const state = motionAt(doc, plan, ms), out: string[] = [];
+    for (const [part, values] of Object.entries(state)) {
+      const css = Object.entries(doc.fit[part]?.mode === "stretch" ? {} : motionStyle(values)).map(([k, v]) => `${k}:${v}`).join(";");
+      if (css) out.push(`${doc.scope} [data-part="${part}"]{${css}}`);
+    }
+    for (const scene of doc.scenes) for (const part of scene.parts) out.push(`${doc.scope} [data-part="${part}"]{visibility:${sceneShows(scene, ms, doc.durationMs) ? "inherit" : "hidden"}}`);
+    for (const part of Object.keys(doc.fit)) if (doc.fit[part]?.mode === "stretch") out.push(`${doc.scope} [data-part="${part}"]{visibility:hidden}`);
+    return out.join("");
+  };
+  return `${rules(startMs(doc))}@media (prefers-reduced-motion:reduce){${rules(doc.stillMs)}}`;
+}
+
+/** Text for a box that holds one line. */
+export const oneLine = (text: string): string => text.replace(/\s+/g, " ").trim();
+/** Lines of words of members. Spaces separate words and are not members. */
+export function splitText(text: string, by: string): string[][][] {
+  const segmenter = typeof Intl !== "undefined" && "Segmenter" in Intl ? new Intl.Segmenter() : null;
+  const letters = (word: string) => (segmenter ? Array.from(segmenter.segment(word), (s) => s.segment) : Array.from(word));
+  return text.split("\n").map((line) => line.split(/\s+/).filter(Boolean).map((word) => (by === "characters" ? letters(word) : [word])));
+}
+export const countMembers = (text: string, by: string): number => splitText(text, by).flat(2).length;
+/** A piece of split copy, ready to print: a line break, a space, or a word with its numbered members. */
+export type MotionWord = "\n" | " " | [text: string, index: number][];
+export function splitCopy(text: string, by: string): MotionWord[] {
+  let i = 0;
+  return splitText(text, by).flatMap((words, line): MotionWord[] => [...(line ? ["\n" as const] : []), ...words.flatMap((word, w): MotionWord[] => [...(w ? [" " as const] : []), word.map((unit): [string, number] => [unit, i++])])]);
+}
+
+// Text that fills a box
+
+/** Ink of each pixel row of a text: [row, left, right] from its origin and baseline, in font sizes. */
+type Ink = [number, number, number][];
+/** The baseline of a stretched text sits this many font sizes below the top of its element (a strut in the stylesheet). */
+const STRUT = 2;
+
+function inkOf(el: HTMLElement, text: string): Ink {
+  const page = el.ownerDocument, style = getComputedStyle(el), canvas = page.createElement("canvas"), x = canvas.getContext("2d", { willReadFrequently: true });
+  if (!x || !text) return [];
+  const fontSize = parseFloat(style.fontSize) || 16, spacing = parseFloat(style.letterSpacing) || 0;
+  let em = 200, pad = 0;
+  const setFont = () => { x.font = `${style.fontStyle} ${style.fontWeight} ${em}px ${style.fontFamily}`; if ("letterSpacing" in x) x.letterSpacing = `${(spacing * em) / fontSize}px`; };
+  setFont();
+  let m = x.measureText(text);
+  const wide = m.actualBoundingBoxLeft + m.actualBoundingBoxRight;
+  if (wide > 8000) { em = Math.max(8, Math.floor((em * 8000) / wide)); setFont(); m = x.measureText(text); }
+  pad = Math.ceil(em / 10) + 2;
+  const left = Math.ceil(m.actualBoundingBoxLeft) + pad, top = Math.ceil(m.actualBoundingBoxAscent) + pad;
+  const width = left + Math.ceil(m.actualBoundingBoxRight) + pad, height = top + Math.ceil(m.actualBoundingBoxDescent) + pad;
+  if (!(width > 0 && height > 0)) return [];
+  canvas.width = width; canvas.height = height;
+  setFont();
+  x.fillText(text, left, top);
+  const data = x.getImageData(0, 0, width, height).data, rows: Ink = [];
+  for (let row = 0; row < height; row++) {
+    let lo = -1, hi = -1;
+    for (let i = 0; i < width; i++) if ((data[(row * width + i) * 4 + 3] ?? 0) > 100) { if (lo < 0) lo = i; hi = i; }
+    if (lo >= 0) rows.push([(row - top) / em, (lo - left) / em, (hi + 1 - left) / em]);
+  }
+  rows.push(...rows.slice(-1).map(([r, a, b]): [number, number, number] => [r + 1 / em, a, b]));
+  return rows;
+}
+
+/** The matrix that makes the ink fill the box: stretch first, then the slant, so the slant angle stays true. */
+export function stretchMatrix(ink: Ink, fontSize: number, box: { x: number; y: number; width: number; height: number }, slant: number): string {
+  const first = ink[0], last = ink[ink.length - 1];
+  if (!first || !last || box.width <= 0 || box.height <= 0) return "scale(0)";
+  const lean = Math.tan((slant * Math.PI) / 180), up = box.height / ((last[0] - first[0]) * fontSize);
+  const edges = (across: number): [number, number] => {
+    let lo = Infinity, hi = -Infinity;
+    for (const [row, a, b] of ink) { const shift = -lean * up * row * fontSize; lo = Math.min(lo, a * fontSize * across + shift); hi = Math.max(hi, b * fontSize * across + shift); }
+    return [lo, hi];
+  };
+  let lo = 1e-4, hi = 1;
+  while (hi < 1e5 && edges(hi)[1] - edges(hi)[0] < box.width) hi *= 2;
+  for (let i = 0; i < 40; i++) { const mid = (lo + hi) / 2, [a, b] = edges(mid); if (b - a < box.width) lo = mid; else hi = mid; }
+  const e = box.x - edges(lo)[0] + lean * up * STRUT * fontSize, f = box.y - (first[0] + STRUT) * fontSize * up;
+  return `matrix(${[lo, 0, -lean * up, up, e, f].map((n) => String(Math.round(n * 1e6) / 1e6)).join(", ")})`;
+}
+
+const cased = (text: string, transform: string): string =>
+  transform === "uppercase" ? text.toUpperCase() : transform === "lowercase" ? text.toLowerCase() : transform === "capitalize" ? text.replace(/(^|\s)(\S)/g, (_, a: string, b: string) => a + b.toUpperCase()) : text;
+
+// The player
+
+export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOptions = {}): MotionHandle {
+  const page = root.ownerDocument, view = page.defaultView ?? window;
+  const stage = root.querySelector<HTMLElement>(".sm-stage") ?? root;
+  const saved = new Map<HTMLElement, string | null>(), written = new Map<HTMLElement, Record<string, string>>(), originalText = new Map<HTMLElement, string>();
+  const inkCache = new Map<string, Ink>(), fitCache = new Map<string, { key: string; scale: number }>();
+  let parts = new Map<string, HTMLElement>(), holders = new Map<HTMLElement, HTMLElement[]>(), plan: MotionPlan = {}, media: { slot: string; el: HTMLElement }[] = [];
+  let head = 0, goal: number | null = null, loop: { from: number; to: number } | null = null, speed = 1, frame = 0, last = 0, moving = false;
+  let chosen: Set<string> | null = null, muted = true, epoch = 0, dead = false, reduced = false;
+  const cleanups: (() => void)[] = [];
+
+  const put = (el: HTMLElement, prop: string, value: string) => {
+    if (!saved.has(el)) saved.set(el, el.getAttribute("style"));
+    let own = written.get(el);
+    if (!own) written.set(el, (own = {}));
+    if (own[prop] === value) return;
+    own[prop] = value;
+    el.style.setProperty(prop, value);
+  };
+  const inner = (el: HTMLElement): HTMLElement => { const first = el.firstElementChild; return first instanceof view.HTMLElement && first.classList.contains("sm-fit") ? first : el; };
+  const videos = () => media.filter((m): m is { slot: string; el: HTMLVideoElement } => m.el instanceof view.HTMLVideoElement && !!m.el.getAttribute("src") && Object.hasOwn(doc.videos, m.slot));
+  const audio = () => media.find((m): m is { slot: string; el: HTMLAudioElement } => m.el instanceof view.HTMLAudioElement && !!m.el.getAttribute("src"))?.el;
+
+  function read() {
+    parts = new Map(); media = []; holders = new Map();
+    const counts: Record<string, number> = {};
+    root.querySelectorAll<HTMLElement>("[data-part]").forEach((el) => {
+      const id = el.dataset.part ?? "", dot = id.indexOf(".");
+      parts.set(id, el);
+      if (dot > 0) counts[id.slice(0, dot)] = (counts[id.slice(0, dot)] ?? 0) + 1;
+    });
+    root.querySelectorAll<HTMLElement>("[data-media]").forEach((el) => {
+      if (el instanceof view.HTMLVideoElement) el.muted = true;
+      media.push({ slot: el.dataset.media ?? "", el });
+    });
+    const sceneParts = doc.scenes.flatMap((s) => s.parts.flatMap((p) => parts.get(p) ?? []));
+    for (const el of parts.values()) { const above = sceneParts.filter((s) => s.contains(el)); if (above.length) holders.set(el, above); }
+    plan = planMotion(doc, counts);
+  }
+
+  /** Scales shrink and wrap text into its box. Measured with its letters at rest, and only when text or box changed. */
+  function fitText(part: string, el: HTMLElement, mode: string, values: Readonly<Record<string, MotionValue>>) {
+    const target = inner(el), key = [target.textContent, values.width, values.height, epoch].join("|"), known = fitCache.get(part);
+    let scale = known?.scale ?? 1;
+    if (known?.key !== key) {
+      target.querySelectorAll<HTMLElement>("[data-part]").forEach((unit) => { put(unit, "transform", "none"); });
+      put(target, "transform", "none");
+      const box = getComputedStyle(el), n = (s: string) => parseFloat(s) || 0;
+      const w = n(box.width) - n(box.paddingLeft) - n(box.paddingRight) - n(box.borderLeftWidth) - n(box.borderRightWidth), h = n(box.height) - n(box.paddingTop) - n(box.paddingBottom) - n(box.borderTopWidth) - n(box.borderBottomWidth);
+      const height = () => n(getComputedStyle(target).height);
+      if (w <= 0 || h <= 0) scale = 0;
+      else if (mode === "shrink") { const natural = getComputedStyle(target); scale = Math.min(1, w / Math.max(n(natural.width), 0.01), h / Math.max(n(natural.height), 0.01)); }
+      else {
+        const holds = (k: number) => { put(target, "width", `${w / k}px`); return height() * k <= h + 0.5 && target.scrollWidth <= Math.ceil(w / k) + 1; };
+        scale = 1;
+        if (!holds(1)) { let lo = 0.02, hi = 1; for (let i = 0; i < 12; i++) { const mid = (lo + hi) / 2; if (holds(mid)) lo = mid; else hi = mid; } scale = lo; put(target, "width", `${w / lo}px`); }
+      }
+      fitCache.set(part, { key, scale });
+    }
+    put(target, "transform", scale === 1 ? "none" : `scale(${fixed(scale)})`);
+  }
+
+  function stretch(el: HTMLElement, values: Readonly<Record<string, MotionValue>>, slant: number): string {
+    const style = getComputedStyle(el), text = cased(el.textContent ?? "", style.textTransform), key = [epoch, style.fontStyle, style.fontWeight, style.fontSize, style.letterSpacing, style.fontFamily, text].join("|");
+    let ink = inkCache.get(key);
+    if (!ink) inkCache.set(key, (ink = inkOf(el, text)));
+    const n = (p: string) => Number(values[p] ?? 0);
+    return stretchMatrix(ink, parseFloat(style.fontSize) || 16, { x: n("x"), y: n("y"), width: n("width"), height: n("height") }, slant);
+  }
+
+  /** Places a cropped picture so that its region, and nothing else, covers or fits the part. */
+  function crop(slot: string, el: HTMLElement) {
+    const rule = Object.hasOwn(doc.crops, slot) ? doc.crops[slot] : undefined, frameEl = el.parentElement, box = frameEl?.parentElement;
+    if (!rule || !frameEl || !box) return;
+    const nw = el instanceof view.HTMLVideoElement ? el.videoWidth : el instanceof view.HTMLImageElement ? el.naturalWidth : 0, nh = el instanceof view.HTMLVideoElement ? el.videoHeight : el instanceof view.HTMLImageElement ? el.naturalHeight : 0;
+    const w = box.clientWidth, h = box.clientHeight;
+    if (!nw || !nh || !w || !h) return;
+    const cw = nw * rule.crop.width, ch = nh * rule.crop.height, k = rule.fit === "contain" ? Math.min(w / cw, h / ch) : Math.max(w / cw, h / ch);
+    const kx = rule.fit === "fill" ? w / cw : k, ky = rule.fit === "fill" ? h / ch : k;
+    const set = (target: HTMLElement, left: number, top: number, width: number, height: number) => { put(target, "left", `${fixed(left)}px`); put(target, "top", `${fixed(top)}px`); put(target, "width", `${fixed(width)}px`); put(target, "height", `${fixed(height)}px`); };
+    set(frameEl, (w - cw * kx) / 2, (h - ch * ky) / 2, cw * kx, ch * ky);
+    set(el, -rule.crop.x * nw * kx, -rule.crop.y * nh * ky, nw * kx, nh * ky);
+    put(el, "visibility", "inherit");
+  }
+
+  function render(ms: number) {
+    head = clamp(ms, 0, doc.durationMs);
+    const state = motionAt(doc, plan, head), active = new Set<HTMLElement>();
+    for (const scene of doc.scenes) if (sceneShows(scene, head, doc.durationMs)) for (const p of scene.parts) { const el = parts.get(p); if (el) active.add(el); }
+    for (const [part, el] of parts) {
+      const values = state[part] ?? {}, fit = Object.hasOwn(doc.fit, part) ? doc.fit[part] : undefined;
+      if (typeof values.text === "string") {
+        const target = inner(el);
+        if (!originalText.has(target)) originalText.set(target, target.textContent ?? "");
+        if (target.textContent !== values.text) target.textContent = values.text;
+      }
+      const css = motionStyle(values);
+      if (fit?.mode === "stretch") { delete css.width; delete css.height; css.transform = stretch(el, values, fit.slant ?? 0); }
+      for (const [prop, value] of Object.entries(css)) put(el, prop, value);
+      const above = holders.get(el), shown = !above || above.every((s) => active.has(s));
+      if (chosen?.has(part)) put(el, "visibility", shown ? "visible" : "hidden");
+      else if (above?.includes(el) || fit?.mode === "stretch" || written.get(el)?.visibility) put(el, "visibility", above?.includes(el) && !active.has(el) ? "hidden" : "inherit");
+      if (fit && fit.mode !== "stretch") fitText(part, el, fit.mode, values);
+    }
+    for (const m of media) crop(m.slot, m.el);
+    options.onTime?.(head);
+  }
+
+  // Footage and sound
+
+  const mediaTime = (slot: string, el: HTMLVideoElement): { seconds: number; runs: boolean } => {
+    const v = doc.videos[slot], total = Number.isFinite(el.duration) ? el.duration * 1000 : Infinity;
+    if (!v) return { seconds: 0, runs: false };
+    const end = Math.min(v.outMs ?? Infinity, total), span = end - v.inMs, local = (head - v.startMs) * v.rate;
+    if (local < 0 || span <= 0) return { seconds: v.inMs / 1000, runs: false };
+    if (v.loop && Number.isFinite(span)) return { seconds: (v.inMs + (local % span)) / 1000, runs: true };
+    return { seconds: Math.min(v.inMs + local, end - 1) / 1000, runs: local < span - 1 };
+  };
+  const visible = (el: HTMLElement) => getComputedStyle(el).visibility !== "hidden";
+
+  /** Stops every video on the exact frame of the playhead and waits until it can be seen. */
+  async function settleVideos(): Promise<void> {
+    await Promise.all(videos().map(async ({ slot, el }) => {
+      el.pause();
+      const { seconds } = mediaTime(slot, el), at = seconds + 0.0001;
+      if (Math.abs(el.currentTime - at) < 0.0005 && !el.seeking && el.readyState >= 2) return;
+      await new Promise<void>((resolve, reject) => {
+        const done = (error?: Error) => { clearTimeout(timer); el.removeEventListener("seeked", ok); el.removeEventListener("error", bad); if (error) reject(error); else resolve(); };
+        const ok = () => done(), bad = () => done(new Error(`the video in slot "${slot}" cannot be played`));
+        const timer = setTimeout(() => done(new Error(`the video in slot "${slot}" did not show its frame at ${Math.round(seconds * 1000)} ms`)), 10_000);
+        el.addEventListener("seeked", ok); el.addEventListener("error", bad);
+        el.currentTime = at;
+      });
+      if (visible(el) && "requestVideoFrameCallback" in el) await new Promise<void>((resolve) => { const timer = setTimeout(resolve, 60); el.requestVideoFrameCallback(() => { clearTimeout(timer); resolve(); }); });
+    }));
+  }
+
+  /** While playing forward the browser plays the footage; it is put right when it drifts. Backwards it is stepped. */
+  function followVideos() {
+    const forward = moving && goal !== null && goal > head;
+    for (const { slot, el } of videos()) {
+      const { seconds, runs } = mediaTime(slot, el), drift = Math.abs(el.currentTime - seconds);
+      if (forward && runs && visible(el)) {
+        el.playbackRate = clamp((doc.videos[slot]?.rate ?? 1) * speed, 0.0625, 16);
+        if (el.paused) { el.currentTime = seconds; void el.play().catch(() => undefined); } else if (drift > 0.1 && !el.seeking) el.currentTime = seconds;
+      } else { if (!el.paused) el.pause(); if (drift > 0.02 && !el.seeking) el.currentTime = seconds; }
+    }
+    const sound = audio(), rule = doc.audio;
+    if (!sound || !rule) return;
+    const at = (rule.inMs + head - rule.startMs) / 1000, runs = forward && !muted && head >= rule.startMs && !(at >= sound.duration);
+    if (!runs) { if (!sound.paused) sound.pause(); return; }
+    sound.muted = false; sound.volume = rule.volume; sound.playbackRate = clamp(speed, 0.0625, 16);
+    if (sound.paused) { sound.currentTime = at; void sound.play().catch(() => { if (!dead && !muted) { muted = true; options.onSoundBlocked?.(); } }); } else if (Math.abs(sound.currentTime - at) > 0.12) sound.currentTime = at;
+  }
+
+  // The playhead
+
+  const halt = () => { if (frame) view.cancelAnimationFrame(frame); frame = 0; moving = false; goal = null; };
+  function tick(now: number) {
+    frame = 0;
+    if (dead || goal === null) return;
+    // A tab that was asleep picks up where it left off instead of jumping.
+    let step = clamp(now - last, 0, 100) * speed, arrived = false;
+    last = now;
+    const left = Math.abs(goal - head);
+    if (step >= left) { step -= left; head = goal; arrived = true; } else head += Math.sign(goal - head) * step;
+    if (arrived && loop && goal === loop.to) { head = loop.from + Math.sign(loop.to - loop.from) * (step % Math.max(Math.abs(loop.to - loop.from), 1)); arrived = false; }
+    if (arrived) { halt(); render(head); followVideos(); rest(); return; }
+    render(head); followVideos();
+    frame = view.requestAnimationFrame(tick);
+  }
+  function go(to: number) {
+    goal = clamp(to, 0, doc.durationMs);
+    moving = true;
+    if (!frame) { last = view.performance.now(); frame = view.requestAnimationFrame(tick); }
+  }
+  /** Coming to rest where the loop starts sets the loop going (again). */
+  function rest() {
+    const i = options.interactive && !reduced && !manual ? doc.interactions.find((x) => x.trigger === "loop") : undefined;
+    if (i && i.from === head) { loop = { from: i.from, to: i.to }; go(i.to); }
+  }
+
+  // Interactions: each one only gives the playhead a new goal, so any of them can interrupt or reverse another.
+
+  let manual = false;
+  const aim = () => goal ?? head;
+  function run(i: MotionDocInteraction, forward: boolean) {
+    const to = forward ? i.to : i.from, own = aim() === i.from || aim() === i.to;
+    if (!forward && !own) return;
+    manual = false; loop = null;
+    if (reduced) { halt(); render(to); void settleVideos().catch(() => undefined); return; }
+    if (!own && (head < Math.min(i.from, i.to) || head > Math.max(i.from, i.to))) head = i.from;
+    go(to);
+  }
+
+  function listen(target: EventTarget, type: string, fn: (e: Event) => void, opts?: AddEventListenerOptions) { target.addEventListener(type, fn, opts); interactionCleanups.push(() => target.removeEventListener(type, fn, opts)); }
+  let interactionCleanups: (() => void)[] = [];
+  const stopListening = () => { for (const fn of interactionCleanups) fn(); interactionCleanups = []; };
+
+  function listenAll() {
+    stopListening();
+    const clicks = new Map<HTMLElement, MotionDocInteraction[]>();
+    for (const i of doc.interactions) {
+      const el = i.part === undefined ? root : parts.get(i.part);
+      if (!el) continue;
+      if (["hover", "press", "click"].includes(i.trigger) && !el.matches("button") && !el.hasAttribute("tabindex")) {
+        el.setAttribute("tabindex", "0");
+        const named = el === root || el.hasAttribute("role") || i.trigger === "hover";
+        if (!named) el.setAttribute("role", "button");
+        interactionCleanups.push(() => { el.removeAttribute("tabindex"); if (!named) el.removeAttribute("role"); });
+      }
+      const on = () => run(i, true), off = () => { if (i.returns) run(i, false); };
+      if (i.trigger === "hover") {
+        listen(el, "pointerenter", on); listen(el, "pointerleave", off);
+        listen(el, "focusin", (e) => { if (e.target instanceof view.Element && e.target.matches(":focus-visible")) on(); }); listen(el, "focusout", off);
+      } else if (i.trigger === "press") {
+        let down = false;
+        const release = () => { if (down) { down = false; off(); } }, press = () => { down = true; on(); };
+        listen(el, "pointerdown", press); listen(view, "pointerup", release); listen(view, "pointercancel", release);
+        listen(el, "keydown", (e) => { if (e instanceof view.KeyboardEvent && !e.repeat && (e.key === " " || e.key === "Enter")) press(); }); listen(el, "keyup", release); listen(el, "blur", release);
+      } else if (i.trigger === "click") clicks.set(el, [...(clicks.get(el) ?? []), i]);
+      else if (i.trigger === "inview" && !reduced) {
+        const seen = new view.IntersectionObserver((entries) => { for (const e of entries) if (e.isIntersecting) on(); else off(); }, { rootMargin: "-15% 0px" });
+        seen.observe(el); interactionCleanups.push(() => seen.disconnect());
+      } else if (i.trigger === "scroll" && !reduced) {
+        const follow = () => {
+          const box = root.getBoundingClientRect(), height = view.innerHeight;
+          manual = false; loop = null; halt(); render(i.from + (i.to - i.from) * clamp((height - box.top) / (height + box.height), 0, 1)); followVideos();
+        };
+        listen(view, "scroll", follow, { capture: true, passive: true }); listen(view, "resize", follow); follow();
+      }
+    }
+    if (!clicks.size) return;
+    const click = (from: EventTarget | null) => {
+      for (let el = from instanceof view.Element ? from : null; el; el = el === root ? null : el.parentElement) {
+        const list = el instanceof view.HTMLElement ? clicks.get(el) : undefined;
+        if (!list) continue;
+        const next = list.find((i) => i.from === aim()), back = list.find((i) => i.returns && i.to === aim());
+        if (next) run(next, true); else if (back) run(back, false); else { const i = list.find((x) => head >= Math.min(x.from, x.to) && head <= Math.max(x.from, x.to)) ?? list[0]; if (i) run(i, true); }
+        return;
+      }
+    };
+    listen(root, "click", (e) => click(e.target));
+    listen(root, "keydown", (e) => { if (e instanceof view.KeyboardEvent && (e.key === "Enter" || e.key === " ") && e.target instanceof view.HTMLElement && !e.target.matches("button") && clicks.has(e.target)) { e.preventDefault(); click(e.target); } });
+  }
+
+  function begin() {
+    halt(); loop = null; manual = false;
+    const quiet = view.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+    reduced = options.reducedMotion === "always" || (options.reducedMotion !== "ignore" && quiet);
+    if (!options.interactive) { render(reduced ? doc.stillMs : 0); return; }
+    render(reduced ? doc.stillMs : startMs(doc));
+    listenAll();
+    if (reduced) { void settleVideos().catch(() => undefined); return; }
+    const load = doc.interactions.find((i) => i.trigger === "load");
+    if (load) go(load.to); else rest();
+  }
+
+  read();
+  begin();
+  const query = view.matchMedia?.("(prefers-reduced-motion: reduce)");
+  if (query && options.interactive && (options.reducedMotion ?? "auto") === "auto") { query.addEventListener("change", begin); cleanups.push(() => query.removeEventListener("change", begin)); }
+  const redraw = () => { if (dead) return; epoch++; render(head); };
+  page.fonts?.addEventListener("loadingdone", redraw); cleanups.push(() => page.fonts?.removeEventListener("loadingdone", redraw));
+  const loaded = (e: Event) => { if (!dead && e.target instanceof view.HTMLElement && e.target.dataset.media !== undefined) render(head); };
+  for (const type of ["load", "loadedmetadata"]) { root.addEventListener(type, loaded, true); cleanups.push(() => root.removeEventListener(type, loaded, true)); }
+  if (options.scaleToFit && stage !== root) {
+    const resize = () => { const k = Math.min(1, root.clientWidth / doc.width); if (k > 0) put(stage, "transform", k === 1 ? "none" : `scale(${k})`); };
+    const watch = new view.ResizeObserver(resize);
+    resize(); watch.observe(root); cleanups.push(() => watch.disconnect());
+  }
+
+  return {
+    durationMs: doc.durationMs,
+    async ready() {
+      const fonts = new Set<string>(), faces = page.fonts as FontFaceSet | undefined;
+      for (const el of parts.values()) if (el.textContent) { const s = getComputedStyle(el); fonts.add(`${s.fontStyle} ${s.fontWeight} 16px ${s.fontFamily}`); }
+      await Promise.all([...fonts].map((font) => faces?.load(font).catch(() => { throw new Error(`a font file for ${font} cannot be loaded`); })));
+      await faces?.ready;
+      await Promise.all(media.map(({ slot, el }) => {
+        if (el instanceof view.HTMLImageElement && el.getAttribute("src")) return el.decode().catch(() => { throw new Error(`the picture in slot "${slot}" cannot be loaded`); });
+        if (!(el instanceof view.HTMLVideoElement) || !el.getAttribute("src") || el.readyState >= 2) return undefined;
+        return new Promise<void>((resolve, reject) => {
+          el.addEventListener("loadeddata", () => resolve(), { once: true }); el.addEventListener("error", () => reject(new Error(`the video in slot "${slot}" cannot be loaded`)), { once: true });
+          if (el.error) reject(new Error(`the video in slot "${slot}" cannot be loaded`)); else if (el.preload !== "auto") { el.preload = "auto"; el.load(); }
+        });
+      }));
+      if (dead) return;
+      redraw();
+      if (!moving) await settleVideos();
+    },
+    async seek(ms) { manual = true; loop = null; halt(); render(ms); followSound(); await settleVideos(); },
+    play(range = {}) {
+      manual = true;
+      const to = clamp(range.toMs ?? doc.durationMs, 0, doc.durationMs), from = clamp(range.fromMs ?? (head >= to ? 0 : head), 0, doc.durationMs);
+      loop = range.loop ? { from: clamp(range.fromMs ?? 0, 0, doc.durationMs), to } : null;
+      if (from !== head) render(from);
+      go(to);
+    },
+    pause() { manual = true; loop = null; halt(); followSound(); void settleVideos().catch(() => undefined); },
+    currentMs: () => head,
+    playing: () => moving,
+    setSpeed(next) { speed = clamp(next, 0.05, 16); },
+    setMuted(next) { muted = next; followSound(); },
+    only(ids) {
+      chosen = ids ? new Set(ids) : null;
+      put(stage, "visibility", chosen ? "hidden" : "inherit");
+      render(head);
+    },
+    fitScales: () => Object.fromEntries([...fitCache].map(([part, f]) => [part, f.scale])),
+    refresh() { read(); fitCache.clear(); if (options.interactive) listenAll(); render(head); if (!moving) void settleVideos().catch(() => undefined); },
+    destroy() {
+      dead = true; halt(); stopListening();
+      for (const fn of cleanups) fn();
+      for (const m of media) if (m.el instanceof view.HTMLMediaElement) m.el.pause();
+      for (const [el, text] of originalText) if (el.isConnected && el.textContent !== text) el.textContent = text;
+      for (const [el, style] of saved) if (style === null) el.removeAttribute("style"); else el.setAttribute("style", style);
+    },
+  };
+
+  function followSound() { const sound = audio(); if (sound && (muted || !moving) && !sound.paused) sound.pause(); if (sound && !muted && moving) followVideos(); }
+}
