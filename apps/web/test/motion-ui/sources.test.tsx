@@ -36,6 +36,47 @@ it("starts from a video of the library", async () => {
   expect(create.mock.calls[0]?.[0]).toEqual({ source: { item: "v1" }, request: "", looks: [] });
 });
 
+it("plays the videos on screen in the picker, and none off screen or with reduced motion", async () => {
+  const seen = new Map<Element, (on: boolean) => void>();
+  vi.stubGlobal("IntersectionObserver", class {
+    constructor(private report: (entries: { isIntersecting: boolean }[]) => void) {}
+    private watched: Element[] = [];
+    observe(el: Element) { this.watched.push(el); seen.set(el, on => this.report([{ isIntersecting: on }])); }
+    disconnect() { for (const el of this.watched) seen.delete(el); }
+  });
+  const motion = Object.assign(new EventTarget(), { matches: false });
+  vi.stubGlobal("matchMedia", () => motion);
+  const reduce = (on: boolean) => act(() => { motion.matches = on; motion.dispatchEvent(new Event("change")); });
+  const cover = { media: { root: "store", path: "uploads/u_1.jpg" }, width: 800, height: 600 };
+  vi.spyOn(api, "items").mockResolvedValue({ items: [{ id: "v1", title: "Card slide", playable: media, cover }, { id: "v2", title: "No cover", playable: { root: "store", path: "uploads/u_2.mp4" }, cover: null }], pageInfo: { nextCursor: null } } as never);
+  const home = renderUI(<MotionHome client={memoryClient()} />);
+  click("From your library");
+  await screen.findByRole("button", { name: "Card slide" });
+  const playing = () => (screen.queryAllByTestId("card-player") as HTMLVideoElement[]).map(p => p.getAttribute("src"));
+  expect(playing()).toEqual([]);
+  act(() => { for (const report of seen.values()) report(true); });
+  expect(playing()).toEqual(["/media/store/uploads/u_1.mp4", "/media/store/uploads/u_2.mp4"]);
+  expect((screen.getAllByTestId("card-player") as HTMLVideoElement[]).every(p => p.autoplay && p.loop && p.muted)).toBe(true);
+  act(() => [...seen.values()][0]!(false));
+  expect(playing()).toEqual(["/media/store/uploads/u_2.mp4"]);
+  reduce(true);
+  expect(playing()).toEqual([]);
+  reduce(false);
+  expect(playing()).toEqual(["/media/store/uploads/u_2.mp4"]);
+  home.unmount();
+  expect(seen.size).toBe(0);
+});
+
+it("shows only covers in the picker when the browser cannot tell what is on screen", async () => {
+  vi.stubGlobal("matchMedia", () => ({ matches: false }));
+  vi.stubGlobal("IntersectionObserver", undefined);
+  vi.spyOn(api, "items").mockResolvedValue({ items: [{ id: "v1", title: "Card slide", playable: media, cover: null }], pageInfo: { nextCursor: null } } as never);
+  renderUI(<MotionHome client={memoryClient()} />);
+  click("From your library");
+  await screen.findByRole("button", { name: "Card slide" });
+  expect(screen.queryByTestId("card-player")).toBeNull();
+});
+
 it("opens with the item it was sent, and says so when that is no video", async () => {
   const item = vi.spyOn(api, "item").mockResolvedValueOnce({ id: "v1", kind: "video", title: "Card slide", payload: { media } } as never);
   const home = renderUI(<MotionHome client={memoryClient()} item="v1" />);

@@ -140,19 +140,29 @@ const openJobs = db => {
 
 const plistDir = (plist, deps) => { const r = deps.run("plutil", ["-extract", "WorkingDirectory", "raw", plist]); return r.status === 0 ? r.stdout.trim() : null; };
 const pidCwd = (pid, deps) => { const r = deps.run("lsof", ["-a", "-p", pid, "-d", "cwd", "-Fn"]), l = r.stdout.split("\n").find(x => x.startsWith("n")); return r.status === 0 && l ? l.slice(1) : null; };
-const httpOk = async url => { try { const r = await fetch(url, { signal: AbortSignal.timeout(10000), redirect: "manual" }); await r.arrayBuffer(); return r.status === 200; } catch { return false; } };
+const httpStatus = async url => { try { const r = await fetch(url, { signal: AbortSignal.timeout(10000), redirect: "manual" }); await r.arrayBuffer(); return r.status; } catch { return 0; } };
 const portAccepts = port => new Promise(done => {
   const s = connect({ host: "127.0.0.1", port }), end = ok => { s.destroy(); done(ok); };
   s.setTimeout(5000, () => end(false)); s.once("connect", () => end(true)).once("error", () => end(false));
 });
+
+/**
+ * /api/health answers 200 when the server can open its stores. The pages must still answer: 200 with sign-in off, and
+ * with sign-in on the 403 that every loopback address but the health one gets. A release from before the health route
+ * has a 404 there and is judged by its pages alone, so it can still be the baseline of a switch or its way back.
+ */
+const serves = ({ health, root, items }) => {
+  const pages = code => root === code && items === code;
+  return health === 200 ? pages(200) || pages(403) : health === 404 && pages(200);
+};
 
 export async function probe(cfg, deps, tries) {
   checked(cfg); deps = withDeps(deps);
   const base = `http://127.0.0.1:${cfg.webPort}`, limit = tries ?? deps.probeTries;
   let last = {};
   for (let i = 1; i <= limit; i++) {
-    last = { root: await httpOk(base + "/"), items: await httpOk(base + "/api/items?limit=1"), sync: await portAccepts(cfg.syncPort), tries: i };
-    if (last.root && last.items && last.sync) return { ok: true, ...last };
+    last = { health: await httpStatus(base + "/api/health"), root: await httpStatus(base + "/"), items: await httpStatus(base + "/api/items?limit=1"), sync: await portAccepts(cfg.syncPort), tries: i };
+    if (serves(last) && last.sync) return { ok: true, ...last };
     if (i < limit) await deps.sleep(deps.probeGapMs);
   }
   return { ok: false, ...last };
