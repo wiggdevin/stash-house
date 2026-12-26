@@ -50,7 +50,8 @@ export function scorePositions(ref: readonly BoxSample[], got: readonly BoxSampl
   // The render's own boxes too, or one that is elsewhere for a moment would be made good by those beside it.
   for (const g of got) {
     const now = boxAt(a, g.t); if (!now) { if (!atEdge(a, g.t, span.startMs, span.endMs)) { out.extra++; out.extraAt ??= g.t; } continue; }
-    if (inPlace(gap(now, g))) continue; let r = now; for (const c of nearby(a, g.t)) if (gap(c, g) < gap(r, g)) r = c; if (!inPlace(gap(r, g))) worse(gap(r, g), r, g, g.t);
+    // Where the reference is only just being followed, what it was a frame before is not known: two words may still have been read as one.
+    if (inPlace(gap(now, g)) || atEdge(a, g.t, span.startMs, span.endMs)) continue; let r = now; for (const c of nearby(a, g.t)) if (gap(c, g) < gap(r, g)) r = c; if (!inPlace(gap(r, g))) worse(gap(r, g), r, g, g.t);
   }
   out.meanError = out.compared ? sum / out.compared : 0;
   out.status = out.compared > 0 && !out.missing && !out.extra && inPlace(out.worst!.error) ? "pass" : "miss";
