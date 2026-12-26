@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { assertOutsideDataHome, MOTION_RUN_LIMITS, MotionRunError, motionRunStored, repoRoot, type MotionEnd, type MotionRun, type MotionSeat, type MotionStore, type MotionVersion } from "@stash/data";
 import { MOTION_STUDIO_LIMITS, motionModelEntry, motionRoleAllowed, type MotionMode, type MotionRunRequest, type MotionRunStatus, type MotionToolName, type StoreScope } from "@stash/schema";
-import { BRIEF_PAGE_BYTES, briefPagesNeeded, HONEST, REAL_THINGS, ORIGINAL_HONEST } from "./brief";
+import { BRIEF_PAGE_BYTES, briefPagesNeeded, HONEST, REAL_THINGS, ORIGINAL_HONEST, isFixRound } from "./brief";
 import { AgentHttpError } from "../errors";
 import type { DriverRun, Sink } from "../drivers/types";
 import { createRunCredential, removeRunCredential } from "../run-credential";
@@ -217,7 +217,7 @@ export function startMotionRun(scope: StoreScope, req: MotionRunRequest, opts: {
       report.callsTotal++;
       if (report.calls.length < KEEP_CALLS) report.calls.push(call); else report.callsOmitted++;
       open.set(id, { report: call, at });
-      const now = run.role === "auditor" && tool === "motion_view_frames" ? working : mode === "original" && run.given && tool === "motion_view_frames" ? "Looking at the piece" : PHASE[tool];
+      const now = run.role === "auditor" && tool === "motion_view_frames" ? working : mode === "original" && (run.given || isFixRound(run)) && tool === "motion_view_frames" ? "Looking at the piece" : PHASE[tool];
       if (now) phase(now);
     },
     toolResult(id, ok, answer) {

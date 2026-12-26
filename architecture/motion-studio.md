@@ -48,7 +48,8 @@ Code is the source; this note holds the rules it must keep.
   a motion reference: it has no scoring job and no score (a stored number is not read), takes no picture or footage from
   the video, and copies no logo, brand, words or characters. Its makers get no word of getting the video back, only the
   measurement as facts about its movement. Its auditor judges the piece against the request and sees the piece alone,
-  so it can't tell what was copied; without one the screen says "Not audited". The spec's report keeps its field names,
+  so it can't tell what was copied; without one the screen says "Not audited". A maker's fix round, after findings or
+  with no auditor, also sees its own piece in place of the video. The spec's report keeps its field names,
   `recreated` and `notRecreated`, for what was made and what was not.
 - After changing `runtime.ts` run `pnpm --filter @stash/maker embed:motion-runtime`.
 

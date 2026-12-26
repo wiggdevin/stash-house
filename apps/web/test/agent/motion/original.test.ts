@@ -98,8 +98,8 @@ describe.skipIf(!resolveFfmpeg() || !resolveChromium())("an original project", {
     const closing = start(p.id, { role: "auditor", model: "claude-opus-5-6", baseRevision: 2 }, { loopId: maker.run.loopId, given: { ...given, answers: [{ finding: 1, done: "fixed", why: "Rounded it." }] } });
     all.push((await worked(closing, [look])).said); end(closing);
     const repair = start(p.id, { baseRevision: 2 }, { loopId: maker.run.loopId });
-    all.push((await worked(repair, [])).said); end(repair);
-    expect(all.at(-1)).toContain("A FIX ROUND");
+    all.push((await worked(repair, [look])).said); end(repair);
+    expect(all.at(-1)).toContain("A FIX ROUND"); expect(all.at(-1)).toContain("3 frames of the piece (revision 2)");
     for (const text of all) expect([...clean(text).matchAll(new RegExp(`.{0,80}(?:${COMPARISON.source}).{0,80}`, "gi"))].map((m) => m[0])).toEqual([]);
   });
 

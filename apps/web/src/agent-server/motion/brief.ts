@@ -152,7 +152,7 @@ Another model judged your stored piece and reported the findings below. It can b
 - Leave a finding that is wrong, or whose fix would make the piece worse or cannot be made with the spec format.
 - After a change is stored, look at the same times again. If it did not get better, correct it.
 - Then call motion_answer_findings once, with one answer for each finding: fixed or left, and one plain sentence that says what you changed or why you left it.`;
-const ORIGINAL_REPAIR = "A FIX ROUND: your piece is stored, and it does not yet do all it should. Fix what holds in the remarks here, and keep the rest as it is. A piece made longer by its interaction states is meant to be: do not shorten it.";
+const ORIGINAL_REPAIR = "A FIX ROUND: your piece is stored, and it does not yet do all it should. motion_view_frames now shows that piece, not the reference video. Fix what holds in the remarks here, and keep the rest as it is. A piece made longer by its interaction states is meant to be: do not shorten it.";
 const COMPARE = `HOW TO COMPARE
 - You check another model's work. You see what it saw, and you do not take its word for anything.
 - motion_view_frames shows pairs: for each time the frame of the video on the left and the piece as our player draws it on the right, both at the same scale. Ask for up to 9 times in one call.
@@ -178,6 +178,8 @@ function measuredOf(run: MotionRun, base: MotionBase | null): string | null {
   const score = run.baseRevision === run.startRevision ? readScore(base?.score ?? null) : null;
   return score && measuredLines(score, run.baseRevision, run.selection && chosenParts(JSON.parse(base!.specJson) as MotionStudioSpec, run.selection), MEASURED_BYTES);
 }
+/** The one more round a maker with no auditor gets on its own stored piece. */
+export const isFixRound = (run: MotionRun): boolean => run.role === "maker" && !run.given && !run.auditor && run.loopId !== run.id;
 function auditOf(run: MotionRun, base: MotionBase | null, original: boolean): string[] {
   const score = measuredOf(run, base), report = base && (JSON.parse(base.specJson) as Partial<MotionStudioSpec>).report;
   return [
@@ -207,7 +209,7 @@ export function briefPagesNeeded(project: MotionProject, run: MotionRun, base: M
   return pages.map((_, i) => i + 1).filter((n) => !narrow || n <= task || n > pages.length - spec);
 }
 function layout(project: MotionProject, run: MotionRun, base: MotionBase | null): Layout {
-  const { source: s } = project, original = project.mode === "original", specJson = base?.specJson, auditor = run.role === "auditor", room = BRIEF_PAGE_BYTES - HEAD_BYTES, measured = project.brief.flatMap((t) => pieces(t, room)), spec = specJson ? pieces(specJson, room) : [], shown = auditor ? null : measuredOf(run, base), repair = !auditor && !run.given && !run.auditor && run.loopId !== run.id;
+  const { source: s } = project, original = project.mode === "original", specJson = base?.specJson, auditor = run.role === "auditor", room = BRIEF_PAGE_BYTES - HEAD_BYTES, measured = project.brief.flatMap((t) => pieces(t, room)), spec = specJson ? pieces(specJson, room) : [], shown = auditor ? null : measuredOf(run, base), repair = isFixRound(run);
   const range = (from: number, n: number) => (n === 1 ? `page ${from}` : `pages ${from} to ${from + n - 1}`);
   const task = (own: number) => [
     `${original ? "Reference video" : "Video"}: ${s.width}x${s.height}, ${s.durationMs} ms, ${s.fps} frames a second. ${own > 1 ? `The task and the spec format: ${range(1, own)}. ` : ""}${measured.length ? `Measurements: ${range(own + 1, measured.length)}.` : "There are no measurements."}${spec.length ? ` The stored spec (revision ${run.baseRevision}): ${range(own + 1 + measured.length, spec.length)}, to be joined end to end.` : " No spec is stored yet."}`,
