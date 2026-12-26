@@ -10,7 +10,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, closeSync, constants, existsSync, fstatSync, fsyncSync, futimesSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, writeFileSync, writeSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { DatabaseSync, backup } from "node:sqlite";
-import { assertOutsideDataHome } from "../../packages/data/src/config.ts";
+import { assertOutsideDataHome, dataHome } from "../../packages/data/src/config.ts";
 import { STORE_PHASE_VERSION } from "../../packages/data/src/workspace-schema.ts";
 import { contentDigest, verifyBackup } from "../switch/core.mjs";
 import { namedFiles, registeredUploads } from "./references.mjs";
@@ -49,6 +49,14 @@ function sourcePath(given, option, kind) {
   try { real = realpathSync.native(path); info = lstatSync(real); } catch { throw new BackupError(`${option}: ${path} does not exist`); }
   if (kind === "file" ? !info.isFile() : !info.isDirectory()) throw new BackupError(`${option}: ${path} is not a ${kind}`);
   return real;
+}
+
+/** Refuses a folder in the read-only library, also when the two paths spell one folder differently, as they can on a Mac. */
+function outsideLibrary(real, option) {
+  assertOutsideDataHome(real, option);
+  let home;
+  try { home = realpathSync.native(dataHome()); } catch { return; } // no such folder, so nothing is inside it
+  if (inside(real, home)) throw new BackupError(`${option} (${real}) is inside the read-only data home ${home}`);
 }
 
 /** Files and folders under `root`, as relative paths. What disappears during the walk is left out; a link is refused. */
@@ -146,7 +154,7 @@ function requireSameStore(dbPath, markerPath) {
 
 /** Copies what changed in the source folders since the last round. Uploads without a row in the database copy stay out. */
 function copyTrees(trees, files, staged, registered, known) {
-  const seen = new Set(), walked = new Map(), folders = new Set(), leftOut = [];
+  const seen = new Set(), walked = new Map(), busy = new Set(), folders = new Set(), leftOut = [];
   for (const { name, root, skip } of trees) {
     if (!existsSync(root)) continue;
     const found = listTree(root, skip);
@@ -163,7 +171,7 @@ function copyTrees(trees, files, staged, registered, known) {
         let copy;
         for (let i = 0; i < COPY_TRIES && !copy?.settled; i++) copy = readThrough(from, to, "w");
         if (copy.settled) { staged.set(path, copy); seen.add(path); }
-        else { staged.delete(path); rmSync(to); leftOut.push({ path, why: "it was still being written" }); }
+        else { staged.delete(path); rmSync(to); busy.add(path); leftOut.push({ path, why: "it was still being written" }); }
       } catch (e) {
         if (e.code === "ENOENT") continue; // deleted since the walk; the caller decides whether that matters
         if (!known.has(path)) throw new BackupError(`${path} could not be copied: ${e.message}`);
@@ -171,7 +179,7 @@ function copyTrees(trees, files, staged, registered, known) {
       }
     }
   }
-  return { seen, walked, folders, leftOut };
+  return { seen, walked, busy, folders, leftOut };
 }
 
 /** Leaves in `files` exactly the staged files and the source's folders, empty ones included. */
@@ -214,11 +222,17 @@ export async function takeFullBackup(input, deps = {}) {
   const at = deps.at ?? (() => {}), known = new Set(input.knownMissing ?? []);
   const db = sourcePath(input.db, "--db", "file"), canvas = sourcePath(input.canvas, "--canvas-db", "file"), store = sourcePath(input.store, "--store", "folder");
   const library = input.library === null ? null : sourcePath(input.library, "--library", "folder"), out = sourcePath(input.out, "--out", "folder");
-  if (basename(db) !== DB) throw new BackupError(`--db must be a file called ${DB}: the agent run journals know their database by that name`);
+  // The app looks for the journals beside the path it was given, also when that is a link to a file somewhere else.
+  const givenDb = fullPath(input.db, "--db");
+  if (basename(givenDb) !== DB) throw new BackupError(`--db must be a file called ${DB}: the agent run journals know their database by that name`);
   if (db === canvas) throw new BackupError("--db and --canvas-db are the same file");
-  const trees = [{ name: STORE, root: store }, { name: JOURNALS, root: join(dirname(db), JOURNALS) }, ...(library ? [{ name: LIBRARY, root: library, skip: [".git"] }] : [])];
+  const trees = [{ name: STORE, root: store }, { name: JOURNALS, root: join(dirname(givenDb), JOURNALS) }, ...(library ? [{ name: LIBRARY, root: library, skip: [".git"] }] : [])];
   if (trees.some(({ root }) => inside(out, root))) throw new BackupError("--out must not be inside a folder that is backed up");
-  assertOutsideDataHome(out, "--out");
+  outsideLibrary(out, "--out");
+  // A disk that is unplugged takes its files with it, and an empty folder may be left in its place.
+  const identity = (root) => { const info = lstatSync(root, { throwIfNoEntry: false }); return info && `${info.dev} ${info.ino}`; };
+  const sources = trees.filter((t) => t.name !== JOURNALS).map(({ name, root }) => ({ name, root, id: identity(root) }));
+  const requireSources = () => { for (const { name, root, id } of sources) if (identity(root) !== id) throw new BackupError(`the ${name} folder ${root} went away during the copy`); };
 
   const folder = join(out, `stash-${new Date().toISOString().replace(/[-:]/g, "")}`), work = folder + UNFINISHED, files = join(work, FILES);
   if (existsSync(folder)) throw new BackupError(`${folder} exists already`);
@@ -239,6 +253,7 @@ export async function takeFullBackup(input, deps = {}) {
       let registered;
       try { registered = registeredUploads(copy); named = namedFiles(copy, canvasCopy); } finally { copy.close(); canvasCopy.close(); }
       copied = copyTrees(trees, files, staged, registered, known);
+      requireSources();
       await at("files", rounds);
 
       const existed = new Set(before), out = new Set(copied.leftOut.map((f) => f.path));
@@ -254,8 +269,8 @@ export async function takeFullBackup(input, deps = {}) {
       named.missing = missing;
       if (!gone.length && !refused.length) break;
       const now = JSON.stringify(refused.map((f) => f.path));
-      if (!gone.length && now === lastMissing && !refused.some((f) => out.has(f.path))) throw new BackupError(`stash.db names ${refused.length} file(s) that are missing or cut short in the live folders: ${few(refused.map((f) => f.path))}. ` +
-        "Put them back, or accept each one with --known-missing <path>", { missing: refused.map(({ path, by }) => ({ path, by })) });
+      if (!gone.length && now === lastMissing && !refused.some((f) => copied.busy.has(f.path))) throw new BackupError(`stash.db names ${refused.length} file(s) that are missing or cut short in the live folders, or have no row in uploads: ${few(refused.map((f) => f.path))}. ` +
+        "Repair that, or accept each one with --known-missing <path>", { missing: refused.map(({ path, by }) => ({ path, by })) });
       if (rounds === ROUNDS) throw new BackupError(`files kept changing or disappearing during the copy (${few([...gone, ...refused.map((f) => f.path)])}); try again`);
       lastMissing = now;
       await pause(250);
@@ -324,7 +339,7 @@ export function restoreFullBackup(input, deps = {}) {
   const at = deps.at ?? (() => {}), from = sourcePath(input.from, "--from", "folder"), to = fullPath(input.to, "--to");
   const parent = sourcePath(dirname(to), "the folder around --to", "folder"), real = emptyFolderAt(to) ? realpathSync.native(to) : join(parent, basename(to));
   if (inside(real, from) || inside(from, real)) throw new BackupError("--to and --from must not contain each other");
-  assertOutsideDataHome(to, "--to");
+  outsideLibrary(real, "--to");
   const manifest = readFullBackup(from);
   at("verified");
   if (emptyFolderAt(to)) chmodSync(to, 0o700); else mkdirSync(to, { mode: 0o700 }); // looked at again: reading the backup can take minutes

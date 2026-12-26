@@ -98,7 +98,8 @@ half way. It is listed under `unfinished`, is never restored, and can be deleted
 Exit code 1 means there is no new backup. When `error` says that `stash.db` names files that are missing from the live
 folders, the live library has already lost them; `missing` has the full list. Look for them in an older backup first. To
 go on without one, add `--known-missing <path>`, once for each file, with the path exactly as `missing` shows it. The
-same option accepts a file the disk cannot read any more. A file that goes missing later still stops the next backup.
+same option accepts a file the disk cannot read any more, and an upload that has lost its row in `stash.db`, which the
+app no longer shows. A file that goes missing later still stops the next backup.
 
 Read these fields of a successful run too. `leftOut` lists files the backup skipped and why. An upload that is there
 every time has no row in `stash.db`. `goneBefore` counts deleted files that only a canvas, a chat, a receipt or a quoted

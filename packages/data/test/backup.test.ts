@@ -275,6 +275,22 @@ describe("backup and restore of every store", { timeout: 60_000 }, () => {
     expect([done.knownMissing.map((f: { path: string }) => f.path), restoreFullBackup({ from: done.folder, to: c.target }).knownMissing.length]).toEqual([[path], 1]);
   });
 
+  it("names an upload that lost its row, and does not ask to try again for ever", async () => {
+    const c = seed();
+    c.store.db.prepare("DELETE FROM uploads WHERE path=?").run(c.image.path);
+    await expect(takeFullBackup(c.input)).rejects.toMatchObject({ message: expect.stringContaining("no row in uploads"), missing: [{ path: media(c.image.path), by: "items" }] });
+  });
+
+  it.each([["databases", false], ["databases", true], ["files", false], ["files", true]])("refuses when the library's disk goes away at the %s step (its empty folder stays: %s)", async (when, stays) => {
+    const c = seed(), library = join(c.dir, "library");
+    put(join(library, "library.json"), "{}");
+    await expect(takeFullBackup({ ...c.input, library }, { at: (step: string, round: number) => {
+      if (when === "files" && step === "databases" && round === 1) { c.store.deleteItem(c.image.item.id); deleteUploads([c.image.path], c.store); } // an ordinary reason for a second round
+      if (step === when && round === 1) { renameSync(library, `${library}-unplugged`); if (stays) mkdirSync(library); }
+    } })).rejects.toThrow(/library folder .* went away/);
+    expect(readdirSync(c.out)).toEqual([]);
+  });
+
   it("lists a deleted picture that only a canvas or a quoted address still names, as the live app has it", async () => {
     const c = seed(), gone = c.saveImage(MP4), address = `http://127.0.0.1:5330/media/store/${gone.path}`;
     c.store.putItem(buildUserItem({ kind: "link", title: "Link", payload: { url: address } } as never));
@@ -364,6 +380,24 @@ describe("backup and restore of every store", { timeout: 60_000 }, () => {
     process.env.STASH_STORE_MEDIA = c.input.store;
     await expect(takeFullBackup(c.input, { at: (step: string) => { if (step === "files") throw new Error("disk full"); } })).rejects.toThrow("disk full");
     expect(readdirSync(c.out).map((f) => join(c.out, f))).toEqual([folder]);
+  });
+
+  it("knows the read-only library by another spelling of its path, as a Mac disk allows", async () => {
+    const c = seed(), library = join(c.dir, "library"), { folder } = await takeFullBackup(c.input), native = realpathSync.native;
+    mkdirSync(library);
+    vi.spyOn(realpathSync, "native").mockImplementation(((path: string) => native(path.replace(`${c.dir}/LIBRARY`, library))) as never);
+    vi.stubEnv("STASH_DATA_HOME", join(c.dir, "LIBRARY"));
+    try {
+      await expect(takeFullBackup({ ...c.input, out: library })).rejects.toThrow(/read-only data home/);
+      expect(() => restoreFullBackup({ from: folder, to: join(library, "x") })).toThrow(/read-only data home/);
+    } finally { vi.stubEnv("STASH_DATA_HOME", join(work, "read-only-home")); }
+    expect(readdirSync(library)).toEqual([]);
+  });
+
+  it("finds the journals beside the path the app was given, also when stash.db there is a link", async () => {
+    const c = seed(), app = join(c.dir, "app");
+    mkdirSync(app); symlinkSync(c.input.db, join(app, "stash.db")); renameSync(join(c.live, "agent-run-journal"), join(app, "agent-run-journal"));
+    expect(Object.keys(readFullBackup((await takeFullBackup({ ...c.input, db: join(app, "stash.db") })).folder).files)).toContain(`agent-run-journal/${RUN}.jsonl`);
   });
 
   it("refuses wrong or unsafe sources", async () => {
