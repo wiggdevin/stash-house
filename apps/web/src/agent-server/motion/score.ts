@@ -1,5 +1,5 @@
 /** How well a version matches the video. `scoreOf` is the one place that says so: the screen, a run's events and its replay all ask there. */
-import { memberCounts, partsWithin, readMotionMarkup } from "@stash/maker/motion-studio";
+import { memberCounts, partsWithin, readMotionMarkup, TOLERANCE_MS } from "@stash/maker/motion-studio";
 import type { ScoreSummary, UnreadCheck } from "@stash/maker/motion-studio/job";
 import type { MotionStudioSpec, StoreScope } from "@stash/schema";
 import { listProblems } from "./specs";
@@ -35,6 +35,12 @@ const things = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? o
 const LOOKS = /^Missing: |missing from the picture|looks? different|another colour|does not have|has nothing there|is missing from the render|not in the reference|is missing from \d/;
 /** The correction about the piece's length, from score/summary.ts too. */
 export const LENGTH = /^The spec runs \d+ ms and the reference /;
+/** Whether interaction states are why a piece outlasts its video: it has some, and they start where the video has ended at the latest. load, loop, scroll and an inview that starts the piece are no states. */
+export function longerForStates(spec: MotionStudioSpec, videoMs: number): boolean {
+  const at = new Map(spec.markers.map((m) => [m.id, m.t]));
+  const from = spec.interactions.filter((i) => !["load", "loop", "scroll"].includes(i.trigger)).map((i) => ({ trigger: i.trigger, t: at.get(i.from)! })).filter((i) => i.trigger !== "inview" || i.t > 0).map((i) => i.t);
+  return spec.durationMs > videoMs && from.length > 0 && Math.min(...from) <= videoMs + TOLERANCE_MS;
+}
 const FOOTAGE = "Part of the piece is footage cut from the video. It matches itself, so it proves nothing.";
 const OPEN = "Nothing was found wrong, but part of it could not be read, so this is not a full match.";
 /** Names and reasons come from the measuring and from the piece: data, held to one line and a length. */

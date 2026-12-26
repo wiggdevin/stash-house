@@ -216,6 +216,19 @@ describe.skipIf(!resolveFfmpeg())("a fix round with no auditor", () => {
     expect([makers(p.id).length, scoreOf(scope(), p.id, 1)?.verdict]).toEqual([1, score.verdict]);
   }, 60_000);
 
+  const long = (over: Partial<MotionStudioSpec>) => spec({ durationMs: 1500, ...over });
+  const marks = (rest: number) => [{ id: "start", t: 0, label: "Start" }, { id: "rest", t: rest, label: "At rest" }, { id: "up", t: 1500, label: "Up" }];
+  it.each([
+    ["a loop", long({ markers: marks(1000), interactions: [{ id: "round", trigger: "loop", from: "start", to: "rest" }] })],
+    ["an entrance longer than the video, with a state after it", long({ markers: marks(1400), interactions: [{ id: "in", trigger: "load", from: "start", to: "rest" }, { id: "over", trigger: "hover", part: "card", from: "rest", to: "up" }] })],
+    ["an entrance on view longer than the video", long({ markers: marks(1400), interactions: [{ id: "seen", trigger: "inview", from: "start", to: "rest" }] })],
+  ])("gives one for the length of %s", async (_, made) => {
+    const p = measured(), dir = plan("claude", { runs: [{ calls: [...make.slice(0, -1), ["motion_submit_spec", { baseRevision: 0, spec: made }]] }, fix] });
+    const line = "The spec runs 1500 ms and the reference 1000 ms. Set durationMs to that."; fake.work = async () => ({ ...miss, corrections: [line] });
+    await lines(await begin(p.id));
+    expect([makers(p.id).length, heard(dir).join("\n").includes(`- ${line}`)]).toEqual([2, true]);
+  }, 60_000);
+
   it.skipIf(!resolveChromium())("gives none for a longer piece when the real scorer finds its length and nothing else to fix", async () => {
     const files = await jobsModule.withMotionJob(new AbortController().signal, () => {}, (dir) => writeFileSync(join(dir, "s.json"), JSON.stringify(spec())), async (dir, go) => {
       await go({ kind: "mp4", spec: join(dir, "s.json"), media: fontFiles(spec()).map((f) => ({ key: f.key, file: f.file, type: f.mime })), sourceFps: 30, out: join(dir, "v.mp4"), timeoutMs: 60_000 });

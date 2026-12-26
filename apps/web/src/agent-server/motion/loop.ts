@@ -11,7 +11,7 @@ import { AgentHttpError } from "../errors";
 import { interactionWarnings } from "./calls";
 import { answerEvents, checkOf, findingEvents, MotionRunLog, type MotionCheck, type MotionRunEvent, type SeatStatus } from "./follow";
 import { endStaleSeats, liveRunOf, liveSeats, MAX_LIVE, startMotionRun, type MotionReport, type MotionRunHandle } from "./runner";
-import { chosenParts, correctionsFor, LENGTH, readScore } from "./score";
+import { chosenParts, correctionsFor, LENGTH, longerForStates, readScore } from "./score";
 import { readSpec } from "./specs";
 import { motionGlobals, openMotionStore } from "./state";
 import { looksNow } from "./sources";
@@ -83,7 +83,7 @@ export function startMotionLoop(scope: StoreScope, input: MotionLoopInput, opts:
     const score = readScore(store.score(projectId, revision));
     if (score?.verdict !== "miss") return false;
     // Interaction states make a piece longer than its video on purpose.
-    const longer = spec.durationMs > project.source!.durationMs && spec.interactions.some((i) => i.trigger !== "load");
+    const longer = longerForStates(spec, project.source!.durationMs);
     return correctionsFor(score, input.selection && chosenParts(spec, input.selection)).some((c) => !(longer && LENGTH.test(c)));
   }
   const usedUp = () => ((timeLeft() ?? Infinity) < DEEPSEEK_FIX_MIN_MS ? `DeepSeek's ${maxMs / 60_000} minutes for one run are used up: too little is left for another round of fixes.` : null);

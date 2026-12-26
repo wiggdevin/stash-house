@@ -8,3 +8,4 @@ export { brandOf } from "./brand";
 export { applyMotionEdit, applyMotionUndo, type MotionEditResult } from "./doc";
 export { MOTION_EXPORT_LIMITS, exportMotionHtml, exportMotionReact, type MotionAssetFile, type MotionAssetFiles, type MotionExport } from "./export";
 export { isAnimatedImage } from "./animated";
+export { TOLERANCE_MS } from "./score/energy";
