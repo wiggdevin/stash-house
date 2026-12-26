@@ -1,14 +1,16 @@
 // @vitest-environment node
 /** One Stop ends the run it was meant for, and all of it; and a change of the project never reaches a run at work. */
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import sharp from "sharp";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { workspaceMediaPath } from "@stash/data";
 import { POST as call } from "@/app/api/motion/call/route";
 import { motionCall } from "@/agent-server/motion/calls";
 import { liveLoopOf } from "@/agent-server/motion/loop";
 import { addLook, openProject, removeLook } from "@/agent-server/motion/projects";
-import { stopMotionRun, type LiveMotionRun } from "@/agent-server/motion/runner";
+import { startMotionRun, stopMotionRun, type LiveMotionRun } from "@/agent-server/motion/runner";
+import { looksNow } from "@/agent-server/motion/sources";
 import { motionGlobals } from "@/agent-server/motion/state";
 import { agentGlobals } from "@/agent-server/state";
 import { post, sleep } from "../server/helpers";
@@ -116,7 +118,21 @@ describe("what a run has seen", () => {
     const { images } = await send(r, "motion_get_brief", { page: 1 });
     expect(images).toHaveLength(1);
     const { dominant } = await sharp(Buffer.from(images![0]!.data, "base64")).stats(); expect([dominant.r > 200, dominant.b < 60]).toEqual([true, true]);
+    // A run that is over is kept for its report, without the pictures.
+    const kept = motionGlobals().runs.get(r.run.id)!, opts = { apiBase: "http://127.0.0.1:1", looks: Promise.resolve([Buffer.from("x")]) as Promise<readonly Buffer[]> };
+    motionGlobals().loops.get(kept.loopId)!.stop("stopped"); await kept.settled;
+    const next = startMotionRun(scope(), { projectId: p.id, model: "deepseek-flash", role: "maker", baseRevision: 0, selection: null, instruction: "" }, opts);
+    next.stop("stopped"); await next.settled;
+    expect([await kept.looks, await motionGlobals().runs.get(next.runId)!.looks, await opts.looks]).toEqual([[], [], []]);
     // The next one starts from the pictures of now.
-    motion().endRun(r.run.id, "stopped"); expect((await send(informed(p.id), "motion_get_brief", { page: 1 })).images).toHaveLength(1);
+    expect((await send(informed(p.id), "motion_get_brief", { page: 1 })).images).toHaveLength(1);
   }, 20_000);
+  it("starts no conversion of a look picture before it holds them all", async () => {
+    const red = await sharp({ create: { width: 20, height: 20, channels: 3, background: "#ff0000" } }).png().toBuffer(), p = project();
+    await addLook(scope(), p.id, { bytes: new Uint8Array(red), name: "One.png" }); await addLook(scope(), p.id, { bytes: new Uint8Array(red), name: "Two.png" });
+    const [one, two] = motion().looks(p.id).map((l) => workspaceMediaPath(scope(), l.file)), loose = vi.fn();
+    writeFileSync(one!, "damaged"); rmSync(two!);
+    process.on("unhandledRejection", loose);
+    try { await expect(looksNow(scope(), motion(), p.id)).rejects.toThrow(/ENOENT/); await sleep(100); expect(loose).not.toHaveBeenCalled(); } finally { process.off("unhandledRejection", loose); }
+  });
 });

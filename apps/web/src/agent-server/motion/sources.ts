@@ -51,7 +51,8 @@ export async function checkLook(bytes: Uint8Array): Promise<void> {
 }
 /** The pictures for the look that a project has now, as a model gets them. The files are read in this very step, so one that is taken away later is still in what a run began with. */
 export async function looksNow(scope: StoreScope, store: MotionStore, projectId: string): Promise<Buffer[]> {
-  return Promise.all(store.looks(projectId).map((l) => lookJpeg(readFileSync(workspaceMediaPath(scope, l.file)))));
+  const files = store.looks(projectId).map((l) => readFileSync(workspaceMediaPath(scope, l.file)));
+  return Promise.all(files.map(lookJpeg));
 }
 /** The picture as a model gets it: no larger than it can use, in the one format every provider takes. */
 export async function lookJpeg(bytes: Uint8Array): Promise<Buffer> {

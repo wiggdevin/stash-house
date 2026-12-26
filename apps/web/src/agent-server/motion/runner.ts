@@ -194,7 +194,7 @@ export function startMotionRun(scope: StoreScope, req: MotionRunRequest, opts: {
     await closing; await quiet;
     // Its time counts as the run's: the seat stays open until the last score is there.
     await scored;
-    report.settledAt = Date.now(); live.looks = Promise.resolve([]);
+    report.settledAt = Date.now(); opts.looks = live.looks = Promise.resolve([]); // The report is kept, and what it was started with goes.
     const done = [...g.runs.entries()].filter(([, r]) => r.report.settledAt !== null);
     for (const [id] of done.slice(0, Math.max(0, done.length - KEEP_REPORTS))) g.runs.delete(id);
     settle();
