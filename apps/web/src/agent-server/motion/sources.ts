@@ -1,6 +1,7 @@
 /** Where a project's video and pictures come from, besides a file: an item of the library or a board, or a link. Always a copy of the file. */
+import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { dataHome, getStore, MediaPathError, resolveAuthorizedStoreMedia, resolveMediaPath } from "@stash/data";
+import { dataHome, getStore, MediaPathError, resolveAuthorizedStoreMedia, resolveMediaPath, workspaceMediaPath, type MotionStore } from "@stash/data";
 import sharp from "sharp";
 import { UPLOAD_MAX_BYTES, type MediaRef, type StoreScope } from "@stash/schema";
 import { OWNER_UI_SLOT } from "@/app/api/uploads/from-url/handler";
@@ -47,6 +48,11 @@ export async function checkLook(bytes: Uint8Array): Promise<void> {
     if (!(e instanceof FetchRefused)) throw new MotionVideoError("not_picture", "This picture could not be read. It may be damaged.");
     throw new MotionVideoError("not_picture", e.message.startsWith("not an image") ? "Use a PNG, JPEG, WebP, GIF or AVIF picture for the look." : "This picture is too large. Use one under 100 megapixels.");
   }
+}
+/** The pictures for the look that a project has now, as a model gets them. The files are read in this very step, so one that is taken away later is still in what a run began with. */
+export async function looksNow(scope: StoreScope, store: MotionStore, projectId: string): Promise<Buffer[]> {
+  const files = store.looks(projectId).map((l) => readFileSync(workspaceMediaPath(scope, l.file)));
+  return Promise.all(files.map(lookJpeg));
 }
 /** The picture as a model gets it: no larger than it can use, in the one format every provider takes. */
 export async function lookJpeg(bytes: Uint8Array): Promise<Buffer> {

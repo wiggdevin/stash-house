@@ -63,11 +63,12 @@ const pictureName = (s: { id: string; label?: string; alt?: string }) => {
 export const originalsLeft = (spec: Pick<MotionStudioSpec, "rebranded" | "slots">): { slot: string; label: string }[] =>
   spec.rebranded ? spec.slots.flatMap((s) => ((s.kind === "image" || s.kind === "video") && s.media && s.provenance.from === "reference" ? [{ slot: s.id, label: pictureName(s) }] : [])) : [];
 
-/** Names every slot filled from the reference as reused, whatever the writer of the report left out. */
+/** Names every slot filled from the reference as reused, whatever the writer of the report left out. Each slot of the piece is named once at most, so the list always fits the schema. */
 export function completeReport(spec: MotionStudioSpec): MotionStudioSpec["report"] {
-  const named = new Set(spec.report.reused.map((r) => r.slot));
+  const { reused } = spec.report, named = new Set(reused.map((r) => r.slot));
+  const kept = reused.filter((r, i) => reused.findIndex((o) => o.slot === r.slot) === i);
   const missing = spec.slots.filter((s) => (s.kind === "image" || s.kind === "video") && s.media && s.provenance.from === "reference" && !named.has(s.id));
-  return missing.length ? { ...spec.report, reused: [...spec.report.reused, ...missing.map((s) => ({ slot: s.id, what: `${pictureName(s)}, cut from the original video` }))] } : spec.report;
+  return missing.length || kept.length < reused.length ? { ...spec.report, reused: [...kept, ...missing.map((s) => ({ slot: s.id, what: `${pictureName(s)}, cut from the original video` }))] } : spec.report;
 }
 
 function check(spec: MotionStudioSpec, markup: MotionMarkup): { errors: MotionIssue[]; warnings: MotionIssue[] } {

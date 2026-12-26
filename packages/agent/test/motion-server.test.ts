@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -9,7 +9,7 @@ import { registeredTools, toolsForScope } from "../src/mcp-main";
 import { readMotionConfig, type MotionMcpConfig } from "../src/motion/config";
 import { buildMotionServer, motionInstructions } from "../src/motion/server";
 
-const config: MotionMcpConfig = { api: "http://127.0.0.1:5999/api", runId: `mr_${"a".repeat(32)}`, credential: "c".repeat(43), tools: ["motion_get_brief", "motion_view_frames"] };
+const config: MotionMcpConfig = { api: "http://127.0.0.1:5999/api", runId: `mr_${"a".repeat(32)}`, credential: "c".repeat(43), tools: ["motion_get_brief", "motion_view_frames"], calls: 80 };
 async function connect(reply: (body: { tool: string; input: unknown }, headers: Headers) => Response, c = config) {
   const [a, b] = InMemoryTransport.createLinkedPair(), client = new Client({ name: "t", version: "0" });
   await buildMotionServer(c, async (_url, init) => reply(JSON.parse(String(init.body)) as { tool: string; input: unknown }, new Headers(init.headers))).connect(a);
@@ -56,12 +56,20 @@ describe("motion MCP server", () => {
     expect(await client.callTool({ name: "motion_get_brief", arguments: { page: 1 } })).toMatchObject({ isError: true, content: [{ text: "this run was stopped" }] });
     expect((await client.callTool({ name: "motion_submit_spec", arguments: { baseRevision: 0, spec: {} } })).isError).toBe(true);
   });
+  it("notes the pictures of every call the run has, and no more", async () => {
+    const dir = join(temp(), ".gemini", "config"), file = join(dir, `views-${"a".repeat(36)}.sha256`);
+    mkdirSync(dir, { recursive: true }); writeFileSync(file, "", { mode: 0o600 }); process.env.STASH_AGY_VIEWS = file;
+    const client = await connect(() => Response.json({ text: "a sheet", images: Array.from({ length: 4 }, () => ({ data: "AAAA", mimeType: "image/jpeg" })) }), { ...config, calls: 90 });
+    const look = async () => (await client.callTool({ name: "motion_view_frames", arguments: { timesMs: [0] } })).isError ?? false;
+    for (let i = 0; i < 90; i++) expect([i, await look()]).toEqual([i, false]);
+    expect(await look()).toBe(true);
+  });
   it("starts only with a loopback address, a run id, known tools and a private credential file", () => {
     const file = join(temp(), "credential");
     writeFileSync(file, config.credential, { mode: 0o600 });
-    const env = { STASH_API: config.api, STASH_MOTION_RUN: config.runId, STASH_MOTION_CREDENTIAL_FILE: file, STASH_MOTION_TOOLS: "motion_get_brief,motion_view_frames" };
+    const env = { STASH_API: config.api, STASH_MOTION_RUN: config.runId, STASH_MOTION_CREDENTIAL_FILE: file, STASH_MOTION_TOOLS: "motion_get_brief,motion_view_frames", STASH_MOTION_CALLS: "80" };
     expect(readMotionConfig(env)).toEqual(config);
-    for (const bad of [{ STASH_API: "http://example.com/api" }, { STASH_MOTION_RUN: `r_${"a".repeat(32)}` }, { STASH_MOTION_TOOLS: "motion_get_brief,search_library" }, { STASH_MOTION_CREDENTIAL_FILE: "/nonexistent" }])
+    for (const bad of [{ STASH_API: "http://example.com/api" }, { STASH_MOTION_RUN: `r_${"a".repeat(32)}` }, { STASH_MOTION_TOOLS: "motion_get_brief,search_library" }, { STASH_MOTION_CREDENTIAL_FILE: "/nonexistent" }, { STASH_MOTION_CALLS: "" }, { STASH_MOTION_CALLS: "0" }, { STASH_MOTION_CALLS: "many" }])
       expect(() => readMotionConfig({ ...env, ...bad })).toThrow();
     const open = join(temp(), "credential"); writeFileSync(open, config.credential, { mode: 0o644 });
     expect(() => readMotionConfig({ ...env, STASH_MOTION_CREDENTIAL_FILE: open })).toThrow(/credential/);

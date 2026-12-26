@@ -75,11 +75,12 @@ function replay(scope: StoreScope, rows: MotionRun[]): MotionRunEvent[] {
   };
   return [...out, end()];
 }
-/** The person's newest run on a project: its events so far, then the rest as they come. */
-export function followRun(scope: StoreScope, projectId: string): AsyncQueue<MotionRunEvent> {
-  const store = openMotionStore(scope), run = store.lastRun(projectId), loop = run && motionGlobals().loops.get(run.loopId), q = new AsyncQueue<MotionRunEvent>();
+/** The run with this id: its events so far, then the rest as they come. No other run ever answers in its place. */
+export function followRun(scope: StoreScope, projectId: string, id: string): AsyncQueue<MotionRunEvent> {
+  const rows = openMotionStore(scope).loopRuns(id), q = new AsyncQueue<MotionRunEvent>();
+  const ours = rows[0]?.projectId === projectId, loop = ours && motionGlobals().loops.get(id);
   if (loop) return loop.log.follow();
-  for (const e of run ? replay(scope, store.loopRuns(run.loopId)) : [{ type: "error", code: "missing", message: "No run has been started on this project." } as const]) q.push(e);
+  for (const e of ours ? replay(scope, rows) : [{ type: "error", code: "missing", message: "This project has no such run." } as const]) q.push(e);
   q.end();
   return q;
 }

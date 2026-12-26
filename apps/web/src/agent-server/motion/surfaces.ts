@@ -1,5 +1,6 @@
 /** How each provider's CLI is set up for a motion run. The drivers are the chat ones; only this description differs. */
-import { MOTION_MCP_NAME, MOTION_MODEL_REGISTRY, MOTION_RECEIPTS_MAX, MOTION_STUDIO_LIMITS, MOTION_TOOL_NAMES, type MotionModelEntry, type MotionModel, type MotionRole, type MotionToolName } from "@stash/schema";
+import { MOTION_RUN_LIMITS } from "@stash/data";
+import { MOTION_CALL_IMAGES, MOTION_MCP_NAME, MOTION_MODEL_REGISTRY, MOTION_STUDIO_LIMITS, MOTION_TOOL_NAMES, type MotionModelEntry, type MotionModel, type MotionRole, type MotionToolName } from "@stash/schema";
 import { agentServerConfig, type AgentServerConfig } from "../config";
 import { agyDriver } from "../drivers/agy";
 import { claudeDriver } from "../drivers/claude";
@@ -26,14 +27,14 @@ export const DEEPSEEK_FIX_MIN_MS = 3 * 60_000;
 export const LARGEST_CALL = 8 * MOTION_STUDIO_LIMITS.maxBytes;
 export const motionDrivers: Record<MotionModelEntry["runner"], SurfaceDriver> = { "claude-cli": claudeDriver, "codex-cli": codexDriver, "agy-cli": agyDriver, "deepseek-cli": { ...codexDriver, label: "DeepSeek" } };
 
-export function motionSurface(entry: MotionModelEntry, deadlineAt: number, cfg: AgentServerConfig = agentServerConfig()): ToolSurface<MotionToolName> {
+export function motionSurface(entry: MotionModelEntry, deadlineAt: number, calls: number = MOTION_RUN_LIMITS.calls, cfg: AgentServerConfig = agentServerConfig()): ToolSurface<MotionToolName> {
   const left = () => Math.max(1000, deadlineAt - Date.now());
   // The wrapper reads 0 as its own full limit, so a run with no whole second left must not start it.
   const seconds = () => { const s = Math.floor((deadlineAt - Date.now()) / 1000); if (s < 1) throw new Error("no time left"); return String(s); };
   const base: ToolSurface<MotionToolName> = {
     server: MOTION_MCP_NAME, names: MOTION_TOOL_NAMES,
     // Every tool that can answer with pictures, and as many as a run can be shown: one it is given and may not open would end it.
-    sight: new Set<MotionToolName>(["motion_get_brief", "motion_view_frames", "motion_submit_spec", "motion_patch_spec"]), imageReads: MOTION_RECEIPTS_MAX,
+    sight: new Set<MotionToolName>(["motion_get_brief", "motion_view_frames", "motion_submit_spec", "motion_patch_spec"]), imageReads: MOTION_CALL_IMAGES * calls,
     codex: { ...STASH_SURFACE.codex, effort: "high" }, hookChars: LARGEST_CALL, timeoutMs: left(), ephemeral: true,
   };
   if (entry.runner !== "deepseek-cli") return base;

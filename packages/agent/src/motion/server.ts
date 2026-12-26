@@ -5,7 +5,7 @@
  */
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { MOTION_CREDENTIAL_HEADER, MOTION_MCP_NAME, MOTION_RECEIPTS_MAX, MOTION_RUN_HEADER, MOTION_TOOL_INPUTS, MotionCallResponseSchema, type MotionToolName } from "@stash/schema";
+import { MOTION_CALL_IMAGES, MOTION_CREDENTIAL_HEADER, MOTION_MCP_NAME, MOTION_RUN_HEADER, MOTION_TOOL_INPUTS, MotionCallResponseSchema, type MotionToolName } from "@stash/schema";
 import { recordImageReceipts } from "../receipts";
 import { readMotionConfig, type MotionMcpConfig } from "./config";
 
@@ -65,7 +65,7 @@ export function buildMotionServer(config: MotionMcpConfig, send: Fetch = fetch):
       const parsed = MotionCallResponseSchema.safeParse(body);
       if (!parsed.success) return unsure("The server took the call, but its answer could not be read.");
       const out = parsed.data, content: Content[] = [{ type: "text", text: out.text }];
-      if (out.images.length) try { recordImageReceipts(out.images, MOTION_RECEIPTS_MAX); } catch {
+      if (out.images.length) try { recordImageReceipts(out.images, MOTION_CALL_IMAGES * config.calls); } catch {
         if (tool === "motion_view_frames") return fail("The server made the picture, but it could not be noted as this run's own, so you cannot open it. Ask for the frames again.");
         out.images = []; content.push({ type: "text", text: "The picture with this answer could not be noted as this run's own, so it is left out." });
       }

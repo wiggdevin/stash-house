@@ -53,6 +53,12 @@ describe("reading projects", () => {
     for (const res of [await openRoute(get(), ctx(other)), await openRoute(get(), ctx("../x")), await versionRoute(get(), at(p.id, 9)), await upload(other, await png()), await exportRoute(get("?kind=html"), at(p.id, 4)), await exportRoute(get("?kind=mp4"), at(p.id, 4))]) expect(res.status).toBe(404);
     for (const bad of ["0", "1.5", "x"]) expect((await versionRoute(get(), at(p.id, bad))).status).toBe(400);
   });
+  it("lists a project whose source can't be read as unreadable, and the others as usual", async () => {
+    const p = project(), broken = project(); getStore(scope()).prepare("UPDATE motion_projects SET source_json = '{\"file\":1}' WHERE workspace_id = :workspace AND id = ?").run(broken.id);
+    const { projects } = await (await listRoute(get())).json() as { projects: { id: string; title: string; source: unknown }[] };
+    expect(projects).toHaveLength(2); expect(projects.find((x) => x.id === broken.id)).toMatchObject({ title: "Clip", source: null }); expect(projects.find((x) => x.id === p.id)!.source).not.toBeNull();
+    const res = await openRoute(get(`/${broken.id}`), ctx(broken.id)); expect([res.status, await res.json()]).toMatchObject([422, { code: "unreadable", error: expect.stringContaining("can’t be read") }]);
+  });
   it("shows the run that is at work, and none when it has ended", async () => {
     // A row left open by another process is not a live run: nothing is working on it.
     const p = await started(); run(p.id, { baseRevision: 1 });
@@ -152,6 +158,11 @@ describe("media and exports", () => {
     const moving = await sharp([frame("#ffffff"), frame("#000000")].map((c) => c) as never, { join: { animated: true } } as never).gif().toBuffer();
     const mov = Buffer.from([0, 0, 0, 20, ...Buffer.from("ftypqt  "), 0, 0, 0, 0, ...Buffer.from("qt  "), 0, 0, 0, 8, ...Buffer.from("moov")]);
     for (const bytes of [Buffer.from("plain text"), moving, mov]) expect((await upload(p.id, bytes)).status).toBe(415);
+    const box = (name: string, ...inside: Buffer[]) => { const body = Buffer.concat(inside), size = Buffer.alloc(4); size.writeUInt32BE(body.length + 8); return Buffer.concat([size, Buffer.from(name), body]); };
+    const mp4 = (track: string) => Buffer.concat([box("ftyp", Buffer.from("isom"), Buffer.alloc(4), Buffer.from("isommp42")), box("moov", box("trak", box("mdia", box("hdlr", Buffer.alloc(8), Buffer.from(track), Buffer.alloc(13)))))]);
+    const webm = (codec: string) => Buffer.concat([Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x87, 0x42, 0x82, 0x84]), Buffer.from("webm"), Buffer.from(codec)]);
+    for (const silent of [mp4("soun"), webm("A_OPUS")]) { const res = await upload(p.id, silent); expect([res.status, await res.json()]).toEqual([415, { code: "media", error: expect.stringContaining("no picture") }]); }
+    for (const seen of [mp4("vide"), webm("V_VP9")]) expect((await upload(p.id, seen)).status).toBe(201);
     const long = new Request(`${BASE}/x`, { method: "POST", headers: { "content-length": String(UPLOAD_MAX_BYTES * 2) }, body: "x" });
     expect((await mediaRoute(long, ctx(p.id))).status).toBe(413);
   });

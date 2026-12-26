@@ -1,13 +1,15 @@
 import { readFileSync } from "node:fs";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { MOTION_MODEL_REGISTRY } from "@stash/schema";
+import { MOTION_MODEL_REGISTRY, MOTION_RUN_HEADER } from "@stash/schema";
 import { MotionHome } from "@/motion-ui/MotionHome";
 import { MotionStudio } from "@/motion-ui/MotionStudio";
 import { motionClient, MotionError, scoreText, type MotionStudioClient, type RunEvent, type RunInput } from "@/motion-ui/client";
 import { buildPreview } from "@/motion-ui/preview";
+import { linkedCopy } from "@/motion-ui/properties";
 import { renderUI } from "../ui/render";
 import { ad, card, COLOUR_CLIP } from "../../../../packages/maker/test/fixtures/motion-studio";
+import { forgetDrafts } from "@/motion-ui/drafts";
 import { memoryClient } from "./memory";
 
 const push = vi.hoisted(() => vi.fn());
@@ -29,7 +31,7 @@ beforeEach(() => {
   vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
   vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
 });
-afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); push.mockClear(); });
+afterEach(() => { cleanup(); forgetDrafts(); vi.restoreAllMocks(); vi.unstubAllGlobals(); push.mockClear(); });
 
 async function open(client = memoryClient()) {
   const { id } = await client.create({ source: { file: video() }, request: "Match it" }, () => {}, signal());
@@ -41,8 +43,9 @@ async function open(client = memoryClient()) {
 
 function holdRun(client: MotionStudioClient) {
   let send!: (e: RunEvent) => void, resolve!: () => void;
-  vi.spyOn(client, "run").mockImplementationOnce(async (_, __, on, signal) => {
+  vi.spyOn(client, "run").mockImplementationOnce(async (_, __, on, signal, started) => {
     send = on;
+    started?.("held");
     await new Promise<void>(end => { resolve = end; signal.addEventListener("abort", () => end()); });
   });
   return {
@@ -153,7 +156,8 @@ it("doesn't silently switch makers if availability changes during upload", async
 it("stops the active seat, ignores late events and retries the same request", async () => {
   const client = await open();
   const stop = vi.spyOn(client, "stop");
-  const run = vi.spyOn(client, "run").mockImplementationOnce(async (_, __, on, signal) => {
+  const run = vi.spyOn(client, "run").mockImplementationOnce(async (_, __, on, signal, started) => {
+    started?.("loop2");
     on({ type: "phase", phase: "Measuring" });
     await new Promise(resolve => signal.addEventListener("abort", resolve));
     on({ type: "error", code: "late", message: "late error" });
@@ -163,7 +167,7 @@ it("stops the active seat, ignores late events and retries the same request", as
   expect(screen.getByRole("status").textContent).toContain("Measuring");
   click("Stop");
   await screen.findByRole("button", { name: "Retry" });
-  expect(stop).toHaveBeenCalledWith("1");
+  expect(stop).toHaveBeenCalledWith("1", "loop2");
   expect(document.activeElement).toBe(field(ask));
   expect(run.mock.calls[0]?.[3].aborted).toBe(true);
   expect(screen.queryByText(/late error/)).toBeNull();
@@ -664,12 +668,85 @@ it("keeps the request with Retry when nothing is stored or the refreshed version
   click("Ask");
   await screen.findByText(/No new version/);
   expect(value(ask)).toBe("Keep this");
-  vi.spyOn(client, "version").mockRejectedValue(new Error("Cannot read the result."));
-  click("Retry");
-  await screen.findByText(/Cannot read the result/);
-  expect(screen.queryByText("Finished")).toBeNull();
-  expect(value(ask)).toBe("Keep this");
   expect(button("Retry")).toBeTruthy();
+});
+
+it("offers Reload instead of a second run when only the preview of a good run failed", async () => {
+  const client = await open(), run = vi.spyOn(client, "run");
+  vi.spyOn(client, "version").mockRejectedValueOnce(new Error("Cannot read the result.")).mockRejectedValueOnce(new Error("Cannot read the result."));
+  change(ask, "Only once");
+  click("Ask");
+  await screen.findByText(/Cannot read the result/);
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Stop" })).toBeNull());
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  expect(value(ask)).toBe("");
+  click("Reload");
+  await version(2);
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(run).toHaveBeenCalledTimes(1);
+});
+
+it("doesn't offer a second run while the outcome of a cut one is unknown", async () => {
+  const client = await open();
+  vi.spyOn(client, "run").mockRejectedValueOnce(new Error("Network error"));
+  vi.spyOn(client, "open").mockRejectedValueOnce(new Error("Network error"));
+  change(ask, "Keep this");
+  click("Ask");
+  await screen.findByText(/Couldn’t open this version/);
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  expect(value(ask)).toBe("Keep this");
+  click("Reload");
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+});
+
+async function launched(client: MotionStudioClient) {
+  const home = renderUI(<MotionHome client={client} />);
+  await screen.findByLabelText("Maker");
+  fireEvent.drop(field("Reference video"), { dataTransfer: { files: [video()] } });
+  change("What should it recreate?", "The older request");
+  click("Make component");
+  await waitFor(() => expect(push).toHaveBeenCalledWith("/motion/1"));
+  home.unmount();
+  let ready!: () => void;
+  const models = client.models;
+  client.models = async () => { await new Promise<void>(resolve => { ready = resolve; }); return models(); };
+  renderUI(<MotionStudio client={client} id="1" />);
+  await screen.findByLabelText("What should it recreate?");
+  return () => act(async () => ready());
+}
+
+it("starts by itself with the request as it was edited meanwhile", async () => {
+  const client = memoryClient(), run = vi.spyOn(client, "run"), ready = await launched(client);
+  change("What should it recreate?", "The newer request");
+  await ready();
+  await version(1);
+  expect(run.mock.calls[0]?.[1].instruction).toBe("The newer request");
+});
+
+it("starts by itself only once the look pictures are in", async () => {
+  const client = memoryClient(), run = vi.spyOn(client, "run"), ready = await launched(client), add = client.addLook;
+  let release!: () => void;
+  client.addLook = async (...args) => { await new Promise<void>(resolve => { release = resolve; }); return add(...args); };
+  click("Pictures for the look");
+  fireEvent.change(screen.getByLabelText("Pictures for the look", { selector: "input" }), { target: { files: [new File([], "Look.png", { type: "image/png" })] } });
+  await ready();
+  expect(run).not.toHaveBeenCalled();
+  await act(async () => release());
+  await version(1);
+  expect(run).toHaveBeenCalledTimes(1);
+});
+
+it("waits for the person when a look picture couldn't be added before the start", async () => {
+  const client = memoryClient(), run = vi.spyOn(client, "run"), ready = await launched(client);
+  vi.spyOn(client, "addLook").mockRejectedValueOnce(new Error("Offline"));
+  click("Pictures for the look");
+  fireEvent.change(screen.getByLabelText("Pictures for the look", { selector: "input" }), { target: { files: [still()] } });
+  await screen.findByText(/Couldn’t change the pictures. Offline/);
+  await ready();
+  expect(run).not.toHaveBeenCalled();
+  click("Make component");
+  await version(1);
+  expect(run).toHaveBeenCalledTimes(1);
 });
 
 it("keeps the reference and settings and swaps frames only after the new seek settles", async () => {
@@ -823,8 +900,8 @@ it("reattaches to a shortened replay without phases or waiting, blocks movement 
   let releaseHold!: () => void; const hold = { promise: new Promise<void>(r => { releaseHold = r; }), resolve: () => releaseHold() };
   const input: RunInput = { ...initial, baseRevision: 1, fixRounds: 2, lineup: [...initial.lineup, { role: "auditor", model: "codex" }] };
   let live = true;
-  client.open = async id => ({ ...await read(id), run: live ? { input, startedAt: Date.now() } : null });
-  const follow = vi.spyOn(client, "follow").mockImplementation(async (id, on, signal) => {
+  client.open = async id => ({ ...await read(id), run: live ? { id: "loop1", input, startedAt: Date.now() } : null });
+  const follow = vi.spyOn(client, "follow").mockImplementation(async (id, _, on, signal) => {
     await hold.promise;
     live = false;
     on({ ...working, status: "Done" });
@@ -1025,7 +1102,7 @@ it("follows replayed events after the original listener leaves without stopping 
   const listener = vi.fn(), follower = vi.fn();
   const run = client.run("1", initial, listener, controller.signal);
   controller.abort();
-  await Promise.all([run, client.follow("1", follower, signal())]);
+  await Promise.all([run, client.follow("1", "loop1", follower, signal())]);
   expect(listener.mock.calls.map(([e]) => e.type)).toEqual(["phase", "seat"]);
   expect(follower.mock.calls.map(([e]) => e.type)).toEqual(["phase", "seat", "version", "seat", "done"]);
   expect(await client.open("1")).toMatchObject({ run: null, revision: 1 });
@@ -1343,7 +1420,7 @@ it("shows the current seat, next turn and phase through the loop, keeping answer
   expect(value("Playhead")).toBe("1000");
 });
 
-it.each(["passed", "open"] as const)("opens the preceding stored findings from a %s report across intermediate saves", async check => {
+it.each(["passed", "open", "unfinished"] as const)("opens the preceding stored findings from a %s report across intermediate saves", async check => {
   const client = memoryClient();
   await client.create({ source: { file: video() }, request: "Match it" }, () => {}, signal());
   for (let baseRevision = 0; baseRevision < 6; baseRevision++) {
@@ -1359,11 +1436,11 @@ it.each(["passed", "open"] as const)("opens the preceding stored findings from a
   };
   const latest = versions.find(v => v.revision === 6)!;
   latest.check = check;
-  latest.audit = { model: "Astra", verdict: check === "passed" ? "pass" : "fix", summary: "Closing report.",
+  latest.audit = check === "unfinished" ? null : { model: "Astra", verdict: check === "passed" ? "pass" : "fix", summary: "Closing report.",
     findings: check === "open" ? [{ ...difference, issue: "Too early" }] : [], answers: null };
   renderUI(<MotionStudio client={client} id="1" />);
   await version(6);
-  click(/^Audit · Astra/);
+  click(check === "unfinished" ? "Audit · The check did not finish" : /^Audit · Astra/);
   expect(screen.queryByText("Too low")).toBeNull();
   if (check === "open") expect(button(/Too early/)).toBeTruthy();
   click("8 differences found in V3 · Maker reports 8 fixed");
@@ -1429,6 +1506,18 @@ it("shows 60 stored findings safely and jumps even when a part is missing", asyn
   expect(value("Copy")).toBe("Today & later");
   click(/Audit · Astra found 60 differences/);
   expect(screen.getByRole("list", { name: "Findings" }).closest("section")!.parentElement!.scrollTop).toBe(670);
+});
+
+it("still shows the findings of the last finished check of the same version when a new check doesn't finish", async () => {
+  const client = memoryClient();
+  await client.create({ source: { file: video() }, request: "Match it" }, () => {}, signal());
+  await client.run("1", initial, () => {}, signal());
+  Object.assign((await client.open("1")).versions[0]!, { check: "unfinished", audit: { model: "Astra", verdict: "fix", summary: "Check the title.", findings: [difference], answers: null } });
+  renderUI(<MotionStudio client={client} id="1" />);
+  await version(1);
+  click("Audit · The check did not finish");
+  click("1 difference found in V1");
+  expect(button(/Too low/)).toBeTruthy();
 });
 
 it("keeps the note for an open check and leaves the findings behind on the next run", async () => {
@@ -1646,10 +1735,10 @@ it("follows a live project again with backoff after repeated cuts on reload", as
   const client = memoryClient(), read = client.open;
   const { id } = await client.create({ source: { file: video() }, request: "" }, () => {}, signal());
   let live = true;
-  client.open = async id => ({ ...await read(id), run: live ? { input: initial, startedAt: 12 } : null });
+  client.open = async id => ({ ...await read(id), run: live ? { id: "loop1", input: initial, startedAt: 12 } : null });
   const start = vi.spyOn(client, "run");
   const follow = vi.spyOn(client, "follow").mockRejectedValueOnce(new Error("Dropped"))
-    .mockRejectedValueOnce(new Error("Dropped again")).mockImplementationOnce(async (_, on) => {
+    .mockRejectedValueOnce(new Error("Dropped again")).mockImplementationOnce(async (_, __, on) => {
       live = false;
       on({ ...working, status: "Stopped" });
       on({ type: "error", code: "stopped", message: "Stopped" });
@@ -1714,6 +1803,20 @@ it("preserves linked brand names through Copy and Brand edits, including a renam
   expect(value("Copy · kicker")).toBe("Only from River today");
   expect(value("Copy · logo")).toBe("Different");
   expect(screen.getByText("Not checked after editing")).toBeTruthy();
+});
+
+it.each([
+  ["Pebble, from {brand.name}", "Fresh, from Pebble", "Fresh, from {brand.name}"],
+  ["{brand.name} and Pebble", "Pebble", "Pebble"],
+  ["Get Pebble from {brand.name}", "Get Pebble", "Get Pebble"],
+  ["{brand.name} and Pebble", "Try Pebble today", "Try Pebble today"],
+  ["{brand.name} by {brand.name}", "Try Pebble today", "Try {brand.name} today"],
+  ["Pebble by {brand.name}", "Pebble by Pebble now", "Pebble by {brand.name} now"],
+  ["{brand.name} makes it", "Hello Pebble makes it", "Hello {brand.name} makes it"],
+  ["New from {brand.name}", "Pebble: new from Pebble", "Pebble: new from {brand.name}"],
+  ["{brand.name}", "Pebble Pebble", "{brand.name} Pebble"],
+])("keeps the link of the brand name in %s edited to %s", (template, value, expected) => {
+  expect(linkedCopy(template, "Pebble", value)).toBe(expected);
 });
 
 it("keeps a stored edit and reloads its preview without resubmitting", async () => {
@@ -1829,9 +1932,9 @@ it("does not count a brand field typed back to its stored value as unsaved", asy
   fireEvent.click(screen.getByText(/Brand ·/));
   const name = value("Name");
   change("Name", "Other");
-  expect(leaving()).toBe(false);
+  expect(button("Apply brand").disabled).toBe(false);
   change("Name", name);
-  expect(leaving()).toBe(true);
+  expect(button("Apply brand").disabled).toBe(true);
 });
 
 it("takes an export's failure away when another version opens", async () => {
@@ -1846,12 +1949,17 @@ it("takes an export's failure away when another version opens", async () => {
   await waitFor(() => expect(screen.queryByText(/Export failed/)).toBeNull());
 });
 
-it("warns about an unsaved draft, prevents file drops and returns historical focus", async () => {
+it("asks before a reload only about what a reload would lose, prevents file drops and returns historical focus", async () => {
   await open();
   expect(fireEvent.drop(window, { dataTransfer: { files: [video()] } })).toBe(false);
   expect(leaving()).toBe(true);
   change(ask, "Draft");
+  expect(leaving()).toBe(true);
+  const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new DOMException("Full", "QuotaExceededError"); });
+  change(ask, "Draft that the browser refuses");
+  expect(value(ask)).toBe("Draft that the browser refuses");
   expect(leaving()).toBe(false);
+  full.mockRestore();
   change(ask, "");
   expect(leaving()).toBe(true);
   connect().hit("title");
@@ -1869,9 +1977,192 @@ it("warns about an unsaved draft, prevents file drops and returns historical foc
 it.each([[202, true, "stopping"], [200, false, "ended"], [200, true, "stopped"]] as const)(
   "distinguishes the stop response %s with stopped=%s", async (status, stopped, expected) => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ stopped }, { status })));
-    expect(await motionClient.stop("1")).toBe(expected);
+    expect(await motionClient.stop("1", "loop1")).toBe(expected);
   },
 );
+
+it("names the run to stop, and takes a refusal for another run as already ended", async () => {
+  const fetch = vi.fn().mockResolvedValueOnce(new Response('{"type":"done","check":null}\n', { headers: { [MOTION_RUN_HEADER]: "loop1" } }))
+    .mockResolvedValueOnce(Response.json({ stopped: false, other: true }));
+  vi.stubGlobal("fetch", fetch);
+  const started = vi.fn();
+  await motionClient.run("1", initial, () => {}, signal(), started);
+  expect(started).toHaveBeenCalledWith("loop1");
+  expect(await motionClient.stop("1", "loop1")).toBe("ended");
+  expect(fetch.mock.calls[1]?.[0]).toMatch(/\/projects\/1\/run\?run=loop1$/);
+});
+
+const other = { id: "loop9", input: { ...initial, baseRevision: 1, instruction: "The other tab" }, startedAt: 12 };
+const stream = (...events: RunEvent[]): MotionStudioClient["follow"] => async (_, __, on) => events.forEach(on);
+
+it("waits for the id of its run before it stops anything", async () => {
+  const client = await open(), stop = vi.spyOn(client, "stop").mockResolvedValue("stopped");
+  let answer!: () => void;
+  vi.spyOn(client, "run").mockImplementationOnce(async (_, __, ___, signal, started) => {
+    await new Promise<void>(resolve => { answer = resolve; });
+    started?.("loop2");
+    await new Promise(resolve => signal.addEventListener("abort", resolve));
+  });
+  change(ask, "Mine"); click("Ask"); click("Stop");
+  expect(stop).not.toHaveBeenCalled();
+  await act(async () => answer());
+  await screen.findByRole("button", { name: "Retry" });
+  expect(stop.mock.calls).toEqual([["1", "loop2"]]);
+});
+
+it("shows how the run ended when Stop came too late, with Retry only if nothing was stored", async () => {
+  const client = await open(), start = client.run;
+  vi.spyOn(client, "run").mockImplementationOnce(async (id, input, _, signal, started) => {
+    await start(id, input, () => {}, new AbortController().signal, started);
+    await new Promise(resolve => signal.addEventListener("abort", resolve));
+  });
+  vi.spyOn(client, "stop").mockResolvedValue("ended");
+  change(ask, "Mine"); click("Ask");
+  await act(async () => {});
+  click("Stop");
+  await version(2);
+  await screen.findByRole("button", { name: "Ask" });
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  expect(value(ask)).toBe("");
+
+  vi.spyOn(client, "run").mockImplementationOnce((_, __, ___, signal, started) => { started?.("loop3"); return new Promise(resolve => signal.addEventListener("abort", () => resolve())); });
+  vi.spyOn(client, "follow").mockImplementationOnce(stream({ type: "error", code: "failed", message: "It broke." }));
+  change(ask, "Again"); click("Ask"); click("Stop");
+  expect((await screen.findByRole("alert")).textContent).toContain("It broke.");
+  expect(button("Retry")).toBeTruthy();
+});
+
+it("doesn't stay on Stopping when the answer to the start is lost after Stop", async () => {
+  const client = await open(), stop = vi.spyOn(client, "stop");
+  let drop!: () => void;
+  vi.spyOn(client, "run").mockImplementationOnce(() => new Promise((_, no) => { drop = () => no(new Error("Dropped")); }));
+  change(ask, "Mine"); click("Ask"); click("Stop");
+  expect(document.body.textContent).toContain("Stopping");
+  await act(async () => drop());
+  await screen.findByRole("button", { name: "Retry" });
+  expect(document.body.textContent).not.toContain("Stopping");
+  expect(stop).not.toHaveBeenCalled();
+});
+
+it("doesn't adopt a run after the answer to its own start was lost", async () => {
+  const client = await open(), read = client.open;
+  client.open = async id => ({ ...await read(id), run: other });
+  vi.spyOn(client, "run").mockRejectedValueOnce(new Error("Dropped"));
+  const follow = vi.spyOn(client, "follow").mockImplementation(() => new Promise(() => {}));
+  change(ask, "Mine"); click("Ask");
+  await waitFor(() => expect(follow).toHaveBeenCalledTimes(1));
+  expect(follow.mock.calls[0]?.[1]).toBe("loop9");
+  expect(value(ask)).toBe("The other tab");
+  expect(JSON.parse(sessionStorage.getItem("stash.motion.1 instructions")!)).toEqual({ "": "Mine" });
+});
+
+it("offers no second run when the answer was lost and a version came", async () => {
+  const client = await open(), start = client.run;
+  vi.spyOn(client, "run").mockImplementationOnce(async (id, input, _, signal) => { await start(id, input, () => {}, signal); throw new Error("Dropped"); });
+  change(ask, "Mine"); click("Ask");
+  expect((await screen.findByRole("alert")).textContent).toContain("newer version has been stored");
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  expect(value(ask)).toBe("Mine");
+});
+
+it("blocks another run while the outcome is unknown, and finds it after Reload", async () => {
+  const client = await open(), start = client.run, run = vi.spyOn(client, "run");
+  run.mockImplementationOnce(async (id, input, _, signal, started) => { await start(id, input, () => {}, signal, started); throw new Error("Network error"); });
+  vi.spyOn(client, "open").mockRejectedValueOnce(new Error("Network error"));
+  change(ask, "Mine"); click("Ask");
+  await screen.findByRole("button", { name: "Reload" });
+  expect(screen.getByRole("alert").textContent).toContain("Couldn’t check what became of the run.");
+  expect(button("Ask").disabled).toBe(true);
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  expect(screen.queryByText("Stopped")).toBeNull();
+  fireEvent.submit(field(ask).closest("form")!);
+  expect(run).toHaveBeenCalledTimes(1);
+  click("Reload");
+  await version(2);
+  await waitFor(() => expect(value(ask)).toBe(""));
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(run).toHaveBeenCalledTimes(1);
+});
+
+it("doesn't block for good when nobody can say how a run ended", async () => {
+  const client = await open();
+  vi.spyOn(client, "run").mockImplementationOnce(async (_, __, ___, ____, started) => { started?.("loop2"); throw new Error("Dropped"); });
+  vi.spyOn(client, "open").mockRejectedValueOnce(new Error("Network error"));
+  const follow = vi.spyOn(client, "follow").mockImplementation(stream({ type: "error", code: "lost", message: "This run cannot be followed from here." }));
+  change(ask, "Mine"); click("Ask");
+  click(await screen.findByRole("button", { name: "Reload" }).then(() => "Reload"));
+  await screen.findByText(/Couldn’t find out how the run ended/);
+  expect(follow.mock.calls.map(c => c[1])).toEqual(["loop2", "loop2"]);
+  expect(button("Ask").disabled).toBe(false);
+  expect(value(ask)).toBe("Mine");
+});
+
+it("blocks another run after a Stop that failed, until the project was read again", async () => {
+  const client = await open();
+  holdRun(client);
+  vi.spyOn(client, "stop").mockRejectedValueOnce(new Error("Network error"));
+  vi.spyOn(client, "follow").mockImplementation(stream({ type: "error", code: "stopped", message: "The run was stopped." }));
+  change(ask, "Mine"); click("Ask"); click("Stop");
+  expect((await screen.findByRole("alert")).textContent).toContain("Couldn’t confirm the stop");
+  expect(button("Ask").disabled).toBe(true);
+  click("Reload");
+  await screen.findByRole("button", { name: "Retry" });
+  expect(button("Retry").disabled).toBe(false);
+});
+
+it("keeps what was typed apart from the instruction of a followed run and its retry", async () => {
+  const client = await open(), read = client.open;
+  cleanup();
+  sessionStorage.setItem("stash.motion.1 instructions", JSON.stringify({ "": "My own words" }));
+  let live = true;
+  client.open = async id => ({ ...await read(id), run: live ? other : null });
+  vi.spyOn(client, "follow").mockImplementation(async (_, __, on) => { live = false; on({ type: "error", code: "failed", message: "It broke." }); });
+  const run = vi.spyOn(client, "run");
+  renderUI(<MotionStudio id="1" client={client} />);
+  await screen.findByRole("button", { name: "Retry" });
+  expect(value(ask)).toBe("My own words");
+  expect(button("Ask").disabled).toBe(false);
+  click("Retry");
+  await version(2);
+  expect(run.mock.calls[0]?.[1].instruction).toBe("The other tab");
+  expect(value(ask)).toBe("My own words");
+});
+
+it("stops only its own run, and then shows the newer one", async () => {
+  const client = await open(), read = client.open;
+  let newer = false;
+  client.open = async id => ({ ...await read(id), run: newer ? other : null });
+  vi.spyOn(client, "run").mockImplementationOnce(async (_, __, ___, signal, started) => {
+    started?.("loop1");
+    await new Promise(resolve => signal.addEventListener("abort", resolve));
+  });
+  const stop = vi.spyOn(client, "stop").mockResolvedValue("ended");
+  const follow = vi.spyOn(client, "follow").mockImplementationOnce(stream({ type: "error", code: "stopped", message: "The run was stopped." }))
+    .mockImplementation(() => new Promise(() => {}));
+  change(ask, "Mine");
+  click("Ask");
+  newer = true;
+  click("Stop");
+  await waitFor(() => expect(follow.mock.calls.map(c => c[1])).toEqual(["loop1", "loop9"]));
+  expect(stop).toHaveBeenCalledWith("1", "loop1");
+  expect(value(ask)).toBe("The other tab");
+  click("Stop");
+  await waitFor(() => expect(stop).toHaveBeenLastCalledWith("1", "loop9"));
+});
+
+it("doesn't pass another run's result off as its own after a cut", async () => {
+  const client = await open(), read = client.open;
+  client.open = async id => ({ ...await read(id), run: { id: "loop2", input: { ...initial, baseRevision: 1, instruction: "The other tab" }, startedAt: 12 } });
+  vi.spyOn(client, "run").mockImplementationOnce(async (_, __, ___, ____, started) => { started?.("loop1"); throw new Error("Dropped"); });
+  const follow = vi.spyOn(client, "follow").mockImplementation(() => new Promise(() => {}));
+  const stop = vi.spyOn(client, "stop").mockResolvedValue("stopped");
+  change(ask, "Mine");
+  click("Ask");
+  await waitFor(() => expect(follow).toHaveBeenCalledTimes(1));
+  expect(value(ask)).toBe("The other tab");
+  click("Stop");
+  await waitFor(() => expect(stop).toHaveBeenCalledWith("1", "loop2"));
+});
 
 function holdEdit(client: MotionStudioClient) {
   const edit = client.edit;
@@ -1937,7 +2228,7 @@ it("blocks export of a superseded version until the edit saves", async () => {
 
 it("keeps this instruction when a busy project refuses a start", async () => {
   const client = await open(), read = client.open;
-  client.open = async id => ({ ...await read(id), run: { input: initial, startedAt: 12 } });
+  client.open = async id => ({ ...await read(id), run: { id: "loop1", input: initial, startedAt: 12 } });
   const follow = vi.spyOn(client, "follow");
   vi.spyOn(client, "run").mockRejectedValueOnce(new MotionError("Already working.", "busy"));
   change(ask, "My instruction");
@@ -1955,9 +2246,9 @@ it("returns the local draft after following another run in the same field", asyn
   await screen.findByRole("alert");
   const input = { ...initial, baseRevision: 1 };
   const project = await client.open("1");
-  vi.spyOn(client, "open").mockResolvedValueOnce({ ...project, run: { input, startedAt: 12 } });
+  vi.spyOn(client, "open").mockResolvedValueOnce({ ...project, run: { id: "loop1", input, startedAt: 12 } });
   let release!: () => void;
-  vi.spyOn(client, "follow").mockImplementationOnce(async (id, on, signal) => {
+  vi.spyOn(client, "follow").mockImplementationOnce(async (id, _, on, signal) => {
     await new Promise<void>(resolve => { release = resolve; });
     await client.run(id, input, on, signal);
   });
@@ -1997,11 +2288,11 @@ it.each(["Ask", "Retry"])("waits for look pictures before %s", async action => {
 it("replays a run that finished during a disconnect before offering retry", async () => {
   const client = await open(), start = client.run;
   const log: RunEvent[] = [];
-  vi.spyOn(client, "run").mockImplementationOnce(async (id, input, _, signal) => {
-    await start(id, input, e => log.push(e), signal);
+  vi.spyOn(client, "run").mockImplementationOnce(async (id, input, _, signal, started) => {
+    await start(id, input, e => log.push(e), signal, started);
     throw new MotionError("Connection ended", "cut");
   });
-  vi.spyOn(client, "follow").mockImplementationOnce(async (_, on) => log.forEach(on));
+  vi.spyOn(client, "follow").mockImplementationOnce(async (_, __, on) => log.forEach(on));
   change(ask, "Finish once");
   click("Ask");
   await version(2);
@@ -2032,16 +2323,151 @@ it("allows another Play after the reference rejected playback", async () => {
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
-it.each([false, true])("excludes only the sent scope from warnings (identical draft elsewhere: %s)", async other => {
-  const client = await open(), frame = connect();
-  holdRun(client);
-  if (other) {
-    frame.hit("title");
-    change(scoped, "Move left");
-  }
-  frame.hit("photo");
-  change(scoped, "Move left");
-  click("Ask");
-  expect(button("Stop")).toBeTruthy();
-  expect(leaving()).toBe(!other);
+it("keeps what was typed after the page was left or loaded anew", async () => {
+  const client = await open();
+  change(ask, "Not sent yet");
+  connect().hit("title");
+  change("Copy", "Not saved yet");
+  cleanup();
+  renderUI(<MotionStudio id="1" client={client} />);
+  await version(1);
+  expect(value(ask)).toBe("Not sent yet");
+  connect().hit("title");
+  expect(value("Copy")).toBe("Not saved yet");
+});
+
+it("drops a kept property or brand draft once its field was saved with another value", async () => {
+  const client = await open(memoryClient(ad()));
+  connect().hit("kicker");
+  change("Copy", "Older words");
+  fireEvent.click(screen.getByText(/Brand ·/));
+  change("Name", "Older name");
+  cleanup();
+  await client.edit("1", { baseRevision: 1, edit: { op: "copy", target: { part: "kicker" }, value: "Newer words" } });
+  await client.edit("1", { baseRevision: 2, edit: { op: "rebrand", name: "Newer name" } });
+  renderUI(<MotionStudio id="1" client={client} />);
+  await version(3);
+  fireEvent.click(screen.getByText(/Brand ·/));
+  expect(value("Name")).toBe("Newer name");
+  expect(button("Apply brand").disabled).toBe(true);
+  connect().hit("kicker");
+  expect(value("Copy")).toBe("Newer words");
+  expect(JSON.parse(sessionStorage.getItem("stash.motion.1 changes")!)).toEqual({});
+});
+
+it("opens without a readable store, and still takes a draft", async () => {
+  vi.stubGlobal("sessionStorage", { getItem() { throw new Error("Denied"); }, setItem() { throw new Error("Denied"); }, removeItem() { throw new Error("Denied"); }, clear() {} });
+  await open();
+  change(ask, "Here for now");
+  expect(value(ask)).toBe("Here for now");
+  expect(leaving()).toBe(false);
+});
+
+it.each(["not json", "[1]", "null", "7"])("takes a stored draft it can't read as none: %s", async text => {
+  sessionStorage.setItem("stash.motion.1 instructions", text);
+  await open();
+  expect(value(ask)).toBe("");
+});
+
+it("finishes queued edits after the page is left, and shows them on a page opened meanwhile", async () => {
+  const client = await open(), finish = holdEdit(client);
+  connect().hit("title");
+  change("X", "10"); enter("X");
+  change("X", "20"); enter("X");
+  cleanup();
+  renderUI(<MotionStudio id="1" client={client} />);
+  await version(1);
+  await finish();
+  await version(3);
+  expect((await client.version("1", 3)).spec.offsets).toEqual({ title: { x: 20, y: 0 } });
+  connect().hit("title");
+  expect(value("X")).toBe("20");
+  await waitFor(() => expect(JSON.parse(sessionStorage.getItem("stash.motion.1 changes")!)).toEqual({}));
+});
+
+it("follows its own run again after the page was left, and then lets the sent instruction go", async () => {
+  const client = await open(), start = client.run;
+  let release!: () => void;
+  vi.spyOn(client, "run").mockImplementationOnce(async (id, input, _, signal, started) => {
+    await start(id, input, () => {}, new AbortController().signal, started);
+    await new Promise(resolve => signal.addEventListener("abort", resolve));
+  });
+  change(ask, "Sent"); click("Ask");
+  await act(async () => {});
+  cleanup();
+  const follow = client.follow;
+  vi.spyOn(client, "follow").mockImplementationOnce(async (...args) => { await new Promise<void>(resolve => { release = resolve; }); return follow(...args); });
+  renderUI(<MotionStudio id="1" client={client} />);
+  await screen.findByRole("button", { name: "Stop" });
+  expect(value(ask)).toBe("Sent");
+  await act(async () => release());
+  await screen.findByRole("button", { name: "Ask" });
+  expect(vi.mocked(client.follow).mock.calls[0]?.[1]).toBe("loop2");
+  expect(value(ask)).toBe("");
+});
+
+it("loads the component again with Reload after its media could not be renewed", async () => {
+  const client = await open();
+  vi.spyOn(client, "version").mockRejectedValueOnce(new Error("Expired"));
+  const frame = connect();
+  await act(async () => frame.reply({ type: "error", message: "Expired" }));
+  await screen.findByRole("alert");
+  click("Reload");
+  await waitFor(() => expect(client.version).toHaveBeenCalledTimes(2));
+  const next = connect();
+  next.reply({ type: "settled", seq: next.latest("seek").seq });
+  expect(frame.frame.isConnected).toBe(false);
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+const still = (name = "Look.png") => new File([], name, { type: "image/png" });
+const notes = () => new File(["x"], "Notes.txt", { type: "text/plain" });
+it.each([
+  ["a video among others", () => [notes(), still(), video()], "Skipped Notes.txt. Drop one video and pictures for its look.", true],
+  ["too many pictures and two others", () => [notes(), video(), ...["a", "b", "c", "d", "e"].map(n => still(n + ".png")), new File([], "Second.mp4", { type: "video/mp4" })],
+    "Skipped Notes.txt, Second.mp4. Drop one video and pictures for its look. Skipped e.png. Use at most 4 pictures for the look.", true],
+  ["two videos", () => [video(), new File([], "Second.mp4", { type: "video/mp4" })], "Skipped Second.mp4. Drop one video and pictures for its look.", true],
+  ["a picture and a text", () => [notes(), still()], "Skipped Notes.txt. Drop one video and pictures for its look.", false],
+  ["only a text", () => [notes()], "Choose a video file to begin.", false],
+  ["a video and a picture", () => [still(), video()], "", true],
+] as const)("takes what it can use from a drop of %s, and names what it left", async (_, files, said, taken) => {
+  vi.stubGlobal("URL", class extends URL { static override createObjectURL() { return "blob:look"; } static override revokeObjectURL() {} });
+  renderUI(<MotionHome client={memoryClient()} />);
+  await screen.findByLabelText("Maker");
+  fireEvent.drop(document.body, { dataTransfer: { files: files() } });
+  expect(screen.queryByRole("alert")?.textContent ?? "").toBe(said);
+  expect(!!screen.queryByText("Intro.webm")).toBe(taken);
+  expect(!!screen.queryByAltText("Look.png")).toBe(files().some(f => f.name === "Look.png"));
+  expect(button("Make component")).toBeTruthy();
+});
+
+it("keeps the chosen video when something else is dropped", async () => {
+  renderUI(<MotionHome client={memoryClient()} />);
+  await screen.findByLabelText("Maker");
+  fireEvent.drop(document.body, { dataTransfer: { files: [video()] } });
+  fireEvent.drop(document.body, { dataTransfer: { files: [notes()] } });
+  expect(screen.getByRole("alert")).toBeTruthy();
+  expect(screen.getByText("Intro.webm")).toBeTruthy();
+});
+
+it("offers no Stop once the project is there, and no second one while it opens", async () => {
+  const client = memoryClient(), create = vi.spyOn(client, "create");
+  renderUI(<MotionHome client={client} />);
+  await screen.findByLabelText("Maker");
+  await submitVideo();
+  expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Make component" })).toBeNull();
+  expect(screen.getByText("Opening the project")).toBeTruthy();
+  expect(create).toHaveBeenCalledTimes(1);
+});
+
+it("shows a project that can't be read beside the others, without a link", async () => {
+  const client = memoryClient();
+  await client.create({ source: { file: video() }, request: "" }, () => {}, signal());
+  const list = client.list;
+  client.list = async () => [...await list(), { id: "2", title: "Older piece", revision: 3, request: "", source: null }];
+  renderUI(<MotionHome client={client} />);
+  expect((await screen.findByText("Older piece")).closest("a")).toBeNull();
+  expect(screen.getByText("This project can’t be read.")).toBeTruthy();
+  expect(screen.getByText("Intro.webm").closest("a")).toBeTruthy();
 });

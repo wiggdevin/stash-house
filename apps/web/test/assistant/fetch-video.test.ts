@@ -1,6 +1,6 @@
 // @vitest-environment node
 import type http from "node:http";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { UPLOAD_MAX_BYTES } from "@stash/schema";
 import { FetchRefused, fetchPublicVideo, isBlockedAddress, type FetchDeps } from "@/assistant-server/fetch-image";
 import { httpServer, listen } from "./fixtures";
@@ -43,4 +43,6 @@ it("ends when it takes too long, and when whoever asked stops it", async () => {
   const quit = new AbortController(), got = fetchPublicVideo("http://img.test/slow", deps({ signal: quit.signal })).catch((e: unknown) => e);
   setTimeout(() => quit.abort(new Error("stopped")), 100);
   expect(await got).toMatchObject({ message: "stopped" });
+  const timer = vi.spyOn(globalThis, "setTimeout");
+  try { await expect(fetchPublicVideo("http://img.test/slow", deps({ signal: quit.signal }))).rejects.toThrow("stopped"); expect(timer).not.toHaveBeenCalled(); } finally { timer.mockRestore(); }
 });

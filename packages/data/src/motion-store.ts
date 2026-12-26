@@ -84,8 +84,13 @@ export class MotionRunError extends Error {
   constructor(readonly reason: MotionRefusal, message: string) { super(message); this.name = "MotionRunError"; this.status = STATUS[reason]; }
 }
 
+/** Null when it can't be read. */
+function sourceOf(r: Row): MotionSource | null {
+  try { return MotionSourceSchema.parse(JSON.parse(String(r.source_json))); } catch { return null; }
+}
+const unreadable = (): never => { throw new MotionRunError("unreadable", "This project can’t be read: what was stored about its video is damaged, or in a format this version doesn’t know."); };
 const toProject = (r: Row): MotionProject => ({
-  id: String(r.id), title: String(r.title), request: String(r.request), source: MotionSourceSchema.parse(JSON.parse(String(r.source_json))), brief: BriefSchema.parse(JSON.parse(String(r.brief_json))),
+  id: String(r.id), title: String(r.title), request: String(r.request), source: sourceOf(r) ?? unreadable(), brief: BriefSchema.parse(JSON.parse(String(r.brief_json))),
   revision: Number(r.current_revision), createdAt: String(r.created_at), updatedAt: String(r.updated_at),
 });
 const Numbers = z.array(z.number()), json = (v: unknown): unknown => JSON.parse(String(v));
@@ -202,10 +207,10 @@ export class MotionStore {
       return this.store.prepare("INSERT OR IGNORE INTO motion_scores (workspace_id, project_id, revision, score_json, created_at) VALUES (:workspace, ?, ?, ?, ?)").run(projectId, revision, scoreJson, nowIso()).changes === 1;
     });
   }
-  /** The workspace's projects, the last changed first. */
-  projects(): Pick<MotionProject, "id" | "title" | "request" | "source" | "revision">[] {
+  /** The workspace's projects, the last changed first. One whose source can't be read has none, and doesn't hide the others. */
+  projects(): (Pick<MotionProject, "id" | "title" | "request" | "revision"> & { source: MotionSource | null })[] {
     return this.store.prepare(`SELECT id, title, request, source_json, current_revision FROM motion_projects WHERE ${OWN} ORDER BY updated_at DESC, id`).all()
-      .map((r) => ({ id: String(r.id), title: String(r.title), request: String(r.request), source: MotionSourceSchema.parse(json(r.source_json)), revision: Number(r.current_revision) }));
+      .map((r) => ({ id: String(r.id), title: String(r.title), request: String(r.request), source: sourceOf(r), revision: Number(r.current_revision) }));
   }
   /** Every version of a project, oldest first, without the specs. */
   versions(projectId: string): MotionVersionInfo[] {

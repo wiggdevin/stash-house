@@ -6,7 +6,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { mkdirSync, openSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { assertOutsideDataHome, MOTION_RUN_LIMITS, motionRunStored, repoRoot, type MotionEnd, type MotionRun, type MotionSeat, type MotionStore, type MotionVersion } from "@stash/data";
+import { assertOutsideDataHome, MOTION_RUN_LIMITS, MotionRunError, motionRunStored, repoRoot, type MotionEnd, type MotionRun, type MotionSeat, type MotionStore, type MotionVersion } from "@stash/data";
 import { MOTION_STUDIO_LIMITS, motionModelEntry, motionRoleAllowed, type MotionRunRequest, type MotionRunStatus, type MotionToolName, type StoreScope } from "@stash/schema";
 import { BRIEF_PAGE_BYTES, briefPagesNeeded, HONEST, REAL_THINGS } from "./brief";
 import { AgentHttpError } from "../errors";
@@ -18,6 +18,7 @@ import { endGroups, groupAlive, killNow, MCP_SCRIPT, mcpGroups } from "./process
 import type { MotionRunEvent } from "./follow";
 import { scoreOf, type StoredScore } from "./score";
 import { canScore, scoreVersion } from "./scoring";
+import { looksNow } from "./sources";
 import { motionGlobals, motionWorkRoot, openMotionStore, pidFileOf, removeAgyHome } from "./state";
 import { DEEPSEEK_CLEANUP_MS, DEEPSEEK_GRACE_MS, DEEPSEEK_GUARD_MS, GRACE_MS, LARGEST_CALL, motionAvailability, motionDrivers, motionSurface } from "./surfaces";
 
@@ -29,6 +30,8 @@ const MAX_STREAM = MOTION_RUN_LIMITS.writes * MOTION_STUDIO_LIMITS.maxBytes * 64
 export const MAX_LIVE = 4;
 /** How long a CLI that said it is done may take to end by itself, so that its exit code is its own. */
 const EXIT_WAIT_MS = 3000;
+/** How long the calls under way get to clean up once their run has ended. Within the time that Stop waits. */
+const CALLS_WAIT_MS = 5000;
 
 export type MotionStopCode = "stopped" | "deadline" | "spawn_failed" | "tool_violation" | "too_large" | "refused" | "time_limit" | "agent_error" | "nothing_stored" | "stale";
 export interface MotionCallReport { tool: string; atMs: number; ms: number | null; ok: boolean | null; /** What a refused call was told. */ problem?: string }
@@ -49,6 +52,8 @@ export interface MotionReport {
   answer: string;
 }
 export interface LiveMotionRun { scope: StoreScope; projectId: string; /** Runs that belong together (loop.ts) share it. */ loopId: string; report: MotionReport; settled: Promise<void>; stop(code: "stopped" | "deadline" | "stale"): void; exit(): void;
+  /** Aborted when the run ends, so that the work of a call under way ends with it. */ signal: AbortSignal; /** Those calls. */ calls: Set<Promise<unknown>>;
+  /** The pictures for the look as they were when the person started it, for all its seats. */ looks: Promise<readonly Buffer[]>;
   /** Call it as soon as the run has stored a version: it tells the screen and starts the measuring. Null: this version is not one to measure. */
   stored(v: MotionVersion): Promise<StoredScore | null> | null;
   /** The score of its last version, on its way or there, while its model has not been told. */ untold: { revision: number; score: Promise<StoredScore | null> } | null }
@@ -84,7 +89,7 @@ export function callBudget(store: MotionStore, req: MotionRunRequest): number {
 
 export interface MotionRunHandle { runId: string; report: MotionReport; /** The database has the run closed, so what it left is known. Its processes may still be ending. */ closed: Promise<void>; /** Also what it stored is measured, or will not be. */ scored: Promise<void>; settled: Promise<void>; stop: LiveMotionRun["stop"] }
 export type MotionTell = (e: Extract<MotionRunEvent, { type: "phase" | "version" }>) => void;
-export function startMotionRun(scope: StoreScope, req: MotionRunRequest, opts: { apiBase: string; deadlineMs?: number; tell?: MotionTell; /** Set for a run of a loop, which has its own place among the live ones. */ seat?: MotionSeat }): MotionRunHandle {
+export function startMotionRun(scope: StoreScope, req: MotionRunRequest, opts: { apiBase: string; deadlineMs?: number; tell?: MotionTell; /** Set for a run of a loop, which has its own place among the live ones. */ seat?: MotionSeat; looks?: LiveMotionRun["looks"] }): MotionRunHandle {
   const entry = motionModelEntry(req.model), startedAt = Date.now(), g = motionGlobals();
   if (agentGlobals().shuttingDown) throw new AgentHttpError(503, "The web server is shutting down.");
   if (!motionRoleAllowed(req.model, req.role)) throw new AgentHttpError(400, `${entry.label} cannot be an auditor`);
@@ -117,7 +122,7 @@ export function startMotionRun(scope: StoreScope, req: MotionRunRequest, opts: {
     shown = revision; tell({ type: "version", revision, score: scoreOf(scope, req.projectId, revision) });
   }
   /** Scores on their way, by revision. Only a stop or the end of the run's time ends them: a version stays worth measuring when its run has ended or the project moved on. */
-  const scoring = new AbortController(), pending = new Map<number, Promise<StoredScore | null>>();
+  const scoring = new AbortController(), calling = new AbortController(), pending = new Map<number, Promise<StoredScore | null>>();
   /** Tells of a version at once, and once more, with the same revision, when its score is there. */
   function stored(v: MotionVersion): Promise<StoredScore | null> | null {
     safe(() => tellVersion(v.revision), "a run's progress could not be read");
@@ -165,6 +170,7 @@ export function startMotionRun(scope: StoreScope, req: MotionRunRequest, opts: {
     if (finished) return;
     finished = true; clearTimeout(timer);
     report.finishedAt = Date.now(); report.error = error;
+    calling.abort(new MotionRunError(error?.code === "stale" ? "stale" : "stopped", error?.message ?? "The run has ended."));
     if (error) console.warn(`[motion] run ended: ${error.code}`);
     void tidy(wait);
   }
@@ -174,6 +180,7 @@ export function startMotionRun(scope: StoreScope, req: MotionRunRequest, opts: {
     const closing = (async () => {
       for (let ms = 100; !closeRow(); ms = Math.min(ms * 2, 10_000)) { if (ms === 100) console.warn("[motion] the run could not be closed in the database; trying again"); await sleep(ms, undefined, { ref: false }); }
     })();
+    const quiet = Promise.race([Promise.allSettled(live.calls), sleep(CALLS_WAIT_MS, undefined, { ref: false })]);
     if (wait && child) await Promise.race([ended, sleep(EXIT_WAIT_MS, undefined, { ref: false }), hurried]);
     stopping = true;
     for (const s of [child?.stdin, child?.stdout, child?.stderr]) s?.destroy();
@@ -184,10 +191,10 @@ export function startMotionRun(scope: StoreScope, req: MotionRunRequest, opts: {
     if (credential) safe(() => removeRunCredential(credential!), "credential cleanup failed");
     safe(() => rmSync(pidFile, { force: true }), "process list cleanup failed");
     if (entry.runner === "agy-cli") safe(() => removeAgyHome(join(workRoot, "agy", runId)), "home cleanup failed");
-    await closing;
+    await closing; await quiet;
     // Its time counts as the run's: the seat stays open until the last score is there.
     await scored;
-    report.settledAt = Date.now();
+    report.settledAt = Date.now(); opts.looks = live.looks = Promise.resolve([]); // The report is kept, and what it was started with goes.
     const done = [...g.runs.entries()].filter(([, r]) => r.report.settledAt !== null);
     for (const [id] of done.slice(0, Math.max(0, done.length - KEEP_REPORTS))) g.runs.delete(id);
     settle();
@@ -232,7 +239,7 @@ export function startMotionRun(scope: StoreScope, req: MotionRunRequest, opts: {
   const outOfTime = () => { scoring.abort(); fail("deadline", "The run used all its time."); };
   const timer = setTimeout(outOfTime, Math.max(0, run.deadlineAt - Date.now()));
   const live: LiveMotionRun = {
-    scope, projectId: req.projectId, loopId: run.loopId, report, settled, stored, untold: null,
+    scope, projectId: req.projectId, loopId: run.loopId, report, settled, stored, untold: null, signal: calling.signal, calls: new Set(), looks: opts.looks ?? looksNow(scope, store, req.projectId),
     stop(code) {
       hurry();
       if (code === "stopped") scoring.abort();
@@ -242,6 +249,7 @@ export function startMotionRun(scope: StoreScope, req: MotionRunRequest, opts: {
     },
     exit() { killNow(groups()); if (credential) safe(() => removeRunCredential(credential!), "credential cleanup failed"); },
   };
+  live.looks.catch(() => {}); // Told to the call that needs them.
   g.runs.set(runId, live);
 
   void (async () => {
@@ -252,9 +260,9 @@ export function startMotionRun(scope: StoreScope, req: MotionRunRequest, opts: {
         : run.baseRevision > 0 ? "Improve the stored motion spec as the brief asks. Start with motion_get_brief, page 1." : "Rebuild the video in the brief as a motion spec. Start with motion_get_brief, page 1.",
       mcp: {
         command: process.execPath, args: [join(/*turbopackIgnore: true*/ repoRoot(), "packages", "agent", "bin", MCP_SCRIPT)],
-        env: { ...(process.env.PATH ? { PATH: process.env.PATH } : {}), STASH_API: `http://127.0.0.1:${new URL(opts.apiBase).port}/api`, STASH_AGENT_PIDFILE: pidFile, STASH_MOTION_RUN: runId, STASH_MOTION_CREDENTIAL_FILE: credential, STASH_MOTION_TOOLS: run.tools.join(",") },
+        env: { ...(process.env.PATH ? { PATH: process.env.PATH } : {}), STASH_API: `http://127.0.0.1:${new URL(opts.apiBase).port}/api`, STASH_AGENT_PIDFILE: pidFile, STASH_MOTION_RUN: runId, STASH_MOTION_CREDENTIAL_FILE: credential, STASH_MOTION_TOOLS: run.tools.join(","), STASH_MOTION_CALLS: String(calls) },
       },
-      workRoot, conversationId: runId, allowed, own, stopped: () => finished, surface: motionSurface(entry, run.deadlineAt),
+      workRoot, conversationId: runId, allowed, own, stopped: () => finished, surface: motionSurface(entry, run.deadlineAt, calls),
     });
     if (finished) return;
     if (run.deadlineAt - Date.now() < 1000) return outOfTime();
@@ -316,7 +324,7 @@ export const liveRunOf = (scope: StoreScope, projectId: string): LiveMotionRun |
 export function endStaleSeats(scope: StoreScope, projectId: string): void {
   for (const r of motionGlobals().runs.values()) if (r.projectId === projectId && r.scope.workspaceId === scope.workspaceId && r.report.finishedAt === null) try { r.stop("stale"); } catch { /* its next call is refused all the same */ }
 }
-/** Stops a run and waits, within limits, until its processes are gone and the database has it closed. False: something is left, and its report says what. */
+/** Stops a run, with the loop it belongs to, and waits, within limits, until the processes of whichever seat is at work are gone and the database has it closed. False: something is left. */
 export async function stopMotionRun(scope: StoreScope, runId: string, waitMs = DEEPSEEK_GRACE_MS + 5000): Promise<boolean> {
   const r = live(scope, runId);
   if (!r) return true;
@@ -324,9 +332,9 @@ export async function stopMotionRun(scope: StoreScope, runId: string, waitMs = D
   const loop = motionGlobals().loops.get(r.loopId);
   if (loop && !loop.over) loop.stop("stopped"); else r.stop("stopped");
   const quit = new AbortController();
-  await Promise.race([r.settled, sleep(waitMs, undefined, { signal: quit.signal }).catch(() => {})]);
+  const gone = await Promise.race([(loop ?? r).settled.then(() => true), sleep(waitMs, false, { signal: quit.signal }).catch(() => false)]);
   quit.abort();
-  return r.report.settledAt !== null;
+  return gone;
 }
 export function motionRunStatus(scope: StoreScope, runId: string): { run: MotionRun; report: MotionReport | null } | null {
   const run = openMotionStore(scope).run(runId);

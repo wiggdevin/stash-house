@@ -35,7 +35,7 @@ describe.skipIf(!resolveFfmpeg() || !resolveChromium())("a maker and its auditor
     await until(() => runsOf(p.id).length === 2, 20_000);
     // While the auditor works it is still the run the person started.
     const { run: live, versions } = openProject(scope(), p.id);
-    expect(live).toEqual({ input: { baseRevision: 0, lineup, instruction: "Keep it calm.", selection: null, fixRounds: 1 }, startedAt: expect.any(Number) });
+    expect(live).toEqual({ id: runsOf(p.id)[0]!.id, input: { baseRevision: 0, lineup, instruction: "Keep it calm.", selection: null, fixRounds: 1 }, startedAt: expect.any(Number) });
     expect([live!.startedAt <= runsOf(p.id)[0]!.createdAt, versions[0]!.check, (await begin(p.id)).status]).toEqual([true, null, 409]);
     const events = await all;
     expect(story(events)).toEqual([

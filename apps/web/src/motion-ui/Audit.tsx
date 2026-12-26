@@ -20,7 +20,7 @@ export function auditFor(revision: number, versions: Version[], progress?: Progr
     check === "unfinished" ? "The check did not finish" : "";
 
   // One fix round can store several versions between reports.
-  const prior = versions.find(v => v.revision < revision && (progress?.audits[v.revision] || v.audit));
+  const prior = versions.find(v => (v.revision < revision || (check === "unfinished" && v.revision === revision)) && (progress?.audits[v.revision] || v.audit));
   const earlier = prior && (progress?.audits[prior.revision] ?? prior.audit);
   const previous = prior && earlier?.findings.length ? { revision: prior.revision, audit: earlier } : undefined;
   const shortLabel = check === "passed" ? "No more fixes" : check === "open" ? differences || "Open" : "Unfinished";
@@ -71,10 +71,8 @@ export function Audit({ review, inProgress, ...actions }: Actions & { review: Re
   return <section aria-label="Audit" className="grid min-w-0 gap-stack py-float text-sm leading-relaxed wrap-anywhere">
     <h3 className="text-base font-semibold">{inProgress && `V${revision} · `}{label}</h3>
     {detail && <p>{detail}</p>}
-    {check !== "unfinished" && <>
-      {!!audit?.findings.length && <Findings audit={audit} {...actions} />}
-      {previous && <EarlierFindings {...previous} {...actions} />}
-      {audit?.summary && <p className="text-muted-foreground">{audit.summary}</p>}
-    </>}
+    {check !== "unfinished" && !!audit?.findings.length && <Findings audit={audit} {...actions} />}
+    {previous && <EarlierFindings {...previous} {...actions} />}
+    {check !== "unfinished" && audit?.summary && <p className="text-muted-foreground">{audit.summary}</p>}
   </section>;
 }

@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { MOTION_STUDIO_LIMITS, MotionRunRequestSchema, type MotionRunRequest } from "@stash/schema";
+import { MOTION_CALL_IMAGES, MOTION_STUDIO_LIMITS, MotionCallResponseSchema, MotionRunRequestSchema, type MotionRunRequest } from "@stash/schema";
 import { deleteUploads, ensureMotionTables, MOTION_RUN_LIMITS, motionRunStored, MotionRunError, MotionStore, saveUpload, Store, sweepWorkspaceUploads, uploadExists, workspaceMediaPath, type MotionRunLimits } from "../src/index";
 import { fixtureMember, fixtureStore, MP4, PNG, tempDirs, type FixtureStore } from "./fixture-store";
 
@@ -23,6 +23,11 @@ beforeEach(() => {
   projectId = motion.createProject({ title: "T", request: "make it", source: source(store), brief: ["one", "two"] }).id;
 });
 afterEach(() => { store.db.close(); temps.clean(); });
+
+it("counts as many pictures for a call as an answer can bring", () => {
+  const images = Array.from({ length: 4 }, () => ({ data: "", mimeType: "image/jpeg" })), fits = (n: number) => MotionCallResponseSchema.safeParse({ text: "", images: [...images, ...images].slice(0, n) }).success;
+  expect([MOTION_CALL_IMAGES, fits(4), fits(5)]).toEqual([4, true, false]);
+});
 
 describe("the measurement of a project", () => {
   it("is kept whole with its project, and goes with the workspace's project", () => {
@@ -289,7 +294,7 @@ describe("motion tables and media", () => {
     const { file, ...facts } = motion.project(projectId)!.source, poster = saveUpload(PNG, store).path, later = Date.now() + 86_400_000 + 1000, make = (still: string, name = "Clip") => motion.createProject({ title: name, request: "r", source: { ...facts, file, name, poster: still }, brief: [] });
     const made = make(poster);
     expect([deleteUploads([poster], store), sweepWorkspaceUploads({ db: store.db }, later)]).toEqual([0, []]);
-    expect(motion.projects().map((p) => [p.id, p.request, p.source.name, p.source.poster]).sort()).toEqual([[made.id, "r", "Clip", poster], [projectId, motion.project(projectId)!.request, undefined, undefined]].sort());
+    expect(motion.projects().map((p) => [p.id, p.request, p.source?.name, p.source?.poster]).sort()).toEqual([[made.id, "r", "Clip", poster], [projectId, motion.project(projectId)!.request, undefined, undefined]].sort());
     expect(refusal(() => make(`uploads/u_${"a".repeat(32)}.png`))).toBe("missing"); expect(() => make("../x.png")).toThrow(); expect(() => make(poster, "x".repeat(121))).toThrow();
   });
   it("keeps the pictures for its look until they are taken away, four at most", () => {

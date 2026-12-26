@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { describe, expect, it, onTestFinished } from "vitest";
-import { MotionStudioEditSchema, cubicBezier, type MotionStudioEdit, type MotionStudioSpec, type MotionStudioStyle, type MotionStudioTrack } from "@stash/schema";
+import { MOTION_STUDIO_LIMITS, MotionStudioEditSchema, MotionStudioSpecSchema, cubicBezier, type MotionStudioEdit, type MotionStudioSpec, type MotionStudioStyle, type MotionStudioTrack } from "@stash/schema";
 import { applyMotionEdit, applyMotionUndo, brandOf, exportMotionHtml, exportMotionReact, memberCounts, motionAssets, originalsLeft, motionPage, readMotionMarkup, renderMotion, validateMotionSpec } from "../src/motion-studio";
 import { motionCss } from "../src/motion-studio/compile";
 import { motionFonts } from "../src/motion-studio/fonts";
@@ -246,6 +246,30 @@ describe("edits", () => {
     // A description sent with it stays, and the same file keeps its own.
     const said = apply(good(c), { op: "media", slot: "photo", swap: { media: { root: "store", path: "b.png" }, alt: "New" } }), again = apply(good(c), { op: "media", slot: "photo", swap: { media: { root: "store", path: "a.png" } } });
     expect([said.spec.slots[0], again.spec.slots[0]]).toMatchObject([{ alt: "New" }, { alt: "Old" }]); expect([...said.warnings, ...again.warnings].filter((w) => w.message.includes("alt text"))).toEqual([]);
+  });
+
+  it("keeps where a picture came from when only its crop or description changes", () => {
+    const c = card(), from = { from: "reference" as const, frameMs: 0, region: { x: 0, y: 0, width: 1, height: 1 } };
+    c.slots[0] = { id: "photo", kind: "image", media: { root: "store", path: "a.png" }, alt: "Old", provenance: from };
+    const spec = good(c), r = apply(spec, { op: "media", slot: "photo", swap: { media: { root: "store", path: "a.png" }, alt: "New", crop: { x: 0, y: 0, width: 0.5, height: 1 } } });
+    expect(r.spec.slots[0]).toMatchObject({ alt: "New", crop: { width: 0.5 }, provenance: from }); expect(spec.report.reused).toHaveLength(1); expect(r.spec.report.reused).toEqual(spec.report.reused);
+  });
+  it("keeps the crop and the in and out points of the same file until they are cleared by name", () => {
+    const c = card(), clip = { root: "store" as const, path: "a.webm" }, crop = { x: 0, y: 0, width: 0.5, height: 1 };
+    c.html = c.html.replace("<img", "<video").replace('data-slot="photo">', 'data-slot="photo"></video>');
+    c.slots[0] = { id: "photo", kind: "video", media: clip, alt: "Old", provenance: { from: "user" }, crop, inMs: 200, outMs: 900 };
+    const swapped = (swap: object) => apply(good(c), { op: "media", slot: "photo", swap: { media: clip, ...swap } }).spec.slots[0];
+    expect(swapped({ alt: "New" })).toMatchObject({ alt: "New", crop, inMs: 200, outMs: 900 });
+    const cleared = swapped({ crop: null, inMs: 0, outMs: null });
+    expect(cleared).toMatchObject({ alt: "Old", inMs: 0 }); expect(cleared).not.toHaveProperty("crop"); expect(cleared).not.toHaveProperty("outMs");
+    const other = swapped({ media: { root: "store", path: "b.webm" } });
+    for (const key of ["crop", "inMs", "outMs"]) expect(other).not.toHaveProperty(key);
+  });
+  it("names each reused slot once, so that what it accepts can be read again", () => {
+    const c = card(), from = { from: "reference" as const, frameMs: 0, region: { x: 0, y: 0, width: 1, height: 1 } };
+    c.slots = ["photo", "badge"].map((id) => ({ id, kind: "image", media: { root: "store", path: `${id}.png` }, alt: id, provenance: from }));
+    c.report.reused = Array.from({ length: MOTION_STUDIO_LIMITS.maxSlots }, (_, i) => ({ slot: "photo", what: `Note ${i}` }));
+    const spec = good(c); expect(spec.report.reused).toMatchObject([{ slot: "photo", what: "Note 0" }, { slot: "badge" }]); expect(MotionStudioSpecSchema.safeParse(spec).success).toBe(true);
   });
 
   it("patches the selection and leaves every other byte alone", () => {

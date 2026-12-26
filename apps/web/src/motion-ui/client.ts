@@ -1,4 +1,4 @@
-import { appPath, type MediaRef, type MotionStudioEdit, type MotionStudioSpec } from "@stash/schema";
+import { appPath, MOTION_RUN_HEADER, type MediaRef, type MotionStudioEdit, type MotionStudioSpec } from "@stash/schema";
 
 import type { MotionRunEvent } from "@/agent-server/motion/follow";
 import type { MotionLiveRun, MotionLookView, MotionProjectSummary, MotionProjectView, MotionVersionView } from "@/agent-server/motion/projects";
@@ -30,9 +30,11 @@ export interface MotionStudioClient {
   create(input: { source: VideoSource; request: string; looks?: File[] }, on: (p: CreationProgress) => void, signal: AbortSignal): Promise<Project>;
   open(id: string): Promise<Project>;
   version(id: string, revision: number): Promise<{ spec: MotionStudioSpec; urls: Record<string, string>; urlsExpireAt?: number }>;
-  run(id: string, input: RunInput, on: (event: RunEvent) => void, signal: AbortSignal): Promise<void>;
-  follow(id: string, on: (event: RunEvent) => void, signal: AbortSignal): Promise<void>;
-  stop(id: string): Promise<"stopped" | "stopping" | "ended">;
+  /** `started` gets the id of the run, before its first event. */
+  run(id: string, input: RunInput, on: (event: RunEvent) => void, signal: AbortSignal, started?: (run: string) => void): Promise<void>;
+  follow(id: string, run: string, on: (event: RunEvent) => void, signal: AbortSignal): Promise<void>;
+  /** Another run than the named one is left alone, and the answer is "ended". */
+  stop(id: string, run: string): Promise<"stopped" | "stopping" | "ended">;
   edit(id: string, input: { baseRevision: number; edit: MotionStudioEdit }): Promise<Version>;
   undo(id: string, baseRevision: number): Promise<Version>;
   restore(id: string, revision: number, baseRevision: number): Promise<Version>;
@@ -156,10 +158,14 @@ export const motionClient: MotionStudioClient = {
   create,
   open: id => get(at(id)),
   version: (id, revision) => get(`${at(id)}/versions/${revision}`),
-  run: async (id, input, on, signal) => events(await send(`${at(id)}/run`, { ...body(input), signal }), on),
-  follow: async (id, on, signal) => events(await send(`${at(id)}/run`, { signal }), on),
-  stop: async id => {
-    const response = await send(`${at(id)}/run`, { method: "DELETE" });
+  run: async (id, input, on, signal, started) => {
+    const res = await send(`${at(id)}/run`, { ...body(input), signal }), run = res.headers.get(MOTION_RUN_HEADER);
+    if (run) started?.(run);
+    await events(res, on);
+  },
+  follow: async (id, run, on, signal) => events(await send(`${at(id)}/run?run=${encodeURIComponent(run)}`, { signal }), on),
+  stop: async (id, run) => {
+    const response = await send(`${at(id)}/run?run=${encodeURIComponent(run)}`, { method: "DELETE" });
     if (response.status === 202) return "stopping";
     return (await response.json()).stopped ? "stopped" : "ended";
   },

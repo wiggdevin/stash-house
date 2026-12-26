@@ -113,7 +113,7 @@ export function runRoutes() {
   const ctx = (id: string) => ({ params: Promise.resolve({ id }) }), url = (id: string) => `${origin}/api/motion/projects/${id}/run`;
   return {
     begin: (id: string, over: Record<string, unknown> = {}, signal?: AbortSignal) => start(new Request(url(id), { method: "POST", headers: { "content-type": "application/json" }, signal, body: JSON.stringify({ baseRevision: 0, lineup: [{ model: "claude-opus-5-6", role: "maker" }], instruction: "", selection: null, ...over }) }), ctx(id)),
-    watch: (id: string) => follow(new Request(url(id)), ctx(id)), end: (id: string) => stop(new Request(url(id), { method: "DELETE" }), ctx(id)),
+    watch: (id: string, run = motion().lastRun(id)?.loopId) => follow(new Request(`${url(id)}${run ? `?run=${run}` : ""}`), ctx(id)), end: (id: string, run?: string) => stop(new Request(`${url(id)}${run ? `?run=${run}` : ""}`, { method: "DELETE" }), ctx(id)),
   };
 }
 export const lines = async (res: Response) => (await res.text()).trim().split("\n").map((l) => JSON.parse(l) as MotionRunEvent);

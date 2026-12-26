@@ -60,7 +60,7 @@ describe("a change by a person while a run is at work", () => {
     const p = project(), r = informed(p.id); await send(r, "motion_submit_spec", { baseRevision: 0, spec: spec() }); motion().endRun(r.run.id, "done");
     const dir = plan("deepseek", { calls: [["motion_get_brief", { page: 1 }]], hang: true, tools: ["motion_get_brief", "motion_view_frames", "motion_patch_spec"] }), loop = startMotionLoop(scope(), { projectId: p.id, maker: "deepseek-flash", auditor: null, baseRevision: 1, selection: ["other"], instruction: "Make it blue" }, { apiBase });
     await until(() => existsSync(join(dir, "pids.json")));
-    expect(openProject(scope(), p.id).run).toEqual({ input: { baseRevision: 1, lineup: [{ model: "deepseek-flash", role: "maker" }], instruction: "Make it blue", selection: ["other"], fixRounds: 1 }, startedAt: loop.startedAt });
+    expect(openProject(scope(), p.id).run).toEqual({ id: loop.id, input: { baseRevision: 1, lineup: [{ model: "deepseek-flash", role: "maker" }], instruction: "Make it blue", selection: ["other"], fixRounds: 1 }, startedAt: loop.startedAt });
     if (kind === "edit") editProject(scope(), p.id, 1, { op: "color", parts: ["other"], prop: "color", value: "#0000ff" }); else restoreProject(scope(), p.id, 1);
     expect(see(loop.id).report.error).toEqual({ code: "stale", message: expect.stringContaining("The project was changed to revision 2 while this run worked from revision 1, so its result was not kept.") });
     expect(openProject(scope(), p.id)).toMatchObject({ revision: 2, run: null });

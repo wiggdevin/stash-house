@@ -4,13 +4,14 @@ import type { Model, ProjectSummary } from "./client";
 export const projectPath = (id: string) => `/motion/${encodeURIComponent(id)}`;
 
 export function projectTitle(project: ProjectSummary, component?: string) {
-  const name = project.source.name?.trim();
+  const name = project.source?.name?.trim();
   if (name) return name;
   const request = project.request.trim().replace(/\s+/g, " ");
   for (const candidate of [project.title, component]) {
     const title = candidate?.replace(/^Motion reference ·\s*(?=\S)/, "").trim();
     if (title && !title.endsWith("…") && title !== request) return title;
   }
+  if (!project.source) return "Untitled";
   const seconds = Math.round(project.source.durationMs / 1000);
   return `Video · ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
