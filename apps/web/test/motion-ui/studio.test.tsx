@@ -2243,3 +2243,14 @@ it("keeps the chosen video when something else is dropped", async () => {
   expect(screen.getByRole("alert")).toBeTruthy();
   expect(screen.getByText("Intro.webm")).toBeTruthy();
 });
+
+it("shows a project that can't be read beside the others, without a link", async () => {
+  const client = memoryClient();
+  await client.create({ source: { file: video() }, request: "" }, () => {}, signal());
+  const list = client.list;
+  client.list = async () => [...await list(), { id: "2", title: "Older piece", revision: 3, request: "", source: null }];
+  renderUI(<MotionHome client={client} />);
+  expect((await screen.findByText("Older piece")).closest("a")).toBeNull();
+  expect(screen.getByText("This project can’t be read.")).toBeTruthy();
+  expect(screen.getByText("Intro.webm").closest("a")).toBeTruthy();
+});

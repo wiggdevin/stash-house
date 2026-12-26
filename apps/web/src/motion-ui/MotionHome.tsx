@@ -198,6 +198,10 @@ export function MotionHome({ client = motionClient, item: start, links = true }:
 function ProjectTile({ project }: { project: ProjectSummary }) {
   const [posterFailed, setPosterFailed] = useState(false);
   const { source, request, revision } = project;
+  if (!source) return <Surface className="grid grid-cols-1 gap-1 self-start p-stack">
+    <span className="truncate font-medium text-foreground">{projectTitle(project)}</span>
+    <span className="text-sm text-muted-foreground">This project can’t be read.</span>
+  </Surface>;
   return <Row href={projectPath(project.id)} className="grid min-w-0 grid-cols-1 gap-float self-start overflow-hidden rounded-card bg-surface p-0 pb-stack">
     {source.poster && !posterFailed
       ? <img alt="" loading="lazy" src={appPath(source.poster)} onError={() => setPosterFailed(true)} className="aspect-video w-full object-contain" />

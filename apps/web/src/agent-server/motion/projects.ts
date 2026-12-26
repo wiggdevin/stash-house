@@ -22,7 +22,7 @@ export interface MotionLiveRun { id: string; input: { baseRevision: number; line
 export interface MotionLookView { id: string; name: string; url: string }
 /** `name` is what the video was called where it came from: text to show, written by others. `poster` is a still of it. Older projects have neither. */
 export interface MotionPreviewView { url: string; name?: string; poster: string | null; durationMs: number }
-export interface MotionProjectSummary { id: string; title: string; revision: number; request: string; source: MotionPreviewView }
+export interface MotionProjectSummary { id: string; title: string; revision: number; request: string; /** Null when what was stored about the video can't be read. */ source: MotionPreviewView | null }
 export interface MotionProjectView extends MotionProjectSummary {
   source: MotionPreviewView & { width: number; height: number; fps: number };
   shots: MotionMeasured["shots"]; /** What the measuring could not read in the video. */ unmeasured: MotionMeasured["unmeasured"]; versions: MotionVersionView[];
@@ -58,6 +58,7 @@ function runOf(scope: StoreScope, id: string): MotionLiveRun | null {
 const sourceView = ({ file, poster, ...facts }: MotionSource, scope: StoreScope): MotionProjectView["source"] =>
   ({ ...facts, url: mediaUrl({ root: "store", path: file }, scope), poster: poster ? mediaUrl({ root: "store", path: poster }, scope) : null });
 export const listProjects = (scope: StoreScope): MotionProjectSummary[] => openMotionStore(scope).projects().map(({ source, ...p }) => {
+  if (!source) return { ...p, source };
   const { url, name, poster, durationMs } = sourceView(source, scope);
   return { ...p, source: { url, ...(name && { name }), poster, durationMs } };
 });
