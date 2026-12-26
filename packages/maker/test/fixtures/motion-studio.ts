@@ -73,3 +73,29 @@ export const card = (): MotionStudioSpec => ({
   markers: [{ id: "start", t: 0, label: "Start" }, { id: "ready", t: 1000, label: "Ready" }, { id: "pressed", t: 1150, label: "Pressed" }], interactions: [{ id: "enter", trigger: "load", from: "start", to: "ready" }, { id: "press", trigger: "press", part: "add", from: "ready", to: "pressed" }],
   report: { recreated: ["The card"], reused: [], notRecreated: [], confidence: "high" },
 });
+
+/** Controls with states of their own: two toggles, and a button with a hover and a press that share one. The panel fades in on load. */
+export const toggles = (): MotionStudioSpec => {
+  const button = (top: number) => ({ position: "absolute" as const, left: 10, top, width: 40, height: 30, background: "#2563eb" });
+  const slide = (part: string, from: number) => ({ id: `${part}-on`, target: { part }, prop: "x" as const, keys: [{ t: from, v: 0 }, { t: from + 600, v: 100, ease: "linear" as const }], source: estimated });
+  return {
+    version: 2, title: "Toggles", width: 300, height: 200, durationMs: 3000, background: "#ffffff",
+    html: '<div data-part="panel"><button data-part="one" aria-label="One"></button><button data-part="two" aria-label="Two"></button><button data-part="three" aria-label="Three"></button></div>',
+    styles: { panel: { position: "absolute", left: 0, top: 0, width: 300, height: 200 }, one: button(10), two: button(60), three: button(110) }, fit: {},
+    tracks: [
+      { id: "panel-in", target: { part: "panel" }, prop: "opacity", keys: [{ t: 0, v: 0 }, { t: 400, v: 1, ease: "linear" }], source: estimated },
+      slide("one", 500), slide("two", 1100),
+      { id: "three-states", target: { part: "three" }, prop: "x", keys: [{ t: 1700, v: 0 }, { t: 1900, v: 10, ease: "linear" }, { t: 2000, v: 0, ease: "hold" }, { t: 2100, v: 4, ease: "linear" }], source: estimated },
+    ],
+    offsets: {}, slots: [],
+    markers: [["start", 0], ["ready", 400], ["a", 500], ["b", 1100], ["c", 1700], ["d", 1900], ["e", 2000], ["f", 2100]].map(([id, t]) => ({ id: id as string, t: t as number, label: id as string })),
+    interactions: [
+      { id: "enter", trigger: "load", from: "start", to: "ready" },
+      { id: "one-toggle", trigger: "click", part: "one", from: "a", to: "b", owns: ["one"] },
+      { id: "two-toggle", trigger: "click", part: "two", from: "b", to: "c", owns: ["two"] },
+      { id: "three-hover", trigger: "hover", part: "three", from: "c", to: "d", owns: ["three"] },
+      { id: "three-press", trigger: "press", part: "three", from: "e", to: "f", owns: ["three"] },
+    ],
+    stillAt: "ready", report: { recreated: ["The toggles"], reused: [], notRecreated: [], confidence: "high" },
+  };
+};

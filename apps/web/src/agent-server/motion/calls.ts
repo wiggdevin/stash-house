@@ -117,22 +117,23 @@ function askedFor(texts: readonly string[]): Partial<Record<keyof typeof ASKED, 
   return out;
 }
 /** Whether anything differs between the two markers of an interaction. Footage may, and cannot be told from the spec. */
-function moves(spec: MotionStudioSpec, from: number, to: number): boolean {
-  const { markup } = readMotionMarkup(spec.html), doc = compileMotion(spec, markup), plan = planMotion(doc, memberCounts(spec, markup)), lo = Math.min(from, to), hi = Math.max(from, to);
-  if (spec.slots.some((s) => s.kind === "video") || spec.scenes?.some((s) => [s.startMs, s.endMs].some((t) => t > lo && t <= hi))) return true;
-  const at = (ms: number) => JSON.stringify(motionAt(doc, plan, ms)), first = at(from);
+function moves(spec: MotionStudioSpec, index: number): boolean {
+  const { markup } = readMotionMarkup(spec.html), doc = compileMotion(spec, markup), plan = planMotion(doc, memberCounts(spec, markup)), { from, to, clock } = doc.interactions[index]!, lo = Math.min(from, to), hi = Math.max(from, to);
+  // One with a clock of its own moves what it owns and nothing else.
+  if (clock === undefined && (spec.slots.some((s) => s.kind === "video") || spec.scenes?.some((s) => [s.startMs, s.endMs].some((t) => t > lo && t <= hi)))) return true;
+  const at = (ms: number) => JSON.stringify(clock === undefined ? motionAt(doc, plan, ms) : motionAt(doc, plan, from, doc.clocks!.map(() => ms))), first = at(from);
   return Array.from({ length: 8 }, (_, i) => from + ((to - from) * (i + 1)) / 8).some((ms) => at(ms) !== first);
 }
 /** An interaction that was asked for and that the piece does not have, or that shows nothing. `texts` are the request and what each run was told, oldest first. */
 export function interactionWarnings(texts: readonly string[], spec: MotionStudioSpec): { notes: string[]; missing: boolean } {
-  const asked = askedFor(texts), at = new Map(spec.markers.map((m) => [m.id, m.t]));
+  const asked = askedFor(texts);
   const named = (Object.keys(BY) as (keyof typeof BY)[]).filter((k) => asked[k]);
   let missing = false;
   // "Interactive, on click" is one wish, and the trigger is the clearer half of it.
   const notes = (named.length > 1 ? named.filter((k) => k !== "interaction") : named).flatMap((kind) => {
     const own = spec.interactions.filter((i) => BY[kind].includes(i.trigger));
     if (!own.length) { missing = true; return [kind === "interaction" ? "An interaction was asked for, but the piece has none that a visitor can use." : `A ${kind} interaction was asked for, but the piece has none.`]; }
-    return own.some((i) => moves(spec, at.get(i.from)!, at.get(i.to)!)) ? [] : [`The ${own[0]!.trigger} interaction changes nothing between its two markers.`];
+    return own.some((i) => moves(spec, spec.interactions.indexOf(i))) ? [] : [`The ${own[0]!.trigger} interaction changes nothing between its two markers.`];
   });
   return { notes, missing };
 }

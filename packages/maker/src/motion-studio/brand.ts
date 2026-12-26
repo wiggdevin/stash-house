@@ -141,7 +141,7 @@ export function forgetWords(was: MotionStudioSpec, spec: MotionStudioSpec): Map<
   if (spec.splits) spec.splits = keys(spec.splits);
   for (const list of [spec.tracks, spec.slots, spec.markers, spec.interactions, spec.scenes ?? []]) for (const x of list) x.id = to(x.id);
   for (const { target } of spec.tracks) if ("part" in target) target.part = ref(target.part); else { target.group = to(target.group); if (target.except) target.except = target.except.map(ref); }
-  for (const x of spec.interactions) { x.from = to(x.from); x.to = to(x.to); if (x.part !== undefined) x.part = to(x.part); }
+  for (const x of spec.interactions) { x.from = to(x.from); x.to = to(x.to); if (x.part !== undefined) x.part = ref(x.part); if (x.owns) x.owns = x.owns.map(ref); }
   for (const s of spec.scenes ?? []) s.parts = s.parts.map(to);
   for (const s of spec.slots) if ((s.kind === "image" || s.kind === "video") && s.alreadyShows) s.alreadyShows = s.alreadyShows.map(to);
   if (spec.stillAt !== undefined) spec.stillAt = to(spec.stillAt);

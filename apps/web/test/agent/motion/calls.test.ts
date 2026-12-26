@@ -235,6 +235,11 @@ describe("interactions", () => {
     // Another trigger is not the one asked for.
     expect(warned("Open it on click", FORMAT_EXAMPLE)).toHaveLength(1);
   });
+  it("look for the move of one with a clock of its own on that clock", () => {
+    const own: MotionStudioSpec = { ...FORMAT_EXAMPLE, interactions: FORMAT_EXAMPLE.interactions.map((i) => (i.trigger === "hover" ? { ...i, owns: ["more"] } : i)) };
+    expect(validateMotionSpec(own).ok).toBe(true);
+    expect(warned("Grow the button on hover", own)).toEqual([]);
+  });
   it("stores the warning with the version, and a selected run says what it cannot do", async () => {
     const source = project().source, p = motion().createProject({ title: "Clip", request: "Lift the card on hover", source, brief: [] });
     expect((await send(informed(p.id), "motion_submit_spec", { baseRevision: 0, spec: none })).text).toContain("send the whole spec; a patch cannot.");

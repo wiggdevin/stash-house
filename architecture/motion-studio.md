@@ -30,7 +30,13 @@ Code is the source; this note holds the rules it must keep.
   measuring can't tell: wording and moves too small or short to time. Never turn a difference on film into a fault
   or a match.
 - An edit limited to some parts cannot change the others.
-- One playhead: an interaction's states are stretches of the timeline after the entrance. A requested hover, click or
+- One playhead: an interaction's states are stretches of the timeline after the entrance. The one exception is a hover,
+  press or click that `owns` parts: they run on a clock of their own, shared only by interactions with the same list, so
+  one control keeps its state while another is used. It is optional and data only, and a spec without it compiles to the
+  same bytes. An owned part changes only inside its states, no two clocks own parts that hold each other, and footage is
+  never owned. `seek` puts every clock back to rest, so the timeline, stills, MP4 and score show owned parts at rest.
+  Their states are therefore never measured or drawn for an auditor; `unchecked` and the brief say so.
+- A requested hover, click or
   press that a hand-in lacks, or that changes nothing, is stored as a warning (`interactionWarnings` in `calls.ts`). It reads the
   request and what every run was told, oldest first; the last word counts, and quoted text is copy. The stored words are
   for the person; how to fix it goes only in the answer to the model.

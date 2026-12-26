@@ -80,15 +80,16 @@ export function interactionsLine({ spec, doc, markup }: Pick<Preview, "spec" | "
   const has = (trigger: string) => doc.interactions.some(i => i.trigger === trigger);
   const text = acts.length ? `Try it: ${acts.join(", ")}. Tab reaches them too.` :
     `No hover, press or click. It ${has("loop") ? "only loops" : has("load") || has("inview") ? "only plays on load" : "only moves as the page scrolls"}.`;
-  return `${text}${has("scroll") ? " Scrolling can’t be tried here." : ""}${still ? " Reduced motion is on: nothing autoplays and changes are instant." : ""}`;
+  return `${text}${(doc.clocks?.length ?? 0) > 1 ? " Each keeps its own state." : ""}${has("scroll") ? " Scrolling can’t be tried here." : ""}${still ? " Reduced motion is on: nothing autoplays and changes are instant." : ""}`;
 }
 
 /** What `motionAt` needs to tell the box of each stretched text at a time, and nothing more. */
-function stretchedBoxes({ fit, rest }: Pick<MotionDoc, "fit" | "rest">, plan: MotionPlan) {
+function stretchedBoxes({ fit, rest, clocks }: Pick<MotionDoc, "fit" | "rest" | "clocks">, plan: MotionPlan) {
   const ids = Object.keys(fit).filter(id => fit[id]?.mode === "stretch");
   const pick = <T>(from: Record<string, T> | undefined) =>
     Object.fromEntries(["x", "y", "width", "height"].flatMap(prop => from?.[prop] === undefined ? [] : [[prop, from[prop]]]));
   return {
+    clocks,
     rest: Object.fromEntries(ids.map(id => [id, pick(rest[id])])),
     plan: Object.fromEntries(ids.map(id => [id, pick(plan[id])])),
   };

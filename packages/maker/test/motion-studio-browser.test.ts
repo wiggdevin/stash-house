@@ -12,7 +12,7 @@ import { resolveChromium } from "../src/export";
 import { applyMotionEdit, applyMotionUndo, exportMotionHtml, exportMotionReact, motionPage, validateMotionSpec, type MotionExport, type MotionHandle, type MotionPageApi } from "../src/motion-studio";
 import { exportMp4 } from "../src/motion-studio/frames";
 import { openVideo, streamFrames } from "../src/motion-studio/measure/decode";
-import { COLOUR_CLIP, HALVES, ad, card, tone } from "./fixtures/motion-studio";
+import { COLOUR_CLIP, HALVES, ad, card, toggles, tone } from "./fixtures/motion-studio";
 import { launchSiteBrowser, tmpDir } from "./site-browser";
 
 declare const document: any, window: any, getComputedStyle: any;
@@ -181,6 +181,61 @@ describe.skipIf(!resolveChromium())("Motion Studio in a browser", { timeout: 60_
     ({ page } = await fromDisk(make({ trigger: "scroll" }))); await page.evaluate(() => { document.body.style.cssText = "display:block;align-content:start;height:3000px;padding-top:1000px"; window.scrollTo(0, 0); window.dispatchEvent(new window.Event("resize")); }); await settled(page, 0); await page.evaluate(() => window.scrollTo(0, 900)); await page.waitForFunction(() => player.currentMs() > 60 && player.currentMs() < 190); await page.evaluate(() => window.scrollTo(0, 2000)); await settled(page, 200); await page.close();
     clean();
   }, 30_000);
+
+  const lefts = (page: Page, root = ".sm-stage") => page.evaluate((r) => ["one", "two", "three"].map((p) => Math.round(document.querySelector(`${r} [data-part="${p}"]`).getBoundingClientRect().x - document.querySelector(r).getBoundingClientRect().x)), root);
+  const reach = (page: Page, want: number[], root?: string) => expect.poll(() => lefts(page, root), { timeout: 5000 }).toEqual(want);
+  /** Drives two toggles and a hover with a press, the same way in any export, and returns every place it came to rest. */
+  async function useToggles(page: Page, root: string) {
+    const part = (p: string) => page.locator(`${root} [data-part="${p}"]`), seen: number[][] = [];
+    const come = async (want: number[]) => { await reach(page, want, root); seen.push(await lefts(page, root)); };
+    await come([10, 10, 10]);
+    await part("one").click(); await part("two").click(); await come([110, 110, 10]);
+    await part("three").hover(); await come([110, 110, 20]);
+    await page.mouse.down(); await come([110, 110, 14]); await page.mouse.up(); await come([110, 110, 10]);
+    await page.mouse.move(690, 490); await part("one").click(); await come([10, 110, 10]);
+    return seen;
+  }
+
+  it("holds the states of owned parts apart, and reverses one without moving another", async () => {
+    const { page } = await fromDisk(exportMotionHtml(good(toggles())));
+    await page.waitForFunction(() => player.currentMs() === 400 && !player.playing());
+    await useToggles(page, ".sm-stage"); expect(await page.evaluate(() => [player.currentMs(), player.playing()])).toEqual([400, false]);
+    // Slowed down, so that it can be turned round on the way.
+    await page.evaluate(() => player.setSpeed(0.25)); await page.click('[data-part="one"]'); await expect.poll(async () => (await lefts(page))[0]).toBeGreaterThan(30);
+    await page.evaluate(() => document.querySelector('[data-part="one"]').click()); const turned = (await lefts(page))[0]!; expect(turned).toBeLessThan(100);
+    await expect.poll(async () => (await lefts(page))[0]).toBeLessThan(turned - 5); expect((await lefts(page))[1]).toBe(110);
+    await page.evaluate(() => player.setSpeed(1)); await reach(page, [10, 110, 10]);
+    await page.close(); clean();
+  });
+
+  it("puts owned parts at rest on a seek, so that any time looks the same before and after a visit", async () => {
+    const { page } = await fromDisk(exportMotionHtml(good(toggles())));
+    let n = 7; const times = Array.from({ length: 12 }, () => (n = (n * 48271) % 2147483647) % 3001);
+    const shown = async () => { const out: Boxes[] = []; for (const t of times) { await page.evaluate((ms) => player.seek(ms), t); out.push(await page.evaluate(readBoxes, ".sm-stage")); } return out; };
+    await page.evaluate(() => player.ready()); const before = await shown();
+    await page.evaluate(() => player.seek(400)); await page.click('[data-part="one"]'); await reach(page, [110, 10, 10]);
+    await page.evaluate(() => player.setSpeed(0.2)); await page.click('[data-part="two"]'); await page.hover('[data-part="three"]'); await expect.poll(async () => (await lefts(page))[1]).toBeGreaterThan(15);
+    expect(await shown()).toEqual(before); expect(await lefts(page)).toEqual([10, 10, 10]);
+    // What was held or on the way is over: nothing moves again, and leaving does nothing.
+    await page.mouse.move(690, 490); await page.waitForTimeout(150); expect(await lefts(page)).toEqual([10, 10, 10]);
+    await page.evaluate(() => player.setSpeed(1)); await page.click('[data-part="one"]'); await reach(page, [110, 10, 10]);
+    await page.close(); clean();
+  });
+
+  it("jumps between owned states for reduced motion", async () => {
+    const { page } = await fromDisk(exportMotionHtml(good(toggles())), { reducedMotion: "reduce" });
+    await page.click('[data-part="one"]'); expect(await lefts(page)).toEqual([110, 10, 10]);
+    await page.click('[data-part="two"]'); expect(await lefts(page)).toEqual([110, 110, 10]);
+    await page.click('[data-part="one"]'); expect(await lefts(page)).toEqual([10, 110, 10]);
+    expect(await page.evaluate(() => [player.currentMs(), player.playing()])).toEqual([400, false]); await page.close(); clean();
+  });
+
+  it("behaves the same in the React export as in the HTML file", async () => {
+    const spec = good(toggles()), html = await fromDisk(exportMotionHtml(spec)), react = await hydrated(exportMotionReact(spec), "Toggles", [{}]);
+    const want = await useToggles(html.page, ".sm-stage");
+    expect(await useToggles(react.page, "#n0 .sm-stage")).toEqual(want); expect(await react.page.evaluate(() => window.errors)).toEqual([]);
+    await html.page.close(); await react.page.close(); clean();
+  }, 60_000);
 
   /** A font that comes with Next.js, so that none is kept here. */
   const testFont = () => { const dir = join(dirname(need.resolve("next/package.json")), "dist/compiled/@vercel/og"); return readFileSync(join(dir, readdirSync(dir).find((f) => f.endsWith(".ttf"))!)); };

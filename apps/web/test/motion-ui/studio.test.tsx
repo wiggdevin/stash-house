@@ -2540,6 +2540,12 @@ it("cuts a long name for a part that only its words name", () => {
   expect(interactionsLine(preview, false)).toBe("Try it: hover “Read every word of this long note befor…”. Tab reaches them too.");
 });
 
+it("says so when parts keep states of their own", () => {
+  const spec = card(), hover = (id: string, part: string) => ({ id, trigger: "hover" as const, part, from: "start", to: "ready", owns: [part] });
+  const preview = buildPreview({ spec: { ...spec, interactions: [hover("a", "row-a"), hover("b", "row-b")] }, urls: {} });
+  expect(interactionsLine(preview, false)).toContain("Each keeps its own state.");
+});
+
 it("says so when a piece only plays on load", () => {
   const preview = buildPreview({ spec: { ...card(), interactions: [] }, urls: {} });
   expect(interactionsLine(preview, false)).toBe("No hover, press or click. It only plays on load.");

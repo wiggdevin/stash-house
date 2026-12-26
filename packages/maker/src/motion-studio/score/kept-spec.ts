@@ -81,7 +81,7 @@ export async function specMotionKept({ before, after, files, names, fps = 30 }: 
   let parts: KeptPart[] = [], lines: string[] = [];
   if (pairs.length) {
     const until = Date.now() + (options.timeoutMs ?? 600_000), left = () => ({ ...options, timeoutMs: Math.max(1, until - Date.now()) }), read = async (s: Side, signal: AbortSignal, own?: MotionAssetFiles) => withMotionPage(specPage(s.spec, own), { width: s.spec.width, height: s.spec.height }, { ...left(), signal }, async (m) => { const out: Record<string, Pose>[] = []; for (const t of times) { await m.seek(t); out.push(await m.poses()); } return out; });
-    const [pa, pb] = await together(options.signal, (signal) => [read(a, signal, files?.before), read(b, signal, files?.after)]), va = times.map((t) => motionAt(a.doc, a.plan, t)), vb = times.map((t) => motionAt(b.doc, b.plan, t));
+    const [pa, pb] = await together(options.signal, (signal) => [read(a, signal, files?.before), read(b, signal, files?.after)]), va = times.map((t) => motionAt(a.doc, a.plan, t, a.doc.clocks?.map(() => t))), vb = times.map((t) => motionAt(b.doc, b.plan, t, b.doc.clocks?.map(() => t)));
     const boxesA: Record<string, CapturedBox[]> = {}, boxesB: Record<string, CapturedBox[]> = {};
     for (const p of pairs) {
       const sized = (prop: "width" | "height") => !!(a.plan[p.from]?.[prop] ?? b.plan[p.to]?.[prop]), first = pa.find((x) => x[p.from]?.placed)?.[p.from] ?? pa[0]?.[p.from], use = { w: sized("width") ? null : (first?.w ?? 0), h: sized("height") ? null : (first?.h ?? 0) };

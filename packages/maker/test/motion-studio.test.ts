@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -12,7 +13,8 @@ import { motionFonts } from "../src/motion-studio/fonts";
 import { easeAt, mixColor, motionAt, motionStyle, planMotion, splitText, springAt, staggerDelay, stretchMatrix, valueAt } from "../src/motion-studio/runtime";
 import * as embedded from "../src/motion-studio/runtime.generated";
 import { EMBED_FILE, buildEmbed } from "../scripts/embed-motion-runtime";
-import { HALVES, ad, card } from "./fixtures/motion-studio";
+import { HALVES, ad, card, toggles } from "./fixtures/motion-studio";
+import { treeOf } from "../src/motion-studio/score/names";
 
 const good = (spec: unknown): MotionStudioSpec => { const r = validateMotionSpec(spec); if (!r.ok) throw new Error(r.errors.map((e) => e.message).join("\n")); return r.spec; };
 const errorsOf = (spec: unknown): string => { const r = validateMotionSpec(spec); return r.ok ? "" : r.errors.map((e) => e.message).join("\n"); };
@@ -22,6 +24,50 @@ const refusal = (spec: MotionStudioSpec, edit: MotionStudioEdit): string => { co
 const states = (spec: MotionStudioSpec, times: number[]) => { const { doc } = renderMotion(spec, {}), plan = planMotion(doc, memberCounts(spec, readMotionMarkup(spec.html).markup)); return times.map((t) => motionAt(doc, plan, t)); };
 const track = (spec: MotionStudioSpec, id: string): MotionStudioTrack => spec.tracks.find((k) => k.id === id)!;
 const patched = (patch: Extract<MotionStudioEdit, { op: "patch" }>["patch"], parts = ["row-b"]): MotionStudioEdit => ({ op: "patch", parts, patch });
+
+describe("parts with states of their own", () => {
+  it("leaves a spec without owns byte for byte as it was", () => {
+    const hash = (spec: MotionStudioSpec) => createHash("sha256").update(JSON.stringify(renderMotion(good(spec), {}))).digest("hex");
+    expect([hash(ad()), hash(card())]).toEqual(["d3fe89244396608678e1b2465227539904ab72d4831b709a8b40ca6b6893e112", "876149212bdfe47294d8e1cb20597063d0a3fd175fbe86fef5bb7b297dcf37c0"]);
+  });
+
+  it("gives each owns list a clock that rests where its earliest state starts, and shows it at rest at any time", () => {
+    const spec = good(toggles()), { doc, css } = renderMotion(spec, {}), { markup } = readMotionMarkup(spec.html), plan = planMotion(doc, memberCounts(spec, markup));
+    expect(doc.clocks).toEqual([{ rest: 500, owns: ["one"] }, { rest: 1100, owns: ["two"] }, { rest: 1700, owns: ["three"] }]);
+    expect(doc.interactions.map((i) => i.clock)).toEqual([undefined, 0, 1, 2, 2]); expect(css).not.toContain("translate(100px");
+    for (const ms of [0, 800, 2100, 3000]) expect([motionAt(doc, plan, ms).one!.x, motionAt(doc, plan, ms).three!.x]).toEqual([0, 0]);
+    expect(motionAt(doc, plan, 400, [1100, 1400, 2100])).toMatchObject({ one: { x: 100 }, two: { x: 50 }, three: { x: 4 }, panel: { opacity: 1 } });
+    const tree = treeOf(spec, markup); expect([tree.moves("panel"), tree.moves("one")]).toEqual([true, false]);
+  });
+
+  it("covers the letters of an owned split part", () => {
+    const s = toggles(); s.html = s.html.replace('aria-label="One"></button>', 'aria-label="One"></button><p data-part="word">on</p>');
+    s.splits = { word: { by: "characters" } }; s.fit = { word: { mode: "shrink" } }; s.styles.word = { width: 60, height: 20 };
+    s.tracks.push({ id: "word-up", target: { group: "word" }, prop: "y", keys: [{ t: 500, v: 0 }, { t: 900, v: -8 }], source: { status: "estimated" } }); s.interactions[1]!.owns = ["one", "word"];
+    const spec = good(s), { doc } = renderMotion(spec, {}), plan = planMotion(doc, memberCounts(spec, readMotionMarkup(spec.html).markup));
+    expect(motionAt(doc, plan, 900)["word.1"]!.y).toBe(0); expect(motionAt(doc, plan, 0, [900])["word.1"]!.y).toBe(-8);
+  });
+
+  it("refuses owns that names nothing, moves nothing, moves at other times, or is owned twice", () => {
+    const change = (fn: (s: MotionStudioSpec) => void) => { const s = toggles(); fn(s); return errorsOf(s); };
+    expect(change((s) => { s.interactions[1]!.owns = ["gone"]; })).toContain('no element with data-part="gone"');
+    expect(change((s) => { s.interactions[1]!.owns = ["one", "panel"]; })).toContain("apart from");
+    expect(change((s) => { s.interactions[2]!.owns = ["one", "two"]; })).toContain("apart from");
+    expect(change((s) => { s.tracks = s.tracks.filter((k) => k.id !== "one-on"); })).toContain("no track changes it");
+    expect(change((s) => { s.tracks.push({ id: "one-in", target: { part: "one" }, prop: "opacity", keys: [{ t: 0, v: 0 }, { t: 300, v: 1 }], source: { status: "estimated" } }); })).toContain("changes only inside its states, 500 to 1100 ms");
+    expect(change((s) => { delete s.interactions[1]!.part; })).toContain("owns is only for");
+    expect(change((s) => { s.interactions[0]!.owns = ["panel"]; })).toContain("owns is only for");
+    expect(change((s) => { s.html = s.html.replace('aria-label="One"></button>', 'aria-label="One"><video data-part="film" data-slot="film"></video></button>'); s.styles.film = { width: 10, height: 10 }; s.slots.push({ id: "film", kind: "video", media: null, alt: "Film", provenance: { from: "user" } }); })).toContain("holds footage");
+  });
+
+  it("renames what is owned with a new brand, and a patch cannot take an owned part away", () => {
+    const branded = toggles(); branded.brand = { name: "Orla", colors: {}, fonts: {} };
+    const named = good(JSON.parse(JSON.stringify(branded).replaceAll('"one"', '"orla-one"').replaceAll('data-part=\\"one\\"', 'data-part=\\"orla-one\\"'))), renamed = apply(named, { op: "rebrand", name: "Marl" }).spec;
+    expect(renamed.interactions[1]!.part).not.toContain("orla"); expect(renamed.interactions[1]!.owns).toEqual([renamed.interactions[1]!.part]);
+    const spec = good(toggles());
+    expect(refusal(spec, patched({ html: { panel: '<div data-part="panel"></div>' } }, ["panel"]))).toContain('data-part="one"');
+  });
+});
 
 describe("the player's values", () => {
   it("gives the same picture whatever was shown before", () => {

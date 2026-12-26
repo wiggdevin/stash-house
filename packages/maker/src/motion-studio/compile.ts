@@ -81,8 +81,16 @@ export function compileMotion(spec: MotionStudioSpec, markup: MotionMarkup = rea
     if (stretch) for (const p of ["width", "height"] as const) { const v = style[p]; if (typeof v === "number") own[p] = v; }
     if (Object.keys(own).length) rest[part] = own;
   }
+  // Interactions that own the same parts share one clock. It rests where the earliest of their states starts.
+  const clocks: { rest: number; owns: string[] }[] = [];
+  const clockFor = (owns: string[], from: number): number => {
+    const key = [...owns].sort().join(), known = clocks.findIndex((c) => [...c.owns].sort().join() === key);
+    if (known < 0) return clocks.push({ rest: from, owns }) - 1;
+    clocks[known]!.rest = Math.min(clocks[known]!.rest, from);
+    return known;
+  };
   const interactions = spec.interactions.length
-    ? spec.interactions.map((i) => ({ trigger: i.trigger, ...(i.part === undefined ? {} : { part: i.part }), from: at(i.from), to: at(i.to), returns: i.returns ?? ["hover", "press", "click"].includes(i.trigger) }))
+    ? spec.interactions.map((i) => ({ trigger: i.trigger, ...(i.part === undefined ? {} : { part: i.part }), from: at(i.from), to: at(i.to), returns: i.returns ?? ["hover", "press", "click"].includes(i.trigger), ...(i.owns ? { clock: clockFor(i.owns, at(i.from)) } : {}) }))
     : [{ trigger: "load", from: 0, to: spec.durationMs, returns: false }];
   const ends = interactions.find((i) => i.trigger === "load") ?? interactions.find((i) => i.trigger === "inview") ?? interactions.find((i) => i.trigger === "scroll"), loop = interactions.find((i) => i.trigger === "loop");
   const audio = spec.slots.find((s) => s.kind === "audio");
@@ -102,6 +110,7 @@ export function compileMotion(spec: MotionStudioSpec, markup: MotionMarkup = rea
     groups: { ...markup.groups }, splits: Object.fromEntries(Object.entries(spec.splits ?? {}).map(([part, s]) => [part, s.by])),
     rest, fit: spec.fit, scenes: (spec.scenes ?? []).map((s) => ({ startMs: s.startMs, endMs: s.endMs, parts: s.parts })), crops, videos,
     ...(audio?.kind === "audio" ? { audio: { startMs: audio.startMs ?? 0, inMs: audio.inMs ?? 0, volume: audio.volume ?? 1 } } : {}), ...(Object.keys(covered).length ? { covered } : {}), interactions,
+    ...(clocks.length ? { clocks } : {}),
   };
 }
 
