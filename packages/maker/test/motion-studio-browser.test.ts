@@ -278,6 +278,14 @@ describe.skipIf(!testChromium())("Motion Studio in a browser", { timeout: 60_000
       await over(); await page.mouse.down(); await comes(14); await page.evaluate(() => player.seek(400)); await page.mouse.up(); await page.waitForTimeout(300); expect(await page.evaluate(() => player.currentMs())).toBe(400);
       await page.close();
     }
+    // A finger never hovers, so nothing comes back after it.
+    const { page } = await fromDisk(exportMotionHtml(good(s)), { hasTouch: true }), third = async () => (await lefts(page))[2], box = (await page.locator('[data-part="three"]').boundingBox())!, cdp = await page.context().newCDPSession(page);
+    const touch = (type: string, ...touchPoints: object[]) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints } as never);
+    for (let n = 0; n < 2; n++) {
+      await touch("touchStart", { x: box.x + 20, y: box.y + 15 }); await expect.poll(third, { timeout: 5000 }).toBe(14); await touch("touchEnd");
+      await expect.poll(third, { timeout: 5000 }).not.toBe(14); await page.waitForTimeout(700); expect(await third()).toBe(10);
+    }
+    await page.close();
     clean();
   }, 60_000);
 
