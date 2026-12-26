@@ -225,8 +225,9 @@ export async function scoreRun(input: ScoreInput, captured: Record<string, BoxSa
   // On film a difference is no fault, as other film may be meant to be there. What lies on it cannot be told from it, so that is left to the eye.
   const loose = check.film.filter((x) => { let on = false; for (const p of parts) if (p.part.kind !== "footage") for (const row of ofPart(p)) if (row.status !== "excluded" && touches([x], p.part, row.listedMs[0], row.listedMs[1])) { on = true; if (row.status !== "miss") Object.assign(row, { status: "unmeasured", why: ON_FILM }); } return !on; });
   const gaps: ScoreResult["gaps"] = (input.gaps ?? []).filter((g) => spans.some((s) => gapIn(g, s))).map((g) => ({ ...g, status: g.startMs === undefined && g.endMs === undefined && !g.box ? "note" : masks.some((m) => gapIn(g, m) && inMask(m, g.box, g.startMs ?? 0, g.endMs ?? ref.durationMs)) ? "excluded" : "open" }));
-  // What lies on no part, such as a title that only the render has, is told once for each shot.
-  for (const s of shots.length ? asked : [{ startMs: 0, endMs: Infinity }]) { const own = loose.filter((x) => gapIn({ startMs: x.fromMs, endMs: x.toMs }, s)); if (own.length) gaps.push({ what: "something on film", reason: ON_FILM, startMs: Math.min(...own.map((x) => x.fromMs)), endMs: Math.max(...own.map((x) => x.toMs)), box: hull(own.map((x) => x.box)), status: "open" }); }
+  // What lies on no part, such as a title that only the render has, is told once for each shot, and once for all that is in no shot.
+  const during = (x: Area, s: Bounds) => gapIn({ startMs: x.fromMs, endMs: x.toMs }, s);
+  for (const own of [...asked.map((s) => loose.filter((x) => during(x, s))), input.shots ? [] : loose.filter((x) => !shots.some((s) => during(x, s)))]) { if (own.length) gaps.push({ what: "something on film", reason: ON_FILM, startMs: Math.min(...own.map((x) => x.fromMs)), endMs: Math.max(...own.map((x) => x.toMs)), box: hull(own.map((x) => x.box)), status: "open" }); }
 
   const counts = count(rows), open = gaps.filter((g) => g.status === "open"), instructions: string[] = [];
   const judge = (c: Record<RowStatus, number>, faults: number, unread: number): ScoreVerdict => (c.miss || faults ? "miss" : c.unmeasured || unread || !c.pass ? "not_fully_measured" : "pass");

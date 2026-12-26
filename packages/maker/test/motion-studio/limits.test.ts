@@ -125,6 +125,12 @@ describe.skipIf(!bins)("motion studio score: what a video pass may rest on", () 
     expect((await lookAt(Array.from({ length: 200_000 }, () => ({ box: { ...strip, t: -5 }, got: grown })), ref, ref, {})).every((v) => v === null)).toBe(true);
     const from = Date.now(), looks = await lookAt(Array.from({ length: 200 }, () => ({ box: { ...strip, t: 480 }, got: grown })), ref, blank, {}); expect(looks.every((v) => v !== null && v < 0.1)).toBe(true); expect(Date.now() - from).toBeLessThan(3000);
   }, 60_000);
+  const film = (roi: [number, number, number, number]) => still({ name: "film", kind: "footage", roi });
+  it("tells a difference on film also where no shot is listed", async () => {
+    const reference = clip({ secs: 0.56, fps: 25 }, card), render = clip({ secs: 0.56, fps: 25 }, (p, t) => { card(p, t); if (t >= 320) p(320, 200, 100, 50, 230); }), manifest = { shots: [{ id: "s1", startMs: 0, endMs: 240 }], parts: [still({ shot: "s1" }), film([0.6, 0.65, 0.95, 0.98])] };
+    const r = await run(reference, render, manifest); expect(r.verdict).toBe("not_fully_measured"); expect(r.gaps).toMatchObject([{ what: "something on film", status: "open", startMs: 320 }]);
+    expect((await run(reference, render, manifest, { shots: ["s1"] })).verdict).toBe("pass");
+  }, 60_000);
   it("ends every shot but the last one where the next begins", async () => {
     const uneven = (name: string, more = "") => { const file = dir.path(name); ffmpeg("-f", "lavfi", "-i", `color=gray:s=480x272:r=25:d=1.04,drawbox=120:90:120:90:white:fill${more},settb=1/1000,setpts='min(N*40,990)'`, "-fps_mode", "vfr", "-enc_time_base", "1/1000", "-c:v", "libx264", "-bf", "0", "-crf", "12", "-pix_fmt", "yuv420p", "-video_track_timescale", "1000", "-bsf:v", "setts=duration=if(eq(N\\,25)\\,10\\,DURATION)", file); return file; };
     const r = await run(uneven("plain.mp4"), uneven("mark.mp4", ",drawbox=320:200:100:50:white:fill:enable='gte(n,25)'"), { shots: two(990, 1030), parts: [still({ shot: "s1" }), still({ name: "again", shot: "s2" })] }); expect(r.rows.map((x) => x.listedMs)).toEqual([[0, 990], [990, expect.any(Number)]]); expect(r.areas.map((a) => a.shot)).toEqual(["s2"]);
