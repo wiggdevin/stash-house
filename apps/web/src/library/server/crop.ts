@@ -1,8 +1,9 @@
 import { execFile } from "node:child_process";
 import { existsSync, rmSync, statSync } from "node:fs";
-import { copyFile, mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { copyFile, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import sharp from "sharp";
 import { z } from "zod";
 import { MADE_BOARD_ID, StashItemSchema, UPLOAD_MAX_BYTES, type MediaRef, type StashItem } from "@stash/schema";
 import { buildUserItem, dataHome, getLibrary, MediaPathError, resolveAuthorizedStoreMedia, resolveMediaPath, saveUpload, sniffUpload, UploadError, workspaceMediaPath, type Store } from "@stash/data";
@@ -16,7 +17,8 @@ export const CropInputSchema = z.strictObject({
 });
 export type CropInput = z.infer<typeof CropInputSchema>;
 
-const CROP_MAX_SOURCE_PIXELS = 64_000_000, CROP_MAX_SOURCE_BYTES = 100 * 1024 * 1024, CROP_MAX_RUNNING = 2;
+export const CROP_MAX_SOURCE_BYTES = 100 * 1024 * 1024;
+const CROP_MAX_SOURCE_PIXELS = 64_000_000, CROP_MAX_RUNNING = 2;
 const MAGICK_CANDIDATES = ["/opt/homebrew/bin/magick", "/usr/local/bin/magick", "/usr/bin/magick"];
 const CODERS: Record<string, "png" | "jpeg" | "webp" | "avif"> = { "image/png": "png", "image/jpeg": "jpeg", "image/webp": "webp", "image/avif": "avif" };
 const SWAPS = new Set(["LeftTop", "RightTop", "RightBottom", "LeftBottom"]);
@@ -29,12 +31,15 @@ export interface CropDecoder {
 }
 export const resolveMagick = (exists: (p: string) => boolean = existsSync): string | null => MAGICK_CANDIDATES.find((p) => exists(p)) ?? null;
 
-export function magickDecoder(bin: string | null): CropDecoder {
-  const dirOf = (file: string) => file.slice(0, file.lastIndexOf("/"));
-  const run = (args: string[], tmp: string, signal?: AbortSignal) => new Promise<string>((resolve, reject) => {
+const dirOf = (file: string) => file.slice(0, file.lastIndexOf("/"));
+/** ImageMagick with bounded memory, pixels and time, in `tmp` only. */
+const magickRunner = (bin: string | null) => (args: string[], tmp: string, signal?: AbortSignal) => new Promise<string>((resolve, reject) => {
     if (!bin) return reject(new CropError(503, "no image decoder on this server (ImageMagick 7 is not installed)"));
     execFile(bin, args, { timeout: 20_000, killSignal: "SIGKILL", signal, cwd: tmp, env: { PATH: "/usr/bin:/bin", MAGICK_TEMPORARY_PATH: tmp } as unknown as NodeJS.ProcessEnv, maxBuffer: 64 * 1024 }, (err, out) => (err ? reject(err) : resolve(String(out))));
-  });
+});
+
+export function magickDecoder(bin: string | null): CropDecoder {
+  const run = magickRunner(bin);
   return {
     async probe(file, coder, signal) {
       const m = /^(\d+) (\d+) (\S*)/.exec((await run(["identify", ...LIMITS, "-ping", "-format", "%w %h %[orientation]\\n", `${coder}:${file}[0]`], dirOf(file), signal)).trim());
@@ -49,6 +54,55 @@ export function magickDecoder(bin: string | null): CropDecoder {
 }
 
 let running = 0;
+/** Whether a conversion would be refused right now, so a route can say so before it reads a large body. */
+export const conversionBusy = (): boolean => running >= CROP_MAX_RUNNING;
+const BUSY = "other pictures are being converted; try again in a moment";
+export const busyError = () => new CropError(429, BUSY);
+
+/** Picture formats a browser or image provider does not read, by their first bytes. */
+export function foreignStill(b: Uint8Array): "heic" | "tiff" | "bmp" | null {
+  const text = (from: number, to: number) => String.fromCharCode(...b.subarray(from, to));
+  if (b.length < 16) return null;
+  if (text(4, 8) === "ftyp" && /^(heic|heix|heim|heis|mif1|msf1)$/.test(text(8, 12))) return "heic";
+  if (["II*\0", "MM\0*"].includes(text(0, 4))) return "tiff";
+  return text(0, 2) === "BM" ? "bmp" : null;
+}
+/** The sRGB profile that sharp carries, for ImageMagick to convert to. */
+const srgbProfile = async () => (await sharp(await sharp({ create: { width: 1, height: 1, channels: 3, background: "#000" } }).withIccProfile("srgb").png().toBuffer()).metadata()).icc!;
+/**
+ * A HEIC, TIFF or BMP picture (its first image) as a JPEG, or a PNG when it has transparency: upright, full size, with
+ * its colour profile and without its other metadata (a phone photo holds its location). Nothing is stored.
+ */
+export async function convertStill(bytes: Uint8Array, signal?: AbortSignal, bin = resolveMagick()): Promise<{ bytes: Uint8Array; ext: "jpg" | "png"; mime: "image/jpeg" | "image/png" }> {
+  const coder = foreignStill(bytes);
+  if (!coder) throw new CropError(415, "only heic, tiff and bmp pictures are converted");
+  if (bytes.length > CROP_MAX_SOURCE_BYTES) throw new CropError(413, "the picture is too large to convert");
+  if (conversionBusy()) throw busyError();
+  running++;
+  let tmp: string | undefined;
+  try {
+    const dir = (tmp = await mkdtemp(join(tmpdir(), "stash-convert-"))), file = join(dir, "source"), run = magickRunner(bin);
+    await writeFile(file, bytes);
+    const size = await magickDecoder(bin).probe(file, coder, signal);
+    if (size.width * size.height > CROP_MAX_SOURCE_PIXELS) throw new CropError(413, "the picture has too many pixels to convert");
+    const [solid, space] = (await run(["identify", ...LIMITS, "-format", "%[opaque] %[colorspace]\\n", `${coder}:${file}[0]`], dir, signal)).trim().split(" "), opaque = solid!.toLowerCase() === "true";
+    const grey = /^(Linear)?Gray$/i.test(space ?? ""), ext = opaque ? "jpg" : "png", out = join(dir, `out.${ext}`);
+    // Print colours (a CMYK TIFF) become screen colours: a CMYK JPEG or PNG is not shown right everywhere.
+    const colours = grey || /^s?RGB$/i.test(space ?? "") ? ["+profile", "!icc,*"] : ["-colorspace", "sRGB", "+profile", "*"];
+    // The type is said: a TIFF that keeps its colours in separate planes is otherwise written as a grey JPEG.
+    const convert = (through: string[]) => run([...LIMITS, `${coder}:${file}[0]`, "-auto-orient", "+repage", ...through, ...colours, ...(opaque ? [...(grey ? [] : ["-type", "TrueColor"]), "-quality", "93", `jpeg:${out}`] : [`png:${out}`])], dir, signal);
+    // A print profile in the picture says how its inks look. Another kind there (some tools leave the RGB one on CMYK
+    // pixels) would turn the colours round, and a damaged one is passed over.
+    const held = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.length);
+    if (/^CMYK/i.test(space ?? "") && (held.includes("CMYKLab ") || held.includes("CMYKXYZ "))) {
+      const profile = join(dir, "srgb.icc");
+      await writeFile(profile, await srgbProfile());
+      await convert(["-profile", `icc:${profile}`]).catch((e) => { if (signal?.aborted) throw e; return convert([]); });
+    } else await convert([]);
+    return { bytes: new Uint8Array(await readFile(out)), ext, mime: opaque ? "image/jpeg" : "image/png" };
+  } catch (e) { throw e instanceof CropError ? e : new CropError(422, "the picture could not be read"); }
+  finally { running--; if (tmp) await rm(tmp, { recursive: true, force: true }).catch(() => undefined); }
+}
 
 export async function uploadDimensions(store: Store, path: string, signal: AbortSignal) {
   const bin = resolveMagick();

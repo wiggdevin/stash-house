@@ -23,6 +23,7 @@ import { AgentHttpError, previewEstimate } from "./client";
 import { Button, Tooltip } from "@/ui";
 import { DockShell, PIN_WIDTH, type Stub } from "./dock/DockShell";
 import { visibleBand } from "./dock/visibleBand";
+import { noteDraft } from "./drafts";
 import { EstimateConfirm } from "./EstimateConfirm";
 import { GenerationStatus, MakeBatchStatus, showsStatus } from "./GenerationStatus";
 import { cachedGenOptions, choiceFields, choiceOf, refreshGenOptions, resolveChoice, storeChoice, storedChoice, useGenOptions, useStoredChoice, type GenChoice } from "./genOptions";
@@ -56,7 +57,7 @@ async function checkSource(itemId: string, part: string | null): Promise<SourceI
 
 type RecipeInput = { key: number; action: RecipeAction; anchor: RecipeAnchor; record: GenerationProvenance | null; issues: ReadonlyMap<string, SourceIssue> };
 export interface CanvasAgentLayerProps { point?: PointControl; canvasId: string; doc: Y.Doc | null; selectedNodeIds: string[]; nodes: CanvasItemNode[]; viewport: Viewport; focusNodes?: (ids: readonly string[]) => void; highlightNodeIds?: (ids: readonly string[]) => void; onPinnedChange?: (pinned: boolean) => void; onOpenChange?: (open: boolean) => void; closeRequest?: number; trayWidth?: number; dockLeft?: number; railHeight?: number; phoneLeft?: number; }
-const isRemixable = (n: CanvasItemNode) => !n.genStatus && (n.itemKind === "image" || (n.itemKind === "video" && !!n.cache.cover));
+const isRemixable = (n: CanvasItemNode) => !n.genStatus && (n.itemKind === "image" || n.itemKind === "gif" || (n.itemKind === "video" && !!n.cache.cover));
 const SUGGESTIONS = ["What is on this canvas?", "Find three references like the selection and place them", "Arrange the selection in a row"];
 const dockPanelRect = () => document.querySelector<HTMLElement>('[data-testid="agent-dock"] [data-testid="agent-panel"]')?.getBoundingClientRect() ?? null;
 
@@ -175,6 +176,7 @@ export function CanvasAgentLayer({ point, canvasId, doc, selectedNodeIds, nodes,
         if (!doc) throw new Error("the canvas is not loaded yet");
         const item = await fetchItem(card.itemId);
         if (!item) throw new Error("the item no longer exists");
+        noteDraft(item);
         const s = summaryFromItem(item), at = target("generate"), placed = placeItemFree(doc, { itemId: s.id, itemKind: s.kind, x: at.x, y: at.y, name: s.title, cache: cacheFromSummary(s), parts: item.canvas.parts }, LOCAL);
         if (hoveredRef.current?.itemId === card.itemId) highlightNodeIds?.([...new Set([...liveNodeIds(card), placed])]);
       },

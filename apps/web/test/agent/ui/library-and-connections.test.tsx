@@ -220,7 +220,7 @@ describe("RemixPopover draft/race safety and GenerationPlaceholder", () => {
     const client = new QueryClient();
     const inv = vi.spyOn(client, "invalidateQueries");
     render(<QueryClientProvider client={client}>{ids.map((id) => <div key={id} data-testid={`card-${id}`}><RemixPopover sources={[{ itemId: id, part: null }]} placement="down" /></div>)}</QueryClientProvider>);
-    return () => inv.mock.calls.some(([f]) => JSON.stringify(f?.queryKey) === JSON.stringify(["items"]));
+    return () => inv.mock.calls.some(([f]) => JSON.stringify(f?.queryKey) === JSON.stringify(["inbox"]));
   };
   const openEst = async (id: string, text: string) => {
     const card = within(screen.getByTestId(`card-${id}`));

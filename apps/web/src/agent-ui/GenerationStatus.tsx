@@ -3,6 +3,7 @@ import { isFinalGenStatus, type GenJob } from "@stash/schema";
 import { Loader2, X } from "lucide-react";
 import Link from "@/lib/auth/scoped-link";
 import { cn } from "@/lib/cn";
+import { useDrafts } from "./drafts";
 import type { KeyCard, KeyState } from "./key-state";
 import { useKeyStates } from "./makeBar";
 import { GEN_ERROR_WORDS, isMockJob } from "./thread";
@@ -15,13 +16,14 @@ export const showsStatus = (flow: { phase: string }) => ["running", "done", "err
 const SHELL = "pointer-events-auto flex min-h-11 max-w-full items-center gap-2 rounded-panel bg-raised inner-rim py-1.5 pr-1.5 pl-4 text-xs text-foreground";
 
 export function GenerationStatus({ flow, onDismiss, onClearHeld, onRetry, where, className }: { flow: GenFlow; onDismiss: () => void; onClearHeld?: () => void; onRetry?: () => void; where: "canvas" | "library"; className?: string }) {
+  const drafts = useDrafts();
   if (!showsStatus(flow)) return null;
   const job = flow.phase === "running" || flow.phase === "done" ? flow.job : null;
   const held = flow.phase === "held", retry = flow.phase === "retry", unknown = flow.phase === "running" && flow.unknown;
   const failed = flow.phase === "error" || held || job?.status === "failure", ok = job?.status === "success", unplaced = ok && job.landing?.placed === false;
   const text = flow.phase === "error" || held || retry ? flow.message : flow.phase === "starting" ? "Starting…"
     : job?.status === "failure" ? (job.errorCode ? GEN_ERROR_WORDS[job.errorCode] : "The generation failed")
-    : ok ? (unplaced ? (job.landing?.reason ?? "Saved to the library") : where === "canvas" && job.landing?.placed ? "Ready on the canvas" : "Ready: saved as a new item")
+    : ok ? (unplaced ? (job.landing?.reason ?? "Made") : where === "canvas" && job.landing?.placed ? "Ready on the canvas" : job && drafts.get(job.itemId) === "kept" ? "Saved to the library" : "Ready. Open it to save it")
     : unknown ? "Generation status is unknown. Checking again…" : job?.frameId ? "Generating for the frame…" : "Generating…";
   return (
     <div data-testid="generation-status" data-phase={flow.phase} role={failed ? "alert" : "status"} className={cn(SHELL, flow.phase === "starting" && "pr-4", failed && "text-destructive", className)}>

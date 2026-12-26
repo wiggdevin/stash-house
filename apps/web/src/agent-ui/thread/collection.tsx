@@ -13,6 +13,7 @@ import { useAgentCapabilities } from "../capabilities";
 import { entryKeys, readEntry, writeEntry } from "../generation-history";
 import { onEscape, PILL_BTN as pill } from "../shared";
 import { refreshReferences, type ChatSession } from "../store";
+import { keepPlaced } from "../keep-placed";
 import { SavePicker } from "./actions";
 
 const PICK_STORAGE = "stash.chat.picks.v1", STORAGE = "stash.chat.canvas.v2", startLabel = "Start a new canvas with these";
@@ -52,7 +53,10 @@ export function useCollection(session: ChatSession) {
       } catch (e) { return { canvas, error: e instanceof Error ? e.message : "Could not reach the canvas." }; }
     })();
     inFlight.set(key, operation); setCState({ ...cState, call: operation, error: "" });
-    void operation.then(({ canvas }) => { if (inFlight.get(key) === operation) { writeEntry(STORAGE, key, canvas); inFlight.delete(key); } });
+    void operation.then(({ canvas }) => {
+      const made = new Set(ready.map((r) => r.itemId));
+      for (const p of canvas?.receipt.picks ?? []) if (p.state === "placed" && made.has(p.itemId)) void keepPlaced(p.itemId, true);
+      if (inFlight.get(key) === operation) { writeEntry(STORAGE, key, canvas); inFlight.delete(key); } });
   }
   type Preview = { items: ConversationRef[]; adding: boolean };
   const loadPicks = () => { const p = key && PickedRefsSchema.safeParse(readEntry(PICK_STORAGE, key)); return { key, picked: p && p.success ? p.data : [], confirm: null as Preview | null }; };

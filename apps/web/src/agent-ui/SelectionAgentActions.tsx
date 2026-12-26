@@ -15,8 +15,8 @@ export function useSelectionActions(itemIds: readonly string[]) {
     if (itemIds.length < 1 || itemIds.length > GEN_MAX_SOURCES) return false;
     const want = new Set(itemIds), out = new Map<string, boolean>();
     for (const [, data] of qc.getQueriesData<InfiniteData<ItemsPage> | ItemsPage>({ queryKey: ["items"] }))
-      if (data) for (const p of "pages" in data ? data.pages : [data]) for (const s of p?.items ?? []) if (want.has(s.id) && !out.has(s.id)) out.set(s.id, s.kind === "image" || (s.kind === "video" && !!s.cover));
-    for (const id of itemIds) if (!out.has(id)) { const item = qc.getQueryData<StashItem | null>(["item", id]); if (item) out.set(id, item.kind === "image" || (item.kind === "video" && !!item.payload.poster)); }
+      if (data) for (const p of "pages" in data ? data.pages : [data]) for (const s of p?.items ?? []) if (want.has(s.id) && !out.has(s.id)) out.set(s.id, s.kind === "image" || s.kind === "gif" || (s.kind === "video" && !!s.cover));
+    for (const id of itemIds) if (!out.has(id)) { const item = qc.getQueryData<StashItem | null>(["item", id]); if (item) out.set(id, item.kind === "image" || item.kind === "gif" || (item.kind === "video" && !!item.payload.poster)); }
     return itemIds.every((id) => out.get(id));
   }, [qc, itemIds]);
   return {
