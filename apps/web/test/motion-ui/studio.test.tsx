@@ -1731,6 +1731,19 @@ it("shows a new offset warning once by the result and offers immediate undo", as
   expect(screen.queryByText(warning)).toBeNull();
 });
 
+it("opens a piece stored before the check had a remark, and does not blame a move for it", async () => {
+  const base = card(), letters = ["O", "R", "L", "A"];
+  const spec = { ...base, html: base.html + letters.map((x, i) => `<p data-part="cut${i}">${x}</p>`).join(""),
+    styles: { ...base.styles, ...Object.fromEntries(letters.map((_, i) => [`cut${i}`, { x: i * 40, y: 0, width: 36, height: 40 }])) },
+    fit: { ...base.fit, ...Object.fromEntries(letters.map((_, i) => [`cut${i}`, { mode: "stretch" as const }])) } };
+  // The memory store keeps no remarks with a first version, as a store from before the check.
+  const client = await open(memoryClient(spec)), edit = vi.spyOn(client, "edit");
+  connect().hit("title", false, 6);
+  await version(2);
+  expect((await edit.mock.results[0]!.value).warnings).toEqual([expect.stringContaining("nobody can type another word here")]);
+  expect(within(screen.getByRole("region", { name: "Compare motion" })).queryByRole("status")).toBeNull();
+});
+
 it("follows a live project again with backoff after repeated cuts on reload", async () => {
   const client = memoryClient(), read = client.open;
   const { id } = await client.create({ source: { file: video() }, request: "" }, () => {}, signal());
