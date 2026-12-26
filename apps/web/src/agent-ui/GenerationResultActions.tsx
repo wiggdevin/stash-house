@@ -8,7 +8,7 @@ import { Button, control, Field } from "@/ui";
 import { api, ApiError } from "@/library/api-client";
 import { estimate } from "./client";
 import { DraftActions } from "./DraftActions";
-import { markDrafts, useDrafts } from "./drafts";
+import { markDrafts, useDrafts, type DraftState } from "./drafts";
 import { promptLimitText } from "./dock/Composer";
 import { ChargeNotice } from "./GenerationStatus";
 import { findModel, resolveChoice, useGenOptions } from "./genOptions";
@@ -18,10 +18,16 @@ import { onEnterSubmit, onEscape, PromptLimit } from "./shared";
 import { useThreadActions } from "./thread/actions";
 import { coverSrc, type ResultCardItem } from "./thread/ResultCard";
 
-/** `placed`: made for a canvas, so it is in the library even when it cannot be read just now. */
+/** Reads a made picture: its cover (null when there is none to show), and whether it is in the library yet. No id reads nothing. `placed`: made for a canvas, so it is in the library even when it cannot be read just now. */
+export function useMadePicture(itemId: string | null, placed: boolean) {
+  const draft = useDrafts().get(itemId ?? ""), [src, setSrc] = useState<string | null>();
+  useEffect(() => { if (!itemId) return; const c = new AbortController(); api.item(itemId, c.signal).then((item) => { markDrafts([itemId], item.provenance.generation?.draft ? "draft" : "kept"); setSrc(coverSrc(item.cover?.media ?? (item.kind === "image" ? item.payload.media : null))); }, (e) => { if (c.signal.aborted) return; setSrc(null); if (e instanceof ApiError && e.status === 404) markDrafts([itemId], "gone"); else if (!placed) markDrafts([itemId], "draft"); }); return () => c.abort(); }, [itemId, placed]);
+  return { draft, src, setSrc };
+}
+/** What a card's status adds about the library: a job with a landing says it itself. */
+export const libraryNote = (draft: DraftState | undefined, job: GenJob): string => draft === "draft" ? " · Not in your library yet" : draft === "kept" && !job.landing ? " · In your library" : "";
 function Thumbnail({ itemId, placed }: { itemId: string; placed: boolean }) {
-  const [src, setSrc] = useState<string | null>();
-  useEffect(() => { const c = new AbortController(); api.item(itemId, c.signal).then((item) => { markDrafts([itemId], item.provenance.generation?.draft ? "draft" : "kept"); setSrc(coverSrc(item.cover?.media ?? (item.kind === "image" ? item.payload.media : null))); }, (e) => { if (c.signal.aborted) return; setSrc(null); if (e instanceof ApiError && e.status === 404) markDrafts([itemId], "gone"); else if (!placed) markDrafts([itemId], "draft"); }); return () => c.abort(); }, [itemId, placed]);
+  const { src, setSrc } = useMadePicture(itemId, placed);
   return <div className="grid size-20 shrink-0 place-items-center overflow-hidden rounded-media bg-raised max-sm:size-24">{src ? <PreviewImg src={src} sizes="96px" fallbackWidth={320} alt="Generated image" onFail={() => setSrc(null)} className="size-full object-contain" /> : src === null ? <ImageOff className="size-4 text-muted-foreground" aria-label="Preview unavailable" /> : null}</div>;
 }
 function ResultButtons({ jobs, batch = false, editing = false }: { jobs: GenJob[]; batch?: boolean; editing?: boolean }) {
@@ -73,7 +79,7 @@ export function GenerationResultActions({ job, request, approvalKey, status, mar
         {ready && <Thumbnail itemId={job.itemId} placed={!!(job.canvasId || job.frameId)} />}
         <div className="min-w-0 flex-1">
           <p role="status" className={cn("font-medium", ready ? "text-foreground" : "text-destructive")}>{ready ? "Ready" : "Failed"}</p>
-          {status !== "Failed" && <p data-testid="agent-estimate-status" className="break-words text-muted-foreground">{ready && draft === "draft" ? `${status} · Not in your library yet` : ready && draft === "kept" && !job.landing ? `${status} · In your library` : status}</p>}
+          {status !== "Failed" && <p data-testid="agent-estimate-status" className="break-words text-muted-foreground">{status}{ready && libraryNote(draft, job)}</p>}
           <ChargeNotice job={job} className="block" />
           {ready && <div className={cn("flex flex-wrap gap-1", !marked && "-ml-3")}><Button size="sm" variant="quiet" icon={marked ? Check : undefined} pressed={marked} onClick={onMark}>Good</Button><Button ref={fix} size="sm" variant="quiet" disabled={pendingQuote} aria-expanded={editing} onClick={() => (editing ? close() : setPrompt(""))}>Needs a fix</Button></div>}
         </div>

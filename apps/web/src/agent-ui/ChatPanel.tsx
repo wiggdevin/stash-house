@@ -6,7 +6,7 @@ import { useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, use
 import { QueryClientContext } from "@tanstack/react-query";
 import { edgeFadeOfY } from "@/canvas/useEdgeFade";
 import { GeneratedBlock, PanelAnswer } from "@/genui";
-import { Bubble, Button, IconButton, Prose, Row, Surface, Tooltip } from "@/ui";
+import { Bubble, Button, control, IconButton, Prose, Row, Surface, Tooltip } from "@/ui";
 import Link from "@/lib/auth/scoped-link";
 import { cn } from "@/lib/cn";
 import { MotionFullscreen } from "@/maker/motion/Fullscreen";
@@ -17,9 +17,10 @@ import { useAgentCapabilities } from "./capabilities";
 import { listModels } from "./client";
 import { ConversationList } from "./ConversationList";
 import { MatrixMark } from "./dock/MatrixMark";
+import { DraftActions } from "./DraftActions";
 import { choiceLine, frameNote, GenOptionsControls, RightsChip } from "./EstimateConfirm";
 import { historyKey, readHistory, writeHistory, type FollowUp } from "./generation-history";
-import { GenerationResultActions, GenerationSummary, type GenerationResults } from "./GenerationResultActions";
+import { GenerationResultActions, GenerationSummary, libraryNote, useMadePicture, type GenerationResults } from "./GenerationResultActions";
 import { ChargeNotice } from "./GenerationStatus";
 import { choiceOf, resolveChoice, useGenOptions } from "./genOptions";
 import { startKey, useKeyState, type KeyState } from "./key-state";
@@ -492,17 +493,22 @@ function jobStatus(job: GenJob): string {
 }
 
 export function GenerationCard({ job, reference }: { job: GenJob; reference?: ConversationRef }) {
-  const running = job.status === "initiated" || job.status === "in_progress", mock = isMockJob(job);
+  const running = job.status === "initiated" || job.status === "in_progress", mock = isMockJob(job), ready = job.status === "success";
+  // One made for a canvas or frame is in the library already.
+  const { draft } = useMadePicture(ready && !job.canvasId && !job.frameId ? job.itemId : null, false);
   return (
-    <div data-testid="agent-generation-card" data-status={job.status} data-placeholder={mock} className="relative flex items-center gap-2.5 rounded-card border border-gray-800 bg-gray-900 py-2.5 pr-3 pl-16 text-xs">
+    <div data-testid="agent-generation-card" data-status={job.status} data-placeholder={mock} className="relative flex flex-wrap items-center gap-2.5 rounded-card border border-gray-800 bg-gray-900 py-2.5 pr-3 pl-16 text-xs">
       <NumberBadge reference={reference} />
       {running && <Loader2 className="size-3.5 shrink-0 animate-spin text-muted-foreground motion-reduce:animate-none" aria-hidden />}
-      <div className="min-w-0 flex-1">
-        <p className="text-gray-200">{job.mode === "remix" ? "Remix" : "Image"} · {running ? "Generating" : job.status === "success" ? (mock ? "Placeholder (mock provider, not a real image)" : "Ready") : job.errorCode ? GEN_ERROR_WORDS[job.errorCode] : "Failed"}</p>
+      <div className="min-w-0 flex-1 basis-32">
+        <p className="text-gray-200">{job.mode === "remix" ? "Remix" : "Image"} · {running ? "Generating" : ready ? (mock ? "Placeholder (mock provider, not a real image)" : "Ready") : job.errorCode ? GEN_ERROR_WORDS[job.errorCode] : "Failed"}{ready && libraryNote(draft, job)}</p>
         <p className="truncate text-muted-foreground" title={job.prompt}>{job.prompt}</p>
         <ChargeNotice job={job} testId="agent-generation-charged" className="block" />
       </div>
-      {job.status === "success" && <Link href={`/i/${encodeURIComponent(job.itemId)}`} data-testid="agent-generation-open" className="shrink-0 rounded-control bg-gray-800 px-3 py-1.5 text-white hover:bg-gray-700">Open</Link>}
+      {ready && <div className="flex items-center gap-1">
+        {draft === "draft" && <DraftActions itemIds={[job.itemId]} />}
+        <Link href={`/i/${encodeURIComponent(job.itemId)}`} data-testid="agent-generation-open" className={control("secondary", "sm")}>Open</Link>
+      </div>}
     </div>
   );
 }
