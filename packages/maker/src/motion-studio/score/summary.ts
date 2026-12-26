@@ -61,7 +61,7 @@ interface Fault {
   /** Parts of the spec whose writing shows over that place: so it may be there and somewhere else. */ there?: string[] | undefined;
 }
 /** Shares of a part's own place that differ: less than the first and it can be right, more than the second and it can be wrong. One is only blamed for the other when its share is this many times larger. */
-const CLEAN = 0.05, GUILTY = 0.02, CLEARLY = 5;
+const CLEAN = 0.05, GUILTY = 0.02, CLEARLY = 5, /** Squashed to less than this share of a place, a part cannot be what is wrong all over it. */ SLIVER = 0.02;
 const MOST = 8, ALIKE = 50, PICTURE: ReadonlySet<Kind> = new Set(["missing", "extra", "look", "colour"]), TIMED: ReadonlySet<Kind> = new Set(["time", "way", "place", "gone", "more", "still"]);
 const ms = (n: number) => Math.round(n), pct = (n: number) => `${(Math.abs(n) * 100).toFixed(1)}% of the frame`, off = (n: number) => `${Math.abs(ms(n))} ms ${n > 0 ? "late" : "early"}`, sooner = (n: number) => `${Math.abs(ms(n))} ms ${n > 0 ? "earlier" : "later"}`, list = (v: readonly string[]) => (v.length < 5 ? v.join(", ") : `${v.slice(0, 3).join(", ")} and ${v.length - 3} more`);
 const area = (b: Box) => b.w * b.h, shared = (a: Box, b: Box) => Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
@@ -306,8 +306,8 @@ function guiltOf(diff: Diff, layout: Layout, tree: SpecTree, frameMs: number) {
   const wrongIn = (box: Box, from: number, to: number) => { const out: number[] = []; for (let i = Math.ceil(from / frameMs); i <= Math.floor(to / frameMs); i++) if (diff.at.has(i) && inBox(i, box, [], ["lacks", "more"]).bad > 0) out.push(i); return out; };
   const over = (name: string, frames: readonly number[], less: string | null, hidden = false, apart: readonly Box[] = []) => {
     let bad = 0, kept = 0, whole = 0, n = 0; const own = parts.filter((p) => p.name === name), others = less === null ? [] : parts.filter((p) => p.name === less);
-    for (const i of frames) { const t = i * frameMs, minus = [...apart, ...others.flatMap((p) => { const b = boxAt(p.path, t); return b ? [b] : []; })]; let on = false; for (const p of own) { const b = boxAt(p.path, t); if (!b || (hidden ? !p.hidden.has(b.t) : hiddenAt(p.hidden, b.t, frameMs))) continue; on = true; const r = inBox(i, b, minus, ["lacks", "more"]); bad += r.bad; kept += r.kept; whole += r.whole; } if (on) n++; }
-    return { share: bad / (kept || 1), left: kept / (whole || 1), on: n / Math.max(1, frames.length) };
+    for (const i of frames) { const t = i * frameMs, minus = [...apart, ...others.flatMap((p) => { const b = boxAt(p.path, t); return b ? [b] : []; })]; let on = false; for (const p of own) { const b = boxAt(p.path, t); if (!b || p.hidden.has(b.t) !== hidden) continue; on = true; const r = inBox(i, b, minus, ["lacks", "more"]); bad += r.bad; kept += r.kept; whole += r.whole; } if (on) n++; }
+    return { share: bad / (kept || 1), left: kept / (whole || 1), on: n / Math.max(1, frames.length), size: (whole * diff.cw * diff.ch) / Math.max(1, n) };
   };
   const moves = (name: string, from: number, to: number) => parts.some((p) => { if (p.name !== name) return false; const on = span(p.all, from, to), a = on[0]; return !!a && on.some((b) => gap(a, b) > 0.01); });
   const kin = (a: string, b: string) => a === b || tree.holders(a).includes(b) || tree.holders(b).includes(a), names = [...new Set(parts.map((p) => p.name))];
@@ -331,7 +331,7 @@ function guiltOf(diff: Diff, layout: Layout, tree: SpecTree, frameMs: number) {
     culprit: (name: string | null, box: Box, from: number, to: number): Culprit | null => {
       const going = name !== null && moves(name, from - 150, to + 150); const frames = wrongIn(box, from, to); let best: Culprit | null = null, most = GUILTY; if (!frames.length) return null;
       for (const q of names) {
-        if (name !== null && kin(q, name)) continue; const seen = over(q, frames, null), shut = over(q, frames, null, true), hidden = shut.on > seen.on, g = hidden ? shut : seen; if (g.on < 0.3 || g.share <= most) continue;
+        if (name !== null && kin(q, name)) continue; const seen = over(q, frames, null), shut = over(q, frames, null, true), hidden = shut.on > seen.on, g = hidden ? shut : seen; if (g.on < 0.3 || g.share <= most || g.size < SLIVER * area(box)) continue;
         if (!parts.some((p) => p.name === q && span(p.all, from, to).some((b) => shared(b, box) > 0.2 * Math.min(area(b), area(box))))) continue; const still = !hidden && !moves(q, from - 150, to + 150); if (name === null && still) continue;
         if (name !== null) { const p = over(name, frames, q); if (p.on < 0.6 || p.left < 0.1 || p.share >= CLEAN || p.share * CLEARLY > g.share) continue; }
         // Something that stands still did not cause a move, but it may be what a missing thing uncovers.
