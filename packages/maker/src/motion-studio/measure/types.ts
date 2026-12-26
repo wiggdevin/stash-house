@@ -89,7 +89,7 @@ export type Measurement = z.infer<typeof MeasurementSchema>;
 export type MeasurementView = "overview" | "parts" | "boxes";
 export interface PageRequest { view: MeasurementView; shot?: string; part?: string; from?: number; maxChars?: number }
 export interface MeasurementPage { view: MeasurementView; total: number; from: number; next: number | null; items: unknown[] }
-/** A slice small enough for a model to read: shots without their parts, then parts without their boxes, then boxes. */
+/** A slice small enough for a model to read: shots without their parts, then parts without their boxes, then boxes. One thing alone may be longer than `maxChars`; the reader cuts it. */
 export function measurementPage(m: Measurement, req: PageRequest): MeasurementPage {
   if (req.shot && !m.shots.some((s) => s.id === req.shot)) throw new RangeError(`no shot is called ${req.shot}`);
   const shots = m.shots.filter((s) => !req.shot || s.id === req.shot), parts = shots.flatMap((s) => s.parts).filter((p) => !req.part || p.id === req.part);

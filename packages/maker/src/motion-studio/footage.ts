@@ -29,9 +29,10 @@ async function converts(ffprobe: string, file: string, timeoutMs: number, signal
 /** Every eighth frame is whole and none looks ahead, so a player reaches any of them at once. */
 export const footageArgs = (v: Pick<FootageInput, "file" | "width" | "height" | "fps">, convert: boolean, c: FootageCut, out: string, maxBytes: number): string[] => [
   "-nostdin", "-hide_banner", "-v", "error", "-y", "-max_pixels", String(FOOTAGE_LIMITS.maxPixels), "-protocol_whitelist", "file", "-format_whitelist", FORMATS,
-  // Half a frame early, so that rounded times cannot lose the frame.
-  "-ss", Math.max(0, (c.frame - 0.5) / v.fps).toFixed(6), "-i", `file:${v.file}`, "-map", "0:V:0", "-an", "-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1",
-  "-vf", [`setpts=PTS-STARTPTS`, `fps=${v.fps}`, `scale=${v.width}:${v.height}:flags=bicubic+accurate_rnd+full_chroma_int${convert ? ":out_color_matrix=bt709:out_range=tv" : ""}`, "format=yuv444p", `crop=${c.width}:${c.height}:${c.left}:${c.top}:exact=1`, "setsar=1", "format=yuv420p", "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv"].join(","),
+  "-i", `file:${v.file}`, "-map", "0:V:0", "-an", "-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1",
+  "-vf", [
+    // The frames are laid out evenly before any is left out: where the video holds a picture over a gap in its times, seeking would start with the next one. The last one is held for a frame or two that rounding asks for past the end.
+    "setpts=PTS-STARTPTS", `fps=${v.fps}`, `trim=start_frame=${c.frame}:end_frame=${c.frame + c.frames}`, "setpts=PTS-STARTPTS", `tpad=stop_mode=clone:stop=${FOOTAGE_LIMITS.short}`, `scale=${v.width}:${v.height}:flags=bicubic+accurate_rnd+full_chroma_int${convert ? ":out_color_matrix=bt709:out_range=tv" : ""}`, "format=yuv444p", `crop=${c.width}:${c.height}:${c.left}:${c.top}:exact=1`, "setsar=1", "format=yuv420p", "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv"].join(","),
   "-frames:v", String(c.frames), "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-profile:v", "high", "-g", "8", "-keyint_min", "8", "-sc_threshold", "0", "-bf", "0",
   "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv", "-movflags", "+faststart", "-fs", String(maxBytes), "-f", "mp4", out,
 ];
@@ -54,7 +55,7 @@ export async function cutFootage(input: FootageInput, opts: { signal?: AbortSign
         // Read back before it counts: a file that was cut short must not pass for the footage.
         const made = size < room ? await openVideo(tmp, { bins, signal: opts.signal, until }) : null, step = 1000 / input.fps;
         if (!made) result = { why: "the footage is too large; give a smaller region or a shorter time" };
-        else if (made.width !== c.width || made.height !== c.height || made.matrix !== "bt709" || !made.matrixTagged || made.times.length > c.frames || made.times.length < Math.max(1, c.frames - FOOTAGE_LIMITS.short) || made.times.some((t, i) => Math.abs(t - i * step) > Math.min(1, step / 4))) result = { why: "the footage did not come out as asked" };
+        else if (made.width !== c.width || made.height !== c.height || made.matrix !== "bt709" || !made.matrixTagged || made.times.length !== c.frames || made.times.some((t, i) => Math.abs(t - i * step) > Math.min(1, step / 4))) result = { why: "the footage did not come out as asked" };
         else { await rename(tmp, c.out); room -= size; frames += c.frames; result = { frames: made.times.length, bytes: size }; }
       }
     } catch (e) {
@@ -63,7 +64,8 @@ export async function cutFootage(input: FootageInput, opts: { signal?: AbortSign
       result = { why: "the footage could not be read" };
     } finally { await rm(tmp, { force: true }); }
     done.push(result);
-    await writeFile(input.report, JSON.stringify(done), { mode: 0o600 });
+    // Put in place whole, so that being stopped here cannot cost the cuts before it.
+    await writeFile(`${input.report}.part`, JSON.stringify(done), { mode: 0o600 }); await rename(`${input.report}.part`, input.report);
     opts.onProgress?.(Math.min(1, frames / Math.max(1, all)));
   }
   return done;
