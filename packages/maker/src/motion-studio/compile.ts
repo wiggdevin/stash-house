@@ -101,7 +101,7 @@ export function compileMotion(spec: MotionStudioSpec, markup: MotionMarkup = rea
   }
   return {
     scope, width: spec.width, height: spec.height, durationMs: spec.durationMs,
-    stillMs: spec.stillAt ? at(spec.stillAt) : ends ? ends.to : loop ? (loop.from + loop.to) / 2 : (interactions[0]?.from ?? 0),
+    stillMs: spec.stillAt ? at(spec.stillAt) : ends ? ends.to : loop ? (loop.from + loop.to) / 2 : ((interactions.find((i) => !("clock" in i)) ?? interactions[0])?.from ?? 0),
     tracks: spec.tracks.map((k): MotionDocTrack => ({
       ...("part" in k.target ? { part: k.target.part } : { group: k.target.group, ...(k.target.except?.length ? { except: k.target.except } : {}) }), prop: k.prop,
       keys: k.keys.map((key) => ({ t: key.t, v: typeof key.v === "object" ? colorOf(spec, key.v) : k.prop === "text" ? brandText(spec, String(key.v)) : key.v, ...(key.ease === undefined ? {} : { ease: key.ease }) })),

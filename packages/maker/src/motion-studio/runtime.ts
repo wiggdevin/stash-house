@@ -212,7 +212,7 @@ export function motionStyle(values: Readonly<Record<string, MotionValue>>): Reco
 /** Where the playhead waits before anything happens. */
 export function startMs(doc: Pick<MotionDoc, "interactions">): number {
   for (const trigger of ["load", "loop", "inview", "scroll"]) { const i = doc.interactions.find((x) => x.trigger === trigger); if (i) return i.from; }
-  return doc.interactions[0]?.from ?? 0;
+  return (doc.interactions.find((x) => x.clock === undefined) ?? doc.interactions[0])?.from ?? 0;
 }
 
 const coveredParts = (doc: Pick<MotionDoc, "covered">): string[] => Object.values(doc.covered ?? {}).flat();

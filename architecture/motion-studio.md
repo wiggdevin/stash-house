@@ -34,7 +34,8 @@ Code is the source; this note holds the rules it must keep.
   press or click that `owns` parts: they run on a clock of their own, shared only by interactions with the same list, so
   one control keeps its state while another is used. It is optional and data only, and a spec without it compiles to the
   same bytes. An owned part changes only inside its states, no two clocks own parts that hold each other, and footage is
-  never owned. `seek` puts every clock back to rest, so the timeline, stills, MP4 and score show owned parts at rest.
+  never owned. Stagger may push late members past the states; that, an unlisted part moving inside an owned one and a
+  click that shares its list with a hover or press are stored as warnings. `seek` puts every clock back to rest, so the timeline, stills, MP4 and score show owned parts at rest.
   Their states are therefore never measured or drawn for an auditor; `unchecked` and the brief say so.
 - A requested hover, click or
   press that a hand-in lacks, or that changes nothing, is stored as a warning (`interactionWarnings` in `calls.ts`). It reads the

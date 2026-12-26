@@ -28,6 +28,9 @@ interface Side { spec: MotionStudioSpec; markup: MotionMarkup; doc: MotionDoc; p
 const COLOURS: Record<string, string> = { color: "colour", background: "background", borderColor: "border colour" };
 /** What a box and its opacity do not show, or show badly. Held against each other as numbers. */
 const NUMBERS: Record<string, string> = { rotate: "turns", rotateX: "tilts", rotateY: "tilts sideways", skewX: "slants", skewY: "slants upwards", z: "comes nearer", perspective: "changes its depth", transformPerspective: "changes its depth", blur: "blurs", radius: "rounds its corners" };
+/** A clock keeps its parts at rest on the page, so for those these are held against each other as numbers too. */
+const OWNED: Record<string, string> = { x: "moves across", y: "moves up or down", scale: "changes its size", scaleX: "changes its width", scaleY: "changes its height", width: "changes its width", height: "changes its height", opacity: "fades" };
+const owned = (s: Side, id: string) => !!s.doc.clocks?.some((c) => c.owns.includes(id) || c.owns.includes(wholeOf(id)));
 const SWAPS: Record<string, string> = { ...COLOURS, text: "words", order: "place in the stack" };
 
 function sideOf(spec: MotionStudioSpec): Side {
@@ -89,7 +92,7 @@ export async function specMotionKept({ before, after, files, names, fps = 30 }: 
     }
     const seen = compareMotion(boxesA, boxesB, times, 1000 / fps, {}, true), said = new Map(seen.instructions.map((l): [string, string] => { const label = pairs.map((p) => p.label).filter((x) => l.startsWith(`${x}: `)).sort((x, y) => y.length - x.length)[0]!; return [label, l.slice(label.length + 2).replace(/\.$/, "")]; }));
     parts = seen.parts.map((row): KeptPart => {
-      const p = pairs.find((x) => x.label === row.part)!, more = [...numbers(a, b, p, times, va, vb), ...swaps(a, b, p, notes)]; if (more.length) said.set(p.label, [...(said.has(p.label) ? [said.get(p.label)!] : []), ...more].join("; "));
+      const p = pairs.find((x) => x.label === row.part)!, more = [...numbers(a, b, p, times, va, vb, owned(a, p.from) || owned(b, p.to) ? { ...NUMBERS, ...OWNED } : NUMBERS), ...swaps(a, b, p, notes)]; if (more.length) said.set(p.label, [...(said.has(p.label) ? [said.get(p.label)!] : []), ...more].join("; "));
       return { ...row, part: p.to, status: more.length ? "changed" : row.status };
     });
     // The pieces of one line mostly share one fault, so the line is told once.
@@ -119,8 +122,8 @@ function pathIn(s: Side, id: string, times: readonly number[], poses: readonly R
 }
 
 /** Turns, blur and the like: the largest difference that no moment within the time limit explains, as a share of how far the number goes. */
-function numbers(a: Side, b: Side, p: { from: string; to: string }, times: readonly number[], va: readonly MotionState[], vb: readonly MotionState[]): string[] {
-  return Object.entries(NUMBERS).flatMap(([prop, does]) => {
+function numbers(a: Side, b: Side, p: { from: string; to: string }, times: readonly number[], va: readonly MotionState[], vb: readonly MotionState[], held: Record<string, string>): string[] {
+  return Object.entries(held).flatMap(([prop, does]) => {
     if (!a.plan[p.from]?.[prop] && !b.plan[p.to]?.[prop]) return [];
     const A = va.map((v) => Number(v[p.from]?.[prop] ?? 0)), B = vb.map((v) => Number(v[p.to]?.[prop] ?? 0)), span = (v: number[]) => Math.max(...v) - Math.min(...v), range = Math.max(span(A), span(B)); if (!range) return [];
     if (!span(B)) return [`no longer ${does}`]; if (!span(A)) return [`now also ${does}`];

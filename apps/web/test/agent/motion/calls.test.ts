@@ -12,6 +12,7 @@ import type { Measurement } from "@stash/maker/motion-studio/measurement";
 import { deleteUploads, getStore, MOTION_RUN_LIMITS, MotionStore, saveUpload, uploadExists, workspaceMediaPath } from "@stash/data";
 import { BRIEF_PAGE_BYTES, briefPages, briefPagesNeeded, FORMAT_EXAMPLE, HONEST, MEASURED_NOTE, PATCH_EXAMPLE, REAL_THINGS } from "@/agent-server/motion/brief";
 import { interactionWarnings } from "@/agent-server/motion/calls";
+import { toggles } from "../../../../../packages/maker/test/fixtures/motion-studio";
 import { callBudget, systemRules } from "@/agent-server/motion/runner";
 import { motionGlobals } from "@/agent-server/motion/state";
 import { editProject } from "@/agent-server/motion/projects";
@@ -239,6 +240,12 @@ describe("interactions", () => {
     const own: MotionStudioSpec = { ...FORMAT_EXAMPLE, interactions: FORMAT_EXAMPLE.interactions.map((i) => (i.trigger === "hover" ? { ...i, owns: ["more"] } : i)) };
     expect(validateMotionSpec(own).ok).toBe(true);
     expect(warned("Grow the button on hover", own)).toEqual([]);
+  });
+  it("do not take the move of another clock for their own", () => {
+    // The hover's stretch is the one in which the first toggle moves, and its own part stands still there.
+    const s = toggles(); Object.assign(s.interactions[3]!, { from: "a", to: "b" });
+    expect(validateMotionSpec(s).ok).toBe(true);
+    expect(warned("Lift the third on hover", s)).toEqual(["The hover interaction changes nothing between its two markers."]);
   });
   it("stores the warning with the version, and a selected run says what it cannot do", async () => {
     const source = project().source, p = motion().createProject({ title: "Clip", request: "Lift the card on hover", source, brief: [] });

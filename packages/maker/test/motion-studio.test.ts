@@ -10,7 +10,7 @@ import { MOTION_STUDIO_LIMITS, MotionStudioEditSchema, MotionStudioSpecSchema, c
 import { applyMotionEdit, applyMotionUndo, brandOf, exportMotionHtml, exportMotionReact, memberCounts, motionAssets, originalsLeft, motionPage, readMotionMarkup, renderMotion, validateMotionSpec } from "../src/motion-studio";
 import { motionCss } from "../src/motion-studio/compile";
 import { motionFonts } from "../src/motion-studio/fonts";
-import { easeAt, mixColor, motionAt, motionStyle, planMotion, splitText, springAt, staggerDelay, stretchMatrix, valueAt } from "../src/motion-studio/runtime";
+import { easeAt, mixColor, motionAt, motionStyle, planMotion, splitText, springAt, staggerDelay, startMs, stretchMatrix, valueAt } from "../src/motion-studio/runtime";
 import * as embedded from "../src/motion-studio/runtime.generated";
 import { EMBED_FILE, buildEmbed } from "../scripts/embed-motion-runtime";
 import { HALVES, ad, card, toggles } from "./fixtures/motion-studio";
@@ -53,6 +53,33 @@ describe("parts with states of their own", () => {
     s.tracks.push({ id: "word-up", target: { group: "word" }, prop: "y", keys: [{ t: 500, v: 0 }, { t: 900, v: -8 }], source: { status: "estimated" } }); s.interactions[1]!.owns = ["one", "word"];
     const spec = good(s), { doc } = renderMotion(spec, {}), plan = planMotion(doc, memberCounts(spec, readMotionMarkup(spec.html).markup));
     expect(motionAt(doc, plan, 900)["word.1"]!.y).toBe(0); expect(motionAt(doc, plan, 0, [900])["word.1"]!.y).toBe(-8);
+  });
+
+  it("takes longer copy on an owned staggered split, and says which letters come late", () => {
+    const s = toggles(); s.html = s.html.replace('aria-label="One"></button>', 'aria-label="One"></button><p data-part="word" data-slot="word"></p>');
+    s.splits = { word: { by: "characters" } }; s.fit = { word: { mode: "shrink" } }; s.styles.word = { width: 60, height: 20 }; s.slots.push({ id: "word", kind: "text", value: "on" });
+    s.tracks.push({ id: "word-up", target: { group: "word" }, prop: "y", keys: [{ t: 500, v: 0 }, { t: 900, v: -8 }], stagger: { eachMs: 60 }, source: { status: "estimated" } }); s.interactions[1]!.owns = ["one", "word"];
+    const { spec } = apply(good(s), { op: "copy", target: { slot: "word" }, value: "a much longer word" }), r = validateMotionSpec(spec);
+    expect(r.ok && r.warnings.map((w) => w.message)).toContain('word: the last members of track "word-up" finish at 1740 ms, after its states end at 1100 ms; shorten the copy or the stagger');
+  });
+
+  it("remarks on a part left out of owns that moves with the control, and on a click that shares its list with a hover", () => {
+    const warnings = (s: MotionStudioSpec) => { const r = validateMotionSpec(s); expect(r.ok).toBe(true); return r.warnings.map((w) => w.message).join("\n"); };
+    expect(warnings(toggles())).toBe("");
+    const knob = toggles(); knob.html = knob.html.replace('aria-label="One"></button>', 'aria-label="One"><span data-part="knob"></span></button>'); knob.styles.knob = { width: 8, height: 8 };
+    const slide = { id: "knob-on", target: { part: "knob" }, prop: "x" as const, keys: [{ t: 500, v: 0 }, { t: 900, v: 8 }], source: { status: "estimated" as const } };
+    knob.tracks.push(slide);
+    expect(warnings(knob)).toBe('knob: it is inside "one" and moves during its states, but owns does not name it, so using the control never moves it; add it to owns');
+    slide.keys = [{ t: 0, v: 0 }, { t: 400, v: 8 }]; expect(warnings(knob)).toBe("");
+    const shared = toggles(); shared.interactions[3]!.trigger = "click";
+    expect(warnings(shared)).toContain("a click keeps its state, and a press with the same owns list throws it away");
+  });
+
+  it("does not let the order of the interactions choose where the piece waits", () => {
+    const s = toggles(); delete s.stillAt; s.interactions = [s.interactions[3]!, { id: "start", trigger: "click", part: "panel", from: "ready", to: "a" }];
+    s.tracks = s.tracks.filter((t) => t.id === "three-states"); s.tracks[0]!.keys.length = 2; s.tracks.push({ id: "panel-go", target: { part: "panel" }, prop: "x", keys: [{ t: 400, v: 0 }, { t: 500, v: 5 }], source: { status: "estimated" } });
+    const { doc } = renderMotion(good(s), {});
+    expect([startMs(doc), doc.stillMs]).toEqual([400, 400]);
   });
 
   it("refuses owns that names nothing, moves nothing, moves at other times, or is owned twice", () => {

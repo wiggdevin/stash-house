@@ -121,7 +121,7 @@ function moves(spec: MotionStudioSpec, index: number): boolean {
   const { markup } = readMotionMarkup(spec.html), doc = compileMotion(spec, markup), plan = planMotion(doc, memberCounts(spec, markup)), { from, to, clock } = doc.interactions[index]!, lo = Math.min(from, to), hi = Math.max(from, to);
   // One with a clock of its own moves what it owns and nothing else.
   if (clock === undefined && (spec.slots.some((s) => s.kind === "video") || spec.scenes?.some((s) => [s.startMs, s.endMs].some((t) => t > lo && t <= hi)))) return true;
-  const at = (ms: number) => JSON.stringify(clock === undefined ? motionAt(doc, plan, ms) : motionAt(doc, plan, from, doc.clocks!.map(() => ms))), first = at(from);
+  const at = (ms: number) => JSON.stringify(clock === undefined ? motionAt(doc, plan, ms) : motionAt(doc, plan, from, doc.clocks!.map((c, k) => (k === clock ? ms : c.rest)))), first = at(from);
   return Array.from({ length: 8 }, (_, i) => from + ((to - from) * (i + 1)) / 8).some((ms) => at(ms) !== first);
 }
 /** An interaction that was asked for and that the piece does not have, or that shows nothing. `texts` are the request and what each run was told, oldest first. */
