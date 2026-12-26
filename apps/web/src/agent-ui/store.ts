@@ -1,6 +1,6 @@
 "use client";
 import { cleanTitle } from "@stash/data/title";
-import { AGENT_DEFAULT_MODEL, appPath, itemGridIds, scopeKey, StoredAgentModelSchema, unscopedPath, type AgentContext, type AgentModel, type AgentScope, type ChatEvent, type ChatMessage, type ChatRequest, type ClientCommand, type Conversation, type ConversationRef, type GenJob } from "@stash/schema";
+import { AGENT_DEFAULT_MODEL, appPath, itemGridIds, scopeKey, StoredAgentModelSchema, unscopedPath, type AgentContext, type AgentModel, type AgentScope, type AgentToolName, type ChatEvent, type ChatMessage, type ChatRequest, type ClientCommand, type Conversation, type ConversationRef, type GenJob } from "@stash/schema";
 import { useSyncExternalStore } from "react";
 import { notifyMotionRender } from "@/maker/motion/render-request";
 import { FRAME_SETTLING_MESSAGE } from "../frame-settling";
@@ -8,6 +8,7 @@ import { AgentHttpError, deleteConversation, getConversation, listConversations,
 import { readEntry, writeEntry } from "./generation-history";
 import { createStore, lsGet, lsSet, sleep, useStore } from "./shared";
 import { resetDrafts } from "./drafts";
+import { placedByAssistant } from "./keep-placed";
 import { dockThreadActions } from "./thread-actions";
 import { applyEvent, finishTurn, newAssistantTurn, turnsFromMessages, type AssistantTurn, type Turn, type TurnPart, type UserTurn } from "./thread";
 import { forgetCollection } from "./thread/collection";
@@ -351,6 +352,9 @@ const WORKSPACE_MUTATION_TOOLS: ReadonlySet<string> = new Set([
   "undo_run",
 ]);
 
+/** Tools that show a library item on a canvas. The server saves a draft placed this way; this only refreshes what the page shows. */
+const PLACING_TOOLS: ReadonlySet<string> = new Set<AgentToolName>(["place_item", "place_assets", "add_layer", "replace_image", "make_storyboard", "make_app_screens", "make_clip", "compose_ad", "make_brand_kit"]);
+
 function dispatchSideEffects(scope: AgentScope, e: ChatEvent, stream: CommandStream) {
   if (e.type === "client_command") {
     receiveClientCommand(e, stream);
@@ -368,6 +372,7 @@ function dispatchSideEffects(scope: AgentScope, e: ChatEvent, stream: CommandStr
   if (WORKSPACE_MUTATION_TOOLS.has(e.name)) {
     window.dispatchEvent(new CustomEvent("stash:workspace-mutated", { detail: { tool: e.name } }));
   }
+  if (PLACING_TOOLS.has(e.name)) void placedByAssistant();
 }
 
 export function markReceiptUndone(scope: AgentScope, receiptId: string, undoSummary?: string) {
