@@ -1,18 +1,18 @@
 import { CHAT_LIBRARY_ID, conversationRefs, itemGridIds, refApprovalKeys, type ChatMessage, type ConversationRef, type GenJob, type StoreScope } from "@stash/schema";
-import { approvalKeysBefore, jobForApprovalKey } from "./jobs";
+import { approvalKeysBefore, approvalStarting, jobForApprovalKey } from "./jobs";
 import { agentGlobals, agentStore } from "./state";
 
 export const DERIVED_REFS_MAX = 100, REFS_PROMPT_MAX = 300;
 const REF_TITLE_MAX = 80;
-export interface RefsPrompt { note: string; items: { n: number; kind: ConversationRef["kind"]; itemId: string | null; title: string | null; status: ConversationRef["status"] | "running" | "not run" }[]; }
+export interface RefsPrompt { note: string; items: { n: number; kind: ConversationRef["kind"]; itemId: string | null; title: string | null; status: Exclude<ConversationRef["status"], "pending"> | "running" | "not run" }[]; }
 
 export function conversationRefMap(storeScope: StoreScope, messages: readonly ChatMessage[]): ConversationRef[] {
   const store = agentStore(storeScope);
   const fresh = messages.map((m) =>
     m.events?.some((e) => e.type === "generation") ? { ...m, events: m.events.map((e) => (e.type === "generation" ? { ...e, job: store.getJob(e.job.id) ?? e.job } : e)) } : m,
   );
-  const jobs: Record<string, GenJob | null> = {};
-  for (const key of refApprovalKeys(fresh)) jobs[key] = jobForApprovalKey(storeScope, key);
+  const jobs: Record<string, Pick<GenJob, "id" | "status" | "itemId" | "approvalKey" | "outcome"> | null> = {};
+  for (const key of refApprovalKeys(fresh)) jobs[key] = jobForApprovalKey(storeScope, key) ?? (approvalStarting(storeScope, key) ? { id: `starting:${key}`, status: "initiated", itemId: "", approvalKey: key } : null);
   const numbered = conversationRefs(fresh, jobs), first = fresh[0];
   if (!first || !numbered.some((r) => r.kind === "result" && r.itemId)) return numbered;
   const seen = new Map<string, number>();

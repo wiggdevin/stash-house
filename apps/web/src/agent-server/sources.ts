@@ -1,12 +1,13 @@
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { copyFile, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, open, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import sharp from "sharp";
 import { dataHome, getStore as scopedStore, MediaPathError, resolveAuthorizedStoreMedia, resolveMediaPath, type Store } from "@stash/data";
 import type { GenSource, MediaRef, Rights, StashItem, StoreScope } from "@stash/schema";
 import { findItem } from "@/library/server/catalog";
+import { sniffStill } from "@/library/server/media-preview";
 import { AgentHttpError } from "./errors";
 
 const IMAGE_MIMES: ReadonlySet<string> = new Set(["image/png", "image/jpeg", "image/webp", "image/avif"]);
@@ -56,26 +57,50 @@ export function resolveItemImage(item: StashItem, part: string | null, store: St
   return { itemId: item.id, part, title: item.title, rights: item.rights, file: resolved.path, mime: resolved.mime };
 }
 
-/** Width and height as displayed, or null when the file cannot be read (the start then refuses it). */
-export const sourceShape = async (source: ResolvedSource): Promise<{ width: number; height: number } | null> => {
-  try { const { width, height } = (await sharp(source.file).metadata()).autoOrient; return width && height ? { width, height } : null; } catch { return null; }
-};
+const AVIF_MAX_PIXELS = 64_000_000, AVIF_CONVERT_SECONDS = 20, AVIF_MAX_SIDE = 3072, HEAD_BYTES = 4096;
+async function headOf(file: string): Promise<Uint8Array> {
+  const f = await open(file, "r");
+  try { const { buffer, bytesRead } = await f.read(Buffer.alloc(HEAD_BYTES), 0, HEAD_BYTES, 0); return buffer.subarray(0, bytesRead); } finally { await f.close(); }
+}
+
+/**
+ * Width and height as displayed, or null when they cannot be read. An AVIF has to be converted before it is sent, so
+ * one that cannot be (corrupt, animated, too large, another format under that name) is refused here, before a price.
+ */
+export async function sourceShape(source: ResolvedSource): Promise<{ width: number; height: number } | null> {
+  const avif = source.mime === "image/avif", refuse = (why: string) => new AgentHttpError(422, `source ${source.itemId} ${why}`, "source_not_image");
+  let size: { width?: number; height?: number };
+  try {
+    if (avif && sniffStill(await headOf(source.file)) !== "avif") throw new Error("not a still avif");
+    size = (await sharp(source.file, { limitInputPixels: false }).metadata()).autoOrient;
+  } catch { if (avif) throw refuse("is an avif image that could not be read"); return null; }
+  if (!size.width || !size.height) return null;
+  if (avif && size.width * size.height > AVIF_MAX_PIXELS) throw refuse(`is an avif image over ${AVIF_MAX_PIXELS / 1e6} megapixels`);
+  return { width: size.width, height: size.height };
+}
 
 export const sourceApproval = (sources: readonly ResolvedSource[], digests: readonly string[]) => JSON.stringify(sources.map((s, i) => [s.file, digests[i], s.rights]));
 export const sourceDigests = (sources: readonly ResolvedSource[]): Promise<string[]> =>
   Promise.all(sources.map(async (s) => { const h = createHash("sha256"); for await (const chunk of createReadStream(s.file)) h.update(chunk); return h.digest("hex"); }));
 
-const AVIF_MAX_PIXELS = 64_000_000, AVIF_CONVERT_SECONDS = 20;
-/** Image providers do not take AVIF, so the private copy of one is sent as a PNG of the same pixels. */
-async function providerCopy(source: ResolvedSource): Promise<ResolvedSource> {
-  if (source.mime !== "image/avif") return source;
-  const file = `${source.file}.png`;
-  try { await sharp(source.file, { limitInputPixels: AVIF_MAX_PIXELS, failOn: "error" }).timeout({ seconds: AVIF_CONVERT_SECONDS }).autoOrient().png().toFile(file); }
-  catch { throw new AgentHttpError(422, `source ${source.itemId} is an avif image that could not be read`, "source_not_image"); }
-  return { ...source, file, mime: "image/png" };
+/**
+ * Image providers do not take AVIF, so the private copy of one is sent as a PNG, at most AVIF_MAX_SIDE on its long side
+ * to stay under their upload limits. Call it on a snapshot whose digests have been checked against the approval.
+ */
+export async function providerCopies(sources: readonly ResolvedSource[]): Promise<ResolvedSource[]> {
+  const ready: ResolvedSource[] = [];
+  for (const source of sources) {
+    if (source.mime !== "image/avif") { ready.push(source); continue; }
+    const file = `${source.file}.png`;
+    try {
+      await sharp(source.file, { limitInputPixels: AVIF_MAX_PIXELS, failOn: "error" }).timeout({ seconds: AVIF_CONVERT_SECONDS }).autoOrient()
+        .resize({ width: AVIF_MAX_SIDE, height: AVIF_MAX_SIDE, fit: "inside", withoutEnlargement: true }).toColourspace("srgb").png().toFile(file);
+    } catch { throw new AgentHttpError(422, `source ${source.itemId} is an avif image that could not be read`, "source_not_image"); }
+    ready.push({ ...source, file, mime: "image/png" });
+  }
+  return ready;
 }
 
-/** `digests` are of the original bytes, which is what the estimate approved; `sources` are the files to send. */
 export async function snapshotSources(sources: readonly ResolvedSource[]) {
   const dir = await mkdtemp(join(tmpdir(), "stash-gen-sources-"));
   const cleanup = () => rm(dir, { recursive: true, force: true }).catch(() => console.warn("[generate] could not remove source snapshot"));
@@ -86,8 +111,6 @@ export async function snapshotSources(sources: readonly ResolvedSource[]) {
       await mkdir(folder); await copyFile(source.file, file);
       copied.push({ ...source, file });
     }
-    const digests = await sourceDigests(copied), ready: ResolvedSource[] = [];
-    for (const source of copied) ready.push(await providerCopy(source));
-    return { sources: ready, digests, cleanup };
+    return { sources: copied, digests: await sourceDigests(copied), cleanup };
   } catch (error) { await cleanup(); throw error; }
 }

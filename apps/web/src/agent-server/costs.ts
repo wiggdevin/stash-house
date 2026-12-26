@@ -21,7 +21,9 @@ export async function estimateWithSources(store: AgentStore, args: EstimateArgs)
   const cfg = agentServerConfig(), asked = { ...args, sourceCount: args.sources.length }, first = choiceFor(asked);
   const sources = args.sources.map((source) => resolveSource(store.store.scope, source)), provider = getProvider(cfg.provider);
   // With no shape asked for, a picture made from a reference keeps the reference's shape.
-  const shape = sources[0] && !args.frame && !args.aspect && !(args.width && args.height) ? await sourceShape(sources[0]) : null;
+  const shapes: Awaited<ReturnType<typeof sourceShape>>[] = [];
+  for (const s of sources) shapes.push(await sourceShape(s));
+  const shape = !args.frame && !args.aspect && !(args.width && args.height) ? shapes[0] : null;
   const choice = shape ? choiceFor({ ...asked, ...shape }) : first;
   let priced: { credits: number };
   try { priced = await provider.estimate({ mode: args.mode, prompt: args.prompt, choice }); }
@@ -38,7 +40,7 @@ export async function estimateWithSources(store: AgentStore, args: EstimateArgs)
     estimate: {
       provider: cfg.provider, model: choice.model, resolution: choice.resolution, quality: choice.quality, aspect: choice.aspect,
       sourceCount: choice.sourceCount, livePrice: provider.table.livePrice,
-      ...(!args.frame && args.width && args.height ? { width: args.width, height: args.height } : pixelSize(provider.table, choice)),
+      ...(!args.frame && !args.aspect && args.width && args.height ? { width: args.width, height: args.height } : pixelSize(provider.table, choice)),
       ...(args.frame ? { frame: { id: args.frame.id, width: args.frame.width, height: args.frame.height, ...frameFit(provider.table, choice, args.frame), ...(args.frame.fit === "contain" ? { crop: false } : {}), ...(args.frame.name ? { name: args.frame.name } : {}) } } : {}),
       credits: priced.credits, spentToday, dailyCap: cfg.dailyCap, allowed,
       reason: allowed ? null : `daily cap: ${spentToday} of ${cfg.dailyCap} credits spent today; this needs ${priced.credits}`,

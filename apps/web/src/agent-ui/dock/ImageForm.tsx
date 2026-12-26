@@ -52,7 +52,8 @@ export function ImageForm({ make, autoFocus }: { make: MakeConfig; autoFocus?: b
   const pick = (c: GenChoice) => { storeChoice(c); make.onChoice?.(c); };
   const submit = () => { if (!off && !empty && !limit.over) canRemix ? make.onRemix() : make.onGenerate(Math.min(count, maxCount)); };
   const priceWords = price.status === "known" ? credits(price.estimate.credits * count) : price.status === "loading" ? "…" : price.status === "error" ? "price unknown" : empty || limit.over ? null : "price unknown";
-  const aspect = price.status === "known" ? price.estimate.aspect : null, recipeNote = [recipe?.note, recipe?.aspect && aspect && aspect !== recipe.aspect ? `The record asked ${recipe.aspect}: this model makes ${aspect}.` : null].filter(Boolean).join(" ") || null;
+  // With a selection this form remixes it, and the picture keeps that shape, which this Generate price does not know.
+  const aspect = price.status === "known" && !canRemix ? price.estimate.aspect : null, recipeNote = [recipe?.note, recipe?.aspect && aspect && aspect !== recipe.aspect ? `The record asked ${recipe.aspect}: this model makes ${aspect}.` : null].filter(Boolean).join(" ") || null;
   const note = make.message ?? (price.status === "error" ? { text: price.message, error: true } : null);
 
   return (

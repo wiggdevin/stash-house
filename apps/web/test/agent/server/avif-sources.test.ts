@@ -9,6 +9,7 @@ import { post, tempStore, withApproval } from "./helpers";
 const dir = tempStore("avif-sources"), home = join(dir, "home");
 const generate = await import("@/app/api/generate/route");
 const estimate = await import("@/app/api/generate/estimate/route");
+const { providerCopies, sourceShape } = await import("@/agent-server/sources");
 const { mockProvider } = await import("@/agent-server/providers/mock");
 const { agentStore, settleJobs } = await import("@/agent-server/state");
 const { localDay } = await import("@/agent-server/costs");
@@ -65,7 +66,38 @@ describe("AVIF sources", () => {
     expect(agentStore(fixtureScope()).getJob(body.job!.id)).toMatchObject({ status: "success", aspect: "9:16" });
   });
 
-  it("refuses an unreadable AVIF by name before anything is spent", async () => {
+  it("lets a shape win over a pixel size, so the approved size and shape agree", async () => {
+    const res = await estimate.POST(post("/api/generate/estimate", { mode: "generate", prompt: "a tower", sources: [], aspect: "9:16", width: 1024, height: 1024 }));
+    const e = ((await res.json()) as { estimate: { aspect: string; width: number; height: number } }).estimate;
+    expect(e.aspect).toBe("9:16"); expect(e.height).toBeGreaterThan(e.width);
+  });
+
+  it("sends a large AVIF scaled down, and a rotated one upright", async () => {
+    const dirFor = join(home, "media"), src = (file: string) => ({ itemId: "x", part: null, title: "x", rights: {} as never, file, mime: "image/avif" });
+    await sharp({ create: { width: 4000, height: 1000, channels: 3, background: "#123456" } }).avif({ quality: 30, effort: 0 }).toFile(join(dirFor, "big.avif"));
+    await sharp({ create: { width: 64, height: 48, channels: 3, background: "#123456" } }).withMetadata({ orientation: 6 }).avif().toFile(join(dirFor, "turned.avif"));
+    const [big, turned] = await providerCopies([src(join(dirFor, "big.avif")), src(join(dirFor, "turned.avif"))]);
+    expect(await sharp(big!.file).metadata()).toMatchObject({ format: "png", width: 3072, height: 768 });
+    const shape = await sourceShape(src(join(dirFor, "turned.avif"))), sent = await sharp(turned!.file).metadata();
+    expect({ width: sent.width, height: sent.height }).toEqual(shape);
+  });
+
+  it("asks for a new price when the AVIF is replaced after the estimate", async () => {
+    const file = join(home, "media", "ok.avif"), was = readFileSync(file), before = spent();
+    const body = await withApproval({ mode: "remix", prompt: "make it red", sources: [{ itemId: "avif-ok" }], maxCredits: 1 });
+    try {
+      for (const now of [was.subarray(0, 40), await sharp({ create: { width: 64, height: 48, channels: 3, background: "#00ff00" } }).avif().toBuffer()]) {
+        writeFileSync(file, now);
+        const res = await generate.POST(post("/api/generate", body));
+        expect([res.status, ((await res.json()) as { code: string }).code]).toEqual([409, "estimate_changed"]);
+      }
+    } finally { writeFileSync(file, was); }
+    expect(spent()).toBe(before);
+  });
+
+  it("refuses an unreadable AVIF by name before it is priced", async () => {
+    const priced = await estimate.POST(post("/api/generate/estimate", { mode: "remix", prompt: "make it blue", sources: [{ itemId: "avif-cut" }] }));
+    expect(priced.status).toBe(422);
     const before = spent(), res = await remix("avif-cut");
     expect(res).toMatchObject({ status: 422, body: { code: "source_not_image", error: expect.stringContaining("avif-cut") } });
     expect(spent()).toBe(before);
