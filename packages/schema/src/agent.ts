@@ -12,6 +12,7 @@ import { MakeIdSchema } from "./maker/makes";
 import { TEXT_NODE_MAX } from "./maker/nodes";
 import { PICKS_MAX, PickSchema } from "./maker/picks";
 import { GenPanelSourceFields } from "./genui";
+import { DESIGN_SKILL_NAMES } from "./design-skills";
 import { WORLD_LIMIT } from "./canvas";
 import { ConversationRefSchema, PickedRefsSchema } from "./agent-refs";
 import { CARD_KINDS, CARD_LIMITS, CARD_ROWS_STORED_MAX, CardRowIdSchema } from "./canvas-card";
@@ -198,6 +199,7 @@ export const AGENT_TOOL_INPUTS = {
   get_reference: z.strictObject({ nodeId }),
   get_canvas_history: z.strictObject({ threadId: convId.optional() }),
   get_app_guide: z.strictObject({ topic: z.enum(APP_GUIDE_TOPICS).optional() }),
+  get_design_skill: z.strictObject({ skill: z.enum(DESIGN_SKILL_NAMES) }),
   set_reference: z.strictObject({ nodeId, note: ReferenceNoteSchema.nullable().optional(), role: ReferenceRoleSchema.nullable().optional() }),
   update_section: z.strictObject({ sectionId: nodeId, name: trimStr(GROUP_NAME_MAX).optional(), addNodeIds: nodeIds.optional(), removeNodeIds: nodeIds.optional() }),
   remove_nodes: z.strictObject({ nodeIds }),
@@ -285,7 +287,7 @@ export const ChatOutcomeFields = {
 };
 
 export const ChatEventSchema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("start"), conversationId: z.string(), runId: z.string(), model: StoredAgentModelSchema, provider: AgentProviderSchema.optional(), inspiration: AgentInspirationSchema.optional() }),
+  z.object({ type: z.literal("start"), conversationId: z.string(), runId: z.string(), model: StoredAgentModelSchema, provider: AgentProviderSchema.optional(), inspiration: AgentInspirationSchema.optional(), /** The design skills this reply works from. */ skills: z.array(z.string().max(40)).max(8).optional() }),
   z.object({ type: z.literal("tools"), tools: z.array(z.string()) }),
   z.object({ type: z.literal("text_delta"), text: z.string() }),
   z.object({ type: z.literal("text"), text: z.string() }),

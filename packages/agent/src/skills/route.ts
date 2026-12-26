@@ -1,0 +1,132 @@
+import { DESIGN_SKILL_NAMES, type DesignSkill } from "@stash/schema";
+
+export const SKILLS_PER_MESSAGE = 2;
+/** What is known when a message arrives. The choice uses words and the canvas only: no model call, so it costs no time. */
+export interface SkillRequest {
+  message: string;
+  /** The panel this message opens, if any. */ panel?: string | null;
+  /** It came from the start card of an empty site frame. */ siteStart?: boolean;
+  /** The frames it is about: selected, or holding a selected layer. */ frames?: readonly { makeType: string; device?: string | null }[];
+  /** What this chat last built. */ lastBuilt?: { makeType: string; device?: string | null } | null;
+  /** The user's earlier messages, newest first. */ earlier?: readonly string[];
+}
+
+const FIRST = 3, SECOND = 4, CONTEXT = 3;
+/** The first match in each list counts, once, so repeating a word does not add up. */
+const WORDS: Record<DesignSkill, readonly (readonly [number, RegExp])[]> = {
+  app: [
+    [6, /\b(?:ios|iphone|ipad|android|smart ?phone|(?:mobile?|phone|native) ?(?:app|application)s?|app (?:screens?|designs?|mock[- ]?ups?|ui|ux|concepts?|ideas?|flows?)|onboarding (?:screens?|flow)|(?:mobile?|phone) (?:mock[- ]?ups?|screens?|ui|design))\b/],
+    [5, /\bapps?\b/],
+  ],
+  website: [
+    [6, /\b(?:web ?sites?|web ?pages?|web design|landing ?pages?|home ?pages?|micro ?sites?|one[- ]pagers?|portfolio (?:site|page)|(?:mobile?|phone) (?:web ?)?sites?)\b/],
+    [5, /\b(?:sites?|portfolio)\b/], [3, /\b(?:hero|nav ?bar|navigation|header|footer|headline|cta|call to action|sections?|pages?)\b/],
+  ],
+  brand: [
+    [6, /\b(?:branding|rebrand(?:ing)?|brand (?:identity|kits?|guidelines?|books?|system|voice|board|directions?)|visual identity|logos?|wordmarks?|style ?guides?)\b/],
+    [4, /\b(?:identity|packaging|colou?r (?:palettes?|schemes?|system)|palettes?|font pair(?:ing|s)?|type(?:face)? pair(?:ing|s)?|naming)\b/], [2, /\bbrand\b/],
+  ],
+  ad: [
+    [6, /\b(?:ads?|adverts?|advertisements?|advertising|ad campaigns?|campaigns?|social (?:media )?(?:posts?|ads?|graphics?|media)|instagram|tik ?tok|facebook|linked ?in|billboards?|flyers?|flier|posters?|banners?|carousels?)\b/],
+  ],
+  motion: [
+    [5, /\b(?:animat(?:e|es|ed|ing|ions?)|motion|3d|parallax|transitions?|easings?|kinetic|lottie|scroll (?:effects?|animations?|stor(?:y|ies)|telling)|micro-?interactions?|title sequence)\b/],
+    [3, /\b(?:loops?|moving|movement)\b/],
+  ],
+  storyboard: [
+    [6, /\b(?:story ?boards?|shot ?lists?|beat ?sheets?|video prompts?|prompts? for (?:a |an |the |this |my )?(?:[\w-]+ )?(?:video|film|clip|scene)|seedance|kling|veo|sora|runway|higgsfield|hailuo)\b/],
+    [4, /\b(?:shots?|scenes?|films?|movies?|trailers?|cinematic|screenplay|scripts?|videos?|reels?)\b/],
+  ],
+  picture: [
+    [5, /\b(?:image prompts?|(?:generate|create|make|render)\b[^.!?]{0,40}\b(?:images?|pictures?|photos?|illustrations?)|photo ?shoots?|photorealistic|remix(?:ing)? (?:this |the |that |my |an? )?(?:image|picture|photo)|prompts? for (?:an? |the |this )?(?:[\w-]+ )?(?:image|picture|photo))\b/],
+    [3, /\b(?:images?|pictures?|photos?|illustrations?|prompts?)\b/],
+  ],
+  remix: [
+    [5, /\b(?:remix(?:es|ed|ing)?|recreat(?:e|es|ed|ing)|re-?imagin(?:e|ed|ing)|restyl(?:e|ed|ing)|redesign(?:s|ed|ing)?|in the style of|inspired by|same (?:style|vibe|look|feel)|make (?:it|this|that|these|them|everything) (?:look|feel) (?:more )?like|(?:look|feel)s? like (?:this|these|that|the reference)|based on (?:this|these|that|the|my)|similar to|clone|turn (?:this|it|that|these) into|like (?:this|these|that) (?:one|reference|image|site|design))\b/],
+  ],
+  components: [
+    [6, /\b(?:components?|widgets?|ui kits?|design systems?|component sets?)\b/],
+    [4, /\b(?:toggles?|sliders?|drop ?downs?|modals?|tool ?bars?|tabs|tool ?tips?|date pickers?|input fields?|buttons?|check ?box(?:es)?)\b/],
+  ],
+  critique: [
+    [6, /\b(?:critiques?|(?:design|ui|ux|visual) (?:reviews?|audits?|feedback)|(?:review|audit|critique|judge|rate|roast) (?:this|it|my|the|these)|what do you think|what(?:'?s| is) wrong with|(?:give|get|want|any) (?:me |some |your )?(?:honest )?feedback|why (?:is|does|do|are) (?:this|it|these|the)\b[^.!?]{0,40}\b(?:bad|terrible|ugly|off|cheap|boring|wrong|weak))\b/],
+    [3, /\b(?:nicer|better|improve|polish|premium|terrible|ugly|boring|feedback|thoughts)\b/],
+  ],
+  canvas: [
+    [6, /\b(?:mood ?boards?|(?:arrange|re-?arrange|organi[sz]e|re-?organi[sz]e|tidy|declutter|line up|align|sort|group|spread out|clean up|label) (?:up |all |out )?(?:this|these|the|them|my|it|everything|all|by|into|canvas|board|images?|items?|references?|frames?))\b/],
+    [5, /\b(?:(?:exact|same) position|left-aligned|re-?lay ?out|(?:gap|space) between (?:rows|columns|sections|images)|the whole canvas)\b/],
+    [4, /\b(?:arrange|organi[sz]e|tidy|align|labels?|grid|groups?|overlap(?:ping|s)?|lay (?:it|them|these|this) out)\b/],
+  ],
+};
+/** Which skill a frame of each make belongs to. */
+const MAKES: Record<string, DesignSkill> = { "ad": "ad", "brand-kit": "brand", "site": "website", "clip": "motion", "storyboard": "storyboard", "app-screen": "app", "motion": "motion", "board": "canvas" };
+/** What a message can ask to have made: naming one of these outranks what is selected. */
+const KINDS: readonly DesignSkill[] = ["app", "website", "brand", "ad", "storyboard"];
+/** Panels that design something. The others only list what is there. */
+const PANELS: Record<string, DesignSkill> = { Palette: "brand", CampaignBrief: "ad", CampaignBriefForm: "ad", AdContactSheet: "ad", MotionAudition: "motion", BeatSheet: "storyboard" };
+
+const DENIED = /\b(?:not|no|without|instead of|don'?t (?:want|need|make|build)|never)\s+(?:(?:an?|the|any|another|make|build)\s+)*[\w-]+(?:\s+(?:pages?|sites?|apps?|screens?|boards?))?/g;
+/** Questions about Stash House itself, or about finding and counting saves, need no design skill. */
+const PRODUCT = /\b(?:stash house|autonomous mode|extension|chat history|new chat|credits?|shortcuts?|log ?(?:in|out)|sign ?(?:in|out)|undo|which models?|what models?|this button|settings?|drag(?:ging)? (?:and|n|&) drop|save button|upload(?:ing)?|full ?screen|layering)\b/;
+const ASKING = /^(?:(?:hi|hey|hello|ok|so|and|please)[,!]?\s+)*(?:what|how|why|where|when|who|which|can|could|does|do|is|are|did)\b/;
+const LOOKUP = /^(?:(?:please|can you|could you)\s+)*(?:is there (?:any|some)\w*|are there (?:any|some)\w*|do (?:i|we) have|how many|count|find|search|list|show(?: me)?|where (?:is|are)|which|open|delete|remove|save|download|rename|undo)\b/;
+/** Trouble with Stash House, not a design request. */
+const TROUBLE = /\b(?:error|bug) reports?\b|\bwrite (?:me |up )?(?:a |an )?report\b|^(?:i )?(?:can'?t|cannot|unable to) (?:drag|upload|save|open|preview|select)\b/;
+/** The part of a message that asks for something to be made. A kind named elsewhere may only be copy or an aside. */
+const ASKED = /\b(?:make|build|create|design|mock ?up|generate|turn|give me|want|need|start)\b[^.!?;:\n]{0,80}/g;
+/** A long message says what it wants first. What follows is mostly detail and copy. */
+const OPENING = 400, LATER = 3;
+const THANKS = /^(?:thanks?(?: you)?|thx|ok(?:ay)?|cool|great|perfect|nice|love it|hi|hey|hello)[.! ]*$/;
+
+const plain = (s: string) => s.trim().toLowerCase().replace(/[’‘]/g, "'").replace(/\s+/g, " ");
+const skillOf = (f: { makeType: string; device?: string | null }): DesignSkill | undefined => (f.makeType === "site" && f.device === "iphone" ? "app" : MAKES[f.makeType]);
+type Scores = Partial<Record<DesignSkill, number>>;
+const entries = (s: Scores) => Object.entries(s) as [DesignSkill, number][];
+const top = (s: Scores) => Math.max(0, ...Object.values(s));
+
+function scoreWords(text: string): Scores {
+  const said = plain(text).replace(DENIED, " "), start = said.slice(0, OPENING), rest = said.slice(OPENING), out: Scores = {};
+  for (const name of DESIGN_SKILL_NAMES) {
+    const find = (part: string) => WORDS[name].find(([, re]) => re.test(part))?.[0] ?? 0;
+    const n = Math.max(find(start), rest ? find(rest) - LATER : 0);
+    if (n > 0) out[name] = n;
+  }
+  // An "app landing page" is a page about an app, and a mobile site is still a site.
+  if (out.website === 6 && (out.app === 5 || /\b(?:page|site|website)s? for (?:[\w'-]+ ){0,4}apps?\b/.test(start))) delete out.app;
+  return out;
+}
+
+/** A question about the app, a search of the library or a problem report. */
+const notDesign = (text: string, own: Scores) =>
+  THANKS.test(text) || TROUBLE.test(text) || (LOOKUP.test(text) && top(own) < 5)
+  || (ASKING.test(text) && PRODUCT.test(text) && !/\b(?:make|build|design|create|redesign|fix)\b/.test(text));
+
+/** The skills for one message, best first: at most two, and none when it is not about design. */
+export function routeSkills(req: SkillRequest): DesignSkill[] {
+  if (req.panel) return PANELS[req.panel] ? [PANELS[req.panel]!] : [];
+  const text = plain(req.message);
+  const own = scoreWords(req.message), scores: Scores = { ...own };
+  if (notDesign(text, own)) return [];
+  // A short message that names nothing goes on with what was asked before.
+  if (top(own) < SECOND && text.split(" ").length <= 12)
+    for (const before of (req.earlier ?? []).slice(0, 3)) {
+      const then = scoreWords(before);
+      if (notDesign(plain(before), then)) continue;
+      // Words such as "button" are details, so only a clear subject carries over.
+      const said = entries(then).filter(([, n]) => n > SECOND);
+      if (!said.length) continue;
+      for (const [k, n] of said) scores[k] = Math.max(scores[k] ?? 0, n - 1);
+      break;
+    }
+  const about = new Set<DesignSkill>();
+  for (const f of req.frames ?? []) { const s = skillOf(f); if (s) about.add(s); }
+  if (req.siteStart) about.add("website");
+  if (!about.size && req.lastBuilt) { const s = skillOf(req.lastBuilt); if (s) about.add(s); }
+  const asked = scoreWords((text.replace(DENIED, " ").match(ASKED) ?? []).join(". "));
+  if (!KINDS.some((k) => (own[k] ?? 0) >= 5 && (asked[k] ?? 0) >= 5)) for (const s of about) {
+    for (const k of KINDS) if (k !== s && scores[k]) scores[k] = Math.min(scores[k]!, SECOND);
+    scores[s] = (scores[s] ?? 1) + CONTEXT;
+  }
+  const ranked = entries(scores).sort((a, b) => b[1] - a[1] || DESIGN_SKILL_NAMES.indexOf(a[0]) - DESIGN_SKILL_NAMES.indexOf(b[0]));
+  return ranked.filter(([, n], i) => n >= (i ? SECOND : FIRST)).slice(0, SKILLS_PER_MESSAGE).map(([k]) => k);
+}

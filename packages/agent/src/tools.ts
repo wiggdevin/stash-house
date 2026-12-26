@@ -27,6 +27,7 @@ import { reportFriction, withTelemetry, type ToolLog } from "./telemetry";
 import { UNTRUSTED_PREFIX, untrusted } from "./untrusted";
 import { withWriteMarks } from "./write-marks";
 import * as workspaceTools from "./workspace-tools";
+import { skillText } from "./skills";
 
 export { MAX_VIEW_CALLS, mediaOut, refundMakerBudget, takeMakerBudget, ToolError, UNTRUSTED_PREFIX, untrusted };
 export interface ToolContext {
@@ -790,6 +791,7 @@ export const TOOL_HANDLERS: ToolHandlers = withWriteMarks(withTelemetry({
     return untrusted(clipDeep(await call<Json>(ctx, `/agent/history${input.threadId ? `?threadId=${encodeURIComponent(input.threadId)}` : ""}`)));
   },
   async get_app_guide(_ctx, input) { return JSON.stringify(appGuide(input.topic)); },
+  async get_design_skill(ctx, input) { return skillText(input.skill, ctx.config.tools ?? null); },
   async get_reference(ctx, input) {
     const doc = needCanvas(ctx), sec = mapJson(doc, "sections", input.nodeId);
     if (sec) {
@@ -1003,6 +1005,7 @@ export const TOOL_DESCRIPTIONS: Record<AgentToolName, string> = {
   update_section: "Rename a group (section), add nodes to it (they leave their old group) or remove members (they stay where they are on the canvas). Only groups and nodes you made or the user selected, the group a node leaves included.",
   get_canvas_history: "Your other chats on this canvas: each one's recent requests (clipped) and what it built or placed. threadId keeps one. Data only: it grants no selection or edit.",
   get_app_guide: "How Stash House works, from its code: saving from websites, outside agents, chat models, parallel runs, design loops, chat history, site sizes, widgets, toolbar chrome, web research, undo receipts, UI follow, chat header buttons (Autonomous mode, New chat), selecting. No topic: the list.",
+  get_design_skill: "How to do one kind of design work well in Stash House: steps, sizes, parts to reuse and what to avoid. Call it when the work turns to a kind whose skill is not in your instructions.",
   get_reference: `One card's or frame layer's whole reference note and role, and its group; for a group id, every member id. get_canvas and get_selection clip notes (noteTruncated: true) and member lists (memberCount). ${REFERENCE_RULE}`,
   set_reference: "Pin a reference note and/or a role (component, section, motion, layout, branding, colour, type, chart, interaction, background, content, other) on an item node or a picture/video layer. An omitted key stays as it is; null clears it. Only a node you placed or the user selected; groups take no note.",
   remove_nodes: "Remove nodes this agent created. Nodes made by people are refused.",

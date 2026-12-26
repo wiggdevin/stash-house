@@ -1,0 +1,121 @@
+import { AGENT_TOOL_NAMES, DESIGN_SKILL_NAMES, FENCED_RUN_TOOLS, SEAT_RUN_TOOLS, type DesignSkill } from "@stash/schema";
+import { describe, expect, it } from "vitest";
+import { routeSkills, skillBlock, SKILLS_PER_MESSAGE, skillText, type SkillRequest } from "../src/skills";
+
+const site = { makeType: "site" }, phone = { makeType: "site", device: "iphone" };
+type Case = [message: string, first: DesignSkill | null, more?: Omit<SkillRequest, "message">];
+/** Made-up messages in the shapes people really use. The first skill is the one that must lead. */
+const CASES: Case[] = [
+  // Phone apps
+  ["design a mobile app for tracking houseplants", "app"],
+  ["make me three iphone screens for a sleep tracker", "app"],
+  ["I need an app for dog walkers and their clients", "app"],
+  ["mock up an onboarding flow for a budgeting app", "app"],
+  ["Take everything I selected and create a mobile application for vintage watch collectors", "app"],
+  ["design an ios home screen for a running club", "app", { lastBuilt: site }],
+  ["make the tab bar darker", "app", { frames: [phone] }],
+  ["bigger photo on the second screen", "app", { frames: [phone] }],
+  // Websites
+  ["build me a landing page for a pottery studio", "website"],
+  ["design a landing page for my agency on a mobile phone, I should be able to scroll it", "website"],
+  ["make a mobile site for a surf brand", "website"],
+  ["landing page for our mobile app", "website"],
+  ["one-pager for a jazz festival", "website"],
+  ["make the headline smaller and give it more room", "website", { frames: [site] }],
+  ["i feel like the grey is too light, can it go darker", "website", { frames: [site] }],
+  ["Fix the copy. running: orders, emails, ads. Keep the rest.", "website", { frames: [site] }],
+  ["make the first page say hello", "website", { siteStart: true }],
+  ["no, go back to the earlier one", "website", { lastBuilt: site }],
+  // Brand
+  ["create a brand kit for a coffee roaster", "brand"],
+  ["give me a logo and wordmark for a bike shop", "brand"],
+  ["pick a color palette for a spa", "brand"],
+  // Ads
+  ["make an instagram ad for iced tea", "ad"],
+  ["poster for a neighborhood film night", "ad"],
+  ["turn this into a social post", "ad", { frames: [site] }],
+  // Motion and storyboards
+  ["animate this logo reveal", "motion", { frames: [{ makeType: "motion" }] }],
+  ["give me a kinetic title sequence", "motion"],
+  ["make the transition slower", "motion", { frames: [{ makeType: "clip" }] }],
+  ["make a storyboard for a 30 second sneaker film", "storyboard"],
+  ["write a video prompt for a rainy street scene", "storyboard"],
+  // Pictures
+  ["generate a photo of a red kettle on a stove", "picture"],
+  ["remix this image with softer light", "picture"],
+  // Remix, components, critique, canvas
+  ["restyle it to match the reference", "remix"],
+  ["make it look like the second reference", "remix"],
+  ["build a pricing toggle component", "components"],
+  ["design a date picker", "components"],
+  ["what do you think of this?", "critique"],
+  ["why does this look so cheap", "critique"],
+  ["tidy up the board into sections", "canvas"],
+  ["arrange these by color", "canvas"],
+  ["put the new picture in the exact position and size of the old picture", "canvas"],
+  // Carried on from the message before
+  ["yes, go with your picks", "app", { earlier: ["design a mobile app for beekeepers"] }],
+  ["run", "storyboard", { earlier: ["ok", "make a storyboard for a perfume film"] }],
+  // Nothing to design
+  ["thanks!", null],
+  ["what is on this canvas?", null],
+  ["how many images do I have", null],
+  ["is there anything in the library that is bright and fun", null, { earlier: ["make me a landing page"] }],
+  ["can i drag and drop pictures in here? where is the save button", null, { earlier: ["design a mobile app"] }],
+  ["cant drag anything", null, { earlier: ["design a mobile app"] }],
+  ["write me an error report about the timeout", null, { frames: [site] }],
+  ["how do i preview it full screen", null, { lastBuilt: site }],
+  ["how do I upload my references", null],
+  ["find more like this", null],
+];
+
+describe("choosing design skills", () => {
+  it.each(CASES)("%s", (message, first, more) => {
+    expect(routeSkills({ message, ...more })[0] ?? null).toBe(first);
+  });
+
+  it("never picks more than two, and never one twice", () => {
+    const got = routeSkills({ message: "Design an iPhone app, a landing page, a logo, an instagram ad and a storyboard", frames: [site, phone, { makeType: "ad" }] });
+    expect(got).toHaveLength(SKILLS_PER_MESSAGE);
+    expect(new Set(got).size).toBe(got.length);
+  });
+
+  it("follows the panel a message opens", () => {
+    expect(routeSkills({ message: "colors please", panel: "Palette" })).toEqual(["brand"]);
+    expect(routeSkills({ message: "design an app", panel: "Gallery" })).toEqual([]);
+  });
+
+  it("does not carry a passing detail into the next message", () => {
+    expect(routeSkills({ message: "this one", earlier: ["i like that button"] })).toEqual([]);
+  });
+
+  it("gives what is named first in a long message more weight than its copy", () => {
+    const copy = "Keep every word of the copy exactly as it is and change nothing else at all on it. ".repeat(6);
+    expect(routeSkills({ message: `Update this landing page. ${copy} The last row says: instagram, posters and flyers.` })).toEqual(["website"]);
+  });
+});
+
+const mentions = (text: string) => AGENT_TOOL_NAMES.filter((n) => new RegExp(`\\b${n}\\b`).test(text));
+
+describe("skill text", () => {
+  it.each([["fenced", FENCED_RUN_TOOLS], ["seat", SEAT_RUN_TOOLS], ["none", []]] as const)("names no tool a %s run lacks", (_name, list) => {
+    const tools = new Set<string>(list);
+    for (const name of DESIGN_SKILL_NAMES) {
+      const block = skillBlock([name], tools);
+      expect(mentions(block).filter((t) => !tools.has(t)), name).toEqual([]);
+      expect(skillText(name, tools).length, name).toBeGreaterThan(200);
+    }
+  });
+
+  it("offers the other skills only to a run that can load them", () => {
+    expect(skillBlock([], new Set())).toBe("");
+    const block = skillBlock(["app"], new Set<string>(AGENT_TOOL_NAMES));
+    expect(block).toContain('<design_skill name="app">');
+    expect(block).toMatch(/Other design skills: website \(Websites\)/);
+    expect(block).not.toMatch(/Other design skills:[^\n]*\bapp \(/);
+  });
+
+  it("stays short enough to send with every message", () => {
+    for (const name of DESIGN_SKILL_NAMES) expect(Buffer.byteLength(skillText(name, null)), name).toBeLessThan(6_500);
+  });
+});

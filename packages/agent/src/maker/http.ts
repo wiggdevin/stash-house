@@ -1,4 +1,4 @@
-import { agentEditRefusal, findFreeCentre, frameChildIds, get, getFrame, makeFrames, obstacles, PLACEMENT_GAP, removeOwnNodes, type OpOrigin } from "@stash/doc";
+import { agentEditRefusal, findFreeCentre, frameChildIds, get, getFrame, isSitePageView, makeFrames, obstacles, PLACEMENT_GAP, removeOwnNodes, type OpOrigin } from "@stash/doc";
 import { isRenderActive, MAKER_RUN_CAPS, mediaUrl, type Make, type MakeType, type MediaRef, type RenderStateResponse } from "@stash/schema";
 import * as Y from "yjs";
 import type { Doc } from "yjs";
@@ -161,6 +161,15 @@ export function editRefusal(ctx: ToolContext, doc: Doc, id: string, grants?: { g
     ...(grants ?? {}),
     ownerAutonomy: isOwnerAutonomous(ctx),
   });
+}
+/**
+ * editRefusal for a site's own frame. The screens of a phone app are page views of one site, and the person selects the
+ * screen they mean, so a selected screen counts as selecting the app.
+ */
+export function siteEditRefusal(ctx: ToolContext, doc: Doc, id: string): string | null {
+  const owner = getFrame(doc, id), selected = ctx.config.context.selectedNodeIds;
+  const screen = ctx.config.mode !== "google" && owner?.device === "iphone" && !!owner.makeId && selected.some((s) => { const v = getFrame(doc, s); return !!v && isSitePageView(v) && v.makeId === owner.makeId; });
+  return agentEditRefusal(doc, id, origin(ctx), screen ? [...selected, id] : selected, { ownerAutonomy: isOwnerAutonomous(ctx) });
 }
 export function assertEditableIds(ctx: ToolContext, doc: Doc, ids: readonly string[], suffix: string, grants?: { grantFrameIds?: readonly string[] }): void {
   const problems = [...new Set(ids)].flatMap((id) => { const why = editRefusal(ctx, doc, id, grants); return why ? [why] : []; });

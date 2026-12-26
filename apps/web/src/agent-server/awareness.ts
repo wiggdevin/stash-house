@@ -14,7 +14,7 @@ const clipName = (v: unknown) => { const s = typeof v === "string" ? v.replace(/
 export const sentBytes = (v: unknown) => Buffer.byteLength(JSON.stringify(v).replace(/</g, "\\u003c"));
 const originOf = (conversationId: string) => `agent:chat.${conversationId}`;
 
-export interface CanvasSnap { frames: { id: string; name: string; makeType: string; makeId: string | null; createdBy: string | null }[]; items: { by: string | null; title: string }[]; sections: string[]; cards: number; }
+export interface CanvasSnap { frames: { id: string; name: string; makeType: string; makeId: string | null; createdBy: string | null; device?: string }[]; items: { by: string | null; title: string }[]; sections: string[]; cards: number; }
 interface LibraryBlock { items: number; boards: number; kinds: Record<string, number>; boardTitles: string[]; }
 interface HistoryThread { thread: string; date: string; turns: number; built: { name: string; make: string }[]; placed: number; writes: Record<string, number>; }
 interface SinceBlock { added: string[]; removed: string[]; }
@@ -31,7 +31,7 @@ export async function readCanvasSnap(canvasId: string, timeoutMs: number, runId?
   try {
     const grant = runId ? runCanvasPeerGrant(runId, canvasId) : openCanvasPeerGrant(canvasId);
     return await withCanvasPeer(grant.documentName, (doc) => ({
-      frames: listFrames(doc).map((f) => { const raw = f as unknown as Record<string, unknown>; return { id: f.id, name: typeof f.name === "string" ? f.name : "", makeType: typeof f.makeType === "string" ? f.makeType : "", makeId: typeof f.makeId === "string" ? f.makeId : null, createdBy: typeof raw.createdBy === "string" ? raw.createdBy : null }; }),
+      frames: listFrames(doc).map((f) => { const raw = f as unknown as Record<string, unknown>; return { id: f.id, name: typeof f.name === "string" ? f.name : "", makeType: typeof f.makeType === "string" ? f.makeType : "", makeId: typeof f.makeId === "string" ? f.makeId : null, createdBy: typeof raw.createdBy === "string" ? raw.createdBy : null, ...(typeof f.device === "string" ? { device: f.device } : {}) }; }),
       items: listItemNodes(doc).map((n) => ({ by: typeof n.createdBy === "string" ? n.createdBy : null, title: typeof n.cache?.title === "string" ? n.cache.title : "" })),
       sections: listGroups(doc).map((g) => g.name), cards: listCards(doc).length,
     }), { timeoutMs, token: grant.token });
@@ -130,7 +130,7 @@ export function siteReadGrants(scope: StoreScope, canvasId: string, snap: Canvas
   const out = new Map<string, { makeId: string; rev: number }>();
   if (!snap) return out;
   const makes = new MakeStore(getStore(scope)), selected = new Set(selectedNodeIds), frames = new Map(snap.frames.map((f) => [f.id, f]));
-  const want: { frameId: string; makeId: string }[] = snap.frames.filter((f) => selected.has(f.id) && f.makeType === "site" && f.makeId).map((f) => ({ frameId: f.id, makeId: f.makeId! }));
+  const want: { frameId: string; makeId: string }[] = snap.frames.filter((f) => selected.has(f.id) && f.makeType === "site" && f.makeId).map((f) => ({ frameId: (f.device === "iphone" && makes.get(f.makeId!)?.frameId) || f.id, makeId: f.makeId! }));
   for (let i = history.length - 1; i >= 0; i--)
     for (const e of [...history[i]!.events].reverse()) {
       const m = e.type === "tool_result" && e.ok && SITE_MAKE_TOOLS.has(e.name) ? MAKE_MARK.exec(e.summary) : null;
