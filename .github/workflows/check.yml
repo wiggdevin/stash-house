@@ -81,24 +81,24 @@ jobs:
       # looks for. Nothing is downloaded when the cache holds it.
       - name: Install headless Chromium
         run: pnpm --filter @stash/maker exec playwright-core install --only-shell chromium
-      - name: Install ffmpeg and the stand-in for Arial
+      - name: Install ffmpeg and the fonts
         run: |
           sudo apt-get -o Acquire::Retries=3 update
-          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends ffmpeg fonts-liberation
-      # Ubuntu falls back on DejaVu Sans, which is a sixth wider than the system font of a Mac. The Motion Studio
-      # fixtures leave no room for that.
-      - name: Fall back on a font as wide as the Mac's
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends ffmpeg fonts-inter fonts-liberation
+      # Text without a font of its own is drawn in the system font. Ubuntu's is DejaVu Sans, which is a sixth wider than
+      # the Mac's, and the Motion Studio fixtures leave no room for that. Inter is close to the Mac's.
+      - name: Make Inter the system font
         run: |
           mkdir -p ~/.config/fontconfig
           cat > ~/.config/fontconfig/fonts.conf <<'XML'
           <?xml version="1.0"?>
           <!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
           <fontconfig>
-            <alias binding="same"><family>system-ui</family><prefer><family>Liberation Sans</family></prefer></alias>
-            <alias binding="same"><family>sans-serif</family><prefer><family>Liberation Sans</family></prefer></alias>
+            <alias binding="same"><family>system-ui</family><prefer><family>Inter</family></prefer></alias>
+            <alias binding="same"><family>sans-serif</family><prefer><family>Inter</family></prefer></alias>
           </fontconfig>
           XML
-          test "$(fc-match -f '%{family}' system-ui)" = "Liberation Sans"
+          test "$(fc-match -f '%{family}' system-ui)" = Inter
       # Ubuntu keeps user namespaces from programs without an AppArmor profile, and Chromium builds its sandbox from
       # them. The sandbox stays on, so the runner has to allow it.
       - name: Let Chromium start its sandbox

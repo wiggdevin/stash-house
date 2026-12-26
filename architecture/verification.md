@@ -27,8 +27,8 @@ For another build set `STASH_CHROMIUM_PATH`. Where a tool is missing its tests a
 with a message. With `CI` set they fail instead.
 CI splits the check over two jobs with `STASH_CHECK_PART`: `renders` runs the maker package
 and the web test files that look for one of the two tools, `rest` runs everything else.
-On Linux the Motion Studio tests need a fallback font about as wide as the Mac's; the
-`renders` job in `.github/workflows/check.yml` shows how to set one.
+On Linux the Motion Studio tests need Inter as the system font, which is close to the
+Mac's; the `renders` job in `.github/workflows/check.yml` shows how to set it.
 
 Run one suite per host at a time because the sync tests reserve fixed ports.
 
