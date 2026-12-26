@@ -210,14 +210,16 @@ describe("media in a spec", () => {
     const photo = (n: number) => JSON.parse(motion().version(p.id, n)!.specJson).slots.find((s: { id: string }) => s.id === "photo").media;
     const png = { root: "store", path: saveUpload(await sharp({ create: { width: 4, height: 4, channels: 3, background: "#fff" } }).png().toBuffer(), getStore(scope())).path } as const;
     let n = 0;
-    // An address, a library file or a video in a picture's place is refused as it comes; any other name is taken out.
+    // An address, a library file or a video in a picture's place is refused as it comes, and so is any other name.
     for (const media of [{ root: "remote", url: "https://example.com/a.png" }, { root: "library", path: "a/b.png" }, { root: "store", path: p.source.file }]) expect(await hand(0, media)).toMatchObject({ status: 422, code: "media" });
-    for (const media of [gone, png]) { expect((await hand(n, media)).text).toContain(`revision ${++n}`); expect(photo(n)).toBeNull(); }
+    for (const media of [gone, png]) expect(await hand(0, media)).toMatchObject({ status: 422, error: expect.stringContaining("not a file the person put in") });
+    expect((await hand(n, null)).text).toContain(`revision ${++n}`); expect(photo(n)).toBeNull();
     // A person's own has to be a file of this workspace, of a kind the slot can show.
     for (const media of [gone, { root: "store", path: p.source.file }] as const) expect(() => editProject(scope(), p.id, n, { op: "media", slot: "photo", swap: { media } })).toThrow();
     expect(editProject(scope(), p.id, n, { op: "media", slot: "photo", swap: { media: png } }).revision).toBe(n + 1);
-    // No later version names it, and the cleaner still leaves it, because that one can be brought back.
-    const later = informed(p.id, { baseRevision: n + 1 }); expect((await send(later, "motion_submit_spec", { baseRevision: n + 1, spec: spec() })).text).toContain(`revision ${n + 2}`);
+    // Once the person takes it out, no later version names it, and the cleaner still leaves it, because that one can be brought back.
+    editProject(scope(), p.id, n + 1, { op: "media", slot: "photo", swap: { media: null } });
+    const later = informed(p.id, { baseRevision: n + 2 }); expect((await send(later, "motion_submit_spec", { baseRevision: n + 2, spec: spec() })).text).toContain(`revision ${n + 3}`);
     expect([deleteUploads([png.path], getStore(scope())), uploadExists(png.path, getStore(scope()))]).toEqual([0, true]);
   });
 });

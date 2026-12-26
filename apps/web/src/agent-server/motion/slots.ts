@@ -24,31 +24,42 @@ const sameCut = (a: MotionStudioProvenance, b: MotionStudioProvenance) => a.from
 /**
  * What a run may not change by what it sends: a person's own media, where a stored picture came from, and that the
  * piece was rebranded. A picture whose frame or region is new comes back empty, to be cut again. `first` is what the
- * person had when they asked: a slot of theirs that an earlier hand-in left out gets their media back when it returns.
+ * person had when they asked: a slot of theirs that an earlier version left out gets their media back when it returns.
  */
 export function keepMedia(sent: MotionStudioSpec, base: MotionStudioSpec | null, first: MotionStudioSpec | null = null): { spec: MotionStudioSpec; problems: string[]; notes: string[] } {
-  if (!base) return { spec: { ...sent, slots: sent.slots.map((s) => settle(s, undefined, [])) }, problems: [], notes: [] };
+  const problems: string[] = [], notes: string[] = [];
+  if (!base) return { spec: { ...sent, slots: sent.slots.map((s) => settle(s, undefined, [], problems)) }, problems, notes };
   const gone = (first?.slots ?? []).filter((s) => s.kind !== "text" && s.media && s.provenance.from === "user" && !base.slots.some((b) => b.id === s.id));
-  const old = [...base.slots, ...gone].filter((s): s is MediaSlot => s.kind !== "text"), problems: string[] = [], notes: string[] = [];
+  const old = [...base.slots, ...gone].filter((s): s is MediaSlot => s.kind !== "text");
   const slots = sent.slots.map((s): MotionStudioSlot => {
     const was = old.find((o) => o.id === s.id), own = was?.media && was.provenance.from === "user" ? was : undefined;
-    if (!own) return settle(s, was, old);
+    if (!own) return settle(s, was, old, problems);
     if (own.kind !== s.kind) { problems.push(`slot "${s.id}" holds the person's own ${own.kind === "audio" ? "sound" : own.kind}, so it stays ${own.kind === "video" ? "a" : "an"} ${own.kind} slot`); return s; }
     if (s.media && !same(s.media, own.media) || s.provenance.from !== "user") notes.push(`slot "${s.id}" holds the person's own ${own.kind === "audio" ? "sound" : "picture"}, which stays`);
     // The alt text, the crop and the in and out points belong to that file.
     const { alt, crop, inMs, outMs } = own as Partial<Extract<MediaSlot, { kind: "video" }>>;
     return { ...s, media: own.media, provenance: own.provenance, ...(s.kind === "audio" ? { inMs } : { alt, crop }), ...(s.kind === "video" ? { inMs, outMs } : {}) } as MotionStudioSlot;
   });
-  for (const o of old) if (o.media && o.provenance.from === "user" && !sent.slots.some((s) => s.id === o.id)) notes.push(`the person's own ${o.kind === "audio" ? "sound" : "picture"} in slot "${o.id}" is no longer in the piece; put that slot back unless the request was to remove it`);
+  // Out of the piece, it would be out of every later version too. Only the person takes it out.
+  const shows = (spec: MotionStudioSpec) => new Set([...readMotionMarkup(spec.html).markup.parts.values()].map((p) => p.el.slot)), before = shows(base), after = shows(sent);
+  for (const o of base.slots) {
+    if (o.kind === "text" || !o.media || o.provenance.from !== "user") continue;
+    const what = `slot "${o.id}" holds the person's own ${o.kind === "audio" ? "sound" : "picture"}, which only they can take out`;
+    if (!sent.slots.some((s) => s.id === o.id)) problems.push(`${what}; put the slot back${before.has(o.id) ? `, and an element with data-slot="${o.id}" that shows it` : ""}`);
+    else if (before.has(o.id) && !after.has(o.id)) problems.push(`${what}, and no element shows it any more; keep one with data-slot="${o.id}"`);
+  }
   const theirs = new Set(slots.flatMap((s) => (s.kind !== "text" && s.media && s.provenance.from === "user" ? [s.id] : [])));
   return { spec: { ...sent, ...(base.rebranded ? { rebranded: true as const } : {}), slots, report: { ...sent.report, reused: sent.report.reused.filter((r) => !theirs.has(r.slot)) } }, problems, notes };
 }
-function settle(s: MotionStudioSlot, was: MediaSlot | undefined, old: readonly MediaSlot[]): MotionStudioSlot {
+function settle(s: MotionStudioSlot, was: MediaSlot | undefined, old: readonly MediaSlot[], problems: string[]): MotionStudioSlot {
   if (s.kind === "text" || s.kind === "audio") return s;
   // A stored cut stays a cut, whatever the run calls it.
   const cut = s.media && old.find((o) => o.provenance.from === "reference" && same(o.media, s.media)), now = cut && s.provenance.from === "user" ? { ...s, provenance: cut.provenance } : s;
-  // Only a person puts their own media in. A file that a run calls theirs and that is not is taken out, or footage of the video could pass for new work.
-  if (now.provenance.from === "user") return now.media && !old.some((o) => o.provenance.from === "user" && same(o.media, now.media)) ? { ...now, media: null } : now;
+  // Only a person puts their own media in. A file that a run calls theirs and that is not is refused, or footage of the video could pass for new work.
+  if (now.provenance.from === "user") {
+    if (now.media && !old.some((o) => o.provenance.from === "user" && same(o.media, now.media))) problems.push(`slot "${s.id}" names media that is not a file the person put in; send it with media null, and with the provenance of its place in the video if it is to be cut from there`);
+    return now;
+  }
   const known = [...(was ? [was] : []), ...old].find((o) => o.media && o.kind === now.kind && sameCut(o.provenance, now.provenance));
   // How far stored footage reaches is known from the store, never from what a run says.
   if (now.kind === "video" && now.provenance.from === "reference") {

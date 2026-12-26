@@ -294,28 +294,33 @@ describe("a person's own picture", () => {
     await send(r, "motion_patch_spec", { baseRevision: 3, parts: ["photo"], patch: { slots: [slot(wants())] } });
     expect(slot(stored(p.id))).toMatchObject({ media: mine, provenance: { from: "user" } }); expect(stored(p.id).report.reused).toEqual([]);
   });
-  it("comes back when a run leaves its slot out and then puts it back", async () => {
+  it("cannot be taken out by a run, neither its slot nor the place in the markup that shows it", async () => {
     const p = project(undefined, resolveFfmpeg() ? moving() : undefined), mine = { root: "store" as const, path: await own("#aa0000") }, all = wants({ from: "user" });
     await send(informed(p.id), "motion_submit_spec", { baseRevision: 0, spec: all });
     editProject(scope(), p.id, 1, { op: "media", slot: "photo", swap: { media: mine, alt: "My mug" } });
-    const had = stored(p.id), without = { ...had, slots: had.slots.filter((s) => s.id !== "photo") };
-    expect(keepMedia(without, had).notes.join()).toContain("put that slot back");
+    const had = stored(p.id), r = informed(p.id, { baseRevision: 2 }), renamed = JSON.parse(JSON.stringify(all).replaceAll("photo", "shot")), unshown = { ...had, html: had.html.replace(/<img[^>]*>/, ""), styles: { card: had.styles.card, title: had.styles.title, other: had.styles.other } };
+    for (const [tool, input] of [["motion_submit_spec", { spec: renamed }], ["motion_submit_spec", { spec: unshown }], ["motion_patch_spec", { parts: ["photo"], patch: { html: { photo: '<div data-part="photo"></div>' } } }]] as const) {
+      const out = await send(r, tool, { baseRevision: 2, ...input });
+      expect([out.status, out.error]).toEqual([422, expect.stringMatching(/slot "photo" holds the person's own picture.*(put the slot back|data-slot="photo")/)]);
+    }
+    expect([motion().project(p.id)!.revision, slot(stored(p.id))]).toEqual([2, expect.objectContaining({ media: mine })]);
+    // The person can take it out, and then a run may leave the slot out too.
+    editProject(scope(), p.id, 2, { op: "media", slot: "photo", swap: { media: null } });
+    expect((await send(informed(p.id, { baseRevision: 3 }), "motion_submit_spec", { baseRevision: 3, spec: renamed })).status).toBe(200);
+  });
+  it("comes back when a version without its slot gets the slot again", async () => {
+    const mine = { root: "store" as const, path: await own("#aa0000") }, all = wants({ from: "user" }), had = wants({ from: "user" }, { media: mine, alt: "My mug" } as never), without = { ...had, slots: had.slots.filter((s) => s.id !== "photo") };
     expect(slot(keepMedia(all, without, had).spec)).toMatchObject({ media: mine, alt: "My mug", provenance: { from: "user" } });
-    // The same through what a run really sends: once without the slot, then with it.
-    const r = informed(p.id, { baseRevision: 2 }), renamed = JSON.parse(JSON.stringify(all).replaceAll("photo", "shot"));
-    expect((await send(r, "motion_submit_spec", { baseRevision: 2, spec: renamed })).text).toContain("put that slot back");
-    expect(stored(p.id).slots.some((s) => s.id === "photo")).toBe(false);
-    await send(r, "motion_submit_spec", { baseRevision: 3, spec: all });
-    expect(slot(stored(p.id))).toMatchObject({ media: mine, alt: "My mug", provenance: { from: "user" } });
     // Left out for good, it stays out; and without the person's version there is nothing to give back.
-    expect(keepMedia(without, without, had).spec.slots.some((s) => s.id === "photo")).toBe(false);
+    expect(keepMedia(without, without, had)).toMatchObject({ problems: [], spec: { slots: [{ id: "words" }] } });
     expect(slot(keepMedia(all, without).spec).media ?? null).toBeNull();
   });
   it("cannot be claimed by a run for a picture that was cut from the video", () => {
     const cutOne = { root: "store" as const, path: `uploads/u_${"a".repeat(32)}.png` }, base = wants(cut(), { media: cutOne } as never);
     expect(slot(keepMedia(wants({ from: "user" }, { media: cutOne } as never), base).spec)).toMatchObject({ media: cutOne, provenance: { from: "reference" } });
-    // Nor can it call any other stored file the person's: on the first version, or on a later one.
-    for (const from of [null, base]) expect(slot(keepMedia(wants({ from: "user" }, { media: { root: "store", path: `uploads/u_${"b".repeat(32)}.mp4` } } as never), from).spec).media).toBeNull();
+    // Nor can it call any other stored file the person's: on the first version, or on a later one. It hears of it, and no slot is emptied behind its back.
+    for (const from of [null, base]) expect(keepMedia(wants({ from: "user" }, { media: { root: "store", path: `uploads/u_${"b".repeat(32)}.png` } } as never), from).problems).toEqual([expect.stringMatching(/slot "photo".*not a file the person put in.*media null/)]);
+    expect(keepMedia(wants({ from: "user" }), null).problems).toEqual([]);
     // Nor can a run name a file as cut from the video that no version had there.
     expect(slot(keepMedia(wants(cut({ frameMs: 100 }), { media: cutOne } as never), base).spec).media).toBeNull();
   });
