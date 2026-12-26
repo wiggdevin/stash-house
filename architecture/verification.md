@@ -86,7 +86,7 @@ never from a cloud thread.
 |---|---|
 | `stash.db`, `canvas.db` | `--db`, `--canvas-db` |
 | `store/`, with its layout marker | `--store`, the folder `STASH_STORE_MEDIA` names |
-| `agent-run-journal/`, when there is one | beside `stash.db`: the undo data of agent runs without a receipt yet |
+| `agent-run-journal/`, when there is one | beside `--db`, so give exactly the path in `STASH_DB`: the undo data of agent runs without a receipt yet |
 | `library/` | `--library`, the folder `STASH_DATA_HOME` names; say `--without-library` to leave it out |
 
 Not in it: caches and scratch folders beside `stash.db` (`media-previews`, `ephemeral`, `motion-work`), agent command

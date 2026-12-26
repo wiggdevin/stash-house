@@ -368,7 +368,7 @@ describe("backup and restore of every store", { timeout: 60_000 }, () => {
 
   it("leaves a stopped restore in a state the app does not open, and a failed backup leaves nothing", async () => {
     const c = seed(), library = join(c.dir, "library");
-    put(join(library, "packets/one/packet.json"), "{}");
+    put(join(library, "library.json"), "{}"); put(join(library, "packets/one/packet.json"), "{}");
     const { folder } = await takeFullBackup({ ...c.input, library }), stop = (to: string, when: string) => expect(() => restoreFullBackup({ from: folder, to }, { at: (step: string, made?: string) => { if ((made ?? step) === when) throw new Error("stopped"); } }), when).toThrow(/not usable.*stopped/);
     // From the second folder on. Before that the target is empty, or holds one empty folder.
     const folders = (readFullBackup(folder).folders as string[]).filter((f) => f !== "store");
@@ -409,6 +409,8 @@ describe("backup and restore of every store", { timeout: 60_000 }, () => {
     await refused({ db: "stash.db" }, /full path/);
     await refused({ canvas: c.input.db }, /same file/);
     await refused({ store: undefined }, /full path/);
+    mkdirSync(join(c.dir, "empty")); await refused({ library: join(c.dir, "empty") }, /no library.json/);
+    symlinkSync(c.live, join(c.dir, "linked")); await refused({ db: join(c.dir, "linked/stash.db"), out: join(c.live, "agent-run-journal") }, /inside a folder that is backed up/);
     await refused({ library: undefined }, /full path/);
     cpSync(c.input.db, join(c.dir, "copy.db")); await refused({ db: join(c.dir, "copy.db") }, /called stash.db/);
     symlinkSync(c.input.db, personal(c.live, "link.png")); await refused({}, /link/);

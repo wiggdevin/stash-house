@@ -226,7 +226,9 @@ export async function takeFullBackup(input, deps = {}) {
   const givenDb = fullPath(input.db, "--db");
   if (basename(givenDb) !== DB) throw new BackupError(`--db must be a file called ${DB}: the agent run journals know their database by that name`);
   if (db === canvas) throw new BackupError("--db and --canvas-db are the same file");
-  const trees = [{ name: STORE, root: store }, { name: JOURNALS, root: join(dirname(givenDb), JOURNALS) }, ...(library ? [{ name: LIBRARY, root: library, skip: [".git"] }] : [])];
+  // The app does not open a library without this file. An unplugged disk can leave an empty folder in its place.
+  if (library && !existsSync(join(library, "library.json"))) throw new BackupError(`--library: ${library} has no library.json, so it is not a library`);
+  const trees = [{ name: STORE, root: store }, { name: JOURNALS, root: join(realpathSync.native(dirname(givenDb)), JOURNALS) }, ...(library ? [{ name: LIBRARY, root: library, skip: [".git"] }] : [])];
   if (trees.some(({ root }) => inside(out, root))) throw new BackupError("--out must not be inside a folder that is backed up");
   outsideLibrary(out, "--out");
   // A disk that is unplugged takes its files with it, and an empty folder may be left in its place.
