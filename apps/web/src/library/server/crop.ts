@@ -3,6 +3,7 @@ import { existsSync, rmSync, statSync } from "node:fs";
 import { copyFile, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import sharp from "sharp";
 import { z } from "zod";
 import { MADE_BOARD_ID, StashItemSchema, UPLOAD_MAX_BYTES, type MediaRef, type StashItem } from "@stash/schema";
 import { buildUserItem, dataHome, getLibrary, MediaPathError, resolveAuthorizedStoreMedia, resolveMediaPath, saveUpload, sniffUpload, UploadError, workspaceMediaPath, type Store } from "@stash/data";
@@ -66,6 +67,8 @@ export function foreignStill(b: Uint8Array): "heic" | "tiff" | "bmp" | null {
   if (["II*\0", "MM\0*"].includes(text(0, 4))) return "tiff";
   return text(0, 2) === "BM" ? "bmp" : null;
 }
+/** The sRGB profile that sharp carries, for ImageMagick to convert to. */
+const srgbProfile = async () => (await sharp(await sharp({ create: { width: 1, height: 1, channels: 3, background: "#000" } }).withIccProfile("srgb").png().toBuffer()).metadata()).icc!;
 /**
  * A HEIC, TIFF or BMP picture (its first image) as a JPEG, or a PNG when it has transparency: upright, full size, with
  * its colour profile and without its other metadata (a phone photo holds its location). Nothing is stored.
@@ -84,10 +87,18 @@ export async function convertStill(bytes: Uint8Array, signal?: AbortSignal, bin 
     const size = await magickDecoder(bin).probe(file, coder, signal);
     if (size.width * size.height > CROP_MAX_SOURCE_PIXELS) throw new CropError(413, "the picture has too many pixels to convert");
     const [solid, space] = (await run(["identify", ...LIMITS, "-format", "%[opaque] %[colorspace]\\n", `${coder}:${file}[0]`], tmp, signal)).trim().split(" "), opaque = solid!.toLowerCase() === "true";
-    // Print colours (a CMYK TIFF) become screen colours: a CMYK JPEG or PNG is not shown right everywhere.
-    const colours = /^(sRGB|RGB|Gray|LinearGray)$/i.test(space ?? "") ? [] : ["-colorspace", "sRGB"];
-    const ext = opaque ? "jpg" : "png", out = join(tmp, `out.${ext}`);
-    await run([...LIMITS, `${coder}:${file}[0]`, "-auto-orient", "+repage", ...colours, "+profile", "!icc,*", ...(opaque ? ["-quality", "93", `jpeg:${out}`] : [`png:${out}`])], tmp, signal);
+    const grey = /^(Linear)?Gray$/i.test(space ?? ""), ext = opaque ? "jpg" : "png", out = join(tmp, `out.${ext}`);
+    let colours = ["+profile", "!icc,*"];
+    // Print colours (a CMYK TIFF) become screen colours: a CMYK JPEG or PNG is not shown right everywhere. They are read
+    // through the picture's own profile when it holds one, and that profile goes, since it no longer describes them.
+    if (!grey && !/^s?RGB$/i.test(space ?? "")) colours = ["-colorspace", "sRGB", "+profile", "*"];
+    if (/^CMYK/i.test(space ?? "")) {
+      const profile = join(tmp, "srgb.icc");
+      await writeFile(profile, await srgbProfile());
+      colours = ["-profile", `icc:${profile}`, ...colours];
+    }
+    // The type is said: a TIFF that keeps its colours in separate planes is otherwise written as a grey JPEG.
+    await run([...LIMITS, `${coder}:${file}[0]`, "-auto-orient", "+repage", ...colours, ...(opaque ? [...(grey ? [] : ["-type", "TrueColor"]), "-quality", "93", `jpeg:${out}`] : [`png:${out}`])], tmp, signal);
     return { bytes: new Uint8Array(await readFile(out)), ext, mime: opaque ? "image/jpeg" : "image/png" };
   } catch (e) { throw e instanceof CropError ? e : new CropError(422, "the picture could not be read"); }
   finally { running--; if (tmp) await rm(tmp, { recursive: true, force: true }).catch(() => undefined); }

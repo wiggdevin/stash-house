@@ -39,14 +39,23 @@ describe("pictures in formats that have to be converted", () => {
     expect([Math.abs(r! - 0xc8) < 20, Math.abs(g! - 0x1e) < 20]).toEqual([true, true]);
   });
 
-  (writes("TIFF") ? it : it.skip)("does not keep the print profile of a CMYK TIFF on the screen colours it makes, and keeps a screen profile", async () => {
-    const red = sharp({ create: { width: 60, height: 40, channels: 3, background: "#c81e1e" } });
-    const convert = async (tiff: Buffer) => sharp((await convertStill(new Uint8Array(tiff))).bytes).metadata();
-    const print = await red.clone().toColourspace("cmyk").withIccProfile("cmyk").tiff().toBuffer();
+  (writes("TIFF") ? it : it.skip)("reads the print colours of a CMYK TIFF through its own profile and does not keep it, and keeps a screen profile", async () => {
+    const green = sharp({ create: { width: 60, height: 40, channels: 3, background: "#1ea03c" } });
+    const convert = async (tiff: Buffer) => { const made = Buffer.from((await convertStill(new Uint8Array(tiff))).bytes); return { meta: await sharp(made).metadata(), pixel: [...(await sharp(made).raw().toBuffer()).subarray(0, 3)] }; };
+    const print = await green.clone().toColourspace("cmyk").withIccProfile("cmyk").tiff().toBuffer();
     const space = execFileSync(MAGICK!, ["identify", "-format", "%[colorspace]", "tiff:-"], { input: print }).toString();
     expect([space, print.includes("CMYKLab ")]).toEqual(["CMYK", true]); // the profile's own header says print colours
-    expect(await convert(print)).toMatchObject({ format: "jpeg", space: "srgb", channels: 3, hasProfile: false });
-    expect(await convert(await red.clone().withIccProfile("p3").tiff().toBuffer())).toMatchObject({ space: "srgb", hasProfile: true });
+    const { meta, pixel } = await convert(print);
+    expect(meta).toMatchObject({ format: "jpeg", space: "srgb", channels: 3, hasProfile: false });
+    for (const [i, want] of [0x1e, 0xa0, 0x3c].entries()) expect(Math.abs(pixel[i]! - want), `${pixel}`).toBeLessThan(24); // without the profile: 63, 221, 22
+    expect((await convert(await green.clone().withIccProfile("p3").tiff().toBuffer())).meta).toMatchObject({ space: "srgb", hasProfile: true });
+  });
+
+  (writes("TIFF") ? it : it.skip)("keeps the colours of a TIFF that holds them in separate planes, and a grey one grey", async () => {
+    const convert = async (...args: string[]) => { const { bytes } = await convertStill(sample("tiff", ...args)); return { channels: (await sharp(bytes).metadata()).channels, pixel: [...(await sharp(bytes).raw().toBuffer()).subarray(0, 3)] }; };
+    const planes = await convert("xc:#1ea03c", "-interlace", "plane");
+    for (const [i, want] of [0x1e, 0xa0, 0x3c].entries()) expect(Math.abs(planes.pixel[i]! - want), `${planes.pixel}`).toBeLessThan(6);
+    expect(await convert("xc:#777777", "-colorspace", "Gray")).toEqual({ channels: 1, pixel: [0x77, 0x77, 0x77] });
   });
 
   (writes("BMP") ? it : it.skip)("refuses while others are converted, before it reads the picture", async () => {

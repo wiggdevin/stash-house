@@ -18,6 +18,8 @@ bash tools/check-public.sh
 The public check creates disposable databases and media storage. It runs type checks,
 tests and the secret scan when gitleaks is installed. It excludes the private library
 tests. Linux also excludes Mac-specific cases. Report exclusions and unavailable tools.
+The HEIC, TIFF and BMP conversion tests and the crop pixel tests need ImageMagick 7 (`magick`)
+and are skipped without it, as on GitHub's Linux runner.
 On a Mac with ffmpeg installed, set `STASH_CHROMIUM_PATH` to a compatible headless
 Chromium executable for render tests if the expected Playwright revision is absent.
 Run one suite per host at a time because the sync tests reserve fixed ports.
