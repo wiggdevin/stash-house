@@ -69,9 +69,10 @@ if (command === "measure") {
     for (const { key } of motionAssets(spec)) { const f = folder.find((n) => TYPES[extname(n).toLowerCase()] && plain(stem(n)) === plain(key)); if (!f) stop(`no file for ${key}: put it in the --files folder as ${plain(key)} with its extension`); files[key] = { bytes: readFileSync(join(resolve(v.files), f)), mime: TYPES[extname(f).toLowerCase()] }; }
     for (const { key, font, file } of motionFonts(spec)) files[key] = { bytes: readFileSync(fileURLToPath(new URL(`../apps/web/node_modules/${font.package}/files/${file}`, import.meta.url))), mime: "font/woff2" };
     const r = await engine.scoreSpec({ reference: resolve(v.reference), measurement: engine.MeasurementSchema.parse(json(v.measured)), spec, files }), { motion, picture, corrections, more, unread, unreadMore } = r.summary, tally = (t, what) => `${t.matched} of ${t.of} ${what} match${t.notMeasured ? `, ${t.notMeasured} not measured` : ""}`;
-    console.log(`${r.summary.verdict.replaceAll("_", " ")}: ${tally(motion.moves, "main moves")}; ${tally(motion.parts, "paths")}; the picture ${picture.ok ? "matches" : `is off in ${picture.faults} places`}; ${unread.length + unreadMore} left unread; ${r.seconds.total} s, ${peak()}`);
+    console.log(`${r.summary.verdict.replaceAll("_", " ")}: ${tally(motion.moves, "main moves")}; ${tally(motion.parts, "paths")}; the picture ${picture.ok ? "has no fault that measuring can tell" : picture.faults ? `is off in ${picture.faults} places` : "has to be compared by eye"}; ${unread.length + unreadMore} left unread; ${r.seconds.total} s, ${peak()}`);
     for (const line of corrections) console.log(`  ${line}`); if (more) console.log(`  and ${more} more`);
     for (const u of unread) console.log(`  not read: ${u.part ?? "the reference"}, ${u.move ?? (u.kind === "check" ? "whole path" : u.kind)}, ${u.startMs} to ${u.endMs} ms: ${u.why}`); if (unreadMore) console.log(`  and ${unreadMore} more not read`);
+    for (const line of r.summary.unchecked ?? []) console.log(`  ${line}`);
     for (const l of r.leftOut) console.log(`  not scored one by one in ${l.shot}: ${l.what}, ${l.reason}`);
     save(`${stem(v.reference)}-against-${stem(v.spec)}.score.json`, r); process.exit(r.score.pass ? 0 : 1);
   } catch (e) { stop(`could not be scored: ${e.message}`); }

@@ -17,11 +17,11 @@ const isUnread = (x: unknown): x is UnreadCheck => { const u = x as UnreadCheck 
 export function readScore(json: string | null): StoredScore | null {
   if (json === null) return null;
   try {
-    const s = JSON.parse(json) as Omit<StoredScore, "unread" | "unreadMore"> & { unread?: unknown; unreadMore?: unknown }, whole = (t: ScoreSummary["motion"]["moves"]) => [t.matched, t.of, t.notMeasured].every(Number.isFinite);
+    const s = JSON.parse(json) as Omit<StoredScore, "unread" | "unreadMore" | "unchecked"> & { unread?: unknown; unreadMore?: unknown; unchecked?: unknown }, whole = (t: ScoreSummary["motion"]["moves"]) => [t.matched, t.of, t.notMeasured].every(Number.isFinite);
     // Scores from before the unread checks were named have none of them. What cannot be understood is counted, never dropped in silence, and a pass has nothing open.
     const given: unknown[] = Array.isArray(s.unread) ? s.unread : [], unread = given.filter(isUnread), more = Number.isInteger(s.unreadMore) && (s.unreadMore as number) > 0 ? (s.unreadMore as number) : 0;
     if (s.verdict === "pass" && (given.length || (s.unread !== undefined && !Array.isArray(s.unread)) || (s.unreadMore !== undefined && s.unreadMore !== 0) || s.openGaps || s.picture.faults || [s.motion.moves, s.motion.parts].some((t) => t.notMeasured || t.matched !== t.of))) return null;
-    return VERDICTS.has(s.verdict) && whole(s.motion.moves) && whole(s.motion.parts) && Number.isFinite(s.picture.faults) && Number.isFinite(s.openGaps) && Array.isArray(s.corrections) && s.corrections.every((c) => typeof c === "string") ? { ...s, unread, unreadMore: more + given.length - unread.length } : null;
+    return VERDICTS.has(s.verdict) && whole(s.motion.moves) && whole(s.motion.parts) && Number.isFinite(s.picture.faults) && Number.isFinite(s.openGaps) && Array.isArray(s.corrections) && s.corrections.every((c) => typeof c === "string") ? { ...s, unread, unreadMore: more + given.length - unread.length, unchecked: Array.isArray(s.unchecked) ? s.unchecked.filter((x) => typeof x === "string") : [] } : null;
   } catch { return null; }
 }
 /** An auditor's opinion is not a score and never becomes one. */
@@ -51,9 +51,9 @@ function unreadNote(u: UnreadCheck): string {
 function notesOf(s: StoredScore): string[] {
   const open = [...s.unread.map(unreadNote), ...(s.unreadMore ? [`${things(s.unreadMore, "more check")} could not be read.`] : [])];
   // An older score says it in its corrections.
-  if (s.verdict === "not_fully_measured") return [...(s.corrections.length ? s.corrections : [OPEN]), ...open, ...footageNote(s, s.unread)];
+  if (s.verdict === "not_fully_measured") return [...(s.corrections.length ? s.corrections : [OPEN]), ...open, ...footageNote(s, s.unread), ...(s.unchecked ?? [])];
   const out = s.picture.faults ? [`${things(s.picture.faults, "thing looks", "things look")} different from the video, or ${s.picture.faults === 1 ? "is" : "are"} missing or too many.`, ...s.corrections.filter((c) => LOOKS.test(c))] : s.verdict === "miss" ? ["This is not a match: the motion or the size differs."] : [];
-  return [...out, ...(open.length ? open : s.openGaps ? [`${things(s.openGaps, "place")} in the video could not be read.`] : [])];
+  return [...out, ...(open.length ? open : s.openGaps ? [`${things(s.openGaps, "place")} in the video could not be read.`] : []), ...(s.unchecked ?? [])];
 }
 
 /** Whether a part, or a member of a split part such as `title.3`, is one that a selection holds. */
@@ -79,8 +79,8 @@ export function measuredLines(s: StoredScore, revision: number, only: ((part: st
   const listed = only ? s.unread.filter((u) => { const part = unreadPart(u); return part === null || only(part); }) : s.unread, unlisted = openCount(s) - listed.length;
   const intro = [
     `MEASURED: the server drew revision ${revision} and compared it with the video, frame by frame.`,
-    `Result: ${VERDICT[s.verdict]}. ${tally(moves, "moves")}. ${tally(parts, "whole paths")}. ${s.picture.faults ? `${things(s.picture.faults, "fault")} in how it looks.` : "No fault was found in how it looks."}${s.openGaps && !openCount(s) ? ` ${things(s.openGaps, "place")} in the video could not be read.` : ""}`,
-    ...(open ? s.corrections : []), ...(open ? footageNote(s, listed) : []),
+    `Result: ${VERDICT[s.verdict]}. ${tally(moves, "moves")}. ${tally(parts, "whole paths")}. ${s.picture.faults ? `${things(s.picture.faults, "fault")} in how it looks.` : s.picture.ok ? "No fault was found in how it looks, as far as measuring can tell." : "How it looks was not settled."}${s.openGaps && !openCount(s) ? ` ${things(s.openGaps, "place")} in the video could not be read.` : ""}`,
+    ...(s.unchecked?.length ? [`Never checked by measuring, so only your eyes can: ${s.unchecked.join(" ")}`] : []), ...(open ? s.corrections : []), ...(open ? footageNote(s, listed) : []),
     ...(only && !open && s.verdict !== "pass" ? [mine.length ? "Corrections about the selected parts:" : "No correction is about the selected parts. The faults are elsewhere in the piece, which this run cannot change."] : mine.length ? ["Corrections, the largest fault first:"] : []),
   ].join("\n");
   const rest = away && mine.length ? `\n(${things(away, "other fault")} ${away === 1 ? "is" : "are"} not listed${only ? ", or not about the selected parts" : ""}.)` : "";
