@@ -8,12 +8,15 @@ import { memoryClient } from "./memory";
 
 const push = vi.hoisted(() => vi.fn());
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push }) }));
+const reduceMotion = vi.hoisted(() => ({ on: true }));
+vi.mock("motion/react", async original => ({ ...await original<object>(), useReducedMotion: () => reduceMotion.on }));
 
 const click = (name: string | RegExp) => fireEvent.click(screen.getByRole("button", { name }));
 const make = () => screen.getByRole("button", { name: "Make component" }) as HTMLButtonElement;
 const picture = (name: string) => new File(["x"], name, { type: "image/png" });
 const media = { root: "store" as const, path: "uploads/u_1.mp4" };
 beforeEach(() => {
+  reduceMotion.on = true;
   vi.stubGlobal("matchMedia", () => ({ matches: true }));
   URL.createObjectURL = () => "blob:local"; URL.revokeObjectURL = () => {};
 });
@@ -34,6 +37,36 @@ it("starts from a video of the library", async () => {
   fireEvent.click(make());
   await waitFor(() => expect(push).toHaveBeenCalled());
   expect(create.mock.calls[0]?.[0]).toEqual({ source: { item: "v1" }, request: "", looks: [] });
+});
+
+it("plays the videos on screen in the picker, and none off screen or with reduced motion", async () => {
+  const seen = new Map<Element, (on: boolean) => void>();
+  vi.stubGlobal("IntersectionObserver", class {
+    constructor(private report: (entries: { isIntersecting: boolean }[]) => void) {}
+    observe(el: Element) { seen.set(el, on => this.report([{ isIntersecting: on }])); }
+    disconnect() {}
+  });
+  const cover = { media: { root: "store", path: "uploads/u_1.jpg" }, width: 800, height: 600 };
+  vi.spyOn(api, "items").mockResolvedValue({ items: [{ id: "v1", title: "Card slide", playable: media, cover }, { id: "v2", title: "No cover", playable: media, cover: null }], pageInfo: { nextCursor: null } } as never);
+  const show = async () => {
+    const home = renderUI(<MotionHome client={memoryClient()} />);
+    click("From your library");
+    await screen.findByRole("button", { name: "Card slide" });
+    return home;
+  };
+  reduceMotion.on = false;
+  const home = await show();
+  expect(screen.queryByTestId("card-player")).toBeNull();
+  act(() => { for (const report of seen.values()) report(true); });
+  const players = screen.getAllByTestId("card-player") as HTMLVideoElement[];
+  expect(players.map(p => [p.getAttribute("src"), p.autoplay, p.loop])).toEqual(Array(2).fill(["/media/store/uploads/u_1.mp4", true, true]));
+  act(() => [...seen.values()][0]!(false));
+  expect(screen.getAllByTestId("card-player")).toHaveLength(1);
+  home.unmount(); seen.clear();
+  reduceMotion.on = true;
+  await show();
+  act(() => { for (const report of seen.values()) report(true); });
+  expect(screen.queryByTestId("card-player")).toBeNull();
 });
 
 it("opens with the item it was sent, and says so when that is no video", async () => {

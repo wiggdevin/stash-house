@@ -1,11 +1,12 @@
 "use client";
 
 import { mediaUrl, type ItemSummary } from "@stash/schema";
-import { useEffect, useState } from "react";
-import { useScopedPath } from "@/lib/auth/scoped-tags";
+import { useReducedMotion } from "motion/react";
+import { useEffect, useRef, useState } from "react";
+import { PosterTile } from "@/kinds/shared/ui";
 import { api } from "@/library/api-client";
 import { Panel } from "@/library/Panel";
-import { Button, Field, focusRing, MediaGrid, MediaTile } from "@/ui";
+import { Button, Field, focusRing, MediaFrame, MediaGrid } from "@/ui";
 import { Action } from "@/ui/Action";
 import { problem } from "./client";
 
@@ -13,8 +14,23 @@ import { problem } from "./client";
 export interface VideoItem { id: string; title: string; url: string | null }
 export const videoItem = ({ id, title, playable }: Pick<ItemSummary, "id" | "title" | "playable">): VideoItem => ({ id, title: title || "Untitled video", url: playable && mediaUrl(playable) });
 
+/** Plays its video while on screen, so a search shows the motion itself. Off screen, or with reduced motion on, only the cover stays. */
+function VideoTile({ item, choose }: { item: ItemSummary; choose: (item: VideoItem) => void }) {
+  const frame = useRef<HTMLSpanElement>(null), reduced = useReducedMotion();
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    if (typeof IntersectionObserver === "undefined") { setVisible(true); return; }
+    const observer = new IntersectionObserver(entries => setVisible(entries.at(-1)!.isIntersecting));
+    observer.observe(frame.current!);
+    return () => observer.disconnect();
+  }, []);
+  return <Action className={`min-w-0 rounded-card text-left ${focusRing}`} onClick={() => choose(videoItem(item))}>
+    <MediaFrame ref={frame} aria-hidden className="aspect-square"><PosterTile summary={{ ...item, title: item.cover ? "" : "No preview" }} inView={visible && !reduced} /></MediaFrame>
+    <span className="mt-1 block truncate text-sm">{item.title || "Untitled video"}</span>
+  </Action>;
+}
+
 export function VideoPicker({ choose, close }: { choose: (item: VideoItem) => void; close: () => void }) {
-  const scoped = useScopedPath();
   const [query, setQuery] = useState("");
   const [pageRequest, request] = useState<{ cursor: string | null }>({ cursor: null });
   const [page, setPage] = useState<{ items: ItemSummary[]; next: string | null }>();
@@ -37,10 +53,7 @@ export function VideoPicker({ choose, close }: { choose: (item: VideoItem) => vo
     {error && <p role="alert" className="text-destructive">{error}</p>}
     {!error && !page?.next && !page?.items.length && <p role="status" className="text-muted-foreground">{page ? "No videos found." : "Loading videos…"}</p>}
     <MediaGrid className="sm:grid-cols-3">
-      {page?.items.map(item => <Action key={item.id} className={`min-w-0 rounded-card text-left ${focusRing}`} onClick={() => choose(videoItem(item))}>
-        <MediaTile src={item.cover && scoped(mediaUrl(item.cover.media))} label="No preview" />
-        <span className="mt-1 block truncate text-sm">{item.title || "Untitled video"}</span>
-      </Action>)}
+      {page?.items.map(item => <VideoTile key={item.id} item={item} choose={choose} />)}
     </MediaGrid>
     {page?.next && <Button size="lg" variant="secondary" onClick={() => { setError(""); request({ cursor: page.next }); }}>Show more</Button>}
   </Panel>;
