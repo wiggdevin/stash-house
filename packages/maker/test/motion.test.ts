@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { MOTION_DEFAULTS, MOTION_LIMITS, planPreset, poseAt, presetSteps, type AnimStep } from "@stash/schema";
-import { resolveFfmpeg } from "../src/clip";
+import { testFfmpeg } from "./render-tools";
 import type { BrowserLike, Launch, RouteLike } from "../src/export";
 import { checkMotionOutput, encodeArgs, evenSize, frameCount, frameFile, framePage, MOTION_FRAME_CAP, MotionRenderError, MotionUnavailableError, parseCounted, renderMotion, renderSequence, type CountedProbe } from "../src/motion";
 
@@ -132,7 +132,7 @@ describe("renderSequence (fake browser)", () => {
   });
 });
 
-const bins = resolveFfmpeg();
+const bins = testFfmpeg();
 describe.skipIf(!bins)("renderMotion (fake browser, real ffmpeg)", { timeout: 60_000 }, () => {
   let dir = "";
   const pngs: Buffer[] = [];
@@ -140,7 +140,7 @@ describe.skipIf(!bins)("renderMotion (fake browser, real ffmpeg)", { timeout: 60
     dir = mkdtempSync(join(tmpdir(), "motion-enc-"));
     for (const [i, c] of ["red", "blue"].entries()) {
       const p = join(dir, `src-${i}.png`);
-      execFileSync(bins!.ffmpeg, ["-nostdin", "-loglevel", "error", "-y", "-f", "lavfi", "-i", `color=c=${c}:s=63x36`, "-frames:v", "1", p], { timeout: 30_000, killSignal: "SIGKILL" });
+      execFileSync(bins!.ffmpeg, ["-nostdin", "-loglevel", "error", "-y", "-f", "lavfi", "-i", `color=c=${c}:s=63x36,format=rgb24`, "-frames:v", "1", p], { timeout: 30_000, killSignal: "SIGKILL" });
       pngs.push(readFileSync(p));
     }
   }, 60_000);

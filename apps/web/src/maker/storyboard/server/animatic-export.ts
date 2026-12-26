@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { activeRenderJob, createRenderJob, failRenderJob, finishRenderJob, getStore, MakeStore, makePath, setRenderProgress } from "@stash/data";
-import { ClipBusyError, ClipUnavailableError, renderClip, resolveFfmpeg, ToolRunError, type RenderClipDeps, type RenderClipResult } from "@stash/maker/clip";
+import { ClipBusyError, ClipUnavailableError, FFMPEG_MISSING, renderClip, resolveFfmpeg, ToolRunError, type RenderClipDeps, type RenderClipResult } from "@stash/maker/clip";
 import { ExportLimitError, renderPage, resolveChromium } from "@stash/maker/export";
 import { CLIP_LIMITS, EXPORT_LIMITS, type Make, type MakeOutput, type StoreScope } from "@stash/schema";
 import { readMakeFrames, type FrameSnapshot } from "@/library/server/export/frame-source";
@@ -21,7 +21,7 @@ export async function exportAnimatic(storeScope: StoreScope, make: Make, origin:
   catch (e) { throw new ExportLimitError(e instanceof Error && !("issues" in e) ? e.message : "the board does not fit an animatic (24 shots, 60 s)"); }
   const chromium = deps.executablePath !== undefined ? deps.executablePath : deps.render ? undefined : resolveChromium();
   if (chromium === null) throw new ClipUnavailableError("headless Chromium is not installed (set STASH_CHROMIUM_PATH)");
-  if (!deps.clip && !(deps.clipDeps?.bins !== undefined ? deps.clipDeps.bins : resolveFfmpeg())) throw new ClipUnavailableError("ffmpeg is not installed at /opt/homebrew/bin/ffmpeg");
+  if (!deps.clip && !(deps.clipDeps?.bins !== undefined ? deps.clipDeps.bins : resolveFfmpeg())) throw new ClipUnavailableError(FFMPEG_MISSING);
   sweepStaleJobs(storeScope);
   const store = getStore(storeScope), g = clipGlobals();
   if (g.running.size > 0 || activeRenderJob(store)) throw new ClipBusyError("a clip or animatic is already rendering; wait for it to finish");

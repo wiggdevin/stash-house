@@ -8,7 +8,7 @@ import type { Browser, Page } from "playwright-core";
 import ts from "typescript";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { MotionStudioSpec } from "@stash/schema";
-import { resolveChromium } from "../src/export";
+import { testChromium, testFfmpeg } from "./render-tools";
 import { applyMotionEdit, applyMotionUndo, exportMotionHtml, exportMotionReact, motionPage, validateMotionSpec, type MotionExport, type MotionHandle, type MotionPageApi } from "../src/motion-studio";
 import { exportMp4 } from "../src/motion-studio/frames";
 import { openVideo, streamFrames } from "../src/motion-studio/measure/decode";
@@ -23,7 +23,7 @@ const data = (bytes: Uint8Array, mime: string) => `data:${mime};base64,${Buffer.
 type Boxes = Record<string, { x: number; y: number; w: number; h: number; opacity: string; shown: boolean; colour: string }>;
 const readBoxes = (root: string): Boxes => Object.fromEntries([...document.querySelectorAll(`${root} [data-part]`)].map((el: any) => { const b = el.getBoundingClientRect(), o = document.querySelector(root).getBoundingClientRect(), s = getComputedStyle(el), r = (n: number) => Math.round(n * 100) / 100; return [el.dataset.part, { x: r(b.x - o.x), y: r(b.y - o.y), w: r(b.width), h: r(b.height), opacity: s.opacity, shown: s.visibility !== "hidden", colour: s.backgroundColor }]; }));
 
-describe.skipIf(!resolveChromium())("Motion Studio in a browser", { timeout: 60_000 }, () => {
+describe.skipIf(!testChromium())("Motion Studio in a browser", { timeout: 60_000 }, () => {
   let browser: Browser;
   beforeAll(async () => { browser = await launchSiteBrowser(); }, 60_000);
   afterAll(async () => { await browser?.close(); });
@@ -133,7 +133,7 @@ describe.skipIf(!resolveChromium())("Motion Studio in a browser", { timeout: 60_
     styles: { clip: f.styles.clip, box: f.styles.box, label: f.styles.note, word: { x: 200, y: 0, width: 100, height: 60, fontSize: 40, color: "#ff0000" }, free: { position: "absolute", left: 0, top: 200, width: 80, height: 30, fontSize: 20 } }, fit: { label: { mode: "shrink" }, word: { mode: "stretch" }, free: { mode: "shrink" } }, splits: { label: { by: "characters" } },
     slots: [{ ...f.slots[0], provenance: { from: "reference", frameMs: 0, region: { x: 0, y: 0, width: 1, height: 1 } }, alreadyShows: ["box", "word"] }, { id: "label-text", kind: "text", value: "Note" }], markers: marks(["here", 1100]), interactions: [], stillAt: "here", report: { ...f.report, reused: [] },
   }); };
-  it("hides words that can be read in the footage, in every output, until the footage is replaced", async () => {
+  it.skipIf(!testFfmpeg())("hides words that can be read in the footage, in every output, until the footage is replaced", async () => {
     const before = worded(), files = { "slot:clip": footageFiles["slot:clip"] }, urls = { "slot:clip": assets["slot:clip"] }, swap = applyMotionEdit(before, { op: "media", slot: "clip", swap: { media: { root: "store", path: "mine.webm" }, inMs: 500 } }); if (!swap.ok) throw new Error(swap.error);
     const rebrand = applyMotionEdit(before, { op: "rebrand", media: { clip: { media: { root: "store", path: "mine.webm" }, inMs: 500 } }, text: { "label-text": "Other" } }), back = applyMotionUndo(swap.spec, swap.undo); if (!rebrand.ok || !back.ok) throw new Error("refused"); expect(back.spec).toEqual(before);
     const names = ["box", "label", "label.0", "word"], shownIn = (b: Boxes) => names.filter((p) => b[p]!.shown), looks = async (page: Page, x = 0, y = 0) => [await pixel(page, x + 50, y + 50), await pixel(page, x + 490, y + 90)];
@@ -293,6 +293,103 @@ describe.skipIf(!resolveChromium())("Motion Studio in a browser", { timeout: 60_
     // The only call comes during the seek, as when the frame was painted a moment too soon.
     await page.evaluate(() => { window.HTMLVideoElement.prototype.requestVideoFrameCallback = function (this: any, f: any) { if (window.during === undefined) window.queueMicrotask(() => { window.during = this.seeking; f(0, {}); }); return 0; }; });
     expect(await page.evaluate(() => Promise.race([window.__motion.seek(700).then(() => "shown"), new Promise((r) => window.setTimeout(() => r("hangs"), 2000))]))).toBe("shown"); expect(await page.evaluate(() => window.during)).toBe(true); expect(await hue(page)).toBe("010"); await page.close(); clean();
+  });
+  /** How often the video is moved for each of these times, one after the other. */
+  const moves = (page: Page, times: number[]) => page.evaluate(async (all) => { let n = 0; document.querySelector("video").addEventListener("seeking", () => n++); const out: number[] = []; for (const ms of all) { n = 0; await window.__motion.seek(ms); out.push(n); } return out; }, times);
+  it("sends the frame of a video that has just come into view twice, or Chrome can lose it", async () => {
+    // Chrome loses one only now and then, so this counts the moves. The scene of the video starts at 1000 ms.
+    const scene = await capture(footage(), assets); expect(await moves(scene, [2500, 2700, 900, 2500, 2700])).toEqual([2, 1, 1, 2, 1]); expect(await hue(scene)).toBe("001"); await scene.close();
+    for (const [prop, from, to] of [["opacity", 0, 1], ["x", -200, 0]] as const) {
+      const page = await capture(clipOnly({ tracks: [{ id: "in", target: { part: "clip" }, prop, keys: [{ t: 0, v: from }, { t: 100, v: to, ease: "linear" }], source: { status: "estimated" } }] }), assets);
+      expect(await moves(page, [700, 800]), prop).toEqual([2, 1]); await page.close();
+    }
+    // Cropped, the video is wider than the part that shows it, so it still reaches into the piece when the part is outside.
+    const f = clipOnly(), cut = await capture(good({ ...f, slots: [{ ...f.slots[0], crop: { x: 0, y: 0, width: 0.5, height: 1 }, fit: "fill" } as never, f.slots[1]!], tracks: [{ id: "in", target: { part: "clip" }, prop: "x", keys: [{ t: 0, v: -100 }, { t: 400, v: -100, ease: "linear" }, { t: 500, v: 0, ease: "linear" }], source: { status: "estimated" } }] }), assets);
+    expect(await moves(cut, [300, 700, 800])).toEqual([1, 2, 1]);
+    // Overflow cuts nothing off at a parent that is no box of its own.
+    for (const display of ["inline", "contents"]) {
+      await cut.evaluate((how) => { const up = document.querySelector("video").parentElement; up.style.position = "static"; up.style.display = how; up.style.overflow = "hidden"; }, display); await cut.evaluate(() => window.__motion.only([])); await cut.evaluate(() => window.__motion.only(null));
+      expect(await moves(cut, [700, 800]), display).toEqual([2, 1]);
+    }
+    // A page can hide the piece without telling the player.
+    await cut.evaluate(async () => { document.body.style.display = "none"; await new Promise((r) => window.setTimeout(r, 600)); document.body.style.display = ""; });
+    expect(await moves(cut, [900, 1000])).toEqual([2, 1]); await cut.close(); clean();
+  });
+  it("sends the frame again after whatever took it from the page", async () => {
+    // The scene can start on the very frame that the hidden video already stands on.
+    const scene = await capture(footage(), assets); expect((await moves(scene, [900, 1000, 1100])).slice(1)).toEqual([1, 1]); await scene.close();
+    const page = await capture(clipOnly(), assets), hidden = () => page.evaluate(async () => { await window.__motion.only([]); await window.__motion.only(null); });
+    await moves(page, [300, 400]); await hidden(); expect(await moves(page, [500, 600])).toEqual([2, 1]);
+    // A move that another one replaced may or may not have shown its frame: one for it, and two for the one that replaced it.
+    await page.evaluate(() => { void window.__motion.seek(700).catch(() => undefined); }); expect((await moves(page, [800, 900]))[1]).toBe(1);
+    expect(await page.evaluate(async () => { let n = 0; document.querySelector("video").addEventListener("seeking", () => n++); void window.__motion.seek(1000).catch(() => undefined); await window.__motion.seek(1100); return n; })).toBe(3);
+    // The same file again is a new one.
+    await page.evaluate(async () => { const v = document.querySelector("video"), loaded = new Promise((r) => v.addEventListener("loadeddata", r, { once: true })); v.setAttribute("src", v.getAttribute("src")); await loaded; });
+    expect(await moves(page, [1200, 1300])).toEqual([2, 1]); await page.close();
+    const file = await fromDisk(exportMotionHtml(clipOnly(), footageFiles)); await file.page.evaluate(() => player.ready());
+    expect(await file.page.evaluate(async () => {
+      const v = document.querySelector("video"), time = Object.getOwnPropertyDescriptor(window.HTMLMediaElement.prototype, "currentTime")!; let n = 0;
+      Object.defineProperty(v, "currentTime", { configurable: true, get: () => time.get!.call(v), set: (t) => { n++; time.set!.call(v, t); } });
+      await player.seek(100); player.play({ fromMs: 100, toMs: 1400, loop: true }); while (v.paused || player.currentMs() <= 100) await new Promise((r) => window.requestAnimationFrame(r)); n = 0; await player.seek(900); const after = n; n = 0; await player.seek(1000); return [after, n];
+    })).toEqual([2, 1]);
+    // Playing back moves the video step by step, and any of those frames may be lost.
+    expect(await file.page.evaluate(async () => { let n = 0; await player.seek(900); document.querySelector("video").addEventListener("seeking", () => { if (!player.playing()) n++; }); player.play({ fromMs: 900, toMs: 700 }); while (player.playing()) await new Promise((r) => window.requestAnimationFrame(r)); for (let k = 0; k < 40 && n < 2; k++) await new Promise((r) => window.setTimeout(r, 50)); return n; })).toBeGreaterThan(1);
+    await file.page.close(); clean();
+  });
+  it("goes to the same time of the footage with one move and with two", async () => {
+    const page = await capture(footage(), assets);
+    const [two, one] = await page.evaluate(async () => { const v = document.querySelector("video"), out: number[] = []; for (const ms of [2500, 2700, 2500]) { await window.__motion.seek(ms); out.push(Math.round(v.currentTime * 1e6)); } return [out[0], out[2]]; });
+    expect(two).toBe(one); await page.close(); clean();
+  });
+  it("does not fail when the frame came in time and only sending it again takes too long", async () => {
+    const page = await capture(footage(), assets);
+    expect(await page.evaluate(async () => {
+      const real = window.setTimeout; window.setTimeout = ((f: () => void, ms: number) => real(f, ms === 10_000 ? 1500 : ms)) as never;
+      let n = 0; window.addEventListener("seeked", (e: Event) => { if (++n > 1) e.stopImmediatePropagation(); }, true);
+      return [await window.__motion.seek(2500).then(() => "shown", (e: Error) => e.message), n];
+    })).toEqual(["shown", 2]); expect(await hue(page)).toBe("001"); await page.close();
+    // It does fail when the video loses its file in the middle of that, or when the frame never came.
+    for (const lost of [true, false]) {
+      const broken = await capture(footage(), assets);
+      expect(await broken.evaluate(async (file) => {
+        const real = window.setTimeout; window.setTimeout = ((f: () => void, ms: number) => real(f, ms === 10_000 ? 1500 : ms)) as never;
+        const v = document.querySelector("video"); let n = 0; if (file) v.addEventListener("seeking", () => { if (++n === 2) { v.removeAttribute("src"); v.load(); } }); else v.requestVideoFrameCallback = () => 0;
+        return window.__motion.seek(2500).then(() => "shown", (e: Error) => e.message);
+      }, lost)).toMatch(/did not show its frame at 1250 ms/); await broken.close();
+    }
+    clean();
+  });
+  it("moves a new file to its frame also when it comes in the middle of a move", async () => {
+    // The move of the old file ends without a word. The second move is the one that sends the frame again.
+    for (const during of [1, 2]) for (const loading of [true, false]) {
+      const page = await capture(clipOnly(), assets), said = await page.evaluate(async ([nth, fresh]) => {
+        const v = document.querySelector("video"), swap = () => v.setAttribute("src", v.getAttribute("src")); await window.__motion.only([]); await window.__motion.only(null); if (fresh) swap();
+        let n = 0; v.addEventListener("seeking", () => { if (++n === nth) swap(); });
+        return window.__motion.seek(700).then(() => [n, v.readyState >= 2], (e: Error) => e.message);
+      }, [during, loading] as const);
+      expect(said, `${during} ${loading}`).toEqual([during + 2, true]); expect(await hue(page)).toBe("010"); await page.close();
+    }
+    clean();
+  });
+  it("leaves footage alone while something else on the page scrolls", async () => {
+    const { page } = await fromDisk(exportMotionHtml(clipOnly({ markers: marks(["a", 0], ["b", 1000]), interactions: [{ id: "s", trigger: "scroll", from: "a", to: "b" }] }), footageFiles)); await page.evaluate(() => player.ready());
+    expect(await page.evaluate(async () => {
+      const box = document.createElement("div"), tall = document.createElement("p"), pause = () => new Promise((r) => window.setTimeout(r, 300)); tall.style.height = "900px"; box.style.width = box.style.height = "50px"; box.style.overflow = "auto"; box.append(tall); document.body.append(box);
+      // The piece moved to make room for the box, so the first scroll event does move the video.
+      let n = 0; document.querySelector("video").addEventListener("seeking", () => n++); box.scrollTop = 50; do { n = 0; await pause(); } while (n); for (const top of [100, 200, 300]) { box.scrollTop = top; await pause(); } return [n, box.scrollTop];
+    })).toEqual([0, 300]); await page.close(); clean();
+  });
+  it("moves the video with every step of a drag", async () => {
+    const page = await capture(clipOnly(), assets);
+    expect(await page.evaluate(async () => { const video = document.querySelector("video"); let behind = 0; for (let ms = 20; ms <= 800; ms += 20) { void window.__motion.seek(ms).catch(() => undefined); await new Promise((r) => window.requestAnimationFrame(r)); behind = Math.max(behind, ms / 1000 - video.currentTime); } return behind; })).toBeLessThan(0.2);
+    await page.close(); clean();
+  });
+  it("is ready also when it is asked while the video is being moved", async () => {
+    const page = await capture(clipOnly(), assets);
+    expect(await page.evaluate(async () => {
+      const video = document.querySelector("video"); video.currentTime = 0.9; const noFrame = video.readyState < 2;
+      return [noFrame, await Promise.race([window.__motion.ready().then(() => "ready"), new Promise((r) => window.setTimeout(() => r("waits for ever"), 5000))])];
+    })).toEqual([true, "ready"]); await page.close(); clean();
   });
   it("moves footage even for a step smaller than a millisecond, and not when nothing changes", async () => {
     const page = await capture(clipOnly(), assets);

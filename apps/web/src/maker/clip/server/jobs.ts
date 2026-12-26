@@ -1,7 +1,7 @@
 import { mkdirSync, readdirSync, rmSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { activeRenderJob, createRenderJob, failRenderJob, finishRenderJob, getIdentityStore, getStore, makePath, MakeStore, recoverOutstandingRenders, setRenderProgress, type Store } from "@stash/data";
-import { ClipInputError, ClipUnavailableError, renderClip, resolveFfmpeg, ToolRunError, type OverlayFont, type RenderClipDeps } from "@stash/maker/clip";
+import { ClipInputError, ClipUnavailableError, FFMPEG_MISSING, renderClip, resolveFfmpeg, ToolRunError, type OverlayFont, type RenderClipDeps } from "@stash/maker/clip";
 import type { Make, RenderJob, StoreScope } from "@stash/schema";
 import { AgentHttpError } from "@/agent-server/errors";
 import { loadOverlayFont, makeStore, resolveSources, timelineOf } from "./state";
@@ -60,7 +60,7 @@ export function launchRenderJob(opts: {
 
 export function startRender(storeScope: StoreScope, make: Make): RenderJob {
   sweepStaleJobs(storeScope);
-  if (!resolveFfmpeg()) throw new AgentHttpError(503, "ffmpeg is not installed at /opt/homebrew/bin/ffmpeg");
+  if (!resolveFfmpeg()) throw new AgentHttpError(503, FFMPEG_MISSING);
   const g = clipGlobals(), store = getStore(storeScope);
   if (g.running.size > 0 || activeRenderJob(store)) throw new AgentHttpError(429, "a clip is already rendering; wait for it to finish");
   const t = timelineOf(make);

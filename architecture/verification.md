@@ -18,10 +18,26 @@ bash tools/check-public.sh
 The public check creates disposable databases and media storage. It runs type checks,
 tests and the secret scan when gitleaks is installed. It excludes the private library
 tests. Linux also excludes Mac-specific cases. Report exclusions and unavailable tools.
-The HEIC, TIFF and BMP conversion tests and the crop pixel tests need ImageMagick 7 (`magick`)
-and are skipped without it, as on GitHub's Linux runner.
-On a Mac with ffmpeg installed, set `STASH_CHROMIUM_PATH` to a compatible headless
-Chromium executable for render tests if the expected Playwright revision is absent.
+
+Render tests need ffmpeg and headless Chromium. ffmpeg and ffprobe are looked for at
+`STASH_FFMPEG_PATH` and `STASH_FFPROBE_PATH`, then in Homebrew's folder, then on `PATH`.
+Chromium comes from Playwright's cache folder, at the revision that `playwright-core` pins:
+`pnpm --filter @stash/maker exec playwright-core install --only-shell chromium`.
+For another build set `STASH_CHROMIUM_PATH`. Where a tool is missing its tests are skipped
+with a message. With `CI` set they fail instead. A version manager's stand-in for ffmpeg does not work, because the
+tools run without `PATH`: set the two paths to the real programs.
+Chromium's sandbox stays on. So it does not start as root, and Ubuntu has to allow unprivileged user namespaces
+as the `renders` job does. Without Chromium installed these tests are skipped.
+CI splits the check over two jobs with `STASH_CHECK_PART`: `renders` runs the maker package
+and the web test files that look for one of the two tools, `rest` runs everything else.
+Neither runs the web files listed in `tools/ci/needs-library-web.txt` and
+`tools/ci/mac-only-web.txt`; most of the second list needs ffmpeg and has not been moved over yet.
+On Linux the Motion Studio tests need Inter as the system font, which is close to the
+Mac's; the `renders` job in `.github/workflows/check.yml` shows how to set it.
+The HEIC, TIFF and BMP conversion tests and the crop pixel tests need ImageMagick 7 (`magick`). Without it the
+conversion tests are skipped, and the crop pixel tests fail, or are skipped with `CI` set. CI installs it for
+the `rest` part and stops when it lacks a format.
+
 Run one suite per host at a time because the sync tests reserve fixed ports.
 
 For a separate full-library check on a workstation with a read-only reference library,

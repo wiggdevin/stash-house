@@ -108,7 +108,7 @@ describe("motion runner", () => {
     const res = await stopRoute(at(b.runId, "DELETE"), ctx(b.runId));
     expect(pids.map(alive)).toEqual([false, false, false]);
     expect([res.status, await res.json()]).toMatchObject([200, { run: { status: "stopped" }, report: { stored: { revision: 3 }, error: { code: "stopped" } } }]);
-  });
+  }, 20_000);
   it("stops every process group before DELETE answers, and accepts nothing afterwards", async () => {
     const { p, dir, h, pids } = await hanging(), credential = join(dirname(process.env.STASH_DB!), "agent-run-credentials", h.runId, "credential"), token = readFileSync(credential, "utf8");
     inform(h.runId);

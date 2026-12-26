@@ -1,13 +1,17 @@
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
-import { isAbsolute } from "node:path";
+import { accessSync, constants, statSync } from "node:fs";
+import { delimiter, isAbsolute, join } from "node:path";
 import { z } from "zod";
 
 const DEFAULT_FFMPEG = "/opt/homebrew/bin/ffmpeg", DEFAULT_FFPROBE = "/opt/homebrew/bin/ffprobe";
-type Vars = Partial<Record<"STASH_FFMPEG_PATH" | "STASH_FFPROBE_PATH", string>>;
-const pick = (override: string | undefined, fallback: string, exists: (p: string) => boolean): string | null => override && isAbsolute(override) && exists(override) ? override : exists(fallback) ? fallback : null;
-export function resolveFfmpeg(vars: Vars = process.env as Vars, exists: (p: string) => boolean = existsSync): { ffmpeg: string; ffprobe: string } | null {
-  const ffmpeg = pick(vars.STASH_FFMPEG_PATH, DEFAULT_FFMPEG, exists), ffprobe = pick(vars.STASH_FFPROBE_PATH, DEFAULT_FFPROBE, exists);
+export const FFMPEG_MISSING = "ffmpeg is not installed (put ffmpeg and ffprobe on PATH, or set STASH_FFMPEG_PATH and STASH_FFPROBE_PATH)";
+type Vars = Partial<Record<"STASH_FFMPEG_PATH" | "STASH_FFPROBE_PATH" | "PATH", string>>;
+const isProgram = (p: string): boolean => { try { accessSync(p, constants.X_OK); return statSync(p).isFile(); } catch { return false; } };
+/** The explicit setting, then the default, then each folder on PATH. A path that is not absolute is passed over, so the folder a run starts in never decides which program runs. */
+const pick = (name: string, override: string | undefined, fallback: string, path: string | undefined, exists: (p: string) => boolean): string | null =>
+  [override ?? "", fallback, ...(path ?? "").split(delimiter).map((dir) => join(dir, name))].find((p) => isAbsolute(p) && exists(p)) ?? null;
+export function resolveFfmpeg(vars: Vars = process.env as Vars, exists: (p: string) => boolean = isProgram): { ffmpeg: string; ffprobe: string } | null {
+  const ffmpeg = pick("ffmpeg", vars.STASH_FFMPEG_PATH, DEFAULT_FFMPEG, vars.PATH, exists), ffprobe = pick("ffprobe", vars.STASH_FFPROBE_PATH, DEFAULT_FFPROBE, vars.PATH, exists);
   return ffmpeg && ffprobe ? { ffmpeg, ffprobe } : null;
 }
 

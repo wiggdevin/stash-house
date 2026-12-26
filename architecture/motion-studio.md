@@ -36,7 +36,8 @@ Code is the source; this note holds the rules it must keep.
 - Needs `ffmpeg`, `ffprobe` and Playwright's Chromium headless shell (`STASH_CHROMIUM_PATH` overrides where it is).
 - `STASH_DEEPSEEK_BIN` names the DeepSeek command. Without it that maker shows as unavailable.
 - Each data folder has its own `motion-work` folder. Two servers must not share one.
-- Tests that use Chromium or ffmpeg skip where these are missing, including the public runner. Run them locally.
+- Tests that use Chromium or ffmpeg run in the `renders` job of CI, where a missing tool fails. Elsewhere they skip
+  without the tools ([verification](verification.md)).
 - `tools/motion-eval.mjs measure|score|kept` runs the same measuring and scoring on files, without the app.
 
 ## Going back to an older release

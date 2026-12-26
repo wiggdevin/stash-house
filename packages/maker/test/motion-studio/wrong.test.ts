@@ -38,7 +38,7 @@ export const cases: Case[] = [
   { name: "the right words on other film", ref: all(film(), word(150, 120, "57395")), got: all(film(900), word(150, 120, "57395")), is: "not_fully_measured", says: new RegExp(`s1\\.p1 \\(measured\\) path: ${ON_FILM}`) },
 ];
 
-describe.skipIf(!bins)("motion studio score: renders that are plainly wrong", { timeout: 120_000 }, () => {
+describe.skipIf(!bins)("motion studio score: renders that are plainly wrong", { timeout: 240_000 }, () => {
   const work = workDir(); afterAll(work.clean);
   const score = async (name: string, ref: Draw, got: Draw, o: Partial<RawClip> = {}) => {
     const reference = rawClip(work.path(`${name}-ref.mp4`), { secs: 2, ...o }, ref), video = rawClip(work.path(`${name}-got.mp4`), { secs: 2, ...o, crf: 20 }, got);

@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ExportBusyError, ExportLimitError, ExportUnavailableError, chromiumCandidates, chromiumEnv, guardRoute, type GuardRoute, isAllowedExportUrl, renderPage, resolveChromium, type BrowserLike, type Launch, type RouteLike } from "../src/export";
 
@@ -33,6 +36,15 @@ describe("export guard & resolveChromium", () => {
     expect(resolveChromium({ STASH_CHROMIUM_PATH: "/x/chrome" }, (p) => p === "/x/chrome")).toBe("/x/chrome");
     expect(resolveChromium({}, () => false)).toBeNull();
     expect(chromiumCandidates({}, "/h")[0]).toContain("chromium_headless_shell-1255");
+    // Playwright's cache folder on macOS and on Linux, the revision that the installed Playwright downloads, and a folder someone set.
+    const linux = "chromium_headless_shell-1255/chrome-headless-shell-linux64/chrome-headless-shell";
+    expect(chromiumCandidates({}, "/h")).toEqual(expect.arrayContaining(["/h/Library/Caches/ms-playwright/chromium_headless_shell-1255/chrome-headless-shell-mac-arm64/chrome-headless-shell", `/h/.cache/ms-playwright/${linux}`]));
+    expect(chromiumCandidates({}, "/h")).toContain(`/h/.cache/ms-playwright/${linux.replace("linux64", "linux-arm64")}`);
+    expect(chromiumCandidates({ XDG_CACHE_HOME: "/c" }, "/h")).toContain(`/c/ms-playwright/${linux}`);
+    expect(chromiumCandidates({ PLAYWRIGHT_BROWSERS_PATH: "/p" }, "/h").every((p) => p.startsWith("/p/chromium_headless_shell-1255/"))).toBe(true);
+    const playwright = dirname(createRequire(import.meta.url).resolve("playwright-core/package.json"));
+    const { browsers } = JSON.parse(readFileSync(join(playwright, "browsers.json"), "utf8")) as { browsers: { name: string; revision: string }[] };
+    expect(browsers.find((b) => b.name === "chromium-headless-shell")?.revision).toBe("1255");
     expect(chromiumEnv({ PATH: "/bin", HOME: "/h", SOME_TOKEN: "secret", STASH_X: "1" })).toEqual({ PATH: "/bin", HOME: "/h" });
   });
 });

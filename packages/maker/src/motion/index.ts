@@ -1,6 +1,6 @@
 import { mkdir, rm } from "node:fs/promises";
 import { CLIP_LIMITS } from "@stash/schema";
-import { ClipUnavailableError, resolveFfmpeg } from "../clip/run";
+import { ClipUnavailableError, FFMPEG_MISSING, resolveFfmpeg } from "../clip/run";
 import { encodeSequence } from "./encode";
 import { frameCount, renderSequence, type SamplePose, type SequenceDeps } from "./sequence";
 
@@ -17,7 +17,7 @@ export interface RenderMotionDeps extends SequenceDeps { bins?: { ffmpeg: string
 
 export async function renderMotion(input: RenderMotionInput, deps: RenderMotionDeps = {}) {
   const bins = deps.bins === undefined ? resolveFfmpeg() : deps.bins;
-  if (!bins) throw new ClipUnavailableError("ffmpeg is not installed at /opt/homebrew/bin/ffmpeg");
+  if (!bins) throw new ClipUnavailableError(FFMPEG_MISSING);
   const deadline = Date.now() + Math.min(deps.timeoutMs ?? CLIP_LIMITS.renderTimeoutMs, CLIP_LIMITS.renderTimeoutMs);
   const frames = frameCount(input.durationS, input.fps), width = Math.round(input.width), height = Math.round(input.height);
   await mkdir(input.framesDir, { recursive: true });
