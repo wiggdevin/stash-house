@@ -340,7 +340,7 @@ describe("Workspace agent tools registration, scoping and input validation", () 
       "view_items", "view_frame", "set_text", "set_style", "report_friction",
     ]);
     expect(SEAT_RUN_TOOLS).toEqual([
-      "search_library", "get_item", "list_boards", "get_board", "get_canvas", "get_card", "get_reference", "get_canvas_history",
+      "search_library", "get_item", "list_boards", "get_board", "get_canvas", "get_card", "get_reference", "get_canvas_history", "get_design_skill",
       "view_items", "view_frame", "build_site", "read_site", "change_site", "edit_site", "rebuild_site_section", "report_friction",
     ]);
   });
