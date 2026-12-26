@@ -1,5 +1,6 @@
 import type { StashItem } from "@stash/schema";
-import { createStore, useStore } from "./shared";
+import { createStore } from "./create-store";
+import { useStore } from "./shared";
 
 /** What this page knows about pictures made but not saved: still a draft, saved since, or deleted. Only a draft changes state, so a late read cannot undo a save. */
 export type DraftState = "draft" | "kept" | "gone";
