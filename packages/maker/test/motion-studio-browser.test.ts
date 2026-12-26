@@ -306,6 +306,9 @@ describe.skipIf(!testChromium())("Motion Studio in a browser", { timeout: 60_000
     // Cropped, the video is wider than the part that shows it, so it still reaches into the piece when the part is outside.
     const f = clipOnly(), cut = await capture(good({ ...f, slots: [{ ...f.slots[0], crop: { x: 0, y: 0, width: 0.5, height: 1 }, fit: "fill" } as never, f.slots[1]!], tracks: [{ id: "in", target: { part: "clip" }, prop: "x", keys: [{ t: 0, v: -100 }, { t: 400, v: -100, ease: "linear" }, { t: 500, v: 0, ease: "linear" }], source: { status: "estimated" } }] }), assets);
     expect(await moves(cut, [300, 700, 800])).toEqual([1, 2, 1]);
+    // Overflow cuts nothing off at a parent that is no box of its own.
+    await cut.evaluate(() => { const up = document.querySelector("video").parentElement; up.style.display = "contents"; up.style.overflow = "hidden"; }); await cut.evaluate(() => window.__motion.only([])); await cut.evaluate(() => window.__motion.only(null));
+    expect(await moves(cut, [700, 800])).toEqual([2, 1]);
     // A page can hide the piece without telling the player.
     await cut.evaluate(async () => { document.body.style.display = "none"; await new Promise((r) => window.setTimeout(r, 600)); document.body.style.display = ""; });
     expect(await moves(cut, [900, 1000])).toEqual([2, 1]); await cut.close(); clean();
@@ -340,12 +343,16 @@ describe.skipIf(!testChromium())("Motion Studio in a browser", { timeout: 60_000
       let n = 0; window.addEventListener("seeked", (e: Event) => { if (++n > 1) e.stopImmediatePropagation(); }, true);
       return [await window.__motion.seek(2500).then(() => "shown", (e: Error) => e.message), n];
     })).toEqual(["shown", 2]); expect(await hue(page)).toBe("001"); await page.close();
-    // A new file in the middle of that is another matter: the video is back at its start.
-    const swapped = await capture(footage(), assets);
-    expect(await swapped.evaluate(async () => {
-      const v = document.querySelector("video"); let n = 0; v.addEventListener("seeking", () => { if (++n === 2) v.setAttribute("src", v.getAttribute("src")); });
-      return window.__motion.seek(2500).then(() => "shown", (e: Error) => e.message);
-    })).toMatch(/cannot be moved to 1250 ms/); await swapped.close(); clean();
+    // A new file in the middle of that is another matter, and so is none: the video is back at its start.
+    for (const [file, why] of [[true, /cannot be moved to 1250 ms/], [false, /did not show its frame at 1250 ms/]] as const) {
+      const swapped = await capture(footage(), assets);
+      expect(await swapped.evaluate(async (again) => {
+        const real = window.setTimeout; window.setTimeout = ((f: () => void, ms: number) => real(f, ms === 10_000 ? 1500 : ms)) as never;
+        const v = document.querySelector("video"); let n = 0; v.addEventListener("seeking", () => { if (++n !== 2) return; if (again) v.setAttribute("src", v.getAttribute("src")); else { v.removeAttribute("src"); v.load(); } });
+        return window.__motion.seek(2500).then(() => "shown", (e: Error) => e.message);
+      }, file)).toMatch(why); await swapped.close();
+    }
+    clean();
   });
   it("leaves footage alone while something else on the page scrolls", async () => {
     const { page } = await fromDisk(exportMotionHtml(clipOnly({ markers: marks(["a", 0], ["b", 1000]), interactions: [{ id: "s", trigger: "scroll", from: "a", to: "b" }] }), footageFiles)); await page.evaluate(() => player.ready());
