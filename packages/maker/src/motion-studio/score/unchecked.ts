@@ -17,12 +17,15 @@ export function uncheckedOf(spec: MotionStudioSpec, markup: MotionMarkup, tree: 
   for (const [id, props] of Object.entries(planMotion(compileMotion(spec, markup), memberCounts(spec, markup)))) {
     const part = wholeOf(id), near = timed.filter((r) => r.part === part || tree.holders(r.part).includes(part));
     for (const [prop, lists] of Object.entries(props)) if (!COLOURS.has(prop)) for (const { keys, delay } of lists) {
-      const v = keys.map((k) => k.v), range = Math.max(...v.map(Number)) - Math.min(...v.map(Number)), spans: { from: number; to: number }[] = [];
-      keys.forEach((k, i) => { const was = keys[i - 1]; if (!was || was.v === k.v || Math.abs(Number(k.v) - Number(was.v)) < WOBBLE * range) return; const to = k.t + delay, from = k.ease === "hold" || typeof k.v === "string" ? to : was.t + delay, last = spans.at(-1); if (last && from <= last.to) last.to = to; else spans.push({ from, to }); });
+      const v = keys.map((k) => k.v), range = Math.max(...v.map(Number)) - Math.min(...v.map(Number)), steps: { from: number; to: number; by: number; small: boolean }[] = [], spans: { from: number; to: number }[] = [];
+      // Small steps that follow each other one way are one move.
+      keys.forEach((k, i) => { const was = keys[i - 1]; if (!was || was.v === k.v) return; const by = Number(k.v) - Number(was.v), small = Math.abs(by) < WOBBLE * range, to = k.t + delay, from = k.ease === "hold" || typeof k.v === "string" ? to : was.t + delay, last = steps.at(-1); if (small && last?.small && by * last.by > 0) { last.to = to; last.by += by; } else steps.push({ from, to, by, small }); });
+      for (const { from, to, by } of steps) { if (Math.abs(by) < WOBBLE * range) continue; const last = spans.at(-1); if (last && from <= last.to) last.to = to; else spans.push({ from, to }); }
       // A move that was timed speaks for what else changes there for most of that time.
       for (const { from, to } of spans) if (!near.some((r) => Math.min(to, r.to + TOLERANCE_MS) - Math.max(from, r.from - TOLERANCE_MS) >= (to - from) / 2)) { const own = loose.get(part); if (own) { own.from = Math.min(own.from, from); own.to = Math.max(own.to, to); } else loose.set(part, { from, to }); }
     }
   }
   const all = [...loose].sort(([, a], [, b]) => b.to - b.from - a.to + a.from), named = all.slice(0, MOST).map(([part, s]) => `${part} (${Math.round(s.from)} to ${Math.round(s.to)} ms)`);
-  return [...(tree.parts.some(tree.text) ? [WORDS] : []), ...(all.length ? [`Not timed, as they are too small or too short: moves of ${named.join(", ")}${all.length > MOST ? ` and ${all.length - MOST} more parts` : ""}. They can come early or late without being told. Compare them frame by frame.`] : [])];
+  // Writing may also be inside a picture.
+  return [...(tree.parts.some(tree.text) || spec.slots.some((s) => s.kind === "image" || s.kind === "video") ? [WORDS] : []), ...(all.length ? [`Not timed, as they are too small or too short: moves of ${named.join(", ")}${all.length > MOST ? ` and ${all.length - MOST} more parts` : ""}. They can come early or late without being told. Compare them frame by frame.`] : [])];
 }
