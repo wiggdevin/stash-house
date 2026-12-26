@@ -57,8 +57,10 @@ export const TOOL_LABELS: Readonly<Record<UiToolName, string>> = Object.assign(O
 });
 
 type ToolPart = Extract<TurnPart, { kind: "tool" }>;
+/** Tool errors name items by id and end in a code, for the agent. The chat shows neither. */
+export const plainError = (error: string) => error.replace(/^source [A-Za-z0-9_:.-]+(?: part \S+)? (?=(?:is|has|file|not)\b)/, "the source ").replace(/\b(item|source) u_[0-9a-f]{32}\b/g, "the $1").replace(/(?: \((?:[a-z]+(?:_[a-z]+)+|internal|canceled)\))+$/, "");
 export function toolSummaryText(part: Pick<ToolPart, "name" | "summary" | "error" | "items">): string {
-  if (part.error) return part.error;
+  if (part.error) return plainError(part.error);
   const s = part.summary;
   switch (part.name) {
     case "ui_command": return "";

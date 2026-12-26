@@ -38,12 +38,14 @@ export const GenCanvasTargetSchema = z.strictObject({
   frameId: nodeId.optional(), align: z.literal("left").optional(),
 });
 export type GenCanvasTarget = z.infer<typeof GenCanvasTargetSchema>;
+/** A shape such as "4:3". The model's nearest shape is used; a target frame's own shape wins. */
+export const GenAspectSchema = z.string().regex(/^[1-9]\d?:[1-9]\d?$/);
 
 const genBase = {
   mode: GenModeSchema, prompt: trimStr(GEN_PROMPT_MAX),
   sources: z.array(GenSourceSchema).max(GEN_MAX_SOURCES).default([]),
   model: trimStr(100).optional(), resolution: optStr.optional(), quality: optStr.optional(),
-  width: side.optional(), height: side.optional(),
+  width: side.optional(), height: side.optional(), aspect: GenAspectSchema.optional(),
   canvas: GenCanvasTargetSchema.nullable().optional(), boardId: itemId.nullable().optional(),
 };
 const sourcesFitMode = (v: { mode: GenMode; sources: GenSource[] }) =>

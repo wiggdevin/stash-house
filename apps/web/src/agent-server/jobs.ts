@@ -12,7 +12,7 @@ import { AgentHttpError } from "./errors";
 import { isPlaceholderItem } from "./placeholders";
 import { getProvider, ProviderError } from "./providers";
 import type { GenChoice } from "./providers/options";
-import { resolveSource, snapshotSources, sourceApproval, sourceDigests, type ResolvedSource } from "./sources";
+import { providerCopies, resolveSource, snapshotSources, sourceApproval, sourceDigests, type ResolvedSource } from "./sources";
 import { agentGlobals, agentStore, liveRun, type LiveRun } from "./state";
 
 interface StartJobOptions { requestedBy: string; runId?: string; }
@@ -193,6 +193,10 @@ export async function approvalStatus(storeScope: StoreScope, key: string): Promi
   }
   return scopeOf(key, storeScope) ? { status: "unused" } : { status: "unknown" };
 }
+
+/** The user pressed Run and the job row is not written yet (sources are being copied and priced again). */
+export const approvalStarting = (storeScope: StoreScope, key: string): boolean =>
+  [key, ...(nextKeys(storeScope, key) ?? [])].some((k) => { const a = book().approvals.get(k); return !!a?.starting && sameActor(a, storeScope); });
 
 export function jobForApprovalKey(storeScope: StoreScope, key: string): GenJob | null {
   const store = agentStore(storeScope);
@@ -383,6 +387,7 @@ async function startClaimed(storeScope: StoreScope, req: GenerateRequest, opts: 
         const sourceChanged = () => changed("the source images or their rights changed after the estimate");
         snapshot = await snapshotSources(sources).catch(() => { throw sourceChanged(); });
         if (sourceApproval(sources, snapshot.digests) !== claim.quote.sourceApproval || !sourcesStillApproved(storeScope, sources, claim.quote.sourceApproval, snapshot.digests)) throw sourceChanged();
+        snapshot.sources = await providerCopies(snapshot.sources);
         checkRun();
       }
       const existing = store.store.transaction(() => {

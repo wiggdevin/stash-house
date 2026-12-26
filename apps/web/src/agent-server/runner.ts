@@ -62,7 +62,7 @@ const TOOL_ERROR_MAX = 300, SITE_TOOL_ERROR_MAX = 2000;
 const LOOPBACK_ORIGIN = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\]):\d+$/, UNTRUSTED_LINE = /^\[untrusted[^\n]*\]\n/;
 const ITEM_ID = /^[A-Za-z0-9_:.-]{1,200}$/, NODE_ID = /^[A-Za-z0-9_:-]{1,200}$/;
 export const NAMES_FAILED = "The agent could not call its tools this time. Nothing was changed. Send the message again.";
-export const REFS_RULE = "`refs` in the <untrusted_context> block numbers the references and results of this conversation as the chat shows them. When the user names a number (\"use 3\"), resolve it with `refs`; never guess. If the number is missing, pending or failed, say so.";
+export const REFS_RULE = "`refs` in the <untrusted_context> block numbers the references and results of this conversation as the chat shows them. When the user names a number (\"use 3\"), resolve it with `refs`; never guess. If the number is missing, running, not run or failed, say so. Before you talk about an earlier estimate card, read its status there: never tell the user to run, skip or hold a card that is `running` or `ready`.";
 const CUT_OFF_NOTICE = "Note from Stash House: your previous turn in this conversation was cut off by the time limit and may be half done. Check the current state (the canvas, the library, what you made) before you go on.";
 const INTERRUPTED_NOTICE = "Note from Stash House: your previous turn in this conversation was interrupted before it finished (the server stopped) and may be half done. What it saved is kept. Check the current state (the canvas, the library, what you made) before you go on, and do not repeat a change that is already there.";
 const CANVAS_SIGHT_RULE = "view_frame shows you frames as still renders (no frameIds: the frames the user selected, else the frames most in his view). When the user asks what is on the canvas, about a frame, or for an opinion or change to one, call view_frame first and answer from the images, naming real things in them; get_canvas gives the names, ids and sizes. Do not say you cannot see a frame before you have tried view_frame. When it returns no image for a frame (listed in `skipped` with a reason), say plainly that you could not see that frame and why, then answer from the layout and say so.";
@@ -501,7 +501,7 @@ function resolvePickedRefs(storeScope: StoreScope, req: ChatRequest): { req: Cha
   for (const n of req.pickedRefs) {
     const ref = byN.get(n);
     if (!ref) throw refuse(400, "bad_input", `Reference ${n} is not in this conversation.`);
-    if (ref.status === "pending") throw refuse(400, "bad_input", `Reference ${n} is still being made.`);
+    if (ref.status === "pending") throw refuse(400, "bad_input", ref.running ? `Reference ${n} is still being made.` : `Reference ${n} is an estimate that has not been run yet.`);
     if (ref.status === "failed" || !ref.itemId) throw refuse(400, "bad_input", `Reference ${n} failed and has no item.`);
     if (!storeResolver(ref.itemId, store.store)) throw refuse(400, "bad_input", `Reference ${n} is no longer in the library.`);
     ids.push(ref.itemId);

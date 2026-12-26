@@ -4,7 +4,7 @@ import { useEffect, useSyncExternalStore, type RefObject } from "react";
 import { AgentHttpError, generate, getJob, keyStatus, openFrameJobs } from "./client";
 import { runBody } from "./run-body";
 import { sleep } from "./shared";
-import { GEN_ERROR_WORDS } from "./thread";
+import { GEN_ERROR_WORDS, plainError } from "./thread";
 
 export type KeyState = { state: "checking" } | { state: "unused"; note?: string; changed?: boolean } | { state: "starting"; sent: boolean } | { state: "unconfirmed"; job?: GenJob } | { state: "job"; job: GenJob; pollUnknown?: true } | { state: "expired" };
 export interface KeyCard { key: string; req: GenEstimateRequest; estimate: GenEstimate; }
@@ -134,7 +134,7 @@ export function readKey(key: string): void {
 }
 export const claimKey = (key: string) => { const s = keys.get(key); if (s && s.state !== "unused") return false; put(key, WAITING); return true; };
 export const releaseKey = (key: string) => { if (keys.get(key) === WAITING) put(key, UNUSED); };
-export const errorWords = (err: unknown): string => !(err instanceof AgentHttpError) ? "The local server did not answer." : err.code === "source_not_image" && err.message ? err.message : err.code && err.code in GEN_ERROR_WORDS ? GEN_ERROR_WORDS[err.code as keyof typeof GEN_ERROR_WORDS] + "." : err.status === 501 ? "Generation is not available yet." : err.message;
+export const errorWords = (err: unknown): string => !(err instanceof AgentHttpError) ? "The local server did not answer." : err.code === "source_not_image" && err.message ? plainError(err.message) : err.code && err.code in GEN_ERROR_WORDS ? GEN_ERROR_WORDS[err.code as keyof typeof GEN_ERROR_WORDS] + "." : err.status === 501 ? "Generation is not available yet." : err.message;
 const refusal = (e: unknown): e is AgentHttpError => e instanceof AgentHttpError && e.status >= 400 && e.status < 500 && e.code !== "estimate_changed";
 
 export async function startKey(c: KeyCard, o: { signal?: AbortSignal; pollMs?: number; retryMs?: number; stopped?: () => boolean } = {}): Promise<KeyState> {

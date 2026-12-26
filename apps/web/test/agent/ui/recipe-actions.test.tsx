@@ -130,6 +130,7 @@ describe("recipe.ts pure logic & toolbar menu", () => {
     const v = buildRecipe("variations", anchor, genRecord({ aspect: "16:9" }), CATALOG);
     expect(v).toMatchObject({ count: 4, aspect: "16:9" });
     expect(recipeSize(CATALOG, v.choice, v.aspect)).toEqual({ width: 2048, height: 1152 });
+    expect(recipeSize(CATALOG, v.choice, "1:1")).toEqual({ width: 2048, height: 2048 }); // sent, or a wide source would set the shape
     expect(buildRecipe("reference", anchor, record(), CATALOG)).toMatchObject({ mode: "remix", prompt: "", sources: [{ itemId: RESULT, part: null }], choice: null });
     expect(buildRecipe("rerun", anchor, record({ model: "old-model" }), CATALOG).notes).toEqual(["old-model is no longer offered: using Alpha."]);
     expect(buildRecipe("rerun", anchor, record({ resolution: "8k" }), CATALOG).notes[0]).toMatch(/^Alpha no longer offers level 8K: using /);
@@ -250,7 +251,9 @@ describe("make bar prefill, confirm, live sizing, choice persistence, and source
     fireEvent.click(screen.getByTestId("prompt-generate"));
     await screen.findByTestId("estimate-confirm");
     const asked = f.confirmAsks()[0]!.body as Body;
-    expect(Object.keys(asked).sort()).toEqual(Object.keys(today).sort());
+    // A re-run also names its recorded 1:1 shape; without a size the source's shape would be used.
+    expect(Object.keys(asked).sort()).toEqual([...Object.keys(today), "height", "width"].sort());
+    expect(asked.width).toBe(asked.height);
     expect(asked.canvas).toMatchObject({ canvasId: "main", y: 50 });
     expect((asked.canvas!.x as number) > 100).toBe(true);
 
