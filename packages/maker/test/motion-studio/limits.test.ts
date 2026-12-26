@@ -4,6 +4,7 @@ import { pairParts } from "../../src/motion-studio/score/pair";
 import { likenessAt, type RegionTrace } from "../../src/motion-studio/score/energy";
 import { summarize, type SummaryInput } from "../../src/motion-studio/score/summary";
 import { widthFor, type Question } from "../../src/motion-studio/score/guided";
+import { runTool } from "../../src/clip/run";
 import { together } from "../../src/motion-studio/together";
 import type { MotionStudioSpec } from "@stash/schema";
 import { readMotionMarkup } from "../../src/motion-studio/markup";
@@ -150,6 +151,11 @@ describe.skipIf(!bins)("motion studio score: what a video pass may rest on", () 
 });
 
 describe("work side by side", () => {
+  it("ends a cancelled program at once, also one that does not listen", async () => {
+    const stop = new AbortController(); let at = 0;
+    const run = runTool(process.execPath, ["-e", "process.on('SIGTERM',()=>{});console.log('up');setTimeout(()=>{},5000)"], { timeoutMs: 20_000, signal: stop.signal, onStdout: () => { at = Date.now(); stop.abort(); } });
+    await expect(run).rejects.toMatchObject({ reason: "aborted" }); expect(at).toBeGreaterThan(0); expect(Date.now() - at).toBeLessThan(2000);
+  }, 20_000);
   it("reads a long move in a tall video smaller, and any other as it always was", () => {
     const at = (width: number, height: number, frameMs: number, endMs: number) => widthFor([{ startMs: 0, endMs } as Question], { width, height, times: Array.from({ length: Math.ceil((endMs + 500) / frameMs) }, (_, i) => i * frameMs) }, { times: [] }), size = (w: number) => 2 * w * 3 * w * (121_000 / (1000 / 60));
     expect([at(1920, 1080, 1000 / 60, 180_000), at(720, 2160, 1000 / 60, 30_000)]).toEqual([160, 160]); expect(size(160)).toBeGreaterThan(1e9); const w = at(720, 2160, 1000 / 60, 120_000); expect(w).toBeGreaterThan(100); expect(size(w)).toBeLessThan(6.1e8);

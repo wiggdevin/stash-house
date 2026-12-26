@@ -23,8 +23,10 @@ export function runTool(bin: string, args: readonly string[], opts: RunOptions):
   return new Promise((resolve, reject) => {
     const child = execFile(bin, [...args], { timeout: opts.timeoutMs, killSignal: "SIGKILL", signal: opts.signal, maxBuffer: opts.maxBuffer ?? 16 * 1024 * 1024, windowsHide: true, env: { LANG: "C" } as unknown as NodeJS.ProcessEnv }, (err, stdout, stderr) => {
       if (!err) return resolve({ stdout, stderr });
-      // A cancelled run is told of before the killed program is gone, and until then it can still write.
-      if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) child.once("exit", () => failed(err, stderr)); else failed(err, stderr);
+      if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return failed(err, stderr);
+      // A cancel only asks the program to end, and until it is gone it can still write. So it is killed and waited for, but not without end.
+      const over = setTimeout(() => failed(err, stderr), 5_000);
+      child.once("exit", () => { clearTimeout(over); failed(err, stderr); }); child.kill("SIGKILL");
     });
     const failed = (err: Error, stderr: string) => {
       const tail = lastLines(String(stderr ?? ""));
