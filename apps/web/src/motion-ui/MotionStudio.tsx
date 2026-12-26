@@ -277,18 +277,19 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
       const stored = progress.version?.revision;
       const next = await load();
       if (controller.signal.aborted) return;
-      if (!next || stored === undefined || next.revision < stored || stored <= input.baseRevision) {
-        showFailure(next ? "No new version was stored. Your instruction is here to retry." : "", input);
+      if (stored === undefined || stored <= input.baseRevision || (next && next.revision < stored)) {
+        showFailure("No new version was stored. Your instruction is here to retry.", input);
         return;
       }
-      if (next.revision > stored) setPendingScores([...pending]);
+      if (next && next.revision > stored) setPendingScores([...pending]);
       if (progress.done?.check === "unfinished") {
         setPanel("progress");
         setRetry(input);
         setPhase(`Version ${stored} is saved. Retry to run the maker and auditor again.`);
         return;
       }
-      if (progress.done?.note) setPanel("progress");
+      // Without a preview the run was still good: the error offers Reload, never a second run.
+      if (!next || progress.done?.note) setPanel("progress");
       if (!following) setDrafts(all => ({ ...all, [parts.join(",")]: "" }));
       setPhase("");
     } catch (e) {
@@ -298,6 +299,8 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
         stopped(input, refreshed.revision);
         return;
       }
+      // Cut off and the project can't be read: the run may be good, so only Reload is offered.
+      if (!refreshed && !failure && !isStale(e)) return showFailure("");
       showFailure(!refreshed ? "" : isStale(e) ? "The project changed. Review the latest version and retry. Your instruction is saved here."
         : `Run failed. ${problem(e)} Check the instruction or lineup and retry.`, input);
     } finally {
@@ -329,7 +332,8 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
     return () => clearTimeout(timer);
   }, [view, busy, refresh, renewal]);
   useEffect(() => {
-    if (!view || busy || (!maker && !view.project.run)) return;
+    // A launch waits for pictures that are still being added, so that its run sees them all.
+    if (!view || busy || (!view.project.run && (!maker || looking))) return;
     const launch = startOnOpen.current;
     startOnOpen.current = false;
     const live = view.project.run;
@@ -343,9 +347,9 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
       return;
     }
     if (launch && maker && !live && !view.revision) {
-      void run(view.project.request || "Recreate the motion in this video.", []);
+      void run((drafts[""] ?? view.project.request).trim() || "Recreate the motion in this video.", []);
     }
-  }, [view, maker, busy, id, error, failure]);
+  }, [view, maker, busy, looking, id, error, failure]);
 
   if (!view) return <div className="mx-auto grid max-w-2xl gap-stack py-12">
     <Button href="/motion" variant="quiet" size="lg" icon={ArrowLeft} className="justify-self-start">Projects</Button>

@@ -664,12 +664,72 @@ it("keeps the request with Retry when nothing is stored or the refreshed version
   click("Ask");
   await screen.findByText(/No new version/);
   expect(value(ask)).toBe("Keep this");
-  vi.spyOn(client, "version").mockRejectedValue(new Error("Cannot read the result."));
-  click("Retry");
-  await screen.findByText(/Cannot read the result/);
-  expect(screen.queryByText("Finished")).toBeNull();
-  expect(value(ask)).toBe("Keep this");
   expect(button("Retry")).toBeTruthy();
+});
+
+it("offers Reload instead of a second run when only the preview of a good run failed", async () => {
+  const client = await open(), run = vi.spyOn(client, "run");
+  vi.spyOn(client, "version").mockRejectedValueOnce(new Error("Cannot read the result.")).mockRejectedValueOnce(new Error("Cannot read the result."));
+  change(ask, "Only once");
+  click("Ask");
+  await screen.findByText(/Cannot read the result/);
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Stop" })).toBeNull());
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  expect(value(ask)).toBe("");
+  click("Reload");
+  await version(2);
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(run).toHaveBeenCalledTimes(1);
+});
+
+it("doesn't offer a second run while the outcome of a cut one is unknown", async () => {
+  const client = await open();
+  vi.spyOn(client, "run").mockRejectedValueOnce(new Error("Network error"));
+  vi.spyOn(client, "open").mockRejectedValueOnce(new Error("Network error"));
+  change(ask, "Keep this");
+  click("Ask");
+  await screen.findByText(/Couldn’t open this version/);
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  expect(value(ask)).toBe("Keep this");
+  click("Reload");
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+});
+
+async function launched(client: MotionStudioClient) {
+  const home = renderUI(<MotionHome client={client} />);
+  await screen.findByLabelText("Maker");
+  fireEvent.drop(field("Reference video"), { dataTransfer: { files: [video()] } });
+  change("What should it recreate?", "The older request");
+  click("Make component");
+  await waitFor(() => expect(push).toHaveBeenCalledWith("/motion/1"));
+  home.unmount();
+  let ready!: () => void;
+  const models = client.models;
+  client.models = async () => { await new Promise<void>(resolve => { ready = resolve; }); return models(); };
+  renderUI(<MotionStudio client={client} id="1" />);
+  await screen.findByLabelText("What should it recreate?");
+  return () => act(async () => ready());
+}
+
+it("starts by itself with the request as it was edited meanwhile", async () => {
+  const client = memoryClient(), run = vi.spyOn(client, "run"), ready = await launched(client);
+  change("What should it recreate?", "The newer request");
+  await ready();
+  await version(1);
+  expect(run.mock.calls[0]?.[1].instruction).toBe("The newer request");
+});
+
+it("starts by itself only once the look pictures are in", async () => {
+  const client = memoryClient(), run = vi.spyOn(client, "run"), ready = await launched(client), add = client.addLook;
+  let release!: () => void;
+  client.addLook = async (...args) => { await new Promise<void>(resolve => { release = resolve; }); return add(...args); };
+  click("Pictures for the look");
+  fireEvent.change(screen.getByLabelText("Pictures for the look", { selector: "input" }), { target: { files: [new File([], "Look.png", { type: "image/png" })] } });
+  await ready();
+  expect(run).not.toHaveBeenCalled();
+  await act(async () => release());
+  await version(1);
+  expect(run).toHaveBeenCalledTimes(1);
 });
 
 it("keeps the reference and settings and swaps frames only after the new seek settles", async () => {
