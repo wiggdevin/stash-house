@@ -18,7 +18,7 @@ import { validateMotionSpec } from "../validate";
 import { boxAt, pathOf } from "./boxes";
 import { partKey, type BoxLimits, type BoxSample, type Reused, type ScorePart } from "./manifest";
 import { matchParts } from "./match";
-import { namer, nearestPart, treeOf, wholeOf, type Layout, type Named } from "./names";
+import { isWriting, namer, nearestPart, treeOf, wholeOf, type Layout, type Named } from "./names";
 import { FAR, TOGETHER } from "./pair";
 import { readParts, scorePlan, type LeftOut, type ScorePlan } from "./plan";
 import type { Diff } from "./residual";
@@ -106,9 +106,12 @@ export async function compareRender({ reference, measurement, spec, video, made,
   const names = pieceNames(named.map(({ m, n }) => ({ key: m.key, part: n.part, at: plan.boxes.reference[m.key]! }))), doubt: Record<string, string> = {}, captured: Record<string, BoxSample[]> = {}, limits: Record<string, BoxLimits> = {}, boxes: Record<string, BoxSample[]> = {};
   const renamed = (p: ScorePart): ScorePart => { if (p.kind === "footage") return p; const [id, ...rest] = p.name.split(": "), name = names.get(partKey({ ...p, name: id! })); return name === undefined ? p : { ...p, name: [name, ...rest].join(": ") }; };
   for (const m of matches) { const key = partKey(renamed(known.get(m.key)!)); boxes[key] = plan.boxes.reference[m.key]!; captured[key] = m.got; limits[key] = m.limits; if (m.doubt) doubt[key] = m.doubt; }
+  // The measuring takes a line of big letters, or two that touch, for a shape or a picture now and then. The spec knows where it has writing.
+  const texts = Object.entries(layout).filter(([id]) => tree.text(id)).map(([, v]) => pathOf(v.content, frameMs)), written = (v: readonly BoxSample[]) => v.reduce((n, b) => n + Math.min(1, texts.reduce((k, t) => { const o = boxAt(t, b.t); return o ? k + (Math.max(0, Math.min(o.x + o.w, b.x + b.w) - Math.max(o.x, b.x)) * Math.max(0, Math.min(o.y + o.h, b.y + b.h) - Math.max(o.y, b.y))) / (b.w * b.h || 1) : k; }, 0)), 0) > 0.6 * v.length;
+  const lettering = new Map(named.flatMap(({ m, n }) => ((n.part === null ? isWriting(known.get(m.key)!.kind) : tree.text(n.part)) || written(plan.boxes.reference[m.key]!) ? [[partKey(renamed(known.get(m.key)!)), n.part !== null] as const] : [])));
   const film = Object.fromEntries(plan.manifest.parts.flatMap((p) => { const key = partKey(p), v = p.kind === "footage" && plan.boxes.reference[key]; return v ? [[key, v]] : []; }));
   const reused = reusedVideo(spec, markup, layout, frameMs);
-  let diff: Diff = { cols: 0, rows: 0, cw: 1, ch: 1, pixels: 1, frameMs, at: new Map() }, score = await scoreRun({ reference, render: video, manifest: { ...plan.manifest, parts: plan.manifest.parts.map(renamed) }, boxes: { reference: { ...film, ...boxes }, limits }, gaps: plan.gaps, reused }, captured, opts, doubt, (d) => { diff = d; });
+  let diff: Diff = { cols: 0, rows: 0, cw: 1, ch: 1, pixels: 1, frameMs, at: new Map() }, score = await scoreRun({ reference, render: video, manifest: { ...plan.manifest, parts: plan.manifest.parts.map(renamed) }, boxes: { reference: { ...film, ...boxes }, limits }, gaps: plan.gaps, reused }, captured, opts, doubt, (d) => { diff = d; }, lettering);
   // The reference's own video, played back, matches itself. It cannot be what a pass rests on, unless that place was footage to begin with.
   const proofless = reused.filter((r) => !plan.footage.some((f) => [r.startMs, r.endMs].every((t) => { const b = f.boxes ? boxAt(pathOf(f.boxes, frameMs), Math.min(Math.max(t, f.startMs), f.boxes.at(-1)!.t)) : f.box; return b && b.x <= r.roi[0] + 0.01 && b.y <= r.roi[1] + 0.01 && b.x + b.w >= r.roi[2] - 0.01 && b.y + b.h >= r.roi[3] - 0.01; }) && f.startMs <= r.startMs + 67 && f.endMs >= r.endMs - 67));
   if (score.pass && proofless.length) score = { ...score, pass: false, verdict: "not_fully_measured", instructions: [...score.instructions, "Part of the frame plays the reference's own video, which proves nothing. Rebuild that part, or fill it with other footage."] };

@@ -1,6 +1,7 @@
 import { together } from "../together";
 import { sizeFor, streamFrames, type DecodeOptions, type VideoSource } from "../measure/decode";
 import { TOLERANCE_MS, TOLERANCE_POSITION } from "./energy";
+import { readInk, type Axis, type Ink } from "./ink";
 import type { Roi } from "./manifest";
 
 /**
@@ -8,7 +9,7 @@ import type { Roi } from "./manifest";
  * Two encodes of one video are not always cut into the same pieces, so boxes that disagree may only mean that. This tells
  * which it is: the same picture at the same time, the same picture at another time, or not to be told.
  */
-export interface Question { /** Where the part is in that time, as shares of the frame. */ roi: Roi; startMs: number; endMs: number; /** The shot. Frames outside it are another picture. */ inside?: { startMs: number; endMs: number }; /** Also ask whether it would show if the part were somewhere else: by its own edges, or for writing by the writing itself. */ place?: "edges" | "ink" }
+export interface Question { /** Where the part is in that time, as shares of the frame. */ roi: Roi; startMs: number; endMs: number; /** The shot. Frames outside it are another picture. */ inside?: { startMs: number; endMs: number }; /** Also ask whether it would show if the part were somewhere else: by its own edges, or for writing by the writing itself. */ place?: "edges" | "ink"; /** For lettering: also ask where the ink is, along these axes, whatever the letters look like. */ ink?: readonly Axis[] }
 export interface Answer {
   /** right: the same picture within the time tolerance, where a later or earlier one would differ. wrong: it fits clearly better at another time. off: no time and place within the tolerance gives the same picture. */
   time: "right" | "wrong" | "off" | "unknown" | "still"; /** How late the best fit is, ms. */ lateMs: number;
@@ -16,6 +17,7 @@ export interface Answer {
   /** A good deal of the picture is tinted or softened, but it changes as the reference does, by as much, and at this time only. */ same?: boolean;
   /** The same with less said about how well it goes along: enough where its moves were read one by one. */ about?: boolean;
   /** Why it is unknown. */ why?: string;
+  /** What the place of the ink says, where that was asked. */ ink?: Ink;
 }
 /** Frames are read at this width: enough to time a move by, and little to keep. */
 const WIDTH = 160, REACH = 500, ACTIVE = 14, LEAST = 12, MOST_BYTES = 600_000_000, MOST_FRAMES = 48;
@@ -41,7 +43,7 @@ export async function readGuided(questions: readonly Question[], ref: VideoSourc
     const group = [order[k]!]; let end = order[k]!.q.endMs; const from = order[k]!.q.startMs; k++;
     while (k < order.length && heldFor(from, Math.max(end, order[k]!.q.endMs), ref, got) < most) { end = Math.max(end, order[k]!.q.endMs); group.push(order[k]!); k++; }
     const [a, b] = await together(opts.signal, (signal) => ([[ref, 0], [got, REACH]] as const).map(async ([v, more]) => { const kept: { t: number; px: Uint8Array }[] = []; for await (const f of streamFrames(v, fmt, { ...opts, signal })) { if (f.timeMs > end + more) break; if (f.timeMs >= from - more) kept.push({ t: f.timeMs, px: f.data }); } return kept; }) as [Promise<Frame[]>, Promise<Frame[]>]);
-    for (const { q, i } of group) out[i] = answer(q, a, b, w, h, got.frameMs);
+    for (const { q, i } of group) { const { startMs, endMs } = q.inside ?? { startMs: -Infinity, endMs: Infinity }, own = (f: Frame) => f.t >= startMs && f.t <= endMs; out[i] = { ...answer(q, a, b, w, h, got.frameMs), ...(q.ink ? { ink: readInk(q.roi, q.ink, a.filter((f) => own(f) && f.t >= q.startMs && f.t <= q.endMs), b.filter(own), w, h) } : {}) }; }
   }
   return out;
 }
