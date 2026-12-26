@@ -218,14 +218,14 @@ describe("interactions", () => {
     expect(warned("Grow the button on hover", FORMAT_EXAMPLE)).toEqual([]);
   });
   it("are warned about when they are asked for and missing, or show nothing", () => {
-    for (const ask of ["Lift the card on hover.", "Open it when clicked", "Make the buttons clickable", "Tap to flip", "It shrinks while pressed", "Make it interactive", "Don't autoplay, play it on click", "No sound, but react to hovering"]) expect(warned(ask), ask).toEqual([expect.stringContaining("the piece has none")]);
+    for (const ask of ["Lift the card on hover.", "Open it when clicked", "Make the buttons clickable", "Tap to flip", "It shrinks while pressed", "Make it interactive", "Don't autoplay, play it on click", "No sound, but react to hovering", "Add a drop shadow on hover", "Open the drop-down on click"]) expect(warned(ask), ask).toEqual([expect.stringContaining("the piece has none")]);
     for (const ask of ["Rebuild it", "Autoplay it on load, looping", "No hover effects", "Without any click or hover", "It should not be interactive", "Keep it non-interactive", "Don't react to clicks", "Play on load instead of on click", "Animate the cursor clicking", "Add our press release headline", "An impressive express delivery card"]) expect(warned(ask), ask).toEqual([]);
     expect(warned("Lift it on hover, open it on click")).toHaveLength(2);
     expect(warned("Lift it on hover and make it interactive")).toHaveLength(1);
     // The later word wins.
     expect(warned("Lift it on hover", none, "Remove the hover")).toEqual([]);
     expect(warned("Rebuild it", none, "Now open it on click")).toHaveLength(1);
-    expect(warned("Lift it on hover", still)).toEqual([expect.stringContaining("changes nothing")]);
+    expect(warned("Lift it on hover", still)).toEqual(["The hover interaction changes nothing between its two markers."]);
     // Another trigger is not the one asked for.
     expect(warned("Open it on click", FORMAT_EXAMPLE)).toHaveLength(1);
   });
@@ -248,11 +248,15 @@ describe("interactions", () => {
     expect(systemRules(auditor.run)).toContain("nobody asked for");
   });
   it.skipIf(!resolveFfmpeg() || !resolveChromium())("shows an auditor the states that come after the video's end", async () => {
-    const p = project([], clip()), made = spec({ durationMs: 2000 });
+    // The piece is white while the video runs, and red from 1500 ms on.
+    const p = project([], clip()), base = spec({ durationMs: 2000 }), made = { ...base, html: `${base.html}<div data-part="late"></div>`, styles: { ...base.styles, late: { position: "absolute", left: 0, top: 0, width: 640, height: 360, background: "#ff0000" } }, tracks: [...base.tracks, { id: "late-in", target: { part: "late" }, prop: "opacity", keys: [{ t: 0, v: 0 }, { t: 1500, v: 1, ease: "hold" }], source: { status: "estimated" } }] } as MotionStudioSpec;
     await send(informed(p.id), "motion_submit_spec", { baseRevision: 0, spec: made });
     const seen = await send(informed(p.id, { model: "gpt-6.3-astra", role: "auditor", baseRevision: 1 }), "motion_view_frames", { timesMs: [500, 1800] });
     expect(seen.text).toContain("1 = 500 ms, 2 = 1800 ms (after the video's end; beside its last frame)");
-    expect(seen.images).toHaveLength(1);
+    const img = sharp(Buffer.from(seen.images![0]!.data, "base64")), { data, info } = await img.removeAlpha().raw().toBuffer({ resolveWithObject: true });
+    const right = (row: number) => [...data.subarray((Math.round(info.height * row) * info.width + Math.round(info.width * 0.85)) * info.channels).subarray(0, 3)];
+    const [early, after] = [right(0.3), right(0.8)];
+    expect([early[1]! > 200, after[0]! > 200, after[1]! < 60]).toEqual([true, true, true]);
   });
 });
 

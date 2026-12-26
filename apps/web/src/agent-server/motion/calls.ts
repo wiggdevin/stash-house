@@ -86,7 +86,7 @@ async function answer(scope: StoreScope, store: MotionStore, run: MotionRun, tok
 
 const ASKED = { hover: /\bhover(?:s|ed|ing)?\b/g, click: /(?<!cursor )\b(?:click(?:s|ed|ing|able)?|tap(?:s|ped|ping|pable)?)\b/g, press: /(?<!cursor )\bpress(?:es|ed|ing)?\b(?! (?:release|kit|coverage|page|logo|quote))/g, interaction: /\binteract(?:s|ive|ion|ions|ivity)?\b/g };
 /** A "no" shortly before the word, in the same part of the sentence. */
-const NEGATED = /(?:\b(?:no|not|never|without|remove|drop|disable|instead of|rather than)\b|\bnon-|n['’]t\b)[^,:]{0,30}$/;
+const NEGATED = /(?:\b(?:no|not|never|without|remove|disable|instead of|rather than)\b|\bnon-|n['’]t\b)[^,:]{0,30}$/;
 const BY: Record<keyof typeof ASKED, readonly string[]> = { hover: ["hover"], click: ["click", "press"], press: ["press", "click"], interaction: ["hover", "press", "click"] };
 /** Which interactions a text asks for (true) or turns down (false). The last word on each counts. */
 function askedFor(text: string): Partial<Record<keyof typeof ASKED, boolean>> {
@@ -110,7 +110,7 @@ export function interactionWarnings(request: string, instruction: string, spec: 
   return (named.length > 1 ? named.filter((k) => k !== "interaction") : named).flatMap((kind) => {
     const own = spec.interactions.filter((i) => BY[kind].includes(i.trigger));
     if (!own.length) return [`${kind === "interaction" ? "An interaction was asked for, but the piece has none that a visitor can use." : `A ${kind} interaction was asked for, but the piece has none.`} ${fix}`];
-    return own.some((i) => moves(spec, at.get(i.from)!, at.get(i.to)!)) ? [] : [`The ${own[0]!.trigger} interaction changes nothing between its two markers. ${fix}`];
+    return own.some((i) => moves(spec, at.get(i.from)!, at.get(i.to)!)) ? [] : [`The ${own[0]!.trigger} interaction changes nothing between its two markers.`];
   });
 }
 

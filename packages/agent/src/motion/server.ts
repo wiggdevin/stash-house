@@ -11,7 +11,7 @@ import { readMotionConfig, type MotionMcpConfig } from "./config";
 
 const DESCRIPTIONS: Record<MotionToolName, string> = {
   motion_get_brief: "Read the brief one page at a time: the request, the spec format and the measurements of the video. Start with page 1, which says how many pages there are, and read them all.",
-  motion_view_frames: "Look at the video at the times you choose. Returns every frame labelled by number and time. In a run that checks a stored piece, each frame of the video stands beside the piece at the same time, at the same scale.",
+  motion_view_frames: "Look at the video at the times you choose. Returns every frame labelled by number and time. In a run that checks a stored piece, each frame of the video stands beside the piece at the same time, at the same scale; past the video's end, its last frame stands beside the piece at the time you asked.",
   motion_submit_spec: "Hand in the whole motion spec, in the format the first pages of the brief describe. The server checks it and either stores it as the next revision or says what to fix. Send it complete: it replaces the revision before it. The answer shows the pictures the server cut from the video for its image slots.",
   motion_patch_spec: "Change some parts of the stored spec and leave the rest as it is. The server keeps the change inside the parts you name, or inside the selection when the run has one, and either stores the result as the next revision or says what to fix. Pictures it cut again are shown in the answer.",
   motion_report_audit: "Report what you found when comparing the spec with the video. Changes nothing.",
