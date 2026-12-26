@@ -236,6 +236,27 @@ describe("interactions", () => {
     // Another trigger is not the one asked for.
     expect(warned("Open it on click", FORMAT_EXAMPLE)).toHaveLength(1);
   });
+  it("take a click or a press for the other one only when the words allow both", () => {
+    const only = (trigger: "click" | "press"): MotionStudioSpec => ({ ...FORMAT_EXAMPLE, interactions: FORMAT_EXAMPLE.interactions.map((i) => (i.trigger === "hover" ? { ...i, trigger } : i)) }), click = only("click"), press = only("press");
+    const told = (ask: string) => [warned(ask, click).length, warned(ask, press).length];
+    for (const ask of ["Press the button to open it", "Tap the card to flip it", "It shrinks when pressed", "Open it on press", "React to a press", "Make it tappable", "Make the buttons clickable", "Open on click or press", "Press/click the button to open it", "Works by click, tap or press", "Shrink while clicked", "Tap the toggle", "A toggle that shrinks when pressed", "Press the card and see it glow", "Press the card and hold the last frame"]) expect(told(ask), ask).toEqual([0, 0]);
+    for (const ask of ["Press and hold to record", "Press-and-hold the button", "Press & hold", "It shrinks while pressed", "Glow while it is pressed", "Glow while the button is pressed", "Open it on long-press", "Open it on a long press", "Click and hold to fill it", "Tap and hold the card", "Press the button and hold it", "Grow as long as it's pressed", "A long tap opens it"]) expect(told(ask), ask).toEqual([1, 0]);
+    for (const ask of ["Open it on click", "Click the card to flip it", "It opens when clicked", "Press the switch to toggle it", "Tap to toggle between the two", "Tapping toggles it"]) expect(told(ask), ask).toEqual([0, 1]);
+    // Turned down is turned down, and the later word still wins.
+    for (const ask of ["No press and hold", "Don't open it on click"]) expect(told(ask), ask).toEqual([0, 0]);
+    expect(warned("Open it on click", press, "Make it open when pressed instead of clicked")).toEqual([]); expect(warned("Press and hold to open", click, "Now open it on click, not on press")).toEqual([]);
+    // Nothing of the kind is there, so either wording says it once.
+    for (const ask of ["Press the button", "Press and hold", "Tap to toggle it"]) expect(warned(ask), ask).toHaveLength(1);
+  });
+  it("are not taken to show something because of footage nobody sees, or a scene that stays", () => {
+    const quiet = "The hover interaction changes nothing between its two markers.", film = (media: { root: "store"; path: string } | null) => ({ id: "film", kind: "video" as const, media, alt: "Your clip", provenance: { from: "user" as const } }), path = `uploads/u_${"a".repeat(32)}.mp4`;
+    const using = { ...still, html: still.html.replace(/(<button )/, '<video data-part="film" data-slot="film"></video>$1'), styles: { ...still.styles, film: { width: 40, height: 20 } } };
+    expect(using.html).toContain("data-slot=\"film\"");
+    expect(warned("Lift it on hover", { ...still, slots: [...still.slots, film(null)] })).toEqual([quiet]); expect(warned("Lift it on hover", { ...still, slots: [...still.slots, film({ root: "store", path })] })).toEqual([quiet]);
+    expect(warned("Lift it on hover", { ...using, slots: [...using.slots, film(null)] })).toEqual([quiet]); expect(warned("Lift it on hover", { ...using, slots: [...using.slots, film({ root: "store", path })] })).toEqual([]);
+    const hover = still.interactions.find((i) => i.trigger === "hover")!, t = (id: string) => still.markers.find((m) => m.id === id)!.t, [from, to] = [t(hover.from), t(hover.to)], scene = (startMs: number, endMs: number) => ({ ...still, durationMs: to, scenes: [{ name: "One", startMs, endMs, parts: ["card"] }] }) as MotionStudioSpec;
+    expect(warned("Lift it on hover", scene(0, to))).toEqual([quiet]); expect(warned("Lift it on hover", scene(0, (from + to) / 2))).toEqual([]); expect(warned("Lift it on hover", scene(to, to + 1))).toEqual([]);
+  });
   it("look for the move of one with a clock of its own on that clock", () => {
     const own: MotionStudioSpec = { ...FORMAT_EXAMPLE, interactions: FORMAT_EXAMPLE.interactions.map((i) => (i.trigger === "hover" ? { ...i, owns: ["more"] } : i)) };
     expect(validateMotionSpec(own).ok).toBe(true);

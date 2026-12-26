@@ -1,6 +1,6 @@
 /** One tool call of a motion run. The stored run decides what is allowed; nothing here trusts the caller beyond its credential. */
 import type { Measurement } from "@stash/maker/motion-studio/measurement";
-import { compileMotion, memberCounts, motionAt, planMotion, readMotionMarkup } from "@stash/maker/motion-studio";
+import { compileMotion, memberCounts, motionAt, planMotion, readMotionMarkup, sceneShows } from "@stash/maker/motion-studio";
 import { deleteUploads, getStore, MotionRunError, workspaceMediaPath, type MotionProject, type MotionRun, type MotionStore, type MotionVersion } from "@stash/data";
 import { MOTION_TOOL_INPUTS, MotionStudioScopedPatchSchema, type MotionAudit, type MotionCallResponse, type MotionStudioSpec, type MotionToolName, type StoreScope } from "@stash/schema";
 import { AgentHttpError } from "../errors";
@@ -101,26 +101,41 @@ const UNWANTED = /^(?:\s+(?:states?|effects?))?\s+(?:is not|are not|isn['’]t|a
 /** All that stands between two words of one list, such as "hover, click or press". */
 const LIST = /^(?:[\s,/&]|\b(?:or|and|nor|states?|effects?)\b)*$/;
 const BY: Record<keyof typeof ASKED, readonly string[]> = { hover: ["hover"], click: ["click", "press"], press: ["press", "click"], interaction: ["hover", "press", "click", "scroll", "inview"] };
-/** Which interactions the texts ask for (true) or turn down (false), oldest first. The last word on each counts. */
-function askedFor(texts: readonly string[]): Partial<Record<keyof typeof ASKED, boolean>> {
-  const out: Partial<Record<keyof typeof ASKED, boolean>> = {};
+/** A press that has to last: "press and hold", "long press", "while it is pressed". */
+const HELD = { before: /\blong[ -]$/, during: /\b(?:while|whilst|as long as)\s+(?:(?:it|you|they|it['’]s|you['’]re|they['’]re|is|are|being|the [\w-]+)\s+)*$/, after: /^(?:[\s-]*(?:and|&|\+)[\s-]*hold\b|\s+(?:it|(?:the|a|this|your)\s+[\w-]+)\s+(?:and|&)\s+hold\s+(?:it|down)\b)/ };
+const TOGGLES = /\b(?:to toggle|toggl(?:es?|ing) (?:it|its|between))\b/;
+/**
+ * Which interactions the texts ask for (true) or turn down (false), oldest first. The last word on each counts. "only": no
+ * other trigger will do. A click stays and a press ends with the hand, but many say "press" or "tap" for either.
+ */
+function askedFor(texts: readonly string[]): Partial<Record<keyof typeof ASKED, boolean | "only">> {
+  const out: Partial<Record<keyof typeof ASKED, boolean | "only">> = {};
   // Words in double quotes are copy for the piece.
   for (const clause of texts.join("\n").toLowerCase().replace(/"[^"\n]*"|“[^”\n]*”/g, " ").split(/[.;!?\n]|\b(?:but|until|unless)\b/)) {
-    const found = Object.entries(ASKED).flatMap(([kind, words]) => [...clause.matchAll(words)].map((m) => ({ kind: kind as keyof typeof ASKED, at: m.index, end: m.index + m[0].length, no: false }))).sort((a, b) => a.at - b.at);
+    const found = Object.entries(ASKED).flatMap(([kind, words]) => [...clause.matchAll(words)].map((m) => ({ kind: kind as keyof typeof ASKED, at: m.index, end: m.index + m[0].length, word: m[0], no: false, only: false }))).sort((a, b) => a.at - b.at);
     const listed = (i: number) => i > 0 && LIST.test(clause.slice(found[i - 1]!.end, found[i]!.at));
     found.forEach((f, i) => { f.no = NEGATED.test(clause.slice(0, f.at)) || (listed(i) && found[i - 1]!.no); });
     for (let i = found.length - 1; i >= 0; i--) { const f = found[i]!; f.no ||= UNWANTED.test(clause.slice(f.end)); if (f.no && listed(i)) found[i - 1]!.no = true; }
     // "Not interactive" turns down every trigger named before this clause; "no other interaction" and "no click interaction" do not.
     if (found.some((f, i) => f.kind === "interaction" && f.no && !/\b(?:other|else)\s+$/.test(clause.slice(0, f.at)) && !(i > 0 && /^\s*$/.test(clause.slice(found[i - 1]!.end, f.at))))) out.hover = out.click = out.press = false;
-    for (const f of found) out[f.kind] = !f.no;
+    for (const f of found) {
+      if (f.kind !== "click" && f.kind !== "press") continue;
+      const before = clause.slice(0, f.at), holds = HELD.before.test(before) || HELD.after.test(clause.slice(f.end)), during = HELD.during.test(before);
+      if (holds || (during && f.kind === "press")) Object.assign(f, { kind: "press", only: true });
+      else if (!during && (TOGGLES.test(clause) || (f.word.startsWith("click") && f.word !== "clickable"))) Object.assign(f, { kind: "click", only: true });
+    }
+    // "On click or press" leaves the choice open.
+    for (let i = found.length - 1, or = false; i > 0; i--) { or = listed(i) && (or || /\bor\b|\//.test(clause.slice(found[i - 1]!.end, found[i]!.at))); if (or) found[i]!.only = found[i - 1]!.only = false; }
+    for (const f of found) out[f.kind] = !f.no && (f.only ? "only" : true);
   }
   return out;
 }
-/** Whether anything differs between the two markers of an interaction. Footage may, and cannot be told from the spec. */
+/** Whether anything differs between the two markers of an interaction. Footage that is shown may, and cannot be told from the spec. */
 function moves(spec: MotionStudioSpec, index: number): boolean {
   const { markup } = readMotionMarkup(spec.html), doc = compileMotion(spec, markup), plan = planMotion(doc, memberCounts(spec, markup)), { from, to, clock } = doc.interactions[index]!, lo = Math.min(from, to), hi = Math.max(from, to);
   // One with a clock of its own moves what it owns and nothing else.
-  if (clock === undefined && (spec.slots.some((s) => s.kind === "video") || spec.scenes?.some((s) => [s.startMs, s.endMs].some((t) => t > lo && t <= hi)))) return true;
+  const used = new Set([...markup.parts.values()].map((p) => p.el.slot)), seen = (s: { startMs: number; endMs: number }, ms: number) => sceneShows(s, ms, spec.durationMs);
+  if (clock === undefined && (spec.slots.some((s) => s.kind === "video" && s.media && used.has(s.id)) || spec.scenes?.some((s) => [s.startMs, s.endMs, to].some((t) => t >= lo && t <= hi && seen(s, t) !== seen(s, from))))) return true;
   const at = (ms: number) => JSON.stringify(clock === undefined ? motionAt(doc, plan, ms) : motionAt(doc, plan, from, doc.clocks!.map((c, k) => (k === clock ? ms : c.rest)))), first = at(from);
   return Array.from({ length: 8 }, (_, i) => from + ((to - from) * (i + 1)) / 8).some((ms) => at(ms) !== first);
 }
@@ -131,7 +146,7 @@ export function interactionWarnings(texts: readonly string[], spec: MotionStudio
   let missing = false;
   // "Interactive, on click" is one wish, and the trigger is the clearer half of it.
   const notes = (named.length > 1 ? named.filter((k) => k !== "interaction") : named).flatMap((kind) => {
-    const own = spec.interactions.filter((i) => BY[kind].includes(i.trigger));
+    const own = spec.interactions.filter((i) => (asked[kind] === "only" ? i.trigger === kind : BY[kind].includes(i.trigger)));
     if (!own.length) { missing = true; return [kind === "interaction" ? "An interaction was asked for, but the piece has none that a visitor can use." : `A ${kind} interaction was asked for, but the piece has none.`]; }
     return own.some((i) => moves(spec, spec.interactions.indexOf(i))) ? [] : [`The ${own[0]!.trigger} interaction changes nothing between its two markers.`];
   });
