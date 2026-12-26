@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { MotionStudioSpec } from "@stash/schema";
-import { capturePartBoxes, exportMp4 } from "../../src/motion-studio/frames";
+import { capturePartBoxes, exportMp4, withMotionPage } from "../../src/motion-studio/frames";
 import { measureVideo, type Measurement } from "../../src/motion-studio/measure";
 import { PLAN_LIMITS, scorePlan, scoreSpec, specMotionKept, specPage, type BoxSample, type SpecScore } from "../../src/motion-studio/score";
 import { openVideo } from "../../src/motion-studio/measure/decode";
@@ -14,6 +14,8 @@ import { canRender, ffmpeg, ramp, rawClip, workDir } from "./fixture";
 type Track = MotionStudioSpec["tracks"][number]; type Styles = MotionStudioSpec["styles"];
 interface Twist { /** px and ms added to one part's own path. */ shift?: Record<string, [number, number]>; shadows?: boolean; late?: Record<string, number>; without?: string[]; fills?: Record<string, string>; x?: Record<string, number>; copy?: string; twin?: string; /** The line as three parts of its own, with this much between their starts. */ words?: number }
 const FILLS: Record<string, string> = { banner: "#1f6feb", badge: "#d1495b", "tile-one": "#0f766e", "tile-two": "#b45309", "card-a": "#334155", "card-b": "#7c3aed", "card-c": "#15803d" };
+/** Where each word of the line starts, in px. Read from the page, because the font it falls back on, and so the width of its words, differs from one system to the next. */
+let wordsAt: number[] = [];
 /** One small ad: a banner and a badge that travel, two like tiles that drop one after the other, a line that arrives word by word, and a row of cards in a window. */
 function ad(t: Twist = {}): MotionStudioSpec {
   const gone = new Set(t.without), at = (id: string, x: number, y: number, w: number, h: number) => ({ position: "absolute" as const, left: (t.x?.[id] ?? x) + (t.shift?.[id]?.[0] ?? 0), top: y + (t.shift?.[id]?.[1] ?? 0), width: w, height: h, ...(FILLS[id] ? { background: t.fills?.[id] ?? FILLS[id]! } : {}) });
@@ -27,7 +29,7 @@ function ad(t: Twist = {}): MotionStudioSpec {
     move("banner", "x", 0, 360, 300, 900), move("badge", "y", 0, -130, 1200, 1700), move("tile-one", "y", 0, 90, 500, 1000), move("tile-two", "y", 0, 90, 1400, 1900), ...["card-a", "card-b", "card-c"].map((c) => move(c, "x", 0, -140, 1000, 1600)),
     { id: "words", target: { group: "line" }, prop: "opacity", keys: [{ t: 200 + (t.late?.line ?? 0), v: 0 }, { t: 400 + (t.late?.line ?? 0), v: 1, ease: "linear" }], stagger: { eachMs: 300 }, source: { status: "estimated" } } as Track,
   ].filter((k) => !gone.has("part" in k.target ? k.target.part : k.target.group));
-  if (t.words !== undefined) { gone.add("line"); tracks.splice(tracks.findIndex((k) => k.id === "words"), 1); ["one", "two", "three"].forEach((n, i) => { styles[`word-${n}`] = { position: "absolute", left: [180, 265, 352][i]!, top: 180, width: 90, height: 40, fontSize: 30, fontWeight: 700, color: "#111827" }; if (!gone.has(`word-${n}`)) tracks.push(move(`word-${n}`, "opacity", 0, 1, 200 + i * t.words!, 400 + i * t.words!)); }); }
+  if (t.words !== undefined) { gone.add("line"); tracks.splice(tracks.findIndex((k) => k.id === "words"), 1); ["one", "two", "three"].forEach((n, i) => { styles[`word-${n}`] = { position: "absolute", left: wordsAt[i]!, top: 180, width: 90, height: 40, fontSize: 30, fontWeight: 700, color: "#111827" }; if (!gone.has(`word-${n}`)) tracks.push(move(`word-${n}`, "opacity", 0, 1, 200 + i * t.words!, 400 + i * t.words!)); }); }
   if (t.shadows) for (const id of ["banner", "badge", "tile-one"]) if (styles[id]) styles[id].shadows = [{ x: 0, y: 8, blur: 24, color: "#00000059" }];
   if (t.twin) { styles[`${t.twin}-again`] = { ...styles[t.twin]! }; tracks.push(...tracks.filter((k) => "part" in k.target && k.target.part === t.twin).map((k) => ({ ...k, id: `${k.id}-again`, target: { part: `${t.twin}-again` } }))); }
   const box = (id: string) => (gone.has(id) ? "" : `<div data-part="${id}"></div>`); for (const id of gone) delete styles[id];
@@ -88,7 +90,10 @@ describe.skipIf(!canRender)("reading a move from the picture alone", { timeout: 
 
 describe.skipIf(!canRender)("scoring a spec with no manifest", { timeout: 120_000 }, () => {
   const w = workDir(), reference = w.path("reference.mp4"); let measurement: Measurement;
-  beforeAll(async () => { await exportMp4(specPage(ad()), { width: 640, height: 360, fps: 30, out: reference }); measurement = await measureVideo(reference); }, 120_000);
+  beforeAll(async () => {
+    await exportMp4(specPage(ad()), { width: 640, height: 360, fps: 30, out: reference }); measurement = await measureVideo(reference);
+    const shown = await withMotionPage(specPage(ad()), { width: 640, height: 360 }, {}, (m) => m.rects()); wordsAt = [0, 1, 2].map((i) => shown[`line.${i}`]!.own[0]);
+  }, 120_000);
   afterAll(() => w.clean());
   const score = (t: Twist = {}): Promise<SpecScore> => scoreSpec({ reference, measurement, spec: ad(t) }), said = (r: SpecScore) => r.summary.corrections.join("\n"), named = (r: SpecScore) => new Set(r.pairs.map((p) => p.part));
 
@@ -119,7 +124,7 @@ describe.skipIf(!canRender)("scoring a spec with no manifest", { timeout: 120_00
   it("says when two parts fit as well", async () => { const r = await score({ twin: "banner" }); expect(r.pairs.find((p) => p.also.length)).toMatchObject({ also: [expect.stringMatching(/^banner/)] }); });
   it("takes a line made of separate words, and misses the word that is late or not there", async () => {
     const same = await score({ words: 300 }); expect(same.summary.verdict).toBe("pass"); expect(same.score.rows.filter((r) => r.status === "miss")).toEqual([]);
-    const less = await score({ words: 300, without: ["word-two"] }); expect(less.summary.verdict).toBe("miss"); expect(less.summary.picture.faults).toBeGreaterThan(0); expect(less.summary.corrections[0]).toMatch(/missing/);
+    const less = await score({ words: 300, without: ["word-two"] }); expect(less.summary.verdict).toBe("miss"); expect(less.summary.picture.faults).toBeGreaterThan(0); expect(less.summary.corrections[0]).toMatch(/[Mm]issing/);
     const slow = await score({ words: 450 }); expect(slow.summary.verdict).toBe("miss"); expect(slow.summary.corrections[0]).toMatch(/^word-three: .*200 ms late/); expect(said(slow)).toContain("word-two");
   });
   describe("with parts the measuring cuts in its own way", () => {
