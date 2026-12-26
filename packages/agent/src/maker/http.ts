@@ -168,7 +168,7 @@ export function editRefusal(ctx: ToolContext, doc: Doc, id: string, grants?: { g
  */
 export function siteEditRefusal(ctx: ToolContext, doc: Doc, id: string): string | null {
   const owner = getFrame(doc, id), selected = ctx.config.context.selectedNodeIds;
-  const screen = ctx.config.mode !== "google" && owner?.device === "iphone" && !!owner.makeId && selected.some((s) => { const v = getFrame(doc, s); return !!v && isSitePageView(v) && v.makeId === owner.makeId; });
+  const screen = ctx.config.mode !== "google" && owner?.device === "iphone" && !!owner.makeId && selected.some((s) => { const v = getFrame(doc, s); return !!v && !v.locked && isSitePageView(v) && v.makeId === owner.makeId; });
   return agentEditRefusal(doc, id, origin(ctx), screen ? [...selected, id] : selected, { ownerAutonomy: isOwnerAutonomous(ctx) });
 }
 export function assertEditableIds(ctx: ToolContext, doc: Doc, ids: readonly string[], suffix: string, grants?: { grantFrameIds?: readonly string[] }): void {

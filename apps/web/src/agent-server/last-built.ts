@@ -30,7 +30,7 @@ export async function readLastBuilt(storeScope: StoreScope, canvasId: string, me
     return await withCanvasPeer(grant.documentName, (doc) => {
       if (getFrame(doc, frameId)?.makeId !== makeId) return null;
       const selected = new Set(selectedNodeIds);
-      return listFrames(doc).some((f) => f.id !== frameId && selected.has(f.id)) ? null : { frameId, makeId, makeType: make.makeType, rev: make.rev, title: make.title.slice(0, 80) };
+      return listFrames(doc).some((f) => f.id !== frameId && f.makeId !== makeId && selected.has(f.id)) ? null : { frameId, makeId, makeType: make.makeType, rev: make.rev, title: make.title.slice(0, 80) };
     }, { timeoutMs, token: grant.token });
   } catch { return null; }
 }

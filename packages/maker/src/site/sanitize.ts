@@ -116,7 +116,7 @@ function element(n: HtmlElement, tag: string, opts: SanitizeOptions, out: Saniti
   if (tag === "img" && !seen.has("alt")) parts.push(` alt=""`);
   if (tag === "video" && (autoplay || scrub) && !muted) parts.push(" muted");
   if (tag === "button") parts.push(` type="button"`);
-  if (classes.some(isIosIconClass)) parts.push(` aria-hidden="true"`);
+  if (tag !== "button" && tag !== "a" && classes.some(isIosIconClass)) parts.push(` aria-hidden="true"`);
   return { text: parts.join(""), id: stashId };
 }
 

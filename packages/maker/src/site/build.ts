@@ -332,10 +332,11 @@ export function iconNameWarnings(docs: readonly { path?: string; file: string; h
     if (!(attrVal(el, "class")?.split(/\s+/) ?? []).some(isIosIconClass)) continue;
     const name = (elementText(el) ?? "").trim();
     if (IOS_ICON_NAMES.has(name)) continue;
+    if (out.length >= 12) return out;
     const near = nearIconNames(name);
     addWarnings(out, [`page "${d.file.replace(/\.html$/, "")}": unknown icon "${name.slice(0, 40)}"${near.length ? `; close names: ${near.join(", ")}` : ""}`]);
   }
-  return out.slice(0, 12);
+  return out;
 }
 
 const POPOVER_PLACEMENT_CSS = `

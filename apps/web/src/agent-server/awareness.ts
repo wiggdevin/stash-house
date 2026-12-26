@@ -130,7 +130,9 @@ export function siteReadGrants(scope: StoreScope, canvasId: string, snap: Canvas
   const out = new Map<string, { makeId: string; rev: number }>();
   if (!snap) return out;
   const makes = new MakeStore(getStore(scope)), selected = new Set(selectedNodeIds), frames = new Map(snap.frames.map((f) => [f.id, f]));
-  const want: { frameId: string; makeId: string }[] = snap.frames.filter((f) => selected.has(f.id) && f.makeType === "site" && f.makeId).map((f) => ({ frameId: (f.device === "iphone" && makes.get(f.makeId!)?.frameId) || f.id, makeId: f.makeId! }));
+  // A selected screen of a phone app stands for the app, whose own frame is an iPhone too.
+  const appOwner = (f: { makeId?: string | null; device?: string | null }) => { const id = f.device === "iphone" && f.makeId ? makes.get(f.makeId)?.frameId : null; return id && frames.get(id)?.device === "iphone" ? id : null; };
+  const want: { frameId: string; makeId: string }[] = snap.frames.filter((f) => selected.has(f.id) && f.makeType === "site" && f.makeId).map((f) => ({ frameId: appOwner(f) ?? f.id, makeId: f.makeId! }));
   for (let i = history.length - 1; i >= 0; i--)
     for (const e of [...history[i]!.events].reverse()) {
       const m = e.type === "tool_result" && e.ok && SITE_MAKE_TOOLS.has(e.name) ? MAKE_MARK.exec(e.summary) : null;

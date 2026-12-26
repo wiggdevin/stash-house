@@ -65,7 +65,7 @@ export function classSegments(token: string): string[] {
   parts.push(token.slice(start));
   return parts;
 }
-export const isIosIconClass = (token: string): boolean => token.endsWith(IOS_ICON_CLASS) && classSegments(token).at(-1)!.replace(/^!|!$/g, "") === IOS_ICON_CLASS;
+export const isIosIconClass = (token: string): boolean => token.includes(IOS_ICON_CLASS) && classSegments(token).at(-1)!.replace(/^!|!$/g, "") === IOS_ICON_CLASS;
 interface CssBlock { head: string; declarations: string[]; children: CssBlock[] }
 function cssBlocks(css: string): CssBlock {
   const root: CssBlock = { head: "", declarations: [], children: [] }, stack = [root];
