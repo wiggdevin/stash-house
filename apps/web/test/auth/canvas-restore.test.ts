@@ -1,7 +1,12 @@
 // @vitest-environment node
 // Who may list and restore deleted canvases with Google sign-in: whoever may delete one, in that workspace only.
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+const page = vi.hoisted(() => ({ headers: new Headers() }));
+vi.mock("next/headers", () => ({ headers: async () => page.headers }));
+
 import { checkSyncGrant, getIdentityStore, getStore } from "@stash/data";
+import CanvasListPage from "@/app/(library)/(browse)/canvas/page";
 import * as grants from "@/app/api/canvases/[canvasId]/sync-grant/route";
 import * as restores from "@/app/api/canvases/[canvasId]/restore/route";
 import * as one from "@/app/api/canvases/[canvasId]/route";
@@ -58,4 +63,9 @@ it("refuses everyone who may not delete, and another workspace sees and restores
   expect((await restore("plan", owner, "other")).status).toBe(200);
   expect([await ids(await list(owner)), await ids(await list(owner, "other"))]).toEqual([["plan"], []]);
   expect([(await restore("no-such", owner)).status, (await restore("bad id!", owner)).status]).toEqual([404, 404]);
+});
+
+it("offers the list on the canvas page to the owner only", async () => {
+  const offered = async (who: string) => { page.headers = req("/canvas", who).headers; return (await CanvasListPage()).props.canRestore; };
+  expect([await offered(owner), await offered(member)]).toEqual([true, false]);
 });

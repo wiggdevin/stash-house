@@ -15,14 +15,16 @@ const field: Canvas = { id: "field", title: "Field Notes", createdAt: "2026-11-1
 const poster: Canvas = { id: "poster", title: "Poster ideas", createdAt: "2026-10-02T12:00:00Z", makes: 1 };
 
 /** The canvases as the server holds them: a page load reads `live()`, the routes change them. */
-let rows: Canvas[] = [], fail: ((method: string) => Response | null) | null = null;
+let rows: Canvas[] = [], fail: ((method: string) => Response | null) | null = null, hold: Record<string, Promise<void>> = {};
 const live = () => rows.filter((c) => !c.deletedAt);
 const calls = vi.fn();
 beforeEach(() => {
-  rows = [night, field, poster].map((c) => ({ ...c })); fail = null;
-  vi.stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
-    const method = init?.method ?? "GET", [, id, verb] = /^\/api\/canvases\/([^/]+)(\/restore)?$/.exec(path) ?? [], row = rows.find((c) => c.id === id);
-    calls(`${method} ${path}`);
+  rows = [night, field, poster].map((c) => ({ ...c })); fail = null; hold = {};
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    const method = init?.method ?? "GET", path = url.replace("/api/w/test/", "/api/"), [, id, verb] = /^\/api\/canvases\/([^/]+)(\/restore)?$/.exec(path) ?? [], row = rows.find((c) => c.id === id);
+    calls(`${method} ${url}`);
+    await hold[method];
+    init?.signal?.throwIfAborted();
     const failed = fail?.(method);
     if (failed) return failed;
     if (method === "GET" && path === "/api/deleted-canvases") return Response.json({ canvases: rows.filter((c) => c.deletedAt).sort((a, b) => b.deletedAt!.localeCompare(a.deletedAt!)) });
@@ -32,11 +34,11 @@ beforeEach(() => {
     return new Response(null, { status: 405 });
   }));
 });
-afterEach(() => { act(() => hideToast()); cleanup(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
+afterEach(() => { act(() => hideToast()); cleanup(); vi.unstubAllGlobals(); vi.clearAllMocks(); window.history.replaceState(null, "", "/"); });
 
-const page = (canRestore = true) => (
+const page = (canRestore = true, mode: "open" | "google" = "open") => (
   <QueryClientProvider client={new QueryClient()}>
-    <CanvasList initial={live()} authority={{ mode: "open", workspaceId: "test", userId: "test" }} canRestore={canRestore} /><Toaster />
+    <CanvasList initial={live()} authority={{ mode, workspaceId: "test", userId: "test" }} canRestore={canRestore} /><Toaster />
   </QueryClientProvider>
 );
 const titles = () => screen.queryAllByRole("link").map((a) => a.getAttribute("aria-label"));
@@ -82,19 +84,44 @@ it("Undo right after a delete brings the same canvas back to its place, from its
   expect(calls).toHaveBeenCalledTimes(4);
 });
 
-it("keeps the delete undoable when Undo fails, and leaves Ctrl+Z alone in the title field", async () => {
+it("Ctrl+Z also works from the empty title field, where focus goes after the last canvas of the list", async () => {
+  render(page());
+  await remove("Poster ideas");
+  const title = screen.getByRole<HTMLInputElement>("textbox", { name: "Canvas title" });
+  expect(focused()).toBe(title);
+  calls.mockClear();
+  title.value = "Dra"; // the field's own undo
+  expect(fireEvent.keyDown(title, { key: "z", ctrlKey: true })).toBe(true);
+  expect(calls).not.toHaveBeenCalled();
+  title.value = "";
+  fireEvent.keyDown(title, { key: "z", ctrlKey: true });
+  await waitFor(() => expect(focused()).toBe(screen.getByRole("link", { name: "Poster ideas" })));
+
+  for (const name of ["Night Drive", "Field Notes", "Poster ideas"]) await remove(name);
+  expect([titles(), focused()]).toEqual([[], title]);
+  fireEvent.keyDown(title, { key: "z", metaKey: true });
+  await waitFor(() => expect(focused()).toBe(screen.getByRole("link", { name: "Poster ideas" })));
+  expect(titles()).toEqual(["Poster ideas"]);
+});
+
+it("offers Undo again after a failure, but not after a refusal", async () => {
   render(page());
   await remove("Field Notes");
   fail = () => new Response(null, { status: 500 });
   tabTo("Undo"); enter();
-  await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("Could not restore canvas. Try again."));
+  await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("Could not restore canvas. Try again.Undo"));
   expect(titles()).toEqual(["Night Drive", "Poster ideas"]);
-  fail = null; calls.mockClear();
-  const title = screen.getByRole("textbox", { name: "Canvas title" });
-  title.focus(); fireEvent.keyDown(title, { key: "z", ctrlKey: true });
-  expect(calls).not.toHaveBeenCalled();
-  title.blur(); fireEvent.keyDown(document.body, { key: "z", metaKey: true });
+  fail = null;
+  tabTo("Undo"); enter();
   await waitFor(() => expect(titles()).toEqual(["Night Drive", "Field Notes", "Poster ideas"]));
+
+  await remove("Field Notes");
+  fail = () => new Response(null, { status: 403 });
+  tabTo("Undo"); enter();
+  await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("Only the workspace owner can restore this canvas."));
+  calls.mockClear();
+  fireEvent.keyDown(document.body, { key: "z", ctrlKey: true });
+  expect(calls).not.toHaveBeenCalled();
 });
 
 it("lists deleted canvases after a reload, restores each with Enter, and says when none are left", async () => {
@@ -133,11 +160,56 @@ it("shows a failed load or restore in the list with a way to try again", async (
   fail = (method) => (method === "POST" ? new Response(null, { status: 403 }) : null);
   tabTo("Try again"); enter();
   await panel.findByRole("button", { name: "Restore Night Drive" });
+  expect(screen.getByRole("dialog").contains(focused())).toBe(true); // so Escape still closes it
   tabTo("Restore Night Drive"); enter();
   expect((await panel.findByRole("alert")).textContent).toBe("Only the workspace owner can restore this canvas.");
   expect([nameOf(focused()), titles()]).toEqual(["Restore Night Drive", ["Field Notes", "Poster ideas"]]);
   fail = null; enter();
   await panel.findByText("No deleted canvases.");
+});
+
+it("Undo from the message while the list is open takes the canvas off the list and keeps focus in it", async () => {
+  render(page());
+  await remove("Night Drive");
+  tabTo("Recently deleted"); enter();
+  const panel = screen.getByRole("dialog");
+  await within(panel).findByRole("button", { name: "Restore Night Drive" });
+  tabTo("Restore Night Drive");
+  fireEvent.click(screen.getByRole("button", { name: "Undo" })); // the message keeps focus where it is
+  await within(panel).findByText("No deleted canvases.");
+  expect([titles(), panel.contains(focused())]).toEqual([["Night Drive", "Field Notes", "Poster ideas"], true]);
+  fireEvent.keyDown(focused(), { key: "Escape" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("loads the list when it is closed and opened again during a restore", async () => {
+  rows[0]!.deletedAt = "2026-12-21T12:00:00Z"; rows[2]!.deletedAt = "2026-12-20T12:00:00Z";
+  render(page());
+  tabTo("Recently deleted"); enter();
+  await screen.findByRole("button", { name: "Restore Night Drive" });
+  let restored = () => {}, listed = () => {};
+  hold = { POST: new Promise((done) => { restored = done; }), GET: new Promise((done) => { listed = done; }) };
+  tabTo("Restore Night Drive"); enter();
+  fireEvent.keyDown(focused(), { key: "Escape" });
+  await act(() => new Promise((done) => setTimeout(done))); // the closed list is forgotten
+  enter();
+  expect(within(screen.getByRole("dialog")).getByRole("status").textContent).toBe("Loading deleted canvases…");
+  await act(async () => restored());
+  await waitFor(() => expect(titles()).toEqual(["Night Drive", "Field Notes"]));
+  await act(async () => listed());
+  const list = await screen.findByRole("list", { name: "Recently deleted" });
+  expect(within(list).getAllByRole("button").map(nameOf)).toEqual(["Restore Poster ideas"]);
+});
+
+it("asks the workspace in the address with Google sign-in", async () => {
+  window.history.replaceState(null, "", "/w/test/canvas");
+  rows[0]!.deletedAt = "2026-12-20T12:00:00Z";
+  render(page(true, "google"));
+  tabTo("Recently deleted"); enter();
+  await screen.findByRole("button", { name: "Restore Night Drive" });
+  tabTo("Restore Night Drive"); enter();
+  await screen.findByText("No deleted canvases.");
+  expect(calls.mock.calls.flat().slice(0, 2)).toEqual(["GET /api/w/test/deleted-canvases", "POST /api/w/test/canvases/night/restore"]);
 });
 
 it("hides the list from people who may not delete, and a new list from the server replaces the local one", async () => {
