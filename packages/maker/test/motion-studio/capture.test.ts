@@ -76,9 +76,16 @@ describe.skipIf(!canRender)("motion studio capture (headless Chromium)", { timeo
     expect(children()).not.toMatch(/chrom|ffmpeg/i);
   });
   it("leaves nothing behind either when it is stopped while the MP4 is being made", async () => {
-    const dir = work.path("encoding"), stop = new AbortController(); mkdirSync(dir); let seen = ""; const watch = setInterval(() => { if (!seen && readdirSync(dir, { recursive: true }).some((f) => String(f).endsWith("encoded.mp4"))) { seen = children(); stop.abort(); } }, 5);
-    const run = exportMp4(fixturePage({ width: 1280, height: 720, durationMs: 3000, ground: "#000", parts: [] }), { width: 1280, height: 720, fps: 30, durationMs: 3000, out: `${dir}/a.mp4` }, { signal: stop.signal }).finally(() => clearInterval(watch));
-    await expect(run).rejects.toMatchObject({ reason: "cancelled" }); expect(seen).toMatch(/ffmpeg/i); expect(readdirSync(dir)).toEqual([]); expect(children()).not.toMatch(/chrom|ffmpeg/i);
+    // On a busy machine the encoder can be done before anyone looks. Then there was nothing to stop, and it is tried again.
+    let seen = false;
+    for (let n = 0; n < 5 && !seen; n++) {
+      const dir = work.path(`encoding${n}`), stop = new AbortController(); mkdirSync(dir);
+      const watch = setInterval(() => { if (!seen && readdirSync(dir, { recursive: true }).some((f) => String(f).endsWith("encoded.mp4")) && /ffmpeg/i.test(children())) { seen = true; stop.abort(); } }, 5);
+      const run = exportMp4(fixturePage({ width: 1280, height: 720, durationMs: 3000, ground: "#000", parts: [] }), { width: 1280, height: 720, fps: 30, durationMs: 3000, out: `${dir}/a.mp4` }, { signal: stop.signal }).finally(() => clearInterval(watch));
+      const end = await run.then(() => null, (e: unknown) => e); if (!seen) { expect(end).toBeNull(); continue; }
+      expect(end).toMatchObject({ reason: "cancelled" }); expect(readdirSync(dir)).toEqual([]);
+    }
+    expect(seen).toBe(true); expect(children()).not.toMatch(/chrom|ffmpeg/i);
   });
   it("exports into a folder with a percent sign in its name", async () => { const dir = work.path("100%d done"); mkdirSync(dir); const out = await exportMp4(fixturePage({ width: 64, height: 64, durationMs: 300, ground: "#246", parts: [] }), { width: 64, height: 64, fps: 10, out: `${dir}/a.mp4` }); expect(out.frames).toBe(3); expect(readdirSync(dir)).toEqual(["a.mp4"]); });
   it("refuses a page that claims a very long run before it lists any frame", async () => { const t0 = Date.now(); await expect(captureFrames(fixturePage({ width: 64, height: 64, durationMs: 1e15, ground: "#000", parts: [] }), { width: 64, height: 64, fps: 60 }, () => undefined)).rejects.toMatchObject({ reason: "bad_input" }); expect(Date.now() - t0).toBeLessThan(20_000); });
