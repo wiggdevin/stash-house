@@ -6,7 +6,7 @@ const W = 480, H = 270, EASE: [number, number, number, number] = [0.6, 0, 0.2, 1
 const roi = (x: number, y: number, w: number, h: number): [number, number, number, number] => [x / W, y / H, (x + w) / W, (y + h) / H];
 // Four lines of large type; every line changes width three times.
 const WORDS = ["HAMBURG", "OSLO", "VALENCIA", "TOKYO"], STOPS = [[0, 440], [400, 440], [1100, 250], [1600, 250], [2300, 400], [2800, 400], [3500, 200]] as const;
-const typeParts = (words = WORDS): FixturePart[] => words.map((text, i) => ({ id: `line ${i + 1}`, text, size: 50, fit: true, x: 20, y: 12 + i * 64, w: 440, h: 50, keys: STOPS.slice(1).map(([t, w]): Key => ({ t, w: w - i * 10, ease: EASE })) }));
+const typeParts = (words = WORDS): FixturePart[] => words.map((text, i) => ({ id: `line ${i + 1}`, text, size: 50, fit: true, x: 20, y: 12 + i * 64, w: 440 - i * 10, h: 50, keys: STOPS.slice(1).map(([t, w]): Key => ({ t, w: w - i * 10, ease: EASE })) }));
 const type = (over: Partial<Fixture> = {}): Fixture => ({ width: W, height: H, durationMs: 4000, ground: "#000", parts: typeParts(), ...over });
 const typeKey: ScoreManifest = { parts: WORDS.map((_, i) => ({ name: `line ${i + 1}`, roi: roi(10, 6 + i * 64, 460, 62), method: "energy", moves: [[400, 1100], [1600, 2300], [2800, 3500]].map(([startMs, endMs], k) => ({ what: `width change ${k + 1}`, startMs: startMs!, endMs: endMs! })) })) };
 // A panel that opens and closes, with a label and a badge inside it.

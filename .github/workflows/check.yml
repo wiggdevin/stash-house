@@ -23,6 +23,8 @@ jobs:
       GITLEAKS_VERSION: 8.30.1
       # No reference library on the runner: leave out the tests that load it (tools/ci/needs-library-web.txt).
       STASH_CI_NO_LIBRARY: "1"
+      # Everything but the render tests, which run beside this in the job below.
+      STASH_CHECK_PART: rest
     steps:
       - uses: actions/checkout@v4
         with:
@@ -37,6 +39,13 @@ jobs:
           mkdir -p "$RUNNER_TEMP/gitleaks"
           curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" | tar -xz -C "$RUNNER_TEMP/gitleaks" gitleaks
           echo "$RUNNER_TEMP/gitleaks" >> "$GITHUB_PATH"
+      - name: Install ImageMagick
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y imagemagick libheif-plugin-x265 libheif-plugin-libde265
+          # The crop and conversion tests skip when a format is missing, so that has to stop the job here.
+          /usr/bin/magick -list format > "$RUNNER_TEMP/formats"
+          for want in 'AVIF .* r' 'HEIC .* rw' 'TIFF.* rw' 'BMP.* rw'; do grep -E "^ *$want" "$RUNNER_TEMP/formats"; done
       - run: pnpm install --frozen-lockfile
       - name: Check UI totals against the merge base
         if: github.event_name == 'pull_request' || github.event_name == 'push'
@@ -45,6 +54,59 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: node tools/ui-baseline.mjs --check-base "$BASE_SHA" "$HEAD_SHA"
       - name: pnpm check (isolated data)
+        run: |
+          d="$RUNNER_TEMP/stash-data"
+          mkdir -p "$d/store" "$d/home"
+          STASH_DATA_HOME="$d/home" STASH_DB="$d/stash.db" STASH_CANVAS_DB="$d/canvas.db" STASH_STORE_MEDIA="$d/store" pnpm check
+
+  # The tests that draw with ffmpeg and headless Chromium. In CI one that finds its tool missing fails; it never skips.
+  renders:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      STASH_CI_NO_LIBRARY: "1"
+      STASH_CHECK_PART: renders
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Cache headless Chromium
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: headless-chromium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/maker/package.json') }}
+      # The revision that the pinned playwright-core asks for, which is the one packages/maker/src/export/chromium.ts
+      # looks for. Nothing is downloaded when the cache holds it.
+      - name: Install headless Chromium
+        run: pnpm --filter @stash/maker exec playwright-core install --only-shell chromium
+      - name: Install ffmpeg and the fonts
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends ffmpeg fonts-inter fonts-liberation
+      # Text without a font of its own is drawn in the system font. Ubuntu's is DejaVu Sans, which is a sixth wider than
+      # the Mac's, and the Motion Studio fixtures leave no room for that. Inter is close to the Mac's.
+      - name: Make Inter the system font
+        run: |
+          mkdir -p ~/.config/fontconfig
+          cat > ~/.config/fontconfig/fonts.conf <<'XML'
+          <?xml version="1.0"?>
+          <!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+          <fontconfig>
+            <alias binding="same"><family>system-ui</family><prefer><family>Inter</family></prefer></alias>
+            <alias binding="same"><family>sans-serif</family><prefer><family>Inter</family></prefer></alias>
+          </fontconfig>
+          XML
+          test "$(fc-match -f '%{family}' system-ui)" = Inter
+      # Ubuntu keeps user namespaces from programs without an AppArmor profile, and Chromium builds its sandbox from
+      # them. The sandbox stays on, so the runner has to allow it.
+      - name: Let Chromium start its sandbox
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Render tests (isolated data)
         run: |
           d="$RUNNER_TEMP/stash-data"
           mkdir -p "$d/store" "$d/home"

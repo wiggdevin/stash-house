@@ -59,7 +59,7 @@ const sampled = Array.from({ length: 48 }, (_, f) => ({ t: f * FRAME, x: (120 + 
 for (const [name, got, slice] of [["a blank render with good boxes supplied", () => undefined, 48], ["good boxes supplied for a part that should be gone", S, 30]] as [string, Draw, number][])
   cases.push({ name, ref: [S], got: [got], key: { parts: [part({ method: "box" })] }, more: { boxes: { reference: { box: sampled.slice(0, slice) }, render: { box: sampled } } }, verdict: got === S ? "not_fully_measured" : "miss", says: got === S ? /not taken from this render/ : /missing from the render/ });
 
-describe.skipIf(!bins)("motion studio score: acceptance table", { timeout: 60_000 }, () => {
+describe.skipIf(!bins)("motion studio score: acceptance table", { timeout: 120_000 }, () => {
   const work = workDir(); afterAll(work.clean);
   it.concurrent.each(cases.map((c, i) => [c.name, c, i] as const))("%s", async (_, c, i) => {
     const make = (side: string, [draw, o]: Case["ref"]) => rawClip(work.path(`${i}-${side}.mp4`), { secs: 2, ...o }, draw);

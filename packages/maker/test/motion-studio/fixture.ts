@@ -2,12 +2,11 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { resolveChromium } from "../../src/export";
-import { resolveFfmpeg } from "../../src/clip/run";
 import { exportMp4, frameTimes, type PageSource } from "../../src/motion-studio/frames";
 import type { BoxSample, ScorePart } from "../../src/motion-studio/score";
+import { testChromium, testFfmpeg } from "../render-tools";
 
-export const bins = resolveFfmpeg(), canRender = !!bins && !!resolveChromium();
+export const bins = testFfmpeg(), canRender = !!testChromium() && !!bins;
 
 type Curve = [number, number, number, number];
 /** Box in px, or the parts of it that change. `t` is when it is reached; the way there follows `ease`. */

@@ -95,6 +95,36 @@ export STASH_AUTH_MODE=open
 export STASH_NEXT_DIST="${STASH_NEXT_DIST:-.tmp/next-check}"
 
 cd "$root"
+# CI runs this in two jobs side by side: `renders` is every test that draws with ffmpeg or headless Chromium, `rest` is
+# everything else. Unset, both run here, one after the other.
+part="${STASH_CHECK_PART:-all}"
+case "$part" in all | rest | renders) ;; *) fail "STASH_CHECK_PART must be all, rest or renders: $part" ;; esac
+# In apps/web a test file that looks for one of the two tools is a render test. They are found by that, not from a list,
+# so a new one is in exactly one of the two parts. It has to name the function itself: through a helper it is not seen
+# here, and then it runs in `rest`, where the tools are missing.
+web_renders=()
+if [ "$part" != all ]; then
+  while IFS= read -r f; do web_renders+=("$f"); done < <(
+    cd apps/web && grep -rlE 'resolveFfmpeg|resolveChromium|hasFfmpeg' test --include='*.test.ts' --include='*.test.tsx' | sort
+  )
+  [ "${#web_renders[@]}" -gt 0 ] || fail "found no render tests in apps/web/test"
+fi
+
+if [ "$part" = renders ]; then
+  # Both run, whatever the first one says, so that one run of the job shows everything that is wrong.
+  # These tests start programs, and one runner can be half as fast as the next, so a test that names no limit gets 20 s
+  # instead of 5.
+  failed=""
+  echo "check: test @stash/maker"
+  pnpm --filter @stash/maker test --testTimeout=20000 || failed=" @stash/maker"
+  # The lists in tools/ci still leave files out here (apps/web/vitest.config.ts), so fewer may run than are named.
+  echo "check: test @stash/web (the render test files)"
+  pnpm --filter @stash/web test --testTimeout=20000 "${web_renders[@]}" || failed="$failed @stash/web"
+  if [ -n "$failed" ]; then echo "check: render tests failed in:$failed" >&2; exit 1; fi
+  echo "check: ok (renders)"
+  exit 0
+fi
+
 echo "check: typecheck"
 pnpm -r typecheck
 echo "check: test"
@@ -104,10 +134,15 @@ echo "check: test"
 port_packages=(@stash/agent @stash/web @stash/sync)
 others=()
 for p in "${port_packages[@]}"; do others+=(--filter "!$p"); done
+if [ "$part" = rest ]; then others+=(--filter "!@stash/maker"); fi
 pnpm -r "${others[@]}" test
 for p in "${port_packages[@]}"; do
   echo "check: test $p"
-  pnpm --filter "$p" test
+  if [ "$part" = rest ] && [ "$p" = @stash/web ]; then
+    pnpm --filter "$p" test "${web_renders[@]/#/--exclude=}"
+  else
+    pnpm --filter "$p" test
+  fi
 done
 
 if command -v gitleaks >/dev/null 2>&1; then
@@ -122,4 +157,4 @@ if command -v gitleaks >/dev/null 2>&1; then
 else
   echo "check: gitleaks not installed; secret scan skipped" >&2
 fi
-echo "check: ok"
+echo "check: ok$([ "$part" = all ] || echo " ($part)")"

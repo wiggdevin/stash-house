@@ -10,7 +10,9 @@ import { buildSite, type SiteBuildInput } from "../src/site";
 export function launchSiteBrowser() {
   const executablePath = resolveChromium();
   if (!executablePath) throw new Error("Chromium required for scroll measurements");
-  return chromium.launch({ executablePath, headless: true, chromiumSandbox: true, env: chromiumEnv() });
+  // On Linux headless Chromium moves letters to whole pixels, which makes a line a few pixels wider. A Mac does not, and
+  // neither does the renderer of the MP4s (motion-studio/frames/page.ts).
+  return chromium.launch({ executablePath, headless: true, chromiumSandbox: true, env: chromiumEnv(), args: ["--font-render-hinting=none"] });
 }
 
 const made: string[] = [];

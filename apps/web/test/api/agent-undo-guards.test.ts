@@ -48,7 +48,7 @@ afterAll(() => {
   rmSync(libDir, { recursive: true, force: true });
 });
 
-const [undoRoute, boardsRoute, boardByIdRoute, reorderRoute, duplicateRoute, picksRoute, componentsRoute, componentByIdRoute, canvasesRoute, canvasByIdRoute] = await Promise.all([
+const [undoRoute, boardsRoute, boardByIdRoute, reorderRoute, duplicateRoute, picksRoute, componentsRoute, componentByIdRoute, canvasesRoute, canvasByIdRoute, canvasRestoreRoute] = await Promise.all([
   import("@/app/api/agent/undo/route"),
   import("@/app/api/boards/route"),
   import("@/app/api/boards/[id]/route"),
@@ -59,6 +59,7 @@ const [undoRoute, boardsRoute, boardByIdRoute, reorderRoute, duplicateRoute, pic
   import("@/app/api/components/[id]/route"),
   import("@/app/api/canvases/route"),
   import("@/app/api/canvases/[canvasId]/route"),
+  import("@/app/api/canvases/[canvasId]/restore/route"),
 ]);
 
 const store = () => getStore(fixtureScope());
@@ -438,6 +439,23 @@ describe("canvases (items 2 and 4)", () => {
     expect((await undo(receipt)).status).toBe(200);
     expect(canvasIds()).toEqual([...without, id].sort());
     expect(store().listCanvasSummaries().find((c) => c.id === id)).toMatchObject({ id, title: "Keep me", createdAt });
+  });
+
+  it("delete_canvas: once a person restored the canvas, undoing the run leaves it as they have it, live or deleted again", async () => {
+    const restore = (id: string, runId?: string) => canvasRestoreRoute.POST(req(`/api/canvases/${id}/restore`, "POST", undefined, runId), canvasCtx(id));
+    for (const again of [false, true]) {
+      const id = newCanvas("Theirs");
+      const receipt = await asRun(async (r) => {
+        expect((await canvasByIdRoute.DELETE(req(`/api/canvases/${id}`, "DELETE", undefined, r), canvasCtx(id))).status).toBe(200);
+        // A restore has no undo on the run's receipt, so a run is refused and the canvas stays deleted.
+        expect((await json(await restore(id, r))).body).toMatchObject({ code: "run_not_supported", changed: false });
+        expect(canvasIds()).not.toContain(id);
+      });
+      expect((await restore(id)).status).toBe(200);
+      if (again) expect((await canvasByIdRoute.DELETE(req(`/api/canvases/${id}`, "DELETE", undefined), canvasCtx(id))).status).toBe(200);
+      expect((await undo(receipt)).status).toBe(200);
+      expect(canvasIds().includes(id)).toBe(!again);
+    }
   });
 
   it("delete_canvas of a canvas that is gone for good: refused, and no canvas is registered in its place", async () => {

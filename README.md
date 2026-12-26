@@ -54,7 +54,7 @@ the Made board (`/b/made`), and each item page lists what it was made from.
   inspector, or ask the chat to "change this". Each edit adds a version, and Step back undoes one. Export writes a
   folder that opens from file://. Save to Made saves a page shot.
 - **Clip:** New frame, then Clip, then Create clip. Choose From this frame or From tray picks. Set the segment
-  lengths, then press Render MP4 (needs ffmpeg at /opt/homebrew/bin) and Save to Made.
+  lengths, then press Render MP4 (needs ffmpeg) and Save to Made.
 - **Chat:** open the agent chat on a canvas. It runs through the Claude CLI on your subscription and can create
   frames, add text, build and edit sites, make clips and compose ads. Image generation runs only when you allow it.
 - **Filters:** the pill row on the library. Use the menu to add a filter, rename, move, hide or delete one. The

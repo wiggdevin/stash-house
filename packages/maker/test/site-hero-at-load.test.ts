@@ -4,12 +4,12 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { SiteSpecSchema } from "@stash/schema";
-import { resolveChromium } from "../src/export";
+import { testChromium } from "./render-tools";
 import { readScrollRuntime, readStoredScrollRuntime } from "../src/site";
 import { SCROLL_RUNTIME_DIR, SCROLL_RUNTIME_STORED_HASHES } from "../src/site/runtime/hashes";
 import { buildRev, launchSiteBrowser, tmpDir } from "./site-browser";
 
-const chromium = resolveChromium();
+const chromium = testChromium();
 const SERVED = join(SCROLL_RUNTIME_DIR, "scrollcraft.js");
 const FIRST_SCREEN = pathToFileURL(join(__dirname, "../../../scripts/site-bench/first-screen.mjs")).href;
 const SCROLL_THROUGH = pathToFileURL(join(__dirname, "../../../scripts/site-bench/scroll-through.mjs")).href;

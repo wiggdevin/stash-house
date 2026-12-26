@@ -86,7 +86,8 @@ describe.skipIf(!resolveFfmpeg())("scoring what a maker stores", () => {
     expect(versions(events)).toEqual([[1, null], [1, "miss"]]);
   }, 60_000);
 
-  it("waits with its end for the score, in the time of the seat, and gives it to the auditor as facts apart from the verdict", async () => {
+  // The auditor asks for stills, which Chromium draws.
+  it.skipIf(!resolveChromium())("waits with its end for the score, in the time of the seat, and gives it to the auditor as facts apart from the verdict", async () => {
     const p = measured(); plan("deepseek", { calls: make }); const dir = plan("claude", { calls: [...read, look, report] });
     fake.work = async () => { await sleep(1200); return open; }; scoreWait.ms = 50;
     expect(story(await lines(await begin(p.id, auditing)))).toEqual(["auditor Waiting", "maker Working", "version 1 null", "maker Done", "version 1 not_fully_measured", "auditor Working", "auditor Done", "done passed"]);
