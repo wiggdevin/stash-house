@@ -303,7 +303,25 @@ describe.skipIf(!testChromium())("Motion Studio in a browser", { timeout: 60_000
       const page = await capture(clipOnly({ tracks: [{ id: "in", target: { part: "clip" }, prop, keys: [{ t: 0, v: from }, { t: 100, v: to, ease: "linear" }], source: { status: "estimated" } }] }), assets);
       expect(await moves(page, [700, 800]), prop).toEqual([2, 1]); await page.close();
     }
-    clean();
+    // Cropped, the video is wider than the part that shows it, so it still reaches into the piece when the part is outside.
+    const f = clipOnly(), cut = await capture(good({ ...f, slots: [{ ...f.slots[0], crop: { x: 0, y: 0, width: 0.5, height: 1 }, fit: "fill" } as never, f.slots[1]!], tracks: [{ id: "in", target: { part: "clip" }, prop: "x", keys: [{ t: 0, v: -100 }, { t: 400, v: -100, ease: "linear" }, { t: 500, v: 0, ease: "linear" }], source: { status: "estimated" } }] }), assets);
+    expect(await moves(cut, [300, 700, 800])).toEqual([1, 2, 1]);
+    // A page can hide the piece without telling the player.
+    await cut.evaluate(async () => { document.body.style.display = "none"; await new Promise((r) => window.setTimeout(r, 600)); document.body.style.display = ""; });
+    expect(await moves(cut, [900, 1000])).toEqual([2, 1]); await cut.close(); clean();
+  });
+  it("goes to the same time of the footage with one move and with two", async () => {
+    const page = await capture(footage(), assets);
+    const [two, one] = await page.evaluate(async () => { const v = document.querySelector("video"), out: number[] = []; for (const ms of [2500, 2700, 2500]) { await window.__motion.seek(ms); out.push(Math.round(v.currentTime * 1e6)); } return [out[0], out[2]]; });
+    expect(two).toBe(one); await page.close(); clean();
+  });
+  it("does not fail when the frame came in time and only sending it again takes too long", async () => {
+    const page = await capture(footage(), assets);
+    expect(await page.evaluate(async () => {
+      const real = window.setTimeout; window.setTimeout = ((f: () => void, ms: number) => real(f, ms === 10_000 ? 1500 : ms)) as never;
+      let n = 0; window.addEventListener("seeked", (e: Event) => { if (++n > 1) e.stopImmediatePropagation(); }, true);
+      return [await window.__motion.seek(2500).then(() => "shown", (e: Error) => e.message), n];
+    })).toEqual(["shown", 2]); expect(await hue(page)).toBe("001"); await page.close(); clean();
   });
   it("moves the video with every step of a drag", async () => {
     const page = await capture(clipOnly(), assets);

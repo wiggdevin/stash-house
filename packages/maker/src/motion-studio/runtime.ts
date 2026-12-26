@@ -306,8 +306,8 @@ export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOp
   const saved = new Map<HTMLElement, string | null>(), written = new Map<HTMLElement, Record<string, string>>(), originalText = new Map<HTMLElement, string>();
   const inkCache = new Map<string, Ink>(), fitCache = new Map<string, { key: string; scale: number }>();
   const waits = new Set<(why?: Error) => void>(), loads = new Set<(why?: Error) => void>(), settled = new Map<HTMLVideoElement, { at: number; time: number }>();
-  /** The videos whose last frame is on the page, and that have been on show since. */
-  const drawn = new Set<HTMLVideoElement>();
+  /** The videos whose last frame is on the page and that have been on show since, with the time that was last known. */
+  const drawn = new Map<HTMLVideoElement, number>();
   const replaced = new Error("a later move replaced this one"), removed = new Error("the player was removed");
   let parts = new Map<string, HTMLElement>(), holders = new Map<HTMLElement, HTMLElement[]>(), covered: HTMLElement[] = [], plan: MotionPlan = {}, media: { slot: string; el: HTMLElement }[] = [];
   let head = 0, goal: number | null = null, loop: { from: number; to: number } | null = null, speed = 1, frame = 0, last = 0, moving = false;
@@ -412,7 +412,7 @@ export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOp
     }
     for (const [part, el] of parts) { const mode = Object.hasOwn(doc.fit, part) ? doc.fit[part]?.mode : undefined; if (mode && mode !== "stretch") fitText(part, el, mode); }
     for (const m of media) crop(m.slot, m.el);
-    for (const el of drawn) if (!onShow(el)) drawn.delete(el);
+    for (const el of drawn.keys()) if (!onShow(el)) drawn.delete(el);
     options.onTime?.(head);
   }
 
@@ -427,11 +427,14 @@ export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOp
     return { seconds: Math.min(v.inMs + local, end - 1) / 1000, runs: local < span - 1 };
   };
   const visible = (el: HTMLElement) => getComputedStyle(el).visibility !== "hidden";
-  /** Whether the browser draws any of it: not hidden, not fully see-through, and inside the piece and the window. */
+  /** Whether the browser draws any of it: not hidden, not fully see-through, and inside the window, the piece and what cuts it off there. */
   function onShow(el: HTMLElement): boolean {
     if (!visible(el) || el.checkVisibility?.({ opacityProperty: true }) === false) return false;
-    const a = el.getBoundingClientRect(), b = root.getBoundingClientRect();
-    return Math.min(a.right, b.right, view.innerWidth) > Math.max(a.left, b.left, 0) && Math.min(a.bottom, b.bottom, view.innerHeight) > Math.max(a.top, b.top, 0);
+    let { left, top, right, bottom } = el.getBoundingClientRect(), up: HTMLElement | null = el;
+    const within = (l: number, t: number, r: number, b: number) => { left = Math.max(left, l); top = Math.max(top, t); right = Math.min(right, r); bottom = Math.min(bottom, b); };
+    within(0, 0, view.innerWidth, view.innerHeight);
+    while (up !== root && (up = up.parentElement)) if (up === root || getComputedStyle(up).overflow !== "visible") { const b = up.getBoundingClientRect(); within(b.left, b.top, b.right, b.bottom); }
+    return right > left && bottom > top;
   }
 
   /** Waits for something a video tells. Whoever holds `group` can end the wait early; either way it lets go of all it used. */
@@ -451,23 +454,26 @@ export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOp
     if (known && known.at === aimed() && known.time === el.currentTime && !el.seeking && el.readyState >= 2) return;
     settled.delete(el);
     await waitOn(el, waits, (done, on, cleanUp) => {
-      const timer = setTimeout(() => done(new Error(`the video in slot "${slot}" did not show its frame at ${ms()} ms`)), 10_000), bad = () => done(new Error(`the video in slot "${slot}" cannot be played`));
+      // Once the frame has come, sending it again cannot make the wait fail.
+      const timer = setTimeout(() => done(resent ? undefined : new Error(`the video in slot "${slot}" did not show its frame at ${ms()} ms`)), 10_000), bad = () => done(new Error(`the video in slot "${slot}" cannot be played`));
       cleanUp(() => clearTimeout(timer));
       const frames = "requestVideoFrameCallback" in el;
       let at = -1, call = 0, paint = 0, early = false, ending = false, resent = false;
       // A server that cannot send part of a file puts the video back at its start and still says "seeked".
-      const good = () => { if (Math.abs(el.currentTime - at) > 0.02) done(new Error(`the video in slot "${slot}" cannot be moved to ${ms()} ms; its server must answer byte range requests, or pass the video as a data: or blob: address`)); else { settled.set(el, { at, time: el.currentTime }); if (onShow(el)) drawn.add(el); done(); } };
+      const good = () => { if (Math.abs(el.currentTime - at) > 0.02) done(new Error(`the video in slot "${slot}" cannot be moved to ${ms()} ms; its server must answer byte range requests, or pass the video as a data: or blob: address`)); else { settled.set(el, { at, time: el.currentTime }); if (onShow(el)) drawn.set(el, performance.now()); done(); } };
       // "seeked" says that the frame is ready, and this callback that it is on the page. Chrome can still go on showing the
       // frame before it on a page that stands still, until something makes it draw the video again.
       const drawAgain = () => put(el, "will-change", el.style.willChange === "transform" ? "auto" : "transform");
       const watch = () => { call = el.requestVideoFrameCallback(() => { if (el.seeking) { early = true; watch(); } else end(2); }); };
       // Chrome also drops the frame of a video that stands still when it has yet to draw the one before, such as when the
       // video has just come into view, and never sends it again. There is no telling, so then a tiny move sends it again.
-      const sure = drawn.delete(el);
+      // It lets go of a video that was out of sight for half a second, and this player cannot see all that hides one.
+      const since = drawn.get(el), sure = !frames || (since !== undefined && el.readyState > 0 && performance.now() - since < 400);
+      drawn.delete(el);
       const end = (n: number) => {
         if (ending) return;
         ending = true; drawAgain();
-        if (sure || !onShow(el)) paints(n, good); else paints(3, () => { resent = true; el.currentTime = at + 0.00002; });
+        if (sure || !onShow(el)) paints(n, good); else paints(3, () => { resent = true; el.currentTime = Math.abs(el.currentTime - at) < 0.00001 ? at + 0.00002 : at; });
       };
       const paints = (n: number, then: () => void) => { paint = view.requestAnimationFrame(() => { if (n > 1) paints(n - 1, then); else then(); }); };
       const move = () => {
@@ -475,7 +481,8 @@ export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOp
         // Already there, so no new frame will come: it is on the page after the next paints.
         if (Math.abs(el.currentTime - at) < 0.00005 && el.readyState >= 2) { end(3); return; }
         if (frames) watch();
-        el.currentTime = at;
+        // The last move is the one to the exact time, so that the frame never depends on whether there were two.
+        el.currentTime = sure ? at : at + 0.00002;
       };
       cleanUp(() => { if (call) el.cancelVideoFrameCallback(call); view.cancelAnimationFrame(paint); });
       on("error", bad);
