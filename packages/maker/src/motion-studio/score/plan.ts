@@ -98,7 +98,8 @@ const windowOfCard = (p: MeasuredPart, s: MeasuredShot): Roi => (s.cardRow?.part
 /** Before and after a regrouping a part stands for other things, so each stretch in between is a part of its own. */
 const stretchesOf = (p: MeasuredPart, joined?: Regroup): MeasuredSample[][] => { const cuts = [-Infinity, ...(joined?.at ?? []), Infinity]; return cuts.slice(1).map((end, i) => p.boxes.filter((b) => b.t >= cuts[i]! && b.t < end)); };
 const stretchOf = (p: MeasuredPart, boxes: MeasuredSample[], before: boolean, after: boolean, frameMs: number): MeasuredPart => ({ ...p, boxes, moves: p.moves.filter((m) => m.startMs >= boxes[0]!.t - frameMs && m.settleMs <= boxes.at(-1)!.t + frameMs), ...(before ? { startsBy: "splits" as const } : {}), ...(after ? { endsBy: "merges" as const } : {}) });
-const samplesOf = (v: readonly MeasuredSample[]): BoxSample[] => v.map(({ how, ...b }) => { const x = Math.max(-1, b.x), y = Math.max(-1, b.y); return { ...b, x, y, w: Math.min(3, b.x + b.w - x), h: Math.min(3, b.y + b.h - y) }; });
+/** Boxes as a manifest can hold them: cut a whole frame off screen, and left out where nothing is nearer than that. */
+const samplesOf = (v: readonly MeasuredSample[]): BoxSample[] => v.flatMap(({ how, ...b }) => { const x = Math.max(-1, b.x), y = Math.max(-1, b.y), w = Math.min(3, b.x + b.w - x), h = Math.min(3, b.y + b.h - y); return x > 2 || y > 2 || w < 0 || h < 0 ? [] : [{ ...b, x, y, w, h }]; });
 
 function planPart(whole: MeasuredPart, s: MeasuredShot, frameMs: number, joined?: Regroup): Planned | string {
   const stretches = stretchesOf(whole, joined), long = stretches.reduce((a, b) => (b.length > a.length ? b : a)), k = stretches.indexOf(long), first = long[0], end = long.at(-1);
@@ -153,8 +154,8 @@ export function readParts(m: Measurement): ReadPart[] {
     const joined = regroupsOf(s, frameMs);
     return s.parts.flatMap((p): ReadPart[] => {
       const all = stretchesOf(p, joined.get(p.id)); return all.flatMap((boxes, i): ReadPart[] => {
-        if (!boxes.length) return []; const piece = all.length > 1 ? stretchOf(p, boxes, i > 0, i < all.length - 1, frameMs) : p, unread = unreadOf(piece, s, frameMs, windowOfCard(p, s), joined.get(p.id));
-        return [{ id: all.length > 1 ? `${p.id}#${i + 1}` : p.id, kind: p.kind, boxes: samplesOf(boxes), limits: unread.length ? { unread } : {} }];
+        const read = samplesOf(boxes); if (!read.length) return []; const piece = all.length > 1 ? stretchOf(p, boxes, i > 0, i < all.length - 1, frameMs) : p, unread = unreadOf(piece, s, frameMs, windowOfCard(p, s), joined.get(p.id));
+        return [{ id: all.length > 1 ? `${p.id}#${i + 1}` : p.id, kind: p.kind, boxes: read, limits: unread.length ? { unread } : {} }];
       });
     });
   });

@@ -14,6 +14,7 @@ import { openVideo } from "../../src/motion-studio/measure/decode";
 import { pathOf } from "../../src/motion-studio/score/boxes";
 import { lookAt } from "../../src/motion-studio/score/looks";
 import { scorePlan } from "../../src/motion-studio/score/plan";
+import { PartBoxListsSchema } from "../../src/motion-studio/score/manifest";
 import type { Measurement } from "../../src/motion-studio/measure";
 import { ScoreManifestSchema, scorePage, scorePositions, scoreVideos, type BoxSample, type ScoreInput, type ScoreManifest, type ScoreRow } from "../../src/motion-studio/score";
 import { bins, ffmpeg, rawClip, workDir, type Paint, type RawClip } from "./fixture";
@@ -60,6 +61,11 @@ describe("motion studio score: what a pass may rest on", () => {
     const boxes = Array.from({ length: 1000 }, (_, i) => ({ t: i * 40, x: i % 2 ? 0.14 : 0.1, y: 0.1, w: 0.5, h: 0.5, opacity: 1, how: "seen" })), part = { id: "s1.p1", kind: "picture", box: { x: 0.1, y: 0.1, w: 0.54, h: 0.5 }, startMs: 0, endMs: 40_000, boxes, moves: [], unmeasured: [] };
     const plan = scorePlan({ source: { frameMs: 40, durationMs: 40_000 }, shots: [{ id: "s1", startMs: 0, endMs: 40_000, kind: "graphics", parts: [part], slots: [{ id: "s1.slot1", part: "s1.p1", box: part.box, startMs: 0, endMs: 40_000 }], unmeasured: [], camera: { moving: false, spans: [] } }] } as unknown as Measurement);
     const film = plan.manifest.parts.filter((p) => p.kind === "footage"); expect(film.map((p) => p.name)).toEqual(["s1.slot1: footage"]); expect(plan.boxes.reference["s1/s1.slot1: footage"]).toHaveLength(1000);
+  });
+  it("can hold film that comes in from far off screen", () => {
+    const boxes = [-1.5, -1.1, -0.5, 0.1, 1.9, 2.4].map((x, i) => ({ t: i * 40, x, y: 0.1, w: 0.25, h: 0.5, opacity: 1 })), part = { id: "s1.p1", kind: "picture", boxes, moves: [], unmeasured: [] }, slot = { id: "s1.slot1", part: "s1.p1", box: { x: 0, y: 0.1, w: 1, h: 0.5 }, startMs: 0, endMs: 240 };
+    const plan = scorePlan({ source: { frameMs: 40, durationMs: 240 }, shots: [{ id: "s1", startMs: 0, endMs: 240, kind: "graphics", parts: [part], slots: [slot], unmeasured: [], camera: { moving: false, spans: [] } }] } as unknown as Measurement), read = plan.boxes.reference["s1/s1.slot1: footage"]!;
+    expect(PartBoxListsSchema.safeParse(plan.boxes.reference).error?.issues).toBeUndefined(); expect(read.map((b) => [b.t, b.x, Math.round(b.w * 100)])).toEqual([[40, -1, 15], [80, -0.5, 25], [120, 0.1, 25], [160, 1.9, 25]]);
   });
 
   const row = (o: Partial<ScoreRow>): ScoreRow => ({ part: "a", shot: null, method: "box", what: "", listedMs: [0, 1000], status: "pass", why: "", ...o });
