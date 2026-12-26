@@ -9,7 +9,7 @@ export function copyText(spec: MotionStudioSpec, el: import("@stash/maker/motion
 
 /** The label people gave a part. One of only spaces is none. */
 const labelOf = (spec: MotionStudioSpec, el: import("@stash/maker/motion-studio").MotionEl) =>
-  (spec.slots.find(s => s.id === el.slot)?.label ?? el.attrs.find(([key]) => key === "aria-label")?.[1])?.trim();
+  spec.slots.find(s => s.id === el.slot)?.label?.trim() || el.attrs.find(([key]) => key === "aria-label")?.[1].trim();
 
 /** The only rights a piece's frame has. Never add `allow-same-origin`. */
 export const SANDBOX = "allow-scripts";

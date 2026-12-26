@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { readMotionMarkup } from "@stash/maker/motion-studio";
 import { MOTION_MODEL_REGISTRY, MOTION_RUN_HEADER } from "@stash/schema";
 import { MotionHome } from "@/motion-ui/MotionHome";
 import { MotionStudio } from "@/motion-ui/MotionStudio";
@@ -1782,6 +1783,20 @@ it("shows a new offset warning once by the result and offers immediate undo", as
   expect(screen.queryByText(warning)).toBeNull();
 });
 
+it("does not offer to undo a move for an interaction that is still missing", async () => {
+  const client = await open(), edit = client.edit, warning = '"title" now reaches past the edge of "card".';
+  const others = ["A hover interaction was asked for, but the piece has none.", "An interaction was asked for, but the piece has none that a visitor can use.", "The click interaction changes nothing between its two markers."];
+  const notice = () => within(screen.getByRole("region", { name: "Compare motion" })).queryByRole("status");
+  client.edit = async (...args) => ({ ...await edit(...args), warnings: others });
+  connect().hit("title", false, 6);
+  await version(2);
+  expect(notice()).toBeNull();
+  client.edit = async (...args) => ({ ...await edit(...args), warnings: [...others, warning] });
+  connect().hit("title", false, 6);
+  await version(3);
+  expect(notice()?.textContent).toBe(warning);
+});
+
 it("opens a piece stored before the check had a remark, and does not blame a move for it", async () => {
   const base = card(), letters = ["O", "R", "L", "A"];
   const spec = { ...base, html: base.html + letters.map((x, i) => `<p data-part="cut${i}">${x}</p>`).join(""),
@@ -2603,6 +2618,12 @@ it("names a part by its words when its label is only spaces", () => {
   }, urls: {} });
   expect(interactionsLine(preview, false)).toContain("hover “Today & later”");
   expect(preview.names.get("title")).toBe("title");
+});
+
+it("names a part by its aria-label when the label of its slot is only spaces", () => {
+  const spec = card(), slot = readMotionMarkup(spec.html).markup.parts.get("photo")!.el.slot;
+  const preview = buildPreview({ spec: { ...spec, html: spec.html.replace('data-part="photo"', 'data-part="photo" aria-label="A lake"'), slots: spec.slots.map(s => s.id === slot ? { ...s, label: "  " } : s) }, urls: {} });
+  expect(preview.names.get("photo")).toBe("A lake (photo)");
 });
 
 it("does not call a version Not audited while it is being audited, or when its check did not finish", async () => {

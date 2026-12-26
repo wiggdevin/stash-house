@@ -242,6 +242,10 @@ describe("interactions", () => {
     for (const ask of ["Press the button to open it", "Tap the card to flip it", "It shrinks when pressed", "Open it on press", "React to a press", "Make it tappable", "Make the buttons clickable", "Open on click or press", "Press/click the button to open it", "Works by click, tap or press", "Shrink while clicked", "Tap the toggle", "A toggle that shrinks when pressed", "Press the card and see it glow", "Press the card and hold the last frame"]) expect(told(ask), ask).toEqual([0, 0]);
     for (const ask of ["Press and hold to record", "Press-and-hold the button", "Press & hold", "It shrinks while pressed", "Glow while it is pressed", "Glow while the button is pressed", "Open it on long-press", "Open it on a long press", "Click and hold to fill it", "Tap and hold the card", "Press the button and hold it", "Grow as long as it's pressed", "A long tap opens it"]) expect(told(ask), ask).toEqual([1, 0]);
     for (const ask of ["Open it on click", "Click the card to flip it", "It opens when clicked", "Press the switch to toggle it", "Tap to toggle between the two", "Tapping toggles it"]) expect(told(ask), ask).toEqual([0, 1]);
+    // A press that stays is not one that is held.
+    const stays: MotionStudioSpec = { ...press, interactions: press.interactions.map((i) => (i.trigger === "press" ? { ...i, returns: false } : i)) };
+    for (const ask of ["Press and hold to record", "It shrinks while pressed"]) expect(warned(ask, stays), ask).toEqual([expect.stringMatching(/^The press interaction stays/)]);
+    expect(warned("Press the button to open it", stays)).toEqual([]);
     // Turned down is turned down, and the later word still wins.
     for (const ask of ["No press and hold", "Don't open it on click"]) expect(told(ask), ask).toEqual([0, 0]);
     expect(warned("Open it on click", press, "Make it open when pressed instead of clicked")).toEqual([]); expect(warned("Press and hold to open", click, "Now open it on click, not on press")).toEqual([]);

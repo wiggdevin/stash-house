@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { validateMotionSpec } from "@stash/maker/motion-studio";
 import { MOTION_MODEL_REGISTRY } from "@stash/schema";
 import { ArrowLeft, ArrowUp, ListChecks, History, Images, RotateCcw, Square, ListTree, Palette, X, SlidersHorizontal, ChevronDown, Undo2 } from "lucide-react";
+import { isInteractionNote } from "@/agent-server/motion/notes";
 import { Button, Field, FilterRow, IconButton, Surface } from "@/ui";
 import { isStale, motionClient, problem, scoreCounts, scoreText, scoreVerdict, type Look, type Model, type MotionStudioClient, type RunEvent, type RunInput } from "./client";
 import { Brand, brandFields, checkedEdit, Inspector, Parts, type Draft, type Save } from "./Inspector";
@@ -408,7 +409,7 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
       if (edit.op === "offset") {
         // The base may be older than some of the checks, so what they say of it now is no news of this move either.
         const before = new Set([...versions.find(v => v.revision === baseRevision)?.warnings ?? [], ...validateMotionSpec(latest.spec).warnings.map(w => w.message)]);
-        const text = version.warnings.filter(w => !before.has(w)).join(" ");
+        const text = version.warnings.filter(w => !before.has(w) && !isInteractionNote(w)).join(" ");
         if (text) setMoveNotice({ revision: version.revision, text });
       }
       return version;

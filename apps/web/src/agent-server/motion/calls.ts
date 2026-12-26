@@ -8,6 +8,7 @@ import { BRIEF_PAGE_BYTES, briefPages, isFixRound, WISH } from "./brief";
 import { footageNotes } from "./footage";
 import { contactSheet, cropSheet } from "./frames";
 import { pairSheets, PAIRS_ON_A_SHEET, pieceSheets } from "./pairs";
+import { INTERACTION_NOTES } from "./notes";
 import { checkEdit, checkSpec, issueLines, listProblems, readSpec, type Checked, takenFromVideo } from "./specs";
 import { fillSlots, hiddenOwn, keepMedia, type Cut } from "./slots";
 import { looksNow } from "./sources";
@@ -147,8 +148,11 @@ export function interactionWarnings(texts: readonly string[], spec: MotionStudio
   // "Interactive, on click" is one wish, and the trigger is the clearer half of it.
   const notes = (named.length > 1 ? named.filter((k) => k !== "interaction") : named).flatMap((kind) => {
     const own = spec.interactions.filter((i) => (asked[kind] === "only" ? i.trigger === kind : BY[kind].includes(i.trigger)));
-    if (!own.length) { missing = true; return [kind === "interaction" ? "An interaction was asked for, but the piece has none that a visitor can use." : `A ${kind} interaction was asked for, but the piece has none.`]; }
-    return own.some((i) => moves(spec, spec.interactions.indexOf(i))) ? [] : [`The ${own[0]!.trigger} interaction changes nothing between its two markers.`];
+    if (!own.length) { missing = true; return [kind === "interaction" ? INTERACTION_NOTES.none : INTERACTION_NOTES.missing(kind)]; }
+    // A press that was named as one to hold ends with the hand.
+    const fit = asked[kind] === "only" && kind === "press" ? own.filter((i) => i.returns !== false) : own;
+    if (!fit.length) { missing = true; return [INTERACTION_NOTES.stays]; }
+    return fit.some((i) => moves(spec, spec.interactions.indexOf(i))) ? [] : [INTERACTION_NOTES.still(fit[0]!.trigger)];
   });
   return { notes, missing };
 }
