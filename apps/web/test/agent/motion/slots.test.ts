@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { getStore, saveUpload, workspaceMediaPath, type MotionSource } from "@stash/data";
 import { resolveFfmpeg } from "@stash/maker/clip";
 import type { MotionStudioRegion, MotionStudioSlot, MotionStudioSpec } from "@stash/schema";
-import { edgeColour, keepMedia, pixelsOf, withoutBackground } from "@/agent-server/motion/slots";
+import { edgeColour, hiddenOwn, keepMedia, pixelsOf, withoutBackground } from "@/agent-server/motion/slots";
 import { alike, covered, placer } from "@/agent-server/motion/placed";
 import { checkEdit } from "@/agent-server/motion/specs";
 import { editProject, readVersion, undoProject } from "@/agent-server/motion/projects";
@@ -319,6 +319,17 @@ describe("a person's own picture", () => {
       expect([out.status, out.error, files()]).toEqual([422, expect.stringMatching(/slot "photo" holds the person's own picture.*"back".*alreadyShows/), before]);
     }
     expect((await send(r, "motion_submit_spec", { baseRevision: 2, spec: all() })).status).toBe(200);
+  });
+  it("counts as hidden with its part or the part it is inside, once the cut that covers it is there", () => {
+    const base = { ...picture({ root: "store", path: "uploads/mine.png" }) }, html = `${base.html.replace(/<img[^>]*>/, (img) => `<div data-part="holder">${img}</div>`)}<img data-part="back" data-slot="back">`;
+    const made = (covers: string[], media: unknown) => ({ ...base, html, slots: [...base.slots, { id: "back", kind: "image", media, alt: "Backdrop", provenance: cut(), alreadyShows: covers }] }) as unknown as MotionStudioSpec, there = { root: "store", path: "uploads/cut.png" };
+    for (const part of ["photo", "holder"]) {
+      expect(hiddenOwn(made([part], there), made([], there))).toEqual([expect.stringContaining('slot "photo" holds the person\'s own picture')]);
+      expect(hiddenOwn(made([part], null), made([], there))).toEqual([]);
+      // It was hidden before this run, so the run is not to blame.
+      expect(hiddenOwn(made([part], there), made([part], there))).toEqual([]);
+    }
+    expect(hiddenOwn(made(["card"], there), made([], there))).toEqual([]);
   });
   it("comes back when a version without its slot gets the slot again", async () => {
     const mine = { root: "store" as const, path: await own("#aa0000") }, all = wants({ from: "user" }), had = wants({ from: "user" }, { media: mine, alt: "My mug" } as never), without = { ...had, slots: had.slots.filter((s) => s.id !== "photo") };
