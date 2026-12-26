@@ -118,6 +118,27 @@ describe.skipIf(!canRender)("scoring a spec with no manifest", { timeout: 120_00
   it("finds what is late, and says by how much", async () => {
     const r = await score({ late: { badge: 150, line: 150 } }); expect(r.summary.verdict).toBe("miss"); const badge = /badge.*?(\d+) ms late/.exec(said(r)); expect(Math.abs(Number(badge?.[1]) - 150)).toBeLessThan(34); expect(said(r)).toMatch(/line\b.*late/); expect(said(r)).not.toMatch(/banner|tile/);
   });
+  describe("with interaction states after the entrance", () => {
+    /** The ad at rest from 2000 ms of its 2400, then a hover that lifts the badge and a press that shrinks the banner and turns the ground of a tile. */
+    const lively = (t: Twist = {}, rest = 2000, long = 3000): MotionStudioSpec => {
+      const s = ad(t), state = (id: string, part: string, prop: Track["prop"], keys: Track["keys"]): Track => ({ id, target: { part }, prop, keys, source: { status: "estimated" } });
+      return { ...s, durationMs: long, markers: [{ id: "start", t: 0, label: "Start" }, { id: "rest", t: rest, label: "At rest" }, { id: "up", t: rest + 300, label: "Up" }, { id: "calm", t: rest + 400, label: "At rest again" }, { id: "down", t: rest + 700, label: "Down" }],
+        interactions: [{ id: "in", trigger: "load", from: "start", to: "rest" }, { id: "lift", trigger: "hover", part: "badge", from: "rest", to: "up" }, { id: "push", trigger: "press", part: "banner", from: "calm", to: "down" }],
+        tracks: [...s.tracks, state("badge-lift", "badge", "scale", [{ t: rest, v: 1 }, { t: rest + 300, v: 1.5, ease: "ease-out" }, { t: rest + 400, v: 1, ease: "hold" }]), state("banner-push", "banner", "scale", [{ t: rest + 400, v: 1 }, { t: rest + 700, v: 0.6, ease: "ease-out" }]), state("tile-turn", "tile-one", "background", [{ t: rest + 400, v: FILLS["tile-one"]! }, { t: rest + 700, v: "#ff0000", ease: "linear" }])] };
+    };
+    const of = (spec: MotionStudioSpec) => scoreSpec({ reference, measurement, spec }), length = /^The spec runs /m;
+    it.each([["before the video ends", 2000], ["with the video's end", 2400]])("passes a match whose states start %s, and says that they were not measured", async (_, rest) => {
+      const r = await of(lively({}, rest, rest + 900)); expect(r.summary).toMatchObject({ verdict: "pass", picture: { ok: true, faults: 0 }, corrections: [] }); expect(r.score.gates.duration.ok).toBe(true); expect(r.summary.motion.moves.of).toBeGreaterThanOrEqual(8);
+      const said = r.summary.unchecked!.join("\n"); expect(said).toContain(`The interaction states were not measured: lift (hover, ${rest} to ${rest + 300} ms), push (press, ${rest + 400} to ${rest + 700} ms).`); expect(said).not.toContain("Not timed");
+    });
+    it("still misses a wrong entrance, and says nothing of the length", async () => {
+      const r = await of(lively({ late: { badge: 150 } })); expect(r.summary.verdict).toBe("miss"); expect(said(r)).toMatch(/badge.*late/); expect(said(r)).not.toMatch(/banner|tile/); expect(said(r)).not.toMatch(length); expect(r.score.gates.duration.ok).toBe(true);
+      const off = await of(lively({ shift: { banner: [64, 0] } })); expect(off.summary.verdict).toBe("miss"); expect(said(off)).toMatch(/^banner\b/);
+    });
+    it("fails the length of an entrance that is too long, with states or without", async () => {
+      for (const spec of [lively({}, 2900, 3900), { ...ad(), durationMs: 3000 }]) { const r = await of(spec); expect(r.summary.verdict).toBe("miss"); expect(r.score.gates.duration).toMatchObject({ ok: false, renderMs: spec.durationMs }); expect(said(r)).toMatch(length); expect(r.summary.unchecked!.join("\n")).not.toContain("interaction states"); }
+    });
+  });
   it("gives a late row of cards one correction", async () => { const r = await score({ late: { "card-a": 150, "card-b": 150, "card-c": 150 } }); expect(r.summary.verdict).toBe("miss"); expect(r.summary.corrections.filter((c) => c.includes("card-"))).toHaveLength(1); for (const c of ["card-a", "card-b", "card-c"]) expect(said(r)).toContain(c); expect(said(r)).toMatch(/late/); });
   it("tells a wrong look from a wrong move, also a colour that is as light", async () => {
     const r = await score({ fills: { "tile-one": "#b45309", "tile-two": "#0f766e" } }); expect(r.summary.verdict).toBe("miss"); expect(r.summary.motion.moves.matched).toBe(r.summary.motion.moves.of); expect(r.summary.motion.parts.matched).toBe(r.summary.motion.parts.of);

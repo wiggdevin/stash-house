@@ -27,8 +27,8 @@ Code is the source; this note holds the rules it must keep.
 - `scoreOf` in `score.ts` is the only place that answers a score. An auditor's opinion never becomes one, and a
   check whose auditor did not come to its end does not count.
 - A pass says that nothing measured speaks against the match. `unchecked` goes with every score and names what
-  measuring can't tell: wording and moves too small or short to time. Never turn a difference on film into a fault
-  or a match.
+  measuring can't tell: wording, interaction states and moves too small or short to time. Never turn a difference on
+  film into a fault or a match.
 - An edit limited to some parts cannot change the others.
 - One playhead: an interaction's states are stretches of the timeline after the entrance. The one exception is a hover,
   press or click that `owns` parts: they run on a clock of their own, shared only by interactions with the same list, so
@@ -41,13 +41,15 @@ Code is the source; this note holds the rules it must keep.
   press that a hand-in lacks, or that changes nothing, is stored as a warning (`interactionWarnings` in `calls.ts`). It reads the
   request and what every run was told, oldest first; the last word counts, and quoted text is copy. The stored words are
   for the person; how to fix it goes only in the answer to the model.
-  A piece made longer than its video by such states misses the score's length gate.
+- A recreation made longer than its video only by such states (`statesCut` in the maker's `score/states.ts`) is scored over
+  the video's length alone. From the end of its entrance (the `to` of load, or else where the first state starts) it is
+  held at rest, as a visitor who does nothing sees it, and the length gate passes. The states are named in `unchecked` as
+  not measured. States here are not load, loop, scroll or anything that plays from the start; they begin no later than the
+  video ends, and what plays by itself has ended by then. Else the whole timeline is rendered and the length fails.
 - With no auditor, the maker gets one fix round (`loop.ts`) when its stored version is a measured miss with a correction
   the run can act on, or (for a run on the whole piece) has an interaction warning, which starts it whatever the score
-  says. The measured score alone starts none for a pass, a score that is missing or not full, or only a length that
-  interaction states made: the states (not load, loop, scroll or an inview from the start) begin no later than the video
-  ends. It is an ordinary maker run with no findings; its brief says it is a fix round, and the run ends unchecked
-  (`check: null`).
+  says. The measured score alone starts none for a pass or a score that is missing or not full. It is an
+  ordinary maker run with no findings; its brief says it is a fix round, and the run ends unchecked (`check: null`).
 - Motion pages and routes have the `operator` policy.
 - DeepSeek makes but never audits, and its runs end within 20 minutes.
 - A project is made as a recreation of its video or as an original piece, and never changes. Only an original one has a

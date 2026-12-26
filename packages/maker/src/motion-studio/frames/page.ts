@@ -12,6 +12,8 @@ export interface PageSource {
   files?: Record<string, { bytes: Uint8Array; type: string }>;
   /** The page's own background colour, for a page whose `only` hides that too. Parts are then looked at on it, or on a contrasting one where they lie on another part. */
   ground?: string;
+  /** From this time on, every later one is drawn as this one. */
+  holdMs?: number;
 }
 export interface CaptureOptions { signal?: AbortSignal; executablePath?: string | null; timeoutMs?: number; launch?: (args: string[], executablePath: string) => Promise<Browser> }
 
@@ -114,7 +116,7 @@ export async function withMotionPages<T>(source: PageSource, size: { width: numb
     const cdp = await context.newCDPSession(page);
     return {
       durationMs, blocked,
-      async seek(ms) { stopped(); await page.evaluate(async (t) => { await (globalThis as unknown as Win).__motion!.seek(t); }, ms); await settled(); },
+      async seek(ms) { stopped(); await page.evaluate(async (t) => { await (globalThis as unknown as Win).__motion!.seek(t); }, Math.min(ms, source.holdMs ?? Infinity)); await settled(); },
       async only(ids) { stopped(); await page.evaluate(async (v) => { await (globalThis as unknown as Win).__motion!.only(v); }, ids); },
       async bare(ground) {
         stopped(); await page.evaluate((v) => {

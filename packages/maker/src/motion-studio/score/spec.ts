@@ -22,6 +22,7 @@ import { namer, nearestPart, treeOf, wholeOf, type Layout, type Named } from "./
 import { FAR, TOGETHER } from "./pair";
 import { readParts, scorePlan, type LeftOut, type ScorePlan } from "./plan";
 import type { Diff } from "./residual";
+import { beforeStates, statesCut, statesNote } from "./states";
 import { uncheckedOf } from "./unchecked";
 import { keepApart, scoreRun, type ScoreResult } from "./run";
 import { summarize, type ScoreSummary } from "./summary";
@@ -78,17 +79,18 @@ export const checked = (input: MotionStudioSpec): MotionStudioSpec => { const v 
 /**
  * Scores a spec against a reference with no manifest: renders the spec, measures that video exactly as the reference was
  * measured, and compares the two measurements and the two pictures. The page itself is only asked which of its parts lies
- * where, so that corrections speak the maker's names.
+ * where, so that corrections speak the maker's names. A piece that is longer only for its interaction states is rendered for the
+ * video's length alone, at rest once its entrance is over.
  */
 export async function scoreSpec({ reference, measurement, spec: given, files, out }: ScoreSpecInput, options: ScoreSpecOptions = {}): Promise<SpecScore> {
-  const began = performance.now(), spec = checked(given), page = specPage(spec, files);
+  const began = performance.now(), spec = checked(given), cut = statesCut(spec, measurement.source.durationMs), page = { ...specPage(spec, files), ...(cut && { holdMs: cut.restMs }) }, durationMs = cut?.untilMs ?? spec.durationMs;
   const base = oneDeadline(options), left = (signal: AbortSignal) => ({ ...base, signal, timeoutMs: Math.max(1, base.until - Date.now()) });
-  const fps = mp4Fps(1000 / measurement.source.frameMs, spec.durationMs), size = { width: spec.width, height: spec.height }, dir = out ? await keepApart(reference, out) : await mkdtemp(join(tmpdir(), "motion-score-")), video = out ?? join(dir!, "render.mp4");
+  const fps = mp4Fps(1000 / measurement.source.frameMs, durationMs), size = { width: spec.width, height: spec.height }, dir = out ? await keepApart(reference, out) : await mkdtemp(join(tmpdir(), "motion-score-")), video = out ?? join(dir!, "render.mp4");
   const since = (t: number) => +((performance.now() - t) / 1000).toFixed(1);
   try {
     let render = 0, laid = 0; const [made, layout] = await together(options.signal, (signal) => [
-      exportMp4(page, { ...size, fps, out: video }, left(signal)).then(() => { render = since(began); return measureVideo(video, { ...base, signal }); }),
-      readLayout(page, size, fps, left(signal)).then((v) => { laid = since(began); return v; }),
+      exportMp4(page, { ...size, fps, durationMs, out: video }, left(signal)).then(() => { render = since(began); return measureVideo(video, { ...base, signal }); }),
+      readLayout(page, size, fps, durationMs, left(signal)).then((v) => { laid = since(began); return v; }),
     ]), measured = since(began), at = performance.now();
     const r = await compareRender({ reference, measurement, spec, video, made, layout }, { ...base, signal: options.signal });
     return { ...r, seconds: { total: since(began), render, layout: laid, measure: +(measured - render).toFixed(1), compare: since(at) } };
@@ -98,7 +100,7 @@ export async function scoreSpec({ reference, measurement, spec: given, files, ou
 export interface CompareInput { reference: string; measurement: Measurement; spec: MotionStudioSpec; video: string; made: Measurement; layout: Layout }
 /** The two videos against each other, once both are measured. */
 export async function compareRender({ reference, measurement, spec, video, made, layout }: CompareInput, opts: DecodeOptions & { until: number }): Promise<Omit<SpecScore, "seconds">> {
-  const plan = scorePlan(measurement), { markup } = readMotionMarkup(spec.html), tree = treeOf(spec, markup), frameMs = measurement.source.frameMs, { matches, extra } = matchParts(plan, readParts(made), frameMs), nameOf = namer(layout, tree, frameMs);
+  const plan = scorePlan(measurement), { markup } = readMotionMarkup(spec.html), cut = statesCut(spec, measurement.source.durationMs), seen = cut ? beforeStates(spec, cut) : spec, tree = { ...treeOf(seen, markup), drawn: treeOf(spec, markup).drawn }, frameMs = measurement.source.frameMs, { matches, extra } = matchParts(plan, readParts(made), frameMs), nameOf = namer(layout, tree, frameMs);
   // What is seen in the render and is no part by itself goes by the part it lies on.
   const onto = (n: Named): Named => (n.part === null && n.on !== null ? { ...n, part: n.on } : n), known = new Map(plan.manifest.parts.map((p) => [partKey(p), p])), named = matches.map((m) => ({ m, n: m.got.length ? onto(nameOf(m.got, m.kind)) : nameOf(plan.boxes.reference[m.key]!, known.get(m.key)?.kind, true) }));
   // What is somewhere else altogether, or nowhere, goes by the part whose place is nearest and that nothing else goes by.
@@ -117,7 +119,7 @@ export async function compareRender({ reference, measurement, spec, video, made,
   const pairs = named.map(({ m, n }): PartPair => { const [shot, ...id] = m.key.split("/"); return { measured: id.join("/"), shot: shot!, render: m.ids.length ? m.ids.join(TOGETHER) : null, part: n.part, name: names.get(m.key)!, distance: +m.cost.toFixed(4), also: n.also, ...(m.doubt ? { doubt: m.doubt } : {}) }; });
   const replayed = [...new Set(proofless.map((r) => r.part))].map((part) => { const own = proofless.filter((r) => r.part === part); return { part, startMs: Math.min(...own.map((r) => r.startMs)), endMs: Math.max(...own.map((r) => r.endMs)) }; });
   const spare = extra.map((x) => ({ part: nameOf(x.boxes, x.kind).part, boxes: x.boxes }));
-  return { summary: summarize({ score, plan, pairs: named.map(({ m, n }, i) => ({ ...pairs[i]!, key: partKey(renamed(known.get(m.key)!)), on: n.on })), captured, reference: boxes, limits, spare, layout, tree, frameMs, diff, replayed, unchecked: uncheckedOf(spec, markup, tree, score.rows) }), score, pairs, leftOut: plan.leftOut, footage: plan.footage };
+  return { summary: summarize({ score, plan, pairs: named.map(({ m, n }, i) => ({ ...pairs[i]!, key: partKey(renamed(known.get(m.key)!)), on: n.on })), captured, reference: boxes, limits, spare, layout, tree, frameMs, diff, replayed, unchecked: [...(cut ? [statesNote(spec, cut)] : []), ...uncheckedOf(seen, markup, tree, score.rows)] }), score, pairs, leftOut: plan.leftOut, footage: plan.footage };
 }
 /** Row names have to differ, so the pieces of one part are numbered from left to right. */
 function pieceNames(all: { key: string; part: string | null; at: readonly BoxSample[] }[]): Map<string, string> {
@@ -127,9 +129,9 @@ function pieceNames(all: { key: string; part: string | null; at: readonly BoxSam
 }
 
 /** Every part's place in every frame of the page. */
-export async function readLayout(page: PageSource, size: { width: number; height: number }, fps: number, opts: CaptureOptions): Promise<Layout> {
+export async function readLayout(page: PageSource, size: { width: number; height: number }, fps: number, durationMs: number, opts: CaptureOptions): Promise<Layout> {
   return withMotionPages(page, size, lanesFor(Infinity), opts, async (pages) => {
-    const times = frameTimes(pages[0]!.durationMs, fps), each = Math.ceil(times.length / pages.length), out: Layout = {};
+    const times = frameTimes(durationMs, fps), each = Math.ceil(times.length / pages.length), out: Layout = {};
     const read = await Promise.all(pages.map(async (m, i) => { const seen: { t: number; rects: Awaited<ReturnType<typeof m.rects>> }[] = []; for (const t of times.slice(i * each, (i + 1) * each)) { await m.seek(t); seen.push({ t, rects: await m.rects() }); } return seen; }));
     for (const { t, rects } of read.flat()) for (const [id, r] of Object.entries(rects)) for (const kind of ["own", "content"] as const) { const [x, y, w, h] = r[kind], a = Math.max(0, x), b = Math.max(0, y), box = { t, x: a / size.width, y: b / size.height, w: (Math.min(size.width, x + w) - a) / size.width, h: (Math.min(size.height, y + h) - b) / size.height }; if (box.w <= 0 || box.h <= 0) continue; const l = (out[id] ??= { own: [], content: [], hidden: new Set() }); l[kind].push(box); if (!r.shown) l.hidden.add(t); }
     return out;

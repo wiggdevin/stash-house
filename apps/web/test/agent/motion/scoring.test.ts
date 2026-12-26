@@ -210,7 +210,6 @@ describe.skipIf(!resolveFfmpeg())("a fix round with no auditor", () => {
     ["a pass", pass, spec()],
     ["a score that is not full", open, spec()],
     ["a miss with nothing but unread checks", { ...miss, corrections: [], unread: [{ kind: "check", part: "card", move: null, startMs: 0, endMs: 500, why: "it is hidden" }] }, spec()],
-    ["only the length that interaction states made", { ...miss, corrections: ["The spec runs 1500 ms and the reference 1000 ms. Set durationMs to that."] }, stretched()],
   ])("gives none for %s", async (_, score, made) => {
     const p = measured(); plan("claude", { calls: [...make.slice(0, -1), ["motion_submit_spec", { baseRevision: 0, spec: made }]] }); fake.work = async () => score;
     expect(story(await lines(await begin(p.id))).slice(-2)).toEqual(["maker Done", "done null"]);
@@ -230,7 +229,7 @@ describe.skipIf(!resolveFfmpeg())("a fix round with no auditor", () => {
     expect([makers(p.id).length, heard(dir).join("\n").includes(`- ${line}`)]).toEqual([2, true]);
   }, 60_000);
 
-  it.skipIf(!resolveChromium())("gives none for a longer piece when the real scorer finds its length and nothing else to fix", async () => {
+  it.skipIf(!resolveChromium())("gives none when the real scorer finds a piece right that only its states make longer, and says that they were not measured", async () => {
     const files = await jobsModule.withMotionJob(new AbortController().signal, () => {}, (dir) => writeFileSync(join(dir, "s.json"), JSON.stringify(spec())), async (dir, go) => {
       await go({ kind: "mp4", spec: join(dir, "s.json"), media: fontFiles(spec()).map((f) => ({ key: f.key, file: f.file, type: f.mime })), sourceFps: 30, out: join(dir, "v.mp4"), timeoutMs: 60_000 });
       await go({ kind: "measure", file: join(dir, "v.mp4"), out: join(dir, "m.json"), maxDurationMs: 5000, timeoutMs: 60_000 });
@@ -240,7 +239,8 @@ describe.skipIf(!resolveFfmpeg())("a fix round with no auditor", () => {
     made.tracks.push({ id: "card-up", target: { part: "card" }, prop: "scale", keys: [{ t: 1000, v: 1 }, { t: 1500, v: 1.1, ease: "ease-out" }], source: { status: "estimated" } });
     plan("claude", { calls: [...make.slice(0, -1), ["motion_submit_spec", { baseRevision: 0, spec: made }]] });
     const events = await lines(await begin(p.id));
-    expect([story(events).slice(-2), makers(p.id).length, scoreOf(scope(), p.id, 1)?.verdict]).toEqual([["maker Done", "done null"], 1, "miss"]);
+    const score = scoreOf(scope(), p.id, 1)!; expect([story(events).slice(-2), makers(p.id).length, score.verdict]).toEqual([["maker Done", "done null"], 1, "pass"]);
+    expect(score.notes.join("\n")).toMatch(/states were not measured: over \(hover, 1000 to 1500 ms\)/);
   }, 120_000);
 
   it("gives none when nothing was measured", async () => {
