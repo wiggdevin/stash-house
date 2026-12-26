@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import sharp from "sharp";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getStore, saveUpload, workspaceMediaPath, type MotionSource } from "@stash/data";
@@ -307,6 +307,18 @@ describe("a person's own picture", () => {
     // The person can take it out, and then a run may leave the slot out too.
     editProject(scope(), p.id, 2, { op: "media", slot: "photo", swap: { media: null } });
     expect((await send(informed(p.id, { baseRevision: 3 }), "motion_submit_spec", { baseRevision: 3, spec: renamed })).status).toBe(200);
+  });
+  it.skipIf(!resolveFfmpeg()).each(["photo", "holder"])("cannot be hidden by a run whose cut is said to show %s already, and no cut stays behind", async (covers) => {
+    const p = project(undefined, moving()), mine = { root: "store" as const, path: await own("#aa0000") };
+    const all = (over: Partial<MotionStudioSlot> = {}): MotionStudioSpec => { const s = wants({ from: "user" }); return { ...s, html: `${s.html.replace(/<img[^>]*>/, (img) => `<div data-part="holder">${img}</div>`)}<img data-part="back" data-slot="back">`, styles: { ...s.styles, back: { position: "absolute", left: 0, top: 0, width: 40, height: 30 } }, slots: [...s.slots, { id: "back", kind: "image", media: null, alt: "Backdrop", provenance: cut(), ...over } as MotionStudioSlot] }; };
+    await send(informed(p.id), "motion_submit_spec", { baseRevision: 0, spec: all() });
+    editProject(scope(), p.id, 1, { op: "media", slot: "photo", swap: { media: mine, alt: "My mug" } });
+    const r = informed(p.id, { baseRevision: 2 }), files = () => readdirSync(dirname(workspaceMediaPath(scope(), mine.path))).length, before = files();
+    for (const provenance of [cut(), cut({ frameMs: 900 })]) {
+      const out = await send(r, "motion_submit_spec", { baseRevision: 2, spec: all({ provenance, alreadyShows: [covers] } as never) });
+      expect([out.status, out.error, files()]).toEqual([422, expect.stringMatching(/slot "photo" holds the person's own picture.*"back".*alreadyShows/), before]);
+    }
+    expect((await send(r, "motion_submit_spec", { baseRevision: 2, spec: all() })).status).toBe(200);
   });
   it("comes back when a version without its slot gets the slot again", async () => {
     const mine = { root: "store" as const, path: await own("#aa0000") }, all = wants({ from: "user" }), had = wants({ from: "user" }, { media: mine, alt: "My mug" } as never), without = { ...had, slots: had.slots.filter((s) => s.id !== "photo") };

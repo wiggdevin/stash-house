@@ -9,7 +9,7 @@ import { footageNotes } from "./footage";
 import { contactSheet, cropSheet } from "./frames";
 import { pairSheets, PAIRS_ON_A_SHEET } from "./pairs";
 import { checkEdit, checkSpec, issueLines, listProblems, readSpec, type Checked } from "./specs";
-import { fillSlots, keepMedia, type Cut } from "./slots";
+import { fillSlots, hiddenOwn, keepMedia, type Cut } from "./slots";
 import { looksNow } from "./sources";
 import { chosenParts, measuredLines, type StoredScore } from "./score";
 import { motionGlobals, openMotionStore } from "./state";
@@ -113,6 +113,8 @@ async function commit(h: Handing, sent: Checked, base: MotionStudioSpec | null, 
     // The file names and the list of reused pictures count too, so what is stored is checked as it will be stored.
     const checked = checkSpec(filled.spec);
     if (!checked.ok) return refuse(checked.problems);
+    const hidden = base ? hiddenOwn(checked.spec, base) : [];
+    if (hidden.length) return refuse(hidden);
     const measured = store.measurement(project.id), remarks = [...kept.notes, ...footageNotes(checked.spec, measured ? (JSON.parse(measured) as Measurement) : null), ...filled.notes], v = store.commitVersion(run.id, h.token, h.tool, h.baseRevision, { ...checked.draft, warnings: [...new Set([...remarks, ...(only ? sent.draft : checked.draft).warnings ?? []])] });
     // From here on the version is stored. Its score is told when it is there, and nothing goes wrong without it.
     const live = motionGlobals().runs.get(run.id), scoring = live?.stored(v) ?? null, images = sheets(filled.cuts).catch(() => []);

@@ -131,14 +131,24 @@ export function withoutBackground(rgb: Buffer, width: number, height: number, bg
 
 const isFilm = (s: MotionStudioSlot): s is VideoSlot => s.kind === "video";
 /** The parts, with what is inside them, that the cuts of the reference are said to show already. */
-function named(spec: MotionStudioSpec, only?: string): Set<string> {
+function named(spec: MotionStudioSpec, counts: (s: MediaSlot) => boolean = () => true): Set<string> {
   const { markup } = readMotionMarkup(spec.html);
-  return new Set(spec.slots.flatMap((s) => ((s.kind === "image" || s.kind === "video") && s.provenance.from === "reference" && (only === undefined || s.id === only) ? alreadyShown(spec, markup, s.id) : [])).flatMap((p) => { const info = markup.parts.get(p); return info ? partsWithin(info.el) : []; }));
+  return new Set(spec.slots.flatMap((s) => ((s.kind === "image" || s.kind === "video") && s.provenance.from === "reference" && counts(s) ? alreadyShown(spec, markup, s.id) : [])).flatMap((p) => { const info = markup.parts.get(p); return info ? partsWithin(info.el) : []; }));
+}
+/** The person's own pictures that `base` showed and `spec` hides, because a cut or footage in it is said to show their place already. Asked once the cuts are in: an empty slot hides nothing. */
+export function hiddenOwn(spec: MotionStudioSpec, base: MotionStudioSpec): string[] {
+  const partsOf = (s: MotionStudioSpec, id: string) => [...readMotionMarkup(s.html).markup.parts].flatMap(([p, { el }]) => (el.slot === id ? [p] : []));
+  const visible = (s: MotionStudioSpec, id: string) => { const hides = named(s, (c) => !!c.media); return partsOf(s, id).some((p) => !hides.has(p)); };
+  return base.slots.flatMap((o) => {
+    if (o.kind === "text" || !o.media || o.provenance.from !== "user" || !visible(base, o.id) || visible(spec, o.id)) return [];
+    const own = partsOf(spec, o.id), by = spec.slots.flatMap((s) => { const hides = named(spec, (c) => c.id === s.id && !!c.media); return own.some((p) => hides.has(p)) ? [s.id] : []; });
+    return [`slot "${o.id}" holds the person's own picture, which ${list(by)} would hide; take ${list(own)}, or the part it is inside, out of alreadyShows`];
+  });
 }
 const list = (names: readonly string[]) => names.slice(0, 4).map((p) => `"${p}"`).join(", ") + (names.length > 4 ? ` and ${names.length - 4} more` : "");
 /** What is wrong between a cut and the live parts over it: words that would be seen twice, and parts that would be seen nowhere. Only parts whose place the numbers tell are looked at. */
 function coverNotes(spec: MotionStudioSpec, slot: string, region: MotionStudioRegion, times: readonly number[]): string[] {
-  const all = named(spec), own = named(spec, slot), placed = placer(spec), twice = new Map<string, number>(), seen = new Set<string>(), away = new Set<string>();
+  const all = named(spec), own = named(spec, (s) => s.id === slot), placed = placer(spec), twice = new Map<string, number>(), seen = new Set<string>(), away = new Set<string>();
   for (const ms of times) for (const { part, box, exact, words, opacity } of placed(ms)) {
     if (!exact || opacity <= SEEN) continue;
     const share = covered(box, region);
