@@ -736,6 +736,19 @@ it("starts by itself only once the look pictures are in", async () => {
   expect(run).toHaveBeenCalledTimes(1);
 });
 
+it("waits for the person when a look picture couldn't be added before the start", async () => {
+  const client = memoryClient(), run = vi.spyOn(client, "run"), ready = await launched(client);
+  vi.spyOn(client, "addLook").mockRejectedValueOnce(new Error("Offline"));
+  click("Pictures for the look");
+  fireEvent.change(screen.getByLabelText("Pictures for the look", { selector: "input" }), { target: { files: [still()] } });
+  await screen.findByText(/Couldn’t change the pictures. Offline/);
+  await ready();
+  expect(run).not.toHaveBeenCalled();
+  click("Make component");
+  await version(1);
+  expect(run).toHaveBeenCalledTimes(1);
+});
+
 it("keeps the reference and settings and swaps frames only after the new seek settles", async () => {
   await open();
   const first = connect();

@@ -350,7 +350,7 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
   }, [view, busy, refresh, renewal]);
   useEffect(() => {
     const live = watched.run ?? view?.project.run;
-    // A launch waits for pictures that are still being added, so that its run sees them all.
+    // A launch waits for pictures that are still being added, so that its run sees them all. When one failed, the person starts it.
     if (!view || busy || unsure || (!live && (!maker || looking))) return;
     const launch = startOnOpen.current;
     startOnOpen.current = false;
@@ -363,7 +363,7 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
       void run(live.input, live.id);
       return;
     }
-    if (launch && maker && !live && !view.revision) {
+    if (launch && maker && !live && !lookError && !view.revision) {
       request((drafts[""] ?? view.project.request).trim() || "Recreate the motion in this video.", []);
     }
   }, [view, maker, busy, looking, id, error, unsure, failure, watched]);
