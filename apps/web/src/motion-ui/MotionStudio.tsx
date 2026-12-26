@@ -385,7 +385,9 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
   const edited = current?.maker === "You" || current?.maker === "Another person" || preview?.spec.rebranded;
   const verdict = !score && !measuring && edited ? "Not checked after editing" : scoreVerdict(score, measuring);
   const review = auditRevision ? auditFor(auditRevision, versions, loop, models, original) : undefined;
-  const unaudited = original && !current?.audit && !loop?.audits[revision];
+  const own = auditFor(revision, versions, loop, models, original);
+  const auditing = running && runVersion && loop?.seats.auditor === "Working";
+  const unaudited = original && !own.audit && own.check !== "unfinished" && !auditing;
   const spec = preview?.spec;
   const report = spec?.report;
   const blocked = busy || historical;
@@ -490,7 +492,7 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
     </header>
     <div className="contents lg:flex lg:flex-1 lg:gap-stack">
       <div className="contents min-w-0 lg:flex lg:flex-1 lg:flex-col">
-        <Stage project={project} preview={preview} generation={view.generation} playhead={playhead} selection={selection}
+        <Stage project={project} preview={preview} revision={revision} running={running} generation={view.generation} playhead={playhead} selection={selection}
           refresh={refresh} jump={jump} onTime={ms => { if (selection.length) setTime(ms); }}
           select={choose} move={historical || running ? undefined : edit => apply(async () => edit)}
           score={current && (!original || unaudited) && <div aria-live="polite" className="min-w-0 whitespace-normal text-xs text-muted-foreground">

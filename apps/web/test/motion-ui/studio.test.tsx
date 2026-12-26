@@ -230,6 +230,57 @@ it("replaces the active phase instead of accumulating steps", async () => {
   expect(screen.getByRole("alert").textContent).toContain("Nothing was handed in");
 });
 
+it("leaves Try for another version, a run, loop or speed and a piece that is gone, and stays for new addresses of the same version", async () => {
+  const client = await open();
+  await client.edit("1", { baseRevision: 1, edit: { op: "offset", parts: ["title"], by: { x: 1, y: 0 } } });
+  cleanup();
+  renderUI(<MotionStudio id="1" client={client} />);
+  await version(2);
+  const tried = () => screen.queryByLabelText("Component to try");
+  const start = () => { click("Try it"); expect(tried()).toBeTruthy(); };
+  start(); click("Loop"); expect(tried()).toBeNull();
+  start(); change("Playback speed", "0.25"); expect(tried()).toBeNull();
+  start(); click(/^V1 ·/); await screen.findByText("Viewing version 1"); expect(tried()).toBeNull();
+  click(/^V2 ·/); await waitFor(() => expect(screen.queryByText("Viewing version 1")).toBeNull());
+
+  // A frame that couldn't load asks for fresh addresses: still the same version.
+  const { reply } = connect();
+  start();
+  const read = vi.spyOn(client, "version");
+  reply({ type: "error", message: "The picture is gone." });
+  await waitFor(() => expect(read).toHaveBeenCalled());
+  await act(async () => {});
+  expect(tried()).toBeTruthy();
+
+  // A version that is saved but can't be read leaves nothing to try, and Try is not on again when it can.
+  read.mockRejectedValueOnce(new Error("offline"));
+  click("Undo");
+  await screen.findByText("Your component will appear here.");
+  expect(tried()).toBeNull();
+  click("Reload");
+  await waitFor(() => expect(screen.queryByText("Your component will appear here.")).toBeNull());
+  expect(tried()).toBeNull();
+
+  start();
+  const run = holdRun(client);
+  change(ask, "Slower"); click("Ask");
+  await waitFor(() => expect(button("Stop")).toBeTruthy());
+  expect(tried()).toBeNull();
+  await run.finish();
+});
+
+it("says in Try that reduced motion was switched on or off meanwhile", async () => {
+  const query = Object.assign(new EventTarget(), { matches: false });
+  vi.stubGlobal("matchMedia", () => query);
+  await open();
+  click("Try it");
+  for (const on of [true, false]) {
+    act(() => { query.matches = on; query.dispatchEvent(new Event("change")); });
+    expect(!!screen.queryByText(/Reduced motion is on/)).toBe(on);
+    expect(button(on ? "Reset" : "Replay")).toBeTruthy();
+  }
+});
+
 it("reloads a newer base on a stale event and preserves the typed instruction", async () => {
   const client = await open();
   await client.edit("1", { baseRevision: 1, edit: { op: "offset", parts: ["title"], by: { x: 1, y: 0 } } });
@@ -2544,6 +2595,40 @@ it("says so when parts keep states of their own", () => {
   const spec = card(), hover = (id: string, part: string) => ({ id, trigger: "hover" as const, part, from: "start", to: "ready", owns: [part] });
   const preview = buildPreview({ spec: { ...spec, interactions: [hover("a", "row-a"), hover("b", "row-b")] }, urls: {} });
   expect(interactionsLine(preview, false)).toContain("Each keeps its own state.");
+});
+
+it("names a part by its words when its label is only spaces", () => {
+  const spec = card(), preview = buildPreview({ spec: {
+    ...spec, html: spec.html.replace('data-part="title"', 'data-part="title" aria-label="  "'), interactions: [{ id: "over", trigger: "hover", part: "title", from: "start", to: "ready" }],
+  }, urls: {} });
+  expect(interactionsLine(preview, false)).toContain("hover “Today & later”");
+  expect(preview.names.get("title")).toBe("title");
+});
+
+it("does not call a version Not audited while it is being audited, or when its check did not finish", async () => {
+  const client = memoryClient();
+  await client.create({ source: { file: video() }, request: "A card", mode: "original" }, () => {}, signal());
+  await client.run("1", initial, () => {}, signal());
+  renderUI(<MotionStudio client={client} id="1" />);
+  await version(1);
+  await screen.findByText("Not audited");
+  const run = holdRun(client);
+  click(/Lineup/); change("Auditor", "codex");
+  change(ask, "Slower"); click("Ask");
+  await waitFor(() => expect(button("Stop")).toBeTruthy());
+  await client.restore("1", 1, 1);
+  const seat = (role: "maker" | "auditor", status: "Working" | "Done" | "Did not finish"): RunEvent => ({ type: "seat", role, model: role === "maker" ? "claude" : "codex", status });
+  run.emit(seat("maker", "Working"), { type: "version", revision: 2, score: null }, seat("maker", "Done"));
+  await version(2);
+  expect(screen.getByText("Not audited")).toBeTruthy();
+  run.emit(seat("auditor", "Working"));
+  expect(screen.queryByText("Not audited")).toBeNull();
+  Object.assign((await client.open("1")).versions.at(-1)!, { check: "unfinished" });
+  run.emit(seat("auditor", "Did not finish"), { type: "done", check: "unfinished" });
+  expect(screen.queryByText("Not audited")).toBeNull();
+  await run.finish();
+  expect(document.body.textContent).toContain("The check did not finish");
+  expect(screen.queryByText("Not audited")).toBeNull();
 });
 
 it("says so when a piece only plays on load", () => {

@@ -13,6 +13,9 @@ import { TryFrame } from "./TryFrame";
 interface StageProps {
   project: Project;
   preview?: Preview;
+  /** The version shown. The same one can come again with fresh media addresses, as a new generation. */
+  revision: number;
+  running: boolean;
   selection: string[];
   select(ids: string[]): void;
   move?: (edit: MotionStudioEdit) => Promise<boolean>;
@@ -30,7 +33,7 @@ const fit = (width: number, height: number) => ({
   aspectRatio: `${width}/${height}`, maxWidth: `${100 * width / height}cqh`,
 });
 
-export function Stage({ project, preview: incoming, selection, select, move, playhead, generation: next, refresh, onTime, jump, score, notice }: StageProps) {
+export function Stage({ project, preview: incoming, revision, running, selection, select, move, playhead, generation: next, refresh, onTime, jump, score, notice }: StageProps) {
   // Keep pointer capture alive if blurring an inspector field saves a new version.
   const [pinned, pin] = useState<{ preview: Preview; generation: number }>();
   const preview = pinned?.preview ?? incoming;
@@ -47,6 +50,7 @@ export function Stage({ project, preview: incoming, selection, select, move, pla
   const [pane, setPane] = useState("component");
   const [trying, setTrying] = useState(false);
   const [plays, setPlays] = useState(0);
+  const [still, setStill] = useState(() => !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
   const [shown, setShown] = useState<{ generation: number; preview: Preview }>();
   const [failed, setFailed] = useState<number>();
   const refreshed = useRef<number | undefined>(undefined);
@@ -101,7 +105,6 @@ export function Stage({ project, preview: incoming, selection, select, move, pla
     }
     fail(`Component couldn’t load. ${message}`);
   }
-  const still = () => !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
   // Done goes away with the line it is in, so the focus goes back to the switch.
   function done() { setTrying(false); toTry.current?.focus(); }
   function view(value: string) {
@@ -122,13 +125,16 @@ export function Stage({ project, preview: incoming, selection, select, move, pla
     if (playhead.current > duration) seek(duration);
     else el.currentTime = videoTime(playhead.current);
     const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)");
-    const pause = () => { if (reduced?.matches) setPlaying(false); };
+    const pause = () => { setStill(!!reduced?.matches); if (reduced?.matches) setPlaying(false); };
     reduced?.addEventListener?.("change", pause);
     return () => reduced?.removeEventListener?.("change", pause);
   }, [playhead, duration]);
   useEffect(() => {
     if (selection.length) { setPlaying(false); setPane("component"); setTrying(false); }
   }, [selection]);
+  const gone = !preview;
+  useEffect(() => { setTrying(false); }, [revision, gone]);
+  useEffect(() => { if (running) setTrying(false); }, [running]);
 
   useEffect(() => {
     if (previous.current.generation !== generation) {
@@ -251,9 +257,9 @@ export function Stage({ project, preview: incoming, selection, select, move, pla
     </div>
     {trying && preview && <div className="flex shrink-0 items-center gap-2 pt-float">
       <p role="status" className="min-w-0 flex-1 text-sm text-muted-foreground">
-        {interactionsLine(preview, still())}
+        {interactionsLine(preview, still)}
       </p>
-      <Button size="lg" variant="quiet" icon={RotateCcw} className="shrink-0 px-3 text-sm" onClick={() => setPlays(plays + 1)}><span className="max-md:sr-only">{still() ? "Reset" : "Replay"}</span></Button>
+      <Button size="lg" variant="quiet" icon={RotateCcw} className="shrink-0 px-3 text-sm" onClick={() => setPlays(plays + 1)}><span className="max-md:sr-only">{still ? "Reset" : "Replay"}</span></Button>
       <Button size="lg" variant="secondary" className="shrink-0 px-3 text-sm" onClick={done}>Done</Button>
     </div>}
     <div className="relative mx-[22px] shrink-0">
@@ -288,9 +294,9 @@ export function Stage({ project, preview: incoming, selection, select, move, pla
         <IconButton size="lg" icon={StepForward} label="Next frame" onClick={() => step(1)} />
       </div>
       <div className="flex items-center justify-self-end gap-1 sm:gap-2">
-        <IconButton size="lg" icon={Repeat} label="Loop" pressed={loop} onClick={() => setLoop(!loop)} />
+        <IconButton size="lg" icon={Repeat} label="Loop" pressed={loop} onClick={() => { setTrying(false); setLoop(!loop); }} />
         <label className="relative">
-          <select aria-label="Playback speed" className={`h-11 w-16 appearance-none rounded-control bg-surface pl-2 text-xs ring-1 ring-inset ring-white/10 sm:w-18 sm:pl-3 sm:text-sm ${focusRing}`} value={speed} onChange={e => setSpeed(Number(e.target.value))}>
+          <select aria-label="Playback speed" className={`h-11 w-16 appearance-none rounded-control bg-surface pl-2 text-xs ring-1 ring-inset ring-white/10 sm:w-18 sm:pl-3 sm:text-sm ${focusRing}`} value={speed} onChange={e => { setTrying(false); setSpeed(Number(e.target.value)); }}>
             {[0.25, 0.5, 1, 1.5, 2].map(n => <option key={n} value={n}>{n}×</option>)}
           </select>
           <ChevronDown aria-hidden className="pointer-events-none absolute right-2 top-1/2 size-3 -translate-y-1/2" />

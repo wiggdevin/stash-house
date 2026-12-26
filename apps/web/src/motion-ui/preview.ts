@@ -7,6 +7,10 @@ export function copyText(spec: MotionStudioSpec, el: import("@stash/maker/motion
   return text.replaceAll("{brand.name}", () => spec.brand?.name ?? "");
 }
 
+/** The label people gave a part. One of only spaces is none. */
+const labelOf = (spec: MotionStudioSpec, el: import("@stash/maker/motion-studio").MotionEl) =>
+  (spec.slots.find(s => s.id === el.slot)?.label ?? el.attrs.find(([key]) => key === "aria-label")?.[1])?.trim();
+
 /** The only rights a piece's frame has. Never add `allow-same-origin`. */
 export const SANDBOX = "allow-scripts";
 
@@ -21,7 +25,7 @@ export function buildPreview({ spec: input, urls }: { spec: MotionStudioSpec; ur
   const groups = new Map(Object.entries(markup.groups));
   for (const [id, { parent, el }] of markup.parts) {
     parents.set(id, parent);
-    const label = spec.slots.find(s => s.id === el.slot)?.label ?? el.attrs.find(([key]) => key === "aria-label")?.[1];
+    const label = labelOf(spec, el);
     names.set(id, label ? `${label} (${id})` : id);
     if (Object.hasOwn(counts, id)) {
       const members = Array.from({ length: counts[id]! }, (_, i) => `${id}.${i}`);
@@ -70,7 +74,7 @@ const ACTS: Record<string, string> = { hover: "hover", press: "press and hold", 
 export function interactionsLine({ spec, doc, markup }: Pick<Preview, "spec" | "doc" | "markup">, still: boolean) {
   const name = (id: string) => {
     const el = markup.parts.get(id)!.el;
-    const label = spec.slots.find(s => s.id === el.slot)?.label ?? el.attrs.find(([key]) => key === "aria-label")?.[1];
+    const label = labelOf(spec, el);
     // A part with no label goes by its words, and those can be a paragraph.
     const words = Array.from(label || copyText(spec, el).trim() || id);
     return `“${words.length > 40 ? `${words.slice(0, 39).join("").trimEnd()}…` : words.join("")}”`;
