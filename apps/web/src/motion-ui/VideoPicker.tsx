@@ -1,7 +1,6 @@
 "use client";
 
 import { mediaUrl, type ItemSummary } from "@stash/schema";
-import { useReducedMotion } from "motion/react";
 import { useEffect, useRef, useState } from "react";
 import { PosterTile } from "@/kinds/shared/ui";
 import { api } from "@/library/api-client";
@@ -16,10 +15,17 @@ export const videoItem = ({ id, title, playable }: Pick<ItemSummary, "id" | "tit
 
 /** Plays its video while on screen, so a search shows the motion itself. Off screen, or with reduced motion on, only the cover stays. */
 function VideoTile({ item, choose }: { item: ItemSummary; choose: (item: VideoItem) => void }) {
-  const frame = useRef<HTMLSpanElement>(null), reduced = useReducedMotion();
-  const [visible, setVisible] = useState(false);
+  const frame = useRef<HTMLSpanElement>(null);
+  const [visible, setVisible] = useState(false), [reduced, setReduced] = useState(false);
   useEffect(() => {
-    if (typeof IntersectionObserver === "undefined") { setVisible(true); return; }
+    const motion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+    const update = () => setReduced(!!motion?.matches);
+    update();
+    motion?.addEventListener?.("change", update);
+    return () => motion?.removeEventListener?.("change", update);
+  }, []);
+  useEffect(() => {
+    if (typeof IntersectionObserver === "undefined") return;
     const observer = new IntersectionObserver(entries => setVisible(entries.at(-1)!.isIntersecting));
     observer.observe(frame.current!);
     return () => observer.disconnect();
