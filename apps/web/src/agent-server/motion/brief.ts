@@ -30,7 +30,8 @@ export function pieces(text: string, max: number): string[] {
 }
 
 /** For the one further turn a maker gets when nobody audits its work (loop.ts). */
-const REPAIR = "A FIX ROUND: your piece is stored, and it does not yet do all it should. Fix what holds in the measured corrections and remarks here, and keep the rest as it is. A piece longer than the video because of its interaction states is meant to be: do not shorten it. Adding an interaction or a marker takes the whole spec, with motion_submit_spec.";
+const REPAIR = "A FIX ROUND: your piece is stored, and it does not yet do all it should. Fix what holds in the measured corrections and remarks here, and keep the rest as it is. A piece longer than the video because of its interaction states is meant to be: do not shorten it.";
+const REPAIR_WHOLE = " Adding an interaction or a marker takes the whole spec, with motion_submit_spec.";
 
 /** A small spec that passes the check; a test holds it to that. */
 export const FORMAT_EXAMPLE: MotionStudioSpec = {
@@ -177,7 +178,7 @@ function layout(project: MotionProject, run: MotionRun, base: MotionBase | null)
     ...(run.instruction ? [`${auditor ? "What the maker was asked for" : "For this run"}:\n${run.instruction}`] : []),
     ...(run.selection ? [`${auditor ? "The maker could only change these parts and what is inside them, so report only on them" : "This run may only change these parts and what is inside them"}: ${run.selection.join(", ")}.${run.selection.some((p) => p.includes(".")) ? " A name with a number is one letter or word of a split part, counted from 0." : ""}`] : []),
     ...(run.role === "maker" && run.given ? [`${FIXING}\n\nTHE FINDINGS\n${SAID_NOTE}\n${findingLines(run.given)}`] : []),
-    ...(repair ? [`${REPAIR}${base?.warnings.length ? `\nWhat the server remarked when it stored it:\n${base.warnings.map((w) => `- ${w}`).join("\n")}` : ""}`] : []),
+    ...(repair ? [`${REPAIR}${run.selection ? "" : REPAIR_WHOLE}${base?.warnings.length ? `\nWhat the server remarked when it stored it:\n${base.warnings.map((w) => `- ${w}`).join("\n")}` : ""}`] : []),
     ...(shown ? [`${shown}\n${WISH}`] : []),
     ...(auditor ? ["You compare the stored spec with the video and report what differs with motion_report_audit. You cannot change the spec.", ...auditOf(run, base)] : [
       `Your work starts from revision ${run.baseRevision}: send baseRevision ${run.baseRevision}. After each accepted change the answer names the new revision to use.`]),

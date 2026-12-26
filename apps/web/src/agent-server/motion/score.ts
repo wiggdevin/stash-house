@@ -33,6 +33,8 @@ export const scoreOf = (scope: StoreScope, projectId: string, revision: number):
 const things = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 /** The corrections about how it looks, not how it moves: these words come from score/summary.ts. */
 const LOOKS = /^Missing: |missing from the picture|looks? different|another colour|does not have|has nothing there|is missing from the render|not in the reference|is missing from \d/;
+/** The correction about the piece's length, from score/summary.ts too. */
+export const LENGTH = /^The spec runs \d+ ms and the reference /;
 const FOOTAGE = "Part of the piece is footage cut from the video. It matches itself, so it proves nothing.";
 const OPEN = "Nothing was found wrong, but part of it could not be read, so this is not a full match.";
 /** Names and reasons come from the measuring and from the piece: data, held to one line and a length. */

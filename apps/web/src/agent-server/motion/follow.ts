@@ -18,7 +18,7 @@ export type MotionRunEvent = { atMs?: number } & (
   /** What the maker did with a finding of the report before. */
   | ({ type: "answer" } & MotionAnswer)
   | { type: "error"; message: string; code: string }
-  /** `check` is null when no auditor was chosen. `note` says why a check is unfinished or was left open early. */
+  /** `check` is null when no auditor was chosen. `note` says why a check is unfinished or was left open early, or why a fix round did not happen or changed nothing. */
   | { type: "done"; check: MotionCheck | null; note?: string });
 const EVENTS_MAX = 1000;
 
