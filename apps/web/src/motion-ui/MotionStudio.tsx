@@ -537,7 +537,7 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
             {running && <p className="mb-stack text-xs text-muted-foreground">Editing is paused</p>}
             {!running && !phase && loop.version && <p className="mb-stack text-sm text-muted-foreground">Version {loop.version.revision} stored</p>}
           </>}
-          {(error || unsure || failure || modelError) && <p role="alert" className="mb-float text-sm leading-relaxed text-destructive">{unsure || error || failure || modelError}
+          {(error || unsure || failure || modelError) && <p role="alert" className="mb-float text-sm leading-relaxed text-destructive">{[unsure, error].filter(Boolean).join(" ") || failure || modelError}
             {(error || unsure) && <Button size="lg" variant="quiet" onClick={() => load()}>Reload</Button>}</p>}
           {retryMissing && retry && <Field as="textarea" label="The original parts are gone. Select new parts to reuse this instruction." readOnly value={retry.instruction} />}
           {retry && !retryMissing && !sameRetry && <Button size="lg" variant="secondary" disabled={blocked || !!unsure || looking || !maker}
