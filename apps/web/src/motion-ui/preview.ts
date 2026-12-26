@@ -7,6 +7,9 @@ export function copyText(spec: MotionStudioSpec, el: import("@stash/maker/motion
   return text.replaceAll("{brand.name}", () => spec.brand?.name ?? "");
 }
 
+/** The only rights a piece's frame has. Never add `allow-same-origin`. */
+export const SANDBOX = "allow-scripts";
+
 export function buildPreview({ spec: input, urls }: { spec: MotionStudioSpec; urls: Record<string, string> }) {
   const checked = validateMotionSpec(input);
   if (!checked.ok) throw new Error(checked.errors[0]?.message ?? "Invalid component");
@@ -57,7 +60,25 @@ export function buildPreview({ spec: input, urls }: { spec: MotionStudioSpec; ur
   const page = motionPage(spec, assets, { mediaOrigins: [...origins] });
   const { doc } = renderMotion(spec, assets, { sound: false });
   const plan = planMotion(doc, counts);
-  return { spec, doc, plan, markup, names, groups, parents, html: withBridge(page, stretchedBoxes(doc, plan)) };
+  // The piece as its visitors get it, without the editor's bridge.
+  const live = () => motionPage(spec, assets, { mediaOrigins: [...origins], interactive: true });
+  return { spec, doc, plan, markup, names, groups, parents, html: withBridge(page, stretchedBoxes(doc, plan)), live };
+}
+
+const ACTS: Record<string, string> = { hover: "hover", press: "press and hold", click: "click" };
+/** What a person can try on the piece, in one plain line. */
+export function interactionsLine({ spec, doc, markup }: Pick<Preview, "spec" | "doc" | "markup">, still: boolean) {
+  const name = (id: string) => {
+    const el = markup.parts.get(id)!.el;
+    const label = spec.slots.find(s => s.id === el.slot)?.label ?? el.attrs.find(([key]) => key === "aria-label")?.[1];
+    return `“${label || copyText(spec, el).trim() || id}”`;
+  };
+  const acts = [...new Set(doc.interactions.filter(i => Object.hasOwn(ACTS, i.trigger))
+    .map(i => `${ACTS[i.trigger]} ${i.part === undefined ? "the piece" : name(i.part)}`))];
+  const has = (trigger: string) => doc.interactions.some(i => i.trigger === trigger);
+  const text = acts.length ? `Try it: ${acts.join(", ")}. Tab reaches them too.` :
+    `No hover, press or click. It ${has("loop") ? "only loops" : has("load") || has("inview") ? "only plays on load" : "only moves as the page scrolls"}.`;
+  return `${text}${has("scroll") ? " Scrolling can’t be tried here." : ""}${still ? " Reduced motion is on: nothing autoplays and changes are instant." : ""}`;
 }
 
 /** What `motionAt` needs to tell the box of each stretched text at a time, and nothing more. */

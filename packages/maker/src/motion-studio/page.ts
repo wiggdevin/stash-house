@@ -39,14 +39,15 @@ ${o.script}
  * A page that shows the piece at its own size in the top left corner and waits at 0. `window.__motion` drives it (see
  * `MotionPageApi`). It has no sound and ignores the reduced motion setting. Media may come from data:, blob: or the
  * origins in `mediaOrigins`; nothing else can load.
+ * With `interactive` it runs its interactions instead, as a visitor's copy does, and follows that setting.
  * A server at such an origin must answer byte range requests for video, and send Access-Control-Allow-Origin for fonts;
  * otherwise `seek` or `ready` rejects and says so. data: and blob: addresses need neither.
  */
-export function motionPage(spec: MotionStudioSpec, assets: MotionAssetUrls, options: { mediaOrigins?: readonly string[] } = {}): string {
+export function motionPage(spec: MotionStudioSpec, assets: MotionAssetUrls, options: { mediaOrigins?: readonly string[]; interactive?: boolean } = {}): string {
   const origins = (options.mediaOrigins ?? []).map((o) => { if (!/^https?:\/\/[a-z0-9.-]+(:\d+)?$/i.test(o)) throw new Error(`"${o}" is not an origin; use the form https://example.com`); return o; });
   const r = renderMotion(spec, assets, { sound: false });
   return pageAround(r, {
     title: spec.title ?? "Motion", sources: ["data:", "blob:", ...origins].join(" "), css: `html,body{margin:0;background:transparent}body>.${r.className}{width:${spec.width}px}`,
-    options: { interactive: false, reducedMotion: "ignore" }, script: "window.__motion = { ready: () => player.ready(), seek: (ms) => player.seek(ms), durationMs: player.durationMs, only: (ids) => player.only(ids) };",
+    options: options.interactive ? { interactive: true } : { interactive: false, reducedMotion: "ignore" }, script: "window.__motion = { ready: () => player.ready(), seek: (ms) => player.seek(ms), durationMs: player.durationMs, only: (ids) => player.only(ids) };",
   });
 }

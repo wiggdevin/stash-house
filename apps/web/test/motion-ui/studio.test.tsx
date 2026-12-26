@@ -5,7 +5,7 @@ import { MOTION_MODEL_REGISTRY, MOTION_RUN_HEADER } from "@stash/schema";
 import { MotionHome } from "@/motion-ui/MotionHome";
 import { MotionStudio } from "@/motion-ui/MotionStudio";
 import { motionClient, MotionError, scoreText, type MotionStudioClient, type RunEvent, type RunInput } from "@/motion-ui/client";
-import { buildPreview } from "@/motion-ui/preview";
+import { buildPreview, interactionsLine } from "@/motion-ui/preview";
 import { linkedCopy } from "@/motion-ui/properties";
 import { renderUI } from "../ui/render";
 import { ad, card, COLOUR_CLIP } from "../../../../packages/maker/test/fixtures/motion-studio";
@@ -2483,4 +2483,47 @@ it("shows a project that can't be read beside the others, without a link", async
   expect((await screen.findByText("Older piece")).closest("a")).toBeNull();
   expect(screen.getByText("This project can’t be read.")).toBeTruthy();
   expect(screen.getByText("Intro.webm").closest("a")).toBeTruthy();
+});
+
+it("swaps the editor's frame for the visitor's page while trying, and back", async () => {
+  const client = await open();
+  const edit = vi.spyOn(client, "edit"), run = vi.spyOn(client, "run");
+  const { hit, latest } = connect();
+  hit("title");
+  expect(screen.getByLabelText(scoped)).toBeTruthy();
+  const playhead = () => (field("Playhead") as HTMLInputElement).value;
+  const at = playhead(), seeks = latest("seek").seq;
+
+  click("Try it");
+  expect(button("Try it").getAttribute("aria-pressed")).toBe("true");
+  expect(screen.queryByLabelText(scoped)).toBeNull();
+  const tried = field("Component to try") as HTMLIFrameElement;
+  expect(tried.getAttribute("sandbox")).toBe("allow-scripts");
+  expect(tried.srcdoc).toContain('{ ...{"interactive":true}');
+  expect(tried.srcdoc).not.toContain("__stretched");
+  expect(tried.srcdoc).not.toContain("pointer-events:auto");
+  expect(screen.getByTestId("motion-surface").className).toContain("invisible");
+  expect(screen.getByText(/^Try it: press and hold “Add”\. Tab reaches them too\. Reduced motion is on/)).toBeTruthy();
+  click("Replay");
+  expect(field("Component to try")).not.toBe(tried);
+
+  click("Done");
+  expect(screen.queryByLabelText("Component to try")).toBeNull();
+  expect(screen.getByTestId("motion-surface").className).not.toContain("invisible");
+  expect(playhead()).toBe(at);
+  expect(latest("seek").seq).toBe(seeks);
+  hit("title");
+  expect(screen.getByLabelText(scoped)).toBeTruthy();
+
+  // Anything that belongs to the editor ends it: here the timeline.
+  click("Try it");
+  fireEvent.change(field("Playhead"), { target: { value: "500" } });
+  expect(screen.queryByLabelText("Component to try")).toBeNull();
+  expect(edit).not.toHaveBeenCalled();
+  expect(run).not.toHaveBeenCalled();
+});
+
+it("says so when a piece only plays on load", () => {
+  const preview = buildPreview({ spec: { ...card(), interactions: [] }, urls: {} });
+  expect(interactionsLine(preview, false)).toBe("No hover, press or click. It only plays on load.");
 });

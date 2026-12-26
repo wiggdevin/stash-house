@@ -1,13 +1,14 @@
 import { useEffect, useImperativeHandle, useMemo, useRef, useState, type RefObject } from "react";
-import { ChevronDown, Diamond, Pause, Play, Repeat, StepBack, StepForward } from "lucide-react";
+import { ChevronDown, Diamond, Hand, Pause, Play, Repeat, RotateCcw, StepBack, StepForward } from "lucide-react";
 import { appPath, type MotionStudioEdit } from "@stash/schema";
-import { IconButton, focusRing } from "@/ui";
+import { Button, IconButton, focusRing } from "@/ui";
 import type { Project } from "./client";
 import { activeRange } from "./properties";
-import type { Preview } from "./preview";
+import { interactionsLine, type Preview } from "./preview";
 import { Segments } from "@/maker-canvas/fields";
 import "./studio.css";
 import { ResultFrame } from "./ResultFrame";
+import { TryFrame } from "./TryFrame";
 
 interface StageProps {
   project: Project;
@@ -43,6 +44,8 @@ export function Stage({ project, preview: incoming, selection, select, move, pla
   const [speed, setSpeed] = useState(1);
   const [loop, setLoop] = useState(true);
   const [pane, setPane] = useState("component");
+  const [trying, setTrying] = useState(false);
+  const [plays, setPlays] = useState(0);
   const [shown, setShown] = useState<{ generation: number; preview: Preview }>();
   const [failed, setFailed] = useState<number>();
   const refreshed = useRef<number | undefined>(undefined);
@@ -76,6 +79,7 @@ export function Stage({ project, preview: incoming, selection, select, move, pla
   useImperativeHandle(jump, () => ms => { seek(ms); setPane("component"); });
   function seek(ms: number) {
     setPlaying(false);
+    setTrying(false);
     const at = Math.min(duration, Math.max(0, ms));
     if (video.current) video.current.currentTime = videoTime(at);
     show(at);
@@ -97,6 +101,13 @@ export function Stage({ project, preview: incoming, selection, select, move, pla
     fail(`Component couldn’t load. ${message}`);
   }
   function choose(ids: string[]) { setPlaying(false); select(ids); }
+  function tryIt() {
+    if (!trying) {
+      setPlaying(false); setPane("component");
+      if (selection.length) select([]);
+    }
+    setTrying(!trying);
+  }
 
   useEffect(() => {
     const el = video.current!;
@@ -108,7 +119,7 @@ export function Stage({ project, preview: incoming, selection, select, move, pla
     return () => reduced?.removeEventListener?.("change", pause);
   }, [playhead, duration]);
   useEffect(() => {
-    if (selection.length) { setPlaying(false); setPane("component"); }
+    if (selection.length) { setPlaying(false); setPane("component"); setTrying(false); }
   }, [selection]);
 
   useEffect(() => {
@@ -197,7 +208,10 @@ export function Stage({ project, preview: incoming, selection, select, move, pla
       </div>
       <div className="@container flex min-w-0 flex-1 items-center justify-end text-sm md:justify-between">
         <span className="shrink-0 max-md:sr-only">Component</span>
-        {score}
+        <div className="flex min-w-0 items-center gap-1">
+          {preview && <Button size="lg" variant="quiet" icon={Hand} pressed={trying} className="shrink-0 px-2 text-xs max-md:[&_svg]:hidden" onClick={tryIt}>Try it</Button>}
+          {score}
+        </div>
       </div>
     </div>
     <div className="relative grid min-h-32 flex-1 grid-cols-1 gap-stack md:grid-cols-2">
@@ -209,7 +223,7 @@ export function Stage({ project, preview: incoming, selection, select, move, pla
       <figure className={`studio-pane rounded-card border border-foreground/15 bg-surface md:grid ${pane === "component" ? "grid" : "hidden"}`}>
         <div className="relative grid w-full place-items-center" style={fit(spec?.width ?? source.width, spec?.height ?? source.height)}>
           {frames.map(f => <ResultFrame key={f.generation} preview={f.preview} time={Math.min(t, f.preview.spec.durationMs)}
-            capture={active => pin(active ? f : undefined)}
+            capture={active => pin(active ? f : undefined)} hidden={trying}
             inactive={f.generation !== generation} pending={!!shown && f.generation !== shown.generation}
             selection={selection} select={choose} move={failed === generation ? undefined : move} pause={() => setPlaying(false)}
             ready={value => { if (!value && shown?.generation === generation) setShown(undefined); }}
@@ -220,11 +234,19 @@ export function Stage({ project, preview: incoming, selection, select, move, pla
                 setShown(f); setFailed(undefined);
               }
             }} fail={failedFrame} />)}
+          {trying && preview && <TryFrame key={`${generation}.${plays}`} preview={preview} />}
           {!preview && <p className="p-panel text-center text-sm2 text-muted-foreground">Your component will appear here.</p>}
         </div>
       </figure>
       {notice}
     </div>
+    {trying && preview && <div className="flex shrink-0 items-center gap-2 pt-float">
+      <p role="status" className="min-w-0 flex-1 text-sm text-muted-foreground">
+        {interactionsLine(preview, !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches)}
+      </p>
+      <Button size="lg" variant="quiet" icon={RotateCcw} className="shrink-0 px-3 text-sm" onClick={() => setPlays(plays + 1)}><span className="max-md:sr-only">Replay</span></Button>
+      <Button size="lg" variant="secondary" className="shrink-0 px-3 text-sm" onClick={() => setTrying(false)}>Done</Button>
+    </div>}
     <div className="relative mx-[22px] shrink-0">
       {!!markers.length && <div className="studio-markers -mx-[22px] flex h-11 overflow-x-auto">
         {markers.map(([ms, labels], i) => <div key={ms} className="flex min-w-11 justify-end" style={{
@@ -253,7 +275,7 @@ export function Stage({ project, preview: incoming, selection, select, move, pla
       <div className="flex items-center justify-self-center">
         <IconButton size="lg" icon={StepBack} label="Previous frame" onClick={() => step(-1)} />
         <IconButton size="lg" variant="primary" icon={playing && ready ? Pause : Play} label={playing && ready ? "Pause" : "Play"}
-          disabled={!ready || (!!error && !error.retry)} onClick={() => { setError(undefined); setPlaying(!playing); }} />
+          disabled={!ready || (!!error && !error.retry)} onClick={() => { setError(undefined); setTrying(false); setPlaying(!playing); }} />
         <IconButton size="lg" icon={StepForward} label="Next frame" onClick={() => step(1)} />
       </div>
       <div className="flex items-center justify-self-end gap-1 sm:gap-2">
