@@ -1,8 +1,11 @@
+import { linkSync, readFileSync } from "node:fs";
 import { afterAll, describe, expect, it } from "vitest";
 import { pairParts } from "../../src/motion-studio/score/pair";
 import { likenessAt, type RegionTrace } from "../../src/motion-studio/score/energy";
 import { summarize, type SummaryInput } from "../../src/motion-studio/score/summary";
-import { scorePositions, scoreVideos, type BoxSample, type ScoreInput, type ScoreManifest, type ScoreRow } from "../../src/motion-studio/score";
+import { scorePlan } from "../../src/motion-studio/score/plan";
+import type { Measurement } from "../../src/motion-studio/measure";
+import { ScoreManifestSchema, scorePage, scorePositions, scoreVideos, type BoxSample, type ScoreInput, type ScoreManifest, type ScoreRow } from "../../src/motion-studio/score";
 import { bins, ffmpeg, rawClip, workDir, type Paint, type RawClip } from "./fixture";
 
 const box = (t: number, x = 0.2, w = 0.2): BoxSample => ({ t, x, y: 0.4, w, h: 0.2 }), every = (step: number, to: number, x?: (t: number) => number) => Array.from({ length: Math.floor(to / step) + 1 }, (_, i) => box(i * step, x?.(i * step)));
@@ -24,6 +27,11 @@ describe("motion studio score: what a pass may rest on", () => {
     expect(ids.filter((id) => id !== null)).toHaveLength(1);
   });
 
+  it("can hold a cut at every frame of the longest video", () => {
+    const shots = Array.from({ length: 7200 }, (_, i) => ({ id: `s${i + 1}`, startMs: i * 16, endMs: (i + 1) * 16, kind: "graphics", parts: [], slots: [], unmeasured: [], camera: { moving: false, spans: [] } }));
+    expect(ScoreManifestSchema.safeParse(scorePlan({ source: { frameMs: 16, durationMs: 115_200 }, shots } as unknown as Measurement).manifest).error?.issues).toBeUndefined();
+  });
+
   const row = (o: Partial<ScoreRow>): ScoreRow => ({ part: "a", shot: null, method: "box", what: "", listedMs: [0, 1000], status: "pass", why: "", ...o });
   const told = (rows: ScoreRow[], checked = true, more: Partial<SummaryInput> = {}) => summarize({
     score: { verdict: "not_fully_measured", rows, areas: [], gaps: [], shots: [], instructions: [], frame: { checked, frames: 0, excluded: 0, cut: false }, gates: { duration: { ok: true, referenceMs: 1000, renderMs: 1000 }, shape: { ok: checked, reference: "1x1", render: "1x2" } } },
@@ -43,6 +51,11 @@ describe.skipIf(!bins)("motion studio score: what a video pass may rest on", () 
   const run = (reference: string, render: string, manifest: ScoreManifest, more: Partial<ScoreInput> = {}) => scoreVideos({ reference, render, manifest, ...more });
   const two = (at: number, end: number) => [{ id: "s1", startMs: 0, endMs: at }, { id: "s2", startMs: at, endMs: end }];
 
+  it("writes no render over the reference", async () => {
+    const reference = clip({}, card), link = dir.path("link.mp4"), before = readFileSync(reference); linkSync(reference, link);
+    for (const out of [reference, link]) await expect(scorePage({ reference, manifest: { parts: [still()] }, render: { page: { html: "<p></p>" }, width: 480, height: 272, fps: 24 }, out })).rejects.toThrow(/over the reference/);
+    expect(readFileSync(reference).equals(before)).toBe(true);
+  });
   it("sees a flash that falls between two frames of a slow reference", async () => {
     const ref = clip({ fps: 5 }, card), r = await run(ref, clip({ fps: 10 }, (p, t) => { card(p, t); if (Math.abs(t - 1100) < 10) p(320, 200, 100, 50, 230); }), { parts: [still()] }); expect(r.verdict).toBe("miss"); expect(r.instructions.join()).toMatch(/not in the reference from 1100/);
     expect((await run(ref, clip({ fps: 10 }, card), { parts: [still()] })).verdict).toBe("pass");

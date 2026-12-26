@@ -31,8 +31,9 @@ export type ScoreShot = z.infer<typeof ScoreShotSchema>;
 export const partKey = (p: Pick<ScorePart, "name" | "shot">) => (p.shot === undefined ? p.name : `${p.shot}/${p.name}`);
 
 export const ScoreManifestSchema = z.object({
-  shots: z.array(ScoreShotSchema).max(600).optional(),
-  parts: z.array(ScorePartSchema).max(600),
+  // Written by the plan as often as by hand: a cut at every frame of the longest video, and its film in every place, has to fit.
+  shots: z.array(ScoreShotSchema).max(10_800).optional(),
+  parts: z.array(ScorePartSchema).max(21_600),
 }).superRefine((m, ctx) => {
   const ids = new Set(m.shots?.map((s) => s.id));
   if (m.shots && ids.size !== m.shots.length) ctx.addIssue({ code: "custom", path: ["shots"], message: "shot ids repeat" });
@@ -58,7 +59,7 @@ export const BoxLimitsSchema = z.object({
   /** Only this much of the part can be seen, so only this much of either box is compared. */
   window: RoiSchema.optional(),
   /** Times at which the reference's own box is not known. */
-  unread: z.array(z.object({ startMs: Ms, endMs: Ms })).max(2_000).optional(),
+  unread: z.array(z.object({ startMs: Ms, endMs: Ms })).max(10_800).optional(),
 });
 export type BoxLimits = z.infer<typeof BoxLimitsSchema>;
 

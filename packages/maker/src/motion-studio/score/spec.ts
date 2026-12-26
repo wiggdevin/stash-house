@@ -20,7 +20,7 @@ import { namer, nearestPart, treeOf, wholeOf, type Layout, type Named } from "./
 import { FAR, TOGETHER } from "./pair";
 import { readParts, scorePlan, type LeftOut, type ScorePlan } from "./plan";
 import type { Diff } from "./residual";
-import { scoreRun, type ScoreResult } from "./run";
+import { keepApart, scoreRun, type ScoreResult } from "./run";
 import { summarize, type ScoreSummary } from "./summary";
 
 export interface PartPair {
@@ -81,7 +81,7 @@ export async function scoreSpec({ reference, measurement, spec: given, files, ou
   const began = performance.now(), spec = checked(given), page = specPage(spec, files);
   // Either job failing stops the other, so nothing goes on rendering for an answer that will not come.
   const other = new AbortController(), base = oneDeadline(options), opts = { ...base, signal: options.signal ? AbortSignal.any([options.signal, other.signal]) : other.signal }, left = () => ({ ...opts, timeoutMs: Math.max(1, opts.until - Date.now()) });
-  const fps = mp4Fps(1000 / measurement.source.frameMs, spec.durationMs), size = { width: spec.width, height: spec.height }, dir = out ? null : await mkdtemp(join(tmpdir(), "motion-score-")), video = out ?? join(dir!, "render.mp4");
+  const fps = mp4Fps(1000 / measurement.source.frameMs, spec.durationMs), size = { width: spec.width, height: spec.height }, dir = out ? await keepApart(reference, out) : await mkdtemp(join(tmpdir(), "motion-score-")), video = out ?? join(dir!, "render.mp4");
   const since = (t: number) => +((performance.now() - t) / 1000).toFixed(1), halt = (e: unknown): never => { other.abort(); throw e; };
   try {
     let render = 0, laid = 0; const jobs = [
@@ -112,6 +112,8 @@ export async function compareRender({ reference, measurement, spec, video, made,
   // The reference's own video, played back, matches itself. It cannot be what a pass rests on, unless that place was footage to begin with.
   const proofless = reused.filter((r) => !plan.footage.some((f) => f.box.x <= r.roi[0] + 0.01 && f.box.y <= r.roi[1] + 0.01 && f.box.x + f.box.w >= r.roi[2] - 0.01 && f.box.y + f.box.h >= r.roi[3] - 0.01 && f.startMs <= r.startMs + 67 && f.endMs >= r.endMs - 67));
   if (score.pass && proofless.length) score = { ...score, pass: false, verdict: "not_fully_measured", instructions: [...score.instructions, "Part of the frame plays the reference's own video, which proves nothing. Rebuild that part, or fill it with other footage."] };
+  const over = (id: string) => plan.manifest.shots?.some((s) => s.id === id && proofless.some((r) => r.startMs < s.endMs && r.endMs >= s.startMs));
+  score = { ...score, shots: score.shots.map((s) => (s.pass && over(s.id) ? { ...s, pass: false, verdict: "not_fully_measured" } : s)) };
   const pairs = named.map(({ m, n }): PartPair => { const [shot, ...id] = m.key.split("/"); return { measured: id.join("/"), shot: shot!, render: m.ids.length ? m.ids.join(TOGETHER) : null, part: n.part, name: names.get(m.key)!, distance: +m.cost.toFixed(4), also: n.also, ...(m.doubt ? { doubt: m.doubt } : {}) }; });
   const replayed = [...new Set(proofless.map((r) => r.part))].map((part) => { const own = proofless.filter((r) => r.part === part); return { part, startMs: Math.min(...own.map((r) => r.startMs)), endMs: Math.max(...own.map((r) => r.endMs)) }; });
   const spare = extra.map((x) => ({ part: nameOf(x.boxes, x.kind).part, boxes: x.boxes }));

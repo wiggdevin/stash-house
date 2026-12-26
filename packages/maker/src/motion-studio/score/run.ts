@@ -1,3 +1,4 @@
+import { stat } from "node:fs/promises";
 import { openVideo, sizeFor, streamFrames, type DecodeOptions, type VideoSource } from "../measure/decode";
 import { isWriting } from "./names";
 import { boxAt, inDoubt, pathOf, scoreBoxMove, scorePositions, withinLimits, type BoxPosition } from "./boxes";
@@ -103,6 +104,11 @@ const inMask = (m: Mask, box: ScoreGap["box"], a: number, b: number) => { const 
 
 /** A gap of a single frame has no length, and still lies in the span it starts. */
 const gapIn = (g: Pick<ScoreGap, "startMs" | "endMs">, s: Bounds) => { const a = g.startMs ?? 0, b = g.endMs ?? Infinity; return a < s.endMs && (b > s.startMs || a >= s.startMs); };
+
+/** Writing the render over the reference would hold it against itself, and lose the original. */
+export async function keepApart(reference: string, out: string): Promise<null> {
+  const [a, b] = await Promise.all([reference, out].map((p) => stat(p).catch(() => null))); if (a && b && a.ino === b.ino && a.dev === b.dev) throw new Error("the render cannot be written over the reference"); return null;
+}
 
 /** A difference has to cover this much of a part before it speaks against the part's own row. A smaller one is told as what it is. */
 const TOUCH = 0.1;

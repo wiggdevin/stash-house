@@ -158,10 +158,11 @@ describe.skipIf(!canRender)("scoring a spec with no manifest", { timeout: 120_00
     const { summary, score } = await scoreSpec({ reference, measurement: open, spec: ad({ late: { badge: 150 } }) }); expect(summary.verdict).toBe("miss"); expect(summary.corrections.length).toBeGreaterThan(0); expect(summary.corrections.join()).not.toMatch(/too fast|could not be read/);
     expect(summary.unread).toHaveLength(8); expect(summary.unread.length + summary.unreadMore).toBe(score.rows.filter((r) => r.status === "unmeasured").length + 11);
   });
+  it("writes no render over the reference", async () => { await expect(scoreSpec({ reference, measurement, spec: ad(), out: reference })).rejects.toThrow(/over the reference/); });
   it("says so when a part only plays the reference's own video", async () => {
     const film = w.path("reference.webm"); execFileSync("ffmpeg", ["-v", "error", "-y", "-i", reference, "-c:v", "libvpx-vp9", "-crf", "20", "-b:v", "0", film], { timeout: 60_000, killSignal: "SIGKILL" });
     const spec: MotionStudioSpec = { ...ad(), html: '<video data-part="film" data-slot="film"></video>', styles: { film: { position: "absolute", left: 0, top: 0, width: 640, height: 360 } }, fit: {}, splits: {}, tracks: [], slots: [{ id: "film", kind: "video", media: { root: "store", path: "film.webm" }, alt: "The ad", provenance: { from: "reference", frameMs: 0, region: { x: 0, y: 0, width: 1, height: 1 } } }] };
-    const { summary, score } = await scoreSpec({ reference, measurement, spec, files: { "slot:film": { bytes: readFileSync(film), mime: "video/webm" } } }); expect(score.pass).toBe(false); expect(summary.verdict).toBe("not_fully_measured"); expect(summary.corrections).toEqual([]);
+    const { summary, score } = await scoreSpec({ reference, measurement, spec, files: { "slot:film": { bytes: readFileSync(film), mime: "video/webm" } } }); expect(score.pass).toBe(false); expect(summary.verdict).toBe("not_fully_measured"); expect(summary.corrections).toEqual([]); expect(score.shots.some((s) => s.pass)).toBe(false);
     expect(summary.unread[0]).toMatchObject({ kind: "footage", part: "film", move: null, startMs: 0, why: expect.stringContaining("the reference's own video") });
   });
   it("lists the parts that move most and says what it left out", () => {
