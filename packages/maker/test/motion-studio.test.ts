@@ -67,7 +67,7 @@ describe("parts with states of their own", () => {
     const warnings = (s: MotionStudioSpec) => { const r = validateMotionSpec(s); expect(r.ok).toBe(true); return r.warnings.map((w) => w.message).join("\n"); };
     expect(warnings(toggles())).toBe("");
     const knob = toggles(); knob.html = knob.html.replace('aria-label="One"></button>', 'aria-label="One"><span data-part="knob"></span></button>'); knob.styles.knob = { width: 8, height: 8 };
-    const slide = { id: "knob-on", target: { part: "knob" }, prop: "x" as const, keys: [{ t: 500, v: 0 }, { t: 900, v: 8 }], source: { status: "estimated" as const } };
+    const slide = { id: "knob-on", target: { part: "knob" }, prop: "x" as const, keys: [{ t: 500, v: 0 }, { t: 700, v: 4 }, { t: 900, v: 8 }], source: { status: "estimated" as const } };
     knob.tracks.push(slide);
     expect(warnings(knob)).toBe('knob: it is inside "one" and moves during its states, but owns does not name it, so using the control never moves it; add it to owns');
     slide.keys = [{ t: 0, v: 0 }, { t: 400, v: 8 }]; expect(warnings(knob)).toBe("");
