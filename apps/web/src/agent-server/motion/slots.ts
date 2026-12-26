@@ -23,11 +23,13 @@ const sameCut = (a: MotionStudioProvenance, b: MotionStudioProvenance) => a.from
 
 /**
  * What a run may not change by what it sends: a person's own media, where a stored picture came from, and that the
- * piece was rebranded. A picture whose frame or region is new comes back empty, to be cut again.
+ * piece was rebranded. A picture whose frame or region is new comes back empty, to be cut again. `first` is what the
+ * person had when they asked: a slot of theirs that an earlier hand-in left out gets their media back when it returns.
  */
-export function keepMedia(sent: MotionStudioSpec, base: MotionStudioSpec | null): { spec: MotionStudioSpec; problems: string[]; notes: string[] } {
+export function keepMedia(sent: MotionStudioSpec, base: MotionStudioSpec | null, first: MotionStudioSpec | null = null): { spec: MotionStudioSpec; problems: string[]; notes: string[] } {
   if (!base) return { spec: { ...sent, slots: sent.slots.map((s) => settle(s, undefined, [])) }, problems: [], notes: [] };
-  const old = base.slots.filter((s): s is MediaSlot => s.kind !== "text"), problems: string[] = [], notes: string[] = [];
+  const gone = (first?.slots ?? []).filter((s) => s.kind !== "text" && s.media && s.provenance.from === "user" && !base.slots.some((b) => b.id === s.id));
+  const old = [...base.slots, ...gone].filter((s): s is MediaSlot => s.kind !== "text"), problems: string[] = [], notes: string[] = [];
   const slots = sent.slots.map((s): MotionStudioSlot => {
     const was = old.find((o) => o.id === s.id), own = was?.media && was.provenance.from === "user" ? was : undefined;
     if (!own) return settle(s, was, old);

@@ -294,6 +294,23 @@ describe("a person's own picture", () => {
     await send(r, "motion_patch_spec", { baseRevision: 3, parts: ["photo"], patch: { slots: [slot(wants())] } });
     expect(slot(stored(p.id))).toMatchObject({ media: mine, provenance: { from: "user" } }); expect(stored(p.id).report.reused).toEqual([]);
   });
+  it("comes back when a run leaves its slot out and then puts it back", async () => {
+    const p = project(undefined, resolveFfmpeg() ? moving() : undefined), mine = { root: "store" as const, path: await own("#aa0000") }, all = wants({ from: "user" });
+    await send(informed(p.id), "motion_submit_spec", { baseRevision: 0, spec: all });
+    editProject(scope(), p.id, 1, { op: "media", slot: "photo", swap: { media: mine, alt: "My mug" } });
+    const had = stored(p.id), without = { ...had, slots: had.slots.filter((s) => s.id !== "photo") };
+    expect(keepMedia(without, had).notes.join()).toContain("put that slot back");
+    expect(slot(keepMedia(all, without, had).spec)).toMatchObject({ media: mine, alt: "My mug", provenance: { from: "user" } });
+    // The same through what a run really sends: once without the slot, then with it.
+    const r = informed(p.id, { baseRevision: 2 }), renamed = JSON.parse(JSON.stringify(all).replaceAll("photo", "shot"));
+    expect((await send(r, "motion_submit_spec", { baseRevision: 2, spec: renamed })).text).toContain("put that slot back");
+    expect(stored(p.id).slots.some((s) => s.id === "photo")).toBe(false);
+    await send(r, "motion_submit_spec", { baseRevision: 3, spec: all });
+    expect(slot(stored(p.id))).toMatchObject({ media: mine, alt: "My mug", provenance: { from: "user" } });
+    // Left out for good, it stays out; and without the person's version there is nothing to give back.
+    expect(keepMedia(without, without, had).spec.slots.some((s) => s.id === "photo")).toBe(false);
+    expect(slot(keepMedia(all, without).spec).media ?? null).toBeNull();
+  });
   it("cannot be claimed by a run for a picture that was cut from the video", () => {
     const cutOne = { root: "store" as const, path: `uploads/u_${"a".repeat(32)}.png` }, base = wants(cut(), { media: cutOne } as never);
     expect(slot(keepMedia(wants({ from: "user" }, { media: cutOne } as never), base).spec)).toMatchObject({ media: cutOne, provenance: { from: "reference" } });

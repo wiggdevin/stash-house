@@ -57,7 +57,9 @@ export const answerEvents = ({ answers }: MotionRun): MotionRunEvent[] => (answe
 
 const SEAT: Record<MotionRun["status"], SeatStatus> = { running: "Working", done: "Done", stopped: "Stopped", expired: "Did not finish", failed: "Did not finish" };
 /** What is known of a run whose events are gone, from the rows of its seats, in order. */
-function replay(scope: StoreScope, runs: MotionRun[]): MotionRunEvent[] {
+function replay(scope: StoreScope, rows: MotionRun[]): MotionRunEvent[] {
+  // A report counts only when its auditor came to its end, as it does while the run is followed live.
+  const runs = rows.map((r) => (r.status === "done" ? r : { ...r, audit: null }));
   const out = runs.flatMap((r): MotionRunEvent[] => {
     const { revision } = motionRunStored(r);
     return [{ type: "seat", model: r.model, role: r.role, status: SEAT[r.status] }, ...(revision === null ? [] : [{ type: "version" as const, revision, score: scoreOf(scope, r.projectId, revision) }]), ...findingEvents(r), ...answerEvents(r)];

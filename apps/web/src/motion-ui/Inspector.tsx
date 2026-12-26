@@ -174,7 +174,10 @@ export function Brand({ spec, save, drafts, set, clear, busy }: FormProps & { sp
     }
   }}>
     {fields.map(([k,label,value]) => <Field key={k} as={k.startsWith("copy-") ? "textarea" : "input"} label={label}
-      className="h-11 resize-none bg-page" value={String(drafts["brand:" + k] ?? value)} onChange={(e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => set("brand:" + k, e.target.value)} />)}
+      className="h-11 resize-none bg-page" value={String(drafts["brand:" + k] ?? value)} onChange={(e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+        // A field typed back to what is stored is not an unsaved change.
+        if (e.target.value === value) clear(["brand:" + k]); else set("brand:" + k, e.target.value);
+      }} />)}
     {logo?.kind === "image" && <Field label="Logo file" type="file" className="min-h-11 w-full bg-page py-2" accept={imageTypes}
       onChange={e => { if (e.target.files?.[0]) set("brand:logo", e.target.files[0]); }} />}
     {file instanceof File && <p className="text-sm text-muted-foreground">Selected logo · {file.name}</p>}

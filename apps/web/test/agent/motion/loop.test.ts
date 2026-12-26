@@ -113,6 +113,9 @@ describe.skipIf(!resolveFfmpeg())("a check that does not come to its end", () =>
     const events = await lines(await begin(p.id, { lineup }));
     expect(story(events).slice(-2)).toEqual(["auditor Did not finish", "done: unfinished"]);
     expect([views(p.id), runsOf(p.id).map((r) => r.status)]).toEqual([[[1, "unfinished", null]], ["done", "failed"]]);
+    // Nor does it count for someone who comes back after a restart of the server.
+    for (const l of motionGlobals().loops.values()) await l.settled; motionGlobals().loops.clear();
+    const later = story(await lines(await watch(p.id))); expect(later.at(-1)).toBe("done: unfinished"); expect(later.some((s) => s.startsWith("audit of"))).toBe(false);
   }, 60_000);
   it("keeps the maker's version, and never calls it checked", async () => {
     const p = project(undefined, clip()); seats([{ calls: make }], [{ calls: read }]);

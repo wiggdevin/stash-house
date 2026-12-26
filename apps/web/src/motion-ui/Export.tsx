@@ -10,6 +10,8 @@ export function Export({ client, id, revision, saving }: { client: MotionStudioC
   const trigger = useRef<HTMLButtonElement>(null);
   const active = useRef<AbortController | null>(null);
   useEffect(() => () => active.current?.abort(), []);
+  // A failure belongs to the version it was for.
+  useEffect(() => setError(""), [revision]);
   async function download(kind: ExportKind) {
     trigger.current?.focus();
     setOpen(false);

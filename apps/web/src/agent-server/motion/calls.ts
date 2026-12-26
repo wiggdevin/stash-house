@@ -100,7 +100,8 @@ interface Handing { scope: StoreScope; store: MotionStore; run: MotionRun; proje
 async function commit(h: Handing, sent: Checked, base: MotionStudioSpec | null, only: ReadonlySet<string> | null): Promise<MotionCallResponse> {
   const refuse = (problems: string[]): never => { throw new AgentHttpError(422, listProblems(`Nothing was stored. Fix ${problems.length === 1 ? "this" : "these"} and send it again:`, problems, BRIEF_PAGE_BYTES)); };
   if (!sent.ok) return refuse(sent.problems);
-  const kept = keepMedia(sent.spec, base), { scope, store, run, project } = h, uploads: string[] = [];
+  const { scope, store, run, project } = h, uploads: string[] = [], asked = store.loopRuns(run.loopId)[0]?.startRevision ?? 0, first = asked > 0 && asked !== run.baseRevision ? store.version(project.id, asked) : null;
+  const kept = keepMedia(sent.spec, base, first && readSpec(first.specJson, first.revision));
   if (kept.problems.length) return refuse(kept.problems);
   try {
     // A hand-in made on another revision is refused below, so nothing is cut for it.

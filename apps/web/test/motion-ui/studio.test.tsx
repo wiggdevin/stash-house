@@ -1824,6 +1824,28 @@ it("uses the stored revision even if a frame refresh started during the write", 
 
 const leaving = () => window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
 
+it("does not count a brand field typed back to its stored value as unsaved", async () => {
+  await open(memoryClient(ad()));
+  fireEvent.click(screen.getByText(/Brand ·/));
+  const name = value("Name");
+  change("Name", "Other");
+  expect(leaving()).toBe(false);
+  change("Name", name);
+  expect(leaving()).toBe(true);
+});
+
+it("takes an export's failure away when another version opens", async () => {
+  const client: MotionStudioClient = await open(memoryClient(ad()));
+  vi.spyOn(client, "exportFile").mockRejectedValue(new Error("A picture is still the original's."));
+  click("Export"); click("HTML");
+  expect((await screen.findByRole("alert")).textContent).toContain("Export failed");
+  fireEvent.click(screen.getByText(/Brand ·/));
+  change("Name", "New name");
+  click("Apply brand");
+  await version(2);
+  await waitFor(() => expect(screen.queryByText(/Export failed/)).toBeNull());
+});
+
 it("warns about an unsaved draft, prevents file drops and returns historical focus", async () => {
   await open();
   expect(fireEvent.drop(window, { dataTransfer: { files: [video()] } })).toBe(false);
