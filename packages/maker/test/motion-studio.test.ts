@@ -198,6 +198,12 @@ describe("validation, the harder cases", () => {
     const tall = (slant: number) => ({ ...withHtml('<p data-part="word">Tall</p>'), styles: { word: { width: 40, height: 200 } }, fit: { word: { mode: "stretch", slant } } });
     expect(errorsOf(tall(20))).toContain("word: a slant of 20 degrees moves the top of a 200 px tall box 73 px sideways, and the box is 40 px wide; use a smaller slant or a wider box"); expect(errorsOf(tall(-20))).toContain("a slant of -20 degrees"); expect(errorsOf(tall(10))).toBe("");
   });
+  it("says so when a stretched word is cut into letters, as nobody can type another in its place", () => {
+    const row = (texts: string[], mode = "stretch") => ({ ...withHtml(texts.map((x, i) => `<div data-part="box${i}"><p data-part="p${i}">${x}</p></div>`).join("")), styles: Object.fromEntries(texts.map((_, i) => [`p${i}`, { width: 40, height: 90 }])), fit: Object.fromEntries(texts.map((_, i) => [`p${i}`, { mode }])) });
+    expect(warningsOf(row(["O", "R", "LA"]))).toBe("p0: 3 stretched parts in a row hold one or two letters each (p0, p1, p2), so nobody can type another word here; make each word one part with one text slot");
+    for (const fine of [row(["ORLA"]), row(["O", "R"]), row(["O", "R", "QUIST", "L", "A"]), row(["O", "R", "L"], "shrink"), row(["1", "2", "3"])]) expect(warningsOf(fine)).not.toContain("nobody can type");
+    const moving = { ...row(["O", "R", "L"]), tracks: [{ id: "up", target: { part: "p1" }, prop: "y", keys: [{ t: 0, v: 9 }, { t: 300, v: 0 }], source: estimated }] }; expect(warningsOf(moving)).not.toContain("nobody can type");
+  });
 });
 
 describe("edits", () => {
