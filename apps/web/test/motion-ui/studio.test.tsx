@@ -2410,6 +2410,8 @@ const still = (name = "Look.png") => new File([], name, { type: "image/png" });
 const notes = () => new File(["x"], "Notes.txt", { type: "text/plain" });
 it.each([
   ["a video among others", () => [notes(), still(), video()], "Skipped Notes.txt. Drop one video and pictures for its look.", true],
+  ["too many pictures and two others", () => [notes(), video(), ...["a", "b", "c", "d", "e"].map(n => still(n + ".png")), new File([], "Second.mp4", { type: "video/mp4" })],
+    "Skipped Notes.txt, Second.mp4. Drop one video and pictures for its look. Skipped e.png. Use at most 4 pictures for the look.", true],
   ["two videos", () => [video(), new File([], "Second.mp4", { type: "video/mp4" })], "Skipped Second.mp4. Drop one video and pictures for its look.", true],
   ["a picture and a text", () => [notes(), still()], "Skipped Notes.txt. Drop one video and pictures for its look.", false],
   ["only a text", () => [notes()], "Choose a video file to begin.", false],
@@ -2421,7 +2423,8 @@ it.each([
   fireEvent.drop(document.body, { dataTransfer: { files: files() } });
   expect(screen.queryByRole("alert")?.textContent ?? "").toBe(said);
   expect(!!screen.queryByText("Intro.webm")).toBe(taken);
-  expect(!!screen.queryByAltText("Look.png")).toBe(files().some(f => f.type === "image/png"));
+  expect(!!screen.queryByAltText("Look.png")).toBe(files().some(f => f.name === "Look.png"));
+  expect(button("Make component")).toBeTruthy();
 });
 
 it("keeps the chosen video when something else is dropped", async () => {
@@ -2431,6 +2434,17 @@ it("keeps the chosen video when something else is dropped", async () => {
   fireEvent.drop(document.body, { dataTransfer: { files: [notes()] } });
   expect(screen.getByRole("alert")).toBeTruthy();
   expect(screen.getByText("Intro.webm")).toBeTruthy();
+});
+
+it("offers no Stop once the project is there, and no second one while it opens", async () => {
+  const client = memoryClient(), create = vi.spyOn(client, "create");
+  renderUI(<MotionHome client={client} />);
+  await screen.findByLabelText("Maker");
+  await submitVideo();
+  expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Make component" })).toBeNull();
+  expect(screen.getByText("Opening the project")).toBeTruthy();
+  expect(create).toHaveBeenCalledTimes(1);
 });
 
 it("shows a project that can't be read beside the others, without a link", async () => {

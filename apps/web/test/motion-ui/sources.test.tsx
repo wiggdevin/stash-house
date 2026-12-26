@@ -54,7 +54,7 @@ it("sends a link with the pictures for the look, and offers no link where they a
   fireEvent.change(screen.getByLabelText("Pictures for the look"), { target: { files: ["a", "b", "c", "d", "e.png"].map(picture) } });
   expect(screen.getByRole("alert").textContent).toMatch(/Skipped e\.png.*at most 4/);
   click("Remove a");
-  click("Retry");
+  fireEvent.click(make());
   await waitFor(() => expect(create).toHaveBeenCalled());
   expect(create.mock.calls[0]?.[0]).toMatchObject({ source: { url: "https://example.test/a.mp4" }, looks: [{ name: "b" }, { name: "c" }, { name: "d" }] });
   home.unmount();
