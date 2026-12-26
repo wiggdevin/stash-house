@@ -10,6 +10,7 @@ import { AgentHttpError } from "../errors";
 import { answerEvents, checkOf, findingEvents, MotionRunLog, type MotionCheck, type MotionRunEvent, type SeatStatus } from "./follow";
 import { endStaleSeats, liveRunOf, liveSeats, MAX_LIVE, startMotionRun, type MotionReport, type MotionRunHandle } from "./runner";
 import { motionGlobals, openMotionStore } from "./state";
+import { looksNow } from "./sources";
 import { DEEPSEEK_CLEANUP_MS, DEEPSEEK_FIX_MIN_MS, motionAvailability } from "./surfaces";
 
 const KEEP_LOOPS = 50;
@@ -29,6 +30,8 @@ export function startMotionLoop(scope: StoreScope, input: MotionLoopInput, opts:
   const { runner, maxMs } = motionModelEntry(maker), made: MotionReport[] = [];
   /** How long a DeepSeek maker may still work, with the time to stop it and tidy up kept back. Undefined for other makers: each of their seats has its own limit. */
   const timeLeft = () => (runner === "deepseek-cli" ? maxMs - DEEPSEEK_CLEANUP_MS - made.reduce((ms, r) => ms + (r.settledAt ?? Date.now()) - r.startedAt, 0) : undefined);
+  let looks: Promise<Buffer[]> | undefined = looksNow(scope, openMotionStore(scope), projectId);
+  looks.catch(() => {}); // Told to the call that needs them.
   let current: MotionRunHandle | null = null, at: MotionRole = "maker", working = false, measuring = false;
   /** Who is at work now, and what became of it. */
   const seat = (role: MotionRole, status: SeatStatus) => { working = status === "Working"; at = role; log.emit({ type: "seat", model: role === "maker" ? maker : auditor!, role, status }); };
@@ -36,7 +39,7 @@ export function startMotionLoop(scope: StoreScope, input: MotionLoopInput, opts:
     const model = role === "maker" ? maker : auditor!;
     const deadlineMs = role === "maker" ? timeLeft() : undefined;
     current = startMotionRun(scope, { projectId, model, role, baseRevision, selection: input.selection, instruction: input.instruction }, {
-      apiBase: opts.apiBase, deadlineMs, tell: (e) => log.emit(e), seat: { ...(current && { loopId: loop.id }), auditor: role === "maker" ? auditor : null, given },
+      apiBase: opts.apiBase, deadlineMs, looks, tell: (e) => log.emit(e), seat: { ...(current && { loopId: loop.id }), auditor: role === "maker" ? auditor : null, given },
     });
     if (role === "maker") made.push(current.report);
     return current;
@@ -117,6 +120,7 @@ export function startMotionLoop(scope: StoreScope, input: MotionLoopInput, opts:
     if (working) seat(at, "Did not finish");
     done(auditing ? "unfinished" : "open", `${auditing ? "The check could not start." : "The maker could not start its fixes."} ${why}`.trim());
   }).then(() => current!.settled).then(() => {
+    looks = undefined;
     const ended = [...g.loops.values()].filter((l) => l.over);
     for (const l of ended.slice(0, Math.max(0, ended.length - KEEP_LOOPS))) g.loops.delete(l.id);
   });

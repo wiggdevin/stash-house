@@ -17,8 +17,8 @@ export type { MotionScore };
 /** What another model found when it compared a version with the video. `n` is the number of a finding, from 1. `answers` is what the maker did with them, once it has worked on them. */
 export interface MotionAuditView { model: string; verdict: "pass" | "fix"; summary: string; findings: (MotionFinding & { n: number })[]; answers: MotionAnswer[] | null }
 export interface MotionVersionView { revision: number; maker: string; score: MotionScore; canUndo: boolean; warnings: string[]; /** The share of the piece, by area and time, that is footage cut from the video: 0 to 1. The server works it out. */ originalFootage: number; /** How the check by a second model ended for this very version. Null: none was asked for, or it is still at work. */ check: MotionCheck | null; audit: MotionAuditView | null }
-/** `input` is what the run was started with, `startedAt` the time in milliseconds. */
-export interface MotionLiveRun { input: { baseRevision: number; lineup: { model: string; role: MotionRole }[]; instruction: string; selection: string[] | null; /** How often the maker may work on what the auditor finds. */ fixRounds: number }; startedAt: number }
+/** `id` names it for Stop, `input` is what the run was started with, `startedAt` the time in milliseconds. */
+export interface MotionLiveRun { id: string; input: { baseRevision: number; lineup: { model: string; role: MotionRole }[]; instruction: string; selection: string[] | null; /** How often the maker may work on what the auditor finds. */ fixRounds: number }; startedAt: number }
 export interface MotionLookView { id: string; name: string; url: string }
 /** `name` is what the video was called where it came from: text to show, written by others. `poster` is a still of it. Older projects have neither. */
 export interface MotionPreviewView { url: string; name?: string; poster: string | null; durationMs: number }
@@ -52,7 +52,7 @@ function runOf(scope: StoreScope, id: string): MotionLiveRun | null {
   const live = liveLoopOf(scope, id);
   if (!live) return null;
   const { baseRevision, maker, auditor, instruction, selection, fixRounds = 1 } = live.input;
-  return { input: { baseRevision, lineup: [{ model: maker, role: "maker" }, ...(auditor ? [{ model: auditor, role: "auditor" as const }] : [])], instruction, selection, fixRounds }, startedAt: live.startedAt };
+  return { id: live.id, input: { baseRevision, lineup: [{ model: maker, role: "maker" }, ...(auditor ? [{ model: auditor, role: "auditor" as const }] : [])], instruction, selection, fixRounds }, startedAt: live.startedAt };
 }
 
 const sourceView = ({ file, poster, ...facts }: MotionSource, scope: StoreScope): MotionProjectView["source"] =>

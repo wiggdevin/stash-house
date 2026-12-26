@@ -18,7 +18,8 @@ export function motionGlobals(): MotionGlobals {
   const g = globalThis as typeof globalThis & { [KEY]?: MotionGlobals };
   if (g[KEY]) return g[KEY];
   const own: MotionGlobals = (g[KEY] = { runs: new Map(), loops: new Map(), jobs: { busy: false, waiting: new Set(), live: new Set(), kill: new Set() }, since: Date.now() - process.uptime() * 1000, opened: new Set(), swept: false });
-  const all = (fn: (r: LiveMotionRun) => void) => { for (const r of [...own.runs.values()]) try { fn(r); } catch { /* the next one still has to stop */ } };
+  // Not the ones that have ended: the numbers of their processes may belong to another program by now.
+  const all = (fn: (r: LiveMotionRun) => void) => { for (const r of [...own.runs.values()]) if (r.report.settledAt === null) try { fn(r); } catch { /* the next one still has to stop */ } };
   // First the ordinary stop, before Next waits for open requests, and the loops before their runs, so that no next one starts; then, when no timer runs any more, KILL.
   (agentGlobals().onExit ??= new Set()).add(() => { for (const j of own.jobs.live) j.abort(); for (const l of [...own.loops.values()]) try { l.stop("stopped"); } catch { /* its run is stopped below */ } all((r) => r.stop("stopped")); });
   process.once("exit", () => { for (const kill of own.jobs.kill) kill(); all((r) => r.exit()); });
