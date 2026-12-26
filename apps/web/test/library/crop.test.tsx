@@ -147,7 +147,7 @@ describe("linked image crop UI", () => {
     expect(screen.getByRole("link", { name: "Open crop" }).getAttribute("href")).toBe("/w/art/i/crop%20%232");
     expect(router.replace).not.toHaveBeenCalled();
 
-    for (const bad of [remote, { ...source, payload: { ...source.payload, media: { root: "store" as const, path: "raw.svg" } } }, { ...source, payload: { ...source.payload, media: { root: "store" as const, path: "photo.avif" } } }, FIXTURES.gif]) {
+    for (const bad of [remote, { ...source, payload: { ...source.payload, media: { root: "store" as const, path: "raw.svg" } } }, { ...source, payload: { ...source.payload, media: { root: "store" as const, path: "photo.tiff" } } }, FIXTURES.gif]) {
       show(bad);
       const more = screen.queryByTestId("item-more");
       if (more) fireEvent.click(more);

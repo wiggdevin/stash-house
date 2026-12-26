@@ -213,7 +213,7 @@ describe("provider argument pins & estimate tool notes", () => {
     expect(text).not.toMatch(/generationsLeft/);
     const out = JSON.parse(text.slice(text.indexOf("\n") + 1)) as { estimate: unknown; note: string };
     expect(out.estimate).toMatchObject({ credits: 1 });
-    for (const re of [/frame and the aspect setting/, /aspect ratio/, /widescreen/, /letterbox/, /border/]) expect(out.note).toMatch(re);
+    for (const re of [/from the frame, else from aspect, else from the first source/, /aspect ratio/, /widescreen/, /letterbox/, /border/]) expect(out.note).toMatch(re);
   });
 });
 
