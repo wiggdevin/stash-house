@@ -8,7 +8,7 @@ import {
   type DocumentIdentity, type ExactWrites, type ItemUse, type LayerSourceItem,
 } from "@stash/doc";
 import { openPlaceProblem, readRemoteOpen, StashItemSchema, type RemoteOpen, type StoreScope } from "@stash/schema";
-import { checkSyncGrant, recheckSyncGrant, getIdentityStore, getLibrary, hasCanvasDocument, requireCanvasPhase, runInTransaction, Store, type IdentityStore, type CheckedGrant, type SyncMode } from "@stash/data";
+import { checkSyncGrant, recheckSyncGrant, getIdentityStore, getLibrary, hasCanvasDocument, keepItem, requireCanvasPhase, runInTransaction, Store, type IdentityStore, type CheckedGrant, type SyncMode } from "@stash/data";
 import { appendUpdate, compactDoc, loadDocState, openCanvasDb, type CanvasDb } from "./store";
 
 export interface SyncServerOptions {
@@ -633,8 +633,21 @@ function append(rt: Runtime, ctx: Context, update: Uint8Array, reads?: StoreRead
     const moved = reads ? readsMoved(rt, ctx, reads) : null;
     if (moved) fail("invalid canvas update: " + moved, 4400, UPDATE_REFUSED_REASON);
     if (reads?.reserved && !lookup(reads, () => pendingJobItem(rt, ctx, reads.reserved!))) return denied();
+    if (reads) keepPlaced(rt, ctx, reads);
     appendUpdate(rt.db, ctx.identity, update);
   });
+}
+/**
+ * A made picture that is not in the library yet (a draft, @stash/data drafts.ts) and is put on a canvas is in use, so it
+ * is saved to the library with the update that places it. Every canvas write is stored by append, and `reads` holds each
+ * item the update newly shows, so this is the one place for it: a person, any assistant tool, a connected agent. A
+ * picture that cannot be saved keeps its Save button and never holds up the canvas.
+ */
+function keepPlaced(rt: Runtime, ctx: Context, reads: StoreReads): void {
+  const drafts = [...reads.items].filter(([, { read }]) => typeof read.same === "string" && read.same.includes('"draft":true'));
+  if (!drafts.length) return;
+  const store = new Store(ctx.grant, rt.identity.db);
+  for (const [id] of drafts) try { keepItem(store, id); } catch (e) { console.warn("could not save a placed picture to the library", e instanceof Error ? e.message : e); }
 }
 /**
  * What verifyUpdate read from the store: each item a binding names (an item node's, a layer's, a font), each subdocument,

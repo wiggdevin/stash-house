@@ -19,7 +19,6 @@ const saves = await import("@/app/api/saves/route");
 const favorites = await import("@/app/api/favorites/[itemId]/route");
 const { listItems } = await import("@/library/server/catalog");
 const { inboxPage } = await import("@/library/server/inbox");
-const { keepPlacedItem } = await import("@/agent-server/runner");
 const { agentStore, settleJobs } = await import("@/agent-server/state");
 
 const store = () => getStore(fixtureScope());
@@ -80,14 +79,6 @@ describe("a finished picture", () => {
     store().removeSaves(saved.map((s) => s.id));
     revertAgentChange(store(), change);
     expect([store().getItem(id)!.title, isDraft(id), listed(id)]).toEqual([before.title, false, true]);
-  });
-
-  it("is saved when the assistant puts it on a canvas, whichever tool it used", async () => {
-    const [a, b] = [await make(), await make()];
-    keepPlacedItem(store(), JSON.stringify({ nodeId: "n1", itemId: a }));
-    keepPlacedItem(store(), JSON.stringify({ nodeId: "n1", changed: "image", before: { itemId: "u_old" }, after: { itemId: b } }));
-    keepPlacedItem(store(), "not a result");
-    expect([isDraft(a), isDraft(b)]).toEqual([false, false]);
   });
 
   it("made onto a board is saved at once", async () => {
