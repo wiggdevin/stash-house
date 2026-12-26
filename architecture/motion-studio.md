@@ -27,6 +27,9 @@ Code is the source; this note holds the rules it must keep.
   measuring can't tell: wording and moves too small or short to time. Never turn a difference on film into a fault
   or a match.
 - An edit limited to some parts cannot change the others.
+- One playhead: an interaction's states are stretches of the timeline after the entrance. A requested hover, click or
+  press that a hand-in lacks, or that changes nothing, is stored as a warning (`interactionWarnings` in `calls.ts`).
+  A piece made longer than its video by such states misses the score's length gate.
 - Motion pages and routes have the `operator` policy.
 - DeepSeek makes but never audits, and its runs end within 20 minutes.
 - After changing `runtime.ts` run `pnpm --filter @stash/maker embed:motion-runtime`.

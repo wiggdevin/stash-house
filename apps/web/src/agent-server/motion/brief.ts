@@ -31,27 +31,31 @@ export function pieces(text: string, max: number): string[] {
 
 /** A small spec that passes the check; a test holds it to that. */
 export const FORMAT_EXAMPLE: MotionStudioSpec = {
-  version: 2, width: 640, height: 360, durationMs: 2000, background: "#ffffff",
-  html: '<div data-part="card" data-group="cards"><p data-part="title" data-slot="title-text"></p><img data-part="photo" data-slot="photo"><p data-part="tag" data-slot="tag-text"></p></div>',
+  version: 2, width: 640, height: 360, durationMs: 2200, background: "#ffffff",
+  html: '<div data-part="card" data-group="cards"><p data-part="title" data-slot="title-text"></p><img data-part="photo" data-slot="photo"><p data-part="tag" data-slot="tag-text"></p><button data-part="more" data-slot="more-text"></button></div>',
   styles: {
     card: { position: "absolute", left: 40, top: 40, width: 320, height: 220, background: "#f4f4f5", radius: 12 },
     title: { position: "absolute", left: 16, top: 16, width: 288, height: 32, fontFamily: "Inter, sans-serif", fontSize: 24, fontWeight: 700, color: "#111111" },
     photo: { position: "absolute", left: 16, top: 64, width: 120, height: 120 },
     tag: { position: "absolute", left: 24, top: 156, width: 104, height: 20, fontFamily: "Inter, sans-serif", fontSize: 14, color: "#ffffff" },
+    more: { position: "absolute", left: 160, top: 144, width: 144, height: 40, fontFamily: "Inter, sans-serif", fontSize: 14, fontWeight: 700, color: "#ffffff", background: "#111111", radius: 20 },
   },
-  fit: { title: { mode: "shrink" }, tag: { mode: "shrink" } }, splits: { title: { by: "characters" } },
+  fit: { title: { mode: "shrink" }, tag: { mode: "shrink" }, more: { mode: "shrink" } }, splits: { title: { by: "characters" } },
   tracks: [
     { id: "card-in", target: { part: "card" }, prop: "x", keys: [{ t: 0, v: -120 }, { t: 400, v: 0, ease: "ease-out" }], source: { status: "measured", method: "edge fit", error: { value: 0.5, unit: "px" } } },
     { id: "letters-in", target: { group: "title" }, prop: "opacity", keys: [{ t: 300, v: 0 }, { t: 500, v: 1, ease: "linear" }], stagger: { eachMs: 30 }, source: { status: "estimated" } },
+    { id: "more-grows", target: { part: "more" }, prop: "scale", keys: [{ t: 2000, v: 1 }, { t: 2200, v: 1.08, ease: "ease-out" }], source: { status: "estimated" } },
   ],
   offsets: {},
   slots: [
     { id: "title-text", kind: "text", value: "Hello" },
     { id: "photo", kind: "image", media: null, alt: "A mug on a table", provenance: { from: "reference", frameMs: 900, region: { x: 0.0875, y: 0.289, width: 0.1875, height: 0.3333 } }, alreadyShows: ["tag"] },
     { id: "tag-text", kind: "text", value: "Handmade" },
+    { id: "more-text", kind: "text", value: "See more" },
   ],
-  markers: [{ id: "start", t: 0, label: "Start" }, { id: "end", t: 2000, label: "End" }], interactions: [{ id: "enter", trigger: "load", from: "start", to: "end" }],
-  report: { recreated: ["The card and its title"], reused: [{ slot: "photo", what: "The mug on the table, with the word printed on it" }], notRecreated: [{ what: "Film grain", why: "Too fine to measure" }], confidence: "medium" },
+  markers: [{ id: "start", t: 0, label: "Start" }, { id: "rest", t: 2000, label: "At rest" }, { id: "grown", t: 2200, label: "Button grown" }],
+  interactions: [{ id: "enter", trigger: "load", from: "start", to: "rest" }, { id: "more-hover", trigger: "hover", part: "more", from: "rest", to: "grown" }],
+  report: { recreated: ["The card and its title", "A button that grows under the pointer or keyboard focus, as asked"], reused: [{ slot: "photo", what: "The mug on the table, with the word printed on it" }], notRecreated: [{ what: "Film grain", why: "Too fine to measure" }], confidence: "medium" },
 };
 export const PATCH_EXAMPLE: MotionStudioScopedPatch = {
   styles: { title: { ...FORMAT_EXAMPLE.styles.title, color: "#aa3300" } },
@@ -87,9 +91,17 @@ ${MOTION_FONTS.map((f) => `  - ${f.family} (weights ${f.weight.join(" to ")}${f.
 - What stands over a photo or footage (words, a logo, a badge, a button) is in the cut too, so as a part of its own it would be seen twice, and a still picture of it would stand frozen over moving footage. Still make each one a part, in its place, and name those parts in "alreadyShows":["part"] of that image or video slot, as the example does: they wait, hidden, until somebody replaces the photo or footage. Name only parts that can be seen in that cut. A named part may hold a cut of its own, with its own alreadyShows.
 - A wrong cut is corrected with a patch that sends that slot again, media null, with a better frameMs, region or cutout. A slot that a person filled stays theirs, whatever you send: keep it, and an element that shows it.
 - brand, when the piece has one: {"name","colors":{"ink":{"value":"#111111","role"?}},"fonts":{"display":{"stack":"Inter, sans-serif"}},"logo"?: a slot id}. Text may contain {brand.name}.
-- markers: {"id","t","label"}. interactions: {"id","trigger":${MOTION_STUDIO_TRIGGERS.join("|")},"part"?,"from","to"} play from one marker to another; with none the piece plays once. stillAt names the marker shown to people who ask for less motion.
+- markers: {"id","t","label"}. interactions: {"id","trigger":${MOTION_STUDIO_TRIGGERS.join("|")},"part"?,"from","to","returns"?}, see INTERACTIONS; with none the piece plays once. stillAt names the marker shown to people who ask for less motion.
 - "rebranded":true, at the top level, when the request puts another brand in the piece than the video's own.
 - report: recreated is a list of sentences, reused [{"slot","what"}] names every slot filled from the video and what it shows, notRecreated [{"what","why"}], confidence low, medium or high.
+INTERACTIONS
+- When the request asks the piece to react to a visitor (hover, click, tap, press, "interactive"), that is a requirement: the stored spec has it, on the part they name. What they asked for is added to what the video shows, not put in its place. When nothing of the kind is asked for and the video shows nobody acting, give the piece load only; the button of the example is there only to show how.
+- There is one playhead. load plays the entrance once, and the piece rests at its "to" marker. Every state is a stretch of the timeline after the entrance, from a "from" marker to a "to" marker: entrance, rest, then the states, with durationMs long enough for all of them. A piece that is then longer than the video is right: do not shorten it, even when a measured correction says to.
+- The playhead jumps to "from", so at every "from" the whole piece looks exactly as it does at rest. The first state starts at the rest marker itself. Each further state starts at a later marker of its own: there, a key with ease "hold" puts back what the states before it changed, and its own keys start. One state shows at a time.
+- "part" is what the visitor acts on; without it, the whole piece. Make something pressed or clicked a button element: any other part is made focusable for the keyboard. Name the interaction for what it does.
+- Triggers: hover is the pointer over the part or keyboard focus on it. press lasts while it is held by pointer, Space or Enter. click is a click, tap, Enter or Space. inview plays when the part scrolls into view. scroll ties the playhead to the scroll position, and loop repeats; load, loop and scroll take no "part" and no "returns".
+- returns: the state plays backwards when the pointer or focus leaves (hover), on release (press) or on the next click (click). It is true by default for those three; false leaves the state there.
+- Give a state a short stretch, about 150 to 400 ms, and a change that can be seen. People who ask for less motion get its end at once.
 - Limits: ${L.maxBytes} bytes as compact JSON, ${L.maxParts} parts with letters and words counted, ${L.maxTracks} tracks, ${L.maxKeys} keys in a track, ${L.maxSlots} slots, ${L.maxTextChars} characters in a text, ${L.maxEmpty} empty elements side by side.`;
 
 const patchFormat = (selected: boolean) => `CHANGES (motion_patch_spec)
@@ -98,7 +110,7 @@ Send ${selected ? "baseRevision and patch" : "baseRevision, parts (the parts you
 - setTracks: whole tracks. One with the id of a stored track replaces it. A track for one member takes that member out of the group track it overlaps. removeTracks: ids.
 - slots: whole slots.
 Example: ${JSON.stringify(PATCH_EXAMPLE)}
-A patch works on a stored spec, also one this run has just stored. It cannot change markers, interactions, scenes, background, brand, sound or the report.${selected ? "" : " For those, send the whole spec with motion_submit_spec."}`;
+A patch works on a stored spec, also one this run has just stored. It cannot change markers, interactions, scenes, background, brand, sound or the report.${selected ? " When an interaction that was asked for is missing, this run cannot add it: say so in your answer, and change nothing outside the selection." : " For those, send the whole spec with motion_submit_spec."}`;
 
 const COMPARE = `HOW TO COMPARE
 - You check another model's work. You see what it saw, and you do not take its word for anything.
@@ -109,6 +121,7 @@ const COMPARE = `HOW TO COMPARE
 - Footage or a picture cut from the video is right where the spec format allows it. Where it stands in for type, interface or shapes that move, that is a finding.
 - The piece can use only the fonts the spec format lists. Its typeface is a finding only when another font of that list is clearly closer to the video: name that font in the fix. Otherwise another typeface is no finding. Its size, weight and spacing are.
 - The words are there to be typed anew, so each word or line is one text slot. Where single letters stand inside a word is no finding while they are within 3% of the frame, and never ask for a word to be cut into letters, unless they move on their own in the video. A word that is cut into letters which do not move on their own is a finding: the fix is one part with one slot.
+- Interactions the request asks for must be in the stored spec, with that trigger, on that part, and must change something. Look at every state with motion_view_frames at its "from", halfway and "to" marker times; a time after the video's end shows the piece beside the last frame of the video. Judge a state against the request: it need not be in the video, and the added length is no fault. A missing or broken one is a finding on the part that should react; when the maker could only change selected parts and cannot add it, say it in the summary instead.
 - The verdict is "fix" when at least one finding is worth another round of work, and "pass" when none is.`;
 const FIXING = `YOUR WORK IN THIS RUN
 Another model compared your stored piece with the video and reported the findings below. It can be wrong. Check each one yourself with motion_view_frames, which now shows the video on the left and your piece on the right at the same time, before you act on it.

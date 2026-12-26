@@ -4,13 +4,15 @@ import sharp from "sharp";
 import { resolveFfmpeg } from "@stash/maker/clip";
 import { MOTION_STUDIO_LIMITS, motionStudioBytes, type MotionStudioSpec } from "@stash/schema";
 import { afterEach, describe, expect, it } from "vitest";
-import { MOTION_FONTS, validateMotionSpec } from "@stash/maker/motion-studio";
+import { compileMotion, memberCounts, MOTION_FONTS, motionAt, planMotion, readMotionMarkup, validateMotionSpec } from "@stash/maker/motion-studio";
 import { frameAt } from "@/agent-server/motion/frames";
 import { onFrames } from "@/agent-server/motion/measured";
+import { resolveChromium } from "@stash/maker/export";
 import type { Measurement } from "@stash/maker/motion-studio/measurement";
 import { deleteUploads, getStore, MOTION_RUN_LIMITS, MotionStore, saveUpload, uploadExists, workspaceMediaPath } from "@stash/data";
 import { BRIEF_PAGE_BYTES, briefPages, briefPagesNeeded, FORMAT_EXAMPLE, HONEST, MEASURED_NOTE, PATCH_EXAMPLE, REAL_THINGS } from "@/agent-server/motion/brief";
-import { callBudget } from "@/agent-server/motion/runner";
+import { interactionWarnings } from "@/agent-server/motion/calls";
+import { callBudget, systemRules } from "@/agent-server/motion/runner";
 import { motionGlobals } from "@/agent-server/motion/state";
 import { editProject } from "@/agent-server/motion/projects";
 import { clip, fade, informed, motion, pageCount, picture, project, removeTemps, run, scope, send, SIZE, spec, specOf, tempStores } from "./kit";
@@ -201,6 +203,56 @@ describe("what a model is told", () => {
     const p = project(), r = informed(p.id); motion().commitVersion(r.run.id, r.token, "motion_submit_spec", 0, { originalFootage: 0, specJson: '{"version":2,"html":"<p></p>"}' });
     expect(await send(informed(p.id, { baseRevision: 1 }), "motion_patch_spec", { baseRevision: 1, parts: ["card"], patch: fade() })).toMatchObject({ status: 422, code: "unreadable", error: expect.stringContaining("Revision 1 was stored in a format") });
     expect(motion().project(p.id)!.revision).toBe(1);
+  });
+});
+
+describe("interactions", () => {
+  const still = { ...FORMAT_EXAMPLE, tracks: FORMAT_EXAMPLE.tracks.filter((t) => t.id !== "more-grows") }, none = spec();
+  const warned = (request: string, s: MotionStudioSpec = none, instruction = "", selected = false) => interactionWarnings(request, instruction, s, selected);
+  it("are shown by the example: an entrance that comes to rest, and a named button that starts from that rest", () => {
+    const v = validateMotionSpec(FORMAT_EXAMPLE), { markup } = readMotionMarkup(FORMAT_EXAMPLE.html);
+    expect(v.ok).toBe(true);
+    const doc = compileMotion(FORMAT_EXAMPLE, markup), plan = planMotion(doc, memberCounts(FORMAT_EXAMPLE, markup)), load = doc.interactions.find((i) => i.trigger === "load")!, states = doc.interactions.filter((i) => i !== load);
+    expect(states.map((i) => [i.part, markup.parts.get(i.part!)!.el.tag, i.returns])).toEqual([["more", "button", true]]);
+    for (const i of states) { expect(motionAt(doc, plan, i.from)).toEqual(motionAt(doc, plan, load.to)); expect(motionAt(doc, plan, i.to)).not.toEqual(motionAt(doc, plan, i.from)); }
+    expect(warned("Grow the button on hover", FORMAT_EXAMPLE)).toEqual([]);
+  });
+  it("are warned about when they are asked for and missing, or show nothing", () => {
+    for (const ask of ["Lift the card on hover.", "Open it when clicked", "Make the buttons clickable", "Tap to flip", "It shrinks while pressed", "Make it interactive", "Don't autoplay, play it on click", "No sound, but react to hovering"]) expect(warned(ask), ask).toEqual([expect.stringContaining("the piece has none")]);
+    for (const ask of ["Rebuild it", "Autoplay it on load, looping", "No hover effects", "Without any click or hover", "It should not be interactive", "Keep it non-interactive", "Don't react to clicks", "Play on load instead of on click", "Animate the cursor clicking", "Add our press release headline", "An impressive express delivery card"]) expect(warned(ask), ask).toEqual([]);
+    expect(warned("Lift it on hover, open it on click")).toHaveLength(2);
+    expect(warned("Lift it on hover and make it interactive")).toHaveLength(1);
+    // The later word wins.
+    expect(warned("Lift it on hover", none, "Remove the hover")).toEqual([]);
+    expect(warned("Rebuild it", none, "Now open it on click")).toHaveLength(1);
+    expect(warned("Lift it on hover", still)).toEqual([expect.stringContaining("changes nothing")]);
+    // Another trigger is not the one asked for.
+    expect(warned("Open it on click", FORMAT_EXAMPLE)).toHaveLength(1);
+  });
+  it("stores the warning with the version, and a selected run says what it cannot do", async () => {
+    const source = project().source, p = motion().createProject({ title: "Clip", request: "Lift the card on hover", source, brief: [] });
+    await send(informed(p.id), "motion_submit_spec", { baseRevision: 0, spec: none });
+    expect(motion().version(p.id, 1)!.warnings).toContain("A hover interaction was asked for, but the piece has none. Send the whole spec to fix this; a patch cannot.");
+    const part = informed(p.id, { baseRevision: 1, selection: ["card"] });
+    expect((await send(part, "motion_submit_spec", { baseRevision: 1, spec: FORMAT_EXAMPLE })).status).toBe(403);
+    expect((await send(part, "motion_patch_spec", { baseRevision: 1, patch: fade() })).text).toContain("A run on selected parts cannot add or change interactions.");
+    expect(motion().version(p.id, 2)!.warnings.join()).toContain("Run again with no parts selected.");
+    expect(briefPages(motion().project(p.id)!, part.run, () => motion().base(p.id, 2)).join("\n")).toContain("this run cannot add it");
+  });
+  it("are taught to the maker, and checked by the auditor", async () => {
+    const p = project(); await send(informed(p.id), "motion_submit_spec", { baseRevision: 0, spec: spec() });
+    const pages = (over = {}) => briefPages(motion().project(p.id)!, run(p.id, { baseRevision: 1, ...over }).run, () => motion().base(p.id, 1)).join("\n");
+    expect(pages()).toContain("that is a requirement");
+    const auditor = run(p.id, { model: "gpt-6.3-astra", role: "auditor", baseRevision: 1 });
+    expect(briefPages(motion().project(p.id)!, auditor.run, () => motion().base(p.id, 1)).join("\n")).toContain("Interactions the request asks for must be in the stored spec");
+    expect(systemRules(auditor.run)).toContain("nobody asked for");
+  });
+  it.skipIf(!resolveFfmpeg() || !resolveChromium())("shows an auditor the states that come after the video's end", async () => {
+    const p = project([], clip()), made = spec({ durationMs: 2000 });
+    await send(informed(p.id), "motion_submit_spec", { baseRevision: 0, spec: made });
+    const seen = await send(informed(p.id, { model: "gpt-6.3-astra", role: "auditor", baseRevision: 1 }), "motion_view_frames", { timesMs: [500, 1800] });
+    expect(seen.text).toContain("1 = 500 ms, 2 = 1800 ms (after the video's end; beside its last frame)");
+    expect(seen.images).toHaveLength(1);
   });
 });
 
