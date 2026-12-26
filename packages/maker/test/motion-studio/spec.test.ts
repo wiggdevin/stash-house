@@ -92,7 +92,9 @@ describe.skipIf(!canRender)("scoring a spec with no manifest", { timeout: 120_00
   const w = workDir(), reference = w.path("reference.mp4"); let measurement: Measurement;
   beforeAll(async () => {
     await exportMp4(specPage(ad()), { width: 640, height: 360, fps: 30, out: reference }); measurement = await measureVideo(reference);
-    const shown = await withMotionPage(specPage(ad()), { width: 640, height: 360 }, {}, (m) => m.rects()); wordsAt = [0, 1, 2].map((i) => shown[`line.${i}`]!.own[0]);
+    const shown = await withMotionPage(specPage(ad()), { width: 640, height: 360 }, {}, (m) => m.rects()); const words = [0, 1, 2].map((i) => shown[`line.${i}`]!.own); wordsAt = words.map((o) => o[0]);
+    // In any font there is a space between them.
+    for (const i of [1, 2]) expect(words[i]![0] - (words[i - 1]![0] + words[i - 1]![2])).toBeGreaterThan(4);
   }, 120_000);
   afterAll(() => w.clean());
   const score = (t: Twist = {}): Promise<SpecScore> => scoreSpec({ reference, measurement, spec: ad(t) }), said = (r: SpecScore) => r.summary.corrections.join("\n"), named = (r: SpecScore) => new Set(r.pairs.map((p) => p.part));

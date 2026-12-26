@@ -110,10 +110,14 @@ if [ "$part" != all ]; then
 fi
 
 if [ "$part" = renders ]; then
+  # Both run, whatever the first one says, so that one run of the job shows everything that is wrong.
+  failed=""
   echo "check: test @stash/maker"
-  pnpm --filter @stash/maker test
-  echo "check: test @stash/web (${#web_renders[@]} render test files)"
-  pnpm --filter @stash/web test "${web_renders[@]}"
+  pnpm --filter @stash/maker test || failed=" @stash/maker"
+  # The lists in tools/ci still leave files out here (apps/web/vitest.config.ts), so fewer may run than are named.
+  echo "check: test @stash/web (the render test files)"
+  pnpm --filter @stash/web test "${web_renders[@]}" || failed="$failed @stash/web"
+  if [ -n "$failed" ]; then echo "check: render tests failed in:$failed" >&2; exit 1; fi
   echo "check: ok (renders)"
   exit 0
 fi

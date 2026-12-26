@@ -53,7 +53,7 @@ describe("clip graph & helpers", () => {
     expect(resolveFfmpeg({ PATH }, at("/usr/bin", BREW))).toEqual(both(BREW));
     expect(resolveFfmpeg(set, at("/usr/bin", BREW, "/x"))).toEqual(both("/x"));
     expect(resolveFfmpeg(set, at("/usr/bin"))).toEqual(both("/usr/bin"));
-    // A folder on PATH that is not absolute is passed over, and so is one that holds only one of the two.
+    // A folder on PATH that is not absolute is passed over. One program without the other is not enough.
     expect([resolveFfmpeg({ PATH: ":.:bin:~/bin" }, (p) => !p.startsWith(BREW)), resolveFfmpeg({}, at("/usr/bin")), resolveFfmpeg({ PATH }, (p) => p === "/b/ffmpeg")]).toEqual([null, null, null]);
 
     const root = mkdtempSync(join(tmpdir(), "clip-path-")), [folders, plain, good] = ["folders", "plain", "good"].map((d) => join(root, d)) as [string, string, string];
@@ -122,12 +122,12 @@ describe.skipIf(!bins)("renderClip (real ffmpeg)", () => {
 
   it("renders cut+fade, checked MP4 with progress/cleanup, and enforces trim/size/abort/missing-ffmpeg", async () => {
     const tCutFade = timeline({ overlays: [], segments: [{ id: "a", itemId: "it_a", part: null, inS: 0.5, durationS: 2, fit: "cover", muted: false }, { id: "b", itemId: "it_b", part: null, inS: 0, durationS: 1.5, fit: "contain", transition: "cut" }, { id: "c", itemId: "it_c", part: null, inS: 0, durationS: 3, fit: "cover", transition: "fade" }] as never });
-    const r0 = await renderClip({ timeline: tCutFade, sources: sources(), tmpPath: join(dir, ".r0.tmp.mp4"), finalPath: join(dir, "r0.mp4") }, { launch: pngLaunch(640, 360) });
+    const r0 = await renderClip({ timeline: tCutFade, sources: sources(), tmpPath: join(dir, ".r0.tmp.mp4"), finalPath: join(dir, "r0.mp4") }, { launch: pngLaunch(640, 360), chromiumPath: "/not/used" });
     expect(r0.expectedS).toBeCloseTo(6);
     expect(Math.abs((await probeMedia(bins!.ffprobe, join(dir, "r0.mp4"))).durationS! - 6)).toBeLessThanOrEqual(0.15);
 
     const progress: number[] = [];
-    const r1 = await renderClip({ timeline: timeline(), sources: sources(), tmpPath: join(dir, ".r1.tmp.mp4"), finalPath: join(dir, "r1.mp4"), onProgress: (p) => progress.push(p) }, { launch: pngLaunch(640, 360) });
+    const r1 = await renderClip({ timeline: timeline(), sources: sources(), tmpPath: join(dir, ".r1.tmp.mp4"), finalPath: join(dir, "r1.mp4"), onProgress: (p) => progress.push(p) }, { launch: pngLaunch(640, 360), chromiumPath: "/not/used" });
     expect(r1.expectedS).toBeCloseTo(6);
     const p1 = await probeMedia(bins!.ffprobe, join(dir, "r1.mp4"));
     expect(p1).toMatchObject({ width: 640, height: 360, videoCodec: "h264", audioCodec: "aac" });

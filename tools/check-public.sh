@@ -11,4 +11,6 @@ export STASH_DATA_HOME="$d/home" STASH_DB="$d/stash.db" STASH_CANVAS_DB="$d/canv
 # Insights stay off whatever the caller's shell says: no background worker and no local model server.
 export STASH_INSIGHTS=0 STASH_INSIGHTS_CATCHUP=0 STASH_OLLAMA_URL=off
 unset STASH_SYNC_URL NEXT_PUBLIC_STASH_SYNC_URL
+# All of the check, not the part that one CI job runs.
+unset STASH_CHECK_PART
 bash tools/check.sh

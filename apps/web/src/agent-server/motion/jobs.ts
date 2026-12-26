@@ -22,7 +22,7 @@ export type MotionJobState = { waiting: true } | { waiting: false; ratio: number
 const WAITING_MAX = 6, GRACE_MS = 4000, REASONS: ReadonlySet<string> = new Set<MotionJobReason>(["timeout", "unavailable", "too_large", "too_long", "no_video"]);
 /** Only what the job needs to find its programs. Its own temporary files go into its folder. */
 const environment = (dir: string): NodeJS.ProcessEnv => ({
-  ...Object.fromEntries(["PATH", "HOME", "LANG", "STASH_FFMPEG_PATH", "STASH_FFPROBE_PATH", "STASH_CHROMIUM_PATH", "PLAYWRIGHT_BROWSERS_PATH"].flatMap((k) => (process.env[k] ? [[k, process.env[k]]] : []))),
+  ...Object.fromEntries(["PATH", "HOME", "LANG", "STASH_FFMPEG_PATH", "STASH_FFPROBE_PATH", "STASH_CHROMIUM_PATH", "PLAYWRIGHT_BROWSERS_PATH", "XDG_CACHE_HOME"].flatMap((k) => (process.env[k] ? [[k, process.env[k]]] : []))),
   TMPDIR: dir, NODE_ENV: "production",
 });
 const cancelled = () => new MotionJobError("cancelled", "Stopped.");
