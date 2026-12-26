@@ -71,7 +71,9 @@ export function interactionsLine({ spec, doc, markup }: Pick<Preview, "spec" | "
   const name = (id: string) => {
     const el = markup.parts.get(id)!.el;
     const label = spec.slots.find(s => s.id === el.slot)?.label ?? el.attrs.find(([key]) => key === "aria-label")?.[1];
-    return `“${label || copyText(spec, el).trim() || id}”`;
+    // A part with no label goes by its words, and those can be a paragraph.
+    const words = Array.from(label || copyText(spec, el).trim() || id);
+    return `“${words.length > 40 ? `${words.slice(0, 39).join("").trimEnd()}…` : words.join("")}”`;
   };
   const acts = [...new Set(doc.interactions.filter(i => Object.hasOwn(ACTS, i.trigger))
     .map(i => `${ACTS[i.trigger]} ${i.part === undefined ? "the piece" : name(i.part)}`))];

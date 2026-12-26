@@ -33,6 +33,31 @@ describe.skipIf(!CHROME)("trying the piece", () => {
   beforeAll(async () => { browser = await chromium.launch({ executablePath: CHROME!, env: chromiumEnv(), chromiumSandbox: true }); }, 60_000);
   afterAll(async () => { await browser?.close(); });
 
+  it("answers a click with the part hit, and runs nothing, while Try is off", async () => {
+    const page = await browser.newPage({ viewport: { width: 500, height: 400 } });
+    await page.setContent(`<body style="margin:0"></body>`);
+    await page.evaluate(async ({ html, sandbox }) => {
+      const frame = document.createElement("iframe"), w = window as unknown as { ask: (m: object, type: string) => Promise<unknown> };
+      frame.setAttribute("sandbox", sandbox); frame.width = "400"; frame.height = "300"; frame.srcdoc = html; frame.style.border = "0";
+      await new Promise((ok) => { frame.onload = ok; document.body.append(frame); });
+      w.ask = (m, type) => new Promise((ok) => {
+        addEventListener("message", function on(e: MessageEvent) { if (e.data.type === type) { removeEventListener("message", on); ok(e.data); } });
+        frame.contentWindow!.postMessage({ ...m, channel: "test" }, "*");
+      });
+      await w.ask({ type: "init" }, "ready");
+      await w.ask({ type: "seek", t: 1000, seq: 1 }, "settled");
+    }, { html: buildPreview({ spec: piece(), urls: {} }).html, sandbox: SANDBOX });
+    const frame = page.frames()[1]!;
+    const count = () => frame.evaluate(() => document.querySelector('[data-part="count"]')!.textContent);
+    const at = await frame.evaluate(() => { const r = document.querySelector('[data-part="add"]')!.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; });
+    expect(await count()).toBe("0");
+    await page.mouse.move(at.x, at.y); await page.mouse.down(); await page.mouse.up();
+    const answer = await page.evaluate((point) => (window as unknown as { ask: (m: object, type: string) => Promise<{ id: string }> }).ask({ type: "hit", point, ticket: 1 }, "hit"), at);
+    expect(answer.id).toBe("add");
+    expect(await count()).toBe("0");
+    await page.close();
+  }, 60_000);
+
   it.each([
     { width: 1300, reducedMotion: "no-preference" }, { width: 390, reducedMotion: "no-preference" }, { width: 390, reducedMotion: "reduce" },
   ])("runs its interactions by mouse and keyboard at $width px, motion $reducedMotion", async ({ width, reducedMotion }) => {

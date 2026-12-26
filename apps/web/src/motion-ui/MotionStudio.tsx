@@ -490,7 +490,7 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
         <Stage project={project} preview={preview} generation={view.generation} playhead={playhead} selection={selection}
           refresh={refresh} jump={jump} onTime={ms => { if (selection.length) setTime(ms); }}
           select={choose} move={historical || running ? undefined : edit => apply(async () => edit)}
-          score={current && <div aria-live="polite" className="text-xs text-muted-foreground">
+          score={current && <div aria-live="polite" className="min-w-0 whitespace-normal text-xs text-muted-foreground">
             {score ? <Button ref={measurementButton} size="lg" variant="quiet" icon={ChevronDown} pressed={panel === "score"}
               aria-label={scoreText(score)} className="flex-row-reverse gap-1 px-2 text-xs"
               onClick={() => setPanel(panel === "score" ? undefined : "score")}>

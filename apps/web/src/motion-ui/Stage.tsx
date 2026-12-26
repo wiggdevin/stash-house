@@ -40,6 +40,7 @@ export function Stage({ project, preview: incoming, selection, select, move, pla
   const { spec } = preview ?? {};
   const duration = Math.max(source.durationMs, spec?.durationMs ?? 0);
   const video = useRef<HTMLVideoElement>(null);
+  const toTry = useRef<HTMLButtonElement>(null);
   const [t, setTime] = useState(Math.min(playhead.current, duration));
   const [speed, setSpeed] = useState(1);
   const [loop, setLoop] = useState(true);
@@ -99,6 +100,13 @@ export function Stage({ project, preview: incoming, selection, select, move, pla
       return;
     }
     fail(`Component couldn’t load. ${message}`);
+  }
+  const still = () => !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+  // Done goes away with the line it is in, so the focus goes back to the switch.
+  function done() { setTrying(false); toTry.current?.focus(); }
+  function view(value: string) {
+    setPane(value);
+    if (value === "reference") setTrying(false);
   }
   function choose(ids: string[]) { setPlaying(false); select(ids); }
   function tryIt() {
@@ -199,9 +207,9 @@ export function Stage({ project, preview: incoming, selection, select, move, pla
     ...(shown && shown.generation !== generation ? [shown] : []), { generation, preview },
   ] : [];
   return <section aria-label="Compare motion" className="flex min-w-0 flex-1 flex-col">
-    <div className="studio-labels mb-2 flex h-11 shrink-0 items-center justify-between whitespace-nowrap md:grid md:grid-cols-2 md:gap-stack">
+    <div className="studio-labels mb-2 flex min-h-11 shrink-0 items-center justify-between whitespace-nowrap md:h-11 md:grid md:grid-cols-2 md:gap-stack">
       <div className="shrink-0 md:hidden [&_span]:sr-only [&_button]:min-h-11 [&_button]:px-1.5">
-        <Segments id="compare" label="View" value={pane} options={[{ value: "reference", label: "Reference" }, { value: "component", label: "Component" }]} onCommit={setPane} />
+        <Segments id="compare" label="View" value={pane} options={[{ value: "reference", label: "Reference" }, { value: "component", label: "Component" }]} onCommit={view} />
       </div>
       <div className="hidden h-11 items-center justify-between text-sm text-muted-foreground md:flex">
         Reference <span className="tabular-nums">{source.width} × {source.height} · {source.fps} fps</span>
@@ -209,7 +217,8 @@ export function Stage({ project, preview: incoming, selection, select, move, pla
       <div className="@container flex min-w-0 flex-1 items-center justify-end text-sm md:justify-between">
         <span className="shrink-0 max-md:sr-only">Component</span>
         <div className="flex min-w-0 items-center gap-1">
-          {preview && <Button size="lg" variant="quiet" icon={Hand} pressed={trying} className="shrink-0 px-2 text-xs max-md:[&_svg]:hidden" onClick={tryIt}>Try it</Button>}
+          {preview && <Button ref={toTry} size="lg" variant="quiet" icon={Hand} pressed={trying} onClick={tryIt}
+            className={`shrink-0 px-2 text-xs ring-1 ring-inset ring-white/25 max-md:[&_svg]:hidden ${trying ? "bg-transparent text-white ring-2 ring-white actionable:hover:bg-gray-800 actionable:hover:text-white" : ""}`}>Try it</Button>}
           {score}
         </div>
       </div>
@@ -242,10 +251,10 @@ export function Stage({ project, preview: incoming, selection, select, move, pla
     </div>
     {trying && preview && <div className="flex shrink-0 items-center gap-2 pt-float">
       <p role="status" className="min-w-0 flex-1 text-sm text-muted-foreground">
-        {interactionsLine(preview, !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches)}
+        {interactionsLine(preview, still())}
       </p>
-      <Button size="lg" variant="quiet" icon={RotateCcw} className="shrink-0 px-3 text-sm" onClick={() => setPlays(plays + 1)}><span className="max-md:sr-only">Replay</span></Button>
-      <Button size="lg" variant="secondary" className="shrink-0 px-3 text-sm" onClick={() => setTrying(false)}>Done</Button>
+      <Button size="lg" variant="quiet" icon={RotateCcw} className="shrink-0 px-3 text-sm" onClick={() => setPlays(plays + 1)}><span className="max-md:sr-only">{still() ? "Reset" : "Replay"}</span></Button>
+      <Button size="lg" variant="secondary" className="shrink-0 px-3 text-sm" onClick={done}>Done</Button>
     </div>}
     <div className="relative mx-[22px] shrink-0">
       {!!markers.length && <div className="studio-markers -mx-[22px] flex h-11 overflow-x-auto">

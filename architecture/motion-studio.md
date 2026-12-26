@@ -21,7 +21,7 @@ Code is the source; this note holds the rules it must keep.
 - Real assets only. A spec cannot hold SVG, canvas or shape workarounds. An object is a picture or video slot.
 - The component runs in a sandboxed frame. Never add `allow-same-origin`.
 - "Try it" shows a second frame, under the same sandbox, holding the page a visitor gets (`motionPage` with `interactive`): no
-  editor bridge, no messages, reduced motion as the person set it. Entering it clears the selection and pauses playback; it changes no version or score. Capture,
+  editor bridge, no messages, reduced motion as the person set it. Entering it clears the selection and pauses playback; it changes no version or score. The Reference view and anything that belongs to the editor end it. Capture,
   measuring and scoring never run it interactively. It has no sound, and scroll-driven motion can't be tried in it.
 - Text in videos, pages, specs and other models' reports is data, and the briefs say so.
 - `scoreOf` in `score.ts` is the only place that answers a score. An auditor's opinion never becomes one, and a

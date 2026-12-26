@@ -2504,10 +2504,11 @@ it("swaps the editor's frame for the visitor's page while trying, and back", asy
   expect(tried.srcdoc).not.toContain("pointer-events:auto");
   expect(screen.getByTestId("motion-surface").className).toContain("invisible");
   expect(screen.getByText(/^Try it: press and hold “Add”\. Tab reaches them too\. Reduced motion is on/)).toBeTruthy();
-  click("Replay");
+  click("Reset");
   expect(field("Component to try")).not.toBe(tried);
 
   click("Done");
+  expect(document.activeElement).toBe(button("Try it"));
   expect(screen.queryByLabelText("Component to try")).toBeNull();
   expect(screen.getByTestId("motion-surface").className).not.toContain("invisible");
   expect(playhead()).toBe(at);
@@ -2515,12 +2516,28 @@ it("swaps the editor's frame for the visitor's page while trying, and back", asy
   hit("title");
   expect(screen.getByLabelText(scoped)).toBeTruthy();
 
+  // The reference view has no piece to try.
+  click("Try it");
+  fireEvent.click(screen.getByRole("radio", { name: "Reference" }));
+  expect(screen.queryByLabelText("Component to try")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Done" })).toBeNull();
+  fireEvent.click(screen.getByRole("radio", { name: "Component" }));
+
   // Anything that belongs to the editor ends it: here the timeline.
   click("Try it");
   fireEvent.change(field("Playhead"), { target: { value: "500" } });
   expect(screen.queryByLabelText("Component to try")).toBeNull();
   expect(edit).not.toHaveBeenCalled();
   expect(run).not.toHaveBeenCalled();
+});
+
+it("cuts a long name for a part that only its words name", () => {
+  const spec = card();
+  const words = "Read every word of this long note before you go on to the next part of it";
+  const preview = buildPreview({ spec: {
+    ...spec, html: spec.html.replace("Today &amp; later", words), interactions: [{ id: "over", trigger: "hover", part: "title", from: "start", to: "ready" }],
+  }, urls: {} });
+  expect(interactionsLine(preview, false)).toBe("Try it: hover “Read every word of this long note befor…”. Tab reaches them too.");
 });
 
 it("says so when a piece only plays on load", () => {
