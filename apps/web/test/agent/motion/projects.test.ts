@@ -64,6 +64,16 @@ describe("reading projects", () => {
     const p = await started(); run(p.id, { baseRevision: 1 });
     expect((await open(p.id)).run).toBeNull();
   });
+  it("opens and changes a piece with a word cut into letters, stored before the check remarked on that", async () => {
+    const letters = ["O", "R", "L", "A"], base = spec(), cut = spec({
+      html: base.html + letters.map((_, i) => `<p data-part="cut-${i}" data-slot="cut-${i}"></p>`).join(""), slots: [...base.slots, ...letters.map((value, i) => ({ id: `cut-${i}`, kind: "text", value }))],
+      styles: { ...base.styles, ...Object.fromEntries(letters.map((_, i) => [`cut-${i}`, { x: i * 40, y: 0, width: 36, height: 40 }])) }, fit: { ...base.fit, ...Object.fromEntries(letters.map((_, i) => [`cut-${i}`, { mode: "stretch" }])) },
+    }), id = withMedia(cut);
+    expect((await open(id)).versions).toMatchObject([{ revision: 1, warnings: [] }]);
+    const v = await versionRoute(get(), at(id, 1)); expect([v.status, (await v.json() as { spec: unknown }).spec]).toEqual([200, cut]);
+    expect(await edit(id, 1, { op: "copy", target: { slot: "cut-0" }, value: "E" })).toMatchObject({ status: 201, revision: 2, warnings: [] }); expect(String(exportProject(scope(), id, 2, "html").parts[0])).toContain('data-part="cut-0"');
+    expect(await undo(id, 2)).toMatchObject({ status: 201, revision: 3 }); expect(text(id, 3)).toBe(text(id, 1));
+  });
 });
 
 describe("the title of an export", () => {

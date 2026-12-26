@@ -198,11 +198,36 @@ describe("validation, the harder cases", () => {
     const tall = (slant: number) => ({ ...withHtml('<p data-part="word">Tall</p>'), styles: { word: { width: 40, height: 200 } }, fit: { word: { mode: "stretch", slant } } });
     expect(errorsOf(tall(20))).toContain("word: a slant of 20 degrees moves the top of a 200 px tall box 73 px sideways, and the box is 40 px wide; use a smaller slant or a wider box"); expect(errorsOf(tall(-20))).toContain("a slant of -20 degrees"); expect(errorsOf(tall(10))).toBe("");
   });
+  const row = (texts: string[], mode = "stretch", tags = { box: "", letter: "" }) => ({ ...withHtml(texts.map((x, i) => `<div data-part="box${i}"${tags.box}><p data-part="p${i}"${tags.letter}>${x}</p></div>`).join("")), styles: Object.fromEntries(texts.map((_, i) => [`p${i}`, { width: 40, height: 90 }])), fit: Object.fromEntries(texts.map((_, i) => [`p${i}`, { mode }])) });
   it("says so when a stretched word is cut into letters, as nobody can type another in its place", () => {
-    const row = (texts: string[], mode = "stretch") => ({ ...withHtml(texts.map((x, i) => `<div data-part="box${i}"><p data-part="p${i}">${x}</p></div>`).join("")), styles: Object.fromEntries(texts.map((_, i) => [`p${i}`, { width: 40, height: 90 }])), fit: Object.fromEntries(texts.map((_, i) => [`p${i}`, { mode }])) });
     expect(warningsOf(row(["O", "R", "LA"]))).toBe("p0: 3 stretched parts in a row hold one or two letters each (p0, p1, p2), so nobody can type another word here; make each word one part with one text slot");
     for (const fine of [row(["ORLA"]), row(["O", "R"]), row(["O", "R", "QUIST", "L", "A"]), row(["O", "R", "L"], "shrink"), row(["1", "2", "3"])]) expect(warningsOf(fine)).not.toContain("nobody can type");
     const moving = { ...row(["O", "R", "L"]), tracks: [{ id: "up", target: { part: "p1" }, prop: "y", keys: [{ t: 0, v: 9 }, { t: 300, v: 0 }], source: estimated }] }; expect(warningsOf(moving)).not.toContain("nobody can type");
+  });
+  it("leaves letters alone that move on their own, by a stagger or by the box around each", () => {
+    const word = ["O", "R", "L", "A"], keys = [{ t: 0, v: 0 }, { t: 300, v: 1 }], group = ' data-group="letters"', target = { group: "letters" }, stagger = { eachMs: 40 };
+    const letters = row(word, "stretch", { box: "", letter: group }), boxes = row(word, "stretch", { box: group, letter: "" });
+    expect(warningsOf({ ...letters, tracks: [{ id: "in", target, prop: "opacity", keys, stagger, source: estimated }] })).toBe("");
+    expect(warningsOf({ ...boxes, tracks: [{ id: "in", target, prop: "scale", keys, stagger, source: estimated }] })).toBe("");
+    expect(warningsOf({ ...row(word), tracks: word.map((_, i) => ({ id: `in${i}`, target: { part: `box${i}` }, prop: "rotate", keys: keys.map((k) => ({ ...k, t: k.t + i * 50 })), source: estimated })) })).toBe("");
+    // Moving all at once is the word moving, not its letters.
+    expect(warningsOf({ ...letters, tracks: [{ id: "in", target, prop: "opacity", keys, source: estimated }] })).toContain("p0: 4 stretched parts");
+    const whole = row(word); expect(warningsOf({ ...whole, html: `<div data-part="word">${whole.html}</div>`, tracks: [{ id: "in", target: { part: "word" }, prop: "scale", keys, source: estimated }] })).toContain("p0: 4 stretched parts");
+    // Text split for an effect stays one part with one slot.
+    const split = ad(); split.slots[1] = { id: "headline", kind: "text", value: "ORLA" }; expect(warningsOf(split)).toBe("");
+  });
+  it.each([
+    ["a hyphen", ["C", "O", "-", "O", "P"]], ["a hyphen that does not break", ["T", "‑", "S", "H", "I", "R", "T"]], ["an apostrophe", ["D", "O", "N", "'", "T"]], ["a curly apostrophe", ["D", "O", "N", "’", "T"]],
+    ["Greek", ["Ω", "Μ", "Ε", "Γ", "Α"]], ["Hebrew", ["ש", "ל", "ו", "ם"]], ["Chinese", ["東", "京", "都"]], ["accents of their own", ["V", "i", "e\u0323\u0302", "t"]], ["Thai", ["ที่", "นี่", "ดี"]], ["Hindi", ["क्ष", "मा", "क्\u200dष"]],
+  ])("reads a cut word whole, with %s in it", (_name, texts) => { expect(warningsOf(row(texts))).toMatch(new RegExp(`^p0: ${texts.length} stretched parts in a row`)); });
+  it("takes whole short words, and letters shown one after another, for what they are", () => {
+    for (const fine of [["GO", "TO", "IT"], ["東京", "大阪", "京都"], ["I", "AM", "HE"], ["-", "-", "-"], ["1", "-", "2"]]) expect(warningsOf(row(fine))).toBe("");
+    const scenes = (parts: string[][]) => parts.map((p, i) => ({ id: `s${i}`, name: `Scene ${i}`, startMs: i * 500, endMs: i * 500 + 500, parts: p }));
+    expect(warningsOf({ ...row(["N", "O", "W"]), scenes: scenes([["box0"], ["box1"], ["box2"]]) })).toBe(""); expect(warningsOf({ ...row(["N", "O", "W"]), scenes: scenes([["box0", "box1", "box2"]]) })).toContain("p0: 3 stretched parts");
+  });
+  it("still accepts and edits a piece that was stored before cut words were remarked on", () => {
+    const old = row(["O", "R", "L", "A"]), r = validateMotionSpec(old); expect(r.ok && JSON.stringify(r.spec)).toBe(JSON.stringify(old));
+    const typed = apply(good(old), { op: "copy", target: { part: "p0" }, value: "E" }); expect(typed.spec.html).toBe(old.html.replace(">O<", ">E<")); expect(typed.warnings).toEqual([]);
   });
 });
 
