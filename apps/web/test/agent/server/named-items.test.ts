@@ -1,12 +1,15 @@
 // @vitest-environment node
-import { rmSync } from "node:fs";
+import { rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { CreateItemInputSchema, type ChatRequest } from "@stash/schema";
-import { afterAll, expect, it } from "vitest";
+import { afterAll, expect, it, vi } from "vitest";
 import { fixtureScope, sharedFixtureStore } from "../../fixture-store";
 import { tempStore } from "./helpers";
 
 const dir = tempStore("named-items");
-afterAll(() => rmSync(dir, { recursive: true, force: true }));
+writeFileSync(join(dir, "library.json"), JSON.stringify({ version: 1, generated: "fixture", boards: [], items: [] }));
+vi.stubEnv("STASH_DATA_HOME", dir);
+afterAll(() => { vi.unstubAllEnvs(); rmSync(dir, { recursive: true, force: true }); });
 const { buildInspiration } = await import("@/agent-server/inspiration");
 const { buildUserItem } = await import("@stash/data");
 
