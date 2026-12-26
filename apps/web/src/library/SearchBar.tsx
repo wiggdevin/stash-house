@@ -8,7 +8,7 @@ import { createPortal } from "react-dom";
 import { Composer, type ComposerProps } from "@/agent-ui/dock/Composer";
 import { motionProps, panelMotion } from "@/agent-ui/dock/motion";
 import { Picture, uploadPicture } from "@/agent-ui/dock/Pictures";
-import { readablePicture } from "./convert-picture";
+import { CONVERT_ACCEPT, readablePicture } from "./convert-picture";
 import { Button, IconButton, Row, Shortcut, Surface } from "@/ui";
 import { hasOpenTrap } from "./focus-trap";
 import { useHotkey } from "./hotkeys";
@@ -247,7 +247,7 @@ export function SearchBar({ mode, ...props }: ComposerProps & { mode: SearchMode
         if (searching) navigate(searchPath(url, "", picture?.id ?? imageId));
         input.current?.focus();
       }} />}
-      <input hidden aria-label="Choose search picture" data-testid="search-file" type="file" accept="image/*,.heic,.heif" ref={picker} onChange={e => { if (e.target.files?.length) void find(Array.from(e.target.files)); e.target.value = ""; }} />
+      <input hidden aria-label="Choose search picture" data-testid="search-file" type="file" accept={`image/*,${CONVERT_ACCEPT}`} ref={picker} onChange={e => { if (e.target.files?.length) void find(Array.from(e.target.files)); e.target.value = ""; }} />
       <IconButton size="lg" label="Search by image" icon={ImagePlus} onClick={() => picker.current?.click()} />
     </>,
     panel: <>

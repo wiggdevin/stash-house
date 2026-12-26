@@ -2,7 +2,7 @@
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { addSavesWithChange, getStore, listUnfiledItemIds, workspaceMediaPath } from "@stash/data";
+import { addSavesWithChange, getStore, listUnfiledItemIds, revertAgentChange, updateItemWithChange, workspaceMediaPath } from "@stash/data";
 import type { StashItem } from "@stash/schema";
 import { fixtureScope } from "../fixture-store";
 import { post, tempStore, withApproval } from "../agent/server/helpers";
@@ -18,6 +18,8 @@ const itemRoute = await import("@/app/api/items/[id]/route");
 const saves = await import("@/app/api/saves/route");
 const favorites = await import("@/app/api/favorites/[itemId]/route");
 const { listItems } = await import("@/library/server/catalog");
+const { inboxPage } = await import("@/library/server/inbox");
+const { keepPlacedItem } = await import("@/agent-server/runner");
 const { agentStore, settleJobs } = await import("@/agent-server/state");
 
 const store = () => getStore(fixtureScope());
@@ -62,6 +64,30 @@ describe("a finished picture", () => {
     store().removeSaves(((await res.json()) as { createdIds: string[] }).createdIds);
     for (const f of [favorites.PUT, favorites.DELETE]) await f(post(`/api/favorites/${b}`, {}), { params: Promise.resolve({ itemId: b }) });
     expect([isDraft(a), listed(a), isDraft(b), listed(b)]).toEqual([false, true, false, true]);
+  });
+
+  it("is marked in the inbox until it is saved", async () => {
+    const id = await make(), entry = () => inboxPage(store(), { limit: 100 })!.entries.find((e) => e.item.id === id);
+    expect(entry()?.unsaved).toBe(true);
+    await keep.POST(post(`/api/items/${id}/keep`, {}), ctx(id));
+    expect([!!entry(), entry()?.unsaved]).toEqual([true, undefined]);
+  });
+
+  it("can have an assistant's edit undone after it was saved, and stays saved", async () => {
+    const id = await make(), before = store().getItem(id)!, board = store().createBoard({ title: "Edited" });
+    const { change } = updateItemWithChange(store(), { ...before, title: "Renamed" });
+    const saved = addSavesWithChange(store(), board.id, [id]).saves;
+    store().removeSaves(saved.map((s) => s.id));
+    revertAgentChange(store(), change);
+    expect([store().getItem(id)!.title, isDraft(id), listed(id)]).toEqual([before.title, false, true]);
+  });
+
+  it("is saved when the assistant puts it on a canvas, whichever tool it used", async () => {
+    const [a, b] = [await make(), await make()];
+    keepPlacedItem(store(), JSON.stringify({ nodeId: "n1", itemId: a }));
+    keepPlacedItem(store(), JSON.stringify({ nodeId: "n1", changed: "image", before: { itemId: "u_old" }, after: { itemId: b } }));
+    keepPlacedItem(store(), "not a result");
+    expect([isDraft(a), isDraft(b)]).toEqual([false, false]);
   });
 
   it("made onto a board is saved at once", async () => {

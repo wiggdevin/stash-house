@@ -169,6 +169,20 @@ it("moves focus to the next Inbox card, supports selection and undoes dismissal"
   expect(hidden.size).toBe(0);
 });
 
+it("marks an Inbox picture that is not in the library yet, saves it and keeps the keyboard on its row", async () => {
+  let saved = false;
+  fetcher.mockImplementation(async (url) => {
+    if (url.endsWith("/a/keep")) { saved = true; return Response.json({ item: FIXTURES.image }); }
+    return Response.json({ entries: ["a", "b"].map(id => ({ item: makeSummary(id), suggestions: [], ...(id === "a" && !saved ? { unsaved: true } : {}) })), pageInfo, dismissed: 0 });
+  });
+  render(wrap(<Inbox />));
+  expect(await screen.findAllByText("Not in your library yet")).toHaveLength(1);
+  const save = button("Save to library"); save.focus(); fireEvent.click(save);
+  await waitFor(() => expect(screen.queryByText("Not in your library yet")).toBeNull());
+  expect(screen.queryByRole("button", { name: "Save to library" })).toBeNull();
+  await waitFor(() => expect(document.activeElement?.getAttribute("aria-label")).toBe("Tile a"));
+});
+
 it("loads an Inbox picture only when its row comes near the screen", async () => {
   // Covers are the saved originals, often over 10 MB each, and an Inbox page lists 100 of them.
   const cover = { media: { root: "store" as const, path: "a.png" }, width: 3504, height: 2336 };

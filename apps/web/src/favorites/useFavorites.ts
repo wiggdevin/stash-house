@@ -3,6 +3,7 @@ import { appPath, FavoriteResponseSchema, FavoritesListSchema } from "@stash/sch
 import { QueryClient, QueryClientContext, useQuery, type Query } from "@tanstack/react-query";
 import { useCallback, useContext, useMemo } from "react";
 import { draftState, markKept } from "@/agent-ui/drafts";
+import { invalidateLibrary } from "@/library/queries";
 
 const FAVORITES_KEY = ["favorites"] as const;
 const EMPTY: readonly string[] = [];
@@ -66,7 +67,7 @@ export function useFavorites() {
     } finally {
       if (latest.get(itemId) === ticket) latest.delete(itemId);
       pending--;
-      void qc.invalidateQueries(unsaved ? { queryKey: ["items"] } : { predicate: isFavoriteListQuery });
+      if (unsaved) invalidateLibrary(qc); else void qc.invalidateQueries({ predicate: isFavoriteListQuery });
       if (pending === 0) void qc.invalidateQueries({ queryKey: FAVORITES_KEY });
     }
   }, [qc]);

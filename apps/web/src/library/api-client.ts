@@ -55,7 +55,6 @@ export const api = {
   /** Saves a picture that was made but not saved yet. */
   keepItem: (id: string): Promise<StashItem> => call(appPath(`/api/items/${encodeURIComponent(id)}/keep`), ItemResponseSchema, { method: "POST" }).then((r) => r.item),
   /** Deletes one of the workspace's own items and its file, for good. */
-  deleteItem: (id: string) => call(appPath(`/api/items/${encodeURIComponent(id)}`), z.object({ deleted: z.string() }), { method: "DELETE" }),
   boards: (signal?: AbortSignal) => call(appPath("/api/boards"), BoardListSchema, { signal }).then((r) => r.boards),
   board: (id: string, signal?: AbortSignal) => call(appPath(`/api/boards/${encodeURIComponent(id)}`), z.object({ board: BoardSchema, children: z.array(BoardSchema) }), { signal }),
   createBoard: (input: { title: string; parentId?: string | null; description?: string | null }): Promise<Board> =>

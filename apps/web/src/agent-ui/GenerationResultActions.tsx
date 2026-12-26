@@ -18,13 +18,14 @@ import { onEnterSubmit, onEscape, PromptLimit } from "./shared";
 import { useThreadActions } from "./thread/actions";
 import { coverSrc, type ResultCardItem } from "./thread/ResultCard";
 
-function Thumbnail({ itemId }: { itemId: string }) {
+/** `placed`: made for a canvas, so it is in the library even when it cannot be read just now. */
+function Thumbnail({ itemId, placed }: { itemId: string; placed: boolean }) {
   const [src, setSrc] = useState<string | null>();
-  useEffect(() => { const c = new AbortController(); api.item(itemId, c.signal).then((item) => { markDrafts([itemId], item.provenance.generation?.draft ? "draft" : "kept"); setSrc(coverSrc(item.cover?.media ?? (item.kind === "image" ? item.payload.media : null))); }, (e) => { if (c.signal.aborted) return; setSrc(null); if (!(e instanceof ApiError && e.status === 404)) markDrafts([itemId], "draft"); }); return () => c.abort(); }, [itemId]);
+  useEffect(() => { const c = new AbortController(); api.item(itemId, c.signal).then((item) => { markDrafts([itemId], item.provenance.generation?.draft ? "draft" : "kept"); setSrc(coverSrc(item.cover?.media ?? (item.kind === "image" ? item.payload.media : null))); }, (e) => { if (c.signal.aborted) return; setSrc(null); if (e instanceof ApiError && e.status === 404) markDrafts([itemId], "gone"); else if (!placed) markDrafts([itemId], "draft"); }); return () => c.abort(); }, [itemId, placed]);
   return <div className="grid size-20 shrink-0 place-items-center overflow-hidden rounded-media bg-raised max-sm:size-24">{src ? <PreviewImg src={src} sizes="96px" fallbackWidth={320} alt="Generated image" onFail={() => setSrc(null)} className="size-full object-contain" /> : src === null ? <ImageOff className="size-4 text-muted-foreground" aria-label="Preview unavailable" /> : null}</div>;
 }
 function ResultButtons({ jobs, batch = false, editing = false }: { jobs: GenJob[]; batch?: boolean; editing?: boolean }) {
-  const drafts = useDrafts(), ids = jobs.map((j) => j.itemId), unsaved = ids.some((id) => drafts.get(id) === "draft") ? ids.filter((id) => drafts.get(id) !== "kept") : [];
+  const drafts = useDrafts(), ids = jobs.map((j) => j.itemId), unsaved = ids.some((id) => drafts.get(id) === "draft") ? ids.filter((id) => (drafts.get(id) ?? "draft") === "draft") : [];
   const { placeItems, pick, feedback } = useThreadActions(true), items: ResultCardItem[] = jobs.map((j) => ({ itemId: j.itemId, title: j.prompt, cover: null }));
   return (
     <>
@@ -69,7 +70,7 @@ export function GenerationResultActions({ job, request, approvalKey, status, mar
   return (
     <div data-testid="agent-generation-result" data-status={job.status} className="mt-2 flex flex-1 flex-col justify-center gap-2">
       <div className="flex items-center gap-3">
-        {ready && <Thumbnail itemId={job.itemId} />}
+        {ready && <Thumbnail itemId={job.itemId} placed={!!(job.canvasId || job.frameId)} />}
         <div className="min-w-0 flex-1">
           <p role="status" className={cn("font-medium", ready ? "text-foreground" : "text-destructive")}>{ready ? "Ready" : "Failed"}</p>
           {status !== "Failed" && <p data-testid="agent-estimate-status" className="break-words text-muted-foreground">{ready && draft === "draft" ? `${status} · Not in your library yet` : ready && draft === "kept" && !job.landing ? `${status} · In your library` : status}</p>}

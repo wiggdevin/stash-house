@@ -3,6 +3,7 @@ import { AGENT_DEFAULT_MODEL, AGENT_MODEL_REGISTRY, AgentModelSchema, appPath, P
 import { Cable, Check, ChevronDown, Ellipsis, PanelBottom, PanelRight, Loader2, MessageSquarePlus, Navigation, Pin, PinOff, TriangleAlert, Undo2, Zap } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { QueryClientContext } from "@tanstack/react-query";
 import { edgeFadeOfY } from "@/canvas/useEdgeFade";
 import { GeneratedBlock, PanelAnswer } from "@/genui";
 import { Bubble, Button, IconButton, Prose, Row, Surface, Tooltip } from "@/ui";
@@ -439,6 +440,9 @@ function ActiveEstimateCard({ estimate, request, reference, live = false, settle
   useEffect(() => () => void (cardKey && publishCard(cardKey, null)), [cardKey]);
   const finished = job && (job.status === "success" || job.status === "failure") && job.outcome !== "unknown" && rec?.state !== "unconfirmed" ? job : null;
   useEffect(() => { if (finished) settle(estimate, finished); }, [finished, estimate, settle]);
+  // A picture just made waits in the inbox until it is saved.
+  const queries = useContext(QueryClientContext), madeId = !fromHistory && finished?.status === "success" ? finished.id : null;
+  useEffect(() => { if (madeId) void queries?.invalidateQueries({ queryKey: ["inbox"] }); }, [madeId, queries]);
   const reported = useRef<string | null>(null);
   useEffect(() => { if (!collection?.key || !job || (job.status !== "success" && job.status !== "failure") || reported.current === job.id) return; reported.current = job.id; const known = reference ?? collection.references?.job(job); if (!known || known.status === "pending") collection.refresh(); }, [collection, job, reference]);
 
@@ -447,7 +451,7 @@ function ActiveEstimateCard({ estimate, request, reference, live = false, settle
   useLayoutEffect(() => { const el = card.current; if (!el) return; if (offers) { el.style.minHeight = ""; height.current = el.offsetHeight; } else el.style.minHeight = (preserveHeight || finished) && height.current ? `${height.current}px` : ""; }, [offers, options, shown, req, preserveHeight, finished]);
   useEffect(() => { if (followUp && !fromHistory) { card.current?.focus({ preventScroll: true }); card.current?.scrollIntoView?.({ block: "nearest" }); } }, [followUp, fromHistory]);
 
-  const target = [e.aspect || (e.width && e.height ? `${e.width} × ${e.height}` : null), e.frame?.name || e.frame?.id || req?.canvas?.frameId || (req?.canvas ? "Canvas" : "Library")].filter(Boolean).join(" · ");
+  const target = [e.aspect || (e.width && e.height ? `${e.width} × ${e.height}` : null), e.frame?.name || e.frame?.id || req?.canvas?.frameId || (req?.canvas ? "Canvas" : "This chat")].filter(Boolean).join(" · ");
   const runLabel = runs ? `Run · ${plural(e.credits, "credit")}` : "Check price", frameText = frameNote(e);
   return (
     <div ref={card} data-testid="agent-estimate-card" tabIndex={followUp ? -1 : undefined} className={cn(CARD_BOX, "relative flex min-w-0 flex-col focus-visible:outline-2 focus-visible:outline-white/60", preserveHeight && "min-h-[222px] max-sm:min-h-[256px]")}>

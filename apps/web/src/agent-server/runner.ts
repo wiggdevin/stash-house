@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { agentChangeMarks, assertOutsideDataHome, clearAgentChangeMarks, defaultStorePath, endAgentRun, getIdentityStore, getStore, isStoreAccessError, liveAgentRun, ReceiptStore, repoRoot, startAgentRun, type AgentStore, type Store } from "@stash/data";
+import { agentChangeMarks, assertOutsideDataHome, clearAgentChangeMarks, defaultStorePath, endAgentRun, getIdentityStore, getStore, isStoreAccessError, keepItem, liveAgentRun, ReceiptStore, repoRoot, startAgentRun, type AgentStore, type Store } from "@stash/data";
 import {
   AGENT_ACTIVE_TOOL_NAMES, AGENT_MAX_GENERATIONS_PER_RUN, AGENT_MAX_REMOVALS_PER_RUN, AGENT_MODEL_REGISTRY,
   agentModelEntry, agentModelFor, agentToolFullName, CANVAS_READ_TOOLS, CANVAS_WRITE_TOOLS, frictionInstructions, sanitizeResearchPayload,
@@ -427,6 +427,15 @@ export function researchPayloadOf(text: string): ResearchToolPayload | null {
   return results.length || warnings.length ? { results, warnings } : null;
 }
 
+/** Tools that put one library item on the canvas. */
+const PLACES_ITEM: ReadonlySet<AgentToolName> = new Set<AgentToolName>(["place_item", "add_layer", "replace_image"]);
+/** A made picture the assistant puts on a canvas is in use, so it is saved to the library, as when the user places it. */
+export function keepPlacedItem(store: Store, text: string): void {
+  const data = parseResult(text) as { itemId?: unknown; after?: { itemId?: unknown } } | null, id = data?.itemId ?? data?.after?.itemId;
+  if (typeof id !== "string" || !ITEM_ID.test(id)) return;
+  try { keepItem(store, id); } catch (e) { console.warn("could not save a placed picture to the library", e instanceof Error ? e.message : e); }
+}
+
 const storeResolver = (itemId: string, store: Store): ReturnType<ItemResolver> => { const s = findSummary(itemId, store); return s ? { title: s.title, cover: s.cover?.media ?? null } : null; };
 
 export function resultItems(name: AgentToolName, text: string, resolve: ItemResolver): ToolResultItem[] | undefined {
@@ -849,6 +858,7 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
       }
       const i = openEstimates.indexOf(callId);
       if (i >= 0) openEstimates.splice(i, 1);
+      if (ok && PLACES_ITEM.has(name)) keepPlacedItem(store.store, text);
       const items = ok ? resultItems(name, text, (id) => storeResolver(id, store.store)) : undefined;
       if (ok && name === "search_library") for (const it of items ?? []) live.siteSourceItemIds?.add(it.itemId);
       if (ok && name === "compose_ad" && panel) { const made = parseResult(text); if (made && typeof made === "object" && typeof (made as { frameId?: unknown }).frameId === "string") panel.composed((made as { frameId: string }).frameId); }

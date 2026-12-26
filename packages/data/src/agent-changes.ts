@@ -741,10 +741,21 @@ function chromeContent(r: ChromeRowSnapshot): Content {
     return { scopeKey: r.scopeKey, config: parsed };
   } catch { return { scopeKey: r.scopeKey, config: r.configJson }; }
 }
+/** Item JSON without the mark of a made picture that is not saved yet: saving it is not an edit, so it neither blocks an undo nor is taken back by one. */
+function withoutDraft(json: string): string {
+  if (!json.includes('"draft":true')) return json;
+  try {
+    const item = JSON.parse(json) as { provenance?: { generation?: { draft?: true } } };
+    if (!item.provenance?.generation?.draft) return json;
+    delete item.provenance.generation.draft;
+    return JSON.stringify(item);
+  } catch { return json; }
+}
 const contentOf = (entity: RowEntity) => (r: object): Content => {
   if (entity === "chrome") return chromeContent(r as ChromeRowSnapshot);
   const c = withoutStamp(r);
   for (const f of PLACE[entity]) delete c[f];
+  if (entity === "item") c.json = withoutDraft(String(c.json));
   return c;
 };
 const changedFields = (b: Content, a: Content): string[] => Object.keys(b).filter((k) => !same(b[k], a[k]));
@@ -1389,7 +1400,7 @@ function applyRevert(store: Store, change: StoreAgentChange): UndoCounts {
     const insights = items.some((d) => d.before && d.after && pictureOf(d.before.json) !== pictureOf(d.after.json)) && store.withInsights(hasItemInsightsSchema);
     const insItem = store.prepare("INSERT INTO items (workspace_id, created_by, id, kind, json, created_at, updated_at) VALUES (:workspace, ?,?,?,?,?,?)");
     for (const d of items) if (d.before) {
-      const i = d.before;
+      const kept = d.after && !readItem(readItemRow(store, d.before.id)?.json ?? "")?.provenance.generation?.draft, i = kept ? { ...d.before, json: withoutDraft(d.before.json) } : d.before;
       if (d.after) { const fields = written("item", d); writeFields(store, "items", ITEM_COLUMNS, fields, i, "id=?", [i.id], fields ? now : null); if (insights && pictureOf(i.json) !== pictureOf(d.after.json)) store.withInsights((db) => resetInsight(db, store.scope.workspaceId, i.id)); }
       else insItem.run(i.createdBy, i.id, i.kind, i.json, i.createdAt, i.updatedAt);
     }

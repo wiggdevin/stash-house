@@ -1,12 +1,12 @@
 import { createStore, useStore } from "./shared";
 
-/** What this page knows about pictures made but not saved: still a draft, or saved since. A saved picture never turns back into a draft, so a late read cannot undo a save. */
-export type DraftState = "draft" | "kept";
+/** What this page knows about pictures made but not saved: still a draft, saved since, or deleted. Only a draft changes state, so a late read cannot undo a save. */
+export type DraftState = "draft" | "kept" | "gone";
 const store = createStore<ReadonlyMap<string, DraftState>>(new Map());
 
 export function markDrafts(itemIds: readonly string[], state: DraftState): void {
   const next = new Map(store.get());
-  for (const id of itemIds) if (next.get(id) !== "kept") next.set(id, state);
+  for (const id of itemIds) if ((next.get(id) ?? "draft") === "draft") next.set(id, state);
   store.set(next);
 }
 /** A picture that was filed some other way (on a board, a canvas, a favorite) is saved too. */

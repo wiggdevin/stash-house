@@ -22,7 +22,7 @@ const sent = (itemId: string) => ({ itemId, title: "Sample source", part: null, 
 const request = (n: number): GenEstimateRequest => ({ mode: "generate", prompt: `Sample ${n}`, sources: n === 1 ? [{ itemId: id("u", 8), part: null }] : [], ...choice });
 const job = (n: number, over: Partial<GenJob> = {}) => jobOf({ ...choice, prompt: request(n).prompt, sources: n === 1 ? [{ itemId: id("u", 8), part: null }] : [], id: id("g", n), approvalKey: id("a", n), itemId: id("u", n), ...over });
 
-function setup({ unknown = false, reuse = false, frame = false, draft = false } = {}) {
+function setup({ unknown = false, reuse = false, frame = false, draft = false, gone = 0, broken = false } = {}) {
   const place = vi.fn(), started = new Set<number>(), expired = new Set<number>();
   let next = 3;
   const final = (n: number) => job(n, n === 3 ? { status: "failure", errorCode: "provider_error", ...(unknown ? { outcome: "unknown" } : {}) } : { status: "success" });
@@ -30,9 +30,9 @@ function setup({ unknown = false, reuse = false, frame = false, draft = false } 
     "GET /api/generate/a_*": ({ url }) => { const n = Number(url.split("a_")[1]); return json({ key: started.has(n) ? { status: "job", job: final(n) } : { status: expired.has(n) ? "unknown" : "unused" } }); },
     "POST /api/generate": ({ body }) => { const n = Number((body as { approved: { key: string } }).approved.key.slice(2)); started.add(n); return json({ job: job(n) }, 202); },
     "GET /api/generate/g_*": ({ url }) => json({ job: final(Number(url.split("g_")[1])) }),
-    "GET /api/items/*": ({ url }) => { const itemId = url.split("/").at(-1)!; return json({ item: { ...FIXTURES.image, ...(draft ? { provenance: { ...FIXTURES.image.provenance, generation: { jobId: "g_1", mode: "generate", provider: "mock", model: "mock-image-1", prompt: "Sample", sourceItemIds: [], canvasId: null, draft: true } } } : {}), id: itemId, title: "Sample image", summary: "", payload: { width: 512, height: 512, media: { root: "store", path: `uploads/${itemId}.png` } } } }); },
+    "GET /api/items/*": ({ url }) => { if (broken) return json({ error: "try again" }, 500); const itemId = url.split("/").at(-1)!; return json({ item: { ...FIXTURES.image, ...(draft ? { provenance: { ...FIXTURES.image.provenance, generation: { jobId: "g_1", mode: "generate", provider: "mock", model: "mock-image-1", prompt: "Sample", sourceItemIds: [], canvasId: null, draft: true } } } : {}), id: itemId, title: "Sample image", summary: "", payload: { width: 512, height: 512, media: { root: "store", path: `uploads/${itemId}.png` } } } }); },
     "POST /api/generate/estimate": ({ body }) => json({ estimate: estimateOf({ ...choice, credits: 3, approvalKey: id("a", reuse ? 3 : ++next), sendsMedia: (body as GenEstimateRequest).sources.map((s) => sent(s.itemId)) }) }),
-    "POST /api/items/*": ({ url }) => json({ item: { ...FIXTURES.image, id: url.split("/").at(-2)! } }),
+    "POST /api/items/*": ({ url }) => gone && url.split("/").at(-2) === id("u", gone) ? json({ error: "not found" }, 404) : json({ item: { ...FIXTURES.image, id: url.split("/").at(-2)! } }),
     "GET /api/saves": () => json({ saved: [] }),
     "GET /api/boards": () => json({ boards: [] }),
     "POST /api/boards": () => json({ board: { id: "b_sample", slug: "sample", title: "Sample", description: null, cover: null, origin: "user", parentId: null, isPrivate: false, itemCount: 0, createdAt: null, updatedAt: null } }),
@@ -175,4 +175,13 @@ it("saves a picture that is placed on the canvas", async () => {
   click(cards()[0]!, "Place on canvas");
   await waitFor(() => expect(kept(1)).toHaveLength(1));
   expect(place).toHaveBeenCalledTimes(1);
+});
+
+it("saves the rest when one picture was deleted", async () => {
+  const { kept } = setup({ draft: true, gone: 1 });
+  for (const card of cards()) await run(card);
+  fireEvent.click(await screen.findByRole("button", { name: "Save all to library" }));
+  await waitFor(() => expect(kept(2)).toHaveLength(1));
+  await waitFor(() => expect(screen.queryByRole("button", { name: /Save (all )?to library/ })).toBeNull());
+  expect(kept(1)).toHaveLength(1);
 });

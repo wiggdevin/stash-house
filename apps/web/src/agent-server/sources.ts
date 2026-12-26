@@ -23,7 +23,7 @@ export const resolveLocalRef = (ref: Exclude<MediaRef, { root: "remote" }>, stor
 const assetAt = (item: StashItem, part: string) => { const m = /^assets\[(\d+)\]$/.exec(part); return m ? item.assets[Number(m[1])] : undefined; };
 
 function refFor(item: StashItem, part: string | null): MediaRef | null {
-  if (part) { const a = assetAt(item, part); return a ? (a.kind === "image" ? a.media : (a.poster ?? (a.kind === "gif" ? a.media : null))) : part === "cover" ? (item.cover?.media ?? null) : null; }
+  if (part) { const a = assetAt(item, part); return a ? (a.kind === "image" ? a.media : (a.kind === "gif" && (!a.poster || a.poster.root === "remote") ? a.media : (a.poster ?? null))) : part === "cover" ? (item.cover?.media ?? null) : null; }
   const payload = item.payload as Record<string, unknown>;
   if (item.kind === "gif" && (!item.cover || item.cover.media.root === "remote")) return item.payload.media;
   return item.kind === "image" && payload.media && typeof payload.media === "object" ? (payload.media as MediaRef) : (item.cover?.media ?? null);

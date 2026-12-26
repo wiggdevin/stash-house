@@ -6,8 +6,8 @@ import { join } from "node:path";
 import sharp from "sharp";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { POST } from "@/app/api/uploads/convert/route";
-import { needsConvert, readablePicture } from "@/library/convert-picture";
-import { convertStill, foreignStill, resolveMagick } from "@/library/server/crop";
+import { CONVERT_MAX_BYTES, needsConvert, readablePicture } from "@/library/convert-picture";
+import { conversionBusy, convertStill, CROP_MAX_SOURCE_BYTES, foreignStill, resolveMagick } from "@/library/server/crop";
 
 const MAGICK = resolveMagick(), dir = mkdtempSync(join(tmpdir(), "convert-test-"));
 const writes = (f: string) => !!MAGICK && new RegExp(`^\\s*${f}\\b.*\\brw`, "m").test(execFileSync(MAGICK, ["-list", "format"]).toString());
@@ -33,6 +33,21 @@ describe("pictures in formats that have to be converted", () => {
     expect([meta.width, meta.height, meta.exif]).toEqual([40, 60, undefined]);
   });
 
+  (writes("TIFF") ? it : it.skip)("turns print colours into screen colours", async () => {
+    const made = Buffer.from((await convertStill(sample("tiff", "xc:#c81e1e", "-colorspace", "CMYK"))).bytes), [r, g] = await sharp(made).raw().toBuffer();
+    expect((await sharp(made).metadata()).space).toBe("srgb");
+    expect([Math.abs(r! - 0xc8) < 20, Math.abs(g! - 0x1e) < 20]).toEqual([true, true]);
+  });
+
+  (writes("BMP") ? it : it.skip)("refuses while others are converted, before it reads the picture", async () => {
+    const bytes = sample("bmp", "xc:#c81e1e"), busy = [convertStill(bytes), convertStill(bytes)];
+    expect(conversionBusy()).toBe(true);
+    const req = new Request("http://127.0.0.1:5680/api/uploads/convert", { method: "POST", body: new FormData() }), res = await POST(req);
+    expect([res.status, req.bodyUsed]).toEqual([429, false]);
+    await Promise.all(busy);
+    expect(conversionBusy()).toBe(false);
+  });
+
   it("refuses what it does not convert, and a broken file", async () => {
     expect((await send(new TextEncoder().encode("<svg xmlns='http://www.w3.org/2000/svg'/>"))).status).toBe(415);
     if (MAGICK) expect((await send(new Uint8Array([0x42, 0x4d, ...new Array(60).fill(7)]))).status).toBe(422);
@@ -48,6 +63,13 @@ describe("picking a picture in the browser", () => {
     vi.stubGlobal("fetch", vi.fn(async () => { most = Math.max(most, ++open); await new Promise((r) => setTimeout(r, 5)); open--; return new Response("x", { headers: { "content-type": "image/jpeg" } }); }));
     const out = await Promise.all([1, 2, 3, 4].map((n) => readablePicture(new File(["x"], `p${n}.heic`))));
     expect([most, out.map((f) => `${f.name} ${f.type}`)]).toEqual([1, [1, 2, 3, 4].map((n) => `p${n}.jpg image/jpeg`)]);
+  });
+  it("does not send a file the server would refuse for its size", async () => {
+    expect(CONVERT_MAX_BYTES).toBe(CROP_MAX_SOURCE_BYTES);
+    const fetcher = made("image/jpeg"), big = new File(["x"], "big.tif"); vi.stubGlobal("fetch", fetcher);
+    Object.defineProperty(big, "size", { value: CONVERT_MAX_BYTES + 1 });
+    await expect(readablePicture(big)).rejects.toThrow(/big\.tif.*100 MB/);
+    expect(fetcher).not.toHaveBeenCalled();
   });
   it("refuses an answer that is not a picture", async () => {
     vi.stubGlobal("fetch", made("text/html")); await expect(readablePicture(new File(["x"], "a.heic"))).rejects.toThrow(/Could not convert a\.heic/);

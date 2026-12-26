@@ -53,6 +53,10 @@ export function magickDecoder(bin: string | null): CropDecoder {
 }
 
 let running = 0;
+/** Whether a conversion would be refused right now, so a route can say so before it reads a large body. */
+export const conversionBusy = (): boolean => running >= CROP_MAX_RUNNING;
+const BUSY = "other pictures are being converted; try again in a moment";
+export const busyError = () => new CropError(429, BUSY);
 
 /** Picture formats a browser or image provider does not read, by their first bytes. */
 export function foreignStill(b: Uint8Array): "heic" | "tiff" | "bmp" | null {
@@ -70,7 +74,7 @@ export async function convertStill(bytes: Uint8Array, signal?: AbortSignal, bin 
   const coder = foreignStill(bytes);
   if (!coder) throw new CropError(415, "only heic, tiff and bmp pictures are converted");
   if (bytes.length > CROP_MAX_SOURCE_BYTES) throw new CropError(413, "the picture is too large to convert");
-  if (running >= CROP_MAX_RUNNING) throw new CropError(429, "other pictures are being converted; try again in a moment");
+  if (conversionBusy()) throw busyError();
   running++;
   let tmp: string | undefined;
   try {
@@ -79,9 +83,11 @@ export async function convertStill(bytes: Uint8Array, signal?: AbortSignal, bin 
     await writeFile(file, bytes);
     const size = await magickDecoder(bin).probe(file, coder, signal);
     if (size.width * size.height > CROP_MAX_SOURCE_PIXELS) throw new CropError(413, "the picture has too many pixels to convert");
-    const opaque = (await run(["identify", ...LIMITS, "-format", "%[opaque]\\n", `${coder}:${file}[0]`], tmp, signal)).trim().toLowerCase() === "true";
+    const [solid, space] = (await run(["identify", ...LIMITS, "-format", "%[opaque] %[colorspace]\\n", `${coder}:${file}[0]`], tmp, signal)).trim().split(" "), opaque = solid!.toLowerCase() === "true";
+    // Print colours (a CMYK TIFF) become screen colours: a CMYK JPEG or PNG is not shown right everywhere.
+    const colours = /^(sRGB|RGB|Gray|LinearGray)$/i.test(space ?? "") ? [] : ["-colorspace", "sRGB"];
     const ext = opaque ? "jpg" : "png", out = join(tmp, `out.${ext}`);
-    await run([...LIMITS, `${coder}:${file}[0]`, "-auto-orient", "+repage", "+profile", "!icc,*", ...(opaque ? ["-quality", "93", `jpeg:${out}`] : [`png:${out}`])], tmp, signal);
+    await run([...LIMITS, `${coder}:${file}[0]`, "-auto-orient", "+repage", ...colours, "+profile", "!icc,*", ...(opaque ? ["-quality", "93", `jpeg:${out}`] : [`png:${out}`])], tmp, signal);
     return { bytes: new Uint8Array(await readFile(out)), ext, mime: opaque ? "image/jpeg" : "image/png" };
   } catch (e) { throw e instanceof CropError ? e : new CropError(422, "the picture could not be read"); }
   finally { running--; if (tmp) await rm(tmp, { recursive: true, force: true }).catch(() => undefined); }
