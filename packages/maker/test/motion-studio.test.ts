@@ -129,6 +129,7 @@ describe("validation", () => {
     expect(told("'Futura Condensed', Inter, sans-serif", "Futura Condensed, Inter")).toEqual([expect.stringMatching(/^the font "Futura Condensed" cannot travel .* Inter is shown instead/)]);
     expect(told("Didot", "Arial, sans-serif")).toEqual([expect.stringMatching(/"Didot" .* Inter is shown instead/), expect.stringMatching(/"Arial" .* Inter is shown instead/)]);
     expect(told("Inter, Futura", "serif")).toEqual([]);
+    expect(told("Futura, League Spartan, Inter", "'JetBrains Mono Variable'")).toEqual([expect.stringMatching(/^the font "Futura" cannot travel .* League Spartan is shown instead/)]);
   });
   it("asks for no family that the piece does not carry, and keeps the stack of the spec as it was written", () => {
     const s = ad(), file = [{ media: { root: "store" as const, path: "f.woff2" }, weight: 400, style: "normal" as const }];
@@ -139,6 +140,8 @@ describe("validation", () => {
     expect(asked("'Quill Grotesk', Arial, sans-serif")).toEqual({ css: '"x-font-inter",sans-serif', needs: ["Inter"] });
     expect(asked("Georgia, Inter Variable, serif").css).toBe('"x-font-inter",serif');
     expect(asked("'serif', -apple-system, system-ui").css).toBe('"x-font-inter",system-ui');
+    expect(asked("Futura, League Spartan")).toEqual({ css: '"x-font-league-spartan"', needs: ["League Spartan"] });
+    expect(asked("League Spartan, Inter, sans-serif").css).toBe('"x-font-league-spartan","x-font-inter",sans-serif');
     expect(asked("ui-monospace, monospace").css).toBe("ui-monospace,monospace");
     expect(asked({ token: "own" }, { own: { stack: "Quill, Arial, serif", files: file } }).css).toBe('"x-own",serif');
     expect(asked("Quill, Futura", { own: { stack: "Quill, serif", files: file } }).css).toBe('"x-own"');

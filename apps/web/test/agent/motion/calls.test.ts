@@ -4,7 +4,7 @@ import sharp from "sharp";
 import { resolveFfmpeg } from "@stash/maker/clip";
 import { MOTION_STUDIO_LIMITS, motionStudioBytes, type MotionStudioSpec } from "@stash/schema";
 import { afterEach, describe, expect, it } from "vitest";
-import { validateMotionSpec } from "@stash/maker/motion-studio";
+import { MOTION_FONTS, validateMotionSpec } from "@stash/maker/motion-studio";
 import { frameAt } from "@/agent-server/motion/frames";
 import { onFrames } from "@/agent-server/motion/measured";
 import type { Measurement } from "@stash/maker/motion-studio/measurement";
@@ -183,6 +183,7 @@ describe("what a model is told", () => {
     expect((await send(next, "motion_patch_spec", { baseRevision: 1, parts: ["title"], patch: PATCH_EXAMPLE })).text).toContain("Stored as revision 2");
     const pages = briefPages(motion().project(p.id)!, run(p.id, { baseRevision: 2 }).run, () => null).join("\n");
     for (const t of [REAL_THINGS, HONEST, JSON.stringify(FORMAT_EXAMPLE).slice(0, 200), "motion_patch_spec", MEASURED_NOTE]) expect(pages).toContain(t);
+    expect(pages.match(/^ {2}- (.+?) \(weights \d+ to \d+, (?:normal and italic|no italic of its own)\): .+\.$/gm)).toHaveLength(MOTION_FONTS.length); expect(pages).toContain("League Spartan (weights 100 to 900, no italic of its own)");
   });
   it("lets a run on a spec of the largest size read all it must and still hand in", async () => {
     const p = project(); await send(informed(p.id), "motion_submit_spec", { baseRevision: 0, spec: specOf() });
