@@ -1,3 +1,4 @@
+import { together } from "../together";
 import { sizeFor, streamFrames, type DecodeOptions, type VideoSource } from "../measure/decode";
 import { TOLERANCE_MS, TOLERANCE_POSITION, type Mask } from "./energy";
 
@@ -85,10 +86,7 @@ class Side {
 
 export interface FrameCheckInput { ref: VideoSource; got: VideoSource; masks: readonly Mask[]; /** Only frames inside these spans are judged. */ spans: readonly { startMs: number; endMs: number }[] }
 export async function checkFrames(input: FrameCheckInput, opts: DecodeOptions = {}): Promise<FrameCheck> {
-  const stop = new AbortController(), one = { ...opts, signal: opts.signal ? AbortSignal.any([opts.signal, stop.signal]) : stop.signal }, halt = (e: unknown): never => { stop.abort(); throw e; };
-  const all = await Promise.allSettled((["gray", "cb", "cr"] as const).map((pix) => compare(input, pix, one).catch(halt))), failed = all.filter((x) => x.status === "rejected").map((x) => x.reason as { reason?: string });
-  if (failed.length) throw failed.find((e) => opts.signal?.aborted || e.reason !== "cancelled") ?? failed[0];
-  const [grey, ...tints] = all.map((x) => (x as PromiseFulfilledResult<Compared>).value) as [Compared, Compared, Compared], { w, h } = sizeFor(input.ref, WIDTH);
+  const [grey, ...tints] = await together(opts.signal, (signal) => { const of = (pix: "gray" | "cb" | "cr") => compare(input, pix, { ...opts, signal }); return [of("gray"), of("cb"), of("cr")]; }), { w, h } = sizeFor(input.ref, WIDTH);
   const diff = diffOf([...grey.found, ...tints.flatMap((t) => t.found)], input.ref, w, h);
   if (grey.found.length) await nameCauses(grey.found.slice(0, NAMED), input.ref, input.got, { width: w, height: h, pix: "gray" }, opts);
   const areas = sameCause(grey.found), hue: Found[] = [];

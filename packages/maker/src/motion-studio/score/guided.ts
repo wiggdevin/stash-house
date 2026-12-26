@@ -1,3 +1,4 @@
+import { together } from "../together";
 import { sizeFor, streamFrames, type DecodeOptions, type VideoSource } from "../measure/decode";
 import { TOLERANCE_MS, TOLERANCE_POSITION } from "./energy";
 import type { Roi } from "./manifest";
@@ -33,8 +34,8 @@ export async function readGuided(questions: readonly Question[], ref: VideoSourc
   for (let k = 0; k < order.length;) {
     const group = [order[k]!]; let end = order[k]!.q.endMs; const from = order[k]!.q.startMs; k++;
     while (k < order.length && (Math.max(end, order[k]!.q.endMs) - from + 2 * REACH) / Math.min(ref.frameMs, got.frameMs) < most) { end = Math.max(end, order[k]!.q.endMs); group.push(order[k]!); k++; }
-    const [a, b] = await Promise.all([[ref, 0], [got, REACH]].map(async ([v, more]) => { const kept: { t: number; px: Uint8Array }[] = []; for await (const f of streamFrames(v as VideoSource, fmt, opts)) { if (f.timeMs > end + (more as number)) break; if (f.timeMs >= from - (more as number)) kept.push({ t: f.timeMs, px: f.data }); } return kept; }));
-    for (const { q, i } of group) out[i] = answer(q, a!, b!, w, h, got.frameMs);
+    const [a, b] = await together(opts.signal, (signal) => ([[ref, 0], [got, REACH]] as const).map(async ([v, more]) => { const kept: { t: number; px: Uint8Array }[] = []; for await (const f of streamFrames(v, fmt, { ...opts, signal })) { if (f.timeMs > end + more) break; if (f.timeMs >= from - more) kept.push({ t: f.timeMs, px: f.data }); } return kept; }) as [Promise<Frame[]>, Promise<Frame[]>]);
+    for (const { q, i } of group) out[i] = answer(q, a, b, w, h, got.frameMs);
   }
   return out;
 }

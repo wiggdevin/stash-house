@@ -3,10 +3,11 @@ import { compileMotion, coveredParts, memberCounts, membersIn, moversOf } from "
 import type { MotionAssetFiles } from "../export";
 import { CAPTURE_LIMITS, CaptureError, frameCount, frameTimes, type CaptureOptions, type CapturedBox } from "../frames";
 import { withMotionPage, type Pose } from "../frames/page";
-import { readMotionMarkup, type MotionMarkup } from "../markup";
+import { partsWithin, readMotionMarkup, type MotionMarkup } from "../markup";
 import { motionAt, planMotion, staggerDelay, type MotionDoc, type MotionPlan, type MotionState } from "../runtime";
+import { together } from "../together";
 import { inTime, TOLERANCE_POSITION } from "./energy";
-import { compareMotion, type KeptPart, type MotionKept } from "./kept";
+import { compareMotion, enough, type KeptPart, type MotionKept } from "./kept";
 import { wholeOf } from "./names";
 import { partnersOf, type FoundBy } from "./partners";
 import { checked, specPage } from "./spec";
@@ -23,7 +24,7 @@ export interface SpecKept extends MotionKept {
   notes: string[];
 }
 
-interface Side { spec: MotionStudioSpec; markup: MotionMarkup; doc: MotionDoc; plan: MotionPlan; counts: Record<string, number>; /** Parts moved by a track or shown by a scene. */ movers: Set<string> }
+interface Side { spec: MotionStudioSpec; markup: MotionMarkup; doc: MotionDoc; plan: MotionPlan; counts: Record<string, number>; /** Parts moved by a track or shown by a scene. */ movers: Set<string>; /** Parts that a picture out of the old video stands for. The page hides them. */ covered: Set<string> }
 const COLOURS: Record<string, string> = { color: "colour", background: "background", borderColor: "border colour" };
 /** What a box and its opacity do not show, or show badly. Held against each other as numbers. */
 const NUMBERS: Record<string, string> = { rotate: "turns", rotateX: "tilts", rotateY: "tilts sideways", skewX: "slants", skewY: "slants upwards", z: "comes nearer", perspective: "changes its depth", transformPerspective: "changes its depth", blur: "blurs", radius: "rounds its corners" };
@@ -31,7 +32,7 @@ const SWAPS: Record<string, string> = { ...COLOURS, text: "words", order: "place
 
 function sideOf(spec: MotionStudioSpec): Side {
   const { markup } = readMotionMarkup(spec.html), counts = memberCounts(spec, markup), doc = compileMotion(spec, markup), members = membersIn(spec, markup);
-  return { spec, markup, counts, doc, plan: planMotion(doc, counts), movers: new Set([...spec.tracks.flatMap((t) => moversOf(t, members).map((m) => m.part)), ...(spec.scenes ?? []).flatMap((s) => s.parts)]) };
+  return { spec, markup, counts, doc, plan: planMotion(doc, counts), movers: new Set([...spec.tracks.flatMap((t) => moversOf(t, members).map((m) => m.part)), ...(spec.scenes ?? []).flatMap((s) => s.parts)]), covered: new Set(Object.values(coveredParts(spec, markup)).flat().flatMap((p) => [p, ...(markup.parts.has(p) ? partsWithin(markup.parts.get(p)!.el) : [])])) };
 }
 
 /**
@@ -44,7 +45,7 @@ function sideOf(spec: MotionStudioSpec): Side {
  * and that it is pushed along by a neighbour whose size follows its text.
  */
 export async function specMotionKept({ before, after, files, names, fps = 30 }: SpecKeptInput, options: CaptureOptions = {}): Promise<SpecKept> {
-  const a = sideOf(checked(before)), b = sideOf(checked(after));
+  enough(fps); const a = sideOf(checked(before)), b = sideOf(checked(after));
   if (a.spec.width !== b.spec.width || a.spec.height !== b.spec.height) throw new Error("the two specs have another size, so their motion cannot be compared");
   if (!a.movers.size) throw new Error("the first spec moves nothing");
   const { of, lost, added, unsure } = partnersOf(a, b, names), told: string[] = [], notes: string[] = [], movesA = (p: string) => [...a.movers].some((m) => wholeOf(m) === p), movesB = (p: string) => [...b.movers].some((m) => wholeOf(m) === p);
@@ -55,13 +56,19 @@ export async function specMotionKept({ before, after, files, names, fps = 30 }: 
   // Each thing that moves, under the name it is told by.
   const pairs: { label: string; whole: string; from: string; to: string }[] = [];
   for (const [p, { to }] of of) {
-    const label = p === to ? p : `${to} (was ${p})`, own = a.movers.has(p) || b.movers.has(to); if (own) pairs.push({ label, whole: label, from: p, to });
+    const label = p === to ? p : `${to} (was ${p})`, up = [carriersOf(a, p).map((x) => of.get(x)?.to ?? x), carriersOf(b, to)] as const, from = a.markup.parts.get(p)?.parent, into = b.markup.parts.get(to)?.parent;
+    // Its own motion can be the same and what carries it another. Told of the outermost part that went.
+    if (up[0].join() !== up[1].join() && !(from && into && of.get(from)?.to === into)) told.push(`${label}: is ${up[1].length ? `moved along by ${list(up[1])}` : "no longer moved along by another part"}, before it was ${up[0].length ? `by ${list(up[0])}` : "not"}.`);
+    if (b.covered.has(to)) { if (a.covered.has(p)) notes.push(`${label}: a picture stands for it in both versions, so its motion does not show and was not compared.`); else if (movesA(p)) told.push(`${label}: is hidden in the new version, as a picture out of the old video stands for it.`); continue; }
+    const own = a.movers.has(p) || b.movers.has(to); if (own) pairs.push({ label, whole: label, from: p, to });
     const pieces = (s: Side, id: string) => [...s.movers].some((m) => m !== id && wholeOf(m) === id); if (!pieces(a, p) && !pieces(b, to)) continue;
     const n = a.counts[p] ?? 0, m = b.counts[to] ?? 0, by = a.spec.splits?.[p]?.by ?? b.spec.splits?.[to]?.by, one = by === "characters" ? "letter" : "word";
     if (!n || !m) { told.push(`${label}: ${m ? "moves" : "no longer moves"} ${one} by ${one} in the new version.`); continue; }
     // New copy has another number of pieces. The one that starts as many steps after the first is held against it.
-    const flow = staggerOf(a, p), rank = (i: number, of_: number) => staggerDelay(i, of_, 1, flow?.from), old = Array.from({ length: n }, (_, i) => rank(i, n)); let spare = 0;
-    for (let i = 0; i < m; i++) { const k = n === m ? i : old.indexOf(rank(i, m)); if (k < 0) spare++; else pairs.push({ label: `${label}, ${one} ${i + 1} of ${m}`, whole: label, from: `${p}.${k}`, to: `${to}.${i}` }); }
+    const flow = staggerOf(a, p), rank = (i: number, of_: number) => staggerDelay(i, of_, 1, flow?.from), old = Array.from({ length: n }, (_, i) => rank(i, n)), free = new Set(old.keys()), alone = (s: Side, id: string) => s.spec.tracks.some((t) => "part" in t.target && t.target.part === id) || !!s.spec.scenes?.some((x) => x.parts.includes(id)); let spare = 0;
+    const unheld = (s: Side, id: string, i: number, of_: number, was: string) => { if (alone(s, id)) told.push(`${label}, ${one} ${i + 1} of ${of_}: ${was} moves by itself, and there is none to compare it with.`); };
+    for (let i = 0; i < m; i++) { const k = n === m ? i : [...free].find((j) => old[j] === rank(i, m)) ?? -1; free.delete(k); if (k < 0) { spare++; unheld(b, `${to}.${i}`, i, m, "it"); } else pairs.push({ label: `${label}, ${one} ${i + 1} of ${m}`, whole: label, from: `${p}.${k}`, to: `${to}.${i}` }); }
+    for (const k of free) unheld(a, `${p}.${k}`, k, n, "in the old version it");
     if (n !== m) {
       const now = staggerOf(b, to), was = flow?.eachMs ?? 0, is = now?.eachMs ?? 0; if (!inTime((is - was) * (m - 1))) told.push(`${label}: its ${one}s start ${is} ms after each other, before it was ${was} ms.`);
       notes.push(`${label}: has ${m} ${one}s and had ${n}, so ${spare ? `${spare} of them ${spare === 1 ? "has" : "have"} none to be compared with; ${spare === 1 ? "it follows" : "they follow"} the same steps` : "the last ones of the old version were not compared"}.`);
@@ -72,8 +79,8 @@ export async function specMotionKept({ before, after, files, names, fps = 30 }: 
   if (!(frameCount(shorter, fps) <= CAPTURE_LIMITS.maxFrames)) throw new CaptureError(`the specs are over the ${CAPTURE_LIMITS.maxFrames} frame limit`, "bad_input"); const times = frameTimes(shorter, fps);
   let parts: KeptPart[] = [], lines: string[] = [];
   if (pairs.length) {
-    const until = Date.now() + (options.timeoutMs ?? 600_000), left = () => ({ ...options, timeoutMs: Math.max(1, until - Date.now()) }), read = (s: Side, own?: MotionAssetFiles) => withMotionPage(specPage(s.spec, own), { width: s.spec.width, height: s.spec.height }, left(), async (m) => { const out: Record<string, Pose>[] = []; for (const t of times) { await m.seek(t); out.push(await m.poses()); } return out; });
-    const [pa, pb] = await Promise.all([read(a, files?.before), read(b, files?.after)]), va = times.map((t) => motionAt(a.doc, a.plan, t)), vb = times.map((t) => motionAt(b.doc, b.plan, t));
+    const until = Date.now() + (options.timeoutMs ?? 600_000), left = () => ({ ...options, timeoutMs: Math.max(1, until - Date.now()) }), read = (s: Side, signal: AbortSignal, own?: MotionAssetFiles) => withMotionPage(specPage(s.spec, own), { width: s.spec.width, height: s.spec.height }, { ...left(), signal }, async (m) => { const out: Record<string, Pose>[] = []; for (const t of times) { await m.seek(t); out.push(await m.poses()); } return out; });
+    const [pa, pb] = await together(options.signal, (signal) => [read(a, signal, files?.before), read(b, signal, files?.after)]), va = times.map((t) => motionAt(a.doc, a.plan, t)), vb = times.map((t) => motionAt(b.doc, b.plan, t));
     const boxesA: Record<string, CapturedBox[]> = {}, boxesB: Record<string, CapturedBox[]> = {};
     for (const p of pairs) {
       const sized = (prop: "width" | "height") => !!(a.plan[p.from]?.[prop] ?? b.plan[p.to]?.[prop]), first = pa.find((x) => x[p.from]?.placed)?.[p.from] ?? pa[0]?.[p.from], use = { w: sized("width") ? null : (first?.w ?? 0), h: sized("height") ? null : (first?.h ?? 0) };
@@ -92,12 +99,14 @@ export async function specMotionKept({ before, after, files, names, fps = 30 }: 
 }
 
 const list = (all: readonly string[]) => (all.length > 6 ? `${all.slice(0, 6).join(", ")} and ${all.length - 6} more` : all.join(", "));
+/** What moves and holds this part, nearest first. */
+const carriersOf = (s: Side, part: string) => { const out: string[] = []; for (let p = s.markup.parts.get(part)?.parent; p; p = s.markup.parts.get(p)?.parent) if (s.movers.has(p)) out.push(p); return out; };
 /** The stagger that the pieces of a split part, or the first of its tracks that has one, start by. */
 const staggerOf = (s: Side, part: string) => s.spec.tracks.find((t) => "group" in t.target && t.target.group === part && t.stagger)?.stagger;
 
 /** Where a part's own motion puts it, as shares of the frame, at the times it shows. */
 function pathIn(s: Side, id: string, times: readonly number[], poses: readonly Record<string, Pose>[], values: readonly MotionState[], use: { w: number | null; h: number | null }): CapturedBox[] {
-  const { width: W, height: H } = s.spec, stretched = s.doc.fit[id]?.mode === "stretch", shows = new Set(Object.values(coveredParts(s.spec, s.markup)).flat());
+  const { width: W, height: H } = s.spec, stretched = s.doc.fit[id]?.mode === "stretch", shows = s.covered;
   if (!poses.some((p) => p[id] && (p[id].seen || shows.has(id)))) return [];
   return times.flatMap((t, i) => {
     const p = poses[i]![id]; if (!p || p.opacity <= 0.01 || (!p.placed && !shows.has(id))) return [];
@@ -125,6 +134,7 @@ function swaps(a: Side, b: Side, p: { label: string; from: string; to: string },
   return Object.entries(SWAPS).flatMap(([prop, what]) => {
     const A = at(a, p.from, prop), B = at(b, p.to, prop); if (A.length < 2 && B.length < 2) return [];
     if (A.length < 2 || B.length < 2) { const line = `${B.length < 2 ? "no longer changes" : "now also changes"} its ${what}`; if (!(prop in COLOURS)) return [line]; notes.push(`${p.label}: ${line}. New colours may ask for that, so it was not judged.`); return []; }
+    if (A.length !== B.length && !(prop in COLOURS)) return [`changes its ${what} ${B.length - 1} times, before it was ${A.length - 1}`];
     const same = A.length === B.length, ends = (v: number[]) => (same ? v : [v[0]!, v[1]!, v.at(-1)!]), x = ends(A), y = ends(B), k = x.findIndex((t, i) => !inTime(y[i]! - t));
     if (k >= 0) return [`changes its ${what} at ${Math.round(x[k]!)} ms, but now ${Math.abs(Math.round(y[k]! - x[k]!))} ms ${y[k]! > x[k]! ? "late" : "early"}`];
     if (!same) notes.push(`${p.label}: changes its ${what} ${B.length - 1} times and did ${A.length - 1} times. Only the first and the last were compared.`);

@@ -86,9 +86,11 @@ export function compareMotion(before: Record<string, Boxes>, after: Record<strin
 }
 
 export interface KeptInput { before: PageSource; after: PageSource; width: number; height: number; fps: number; parts: readonly string[]; /** Which point of a part stays put when its size changes with the content, as its alignment has it. Centre when left out. */ anchors?: Record<string, Anchor> }
+/** Frames further apart than the time tolerance would let anything happen between them. */
+export const enough = (fps: number): void => { if (!(1000 / fps <= TOLERANCE_MS && fps > 0)) throw new CaptureError(`${fps} frames a second are too few to tell motion by`, "bad_input"); };
 /** Captures both versions of a page and compares their motion. */
 export async function checkMotionKept({ before, after, width, height, fps, parts, anchors }: KeptInput, options: CaptureOptions = {}): Promise<MotionKept> {
-  const until = Date.now() + (options.timeoutMs ?? 600_000), left = () => ({ ...options, timeoutMs: Math.max(1, until - Date.now()) }), size = { width, height };
+  enough(fps); const until = Date.now() + (options.timeoutMs ?? 600_000), left = () => ({ ...options, timeoutMs: Math.max(1, until - Date.now()) }), size = { width, height };
   const length = (page: PageSource) => withMotionPage(page, size, left(), async (m) => m.durationMs), was = await length(before), is = await length(after);
   if (!(frameCount(Math.min(was, is), fps) <= CAPTURE_LIMITS.maxFrames)) throw new CaptureError(`the pages are over the ${CAPTURE_LIMITS.maxFrames} frame limit`, "bad_input"); const times = frameTimes(Math.min(was, is), fps);
   const a = await capturePartBoxes(before, { ...size, parts, times }, left()), b = await capturePartBoxes(after, { ...size, parts, times }, left()), out = compareMotion(a.boxes, b.boxes, times, 1000 / fps, anchors), off = is - was;

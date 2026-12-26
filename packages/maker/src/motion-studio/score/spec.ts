@@ -13,6 +13,7 @@ import { measureVideo } from "../measure";
 import { oneDeadline, type DecodeOptions } from "../measure/decode";
 import type { Measurement } from "../measure/types";
 import { motionPage } from "../page";
+import { together } from "../together";
 import { validateMotionSpec } from "../validate";
 import { partKey, type BoxLimits, type BoxSample, type Reused, type ScorePart } from "./manifest";
 import { matchParts } from "./match";
@@ -79,21 +80,17 @@ export const checked = (input: MotionStudioSpec): MotionStudioSpec => { const v 
  */
 export async function scoreSpec({ reference, measurement, spec: given, files, out }: ScoreSpecInput, options: ScoreSpecOptions = {}): Promise<SpecScore> {
   const began = performance.now(), spec = checked(given), page = specPage(spec, files);
-  // Either job failing stops the other, so nothing goes on rendering for an answer that will not come.
-  const other = new AbortController(), base = oneDeadline(options), opts = { ...base, signal: options.signal ? AbortSignal.any([options.signal, other.signal]) : other.signal }, left = () => ({ ...opts, timeoutMs: Math.max(1, opts.until - Date.now()) });
+  const base = oneDeadline(options), left = (signal: AbortSignal) => ({ ...base, signal, timeoutMs: Math.max(1, base.until - Date.now()) });
   const fps = mp4Fps(1000 / measurement.source.frameMs, spec.durationMs), size = { width: spec.width, height: spec.height }, dir = out ? await keepApart(reference, out) : await mkdtemp(join(tmpdir(), "motion-score-")), video = out ?? join(dir!, "render.mp4");
-  const since = (t: number) => +((performance.now() - t) / 1000).toFixed(1), halt = (e: unknown): never => { other.abort(); throw e; };
+  const since = (t: number) => +((performance.now() - t) / 1000).toFixed(1);
   try {
-    let render = 0, laid = 0; const jobs = [
-      exportMp4(page, { ...size, fps, out: video }, left()).then(() => { render = since(began); return measureVideo(video, opts); }).catch(halt),
-      readLayout(page, size, fps, left()).then((v) => { laid = since(began); return v; }).catch(halt),
-    ] as const, settled = await Promise.allSettled(jobs);
-    // The one that failed first is the reason; the other only says that it was stopped.
-    const failed = settled.filter((s) => s.status === "rejected").map((s) => s.reason as { reason?: string }); if (failed.length) throw failed.find((e) => options.signal?.aborted || e.reason !== "cancelled") ?? failed[0];
-    const made = await jobs[0], layout = await jobs[1], measured = since(began), at = performance.now();
+    let render = 0, laid = 0; const [made, layout] = await together(options.signal, (signal) => [
+      exportMp4(page, { ...size, fps, out: video }, left(signal)).then(() => { render = since(began); return measureVideo(video, { ...base, signal }); }),
+      readLayout(page, size, fps, left(signal)).then((v) => { laid = since(began); return v; }),
+    ]), measured = since(began), at = performance.now();
     const r = await compareRender({ reference, measurement, spec, video, made, layout }, { ...base, signal: options.signal });
     return { ...r, seconds: { total: since(began), render, layout: laid, measure: +(measured - render).toFixed(1), compare: since(at) } };
-  } finally { other.abort(); if (dir) await rm(dir, { recursive: true, force: true }); }
+  } finally { if (dir) await rm(dir, { recursive: true, force: true }); }
 }
 
 export interface CompareInput { reference: string; measurement: Measurement; spec: MotionStudioSpec; video: string; made: Measurement; layout: Layout }
