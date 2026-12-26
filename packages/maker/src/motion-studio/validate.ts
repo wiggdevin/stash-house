@@ -231,9 +231,11 @@ function check(spec: MotionStudioSpec, markup: MotionMarkup): { errors: MotionIs
       taken.push({ name, clock });
       const info = parts.get(name);
       if (info && partsWithin(info.el).some((p) => parts.get(p)?.el.tag === "video")) bad(path, name, "it holds footage, which keeps time with the playhead of the piece; leave the video out of owns");
+      // A split with no words now has no letters to move. Its track is there for the next ones, and is checked as for the first of them.
+      const wordless = Object.hasOwn(splits, name) && !members(name).length;
       let seen = false;
       const late = new Map<string, { part: string; at: number }>(), missed = new Set<string>();
-      for (const k of spec.tracks) for (const { part, delay } of moversOf(k, members)) {
+      for (const k of spec.tracks) for (const { part, delay } of "group" in k.target && k.target.group === name && wordless ? [{ part: name, delay: 0 }] : moversOf(k, members)) {
         const base = part.replace(/\.\d+$/, ""), mine = part === name || base === name, list = spec.interactions[spans[0]!.at]!.owns!;
         // What lies in an owned part and is left out of the list stays on the playhead of the piece, so the visitor never moves it.
         const left = !mine && !list.includes(part) && !list.includes(base) && around(base).slice(1).includes(name);
@@ -251,9 +253,7 @@ function check(spec: MotionStudioSpec, markup: MotionMarkup): { errors: MotionIs
       }
       for (const part of missed) warn(path, part, `it is inside "${name}" and moves during its states, but owns does not name it, so using the control never moves it; add it to owns`);
       for (const [id, { part, at }] of late) warn(path, part, `the last members of track "${id}" finish at ${Math.round(at)} ms, after its states end at ${hi} ms; shorten the copy or the stagger`);
-      // A split with no words now has no letters to move. Its track is there for the next ones.
-      const wordless = Object.hasOwn(splits, name) && !members(name).length && spec.tracks.some((k) => "group" in k.target && k.target.group === name);
-      if (!seen && !wordless) bad(path, name, "it is owned but no track changes it between the markers of its interaction; give it a move there, or leave it out of owns");
+      if (!seen) bad(path, name, "it is owned but no track changes it between the markers of its interaction; give it a move there, or leave it out of owns");
     }
     const holds = spec.interactions.find((x) => (x.trigger === "hover" || x.trigger === "press") && x.owns && [...x.owns].sort().join() === clock);
     if (holds && spans.some((s) => spec.interactions[s.at]!.trigger === "click")) warn(path, undefined, `a click keeps its state, and a ${holds.trigger} with the same owns list throws it away; put the ${holds.trigger} on a part around this one, without owns`);

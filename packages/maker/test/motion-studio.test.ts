@@ -117,6 +117,16 @@ describe("parts with states of their own", () => {
     s.tracks.pop(); expect(errorsOf(s)).toContain("no track changes it"); s.slots[0] = { id: "word", kind: "text", value: "" }; expect(errorsOf(s)).toContain("no track changes it");
   });
 
+  it("checks where the track of an owned split without words changes", () => {
+    const s = toggles(); s.html = s.html.replace('aria-label="One"></button>', 'aria-label="One"></button><p data-part="word" data-slot="word"></p>');
+    s.splits = { word: { by: "characters" } }; s.fit = { word: { mode: "shrink" } }; s.styles.word = { width: 60, height: 20 }; s.interactions[1]!.owns = ["one", "word"];
+    const keys = (from: number, to: number, v: number) => { s.tracks = [...s.tracks.filter((k) => k.id !== "word-up"), { id: "word-up", target: { group: "word" }, prop: "y", keys: [{ t: from, v: 0 }, { t: to, v }], stagger: { eachMs: 40, from: "first" }, source: { status: "estimated" } }]; };
+    for (const value of ["on", ""]) {
+      s.slots = [{ id: "word", kind: "text", value }];
+      keys(100, 900, -8); expect(errorsOf(s), value).toContain('track "word-up" changes y from 100 to 900 ms'); keys(500, 900, 0); expect(errorsOf(s), value).toContain("no track changes it"); keys(500, 900, -8); good(s);
+    }
+  });
+
   it("edits the colour and the words of an owned part as they show, at rest, whatever the time", () => {
     const s = toggles(); s.html = s.html.replace('aria-label="One"></button>', 'aria-label="One"></button><p data-part="word">Off</p>'); s.styles.word = { width: 60, height: 20 }; s.fit = { word: { mode: "shrink" } };
     s.tracks.push({ id: "paint", target: { part: "one" }, prop: "background", keys: [{ t: 500, v: "#2563eb" }, { t: 1100, v: "#111111", ease: "linear" }], source: { status: "estimated" } }, { id: "say", target: { part: "word" }, prop: "text", keys: [{ t: 0, v: "Off" }, { t: 800, v: "On" }], source: { status: "estimated" } });
