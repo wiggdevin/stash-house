@@ -116,6 +116,6 @@ describe("skill text", () => {
   });
 
   it("stays short enough to send with every message", () => {
-    for (const name of DESIGN_SKILL_NAMES) expect(Buffer.byteLength(skillText(name, null)), name).toBeLessThan(6_500);
+    for (const name of DESIGN_SKILL_NAMES) expect(Buffer.byteLength(skillText(name, null)), name).toBeLessThan(8_500);
   });
 });

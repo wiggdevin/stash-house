@@ -2,6 +2,7 @@ import { createCanvasDoc, createFrame, getFrame, listFrames, LOCAL, setFrameMake
 import { MAKER_RUN_CAPS } from "@stash/schema";
 import { describe, expect, it } from "vitest";
 import type { Doc } from "yjs";
+import { appProblems } from "../src/maker/app-check";
 import { handlers as site } from "../src/maker/site";
 import { MAKE_D as MAKE, makeTestCtx, parseUntrusted as parse, siteMake, siteState, siteVersion, type RouteFn } from "./helpers";
 
@@ -88,5 +89,30 @@ describe("changing a phone app from any of its screens", () => {
     await expect(site.edit_site(makeTestCtx({ canvas: a.doc, selected: [a.camera], routes: routes(a.owner) }).ctx, edit)).rejects.toThrow(/locked/);
     const s = app(LOCAL, "site-phone");
     await expect(site.edit_site(makeTestCtx({ canvas: s.doc, selected: [s.camera], routes: routes(s.owner) }).ctx, edit)).rejects.toThrow(/not selected/);
+  });
+});
+
+describe("checking that screens look like an iPhone app", () => {
+  const good = `<div class="relative h-[844px] w-full bg-p1"><button><i class="ios-icon text-[22px]">chevron_left</i></button><h1 class="text-[34px] -translate-x-1/2">Cards</h1><i class="ios-icon text-[64px]">play_fill</i></div>`;
+  const one = (html: string, path = "cards") => appProblems([{ path, html }]).join("\n");
+
+  it("passes plain iPhone screens, large icons included", () => {
+    expect(appProblems([{ path: "cards", html: good }])).toEqual([]);
+    expect(one(good.replace("chevron_left", "gift"), "index")).toBe("");
+  });
+
+  it("names the screen and what is wrong", () => {
+    for (const c of ["-skew-y-6", "skew-x-[8deg]", "rotate-y-12", "perspective-near", "-scale-x-100", "scale-y-150", "[transform:perspective(600px)_rotateY(20deg)]"])
+      expect(one(good.replace("text-[34px]", `text-[34px] ${c}`)), c).toMatch(/screen "cards": slanted/);
+    expect(one(good.replace("text-[34px]", "text-[96px]"))).toMatch(/type at 96px reads as a poster/);
+    expect(one(good.replace("text-[34px]", "text-7xl"))).toMatch(/type at 72px/);
+    expect(one(good.replace("text-[34px]", "text-[8px]"))).toMatch(/8px is too small/);
+    expect(one(good.replace("h-[844px]", "h-full"))).toMatch(/not 844px high/);
+    expect(one("<div class='h-[844px]'>Hi</div>")).toMatch(/no icons[\s\S]*no way back/);
+  });
+
+  it("tells the agent with the build, for an app only", async () => {
+    expect((await build(createCanvasDoc(), { app: true })).out.screenProblems.join()).toMatch(/screen "camera": no way back/);
+    expect((await build(createCanvasDoc(), {})).out.screenProblems).toBeUndefined();
   });
 });
