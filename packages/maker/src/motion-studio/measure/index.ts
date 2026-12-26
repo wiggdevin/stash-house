@@ -1,7 +1,7 @@
 import { cardBox, cardsShown, outlineOf, readCards, type CardRow, type Outline } from "./cards";
 import { DecodeError, oneDeadline, openVideo, sizeFor, streamFrames, type DecodeOptions, type VideoSource } from "./decode";
 import { extractBlobs, groupUnits, type Blob, type PxBox, type Unit } from "./extract";
-import { lineFrame, splitLine, type LetterLine, type LineFrame } from "./letters";
+import { LEANS, lineFrame, splitLine, type LetterLine, type LineFrame } from "./letters";
 import { movesOf, movesOfNumber, sampleOf, type MoveContext, type Series } from "./moves";
 import { TitleFinder, titleShown, type Title } from "./overlay";
 import { borderColor, scanShots, type ShotScan } from "./shots";
@@ -59,7 +59,9 @@ interface CardJob { rows: [number, number]; outlines: Outline[] }
 interface ShotWork { frames: FrameData[]; dropped: number; titles: Title[]; finder: TitleFinder | null; shown: number[][]; lines: LineJob[]; skipped: number; cards: CardJob | null; kept: number }
 
 /** Lines worth reading letter by letter: a steady band on the ground with several upright marks whose spacing or number changes. */
-const LINES = 12;
+const LINES = 12, INK_BYTES = 400_000_000;
+/** How many lines of a shot are read: fewer in a very long one, as each keeps its ink for every frame. */
+export const linesRead = (frames: number, w: number): number => Math.min(LINES, Math.floor(INK_BYTES / (frames * w * LEANS.length * 2)));
 function lineJobs(frames: readonly FrameData[], w: number, h: number): LineJob[] {
   return bandsOf(frames, h).filter(([y0, y1]) => {
     const H = y1 - y0; if (H < Math.max(14, h * 0.05) || H > h * 0.5) return false;
@@ -150,7 +152,7 @@ export async function measureVideo(input: string | VideoSource, options: Measure
         // Bounded however busy the picture is: past the limit only a frame's larger marks are kept, parents first as they are listed first.
         const room = Math.max(8, Math.floor((MEASURE_LIMITS.marksPerShot - g.kept) / Math.max(1, s.last - f.index + 1))); if (blobs.length > room) { g.dropped += blobs.length - room; blobs = blobs.slice(0, room); } g.kept += blobs.length;
         g.frames.push({ ground, blobs, units: groupUnits(blobs, w, ground).units });
-        if (f.index === s.last) { const lines = lineJobs(g.frames, w, h); g.lines = lines.slice(0, LINES); g.skipped = lines.length - g.lines.length; g.cards = cardJob(g.frames, w, h); }
+        if (f.index === s.last) { const lines = lineJobs(g.frames, w, h); g.lines = lines.slice(0, linesRead(g.frames.length, w)); g.skipped = lines.length - g.lines.length; g.cards = cardJob(g.frames, w, h); }
       }
       if (f.index === s.last) {
         if (g.lines.length || g.cards || g.titles.length) await second(k, g);
@@ -181,7 +183,7 @@ function finishShot(v: VideoSource, scan: ShotScan, survey: Survey, i: number, k
   if (g.frames.length) {
     const lines = g.lines.map((l) => ({ l, r: splitLine({ y0: l.band[0], y1: l.band[1], first: span.first, frames: l.ink }) })).filter((x): x is { l: LineJob; r: LetterLine } => !!x.r);
     if (lines.length < g.lines.length) unmeasured.push({ what: `the single letters of ${g.lines.length - lines.length} line${g.lines.length - lines.length > 1 ? "s" : ""}`, reason: "their letters could not be told apart in too many frames, so each line is given as whole parts" });
-    if (g.skipped) unmeasured.push({ what: `the single letters of ${g.skipped} more lines`, reason: `only the first ${LINES} lines of a shot are read letter by letter; the others are given as whole parts` });
+    if (g.skipped) unmeasured.push({ what: `the single letters of ${g.skipped} more lines`, reason: `only the first ${g.lines.length} lines of a shot this long are read letter by letter; the others are given as whole parts` });
     row = g.cards ? readCards(g.cards.outlines, w, h) : null;
     if (row && lines.length) row = null;
     const cardRows = g.cards?.rows, taken = (b: PxBox, parent: number) => lines.some(({ l }) => b.y0 >= l.band[0] && b.y1 <= l.band[1]) || (!!row && !!cardRows && b.y0 >= cardRows[0] && b.y1 <= cardRows[1] && (parent >= 0 || b.y1 - b.y0 > h * 0.1));

@@ -3,6 +3,8 @@ import { afterAll, describe, expect, it } from "vitest";
 import { pairParts } from "../../src/motion-studio/score/pair";
 import { likenessAt, type RegionTrace } from "../../src/motion-studio/score/energy";
 import { summarize, type SummaryInput } from "../../src/motion-studio/score/summary";
+import { widthFor, type Question } from "../../src/motion-studio/score/guided";
+import { together } from "../../src/motion-studio/together";
 import { scorePlan } from "../../src/motion-studio/score/plan";
 import type { Measurement } from "../../src/motion-studio/measure";
 import { ScoreManifestSchema, scorePage, scorePositions, scoreVideos, type BoxSample, type ScoreInput, type ScoreManifest, type ScoreRow } from "../../src/motion-studio/score";
@@ -85,4 +87,15 @@ describe.skipIf(!bins)("motion studio score: what a video pass may rest on", () 
     const { scoreRun } = await import("../../src/motion-studio/score/run"), r = await scoreRun({ reference: file, render: file, manifest: { shots: two(1000 / 30, 1000), parts: [still({ method: "box", shot: "s2" })] }, boxes: { reference: { "s2/card": ref.slice(1) } } }, { "s2/card": ref.slice(1) }, { until: Date.now() + 60_000 });
     expect(r.rows[0]!.position).toMatchObject({ status: "pass", compared: 29 });
   }, 60_000);
+});
+
+describe("work side by side", () => {
+  it("reads a long move in a tall video smaller, and any other as it always was", () => {
+    const at = (width: number, height: number, frameMs: number, endMs: number) => widthFor([{ startMs: 0, endMs } as Question], { width, height, frameMs }, { frameMs }), size = (w: number) => 2 * w * 3 * w * (121_000 / (1000 / 60));
+    expect([at(1920, 1080, 1000 / 60, 180_000), at(720, 2160, 1000 / 60, 30_000)]).toEqual([160, 160]); expect(size(160)).toBeGreaterThan(1e9); const w = at(720, 2160, 1000 / 60, 120_000); expect(w).toBeGreaterThan(100); expect(size(w)).toBeLessThan(6.1e8);
+  });
+  it("stops the other job when one fails, and waits for it to end", async () => {
+    let ended = false; const run = together<[number, number]>(undefined, (signal) => [Promise.reject(Object.assign(new Error("first"), { reason: "failed" })), new Promise((_, no) => { signal.addEventListener("abort", () => setTimeout(() => { ended = true; no(Object.assign(new Error("stopped"), { reason: "cancelled" })); }, 50)); })]);
+    await expect(run).rejects.toThrow("first"); expect(ended).toBe(true); expect(await together<[number, string]>(undefined, () => [Promise.resolve(1), Promise.resolve("a")])).toEqual([1, "a"]);
+  });
 });

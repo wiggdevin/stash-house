@@ -1,5 +1,4 @@
 // Scoring a spec with no manifest: its render is measured as the reference was, and the page's own layout names what was measured.
-import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { MotionStudioSpec } from "@stash/schema";
@@ -10,7 +9,7 @@ import { openVideo } from "../../src/motion-studio/measure/decode";
 import { readGuided } from "../../src/motion-studio/score/guided";
 import { gather, pairParts, TOGETHER } from "../../src/motion-studio/score/pair";
 import { scoreRun } from "../../src/motion-studio/score/run";
-import { canRender, ramp, rawClip, workDir } from "./fixture";
+import { canRender, ffmpeg, ramp, rawClip, workDir } from "./fixture";
 
 type Track = MotionStudioSpec["tracks"][number]; type Styles = MotionStudioSpec["styles"];
 interface Twist { /** px and ms added to one part's own path. */ shift?: Record<string, [number, number]>; shadows?: boolean; late?: Record<string, number>; without?: string[]; fills?: Record<string, string>; x?: Record<string, number>; copy?: string; twin?: string; /** The line as three parts of its own, with this much between their starts. */ words?: number }
@@ -126,7 +125,7 @@ describe.skipIf(!canRender)("scoring a spec with no manifest", { timeout: 120_00
   describe("with parts the measuring cuts in its own way", () => {
     const clip = w.path("deck.mp4"), again = w.path("deck-again.mp4"); let seen: Measurement; const run = (o: Wrong) => scoreSpec({ reference: again, measurement: seen, spec: deck(o) });
     // The reference is another encode of the same video, as any clip that is dropped in is.
-    beforeAll(async () => { await exportMp4(specPage(deck()), { width: 640, height: 360, fps: 30, out: clip }); execFileSync("ffmpeg", ["-v", "error", "-y", "-i", clip, "-c:v", "libx264", "-crf", "29", "-pix_fmt", "yuv420p", again], { timeout: 60_000, killSignal: "SIGKILL" }); seen = await measureVideo(again); }, 120_000);
+    beforeAll(async () => { await exportMp4(specPage(deck()), { width: 640, height: 360, fps: 30, out: clip }); ffmpeg("-i", clip, "-c:v", "libx264", "-crf", "29", "-pix_fmt", "yuv420p", again); seen = await measureVideo(again); }, 120_000);
     it("never misses a copy, and reads a stretched line as one part of the spec", async () => { const r = await run({}); expect(r.score.rows.filter((x) => x.status === "miss")).toEqual([]); expect(r.score.areas).toEqual([]); expect(r.summary.verdict).not.toBe("miss"); expect(r.pairs.filter((p) => p.part === "price").length).toBeGreaterThan(1); });
     it("gives a late stretched line one correction, not one for each letter", async () => { const r = await run({ late: "price" }); expect(r.summary.verdict).toBe("miss"); expect(r.summary.corrections[0]).toMatch(/^price\b.*late/); expect(r.summary.corrections.filter((c) => c.startsWith("price"))).toHaveLength(1); });
     it("names the leaf that is wrong among those that join into one shape", async () => { expect((await run({ hide: "leaf-3" })).summary.corrections[0]).toMatch(/^leaf-3\b/); const aside = await run({ aside: "leaf-3" }); expect(aside.summary.corrections[0]).toMatch(/^leaf-3\b/); expect(aside.summary.corrections.join()).not.toContain("away then"); });
@@ -160,7 +159,7 @@ describe.skipIf(!canRender)("scoring a spec with no manifest", { timeout: 120_00
   });
   it("writes no render over the reference", async () => { await expect(scoreSpec({ reference, measurement, spec: ad(), out: reference })).rejects.toThrow(/over the reference/); });
   it("says so when a part only plays the reference's own video", async () => {
-    const film = w.path("reference.webm"); execFileSync("ffmpeg", ["-v", "error", "-y", "-i", reference, "-c:v", "libvpx-vp9", "-crf", "20", "-b:v", "0", film], { timeout: 60_000, killSignal: "SIGKILL" });
+    const film = w.path("reference.webm"); ffmpeg("-i", reference, "-c:v", "libvpx-vp9", "-crf", "20", "-b:v", "0", film);
     const spec: MotionStudioSpec = { ...ad(), html: '<video data-part="film" data-slot="film"></video>', styles: { film: { position: "absolute", left: 0, top: 0, width: 640, height: 360 } }, fit: {}, splits: {}, tracks: [], slots: [{ id: "film", kind: "video", media: { root: "store", path: "film.webm" }, alt: "The ad", provenance: { from: "reference", frameMs: 0, region: { x: 0, y: 0, width: 1, height: 1 } } }] };
     const { summary, score } = await scoreSpec({ reference, measurement, spec, files: { "slot:film": { bytes: readFileSync(film), mime: "video/webm" } } }); expect(score.pass).toBe(false); expect(summary.verdict).toBe("not_fully_measured"); expect(summary.corrections).toEqual([]); expect(score.shots.some((s) => s.pass)).toBe(false);
     expect(summary.unread[0]).toMatchObject({ kind: "footage", part: "film", move: null, startMs: 0, why: expect.stringContaining("the reference's own video") });

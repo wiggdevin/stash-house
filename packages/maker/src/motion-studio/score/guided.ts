@@ -27,8 +27,12 @@ const ALONG = 0.9, WORSE = 0.1;
 export const AMOUNT = 0.75;
 const SHORT = "it is too short to be read from the picture", FAINT = "too little changes in the picture there to tell when it is", UNLIKE = "the two pictures differ too much there to tell", FLAT = "the picture fits almost as well a little earlier or later", OTHERWISE = "the picture does not change there quite as the reference does";
 
+/** The width frames are read at. A long move in a tall video is read smaller, so that both videos fit in memory while it is compared. */
+export function widthFor(questions: readonly Question[], ref: Pick<VideoSource, "width" | "height" | "frameMs">, got: Pick<VideoSource, "frameMs">): number {
+  const { w, h } = sizeFor(ref, WIDTH), frames = (Math.max(...questions.map((q) => q.endMs - q.startMs)) + 2 * REACH) / Math.min(ref.frameMs, got.frameMs); return Math.floor(WIDTH * Math.min(1, Math.sqrt(MOST_BYTES / 2 / (w * h * frames))));
+}
 export async function readGuided(questions: readonly Question[], ref: VideoSource, got: VideoSource, opts: DecodeOptions): Promise<Answer[]> {
-  if (!questions.length) return []; const { w, h } = sizeFor(ref, WIDTH), fmt = { width: w, height: h, pix: "gray" as const }, none: Answer = { time: "unknown", lateMs: 0, stands: false, why: SHORT }, out: Answer[] = questions.map(() => none);
+  if (!questions.length) return []; const { w, h } = sizeFor(ref, widthFor(questions, ref, got)), fmt = { width: w, height: h, pix: "gray" as const }, none: Answer = { time: "unknown", lateMs: 0, stands: false, why: SHORT }, out: Answer[] = questions.map(() => none);
   // Asked in the order of time and in groups, so that a long video is not held in memory as a whole.
   const order = questions.map((q, i) => ({ q, i })).sort((a, b) => a.q.startMs - b.q.startMs), most = Math.max(60, Math.floor(MOST_BYTES / 2 / (w * h)));
   for (let k = 0; k < order.length;) {
