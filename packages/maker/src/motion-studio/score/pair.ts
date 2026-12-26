@@ -72,9 +72,15 @@ export interface PairInput { wanted: readonly Wanted[]; got: Readonly<Record<str
 export function pairParts({ wanted, got, frameMs }: PairInput): Fit[] {
   const ids = Object.keys(got).filter((id) => got[id]!.length); if (!wanted.length) return [];
   const all = wanted.map((w) => ready(w, frameMs)), raw = all.map((r) => ids.map((id) => fit(r, got[id]!, frameMs)));
-  const cost = raw.map((r) => [...r.map((c) => (c > FAR ? 10 : c)), ...wanted.map(() => FAR + 0.01)]); let pick = cheapest(cost);
-  // A group and one of its members are the same marks, and they can only stand for one measured part.
-  for (let k; (k = pick.findIndex((j) => j < ids.length && ids[j]!.includes(TOGETHER) && pick.some((o) => o !== j && o < ids.length && ids[o]!.split(TOGETHER).some((m) => ids[j]!.split(TOGETHER).includes(m))))) >= 0; ) { const j = pick[k]!; for (const c of cost) c[j] = 10; pick = cheapest(cost); }
+  type Costs = readonly (readonly number[])[]; const cost: Costs = raw.map((r) => [...r.map((c) => (c > FAR ? 10 : c)), ...wanted.map(() => FAR + 0.01)]);
+  // A group and one of its members are the same marks, and they can only stand for one measured part. Whichever of the two costs less to do without goes.
+  const members = (j: number) => ids[j]!.split(TOGETHER), without = (from: Costs, gone: readonly number[]) => { const left = from.map((r) => r.map((c, j) => (gone.includes(j) ? 10 : c))), choice = cheapest(left); return { left, choice, sum: choice.reduce((n, j, i) => n + left[i]![j]!, 0) }; };
+  let now = without(cost, []);
+  for (;;) {
+    const on = now.choice.filter((j) => j < ids.length), j = on.find((x) => members(x).length > 1 && on.some((o) => o !== x && members(o).some((m) => members(x).includes(m)))); if (j === undefined) break;
+    const group = without(now.left, [j]), rest = without(now.left, on.filter((o) => o !== j && members(o).some((m) => members(j).includes(m)))); now = rest.sum < group.sum ? rest : group;
+  }
+  const pick = now.choice;
   const owner = new Map(pick.map((j, i) => [j, i]));
   return wanted.map((w, i) => {
     const j = pick[i]!; if (j >= ids.length) return { key: w.key, id: null, cost: Math.min(1, ...raw[i]!), also: [] };

@@ -30,6 +30,8 @@ export type ScoreShot = z.infer<typeof ScoreShotSchema>;
 /** The name boxes are filed under. A part tied to a shot is `shot/name`. */
 export const partKey = (p: Pick<ScorePart, "name" | "shot">) => (p.shot === undefined ? p.name : `${p.shot}/${p.name}`);
 
+/** Checks that a manifest may come to: a part that is tied to no shot is checked in each of them. */
+const MOST_CHECKS = 100_000;
 export const ScoreManifestSchema = z.object({
   // Written by the plan as often as by hand: a cut at every frame of the longest video, and its film in every place, has to fit.
   shots: z.array(ScoreShotSchema).max(10_800).optional(),
@@ -38,6 +40,7 @@ export const ScoreManifestSchema = z.object({
   const ids = new Set(m.shots?.map((s) => s.id));
   if (m.shots && ids.size !== m.shots.length) ctx.addIssue({ code: "custom", path: ["shots"], message: "shot ids repeat" });
   m.shots?.forEach((s, i) => { if (i && s.startMs < m.shots![i - 1]!.endMs) ctx.addIssue({ code: "custom", path: ["shots", i], message: `shot ${s.id} starts before the one ahead of it ends` }); });
+  if (m.parts.reduce((n, p) => n + (1 + p.moves.length) * (p.shot === undefined ? Math.max(1, ids.size) : 1), 0) > MOST_CHECKS) ctx.addIssue({ code: "custom", path: ["parts"], message: `more than ${MOST_CHECKS} checks: tie the parts to their shots` });
   const names = new Set<string>();
   m.parts.forEach((p, i) => {
     if (p.shot !== undefined && !ids.has(p.shot)) ctx.addIssue({ code: "custom", path: ["parts", i, "shot"], message: `no shot is called ${p.shot}` });

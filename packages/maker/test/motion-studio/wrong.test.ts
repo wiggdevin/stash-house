@@ -21,13 +21,21 @@ const film = (seed = 0): Draw => (p, t) => { for (let j = 0; j * 8 < H; j++) for
 const card: Draw = (p, t) => { const x = 40 + 260 * ramp(t, 700, 1000); for (let j = 0; j < 15; j++) for (let i = 0; i < 20; i++) { const n = j * 97 + i; p(x + i * 6, 40 + j * 6, 6, 6, 60 + 100 * grain(n) + 40 * Math.sin(t / 150 + 6.3 * grain(n + 7000))); } };
 const flag: Draw = (p, t) => p(40 + 200 * ramp(t, 1200, 1500), 200, 60, 40, 230);
 
-interface Case { name: string; ref: Draw; got: Draw; right?: Draw; o?: Partial<RawClip>; says?: RegExp }
+/** A picture that does not change and slides slowly all the time: no film, though every pixel of it goes on changing. */
+const sliding = (seed: number): Draw => (p, t) => photo(60 + 0.02 * t, 60, 120, 90, seed)(p, t);
+const ON_FILM = "it lies on film that is not the same in the two videos";
+
+interface Case { name: string; ref: Draw; got: Draw; o?: Partial<RawClip>; /** The verdict, and what has to be said and of what. */ is: "miss" | "not_fully_measured"; says: RegExp }
 export const cases: Case[] = [
-  { name: "a still picture that is another picture", ref: all(slide, photo(280, 40, 120, 90, 1)), got: all(slide, photo(280, 40, 120, 90, 500)) },
-  { name: "something left standing where film was before it moved on", ref: all(card, flag), got: all(card, flag, (p, t) => { if (t > 1100) p(60, 60, 60, 60, 200); }) },
-  { name: "other words on film", ref: all(film(), word(150, 120, "57395")), got: all(film(), word(150, 120, "38653")), right: all(film(900), word(150, 120, "57395")) },
-  { name: "no words on film", ref: all(film(), word(150, 120, "57395")), got: film() },
-  { name: "words on film in another colour", ref: all(film(), word(150, 120, "57395")), got: all(film(), word(150, 120, "57395", 10)) },
+  { name: "a still picture that is another picture", ref: all(slide, photo(280, 40, 120, 90, 1)), got: all(slide, photo(280, 40, 120, 90, 500)), is: "miss", says: /something shows that is not in the reference from 0 to 19\d\d ms, at the right/ },
+  { name: "a still that slides and is another picture", ref: all(sliding(1), flag), got: all(sliding(500), flag), is: "miss", says: /something shows that is not in the reference from 0 to 19\d\d ms, at the left/ },
+  { name: "other words at rest", ref: all(slide, word(280, 60, "57395")), got: all(slide, word(280, 60, "38653")), is: "not_fully_measured", says: /path: close by it does not look the same/ },
+  { name: "something left standing where film was before it moved on", ref: all(card, flag), got: all(card, flag, (p, t) => { if (t > 1100) p(60, 60, 60, 60, 200); }), is: "miss", says: /something shows that is not in the reference from 1[01]\d\d to 19\d\d ms, at the top left \(x 1[0-9] to 25%/ },
+  { name: "other words on film", ref: all(film(), word(150, 120, "57395")), got: all(film(), word(150, 120, "38653")), is: "not_fully_measured", says: /s1\.p1 \(measured\) path: close by it does not look the same/ },
+  { name: "no words on film", ref: all(film(), word(150, 120, "57395")), got: film(), is: "miss", says: /s1\.p1 \(measured\): has no box at 48 of 48 times/ },
+  { name: "words on film in another colour", ref: all(film(), word(150, 120, "57395")), got: all(film(), word(150, 120, "57395", 10)), is: "not_fully_measured", says: new RegExp(`s1\\.p1 \\(measured\\) path: ${ON_FILM}`) },
+  { name: "words on film that the reference does not have", ref: all(film(), word(150, 120, "57395")), got: all(film(), word(150, 120, "57395"), word(150, 40, "38653")), is: "not_fully_measured", says: new RegExp(`open something on film: ${ON_FILM}`) },
+  { name: "the right words on other film", ref: all(film(), word(150, 120, "57395")), got: all(film(900), word(150, 120, "57395")), is: "not_fully_measured", says: new RegExp(`s1\\.p1 \\(measured\\) path: ${ON_FILM}`) },
 ];
 
 describe.skipIf(!bins)("motion studio score: renders that are plainly wrong", { timeout: 120_000 }, () => {
@@ -35,10 +43,10 @@ describe.skipIf(!bins)("motion studio score: renders that are plainly wrong", { 
   const score = async (name: string, ref: Draw, got: Draw, o: Partial<RawClip> = {}) => {
     const reference = rawClip(work.path(`${name}-ref.mp4`), { secs: 2, ...o }, ref), video = rawClip(work.path(`${name}-got.mp4`), { secs: 2, ...o, crf: 20 }, got);
     const [measurement, made] = [await measureVideo(reference), await measureVideo(video)], r = await compareRender({ reference, measurement, spec: blank, video, made, layout: {} }, { until: Date.now() + 100_000 });
-    const said = `${r.summary.verdict} ${JSON.stringify(r.score.counts)} ${measurement.shots.map((s) => `${s.kind}: ${s.parts.map((p) => p.kind)}, ${s.slots.length} slots`)}\n${r.score.instructions.join("\n")}`; if (process.env.SHOW_TABLE) console.log(name, said.slice(0, 600)); return { r, said };
+    const said = `${r.summary.verdict} ${JSON.stringify(r.score.counts)} ${measurement.shots.map((s) => `${s.kind}: ${s.parts.map((p) => p.kind)}, ${s.slots.length} slots`)}\n${r.score.instructions.join("\n")}\n${r.score.rows.filter((x) => x.status !== "pass").map((x) => `${x.part} ${x.what || "path"}: ${x.why}`).join("\n")}\n${r.score.gaps.map((g) => `${g.status} ${g.what}: ${g.reason}`).join("\n")}`; if (process.env.SHOW_TABLE) console.log(name, said.slice(0, 1400)); return { r, said };
   };
   it.concurrent.each(cases.map((c, i) => [c.name, c, i] as const))("%s", async (_, c, i) => {
-    const bad = await score(`${i}-bad`, c.ref, c.got, c.o); expect(bad.r.summary.verdict, bad.said).not.toBe("pass"); if (c.says) expect(bad.said).toMatch(c.says);
-    const good = await score(`${i}-good`, c.ref, c.right ?? c.ref, c.o); expect(good.r.summary.verdict, good.said).toBe("pass");
+    const bad = await score(`${i}-bad`, c.ref, c.got, c.o); expect(bad.r.summary.verdict, bad.said).toBe(c.is); expect(bad.said).toMatch(c.says);
+    const good = await score(`${i}-good`, c.ref, c.ref, c.o); expect(good.r.summary.verdict, good.said).toBe("pass");
   });
 });

@@ -6,10 +6,10 @@ import { scoreCuts } from "./cuts";
 import { readGuided, type Answer, type Question } from "./guided";
 import { inTime, likenessAt, listed, lookSpans, regionReader, SAME, SCORE_WIDTH, scoreMove, TOLERANCE_MS, TOLERANCE_POSITION, type Bounds, type Mask, type RegionTrace } from "./energy";
 import { BoxLimitsSchema, partKey, PartBoxListsSchema, ReusedSchema, ScoreManifestSchema, type BoxLimits, type BoxSample, type Reused, type ScoreManifest, type ScorePart } from "./manifest";
-import { levelReader, restOf, sameMarks, type Levels, type Rest } from "./marks";
-import { checkFrames, type Area, type Diff } from "./residual";
+import { lookAt, SAME_LOOK } from "./looks";
+import { checkFrames, hull, type Area, type Diff } from "./residual";
 import { ssim } from "./ssim";
-import { areaLine, instructionFor, where } from "./words";
+import { BY_EYE, areaLine, instructionFor, where } from "./words";
 
 /** Something the measuring step could not read. With a time or a place it keeps the verdict from being a clean pass; without either it is passed on as a note. */
 export interface ScoreGap { what: string; reason: string; startMs?: number; endMs?: number; box?: { x: number; y: number; w: number; h: number } }
@@ -44,9 +44,9 @@ export interface ScoreResult {
   counts: Record<RowStatus, number>;
   gates: { duration: { ok: boolean; referenceMs: number; renderMs: number }; shape: { ok: boolean; reference: string; render: string } };
   rows: ScoreRow[];
-  /** Everything in one video that the other does not have within the tolerances, listed or not, largest first. */
+  /** Everything in one video that the other does not have within the tolerances, listed or not, largest first. What lies on film is told by its row, or as a gap. */
   areas: ScoreArea[];
-  /** The whole-frame check. `excluded` is the share of all compared pixels left out as declared footage or reused pixels. */
+  /** The whole-frame check. `excluded` is the share of all compared pixels that lie on declared footage or reused pixels, where a difference is no fault but no match either. */
   frame: { checked: boolean; frames: number; excluded: number; cut: boolean };
   /** open: keeps the verdict from passing. excluded: lies wholly in declared footage or reused pixels. note: names no time or place. */
   gaps: (ScoreGap & { status: "open" | "excluded" | "note" })[];
@@ -66,20 +66,19 @@ const CUT_SPIKE = 3, TOLD = 8, count = (rows: readonly ScoreRow[]) => { const c:
 const r2 = (n: number) => +n.toFixed(2);
 const nearestFrame = (times: readonly number[], ms: number) => { let k = 0; for (let f = 1; f < times.length; f++) if (Math.abs(times[f]! - ms) < Math.abs(times[k]! - ms)) k = f; return k; };
 
-interface Reading { parts: Map<ScorePart, RegionTrace>; whole: RegionTrace; laid: Map<string, Levels>; stills: Map<number, Uint8Array>; width: number; height: number }
-async function readVideo(video: VideoSource, parts: readonly { part: ScorePart; from: number; to: number; spans: readonly (readonly [number, number])[] }[], stillsAt: readonly number[], reused: readonly Reused[], onFilm: ReadonlyMap<string, Rest | null>, until: number, opts: DecodeOptions): Promise<Reading> {
+interface Reading { parts: Map<ScorePart, RegionTrace>; whole: RegionTrace; stills: Map<number, Uint8Array>; width: number; height: number }
+async function readVideo(video: VideoSource, parts: readonly { part: ScorePart; from: number; to: number; spans: readonly (readonly [number, number])[] }[], stillsAt: readonly number[], reused: readonly Reused[], until: number, opts: DecodeOptions): Promise<Reading> {
   const size = sizeFor(video, SCORE_WIDTH), whole = regionReader(size, video.times, [0, 0, 1, 1]);
   const readers = parts.map((p) => regionReader(size, video.times, p.part.roi, reused, p.from, p.to, p.spans)), want = new Map<number, number[]>(), stills = new Map<number, Uint8Array>();
   for (const t of stillsAt) { const f = nearestFrame(video.times, t); want.set(f, [...(want.get(f) ?? []), t]); }
-  const laid = [...onFilm].flatMap(([key, rest]) => (rest ? [[key, levelReader(size, rest)] as const] : []));
   let before: Uint8Array | null = null;
   for await (const f of streamFrames(video, { width: size.w, height: size.h, pix: "gray" }, opts)) {
     if (f.timeMs > until) break;
-    whole.read(f.index, f.data, before); for (const r of readers) r.read(f.index, f.data, before); for (const [, r] of laid) r.read(f.timeMs, f.data);
+    whole.read(f.index, f.data, before); for (const r of readers) r.read(f.index, f.data, before);
     for (const t of want.get(f.index) ?? []) stills.set(t, f.data);
     before = f.data;
   }
-  return { parts: new Map(parts.map((p, i) => [p.part, readers[i]!.trace])), whole: whole.trace, laid: new Map(laid.map(([key, r]) => [key, r.levels])), stills, width: size.w, height: size.h };
+  return { parts: new Map(parts.map((p, i) => [p.part, readers[i]!.trace])), whole: whole.trace, stills, width: size.w, height: size.h };
 }
 
 /** The render's own cut near a shot's edge, so a cut one frame off does not spill into the moves beside it. Only where the reference cuts too. */
@@ -110,6 +109,7 @@ export async function keepApart(reference: string, out: string): Promise<null> {
   const [a, b] = await Promise.all([reference, out].map((p) => stat(p).catch(() => null))); if (a && b && a.ino === b.ino && a.dev === b.dev) throw new Error("the render cannot be written over the reference"); return null;
 }
 
+const ON_FILM = `it lies on film that is not the same in the two videos, ${BY_EYE}`, UNLIKE = `close by it does not look the same in the two videos: the words or their lettering may be another, ${BY_EYE}`;
 /** A difference has to cover this much of a part before it speaks against the part's own row. A smaller one is told as what it is. */
 const TOUCH = 0.1;
 /**
@@ -121,7 +121,7 @@ const TOUCH = 0.1;
 export async function scoreRun(input: ScoreInput, captured: Record<string, BoxSample[]> | null, opts: DecodeOptions & { until: number }, measured?: Readonly<Record<string, string>>, /** Is told where the pictures differ, frame by frame. */ differs?: (d: Diff) => void): Promise<ScoreResult> {
   const manifest = ScoreManifestSchema.parse(input.manifest), reused = (input.reused ?? []).map((r) => ReusedSchema.parse(r)), refBoxes = PartBoxListsSchema.parse(input.boxes?.reference ?? {}), gotBoxes = captured && PartBoxListsSchema.parse(captured);
   const ref = await openVideo(input.reference, opts), got = await openVideo(input.render, opts);
-  const shots = (manifest.shots ?? []).map((s, i, v) => ({ id: s.id, startMs: ref.times[nearestFrame(ref.times, s.startMs)]!, endMs: s.endMs >= (i === v.length - 1 ? ref.times.at(-1)! : ref.durationMs - ref.frameMs / 2) ? Infinity : ref.times[nearestFrame(ref.times, s.endMs)]! }));
+  const shots = (manifest.shots ?? []).map((s, i, v) => ({ id: s.id, startMs: ref.times[nearestFrame(ref.times, s.startMs)]!, endMs: i === v.length - 1 && s.endMs >= ref.times.at(-1)! ? Infinity : ref.times[nearestFrame(ref.times, s.endMs)]! }));
   const unknown = input.shots?.find((id) => !shots.some((s) => s.id === id));
   if (unknown !== undefined) throw new Error(`no shot is called ${unknown}`);
   if (input.shots && !input.shots.length) throw new Error("no shot was asked for");
@@ -135,12 +135,10 @@ export async function scoreRun(input: ScoreInput, captured: Record<string, BoxSa
   const parts = manifest.parts.map((part) => ({ part, shot: part.shot === undefined ? undefined : byId.get(part.shot), moves: listed(part.moves) })).filter((p) => (p.shot ? wanted(p.shot.id) : !input.shots || !p.moves.length || p.part.method === "box" || p.moves.some((m) => wanted(shotAt((m.startMs + m.endMs) / 2)))));
   const pixels = parts.filter((p) => p.part.method !== "box" && p.part.kind !== "footage").map((p) => ({ part: p.part, from: (p.shot?.startMs ?? -Infinity) - slack, to: (p.shot?.endMs ?? Infinity) + slack, spans: p.moves.length ? lookSpans(p.moves) : [[(p.shot?.startMs ?? spans[0]!.startMs) - 100, (p.shot?.endMs ?? end) + 100] as const] }));
   const mids = [...new Set(parts.flatMap((p) => p.moves.map((m) => Math.round((m.startMs + m.endMs) / 2))))].sort((a, b) => a - b), step = Math.max(1, Math.ceil(mids.length / 48)), stillsAt = mids.filter((_, i) => i % step === 0);
-  const masks: Mask[] = [...reused, ...parts.filter((p) => p.part.kind === "footage").map((p) => ({ roi: p.part.roi, startMs: p.part.during?.[0] ?? p.shot?.startMs ?? 0, endMs: p.part.during?.[1] ?? p.shot?.endMs ?? Infinity }))];
-  // Parts that lie on film for most of their rest. The film's own frame is as large as the film, and is held by its box alone.
-  const onFilm = new Map(parts.flatMap(({ part }): [string, Rest | null][] => { const key = partKey(part), v = refBoxes[key] ?? []; if (part.method !== "box" || part.kind === "footage" || !v.length) return []; const rest = restOf(withinLimits(v, input.boxes?.limits?.[key])), at = rest?.box ?? v[v.length >> 1]!, t = rest ? (rest.startMs + rest.endMs) / 2 : at.t; return masks.some((m) => !reused.includes(m) && m.startMs <= t && m.endMs >= t && (m.roi[2] - m.roi[0]) * (m.roi[3] - m.roi[1]) > 1.25 * at.w * at.h && Math.max(0, Math.min(m.roi[2], at.x + at.w) - Math.max(m.roi[0], at.x)) * Math.max(0, Math.min(m.roi[3], at.y + at.h) - Math.max(m.roi[1], at.y)) > 0.5 * at.w * at.h) ? [[key, rest]] : []; }));
-  const a = await readVideo(ref, pixels, stillsAt, reused, onFilm, until, opts), b = await readVideo(got, pixels, stillsAt, reused, onFilm, until, opts);
+  const masks: Mask[] = [...reused, ...parts.filter((p) => p.part.kind === "footage").map((p): Mask => { const own = refBoxes[partKey(p.part)], path = own?.length ? pathOf(own, ref.frameMs) : null; return { roi: p.part.roi, startMs: p.part.during?.[0] ?? p.shot?.startMs ?? 0, endMs: p.part.during?.[1] ?? p.shot?.endMs ?? Infinity, ...(path ? { at: (t: number) => boxAt(path, t) } : {}) }; })];
+  const a = await readVideo(ref, pixels, stillsAt, reused, until, opts), b = await readVideo(got, pixels, stillsAt, reused, until, opts);
   // A picture of another shape has no place to compare, so only the gate speaks then.
-  const check = shapeOk ? await checkFrames({ ref, got, masks, spans }, opts) : { areas: [], excluded: 0, frames: 0, cut: false, diff: null };
+  const check = shapeOk ? await checkFrames({ ref, got, masks, spans }, opts) : { areas: [], film: [], excluded: 0, frames: 0, cut: false, diff: null };
   if (check.diff) differs?.(check.diff);
 
   const rows: ScoreRow[] = [], covered = (s: BoxSample) => reused.some((m) => inMask({ ...m, startMs: m.startMs - TOLERANCE_MS, endMs: m.endMs + TOLERANCE_MS }, s, s.t, s.t) && s.t >= m.startMs && s.t <= m.endMs);
@@ -156,7 +154,7 @@ export async function scoreRun(input: ScoreInput, captured: Record<string, BoxSa
     if (part.kind === "footage") { for (const s of over) put({ status: "excluded", why: "live footage is a slot to refill, not motion to recreate" }, undefined, s); continue; }
     if (part.method === "box") {
       const key = partKey(part), known = input.boxes?.limits?.[key], limits = known && BoxLimitsSchema.parse(known), rawRef = refBoxes[key] ?? [], rawGot = gotBoxes?.[key] ?? [], ra = withinLimits(rawRef, limits), ga = withinLimits(rawGot, limits);
-      const stop = !rawRef.length ? "no boxes were given for this part in the reference" : !ra.length ? "the reference boxes are not known at any time" : pathOf(ra, ref.frameMs).step > TOLERANCE_MS ? "the reference boxes are further apart than the time tolerance" : ra.at(-1)!.t > ref.durationMs ? "the reference boxes run past the end of the reference" : !gotBoxes ? "its boxes were not taken from this render. Score the page itself, so that they are captured in the same run" : "";
+      const stop = !rawRef.length ? "no boxes were given for this part in the reference" : !ra.length ? "the reference boxes are not known at any time" : pathOf(ra, ref.frameMs).every > TOLERANCE_MS ? "the reference boxes are further apart than the time tolerance" : ra.at(-1)!.t > ref.durationMs ? "the reference boxes run past the end of the reference" : !gotBoxes ? "its boxes were not taken from this render. Score the page itself, so that they are captured in the same run" : "";
       if (stop) { for (const s of over) put({ status: "unmeasured", why: stop }, undefined, s); continue; }
       for (const s of over) {
         const half = ref.frameMs / 2, mine = (v: BoxSample[]) => v.filter((x) => x.t >= s.startMs - half && x.t < s.endMs - half), all = mine(ra), here = all.filter((x) => !covered(x)); if (!all.length && !mine(ga).length) continue;
@@ -193,18 +191,19 @@ export async function scoreRun(input: ScoreInput, captured: Record<string, BoxSa
     }
     return { ...x, parts: [...names], shot: shotAt((x.fromMs + x.toMs) / 2) };
   });
+  /** Whether one of these differences lies on a part, where that part is at the time. */
+  const touches = (areas: readonly Area[], part: ScorePart, a: number, b: number) => { const key = partKey(part), boxes = part.method === "box" ? [...(refBoxes[key] ?? []), ...(gotBoxes?.[key] ?? [])] : null, [l, u, r, d] = part.roi; return areas.some((x) => x.fromMs <= b + TOLERANCE_MS && x.toMs >= a - TOLERANCE_MS && (boxes ?? [{ t: (a + b) / 2, x: l, y: u, w: r - l, h: d - u }]).some((s) => (!boxes || (s.t >= Math.max(a, x.fromMs) - TOLERANCE_MS && s.t <= Math.min(b, x.toMs) + TOLERANCE_MS)) && Math.max(0, Math.min(s.x + s.w, x.box.x + x.box.w) - Math.max(s.x, x.box.x)) * Math.max(0, Math.min(s.y + s.h, x.box.y + x.box.h) - Math.max(s.y, x.box.y)) > TOUCH * s.w * s.h)); };
   if (measured) {
     const asks: { row: ScoreRow; touched: boolean; q: Question[] }[] = [];
     /** Read as the same shape in both, and in another place for most of the time: then the measuring is right about it. Not for writing, where a letter may have been taken for the one beside it. */
     const alike = (a: number, b: number) => Math.abs(a - b) <= Math.min(0.015, Math.max(0.004, 0.15 * b)), aside = (key: string) => { const a = refBoxes[key] ?? [], b = pathOf(gotBoxes?.[key] ?? [], got.frameMs); let n = 0, off = 0; for (const s of a) { const g = boxAt(b, s.t); if (!g || !alike(g.w, s.w) || !alike(g.h, s.h)) continue; n++; if (Math.max(Math.abs(g.x - s.x), Math.abs(g.y - s.y)) > TOLERANCE_POSITION) off++; } return a.length > 3 && off > 0.6 * a.length && n > 0.8 * a.length; };
     for (const { part, shot } of parts) {
       if (part.kind === "footage") continue; const key = partKey(part), boxes = part.method === "box" ? [...(refBoxes[key] ?? []), ...(gotBoxes?.[key] ?? [])] : null, mine = refBoxes[key] ?? [];
-      const touches = (a: number, b: number) => check.areas.some((x) => x.fromMs <= b + TOLERANCE_MS && x.toMs >= a - TOLERANCE_MS && (boxes ?? [{ t: (a + b) / 2, x: part.roi[0], y: part.roi[1], w: part.roi[2] - part.roi[0], h: part.roi[3] - part.roi[1] }]).some((s) => (!boxes || (s.t >= Math.max(a, x.fromMs) - TOLERANCE_MS && s.t <= Math.min(b, x.toMs) + TOLERANCE_MS)) && Math.max(0, Math.min(s.x + s.w, x.box.x + x.box.w) - Math.max(s.x, x.box.x)) * Math.max(0, Math.min(s.y + s.h, x.box.y + x.box.h) - Math.max(s.y, x.box.y)) > TOUCH * s.w * s.h));
       for (const r of rows) {
         if (r.part !== part.name || r.method !== part.method || (r.shot !== null && part.shot !== undefined && r.shot !== part.shot) || r.why === "place" || (!r.what && r.status === "miss" && !isWriting(part.kind) && aside(key)) || (r.status !== "miss" && r.status !== "unmeasured")) continue;
         const [from, to] = r.listedMs, during = boxes ? mine.filter((s) => s.t >= from - 100 && s.t <= to + 100) : [], roi = !boxes ? part.roi : during.length ? ([Math.max(0, Math.min(...during.map((s) => s.x))), Math.max(0, Math.min(...during.map((s) => s.y))), Math.min(1, Math.max(...during.map((s) => s.x + s.w))), Math.min(1, Math.max(...during.map((s) => s.y + s.h)))] as const) : null;
         const inside = shot && { startMs: ownCut(a.whole, b.whole, shot.startMs) - 0.01, endMs: (Number.isFinite(shot.endMs) ? ownCut(a.whole, b.whole, shot.endMs) : Infinity) - 0.01 }, at = (startMs: number, endMs: number, place?: Question["place"]): Question => ({ roi: [...roi!] as Question["roi"], startMs, endMs, ...(inside ? { inside } : {}), ...(place ? { place } : {}) }), long = to - from;
-        asks.push({ row: r, touched: touches(from, to), q: !roi ? [] : r.what ? [at(from - 100, to + 100), at(from - 100, from + long * 0.4), at(from + long * 0.6, to + 100)] : [at(during[0]?.t ?? from, during.at(-1)?.t ?? to, isWriting(part.kind) ? "ink" : "edges")] });
+        asks.push({ row: r, touched: touches(check.areas, part, from, to), q: !roi ? [] : r.what ? [at(from - 100, to + 100), at(from - 100, from + long * 0.4), at(from + long * 0.6, to + 100)] : [at(during[0]?.t ?? from, during.at(-1)?.t ?? to, isWriting(part.kind) ? "ink" : "edges")] });
       }
     }
     const answers = await readGuided(asks.flatMap((x) => x.q), ref, got, opts); let at = 0; const read = asks.map((x) => ({ ...x, own: answers.slice(at, (at += x.q.length)) }));
@@ -219,14 +218,20 @@ export async function scoreRun(input: ScoreInput, captured: Record<string, BoxSa
       if (r.status === "miss" && !touched && !wrong && !off) { r.status = "unmeasured"; r.why = `${measured[`${r.shot === null ? "" : `${r.shot}/`}${r.part}`] ?? "the two videos were not cut into the same pieces here"}, and ${unsure(r, own)}`; }
     }
   }
-  // Nothing else has looked at the picture of a part on film, so its path only stands when its own marks are there.
-  for (const r of rows) if (r.method === "box" && !r.what && r.status === "pass") { const key = `${r.shot === null ? "" : `${r.shot}/`}${r.part}`; if (!onFilm.has(key)) continue; const why = sameMarks(a.laid.get(key), b.laid.get(key)); if (why) Object.assign(r, { status: "unmeasured", why }); }
+  const ofPart = ({ part }: (typeof parts)[number]) => rows.filter((r) => r.part === part.name && r.method === part.method && (part.shot === undefined || r.shot === part.shot));
+  // The picture has been compared from further away than a letter is wide. So each small part is looked at close by, at three moments.
+  const close = parts.flatMap((p) => (p.part.method !== "box" || p.part.kind === "footage" ? [] : ofPart(p).filter((row) => !row.what && row.status === "pass").flatMap((row) => { const key = partKey(p.part), limits = input.boxes?.limits?.[key], v = withinLimits(refBoxes[key] ?? [], limits).filter((x) => x.t >= row.listedMs[0] && x.t <= row.listedMs[1] && (x.opacity ?? 1) >= 0.5), path = pathOf(withinLimits(gotBoxes?.[key] ?? [], limits), got.frameMs); return v.length ? [0.25, 0.5, 0.75].map((k) => ({ row, ask: { box: v[Math.floor(k * v.length)]!, got: path } })) : []; })));
+  if (shapeOk) (await lookAt(close.map((x) => x.ask), ref, got, opts)).forEach((v, i) => { if (v !== null && v < SAME_LOOK) Object.assign(close[i]!.row, { status: "unmeasured", why: UNLIKE }); });
+  // On film a difference is no fault, as other film may be meant to be there. What lies on it cannot be told from it, so that is left to the eye.
+  const loose = check.film.filter((x) => { let on = false; for (const p of parts) if (p.part.kind !== "footage") for (const row of ofPart(p)) if (touches([x], p.part, row.listedMs[0], row.listedMs[1])) { on = true; if (row.status !== "miss") Object.assign(row, { status: "unmeasured", why: ON_FILM }); } return !on; });
   const gaps: ScoreResult["gaps"] = (input.gaps ?? []).filter((g) => spans.some((s) => gapIn(g, s))).map((g) => ({ ...g, status: g.startMs === undefined && g.endMs === undefined && !g.box ? "note" : masks.some((m) => gapIn(g, m) && inMask(m, g.box, g.startMs ?? 0, g.endMs ?? ref.durationMs)) ? "excluded" : "open" }));
+  // What lies on no part, such as a title that only the render has, is told once for each shot.
+  for (const s of shots.length ? asked : [{ startMs: 0, endMs: Infinity }]) { const own = loose.filter((x) => gapIn({ startMs: x.fromMs, endMs: x.toMs }, s)); if (own.length) gaps.push({ what: "something on film", reason: ON_FILM, startMs: Math.min(...own.map((x) => x.fromMs)), endMs: Math.max(...own.map((x) => x.toMs)), box: hull(own.map((x) => x.box)), status: "open" }); }
 
   const counts = count(rows), open = gaps.filter((g) => g.status === "open"), instructions: string[] = [];
   const judge = (c: Record<RowStatus, number>, faults: number, unread: number): ScoreVerdict => (c.miss || faults ? "miss" : c.unmeasured || unread || !c.pass ? "not_fully_measured" : "pass");
-  const perShot = asked.map((s) => { const own = rows.filter((r) => r.shot === s.id), c = count(own), faults = areas.filter((x) => x.fromMs < s.endMs && x.toMs >= s.startMs).length + (shapeOk ? 0 : 1) + (lengthOk || s.endMs <= got.durationMs + TOLERANCE_MS ? 0 : 1), v = judge(c, faults, open.filter((g) => gapIn(g, s)).length + (check.cut ? 1 : 0)); return { id: s.id, verdict: v, pass: v === "pass", counts: c, areas: faults }; });
-  const own = judge(counts, areas.length + (lengthOk ? 0 : 1) + (shapeOk ? 0 : 1), open.length), verdict: ScoreVerdict = own === "pass" && perShot.some((s) => !s.pass) ? "not_fully_measured" : own;
+  const perShot = asked.map((s) => { const own = rows.filter((r) => r.shot === s.id), c = count(own), faults = areas.filter((x) => x.fromMs < s.endMs && x.toMs >= s.startMs).length + (shapeOk ? 0 : 1) + (lengthOk || s.endMs <= got.durationMs + TOLERANCE_MS ? 0 : 1), v = judge(c, faults, open.filter((g) => gapIn(g, s)).length + (check.cut || (shapeOk && !check.frames) ? 1 : 0)); return { id: s.id, verdict: v, pass: v === "pass", counts: c, areas: faults }; });
+  const own = judge(counts, areas.length + (lengthOk ? 0 : 1) + (shapeOk ? 0 : 1), open.length + (shapeOk && !check.frames ? 1 : 0)), verdict: ScoreVerdict = own === "pass" && perShot.some((s) => !s.pass) ? "not_fully_measured" : own;
 
   if (!shapeOk) instructions.push(`The render has another shape: ${gates.shape.render}, and the reference is ${gates.shape.reference}. Use the reference's shape; places cannot be compared until then.`);
   if (!lengthOk) { const off = got.durationMs - Math.min(end, ref.durationMs); instructions.push(`The render ends ${Math.abs(Math.round(off))} ms ${off > 0 ? "late" : "early"}: it is ${gates.duration.renderMs} ms long and should be ${Math.round(Math.min(end, ref.durationMs))} ms.`); }
@@ -234,7 +239,7 @@ export async function scoreRun(input: ScoreInput, captured: Record<string, BoxSa
   // Timing already told by a row is not told twice.
   const told = areas.filter((x) => !(x.lateMs !== undefined && rows.some((r) => r.why === "timing" && x.parts.includes(r.part)))); for (const x of told.slice(0, TOLD)) instructions.push(areaLine(x));
   if (told.length > TOLD) instructions.push(`${told.length - TOLD} smaller differences are listed under areas.`);
-  for (const g of open) instructions.push(`Not measured in the reference: ${g.what}${g.startMs === undefined ? "" : ` from ${Math.round(g.startMs)} to ${Math.round(g.endMs ?? g.startMs)} ms`}${g.box ? `, ${where(g.box)}` : ""}. ${g.reason}.`);
+  for (const g of open) instructions.push(`${g.reason === ON_FILM ? "Not measured" : "Not measured in the reference"}: ${g.what}${g.startMs === undefined ? "" : ` from ${Math.round(g.startMs)} to ${Math.round(g.endMs ?? g.startMs)} ms`}${g.box ? `, ${where(g.box)}` : ""}. ${g.reason}.`);
   for (const s of perShot) if (!s.counts.pass && !s.counts.miss && !s.counts.unmeasured) instructions.push(`Shot ${s.id}: nothing ${s.counts.excluded ? "outside footage and reused pixels" : "in it"} was scored, so nothing shows that it matches. List its parts; one with no moves is checked for staying still.`);
   if (!shots.length && !counts.pass && !counts.miss && !counts.unmeasured) instructions.push(`Nothing ${counts.excluded ? "outside footage and reused pixels " : ""}was scored, so nothing shows that the render matches. List its parts.`);
 
@@ -248,7 +253,7 @@ export async function scoreRun(input: ScoreInput, captured: Record<string, BoxSa
   }
   return {
     version: 2, tolerance: { ms: TOLERANCE_MS, position: TOLERANCE_POSITION }, verdict, pass: verdict === "pass", counts, gates, rows, areas,
-    frame: { checked: shapeOk, frames: check.frames, excluded: +check.excluded.toFixed(4), cut: check.cut }, gaps, shots: perShot, instructions,
+    frame: { checked: shapeOk && check.frames > 0, frames: check.frames, excluded: +check.excluded.toFixed(4), cut: check.cut }, gaps, shots: perShot, instructions,
     diagnostics: { ssim: stillsAt.map((t) => { const p = a.stills.get(t), q = b.stills.get(t); return { t, value: p && q && a.width === b.width && a.height === b.height ? +ssim(p, q, a.width, a.height).toFixed(3) : null }; }) },
   };
 }

@@ -15,7 +15,7 @@ export const SAME = 0.6;
 /** Less than this share of a part left after taking out reused pixels, and there is nothing to score. */
 const LEAST_LEFT = 0.1;
 
-export interface Mask { roi: Roi; startMs: number; endMs: number }
+export interface Mask { roi: Roi; startMs: number; endMs: number; /** Where it is at a time, when it moves or is not always there. */ at?: (t: number) => { x: number; y: number; w: number; h: number } | null }
 
 /** What is kept of one video for one region: change per frame and a small sample grid, never the pixels. */
 export interface RegionTrace {

@@ -5,7 +5,7 @@ import { nearestPart, wholeOf, type Layout, type SpecTree } from "./names";
 import type { ScorePlan } from "./plan";
 import type { ScoreArea, ScoreResult, ScoreRow, ScoreVerdict } from "./run";
 import type { Diff } from "./residual";
-import { areaLine, where } from "./words";
+import { areaLine, BY_EYE, where } from "./words";
 
 export interface MotionTally { matched: number; of: number; /** Neither right nor wrong: it could not be told. */ notMeasured: number }
 /** Something that was neither right nor wrong, because it could not be read. Never a thing to change by itself. */
@@ -21,7 +21,7 @@ export interface ScoreSummary {
   /** Timing, travel and size of the main parts. A move counts as matched when it starts and settles on time and its path is right all the way. */
   motion: { moves: MotionTally; /** Whole paths, still parts among them. */ parts: MotionTally };
   /** Things that are missing or too many, and what looks different where the motion is right: colour, font and content. */
-  picture: { ok: boolean; faults: number };
+  picture: { /** Nothing measured speaks against it. That is no word for the wording, see `unchecked`. */ ok: boolean; faults: number };
   /** Places and times the measuring could not read in the reference. */
   openGaps: number;
   /** What to change, the largest visible fault first. One line per cause, in the spec's own part names. Empty when nothing was found wrong. */
@@ -32,6 +32,8 @@ export interface ScoreSummary {
   unread: UnreadCheck[];
   /** Unread checks that were left out to keep that list short. */
   unreadMore: number;
+  /** What measuring cannot tell, in sentences: wording, and the moves that are too small to time. No reason against a pass, and always worth a look. */
+  unchecked?: string[];
 }
 export interface SummaryPair { key: string; name: string; part: string | null; on: string | null; render: string | null; shot: string }
 export interface SummaryInput {
@@ -40,6 +42,7 @@ export interface SummaryInput {
   spare: readonly { part: string | null; boxes: BoxSample[] }[];
   layout: Layout; tree: SpecTree; frameMs: number; diff: Diff;
   /** Parts that play the reference's own video where it had no footage. */
+  unchecked?: string[];
   replayed?: readonly { part: string; startMs: number; endMs: number }[];
 }
 
@@ -80,7 +83,7 @@ export function summarize(input: SummaryInput): ScoreSummary {
       if (r.position || !r.what || r.status === "excluded") continue; if (r.status !== "pass" || !path || path.status === "pass") { tally(moves, r.status); continue; }
       // On time, on a path that is not right as a whole: it counts where the boxes agree during the move. A path left open although its boxes agree may be another part's.
       const a = r.listedMs[0] - TOLERANCE_MS, b = r.listedMs[1] + TOLERANCE_MS, on = span(ref, a, b), there = path.position?.status === "pass" ? "unmeasured" : scorePositions(on, span(got, a, b), frameMs, { startMs: a, endMs: b }).status;
-      tally(moves, there === "pass" || (path.status === "miss" && !on.length) ? "pass" : path.status === "miss" ? "miss" : "unmeasured");
+      tally(moves, there === "pass" ? "pass" : path.status === "miss" && on.length ? "miss" : "unmeasured");
     }
   }
 
@@ -92,7 +95,7 @@ export function summarize(input: SummaryInput): ScoreSummary {
   if (score.verdict === "miss" && !corrections.length) corrections.push(...score.instructions.slice(0, 3));
   const unread = unreadOf(input);
   const picture = faults.filter((f) => PICTURE.has(f.kind)).length;
-  return { verdict: score.verdict, motion: { moves, parts: whole }, picture: { ok: !picture && score.frame.checked, faults: picture }, openGaps, corrections, more: faults.length - shown.length + left, unread: unread.slice(0, MOST), unreadMore: Math.max(0, unread.length - MOST) };
+  return { verdict: score.verdict, motion: { moves, parts: whole }, picture: { ok: !picture && score.frame.checked && !score.rows.some((r) => r.status === "unmeasured" && r.why.endsWith(BY_EYE)) && !score.gaps.some((g) => g.reason.endsWith(BY_EYE)), faults: picture }, openGaps, corrections, more: faults.length - shown.length + left, unread: unread.slice(0, MOST), unreadMore: Math.max(0, unread.length - MOST), unchecked: input.unchecked ?? [] };
 }
 /** Everything left open, one entry each: what plays the reference itself, then the checks of parts, then the reference's own gaps. */
 function unreadOf({ score, plan, replayed = [] }: SummaryInput): UnreadCheck[] {

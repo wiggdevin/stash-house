@@ -61,11 +61,13 @@ export function changeIn(s: Survey, box: readonly [number, number, number, numbe
 
 /** Blocks of a box that count as changed, as in `holds`, and the share of them that has to, most of the time it rests, for it to be film. */
 const STIRS = 200, FILMED = 0.1;
+/** Frames before and after a change in which the box has to stay where it is, or a still that slides slowly would be film. */
+const RESTS = 6;
 /** Whether the picture in a box goes on changing while the box itself rests, fully shown. `frames` are those of its samples. */
 export function filmed(s: Survey, frames: readonly number[], boxes: readonly { x: number; y: number; w: number; h: number; opacity: number }[]): boolean {
   const at = new Map(frames.map((f, k) => [f, boxes[k]!])), shares: number[] = [];
   const share = (map: Uint16Array | undefined, from: number, to: number) => {
-    const a = at.get(from), b = at.get(to); if (!map || !a || !b || Math.min(a.opacity, b.opacity) < 0.95 || Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y), Math.abs(a.w - b.w), Math.abs(a.h - b.h)) > 0.003) return;
+    const b = at.get(to); if (!map || !b || !at.has(from) || [from - RESTS, from, to, to + RESTS].some((f) => { const a = at.get(f); return a && (a.opacity < 0.95 || Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y), Math.abs(a.w - b.w), Math.abs(a.h - b.h)) > 0.003); })) return;
     let n = 0, on = 0; for (let y = Math.max(0, Math.ceil(b.y * s.rows)); y < Math.min(s.rows, Math.floor((b.y + b.h) * s.rows)); y++) for (let x = Math.max(0, Math.ceil(b.x * s.cols)); x < Math.min(s.cols, Math.floor((b.x + b.w) * s.cols)); x++) { n++; if (map[y * s.cols + x]! >= STIRS) on++; } if (n) shares.push(on / n);
   };
   for (const g of s.slow) share(g.map, g.from, g.to); if (!shares.length) for (const f of frames) share(s.change[f], f - 1, f);

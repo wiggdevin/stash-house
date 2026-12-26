@@ -5,6 +5,10 @@ import { likenessAt, type RegionTrace } from "../../src/motion-studio/score/ener
 import { summarize, type SummaryInput } from "../../src/motion-studio/score/summary";
 import { widthFor, type Question } from "../../src/motion-studio/score/guided";
 import { together } from "../../src/motion-studio/together";
+import type { MotionStudioSpec } from "@stash/schema";
+import { readMotionMarkup } from "../../src/motion-studio/markup";
+import { treeOf } from "../../src/motion-studio/score/names";
+import { uncheckedOf } from "../../src/motion-studio/score/unchecked";
 import { scorePlan } from "../../src/motion-studio/score/plan";
 import type { Measurement } from "../../src/motion-studio/measure";
 import { ScoreManifestSchema, scorePage, scorePositions, scoreVideos, type BoxSample, type ScoreInput, type ScoreManifest, type ScoreRow } from "../../src/motion-studio/score";
@@ -15,6 +19,10 @@ const box = (t: number, x = 0.2, w = 0.2): BoxSample => ({ t, x, y: 0.4, w, h: 0
 describe("motion studio score: what a pass may rest on", () => {
   it("does not read a box between two samples that are far apart", () => {
     const p = scorePositions(every(40, 1000), [box(0), box(1000)], 40); expect(p.status).toBe("miss"); expect(p.missing).toBeGreaterThan(15);
+  });
+  it("finds a place inside the time tolerance that lies between two samples", () => {
+    const way = (t: number) => 0.1 + Math.min(100, Math.max(0, t - 400)) * 0.0025, ref = every(40, 600, way), got = [...every(40, 600, (t) => way(t - 40)), box(460, way(420))].sort((a, b) => a.t - b.t);
+    expect(scorePositions(ref, got, 40).status).toBe("pass"); expect(scorePositions(ref, every(40, 600, (t) => way(t - 120)), 40).status).toBe("miss");
   });
   it("sees a box that is somewhere else for one frame", () => {
     const p = scorePositions(every(40, 1000), every(40, 1000, (t) => (t === 480 ? 0.7 : 0.2)), 40); expect(p.status).toBe("miss"); expect(p.worst).toMatchObject({ t: 480 }); expect(p.worst!.dx).toBeCloseTo(0.5);
@@ -32,10 +40,22 @@ describe("motion studio score: what a pass may rest on", () => {
     const got = { a: every(40, 400), "a + b": every(40, 400).map((b) => ({ ...b, w: 0.215 })) }, ids = pairParts({ wanted: [{ key: "1", boxes: got.a }, { key: "2", boxes: got["a + b"] }], got, frameMs: 40 }).map((p) => p.id);
     expect(ids.filter((id) => id !== null)).toHaveLength(1);
   });
+  it("keeps the group when another part can stand in for its member at less cost", () => {
+    const a = every(40, 400), whole = a.map((b) => ({ ...b, w: 0.4 })), got = { a, "a + b": whole, c: a.map((b) => ({ ...b, x: b.x + 0.025 })) }, ids = pairParts({ wanted: [{ key: "1", boxes: whole }, { key: "2", boxes: a }], got, frameMs: 40 }).map((p) => p.id); expect(ids).toEqual(["a + b", "c"]);
+  });
 
   it("can hold a cut at every frame of the longest video", () => {
-    const shots = Array.from({ length: 7200 }, (_, i) => ({ id: `s${i + 1}`, startMs: i * 16, endMs: (i + 1) * 16, kind: "graphics", parts: [], slots: [], unmeasured: [], camera: { moving: false, spans: [] } }));
-    expect(ScoreManifestSchema.safeParse(scorePlan({ source: { frameMs: 16, durationMs: 115_200 }, shots } as unknown as Measurement).manifest).error?.issues).toBeUndefined();
+    const slot = { id: "slot1", box: { x: 0.1, y: 0.1, w: 0.5, h: 0.5 }, startMs: 0, endMs: 0 }, shots = Array.from({ length: 10_800 }, (_, i) => ({ id: `s${i + 1}`, startMs: i * 16, endMs: (i + 1) * 16, kind: "footage", parts: [], slots: [{ ...slot, startMs: i * 16, endMs: (i + 1) * 16 }], unmeasured: [], camera: { moving: false, spans: [] } }));
+    const { manifest } = scorePlan({ source: { frameMs: 16, durationMs: 172_800 }, shots } as unknown as Measurement); expect(manifest.parts).toHaveLength(10_800); expect(ScoreManifestSchema.safeParse(manifest).error?.issues).toBeUndefined();
+  });
+  it("takes no key that comes to more checks than can be held", () => {
+    const shots = Array.from({ length: 10_800 }, (_, i) => ({ id: `s${i + 1}`, startMs: i * 16, endMs: (i + 1) * 16 })), parts = (n: number) => Array.from({ length: n }, (_, i) => ({ name: `p${i}`, roi: [0, 0, 1, 1], method: "energy", moves: [] }));
+    expect(ScoreManifestSchema.safeParse({ shots, parts: parts(5) }).success).toBe(true); expect(ScoreManifestSchema.safeParse({ shots, parts: parts(21_600) }).error?.issues.map((i) => i.message).join()).toMatch(/tie the parts to their shots/);
+  });
+  it("follows film that goes back and forth as one part, wherever it is", () => {
+    const boxes = Array.from({ length: 1000 }, (_, i) => ({ t: i * 40, x: i % 2 ? 0.14 : 0.1, y: 0.1, w: 0.5, h: 0.5, opacity: 1, how: "seen" })), part = { id: "s1.p1", kind: "picture", box: { x: 0.1, y: 0.1, w: 0.54, h: 0.5 }, startMs: 0, endMs: 40_000, boxes, moves: [], unmeasured: [] };
+    const plan = scorePlan({ source: { frameMs: 40, durationMs: 40_000 }, shots: [{ id: "s1", startMs: 0, endMs: 40_000, kind: "graphics", parts: [part], slots: [{ id: "s1.slot1", part: "s1.p1", box: part.box, startMs: 0, endMs: 40_000 }], unmeasured: [], camera: { moving: false, spans: [] } }] } as unknown as Measurement);
+    const film = plan.manifest.parts.filter((p) => p.kind === "footage"); expect(film.map((p) => p.name)).toEqual(["s1.slot1: footage"]); expect(plan.boxes.reference["s1/s1.slot1: footage"]).toHaveLength(1000);
   });
 
   const row = (o: Partial<ScoreRow>): ScoreRow => ({ part: "a", shot: null, method: "box", what: "", listedMs: [0, 1000], status: "pass", why: "", ...o });
@@ -44,7 +64,16 @@ describe("motion studio score: what a pass may rest on", () => {
     plan: { manifest: { parts: [] }, boxes: { reference: {}, limits: {} }, gaps: [], footage: [], leftOut: [] }, pairs: [], captured: {}, reference: {}, limits: {}, spare: [], layout: {}, tree: { parts: [], drawn: () => true, text: () => false, group: () => null, moves: () => false, holders: () => [] }, frameMs: 40, diff: { cols: 0, rows: 0, cw: 1, ch: 1, pixels: 1, frameMs: 40, at: new Map() }, ...more,
   } as unknown as SummaryInput);
   it("counts no move as matched while the path it is on was not read", () => { expect(told([row({ what: "moves right" }), row({ status: "unmeasured", why: "x" })]).motion.moves).toEqual({ matched: 0, of: 1, notMeasured: 1 }); });
-  it("does not call pictures right that were never compared", () => { expect(told([], false).picture.ok).toBe(false); expect(told([]).picture.ok).toBe(true); });
+  it("counts no move as matched where the path has no boxes to compare", () => { expect(told([row({ what: "moves right" }), row({ status: "miss", why: "position" })]).motion.moves).toEqual({ matched: 0, of: 1, notMeasured: 1 }); });
+  it("calls no picture right that was never compared, or that has to be looked at", () => {
+    expect(told([], false).picture.ok).toBe(false); expect(told([]).picture.ok).toBe(true); expect(told([row({ status: "unmeasured", why: "it is another word, so compare it by eye" })]).picture).toEqual({ ok: false, faults: 0 });
+  });
+  it("says that wording is never checked, and names the parts whose moves were not timed", () => {
+    const track = (id: string, part: string, prop: string, from: number, to: number) => ({ id, target: { part }, prop, keys: [{ t: from, v: 0 }, { t: to, v: 10 }], source: { status: "estimated" } });
+    const spec = { version: 2, title: "t", width: 640, height: 360, durationMs: 2000, background: "#ffffff", html: '<div data-part="holder"><div data-part="mark"></div></div><p data-part="line" data-slot="copy"></p>', styles: { mark: { background: "#000000" }, line: { x: 0, y: 0, width: 90, height: 30 } }, fit: { line: { mode: "shrink" } }, splits: {}, offsets: {}, tracks: [track("in", "holder", "x", 100, 500), track("turn", "holder", "rotate", 900, 1400), track("up", "line", "y", 100, 500)], slots: [{ id: "copy", kind: "text", value: "Fast" }], markers: [], interactions: [] } as unknown as MotionStudioSpec, { markup } = readMotionMarkup(spec.html), tree = treeOf(spec, markup);
+    const [words, moves, ...none] = uncheckedOf(spec, markup, tree, [row({ part: "mark", what: "moves right", listedMs: [110, 480] }), row({ part: "line, piece 1 of 2", what: "moves up", listedMs: [110, 480] }), row({ part: "mark" })]);
+    expect(words).toMatch(/Wording is not checked.*Read every word/); expect(moves).toMatch(/moves of holder \(900 to 1400 ms\)\. /); expect(none).toEqual([]);
+  });
   it("tells two absences as two", () => {
     const ref = every(40, 1000), got = ref.filter((b) => (b.t < 200 || b.t > 280) && (b.t < 800 || b.t > 880)), position = scorePositions(ref, got, 40), pair = { key: "a", shot: "s1", name: "a", part: "a", render: "s1/p1", measured: "p1", distance: 0, also: [], on: null };
     const line = told([row({ status: "miss", why: "position", position })], true, { pairs: [pair], reference: { a: ref }, captured: { a: got } } as unknown as Partial<SummaryInput>).corrections.join(); expect(line).toMatch(/240 ms in all/); expect(line).toMatch(/200/);
@@ -70,6 +99,25 @@ describe.skipIf(!bins)("motion studio score: what a video pass may rest on", () 
     const late = (by: number): Draw => (p, t) => { card(p, t); if (t - by > 1950) p(320, 200, 100, 50, 230); }; expect((await run(clip({}, late(0)), clip({}, late(42)), { parts: [still()] })).verdict).toBe("pass");
     expect((await run(clip({}, card), clip({}, late(0)), { parts: [still()] })).verdict).toBe("miss"); expect((await run(clip({}, card), clip({}, (p, t) => { if (t < 1910) card(p, t); }), { parts: [still()] })).verdict).toBe("miss");
   }, 90_000);
+  it("holds a frame of the slower video for as long as it shows, and no longer than the change to it", async () => {
+    const level = (at: (t: number) => number): Draw => (p, t) => p(120, 90, 120, 90, at(t)), slow = clip({ fps: 5 }, level((t) => (t < 200 ? 60 : 230))), judge = (at: (t: number) => number) => run(slow, clip({ fps: 25 }, level(at)), { parts: [still()] });
+    expect((await judge((t) => (t < 200 ? 60 : 230))).verdict).toBe("pass"); const grey = await judge((t) => (t < 200 ? 60 : Math.abs(t - 320) < 10 ? 145 : 230)); expect(grey.verdict).toBe("miss"); expect(grey.instructions.join()).toMatch(/320 to 3[26]0 ms/);
+    const gone: Draw = (p, t) => { card(p, t); if (t < 200) for (let i = 0; i < 6; i++) p(300 + i * 16, 180, 6, 60, 230); }; expect((await run(clip({ fps: 5 }, gone), clip({ fps: 25 }, gone), { parts: [still()] })).verdict).toBe("pass");
+  }, 90_000);
+  it("excuses what comes at the end by the end of the reference, not by that of a shorter render", async () => {
+    const late: Draw = (p, t) => { card(p, t); if (t >= 920) p(320, 200, 100, 50, 230); }, r = await run(clip({ secs: 1, fps: 25 }, late), clip({ secs: 0.96, fps: 25 }, card), { parts: [still()] }); expect(r.gates.duration.ok).toBe(true); expect(r.verdict).toBe("miss"); expect(r.instructions.join()).toMatch(/missing from the render from 920/);
+  }, 60_000);
+  it("reads no path whose reference boxes are further apart than the time tolerance", async () => {
+    const file = clip({ secs: 1, fps: 25 }, card), boxes = (step: number) => ({ reference: { card: Array.from({ length: Math.floor(960 / step) + 1 }, (_, i) => ({ t: i * step, x: 0.25, y: 90 / 272, w: 0.25, h: 90 / 272 })) } }), { scoreRun } = await import("../../src/motion-studio/score/run");
+    const at = (step: number) => scoreRun({ reference: file, render: file, manifest: { parts: [still({ method: "box" })] }, boxes: boxes(step) }, { card: boxes(40).reference.card }, { until: Date.now() + 60_000 }); expect((await at(40)).rows.map((r) => r.status)).toEqual(["pass"]); expect((await at(100)).rows).toMatchObject([{ status: "unmeasured", why: expect.stringContaining("further apart") }]);
+  }, 60_000);
+  it("ends every shot but the last one where the next begins", async () => {
+    const uneven = (name: string, more = "") => { const file = dir.path(name); ffmpeg("-f", "lavfi", "-i", `color=gray:s=480x272:r=25:d=1.04,drawbox=120:90:120:90:white:fill${more},settb=1/1000,setpts='min(N*40,990)'`, "-fps_mode", "vfr", "-enc_time_base", "1/1000", "-c:v", "libx264", "-bf", "0", "-crf", "12", "-pix_fmt", "yuv420p", "-video_track_timescale", "1000", "-bsf:v", "setts=duration=if(eq(N\\,25)\\,10\\,DURATION)", file); return file; };
+    const r = await run(uneven("plain.mp4"), uneven("mark.mp4", ",drawbox=320:200:100:50:white:fill:enable='gte(n,25)'"), { shots: two(990, 1030), parts: [still({ shot: "s1" }), still({ name: "again", shot: "s2" })] }); expect(r.rows.map((x) => x.listedMs)).toEqual([[0, 990], [990, expect.any(Number)]]); expect(r.areas.map((a) => a.shot)).toEqual(["s2"]);
+  }, 60_000);
+  it("calls nothing checked when it compared no frame", async () => {
+    const file = clip({}, card), r = await run(file, file, { shots: two(10, 2000), parts: [still({ shot: "s1" }), still({ name: "again", shot: "s2" })] }, { shots: ["s1"] }); expect(r.frame).toMatchObject({ frames: 0, checked: false }); expect(r.verdict).toBe("not_fully_measured");
+  }, 60_000);
   it("passes no shot of a picture of another shape, or that ends too soon", async () => {
     const ref = clip({}, card), wide = await run(ref, clip({ width: 272 }, (p) => p(68, 90, 68, 90, 230)), { shots: two(1000, 2000), parts: [still({ shot: "s1" }), still({ name: "again", shot: "s2" })] }); expect(wide.verdict).toBe("miss"); expect(wide.shots.map((s) => s.pass)).toEqual([false, false]);
     const short = await run(ref, clip({ secs: 1.7 }, card), { shots: two(1000, 2000), parts: [still({ shot: "s1" }), still({ name: "again", shot: "s2" })] }); expect(short.shots.map((s) => s.pass)).toEqual([true, false]);
@@ -95,8 +143,11 @@ describe.skipIf(!bins)("motion studio score: what a video pass may rest on", () 
 
 describe("work side by side", () => {
   it("reads a long move in a tall video smaller, and any other as it always was", () => {
-    const at = (width: number, height: number, frameMs: number, endMs: number) => widthFor([{ startMs: 0, endMs } as Question], { width, height, frameMs }, { frameMs }), size = (w: number) => 2 * w * 3 * w * (121_000 / (1000 / 60));
+    const at = (width: number, height: number, frameMs: number, endMs: number) => widthFor([{ startMs: 0, endMs } as Question], { width, height, times: Array.from({ length: Math.ceil((endMs + 500) / frameMs) }, (_, i) => i * frameMs) }, { times: [] }), size = (w: number) => 2 * w * 3 * w * (121_000 / (1000 / 60));
     expect([at(1920, 1080, 1000 / 60, 180_000), at(720, 2160, 1000 / 60, 30_000)]).toEqual([160, 160]); expect(size(160)).toBeGreaterThan(1e9); const w = at(720, 2160, 1000 / 60, 120_000); expect(w).toBeGreaterThan(100); expect(size(w)).toBeLessThan(6.1e8);
+  });
+  it("takes a video of one frame, and counts frames that lie close together", () => {
+    const at = (times: number[]) => widthFor([{ startMs: 0, endMs: 1000 } as Question], { width: 720, height: 2160, times }, { times: [0] }); expect(at([0])).toBe(160); expect(at(Array.from({ length: 9000 }, (_, i) => i / 9))).toBeLessThan(110);
   });
   it("stops the other job when one fails, and waits for it to end", async () => {
     let ended = false; const run = together<[number, number]>(undefined, (signal) => [Promise.reject(Object.assign(new Error("first"), { reason: "failed" })), new Promise((_, no) => { signal.addEventListener("abort", () => setTimeout(() => { ended = true; no(Object.assign(new Error("stopped"), { reason: "cancelled" })); }, 50)); })]);
