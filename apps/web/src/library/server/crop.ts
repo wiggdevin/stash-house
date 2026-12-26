@@ -81,24 +81,24 @@ export async function convertStill(bytes: Uint8Array, signal?: AbortSignal, bin 
   running++;
   let tmp: string | undefined;
   try {
-    tmp = await mkdtemp(join(tmpdir(), "stash-convert-"));
-    const file = join(tmp, "source"), run = magickRunner(bin);
+    const dir = (tmp = await mkdtemp(join(tmpdir(), "stash-convert-"))), file = join(dir, "source"), run = magickRunner(bin);
     await writeFile(file, bytes);
     const size = await magickDecoder(bin).probe(file, coder, signal);
     if (size.width * size.height > CROP_MAX_SOURCE_PIXELS) throw new CropError(413, "the picture has too many pixels to convert");
-    const [solid, space] = (await run(["identify", ...LIMITS, "-format", "%[opaque] %[colorspace]\\n", `${coder}:${file}[0]`], tmp, signal)).trim().split(" "), opaque = solid!.toLowerCase() === "true";
-    const grey = /^(Linear)?Gray$/i.test(space ?? ""), ext = opaque ? "jpg" : "png", out = join(tmp, `out.${ext}`);
-    let colours = ["+profile", "!icc,*"];
-    // Print colours (a CMYK TIFF) become screen colours: a CMYK JPEG or PNG is not shown right everywhere. They are read
-    // through the picture's own profile when it holds one, and that profile goes, since it no longer describes them.
-    if (!grey && !/^s?RGB$/i.test(space ?? "")) colours = ["-colorspace", "sRGB", "+profile", "*"];
-    if (/^CMYK/i.test(space ?? "")) {
-      const profile = join(tmp, "srgb.icc");
-      await writeFile(profile, await srgbProfile());
-      colours = ["-profile", `icc:${profile}`, ...colours];
-    }
+    const [solid, space] = (await run(["identify", ...LIMITS, "-format", "%[opaque] %[colorspace]\\n", `${coder}:${file}[0]`], dir, signal)).trim().split(" "), opaque = solid!.toLowerCase() === "true";
+    const grey = /^(Linear)?Gray$/i.test(space ?? ""), ext = opaque ? "jpg" : "png", out = join(dir, `out.${ext}`);
+    // Print colours (a CMYK TIFF) become screen colours: a CMYK JPEG or PNG is not shown right everywhere.
+    const colours = grey || /^s?RGB$/i.test(space ?? "") ? ["+profile", "!icc,*"] : ["-colorspace", "sRGB", "+profile", "*"];
     // The type is said: a TIFF that keeps its colours in separate planes is otherwise written as a grey JPEG.
-    await run([...LIMITS, `${coder}:${file}[0]`, "-auto-orient", "+repage", ...colours, ...(opaque ? [...(grey ? [] : ["-type", "TrueColor"]), "-quality", "93", `jpeg:${out}`] : [`png:${out}`])], tmp, signal);
+    const convert = (through: string[]) => run([...LIMITS, `${coder}:${file}[0]`, "-auto-orient", "+repage", ...through, ...colours, ...(opaque ? [...(grey ? [] : ["-type", "TrueColor"]), "-quality", "93", `jpeg:${out}`] : [`png:${out}`])], dir, signal);
+    // A print profile in the picture says how its inks look. Another kind there (some tools leave the RGB one on CMYK
+    // pixels) would turn the colours round, and a damaged one is passed over.
+    const held = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.length);
+    if (/^CMYK/i.test(space ?? "") && (held.includes("CMYKLab ") || held.includes("CMYKXYZ "))) {
+      const profile = join(dir, "srgb.icc");
+      await writeFile(profile, await srgbProfile());
+      await convert(["-profile", `icc:${profile}`]).catch((e) => { if (signal?.aborted) throw e; return convert([]); });
+    } else await convert([]);
     return { bytes: new Uint8Array(await readFile(out)), ext, mime: opaque ? "image/jpeg" : "image/png" };
   } catch (e) { throw e instanceof CropError ? e : new CropError(422, "the picture could not be read"); }
   finally { running--; if (tmp) await rm(tmp, { recursive: true, force: true }).catch(() => undefined); }

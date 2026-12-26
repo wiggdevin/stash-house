@@ -51,6 +51,15 @@ describe("pictures in formats that have to be converted", () => {
     expect((await convert(await green.clone().withIccProfile("p3").tiff().toBuffer())).meta).toMatchObject({ space: "srgb", hasProfile: true });
   });
 
+  (writes("TIFF") ? it : it.skip)("does not read print colours through a profile that is not one, or is damaged", async () => {
+    const print = await sharp({ create: { width: 60, height: 40, channels: 3, background: "#ffffff" } }).toColourspace("cmyk").withIccProfile("cmyk").tiff().toBuffer();
+    const at = print.indexOf("CMYKLab "), screen = Buffer.from(print), damaged = Buffer.from(print);
+    const rgb = (await sharp(await sharp({ create: { width: 1, height: 1, channels: 3, background: "#000" } }).withIccProfile("p3").png().toBuffer()).metadata()).icc!;
+    rgb.copy(screen, at - 16); // an RGB profile on CMYK pixels, as some tools write
+    damaged.fill(0, at + 384); // the profile ends the file: its header and list are whole, its tables are gone
+    for (const tiff of [screen, damaged]) expect(Math.min(...(await sharp((await convertStill(new Uint8Array(tiff))).bytes).raw().toBuffer()).subarray(0, 3))).toBeGreaterThan(245);
+  });
+
   (writes("TIFF") ? it : it.skip)("keeps the colours of a TIFF that holds them in separate planes, and a grey one grey", async () => {
     const convert = async (...args: string[]) => { const { bytes } = await convertStill(sample("tiff", ...args)); return { channels: (await sharp(bytes).metadata()).channels, pixel: [...(await sharp(bytes).raw().toBuffer()).subarray(0, 3)] }; };
     const planes = await convert("xc:#1ea03c", "-interlace", "plane");
