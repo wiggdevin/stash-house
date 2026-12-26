@@ -74,15 +74,6 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - name: Cache headless Chromium
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/ms-playwright
-          key: headless-chromium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/maker/package.json') }}
-      # The revision that the pinned playwright-core asks for, which is the one packages/maker/src/export/chromium.ts
-      # looks for. Nothing is downloaded when the cache holds it.
-      - name: Install headless Chromium
-        run: pnpm --filter @stash/maker exec playwright-core install --only-shell chromium
       - name: Install ffmpeg and the fonts
         run: |
           sudo apt-get -o Acquire::Retries=3 update
