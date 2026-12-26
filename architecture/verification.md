@@ -31,6 +31,8 @@ Neither runs the web files listed in `tools/ci/needs-library-web.txt` and
 `tools/ci/mac-only-web.txt`; most of the second list needs ffmpeg and has not been moved over yet.
 On Linux the Motion Studio tests need Inter as the system font, which is close to the
 Mac's; the `renders` job in `.github/workflows/check.yml` shows how to set it.
+The HEIC, TIFF and BMP conversion tests and the crop pixel tests need ImageMagick 7 (`magick`)
+and are skipped without it. CI installs it for the `rest` part.
 
 Run one suite per host at a time because the sync tests reserve fixed ports.
 

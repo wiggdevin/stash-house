@@ -518,6 +518,7 @@ async function finish(storeScope: StoreScope, job: GenJob, at: GenerationFollowC
               sourceItemIds: job.sources.map((s) => s.itemId), sources: job.sources, resolution: choice.resolution, quality: choice.quality,
               aspect: choice.aspect, canvasId: job.canvasId, frameId: job.frameId ?? null, width: job.width, height: job.height,
               resultWidth: result.width, resultHeight: result.height, quotedCredits: job.credits, chargedCredits: current.chargedCredits ?? null,
+              ...(!job.canvasId && !job.frameId && !at.boardId ? { draft: true as const } : {}),
             },
           },
           rights: generatedRights({ setAt: now.slice(0, 10), provider: job.provider, model: result.model || job.model, sources: at.sourceRights, resolution: choice.resolution, quality: choice.quality }),

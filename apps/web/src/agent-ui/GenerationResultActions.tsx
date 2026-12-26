@@ -5,8 +5,10 @@ import Link from "@/lib/auth/scoped-link";
 import { PreviewImg } from "@/lib/preview-img";
 import { cn } from "@/lib/cn";
 import { Button, control, Field } from "@/ui";
-import { api } from "@/library/api-client";
+import { api, ApiError } from "@/library/api-client";
 import { estimate } from "./client";
+import { DraftActions } from "./DraftActions";
+import { markDrafts, useDrafts, type DraftState } from "./drafts";
 import { promptLimitText } from "./dock/Composer";
 import { ChargeNotice } from "./GenerationStatus";
 import { findModel, resolveChoice, useGenOptions } from "./genOptions";
@@ -16,17 +18,26 @@ import { onEnterSubmit, onEscape, PromptLimit } from "./shared";
 import { useThreadActions } from "./thread/actions";
 import { coverSrc, type ResultCardItem } from "./thread/ResultCard";
 
-function Thumbnail({ itemId }: { itemId: string }) {
-  const [src, setSrc] = useState<string | null>();
-  useEffect(() => { const c = new AbortController(); api.item(itemId, c.signal).then((item) => setSrc(coverSrc(item.cover?.media ?? (item.kind === "image" ? item.payload.media : null))), () => !c.signal.aborted && setSrc(null)); return () => c.abort(); }, [itemId]);
+/** Reads a made picture: its cover (null when there is none to show), and whether it is in the library yet. No id reads nothing. `placed`: made for a canvas, so it is in the library even when it cannot be read just now. */
+export function useMadePicture(itemId: string | null, placed: boolean) {
+  const draft = useDrafts().get(itemId ?? ""), [src, setSrc] = useState<string | null>();
+  useEffect(() => { if (!itemId) return; const c = new AbortController(); api.item(itemId, c.signal).then((item) => { markDrafts([itemId], item.provenance.generation?.draft ? "draft" : "kept"); setSrc(coverSrc(item.cover?.media ?? (item.kind === "image" ? item.payload.media : null))); }, (e) => { if (c.signal.aborted) return; setSrc(null); if (e instanceof ApiError && e.status === 404) markDrafts([itemId], "gone"); else if (!placed) markDrafts([itemId], "draft"); }); return () => c.abort(); }, [itemId, placed]);
+  return { draft, src, setSrc };
+}
+/** What a card's status adds about the library: a job with a landing says it itself. */
+export const libraryNote = (draft: DraftState | undefined, job: GenJob): string => draft === "draft" ? " · Not in your library yet" : draft === "kept" && !job.landing ? " · In your library" : "";
+function Thumbnail({ itemId, placed }: { itemId: string; placed: boolean }) {
+  const { src, setSrc } = useMadePicture(itemId, placed);
   return <div className="grid size-20 shrink-0 place-items-center overflow-hidden rounded-media bg-raised max-sm:size-24">{src ? <PreviewImg src={src} sizes="96px" fallbackWidth={320} alt="Generated image" onFail={() => setSrc(null)} className="size-full object-contain" /> : src === null ? <ImageOff className="size-4 text-muted-foreground" aria-label="Preview unavailable" /> : null}</div>;
 }
 function ResultButtons({ jobs, batch = false, editing = false }: { jobs: GenJob[]; batch?: boolean; editing?: boolean }) {
-  const { placeItems, pick, feedback } = useThreadActions(), items: ResultCardItem[] = jobs.map((j) => ({ itemId: j.itemId, title: j.prompt, cover: null }));
+  const drafts = useDrafts(), ids = jobs.map((j) => j.itemId), unsaved = ids.some((id) => drafts.get(id) === "draft") ? ids.filter((id) => (drafts.get(id) ?? "draft") === "draft") : [];
+  const { placeItems, pick, feedback } = useThreadActions(true), items: ResultCardItem[] = jobs.map((j) => ({ itemId: j.itemId, title: j.prompt, cover: null }));
   return (
     <>
       <div className="flex flex-wrap items-center gap-1">
-        {!batch && <Link href={`/i/${encodeURIComponent(items[0]!.itemId)}`} scroll={false} data-testid="agent-generation-open" className={control(editing ? "secondary" : "primary", "sm")}>Open</Link>}
+        {unsaved.length > 0 && <DraftActions itemIds={unsaved} />}
+        {!batch && <Link href={`/i/${encodeURIComponent(items[0]!.itemId)}`} scroll={false} data-testid="agent-generation-open" className={control(editing || unsaved.length ? "secondary" : "primary", "sm")}>Open</Link>}
         {placeItems && <Button size="sm" variant="quiet" onClick={() => void placeItems(items)}>{batch ? "Place all" : "Place on canvas"}</Button>}
         <Button size="sm" variant="quiet" aria-haspopup="dialog" onClick={() => pick(items.map((i) => i.itemId), batch ? `${items.length} items` : "this image")}>Save to board</Button>
       </div>
@@ -45,6 +56,7 @@ export function GenerationResultActions({ job, request, approvalKey, status, mar
   onEstimate: (estimate: GenEstimate & { approvalKey: string }, request: GenEstimateRequest) => void;
 }) {
   const ready = job.status === "success", options = useGenOptions(), [prompt, setPrompt] = useState<string | null>(null), [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null);
+  const draft = useDrafts().get(job.itemId);
   const fix = useRef<HTMLButtonElement>(null), form = useRef<HTMLFormElement>(null), pending = useRef<AbortController | null>(null), editing = prompt !== null;
   const limit = promptLimitText(prompt ?? "", (options ? findModel(options, resolveChoice(options, "remix", job).model)?.limits?.promptMax : undefined) ?? GEN_PROMPT_MAX);
   useEffect(() => { if (editing) form.current?.scrollIntoView?.({ block: "nearest" }); }, [editing]);
@@ -64,10 +76,10 @@ export function GenerationResultActions({ job, request, approvalKey, status, mar
   return (
     <div data-testid="agent-generation-result" data-status={job.status} className="mt-2 flex flex-1 flex-col justify-center gap-2">
       <div className="flex items-center gap-3">
-        {ready && <Thumbnail itemId={job.itemId} />}
+        {ready && <Thumbnail itemId={job.itemId} placed={!!(job.canvasId || job.frameId)} />}
         <div className="min-w-0 flex-1">
           <p role="status" className={cn("font-medium", ready ? "text-foreground" : "text-destructive")}>{ready ? "Ready" : "Failed"}</p>
-          {status !== "Failed" && <p data-testid="agent-estimate-status" className="break-words text-muted-foreground">{status}</p>}
+          {status !== "Failed" && <p data-testid="agent-estimate-status" className="break-words text-muted-foreground">{status}{ready && libraryNote(draft, job)}</p>}
           <ChargeNotice job={job} className="block" />
           {ready && <div className={cn("flex flex-wrap gap-1", !marked && "-ml-3")}><Button size="sm" variant="quiet" icon={marked ? Check : undefined} pressed={marked} onClick={onMark}>Good</Button><Button ref={fix} size="sm" variant="quiet" disabled={pendingQuote} aria-expanded={editing} onClick={() => (editing ? close() : setPrompt(""))}>Needs a fix</Button></div>}
         </div>
@@ -78,7 +90,7 @@ export function GenerationResultActions({ job, request, approvalKey, status, mar
           <Field as="textarea" label="What should change?" autoFocus rows={2} aria-invalid={limit.over || undefined} value={prompt} onChange={(e) => setPrompt(e.target.value)} readOnly={busy} onKeyDown={onEnterSubmit(() => form.current?.requestSubmit())} className="resize-none" />
           <PromptLimit limit={limit} testId="agent-fix-limit" className="mt-1" />
           <div className="mt-1 flex flex-wrap items-center justify-end gap-1">
-            <span className="mr-auto text-muted-foreground">Uses this image{(job.frameId || request.canvas?.frameId) ? " · Saves to the library, frame unchanged" : ""}</span>
+            <span className="mr-auto text-muted-foreground">Uses this image{(job.frameId || request.canvas?.frameId) ? " · Frame unchanged" : ""}</span>
             <Button size="sm" variant="quiet" onClick={close}>Cancel</Button><Button type="submit" size="sm" disabled={!prompt.trim() || limit.over || busy || pendingQuote}>{busy ? "Estimating…" : "Estimate"}</Button>
           </div>
         </form>

@@ -91,7 +91,7 @@ export async function pollJob(job: GenJob | string, opts: { signal?: AbortSignal
   let current = typeof job === "string" ? await getJob(job, signal) : job;
   onUpdate?.(current);
   while (!isFinalGenStatus(current.status)) {
-    if (Date.now() > until) throw new AgentHttpError(0, "The generation is taking too long; check the canvas or library later.");
+    if (Date.now() > until) throw new AgentHttpError(0, "The generation is taking too long; check the canvas or Inbox later.");
     await new Promise<void>((res, rej) => { if (signal?.aborted) return rej(new DOMException("Aborted", "AbortError")); const t = setTimeout(res, intervalMs); signal?.addEventListener("abort", () => { clearTimeout(t); rej(new DOMException("Aborted", "AbortError")); }, { once: true }); });
     current = await getJob(current.id, signal);
     onUpdate?.(current);

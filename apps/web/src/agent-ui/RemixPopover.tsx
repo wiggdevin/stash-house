@@ -20,11 +20,11 @@ export function RemixPopover({ sources, placement, className, menuTrigger }: { m
   // The server has no body to portal into, so the first client render must leave the panels out too.
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
-  const gen = useGeneration({ scope: "library", onDroppedJob: (job) => void (job.status === "success" && qc.invalidateQueries({ queryKey: ["items"] })) });
+  const gen = useGeneration({ scope: "library", onDroppedJob: (job) => void (job.status === "success" && qc.invalidateQueries({ queryKey: ["inbox"] })) });
   const genOptions = useGenOptions(open || gen.flow.phase !== "idle");
   const asked = useRef<string | null>(null), wrap = useRef<HTMLDivElement>(null), btn = useRef<HTMLButtonElement>(null), ids = useId(), n = sources.length;
   const doneJob = gen.flow.phase === "done" && gen.flow.job.status === "success" ? gen.flow.job.id : null;
-  useEffect(() => { if (!doneJob) return; setPrompt((p) => (p === asked.current ? "" : p)); void qc.invalidateQueries({ queryKey: ["items"] }); }, [doneJob, qc]);
+  useEffect(() => { if (!doneJob) return; setPrompt((p) => (p === asked.current ? "" : p)); void qc.invalidateQueries({ queryKey: ["inbox"] }); }, [doneJob, qc]);
 
   const f = gen.flow, confirming = f.phase === "confirm" || f.phase === "starting" || f.phase === "stale";
   const estimating = f.phase === "estimating", recovering = f.phase === "held" || f.phase === "retry", shown = open || confirming;
@@ -50,7 +50,7 @@ export function RemixPopover({ sources, placement, className, menuTrigger }: { m
         <form ref={form} role="dialog" aria-label="Remix prompt" data-testid="remix-prompt" data-hotkey-boundary=""
           onSubmit={(e) => { e.preventDefault(); const t = prompt.trim(); if (t && !limit.over) { asked.current = prompt; void gen.ask(remixRequest(t, sources, genOptions, storedChoice())); } }}
           className={cn("absolute right-0 z-50 w-[min(360px,calc(100vw-1rem))] inner-rim rounded-card bg-raised p-4 text-sm text-foreground", pos)}>
-          <Field as="textarea" label={`${label} into a new item`} data-testid="remix-prompt-input" aria-invalid={limit.over || undefined} aria-describedby={limit.text ? `${ids}-limit` : undefined}
+          <Field as="textarea" label={`${label} into a new picture`} data-testid="remix-prompt-input" aria-invalid={limit.over || undefined} aria-describedby={limit.text ? `${ids}-limit` : undefined}
             autoFocus rows={3} value={prompt} placeholder="Describe the remix…" readOnly={estimating} onChange={(e) => { if (!estimating) setPrompt(e.target.value); }}
             onKeyDown={onEnterSubmit(() => wrap.current?.querySelector("form")?.requestSubmit())} className="w-full resize-none" />
           <PromptLimit limit={limit} id={`${ids}-limit`} testId="remix-prompt-limit" className="mt-1.5" />

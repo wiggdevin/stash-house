@@ -111,6 +111,8 @@ export const GenerationProvenanceSchema = z.object({
   resolution: z.string().nullable().optional(), quality: z.string().nullable().optional(), aspect: z.string().optional(),
   canvasId: z.string().nullable().optional(), frameId: z.string().nullable().optional(),
   ...dims, quotedCredits: nnNum.optional(), chargedCredits: nnNum.nullable().optional(),
+  /** Made but not saved by the owner yet: left out of library listings until it is kept, filed on a board or favorited. */
+  draft: z.literal(true).optional(),
 });
 export type GenerationProvenance = z.infer<typeof GenerationProvenanceSchema>;
 
