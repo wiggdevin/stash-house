@@ -46,8 +46,9 @@ Code is the source; this note holds the rules it must keep.
 - A recreation made longer than its video only by such states (`statesCut` in the maker's `score/states.ts`) is scored over
   the video's length alone. From the end of its entrance (the `to` of load, or else where the first state starts) it is
   held at rest, as a visitor who does nothing sees it, and the length gate passes. The states are named in `unchecked` as
-  not measured. States here are not load, loop, scroll or anything that plays from the start; they begin no later than the
-  video ends, and what plays by itself has ended by then. Else the whole timeline is rendered and the length fails.
+  not measured. States here are not load, loop, scroll, the view that begins a piece or anything that plays from the
+  start; they begin no later than the video ends, one goes past it, and the timeline ends with the last of them. What plays
+  by itself has ended with the video, and a loop not before it. Else the whole timeline is rendered and the length fails.
 - With no auditor, the maker gets one fix round (`loop.ts`) when its stored version is a measured miss with a correction
   the run can act on, or (for a run on the whole piece) has an interaction warning, which starts it whatever the score
   says. The measured score alone starts none for a pass or a score that is missing or not full. It is an

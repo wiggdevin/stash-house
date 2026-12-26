@@ -90,7 +90,10 @@ export async function specMotionKept({ before, after, files, names, fps = 30 }: 
       const sized = (prop: "width" | "height") => !!(a.plan[p.from]?.[prop] ?? b.plan[p.to]?.[prop]), first = pa.find((x) => x[p.from]?.placed)?.[p.from] ?? pa[0]?.[p.from], use = { w: sized("width") ? null : (first?.w ?? 0), h: sized("height") ? null : (first?.h ?? 0) };
       boxesA[p.label] = pathIn(a, p.from, times, pa, va, use); boxesB[p.label] = pathIn(b, p.to, times, pb, vb, use);
     }
-    const seen = compareMotion(boxesA, boxesB, times, 1000 / fps, {}, true), said = new Map(seen.instructions.map((l): [string, string] => { const label = pairs.map((p) => p.label).filter((x) => l.startsWith(`${x}: `)).sort((x, y) => y.length - x.length)[0]!; return [label, l.slice(label.length + 2).replace(/\.$/, "")]; }));
+    // What shows only in a state of its own shows on no frame. Its values are compared all the same.
+    const unseen = new Set(pairs.filter((p) => (owned(a, p.from) || owned(b, p.to)) && !boxesA[p.label]!.length && !boxesB[p.label]!.length).map((p) => p.label));
+    if (unseen.size) notes.push(`${list([...unseen])}: shows in no render, as a part with states of its own is drawn at rest. Only the values of its states were compared.`);
+    const seen = compareMotion(boxesA, boxesB, times, 1000 / fps, {}, true), said = new Map(seen.instructions.map((l): [string, string] => { const label = pairs.map((p) => p.label).filter((x) => l.startsWith(`${x}: `)).sort((x, y) => y.length - x.length)[0]!; return [label, l.slice(label.length + 2).replace(/\.$/, "")]; }).filter(([label]) => !unseen.has(label)));
     parts = seen.parts.map((row): KeptPart => {
       const p = pairs.find((x) => x.label === row.part)!, more = [...numbers(a, b, p, times, va, vb, owned(a, p.from) || owned(b, p.to) ? { ...NUMBERS, ...OWNED } : NUMBERS), ...swaps(a, b, p, notes)]; if (more.length) said.set(p.label, [...(said.has(p.label) ? [said.get(p.label)!] : []), ...more].join("; "));
       return { ...row, part: p.to, status: more.length ? "changed" : row.status };
@@ -99,7 +102,7 @@ export async function specMotionKept({ before, after, files, names, fps = 30 }: 
     for (const whole of new Set(pairs.map((p) => p.whole))) { const bad = pairs.filter((p) => p.whole === whole && said.has(p.label)), own = bad[0]; if (own) lines.push(`${own.label}: ${said.get(own.label)}${bad.length > 1 ? ` (and ${bad.length - 1} more of it ${bad.length > 2 ? "are" : "is"} off)` : ""}.`); }
   }
   const instructions = [...told, ...lines];
-  return { version: 1, compared: "render to render, never the reference", kept: parts.length > 0 && !instructions.length && parts.every((p) => p.status === "kept"), parts, instructions, paired: [...of].map(([from, { to, by }]) => ({ before: from, after: to, by })), notes };
+  return { version: 1, compared: "render to render, never the reference", kept: parts.length > 0 && !instructions.length && parts.every((p) => p.status !== "changed"), parts, instructions, paired: [...of].map(([from, { to, by }]) => ({ before: from, after: to, by })), notes };
 }
 
 const list = (all: readonly string[]) => (all.length > 6 ? `${all.slice(0, 6).join(", ")} and ${all.length - 6} more` : all.join(", "));

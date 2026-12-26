@@ -50,6 +50,11 @@ describe.skipIf(!canRender)("motion kept by a spec with new content", { timeout:
     const r = await specMotionKept({ before: toggles(), after });
     expect([r.kept, r.parts.find((p) => p.part === "one")?.status]).toEqual([false, "changed"]); expect(r.instructions.join()).toMatch(/^one: moves across in another way/);
   });
+  it("goes by the values of what shows only in a state of its own", async () => {
+    const tip = (to: number) => { const s = toggles(); s.styles.one!.opacity = 0; s.tracks.push({ id: "one-shows", target: { part: "one" }, prop: "opacity", keys: [{ t: 500, v: 0 }, { t: 1100, v: to, ease: "linear" }], source: { status: "estimated" } }); return s; };
+    const same = await specMotionKept({ before: tip(1), after: tip(1) }); expect(same.instructions).toEqual([]); expect(same.kept).toBe(true); expect(same.notes.join()).toContain("one: shows in no render"); expect(same.parts.find((p) => p.part === "one")?.status).toBe("never_shown");
+    const other = await specMotionKept({ before: tip(1), after: tip(0.4) }); expect(other.kept).toBe(false); expect(other.instructions.join()).toMatch(/^one: /);
+  });
   it.each([["short", again(["OX", "ICE", "Go"])], ["long", bakery]] as const)("keeps one motion with %s words, other names and other colours", async (_, spec) => {
     const other = change(spec, (n) => { n.background = "#111827"; n.styles["word-1"]!.color = "#f9fafb"; n.styles.dot!.background = "#fde68a"; track(n, "ground-fill").keys = [{ t: 0, v: "#000000" }, { t: 1200, v: "#7c2d12" }]; });
     const r = await check(other); expect(r.instructions).toEqual([]); expect(r.kept).toBe(true); expect(r.paired).toContainEqual({ before: "ember", after: "word-1", by: "rebrand" }); expect(r.notes.join()).toMatch(/^line: has \d letters and had 4/);
