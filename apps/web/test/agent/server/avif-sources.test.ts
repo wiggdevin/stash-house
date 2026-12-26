@@ -14,6 +14,8 @@ const { mockProvider } = await import("@/agent-server/providers/mock");
 const { agentStore, settleJobs } = await import("@/agent-server/state");
 const { localDay } = await import("@/agent-server/costs");
 
+/** An AVIF of 357 bytes that holds two pictures of 16 x 16, a red and a green one (written by pillow-heif). */
+const TWO_PICTURES = "AAAAHGZ0eXBhdmlmAAAAAGF2aWZtaWYxbWlhZgAAAQNtZXRhAAAAAAAAACFoZGxyAAAAAAAAAABwaWN0AAAAAAAAAAAAAAAAAAAAAA5waXRtAAAAAAABAAAANGlsb2MAAAAAREAAAgABAAAAAAEnAAEAAAAAAAAAHwACAAAAAAFGAAEAAAAAAAAAHwAAADhpaW5mAAAAAAACAAAAFWluZmUCAAAAAAEAAGF2MDEAAAAAFWluZmUCAAAAAAIAAGF2MDEAAAAAXGlwcnAAAAA4aXBjbwAAAAxhdjFDgQAMAAAAABRpc3BlAAAAAAAAABAAAAAQAAAAEHBpeGkAAAAAAwgICAAAABxpcG1hAAAAAAAAAAIAAQOBAgMAAgOBAgMAAABGbWRhdBIACgkYDP/YICGg0IAyEBsAGmmmhAAAqY52KES2E3cSAAoJGAz/2CAhoNCAMhAbABpppoQAAKlyJ3T7GQLY";
 const spent = () => agentStore(fixtureScope()).spentOn(localDay(new Date()));
 const remix = async (itemId: string) => {
   const res = await generate.POST(post("/api/generate", await withApproval({ mode: "remix", prompt: "make it blue", sources: [{ itemId }], maxCredits: 1 })));
@@ -28,8 +30,12 @@ beforeAll(async () => {
   const frames = await Promise.all(["#ff0000", "#00ff00"].map((background) => sharp({ create: { width: 64, height: 48, channels: 3, background } }).png().toBuffer()));
   writeFileSync(join(home, "media", "two.gif"), await sharp(frames, { join: { animated: true } }).gif().toBuffer());
   writeFileSync(join(home, "media", "cut.avif"), avif.subarray(0, 40));
+  // A sequence whose main brand is avif names avis among the compatible brands, which start at byte 16.
+  const moving = Buffer.from(avif); moving.write("avis", 16, "latin1");
+  writeFileSync(join(home, "media", "moving.avif"), moving);
+  writeFileSync(join(home, "media", "pair.avif"), Buffer.from(TWO_PICTURES, "base64"));
   const row = (id: string, file: string, kind = "image") => ({ id, source: "fixture", boards: [], title: id, tags: [], kind, file, remote: null, poster: null, width: 64, height: 48, sourceUrl: `https://example.test/${id}`, rights: { use: "educational", educationalUse: true, commercialUse: false, redistribution: false, attribution: "Fixture", note: "Fixture", basis: "fixture", setAt: "2026-12-01" } });
-  writeFileSync(join(home, "library.json"), JSON.stringify({ version: 1, generated: "fixture", boards: [], items: [row("avif-ok", "media/ok.avif"), row("avif-cut", "media/cut.avif"), row("gif-two", "media/two.gif", "gif")] }));
+  writeFileSync(join(home, "library.json"), JSON.stringify({ version: 1, generated: "fixture", boards: [], items: [row("avif-ok", "media/ok.avif"), row("avif-cut", "media/cut.avif"), row("avif-moving", "media/moving.avif"), row("avif-pair", "media/pair.avif"), row("gif-two", "media/two.gif", "gif")] }));
   vi.stubEnv("STASH_DATA_HOME", home); vi.stubEnv("STASH_GEN_DAILY_CAP", "20");
 });
 afterAll(async () => { await settleJobs(); vi.unstubAllEnvs(); rmSync(dir, { recursive: true, force: true }); });
@@ -47,6 +53,16 @@ describe("AVIF sources", () => {
     expect(await sharp(sent[0]!).metadata()).toMatchObject({ format: "png", width: 64, height: 48 });
     const [r, g, b] = await sharp(sent[0]!).removeAlpha().raw().toBuffer();
     for (const [got, want] of [[r, 0xc8], [g, 0x1e], [b, 0x1e]]) expect(Math.abs(got! - want!)).toBeLessThan(12);
+  });
+
+  it.each([
+    ["an animated AVIF whose main brand is avif", "avif-moving", "animated avif image; use a still one"],
+    ["an AVIF with two pictures in it", "avif-pair", "avif image with 2 pictures in it; use one with a single picture"],
+  ])("refuses %s, says why, and spends nothing", async (_, id, why) => {
+    const before = spent();
+    const priced = await estimate.POST(post("/api/generate/estimate", { mode: "remix", prompt: "make it blue", sources: [{ itemId: id }] }));
+    expect([priced.status, await priced.json()]).toEqual([422, expect.objectContaining({ code: "source_not_image", error: expect.stringContaining(why) })]);
+    expect(spent()).toBe(before);
   });
 
   it("sends a GIF's first frame as a PNG", async () => {

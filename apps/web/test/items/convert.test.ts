@@ -39,6 +39,16 @@ describe("pictures in formats that have to be converted", () => {
     expect([Math.abs(r! - 0xc8) < 20, Math.abs(g! - 0x1e) < 20]).toEqual([true, true]);
   });
 
+  (writes("TIFF") ? it : it.skip)("does not keep the print profile of a CMYK TIFF on the screen colours it makes, and keeps a screen profile", async () => {
+    const red = sharp({ create: { width: 60, height: 40, channels: 3, background: "#c81e1e" } });
+    const convert = async (tiff: Buffer) => sharp((await convertStill(new Uint8Array(tiff))).bytes).metadata();
+    const print = await red.clone().toColourspace("cmyk").withIccProfile("cmyk").tiff().toBuffer();
+    const space = execFileSync(MAGICK!, ["identify", "-format", "%[colorspace]", "tiff:-"], { input: print }).toString();
+    expect([space, print.includes("CMYKLab ")]).toEqual(["CMYK", true]); // the profile's own header says print colours
+    expect(await convert(print)).toMatchObject({ format: "jpeg", space: "srgb", channels: 3, hasProfile: false });
+    expect(await convert(await red.clone().withIccProfile("p3").tiff().toBuffer())).toMatchObject({ space: "srgb", hasProfile: true });
+  });
+
   (writes("BMP") ? it : it.skip)("refuses while others are converted, before it reads the picture", async () => {
     const bytes = sample("bmp", "xc:#c81e1e"), busy = [convertStill(bytes), convertStill(bytes)];
     expect(conversionBusy()).toBe(true);

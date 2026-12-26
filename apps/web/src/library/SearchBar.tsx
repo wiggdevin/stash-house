@@ -1,6 +1,6 @@
 "use client";
 import { appPath, NearColorSchema, unscopedPath } from "@stash/schema";
-import { ImageOff, ImagePlus, MessageCircle, X } from "lucide-react";
+import { ImageOff, ImagePlus, Loader2, MessageCircle, X } from "lucide-react";
 import { AnimatePresence, motion, useIsPresent } from "motion/react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
@@ -8,7 +8,7 @@ import { createPortal } from "react-dom";
 import { Composer, type ComposerProps } from "@/agent-ui/dock/Composer";
 import { motionProps, panelMotion } from "@/agent-ui/dock/motion";
 import { Picture, uploadPicture } from "@/agent-ui/dock/Pictures";
-import { CONVERT_ACCEPT, readablePicture } from "./convert-picture";
+import { CONVERT_ACCEPT, needsConvert, readablePicture } from "./convert-picture";
 import { Button, IconButton, Row, Shortcut, Surface } from "@/ui";
 import { hasOpenTrap } from "./focus-trap";
 import { useHotkey } from "./hotkeys";
@@ -239,7 +239,7 @@ export function SearchBar({ mode, ...props }: ComposerProps & { mode: SearchMode
       clearTimeout(timer.current); removePicture();
       if (searching && (imageId || picture?.id)) navigate(searchPath(url, q));
       input.current?.focus();
-    }}>{file && !picture?.error && (!imageId || imageId !== expiredId) ? <Picture file={file} className="size-8 rounded-row object-cover" /> : <ImageOff className="size-5 text-destructive" aria-hidden />}<X className="absolute top-1 right-0 size-4 rounded-control bg-gray-950" /></Button>
+    }}>{file && !picture?.error && (!imageId || imageId !== expiredId) ? needsConvert(file) ? <Loader2 className="size-5 motion-safe:animate-spin" aria-hidden /> : <Picture file={file} className="size-8 rounded-row object-cover" /> : <ImageOff className="size-5 text-destructive" aria-hidden />}<X className="absolute top-1 right-0 size-4 rounded-control bg-gray-950" /></Button>
       : <SearchIcon leading colour={colour} />,
     after: <>
       {q && <IconButton size="lg" label="Clear search" icon={X} onClick={() => {

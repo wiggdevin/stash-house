@@ -12,7 +12,8 @@ export function Picture({ file, className }: { file: File; className: string }) 
     set(src);
     return () => URL.revokeObjectURL(src);
   }, [file]);
-  return url && broken !== url ? <img onError={() => fail(url)} src={url} alt={file.name} className={className} /> : <ImageOff aria-label="Picture unavailable" className="m-auto size-5 text-destructive" />;
+  if (!url) return <span className={className} />;
+  return broken !== url ? <img onError={() => fail(url)} src={url} alt={file.name} className={className} /> : <ImageOff aria-label="Picture unavailable" className="m-auto size-5 text-destructive" />;
 }
 
 export async function uploadPicture(file: File, chat: boolean, signal?: AbortSignal): Promise<string> {
@@ -39,13 +40,17 @@ export const askWith = (detail: DraftInput) => !window.dispatchEvent(new CustomE
 export function usePictures() {
   const [entries, set] = useState<Pending[]>([]), [warning, warn] = useState("");
   const current = useRef<Pending[]>([]), seq = useRef(0);
+  // Stops the conversion of a picture that is no longer attached: conversions run one at a time, so the next one waits for it.
+  const converting = useRef(new Map<number, AbortController>());
   const update = (next: Pending[]) => { current.current = next; set(next); };
   useEffect(() => () => {
     for (const p of current.current) if (p.id) discard(p.id);
+    for (const c of converting.current.values()) c.abort();
     current.current = [];
   }, []);
   const remove = (p: Pending) => {
     if (p.id) discard(p.id);
+    converting.current.get(p.key)?.abort();
     update(current.current.filter(x => x.key !== p.key)); warn("");
   };
   const add = (files: File[]) => {
@@ -58,7 +63,10 @@ export function usePictures() {
         if (current.current.some(x => x.key === p.key)) update(current.current.map(x => x.key === p.key ? next : x));
         else if (next.id) discard(next.id);
       };
-      void readablePicture(p.file).then(async shown => finish({ ...p, shown, id: await uploadPicture(shown, true) })).catch(e => finish({ ...p, error: e instanceof TypeError ? "Check your connection." : e.message }));
+      const stop = new AbortController();
+      converting.current.set(p.key, stop);
+      // The upload is left to end: one stopped after the server stored it could not be discarded.
+      void readablePicture(p.file, stop.signal).finally(() => converting.current.delete(p.key)).then(async shown => finish({ ...p, shown, id: await uploadPicture(shown, true) })).catch(e => finish({ ...p, error: e instanceof TypeError ? "Check your connection." : e.message }));
     }
   };
   return {

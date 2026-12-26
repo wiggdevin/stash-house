@@ -7,7 +7,7 @@ import * as Y from "yjs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LocalMedia } from "@/app/(library)/(browse)/new/_lib/draft";
 import { saveDraft } from "@/app/(library)/(browse)/new/_lib/client";
-import { DROP_GAP, READ_BACK_MS, ingestFiles, placeDropped, planRow, recheckCreated, splitDroppedFiles } from "@/canvas/file-drop";
+import { DROP_GAP, READ_BACK_MS, dropNotice, ingestFiles, placeDropped, planRow, recheckCreated, splitDroppedFiles } from "@/canvas/file-drop";
 import { remoteRouteAllowed } from "@/lib/auth/remote-routes";
 import { proxy } from "@/proxy";
 
@@ -140,6 +140,14 @@ describe("file-drop data & read-back", () => {
     expect(kept.length).toBeGreaterThan(0);
     expect(kept.length).toBeLessThan(7);
     expect(plan.slice(kept.length).every((p) => p === null)).toBe(true);
+  });
+
+  it("refuses a picture that is too large to convert at once, and names the limit it is over", () => {
+    const sized = (name: string, type: string, mb: number, over = 0) => { const file = png(name, type); Object.defineProperty(file, "size", { value: mb * 1024 * 1024 + over }); return file; };
+    const split = (...files: File[]) => { const { ok, refused } = splitDroppedFiles(files.map((file) => ({ file, directory: false }))); return { ok: ok.map((f) => f.name), refused }; };
+    expect(split(sized("a.heic", "", 150), sized("b.tif", "image/tiff", 100, 1), sized("c.bmp", "image/bmp", 100), sized("d.png", "image/png", 150), sized("e.png", "image/png", 200, 1)))
+      .toEqual({ ok: ["c.bmp", "d.png"], refused: ["a.heic", "b.tif", "e.png"] });
+    expect(dropNotice(["a.heic"], [])).toMatch(/not added a\.heic \(.*up to 200 MB, and heic, tiff and bmp files up to 100 MB\)/);
   });
 
   it("allows remote-origin upload & create and refuses foreign origins", async () => {

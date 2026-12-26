@@ -72,11 +72,19 @@ async function headOf(file: string): Promise<Uint8Array> {
  */
 export async function sourceShape(source: ResolvedSource): Promise<{ width: number; height: number } | null> {
   const format = CONVERTED[source.mime], refuse = (why: string) => new AgentHttpError(422, `source ${source.itemId} ${why}`, "source_not_image");
-  let size: { width?: number; height?: number };
+  let size: { width?: number; height?: number } = {}, more: string | null = null;
   try {
-    if (format && sniffStill(await headOf(source.file)) !== format) throw new Error(`not a readable ${format}`);
-    size = (await sharp(source.file, { limitInputPixels: false }).metadata()).autoOrient;
+    const found = format && sniffStill(await headOf(source.file));
+    // sharp opens an animated AVIF as its still, or not at all, so the file's own brands say it.
+    if (format === "avif" && found === "animated") more = "is an animated avif image; use a still one";
+    else if (found !== format) throw new Error(`not a readable ${format}`);
+    else {
+      const meta = await sharp(source.file, { limitInputPixels: false }).metadata(), pages = meta.pages ?? 1;
+      size = meta.autoOrient;
+      if (format === "avif" && pages > 1) more = `is an avif image with ${pages} pictures in it; use one with a single picture`;
+    }
   } catch { if (format) throw refuse(`is ${format === "avif" ? "an avif" : "a gif"} image that could not be read`); return null; }
+  if (more) throw refuse(more);
   if (!size.width || !size.height) return null;
   if (format && size.width * size.height > CONVERT_MAX_PIXELS) throw refuse(`is ${format === "avif" ? "an avif" : "a gif"} image over ${CONVERT_MAX_PIXELS / 1e6} megapixels`);
   return { width: size.width, height: size.height };
