@@ -1339,8 +1339,9 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
   },
 
   async video_to_component(ctx, input) {
-    const { item } = await call<{ item: { id: string; kind: string; title: string } }>(ctx, `/items/${encodeURIComponent(input.itemId)}`);
+    const { item } = await call<{ item: { id: string; kind: string; title: string; payload?: { media?: unknown } } }>(ctx, `/items/${encodeURIComponent(input.itemId)}`);
     if (item.kind !== "video" && item.kind !== "motion") throw new ToolError(`item ${input.itemId} is not a video`);
+    if (!item.payload?.media) throw new ToolError(`item ${input.itemId} has no video file that Motion could use`);
     return untrusted({
       itemId: item.id, title: item.title, open: `/motion?item=${encodeURIComponent(item.id)}`,
       next: "Nothing was made. Motion rebuilds a video as an editable component on its own page. Give the person this link; they start it there.",

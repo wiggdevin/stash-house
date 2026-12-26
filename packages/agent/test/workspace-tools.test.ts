@@ -499,7 +499,8 @@ describe("All 42 Workspace Agent Tools", () => {
         "GET /components/art_42": () => [200, { artifact }],
         "POST /components": () => [201, { artifact }],
         "PATCH /components/art_42": (c) => [200, { artifact: { ...artifact, ...c.body, version: 2 } }],
-        "GET /items/v1": () => [200, { item: { id: "v1", kind: "video", title: "Clip" } }],
+        "GET /items/v1": () => [200, { item: { id: "v1", kind: "video", title: "Clip", payload: { media: { root: "store", path: "u/v1.mp4" } } } }],
+        "GET /items/v2": () => [200, { item: { id: "v2", kind: "motion", title: "Link only", payload: { media: null } } }],
         "GET /items/i1": () => [200, { item: { id: "i1", kind: "image", title: "Still" } }],
         "GET /agent/undo": () => [200, { receipts: [{ id: "rec_1", runId: "r_target", scope: "canvas:main", summary: "Moved 2 nodes", createdAt: NOW, undoneAt: null, changes: [] }] }],
         "POST /agent/undo": (c) => [200, { undone: true, summary: `Undid ${c.body.receiptId}` }],
@@ -546,6 +547,7 @@ describe("All 42 Workspace Agent Tools", () => {
     const vidComp = parseUntrusted(await H.video_to_component(ctx, { itemId: "v1" }));
     expect(vidComp).toMatchObject({ itemId: "v1", open: "/motion?item=v1", next: expect.stringContaining("Nothing was made") });
     await expect(H.video_to_component(ctx, { itemId: "i1" })).rejects.toThrow("is not a video");
+    await expect(H.video_to_component(ctx, { itemId: "v2" })).rejects.toThrow("no video file");
     expect(listLivePanels(doc)).toHaveLength(1);
 
     // undo_run by receiptId and by direct runId query
