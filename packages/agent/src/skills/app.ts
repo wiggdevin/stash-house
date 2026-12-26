@@ -15,30 +15,30 @@ Screen types (pick what fits)
 - Camera, AR or video in use: the picture fills the whole screen, edge to edge. Controls float on it in one row at the bottom and one at the top. No solid panel over more than a sixth of it. One short hint in a pill. While it is finding something: four thin corner marks and one status line, never two messages that disagree.
 - First open: one full-height or half-height picture, one short title, one line under it, one wide main button, one quiet text button.
 - Home or library: large title, one lead item with a big picture, then a side-scrolling row or plain rows, then the tab bar.
-- Making or sending: the thing being made is large and never covered; the words being written are shown at a believable size with a caret or an edit cue; tools sit in one row or a sheet; the main button says the next step.
+- Making or sending: the thing being made is large and never covered; the words being written are shown at a believable size with an edit cue (pencil), never a blinking caret without a keyboard; a small row lets the user change which thing it is; tools sit in one row or a sheet; the main button says the next step.
 - Something with no picture (a game, help, a setting) is a row with an icon in a tinted 44px tile, a title and a line. Never a big bare word.
 
 Parts to reuse (change colours and words, keep the sizes)
-Status bar: <div class="absolute inset-x-0 top-0 z-20 flex h-[54px] items-end justify-between px-8 pb-2 text-[16px] font-semibold"><span>9:41</span><span class="flex items-center gap-1.5">${icon("wifi", "text-[16px]")}${icon("battery_100")}</span></div>. Over a picture: white, with a dark gradient behind it.
-Home bar, last in every screen: <div class="absolute bottom-2 left-1/2 z-30 h-[5px] w-[134px] -translate-x-1/2 rounded-full bg-p2"></div>
+Status bar: <div class="absolute inset-x-0 top-0 z-20 flex h-[54px] items-end justify-between px-8 pb-2 text-[16px] font-semibold"><span>9:41</span><span class="flex items-center gap-1.5">${icon("chart_bar_fill", "text-[12px]")}${icon("wifi", "text-[16px]")}${icon("battery_100")}</span></div>. Over a picture: white, always with a dark gradient behind it, h-[120px], even on a dark picture.
+Home bar, last in every screen, with no words or controls in the lowest 34px around it (pb-[42px] on whatever sits at the bottom): <div class="absolute bottom-2 left-1/2 z-30 h-[5px] w-[134px] -translate-x-1/2 rounded-full bg-p2"></div>
 Large title row: <div class="flex items-center justify-between px-5 pt-[66px]"><h1 class="text-[34px] font-bold tracking-[-0.025em]">Title</h1><button aria-label="Search" class="flex size-11 items-center justify-center rounded-full bg-white shadow-sm">${icon("search")}</button></div>
 Every other screen's top: chevron_left or xmark in a size-11 circle on the left, 17px semibold title in the middle, one action on the right, from pt-[60px]. No screen traps the user.
 Main button: h-[54px] w-full rounded-full or rounded-[16px], 17px semibold, one icon at most.
 Tab bar: <nav class="absolute inset-x-0 bottom-0 flex h-[84px] items-start bg-white/85 px-3 pt-2.5 shadow-[0_-0.5px_0_rgba(0,0,0,0.15)] backdrop-blur-xl"> with three to five <a href="page" class="flex flex-1 flex-col items-center gap-1">${icon("house_fill", "text-[25px]")}<span class="text-[10px] font-medium">Home</span></a>. The chosen tab has the accent colour.
 Picture card: relative overflow-hidden rounded-[28px], an <img> filling it with object-cover, a gradient from the text edge only, words on top.
-Sheet: absolute inset-x-0 bottom-0 rounded-t-[30px] px-4 pb-10 pt-3, first a grabber: mx-auto h-[5px] w-9 rounded-full bg-black/15.
+Sheet: absolute inset-x-0 bottom-0 rounded-t-[30px] px-4 pb-[42px] pt-3, first a grabber: mx-auto h-[5px] w-9 rounded-full bg-black/15.
 List row: h-[60px], a 44px picture or icon tile, a 17px title with a 13px line under it, chevron_right at the end, a thin line between rows.
-Floating control: size-[52px] circle, bg-black/35 backdrop-blur-xl, white icon, an 11px label under it if the icon is not obvious.
+Floating control: size-[52px] circle, bg-black/35 backdrop-blur-xl, white icon, an 11px label under it if the icon is not obvious (play_fill alone at the top right is not). An off state uses the slashed icon: bolt_slash_fill, speaker_slash_fill.
 
 Icons: only <i class="ios-icon text-[22px]">name</i>. Never an emoji, a letter or a shape. Good names: house_fill, search, plus, bell_fill, person_crop_circle, heart_fill, chevron_left, chevron_right, chevron_down, xmark, ellipsis, gear_alt, camera_fill, camera_viewfinder, photo_fill, play_fill, pause_fill, speaker_2_fill, mic_fill, paperplane_fill, square_arrow_up, bookmark_fill, star_fill, checkmark, calendar, clock, location_fill, map_fill, cart_fill, bag_fill, creditcard_fill, gift_fill, pencil, textformat, scribble, slider_horizontal_3, square_grid_2x2_fill, rectangle_stack_fill, chart_bar_fill, flame_fill, bolt_fill, moon_fill, sun_max_fill, cube_fill, arrow_counterclockwise, wifi, battery_100. A wrong name gives a build warning with the closest right ones.
 
 Sizes: large title 34 (40 at most, first open only), section title 20 to 22, rows and buttons 17, supporting 15, captions 13, tab labels 10. Titles keep one size on every screen. Side margins 16 to 20. Anything you tap is at least 44 by 44.
 Colour: one background, one ink, one quiet ink, one accent. The accent marks the main action and the chosen tab and means the same on every screen.
 - One dominant thing per screen, usually a picture. Text never covers its subject.
-- Not everything is a card. Mix full-bleed, plain rows and one raised thing. A side-scrolling row shows at least a third of the next item.
+- Not everything is a card. Mix full-bleed, plain rows and one raised thing. A side-scrolling row shows at least a third of the next item, or has "See all" in its title row. A tile is only as tall as its icon and words need.
 - Words are short and specific to this app. Never invent prices, ratings, reviews, user numbers or quotes.
 
-5. Check it: fix every screen problem the build answer lists, then look at every screen with view_frame, up to three screenFrameIds per call. For each screen ask: would this pass in the App Store? Is the picture the hero and uncovered? Can I read the status bar? Is it clear what to tap and how to leave? Do any two messages disagree? Is anything cut, crowded or blank?
+5. Check it: fix every screen problem the build answer lists, then look at every screen with view_frame, up to three screenFrameIds per call. For each screen ask: would this pass in the App Store? Is the picture the hero and uncovered? Can I read the status bar? Is it clear what to tap and how to leave? Do any two messages disagree? Is anything cut, crowded or blank, or touching the home bar?
 - Fix each "no" with change_site, at most two rounds, then look again at what changed. If the idea itself makes screens look like posters, drop it and keep the plain parts.
 
 Changing screens that exist: pass the frameId of the first screen (the owner) to read_site; each other screen is a page of the same site. Change only what the user asked for, with change_site. "Make it nicer" means fix the weakest screen's picture, hierarchy and spacing, not a new app.`;
