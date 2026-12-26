@@ -332,7 +332,7 @@ export const MotionStudioSpecSchema = z.strictObject({
     if (i > 0 && x.startMs < all[i - 1]!.startMs) add(["scenes", i, "startMs"], "list scenes in the order they start");
     x.parts.forEach((p, j) => { if (owner.has(p)) add(["scenes", i, "parts", j], `part "${p}" is already in scene "${owner.get(p)}"; a part belongs to one scene`); owner.set(p, x.id); });
   });
-  for (const part of Object.keys(s.splits ?? {})) if (s.fit[part]?.mode === "stretch") add(["fit", part], `"${part}" is split, so its fit must be shrink or wrap; to stretch single letters, make each letter its own part`);
+  for (const part of Object.keys(s.splits ?? {})) if (s.fit[part]?.mode === "stretch") add(["fit", part], `"${part}" is split, so its fit must be shrink or wrap; keep a stretched word whole, and give a letter its own part only when it moves on its own`);
   s.report.reused.forEach((r, i) => { if (!slots.has(r.slot)) add(["report", "reused", i, "slot"], `there is no slot "${r.slot}"`); });
 });
 export type MotionStudioSpec = z.infer<typeof MotionStudioSpecSchema>;

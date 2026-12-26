@@ -149,6 +149,14 @@ function check(spec: MotionStudioSpec, markup: MotionMarkup): { errors: MotionIs
       if (edges > 1 && (style.width === 0 || style.height === 0)) bad(`styles.${part}`, part, "several borders on a box with no size draw a shape, which is not allowed; use one border for a line, or an image slot");
     }
   }
+  // A word made of stretched single letters copies one word, and nobody can type another in its place. Letters that move on their own need it.
+  const alone = new Set(spec.tracks.flatMap((k) => ("part" in k.target ? [k.target.part] : []))), runs: { part: string; text: string }[][] = [[]];
+  for (const [part, { el }] of parts) {
+    if (!isText(part)) continue;
+    const slot = el.slot === undefined ? undefined : slots.get(el.slot), shown = (slot?.kind === "text" ? slot.value : el.children.filter((c) => typeof c === "string").join("")).trim();
+    if (spec.fit[part]?.mode === "stretch" && !alone.has(part) && /^[\p{L}\p{M}'’]{1,2}$/u.test(shown)) runs.at(-1)!.push({ part, text: shown }); else runs.push([]);
+  }
+  for (const run of runs) if (run.length >= 3) warn("html", run[0]!.part, `${run.length} stretched parts in a row hold one or two letters each (${run.slice(0, 6).map((r) => r.part).join(", ")}${run.length > 6 ? " and more" : ""}), so nobody can type another word here; make each word one part with one text slot`);
   for (const [parent, n] of empty) if (n > MAX_EMPTY) bad("html", parent ?? undefined, `${n} empty elements side by side draw a picture, which is not allowed (at most ${MAX_EMPTY}); use an image slot`);
   for (const [i, s] of spec.slots.entries()) {
     if (s.kind === "text") { if (!used.has(s.id) && spec.brand?.logo !== s.id) warn(`slots.${i}`, undefined, `slot "${s.id}" is not used by any part`); continue; }
