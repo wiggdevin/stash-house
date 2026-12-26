@@ -21,7 +21,7 @@ export function GenerationStatus({ flow, onDismiss, onClearHeld, onRetry, where,
   const failed = flow.phase === "error" || held || job?.status === "failure", ok = job?.status === "success", unplaced = ok && job.landing?.placed === false;
   const text = flow.phase === "error" || held || retry ? flow.message : flow.phase === "starting" ? "Starting…"
     : job?.status === "failure" ? (job.errorCode ? GEN_ERROR_WORDS[job.errorCode] : "The generation failed")
-    : ok ? (unplaced ? (job.landing?.reason ?? "Saved to the library") : where === "canvas" && job.landing?.placed ? "Ready on the canvas" : "Ready: saved as a new item")
+    : ok ? (unplaced ? (job.landing?.reason ?? "Made") : where === "canvas" && job.landing?.placed ? "Ready on the canvas" : "Ready. Open it to save it or discard it")
     : unknown ? "Generation status is unknown. Checking again…" : job?.frameId ? "Generating for the frame…" : "Generating…";
   return (
     <div data-testid="generation-status" data-phase={flow.phase} role={failed ? "alert" : "status"} className={cn(SHELL, flow.phase === "starting" && "pr-4", failed && "text-destructive", className)}>

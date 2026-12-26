@@ -1,6 +1,7 @@
 "use client";
 import { Button, IconButton } from "@/ui";
 import { appPath } from "@stash/schema";
+import { readablePicture } from "@/library/convert-picture";
 import { AlertCircle, ImageOff, Loader2, Paperclip, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
@@ -16,7 +17,7 @@ export function Picture({ file, className }: { file: File; className: string }) 
 
 export async function uploadPicture(file: File, chat: boolean, signal?: AbortSignal): Promise<string> {
   const body = new FormData();
-  body.set("file", file);
+  body.set("file", await readablePicture(file, signal));
   const response = await fetch(chat ? appPath("/api/agent/attachments") : appPath("/api/image-queries"), { method: "POST", body, signal });
   if (response.status === 413) throw Error("This picture is too large.");
   if ([401,403].includes(response.status)) throw Error("You don’t have access to add pictures.");
@@ -89,7 +90,7 @@ export function PictureStrip({ pictures: p }: { pictures: Pictures }) {
 export function Attach({ pictures }: { pictures: Pictures }) {
   const input = useRef<HTMLInputElement>(null);
   return <>
-    <input data-testid="agent-attachment-file" aria-label="Choose pictures" hidden type="file" accept="image/*" multiple ref={input} onChange={e => { pictures.add(Array.from(e.target.files ?? [])); e.target.value = ""; }} />
+    <input data-testid="agent-attachment-file" aria-label="Choose pictures" hidden type="file" accept="image/*,.heic,.heif" multiple ref={input} onChange={e => { pictures.add(Array.from(e.target.files ?? [])); e.target.value = ""; }} />
     <IconButton icon={Paperclip} type="button" data-testid="agent-attach" label="Attach pictures" disabled={pictures.entries.length >= 4} onClick={() => input.current?.click()} size="lg" />
   </>;
 }

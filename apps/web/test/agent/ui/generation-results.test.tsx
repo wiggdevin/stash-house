@@ -9,10 +9,11 @@ import { __resetRunAll, keyTiming } from "@/agent-ui/run-all";
 import { __resetAgentStores } from "@/agent-ui/store";
 import { turnsFromMessages } from "@/agent-ui/thread";
 import { ResultCardActionsContext } from "@/agent-ui/thread/actions";
+import { resetDrafts } from "@/agent-ui/drafts";
 import { resetSaved } from "@/agent-ui/thread/saved";
 import { estimateOf, jobOf, json, mockFetch } from "./helpers";
 
-beforeEach(() => { __resetAgentStores(); __resetRunAll(); resetGenOptionsCache(); resetSaved(); keyTiming.pollMs = 5; localStorage.clear(); });
+beforeEach(() => { __resetAgentStores(); __resetRunAll(); resetGenOptionsCache(); resetSaved(); resetDrafts(); keyTiming.pollMs = 5; localStorage.clear(); });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 const id = (prefix: string, n: number) => prefix + "_" + String(n).padStart(32, "0");
@@ -21,7 +22,7 @@ const sent = (itemId: string) => ({ itemId, title: "Sample source", part: null, 
 const request = (n: number): GenEstimateRequest => ({ mode: "generate", prompt: `Sample ${n}`, sources: n === 1 ? [{ itemId: id("u", 8), part: null }] : [], ...choice });
 const job = (n: number, over: Partial<GenJob> = {}) => jobOf({ ...choice, prompt: request(n).prompt, sources: n === 1 ? [{ itemId: id("u", 8), part: null }] : [], id: id("g", n), approvalKey: id("a", n), itemId: id("u", n), ...over });
 
-function setup({ unknown = false, reuse = false, frame = false } = {}) {
+function setup({ unknown = false, reuse = false, frame = false, draft = false } = {}) {
   const place = vi.fn(), started = new Set<number>(), expired = new Set<number>();
   let next = 3;
   const final = (n: number) => job(n, n === 3 ? { status: "failure", errorCode: "provider_error", ...(unknown ? { outcome: "unknown" } : {}) } : { status: "success" });
@@ -29,8 +30,10 @@ function setup({ unknown = false, reuse = false, frame = false } = {}) {
     "GET /api/generate/a_*": ({ url }) => { const n = Number(url.split("a_")[1]); return json({ key: started.has(n) ? { status: "job", job: final(n) } : { status: expired.has(n) ? "unknown" : "unused" } }); },
     "POST /api/generate": ({ body }) => { const n = Number((body as { approved: { key: string } }).approved.key.slice(2)); started.add(n); return json({ job: job(n) }, 202); },
     "GET /api/generate/g_*": ({ url }) => json({ job: final(Number(url.split("g_")[1])) }),
-    "GET /api/items/*": ({ url }) => { const itemId = url.split("/").at(-1)!; return json({ item: { ...FIXTURES.image, id: itemId, title: "Sample image", summary: "", payload: { width: 512, height: 512, media: { root: "store", path: `uploads/${itemId}.png` } } } }); },
+    "GET /api/items/*": ({ url }) => { const itemId = url.split("/").at(-1)!; return json({ item: { ...FIXTURES.image, ...(draft ? { provenance: { ...FIXTURES.image.provenance, generation: { jobId: "g_1", mode: "generate", provider: "mock", model: "mock-image-1", prompt: "Sample", sourceItemIds: [], canvasId: null, draft: true } } } : {}), id: itemId, title: "Sample image", summary: "", payload: { width: 512, height: 512, media: { root: "store", path: `uploads/${itemId}.png` } } } }); },
     "POST /api/generate/estimate": ({ body }) => json({ estimate: estimateOf({ ...choice, credits: 3, approvalKey: id("a", reuse ? 3 : ++next), sendsMedia: (body as GenEstimateRequest).sources.map((s) => sent(s.itemId)) }) }),
+    "POST /api/items/*": ({ url }) => json({ item: { ...FIXTURES.image, id: url.split("/").at(-2)! } }),
+    "DELETE /api/items/*": ({ url }) => json({ deleted: url.split("/").at(-1)! }),
     "GET /api/saves": () => json({ saved: [] }),
     "GET /api/boards": () => json({ boards: [] }),
     "POST /api/boards": () => json({ board: { id: "b_sample", slug: "sample", title: "Sample", description: null, cover: null, origin: "user", parentId: null, isPrivate: false, itemCount: 0, createdAt: null, updatedAt: null } }),
@@ -47,7 +50,7 @@ function setup({ unknown = false, reuse = false, frame = false } = {}) {
   };
   let view = mount();
   const remount = (reload = false, conversationId?: string) => { view.unmount(); if (reload) { __resetRunAll(); keyTiming.pollMs = 5; } view = mount(conversationId); };
-  return { place, remount, expired, reads: (n: number) => f.find("GET", `/api/generate/${id("a", n)}`), starts: () => f.find("POST", "/api/generate"), quotes: () => f.find("POST", "/api/generate/estimate"), saves: () => f.find("POST", "/api/saves") };
+  return { place, remount, expired, reads: (n: number) => f.find("GET", `/api/generate/${id("a", n)}`), starts: () => f.find("POST", "/api/generate"), quotes: () => f.find("POST", "/api/generate/estimate"), saves: () => f.find("POST", "/api/saves"), kept: (n: number) => f.find("POST", `/api/items/${id("u", n)}/keep`), deleted: (n: number) => f.find("DELETE", `/api/items/${id("u", n)}`) };
 }
 
 const cards = () => screen.getAllByTestId("agent-estimate-card");
@@ -110,7 +113,7 @@ it("prices fix with previous result, restores paid fix & Good mark across reload
   cleanup(); __resetRunAll(); keyTiming.pollMs = 5; resetGenOptionsCache(); localStorage.clear();
   setup({ frame: true }); await run(cards()[0]!);
   fireEvent.click(await screen.findByRole("button", { name: "Needs a fix" }));
-  expect(screen.getByText(/Uses this image.*library.*frame unchanged/)).toBeTruthy();
+  expect(screen.getByText(/Uses this image.*Frame unchanged/)).toBeTruthy();
 });
 
 it("handles Try again, reused key refusal, unknown outcome hold, dismiss/restore, expired follow-up & corrupt storage", async () => {
@@ -152,4 +155,28 @@ it("handles Try again, reused key refusal, unknown outcome hold, dismiss/restore
   await screen.findByText(/This estimate expired/);
   localStorage.setItem("stash.gen.results.v1", "{");
   r4.remount(true); await screen.findByText("Failed"); expect(cards()).toHaveLength(3);
+});
+
+it("offers Save and Discard on a picture that is not in the library yet", async () => {
+  const { kept, deleted } = setup({ draft: true });
+  await run(cards()[0]!); await run(cards()[1]!);
+  await waitFor(() => expect(screen.getAllByText("Not in your library yet")).toHaveLength(2));
+  click(cards()[0]!, "Save to library");
+  expect(await within(cards()[0]!).findByText("Saved to the library")).toBeTruthy();
+  expect(within(cards()[0]!).queryByRole("button", { name: "Discard" })).toBeNull();
+  click(cards()[1]!, "Discard");
+  expect(deleted(2)).toHaveLength(0);
+  fireEvent.click(await screen.findByTestId("draft-discard-confirm-confirm"));
+  expect(await within(cards()[1]!).findByText("Discarded")).toBeTruthy();
+  expect([kept(1).length, kept(2).length, deleted(1).length, deleted(2).length]).toEqual([1, 0, 0, 1]);
+  expect(within(cards()[1]!).queryByRole("button", { name: "Needs a fix" })).toBeNull();
+});
+
+it("saves a picture that is placed on the canvas", async () => {
+  const { kept, place } = setup({ draft: true });
+  await run(cards()[0]!);
+  await within(cards()[0]!).findByRole("button", { name: "Save to library" });
+  click(cards()[0]!, "Place on canvas");
+  await waitFor(() => expect(kept(1)).toHaveLength(1));
+  expect(place).toHaveBeenCalledTimes(1);
 });

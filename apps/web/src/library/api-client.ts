@@ -1,5 +1,6 @@
 import { appPath, BatchSavesInputSchema, BoardDeletionDigestSchema, BatchSavesResponseSchema, BoardSchema, BoardsResponseSchema, DeletePreviewResponseSchema, DeleteSavedItemsResponseSchema, ItemResponseSchema, ItemsPageSchema, SavedItemsResponseSchema, SavesResponseSchema, type Board, type ItemKind, type ItemsPage, type ReferenceType, type Save, type SortMethod, type StashItem } from "@stash/schema";
 import { z } from "zod";
+import { markKept } from "@/agent-ui/drafts";
 
 /** A refused request: `code` and the whole `body` (e.g. a board delete's 409 `changed` or 413 `too_large` impact). */
 export class ApiError extends Error {
@@ -45,12 +46,16 @@ const batch = <T,>(input: SaveBatch & { action: string }, schema: z.ZodType<T>) 
   call(appPath("/api/saves/batch"), schema, { method: "POST", body: JSON.stringify(BatchSavesInputSchema.parse(input)) });
 
 const saveItems = (boardId: string, itemIds: string[], part: string | null = null) =>
-  call(appPath("/api/saves"), SavesResponseSchema.extend({ createdIds: z.array(z.string()).default([]) }), { method: "POST", body: JSON.stringify({ boardId, itemIds, part }) });
+  call(appPath("/api/saves"), SavesResponseSchema.extend({ createdIds: z.array(z.string()).default([]) }), { method: "POST", body: JSON.stringify({ boardId, itemIds, part }) }).then((r) => { markKept(itemIds); return r; });
 
 export const api = {
   saveItems,
   items: (query: ItemsQuery, cursor?: string | null, signal?: AbortSignal): Promise<ItemsPage> => call(itemsUrl(query, cursor), ItemsPageSchema, { signal }),
   item: (id: string, signal?: AbortSignal): Promise<StashItem> => call(appPath(`/api/items/${encodeURIComponent(id)}`), ItemResponseSchema, { signal }).then((r) => r.item),
+  /** Saves a picture that was made but not saved yet. */
+  keepItem: (id: string): Promise<StashItem> => call(appPath(`/api/items/${encodeURIComponent(id)}/keep`), ItemResponseSchema, { method: "POST" }).then((r) => r.item),
+  /** Deletes one of the workspace's own items and its file, for good. */
+  deleteItem: (id: string) => call(appPath(`/api/items/${encodeURIComponent(id)}`), z.object({ deleted: z.string() }), { method: "DELETE" }),
   boards: (signal?: AbortSignal) => call(appPath("/api/boards"), BoardListSchema, { signal }).then((r) => r.boards),
   board: (id: string, signal?: AbortSignal) => call(appPath(`/api/boards/${encodeURIComponent(id)}`), z.object({ board: BoardSchema, children: z.array(BoardSchema) }), { signal }),
   createBoard: (input: { title: string; parentId?: string | null; description?: string | null }): Promise<Board> =>

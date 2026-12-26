@@ -2,6 +2,7 @@
 import { appPath, FavoriteResponseSchema, FavoritesListSchema } from "@stash/schema";
 import { QueryClient, QueryClientContext, useQuery, type Query } from "@tanstack/react-query";
 import { useCallback, useContext, useMemo } from "react";
+import { markKept } from "@/agent-ui/drafts";
 
 const FAVORITES_KEY = ["favorites"] as const;
 const EMPTY: readonly string[] = [];
@@ -25,6 +26,7 @@ async function fetchFavorites(signal?: AbortSignal): Promise<string[]> {
 async function sendFavorite(itemId: string, on: boolean): Promise<boolean> {
   const res = await fetch(appPath(`/api/favorites/${encodeURIComponent(itemId)}`), { method: on ? "PUT" : "DELETE" });
   if (!res.ok) throw new Error(`${on ? "PUT" : "DELETE"} /api/favorites failed: ${res.status}`);
+  if (on) markKept([itemId]);
   return FavoriteResponseSchema.parse(await res.json()).favorite;
 }
 

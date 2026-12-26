@@ -7,11 +7,11 @@ import { dropIntoFrame } from "@/maker-canvas/drop";
 import { cacheFromItem } from "./summary";
 import { errMsg, on } from "./utils";
 
-const DROP_TYPES = /^(image\/(jpeg|png|webp|gif|avif)|video\/(mp4|webm|quicktime))$/;
-const DROP_HINT = "only jpg, png, webp, gif, avif, mp4, webm and mov files up to 200 MB";
+const DROP_TYPES = /^(image\/(jpeg|png|webp|gif|avif|heic|heif|tiff|bmp)|video\/(mp4|webm|quicktime))$/;
+const DROP_HINT = "only jpg, png, webp, gif, avif, heic, tiff, bmp, mp4, webm and mov files up to 200 MB";
 export const DROP_GAP = 40, READ_BACK_MS = 10_000;
 const READ_BACK_AT_ONCE = 6;
-const EXT_TYPES: Record<string, string> = { jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", webp: "image/webp", gif: "image/gif", avif: "image/avif", mp4: "video/mp4", webm: "video/webm", mov: "video/quicktime" };
+const EXT_TYPES: Record<string, string> = { jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", webp: "image/webp", gif: "image/gif", avif: "image/avif", heic: "image/heic", heif: "image/heif", tif: "image/tiff", tiff: "image/tiff", bmp: "image/bmp", mp4: "video/mp4", webm: "video/webm", mov: "video/quicktime" };
 const realDeps = { read: readLocalMedia, save: saveDraft };
 
 interface DroppedFile { file: File; directory: boolean }

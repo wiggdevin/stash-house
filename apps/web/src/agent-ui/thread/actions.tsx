@@ -13,6 +13,7 @@ import type { ResultCardItem } from "./ResultCard";
 import { ResultCards } from "./ResultCards";
 import { Row, Button } from "@/ui";
 import { Gallery } from "./Gallery";
+import { keepPlaced } from "../keep-placed";
 import { markSaved, refreshSaved, savedTo, useHydrateSaved, useSaved } from "./saved";
 
 export interface ResultCardActions { place?: (item: ResultCardItem) => Promise<void> | void; hover?: (item: ResultCardItem | null) => void; }
@@ -70,7 +71,7 @@ export function useThreadActions() {
   const [error, setError] = useState<string | null>(null), [picking, setPicking] = useState<{ ids: string[]; label: string } | null>(null), opener = useRef<HTMLElement | null>(null);
   const pick = (ids: string[], label: string) => { opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null; setPicking((p) => (p && p.ids.join() === ids.join() ? null : { ids, label })); };
   const closePicker = () => { setPicking(null); (opener.current?.closest<HTMLElement>('[role="gridcell"]') ?? opener.current)?.focus(); };
-  const placeItems = place ? async (items: readonly ResultCardItem[]) => { setError(null); for (const item of items) try { await place(item); } catch (e) { setError(`Could not place ${item.title || "the item"}: ${e instanceof Error ? e.message : String(e)}`); return; } } : undefined;
+  const placeItems = place ? async (items: readonly ResultCardItem[]) => { setError(null); for (const item of items) try { await place(item); await keepPlaced(item.itemId); } catch (e) { setError(`Could not place ${item.title || "the item"}: ${e instanceof Error ? e.message : String(e)}`); return; } } : undefined;
   const feedback = <><AnimatePresence initial={false}>{picking && <SavePicker key={picking.ids.join()} itemIds={picking.ids} label={picking.label} reduced={reduced} onClose={closePicker} />}</AnimatePresence>{error && <p role="alert" data-testid="agent-result-error" className="text-xs text-destructive">{error}</p>}</>;
   return { placeItems, pick, hover, reduced, feedback };
 }

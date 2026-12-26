@@ -50,7 +50,7 @@ export function RemixPopover({ sources, placement, className, menuTrigger }: { m
         <form ref={form} role="dialog" aria-label="Remix prompt" data-testid="remix-prompt" data-hotkey-boundary=""
           onSubmit={(e) => { e.preventDefault(); const t = prompt.trim(); if (t && !limit.over) { asked.current = prompt; void gen.ask(remixRequest(t, sources, genOptions, storedChoice())); } }}
           className={cn("absolute right-0 z-50 w-[min(360px,calc(100vw-1rem))] inner-rim rounded-card bg-raised p-4 text-sm text-foreground", pos)}>
-          <Field as="textarea" label={`${label} into a new item`} data-testid="remix-prompt-input" aria-invalid={limit.over || undefined} aria-describedby={limit.text ? `${ids}-limit` : undefined}
+          <Field as="textarea" label={`${label} into a new picture`} data-testid="remix-prompt-input" aria-invalid={limit.over || undefined} aria-describedby={limit.text ? `${ids}-limit` : undefined}
             autoFocus rows={3} value={prompt} placeholder="Describe the remix…" readOnly={estimating} onChange={(e) => { if (!estimating) setPrompt(e.target.value); }}
             onKeyDown={onEnterSubmit(() => wrap.current?.querySelector("form")?.requestSubmit())} className="w-full resize-none" />
           <PromptLimit limit={limit} id={`${ids}-limit`} testId="remix-prompt-limit" className="mt-1.5" />

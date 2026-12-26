@@ -3,12 +3,13 @@ import { ImagePlus, X } from "lucide-react";
 import { useEffect, useRef, useState, type InputHTMLAttributes, type ReactNode, type Ref, type TextareaHTMLAttributes } from "react";
 import { PreviewImg } from "@/lib/preview-img";
 import { cn } from "@/lib/cn";
+import { CONVERT_ACCEPT } from "@/library/convert-picture";
 import { Button, focusRing, IconButton, SectionHeader } from "@/ui";
 import { readLocalMedia, releasePreview } from "../_lib/client";
 import { withArticle, type LocalMedia } from "../_lib/draft";
 
 const fieldClass = cn("min-h-control w-full min-w-0 rounded-row border border-white/10 bg-field px-3 text-base text-white placeholder:text-muted-foreground max-sm:min-h-11 pointer-coarse:min-h-11", focusRing);
-const ACCEPT = { image: "image/jpeg,image/png,image/webp,image/gif,image/avif", video: "video/mp4,video/webm,video/quicktime", any: "image/jpeg,image/png,image/webp,image/gif,image/avif,video/mp4,video/webm,video/quicktime" } as const;
+const ACCEPT = { image: `image/jpeg,image/png,image/webp,image/gif,image/avif,${CONVERT_ACCEPT}`, video: "video/mp4,video/webm,video/quicktime", any: `image/jpeg,image/png,image/webp,image/gif,image/avif,${CONVERT_ACCEPT},video/mp4,video/webm,video/quicktime` } as const;
 
 export const TextInput = ({ className, ...rest }: InputHTMLAttributes<HTMLInputElement>) => <input {...rest} className={cn(fieldClass, className)} />;
 export const TextArea = ({ className, ...rest }: TextareaHTMLAttributes<HTMLTextAreaElement>) => <textarea {...rest} className={cn(fieldClass, "resize-y py-2", className)} />;

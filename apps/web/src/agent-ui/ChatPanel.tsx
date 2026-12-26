@@ -479,7 +479,7 @@ function jobStatus(job: GenJob): string {
   if (job.outcome === "unknown") return "Generation outcome unknown. It may have started.";
   if (job.status === "success") {
     const sw = job.sizeNote ? ` (${job.sizeNote})` : "", placement = job.frameId ? "Placed in the frame" : "Placed on the canvas";
-    if (!job.landing) return `${isMockJob(job) ? "Placeholder made (mock provider, not a real image)" : "Saved to the library"}${sw}`;
+    if (!job.landing) return `${isMockJob(job) ? "Placeholder made (mock provider, not a real image)" : "Image made"}${sw}`;
     if (job.landing.placed) return `${placement}${isMockJob(job) ? " (mock provider: a placeholder, not a real image)" : ""}${sw}`;
     const r = job.landing.reason ?? "the frame changed", text = /^made, not placed/i.test(r) ? r : `made, not placed: ${r}`;
     return `${text.charAt(0).toUpperCase() + text.slice(1)}. It is in the library.`;

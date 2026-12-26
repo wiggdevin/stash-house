@@ -1,0 +1,39 @@
+// @vitest-environment node
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import sharp from "sharp";
+import { afterAll, describe, expect, it } from "vitest";
+import { POST } from "@/app/api/uploads/convert/route";
+import { convertStill, foreignStill, resolveMagick } from "@/library/server/crop";
+
+const MAGICK = resolveMagick(), dir = mkdtempSync(join(tmpdir(), "convert-test-"));
+const writes = (f: string) => !!MAGICK && new RegExp(`^\\s*${f}\\b.*\\brw`, "m").test(execFileSync(MAGICK, ["-list", "format"]).toString());
+const sample = (ext: string, ...args: string[]) => { const f = join(dir, `s.${ext}`); execFileSync(MAGICK!, ["-size", "60x40", ...args, f]); return new Uint8Array(readFileSync(f)); };
+const send = (bytes: Uint8Array) => { const form = new FormData(); form.set("file", new File([bytes as Uint8Array<ArrayBuffer>], "a.heic")); return POST(new Request("http://127.0.0.1:5680/api/uploads/convert", { method: "POST", body: form })); };
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+describe("pictures in formats that have to be converted", () => {
+  for (const ext of ["heic", "tiff", "bmp"]) (writes(ext.toUpperCase()) ? it : it.skip)(`turns ${ext} into a JPEG of the same size, leaving no file behind`, async () => {
+    const temps = () => readdirSync(tmpdir()).filter((f) => f.startsWith("stash-convert-")), before = temps();
+    const bytes = sample(ext, "xc:#c81e1e"), res = await send(bytes);
+    expect([foreignStill(bytes), res.status, res.headers.get("content-type")]).toEqual([ext, 200, "image/jpeg"]);
+    const made = Buffer.from(await res.arrayBuffer()), [r, g] = await sharp(made).raw().toBuffer();
+    expect(await sharp(made).metadata()).toMatchObject({ format: "jpeg", width: 60, height: 40 });
+    expect([Math.abs(r! - 0xc8) < 12, Math.abs(g! - 0x1e) < 12]).toEqual([true, true]);
+    expect(temps()).toEqual(before);
+  });
+
+  (writes("TIFF") ? it : it.skip)("keeps transparency as a PNG, turns the picture upright and drops its metadata", async () => {
+    expect(await sharp((await convertStill(sample("tiff", "xc:#00ff0080"))).bytes).metadata()).toMatchObject({ format: "png", hasAlpha: true });
+    const turned = new Uint8Array(await sharp({ create: { width: 60, height: 40, channels: 3, background: "#123456" } }).withExif({ IFD0: { Artist: "Sample" } }).withMetadata({ orientation: 6 }).tiff().toBuffer());
+    const meta = await sharp((await convertStill(turned)).bytes).metadata();
+    expect([meta.width, meta.height, meta.exif]).toEqual([40, 60, undefined]);
+  });
+
+  it("refuses what it does not convert, and a broken file", async () => {
+    expect((await send(new TextEncoder().encode("<svg xmlns='http://www.w3.org/2000/svg'/>"))).status).toBe(415);
+    if (MAGICK) expect((await send(new Uint8Array([0x42, 0x4d, ...new Array(60).fill(7)]))).status).toBe(422);
+  });
+});

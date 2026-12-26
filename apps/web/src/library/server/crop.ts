@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync, rmSync, statSync } from "node:fs";
-import { copyFile, mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { copyFile, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
@@ -29,12 +29,15 @@ export interface CropDecoder {
 }
 export const resolveMagick = (exists: (p: string) => boolean = existsSync): string | null => MAGICK_CANDIDATES.find((p) => exists(p)) ?? null;
 
-export function magickDecoder(bin: string | null): CropDecoder {
-  const dirOf = (file: string) => file.slice(0, file.lastIndexOf("/"));
-  const run = (args: string[], tmp: string, signal?: AbortSignal) => new Promise<string>((resolve, reject) => {
+const dirOf = (file: string) => file.slice(0, file.lastIndexOf("/"));
+/** ImageMagick with bounded memory, pixels and time, in `tmp` only. */
+const magickRunner = (bin: string | null) => (args: string[], tmp: string, signal?: AbortSignal) => new Promise<string>((resolve, reject) => {
     if (!bin) return reject(new CropError(503, "no image decoder on this server (ImageMagick 7 is not installed)"));
     execFile(bin, args, { timeout: 20_000, killSignal: "SIGKILL", signal, cwd: tmp, env: { PATH: "/usr/bin:/bin", MAGICK_TEMPORARY_PATH: tmp } as unknown as NodeJS.ProcessEnv, maxBuffer: 64 * 1024 }, (err, out) => (err ? reject(err) : resolve(String(out))));
-  });
+});
+
+export function magickDecoder(bin: string | null): CropDecoder {
+  const run = magickRunner(bin);
   return {
     async probe(file, coder, signal) {
       const m = /^(\d+) (\d+) (\S*)/.exec((await run(["identify", ...LIMITS, "-ping", "-format", "%w %h %[orientation]\\n", `${coder}:${file}[0]`], dirOf(file), signal)).trim());
@@ -49,6 +52,39 @@ export function magickDecoder(bin: string | null): CropDecoder {
 }
 
 let running = 0;
+
+/** Picture formats a browser or image provider does not read, by their first bytes. */
+export function foreignStill(b: Uint8Array): "heic" | "tiff" | "bmp" | null {
+  const text = (from: number, to: number) => String.fromCharCode(...b.subarray(from, to));
+  if (b.length < 16) return null;
+  if (text(4, 8) === "ftyp" && /^(heic|heix|heim|heis|mif1|msf1)$/.test(text(8, 12))) return "heic";
+  if (["II*\0", "MM\0*"].includes(text(0, 4))) return "tiff";
+  return text(0, 2) === "BM" ? "bmp" : null;
+}
+/**
+ * A HEIC, TIFF or BMP picture (its first image) as a JPEG, or a PNG when it has transparency: upright, full size, with
+ * its colour profile and without its other metadata (a phone photo holds its location). Nothing is stored.
+ */
+export async function convertStill(bytes: Uint8Array, signal?: AbortSignal, bin = resolveMagick()): Promise<{ bytes: Uint8Array; ext: "jpg" | "png"; mime: "image/jpeg" | "image/png" }> {
+  const coder = foreignStill(bytes);
+  if (!coder) throw new CropError(415, "only heic, tiff and bmp pictures are converted");
+  if (bytes.length > CROP_MAX_SOURCE_BYTES) throw new CropError(413, "the picture is too large to convert");
+  if (running >= CROP_MAX_RUNNING) throw new CropError(429, "other pictures are being converted; try again in a moment");
+  running++;
+  let tmp: string | undefined;
+  try {
+    tmp = await mkdtemp(join(tmpdir(), "stash-convert-"));
+    const file = join(tmp, "source"), run = magickRunner(bin);
+    await writeFile(file, bytes);
+    const size = await magickDecoder(bin).probe(file, coder, signal);
+    if (size.width * size.height > CROP_MAX_SOURCE_PIXELS) throw new CropError(413, "the picture has too many pixels to convert");
+    const opaque = (await run(["identify", ...LIMITS, "-format", "%[opaque]\\n", `${coder}:${file}[0]`], tmp, signal)).trim().toLowerCase() === "true";
+    const ext = opaque ? "jpg" : "png", out = join(tmp, `out.${ext}`);
+    await run([...LIMITS, `${coder}:${file}[0]`, "-auto-orient", "+repage", "+profile", "!icc,*", ...(opaque ? ["-quality", "93", `jpeg:${out}`] : [`png:${out}`])], tmp, signal);
+    return { bytes: new Uint8Array(await readFile(out)), ext, mime: opaque ? "image/jpeg" : "image/png" };
+  } catch (e) { throw e instanceof CropError ? e : new CropError(422, "the picture could not be read"); }
+  finally { running--; if (tmp) await rm(tmp, { recursive: true, force: true }).catch(() => undefined); }
+}
 
 export async function uploadDimensions(store: Store, path: string, signal: AbortSignal) {
   const bin = resolveMagick();

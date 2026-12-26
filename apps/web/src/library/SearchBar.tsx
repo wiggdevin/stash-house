@@ -246,7 +246,7 @@ export function SearchBar({ mode, ...props }: ComposerProps & { mode: SearchMode
         if (searching) navigate(searchPath(url, "", picture?.id ?? imageId));
         input.current?.focus();
       }} />}
-      <input hidden aria-label="Choose search picture" data-testid="search-file" type="file" accept="image/*" ref={picker} onChange={e => { if (e.target.files?.length) void find(Array.from(e.target.files)); e.target.value = ""; }} />
+      <input hidden aria-label="Choose search picture" data-testid="search-file" type="file" accept="image/*,.heic,.heif" ref={picker} onChange={e => { if (e.target.files?.length) void find(Array.from(e.target.files)); e.target.value = ""; }} />
       <IconButton size="lg" label="Search by image" icon={ImagePlus} onClick={() => picker.current?.click()} />
     </>,
     panel: <>
