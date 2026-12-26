@@ -533,7 +533,7 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
         <div ref={controls} className="min-h-0 overflow-y-auto overscroll-contain p-1">
           {(running || showingProgress) && status && <p role="status" className="mb-float text-sm font-medium">{status}</p>}
           {showingProgress && loop && <>
-            <Seats progress={loop} models={models} running={running} />
+            {!unsure && <Seats progress={loop} models={models} running={running} />}
             {running && <p className="mb-stack text-xs text-muted-foreground">Editing is paused</p>}
             {!running && !phase && loop.version && <p className="mb-stack text-sm text-muted-foreground">Version {loop.version.revision} stored</p>}
           </>}

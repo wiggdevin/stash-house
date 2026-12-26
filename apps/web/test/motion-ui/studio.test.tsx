@@ -2061,6 +2061,7 @@ it("blocks another run while the outcome is unknown, and finds it after Reload",
   await screen.findByRole("button", { name: "Reload" });
   expect(button("Ask").disabled).toBe(true);
   expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  expect(screen.queryByText("Stopped")).toBeNull();
   fireEvent.submit(field(ask).closest("form")!);
   expect(run).toHaveBeenCalledTimes(1);
   click("Reload");
