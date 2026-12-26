@@ -5,7 +5,7 @@ import { MOTION_MODEL_REGISTRY } from "@stash/schema";
 import { ArrowLeft, ArrowUp, ListChecks, History, Images, RotateCcw, Square, ListTree, Palette, X, SlidersHorizontal, ChevronDown, Undo2 } from "lucide-react";
 import { Button, Field, FilterRow, IconButton, Surface } from "@/ui";
 import { isStale, motionClient, problem, scoreCounts, scoreText, scoreVerdict, type Look, type Model, type MotionStudioClient, type RunEvent, type RunInput } from "./client";
-import { Brand, brandFields, checkedEdit, Inspector, Parts, type Save, type Drafts } from "./Inspector";
+import { Brand, brandFields, checkedEdit, Inspector, Parts, type Draft, type Save } from "./Inspector";
 import { defaultMaker, eligible, Lineup } from "./Lineup";
 import { Export } from "./Export";
 import { Looks } from "./Looks";
@@ -26,7 +26,8 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
   const { view, loading, saving, save, load, refresh, updateLooks, error, unsure, setUnsure, selection, select, scores, rememberScores, readScores } = useProject(client, id);
   const [collapsed, setCollapsed] = useState(false);
   const [panel, setPanel] = useState<"parts" | "brand" | "lineup" | "report" | "score" | "look" | "audit" | "progress">();
-  const [changes, setChanges] = useDrafts<Drafts[string]>(`${id} changes`);
+  const [changes, setChanges] = useDrafts<Draft>(`${id} changes`);
+  const fresh = useRef(new Set<string>());
   const [, setTime] = useState(0);
   const jump = useRef<((t: number) => void) | null>(null);
   const ask = useRef<HTMLInputElement>(null);
@@ -409,12 +410,15 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
     else setMoveNotice(undefined);
     return ok;
   };
+  const counts = (key: string, saved: string) => fresh.current.has(key) || changes[key]?.from === saved;
   const form = {
-    drafts: changes, save: apply, busy,
-    set: (key: string, value: string | File) => setChanges(all => ({ ...all, [key]: value })),
+    save: apply, busy,
+    draft: (key: string, saved: string) => counts(key, saved) ? changes[key]?.value : undefined,
+    settle: (key: string, saved: string) => { if (changes[key] && !counts(key, saved)) form.clear([key]); },
+    set: (key: string, value: string | File, from: string) => { fresh.current.add(key); setChanges(all => ({ ...all, [key]: { value, from } })); },
     clear: (keys: string[], expected?: string | File) => setChanges(all => {
       const next = { ...all };
-      for (const key of keys) if (next[key] === (expected ?? changes[key])) delete next[key];
+      for (const key of keys) if (next[key]?.value === (expected ?? changes[key]?.value)) delete next[key];
       return next;
     }),
   };
@@ -440,7 +444,7 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
   const reportLabel = missing ? `${missing} ${missing === 1 ? "thing" : "things"} not recreated` : "Recreation report";
   const status = running && loop ? phase || activity(loop, models) :
     saving ? "Saving…" : loading ? "Opening version…" : phase;
-  const brandDirty = !!spec && brandFields(spec, changes).dirty;
+  const brandDirty = !!spec && brandFields(spec, form.draft).dirty;
   const inspecting = !panel && !!selection.length && !historical && !running;
   const name = selection.map(p => preview?.names.get(p)).join(", ");
   const hidden = inspecting && preview ? selection.map(id => visibility(preview, id, playhead.current)).find(t => t !== undefined) : undefined;

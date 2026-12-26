@@ -1,4 +1,4 @@
-import { useMemo, useRef, type MouseEvent } from "react";
+import { useEffect, useMemo, useRef, type MouseEvent } from "react";
 import { ChevronDown, Square } from "lucide-react";
 import { MOTION_STUDIO_EASES, MotionStudioEditSchema, type MotionStudioEdit, type MotionStudioSpec, type MediaRef } from "@stash/schema";
 import { brandOf } from "@stash/maker/motion-studio";
@@ -9,10 +9,14 @@ import { pathTo, pick, type Preview } from "./preview";
 import { linkedCopy, properties, type Property } from "./properties";
 
 export type Save = (make: (upload: (file: File) => Promise<MediaRef>, preview: Preview) => Promise<MotionStudioEdit | undefined>) => Promise<boolean>;
-export type Drafts = Record<string, string | File>;
+/** What was typed, with the saved value it was typed over. */
+export interface Draft { value: string | File; from: string }
 interface FormProps {
-  drafts: Drafts;
-  set(key: string, value: string | File): void;
+  /** The draft of a field that shows `saved` now. One from an earlier visit counts only on the value it was typed over. */
+  draft(key: string, saved: string): string | File | undefined;
+  /** Lets a draft go that no longer counts on `saved`. */
+  settle(key: string, saved: string): void;
+  set(key: string, value: string | File, from: string): void;
   clear(keys: string[], expected?: string | File): void;
   save: Save;
   busy: boolean;
@@ -53,14 +57,15 @@ function display(f: Property["fields"][number]) {
   return f.value;
 }
 
-function PropertyField({ row, index, id, resolve, drafts, save, set, clear, disabled }: FormProps & {
+function PropertyField({ row, index, id, resolve, draft: kept, settle, save, set, clear, disabled }: FormProps & {
   row: Property; index: number; id: string; resolve(preview: Preview): Property | undefined; disabled: boolean;
 }) {
   const f = row.fields[index]!;
   const original = display(f);
-  const draft = drafts[id];
+  const draft = kept(id, original);
   const value = String(draft ?? original);
   const pending = useRef<string | File | undefined>(undefined);
+  useEffect(() => settle(id, original));
   const control = cn(inputClass, "h-11 w-full bg-page text-sm max-sm:text-base");
   const media = f.type === "image" || f.type === "video";
   async function commit(next = draft) {
@@ -81,13 +86,13 @@ function PropertyField({ row, index, id, resolve, drafts, save, set, clear, disa
     if (pending.current === next) pending.current = undefined;
     if (ok) clear([id], next);
   }
-  function immediate(next: string | File) { set(id, next); void commit(next); }
+  function immediate(next: string | File) { set(id, next, original); void commit(next); }
   const cancel = (e: React.KeyboardEvent) => {
     if (e.key === "Escape" && draft !== undefined) { e.preventDefault(); clear([id]); }
   };
   const props = {
     "aria-label": f.label, disabled, value,
-    onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => set(id, e.target.value),
+    onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => set(id, e.target.value, original),
     onBlur: () => void commit(),
     onKeyDown: (e: React.KeyboardEvent) => {
       if (e.nativeEvent.isComposing) return;
@@ -136,7 +141,7 @@ export function Inspector({ preview, selection, time, disabled, ...form }: FormP
   </div>;
 }
 
-export function brandFields(spec: MotionStudioSpec, drafts: Drafts) {
+export function brandFields(spec: MotionStudioSpec, draft: FormProps["draft"]) {
   const brand = brandOf(spec);
   const logo = spec.slots.find(s => s.id === brand.logo);
   const copy = spec.slots.filter(s => s.kind === "text");
@@ -146,25 +151,26 @@ export function brandFields(spec: MotionStudioSpec, drafts: Drafts) {
     ...Object.entries(brand.fonts).map(([id, f]) => [`font-${id}`, `Font · ${f.role ?? id}`, f.stack]),
     ...copy.map(s => [`copy-${s.id}`, `Copy · ${s.label ?? s.id}`, s.value.replaceAll("{brand.name}", () => brand.name)]),
   ] as [string, string, string][];
-  const changed = fields.filter(([k,,v]) => drafts["brand:" + k] !== undefined && drafts["brand:" + k] !== v);
-  const file = logo?.kind === "image" ? drafts["brand:logo"] : undefined;
+  const changed = fields.map(([k,, v]) => [k, draft("brand:" + k, v) ?? v, v] as const).filter(([, next, v]) => next !== v);
+  const file = logo?.kind === "image" ? draft("brand:logo", "") : undefined;
   const dirty = !!changed.length || !!file;
   return { logo, fields, changed, file, dirty };
 }
 
-export function Brand({ spec, save, drafts, set, clear, busy }: FormProps & { spec: MotionStudioSpec }) {
-  const { logo, fields, changed, file, dirty } = brandFields(spec, drafts);
+export function Brand({ spec, save, draft, settle, set, clear, busy }: FormProps & { spec: MotionStudioSpec }) {
+  const { logo, fields, changed, file, dirty } = brandFields(spec, draft);
+  useEffect(() => fields.forEach(([k,, value]) => settle("brand:" + k, value)));
   return <form id="motion-brand" className="grid grid-cols-1 gap-stack sm:max-lg:grid-cols-2" onSubmit={async e => {
     e.preventDefault();
     if (!dirty || busy) return;
     const form = e.currentTarget;
     const changes = (prefix: string) => Object.fromEntries(changed.filter(([k]) => k.startsWith(prefix))
-      .map(([k]) => [k.slice(prefix.length), String(drafts["brand:" + k])]));
+      .map(([k, next]) => [k.slice(prefix.length), String(next)]));
     const text = changes("copy-");
     for (const slot of spec.slots) if (slot.kind === "text" && Object.hasOwn(text, slot.id))
       text[slot.id] = linkedCopy(slot.value, spec.brand?.name, text[slot.id]!);
     if (await save(async upload => ({
-      op: "rebrand", ...(changed.some(([k]) => k === "name") ? { name: String(drafts["brand:name"]) } : {}),
+      op: "rebrand", ...(changed.some(([k]) => k === "name") ? { name: String(changed.find(([k]) => k === "name")![1]) } : {}),
       colors: changes("color-"), text,
       fonts: Object.fromEntries(Object.entries(changes("font-")).map(([k,stack]) => [k, { stack }])),
       ...(logo && file instanceof File ? { media: { [logo.id]: { media: await upload(file) } } } : {}),
@@ -174,12 +180,12 @@ export function Brand({ spec, save, drafts, set, clear, busy }: FormProps & { sp
     }
   }}>
     {fields.map(([k,label,value]) => <Field key={k} as={k.startsWith("copy-") ? "textarea" : "input"} label={label}
-      className="h-11 resize-none bg-page" value={String(drafts["brand:" + k] ?? value)} onChange={(e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+      className="h-11 resize-none bg-page" value={String(draft("brand:" + k, value) ?? value)} onChange={(e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
         // A field typed back to what is stored is not an unsaved change.
-        if (e.target.value === value) clear(["brand:" + k]); else set("brand:" + k, e.target.value);
+        if (e.target.value === value) clear(["brand:" + k]); else set("brand:" + k, e.target.value, value);
       }} />)}
     {logo?.kind === "image" && <Field label="Logo file" type="file" className="min-h-11 w-full bg-page py-2" accept={imageTypes}
-      onChange={e => { if (e.target.files?.[0]) set("brand:logo", e.target.files[0]); }} />}
+      onChange={e => { if (e.target.files?.[0]) set("brand:logo", e.target.files[0], ""); }} />}
     {file instanceof File && <p className="text-sm text-muted-foreground">Selected logo · {file.name}</p>}
     {logo?.kind === "text" && <p className="self-center text-sm">The logo is text. Edit it under Copy · {logo.label ?? logo.id}.</p>}
   </form>;

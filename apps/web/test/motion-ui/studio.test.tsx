@@ -2294,6 +2294,25 @@ it("keeps what was typed after the page was left or loaded anew", async () => {
   expect(value("Copy")).toBe("Not saved yet");
 });
 
+it("drops a kept property or brand draft once its field was saved with another value", async () => {
+  const client = await open(memoryClient(ad()));
+  connect().hit("kicker");
+  change("Copy", "Older words");
+  fireEvent.click(screen.getByText(/Brand ·/));
+  change("Name", "Older name");
+  cleanup();
+  await client.edit("1", { baseRevision: 1, edit: { op: "copy", target: { part: "kicker" }, value: "Newer words" } });
+  await client.edit("1", { baseRevision: 2, edit: { op: "rebrand", name: "Newer name" } });
+  renderUI(<MotionStudio id="1" client={client} />);
+  await version(3);
+  fireEvent.click(screen.getByText(/Brand ·/));
+  expect(value("Name")).toBe("Newer name");
+  expect(button("Apply brand").disabled).toBe(true);
+  connect().hit("kicker");
+  expect(value("Copy")).toBe("Newer words");
+  expect(JSON.parse(sessionStorage.getItem("stash.motion.1 changes")!)).toEqual({});
+});
+
 it("opens without a readable store, and still takes a draft", async () => {
   vi.stubGlobal("sessionStorage", { getItem() { throw new Error("Denied"); }, setItem() { throw new Error("Denied"); }, removeItem() { throw new Error("Denied"); }, clear() {} });
   await open();
