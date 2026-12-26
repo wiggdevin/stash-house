@@ -128,6 +128,18 @@ describe.skipIf(!resolveFfmpeg() || !resolveChromium())("a maker that was cut sh
     const p = project(undefined, clip()); seats([{ calls: make, cutOff: true }, { calls: [...read, look, patch] }], []);
     await lines(await begin(p.id, alone)); expect(runsOf(p.id).length).toBe(2);
   }, 60_000);
+  it("is told as stopped while the match is measured, when an interaction that was asked for is still to be made", async () => {
+    const p = project(undefined, clip()), { emit } = MotionRunLog.prototype; seats([{ calls: make }, { calls: [...read, look, patch] }], []);
+    // Right after its first round, so while the score is on its way.
+    vi.spyOn(MotionRunLog.prototype, "emit").mockImplementation(function (this: MotionRunLog, e) { emit.call(this, e); if (e.type === "seat" && e.status === "Done") queueMicrotask(() => queueMicrotask(() => { for (const l of motionGlobals().loops.values()) l.stop("stopped"); })); });
+    const all = await lines(await begin(p.id, alone)); vi.restoreAllMocks();
+    expect([story(all).at(-1), runsOf(p.id).length]).toEqual(["error: stopped", 1]);
+  }, 60_000);
+  it.each(["alone", "audited"] as const)("gets no other round when its program is stopped at its time limit after it said it was done (%s)", async (how) => {
+    const p = project(undefined, clip()); seats([{ calls: make, exit: 124, lingerMs: 1500 }, { calls: [...read, look, patch, answer("fixed")] }], [{ calls: [...read, look, audit("fix", [finding])] }]);
+    const events = await lines(await begin(p.id, how === "alone" ? alone : { ...alone, lineup }));
+    expect([runsOf(p.id).filter((r) => r.role === "maker").length, story(events).at(-1)]).toEqual([1, how === "alone" ? "done: null" : "done: open"]); expect(events.at(-1)).toMatchObject({ note: expect.stringContaining("time limit") });
+  }, 60_000);
   it("is told as stopped when that comes between its two rounds, and not as done", async () => {
     const p = project(undefined, clip()); seats([{ calls: make }, { calls: [...read, look, patch] }], []);
     const { instructions } = MotionStore.prototype;

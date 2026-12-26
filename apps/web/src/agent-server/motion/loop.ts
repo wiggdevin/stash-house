@@ -77,14 +77,14 @@ export function startMotionLoop(scope: StoreScope, input: MotionLoopInput, opts:
   }
   const done = (check: MotionCheck | null, note?: string) => end({ type: "done", check, ...(note && { note }) });
 
-  /** Without an auditor: whether the stored version leaves something a fix round could do. */
-  function toFix(revision: number): boolean {
+  /** Without an auditor: whether the stored version leaves something a fix round could do. An interaction that is missing is known at once, the rest with the score. */
+  function toFix(revision: number, scored: boolean): boolean {
     const store = openMotionStore(scope), project = store.project(projectId)!;
     if (project.revision !== revision) return false;
     const spec = readSpec(store.version(projectId, revision)!.specJson, revision);
     // A run on selected parts cannot add or change interactions.
     if (input.selection === null && interactionWarnings([project.request, ...store.instructions(projectId)], spec).notes.length) return true;
-    const score = readScore(store.score(projectId, revision));
+    const score = scored ? readScore(store.score(projectId, revision)) : null;
     if (score?.verdict !== "miss") return false;
     return correctionsFor(score, input.selection && chosenParts(spec, input.selection)).length > 0;
   }
@@ -94,18 +94,19 @@ export function startMotionLoop(scope: StoreScope, input: MotionLoopInput, opts:
     let was = await result(first), revision = was && motionRunStored(was.run).revision, given: MotionGiven | null = null;
     if (!was) return;
     if (revision === null) return end({ type: "error", ...was.report.error! });
-    let cut = cutShort(was.report);
     if (!auditor) {
-      measuring = true;
+      // While another round is due, a Stop cuts something short.
+      const due = toFix(revision, false);
+      measuring = !due || cutShort(was.report) !== null;
       await first.scored;
       if (loop.over) return;
-      if (!toFix(revision)) return done(null);
-      // From here on a Stop cuts something short.
+      if (!due && !toFix(revision, true)) return done(null);
       measuring = false;
-      if (cut) return done(null, `There was no fix round. ${cut}`);
-      // The processes of the seat before go first.
+      // The processes of the seat before go first. How they ended may still say that it was cut short.
       await first.settled;
       if (loop.over) return;
+      const cut = cutShort(first.report);
+      if (cut) return done(null, `There was no fix round. ${cut}`);
       const out = usedUp();
       if (out) return done(null, out);
       seat("maker", "Working");
@@ -120,6 +121,7 @@ export function startMotionLoop(scope: StoreScope, input: MotionLoopInput, opts:
       // The processes of the seat before go first.
       await current!.settled;
       if (loop.over) return;
+      const cut = cutShort(was.report);
       seat("auditor", "Working");
       was = await result(begin("auditor", revision!, given));
       if (!was) return;
@@ -137,7 +139,6 @@ export function startMotionLoop(scope: StoreScope, input: MotionLoopInput, opts:
       const found = { auditRunId: was.run.id, findings: audit.findings };
       was = await result(begin("maker", revision!, { ...found, answers: null }));
       if (!was) return;
-      cut = cutShort(was.report);
       const stored = motionRunStored(was.run);
       if (stored.revision === null && !stored.answers) return done("open", `The maker did not finish its fixes. ${was.report.error?.message ?? ""}`.trim());
       for (const e of answerEvents(was.run)) log.emit(e);
