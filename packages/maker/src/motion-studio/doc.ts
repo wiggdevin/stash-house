@@ -129,6 +129,11 @@ function turnsOf(spec: MotionStudioSpec, members: MotionMembers, prop: string, h
   for (const list of turns.values()) list.sort((a, b) => a.start - b.start);
   return turns;
 }
+/** The time a part is shown at when the playhead is at `ms`. One that an interaction owns is at rest, where its first state starts. */
+function shownAt(spec: MotionStudioSpec, ref: string, ms: number): number {
+  const from = spec.interactions.filter((i) => i.owns?.some((p) => p === ref || p === ref.replace(/\.\d+$/, ""))).map((i) => spec.markers.find((m) => m.id === i.from)!.t);
+  return from.length ? Math.min(...from) : ms;
+}
 /** The key seen at a time: the last one passed, or the nearer of the two a value is moving between. */
 function keyAt({ track, delay }: Turn, ms: number, moves: boolean): number {
   const { keys } = track, t = ms - delay, i = Math.max(0, keys.findLastIndex((k) => k.t <= t)), a = keys[i], b = keys[i + 1];
@@ -220,10 +225,10 @@ const byOp = {
   color(spec: MotionStudioSpec, markup: MotionMarkup, scope: Scope, e: Extract<MotionStudioEdit, { op: "color" }>) {
     // Text colour is inherited, so it goes to everything inside. A background or border belongs to one box.
     const only: Scope = e.prop === "color" ? scope : { ...scope, has: (ref) => scope.top.includes(ref) || e.parts.includes(ref) };
-    const at = e.atMs ?? 0, solid = (v: MotionStudioKey["v"] | undefined) => (v === undefined ? "" : parseColor(typeof v === "object" ? colorOf(spec, v) : String(v)).join());
+    const solid = (v: MotionStudioKey["v"] | undefined) => (v === undefined ? "" : parseColor(typeof v === "object" ? colorOf(spec, v) : String(v)).join());
     const members = membersIn(spec, markup), seen = new Map<MotionStudioTrack, string>(), done = new Set<string>(), animated = new Set<string>();
     for (const [ref, list] of turnsOf(spec, members, e.prop, only.has)) {
-      const turn = done.has(ref) ? undefined : playingAt(list, at);
+      const at = shownAt(spec, ref, e.atMs ?? 0), turn = done.has(ref) ? undefined : playingAt(list, at);
       if (!turn) continue;
       if (!seen.has(turn.track)) seen.set(turn.track, solid(turn.track.keys[keyAt(turn, at, true)]?.v));
       for (const m of moversOf(turn.track, members)) done.add(m.part);
@@ -240,7 +245,7 @@ const byOp = {
   },
   copy(spec: MotionStudioSpec, markup: MotionMarkup, _scope: Scope, e: Extract<MotionStudioEdit, { op: "copy" }>) {
     if ("slot" in e.target) { setText(spec, e.target.slot, e.value); return [e.target.slot, ...usersOf(markup, e.target.slot)]; }
-    const { part } = e.target, info = markup.parts.get(part) ?? refuse(`there is no part "${part}"`), at = e.atMs ?? 0;
+    const { part } = e.target, info = markup.parts.get(part) ?? refuse(`there is no part "${part}"`), at = shownAt(spec, part, e.atMs ?? 0);
     const members = membersIn(spec, markup), exact: Scope = { parts: new Set(), top: [part], has: (ref) => ref === part }, turn = playingAt(turnsOf(spec, members, "text", exact.has).get(part) ?? [], at);
     if (turn) {
       if (e.value.length > 500) refuse("words that change over time can be 500 characters long");

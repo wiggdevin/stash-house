@@ -94,6 +94,38 @@ describe("parts with states of their own", () => {
     expect(change((s) => { s.html = s.html.replace('aria-label="One"></button>', 'aria-label="One"><video data-part="film" data-slot="film"></video></button>'); s.styles.film = { width: 10, height: 10 }; s.slots.push({ id: "film", kind: "video", media: null, alt: "Film", provenance: { from: "user" } }); })).toContain("holds footage");
   });
 
+  it("refuses owns that names a part twice, or more parts than one control moves", () => {
+    const owning = (owns: string[]) => { const s = toggles(); s.interactions[1]!.owns = owns; return errorsOf(s); }, many = (n: number) => Array.from({ length: n }, (_, i) => `p${i}`);
+    expect(owning(["one", "one"])).toContain('owns names "one" twice');
+    expect(owning(many(65))).toContain("owns can name 64 parts at most"); expect(owning(many(64))).not.toContain("at most");
+  });
+
+  it("remarks on a part left out of owns that changes at the very end of its states, and not on one that starts there", () => {
+    const warnings = (keys: MotionStudioTrack["keys"], prop: "text" | "x" = "x") => {
+      const s = toggles(); s.html = s.html.replace('aria-label="One"></button>', 'aria-label="One"><span data-part="knob">Off</span></button>'); s.styles.knob = { width: 20, height: 8 }; s.fit = { knob: { mode: "shrink" } };
+      s.tracks.push({ id: "knob-on", target: { part: "knob" }, prop, keys, source: { status: "estimated" } }); const r = validateMotionSpec(s); return r.ok ? r.warnings.map((w) => w.message).join("\n") : r.errors.map((e) => e.message).join("\n");
+    };
+    expect(warnings([{ t: 0, v: "Off" }, { t: 1100, v: "On" }], "text")).toContain("owns does not name it"); expect(warnings([{ t: 0, v: 0 }, { t: 1100, v: 4, ease: "hold" }])).toContain("owns does not name it");
+    expect(warnings([{ t: 1100, v: 0 }, { t: 1300, v: 4 }])).not.toContain("owns does not name it"); expect(warnings([{ t: 0, v: 0 }, { t: 500, v: 4, ease: "hold" }])).not.toContain("owns does not name it");
+  });
+
+  it("lets the words of an owned split part be cleared, and typed again", () => {
+    const s = toggles(); s.html = s.html.replace('aria-label="One"></button>', 'aria-label="One"></button><p data-part="word" data-slot="word"></p>');
+    s.splits = { word: { by: "characters" } }; s.fit = { word: { mode: "shrink" } }; s.styles.word = { width: 60, height: 20 }; s.slots.push({ id: "word", kind: "text", value: "on" });
+    s.tracks.push({ id: "word-up", target: { group: "word" }, prop: "y", keys: [{ t: 500, v: 0 }, { t: 900, v: -8 }], source: { status: "estimated" } }); s.interactions[1]!.owns = ["one", "word"];
+    const empty = apply(good(s), { op: "copy", target: { slot: "word" }, value: "" }).spec; expect(apply(empty, { op: "copy", target: { slot: "word" }, value: "off" }).spec.slots[0]).toMatchObject({ value: "off" });
+    s.tracks.pop(); expect(errorsOf(s)).toContain("no track changes it"); s.slots[0] = { id: "word", kind: "text", value: "" }; expect(errorsOf(s)).toContain("no track changes it");
+  });
+
+  it("edits the colour and the words of an owned part as they show, at rest, whatever the time", () => {
+    const s = toggles(); s.html = s.html.replace('aria-label="One"></button>', 'aria-label="One"></button><p data-part="word">Off</p>'); s.styles.word = { width: 60, height: 20 }; s.fit = { word: { mode: "shrink" } };
+    s.tracks.push({ id: "paint", target: { part: "one" }, prop: "background", keys: [{ t: 500, v: "#2563eb" }, { t: 1100, v: "#111111", ease: "linear" }], source: { status: "estimated" } }, { id: "say", target: { part: "word" }, prop: "text", keys: [{ t: 0, v: "Off" }, { t: 800, v: "On" }], source: { status: "estimated" } });
+    s.interactions[1]!.owns = ["one", "word"]; const spec = good(s), values = (r: MotionStudioSpec, id: string) => track(r, id).keys.map((k) => k.v);
+    expect(states(spec, [1100])[0]).toMatchObject({ word: { text: "Off" } });
+    expect(values(apply(spec, { op: "color", parts: ["one"], prop: "background", value: "#00aa00", atMs: 1100 }).spec, "paint")).toEqual(["#00aa00", "#111111"]);
+    expect(values(apply(spec, { op: "copy", target: { part: "word" }, value: "No", atMs: 1100 }).spec, "say")).toEqual(["No", "On"]);
+  });
+
   it("renames what is owned with a new brand, and a patch cannot take an owned part away", () => {
     const branded = toggles(); branded.brand = { name: "Orla", colors: {}, fonts: {} };
     const named = good(JSON.parse(JSON.stringify(branded).replaceAll('"one"', '"orla-one"').replaceAll('data-part=\\"one\\"', 'data-part=\\"orla-one\\"'))), renamed = apply(named, { op: "rebrand", name: "Marl" }).spec;
