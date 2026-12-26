@@ -575,9 +575,6 @@ export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOp
     for (let top = newest(i); top?.ended; top = newest(i)) { held.splice(held.indexOf(top), 1); run(top.i, false); }
   }
 
-  /** Puts every clock back to rest and lets go of what was held on it. */
-  const still = () => { resetClocks(); held = held.filter((h) => h.i.clock === undefined); };
-
   function listen(target: EventTarget, type: string, fn: (e: Event) => void, opts?: AddEventListenerOptions) { target.addEventListener(type, fn, opts); interactionCleanups.push(() => target.removeEventListener(type, fn, opts)); }
   let interactionCleanups: (() => void)[] = [];
   const stopListening = () => { for (const fn of interactionCleanups) fn(); interactionCleanups = []; };
@@ -691,7 +688,7 @@ export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOp
     },
     seek(ms) {
       if (dead) return Promise.reject(removed);
-      manual = true; loop = null; still(); halt(); render(ms); followSound();
+      manual = true; loop = null; resetClocks(); held = held.filter((h) => h.i.clock === undefined); halt(); render(ms); followSound();
       return settleVideos();
     },
     play(range = {}) {
@@ -713,7 +710,7 @@ export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOp
       render(head);
     },
     fitScales: () => Object.fromEntries([...fitCache].map(([part, f]) => [part, f.scale])),
-    refresh() { read(); still(); fitCache.clear(); if (options.interactive) listenAll(); render(head); if (!moving) void settleVideos(); },
+    refresh() { read(); fitCache.clear(); if (options.interactive) listenAll(); render(head); if (!moving) void settleVideos(); },
     destroy() {
       dead = true; dropWaits(removed); for (const stop of [...loads]) stop(); clocks = []; halt(); stopListening();
       for (const fn of cleanups) fn();

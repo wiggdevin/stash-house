@@ -15,6 +15,7 @@ import * as embedded from "../src/motion-studio/runtime.generated";
 import { EMBED_FILE, buildEmbed } from "../scripts/embed-motion-runtime";
 import { HALVES, ad, card, toggles } from "./fixtures/motion-studio";
 import { treeOf } from "../src/motion-studio/score/names";
+import { uncheckedOf } from "../src/motion-studio/score/unchecked";
 
 const good = (spec: unknown): MotionStudioSpec => { const r = validateMotionSpec(spec); if (!r.ok) throw new Error(r.errors.map((e) => e.message).join("\n")); return r.spec; };
 const errorsOf = (spec: unknown): string => { const r = validateMotionSpec(spec); return r.ok ? "" : r.errors.map((e) => e.message).join("\n"); };
@@ -38,6 +39,12 @@ describe("parts with states of their own", () => {
     for (const ms of [0, 800, 2100, 3000]) expect([motionAt(doc, plan, ms).one!.x, motionAt(doc, plan, ms).three!.x]).toEqual([0, 0]);
     expect(motionAt(doc, plan, 400, [1100, 1400, 2100])).toMatchObject({ one: { x: 100 }, two: { x: 50 }, three: { x: 4 }, panel: { opacity: 1 } });
     const tree = treeOf(spec, markup); expect([tree.moves("panel"), tree.moves("one")]).toEqual([true, false]);
+  });
+
+  it("says with a score that owned states were not checked", () => {
+    const notes = (spec: MotionStudioSpec) => { const { markup } = readMotionMarkup(spec.html); return uncheckedOf(spec, markup, treeOf(spec, markup), []).join("\n"); };
+    expect(notes(good(toggles()))).toContain("Interactive states are not checked by measuring, and no frame shows them: one, two, three.");
+    expect(notes(good(card()))).not.toContain("Interactive states");
   });
 
   it("covers the letters of an owned split part", () => {

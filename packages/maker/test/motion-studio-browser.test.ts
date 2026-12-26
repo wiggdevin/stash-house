@@ -231,9 +231,13 @@ describe.skipIf(!resolveChromium())("Motion Studio in a browser", { timeout: 60_
   });
 
   it("behaves the same in the React export as in the HTML file", async () => {
-    const spec = good(toggles()), html = await fromDisk(exportMotionHtml(spec)), react = await hydrated(exportMotionReact(spec), "Toggles", [{}]);
+    const s = toggles(); s.html = s.html.replace('data-part="panel">', 'data-part="panel"><p data-part="note" data-slot="note"></p>'); s.styles.note = { position: "absolute", left: 200, top: 10, width: 80, height: 20 }; s.fit.note = { mode: "shrink" }; s.slots.push({ id: "note", kind: "text", value: "Hello" });
+    const spec = good(s), html = await fromDisk(exportMotionHtml(spec)), react = await hydrated(exportMotionReact(spec), "Toggles", [{}]);
     const want = await useToggles(html.page, ".sm-stage");
     expect(await useToggles(react.page, "#n0 .sm-stage")).toEqual(want); expect(await react.page.evaluate(() => window.errors)).toEqual([]);
+    // New copy reads the page again, and a toggle that is on stays on.
+    await react.page.evaluate(() => window.draw([{ note: "Changed" }])); await react.page.waitForFunction(() => document.querySelector('[data-part="note"]').textContent === "Changed"); await react.page.waitForTimeout(100);
+    expect(await lefts(react.page, "#n0 .sm-stage")).toEqual([10, 110, 10]);
     await html.page.close(); await react.page.close(); clean();
   }, 60_000);
 
