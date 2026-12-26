@@ -51,8 +51,8 @@ export async function lookAt(asks: readonly LookAt[], ref: VideoSource, got: Vid
     read(ref, 0.01, signal, (i, _, px) => { mine.set(i, patchOf(px, W, H, asks[i]!.box, sizes[i]!.w, sizes[i]!.h)); }),
     read(got, TOLERANCE_MS, signal, (i, t, px) => {
       const { box: b, got } = asks[i]!, g = boxAt(got, t), { w, h } = sizes[i]!; if (!g) return;
-      // Its own box and one of the reference's size: boxes of the same word may be read a little larger or smaller.
-      theirs[i]!.push(patchOf(px, W, H, g, w, h), patchOf(px, W, H, { x: g.x + (g.w - b.w) / 2, y: g.y + (g.h - b.h) / 2, w: b.w, h: b.h }, w, h));
+      // The same place, its own box, and one of the reference's size: the box of the same word may be read a little larger, smaller or to one side.
+      theirs[i]!.push(patchOf(px, W, H, b, w, h), patchOf(px, W, H, g, w, h), patchOf(px, W, H, { x: g.x + (g.w - b.w) / 2, y: g.y + (g.h - b.h) / 2, w: b.w, h: b.h }, w, h));
     }),
   ]);
   asks.forEach((_, i) => { const a = mine.get(i); if (!a) return; for (const b of theirs[i]!) { out[i] = Math.max(out[i] ?? -1, least(a, b)); if (out[i]! >= SAME_LOOK) break; } });

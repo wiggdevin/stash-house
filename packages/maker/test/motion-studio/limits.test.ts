@@ -9,6 +9,9 @@ import type { MotionStudioSpec } from "@stash/schema";
 import { readMotionMarkup } from "../../src/motion-studio/markup";
 import { treeOf } from "../../src/motion-studio/score/names";
 import { uncheckedOf } from "../../src/motion-studio/score/unchecked";
+import { openVideo } from "../../src/motion-studio/measure/decode";
+import { pathOf } from "../../src/motion-studio/score/boxes";
+import { lookAt } from "../../src/motion-studio/score/looks";
 import { scorePlan } from "../../src/motion-studio/score/plan";
 import type { Measurement } from "../../src/motion-studio/measure";
 import { ScoreManifestSchema, scorePage, scorePositions, scoreVideos, type BoxSample, type ScoreInput, type ScoreManifest, type ScoreRow } from "../../src/motion-studio/score";
@@ -110,6 +113,11 @@ describe.skipIf(!bins)("motion studio score: what a video pass may rest on", () 
   it("reads no path whose reference boxes are further apart than the time tolerance", async () => {
     const file = clip({ secs: 1, fps: 25 }, card), boxes = (step: number) => ({ reference: { card: Array.from({ length: Math.floor(960 / step) + 1 }, (_, i) => ({ t: i * step, x: 0.25, y: 90 / 272, w: 0.25, h: 90 / 272 })) } }), { scoreRun } = await import("../../src/motion-studio/score/run");
     const at = (step: number) => scoreRun({ reference: file, render: file, manifest: { parts: [still({ method: "box" })] }, boxes: boxes(step) }, { card: boxes(40).reference.card }, { until: Date.now() + 60_000 }); expect((await at(40)).rows.map((r) => r.status)).toEqual(["pass"]); expect((await at(100)).rows).toMatchObject([{ status: "unmeasured", why: expect.stringContaining("further apart") }]);
+  }, 60_000);
+  it("looks at the same place too, where the box of the same thing was read otherwise", async () => {
+    const letters: Draw = (p) => { for (let i = 0; i < 9; i++) p(100 + i * 16, 100 + ((i * 7) % 3) * 6, 4 + ((i * 5) % 4) * 3, 14, 230); }, file = clip({ secs: 1, fps: 25 }, letters), ref = await openVideo(file);
+    const at = (x: number, w: number) => ({ t: 480, x: x / 480, y: 98 / 272, w: w / 480, h: 32 / 272 }), got = [0, 480, 960].map((t) => ({ ...at(110, 130), t }));
+    const [same] = await lookAt([{ box: at(98, 144), got: pathOf(got, 40) }], ref, ref, {}); expect(same).toBeGreaterThan(0.95);
   }, 60_000);
   it("ends every shot but the last one where the next begins", async () => {
     const uneven = (name: string, more = "") => { const file = dir.path(name); ffmpeg("-f", "lavfi", "-i", `color=gray:s=480x272:r=25:d=1.04,drawbox=120:90:120:90:white:fill${more},settb=1/1000,setpts='min(N*40,990)'`, "-fps_mode", "vfr", "-enc_time_base", "1/1000", "-c:v", "libx264", "-bf", "0", "-crf", "12", "-pix_fmt", "yuv420p", "-video_track_timescale", "1000", "-bsf:v", "setts=duration=if(eq(N\\,25)\\,10\\,DURATION)", file); return file; };
