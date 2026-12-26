@@ -78,7 +78,8 @@ class Side {
   async upTo(t: number) { while (!this.done && !(this.buf.length && this.buf.at(-1)!.t > t)) await this.pull(); }
   async pull() { const r = await this.from.next(); if (r.done) { this.done = true; return; } this.buf.push(this.make(r.value.timeMs, r.value.data, this.last)); this.last = r.value.data; }
   async head(): Promise<Seen | null> { while (!this.done && this.next >= this.buf.length) await this.pull(); return this.buf[this.next] ?? null; }
-  drop(before: number) { while (this.next > 0 && this.buf[0]!.t < before) { this.buf.shift(); this.next--; } }
+  /** Keeps the one that is on screen at that time. */
+  drop(before: number) { while (this.next > 0 && (this.buf[1]?.t ?? Infinity) <= before) { this.buf.shift(); this.next--; } }
   close() { return this.from.return(undefined); }
 }
 
@@ -115,7 +116,9 @@ async function compare({ ref, got, masks, spans }: FrameCheckInput, pix: "gray" 
   const padded = Math.abs(got.width * ref.height - got.height * ref.width) > EPS, right = padded ? w - Math.ceil(w / got.width) - 1 : w, below = padded ? h - Math.ceil(h / got.height) - 1 : h;
   const bad = new Uint8Array(n);
   const judge = (one: Seen, others: readonly Seen[], isRef: boolean) => {
-    const near = others.filter((o) => Math.abs(o.t - one.t) <= win); if (!near.length) return;
+    const near = others.filter((o) => Math.abs(o.t - one.t) <= win);
+    // Where the other has no frame that near, it still shows its last one.
+    if (!near.length) { const held = others.filter((o) => o.t <= one.t).at(-1); if (!held) return; near.push(held); }
     // The reference says what the ground is: in a render that flashes white the ground is not white.
     const base = isRef ? one.ground : near.reduce((x, o) => (Math.abs(o.t - one.t) < Math.abs(x.t - one.t) ? o : x)).ground;
     mask(one.t); frames++; all += n; bad.fill(0);
@@ -145,7 +148,8 @@ async function compare({ ref, got, masks, spans }: FrameCheckInput, pix: "gray" 
       const p = await a.head(), q = await b.head(); if (!p && !q) break;
       const first = !q || (p && p.t <= q.t), one = (first ? p : q)!, own = first ? a : b, other = first ? b : a;
       if (one.t > until + win) break;
-      await other.upTo(one.t + win); if (inSpan(one.t)) judge(one, other.buf, first === true || !q);
+      // What the reference first shows this close to its end may come after the end of the render. What the render then shows instead is judged by its own frames.
+      await other.upTo(one.t + win); if (inSpan(one.t) && !(own === a && one.t + win > ends)) judge(one, other.buf, first === true || !q);
       own.next++; const keep = one.t - win; a.drop(keep); b.drop(keep);
     }
   } finally { await Promise.allSettled([a.close(), b.close()]); }

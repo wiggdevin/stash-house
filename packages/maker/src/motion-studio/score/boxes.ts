@@ -20,7 +20,7 @@ export const gap = (a: Omit<BoxSample, "t">, b: Omit<BoxSample, "t">) => Math.ma
 /** One part's boxes as a path with gaps: read between two samples, but never across a time when it was gone. */
 export interface Path { samples: readonly BoxSample[]; step: number; /** Spans it is on screen. */ runs: [number, number][] }
 export function pathOf(samples: readonly BoxSample[], frameMs: number): Path {
-  const gaps = samples.slice(1).map((s, i) => s.t - samples[i]!.t).sort((a, b) => a - b), step = Math.max(frameMs, gaps[gaps.length >> 1] ?? 0), runs: [number, number][] = [];
+  const gaps = samples.slice(1).map((s, i) => s.t - samples[i]!.t).sort((a, b) => a - b), step = Math.max(frameMs, Math.min(TOLERANCE_MS, gaps[gaps.length >> 1] ?? 0)), runs: [number, number][] = [];
   samples.forEach((s, i) => { if (i && s.t - samples[i - 1]!.t <= step * 1.6) runs.at(-1)![1] = s.t; else runs.push([s.t, s.t]); });
   return { samples, step, runs };
 }
@@ -38,17 +38,20 @@ const atEdge = (p: Path, t: number, from: number, to: number) => p.runs.some(([a
 export function scorePositions(ref: readonly BoxSample[], got: readonly BoxSample[], frameMs: number, span: Bounds = { startMs: ref[0]?.t ?? 0, endMs: Math.max(ref.at(-1)?.t ?? 0, got.at(-1)?.t ?? 0) }): BoxPosition {
   const out: BoxPosition = { status: "unmeasured", compared: 0, missing: 0, extra: 0, missingAt: null, extraAt: null, meanError: 0, worst: null, lateMs: null };
   if (!ref.length) return out;
-  const a = pathOf(ref, frameMs), b = pathOf(got, frameMs), nearby = (t: number) => { const v = got.filter((g) => inTime(g.t - t)), here = [t - TOLERANCE_MS, t, t + TOLERANCE_MS].map((u) => boxAt(b, u)).filter((x): x is BoxSample => !!x); return v.concat(here); };
-  let sum = 0;
+  const a = pathOf(ref, frameMs), b = pathOf(got, frameMs), nearby = (p: Path, t: number) => [...p.samples.filter((g) => inTime(g.t - t)), ...[t - TOLERANCE_MS, t, t + TOLERANCE_MS].flatMap((u) => boxAt(p, u) ?? [])];
+  let sum = 0; const worse = (error: number, r: BoxSample, g: BoxSample, t: number) => { if (!out.worst || error > out.worst.error) out.worst = { error, t, dx: g.x + g.w / 2 - r.x - r.w / 2, dy: g.y + g.h / 2 - r.y - r.h / 2, dw: g.w - r.w, dh: g.h - r.h }; };
   for (const r of ref) {
     const now = boxAt(b, r.t);
     if (!now && !atEdge(a, r.t, span.startMs, span.endMs)) { out.missing++; out.missingAt ??= r.t; continue; }
     if (!now) continue;
-    let g = now, e = gap(r, now); if (!inPlace(e)) for (const c of nearby(r.t)) { const v = gap(r, c); if (v < e) { e = v; g = c; } }
-    out.compared++; sum += e;
-    if (!out.worst || e > out.worst.error) out.worst = { error: e, t: r.t, dx: g.x + g.w / 2 - r.x - r.w / 2, dy: g.y + g.h / 2 - r.y - r.h / 2, dw: g.w - r.w, dh: g.h - r.h };
+    let g = now, e = gap(r, now); if (!inPlace(e)) for (const c of nearby(b, r.t)) { const v = gap(r, c); if (v < e) { e = v; g = c; } }
+    out.compared++; sum += e; worse(e, r, g, r.t);
   }
-  for (const g of got) if (!boxAt(a, g.t) && !atEdge(a, g.t, span.startMs, span.endMs)) { out.extra++; out.extraAt ??= g.t; }
+  // The render's own boxes too, or one that is elsewhere for a moment would be made good by those beside it.
+  for (const g of got) {
+    const now = boxAt(a, g.t); if (!now) { if (!atEdge(a, g.t, span.startMs, span.endMs)) { out.extra++; out.extraAt ??= g.t; } continue; }
+    if (inPlace(gap(now, g))) continue; let r = now; for (const c of nearby(a, g.t)) if (gap(c, g) < gap(r, g)) r = c; if (!inPlace(gap(r, g))) worse(gap(r, g), r, g, g.t);
+  }
   out.meanError = out.compared ? sum / out.compared : 0;
   out.status = out.compared > 0 && !out.missing && !out.extra && inPlace(out.worst!.error) ? "pass" : "miss";
   if (out.status === "miss" && out.compared && frameMs > 0) {

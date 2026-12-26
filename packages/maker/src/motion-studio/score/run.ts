@@ -115,7 +115,7 @@ const TOUCH = 0.1;
 export async function scoreRun(input: ScoreInput, captured: Record<string, BoxSample[]> | null, opts: DecodeOptions & { until: number }, measured?: Readonly<Record<string, string>>, /** Is told where the pictures differ, frame by frame. */ differs?: (d: Diff) => void): Promise<ScoreResult> {
   const manifest = ScoreManifestSchema.parse(input.manifest), reused = (input.reused ?? []).map((r) => ReusedSchema.parse(r)), refBoxes = PartBoxListsSchema.parse(input.boxes?.reference ?? {}), gotBoxes = captured && PartBoxListsSchema.parse(captured);
   const ref = await openVideo(input.reference, opts), got = await openVideo(input.render, opts);
-  const shots = (manifest.shots ?? []).map((s) => ({ id: s.id, startMs: ref.times[nearestFrame(ref.times, s.startMs)]!, endMs: s.endMs >= ref.times.at(-1)! ? Infinity : ref.times[nearestFrame(ref.times, s.endMs)]! }));
+  const shots = (manifest.shots ?? []).map((s, i, v) => ({ id: s.id, startMs: ref.times[nearestFrame(ref.times, s.startMs)]!, endMs: s.endMs >= (i === v.length - 1 ? ref.times.at(-1)! : ref.durationMs - ref.frameMs / 2) ? Infinity : ref.times[nearestFrame(ref.times, s.endMs)]! }));
   const unknown = input.shots?.find((id) => !shots.some((s) => s.id === id));
   if (unknown !== undefined) throw new Error(`no shot is called ${unknown}`);
   if (input.shots && !input.shots.length) throw new Error("no shot was asked for");
@@ -123,7 +123,7 @@ export async function scoreRun(input: ScoreInput, captured: Record<string, BoxSa
   const byId = new Map(shots.map((s) => [s.id, s])), slack = 700, spans: Bounds[] = input.shots ? asked : [{ startMs: 0, endMs: Infinity }], end = Math.max(...spans.map((s) => s.endMs)), until = end + slack;
 
   // Gates: length and shape. A render of single shots only has to reach the end of the last one asked for.
-  const lengthOk = Number.isFinite(end) ? got.durationMs >= end - TOLERANCE_MS : inTime(got.durationMs - ref.durationMs), k = got.width / ref.width, shapeOk = Math.abs(got.height - ref.height * k) <= 1 + k + 1e-6;
+  const lengthOk = Number.isFinite(end) ? got.durationMs >= end - TOLERANCE_MS : inTime(got.durationMs - ref.durationMs), k = got.width / ref.width, shapeOk = Math.abs(got.height * ref.width - ref.height * got.width) <= (1 + k) * Math.max(ref.width, ref.height) + 1e-6;
   const gates: ScoreResult["gates"] = { duration: { ok: lengthOk, referenceMs: Math.round(ref.durationMs), renderMs: Math.round(got.durationMs) }, shape: { ok: shapeOk, reference: `${ref.width}x${ref.height}`, render: `${got.width}x${got.height}` } };
 
   const parts = manifest.parts.map((part) => ({ part, shot: part.shot === undefined ? undefined : byId.get(part.shot), moves: listed(part.moves) })).filter((p) => (p.shot ? wanted(p.shot.id) : !input.shots || !p.moves.length || p.part.method === "box" || p.moves.some((m) => wanted(shotAt((m.startMs + m.endMs) / 2)))));
@@ -151,9 +151,9 @@ export async function scoreRun(input: ScoreInput, captured: Record<string, BoxSa
     if (part.method === "box") {
       const key = partKey(part), known = input.boxes?.limits?.[key], limits = known && BoxLimitsSchema.parse(known), rawRef = refBoxes[key] ?? [], rawGot = gotBoxes?.[key] ?? [], ra = withinLimits(rawRef, limits), ga = withinLimits(rawGot, limits);
       const stop = !rawRef.length ? "no boxes were given for this part in the reference" : !ra.length ? "the reference boxes are not known at any time" : pathOf(ra, ref.frameMs).step > TOLERANCE_MS ? "the reference boxes are further apart than the time tolerance" : ra.at(-1)!.t > ref.durationMs ? "the reference boxes run past the end of the reference" : !gotBoxes ? "its boxes were not taken from this render. Score the page itself, so that they are captured in the same run" : "";
-      if (stop) { put({ status: "unmeasured", why: stop }); continue; }
+      if (stop) { for (const s of over) put({ status: "unmeasured", why: stop }, undefined, s); continue; }
       for (const s of over) {
-        const mine = (v: BoxSample[]) => v.filter((x) => x.t >= s.startMs && x.t < s.endMs), all = mine(ra), here = all.filter((x) => !covered(x)); if (!all.length && !mine(ga).length) continue;
+        const half = ref.frameMs / 2, mine = (v: BoxSample[]) => v.filter((x) => x.t >= s.startMs - half && x.t < s.endMs - half), all = mine(ra), here = all.filter((x) => !covered(x)); if (!all.length && !mine(ga).length) continue;
         if (!here.length && all.length) { put({ status: "excluded", why: "this part is made of pixels reused from the reference" }, undefined, s); continue; }
         if (!here.length) { put({ status: "miss", why: "position", position: { status: "miss", compared: 0, missing: 0, extra: mine(ga).length, missingAt: null, extraAt: mine(ga)[0]!.t, meanError: 0, worst: null, lateMs: null } }, undefined, s); continue; }
         // The clip's own start and end are no appearing or going. A cut inside it is, and may be as far off as anything else.
@@ -219,7 +219,7 @@ export async function scoreRun(input: ScoreInput, captured: Record<string, BoxSa
 
   const counts = count(rows), open = gaps.filter((g) => g.status === "open"), instructions: string[] = [];
   const judge = (c: Record<RowStatus, number>, faults: number, unread: number): ScoreVerdict => (c.miss || faults ? "miss" : c.unmeasured || unread || !c.pass ? "not_fully_measured" : "pass");
-  const perShot = asked.map((s) => { const own = rows.filter((r) => r.shot === s.id), c = count(own), faults = areas.filter((x) => x.fromMs < s.endMs && x.toMs >= s.startMs).length, v = judge(c, faults, open.filter((g) => gapIn(g, s)).length); return { id: s.id, verdict: v, pass: v === "pass", counts: c, areas: faults }; });
+  const perShot = asked.map((s) => { const own = rows.filter((r) => r.shot === s.id), c = count(own), faults = areas.filter((x) => x.fromMs < s.endMs && x.toMs >= s.startMs).length + (shapeOk ? 0 : 1) + (lengthOk || s.endMs <= got.durationMs + TOLERANCE_MS ? 0 : 1), v = judge(c, faults, open.filter((g) => gapIn(g, s)).length + (check.cut ? 1 : 0)); return { id: s.id, verdict: v, pass: v === "pass", counts: c, areas: faults }; });
   const own = judge(counts, areas.length + (lengthOk ? 0 : 1) + (shapeOk ? 0 : 1), open.length), verdict: ScoreVerdict = own === "pass" && perShot.some((s) => !s.pass) ? "not_fully_measured" : own;
 
   if (!shapeOk) instructions.push(`The render has another shape: ${gates.shape.render}, and the reference is ${gates.shape.reference}. Use the reference's shape; places cannot be compared until then.`);

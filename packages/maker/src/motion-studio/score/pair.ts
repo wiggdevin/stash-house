@@ -72,7 +72,10 @@ export interface PairInput { wanted: readonly Wanted[]; got: Readonly<Record<str
 export function pairParts({ wanted, got, frameMs }: PairInput): Fit[] {
   const ids = Object.keys(got).filter((id) => got[id]!.length); if (!wanted.length) return [];
   const all = wanted.map((w) => ready(w, frameMs)), raw = all.map((r) => ids.map((id) => fit(r, got[id]!, frameMs)));
-  const cost = raw.map((r) => [...r.map((c) => (c > FAR ? 10 : c)), ...wanted.map(() => FAR + 0.01)]), pick = cheapest(cost), owner = new Map(pick.map((j, i) => [j, i]));
+  const cost = raw.map((r) => [...r.map((c) => (c > FAR ? 10 : c)), ...wanted.map(() => FAR + 0.01)]); let pick = cheapest(cost);
+  // A group and one of its members are the same marks, and they can only stand for one measured part.
+  for (let k; (k = pick.findIndex((j) => j < ids.length && ids[j]!.includes(TOGETHER) && pick.some((o) => o !== j && o < ids.length && ids[o]!.split(TOGETHER).some((m) => ids[j]!.split(TOGETHER).includes(m))))) >= 0; ) { const j = pick[k]!; for (const c of cost) c[j] = 10; pick = cheapest(cost); }
+  const owner = new Map(pick.map((j, i) => [j, i]));
   return wanted.map((w, i) => {
     const j = pick[i]!; if (j >= ids.length) return { key: w.key, id: null, cost: Math.min(1, ...raw[i]!), also: [] };
     const also = ids.filter((id, k) => {

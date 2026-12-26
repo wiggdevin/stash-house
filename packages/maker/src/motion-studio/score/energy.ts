@@ -113,11 +113,11 @@ export const frameAt = (times: readonly number[], ms: number) => { let k = 0; wh
 
 /** Best likeness to the reference at a time, over the render's frames within the time tolerance. -1 when there are none. */
 export function likenessAt(ref: RegionTrace, got: RegionTrace, ms: number): number {
-  const f = frameAt(ref.times, ms), a = ref.looks[f]; let best = -1;
-  if (!a) return best; let covered = false;
+  const f = frameAt(ref.times, ms), a = ref.looks[f]; let best = -Infinity;
+  if (!a) return -1; let covered = false;
   for (let g = 0; g < got.times.length; g++) { const b = got.looks[g]; if (b && inTime(got.times[g]! - ref.times[f]!)) { const v = likeness(a, b, ref.hidden[f], got.hidden[g]); if (v === null) covered = true; else best = Math.max(best, v); } }
   // Reused pixels cover all of it at this time, so there is nothing to hold against the render.
-  return best < 0 && covered ? 1 : best;
+  return best === -Infinity ? (covered ? 1 : -1) : best;
 }
 
 export interface Bounds { startMs: number; endMs: number }
