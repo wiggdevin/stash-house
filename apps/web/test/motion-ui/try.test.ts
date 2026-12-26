@@ -62,6 +62,7 @@ describe.skipIf(!CHROME)("trying the piece", () => {
     await expect.poll(() => style("row-c", "opacity")).toBe("1");
     expect(await count()).toBe("0");
 
+    // The count is checked before anything hovers the title: a piece has one playhead, and the hover states sit after the count changes.
     await click("add");
     await expect.poll(count).toBe("1");
     await click("add");
