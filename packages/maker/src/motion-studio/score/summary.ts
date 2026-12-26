@@ -1,7 +1,7 @@
 import { boxAt, gap, pathOf, scorePositions, withinLimits, type Path } from "./boxes";
 import { inPlace, inTime, TOLERANCE_MS, TOLERANCE_POSITION } from "./energy";
 import { partKey, type BoxLimits, type BoxSample, type ScorePart } from "./manifest";
-import { nearestPart, wholeOf, type Layout, type SpecTree } from "./names";
+import { hiddenAt, nearestPart, wholeOf, type Layout, type SpecTree } from "./names";
 import type { ScorePlan } from "./plan";
 import type { ScoreArea, ScoreResult, ScoreRow, ScoreVerdict } from "./run";
 import type { Diff } from "./residual";
@@ -58,6 +58,7 @@ interface Fault {
   /** Parts that only look wrong because of this one: it passes over them, or was measured as one with them. */ behind: string[];
   /** Named by the pictures and not by the measuring, whose times are those of the shape it was in. */ blamed?: boolean;
   /** Missing or too many by itself: never told as what another fault looks like. */ firm?: boolean;
+  /** Parts of the spec whose writing shows over that place: so it may be there and somewhere else. */ there?: string[] | undefined;
 }
 /** Shares of a part's own place that differ: less than the first and it can be right, more than the second and it can be wrong. One is only blamed for the other when its share is this many times larger. */
 const CLEAN = 0.05, GUILTY = 0.02, CLEARLY = 5;
@@ -117,6 +118,15 @@ function faultsOf({ score, plan, pairs, captured, reference, limits, spare, layo
   const extraRows = new Map<string, ScoreRow[]>(); for (const r of score.rows) if (r.method !== "box" && r.status === "miss") { const k = keyOf({ ...r, part: r.part.split(": ")[0]! }); extraRows.set(k, [...(extraRows.get(k) ?? []), r]); }
   const busy = new Set(pairs.flatMap((p) => { const rows = byPart.get(p.key) ?? []; return p.render && p.part !== null && rows.length && rows.every((r) => r.status === "pass") ? [wholeOf(p.part)] : []; })), usedSpare = new Set<(typeof spare)[number]>(), told = new Set<ScoreRow>();
 
+  const lines = Object.entries(layout).filter(([id]) => tree.text(id)).map(([id, v]) => ({ id, n: wholeOf(id), hidden: v.hidden, path: pathOf(v.content, frameMs) }));
+  /** The spec's writing that shows over most of a place while the reference has something there. With a part, only where that one is among it, and then its own boxes. */
+  const written = (at: readonly BoxSample[], part: string | null): { parts: string[]; boxes: BoxSample[] } | null => {
+    const by = new Map<string, number>(), boxes = at.flatMap((b) => {
+      const on = lines.flatMap((l) => { const o = boxAt(l.path, b.t), much = o && !hiddenAt(l.hidden, o.t, frameMs) ? shared(o, b) / (area(b) || 1) : 0; return much > 0.05 ? [{ n: l.n, o: o!, much }] : []; }), own = part === null ? on : on.filter((x) => x.n === part || tree.holders(x.n).includes(part));
+      if (!own.length || on.reduce((s, x) => s + x.much, 0) <= 0.4) return []; for (const x of own) by.set(x.n, (by.get(x.n) ?? 0) + x.much); return [{ t: b.t, ...hull(own.map((x) => x.o)) }];
+    });
+    return boxes.length > 0.6 * at.length ? { parts: [...by].sort((a, b) => b[1] - a[1]).map(([n]) => n), boxes } : null;
+  };
   for (const p of pairs) {
     const rows = byPart.get(p.key) ?? [], ref = withinLimits(reference[p.key] ?? [], limits[p.key]), got = withinLimits(captured[p.key] ?? [], limits[p.key]), of = pieces.get(idOf(p))!, first = ref[0], last = ref.at(-1); if (!first || !last) continue; let part = wholeName(p);
     if (!p.render) {
@@ -130,8 +140,9 @@ function faultsOf({ score, plan, pairs, captured, reference, limits, spare, layo
       const twin = twinOf(part, ref, spare.filter((s) => !usedSpare.has(s))); if (twin && part === null) part = wholeOf(twin.part!); const base = { part, of, ref, got: [] as BoxSample[] }, way = gap(first, last) > TOLERANCE_POSITION ? `, first ${where(first)} and last ${where(last)}` : `, ${where(last)}`;
       if (twin) { usedSpare.add(twin); const a = twin.boxes[0]!, z = twin.boxes.at(-1)!; const at = differing(ref, twin.boxes, frameMs, TOLERANCE_POSITION), with0 = at.from > first.t + 2 * TOLERANCE_MS; put({ ...base, got: [...twin.boxes], kind: "place", start: 0, end: 0, from: with0 ? at.from : first.t, to: last.t, size, box: hull([...ref, ...twin.boxes]), text: () => with0 ? `goes another way from ${ms(at.from)} ms on: it ends ${where(z)}, and the reference ends ${where(last)}.` : `should be on screen from ${ms(first.t)} to ${ms(last.t)} ms${way}. It shows from ${ms(a.t)} to ${ms(z.t)} ms, first ${where(a)} and last ${where(z)}.` }); continue; }
       const other = part === null ? elsewhere(layout, tree, ref, busy, frameMs) : null, late = rows.find((r) => r.why === "timing" && r.status === "miss");
-      const mover = part === null && !other ? guilt.culprit(null, box, first.t, last.t) : null;
-      if (mover && !mover.hidden && guilt.moves(mover.part, first.t - 150, last.t + 150) && area(guilt.placed(mover.part, first.t, last.t) ?? box) > 0.4 * area(ref[ref.length >> 1]!)) { put({ ...base, part: mover.part, got: span(layout[mover.part]?.own ?? [], first.t, last.t), kind: late ? "time" : "place", start: late?.startOffMs ?? 0, end: late?.endOffMs ?? 0, from: first.t, to: last.t, size, box, text: (many) => late ? `${timeText(late.startOffMs!, late.endOffMs!, undefined, many)} It should run from ${ms(late.refMs![0])} to ${ms(late.refMs![1])} ms.` : `is not where the reference has it from ${ms(first.t)} to ${ms(last.t)} ms${way}.` }); continue; }
+      // What is far larger, as a line of letters it lies on, is not what is missing.
+      const alike = (a: number, b: number) => a > 0.4 * b && a < 4 * b, mover = part === null && !other ? guilt.culprit(null, box, first.t, last.t) : null;
+      if (mover && !mover.hidden && !busy.has(mover.part) && guilt.moves(mover.part, first.t - 150, last.t + 150) && alike(area(guilt.placed(mover.part, first.t, last.t) ?? box), area(ref[ref.length >> 1]!))) { put({ ...base, part: mover.part, got: span(layout[mover.part]?.own ?? [], first.t, last.t), kind: late ? "time" : "place", start: late?.startOffMs ?? 0, end: late?.endOffMs ?? 0, from: first.t, to: last.t, size, box, text: (many) => late ? `${timeText(late.startOffMs!, late.endOffMs!, undefined, many)} It should run from ${ms(late.refMs![0])} to ${ms(late.refMs![1])} ms.` : `is not where the reference has it from ${ms(first.t)} to ${ms(last.t)} ms${way}.` }); continue; }
       // The spec has one part that should be there and is outside the frame.
       const away = part === null && !other ? absent(layout, tree, busy, first.t, last.t) : null; if (away) { put({ ...base, part: away, kind: "place", start: 0, end: 0, from: first.t, to: last.t, size, box, text: () => `should be on screen from ${ms(first.t)} to ${ms(last.t)} ms${way}. The spec has it outside the frame for most of that time.` }); continue; }
       // It is right there in the page: what is wrong is how it looks, and the pictures say how.
@@ -140,7 +151,9 @@ function faultsOf({ score, plan, pairs, captured, reference, limits, spare, layo
       if (other) { const a = other.boxes[0]!, z = other.boxes.at(-1)!; put({ ...base, part: other.part, got: other.boxes, kind: "place", start: 0, end: 0, from: first.t, to: last.t, size, box: hull([...ref, ...other.boxes]), text: () => `should be on screen from ${ms(first.t)} to ${ms(last.t)} ms${way}. The spec has it from ${ms(a.t)} to ${ms(z.t)} ms, first ${where(a)} and last ${where(z)}.` }); continue; }
       // The measuring has another piece there, and the picture does not differ: nothing is missing.
       if (part === null && !guilt.differs(box, first.t, last.t)) { put({ ...base, kind: "time", part: guilt.passing(box, first.t, last.t), start: 0, end: 0, from: first.t, to: last.t, size: size * 0.01, box, text: () => `was measured in other pieces than the reference from ${ms(first.t)} to ${ms(last.t)} ms, where the picture itself is within the limits.` }); continue; }
-      const on = part === null ? [] : span(layout[part]?.own ?? [], first.t, last.t), known = on.length > 0 && on.filter((b) => layout[part!]!.hidden.has(b.t)).length > 0.5 * on.length; put({ ...base, kind: "missing", start: 0, end: 0, from: first.t, to: last.t, size, box, ...(part === null ? { fixed: `Missing: no part of the spec shows what the reference has from ${ms(first.t)} to ${ms(last.t)} ms${way}. Add it.` } : {}), text: () => `missing from the picture. The reference shows it from ${ms(first.t)} to ${ms(last.t)} ms${way}. ${known ? "The spec has this part there, so check its opacity, its colour and what lies over it" : "Put it there"}.` }); continue;
+      const on = part === null ? [] : span(layout[part]?.own ?? [], first.t, last.t), known = on.length > 0 && on.filter((b) => layout[part!]!.hidden.has(b.t)).length > 0.5 * on.length;
+      const here = known ? null : written(ref, part); if (here && part !== null) { const a = here.boxes[0]!, z = here.boxes.at(-1)!; put({ ...base, got: here.boxes, kind: "place", start: 0, end: 0, from: first.t, to: last.t, size, box, text: (many) => `${many ? "are" : "is"} not where the reference has ${many ? "them" : "it"} from ${ms(first.t)} to ${ms(last.t)} ms${way}. The spec has ${many ? "them" : "it"} first ${where(a)} and last ${where(z)}.` }); continue; }
+      put({ ...base, kind: "missing", start: 0, end: 0, from: first.t, to: last.t, size, box, ...(part === null ? { there: here?.parts ?? [], fixed: notThere({ from: first.t, to: last.t, box, there: here?.parts }, way) } : {}), text: () => `missing from the picture. The reference shows it from ${ms(first.t)} to ${ms(last.t)} ms${way}. ${known ? "The spec has this part there, so check its opacity, its colour and what lies over it" : "Put it there"}.` }); continue;
     }
     const base = { part, of, ref, got }, timed = rows.filter((r) => !r.position && r.status === "miss"), extra = (extraRows.get(p.key) ?? []).filter((r) => r.why === "timing" || r.why === "does not move" || r.why === "does not change"), whole = rows.find((r) => r.position)?.position, wrong = whole?.status === "miss" && rows.some((r) => r.position && r.status === "miss"); if (!timed.length && !extra.length && !wrong) continue; for (const r of extra) told.add(r);
     const diff = differing(ref, got, frameMs), box = hull([...ref, ...got]), late = (start: number, end: number, r?: ScoreRow, more = 0) => {
@@ -164,7 +177,7 @@ function faultsOf({ score, plan, pairs, captured, reference, limits, spare, layo
     else if (whole.extra) put({ ...base, kind: "more", start: 0, end: 0, from: whole.extraAt!, to: whole.extraAt! + whole.extra * frameMs, size: whole.extra * frameMs * area(last), box, text: () => `on screen for ${ms(whole.extra * frameMs)} ms in all where the reference does not show it, first at ${ms(whole.extraAt!)} ms. Hide it then.` });
   }
 
-  found.splice(0, found.length, ...found.map((f) => blame(f, guilt, score.areas, layout, tree, frameMs)));
+  found.splice(0, found.length, ...found.map((f) => blame(f, guilt, score.areas, layout, tree, frameMs, (at) => written(at, null) !== null)));
   found.splice(0, found.length, ...found.map((f) => asLook(f, found, layout, tree, frameMs)));
   const rois = new Map(plan.manifest.parts.map((p: ScorePart) => [partKey(p), p.roi])), known = new Set(pairs.map((p) => p.key));
   for (const r of score.rows) {
@@ -197,29 +210,37 @@ function faultsOf({ score, plan, pairs, captured, reference, limits, spare, layo
       return x.kind === "extra" || found.some((f) => f.part !== null && inside(f.part, p) && f.blamed && f.kind === "place" && f.ref.length > 0 && f.got.length > 0 && (() => { const g = pathOf(f.got, frameMs), mine = pathOf([...on].sort((a, b) => a.t - b.t), frameMs), at = f.ref.flatMap((r) => { const a = boxAt(g, r.t), b = boxAt(mine, r.t); return a && b ? [gap(hull([r, b]), a) <= TOLERANCE_POSITION && gap(r, a) > TOLERANCE_POSITION] : []; }); return at.length > 3 && at.filter(Boolean).length > 0.6 * at.length; })());
     }), top = fits.at(-1); return top === undefined ? null : ([...tree.holders(top)].reverse().find((h) => fits.includes(h)) ?? top);
   };
+  /** The line of writing that is there all the while and that this is a small piece of: then its letters have another shape there, and nothing is missing or too much. */
+  const strips = new Set<ScoreArea>(), apart = pairs.filter((p) => p.part === null && !p.render).map((p) => reference[p.key] ?? []);
+  const letters = (x: ScoreArea, part: string | null): string | null => {
+    // The reference has a thing of its own there.
+    if (x.kind !== "extra" && apart.some((v) => { const on = span(v, x.fromMs, x.toMs); return on.length > 0 && on.filter((b) => shared(b, x.box) > 0.5 * (area(b) + area(x.box) - shared(b, x.box))).length > 0.5 * on.length; })) return null; const at = still(x.box, x.fromMs, x.toMs), on = lines.flatMap((l) => { const v = at.flatMap((b) => { const o = boxAt(l.path, b.t); return o && !hiddenAt(l.hidden, o.t, frameMs) && shared(o, b) > 0.6 * area(b) && area(b) < 0.5 * area(o) ? [area(o)] : []; }); return v.length > 0.8 * at.length ? [{ n: l.n, size: Math.min(...v) }] : []; }).sort((a, b) => a.size - b.size);
+    return on.some((l) => l.n === part) ? part : x.kind === "different" ? null : on.find((l) => part === null || tree.text(part) || tree.holders(l.n).includes(part))?.n ?? null;
+  };
   for (const listed of score.areas) {
     const over = tooMany(listed); if (over !== null) { found.splice(0, found.length, ...found.filter((f) => f.part === null || !inside(f.part, over))); beside(listed); put({ part: over, kind: "extra", firm: true, start: 0, end: 0, from: listed.fromMs, to: listed.toMs, size: listed.size * (listed.toMs - listed.fromMs + frameMs), box: listed.box, text: (many) => `${many ? "show" : "shows"}, and the reference has nothing there from ${ms(listed.fromMs)} to ${ms(listed.toMs)} ms, ${where(listed.box)}. Take ${many ? "them" : "it"} away then.` }); continue; }
-    const x = { ...listed }, part = ownerOf(x, reference, captured, names, layout, tree, frameMs), by = explained(x, part), alone = by && by.part !== null && by.kind === "place" && (x.kind === "missing" || x.kind === "extra") && x.dx === undefined && x.lateMs === undefined && guilt.joined([...by.ref, ...by.got]) && guilt.cleanBeside(by.part, x.box, x.fromMs, x.toMs);
+    const x = { ...listed }, owner = ownerOf(x, reference, captured, names, layout, tree, frameMs), line = letters(x, owner), part = line ?? owner, by = explained(x, part), alone = by && line === null && by.part !== null && by.kind === "place" && (x.kind === "missing" || x.kind === "extra") && x.dx === undefined && x.lateMs === undefined && guilt.joined([...by.ref, ...by.got]) && guilt.cleanBeside(by.part, x.box, x.fromMs, x.toMs);
     // The page has a part there that is still see-through when this ends: it is not late, it is not shown.
     const shut = x.kind === "missing" && x.dx === undefined && x.lateMs === undefined && (!by || TIMED.has(by.kind)) ? unseen(layout, tree, still(x.box, x.fromMs, x.toMs), x.box, busy) : null;
     if (shut && Object.entries(layout).some(([id, v]) => wholeOf(id) === shut && v.hidden.has(boxAt(pathOf(v.own, frameMs), x.toMs)?.t ?? -1))) { put({ part: shut, kind: "missing", firm: true, start: 0, end: 0, from: x.fromMs, to: x.toMs, size: x.size * (x.toMs - x.fromMs + frameMs), box: x.box, text: () => `missing from the picture. The reference shows it from ${ms(x.fromMs)} to ${ms(x.toMs)} ms, ${where(x.box)}. The spec has this part there, so check its opacity, its colour and what lies over it.` }); continue; }
     // The part that was measured there is right in the pictures, so this is a thing of its own.
-    if (alone) { beside(x); put({ part: null, kind: x.kind === "extra" ? "extra" : "missing", firm: true, start: 0, end: 0, from: x.fromMs, to: x.toMs, size: x.size * (x.toMs - x.fromMs + frameMs), box: x.box, fixed: x.kind === "missing" ? notThere({ from: x.fromMs, to: x.toMs, box: x.box }) : areaLine({ ...x, parts: [], shot: null }).replace("nothing in the key: ", "").replace(/^\w/, (c) => c.toUpperCase()), text: () => "" }); continue; }
+    const there = x.kind === "missing" ? written(still(x.box, x.fromMs, x.toMs), null)?.parts : undefined;
+    if (alone) { beside(x); put({ part: null, kind: x.kind === "extra" ? "extra" : "missing", firm: true, start: 0, end: 0, from: x.fromMs, to: x.toMs, size: x.size * (x.toMs - x.fromMs + frameMs), box: x.box, there, fixed: x.kind === "missing" ? notThere({ from: x.fromMs, to: x.toMs, box: x.box, there }) : areaLine({ ...x, parts: [], shot: null }).replace("nothing in the key: ", "").replace(/^\w/, (c) => c.toUpperCase()), text: () => "" }); continue; }
     if (by) { if (by.kind === "missing" && by.part === null && x.kind !== "extra") { by.box = hull([by.box, x.box]); by.ref = [...by.ref, ...still(x.box, x.fromMs, x.toMs)]; } continue; }
     // Where the page draws nothing at all, there cannot be too much of anything.
     if (x.kind === "extra" && !Object.entries(layout).some(([id, v]) => tree.drawn(id) && v.own.some((b) => b.t >= x.fromMs && b.t <= x.toMs && !v.hidden.has(b.t) && shared(b, x.box) > 0.3 * area(x.box)))) x.kind = "missing";
-    const long = x.toMs - x.fromMs + frameMs, size = x.size * long;
+    const long = x.toMs - x.fromMs + frameMs, size = x.size * long; if (line !== null) strips.add(x);
     if (x.lateMs !== undefined) { const by = x.lateMs; put({ part, kind: "time", start: by, end: by, from: x.fromMs, to: x.toMs, size, box: x.box, text: () => `what shows ${where(x.box)} is ${off(by)} from ${ms(x.fromMs)} to ${ms(x.toMs)} ms. Move it ${sooner(by)}.` }); continue; }
-    if (part === null) { const kind = x.kind === "different" ? (x.colour ? "colour" : "look") : x.kind; put({ part, kind, start: 0, end: 0, from: x.fromMs, to: x.toMs, size, box: x.box, fixed: kind === "missing" ? notThere({ from: x.fromMs, to: x.toMs, box: x.box }) : areaLine({ ...x, parts: [], shot: null }).replace("nothing in the key: ", "").replace(/^\w/, (c) => c.toUpperCase()), text: () => "" }); continue; }
-    const had = looks.get(part) ?? { part, areas: [] }; had.areas.push(x); looks.set(part, had);
+    if (part === null) { const kind = x.kind === "different" ? (x.colour ? "colour" : "look") : x.kind; put({ part, kind, start: 0, end: 0, from: x.fromMs, to: x.toMs, size, box: x.box, there, fixed: kind === "missing" ? notThere({ from: x.fromMs, to: x.toMs, box: x.box, there }) : areaLine({ ...x, parts: [], shot: null }).replace("nothing in the key: ", "").replace(/^\w/, (c) => c.toUpperCase()), text: () => "" }); continue; }
+    const id = `${x.shot}/${part}`, had = looks.get(id) ?? { part, areas: [] }; had.areas.push(x); looks.set(id, had);
   }
   // One line for a part that looks wrong, however many patches of it differ. Where its own path was right it is there and in its place, so only its look is left.
   for (const { part, areas } of looks.values()) {
-    const from = Math.min(...areas.map((x) => x.fromMs)), to = Math.max(...areas.map((x) => x.toMs)), box = hull(areas.map((x) => x.box)), own = part === null || !busy.has(part) ? null : guilt.placed(part, from, to), there = own !== null && shared(own, box) > 0.6 * area(own), only = areas.every((x) => x.colour) ? "colour" : !there && areas.every((x) => x.kind === areas[0]!.kind) ? areas[0]!.kind : "different", size = areas.reduce((s, x) => s + x.size * (x.toMs - x.fromMs + frameMs), 0), shift = there ? undefined : areas.find((x) => x.dx !== undefined);
-    const spared = only === "extra" && spare.some((s) => s.part !== null && wholeOf(s.part) === part), kind: Kind = only === "different" ? "look" : only;
+    const from = Math.min(...areas.map((x) => x.fromMs)), to = Math.max(...areas.map((x) => x.toMs)), box = hull(areas.map((x) => x.box)), own = part === null || !busy.has(part) ? null : guilt.placed(part, from, to), there = own !== null && shared(own, box) > 0.6 * area(own), only = areas.every((x) => x.colour) ? "colour" : !there && areas.every((x) => x.kind === areas[0]!.kind) ? areas[0]!.kind : "different", size = areas.reduce((s, x) => s + x.size * (x.toMs - x.fromMs + frameMs), 0), shift = there ? undefined : areas.find((x) => x.dx !== undefined && !strips.has(x));
+    const spared = only === "extra" && spare.some((s) => s.part !== null && wholeOf(s.part) === part), drawn = (only === "missing" || only === "extra") && areas.every((x) => strips.has(x)), kind: Kind = only === "different" || drawn ? "look" : only;
     // A strip no wider than one cell along its own edge is that edge a little off, not a thing to take away or to add.
     const at = part === null ? null : guilt.placed(part, from, to), touches = (a: number, b: number, least: number) => Math.abs(a - b) <= least * 1.5, edge = !at || (kind !== "extra" && kind !== "missing") ? null : box.w <= diff.cw * 1.01 && at.w > 3 * box.w ? (touches(at.x, box.x, diff.cw) ? "left" : touches(at.x + at.w, box.x + box.w, diff.cw) ? "right" : null) : box.h <= diff.ch * 1.01 && at.h > 3 * box.h ? (touches(at.y, box.y, diff.ch) ? "top" : touches(at.y + at.h, box.y + box.h, diff.ch) ? "bottom" : null) : null;
-    put({ part, kind, start: 0, end: 0, from, to, size, box, text: (many) => { const when = `from ${ms(from)} to ${ms(to)} ms, ${where(box)}`; if (edge) return `the ${edge} edge is a little off ${when}. Move that edge to where the reference has it, by less than ${pct(edge === "left" || edge === "right" ? diff.cw : diff.ch)}.`; return only === "colour" ? `${many ? "have" : "has"} another colour than the reference ${when}. Take the colour from the reference.` : only === "missing" ? `something the reference shows there is missing ${when}.` : only === "extra" ? `${spared ? "shows, and the reference has nothing there" : "shows something the reference does not have"} ${when}. Take it away then.` : shift ? `${many ? "are" : "is"} ${asideText(shift.dx!, shift.dy!)} ${when}.` : `looks different from the reference ${when}. Check font, colour, size and content.`; } });
+    put({ part, kind, start: 0, end: 0, from, to, size, box, text: (many) => { const when = `from ${ms(from)} to ${ms(to)} ms, ${where(box)}`; if (edge) return `the ${edge} edge is a little off ${when}. Move that edge to where the reference has it, by less than ${pct(edge === "left" || edge === "right" ? diff.cw : diff.ch)}.`; if (drawn) return `${many ? "are" : "is"} there, but the reference shows ${only === "missing" ? "more" : "less"} ${when}. Check font, size and content.`; return only === "colour" ? `${many ? "have" : "has"} another colour than the reference ${when}. Take the colour from the reference.` : only === "missing" ? `something the reference shows there is missing ${when}.` : only === "extra" ? `${spared ? "shows, and the reference has nothing there" : "shows something the reference does not have"} ${when}. Take it away then.` : shift ? `${many ? "are" : "is"} ${asideText(shift.dx!, shift.dy!)} ${when}.` : `looks different from the reference ${when}. Check font, colour, size and content.`; } });
   }
   return causes(found, pairs, tree, layout, frameMs);
 }
@@ -228,7 +249,8 @@ function timeText(start: number, end: number, what: string | undefined, many: bo
   if (Math.abs(start - end) <= ALIKE) { const by = (start + end) / 2; return `${at}${what ? "is" : many ? "are" : "is"} ${off(by)}. Move ${many ? "them" : "it"} ${sooner(by)}.`; }
   return `${at}${[inTime(start) ? `start${what ? "s" : s} on time` : `start${what ? "s" : s} ${off(start)}`, inTime(end) ? `settle${what ? "s" : s} on time` : `settle${what ? "s" : s} ${off(end)}`].join(" and ")}, so it takes ${Math.abs(ms(end - start))} ms too ${end > start ? "long" : "short"}.`;
 }
-const notThere = (f: Pick<Fault, "from" | "to" | "box">) => `Missing: no part of the spec shows what the reference has from ${ms(f.from)} to ${ms(f.to)} ms, ${where(f.box)}. Add it.`;
+/** Missing, as far as the spec's own writing does not fill that place: then it may as well be there and in another place. */
+const notThere = (f: Pick<Fault, "from" | "to" | "box" | "there">, way = `, ${where(f.box)}`) => { const at = `what the reference has from ${ms(f.from)} to ${ms(f.to)} ms${way}.`; return f.there?.length ? `Missing or in another place: ${at} The spec has ${list(f.there)} there. Check where ${f.there.length > 1 ? "they are" : "it is"} then, and add what is not there.` : `Missing: no part of the spec shows ${at} Add it.`; };
 /** What one of its places is off by, in words. */
 const asideText = (dx: number, dy: number) => ([[dx, "too far right", "too far left"], [dy, "too low", "too high"]] as const).filter(([n]) => Math.abs(n) > 0.01).sort((a, b) => Math.abs(b[0]) - Math.abs(a[0])).map(([n, plus, minus]) => `${pct(n)} ${n > 0 ? plus : minus}`).join(" and ") || "a little out of place";
 /** The spec's part that is laid out there and fully see-through: the reference shows it, so it is not one to add. */
@@ -284,7 +306,7 @@ function guiltOf(diff: Diff, layout: Layout, tree: SpecTree, frameMs: number) {
   const wrongIn = (box: Box, from: number, to: number) => { const out: number[] = []; for (let i = Math.ceil(from / frameMs); i <= Math.floor(to / frameMs); i++) if (diff.at.has(i) && inBox(i, box, [], ["lacks", "more"]).bad > 0) out.push(i); return out; };
   const over = (name: string, frames: readonly number[], less: string | null, hidden = false, apart: readonly Box[] = []) => {
     let bad = 0, kept = 0, whole = 0, n = 0; const own = parts.filter((p) => p.name === name), others = less === null ? [] : parts.filter((p) => p.name === less);
-    for (const i of frames) { const t = i * frameMs, minus = [...apart, ...others.flatMap((p) => { const b = boxAt(p.path, t); return b ? [b] : []; })]; let on = false; for (const p of own) { const b = boxAt(p.path, t); if (!b || p.hidden.has(b.t) !== hidden) continue; on = true; const r = inBox(i, b, minus, ["lacks", "more"]); bad += r.bad; kept += r.kept; whole += r.whole; } if (on) n++; }
+    for (const i of frames) { const t = i * frameMs, minus = [...apart, ...others.flatMap((p) => { const b = boxAt(p.path, t); return b ? [b] : []; })]; let on = false; for (const p of own) { const b = boxAt(p.path, t); if (!b || (hidden ? !p.hidden.has(b.t) : hiddenAt(p.hidden, b.t, frameMs))) continue; on = true; const r = inBox(i, b, minus, ["lacks", "more"]); bad += r.bad; kept += r.kept; whole += r.whole; } if (on) n++; }
     return { share: bad / (kept || 1), left: kept / (whole || 1), on: n / Math.max(1, frames.length) };
   };
   const moves = (name: string, from: number, to: number) => parts.some((p) => { if (p.name !== name) return false; const on = span(p.all, from, to), a = on[0]; return !!a && on.some((b) => gap(a, b) > 0.01); });
@@ -320,7 +342,7 @@ function guiltOf(diff: Diff, layout: Layout, tree: SpecTree, frameMs: number) {
   };
 }
 /** Several parts that touch are measured as one shape, which can only go by one of them. The pictures tell which of them is wrong. */
-function blame(f: Fault, guilt: ReturnType<typeof guiltOf>, areas: readonly ScoreArea[], layout: Layout, tree: SpecTree, frameMs: number): Fault {
+function blame(f: Fault, guilt: ReturnType<typeof guiltOf>, areas: readonly ScoreArea[], layout: Layout, tree: SpecTree, frameMs: number, /** Whether the spec's own writing fills a place. */ filled: (at: readonly BoxSample[]) => boolean): Fault {
   const unshown = (part: string, last: Box): Fault => ({ ...f, part, pieces: 1, of: 1, blamed: true, kind: "missing", got: [], text: () => `missing from the picture. The reference shows it from ${ms(f.from)} to ${ms(f.to)} ms, ${where(last)}. The spec has this part there, so check its opacity, its colour and what lies over it.` });
   if (f.part === null || PICTURE.has(f.kind) && f.kind !== "missing" || !f.ref.length) return f; const way = f.box, other = guilt.culprit(f.part, way, f.from, f.to);
   if (other && !other.still) return other.hidden ? unshown(other.part, f.ref.at(-1)!) : { ...f, part: other.part, pieces: 1, of: 1, blamed: true };
@@ -330,7 +352,7 @@ function blame(f: Fault, guilt: ReturnType<typeof guiltOf>, areas: readonly Scor
   if (!other && f.kind === "time" && !guilt.differs(way, f.from, f.to) && !guilt.moves(f.part, f.from - 600, f.to + 600)) { const by = guilt.passing(way, f.from, f.to); return by ? { ...f, part: by, pieces: 1, of: 1 } : f; }
   if (!guilt.joined(f.got) || !other && !guilt.clean(f.part, way, f.from, f.to)) return f;
   // It is right and nothing else in the spec is wrong there. What stays wrong once it stands still is something the spec does not have.
-  const lacks = guilt.lacking(way, f.from, f.to), end = lacks.at(-1); if (!end || f.kind === "missing" || guilt.moves(f.part, end.t - 300, end.t)) return other ? f : { ...f, size: f.size * 0.1 };
+  const lacks = guilt.lacking(way, f.from, f.to), end = lacks.at(-1); if (!end || f.kind === "missing" || (tree.text(f.part) && filled(lacks)) || guilt.moves(f.part, end.t - 300, end.t)) return other ? f : { ...f, size: f.size * 0.1 };
   const box = hull(lacks), from = lacks[0]!.t, shut = unseen(layout, tree, lacks, box, new Set()); if (shut) return { ...unshown(shut, box), start: 0, end: 0, from, to: end.t + frameMs, box, ref: lacks }; return { ...f, part: null, pieces: 1, of: 1, kind: "missing", start: 0, end: 0, from, to: end.t + frameMs, box, ref: lacks, got: [], fixed: notThere({ from, to: end.t, box }) };
 }
 /** The page has it where the reference does all the way, so what was measured in another place is only another look, as a colour that is close to the ground. */

@@ -32,17 +32,18 @@ export function treeOf(spec: MotionStudioSpec, markup: MotionMarkup): SpecTree {
 }
 
 const area = (b: Omit<BoxSample, "t">) => b.w * b.h, both = (a: Omit<BoxSample, "t">, b: Omit<BoxSample, "t">) => Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
+/** Whether a part is see-through at a time that need not be one the page was read at. */
+export const hiddenAt = (hidden: ReadonlySet<number>, t: number, frameMs: number) => hidden.has(t) || (hidden.size > 0 && [...hidden].some((u) => Math.abs(u - t) <= frameMs * 0.6));
 interface Laid { id: string; own: Path; content: Path; hidden: Set<number> }
 /** Gives measured boxes the name of the part that draws them. With `hidden` it also looks among those that are in place and cannot be seen. */
 export function namer(layout: Layout, tree: SpecTree, frameMs: number) {
   const laid: Laid[] = Object.entries(layout).map(([id, v]) => ({ id, own: pathOf(v.own, frameMs), content: pathOf(v.content, frameMs), hidden: v.hidden }));
-  const nearest = (s: ReadonlySet<number>, t: number) => s.has(t) || (s.size > 0 && [...s].some((u) => Math.abs(u - t) <= frameMs * 0.6));
   return (boxes: readonly BoxSample[], kind: string | undefined, hidden = false): Named => {
     const step = Math.max(1, Math.ceil(boxes.length / LOOKS)), at = boxes.filter((_, i) => i % step === 0), none: Named = { part: null, also: [], on: null }; if (!at.length) return none;
     const letters = isWriting(kind);
     const fits = laid.flatMap((l) => {
       let like = 0, held = 0, size = 0, off = 0, n = 0; for (const b of at) {
-        const o = boxAt(l.own, b.t); if (!o || (!hidden && nearest(l.hidden, b.t))) continue; n++; const c = tree.text(l.id) ? boxAt(l.content, b.t) : null, a = area(b) || 1e-9;
+        const o = boxAt(l.own, b.t); if (!o || (!hidden && hiddenAt(l.hidden, b.t, frameMs))) continue; n++; const c = tree.text(l.id) ? boxAt(l.content, b.t) : null, a = area(b) || 1e-9;
         const one = (r: BoxSample | null) => (r ? both(b, r) / (a + area(r) - both(b, r) || 1e-9) : 0), near = one(c) > one(o) ? c! : o; like += one(near); held += both(b, near) / a; size += area(near); off += gap(b, near);
       }
       if (!n) return []; const share = n / at.length, text = tree.text(l.id);
