@@ -112,6 +112,36 @@ describe("Agent-First Stash House stores", () => {
     s.close();
   });
 
+  it("2c. lists deleted canvases last deleted first, owner only and in this workspace, and a person's restore closes the canvas's trash entries", () => {
+    const s = fixtureStore(), other = secondWorkspace(s), receipts = new ReceiptStore(s);
+    for (const id of ["first", "second", "live"]) s.registerCanvas(id, `Title ${id}`);
+    other.registerCanvas("theirs", "Theirs");
+    for (const id of ["first", "second"]) expect(s.deleteCanvas(id)).toBe(true);
+    expect(other.deleteCanvas("theirs")).toBe(true);
+    const stamp = s.db.prepare("UPDATE canvases SET deleted_at=? WHERE id=?");
+    stamp.run("2026-12-20T10:00:00.000Z", "second"); stamp.run("2026-12-21T10:00:00.000Z", "first");
+    expect(s.listDeletedCanvases().map((c) => [c.id, c.title, c.makes, c.deletedAt])).toEqual([
+      ["first", "Title first", 0, "2026-12-21T10:00:00.000Z"], ["second", "Title second", 0, "2026-12-20T10:00:00.000Z"],
+    ]);
+    expect(other.listDeletedCanvases().map((c) => c.id)).toEqual(["theirs"]);
+
+    const mine = [receipts.trashEntity("canvas", "first", {}), receipts.trashEntity("canvas", "first", {})];
+    const kept = [receipts.trashEntity("canvas", "second", {}), receipts.trashEntity("component", "first", {})];
+    const theirs = new ReceiptStore(other).trashEntity("canvas", "first", {});
+    const open = () => [...mine, ...kept].map((t) => receipts.getTrash(t.id)?.restoredAt === null);
+    process.env.STASH_AUTH_MODE = "google";
+    const member = fixtureMember(s, "member-1");
+    expect(() => member.listDeletedCanvases()).toThrow(StoreAccessError);
+    expect(() => member.restoreCanvasByPerson("first")).toThrow(StoreAccessError);
+    expect([open(), s.listDeletedCanvases().length]).toEqual([[true, true, true, true], 2]);
+    expect(s.restoreCanvasByPerson("first")).toBe(true);
+    expect(open()).toEqual([false, false, true, true]);
+    expect(new ReceiptStore(other).getTrash(theirs.id)?.restoredAt).toBeNull();
+    expect([s.listDeletedCanvases().map((c) => c.id), s.listCanvases().map((c) => c.id)]).toEqual([["second"], ["first", "live"]]);
+    expect([s.restoreCanvasByPerson("live"), s.restoreCanvasByPerson("missing"), s.restoreCanvasByPerson("theirs")]).toEqual([false, false, false]);
+    s.close();
+  });
+
   it("3. persists canvas picks with ordering, parts, roles, clear, and workspace isolation", () => {
     const s = fixtureStore();
     const other = secondWorkspace(s);

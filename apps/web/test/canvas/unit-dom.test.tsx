@@ -9,7 +9,7 @@ import * as Y from "yjs";
 import { fixtureScope } from "../fixture-store";
 
 const push = vi.fn();
-vi.mock("next/navigation", async (importOriginal) => ({ ...(await importOriginal<typeof import("next/navigation")>()), useRouter: () => ({ push }) }));
+vi.mock("next/navigation", async (importOriginal) => ({ ...(await importOriginal<typeof import("next/navigation")>()), useRouter: () => ({ push, refresh: vi.fn() }) }));
 vi.mock("@/lib/auth/page-context", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/auth/page-context")>()),
   pageStoreScope: async () => ({ ...fixtureScope(), role: "owner" }),
