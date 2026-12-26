@@ -8,7 +8,7 @@ import { BRIEF_PAGE_BYTES, briefPages, isFixRound, WISH } from "./brief";
 import { footageNotes } from "./footage";
 import { contactSheet, cropSheet } from "./frames";
 import { pairSheets, PAIRS_ON_A_SHEET, pieceSheets } from "./pairs";
-import { checkEdit, checkSpec, issueLines, listProblems, readSpec, type Checked } from "./specs";
+import { checkEdit, checkSpec, issueLines, listProblems, readSpec, type Checked, takenFromVideo } from "./specs";
 import { fillSlots, hiddenOwn, keepMedia, type Cut } from "./slots";
 import { looksNow } from "./sources";
 import { chosenParts, measuredLines, type StoredScore } from "./score";
@@ -182,14 +182,14 @@ async function commit(h: Handing, sent: Checked, base: MotionStudioSpec | null, 
   // An original piece takes nothing out of the video. What is in a person's own slot is theirs, and stays.
   const problems = original ? [
     ...kept.problems.map((p) => p.replace(/, and with the provenance of its place in the video.*$/, "")),
-    ...kept.spec.slots.flatMap((s) => (s.kind !== "text" && s.kind !== "audio" && s.provenance.from === "reference" ? [`slot "${s.id}" asks for a picture out of the video, which an original piece never takes; send it with media null and provenance {"from":"user"}`] : [])),
+    ...takenFromVideo(kept.spec),
   ] : kept.problems;
   if (problems.length) return refuse(problems);
   try {
     // A hand-in made on another revision is refused below, so nothing is cut for it.
     const filled = h.baseRevision === run.baseRevision ? await fillSlots(workspaceMediaPath(scope, project.source.file), project.source, kept.spec, (id) => !only || only.has(id), getStore(scope), uploads, h.signal) : { spec: kept.spec, cuts: [], notes: [] };
     // The file names and the list of reused pictures count too, so what is stored is checked as it will be stored.
-    const checked = checkSpec(filled.spec);
+    const checked = checkSpec(original && filled.spec.report ? { ...filled.spec, report: { ...filled.spec.report, reused: [] } } : filled.spec);
     if (!checked.ok) return refuse(checked.problems);
     const hidden = base ? hiddenOwn(checked.spec, base) : [];
     if (hidden.length) return refuse(hidden);

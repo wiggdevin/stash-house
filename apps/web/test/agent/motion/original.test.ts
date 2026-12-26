@@ -5,15 +5,15 @@ import { join } from "node:path";
 import { readFileSync } from "node:fs";
 import sharp from "sharp";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { getStore } from "@stash/data";
+import { getStore, saveUpload } from "@stash/data";
 import { resolveFfmpeg } from "@stash/maker/clip";
 import { resolveChromium } from "@stash/maker/export";
-import type { MotionRunRequest } from "@stash/schema";
+import type { MotionRunRequest, MotionStudioEdit } from "@stash/schema";
 import { briefPagesNeeded, ORIGINAL_EXAMPLE } from "@/agent-server/motion/brief";
 import { systemRules } from "@/agent-server/motion/runner";
 import { motionDrivers } from "@/agent-server/motion/surfaces";
 import { canScore } from "@/agent-server/motion/scoring";
-import { openProject } from "@/agent-server/motion/projects";
+import { editProject, openProject } from "@/agent-server/motion/projects";
 import { POST as create } from "@/app/api/motion/projects/route";
 import { POST as restore } from "@/app/api/motion/projects/[id]/restore/route";
 import { GET as exportVersion } from "@/app/api/motion/projects/[id]/versions/[revision]/export/route";
@@ -147,6 +147,17 @@ describe.skipIf(!resolveFfmpeg() || !resolveChromium())("an original project", {
     expect(prepare).toHaveBeenCalled();
     for (const [asked] of prepare.mock.calls) toldAsOriginal(asked);
     expect(clean(JSON.stringify(events))).not.toMatch(COMPARISON);
+  });
+
+  it("reports nothing as reused, whatever its maker says, and takes no picture out of the video by a person's edit either", async () => {
+    const p = await made("original"), maker = start(p.id), claims = { ...piece, report: { ...piece.report, reused: [{ slot: "title-text", what: "The title of the video" }] } };
+    await worked(maker, [look, ["motion_submit_spec", { baseRevision: 0, spec: claims }]]); end(maker);
+    const stored = () => JSON.parse(motion().version(p.id, motion().project(p.id)!.revision)!.specJson) as typeof piece;
+    expect(stored().report.reused).toEqual([]);
+    const file = saveUpload(await sharp({ create: { width: 8, height: 8, channels: 3, background: "#aa3300" } }).png().toBuffer(), getStore(scope())).path, taken = (media: { root: "store"; path: string } | null) => ({ op: "patch" as const, parts: ["card"], patch: { slots: [{ id: "photo", kind: "image" as const, media, alt: "A cup", provenance: { from: "reference" as const, frameMs: 0, region: { x: 0, y: 0, width: 0.5, height: 0.5 } } }] } });
+    for (const media of [null, { root: "store" as const, path: file }]) expect(() => editProject(scope(), p.id, 1, taken(media) as unknown as MotionStudioEdit)).toThrow(/an original piece never takes/);
+    expect(motion().project(p.id)!.revision).toBe(1);
+    expect(editProject(scope(), p.id, 1, { op: "copy", target: { slot: "title-text" }, value: "Tea" }).revision).toBe(2); expect(stored().report.reused).toEqual([]);
   });
 
   it("leaves a recreated video measured as before", async () => {

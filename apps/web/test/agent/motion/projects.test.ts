@@ -202,3 +202,14 @@ it("keeps every project route to the operator of this machine", async () => {
   for (const path of paths) for (const verb of Object.keys(routePolicies[path]!)) expect([policyForMethod(path, verb), remoteTemplateDecision(path, verb)], path).toEqual(["operator", "deny"]);
   for (const headers of [{ host: "example.com" }, { "sec-fetch-site": "cross-site" }, { origin: "https://example.com" }] as Record<string, string>[]) expect((await listRoute(new Request(`${BASE}/api/motion/projects`, { headers }))).status).toBe(403);
 });
+
+describe("a person's edit of a piece that lacks what was asked for", () => {
+  it("still says that the interaction is missing, once, until it is no longer asked for", async () => {
+    const p = motion().createProject({ title: "Clip", request: "Lift the card on hover", source: project().source, brief: [] }), r = informed(p.id), lacks = "A hover interaction was asked for, but the piece has none.";
+    await send(r, "motion_submit_spec", { baseRevision: 0, spec: spec() }); motion().endRun(r.run.id, "done");
+    const said = async (base: number, e: unknown) => (await edit(p.id, base, e)).warnings.filter((w) => w === lacks).length;
+    expect(await said(1, { op: "copy", target: { slot: "words" }, value: "Mine" })).toBe(1); expect(await said(2, { op: "offset", parts: ["title"], by: { x: 4, y: 0 } })).toBe(1);
+    const withdrawn = informed(p.id, { baseRevision: 3, instruction: "Remove the hover" }); motion().endRun(withdrawn.run.id, "done");
+    expect(await said(3, colour("#00ff00"))).toBe(0);
+  });
+});

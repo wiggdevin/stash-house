@@ -9,13 +9,14 @@ import type { MotionCheck } from "./follow";
 import { auditsOf, endStaleRuns, liveLoopOf } from "./loop";
 import { scoreOf, type MotionScore } from "./score";
 import { fontUrls } from "./fonts";
-import { checkEdit, draftOf, mediaUrls, readSpec } from "./specs";
+import { interactionWarnings } from "./calls";
+import { checkEdit, draftOf, mediaUrls, readSpec, takenFromVideo } from "./specs";
 import { checkLook } from "./sources";
 import { openMotionStore } from "./state";
 
 export type { MotionScore };
 /** What another model found when it compared a version with the video. `n` is the number of a finding, from 1. `answers` is what the maker did with them, once it has worked on them. */
-export interface MotionAuditView { model: string; verdict: "pass" | "fix"; summary: string; findings: (MotionFinding & { n: number })[]; answers: MotionAnswer[] | null }
+export interface MotionAuditView { model: string; verdict: "pass" | "fix"; summary: string; findings: (MotionFinding & { n: number })[]; answers: MotionAnswer[] | null; /** Only the parts selected for the run were checked. */ selected?: boolean }
 export interface MotionVersionView { revision: number; maker: string; score: MotionScore; canUndo: boolean; warnings: string[]; /** The share of the piece, by area and time, that is footage cut from the video: 0 to 1. The server works it out. */ originalFootage: number; /** How the check by a second model ended for this very version. Null: none was asked for, or it is still at work. */ check: MotionCheck | null; audit: MotionAuditView | null }
 /** `id` names it for Stop, `input` is what the run was started with, `startedAt` the time in milliseconds. */
 export interface MotionLiveRun { id: string; input: { baseRevision: number; lineup: { model: string; role: MotionRole }[]; instruction: string; selection: string[] | null; /** How often the maker may work on what the auditor finds. */ fixRounds: number }; startedAt: number }
@@ -43,7 +44,7 @@ function view(v: MotionVersionInfo, scope: StoreScope, audits: ReturnType<typeof
   const { origin } = v, { check, audit, answers } = audits(v.revision), said = audit?.audit, maker = origin.kind === "run" ? labelOf(origin.model) : v.createdBy === scope.userId ? "You" : "Another person";
   return {
     revision: v.revision, maker, score: scoreOf(scope, v.projectId, v.revision), canUndo: standsFor(v) > 1, warnings: v.warnings, originalFootage: v.originalFootage,
-    check, audit: said ? { model: labelOf(audit.model), verdict: said.verdict, summary: said.summary, findings: said.findings.map((f, i) => ({ n: i + 1, ...f })), answers } : null,
+    check, audit: said ? { model: labelOf(audit.model), verdict: said.verdict, summary: said.summary, findings: said.findings.map((f, i) => ({ n: i + 1, ...f })), answers, selected: audit.selection !== null } : null,
   };
 }
 
@@ -116,7 +117,12 @@ function described(scope: StoreScope, edit: MotionStudioEdit): MotionStudioEdit 
 }
 export function editProject(scope: StoreScope, id: string, baseRevision: number, edit: MotionStudioEdit): MotionVersionView {
   const store = openMotionStore(scope), base = currentOf(store, id, baseRevision), done = checkEdit(readSpec(base.specJson, base.revision), described(scope, edit));
-  return done.ok ? change(scope, store, id, baseRevision, { kind: "edit", op: edit.op }, done.draft) : refuse(done.problems.join("\n"));
+  if (!done.ok) return refuse(done.problems.join("\n"));
+  const { mode, request } = projectOf(store, id), taken = mode === "original" ? takenFromVideo(done.spec) : [];
+  if (taken.length) return refuse(taken.join("\n"));
+  // What was asked for and is still missing is told with every version.
+  const warnings = [...new Set([...interactionWarnings([request, ...store.instructions(id)], done.spec).notes, ...(done.draft.warnings ?? [])])];
+  return change(scope, store, id, baseRevision, { kind: "edit", op: edit.op }, { ...done.draft, warnings });
 }
 /**
  * Takes back the last change that still stands, as a new version, so it goes one step further back each time and never

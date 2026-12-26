@@ -34,7 +34,7 @@ export function advance(p: Progress, event: RunEvent): Progress {
     }
     case "audit": {
       const model = p.input.lineup.find(s => s.role === "auditor")?.model ?? "Auditor";
-      const audit = { model, verdict: event.verdict, summary: event.summary, findings: [], answers: null };
+      const audit = { model, verdict: event.verdict, summary: event.summary, findings: [], answers: null, selected: p.input.selection !== null };
       return { ...p, checks: p.checks + 1, lastAudit: event.revision, audits: { ...p.audits, [event.revision]: audit } };
     }
     case "answer":

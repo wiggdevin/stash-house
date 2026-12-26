@@ -17,7 +17,7 @@ export function auditFor(revision: number, versions: Version[], progress?: Progr
   const model = audit?.model ?? labelFor(models, progress?.input.lineup.find(s => s.role === "auditor")?.model ?? "The auditor");
   const count = audit?.findings.length ?? 0;
   const differences = count ? `${count} ${noun}${count === 1 ? "" : "s"}` : "";
-  const label = check === "passed" ? `${model} found nothing more to fix` :
+  const label = check === "passed" ? `${model} found nothing more to fix${audit?.selected ? " in the selected parts" : ""}` :
     check === "open" ? (differences ? `${model} found ${differences}` : "The check is still open") :
     check === "unfinished" ? "The check did not finish" : "";
 
@@ -25,7 +25,7 @@ export function auditFor(revision: number, versions: Version[], progress?: Progr
   const prior = versions.find(v => (v.revision < revision || (check === "unfinished" && v.revision === revision)) && (progress?.audits[v.revision] || v.audit));
   const earlier = prior && (progress?.audits[prior.revision] ?? prior.audit);
   const previous = prior && earlier?.findings.length ? { revision: prior.revision, audit: earlier } : undefined;
-  const shortLabel = check === "passed" ? "No more fixes" : check === "open" ? differences || "Open" : "Unfinished";
+  const shortLabel = check === "passed" ? `No more fixes${audit?.selected ? " in selection" : ""}` : check === "open" ? differences || "Open" : "Unfinished";
   return { revision, audit, previous, label, shortLabel, note: done?.note, check, noun };
 }
 
