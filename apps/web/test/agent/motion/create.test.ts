@@ -55,6 +55,7 @@ describe.skipIf(!resolveFfmpeg())("a new project from a video", () => {
     ["no motion", () => make(plain(1)), "no_motion", /Nothing moves/],
     ["a single frame", () => make([...plain(1), "-frames:v", "1"]), "no_motion", /Nothing moves/],
     ["more than two minutes", () => make(plain(122, 2)), "too_long", /longer than 2 minutes/],
+    ["too many frames", () => make(plain(46, 240)), "too_long", /too many frames.*60 frames a second/],
     ["a damaged file", () => { const b = make(SLIDE), at = Buffer.from(b).indexOf("moov"); b.fill(0xff, at + 8, at + 200); return b; }, "no_video", /only sound, or be damaged/],
     ["sound only", () => make(["-f", "lavfi", "-i", "sine=d=1"]), "no_video", /only sound, or be damaged/],
   ])("says plainly what is wrong with %s, and keeps nothing", async (_, video, code, message) => {
@@ -88,6 +89,18 @@ describe.skipIf(!resolveFfmpeg())("a new project from a video", () => {
     for (let i = 0; motionGlobals().jobs.busy && i < 200; i++) await sleep(50);
     expect([left(), uploads(), motion().projects()]).toEqual([[], [], []]);
   }, 60_000);
+});
+
+describe("a drop", () => {
+  it("makes nothing when it was cancelled before the measuring began", async () => {
+    const quit = new AbortController(), form = new FormData(); form.set("file", new Blob([Buffer.from([0, 0, 0, 24, ...Buffer.from("ftypisom"), 0, 0, 2, 0, ...Buffer.from("isommp42"), 0, 0, 0, 8, ...Buffer.from("moov")])]), "x.mp4");
+    const req = new Request(`${BASE}/api/motion/projects`, { method: "POST", body: form }); Object.defineProperty(req, "signal", { value: quit.signal }); quit.abort();
+    expect((await (await create(req)).text()).trim()).toContain('"code":"cancelled"'); expect([left(), motion().projects()]).toEqual([[], []]);
+  });
+  it("says that the video and the pictures count together", async () => {
+    const res = await create(new Request(`${BASE}/api/motion/projects`, { method: "POST", headers: { "content-length": String(2 ** 40) }, body: "x" }));
+    expect([res.status, await res.json()]).toEqual([413, { code: "too_large", error: "This upload is over 200 MB. The video and the pictures for the look count together." }]);
+  });
 });
 
 describe("a file that is no video", () => {

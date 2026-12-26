@@ -20,6 +20,7 @@ export type MotionCreateEvent =
   | { type: "error"; message: string; code: string };
 
 const LONG = `This video is longer than ${VIDEO_MAX_MS / 60_000} minutes. Cut it to the part you want, then try again.`;
+const FRAMES = "This video has too many frames to measure. Save it at 60 frames a second or fewer, or cut it shorter, then try again.";
 const BROKEN = "This video could not be read. It may be damaged or cut off. Save it again as MP4, then try again.";
 const PLAIN: Partial<Record<MotionJobReason, string>> = {
   too_long: LONG, no_video: "No moving picture was found in this file. It may hold only sound, or be damaged. Choose another one.", failed: BROKEN,
@@ -82,7 +83,7 @@ export async function createMotionProject(scope: StoreScope, from: MotionVideoFr
       } catch (e) { deleteUploads(saved, files); throw e; }
     });
   } catch (e) {
-    if (e instanceof MotionJobError) { const plain = PLAIN[e.reason]; if (plain) { console.warn(`[motion] measuring failed: ${e.reason}`); throw new MotionVideoError(e.reason === "failed" ? "unreadable" : e.reason, plain); } }
+    if (e instanceof MotionJobError) { const plain = e.reason === "too_long" && / frames, over the /.test(e.message) ? FRAMES : PLAIN[e.reason]; if (plain) { console.warn(`[motion] measuring failed: ${e.reason}`); throw new MotionVideoError(e.reason === "failed" ? "unreadable" : e.reason, plain); } }
     throw e;
   }
 }

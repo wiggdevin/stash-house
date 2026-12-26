@@ -19,7 +19,7 @@ export const GET = motionRoute(path, "GET", (req) => Response.json({ projects: l
  */
 export const POST = motionRoute(path, "POST", async (req) => {
   const scope = requestStoreScope(req), form = await readForm(req), no = (status: number, code: string, error: string) => Response.json({ error, code }, { status, headers: NO_STORE });
-  if (form instanceof Response) return form.status === 413 ? no(413, "too_large", "This video is over 200 MB. Use a smaller one.") : form;
+  if (form instanceof Response) return form.status === 413 ? no(413, "too_large", "This upload is over 200 MB. The video and the pictures for the look count together.") : form;
   const request = String(form.get("request") ?? "").trim(), sent = ["file", "item", "url"].flatMap((name) => form.getAll(name).map((value) => ({ name, value }))), pictures = form.getAll("look");
   if (request.length > REQUEST_MAX) return no(400, "invalid", `The request is over ${REQUEST_MAX} characters.`);
   if (sent.length !== 1 || (sent[0]!.name === "file") === (typeof sent[0]!.value === "string") || !pictures.every((p) => p instanceof File)) return no(400, "invalid", "Send one video, as a file, an item or a link.");
@@ -33,6 +33,8 @@ export const POST = motionRoute(path, "POST", async (req) => {
   } catch (e) { if (e instanceof MotionVideoError) return no(415, e.code, e.message); throw e; }
   sweepUploadsSometimes(scope);
   const quit = new AbortController(), events = new AsyncQueue<MotionCreateEvent>();
+  // Whoever left while the form was read has fired `abort` already, and a listener would never hear it.
+  if (req.signal.aborted) quit.abort();
   void createMotionProject(scope, from, request, quit.signal, (e) => events.push(e), looks)
     .then((project) => events.push({ type: "project", project }), (e: unknown) => {
       const known = e instanceof MotionVideoError ? e.code : e instanceof MotionJobError ? e.reason : null;
