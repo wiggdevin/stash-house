@@ -8,7 +8,7 @@ import type { Browser, Page } from "playwright-core";
 import ts from "typescript";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { MotionStudioSpec } from "@stash/schema";
-import { testChromium } from "./render-tools";
+import { testChromium, testFfmpeg } from "./render-tools";
 import { applyMotionEdit, applyMotionUndo, exportMotionHtml, exportMotionReact, motionPage, validateMotionSpec, type MotionExport, type MotionHandle, type MotionPageApi } from "../src/motion-studio";
 import { exportMp4 } from "../src/motion-studio/frames";
 import { openVideo, streamFrames } from "../src/motion-studio/measure/decode";
@@ -133,7 +133,7 @@ describe.skipIf(!testChromium())("Motion Studio in a browser", { timeout: 60_000
     styles: { clip: f.styles.clip, box: f.styles.box, label: f.styles.note, word: { x: 200, y: 0, width: 100, height: 60, fontSize: 40, color: "#ff0000" }, free: { position: "absolute", left: 0, top: 200, width: 80, height: 30, fontSize: 20 } }, fit: { label: { mode: "shrink" }, word: { mode: "stretch" }, free: { mode: "shrink" } }, splits: { label: { by: "characters" } },
     slots: [{ ...f.slots[0], provenance: { from: "reference", frameMs: 0, region: { x: 0, y: 0, width: 1, height: 1 } }, alreadyShows: ["box", "word"] }, { id: "label-text", kind: "text", value: "Note" }], markers: marks(["here", 1100]), interactions: [], stillAt: "here", report: { ...f.report, reused: [] },
   }); };
-  it("hides words that can be read in the footage, in every output, until the footage is replaced", async () => {
+  it.skipIf(!testFfmpeg())("hides words that can be read in the footage, in every output, until the footage is replaced", async () => {
     const before = worded(), files = { "slot:clip": footageFiles["slot:clip"] }, urls = { "slot:clip": assets["slot:clip"] }, swap = applyMotionEdit(before, { op: "media", slot: "clip", swap: { media: { root: "store", path: "mine.webm" }, inMs: 500 } }); if (!swap.ok) throw new Error(swap.error);
     const rebrand = applyMotionEdit(before, { op: "rebrand", media: { clip: { media: { root: "store", path: "mine.webm" }, inMs: 500 } }, text: { "label-text": "Other" } }), back = applyMotionUndo(swap.spec, swap.undo); if (!rebrand.ok || !back.ok) throw new Error("refused"); expect(back.spec).toEqual(before);
     const names = ["box", "label", "label.0", "word"], shownIn = (b: Boxes) => names.filter((p) => b[p]!.shown), looks = async (page: Page, x = 0, y = 0) => [await pixel(page, x + 50, y + 50), await pixel(page, x + 490, y + 90)];
@@ -293,6 +293,29 @@ describe.skipIf(!testChromium())("Motion Studio in a browser", { timeout: 60_000
     // The only call comes during the seek, as when the frame was painted a moment too soon.
     await page.evaluate(() => { window.HTMLVideoElement.prototype.requestVideoFrameCallback = function (this: any, f: any) { if (window.during === undefined) window.queueMicrotask(() => { window.during = this.seeking; f(0, {}); }); return 0; }; });
     expect(await page.evaluate(() => Promise.race([window.__motion.seek(700).then(() => "shown"), new Promise((r) => window.setTimeout(() => r("hangs"), 2000))]))).toBe("shown"); expect(await page.evaluate(() => window.during)).toBe(true); expect(await hue(page)).toBe("010"); await page.close(); clean();
+  });
+  /** How often the video is moved for each of these times, one after the other. */
+  const moves = (page: Page, times: number[]) => page.evaluate(async (all) => { let n = 0; document.querySelector("video").addEventListener("seeking", () => n++); const out: number[] = []; for (const ms of all) { n = 0; await window.__motion.seek(ms); out.push(n); } return out; }, times);
+  it("sends the frame of a video that has just come into view twice, or Chrome can lose it", async () => {
+    // Chrome loses one only now and then, so this counts the moves. The scene of the video starts at 1000 ms.
+    const scene = await capture(footage(), assets); expect(await moves(scene, [2500, 2700, 900, 2500, 2700])).toEqual([2, 1, 1, 2, 1]); expect(await hue(scene)).toBe("001"); await scene.close();
+    for (const [prop, from, to] of [["opacity", 0, 1], ["x", -200, 0]] as const) {
+      const page = await capture(clipOnly({ tracks: [{ id: "in", target: { part: "clip" }, prop, keys: [{ t: 0, v: from }, { t: 100, v: to, ease: "linear" }], source: { status: "estimated" } }] }), assets);
+      expect(await moves(page, [700, 800]), prop).toEqual([2, 1]); await page.close();
+    }
+    clean();
+  });
+  it("moves the video with every step of a drag", async () => {
+    const page = await capture(clipOnly(), assets);
+    expect(await page.evaluate(async () => { const video = document.querySelector("video"); let behind = 0; for (let ms = 20; ms <= 800; ms += 20) { void window.__motion.seek(ms).catch(() => undefined); await new Promise((r) => window.requestAnimationFrame(r)); behind = Math.max(behind, ms / 1000 - video.currentTime); } return behind; })).toBeLessThan(0.2);
+    await page.close(); clean();
+  });
+  it("is ready also when it is asked while the video is being moved", async () => {
+    const page = await capture(clipOnly(), assets);
+    expect(await page.evaluate(async () => {
+      const video = document.querySelector("video"); video.currentTime = 0.9; const noFrame = video.readyState < 2;
+      return [noFrame, await Promise.race([window.__motion.ready().then(() => "ready"), new Promise((r) => window.setTimeout(() => r("waits for ever"), 5000))])];
+    })).toEqual([true, "ready"]); await page.close(); clean();
   });
   it("moves footage even for a step smaller than a millisecond, and not when nothing changes", async () => {
     const page = await capture(clipOnly(), assets);
