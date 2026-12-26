@@ -20,7 +20,7 @@ export function auditFor(revision: number, versions: Version[], progress?: Progr
     check === "unfinished" ? "The check did not finish" : "";
 
   // One fix round can store several versions between reports.
-  const prior = versions.find(v => v.revision < revision && (progress?.audits[v.revision] || v.audit));
+  const prior = versions.find(v => (v.revision < revision || (check === "unfinished" && v.revision === revision)) && (progress?.audits[v.revision] || v.audit));
   const earlier = prior && (progress?.audits[prior.revision] ?? prior.audit);
   const previous = prior && earlier?.findings.length ? { revision: prior.revision, audit: earlier } : undefined;
   const shortLabel = check === "passed" ? "No more fixes" : check === "open" ? differences || "Open" : "Unfinished";

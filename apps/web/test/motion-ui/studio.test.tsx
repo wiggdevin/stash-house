@@ -1508,6 +1508,18 @@ it("shows 60 stored findings safely and jumps even when a part is missing", asyn
   expect(screen.getByRole("list", { name: "Findings" }).closest("section")!.parentElement!.scrollTop).toBe(670);
 });
 
+it("still shows the findings of the last finished check of the same version when a new check doesn't finish", async () => {
+  const client = memoryClient();
+  await client.create({ source: { file: video() }, request: "Match it" }, () => {}, signal());
+  await client.run("1", initial, () => {}, signal());
+  Object.assign((await client.open("1")).versions[0]!, { check: "unfinished", audit: { model: "Astra", verdict: "fix", summary: "Check the title.", findings: [difference], answers: null } });
+  renderUI(<MotionStudio client={client} id="1" />);
+  await version(1);
+  click("Audit · The check did not finish");
+  click("1 difference found in V1");
+  expect(button(/Too low/)).toBeTruthy();
+});
+
 it("keeps the note for an open check and leaves the findings behind on the next run", async () => {
   const client = await open(), run = checkedRun(client);
   await client.restore("1", 1, 1);
