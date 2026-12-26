@@ -1,4 +1,4 @@
-export type RoutePolicy = "auth" | "shared" | "self" | "owner" | "own" | "operator" | "signed" | "fenced-4" | "fenced-5" | "fenced-6";
+export type RoutePolicy = "auth" | "shared" | "self" | "owner" | "own" | "operator" | "signed" | "loopback" | "fenced-4" | "fenced-5" | "fenced-6";
 
 const uniform = (policy: RoutePolicy, entries: Record<string, string>): Record<string, Partial<Record<string, RoutePolicy>>> =>
   Object.fromEntries(Object.entries(entries).map(([path, verbs]) => [path, Object.fromEntries(verbs.split(" ").map((v) => [v, policy]))]));
@@ -23,6 +23,8 @@ export const routePolicies: Record<string, Partial<Record<string, RoutePolicy>>>
   }),
   // Opened by a signature in the address instead of a session (signed-media.ts).
   ...uniform("signed", { "/media/motion/[workspace]/[user]/[expires]/[signature]/[file]": "GET HEAD" }),
+  // Asked on this machine by the switch tool, with sign-in on too (local-health.ts). No session opens it.
+  ...uniform("loopback", { "/api/health": "GET" }),
   ...uniform("auth", {
     ...prefix("/api/auth/", {
       "google/callback": "GET", "google/start": "GET", "invitations/accept": "POST", "invitations/revoke": "POST",
@@ -64,9 +66,9 @@ export const routePolicies: Record<string, Partial<Record<string, RoutePolicy>>>
     "/api/insights/status": "GET", "/api/search/semantic": "GET",
     "/api/boards/smart": "POST", "/api/boards/[id]/smart": "GET PATCH", "/api/boards/[id]/smart/picks": "PUT",
     "/api/inbox": "GET", "/api/inbox/dismiss": "POST", "/api/inbox/undismiss": "POST",
-    "/api/inspo/direction": "POST", "/api/items/[id]/crop": "POST", "/api/items/[id]/doc": "GET", "/api/items": "GET POST",
+    "/api/inspo/direction": "POST", "/api/items/[id]/crop": "POST", "/api/items/[id]/doc": "GET", "/api/items/[id]/keep": "POST", "/api/items": "GET POST",
     "/api/makes": "GET POST", "/api/picks": "GET POST PATCH DELETE", "/api/saves/[id]": "GET PATCH",
-    "/api/uploads": "POST", "/api/uploads/from-url": "POST", "/api/image-queries": "POST",
+    "/api/uploads": "POST", "/api/uploads/from-url": "POST", "/api/uploads/convert": "POST", "/api/image-queries": "POST",
     "/media/library/[...path]": "GET HEAD", "/media/store/[...path]": "GET HEAD",
     "/api/canvases/[canvasId]/sync-grant": "POST", "/api/canvases": "POST GET", "/ingest/[...path]": "GET POST",
   }),

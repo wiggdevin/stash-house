@@ -170,8 +170,9 @@ describe("validation, the harder cases", () => {
   const box = (style: object) => ({ ...withHtml('<div data-part="line"></div>'), styles: { line: style } });
 
   it("turns away a document that is too large before reading it", () => {
-    const start = performance.now(), html = "<p>".repeat(4_000_000);
-    expect(errorsOf({ ...card(), html })).toContain("bytes and may be 524288"); expect(performance.now() - start).toBeLessThan(500); expect(errorsOf({ ...card(), html: undefined, x: "a".repeat(600_000) }).split("\n")).toHaveLength(1);
+    // Only the check that runs first gives this message on its own. A clock here failed on a slow CI runner.
+    const html = "<p>".repeat(4_000_000);
+    expect(errorsOf({ ...card(), html })).toMatch(/^the spec is \d+ bytes and may be 524288;[^\n]*$/); expect(errorsOf({ ...card(), html: undefined, x: "a".repeat(600_000) }).split("\n")).toHaveLength(1);
     const loop: Record<string, unknown> = {}; loop.self = loop; expect(errorsOf(loop)).toContain("JSON");
   });
   it.each(["img", "video"])("refuses a text track on %s", (tag) => {

@@ -1,4 +1,4 @@
-import { inboxAfter, listUnfiledItems, readSmartBoards, type InboxKey, type Store } from "@stash/data";
+import { inboxAfter, isDraft, listUnfiledItems, readSmartBoards, type InboxKey, type Store } from "@stash/data";
 import { INBOX_SUGGESTIONS_MAX, PAGE_SIZE_DEFAULT, type InboxPage, type ItemSummary } from "@stash/schema";
 import { paletteSimilarity } from "@/insights-server/vision";
 import { canonical, fold } from "./filters";
@@ -113,7 +113,8 @@ export function inboxPage(store: Store, query: { cursor?: string; limit?: number
     const found = findSummary(id, store);
     if (!found) return [];
     const item = view.enrich(canonical(found));
-    return [{ item, suggestions: query.dismissed === "1" ? [] : suggestBoards(item, profiles, baseline, view) }];
+    const unsaved = isDraft(store, id);
+    return [{ item, suggestions: query.dismissed === "1" ? [] : suggestBoards(item, profiles, baseline, view), ...(unsaved ? { unsaved } : {}) }];
   });
   const dismissed = query.dismissed === "1" ? all.length : listUnfiledItems(store, { dismissed: true }).length;
   return { entries, pageInfo: { nextCursor: rest.length > limit ? inboxCursor(page[page.length - 1]!) : null, total: all.length }, dismissed };

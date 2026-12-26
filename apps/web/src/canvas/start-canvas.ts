@@ -4,6 +4,7 @@ import { canvasDocName, createCanvasDoc, hasNode, listItemNodes, LOCAL, partSize
 import { appPath, CARD_MAX_EDGE, type StashItem } from "@stash/schema";
 import type * as Y from "yjs";
 import { z } from "zod";
+import { noteDraft } from "@/agent-ui/drafts";
 import { fetchItem } from "./CanvasNode";
 import { contentRect } from "./cull";
 import { resolvePart } from "./part";
@@ -109,6 +110,7 @@ export async function placeOnCanvas(itemId: string, canvasId?: string, opts: Pla
     if (!CANVAS_ID_RE.test(id)) throw new Error("bad canvas id");
     const item = await withTimeout(fetchItem(itemId, abort.signal), left(), "placeOnCanvas: the item did not load in time", abort);
     if (!item) throw new Error(`placeOnCanvas: item ${itemId} not found`);
+    noteDraft(item);
     const s = summaryFromItem(item); current();
     const room = await openRoom(url, id, guard, "placeOnCanvas");
     try {

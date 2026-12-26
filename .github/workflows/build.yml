@@ -1,0 +1,38 @@
+name: build
+
+# A production build. The type check and the tests do not notice client code that a server page runs at build time.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: next build (isolated data)
+        env:
+          NEXT_TELEMETRY_DISABLED: "1"
+          STASH_AUTH_MODE: open
+        run: |
+          d="$RUNNER_TEMP/stash-data"
+          mkdir -p "$d/store" "$d/home"
+          STASH_DATA_HOME="$d/home" STASH_DB="$d/stash.db" STASH_CANVAS_DB="$d/canvas.db" STASH_STORE_MEDIA="$d/store" pnpm --filter @stash/web build

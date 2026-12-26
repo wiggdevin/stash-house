@@ -32,7 +32,7 @@ export const remoteRouteDecisions: Record<string, string> = {
   ...prefix("/api/generate", { "/[jobId]": "GET", "/estimate": "POST", "/options": "GET", "": "POST" }),
   // Collect, look and save fetch only public https addresses, through the same guarded fetch as uploads/from-url.
   ...prefix("/api/inspiration", { "": "GET POST", "/[id]": "GET DELETE", "/[id]/[index]/save": "POST", "/[id]/[index]/thumb": "GET", "/[id]/taste": "GET" }),
-  ...prefix("/api/items", { "/[id]/crop": "POST", "/[id]/doc": "GET", "/[id]": "GET PATCH DELETE", "": "GET POST" }),
+  ...prefix("/api/items", { "/[id]/crop": "POST", "/[id]/doc": "GET", "/[id]/keep": "POST", "/[id]": "GET PATCH DELETE", "": "GET POST" }),
   ...prefix("/api/makes/[makeId]/", {
     "app/flow-sheet": "POST", "brand-kit": "POST", "clip/render": "POST GET DELETE", clip: "GET PUT", export: "POST",
     "motion/render": "POST GET DELETE", recipe: "POST", save: "POST", "site/build": "POST", "site/change": "POST",
@@ -44,11 +44,12 @@ export const remoteRouteDecisions: Record<string, string> = {
   "/api/facets": "GET", "/api/favorites/[itemId]": "PUT DELETE", "/api/favorites": "GET", "/api/fonts": "GET",
   "/api/inspo/components": "!POST", "/api/inspo/direction": "POST",
   "/api/insights/status": "GET", "/api/search/semantic": "GET",
+  "/api/health": "!GET",
   "/api/inbox": "GET", "/api/inbox/dismiss": "POST", "/api/inbox/undismiss": "POST",
   "/api/picks": "GET POST PATCH DELETE",
   "/api/pills/[id]": "PATCH DELETE", "/api/pills": "GET POST",
   "/api/saves/[id]": "GET PATCH", "/api/saves": "GET POST DELETE", "/api/saves/batch": "POST",
-  "/api/searches/recent": "GET POST DELETE", "/api/uploads": "POST", "/api/uploads/from-url": "POST", "/api/image-queries": "POST",
+  "/api/searches/recent": "GET POST DELETE", "/api/uploads": "POST", "/api/uploads/from-url": "POST", "/api/uploads/convert": "POST", "/api/image-queries": "POST",
   "/api/web-references/[setId]/[index]/save": "!POST", "/api/web-references/[setId]/[index]/thumb": "!GET",
   "/api/web-references/[setId]": "GET", "/api/web-references/search": "!POST",
   "/api/canvases/[canvasId]/sync-grant": "POST", "/api/canvases/[canvasId]": "PATCH DELETE", "/api/canvases": "POST GET",

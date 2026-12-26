@@ -30,6 +30,20 @@ afterEach(() => {
   window.history.replaceState(null, "", "/");
 });
 
+describe("a made picture that is not saved yet", () => {
+  it("offers one save at a time: the library first, then boards", async () => {
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => { calls.push(`${init?.method ?? "GET"} ${url}`); return Response.json({ boards: [], items: [], item: FIXTURES.image }); }));
+    const item = { ...FIXTURES.image, id: "u_unsaved", provenance: { ...FIXTURES.image.provenance, generation: { ...FIXTURES.image.provenance.generation, draft: true } } } as StashItem;
+    render(wrap(<ItemDetail item={item} boards={[]} mode="page" />));
+    expect(screen.queryByTestId("save-button")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Save to library" }));
+    await screen.findByTestId("save-button");
+    expect(screen.queryByTestId("draft-save")).toBeNull();
+    expect(calls.some(c => c.startsWith("POST ") && c.endsWith("/items/u_unsaved/keep"))).toBe(true);
+  });
+});
+
 describe("creditLine, ItemModal & InfoPanel credit", () => {
   it("formats source hosts, keeps licence clauses, hides sourceUrl placeholder, and keeps owner credits", () => {
     expect(creditLine("Credit the maker named in sourceUrl.", "https://savee.com/i/abc")).toBe("Credit the maker on savee.com.");

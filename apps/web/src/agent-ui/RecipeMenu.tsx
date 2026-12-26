@@ -22,7 +22,7 @@ export const anchorKeyOf = (a: RecipeAnchor | string | null | undefined) => (a &
 export function recipeAnchor(doc: Y.Doc | null, selectedIds: readonly string[], nodes: ReadonlyMap<string, CanvasItemNode>): RecipeAnchor | string {
   if (selectedIds.length !== 1) return "select one image";
   const id = selectedIds[0]!, card = nodes.get(id);
-  if (card) return card.genStatus ? (card.genStatus === "failure" ? "this generation failed" : "this image is still generating") : card.itemKind !== "image" ? "select one image" : { nodeId: card.id, itemId: card.itemId, part: card.part ?? null, frameId: null, title: card.cache.title || card.name || "" };
+  if (card) return card.genStatus ? (card.genStatus === "failure" ? "this generation failed" : "this image is still generating") : card.itemKind !== "image" && card.itemKind !== "gif" ? "select one image" : { nodeId: card.id, itemId: card.itemId, part: card.part ?? null, frameId: null, title: card.cache.title || card.name || "" };
   const layer = doc ? getEntity<LayerNode>(doc, "artboards", id) : null;
   return layer?.type === "layer" && layer.mediaKind === "image" && layer.parentId ? { nodeId: layer.id, itemId: layer.itemId, part: layer.part ?? null, frameId: layer.parentId, title: layer.name || "" } : "select one image";
 }

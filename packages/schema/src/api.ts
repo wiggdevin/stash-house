@@ -113,7 +113,8 @@ export type SmartBoardResponse = z.infer<typeof SmartBoardResponseSchema>;
 
 export const INBOX_SUGGESTIONS_MAX = 3;
 export const InboxSuggestionSchema = z.object({ boardId: z.string(), title: z.string(), score: z.number(), reasons: z.array(z.string()) });
-export const InboxEntrySchema = z.object({ item: ItemSummarySchema, suggestions: z.array(InboxSuggestionSchema).max(INBOX_SUGGESTIONS_MAX) });
+/** `unsaved`: a made picture that is not in the library yet. */
+export const InboxEntrySchema = z.object({ item: ItemSummarySchema, suggestions: z.array(InboxSuggestionSchema).max(INBOX_SUGGESTIONS_MAX), unsaved: z.literal(true).optional() });
 export const InboxPageSchema = z.object({
   entries: z.array(InboxEntrySchema), pageInfo: z.object({ nextCursor: z.string().nullable(), total: nnInt }), dismissed: nnInt,
 });
