@@ -78,6 +78,8 @@ export const routePolicies: Record<string, Partial<Record<string, RoutePolicy>>>
   ...uniform("owner", { "/api/agent/telemetry": "GET POST", "/api/boards/[id]/merge": "POST", "/api/boards/deletions": "POST", "/api/boards/deletions/[id]/undo": "POST" }),
   "/api/boards/[id]": { GET: "shared", PATCH: "shared", DELETE: "owner" },
   "/api/canvases/[canvasId]": { PATCH: "shared", DELETE: "owner" },
+  "/api/canvases/[canvasId]/restore": { POST: "owner" },
+  "/api/deleted-canvases": { GET: "owner" },
   "/api/components/[id]": { GET: "shared", PATCH: "shared", DELETE: "owner" },
   "/api/items/[id]": { GET: "shared", PATCH: "shared", DELETE: "owner" },
   "/api/makes/[makeId]": { GET: "shared", PATCH: "shared", DELETE: "owner" },

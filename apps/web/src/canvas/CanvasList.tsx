@@ -6,19 +6,29 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "@/lib/auth/scoped-link";
 import { cn } from "@/lib/cn";
 import { ConfirmDialog } from "@/library/boards/ConfirmDialog";
+import { useHotkey } from "@/library/hotkeys";
+import { showToast } from "@/library/Toast";
 import { Button, EmptyState, focusRing, Tooltip } from "@/ui";
+import { RecentlyDeleted, restoreCanvas, restoreProblem, type CanvasSummary } from "./DeletedCanvases";
 import { canvasApiPath, type CanvasAuthority } from "./sync-grant";
 
-type CanvasSummary = { id: string; title: string; createdAt: string; makes: number };
 const date = new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeZone: "UTC" });
 
-export function CanvasList({ initial, authority }: { initial: CanvasSummary[]; authority: CanvasAuthority }) {
+export function CanvasList({ initial, authority, canRestore }: { initial: CanvasSummary[]; authority: CanvasAuthority; canRestore?: boolean }) {
   const router = useRouter(), input = useRef<HTMLInputElement>(null), returnFocus = useRef<HTMLElement | null>(null);
-  const [deleted, setDeleted] = useState(() => new Set<string>()), [creating, setCreating] = useState(false), [createError, setCreateError] = useState("");
+  const [canvases, setCanvases] = useState(initial), [given, setGiven] = useState(initial), [creating, setCreating] = useState(false), [createError, setCreateError] = useState("");
   const [target, setTarget] = useState<CanvasSummary | null>(null), [deleting, setDeleting] = useState(false), [deleteError, setDeleteError] = useState("");
   // The deleted row is gone, so focus moves to the next one.
   useEffect(() => { if (target) return () => returnFocus.current?.focus(); }, [target]);
-  const canvases = initial.filter((c) => !deleted.has(c.id));
+  // Each time the server sends its list again (a refresh, an agent's change) that list wins over the local one.
+  if (given !== initial) { setGiven(initial); setCanvases(initial); }
+  const undoable = useRef<CanvasSummary | null>(null), showBack = useRef<string | null>(null);
+  useEffect(() => {
+    if (showBack.current) document.getElementById(`canvas-${showBack.current}`)?.focus();
+    showBack.current = null;
+  }, [canvases]);
+  // Focus is on the next canvas after a delete, far from the Undo button at the end of the page.
+  useHotkey("mod+z", () => { if (undoable.current) void undo(undoable.current); });
 
   async function create(event: FormEvent) {
     event.preventDefault();
@@ -43,18 +53,39 @@ export function CanvasList({ initial, authority }: { initial: CanvasSummary[]; a
       if (!res.ok || (await res.json()).deleted !== target.id) throw new Error();
       const next = canvases[canvases.findIndex((c) => c.id === target.id) + 1];
       returnFocus.current = next ? document.getElementById(`canvas-${next.id}`) : input.current;
-      setDeleted((ids) => new Set(ids).add(target.id)); setTarget(null);
+      setCanvases((list) => list.filter((c) => c.id !== target.id)); setTarget(null);
+      undoable.current = target;
+      showToast({ message: `Deleted ${target.title}`, action: { label: "Undo", run: () => void undo(target) } });
+      router.refresh();
     } catch { setDeleteError("Could not delete canvas. Try again."); }
     finally { setDeleting(false); }
   }
 
+  function putBack(canvas: CanvasSummary) {
+    if (undoable.current?.id === canvas.id) undoable.current = null;
+    setCanvases((list) => [...list.filter((c) => c.id !== canvas.id), canvas].sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0)));
+    router.refresh();
+  }
+
+  async function undo(canvas: CanvasSummary) {
+    const from = document.activeElement;
+    undoable.current = null;
+    try {
+      const back = await restoreCanvas(authority, canvas.id), now = document.activeElement;
+      if (now === from || now === document.body) showBack.current = back.id;
+      putBack(back);
+      showToast({ message: `Restored ${back.title}` });
+    } catch (e) { undoable.current = canvas; showToast({ message: restoreProblem(e), tone: "error" }); }
+  }
+
   return (
     <div className="mx-auto max-w-6xl pt-7 text-white">
-      <header className="mb-7 flex flex-col gap-5 md:flex-row md:items-center md:justify-between">
-        <h1 className="flex items-baseline gap-3 text-3xl font-medium sm:text-4xl">
+      <header className="mb-7 flex flex-wrap items-center gap-x-stack gap-y-5">
+        <h1 className="mr-auto flex items-baseline gap-3 text-3xl font-medium sm:text-4xl">
           Canvases{canvases.length > 0 && <span className="text-xl font-normal text-muted-foreground tabular-nums">{canvases.length}</span>}
         </h1>
-        <div className="flex w-full flex-col gap-2 md:max-w-lg md:items-end">
+        {canRestore && <RecentlyDeleted authority={authority} onRestored={putBack} />}
+        <div className="flex w-full flex-col gap-2 md:w-100">
           <form onSubmit={create} className="glass-pill flex items-center gap-2 pr-1.5 pl-5 max-sm:w-full">
             <input ref={input} required pattern=".*\S.*" maxLength={200} aria-label="Canvas title" placeholder="Name your canvas" className="min-h-11 min-w-0 flex-1 bg-transparent text-base placeholder:text-muted-foreground focus:outline-none" />
             <Button type="submit" busy={creating} aria-label="Create canvas">Create</Button>
@@ -84,7 +115,7 @@ export function CanvasList({ initial, authority }: { initial: CanvasSummary[]; a
       ) : <EmptyState>Name a canvas to start.</EmptyState>}
       {target && (
         <ConfirmDialog testId="canvas-delete-dialog" title={`Delete “${target.title}”?`} confirm="Delete canvas" danger busy={deleting} error={deleteError} onConfirm={deleteCanvas} onCancel={() => setTarget(null)}>
-          Its link stops working.{target.makes > 0 && " Saved makes stay on disk."}
+          Its link stops working.{target.makes > 0 && " Saved makes stay on disk."}{canRestore && " You can restore it from Recently deleted."}
         </ConfirmDialog>
       )}
     </div>

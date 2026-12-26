@@ -52,6 +52,8 @@ export const remoteRouteDecisions: Record<string, string> = {
   "/api/web-references/[setId]/[index]/save": "!POST", "/api/web-references/[setId]/[index]/thumb": "!GET",
   "/api/web-references/[setId]": "GET", "/api/web-references/search": "!POST",
   "/api/canvases/[canvasId]/sync-grant": "POST", "/api/canvases/[canvasId]": "PATCH DELETE", "/api/canvases": "POST GET",
+  "/api/canvases/[canvasId]/restore": "POST",
+  "/api/deleted-canvases": "GET",
   "/auth/accept": "!GET", "/auth/account": "!GET", "/auth/sign-in": "!GET",
   "/export/app-flow/[canvasId]/[makeId]": "!GET", "/export/font/[file]": "GET", "/export/frame/[canvasId]/[nodeId]": "GET",
   "/export/frame-motion/[canvasId]/[nodeId]": "!GET", "/export/storyboard/[canvasId]/[makeId]": "!GET",
