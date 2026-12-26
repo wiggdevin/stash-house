@@ -14,16 +14,17 @@ import { visibility } from "./properties";
 import { Stage } from "./Stage";
 import { activity, advance, Seats, type Progress } from "./Progress";
 import { Audit, auditFor } from "./Audit";
+import { useDrafts } from "./drafts";
 import { projectTitle, takeLaunch } from "./launch";
 import { RENEW_MS, useProject } from "./useProject";
 
-type Job = { controller: AbortController; input: RunInput; run?: string };
+type Job = { controller: AbortController; input: RunInput; run?: string; sent?: string };
 
 export function MotionStudio({ client = motionClient, id }: { client?: MotionStudioClient; id: string }) {
   const { view, loading, saving, save, load, refresh, updateLooks, error, selection, select, scores, rememberScores, readScores } = useProject(client, id);
   const [collapsed, setCollapsed] = useState(false);
   const [panel, setPanel] = useState<"parts" | "brand" | "lineup" | "report" | "score" | "look" | "audit" | "progress">();
-  const [changes, setChanges] = useState<Drafts>({});
+  const [changes, setChanges] = useDrafts<Drafts[string]>(`${id} changes`);
   const [, setTime] = useState(0);
   const jump = useRef<((t: number) => void) | null>(null);
   const ask = useRef<HTMLInputElement>(null);
@@ -40,7 +41,7 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
   const [makerId, setMakerId] = useState("");
   const [auditorId, setAuditorId] = useState("");
   const [fixRounds, setRounds] = useState(1);
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [drafts, setDrafts] = useDrafts<string>(`${id} instructions`);
   const [pendingScores, setPendingScores] = useState<number[]>([]);
   const [moveNotice, setMoveNotice] = useState<{ revision: number; text: string }>();
   const [runMode, setRunMode] = useState<"sent" | "following">();
@@ -83,17 +84,12 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
     window.addEventListener("drop", block);
     return () => { window.removeEventListener("dragover", block); window.removeEventListener("drop", block); };
   }, []);
+  // Only closing or reloading the tab loses work. Inside the app the drafts are kept and queued edits still save.
   useEffect(() => {
     if (!dirty) return;
     const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = true; };
-    const leave = (e: MouseEvent) => {
-      const link = e.target instanceof Element && e.target.closest("a[href]");
-      if (link && !e.defaultPrevented && !e.metaKey && !e.ctrlKey && !e.shiftKey && link.getAttribute("target") !== "_blank" &&
-          !link.hasAttribute("download") && !window.confirm("Leave and discard your unsaved changes?")) e.preventDefault();
-    };
     window.addEventListener("beforeunload", warn);
-    document.addEventListener("click", leave, true);
-    return () => { window.removeEventListener("beforeunload", warn); document.removeEventListener("click", leave, true); };
+    return () => window.removeEventListener("beforeunload", warn);
   }, [dirty]);
 
   useEffect(() => {
@@ -133,8 +129,14 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
       }
     }
     client.models().then(rows => ready(rows), e => ready(null, e));
-    return () => { current = false; active.current?.controller.abort(); active.current = null; };
-  }, [client, id]);
+    return () => {
+      current = false;
+      const job = active.current;
+      job?.controller.abort(); active.current = null;
+      // The server has this instruction, so it isn't a draft any more.
+      if (job?.run && job.sent !== undefined) setDrafts(all => ({ ...all, [job.sent!]: "" }));
+    };
+  }, [client, id, setDrafts]);
 
   const maker = models?.find(m => m.id === makerId && m.available && eligible(m, "maker"));
   const auditor = models?.find(m => m.id === auditorId && m.available && eligible(m, "auditor") && m.id !== makerId);
@@ -196,7 +198,7 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
     };
     if (!live && auditor) input.lineup.push({ model: auditor.id, role: "auditor" });
     const controller = new AbortController();
-    const job: Job = { controller, input, run: live?.id };
+    const job: Job = { controller, input, run: live?.id, sent: live ? undefined : parts.join(",") };
     active.current = job;
     setMoveNotice(undefined);
     const following = !!live;
@@ -579,7 +581,7 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
           <input ref={ask} className="h-11 min-w-0 flex-1 truncate bg-transparent px-1 text-base outline-none placeholder:text-muted-foreground"
             aria-label={selection.length ? "Change only the selection" : revision ? "Ask for a change" : "What should it recreate?"}
             placeholder={selection.length ? `Change ${name}…` : "Ask for a change…"}
-            value={draft} readOnly={running} onChange={e => setDrafts({ ...drafts, [scope]: e.target.value })} />
+            value={draft} readOnly={running} onChange={e => setDrafts(all => ({ ...all, [scope]: e.target.value }))} />
           <Button icon={SlidersHorizontal} size="lg" variant="quiet" className="min-w-11 px-3 text-sm" pressed={panel === "lineup"}
             onClick={() => setPanel(panel === "lineup" ? undefined : "lineup")}><span className="max-w-48 truncate max-md:sr-only">{maker?.label}{auditor && ` + ${auditor.label}`} · Lineup</span></Button>
           {running ? <Button size="lg" icon={Square} busy={phase === "Stopping"} onClick={stop}>Stop</Button> :

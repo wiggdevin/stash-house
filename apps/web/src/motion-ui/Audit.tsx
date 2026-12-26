@@ -71,10 +71,8 @@ export function Audit({ review, inProgress, ...actions }: Actions & { review: Re
   return <section aria-label="Audit" className="grid min-w-0 gap-stack py-float text-sm leading-relaxed wrap-anywhere">
     <h3 className="text-base font-semibold">{inProgress && `V${revision} · `}{label}</h3>
     {detail && <p>{detail}</p>}
-    {check !== "unfinished" && <>
-      {!!audit?.findings.length && <Findings audit={audit} {...actions} />}
-      {previous && <EarlierFindings {...previous} {...actions} />}
-      {audit?.summary && <p className="text-muted-foreground">{audit.summary}</p>}
-    </>}
+    {check !== "unfinished" && !!audit?.findings.length && <Findings audit={audit} {...actions} />}
+    {previous && <EarlierFindings {...previous} {...actions} />}
+    {check !== "unfinished" && audit?.summary && <p className="text-muted-foreground">{audit.summary}</p>}
   </section>;
 }

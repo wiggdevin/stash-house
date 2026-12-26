@@ -26,6 +26,7 @@ export function useProject(client: MotionStudioClient, id: string) {
   const [selection, select] = useState<string[]>([]);
   const sequence = useRef(0);
   const opening = useRef(false);
+  const failed = useRef(false);
   const queue = useRef<Promise<boolean> | null>(null);
   const load = useCallback(async (known?: Project, revision?: number) => {
     const n = ++sequence.current;
@@ -40,7 +41,7 @@ export function useProject(client: MotionStudioClient, id: string) {
       if (n !== sequence.current) return;
       // A fresh project read also brings audit and score changes. Only an explicit
       // media refresh needs a new document for an already displayed revision.
-      if (!known && latest.current?.revision === at && (!at || latest.current.preview)) {
+      if (!known && !failed.current && latest.current?.revision === at && (!at || latest.current.preview)) {
         const next = { ...latest.current, project: projectNow() };
         latest.current = next;
         setView(next);
@@ -56,12 +57,15 @@ export function useProject(client: MotionStudioClient, id: string) {
       }
       const next = { project: projectNow(), revision: at, preview, urlsExpireAt: version && Object.keys(version.urls).length ? version.urlsExpireAt : undefined, generation: n };
       latest.current = next;
+      failed.current = false;
       setView(next);
       select(ids => ids.every(p => preview?.parents.has(p)) ? ids : []);
       setError("");
       return next;
     } catch (e) {
-      if (n === sequence.current) setError(`Couldn’t open this version. ${problem(e)} Try reloading the project.`);
+      if (n !== sequence.current) return;
+      if (known) failed.current = true; // This revision may be on screen with a dead frame, so Reload builds it again.
+      setError(`Couldn’t open this version. ${problem(e)} Try reloading the project.`);
     } finally {
       if (n === sequence.current) { opening.current = false; setLoading(false); }
     }
@@ -81,7 +85,8 @@ export function useProject(client: MotionStudioClient, id: string) {
 
   useEffect(() => {
     void load();
-    return () => { sequence.current++; latest.current = undefined; };
+    // Edits that are still queued finish after the page is left, each on the version before it.
+    return () => { if (!queue.current) sequence.current++; };
   }, [load]);
   useEffect(() => {
     const clear = (e: KeyboardEvent) => {

@@ -6,8 +6,10 @@ import { MotionHome } from "@/motion-ui/MotionHome";
 import { MotionStudio } from "@/motion-ui/MotionStudio";
 import { motionClient, MotionError, scoreText, type MotionStudioClient, type RunEvent, type RunInput } from "@/motion-ui/client";
 import { buildPreview } from "@/motion-ui/preview";
+import { linkedCopy } from "@/motion-ui/properties";
 import { renderUI } from "../ui/render";
 import { ad, card, COLOUR_CLIP } from "../../../../packages/maker/test/fixtures/motion-studio";
+import { forgetDrafts } from "@/motion-ui/drafts";
 import { memoryClient } from "./memory";
 
 const push = vi.hoisted(() => vi.fn());
@@ -29,7 +31,7 @@ beforeEach(() => {
   vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
   vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
 });
-afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); push.mockClear(); });
+afterEach(() => { cleanup(); forgetDrafts(); vi.restoreAllMocks(); vi.unstubAllGlobals(); push.mockClear(); });
 
 async function open(client = memoryClient()) {
   const { id } = await client.create({ source: { file: video() }, request: "Match it" }, () => {}, signal());
@@ -1403,7 +1405,7 @@ it("shows the current seat, next turn and phase through the loop, keeping answer
   expect(value("Playhead")).toBe("1000");
 });
 
-it.each(["passed", "open"] as const)("opens the preceding stored findings from a %s report across intermediate saves", async check => {
+it.each(["passed", "open", "unfinished"] as const)("opens the preceding stored findings from a %s report across intermediate saves", async check => {
   const client = memoryClient();
   await client.create({ source: { file: video() }, request: "Match it" }, () => {}, signal());
   for (let baseRevision = 0; baseRevision < 6; baseRevision++) {
@@ -1419,11 +1421,11 @@ it.each(["passed", "open"] as const)("opens the preceding stored findings from a
   };
   const latest = versions.find(v => v.revision === 6)!;
   latest.check = check;
-  latest.audit = { model: "Astra", verdict: check === "passed" ? "pass" : "fix", summary: "Closing report.",
+  latest.audit = check === "unfinished" ? null : { model: "Astra", verdict: check === "passed" ? "pass" : "fix", summary: "Closing report.",
     findings: check === "open" ? [{ ...difference, issue: "Too early" }] : [], answers: null };
   renderUI(<MotionStudio client={client} id="1" />);
   await version(6);
-  click(/^Audit · Astra/);
+  click(check === "unfinished" ? "Audit · The check did not finish" : /^Audit · Astra/);
   expect(screen.queryByText("Too low")).toBeNull();
   if (check === "open") expect(button(/Too early/)).toBeTruthy();
   click("8 differences found in V3 · Maker reports 8 fixed");
@@ -1774,6 +1776,17 @@ it("preserves linked brand names through Copy and Brand edits, including a renam
   expect(value("Copy · kicker")).toBe("Only from River today");
   expect(value("Copy · logo")).toBe("Different");
   expect(screen.getByText("Not checked after editing")).toBeTruthy();
+});
+
+it.each([
+  ["Pebble, from {brand.name}", "Fresh, from Pebble", "Fresh, from {brand.name}"],
+  ["{brand.name} and Pebble", "Pebble", "{brand.name}"],
+  ["Pebble by {brand.name}", "Pebble by Pebble now", "Pebble by {brand.name} now"],
+  ["{brand.name} makes it", "Hello Pebble makes it", "Hello {brand.name} makes it"],
+  ["New from {brand.name}", "Pebble: new from Pebble", "Pebble: new from {brand.name}"],
+  ["{brand.name}", "Pebble Pebble", "{brand.name} Pebble"],
+])("keeps the link of the brand name in %s edited to %s", (template, value, expected) => {
+  expect(linkedCopy(template, "Pebble", value)).toBe(expected);
 });
 
 it("keeps a stored edit and reloads its preview without resubmitting", async () => {
@@ -2150,4 +2163,56 @@ it.each([false, true])("excludes only the sent scope from warnings (identical dr
   click("Ask");
   expect(button("Stop")).toBeTruthy();
   expect(leaving()).toBe(!other);
+});
+
+it("keeps what was typed when the router leaves the page", async () => {
+  const client = await open();
+  change(ask, "Not sent yet");
+  connect().hit("title");
+  change("Copy", "Not saved yet");
+  cleanup();
+  renderUI(<MotionStudio id="1" client={client} />);
+  await version(1);
+  expect(value(ask)).toBe("Not sent yet");
+  expect(leaving()).toBe(false);
+  connect().hit("title");
+  expect(value("Copy")).toBe("Not saved yet");
+});
+
+it("finishes queued edits after the page is left, and doesn't keep the sent instruction", async () => {
+  const client = await open(), finish = holdEdit(client);
+  connect().hit("title");
+  change("X", "10"); enter("X");
+  change("X", "20"); enter("X");
+  cleanup();
+  await finish();
+  await waitFor(async () => expect((await client.open("1")).revision).toBe(3));
+  expect((await client.version("1", 3)).spec.offsets).toEqual({ title: { x: 20, y: 0 } });
+  renderUI(<MotionStudio id="1" client={client} />);
+  await version(3);
+  expect(leaving()).toBe(true);
+  vi.spyOn(client, "run").mockImplementationOnce(async (_, __, ___, signal, started) => {
+    started?.("loop9");
+    await new Promise(resolve => signal.addEventListener("abort", resolve));
+  });
+  change(ask, "Sent");
+  click("Ask");
+  cleanup();
+  renderUI(<MotionStudio id="1" client={client} />);
+  await version(3);
+  expect(value(ask)).toBe("");
+});
+
+it("loads the component again with Reload after its media could not be renewed", async () => {
+  const client = await open();
+  vi.spyOn(client, "version").mockRejectedValueOnce(new Error("Expired"));
+  const frame = connect();
+  await act(async () => frame.reply({ type: "error", message: "Expired" }));
+  await screen.findByRole("alert");
+  click("Reload");
+  await waitFor(() => expect(client.version).toHaveBeenCalledTimes(2));
+  const next = connect();
+  next.reply({ type: "settled", seq: next.latest("seek").seq });
+  expect(frame.frame.isConnected).toBe(false);
+  expect(screen.queryByRole("alert")).toBeNull();
 });

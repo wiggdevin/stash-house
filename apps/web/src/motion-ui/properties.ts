@@ -25,15 +25,33 @@ export function activeRange(p: Preview, parts: string[]) {
   return { start: scene?.startMs ?? 0, end: scene?.endMs ?? p.spec.durationMs };
 }
 
-// Reinsert only names that were linked in the original copy, leaving literal names alone.
+// Reinsert only names that were linked in the original copy, leaving literal names alone. A name in the
+// unchanged start or end of the copy is the same one as before. The others are matched in their order.
 export function linkedCopy(template: string, name: string | undefined, value: string) {
   const token = "{brand.name}";
   if (!name || !template.includes(token)) return value;
-  const linked = template.split(token).flatMap((piece, i) => [
-    ...(i ? [true] : []), ...piece.split(name).slice(1).map(() => false),
-  ]);
+  const places = (text: string) => {
+    const list: number[] = [];
+    for (let at = text.indexOf(name); at >= 0; at = text.indexOf(name, at + name.length)) list.push(at);
+    return list;
+  };
+  let before = "";
+  const names: { at: number; linked: boolean }[] = [];
+  template.split(token).forEach((piece, i) => {
+    if (i) { names.push({ at: before.length, linked: true }); before += name; }
+    names.push(...places(piece).map(at => ({ at: before.length + at, linked: false })));
+    before += piece;
+  });
+  const rest = new Set(names), moved = value.length - before.length;
+  const known = places(value).map(at => {
+    const same = [...rest].filter(n => (n.at === at && value.startsWith(before.slice(0, at + name.length))) ||
+      (n.at + moved === at && value.endsWith(before.slice(n.at))));
+    same.forEach(n => rest.delete(n));
+    return same.length ? same.some(n => n.linked) : undefined;
+  });
+  const others = [...rest];
   let i = 0;
-  return value.replaceAll(name, () => linked[i++] ? token : name);
+  return value.replaceAll(name, () => (known[i++] ?? others.shift()?.linked) ? token : name);
 }
 
 export function properties(p: Preview, parts: string[], at: number) {
