@@ -5,7 +5,7 @@
 import type { MediaRef, MotionStudioColor, MotionStudioSlot, MotionStudioSpec, MotionStudioStyle, MotionStudioTrack } from "@stash/schema";
 import { escAttr, escText } from "../site/nodes";
 import { isInlineTag, isMediaTag, partsWithin, readMotionMarkup, wordsOf, type MotionEl, type MotionMarkup, type MotionNode } from "./markup";
-import { brandFamily, familyCss, motionFonts, ownFamily } from "./fonts";
+import { brandFamily, familyCss, leansUpright, motionFonts, ownFamily } from "./fonts";
 import { countMembers, firstFrameCss, membersOf, motionAt, oneLine, planMotion, splitCopy, staggerDelay, startMs, type MotionDoc, type MotionDocTrack } from "./runtime";
 
 export type MotionAssetKind = "image" | "video" | "audio" | "font";
@@ -218,7 +218,8 @@ export function motionCss(spec: MotionStudioSpec, markup: MotionMarkup, assets: 
     const url = assets[`font:${token}:${i}`];
     if (url) rules.push(`@font-face{font-family:"${brandFamily(S, token)}";src:${cssUrl(url)};font-weight:${Array.isArray(f.weight) ? f.weight.join(" ") : f.weight};font-style:${f.style};font-display:block}`);
   });
-  for (const { key, font, style, range } of motionFonts(spec)) {
+  const carried = motionFonts(spec);
+  for (const { key, font, style, range } of carried) {
     const url = assets[key];
     if (url) rules.push(`@font-face{font-family:"${ownFamily(S, font)}";src:${cssUrl(url)};font-weight:${font.weight.join(" ")};font-style:${style};font-display:block;unicode-range:${range}}`);
   }
@@ -234,6 +235,7 @@ export function motionCss(spec: MotionStudioSpec, markup: MotionMarkup, assets: 
     `${S} .sm-media{display:block;overflow:hidden}`, `${S} .sm-frame{display:block;position:absolute;left:0;top:0;width:100%;height:100%;overflow:hidden}`,
     `${S} .sm-frame>*{display:block;position:absolute;left:0;top:0;width:100%;height:100%;object-fit:cover}`, `${S} .sm-crop>*{object-fit:fill;visibility:hidden}`,
   );
+  if (leansUpright(carried)) rules.push(`${S} .sm-stage,${S} .sm-stage *{font-synthesis-style:auto}`);
   for (const [part, { el }] of markup.parts) {
     const at = `${S} [data-part="${part}"]`, style = spec.styles[part] ?? {}, fit = spec.fit[part], css: [string, string][] = [], offset = spec.offsets[part];
     if (isInlineTag(el.tag) && !fit) css.push(["display", "inline-block"]);

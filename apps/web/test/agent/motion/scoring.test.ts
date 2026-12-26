@@ -203,6 +203,7 @@ describe("what is said of a score", () => {
     const maker = text({}), chosen = text({ selection: ["other"] }), auditor = text({ role: "auditor", model: "gpt-6.3-astra" });
     for (const b of [maker, auditor]) for (const c of miss.corrections) expect(b).toContain(c);
     expect(maker).toContain("What the person asked for comes before the video."); expect(auditor).toContain("They are not your verdict and do not decide it");
+    expect(auditor).toContain("Its typeface is a finding only when another font of that list is clearly closer");
     expect(auditor).toContain("Where it lists what could not be read, look there first");
     expect(chosen).toContain(miss.corrections[1]); expect(chosen).not.toContain(miss.corrections[0]);
   });
