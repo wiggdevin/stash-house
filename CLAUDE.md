@@ -5,6 +5,7 @@ Use **wiggdevin/stash-house** as the sole development repository. Start from the
 before editing. Do not log raw remote URLs. Older exports and deployment checkouts are
 off limits for development. This file also provides the instructions for `AGENTS.md`.
 
+The [project profile](docs/agents/project.md) lists the stage and traits.
 Read [verification](architecture/verification.md) and the relevant [architecture notes](architecture/README.md).
 For UI changes use the [design system guide](architecture/design-tokens.md), the components in `@/ui` and the local `/design` reference.
 
