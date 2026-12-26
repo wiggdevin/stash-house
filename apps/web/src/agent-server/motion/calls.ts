@@ -84,14 +84,29 @@ async function answer(scope: StoreScope, store: MotionStore, run: MotionRun, tok
   return commit({ scope, store, run, project, token, tool, baseRevision, signal, until }, parsed.success ? checkEdit(from, { op: "patch", parts, patch: parsed.data }) : { ok: false, problems: issueLines(parsed.error.issues, "patch") }, from, new Set(parsed.data?.slots?.map((s) => s.id)));
 }
 
-const ASKED = { hover: /\bhover(?:s|ed|ing)?\b/g, click: /(?<!cursor )\b(?:click(?:s|ed|ing|able)?|tap(?:s|ped|ping|pable)?)\b/g, press: /(?<!cursor )\bpress(?:es|ed|ing)?\b(?! (?:release|kit|coverage|page|logo|quote))/g, interaction: /\binteract(?:s|ive|ion|ions|ivity)?\b/g };
-/** A "no" shortly before the word, in the same part of the sentence. */
-const NEGATED = /(?:\b(?:no|not|never|without|remove|disable|instead of|rather than)\b|\bnon-|n['’]t\b)[^,:]{0,30}$/;
-const BY: Record<keyof typeof ASKED, readonly string[]> = { hover: ["hover"], click: ["click", "press"], press: ["press", "click"], interaction: ["hover", "press", "click"] };
-/** Which interactions a text asks for (true) or turns down (false). The last word on each counts. */
-function askedFor(text: string): Partial<Record<keyof typeof ASKED, boolean>> {
+const ASKED = { hover: /\bhover(?:s|ed|ing)?\b/g, click: /(?<!cursor )\b(?:click(?:s|ed|ing|able)?|tap(?:s|ped|ping|pable)?)\b(?![ -]water\b)/g, press: /(?<!cursor |(?<!\b(?:long|on))-)\bpress(?:es|ed|ing)?\b(?![ -](?:release|kit|coverage|page|logo|quote))/g, interaction: /\binteract(?:s|ive|ion|ions|ivity)?\b/g };
+/** A "no" before the word, in the same part of the sentence. "Skip", "drop", "turn off" and "nothing" have to stand closer. */
+const NEGATED = /(?:(?:\b(?:no|not|never|without|remove|disable|instead of|rather than)\b|\bnon-|n['’]t\b|\b(?:nothing|none)\b)[^,:]{0,30}|\b(?:skip|drop|turn off)\s+(?:(?:the|any|all)\s+)?)$/;
+/** A "no" after the word: "is not needed". */
+const UNWANTED = /^(?:\s+(?:states?|effects?))?\s+(?:is not|are not|isn['’]t|aren['’]t)\s+(?:needed|wanted|required|necessary)\b/;
+/** All that stands between two words of one list, such as "hover, click or press". */
+const LIST = /^(?:[\s,/&]|\b(?:or|and|nor|states?|effects?)\b)*$/;
+const BY: Record<keyof typeof ASKED, readonly string[]> = { hover: ["hover"], click: ["click", "press"], press: ["press", "click"], interaction: ["hover", "press", "click", "scroll", "inview"] };
+/** Which interactions the texts ask for (true) or turn down (false), oldest first. The last word on each counts. */
+function askedFor(texts: readonly string[]): Partial<Record<keyof typeof ASKED, boolean>> {
   const out: Partial<Record<keyof typeof ASKED, boolean>> = {};
-  for (const clause of text.toLowerCase().split(/[.;!?\n]|\bbut\b/)) for (const [kind, words] of Object.entries(ASKED)) for (const m of clause.matchAll(words)) out[kind as keyof typeof ASKED] = !NEGATED.test(clause.slice(0, m.index));
+  // Words in double quotes are copy for the piece.
+  for (const clause of texts.join("\n").toLowerCase().replace(/"[^"\n]*"|“[^”\n]*”/g, " ").split(/[.;!?\n]|\bbut\b/)) {
+    const found = Object.entries(ASKED).flatMap(([kind, words]) => [...clause.matchAll(words)].map((m) => ({ kind: kind as keyof typeof ASKED, at: m.index, end: m.index + m[0].length, no: false }))).sort((a, b) => a.at - b.at);
+    const listed = (i: number) => i > 0 && LIST.test(clause.slice(found[i - 1]!.end, found[i]!.at));
+    found.forEach((f, i) => { f.no = NEGATED.test(clause.slice(0, f.at)) || (listed(i) && found[i - 1]!.no); });
+    for (let i = found.length - 1; i >= 0; i--) { const f = found[i]!; f.no ||= UNWANTED.test(clause.slice(f.end)); if (f.no && listed(i)) found[i - 1]!.no = true; }
+    found.forEach((f, i) => {
+      out[f.kind] = !f.no;
+      // "Not interactive" turns every one down; "no click interaction" only the click.
+      if (f.kind === "interaction" && f.no && !(i > 0 && /^\s*$/.test(clause.slice(found[i - 1]!.end, f.at)))) out.hover = out.click = out.press = false;
+    });
+  }
   return out;
 }
 /** Whether anything differs between the two markers of an interaction. Footage may, and cannot be told from the spec. */
@@ -101,17 +116,18 @@ function moves(spec: MotionStudioSpec, from: number, to: number): boolean {
   const at = (ms: number) => JSON.stringify(motionAt(doc, plan, ms)), first = at(from);
   return Array.from({ length: 8 }, (_, i) => from + ((to - from) * (i + 1)) / 8).some((ms) => at(ms) !== first);
 }
-/** An interaction that was asked for and that the piece does not have, or that shows nothing. What this run was told comes before the project's request. */
-export function interactionWarnings(request: string, instruction: string, spec: MotionStudioSpec, selected: boolean): string[] {
-  const asked = { ...askedFor(request), ...askedFor(instruction) }, at = new Map(spec.markers.map((m) => [m.id, m.t]));
-  const fix = selected ? "A run on selected parts cannot add or change interactions. Run again with no parts selected." : "Send the whole spec to fix this; a patch cannot.";
+/** An interaction that was asked for and that the piece does not have, or that shows nothing. `texts` are the request and what each run was told, oldest first. */
+export function interactionWarnings(texts: readonly string[], spec: MotionStudioSpec): { notes: string[]; missing: boolean } {
+  const asked = askedFor(texts), at = new Map(spec.markers.map((m) => [m.id, m.t]));
   const named = (Object.keys(BY) as (keyof typeof BY)[]).filter((k) => asked[k]);
+  let missing = false;
   // "Interactive, on click" is one wish, and the trigger is the clearer half of it.
-  return (named.length > 1 ? named.filter((k) => k !== "interaction") : named).flatMap((kind) => {
+  const notes = (named.length > 1 ? named.filter((k) => k !== "interaction") : named).flatMap((kind) => {
     const own = spec.interactions.filter((i) => BY[kind].includes(i.trigger));
-    if (!own.length) return [`${kind === "interaction" ? "An interaction was asked for, but the piece has none that a visitor can use." : `A ${kind} interaction was asked for, but the piece has none.`} ${fix}`];
+    if (!own.length) { missing = true; return [kind === "interaction" ? "An interaction was asked for, but the piece has none that a visitor can use." : `A ${kind} interaction was asked for, but the piece has none.`]; }
     return own.some((i) => moves(spec, at.get(i.from)!, at.get(i.to)!)) ? [] : [`The ${own[0]!.trigger} interaction changes nothing between its two markers.`];
   });
+  return { notes, missing };
 }
 
 /** What keeps a report from being used: a finding about nothing in the piece, or at no time of it. */
@@ -148,12 +164,14 @@ async function commit(h: Handing, sent: Checked, base: MotionStudioSpec | null, 
     if (!checked.ok) return refuse(checked.problems);
     const hidden = base ? hiddenOwn(checked.spec, base) : [];
     if (hidden.length) return refuse(hidden);
-    const measured = store.measurement(project.id), remarks = [...interactionWarnings(project.request, run.instruction, checked.spec, run.selection !== null), ...kept.notes, ...footageNotes(checked.spec, measured ? (JSON.parse(measured) as Measurement) : null), ...filled.notes], v = store.commitVersion(run.id, h.token, h.tool, h.baseRevision, { ...checked.draft, warnings: [...new Set([...remarks, ...(only ? sent.draft : checked.draft).warnings ?? []])] });
+    const measured = store.measurement(project.id), wished = interactionWarnings([project.request, ...store.instructions(project.id)], checked.spec), remarks = [...wished.notes, ...kept.notes, ...footageNotes(checked.spec, measured ? (JSON.parse(measured) as Measurement) : null), ...filled.notes], v = store.commitVersion(run.id, h.token, h.tool, h.baseRevision, { ...checked.draft, warnings: [...new Set([...remarks, ...(only ? sent.draft : checked.draft).warnings ?? []])] });
     // From here on the version is stored. Its score is told when it is there, and nothing goes wrong without it.
     const live = motionGlobals().runs.get(run.id), scoring = live?.stored(v) ?? null, images = sheets(filled.cuts, h.signal).catch(() => []);
     const done = `Stored as revision ${v.revision} (${v.bytes} bytes). A further change must send baseRevision ${v.revision}.${pictures(filled.cuts)}`;
     const said = `${done}${scoring ? await scoreNote(run, v, scoring, h.until, h.signal, BRIEF_PAGE_BYTES - Buffer.byteLength(done)) : ""}`;
-    return { text: v.warnings.length ? listProblems(`${said}\n\nThe check has these remarks. They do not stop anything; look at them if you have time:`, v.warnings, BRIEF_PAGE_BYTES) : said, images: await images };
+    // How to add what is missing is for the model only; the stored warning is read by the person.
+    const fix = !wished.missing ? [] : [run.selection ? "A run on selected parts cannot add or change interactions. Run again with no parts selected." : "To add a missing interaction, send the whole spec; a patch cannot."], remarked = [...fix, ...v.warnings];
+    return { text: remarked.length ? listProblems(`${said}\n\nThe check has these remarks. They do not stop anything; look at them if you have time:`, remarked, BRIEF_PAGE_BYTES) : said, images: await images };
   } catch (e) { if (uploads.length) deleteUploads(uploads, getStore(scope)); throw e; }
 }
 const LATER = Symbol("not measured yet");

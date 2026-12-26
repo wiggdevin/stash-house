@@ -28,7 +28,9 @@ Code is the source; this note holds the rules it must keep.
   or a match.
 - An edit limited to some parts cannot change the others.
 - One playhead: an interaction's states are stretches of the timeline after the entrance. A requested hover, click or
-  press that a hand-in lacks, or that changes nothing, is stored as a warning (`interactionWarnings` in `calls.ts`).
+  press that a hand-in lacks, or that changes nothing, is stored as a warning (`interactionWarnings` in `calls.ts`). It reads the
+  request and what every run was told, oldest first; the last word counts, and quoted text is copy. The stored words are
+  for the person; how to fix it goes only in the answer to the model.
   A piece made longer than its video by such states misses the score's length gate.
 - Motion pages and routes have the `operator` policy.
 - DeepSeek makes but never audits, and its runs end within 20 minutes.

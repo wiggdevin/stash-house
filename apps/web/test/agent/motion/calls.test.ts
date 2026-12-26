@@ -208,7 +208,7 @@ describe("what a model is told", () => {
 
 describe("interactions", () => {
   const still = { ...FORMAT_EXAMPLE, tracks: FORMAT_EXAMPLE.tracks.filter((t) => t.id !== "more-grows") }, none = spec();
-  const warned = (request: string, s: MotionStudioSpec = none, instruction = "", selected = false) => interactionWarnings(request, instruction, s, selected);
+  const warned = (request: string, s: MotionStudioSpec = none, ...told: string[]) => interactionWarnings([request, ...told], s).notes;
   it("are shown by the example: an entrance that comes to rest, and a named button that starts from that rest", () => {
     const v = validateMotionSpec(FORMAT_EXAMPLE), { markup } = readMotionMarkup(FORMAT_EXAMPLE.html);
     expect(v.ok).toBe(true);
@@ -218,26 +218,36 @@ describe("interactions", () => {
     expect(warned("Grow the button on hover", FORMAT_EXAMPLE)).toEqual([]);
   });
   it("are warned about when they are asked for and missing, or show nothing", () => {
-    for (const ask of ["Lift the card on hover.", "Open it when clicked", "Make the buttons clickable", "Tap to flip", "It shrinks while pressed", "Make it interactive", "Don't autoplay, play it on click", "No sound, but react to hovering", "Add a drop shadow on hover", "Open the drop-down on click"]) expect(warned(ask), ask).toEqual([expect.stringContaining("the piece has none")]);
-    for (const ask of ["Rebuild it", "Autoplay it on load, looping", "No hover effects", "Without any click or hover", "It should not be interactive", "Keep it non-interactive", "Don't react to clicks", "Play on load instead of on click", "Animate the cursor clicking", "Add our press release headline", "An impressive express delivery card"]) expect(warned(ask), ask).toEqual([]);
+    for (const ask of ["Lift the card on hover.", "Open it when clicked", "Make the buttons clickable", "Tap to flip", "It shrinks while pressed", "Make it interactive", "Don't autoplay, play it on click", "No sound, but react to hovering", "Add a drop shadow on hover", "Open the drop-down on click", "Remove the hover, add a click", "Remove the bounce, add a hover", "A skip button that reacts on click", "Open it on long-press", "No click interaction, lift on hover"]) expect(warned(ask), ask).toEqual([expect.stringContaining("the piece has none")]);
+    for (const ask of ["Rebuild it", "Autoplay it on load, looping", "No hover effects", "Without any click or hover", "It should not be interactive", "Keep it non-interactive", "Don't react to clicks", "Play on load instead of on click", "Animate the cursor clicking", "Add our press release headline", "An impressive express delivery card",
+      "Hover is not needed.", "Click isn't needed", "Hover and click aren't required", "Nothing interactive", "None of it should be clickable", "Turn off hover", "skip the hover", "Drop the click", "no hover, click or press", "no interactions, hover states or clicks",
+      'The headline reads "Click here"', "Show cold-pressed coffee", "On tap water day", "Add the press-kit title"]) expect(warned(ask), ask).toEqual([]);
     expect(warned("Lift it on hover, open it on click")).toHaveLength(2);
     expect(warned("Lift it on hover and make it interactive")).toHaveLength(1);
     // The later word wins.
     expect(warned("Lift it on hover", none, "Remove the hover")).toEqual([]);
     expect(warned("Rebuild it", none, "Now open it on click")).toHaveLength(1);
+    expect(warned("Lift it on hover", none, "Remove the hover", "Make the title red")).toEqual([]);
+    expect(warned("Lift it on hover", none, "Make it not interactive")).toEqual([]);
+    expect(warned("Make it interactive, tied to scroll", { ...FORMAT_EXAMPLE, interactions: FORMAT_EXAMPLE.interactions.map((i) => (i.trigger === "hover" ? { id: "scrub", trigger: "scroll" as const, from: i.from, to: i.to } : i)) })).toEqual([]);
     expect(warned("Lift it on hover", still)).toEqual(["The hover interaction changes nothing between its two markers."]);
     // Another trigger is not the one asked for.
     expect(warned("Open it on click", FORMAT_EXAMPLE)).toHaveLength(1);
   });
   it("stores the warning with the version, and a selected run says what it cannot do", async () => {
     const source = project().source, p = motion().createProject({ title: "Clip", request: "Lift the card on hover", source, brief: [] });
-    await send(informed(p.id), "motion_submit_spec", { baseRevision: 0, spec: none });
-    expect(motion().version(p.id, 1)!.warnings).toContain("A hover interaction was asked for, but the piece has none. Send the whole spec to fix this; a patch cannot.");
+    expect((await send(informed(p.id), "motion_submit_spec", { baseRevision: 0, spec: none })).text).toContain("send the whole spec; a patch cannot.");
+    expect(motion().version(p.id, 1)!.warnings).toContain("A hover interaction was asked for, but the piece has none.");
     const part = informed(p.id, { baseRevision: 1, selection: ["card"] });
     expect((await send(part, "motion_submit_spec", { baseRevision: 1, spec: FORMAT_EXAMPLE })).status).toBe(403);
-    expect((await send(part, "motion_patch_spec", { baseRevision: 1, patch: fade() })).text).toContain("A run on selected parts cannot add or change interactions.");
-    expect(motion().version(p.id, 2)!.warnings.join()).toContain("Run again with no parts selected.");
+    expect((await send(part, "motion_patch_spec", { baseRevision: 1, patch: fade() })).text).toContain("Run again with no parts selected.");
+    expect(motion().version(p.id, 2)!.warnings.join()).not.toContain("Run again");
     expect(briefPages(motion().project(p.id)!, part.run, () => motion().base(p.id, 2)).join("\n")).toContain("this run cannot add it");
+    motion().endRun(part.run.id, "done");
+    const withdrawn = informed(p.id, { baseRevision: 2, instruction: "Remove the hover" });
+    await send(withdrawn, "motion_submit_spec", { baseRevision: 2, spec: none }); motion().endRun(withdrawn.run.id, "done");
+    await send(informed(p.id, { baseRevision: 3, instruction: "Make the title red" }), "motion_submit_spec", { baseRevision: 3, spec: none });
+    expect(motion().version(p.id, 4)!.warnings.join()).not.toContain("interaction");
   });
   it("are taught to the maker, and checked by the auditor", async () => {
     const p = project(); await send(informed(p.id), "motion_submit_spec", { baseRevision: 0, spec: spec() });

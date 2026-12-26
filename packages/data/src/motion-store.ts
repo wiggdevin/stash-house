@@ -252,6 +252,10 @@ export class MotionStore {
   loopRuns(loopId: string): MotionRun[] {
     return this.store.prepare(`SELECT * FROM motion_runs WHERE ${OWN} AND user_id = :actor AND loop_id = ? ORDER BY rowid`).all(loopId).map(toRun);
   }
+  /** What each run on a project was told beyond the request, oldest first. */
+  instructions(projectId: string): string[] {
+    return this.store.prepare(`SELECT instruction FROM motion_runs WHERE ${OWN} AND project_id = ? AND instruction <> '' ORDER BY rowid`).all(projectId).map((r) => String(r.instruction));
+  }
   /** Every run that audited a version of the project, was asked to have one audited, or answered an audit, in order. Versions belong to the workspace, and so does what was found about them. */
   auditRuns(projectId: string): MotionRun[] {
     return this.store.prepare(`SELECT * FROM motion_runs WHERE ${OWN} AND project_id = ? AND (role = 'auditor' OR auditor IS NOT NULL) ORDER BY rowid`).all(projectId).map(toRun);
