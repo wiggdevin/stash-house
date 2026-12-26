@@ -60,8 +60,8 @@ matches, or `{"ready":false}` (503), and never why. It answers this machine only
 The pages must answer too: 200 with sign-in off, 403 with sign-in on. With sign-in on nothing here
 looks behind the sign-in, so open the app once by hand after a switch.
 
-- A release from before the health route answers 404 there. It can still be the old release while sign-in
-  is off. With sign-in on, both releases must have the route.
+- A release from before the health route answers 404 there with sign-in off, and can still be the old
+  release. With sign-in on it answers 403 like a broken one, so then both releases must have the route.
 - The web job needs `STASH_DB`, `STASH_CANVAS_DB` and `STASH_STORE_MEDIA`. Without `STASH_CANVAS_DB` it looks
   for canvas.db inside the release folder and reports not ready.
 - Build a release with the `STASH_AUTH_MODE` it will run with.

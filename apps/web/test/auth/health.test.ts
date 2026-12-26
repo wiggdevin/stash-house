@@ -36,7 +36,9 @@ async function serve(): Promise<{ base: string; ask: () => Promise<{ ok: boolean
     return to === PATH ? health.GET(req) : to === "/api/items" ? items(req) : new Response("page", { status: to === "/" ? 200 : 404 });
   };
   const webPort = await listen(createHttpServer(async (q, s) => {
-    const res = await app(new NextRequest(`http://${q.headers.host}${q.url}`, { method: q.method, headers: q.headers as Record<string, string> }));
+    // Next adds these to every request, so the check has to accept them.
+    const added = { "x-forwarded-for": q.socket.remoteAddress!, "x-forwarded-host": q.headers.host!, "x-forwarded-port": String(webPort), "x-forwarded-proto": "http" };
+    const res = await app(new NextRequest(`http://${q.headers.host}${q.url}`, { method: q.method, headers: { ...added, ...(q.headers as Record<string, string>) } }));
     s.writeHead(res.status, { ...Object.fromEntries(res.headers), connection: "close" }); s.end(Buffer.from(await res.arrayBuffer()));
   }));
   const syncPort = await listen(createServer((s) => s.end()));
@@ -67,9 +69,12 @@ describe("the switch probe against a running server", () => {
 
   it("says only the state", async () => {
     const { base } = await serve(), read = async () => { const r = await fetch(base + PATH); return [r.status, r.headers.get("content-type"), r.headers.get("cache-control"), await r.text()]; };
+    const headers = async () => [...(await health.GET(local())).headers.keys()].sort();
     expect(await read()).toEqual([200, "application/json", "private, no-store", '{"ready":true}']);
+    expect(await headers()).toEqual(["cache-control", "content-type"]);
     removeDb("stash.db");
     expect(await read()).toEqual([503, "application/json", "private, no-store", '{"ready":false}']);
+    expect(await headers()).toEqual(["cache-control", "content-type"]);
     expect(existsSync(join(dir, "stash.db"))).toBe(false);
   });
 });
@@ -88,8 +93,7 @@ describe("with sign-in on, a loopback host", () => {
     "/api/%68ealth", "/%61pi/health", "/api%2Fhealth", "/api%2fhealth", "/api/health%2F", "/api/health%2f..%2fitems", "/api/health%00", "/api/health%20", "/api/health%3F", "/api/%2568ealth", "/api/health/..%2fitems", "/api/health/../items", "/api/health/%2e%2e/items", "/api/health;/../items",
     "/api/health?x=1", "/api/health?ready=true",
   ])("refuses %s", (path) => {
-    const res = proxy(local(path));
-    expect([res.status, passed(res)]).toEqual([403, false]);
+    for (const method of METHODS) { const res = proxy(local(path, method)); expect([res.status, passed(res)], method).toEqual([403, false]); }
   });
 
   it("refuses every other method", () => {
@@ -98,7 +102,8 @@ describe("with sign-in on, a loopback host", () => {
 
   it.each<[string, Record<string, string>]>([
     ["another host", { host: "elsewhere.example" }], ["a host that starts like loopback", { host: "127.0.0.1.elsewhere.example" }], ["a host behind a user name", { host: "127.0.0.1@elsewhere.example" }], ["an empty host", { host: "" }],
-    ["a forwarded client", { "x-forwarded-for": "192.0.2.10" }], ["a forwarded host", { "x-forwarded-host": new URL(AUTH_ORIGIN).host }], ["forwarded https", { "x-forwarded-proto": "https" }], ["a tailnet header", { "tailscale-user-login": "fixture" }],
+    ["a forwarded client", { "x-forwarded-for": "192.0.2.10" }], ["a forwarded host", { "x-forwarded-host": new URL(AUTH_ORIGIN).host }], ["forwarded https", { "x-forwarded-proto": "https" }], ["a tailnet header", { "tailscale-user-login": "fixture" }], ["a Forwarded header", { forwarded: "for=192.0.2.10" }],
+    ["a prefetch header", { "x-middleware-prefetch": "1" }], ["an RSC header", { rsc: "1" }],
     ["another site's page", { origin: "https://elsewhere.example" }], ["a cross-site request", { "sec-fetch-site": "cross-site" }],
   ])("refuses the health path with %s", async (_name, headers) => {
     const res = proxy(local(PATH, "GET", headers));

@@ -41,6 +41,8 @@ describe("storesReady", () => {
       ["stash.db has no canvas receipt", () => change(db, "DELETE FROM schema_migrations WHERE version='workspace-canvas-v1'")],
       ["canvas.db is missing", () => drop(canvas)],
       ["canvas.db is not a database", () => writeFileSync(canvas, JUNK)],
+      ["STASH_CANVAS_DB names no database", () => vi.stubEnv("STASH_CANVAS_DB", join(dir, "elsewhere.db"))],
+      ["STASH_CANVAS_DB is not set", () => vi.stubEnv("STASH_CANVAS_DB", undefined)],
       ["canvas.db is from before workspaces", () => change(canvas, "DROP TABLE doc_updates; CREATE TABLE doc_updates (seq INTEGER PRIMARY KEY, name TEXT, data BLOB)")],
       ["the store marker is missing", () => rmSync(marker)],
       ["the store marker belongs to another store", () => writeFileSync(marker, "another-store")],

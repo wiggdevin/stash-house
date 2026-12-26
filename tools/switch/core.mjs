@@ -161,8 +161,7 @@ export async function probe(cfg, deps, tries) {
   const base = `http://127.0.0.1:${cfg.webPort}`, limit = tries ?? deps.probeTries;
   let last = {};
   for (let i = 1; i <= limit; i++) {
-    const [health, root, items, sync] = await Promise.all([httpStatus(base + "/api/health"), httpStatus(base + "/"), httpStatus(base + "/api/items?limit=1"), portAccepts(cfg.syncPort)]);
-    last = { health, root, items, sync, tries: i };
+    last = { health: await httpStatus(base + "/api/health"), root: await httpStatus(base + "/"), items: await httpStatus(base + "/api/items?limit=1"), sync: await portAccepts(cfg.syncPort), tries: i };
     if (serves(last) && last.sync) return { ok: true, ...last };
     if (i < limit) await deps.sleep(deps.probeGapMs);
   }

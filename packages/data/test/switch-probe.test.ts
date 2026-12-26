@@ -33,6 +33,7 @@ async function service(answers: Answers) {
   const syncPort = await listen(createServer((s) => s.end()));
   const webPort = await listen(createHttpServer((q, s) => {
     asked.push(`${q.method} ${q.headers.host} ${q.url}`);
+    if (q.url === "/api/health" && answers.health === 0) { q.socket.destroy(); return; }
     const status = { "/api/health": answers.health, "/": answers.root, "/api/items?limit=1": answers.items }[q.url!] ?? 500;
     s.writeHead(status, { connection: "close", ...(status === 303 ? { location: "/auth/sign-in" } : {}) }); s.end();
   }));
@@ -53,7 +54,11 @@ describe("switch probe", () => {
     ["stores that do not open, sign-in on", { ...GOOGLE, health: 503 }],
     ["a broken page", { ...OPEN, root: 500 }],
     ["a broken items route", { ...OPEN, items: 500 }],
-    ["one page served and one refused", { ...OPEN, items: 403 }],
+    ["the items refused and the page served", { ...OPEN, items: 403 }],
+    ["the page refused and the items served", { ...GOOGLE, items: 200 }],
+    ["a broken items route, sign-in on", { ...GOOGLE, items: 500 }],
+    ["a health check that fails", { ...OPEN, health: 500 }],
+    ["a health check that never answers", { ...OPEN, health: 0 }],
     ["pages that ask for a sign-in", { ...OPEN, root: 303, items: 401 }],
     ["a refused health check", { ...OPEN, health: 403 }],
     ["sign-in on, on a release from before the health route", { health: 403, root: 403, items: 403 }],

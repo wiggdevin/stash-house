@@ -12,7 +12,8 @@ function readRow(path: string, sql: string, ...args: string[]) {
 /**
  * Whether this server can work from its stores: stash.db and canvas.db open, and the store folder carries the marker
  * that belongs to this stash.db. The files are opened afresh and read-only each time, so one that was removed or
- * damaged since the start is noticed (the server's own handle would not show it), and a missing one is never made.
+ * damaged since the start is noticed (the server's own handle would not show it), and a missing one is never made. A
+ * stash.db swapped for another sound copy under a running server is not noticed.
  */
 export function storesReady(): boolean {
   try {
