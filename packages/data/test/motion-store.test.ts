@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { MOTION_STUDIO_LIMITS, MotionRunRequestSchema, type MotionRunRequest } from "@stash/schema";
+import { MOTION_RECEIPTS_MAX, MOTION_STUDIO_LIMITS, MotionCallResponseSchema, MotionRunRequestSchema, type MotionRunRequest } from "@stash/schema";
 import { deleteUploads, ensureMotionTables, MOTION_RUN_LIMITS, motionRunStored, MotionRunError, MotionStore, saveUpload, Store, sweepWorkspaceUploads, uploadExists, workspaceMediaPath, type MotionRunLimits } from "../src/index";
 import { fixtureMember, fixtureStore, MP4, PNG, tempDirs, type FixtureStore } from "./fixture-store";
 
@@ -23,6 +23,11 @@ beforeEach(() => {
   projectId = motion.createProject({ title: "T", request: "make it", source: source(store), brief: ["one", "two"] }).id;
 });
 afterEach(() => { store.db.close(); temps.clean(); });
+
+it("has a receipt for every picture that a run's calls can bring", () => {
+  const images = Array.from({ length: 4 }, () => ({ data: "", mimeType: "image/jpeg" })), fits = (n: number) => MotionCallResponseSchema.safeParse({ text: "", images: [...images, ...images].slice(0, n) }).success;
+  expect([fits(4), fits(5)]).toEqual([true, false]); expect(MOTION_RECEIPTS_MAX).toBeGreaterThanOrEqual(4 * MOTION_RUN_LIMITS.calls);
+});
 
 describe("the measurement of a project", () => {
   it("is kept whole with its project, and goes with the workspace's project", () => {

@@ -95,5 +95,5 @@ export const MOTION_CALL_MAX_BYTES = 6 * MOTION_STUDIO_LIMITS.maxBytes + 64 * 10
 
 export const MotionRunStatusSchema = z.enum(["running", "done", "stopped", "failed", "expired"]);
 export type MotionRunStatus = z.infer<typeof MotionRunStatusSchema>;
-/** Every picture a run can be shown: 3 for each of 20 looks at the video, 4 for each of 8 hand-ins, and those that show the look. */
-export const MOTION_RECEIPTS_MAX = 100;
+/** Room for every picture a run can be shown: up to 4 with each of its 80 calls. Pages of the brief bring pictures of the look each time they are read. */
+export const MOTION_RECEIPTS_MAX = 320;
