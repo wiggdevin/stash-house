@@ -6,6 +6,7 @@ import { SAVED_ITEMS_MAX, MADE_BOARD_ID, StashItemSchema, StoreScopeSchema, type
 import { assertOutsideDataHome, defaultStorePath, requireMediaLayout } from "./config";
 import { IDENTITY_SCHEMA } from "./auth-schema";
 import { getLibrary } from "./library";
+import { DRAFT_SQL } from "./drafts";
 import { CANVAS_PHASE_VERSION, CANVAS_UPDATE_SCHEMA, SYNC_GRANT_SCHEMA, requireRunAuthorityShape, withMakeCanvasForeignKey } from "./canvas-schema";
 import { WORKSPACE_SCHEMA, MEDIA_SCHEMA, STORE_PHASE_VERSION, TABLES_PHASE_VERSION, TENANT_TABLES } from "./workspace-schema";
 import { applyGenerationFollowSchema } from "./generation-follow";
@@ -600,6 +601,8 @@ export class Store {
       const prev = this.getItem(parsed.id), held = new Set(prev ? itemRefs(prev) : []), now = nowIso();
       for (const ref of new Set(itemRefs(parsed))) if (ref && !held.has(ref)) this.assertItemReference(ref);
       for (const boardId of parsed.boards) this.assertBoardReference(boardId);
+      // An edit made from an earlier read does not take a picture saved since then out of the library again (drafts.ts).
+      if (prev && !prev.provenance.generation?.draft) delete parsed.provenance.generation?.draft;
       this.prepare("INSERT INTO items (workspace_id, created_by, id, kind, json, created_at, updated_at) VALUES (:workspace, :actor, ?,?,?,?,?) ON CONFLICT(workspace_id, id) DO UPDATE SET kind=excluded.kind, json=excluded.json, updated_at=excluded.updated_at")
         .run(parsed.id, parsed.kind, JSON.stringify(parsed), parsed.createdAt ?? now, now);
     });
@@ -623,7 +626,8 @@ export class Store {
       return { removedSaves };
     });
   }
-  listItems(): StashItem[] { return (this.prepare("SELECT json FROM items WHERE workspace_id = :workspace ORDER BY created_at DESC").all() as { json: string }[]).map((r) => StashItemSchema.parse(JSON.parse(r.json))); }
+  /** The library's own items, newest first, without drafts (drafts.ts). */
+  listItems(): StashItem[] { return (this.prepare(`SELECT json FROM items i WHERE workspace_id = :workspace AND ${DRAFT_SQL} IS NOT TRUE ORDER BY created_at DESC`).all() as { json: string }[]).map((r) => StashItemSchema.parse(JSON.parse(r.json))); }
   addMembership(m: Omit<Membership, "order">): Membership {
     return this.transaction(() => {
       this.assertItemReference(m.kitId); this.assertItemReference(m.itemId);

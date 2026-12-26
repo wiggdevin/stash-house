@@ -1,6 +1,6 @@
 "use client";
 import { appPath, NearColorSchema, unscopedPath } from "@stash/schema";
-import { ImageOff, ImagePlus, MessageCircle, X } from "lucide-react";
+import { ImageOff, ImagePlus, Loader2, MessageCircle, X } from "lucide-react";
 import { AnimatePresence, motion, useIsPresent } from "motion/react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
@@ -8,6 +8,7 @@ import { createPortal } from "react-dom";
 import { Composer, type ComposerProps } from "@/agent-ui/dock/Composer";
 import { motionProps, panelMotion } from "@/agent-ui/dock/motion";
 import { Picture, uploadPicture } from "@/agent-ui/dock/Pictures";
+import { CONVERT_ACCEPT, needsConvert, readablePicture } from "./convert-picture";
 import { Button, IconButton, Row, Shortcut, Surface } from "@/ui";
 import { hasOpenTrap } from "./focus-trap";
 import { useHotkey } from "./hotkeys";
@@ -151,10 +152,10 @@ export function SearchBar({ mode, ...props }: ComposerProps & { mode: SearchMode
     setPicture({ file: picked }); select(-1);
     input.current?.focus();
     try {
-      const id = await uploadPicture(picked, false, c.signal);
+      const shown = await readablePicture(picked, c.signal), id = await uploadPicture(shown, false, c.signal);
       if (c.signal.aborted) return;
       clearTimeout(timer.current);
-      setPicture({ file: picked, id });
+      setPicture({ file: shown, id });
       setQuery({ text: state.current.q });
       navigate(searchPath(state.current.url, state.current.q, id));
     } catch (e) {
@@ -238,7 +239,7 @@ export function SearchBar({ mode, ...props }: ComposerProps & { mode: SearchMode
       clearTimeout(timer.current); removePicture();
       if (searching && (imageId || picture?.id)) navigate(searchPath(url, q));
       input.current?.focus();
-    }}>{file && !picture?.error && (!imageId || imageId !== expiredId) ? <Picture file={file} className="size-8 rounded-row object-cover" /> : <ImageOff className="size-5 text-destructive" aria-hidden />}<X className="absolute top-1 right-0 size-4 rounded-control bg-gray-950" /></Button>
+    }}>{file && !picture?.error && (!imageId || imageId !== expiredId) ? needsConvert(file) ? <Loader2 className="size-5 motion-safe:animate-spin" aria-hidden /> : <Picture file={file} className="size-8 rounded-row object-cover" /> : <ImageOff className="size-5 text-destructive" aria-hidden />}<X className="absolute top-1 right-0 size-4 rounded-control bg-gray-950" /></Button>
       : <SearchIcon leading colour={colour} />,
     after: <>
       {q && <IconButton size="lg" label="Clear search" icon={X} onClick={() => {
@@ -246,7 +247,7 @@ export function SearchBar({ mode, ...props }: ComposerProps & { mode: SearchMode
         if (searching) navigate(searchPath(url, "", picture?.id ?? imageId));
         input.current?.focus();
       }} />}
-      <input hidden aria-label="Choose search picture" data-testid="search-file" type="file" accept="image/*" ref={picker} onChange={e => { if (e.target.files?.length) void find(Array.from(e.target.files)); e.target.value = ""; }} />
+      <input hidden aria-label="Choose search picture" data-testid="search-file" type="file" accept={`image/*,${CONVERT_ACCEPT}`} ref={picker} onChange={e => { if (e.target.files?.length) void find(Array.from(e.target.files)); e.target.value = ""; }} />
       <IconButton size="lg" label="Search by image" icon={ImagePlus} onClick={() => picker.current?.click()} />
     </>,
     panel: <>

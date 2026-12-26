@@ -1,4 +1,4 @@
-import { UpdateItemInputSchema, type StoreAgentChange } from "@stash/schema";
+import { UpdateItemInputSchema, type StashItem, type StoreAgentChange } from "@stash/schema";
 import { PatchError, applyItemPatch, deleteItemWithChange, deleteUploads, getLibrary, updateItemWithChange, uploadExists, uploadPathsOf, type Store } from "@stash/data";
 import { errorResponse } from "@/agent-server/errors";
 import { readAuthConfig } from "@/lib/auth/config";
@@ -43,7 +43,7 @@ export const PATCH = apiRoute(path, "PATCH", async (req, ctx: Ctx) => {
   if (!existing) return missingOrRo(id);
   const parsed = UpdateItemInputSchema.safeParse(body);
   if (!parsed.success) return badInput(parsed.error.issues);
-  let next;
+  let next: StashItem;
   try { next = applyItemPatch(existing, parsed.data); }
   catch (e) { if (e instanceof PatchError) return badInput(e.detail ?? e.message); throw e; }
   if (parsed.data.payload !== undefined) { const p = uploadKindProblem(next.kind, next.payload); if (p) return badInput(p); }
@@ -59,9 +59,9 @@ export const PATCH = apiRoute(path, "PATCH", async (req, ctx: Ctx) => {
     // failed mark write cannot leave a cleared field that later refills. An agent run's edit can be undone, and marks
     // are not part of its change, so a run never sets them (its blank fields may refill after undo as before the run).
     agentWrite(req, store, (): StoreAgentChange | null => {
-      if (agent) return changedRows(updateItemWithChange(store, next).change);
+      if (agent) { const { item, change } = updateItemWithChange(store, next); next = item; return changedRows(change); }
       store.transaction(() => {
-        store.putItem(next);
+        next = store.putItem(next);
         store.markItemFields(id, fieldMarks(parsed.data as Record<string, unknown>));
       });
       return null;

@@ -7,12 +7,14 @@ import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useHotkey } from "@/library/hotkeys";
 import { placeItemOrThrow } from "@/library/PlaceOnCanvas";
+import { invalidateLibrary } from "@/library/queries";
 import { useSelection } from "@/library/stores";
 import { hydratePicks } from "@/maker/picks";
 import { useAgentCapabilities } from "./capabilities";
 import { ClientCommandBridge } from "./client-bridge-ui";
 import { DockShell } from "./dock/DockShell";
 import { GenerationStatus } from "./GenerationStatus";
+import { LIBRARY_CHANGED } from "./keep-placed";
 import { plural } from "./shared";
 import { clearPinnedContext, closeLibraryDock, libraryDock, openLibraryDock, toggleAgentAutonomy, useAgentAutonomy, useChatSession, useLibraryDock, useOpenItem } from "./store";
 import { ResultCardActionsContext, type ResultCardActions } from "./thread/actions";
@@ -49,6 +51,13 @@ function MountedWorkspaceAgentEffects() {
       window.removeEventListener("stash:workspace-mutated", refresh);
     };
   }, [queryClient, router]);
+
+  // A placed picture is in the library now: the lists that show it, not the whole page.
+  useEffect(() => {
+    const refresh = () => { if (queryClient) invalidateLibrary(queryClient); };
+    window.addEventListener(LIBRARY_CHANGED, refresh);
+    return () => window.removeEventListener(LIBRARY_CHANGED, refresh);
+  }, [queryClient]);
 
   return <ClientCommandBridge />;
 }

@@ -1,6 +1,7 @@
 import { GlobalAgentDock } from "@/agent-ui/GlobalAgentDock";
 import { FIXTURES } from "@stash/schema/fixtures";
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { makeBoard, makeSummary, wrap } from "./_ui";
 
@@ -11,7 +12,7 @@ vi.mock("next/link", () => ({ default: ({ scroll: _s, prefetch: _p, ...p }: Reco
 const { searchPath } = await import("@/library/SearchBar");
 const { ExactColour } = await import("@/library/ExactColour");
 const { LibraryGrid } = await import("@/library/LibraryGrid");
-const { usePictures } = await import("@/agent-ui/dock/Pictures");
+const { Picture, usePictures } = await import("@/agent-ui/dock/Pictures");
 const { Inbox, InboxCount } = await import("@/library/Inbox");
 const { SmartRule, searchRule, SmartPicks, PickButtons } = await import("@/library/boards/Smart");
 const { BoardManager } = await import("@/library/boards/Deletions");
@@ -79,6 +80,25 @@ it("keeps only the latest pasted picture and never sends two ranking requests to
   expect(searchPath("nearColor=abcdef&kind=image", "", "latest_id")).toBe("/search?kind=image&imageQueryId=latest_id");
 });
 
+it.each(["study.heic", "study.tif"])("shows progress, never a broken picture, while a picked %s is turned into a JPEG", async name => {
+  const drawn: string[] = [], broken = () => screen.queryAllByLabelText("Picture unavailable").length + document.querySelectorAll(".lucide-image-off").length;
+  vi.stubGlobal("URL", class extends URL { static createObjectURL = (f: File) => (drawn.push(f.name), `blob:${f.name}`); static revokeObjectURL = vi.fn(); });
+  let converted!: (r: Response) => void, flashed = 0;
+  fetcher.mockImplementation(async url => url.includes("/uploads/convert") ? new Promise<Response>(resolve => { converted = resolve; }) : Response.json({ imageQueryId: "q_1" }));
+  render(wrap(<GlobalAgentDock />));
+  const watch = new MutationObserver(() => { flashed += broken(); });
+  watch.observe(document.body, { childList: true, subtree: true });
+  fireEvent.change(screen.getByTestId("search-file"), { target: { files: [new File(["x"], name)] } });
+  const slot = await screen.findByRole("button", { name: "Remove search picture" });
+  await waitFor(() => expect(converted).toBeDefined());
+  expect([slot.querySelectorAll("img").length, slot.querySelectorAll(".lucide-loader-circle").length, broken()]).toEqual([0, 1, 0]);
+  await act(async () => converted(new Response("jpeg", { headers: { "content-type": "image/jpeg" } })));
+  await waitFor(() => expect(router.push).toHaveBeenCalledWith("/search?imageQueryId=q_1", { scroll: false }));
+  watch.disconnect();
+  // A browser cannot draw the HEIC itself: a tag for it would fail and show the broken picture.
+  expect([drawn, flashed]).toEqual([["study.jpg"], 0]);
+});
+
 it("shows an expired image instead of an empty results message", async () => {
   fetcher.mockResolvedValue(Response.json({ error: "expired" }, { status: 410 }));
   render(wrap(<LibraryGrid query={{ imageQueryId: "expired_id" }} toolbar={false} />));
@@ -141,6 +161,55 @@ it("tells which pictures of a waiting send are still attached", async () => {
   expect(atSend.held(sent).map(p => p.id)).toEqual([sent[1]!.id]);
 });
 
+it("stops only the conversion of the picture that is removed, and drops one that was uploaded meanwhile", async () => {
+  const signals = new Map<string, AbortSignal>(), dropped: string[] = [], converted = new Map<string, () => void>(), uploaded = new Map<string, () => void>();
+  fetcher.mockImplementation(async (url, init) => {
+    if (init?.method === "DELETE") { dropped.push(url.split("/").at(-1)!); return Response.json({}); }
+    const { name } = (init!.body as FormData).get("file") as File;
+    if (init?.signal) signals.set(name, init.signal);
+    if (!url.includes("/uploads/convert")) return new Promise<Response>(resolve => uploaded.set(name, () => resolve(Response.json({ attachmentId: "ia_" + name }))));
+    return new Promise<Response>(resolve => converted.set(name, () => resolve(new Response("jpeg", { headers: { "content-type": "image/jpeg" } }))));
+  });
+  const { result } = renderHook(() => usePictures());
+  act(() => result.current.add([new File(["a"], "a.heic"), new File(["b"], "b.heic")]));
+  await waitFor(() => expect(converted.has("a.heic")).toBe(true));
+  await act(async () => converted.get("a.heic")!());
+  await waitFor(() => expect([converted.has("b.heic"), uploaded.has("a.jpg")]).toEqual([true, true]));
+  act(() => result.current.remove(result.current.entries[0]!)); // a.jpg is on its way to the server
+  expect([signals.get("b.heic")!.aborted, signals.get("a.jpg")?.aborted ?? false]).toEqual([false, false]);
+  await act(async () => uploaded.get("a.jpg")!());
+  await waitFor(() => expect(dropped).toEqual(["ia_a.jpg"]));
+  await act(async () => converted.get("b.heic")!());
+  await waitFor(() => expect(uploaded.has("b.jpg")).toBe(true));
+  await act(async () => uploaded.get("b.jpg")!());
+  await waitFor(() => expect(result.current.ready.map(p => p.id)).toEqual(["ia_b.jpg"]));
+});
+
+it("draws nothing, not a broken picture, before a picked picture has its address", () => {
+  expect(renderToString(<Picture file={file} className="size-8" />)).toBe('<span class="size-8"></span>');
+});
+
+it.each(["removed", "left with the page"])("stops converting a picture that was %s, so the next one does not wait for it", async how => {
+  const signals = new Map<string, AbortSignal>(), attached: string[] = [];
+  // The first conversion never ends by itself. Conversions run one at a time.
+  fetcher.mockImplementation(async (url, init) => {
+    const { name } = (init!.body as FormData).get("file") as File;
+    if (!url.includes("/uploads/convert")) { attached.push(name); return Response.json({ attachmentId: "ia_" + name }); }
+    signals.set(name, init!.signal!);
+    if (name === "slow.heic") return new Promise<Response>((_, reject) => init!.signal!.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError"))));
+    return new Response("jpeg", { headers: { "content-type": "image/jpeg" } });
+  });
+  const first = renderHook(() => usePictures()), second = renderHook(() => usePictures());
+  act(() => first.result.current.add([new File(["a"], "slow.heic")]));
+  await waitFor(() => expect(signals.has("slow.heic")).toBe(true));
+  act(() => second.result.current.add([new File(["b"], "next.heic")]));
+  expect([signals.get("slow.heic")!.aborted, signals.has("next.heic")]).toEqual([false, false]);
+  if (how === "removed") act(() => first.result.current.remove(first.result.current.entries[0]!)); else first.unmount();
+  expect(signals.get("slow.heic")!.aborted).toBe(true);
+  await waitFor(() => expect(second.result.current.ready).toHaveLength(1));
+  expect([attached, signals.get("next.heic")!.aborted]).toEqual([["next.jpg"], false]);
+});
+
 it("omits a zero count from the Inbox heading", async () => {
   fetcher.mockResolvedValue(Response.json({ entries: [], pageInfo: { ...pageInfo, total: 0 }, dismissed: 0 }));
   render(wrap(<Inbox />));
@@ -167,6 +236,20 @@ it("moves focus to the next Inbox card, supports selection and undoes dismissal"
   expect(hidden.size).toBe(2);
   fireEvent.keyDown(document.activeElement!, { key: "u" }); await screen.findByText("Tile a");
   expect(hidden.size).toBe(0);
+});
+
+it("marks an Inbox picture that is not in the library yet, saves it and keeps the keyboard on its row", async () => {
+  let saved = false;
+  fetcher.mockImplementation(async (url) => {
+    if (url.endsWith("/a/keep")) { saved = true; return Response.json({ item: FIXTURES.image }); }
+    return Response.json({ entries: ["a", "b"].map(id => ({ item: makeSummary(id), suggestions: [], ...(id === "a" && !saved ? { unsaved: true } : {}) })), pageInfo, dismissed: 0 });
+  });
+  render(wrap(<Inbox />));
+  expect(await screen.findAllByText("Not in your library yet")).toHaveLength(1);
+  const save = button("Save to library"); save.focus(); fireEvent.click(save);
+  await waitFor(() => expect(screen.queryByText("Not in your library yet")).toBeNull());
+  expect(screen.queryByRole("button", { name: "Save to library" })).toBeNull();
+  await waitFor(() => expect(document.activeElement?.getAttribute("aria-label")).toBe("Tile a"));
 });
 
 it("loads an Inbox picture only when its row comes near the screen", async () => {

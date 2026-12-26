@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Part, repeatedPlacements } from "@/agent-ui/ChatPanel";
+import { draftState } from "@/agent-ui/drafts";
 import { __resetAgentStores } from "@/agent-ui/store";
 import { turnsFromMessages, type TurnPart } from "@/agent-ui/thread";
 import { ResultCard } from "@/agent-ui/thread/ResultCard";
@@ -61,7 +62,9 @@ describe("result cards in the canvas dock and replay", () => {
     const origins: unknown[] = [];
     doc.on("afterTransaction", (t) => origins.push(t.origin));
     const highlightNodeIds = vi.fn();
-    const body = await startRun({ [`GET /api/items/${img.id}`]: () => json({ item: img }) }, { doc, highlightNodeIds, nodes: [node("n_b", { itemId: "item-b" }), node("n_other")] });
+    // The run found a made picture that is not in the library yet: the page learns that only when it is placed.
+    const unsaved = { ...img, provenance: { ...img.provenance, generation: { jobId: "g_1", mode: "generate", provider: "mock", model: "m", prompt: "p", sourceItemIds: [], canvasId: null, draft: true } } };
+    const body = await startRun({ [`GET /api/items/${img.id}`]: () => json({ item: unsaved }), [`POST /api/items/${img.id}/keep`]: () => json({ item: img }) }, { doc, highlightNodeIds, nodes: [node("n_b", { itemId: "item-b" }), node("n_other")] });
 
     const grid = await screen.findByTestId("agent-result-cards");
     expect(grid.parentElement?.parentElement?.querySelector('[data-testid="agent-tool-line"]')?.getAttribute("data-tool")).toBe("search_library");
@@ -82,6 +85,7 @@ describe("result cards in the canvas dock and replay", () => {
     fireEvent.click(within(cards[0]!).getByTestId("agent-result-place"));
     await waitFor(() => expect(listItemNodes(doc).map((n) => n.itemId)).toEqual([img.id]));
     expect(origins.filter(Boolean)).toEqual(["local-user"]);
+    await waitFor(() => expect(draftState(img.id)).toBe("kept"));
     await waitFor(() => expect(highlightNodeIds).toHaveBeenLastCalledWith([listItemNodes(doc)[0]!.id]));
     fireEvent.pointerLeave(cards[0]!);
     highlightNodeIds.mockClear();

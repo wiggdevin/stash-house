@@ -3,9 +3,10 @@ import { AGENT_DEFAULT_MODEL, AGENT_MODEL_REGISTRY, AgentModelSchema, appPath, P
 import { Cable, Check, ChevronDown, Ellipsis, PanelBottom, PanelRight, Loader2, MessageSquarePlus, Navigation, Pin, PinOff, TriangleAlert, Undo2, Zap } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { QueryClientContext } from "@tanstack/react-query";
 import { edgeFadeOfY } from "@/canvas/useEdgeFade";
 import { GeneratedBlock, PanelAnswer } from "@/genui";
-import { Bubble, Button, IconButton, Prose, Row, Surface, Tooltip } from "@/ui";
+import { Bubble, Button, control, IconButton, Prose, Row, Surface, Tooltip } from "@/ui";
 import Link from "@/lib/auth/scoped-link";
 import { cn } from "@/lib/cn";
 import { MotionFullscreen } from "@/maker/motion/Fullscreen";
@@ -16,9 +17,10 @@ import { useAgentCapabilities } from "./capabilities";
 import { listModels } from "./client";
 import { ConversationList } from "./ConversationList";
 import { MatrixMark } from "./dock/MatrixMark";
+import { DraftActions } from "./DraftActions";
 import { choiceLine, frameNote, GenOptionsControls, RightsChip } from "./EstimateConfirm";
 import { historyKey, readHistory, writeHistory, type FollowUp } from "./generation-history";
-import { GenerationResultActions, GenerationSummary, type GenerationResults } from "./GenerationResultActions";
+import { GenerationResultActions, GenerationSummary, libraryNote, useMadePicture, type GenerationResults } from "./GenerationResultActions";
 import { ChargeNotice } from "./GenerationStatus";
 import { choiceOf, resolveChoice, useGenOptions } from "./genOptions";
 import { startKey, useKeyState, type KeyState } from "./key-state";
@@ -439,6 +441,9 @@ function ActiveEstimateCard({ estimate, request, reference, live = false, settle
   useEffect(() => () => void (cardKey && publishCard(cardKey, null)), [cardKey]);
   const finished = job && (job.status === "success" || job.status === "failure") && job.outcome !== "unknown" && rec?.state !== "unconfirmed" ? job : null;
   useEffect(() => { if (finished) settle(estimate, finished); }, [finished, estimate, settle]);
+  // A picture just made waits in the inbox until it is saved.
+  const queries = useContext(QueryClientContext), madeId = !fromHistory && finished?.status === "success" ? finished.id : null;
+  useEffect(() => { if (madeId) void queries?.invalidateQueries({ queryKey: ["inbox"] }); }, [madeId, queries]);
   const reported = useRef<string | null>(null);
   useEffect(() => { if (!collection?.key || !job || (job.status !== "success" && job.status !== "failure") || reported.current === job.id) return; reported.current = job.id; const known = reference ?? collection.references?.job(job); if (!known || known.status === "pending") collection.refresh(); }, [collection, job, reference]);
 
@@ -447,7 +452,7 @@ function ActiveEstimateCard({ estimate, request, reference, live = false, settle
   useLayoutEffect(() => { const el = card.current; if (!el) return; if (offers) { el.style.minHeight = ""; height.current = el.offsetHeight; } else el.style.minHeight = (preserveHeight || finished) && height.current ? `${height.current}px` : ""; }, [offers, options, shown, req, preserveHeight, finished]);
   useEffect(() => { if (followUp && !fromHistory) { card.current?.focus({ preventScroll: true }); card.current?.scrollIntoView?.({ block: "nearest" }); } }, [followUp, fromHistory]);
 
-  const target = [e.aspect || (e.width && e.height ? `${e.width} × ${e.height}` : null), e.frame?.name || e.frame?.id || req?.canvas?.frameId || (req?.canvas ? "Canvas" : "Library")].filter(Boolean).join(" · ");
+  const target = [e.aspect || (e.width && e.height ? `${e.width} × ${e.height}` : null), e.frame?.name || e.frame?.id || req?.canvas?.frameId || (req?.canvas ? "Canvas" : "This chat")].filter(Boolean).join(" · ");
   const runLabel = runs ? `Run · ${plural(e.credits, "credit")}` : "Check price", frameText = frameNote(e);
   return (
     <div ref={card} data-testid="agent-estimate-card" tabIndex={followUp ? -1 : undefined} className={cn(CARD_BOX, "relative flex min-w-0 flex-col focus-visible:outline-2 focus-visible:outline-white/60", preserveHeight && "min-h-[222px] max-sm:min-h-[256px]")}>
@@ -479,7 +484,7 @@ function jobStatus(job: GenJob): string {
   if (job.outcome === "unknown") return "Generation outcome unknown. It may have started.";
   if (job.status === "success") {
     const sw = job.sizeNote ? ` (${job.sizeNote})` : "", placement = job.frameId ? "Placed in the frame" : "Placed on the canvas";
-    if (!job.landing) return `${isMockJob(job) ? "Placeholder made (mock provider, not a real image)" : "Saved to the library"}${sw}`;
+    if (!job.landing) return `${isMockJob(job) ? "Placeholder made (mock provider, not a real image)" : "Image made"}${sw}`;
     if (job.landing.placed) return `${placement}${isMockJob(job) ? " (mock provider: a placeholder, not a real image)" : ""}${sw}`;
     const r = job.landing.reason ?? "the frame changed", text = /^made, not placed/i.test(r) ? r : `made, not placed: ${r}`;
     return `${text.charAt(0).toUpperCase() + text.slice(1)}. It is in the library.`;
@@ -488,17 +493,22 @@ function jobStatus(job: GenJob): string {
 }
 
 export function GenerationCard({ job, reference }: { job: GenJob; reference?: ConversationRef }) {
-  const running = job.status === "initiated" || job.status === "in_progress", mock = isMockJob(job);
+  const running = job.status === "initiated" || job.status === "in_progress", mock = isMockJob(job), ready = job.status === "success";
+  // One made for a canvas or frame is in the library already.
+  const { draft } = useMadePicture(ready && !job.canvasId && !job.frameId ? job.itemId : null, false);
   return (
-    <div data-testid="agent-generation-card" data-status={job.status} data-placeholder={mock} className="relative flex items-center gap-2.5 rounded-card border border-gray-800 bg-gray-900 py-2.5 pr-3 pl-16 text-xs">
+    <div data-testid="agent-generation-card" data-status={job.status} data-placeholder={mock} className="relative flex flex-wrap items-center gap-2.5 rounded-card border border-gray-800 bg-gray-900 py-2.5 pr-3 pl-16 text-xs">
       <NumberBadge reference={reference} />
       {running && <Loader2 className="size-3.5 shrink-0 animate-spin text-muted-foreground motion-reduce:animate-none" aria-hidden />}
-      <div className="min-w-0 flex-1">
-        <p className="text-gray-200">{job.mode === "remix" ? "Remix" : "Image"} · {running ? "Generating" : job.status === "success" ? (mock ? "Placeholder (mock provider, not a real image)" : "Ready") : job.errorCode ? GEN_ERROR_WORDS[job.errorCode] : "Failed"}</p>
+      <div className="min-w-0 flex-1 basis-32">
+        <p className="text-gray-200">{job.mode === "remix" ? "Remix" : "Image"} · {running ? "Generating" : ready ? (mock ? "Placeholder (mock provider, not a real image)" : "Ready") : job.errorCode ? GEN_ERROR_WORDS[job.errorCode] : "Failed"}{ready && libraryNote(draft, job)}</p>
         <p className="truncate text-muted-foreground" title={job.prompt}>{job.prompt}</p>
         <ChargeNotice job={job} testId="agent-generation-charged" className="block" />
       </div>
-      {job.status === "success" && <Link href={`/i/${encodeURIComponent(job.itemId)}`} data-testid="agent-generation-open" className="shrink-0 rounded-control bg-gray-800 px-3 py-1.5 text-white hover:bg-gray-700">Open</Link>}
+      {ready && <div className="flex items-center gap-1">
+        {draft === "draft" && <DraftActions itemIds={[job.itemId]} />}
+        <Link href={`/i/${encodeURIComponent(job.itemId)}`} data-testid="agent-generation-open" className={control("secondary", "sm")}>Open</Link>
+      </div>}
     </div>
   );
 }
