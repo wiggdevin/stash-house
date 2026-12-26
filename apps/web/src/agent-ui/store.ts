@@ -8,7 +8,7 @@ import { AgentHttpError, deleteConversation, getConversation, listConversations,
 import { readEntry, writeEntry } from "./generation-history";
 import { createStore, lsGet, lsSet, sleep, useStore } from "./shared";
 import { resetDrafts } from "./drafts";
-import { placedByAssistant } from "./keep-placed";
+import { keptByAssistant } from "./keep-placed";
 import { dockThreadActions } from "./thread-actions";
 import { applyEvent, finishTurn, newAssistantTurn, turnsFromMessages, type AssistantTurn, type Turn, type TurnPart, type UserTurn } from "./thread";
 import { forgetCollection } from "./thread/collection";
@@ -95,8 +95,9 @@ export type ClientCommandRefuser = (commandId: string, command: ClientCommand, r
  * The chat stream that delivered a command. A stopped or finished stream's commands are dead: the server settled them.
  * `ended` aborts when the run is stopped (its controller's signal) or its stream ends, whichever comes first.
  * `offset` is the smallest (receipt - issuedAt) seen on it: transit and delay plus the difference between the clocks.
+ * `kept`: a tool on it may have saved drafts to the library. Read again once, at its end: a run can place many pictures.
  */
-interface CommandStream { readonly base: string; readonly scope: AgentScope; readonly ended: AbortController; readonly newChatConfirmed?: () => void; offset: number | null }
+interface CommandStream { readonly base: string; readonly scope: AgentScope; readonly ended: AbortController; readonly newChatConfirmed?: () => void; offset: number | null; kept?: boolean }
 /** `refusal`: refused on receipt (the tab is keeping as many command ids as it can; see receiveClientCommand). */
 interface QueuedCommand { readonly commandId: string; readonly command: ClientCommand; readonly meta: ClientCommandMeta; readonly stream: CommandStream; readonly displaced?: boolean; readonly refusal?: ClientCommandRefusal }
 function commandStream(scope: AgentScope, signal: AbortSignal, newChatConfirmed?: () => void): CommandStream {
@@ -106,7 +107,7 @@ function commandStream(scope: AgentScope, signal: AbortSignal, newChatConfirmed?
   else signal.addEventListener("abort", () => ended.abort(), { once: true });
   return { base: appPath("/"), scope, ended, newChatConfirmed, offset: null };
 }
-const endCommandStream = (stream: CommandStream) => stream.ended.abort();
+const endCommandStream = (stream: CommandStream) => { stream.ended.abort(); if (stream.kept) void keptByAssistant(); };
 
 const MAX_PENDING_CLIENT_COMMANDS = 16;
 /**
@@ -352,8 +353,11 @@ const WORKSPACE_MUTATION_TOOLS: ReadonlySet<string> = new Set([
   "undo_run",
 ]);
 
-/** Tools that show a library item on a canvas. The server saves a draft placed this way; this only refreshes what the page shows. */
-const PLACING_TOOLS: ReadonlySet<string> = new Set<AgentToolName>(["place_item", "place_assets", "add_layer", "replace_image", "make_storyboard", "make_app_screens", "make_clip", "compose_ad", "make_brand_kit"]);
+/** Tools whose use of a draft saves it to the library, on the server. The page only shows it, once the run is over. */
+const KEEPING_TOOLS: ReadonlySet<string> = new Set<AgentToolName>([
+  "place_item", "place_assets", "add_layer", "replace_image", "make_storyboard", "make_app_screens", "make_clip", "compose_ad", "make_brand_kit",
+  "build_site", "change_site", "rebuild_site_section", "manage_saves", "set_favorite",
+]);
 
 function dispatchSideEffects(scope: AgentScope, e: ChatEvent, stream: CommandStream) {
   if (e.type === "client_command") {
@@ -372,7 +376,7 @@ function dispatchSideEffects(scope: AgentScope, e: ChatEvent, stream: CommandStr
   if (WORKSPACE_MUTATION_TOOLS.has(e.name)) {
     window.dispatchEvent(new CustomEvent("stash:workspace-mutated", { detail: { tool: e.name } }));
   }
-  if (PLACING_TOOLS.has(e.name)) void placedByAssistant();
+  if (KEEPING_TOOLS.has(e.name)) stream.kept = true;
 }
 
 export function markReceiptUndone(scope: AgentScope, receiptId: string, undoSummary?: string) {

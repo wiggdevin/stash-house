@@ -13,8 +13,8 @@ export async function keepPlaced(itemId: string, made = false): Promise<void> {
   markDrafts([itemId], "kept"); libraryChanged();
 }
 
-/** The assistant put pictures on a canvas, and the server saved the ones that were drafts. Few tools say which, so the drafts this page shows are read again. */
-export async function placedByAssistant(): Promise<void> {
+/** The assistant put pictures to use, and the server saved the ones that were drafts. Few tools say which, so the drafts this page shows are read again. */
+export async function keptByAssistant(): Promise<void> {
   libraryChanged();
   await Promise.all(draftsHere().map(async (id) => {
     try { if (!(await api.item(id)).provenance.generation?.draft) markDrafts([id], "kept"); } catch { /* its Save button stays */ }

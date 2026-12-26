@@ -23,6 +23,7 @@ import { AgentHttpError, previewEstimate } from "./client";
 import { Button, Tooltip } from "@/ui";
 import { DockShell, PIN_WIDTH, type Stub } from "./dock/DockShell";
 import { visibleBand } from "./dock/visibleBand";
+import { noteDraft } from "./drafts";
 import { EstimateConfirm } from "./EstimateConfirm";
 import { GenerationStatus, MakeBatchStatus, showsStatus } from "./GenerationStatus";
 import { cachedGenOptions, choiceFields, choiceOf, refreshGenOptions, resolveChoice, storeChoice, storedChoice, useGenOptions, useStoredChoice, type GenChoice } from "./genOptions";
@@ -175,6 +176,7 @@ export function CanvasAgentLayer({ point, canvasId, doc, selectedNodeIds, nodes,
         if (!doc) throw new Error("the canvas is not loaded yet");
         const item = await fetchItem(card.itemId);
         if (!item) throw new Error("the item no longer exists");
+        noteDraft(item);
         const s = summaryFromItem(item), at = target("generate"), placed = placeItemFree(doc, { itemId: s.id, itemKind: s.kind, x: at.x, y: at.y, name: s.title, cache: cacheFromSummary(s), parts: item.canvas.parts }, LOCAL);
         if (hoveredRef.current?.itemId === card.itemId) highlightNodeIds?.([...new Set([...liveNodeIds(card), placed])]);
       },

@@ -69,7 +69,7 @@ it("says a picture is not saved, and Save puts it in the library list", async ()
   expect(refreshed.mock.calls.map(([f]) => f?.queryKey?.[0])).toContain("items"); // an open library list reads again
 });
 
-it("offers no Save for a picture that is saved, was deleted, or was made for a canvas", async () => {
+it("offers no Save for a picture that is saved, was deleted, is not made yet, or was made for a canvas", async () => {
   const saved = made();
   await keep.POST(request(`/api/items/${saved.itemId}/keep`, "POST"), { params: Promise.resolve({ id: saved.itemId }) });
   const a = showInChat(saved);
@@ -84,6 +84,10 @@ it("offers no Save for a picture that is saved, was deleted, or was made for a c
   expect(b.card.queryByRole("button", { name: "Save to library" })).toBeNull();
 
   cleanup(); calls = [];
+  const c = showInChat(made({ status: "in_progress" })); // no picture yet: nothing to read or save
+  expect([c.card.queryByRole("link", { name: "Open" }), c.card.queryByRole("button", { name: "Save to library" }), calls]).toEqual([null, null, []]);
+
+  cleanup();
   const { card } = showInChat(made({ canvasId: "main" }));
   expect(card.queryByRole("button", { name: "Save to library" })).toBeNull();
   expect(card.queryByText(/library/)).toBeNull();

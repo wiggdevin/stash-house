@@ -1,6 +1,7 @@
 import { GlobalAgentDock } from "@/agent-ui/GlobalAgentDock";
 import { FIXTURES } from "@stash/schema/fixtures";
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { makeBoard, makeSummary, wrap } from "./_ui";
 
@@ -11,7 +12,7 @@ vi.mock("next/link", () => ({ default: ({ scroll: _s, prefetch: _p, ...p }: Reco
 const { searchPath } = await import("@/library/SearchBar");
 const { ExactColour } = await import("@/library/ExactColour");
 const { LibraryGrid } = await import("@/library/LibraryGrid");
-const { usePictures } = await import("@/agent-ui/dock/Pictures");
+const { Picture, usePictures } = await import("@/agent-ui/dock/Pictures");
 const { Inbox, InboxCount } = await import("@/library/Inbox");
 const { SmartRule, searchRule, SmartPicks, PickButtons } = await import("@/library/boards/Smart");
 const { BoardManager } = await import("@/library/boards/Deletions");
@@ -79,7 +80,7 @@ it("keeps only the latest pasted picture and never sends two ranking requests to
   expect(searchPath("nearColor=abcdef&kind=image", "", "latest_id")).toBe("/search?kind=image&imageQueryId=latest_id");
 });
 
-it("shows progress, never a broken picture, while a picked HEIC is turned into a JPEG", async () => {
+it.each(["study.heic", "study.tif"])("shows progress, never a broken picture, while a picked %s is turned into a JPEG", async name => {
   const drawn: string[] = [], broken = () => screen.queryAllByLabelText("Picture unavailable").length + document.querySelectorAll(".lucide-image-off").length;
   vi.stubGlobal("URL", class extends URL { static createObjectURL = (f: File) => (drawn.push(f.name), `blob:${f.name}`); static revokeObjectURL = vi.fn(); });
   let converted!: (r: Response) => void, flashed = 0;
@@ -87,7 +88,7 @@ it("shows progress, never a broken picture, while a picked HEIC is turned into a
   render(wrap(<GlobalAgentDock />));
   const watch = new MutationObserver(() => { flashed += broken(); });
   watch.observe(document.body, { childList: true, subtree: true });
-  fireEvent.change(screen.getByTestId("search-file"), { target: { files: [new File(["x"], "study.heic")] } });
+  fireEvent.change(screen.getByTestId("search-file"), { target: { files: [new File(["x"], name)] } });
   const slot = await screen.findByRole("button", { name: "Remove search picture" });
   await waitFor(() => expect(converted).toBeDefined());
   expect([slot.querySelectorAll("img").length, slot.querySelectorAll(".lucide-loader-circle").length, broken()]).toEqual([0, 1, 0]);
@@ -158,6 +159,34 @@ it("tells which pictures of a waiting send are still attached", async () => {
   const atSend = result.current, sent = atSend.ready;
   act(() => result.current.remove(result.current.entries[0]!));
   expect(atSend.held(sent).map(p => p.id)).toEqual([sent[1]!.id]);
+});
+
+it("stops only the conversion of the picture that is removed, and drops one that was uploaded meanwhile", async () => {
+  const signals = new Map<string, AbortSignal>(), dropped: string[] = [], converted = new Map<string, () => void>(), uploaded = new Map<string, () => void>();
+  fetcher.mockImplementation(async (url, init) => {
+    if (init?.method === "DELETE") { dropped.push(url.split("/").at(-1)!); return Response.json({}); }
+    const { name } = (init!.body as FormData).get("file") as File;
+    if (init?.signal) signals.set(name, init.signal);
+    if (!url.includes("/uploads/convert")) return new Promise<Response>(resolve => uploaded.set(name, () => resolve(Response.json({ attachmentId: "ia_" + name }))));
+    return new Promise<Response>(resolve => converted.set(name, () => resolve(new Response("jpeg", { headers: { "content-type": "image/jpeg" } }))));
+  });
+  const { result } = renderHook(() => usePictures());
+  act(() => result.current.add([new File(["a"], "a.heic"), new File(["b"], "b.heic")]));
+  await waitFor(() => expect(converted.has("a.heic")).toBe(true));
+  await act(async () => converted.get("a.heic")!());
+  await waitFor(() => expect([converted.has("b.heic"), uploaded.has("a.jpg")]).toEqual([true, true]));
+  act(() => result.current.remove(result.current.entries[0]!)); // a.jpg is on its way to the server
+  expect([signals.get("b.heic")!.aborted, signals.get("a.jpg")?.aborted ?? false]).toEqual([false, false]);
+  await act(async () => uploaded.get("a.jpg")!());
+  await waitFor(() => expect(dropped).toEqual(["ia_a.jpg"]));
+  await act(async () => converted.get("b.heic")!());
+  await waitFor(() => expect(uploaded.has("b.jpg")).toBe(true));
+  await act(async () => uploaded.get("b.jpg")!());
+  await waitFor(() => expect(result.current.ready.map(p => p.id)).toEqual(["ia_b.jpg"]));
+});
+
+it("draws nothing, not a broken picture, before a picked picture has its address", () => {
+  expect(renderToString(<Picture file={file} className="size-8" />)).toBe('<span class="size-8"></span>');
 });
 
 it.each(["removed", "left with the page"])("stops converting a picture that was %s, so the next one does not wait for it", async how => {
