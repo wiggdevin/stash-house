@@ -7,10 +7,10 @@ const NEVER_SENT = ["rsc", "x-middleware-prefetch", "forwarded"];
 
 /**
  * Whether this is the switch tool's question: GET /api/health with no query, asked on this machine. With sign-in on
- * this is the only request the server answers for a loopback Host without a run's credential. The headers it refuses:
- * - Host: missing, or not loopback
+ * this is the only request the proxy lets through for a loopback Host without a run's credential. The headers it refuses:
+ * - Host: missing, or not 127.0.0.1, localhost or [::1]
  * - rsc, x-middleware-prefetch, forwarded: present at all
- * - x-forwarded-proto: not http. x-forwarded-for: not one loopback address. x-forwarded-host: not the same as Host
+ * - x-forwarded-proto: not http. x-forwarded-for: not 127.0.0.1, ::1 or ::ffff:127.0.0.1. x-forwarded-host: not the same as Host
  * - tailscale-*: present at all
  * - origin: not the host and port in Host. sec-fetch-site: not same-origin or none
  */

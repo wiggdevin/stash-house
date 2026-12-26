@@ -89,8 +89,8 @@ describe("with sign-in on, a loopback host", () => {
 
   // The URL parser resolves dot segments, encoded ones too, before the proxy runs: these are the health path itself.
   it.each(["/api/./health", "/api/%2e/health", "/api/%2E/health", "/api/items/../health", "/api/x/%2e%2e/health", "/api/x/.%2E/health"])("takes %s as the health path, under the same rule", async (path) => {
-    const rewrite = (res: Response) => res.headers.get("x-middleware-rewrite");
-    expect(rewrite(proxy(local(path)))).toBe(rewrite(proxy(local())));
+    const res = proxy(local(path));
+    expect([res.status, new URL(res.headers.get("x-middleware-rewrite")!).pathname]).toEqual([200, PATH]);
     expect(await (await health.GET(local(path))).json()).toEqual({ ready: true });
     for (const refused of [...METHODS.filter((m) => m !== "GET").map((m) => local(path, m)), local(path, "GET", { host: "elsewhere.example" })]) expect([proxy(refused).status, passed(proxy(refused))]).toEqual([403, false]);
   });
