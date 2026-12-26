@@ -9,6 +9,9 @@ import { openVideo, streamFrames } from "../../src/motion-studio/measure/decode"
 import { canRender, ffmpeg, fixturePage, workDir, type Fixture } from "./fixture";
 
 const box = (id: string, x: number, y: number, w: number, h: number, fill: string, rest = {}) => ({ id, x, y, w, h, fill, ...rest });
+/** The names of what this process has running. pgrep ends with 1 when there is nothing, and anything else is a failure to look. */
+const children = (): string => { try { return execFileSync("pgrep", ["-lP", String(process.pid)], { timeout: 10_000 }).toString(); } catch (e) { if ((e as { status?: number }).status === 1) return ""; throw e; } };
+
 describe("motion studio capture", () => {
   it("rounds frame times down", () => { expect(frameTimes(250, 24)).toEqual([0, 41, 83, 125, 166, 208]); expect(frameTimes(100, 30)).toEqual([0, 33, 66]); });
   it("only adds BT.709 to the encoder when asked", () => {
@@ -57,10 +60,10 @@ describe.skipIf(!canRender)("motion studio capture (headless Chromium)", { timeo
   it("waits for a page's own video to reach the right frame", async () => {
     const clip = work.path("steps.mp4"); ffmpeg("-f", "lavfi", "-i", "color=c=black:s=64x64:r=10:d=1,drawbox=x=0:y=0:w=64:h=64:color=white:t=fill:enable='gte(t,0.5)'", "-c:v", "libx264", "-g", "1", "-pix_fmt", "yuv420p", clip);
     const { readFileSync } = await import("node:fs"), html = `<style>body{margin:0}</style><video src="steps.mp4" muted preload="auto" width="64" height="64"></video><script>const v=document.querySelector("video");window.__motion={ready:async()=>{},durationMs:1000,seek:(t)=>{v.currentTime=t/1000+0.01},only(){}}</script>`, light: boolean[] = [];
-    const run = captureFrames({ html, files: { "steps.mp4": { bytes: readFileSync(clip), type: "video/mp4" } } }, { width: 64, height: 64, fps: 10 }, (f) => { light.push(readPng(f.png).rgb[(32 * 64 + 32) * 3]! > 128); });
-    // The bundled headless build may lack H.264; then the capture must say so and not return a blank frame.
-    const failed = await run.then(() => null, (e: { message: string }) => e.message);
-    if (failed) expect(failed).toBe("a video frame did not decode"); else expect(light).toEqual([0, 0, 0, 0, 0, 1, 1, 1, 1, 1].map(Boolean));
+    const failed = await captureFrames({ html, files: { "steps.mp4": { bytes: readFileSync(clip), type: "video/mp4" } } }, { width: 64, height: 64, fps: 10 }, (f) => { light.push(readPng(f.png).rgb[(32 * 64 + 32) * 3]! > 128); }).then(() => null, (e: { message: string }) => e.message);
+    // The bundled headless build may lack H.264; then, and only then, the capture must say so and not return a blank frame.
+    const plays = await withMotionPage({ html: `<script>window.__motion={ready:async()=>{},durationMs:document.createElement("video").canPlayType('video/mp4; codecs="avc1.42E01E"')?2:1,seek(){},only(){}}</script>` }, { width: 64, height: 64 }, {}, async (m) => m.durationMs === 2);
+    if (!plays) expect(failed).toBe("a video frame did not decode"); else expect(failed).toBeNull(); if (plays) expect(light).toEqual([0, 0, 0, 0, 0, 1, 1, 1, 1, 1].map(Boolean));
   });
   it("stops when cancelled", async () => {
     const stop = new AbortController(), page = fixturePage({ width: 64, height: 64, durationMs: 5000, ground: "#000", parts: [] }); let n = 0;
@@ -70,7 +73,19 @@ describe.skipIf(!canRender)("motion studio capture (headless Chromium)", { timeo
   it("leaves no file, folder or browser behind when an export is stopped", async () => {
     const dir = work.path("stopped"), stop = new AbortController(); mkdirSync(dir); const run = exportMp4(fixturePage({ width: 64, height: 64, durationMs: 4000, ground: "#000", parts: [] }), { width: 64, height: 64, fps: 10, durationMs: 4000, out: `${dir}/a.mp4` }, { signal: stop.signal, onProgress: (p) => { if (p > 0.1) stop.abort(); } });
     await expect(run).rejects.toMatchObject({ reason: "cancelled" }); expect(readdirSync(dir)).toEqual([]);
-    let kids = ""; try { kids = execFileSync("pgrep", ["-lP", String(process.pid)], { timeout: 10_000 }).toString(); } catch { /* none */ } expect(kids).not.toMatch(/chrom|ffmpeg/i);
+    expect(children()).not.toMatch(/chrom|ffmpeg/i);
+  });
+  it("leaves nothing behind either when it is stopped while the MP4 is being made", async () => {
+    // On a busy machine the encoder can be done before anyone looks. Then there was nothing to stop, and it is tried again.
+    let seen = false;
+    for (let n = 0; n < 5 && !seen; n++) {
+      const dir = work.path(`encoding${n}`), stop = new AbortController(); mkdirSync(dir);
+      const watch = setInterval(() => { if (!seen && readdirSync(dir, { recursive: true }).some((f) => String(f).endsWith("encoded.mp4")) && /ffmpeg/i.test(children())) { seen = true; stop.abort(); } }, 5);
+      const run = exportMp4(fixturePage({ width: 1280, height: 720, durationMs: 3000, ground: "#000", parts: [] }), { width: 1280, height: 720, fps: 30, durationMs: 3000, out: `${dir}/a.mp4` }, { signal: stop.signal }).finally(() => clearInterval(watch));
+      const end = await run.then(() => null, (e: unknown) => e); if (!seen) { expect(end).toBeNull(); continue; }
+      expect(end).toMatchObject({ reason: "cancelled" }); expect(readdirSync(dir)).toEqual([]);
+    }
+    expect(seen).toBe(true); expect(children()).not.toMatch(/chrom|ffmpeg/i);
   });
   it("exports into a folder with a percent sign in its name", async () => { const dir = work.path("100%d done"); mkdirSync(dir); const out = await exportMp4(fixturePage({ width: 64, height: 64, durationMs: 300, ground: "#246", parts: [] }), { width: 64, height: 64, fps: 10, out: `${dir}/a.mp4` }); expect(out.frames).toBe(3); expect(readdirSync(dir)).toEqual(["a.mp4"]); });
   it("refuses a page that claims a very long run before it lists any frame", async () => { const t0 = Date.now(); await expect(captureFrames(fixturePage({ width: 64, height: 64, durationMs: 1e15, ground: "#000", parts: [] }), { width: 64, height: 64, fps: 60 }, () => undefined)).rejects.toMatchObject({ reason: "bad_input" }); expect(Date.now() - t0).toBeLessThan(20_000); });

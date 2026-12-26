@@ -18,7 +18,7 @@ export interface ScorePlan {
   /** What the measuring left open. It keeps a verdict from being a clean pass. */
   gaps: ScoreGap[];
   /** Places filled with footage. Also in the manifest, as parts of kind "footage": their pictures are not compared. */
-  footage: { shot: string; id: string; box: MeasuredBox; startMs: number; endMs: number }[];
+  footage: { shot: string; id: string; box: MeasuredBox; startMs: number; endMs: number; /** Where it is at each time, when it is in a part that is followed. */ boxes?: BoxSample[] }[];
   /** What is not scored part by part, and why. The whole-frame check still looks at all of it, footage aside. */
   leftOut: LeftOut[];
 }
@@ -98,7 +98,8 @@ const windowOfCard = (p: MeasuredPart, s: MeasuredShot): Roi => (s.cardRow?.part
 /** Before and after a regrouping a part stands for other things, so each stretch in between is a part of its own. */
 const stretchesOf = (p: MeasuredPart, joined?: Regroup): MeasuredSample[][] => { const cuts = [-Infinity, ...(joined?.at ?? []), Infinity]; return cuts.slice(1).map((end, i) => p.boxes.filter((b) => b.t >= cuts[i]! && b.t < end)); };
 const stretchOf = (p: MeasuredPart, boxes: MeasuredSample[], before: boolean, after: boolean, frameMs: number): MeasuredPart => ({ ...p, boxes, moves: p.moves.filter((m) => m.startMs >= boxes[0]!.t - frameMs && m.settleMs <= boxes.at(-1)!.t + frameMs), ...(before ? { startsBy: "splits" as const } : {}), ...(after ? { endsBy: "merges" as const } : {}) });
-const samplesOf = (v: readonly MeasuredSample[]): BoxSample[] => v.map(({ how, ...b }) => { const x = Math.max(-1, b.x), y = Math.max(-1, b.y); return { ...b, x, y, w: Math.min(3, b.x + b.w - x), h: Math.min(3, b.y + b.h - y) }; });
+/** Boxes as a manifest can hold them: cut a whole frame off screen, and left out where nothing is nearer than that. */
+const samplesOf = (v: readonly MeasuredSample[]): BoxSample[] => v.flatMap(({ how, ...b }) => { const x = Math.max(-1, b.x), y = Math.max(-1, b.y), w = Math.min(3, b.x + b.w - x), h = Math.min(3, b.y + b.h - y); return x > 2 || y > 2 || w < 0 || h < 0 ? [] : [{ ...b, x, y, w, h }]; });
 
 function planPart(whole: MeasuredPart, s: MeasuredShot, frameMs: number, joined?: Regroup): Planned | string {
   const stretches = stretchesOf(whole, joined), long = stretches.reduce((a, b) => (b.length > a.length ? b : a)), k = stretches.indexOf(long), first = long[0], end = long.at(-1);
@@ -153,8 +154,8 @@ export function readParts(m: Measurement): ReadPart[] {
     const joined = regroupsOf(s, frameMs);
     return s.parts.flatMap((p): ReadPart[] => {
       const all = stretchesOf(p, joined.get(p.id)); return all.flatMap((boxes, i): ReadPart[] => {
-        if (!boxes.length) return []; const piece = all.length > 1 ? stretchOf(p, boxes, i > 0, i < all.length - 1, frameMs) : p, unread = unreadOf(piece, s, frameMs, windowOfCard(p, s), joined.get(p.id));
-        return [{ id: all.length > 1 ? `${p.id}#${i + 1}` : p.id, kind: p.kind, boxes: samplesOf(boxes), limits: unread.length ? { unread } : {} }];
+        const read = samplesOf(boxes); if (!read.length) return []; const piece = all.length > 1 ? stretchOf(p, boxes, i > 0, i < all.length - 1, frameMs) : p, unread = unreadOf(piece, s, frameMs, windowOfCard(p, s), joined.get(p.id));
+        return [{ id: all.length > 1 ? `${p.id}#${i + 1}` : p.id, kind: p.kind, boxes: read, limits: unread.length ? { unread } : {} }];
       });
     });
   });
@@ -176,8 +177,10 @@ export function scorePlan(m: Measurement): ScorePlan {
   const first = new Set(made.flatMap(({ kept }) => kept.slice(0, 1))), chosen = new Set(made.flatMap(({ kept }) => kept.slice(0, PLAN_LIMITS.partsPerShot)).sort((a, b) => Number(first.has(b)) - Number(first.has(a)) || b.weight - a.weight).slice(0, left.parts));
   for (const { s, kept } of made) {
     for (const x of s.slots) {
-      const roi = roiOf([x.box], 0); if (!roi) continue; footage.push({ shot: s.id, id: x.id, box: x.box, startMs: x.startMs, endMs: x.endMs });
-      const whole = x.startMs <= s.startMs + frameMs && x.endMs >= s.endMs - frameMs; parts.push({ name: `${x.id}: footage`, kind: "footage", shot: s.id, roi, method: "energy", moves: [], ...(whole ? {} : { during: [x.startMs, x.endMs] as [number, number] }) });
+      // Film in a part that travels, or goes and comes back, is only where that part is.
+      const boxes = samplesOf(s.parts.find((p) => p.id === x.part)?.boxes ?? []), box = hull(boxes.length ? boxes : [x.box]), roi = roiOf([box], 0); if (!roi) continue; const name = `${x.id}: footage`, span = { startMs: boxes[0]?.t ?? x.startMs, endMs: boxes.length ? Math.min(boxes.at(-1)!.t + frameMs, s.endMs) : x.endMs };
+      footage.push({ shot: s.id, id: x.id, box, ...span, ...(boxes.length ? { boxes } : {}) }); if (boxes.length) reference[`${s.id}/${name}`] = boxes;
+      parts.push({ name, kind: "footage", shot: s.id, roi, method: "energy", moves: [], ...(span.startMs <= s.startMs + frameMs && span.endMs >= s.endMs - frameMs ? {} : { during: [span.startMs, span.endMs] as [number, number] }) });
     }
     const over = kept.filter((p) => !chosen.has(p)), names = (v: Planned[]) => v.map((p) => p.part.id); let moves = Math.min(PLAN_LIMITS.movesPerShot, left.moves); const untimed: Planned[] = [];
     if (over.length) leftOut.push({ shot: s.id, parts: names(over), what: `${over.length} part${over.length > 1 ? "s" : ""} with ${over.reduce((n, p) => n + p.moves.length, 0)} moves`, reason: "they move less than the ones listed, and the list is kept short" });

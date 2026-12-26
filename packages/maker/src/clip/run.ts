@@ -23,12 +23,18 @@ export function runTool(bin: string, args: readonly string[], opts: RunOptions):
   return new Promise((resolve, reject) => {
     const child = execFile(bin, [...args], { timeout: opts.timeoutMs, killSignal: "SIGKILL", signal: opts.signal, maxBuffer: opts.maxBuffer ?? 16 * 1024 * 1024, windowsHide: true, env: { LANG: "C" } as unknown as NodeJS.ProcessEnv }, (err, stdout, stderr) => {
       if (!err) return resolve({ stdout, stderr });
+      if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return failed(err, stderr);
+      // A cancel only asks the program to end, and until it is gone it can still write. So it is killed and waited for, but not without end.
+      const over = setTimeout(() => failed(err, stderr), 5_000);
+      child.once("exit", () => { clearTimeout(over); failed(err, stderr); }); child.kill("SIGKILL");
+    });
+    const failed = (err: Error, stderr: string) => {
       const tail = lastLines(String(stderr ?? ""));
       if (opts.signal?.aborted) return reject(new ToolRunError("render cancelled", "aborted", tail));
       const e = err as NodeJS.ErrnoException & { killed?: boolean; signal?: string };
       if (e.killed && e.signal === "SIGKILL") return reject(new ToolRunError("render timed out", "timeout", tail));
       reject(new ToolRunError(tail || e.message, "failed", tail));
-    });
+    };
     if (opts.onStdout) child.stdout?.on("data", (c: Buffer | string) => opts.onStdout!(String(c)));
   });
 }

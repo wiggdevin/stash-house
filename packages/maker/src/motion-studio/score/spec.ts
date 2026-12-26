@@ -13,14 +13,17 @@ import { measureVideo } from "../measure";
 import { oneDeadline, type DecodeOptions } from "../measure/decode";
 import type { Measurement } from "../measure/types";
 import { motionPage } from "../page";
+import { together } from "../together";
 import { validateMotionSpec } from "../validate";
+import { boxAt, pathOf } from "./boxes";
 import { partKey, type BoxLimits, type BoxSample, type Reused, type ScorePart } from "./manifest";
 import { matchParts } from "./match";
 import { namer, nearestPart, treeOf, wholeOf, type Layout, type Named } from "./names";
 import { FAR, TOGETHER } from "./pair";
 import { readParts, scorePlan, type LeftOut, type ScorePlan } from "./plan";
 import type { Diff } from "./residual";
-import { scoreRun, type ScoreResult } from "./run";
+import { uncheckedOf } from "./unchecked";
+import { keepApart, scoreRun, type ScoreResult } from "./run";
 import { summarize, type ScoreSummary } from "./summary";
 
 export interface PartPair {
@@ -79,21 +82,17 @@ export const checked = (input: MotionStudioSpec): MotionStudioSpec => { const v 
  */
 export async function scoreSpec({ reference, measurement, spec: given, files, out }: ScoreSpecInput, options: ScoreSpecOptions = {}): Promise<SpecScore> {
   const began = performance.now(), spec = checked(given), page = specPage(spec, files);
-  // Either job failing stops the other, so nothing goes on rendering for an answer that will not come.
-  const other = new AbortController(), base = oneDeadline(options), opts = { ...base, signal: options.signal ? AbortSignal.any([options.signal, other.signal]) : other.signal }, left = () => ({ ...opts, timeoutMs: Math.max(1, opts.until - Date.now()) });
-  const fps = mp4Fps(1000 / measurement.source.frameMs, spec.durationMs), size = { width: spec.width, height: spec.height }, dir = out ? null : await mkdtemp(join(tmpdir(), "motion-score-")), video = out ?? join(dir!, "render.mp4");
-  const since = (t: number) => +((performance.now() - t) / 1000).toFixed(1), halt = (e: unknown): never => { other.abort(); throw e; };
+  const base = oneDeadline(options), left = (signal: AbortSignal) => ({ ...base, signal, timeoutMs: Math.max(1, base.until - Date.now()) });
+  const fps = mp4Fps(1000 / measurement.source.frameMs, spec.durationMs), size = { width: spec.width, height: spec.height }, dir = out ? await keepApart(reference, out) : await mkdtemp(join(tmpdir(), "motion-score-")), video = out ?? join(dir!, "render.mp4");
+  const since = (t: number) => +((performance.now() - t) / 1000).toFixed(1);
   try {
-    let render = 0, laid = 0; const jobs = [
-      exportMp4(page, { ...size, fps, out: video }, left()).then(() => { render = since(began); return measureVideo(video, opts); }).catch(halt),
-      readLayout(page, size, fps, left()).then((v) => { laid = since(began); return v; }).catch(halt),
-    ] as const, settled = await Promise.allSettled(jobs);
-    // The one that failed first is the reason; the other only says that it was stopped.
-    const failed = settled.filter((s) => s.status === "rejected").map((s) => s.reason as { reason?: string }); if (failed.length) throw failed.find((e) => options.signal?.aborted || e.reason !== "cancelled") ?? failed[0];
-    const made = await jobs[0], layout = await jobs[1], measured = since(began), at = performance.now();
+    let render = 0, laid = 0; const [made, layout] = await together(options.signal, (signal) => [
+      exportMp4(page, { ...size, fps, out: video }, left(signal)).then(() => { render = since(began); return measureVideo(video, { ...base, signal }); }),
+      readLayout(page, size, fps, left(signal)).then((v) => { laid = since(began); return v; }),
+    ]), measured = since(began), at = performance.now();
     const r = await compareRender({ reference, measurement, spec, video, made, layout }, { ...base, signal: options.signal });
     return { ...r, seconds: { total: since(began), render, layout: laid, measure: +(measured - render).toFixed(1), compare: since(at) } };
-  } finally { other.abort(); if (dir) await rm(dir, { recursive: true, force: true }); }
+  } finally { if (dir) await rm(dir, { recursive: true, force: true }); }
 }
 
 export interface CompareInput { reference: string; measurement: Measurement; spec: MotionStudioSpec; video: string; made: Measurement; layout: Layout }
@@ -107,15 +106,18 @@ export async function compareRender({ reference, measurement, spec, video, made,
   const names = pieceNames(named.map(({ m, n }) => ({ key: m.key, part: n.part, at: plan.boxes.reference[m.key]! }))), doubt: Record<string, string> = {}, captured: Record<string, BoxSample[]> = {}, limits: Record<string, BoxLimits> = {}, boxes: Record<string, BoxSample[]> = {};
   const renamed = (p: ScorePart): ScorePart => { if (p.kind === "footage") return p; const [id, ...rest] = p.name.split(": "), name = names.get(partKey({ ...p, name: id! })); return name === undefined ? p : { ...p, name: [name, ...rest].join(": ") }; };
   for (const m of matches) { const key = partKey(renamed(known.get(m.key)!)); boxes[key] = plan.boxes.reference[m.key]!; captured[key] = m.got; limits[key] = m.limits; if (m.doubt) doubt[key] = m.doubt; }
+  const film = Object.fromEntries(plan.manifest.parts.flatMap((p) => { const key = partKey(p), v = p.kind === "footage" && plan.boxes.reference[key]; return v ? [[key, v]] : []; }));
   const reused = reusedVideo(spec, markup, layout, frameMs);
-  let diff: Diff = { cols: 0, rows: 0, cw: 1, ch: 1, pixels: 1, frameMs, at: new Map() }, score = await scoreRun({ reference, render: video, manifest: { ...plan.manifest, parts: plan.manifest.parts.map(renamed) }, boxes: { reference: boxes, limits }, gaps: plan.gaps, reused }, captured, opts, doubt, (d) => { diff = d; });
+  let diff: Diff = { cols: 0, rows: 0, cw: 1, ch: 1, pixels: 1, frameMs, at: new Map() }, score = await scoreRun({ reference, render: video, manifest: { ...plan.manifest, parts: plan.manifest.parts.map(renamed) }, boxes: { reference: { ...film, ...boxes }, limits }, gaps: plan.gaps, reused }, captured, opts, doubt, (d) => { diff = d; });
   // The reference's own video, played back, matches itself. It cannot be what a pass rests on, unless that place was footage to begin with.
-  const proofless = reused.filter((r) => !plan.footage.some((f) => f.box.x <= r.roi[0] + 0.01 && f.box.y <= r.roi[1] + 0.01 && f.box.x + f.box.w >= r.roi[2] - 0.01 && f.box.y + f.box.h >= r.roi[3] - 0.01 && f.startMs <= r.startMs + 67 && f.endMs >= r.endMs - 67));
+  const proofless = reused.filter((r) => !plan.footage.some((f) => [r.startMs, r.endMs].every((t) => { const b = f.boxes ? boxAt(pathOf(f.boxes, frameMs), Math.min(Math.max(t, f.startMs), f.boxes.at(-1)!.t)) : f.box; return b && b.x <= r.roi[0] + 0.01 && b.y <= r.roi[1] + 0.01 && b.x + b.w >= r.roi[2] - 0.01 && b.y + b.h >= r.roi[3] - 0.01; }) && f.startMs <= r.startMs + 67 && f.endMs >= r.endMs - 67));
   if (score.pass && proofless.length) score = { ...score, pass: false, verdict: "not_fully_measured", instructions: [...score.instructions, "Part of the frame plays the reference's own video, which proves nothing. Rebuild that part, or fill it with other footage."] };
+  const over = (id: string) => plan.manifest.shots?.some((s) => s.id === id && proofless.some((r) => r.startMs < s.endMs && r.endMs >= s.startMs));
+  score = { ...score, shots: score.shots.map((s) => (s.pass && over(s.id) ? { ...s, pass: false, verdict: "not_fully_measured" } : s)) };
   const pairs = named.map(({ m, n }): PartPair => { const [shot, ...id] = m.key.split("/"); return { measured: id.join("/"), shot: shot!, render: m.ids.length ? m.ids.join(TOGETHER) : null, part: n.part, name: names.get(m.key)!, distance: +m.cost.toFixed(4), also: n.also, ...(m.doubt ? { doubt: m.doubt } : {}) }; });
   const replayed = [...new Set(proofless.map((r) => r.part))].map((part) => { const own = proofless.filter((r) => r.part === part); return { part, startMs: Math.min(...own.map((r) => r.startMs)), endMs: Math.max(...own.map((r) => r.endMs)) }; });
   const spare = extra.map((x) => ({ part: nameOf(x.boxes, x.kind).part, boxes: x.boxes }));
-  return { summary: summarize({ score, plan, pairs: named.map(({ m, n }, i) => ({ ...pairs[i]!, key: partKey(renamed(known.get(m.key)!)), on: n.on })), captured, reference: boxes, limits, spare, layout, tree, frameMs, diff, replayed }), score, pairs, leftOut: plan.leftOut, footage: plan.footage };
+  return { summary: summarize({ score, plan, pairs: named.map(({ m, n }, i) => ({ ...pairs[i]!, key: partKey(renamed(known.get(m.key)!)), on: n.on })), captured, reference: boxes, limits, spare, layout, tree, frameMs, diff, replayed, unchecked: uncheckedOf(spec, markup, tree, score.rows) }), score, pairs, leftOut: plan.leftOut, footage: plan.footage };
 }
 /** Row names have to differ, so the pieces of one part are numbered from left to right. */
 function pieceNames(all: { key: string; part: string | null; at: readonly BoxSample[] }[]): Map<string, string> {

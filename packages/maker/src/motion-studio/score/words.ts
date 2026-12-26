@@ -2,6 +2,8 @@ import type { ScoreRow } from "./run";
 import type { Area } from "./residual";
 import { inPlace, inTime, SAME } from "./energy";
 
+/** The end of a reason that only a look at both videos can settle. */
+export const BY_EYE = "so compare it by eye";
 const side = (n: number, plus: string, minus: string) => (n > 0 ? plus : minus), pct = (n: number) => `${(Math.abs(n) * 100).toFixed(1)}% of the frame`, ms = (n: number) => Math.round(n);
 const late = (n: number) => `${Math.abs(ms(n))} ms ${side(n, "late", "early")}`, fix = (n: number) => `${Math.abs(ms(n))} ms ${side(n, "earlier", "later")}`;
 const whole = (n: number) => Math.round(n * 100);

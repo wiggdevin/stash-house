@@ -15,7 +15,7 @@ export const SAME = 0.6;
 /** Less than this share of a part left after taking out reused pixels, and there is nothing to score. */
 const LEAST_LEFT = 0.1;
 
-export interface Mask { roi: Roi; startMs: number; endMs: number }
+export interface Mask { roi: Roi; startMs: number; endMs: number; /** Where it is at a time, when it moves or is not always there. */ at?: (t: number) => { x: number; y: number; w: number; h: number } | null }
 
 /** What is kept of one video for one region: change per frame and a small sample grid, never the pixels. */
 export interface RegionTrace {
@@ -113,11 +113,11 @@ export const frameAt = (times: readonly number[], ms: number) => { let k = 0; wh
 
 /** Best likeness to the reference at a time, over the render's frames within the time tolerance. -1 when there are none. */
 export function likenessAt(ref: RegionTrace, got: RegionTrace, ms: number): number {
-  const f = frameAt(ref.times, ms), a = ref.looks[f]; let best = -1;
-  if (!a) return best; let covered = false;
+  const f = frameAt(ref.times, ms), a = ref.looks[f]; let best = -Infinity;
+  if (!a) return -1; let covered = false;
   for (let g = 0; g < got.times.length; g++) { const b = got.looks[g]; if (b && inTime(got.times[g]! - ref.times[f]!)) { const v = likeness(a, b, ref.hidden[f], got.hidden[g]); if (v === null) covered = true; else best = Math.max(best, v); } }
   // Reused pixels cover all of it at this time, so there is nothing to hold against the render.
-  return best < 0 && covered ? 1 : best;
+  return best === -Infinity ? (covered ? 1 : -1) : best;
 }
 
 export interface Bounds { startMs: number; endMs: number }

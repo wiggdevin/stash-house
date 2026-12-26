@@ -61,7 +61,7 @@ describe.skipIf(!bins)("what measuring a clip says about it", { timeout: 60_000 
   });
   it("leaves no files and no reader behind when it is stopped", async () => {
     const file = rawClip(dir.path("stop.mp4"), { secs: 3 }, (p, t) => p(40 + t / 10, 90, 120, 90, 200)), stop = new AbortController(), before = readdirSync(dir.dir).length, readers = () => { try { return execFileSync("pgrep", ["-lP", String(process.pid)], { timeout: 10_000 }).toString().match(/ff(mpeg|probe)/g) ?? []; } catch { return []; } }; await expect(measureVideo(file, { signal: stop.signal, onProgress: (k) => { if (k === 30) { expect(readers()).toHaveLength(1); stop.abort(); } } })).rejects.toMatchObject({ reason: "cancelled" });
-    
+
     expect(readers()).toEqual([]); expect(readdirSync(dir.dir).length).toBe(before); expect(existsSync(file)).toBe(true);
   });
 });

@@ -45,7 +45,7 @@ export async function exportMp4(source: PageSource, input: Mp4Input, opts: Captu
       await writeFile(join(dir, frameFile(index)), png); if (expected) opts.onProgress?.((0.8 * (index + 1)) / expected);
     }, { ...opts, timeoutMs: deadline - Date.now() });
     // Written beside the frames first: a file that fails the decode below never reaches the caller's path.
-    const encoded = await encodeSequence({ dir, fps: input.fps, frames: times.length, width: input.width, height: input.height, tmpPath: join(dir, "encoded.mp4"), finalPath: join(dir, "checked.mp4"), deadline, signal: opts.signal }, bins, input.maxBytes ?? CLIP_LIMITS.maxOutputBytes, "bt709");
+    const encoded = await encodeSequence({ dir, fps: input.fps, frames: times.length, width: input.width, height: input.height, tmpPath: join(dir, "encoded.mp4"), finalPath: join(dir, "checked.mp4"), deadline, signal: opts.signal }, bins, input.maxBytes ?? CLIP_LIMITS.maxOutputBytes, "bt709").catch((e: unknown) => { throw opts.signal?.aborted ? new CaptureError("capture cancelled", "cancelled") : e; });
     const v = await openVideo(encoded.path, { bins, signal: opts.signal, until: deadline }), wantMs = (times.length * 1000) / input.fps;
     if (v.times.length !== times.length) throw new CaptureError(`the MP4 has ${v.times.length} frames, expected ${times.length}`, "failed");
     if (Math.abs(v.durationMs - wantMs) > 1000 / input.fps) throw new CaptureError(`the MP4 is ${Math.round(v.durationMs)} ms long, expected ${Math.round(wantMs)}`, "failed");
