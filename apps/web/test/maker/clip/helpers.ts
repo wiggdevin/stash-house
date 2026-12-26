@@ -1,12 +1,11 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { OverlayLaunch } from "@stash/maker/clip";
+import { resolveFfmpeg, type OverlayLaunch } from "@stash/maker/clip";
 import type { BrowserLike, Launch } from "@stash/maker/export";
 
-export const FFMPEG = "/opt/homebrew/bin/ffmpeg";
-export const FFPROBE = "/opt/homebrew/bin/ffprobe";
-export const hasFfmpeg = existsSync(FFMPEG) && existsSync(FFPROBE);
+const bins = resolveFfmpeg();
+export const hasFfmpeg = bins !== null, FFMPEG = bins?.ffmpeg ?? "", FFPROBE = bins?.ffprobe ?? "";
 const ff = (...a: string[]) => execFileSync(FFMPEG, ["-nostdin", "-loglevel", "error", "-y", ...a], { timeout: 30_000, killSignal: "SIGKILL" });
 
 export function makeMedia(storeDir: string): { video: string; image: string } {

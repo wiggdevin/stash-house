@@ -4,8 +4,7 @@ import { existsSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, w
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { SCROLL_ALLOWED_ATTRS, SiteSpecSchema, type SiteSpec } from "@stash/schema";
-import { resolveFfmpeg } from "../src/clip";
-import { resolveChromium } from "../src/export";
+import { testChromium, testFfmpeg } from "./render-tools";
 import {
   addRuntimeIntegrity, buildSite, cssProblems, encodeScrubVideo, exportSite, htmlProblems, isScrollSiteDir, readScrollRuntime,
   readStoredScrollRuntime, rebuildSiteSection, runtimeIntegrity, sanitizeFragment, SCROLL_BODY_TAGS, SCROLL_FALLBACK_CSS,
@@ -171,7 +170,7 @@ describe("scroll CSS cascade", () => {
     expect([sc.css().endsWith(SCROLL_FALLBACK_CSS), /^:where\(a\) \{ color: revert-layer; \}$/m.test(SCROLL_FALLBACK_CSS), /^button, input, select, textarea \{ font: revert-layer; color: revert-layer; \}$/m.test(SCROLL_FALLBACK_CSS), cssProblems(sc.css()), st.css().includes("revert-layer")]).toEqual([true, true, true, [], false]);
   });
 
-  it.skipIf(!resolveChromium())("computed styles: utilities win on links/buttons, plain link inherits, reveal hidden, stage sticky across build/rebuild/section-rebuild", async () => {
+  it.skipIf(!testChromium())("computed styles: utilities win on links/buttons, plain link inherits, reveal hidden, stage sticky across build/rebuild/section-rebuild", async () => {
     const RIGHT = { label: "rgb(17, 17, 17)", button: "rgb(17, 17, 17)", buttonWeight: "600", plainLink: "rgb(238, 237, 232)", section: "rgb(238, 237, 232)", revealOpacity: "0", stagePosition: "sticky" };
     const browser = await launchSiteBrowser();
     try {
@@ -195,7 +194,7 @@ describe("scroll CSS cascade", () => {
   }, 30_000);
 });
 
-const ffmpeg = resolveFfmpeg()?.ffmpeg;
+const bins = testFfmpeg(), ffmpeg = bins?.ffmpeg;
 describe("scrub encode", () => {
   it("scrubEncodeArgs caps length, drops audio, sets GOP 8 and faststart", () => {
     const a = scrubEncodeArgs("/in.mov", "/out.mp4");
@@ -214,6 +213,6 @@ describe("scrub encode", () => {
     const odd = join(root, "odd.mov");
     execFileSync(ffmpeg!, ["-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=0x3e46ff:size=853x480:rate=24:duration=0.5", "-c:v", "png", odd], { timeout: 60_000, killSignal: "SIGKILL" });
     const encOdd = await encodeScrubVideo(odd, cache);
-    expect(execFileSync(resolveFfmpeg()!.ffprobe, ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0", encOdd.video], { encoding: "utf8", timeout: 30_000, killSignal: "SIGKILL" }).trim()).toBe("852,480");
+    expect(execFileSync(bins!.ffprobe, ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0", encOdd.video], { encoding: "utf8", timeout: 30_000, killSignal: "SIGKILL" }).trim()).toBe("852,480");
   }, 60_000);
 });

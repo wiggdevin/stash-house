@@ -8,7 +8,7 @@ import type { Browser, Page } from "playwright-core";
 import ts from "typescript";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { MotionStudioSpec } from "@stash/schema";
-import { resolveChromium } from "../src/export";
+import { testChromium } from "./render-tools";
 import { applyMotionEdit, applyMotionUndo, exportMotionHtml, exportMotionReact, motionPage, validateMotionSpec, type MotionExport, type MotionHandle, type MotionPageApi } from "../src/motion-studio";
 import { exportMp4 } from "../src/motion-studio/frames";
 import { openVideo, streamFrames } from "../src/motion-studio/measure/decode";
@@ -23,7 +23,7 @@ const data = (bytes: Uint8Array, mime: string) => `data:${mime};base64,${Buffer.
 type Boxes = Record<string, { x: number; y: number; w: number; h: number; opacity: string; shown: boolean; colour: string }>;
 const readBoxes = (root: string): Boxes => Object.fromEntries([...document.querySelectorAll(`${root} [data-part]`)].map((el: any) => { const b = el.getBoundingClientRect(), o = document.querySelector(root).getBoundingClientRect(), s = getComputedStyle(el), r = (n: number) => Math.round(n * 100) / 100; return [el.dataset.part, { x: r(b.x - o.x), y: r(b.y - o.y), w: r(b.width), h: r(b.height), opacity: s.opacity, shown: s.visibility !== "hidden", colour: s.backgroundColor }]; }));
 
-describe.skipIf(!resolveChromium())("Motion Studio in a browser", { timeout: 60_000 }, () => {
+describe.skipIf(!testChromium())("Motion Studio in a browser", { timeout: 60_000 }, () => {
   let browser: Browser;
   beforeAll(async () => { browser = await launchSiteBrowser(); }, 60_000);
   afterAll(async () => { await browser?.close(); });

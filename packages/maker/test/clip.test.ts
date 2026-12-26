@@ -1,11 +1,11 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ClipTimelineSchema, type ClipTimelineInput } from "@stash/schema";
 import { buildClipArgs, checkOutput, ClipInputError, durationTolerance, ffColor, lastLines, num, overlayHtml, parseProbe, parseProgress, probeMedia, rasterOverlays, renderClip, resolveFfmpeg, ToolRunError, type OverlayLaunch } from "../src/clip";
-import { resolveChromium } from "../src/export";
+import { testChromium, testFfmpeg } from "./render-tools";
 
 const base: ClipTimelineInput = {
   width: 1280, height: 720, fps: 30, background: "#0a0a0a",
@@ -45,6 +45,28 @@ describe("clip graph & helpers", () => {
     expect([num(1 / 3), ffColor("#abcdef80")]).toEqual(["0.333", "0xABCDEF"]);
   });
 
+  it("finds ffmpeg and ffprobe on PATH, last, and only as programs at an absolute path", () => {
+    const both = (d: string) => ({ ffmpeg: `${d}/ffmpeg`, ffprobe: `${d}/ffprobe` }), BREW = "/opt/homebrew/bin";
+    const at = (...dirs: string[]) => { const has = new Set(dirs.flatMap((d) => Object.values(both(d)))); return (p: string) => has.has(p); };
+    const PATH = "/a:/usr/bin:/b", set = { STASH_FFMPEG_PATH: "/x/ffmpeg", STASH_FFPROBE_PATH: "/x/ffprobe", PATH };
+    expect(resolveFfmpeg({ PATH }, at("/usr/bin", "/b"))).toEqual(both("/usr/bin"));
+    expect(resolveFfmpeg({ PATH }, at("/usr/bin", BREW))).toEqual(both(BREW));
+    expect(resolveFfmpeg(set, at("/usr/bin", BREW, "/x"))).toEqual(both("/x"));
+    expect(resolveFfmpeg(set, at("/usr/bin"))).toEqual(both("/usr/bin"));
+    // A folder on PATH that is not absolute is passed over, and so is one that holds only one of the two.
+    expect([resolveFfmpeg({ PATH: ":.:bin:~/bin" }, (p) => !p.startsWith(BREW)), resolveFfmpeg({}, at("/usr/bin")), resolveFfmpeg({ PATH }, (p) => p === "/b/ffmpeg")]).toEqual([null, null, null]);
+
+    const root = mkdtempSync(join(tmpdir(), "clip-path-")), [folders, plain, good] = ["folders", "plain", "good"].map((d) => join(root, d)) as [string, string, string];
+    try {
+      for (const name of ["ffmpeg", "ffprobe"]) {
+        mkdirSync(join(folders, name), { recursive: true });
+        for (const [d, mode] of [[plain, 0o644], [good, 0o755]] as const) { mkdirSync(d, { recursive: true }); writeFileSync(join(d, name), "#!/bin/sh\n"); chmodSync(join(d, name), mode); }
+      }
+      const real = resolveFfmpeg({ PATH: [folders, plain, good].join(delimiter) });
+      expect(real).toEqual(existsSync(`${BREW}/ffmpeg`) && existsSync(`${BREW}/ffprobe`) ? both(BREW) : both(good));
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
   it("resolves ffmpeg, parses progress/probe/stderr, checks output and escapes overlay HTML", () => {
     const has = new Set(["/opt/homebrew/bin/ffmpeg", "/opt/homebrew/bin/ffprobe", "/x/ffmpeg"]), ex = (p: string) => has.has(p);
     expect(resolveFfmpeg({}, ex)).toEqual({ ffmpeg: "/opt/homebrew/bin/ffmpeg", ffprobe: "/opt/homebrew/bin/ffprobe" });
@@ -74,7 +96,7 @@ describe("clip graph & helpers", () => {
   });
 });
 
-const bins = resolveFfmpeg();
+const bins = testFfmpeg();
 let dir = "";
 const ff = (...a: string[]) => execFileSync(bins!.ffmpeg, ["-nostdin", "-loglevel", "error", "-y", ...a], { timeout: 60_000, killSignal: "SIGKILL" });
 const pngLaunch = (w: number, h: number): OverlayLaunch => async () => ({
@@ -126,7 +148,7 @@ describe.skipIf(!bins)("renderClip (real ffmpeg)", () => {
     await expect(renderClip({ timeline: timeline(), sources: sources(), tmpPath: join(dir, ".x.mp4"), finalPath: join(dir, "x.mp4") }, { bins: null })).rejects.toThrow(/not installed/);
   }, 60_000);
 
-  it.skipIf(!resolveChromium())("draws overlays with headless Chromium", async () => {
+  it.skipIf(!testChromium())("draws overlays with headless Chromium", async () => {
     const t = timeline({ width: 360, height: 640, segments: [{ id: "a", itemId: "it_a", part: null, inS: 0, durationS: 1, fit: "cover", transition: "cut", muted: true }] });
     const out = await renderClip({ timeline: t, sources: [sources()[1]!], tmpPath: join(dir, ".r2.tmp.mp4"), finalPath: join(dir, "r2.mp4") });
     expect(out).toMatchObject({ width: 360, height: 640 });
