@@ -2032,6 +2032,18 @@ it("shows how the run ended when Stop came too late, with Retry only if nothing 
   expect(button("Retry")).toBeTruthy();
 });
 
+it("doesn't stay on Stopping when the answer to the start is lost after Stop", async () => {
+  const client = await open(), stop = vi.spyOn(client, "stop");
+  let drop!: () => void;
+  vi.spyOn(client, "run").mockImplementationOnce(() => new Promise((_, no) => { drop = () => no(new Error("Dropped")); }));
+  change(ask, "Mine"); click("Ask"); click("Stop");
+  expect(document.body.textContent).toContain("Stopping");
+  await act(async () => drop());
+  await screen.findByRole("button", { name: "Retry" });
+  expect(document.body.textContent).not.toContain("Stopping");
+  expect(stop).not.toHaveBeenCalled();
+});
+
 it("doesn't adopt a run after the answer to its own start was lost", async () => {
   const client = await open(), read = client.open;
   client.open = async id => ({ ...await read(id), run: other });
@@ -2059,6 +2071,7 @@ it("blocks another run while the outcome is unknown, and finds it after Reload",
   vi.spyOn(client, "open").mockRejectedValueOnce(new Error("Network error"));
   change(ask, "Mine"); click("Ask");
   await screen.findByRole("button", { name: "Reload" });
+  expect(screen.getByRole("alert").textContent).toContain("Couldn’t check what became of the run.");
   expect(button("Ask").disabled).toBe(true);
   expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   expect(screen.queryByText("Stopped")).toBeNull();
