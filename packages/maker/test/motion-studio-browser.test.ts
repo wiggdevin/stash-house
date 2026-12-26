@@ -310,6 +310,24 @@ describe.skipIf(!testChromium())("Motion Studio in a browser", { timeout: 60_000
     await cut.evaluate(async () => { document.body.style.display = "none"; await new Promise((r) => window.setTimeout(r, 600)); document.body.style.display = ""; });
     expect(await moves(cut, [900, 1000])).toEqual([2, 1]); await cut.close(); clean();
   });
+  it("sends the frame again after whatever took it from the page", async () => {
+    // The scene can start on the very frame that the hidden video already stands on.
+    const scene = await capture(footage(), assets); expect((await moves(scene, [900, 1000, 1100])).slice(1)).toEqual([1, 1]); await scene.close();
+    const page = await capture(clipOnly(), assets), hidden = () => page.evaluate(async () => { await window.__motion.only([]); await window.__motion.only(null); });
+    await moves(page, [300, 400]); await hidden(); expect(await moves(page, [500, 600])).toEqual([2, 1]);
+    // A move that another one replaced may or may not have shown its frame: one for it, and two for the one that replaced it.
+    await page.evaluate(() => { void window.__motion.seek(700).catch(() => undefined); }); expect((await moves(page, [800, 900]))[1]).toBe(1);
+    expect(await page.evaluate(async () => { let n = 0; document.querySelector("video").addEventListener("seeking", () => n++); void window.__motion.seek(1000).catch(() => undefined); await window.__motion.seek(1100); return n; })).toBe(3);
+    // The same file again is a new one.
+    await page.evaluate(async () => { const v = document.querySelector("video"), loaded = new Promise((r) => v.addEventListener("loadeddata", r, { once: true })); v.setAttribute("src", v.getAttribute("src")); await loaded; });
+    expect(await moves(page, [1200, 1300])).toEqual([2, 1]); await page.close();
+    const file = await fromDisk(exportMotionHtml(clipOnly(), footageFiles)); await file.page.evaluate(() => player.ready());
+    expect(await file.page.evaluate(async () => {
+      const v = document.querySelector("video"), time = Object.getOwnPropertyDescriptor(window.HTMLMediaElement.prototype, "currentTime")!; let n = 0;
+      Object.defineProperty(v, "currentTime", { configurable: true, get: () => time.get!.call(v), set: (t) => { n++; time.set!.call(v, t); } });
+      await player.seek(100); player.play({ fromMs: 100, toMs: 1400, loop: true }); await new Promise((r) => window.setTimeout(r, 150)); n = 0; await player.seek(900); const after = n; n = 0; await player.seek(1000); return [after, n];
+    })).toEqual([2, 1]); await file.page.close(); clean();
+  });
   it("goes to the same time of the footage with one move and with two", async () => {
     const page = await capture(footage(), assets);
     const [two, one] = await page.evaluate(async () => { const v = document.querySelector("video"), out: number[] = []; for (const ms of [2500, 2700, 2500]) { await window.__motion.seek(ms); out.push(Math.round(v.currentTime * 1e6)); } return [out[0], out[2]]; });

@@ -451,7 +451,8 @@ export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOp
   async function settle(slot: string, el: HTMLVideoElement): Promise<void> {
     el.pause();
     const known = settled.get(el), ms = () => Math.round(mediaTime(slot, el).seconds * 1000), aimed = () => mediaTime(slot, el).seconds + 0.0001;
-    if (known && known.at === aimed() && known.time === el.currentTime && !el.seeking && el.readyState >= 2) return;
+    // The right frame can still be missing from the page when the video comes into view with it.
+    if (known && known.at === aimed() && known.time === el.currentTime && !el.seeking && el.readyState >= 2 && (drawn.has(el) || !onShow(el))) return;
     settled.delete(el);
     await waitOn(el, waits, (done, on, cleanUp) => {
       // Once the frame has come, sending it again cannot make the wait fail.
