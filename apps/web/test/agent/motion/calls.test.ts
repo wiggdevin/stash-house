@@ -218,7 +218,7 @@ describe("interactions", () => {
     expect(warned("Grow the button on hover", FORMAT_EXAMPLE)).toEqual([]);
   });
   it("are warned about when they are asked for and missing, or show nothing", () => {
-    for (const ask of ["Lift the card on hover.", "Open it when clicked", "Make the buttons clickable", "Tap to flip", "It shrinks while pressed", "Make it interactive", "Don't autoplay, play it on click", "No sound, but react to hovering", "Add a drop shadow on hover", "Open the drop-down on click", "Remove the hover, add a click", "Remove the bounce, add a hover", "A skip button that reacts on click", "Open it on long-press", "No click interaction, lift on hover"]) expect(warned(ask), ask).toEqual([expect.stringContaining("the piece has none")]);
+    for (const ask of ["Lift the card on hover.", "Open it when clicked", "Make the buttons clickable", "Tap to flip", "It shrinks while pressed", "Make it interactive", "Don't autoplay, play it on click", "No sound, but react to hovering", "Add a drop shadow on hover", "Open the drop-down on click", "Remove the hover, add a click", "Remove the bounce, add a hover", "A skip button that reacts on click", "Open it on long-press", "No click interaction, lift on hover", "Add a hover on the card, no other interactions", "Only the button is clickable, the rest is not interactive", "Nothing moves until you hover", "Don't play until clicked"]) expect(warned(ask), ask).toEqual([expect.stringContaining("the piece has none")]);
     for (const ask of ["Rebuild it", "Autoplay it on load, looping", "No hover effects", "Without any click or hover", "It should not be interactive", "Keep it non-interactive", "Don't react to clicks", "Play on load instead of on click", "Animate the cursor clicking", "Add our press release headline", "An impressive express delivery card",
       "Hover is not needed.", "Click isn't needed", "Hover and click aren't required", "Nothing interactive", "None of it should be clickable", "Turn off hover", "skip the hover", "Drop the click", "no hover, click or press", "no interactions, hover states or clicks",
       'The headline reads "Click here"', "Show cold-pressed coffee", "On tap water day", "Add the press-kit title"]) expect(warned(ask), ask).toEqual([]);
@@ -229,6 +229,7 @@ describe("interactions", () => {
     expect(warned("Rebuild it", none, "Now open it on click")).toHaveLength(1);
     expect(warned("Lift it on hover", none, "Remove the hover", "Make the title red")).toEqual([]);
     expect(warned("Lift it on hover", none, "Make it not interactive")).toEqual([]);
+    expect(warned("Lift it on hover", none, "Nothing else interactive")).toHaveLength(1);
     expect(warned("Make it interactive, tied to scroll", { ...FORMAT_EXAMPLE, interactions: FORMAT_EXAMPLE.interactions.map((i) => (i.trigger === "hover" ? { id: "scrub", trigger: "scroll" as const, from: i.from, to: i.to } : i)) })).toEqual([]);
     expect(warned("Lift it on hover", still)).toEqual(["The hover interaction changes nothing between its two markers."]);
     // Another trigger is not the one asked for.

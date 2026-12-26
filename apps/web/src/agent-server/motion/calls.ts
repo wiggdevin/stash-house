@@ -96,16 +96,14 @@ const BY: Record<keyof typeof ASKED, readonly string[]> = { hover: ["hover"], cl
 function askedFor(texts: readonly string[]): Partial<Record<keyof typeof ASKED, boolean>> {
   const out: Partial<Record<keyof typeof ASKED, boolean>> = {};
   // Words in double quotes are copy for the piece.
-  for (const clause of texts.join("\n").toLowerCase().replace(/"[^"\n]*"|“[^”\n]*”/g, " ").split(/[.;!?\n]|\bbut\b/)) {
+  for (const clause of texts.join("\n").toLowerCase().replace(/"[^"\n]*"|“[^”\n]*”/g, " ").split(/[.;!?\n]|\b(?:but|until|unless)\b/)) {
     const found = Object.entries(ASKED).flatMap(([kind, words]) => [...clause.matchAll(words)].map((m) => ({ kind: kind as keyof typeof ASKED, at: m.index, end: m.index + m[0].length, no: false }))).sort((a, b) => a.at - b.at);
     const listed = (i: number) => i > 0 && LIST.test(clause.slice(found[i - 1]!.end, found[i]!.at));
     found.forEach((f, i) => { f.no = NEGATED.test(clause.slice(0, f.at)) || (listed(i) && found[i - 1]!.no); });
     for (let i = found.length - 1; i >= 0; i--) { const f = found[i]!; f.no ||= UNWANTED.test(clause.slice(f.end)); if (f.no && listed(i)) found[i - 1]!.no = true; }
-    found.forEach((f, i) => {
-      out[f.kind] = !f.no;
-      // "Not interactive" turns every one down; "no click interaction" only the click.
-      if (f.kind === "interaction" && f.no && !(i > 0 && /^\s*$/.test(clause.slice(found[i - 1]!.end, f.at)))) out.hover = out.click = out.press = false;
-    });
+    // "Not interactive" turns down every trigger named before this clause; "no other interaction" and "no click interaction" do not.
+    if (found.some((f, i) => f.kind === "interaction" && f.no && !/\b(?:other|else)\s+$/.test(clause.slice(0, f.at)) && !(i > 0 && /^\s*$/.test(clause.slice(found[i - 1]!.end, f.at))))) out.hover = out.click = out.press = false;
+    for (const f of found) out[f.kind] = !f.no;
   }
   return out;
 }
