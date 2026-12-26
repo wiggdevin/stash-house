@@ -5,6 +5,7 @@ import { scoreCuts } from "./cuts";
 import { readGuided, type Answer, type Question } from "./guided";
 import { inTime, likenessAt, listed, lookSpans, regionReader, SAME, SCORE_WIDTH, scoreMove, TOLERANCE_MS, TOLERANCE_POSITION, type Bounds, type Mask, type RegionTrace } from "./energy";
 import { BoxLimitsSchema, partKey, PartBoxListsSchema, ReusedSchema, ScoreManifestSchema, type BoxLimits, type BoxSample, type Reused, type ScoreManifest, type ScorePart } from "./manifest";
+import { levelReader, restOf, sameMarks, type Levels, type Rest } from "./marks";
 import { checkFrames, type Area, type Diff } from "./residual";
 import { ssim } from "./ssim";
 import { areaLine, instructionFor, where } from "./words";
@@ -64,19 +65,20 @@ const CUT_SPIKE = 3, TOLD = 8, count = (rows: readonly ScoreRow[]) => { const c:
 const r2 = (n: number) => +n.toFixed(2);
 const nearestFrame = (times: readonly number[], ms: number) => { let k = 0; for (let f = 1; f < times.length; f++) if (Math.abs(times[f]! - ms) < Math.abs(times[k]! - ms)) k = f; return k; };
 
-interface Reading { parts: Map<ScorePart, RegionTrace>; whole: RegionTrace; stills: Map<number, Uint8Array>; width: number; height: number }
-async function readVideo(video: VideoSource, parts: readonly { part: ScorePart; from: number; to: number; spans: readonly (readonly [number, number])[] }[], stillsAt: readonly number[], reused: readonly Reused[], until: number, opts: DecodeOptions): Promise<Reading> {
+interface Reading { parts: Map<ScorePart, RegionTrace>; whole: RegionTrace; laid: Map<string, Levels>; stills: Map<number, Uint8Array>; width: number; height: number }
+async function readVideo(video: VideoSource, parts: readonly { part: ScorePart; from: number; to: number; spans: readonly (readonly [number, number])[] }[], stillsAt: readonly number[], reused: readonly Reused[], onFilm: ReadonlyMap<string, Rest | null>, until: number, opts: DecodeOptions): Promise<Reading> {
   const size = sizeFor(video, SCORE_WIDTH), whole = regionReader(size, video.times, [0, 0, 1, 1]);
   const readers = parts.map((p) => regionReader(size, video.times, p.part.roi, reused, p.from, p.to, p.spans)), want = new Map<number, number[]>(), stills = new Map<number, Uint8Array>();
   for (const t of stillsAt) { const f = nearestFrame(video.times, t); want.set(f, [...(want.get(f) ?? []), t]); }
+  const laid = [...onFilm].flatMap(([key, rest]) => (rest ? [[key, levelReader(size, rest)] as const] : []));
   let before: Uint8Array | null = null;
   for await (const f of streamFrames(video, { width: size.w, height: size.h, pix: "gray" }, opts)) {
     if (f.timeMs > until) break;
-    whole.read(f.index, f.data, before); for (const r of readers) r.read(f.index, f.data, before);
+    whole.read(f.index, f.data, before); for (const r of readers) r.read(f.index, f.data, before); for (const [, r] of laid) r.read(f.timeMs, f.data);
     for (const t of want.get(f.index) ?? []) stills.set(t, f.data);
     before = f.data;
   }
-  return { parts: new Map(parts.map((p, i) => [p.part, readers[i]!.trace])), whole: whole.trace, stills, width: size.w, height: size.h };
+  return { parts: new Map(parts.map((p, i) => [p.part, readers[i]!.trace])), whole: whole.trace, laid: new Map(laid.map(([key, r]) => [key, r.levels])), stills, width: size.w, height: size.h };
 }
 
 /** The render's own cut near a shot's edge, so a cut one frame off does not spill into the moves beside it. Only where the reference cuts too. */
@@ -128,7 +130,9 @@ export async function scoreRun(input: ScoreInput, captured: Record<string, BoxSa
   const pixels = parts.filter((p) => p.part.method !== "box" && p.part.kind !== "footage").map((p) => ({ part: p.part, from: (p.shot?.startMs ?? -Infinity) - slack, to: (p.shot?.endMs ?? Infinity) + slack, spans: p.moves.length ? lookSpans(p.moves) : [[(p.shot?.startMs ?? spans[0]!.startMs) - 100, (p.shot?.endMs ?? end) + 100] as const] }));
   const mids = [...new Set(parts.flatMap((p) => p.moves.map((m) => Math.round((m.startMs + m.endMs) / 2))))].sort((a, b) => a - b), step = Math.max(1, Math.ceil(mids.length / 48)), stillsAt = mids.filter((_, i) => i % step === 0);
   const masks: Mask[] = [...reused, ...parts.filter((p) => p.part.kind === "footage").map((p) => ({ roi: p.part.roi, startMs: p.part.during?.[0] ?? p.shot?.startMs ?? 0, endMs: p.part.during?.[1] ?? p.shot?.endMs ?? Infinity }))];
-  const a = await readVideo(ref, pixels, stillsAt, reused, until, opts), b = await readVideo(got, pixels, stillsAt, reused, until, opts);
+  // Parts that lie on film for most of their rest. The film's own frame is as large as the film, and is held by its box alone.
+  const onFilm = new Map(parts.flatMap(({ part }): [string, Rest | null][] => { const key = partKey(part), v = refBoxes[key] ?? []; if (part.method !== "box" || part.kind === "footage" || !v.length) return []; const rest = restOf(withinLimits(v, input.boxes?.limits?.[key])), at = rest?.box ?? v[v.length >> 1]!, t = rest ? (rest.startMs + rest.endMs) / 2 : at.t; return masks.some((m) => !reused.includes(m) && m.startMs <= t && m.endMs >= t && (m.roi[2] - m.roi[0]) * (m.roi[3] - m.roi[1]) > 1.25 * at.w * at.h && Math.max(0, Math.min(m.roi[2], at.x + at.w) - Math.max(m.roi[0], at.x)) * Math.max(0, Math.min(m.roi[3], at.y + at.h) - Math.max(m.roi[1], at.y)) > 0.5 * at.w * at.h) ? [[key, rest]] : []; }));
+  const a = await readVideo(ref, pixels, stillsAt, reused, onFilm, until, opts), b = await readVideo(got, pixels, stillsAt, reused, onFilm, until, opts);
   // A picture of another shape has no place to compare, so only the gate speaks then.
   const check = shapeOk ? await checkFrames({ ref, got, masks, spans }, opts) : { areas: [], excluded: 0, frames: 0, cut: false, diff: null };
   if (check.diff) differs?.(check.diff);
@@ -209,6 +213,8 @@ export async function scoreRun(input: ScoreInput, captured: Record<string, BoxSa
       if (r.status === "miss" && !touched && !wrong && !off) { r.status = "unmeasured"; r.why = `${measured[`${r.shot === null ? "" : `${r.shot}/`}${r.part}`] ?? "the two videos were not cut into the same pieces here"}, and ${unsure(r, own)}`; }
     }
   }
+  // Nothing else has looked at the picture of a part on film, so its path only stands when its own marks are there.
+  for (const r of rows) if (r.method === "box" && !r.what && r.status === "pass") { const key = `${r.shot === null ? "" : `${r.shot}/`}${r.part}`; if (!onFilm.has(key)) continue; const why = sameMarks(a.laid.get(key), b.laid.get(key)); if (why) Object.assign(r, { status: "unmeasured", why }); }
   const gaps: ScoreResult["gaps"] = (input.gaps ?? []).filter((g) => spans.some((s) => gapIn(g, s))).map((g) => ({ ...g, status: g.startMs === undefined && g.endMs === undefined && !g.box ? "note" : masks.some((m) => gapIn(g, m) && inMask(m, g.box, g.startMs ?? 0, g.endMs ?? ref.durationMs)) ? "excluded" : "open" }));
 
   const counts = count(rows), open = gaps.filter((g) => g.status === "open"), instructions: string[] = [];

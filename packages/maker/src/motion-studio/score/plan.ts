@@ -9,6 +9,8 @@ import { burstsOf, fades } from "./traces";
 export const PLAN_LIMITS = { partsPerShot: 30, movesPerShot: 120, parts: 150, moves: 400 } as const;
 /** A move is only listed when its boxes travel this far, in shares of the frame. Below it start and end cannot be told from noise. */
 const LEAST_TRAVEL = 0.015, LEAST_FADE = 0.3, FAINT = 0.25, LEAST_SAMPLES = 4, LEAST_MS = 120, SMALL_HOLE = 260, SLIVER = 0.02;
+/** How much larger than the film itself the place left out for it may be while it travels. */
+const FILM_SPREAD = 1.15;
 
 export interface LeftOut { shot: string; /** Measured part ids. Empty when it is about the shot. */ parts: string[]; what: string; reason: string }
 export interface ScorePlan {
@@ -144,6 +146,16 @@ function planPart(whole: MeasuredPart, s: MeasuredShot, frameMs: number, joined?
   return { part: p, boxes, limits, moves, extra, small, unclear, regrouped: stretches.length > 1, weight: (far + 0.1 * extra.length + (0.02 * (p.boxes.at(-1)!.t - p.boxes[0]!.t)) / (s.endMs - s.startMs)) * Math.sqrt(area) };
 }
 
+/** Where a slot is, and when. Film in a part that travels, or goes and comes back, hides only the place it is at, or anything could stand where it was. */
+function filmOf(x: MeasuredShot["slots"][number], s: MeasuredShot, frameMs: number): Pick<ScorePlan["footage"][number], "box" | "startMs" | "endMs">[] {
+  const out: { box: MeasuredBox; least: number; startMs: number; endMs: number }[] = [], own = s.parts.find((p) => p.id === x.part);
+  for (const { t, x: left, y, w, h } of own?.boxes ?? []) {
+    const box = { x: left, y, w, h }, at = out.at(-1), both = at && hull([at.box, box]), least = Math.min(at?.least ?? Infinity, w * h), endMs = Math.min(t + frameMs, s.endMs);
+    if (at && both && t - at.endMs <= frameMs * 0.6 && both.w * both.h <= FILM_SPREAD * least) Object.assign(at, { box: both, least, endMs }); else out.push({ box, least, startMs: t, endMs });
+  }
+  return out.length ? out.map(({ least: _, ...f }) => f) : [{ box: x.box, startMs: x.startMs, endMs: x.endMs }];
+}
+
 /** One measured part, or one stretch of it between two regroupings, with the times at which it was not seen whole. */
 export interface ReadPart { id: string; kind: MeasuredPart["kind"]; boxes: BoxSample[]; limits: BoxLimits }
 /** Every part of a measurement with what is known about its boxes. The render is read with this, by the same rules as the reference. */
@@ -176,8 +188,10 @@ export function scorePlan(m: Measurement): ScorePlan {
   const first = new Set(made.flatMap(({ kept }) => kept.slice(0, 1))), chosen = new Set(made.flatMap(({ kept }) => kept.slice(0, PLAN_LIMITS.partsPerShot)).sort((a, b) => Number(first.has(b)) - Number(first.has(a)) || b.weight - a.weight).slice(0, left.parts));
   for (const { s, kept } of made) {
     for (const x of s.slots) {
-      const roi = roiOf([x.box], 0); if (!roi) continue; footage.push({ shot: s.id, id: x.id, box: x.box, startMs: x.startMs, endMs: x.endMs });
-      const whole = x.startMs <= s.startMs + frameMs && x.endMs >= s.endMs - frameMs; parts.push({ name: `${x.id}: footage`, kind: "footage", shot: s.id, roi, method: "energy", moves: [], ...(whole ? {} : { during: [x.startMs, x.endMs] as [number, number] }) });
+      for (const [i, f] of filmOf(x, s, frameMs).entries()) {
+        const roi = roiOf([f.box], 0); if (!roi) continue; footage.push({ shot: s.id, id: x.id, ...f });
+        const whole = f.startMs <= s.startMs + frameMs && f.endMs >= s.endMs - frameMs; parts.push({ name: `${x.id}: footage${i ? `, place ${i + 1}` : ""}`, kind: "footage", shot: s.id, roi, method: "energy", moves: [], ...(whole ? {} : { during: [f.startMs, f.endMs] as [number, number] }) });
+      }
     }
     const over = kept.filter((p) => !chosen.has(p)), names = (v: Planned[]) => v.map((p) => p.part.id); let moves = Math.min(PLAN_LIMITS.movesPerShot, left.moves); const untimed: Planned[] = [];
     if (over.length) leftOut.push({ shot: s.id, parts: names(over), what: `${over.length} part${over.length > 1 ? "s" : ""} with ${over.reduce((n, p) => n + p.moves.length, 0)} moves`, reason: "they move less than the ones listed, and the list is kept short" });

@@ -5,7 +5,7 @@ import { lineFrame, splitLine, type LetterLine, type LineFrame } from "./letters
 import { movesOf, movesOfNumber, sampleOf, type MoveContext, type Series } from "./moves";
 import { TitleFinder, titleShown, type Title } from "./overlay";
 import { borderColor, scanShots, type ShotScan } from "./shots";
-import { surveyShots, type Survey } from "./survey";
+import { filmed, surveyShots, type Survey } from "./survey";
 import { panOf, unexplained, type Explainer } from "./unexplained";
 import { inside, spelling, track, unlike, type Item, type Track } from "./track";
 import { MEASUREMENT_VERSION, MeasurementSchema, type MeasuredPart, type MeasuredShot, type Measurement, type Unmeasured } from "./types";
@@ -224,8 +224,8 @@ function finishShot(v: VideoSource, scan: ShotScan, survey: Survey, i: number, k
     const visible: { startMs: number; endMs: number }[] = []; let a = 0; for (let k = 1; k <= s.frames.length; k++) if (k === s.frames.length || s.frames[k]! - s.frames[k - 1]! > 1) { visible.push({ startMs: t(s.frames[a]!), endMs: t(s.frames[k - 1]! + 1) }); a = k; }
     return { id: idOf(d), kind: d.kind, strategy: d.strategy, color: d.color, parent: d.parentOf ? idOf(d.parentOf) : null, stack: d.parentOf || drafts.some((o) => o.parentOf === d) ? depth(d) : d.kind === "title" ? 1 : null, ...(d.marks ? { marks: d.marks } : {}), visible, startsBy: d.startsBy, endsBy: d.endsBy, boxes: s.frames.map((_, k) => sampleOf(s, k, c)), moves: movesOf(idOf(d), s, c), ...((r) => (r.length ? { recolors: r } : {}))(recolorsOf(d, t)), ...(d.letters ? { letters: d.letters } : {}), ...(d.notes ? { notes: d.notes } : {}) };
   });
-  // A place that keeps changing while its own box rests holds a moving picture.
-  parts.forEach((p, n) => { const s = drafts[n]!.series, area = med(s.x1.map((x, k) => (x - s.x0[k]!) * (s.y1[k]! - s.y0[k]!))) / (w * h); if (p.kind === "picture" && area > 0.015) { slots.push({ id: `${id}.slot${slots.length + 1}`, box: { x: p.boxes[0]!.x, y: p.boxes[0]!.y, w: p.boxes[0]!.w, h: p.boxes[0]!.h }, startMs: p.visible[0]!.startMs, endMs: p.visible.at(-1)!.endMs, part: p.id }); } });
+  // A place that keeps changing while its own box rests holds a moving picture. One that does not is a still, to be made as it is.
+  parts.forEach((p, n) => { const s = drafts[n]!.series, area = med(s.x1.map((x, k) => (x - s.x0[k]!) * (s.y1[k]! - s.y0[k]!))) / (w * h); if (p.kind === "picture" && area > 0.015 && filmed(survey, s.frames, p.boxes)) { slots.push({ id: `${id}.slot${slots.length + 1}`, box: { x: p.boxes[0]!.x, y: p.boxes[0]!.y, w: p.boxes[0]!.w, h: p.boxes[0]!.h }, startMs: p.visible[0]!.startMs, endMs: p.visible.at(-1)!.endMs, part: p.id }); } });
   const holds: MeasuredShot["holds"] = []; { let a = span.first; for (let f = span.first + 1; f <= span.last + 1; f++) { const still = f <= span.last && survey.change[f]!.every((x) => x < 200); if (still) continue; if (f - a >= Math.max(4, Math.round(150 / Math.max(1, v.frameMs)))) holds.push({ startMs: t(a), endMs: t(f - 1) }); a = f; } }
   const ground: MeasuredShot["ground"] = []; for (let f = span.first; f <= span.last && g.frames.length; f++) { const c = g.frames[f - span.first]!.ground, last = ground.at(-1); if (!last || Math.max(...c.map((x, n) => Math.abs(x - last.color[n]!))) > 30) ground.push({ t: t(f), color: c }); if (ground.length > 40) { unmeasured.push({ what: "later colours of the ground", reason: "only its first 41 changes are listed", startMs: t(f), endMs: t(span.last + 1), box: whole }); break; } }
   const told = parts.map((p, n): Explainer => {
