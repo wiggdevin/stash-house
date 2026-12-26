@@ -139,5 +139,8 @@ export function restoreProject(scope: StoreScope, id: string, revision: number, 
   const store = openMotionStore(scope), base = baseRevision ?? projectOf(store, id).revision;
   currentOf(store, id, base);
   const old = versionOf(store, id, revision);
-  return change(scope, store, id, base, { kind: "restore", from: revision }, again(old));
+  // One from before an original piece had its rules comes back only when it keeps them.
+  const spec = projectOf(store, id).mode === "original" ? readSpec(old.specJson, old.revision) : null, taken = spec ? takenFromVideo(spec) : [];
+  if (taken.length) return refuse(taken.join("\n"));
+  return change(scope, store, id, base, { kind: "restore", from: revision }, spec?.report?.reused.length ? draftOf({ ...spec, report: { ...spec.report, reused: [] } }, old.warnings) : again(old));
 }
