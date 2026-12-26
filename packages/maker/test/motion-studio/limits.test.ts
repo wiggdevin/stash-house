@@ -131,6 +131,11 @@ describe.skipIf(!bins)("motion studio score: what a video pass may rest on", () 
     const r = await run(reference, render, manifest); expect(r.verdict).toBe("not_fully_measured"); expect(r.gaps).toMatchObject([{ what: "something on film", status: "open", startMs: 320 }]);
     expect((await run(reference, render, manifest, { shots: ["s1"] })).verdict).toBe("pass");
   }, 60_000);
+  it("lets film speak for what could not be read only where it is at that time", async () => {
+    const file = clip({ secs: 1, fps: 25 }, card), at = (t: number) => ({ t, x: 0.1 + 0.55 * Math.min(1, Math.max(0, (t - 200) / 600)), y: 0.7, w: 0.25, h: 0.2 }), path = Array.from({ length: 25 }, (_, i) => at(i * 40));
+    const unread = (startMs: number, endMs: number) => ({ what: "x", reason: "y", startMs, endMs, box: { x: 0.12, y: 0.75, w: 0.1, h: 0.1 } }), r = await run(file, file, { parts: [still(), film([0.1, 0.7, 0.9, 0.9])] }, { boxes: { reference: { film: path } }, gaps: [unread(400, 600), unread(0, 160), unread(80, 80)] });
+    expect(r.gaps.map((g) => g.status)).toEqual(["open", "excluded", "excluded"]); expect(r.verdict).toBe("not_fully_measured");
+  }, 60_000);
   it("ends every shot but the last one where the next begins", async () => {
     const uneven = (name: string, more = "") => { const file = dir.path(name); ffmpeg("-f", "lavfi", "-i", `color=gray:s=480x272:r=25:d=1.04,drawbox=120:90:120:90:white:fill${more},settb=1/1000,setpts='min(N*40,990)'`, "-fps_mode", "vfr", "-enc_time_base", "1/1000", "-c:v", "libx264", "-bf", "0", "-crf", "12", "-pix_fmt", "yuv420p", "-video_track_timescale", "1000", "-bsf:v", "setts=duration=if(eq(N\\,25)\\,10\\,DURATION)", file); return file; };
     const r = await run(uneven("plain.mp4"), uneven("mark.mp4", ",drawbox=320:200:100:50:white:fill:enable='gte(n,25)'"), { shots: two(990, 1030), parts: [still({ shot: "s1" }), still({ name: "again", shot: "s2" })] }); expect(r.rows.map((x) => x.listedMs)).toEqual([[0, 990], [990, expect.any(Number)]]); expect(r.areas.map((a) => a.shot)).toEqual(["s2"]);
