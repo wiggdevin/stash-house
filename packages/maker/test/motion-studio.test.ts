@@ -140,7 +140,7 @@ describe("validation", () => {
     expect(asked("'Quill Grotesk', Arial, sans-serif")).toEqual({ css: '"x-font-inter",sans-serif', needs: ["Inter"] });
     expect(asked("Georgia, Inter Variable, serif").css).toBe('"x-font-inter",serif');
     expect(asked("'serif', -apple-system, system-ui").css).toBe('"x-font-inter",system-ui');
-    expect(asked("Futura, League Spartan")).toEqual({ css: '"x-font-league-spartan"', needs: ["League Spartan"] });
+    expect(asked("Futura, League Spartan")).toEqual({ css: '"x-font-league-spartan","x-font-inter"', needs: ["League Spartan"] });
     expect(asked("League Spartan, Inter, sans-serif").css).toBe('"x-font-league-spartan","x-font-inter",sans-serif');
     expect(asked("ui-monospace, monospace").css).toBe("ui-monospace,monospace");
     expect(asked({ token: "own" }, { own: { stack: "Quill, Arial, serif", files: file } }).css).toBe('"x-own",serif');

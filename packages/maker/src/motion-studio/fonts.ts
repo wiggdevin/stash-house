@@ -61,6 +61,7 @@ const GENERIC = /^(?:system-ui|ui-(?:sans-serif|serif|monospace|rounded)|(?:sans
 /**
  * What is drawn for a font of the spec: files the piece carries, and generic names. Any other family would be drawn only
  * where it is installed, so it is never asked for: the carried font of the stack takes its place, or the first one there is.
+ * That first one also stands behind every other carried font, for the scripts they lack.
  */
 function drawn(spec: Fonts, asked: Asked): { families: (MotionFont | { token: string } | { generic: string })[]; /** The family asked for first, when it is not drawn. */ missed?: { family: string; instead: string } } {
   const brand = spec.brand?.fonts ?? {}, own = typeof asked === "string" ? undefined : brand[asked.token], token = typeof asked !== "string" && own?.files?.length ? asked.token : undefined;
@@ -70,6 +71,8 @@ function drawn(spec: Fonts, asked: Asked): { families: (MotionFont | { token: st
     return font ?? (file !== undefined ? { token: file } : GENERIC.test(family) ? { generic: family } : null);
   });
   const carried = read.find((f) => f && !("generic" in f)) ?? MOTION_FONTS[0]!, families = token === undefined ? read.map((f) => f ?? carried) : [{ token }, ...read.filter((f) => f !== null)], seen = new Set<string>();
+  const last = families.findLastIndex((f) => "names" in f);
+  if (last >= 0) families.splice(last + 1, 0, MOTION_FONTS[0]!);
   return {
     families: families.filter((f) => { const key = JSON.stringify("names" in f ? f.family : f); return !seen.has(key) && !!seen.add(key); }),
     ...(token === undefined && read.length && !read[0] ? { missed: { family: stack[0]!.replace(/^(["'])(.*)\1$/, "$2"), instead: "names" in carried ? carried.family : `the brand font "${(carried as { token: string }).token}"` } } : {}),
@@ -79,11 +82,11 @@ function drawn(spec: Fonts, asked: Asked): { families: (MotionFont | { token: st
 export const familyCss = (spec: Fonts, scope: string, asked: Asked): string =>
   drawn(spec, asked).families.map((f) => ("generic" in f ? f.generic : `"${"token" in f ? brandFamily(scope, f.token) : ownFamily(scope, f)}"`)).join(",");
 
-const askedIn = (spec: Fonts): Asked[] => [...Object.values(spec.styles).flatMap((s) => (s.fontFamily === undefined ? [] : [s.fontFamily])), ...Object.keys(spec.brand?.fonts ?? {}).map((token) => ({ token }))];
+const askedIn = (spec: Fonts): Asked[] => [...new Map([...Object.values(spec.styles).flatMap((s) => (s.fontFamily === undefined ? [] : [s.fontFamily])), ...Object.keys(spec.brand?.fonts ?? {}).map((token) => ({ token }))].map((asked) => [JSON.stringify(asked), asked] as const)).values()];
 /** The families a piece asks for first and cannot carry, each with the font shown in its place. */
 export function fontsLeftBehind(spec: Fonts): { family: string; instead: string }[] {
-  const left = new Map(askedIn(spec).flatMap((asked) => { const { missed } = drawn(spec, asked); return missed ? [[missed.family, missed.instead] as const] : []; }));
-  return [...left].map(([family, instead]) => ({ family, instead }));
+  const left = new Map(askedIn(spec).flatMap((asked) => { const { missed } = drawn(spec, asked); return missed ? [[JSON.stringify(missed), missed] as const] : []; }));
+  return [...left.values()];
 }
 
 export interface MotionFontNeed {
@@ -96,18 +99,22 @@ export interface MotionFontNeed {
 export const licenceKey = (f: MotionFont): string => `licence:${slug(f)}`;
 
 const isFont = (f: ReturnType<typeof drawn>["families"][number]): f is MotionFont => "names" in f;
-/** The fonts that a part shown in italic asks for. */
-function italicFonts(spec: MotionStudioSpec, nodes: readonly MotionNode[]): Set<MotionFont> {
+/** The font a part asks for itself, not one it takes from the part around it. */
+const asks = (style: MotionStudioStyle | undefined): Asked | undefined => (typeof style?.fontFamily === "string" && /^\s*(?:inherit|unset|revert|revert-layer)\s*$/i.test(style.fontFamily) ? undefined : style?.fontFamily);
+/** The characters that none of these fonts have. */
+const lackedBy = (fonts: readonly MotionFont[], codes: readonly number[]): number[] => codes.filter((c) => !fonts.some((f) => f.scripts.some((s) => covers(s.range, c))));
+/** The fonts that a part shown in italic is drawn in: the first of its stack, and one behind it for what those before it lack. */
+function italicFonts(spec: MotionStudioSpec, nodes: readonly MotionNode[], codes: readonly number[]): Set<MotionFont> {
   const found = new Set<MotionFont>(), parts = new Map<string, { asked: Asked | undefined; italic: boolean }>();
-  const see = (asked: Asked | undefined, italic: boolean) => { if (italic && asked !== undefined) for (const f of drawn(spec, asked).families) if (isFont(f)) found.add(f); return { asked, italic }; };
+  const see = (asked: Asked | undefined, italic: boolean) => { if (italic && asked !== undefined) drawn(spec, asked).families.filter(isFont).forEach((f, i, all) => { if (!i || lackedBy(all.slice(0, i), codes).length) found.add(f); }); return { asked, italic }; };
   const read = (list: readonly MotionNode[], from: { asked: Asked | undefined; italic: boolean }) => { for (const n of list) if (typeof n !== "string") {
-    const style = n.part === undefined ? undefined : spec.styles[n.part], own = see(style?.fontFamily ?? from.asked, style?.fontStyle ? style.fontStyle === "italic" : from.italic || n.tag === "em" || n.tag === "i");
+    const style = n.part === undefined ? undefined : spec.styles[n.part], own = see(asks(style) ?? from.asked, style?.fontStyle ? style.fontStyle === "italic" : from.italic || n.tag === "em" || n.tag === "i");
     if (n.part !== undefined) parts.set(n.part, own);
     read(n.children, own);
   } };
   read(nodes, { asked: undefined, italic: false });
   // A letter or a word of a split part, such as `title.3`.
-  for (const [name, style] of Object.entries(spec.styles)) if (!parts.has(name)) { const whole = parts.get(name.slice(0, name.lastIndexOf("."))); see(style.fontFamily ?? whole?.asked, style.fontStyle ? style.fontStyle === "italic" : whole?.italic ?? false); }
+  for (const [name, style] of Object.entries(spec.styles)) if (!parts.has(name)) { const whole = parts.get(name.slice(0, name.lastIndexOf("."))); see(asks(style) ?? whole?.asked, style.fontStyle ? style.fontStyle === "italic" : whole?.italic ?? false); }
   return found;
 }
 
@@ -123,11 +130,12 @@ export function motionFonts(spec: MotionStudioSpec): MotionFontNeed[] {
   read(nodes);
   for (const s of spec.slots) if (s.kind === "text") said += s.value;
   for (const t of spec.tracks) if (t.prop === "text") for (const k of t.keys) said += String(k.v);
-  // Text may be shown in another case than it is written in.
-  const codes = [...new Set([...said, ...said.toUpperCase(), ...said.toLowerCase()])].map((c) => c.codePointAt(0)!).filter((c) => c > 0x7f), italic = fonts.length > 1 ? italicFonts(spec, nodes) : undefined;
+  // Text may be shown in another case than it is written in. Turkish and Azeri have a dotted capital I and a small one without a dot.
+  const cased = /\blang\s*=\s*["']?(?:tr|az)\b/i.test(spec.html) ? said.toLocaleUpperCase("tr") + said.toLocaleLowerCase("tr") : "";
+  const codes = [...new Set([...said, ...said.toUpperCase(), ...said.toLowerCase(), ...cased])].map((c) => c.codePointAt(0)!).filter((c) => c > 0x7f), italic = fonts.length > 1 ? italicFonts(spec, nodes, codes) : undefined;
   return fonts.flatMap((font) => {
     const before = stacks.filter((s) => s.includes(font)).map((s) => s.slice(0, s.indexOf(font)).filter(isFont)), first = before.some((b) => !b.length);
-    const lacking = first ? codes : codes.filter((c) => before.some((b) => !b.some((f) => f.scripts.some((s) => covers(s.range, c)))));
+    const lacking = first ? codes : before.flatMap((b) => lackedBy(b, codes));
     const styles = (italic ? italic.has(font) : slanted) && font.ending.italic !== undefined ? (["normal", "italic"] as const) : (["normal"] as const);
     return font.scripts.filter((s) => (first && covers(s.range, 0x41)) || lacking.some((c) => covers(s.range, c)))
       .flatMap(({ file, range }) => styles.map((style) => ({ key: `family:${file}-${style}`, font, file: `${file}${font.ending[style]}`, style, range, label: `${font.family} (${file}, ${style})` })));

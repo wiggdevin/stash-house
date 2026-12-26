@@ -10,6 +10,7 @@ import { resolveFfmpeg } from "@stash/maker/clip";
 import { resolveChromium } from "@stash/maker/export";
 import { MOTION_FONTS, motionFonts, motionPage } from "@stash/maker/motion-studio";
 import type { MotionStudioSpec } from "@stash/schema";
+import { fontsLeftBehind } from "../../../../../packages/maker/src/motion-studio/fonts";
 import { launchSiteBrowser } from "../../../../../packages/maker/test/site-browser";
 import { exportProject, mp4Stream } from "@/agent-server/motion/exports";
 import { fontUrls } from "@/agent-server/motion/fonts";
@@ -47,6 +48,13 @@ it("takes no file of a family, a style or a script that no part shows", () => {
   // The second of a stack is there for the letters the first lacks.
   expect(files(piece("Zażółć", "League Spartan, Inter, sans-serif"))).toEqual(["league-spartan-latin-ext-wght-normal.woff2", "league-spartan-latin-wght-normal.woff2"]);
   expect(files(piece("Привет", "League Spartan, Inter, sans-serif"))).toEqual(["inter-cyrillic-wght-normal.woff2", "league-spartan-latin-wght-normal.woff2"]);
+  // Also when the stack does not name one that has them.
+  expect(files(piece("Привет", "League Spartan, sans-serif"))).toEqual(["inter-cyrillic-wght-normal.woff2", "league-spartan-latin-wght-normal.woff2"]);
+  const kin = two("Playfair Display", "Inter"), child = { ...kin, html: '<p data-part="line">Now <em data-part="child">here</em></p><h1 data-part="head">Buy</h1>', slots: [] };
+  for (const fontFamily of ["inherit", "unset"]) expect(files({ ...child, styles: { ...child.styles, child: { fontFamily } } })).toEqual(["inter-latin-wght-normal.woff2", "inter-latin-wght-italic.woff2", "playfair-display-latin-wght-normal.woff2"]);
+  const turkish = piece("x", "Playfair Display", '<p data-part="line" lang="tr">izmir</p>'); expect(files(turkish)).toEqual(["playfair-display-latin-ext-wght-normal.woff2", "playfair-display-latin-wght-normal.woff2"]);
+  expect(files({ ...turkish, html: turkish.html.replace("tr", "en") })).toEqual(["playfair-display-latin-wght-normal.woff2"]);
+  expect(fontsLeftBehind(two("Futura, League Spartan", "Futura, Playfair Display")).map((f) => f.instead)).toEqual(["Playfair Display", "League Spartan"]);
 });
 it("writes the same font rules as before for a piece in Inter", () => {
   const page = motionPage(piece("x", "Inter, sans-serif", '<p data-part="line">Now <em>here</em></p>'), { "family:inter-latin-normal": "data:a", "family:inter-latin-italic": "data:b" });
@@ -56,10 +64,11 @@ it("writes the same font rules as before for a piece in Inter", () => {
 });
 it("lists every font as its package has it", () => {
   for (const f of MOTION_FONTS) {
-    const at = (...p: string[]) => join(repoRoot(), "apps", "web", "node_modules", ...f.package.split("/"), ...p), css = readFileSync(at("wght.css"), "utf8");
+    const at = (...p: string[]) => join(repoRoot(), "apps", "web", "node_modules", ...f.package.split("/"), ...p), css = readFileSync(at("wght.css"), "utf8"), slanted = f.ending.italic === undefined ? undefined : readFileSync(at("wght-italic.css"), "utf8");
     expect(readFileSync(at(f.licenceFile), "utf8")).toContain("SIL OPEN FONT LICENSE Version 1.1");
     expect([...css.matchAll(/files\/(\S+?)\).*?unicode-range: (.*?);/gs)].map((m) => [m[1], m[2]])).toEqual(f.scripts.map((s) => [`${s.file}${f.ending.normal}`, s.range]));
-    expect(new Set([...css.matchAll(/font-weight: (.*?);/g)].map((m) => m[1]))).toEqual(new Set([f.weight.join(" ")]));
+    if (slanted) expect([...slanted.matchAll(/files\/(\S+?)\).*?unicode-range: (.*?);/gs)].map((m) => [m[1], m[2]])).toEqual(f.scripts.map((s) => [`${s.file}${f.ending.italic}`, s.range]));
+    expect(new Set([...(css + (slanted ?? "")).matchAll(/font-weight: (.*?);/g)].map((m) => m[1]))).toEqual(new Set([f.weight.join(" ")]));
     expect(existsSync(at("wght-italic.css")), `${f.family} italic`).toBe(f.ending.italic !== undefined);
     for (const s of f.scripts) for (const end of Object.values(f.ending)) expect(existsSync(at("files", s.file + end)), s.file + end).toBe(true);
   }
@@ -130,11 +139,11 @@ describe.skipIf(!resolveFfmpeg() || !resolveChromium())("a piece in a font it ca
       const page = await shown(browser, motionPage(stored.spec, stored.urls)), angle = await lean(await page.screenshot());
       expect(angle).toBeGreaterThan(11); expect(angle).toBeLessThan(17);
       // A page may forbid it for itself, and an exported piece can stand in such a page.
-      await page.evaluate("document.documentElement.style.fontSynthesis = 'none'"); expect(await lean(await page.screenshot())).toBeCloseTo(angle, 5);
+      await page.addStyleTag({ content: "*{font-synthesis:none}" }); expect(await lean(await page.screenshot())).toBeCloseTo(angle, 5);
       const file = join(temp(), "piece.html"); writeFileSync(file, exportProject(scope(), p.id, 1, "html").parts[0]!);
       await page.goto(pathToFileURL(file).href); await page.evaluate("player.ready()"); expect(await lean(await page.screenshot())).toBeCloseTo(angle, 5);
       expect(Math.abs((await lean(await mp4Frame(p.id))) - angle)).toBeLessThan(2);
-      expect(String(exportProject(scope(), p.id, 1, "react").parts[0])).toContain("font-synthesis-style:auto");
+      expect(String(exportProject(scope(), p.id, 1, "react").parts[0])).toContain(".sm-stage *{font-synthesis-style:auto}");
     } finally { await browser.close(); }
   }, 90_000);
   it("exports two families with both licences and nothing of the others, and asks the network for nothing", async () => {

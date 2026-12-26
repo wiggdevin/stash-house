@@ -235,7 +235,7 @@ export function motionCss(spec: MotionStudioSpec, markup: MotionMarkup, assets: 
     `${S} .sm-media{display:block;overflow:hidden}`, `${S} .sm-frame{display:block;position:absolute;left:0;top:0;width:100%;height:100%;overflow:hidden}`,
     `${S} .sm-frame>*{display:block;position:absolute;left:0;top:0;width:100%;height:100%;object-fit:cover}`, `${S} .sm-crop>*{object-fit:fill;visibility:hidden}`,
   );
-  if (leansUpright(carried)) rules.push(`${S} .sm-stage{font-synthesis-style:auto}`);
+  if (leansUpright(carried)) rules.push(`${S} .sm-stage,${S} .sm-stage *{font-synthesis-style:auto}`);
   for (const [part, { el }] of markup.parts) {
     const at = `${S} [data-part="${part}"]`, style = spec.styles[part] ?? {}, fit = spec.fit[part], css: [string, string][] = [], offset = spec.offsets[part];
     if (isInlineTag(el.tag) && !fit) css.push(["display", "inline-block"]);
