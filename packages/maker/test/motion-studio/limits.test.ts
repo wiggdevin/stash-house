@@ -120,6 +120,11 @@ describe.skipIf(!bins)("motion studio score: what a video pass may rest on", () 
     const at = (x: number, w: number) => ({ t: 480, x: x / 480, y: 98 / 272, w: w / 480, h: 32 / 272 }), got = [0, 480, 960].map((t) => ({ ...at(110, 130), t }));
     const [same] = await lookAt([{ box: at(98, 144), got: pathOf(got, 40) }], ref, ref, {}); expect(same).toBeGreaterThan(0.95);
   }, 60_000);
+  it("looks at any number of places, and spends little on one whose box grows out of shape", async () => {
+    const strip = { x: 0, y: 100 / 272, w: 1, h: 6 / 272 }, file = clip({ secs: 1, fps: 25 }, (p) => p(100, 100, 10, 6, 230)), ref = await openVideo(file), blank = await openVideo(clip({ secs: 1, fps: 25 }, () => {})), grown = pathOf([0, 480, 960].map((t) => ({ t, x: 0, y: 0, w: 1, h: 1 })), 40);
+    expect((await lookAt(Array.from({ length: 200_000 }, () => ({ box: { ...strip, t: -5 }, got: grown })), ref, ref, {})).every((v) => v === null)).toBe(true);
+    const from = Date.now(), looks = await lookAt(Array.from({ length: 200 }, () => ({ box: { ...strip, t: 480 }, got: grown })), ref, blank, {}); expect(looks.every((v) => v !== null && v < 0.1)).toBe(true); expect(Date.now() - from).toBeLessThan(3000);
+  }, 60_000);
   it("ends every shot but the last one where the next begins", async () => {
     const uneven = (name: string, more = "") => { const file = dir.path(name); ffmpeg("-f", "lavfi", "-i", `color=gray:s=480x272:r=25:d=1.04,drawbox=120:90:120:90:white:fill${more},settb=1/1000,setpts='min(N*40,990)'`, "-fps_mode", "vfr", "-enc_time_base", "1/1000", "-c:v", "libx264", "-bf", "0", "-crf", "12", "-pix_fmt", "yuv420p", "-video_track_timescale", "1000", "-bsf:v", "setts=duration=if(eq(N\\,25)\\,10\\,DURATION)", file); return file; };
     const r = await run(uneven("plain.mp4"), uneven("mark.mp4", ",drawbox=320:200:100:50:white:fill:enable='gte(n,25)'"), { shots: two(990, 1030), parts: [still({ shot: "s1" }), still({ name: "again", shot: "s2" })] }); expect(r.rows.map((x) => x.listedMs)).toEqual([[0, 990], [990, expect.any(Number)]]); expect(r.areas.map((a) => a.shot)).toEqual(["s2"]);
