@@ -9,6 +9,7 @@ import { realItems, realSourceSet } from "./placeholders";
 export const DIGEST_MAX_CHARS = 6000, DIGEST_NOTE_MAX = 200, DIGEST_MAX_LAYERS = 24, DIGEST_MAX_FRAME_CHARS = 6000;
 const DIGEST_MAX_ROWS = 40, DIGEST_MAX_FRAMES = 8, BOARD_ALLOWED_MAX = 1000, CANVAS_READ_DEFAULT = 200, CANVAS_READ_MAX = 500;
 const FRAME_CHILDREN_READ_MAX = 40, CANVAS_FRAMES_READ_MAX = 50, SAFE_ID = /^[A-Za-z0-9_-]{1,64}$/;
+const NAMED_ITEM = /\bu_[0-9a-f]{32}\b/g, NAMED_MAX = 40;
 
 interface CanvasEntry { nodeId: string; itemId: string; createdBy: string | null; role?: string; note?: string; groupId?: string; groupName?: string; unlisted?: true; }
 interface DigestReference { role?: string; note?: string; group?: string; }
@@ -194,6 +195,9 @@ function inspirationOf(
 export async function buildInspiration(storeScope: StoreScope, req: ChatRequest, o: { agentOrigin: string; readCanvas: CanvasReader; frameEdits?: boolean; viewFrame?: boolean }): Promise<Inspiration> {
   const none: string[] = [], ctx = req.context, store = scopedStore(storeScope), allowed = realSourceSet(storeScope, ctx.itemIds);
   for (const p of ctx.picks ?? []) if (findSummary(p.itemId, store)) allowed.add(p.itemId);
+
+  // A picture the user names by its id in the message is one they chose, as if selected.
+  for (const id of unique(req.message.match(NAMED_ITEM) ?? []).slice(0, NAMED_MAX)) if (findSummary(id, store)) allowed.add(id);
 
   if (req.scope.type === "canvas") {
     const canvasId = req.scope.canvasId;

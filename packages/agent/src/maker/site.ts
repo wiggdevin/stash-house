@@ -7,6 +7,7 @@ import type { Doc } from "yjs";
 import { isOutsideAgent, runWithCanvasCap } from "../room";
 import { resolvedSelection } from "../seen";
 import { untrusted } from "../untrusted";
+import { appProblems } from "./app-check";
 import { EXACT_PALETTE_KINDS, paletteCopies, paletteCopyWarnings } from "./palette-copy";
 import type { ToolContext, ToolHandlers } from "../tools";
 import { apiFetch, checkLinks, cleanupLeft, currentCanvas, editRefusal, flushOk, makeLeft, MAX_VIEW_CALLS, needCanvas, origin, post, refundMakerBudget, retake, siteEditRefusal, takeBack, takeMakerBudget, unconfirmedRemoval } from "./http";
@@ -83,6 +84,7 @@ function siteFrame(ctx: ToolContext, input: AgentToolInput<"build_site">): { id:
     return { id, makeId: null, created: true };
   } catch (e) { refundMakerBudget(ctx, "nodes"); throw e; }
 }
+const screenProblems = (screens: Parameters<typeof appProblems>[0]) => { const found = appProblems(screens); return found.length ? { screenProblems: found } : {}; };
 /** Gives a phone app's frame its iPhone look and shows every screen beside it. The frames, home first; nothing for a site. */
 function showApp(ctx: ToolContext, doc: Doc, ownerId: string, makeId: string, app: boolean, pages: readonly { path: string; title: string }[]): { screenFrameIds: string[] } | Record<string, never> {
   const owner = getFrame(doc, ownerId);
@@ -292,7 +294,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
       makeId, frameId: frame.id, frameCreated: frame.created, ...siteReview(ctx, frame.id, makeId), rev: out.version.rev,
       ...screens,
       pages: pagesOf(out.state).map((p, i) => ({ ...p, preview: `/makes/site/${makeId}/${out.version.rev}/${out.version.pages[i]?.file ?? `${p.path}.html`}` })),
-      warnings: [...out.version.warnings, ...screenWarnings, ...directionWarnings, ...copied], note: out.version.note, ...(input.direction ? { direction: input.direction } : {}),
+      warnings: [...out.version.warnings, ...screenWarnings, ...directionWarnings, ...copied], ...(screens.screenFrameIds ? screenProblems(input.pages.map((p) => ({ path: p.path, html: p.sections.map((s) => s.html).join("\n") }))) : {}), note: out.version.note, ...(input.direction ? { direction: input.direction } : {}),
     });
   },
   async edit_site(ctx, input) {
@@ -376,7 +378,8 @@ export const handlers: Pick<ToolHandlers, Names> = {
     const out = await api(ctx, `/makes/${site.makeId}/site/change`, SiteWriteResponseSchema, body);
     const copied = !out.unchanged && input.ops.some((o) => o.op === "palette")
       ? await selectedReferences(ctx).then((sel) => copyWarnings(ctx, site.makeId, out.version.rev, sel.refs), () => ["palette copy check skipped: a selected item could not be read"]) : [];
-    return untrusted({ ...(out.unchanged ? viewBalance(ctx) : siteReview(ctx, input.frameId, site.makeId)), makeId: site.makeId, rev: out.version.rev, note: out.version.note, warnings: [...out.version.warnings, ...copied], ...(out.unchanged ? { unchanged: true } : {}) });
+    return untrusted({ ...(out.unchanged ? viewBalance(ctx) : siteReview(ctx, input.frameId, site.makeId)), makeId: site.makeId, rev: out.version.rev, note: out.version.note, warnings: [...out.version.warnings, ...copied], ...(out.unchanged ? { unchanged: true } : {}),
+      ...(ctx.canvas && getFrame(ctx.canvas, input.frameId)?.device === "iphone" ? screenProblems(ops.flatMap((o) => (o.op === "section" && "html" in o ? [{ path: o.key, html: o.html, part: true }] : []))) : {}) });
   },
 };
 

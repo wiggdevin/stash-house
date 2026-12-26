@@ -35,6 +35,7 @@ const sanOpts = (extra: Record<string, unknown> = {}) => ({ nextId: () => `s0${(
 describe("anchor ids, multi-page builds, canonical spec & section rebuilds", () => {
   it("sanitizer validates anchor-* ids, decoded values, drops forged attrs, skips dropped elements and honours taken ids", () => {
     expect(ids(sanitizeFragment(`<p id="anchor-ok">a</p><p id="contact">b</p><p id="anchor-">c</p><p id="ANCHOR-x">d</p><p id="anchor-${"a".repeat(33)}">e</p><p id="anchor-x y">f</p>`, sanOpts()).html)).toEqual(["anchor-ok"]);
+    expect(sanitizeFragment(`<p class="p-4 bg-[url(x)]">a</p>`, sanOpts()).warnings.join()).toContain("removed unsafe class names, such as bg-[url(x)]");
     const enc = sanitizeFragment(`<p id="&#97;nchor-enc">a</p><p id="anchor-x&quot;onclick=&quot;x">b</p><p id="anchor-x&#10;">c</p><p id="anchor-&lt;b&gt;">d</p>`, sanOpts());
     expect([ids(enc.html), enc.html.includes('id="anchor-enc"'), enc.html.includes("onclick"), enc.html.includes("&#")]).toEqual([["anchor-enc"], true, false, false]);
     const dup = sanitizeFragment(`<p id="Anchor-a">a</p><p id="anchor-B">b</p><p id="anchor-ok" id="anchor-two">c</p><p id="bad" id="anchor-late">d</p>`, sanOpts());
