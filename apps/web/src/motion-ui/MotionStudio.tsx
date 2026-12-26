@@ -14,14 +14,16 @@ import { visibility } from "./properties";
 import { Stage } from "./Stage";
 import { activity, advance, Seats, type Progress } from "./Progress";
 import { Audit, auditFor } from "./Audit";
-import { useDrafts } from "./drafts";
+import { losable, useDrafts } from "./drafts";
 import { projectTitle, takeLaunch } from "./launch";
 import { RENEW_MS, useProject } from "./useProject";
 
-type Job = { controller: AbortController; input: RunInput; run?: string; sent?: string };
+type Job = { controller: AbortController; input: RunInput; run?: string; stopping?: boolean };
+// How often in a row a live run may give no event before the page stops asking by itself.
+const FOLLOWS_MAX = 8;
 
 export function MotionStudio({ client = motionClient, id }: { client?: MotionStudioClient; id: string }) {
-  const { view, loading, saving, save, load, refresh, updateLooks, error, selection, select, scores, rememberScores, readScores } = useProject(client, id);
+  const { view, loading, saving, save, load, refresh, updateLooks, error, unsure, setUnsure, selection, select, scores, rememberScores, readScores } = useProject(client, id);
   const [collapsed, setCollapsed] = useState(false);
   const [panel, setPanel] = useState<"parts" | "brand" | "lineup" | "report" | "score" | "look" | "audit" | "progress">();
   const [changes, setChanges] = useDrafts<Drafts[string]>(`${id} changes`);
@@ -44,8 +46,9 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
   const [drafts, setDrafts] = useDrafts<string>(`${id} instructions`);
   const [pendingScores, setPendingScores] = useState<number[]>([]);
   const [moveNotice, setMoveNotice] = useState<{ revision: number; text: string }>();
-  const [runMode, setRunMode] = useState<"sent" | "following">();
-  const running = !!runMode;
+  // The run this page started or follows, until its end is known. It is found again after a reload.
+  const [watched, setWatched] = useDrafts<{ id: string; input: RunInput }>(`${id} run`);
+  const [running, setRunning] = useState(false);
   const [phase, setPhase] = useState("");
   const [loop, setLoop] = useState<Progress>();
   const [failure, setFailure] = useState("");
@@ -72,19 +75,18 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
     controls.current.scrollTop = panel === "audit" && saved.revision === auditRevision ? saved.top : 0;
   }, [panel, auditRevision, inspectorScope, error, failure, retry]);
   useEffect(() => {
-    if (error || modelError) setCollapsed(false);
-  }, [error, modelError]);
+    if (error || unsure || modelError) setCollapsed(false);
+  }, [error, unsure, modelError]);
 
   const runScope = (loop?.input.selection ?? []).join(",");
-  const dirty = saving || Object.keys(changes).length > 0 ||
-    Object.entries(drafts).some(([key, text]) => text.trim() && (runMode !== "sent" || key !== runScope));
+  const dirty = saving || losable(`${id} changes`) || losable(`${id} instructions`);
   useEffect(() => {
     const block = (e: DragEvent) => { if (e.dataTransfer?.files?.length || e.dataTransfer?.types?.includes("Files")) e.preventDefault(); };
     window.addEventListener("dragover", block);
     window.addEventListener("drop", block);
     return () => { window.removeEventListener("dragover", block); window.removeEventListener("drop", block); };
   }, []);
-  // Only closing or reloading the tab loses work. Inside the app the drafts are kept and queued edits still save.
+  // What was typed comes back after a reload, so only an edit on its way or a chosen file is asked about.
   useEffect(() => {
     if (!dirty) return;
     const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = true; };
@@ -131,17 +133,15 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
     client.models().then(rows => ready(rows), e => ready(null, e));
     return () => {
       current = false;
-      const job = active.current;
-      job?.controller.abort(); active.current = null;
-      // The server has this instruction, so it isn't a draft any more.
-      if (job?.run && job.sent !== undefined) setDrafts(all => ({ ...all, [job.sent!]: "" }));
+      active.current?.controller.abort(); active.current = null;
     };
-  }, [client, id, setDrafts]);
+  }, [client, id]);
 
   const maker = models?.find(m => m.id === makerId && m.available && eligible(m, "maker"));
   const auditor = models?.find(m => m.id === auditorId && m.available && eligible(m, "auditor") && m.id !== makerId);
+  const retryHere = retry && (retry.selection ?? []).join(",") === scope ? retry.instruction : undefined;
   const draft = running && loop && runScope === scope ? loop.input.instruction :
-    drafts[scope] ?? (!scope && view?.project.revision === 0 ? view.project.request : "");
+    drafts[scope] ?? retryHere ?? (!scope && view?.project.revision === 0 ? view.project.request : "");
   const busy = saving || loading || running;
   const historical = view?.revision !== view?.project.revision;
 
@@ -158,61 +158,76 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
     setRetry(input);
   }
 
+  /** Its outcome isn't known. Only Reload is offered until the project could be read again. */
+  function unknown(message: string) {
+    setPanel("progress");
+    setPhase("");
+    setUnsure(message);
+  }
+  const forget = () => setWatched(() => ({}));
+
   async function stop() {
     const job = active.current;
     if (!job || job.controller.signal.aborted) return;
-    job.controller.abort();
     setPhase("Stopping");
+    // Without its id this could stop another run, so it waits for the id.
+    if (!job.run) { job.stopping = true; return; }
+    job.controller.abort();
     try {
       const result = await client.stop(id, job.run);
       if (active.current !== job) return;
-      let saved = await load();
-      while (result === "stopping" && saved?.project.run && (!job.run || saved.project.run.id === job.run) && active.current === job) {
+      let now = await load();
+      while (result === "stopping" && now?.project.run?.id === job.run && active.current === job) {
         await new Promise(resolve => setTimeout(resolve, 1000));
         if (active.current !== job) return;
-        saved = await load();
+        now = await load();
       }
       if (active.current !== job) return;
-      if (result === "stopped") stopped(job.input, saved?.revision);
-      else {
-        setPanel("progress");
-        setPhase(result === "ended" ? "The run had already ended." : "Stopping. The run has ended but cleanup may still be in progress.");
-        setRetry(job.input);
-      }
+      if (!now) unknown("Couldn’t confirm the stop. Reload to check the project.");
+      // It was over before the stop came. It stays the watched run, so its own events tell how it ended.
+      else if (result === "ended") setPhase("");
+      else { forget(); stopped(job.input, now.revision); }
     } catch (e) {
-      showFailure(`Couldn’t confirm the stop. ${problem(e)} Reload to check the project before another run.`);
+      unknown(`Couldn’t confirm the stop. ${problem(e)} Reload to check the project before another run.`);
     } finally {
-      if (active.current === job) { active.current = null; setRunMode(undefined); ask.current?.focus(); }
+      if (active.current === job) { active.current = null; setRunning(false); ask.current?.focus(); }
     }
   }
 
-  async function run(instruction: string, parts: string[], live?: NonNullable<typeof view>["project"]["run"]) {
-    if ((!live && (!maker || looking)) || !view || historical || busy || active.current) return;
-    if (!live && parts.some(p => !view.preview?.parents.has(p))) {
+  function request(instruction: string, parts: string[]) {
+    if (!maker || looking || unsure || !view || historical || busy) return;
+    if (parts.some(p => !view.preview?.parents.has(p))) {
       showFailure("The selected parts changed. Select them again before retrying.");
       return;
     }
-    const input: RunInput = live?.input ?? {
+    const input: RunInput = {
       instruction, fixRounds: auditor ? fixRounds : 1, selection: parts.length ? parts : null, baseRevision: view.revision,
-      lineup: [{ model: maker!.id, role: "maker" }],
+      lineup: [{ model: maker.id, role: "maker" }],
     };
-    if (!live && auditor) input.lineup.push({ model: auditor.id, role: "auditor" });
-    const controller = new AbortController();
-    const job: Job = { controller, input, run: live?.id, sent: live ? undefined : parts.join(",") };
+    if (auditor) input.lineup.push({ model: auditor.id, role: "auditor" });
+    void run(input);
+  }
+
+  /** Starts a run, or follows the one with this id. Only a run whose id is known is ever followed or stopped. */
+  async function run(input: RunInput, known?: string) {
+    if (!view || active.current) return;
+    const controller = new AbortController(), { signal } = controller;
+    const job: Job = { controller, input, run: known };
     active.current = job;
+    const watch = (run: string) => setWatched(() => ({ run: { id: run, input } }));
+    if (known) watch(known);
     setMoveNotice(undefined);
-    const following = !!live;
-    if (!following) setDrafts(all => ({ ...all, [parts.join(",")]: instruction }));
     setCollapsed(false);
-    setRunMode(following ? "following" : "sent"); setFailure(""); setRetry(undefined);
+    setRunning(true); setFailure(""); setRetry(undefined);
     setPhase(""); setPanel(undefined);
-    let progress: Progress = { input, phase: live ? "Reconnecting" : "Starting", seats: {}, audits: {}, checks: 0 };
+    let progress: Progress = { input, phase: known ? "Reconnecting" : "Starting", seats: {}, audits: {}, checks: 0 };
     setLoop(progress);
-    let opened = view.revision;
+    let opened = view.revision, silent = 0, replayed = false;
     const pending = new Set<number>();
-    let failure: Error | undefined;
+    let failure: Error & { code?: string } | undefined;
     const on = (e: RunEvent) => {
-      if (active.current !== job || controller.signal.aborted || failure) return;
+      if (active.current !== job || signal.aborted || failure) return;
+      silent = 0;
       progress = advance(progress, e);
       setLoop(progress);
       if (e.type === "version") {
@@ -229,60 +244,69 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
       if (e.type === "done" || (e.type === "error" && e.code === "stale")) void readScores();
       if (e.type === "error") failure = Object.assign(new Error(e.message), { code: e.code });
     };
-    let refreshed: Awaited<ReturnType<typeof load>>;
     try {
       // Only POST once. A follow replays the whole log, including findings.
-      for (let delay = 1000; ; delay = Math.min(delay * 2, 30_000)) {
+      for (let delay = 1000; ;) {
         try {
-          if (live) await client.follow(id, on, controller.signal);
-          else await client.run(id, input, on, controller.signal, run => { job.run = run; });
-          if (controller.signal.aborted) return;
+          if (job.run) await client.follow(id, job.run, on, signal);
+          else await client.run(id, input, on, signal, run => {
+            job.run = run;
+            watch(run);
+            if (job.stopping) void stop();
+          });
+          if (signal.aborted) return;
           if (failure) throw failure;
           if (!progress.done) throw new Error("The connection ended before the run did.");
           break;
         } catch (e) {
-          if (controller.signal.aborted) return;
-          if (!live && e && typeof e === "object" && "code" in e && e.code === "busy") {
-            showFailure(problem(e), input);
-            return;
+          if (signal.aborted) return;
+          const code = e && typeof e === "object" && "code" in e ? e.code : undefined;
+          if (!job.run && code === "busy") return showFailure(problem(e), input);
+          const now = await load();
+          if (signal.aborted) return;
+          const ended = !!failure && code !== "lost" && code !== "missing";
+          if (!now && !ended && code !== "stale") return unknown("Couldn’t check what became of the run. Reload to check the project.");
+          if (ended || code === "stale") {
+            forget();
+            if (code === "stale") setPendingScores([...pending]);
+            if (code === "stopped") return stopped(input, now?.revision);
+            return showFailure(code === "stale" ? "The project changed. Review the latest version and retry. Your instruction is saved here."
+              : `Run failed. ${problem(e)} Check the instruction or lineup and retry.`, input);
           }
-          refreshed = await load();
-          if (controller.signal.aborted) return;
-          if (failure || isStale(e) || !refreshed) throw e;
-          if (!refreshed.project.run) {
-            if (refreshed.revision <= input.baseRevision) throw e;
-            // A cut can race the final store. Require a version from this stream
-            // or its replay before treating the newer project as our result.
-            if (!progress.version) {
-              opened = refreshed.revision;
-              progress = { input, phase: "Reconnecting", seats: {}, audits: {}, checks: 0 };
-              await client.follow(id, on, controller.signal);
-              if (controller.signal.aborted) return;
-              if (failure) throw failure;
-              if (!progress.version) throw e;
+          const live = now!.project.run;
+          if (!job.run) {
+            // Whatever runs here may be someone else's. It is followed as what it is, and this draft stays.
+            if (live) return setPhase("");
+            if (now!.revision > input.baseRevision) return showFailure("The answer to your request was lost, and a newer version has been stored since. Check it before you ask again.");
+            return showFailure(`Run failed. ${problem(e)} Check the instruction or lineup and retry.`, input);
+          }
+          if (live && live.id !== job.run) return forget();
+          if (!live) {
+            if (replayed) {
+              forget();
+              return showFailure("Couldn’t find out how the run ended. Check the latest version before you ask again.");
             }
-            break;
+            replayed = true;
+          } else {
+            if (++silent > FOLLOWS_MAX) return unknown("The run can’t be followed at the moment. Reload to check the project.");
+            setPhase("Reconnecting…");
+            await new Promise(resolve => setTimeout(resolve, delay));
+            delay = Math.min(delay * 2, 30_000);
+            if (signal.aborted) return;
+            setPhase("");
           }
-          // Ours is over and another one works here. It is followed as what it is, and this draft stays.
-          if (job.run && refreshed.project.run.id !== job.run) return;
-          live = refreshed.project.run;
-          job.run = live.id;
-          opened = Math.max(opened, refreshed.revision);
-          setPhase("Reconnecting…");
-          await new Promise(resolve => setTimeout(resolve, delay));
-          if (controller.signal.aborted) return;
-          setPhase("");
+          opened = Math.max(opened, now!.revision);
           failure = undefined;
           progress = { input, phase: "Reconnecting", seats: {}, audits: {}, checks: 0 };
         }
       }
       const stored = progress.version?.revision;
       const next = await load();
-      if (controller.signal.aborted) return;
-      if (stored === undefined || stored <= input.baseRevision || (next && next.revision < stored)) {
-        showFailure("No new version was stored. Your instruction is here to retry.", input);
-        return;
-      }
+      if (signal.aborted) return;
+      forget();
+      if (!next) unknown(`${stored === undefined ? "The run is over" : `Version ${stored} is saved`}, but the project couldn’t be read. Reload to see it.`);
+      if (stored === undefined || stored <= input.baseRevision || (next && next.revision < stored))
+        return showFailure("No new version was stored. Your instruction is here to retry.", input);
       if (next && next.revision > stored) setPendingScores([...pending]);
       if (progress.done?.check === "unfinished") {
         setPanel("progress");
@@ -290,24 +314,14 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
         setPhase(`Version ${stored} is saved. Retry to run the maker and auditor again.`);
         return;
       }
-      // Without a preview the run was still good: the error offers Reload, never a second run.
-      if (!next || progress.done?.note) setPanel("progress");
-      if (!following) setDrafts(all => ({ ...all, [parts.join(",")]: "" }));
+      if (progress.done?.note) setPanel("progress");
       setPhase("");
-    } catch (e) {
-      if (controller.signal.aborted) return;
-      if (isStale(e)) setPendingScores([...pending]);
-      if (refreshed && e && typeof e === "object" && "code" in e && e.code === "stopped") {
-        stopped(input, refreshed.revision);
-        return;
-      }
-      // Cut off and the project can't be read: the run may be good, so only Reload is offered.
-      if (!refreshed && !failure && !isStale(e)) return showFailure("");
-      showFailure(!refreshed ? "" : isStale(e) ? "The project changed. Review the latest version and retry. Your instruction is saved here."
-        : `Run failed. ${problem(e)} Check the instruction or lineup and retry.`, input);
+      // What was typed since, or for something else, is not this run's instruction.
+      const asked = (input.selection ?? []).join(",");
+      setDrafts(({ [asked]: text, ...rest }) => text === undefined || text.trim() === input.instruction ? rest : { ...rest, [asked]: text });
     } finally {
-      if (active.current === job && !controller.signal.aborted) {
-        active.current = null; setRunMode(undefined);
+      if (active.current === job && !signal.aborted) {
+        active.current = null; setRunning(false);
       }
     }
   }
@@ -334,24 +348,24 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
     return () => clearTimeout(timer);
   }, [view, busy, refresh, renewal]);
   useEffect(() => {
+    const live = watched.run ?? view?.project.run;
     // A launch waits for pictures that are still being added, so that its run sees them all.
-    if (!view || busy || (!view.project.run && (!maker || looking))) return;
+    if (!view || busy || unsure || (!live && (!maker || looking))) return;
     const launch = startOnOpen.current;
     startOnOpen.current = false;
-    const live = view.project.run;
     if (live && !error && !failure && !historical) {
       setRounds(live.input.fixRounds);
       setMakerId(live.input.lineup.find(s => s.role === "maker")?.model ?? "");
       setAuditorId(live.input.lineup.find(s => s.role === "auditor")?.model ?? "");
       const parts = live.input.selection ?? [];
       select(parts.filter(p => view.preview?.parents.has(p)));
-      void run(live.input.instruction, parts, live);
+      void run(live.input, live.id);
       return;
     }
     if (launch && maker && !live && !view.revision) {
-      void run((drafts[""] ?? view.project.request).trim() || "Recreate the motion in this video.", []);
+      request((drafts[""] ?? view.project.request).trim() || "Recreate the motion in this video.", []);
     }
-  }, [view, maker, busy, looking, id, error, failure]);
+  }, [view, maker, busy, looking, id, error, unsure, failure, watched]);
 
   if (!view) return <div className="mx-auto grid max-w-2xl gap-stack py-12">
     <Button href="/motion" variant="quiet" size="lg" icon={ArrowLeft} className="justify-self-start">Projects</Button>
@@ -370,7 +384,7 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
   const spec = preview?.spec;
   const report = spec?.report;
   const blocked = busy || historical;
-  const sameRetry = retry && (retry.selection ?? []).join(",") === scope;
+  const sameRetry = retryHere !== undefined && (!draft.trim() || draft.trim() === retryHere);
   const retryMissing = retry?.selection?.some(p => !preview?.parents.has(p));
   function clearRun() {
     setPanel(p => p === "progress" || p === "audit" || p === "score" ? undefined : p);
@@ -432,7 +446,7 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
   const hidden = inspecting && preview ? selection.map(id => visibility(preview, id, playhead.current)).find(t => t !== undefined) : undefined;
   const title = panel ? { parts: "Parts", brand: "Brand", lineup: "Lineup", report: "Recreation report", score: `Measurement · V${revision}`, look: "Pictures for the look", progress: "Progress", audit: `Audit · V${revision}` }[panel] :
     inspecting ? name : "Progress";
-  const progress = running || error || failure || retry || modelError;
+  const progress = running || error || unsure || failure || retry || modelError;
   const showingProgress = panel === "progress" || (!panel && !inspecting && !collapsed && !!progress);
   const showPanel = panel || inspecting || showingProgress;
   function toggle(next: typeof panel, button: HTMLButtonElement) {
@@ -519,11 +533,11 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
             {running && <p className="mb-stack text-xs text-muted-foreground">Editing is paused</p>}
             {!running && !phase && loop.version && <p className="mb-stack text-sm text-muted-foreground">Version {loop.version.revision} stored</p>}
           </>}
-          {(error || failure || modelError) && <p role="alert" className="mb-float text-sm leading-relaxed text-destructive">{error || failure || modelError}
-            {error && <Button size="lg" variant="quiet" onClick={() => load()}>Reload</Button>}</p>}
+          {(error || unsure || failure || modelError) && <p role="alert" className="mb-float text-sm leading-relaxed text-destructive">{error || unsure || failure || modelError}
+            {(error || unsure) && <Button size="lg" variant="quiet" onClick={() => load()}>Reload</Button>}</p>}
           {retryMissing && retry && <Field as="textarea" label="The original parts are gone. Select new parts to reuse this instruction." readOnly value={retry.instruction} />}
-          {retry && !retryMissing && !sameRetry && <Button size="lg" variant="secondary" disabled={blocked || looking || !maker}
-            onClick={() => { choose(retry.selection ?? []); void run(retry.instruction, retry.selection ?? []); }}>Retry</Button>}
+          {retry && !retryMissing && !sameRetry && <Button size="lg" variant="secondary" disabled={blocked || !!unsure || looking || !maker}
+            onClick={() => { choose(retry.selection ?? []); request(retry.instruction, retry.selection ?? []); }}>Retry</Button>}
           {inspecting && drafts[""] && <p className="text-xs text-muted-foreground">Project draft kept</p>}
           {typeof hidden === "number" && <p className="text-xs text-muted-foreground">Selection isn’t visible here.</p>}
           {showingProgress && loop?.done?.note && !review?.label && <p className="text-sm">{loop.done.note}</p>}
@@ -571,7 +585,7 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
       </Surface> : <form className="min-w-0" onSubmit={e => {
         e.preventDefault();
         const instruction = draft.trim() || (sameRetry ? retry?.instruction : "");
-        if (instruction || !revision) void run(instruction || "Recreate the motion in this video.", selection);
+        if (instruction || !revision) request(instruction || "Recreate the motion in this video.", selection);
       }}>
         <Surface variant="pill" className="w-full! gap-1 px-1">
           {preview && <Button icon={ListTree} variant="quiet" size="lg" className="min-w-11 px-3 text-sm" pressed={panel === "parts"}
@@ -585,7 +599,7 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
           <Button icon={SlidersHorizontal} size="lg" variant="quiet" className="min-w-11 px-3 text-sm" pressed={panel === "lineup"}
             onClick={() => setPanel(panel === "lineup" ? undefined : "lineup")}><span className="max-w-48 truncate max-md:sr-only">{maker?.label}{auditor && ` + ${auditor.label}`} · Lineup</span></Button>
           {running ? <Button size="lg" icon={Square} busy={phase === "Stopping"} onClick={stop}>Stop</Button> :
-            <Button size="lg" type="submit" icon={ArrowUp} className="min-w-11 px-3 text-sm" disabled={busy || looking || !maker || (!draft.trim() && !sameRetry && !!revision)}>
+            <Button size="lg" type="submit" icon={ArrowUp} className="min-w-11 px-3 text-sm" disabled={busy || !!unsure || looking || !maker || (!draft.trim() && !sameRetry && !!revision)}>
               <span className="max-sm:sr-only">{sameRetry ? "Retry" : revision ? "Ask" : "Make component"}</span>
             </Button>}
         </Surface>

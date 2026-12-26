@@ -43,7 +43,7 @@ export function memoryClient(input = card()): MotionStudioClient {
     return v;
   }
   type Live = { events: RunEvent[]; listeners: Set<(e: RunEvent) => void>; done: Promise<void> };
-  const running = new Map<string, Live>();
+  const running = new Map<string, Live>(), runs = new Map<string, Live>();
   function listen(job: Live, on: (event: RunEvent) => void, signal: AbortSignal) {
     signal.throwIfAborted();
     job.events.forEach(on);
@@ -91,14 +91,17 @@ export function memoryClient(input = card()): MotionStudioClient {
       return e.project.looks;
     },
     async models() { return models; },
-    async run(id, input, on, signal) {
+    async run(id, input, on, signal, started) {
       const e = entry(id, input.baseRevision);
       const maker = models.find(m => m.id === input.lineup[0]?.model);
       if (!maker || input.lineup.some(s => s.role === "auditor" && s.model === "deepseek")) throw new Error("Invalid lineup");
       if (running.has(id)) throw new Error("Already running");
       const job: Live = { events: [], listeners: new Set(), done: Promise.resolve() };
       running.set(id, job);
-      e.project = { ...e.project, run: { id: `loop${e.project.revision + 1}`, input, startedAt: Date.now() } };
+      const loop = `loop${e.project.revision + 1}`;
+      e.project = { ...e.project, run: { id: loop, input, startedAt: Date.now() } };
+      runs.set(loop, job);
+      started?.(loop);
       const emit = (event: RunEvent) => { job.events.push(event); job.listeners.forEach(fn => fn(event)); };
       job.done = (async () => {
         emit({ type: "phase", phase: "Building" });
@@ -121,9 +124,10 @@ export function memoryClient(input = card()): MotionStudioClient {
       });
       return listen(job, on, signal);
     },
-    async follow(id, on, signal) {
-      const job = running.get(id);
+    async follow(id, run, on, signal) {
+      const job = runs.get(run);
       if (job) await listen(job, on, signal);
+      else on({ type: "error", code: "missing", message: "This project has no such run." });
     },
     async stop(id) { running.delete(id); const e = entry(id); e.project = { ...e.project, run: null }; return "stopped"; },
     async edit(id, { baseRevision, edit }) {

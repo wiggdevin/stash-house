@@ -37,11 +37,12 @@ export const POST = motionRoute(path, "POST", async (req, { params }: Ctx) => {
   res.headers.set(MOTION_RUN_HEADER, loop.id);
   return res;
 });
-/** The newest run's events so far, then the rest as they come. */
+/** The events so far of the run that `run` names, then the rest as they come. */
 export const GET = motionRoute(path, "GET", async (req, { params }: Ctx) => {
-  const { id } = await params, scope = requestStoreScope(req);
+  const { id } = await params, scope = requestStoreScope(req), run = new URL(req.url).searchParams.get("run");
+  if (!run) throw new AgentHttpError(400, "Name the run to follow.");
   openProject(scope, id);
-  return stream(req, followRun(scope, id));
+  return stream(req, followRun(scope, id, run));
 });
 /** Stops the run at work on the project, whichever model is at work in it. With `run`, the id of the one that is meant, it leaves any other one alone and says `other`. 202: it was told to stop, and something of it is still ending. */
 export const DELETE = motionRoute(path, "DELETE", async (req, { params }: Ctx) => {

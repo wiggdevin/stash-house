@@ -43,8 +43,9 @@ async function open(client = memoryClient()) {
 
 function holdRun(client: MotionStudioClient) {
   let send!: (e: RunEvent) => void, resolve!: () => void;
-  vi.spyOn(client, "run").mockImplementationOnce(async (_, __, on, signal) => {
+  vi.spyOn(client, "run").mockImplementationOnce(async (_, __, on, signal, started) => {
     send = on;
+    started?.("held");
     await new Promise<void>(end => { resolve = end; signal.addEventListener("abort", () => end()); });
   });
   return {
@@ -155,7 +156,8 @@ it("doesn't silently switch makers if availability changes during upload", async
 it("stops the active seat, ignores late events and retries the same request", async () => {
   const client = await open();
   const stop = vi.spyOn(client, "stop");
-  const run = vi.spyOn(client, "run").mockImplementationOnce(async (_, __, on, signal) => {
+  const run = vi.spyOn(client, "run").mockImplementationOnce(async (_, __, on, signal, started) => {
+    started?.("loop2");
     on({ type: "phase", phase: "Measuring" });
     await new Promise(resolve => signal.addEventListener("abort", resolve));
     on({ type: "error", code: "late", message: "late error" });
@@ -165,7 +167,7 @@ it("stops the active seat, ignores late events and retries the same request", as
   expect(screen.getByRole("status").textContent).toContain("Measuring");
   click("Stop");
   await screen.findByRole("button", { name: "Retry" });
-  expect(stop).toHaveBeenCalledWith("1", undefined);
+  expect(stop).toHaveBeenCalledWith("1", "loop2");
   expect(document.activeElement).toBe(field(ask));
   expect(run.mock.calls[0]?.[3].aborted).toBe(true);
   expect(screen.queryByText(/late error/)).toBeNull();
@@ -886,7 +888,7 @@ it("reattaches to a shortened replay without phases or waiting, blocks movement 
   const input: RunInput = { ...initial, baseRevision: 1, fixRounds: 2, lineup: [...initial.lineup, { role: "auditor", model: "codex" }] };
   let live = true;
   client.open = async id => ({ ...await read(id), run: live ? { id: "loop1", input, startedAt: Date.now() } : null });
-  const follow = vi.spyOn(client, "follow").mockImplementation(async (id, on, signal) => {
+  const follow = vi.spyOn(client, "follow").mockImplementation(async (id, _, on, signal) => {
     await hold.promise;
     live = false;
     on({ ...working, status: "Done" });
@@ -1087,7 +1089,7 @@ it("follows replayed events after the original listener leaves without stopping 
   const listener = vi.fn(), follower = vi.fn();
   const run = client.run("1", initial, listener, controller.signal);
   controller.abort();
-  await Promise.all([run, client.follow("1", follower, signal())]);
+  await Promise.all([run, client.follow("1", "loop1", follower, signal())]);
   expect(listener.mock.calls.map(([e]) => e.type)).toEqual(["phase", "seat"]);
   expect(follower.mock.calls.map(([e]) => e.type)).toEqual(["phase", "seat", "version", "seat", "done"]);
   expect(await client.open("1")).toMatchObject({ run: null, revision: 1 });
@@ -1711,7 +1713,7 @@ it("follows a live project again with backoff after repeated cuts on reload", as
   client.open = async id => ({ ...await read(id), run: live ? { id: "loop1", input: initial, startedAt: 12 } : null });
   const start = vi.spyOn(client, "run");
   const follow = vi.spyOn(client, "follow").mockRejectedValueOnce(new Error("Dropped"))
-    .mockRejectedValueOnce(new Error("Dropped again")).mockImplementationOnce(async (_, on) => {
+    .mockRejectedValueOnce(new Error("Dropped again")).mockImplementationOnce(async (_, __, on) => {
       live = false;
       on({ ...working, status: "Stopped" });
       on({ type: "error", code: "stopped", message: "Stopped" });
@@ -1902,9 +1904,9 @@ it("does not count a brand field typed back to its stored value as unsaved", asy
   fireEvent.click(screen.getByText(/Brand ·/));
   const name = value("Name");
   change("Name", "Other");
-  expect(leaving()).toBe(false);
+  expect(button("Apply brand").disabled).toBe(false);
   change("Name", name);
-  expect(leaving()).toBe(true);
+  expect(button("Apply brand").disabled).toBe(true);
 });
 
 it("takes an export's failure away when another version opens", async () => {
@@ -1919,12 +1921,17 @@ it("takes an export's failure away when another version opens", async () => {
   await waitFor(() => expect(screen.queryByText(/Export failed/)).toBeNull());
 });
 
-it("warns about an unsaved draft, prevents file drops and returns historical focus", async () => {
+it("asks before a reload only about what a reload would lose, prevents file drops and returns historical focus", async () => {
   await open();
   expect(fireEvent.drop(window, { dataTransfer: { files: [video()] } })).toBe(false);
   expect(leaving()).toBe(true);
   change(ask, "Draft");
+  expect(leaving()).toBe(true);
+  const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new DOMException("Full", "QuotaExceededError"); });
+  change(ask, "Draft that the browser refuses");
+  expect(value(ask)).toBe("Draft that the browser refuses");
   expect(leaving()).toBe(false);
+  full.mockRestore();
   change(ask, "");
   expect(leaving()).toBe(true);
   connect().hit("title");
@@ -1942,7 +1949,7 @@ it("warns about an unsaved draft, prevents file drops and returns historical foc
 it.each([[202, true, "stopping"], [200, false, "ended"], [200, true, "stopped"]] as const)(
   "distinguishes the stop response %s with stopped=%s", async (status, stopped, expected) => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ stopped }, { status })));
-    expect(await motionClient.stop("1")).toBe(expected);
+    expect(await motionClient.stop("1", "loop1")).toBe(expected);
   },
 );
 
@@ -1957,25 +1964,148 @@ it("names the run to stop, and takes a refusal for another run as already ended"
   expect(fetch.mock.calls[1]?.[0]).toMatch(/\/projects\/1\/run\?run=loop1$/);
 });
 
+const other = { id: "loop9", input: { ...initial, baseRevision: 1, instruction: "The other tab" }, startedAt: 12 };
+const stream = (...events: RunEvent[]): MotionStudioClient["follow"] => async (_, __, on) => events.forEach(on);
+
+it("waits for the id of its run before it stops anything", async () => {
+  const client = await open(), stop = vi.spyOn(client, "stop").mockResolvedValue("stopped");
+  let answer!: () => void;
+  vi.spyOn(client, "run").mockImplementationOnce(async (_, __, ___, signal, started) => {
+    await new Promise<void>(resolve => { answer = resolve; });
+    started?.("loop2");
+    await new Promise(resolve => signal.addEventListener("abort", resolve));
+  });
+  change(ask, "Mine"); click("Ask"); click("Stop");
+  expect(stop).not.toHaveBeenCalled();
+  await act(async () => answer());
+  await screen.findByRole("button", { name: "Retry" });
+  expect(stop.mock.calls).toEqual([["1", "loop2"]]);
+});
+
+it("shows how the run ended when Stop came too late, with Retry only if nothing was stored", async () => {
+  const client = await open(), start = client.run;
+  vi.spyOn(client, "run").mockImplementationOnce(async (id, input, _, signal, started) => {
+    await start(id, input, () => {}, new AbortController().signal, started);
+    await new Promise(resolve => signal.addEventListener("abort", resolve));
+  });
+  vi.spyOn(client, "stop").mockResolvedValue("ended");
+  change(ask, "Mine"); click("Ask");
+  await act(async () => {});
+  click("Stop");
+  await version(2);
+  await screen.findByRole("button", { name: "Ask" });
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  expect(value(ask)).toBe("");
+
+  vi.spyOn(client, "run").mockImplementationOnce((_, __, ___, signal, started) => { started?.("loop3"); return new Promise(resolve => signal.addEventListener("abort", () => resolve())); });
+  vi.spyOn(client, "follow").mockImplementationOnce(stream({ type: "error", code: "failed", message: "It broke." }));
+  change(ask, "Again"); click("Ask"); click("Stop");
+  expect((await screen.findByRole("alert")).textContent).toContain("It broke.");
+  expect(button("Retry")).toBeTruthy();
+});
+
+it("doesn't adopt a run after the answer to its own start was lost", async () => {
+  const client = await open(), read = client.open;
+  client.open = async id => ({ ...await read(id), run: other });
+  vi.spyOn(client, "run").mockRejectedValueOnce(new Error("Dropped"));
+  const follow = vi.spyOn(client, "follow").mockImplementation(() => new Promise(() => {}));
+  change(ask, "Mine"); click("Ask");
+  await waitFor(() => expect(follow).toHaveBeenCalledTimes(1));
+  expect(follow.mock.calls[0]?.[1]).toBe("loop9");
+  expect(value(ask)).toBe("The other tab");
+  expect(JSON.parse(sessionStorage.getItem("stash.motion.1 instructions")!)).toEqual({ "": "Mine" });
+});
+
+it("offers no second run when the answer was lost and a version came", async () => {
+  const client = await open(), start = client.run;
+  vi.spyOn(client, "run").mockImplementationOnce(async (id, input, _, signal) => { await start(id, input, () => {}, signal); throw new Error("Dropped"); });
+  change(ask, "Mine"); click("Ask");
+  expect((await screen.findByRole("alert")).textContent).toContain("newer version has been stored");
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  expect(value(ask)).toBe("Mine");
+});
+
+it("blocks another run while the outcome is unknown, and finds it after Reload", async () => {
+  const client = await open(), start = client.run, run = vi.spyOn(client, "run");
+  run.mockImplementationOnce(async (id, input, _, signal, started) => { await start(id, input, () => {}, signal, started); throw new Error("Network error"); });
+  vi.spyOn(client, "open").mockRejectedValueOnce(new Error("Network error"));
+  change(ask, "Mine"); click("Ask");
+  await screen.findByRole("button", { name: "Reload" });
+  expect(button("Ask").disabled).toBe(true);
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  fireEvent.submit(field(ask).closest("form")!);
+  expect(run).toHaveBeenCalledTimes(1);
+  click("Reload");
+  await version(2);
+  await waitFor(() => expect(value(ask)).toBe(""));
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(run).toHaveBeenCalledTimes(1);
+});
+
+it("doesn't block for good when nobody can say how a run ended", async () => {
+  const client = await open();
+  vi.spyOn(client, "run").mockImplementationOnce(async (_, __, ___, ____, started) => { started?.("loop2"); throw new Error("Dropped"); });
+  vi.spyOn(client, "open").mockRejectedValueOnce(new Error("Network error"));
+  const follow = vi.spyOn(client, "follow").mockImplementation(stream({ type: "error", code: "lost", message: "This run cannot be followed from here." }));
+  change(ask, "Mine"); click("Ask");
+  click(await screen.findByRole("button", { name: "Reload" }).then(() => "Reload"));
+  await screen.findByText(/Couldn’t find out how the run ended/);
+  expect(follow.mock.calls.map(c => c[1])).toEqual(["loop2", "loop2"]);
+  expect(button("Ask").disabled).toBe(false);
+  expect(value(ask)).toBe("Mine");
+});
+
+it("blocks another run after a Stop that failed, until the project was read again", async () => {
+  const client = await open();
+  holdRun(client);
+  vi.spyOn(client, "stop").mockRejectedValueOnce(new Error("Network error"));
+  vi.spyOn(client, "follow").mockImplementation(stream({ type: "error", code: "stopped", message: "The run was stopped." }));
+  change(ask, "Mine"); click("Ask"); click("Stop");
+  expect((await screen.findByRole("alert")).textContent).toContain("Couldn’t confirm the stop");
+  expect(button("Ask").disabled).toBe(true);
+  click("Reload");
+  await screen.findByRole("button", { name: "Retry" });
+  expect(button("Retry").disabled).toBe(false);
+});
+
+it("keeps what was typed apart from the instruction of a followed run and its retry", async () => {
+  const client = await open(), read = client.open;
+  cleanup();
+  sessionStorage.setItem("stash.motion.1 instructions", JSON.stringify({ "": "My own words" }));
+  let live = true;
+  client.open = async id => ({ ...await read(id), run: live ? other : null });
+  vi.spyOn(client, "follow").mockImplementation(async (_, __, on) => { live = false; on({ type: "error", code: "failed", message: "It broke." }); });
+  const run = vi.spyOn(client, "run");
+  renderUI(<MotionStudio id="1" client={client} />);
+  await screen.findByRole("button", { name: "Retry" });
+  expect(value(ask)).toBe("My own words");
+  expect(button("Ask").disabled).toBe(false);
+  click("Retry");
+  await version(2);
+  expect(run.mock.calls[0]?.[1].instruction).toBe("The other tab");
+  expect(value(ask)).toBe("My own words");
+});
+
 it("stops only its own run, and then shows the newer one", async () => {
   const client = await open(), read = client.open;
   let newer = false;
-  client.open = async id => ({ ...await read(id), run: newer ? { id: "loop2", input: { ...initial, baseRevision: 1, instruction: "The other tab" }, startedAt: 12 } : null });
+  client.open = async id => ({ ...await read(id), run: newer ? other : null });
   vi.spyOn(client, "run").mockImplementationOnce(async (_, __, ___, signal, started) => {
     started?.("loop1");
     await new Promise(resolve => signal.addEventListener("abort", resolve));
   });
   const stop = vi.spyOn(client, "stop").mockResolvedValue("ended");
-  const follow = vi.spyOn(client, "follow").mockImplementation(() => new Promise(() => {}));
+  const follow = vi.spyOn(client, "follow").mockImplementationOnce(stream({ type: "error", code: "stopped", message: "The run was stopped." }))
+    .mockImplementation(() => new Promise(() => {}));
   change(ask, "Mine");
   click("Ask");
   newer = true;
   click("Stop");
-  await waitFor(() => expect(follow).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(follow.mock.calls.map(c => c[1])).toEqual(["loop1", "loop9"]));
   expect(stop).toHaveBeenCalledWith("1", "loop1");
   expect(value(ask)).toBe("The other tab");
   click("Stop");
-  await waitFor(() => expect(stop).toHaveBeenLastCalledWith("1", "loop2"));
+  await waitFor(() => expect(stop).toHaveBeenLastCalledWith("1", "loop9"));
 });
 
 it("doesn't pass another run's result off as its own after a cut", async () => {
@@ -2076,7 +2206,7 @@ it("returns the local draft after following another run in the same field", asyn
   const project = await client.open("1");
   vi.spyOn(client, "open").mockResolvedValueOnce({ ...project, run: { id: "loop1", input, startedAt: 12 } });
   let release!: () => void;
-  vi.spyOn(client, "follow").mockImplementationOnce(async (id, on, signal) => {
+  vi.spyOn(client, "follow").mockImplementationOnce(async (id, _, on, signal) => {
     await new Promise<void>(resolve => { release = resolve; });
     await client.run(id, input, on, signal);
   });
@@ -2116,11 +2246,11 @@ it.each(["Ask", "Retry"])("waits for look pictures before %s", async action => {
 it("replays a run that finished during a disconnect before offering retry", async () => {
   const client = await open(), start = client.run;
   const log: RunEvent[] = [];
-  vi.spyOn(client, "run").mockImplementationOnce(async (id, input, _, signal) => {
-    await start(id, input, e => log.push(e), signal);
+  vi.spyOn(client, "run").mockImplementationOnce(async (id, input, _, signal, started) => {
+    await start(id, input, e => log.push(e), signal, started);
     throw new MotionError("Connection ended", "cut");
   });
-  vi.spyOn(client, "follow").mockImplementationOnce(async (_, on) => log.forEach(on));
+  vi.spyOn(client, "follow").mockImplementationOnce(async (_, __, on) => log.forEach(on));
   change(ask, "Finish once");
   click("Ask");
   await version(2);
@@ -2151,21 +2281,7 @@ it("allows another Play after the reference rejected playback", async () => {
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
-it.each([false, true])("excludes only the sent scope from warnings (identical draft elsewhere: %s)", async other => {
-  const client = await open(), frame = connect();
-  holdRun(client);
-  if (other) {
-    frame.hit("title");
-    change(scoped, "Move left");
-  }
-  frame.hit("photo");
-  change(scoped, "Move left");
-  click("Ask");
-  expect(button("Stop")).toBeTruthy();
-  expect(leaving()).toBe(!other);
-});
-
-it("keeps what was typed when the router leaves the page", async () => {
+it("keeps what was typed after the page was left or loaded anew", async () => {
   const client = await open();
   change(ask, "Not sent yet");
   connect().hit("title");
@@ -2174,32 +2290,58 @@ it("keeps what was typed when the router leaves the page", async () => {
   renderUI(<MotionStudio id="1" client={client} />);
   await version(1);
   expect(value(ask)).toBe("Not sent yet");
-  expect(leaving()).toBe(false);
   connect().hit("title");
   expect(value("Copy")).toBe("Not saved yet");
 });
 
-it("finishes queued edits after the page is left, and doesn't keep the sent instruction", async () => {
+it("opens without a readable store, and still takes a draft", async () => {
+  vi.stubGlobal("sessionStorage", { getItem() { throw new Error("Denied"); }, setItem() { throw new Error("Denied"); }, removeItem() { throw new Error("Denied"); }, clear() {} });
+  await open();
+  change(ask, "Here for now");
+  expect(value(ask)).toBe("Here for now");
+  expect(leaving()).toBe(false);
+});
+
+it.each(["not json", "[1]", "null", "7"])("takes a stored draft it can't read as none: %s", async text => {
+  sessionStorage.setItem("stash.motion.1 instructions", text);
+  await open();
+  expect(value(ask)).toBe("");
+});
+
+it("finishes queued edits after the page is left, and shows them on a page opened meanwhile", async () => {
   const client = await open(), finish = holdEdit(client);
   connect().hit("title");
   change("X", "10"); enter("X");
   change("X", "20"); enter("X");
   cleanup();
-  await finish();
-  await waitFor(async () => expect((await client.open("1")).revision).toBe(3));
-  expect((await client.version("1", 3)).spec.offsets).toEqual({ title: { x: 20, y: 0 } });
   renderUI(<MotionStudio id="1" client={client} />);
+  await version(1);
+  await finish();
   await version(3);
-  expect(leaving()).toBe(true);
-  vi.spyOn(client, "run").mockImplementationOnce(async (_, __, ___, signal, started) => {
-    started?.("loop9");
+  expect((await client.version("1", 3)).spec.offsets).toEqual({ title: { x: 20, y: 0 } });
+  connect().hit("title");
+  expect(value("X")).toBe("20");
+  await waitFor(() => expect(JSON.parse(sessionStorage.getItem("stash.motion.1 changes")!)).toEqual({}));
+});
+
+it("follows its own run again after the page was left, and then lets the sent instruction go", async () => {
+  const client = await open(), start = client.run;
+  let release!: () => void;
+  vi.spyOn(client, "run").mockImplementationOnce(async (id, input, _, signal, started) => {
+    await start(id, input, () => {}, new AbortController().signal, started);
     await new Promise(resolve => signal.addEventListener("abort", resolve));
   });
-  change(ask, "Sent");
-  click("Ask");
+  change(ask, "Sent"); click("Ask");
+  await act(async () => {});
   cleanup();
+  const follow = client.follow;
+  vi.spyOn(client, "follow").mockImplementationOnce(async (...args) => { await new Promise<void>(resolve => { release = resolve; }); return follow(...args); });
   renderUI(<MotionStudio id="1" client={client} />);
-  await version(3);
+  await screen.findByRole("button", { name: "Stop" });
+  expect(value(ask)).toBe("Sent");
+  await act(async () => release());
+  await screen.findByRole("button", { name: "Ask" });
+  expect(vi.mocked(client.follow).mock.calls[0]?.[1]).toBe("loop2");
   expect(value(ask)).toBe("");
 });
 

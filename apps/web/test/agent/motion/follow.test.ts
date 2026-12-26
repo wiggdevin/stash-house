@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { resolveFfmpeg } from "@stash/maker/clip";
+import { MOTION_RUN_HEADER } from "@stash/schema";
 import { MotionRunLog, type MotionRunEvent } from "@/agent-server/motion/follow";
 import { liveLoopOf } from "@/agent-server/motion/loop";
 import { motionGlobals } from "@/agent-server/motion/state";
@@ -61,8 +62,18 @@ describe("starting and stopping by project", () => {
     expect((await begin(p.id, { selection: ["card"] })).status).toBe(400);
     for (const fixRounds of [0, 3, 1.5]) expect((await begin(p.id, { fixRounds })).status).toBe(400);
     expect((await begin(`mp_${"0".repeat(32)}`)).status).toBe(404);
-    expect(await lines(await watch(p.id))).toEqual([{ type: "error", code: "missing", message: "No run has been started on this project." }]);
+    expect((await watch(p.id)).status).toBe(400);
+    expect(await lines(await watch(p.id, "gone"))).toEqual([{ type: "error", code: "missing", message: "This project has no such run." }]);
   });
+  it("answers for the run that is named, not for a newer one or one of another project", async () => {
+    const p = project(), hang = () => plan("claude", { calls: [["motion_get_brief", { page: 1 }]], hang: true });
+    hang(); const one = await begin(p.id), first = one.headers.get(MOTION_RUN_HEADER)!, told = lines(one);
+    await sleep(50); await end(p.id); await told;
+    hang(); const two = await begin(p.id, { instruction: "Second" }); await sleep(50);
+    expect((await lines(await watch(p.id, first))).at(-1)).toMatchObject({ type: "error", code: "stopped" });
+    expect(await lines(await watch(project().id, first))).toMatchObject([{ type: "error", code: "missing" }]);
+    await end(p.id); await lines(two);
+  }, 30_000);
   it("keeps one end, and leaves out a phase that repeats", () => {
     const log = new MotionRunLog(Date.now());
     for (const e of [{ type: "phase", phase: "A" }, { type: "phase", phase: "A" }, { type: "done", check: null }, { type: "error", code: "x", message: "late" }] as const) log.emit(e);

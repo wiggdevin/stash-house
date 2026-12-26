@@ -32,9 +32,9 @@ export interface MotionStudioClient {
   version(id: string, revision: number): Promise<{ spec: MotionStudioSpec; urls: Record<string, string>; urlsExpireAt?: number }>;
   /** `started` gets the id of the run, before its first event. */
   run(id: string, input: RunInput, on: (event: RunEvent) => void, signal: AbortSignal, started?: (run: string) => void): Promise<void>;
-  follow(id: string, on: (event: RunEvent) => void, signal: AbortSignal): Promise<void>;
+  follow(id: string, run: string, on: (event: RunEvent) => void, signal: AbortSignal): Promise<void>;
   /** Another run than the named one is left alone, and the answer is "ended". */
-  stop(id: string, run?: string): Promise<"stopped" | "stopping" | "ended">;
+  stop(id: string, run: string): Promise<"stopped" | "stopping" | "ended">;
   edit(id: string, input: { baseRevision: number; edit: MotionStudioEdit }): Promise<Version>;
   undo(id: string, baseRevision: number): Promise<Version>;
   restore(id: string, revision: number, baseRevision: number): Promise<Version>;
@@ -163,9 +163,9 @@ export const motionClient: MotionStudioClient = {
     if (run) started?.(run);
     await events(res, on);
   },
-  follow: async (id, on, signal) => events(await send(`${at(id)}/run`, { signal }), on),
+  follow: async (id, run, on, signal) => events(await send(`${at(id)}/run?run=${encodeURIComponent(run)}`, { signal }), on),
   stop: async (id, run) => {
-    const response = await send(`${at(id)}/run${run ? `?run=${encodeURIComponent(run)}` : ""}`, { method: "DELETE" });
+    const response = await send(`${at(id)}/run?run=${encodeURIComponent(run)}`, { method: "DELETE" });
     if (response.status === 202) return "stopping";
     return (await response.json()).stopped ? "stopped" : "ended";
   },
