@@ -24,6 +24,13 @@ beforeEach(() => {
 });
 afterEach(() => { store.db.close(); temps.clean(); });
 
+it("takes no request for an original project that is blank once stored, and keeps the words after a long run of spaces", () => {
+  const make = (request: string) => motion.createProject({ title: "T", request, mode: "original", source: source(store), brief: [] });
+  expect(refusal(() => make(" ".repeat(9000)))).toBe("invalid");
+  expect(make(`${" ".repeat(8000)}A card`).request).toBe("A card");
+  expect(make("x".repeat(9000)).request).toBe("x".repeat(8000));
+});
+
 it("counts as many pictures for a call as an answer can bring", () => {
   const images = Array.from({ length: 4 }, () => ({ data: "", mimeType: "image/jpeg" })), fits = (n: number) => MotionCallResponseSchema.safeParse({ text: "", images: [...images, ...images].slice(0, n) }).success;
   expect([MOTION_CALL_IMAGES, fits(4), fits(5)]).toEqual([4, true, false]);

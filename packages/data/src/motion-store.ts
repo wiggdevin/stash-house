@@ -135,14 +135,14 @@ export class MotionStore {
 
   /** `measurement` is kept whole, as the JSON it came as: the score needs all of it. */
   createProject(p: { title: string; request: string; mode?: MotionMode; source: MotionSource; brief: string[]; measured?: { measurement: string; summary: MotionMeasured }; looks?: readonly Omit<MotionLook, "id">[] }): MotionProject {
-    const id = uid("mp"), now = nowIso(), source = MotionSourceSchema.parse(p.source), brief = BriefSchema.parse(p.brief), summary = p.measured && MotionMeasuredSchema.parse(p.measured.summary);
+    const id = uid("mp"), now = nowIso(), source = MotionSourceSchema.parse(p.source), brief = BriefSchema.parse(p.brief), summary = p.measured && MotionMeasuredSchema.parse(p.measured.summary), request = p.request.trim().slice(0, REQUEST_MAX);
     return this.store.transaction(() => {
       if (!registeredUpload(this.store, source.file)) throw new MotionRunError("missing", "the video is not one of this workspace's uploads");
       if (source.poster && !registeredUpload(this.store, source.poster)) throw new MotionRunError("missing", "the still of the video is not one of this workspace's uploads");
       this.store.prepare("INSERT INTO motion_projects (workspace_id, id, created_by, title, request, source_json, brief_json, current_revision, created_at, updated_at) VALUES (:workspace, ?, :actor, ?, ?, ?, ?, 0, ?, ?)")
-        .run(id, p.title.trim().slice(0, TITLE_MAX) || "Motion", p.request.slice(0, REQUEST_MAX), JSON.stringify(source), JSON.stringify(brief), now, now);
+        .run(id, p.title.trim().slice(0, TITLE_MAX) || "Motion", request, JSON.stringify(source), JSON.stringify(brief), now, now);
       if (p.mode === "original") {
-        if (!p.request.trim()) throw new MotionRunError("invalid", "say what to make: an original project needs a request");
+        if (!request) throw new MotionRunError("invalid", "say what to make: an original project needs a request");
         this.store.prepare("INSERT INTO motion_project_modes (workspace_id, project_id, mode) VALUES (:workspace, ?, 'original')").run(id);
       }
       if (p.measured) this.store.prepare("INSERT INTO motion_measurements (workspace_id, project_id, measurement_json, summary_json, created_at) VALUES (:workspace, ?, ?, ?, ?)").run(id, p.measured.measurement, JSON.stringify(summary), now);
