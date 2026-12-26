@@ -22,10 +22,11 @@ const sent = (itemId: string) => ({ itemId, title: "Sample source", part: null, 
 const request = (n: number): GenEstimateRequest => ({ mode: "generate", prompt: `Sample ${n}`, sources: n === 1 ? [{ itemId: id("u", 8), part: null }] : [], ...choice });
 const job = (n: number, over: Partial<GenJob> = {}) => jobOf({ ...choice, prompt: request(n).prompt, sources: n === 1 ? [{ itemId: id("u", 8), part: null }] : [], id: id("g", n), approvalKey: id("a", n), itemId: id("u", n), ...over });
 
-function setup({ unknown = false, reuse = false, frame = false, draft = false, gone = 0, broken = false } = {}) {
+function setup({ unknown = false, reuse = false, frame = false, draft = false, gone = 0, broken = false, placed = false } = {}) {
   const place = vi.fn(), started = new Set<number>(), expired = new Set<number>();
   let next = 3;
-  const final = (n: number) => job(n, n === 3 ? { status: "failure", errorCode: "provider_error", ...(unknown ? { outcome: "unknown" } : {}) } : { status: "success" });
+  const at = placed ? { canvasId: "sample" } : {};
+  const final = (n: number) => job(n, n === 3 ? { status: "failure", errorCode: "provider_error", ...(unknown ? { outcome: "unknown" } : {}) } : { status: "success", ...at });
   const f = mockFetch({
     "GET /api/generate/a_*": ({ url }) => { const n = Number(url.split("a_")[1]); return json({ key: started.has(n) ? { status: "job", job: final(n) } : { status: expired.has(n) ? "unknown" : "unused" } }); },
     "POST /api/generate": ({ body }) => { const n = Number((body as { approved: { key: string } }).approved.key.slice(2)); started.add(n); return json({ job: job(n) }, 202); },
@@ -184,4 +185,16 @@ it("saves the rest when one picture was deleted", async () => {
   await waitFor(() => expect(kept(2)).toHaveLength(1));
   await waitFor(() => expect(screen.queryByRole("button", { name: /Save (all )?to library/ })).toBeNull());
   expect(kept(1)).toHaveLength(1);
+});
+
+it("offers Save when a picture cannot be read, but not for one already on a canvas", async () => {
+  setup({ broken: true });
+  await run(cards()[0]!);
+  expect(await within(cards()[0]!).findByRole("button", { name: "Save to library" })).toBeTruthy();
+
+  cleanup(); __resetRunAll(); keyTiming.pollMs = 5; resetDrafts(); localStorage.clear();
+  setup({ broken: true, placed: true });
+  await run(cards()[0]!);
+  expect(await within(cards()[0]!).findByLabelText("Preview unavailable")).toBeTruthy();
+  expect(within(cards()[0]!).queryByRole("button", { name: "Save to library" })).toBeNull();
 });
