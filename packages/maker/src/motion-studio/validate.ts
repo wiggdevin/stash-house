@@ -3,9 +3,10 @@
  * completed. Messages are read by the model that wrote the document.
  */
 import { MOTION_STUDIO_LIMITS, MotionStudioSpecSchema, motionStudioBytes, type MediaRef, type MotionStudioSpec } from "@stash/schema";
-import { alreadyShown, memberCounts, membersIn, motionLandings, moversOf } from "./compile";
+import { alreadyShown, copyOf, memberCounts, membersIn, motionLandings, moversOf } from "./compile";
 import { fontsLeftBehind } from "./fonts";
 import { isMediaTag, partsWithin, readMotionMarkup, writeMotionMarkup, type MotionIssue, type MotionMarkup } from "./markup";
+import { countMembers } from "./runtime";
 
 export type MotionValidation = { ok: true; spec: MotionStudioSpec; warnings: MotionIssue[] } | { ok: false; errors: MotionIssue[]; warnings: MotionIssue[] };
 const MAX_ISSUES = 60, MAX_EMPTY = MOTION_STUDIO_LIMITS.maxEmpty;
@@ -149,6 +150,23 @@ function check(spec: MotionStudioSpec, markup: MotionMarkup): { errors: MotionIs
       if (edges > 1 && (style.width === 0 || style.height === 0)) bad(`styles.${part}`, part, "several borders on a box with no size draw a shape, which is not allowed; use one border for a line, or an image slot");
     }
   }
+  const sceneOf = new Map(spec.scenes?.flatMap((s) => s.parts.flatMap((p) => { const info = parts.get(p); return info ? partsWithin(info.el).map((x) => [x, s] as const) : []; })));
+  // A word made of stretched single letters copies one word, and nobody can type another in its place. Letters that move on their own need it:
+  // by a track or a turn in a stagger, of the letter or of a box with no other text in it, as only its box can turn or scale a stretched text.
+  const chain = (part: string) => { const out: string[] = []; for (let up: string | null = part; up !== null; up = parts.get(up)?.parent ?? null) out.push(up); return out; };
+  const moved = new Set(spec.tracks.flatMap((k) => ("part" in k.target || k.stagger?.eachMs ? moversOf(k, members).map((m) => m.part) : []))), texts = new Map<string, number>();
+  for (const part of parts.keys()) if (isText(part)) for (const up of chain(part)) texts.set(up, (texts.get(up) ?? 0) + 1);
+  const runs: { part: string; single: boolean }[][] = [[]];
+  let scene: string | undefined;
+  for (const [part, { el }] of parts) {
+    if (!isText(part)) continue;
+    // Counted as a reader counts, since one letter can be several characters. The two joiners stand inside letters of Hindi and Persian.
+    const shown = copyOf(spec, el).trim(), size = /^[\p{L}\p{M}\u200c\u200d'\u2019\u2010\u2011-]+$/u.test(shown) ? countMembers(shown, "characters") : 0, now = sceneOf.get(part)?.id;
+    if (now !== scene) { runs.push([]); scene = now; }
+    if (spec.fit[part]?.mode === "stretch" && (size === 1 || size === 2) && !chain(part).some((up) => moved.has(up) && texts.get(up) === 1)) runs.at(-1)!.push({ part, single: size === 1 && /\p{L}/u.test(shown) }); else runs.push([]);
+  }
+  // Mostly pairs are short words, such as GO TO IT. A word cut into letters has a pair only where two of them touch.
+  for (const run of runs) if (run.length >= 3 && run.filter((r) => r.single).length > run.length / 2) warn("html", run[0]!.part, `${run.length} stretched parts in a row hold one or two letters each (${run.slice(0, 6).map((r) => r.part).join(", ")}${run.length > 6 ? " and more" : ""}), so nobody can type another word here; make each word one part with one text slot`);
   for (const [parent, n] of empty) if (n > MAX_EMPTY) bad("html", parent ?? undefined, `${n} empty elements side by side draw a picture, which is not allowed (at most ${MAX_EMPTY}); use an image slot`);
   for (const [i, s] of spec.slots.entries()) {
     if (s.kind === "text") { if (!used.has(s.id) && spec.brand?.logo !== s.id) warn(`slots.${i}`, undefined, `slot "${s.id}" is not used by any part`); continue; }
@@ -195,7 +213,6 @@ function check(spec: MotionStudioSpec, markup: MotionMarkup): { errors: MotionIs
       if (b.to >= longest.to) longest = b;
     }
   }
-  const sceneOf = new Map(spec.scenes?.flatMap((s) => s.parts.flatMap((p) => { const info = parts.get(p); return info ? partsWithin(info.el).map((x) => [x, s] as const) : []; })));
   for (const land of motionLandings(spec, markup, members)) {
     const scene = sceneOf.get(Object.hasOwn(splits, land.group) ? land.group : (groups[land.group]?.[0] ?? "")), end = scene?.endMs ?? spec.durationMs;
     if (land.lastMs > end + 0.5) warn(`tracks.${land.track}`, land.group, `the last of its ${land.members} members finishes at ${Math.round(land.lastMs)} ms, after ${scene ? `scene "${scene.name}"` : "the piece"} ends at ${end} ms; shorten the copy or the stagger`);
