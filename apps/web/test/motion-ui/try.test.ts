@@ -54,6 +54,7 @@ describe.skipIf(!CHROME)("trying the piece", () => {
     await page.mouse.move(at.x, at.y); await page.mouse.down(); await page.mouse.up();
     const answer = await page.evaluate((point) => (window as unknown as { ask: (m: object, type: string) => Promise<{ id: string }> }).ask({ type: "hit", point, ticket: 1 }, "hit"), at);
     expect(answer.id).toBe("add");
+    await new Promise((ok) => setTimeout(ok, 600)); // a run would take 150 ms to reach the count
     expect(await count()).toBe("0");
     await page.close();
   }, 60_000);
