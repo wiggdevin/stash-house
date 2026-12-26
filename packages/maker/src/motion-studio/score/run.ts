@@ -225,7 +225,10 @@ export async function scoreRun(input: ScoreInput, captured: Record<string, BoxSa
   // On film a difference is no fault, as other film may be meant to be there. What lies on it cannot be told from it, so that is left to the eye.
   const loose = check.film.filter((x) => { let on = false; for (const p of parts) if (p.part.kind !== "footage") for (const row of ofPart(p)) if (row.status !== "excluded" && touches([x], p.part, row.listedMs[0], row.listedMs[1])) { on = true; if (row.status !== "miss" || (row.why === "looks" && !touches(check.areas, p.part, row.listedMs[0], row.listedMs[1]))) Object.assign(row, { status: "unmeasured", why: ON_FILM }); } return !on; });
   // Film that moves speaks for a place only while it is there, so it is asked at every frame of the gap.
-  const hides = (m: Mask, g: ScoreGap) => { const a = g.startMs ?? 0, b = g.endMs ?? ref.durationMs, on = ref.times.filter((t) => t >= Math.max(a, m.startMs) && t < Math.min(b, m.endMs)); return gapIn(g, m) && inMask(m, g.box, a, b) && (!m.at || (on.length ? on : [a]).every((t) => { const f = m.at!(t); return !!f && inMask({ ...m, roi: [f.x, f.y, f.x + f.w, f.y + f.h] }, g.box, a, b); })); };
+  const hides = (m: Mask, g: ScoreGap) => {
+    const a = g.startMs ?? 0, b = g.endMs ?? ref.durationMs; if (!gapIn(g, m) || !inMask(m, g.box, a, b)) return false; if (!m.at) return true;
+    const on = ref.times.filter((t) => t >= Math.max(a, m.startMs) && t < Math.min(b, m.endMs)); return (on.length ? on : [a]).every((t) => { const f = m.at!(t); return !!f && inMask({ ...m, roi: [f.x, f.y, f.x + f.w, f.y + f.h] }, g.box, a, b); });
+  };
   const gaps: ScoreResult["gaps"] = (input.gaps ?? []).filter((g) => spans.some((s) => gapIn(g, s))).map((g) => ({ ...g, status: g.startMs === undefined && g.endMs === undefined && !g.box ? "note" : masks.some((m) => hides(m, g)) ? "excluded" : "open" }));
   // What lies on no part, such as a title that only the render has, is told once for each shot, and once for all that is in no shot.
   const during = (x: Area, s: Bounds) => gapIn({ startMs: x.fromMs, endMs: x.toMs }, s);
