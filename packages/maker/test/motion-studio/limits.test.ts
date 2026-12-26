@@ -21,6 +21,8 @@ describe("motion studio score: what a pass may rest on", () => {
     expect(scorePositions(every(40, 1000, (t) => 0.2 + t / 4000), every(40, 1000, (t) => 0.2 + Math.max(0, t - 40) / 4000), 40).status).toBe("pass");
     // Two words read as one for a frame more than in the reference, just where its own word begins to be followed.
     const words = every(40, 1000).filter((b) => b.t >= 480), one = words.map((b) => (b.t === 480 ? { ...b, x: b.x - 0.1, w: b.w + 0.1 } : b)); expect(scorePositions(words, one, 40, { startMs: 0, endMs: 1000 }).status).toBe("pass");
+    // No later than the time tolerance.
+    expect(scorePositions(words, words.map((b) => (b.t === 600 ? { ...b, x: b.x - 0.1, w: b.w + 0.1 } : b)), 40, { startMs: 0, endMs: 1000 })).toMatchObject({ status: "miss", worst: { t: 600 } });
   });
   it("does not take a hidden frame for likeness when the one beside it is the opposite", () => {
     const look = Uint8Array.from({ length: 576 }, (_, i) => (i % 2 ? 230 : 20)), other = look.map((v) => 250 - v), all = new Uint8Array(576).fill(1), trace = (looks: Uint8Array[], hidden: (Uint8Array | undefined)[]): RegionTrace => ({ times: looks.map((_, i) => i * 40), change: new Float64Array(looks.length), looks, hidden, left: new Float32Array(looks.length).fill(1) });

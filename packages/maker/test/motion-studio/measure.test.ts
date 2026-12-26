@@ -51,7 +51,11 @@ describe.skipIf(!canRender)("measuring a video", { timeout: 60_000 }, () => {
       const without = m.shots.flatMap((s) => s.parts).flatMap((p) => p.moves).filter((x) => !x.curve); expect(without.length).toBeGreaterThan(0); for (const x of without) { expect(x.keysReason).toBeTruthy(); expect(x.keys!.length).toBeGreaterThanOrEqual(2); }
     });
     it("can be read in pages of a set size", () => {
-      for (const view of ["overview", "parts", "boxes"] as const) { let from: number | null = 0, seen = 0, total = 0; while (from !== null) { const page = measurementPage(m, { view, from, maxChars: 4000 }); expect(page.items.length).toBeGreaterThan(0); expect(JSON.stringify(page.items).length).toBeLessThan(4200); seen += page.items.length; total = page.total; from = page.next; } expect(seen).toBe(total); }
+      for (const view of ["overview", "parts", "boxes"] as const) { let from: number | null = 0, seen = 0, total = 0; while (from !== null) { const page = measurementPage(m, { view, from, maxChars: 4000 }); expect(page.items.length).toBeGreaterThan(0); if (page.items.length > 1) expect(JSON.stringify(page.items).length).toBeLessThan(4200); seen += page.items.length; total = page.total; from = page.next; } expect(seen).toBe(total); }
+      // Only a thing that is too long by itself goes over, and then it is alone on its page.
+      const sizes = (maxChars: number) => { const out: { n: number; size: number }[] = []; for (let from: number | null = 0; from !== null;) { const p = measurementPage(m, { view: "parts", from, maxChars }); out.push({ n: p.items.length, size: p.items.reduce<number>((s, i) => s + JSON.stringify(i).length, 0) }); from = p.next; } return out; };
+      for (const max of [50, 1500, 4000]) for (const p of sizes(max)) expect(p.size <= max || p.n === 1).toBe(true);
+      expect(sizes(50).every((p) => p.size > 50 && p.n === 1)).toBe(true); expect(sizes(4000).every((p) => p.size <= 4000)).toBe(true);
       expect(() => measurementPage(m, { view: "parts", shot: "s9" })).toThrow(/s9/);
     });
   });
