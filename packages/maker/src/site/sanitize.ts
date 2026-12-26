@@ -1,6 +1,7 @@
 import { parseFragment, type DefaultTreeAdapterMap } from "parse5";
 import { SCROLL_ALLOWED_ATTRS, scrollAttrOk, SITE_ALLOWED_ATTRS, SITE_ALLOWED_TAGS, SITE_ANCHOR_ID, SITE_SECTION_DEPTH_MAX, SITE_SECTION_NODES_MAX, STASH_MEDIA_REF, type ScrollAttrName, type ScrollAttrRule } from "@stash/schema";
 import { escAttr, escText, isEl, safeClassTokens, safeHref, type HtmlElement, type HtmlNode } from "./html";
+import { isIosIconClass } from "./tailwind";
 
 const TAGS = new Set<string>(SITE_ALLOWED_TAGS), ATTRS = new Set<string>(SITE_ALLOWED_ATTRS);
 const VOID = new Set(["img", "br", "hr", "source"]), BOOLEAN = new Set(["loop", "muted", "autoplay", "playsinline"]), MEDIA_ATTR = new Set(["src", "poster"]);
@@ -115,6 +116,7 @@ function element(n: HtmlElement, tag: string, opts: SanitizeOptions, out: Saniti
   if (tag === "img" && !seen.has("alt")) parts.push(` alt=""`);
   if (tag === "video" && (autoplay || scrub) && !muted) parts.push(" muted");
   if (tag === "button") parts.push(` type="button"`);
+  if (classes.some(isIosIconClass)) parts.push(` aria-hidden="true"`);
   return { text: parts.join(""), id: stashId };
 }
 

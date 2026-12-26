@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { compile } from "tailwindcss";
+import { IOS_ICON_CLASS, IOS_ICON_FACE, IOS_ICON_UTILITY } from "./icons";
 
 export class SiteCssError extends Error {}
 export class TooManyProbes extends Error {}
@@ -19,7 +20,7 @@ export function themeCss(theme: SiteTheme): string {
   const def = `${quoteFamily(theme.defaultFamily)}, ${STACK}`, fam = theme.families.slice(0, 3).map((f) => `${quoteFamily(f)}, ${def}`);
   const vars = [...theme.palette.slice(0, 12).map((hex, i) => `  --color-p${i + 1}: ${hex};`), ...fam.map((f, i) => `  --font-f${i + 1}: ${f};`), `  --font-sans: ${fam[1] ?? fam[0] ?? def};`, `  --font-display: ${fam[0] ?? def};`];
   const faces = theme.faces.map((f) => `@font-face {\n  font-family: ${quoteFamily(f.family)};\n  src: url("${f.src}") format("${f.format}");\n  font-style: ${f.style};\n  font-weight: ${f.weight};\n  font-display: swap;\n}`);
-  return `@import "tailwindcss";\n@theme {\n${vars.join("\n")}\n}\n${faces.join("\n")}\n@layer base {\n  h1, h2, h3 { font-family: var(--font-display); }\n  body { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }\n  img, video { max-width: 100%; }\n}\n`;
+  return `@import "tailwindcss";\n@theme {\n${vars.join("\n")}\n}\n${faces.join("\n")}\n${IOS_ICON_UTILITY}\n@layer base {\n  h1, h2, h3 { font-family: var(--font-display); }\n  body { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }\n  img, video { max-width: 100%; }\n}\n`;
 }
 export function cssProblems(css: string): string[] {
   const out: string[] = /@import\b/i.test(css) ? ["CSS @import"] : [];
@@ -38,7 +39,7 @@ const siteCompiler = (theme: SiteTheme, tailwindDir: string) => compile(themeCss
   },
 });
 export async function compileSiteCss(classes: Iterable<string>, theme: SiteTheme, tailwindDir = defaultTailwindDir()): Promise<string> {
-  const css = (await siteCompiler(theme, tailwindDir)).build([...classes]), problems = cssProblems(css);
+  const used = [...classes], css = (await siteCompiler(theme, tailwindDir)).build(used) + (used.some(isIosIconClass) ? IOS_ICON_FACE : ""), problems = cssProblems(css);
   if (problems.length) throw new SiteCssError(`the site CSS would load something remote: ${problems.slice(0, 3).join(", ")}`);
   return css;
 }
@@ -64,6 +65,7 @@ export function classSegments(token: string): string[] {
   parts.push(token.slice(start));
   return parts;
 }
+export const isIosIconClass = (token: string): boolean => token.endsWith(IOS_ICON_CLASS) && classSegments(token).at(-1)!.replace(/^!|!$/g, "") === IOS_ICON_CLASS;
 interface CssBlock { head: string; declarations: string[]; children: CssBlock[] }
 function cssBlocks(css: string): CssBlock {
   const root: CssBlock = { head: "", declarations: [], children: [] }, stack = [root];
