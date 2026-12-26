@@ -455,6 +455,7 @@ export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOp
     // The right frame can still be missing from the page when the video comes into view with it.
     if (known && known.at === aimed() && known.time === el.currentTime && !el.seeking && el.readyState >= 2 && (drawn.has(el) || !onShow(el))) return;
     settled.delete(el);
+    let again = false;
     await waitOn(el, waits, (done, on, cleanUp) => {
       // Once the frame has come, sending it again cannot make the wait fail.
       const timer = setTimeout(() => done(resent && Math.abs(el.currentTime - at) <= 0.02 ? undefined : new Error(`the video in slot "${slot}" did not show its frame at ${ms()} ms`)), 10_000), bad = () => done(new Error(`the video in slot "${slot}" cannot be played`));
@@ -491,10 +492,11 @@ export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOp
       // One move at a time, and the frame of the last one shown first: Chrome can otherwise lose the end of a seek, or report
       // the old frame as the new one.
       on("seeked", () => { if (el.seeking) return; if (at < 0) paints(2, move); else if (resent) { drawAgain(); paints(3, good); } else if (!frames || Math.abs(el.currentTime - at) > 0.02) good(); else if (early) end(3); });
-      // A new file ends the move that sends the frame again, without a word.
-      on("loadedmetadata", () => { if (resent) good(); });
-      if (el.error) bad(); else if (el.readyState === 0) on("loadedmetadata", move); else if (!el.seeking) move();
+      // The first file, or a new one: that one ends a move without a word.
+      on("loadedmetadata", () => { again = true; done(); });
+      if (el.error) bad(); else if (el.readyState > 0 && !el.seeking) move();
     });
+    if (again) await settle(slot, el);
   }
   /** Stops every video on the exact frame of the playhead and waits until it can be seen. Nobody has to catch a failure. */
   function settleVideos(): Promise<void> {
