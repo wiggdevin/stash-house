@@ -26,7 +26,8 @@ export function activeRange(p: Preview, parts: string[]) {
 }
 
 // Reinsert only names that were linked in the original copy, leaving literal names alone. A name in the
-// unchanged start or end of the copy is the same one as before. The others are matched in their order.
+// unchanged start or end of the copy is the same one as before. The others are matched in their order when none is
+// new or could be another. A name that stays unclear is literal.
 export function linkedCopy(template: string, name: string | undefined, value: string) {
   const token = "{brand.name}";
   if (!name || !template.includes(token)) return value;
@@ -47,11 +48,12 @@ export function linkedCopy(template: string, name: string | undefined, value: st
     const same = [...rest].filter(n => (n.at === at && value.startsWith(before.slice(0, at + name.length))) ||
       (n.at + moved === at && value.endsWith(before.slice(n.at))));
     same.forEach(n => rest.delete(n));
-    return same.length ? same.some(n => n.linked) : undefined;
+    return same.length ? same.every(n => n.linked) : undefined;
   });
-  const others = [...rest];
+  const others = [...rest], open = known.filter(k => k === undefined).length;
+  const clear = open === others.length || (open < others.length && others.every(n => n.linked));
   let i = 0;
-  return value.replaceAll(name, () => (known[i++] ?? others.shift()?.linked) ? token : name);
+  return value.replaceAll(name, () => (known[i++] ?? (clear && others.shift()!.linked)) ? token : name);
 }
 
 export function properties(p: Preview, parts: string[], at: number) {

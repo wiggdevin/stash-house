@@ -1807,7 +1807,10 @@ it("preserves linked brand names through Copy and Brand edits, including a renam
 
 it.each([
   ["Pebble, from {brand.name}", "Fresh, from Pebble", "Fresh, from {brand.name}"],
-  ["{brand.name} and Pebble", "Pebble", "{brand.name}"],
+  ["{brand.name} and Pebble", "Pebble", "Pebble"],
+  ["Get Pebble from {brand.name}", "Get Pebble", "Get Pebble"],
+  ["{brand.name} and Pebble", "Try Pebble today", "Try Pebble today"],
+  ["{brand.name} by {brand.name}", "Try Pebble today", "Try {brand.name} today"],
   ["Pebble by {brand.name}", "Pebble by Pebble now", "Pebble by {brand.name} now"],
   ["{brand.name} makes it", "Hello Pebble makes it", "Hello {brand.name} makes it"],
   ["New from {brand.name}", "Pebble: new from Pebble", "Pebble: new from {brand.name}"],
