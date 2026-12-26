@@ -410,10 +410,20 @@ export class Store {
     runStatement(this.#db, () => { this.assertActive(); this.#db.exec(SETUP_RECEIPT_SCHEMA); this.#db.prepare("DELETE FROM temp.workspace_setup_receipts WHERE expires <= ?").run(now); });
   }
   listCanvases() { this.requireCanvasPhase(); return this.prepare("SELECT id,title FROM canvases WHERE workspace_id=:workspace AND deleted_at IS NULL ORDER BY id").all(); }
-  listCanvasSummaries(): { id: string; title: string; createdAt: string; makes: number }[] {
+  private canvasSummaryRows(where: string, order: string): Row[] {
     this.requireCanvasPhase();
-    return (this.prepare("SELECT c.id,c.title,c.created_at,(SELECT COUNT(*) FROM makes m WHERE m.workspace_id=c.workspace_id AND m.canvas_id=c.id) AS makes FROM canvases c WHERE c.workspace_id=:workspace AND c.deleted_at IS NULL ORDER BY c.created_at DESC,c.id").all() as Row[])
+    return this.prepare(`SELECT c.id,c.title,c.created_at,c.deleted_at,(SELECT COUNT(*) FROM makes m WHERE m.workspace_id=c.workspace_id AND m.canvas_id=c.id) AS makes FROM canvases c WHERE c.workspace_id=:workspace AND ${where} ORDER BY ${order}`).all() as Row[];
+  }
+  listCanvasSummaries(): { id: string; title: string; createdAt: string; makes: number }[] {
+    return this.canvasSummaryRows("c.deleted_at IS NULL", "c.created_at DESC,c.id")
       .map((r) => ({ id: String(r.id), title: String(r.title), createdAt: String(r.created_at), makes: Number(r.makes) }));
+  }
+  /** Every soft-deleted canvas of this workspace, last deleted first. Owner only like deleteCanvas: only who may delete may see or restore them. */
+  listDeletedCanvases(): { id: string; title: string; createdAt: string; makes: number; deletedAt: string }[] {
+    this.requireCanvasPhase();
+    if (strictWorkspace()) this.assertOwner();
+    return this.canvasSummaryRows("c.deleted_at IS NOT NULL", "c.deleted_at DESC,c.id")
+      .map((r) => ({ id: String(r.id), title: String(r.title), createdAt: String(r.created_at), makes: Number(r.makes), deletedAt: String(r.deleted_at) }));
   }
   deleteCanvas(id: string): boolean {
     this.requireCanvasPhase();
@@ -433,6 +443,17 @@ export class Store {
     return this.transaction(() => {
       if (!(Number(this.prepare("UPDATE canvases SET deleted_at=NULL WHERE workspace_id=:workspace AND id=? AND deleted_at IS NOT NULL").run(id).changes) > 0)) return false;
       this.prepare("INSERT INTO canvas_restores (workspace_id, canvas_id, n) VALUES (:workspace, ?, 1) ON CONFLICT(workspace_id, canvas_id) DO UPDATE SET n = n + 1").run(id);
+      return true;
+    });
+  }
+  /**
+   * A person's own restore: restoreCanvas, and it closes the trash entries that agent deletions left for the canvas.
+   * With one still open, undoing that run later would bring the canvas back after the person deleted it again.
+   */
+  restoreCanvasByPerson(id: string): boolean {
+    return this.transaction(() => {
+      if (!this.restoreCanvas(id)) return false;
+      this.prepare("UPDATE trash_entries SET restored_at=? WHERE workspace_id=:workspace AND entity_type='canvas' AND entity_id=? AND restored_at IS NULL").run(nowIso(), id);
       return true;
     });
   }
