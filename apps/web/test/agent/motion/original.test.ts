@@ -47,7 +47,7 @@ const made = async (mode: "recreate" | "original", look = false) => (await sent(
 const piece = ORIGINAL_EXAMPLE;
 const finding = { part: "card", t: 400, issue: "The card arrives with no weight.", fix: "Give its move a spring." };
 /** What would tell a model to get the video back, or to be held to it. The report's two field names are the spec's own. */
-const COMPARISON = /\brecreat|rebuil|reconstruct|replicat|similarit|how well|(?<!elements )side by side|on the left|\b(?:match\w*|compar\w*|differ\w*)\b[^.\n]{0,60}\bvideos?\b|\bvideos?\b[^.\n]{0,60}\b(?:match\w*|compar\w*)\b/i;
+const COMPARISON = /\brecreat|rebuil|reconstruct|replicat|similarit|how well|(?<!elements )side by side|on the left|\b(?:match\w*|compar\w*|differ\w*)\b[^.\n]{0,60}\bvideos?\b|\bvideos?\b[^.\n]{0,60}\b(?:match\w*|compar\w*)\b|\bvideo (?:has|cuts|shows)\b/i;
 const clean = (text: string) => text.replace(/\b(?:notRecreated|recreated)\b/g, "");
 
 const start = (projectId: string, over: Partial<MotionRunRequest> = {}, seat?: Parameters<ReturnType<typeof motion>["startRun"]>[3]) =>
