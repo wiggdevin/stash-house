@@ -349,7 +349,7 @@ const moves = {
   props: z.array(MotionStudioPropSchema).min(1).optional(),
 };
 const swapMedia = { media: MediaRefSchema.nullable(), alt: z.string().max(500).optional(), crop: MotionStudioRegionSchema.nullable().optional(), fit: z.enum(["cover", "contain", "fill"]).optional() };
-/** New media put in by a person. It counts as supplied by the user and leaves the reused list. The old crop, in and out points go. */
+/** New media put in by a person. It counts as supplied by the user and leaves the reused list. The old crop, in and out points go with the old file. For the same file they stay, until `crop` or `outMs` is null or `inMs` is 0. */
 export const MotionStudioMediaSwapSchema = z.strictObject({ ...swapMedia, inMs: z.number().min(0).optional(), outMs: z.number().min(0).nullable().optional() });
 export type MotionStudioMediaSwap = z.infer<typeof MotionStudioMediaSwapSchema>;
 

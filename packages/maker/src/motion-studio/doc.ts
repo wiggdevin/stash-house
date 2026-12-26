@@ -311,13 +311,14 @@ function setMedia(spec: MotionStudioSpec, id: string, swap: MotionStudioMediaSwa
   if (slot.kind === "audio" && swap.outMs !== undefined) refuse(`"${id}" is an audio slot, so it has no out point`);
   const other = !same(slot.media, swap.media);
   slot.media = copy(swap.media); if (other) slot.provenance = { from: "user" };
-  if (slot.kind !== "image") { delete slot.inMs; if (swap.inMs !== undefined) slot.inMs = swap.inMs; }
+  // The crop and the in and out points belong to the file. For the same one, what isn't named stays.
+  if (slot.kind !== "image") { if (other) delete slot.inMs; if (swap.inMs !== undefined) slot.inMs = swap.inMs; }
   if (slot.kind !== "audio") {
-    delete slot.crop;
+    if (other || swap.crop === null) delete slot.crop;
     if (swap.crop) slot.crop = copy(swap.crop);
     if (swap.alt !== undefined) slot.alt = swap.alt; else if (other) slot.alt = "";
     if (swap.fit !== undefined) slot.fit = swap.fit;
-    if (slot.kind === "video") { delete slot.outMs; if (swap.outMs != null) slot.outMs = swap.outMs; }
+    if (slot.kind === "video") { if (other || swap.outMs === null) delete slot.outMs; if (swap.outMs != null) slot.outMs = swap.outMs; }
   }
   if (other && spec.report.reused.some((r) => r.slot === id)) spec.report.reused = spec.report.reused.filter((r) => r.slot !== id);
 }

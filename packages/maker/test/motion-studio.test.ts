@@ -254,6 +254,17 @@ describe("edits", () => {
     const spec = good(c), r = apply(spec, { op: "media", slot: "photo", swap: { media: { root: "store", path: "a.png" }, alt: "New", crop: { x: 0, y: 0, width: 0.5, height: 1 } } });
     expect(r.spec.slots[0]).toMatchObject({ alt: "New", crop: { width: 0.5 }, provenance: from }); expect(spec.report.reused).toHaveLength(1); expect(r.spec.report.reused).toEqual(spec.report.reused);
   });
+  it("keeps the crop and the in and out points of the same file until they are cleared by name", () => {
+    const c = card(), clip = { root: "store" as const, path: "a.webm" }, crop = { x: 0, y: 0, width: 0.5, height: 1 };
+    c.html = c.html.replace("<img", "<video").replace('data-slot="photo">', 'data-slot="photo"></video>');
+    c.slots[0] = { id: "photo", kind: "video", media: clip, alt: "Old", provenance: { from: "user" }, crop, inMs: 200, outMs: 900 };
+    const swapped = (swap: object) => apply(good(c), { op: "media", slot: "photo", swap: { media: clip, ...swap } }).spec.slots[0];
+    expect(swapped({ alt: "New" })).toMatchObject({ alt: "New", crop, inMs: 200, outMs: 900 });
+    const cleared = swapped({ crop: null, inMs: 0, outMs: null });
+    expect(cleared).toMatchObject({ alt: "Old", inMs: 0 }); expect(cleared).not.toHaveProperty("crop"); expect(cleared).not.toHaveProperty("outMs");
+    const other = swapped({ media: { root: "store", path: "b.webm" } });
+    for (const key of ["crop", "inMs", "outMs"]) expect(other).not.toHaveProperty(key);
+  });
   it("names each reused slot once, so that what it accepts can be read again", () => {
     const c = card(), from = { from: "reference" as const, frameMs: 0, region: { x: 0, y: 0, width: 1, height: 1 } };
     c.slots = ["photo", "badge"].map((id) => ({ id, kind: "image", media: { root: "store", path: `${id}.png` }, alt: id, provenance: from }));
