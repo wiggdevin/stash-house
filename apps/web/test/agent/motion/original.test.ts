@@ -144,6 +144,7 @@ describe.skipIf(!resolveFfmpeg() || !resolveChromium())("an original project", {
     expect(bare(events).at(-1)).toMatchObject({ type: "done", check: null });
     expect(events.filter((e) => e.type === "version").map((e) => e.type === "version" && e.score)).toEqual([null]);
     expect(jobs).not.toContain("score");
+    expect(prepare).toHaveBeenCalled();
     for (const [asked] of prepare.mock.calls) toldAsOriginal(asked);
     expect(clean(JSON.stringify(events))).not.toMatch(COMPARISON);
   });
