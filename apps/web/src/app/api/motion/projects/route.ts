@@ -31,10 +31,10 @@ export const POST = motionRoute(path, "POST", async (req) => {
     from = value instanceof File ? await read(value) : name === "item" ? { item: value as string } : { url: (value as string).trim() };
     if ("bytes" in from) videoKind(from.bytes);
   } catch (e) { if (e instanceof MotionVideoError) return no(415, e.code, e.message); throw e; }
+  // Whoever left while the form was read has fired `abort` already, and a listener would never hear it.
+  if (req.signal.aborted) return no(499, "cancelled", "The upload was cancelled.");
   sweepUploadsSometimes(scope);
   const quit = new AbortController(), events = new AsyncQueue<MotionCreateEvent>();
-  // Whoever left while the form was read has fired `abort` already, and a listener would never hear it.
-  if (req.signal.aborted) quit.abort();
   void createMotionProject(scope, from, request, quit.signal, (e) => events.push(e), looks)
     .then((project) => events.push({ type: "project", project }), (e: unknown) => {
       const known = e instanceof MotionVideoError ? e.code : e instanceof MotionJobError ? e.reason : null;

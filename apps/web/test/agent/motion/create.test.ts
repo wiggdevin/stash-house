@@ -95,7 +95,7 @@ describe("a drop", () => {
   it("makes nothing when it was cancelled before the measuring began", async () => {
     const quit = new AbortController(), form = new FormData(); form.set("file", new Blob([Buffer.from([0, 0, 0, 24, ...Buffer.from("ftypisom"), 0, 0, 2, 0, ...Buffer.from("isommp42"), 0, 0, 0, 8, ...Buffer.from("moov")])]), "x.mp4");
     const req = new Request(`${BASE}/api/motion/projects`, { method: "POST", body: form }); Object.defineProperty(req, "signal", { value: quit.signal }); quit.abort();
-    expect((await (await create(req)).text()).trim()).toContain('"code":"cancelled"'); expect([left(), motion().projects()]).toEqual([[], []]);
+    const res = await create(req); expect([res.status, await res.json()]).toMatchObject([499, { code: "cancelled" }]); expect([left(), motion().projects()]).toEqual([[], []]);
   });
   it("says that the video and the pictures count together", async () => {
     const res = await create(new Request(`${BASE}/api/motion/projects`, { method: "POST", headers: { "content-length": String(2 ** 40) }, body: "x" }));

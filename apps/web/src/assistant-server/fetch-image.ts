@@ -190,9 +190,9 @@ async function hop(target: Checked, want: Wanted, deps: FetchDeps, signal: Abort
 const SIGN_IN = /(?:^|[./_-])(?:log-?in|sign-?in|sso|oauth2?|auth|accounts?)(?:[./_-]|$)/i;
 
 async function fetchPublic(raw: string, want: Wanted, deps: FetchDeps): Promise<{ bytes: Uint8Array; url: URL }> {
+  deps.signal?.throwIfAborted();
   const isBlocked = deps.isBlocked ?? isBlockedAddress, controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), deps.deadlineMs ?? want.deadlineMs), stop = () => controller.abort();
-  deps.signal?.throwIfAborted();
   deps.signal?.addEventListener("abort", stop, { once: true });
   try {
     let target = checkImageUrl(raw, isBlocked);
