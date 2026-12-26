@@ -381,7 +381,7 @@ async function startClaimed(storeScope: StoreScope, req: GenerateRequest, opts: 
     try {
       if (claim && sources.length) {
         const sourceChanged = () => changed("the source images or their rights changed after the estimate");
-        snapshot = await snapshotSources(sources).catch(() => { throw sourceChanged(); });
+        snapshot = await snapshotSources(sources).catch((e: unknown) => { throw e instanceof AgentHttpError ? e : sourceChanged(); });
         if (sourceApproval(sources, snapshot.digests) !== claim.quote.sourceApproval || !sourcesStillApproved(storeScope, sources, claim.quote.sourceApproval, snapshot.digests)) throw sourceChanged();
         checkRun();
       }

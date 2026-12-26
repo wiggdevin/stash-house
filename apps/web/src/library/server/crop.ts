@@ -18,7 +18,7 @@ export type CropInput = z.infer<typeof CropInputSchema>;
 
 const CROP_MAX_SOURCE_PIXELS = 64_000_000, CROP_MAX_SOURCE_BYTES = 100 * 1024 * 1024, CROP_MAX_RUNNING = 2;
 const MAGICK_CANDIDATES = ["/opt/homebrew/bin/magick", "/usr/local/bin/magick", "/usr/bin/magick"];
-const CODERS: Record<string, "png" | "jpeg" | "webp"> = { "image/png": "png", "image/jpeg": "jpeg", "image/webp": "webp" };
+const CODERS: Record<string, "png" | "jpeg" | "webp" | "avif"> = { "image/png": "png", "image/jpeg": "jpeg", "image/webp": "webp", "image/avif": "avif" };
 const SWAPS = new Set(["LeftTop", "RightTop", "RightBottom", "LeftBottom"]);
 const LIMITS = ["-limit", "memory", "256MiB", "-limit", "map", "512MiB", "-limit", "disk", "1GiB", "-limit", "area", "128MP", "-limit", "width", "32KP", "-limit", "height", "32KP", "-limit", "time", "20", "-limit", "thread", "2"];
 
@@ -62,7 +62,7 @@ export async function uploadDimensions(store: Store, path: string, signal: Abort
     const file = join(tmp, "source");
     await copyFile(source.path, file);
     const type = sniffUpload(await readFile(file));
-    const coder = type?.kind === "image" ? (CODERS[type.mime] ?? (type.ext === "gif" || type.ext === "avif" ? type.ext : null)) : null;
+    const coder = type?.kind === "image" ? (CODERS[type.mime] ?? (type.ext === "gif" ? type.ext : null)) : null;
     if (!coder) return null;
     const { width, height } = await magickDecoder(bin).probe(file, coder, signal);
     return width > 0 && height > 0 && width <= 100_000 && height <= 100_000 ? { width, height } : null;
@@ -82,7 +82,7 @@ function sourceRef(item: StashItem): LocalRef {
 
 function resolveRef(ref: LocalRef, store: Store): { path: string; mime: string; size: number } {
   try { return ref.root === "library" ? resolveMediaPath(dataHome(), ref.path) : resolveAuthorizedStoreMedia(store, ref.path); }
-  catch (e) { throw e instanceof MediaPathError && e.status === 415 ? new CropError(422, "the original is not a png, jpeg or webp still") : new CropError(404, "the original file was not found"); }
+  catch (e) { throw e instanceof MediaPathError && e.status === 415 ? new CropError(422, "the original is not a png, jpeg, webp or avif still") : new CropError(404, "the original file was not found"); }
 }
 
 function checkBoard(store: Store, boardId: string | undefined): void {
@@ -103,7 +103,7 @@ export async function cropItem(store: Store, itemId: string, input: CropInput, d
   if (width < CROP_MIN_SIDE || height < CROP_MIN_SIDE) throw new CropError(400, `a crop is at least ${CROP_MIN_SIDE} px on each side`);
   if (x + width > sourceWidth || y + height > sourceHeight) throw new CropError(400, "the crop is outside the image");
   const resolved = resolveRef(ref, store);
-  if (!CODERS[resolved.mime]) throw new CropError(422, "the original is not a png, jpeg or webp still");
+  if (!CODERS[resolved.mime]) throw new CropError(422, "the original is not a png, jpeg, webp or avif still");
   if (resolved.size > CROP_MAX_SOURCE_BYTES) throw new CropError(413, "the original is too large to crop");
   if (running >= CROP_MAX_RUNNING) throw new CropError(429, "other crops are running; try again in a moment");
   running++;
@@ -115,7 +115,7 @@ export async function cropItem(store: Store, itemId: string, input: CropInput, d
     await copyFile(resolved.path, file);
     if ((await stat(file)).size > CROP_MAX_SOURCE_BYTES) throw new CropError(413, "the original is too large to crop");
     const coder = CODERS[sniffUpload(new Uint8Array(await readFile(file)))?.mime ?? ""];
-    if (!coder) throw new CropError(422, "the original is not a png, jpeg or webp still");
+    if (!coder) throw new CropError(422, "the original is not a png, jpeg, webp or avif still");
     const dims = await decoder.probe(file, coder, signal).catch((e) => { throw e instanceof CropError ? e : new CropError(422, "the source image could not be read"); });
     if (dims.width * dims.height > CROP_MAX_SOURCE_PIXELS) throw new CropError(413, "the original has too many pixels to crop");
     if (dims.width !== sourceWidth || dims.height !== sourceHeight) throw new CropError(409, `the original is ${dims.width} x ${dims.height} px after orientation; crop again on the current image`);

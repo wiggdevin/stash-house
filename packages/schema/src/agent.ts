@@ -18,7 +18,7 @@ import { CARD_KINDS, CARD_LIMITS, CARD_ROWS_STORED_MAX, CardRowIdSchema } from "
 import { GROUP_NAME_MAX, ReferenceNoteSchema, ReferenceRoleSchema } from "./reference";
 import { ResearchEventPayloadSchema, sanitizeResearchPayload } from "./agent-research";
 import { ClientCommandOriginSchema } from "./agent-bridge";
-import { GenCanvasTargetSchema, GenEstimateRequestSchema, GenEstimateSchema, GenJobSchema, GenSourceSchema, GEN_OPTION_MAX, GEN_PROMPT_MAX, GEN_SIDE_MAX, GEN_SIDE_MIN } from "./generation";
+import { GenAspectSchema, GenCanvasTargetSchema, GenEstimateRequestSchema, GenEstimateSchema, GenJobSchema, GenSourceSchema, GEN_OPTION_MAX, GEN_PROMPT_MAX, GEN_SIDE_MAX, GEN_SIDE_MIN } from "./generation";
 
 const AgentProviderSchema = z.enum(["claude", "gpt", "gemini"]);
 export type AgentProvider = z.infer<typeof AgentProviderSchema>;
@@ -205,7 +205,7 @@ export const AGENT_TOOL_INPUTS = {
     mode: z.enum(["generate", "remix"]), prompt: trimStr(GEN_PROMPT_MAX),
     sources: z.array(GenSourceSchema).max(4).optional(), model: str(100).optional(),
     resolution: trimStr(GEN_OPTION_MAX).optional(), quality: trimStr(GEN_OPTION_MAX).optional(),
-    frameId: nodeId.optional(), loose: z.boolean().optional(),
+    aspect: GenAspectSchema.optional(), frameId: nodeId.optional(), loose: z.boolean().optional(),
   }),
   generate_image: z.strictObject({ ...genImgBase, sources: z.array(GenSourceSchema).max(4).optional() }),
   remix_image: z.strictObject({ ...genImgBase, sources: z.array(GenSourceSchema).min(1).max(4) }),

@@ -14,7 +14,7 @@ import { useInvalidateLibrary, useUserBoards } from "./queries";
 import { showToast } from "./Toast";
 
 export function canCrop({ payload: { media } }: ImageItem) {
-  return media.root !== "remote" && /\.(png|jpe?g|webp)$/i.test(media.path);
+  return media.root !== "remote" && /\.(png|jpe?g|webp|avif)$/i.test(media.path);
 }
 
 export function CropActions({ item }: { item: ImageItem }) {

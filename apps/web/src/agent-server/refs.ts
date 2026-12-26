@@ -4,7 +4,7 @@ import { agentGlobals, agentStore } from "./state";
 
 export const DERIVED_REFS_MAX = 100, REFS_PROMPT_MAX = 300;
 const REF_TITLE_MAX = 80;
-export interface RefsPrompt { note: string; items: { n: number; kind: ConversationRef["kind"]; itemId: string | null; title: string | null; status: ConversationRef["status"] }[]; }
+export interface RefsPrompt { note: string; items: { n: number; kind: ConversationRef["kind"]; itemId: string | null; title: string | null; status: ConversationRef["status"] | "running" | "not run" }[]; }
 
 export function conversationRefMap(storeScope: StoreScope, messages: readonly ChatMessage[]): ConversationRef[] {
   const store = agentStore(storeScope);
@@ -57,10 +57,10 @@ export function refsPrompt(refs: readonly ConversationRef[], resolve: (itemId: s
   const shown = refs.filter((r) => keep.has(r.n));
   const items = shown.map((r) => {
     const title = r.itemId ? (resolve(r.itemId)?.title ?? null) : null;
-    return { n: r.n, kind: r.kind, itemId: r.itemId, title: title && title.length > REF_TITLE_MAX ? `${title.slice(0, REF_TITLE_MAX)}…` : title, status: r.status };
+    return { n: r.n, kind: r.kind, itemId: r.itemId, title: title && title.length > REF_TITLE_MAX ? `${title.slice(0, REF_TITLE_MAX)}…` : title, status: r.status !== "pending" ? r.status : r.running ? "running" as const : "not run" as const };
   });
   return {
-    note: "Numbers the user sees on the references and results of this chat. Resolve a number he names here; never guess." +
+    note: "Numbers the user sees on the references and results of this chat. Resolve a number he names here; never guess. A result is `ready` (made, itemId is the picture), `running` (the user pressed Run, it is being made), `not run` (an estimate card nobody has run) or `failed`." +
       (shown.length < refs.length ? ` ${shown.length} of ${refs.length} are listed: the ones he picked or named, then the newest. Ask him about a number not listed.` : ""),
     items,
   };

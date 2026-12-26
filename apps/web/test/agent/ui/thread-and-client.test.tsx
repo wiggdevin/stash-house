@@ -288,6 +288,10 @@ describe("tool wording, scopeText, frame chip, and chatFrameId", () => {
     expect(toolSummaryText(tool("get_item", `item ${UUID} with doc`))).toBe("1 item with doc");
     expect(toolSummaryText(tool("create_section", `section ${UUID}`))).toBe("section added");
     expect(toolSummaryText(tool("get_generation", `job ${UUID} succeeded`))).toBe("job succeeded");
+    const failed = (error: string) => toolSummaryText({ ...tool("estimate_generation", ""), error });
+    expect(failed("source u_3cc14bab66e7757e3d2c3140623f98c5 is not a png, jpeg, webp or avif image (source_not_image)")).toBe("the source is not a png, jpeg, webp or avif image");
+    expect(failed("source card-deck.2 part assets[1] has no image (source_not_image)")).toBe("the source has no image");
+    expect(failed("the open source file is missing (try again)")).toBe("the open source file is missing (try again)");
     const raw = summarize("search_web_references", JSON.stringify({ setId: SET, results: [{}, {}] }));
     expect([setIdOfSummary(raw), toolSummaryText(tool("search_web_references", raw))]).toEqual([SET, "2 web references"]);
     render(<Part part={tool("place_item", `placed node ${UUID}`, [{ itemId: "i1", title: "Web page design", cover: null, nodeIds: [UUID] }])} live={false} />);

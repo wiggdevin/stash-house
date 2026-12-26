@@ -3,13 +3,14 @@ import { createReadStream } from "node:fs";
 import { copyFile, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
+import sharp from "sharp";
 import { dataHome, getStore as scopedStore, MediaPathError, resolveAuthorizedStoreMedia, resolveMediaPath, type Store } from "@stash/data";
 import type { GenSource, MediaRef, Rights, StashItem, StoreScope } from "@stash/schema";
 import { findItem } from "@/library/server/catalog";
 import { AgentHttpError } from "./errors";
 
-const IMAGE_MIMES: ReadonlySet<string> = new Set(["image/png", "image/jpeg", "image/webp"]);
-export const VIEW_IMAGE_MIMES: ReadonlySet<string> = new Set([...IMAGE_MIMES, "image/avif", "image/gif"]);
+const IMAGE_MIMES: ReadonlySet<string> = new Set(["image/png", "image/jpeg", "image/webp", "image/avif"]);
+export const VIEW_IMAGE_MIMES: ReadonlySet<string> = new Set([...IMAGE_MIMES, "image/gif"]);
 export const VIDEO_MIMES: ReadonlySet<string> = new Set(["image/gif", "video/mp4", "video/webm", "video/quicktime"]);
 export interface ResolvedSource { itemId: string; part: string | null; title: string; rights: Rights; file: string; mime: string; }
 
@@ -49,16 +50,32 @@ export function resolveItemImage(item: StashItem, part: string | null, store: St
     throw new AgentHttpError(404, `source ${item.id} file not found`, "source_not_found");
   }
   if (!mimes.has(resolved.mime)) {
-    const kinds = mimes === IMAGE_MIMES ? "png, jpeg or webp" : [...mimes].map((m) => m.slice("image/".length)).join(", ");
+    const kinds = mimes === IMAGE_MIMES ? "png, jpeg, webp or avif" : [...mimes].map((m) => m.slice("image/".length)).join(", ");
     throw new AgentHttpError(422, `source ${item.id} is not a ${kinds} image`, "source_not_image");
   }
   return { itemId: item.id, part, title: item.title, rights: item.rights, file: resolved.path, mime: resolved.mime };
 }
 
+/** Width and height as displayed, or null when the file cannot be read (the start then refuses it). */
+export const sourceShape = async (source: ResolvedSource): Promise<{ width: number; height: number } | null> => {
+  try { const { width, height } = (await sharp(source.file).metadata()).autoOrient; return width && height ? { width, height } : null; } catch { return null; }
+};
+
 export const sourceApproval = (sources: readonly ResolvedSource[], digests: readonly string[]) => JSON.stringify(sources.map((s, i) => [s.file, digests[i], s.rights]));
 export const sourceDigests = (sources: readonly ResolvedSource[]): Promise<string[]> =>
   Promise.all(sources.map(async (s) => { const h = createHash("sha256"); for await (const chunk of createReadStream(s.file)) h.update(chunk); return h.digest("hex"); }));
 
+const AVIF_MAX_PIXELS = 64_000_000, AVIF_CONVERT_SECONDS = 20;
+/** Image providers do not take AVIF, so the private copy of one is sent as a PNG of the same pixels. */
+async function providerCopy(source: ResolvedSource): Promise<ResolvedSource> {
+  if (source.mime !== "image/avif") return source;
+  const file = `${source.file}.png`;
+  try { await sharp(source.file, { limitInputPixels: AVIF_MAX_PIXELS, failOn: "error" }).timeout({ seconds: AVIF_CONVERT_SECONDS }).autoOrient().png().toFile(file); }
+  catch { throw new AgentHttpError(422, `source ${source.itemId} is an avif image that could not be read`, "source_not_image"); }
+  return { ...source, file, mime: "image/png" };
+}
+
+/** `digests` are of the original bytes, which is what the estimate approved; `sources` are the files to send. */
 export async function snapshotSources(sources: readonly ResolvedSource[]) {
   const dir = await mkdtemp(join(tmpdir(), "stash-gen-sources-"));
   const cleanup = () => rm(dir, { recursive: true, force: true }).catch(() => console.warn("[generate] could not remove source snapshot"));
@@ -69,6 +86,8 @@ export async function snapshotSources(sources: readonly ResolvedSource[]) {
       await mkdir(folder); await copyFile(source.file, file);
       copied.push({ ...source, file });
     }
-    return { sources: copied, digests: await sourceDigests(copied), cleanup };
+    const digests = await sourceDigests(copied), ready: ResolvedSource[] = [];
+    for (const source of copied) ready.push(await providerCopy(source));
+    return { sources: ready, digests, cleanup };
   } catch (error) { await cleanup(); throw error; }
 }

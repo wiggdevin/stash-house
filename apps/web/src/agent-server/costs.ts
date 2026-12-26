@@ -4,11 +4,11 @@ import { agentServerConfig } from "./config";
 import { AgentHttpError } from "./errors";
 import { getProvider, ProviderError } from "./providers";
 import { ChoiceError, frameFit, normalizeChoice, pixelSize, type GenChoice } from "./providers/options";
-import { resolveSource, type ResolvedSource } from "./sources";
+import { resolveSource, sourceShape, type ResolvedSource } from "./sources";
 
 export interface EstimateArgs {
   mode: "generate" | "remix"; prompt: string; sources: GenSource[];
-  model?: string; resolution?: string; quality?: string; width?: number; height?: number;
+  model?: string; resolution?: string; quality?: string; width?: number; height?: number; aspect?: string;
   frame?: { id: string; width: number; height: number; name?: string; fit?: "contain" | "cover" };
 }
 
@@ -18,8 +18,11 @@ export function choiceFor(args: Omit<EstimateArgs, "prompt" | "sources"> & { sou
 }
 
 export async function estimateWithSources(store: AgentStore, args: EstimateArgs): Promise<{ estimate: GenEstimate; sources: ResolvedSource[]; choice: GenChoice }> {
-  const cfg = agentServerConfig(), choice = choiceFor({ ...args, sourceCount: args.sources.length });
+  const cfg = agentServerConfig(), asked = { ...args, sourceCount: args.sources.length }, first = choiceFor(asked);
   const sources = args.sources.map((source) => resolveSource(store.store.scope, source)), provider = getProvider(cfg.provider);
+  // With no shape asked for, a picture made from a reference keeps the reference's shape.
+  const shape = sources[0] && !args.frame && !args.aspect && !(args.width && args.height) ? await sourceShape(sources[0]) : null;
+  const choice = shape ? choiceFor({ ...asked, ...shape }) : first;
   let priced: { credits: number };
   try { priced = await provider.estimate({ mode: args.mode, prompt: args.prompt, choice }); }
   catch (e) {

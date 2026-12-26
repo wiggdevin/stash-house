@@ -87,6 +87,12 @@ describe("pickedRefs & refsPrompt", () => {
     expect(pm.note).toContain(`${REFS_PROMPT_MAX} of ${many.length}`);
   });
 
+  it("tells the agent a running picture from an estimate nobody has run", () => {
+    const result = (n: number, over: Partial<ConversationRef>): ConversationRef => ({ n, kind: "result", itemId: null, part: null, status: "pending", source: "estimate", key: `estimate:${n}`, ...over });
+    const refs = [result(1, {}), result(2, { running: true }), result(3, { status: "ready", itemId: "syn-ref-1" }), result(4, { status: "failed" })];
+    expect(refsPrompt(refs, () => null)!.items.map((r) => r.status)).toEqual(["not run", "running", "ready", "failed"]);
+  });
+
   it("refuses invented, foreign, pending, and failed numbers without storing or starting a run", async () => {
     const cid = await seeded(), other = await seeded();
     await ndjson(await send("cards", { conversationId: other, message: "again ids:syn-ref-3,syn-ref-1" })).rest();
@@ -103,7 +109,7 @@ describe("pickedRefs & refsPrompt", () => {
 
     store().appendMessage({ conversationId: cid, role: "assistant", text: "", events: [estEv("a_syn_pending", true, "e1"), estEv("a_syn_refused", false, "e2")] });
     const c2 = store().listMessages(cid).length;
-    for (const [n, message] of [[3, "Reference 3 is still being made."], [4, "Reference 4 failed and has no item."]] as const) {
+    for (const [n, message] of [[3, "Reference 3 is an estimate that has not been run yet."], [4, "Reference 4 failed and has no item."]] as const) {
       const res = await send("ok", { conversationId: cid, message: "use it", pickedRefs: [n] });
       expect(res.status).toBe(400); expect(await res.json()).toMatchObject({ code: "bad_input", message });
     }

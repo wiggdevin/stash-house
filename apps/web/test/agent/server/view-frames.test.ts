@@ -189,7 +189,7 @@ describe("viewFrames core, motion, site skips, budgets & errors", () => {
     writeFileSync(join(home, "media", "cover.avif"), Buffer.from([0, 0, 0, 0x1c, 0x66, 0x74, 0x79, 0x70, 0x61, 0x76, 0x69, 0x66]));
     const item = { id: "i1", title: "Avif", kind: "link", payload: {}, assets: [], rights: "unknown", cover: { media: { root: "library", path: "media/cover.avif" } } } as unknown as import("@stash/schema").StashItem;
     vi.stubEnv("STASH_DATA_HOME", home);
-    expect(() => resolveItemImage(item, null, {} as import("@stash/data").Store)).toThrow(/not a png, jpeg or webp/);
+    expect(resolveItemImage(item, null, {} as import("@stash/data").Store)).toMatchObject({ itemId: "i1", mime: "image/avif" });
     expect(resolveItemImage(item, null, {} as import("@stash/data").Store, VIEW_IMAGE_MIMES)).toMatchObject({ itemId: "i1", mime: "image/avif" });
 
     const { createCanvasDoc, createFrame } = await import("@stash/doc");
