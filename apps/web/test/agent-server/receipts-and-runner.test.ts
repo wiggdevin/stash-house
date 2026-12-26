@@ -30,7 +30,7 @@ const libraryReq = (extra: Partial<ChatRequest> = {}): ChatRequest => ({
   ...extra,
 });
 
-function makeFakeWidgetCli(filePath: string, toolName: "create_component" | "video_to_component", artifactId: string): string {
+function makeFakeWidgetCli(filePath: string, toolName: "create_component", artifactId: string): string {
   const payload = JSON.stringify({
     artifact: { id: artifactId, title: "Motion Card", version: 1, runtime: "react" },
     keyframes: 6,
@@ -288,7 +288,7 @@ describe("Move 3: READ_ONLY_TOOLS, library get_canvas, capability prompt, SUMMAR
   it("formats component artifact IDs and place_assets summaries accurately", () => {
     expect(summarize("create_component", JSON.stringify({ artifact: { id: "cmp_abc123", version: 1 } }))).toBe("component cmp_abc123 v1 created");
     expect(summarize("update_component", JSON.stringify({ artifact: { id: "cmp_abc123", version: 3 } }))).toBe("component cmp_abc123 v3 updated");
-    expect(summarize("video_to_component", JSON.stringify({ artifact: { id: "cmp_vid9", version: 2 }, keyframes: 8 }))).toBe("component cmp_vid9 v2 (8 keyframes)");
+    expect(summarize("video_to_component", JSON.stringify({ itemId: "v1", open: "/motion?item=v1" }))).toBe("Motion: /motion?item=v1");
     expect(summarize("place_assets", JSON.stringify({ canvasId: "board-1", placed: [{ itemId: "a", nodeId: "n1" }, { itemId: "b", nodeId: "n2" }] }))).toBe("placed 2 on board-1");
     expect(summarize("place_assets", JSON.stringify({ canvasId: "board-1", placed: [{ itemId: "a", nodeId: "n1" }], failed: [{ itemId: "bad" }] }))).toBe("placed 1 on board-1 (1 failed)");
   });
@@ -342,7 +342,7 @@ describe("Move 3: READ_ONLY_TOOLS, library get_canvas, capability prompt, SUMMAR
     ]);
   });
 
-  it.each(["create_component", "video_to_component"] as const)("emits widget panel event when %s succeeds", async (toolName) => {
+  it.each(["create_component"] as const)("emits widget panel event when %s succeeds", async (toolName) => {
     const artifactId = `cmp_live_${toolName}`;
     process.env.STASH_CLAUDE_BIN = makeFakeWidgetCli(join(dir, `fake-${toolName}.mjs`), toolName, artifactId);
     const scope: StoreScope = fixtureScope();

@@ -191,8 +191,9 @@ describe("ItemDetail actions, media download, drag & clipboard copy", () => {
   it.each([
     [FIXTURES.image, true, true, ["Remix", "Crop", "Copy image", "Download"]],
     [FIXTURES.image, true, false, ["Crop", "Copy image", "Download"]],
-    [FIXTURES.video, true, true, ["Remix", "Download"]],
-    [{ ...FIXTURES.video, payload: { ...FIXTURES.video.payload, poster: null } }, true, true, ["Download"]],
+    [FIXTURES.video, true, true, ["Remix", "Recreate motion", "Download"]],
+    [FIXTURES.video, false, false, ["Download"]],
+    [{ ...FIXTURES.video, payload: { ...FIXTURES.video.payload, poster: null } }, true, true, ["Recreate motion", "Download"]],
     [FIXTURES.gif, false, false, ["Copy image", "Download"]],
     [FIXTURES.link, true, true, []],
     [{ ...FIXTURES.image, payload: { ...FIXTURES.image.payload, media: { root: "remote", url: "https://example.invalid/p.png" } } }, false, true, []],

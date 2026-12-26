@@ -81,7 +81,7 @@ function MountedGlobalAgentDock() {
   const yieldToCanvas = ws.activeCanvasId !== null && !ws.itemModalOpen && !ws.openItemId && !librarySession.busy;
   // Settings, log and specimen pages have nothing to search. An open or running chat stays.
   const plain = /^\/(?:agent-log|connect-[a-z]+|design)(?:\/|$)/.test(ws.route) && !libraryOpen && !librarySession.busy;
-  if (yieldToCanvas || plain || (!agent && !browse)) return null;
+  if (/^\/motion\/[^/]+\/?$/.test(ws.route) || yieldToCanvas || plain || (!agent && !browse)) return null;
   return <WorkspaceDock draft={draft} browse={browse} />;
 }
 

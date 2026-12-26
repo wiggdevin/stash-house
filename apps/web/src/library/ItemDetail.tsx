@@ -1,12 +1,14 @@
 "use client";
 import { appPath, type StashItem } from "@stash/schema";
-import { ArrowLeft, ChevronLeft, ChevronRight, Ellipsis, Info, PanelRightClose, X } from "lucide-react";
+import { ArrowLeft, ChevronLeft, ChevronRight, Ellipsis, Info, PanelRightClose, SquarePlay, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { useItemAgentActions } from "@/agent-ui/ItemAgentActions";
 import { RemixPopover } from "@/agent-ui/RemixPopover";
 import { FavoriteButton } from "@/favorites/FavoriteButton";
-import { IconButton, SectionHeader, Surface } from "@/ui";
+import { useAgentCapabilities } from "@/agent-ui/capabilities";
+import Link from "@/lib/auth/scoped-link";
+import { IconButton, Row, SectionHeader, Surface } from "@/ui";
 import { cropOriginal } from "./crop";
 import { canCrop, CropActions } from "./CropActions";
 import { useFocusTrap } from "./focus-trap";
@@ -38,7 +40,8 @@ export function ItemActions({ item, phone, file }: { item: StashItem; phone: boo
   const [open, setOpen] = useState(false);
   const more = useRef<HTMLButtonElement>(null), rows = useRef<HTMLDivElement>(null), byKeyboard = useRef(false);
   const crop = item.kind === "image" && (canCrop(item) || !!cropOriginal(item));
-  const hasMenu = !!(phone || remix || crop || file);
+  const moves = useAgentCapabilities().agent && (item.kind === "video" || item.kind === "motion" && !!item.payload.media);
+  const hasMenu = !!(phone || remix || crop || file || moves);
   const expanded = open && hasMenu;
   useFocusTrap(rows, expanded, more);
   useEffect(() => {
@@ -81,6 +84,7 @@ export function ItemActions({ item, phone, file }: { item: StashItem; phone: boo
           {phone && <PlaceOnCanvasButton itemId={item.id} menu />}
           {remix && <RemixPopover menuTrigger={more} sources={[{ itemId: item.id, part: null }]} placement="header" />}
           {item.kind === "image" && crop && <CropActions key={JSON.stringify([item.id, item.updatedAt, item.payload.media])} item={item} />}
+          {moves && <Row asChild><Link href={`/motion?item=${encodeURIComponent(item.id)}`} data-testid="item-motion"><SquarePlay aria-hidden className="size-4" />Recreate motion</Link></Row>}
           {file && <MediaActions file={file} />}
         </Surface>
       </Popover>

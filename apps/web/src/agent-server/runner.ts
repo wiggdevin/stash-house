@@ -86,7 +86,7 @@ const STORED_EVENT_TYPES: ReadonlySet<ChatEvent["type"]> = new Set(["tool_call",
 const PROGRESS_EVENT_TYPES: ReadonlySet<ChatEvent["type"]> = new Set(["tool_call", "tool_result", "estimate", "generation"]);
 const WORKSPACE_TOOL_SET = new Set<string>(WORKSPACE_AGENT_TOOLS);
 const GOOGLE_DENIED = new Set<string>(["estimate_generation", "generate_image", "remix_image", "get_generation", "view_frame", "set_text", "replace_image", ...Object.keys(MAKER_TOOL_INPUTS).filter((n) => n !== "search_web_references")]);
-const READ_ONLY_TOOLS = new Set<AgentToolName>(["search_library", "get_item", "list_boards", "get_board", "get_selection", "get_canvas", "get_card", "get_reference", "view_items", "view_frame", "get_canvas_history", "get_app_guide", "report_friction", "read_site", "get_facets", "get_generation", "estimate_generation", "list_canvases", "research_web", "list_components", "get_component"]);
+const READ_ONLY_TOOLS = new Set<AgentToolName>(["search_library", "get_item", "list_boards", "get_board", "get_selection", "get_canvas", "get_card", "get_reference", "view_items", "view_frame", "get_canvas_history", "get_app_guide", "report_friction", "read_site", "get_facets", "get_generation", "estimate_generation", "list_canvases", "research_web", "list_components", "get_component", "video_to_component"]);
 
 /** The attachment positions a view_items call asked for, or null when it asked for none. */
 function attachmentPositions(input: unknown): number[] | null {
@@ -169,7 +169,8 @@ export function systemRules(req: ChatRequest, allowGeneration: boolean, vision =
   if (avail.has("place_assets")) wsParts.push("cross-canvas (get_canvas(canvasId), place_assets)");
   if (avail.has("ui_command")) wsParts.push("live UI (ui_command)");
   if (avail.has("manage_chrome")) wsParts.push("toolbar (manage_chrome)");
-  if (avail.has("create_component") || avail.has("video_to_component")) wsParts.push(`widgets (list_components, get_component, create_component, update_component, video_to_component${avail.has("manage_live_panel") ? ", manage_live_panel" : ""})`);
+  if (avail.has("video_to_component")) wsParts.push("Motion (video_to_component)");
+  if (avail.has("create_component")) wsParts.push(`widgets (list_components, get_component, create_component, update_component${avail.has("manage_live_panel") ? ", manage_live_panel" : ""})`);
   if (avail.has("undo_run")) wsParts.push("undo (undo_run)");
   const workspaceLines = [
     ...(wsParts.length ? [`Workspace tools: ${wsParts.join("; ")}.`] : []),
@@ -373,7 +374,7 @@ const SUMMARIZERS: Partial<Record<AgentToolName, string | ((d: any) => string)>>
   collect_inspiration: (d) => `${typeof d.count === "number" ? d.count : 0} references collected`,
   research_web: (d) => `${arrLen(d.results)} web results`,
   save_web_asset: (d) => (d.deduplicated ? "already in library" : "saved web asset"),
-  video_to_component: (d) => `component ${cmpId(d)}v${Number(d.artifact?.version) || 1} (${Number(d.keyframes) || 0} keyframes)`,
+  video_to_component: (d) => `Motion: ${String(d.open ?? "")}`,
   create_component: (d) => `component ${cmpId(d)}v${Number(d.artifact?.version) || 1} created`,
   update_component: (d) => `component ${cmpId(d)}v${Number(d.artifact?.version) || 1} updated`,
   place_assets: (d) => {
@@ -861,7 +862,7 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
         ...(motionRender ? { motionRender } : {}), ...(items ? { items } : {}), ...(research ? { research } : {}),
         error: ok ? null : text.replace(UNTRUSTED_LINE, "").slice(0, SITE_MAKE_TOOLS.has(name) ? SITE_TOOL_ERROR_MAX : TOOL_ERROR_MAX) || "failed",
       });
-      if (ok && (name === "create_component" || name === "video_to_component")) {
+      if (ok && name === "create_component") {
         const parsed = parseResult(text);
         const artifactId = parsed && typeof parsed === "object" && typeof (parsed as { artifact?: { id?: unknown } }).artifact?.id === "string"
           ? (parsed as { artifact: { id: string } }).artifact.id

@@ -126,6 +126,16 @@ function collectUploads(root: unknown, out: Set<string>, strict: boolean, string
 }
 export const uploadPathsOf = (item: StashItem): string[] => { const out = new Set<string>(); collectUploads(item, out, false); return [...out]; };
 
+/** What the library calls the item an upload belongs to; null when it belongs to none, or to one without a name. The first one that was saved wins. */
+export function uploadTitle(store: Store, path: string): string | null {
+  if (!UPLOAD_PATH_PATTERN.test(path)) return null;
+  for (const r of store.prepare("SELECT json FROM items WHERE workspace_id=:workspace AND instr(json, ?) > 0 ORDER BY created_at, id").all(path)) {
+    const item = StashItemSchema.safeParse(JSON.parse(String(r.json)));
+    if (item.success && item.data.title.trim() && uploadPathsOf(item.data).includes(path)) return item.data.title.trim();
+  }
+  return null;
+}
+
 /**
  * Upload paths in an agent change, or in a list of changes as a receipt or run journal keeps them: media references
  * and media URLs anywhere in it, including inside JSON kept as text (the item JSON and toolbar config of typed store
@@ -260,6 +270,23 @@ function references(workspaceId: string, query: (sql: string) => Record<string, 
   // An undo under way keeps what its rollback state names until the receipt is marked undone or the undo is given up.
   if (has("agent_receipt_undo")) for (const r of query("SELECT pending_json FROM agent_receipt_undo"))
     collectUploads(JSON.parse(String(r.pending_json)), used, false, true, true);
+  // A Motion Studio project needs its video, and the still of it, for as long as it exists. A row that cannot be read throws, so bytes stay.
+  if (has("motion_projects")) for (const r of query("SELECT source_json FROM motion_projects")) {
+    const source = JSON.parse(String(r.source_json)) as { file?: unknown; poster?: unknown } | null;
+    for (const file of [source?.file, ...(source?.poster === undefined ? [] : [source.poster])]) { if (typeof file !== "string" || !UPLOAD_PATH_PATTERN.test(file)) throw new Error("invalid motion source row"); used.add(file); }
+  }
+  // And its pictures, until they are taken away.
+  if (has("motion_looks")) for (const r of query("SELECT file FROM motion_looks")) {
+    const file = String(r.file);
+    if (!UPLOAD_PATH_PATTERN.test(file)) throw new Error("invalid motion picture row");
+    used.add(file);
+  }
+  // So does every version of it, old ones too: any of them can be brought back.
+  if (has("motion_versions")) for (const r of query("SELECT uploads_json FROM motion_versions")) {
+    const files: unknown = JSON.parse(String(r.uploads_json));
+    if (!Array.isArray(files)) throw new Error("invalid motion version row");
+    for (const file of files) { if (typeof file !== "string" || !UPLOAD_PATH_PATTERN.test(file)) throw new Error("invalid motion version row"); used.add(file); }
+  }
   const pending = pendingAgentChanges();
   if (pending) {
     // Reading what the source returns counts too: a change that cannot be read keeps every upload, like a source that throws.
@@ -275,9 +302,11 @@ function references(workspaceId: string, query: (sql: string) => Record<string, 
  */
 export function deleteUploads(paths: string[], store: Store): number {
   store.ensureAgentFirstTables();
+  // The motion tables are asked for, not made: a store that never opened the studio does not have them.
+  const has = (table: string) => !table.startsWith("motion_") || store.hasTable(table);
   try {
     return store.transaction(() => {
-      const used = references(store.scope.workspaceId, (sql) => store.prepare(`${sql} WHERE workspace_id=:workspace`).all(), () => true, Date.now());
+      const used = references(store.scope.workspaceId, (sql) => store.prepare(`${sql} WHERE workspace_id=:workspace`).all(), has, Date.now());
       const files = paths.filter((p) => !used.has(p) && registeredUpload(store, p)).map((p) => ({ p, abs: workspaceMediaPath(store.scope, p) }));
       let n = 0;
       for (const { p, abs } of files) { if (existsSync(abs)) { rmSync(abs); n++; } store.prepare("DELETE FROM uploads WHERE workspace_id=:workspace AND path=?").run(p); }

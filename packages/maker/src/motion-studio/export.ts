@@ -2,13 +2,14 @@
 import type { MotionStudioSpec } from "@stash/schema";
 import { compileMotion, copyOf, memberCounts, motionAssets, motionCss, motionScope, motionTree, renderMotion, type MotionAssetKind, type MotionAssetNeed, type MotionTree } from "./compile";
 import { isAnimatedImage } from "./animated";
-import { readMotionMarkup } from "./markup";
+import { partsWithin, readMotionMarkup } from "./markup";
+import { licenceKey, motionFonts } from "./fonts";
 import { pageAround } from "./page";
 import { oneLine } from "./runtime";
 import { RUNTIME_LINE_TS, RUNTIME_SPLIT_TS, RUNTIME_TS } from "./runtime.generated";
 
 export interface MotionAssetFile { bytes: Uint8Array; mime: string }
-/** The files of a piece by asset key; see `motionAssets`. */
+/** The files of a piece by key: `motionAssets`, the files of `motionFonts`, and the licence text of each of those fonts (`licenceKey`). */
 export type MotionAssetFiles = Readonly<Record<string, MotionAssetFile>>;
 export interface MotionExport {
   /** `file`: everything is in one file. `folder`: the media sits beside it, because it is over the inline limit. */
@@ -34,13 +35,13 @@ function base64(bytes: Uint8Array): string {
   return btoa(text);
 }
 
-interface Packed { layout: MotionExport["layout"]; urls: Record<string, string>; media: MotionExport["files"]; notes: string[] }
+interface Packed { layout: MotionExport["layout"]; urls: Record<string, string>; media: MotionExport["files"]; notes: string[]; /** Printed in the file itself when the fonts are in it. */ licence: string }
 /** `times` is how often the address of a file is written out. */
 function pack(spec: MotionStudioSpec, files: MotionAssetFiles, limit: number, dir: string, urlBase: string, times: (key: string) => number = () => 1): Packed {
-  const have: (MotionAssetNeed & MotionAssetFile & { name: string })[] = [], notes: string[] = [], names = new Set<string>();
-  for (const need of motionAssets(spec)) {
+  const have: (Omit<MotionAssetNeed, "media"> & MotionAssetFile & { name: string })[] = [], notes: string[] = [], names = new Set<string>(), fonts = motionFonts(spec);
+  for (const need of [...motionAssets(spec), ...fonts.map((f) => ({ key: f.key, kind: "font" as const, label: f.label }))]) {
     const file = Object.hasOwn(files, need.key) ? files[need.key] : undefined;
-    if (!file) { notes.push(`${need.kind === "font" ? "Font" : "Slot"} "${need.label}" is empty, because its file was not supplied.`); continue; }
+    if (!file) { notes.push(need.kind === "font" ? `The font "${need.label}" is not included, because its file was not supplied. Another font is shown in its place.` : `Slot "${need.label}" is empty, because its file was not supplied.`); continue; }
     const mime = file.mime.toLowerCase().split(";")[0]!.trim(), ext = TYPES[need.kind][mime];
     if (!ext) throw new Error(`"${need.label}" is ${mime || "of no known type"}; ${need.kind} files can be ${Object.values(TYPES[need.kind]).join(", ")}`);
     if (need.kind === "image" && isAnimatedImage(file.bytes)) throw new Error(`"${need.label}" is an animated picture, which runs on its own clock and would not follow the piece; save it as MP4 or WebM and use a video slot`);
@@ -54,8 +55,16 @@ function pack(spec: MotionStudioSpec, files: MotionAssetFiles, limit: number, di
   const layout = have.reduce((n, f) => n + f.bytes.length * times(f.key), 0) > limit ? "folder" : "file";
   for (const s of spec.slots) if (s.kind !== "text" && !s.media) notes.push(`Slot "${s.label ?? s.id}" is empty.`);
   for (const r of spec.report.reused) notes.push(`"${r.slot}" is taken from the reference, not made new (${r.what}). Replace it, or make sure you may use it.`);
-  if (have.some((f) => f.kind === "font")) notes.push("Font files are included. Check that their licence allows it.");
-  return { layout, notes, urls: Object.fromEntries(have.map((f) => [f.key, layout === "file" ? `data:${f.mime};base64,${base64(f.bytes)}` : `${urlBase}${f.name}`])), media: layout === "file" ? [] : have.map((f) => ({ path: `${dir}${f.name}`, content: f.bytes })) };
+  if (have.some((f) => f.key.startsWith("font:"))) notes.push("Font files are included. Check that their licence allows it.");
+  const used = [...new Set(fonts.filter((f) => have.some((h) => h.key === f.key)).map((f) => f.font))], licences = used.map((font) => {
+    const file = files[licenceKey(font)];
+    if (!file) throw new Error(`${font.family} may only be passed on together with its licence, and the licence was not supplied`);
+    return { name: `LICENSE-${font.family.replace(/[^A-Za-z0-9]+/g, "-")}.txt`, content: new TextDecoder().decode(file.bytes) };
+  });
+  used.forEach((f, i) => notes.push(`The font ${f.family} is included under the ${f.licence}. ${layout === "file" ? "The licence is at the top of the file" : `The licence is ${licences[i]!.name}, beside the font`}; keep them together. Only the scripts the piece uses now are included.`));
+  const licence = layout === "file" ? licences.map((l) => l.content.trim()).join("\n\n") : "";
+  if (/\*\/|-->|--!>/.test(licence)) throw new Error("the text of a font licence would end the comment it stands in");
+  return { layout, notes, licence, urls: Object.fromEntries(have.map((f) => [f.key, layout === "file" ? `data:${f.mime};base64,${base64(f.bytes)}` : `${urlBase}${f.name}`])), media: layout === "file" ? [] : [...have.map((f) => ({ path: `${dir}${f.name}`, content: f.bytes })), ...licences.map((l) => ({ path: `${dir}${l.name}`, content: l.content }))] };
 }
 const soundSlot = (spec: MotionStudioSpec) => spec.slots.find((s) => s.kind === "audio");
 
@@ -75,7 +84,7 @@ window.addEventListener("soundblocked", () => show(false));`
       : "",
   });
   if (sound) p.notes.push("Sound starts off. Browsers allow it only after the visitor clicks, so the page has a button for it. With reduced motion the piece is a still, without sound or button.");
-  return { layout: p.layout, files: [{ path: "index.html", content: html }, ...p.media], notes: p.notes };
+  return { layout: p.layout, files: [{ path: "index.html", content: p.licence ? html.replace("<html", () => `<!--\n${p.licence}\n-->\n<html`) : html }, ...p.media], notes: p.notes };
 }
 
 // React
@@ -120,12 +129,19 @@ export function exportMotionReact(spec: MotionStudioSpec, files: MotionAssetFile
   const types: string[] = [], text = new Map<string, string>(), media = new Map<string, { src: string; alt?: string }>(), deps: string[] = [];
   const field = (key: string, about: string) => types.push(`  /** ${comment(about)} */\n  ${key}?: string;`);
   const values: string[] = [];
+  /** Slots that are hidden while a picture of the original already shows them, with the names of the pictures that do. */
+  const behind = new Map<string, Set<string>>();
+  for (const [id, hidden] of Object.entries(doc.covered ?? {})) for (const part of hidden) {
+    const info = markup.parts.get(part), of = spec.slots.find((s) => s.id === id)?.label ?? id;
+    for (const p of info ? partsWithin(info.el) : []) { const slot = markup.parts.get(p)?.el.slot; if (slot !== undefined) behind.set(slot, (behind.get(slot) ?? new Set()).add(of)); }
+  }
+  const waits = (slot: string, what: string) => { const of = [...(behind.get(slot) ?? [])]; return of.length ? `. Shows once the media of ${of.map((n) => `"${n}"`).join(" and ")} is replaced, because the original's ${what} in it` : ""; };
   for (const s of spec.slots) {
     if (s.kind !== "audio" && !shown.has(s.id)) continue;
     const label = s.label ?? s.id, value = (key: string, fallback: unknown) => { values.push(`    ${key}: props.${key} ?? ${lit(fallback)},`); deps.push(`content.${key}`); };
-    if (s.kind === "text") { const key = prop(s.id); text.set(s.id, key); field(key, label); value(key, copyOf(spec, { tag: "span", slot: s.id, attrs: [], children: [] })); continue; }
+    if (s.kind === "text") { const key = prop(s.id); text.set(s.id, key); field(key, `${label}${waits(s.id, "words are")}`); value(key, copyOf(spec, { tag: "span", slot: s.id, attrs: [], children: [] })); continue; }
     const src = prop(s.id, "Src"), url = p.urls[`slot:${s.id}`];
-    field(src, `${label}: address of ${s.kind === "audio" ? "a sound" : s.kind === "image" ? "an image" : "a video"} file`);
+    field(src, `${label}: address of ${s.kind === "audio" ? "a sound" : s.kind === "image" ? "an image" : "a video"} file${waits(s.id, "is")}`);
     value(src, url ?? "");
     if (s.kind === "audio") { media.set(s.id, { src }); continue; }
     const alt = prop(s.id, "Alt"); media.set(s.id, { src, alt }); field(alt, `${label}: what it shows, for people who cannot see it`); value(alt, s.alt);
@@ -153,18 +169,21 @@ export function exportMotionReact(spec: MotionStudioSpec, files: MotionAssetFile
   const split = said.some((n) => n.split), line = split || said.some((n) => n.slot !== undefined && !n.lines);
   const body = tree.map((n) => print(n, "        ")).join("\n");
   const counts = Object.keys(memberCounts(spec, markup)).map((part) => { const slot = markup.parts.get(part)?.el.slot, key = slot === undefined ? undefined : text.get(slot); return `${lit(part)}: countMembers(${key ? `content.${key}` : lit(copyOf(spec, markup.parts.get(part)!.el))}, ${lit(spec.splits?.[part]?.by)})`; });
-  const swapped = Object.keys(doc.crops).flatMap((id) => { const own = media.get(id); return own ? [`props.${own.src} !== undefined ? ${lit(id)} : ""`] : []; });
+  const swapped = [...new Set([...Object.keys(doc.crops), ...Object.keys(doc.covered ?? {})])].flatMap((id) => { const own = media.get(id); return own ? [`props.${own.src} !== undefined ? ${lit(id)} : ""`] : []; });
   const audio = sound ? media.get(sound.id) : undefined, soundLine = audio ? `\n      {content.${audio.src} ? <audio data-media=${lit(sound!.id)} src={content.${audio.src}} preload="auto" /> : null}` : "";
 
-  const file = `"use client";
+  // The server's page is seen before the script runs, so the piece has to fit a narrow place without it. The player sets the same scale itself.
+  const fitCss = `${scope}{container-type:inline-size}\n${scope} .sm-stage{transform:scale(min(1,tan(atan2(100cqw,${spec.width}px))))}`;
 
+  const file = `"use client";
+${p.licence ? `\n/*\n${p.licence}\n*/\n` : ""}
 import { useEffect, useId, useLayoutEffect, useMemo, useRef } from "react";
 
 export interface ${name}Props {
 ${types.join("\n")}
 }
 
-const CSS = ${lit(motionCss(spec, markup, p.urls, scope))};
+const CSS = ${lit(`${motionCss(spec, markup, p.urls, scope)}\n${fitCss}`)};
 
 const DOC: Omit<MotionDoc, "scope"> = ${lit(doc)};
 
@@ -172,9 +191,9 @@ const useBrowserLayoutEffect = typeof window === "undefined" ? useEffect : useLa
 
 export function ${name}(props: ${name}Props) {
   const id = useId(), root = useRef<HTMLDivElement>(null), player = useRef<MotionHandle | null>(null);
-${values.length ? `  const content = {\n${values.join("\n")}\n  };\n` : ""}  // A crop belongs to the picture it was made for.
+${values.length ? `  const content = {\n${values.join("\n")}\n  };\n` : ""}  // A crop belongs to the picture it was made for, and so do the parts that can be seen in it.
   const swapped = [${swapped.join(", ")}].join(" ");
-  const doc = useMemo<MotionDoc>(() => ({ ...DOC, scope: \`[data-motion="\${id}"]\`, crops: Object.fromEntries(Object.entries(DOC.crops).map(([slot, rule]) => [slot, swapped.split(" ").includes(slot) ? { fit: rule.fit, crop: { x: 0, y: 0, width: 1, height: 1 } } : rule])) }), [id, swapped]);
+  const doc = useMemo<MotionDoc>(() => ({ ...DOC, scope: \`[data-motion="\${id}"]\`, crops: Object.fromEntries(Object.entries(DOC.crops).map(([slot, rule]) => [slot, swapped.split(" ").includes(slot) ? { fit: rule.fit, crop: { x: 0, y: 0, width: 1, height: 1 } } : rule]))${doc.covered ? `, covered: Object.fromEntries(Object.entries(DOC.covered ?? {}).filter(([slot]) => !swapped.split(" ").includes(slot)))` : ""} }), [id, swapped]);
 ${audio ? "  const blocked = useRef(props.onSoundBlocked);\n  useEffect(() => { blocked.current = props.onSoundBlocked; });\n" : ""}  useBrowserLayoutEffect(() => {
     if (!root.current) return;
     const handle = mountMotion(root.current, doc, { interactive: true, scaleToFit: true${audio ? ", onSoundBlocked: () => blocked.current?.()" : ""} });

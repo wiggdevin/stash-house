@@ -1,4 +1,5 @@
 import { GlobalAgentDock } from "@/agent-ui/GlobalAgentDock";
+import { AgentCapabilityProvider } from "@/agent-ui/capabilities";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FacetsResponse, Pill } from "@stash/schema";
@@ -227,10 +228,19 @@ describe("Pill menu focus across rows", () => {
 });
 
 describe("Nav recent searches & New breakpoint", () => {
-  it.each([["/inbox", "Inbox"], ["/boards", "Boards (B)"], ["/b/x", "Boards (B)"], ["/new", "New item"]])("marks %s as the current page", (path, name) => {
+  it.each([["/inbox", "Inbox"], ["/boards", "Boards (B)"], ["/b/x", "Boards (B)"], ["/new", "New item"], ["/inspiration", "Inspiration"], ["/motion/1", "Motion"]])("marks %s as the current page", (path, name) => {
     search.path = path;
     const { container } = render(wrap(<Nav />));
     expect([...container.querySelectorAll('[aria-current="page"]')].map(a => a.getAttribute("aria-label") ?? a.firstChild!.textContent!.trim())).toEqual([name]);
+  });
+
+  it("shows Motion only to whoever may use the agents", () => {
+    const nav = (agent: boolean) => wrap(<AgentCapabilityProvider capabilities={{ agent, generation: false, authorityKey: null }}><Nav /></AgentCapabilityProvider>);
+    render(nav(true));
+    expect(screen.getByTestId("nav-motion").getAttribute("href")).toBe("/motion");
+    cleanup(); render(nav(false));
+    expect(screen.queryByTestId("nav-motion")).toBeNull();
+    expect(screen.getByTestId("nav-inspiration")).toBeTruthy();
   });
 
   it("filters, submits, removes and clears recent searches, and aligns New link breakpoint with menu", async () => {

@@ -2,8 +2,6 @@ import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { frictionInstructions, AGENT_ACTIVE_TOOL_NAMES, AGENT_MCP_NAME, AGENT_TOOL_INPUTS, CANVAS_READ_TOOLS, CANVAS_WRITE_TOOLS, FENCED_RUN_TOOLS, SEAT_RUN_TOOLS, SITE_REVIEW_VIEWS, type AgentToolName } from "@stash/schema";
-import { createHash } from "node:crypto";
-import { closeSync, constants, fstatSync, openSync, writeSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { googleToolAllowed, readConfig } from "./config";
 import { teach, type ConnectionAccess } from "./connect-guide";
@@ -11,6 +9,7 @@ import { ToolError } from "./errors";
 import { assertFencedTool, assertSeatTool, withSeatLock } from "./fence";
 import { CanvasPeer, fetchOpenPeerGrant, fetchRunPeerGrant, freshGrantToken } from "./peer";
 import { CanvasPeerManager } from "./peer-manager";
+import { recordImageReceipts } from "./receipts";
 import { ImageResult, MAX_VIEW_CALLS, TOOL_HANDLERS, UNTRUSTED_PREFIX, untrusted, type ToolContext, type ToolHandlers } from "./tools";
 import { toolDescription } from "./tool-authority";
 
@@ -26,17 +25,6 @@ export function registeredTools(config: ToolContext["config"]): AgentToolName[] 
   );
 }
 const RECEIPTS_MAX = MAX_VIEW_CALLS * 6 + SITE_REVIEW_VIEWS;
-function recordImageReceipts(images: ImageResult["images"]): void {
-  const path = process.env.STASH_AGY_VIEWS;
-  if (!path || !images.length) return;
-  if (!/\/\.gemini\/config\/views-[\da-f-]{36}\.sha256$/.test(path)) throw new Error("invalid image receipt path");
-  const fd = openSync(path, constants.O_WRONLY | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  try {
-    const st = fstatSync(fd);
-    if (!st.isFile() || st.nlink !== 1 || (st.mode & 0o077) || st.size + images.length * 65 > RECEIPTS_MAX * 65) throw new Error("invalid image receipt file");
-    writeSync(fd, images.map((i) => createHash("sha256").update(i.data, "base64").digest("hex") + "\n").join(""));
-  } finally { closeSync(fd); }
-}
 export function explainErrors(transport: Transport, names: string[], canvas: boolean, access?: ConnectionAccess) {
   const send = transport.send.bind(transport);
   transport.send = (message, options) => {
@@ -75,7 +63,7 @@ export function buildServer(ctx: ToolContext, handlers: ToolHandlers = TOOL_HAND
           return { content: [{ type: "text" as const, text: out }, { type: "text" as const, text: hint }] };
         }
         if (out instanceof ImageResult) {
-          if (name === "view_items" || name === "view_frame") recordImageReceipts(out.images);
+          if (name === "view_items" || name === "view_frame") recordImageReceipts(out.images, RECEIPTS_MAX);
           return { content: [{ type: "text" as const, text: untrusted(out.meta) }, ...out.images.map((i) => ({ type: "image" as const, data: i.data, mimeType: i.mimeType }))] };
         }
         return { content: [{ type: "text" as const, text: typeof out === "string" ? out : JSON.stringify(out) }] };

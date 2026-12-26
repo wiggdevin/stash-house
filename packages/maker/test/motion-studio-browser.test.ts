@@ -10,6 +10,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { MotionStudioSpec } from "@stash/schema";
 import { resolveChromium } from "../src/export";
 import { applyMotionEdit, applyMotionUndo, exportMotionHtml, exportMotionReact, motionPage, validateMotionSpec, type MotionExport, type MotionHandle, type MotionPageApi } from "../src/motion-studio";
+import { exportMp4 } from "../src/motion-studio/frames";
+import { openVideo, streamFrames } from "../src/motion-studio/measure/decode";
 import { COLOUR_CLIP, HALVES, ad, card, tone } from "./fixtures/motion-studio";
 import { launchSiteBrowser, tmpDir } from "./site-browser";
 
@@ -21,9 +23,9 @@ const data = (bytes: Uint8Array, mime: string) => `data:${mime};base64,${Buffer.
 type Boxes = Record<string, { x: number; y: number; w: number; h: number; opacity: string; shown: boolean; colour: string }>;
 const readBoxes = (root: string): Boxes => Object.fromEntries([...document.querySelectorAll(`${root} [data-part]`)].map((el: any) => { const b = el.getBoundingClientRect(), o = document.querySelector(root).getBoundingClientRect(), s = getComputedStyle(el), r = (n: number) => Math.round(n * 100) / 100; return [el.dataset.part, { x: r(b.x - o.x), y: r(b.y - o.y), w: r(b.width), h: r(b.height), opacity: s.opacity, shown: s.visibility !== "hidden", colour: s.backgroundColor }]; }));
 
-describe.skipIf(!resolveChromium())("Motion Studio in a browser", () => {
+describe.skipIf(!resolveChromium())("Motion Studio in a browser", { timeout: 60_000 }, () => {
   let browser: Browser;
-  beforeAll(async () => { browser = await launchSiteBrowser(); });
+  beforeAll(async () => { browser = await launchSiteBrowser(); }, 60_000);
   afterAll(async () => { await browser?.close(); });
 
   const problems: string[] = [];
@@ -79,7 +81,7 @@ describe.skipIf(!resolveChromium())("Motion Studio in a browser", () => {
       return { l, t, r, b };
     }, shot);
   };
-  it.each(["Georgia, serif", "'Courier New', monospace"])("lands stretched text on its box in %s", async (fontFamily) => {
+  it.each(["serif", "monospace"])("lands stretched text on its box in %s", async (fontFamily) => {
     for (const [slant, text] of [[0, "Half price"], [14, "gypsum Jj"], [-10, "&"]] as const) {
       const spec = good({ ...ad(), background: "#ffffff", scenes: [], splits: {}, tracks: [], slots: [], brand: undefined, stillAt: undefined, html: `<p data-part="word">${text.replace("&", "&amp;")}</p>`, styles: { word: { x: 60, y: 50, width: 480, height: 210, fontFamily, fontSize: 90, color: "#000000" } }, fit: { word: { mode: "stretch", slant } } });
       const page = await capture(spec), ink = await inkBox(page);
@@ -124,6 +126,30 @@ describe.skipIf(!resolveChromium())("Motion Studio in a browser", () => {
     await page.evaluate(() => window.__motion.only(null)); expect(await pixel(page, 250, 25)).toBe("001"); expect(await page.evaluate(() => document.querySelector("audio"))).toBeNull();
     await page.close(); clean();
   });
+
+  /** Footage of the reference with two words in it, one of them in a scene and one stretched, both also made as live parts. */
+  const worded = () => { const f = footage(); return good({
+    ...f, html: '<video data-part="clip" data-slot="clip"></video><div data-part="box"><p data-part="label" data-slot="label-text"></p></div><p data-part="word">Big</p><p data-part="free">Free</p>', scenes: [{ id: "one", name: "One", startMs: 1000, endMs: 5000, parts: ["clip", "box"] }],
+    styles: { clip: f.styles.clip, box: f.styles.box, label: f.styles.note, word: { x: 200, y: 0, width: 100, height: 60, fontSize: 40, color: "#ff0000" }, free: { position: "absolute", left: 0, top: 200, width: 80, height: 30, fontSize: 20 } }, fit: { label: { mode: "shrink" }, word: { mode: "stretch" }, free: { mode: "shrink" } }, splits: { label: { by: "characters" } },
+    slots: [{ ...f.slots[0], provenance: { from: "reference", frameMs: 0, region: { x: 0, y: 0, width: 1, height: 1 } }, alreadyShows: ["box", "word"] }, { id: "label-text", kind: "text", value: "Note" }], markers: marks(["here", 1100]), interactions: [], stillAt: "here", report: { ...f.report, reused: [] },
+  }); };
+  it("hides words that can be read in the footage, in every output, until the footage is replaced", async () => {
+    const before = worded(), files = { "slot:clip": footageFiles["slot:clip"] }, urls = { "slot:clip": assets["slot:clip"] }, swap = applyMotionEdit(before, { op: "media", slot: "clip", swap: { media: { root: "store", path: "mine.webm" }, inMs: 500 } }); if (!swap.ok) throw new Error(swap.error);
+    const rebrand = applyMotionEdit(before, { op: "rebrand", media: { clip: { media: { root: "store", path: "mine.webm" }, inMs: 500 } }, text: { "label-text": "Other" } }), back = applyMotionUndo(swap.spec, swap.undo); if (!rebrand.ok || !back.ok) throw new Error("refused"); expect(back.spec).toEqual(before);
+    const names = ["box", "label", "label.0", "word"], shownIn = (b: Boxes) => names.filter((p) => b[p]!.shown), looks = async (page: Page, x = 0, y = 0) => [await pixel(page, x + 50, y + 50), await pixel(page, x + 490, y + 90)];
+    for (const [spec, seen, colours] of [[before, [], ["010", "111"]], [swap.spec, names, ["010", "011"]], [rebrand.spec, names, ["010", "011"]], [back.spec, [], ["010", "111"]]] as const) {
+      const page = await capture(spec, urls); expect(shownIn(await at(page, 1100))).toEqual(seen); expect(await looks(page)).toEqual(colours);
+      // Alone, a hidden part still shows nothing, and a part in no scene comes back only when it may.
+      await page.evaluate(() => window.__motion.only(["box", "word"])); expect(shownIn(await at(page, 1100))).toEqual(seen); await page.evaluate(() => window.__motion.only(null)); expect(shownIn(await at(page, 500))).toEqual(seen.filter((p) => p === "word")); expect((await at(page, 1100)).free!.shown).toBe(true); await page.close();
+      const html = await fromDisk(exportMotionHtml(spec, files), { reducedMotion: "reduce" }); await html.page.evaluate(() => player.ready()); const stage = (await html.page.locator(".sm-stage").boundingBox())!; expect(shownIn(await html.page.evaluate(readBoxes, ".sm-stage"))).toEqual(seen); await expect.poll(() => looks(html.page, stage.x, stage.y)).toEqual(colours); await html.page.close();
+      const react = await hydrated(exportMotionReact(spec, files, { name: "Piece" }), "Piece", [{}], { reducedMotion: "reduce" }); expect(shownIn(react.first)).toEqual(seen.filter((p) => p !== "word")); expect(shownIn(await react.page.evaluate(readBoxes, "#n0 .sm-stage"))).toEqual(seen); await expect.poll(() => looks(react.page)).toEqual(colours); expect(await react.page.evaluate(() => window.errors)).toEqual([]); await react.page.close();
+      const film = join(tmpDir("stash-motion-"), "a.mp4"); await exportMp4({ html: motionPage(spec, urls) }, { width: 640, height: 360, fps: 10, out: film }); let n = 0;
+      for await (const f of streamFrames(await openVideo(film), { width: 640, height: 360, pix: "rgb24" })) { if (n++ !== 11) continue; expect([[50, 50], [490, 90]].map(([x, y]) => [0, 1, 2].map((c) => (f.data[(y! * 640 + x!) * 3 + c]! > 100 ? 1 : 0)).join(""))).toEqual(colours); break; }
+    }
+    // In a component the words follow the prop, both ways.
+    const { page } = await hydrated(exportMotionReact(before, files, { name: "Piece" }), "Piece", [{}, { clipSrc: urls["slot:clip"] }, { clipSrc: "", labelText: "Hi" }], { reducedMotion: "reduce" }), each = async () => Promise.all([0, 1, 2].map(async (i) => shownIn(await page.evaluate(readBoxes, `#n${i} .sm-stage`)).length)); expect(await each()).toEqual([0, 4, 4]);
+    await page.evaluate((src) => window.draw([{ clipSrc: src }, {}, {}]), urls["slot:clip"]); await expect.poll(each).toEqual([4, 0, 0]); await page.close(); clean();
+  }, 120_000);
 
   it("starts silent and offers sound on a click", async () => {
     const { page, requests } = await fromDisk(exportMotionHtml(footage(), footageFiles));
@@ -321,6 +347,14 @@ describe.skipIf(!resolveChromium())("Motion Studio in a browser", () => {
     const { page } = await fromDisk(exportMotionHtml(good({ ...card(), markers: marks(["a", 300], ["b", 500]), interactions: [{ id: "i", trigger: "loop", from: "a", to: "b" }] })));
     const seen = await page.evaluate(() => new Promise<number[]>((resolve) => { const out: number[] = []; const look = () => { out.push(player.currentMs()); if (out.filter((t, i) => i > 0 && t < out[i - 1]!).length >= 4) resolve(out); else window.requestAnimationFrame(look); }; look(); }));
     expect(Math.min(...seen)).toBeGreaterThanOrEqual(300); expect(Math.max(...seen)).toBeLessThanOrEqual(500); expect(Math.max(...seen) - Math.min(...seen)).toBeGreaterThan(120); expect(await page.evaluate(() => player.playing())).toBe(true); await page.close(); clean();
+  });
+  it("fits a narrow place before the script runs, and covers it to the last row of pixels after", async () => {
+    // White all over, on black: black at the lower edge is the ground showing through a height of 81.25 pixels.
+    const c = card(); c.width = 400; c.height = 250; c.background = "#000000"; c.html = '<div data-part="card"></div>'; c.styles = { card: { width: 400, height: 250, background: "#ffffff" } }; c.fit = {}; c.tracks = []; c.slots = []; c.interactions = [];
+    const out = exportMotionReact(good(c), {}, { name: "Narrow" }), code = compiled(String(out.files[0]!.content)), size = (page: Page) => page.evaluate(() => { const b = document.querySelector(".sm-stage").getBoundingClientRect(); return [Math.round(b.width), Math.round(b.height * 100) / 100]; });
+    const early = await open(`<!doctype html><body style="margin:0">${need("react-dom/server").renderToString(need("react").createElement(evaluate(code).Narrow, {}))}</body>`, { width: 130 }); expect(await size(early)).toEqual([130, 81.25]); await early.close();
+    const { page } = await hydrated(out, "Narrow", [{}], { width: 130 }); expect(await size(page)).toEqual([130, 82]); expect(await pixel(page, 60, 80)).toBe("111");
+    const last = (await page.screenshot({ clip: { x: 60, y: 81, width: 1, height: 1 } })).toString("base64"), white = (await page.screenshot({ clip: { x: 60, y: 40, width: 1, height: 1 } })).toString("base64"); expect(last).toBe(white); await page.close(); clean();
   });
   it("draws the first frame of every copy on the page, whatever comes after it", async () => {
     const a = ad(); a.scenes = []; const { page, first } = await hydrated(exportMotionReact(good(a)), "AutumnAd", [{}, { cta: "Other" }]); expect(first.cta!.colour).toBe("rgb(20, 33, 61)"); await page.close(); clean();

@@ -1,12 +1,14 @@
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import { describe, expect, it } from "vitest";
-import { MotionStudioEditSchema, cubicBezier, type MotionStudioEdit, type MotionStudioSpec, type MotionStudioTrack } from "@stash/schema";
-import { applyMotionEdit, applyMotionUndo, exportMotionHtml, exportMotionReact, memberCounts, motionAssets, motionPage, readMotionMarkup, renderMotion, validateMotionSpec } from "../src/motion-studio";
+import { describe, expect, it, onTestFinished } from "vitest";
+import { MotionStudioEditSchema, cubicBezier, type MotionStudioEdit, type MotionStudioSpec, type MotionStudioStyle, type MotionStudioTrack } from "@stash/schema";
+import { applyMotionEdit, applyMotionUndo, brandOf, exportMotionHtml, exportMotionReact, memberCounts, motionAssets, originalsLeft, motionPage, readMotionMarkup, renderMotion, validateMotionSpec } from "../src/motion-studio";
+import { motionCss } from "../src/motion-studio/compile";
+import { motionFonts } from "../src/motion-studio/fonts";
 import { easeAt, mixColor, motionAt, motionStyle, planMotion, splitText, springAt, staggerDelay, stretchMatrix, valueAt } from "../src/motion-studio/runtime";
 import * as embedded from "../src/motion-studio/runtime.generated";
 import { EMBED_FILE, buildEmbed } from "../scripts/embed-motion-runtime";
@@ -122,15 +124,45 @@ describe("validation", () => {
     expect(validateMotionSpec(again(500))).toMatchObject({ ok: true, warnings: [{ part: "row-c" }] });
     expect(validateMotionSpec(again(600))).toMatchObject({ ok: true, warnings: [] });
   });
+  it("warns once of a font that cannot travel with the piece, and says what is shown instead", () => {
+    const told = (...stacks: string[]) => { const s = ad(); stacks.forEach((fontFamily, i) => { s.styles[["headline", "stage"][i]!] = { ...s.styles[["headline", "stage"][i]!], fontFamily }; }); const r = validateMotionSpec(s); return r.warnings.map((w) => w.message).filter((m) => m.includes("cannot travel")); };
+    expect(told("'Futura Condensed', Inter, sans-serif", "Futura Condensed, Inter")).toEqual([expect.stringMatching(/^the font "Futura Condensed" cannot travel .* Inter is shown instead/)]);
+    expect(told("Didot", "Arial, sans-serif")).toEqual([expect.stringMatching(/"Didot" .* Inter is shown instead/), expect.stringMatching(/"Arial" .* Inter is shown instead/)]);
+    expect(told("Inter, Futura", "serif")).toEqual([]);
+  });
+  it("asks for no family that the piece does not carry, and keeps the stack of the spec as it was written", () => {
+    const s = ad(), file = [{ media: { root: "store" as const, path: "f.woff2" }, weight: 400, style: "normal" as const }];
+    const asked = (fontFamily: MotionStudioStyle["fontFamily"], fonts: NonNullable<MotionStudioSpec["brand"]>["fonts"] = {}) => {
+      const spec = { ...s, brand: { name: "Marl", colors: s.brand!.colors, fonts: { ...s.brand!.fonts, ...fonts } }, styles: { ...s.styles, headline: { ...s.styles.headline, fontFamily } } };
+      return { css: /\[data-part="headline"\]\{[^}]*?font-family:([^;}]*)/.exec(motionCss(spec, readMotionMarkup(spec.html).markup, {}, ".x"))?.[1], needs: motionFonts(spec).map((f) => f.font.family) };
+    };
+    expect(asked("'Quill Grotesk', Arial, sans-serif")).toEqual({ css: '"x-font-inter",sans-serif', needs: ["Inter"] });
+    expect(asked("Georgia, Inter Variable, serif").css).toBe('"x-font-inter",serif');
+    expect(asked("'serif', -apple-system, system-ui").css).toBe('"x-font-inter",system-ui');
+    expect(asked("ui-monospace, monospace").css).toBe("ui-monospace,monospace");
+    expect(asked({ token: "own" }, { own: { stack: "Quill, Arial, serif", files: file } }).css).toBe('"x-own",serif');
+    expect(asked("Quill, Futura", { own: { stack: "Quill, serif", files: file } }).css).toBe('"x-own"');
+    s.styles.headline = { ...s.styles.headline, fontFamily: "Quill Grotesk, serif" }; const checked = validateMotionSpec(s);
+    expect(checked.ok && checked.spec.styles.headline!.fontFamily).toBe("Quill Grotesk, serif");
+  });
   it("warns when a stagger runs past its scene, and completes the reused list", () => {
     const s = ad(); s.slots[1] = { id: "headline", kind: "text", value: "A headline of forty letters for this scene" };
     const r = validateMotionSpec(s); expect(r.ok && r.warnings.map((w) => w.message).join()).toContain('headline: the last of its 35 members finishes at 2060 ms, after scene "Opening" ends at 2000 ms');
     const c = card(); c.slots[0] = { id: "photo", kind: "image", media: { root: "store", path: "a.png" }, alt: "", provenance: { from: "reference", frameMs: 40, region: { x: 0, y: 0, width: 0.5, height: 0.5 } } };
-    expect(good(c).report.reused).toEqual([{ slot: "photo", what: "photo, cut from the reference" }]);
+    expect(good(c).report.reused).toEqual([{ slot: "photo", what: "Photo, cut from the original video" }]);
   });
 });
 
 describe("validation, the harder cases", () => {
+  it("says what to send instead, for the mistakes models make about the form", () => {
+    const report = (reused: unknown) => errorsOf({ ...card(), report: { ...card().report, reused } });
+    expect(report(["the photo"])).toContain('report.reused.0: each entry is {"slot":"its id","what":"what it shows"}');
+    expect(report([{ slot: "photo" }])).toContain("report.reused.0.what: say in a few words what the slot shows");
+    const part = Object.keys(card().styles)[0]!, styles = card().styles;
+    expect(errorsOf({ ...card(), styles: { ...styles, [part]: { ...styles[part], lineHeight: 28 } } })).toContain("lineHeight is a multiple of the font size, such as 1.2, not pixels");
+    expect(errorsOf({ ...card(), styles: { ...styles, [`"${part}"`]: {} } })).toContain("this name has quote marks or backslashes inside it; send the bare name, such as card-1.");
+    expect(errorsOf({ ...card(), styles: { ...styles, "1st": {} } })).toMatch(/: a part is a data-part name, or name\.index/);
+  });
   const estimated = { status: "estimated" } as const, warningsOf = (spec: unknown) => { const r = validateMotionSpec(spec); return r.warnings.map((w) => w.message).join("\n"); };
   const box = (style: object) => ({ ...withHtml('<div data-part="line"></div>'), styles: { line: style } });
 
@@ -204,10 +236,13 @@ describe("edits", () => {
     expect(track(apply(spec, { op: "color", parts: ["add"], prop: "background", value: "#00aa00" }).spec, "add-colour").keys.map((k) => k.v)).toEqual(["#00aa00", "#1e40af", "#00aa00"]);
   });
   it("moves a selection once, however it was selected", () => { expect(apply(good(card()), { op: "offset", parts: ["title", "card"], by: { x: 5, y: 0 } }).spec.offsets).toEqual({ card: { x: 5, y: 0 } }); });
-  it("drops the old crop and the reused note with the old picture", () => {
+  it("drops the old crop, description and reused note with the old picture", () => {
     const c = card(); c.slots[0] = { id: "photo", kind: "image", media: { root: "store", path: "a.png" }, alt: "Old", provenance: { from: "reference", frameMs: 0, region: { x: 0, y: 0, width: 1, height: 1 } }, crop: { x: 0, y: 0, width: 0.5, height: 1 } };
     const r = apply(good(c), { op: "media", slot: "photo", swap: { media: { root: "store", path: "b.png" } } });
-    expect(r.spec.slots[0]).toEqual({ id: "photo", kind: "image", media: { root: "store", path: "b.png" }, alt: "Old", provenance: { from: "user" } }); expect(r.spec.report.reused).toEqual([]); expect(r.warnings.map((w) => w.message).join()).toContain("alt text of the old image");
+    expect(r.spec.slots[0]).toEqual({ id: "photo", kind: "image", media: { root: "store", path: "b.png" }, alt: "", provenance: { from: "user" } }); expect(r.spec.report.reused).toEqual([]); expect(r.warnings.map((w) => w.message).join()).toContain("has no alt text");
+    // A description sent with it stays, and the same file keeps its own.
+    const said = apply(good(c), { op: "media", slot: "photo", swap: { media: { root: "store", path: "b.png" }, alt: "New" } }), again = apply(good(c), { op: "media", slot: "photo", swap: { media: { root: "store", path: "a.png" } } });
+    expect([said.spec.slots[0], again.spec.slots[0]]).toMatchObject([{ alt: "New" }, { alt: "Old" }]); expect([...said.warnings, ...again.warnings].filter((w) => w.message.includes("alt text"))).toEqual([]);
   });
 
   it("patches the selection and leaves every other byte alone", () => {
@@ -225,13 +260,47 @@ describe("edits", () => {
   it("removes a shared move for the selection only", () => { expect(track(apply(good(card()), patched({ removeTracks: ["rows-x"] })).spec, "rows-x").target).toEqual({ group: "rows", except: ["row-b"] }); });
 
   it("rebrands colours, fonts, copy and media in one step without touching the motion", () => {
-    const spec = good(ad()), r = apply(spec, { op: "rebrand", name: "Marl & Sons", colors: { accent: "#2a9d8f", ink: "#000000" }, fonts: { display: { stack: "Verdana, sans-serif" } }, text: { headline: "Take all the time you need", price: "Now 20% less" } });
+    const spec = good(ad()), r = apply(spec, { op: "rebrand", name: "Marl & Sons", colors: { accent: "#2a9d8f", ink: "#000000" }, fonts: { display: { stack: "monospace" } }, text: { headline: "Take all the time you need", price: "Now 20% less" } });
     for (const key of ["tracks", "scenes", "markers", "interactions", "offsets", "styles", "fit", "splits", "html"] as const) expect(JSON.stringify(r.spec[key])).toBe(JSON.stringify(spec[key]));
-    expect(r.spec.brand?.fonts.display).toEqual({ stack: "Verdana, sans-serif", role: "headlines" });
+    expect(r.spec.brand?.fonts.display).toEqual({ stack: "monospace", role: "headlines" });
     const out = renderMotion(r.spec, {}); expect(out.html).toContain("New from Marl &amp; Sons"); expect(out.css).toContain("#2a9d8f"); expect(out.css).not.toContain("#d1495b");
     expect(memberCounts(r.spec, readMotionMarkup(r.spec.html).markup).headline).toBe(21);
     expect(r.warnings.map((w) => w.message)).toEqual([expect.stringContaining("headline: y now finishes at 1500 ms instead of 900 ms, because the copy went from 6 pieces to 21 at the same stagger"), expect.stringContaining("headline: opacity now finishes at 1200 ms")]);
     expect(refusal(spec, { op: "rebrand", colors: { sky: "#fff" } })).toBe('there is no brand colour "sky"; this piece has ink, paper, accent');
+  });
+  it("rebrands a piece that names no brand by its own colours and fonts, and keeps nothing of the words it replaced", () => {
+    const name = (id: string, left: number) => ({ [id]: { x: left, y: 0, width: 80, height: 40, fontFamily: "Inter, sans-serif", fontWeight: 900, color: "#FDF" } });
+    const spec = good({
+      version: 2, title: "Orla Quist spot", width: 200, height: 100, durationMs: 1000, background: "#000000", html: '<p data-part="orla" data-slot="orla-text"></p><p data-part="quist" data-slot="quistText"></p>',
+      styles: { ...name("orla", 0), ...name("quist", 100) }, fit: { orla: { mode: "stretch" }, quist: { mode: "stretch" } }, offsets: { quist: { x: 2, y: 0 } },
+      tracks: [{ id: "orla-x", target: { part: "orla" }, prop: "x", keys: [{ t: 0, v: 0 }, { t: 400, v: 30, ease: "ease-out" }], source: { status: "measured", method: "box of Orla", error: { value: 1, unit: "px" } } },
+        { id: "quist-colour", target: { part: "quist" }, prop: "color", keys: [{ t: 0, v: "#ffddff" }, { t: 500, v: "#000000", ease: "hold" }], source: { status: "estimated" } }],
+      slots: [{ id: "orla-text", kind: "text", value: "ORLA" }, { id: "quistText", kind: "text", value: "QUIST" }], markers: [{ id: "start", t: 0, label: "Orla Quist, pink" }, { id: "quist", t: 500, label: "Quist's turn" }, { id: "end", t: 1000, label: "End" }],
+      interactions: [{ id: "play", trigger: "load", from: "start", to: "end" }], stillAt: "quist", report: { recreated: ["Every squeeze between Orla and Quist"], reused: [], notRecreated: [{ what: "Orla's letters", why: "Every one is drawn" }], confidence: "high" },
+    });
+    expect(brandOf(spec)).toMatchObject({ colors: { "color-1": { value: "#000000" }, "color-2": { value: "#FDF" } }, fonts: { "font-1": { stack: "Inter, sans-serif" } } }); expect(spec.brand).toBeUndefined();
+    const r = apply(spec, { op: "rebrand", name: "Marl", colors: { "color-2": "#2a9d8f" }, text: { "orla-text": "EVERY", quistText: "LONG WEEK" } }), all = JSON.stringify(r.spec);
+    expect(all).not.toMatch(/orla|quist|#fdf/i); expect(r.touched.sort()).toEqual(["word-1", "word-1-text", "word-2", "word-2Text"]);
+    expect(r.spec.tracks.map((k) => [k.id, k.target])).toEqual([["word-1-x", { part: "word-1" }], ["word-2-colour", { part: "word-2" }]]);
+    expect([r.spec.title, r.spec.markers.map((m) => m.label), r.spec.stillAt, r.spec.report.recreated, r.spec.report.notRecreated[0]]).toEqual(["Every Long Week spot", ["Every Long Week", "Long Week", "End"], "word-2", ["Before the rebrand: Every squeeze between word 1 and word 2"], { what: "Before the rebrand: word 1's letters", why: "Every one is drawn" }]);
+    const plan = (s: MotionStudioSpec) => { const { tracks } = renderMotion(s, {}).doc; return JSON.stringify(tracks.map((k) => k.keys.map((key) => [key.t, key.ease, typeof key.v === "number" ? key.v : null]))); };
+    expect(plan(r.spec)).toBe(plan(spec)); expect(renderMotion(r.spec, {}).css).toContain("#2a9d8f");
+    const back = applyMotionUndo(r.spec, r.undo); expect(back.ok && JSON.stringify(back.spec)).toBe(JSON.stringify(spec));
+    // The report is about the piece as it was: it says so once, stays within its limits, and a second rebrand does not touch it.
+    const long = structuredClone(spec); long.report.recreated.push("The change from pink to black ".repeat(10));
+    const once = apply(long, { op: "rebrand", colors: { "color-2": "#2a9d8f" } }), twice = apply(once.spec, { op: "rebrand", name: "Ferrow", text: { "orla-text": "FERROW" } });
+    expect(once.spec.report.recreated.map((x) => [x.slice(0, 26), x.length <= 300])).toEqual([["Before the rebrand: Every ", true], ["Before the rebrand: The ch", true]]);
+    expect(twice.spec.report.recreated[1]).toBe(once.spec.report.recreated[1]); expect(twice.spec.report.recreated[0]).toBe("Before the rebrand: Every squeeze between word 1 and Quist");
+    // New words are not names of the old brand, and a word still shown is not taken out.
+    expect(apply(spec, { op: "rebrand", text: { "orla-text": "QUIST ORLA" } }).spec.tracks.map((k) => k.id)).toEqual(["orla-x", "quist-colour"]);
+  });
+  it("remembers a rebrand, so pictures of the original are not taken for the new brand's", () => {
+    const cut = { from: "reference" as const, frameMs: 0, region: { x: 0, y: 0, width: 1, height: 1 } }, c = card(); c.slots[0] = { id: "photo", kind: "image", label: "Portrait", media: { root: "store", path: "a.png" }, alt: "Old", provenance: cut };
+    c.html = c.html.replace('<h2 data-part="title">Today &amp; later</h2>', '<h2 data-part="title" data-slot="title"></h2>'); c.slots.push({ id: "title", kind: "text", value: "Today" });
+    const spec = good(c), r = apply(spec, { op: "rebrand", text: { title: "Marl" } }); // A piece without brand tokens can be rebranded too.
+    expect(originalsLeft(spec)).toEqual([]); expect(r.spec.rebranded).toBe(true); expect(originalsLeft(r.spec)).toEqual([{ slot: "photo", label: "Portrait" }]);
+    expect(originalsLeft(apply(r.spec, { op: "media", slot: "photo", swap: { media: { root: "store", path: "b.png" }, alt: "New" } }).spec)).toEqual([]);
+    const back = applyMotionUndo(r.spec, r.undo); expect(back.ok && JSON.stringify(back.spec)).toBe(JSON.stringify(spec));
   });
   it("says so when new copy no longer fits its scene", () => { expect(apply(good(ad()), { op: "rebrand", text: { headline: "A headline of forty letters for this scene" } }).warnings.map((w) => w.message).join()).toContain('after scene "Opening" ends at 2000 ms'); });
 });
@@ -331,10 +400,14 @@ describe("edits stay inside what was asked for", () => {
     for (const key of ["tracks", "markers", "styles", "html"] as const) expect(JSON.stringify(r.spec[key])).toBe(JSON.stringify(spec[key]));
     const back = applyMotionUndo(r.spec, r.undo); expect(back.ok && JSON.stringify(back.spec)).toBe(JSON.stringify(spec));
   });
+  it("names a picture without a description by its id, in words", () => {
+    const names = (id: string, alt = "") => { const c = card(), old = c.slots[0]!.id; c.html = c.html.replace(`data-slot="${old}"`, `data-slot="${id}"`); c.slots[0] = { id, kind: "image", media: { root: "store", path: "a.png" }, alt, provenance: { from: "reference", frameMs: 0, region: { x: 0, y: 0, width: 1, height: 1 } } } as never; return good(c).report.reused.find((r) => r.slot === id)?.what; };
+    expect([names("rec-dot-img"), names("recDot"), names("img"), names("rec-dot-img", "red dot")]).toEqual(["Rec dot", "Rec Dot", "Img", "Red dot"].map((n) => `${n}, cut from the original video`));
+  });
   it("renews the reused note when a patch puts other media in", () => {
     const c = card(), slot = { id: "photo", kind: "image" as const, media: { root: "store" as const, path: "a.png" }, alt: "Old", provenance: { from: "reference" as const, frameMs: 0, region: { x: 0, y: 0, width: 1, height: 1 } } }; c.slots[0] = slot; c.report.reused = [{ slot: "photo", what: "the old photo" }];
     const put = (over: object) => apply(good(c), patched({ slots: [{ ...slot, ...over } as never] }, ["photo"])).spec.report.reused;
-    expect(put({ media: { root: "store", path: "b.png" }, provenance: { from: "user" } })).toEqual([]); expect(put({ media: { root: "store", path: "b.png" } })).toEqual([{ slot: "photo", what: "photo, cut from the reference" }]); expect(put({ alt: "New" })).toEqual([{ slot: "photo", what: "the old photo" }]);
+    expect(put({ media: { root: "store", path: "b.png" }, provenance: { from: "user" } })).toEqual([]); expect(put({ media: { root: "store", path: "b.png" } })).toEqual([{ slot: "photo", what: "Old, cut from the original video" }]); expect(put({ alt: "New" })).toEqual([{ slot: "photo", what: "the old photo" }]);
   });
 });
 
@@ -399,12 +472,42 @@ describe("exports, the harder cases", () => {
     for (const [bytes, mime] of [[gif(1), "image/gif"], [png(), "image/png"], [png(chunk("acTL", [...be(1), ...be(0)])), "image/png"], [webp(part("VP8 ", text("ANMFANMF"))), "image/webp"], [avif("avif"), "image/avif"], [[], "image/gif"], [gif(2).slice(0, 25), "image/gif"], [[...webp().slice(0, 12), ...text("ANMF"), 255, 255, 255, 255], "image/webp"]] as const) expect(put([...bytes], mime), mime).not.toThrow();
   });
 
+  it("checks, warns and renames where a picture already shows a part", () => {
+    const cut = { ...picture("photo"), provenance: { from: "reference", frameMs: 0, region: { x: 0, y: 0, width: 1, height: 1 } } } as const, over = (slot: object) => good({ ...ad(), background: "#ffffff", html: `<div data-part="shot"><img data-part="photo" data-slot="photo"><p data-part="paris-title" data-slot="paris-text"></p><b data-part="line"></b></div>`, styles: { photo: { width: 90, height: 90 }, "paris-title": { width: 90, height: 20 } }, fit: { "paris-title": { mode: "shrink" } }, splits: {}, tracks: [], scenes: [], interactions: [], stillAt: undefined, brand: undefined, slots: [slot, { id: "paris-text", kind: "text", value: "Paris" }] });
+    expect(() => over({ ...cut, alreadyShows: ["nobody"] })).toThrow('names "nobody", which is no part of the markup'); expect(() => over({ ...cut, alreadyShows: ["shot"] })).toThrow('would hide the image itself, which is inside "shot"');
+    const idle = validateMotionSpec(over({ ...cut, alreadyShows: ["line"] })); expect(idle.warnings.map((w) => w.message).filter((m) => m.includes("alreadyShows"))).toEqual([]);
+    const spec = over({ ...cut, alreadyShows: ["paris-title"] }), notYet = 'the new words of "paris-title" do not show yet: the picture in "photo" is cut from the original and has the old words in it. They show once that picture is replaced', said = (r: ReturnType<typeof apply>) => r.warnings.map((w) => w.message);
+    expect(said(apply(spec, { op: "copy", target: { slot: "paris-text" }, value: "Rome" }))).toEqual([notYet]); expect(said(apply(spec, { op: "copy", target: { part: "paris-title" }, value: "Rome" }))).toEqual([notYet]); expect(said(apply(spec, { op: "offset", parts: ["paris-title"], by: { x: 1, y: 0 } }))).toEqual([]);
+    const swap = { media: { root: "store", path: "mine.png" }, alt: "Mine" } as const, own = apply(spec, { op: "media", slot: "photo", swap }); expect(said(apply(own.spec, { op: "copy", target: { slot: "paris-text" }, value: "Rome" }))).toEqual([]); expect(renderMotion(own.spec, {}).doc.covered).toBeUndefined(); expect(said(apply(spec, { op: "rebrand", text: { "paris-text": "Rome" }, media: { photo: swap } }))).toEqual([]);
+    // A rebrand takes the old word out of the ids, here too, and an undo brings all of it back.
+    const words = apply(spec, { op: "rebrand", text: { "paris-text": "Rome" } }), names = words.spec.slots.flatMap((s) => ("alreadyShows" in s ? s.alreadyShows : [])); expect(names).toEqual(["word-1-title"]); expect(renderMotion(words.spec, {}).doc.covered).toEqual({ photo: names }); expect(said(words)).toEqual([notYet.replace("paris-title", "word-1-title")]);
+    const back = applyMotionUndo(words.spec, words.undo); expect(back.ok && JSON.stringify(back.spec)).toBe(JSON.stringify(spec));
+    // Taking the part out takes its name out of a slot that is not selected, and nothing else may change there.
+    const gone = apply(over({ ...cut, alreadyShows: ["line", "paris-title"] }), patched({ html: { shot: '<div data-part="shot"><img data-part="photo" data-slot="photo"><b data-part="line"></b></div>' } }, ["shot"])); expect(gone.spec.slots[0]).toMatchObject({ alreadyShows: ["line"] });
+    const react = code(spec); expect(react).toContain('Shows once the media of "photo" is replaced'); expect(code(own.spec)).not.toContain("DOC.covered");
+  });
+
+  it("follows a part that is itself a cut: a logo over footage, with a line in the logo", () => {
+    const from = { from: "reference", frameMs: 0, region: { x: 0, y: 0, width: 1, height: 1 } } as const, box = { width: 90, height: 90 }, mine = (path: string) => ({ media: { root: "store", path }, alt: "Mine" }) as const, said = (r: ReturnType<typeof apply>) => r.warnings.map((w) => w.message);
+    const over = (film: string[], logo: string[]) => good({ ...ad(), background: "#ffffff", html: '<video data-part="film" data-slot="film"></video><div data-part="badge"><img data-part="logo" data-slot="logo"></div><p data-part="line" data-slot="line-text"></p>', styles: { film: box, logo: box, line: { width: 90, height: 20 } }, fit: { line: { mode: "shrink" } }, splits: {}, tracks: [], scenes: [], interactions: [], stillAt: undefined, brand: undefined,
+      slots: [{ ...picture("film"), kind: "video", provenance: from, ...(film.length ? { alreadyShows: film } : {}) }, { ...picture("logo"), provenance: from, ...(logo.length ? { alreadyShows: logo } : {}) }, { id: "line-text", kind: "text", value: "Sale" }] });
+    const spec = over(["badge"], ["line"]), covered = (s: MotionStudioSpec) => renderMotion(s, {}).doc.covered; expect(covered(spec)).toEqual({ film: ["badge", "line"], logo: ["line"] });
+    // With a new logo the footage still shows the old one and its line, so neither may show.
+    const logo = apply(spec, { op: "media", slot: "logo", swap: mine("logo.png") }); expect(covered(logo.spec)).toEqual({ film: ["badge", "line"] }); expect(said(logo)).toContain('the new media of "badge" does not show yet: the footage in "film" is cut from the original and has the old one in it. It shows once that footage is replaced');
+    const film = apply(spec, { op: "media", slot: "film", swap: mine("film.mp4") }); expect(covered(film.spec)).toEqual({ logo: ["line"] }); expect(said(film)).toContain('"logo" now shows, and is still cut from the original, with the old background around it. Replace it too');
+    expect(said(apply(logo.spec, { op: "media", slot: "film", swap: mine("film.mp4") })).filter((m) => m.includes("still cut"))).toEqual([]);
+    const props = code(spec); expect(props).toContain('logo: address of an image file. Shows once the media of "film" is replaced'); expect(props).toContain('Shows once the media of "film" and "logo" is replaced');
+    // Two slots may not hide each other, however long the way round is.
+    expect(() => over(["logo"], ["film"])).toThrow('would hide the video itself, which is inside "film", a part named by a slot it names');
+  });
+
   it("writes components that pass a strict type check", () => {
     const need = createRequire(fileURLToPath(new URL("../../../apps/web/package.json", import.meta.url))), dir = mkdtempSync(join(tmpdir(), "stash-motion-types-")), types = dirname(need.resolve("@types/react/package.json"));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
     const video = { ...card(), html: '<video data-part="clip" data-slot="clip"></video>', styles: { clip: { width: 100, height: 100 } }, fit: {}, tracks: [], interactions: [], slots: [{ ...picture("clip"), kind: "video", crop: { x: 0, y: 0, width: 0.5, height: 1 } }, { ...music, media: { root: "store", path: "t.wav" } }] };
     const pieces: Record<string, MotionStudioSpec> = {
       Ad: good(ad()), Card: good(card()), Footage: good(video), Literal: mini(">Hello"), Tagged: mini(">&lt;Split screen&gt;"), Slotted: mini(' data-slot="line">', { slots: [{ id: "line", kind: "text", value: "Hi" }] }), Letters: mini(">Hello", { splits: { line: { by: "characters" } } }),
-      Shapes: good({ ...withHtml('<div data-part="box"></div>'), styles: { box: { width: 10, height: 10 } } }), Silent: mini(">Hello", { slots: [music] }), Odd: mini(' data-slot="ValueOf">', { slots: [{ id: "ValueOf", kind: "text", value: "Hi" }] }), Lines: good({ ...withHtml('<p data-part="line">One</p>'), styles: { line: { width: 200, height: 40 } }, fit: { line: { mode: "wrap" } } }),
+      Shapes: good({ ...withHtml('<div data-part="box"></div>'), styles: { box: { width: 10, height: 10 } } }), Silent: mini(">Hello", { slots: [music] }), Odd: mini(' data-slot="ValueOf">', { slots: [{ id: "ValueOf", kind: "text", value: "Hi" }] }), Covered: good({ ...withHtml('<img data-part="photo" data-slot="photo"><p data-part="line">One</p>'), styles: { photo: { width: 90, height: 90 }, line: { width: 200, height: 40 } }, fit: { line: { mode: "wrap" } }, slots: [{ ...picture("photo"), provenance: { from: "reference", frameMs: 0, region: { x: 0, y: 0, width: 1, height: 1 } }, alreadyShows: ["line"] }] }), Lines: good({ ...withHtml('<p data-part="line">One</p>'), styles: { line: { width: 200, height: 40 } }, fit: { line: { mode: "wrap" } } }),
     };
     const names = Object.entries(pieces).map(([name, spec]) => { const file = join(dir, `${name}.tsx`); writeFileSync(file, code(spec, { "slot:clip": { bytes: new Uint8Array(4), mime: "video/webm" }, "slot:music": { bytes: new Uint8Array(4), mime: "audio/wav" } }, { name })); return file; });
     const program = ts.createProgram(names, { strict: true, noUncheckedIndexedAccess: true, noUnusedLocals: true, noUnusedParameters: true, noImplicitReturns: true, noEmit: true, skipLibCheck: true, isolatedModules: true, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler, lib: ["lib.es2022.d.ts", "lib.dom.d.ts", "lib.dom.iterable.d.ts"], types: [], paths: { react: [join(types, "index.d.ts")], "react/*": [join(types, "*")] } });

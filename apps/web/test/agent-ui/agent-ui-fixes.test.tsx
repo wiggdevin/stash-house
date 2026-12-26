@@ -714,6 +714,10 @@ it("appends Ask text to the existing draft, carries it across a canvas visit and
   fireEvent.change(await screen.findByTestId("agent-composer"), { target: { value: "Previous draft" } });
   act(() => { expect(askWith({ text: "Iris", files: [] })).toBe(true); });
   expect(screen.getByTestId<HTMLTextAreaElement>("agent-composer").value).toBe("Previous draft\nIris");
+  navState.pathname = "/motion/project-1";
+  view.rerender(tree());
+  expect(screen.queryByTestId("agent-composer")).toBeNull();
+  expect(screen.queryByTestId("agent-pill")).toBeNull();
   navState.pathname = "/canvas/main";
   view.rerender(tree());
   expect(screen.queryByTestId("agent-pill")).toBeNull();

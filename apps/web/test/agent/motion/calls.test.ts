@@ -1,0 +1,257 @@
+// @vitest-environment node
+import { unlinkSync } from "node:fs";
+import sharp from "sharp";
+import { resolveFfmpeg } from "@stash/maker/clip";
+import { MOTION_STUDIO_LIMITS, motionStudioBytes, type MotionStudioSpec } from "@stash/schema";
+import { afterEach, describe, expect, it } from "vitest";
+import { validateMotionSpec } from "@stash/maker/motion-studio";
+import { frameAt } from "@/agent-server/motion/frames";
+import { onFrames } from "@/agent-server/motion/measured";
+import type { Measurement } from "@stash/maker/motion-studio/measurement";
+import { deleteUploads, getStore, MOTION_RUN_LIMITS, MotionStore, saveUpload, uploadExists, workspaceMediaPath } from "@stash/data";
+import { BRIEF_PAGE_BYTES, briefPages, briefPagesNeeded, FORMAT_EXAMPLE, HONEST, MEASURED_NOTE, PATCH_EXAMPLE, REAL_THINGS } from "@/agent-server/motion/brief";
+import { callBudget } from "@/agent-server/motion/runner";
+import { motionGlobals } from "@/agent-server/motion/state";
+import { editProject } from "@/agent-server/motion/projects";
+import { clip, fade, informed, motion, pageCount, picture, project, removeTemps, run, scope, send, SIZE, spec, specOf, tempStores } from "./kit";
+
+tempStores("motion"); afterEach(removeTemps);
+
+describe("motion calls", () => {
+  it("answers only a motion run's own credential", async () => {
+    const p = project(), r = run(p.id), chat = { "x-stash-agent-run": `r_${"a".repeat(32)}`, "x-stash-agent-credential": "a".repeat(43) };
+    expect((await send(null, "motion_submit_spec", { baseRevision: 0, spec: spec() }, chat)).status).toBe(401);
+    expect((await send({ run: { id: chat["x-stash-agent-run"] }, token: chat["x-stash-agent-credential"] }, "motion_submit_spec", { baseRevision: 0, spec: spec() })).status).toBe(401);
+    expect((await send({ ...r, token: "b".repeat(43) }, "motion_get_brief", { page: 1 })).status).toBe(401);
+    expect((await send(r, "search_library", {})).status).toBe(400);
+    expect(motion().project(p.id)!.revision).toBe(0);
+  });
+  it("reads the brief in pages, with the stored spec after the measurements", async () => {
+    const p = project(), r = informed(p.id), n = r.run.pagesNeeded.length, one = await send(r, "motion_get_brief", { page: 1 });
+    expect(one.text).toContain(`Page 1 of ${n}:`); expect(one.text).toContain("Rebuild it"); expect(one.text).not.toContain("second measurements");
+    expect((await send(r, "motion_get_brief", { page: n })).text).toContain("second measurements");
+    expect((await send(r, "motion_get_brief", { page: n + 1 })).status).toBe(400);
+    expect((await send(r, "motion_submit_spec", { baseRevision: 0, spec: spec() })).text).toContain("revision 1");
+    expect((await send(run(p.id, { baseRevision: 1 }), "motion_get_brief", { page: n + 1 })).text).toContain('"version":2');
+  });
+  it("cuts long briefs into pages every CLI shows whole, and loses nothing", async () => {
+    const long = Array.from({ length: 900 }, (_, i) => `row ${i} \u00e9\u00e8 \u6e2c\u5b9a \u{1f600}`).join("\n"), p = project([long, "x".repeat(20_000)]), r = run(p.id), pages: string[] = [];
+    const total = Number(/^Page 1 of (\d+)/.exec((await send(r, "motion_get_brief", { page: 1 })).text!)![1]);
+    for (let n = 1; n <= total; n++) pages.push((await send(r, "motion_get_brief", { page: n })).text!);
+    expect(Math.max(...pages.map((t) => Buffer.byteLength(t)))).toBeLessThanOrEqual(BRIEF_PAGE_BYTES);
+    const at = pages.findIndex((t) => t.includes("row 0 ")), body = pages.slice(at).map((t) => t.split("\n").slice(2).join("\n")).join("");
+    expect(body).toBe(long + "x".repeat(20_000));
+    expect(pages[0]).toContain(`Measurements: pages ${at + 1} to ${total}`);
+  });
+  it("keeps auditors and selection runs away from a full spec", async () => {
+    const p = project();
+    await send(informed(p.id), "motion_submit_spec", { baseRevision: 0, spec: spec() });
+    const auditor = informed(p.id, { model: "gpt-6.3-astra", role: "auditor", baseRevision: 1 }), part = informed(p.id, { baseRevision: 1, selection: ["card"] }), op = (id: string) => ({ baseRevision: 1, patch: { styles: { [id]: { ...spec().styles[id], opacity: 0.5 } } } });
+    expect((await send(auditor, "motion_submit_spec", { baseRevision: 1, spec: spec() })).status).toBe(403);
+    expect((await send(auditor, "motion_patch_spec", op("card"))).status).toBe(403);
+    expect((await send(part, "motion_submit_spec", { baseRevision: 1, spec: spec() })).status).toBe(403);
+    expect((await send(part, "motion_patch_spec", op("other"))).status).toBe(422);
+    expect(motion().project(p.id)!.revision).toBe(1);
+    expect((await send(auditor, "motion_report_audit", { verdict: "fix", summary: "off", findings: [{ part: "card", t: 200, issue: "late", fix: "start at 0 ms" }] })).status).toBe(200);
+    expect(await send(auditor, "motion_report_audit", { verdict: "pass", summary: "", findings: [] })).toMatchObject({ status: 409, code: "repeated" });
+    expect(motion().run(auditor.run.id)!.audit?.verdict).toBe("fix");
+    expect((await send(part, "motion_patch_spec", op("title"))).text).toContain("revision 2");
+  });
+  it("refuses a result after a stop, a deadline or a newer revision, and says why", async () => {
+    const p = project(), hand = { baseRevision: 0, spec: spec() }, stopped = informed(p.id), late = informed(p.id, {}, 1), old = informed(p.id);
+    motion().endRun(stopped.run.id, "stopped");
+    await new Promise((r) => setTimeout(r, 5));
+    expect(await send(stopped, "motion_submit_spec", hand)).toMatchObject({ status: 409, code: "stopped", error: expect.stringContaining("stopped") });
+    expect(await send(late, "motion_submit_spec", hand)).toMatchObject({ status: 409, code: "expired", error: expect.stringContaining("time is over") });
+    await send(informed(p.id), "motion_submit_spec", hand);
+    expect(await send(old, "motion_submit_spec", hand)).toMatchObject({ status: 409, code: "stale", error: expect.stringContaining("another revision") });
+    expect(motion().project(p.id)!.revision).toBe(1);
+  });
+  it("takes a spec of the largest size and refuses one byte more", async () => {
+    const p = project(), big = specOf(), over = specOf(MOTION_STUDIO_LIMITS.maxBytes + 1);
+    expect([motionStudioBytes(big), motionStudioBytes(over)]).toEqual([MOTION_STUDIO_LIMITS.maxBytes, MOTION_STUDIO_LIMITS.maxBytes + 1]);
+    const refused = await send(informed(p.id), "motion_submit_spec", { baseRevision: 0, spec: over });
+    expect(refused).toMatchObject({ status: 422, error: expect.stringContaining(String(MOTION_STUDIO_LIMITS.maxBytes)) });
+    expect((await send(informed(p.id), "motion_submit_spec", { baseRevision: 0, spec: big })).status).toBe(200);
+    expect(motion().version(p.id, 1)!.bytes).toBe(MOTION_STUDIO_LIMITS.maxBytes);
+  });
+  it("stores nothing from a run that has not read what it needs, says what that is, and takes no submission for it", async () => {
+    const p = project(), r = run(p.id), n = r.run.pagesNeeded.length, others = r.run.pagesNeeded.filter((x) => x !== 2), hand = () => send(r, "motion_submit_spec", { baseRevision: 0, spec: spec() });
+    expect(n).toBeGreaterThan(2);
+    expect(await hand()).toMatchObject({ status: 409, code: "unread", error: expect.stringContaining(`brief pages 1 to ${n} (motion_get_brief) or any frame`) });
+    for (const page of others) await send(r, "motion_get_brief", { page });
+    motion().gaveFrames(r.run.id, [0]);
+    expect((await hand()).error).toContain("has not read brief page 2 (");
+    await send(r, "motion_get_brief", { page: 2 });
+    expect([(await hand()).status, motion().run(r.run.id)]).toMatchObject([200, { writes: 1, calls: n + 3, pagesRead: r.run.pagesNeeded }]);
+    // Revision 1 is its own, so its page in the brief does not hold up its next change.
+    expect((await send(r, "motion_submit_spec", { baseRevision: 1, spec: spec() })).text).toContain("revision 2");
+  });
+  it.skipIf(!resolveFfmpeg())("asks a selection run for the task and the stored spec only, and counts no failed look at the video", async () => {
+    const p = project(); await send(informed(p.id), "motion_submit_spec", { baseRevision: 0, spec: spec() });
+    const r = run(p.id, { baseRevision: 1, selection: ["card"] }), hand = () => send(r, "motion_patch_spec", { baseRevision: 1, patch: fade() }), all = pageCount(motion().project(p.id)!), needed = r.run.pagesNeeded;
+    // Its two pages of measurements are the ones it may leave out.
+    expect([needed[0], needed.at(-1), needed.length]).toEqual([1, all, all - 2]);
+    // This upload holds no frames.
+    expect((await send(r, "motion_view_frames", { timesMs: [0] })).status).toBe(422);
+    for (const page of needed) await send(r, "motion_get_brief", { page });
+    expect(await hand()).toMatchObject({ code: "unread", error: expect.stringContaining("has not read any frame of the video") });
+    motion().gaveFrames(r.run.id, [0]);
+    expect((await hand()).text).toContain("revision 2");
+  });
+  it("refuses the first call of a process that outlived the server which started it", async () => {
+    const p = project(), before = motionGlobals().since - 5000, old = new MotionStore(getStore(scope()), () => before);
+    const r = old.startRun({ projectId: p.id, model: "claude-opus-5-6", role: "maker", baseRevision: 0, selection: null, instruction: "" }, { ...MOTION_RUN_LIMITS, deadlineMs: 20 * 60_000 }, briefPagesNeeded);
+    for (const page of r.run.pagesNeeded) old.gavePage(r.run.id, page);
+    old.gaveFrames(r.run.id, [0]);
+    expect([old.run(r.run.id)!.status, r.run.deadlineAt > Date.now() + 60_000 || process.uptime() > 1000]).toEqual(["running", true]);
+    expect(await send(r, "motion_submit_spec", { baseRevision: 0, spec: spec() })).toMatchObject({ status: 409, code: "stopped" });
+    expect([motion().project(p.id)!.revision, motion().run(r.run.id)!.status]).toEqual([0, "failed"]);
+  });
+  it("refuses code in a spec with a reason the model can act on", async () => {
+    const r = informed(project().id);
+    expect(await send(r, "motion_submit_spec", { baseRevision: 0, spec: spec({ html: '<div data-part="card"><script>1</script></div>' }) })).toMatchObject({ status: 422, error: expect.stringContaining("script") });
+    expect(await send(r, "motion_submit_spec", { baseRevision: 0, spec: spec({ css: "a{}" }) })).toMatchObject({ status: 422, error: expect.stringContaining("css") });
+    expect((await send(r, "motion_submit_spec", { baseRevision: 0 })).status).toBe(400);
+  });
+});
+
+/** Everything in a spec that can be told apart, by where it is, as text. The engine's own comparison is not used here. */
+function facts(s: MotionStudioSpec): Map<string, string> {
+  const { html, styles, tracks, slots, fit, splits, offsets, ...rest } = s, out = new Map<string, string>([["html", html]]);
+  for (const [name, at] of Object.entries({ styles, fit, splits: splits ?? {}, offsets, rest })) for (const [k, v] of Object.entries(at)) out.set(`${name}.${k}`, JSON.stringify(v));
+  for (const t of tracks) out.set(`track.${t.id}`, JSON.stringify(t));
+  for (const x of slots) out.set(`slot.${x.id}`, JSON.stringify(x));
+  return out;
+}
+const changed = (a: MotionStudioSpec, b: MotionStudioSpec) => { const x = facts(a), y = facts(b); return [...new Set([...x.keys(), ...y.keys()])].filter((k) => x.get(k) !== y.get(k)).sort(); };
+const estimated = { status: "estimated" };
+describe("a selection run", () => {
+  const stored = (id: string, n: number) => JSON.parse(motion().version(id, n)!.specJson) as MotionStudioSpec;
+  async function selecting(selection: string[]) {
+    const p = project(); await send(informed(p.id), "motion_submit_spec", { baseRevision: 0, spec: spec() });
+    const r = informed(p.id, { baseRevision: 1, selection }); return { p, patch: (patch: unknown, more = {}) => send(r, "motion_patch_spec", { baseRevision: 1, patch, ...more }) };
+  }
+  it("changes its part and nothing else, whatever the call says it may touch", async () => {
+    const { p, patch } = await selecting(["other"]), side = { ...spec().styles.other, color: "#aa3300" };
+    for (const more of [{}, { parts: ["card", "other"] }]) expect(await patch({ ...fade(), styles: { ...fade().styles, other: side } }, more)).toMatchObject({ status: 422, error: expect.stringContaining("card") });
+    for (const outside of [{ removeTracks: ["card-x"] }, { slots: [{ id: "words", kind: "text", value: "Bye" }] }, { html: { card: '<div data-part="card"></div>' } }, { offsets: { card: { x: 4, y: 0 } } }, { setTracks: [{ ...spec().tracks[0], target: { part: "title" } }] }]) expect((await patch(outside)).status).toBe(422);
+    expect(motion().project(p.id)!.revision).toBe(1);
+    expect((await patch({ styles: { other: side } })).text).toContain("revision 2");
+    expect(changed(stored(p.id, 1), stored(p.id, 2))).toEqual(["styles.other"]);
+    expect(motion().version(p.id, 2)!.origin).toMatchObject({ kind: "run", tool: "motion_patch_spec", selection: ["other"] });
+  });
+  it("takes one letter of a split title and leaves its neighbours", async () => {
+    const lift = { id: "third-up", target: { part: "title.2" }, prop: "y", keys: [{ t: 0, v: 20 }, { t: 300, v: 0, ease: "ease-out" }], source: estimated }, { p, patch } = await selecting(["title.2"]);
+    for (const target of [{ part: "title.1" }, { group: "title" }, { part: "card" }]) expect((await patch({ setTracks: [{ ...lift, target }] })).status).toBe(422);
+    expect((await patch({ styles: { title: { ...spec().styles.title, color: "#ff0000" } } })).status).toBe(422);
+    expect((await patch({ setTracks: [lift] })).text).toContain("revision 2");
+    expect(changed(stored(p.id, 1), stored(p.id, 2))).toEqual(["track.third-up"]);
+    // The same property at the same time as the stagger of the whole title: that one keeps every other letter.
+    const own = await selecting(["title.2"]);
+    expect((await own.patch({ setTracks: [{ ...lift, id: "third-fade", prop: "opacity", keys: [{ t: 100, v: 0 }, { t: 300, v: 1 }] }] })).text).toContain("revision 2");
+    const [a, b] = [stored(own.p.id, 1), stored(own.p.id, 2)], letters = (s: MotionStudioSpec) => s.tracks.find((t) => t.id === "letters")!;
+    expect(changed(a, b)).toEqual(["track.letters", "track.third-fade"]);
+    expect(letters(b)).toEqual({ ...letters(a), target: { group: "title", except: ["title.2"] } });
+  });
+  it("names the parts of its patch when the run has no selection", async () => {
+    const p = project(); await send(informed(p.id), "motion_submit_spec", { baseRevision: 0, spec: spec() });
+    const r = informed(p.id, { baseRevision: 1 }), patch = (more: object) => send(r, "motion_patch_spec", { baseRevision: 1, patch: fade(), ...more });
+    expect(await patch({})).toMatchObject({ status: 400, error: expect.stringContaining("parts is missing") });
+    expect((await patch({ parts: ["other"] })).status).toBe(422);
+    expect((await patch({ parts: ["card"] })).text).toContain("revision 2");
+  });
+});
+
+describe("what a model is told", () => {
+  it("gets the validator's messages whole, as many as fit, with the rest counted", async () => {
+    const parts = Array.from({ length: 200 }, (_, i) => `row-${i}`), bad = spec({ html: parts.map((x) => `<p data-part="${x}">Words</p>`).join(""), styles: {}, fit: {}, splits: {}, tracks: [] }), own = validateMotionSpec(bad);
+    expect(own.ok).toBe(false);
+    const { status, error } = await send(informed(project().id), "motion_submit_spec", { baseRevision: 0, spec: bad }), lines = error!.split("\n- ").slice(1), more = /^and (\d+) more$/.exec(lines.at(-1)!), kept = more ? lines.slice(0, -1) : lines;
+    expect(status).toBe(422); expect(Buffer.byteLength(error!)).toBeLessThanOrEqual(BRIEF_PAGE_BYTES);
+    const messages = new Set(own.ok ? [] : own.errors.map((e) => e.message));
+    expect(kept.length).toBeGreaterThan(10); expect(kept.filter((l) => !messages.has(l))).toEqual([]);
+    expect(kept.length + Number(more?.[1] ?? 0)).toBe(messages.size);
+  });
+  it.skipIf(!resolveFfmpeg())("teaches a spec and a patch that pass the check, and the rules for what may be made", async () => {
+    const p = project(), r = informed(p.id);
+    const done = (await send(r, "motion_submit_spec", { baseRevision: 0, spec: FORMAT_EXAMPLE })).text!;
+    expect(done).toContain("Stored as revision 1 (" + motion().version(p.id, 1)!.bytes + " bytes). A further change must send baseRevision 1.");
+    // The one remark is about this test's video, which has no frames to cut the example's photo from.
+    expect(motion().version(p.id, 1)!.warnings).toEqual([expect.stringContaining('slot "photo": left empty')]);
+    const next = informed(p.id, { baseRevision: 1 });
+    expect((await send(next, "motion_patch_spec", { baseRevision: 1, parts: ["title"], patch: PATCH_EXAMPLE })).text).toContain("Stored as revision 2");
+    const pages = briefPages(motion().project(p.id)!, run(p.id, { baseRevision: 2 }).run, () => null).join("\n");
+    for (const t of [REAL_THINGS, HONEST, JSON.stringify(FORMAT_EXAMPLE).slice(0, 200), "motion_patch_spec", MEASURED_NOTE]) expect(pages).toContain(t);
+  });
+  it("lets a run on a spec of the largest size read all it must and still hand in", async () => {
+    const p = project(); await send(informed(p.id), "motion_submit_spec", { baseRevision: 0, spec: specOf() });
+    for (const selection of [null, ["card"]]) {
+      const req = { projectId: p.id, model: "claude-opus-5-6", role: "maker", baseRevision: 1, selection, instruction: "" } as const, calls = callBudget(motion(), req), r = motion().startRun(req, { ...MOTION_RUN_LIMITS, calls, deadlineMs: 60_000 }, briefPagesNeeded), pages: string[] = [];
+      for (const page of r.run.pagesNeeded) pages.push((await send(r, "motion_get_brief", { page })).text!);
+      motion().gaveFrames(r.run.id, [0]);
+      expect(Math.max(...pages.map((t) => Buffer.byteLength(t)))).toBeLessThanOrEqual(BRIEF_PAGE_BYTES);
+      expect(pages.filter((t) => t.includes(": stored spec, piece ")).map((t) => t.split("\n").slice(2).join("\n")).join("")).toBe(motion().version(p.id, 1)!.specJson);
+      expect(calls - motion().run(r.run.id)!.calls).toBeGreaterThanOrEqual(40);
+      if (selection) expect((await send(r, "motion_patch_spec", { baseRevision: 1, patch: { styles: { card: { ...spec().styles.card, left: 21 } } } })).text).toContain("revision 2");
+    }
+  }, 30_000);
+  it("says so when a stored spec is of another format, and leaves it", async () => {
+    const p = project(), r = informed(p.id); motion().commitVersion(r.run.id, r.token, "motion_submit_spec", 0, { originalFootage: 0, specJson: '{"version":2,"html":"<p></p>"}' });
+    expect(await send(informed(p.id, { baseRevision: 1 }), "motion_patch_spec", { baseRevision: 1, parts: ["card"], patch: fade() })).toMatchObject({ status: 422, code: "unreadable", error: expect.stringContaining("Revision 1 was stored in a format") });
+    expect(motion().project(p.id)!.revision).toBe(1);
+  });
+});
+
+describe("media in a spec", () => {
+  it("comes from a person, never from a run that names a file", async () => {
+    const p = project(), r = informed(p.id), hand = (baseRevision: number, media: unknown) => send(r, "motion_submit_spec", { baseRevision, spec: picture(media) }), gone = { root: "store", path: `uploads/u_${"a".repeat(32)}.png` } as const;
+    const photo = (n: number) => JSON.parse(motion().version(p.id, n)!.specJson).slots.find((s: { id: string }) => s.id === "photo").media;
+    const png = { root: "store", path: saveUpload(await sharp({ create: { width: 4, height: 4, channels: 3, background: "#fff" } }).png().toBuffer(), getStore(scope())).path } as const;
+    let n = 0;
+    // An address, a library file or a video in a picture's place is refused as it comes; any other name is taken out.
+    for (const media of [{ root: "remote", url: "https://example.com/a.png" }, { root: "library", path: "a/b.png" }, { root: "store", path: p.source.file }]) expect(await hand(0, media)).toMatchObject({ status: 422, code: "media" });
+    for (const media of [gone, png]) { expect((await hand(n, media)).text).toContain(`revision ${++n}`); expect(photo(n)).toBeNull(); }
+    // A person's own has to be a file of this workspace, of a kind the slot can show.
+    for (const media of [gone, { root: "store", path: p.source.file }] as const) expect(() => editProject(scope(), p.id, n, { op: "media", slot: "photo", swap: { media } })).toThrow();
+    expect(editProject(scope(), p.id, n, { op: "media", slot: "photo", swap: { media: png } }).revision).toBe(n + 1);
+    // No later version names it, and the cleaner still leaves it, because that one can be brought back.
+    const later = informed(p.id, { baseRevision: n + 1 }); expect((await send(later, "motion_submit_spec", { baseRevision: n + 1, spec: spec() })).text).toContain(`revision ${n + 2}`);
+    expect([deleteUploads([png.path], getStore(scope())), uploadExists(png.path, getStore(scope()))]).toEqual([0, true]);
+  });
+});
+
+describe("frame sheets", () => {
+  it("picks the frame on screen at a time, never past the end", () => {
+    const s = { ...SIZE, file: "" };
+    expect([0, 199, 200, 5000].map((ms) => frameAt(ms, s)).map((f) => [f.frame, f.atMs])).toEqual([[0, 0], [1, 100], [2, 200], [9, 900]]);
+    // Two frames at 30 a second are stored as 67 ms; there is no third.
+    expect(frameAt(67, { ...s, durationMs: 67, fps: 30 })).toMatchObject({ frame: 1, atMs: 33 });
+  });
+
+  it("gives a frame the same whole time in the brief, on a contact sheet and in the drawn piece", () => {
+    // The capture draws frame i at this time: frames/page.ts, pinned in the maker's capture test.
+    const frameTimes = (n: number, fps: number) => Array.from({ length: n }, (_, i) => Math.floor((i * 1000) / fps + 1e-6));
+    for (const fps of [22, 23.976, 24, 25, 29.97, 30, 59.94, 60]) {
+      const frameMs = 1000 / fps, frames = Math.round(fps * 9), drawn = frameTimes(frames, fps), source = { fps: Math.round(fps * 1000) / 1000, durationMs: Math.round(frames * frameMs) };
+      const measured = { source: { frameMs }, shots: drawn.map((_, i) => ({ startMs: Math.round(i * frameMs * 10) / 10 })) } as unknown as Measurement;
+      expect(onFrames(measured).shots.map((x) => x.startMs)).toEqual(drawn);
+      expect(drawn.map((ms) => frameAt(ms, source)).map((f) => [f.frame, f.atMs])).toEqual(drawn.map((ms, i) => [i, ms]));
+    }
+  });
+  it.skipIf(!resolveFfmpeg())("returns one labelled picture holding the frames asked for, and notes that the run got it", async () => {
+    const p = project(undefined, clip()), r = run(p.id), out = await send(r, "motion_view_frames", { timesMs: [0, 499, 500, 990] }), jpeg = Buffer.from(out.images![0]!.data, "base64"), m = await sharp(jpeg).metadata();
+    expect(out.text).toContain("2 = 400 ms"); expect(out.images).toHaveLength(1);
+    expect(motion().run(r.run.id)!.framesSeen).toEqual([[0, 400, 500, 900]]);
+    expect([m.format, m.width, m.height]).toEqual(["jpeg", 2 * 76 + 12, 2 * 78 + 12]);
+    const at = async (col: number, row: number) => (await sharp(jpeg).extract({ left: 12 + col * 76 + 20, top: 12 + row * 78 + 30 + 10, width: 8, height: 8 }).greyscale().raw().toBuffer())[0]!;
+    expect([await at(0, 0), await at(1, 0), await at(0, 1), await at(1, 1)].map((v) => (v > 128 ? "white" : "black"))).toEqual(["black", "black", "white", "white"]);
+    unlinkSync(workspaceMediaPath(scope(), p.source.file));
+    expect((await send(r, "motion_view_frames", { timesMs: [0] })).status).toBe(404);
+    expect(motion().run(r.run.id)!.framesSeen).toHaveLength(1);
+  });
+  it.skipIf(!resolveFfmpeg())("shows the last frame there is when the file holds fewer than its length says", async () => {
+    const out = await send(run(project(undefined, clip(0.8)).id), "motion_view_frames", { timesMs: [990] });
+    expect(out.text).toContain("1 = 700 ms");
+  });
+});

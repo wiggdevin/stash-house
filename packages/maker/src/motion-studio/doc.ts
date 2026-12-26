@@ -4,7 +4,8 @@
  */
 import type { MotionStudioEdit, MotionStudioKey, MotionStudioMediaSwap, MotionStudioScopedPatch, MotionStudioSlot, MotionStudioSpec, MotionStudioTrack, MotionStudioUndo } from "@stash/schema";
 import { MOTION_STUDIO_LIMITS, isMotionStudioColorProp } from "@stash/schema";
-import { colorOf, memberCounts, membersIn, motionLandings, moversOf, type MotionMembers } from "./compile";
+import { forgetWords, nameBrand, reportBefore } from "./brand";
+import { brandText, colorOf, copyOf, coveredParts, memberCounts, membersIn, motionLandings, moversOf, type MotionMembers } from "./compile";
 import { isMediaTag, partsWithin, readMotionMarkup, writeMotionMarkup, type MotionEl, type MotionIssue, type MotionMarkup, type MotionNode } from "./markup";
 import { oneLine, parseColor, playingAt } from "./runtime";
 import { completeReport, validateMotionSpec } from "./validate";
@@ -269,8 +270,7 @@ const byOp = {
     return scope.top;
   },
   rebrand(spec: MotionStudioSpec, markup: MotionMarkup, _scope: Scope, e: Extract<MotionStudioEdit, { op: "rebrand" }>) {
-    const touched: string[] = [], { brand } = spec, was = copy(brand), none = (what: string, id: string, have: object) => refuse(`there is no brand ${what} "${id}"; this piece has ${Object.keys(have).join(", ") || "none"}`);
-    if (!brand && (e.name !== undefined || e.colors || e.fonts)) refuse("this piece has no brand to change; add brand tokens first");
+    const touched: string[] = [], brand = e.name !== undefined || Object.keys(e.colors ?? {}).length || Object.keys(e.fonts ?? {}).length ? nameBrand(spec) : spec.brand, was = brand && copy(brand), none = (what: string, id: string, have: object) => refuse(`there is no brand ${what} "${id}"; this piece has ${Object.keys(have).join(", ") || "none"}`);
     if (brand) {
       if (e.name !== undefined) brand.name = e.name;
       for (const [id, value] of Object.entries(e.colors ?? {})) { const own = Object.hasOwn(brand.colors, id) ? brand.colors[id] : undefined; if (own) own.value = value; else none("colour", id, brand.colors); }
@@ -279,6 +279,7 @@ const byOp = {
     if (brand && was) touched.push(...brandUsers(spec, markup, brand.name !== was.name, (list, id) => !same(brand[list][id], was[list][id])));
     for (const [id, value] of Object.entries(e.text ?? {})) { setText(spec, id, value); touched.push(id, ...usersOf(markup, id)); }
     for (const [id, swap] of Object.entries(e.media ?? {})) { setMedia(spec, id, swap); touched.push(id, ...usersOf(markup, id)); }
+    spec.rebranded = true;
     return touched;
   },
 };
@@ -300,7 +301,7 @@ function setText(spec: MotionStudioSpec, id: string, value: string) {
   const slot = slotIn(spec, id);
   if (slot.kind === "text") slot.value = value; else refuse(`"${id}" is ${slot.kind === "video" ? "a" : "an"} ${slot.kind} slot; swap its media instead`);
 }
-/** A crop and an in point belong to the old file, so they go with it unless new ones are given. */
+/** A crop, an in point and a description belong to the old file, so they go with it unless new ones are given. */
 function setMedia(spec: MotionStudioSpec, id: string, swap: MotionStudioMediaSwap) {
   const slot = slotIn(spec, id);
   if (slot.kind === "text") return refuse(`"${id}" is a text slot; change its words instead`);
@@ -308,12 +309,13 @@ function setMedia(spec: MotionStudioSpec, id: string, swap: MotionStudioMediaSwa
   if (slot.kind === "audio" && picture) refuse(`"${id}" is an audio slot, so it has no alt, crop or fit`);
   if (slot.kind === "image" && (swap.inMs !== undefined || swap.outMs !== undefined)) refuse(`"${id}" is an image slot, so it has no in or out point`);
   if (slot.kind === "audio" && swap.outMs !== undefined) refuse(`"${id}" is an audio slot, so it has no out point`);
+  const other = !same(slot.media, swap.media);
   slot.media = copy(swap.media); slot.provenance = { from: "user" };
   if (slot.kind !== "image") { delete slot.inMs; if (swap.inMs !== undefined) slot.inMs = swap.inMs; }
   if (slot.kind !== "audio") {
     delete slot.crop;
     if (swap.crop) slot.crop = copy(swap.crop);
-    if (swap.alt !== undefined) slot.alt = swap.alt;
+    if (swap.alt !== undefined) slot.alt = swap.alt; else if (other) slot.alt = "";
     if (swap.fit !== undefined) slot.fit = swap.fit;
     if (slot.kind === "video") { delete slot.outMs; if (swap.outMs != null) slot.outMs = swap.outMs; }
   }
@@ -336,7 +338,8 @@ function outside(spec: MotionStudioSpec, markup: MotionMarkup, inside: (ref: str
     for (const { part, delay } of moversOf(k, members)) if (!inside(part)) { const list = moves.get(part); if (list) list.push(`${mark} ${delay}`); else moves.set(part, [`${mark} ${delay}`]); }
   }
   for (const [m, list] of moves) out[`motion of "${m}"`] = list.join();
-  for (const s of spec.slots) if (!freeSlots.has(s.id)) out[`slot "${s.id}"`] = JSON.stringify(s);
+  // The name of a selected part may leave the list of a slot, when the part itself is taken out.
+  for (const s of spec.slots) if (!freeSlots.has(s.id)) out[`slot "${s.id}"`] = JSON.stringify("alreadyShows" in s ? { ...s, alreadyShows: s.alreadyShows?.filter((p) => !inside(p)) } : s);
   const { html: _h, styles: _s, fit: _f, splits: _p, offsets: _o, tracks: _t, slots: _l, report: _r, ...whole } = spec;
   out["the settings of the whole piece"] = JSON.stringify(whole);
   return out;
@@ -363,6 +366,7 @@ function patchParts(spec: MotionStudioSpec, markup: MotionMarkup, scope: Scope, 
     const gone = (ref: string) => before.has(baseOf(ref)) && !markup.parts.has(baseOf(ref));
     for (const map of [spec.styles, spec.fit, spec.offsets, spec.splits ?? {}] as Record<string, unknown>[]) for (const ref of Object.keys(map)) if (gone(ref)) delete map[ref];
     spec.tracks = spec.tracks.filter((k) => !("part" in k.target && gone(k.target.part)));
+    for (const s of spec.slots) if ("alreadyShows" in s && s.alreadyShows?.some(gone)) { const left = s.alreadyShows.filter((p) => !gone(p)); if (left.length) s.alreadyShows = left; else delete s.alreadyShows; }
   }
   const inside = (ref: string) => scope.has(ref) || fresh.has(baseOf(ref));
   const put = <T>(map: Record<string, T>, changes: Record<string, T | null> | undefined, what: string) => {
@@ -433,11 +437,40 @@ function timingWarnings(before: MotionStudioSpec, after: MotionStudioSpec): Moti
     return [{ path: `tracks.${now.track}`, part: now.group, message: `${now.group}: ${now.prop} now finishes at ${Math.round(now.lastMs)} ms instead of ${Math.round(was.lastMs)} ms, because the copy went from ${plural(was.members, "piece")} to ${now.members} at the same stagger` }];
   });
 }
-function lengthWarnings(before: MotionStudioSpec, after: MotionStudioSpec): MotionIssue[] {
+/** Says so when new media has no description, or, after a patch, still has that of the old one. */
+function altWarnings(before: MotionStudioSpec, after: MotionStudioSpec, patched: boolean): MotionIssue[] {
   return after.slots.flatMap((s, i) => {
     const was = before.slots.find((x) => x.id === s.id);
-    return s.kind !== "text" && s.kind !== "audio" && was && was.kind === s.kind && was.alt === s.alt && s.alt && s.media && !same(was.media, s.media) ? [{ path: `slots.${i}.alt`, message: `slot "${s.id}" still has the alt text of the old ${s.kind}: "${s.alt}"` }] : [];
+    if (s.kind === "text" || s.kind === "audio" || !s.media || !was || was.kind !== s.kind || same(was.media, s.media)) return [];
+    if (!s.alt) return [{ path: `slots.${i}.alt`, message: `slot "${s.id}" has no alt text: the old one described the ${s.kind} that was replaced. Say what the new one shows, for people who cannot see it` }];
+    return patched && was.alt === s.alt ? [{ path: `slots.${i}.alt`, message: `slot "${s.id}" still has the alt text of the old ${s.kind}: "${s.alt}"` }] : [];
   });
+}
+
+/**
+ * What an edit does to the parts the reference's own pixels already show. New words or a new picture in one cannot be
+ * seen yet while those pixels are there. And once they are replaced, a part that shows again may itself be a cut.
+ */
+function coveredWarnings(before: MotionStudioSpec, after: MotionStudioSpec): MotionIssue[] {
+  const by = new Map<string, string[]>(), was = readMotionMarkup(before.html).markup, now = readMotionMarkup(after.html).markup;
+  for (const [slot, parts] of Object.entries(coveredParts(after, now))) for (const part of parts) by.set(part, [...(by.get(part) ?? []), slot]);
+  const hidden = (spec: MotionStudioSpec, markup: MotionMarkup) => new Set(Object.values(coveredParts(spec, markup)).flat().flatMap((p) => { const info = markup.parts.get(p); return info ? partsWithin(info.el) : []; }));
+  const old = hidden(before, was), still = hidden(after, now);
+  const cuts = [...old].filter((p) => !still.has(p)).flatMap((part) => { const id = now.parts.get(part)?.el.slot, s = after.slots.find((x) => x.id === id); return s && (s.kind === "image" || s.kind === "video") && s.media && s.provenance.from === "reference" ? [{ part, plain: s.kind === "image" && !!s.provenance.cutout }] : []; });
+  const list = cuts.slice(0, 6).map((c) => `"${c.part}"`).join(", ") + (cuts.length > 6 ? ` and ${cuts.length - 6} more` : ""), one = cuts.length === 1;
+  const shows: MotionIssue[] = cuts.length ? [{ path: "slots", part: cuts[0]!.part, message: `${list} now ${one ? "shows" : "show"}, and ${one ? "is" : "are"} still cut from the original${cuts.every((c) => c.plain) ? "" : `, with the old background around ${one ? "it" : "them"}`}. Replace ${one ? "it" : "them"} too` }] : [];
+  const media = (spec: MotionStudioSpec, markup: MotionMarkup, part: string) => { const info = markup.parts.get(part); return (info ? partsWithin(info.el) : []).map((p) => { const s = spec.slots.find((x) => x.id === markup.parts.get(p)?.el.slot); return s && "media" in s ? s.media : null; }); };
+  const says = (spec: MotionStudioSpec, markup: MotionMarkup, part: string) => {
+    const info = markup.parts.get(part), inside = info ? partsWithin(info.el) : [], members = membersIn(spec, markup);
+    return [...inside.map((p) => copyOf(spec, markup.parts.get(p)!.el)), ...spec.tracks.filter((k) => k.prop === "text" && moversOf(k, members).some((m) => inside.includes(m.part))).flatMap((k) => k.keys.map((key) => brandText(spec, String(key.v))))];
+  };
+  return [...shows, ...[...by].flatMap(([part, slots]) => {
+    const words = !same(says(before, was, part), says(after, now, part));
+    if (!words && same(media(before, was, part), media(after, now, part))) return [];
+    const what = after.slots.some((s) => s.kind === "video" && slots.includes(s.id)) ? "footage" : "picture", where = slots.map((s) => `"${s}"`).join(" and ");
+    return [{ path: "slots", part, message: words ? `the new words of "${part}" do not show yet: the ${what} in ${where} is cut from the original and has the old words in it. They show once that ${what} is replaced`
+      : `the new media of "${part}" does not show yet: the ${what} in ${where} is cut from the original and has the old one in it. It shows once that ${what} is replaced` }];
+  })];
 }
 
 /** Applies one edit to a spec that has passed validation. A refused edit changes nothing and says why. */
@@ -459,7 +492,16 @@ export function applyMotionEdit(spec: MotionStudioSpec, edit: MotionStudioEdit):
     if (!checked.ok) return refuse(checked.errors.slice(0, 8).map((x) => x.message).join("\n"));
     const known = new Set(edit.op === "copy" || edit.op === "rebrand" || edit.op === "patch" ? (() => { const was = validateMotionSpec(spec); return was.warnings.map((w) => w.message); })() : []);
     const fresh = checked.warnings.filter((w) => !known.has(w.message));
-    return { ok: true, spec: next, undo: { changes: changesBack(next, spec) }, touched: [...new Set(touched)], warnings: [...timingWarnings(spec, next), ...lengthWarnings(spec, next), ...fresh] };
+    let warnings = [...coveredWarnings(spec, next), ...timingWarnings(spec, next), ...altWarnings(spec, next, edit.op === "patch"), ...fresh];
+    if (edit.op === "rebrand") {
+      // Last, because all of the above goes by the old ids.
+      const ids = forgetWords(spec, next), again = ids.size ? validateMotionSpec(next) : checked, to = (ref: string) => ref.replace(/^[^.]+/, (id) => ids.get(id) ?? id);
+      if (!again.ok) return refuse(again.errors.slice(0, 8).map((x) => x.message).join("\n"));
+      touched = touched.map(to);
+      if (ids.size) warnings = warnings.map((w) => ({ ...w, ...(w.part === undefined ? {} : { part: to(w.part) }), message: w.message.replace(/[A-Za-z][\w-]*/g, (id) => ids.get(id) ?? id) }));
+      next.report = reportBefore(next.report);
+    }
+    return { ok: true, spec: next, undo: { changes: changesBack(next, spec) }, touched: [...new Set(touched)], warnings };
   } catch (e) {
     if (e instanceof Refused) return { ok: false, error: e.message };
     throw e;

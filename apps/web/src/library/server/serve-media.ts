@@ -49,8 +49,10 @@ const rangeStillValid = (req: Request, etag: string | null): boolean => {
  * current output version (`&v=`) is immutable; errors and stand-ins are not stored.
  */
 export async function serveMedia(root: string, segments: string[], req: Request, origin?: MediaOrigin): Promise<Response> {
-  const denied = rejectForeignCaller(req);
-  if (denied) return denied;
+  return rejectForeignCaller(req) ?? sendMedia(root, segments, req, origin);
+}
+/** `serveMedia` without its foreign-caller check, for the one route whose signed address replaces it (lib/auth/signed-media.ts). */
+export async function sendMedia(root: string, segments: string[], req: Request, origin?: MediaOrigin): Promise<Response> {
   const resolve = () => {
     try { return resolveMediaPath(root, segments.join("/")); }
     catch (e) { return new Response(null, { status: e instanceof MediaPathError ? e.status : 500, headers: { "cache-control": NO_STORE } }); }

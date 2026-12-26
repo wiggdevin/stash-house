@@ -1,4 +1,4 @@
-export type RoutePolicy = "auth" | "shared" | "self" | "owner" | "own" | "operator" | "fenced-4" | "fenced-5" | "fenced-6";
+export type RoutePolicy = "auth" | "shared" | "self" | "owner" | "own" | "operator" | "signed" | "fenced-4" | "fenced-5" | "fenced-6";
 
 const uniform = (policy: RoutePolicy, entries: Record<string, string>): Record<string, Partial<Record<string, RoutePolicy>>> =>
   Object.fromEntries(Object.entries(entries).map(([path, verbs]) => [path, Object.fromEntries(verbs.split(" ").map((v) => [v, policy]))]));
@@ -12,10 +12,17 @@ export const routePolicies: Record<string, Partial<Record<string, RoutePolicy>>>
     "/api/agent/conversations/[id]": "GET PATCH DELETE", "/api/agent/history": "GET",
     "/api/agent/loop": "POST", "/api/agent/loop/[id]/stop": "POST", "/api/agent/loop/lock": "POST",
     "/api/agent/conversations": "GET", "/api/agent/models": "GET", "/api/agent/research": "POST",
-    "/api/agent/undo": "GET POST", "/api/agent/video-to-component": "POST", "/api/agent/view": "POST",
+    "/api/agent/undo": "GET POST", "/api/agent/view": "POST",
     "/api/inspo/components": "POST", "/api/web-references/[setId]/[index]/save": "POST",
+    "/api/motion/call": "POST", "/api/motion/models": "GET", "/api/motion/runs": "POST", "/api/motion/runs/[id]": "GET DELETE",
+    ...prefix("/api/motion/projects", {
+      "": "GET POST", "/[id]": "GET", "/[id]/run": "GET POST DELETE", "/[id]/edit": "POST", "/[id]/undo": "POST", "/[id]/restore": "POST", "/[id]/media": "POST", "/[id]/looks": "POST DELETE",
+      "/[id]/versions/[revision]": "GET", "/[id]/versions/[revision]/export": "GET",
+    }),
     "/api/web-references/[setId]/[index]/thumb": "GET", "/api/web-references/search": "POST",
   }),
+  // Opened by a signature in the address instead of a session (signed-media.ts).
+  ...uniform("signed", { "/media/motion/[workspace]/[user]/[expires]/[signature]/[file]": "GET HEAD" }),
   ...uniform("auth", {
     ...prefix("/api/auth/", {
       "google/callback": "GET", "google/start": "GET", "invitations/accept": "POST", "invitations/revoke": "POST",
@@ -80,6 +87,7 @@ export const routePolicies: Record<string, Partial<Record<string, RoutePolicy>>>
 
 export const pagePolicies: Record<string, RoutePolicy> = {
   "/design": "self",
+  "/motion": "operator", "/motion/[id]": "operator",
   "/": "shared", "/b/[boardId]": "shared", "/boards": "shared", "/inbox": "shared", "/inspiration": "self", "/inspiration/[id]": "self", "/new": "shared", "/search": "shared",
   "/i/[itemId]": "shared", "/canvas": "shared", "/canvas/[canvasId]": "shared", "/agent-log": "owner",
   "/connect-agents": "fenced-5", "/connect-assistant": "fenced-5", "/connect-extension": "fenced-5", "/makes/site/[makeId]": "fenced-6",

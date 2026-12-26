@@ -38,6 +38,8 @@ export interface LoopReservation {
 interface AgentGlobals {
   runs: Map<string, LiveRun>; loops: Map<string, LoopReservation>; settling: Map<string, { scope: string; frameId: string }>;
   busy: Set<string>; jobs: Map<string, Promise<void>>; starting: number; recovered: boolean; shuttingDown?: boolean;
+  /** Runs that are not chat's (Motion Studio) and must also stop before the server drains. */
+  onExit?: Set<() => void>;
   /**
    * Interrupted runs of earlier server processes: true once a recovery pass finished (./recovery); a time when a pass
    * could not finish and a later chat may run it again.
@@ -362,4 +364,5 @@ export function liveRunForContext(actor: RunContext): LiveRun | undefined {
 export function stopAgentRunsForExit(): void {
   const g = agentGlobals(); g.shuttingDown = true;
   for (const run of [...g.runs.values()]) { try { run.shutdown?.(); } catch {} }
+  for (const stop of g.onExit ?? []) { try { stop(); } catch {} }
 }

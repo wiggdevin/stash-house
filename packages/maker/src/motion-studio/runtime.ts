@@ -25,6 +25,8 @@ export interface MotionDoc {
   crops: Readonly<Record<string, { readonly fit: string; readonly crop: MotionDocCrop }>>;
   videos: Readonly<Record<string, { readonly startMs: number; readonly inMs: number; readonly outMs?: number; readonly rate: number; readonly loop: boolean }>>;
   audio?: { startMs: number; inMs: number; volume: number };
+  /** By slot, the parts that can already be seen in its picture. They are not shown. */
+  covered?: Readonly<Record<string, readonly string[]>>;
   interactions: readonly MotionDocInteraction[];
 }
 export interface MotionOptions {
@@ -206,6 +208,8 @@ export function startMs(doc: Pick<MotionDoc, "interactions">): number {
   return doc.interactions[0]?.from ?? 0;
 }
 
+const coveredParts = (doc: Pick<MotionDoc, "covered">): string[] => Object.values(doc.covered ?? {}).flat();
+
 /** The first picture as CSS, for pages that show before the player runs, and the still for reduced motion. */
 export function firstFrameCss(doc: MotionDoc, counts: Readonly<Record<string, number>>): string {
   // Twice the class, so that the plain rules of another copy further down the page cannot win.
@@ -217,7 +221,7 @@ export function firstFrameCss(doc: MotionDoc, counts: Readonly<Record<string, nu
       if (css) out.push(`${scope} [data-part="${part}"]{${css}}`);
     }
     for (const scene of doc.scenes) for (const part of scene.parts) out.push(`${scope} [data-part="${part}"]{visibility:${sceneShows(scene, ms, doc.durationMs) ? "inherit" : "hidden"}}`);
-    for (const part of Object.keys(doc.fit)) if (doc.fit[part]?.mode === "stretch") out.push(`${scope} [data-part="${part}"]{visibility:hidden}`);
+    for (const part of [...Object.keys(doc.fit).filter((p) => doc.fit[p]?.mode === "stretch"), ...coveredParts(doc)]) out.push(`${scope} [data-part="${part}"]{visibility:hidden}`);
     return out.join("");
   };
   return `${rules(startMs(doc))}@media (prefers-reduced-motion:reduce){${rules(doc.stillMs)}}`;
@@ -303,7 +307,7 @@ export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOp
   const inkCache = new Map<string, Ink>(), fitCache = new Map<string, { key: string; scale: number }>();
   const waits = new Set<(why?: Error) => void>(), loads = new Set<(why?: Error) => void>(), settled = new Map<HTMLVideoElement, { at: number; time: number }>();
   const replaced = new Error("a later move replaced this one"), removed = new Error("the player was removed");
-  let parts = new Map<string, HTMLElement>(), holders = new Map<HTMLElement, HTMLElement[]>(), plan: MotionPlan = {}, media: { slot: string; el: HTMLElement }[] = [];
+  let parts = new Map<string, HTMLElement>(), holders = new Map<HTMLElement, HTMLElement[]>(), covered: HTMLElement[] = [], plan: MotionPlan = {}, media: { slot: string; el: HTMLElement }[] = [];
   let head = 0, goal: number | null = null, loop: { from: number; to: number } | null = null, speed = 1, frame = 0, last = 0, moving = false;
   let chosen: Set<string> | null = null, muted = true, dead = false, reduced = false;
   const cleanups: (() => void)[] = [];
@@ -332,8 +336,9 @@ export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOp
       if (el instanceof view.HTMLVideoElement) el.muted = true;
       media.push({ slot: el.dataset.media ?? "", el });
     });
-    const sceneParts = doc.scenes.flatMap((s) => s.parts.flatMap((p) => parts.get(p) ?? []));
-    for (const el of parts.values()) { const above = sceneParts.filter((s) => s.contains(el)); if (above.length) holders.set(el, above); }
+    covered = coveredParts(doc).flatMap((p) => parts.get(p) ?? []);
+    const switched = [...new Set([...doc.scenes.flatMap((s) => s.parts.flatMap((p) => parts.get(p) ?? [])), ...covered])];
+    for (const el of parts.values()) { const above = switched.filter((s) => s.contains(el)); if (above.length) holders.set(el, above); }
     plan = planMotion(doc, counts);
   }
 
@@ -388,6 +393,7 @@ export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOp
     head = clamp(ms, 0, doc.durationMs);
     const state = motionAt(doc, plan, head), active = new Set<HTMLElement>();
     for (const scene of doc.scenes) if (sceneShows(scene, head, doc.durationMs)) for (const p of scene.parts) { const el = parts.get(p); if (el) active.add(el); }
+    for (const el of covered) active.delete(el);
     for (const [part, el] of parts) {
       const values = state[part] ?? {}, fit = Object.hasOwn(doc.fit, part) ? doc.fit[part] : undefined;
       if (typeof values.text === "string") {
@@ -442,8 +448,9 @@ export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOp
       let at = -1, call = 0, paint = 0, early = false;
       // A server that cannot send part of a file puts the video back at its start and still says "seeked".
       const good = () => { if (Math.abs(el.currentTime - at) > 0.02) done(new Error(`the video in slot "${slot}" cannot be moved to ${ms()} ms; its server must answer byte range requests, or pass the video as a data: or blob: address`)); else { settled.set(el, { at, time: el.currentTime }); done(); } };
-      // "seeked" says that the frame is ready, and this callback that it is on the page.
-      const watch = () => { call = el.requestVideoFrameCallback(() => { if (el.seeking) { early = true; watch(); } else good(); }); };
+      // "seeked" says that the frame is ready, and this callback that it is on the page. Chrome can still go on showing the
+      // frame before it on a page that stands still, until something makes it draw the video again.
+      const watch = () => { call = el.requestVideoFrameCallback(() => { if (el.seeking) { early = true; watch(); } else { put(el, "will-change", el.style.willChange === "transform" ? "auto" : "transform"); paints(2, good); } }); };
       const paints = (n: number, then: () => void) => { paint = view.requestAnimationFrame(() => { if (n > 1) paints(n - 1, then); else then(); }); };
       const move = () => {
         at = aimed();
@@ -619,7 +626,8 @@ export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOp
   };
   for (const type of ["load", "loadedmetadata"]) { root.addEventListener(type, loaded, true); cleanups.push(() => root.removeEventListener(type, loaded, true)); }
   if (options.scaleToFit && stage !== root) {
-    const resize = () => { const k = Math.min(1, root.clientWidth / doc.width); if (k > 0) put(stage, "transform", k === 1 ? "none" : `scale(${k})`); };
+    // A height that ends inside a pixel would let the colour under the piece show along its lower edge, so the height goes up to the whole pixel.
+    const resize = () => { const k = Math.min(1, root.clientWidth / doc.width), down = Math.min(1, Math.ceil(k * doc.height - 0.01) / doc.height); if (k > 0) put(stage, "transform", k === 1 ? "none" : `scale(${k}, ${down})`); };
     const watch = new view.ResizeObserver(resize);
     resize(); watch.observe(root); cleanups.push(() => watch.disconnect());
   }
@@ -627,9 +635,11 @@ export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOp
   return {
     durationMs: doc.durationMs,
     async ready() {
-      const fonts = new Set<string>(), faces = page.fonts as FontFaceSet | undefined;
-      for (const el of parts.values()) if (el.textContent) { const s = getComputedStyle(el); fonts.add(`${s.fontStyle} ${s.fontWeight} 16px ${s.fontFamily}`); }
-      await Promise.all([...fonts].map((font) => faces?.load(font).catch(() => { throw new Error(`a font file for ${font} cannot be loaded`); })));
+      // A family can have a file for each script, so the browser has to know the words; those a track puts in later too.
+      const later = doc.tracks.flatMap((t) => (t.prop === "text" ? t.keys.map((k) => String(k.v)) : [])).join("");
+      const fonts = new Map<string, string>(), faces = page.fonts as FontFaceSet | undefined;
+      for (const el of parts.values()) if (el.textContent) { const s = getComputedStyle(el), font = `${s.fontStyle} ${s.fontWeight} 16px ${s.fontFamily}`; fonts.set(font, (fonts.get(font) ?? ` ${later}`) + cased(el.textContent, s.textTransform)); }
+      await Promise.all([...fonts].map(([font, text]) => faces?.load(font, text).catch(() => { throw new Error(`a font file for ${font} cannot be loaded`); })));
       await faces?.ready;
       await Promise.all(media.map(({ slot, el }) => {
         if (el instanceof view.HTMLImageElement && el.getAttribute("src")) return el.decode().catch(() => { throw new Error(`the picture in slot "${slot}" cannot be loaded`); });

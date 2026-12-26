@@ -4,7 +4,7 @@ import { GenProviderSchema, type GenProvider } from "@stash/schema";
 
 export interface AgentServerConfig {
   provider: GenProvider; paidRunOptIn: boolean; dailyCap: number; mockCredits: number;
-  claudeBin: string; codexBin: string; agyBin: string; runTimeoutMs: number; idleMs: number; canvasReadMs: number;
+  claudeBin: string; codexBin: string; agyBin: string; /** The DeepSeek wrapper of the motion runs; null when the operator has not set one up. */ deepseekBin: string | null; runTimeoutMs: number; idleMs: number; canvasReadMs: number;
 }
 export const paidRunAllowed = (c: Pick<AgentServerConfig, "provider" | "paidRunOptIn">): boolean => c.provider === "mock" || c.paidRunOptIn;
 
@@ -24,7 +24,7 @@ export function agentServerConfig(settings: Record<string, string | undefined> =
     provider: provider.data, paidRunOptIn: settings.STASH_GEN_PAID_RUN === "1",
     dailyCap: num(settings.STASH_GEN_DAILY_CAP, 20), mockCredits: num(settings.STASH_MOCK_GEN_CREDITS, 0),
     claudeBin: settings.STASH_CLAUDE_BIN || "claude", codexBin: settings.STASH_CODEX_BIN || "codex",
-    agyBin: settings.STASH_AGY_BIN || join(homedir(), ".local", "bin", "agy"), runTimeoutMs: ceiling,
+    agyBin: settings.STASH_AGY_BIN || join(homedir(), ".local", "bin", "agy"), deepseekBin: settings.STASH_DEEPSEEK_BIN || null, runTimeoutMs: ceiling,
     idleMs: Math.min(num(settings.STASH_AGENT_IDLE_MS, AGENT_RUN_IDLE_MS, 1, TIMER_MAX_MS), ceiling),
     canvasReadMs: num(settings.STASH_AGENT_CANVAS_READ_MS, 4000, 1),
   };
