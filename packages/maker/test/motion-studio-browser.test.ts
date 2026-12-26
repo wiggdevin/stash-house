@@ -191,8 +191,8 @@ describe.skipIf(!testChromium())("Motion Studio in a browser", { timeout: 60_000
     await come([10, 10, 10]);
     await part("one").click(); await part("two").click(); await come([110, 110, 10]);
     await part("three").hover(); await come([110, 110, 20]);
-    await page.mouse.down(); await come([110, 110, 14]); await page.mouse.up(); await come([110, 110, 10]);
-    await page.mouse.move(690, 490); await part("one").click(); await come([10, 110, 10]);
+    await page.mouse.down(); await come([110, 110, 14]); await page.mouse.up(); await come([110, 110, 20]);
+    await page.mouse.move(690, 490); await come([110, 110, 10]); await part("one").click(); await come([10, 110, 10]);
     return seen;
   }
 
@@ -240,6 +240,78 @@ describe.skipIf(!testChromium())("Motion Studio in a browser", { timeout: 60_000
     expect(await lefts(react.page, "#n0 .sm-stage")).toEqual([10, 110, 10]);
     await html.page.close(); await react.page.close(); clean();
   }, 60_000);
+
+  it("lets go of a press only for the pointer or key that began it, and for a cancel or a lost focus", async () => {
+    const { page } = await fromDisk(exportMotionHtml(good(toggles())), { hasTouch: true }), cdp = await page.context().newCDPSession(page), box = (await page.locator('[data-part="three"]').boundingBox())!;
+    const button = { x: box.x + 20, y: box.y + 15, id: 1 }, other = { x: box.x + 200, y: box.y + 15, id: 2 }, touch = (type: string, ...touchPoints: object[]) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints } as never), third = async () => (await lefts(page))[2];
+    const holds = async () => { await page.waitForTimeout(250); expect(await third()).toBe(14); }, comes = (x: number) => expect.poll(third, { timeout: 5000 }).toBe(x);
+    await page.waitForFunction(() => !player.playing());
+    // Two fingers: the second one comes and goes beside the button. A tap leaves no hover behind.
+    await touch("touchStart", button); await comes(14); await touch("touchStart", button, other); await touch("touchMove", button); await holds(); await touch("touchEnd"); await comes(10); await page.waitForTimeout(500); expect(await third()).toBe(10);
+    await touch("touchStart", button); await comes(14); await touch("touchCancel"); await comes(10); await page.waitForTimeout(500); expect(await third()).toBe(10);
+    // Keyboard: another key, or the mouse beside it.
+    await page.focus('[data-part="two"]'); await page.keyboard.press("Tab"); await comes(20);
+    await page.keyboard.down(" "); await comes(14); await page.keyboard.press("Shift"); await holds();
+    await page.evaluate(() => window.dispatchEvent(new window.PointerEvent("pointerup", { pointerId: 1 }))); await holds(); await page.keyboard.up(" "); await comes(20);
+    await page.keyboard.down("Enter"); await comes(14); await page.evaluate(() => document.activeElement.blur()); await comes(10); await page.keyboard.up("Enter");
+    // Mouse and pen: a key that is let go meanwhile.
+    for (const pointerType of ["mouse", "pen"]) {
+      const at = (type: string, p: { x: number; y: number }) => cdp.send("Input.dispatchMouseEvent", { type, x: p.x, y: p.y, button: type === "mouseMoved" ? "none" : "left", clickCount: 1, pointerType } as never);
+      await at("mouseMoved", button); await comes(20); await at("mousePressed", button); await comes(14); await page.keyboard.press("Shift"); await holds();
+      await at("mouseReleased", button); await comes(20); await at("mouseMoved", { x: 690, y: 490 }); await comes(10);
+    }
+    await page.close(); clean();
+  }, 60_000);
+
+  it.each(["owned", "shared"])("shows the hover again after a press on it, and rest after leaving (parts: %s)", async (kind) => {
+    const s = toggles(); if (kind === "shared") { s.interactions = s.interactions.slice(3).map(({ owns: _, ...i }) => i); }
+    // Where the press starts does not look like rest here, and leaving still does.
+    s.tracks.at(-1)!.keys[2]!.v = 6;
+    for (const reducedMotion of [undefined, "reduce"] as const) {
+      const { page } = await fromDisk(exportMotionHtml(good(s)), reducedMotion && { reducedMotion }), third = async () => (await lefts(page))[2], comes = async (x: number) => { await expect.poll(third, { timeout: 5000 }).toBe(x); await page.waitForTimeout(200); expect(await third()).toBe(x); };
+      const over = () => page.hover('[data-part="three"]'), away = () => page.mouse.move(690, 490);
+      for (let n = 0; n < 2; n++) { await over(); await comes(20); await page.mouse.down(); await comes(14); await page.mouse.up(); await comes(20); await away(); await comes(10); }
+      await over(); await page.mouse.down(); await comes(14); await away(); await comes(14); await page.mouse.up(); await comes(10);
+      // Leaving while the press is still on its way back.
+      await over(); await page.mouse.down(); await comes(14); await page.mouse.up(); await away(); await comes(10);
+      // A time that was set stays, whatever is let go after it.
+      await over(); await page.mouse.down(); await comes(14); await page.evaluate(() => player.seek(400)); await page.mouse.up(); await page.waitForTimeout(300); expect(await page.evaluate(() => player.currentMs())).toBe(400);
+      await page.close();
+    }
+    clean();
+  }, 60_000);
+
+  it("keeps a press through new copy in the component, and lets go of it after", async () => {
+    const s = toggles(); s.html = s.html.replace('data-part="panel">', 'data-part="panel"><p data-part="note" data-slot="note"></p>'); s.styles.note = { position: "absolute", left: 200, top: 10, width: 80, height: 20 }; s.fit.note = { mode: "shrink" }; s.slots.push({ id: "note", kind: "text", value: "Hello" });
+    const { page } = await hydrated(exportMotionReact(good(s)), "Toggles", [{}]), third = async () => (await lefts(page, "#n0 .sm-stage"))[2], comes = (x: number) => expect.poll(third, { timeout: 5000 }).toBe(x);
+    const redraw = async (note: string) => { await page.evaluate((n) => window.draw([{ note: n }]), note); await page.waitForFunction((n) => document.querySelector('[data-part="note"]').textContent === n, note); await page.waitForTimeout(100); };
+    await page.hover('#n0 [data-part="three"]'); await comes(20); await page.mouse.down(); await comes(14); await redraw("One"); expect(await third()).toBe(14); await page.mouse.up(); await comes(20); await page.mouse.move(690, 490); await comes(10);
+    await page.focus('#n0 [data-part="three"]'); await page.keyboard.down("Enter"); await comes(14); await redraw("Two"); await page.keyboard.press("Shift"); await page.waitForTimeout(200); expect(await third()).toBe(14); await page.keyboard.up("Enter"); await expect.poll(third, { timeout: 5000 }).not.toBe(14);
+    expect(await page.evaluate(() => window.errors)).toEqual([]); await page.close(); clean();
+  }, 60_000);
+
+  const make = (...interactions: object[]) => exportMotionHtml(good({ ...card(), markers: marks(["a", 0], ["b", 200], ["c", 400]), interactions })), click = { id: "c", trigger: "click", part: "card", from: "a", to: "b" };
+  const hold = (page: Page, part: string, key: string) => page.evaluate(([p, k]) => { const el = document.querySelector(`[data-part="${p}"]`); el.focus(); return [false, true, true].map((repeat) => !el.dispatchEvent(new window.KeyboardEvent("keydown", { key: k, repeat, bubbles: true, cancelable: true }))); }, [part, key]);
+  it("answers a key that is kept down once, and never scrolls the page with it", async () => {
+    const { page } = await fromDisk(make(click)), settled = (ms: number) => page.waitForFunction((t) => player.currentMs() === t && !player.playing(), ms, { timeout: 3000 });
+    expect(await hold(page, "card", " ")).toEqual([true, true, true]); await settled(200); expect(await hold(page, "card", "Enter")).toEqual([true, true, true]); await settled(0); await page.close();
+    // A button repeats Enter by itself.
+    const native = await fromDisk(make({ ...click, part: "add" })); await native.page.focus('[data-part="add"]'); for (let i = 0; i < 4; i++) await native.page.keyboard.down("Enter"); await native.page.keyboard.up("Enter"); await native.page.waitForFunction(() => player.currentMs() === 200 && !player.playing(), undefined, { timeout: 3000 }); await native.page.close();
+    clean();
+  });
+  it("does not scroll the page while a part that is no button is pressed with Space", async () => {
+    const press = await fromDisk(make({ ...click, trigger: "press" })); expect(await hold(press.page, "card", " ")).toEqual([true, true, true]); await press.page.waitForFunction(() => player.currentMs() === 200); await press.page.close(); clean();
+  });
+
+  it("names a part that is clicked or pressed a button, whatever else it reacts to", async () => {
+    const hover = { id: "h", trigger: "hover", part: "card", from: "a", to: "b" }, act = (trigger: string) => ({ id: "x", trigger, part: "card", from: "b", to: "c" }), look = (page: Page) => page.evaluate(() => { const el = document.querySelector('[data-part="card"]'); return [el.getAttribute("role"), el.getAttribute("tabindex")]; });
+    const plain = card(); plain.html = plain.html.replace('role="group" ', "");
+    for (const [html, role, ...interactions] of [[plain.html, "button", hover, act("click")], [plain.html, "button", act("press"), hover], [plain.html, null, hover], [card().html, "group", hover, act("click")]] as const) {
+      const { page } = await fromDisk(exportMotionHtml(good({ ...plain, html, markers: marks(["a", 0], ["b", 200], ["c", 400]), interactions })));
+      expect(await look(page)).toEqual([role, "0"]); await page.evaluate(() => player.refresh()); expect(await look(page)).toEqual([role, "0"]); await page.evaluate(() => player.destroy()); expect(await look(page)).toEqual([role === "group" ? "group" : null, null]); await page.close();
+    }
+    clean();
+  });
 
   /** A font that comes with Next.js, so that none is kept here. */
   const testFont = () => { const dir = join(dirname(need.resolve("next/package.json")), "dist/compiled/@vercel/og"); return readFileSync(join(dir, readdirSync(dir).find((f) => f.endsWith(".ttf"))!)); };
