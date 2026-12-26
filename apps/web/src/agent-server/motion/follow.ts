@@ -68,7 +68,8 @@ function replay(scope: StoreScope, rows: MotionRun[]): MotionRunEvent[] {
   const end = (): MotionRunEvent => {
     if (last.status === "running") return { type: "error", code: "lost", message: "This run cannot be followed from here." };
     if (last.audit) return { type: "done", check: checkOf(last) };
-    if (last.status === "stopped" && (wanted || !stored)) return { type: "error", code: "stopped", message: "The run was stopped." };
+    // A stopped fix round was cut short, although the version before it is stored.
+    if (last.status === "stopped" && (wanted || !stored || (last.role === "maker" && runs.length > 1))) return { type: "error", code: "stopped", message: "The run was stopped." };
     if (!stored) return { type: "error", code: last.status, message: "The run ended without a new version." };
     // The last maker stored something nobody looked at, or an auditor left no report. A maker that did nothing leaves the findings open.
     return { type: "done", check: !wanted ? null : last.given && last.role === "maker" && motionRunStored(last).revision === null && !last.answers ? "open" : "unfinished" };

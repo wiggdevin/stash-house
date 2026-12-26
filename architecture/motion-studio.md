@@ -35,6 +35,10 @@ Code is the source; this note holds the rules it must keep.
   request and what every run was told, oldest first; the last word counts, and quoted text is copy. The stored words are
   for the person; how to fix it goes only in the answer to the model.
   A piece made longer than its video by such states misses the score's length gate.
+- With no auditor, the maker gets one fix round (`loop.ts`) when its stored version is a measured miss with a correction
+  the run can act on, or (for a run on the whole piece) has an interaction warning. No fix round for a pass, a score that
+  is missing or not full, or a length that interaction states made. It is an ordinary maker run with no findings; its
+  brief says it is a fix round, and the run ends unchecked (`check: null`).
 - Motion pages and routes have the `operator` policy.
 - DeepSeek makes but never audits, and its runs end within 20 minutes.
 - After changing `runtime.ts` run `pnpm --filter @stash/maker embed:motion-runtime`.

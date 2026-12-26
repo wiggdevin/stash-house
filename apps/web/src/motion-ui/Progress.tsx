@@ -13,6 +13,8 @@ export interface Progress {
   audits: Record<number, MotionAuditView>;
   lastAudit?: number;
   checks: number;
+  /** The maker is at its one further turn, with no auditor. */
+  fixing?: boolean;
   done?: Extract<RunEvent, { type: "done" }>;
 }
 
@@ -20,6 +22,8 @@ export function advance(p: Progress, event: RunEvent): Progress {
   switch (event.type) {
     case "phase": return { ...p, phase: event.phase, measuring: event.phase === measuring ? p.version?.revision : p.measuring };
     case "seat": return { ...p, phase: "", seats: { ...p.seats, [event.role]: event.status },
+      // A maker seen again after its end, with nobody auditing.
+      fixing: p.fixing || (event.role === "maker" && p.seats.maker !== undefined && p.seats.maker !== "Working" && !p.input.lineup.some(s => s.role === "auditor")),
       // The maker can be Done while scoring continues. The next seat waits for it.
       measuring: event.status === "Working" ? undefined : p.measuring };
     case "version": {
@@ -60,7 +64,7 @@ export function activity(p: Progress, models?: Model[]) {
   const name = labelFor(models, working.model);
   const count = p.lastAudit && p.audits[p.lastAudit]?.findings.length;
   let task = working.role === "auditor" ? "comparing it with the video" : count
-    ? `working on ${count} ${count === 1 ? "finding" : "findings"}` : "making it";
+    ? `working on ${count} ${count === 1 ? "finding" : "findings"}` : p.fixing ? "fixing what the first version missed" : "making it";
   if (p.phase && !["Starting", "Working on the component", "Fixing what the check found"].includes(p.phase))
     task = p.phase[0]!.toLowerCase() + p.phase.slice(1);
   return `${name} is ${task}`;
@@ -75,7 +79,7 @@ export function Seats({ progress: p, models, running }: { progress: Progress; mo
         if (role === "maker" && p.seats.auditor === "Working" && p.checks < p.input.fixRounds) status = "Next if needed";
       } else if (status === "Working" || status === "Waiting") status = "Stopped";
       return <li key={role} className="flex items-center justify-between gap-float">
-        <span><span className="text-muted-foreground">{role === "maker" ? "Maker" : "Auditor"} · </span>{labelFor(models, model)}</span>
+        <span><span className="text-muted-foreground">{role === "auditor" ? "Auditor" : p.fixing ? "Maker, fix round" : "Maker"} · </span>{labelFor(models, model)}</span>
         <span className={status === "Working" ? "font-medium" : "text-muted-foreground"}>{status}</span>
       </li>;
     })}

@@ -92,6 +92,19 @@ describe.skipIf(!resolveFfmpeg() || !resolveChromium())("DeepSeek's 20 minutes",
     expect(events.at(-1)).toMatchObject({ note: expect.stringMatching(/^DeepSeek's 20 minutes for one run are used up/) });
     expect([rows.map((r) => r.role), views(p.id), openProject(scope(), p.id).run]).toEqual([["maker", "auditor", "maker", "auditor"], [[1, "open", "fix"], [2, "open", "fix"]], null]);
   }, 120_000);
+  it("cover the fix round of a maker without an auditor too", async () => {
+    const asked = { instruction: "Add a hover.", lineup: [{ model: DEEPSEEK, role: "maker" }] };
+    const p = project(undefined, clip()); seats([{ calls: make }, { calls: [...read, look, patch] }], []);
+    clock([14, 1]);
+    await lines(await begin(p.id, asked));
+    const given = runsOf(p.id).map((r) => (r.deadlineAt - r.createdAt) / 1000);
+    expect([given.length, given[1]! <= 340, given[1]! > 300]).toEqual([2, true, true]);
+    vi.restoreAllMocks();
+    const q = project(undefined, clip()); seats([{ exit: 9 }, { exit: 9 }, { calls: make }], []); // Two runs are counted already.
+    clock([17]);
+    const events = await lines(await begin(q.id, asked));
+    expect([runsOf(q.id).length, story(events).at(-1)]).toEqual([1, "done: null"]); expect(events.at(-1)).toMatchObject({ note: expect.stringMatching(/^DeepSeek's 20 minutes/) });
+  }, 120_000);
   it("start no fix turn with less than three minutes to work", async () => {
     const p = project(undefined, clip()); seats([{ calls: make }, { exit: 9 }], [fix]);
     clock([17]);

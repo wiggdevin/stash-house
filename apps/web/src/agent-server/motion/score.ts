@@ -72,10 +72,13 @@ const unreadIntro = (footage: boolean) => `Could not be read, so nobody knows ye
 /** What the list of unread checks may count on, however long the corrections are. */
 const UNREAD_BYTES = 700;
 const unreadLine = (u: UnreadCheck): string => `${u.part === null ? "the video" : words(u.part)}, ${u.move !== null ? `"${words(u.move)}", ` : u.kind === "footage" ? "footage, " : unreadPart(u) ? "its whole path, " : ""}${u.startMs} to ${u.endMs} ms: ${reason(u)}`;
+/** The corrections a run could act on: all of them, or those about its parts. */
+export const correctionsFor = (s: StoredScore, only: ((part: string) => boolean) | null): string[] =>
+  (s.verdict === "not_fully_measured" ? [] : only ? s.corrections.filter((c) => partsNamed(c).some(only)) : s.corrections);
 /** The measured facts for a model, in at most `maxBytes`. With a selection it gets only the corrections it could act on, and what is unread about those parts or about no part. */
 export function measuredLines(s: StoredScore, revision: number, only: ((part: string) => boolean) | null, maxBytes: number): string {
   const { moves, parts } = s.motion, tally = (t: typeof moves, what: string) => `${t.matched} of ${t.of} ${what} match${t.notMeasured ? ` and ${t.notMeasured} could not be compared` : ""}`;
-  const open = s.verdict === "not_fully_measured", mine = open ? [] : only ? s.corrections.filter((c) => partsNamed(c).some(only)) : s.corrections, away = open ? 0 : s.more + s.corrections.length - mine.length;
+  const open = s.verdict === "not_fully_measured", mine = correctionsFor(s, only), away = open ? 0 : s.more + s.corrections.length - mine.length;
   const listed = only ? s.unread.filter((u) => { const part = unreadPart(u); return part === null || only(part); }) : s.unread, unlisted = openCount(s) - listed.length;
   const intro = [
     `MEASURED: the server drew revision ${revision} and compared it with the video, frame by frame.`,

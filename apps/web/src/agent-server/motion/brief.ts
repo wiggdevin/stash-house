@@ -29,6 +29,9 @@ export function pieces(text: string, max: number): string[] {
   }
 }
 
+/** For the one further turn a maker gets when nobody audits its work (loop.ts). */
+const REPAIR = "A FIX ROUND: your piece is stored, and it does not yet do all it should. Fix what holds in the measured corrections and remarks here, and keep the rest as it is. A piece longer than the video because of its interaction states is meant to be: do not shorten it. Adding an interaction or a marker takes the whole spec, with motion_submit_spec.";
+
 /** A small spec that passes the check; a test holds it to that. */
 export const FORMAT_EXAMPLE: MotionStudioSpec = {
   version: 2, width: 640, height: 360, durationMs: 2200, background: "#ffffff",
@@ -166,7 +169,7 @@ export function briefPagesNeeded(project: MotionProject, run: MotionRun, base: M
   return pages.map((_, i) => i + 1).filter((n) => !narrow || n <= task || n > pages.length - spec);
 }
 function layout(project: MotionProject, run: MotionRun, base: MotionBase | null): Layout {
-  const { source: s } = project, specJson = base?.specJson, auditor = run.role === "auditor", room = BRIEF_PAGE_BYTES - HEAD_BYTES, measured = project.brief.flatMap((t) => pieces(t, room)), spec = specJson ? pieces(specJson, room) : [], shown = auditor ? null : measuredOf(run, base);
+  const { source: s } = project, specJson = base?.specJson, auditor = run.role === "auditor", room = BRIEF_PAGE_BYTES - HEAD_BYTES, measured = project.brief.flatMap((t) => pieces(t, room)), spec = specJson ? pieces(specJson, room) : [], shown = auditor ? null : measuredOf(run, base), repair = !auditor && !run.given && !run.auditor && run.loopId !== run.id;
   const range = (from: number, n: number) => (n === 1 ? `page ${from}` : `pages ${from} to ${from + n - 1}`);
   const task = (own: number) => [
     `Video: ${s.width}x${s.height}, ${s.durationMs} ms, ${s.fps} frames a second. ${own > 1 ? `The task and the spec format: ${range(1, own)}. ` : ""}${measured.length ? `Measurements: ${range(own + 1, measured.length)}.` : "There are no measurements."}${spec.length ? ` The stored spec (revision ${run.baseRevision}): ${range(own + 1 + measured.length, spec.length)}, to be joined end to end.` : " No spec is stored yet."}`,
@@ -174,6 +177,7 @@ function layout(project: MotionProject, run: MotionRun, base: MotionBase | null)
     ...(run.instruction ? [`${auditor ? "What the maker was asked for" : "For this run"}:\n${run.instruction}`] : []),
     ...(run.selection ? [`${auditor ? "The maker could only change these parts and what is inside them, so report only on them" : "This run may only change these parts and what is inside them"}: ${run.selection.join(", ")}.${run.selection.some((p) => p.includes(".")) ? " A name with a number is one letter or word of a split part, counted from 0." : ""}`] : []),
     ...(run.role === "maker" && run.given ? [`${FIXING}\n\nTHE FINDINGS\n${SAID_NOTE}\n${findingLines(run.given)}`] : []),
+    ...(repair ? [`${REPAIR}${base?.warnings.length ? `\nWhat the server remarked when it stored it:\n${base.warnings.map((w) => `- ${w}`).join("\n")}` : ""}`] : []),
     ...(shown ? [`${shown}\n${WISH}`] : []),
     ...(auditor ? ["You compare the stored spec with the video and report what differs with motion_report_audit. You cannot change the spec.", ...auditOf(run, base)] : [
       `Your work starts from revision ${run.baseRevision}: send baseRevision ${run.baseRevision}. After each accepted change the answer names the new revision to use.`]),
