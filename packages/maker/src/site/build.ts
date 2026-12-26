@@ -3,10 +3,11 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileS
 import { extname, join } from "node:path";
 import { parse, parseFragment, serializeOuter } from "parse5";
 import { SITE_BUILD_MAX_BYTES, SITE_FONT_FILES_MAX, SITE_MEDIA_MAX, SITE_SECTION_ATTR, type MadeFrom, type SitePageInfo, type SiteSpec } from "@stash/schema";
-import { attrVal, elementsInOrder, escAttr, idAllocator, isEl, pageDocument, pageFile, safeClassTokens, type HtmlElement, type HtmlNode } from "./html";
+import { attrVal, elementsInOrder, elementText, escAttr, idAllocator, isEl, pageDocument, pageFile, safeClassTokens, type HtmlElement, type HtmlNode } from "./html";
 import { duplicateIdWarning, sanitizeFragment, type ElementSource, type MediaRef, type MediaSlot } from "./sanitize";
 import { copyScrollRuntime, SCROLL_FALLBACK_CSS, ScrollRuntimeError } from "./scroll";
-import { compileSiteCss, type SiteFontFace } from "./tailwind";
+import { IOS_ICON_MEDIA, IOS_ICON_NAMES, nearIconNames, verifiedIosIconFile } from "./icons";
+import { compileSiteCss, isIosIconClass, type SiteFontFace } from "./tailwind";
 
 export class SiteBuildError extends Error {}
 export class BoundMediaMissing extends SiteBuildError { constructor(readonly itemIds: string[]) { super(`a file this version uses is gone from the site's media folder (${itemIds.join(", ")}); allow the item again or rebuild the site`); } }
@@ -324,6 +325,19 @@ export function planSiteFonts(input: Pick<SiteBuildInput, "fonts" | "defaultFont
 export const preparedFontBytes = (plan: PreparedFonts, mediaDir: string): number =>
   plan.fonts.faces.reduce((n, f) => { const name = f.src.slice(6), pinned = join(mediaDir, name); return n + statSync(existsSync(pinned) ? pinned : plan.copies.get(name) ?? pinned).size; }, 0);
 
+/** Icons whose name is not in the icon font: they would show as cut-off words. */
+export function iconNameWarnings(docs: readonly { path?: string; file: string; html: string }[]): string[] {
+  const out: string[] = [];
+  for (const d of docs) for (const el of elementsInOrder(parse(d.html) as unknown as HtmlNode)) {
+    if (!(attrVal(el, "class")?.split(/\s+/) ?? []).some(isIosIconClass)) continue;
+    const name = (elementText(el) ?? "").trim();
+    if (IOS_ICON_NAMES.has(name)) continue;
+    const near = nearIconNames(name);
+    addWarnings(out, [`page "${d.file.replace(/\.html$/, "")}": unknown icon "${name.slice(0, 40)}"${near.length ? `; close names: ${near.join(", ")}` : ""}`]);
+  }
+  return out.slice(0, 12);
+}
+
 const POPOVER_PLACEMENT_CSS = `
 /* stash panels: open beside the button that opens them */
 @layer base {
@@ -364,6 +378,7 @@ export async function finishSite(
   for (const face of fonts.faces) { const name = face.src.slice(6), file = plan.copies.get(name); bytes += file ? copyOnce(file, input.mediaDir, name, input.newMediaDir) : statSync(join(input.mediaDir, name)).size; }
   for (const id of fonts.itemIds) sources.set(`${id}#font`, { itemId: id, part: null, role: "font" });
   warnings.push(...(fonts.warnings ?? []));
+  if ([...classes].some(isIosIconClass)) { bytes += copyOnce(verifiedIosIconFile(), input.mediaDir, IOS_ICON_MEDIA, input.newMediaDir); addWarnings(warnings, iconNameWarnings(docs)); }
   const scroll = input.spec.mode === "scroll";
   const css = (await compileSiteCss(classes, { palette: input.spec.palette, families: fonts.families, faces: fonts.faces, defaultFamily: fonts.defaultFamily }, input.tailwindDir)) + siteCssTail(scroll, docs);
   if (scroll) { try { bytes += copyScrollRuntime(input.outDir); } catch (e) { if (e instanceof ScrollRuntimeError) throw new SiteBuildError(e.message); throw e; } }
