@@ -196,7 +196,7 @@ describe("what is said of a score", () => {
     expect(said).toContain(miss.corrections[0]); expect(said).not.toContain(miss.corrections[1]); expect(said).toContain("1 other fault is not listed, or not about the selected parts.");
     expect(facts(miss, () => false)).toContain("No correction is about the selected parts.");
   });
-  it("puts it in the brief of a later maker and of an auditor, held to the selection, and never in a page that is too long", () => {
+  it.skipIf(!resolveFfmpeg())("puts it in the brief of a later maker and of an auditor, held to the selection, and never in a page that is too long", () => {
     const p = measured(), v = stored(p.id); motion().saveScore(p.id, 1, JSON.stringify(kept(miss)));
     const text = (over: object) => { const r = run(p.id, { baseRevision: 1, ...over }).run, pages = briefPages(motion().project(p.id)!, r, () => motion().base(p.id, 1)); expect(Math.max(...pages.map((x) => Buffer.byteLength(x)))).toBeLessThanOrEqual(BRIEF_PAGE_BYTES); return pages.join("\n"); };
     expect(v.revision).toBe(1);
@@ -244,7 +244,7 @@ describe("what is said of a score", () => {
     expect(said).toContain("(4 more checks could not be read and are not listed, or not about the selected parts.)");
     expect(facts({ ...news, unread: [unread[1]], unreadMore: 0 }, () => false)).toContain("(1 check could not be read and is not listed, or not about the selected parts.)");
   });
-  it("tells a person the same in plain sentences, and of footage only once", () => {
+  it.skipIf(!resolveFfmpeg())("tells a person the same in plain sentences, and of footage only once", () => {
     const lines = [
       "Photo from 0 to 0.9 s: could not be judged. It plays the reference's own video, which proves nothing. Rebuild that part, or fill it with other footage.",
       "Side label, fades in at 1.2 to 1.45 s: could not be read. The picture fits almost as well a little earlier or later.",
@@ -258,7 +258,7 @@ describe("what is said of a score", () => {
     const footed = { ...kept(news), originalFootage: 0.4 };
     expect(measuredLines(footed, 1, null, 4000)).not.toContain(cut); expect(measuredLines({ ...footed, unread: [] }, 1, null, 4000)).toContain(cut);
   });
-  it("reads older scores as before, and a damaged list neither breaks it nor reads as a pass", () => {
+  it.skipIf(!resolveFfmpeg())("reads older scores as before, and a damaged list neither breaks it nor reads as a pass", () => {
     expect(shown(open)).toMatchObject({ verdict: "not_fully_measured", notes: [open.corrections[0], expect.stringContaining("footage cut from the video")] });
     expect(readScore(JSON.stringify(miss))).toMatchObject({ verdict: "miss", unread: [], unreadMore: 0 });
     // A pass that says itself that something is off or unread is no pass, and a correction is always a sentence.

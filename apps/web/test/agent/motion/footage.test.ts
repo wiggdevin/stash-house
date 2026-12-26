@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it } from "vitest";
 import { getStore, saveUpload } from "@stash/data";
+import { resolveFfmpeg } from "@stash/maker/clip";
 import type { Measurement } from "@stash/maker/motion-studio/measurement";
 import type { MotionStudioSlot, MotionStudioSpec } from "@stash/schema";
 import { footageNotes, originalFootage } from "@/agent-server/motion/footage";
@@ -63,7 +64,7 @@ describe("footage that stands in for making it", () => {
     expect(names({ x: 0.28, y: 0.4, width: 0.15, height: 0.2 }, 0, 400)).toEqual(["s1.early"]);
     expect(names({ x: 0, y: 0, width: 1, height: 1 }, 500, 1000)).toEqual(["s1.bar", "s1.late", "s1.dot"]);
   });
-  it("tells the maker on a hand-in and keeps the share with every version, however that came to be", async () => {
+  it.skipIf(!resolveFfmpeg())("tells the maker on a hand-in and keeps the share with every version, however that came to be", async () => {
     const source = clip(), p = motion().createProject({ title: "Clip", request: "", source, brief: [], measured: { measurement: JSON.stringify(measured()), summary: { shots: [], unmeasured: [] } } }), r = informed(p.id);
     const out = await send(r, "motion_submit_spec", { baseRevision: 0, spec: covers({}, film({ media: null, startMs: undefined, inMs: undefined, outMs: undefined, provenance: { from: "reference", frameMs: 0, region: { x: 0, y: 0, width: 1, height: 1 } } } as Partial<MotionStudioSlot>)) });
     expect(out.status).toBe(200); expect(out.text).toContain("100% of this piece"); expect(out.text).toContain("s1.bar (surface");

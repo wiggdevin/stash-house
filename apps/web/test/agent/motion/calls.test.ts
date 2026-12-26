@@ -87,7 +87,7 @@ describe("motion calls", () => {
     // Revision 1 is its own, so its page in the brief does not hold up its next change.
     expect((await send(r, "motion_submit_spec", { baseRevision: 1, spec: spec() })).text).toContain("revision 2");
   });
-  it("asks a selection run for the task and the stored spec only, and counts no failed look at the video", async () => {
+  it.skipIf(!resolveFfmpeg())("asks a selection run for the task and the stored spec only, and counts no failed look at the video", async () => {
     const p = project(); await send(informed(p.id), "motion_submit_spec", { baseRevision: 0, spec: spec() });
     const r = run(p.id, { baseRevision: 1, selection: ["card"] }), hand = () => send(r, "motion_patch_spec", { baseRevision: 1, patch: fade() }), all = pageCount(motion().project(p.id)!), needed = r.run.pagesNeeded;
     // Its two pages of measurements are the ones it may leave out.
@@ -173,7 +173,7 @@ describe("what a model is told", () => {
     expect(kept.length).toBeGreaterThan(10); expect(kept.filter((l) => !messages.has(l))).toEqual([]);
     expect(kept.length + Number(more?.[1] ?? 0)).toBe(messages.size);
   });
-  it("teaches a spec and a patch that pass the check, and the rules for what may be made", async () => {
+  it.skipIf(!resolveFfmpeg())("teaches a spec and a patch that pass the check, and the rules for what may be made", async () => {
     const p = project(), r = informed(p.id);
     const done = (await send(r, "motion_submit_spec", { baseRevision: 0, spec: FORMAT_EXAMPLE })).text!;
     expect(done).toContain("Stored as revision 1 (" + motion().version(p.id, 1)!.bytes + " bytes). A further change must send baseRevision 1.");
