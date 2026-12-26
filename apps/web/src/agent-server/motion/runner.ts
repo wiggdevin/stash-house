@@ -30,6 +30,8 @@ const MAX_STREAM = MOTION_RUN_LIMITS.writes * MOTION_STUDIO_LIMITS.maxBytes * 64
 export const MAX_LIVE = 4;
 /** How long a CLI that said it is done may take to end by itself, so that its exit code is its own. */
 const EXIT_WAIT_MS = 3000;
+/** How long the calls under way get to clean up once their run has ended. Within the time that Stop waits. */
+const CALLS_WAIT_MS = 5000;
 
 export type MotionStopCode = "stopped" | "deadline" | "spawn_failed" | "tool_violation" | "too_large" | "refused" | "time_limit" | "agent_error" | "nothing_stored" | "stale";
 export interface MotionCallReport { tool: string; atMs: number; ms: number | null; ok: boolean | null; /** What a refused call was told. */ problem?: string }
@@ -50,7 +52,7 @@ export interface MotionReport {
   answer: string;
 }
 export interface LiveMotionRun { scope: StoreScope; projectId: string; /** Runs that belong together (loop.ts) share it. */ loopId: string; report: MotionReport; settled: Promise<void>; stop(code: "stopped" | "deadline" | "stale"): void; exit(): void;
-  /** Aborted when the run ends, so that the work of a call under way ends with it. */ signal: AbortSignal;
+  /** Aborted when the run ends, so that the work of a call under way ends with it. */ signal: AbortSignal; /** Those calls. */ calls: Set<Promise<unknown>>;
   /** The pictures for the look as they were when the person started it, for all its seats. */ looks: Promise<readonly Buffer[]>;
   /** Call it as soon as the run has stored a version: it tells the screen and starts the measuring. Null: this version is not one to measure. */
   stored(v: MotionVersion): Promise<StoredScore | null> | null;
@@ -178,6 +180,7 @@ export function startMotionRun(scope: StoreScope, req: MotionRunRequest, opts: {
     const closing = (async () => {
       for (let ms = 100; !closeRow(); ms = Math.min(ms * 2, 10_000)) { if (ms === 100) console.warn("[motion] the run could not be closed in the database; trying again"); await sleep(ms, undefined, { ref: false }); }
     })();
+    const quiet = Promise.race([Promise.allSettled(live.calls), sleep(CALLS_WAIT_MS, undefined, { ref: false })]);
     if (wait && child) await Promise.race([ended, sleep(EXIT_WAIT_MS, undefined, { ref: false }), hurried]);
     stopping = true;
     for (const s of [child?.stdin, child?.stdout, child?.stderr]) s?.destroy();
@@ -188,7 +191,7 @@ export function startMotionRun(scope: StoreScope, req: MotionRunRequest, opts: {
     if (credential) safe(() => removeRunCredential(credential!), "credential cleanup failed");
     safe(() => rmSync(pidFile, { force: true }), "process list cleanup failed");
     if (entry.runner === "agy-cli") safe(() => removeAgyHome(join(workRoot, "agy", runId)), "home cleanup failed");
-    await closing;
+    await closing; await quiet;
     // Its time counts as the run's: the seat stays open until the last score is there.
     await scored;
     report.settledAt = Date.now(); live.looks = Promise.resolve([]);
@@ -236,7 +239,7 @@ export function startMotionRun(scope: StoreScope, req: MotionRunRequest, opts: {
   const outOfTime = () => { scoring.abort(); fail("deadline", "The run used all its time."); };
   const timer = setTimeout(outOfTime, Math.max(0, run.deadlineAt - Date.now()));
   const live: LiveMotionRun = {
-    scope, projectId: req.projectId, loopId: run.loopId, report, settled, stored, untold: null, signal: calling.signal, looks: opts.looks ?? looksNow(scope, store, req.projectId),
+    scope, projectId: req.projectId, loopId: run.loopId, report, settled, stored, untold: null, signal: calling.signal, calls: new Set(), looks: opts.looks ?? looksNow(scope, store, req.projectId),
     stop(code) {
       hurry();
       if (code === "stopped") scoring.abort();

@@ -23,10 +23,13 @@ const LOOKS_GIVEN = "The maker was also given pictures that show how the piece s
 const text = (t: string): MotionCallResponse => ({ text: t, images: [] });
 
 export async function motionCall(scope: StoreScope, runId: string, token: string, tool: MotionToolName, input: unknown, signal: AbortSignal): Promise<MotionCallResponse> {
-  const store = openMotionStore(scope), run = store.takeCall(runId, token, tool), over = motionGlobals().runs.get(runId)?.signal;
-  try { return await answer(scope, store, run, token, tool, input, over ? AbortSignal.any([signal, over]) : signal); }
+  const store = openMotionStore(scope), run = store.takeCall(runId, token, tool), live = motionGlobals().runs.get(runId), over = live?.signal;
+  const work = answer(scope, store, run, token, tool, input, over ? AbortSignal.any([signal, over]) : signal);
+  live?.calls.add(work);
+  try { return await work; }
   // The end of its run ended the work of this call too; how that work failed says nothing.
   catch (e) { if (over?.aborted && !(e instanceof AgentHttpError)) throw over.reason; throw e; }
+  finally { live?.calls.delete(work); }
 }
 async function answer(scope: StoreScope, store: MotionStore, run: MotionRun, token: string, tool: MotionToolName, input: unknown, signal: AbortSignal): Promise<MotionCallResponse> {
   const runId = run.id, project = store.project(run.projectId)!;
@@ -117,7 +120,7 @@ async function commit(h: Handing, sent: Checked, base: MotionStudioSpec | null, 
     if (hidden.length) return refuse(hidden);
     const measured = store.measurement(project.id), remarks = [...kept.notes, ...footageNotes(checked.spec, measured ? (JSON.parse(measured) as Measurement) : null), ...filled.notes], v = store.commitVersion(run.id, h.token, h.tool, h.baseRevision, { ...checked.draft, warnings: [...new Set([...remarks, ...(only ? sent.draft : checked.draft).warnings ?? []])] });
     // From here on the version is stored. Its score is told when it is there, and nothing goes wrong without it.
-    const live = motionGlobals().runs.get(run.id), scoring = live?.stored(v) ?? null, images = sheets(filled.cuts).catch(() => []);
+    const live = motionGlobals().runs.get(run.id), scoring = live?.stored(v) ?? null, images = sheets(filled.cuts, h.signal).catch(() => []);
     const done = `Stored as revision ${v.revision} (${v.bytes} bytes). A further change must send baseRevision ${v.revision}.${pictures(filled.cuts)}`;
     const said = `${done}${scoring ? await scoreNote(run, v, scoring, h.until, h.signal, BRIEF_PAGE_BYTES - Buffer.byteLength(done)) : ""}`;
     return { text: v.warnings.length ? listProblems(`${said}\n\nThe check has these remarks. They do not stop anything; look at them if you have time:`, v.warnings, BRIEF_PAGE_BYTES) : said, images: await images };
@@ -153,9 +156,12 @@ async function lateScore(run: MotionRun, stored: () => MotionVersion | null, unt
   return score ? factsFor(run, stored()!, score, room) : "";
 }
 const pictures = (cuts: readonly Cut[]) => (cuts.length ? `\nPictures cut from the video: ${cuts.slice(0, CUTS_ON_A_SHEET * SHEETS).map((c, i) => `${i + 1} = ${c.slot}, ${c.width}x${c.height} pixels ${c.endMs === undefined ? `at ${c.atMs} ms` : `of footage from ${c.atMs} to ${c.endMs} ms, its first frame shown`}${c.cutout ? ", background taken away" : ""}`).join("; ")}. Look at them in the picture with this answer, where they stand on grey, and small ones are enlarged. If one shows the wrong thing, is cut off or is blurred, send its slot again in a patch with media null and a better frameMs or region.` : "");
-const sheets = async (cuts: readonly Cut[]): Promise<MotionCallResponse["images"]> => {
+const sheets = async (cuts: readonly Cut[], signal: AbortSignal): Promise<MotionCallResponse["images"]> => {
   const out: MotionCallResponse["images"] = [];
-  for (let at = 0; at < Math.min(cuts.length, CUTS_ON_A_SHEET * SHEETS); at += CUTS_ON_A_SHEET) out.push({ data: (await cropSheet(cuts.slice(at, at + CUTS_ON_A_SHEET).map((c, i) => ({ label: `${at + i + 1}   ${c.slot}`, png: c.png })))).toString("base64"), mimeType: "image/jpeg" });
+  for (let at = 0; at < Math.min(cuts.length, CUTS_ON_A_SHEET * SHEETS); at += CUTS_ON_A_SHEET) {
+    signal.throwIfAborted();
+    out.push({ data: (await cropSheet(cuts.slice(at, at + CUTS_ON_A_SHEET).map((c, i) => ({ label: `${at + i + 1}   ${c.slot}`, png: c.png })))).toString("base64"), mimeType: "image/jpeg" });
+  }
   return out;
 };
 

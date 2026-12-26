@@ -5,20 +5,22 @@ import { dirname, join } from "node:path";
 import sharp from "sharp";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { POST as call } from "@/app/api/motion/call/route";
+import { motionCall } from "@/agent-server/motion/calls";
 import { liveLoopOf } from "@/agent-server/motion/loop";
 import { addLook, openProject, removeLook } from "@/agent-server/motion/projects";
 import { stopMotionRun, type LiveMotionRun } from "@/agent-server/motion/runner";
 import { motionGlobals } from "@/agent-server/motion/state";
 import { agentGlobals } from "@/agent-server/state";
 import { post, sleep } from "../server/helpers";
-import { headers, informed, motion, plan, project, run, runRoutes, scope, send, tempStores } from "./kit";
+import { headers, informed, motion, plan, project, run, runRoutes, scope, send, spec, tempStores } from "./kit";
 
-const view = vi.hoisted(() => ({ sheet: null as null | ((signal: AbortSignal) => Promise<unknown>) }));
-vi.mock("@/agent-server/motion/frames", async (real) => { const m = await real<typeof import("@/agent-server/motion/frames")>(); return { ...m, contactSheet: (...a: Parameters<typeof m.contactSheet>) => (view.sheet ? view.sheet(a[3]) : m.contactSheet(...a)) }; });
+const view = vi.hoisted(() => ({ sheet: null as null | ((signal: AbortSignal) => Promise<unknown>), crops: null as null | (() => void), cuts: null as null | number }));
+vi.mock("@/agent-server/motion/frames", async (real) => { const m = await real<typeof import("@/agent-server/motion/frames")>(); return { ...m, contactSheet: (...a: Parameters<typeof m.contactSheet>) => (view.sheet ? view.sheet(a[3]) : m.contactSheet(...a)), cropSheet: async (...a: Parameters<typeof m.cropSheet>) => { if (!view.crops) return m.cropSheet(...a); view.crops(); return Buffer.from("x"); } }; });
+vi.mock("@/agent-server/motion/slots", async (real) => { const m = await real<typeof import("@/agent-server/motion/slots")>(); return { ...m, fillSlots: (...a: Parameters<typeof m.fillSlots>) => (view.cuts === null ? m.fillSlots(...a) : Promise.resolve({ spec: a[2], notes: [], cuts: Array.from({ length: view.cuts }, () => ({ slot: "photo", width: 1, height: 1, atMs: 0, cutout: false, png: Buffer.alloc(0) })) })) }; });
 
 tempStores("motion-stop");
 const { begin, end } = runRoutes(), lineup = [{ model: "deepseek-flash", role: "maker" }];
-afterEach(() => { view.sheet = null; });
+afterEach(() => { view.sheet = view.crops = view.cuts = null; });
 const until = async (ok: () => boolean) => { for (let i = 0; !ok(); i++) { if (i > 500) throw new Error("waited too long"); await sleep(20); } };
 const token = (runId: string) => readFileSync(join(dirname(process.env.STASH_DB!), "agent-run-credentials", runId, "credential"), "utf8");
 /** A run at work that does nothing by itself. */
@@ -28,7 +30,7 @@ async function working(p = project()) {
   return { p, id, res, r: { run: { id }, token: token(id) } };
 }
 /** A run as the routes see it, with nothing behind it. */
-const fake = (over: Partial<LiveMotionRun> = {}, settledAt: number | null = 1) => ({ scope: scope(), projectId: "p", loopId: "first", report: { settledAt, finishedAt: 1 }, settled: Promise.resolve(), stop: vi.fn(), exit: vi.fn(), ...over }) as unknown as LiveMotionRun;
+const fake = (over: Partial<LiveMotionRun> = {}, settledAt: number | null = 1) => ({ scope: scope(), projectId: "p", loopId: "first", report: { settledAt, finishedAt: 1 }, settled: Promise.resolve(), calls: new Set(), stop: vi.fn(), exit: vi.fn(), ...over }) as unknown as LiveMotionRun;
 
 describe("Stop", () => {
   it("names the run it is meant for, and leaves another one alone", async () => {
@@ -61,6 +63,21 @@ describe("Stop", () => {
     expect(await answer).toMatchObject({ status: 409, code: "stopped" });
     expect(motion().run(id)!.framesSeen).toEqual([]);
   }, 20_000);
+  it("is over only when the call under way has cleaned up, and doesn't wait for one that never ends", async () => {
+    for (const cleans of [true, false]) {
+      const { p, id, r } = await working(); let begun = false, clean = false;
+      view.sheet = (signal) => new Promise((_, no) => { begun = true; if (cleans) signal.addEventListener("abort", () => setTimeout(() => { clean = true; no(new Error("killed")); }, 4400)); });
+      void send(r, "motion_view_frames", { timesMs: [0] });
+      await until(() => begun);
+      expect([(await end(p.id, id)).status, clean]).toEqual([200, cleans]);
+    }
+  }, 40_000);
+  it("makes no more sheets of the cuts for a caller who is gone", async () => {
+    const p = project(), r = informed(p.id), gone = new AbortController(), made = vi.fn(() => gone.abort());
+    view.cuts = 60; view.crops = made;
+    await motionCall(scope(), r.run.id, r.token, "motion_submit_spec", { baseRevision: 0, spec: spec() }, gone.signal);
+    expect([made.mock.calls.length, motion().project(p.id)!.revision]).toEqual([1, 1]);
+  });
 });
 
 it("signals only runs that have not ended when the server goes", () => {
