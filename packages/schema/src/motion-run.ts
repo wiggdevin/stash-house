@@ -86,8 +86,10 @@ export function motionToolsFor(role: MotionRole, selection: readonly string[] | 
 }
 
 export const MotionCallRequestSchema = z.strictObject({ tool: z.enum(MOTION_TOOL_NAMES as [MotionToolName, ...MotionToolName[]]), input: z.unknown() });
+/** The most pictures one answer brings. A run can be shown as many with each of its calls: pages of the brief bring pictures of the look each time they are read. */
+export const MOTION_CALL_IMAGES = 4;
 /** What the MCP server gets back: text for the model, and pictures for a frame sheet. */
-export const MotionCallResponseSchema = z.object({ text: z.string(), images: z.array(z.object({ data: z.string(), mimeType: z.literal("image/jpeg") })).max(4).default([]) });
+export const MotionCallResponseSchema = z.object({ text: z.string(), images: z.array(z.object({ data: z.string(), mimeType: z.literal("image/jpeg") })).max(MOTION_CALL_IMAGES).default([]) });
 export type MotionCallResponse = z.infer<typeof MotionCallResponseSchema>;
 export const MOTION_RUN_HEADER = "x-stash-motion-run", MOTION_CREDENTIAL_HEADER = "x-stash-motion-credential";
 /** Room for the largest spec with every character written as a six-byte JSON escape, plus the envelope. */
@@ -95,5 +97,3 @@ export const MOTION_CALL_MAX_BYTES = 6 * MOTION_STUDIO_LIMITS.maxBytes + 64 * 10
 
 export const MotionRunStatusSchema = z.enum(["running", "done", "stopped", "failed", "expired"]);
 export type MotionRunStatus = z.infer<typeof MotionRunStatusSchema>;
-/** Room for every picture a run can be shown: up to 4 with each of its 80 calls. Pages of the brief bring pictures of the look each time they are read. */
-export const MOTION_RECEIPTS_MAX = 320;

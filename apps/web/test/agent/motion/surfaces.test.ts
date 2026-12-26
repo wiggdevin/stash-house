@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { MOTION_RECEIPTS_MAX, MOTION_STUDIO_LIMITS, MOTION_TOOL_NAMES, motionModelEntry, type MotionToolName } from "@stash/schema";
+import { MOTION_STUDIO_LIMITS, MOTION_TOOL_NAMES, motionModelEntry, type MotionToolName } from "@stash/schema";
 import { agyConfig, agyHookScript } from "@/agent-server/drivers/agy";
 import { checkCodexInventory, codexConfigToml, handleCodex, lockedCatalog } from "@/agent-server/drivers/codex";
 import type { Sink } from "@/agent-server/drivers/types";
@@ -34,7 +34,7 @@ describe("motion runs through the chat drivers", () => {
   });
   it("lets Antigravity open every picture a run can be given, from each tool that gives one", () => {
     const s = motionSurface(motionModelEntry("gemini-4-neon-high"), later());
-    expect([...s.sight].sort()).toEqual(["motion_get_brief", "motion_patch_spec", "motion_submit_spec", "motion_view_frames"]); expect(s.imageReads).toBe(MOTION_RECEIPTS_MAX);
+    expect([...s.sight].sort()).toEqual(["motion_get_brief", "motion_patch_spec", "motion_submit_spec", "motion_view_frames"]); expect([s.imageReads, motionSurface(motionModelEntry("gemini-4-neon-high"), later(), 95).imageReads]).toEqual([320, 380]);
   });
   it("Antigravity's guard lets a maximum-size hand-in through and nothing from chat", () => {
     const s = motionSurface(motionModelEntry("gemini-4-neon-high"), later()), dir = mkdtempSync(join(tmpdir(), "motion-hook-")), hook = join(dir, "hook.mjs");

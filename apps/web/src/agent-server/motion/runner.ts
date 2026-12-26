@@ -260,9 +260,9 @@ export function startMotionRun(scope: StoreScope, req: MotionRunRequest, opts: {
         : run.baseRevision > 0 ? "Improve the stored motion spec as the brief asks. Start with motion_get_brief, page 1." : "Rebuild the video in the brief as a motion spec. Start with motion_get_brief, page 1.",
       mcp: {
         command: process.execPath, args: [join(/*turbopackIgnore: true*/ repoRoot(), "packages", "agent", "bin", MCP_SCRIPT)],
-        env: { ...(process.env.PATH ? { PATH: process.env.PATH } : {}), STASH_API: `http://127.0.0.1:${new URL(opts.apiBase).port}/api`, STASH_AGENT_PIDFILE: pidFile, STASH_MOTION_RUN: runId, STASH_MOTION_CREDENTIAL_FILE: credential, STASH_MOTION_TOOLS: run.tools.join(",") },
+        env: { ...(process.env.PATH ? { PATH: process.env.PATH } : {}), STASH_API: `http://127.0.0.1:${new URL(opts.apiBase).port}/api`, STASH_AGENT_PIDFILE: pidFile, STASH_MOTION_RUN: runId, STASH_MOTION_CREDENTIAL_FILE: credential, STASH_MOTION_TOOLS: run.tools.join(","), STASH_MOTION_CALLS: String(calls) },
       },
-      workRoot, conversationId: runId, allowed, own, stopped: () => finished, surface: motionSurface(entry, run.deadlineAt),
+      workRoot, conversationId: runId, allowed, own, stopped: () => finished, surface: motionSurface(entry, run.deadlineAt, calls),
     });
     if (finished) return;
     if (run.deadlineAt - Date.now() < 1000) return outOfTime();
