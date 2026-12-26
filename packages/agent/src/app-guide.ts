@@ -67,7 +67,7 @@ export const APP_GUIDE: Record<AppGuideTopic, { title: string; lines: GuideLine[
     lines: [
       { text: "Site frames come in Desktop 1440 (1440 × 900), Tablet 820 (820 × 1180), Phone 390 (390 × 844) and iPhone app 390 (390 × 844).", source: "packages/schema/src/maker/makes.ts", evidence: '{ id: "site-tablet", makeType: "site", label: "Tablet 820", width: 820, height: 1180 }' },
       { text: "A site the chat builds with no frame given gets a new Desktop 1440 frame.", source: "packages/agent/src/maker/site.ts", evidence: 'const PRESET = "site-desktop";' },
-      { text: "A site built into an existing site frame (one the chat made or the user selected) keeps that frame and its size.", source: "packages/agent/src/maker/site.ts", evidence: "return { id: frame.id, makeId: frame.makeId, created: false };" },
+      { text: "A site built into an existing site frame (one the chat made or the user selected) keeps that frame and its size. A phone app turns it into an iPhone frame.", source: "packages/agent/src/maker/site.ts", evidence: "return { id: frame.id, makeId: frame.makeId, created: false };" },
       { text: "view_frame renders a site frame at the frame's own width.", source: "apps/web/src/agent-server/view.ts", evidence: "const width = siteView?.width ?? sheet?.width ?? Math.round(snap.frame.width);" },
       { text: "Its site option can render the site at width 1440 or 390 instead, with a scroll position.", source: "packages/schema/src/maker/site.ts", evidence: "width: z.union([z.literal(1440), z.literal(390)]).optional()," },
     ],

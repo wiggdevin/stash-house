@@ -1,4 +1,4 @@
-import { createFrame, findFreeCentre, FRAME_DUPLICATE_GAP, frameChildIds, getFrame, isSitePageView, listFrames, resizeFrame, setFrameMake, showSitePages, sitePageViewRefusal } from "@stash/doc";
+import { createFrame, findFreeCentre, FRAME_DUPLICATE_GAP, frameChildIds, getFrame, isSitePageView, listFrames, remove, resizeFrame, setFrameMake, showSitePages, sitePageViewRefusal } from "@stash/doc";
 import { SITE_REVIEW_VIEWS, expandSiteRows, framePreset, ItemKindSchema, SITE_SECTION_HTML_MAX, type SiteAgentWriteOp, type SiteWriteOp, MakeIdSchema, MakeResponseSchema, SITE_DIRECTION_PATTERN_MAX, SITE_DIRECTION_PATTERNS_MIN, SITE_DIRECTION_REFS_MAX, SITE_DIRECTION_SEQUENCE_MAX, SITE_DIRECTION_SKIP_MAX, SITE_DIRECTION_TYPE_MAX, SITE_READ_MAX_BYTES, SITE_SPEC_KEPT_WARNINGS, SiteDuplicateResponseSchema, SiteReadThemedSchema, SiteStateSchema, SiteWriteResponseSchema, type AgentToolInput, type SiteReadFragment, type SiteReadThemed, type SiteState } from "@stash/schema";
 import { z } from "zod";
 import { CanvasWriteRefused, ToolError } from "../errors";
@@ -7,7 +7,7 @@ import type { Doc } from "yjs";
 import { isOutsideAgent, runWithCanvasCap } from "../room";
 import { resolvedSelection } from "../seen";
 import { untrusted } from "../untrusted";
-import { appProblems } from "./app-check";
+import { appProblems, type Screen } from "./app-check";
 import { EXACT_PALETTE_KINDS, paletteCopies, paletteCopyWarnings } from "./palette-copy";
 import type { ToolContext, ToolHandlers } from "../tools";
 import { apiFetch, checkLinks, cleanupLeft, currentCanvas, editRefusal, flushOk, makeLeft, MAX_VIEW_CALLS, needCanvas, origin, post, refundMakerBudget, retake, siteEditRefusal, takeBack, takeMakerBudget, unconfirmedRemoval } from "./http";
@@ -84,22 +84,38 @@ function siteFrame(ctx: ToolContext, input: AgentToolInput<"build_site">): { id:
     return { id, makeId: null, created: true };
   } catch (e) { refundMakerBudget(ctx, "nodes"); throw e; }
 }
-const screenProblems = (screens: Parameters<typeof appProblems>[0]) => { const found = appProblems(screens); return found.length ? { screenProblems: found } : {}; };
-/** Gives a phone app's frame its iPhone look and shows every screen beside it. The frames, home first; nothing for a site. */
-function showApp(ctx: ToolContext, doc: Doc, ownerId: string, makeId: string, app: boolean, pages: readonly { path: string; title: string }[]): { screenFrameIds: string[] } | Record<string, never> {
+const screenProblems = (screens: readonly Screen[]) => { const found = appProblems(screens); return found.length ? { screenProblems: found } : {}; };
+/** Whole screens replaced by a change are judged as screens; added parts and new classes only on their lettering. */
+function changedScreens(ops: readonly SiteWriteOp[], pages: readonly { path: string; sections: readonly { key: string | null }[] | null }[]): Screen[] {
+  return ops.flatMap((o): Screen[] => {
+    if (o.op === "insert") return [{ path: o.page, html: o.html, part: true }];
+    if (o.op === "class") return o.add?.length ? [{ path: `${o.page} ${o.stashId}`, html: `<i class="${o.add.join(" ").replaceAll('"', "")}">`, part: true }] : [];
+    if (o.op !== "section") return [];
+    const only = pages.find((p) => p.sections?.length === 1 && p.sections[0]!.key === o.key);
+    return [only ? { path: only.path, html: o.html } : { path: o.key, html: o.html, part: true }];
+  });
+}
+type ShownApp = { screenFrameIds?: string[]; removedScreens?: string[] };
+/** Gives a phone app's frame its iPhone look and shows every screen beside it, and only those. The frames, home first; nothing for a site. */
+function showApp(ctx: ToolContext, doc: Doc, ownerId: string, makeId: string, app: boolean, pages: readonly { path: string; title: string }[]): ShownApp {
   const owner = getFrame(doc, ownerId);
   if (!owner || owner.makeId !== makeId || (!app && owner.device !== "iphone")) return {};
-  const shown = () => new Map(listFrames(doc).filter((f) => isSitePageView(f) && f.makeId === makeId).map((f) => [f.sitePage!, f.id]));
+  if (owner.locked && owner.device !== "iphone") throw new ToolError(`frame ${ownerId} was locked meanwhile`);
+  const views = () => listFrames(doc).filter((f) => isSitePageView(f) && f.makeId === makeId), shown = () => new Map(views().map((f) => [f.sitePage!, f.id]));
+  // A screen the app no longer has would only say that its page is gone.
+  const gone = views().filter((f) => !f.locked && !pages.some((p) => p.path === f.sitePage)), other = views().filter((f) => f.device !== "iphone" && !gone.includes(f));
   const missing = pages.filter((p) => p.path !== "index" && !shown().has(p.path)).length;
   takeMakerBudget(ctx, "nodes", missing);
   try {
     runWithCanvasCap(ctx, doc, (t) => t.transact(() => {
       if (owner.device !== "iphone") resizeFrame(t, ownerId, { presetId: APP_PRESET }, origin(ctx));
+      if (gone.length) remove(t, gone.map((f) => f.id), origin(ctx));
+      for (const f of other) resizeFrame(t, f.id, { presetId: APP_PRESET }, origin(ctx));
       showSitePages(t, ownerId, pages, origin(ctx));
     }, origin(ctx)));
   } catch (e) { refundMakerBudget(ctx, "nodes", missing); throw e; }
-  const views = shown();
-  return { screenFrameIds: [ownerId, ...pages.flatMap((p) => { const id = p.path === "index" ? undefined : views.get(p.path); return id ? [id] : []; })] };
+  const now = shown();
+  return { screenFrameIds: [ownerId, ...pages.flatMap((p) => { const id = p.path === "index" ? undefined : now.get(p.path); return id ? [id] : []; })], ...(gone.length ? { removedScreens: gone.map((f) => f.sitePage!) } : {}) };
 }
 async function ownSiteMake(ctx: ToolContext, makeId: string, hint: string): Promise<void> {
   const { doc, canvasId } = canvasOf(ctx), state = await api(ctx, `/makes/${makeId}/site`, SiteStateSchema);
@@ -286,15 +302,15 @@ export const handlers: Pick<ToolHandlers, Names> = {
       throw new ToolError(`the site was built (make ${makeId}, rev ${out.version.rev}) but frame ${frame.id} is gone from the canvas`);
     }
     // The site is built and linked by now, so trouble with the look or the other screens is a warning, not a failure.
-    let screens: { screenFrameIds: string[] } | Record<string, never> = {}, screenWarnings: string[] = [];
-    try { await take(); screens = showApp(ctx, doc, frame.id, makeId, !!input.app, pagesOf(out.state)); if (screens.screenFrameIds) await ctx.flush?.(doc); }
+    let screens: ShownApp = {}, screenWarnings: string[] = [];
+    try { await take(); const placed = showApp(ctx, doc, frame.id, makeId, !!input.app, pagesOf(out.state)); if (placed.screenFrameIds) await ctx.flush?.(doc); screens = placed; }
     catch (e) { screenWarnings = [`the app is built, but not every screen shows on the canvas (${e instanceof Error ? e.message : String(e)}); tell the user`]; }
     const source = input.direction?.palette.source, copied = source === "exact" || source === "given" ? [] : await copyWarnings(ctx, makeId, out.version.rev, sel.refs);
     return untrusted({
       makeId, frameId: frame.id, frameCreated: frame.created, ...siteReview(ctx, frame.id, makeId), rev: out.version.rev,
       ...screens,
       pages: pagesOf(out.state).map((p, i) => ({ ...p, preview: `/makes/site/${makeId}/${out.version.rev}/${out.version.pages[i]?.file ?? `${p.path}.html`}` })),
-      warnings: [...out.version.warnings, ...screenWarnings, ...directionWarnings, ...copied], ...(screens.screenFrameIds ? screenProblems(input.pages.map((p) => ({ path: p.path, html: p.sections.map((s) => s.html).join("\n") }))) : {}), note: out.version.note, ...(input.direction ? { direction: input.direction } : {}),
+      warnings: [...out.version.warnings, ...screenWarnings, ...directionWarnings, ...copied], ...(input.app || getFrame(doc, frame.id)?.device === "iphone" ? screenProblems(input.pages.map((p, i) => ({ path: (out.state.pages.length === input.pages.length ? out.state.pages[i]?.path : undefined) ?? p.path, html: p.sections.map((s) => s.html).join("\n") }))) : {}), note: out.version.note, ...(input.direction ? { direction: input.direction } : {}),
     });
   },
   async edit_site(ctx, input) {
@@ -314,7 +330,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
     if (!src) throw new ToolError(`frame ${input.frameId} is not on this canvas. ${nothing}`);
     if (src.makeType !== "site") throw new ToolError(`frame ${src.id} is a ${src.makeType} frame, not a site frame. ${nothing}`);
     if (isSitePageView(src)) throw new ToolError(`${sitePageViewRefusal(src)}. ${nothing}`);
-    const why = editRefusal(ctx, doc, src.id);
+    const why = siteEditRefusal(ctx, doc, src.id);
     if (why) throw new ToolError(`${why}. Copy a site whose frame you made or the user selected. ${nothing}`);
     if (!boundSiteMake(ctx, src.id)) throw new ToolError(`frame ${src.id} has no site yet; build it first. ${nothing}`);
     const site = await selectedSite(ctx, src.id);
@@ -345,7 +361,10 @@ export const handlers: Pick<ToolHandlers, Names> = {
     const at = findFreeCentre(cur, { near: { x: now.left + now.width + FRAME_DUPLICATE_GAP, y: now.top }, width: now.width, height: now.height, gap: FRAME_DUPLICATE_GAP });
     try { createFrame(cur, { id: frameId, makeType: "site", presetId: now.presetId, width: now.width, height: now.height, name: input.title ?? `${now.name} copy`.slice(0, 200), background: now.background, x: at.x, y: at.y, makeId: copyId, device: now.device }, origin(ctx)); } catch { return drop("the copy could not be placed on the canvas."); }
     try { await ctx.flush?.(cur); } catch { throw new ToolError(`frame ${frameId} with site make ${copyId} was placed, but the canvas did not confirm it was saved; check the canvas before copying again.`); }
-    return untrusted({ frameId, makeId: copyId, rev: out.version.rev, sourceFrameId: src.id, sourceMakeId: site.makeId, sourceRev: out.sourceRev });
+    let screens: ShownApp = {}, warnings: string[] = [];
+    try { const placed = showApp(ctx, cur, frameId, copyId, false, pagesOf(out.state)); if (placed.screenFrameIds) await ctx.flush?.(cur); screens = placed; }
+    catch (e) { warnings = [`the app is copied, but not every screen shows on the canvas (${e instanceof Error ? e.message : String(e)}); tell the user`]; }
+    return untrusted({ ...screens, ...(warnings.length ? { warnings } : {}), frameId, makeId: copyId, rev: out.version.rev, sourceFrameId: src.id, sourceMakeId: site.makeId, sourceRev: out.sourceRev });
   },
   async read_site(ctx, input) {
     if (input.section !== undefined && input.page === undefined) throw new ToolError("a section filter needs its page: pass page as well");
@@ -379,7 +398,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
     const copied = !out.unchanged && input.ops.some((o) => o.op === "palette")
       ? await selectedReferences(ctx).then((sel) => copyWarnings(ctx, site.makeId, out.version.rev, sel.refs), () => ["palette copy check skipped: a selected item could not be read"]) : [];
     return untrusted({ ...(out.unchanged ? viewBalance(ctx) : siteReview(ctx, input.frameId, site.makeId)), makeId: site.makeId, rev: out.version.rev, note: out.version.note, warnings: [...out.version.warnings, ...copied], ...(out.unchanged ? { unchanged: true } : {}),
-      ...(ctx.canvas && getFrame(ctx.canvas, input.frameId)?.device === "iphone" ? screenProblems(ops.flatMap((o) => (o.op === "section" && "html" in o ? [{ path: o.key, html: o.html, part: true }] : []))) : {}) });
+      ...(ctx.canvas && getFrame(ctx.canvas, input.frameId)?.device === "iphone" ? screenProblems(changedScreens(ops, site.pages)) : {}) });
   },
 };
 

@@ -359,7 +359,7 @@ export async function viewFrames(
     catch { assertActive(run, signal); skip(`the canvas could not be read for this frame, so ${NOT_SEEN}`); continue; }
     assertActive(run, signal);
     if (!snap) { skip("frame not found on this canvas"); continue; }
-    const binding = review ?? (!timesMs ? (run.siteReads?.get(frameId) ?? (run.canvasSiteReads ? siteMakeOf(run, snap, canvasId) : undefined)) : undefined);
+    const binding = review ?? (!timesMs ? (reviews.frames.get(frameId) ?? run.siteReads?.get(frameId) ?? (run.canvasSiteReads ? siteMakeOf(run, snap, canvasId) : undefined)) : undefined);
     let preview: string | undefined;
     if (binding) {
       if (snap.frame.id !== frameId || !siteMakeOf(run, snap, canvasId, binding)) { skip(`the site changed since this ${review ? "run wrote it" : "turn started"}, so ${NOT_SEEN}`); continue; }
