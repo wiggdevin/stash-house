@@ -33,7 +33,6 @@ function setup({ unknown = false, reuse = false, frame = false, draft = false } 
     "GET /api/items/*": ({ url }) => { const itemId = url.split("/").at(-1)!; return json({ item: { ...FIXTURES.image, ...(draft ? { provenance: { ...FIXTURES.image.provenance, generation: { jobId: "g_1", mode: "generate", provider: "mock", model: "mock-image-1", prompt: "Sample", sourceItemIds: [], canvasId: null, draft: true } } } : {}), id: itemId, title: "Sample image", summary: "", payload: { width: 512, height: 512, media: { root: "store", path: `uploads/${itemId}.png` } } } }); },
     "POST /api/generate/estimate": ({ body }) => json({ estimate: estimateOf({ ...choice, credits: 3, approvalKey: id("a", reuse ? 3 : ++next), sendsMedia: (body as GenEstimateRequest).sources.map((s) => sent(s.itemId)) }) }),
     "POST /api/items/*": ({ url }) => json({ item: { ...FIXTURES.image, id: url.split("/").at(-2)! } }),
-    "DELETE /api/items/*": ({ url }) => json({ deleted: url.split("/").at(-1)! }),
     "GET /api/saves": () => json({ saved: [] }),
     "GET /api/boards": () => json({ boards: [] }),
     "POST /api/boards": () => json({ board: { id: "b_sample", slug: "sample", title: "Sample", description: null, cover: null, origin: "user", parentId: null, isPrivate: false, itemCount: 0, createdAt: null, updatedAt: null } }),
@@ -50,7 +49,7 @@ function setup({ unknown = false, reuse = false, frame = false, draft = false } 
   };
   let view = mount();
   const remount = (reload = false, conversationId?: string) => { view.unmount(); if (reload) { __resetRunAll(); keyTiming.pollMs = 5; } view = mount(conversationId); };
-  return { place, remount, expired, reads: (n: number) => f.find("GET", `/api/generate/${id("a", n)}`), starts: () => f.find("POST", "/api/generate"), quotes: () => f.find("POST", "/api/generate/estimate"), saves: () => f.find("POST", "/api/saves"), kept: (n: number) => f.find("POST", `/api/items/${id("u", n)}/keep`), deleted: (n: number) => f.find("DELETE", `/api/items/${id("u", n)}`) };
+  return { place, remount, expired, reads: (n: number) => f.find("GET", `/api/generate/${id("a", n)}`), starts: () => f.find("POST", "/api/generate"), quotes: () => f.find("POST", "/api/generate/estimate"), saves: () => f.find("POST", "/api/saves"), kept: (n: number) => f.find("POST", `/api/items/${id("u", n)}/keep`) };
 }
 
 const cards = () => screen.getAllByTestId("agent-estimate-card");
@@ -157,19 +156,16 @@ it("handles Try again, reused key refusal, unknown outcome hold, dismiss/restore
   r4.remount(true); await screen.findByText("Failed"); expect(cards()).toHaveLength(3);
 });
 
-it("offers Save and Discard on a picture that is not in the library yet", async () => {
-  const { kept, deleted } = setup({ draft: true });
+it("offers Save on a picture that is not in the library yet, and saves nothing by itself", async () => {
+  const { kept } = setup({ draft: true });
   await run(cards()[0]!); await run(cards()[1]!);
-  await waitFor(() => expect(screen.getAllByText("Not in your library yet")).toHaveLength(2));
+  await waitFor(() => expect(screen.getAllByText(/Not in your library yet/)).toHaveLength(2));
+  expect([kept(1).length, kept(2).length]).toEqual([0, 0]);
   click(cards()[0]!, "Save to library");
-  expect(await within(cards()[0]!).findByText("Saved to the library")).toBeTruthy();
-  expect(within(cards()[0]!).queryByRole("button", { name: "Discard" })).toBeNull();
-  click(cards()[1]!, "Discard");
-  expect(deleted(2)).toHaveLength(0);
-  fireEvent.click(await screen.findByTestId("draft-discard-confirm-confirm"));
-  expect(await within(cards()[1]!).findByText("Discarded")).toBeTruthy();
-  expect([kept(1).length, kept(2).length, deleted(1).length, deleted(2).length]).toEqual([1, 0, 0, 1]);
-  expect(within(cards()[1]!).queryByRole("button", { name: "Needs a fix" })).toBeNull();
+  expect(await within(cards()[0]!).findByText(/In your library/)).toBeTruthy();
+  expect(within(cards()[0]!).queryByRole("button", { name: "Save to library" })).toBeNull();
+  expect(within(cards()[1]!).getByText(/Not in your library yet/)).toBeTruthy();
+  expect([kept(1).length, kept(2).length]).toEqual([1, 0]);
 });
 
 it("saves a picture that is placed on the canvas", async () => {

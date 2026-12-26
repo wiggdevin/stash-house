@@ -81,5 +81,5 @@ export function useLatestMutation<TVars, TData>(fn: (v: TVars) => Promise<TData>
 
 export function useInvalidateLibrary() {
   const qc = useQueryClient();
-  return () => { for (const queryKey of [["inbox"], ["items"], keys.boards(), ["board"], ["saves"]]) void qc.invalidateQueries({ queryKey }); };
+  return () => { for (const queryKey of [["inbox"], ["items"], ["facets"], ["canvas-tray"], keys.boards(), ["board"], ["saves"]]) void qc.invalidateQueries({ queryKey }); };
 }

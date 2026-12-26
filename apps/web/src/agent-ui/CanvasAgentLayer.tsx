@@ -56,7 +56,7 @@ async function checkSource(itemId: string, part: string | null): Promise<SourceI
 
 type RecipeInput = { key: number; action: RecipeAction; anchor: RecipeAnchor; record: GenerationProvenance | null; issues: ReadonlyMap<string, SourceIssue> };
 export interface CanvasAgentLayerProps { point?: PointControl; canvasId: string; doc: Y.Doc | null; selectedNodeIds: string[]; nodes: CanvasItemNode[]; viewport: Viewport; focusNodes?: (ids: readonly string[]) => void; highlightNodeIds?: (ids: readonly string[]) => void; onPinnedChange?: (pinned: boolean) => void; onOpenChange?: (open: boolean) => void; closeRequest?: number; trayWidth?: number; dockLeft?: number; railHeight?: number; phoneLeft?: number; }
-const isRemixable = (n: CanvasItemNode) => !n.genStatus && (n.itemKind === "image" || (n.itemKind === "video" && !!n.cache.cover));
+const isRemixable = (n: CanvasItemNode) => !n.genStatus && (n.itemKind === "image" || n.itemKind === "gif" || (n.itemKind === "video" && !!n.cache.cover));
 const SUGGESTIONS = ["What is on this canvas?", "Find three references like the selection and place them", "Arrange the selection in a row"];
 const dockPanelRect = () => document.querySelector<HTMLElement>('[data-testid="agent-dock"] [data-testid="agent-panel"]')?.getBoundingClientRect() ?? null;
 

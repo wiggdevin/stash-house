@@ -4,8 +4,9 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import sharp from "sharp";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { POST } from "@/app/api/uploads/convert/route";
+import { needsConvert, readablePicture } from "@/library/convert-picture";
 import { convertStill, foreignStill, resolveMagick } from "@/library/server/crop";
 
 const MAGICK = resolveMagick(), dir = mkdtempSync(join(tmpdir(), "convert-test-"));
@@ -35,5 +36,22 @@ describe("pictures in formats that have to be converted", () => {
   it("refuses what it does not convert, and a broken file", async () => {
     expect((await send(new TextEncoder().encode("<svg xmlns='http://www.w3.org/2000/svg'/>"))).status).toBe(415);
     if (MAGICK) expect((await send(new Uint8Array([0x42, 0x4d, ...new Array(60).fill(7)]))).status).toBe(422);
+  });
+});
+
+describe("picking a picture in the browser", () => {
+  const made = (type: string, body = "x") => vi.fn(async () => new Response(body, { headers: { "content-type": type } }));
+  it("converts by type or by name, one at a time, and leaves readable files alone", async () => {
+    expect([["a.heic", ""], ["a.tif", "image/x-tiff"], ["a.bmp", "image/x-ms-bmp"], ["a.HEIC", "application/x-odd"]].map(([n, type]) => needsConvert(new File(["x"], n!, { type })))).toEqual([true, true, true, true]);
+    expect([["a.png", "image/png"], ["a.heic", "image/jpeg"], ["a.mp4", "video/mp4"], ["a.txt", "text/plain"]].map(([n, type]) => needsConvert(new File(["x"], n!, { type })))).toEqual([false, false, false, false]);
+    let open = 0, most = 0;
+    vi.stubGlobal("fetch", vi.fn(async () => { most = Math.max(most, ++open); await new Promise((r) => setTimeout(r, 5)); open--; return new Response("x", { headers: { "content-type": "image/jpeg" } }); }));
+    const out = await Promise.all([1, 2, 3, 4].map((n) => readablePicture(new File(["x"], `p${n}.heic`))));
+    expect([most, out.map((f) => `${f.name} ${f.type}`)]).toEqual([1, [1, 2, 3, 4].map((n) => `p${n}.jpg image/jpeg`)]);
+  });
+  it("refuses an answer that is not a picture", async () => {
+    vi.stubGlobal("fetch", made("text/html")); await expect(readablePicture(new File(["x"], "a.heic"))).rejects.toThrow(/Could not convert a\.heic/);
+    vi.stubGlobal("fetch", made("image/png", "")); await expect(readablePicture(new File(["x"], "a.heic"))).rejects.toThrow(/Could not convert/);
+    vi.unstubAllGlobals();
   });
 });

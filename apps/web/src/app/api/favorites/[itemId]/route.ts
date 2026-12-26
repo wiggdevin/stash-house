@@ -7,8 +7,7 @@ const path = "/api/favorites/[itemId]";
 const flag = (on: boolean) => async (req: Request, ctx: { params: Promise<{ itemId: string }> }) => {
   const itemId = safeDecode((await ctx.params).itemId), store = storeOf(req);
   if (!itemExists(itemId, store) && (on || !isFavorite(store, itemId))) return notFound("unknown item");
-  const favorite = setFavorite(store, itemId, on);
-  if (on) keepItem(store, itemId);
+  const favorite = store.transaction(() => { if (on) keepItem(store, itemId); return setFavorite(store, itemId, on); });
   return Response.json({ itemId, favorite } satisfies FavoriteResponse);
 };
 export const PUT = apiRoute(path, "PUT", flag(true));

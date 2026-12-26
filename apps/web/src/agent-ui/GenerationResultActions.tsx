@@ -5,10 +5,10 @@ import Link from "@/lib/auth/scoped-link";
 import { PreviewImg } from "@/lib/preview-img";
 import { cn } from "@/lib/cn";
 import { Button, control, Field } from "@/ui";
-import { api } from "@/library/api-client";
+import { api, ApiError } from "@/library/api-client";
 import { estimate } from "./client";
 import { DraftActions } from "./DraftActions";
-import { markDrafts, markKept, useDrafts } from "./drafts";
+import { markDrafts, useDrafts } from "./drafts";
 import { promptLimitText } from "./dock/Composer";
 import { ChargeNotice } from "./GenerationStatus";
 import { findModel, resolveChoice, useGenOptions } from "./genOptions";
@@ -20,13 +20,12 @@ import { coverSrc, type ResultCardItem } from "./thread/ResultCard";
 
 function Thumbnail({ itemId }: { itemId: string }) {
   const [src, setSrc] = useState<string | null>();
-  useEffect(() => { const c = new AbortController(); api.item(itemId, c.signal).then((item) => { if (item.provenance.generation?.draft) markDrafts([itemId], "draft"); else markKept([itemId]); setSrc(coverSrc(item.cover?.media ?? (item.kind === "image" ? item.payload.media : null))); }, () => !c.signal.aborted && setSrc(null)); return () => c.abort(); }, [itemId]);
+  useEffect(() => { const c = new AbortController(); api.item(itemId, c.signal).then((item) => { markDrafts([itemId], item.provenance.generation?.draft ? "draft" : "kept"); setSrc(coverSrc(item.cover?.media ?? (item.kind === "image" ? item.payload.media : null))); }, (e) => { if (c.signal.aborted) return; setSrc(null); if (!(e instanceof ApiError && e.status === 404)) markDrafts([itemId], "draft"); }); return () => c.abort(); }, [itemId]);
   return <div className="grid size-20 shrink-0 place-items-center overflow-hidden rounded-media bg-raised max-sm:size-24">{src ? <PreviewImg src={src} sizes="96px" fallbackWidth={320} alt="Generated image" onFail={() => setSrc(null)} className="size-full object-contain" /> : src === null ? <ImageOff className="size-4 text-muted-foreground" aria-label="Preview unavailable" /> : null}</div>;
 }
 function ResultButtons({ jobs, batch = false, editing = false }: { jobs: GenJob[]; batch?: boolean; editing?: boolean }) {
-  const drafts = useDrafts(), shown = jobs.filter((j) => drafts.get(j.itemId) !== "gone"), unsaved = shown.map((j) => j.itemId).filter((id) => drafts.get(id) === "draft");
-  const { placeItems, pick, feedback } = useThreadActions(), items: ResultCardItem[] = shown.map((j) => ({ itemId: j.itemId, title: j.prompt, cover: null }));
-  if (!items.length) return null;
+  const drafts = useDrafts(), ids = jobs.map((j) => j.itemId), unsaved = ids.some((id) => drafts.get(id) === "draft") ? ids.filter((id) => drafts.get(id) !== "kept") : [];
+  const { placeItems, pick, feedback } = useThreadActions(true), items: ResultCardItem[] = jobs.map((j) => ({ itemId: j.itemId, title: j.prompt, cover: null }));
   return (
     <>
       <div className="flex flex-wrap items-center gap-1">
@@ -50,7 +49,7 @@ export function GenerationResultActions({ job, request, approvalKey, status, mar
   onEstimate: (estimate: GenEstimate & { approvalKey: string }, request: GenEstimateRequest) => void;
 }) {
   const ready = job.status === "success", options = useGenOptions(), [prompt, setPrompt] = useState<string | null>(null), [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null);
-  const draft = useDrafts().get(job.itemId), gone = ready && draft === "gone";
+  const draft = useDrafts().get(job.itemId);
   const fix = useRef<HTMLButtonElement>(null), form = useRef<HTMLFormElement>(null), pending = useRef<AbortController | null>(null), editing = prompt !== null;
   const limit = promptLimitText(prompt ?? "", (options ? findModel(options, resolveChoice(options, "remix", job).model)?.limits?.promptMax : undefined) ?? GEN_PROMPT_MAX);
   useEffect(() => { if (editing) form.current?.scrollIntoView?.({ block: "nearest" }); }, [editing]);
@@ -70,16 +69,16 @@ export function GenerationResultActions({ job, request, approvalKey, status, mar
   return (
     <div data-testid="agent-generation-result" data-status={job.status} className="mt-2 flex flex-1 flex-col justify-center gap-2">
       <div className="flex items-center gap-3">
-        {ready && !gone && <Thumbnail itemId={job.itemId} />}
+        {ready && <Thumbnail itemId={job.itemId} />}
         <div className="min-w-0 flex-1">
-          <p role="status" className={cn("font-medium", ready ? "text-foreground" : "text-destructive")}>{gone ? "Discarded" : ready ? "Ready" : "Failed"}</p>
-          {status !== "Failed" && !gone && <p data-testid="agent-estimate-status" className="break-words text-muted-foreground">{draft === "draft" ? "Not in your library yet" : draft === "kept" ? "Saved to the library" : status}</p>}
+          <p role="status" className={cn("font-medium", ready ? "text-foreground" : "text-destructive")}>{ready ? "Ready" : "Failed"}</p>
+          {status !== "Failed" && <p data-testid="agent-estimate-status" className="break-words text-muted-foreground">{ready && draft === "draft" ? `${status} · Not in your library yet` : ready && draft === "kept" && !job.landing ? `${status} · In your library` : status}</p>}
           <ChargeNotice job={job} className="block" />
-          {ready && !gone && <div className={cn("flex flex-wrap gap-1", !marked && "-ml-3")}><Button size="sm" variant="quiet" icon={marked ? Check : undefined} pressed={marked} onClick={onMark}>Good</Button><Button ref={fix} size="sm" variant="quiet" disabled={pendingQuote} aria-expanded={editing} onClick={() => (editing ? close() : setPrompt(""))}>Needs a fix</Button></div>}
+          {ready && <div className={cn("flex flex-wrap gap-1", !marked && "-ml-3")}><Button size="sm" variant="quiet" icon={marked ? Check : undefined} pressed={marked} onClick={onMark}>Good</Button><Button ref={fix} size="sm" variant="quiet" disabled={pendingQuote} aria-expanded={editing} onClick={() => (editing ? close() : setPrompt(""))}>Needs a fix</Button></div>}
         </div>
       </div>
       {ready ? <ResultButtons jobs={[job]} editing={editing} /> : <Button size="sm" className="self-start" disabled={busy || pendingQuote} onClick={() => void quote()}>{busy ? "Estimating…" : "Try again"}</Button>}
-      {editing && !gone && (
+      {editing && (
         <form ref={form} className="scroll-mb-4" data-hotkey-boundary="" data-testid="agent-fix-form" onSubmit={(e) => { e.preventDefault(); void quote(); }} onKeyDown={onEscape(close)}>
           <Field as="textarea" label="What should change?" autoFocus rows={2} aria-invalid={limit.over || undefined} value={prompt} onChange={(e) => setPrompt(e.target.value)} readOnly={busy} onKeyDown={onEnterSubmit(() => form.current?.requestSubmit())} className="resize-none" />
           <PromptLimit limit={limit} testId="agent-fix-limit" className="mt-1" />

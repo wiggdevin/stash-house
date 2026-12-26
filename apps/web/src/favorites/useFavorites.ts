@@ -2,7 +2,7 @@
 import { appPath, FavoriteResponseSchema, FavoritesListSchema } from "@stash/schema";
 import { QueryClient, QueryClientContext, useQuery, type Query } from "@tanstack/react-query";
 import { useCallback, useContext, useMemo } from "react";
-import { markKept } from "@/agent-ui/drafts";
+import { draftState, markKept } from "@/agent-ui/drafts";
 
 const FAVORITES_KEY = ["favorites"] as const;
 const EMPTY: readonly string[] = [];
@@ -53,7 +53,7 @@ export function useFavorites() {
 
   const toggle = useCallback(async (itemId: string) => {
     const was = (qc.getQueryData<string[]>(FAVORITES_KEY) ?? EMPTY).includes(itemId);
-    const ticket = ++ticketSeq;
+    const ticket = ++ticketSeq, unsaved = draftState(itemId) === "draft";
     latest.set(itemId, ticket);
     pending++;
     writeId(qc, itemId, !was);
@@ -66,7 +66,7 @@ export function useFavorites() {
     } finally {
       if (latest.get(itemId) === ticket) latest.delete(itemId);
       pending--;
-      void qc.invalidateQueries({ predicate: isFavoriteListQuery });
+      void qc.invalidateQueries(unsaved ? { queryKey: ["items"] } : { predicate: isFavoriteListQuery });
       if (pending === 0) void qc.invalidateQueries({ queryKey: FAVORITES_KEY });
     }
   }, [qc]);

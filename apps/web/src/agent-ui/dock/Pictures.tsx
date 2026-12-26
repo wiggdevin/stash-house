@@ -29,8 +29,9 @@ export async function uploadPicture(file: File, chat: boolean, signal?: AbortSig
   return id;
 }
 
-type Pending = { file: File; key: number; id?: string; error?: string };
-export type ChatPicture = { file: File; id: string };
+/** `file` is what was picked, `shown` the readable copy of it when it had to be converted. */
+type Pending = { file: File; shown?: File; key: number; id?: string; error?: string };
+export type ChatPicture = { file: File; shown?: File; id: string };
 const discard = (id: string) => void fetch(appPath(`/api/agent/attachments/${encodeURIComponent(id)}`), { method: "DELETE" }).catch(() => {});
 export type DraftInput = { text: string; files: File[]; canvasId?: string };
 export const askWith = (detail: DraftInput) => !window.dispatchEvent(new CustomEvent("stash:ask-draft", { detail, cancelable: true }));
@@ -57,7 +58,7 @@ export function usePictures() {
         if (current.current.some(x => x.key === p.key)) update(current.current.map(x => x.key === p.key ? next : x));
         else if (next.id) discard(next.id);
       };
-      void uploadPicture(p.file, true).then(id => finish({ ...p, id }), e => finish({ ...p, error: e instanceof TypeError ? "Check your connection." : e.message }));
+      void readablePicture(p.file).then(async shown => finish({ ...p, shown, id: await uploadPicture(shown, true) })).catch(e => finish({ ...p, error: e instanceof TypeError ? "Check your connection." : e.message }));
     }
   };
   return {
@@ -77,7 +78,7 @@ export function PictureStrip({ pictures: p }: { pictures: Pictures }) {
   return <>
     <div className="flex flex-wrap gap-2 px-float pt-float empty:hidden" aria-live="polite">
       {p.entries.map(x => <div key={x.key} className="relative mb-1 grid size-14 overflow-hidden rounded-card bg-gray-800 ring-1 ring-white/15">
-        {x.error ? <ImageOff aria-hidden className="m-auto size-5 text-destructive" /> : <Picture file={x.file} className="size-full object-cover" />}
+        {x.error ? <ImageOff aria-hidden className="m-auto size-5 text-destructive" /> : <Picture file={x.shown ?? x.file} className="size-full object-cover" />}
         <IconButton icon={X} type="button" data-testid={`agent-attachment-remove-${x.key}`} label={`Remove ${x.file.name}`} onClick={() => p.remove(x)} size="lg" className="absolute top-0 right-0 items-start justify-end bg-transparent p-1 actionable:hover:bg-transparent [--control-icon-size:var(--spacing-panel)] [&>svg]:rounded-control [&>svg]:bg-surface [&>svg]:p-0.5" />
         {!x.id && !x.error && <progress aria-label={`Uploading ${x.file.name}`} className="absolute inset-x-0 bottom-0 h-2 w-full" />}
       </div>)}

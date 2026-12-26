@@ -17,6 +17,7 @@ import { getLibrary } from "./library";
 import {
   INSTANCE_ENTITIES, ensureInstances, instanceOf, logPlacements, quietly, readLastPlaces, readStatesAt, setInstances, withInstances, type Instance, type InstanceEntity, type PlacedEntity,
 } from "./row-instances";
+import { keepItem } from "./drafts";
 import { StoreAccessError, itemRefs, type Store } from "./store";
 import { holdMedia, uploadPathsOfChange } from "./uploads";
 import { nowIso, strictWorkspace } from "./util";
@@ -345,11 +346,12 @@ export function mergeBoardsWithChange(store: Store, targetId: string, rawInput: 
   });
 }
 
-/** store.addSaves plus the change: the saves it created (existing slots are left as they were and not recorded). */
+/** store.addSaves plus the change: the saves it created (existing slots are left as they were and not recorded). A draft filed this way is saved to the library, and stays there if the save is undone. */
 export function addSavesWithChange(store: Store, boardId: string, itemIds: string[], part: string | null = null): { saves: Save[]; created: boolean; change: StoreAgentChange } {
   return store.transaction(() => {
     const seq = beginChange(store), before = readBoardSaveRows(store, boardId);
     const saves = store.addSaves(boardId, itemIds, part);
+    for (const id of itemIds) keepItem(store, id);
     const held = new Set(before.map((s) => s.id)), added = readBoardSaveRows(store, boardId).filter((s) => !held.has(s.id));
     return { saves, created: added.length > 0, change: storeChange(store, seq, "add_saves", { saves: added.map((s) => ({ before: null, after: s })) }) };
   });

@@ -1,11 +1,11 @@
 import { apiRoute, scopedOptions } from "@/lib/api-kit";
-import { convertStill, CropError } from "@/library/server/crop";
+import { convertStill, CROP_MAX_SOURCE_BYTES, CropError } from "@/library/server/crop";
 import { readUpload } from "../store-upload";
 
 const path = "/api/uploads/convert";
 /** A HEIC, TIFF or BMP picture back as a JPEG or PNG. Nothing is stored: the client uploads or attaches the result. */
 export const POST = apiRoute(path, "POST", async (req) => {
-  const bytes = await readUpload(req);
+  const bytes = await readUpload(req, CROP_MAX_SOURCE_BYTES + 64 * 1024);
   if (bytes instanceof Response) return bytes;
   try {
     const made = await convertStill(bytes, req.signal);

@@ -8,6 +8,7 @@ import { createPortal } from "react-dom";
 import { Composer, type ComposerProps } from "@/agent-ui/dock/Composer";
 import { motionProps, panelMotion } from "@/agent-ui/dock/motion";
 import { Picture, uploadPicture } from "@/agent-ui/dock/Pictures";
+import { readablePicture } from "./convert-picture";
 import { Button, IconButton, Row, Shortcut, Surface } from "@/ui";
 import { hasOpenTrap } from "./focus-trap";
 import { useHotkey } from "./hotkeys";
@@ -151,10 +152,10 @@ export function SearchBar({ mode, ...props }: ComposerProps & { mode: SearchMode
     setPicture({ file: picked }); select(-1);
     input.current?.focus();
     try {
-      const id = await uploadPicture(picked, false, c.signal);
+      const shown = await readablePicture(picked, c.signal), id = await uploadPicture(shown, false, c.signal);
       if (c.signal.aborted) return;
       clearTimeout(timer.current);
-      setPicture({ file: picked, id });
+      setPicture({ file: shown, id });
       setQuery({ text: state.current.q });
       navigate(searchPath(state.current.url, state.current.q, id));
     } catch (e) {

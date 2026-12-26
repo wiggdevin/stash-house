@@ -7,6 +7,7 @@ import { FRAME_SETTLING_MESSAGE } from "../frame-settling";
 import { AgentHttpError, deleteConversation, getConversation, listConversations, renameConversation, streamChat } from "./client";
 import { readEntry, writeEntry } from "./generation-history";
 import { createStore, lsGet, lsSet, sleep, useStore } from "./shared";
+import { resetDrafts } from "./drafts";
 import { dockThreadActions } from "./thread-actions";
 import { applyEvent, finishTurn, newAssistantTurn, turnsFromMessages, type AssistantTurn, type Turn, type TurnPart, type UserTurn } from "./thread";
 import { forgetCollection } from "./thread/collection";
@@ -542,7 +543,7 @@ export function startChat(scope: AgentScope, message: string, context: AgentCont
   if (frame && (scope.type !== "canvas" || context.selectedNodeIds.length !== 1 || context.selectedNodeIds[0] !== frame.id)) return null;
   if (s.busy && (!frame || live.length !== 1 || !live[0]!.conversationId || live[0]!.frame.id === frame.id)) return null;
   if (target && (target.epoch !== epoch || target.conversationId !== s.conversationId)) return null;
-  const userTurn: UserTurn = { id: nextId(), role: "user", text, context, ...(target?.pictures?.length && { files: target.pictures.map(p => p.file) }) }, reply = newAssistantTurn(nextId());
+  const userTurn: UserTurn = { id: nextId(), role: "user", text, context, ...(target?.pictures?.length && { files: target.pictures.map(p => p.shown ?? p.file) }) }, reply = newAssistantTurn(nextId());
   const req: ChatRequest = { scope, message: text, context, ...(target?.pictures?.length && { attachments: target.pictures.map(p => p.id) }), model: s.model, ...(s.conversationId && !target?.newFrameThread && !live.some((r) => r.conversationId === s.conversationId) ? { conversationId: s.conversationId } : {}), ...(frame && { parallel: true }), ...(target?.point && { mark: target.point.mark }), ...(target?.autonomous !== undefined ? { autonomous: target.autonomous } : {}), ...(s.conversationId && pickedRefs?.length ? { pickedRefs } : {}) };
   if (target?.frame) return sendFrame(scope, req, target, userTurn, reply);
   const ctl = new AbortController(); controllers.set(key, ctl);
@@ -715,7 +716,7 @@ export function resetAgentAuthority() {
   for (const s of sessions.get().values()) for (const r of s.frames) if (r.live) r.controller.abort();
   [controllers, stoppedAt, blanks, listReads].forEach((m) => m.clear()); epoch++; sessions.set(new Map()); libraryDock.set(DOCK_CLOSED); openItem.set(null);
   pendingClientCommands.length = 0; displacedClientCommands.length = 0; seenCommandIds.clear(); refusedCommandIds.clear(); seenCommandExpiry.length = 0; refuseNewCommandsUntil = -Infinity;
-  autonomyHydrated = false; agentAutonomy.set(true);
+  autonomyHydrated = false; agentAutonomy.set(true); resetDrafts();
 }
 export const __resetAgentStores = resetAgentAuthority;
 

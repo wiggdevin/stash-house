@@ -2,21 +2,30 @@ import { appPath } from "@stash/schema";
 
 /** Picture files browsers and image providers do not read. The server turns them into a JPEG or PNG before they are added. */
 export const CONVERT_ACCEPT = "image/heic,image/heif,image/tiff,image/bmp,.heic,.heif,.tif,.tiff,.bmp";
-const TYPES = /^image\/(heic|heif|tiff|bmp|x-ms-bmp)$/i, NAMES = /\.(heic|heif|tiff?|bmp)$/i;
-/** By type, or by name when the browser gives no useful type (many do not know HEIC). */
+const TYPES = /^image\/(heic|heif|tiff|x-tiff|bmp|x-bmp|x-ms-bmp)$/i, READ = /^(image\/(jpeg|png|webp|gif|avif)|video\/)/i, NAMES = /\.(heic|heif|tiff?|bmp)$/i;
+/** By type, or by name when the type is missing or not one the app reads (many browsers do not know HEIC). */
 export const needsConvert = (file: File): boolean =>
-  TYPES.test(file.type) || ((!file.type || file.type === "application/octet-stream") && NAMES.test(file.name));
+  TYPES.test(file.type) || (!READ.test(file.type) && NAMES.test(file.name));
+
+/** One at a time: the server converts only a few at once and refuses the rest. */
+let last: Promise<unknown> = Promise.resolve();
+function inTurn<T>(work: () => Promise<T>): Promise<T> {
+  const next = last.then(work, work);
+  last = next.catch(() => undefined);
+  return next;
+}
 
 /** The file itself, or a JPEG or PNG copy of one in a format that has to be converted. */
 export async function readablePicture(file: File, signal?: AbortSignal): Promise<File> {
   if (!needsConvert(file)) return file;
   const body = new FormData();
   body.set("file", file);
-  const res = await fetch(appPath("/api/uploads/convert"), { method: "POST", body, signal });
+  const res = await inTurn(() => fetch(appPath("/api/uploads/convert"), { method: "POST", body, signal }));
   if (!res.ok) {
     const said = ((await res.json().catch(() => null)) as { error?: unknown } | null)?.error;
     throw new Error(`Could not convert ${file.name || "that picture"}: ${typeof said === "string" ? said : res.statusText || res.status}.`);
   }
-  const made = await res.blob(), type = made.type === "image/png" ? "image/png" : "image/jpeg";
+  const made = await res.blob(), type = made.type;
+  if (!made.size || (type !== "image/png" && type !== "image/jpeg")) throw new Error(`Could not convert ${file.name || "that picture"}. Try again.`);
   return new File([made], `${file.name.replace(/\.[^.]*$/, "") || "picture"}.${type === "image/png" ? "png" : "jpg"}`, { type, lastModified: file.lastModified });
 }

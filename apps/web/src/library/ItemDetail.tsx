@@ -106,7 +106,6 @@ export function ItemDetail({ item, boards, mode, onClose }: { item: StashItem; b
   useHotkey("arrowright", () => go("next"), "detail");
   const back = () => (mode === "modal" ? onClose?.() : typeof window !== "undefined" && window.history.length > 1 ? router.back() : router.push(appPath("/")));
   const marked = useDrafts().get(item.id), unsaved = item.provenance.generation?.draft === true;
-  const draft = marked ?? (unsaved ? "draft" : null);
   useEffect(() => { if (unsaved && !marked) markDrafts([item.id], "draft"); }, [item.id, unsaved, marked]);
   const relatedBoard = item.boards[0], file = useMediaFile(item);
 
@@ -123,8 +122,7 @@ export function ItemDetail({ item, boards, mode, onClose }: { item: StashItem; b
         </div>
         <div className="flex items-center gap-2">
           <ItemActions item={item} phone={phone} file={file} />
-          {draft === "draft" && <DraftActions itemIds={[item.id]} onDiscarded={back} />}
-          <SaveButton itemIds={[item.id]} hotkey />
+          {unsaved && marked !== "kept" ? <DraftActions itemIds={[item.id]} size="lg" /> : <SaveButton itemIds={[item.id]} hotkey />}
           {!phone && <IconButton size="lg" data-testid="item-info-toggle" label="Info" shortcut="I"
             pressed={showInfo} className="bg-transparent text-gray-300 ring-0 actionable:hover:bg-gray-800 max-sm:hidden"
             icon={showInfo ? PanelRightClose : Info} onClick={toggleInfo} />}

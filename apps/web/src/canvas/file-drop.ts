@@ -3,11 +3,12 @@ import { UPLOAD_MAX_BYTES, WORLD_LIMIT, appPath, type StashItem } from "@stash/s
 import type * as Y from "yjs";
 import { readLocalMedia, releasePreview, saveDraft, type RequestScope } from "@/app/(library)/(browse)/new/_lib/client";
 import { emptyDraft } from "@/app/(library)/(browse)/new/_lib/draft";
+import { needsConvert } from "@/library/convert-picture";
 import { dropIntoFrame } from "@/maker-canvas/drop";
 import { cacheFromItem } from "./summary";
 import { errMsg, on } from "./utils";
 
-const DROP_TYPES = /^(image\/(jpeg|png|webp|gif|avif|heic|heif|tiff|bmp)|video\/(mp4|webm|quicktime))$/;
+const DROP_TYPES = /^(image\/(jpeg|png|webp|gif|avif)|video\/(mp4|webm|quicktime))$/;
 const DROP_HINT = "only jpg, png, webp, gif, avif, heic, tiff, bmp, mp4, webm and mov files up to 200 MB";
 export const DROP_GAP = 40, READ_BACK_MS = 10_000;
 const READ_BACK_AT_ONCE = 6;
@@ -31,7 +32,7 @@ const dropTypeOf = (file: File) =>
 
 export function splitDroppedFiles(files: readonly DroppedFile[]): { ok: File[]; refused: string[] } {
   const ok: File[] = [], refused: string[] = [];
-  for (const { file, directory } of files) (directory || !file.size || file.size > UPLOAD_MAX_BYTES || !DROP_TYPES.test(dropTypeOf(file)) ? refused.push(file.name || "a file") : ok.push(file));
+  for (const { file, directory } of files) (directory || !file.size || file.size > UPLOAD_MAX_BYTES || !(DROP_TYPES.test(dropTypeOf(file)) || needsConvert(file)) ? refused.push(file.name || "a file") : ok.push(file));
   return { ok, refused };
 }
 

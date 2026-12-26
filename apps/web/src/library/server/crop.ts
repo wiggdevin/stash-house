@@ -16,7 +16,8 @@ export const CropInputSchema = z.strictObject({
 });
 export type CropInput = z.infer<typeof CropInputSchema>;
 
-const CROP_MAX_SOURCE_PIXELS = 64_000_000, CROP_MAX_SOURCE_BYTES = 100 * 1024 * 1024, CROP_MAX_RUNNING = 2;
+export const CROP_MAX_SOURCE_BYTES = 100 * 1024 * 1024;
+const CROP_MAX_SOURCE_PIXELS = 64_000_000, CROP_MAX_RUNNING = 2;
 const MAGICK_CANDIDATES = ["/opt/homebrew/bin/magick", "/usr/local/bin/magick", "/usr/bin/magick"];
 const CODERS: Record<string, "png" | "jpeg" | "webp" | "avif"> = { "image/png": "png", "image/jpeg": "jpeg", "image/webp": "webp", "image/avif": "avif" };
 const SWAPS = new Set(["LeftTop", "RightTop", "RightBottom", "LeftBottom"]);

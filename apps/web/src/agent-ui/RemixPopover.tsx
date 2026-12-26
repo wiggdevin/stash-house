@@ -20,11 +20,11 @@ export function RemixPopover({ sources, placement, className, menuTrigger }: { m
   // The server has no body to portal into, so the first client render must leave the panels out too.
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
-  const gen = useGeneration({ scope: "library", onDroppedJob: (job) => void (job.status === "success" && qc.invalidateQueries({ queryKey: ["items"] })) });
+  const gen = useGeneration({ scope: "library", onDroppedJob: (job) => void (job.status === "success" && qc.invalidateQueries({ queryKey: ["inbox"] })) });
   const genOptions = useGenOptions(open || gen.flow.phase !== "idle");
   const asked = useRef<string | null>(null), wrap = useRef<HTMLDivElement>(null), btn = useRef<HTMLButtonElement>(null), ids = useId(), n = sources.length;
   const doneJob = gen.flow.phase === "done" && gen.flow.job.status === "success" ? gen.flow.job.id : null;
-  useEffect(() => { if (!doneJob) return; setPrompt((p) => (p === asked.current ? "" : p)); void qc.invalidateQueries({ queryKey: ["items"] }); }, [doneJob, qc]);
+  useEffect(() => { if (!doneJob) return; setPrompt((p) => (p === asked.current ? "" : p)); void qc.invalidateQueries({ queryKey: ["inbox"] }); }, [doneJob, qc]);
 
   const f = gen.flow, confirming = f.phase === "confirm" || f.phase === "starting" || f.phase === "stale";
   const estimating = f.phase === "estimating", recovering = f.phase === "held" || f.phase === "retry", shown = open || confirming;

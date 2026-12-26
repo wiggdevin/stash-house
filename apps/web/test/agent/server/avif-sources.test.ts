@@ -28,8 +28,8 @@ beforeAll(async () => {
   const frames = await Promise.all(["#ff0000", "#00ff00"].map((background) => sharp({ create: { width: 64, height: 48, channels: 3, background } }).png().toBuffer()));
   writeFileSync(join(home, "media", "two.gif"), await sharp(frames, { join: { animated: true } }).gif().toBuffer());
   writeFileSync(join(home, "media", "cut.avif"), avif.subarray(0, 40));
-  const row = (id: string, file: string) => ({ id, source: "fixture", boards: [], title: id, tags: [], kind: "image", file, remote: null, poster: null, width: 64, height: 48, sourceUrl: `https://example.test/${id}`, rights: { use: "educational", educationalUse: true, commercialUse: false, redistribution: false, attribution: "Fixture", note: "Fixture", basis: "fixture", setAt: "2026-12-01" } });
-  writeFileSync(join(home, "library.json"), JSON.stringify({ version: 1, generated: "fixture", boards: [], items: [row("avif-ok", "media/ok.avif"), row("avif-cut", "media/cut.avif"), row("gif-two", "media/two.gif")] }));
+  const row = (id: string, file: string, kind = "image") => ({ id, source: "fixture", boards: [], title: id, tags: [], kind, file, remote: null, poster: null, width: 64, height: 48, sourceUrl: `https://example.test/${id}`, rights: { use: "educational", educationalUse: true, commercialUse: false, redistribution: false, attribution: "Fixture", note: "Fixture", basis: "fixture", setAt: "2026-12-01" } });
+  writeFileSync(join(home, "library.json"), JSON.stringify({ version: 1, generated: "fixture", boards: [], items: [row("avif-ok", "media/ok.avif"), row("avif-cut", "media/cut.avif"), row("gif-two", "media/two.gif", "gif")] }));
   vi.stubEnv("STASH_DATA_HOME", home); vi.stubEnv("STASH_GEN_DAILY_CAP", "20");
 });
 afterAll(async () => { await settleJobs(); vi.unstubAllEnvs(); rmSync(dir, { recursive: true, force: true }); });

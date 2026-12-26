@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { existsSync, rmSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { getStore, listUnfiledItemIds, workspaceMediaPath } from "@stash/data";
+import { addSavesWithChange, getStore, listUnfiledItemIds, workspaceMediaPath } from "@stash/data";
 import type { StashItem } from "@stash/schema";
 import { fixtureScope } from "../fixture-store";
 import { post, tempStore, withApproval } from "../agent/server/helpers";
@@ -41,6 +41,13 @@ describe("a finished picture", () => {
     expect([listed(id), listPage().includes(id)]).toEqual([true, true]);
     expect((await keep.POST(post(`/api/items/${id}/keep`, {}), ctx(id))).status).toBe(200);
     expect((await keep.POST(post("/api/items/u_none/keep", {}), ctx("u_none"))).status).toBe(404);
+  });
+
+  it("is saved when the assistant puts it on a board, and stays saved when that is undone", async () => {
+    const id = await make(), board = store().createBoard({ title: "Assistant" });
+    const { saves: made } = addSavesWithChange(store(), board.id, [id]);
+    store().removeSaves(made.filter((s) => s.itemId === id).map((s) => s.id));
+    expect([isDraft(id), listed(id)]).toEqual([false, true]);
   });
 
   it("is saved by putting it on a board or making it a favorite, and stays saved after", async () => {
