@@ -23,12 +23,16 @@ export function runTool(bin: string, args: readonly string[], opts: RunOptions):
   return new Promise((resolve, reject) => {
     const child = execFile(bin, [...args], { timeout: opts.timeoutMs, killSignal: "SIGKILL", signal: opts.signal, maxBuffer: opts.maxBuffer ?? 16 * 1024 * 1024, windowsHide: true, env: { LANG: "C" } as unknown as NodeJS.ProcessEnv }, (err, stdout, stderr) => {
       if (!err) return resolve({ stdout, stderr });
+      // A cancelled run is told of before the killed program is gone, and until then it can still write.
+      if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) child.once("exit", () => failed(err, stderr)); else failed(err, stderr);
+    });
+    const failed = (err: Error, stderr: string) => {
       const tail = lastLines(String(stderr ?? ""));
       if (opts.signal?.aborted) return reject(new ToolRunError("render cancelled", "aborted", tail));
       const e = err as NodeJS.ErrnoException & { killed?: boolean; signal?: string };
       if (e.killed && e.signal === "SIGKILL") return reject(new ToolRunError("render timed out", "timeout", tail));
       reject(new ToolRunError(tail || e.message, "failed", tail));
-    });
+    };
     if (opts.onStdout) child.stdout?.on("data", (c: Buffer | string) => opts.onStdout!(String(c)));
   });
 }
