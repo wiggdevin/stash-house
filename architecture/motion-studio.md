@@ -53,6 +53,7 @@ Code is the source; this note holds the rules it must keep.
   the run can act on, or (for a run on the whole piece) has an interaction warning, which starts it whatever the score
   says. The measured score alone starts none for a pass or a score that is missing or not full. It is an
   ordinary maker run with no findings; its brief says it is a fix round, and the run ends unchecked (`check: null`).
+  A maker that broke a rule or passed a limit of time or size gets no further round by itself, with an auditor or without.
 - Motion pages and routes have the `operator` policy.
 - DeepSeek makes but never audits, and its runs end within 20 minutes.
 - A project is made as a recreation of its video or as an original piece, and never changes. Only an original one has a

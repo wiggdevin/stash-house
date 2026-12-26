@@ -44,7 +44,7 @@ function view(v: MotionVersionInfo, scope: StoreScope, audits: ReturnType<typeof
   const { origin } = v, { check, audit, answers } = audits(v.revision), said = audit?.audit, maker = origin.kind === "run" ? labelOf(origin.model) : v.createdBy === scope.userId ? "You" : "Another person";
   return {
     revision: v.revision, maker, score: scoreOf(scope, v.projectId, v.revision), canUndo: standsFor(v) > 1, warnings: v.warnings, originalFootage: v.originalFootage,
-    check, audit: said ? { model: labelOf(audit.model), verdict: said.verdict, summary: said.summary, findings: said.findings.map((f, i) => ({ n: i + 1, ...f })), answers, selected: audit.selection !== null } : null,
+    check, audit: said ? { model: labelOf(audit.model), verdict: said.verdict, summary: said.summary, findings: said.findings.map((f, i) => ({ n: i + 1, ...f })), answers, ...(audit.selection && { selected: true }) } : null,
   };
 }
 

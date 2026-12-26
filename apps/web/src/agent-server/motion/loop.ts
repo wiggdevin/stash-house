@@ -1,7 +1,8 @@
 /**
  * One run, as a person sees it: a maker, then the auditor chosen beside it, then the maker once more on what the auditor
  * found, then a closing audit. With no auditor, the maker gets one fix round when its stored version measures as a miss
- * it can act on, or lacks an interaction that was asked for. Each seat is a run of its own (runner.ts), with its own
+ * it can act on, or lacks an interaction that was asked for. A maker that was cut short by a rule or a limit gets no
+ * further round by itself. Each seat is a run of its own (runner.ts), with its own
  * credential and time limit. This file only decides who is next, and tells what happened. One Stop ends all of it.
  * DeepSeek's 20 minutes are for all its seats together; the auditor's time does not count.
  */
@@ -18,6 +19,9 @@ import { looksNow } from "./sources";
 import { DEEPSEEK_CLEANUP_MS, DEEPSEEK_FIX_MIN_MS, motionAvailability } from "./surfaces";
 
 const KEEP_LOOPS = 50;
+/** The server ended the run: it broke a rule, or passed a limit of size or time. */
+const CUT_SHORT = new Set<string>(["tool_violation", "too_large", "deadline", "time_limit"]);
+const cutShort = (r: MotionReport) => (r.error && CUT_SHORT.has(r.error.code) ? r.error.message : null);
 export interface MotionLoopInput { projectId: string; baseRevision: number; instruction: string; selection: string[] | null; maker: MotionModel; auditor: MotionModel | null; /** How often the maker may work on findings. */ fixRounds?: number }
 export interface LiveMotionLoop { /** The id of its first run. */ id: string; scope: StoreScope; input: MotionLoopInput; startedAt: number; log: MotionRunLog; over: boolean; settled: Promise<void>; stop(code: "stopped" | "stale"): void }
 
@@ -90,17 +94,20 @@ export function startMotionLoop(scope: StoreScope, input: MotionLoopInput, opts:
     let was = await result(first), revision = was && motionRunStored(was.run).revision, given: MotionGiven | null = null;
     if (!was) return;
     if (revision === null) return end({ type: "error", ...was.report.error! });
+    let cut = cutShort(was.report);
     if (!auditor) {
       measuring = true;
       await first.scored;
       if (loop.over) return;
       if (!toFix(revision)) return done(null);
+      // From here on a Stop cuts something short.
+      measuring = false;
+      if (cut) return done(null, `There was no fix round. ${cut}`);
       // The processes of the seat before go first.
       await first.settled;
       if (loop.over) return;
       const out = usedUp();
       if (out) return done(null, out);
-      measuring = false;
       seat("maker", "Working");
       was = await result(begin("maker", revision, null));
       if (!was) return;
@@ -121,6 +128,7 @@ export function startMotionLoop(scope: StoreScope, input: MotionLoopInput, opts:
       for (const e of findingEvents(was.run)) log.emit(e);
       if (audit.verdict === "pass") return done("passed");
       if (round >= rounds) return done("open");
+      if (cut) return done("open", `The findings are still open. ${cut}`);
       await current!.settled;
       if (loop.over) return;
       const out = usedUp();
@@ -129,6 +137,7 @@ export function startMotionLoop(scope: StoreScope, input: MotionLoopInput, opts:
       const found = { auditRunId: was.run.id, findings: audit.findings };
       was = await result(begin("maker", revision!, { ...found, answers: null }));
       if (!was) return;
+      cut = cutShort(was.report);
       const stored = motionRunStored(was.run);
       if (stored.revision === null && !stored.answers) return done("open", `The maker did not finish its fixes. ${was.report.error?.message ?? ""}`.trim());
       for (const e of answerEvents(was.run)) log.emit(e);

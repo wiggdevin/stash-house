@@ -2,6 +2,7 @@
 import { readFileSync } from "node:fs";
 import sharp from "sharp";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { MotionStore } from "@stash/data";
 import { resolveFfmpeg } from "@stash/maker/clip";
 import { resolveChromium } from "@stash/maker/export";
 import { MotionRunLog, type MotionRunEvent } from "@/agent-server/motion/follow";
@@ -111,6 +112,32 @@ describe.skipIf(!resolveFfmpeg() || !resolveChromium())("DeepSeek's 20 minutes",
     const events = await lines(await begin(p.id, { lineup }));
     expect(story(events).slice(-1)).toEqual(["done: open"]); expect(events.at(-1)).toHaveProperty("note");
     expect(runsOf(p.id).map((r) => r.role)).toEqual(["maker", "auditor"]);
+  }, 60_000);
+});
+
+describe.skipIf(!resolveFfmpeg() || !resolveChromium())("a maker that was cut short", () => {
+  const alone = { instruction: "Add a hover.", lineup: [{ model: DEEPSEEK, role: "maker" }] }, broke = { calls: [...make, ["Bash", {}]] };
+  it.each(["alone", "audited"] as const)("gets no other round after breaking a rule, and what it stored is kept (%s)", async (how) => {
+    const p = project(undefined, clip()); seats([broke, { calls: [...read, look, patch, answer("fixed")] }], [{ calls: [...read, look, audit("fix", [finding])] }]);
+    const events = await lines(await begin(p.id, how === "alone" ? alone : { ...alone, lineup })), rows = runsOf(p.id);
+    expect([rows[0]!.status, rows.map((r) => r.role)]).toEqual(["failed", how === "alone" ? ["maker"] : ["maker", "auditor"]]);
+    expect([story(events).at(-1), motion().project(p.id)!.revision]).toEqual([how === "alone" ? "done: null" : "done: open", 1]);
+    expect(events.at(-1)).toMatchObject({ note: expect.stringMatching(/The run was stopped: /) });
+  }, 60_000);
+  it("still gets its round when its program only failed as it ended", async () => {
+    const p = project(undefined, clip()); seats([{ calls: make, cutOff: true }, { calls: [...read, look, patch] }], []);
+    await lines(await begin(p.id, alone)); expect(runsOf(p.id).length).toBe(2);
+  }, 60_000);
+  it("is told as stopped when that comes between its two rounds, and not as done", async () => {
+    const p = project(undefined, clip()); seats([{ calls: make }, { calls: [...read, look, patch] }], []);
+    const { instructions } = MotionStore.prototype;
+    // Stopped just after it was decided that the maker goes on, while the processes of its first round may still end.
+    vi.spyOn(MotionStore.prototype, "instructions").mockImplementation(function (this: MotionStore, id) {
+      if (runsOf(p.id)[0]!.status !== "running") queueMicrotask(() => { for (const l of motionGlobals().loops.values()) l.stop("stopped"); });
+      return instructions.call(this, id);
+    });
+    const all = await lines(await begin(p.id, alone)); vi.restoreAllMocks();
+    expect(story(all).at(-1)).toMatch(/stopped/); expect(runsOf(p.id).length).toBe(1);
   }, 60_000);
 });
 
