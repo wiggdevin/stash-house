@@ -283,5 +283,6 @@ describe("what is said of a score", () => {
     expect(measuredLines({ ...kept(open), originalFootage: 0.4 }, 1, null, 4000)).toContain("It matches itself, so it proves nothing.");
     for (const bad of [null, "", "{}", '{"verdict":"pass"}', JSON.stringify({ ...kept(pass), verdict: "ok" })]) expect(readScore(bad)).toBeNull();
     expect(Buffer.byteLength(facts({ ...miss, corrections: Array.from({ length: 8 }, (_, i) => `card: ${"x".repeat(600)}${i}`) }, null, 2500))).toBeLessThanOrEqual(2500);
+    const long = facts({ ...miss, unchecked: ["Read every word.", `Not timed: ${"moves of part, ".repeat(30)}`], corrections: Array.from({ length: 8 }, (_, i) => `card: ${"x".repeat(600)}${i}`) }, null, 2500); expect(Buffer.byteLength(long)).toBeLessThanOrEqual(2500); expect(long).toContain("Read every word.");
   });
 });
