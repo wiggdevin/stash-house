@@ -1,4 +1,5 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { cutFootage } from "../../src/motion-studio/footage";
 import { openVideo, streamFrames } from "../../src/motion-studio/measure/decode";
@@ -14,6 +15,11 @@ describe.skipIf(!bins)("footage cut out of a video", { timeout: 60_000 }, () => 
   /** Which picture of the video each frame shows. */
   const pictures = async (file: string) => (await levels(file)).map((v) => shown.reduce((a, s, i) => (Math.abs(s - v) < Math.abs(shown[a]! - v) ? i : a), 0));
 
+  it("writes over no file that is already there, and leaves none of its own", async () => {
+    const other = work.path("taken.mp4.part"), report = work.path("taken.json"); writeFileSync(other, "mine"); writeFileSync(`${report}.part`, "mine too");
+    expect(await cutFootage({ ...input, report, cuts: [{ out: work.path("taken.mp4"), frame: 0, frames: 4, ...box }] }, { timeoutMs: 30_000 })).toMatchObject([{ frames: 4 }]); expect([other, `${report}.part`].map((f) => existsSync(f) && readFileSync(f, "utf8"))).toEqual(["mine", "mine too"]);
+    expect(readdirSync(dirname(other)).filter((f) => f.endsWith(".part")).sort()).toEqual(["taken.json.part", "taken.mp4.part"]);
+  });
   it("starts with the picture that is held at that time, not with the next one", async () => {
     expect(await cutFootage({ ...input, cuts: [{ out: work.path("a.mp4"), frame: 15, frames: 8, ...box }] }, { timeoutMs: 30_000 })).toMatchObject([{ frames: 8 }]);
     expect(await pictures(work.path("a.mp4"))).toEqual([10, 10, 10, 10, 10, 11, 12, 13]);

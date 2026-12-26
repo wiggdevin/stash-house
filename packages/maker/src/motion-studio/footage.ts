@@ -2,6 +2,7 @@
  * Moving footage taken out of the reference for a video slot: the video's own frames at its own size and rate, without
  * sound. Which frame is which is counted at the video's rate, as everywhere else in the Motion Studio.
  */
+import { randomUUID } from "node:crypto";
 import { rename, rm, stat, writeFile } from "node:fs/promises";
 import { resolveFfmpeg, runTool, ToolRunError } from "../clip/run";
 import { openVideo } from "./measure/decode";
@@ -44,7 +45,8 @@ export async function cutFootage(input: FootageInput, opts: { signal?: AbortSign
   const convert = await converts(bins.ffprobe, input.file, opts.timeoutMs, opts.signal);
   let room: number = FOOTAGE_LIMITS.maxBytes, frames = 0;
   for (const c of input.cuts) {
-    const tmp = `${c.out}.part`;
+    // A name of its own, so that no file that is already there is written over.
+    const tmp = `${c.out}.${randomUUID()}.part`;
     let result: FootageResult;
     try {
       const left = () => { const ms = until - Date.now(); if (ms <= 0) throw new ToolRunError("the cut ran out of time", "timeout", ""); return ms; };
@@ -65,7 +67,7 @@ export async function cutFootage(input: FootageInput, opts: { signal?: AbortSign
     } finally { await rm(tmp, { force: true }); }
     done.push(result);
     // Put in place whole, so that being stopped here cannot cost the cuts before it.
-    await writeFile(`${input.report}.part`, JSON.stringify(done), { mode: 0o600 }); await rename(`${input.report}.part`, input.report);
+    const report = `${input.report}.${randomUUID()}.part`; try { await writeFile(report, JSON.stringify(done), { mode: 0o600, flag: "wx" }); await rename(report, input.report); } finally { await rm(report, { force: true }); }
     opts.onProgress?.(Math.min(1, frames / Math.max(1, all)));
   }
   return done;
