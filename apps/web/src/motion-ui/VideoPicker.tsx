@@ -31,7 +31,7 @@ function VideoTile({ item, choose }: { item: ItemSummary; choose: (item: VideoIt
     return () => observer.disconnect();
   }, []);
   return <Action className={`min-w-0 rounded-card text-left ${focusRing}`} onClick={() => choose(videoItem(item))}>
-    <MediaFrame ref={frame} aria-hidden className="aspect-square"><PosterTile summary={{ ...item, title: item.cover ? "" : "No preview" }} inView={visible && !reduced} /></MediaFrame>
+    <MediaFrame ref={frame} aria-hidden className="pointer-events-none aspect-square"><PosterTile summary={{ ...item, title: item.cover ? "" : "No preview" }} inView={visible && !reduced} /></MediaFrame>
     <span className="mt-1 block truncate text-sm">{item.title || "Untitled video"}</span>
   </Action>;
 }

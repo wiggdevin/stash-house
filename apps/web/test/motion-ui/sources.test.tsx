@@ -40,8 +40,9 @@ it("plays the videos on screen in the picker, and none off screen or with reduce
   const seen = new Map<Element, (on: boolean) => void>();
   vi.stubGlobal("IntersectionObserver", class {
     constructor(private report: (entries: { isIntersecting: boolean }[]) => void) {}
-    observe(el: Element) { seen.set(el, on => this.report([{ isIntersecting: on }])); }
-    disconnect() { for (const el of [...seen.keys()]) seen.delete(el); }
+    private watched: Element[] = [];
+    observe(el: Element) { this.watched.push(el); seen.set(el, on => this.report([{ isIntersecting: on }])); }
+    disconnect() { for (const el of this.watched) seen.delete(el); }
   });
   const motion = Object.assign(new EventTarget(), { matches: false });
   vi.stubGlobal("matchMedia", () => motion);
