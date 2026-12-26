@@ -2216,3 +2216,30 @@ it("loads the component again with Reload after its media could not be renewed",
   expect(frame.frame.isConnected).toBe(false);
   expect(screen.queryByRole("alert")).toBeNull();
 });
+
+const still = (name = "Look.png") => new File([], name, { type: "image/png" });
+const notes = () => new File(["x"], "Notes.txt", { type: "text/plain" });
+it.each([
+  ["a video among others", () => [notes(), still(), video()], "Skipped Notes.txt. Drop one video and pictures for its look.", true],
+  ["two videos", () => [video(), new File([], "Second.mp4", { type: "video/mp4" })], "Skipped Second.mp4. Drop one video and pictures for its look.", true],
+  ["a picture and a text", () => [notes(), still()], "Skipped Notes.txt. Drop one video and pictures for its look.", false],
+  ["only a text", () => [notes()], "Choose a video file to begin.", false],
+  ["a video and a picture", () => [still(), video()], "", true],
+] as const)("takes what it can use from a drop of %s, and names what it left", async (_, files, said, taken) => {
+  vi.stubGlobal("URL", class extends URL { static override createObjectURL() { return "blob:look"; } static override revokeObjectURL() {} });
+  renderUI(<MotionHome client={memoryClient()} />);
+  await screen.findByLabelText("Maker");
+  fireEvent.drop(document.body, { dataTransfer: { files: files() } });
+  expect(screen.queryByRole("alert")?.textContent ?? "").toBe(said);
+  expect(!!screen.queryByText("Intro.webm")).toBe(taken);
+  expect(!!screen.queryByAltText("Look.png")).toBe(files().some(f => f.type === "image/png"));
+});
+
+it("keeps the chosen video when something else is dropped", async () => {
+  renderUI(<MotionHome client={memoryClient()} />);
+  await screen.findByLabelText("Maker");
+  fireEvent.drop(document.body, { dataTransfer: { files: [video()] } });
+  fireEvent.drop(document.body, { dataTransfer: { files: [notes()] } });
+  expect(screen.getByRole("alert")).toBeTruthy();
+  expect(screen.getByText("Intro.webm")).toBeTruthy();
+});

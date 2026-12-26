@@ -13,6 +13,8 @@ import { defaultMaker, Lineup } from "./Lineup";
 import { Looks, LOOKS_MAX } from "./Looks";
 import { videoItem, VideoPicker, type VideoItem } from "./VideoPicker";
 
+const isVideo = (f: File) => f.type.startsWith("video/") || (!f.type && /\.(mp4|mov|webm|m4v)$/i.test(f.name));
+const isPicture = (f: File) => f.type.startsWith("image/");
 type Picture = { id: string; name: string; url: string; file: File };
 
 /** `item` is a video of the library to start with. `links`: whether the server fetches videos by address. */
@@ -50,14 +52,14 @@ export function MotionHome({ client = motionClient, item: start, links = true }:
   const choice = useRef(0);
   function choose(video?: File) {
     if (!video || active.current) return;
-    const valid = video.type.startsWith("video/") || (!video.type && /\.(mp4|mov|webm|m4v)$/i.test(video.name));
+    const valid = isVideo(video);
     setError(valid ? "" : "Choose a video file to begin.");
     setFile(valid ? video : undefined);
     if (valid) { choice.current++; setItem(undefined); setLink(""); }
   }
   function chooseItem(next: VideoItem) { choice.current++; setItem(next); setFile(undefined); setLink(""); setError(""); setPicking(false); }
   function addLooks(files: File[]) {
-    const pictures = files.filter(f => f.type.startsWith("image/")), room = LOOKS_MAX - looks.length;
+    const pictures = files.filter(isPicture), room = LOOKS_MAX - looks.length;
     const invalid = files.find(file => !pictures.includes(file));
     setError(invalid ? `Skipped ${invalid.name}. Choose a picture.` :
       pictures[room] ? `Skipped ${pictures[room].name}. Use at most ${LOOKS_MAX} pictures for the look.` : "");
@@ -79,8 +81,15 @@ export function MotionHome({ client = motionClient, item: start, links = true }:
   }, [start]);
   const source: VideoSource | undefined = link.trim() ? { url: link.trim() } : item ? { item: item.id } : file && { file };
 
-  const dropLooks = useRef(addLooks);
-  dropLooks.current = addLooks;
+  function take(files: File[]) {
+    if (active.current || !files.length) return;
+    const video = files.find(isVideo), pictures = files.filter(isPicture), left = files.find(f => f !== video && !isPicture(f));
+    if (video) choose(video);
+    if (pictures.length) addLooks(pictures);
+    if (left) setError(video || pictures.length ? `Skipped ${left.name}. Drop one video and pictures for its look.` : "Choose a video file to begin.");
+  }
+  const dropped = useRef(take);
+  dropped.current = take;
   const [url, setUrl] = useState("");
   useEffect(() => {
     if (!file || !URL.createObjectURL) return;
@@ -93,9 +102,7 @@ export function MotionHome({ client = motionClient, item: start, links = true }:
     const leave = (e: DragEvent) => { if (!e.relatedTarget) setDragging(false); };
     const drop = (e: DragEvent) => {
       e.preventDefault(); setDragging(false);
-      const files = [...e.dataTransfer?.files ?? []], pictures = files.filter(f => f.type.startsWith("image/"));
-      if (files.length > pictures.length) choose(files.find(f => !pictures.includes(f)));
-      if (pictures.length && !active.current) dropLooks.current(pictures);
+      dropped.current([...e.dataTransfer?.files ?? []]);
     };
     window.addEventListener("dragover", over);
     window.addEventListener("dragleave", leave);
