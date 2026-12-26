@@ -158,6 +158,11 @@ describe("media and exports", () => {
   it("exports one file with the media inside, as a download", async () => {
     const path = saveUpload(await png(), getStore(scope())).path, id = withMedia(picture({ root: "store", path }));
     for (const [kind, type, part] of [["html", "text/html", "<!doctype html>"], ["react", "text/plain", "export"]] as const) {
+    const box = (name: string, ...inside: Buffer[]) => { const body = Buffer.concat(inside), size = Buffer.alloc(4); size.writeUInt32BE(body.length + 8); return Buffer.concat([size, Buffer.from(name), body]); };
+    const mp4 = (track: string) => Buffer.concat([box("ftyp", Buffer.from("isom"), Buffer.alloc(4), Buffer.from("isommp42")), box("moov", box("trak", box("mdia", box("hdlr", Buffer.alloc(8), Buffer.from(track), Buffer.alloc(13)))))]);
+    const webm = (codec: string) => Buffer.concat([Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x87, 0x42, 0x82, 0x84]), Buffer.from("webm"), Buffer.from(codec)]);
+    for (const silent of [mp4("soun"), webm("A_OPUS")]) { const res = await upload(p.id, silent); expect([res.status, await res.json()]).toEqual([415, { code: "media", error: expect.stringContaining("no picture") }]); }
+    for (const seen of [mp4("vide"), webm("V_VP9")]) expect((await upload(p.id, seen)).status).toBe(201);
       const res = await exportRoute(get(`?kind=${kind}`), at(id, 1)), body = await res.text();
       expect([res.status, res.headers.get("content-type")!.split(";")[0], res.headers.get("x-content-type-options"), res.headers.get("content-security-policy")]).toEqual([200, type, "nosniff", "sandbox; default-src 'none'"]);
       expect(res.headers.get("content-disposition")).toMatch(/^attachment; filename="[\w.-]+"$/);
