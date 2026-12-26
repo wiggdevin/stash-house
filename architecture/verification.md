@@ -68,6 +68,18 @@ All live commands (`status`, `switch`, `start-old`) require a valid local releas
 Missing or invalid configuration returns refusal code 40 before contacting any service.
 The check script reads just the protected paths. The rehearsal uses a disposable home.
 
+The probe asks the web server three things on `127.0.0.1` and checks that the sync port accepts.
+`GET /api/health` says `{"ready":true}` (200) when stash.db and canvas.db open and the store marker
+matches, or `{"ready":false}` (503), and never why. It answers this machine only, with sign-in off or on.
+The pages must answer too: 200 with sign-in off, 403 with sign-in on. With sign-in on nothing here
+looks behind the sign-in, so open the app once by hand after a switch.
+
+- A release from before the health route answers 404 there with sign-in off, and can still be the old
+  release. With sign-in on it answers 403 like a broken one, so then both releases must have the route.
+- The web job needs `STASH_DB`, `STASH_CANVAS_DB` and `STASH_STORE_MEDIA`. Without `STASH_CANVAS_DB` it looks
+  for canvas.db inside the release folder and reports not ready.
+- Build a release with the `STASH_AUTH_MODE` it will run with.
+
 A live switch is a separate operator action. It requires explicit release approval,
 an idle service, a verified backup and two verified release builds. Only on the operator
 machine, keep the pair in `~/.config/stash-house/releases.json` with fields
