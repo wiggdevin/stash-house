@@ -433,7 +433,8 @@ export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOp
     let { left, top, right, bottom } = el.getBoundingClientRect(), up: HTMLElement | null = el;
     const within = (l: number, t: number, r: number, b: number) => { left = Math.max(left, l); top = Math.max(top, t); right = Math.min(right, r); bottom = Math.min(bottom, b); };
     within(0, 0, view.innerWidth, view.innerHeight);
-    while (up !== root && (up = up.parentElement)) if (up === root || getComputedStyle(up).overflow !== "visible") { const b = up.getBoundingClientRect(); within(b.left, b.top, b.right, b.bottom); }
+    const cuts = (p: HTMLElement) => { const { overflow, display } = getComputedStyle(p); return overflow !== "visible" && display !== "inline" && display !== "contents"; };
+    while (up !== root && (up = up.parentElement)) if (up === root || cuts(up)) { const b = up.getBoundingClientRect(); within(b.left, b.top, b.right, b.bottom); }
     return right > left && bottom > top;
   }
 
@@ -456,7 +457,7 @@ export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOp
     settled.delete(el);
     await waitOn(el, waits, (done, on, cleanUp) => {
       // Once the frame has come, sending it again cannot make the wait fail.
-      const timer = setTimeout(() => done(resent ? undefined : new Error(`the video in slot "${slot}" did not show its frame at ${ms()} ms`)), 10_000), bad = () => done(new Error(`the video in slot "${slot}" cannot be played`));
+      const timer = setTimeout(() => done(resent && Math.abs(el.currentTime - at) <= 0.02 ? undefined : new Error(`the video in slot "${slot}" did not show its frame at ${ms()} ms`)), 10_000), bad = () => done(new Error(`the video in slot "${slot}" cannot be played`));
       cleanUp(() => clearTimeout(timer));
       const frames = "requestVideoFrameCallback" in el;
       let at = -1, call = 0, paint = 0, early = false, ending = false, resent = false;
@@ -490,6 +491,8 @@ export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOp
       // One move at a time, and the frame of the last one shown first: Chrome can otherwise lose the end of a seek, or report
       // the old frame as the new one.
       on("seeked", () => { if (el.seeking) return; if (at < 0) paints(2, move); else if (resent) { drawAgain(); paints(3, good); } else if (!frames || Math.abs(el.currentTime - at) > 0.02) good(); else if (early) end(3); });
+      // A new file ends the move that sends the frame again, without a word.
+      on("loadedmetadata", () => { if (resent) good(); });
       if (el.error) bad(); else if (el.readyState === 0) on("loadedmetadata", move); else if (!el.seeking) move();
     });
   }
@@ -503,14 +506,17 @@ export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOp
 
   /** While playing forward the browser plays the footage; it is put right when it drifts. Backwards it is stepped. */
   function followVideos() {
-    drawn.clear();
     const forward = moving && goal !== null && goal > head;
     for (const { slot, el } of videos()) {
       const { seconds, runs } = mediaTime(slot, el), drift = Math.abs(el.currentTime - seconds);
       if (forward && runs && visible(el)) {
+        drawn.delete(el);
         el.playbackRate = clamp((doc.videos[slot]?.rate ?? 1) * speed, 0.0625, 16);
         if (el.paused) { el.currentTime = seconds; void el.play().catch(() => undefined); } else if (drift > 0.1 && !el.seeking) el.currentTime = seconds;
-      } else { if (!el.paused) el.pause(); if (drift > 0.02 && !el.seeking) el.currentTime = seconds; }
+      } else {
+        if (!el.paused) { drawn.delete(el); el.pause(); }
+        if (drift > 0.02 && !el.seeking) { drawn.delete(el); el.currentTime = seconds; }
+      }
     }
     const sound = audio(), rule = doc.audio;
     if (!sound || !rule) return;
