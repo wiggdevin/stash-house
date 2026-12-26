@@ -1,5 +1,6 @@
 // @vitest-environment node
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { addSavesWithChange, getStore, listUnfiledItemIds, workspaceMediaPath } from "@stash/data";
 import type { StashItem } from "@stash/schema";
@@ -7,6 +8,10 @@ import { fixtureScope } from "../fixture-store";
 import { post, tempStore, withApproval } from "../agent/server/helpers";
 
 const dir = tempStore("drafts");
+// An empty library of its own, so the listing is checked in CI too, where there is no real one.
+mkdirSync(join(dir, "library"));
+writeFileSync(join(dir, "library/library.json"), JSON.stringify({ version: 1, generated: "fixture", boards: [], items: [] }));
+vi.stubEnv("STASH_DATA_HOME", join(dir, "library"));
 const generate = await import("@/app/api/generate/route");
 const keep = await import("@/app/api/items/[id]/keep/route");
 const itemRoute = await import("@/app/api/items/[id]/route");
