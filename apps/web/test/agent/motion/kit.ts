@@ -98,7 +98,8 @@ export function runRoutes() {
     vi.stubEnv("STASH_CLAUDE_BIN", CLI); vi.stubEnv("STASH_DEEPSEEK_BIN", CLI); vi.stubEnv("USER", "tester");
     const server = createServer(async (q, s) => {
       const chunks: Buffer[] = []; for await (const c of q) chunks.push(c as Buffer);
-      // The CLI prints a call before it makes it. On a busy box both wait here together, and Linux can hand over this one first.
+      // The CLI prints a call before it makes it. On a busy box both wait here together, and Linux can hand over this one
+      // first. That can happen in the app too: then "Checking the component" is shown after the version it stored.
       await new Promise<void>((ok) => setImmediate(ok));
       const res = await call(new Request(`${origin}${q.url}`, { method: "POST", headers: q.headers as Record<string, string>, body: Buffer.concat(chunks) }));
       s.writeHead(res.status, { "content-type": "application/json" }); s.end(await res.text());

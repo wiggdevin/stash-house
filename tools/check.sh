@@ -100,7 +100,8 @@ cd "$root"
 part="${STASH_CHECK_PART:-all}"
 case "$part" in all | rest | renders) ;; *) fail "STASH_CHECK_PART must be all, rest or renders: $part" ;; esac
 # In apps/web a test file that looks for one of the two tools is a render test. They are found by that, not from a list,
-# so a new one is always in exactly one of the two parts.
+# so a new one is in exactly one of the two parts. It has to name the function itself: through a helper it is not seen
+# here, and then it runs in `rest`, where the tools are missing.
 web_renders=()
 if [ "$part" != all ]; then
   while IFS= read -r f; do web_renders+=("$f"); done < <(
