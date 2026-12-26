@@ -37,15 +37,17 @@ export async function runMotionJob(job: MotionJob, signal: AbortSignal, on: (rat
   }
   if (job.kind === "cut") { await cutFootage(job, { signal, timeoutMs: job.timeoutMs, onProgress: on }); return; }
   const spec = MotionStudioSpecSchema.parse(JSON.parse(await readFile(job.spec, "utf8")));
+  // Slots that show the same file share it.
+  const read = new Map<string, Promise<Uint8Array>>(), media = (file: string) => { const known = read.get(file) ?? readFile(file); read.set(file, known); return known; };
   if (job.kind === "score") {
     const assets: Record<string, MotionAssetFile> = {};
-    for (const m of job.media) assets[m.key] = { bytes: await readFile(m.file), mime: m.type };
+    for (const m of job.media) assets[m.key] = { bytes: await media(m.file), mime: m.type };
     const { summary } = await scoreSpec({ reference: job.reference, measurement: MeasurementSchema.parse(JSON.parse(await readFile(job.measurement, "utf8"))), spec, files: assets }, { signal, limits: { timeoutMs: job.timeoutMs } });
     await writeFile(job.out, JSON.stringify(summary), { mode: 0o600 });
     return;
   }
   const urls: Record<string, string> = {}, files: Record<string, { bytes: Uint8Array; type: string }> = {};
-  for (const [i, m] of job.media.entries()) { const path = `media/${i}`; urls[m.key] = `${ORIGIN}/${path}`; files[path] = { bytes: await readFile(m.file), type: m.type }; }
+  for (const [i, m] of job.media.entries()) { const path = `media/${i}`; urls[m.key] = `${ORIGIN}/${path}`; files[path] = { bytes: await media(m.file), type: m.type }; }
   const page = { html: motionPage(spec, urls, { mediaOrigins: [ORIGIN] }), files };
   if (job.kind === "stills") {
     await withMotionPage(page, spec, { signal, timeoutMs: job.timeoutMs }, async (m) => { for (const [i, ms] of job.timesMs.entries()) { await m.seek(ms); await writeFile(join(job.out, `${i}.png`), await m.shot(), { mode: 0o600 }); on((i + 1) / job.timesMs.length); } });

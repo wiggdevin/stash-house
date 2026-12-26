@@ -72,12 +72,12 @@ export async function openVideo(file: string, opts: DecodeOptions = {}): Promise
   const [num, den] = String(s.time_base).split("/").map(Number), tick = (1000 * num!) / den!;
   let width = Number(s.width), height = Number(s.height);
   if (!(width > 0 && height > 0 && tick > 0)) throw new DecodeError("the video has no usable size or clock", "failed");
-  if (width * height > lim.maxPixels) throw new DecodeError(`the video is ${width}x${height}, over the size limit`, "too_large");
   // Refused on the container's own length first, so a very long file is not read to its end.
   if (Number(head.format?.duration) * 1000 > lim.maxDurationMs) throw new DecodeError(`the video is longer than ${lim.maxDurationMs / 1000} s`, "too_long");
   if (Number(s.nb_frames) > lim.maxFrames) throw new DecodeError(`the video has ${Number(s.nb_frames)} frames, over the ${lim.maxFrames} limit`, "too_long");
   // Pixels need not be square: the width as shown is what every share of the frame refers to.
   const [sarX, sarY] = String(s.sample_aspect_ratio ?? "").split(":").map(Number); if (sarX! > 0 && sarY! > 0 && sarX !== sarY) width = Math.max(1, Math.round((width * sarX!) / sarY!));
+  if (width * height > lim.maxPixels) throw new DecodeError(`the video is ${width}x${height}, over the size limit`, "too_large");
   const turn = Number((s.side_data_list as { rotation?: number }[] | undefined)?.find((d) => d.rotation !== undefined)?.rotation ?? 0);
   if (Math.abs(turn) % 180 === 90) [width, height] = [height, width];
   // Integer ticks times the time base: the printed seconds are rounded.
@@ -114,8 +114,9 @@ export async function* streamFrames(v: VideoSource, fmt: FrameFormat, opts: Deco
   // Before the child starts: if this much memory is not there, nothing is left running.
   let index = 0, frame = new Uint8Array(size), filled = 0;
   const child = spawn(bins.ffmpeg, ["-nostdin", "-v", "error", ...inputArgs(v.file, lim.maxPixels), "-map", "0:V:0", "-an", "-sn", "-dn", "-fps_mode", "passthrough", "-vf", `scale=${fmt.width}:${fmt.height}:flags=area${matrix},format=${pix}`, "-f", "rawvideo", "pipe:1"], { stdio: ["ignore", "pipe", "pipe"], env: { LANG: "C" } as unknown as NodeJS.ProcessEnv });
-  let err = "";
-  child.stderr.on("data", (c: Buffer) => { err = (err + String(c)).slice(-4000); });
+  // ffmpeg paints over what it cannot read and still ends well, so a broken file would be measured as if the paint were its content.
+  let err = "", damaged = false;
+  child.stderr.on("data", (c: Buffer) => { err += String(c); damaged ||= /error while decoding|concealing|corrupt|Invalid NAL|Error splitting|missing picture|Invalid data/i.test(err); err = err.slice(-4000); });
   const closed = new Promise<{ code: number | null; error?: Error }>((resolve) => { child.once("error", (error) => resolve({ code: null, error })); child.once("close", (code) => resolve({ code })); });
   const kill = () => { child.kill("SIGKILL"); child.stdout.destroy(); };
   stop.addEventListener("abort", kill, { once: true });
@@ -134,8 +135,7 @@ export async function* streamFrames(v: VideoSource, fmt: FrameFormat, opts: Deco
     const end = await closed;
     if (stop.aborted) throw stopped()!;
     if (end.code !== 0) throw new DecodeError(lastLines(err) || end.error?.message || `ffmpeg stopped with code ${end.code}`, "failed");
-    // ffmpeg paints over what it cannot read and still ends well, so a broken file would be measured as if the paint were its content.
-    if (/error while decoding|concealing|corrupt|Invalid NAL|Error splitting|missing picture|Invalid data/i.test(err)) throw new DecodeError("the video is damaged: part of it could not be read", "failed");
+    if (damaged) throw new DecodeError("the video is damaged: part of it could not be read", "failed");
     if (filled || index !== v.times.length) throw new DecodeError(`${index} frames decoded, ${v.times.length} times listed`, "failed");
   } catch (e) {
     throw stopped() ?? (e instanceof DecodeError ? e : new DecodeError(e instanceof Error ? e.message : "decode failed", "failed"));

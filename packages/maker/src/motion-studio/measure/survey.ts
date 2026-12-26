@@ -40,7 +40,7 @@ export async function surveyShots(v: VideoSource, shots: readonly ShotSpan[], op
     const shot = shots[k]!, px = f.data, both = prev ? diff(px, prev) : { map: new Uint16Array(cols * rows), fresh: new Uint16Array(cols * rows) }, map = both.map, sum = sums[k]!, clean = f.index >= shot.cleanFirst && f.index <= shot.cleanLast;
     if (prev && clean && f.index > shot.cleanFirst) { let n = 0; for (const c of map) if (c) n++; sum.stir.push(n / map.length); }
     change.push(map); fresh.push(both.fresh);
-    if (clean && (f.index - shot.cleanFirst) % 6 === 0) { let flat = 0, n = 0; for (let y = 1; y < h - 1; y += 2) for (let x = 1; x < W - 1; x += 2) { const p = y * W + x, c = px[p]!; n++; if (Math.max(Math.abs(c - px[p - 1]!), Math.abs(c - px[p + 1]!), Math.abs(c - px[p - W]!), Math.abs(c - px[p + W]!)) <= 1) flat++; } sum.flat += flat / n; sum.n++; }
+    if (clean && (f.index - shot.cleanFirst) % 6 === 0) { let flat = 0, n = 0; for (let y = 1; y < h - 1; y += 2) for (let x = 1; x < W - 1; x += 2) { const p = y * W + x, c = px[p]!; n++; if (Math.max(Math.abs(c - px[p - 1]!), Math.abs(c - px[p + 1]!), Math.abs(c - px[p - W]!), Math.abs(c - px[p + W]!)) <= 1) flat++; } if (n) { sum.flat += flat / n; sum.n++; } }
     if (clean && (!mark || f.index - mark.f >= gap)) {
       const small = new Uint8Array(sw * sh); for (let y = 0; y < sh; y++) for (let x = 0; x < sw; x++) { let s = 0, n = 0; const y0 = Math.floor((y * h) / sh), y1 = Math.max(y0 + 1, Math.floor(((y + 1) * h) / sh)); for (let j = y0; j < y1; j++) for (let i = Math.floor(x * step); i < Math.floor((x + 1) * step); i++) { s += px[j * W + i]!; n++; } small[y * sw + x] = s / Math.max(1, n); }
       if (mark) { slow.push({ from: mark.f, to: f.index, ...diff(px, mark.full) }); const m = shiftBetween(mark.px, small, sw, sh); if (m.still > 1.5 && m.explains > 0.3 && (m.dx || m.dy || m.zoom !== 1)) sum.camera.push({ fromMs: v.times[mark.f]!, toMs: f.timeMs, dx: m.dx, dy: m.dy, zoom: m.zoom, explains: m.explains }); }
@@ -57,4 +57,19 @@ export function changeIn(s: Survey, box: readonly [number, number, number, numbe
   const x0 = Math.max(0, Math.floor(box[0] * s.cols)), y0 = Math.max(0, Math.floor(box[1] * s.rows)), x1 = Math.min(s.cols, Math.ceil(box[2] * s.cols)), y1 = Math.min(s.rows, Math.ceil(box[3] * s.rows)), out = new Float64Array(Math.max(0, b - a + 1));
   for (let f = a; f <= b; f++) { const m = s.change[f]; if (!m) continue; let t = 0; for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) t += m[y * s.cols + x]!; out[f - a] = t; }
   return out;
+}
+
+/** Blocks of a box that count as changed, as in `holds`, and the share of them that has to, most of the time it rests, for it to be film. */
+const STIRS = 200, FILMED = 0.1;
+/** Frames before and after a change in which the box has to stay where it is, or a still that slides slowly would be film. */
+const RESTS = 6;
+/** Whether the picture in a box goes on changing while the box itself rests, fully shown. `frames` are those of its samples. */
+export function filmed(s: Survey, frames: readonly number[], boxes: readonly { x: number; y: number; w: number; h: number; opacity: number }[]): boolean {
+  const at = new Map(frames.map((f, k) => [f, boxes[k]!])), shares: number[] = [];
+  const share = (map: Uint16Array | undefined, from: number, to: number) => {
+    const b = at.get(to); if (!map || !b || !at.has(from) || [from - RESTS, from, to, to + RESTS].some((f) => { const a = at.get(f); return a && (a.opacity < 0.95 || Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y), Math.abs(a.w - b.w), Math.abs(a.h - b.h)) > 0.003); })) return;
+    let n = 0, on = 0; for (let y = Math.max(0, Math.ceil(b.y * s.rows)); y < Math.min(s.rows, Math.floor((b.y + b.h) * s.rows)); y++) for (let x = Math.max(0, Math.ceil(b.x * s.cols)); x < Math.min(s.cols, Math.floor((b.x + b.w) * s.cols)); x++) { n++; if (map[y * s.cols + x]! >= STIRS) on++; } if (n) shares.push(on / n);
+  };
+  for (const g of s.slow) share(g.map, g.from, g.to); if (!shares.length) for (const f of frames) share(s.change[f], f - 1, f);
+  return shares.length > 0 && shares.sort((a, b) => a - b)[shares.length >> 1]! > FILMED;
 }

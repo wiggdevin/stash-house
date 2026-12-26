@@ -18,11 +18,11 @@ export interface BoxPosition {
 export const gap = (a: Omit<BoxSample, "t">, b: Omit<BoxSample, "t">) => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y), Math.abs(a.x + a.w - b.x - b.w), Math.abs(a.y + a.h - b.y - b.h));
 
 /** One part's boxes as a path with gaps: read between two samples, but never across a time when it was gone. */
-export interface Path { samples: readonly BoxSample[]; step: number; /** Spans it is on screen. */ runs: [number, number][] }
+export interface Path { samples: readonly BoxSample[]; /** Time from one sample to the next, as it mostly is. */ every: number; step: number; /** Spans it is on screen. */ runs: [number, number][] }
 export function pathOf(samples: readonly BoxSample[], frameMs: number): Path {
-  const gaps = samples.slice(1).map((s, i) => s.t - samples[i]!.t).sort((a, b) => a - b), step = Math.max(frameMs, gaps[gaps.length >> 1] ?? 0), runs: [number, number][] = [];
+  const gaps = samples.slice(1).map((s, i) => s.t - samples[i]!.t).sort((a, b) => a - b), every = Math.max(frameMs, gaps[gaps.length >> 1] ?? 0), step = Math.max(frameMs, Math.min(TOLERANCE_MS, every)), runs: [number, number][] = [];
   samples.forEach((s, i) => { if (i && s.t - samples[i - 1]!.t <= step * 1.6) runs.at(-1)![1] = s.t; else runs.push([s.t, s.t]); });
-  return { samples, step, runs };
+  return { samples, every, step, runs };
 }
 /** The box at a time, worked out between its two neighbours. Null while the part is off screen. */
 export function boxAt(p: Path, t: number): BoxSample | null {
@@ -34,21 +34,27 @@ export function boxAt(p: Path, t: number): BoxSample | null {
 /** True within the time tolerance of the part appearing or going. The clip's own start and end are neither. */
 const atEdge = (p: Path, t: number, from: number, to: number) => p.runs.some(([a, b]) => (a > from + p.step * 0.6 && inTime(t - a)) || (b < to - p.step * 0.6 && inTime(t - b)));
 
+/** Places on the way between two samples that are looked at, on each side of a time. */
+const BETWEEN = 16;
 /** Reference and render boxes against each other, both ways round. Each edge may be off by 3% of the frame at some moment within 67 ms. */
 export function scorePositions(ref: readonly BoxSample[], got: readonly BoxSample[], frameMs: number, span: Bounds = { startMs: ref[0]?.t ?? 0, endMs: Math.max(ref.at(-1)?.t ?? 0, got.at(-1)?.t ?? 0) }): BoxPosition {
   const out: BoxPosition = { status: "unmeasured", compared: 0, missing: 0, extra: 0, missingAt: null, extraAt: null, meanError: 0, worst: null, lateMs: null };
   if (!ref.length) return out;
-  const a = pathOf(ref, frameMs), b = pathOf(got, frameMs), nearby = (t: number) => { const v = got.filter((g) => inTime(g.t - t)), here = [t - TOLERANCE_MS, t, t + TOLERANCE_MS].map((u) => boxAt(b, u)).filter((x): x is BoxSample => !!x); return v.concat(here); };
-  let sum = 0;
+  const a = pathOf(ref, frameMs), b = pathOf(got, frameMs), nearby = (p: Path, t: number) => [...p.samples.filter((g) => inTime(g.t - t)), ...Array.from({ length: 2 * BETWEEN + 1 }, (_, i) => boxAt(p, t + (i / BETWEEN - 1) * TOLERANCE_MS) ?? []).flat()];
+  let sum = 0; const worse = (error: number, r: BoxSample, g: BoxSample, t: number) => { if (!out.worst || error > out.worst.error) out.worst = { error, t, dx: g.x + g.w / 2 - r.x - r.w / 2, dy: g.y + g.h / 2 - r.y - r.h / 2, dw: g.w - r.w, dh: g.h - r.h }; };
   for (const r of ref) {
     const now = boxAt(b, r.t);
     if (!now && !atEdge(a, r.t, span.startMs, span.endMs)) { out.missing++; out.missingAt ??= r.t; continue; }
     if (!now) continue;
-    let g = now, e = gap(r, now); if (!inPlace(e)) for (const c of nearby(r.t)) { const v = gap(r, c); if (v < e) { e = v; g = c; } }
-    out.compared++; sum += e;
-    if (!out.worst || e > out.worst.error) out.worst = { error: e, t: r.t, dx: g.x + g.w / 2 - r.x - r.w / 2, dy: g.y + g.h / 2 - r.y - r.h / 2, dw: g.w - r.w, dh: g.h - r.h };
+    let g = now, e = gap(r, now); if (!inPlace(e)) for (const c of nearby(b, r.t)) { const v = gap(r, c); if (v < e) { e = v; g = c; } }
+    out.compared++; sum += e; worse(e, r, g, r.t);
   }
-  for (const g of got) if (!boxAt(a, g.t) && !atEdge(a, g.t, span.startMs, span.endMs)) { out.extra++; out.extraAt ??= g.t; }
+  // The render's own boxes too, or one that is elsewhere for a moment would be made good by those beside it.
+  for (const g of got) {
+    const now = boxAt(a, g.t); if (!now) { if (!atEdge(a, g.t, span.startMs, span.endMs)) { out.extra++; out.extraAt ??= g.t; } continue; }
+    // Where the reference is only just being followed, what it was a frame before is not known: two words may still have been read as one.
+    if (inPlace(gap(now, g)) || atEdge(a, g.t, span.startMs, span.endMs)) continue; let r = now; for (const c of nearby(a, g.t)) if (gap(c, g) < gap(r, g)) r = c; if (!inPlace(gap(r, g))) worse(gap(r, g), r, g, g.t);
+  }
   out.meanError = out.compared ? sum / out.compared : 0;
   out.status = out.compared > 0 && !out.missing && !out.extra && inPlace(out.worst!.error) ? "pass" : "miss";
   if (out.status === "miss" && out.compared && frameMs > 0) {

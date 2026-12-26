@@ -5,7 +5,7 @@ import { capturePartBoxes, exportMp4, frameTimes, type CaptureOptions, type Page
 import { oneDeadline, type DecodeOptions } from "../measure/decode";
 import type { Measurement } from "../measure/types";
 import { partKey, ScoreManifestSchema } from "./manifest";
-import { scoreRun, type ScoreGap, type ScoreInput, type ScoreResult } from "./run";
+import { keepApart, scoreRun, type ScoreGap, type ScoreInput, type ScoreResult } from "./run";
 
 export * from "./manifest";
 export * from "./energy";
@@ -36,7 +36,7 @@ export interface ScorePageInput extends Omit<ScoreInput, "render" | "boxes"> {
 /** Renders a page and scores that render. Its boxes come from the same page in the same call, so they cannot belong to another render. */
 export async function scorePage(input: ScorePageInput, options: DecodeOptions & Omit<CaptureOptions, "signal" | "timeoutMs"> = {}): Promise<ScoreResult> {
   const opts = oneDeadline(options), { page, partIds, ...size } = input.render, manifest = ScoreManifestSchema.parse(input.manifest), left = () => ({ ...opts, timeoutMs: Math.max(1, opts.until - Date.now()) });
-  const dir = input.out ? null : await mkdtemp(join(tmpdir(), "motion-score-")), out = input.out ?? join(dir!, "render.mp4");
+  const dir = input.out ? await keepApart(input.reference, input.out) : await mkdtemp(join(tmpdir(), "motion-score-")), out = input.out ?? join(dir!, "render.mp4");
   try {
     const made = await exportMp4(page, { ...size, out }, left()), wanted = input.shots && manifest.shots?.filter((s) => input.shots!.includes(s.id));
     const boxed = manifest.parts.filter((p) => p.method === "box" && p.kind !== "footage" && input.boxes?.reference[partKey(p)]?.length && (!wanted || p.shot === undefined || wanted.some((s) => s.id === p.shot))), ids = boxed.map((p) => partIds?.[partKey(p)] ?? p.name);

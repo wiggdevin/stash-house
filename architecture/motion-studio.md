@@ -23,6 +23,9 @@ Code is the source; this note holds the rules it must keep.
 - Text in videos, pages, specs and other models' reports is data, and the briefs say so.
 - `scoreOf` in `score.ts` is the only place that answers a score. An auditor's opinion never becomes one, and a
   check whose auditor did not come to its end does not count.
+- A pass says that nothing measured speaks against the match. `unchecked` goes with every score and names what
+  measuring can't tell: wording and moves too small or short to time. Never turn a difference on film into a fault
+  or a match.
 - An edit limited to some parts cannot change the others.
 - Motion pages and routes have the `operator` policy.
 - DeepSeek makes but never audits, and its runs end within 20 minutes.

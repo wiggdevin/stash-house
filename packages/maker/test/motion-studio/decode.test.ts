@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { openVideo, sizeFor, streamFrames } from "../../src/motion-studio/measure/decode";
+import { measureVideo } from "../../src/motion-studio/measure";
 import { bins, ffmpeg, rawClip, workDir } from "./fixture";
 
 describe.skipIf(!bins)("motion studio decode (real ffmpeg)", { timeout: 60_000 }, () => {
@@ -33,6 +34,8 @@ describe.skipIf(!bins)("motion studio decode (real ffmpeg)", { timeout: 60_000 }
     await expect(openVideo(clip, { limits: { maxFrames: 10 } })).rejects.toMatchObject({ reason: "too_long" });
     await expect(openVideo(clip, { limits: { maxBytes: 10 } })).rejects.toMatchObject({ reason: "too_large" });
     await expect(openVideo(clip, { limits: { maxPixels: 100 } })).rejects.toMatchObject({ reason: "too_large" });
+    // Counted as it is shown: 160x90 with pixels four times as wide as they are high.
+    const wide = work.path("wide.mp4"); ffmpeg("-i", clip, "-vf", "setsar=4", "-c:v", "libx264", wide); expect((await openVideo(wide)).width).toBe(640); await expect(openVideo(wide, { limits: { maxPixels: 40_000 } })).rejects.toMatchObject({ reason: "too_large" });
     await expect(openVideo("clip.mp4")).rejects.toMatchObject({ reason: "failed" });
     await expect(openVideo(clip, { bins: null as never })).rejects.toMatchObject({ reason: "unavailable" });
     const stop = new AbortController(), v = await openVideo(clip); let seen = 0;
@@ -43,5 +46,16 @@ describe.skipIf(!bins)("motion studio decode (real ffmpeg)", { timeout: 60_000 }
     const { readFileSync, writeFileSync } = await import("node:fs"), good = rawClip(work.path("good.mp4"), { secs: 2 }, (p, t) => p(40 + t / 10, 90, 120, 90, 200)), bytes = readFileSync(good), at = bytes.indexOf("mdat") + 1500; for (let i = 0; i < 40; i++) bytes[at + i]! ^= 0x5a; writeFileSync(work.path("bad.mp4"), bytes);
     const read = async (file: string, until?: number) => { let n = 0; for await (const _ of streamFrames(await openVideo(file, { until }), { width: 80, height: 46, pix: "gray" }, { until })) n++; return n; };
     expect(await read(good)).toBe(48); await expect(read(work.path("bad.mp4"))).rejects.toMatchObject({ message: "the video is damaged: part of it could not be read" }); await expect(read(good, Date.now() - 1)).rejects.toMatchObject({ reason: "timeout" });
+  });
+  /** The real tools, with something done first. */
+  const before = async (name: string, first: { ffmpeg?: string; ffprobe?: string }) => { const { writeFileSync } = await import("node:fs"), make = (tool: "ffmpeg" | "ffprobe") => { const file = work.path(`${name}-${tool}`); writeFileSync(file, `#!/bin/sh\n${first[tool] ?? ":"}\nexec '${bins![tool]}' "$@"\n`, { mode: 0o755 }); return file; }; return { ...bins!, ffmpeg: make("ffmpeg"), ffprobe: make("ffprobe") }; };
+  it("remembers damage that was reported long before the end", async () => {
+    const loud = await before("loud", { ffmpeg: "echo 'error while decoding MB 1 2' >&2; i=0; while [ $i -lt 400 ]; do echo 'something else that is worth a line' >&2; i=$((i+1)); done" }), v = await openVideo(clip);
+    await expect((async () => { for await (const _ of streamFrames(v, { width: 80, height: 46, pix: "gray" }, { bins: loud })); })()).rejects.toMatchObject({ message: "the video is damaged: part of it could not be read" });
+  });
+  it("counts the time of every step against the same deadline", async () => {
+    const { existsSync } = await import("node:fs"), begun = work.path("begun"), slow = await before("slow", { ffprobe: "sleep 0.7", ffmpeg: `touch '${begun}'; sleep 1` });
+    // Each step alone is well within the time. Together they are not.
+    await expect(measureVideo(clip, { bins: slow, limits: { timeoutMs: 2200 } })).rejects.toMatchObject({ reason: "timeout" }); expect(existsSync(begun)).toBe(true);
   });
 });

@@ -1,3 +1,4 @@
+import { together } from "../together";
 import { sizeFor, streamFrames, type DecodeOptions, type VideoSource } from "../measure/decode";
 import { TOLERANCE_MS, TOLERANCE_POSITION, type Mask } from "./energy";
 
@@ -34,7 +35,9 @@ export interface Diff { cols: number; rows: number; /** Width and height of a ce
 export interface FrameCheck {
   diff: Diff;
   areas: Area[];
-  /** Share of all compared pixels and frames left out as declared footage or reused pixels. */
+  /** What differs on film or reused pixels. Other film may be right and a wrong title may not, and nothing here tells which, so it is no fault and no match either. */
+  film: Area[];
+  /** Share of all compared pixels and frames that lie on declared footage or reused pixels. */
   excluded: number;
   frames: number;
   /** True when so much differs that not every spot was kept. */
@@ -58,16 +61,16 @@ function spread(src: Int32Array, w: number, h: number, rx: number, ry: number, o
 /** Bits for every 8-level step from a to b. */
 const steps = (a: number, b: number) => (0xffffffff >>> (31 - (b >> 3))) & (0xffffffff << (a >> 3));
 
-interface Seen { t: number; px: Uint8Array; flat: Uint8Array; ground: number; levels: Int32Array; lo: Int32Array; hi: Int32Array }
+interface Seen { t: number; px: Uint8Array; flat: Uint8Array; ground: number; levels: Int32Array; /** Its levels without those on the way from the frame before. */ own(): Int32Array; lo: Int32Array; hi: Int32Array }
 function look(t: number, px: Uint8Array, before: Uint8Array | null, w: number, h: number, rx: number, ry: number): Seen {
-  const n = w * h, v = Int32Array.from(px), lo = spread(v, w, h, 2, 2, MIN), hi = spread(v, w, h, 2, 2, MAX), flat = new Uint8Array(n), bits = new Int32Array(n), hist = new Uint32Array(256);
+  const n = w * h, v = Int32Array.from(px), lo = spread(v, w, h, 2, 2, MIN), hi = spread(v, w, h, 2, 2, MAX), flat = new Uint8Array(n), bits = new Int32Array(n), still = new Int32Array(n), hist = new Uint32Array(256);
   for (let p = 0; p < n; p++) {
     const range = hi[p]! - lo[p]!, now = px[p]!; hist[now]!++; if (range <= FLAT) flat[p] = 1; if (range > SOFT) continue;
     // Between two frames a fade or a passing edge goes through every level, and the other video may show any of them.
-    const was = before ? before[p]! : now; bits[p] = now < was ? steps(now, was) : steps(was, now);
+    const was = before ? before[p]! : now; still[p] = steps(now, now); bits[p] = now < was ? steps(now, was) : steps(was, now);
   }
   let ground = 0, most = -1; for (let g = 0; g < 256; g++) { let s = 0; for (let k = Math.max(0, g - 3); k <= Math.min(255, g + 3); k++) s += hist[k]!; if (s > most) { most = s; ground = g; } }
-  return { t, px, flat, ground, levels: spread(bits, w, h, rx, ry, OR), lo: spread(v, w, h, rx, ry, MIN), hi: spread(v, w, h, rx, ry, MAX) };
+  let own: Int32Array | undefined; return { t, px, flat, ground, levels: spread(bits, w, h, rx, ry, OR), own: () => (own ??= spread(still, w, h, rx, ry, OR)), lo: spread(v, w, h, rx, ry, MIN), hi: spread(v, w, h, rx, ry, MAX) };
 }
 
 interface Spot { t: number; cell: number; n: number; kind: 0 | 1; solid: boolean }
@@ -78,65 +81,67 @@ class Side {
   async upTo(t: number) { while (!this.done && !(this.buf.length && this.buf.at(-1)!.t > t)) await this.pull(); }
   async pull() { const r = await this.from.next(); if (r.done) { this.done = true; return; } this.buf.push(this.make(r.value.timeMs, r.value.data, this.last)); this.last = r.value.data; }
   async head(): Promise<Seen | null> { while (!this.done && this.next >= this.buf.length) await this.pull(); return this.buf[this.next] ?? null; }
-  drop(before: number) { while (this.next > 0 && this.buf[0]!.t < before) { this.buf.shift(); this.next--; } }
+  /** Keeps the one that is on screen at that time. */
+  drop(before: number) { while (this.next > 0 && (this.buf[1]?.t ?? Infinity) <= before) { this.buf.shift(); this.next--; } }
   close() { return this.from.return(undefined); }
 }
 
 export interface FrameCheckInput { ref: VideoSource; got: VideoSource; masks: readonly Mask[]; /** Only frames inside these spans are judged. */ spans: readonly { startMs: number; endMs: number }[] }
 export async function checkFrames(input: FrameCheckInput, opts: DecodeOptions = {}): Promise<FrameCheck> {
-  const stop = new AbortController(), one = { ...opts, signal: opts.signal ? AbortSignal.any([opts.signal, stop.signal]) : stop.signal }, halt = (e: unknown): never => { stop.abort(); throw e; };
-  const all = await Promise.allSettled((["gray", "cb", "cr"] as const).map((pix) => compare(input, pix, one).catch(halt))), failed = all.filter((x) => x.status === "rejected").map((x) => x.reason as { reason?: string });
-  if (failed.length) throw failed.find((e) => opts.signal?.aborted || e.reason !== "cancelled") ?? failed[0];
-  const [grey, ...tints] = all.map((x) => (x as PromiseFulfilledResult<Compared>).value) as [Compared, Compared, Compared], { w, h } = sizeFor(input.ref, WIDTH);
+  const [grey, ...tints] = await together(opts.signal, (signal) => { const of = (pix: "gray" | "cb" | "cr") => compare(input, pix, { ...opts, signal }); return [of("gray"), of("cb"), of("cr")]; }), { w, h } = sizeFor(input.ref, WIDTH);
   const diff = diffOf([...grey.found, ...tints.flatMap((t) => t.found)], input.ref, w, h);
   if (grey.found.length) await nameCauses(grey.found.slice(0, NAMED), input.ref, input.got, { width: w, height: h, pix: "gray" }, opts);
   const areas = sameCause(grey.found), hue: Found[] = [];
   // What differs in grey differs in colour too, and has been told.
   for (const f of tints.flatMap((t) => t.found)) if (!areas.some((a) => overlap(a, f) > 0.5)) { const twin = hue.find((x) => overlap(x, f) > 0.5); if (twin) take(twin, f); else hue.push({ ...f, kind: "different", colour: true }); }
-  return { diff, areas: [...areas, ...hue].map(({ spots: _, ...area }) => area), excluded: grey.excluded, frames: grey.frames, cut: grey.cut || tints.some((t) => t.cut) };
+  const plain = ({ spots: _, ...area }: Found): Area => area;
+  return { diff, areas: [...areas, ...hue].map(plain), film: [grey, ...tints].flatMap((c) => c.film.map(plain)), excluded: grey.excluded, frames: grey.frames, cut: grey.cut || tints.some((t) => t.cut) };
 }
 function diffOf(found: readonly Found[], ref: VideoSource, w: number, h: number): Diff {
   const cols = Math.ceil(w / CELL), rows = Math.ceil(h / CELL), at = new Map<number, { lacks: Uint16Array; more: Uint16Array }>();
   for (const f of found) for (const s of f.spots) { const i = Math.round(s.t / ref.frameMs); let o = at.get(i); if (!o) at.set(i, (o = { lacks: new Uint16Array(cols * rows), more: new Uint16Array(cols * rows) })); const into = s.kind ? o.more : o.lacks; into[s.cell] = Math.max(into[s.cell]!, s.n); }
   return { cols, rows, cw: CELL / w, ch: CELL / h, pixels: CELL * CELL, frameMs: ref.frameMs, at };
 }
-interface Compared { found: Found[]; excluded: number; frames: number; cut: boolean }
+interface Compared { found: Found[]; film: Found[]; excluded: number; frames: number; cut: boolean }
 async function compare({ ref, got, masks, spans }: FrameCheckInput, pix: "gray" | "cb" | "cr", opts: DecodeOptions): Promise<Compared> {
   const { w, h } = sizeFor(ref, WIDTH), n = w * h, rx = Math.ceil(w * TOLERANCE_POSITION - EPS), ry = Math.ceil(h * TOLERANCE_POSITION - EPS), cols = Math.ceil(w / CELL), rows = Math.ceil(h / CELL), win = TOLERANCE_MS + EPS;
-  const fmt = { width: w, height: h, pix }, make = (t: number, px: Uint8Array, before: Uint8Array | null) => look(t, px, before, w, h, rx, ry), ends = Math.min(ref.durationMs, got.durationMs), until = Math.min(ends, Math.max(...spans.map((s) => s.endMs)));
-  const a = new Side(streamFrames(ref, fmt, opts), make), b = new Side(streamFrames(got, fmt, opts), make), spots: Spot[] = [];
-  let hideKey = "", hide: Uint8Array | null = null, hidden = 0, all = 0, frames = 0, cut = false;
+  const fmt = { width: w, height: h, pix }, make = (t: number, px: Uint8Array, before: Uint8Array | null) => look(t, px, before, w, h, rx, ry), until = Math.min(ref.durationMs, got.durationMs, Math.max(...spans.map((s) => s.endMs)));
+  const a = new Side(streamFrames(ref, fmt, opts), make), b = new Side(streamFrames(got, fmt, opts), make), spots: Spot[] = [], onFilm: Spot[] = [];
+  let film: Uint8Array | null = null, hidden = 0, all = 0, frames = 0, cut = false;
   const mask = (t: number) => {
     // A cut or a slot may land up to the tolerance away, so its cover does too.
-    const on = masks.filter((m) => m.startMs - win <= t && m.endMs + win >= t), key = on.map((m) => masks.indexOf(m)).join(); if (key === hideKey) return; hideKey = key; hide = on.length ? new Uint8Array(n) : null;
-    for (const m of on) for (let y = Math.floor(m.roi[1] * h); y < Math.min(h, Math.ceil(m.roi[3] * h)); y++) hide!.fill(1, y * w + Math.floor(m.roi[0] * w), y * w + Math.min(w, Math.ceil(m.roi[2] * w)));
+    const on = masks.filter((m) => m.startMs - win <= t && m.endMs + win >= t).flatMap((m) => (m.at ? [t - win, t, t + win].flatMap((u) => { const b = m.at!(u); return b ? [[b.x, b.y, b.x + b.w, b.y + b.h] as const] : []; }) : [m.roi])); film = on.length ? new Uint8Array(n) : null;
+    for (const [x0, y0, x1, y1] of on) { const l = Math.max(0, Math.floor(x0 * w)), r = Math.min(w, Math.ceil(x1 * w)); if (r > l) for (let y = Math.max(0, Math.floor(y0 * h)); y < Math.min(h, Math.ceil(y1 * h)); y++) film!.fill(1, y * w + l, y * w + r); }
   };
   // An odd size is padded to an even one with a black line on the right or below. That line is no content.
   const padded = Math.abs(got.width * ref.height - got.height * ref.width) > EPS, right = padded ? w - Math.ceil(w / got.width) - 1 : w, below = padded ? h - Math.ceil(h / got.height) - 1 : h;
   const bad = new Uint8Array(n);
   const judge = (one: Seen, others: readonly Seen[], isRef: boolean) => {
-    const near = others.filter((o) => Math.abs(o.t - one.t) <= win); if (!near.length) return;
+    // A frame counts for as long as it is shown, and the last one for good.
+    const near = others.filter((o, i) => o.t <= one.t + win && (others[i + 1]?.t ?? Infinity) > one.t - win); if (!near.length) return;
+    // The levels a frame was reached through only count while that change is near enough itself.
+    const levels = near.map((o) => (one.t - o.t <= win ? o.levels : o.own()));
     // The reference says what the ground is: in a render that flashes white the ground is not white.
     const base = isRef ? one.ground : near.reduce((x, o) => (Math.abs(o.t - one.t) < Math.abs(x.t - one.t) ? o : x)).ground;
     mask(one.t); frames++; all += n; bad.fill(0);
     for (let p = 0; p < n; p++) {
-      if (hide?.[p]) { hidden++; continue; }
+      if (film?.[p]) hidden++;
       const v = one.px[p]!; let ok = false;
-      if (one.flat[p]) { const q = steps(Math.max(0, v - NEAR), Math.min(255, v + NEAR)); for (const o of near) if (o.levels[p]! & q) { ok = true; break; } }
+      if (one.flat[p]) { const q = steps(Math.max(0, v - NEAR), Math.min(255, v + NEAR)); for (const l of levels) if (l[p]! & q) { ok = true; break; } }
       else { let lo = 255, hi = 0; for (const o of near) { if (o.lo[p]! < lo) lo = o.lo[p]!; if (o.hi[p]! > hi) hi = o.hi[p]!; } ok = v >= lo - NEAR && v <= hi + NEAR; }
       if (!ok) bad[p] = 1;
     }
-    // Single rows and columns of pixels are encoder noise: only 2x2 blocks count. Cells hold what is thing and what is ground apart.
-    const things = new Uint16Array(cols * rows), ground = new Uint16Array(cols * rows);
-    for (let y = 0; y + 1 < below; y++) for (let x = 0, p = y * w; x + 1 < right; x++, p++) if (bad[p] && bad[p + 1] && bad[p + w] && bad[p + w + 1]) (Math.abs(one.px[p]! - base) <= NEAR ? ground : things)[(y >> 3) * cols + (x >> 3)]!++;
+    // Single rows and columns of pixels are encoder noise: only 2x2 blocks count. Cells hold what is thing and what is ground apart, and those on film come after the others.
+    const cells = cols * rows, things = new Uint16Array(2 * cells), ground = new Uint16Array(2 * cells);
+    for (let y = 0; y + 1 < below; y++) for (let x = 0, p = y * w; x + 1 < right; x++, p++) if (bad[p] && bad[p + 1] && bad[p + w] && bad[p + w + 1]) (Math.abs(one.px[p]! - base) <= NEAR ? ground : things)[(film?.[p] ? cells : 0) + (y >> 3) * cols + (x >> 3)]!++;
     // A mark in the ground's own grey that lies on something else, as a white pointer on a card, is a thing too: hardly any ground is around it.
     const around = (c: number) => { const cx = c % cols, cy = (c - cx) / cols; let on = 0, of = 0; for (let y = Math.max(0, cy - 1) * CELL; y < Math.min(h, (cy + 2) * CELL); y++) for (let x = Math.max(0, cx - 1) * CELL; x < Math.min(w, (cx + 2) * CELL); x++) { of++; if (Math.abs(one.px[y * w + x]! - base) <= NEAR) on++; } return on / of; };
-    for (let c = 0; c < cols * rows; c++) if (ground[c] && around(c) < 0.2) { things[c]! += ground[c]!; ground[c] = 0; }
-    for (let c = 0; c < cols * rows; c++) {
-      if (spots.length >= MOST_CELLS) { cut = true; break; }
+    for (let c = 0; c < 2 * cells; c++) if (ground[c] && around(c % cells) < 0.2) { things[c]! += ground[c]!; ground[c] = 0; }
+    for (let c = 0; c < 2 * cells; c++) {
+      const into = c < cells ? spots : onFilm, cell = c % cells; if (into.length >= MOST_CELLS) { cut = true; continue; }
       // Ground where the other video has none means that the other video shows a thing there.
-      if (things[c]) spots.push({ t: one.t, cell: c, n: things[c]!, kind: isRef ? 0 : 1, solid: true });
-      if (ground[c]) spots.push({ t: one.t, cell: c, n: ground[c]!, kind: isRef ? 1 : 0, solid: false });
+      if (things[c]) into.push({ t: one.t, cell, n: things[c]!, kind: isRef ? 0 : 1, solid: true });
+      if (ground[c]) into.push({ t: one.t, cell, n: ground[c]!, kind: isRef ? 1 : 0, solid: false });
     }
   };
   const inSpan = (t: number) => spans.some((s) => t >= s.startMs - EPS && t < s.endMs - EPS);
@@ -145,11 +150,12 @@ async function compare({ ref, got, masks, spans }: FrameCheckInput, pix: "gray" 
       const p = await a.head(), q = await b.head(); if (!p && !q) break;
       const first = !q || (p && p.t <= q.t), one = (first ? p : q)!, own = first ? a : b, other = first ? b : a;
       if (one.t > until + win) break;
-      await other.upTo(one.t + win); if (inSpan(one.t)) judge(one, other.buf, first === true || !q);
+      // What the reference first shows this close to its end may be due after it. What the render then shows instead is judged by its own frames.
+      await other.upTo(one.t + win); if (inSpan(one.t) && !(own === a && one.t + win > ref.durationMs)) judge(one, other.buf, first === true || !q);
       own.next++; const keep = one.t - win; a.drop(keep); b.drop(keep);
     }
   } finally { await Promise.allSettled([a.close(), b.close()]); }
-  return { found: join(spots, cols, rows, w, h), excluded: all ? hidden / all : 0, frames, cut };
+  return { found: join(spots, cols, rows, w, h), film: join(onFilm, cols, rows, w, h), excluded: all ? hidden / all : 0, frames, cut };
 }
 
 interface Found extends Area { spots: Spot[] }
@@ -176,7 +182,9 @@ function overlap(a: Area, b: Area): number {
   const t = Math.min(a.toMs, b.toMs) - Math.max(a.fromMs, b.fromMs), x = Math.min(a.box.x + a.box.w, b.box.x + b.box.w) - Math.max(a.box.x, b.box.x), y = Math.min(a.box.y + a.box.h, b.box.y + b.box.h) - Math.max(a.box.y, b.box.y);
   return t < 0 || x <= 0 || y <= 0 ? 0 : (x * y) / Math.min(a.box.w * a.box.h, b.box.w * b.box.h);
 }
-function take(a: Found, b: Found) { const x0 = Math.min(a.box.x, b.box.x), y0 = Math.min(a.box.y, b.box.y), x1 = Math.max(a.box.x + a.box.w, b.box.x + b.box.w), y1 = Math.max(a.box.y + a.box.h, b.box.y + b.box.h); a.box = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }; a.fromMs = Math.min(a.fromMs, b.fromMs); a.toMs = Math.max(a.toMs, b.toMs); a.size = Math.max(a.size, b.size); a.spots = a.spots.concat(b.spots); }
+/** The smallest box around all of these. */
+export const hull = (v: readonly Area["box"][]): Area["box"] => { const x = Math.min(...v.map((b) => b.x)), y = Math.min(...v.map((b) => b.y)); return { x, y, w: Math.max(...v.map((b) => b.x + b.w)) - x, h: Math.max(...v.map((b) => b.y + b.h)) - y }; };
+function take(a: Found, b: Found) { a.box = hull([a.box, b.box]); a.fromMs = Math.min(a.fromMs, b.fromMs); a.toMs = Math.max(a.toMs, b.toMs); a.size = Math.max(a.size, b.size); a.spots = a.spots.concat(b.spots); }
 /** The two sides of one shifted thing are one fault, and so are the small leftovers around a named one. */
 function sameCause(areas: Found[]): Found[] {
   const out: Found[] = [], apart = (o: Found, f: Found) => Math.max(o.fromMs - f.toMs, f.fromMs - o.toMs), heavy = new Map(areas.map((f) => [f, weight(f)]));

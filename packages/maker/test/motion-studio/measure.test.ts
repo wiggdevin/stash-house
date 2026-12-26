@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { MeasurementSchema, measurementPage, measureVideo, type MeasuredPart, type Measurement } from "../../src/motion-studio/measure";
+import { linesRead, MeasurementSchema, measurementPage, measureVideo, type MeasuredPart, type Measurement } from "../../src/motion-studio/measure";
 import { canRender, ffmpeg, video, workDir, type FixturePart, type Key } from "./fixture";
 import { groupUnits, type Blob } from "../../src/motion-studio/measure/extract";
 import { track, type Item } from "../../src/motion-studio/measure/track";
@@ -52,6 +52,10 @@ describe.skipIf(!canRender)("measuring a video", { timeout: 60_000 }, () => {
     });
     it("can be read in pages of a set size", () => {
       for (const view of ["overview", "parts", "boxes"] as const) { let from: number | null = 0, seen = 0, total = 0; while (from !== null) { const page = measurementPage(m, { view, from, maxChars: 4000 }); expect(page.items.length).toBeGreaterThan(0); if (page.items.length > 1) expect(JSON.stringify(page.items).length).toBeLessThan(4200); seen += page.items.length; total = page.total; from = page.next; } expect(seen).toBe(total); }
+      // Only a thing that is too long by itself goes over, and then it is alone on its page.
+      const sizes = (maxChars: number) => { const out: { n: number; size: number }[] = []; for (let from: number | null = 0; from !== null;) { const p = measurementPage(m, { view: "parts", from, maxChars }); out.push({ n: p.items.length, size: p.items.reduce<number>((s, i) => s + JSON.stringify(i).length, 0) }); from = p.next; } return out; };
+      for (const max of [50, 1500, 4000]) for (const p of sizes(max)) expect(p.size <= max || p.n === 1).toBe(true);
+      expect(sizes(50).every((p) => p.size > 50 && p.n === 1)).toBe(true); expect(sizes(4000).every((p) => p.size <= 4000)).toBe(true);
       expect(() => measurementPage(m, { view: "parts", shot: "s9" })).toThrow(/s9/);
     });
   });
@@ -99,9 +103,14 @@ describe.skipIf(!canRender)("measuring a video", { timeout: 60_000 }, () => {
     const row = s.cardRow!, shift = row.offset[0]![1] - offset(0); for (const [t, u] of row.offset) expect(Math.abs(u - shift - offset(t))).toBeLessThan(0.06); expect(row.moves).toHaveLength(2);
   }, 90_000);
 
+  it("gives numbers for a strip too flat to have an inside", async () => {
+    const out = dir.path("strip.mp4"); ffmpeg("-f", "lavfi", "-i", "color=c=0x336699:s=4096x16:r=24:d=1", "-c:v", "libx264", "-pix_fmt", "yuv420p", out); const m = await measureVideo(out); expect(() => MeasurementSchema.parse(m)).not.toThrow();
+  });
+  it("keeps the letters of fewer lines in a very long shot", () => { expect([linesRead(300, 960), linesRead(7200, 960)]).toEqual([12, 4]); });
+
   it("handles a clip of over a minute in bounded memory, and stops when told", async () => {
     const out = dir.path("long.mp4"); ffmpeg("-f", "lavfi", "-i", "color=c=0x202830:s=640x360:r=24", "-f", "lavfi", "-i", "color=c=0xe0b040:s=90x60:r=24", "-filter_complex", "[0][1]overlay=x='200+150*sin(t)':y=150:eval=frame,format=yuv420p", "-t", "65", "-c:v", "libx264", "-preset", "ultrafast", out);
-    const before = process.memoryUsage().rss; let peak = 0; const m = await measureVideo(out, { onProgress: () => { peak = Math.max(peak, process.memoryUsage().rss); } }); expect(m.source.frames).toBe(65 * 24); expect(m.shots).toHaveLength(1); expect((peak - before) / 1e6).toBeLessThan(500);
+    const before = process.memoryUsage().rss; let peak = 0, told = 0; const watch = setInterval(() => { peak = Math.max(peak, process.memoryUsage().rss); }, 10), m = await measureVideo(out, { onProgress: () => { told++; } }).finally(() => clearInterval(watch)); expect(told).toBeGreaterThan(0); expect(peak).toBeGreaterThan(0); expect(m.source.frames).toBe(65 * 24); expect(m.shots).toHaveLength(1); expect((peak - before) / 1e6).toBeLessThan(500);
     const stop = new AbortController(), t0 = Date.now(); let seen = 0; await expect(measureVideo(out, { signal: stop.signal, onProgress: (n) => { seen = n; if (n >= 100) stop.abort(); } })).rejects.toMatchObject({ reason: "cancelled" }); expect(seen).toBeLessThan(400); expect(Date.now() - t0).toBeLessThan(15_000);
   }, 120_000);
 });

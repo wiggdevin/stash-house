@@ -36,7 +36,7 @@ afterEach(() => { fake.work = null; fake.jobs.length = 0; agentGlobals().shuttin
 const tally = (matched: number, of: number, notMeasured = 0) => ({ matched, of, notMeasured });
 const miss = { verdict: "miss", motion: { moves: tally(3, 5, 1), parts: tally(1, 2) }, picture: { ok: false, faults: 1 }, openGaps: 2, corrections: ["card (with title): 120 ms late from 0 to 500 ms. Move it 120 ms earlier.", "other: has another colour than the reference from 0 to 900 ms, at the bottom left. Take the colour from the reference."], more: 0 } as const;
 const open = { verdict: "not_fully_measured", motion: { moves: tally(5, 5), parts: tally(2, 2) }, picture: { ok: true, faults: 0 }, openGaps: 1, corrections: ["Nothing was found wrong, but 1 place in the reference could not be read, so this is not a full match."], more: 0 } as const;
-const pass = { ...open, verdict: "pass", openGaps: 0, corrections: [] } as const, kept = (s: object) => ({ unread: [], unreadMore: 0, ...s, originalFootage: 0 }) as unknown as StoredScore;
+const pass = { ...open, verdict: "pass", openGaps: 0, corrections: [] } as const, kept = (s: object) => ({ unread: [], unreadMore: 0, unchecked: [], ...s, originalFootage: 0 }) as unknown as StoredScore;
 const measured = (measurement = "{}", source = clip()) => motion().createProject({ title: "Clip", request: "Rebuild it", source, brief: ["first", "second"], measured: { measurement, summary: { shots: [], unmeasured: [] } } });
 const read = Array.from({ length: 12 }, (_, i) => ["motion_get_brief", { page: i + 1 }]), submit = ["motion_submit_spec", { baseRevision: 0, spec: spec() }], patch = (base: number) => ["motion_patch_spec", { baseRevision: base, parts: ["card"], patch: fade() }];
 const versions = (events: MotionRunEvent[]) => bare(events).filter((e) => e.type === "version").map((e) => [e.revision, e.score?.verdict ?? null]);
@@ -273,10 +273,17 @@ describe("what is said of a score", () => {
     }
     expect(readScore(JSON.stringify({ ...pass, unread: [], unreadMore: 1 }))).toBeNull(); expect(readScore(JSON.stringify({ ...pass, unread: [], unreadMore: 0 }))).not.toBeNull();
   });
+  it("carries what measuring never checks to the person and to the auditor, also after a pass", () => {
+    const words = "Wording is not checked. Read every word.", s = { ...pass, unchecked: [words, 7] }; expect(readScore(JSON.stringify(s))!.unchecked).toEqual([words]); expect(facts({ ...pass, unchecked: [words] })).toContain(`only your eyes can: ${words}`);
+    for (const bad of [undefined, "x", null]) { const got = readScore(JSON.stringify({ ...pass, unchecked: bad }))!; expect(got).toMatchObject({ verdict: "pass", unchecked: [] }); expect(facts(got)).not.toContain("only your eyes"); }
+    expect(facts({ ...open, picture: { ok: false, faults: 0 } })).toContain("How it looks was not settled."); expect(facts(pass)).toContain("as far as measuring can tell");
+  });
+  it.skipIf(!resolveFfmpeg())("shows what is never checked beside a pass", () => { expect(shown({ ...pass, unchecked: ["Read every word."] })!.notes).toEqual(["Read every word."]); });
   it("never reads as a pass when part of it was not measured, or when what is kept is damaged", () => {
     expect(facts(open)).toContain("NOT a pass"); expect(facts(open)).toContain(open.corrections[0]);
     expect(measuredLines({ ...kept(open), originalFootage: 0.4 }, 1, null, 4000)).toContain("It matches itself, so it proves nothing.");
     for (const bad of [null, "", "{}", '{"verdict":"pass"}', JSON.stringify({ ...kept(pass), verdict: "ok" })]) expect(readScore(bad)).toBeNull();
     expect(Buffer.byteLength(facts({ ...miss, corrections: Array.from({ length: 8 }, (_, i) => `card: ${"x".repeat(600)}${i}`) }, null, 2500))).toBeLessThanOrEqual(2500);
+    const long = facts({ ...miss, unchecked: ["Read every word.", `Not timed: ${"moves of part, ".repeat(30)}`], corrections: Array.from({ length: 8 }, (_, i) => `card: ${"x".repeat(600)}${i}`) }, null, 2500); expect(Buffer.byteLength(long)).toBeLessThanOrEqual(2500); expect(long).toContain("Read every word.");
   });
 });

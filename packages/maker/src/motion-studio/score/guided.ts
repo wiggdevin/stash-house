@@ -1,3 +1,4 @@
+import { together } from "../together";
 import { sizeFor, streamFrames, type DecodeOptions, type VideoSource } from "../measure/decode";
 import { TOLERANCE_MS, TOLERANCE_POSITION } from "./energy";
 import type { Roi } from "./manifest";
@@ -26,15 +27,21 @@ const ALONG = 0.9, WORSE = 0.1;
 export const AMOUNT = 0.75;
 const SHORT = "it is too short to be read from the picture", FAINT = "too little changes in the picture there to tell when it is", UNLIKE = "the two pictures differ too much there to tell", FLAT = "the picture fits almost as well a little earlier or later", OTHERWISE = "the picture does not change there quite as the reference does";
 
+/** Frames that are held of the video that has more of them in this time. Counted, as their times need not be even. */
+const heldFor = (from: number, to: number, ...all: readonly Pick<VideoSource, "times">[]) => Math.max(...all.map(({ times }) => times.reduce((n, t) => n + (t >= from - REACH && t <= to + REACH ? 1 : 0), 0)));
+/** The width frames are read at. A long move in a tall video is read smaller, so that both videos fit in memory while it is compared. */
+export function widthFor(questions: readonly Question[], ref: Pick<VideoSource, "width" | "height" | "times">, got: Pick<VideoSource, "times">): number {
+  const { w, h } = sizeFor(ref, WIDTH), frames = Math.max(1, ...questions.map((q) => heldFor(q.startMs, q.endMs, ref, got))); return Math.floor(WIDTH * Math.min(1, Math.sqrt(MOST_BYTES / 2 / (w * h * frames))));
+}
 export async function readGuided(questions: readonly Question[], ref: VideoSource, got: VideoSource, opts: DecodeOptions): Promise<Answer[]> {
-  if (!questions.length) return []; const { w, h } = sizeFor(ref, WIDTH), fmt = { width: w, height: h, pix: "gray" as const }, none: Answer = { time: "unknown", lateMs: 0, stands: false, why: SHORT }, out: Answer[] = questions.map(() => none);
+  if (!questions.length) return []; const { w, h } = sizeFor(ref, widthFor(questions, ref, got)), fmt = { width: w, height: h, pix: "gray" as const }, none: Answer = { time: "unknown", lateMs: 0, stands: false, why: SHORT }, out: Answer[] = questions.map(() => none);
   // Asked in the order of time and in groups, so that a long video is not held in memory as a whole.
   const order = questions.map((q, i) => ({ q, i })).sort((a, b) => a.q.startMs - b.q.startMs), most = Math.max(60, Math.floor(MOST_BYTES / 2 / (w * h)));
   for (let k = 0; k < order.length;) {
     const group = [order[k]!]; let end = order[k]!.q.endMs; const from = order[k]!.q.startMs; k++;
-    while (k < order.length && (Math.max(end, order[k]!.q.endMs) - from + 2 * REACH) / Math.min(ref.frameMs, got.frameMs) < most) { end = Math.max(end, order[k]!.q.endMs); group.push(order[k]!); k++; }
-    const [a, b] = await Promise.all([[ref, 0], [got, REACH]].map(async ([v, more]) => { const kept: { t: number; px: Uint8Array }[] = []; for await (const f of streamFrames(v as VideoSource, fmt, opts)) { if (f.timeMs > end + (more as number)) break; if (f.timeMs >= from - (more as number)) kept.push({ t: f.timeMs, px: f.data }); } return kept; }));
-    for (const { q, i } of group) out[i] = answer(q, a!, b!, w, h, got.frameMs);
+    while (k < order.length && heldFor(from, Math.max(end, order[k]!.q.endMs), ref, got) < most) { end = Math.max(end, order[k]!.q.endMs); group.push(order[k]!); k++; }
+    const [a, b] = await together(opts.signal, (signal) => ([[ref, 0], [got, REACH]] as const).map(async ([v, more]) => { const kept: { t: number; px: Uint8Array }[] = []; for await (const f of streamFrames(v, fmt, { ...opts, signal })) { if (f.timeMs > end + more) break; if (f.timeMs >= from - more) kept.push({ t: f.timeMs, px: f.data }); } return kept; }) as [Promise<Frame[]>, Promise<Frame[]>]);
+    for (const { q, i } of group) out[i] = answer(q, a, b, w, h, got.frameMs);
   }
   return out;
 }
