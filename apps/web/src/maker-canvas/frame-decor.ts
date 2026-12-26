@@ -10,5 +10,6 @@ const DEVICE_DECOR: Record<AppDevice, FrameDecor> = {
 };
 
 export function frameDecor(frame: Pick<FrameNode, "makeType" | "device">): FrameDecor | null {
+  if (frame.makeType === "site" && frame.device === "iphone") return DEVICE_DECOR.iphone;
   return frame.makeType === "app-screen" ? DEVICE_DECOR[frame.device ?? "desktop"] : null;
 }

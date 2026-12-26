@@ -218,7 +218,7 @@ describe("thread reducer, tool_other, panel parts, and cut-off Continue", () => 
     expect(container.querySelector('[data-status="running"]')).toBeNull();
     cleanup();
 
-    for (const name of ["get_canvas_history", "get_app_guide", "report_friction"] as const) {
+    for (const name of ["get_canvas_history", "get_app_guide", "get_design_skill", "report_friction"] as const) {
       const t = fold([cutRun[0]!, { type: "tool_call", callId: "r1", name, input: {} } as ChatEvent, { type: "tool_result", callId: "r1", name, ok: true, summary: "read 3", error: null } as ChatEvent, cutRun.at(-1)!]);
       expect([t.cutOff, savedSteps(t)]).toEqual([true, []]);
     }

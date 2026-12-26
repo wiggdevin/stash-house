@@ -11,7 +11,8 @@
   "exports": {
     "./tools": "./src/tools.ts",
     "./config": "./src/config.ts",
-    "./remote": "./src/remote.ts"
+    "./remote": "./src/remote.ts",
+    "./skills": "./src/skills/index.ts"
   },
   "scripts": {
     "mcp": "node bin/stash-mcp.mjs",

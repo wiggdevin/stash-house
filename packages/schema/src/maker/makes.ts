@@ -27,6 +27,7 @@ export const FRAME_PRESETS = [
   { id: "site-desktop", makeType: "site", label: "Desktop 1440", width: 1440, height: 900 },
   { id: "site-tablet", makeType: "site", label: "Tablet 820", width: 820, height: 1180 },
   { id: "site-phone", makeType: "site", label: "Phone 390", width: 390, height: 844 },
+  { id: "site-iphone", makeType: "site", label: "iPhone app 390", width: 390, height: 844, device: "iphone" },
   { id: "clip-wide", makeType: "clip", label: "Wide 1920 × 1080", width: 1920, height: 1080 },
   { id: "clip-vertical", makeType: "clip", label: "Vertical 1080 × 1920", width: 1080, height: 1920 },
   { id: "clip-square", makeType: "clip", label: "Square 1080 × 1080", width: 1080, height: 1080 },

@@ -8,7 +8,7 @@ import { dataHome, getIdentityStore, getLibrary, getStore as scopedStore, liveAg
 import { isSitePageView } from "@stash/doc";
 import { resolveFfmpeg } from "@stash/maker/clip";
 import { ExportBusyError, ExportLimitError, ExportUnavailableError, renderPage } from "@stash/maker/export";
-import { EXPORT_LIMITS, MOTION_DEFAULTS, SITE_REVIEW_VIEWS, UPLOAD_MAX_BYTES, type MediaRef, type MotionWindow, type SiteFrameView, type StashItem, type StoreScope } from "@stash/schema";
+import { EXPORT_LIMITS, MOTION_DEFAULTS, SITE_REVIEW_VIEWS, SitePagePathSchema, UPLOAD_MAX_BYTES, type MediaRef, type MotionWindow, type SiteFrameView, type StashItem, type StoreScope } from "@stash/schema";
 import { isRequestScopeError, RequestScopeError } from "@/lib/auth/errors";
 import { findItem } from "@/library/server/catalog";
 import { frameMotionPageUrl, sheetLayout } from "@/library/server/export/frame-motion-html";
@@ -324,6 +324,17 @@ function siteMakeOf(run: LiveRun, snap: FrameSnapshot, canvasId: string, expecte
   return expected ? (make.rev === expected.rev ? expected : undefined) : make.rev >= 1 ? { makeId: make.id, rev: make.rev } : undefined;
 }
 
+/** A screen of a phone app: a page view of an app this run wrote or may read, at the version it wrote or read. */
+function appScreenOf(run: LiveRun, snap: FrameSnapshot, canvasId: string, reviews: ReadonlyMap<string, { makeId: string; rev: number }>) {
+  const f = snap.frame;
+  if (f.makeType !== "site" || !isSitePageView(f) || f.device !== "iphone" || !f.makeId || !SitePagePathSchema.safeParse(f.sitePage).success) return undefined;
+  const make = new MakeStore(scopedStore(run.storeScope)).get(f.makeId);
+  if (!make || make.canvasId !== canvasId || make.makeType !== "site" || !make.frameId || make.rev < 1) return undefined;
+  const grant = reviews.get(make.frameId) ?? run.siteReads?.get(make.frameId);
+  if (grant ? grant.makeId !== make.id || grant.rev !== make.rev : !run.canvasSiteReads) return undefined;
+  return { makeId: make.id, rev: make.rev, file: `${f.sitePage}.html` };
+}
+
 export async function viewFrames(
   run: LiveRun, frameIds: readonly string[], origin: string, deps: FrameViewDeps = {},
   signal?: AbortSignal, timesMs?: number[], siteView?: SiteFrameView,
@@ -353,6 +364,10 @@ export async function viewFrames(
     if (binding) {
       if (snap.frame.id !== frameId || !siteMakeOf(run, snap, canvasId, binding)) { skip(`the site changed since this ${review ? "run wrote it" : "turn started"}, so ${NOT_SEEN}`); continue; }
       preview = `${origin}/makes/site/${binding.makeId}/${binding.rev}/index.html`;
+    }
+    if (!preview && !timesMs && snap.frame.id === frameId) {
+      const screen = appScreenOf(run, snap, canvasId, reviews.frames);
+      if (screen) preview = `${origin}/makes/site/${screen.makeId}/${screen.rev}/${screen.file}`;
     }
     if (!preview && snap.frame.makeType === "site") {
       if (isSitePageView(snap.frame)) { skip(`a site page view: ${SITE_PREVIEW} read_site gives text, not a picture, ${SITE_READ}`); continue; }

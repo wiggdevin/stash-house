@@ -75,7 +75,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
         });
       }, o);
       await ctx.flush?.(doc);
-      return untrusted({ makeId: make.id, frameIds, device, size: `${w}x${h}`, screens: out, next: "Fill each screen with add_elements (its shapes and texts in one or two calls), add_layer or layout_frame (keep clear of the status bar), then link buttons to screens with link_screens." });
+      return untrusted({ makeId: make.id, frameIds, device, size: `${w}x${h}`, screens: out, next: "These are for a rough flow; a finished design is build_site with app: true. Fill each screen with add_elements (its shapes and texts in one or two calls), add_layer or layout_frame (keep clear of the status bar), then link buttons to screens with link_screens." });
     } catch (err) {
       // undone on the canvas as the sync server holds it now (a person may have locked, moved or deleted a screen
       // meanwhile): a node missing from a copy reloaded since is not on the canvas, and a screen that now links another
@@ -116,6 +116,6 @@ export const handlers: Pick<ToolHandlers, Names> = {
   },
 };
 export const descriptions: Record<Names, string> = {
-  make_app_screens: "Make app screens: device frames in a row (one make, order = page) with a status bar, and a library reference card left of each screen that names one. 12 screens at most.",
+  make_app_screens: "Rough app flows only: for a finished or good-looking app design use build_site with app: true. Makes device frames in a row (one make, order = page) with a status bar, and a library reference card left of each screen that names one. 12 screens at most.",
   link_screens: "Link nodes to app screens of the same make (a hotspot per node; the canvas draws the flow arrows). Own or selected nodes only.",
 };

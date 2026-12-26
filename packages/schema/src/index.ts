@@ -18,6 +18,7 @@ export * from "./favorites";
 export * from "./maker";
 export * from "./auth";
 export * from "./app-path";
+export * from "./design-skills";
 export * from "./remote-open";
 export * from "./workspace-agent";
 export * from "./agent-change";

@@ -29,7 +29,7 @@ import { publishCard, runAll, stopRunAll, useRunAll } from "./run-all";
 import { runBody } from "./run-body";
 import { patchChoice, plural } from "./shared";
 import { clearUnsent, deleteThread, ensureThreads, getSession, markReceiptUndone, openThread, pendingOp, refreshThreads, renameThread, restoreThread, sendBlocked, setModel, useChatSession, type ChatSession } from "./store";
-import { CONTINUE_MESSAGE, GEN_ERROR_WORDS, inspirationText, isMockJob, modelLabel, savedSteps, TOOL_LABELS, toolSummaryText, type AssistantTurn, type Turn, type TurnPart, type TurnReceipt } from "./thread";
+import { CONTINUE_MESSAGE, GEN_ERROR_WORDS, inspirationText, isMockJob, modelLabel, savedSteps, skillsText, TOOL_LABELS, toolSummaryText, type AssistantTurn, type Turn, type TurnPart, type TurnReceipt } from "./thread";
 import { Picture, askWith } from "./dock/Pictures";
 import { ToolResultCards } from "./thread/actions";
 import { Collection, NumberBadge, StartWithReply } from "./thread/collection";
@@ -247,12 +247,12 @@ function AssistantView({ turn, canvasId, onContinue, onUndoReceipt }: { turn: As
   const collection = useContext(Collection), repeats = repeatedPlacements(turn.parts), empty = !turn.parts.some((p) => (p.kind === "text" && p.text) || p.kind === "panel");
   const [results, setResults] = useState(() => new Map<GenEstimate, GenerationResults>()), settled = useCallback((estimate: GenEstimate, result: GenerationResults) => setResults((prev) => new Map(prev).set(estimate, result)), []);
   const cards = turn.parts.flatMap((p) => (p.kind === "estimate" && (p.request || p.frameRequest) ? [p.estimate] : [])), jobs = cards.flatMap((e) => results.get(e) ?? []);
-  const completed = turn.status !== "running" && cards.length > 1 && jobs.length === cards.length ? jobs : null, model = modelLabel(turn), using = inspirationText(turn.inspiration);
+  const completed = turn.status !== "running" && cards.length > 1 && jobs.length === cards.length ? jobs : null, model = modelLabel(turn), using = inspirationText(turn.inspiration), skills = skillsText(turn.skills);
   const steps = turn.cutOff && turn.status === "error" ? savedSteps(turn) : null, frameKeys = turn.parts.flatMap((p) => (p.kind === "estimate" && p.frameRequest?.canvas?.frameId && p.estimate.approvalKey ? [p.estimate.approvalKey] : []));
   const replyStart = turn.status === "done" && <StartWithReply items={collection?.references?.readyIn(turn) ?? []} />, summary = completed ? <GenerationSummary results={completed}>{replyStart}</GenerationSummary> : replyStart;
   return (
     <div className="agent-reply flex flex-col gap-stack" data-testid="agent-turn-assistant" data-status={turn.status} data-provider={turn.provider ?? undefined}>
-      {(model || using) && <p className="agent-meta -mb-1 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground" data-testid="agent-turn-meta">{model && <span data-testid="agent-turn-model" className="shrink-0 text-muted-foreground">{model}</span>}{model && using && <span aria-hidden>·</span>}{using && <span data-testid="agent-inspiration" className="min-w-0 truncate">{using}</span>}</p>}
+      {(model || using || skills) && <p className="agent-meta -mb-1 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground" data-testid="agent-turn-meta">{model && <span data-testid="agent-turn-model" className="shrink-0 text-muted-foreground">{model}</span>}{model && using && <span aria-hidden>·</span>}{using && <span data-testid="agent-inspiration" className="min-w-0 truncate">{using}</span>}{(model || using) && skills && <span aria-hidden>·</span>}{skills && <span data-testid="agent-skills" className="min-w-0 truncate" title={skills}>{skills}</span>}</p>}
       {threadBlocks(turn.parts, repeats).map(({ part: p, index: i, steps: group }) => group ? (
         <details key={partKey(p, i)} className="group -my-stack text-sm text-muted-foreground open:mb-0">
           <summary className="flex min-h-control-lg cursor-pointer list-none items-center gap-float hover:text-foreground [&::-webkit-details-marker]:hidden">

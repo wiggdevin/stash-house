@@ -318,7 +318,7 @@ const SiteDirectionSchema = z.strictObject({
 
 export const SITE_MAKER_TOOL_INPUTS = {
   build_site: z.strictObject({
-    frameId: nodeId.optional(), title: trimStr(120), pages: z.array(SitePageInputSchema).min(1).max(SITE_PAGES_MAX),
+    frameId: nodeId.optional(), app: z.boolean().optional().describe("a phone app: each page is one iPhone screen, all shown on the canvas"), title: trimStr(120), pages: z.array(SitePageInputSchema).min(1).max(SITE_PAGES_MAX),
     palette: z.array(HexSchema).max(12).optional(), fontItemIds: z.array(itemId).max(3).optional(),
     mode: SiteModeSchema.optional(), header: SiteSharedFragmentSchema.optional(),
     footer: SiteSharedFragmentSchema.optional(), direction: SiteDirectionSchema.optional(),

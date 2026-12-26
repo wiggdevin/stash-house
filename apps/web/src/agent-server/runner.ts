@@ -8,16 +8,17 @@ import {
   agentModelEntry, agentModelFor, agentToolFullName, CANVAS_READ_TOOLS, CANVAS_WRITE_TOOLS, frictionInstructions, sanitizeResearchPayload,
   LOOP_BUSY_MESSAGE, MAKER_TOOL_INPUTS, MotionRenderRefSchema, ReportSchema, scopeKey, SEAT_RUN_TOOLS, SITE_REVIEW_VIEWS,
   SPENDING_TOOLS, StoredAgentModelSchema, TOOL_RESULT_ITEMS_MAX, TOOL_RESULT_TITLE_MAX, WORKSPACE_AGENT_TOOLS,
-  type AgentInspiration, type AgentModel, type AgentModelEntry, type AgentProvider, type AgentToolName, type ChatEvent,
-  type ChatMessage, type ChatRequest, type ConversationRef, type FrictionReport, type LoopPeer, type LoopSeatSetting,
+  type AgentFocusScope, type AgentInspiration, type AgentModel, type AgentModelEntry, type AgentProvider, type AgentToolName, type ChatEvent,
+  type ChatMessage, type ChatRequest, type ConversationRef, type DesignSkill, type FrictionReport, type LoopPeer, type LoopSeatSetting,
   type MediaRef, type ResearchResultItem, type ResearchToolPayload, type StoreScope, type ToolResultItem,
 } from "@stash/schema";
+import { routeSkills, skillBlock } from "@stash/agent/skills";
 import { bindAttachments, EphemeralExpired, EphemeralRefused, releaseRunAttachments } from "@/ephemeral/media";
 import { asksForArrivalTray, TRAY_SOURCE, trayLibraryId, trayVersion } from "@/genui/lib/tray/source";
 import { findSummary } from "@/library/server/catalog";
 import { motionOutput } from "@/maker/motion/server/output";
 import { userMessageLine } from "@/maker/storyboard/beat-sheet-message";
-import { buildAwareness, readCanvasSnap, siteReadGrants, type Awareness } from "./awareness";
+import { buildAwareness, readCanvasSnap, siteReadGrants, type Awareness, type CanvasSnap } from "./awareness";
 import { serverSyncUrl } from "./canvas-peer";
 import { agentServerConfig } from "./config";
 import { agyDriver } from "./drivers/agy";
@@ -86,7 +87,7 @@ const STORED_EVENT_TYPES: ReadonlySet<ChatEvent["type"]> = new Set(["tool_call",
 const PROGRESS_EVENT_TYPES: ReadonlySet<ChatEvent["type"]> = new Set(["tool_call", "tool_result", "estimate", "generation"]);
 const WORKSPACE_TOOL_SET = new Set<string>(WORKSPACE_AGENT_TOOLS);
 const GOOGLE_DENIED = new Set<string>(["estimate_generation", "generate_image", "remix_image", "get_generation", "view_frame", "set_text", "replace_image", ...Object.keys(MAKER_TOOL_INPUTS).filter((n) => n !== "search_web_references")]);
-const READ_ONLY_TOOLS = new Set<AgentToolName>(["search_library", "get_item", "list_boards", "get_board", "get_selection", "get_canvas", "get_card", "get_reference", "view_items", "view_frame", "get_canvas_history", "get_app_guide", "report_friction", "read_site", "get_facets", "get_generation", "estimate_generation", "list_canvases", "research_web", "list_components", "get_component", "video_to_component"]);
+const READ_ONLY_TOOLS = new Set<AgentToolName>(["search_library", "get_item", "list_boards", "get_board", "get_selection", "get_canvas", "get_card", "get_reference", "view_items", "view_frame", "get_canvas_history", "get_app_guide", "get_design_skill", "report_friction", "read_site", "get_facets", "get_generation", "estimate_generation", "list_canvases", "research_web", "list_components", "get_component", "video_to_component"]);
 
 /** The attachment positions a view_items call asked for, or null when it asked for none. */
 function attachmentPositions(input: unknown): number[] | null {
@@ -227,8 +228,8 @@ export function intentRules(req: ChatRequest, vision = true, panels = true, _aut
     "Write finished copy from the facts the user gave. Never write a placeholder ([Brand name], lorem ipsum) and never invent what only he knows (prices, address, email, people, quotes): leave it out and ask in one line for it.",
     ...(req.scope.type === "canvas" ? [
       "`lastBuilt` in the untrusted context, when present, is the site this conversation last built (frameId, makeId, rev). A follow-up about it (\"on mobile\", \"change the hero\") updates it as a new revision: build_site with frameId = lastBuilt.frameId, or read_site / change_site with frameId = lastBuilt.frameId (edit_site / rebuild_site_section take lastBuilt.makeId). Make a new frame only when the user asks for one or has selected another frame. Only sites are revised in place: say that another kind of make is made again as a new one.",
-      'Site pages: build one page unless the user asks for more or names pages, at most six. The home page is "index"; other paths are short lower-case words. Every section has a site-unique key. With more than one page, pass a shared header whose nav links to every page, and a shared footer (build_site header and footer), not copies inside sections. In-page links go only to id="anchor-..." targets that exist, placed on stable section containers.',
-      "A site frame previews phone, tablet and desktop. When the user asks for a mobile site, first make the frame with create_frame (makeType \"site\", presetId \"site-phone\") and build_site into it; build_site alone makes a desktop frame. Never make a new frame only to change its size: revise the one you built and tell him to switch its preview to phone.",
+      'Site pages: one page unless the user asks for more or names pages, at most six. Home is "index"; other paths are short lower-case words. Every section has a site-unique key. With more than one page, pass build_site a shared header whose nav links to every page and a shared footer, not copies inside sections. In-page links go only to id="anchor-..." targets that exist, placed on stable section containers.',
+      "A site frame previews phone, tablet and desktop. A phone app: build_site app: true, one page per screen, no shared header or footer. For a mobile site, first create_frame (makeType \"site\", presetId \"site-phone\") and build_site into it; build_site alone makes a desktop frame. Never make a new frame only to change its size: revise yours and tell him to switch its preview to phone.",
       ...(req.context.siteStart ? [`This message comes from the start card of site frame ${req.context.siteStart.frameId} (\`siteStart\` in the untrusted context): when it asks for a site, build it with build_site into that frame (leave frameId out). Make no other frame for it, not even for a mobile site (the frame previews phone too). This rule comes before the lastBuilt and mobile-site rules. Answer first still applies: a message that only asks a question gets an answer and no build. A refused start is reported as it is; never retry it in another frame.`] : []),
     ] : []),
     "When a tool refuses an input or build_site warns of a removed attribute, read the field and allowed values it names, fix it and retry once. Report other warnings without a second write, except placeholder_text in your own text: one targeted change_site. Claim only what tool results show; say if site not checked.",
@@ -250,6 +251,18 @@ export function intentRules(req: ChatRequest, vision = true, panels = true, _aut
     'Say the library has no X, or nothing shows X, only after searching X alone and view_items on top hits; say what you saw ("19 bottles, none wet").',
     "When no tool here can do what the user asks, say so in one sentence and offer the closest thing you can make.",
   ];
+}
+
+/** The design skills for this message, from its words, what it is about on the canvas, and what was asked before. */
+export function messageSkills(req: ChatRequest, d: { panel: string | null; snap: CanvasSnap | null; lastBuilt: LastBuilt | null; history: readonly ChatMessage[]; scope?: AgentFocusScope }): DesignSkill[] {
+  const on = new Map((d.snap?.frames ?? []).map((f) => [f.id, f])), frame = (id: string, makeType: string) => ({ makeType, device: on.get(id)?.device ?? null });
+  const selected = req.context.selectedNodeIds.flatMap((id) => { const f = on.get(id); return f ? [frame(f.id, f.makeType)] : []; });
+  return routeSkills({
+    message: req.message, panel: d.panel, siteStart: !!req.context.siteStart,
+    frames: selected.length ? selected : (d.scope?.frames ?? []).map((f) => frame(f.id, f.makeType)),
+    lastBuilt: d.lastBuilt && frame(d.lastBuilt.frameId, d.lastBuilt.makeType),
+    earlier: d.history.filter((m) => m.role === "user").map((m) => m.text).reverse().slice(0, 3),
+  });
 }
 
 export function buildPrompt(req: ChatRequest, data: PromptData = {}): string {
@@ -940,7 +953,8 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
     if (!entry.vision && inspiration.digest) inspiration.digest.note = inspiration.digest.note.replace("; view_items shows the images.", ".");
     for (const id of inspiration.allowed) live.sourceItemIds.add(id);
     if (inspiration.refresh) { const refresh = inspiration.refresh; live.refreshSources = () => refresh(live.sourceItemIds); }
-    const start: ChatEvent = { type: "start", conversationId, runId, model, provider: entry.provider, inspiration: inspiration.chip as AgentInspiration };
+    const chip = inspiration.chip as AgentInspiration, skills = messageSkills(req, { panel: kind, snap, lastBuilt, history, scope: chip.scope });
+    const start: ChatEvent = { type: "start", conversationId, runId, model, provider: entry.provider, inspiration: chip, ...(skills.length ? { skills } : {}) };
     stored.push(start); queue.push(start);
 
     const recap = recapOf(earlier), refs = refsPrompt(refSnapshot, (id) => storeResolver(id, store.store), { picked: req.pickedRefs, message: req.message });
@@ -948,13 +962,14 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
     // A reply that a stop or restart cut off; not one still being written by another live run of this conversation.
     const interruptedBefore = !cutOffBefore && !!last && wasCutOff(last) && ![...g.runs.values()].some((r) => r.replyId === last.id);
     let prepared: DriverRun;
+    const skillRules = skillBlock(skills, allowed), withSkills = (rules: string) => (skillRules ? `${rules}\n${skillRules}` : rules);
     try {
       const workRoot = assertOutsideDataHome(join(/*turbopackIgnore: true*/ dirname(defaultStorePath()), "agent-work"), "agent work folder");
       mkdirSync(workRoot, { recursive: true }); assertOutsideDataHome(workRoot, "agent work folder");
       prepareInput = {
         model, resume,
-        system: seat ? `${systemRules(req, allowGeneration, entry.vision, !!refs, false, false, allowed)}\n${seatRules(seat, allowed, !!attachments.length)}`
-          : `${fence ? fencedRules(req, fence, allowed, !!refs) : systemRules(req, allowGeneration, entry.vision, !!refs, panels, autonomous, allowed)}\n${frictionInstructions}`,
+        system: withSkills(seat ? `${systemRules(req, allowGeneration, entry.vision, !!refs, false, false, allowed)}\n${seatRules(seat, allowed, !!attachments.length)}`
+          : `${fence ? fencedRules(req, fence, allowed, !!refs) : systemRules(req, allowGeneration, entry.vision, !!refs, panels, autonomous, allowed)}\n${frictionInstructions}`),
         prompt: buildPrompt(req, { awareness, inspiration: inspiration.digest, lastBuilt, recap, refs, cutOff: cutOffBefore, interrupted: interruptedBefore, ...(seat ? { loop: { seat: seat.seat, round: seat.round, rounds: seat.rounds, yourFrames: seat.ownFrames, peers: seat.peers } } : {}) }),
         mcp: {
           command: process.execPath, args: [join(/*turbopackIgnore: true*/ repoRoot(), "packages", "agent", "bin", "stash-mcp.mjs")],
