@@ -6,7 +6,7 @@ import { IconButton, Row } from "@/ui";
 import { useAgentCapabilities } from "./capabilities";
 import { openItem, openLibraryDock } from "./store";
 
-export const itemIsRemixable = (item: StashItem) => item.kind === "image" || (item.kind === "video" && !!item.payload.poster);
+export const itemIsRemixable = (item: StashItem) => item.kind === "image" || item.kind === "gif" || (item.kind === "video" && !!item.payload.poster);
 
 export function useItemAgentActions(item: StashItem, phone: boolean) {
   const { agent, generation } = useAgentCapabilities();

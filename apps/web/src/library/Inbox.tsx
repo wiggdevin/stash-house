@@ -9,6 +9,7 @@ import { cn } from "@/lib/cn";
 import { PreviewImg } from "@/lib/preview-img";
 import { Button, control, focusRing, IconButton, Row, Tooltip } from "@/ui";
 import { api, ApiError, call } from "./api-client";
+import { DraftActions } from "@/agent-ui/DraftActions";
 import { boardInput } from "./BoardActions";
 import { Panel } from "./Panel";
 import { useInvalidateLibrary, useUserBoards } from "./queries";
@@ -135,7 +136,7 @@ function Queue({ hidden, switched, switchView, history, remember }: { hidden: bo
       {denied ? <>You don’t have access to Inbox.<Link className={control("secondary", "md")} href="/">Back to library</Link></>
         : <>Can’t reach Inbox.<Button variant="secondary" onClick={() => { next.current = 0; void q.refetch(); }}>Retry</Button></>}
     </div> : !entries.length && <p className="py-16 text-center text-sm2 text-muted-foreground" role="status">{q.isFetching || working.length ? "Updating Inbox…" : hidden ? "No dismissed saves." : "No saves to sort."}</p>}
-    {entries.map(e => <Entry key={e.item.id} item={e.item} suggestions={e.suggestions} on={selected.includes(e.item.id)} hidden={hidden} run={run} />)}
+    {entries.map(e => <Entry key={e.item.id} item={e.item} suggestions={e.suggestions} unsaved={e.unsaved} on={selected.includes(e.item.id)} hidden={hidden} run={run} />)}
     {q.data?.pageInfo.nextCursor && <p className="text-muted-foreground">Showing the first 100. More appear as you sort.</p>}
     {!!choosing.length && <Choose suggested={choosing.length === 1 ? entries.find(e => e.item.id === choosing[0])?.suggestions.map(b => b.boardId) : undefined}
       close={() => choose([])} file={board => void act(choosing, board)} />}
@@ -145,16 +146,20 @@ function Queue({ hidden, switched, switchView, history, remember }: { hidden: bo
 type BoardRef = { id: string; title: string };
 type Run = { act: (ids: string[], board?: BoardRef) => void; toggle: (id: string) => void; choose: (ids: string[]) => void };
 type EntryProps = InboxPage["entries"][number] & { on: boolean; hidden: boolean; run: Run };
-const Entry = memo(function Entry({ item, suggestions, on, hidden, run }: EntryProps) {
+const Entry = memo(function Entry({ item, suggestions, unsaved, on, hidden, run }: EntryProps) {
+  // Saving takes its button away: keep the keyboard on this row.
+  const row = useRef<HTMLElement>(null), was = useRef(unsaved);
+  useEffect(() => { if (was.current && !unsaved && document.activeElement === document.body) row.current?.focus({ preventScroll: true }); was.current = unsaved; }, [unsaved]);
   const verb = verbFor(hidden);
-  return <article data-inbox-row={item.id} tabIndex={0} aria-label={item.title}
+  return <article ref={row} data-inbox-row={item.id} tabIndex={0} aria-label={item.title}
     className={cn("grid scroll-mt-44 grid-cols-[auto_auto_minmax(0,1fr)_auto] items-center gap-x-float rounded-card p-1 hover:bg-surface sm:grid-cols-[auto_auto_minmax(10rem,1fr)_auto_auto] sm:gap-x-stack", focusRing, on && "bg-surface")}>
     <IconButton size="lg" label={`Select ${item.title}`} shortcut="X" pressed={on} icon={on ? Check : Circle} className="max-sm:row-span-2" onClick={() => run.toggle(item.id)} />
     <Link aria-label={`Open ${item.title}`} href={`/i/${encodeURIComponent(item.id)}`} className={cn("size-16 overflow-hidden rounded-row bg-placeholder max-sm:row-span-2 sm:size-20", focusRing)}>{item.cover && <PreviewImg loading="lazy" decoding="async" src={mediaUrl(item.cover.media)} intrinsicWidth={item.cover.width} sizes="80px" fallbackWidth={160} alt="" className="size-full object-cover" />}</Link>
-    <h2 className="truncate text-sm2">{item.title || "Untitled"}</h2>
+    <div className="min-w-0"><h2 className="truncate text-sm2">{item.title || "Untitled"}</h2>{unsaved && <p className="truncate text-xs text-muted-foreground">Not in your library yet</p>}</div>
     <div className="flex min-w-0 items-center gap-1 max-sm:col-span-2 max-sm:col-start-3 max-sm:row-start-2 sm:justify-end">
+      {unsaved && <DraftActions itemIds={[item.id]} size="md" />}
       {!hidden && suggestions.map((b,i) => <Button key={b.boardId} variant={i ? "quiet" : "secondary"} aria-keyshortcuts={String(i+1)}
-        className={cn("max-w-40 min-w-0 shrink max-sm:px-3", i && "max-lg:hidden")} onClick={() => run.act([item.id], { id: b.boardId, title: b.title })}>
+        className={cn("max-w-40 min-w-0 shrink max-sm:px-3", (i || unsaved) && "max-lg:hidden")} onClick={() => run.act([item.id], { id: b.boardId, title: b.title })}>
         <kbd aria-hidden className="text-xs text-muted-foreground max-sm:hidden pointer-coarse:hidden">{i+1}</kbd><span className="truncate">{b.title}</span>
       </Button>)}
       {!hidden && <Tooltip label="Choose board" shortcut="B"><Button variant={suggestions.length ? "quiet" : "secondary"} className="max-sm:px-3" onClick={() => run.choose([item.id])}>Choose board</Button></Tooltip>}

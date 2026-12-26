@@ -48,6 +48,8 @@ export function NewItemForm({ initialKind, saveByAddress = false }: { initialKin
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (fetching || busy) return;
+    // A picture still being read or converted would be left out of what is saved.
+    if ((e.currentTarget as HTMLElement).querySelector("[data-reading]")) { setError("A file is still being read. Try again in a moment."); return; }
     setAttempt((n) => n + 1); setError(null);
     if (!check.ok) return;
     setBusy(true);

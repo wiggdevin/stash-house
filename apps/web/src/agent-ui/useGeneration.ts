@@ -32,7 +32,7 @@ export type GenFlow =
   | { phase: "done"; job: GenJob } | { phase: "error"; message: string; expired?: true };
 
 const EXPIRED_MESSAGE = "This estimate expired. Get a new estimate.";
-export const HELD_MESSAGE = "The run may have started. Check the canvas or library before you run it again.";
+export const HELD_MESSAGE = "The run may have started. Check the canvas or Inbox before you run it again.";
 const unclear = (e: unknown) => !(e instanceof AgentHttpError) || e.status === 0 || (e.status >= 200 && e.status < 300) || e.status === 500 || (e.status > 500 && e.code === null);
 
 export function useGeneration(opts: { scope?: string; pollMs?: number; repriceMs?: number; startTimeoutMs?: number; onDroppedJob?: (job: GenJob) => void } = {}) {

@@ -36,6 +36,7 @@ export * from "./generation-approval";
 export * from "./inspiration-schema";
 export * from "./item-insights";
 export * from "./smart-boards";
+export * from "./drafts";
 export * from "./inbox";
 export * from "./board-deletions";
 export * from "./chrome-store";

@@ -3,12 +3,14 @@ import { LayoutDashboard, Loader2 } from "lucide-react";
 import { useState, type MouseEvent } from "react";
 import { cn } from "@/lib/cn";
 import { IconButton, Row } from "@/ui";
+import { keepPlaced } from "@/agent-ui/keep-placed";
 import { showToast } from "./Toast";
 
 async function placeItemWithToast(itemId: string): Promise<boolean> {
   try {
     const { placeOnCanvas } = await import("@/canvas");
     const url = await placeOnCanvas(itemId);
+    await keepPlaced(itemId);
     showToast({ message: `Placed on canvas “${decodeURIComponent(url.split("/").pop() ?? "")}”`, link: { href: url, label: "Open canvas" } });
     return true;
   } catch (err) {
