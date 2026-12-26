@@ -21,7 +21,7 @@ export function enforcePolicy(req: Request, policy: RoutePolicy | undefined, pat
   } else if (scope.credentialKind === "session") {
     if (runOnlyPath(path ?? new URL(req.url).pathname)) throw new RequestScopeError(403);
   } else throw new RequestScopeError(403);
-  if (!policy || policy.startsWith("fenced") || (policy === "owner" && scope.role !== "owner") || (policy === "operator" && !operatorAllowed(scope))) throw new RequestScopeError(403);
+  if (!policy || policy === "loopback" || policy.startsWith("fenced") || (policy === "owner" && scope.role !== "owner") || (policy === "operator" && !operatorAllowed(scope))) throw new RequestScopeError(403);
 }
 
 const responseForError = (e: unknown): Response => {

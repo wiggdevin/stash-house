@@ -1,4 +1,4 @@
-export type RoutePolicy = "auth" | "shared" | "self" | "owner" | "own" | "operator" | "signed" | "fenced-4" | "fenced-5" | "fenced-6";
+export type RoutePolicy = "auth" | "shared" | "self" | "owner" | "own" | "operator" | "signed" | "loopback" | "fenced-4" | "fenced-5" | "fenced-6";
 
 const uniform = (policy: RoutePolicy, entries: Record<string, string>): Record<string, Partial<Record<string, RoutePolicy>>> =>
   Object.fromEntries(Object.entries(entries).map(([path, verbs]) => [path, Object.fromEntries(verbs.split(" ").map((v) => [v, policy]))]));
@@ -23,6 +23,8 @@ export const routePolicies: Record<string, Partial<Record<string, RoutePolicy>>>
   }),
   // Opened by a signature in the address instead of a session (signed-media.ts).
   ...uniform("signed", { "/media/motion/[workspace]/[user]/[expires]/[signature]/[file]": "GET HEAD" }),
+  // Asked on this machine by the switch tool, with sign-in on too (local-health.ts). No session opens it.
+  ...uniform("loopback", { "/api/health": "GET" }),
   ...uniform("auth", {
     ...prefix("/api/auth/", {
       "google/callback": "GET", "google/start": "GET", "invitations/accept": "POST", "invitations/revoke": "POST",

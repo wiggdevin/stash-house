@@ -44,6 +44,7 @@ export const remoteRouteDecisions: Record<string, string> = {
   "/api/facets": "GET", "/api/favorites/[itemId]": "PUT DELETE", "/api/favorites": "GET", "/api/fonts": "GET",
   "/api/inspo/components": "!POST", "/api/inspo/direction": "POST",
   "/api/insights/status": "GET", "/api/search/semantic": "GET",
+  "/api/health": "!GET",
   "/api/inbox": "GET", "/api/inbox/dismiss": "POST", "/api/inbox/undismiss": "POST",
   "/api/picks": "GET POST PATCH DELETE",
   "/api/pills/[id]": "PATCH DELETE", "/api/pills": "GET POST",

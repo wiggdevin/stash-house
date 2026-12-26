@@ -4,6 +4,9 @@ import { useEffect, useRef, useSyncExternalStore, type KeyboardEvent } from "rea
 import { control } from "@/ui/controls";
 import { cn } from "@/lib/cn";
 import type { GenChoice } from "./genOptions";
+import type { Store } from "./create-store";
+
+export { createStore, type Store } from "./create-store";
 
 export const ICON_BTN = control("quiet", "sm", true);
 export const PILL_BTN = control("quiet", "sm");
@@ -13,19 +16,6 @@ export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n ==
 export const maxSourcesOf = (m: GenModelOption) => m.slots?.find((s) => s.id === "sources")?.max ?? m.limits?.sourcesMax ?? m.maxSources;
 export const patchChoice = (req: GenEstimateRequest, c: GenChoice): GenEstimateRequest => ({ ...req, model: c.model, resolution: c.resolution ?? undefined, quality: c.quality ?? undefined });
 
-export interface Store<T> { get: () => T; set: (next: T | ((prev: T) => T)) => void; subscribe: (fn: () => void) => () => void; }
-export function createStore<T>(initial: T): Store<T> {
-  let value = initial;
-  const subs = new Set<() => void>();
-  return {
-    get: () => value,
-    set(next) {
-      const v = typeof next === "function" ? (next as (p: T) => T)(value) : next;
-      if (!Object.is(v, value)) { value = v; for (const s of subs) s(); }
-    },
-    subscribe: (fn) => (subs.add(fn), () => void subs.delete(fn)),
-  };
-}
 export const useStore = <T,>(store: Store<T>, server?: T): T => useSyncExternalStore(store.subscribe, store.get, () => (server === undefined ? store.get() : server));
 
 export const lsGet = (k: string | null) => { try { return k ? (globalThis.localStorage?.getItem(k) ?? null) : null; } catch { return null; } };
