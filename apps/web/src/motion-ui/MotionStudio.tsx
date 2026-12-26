@@ -17,7 +17,7 @@ import { Audit, auditFor } from "./Audit";
 import { projectTitle, takeLaunch } from "./launch";
 import { RENEW_MS, useProject } from "./useProject";
 
-type Job = { controller: AbortController; input: RunInput };
+type Job = { controller: AbortController; input: RunInput; run?: string };
 
 export function MotionStudio({ client = motionClient, id }: { client?: MotionStudioClient; id: string }) {
   const { view, loading, saving, save, load, refresh, updateLooks, error, selection, select, scores, rememberScores, readScores } = useProject(client, id);
@@ -162,10 +162,10 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
     job.controller.abort();
     setPhase("Stopping");
     try {
-      const result = await client.stop(id);
+      const result = await client.stop(id, job.run);
       if (active.current !== job) return;
       let saved = await load();
-      while (result === "stopping" && saved?.project.run && active.current === job) {
+      while (result === "stopping" && saved?.project.run && (!job.run || saved.project.run.id === job.run) && active.current === job) {
         await new Promise(resolve => setTimeout(resolve, 1000));
         if (active.current !== job) return;
         saved = await load();
@@ -196,7 +196,7 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
     };
     if (!live && auditor) input.lineup.push({ model: auditor.id, role: "auditor" });
     const controller = new AbortController();
-    const job = { controller, input };
+    const job: Job = { controller, input, run: live?.id };
     active.current = job;
     setMoveNotice(undefined);
     const following = !!live;
@@ -233,7 +233,7 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
       for (let delay = 1000; ; delay = Math.min(delay * 2, 30_000)) {
         try {
           if (live) await client.follow(id, on, controller.signal);
-          else await client.run(id, input, on, controller.signal);
+          else await client.run(id, input, on, controller.signal, run => { job.run = run; });
           if (controller.signal.aborted) return;
           if (failure) throw failure;
           if (!progress.done) throw new Error("The connection ended before the run did.");
@@ -261,7 +261,10 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
             }
             break;
           }
+          // Ours is over and another one works here. It is followed as what it is, and this draft stays.
+          if (job.run && refreshed.project.run.id !== job.run) return;
           live = refreshed.project.run;
+          job.run = live.id;
           opened = Math.max(opened, refreshed.revision);
           setPhase("Reconnecting…");
           await new Promise(resolve => setTimeout(resolve, delay));

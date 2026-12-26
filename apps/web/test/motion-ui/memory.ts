@@ -98,7 +98,7 @@ export function memoryClient(input = card()): MotionStudioClient {
       if (running.has(id)) throw new Error("Already running");
       const job: Live = { events: [], listeners: new Set(), done: Promise.resolve() };
       running.set(id, job);
-      e.project = { ...e.project, run: { input, startedAt: Date.now() } };
+      e.project = { ...e.project, run: { id: `loop${e.project.revision + 1}`, input, startedAt: Date.now() } };
       const emit = (event: RunEvent) => { job.events.push(event); job.listeners.forEach(fn => fn(event)); };
       job.done = (async () => {
         emit({ type: "phase", phase: "Building" });

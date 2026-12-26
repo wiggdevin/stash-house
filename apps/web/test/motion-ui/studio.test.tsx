@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { MOTION_MODEL_REGISTRY } from "@stash/schema";
+import { MOTION_MODEL_REGISTRY, MOTION_RUN_HEADER } from "@stash/schema";
 import { MotionHome } from "@/motion-ui/MotionHome";
 import { MotionStudio } from "@/motion-ui/MotionStudio";
 import { motionClient, MotionError, scoreText, type MotionStudioClient, type RunEvent, type RunInput } from "@/motion-ui/client";
@@ -163,7 +163,7 @@ it("stops the active seat, ignores late events and retries the same request", as
   expect(screen.getByRole("status").textContent).toContain("Measuring");
   click("Stop");
   await screen.findByRole("button", { name: "Retry" });
-  expect(stop).toHaveBeenCalledWith("1");
+  expect(stop).toHaveBeenCalledWith("1", undefined);
   expect(document.activeElement).toBe(field(ask));
   expect(run.mock.calls[0]?.[3].aborted).toBe(true);
   expect(screen.queryByText(/late error/)).toBeNull();
@@ -823,7 +823,7 @@ it("reattaches to a shortened replay without phases or waiting, blocks movement 
   let releaseHold!: () => void; const hold = { promise: new Promise<void>(r => { releaseHold = r; }), resolve: () => releaseHold() };
   const input: RunInput = { ...initial, baseRevision: 1, fixRounds: 2, lineup: [...initial.lineup, { role: "auditor", model: "codex" }] };
   let live = true;
-  client.open = async id => ({ ...await read(id), run: live ? { input, startedAt: Date.now() } : null });
+  client.open = async id => ({ ...await read(id), run: live ? { id: "loop1", input, startedAt: Date.now() } : null });
   const follow = vi.spyOn(client, "follow").mockImplementation(async (id, on, signal) => {
     await hold.promise;
     live = false;
@@ -1646,7 +1646,7 @@ it("follows a live project again with backoff after repeated cuts on reload", as
   const client = memoryClient(), read = client.open;
   const { id } = await client.create({ source: { file: video() }, request: "" }, () => {}, signal());
   let live = true;
-  client.open = async id => ({ ...await read(id), run: live ? { input: initial, startedAt: 12 } : null });
+  client.open = async id => ({ ...await read(id), run: live ? { id: "loop1", input: initial, startedAt: 12 } : null });
   const start = vi.spyOn(client, "run");
   const follow = vi.spyOn(client, "follow").mockRejectedValueOnce(new Error("Dropped"))
     .mockRejectedValueOnce(new Error("Dropped again")).mockImplementationOnce(async (_, on) => {
@@ -1873,6 +1873,52 @@ it.each([[202, true, "stopping"], [200, false, "ended"], [200, true, "stopped"]]
   },
 );
 
+it("names the run to stop, and takes a refusal for another run as already ended", async () => {
+  const fetch = vi.fn().mockResolvedValueOnce(new Response('{"type":"done","check":null}\n', { headers: { [MOTION_RUN_HEADER]: "loop1" } }))
+    .mockResolvedValueOnce(Response.json({ stopped: false, other: true }));
+  vi.stubGlobal("fetch", fetch);
+  const started = vi.fn();
+  await motionClient.run("1", initial, () => {}, signal(), started);
+  expect(started).toHaveBeenCalledWith("loop1");
+  expect(await motionClient.stop("1", "loop1")).toBe("ended");
+  expect(fetch.mock.calls[1]?.[0]).toMatch(/\/projects\/1\/run\?run=loop1$/);
+});
+
+it("stops only its own run, and then shows the newer one", async () => {
+  const client = await open(), read = client.open;
+  let newer = false;
+  client.open = async id => ({ ...await read(id), run: newer ? { id: "loop2", input: { ...initial, baseRevision: 1, instruction: "The other tab" }, startedAt: 12 } : null });
+  vi.spyOn(client, "run").mockImplementationOnce(async (_, __, ___, signal, started) => {
+    started?.("loop1");
+    await new Promise(resolve => signal.addEventListener("abort", resolve));
+  });
+  const stop = vi.spyOn(client, "stop").mockResolvedValue("ended");
+  const follow = vi.spyOn(client, "follow").mockImplementation(() => new Promise(() => {}));
+  change(ask, "Mine");
+  click("Ask");
+  newer = true;
+  click("Stop");
+  await waitFor(() => expect(follow).toHaveBeenCalledTimes(1));
+  expect(stop).toHaveBeenCalledWith("1", "loop1");
+  expect(value(ask)).toBe("The other tab");
+  click("Stop");
+  await waitFor(() => expect(stop).toHaveBeenLastCalledWith("1", "loop2"));
+});
+
+it("doesn't pass another run's result off as its own after a cut", async () => {
+  const client = await open(), read = client.open;
+  client.open = async id => ({ ...await read(id), run: { id: "loop2", input: { ...initial, baseRevision: 1, instruction: "The other tab" }, startedAt: 12 } });
+  vi.spyOn(client, "run").mockImplementationOnce(async (_, __, ___, ____, started) => { started?.("loop1"); throw new Error("Dropped"); });
+  const follow = vi.spyOn(client, "follow").mockImplementation(() => new Promise(() => {}));
+  const stop = vi.spyOn(client, "stop").mockResolvedValue("stopped");
+  change(ask, "Mine");
+  click("Ask");
+  await waitFor(() => expect(follow).toHaveBeenCalledTimes(1));
+  expect(value(ask)).toBe("The other tab");
+  click("Stop");
+  await waitFor(() => expect(stop).toHaveBeenCalledWith("1", "loop2"));
+});
+
 function holdEdit(client: MotionStudioClient) {
   const edit = client.edit;
   let release!: () => void;
@@ -1937,7 +1983,7 @@ it("blocks export of a superseded version until the edit saves", async () => {
 
 it("keeps this instruction when a busy project refuses a start", async () => {
   const client = await open(), read = client.open;
-  client.open = async id => ({ ...await read(id), run: { input: initial, startedAt: 12 } });
+  client.open = async id => ({ ...await read(id), run: { id: "loop1", input: initial, startedAt: 12 } });
   const follow = vi.spyOn(client, "follow");
   vi.spyOn(client, "run").mockRejectedValueOnce(new MotionError("Already working.", "busy"));
   change(ask, "My instruction");
@@ -1955,7 +2001,7 @@ it("returns the local draft after following another run in the same field", asyn
   await screen.findByRole("alert");
   const input = { ...initial, baseRevision: 1 };
   const project = await client.open("1");
-  vi.spyOn(client, "open").mockResolvedValueOnce({ ...project, run: { input, startedAt: 12 } });
+  vi.spyOn(client, "open").mockResolvedValueOnce({ ...project, run: { id: "loop1", input, startedAt: 12 } });
   let release!: () => void;
   vi.spyOn(client, "follow").mockImplementationOnce(async (id, on, signal) => {
     await new Promise<void>(resolve => { release = resolve; });
