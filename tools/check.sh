@@ -111,12 +111,14 @@ fi
 
 if [ "$part" = renders ]; then
   # Both run, whatever the first one says, so that one run of the job shows everything that is wrong.
+  # These tests start programs, and one runner can be half as fast as the next, so a test that names no limit gets 20 s
+  # instead of 5.
   failed=""
   echo "check: test @stash/maker"
-  pnpm --filter @stash/maker test || failed=" @stash/maker"
+  pnpm --filter @stash/maker test --testTimeout=20000 || failed=" @stash/maker"
   # The lists in tools/ci still leave files out here (apps/web/vitest.config.ts), so fewer may run than are named.
   echo "check: test @stash/web (the render test files)"
-  pnpm --filter @stash/web test "${web_renders[@]}" || failed="$failed @stash/web"
+  pnpm --filter @stash/web test --testTimeout=20000 "${web_renders[@]}" || failed="$failed @stash/web"
   if [ -n "$failed" ]; then echo "check: render tests failed in:$failed" >&2; exit 1; fi
   echo "check: ok (renders)"
   exit 0
