@@ -2,13 +2,17 @@ import { openPlaceProblem } from "@stash/schema";
 
 export const HEALTH_PATH = "/api/health";
 
-/** Next answers the first two itself, before any route is asked. The third names a proxy, as x-forwarded-* does. */
+/** Refused whatever they say. Next answers the first two itself, before any route is asked. The third names a proxy. */
 const NEVER_SENT = ["rsc", "x-middleware-prefetch", "forwarded"];
 
 /**
- * Whether this is the switch tool's question: GET /api/health with no query, asked on this machine. The Host must be
- * there and be a loopback one, and no header may show a proxy or another site in between. With sign-in on this is the
- * only request the server answers for a loopback Host without a run's credential.
+ * Whether this is the switch tool's question: GET /api/health with no query, asked on this machine. With sign-in on
+ * this is the only request the server answers for a loopback Host without a run's credential. The headers it refuses:
+ * - Host: missing, or not loopback
+ * - rsc, x-middleware-prefetch, forwarded: present at all
+ * - x-forwarded-proto: not http. x-forwarded-for: not one loopback address. x-forwarded-host: not the same as Host
+ * - tailscale-*: present at all
+ * - origin: not the host and port in Host. sec-fetch-site: not same-origin or none
  */
 export function localHealthCheck(req: Request): boolean {
   const { pathname, search } = new URL(req.url);
