@@ -78,28 +78,31 @@ const TOOLS = ["place_item", "place_assets", "add_layer", "replace_image", "make
 type Tool = (typeof TOOLS)[number];
 const table = <T,>(f: (t: Tool) => T) => Object.fromEntries(TOOLS.map((t) => [t, f(t)])) as Record<Tool, T>;
 
-it("saves a draft to the library when a tool places it, whichever tool it is", { timeout: 60_000 }, async () => {
+it("saves every draft a tool places to the library, whichever tool it is", { timeout: 60_000 }, async () => {
   const base = picture("Already saved", false);
-  const ids = table((t) => picture(t === "make_brand_kit" ? "Logo mark" : `Draft for ${t}`)); // a brand kit draws only a picture that reads as a logo
-  expect(table((t) => inLibrary(ids[t]))).toEqual(table(() => false));
+  // Two for a tool that takes several. A brand kit draws only a picture that reads as a logo.
+  const ids = table((t) => (["place_assets", "make_storyboard", "make_app_screens", "make_clip"].includes(t) ? [1, 2] : [1]).map((i) => picture(t === "make_brand_kit" ? "Logo mark" : `Draft ${i} for ${t}`)));
+  const saved = (t: Tool) => ids[t].map(inLibrary), all = (is: boolean) => table((t) => ids[t].map(() => is));
+  expect(table(saved)).toEqual(all(false));
 
-  const results = await run("each-tool", [base, ...Object.values(ids)], [
-    ["place_item", { itemId: ids.place_item }],
-    ["place_assets", { operationId: "placed-drafts-1", items: [{ itemId: ids.place_assets }] }],
+  const results = await run("each-tool", [base, ...Object.values(ids).flat()], [
+    ["place_item", { itemId: ids.place_item[0] }],
+    ["place_assets", { operationId: "placed-drafts-1", items: ids.place_assets.map((itemId) => ({ itemId })) }],
     ["create_frame", { makeType: "board", presetId: "board-free", name: "Layers" }],
-    ["add_layer", { frameId: { $ref: "2.frameId" }, itemId: ids.add_layer }],
+    ["add_layer", { frameId: { $ref: "2.frameId" }, itemId: ids.add_layer[0] }],
     ["add_layer", { frameId: { $ref: "2.frameId" }, itemId: base }],
-    ["replace_image", { nodeId: { $ref: "4.nodeId" }, itemId: ids.replace_image }],
-    ["make_storyboard", { title: "Board", presetId: "sb-wide", shots: [{ caption: "One", itemId: ids.make_storyboard }] }],
-    ["make_app_screens", { title: "App", presetId: "app-iphone", screens: [{ name: "Home", referenceItemId: ids.make_app_screens }] }],
-    ["make_clip", { presetId: "clip-wide", segments: [{ itemId: ids.make_clip, durationS: 2 }] }],
-    ["compose_ad", { presetId: "ad-square", headline: "Hello there", backgroundItemId: ids.compose_ad }],
-    ["make_brand_kit", { name: "Ember", palette: ["#111111", "#f5f2ec", "#ff5500"], sourceItemIds: [ids.make_brand_kit] }],
+    ["replace_image", { nodeId: { $ref: "4.nodeId" }, itemId: ids.replace_image[0] }],
+    ["make_storyboard", { title: "Board", presetId: "sb-wide", shots: ids.make_storyboard.map((itemId, i) => ({ caption: `Shot ${i + 1}`, itemId })) }],
+    ["make_app_screens", { title: "App", presetId: "app-iphone", screens: ids.make_app_screens.map((referenceItemId, i) => ({ name: `Screen ${i + 1}`, referenceItemId })) }],
+    ["make_clip", { presetId: "clip-wide", segments: ids.make_clip.map((itemId) => ({ itemId, durationS: 2 })) }],
+    ["compose_ad", { presetId: "ad-square", headline: "Hello there", backgroundItemId: ids.compose_ad[0] }],
+    ["make_brand_kit", { name: "Ember", palette: ["#111111", "#f5f2ec", "#ff5500"], sourceItemIds: ids.make_brand_kit }],
   ]);
   expect(results.filter((r) => r.isError)).toEqual([]);
+  // Each tool really drew its pictures. The canvas shows a clip's first one; the rest are in the clip's own timeline.
   const canvas = await drawn();
-  expect(table((t) => canvas.includes(ids[t]))).toEqual(table(() => true)); // each tool really drew its picture
-  expect(table((t) => inLibrary(ids[t]))).toEqual(table(() => true));
+  expect(table((t) => ids[t].map((id) => canvas.includes(id)))).toEqual({ ...all(true), make_clip: [true, false] });
+  expect(table(saved)).toEqual(all(true));
 });
 
 it("leaves a draft alone when the assistant only reads it, is refused, or uses it without drawing it", { timeout: 60_000 }, async () => {

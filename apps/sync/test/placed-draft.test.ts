@@ -7,8 +7,8 @@ import { buildUserItem, ensurePersonalOwner, getIdentityStore, isDraft, Store } 
 import type { MediaRef } from "@stash/schema";
 import { createHarness, pause, readStoredDoc, setDefaultOrigins, settled, until } from "./harness";
 
-// A made picture that is not in the library yet (a draft) is saved to it with the update that puts it on a canvas, in
-// append(), whoever sends the update. The server reads the real store here (no resolveItem of the test's own).
+// A made picture that is not in the library yet (a draft) is saved to it once the update that puts it on a canvas is
+// stored, in append(), whoever sends the update. The server reads the real store here (no resolveItem of the test's own).
 // Its library is empty, so nothing here needs a private one.
 setDefaultOrigins();
 const h = createHarness(), library = mkdtempSync(join(tmpdir(), "stash-placed-draft-"));
@@ -65,15 +65,28 @@ describe("a draft that is put on a canvas", { timeout: 40_000 }, () => {
     expect([c.onCanvas(id), state(id)]).toEqual([false, DRAFT]);
   });
 
-  it("is still placed when it cannot be saved, and keeps its Save button", async () => {
-    const c = await open("draft-unsaved"), id = draft(), db = getIdentityStore().db, warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    db.exec("CREATE TRIGGER no_keep BEFORE UPDATE ON items BEGIN SELECT RAISE(ABORT, 'the store is full'); END");
-    db.exec("CREATE TRIGGER no_keep_insert BEFORE INSERT ON items BEGIN SELECT RAISE(ABORT, 'the store is full'); END");
+  it("is saved with every other draft of the same update", async () => {
+    const c = await open("drafts-together"), ids = [draft(), draft(), draft()];
+    c.doc.transact(() => ids.forEach((itemId, i) => ops.placeItem(c.doc, { itemId, itemKind: "image", x: i * 400, y: 0 }, U)), U);
+    await c.stored();
+    expect(ids.map(state)).toEqual([KEPT, KEPT, KEPT]);
+  });
+
+  // ROLLBACK ends the whole transaction it runs in, as a full disk does: the update must not be stored in that one.
+  it.each(["ABORT", "ROLLBACK"])("is still placed when it cannot be saved (%s), and keeps its Save button", async (how) => {
+    const c = await open(`draft-unsaved-${how.toLowerCase()}`), id = draft(), db = getIdentityStore().db, warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    db.exec(`CREATE TRIGGER no_keep BEFORE UPDATE ON items BEGIN SELECT RAISE(${how}, 'the store is full'); END`);
+    db.exec(`CREATE TRIGGER no_keep_insert BEFORE INSERT ON items BEGIN SELECT RAISE(${how}, 'the store is full'); END`);
     try {
       ops.placeItem(c.doc, { itemId: id, itemKind: "image", x: 0, y: 0 }, U);
       await c.stored();
     } finally { db.exec("DROP TRIGGER no_keep; DROP TRIGGER no_keep_insert"); }
     expect([c.closes, c.onCanvas(id), state(id)]).toEqual([[], true, DRAFT]);
     expect(warn).toHaveBeenCalledTimes(1);
+    // The canvas goes on: the next draft is placed and saved.
+    const next = draft();
+    ops.placeItem(c.doc, { itemId: next, itemKind: "image", x: 400, y: 0 }, U);
+    await c.stored();
+    expect([c.closes, state(next)]).toEqual([[], KEPT]);
   });
 });

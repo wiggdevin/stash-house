@@ -81,6 +81,14 @@ describe("a finished picture", () => {
     expect([store().getItem(id)!.title, isDraft(id), listed(id)]).toEqual([before.title, false, true]);
   });
 
+  it("stays saved when an edit made from an earlier read is written after it was saved", async () => {
+    const id = await make(), before = store().getItem(id)!; // as PATCH reads it, before the canvas server saves the picture
+    await keep.POST(post(`/api/items/${id}/keep`, {}), ctx(id));
+    updateItemWithChange(store(), { ...before, title: "By the assistant" });
+    store().putItem({ ...before, title: "By a person" });
+    expect([store().getItem(id)!.title, isDraft(id), listed(id)]).toEqual(["By a person", false, true]);
+  });
+
   it("made onto a board is saved at once", async () => {
     const id = await make({ boardId: store().createBoard({ title: "Made here" }).id });
     expect([isDraft(id), listed(id)]).toEqual([false, true]);

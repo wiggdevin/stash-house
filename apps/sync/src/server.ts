@@ -633,21 +633,23 @@ function append(rt: Runtime, ctx: Context, update: Uint8Array, reads?: StoreRead
     const moved = reads ? readsMoved(rt, ctx, reads) : null;
     if (moved) fail("invalid canvas update: " + moved, 4400, UPDATE_REFUSED_REASON);
     if (reads?.reserved && !lookup(reads, () => pendingJobItem(rt, ctx, reads.reserved!))) return denied();
-    if (reads) keepPlaced(rt, ctx, reads);
     appendUpdate(rt.db, ctx.identity, update);
   });
+  if (reads) keepPlaced(rt, ctx, reads);
 }
 /**
  * A made picture that is not in the library yet (a draft, @stash/data drafts.ts) and is put on a canvas is in use, so it
- * is saved to the library with the update that places it. Every canvas write is stored by append, and `reads` holds each
- * item the update newly shows, so this is the one place for it: a person, any assistant tool, a connected agent. A
- * picture that cannot be saved keeps its Save button and never holds up the canvas.
+ * is saved to the library. Every canvas write is stored by append, and `reads` holds each item the update newly binds,
+ * so this is the one place for it: a person, any assistant tool, a connected agent. It runs once the update is stored,
+ * in a transaction of its own: a store that cannot save the picture (a full disk) leaves it its Save button and never
+ * holds up the canvas.
  */
 function keepPlaced(rt: Runtime, ctx: Context, reads: StoreReads): void {
-  const drafts = [...reads.items].filter(([, { read }]) => typeof read.same === "string" && read.same.includes('"draft":true'));
-  if (!drafts.length) return;
-  const store = new Store(ctx.grant, rt.identity.db);
-  for (const [id] of drafts) try { keepItem(store, id); } catch (e) { console.warn("could not save a placed picture to the library", e instanceof Error ? e.message : e); }
+  for (const [id, { read }] of reads.items) {
+    if (typeof read.same !== "string" || !read.same.includes('"draft":true')) continue;
+    try { keepItem(new Store(ctx.grant, rt.identity.db), id); }
+    catch (e) { console.warn("could not save a placed picture to the library", e instanceof Error ? e.message : e); }
+  }
 }
 /**
  * What verifyUpdate read from the store: each item a binding names (an item node's, a layer's, a font), each subdocument,
