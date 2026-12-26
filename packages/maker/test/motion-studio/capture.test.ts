@@ -60,10 +60,9 @@ describe.skipIf(!canRender)("motion studio capture (headless Chromium)", { timeo
   it("waits for a page's own video to reach the right frame", async () => {
     const clip = work.path("steps.mp4"); ffmpeg("-f", "lavfi", "-i", "color=c=black:s=64x64:r=10:d=1,drawbox=x=0:y=0:w=64:h=64:color=white:t=fill:enable='gte(t,0.5)'", "-c:v", "libx264", "-g", "1", "-pix_fmt", "yuv420p", clip);
     const { readFileSync } = await import("node:fs"), html = `<style>body{margin:0}</style><video src="steps.mp4" muted preload="auto" width="64" height="64"></video><script>const v=document.querySelector("video");window.__motion={ready:async()=>{},durationMs:1000,seek:(t)=>{v.currentTime=t/1000+0.01},only(){}}</script>`, light: boolean[] = [];
-    const run = captureFrames({ html, files: { "steps.mp4": { bytes: readFileSync(clip), type: "video/mp4" } } }, { width: 64, height: 64, fps: 10 }, (f) => { light.push(readPng(f.png).rgb[(32 * 64 + 32) * 3]! > 128); });
+    const failed = await captureFrames({ html, files: { "steps.mp4": { bytes: readFileSync(clip), type: "video/mp4" } } }, { width: 64, height: 64, fps: 10 }, (f) => { light.push(readPng(f.png).rgb[(32 * 64 + 32) * 3]! > 128); }).then(() => null, (e: { message: string }) => e.message);
     // The bundled headless build may lack H.264; then, and only then, the capture must say so and not return a blank frame.
     const plays = await withMotionPage({ html: `<script>window.__motion={ready:async()=>{},durationMs:document.createElement("video").canPlayType('video/mp4; codecs="avc1.42E01E"')?2:1,seek(){},only(){}}</script>` }, { width: 64, height: 64 }, {}, async (m) => m.durationMs === 2);
-    const failed = await run.then(() => null, (e: { message: string }) => e.message);
     if (!plays) expect(failed).toBe("a video frame did not decode"); else expect(failed).toBeNull(); if (plays) expect(light).toEqual([0, 0, 0, 0, 0, 1, 1, 1, 1, 1].map(Boolean));
   });
   it("stops when cancelled", async () => {
