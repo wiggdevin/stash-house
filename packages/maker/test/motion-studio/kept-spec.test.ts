@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import type { MotionStudioSpec } from "@stash/schema";
 import { describe, expect, it } from "vitest";
 import { applyMotionEdit } from "../../src/motion-studio/doc";
@@ -83,10 +84,26 @@ describe.skipIf(!canRender)("motion kept by a spec with new content", { timeout:
     const carried = (inside: boolean) => change(poster(), (n) => { const tag = '<div data-part="tag"></div>'; n.html = n.html.replace('<div data-part="mark"></div>', `<div data-part="wrap">${inside ? tag : ""}</div><div data-part="mark"></div>${inside ? "" : tag}`); n.styles.wrap = { position: "absolute", left: 300, top: 120, width: 200, height: 50 }; n.styles.tag = { position: "absolute", left: 10, top: 10, width: 30, height: 30, background: "#111827" }; n.tracks.push(move("wrap-x", { part: "wrap" }, "x", [[300, -200], [900, 0]])); });
     expect((await told(carried(true), carried(true))).kept).toBe(true); const r = await told(carried(true), carried(false)); expect(r.kept).toBe(false); expect(r.said).toBe("tag: is no longer moved along by another part, before it was by wrap.");
   });
+  it("asks of a part it lay in only what that part brought", async () => {
+    const wrapped = (inside: boolean, prop: Track["prop"], v: [string | number, string | number]) => change(poster(), (n) => { const tag = '<div data-part="tag"></div>'; n.html = n.html.replace('<div data-part="mark"></div>', `<div data-part="wrap">${inside ? tag : ""}</div><div data-part="mark"></div>${inside ? "" : tag}`); n.styles.wrap = { position: "absolute", left: 0, top: 120, width: 200, height: 50 }; n.styles.tag = { position: "absolute", left: 10, top: 130, width: 30, height: 30, background: "#111827" }; n.tracks.push(move("wrap-it", { part: "wrap" }, prop, [[300, v[0]], [900, v[1]]])); });
+    expect((await told(wrapped(true, "background", ["#ffffff", "#0f766e"]), wrapped(false, "background", ["#ffffff", "#0f766e"]))).said).toBe(""); expect((await told(wrapped(true, "opacity", [0, 1]), wrapped(false, "opacity", [0, 1]))).said).toMatch(/^tag: is no longer moved along/);
+  });
+  it("tells of a letter without a partner that is left out of what moves the others", async () => {
+    const more = again(["EMBER", "PLUTO", "Faster"]), r = await told(poster(), change(more, (n) => { for (const id of ["line-y", "line-show"]) { const t = track(n, id).target; if ("group" in t) t.except = ["line.5"]; } })); expect(r.kept).toBe(false); expect(r.said).toMatch(/^line, letter 6 of 6: it is left out of what moves the others/);
+  });
+  it("goes by the words that show and not by the keys", async () => {
+    const own = (keys: [number, string][]) => change(poster(), (n) => { n.html = n.html.replace('<div data-part="mark"></div>', '<p data-part="mark">one</p>'); n.fit.mark = { mode: "shrink" }; n.tracks.push(move("odd", { part: "mark" }, "text", keys)); }), was = own([[0, "one"], [200, "two"], [800, "three"]]);
+    const r = await told(was, own([[0, "one"], [200, "one"], [800, "three"]])); expect(r.kept).toBe(false); expect(r.said).toMatch("mark: changes its words 1 times, before it was 2"); expect((await told(was, own([[0, "one"], [200, "two"], [500, "two"], [800, "three"]]))).said).toBe("");
+  });
+  it("leaves no browser open when the page of one version cannot be made", async () => {
+    const lacks = change(poster(), (n) => { n.html = n.html.replace('<div data-part="ground"></div>', '<div data-part="ground"></div><img data-part="still" data-slot="still">'); n.styles.still = { position: "absolute", left: 540, top: 20, width: 80, height: 60 }; n.slots.push({ id: "still", kind: "image", media: { root: "store", path: "still.png" }, alt: "A dot", provenance: { from: "user" } }); });
+    await expect(specMotionKept({ before: poster(), after: lacks })).rejects.toThrow(/was not given/); await new Promise((done) => setTimeout(done, 400)); let left = ""; try { left = execFileSync("pgrep", ["-lP", String(process.pid)]).toString(); } catch { /* none */ } expect(left).not.toMatch(/chrom/i);
+  });
   it("takes no motion for kept that a picture out of the old video hides", async () => {
     const film = (covers: boolean) => change(poster(), (n) => { n.html = n.html.replace('<div data-part="ground"></div>', '<div data-part="ground"></div><img data-part="still" data-slot="still">'); n.styles.still = { position: "absolute", left: 540, top: 160, width: 80, height: 60 }; n.slots.push({ id: "still", kind: "image", media: { root: "store", path: "still.png" }, alt: "The dot", provenance: { from: "reference", frameMs: 0, region: { x: 0.8, y: 0.4, width: 0.1, height: 0.1 } }, ...(covers ? { alreadyShows: ["dot"] } : {}) }); });
     const png = { bytes: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64"), mime: "image/png" }, files = { before: { "slot:still": png }, after: { "slot:still": png } };
     expect((await specMotionKept({ before: film(false), after: film(false), files })).kept).toBe(true); const r = await specMotionKept({ before: film(false), after: film(true), files }); expect(r.kept).toBe(false); expect(r.instructions.join("\n")).toMatch(/^dot: is hidden in the new version/);
+    const riding = (covers: boolean) => change(film(covers), (n) => { n.html = n.html.replace('<div data-part="dot"></div>', '<div data-part="ride"><div data-part="dot"></div></div>'); n.styles.ride = { position: "absolute", left: 0, top: 0, width: 640, height: 360 }; track(n, "dot-x").target = { part: "ride" }; }); expect((await specMotionKept({ before: riding(false), after: riding(true), files })).instructions.join("\n")).toMatch(/^dot: is hidden in the new version/);
     const both = await specMotionKept({ before: film(true), after: film(true), files }); expect(both.kept).toBe(true); expect(both.parts.map((p) => p.part)).not.toContain("dot"); expect(both.notes.join()).toMatch(/dot: a picture stands for it/);
   });
   it.each([-30, 0, 2, Number.NaN])("takes no %s frames a second", async (fps) => { await expect(specMotionKept({ before: poster(), after: poster(), fps })).rejects.toThrow(/too few/); });
