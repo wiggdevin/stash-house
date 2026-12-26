@@ -12,7 +12,7 @@ const blank = { version: 1, width: W, height: H, durationMs: 2000, background: "
 const grain = (n: number) => { const v = Math.sin(n * 127.1 + 311.7) * 43758.5453; return v - Math.floor(v); };
 const photo = (x: number, y: number, w: number, h: number, seed: number, cell = 6): Draw => (p) => { for (let j = 0; j * cell < h; j++) for (let i = 0; i * cell < w; i++) p(x + i * cell, y + j * cell, cell, cell, 60 + 140 * grain(seed + j * 97 + i)); };
 /** A line of writing made of bars, one digit per letter: which of its four strokes stand. */
-const word = (x: number, y: number, letters: string, level = 250): Draw => (p) => [...letters].forEach((c, i) => { const n = Number(c), at = x + i * 24; p(at, y, 4, 30, level); if (n & 1) p(at, y, 16, 5, level); if (n & 2) p(at, y + 25, 16, 5, level); if (n & 4) p(at + 12, y, 4, 30, level); if (n & 8) p(at, y + 12, 16, 5, level); });
+const word = (x: number, y: number, letters: string, level = 250, k = 1): Draw => (p) => [...letters].forEach((c, i) => { const n = Number(c), at = x + i * 24 * k, bar = (dx: number, dy: number, w: number, h: number) => p(Math.round(at + dx * k), Math.round(y + dy * k), Math.max(2, Math.round(w * k)), Math.max(2, Math.round(h * k)), level); bar(0, 0, 4, 30); if (n & 1) bar(0, 0, 16, 5); if (n & 2) bar(0, 25, 16, 5); if (n & 4) bar(12, 0, 4, 30); if (n & 8) bar(0, 12, 16, 5); });
 const all = (...d: Draw[]): Draw => (p, t) => d.forEach((x) => x(p, t));
 const slide: Draw = (p, t) => p(40 + 160 * ramp(t, 400, 800), 200, 60, 40, 230);
 /** Filmed: detail everywhere that never rests. */
@@ -29,7 +29,7 @@ interface Case { name: string; ref: Draw; got: Draw; o?: Partial<RawClip>; /** T
 export const cases: Case[] = [
   { name: "a still picture that is another picture", ref: all(slide, photo(280, 40, 120, 90, 1)), got: all(slide, photo(280, 40, 120, 90, 500)), is: "miss", says: /something shows that is not in the reference from 0 to 19\d\d ms, at the right/ },
   { name: "a still that slides and is another picture", ref: all(sliding(1), flag), got: all(sliding(500), flag), is: "miss", says: /something shows that is not in the reference from 0 to 19\d\d ms, at the left/ },
-  { name: "other words at rest", ref: all(slide, word(280, 60, "57395")), got: all(slide, word(280, 60, "38653")), is: "not_fully_measured", says: /path: close by it does not look the same/ },
+  { name: "other words at rest", ref: all(slide, word(280, 60, "57395", 250, 0.5)), got: all(slide, word(280, 60, "38653", 250, 0.5)), is: "not_fully_measured", says: /path: close by it does not look the same/ },
   { name: "something left standing where film was before it moved on", ref: all(card, flag), got: all(card, flag, (p, t) => { if (t > 1100) p(60, 60, 60, 60, 200); }), is: "miss", says: /something shows that is not in the reference from 1[01]\d\d to 19\d\d ms, at the top left \(x 1[0-9] to 25%/ },
   { name: "other words on film", ref: all(film(), word(150, 120, "57395")), got: all(film(), word(150, 120, "38653")), is: "not_fully_measured", says: /s1\.p1 \(measured\) path: close by it does not look the same/ },
   { name: "no words on film", ref: all(film(), word(150, 120, "57395")), got: film(), is: "miss", says: /s1\.p1 \(measured\): has no box at 48 of 48 times/ },
