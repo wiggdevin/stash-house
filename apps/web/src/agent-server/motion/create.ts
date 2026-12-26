@@ -3,7 +3,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { deleteUploads, getStore, MOTION_SOURCE_NAME_MAX, MotionSourceSchema, saveUpload, sniffUpload } from "@stash/data";
 import { MeasurementSchema } from "@stash/maker/motion-studio/measurement";
-import type { StoreScope } from "@stash/schema";
+import type { MotionMode, StoreScope } from "@stash/schema";
 import { posterOf } from "./frames";
 import { MotionJobError, withMotionJob, type MotionJobReason } from "./jobs";
 import { hasMotion, measuredBrief, onFrames, sourceFacts, summaryOf } from "./measured";
@@ -52,7 +52,9 @@ export function videoKind(bytes: Uint8Array): "mp4" | "mov" | "webm" {
   if (type?.kind !== "video") throw new MotionVideoError("not_video", type ? "This is a picture. Choose a video." : "This file is not a video that can be used here, or it is damaged. Use MP4, MOV or WebM.");
   return type.ext as "mp4" | "mov" | "webm";
 }
-export async function createMotionProject(scope: StoreScope, from: MotionVideoFrom, request: string, signal: AbortSignal, on: (e: MotionCreateEvent) => void, looks: readonly MotionVideo[] = []): Promise<MotionProjectView> {
+export async function createMotionProject(scope: StoreScope, from: MotionVideoFrom, request: string, signal: AbortSignal, on: (e: MotionCreateEvent) => void, looks: readonly MotionVideo[] = [], mode: MotionMode = "recreate"): Promise<MotionProjectView> {
+  const original = mode === "original";
+  if (original && !request.trim()) throw new MotionVideoError("no_request", "Say what to make.");
   for (const look of looks) await checkLook(look.bytes);
   const fetched = (ratio: number | null) => on({ type: "progress", phase: "fetch", ratio, waiting: false });
   if (!("bytes" in from)) fetched(null);
@@ -65,11 +67,11 @@ export async function createMotionProject(scope: StoreScope, from: MotionVideoFr
       const text = readFileSync(out, "utf8"), parsed = MeasurementSchema.safeParse(JSON.parse(text));
       if (!parsed.success) throw new Error("the measurement is not one this version reads");
       const m = parsed.data;
-      if (m.source.frames < 2 || !hasMotion(m)) throw new MotionVideoError("no_motion", "Nothing moves in this video, so there is no motion to recreate. Choose another one.");
+      if (m.source.frames < 2 || !hasMotion(m)) throw new MotionVideoError("no_motion", original ? "Nothing moves in this video, so there is no motion to learn from. Choose another one." : "Nothing moves in this video, so there is no motion to recreate. Choose another one.");
       const facts = sourceFacts(m);
       if (facts.fps > FPS_MAX) throw new MotionVideoError("too_fast", `This video has more than ${FPS_MAX} frames a second. Save it at ${FPS_MAX} or fewer, then try again.`);
       if (facts.durationMs > VIDEO_MAX_MS) throw new MotionVideoError("too_long", LONG);
-      const timed = onFrames(m), brief = measuredBrief(timed), files = getStore(scope);
+      const timed = onFrames(m), brief = measuredBrief(timed, original), files = getStore(scope);
       // A preview is not worth a failed project: without a still the screen shows the video itself.
       const still = await posterOf(file, facts, signal).catch((e: unknown) => { if (signal.aborted) throw e; console.warn("[motion] no still could be read"); return null; });
       signal.throwIfAborted();
@@ -78,7 +80,7 @@ export async function createMotionProject(scope: StoreScope, from: MotionVideoFr
         const poster = still && saveUpload(still, files).path;
         if (poster) saved.push(poster);
         const pictures = looks.map((l) => { const path = saveUpload(l.bytes, files).path; saved.push(path); return { file: path, name: l.name }; });
-        const p = store.createProject({ title: titleOf(request, called), request, source: MotionSourceSchema.parse({ ...facts, file: saved[0], ...(called && { name: called }), ...(poster && { poster }) }), brief, measured: { measurement: text, summary: summaryOf(timed) }, looks: pictures });
+        const p = store.createProject({ title: titleOf(request, called), request, mode, source: MotionSourceSchema.parse({ ...facts, file: saved[0], ...(called && { name: called }), ...(poster && { poster }) }), brief, measured: { measurement: text, summary: summaryOf(timed) }, looks: pictures });
         return openProject(scope, p.id);
       } catch (e) { deleteUploads(saved, files); throw e; }
     });

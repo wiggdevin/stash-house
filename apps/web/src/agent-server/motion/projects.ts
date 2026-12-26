@@ -3,7 +3,7 @@
  * change is a new version; a stored one is never rewritten.
  */
 import { deleteUploads, getStore, MotionRunError, motionMovedOn, saveUpload, uploadTitle, type MotionChangeOrigin, type MotionDraft, type MotionMeasured, type MotionProject, type MotionSource, type MotionStore, type MotionVersion, type MotionVersionInfo } from "@stash/data";
-import { MOTION_MODEL_REGISTRY, mediaUrl, type MotionAnswer, type MotionFinding, type MotionRole, type MotionStudioEdit, type MotionStudioMediaSwap, type MotionStudioSpec, type StoreScope } from "@stash/schema";
+import { MOTION_MODEL_REGISTRY, mediaUrl, type MotionAnswer, type MotionMode, type MotionFinding, type MotionRole, type MotionStudioEdit, type MotionStudioMediaSwap, type MotionStudioSpec, type StoreScope } from "@stash/schema";
 import { signedMediaEnd } from "@/lib/auth/signed-media";
 import type { MotionCheck } from "./follow";
 import { auditsOf, endStaleRuns, liveLoopOf } from "./loop";
@@ -22,7 +22,7 @@ export interface MotionLiveRun { id: string; input: { baseRevision: number; line
 export interface MotionLookView { id: string; name: string; url: string }
 /** `name` is what the video was called where it came from: text to show, written by others. `poster` is a still of it. Older projects have neither. */
 export interface MotionPreviewView { url: string; name?: string; poster: string | null; durationMs: number }
-export interface MotionProjectSummary { id: string; title: string; revision: number; request: string; /** Null when what was stored about the video can't be read. */ source: MotionPreviewView | null }
+export interface MotionProjectSummary { id: string; title: string; revision: number; request: string; mode: MotionMode; /** Null when what was stored about the video can't be read. */ source: MotionPreviewView | null }
 export interface MotionProjectView extends MotionProjectSummary {
   source: MotionPreviewView & { width: number; height: number; fps: number };
   shots: MotionMeasured["shots"]; /** What the measuring could not read in the video. */ unmeasured: MotionMeasured["unmeasured"]; versions: MotionVersionView[];
@@ -64,7 +64,7 @@ export const listProjects = (scope: StoreScope): MotionProjectSummary[] => openM
 });
 export function openProject(scope: StoreScope, id: string): MotionProjectView {
   const store = openMotionStore(scope), p = projectOf(store, id), { shots, unmeasured } = store.measured(id) ?? { shots: [], unmeasured: [] }, audits = auditsOf(store, id);
-  return { id: p.id, title: p.title, revision: p.revision, request: p.request, source: sourceView(p.source, scope), shots, unmeasured, versions: store.versions(id).map((v) => view(v, scope, audits)), looks: looksOf(store, scope, id), run: runOf(scope, id) };
+  return { id: p.id, title: p.title, revision: p.revision, request: p.request, mode: p.mode, source: sourceView(p.source, scope), shots, unmeasured, versions: store.versions(id).map((v) => view(v, scope, audits)), looks: looksOf(store, scope, id), run: runOf(scope, id) };
 }
 const looksOf = (store: MotionStore, scope: StoreScope, id: string): MotionLookView[] => store.looks(id).map((l) => ({ id: l.id, name: l.name, url: mediaUrl({ root: "store", path: l.file }, scope) }));
 /** A picture for the look. The next run gets it; one that is at work keeps what it was given. */

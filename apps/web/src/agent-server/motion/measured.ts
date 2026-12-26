@@ -42,27 +42,30 @@ const ABOUT: Record<MeasurementView, string> = {
   boxes: "Where each part is, frame by frame, for moves that have no curve.",
 };
 /** One line for each thing, so that a page that is cut is cut between two. */
-function pagesOf(m: Measurement, view: MeasurementView): string[] {
+function pagesOf(m: Measurement, view: MeasurementView, original: boolean): string[] {
   const out: string[] = [];
   for (let from: number | null = 0; from !== null;) {
     const p = measurementPage(m, { view, from, maxChars: PAGE_CHARS }), last = p.from + p.items.length;
     if (!p.items.length) break;
-    out.push(`${ABOUT[view]} ${view}, ${p.from + 1} to ${last} of ${p.total}:\n${p.items.map((i) => JSON.stringify(i)).join("\n")}`);
+    out.push(`${original ? ABOUT[view].replace(/ Text is never read out:.*$/, "") : ABOUT[view]} ${view}, ${p.from + 1} to ${last} of ${p.total}:\n${p.items.map((i) => JSON.stringify(i)).join("\n")}`);
     from = p.next;
   }
   // One thing alone can be longer than a page: a brief entry has its own limit, and the brief cuts it into pages.
   return out.flatMap((t) => Array.from({ length: Math.ceil(t.length / MOTION_BRIEF_PAGE_MAX) }, (_, i) => t.slice(i * MOTION_BRIEF_PAGE_MAX, (i + 1) * MOTION_BRIEF_PAGE_MAX)));
 }
-/** What could not be measured comes first, in words. When the rest is more than a run can read, the frame by frame boxes go first and the page says so. */
-export function measuredBrief(m: Measurement): string[] {
-  const { unmeasured } = summaryOf(m), all = (["overview", "parts", "boxes"] as const).flatMap((v) => pagesOf(m, v)), cost = (t: string) => Math.ceil(Buffer.byteLength(t) / PAGE_CHARS);
+/**
+ * What could not be measured comes first, in words. When the rest is more than a run can read, the frame by frame boxes go first and the page says so.
+ * An Original project takes only the motion, so it is not told what could not be read: nothing has to be got back.
+ */
+export function measuredBrief(m: Measurement, original = false): string[] {
+  const { unmeasured } = summaryOf(m), read = original ? { ...m, shots: m.shots.map((s) => ({ ...s, unmeasured: [] })) } : m, all = (["overview", "parts", "boxes"] as const).flatMap((v) => pagesOf(read, v, original)), cost = (t: string) => Math.ceil(Buffer.byteLength(t) / PAGE_CHARS);
   const kept: string[] = [];
   let pages = 0;
   for (const t of all) { if ((pages += cost(t)) > MEASURED_PAGES_MAX) break; kept.push(t); }
   const left = all.length - kept.length, at = (g: MotionMeasured["unmeasured"][number]) => (g.startMs === undefined ? "" : ` (${seconds(g.startMs)}${g.endMs === undefined ? "" : ` to ${seconds(g.endMs)}`})`);
   const gaps = unmeasured.slice(0, 60).map((g) => `- ${g.what}${at(g)}: ${g.reason}`.slice(0, 300));
   return [[
-    gaps.length ? `WHAT THE MEASURING COULD NOT READ\nLook at the frames for these. Do not guess them. If one matters and you leave it out, say so in the report.\n${gaps.join("\n")}${unmeasured.length > gaps.length ? `\n- and ${unmeasured.length - gaps.length} more, listed with their shots` : ""}` : "The measuring reports nothing that it could not read. It can still be wrong: check it against the frames.",
+    original ? "The motion measured in the reference video, for its rhythm, easing and order. It can be wrong or incomplete." : gaps.length ? `WHAT THE MEASURING COULD NOT READ\nLook at the frames for these. Do not guess them. If one matters and you leave it out, say so in the report.\n${gaps.join("\n")}${unmeasured.length > gaps.length ? `\n- and ${unmeasured.length - gaps.length} more, listed with their shots` : ""}` : "The measuring reports nothing that it could not read. It can still be wrong: check it against the frames.",
     ...(left ? [`${left} of the ${all.length} pages of measurements are left out, because they are more than a run can read. What is missing is at the end of the list: overview, parts, boxes. Look at the frames for it.`] : []),
   ].join("\n\n"), ...kept];
 }

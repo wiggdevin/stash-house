@@ -59,6 +59,13 @@ describe("the score of a version", () => {
     submit(informed({ baseRevision: 6 }), 6, '{"a":3,"rebranded":true}');
     expect([motion.saveScore(projectId, 7, score), motion.score(projectId, 7)]).toEqual([false, null]);
   });
+  it("opens a database from before there were Original projects, where every project is a recreation", () => {
+    submit(informed(), 0, '{"a":1}');
+    store.db.exec("DROP TABLE motion_project_modes");
+    ensureMotionTables(store.db);
+    expect([motion.project(projectId)!.mode, motion.projects().map((p) => p.mode), motion.version(projectId, 1)!.specJson]).toEqual(["recreate", ["recreate"], '{"a":1}']);
+    expect([motion.saveScore(projectId, 1, score), motion.score(projectId, 1)]).toEqual([true, score]);
+  });
   it("gets its table in a database from before there were scores, and nothing else changes there", () => {
     submit(informed(), 0, '{"a":1}');
     store.db.exec("DROP TABLE motion_scores");

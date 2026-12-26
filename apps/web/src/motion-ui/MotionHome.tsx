@@ -34,6 +34,7 @@ export function MotionHome({ client = motionClient, item: start, links = true }:
   const [picking, setPicking] = useState(false);
   const [looks, setLooks] = useState<Picture[]>([]);
   const [request, setRequest] = useState("");
+  const [original, setOriginal] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [progress, setProgress] = useState<CreationProgress>();
   const [opening, setOpening] = useState(false);
@@ -119,13 +120,13 @@ export function MotionHome({ client = motionClient, item: start, links = true }:
   }, []);
 
   async function create() {
-    if (!source || (models && !maker) || active.current) return;
+    if (!source || (original && !request.trim()) || (models && !maker) || active.current) return;
     const job = new AbortController();
     active.current = job;
     say("");
     setProgress({ phase: "file" in source ? "upload" : "fetch", ratio: null });
     try {
-      const project = await client.create({ source, request: request.trim(), looks: looks.map(l => l.file) }, p => {
+      const project = await client.create({ source, request: request.trim(), ...(original && { mode: "original" as const }), looks: looks.map(l => l.file) }, p => {
         if (!job.signal.aborted) setProgress(p);
       }, job.signal);
       if (job.signal.aborted) return;
@@ -167,7 +168,12 @@ export function MotionHome({ client = motionClient, item: start, links = true }:
               return l.id !== id;
             }))} />
           </div>
-          <Field label="What should it recreate?" placeholder="Keep the headline reveal."
+          <div role="group" aria-label="What to make" className="flex flex-wrap gap-2">
+            {([[false, "Recreate the video"], [true, "Make something original"]] as const).map(([value, label]) => <Button key={label} size="lg" variant={original === value ? "secondary" : "quiet"} pressed={original === value}
+              disabled={!!progress} onClick={() => setOriginal(value)}>{label}</Button>)}
+          </div>
+          {original && <p className="text-sm text-muted-foreground">The video is a reference for how it moves. No logo, brand or words are copied.</p>}
+          <Field label={original ? "What should it make?" : "What should it recreate?"} placeholder={original ? "A launch card for our new app, with a button to try it." : "Keep the headline reveal."} required={original}
             value={request} onChange={e => setRequest(e.target.value)} disabled={!!progress} className="min-h-11 bg-page" />
           {progress ? <div className="flex items-center justify-between gap-float">
             <span role="status" className="mr-auto text-sm2">{opening ? "Opening the project" : <>{progress.phase === "upload" ? "Uploading" : progress.phase === "fetch" ? "Fetching the video" : progress.waiting ? "Waiting for another video" : "Measuring motion"}{percent(progress.ratio)}</>}</span>
@@ -182,7 +188,7 @@ export function MotionHome({ client = motionClient, item: start, links = true }:
                 else { setMaker(next); if (id === auditor?.id) setAuditor(undefined); }
               }} />}
             <Button type="submit" icon={ArrowRight} className="col-span-full row-start-2 flex-row-reverse px-3 text-sm lg:col-span-1 lg:col-start-3 lg:row-start-1"
-              disabled={!source || (!!models && !maker)} size="lg">{failed && source ? "Retry" : "Make component"}</Button>
+              disabled={!source || (original && !request.trim()) || (!!models && !maker)} size="lg">{failed && source ? "Retry" : "Make component"}</Button>
           </div>}
           {models && !maker && <p role="status" className="text-sm text-muted-foreground">No maker is available. Connect a maker to start.</p>}
           {models === null && <p role="status" className="text-sm text-muted-foreground">Couldn’t load makers. The studio will use the default maker.</p>}
@@ -204,7 +210,7 @@ export function MotionHome({ client = motionClient, item: start, links = true }:
 
 function ProjectTile({ project }: { project: ProjectSummary }) {
   const [posterFailed, setPosterFailed] = useState(false);
-  const { source, request, revision } = project;
+  const { source, request, revision, mode } = project;
   if (!source) return <Surface className="grid grid-cols-1 gap-1 self-start p-stack">
     <span className="truncate font-medium text-foreground">{projectTitle(project)}</span>
     <span className="text-sm text-muted-foreground">This project can’t be read.</span>
@@ -216,7 +222,7 @@ function ProjectTile({ project }: { project: ProjectSummary }) {
     <span className="grid grid-cols-1 gap-1 px-stack">
       <span className="flex items-baseline gap-float">
         <span className="truncate font-medium text-foreground">{projectTitle(project)}</span>
-        <span className="ml-auto shrink-0 text-xs text-muted-foreground">{revision ? `Version ${revision}` : "Draft"}</span>
+        <span className="ml-auto shrink-0 text-xs text-muted-foreground">{mode === "original" && "Original · "}{revision ? `Version ${revision}` : "Draft"}</span>
       </span>
       {request && <span className="truncate text-sm text-muted-foreground">{request}</span>}
     </span>

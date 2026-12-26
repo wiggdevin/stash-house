@@ -43,6 +43,13 @@ Code is the source; this note holds the rules it must keep.
   (`check: null`).
 - Motion pages and routes have the `operator` policy.
 - DeepSeek makes but never audits, and its runs end within 20 minutes.
+- A project is made as a recreation of its video or as an original piece, and never changes. Only an original one has a
+  row (`motion_project_modes`), so every older project is a recreation. An original one needs a request, and its video is
+  a motion reference: it has no scoring job and no score (a stored number is not read), takes no picture or footage from
+  the video, and copies no logo, brand, words or characters. Its makers get no word of getting the video back, only the
+  measurement as facts about its movement. Its auditor judges the piece against the request and sees the piece alone,
+  so it can't tell what was copied; without one the screen says "Not audited". The spec's report keeps its field names,
+  `recreated` and `notRecreated`, for what was made and what was not.
 - After changing `runtime.ts` run `pnpm --filter @stash/maker embed:motion-runtime`.
 
 ## Running it
@@ -57,4 +64,5 @@ Code is the source; this note holds the rules it must keep.
 
 The tables are created on first use and change nothing that existed, so an older release still opens the database.
 But a release without them does not count motion media as used: its upload sweep deletes videos and pictures older
-than 24 hours. Copy the media store before you go back.
+than 24 hours. Copy the media store before you go back. A release from before original projects shows them as
+recreations and scores their new versions.

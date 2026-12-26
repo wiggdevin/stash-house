@@ -13,7 +13,7 @@ import { openMotionStore } from "./state";
 /** For the wait behind other jobs and the work itself. A clip of 8 seconds takes about 10. */
 export const SCORE_MS = 4 * 60_000;
 /** True when a version is one to measure, and its project has a measurement to hold it against. */
-export const canScore = (scope: StoreScope, v: MotionVersion): boolean => motionScorable(v) && openMotionStore(scope).measured(v.projectId) !== null;
+export const canScore = (scope: StoreScope, v: MotionVersion): boolean => motionScorable(v) && openMotionStore(scope).mode(v.projectId) !== "original" && openMotionStore(scope).measured(v.projectId) !== null;
 
 /** Scores and keeps it. Null when there is no score, for whatever reason. It never throws. */
 export async function scoreVersion(scope: StoreScope, v: MotionVersion, signal: AbortSignal, maxMs: number): Promise<StoredScore | null> {

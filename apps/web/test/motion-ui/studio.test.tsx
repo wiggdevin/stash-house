@@ -942,11 +942,11 @@ it("renders named and legacy tiles from summaries alone, falling back to the fir
   const client = memoryClient();
   const load = vi.spyOn(client, "open");
   client.list = async () => [
-    { id: "1", revision: 0, title: "Recreate the…", request: "Recreate the title",
+    { mode: "recreate" as const, id: "1", revision: 0, title: "Recreate the…", request: "Recreate the title",
       source: { name: "Summer.mov", url: "/summer.mov", poster: null, durationMs: 5000 } },
-    { id: "legacy", revision: 2, title: "Match the…", request: "Match the reveal",
+    { mode: "recreate" as const, id: "legacy", revision: 2, title: "Match the…", request: "Match the reveal",
       source: { url: "/legacy.mov", poster: null, durationMs: 7727 } },
-    { id: "autumn", revision: 4, title: "Autumn", request: "Repeat the zoom",
+    { mode: "recreate" as const, id: "autumn", revision: 4, title: "Autumn", request: "Repeat the zoom",
       source: { url: "/autumn.mp4", poster: "/autumn.jpg", durationMs: 5000 } },
   ];
   renderUI(<MotionHome client={client} />);
@@ -2478,7 +2478,7 @@ it("shows a project that can't be read beside the others, without a link", async
   const client = memoryClient();
   await client.create({ source: { file: video() }, request: "" }, () => {}, signal());
   const list = client.list;
-  client.list = async () => [...await list(), { id: "2", title: "Older piece", revision: 3, request: "", source: null }];
+  client.list = async () => [...await list(), { id: "2", title: "Older piece", revision: 3, request: "", mode: "recreate" as const, source: null }];
   renderUI(<MotionHome client={client} />);
   expect((await screen.findByText("Older piece")).closest("a")).toBeNull();
   expect(screen.getByText("This project can’t be read.")).toBeTruthy();
@@ -2543,4 +2543,36 @@ it("cuts a long name for a part that only its words name", () => {
 it("says so when a piece only plays on load", () => {
   const preview = buildPreview({ spec: { ...card(), interactions: [] }, urls: {} });
   expect(interactionsLine(preview, false)).toBe("No hover, press or click. It only plays on load.");
+});
+
+it("makes something original from a reference, which needs a request, and calls an unaudited version Not audited", async () => {
+  const client = memoryClient(), create = vi.spyOn(client, "create"), run = vi.spyOn(client, "run");
+  const home = renderUI(<MotionHome client={client} />);
+  await screen.findByLabelText("Maker");
+  fireEvent.drop(field("Reference video"), { dataTransfer: { files: [video()] } });
+  click("Make something original");
+  const make = () => screen.getByRole("button", { name: "Make component" }) as HTMLButtonElement;
+  expect(make().disabled).toBe(true);
+  change("What should it make?", "A launch card with a button");
+  expect(make().disabled).toBe(false);
+  click("Make component");
+  await waitFor(() => expect(push).toHaveBeenCalledWith("/motion/1"));
+  expect(create.mock.calls[0]![0]).toMatchObject({ mode: "original", request: "A launch card with a button" });
+  home.unmount();
+  const studio = renderUI(<MotionStudio client={client} id="1" />);
+  await version(1);
+  expect(run.mock.calls[0]![1].instruction).toBe("A launch card with a button");
+  await screen.findByText("Not audited");
+  expect(document.body.textContent).not.toMatch(/recreat|match/i);
+  studio.unmount();
+  const [stored] = (await client.open("1")).versions;
+  Object.assign(stored!, { check: "open", audit: { model: "Astra", verdict: "fix", summary: "Check the title.", findings: [{ part: "title", t: 200, issue: "No weight.", fix: "Add a spring." }], answers: null } });
+  const audited = renderUI(<MotionStudio client={client} id="1" />);
+  await version(1);
+  await waitFor(() => expect(document.body.textContent).toContain("1 problem"));
+  expect(screen.queryByText("Not audited")).toBeNull();
+  expect(document.body.textContent).not.toMatch(/recreat|match|difference/i);
+  audited.unmount();
+  renderUI(<MotionHome client={client} />);
+  expect((await screen.findByRole("link", { name: /Intro\.webm/ })).textContent).toContain("Original · Version 1");
 });

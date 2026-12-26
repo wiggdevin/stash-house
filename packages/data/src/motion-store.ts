@@ -2,7 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import {
   MOTION_STUDIO_LIMITS, MOTION_TOOL_INPUTS, MotionProjectIdSchema, MotionRunIdSchema, MotionRunRequestSchema, MotionRunStatusSchema,
-  MotionRoleSchema, StoredMotionModelSchema, StoredMotionToolSchema, motionModelEntry, motionRoleAllowed, motionToolsFor, type MotionAnswer, type MotionAudit, type MotionFinding, type MotionModel, type MotionRole, type MotionRunRequest, type MotionRunStatus, type MotionToolName,
+  MotionRoleSchema, StoredMotionModelSchema, StoredMotionToolSchema, motionModelEntry, motionRoleAllowed, motionToolsFor, type MotionAnswer, type MotionAudit, type MotionFinding, type MotionModel, type MotionRole, type MotionRunRequest, type MotionRunStatus, type MotionToolName, type MotionMode,
 } from "@stash/schema";
 import { randomAuthToken } from "./auth";
 import type { Store } from "./store";
@@ -22,7 +22,7 @@ export const MotionSourceSchema = z.strictObject({
 });
 export type MotionSource = z.infer<typeof MotionSourceSchema>;
 const BriefSchema = z.array(z.string().min(1).max(MOTION_BRIEF_PAGE_MAX)).max(BRIEF_PAGES_MAX);
-export interface MotionProject { id: string; title: string; request: string; source: MotionSource; brief: string[]; revision: number; createdAt: string; updatedAt: string }
+export interface MotionProject { id: string; title: string; request: string; /** Set when the project is made, and never changed. */ mode: MotionMode; source: MotionSource; brief: string[]; revision: number; createdAt: string; updatedAt: string }
 /** A still picture that shows how the piece should look. It says nothing about motion. */
 export interface MotionLook { id: string; file: string; name: string }
 export const MOTION_LOOKS_MAX = 4;
@@ -89,8 +89,10 @@ function sourceOf(r: Row): MotionSource | null {
   try { return MotionSourceSchema.parse(JSON.parse(String(r.source_json))); } catch { return null; }
 }
 const unreadable = (): never => { throw new MotionRunError("unreadable", "This project can’t be read: what was stored about its video is damaged, or in a format this version doesn’t know."); };
+const modeOf = (v: unknown): MotionMode => (v === "original" ? "original" : "recreate");
+const MODE = "(SELECT mode FROM motion_project_modes m WHERE m.workspace_id = motion_projects.workspace_id AND m.project_id = motion_projects.id) AS mode";
 const toProject = (r: Row): MotionProject => ({
-  id: String(r.id), title: String(r.title), request: String(r.request), source: sourceOf(r) ?? unreadable(), brief: BriefSchema.parse(JSON.parse(String(r.brief_json))),
+  id: String(r.id), title: String(r.title), request: String(r.request), mode: modeOf(r.mode), source: sourceOf(r) ?? unreadable(), brief: BriefSchema.parse(JSON.parse(String(r.brief_json))),
   revision: Number(r.current_revision), createdAt: String(r.created_at), updatedAt: String(r.updated_at),
 });
 const Numbers = z.array(z.number()), json = (v: unknown): unknown => JSON.parse(String(v));
@@ -120,10 +122,10 @@ const ranges = (pages: number[]): string => {
  * What the run was never given and must read before its work is stored; null when nothing is missing. A run that has
  * stored a revision works from its own spec: no other run can move the project without ending it, so nothing is unread.
  */
-function unread(run: MotionRun): string | null {
+function unread(run: MotionRun, mode: MotionMode): string | null {
   if (run.baseRevision > run.startRevision) return null;
   const got = new Set(run.pagesRead), pages = run.pagesNeeded.filter((p) => !got.has(p));
-  const left = [...(pages.length ? [`brief ${ranges(pages)} (motion_get_brief)`] : []), ...(run.framesSeen.length ? [] : ["any frame of the video (motion_view_frames)"])];
+  const left = [...(pages.length ? [`brief ${ranges(pages)} (motion_get_brief)`] : []), ...(run.framesSeen.length ? [] : [mode === "original" ? "any frame (motion_view_frames)" : "any frame of the video (motion_view_frames)"])];
   return left.length ? `Not stored: this run has not read ${left.join(" or ")}. Do that first, check your work against it, then send it again. This did not use up a submission.` : null;
 }
 
@@ -132,13 +134,17 @@ export class MotionStore {
   constructor(readonly store: Store, private readonly clock: () => number = Date.now) { store.ensureMotionTables(); }
 
   /** `measurement` is kept whole, as the JSON it came as: the score needs all of it. */
-  createProject(p: { title: string; request: string; source: MotionSource; brief: string[]; measured?: { measurement: string; summary: MotionMeasured }; looks?: readonly Omit<MotionLook, "id">[] }): MotionProject {
+  createProject(p: { title: string; request: string; mode?: MotionMode; source: MotionSource; brief: string[]; measured?: { measurement: string; summary: MotionMeasured }; looks?: readonly Omit<MotionLook, "id">[] }): MotionProject {
     const id = uid("mp"), now = nowIso(), source = MotionSourceSchema.parse(p.source), brief = BriefSchema.parse(p.brief), summary = p.measured && MotionMeasuredSchema.parse(p.measured.summary);
     return this.store.transaction(() => {
       if (!registeredUpload(this.store, source.file)) throw new MotionRunError("missing", "the video is not one of this workspace's uploads");
       if (source.poster && !registeredUpload(this.store, source.poster)) throw new MotionRunError("missing", "the still of the video is not one of this workspace's uploads");
       this.store.prepare("INSERT INTO motion_projects (workspace_id, id, created_by, title, request, source_json, brief_json, current_revision, created_at, updated_at) VALUES (:workspace, ?, :actor, ?, ?, ?, ?, 0, ?, ?)")
         .run(id, p.title.trim().slice(0, TITLE_MAX) || "Motion", p.request.slice(0, REQUEST_MAX), JSON.stringify(source), JSON.stringify(brief), now, now);
+      if (p.mode === "original") {
+        if (!p.request.trim()) throw new MotionRunError("invalid", "say what to make: an original project needs a request");
+        this.store.prepare("INSERT INTO motion_project_modes (workspace_id, project_id, mode) VALUES (:workspace, ?, 'original')").run(id);
+      }
       if (p.measured) this.store.prepare("INSERT INTO motion_measurements (workspace_id, project_id, measurement_json, summary_json, created_at) VALUES (:workspace, ?, ?, ?, ?)").run(id, p.measured.measurement, JSON.stringify(summary), now);
       for (const look of p.looks ?? []) this.addLook(id, look);
       return this.project(id)!;
@@ -167,8 +173,11 @@ export class MotionStore {
   }
   project(id: string): MotionProject | null {
     if (!MotionProjectIdSchema.safeParse(id).success) return null;
-    const r = this.store.prepare(`SELECT * FROM motion_projects WHERE ${OWN} AND id = ?`).get(id);
+    const r = this.store.prepare(`SELECT *, ${MODE} FROM motion_projects WHERE ${OWN} AND id = ?`).get(id);
     return r ? toProject(r) : null;
+  }
+  mode(projectId: string): MotionMode {
+    return modeOf(this.store.prepare(`SELECT mode FROM motion_project_modes WHERE ${OWN} AND project_id = ?`).get(projectId)?.mode);
   }
   /** Null for a project made without a measurement. */
   measured(projectId: string): MotionMeasured | null {
@@ -189,8 +198,9 @@ export class MotionStore {
     const v = revision > 0 ? this.version(projectId, revision) : null;
     return v && { ...v, score: this.score(projectId, revision) };
   }
-  /** How a version measured against the video, as JSON, or null when nobody measured it. A version that was undone to or restored has the score of the version it is byte for byte the same as. */
+  /** How a version measured against the video, as JSON, or null when nobody measured it. An Original project has none, whatever is in the table. A version that was undone to or restored has the score of the version it is byte for byte the same as. */
   score(projectId: string, revision: number): string | null {
+    if (this.mode(projectId) === "original") return null;
     const own = this.store.prepare(`SELECT score_json FROM motion_scores WHERE ${OWN} AND project_id = ? AND revision = ?`).get(projectId, revision);
     if (own) return String(own.score_json);
     const same = this.store.prepare(`SELECT s.score_json FROM motion_versions me
@@ -203,14 +213,14 @@ export class MotionStore {
   saveScore(projectId: string, revision: number, scoreJson: string): boolean {
     return this.store.transaction(() => {
       const v = this.version(projectId, revision);
-      if (!v || !motionScorable(v)) return false;
+      if (!v || !motionScorable(v) || this.mode(projectId) === "original") return false;
       return this.store.prepare("INSERT OR IGNORE INTO motion_scores (workspace_id, project_id, revision, score_json, created_at) VALUES (:workspace, ?, ?, ?, ?)").run(projectId, revision, scoreJson, nowIso()).changes === 1;
     });
   }
   /** The workspace's projects, the last changed first. One whose source can't be read has none, and doesn't hide the others. */
-  projects(): (Pick<MotionProject, "id" | "title" | "request" | "revision"> & { source: MotionSource | null })[] {
-    return this.store.prepare(`SELECT id, title, request, source_json, current_revision FROM motion_projects WHERE ${OWN} ORDER BY updated_at DESC, id`).all()
-      .map((r) => ({ id: String(r.id), title: String(r.title), request: String(r.request), source: sourceOf(r), revision: Number(r.current_revision) }));
+  projects(): (Pick<MotionProject, "id" | "title" | "request" | "mode" | "revision"> & { source: MotionSource | null })[] {
+    return this.store.prepare(`SELECT id, title, request, source_json, current_revision, ${MODE} FROM motion_projects WHERE ${OWN} ORDER BY updated_at DESC, id`).all()
+      .map((r) => ({ id: String(r.id), title: String(r.title), request: String(r.request), mode: modeOf(r.mode), source: sourceOf(r), revision: Number(r.current_revision) }));
   }
   /** Every version of a project, oldest first, without the specs. */
   versions(projectId: string): MotionVersionInfo[] {
@@ -302,7 +312,7 @@ export class MotionStore {
       const before = this.authority(id, token, tool), handsIn = WRITES.has(tool) || tool === "motion_report_audit" || tool === "motion_answer_findings";
       if (tool === "motion_report_audit" && before.audit) throw new MotionRunError("repeated", AUDITED);
       if (tool === "motion_answer_findings" && before.answers) throw new MotionRunError("repeated", ANSWERED);
-      const missing = handsIn ? unread(before) : null;
+      const missing = handsIn ? unread(before, this.mode(before.projectId)) : null;
       const view = tool === "motion_view_frames" ? 1 : 0, write = WRITES.has(tool) && !missing ? 1 : 0;
       const n = this.store.prepare(`UPDATE motion_runs SET calls = calls + 1, views = views + ?, writes = writes + ? WHERE workspace_id = :workspace AND id = ? AND calls < max_calls AND views + ? <= max_views AND writes + ? <= max_writes`).run(view, write, id, view, write).changes;
       if (Number(n) !== 1) throw new MotionRunError("budget", `this run has used all its ${view ? "frame views" : write ? "submissions" : "tool calls"}`);
@@ -314,7 +324,7 @@ export class MotionStore {
   /** Stores a checked spec as the next version. The run then works from that version, so its next change builds on it. */
   commitVersion(id: string, token: string, tool: "motion_submit_spec" | "motion_patch_spec", expected: number, draft: MotionDraft): MotionVersion {
     return this.store.transaction(() => {
-      const run = this.authority(id, token, tool), missing = unread(run);
+      const run = this.authority(id, token, tool), missing = unread(run, this.mode(run.projectId));
       if (missing) throw new MotionRunError("unread", missing);
       if (expected !== run.baseRevision) throw new MotionRunError("stale", `baseRevision is ${expected}, but this run works from revision ${run.baseRevision}`);
       const v = this.append(run.projectId, run.baseRevision, { kind: "run", runId: run.id, model: run.model, role: run.role, tool, selection: run.selection }, draft);
@@ -348,7 +358,7 @@ export class MotionStore {
   recordAudit(id: string, token: string, audit: MotionAudit): MotionRun {
     const report = JSON.stringify(MOTION_TOOL_INPUTS.motion_report_audit.parse(audit));
     return this.store.transaction(() => {
-      const run = this.authority(id, token, "motion_report_audit"), missing = unread(run);
+      const run = this.authority(id, token, "motion_report_audit"), missing = unread(run, this.mode(run.projectId));
       if (run.audit) throw new MotionRunError("repeated", AUDITED);
       if (missing) throw new MotionRunError("unread", missing);
       this.store.prepare(`UPDATE motion_runs SET audit_json = ? WHERE ${OWN} AND id = ? AND audit_json IS NULL`).run(report, id);
@@ -358,7 +368,7 @@ export class MotionStore {
   /** What the maker did with the findings it was given: one answer for each, once. Nothing can be called fixed by a run that stored nothing. */
   recordAnswers(id: string, token: string, answers: readonly MotionAnswer[]): MotionRun {
     return this.store.transaction(() => {
-      const run = this.authority(id, token, "motion_answer_findings"), missing = unread(run), wanted = run.given?.findings.map((_, i) => i + 1) ?? [], got = answers.map((a) => a.finding);
+      const run = this.authority(id, token, "motion_answer_findings"), missing = unread(run, this.mode(run.projectId)), wanted = run.given?.findings.map((_, i) => i + 1) ?? [], got = answers.map((a) => a.finding);
       if (run.answers) throw new MotionRunError("repeated", ANSWERED);
       if (missing) throw new MotionRunError("unread", missing);
       const none = wanted.filter((n) => !got.includes(n)), odd = got.filter((n, i) => !wanted.includes(n) || got.indexOf(n) !== i);

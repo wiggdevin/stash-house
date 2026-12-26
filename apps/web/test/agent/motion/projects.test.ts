@@ -40,7 +40,7 @@ const upload = async (id: string, bytes: Uint8Array, name = "file") => { const f
 describe("reading projects", () => {
   it("lists, opens and reads what is stored", async () => {
     const p = await started(), empty = project(), list = await (await listRoute(get())).json() as { projects: unknown[] };
-    expect(list.projects).toEqual(expect.arrayContaining([p, empty].map((x, i) => ({ id: x.id, title: "Clip", revision: 1 - i, request: "Rebuild it", source: { url: `/media/store/${x.source.file}`, poster: null, durationMs: SIZE.durationMs } }))));
+    expect(list.projects).toEqual(expect.arrayContaining([p, empty].map((x, i) => ({ id: x.id, title: "Clip", revision: 1 - i, request: "Rebuild it", mode: "recreate", source: { url: `/media/store/${x.source.file}`, poster: null, durationMs: SIZE.durationMs } }))));
     const { file, ...size } = p.source, seen = await open(p.id); expect(size).toMatchObject(SIZE);
     expect(seen).toMatchObject({ revision: 1, request: "Rebuild it", source: { ...size, url: `/media/store/${file}`, poster: null }, shots: [], unmeasured: [], run: null });
     expect(seen.versions).toEqual([{ revision: 1, maker: "Claude Opus 5.6", score: null, originalFootage: 0, canUndo: false, warnings: expect.any(Array), check: null, audit: null }]);

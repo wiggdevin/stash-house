@@ -55,7 +55,7 @@ export function advance(p: Progress, event: RunEvent): Progress {
 
 export const labelFor = (models: Model[] | undefined, id: string) => models?.find(m => m.id === id)?.label ?? id;
 
-export function activity(p: Progress, models?: Model[]) {
+export function activity(p: Progress, models?: Model[], original = false) {
   if (p.done) return "Finishing";
   const working = p.input.lineup.find(s => p.seats[s.role] === "Working");
   if (p.measuring && (!working || p.phase === measuring)) return measuring;
@@ -63,7 +63,7 @@ export function activity(p: Progress, models?: Model[]) {
   if (!working) return p.phase || (p.version ? `Version ${p.version.revision} stored` : "Starting");
   const name = labelFor(models, working.model);
   const count = p.lastAudit && p.audits[p.lastAudit]?.findings.length;
-  let task = working.role === "auditor" ? "comparing it with the video" : count
+  let task = working.role === "auditor" ? (original ? "checking it against the request" : "comparing it with the video") : count
     ? `working on ${count} ${count === 1 ? "finding" : "findings"}` : p.fixing ? "fixing what the first version missed" : "making it";
   if (p.phase && !["Starting", "Working on the component", "Fixing what the check found"].includes(p.phase))
     task = p.phase[0]!.toLowerCase() + p.phase.slice(1);

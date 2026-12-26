@@ -36,7 +36,7 @@ describe.skipIf(!resolveFfmpeg())("a new project from a video", () => {
     expect(end.project).toMatchObject({ title: "my_clip", request: "Keep the slide.", revision: 0, versions: [], run: null, source: { width: 320, height: 180, durationMs: 2000, fps: 25 }, shots: [{ startMs: 0, endMs: 2000, label: "Shot 1" }] });
     const { width, height, fps, ...preview } = end.project.source;
     expect(preview).toEqual({ url: expect.stringMatching(/^\/media\/store\/uploads\/u_\w+\.mp4$/), poster: expect.stringMatching(/^\/media\/store\/uploads\/u_\w+\.jpg$/), name: "my_clip", durationMs: 2000 });
-    expect((await (await list(new Request(`${BASE}/api/motion/projects`))).json() as { projects: unknown[] }).projects).toEqual([{ id: end.project.id, title: "my_clip", revision: 0, request: "Keep the slide.", source: preview }]);
+    expect((await (await list(new Request(`${BASE}/api/motion/projects`))).json() as { projects: unknown[] }).projects).toEqual([{ id: end.project.id, title: "my_clip", revision: 0, request: "Keep the slide.", mode: "recreate", source: preview }]);
     const still = sharp(workspaceMediaPath(scope(), motion().project(end.project.id)!.source.poster!)); expect(await still.metadata()).toMatchObject({ format: "jpeg", width, height });
     const [red] = (await still.stats()).channels; expect(red!.max - red!.min).toBeGreaterThan(150); expect(fps).toBe(25);
     const ratios = lines.flatMap((l) => (l.type === "progress" ? [l] : []));

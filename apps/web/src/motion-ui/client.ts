@@ -3,7 +3,7 @@ import { appPath, MOTION_RUN_HEADER, type MediaRef, type MotionStudioEdit, type 
 import type { MotionRunEvent } from "@/agent-server/motion/follow";
 import type { MotionLiveRun, MotionLookView, MotionProjectSummary, MotionProjectView, MotionVersionView } from "@/agent-server/motion/projects";
 import type { MotionScore } from "@/agent-server/motion/score";
-import type { MotionRole } from "@stash/schema";
+import type { MotionMode, MotionRole } from "@stash/schema";
 
 export type RunEvent = MotionRunEvent;
 export type RunInput = MotionLiveRun["input"];
@@ -27,7 +27,7 @@ export type CreationProgress = { phase: "upload" | "fetch" | "measure"; ratio: n
 export type ExportKind = "html" | "react" | "mp4";
 export interface MotionStudioClient {
   list(): Promise<ProjectSummary[]>;
-  create(input: { source: VideoSource; request: string; looks?: File[] }, on: (p: CreationProgress) => void, signal: AbortSignal): Promise<Project>;
+  create(input: { source: VideoSource; request: string; /** Recreate the video, unless it says original. */ mode?: MotionMode; looks?: File[] }, on: (p: CreationProgress) => void, signal: AbortSignal): Promise<Project>;
   open(id: string): Promise<Project>;
   version(id: string, revision: number): Promise<{ spec: MotionStudioSpec; urls: Record<string, string>; urlsExpireAt?: number }>;
   /** `started` gets the id of the run, before its first event. */
@@ -101,12 +101,13 @@ type Creation =
   | { type: "project"; project: Project }
   | { type: "error"; message: string; code: string };
 /** A request of the older kind: only that one says how much of an upload has been sent. */
-function create({ source, request, looks = [] }: { source: VideoSource; request: string; looks?: File[] }, on: (p: CreationProgress) => void, signal: AbortSignal) {
+function create({ source, request, mode, looks = [] }: { source: VideoSource; request: string; mode?: MotionMode; looks?: File[] }, on: (p: CreationProgress) => void, signal: AbortSignal) {
   return new Promise<Project>((resolve, reject) => {
     signal.throwIfAborted();
     const xhr = new XMLHttpRequest(), form = new FormData();
     for (const [name, value] of Object.entries(source)) form.set(name, value as string | File);
     form.set("request", request);
+    if (mode) form.set("mode", mode);
     for (const look of looks) form.append("look", look);
     let read = 0, end: Creation | undefined;
     const stop = () => xhr.abort();
