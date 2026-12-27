@@ -37,8 +37,12 @@ Code is the source; this note holds the rules it must keep.
   never owned. Stagger may push late members past the states; that, an unlisted part moving inside an owned one and a
   click that shares its list with a hover or press are stored as warnings. `seek` puts every clock back to rest, so the
   timeline, stills, MP4 and score show owned parts at rest. Their states are therefore never measured or drawn for an auditor; `unchecked` and the brief say so.
-- In the player a press ends only with the pointer or key that began it, a cancel or a lost focus, also when the page is
-  read again meanwhile. One that ends on top of a held hover plays back and then shows the hover again.
+- The player keeps plain facts of what a visitor holds (which pointer is over or pressed a part, which key did, whether
+  the focus is in it) and works out from them what each clock shows: the newest that is held, else rest. A hover goes
+  under a press on the same part or inside it. Everything that ends one, also a part that is replaced, a window that is
+  left and a change of reduced motion, takes facts away in one function (`drop`). One that ends plays back before the
+  next is shown. `test/motion-studio-holds*.test.ts` in the maker package compare the player with a plain model of this
+  over random sequences; `HOLDS_SEED` runs one seed.
 - A requested hover, click or
   press that a hand-in lacks, or that changes nothing, is stored as a warning (`interactionWarnings` in `calls.ts`). It reads the
   request and what every run was told, oldest first; the last word counts, and quoted text is copy. The stored words are

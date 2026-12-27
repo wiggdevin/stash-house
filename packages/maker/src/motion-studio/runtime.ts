@@ -320,8 +320,10 @@ export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOp
   let head = 0, goal: number | null = null, loop: { from: number; to: number } | null = null, speed = 1, frame = 0, last = 0, moving = false;
   let chosen: Set<string> | null = null, muted = true, dead = false, reduced = false;
   // The clocks of the interactions that own parts. Nothing but their own interactions moves them.
-  let clocks: { head: number; goal: number | null }[] = [];
-  const resetClocks = () => { clocks = (doc.clocks ?? []).map((c) => ({ head: c.rest, goal: null })); };
+  // `on`: the held interaction that a clock shows or plays back, and nothing once something else moved it. `base`: where it goes when none is left.
+  type Stand = { on?: MotionDocInteraction | undefined; base: number };
+  let clocks: ({ head: number; goal: number | null } & Stand)[] = [], main: Stand = { base: 0 };
+  const resetClocks = () => { clocks = (doc.clocks ?? []).map((c) => ({ head: c.rest, goal: null, base: c.rest })); main = { base: 0 }; };
   const cleanups: (() => void)[] = [];
 
   const put = (el: HTMLElement, prop: string, value: string) => {
@@ -553,7 +555,7 @@ export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOp
     for (const [k, c] of clocks.entries()) {
       if (c.goal === null) continue;
       own = true;
-      if (step >= Math.abs(c.goal - c.head)) { c.head = c.goal; c.goal = null; backUnder(k); } else c.head += Math.sign(c.goal - c.head) * step;
+      if (step >= Math.abs(c.goal - c.head)) { c.head = c.goal; c.goal = null; turn(k); } else c.head += Math.sign(c.goal - c.head) * step;
     }
     if (goal === null) { if (own) render(head); if (busy() && !frame) frame = view.requestAnimationFrame(tick); return; }
     const left = Math.abs(goal - head);
@@ -570,7 +572,8 @@ export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOp
   }
   /** Coming to rest where the loop starts sets the loop going (again). */
   function rest() {
-    if (!manual && backUnder(undefined)) return;
+    turn(undefined);
+    if (moving) return;
     const i = options.interactive && !reduced && !manual ? doc.interactions.find((x) => x.trigger === "loop") : undefined;
     if (i && i.from === head) { loop = { from: i.from, to: i.to }; go(i.to); }
   }
@@ -583,97 +586,106 @@ export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOp
   const at = (i: MotionDocInteraction) => clockOf(i)?.head ?? head;
   const aim = (i: MotionDocInteraction) => { const c = clockOf(i); return c ? (c.goal ?? c.head) : (goal ?? head); };
   const within = (i: MotionDocInteraction) => at(i) >= Math.min(i.from, i.to) && at(i) <= Math.max(i.from, i.to);
+  const stand = (clock: number | undefined): Stand => (clock === undefined ? main : clocks[clock]!);
   function run(i: MotionDocInteraction, forward: boolean) {
-    const to = forward ? i.to : i.from, own = aim(i) === i.from || aim(i) === i.to, c = clockOf(i);
-    if (!forward && !own) return;
-    under = under.filter((u) => u.i.clock !== i.clock);
+    const to = forward ? i.to : i.from, jump = aim(i) !== i.from && aim(i) !== i.to && !within(i), c = clockOf(i);
+    stand(i.clock).on = undefined;
     if (c) {
-      if (!own && !within(i)) c.head = i.from;
+      if (jump) c.head = i.from;
       if (reduced) { c.head = to; c.goal = null; render(head); } else { c.goal = to; schedule(); }
       return;
     }
     manual = false; loop = null;
     if (reduced) { halt(); render(to); void settleVideos(); return; }
-    if (!own && !within(i)) head = i.from;
+    if (jump) head = i.from;
     go(to);
   }
 
-  // Those that are being held, first to last, such as a press during a hover. One that ends under another goes back after it.
-  let held: { i: MotionDocInteraction; ended: boolean }[] = [];
-  const newest = (i: MotionDocInteraction) => held.filter((h) => h.i.clock === i.clock).at(-1);
-  function hold(i: MotionDocInteraction) {
-    const known = held.find((h) => h.i === i);
-    if (known) known.ended = false; else if (i.returns) held.push({ i, ended: false });
-    if (!known || known === newest(i)) run(i, true);
+  // What is held, oldest first: which pointer is over a part or pressed it, which key did, whether the focus is in it, whether it is in view.
+  let facts: { i: MotionDocInteraction; by: string }[] = [];
+  const partOf = (i: MotionDocInteraction) => (i.part === undefined ? root : parts.get(i.part)), inside = (i: MotionDocInteraction, el: unknown) => el instanceof view.Node && !!partOf(i)?.contains(el);
+  const heldOn = (clock: number | undefined) => facts.flatMap(({ i }) => (i.returns && i.clock === clock ? [i] : []));
+  function take(i: MotionDocInteraction, by: string) {
+    if (facts.some((f) => f.i === i && f.by === by)) return;
+    // One that is held already keeps its place, and a hover goes under a press on the same part or inside it.
+    const known = facts.findIndex((f) => f.i === i), press = i.trigger === "hover" ? facts.findIndex((f) => f.i.trigger === "press" && f.i.clock === i.clock && inside(i, partOf(f.i))) : -1;
+    facts.splice(known >= 0 ? known : press >= 0 ? press : facts.length, 0, { i, by });
+    if (known >= 0) return;
+    if (!i.returns) return run(i, true);
+    const s = stand(i.clock), mine = heldOn(i.clock), top = mine.at(-1)!;
+    if (i.clock === undefined) { if (!s.on || mine.length === 1) s.base = mine[0]!.from; } else if (!s.on) s.base = aim(i);
+    if (s.on === top) turn(i.clock); else { run(top, true); s.on = top; }
   }
-  function release(i: MotionDocInteraction) {
-    const known = held.find((h) => h.i === i);
-    if (known) known.ended = true;
-    for (let top = newest(i); top?.ended; top = newest(i)) {
-      const mine = aim(top.i) === top.i.from || aim(top.i) === top.i.to;
-      held.splice(held.indexOf(top), 1); run(top.i, false);
-      const next = newest(i)?.i;
-      if (mine && next && aim(next) !== next.to) { under.push({ i: next, from: top.i.from }); if (reduced) backUnder(i.clock); }
+  /** The one way that anything stops being held. */
+  function drop(gone: (f: (typeof facts)[number]) => boolean) {
+    const ended = facts.filter(gone).map((f) => f.i);
+    facts = facts.filter((f) => !gone(f));
+    for (const clock of new Set(ended.map((i) => i.clock))) {
+      // After a click or a time that was set, one that ends is played back only from its own end.
+      stand(clock).on ??= ended.filter((i) => i.clock === clock && i.returns && !heldOn(clock).includes(i) && aim(i) === i.to).at(-1);
+      turn(clock);
     }
   }
-  /** What a playhead goes on to once one that ended is all the way back: the one under it, shown again, or at rest when that has ended too. */
-  let under: { i: MotionDocInteraction; from: number }[] = [];
-  function backUnder(clock: number | undefined): boolean {
-    const next = under.find((u) => u.i.clock === clock), c = next && clockOf(next.i);
-    if (!next || at(next.i) !== next.from) return false;
-    under = under.filter((u) => u !== next);
-    if (held.some((h) => h.i === next.i && !h.ended)) run(next.i, true); else { if (c) c.head = next.i.from; else head = next.i.from; render(head); }
-    return true;
+  /** Brings a clock to the newest that is held. One that ended is played back first; when none is left the clock goes to its base. */
+  function turn(clock: number | undefined) {
+    const s = stand(clock), c = clock === undefined ? undefined : clocks[clock];
+    for (let i = s.on; i && !dead; i = s.on) {
+      const forward = heldOn(clock).includes(i);
+      if (aim(i) !== (forward ? i.to : i.from)) { run(i, forward); s.on = i; }
+      if (forward || at(i) !== i.from) return;
+      if ((s.on = heldOn(clock).at(-1))) continue;
+      if (c) { c.head = s.base; c.goal = null; render(head); } else { halt(); render(s.base); rest(); if (!moving) void settleVideos(); }
+    }
   }
-  // What began each press that is down: a pointer or a key. It outlives a new reading of the page.
-  const downs = new Map<MotionDocInteraction, number | string>();
 
   function listen(target: EventTarget, type: string, fn: (e: Event) => void, opts?: AddEventListenerOptions) { target.addEventListener(type, fn, opts); interactionCleanups.push(() => target.removeEventListener(type, fn, opts)); }
   let interactionCleanups: (() => void)[] = [];
   const stopListening = () => { for (const fn of interactionCleanups) fn(); interactionCleanups = []; };
 
+  const isKey = (e: Event): e is KeyboardEvent => e instanceof view.KeyboardEvent && (e.key === " " || e.key === "Enter");
+  const idOf = (e: Event) => (e instanceof view.PointerEvent ? e.pointerId : 0), keyOf = (e: KeyboardEvent) => `key ${e.code || e.key}`, byFocus = (f: { by: string }) => f.by === "focus" || f.by.startsWith("key");
+
   function listenAll() {
     stopListening();
-    const clicks = new Map<HTMLElement, MotionDocInteraction[]>();
+    // What ends is heard here, wherever on the page it happens.
+    for (const type of ["pointerup", "pointercancel"]) listen(view, type, (e) => drop((f) => f.by === `pointer ${idOf(e)}` || (type === "pointercancel" && f.by === `over ${idOf(e)}`)));
+    listen(view, "pointerover", (e) => { const path = e.composedPath(); drop((f) => f.by === `over ${idOf(e)}` && !path.includes(partOf(f.i)!)); });
+    // While the Command key is down a Mac tells of no other key that comes up.
+    listen(view, "keyup", (e) => { if (e instanceof view.KeyboardEvent) drop((f) => f.by === keyOf(e) || (e.key === "Meta" && f.by.startsWith("key"))); });
+    listen(root, "blur", (e) => { drop((f) => byFocus(f) && !inside(f.i, (e as FocusEvent).relatedTarget)); }, { capture: true });
+    listen(view, "blur", (e) => { if (e.target === view) drop((f) => byFocus(f) || f.by.startsWith("pointer")); });
+    const clicks = new Map<HTMLElement, MotionDocInteraction[]>(), used = new Set<EventTarget>();
     for (const i of doc.interactions) {
-      const el = i.part === undefined ? root : parts.get(i.part);
+      const el = partOf(i);
       if (!el) continue;
       if (["hover", "press", "click"].includes(i.trigger) && !el.matches("button")) {
-        const give = (name: string, value: string) => { if (!el.hasAttribute(name)) { el.setAttribute(name, value); interactionCleanups.push(() => el.removeAttribute(name)); } };
+        // They stay until the end: an element that loses its tabindex for a moment loses the focus.
+        const give = (name: string, value: string) => { if (!el.hasAttribute(name)) { el.setAttribute(name, value); cleanups.push(() => el.removeAttribute(name)); } };
         give("tabindex", "0"); if (el !== root && i.trigger !== "hover") give("role", "button");
       }
-      const on = () => hold(i), off = () => release(i);
+      if (i.trigger === "press" || i.trigger === "click") used.add(el);
       if (i.trigger === "hover") {
-        listen(el, "pointerenter", on); listen(el, "pointerleave", off);
-        listen(el, "focusin", (e) => { if (e.target instanceof view.Element && e.target.matches(":focus-visible")) on(); }); listen(el, "focusout", off);
+        listen(el, "pointerenter", (e) => take(i, `over ${idOf(e)}`)); listen(el, "pointerleave", (e) => drop((f) => f.i === i && f.by === `over ${idOf(e)}`));
+        listen(el, "focusin", (e) => { if (e.target instanceof view.Element && e.target.matches(":focus-visible")) take(i, "focus"); else drop((f) => f.i === i && f.by === "focus"); });
       } else if (i.trigger === "press") {
-        // Only what began a press ends it, or a lost focus.
-        const press = (by: number | string) => { if ((downs.get(i) ?? by) === by) { downs.set(i, by); on(); } }, up = (by = downs.get(i)) => { if (by !== undefined && downs.get(i) === by) { downs.delete(i); off(); } };
-        const pointer = (fn: (by: number) => void) => (e: Event) => { if (e instanceof view.PointerEvent) fn(e.pointerId); };
-        listen(el, "pointerdown", pointer(press)); listen(view, "pointerup", pointer(up)); listen(view, "pointercancel", pointer(up));
-        listen(el, "keydown", (e) => {
-          if (!(e instanceof view.KeyboardEvent) || (e.key !== " " && e.key !== "Enter")) return;
-          if (e.key === " " && e.target === el && !el.matches("button")) e.preventDefault();
-          if (!e.repeat) press(e.key);
-        });
-        listen(el, "keyup", (e) => { if (e instanceof view.KeyboardEvent) up(e.key); }); listen(el, "blur", () => up());
+        listen(el, "pointerdown", (e) => take(i, `pointer ${idOf(e)}`));
+        listen(el, "keydown", (e) => { if (isKey(e) && !e.repeat) take(i, keyOf(e)); });
       } else if (i.trigger === "click") clicks.set(el, [...(clicks.get(el) ?? []), i]);
       else if (i.trigger === "inview" && !reduced) {
-        const seen = new view.IntersectionObserver((entries) => { for (const e of entries) if (e.isIntersecting) on(); else off(); }, { rootMargin: "-15% 0px" });
+        const seen = new view.IntersectionObserver((entries) => { for (const e of entries) if (e.isIntersecting) take(i, "view"); else drop((f) => f.i === i); }, { rootMargin: "-15% 0px" });
         seen.observe(el); interactionCleanups.push(() => seen.disconnect());
       } else if (i.trigger === "scroll" && !reduced) {
         let still = 0;
         interactionCleanups.push(() => clearTimeout(still));
         const follow = () => {
           const box = root.getBoundingClientRect(), height = view.innerHeight;
-          manual = false; loop = null; halt(); render(i.from + (i.to - i.from) * clamp((height - box.top) / (height + box.height), 0, 1)); followVideos();
+          manual = false; loop = null; main.on = undefined; halt(); render(i.from + (i.to - i.from) * clamp((height - box.top) / (height + box.height), 0, 1)); followVideos();
           // Footage that was still seeking on the last scroll event is put right once scrolling stops.
           clearTimeout(still); still = view.setTimeout(() => { if (!moving) void settleVideos(); }, 120);
         };
-        listen(view, "scroll", follow, { capture: true, passive: true }); listen(view, "resize", follow); follow();
+        listen(view, "scroll", follow, { capture: true, passive: true }); listen(view, "resize", follow); if (!main.on) follow();
       }
     }
-    if (!clicks.size) return;
     const click = (from: EventTarget | null) => {
       for (let el = from instanceof view.Element ? from : null; el; el = el === root ? null : el.parentElement) {
         const list = el instanceof view.HTMLElement ? clicks.get(el) : undefined;
@@ -688,16 +700,17 @@ export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOp
     };
     listen(root, "click", (e) => click(e.target));
     listen(root, "keydown", (e) => {
-      if (!(e instanceof view.KeyboardEvent) || (e.key !== "Enter" && e.key !== " ") || !(e.target instanceof view.HTMLElement) || !clicks.has(e.target)) return;
-      // A button clicks by itself, and goes on doing so while Enter is kept down.
-      const button = e.target.matches("button");
-      if (!button || (e.repeat && e.key === "Enter")) e.preventDefault();
-      if (!button && !e.repeat) click(e.target);
+      if (!isKey(e) || !(e.target instanceof view.HTMLElement) || !e.composedPath().some((el) => used.has(el))) return;
+      // A button clicks by itself, and goes on doing so while Enter is kept down. Elsewhere Space would scroll the page.
+      const button = e.target.matches("button"), mine = clicks.has(e.target);
+      if (button ? e.repeat && e.key === "Enter" : mine || e.key === " ") e.preventDefault();
+      if (mine && !button && !e.repeat) click(e.target);
     });
   }
 
   function begin() {
-    resetClocks(); halt(); loop = null; manual = false; held = []; under = [];
+    resetClocks(); halt(); loop = null; manual = false;
+    const kept = facts.filter((f) => f.by !== "view"); facts = [];
     const quiet = view.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
     reduced = options.reducedMotion === "always" || (options.reducedMotion !== "ignore" && quiet);
     if (!options.interactive) { render(reduced ? doc.stillMs : 0); return; }
@@ -705,6 +718,8 @@ export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOp
     listenAll();
     const load = reduced ? undefined : doc.interactions.find((i) => i.trigger === "load");
     if (load) go(load.to); else rest();
+    // What a visitor still holds shows here too, as when they changed how much motion they want.
+    for (const f of kept) take(f.i, f.by);
     if (!moving) { followSound(); void settleVideos(); }
   }
 
@@ -753,18 +768,18 @@ export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOp
     },
     seek(ms) {
       if (dead) return Promise.reject(removed);
-      manual = true; loop = null; resetClocks(); under = []; held = held.filter((h) => h.i.clock === undefined); halt(); render(ms); followSound();
+      manual = true; loop = null; resetClocks(); halt(); render(ms); followSound();
       return settleVideos();
     },
     play(range = {}) {
       if (dead || reduced) return;
-      manual = true;
+      manual = true; main.on = undefined;
       const to = clamp(range.toMs ?? doc.durationMs, 0, doc.durationMs), from = clamp(range.fromMs ?? (head >= to ? 0 : head), 0, doc.durationMs);
       loop = range.loop ? { from: clamp(range.fromMs ?? 0, 0, doc.durationMs), to } : null;
       if (from !== head) render(from);
       go(to);
     },
-    pause() { manual = true; loop = null; halt(); followSound(); void settleVideos(); },
+    pause() { manual = true; loop = null; main.on = undefined; halt(); followSound(); void settleVideos(); },
     currentMs: () => head,
     playing: () => moving,
     setSpeed(next) { speed = clamp(next, 0.05, 16); },
@@ -775,9 +790,15 @@ export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOp
       render(head);
     },
     fitScales: () => Object.fromEntries([...fitCache].map(([part, f]) => [part, f.scale])),
-    refresh() { read(); fitCache.clear(); if (options.interactive) listenAll(); render(head); if (!moving) void settleVideos(); },
+    refresh() {
+      const had = parts; read(); fitCache.clear();
+      if (options.interactive) listenAll();
+      // A part that is gone, or another in its place, is held no more. Whether the other one is in view is told anew.
+      drop((f) => !partOf(f.i) || (f.by !== "view" && f.i.part !== undefined && had.get(f.i.part) !== partOf(f.i)) || (byFocus(f) && !inside(f.i, (root.getRootNode() as Document).activeElement)));
+      render(head); if (!moving) void settleVideos();
+    },
     destroy() {
-      dead = true; dropWaits(removed); for (const stop of [...loads]) stop(); clocks = []; halt(); stopListening();
+      dead = true; drop(() => true); dropWaits(removed); for (const stop of [...loads]) stop(); clocks = []; halt(); stopListening();
       for (const fn of cleanups) fn();
       for (const m of media) if (m.el instanceof view.HTMLMediaElement) m.el.pause();
       for (const [el, text] of originalText) if (el.isConnected && el.textContent !== text) el.textContent = text;
