@@ -298,6 +298,15 @@ describe("interactions", () => {
     for (const told of [pages(), audited]) { expect(told).toContain('"interaction":"'); expect(told).toMatch(/halfway[^.]*end/); expect(told).toContain("shadow, outline and backing"); expect(told).not.toContain("judge those from the stored spec"); }
     expect(systemRules(auditor.run)).toContain("nobody asked for");
   });
+  it("leave the auditor enough looks for ordinary frames, however many there are", async () => {
+    for (const mode of ["recreate", "original"] as const) {
+      const p = mode === "original" ? motion().createProject({ title: "T", request: "Make it interactive", mode, source: project().source, brief: [] }) : project(); await send(informed(p.id), "motion_submit_spec", { baseRevision: 0, spec: spec() });
+      const told = briefPages(motion().project(p.id)!, run(p.id, { model: "gpt-6.3-astra", role: "auditor", baseRevision: 1 }).run, () => motion().base(p.id, 1)).join("\n");
+      expect(told, mode).toContain(`${MOTION_RUN_LIMITS.views} looks`); expect(told).toContain("in one call, and keep at least 6 looks for plain frames");
+      // Only what an interaction owns can be drawn apart from the rest of the timeline.
+      expect(told).not.toMatch(/at rest with that one interaction/); expect(told).toContain("Without owns there is one timeline");
+    }
+  });
   it.skipIf(!resolveFfmpeg() || !resolveChromium())("shows an auditor the states that come after the video's end", async () => {
     // The piece is white while the video runs, and red from 1500 ms on.
     const p = project([], clip()), base = spec({ durationMs: 2000 }), made = { ...base, html: `${base.html}<div data-part="late"></div>`, styles: { ...base.styles, late: { position: "absolute", left: 0, top: 0, width: 640, height: 360, background: "#ff0000" } }, tracks: [...base.tracks, { id: "late-in", target: { part: "late" }, prop: "opacity", keys: [{ t: 0, v: 0 }, { t: 1500, v: 1, ease: "hold" }], source: { status: "estimated" } }] } as MotionStudioSpec;
@@ -334,6 +343,13 @@ describe("the states of an interaction", () => {
       expect([0, 1, 2].map((c) => [blue(c, 30, 25), blue(c, 15, 75), blue(c, 80, 75), blue(c, 140, 75)])).toEqual([[true, true, false, false], [true, false, true, false], [true, false, false, true]]);
     }
   });
+});
+
+it.skipIf(!resolveChromium())("does not call the state of an interaction without owns apart from the rest", async () => {
+  const p = project(), r = informed(p.id), s = toggles(); for (const i of s.interactions) delete i.owns;
+  await send(r, "motion_submit_spec", { baseRevision: 0, spec: s });
+  const { text } = await send(r, "motion_view_frames", { timesMs: [1100, 1400], interaction: "two-toggle" });
+  expect(text).toContain("owns no parts"); expect(text).not.toContain("at rest but for");
 });
 
 describe("media in a spec", () => {
