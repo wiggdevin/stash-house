@@ -24,6 +24,13 @@ beforeEach(() => {
 });
 afterEach(() => { store.db.close(); temps.clean(); });
 
+it("takes no request for an original project that is blank once stored, and keeps the words after a long run of spaces", () => {
+  const make = (request: string) => motion.createProject({ title: "T", request, mode: "original", source: source(store), brief: [] });
+  expect(refusal(() => make(" ".repeat(9000)))).toBe("invalid");
+  expect(make(`${" ".repeat(8000)}A card`).request).toBe("A card");
+  expect(make("x".repeat(9000)).request).toBe("x".repeat(8000));
+});
+
 it("counts as many pictures for a call as an answer can bring", () => {
   const images = Array.from({ length: 4 }, () => ({ data: "", mimeType: "image/jpeg" })), fits = (n: number) => MotionCallResponseSchema.safeParse({ text: "", images: [...images, ...images].slice(0, n) }).success;
   expect([MOTION_CALL_IMAGES, fits(4), fits(5)]).toEqual([4, true, false]);
@@ -58,6 +65,24 @@ describe("the score of a version", () => {
     expect([2, 3, 6].map((r) => motion.saveScore(projectId, r, score))).toEqual([false, false, false]);
     submit(informed({ baseRevision: 6 }), 6, '{"a":3,"rebranded":true}');
     expect([motion.saveScore(projectId, 7, score), motion.score(projectId, 7)]).toEqual([false, null]);
+  });
+  it("opens a database from before there were Original projects, where every project is a recreation", () => {
+    submit(informed(), 0, '{"a":1}');
+    store.db.exec("DROP TABLE motion_project_modes");
+    ensureMotionTables(store.db);
+    expect([motion.project(projectId)!.mode, motion.projects().map((p) => p.mode), motion.version(projectId, 1)!.specJson]).toEqual(["recreate", ["recreate"], '{"a":1}']);
+    expect([motion.saveScore(projectId, 1, score), motion.score(projectId, 1)]).toEqual([true, score]);
+  });
+  it("opens a database from before fix rounds were kept, where every run had one", () => {
+    store.db.exec("DROP TABLE motion_run_rounds"); ensureMotionTables(store.db);
+    const id = start().run.id; expect(motion.fixRounds(id)).toBe(1);
+  });
+  it("tells how many fix rounds a run had only to who started it, and who made the last lineup even after a check on its own", () => {
+    submit(informed()); const seat = { auditor: "gpt-6.3-astra" as const, fixRounds: 2 }, made = motion.startRun({ projectId, model: "claude-opus-5-6", role: "maker", baseRevision: 1, selection: null, instruction: "" }, limits, () => NEED, seat).run.id;
+    const other = new MotionStore(fixtureMember(store, "someone"), () => now);
+    expect([motion.fixRounds(made), other.fixRounds(made), other.loopRuns(made)]).toEqual([2, 1, []]);
+    now += 1; const check = start({ role: "auditor", model: "gpt-6.3-astra", baseRevision: 1 }).run.id; expect(motion.run(check)!.role).toBe("auditor");
+    expect(motion.lastRun(projectId)!.id).toBe(made);
   });
   it("gets its table in a database from before there were scores, and nothing else changes there", () => {
     submit(informed(), 0, '{"a":1}');

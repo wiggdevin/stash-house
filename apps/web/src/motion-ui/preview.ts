@@ -7,6 +7,30 @@ export function copyText(spec: MotionStudioSpec, el: import("@stash/maker/motion
   return text.replaceAll("{brand.name}", () => spec.brand?.name ?? "");
 }
 
+/** What a picture or video shows, in the words kept with its slot. */
+function altOf(spec: MotionStudioSpec, el: import("@stash/maker/motion-studio").MotionEl) {
+  const slot = spec.slots.find(s => s.id === el.slot);
+  return slot && "alt" in slot ? slot.alt.trim() : "";
+}
+
+/** All words a visitor reads in a part, on one line. Words of parts next to each other are kept apart. */
+function wordsIn(spec: MotionStudioSpec, el: import("@stash/maker/motion-studio").MotionEl): string {
+  const inside = (e: typeof el): string => {
+    const own = e === el ? "" : e.attrs.find(([key]) => key === "aria-label")?.[1].trim();
+    if (e.attrs.some(([key, value]) => key === "aria-hidden" && value === "true")) return "";
+    const text = own || (e.slot ? altOf(spec, e) || copyText(spec, e) : e.children.map(c => typeof c === "string" ? c : c.tag === "br" ? " " : inside(c)).join(""));
+    return e.part ? ` ${text} ` : text;
+  };
+  return inside(el).replaceAll("{brand.name}", () => spec.brand?.name ?? "").replace(/\s+/g, " ").trim();
+}
+
+/** The label people gave a part. One of only spaces is none. */
+const labelOf = (spec: MotionStudioSpec, el: import("@stash/maker/motion-studio").MotionEl) =>
+  spec.slots.find(s => s.id === el.slot)?.label?.trim() || el.attrs.find(([key]) => key === "aria-label")?.[1].trim();
+
+/** The only rights a piece's frame has. Never add `allow-same-origin`. */
+export const SANDBOX = "allow-scripts";
+
 export function buildPreview({ spec: input, urls }: { spec: MotionStudioSpec; urls: Record<string, string> }) {
   const checked = validateMotionSpec(input);
   if (!checked.ok) throw new Error(checked.errors[0]?.message ?? "Invalid component");
@@ -18,7 +42,7 @@ export function buildPreview({ spec: input, urls }: { spec: MotionStudioSpec; ur
   const groups = new Map(Object.entries(markup.groups));
   for (const [id, { parent, el }] of markup.parts) {
     parents.set(id, parent);
-    const label = spec.slots.find(s => s.id === el.slot)?.label ?? el.attrs.find(([key]) => key === "aria-label")?.[1];
+    const label = labelOf(spec, el);
     names.set(id, label ? `${label} (${id})` : id);
     if (Object.hasOwn(counts, id)) {
       const members = Array.from({ length: counts[id]! }, (_, i) => `${id}.${i}`);
@@ -57,15 +81,36 @@ export function buildPreview({ spec: input, urls }: { spec: MotionStudioSpec; ur
   const page = motionPage(spec, assets, { mediaOrigins: [...origins] });
   const { doc } = renderMotion(spec, assets, { sound: false });
   const plan = planMotion(doc, counts);
-  return { spec, doc, plan, markup, names, groups, parents, html: withBridge(page, stretchedBoxes(doc, plan)) };
+  // The piece as its visitors get it, without the editor's bridge.
+  const live = () => motionPage(spec, assets, { mediaOrigins: [...origins], interactive: true });
+  return { spec, doc, plan, markup, names, groups, parents, html: withBridge(page, stretchedBoxes(doc, plan)), live };
+}
+
+const ACTS: Record<string, string> = { hover: "hover", press: "press and hold", click: "click" };
+/** What a person can try on the piece, in one plain line. */
+export function interactionsLine({ spec, doc, markup }: Pick<Preview, "spec" | "doc" | "markup">, still: boolean) {
+  const name = (id: string) => {
+    const el = markup.parts.get(id)!.el;
+    const label = labelOf(spec, el);
+    // A part with no label goes by its words, and those can be a paragraph.
+    const words = Array.from(label || wordsIn(spec, el) || id);
+    return `“${words.length > 40 ? `${words.slice(0, 39).join("").trimEnd()}…` : words.join("")}”`;
+  };
+  const acts = [...new Set(doc.interactions.filter(i => Object.hasOwn(ACTS, i.trigger))
+    .map(i => `${ACTS[i.trigger]} ${i.part === undefined ? "the piece" : name(i.part)}`))];
+  const has = (trigger: string) => doc.interactions.some(i => i.trigger === trigger);
+  const text = acts.length ? `Try it: ${acts.join(", ")}. Tab reaches them too.` :
+    `No hover, press or click. It ${has("loop") ? "only loops" : has("load") || has("inview") ? "only plays on load" : "only moves as the page scrolls"}.`;
+  return `${text}${(doc.clocks?.length ?? 0) > 1 ? " Each keeps its own state." : ""}${has("scroll") ? " Scrolling can’t be tried here." : ""}${still ? " Reduced motion is on: nothing autoplays and changes are instant." : ""}`;
 }
 
 /** What `motionAt` needs to tell the box of each stretched text at a time, and nothing more. */
-function stretchedBoxes({ fit, rest }: Pick<MotionDoc, "fit" | "rest">, plan: MotionPlan) {
+function stretchedBoxes({ fit, rest, clocks }: Pick<MotionDoc, "fit" | "rest" | "clocks">, plan: MotionPlan) {
   const ids = Object.keys(fit).filter(id => fit[id]?.mode === "stretch");
   const pick = <T>(from: Record<string, T> | undefined) =>
     Object.fromEntries(["x", "y", "width", "height"].flatMap(prop => from?.[prop] === undefined ? [] : [[prop, from[prop]]]));
   return {
+    clocks,
     rest: Object.fromEntries(ids.map(id => [id, pick(rest[id])])),
     plan: Object.fromEntries(ids.map(id => [id, pick(plan[id])])),
   };

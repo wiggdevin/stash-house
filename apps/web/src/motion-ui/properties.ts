@@ -81,9 +81,11 @@ export function properties(p: Preview, parts: string[], at: number) {
     } else if (text && el.children.every(c => typeof c === "string" || c.tag === "br")) {
       const target = slot && inside.filter(s => markup.parts.get(s)?.el.slot === slot.id).length > 1 ? { slot: slot.id } : { part: id };
       const tracks = p.plan[id]?.text;
-      const turn = tracks?.findLast(t => t.start <= at) ?? tracks?.[0];
+      // A part that an interaction owns shows its words at rest, and the edit changes those.
+      const shownAt = doc.clocks?.find(c => c.owns.includes(id))?.rest ?? at;
+      const turn = tracks?.findLast(t => t.start <= shownAt) ?? tracks?.[0];
       const template = turn
-        ? String(spec.tracks[doc.tracks.findIndex(t => t.keys === turn.keys)]?.keys[Math.max(0, turn.keys.findLastIndex(k => k.t <= at - turn.delay))]?.v)
+        ? String(spec.tracks[doc.tracks.findIndex(t => t.keys === turn.keys)]?.keys[Math.max(0, turn.keys.findLastIndex(k => k.t <= shownAt - turn.delay))]?.v)
         : slot?.kind === "text" ? slot.value : el.children.join("");
       rows.push({ id: "copy-" + id, fields: [{ label: "Copy" + suffix, value: String(state[id]?.text ?? copyText(spec, el)) }],
         edit: ([value]) => ({ op: "copy", value: linkedCopy(template, spec.brand?.name, value!), target, atMs: at }) });

@@ -4,8 +4,9 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { validateMotionSpec } from "@stash/maker/motion-studio";
 import { MOTION_MODEL_REGISTRY } from "@stash/schema";
 import { ArrowLeft, ArrowUp, ListChecks, History, Images, RotateCcw, Square, ListTree, Palette, X, SlidersHorizontal, ChevronDown, Undo2 } from "lucide-react";
+import { isInteractionNote } from "@/agent-server/motion/notes";
 import { Button, Field, FilterRow, IconButton, Surface } from "@/ui";
-import { isStale, motionClient, problem, scoreCounts, scoreText, scoreVerdict, type Look, type Model, type MotionStudioClient, type RunEvent, type RunInput } from "./client";
+import { isStale, motionClient, problem, scoreCounts, scoreText, scoreVerdict, type Look, type Model, type MotionStudioClient, type Role, type RunEvent, type RunInput } from "./client";
 import { Brand, brandFields, checkedEdit, Inspector, Parts, type Draft, type Save } from "./Inspector";
 import { defaultMaker, eligible, Lineup } from "./Lineup";
 import { Export } from "./Export";
@@ -35,6 +36,7 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
   const opener = useRef<HTMLButtonElement | null>(null);
   const [renewal, setRenewal] = useState({ generation: 0, delay: 1000 });
   const startOnOpen = useRef(false);
+  const launched = useRef(false), restored = useRef<Pick<RunInput, "lineup" | "fixRounds"> | true>(undefined);
   const controls = useRef<HTMLDivElement>(null);
   const selectedVersion = useRef<HTMLButtonElement>(null);
   const measurementButton = useRef<HTMLButtonElement>(null);
@@ -45,6 +47,7 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
   const [makerId, setMakerId] = useState("");
   const [auditorId, setAuditorId] = useState("");
   const [fixRounds, setRounds] = useState(1);
+  const [followed, setFollowed] = useState<Pick<RunInput, "lineup" | "fixRounds">>();
   const [drafts, setDrafts] = useDrafts<string>(`${id} instructions`);
   const [pendingScores, setPendingScores] = useState<number[]>([]);
   const [moveNotice, setMoveNotice] = useState<{ revision: number; text: string }>();
@@ -101,6 +104,7 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
     function ready(rows: Model[] | null, error?: unknown) {
       if (!current) return;
       const launch = takeLaunch(id);
+      launched.current = !!launch;
       if (!rows) {
         if (!launch) {
           setModelError(`Couldn’t load the lineup. ${problem(error)} Reload to try again.`);
@@ -113,24 +117,24 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
         if (launch.auditor) rows.push(launch.auditor);
       }
       setModels(rows);
+      // Without a launch, the project says who worked on it last.
+      if (!launch) return;
       const first = defaultMaker(rows);
       if (!first) return setModelError("No maker is available. Check the lineup and reconnect a maker.");
-      const selected = launch?.maker;
+      const selected = launch.maker;
       if (selected && !rows.some(m => m.id === selected.id && m.available && eligible(m, "maker"))) {
         showFailure(`${selected.label} is no longer available. Choose another maker in Lineup.`);
         return;
       }
       setMakerId(current => current || selected?.id || first.id);
-      const check = launch?.auditor;
+      const check = launch.auditor;
       if (check && !rows.some(m => m.id === check.id && m.available && eligible(m, "auditor") && m.id !== (selected ?? first).id)) {
         showFailure(`${check.label} can’t audit this run. Review the lineup before starting.`);
         return;
       }
-      if (launch) {
-        setAuditorId(launch.auditor?.id ?? "");
-        setRounds(launch.fixRounds);
-        startOnOpen.current = true;
-      }
+      setAuditorId(launch.auditor?.id ?? "");
+      setRounds(launch.fixRounds);
+      startOnOpen.current = true;
     }
     client.models().then(rows => ready(rows), e => ready(null, e));
     return () => {
@@ -138,6 +142,29 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
       active.current?.controller.abort(); active.current = null;
     };
   }, [client, id]);
+
+  // The lineup of the last run, once, and of each run that is followed. Nobody takes the place of one that is gone.
+  useLayoutEffect(() => {
+    if (!view || !models || restored.current === (followed ?? true)) return;
+    restored.current = followed ?? true;
+    if (!followed && (launched.current || makerId || watched.run || view.project.run)) return;
+    const last = followed ?? view.project.last;
+    const seat = (role: Role) => {
+      const id = last?.lineup.find(s => s.role === role)?.model;
+      if (!id) return;
+      const found = models.find(m => m.id === id);
+      return { id: found?.available && eligible(found, role) ? id : "", label: found?.label ?? id };
+    };
+    const was = seat("maker"), check = seat("auditor"), said: string[] = [];
+    const next = was ? was.id : defaultMaker(models)?.id ?? "";
+    if (!defaultMaker(models)) said.push("No maker is available. Check the lineup and reconnect a maker.");
+    else if (!next) said.push(`${was!.label} made the last run and is no longer available. Choose a maker in Lineup.`);
+    if (check && !check.id) said.push(`${check.label} checked the last run and is no longer available. The next run has no auditor unless you choose one in Lineup.`);
+    setMakerId(next);
+    setAuditorId(check?.id ?? "");
+    setRounds(last?.fixRounds ?? 1);
+    setModelError(said.join(" "));
+  }, [view, models, followed]);
 
   const maker = models?.find(m => m.id === makerId && m.available && eligible(m, "maker"));
   const auditor = models?.find(m => m.id === auditorId && m.available && eligible(m, "auditor") && m.id !== makerId);
@@ -330,7 +357,8 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
 
   // A human edit can end the stream while the previous version is still being
   // measured. Recheck metadata in the background up to the server's four-minute limit.
-  const waiting = pendingScores.some(at => !scores[at] &&
+  // An Original project is never measured, so nothing is waited for.
+  const waiting = view?.project.mode !== "original" && pendingScores.some(at => !scores[at] &&
     !view?.project.versions.find(v => v.revision === at)?.score);
   useEffect(() => {
     if (!waiting) return;
@@ -356,16 +384,14 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
     const launch = startOnOpen.current;
     startOnOpen.current = false;
     if (live && !error && !failure && !historical) {
-      setRounds(live.input.fixRounds);
-      setMakerId(live.input.lineup.find(s => s.role === "maker")?.model ?? "");
-      setAuditorId(live.input.lineup.find(s => s.role === "auditor")?.model ?? "");
+      setFollowed(live.input);
       const parts = live.input.selection ?? [];
       select(parts.filter(p => view.preview?.parents.has(p)));
       void run(live.input, live.id);
       return;
     }
     if (launch && maker && !live && !lookError && !view.revision) {
-      request((drafts[""] ?? view.project.request).trim() || "Recreate the motion in this video.", []);
+      request((drafts[""] ?? view.project.request).trim() || (view.project.mode === "original" ? "Make the piece the request asks for." : "Recreate the motion in this video."), []);
     }
   }, [view, maker, busy, looking, id, error, unsure, failure, watched]);
 
@@ -375,6 +401,7 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
   </div>;
 
   const { project, preview, revision } = view;
+  const original = project.mode === "original";
   const versions = [...project.versions].sort((a,b) => b.revision - a.revision);
   const current = versions.find(v => v.revision === revision);
   const runVersion = loop?.version?.revision === revision;
@@ -382,7 +409,10 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
   const measuring = running && !loop?.done && loop?.measuring === revision;
   const edited = current?.maker === "You" || current?.maker === "Another person" || preview?.spec.rebranded;
   const verdict = !score && !measuring && edited ? "Not checked after editing" : scoreVerdict(score, measuring);
-  const review = auditRevision ? auditFor(auditRevision, versions, loop, models) : undefined;
+  const review = auditRevision ? auditFor(auditRevision, versions, loop, models, original) : undefined;
+  const own = auditFor(revision, versions, loop, models, original);
+  const auditing = running && runVersion && loop?.seats.auditor === "Working";
+  const unaudited = original && !own.audit && own.check !== "unfinished" && !auditing;
   const spec = preview?.spec;
   const report = spec?.report;
   const blocked = busy || historical;
@@ -403,7 +433,7 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
       if (edit.op === "offset") {
         // The base may be older than some of the checks, so what they say of it now is no news of this move either.
         const before = new Set([...versions.find(v => v.revision === baseRevision)?.warnings ?? [], ...validateMotionSpec(latest.spec).warnings.map(w => w.message)]);
-        const text = version.warnings.filter(w => !before.has(w)).join(" ");
+        const text = version.warnings.filter(w => !before.has(w) && !isInteractionNote(w)).join(" ");
         if (text) setMoveNotice({ revision: version.revision, text });
       }
       return version;
@@ -443,15 +473,17 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
     void save(base => client.undo(id, base));
   }
   const missing = report?.notRecreated.length ?? 0;
-  const reportLabel = missing ? `${missing} ${missing === 1 ? "thing" : "things"} not recreated` : "Recreation report";
-  const status = running && loop ? phase || activity(loop, models) :
+  const reportLabel = missing ? `${missing} ${missing === 1 ? "thing" : "things"} not ${original ? "done" : "recreated"}` : original ? "Report" : "Recreation report";
+  const status = running && loop ? phase || activity(loop, models, original) :
     saving ? "Saving…" : loading ? "Opening version…" : phase;
   const brandDirty = !!spec && brandFields(spec, form.draft).dirty;
   const inspecting = !panel && !!selection.length && !historical && !running;
   const name = selection.map(p => preview?.names.get(p)).join(", ");
   const hidden = inspecting && preview ? selection.map(id => visibility(preview, id, playhead.current)).find(t => t !== undefined) : undefined;
-  const title = panel ? { parts: "Parts", brand: "Brand", lineup: "Lineup", report: "Recreation report", score: `Measurement · V${revision}`, look: "Pictures for the look", progress: "Progress", audit: `Audit · V${revision}` }[panel] :
+  const title = panel ? { parts: "Parts", brand: "Brand", lineup: "Lineup", report: original ? "Report" : "Recreation report", score: `Measurement · V${revision}`, look: "Pictures for the look", progress: "Progress", audit: `Audit · V${revision}` }[panel] :
     inspecting ? name : "Progress";
+  // Who is gone matters to the next run, so it is said once this one is over.
+  const lineupError = running && followed && models ? "" : modelError;
   const progress = running || error || unsure || failure || retry || modelError;
   const showingProgress = panel === "progress" || (!panel && !inspecting && !collapsed && !!progress);
   const showPanel = panel || inspecting || showingProgress;
@@ -480,22 +512,22 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
         aria-label={reportLabel}
         className="whitespace-nowrap px-2 text-xs max-sm:[&_svg]:hidden sm:text-sm"
         onClick={(e: React.MouseEvent<HTMLButtonElement>) => { setMoveNotice(undefined); toggle("report", e.currentTarget); }}>
-        {missing ? <><span className="sm:hidden">{missing} not recreated</span><span className="max-sm:hidden">{reportLabel}</span></> : reportLabel}
+        {missing ? <><span className="sm:hidden">{missing} not {original ? "done" : "recreated"}</span><span className="max-sm:hidden">{reportLabel}</span></> : reportLabel}
       </Button>}
       <IconButton icon={Images} label="Pictures for the look" size="lg" pressed={panel === "look"} onClick={(e: React.MouseEvent<HTMLButtonElement>) => toggle("look", e.currentTarget)} />
       {current && <Export client={client} id={id} revision={revision} saving={saving} />}
     </header>
     <div className="contents lg:flex lg:flex-1 lg:gap-stack">
       <div className="contents min-w-0 lg:flex lg:flex-1 lg:flex-col">
-        <Stage project={project} preview={preview} generation={view.generation} playhead={playhead} selection={selection}
+        <Stage project={project} preview={preview} revision={revision} running={running} generation={view.generation} playhead={playhead} selection={selection}
           refresh={refresh} jump={jump} onTime={ms => { if (selection.length) setTime(ms); }}
           select={choose} move={historical || running ? undefined : edit => apply(async () => edit)}
-          score={current && <div aria-live="polite" className="text-xs text-muted-foreground">
+          score={current && (!original || unaudited) && <div aria-live="polite" className="min-w-0 whitespace-normal text-xs text-muted-foreground">
             {score ? <Button ref={measurementButton} size="lg" variant="quiet" icon={ChevronDown} pressed={panel === "score"}
               aria-label={scoreText(score)} className="flex-row-reverse gap-1 px-2 text-xs"
               onClick={() => setPanel(panel === "score" ? undefined : "score")}>
               <span>{verdict}<span className="hidden font-normal @xl:inline"> · {scoreCounts(score)}</span></span>
-            </Button> : verdict}
+            </Button> : original ? "Not audited" : verdict}
           </div>}
           notice={moveNotice?.revision === revision && <Surface variant="raised" className="absolute inset-x-2 bottom-2 z-10 ml-auto flex max-h-full max-w-lg items-start gap-1 overflow-y-auto p-2 pl-3 text-sm shadow-lg">
             <p role="status" className="min-w-0 flex-1">{moveNotice.text}</p>
@@ -539,7 +571,7 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
             {running && <p className="mb-stack text-xs text-muted-foreground">Editing is paused</p>}
             {!running && !phase && loop.version && <p className="mb-stack text-sm text-muted-foreground">Version {loop.version.revision} stored</p>}
           </>}
-          {(error || unsure || failure || modelError) && <p role="alert" className="mb-float text-sm leading-relaxed text-destructive">{[unsure, error].filter(Boolean).join(" ") || failure || modelError}
+          {(error || unsure || failure || lineupError) && <p role="alert" className="mb-float text-sm leading-relaxed text-destructive">{[unsure, error].filter(Boolean).join(" ") || [failure, lineupError].filter(Boolean).join(" ")}
             {(error || unsure) && <Button size="lg" variant="quiet" onClick={() => load()}>Reload</Button>}</p>}
           {retryMissing && retry && <Field as="textarea" label="The original parts are gone. Select new parts to reuse this instruction." readOnly value={retry.instruction} />}
           {retry && !retryMissing && !sameRetry && <Button size="lg" variant="secondary" disabled={blocked || !!unsure || looking || !maker}
@@ -563,9 +595,9 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
               {score.notes.map((note, i) => <li key={i}>{note}</li>)}
             </ul>}
           </section>}
-          {panel === "report" && spec && <Report key={revision} spec={spec} version={current} unmeasured={project.unmeasured} />}
+          {panel === "report" && spec && <Report key={revision} spec={spec} version={current} original={original} unmeasured={original ? [] : project.unmeasured} />}
           {panel === "look" && <div className="grid gap-stack">
-            <p className="text-sm text-muted-foreground">The maker takes the look from these and the motion from the video. They count from the next run.</p>
+            <p className="text-sm text-muted-foreground">{original ? "The maker takes the look from these. They count from the next run." : "The maker takes the look from these and the motion from the video. They count from the next run."}</p>
             <Looks pictures={project.looks} disabled={looking || busy} add={files => void changeLooks(files.map(file => () => client.addLook(id, file)))}
               remove={look => void changeLooks([() => client.removeLook(id, look)])} />
             {lookError && <p role="alert" className="text-sm text-destructive">{lookError}</p>}
@@ -573,6 +605,7 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
           {panel === "parts" && preview && <Parts preview={preview} selection={selection} select={choose} />}
           {panel === "brand" && spec && <Brand spec={spec} {...form} />}
           {panel === "lineup" && <fieldset disabled={busy}><Lineup fixRounds={fixRounds} setRounds={setRounds} maker={maker} auditor={auditor} models={models ?? []} change={(role, next) => {
+            setModelError("");
             if (role === "maker") { setMakerId(next); if (auditorId === next) setAuditorId(""); }
             else setAuditorId(next);
           }} /></fieldset>}
@@ -591,7 +624,7 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
       </Surface> : <form className="min-w-0" onSubmit={e => {
         e.preventDefault();
         const instruction = draft.trim() || (sameRetry ? retry?.instruction : "");
-        if (instruction || !revision) request(instruction || "Recreate the motion in this video.", selection);
+        if (instruction || !revision) request(instruction || (original ? "Make the piece the request asks for." : "Recreate the motion in this video."), selection);
       }}>
         <Surface variant="pill" className="w-full! gap-1 px-1">
           {preview && <Button icon={ListTree} variant="quiet" size="lg" className="min-w-11 px-3 text-sm" pressed={panel === "parts"}
@@ -599,7 +632,7 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
           {spec && <Button icon={Palette} size="lg" variant="quiet" className="min-w-11 px-3 text-sm" pressed={panel === "brand"}
             onClick={() => setPanel(panel === "brand" ? undefined : "brand")}><span className="max-w-32 truncate max-md:sr-only">{spec.brand ? `Brand · ${spec.brand.name}` : "Brand"}</span></Button>}
           <input ref={ask} className="h-11 min-w-0 flex-1 truncate bg-transparent px-1 text-base outline-none placeholder:text-muted-foreground"
-            aria-label={selection.length ? "Change only the selection" : revision ? "Ask for a change" : "What should it recreate?"}
+            aria-label={selection.length ? "Change only the selection" : revision ? "Ask for a change" : original ? "What should it make?" : "What should it recreate?"}
             placeholder={selection.length ? `Change ${name}…` : "Ask for a change…"}
             value={draft} readOnly={running} onChange={e => setDrafts(all => ({ ...all, [scope]: e.target.value }))} />
           <Button icon={SlidersHorizontal} size="lg" variant="quiet" className="min-w-11 px-3 text-sm" pressed={panel === "lineup"}

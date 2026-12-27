@@ -20,7 +20,7 @@ interface Piece { /** A file with the spec as JSON. */ spec: string; media: { ke
 export type MotionJob =
   | { kind: "measure"; file: string; /** The Measurement goes here, as JSON. */ out: string; maxDurationMs: number; timeoutMs: number }
   | ({ kind: "cut"; timeoutMs: number } & FootageInput)
-  | ({ kind: "stills"; timesMs: number[]; /** The folder that gets one PNG for each time, at full size, named by its place in the list from 0. */ out: string; timeoutMs: number } & Piece)
+  | ({ kind: "stills"; timesMs: number[]; /** The id of one interaction to show at these times, with the rest of the piece at rest. */ interaction?: string; /** The folder that gets one PNG for each time, at full size, named by its place in the list from 0. */ out: string; timeoutMs: number } & Piece)
   | ({ kind: "mp4"; /** The rate of the video it came from. */ sourceFps: number; out: string; timeoutMs: number } & Piece)
   | ({ kind: "score"; /** The video, and a file with the Measurement `measure` made of that same video. */ reference: string; measurement: string; /** The ScoreSummary goes here, as JSON. */ out: string; timeoutMs: number } & Piece);
 export type { ScoreSummary, UnreadCheck } from "./score";
@@ -50,7 +50,9 @@ export async function runMotionJob(job: MotionJob, signal: AbortSignal, on: (rat
   for (const [i, m] of job.media.entries()) { const path = `media/${i}`; urls[m.key] = `${ORIGIN}/${path}`; files[path] = { bytes: await media(m.file), type: m.type }; }
   const page = { html: motionPage(spec, urls, { mediaOrigins: [ORIGIN] }), files };
   if (job.kind === "stills") {
-    await withMotionPage(page, spec, { signal, timeoutMs: job.timeoutMs }, async (m) => { for (const [i, ms] of job.timesMs.entries()) { await m.seek(ms); await writeFile(join(job.out, `${i}.png`), await m.shot(), { mode: 0o600 }); on((i + 1) / job.timesMs.length); } });
+    const of = job.interaction === undefined ? undefined : spec.interactions.findIndex((i) => i.id === job.interaction);
+    if (of === -1) throw new Error("the piece has no such interaction");
+    await withMotionPage(page, spec, { signal, timeoutMs: job.timeoutMs }, async (m) => { for (const [i, ms] of job.timesMs.entries()) { await m.seek(ms, of); await writeFile(join(job.out, `${i}.png`), await m.shot(), { mode: 0o600 }); on((i + 1) / job.timesMs.length); } });
     return;
   }
   await exportMp4(page, { width: spec.width, height: spec.height, fps: mp4Fps(job.sourceFps, spec.durationMs), durationMs: spec.durationMs, out: job.out }, { signal, timeoutMs: job.timeoutMs, onProgress: on });

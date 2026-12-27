@@ -1,11 +1,12 @@
 import { readFileSync } from "node:fs";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { readMotionMarkup } from "@stash/maker/motion-studio";
 import { MOTION_MODEL_REGISTRY, MOTION_RUN_HEADER } from "@stash/schema";
 import { MotionHome } from "@/motion-ui/MotionHome";
 import { MotionStudio } from "@/motion-ui/MotionStudio";
 import { motionClient, MotionError, scoreText, type MotionStudioClient, type RunEvent, type RunInput } from "@/motion-ui/client";
-import { buildPreview } from "@/motion-ui/preview";
+import { buildPreview, interactionsLine } from "@/motion-ui/preview";
 import { linkedCopy } from "@/motion-ui/properties";
 import { renderUI } from "../ui/render";
 import { ad, card, COLOUR_CLIP } from "../../../../packages/maker/test/fixtures/motion-studio";
@@ -228,6 +229,57 @@ it("replaces the active phase instead of accumulating steps", async () => {
   run.emit({ type: "error", code: "failed", message: "Nothing was handed in", atMs: 200_000 });
   await run.finish();
   expect(screen.getByRole("alert").textContent).toContain("Nothing was handed in");
+});
+
+it("leaves Try for another version, a run, loop or speed and a piece that is gone, and stays for new addresses of the same version", async () => {
+  const client = await open();
+  await client.edit("1", { baseRevision: 1, edit: { op: "offset", parts: ["title"], by: { x: 1, y: 0 } } });
+  cleanup();
+  renderUI(<MotionStudio id="1" client={client} />);
+  await version(2);
+  const tried = () => screen.queryByLabelText("Component to try");
+  const start = () => { click("Try it"); expect(tried()).toBeTruthy(); };
+  start(); click("Loop"); expect(tried()).toBeNull();
+  start(); change("Playback speed", "0.25"); expect(tried()).toBeNull();
+  start(); click(/^V1 ·/); await screen.findByText("Viewing version 1"); expect(tried()).toBeNull();
+  click(/^V2 ·/); await waitFor(() => expect(screen.queryByText("Viewing version 1")).toBeNull());
+
+  // A frame that couldn't load asks for fresh addresses: still the same version.
+  const { reply } = connect();
+  start();
+  const read = vi.spyOn(client, "version");
+  reply({ type: "error", message: "The picture is gone." });
+  await waitFor(() => expect(read).toHaveBeenCalled());
+  await act(async () => {});
+  expect(tried()).toBeTruthy();
+
+  // A version that is saved but can't be read leaves nothing to try, and Try is not on again when it can.
+  read.mockRejectedValueOnce(new Error("offline"));
+  click("Undo");
+  await screen.findByText("Your component will appear here.");
+  expect(tried()).toBeNull();
+  click("Reload");
+  await waitFor(() => expect(screen.queryByText("Your component will appear here.")).toBeNull());
+  expect(tried()).toBeNull();
+
+  start();
+  const run = holdRun(client);
+  change(ask, "Slower"); click("Ask");
+  await waitFor(() => expect(button("Stop")).toBeTruthy());
+  expect(tried()).toBeNull();
+  await run.finish();
+});
+
+it("says in Try that reduced motion was switched on or off meanwhile", async () => {
+  const query = Object.assign(new EventTarget(), { matches: false });
+  vi.stubGlobal("matchMedia", () => query);
+  await open();
+  click("Try it");
+  for (const on of [true, false]) {
+    act(() => { query.matches = on; query.dispatchEvent(new Event("change")); });
+    expect(!!screen.queryByText(/Reduced motion is on/)).toBe(on);
+    expect(button(on ? "Reset" : "Replay")).toBeTruthy();
+  }
 });
 
 it("reloads a newer base on a stale event and preserves the typed instruction", async () => {
@@ -942,11 +994,11 @@ it("renders named and legacy tiles from summaries alone, falling back to the fir
   const client = memoryClient();
   const load = vi.spyOn(client, "open");
   client.list = async () => [
-    { id: "1", revision: 0, title: "Recreate the…", request: "Recreate the title",
+    { mode: "recreate" as const, id: "1", revision: 0, title: "Recreate the…", request: "Recreate the title",
       source: { name: "Summer.mov", url: "/summer.mov", poster: null, durationMs: 5000 } },
-    { id: "legacy", revision: 2, title: "Match the…", request: "Match the reveal",
+    { mode: "recreate" as const, id: "legacy", revision: 2, title: "Match the…", request: "Match the reveal",
       source: { url: "/legacy.mov", poster: null, durationMs: 7727 } },
-    { id: "autumn", revision: 4, title: "Autumn", request: "Repeat the zoom",
+    { mode: "recreate" as const, id: "autumn", revision: 4, title: "Autumn", request: "Repeat the zoom",
       source: { url: "/autumn.mp4", poster: "/autumn.jpg", durationMs: 5000 } },
   ];
   renderUI(<MotionHome client={client} />);
@@ -1361,6 +1413,67 @@ function checkedRun(client: MotionStudioClient) {
 }
 
 const working = { type: "seat", role: "maker", model: "claude", status: "Working" } as const;
+it("comes back after a reload with the lineup of the last run", async () => {
+  const client = memoryClient(), { id } = await client.create({ source: { file: video() }, request: "Match it" }, () => {}, signal());
+  const both: RunInput = { ...initial, fixRounds: 2, lineup: [{ model: "codex", role: "maker" }, { model: "claude", role: "auditor" }] };
+  await client.run(id, both, () => {}, signal());
+  const run = vi.spyOn(client, "run");
+  renderUI(<MotionStudio id={id} client={client} />);
+  await screen.findByRole("button", { name: /Codex \+ Claude · Lineup/ });
+  click(/Lineup/); expect(button("Allow a second fix round").getAttribute("aria-pressed")).toBe("true");
+  expect(run).not.toHaveBeenCalled();
+  change(ask, "Slower"); click("Ask"); await version(2);
+  expect(run.mock.calls[0]?.[1]).toMatchObject({ lineup: both.lineup, fixRounds: 2 });
+});
+
+it.each([
+  ["maker", "Codex", /Codex made the last run and is no longer available.*Choose a maker/],
+  ["auditor", "Claude", /Claude checked the last run and is no longer available.*no auditor/],
+] as const)("says that the %s of the last run is gone, and puts no other in its place", async (role, label, said) => {
+  const client = memoryClient(), { id } = await client.create({ source: { file: video() }, request: "Match it" }, () => {}, signal());
+  await client.run(id, { ...initial, lineup: [{ model: "codex", role: "maker" }, { model: "claude", role: "auditor" }] }, () => {}, signal());
+  const rows = (await client.models()).map(m => m.label === label ? { ...m, available: false, reason: "Sign in first" } : m);
+  client.models = async () => rows;
+  renderUI(<MotionStudio id={id} client={client} />);
+  expect((await screen.findByRole("alert")).textContent).toMatch(said);
+  change(ask, "Slower"); expect(button("Ask").disabled).toBe(role === "maker");
+  click(/Lineup/); expect([value("Maker"), value("Auditor")]).toEqual(role === "maker" ? ["", "claude"] : ["codex", ""]);
+  change(role === "maker" ? "Maker" : "Auditor", "antigravity"); expect(screen.queryByRole("alert")).toBeNull(); expect(button("Ask").disabled).toBe(false);
+});
+
+it.each([
+  ["maker", "Codex", /Codex made the last run and is no longer available.*Choose a maker/, "before"],
+  ["auditor", "Claude", /Claude checked the last run and is no longer available.*no auditor/, "before"],
+  ["auditor", "Claude", /Claude checked the last run and is no longer available.*no auditor/, "after"],
+] as const)("says that the %s of a run it followed is gone, %s, %s, with the models %s the run", async (role, label, said, when) => {
+  const client = memoryClient(), { id } = await client.create({ source: { file: video() }, request: "Match it" }, () => {}, signal()), read = client.open;
+  await client.run(id, initial, () => {}, signal());
+  const input: RunInput = { ...initial, baseRevision: 1, fixRounds: 2, lineup: [{ model: "codex", role: "maker" }, { model: "claude", role: "auditor" }] };
+  const rows = (await client.models()).map(m => m.label === label ? { ...m, available: false, reason: "Sign in first" } : m);
+  let live = true, end!: () => void, give!: () => void; const over = new Promise<void>(r => { end = r; }), given = new Promise<void>(r => { give = r; });
+  client.open = async at => ({ ...await read(at), run: live ? { id: "loop1", input, startedAt: Date.now() } : null });
+  client.models = async () => { if (when === "after") await given; return rows; };
+  client.follow = async (_, __, on, s) => { on({ ...working, model: "codex" }); await over; live = false; await client.run(id, input, on, s); };
+  renderUI(<MotionStudio id={id} client={client} />);
+  await screen.findByRole("button", { name: "Stop" }); await act(async () => give());
+  // It is still at work, so nothing is said about a next run.
+  expect(screen.queryByRole("alert")).toBeNull();
+  await act(async () => end()); await version(2);
+  expect((await screen.findByRole("alert")).textContent).toMatch(said);
+  change(ask, "Slower"); expect(button("Ask").disabled).toBe(role === "maker");
+  click(/Lineup/); expect([value("Maker"), value("Auditor")]).toEqual(role === "maker" ? ["", "claude"] : ["codex", ""]);
+});
+
+it("says that the lineup could not be loaded while it follows a run", async () => {
+  const client = memoryClient(); await client.create({ source: { file: video() }, request: "Match it" }, () => {}, signal());
+  const read = client.open; client.open = async id => ({ ...await read(id), run: { id: "loop1", input: initial, startedAt: Date.now() } });
+  client.models = async () => { throw new Error("Offline."); };
+  client.follow = async () => new Promise(() => {});
+  renderUI(<MotionStudio id="1" client={client} />);
+  await screen.findByRole("button", { name: "Stop" });
+  expect((await screen.findByRole("alert")).textContent).toContain("Couldn’t load the lineup");
+});
+
 const checking = { type: "seat", role: "auditor", model: "codex", status: "Working" } as const;
 const stored = { type: "version", revision: 2, score: null } as const;
 const difference = { type: "finding", revision: 2, n: 1, part: "title", t: 420, issue: "Too low", fix: "Move up" } as const;
@@ -1729,6 +1842,20 @@ it("shows a new offset warning once by the result and offers immediate undo", as
   click(/^V2 ·/);
   await screen.findByText("Viewing version 2");
   expect(screen.queryByText(warning)).toBeNull();
+});
+
+it("does not offer to undo a move for an interaction that is still missing", async () => {
+  const client = await open(), edit = client.edit, warning = '"title" now reaches past the edge of "card".';
+  const others = ["A hover interaction was asked for, but the piece has none.", "An interaction was asked for, but the piece has none that a visitor can use.", "The click interaction changes nothing between its two markers."];
+  const notice = () => within(screen.getByRole("region", { name: "Compare motion" })).queryByRole("status");
+  client.edit = async (...args) => ({ ...await edit(...args), warnings: others });
+  connect().hit("title", false, 6);
+  await version(2);
+  expect(notice()).toBeNull();
+  client.edit = async (...args) => ({ ...await edit(...args), warnings: [...others, warning] });
+  connect().hit("title", false, 6);
+  await version(3);
+  expect(notice()?.textContent).toBe(warning);
 });
 
 it("opens a piece stored before the check had a remark, and does not blame a move for it", async () => {
@@ -2478,9 +2605,161 @@ it("shows a project that can't be read beside the others, without a link", async
   const client = memoryClient();
   await client.create({ source: { file: video() }, request: "" }, () => {}, signal());
   const list = client.list;
-  client.list = async () => [...await list(), { id: "2", title: "Older piece", revision: 3, request: "", source: null }];
+  client.list = async () => [...await list(), { id: "2", title: "Older piece", revision: 3, request: "", mode: "recreate" as const, source: null }];
   renderUI(<MotionHome client={client} />);
   expect((await screen.findByText("Older piece")).closest("a")).toBeNull();
   expect(screen.getByText("This project can’t be read.")).toBeTruthy();
   expect(screen.getByText("Intro.webm").closest("a")).toBeTruthy();
+});
+
+it("swaps the editor's frame for the visitor's page while trying, and back", async () => {
+  const client = await open();
+  const edit = vi.spyOn(client, "edit"), run = vi.spyOn(client, "run");
+  const { hit, latest } = connect();
+  hit("title");
+  expect(screen.getByLabelText(scoped)).toBeTruthy();
+  const playhead = () => (field("Playhead") as HTMLInputElement).value;
+  const at = playhead(), seeks = latest("seek").seq;
+
+  click("Try it");
+  expect(button("Try it").getAttribute("aria-pressed")).toBe("true");
+  expect(screen.queryByLabelText(scoped)).toBeNull();
+  const tried = field("Component to try") as HTMLIFrameElement;
+  expect(tried.getAttribute("sandbox")).toBe("allow-scripts");
+  expect(tried.srcdoc).toContain('{ ...{"interactive":true}');
+  expect(tried.srcdoc).not.toContain("__stretched");
+  expect(tried.srcdoc).not.toContain("pointer-events:auto");
+  expect(screen.getByTestId("motion-surface").className).toContain("invisible");
+  expect(screen.getByText(/^Try it: press and hold “Add”\. Tab reaches them too\. Reduced motion is on/)).toBeTruthy();
+  click("Reset");
+  expect(field("Component to try")).not.toBe(tried);
+
+  click("Done");
+  expect(document.activeElement).toBe(button("Try it"));
+  expect(screen.queryByLabelText("Component to try")).toBeNull();
+  expect(screen.getByTestId("motion-surface").className).not.toContain("invisible");
+  expect(playhead()).toBe(at);
+  expect(latest("seek").seq).toBe(seeks);
+  hit("title");
+  expect(screen.getByLabelText(scoped)).toBeTruthy();
+
+  // The reference view has no piece to try.
+  click("Try it");
+  fireEvent.click(screen.getByRole("radio", { name: "Reference" }));
+  expect(screen.queryByLabelText("Component to try")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Done" })).toBeNull();
+  fireEvent.click(screen.getByRole("radio", { name: "Component" }));
+
+  // Anything that belongs to the editor ends it: here the timeline.
+  click("Try it");
+  fireEvent.change(field("Playhead"), { target: { value: "500" } });
+  expect(screen.queryByLabelText("Component to try")).toBeNull();
+  expect(edit).not.toHaveBeenCalled();
+  expect(run).not.toHaveBeenCalled();
+});
+
+it("cuts a long name for a part that only its words name", () => {
+  const spec = card();
+  const words = "Read every word of this long note before you go on to the next part of it";
+  const preview = buildPreview({ spec: {
+    ...spec, html: spec.html.replace("Today &amp; later", words), interactions: [{ id: "over", trigger: "hover", part: "title", from: "start", to: "ready" }],
+  }, urls: {} });
+  expect(interactionsLine(preview, false)).toBe("Try it: hover “Read every word of this long note befor…”. Tab reaches them too.");
+});
+
+it("says so when parts keep states of their own", () => {
+  const spec = card(), hover = (id: string, part: string) => ({ id, trigger: "hover" as const, part, from: "start", to: "ready", owns: [part] });
+  const preview = buildPreview({ spec: { ...spec, interactions: [hover("a", "row-a"), hover("b", "row-b")] }, urls: {} });
+  expect(interactionsLine(preview, false)).toContain("Each keeps its own state.");
+});
+
+it("names a part by its words when its label is only spaces", () => {
+  const spec = card(), preview = buildPreview({ spec: {
+    ...spec, html: spec.html.replace('data-part="title"', 'data-part="title" aria-label="  "'), interactions: [{ id: "over", trigger: "hover", part: "title", from: "start", to: "ready" }],
+  }, urls: {} });
+  expect(interactionsLine(preview, false)).toContain("hover “Today & later”");
+  expect(preview.names.get("title")).toBe("title");
+});
+
+it("names a part by the words inside it, however deep they are", () => {
+  const spec = card(), { doc } = buildPreview({ spec, urls: {} });
+  const line = (html: string) => interactionsLine({
+    spec: { ...spec, slots: [{ id: "go", kind: "text", value: "Start\n free", label: "Button text" }, { id: "cup", kind: "image", media: null, alt: "A red cup", provenance: { from: "user" } }] }, markup: readMotionMarkup(html).markup,
+    doc: { ...doc, interactions: [{ ...doc.interactions[0]!, trigger: "hover", part: "primary" }] },
+  }, false);
+  const said = (inside: string) => line(`<button data-part="primary">${inside}</button>`).match(/hover “(.*?)”/)?.[1];
+  expect(said('<span data-part="shade"></span><span data-part="face"><span data-part="label" data-slot="go"></span></span>')).toBe("Start free");
+  expect(said('<span aria-hidden="true">x</span><span data-part="a">Save</span><span data-part="b">2<b>4</b></span>')).toBe("Save 24");
+  expect(said('<span data-part="icon" aria-label="Close"></span>')).toBe("Close");
+  expect(said('<span data-part="icon"></span>')).toBe("primary");
+  expect(said('<img data-part="pic" data-slot="cup">')).toBe("A red cup");
+});
+
+it("names a part by its aria-label when the label of its slot is only spaces", () => {
+  const spec = card(), slot = readMotionMarkup(spec.html).markup.parts.get("photo")!.el.slot;
+  const preview = buildPreview({ spec: { ...spec, html: spec.html.replace('data-part="photo"', 'data-part="photo" aria-label="A lake"'), slots: spec.slots.map(s => s.id === slot ? { ...s, label: "  " } : s) }, urls: {} });
+  expect(preview.names.get("photo")).toBe("A lake (photo)");
+});
+
+it("does not call a version Not audited while it is being audited, or when its check did not finish", async () => {
+  const client = memoryClient();
+  await client.create({ source: { file: video() }, request: "A card", mode: "original" }, () => {}, signal());
+  await client.run("1", initial, () => {}, signal());
+  renderUI(<MotionStudio client={client} id="1" />);
+  await version(1);
+  await screen.findByText("Not audited");
+  const run = holdRun(client);
+  click(/Lineup/); change("Auditor", "codex");
+  change(ask, "Slower"); click("Ask");
+  await waitFor(() => expect(button("Stop")).toBeTruthy());
+  await client.restore("1", 1, 1);
+  const seat = (role: "maker" | "auditor", status: "Working" | "Done" | "Did not finish"): RunEvent => ({ type: "seat", role, model: role === "maker" ? "claude" : "codex", status });
+  run.emit(seat("maker", "Working"), { type: "version", revision: 2, score: null }, seat("maker", "Done"));
+  await version(2);
+  expect(screen.getByText("Not audited")).toBeTruthy();
+  run.emit(seat("auditor", "Working"));
+  expect(screen.queryByText("Not audited")).toBeNull();
+  Object.assign((await client.open("1")).versions.at(-1)!, { check: "unfinished" });
+  run.emit(seat("auditor", "Did not finish"), { type: "done", check: "unfinished" });
+  expect(screen.queryByText("Not audited")).toBeNull();
+  await run.finish();
+  expect(document.body.textContent).toContain("The check did not finish");
+  expect(screen.queryByText("Not audited")).toBeNull();
+});
+
+it("says so when a piece only plays on load", () => {
+  const preview = buildPreview({ spec: { ...card(), interactions: [] }, urls: {} });
+  expect(interactionsLine(preview, false)).toBe("No hover, press or click. It only plays on load.");
+});
+
+it("makes something original from a reference, which needs a request, and calls an unaudited version Not audited", async () => {
+  const client = memoryClient(), create = vi.spyOn(client, "create"), run = vi.spyOn(client, "run");
+  const home = renderUI(<MotionHome client={client} />);
+  await screen.findByLabelText("Maker");
+  fireEvent.drop(field("Reference video"), { dataTransfer: { files: [video()] } });
+  click("Make something original");
+  const make = () => screen.getByRole("button", { name: "Make component" }) as HTMLButtonElement;
+  expect(make().disabled).toBe(true);
+  change("What should it make?", "A launch card with a button");
+  expect(make().disabled).toBe(false);
+  click("Make component");
+  await waitFor(() => expect(push).toHaveBeenCalledWith("/motion/1"));
+  expect(create.mock.calls[0]![0]).toMatchObject({ mode: "original", request: "A launch card with a button" });
+  home.unmount();
+  const studio = renderUI(<MotionStudio client={client} id="1" />);
+  await version(1);
+  expect(run.mock.calls[0]![1].instruction).toBe("A launch card with a button");
+  await screen.findByText("Not audited");
+  expect(document.body.textContent).not.toMatch(/recreat|match/i);
+  studio.unmount();
+  const [stored] = (await client.open("1")).versions;
+  Object.assign(stored!, { check: "open", audit: { model: "Astra", verdict: "fix", summary: "Check the title.", findings: [{ part: "title", t: 200, issue: "No weight.", fix: "Add a spring." }], answers: null } });
+  const audited = renderUI(<MotionStudio client={client} id="1" />);
+  await version(1);
+  await waitFor(() => expect(document.body.textContent).toContain("1 problem"));
+  expect(screen.queryByText("Not audited")).toBeNull();
+  expect(document.body.textContent).not.toMatch(/recreat|match|difference/i);
+  audited.unmount();
+  renderUI(<MotionHome client={client} />);
+  expect((await screen.findByRole("link", { name: /Intro\.webm/ })).textContent).toContain("Original · Version 1");
 });

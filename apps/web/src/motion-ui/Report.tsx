@@ -5,17 +5,17 @@ import type { MotionStudioSpec } from "@stash/schema";
 import { Button } from "@/ui";
 import type { Project, Version } from "./client";
 
-export function Report({ spec, version, unmeasured }: {
-  spec: MotionStudioSpec; version?: Version; unmeasured: Project["unmeasured"];
+export function Report({ spec, version, unmeasured, original }: {
+  spec: MotionStudioSpec; version?: Version; original?: boolean; unmeasured: Project["unmeasured"];
 }) {
   const [expanded, setExpanded] = useState(false);
   const { notRecreated, reused, recreated } = spec.report;
   const originals = new Set(originalsLeft(spec).map(o => o.slot));
   const warnings = version?.warnings ?? [];
   const footage = version?.originalFootage ?? 0;
-  return <section aria-label="Recreation report" className="grid gap-block py-float text-sm leading-relaxed [&_h3]:mb-stack [&_h3]:text-xl [&_h3]:font-semibold">
+  return <section aria-label={original ? "Report" : "Recreation report"} className="grid gap-block py-float text-sm leading-relaxed [&_h3]:mb-stack [&_h3]:text-xl [&_h3]:font-semibold">
     {!!notRecreated.length && <div>
-      <h3>Not recreated</h3>
+      <h3>{original ? "Not done" : "Not recreated"}</h3>
       <ul className="grid gap-stack">
         {notRecreated.map(({ what, why }, i) => <li key={i}>
           <h4 className="font-medium">{what}</h4>
@@ -33,7 +33,7 @@ export function Report({ spec, version, unmeasured }: {
       </ul>}
     </div>}
     {!!recreated.length && <div>
-      <h3>Recreated</h3>
+      <h3>{original ? "Made" : "Recreated"}</h3>
       <ul className="grid list-disc gap-float pl-panel">{recreated.map((text, i) => <li key={i}>{text}</li>)}</ul>
     </div>}
     {!!unmeasured.length && <div>

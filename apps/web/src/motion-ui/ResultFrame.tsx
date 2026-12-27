@@ -1,6 +1,6 @@
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type PointerEvent, type RefObject } from "react";
 import type { MotionStudioEdit } from "@stash/schema";
-import { pathTo, pick, type Preview } from "./preview";
+import { pathTo, pick, SANDBOX, type Preview } from "./preview";
 
 interface Box { id: string; x: number; y: number; width: number; height: number }
 
@@ -46,6 +46,22 @@ function PartTag({ box, width, name }: { box: Box; width: number; name: string }
   </span>;
 }
 
+/** Keeps a frame of the piece's own size as wide as its parent. */
+export function useScaled(frame: RefObject<HTMLIFrameElement | null>, width: number, resized?: () => void) {
+  const after = useEffectEvent(() => resized?.());
+  useLayoutEffect(() => {
+    const el = frame.current!;
+    const resize = () => {
+      el.style.transform = `scale(${el.parentElement!.getBoundingClientRect().width / width})`;
+      after();
+    };
+    resize();
+    const watch = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(resize);
+    watch?.observe(el.parentElement!);
+    return () => watch?.disconnect();
+  }, [width]);
+}
+
 interface Gesture {
   ticket: number; pointer: number; x: number; y: number; dx: number; dy: number;
   touch: boolean; shift: boolean; released: boolean; dragging: boolean; hit?: string | null;
@@ -61,6 +77,8 @@ interface Props {
   move?: (edit: MotionStudioEdit) => Promise<boolean>;
   inactive?: boolean;
   pending?: boolean;
+  /** Kept running, out of sight, while the piece is being tried. */
+  hidden?: boolean;
   ready(value: boolean): void;
   settled(t: number): void;
   fail(message: string): void;
@@ -77,7 +95,7 @@ function target(preview: Preview, leaf: string, selected: string[], deeper: bool
   }) ?? leaf;
 }
 
-export function ResultFrame({ preview, time, selection, select, pause, capture, move, inactive, pending, ready, settled, fail }: Props) {
+export function ResultFrame({ preview, time, selection, select, pause, capture, move, inactive, pending, hidden, ready, settled, fail }: Props) {
   const { spec } = preview;
   const frame = useRef<HTMLIFrameElement>(null);
   const channel = useRef("");
@@ -94,17 +112,7 @@ export function ResultFrame({ preview, time, selection, select, pause, capture, 
     frame.current?.contentWindow?.postMessage({ ...message, channel: channel.current }, "*");
   }
 
-  useLayoutEffect(() => {
-    const el = frame.current!;
-    const resize = () => {
-      el.style.transform = `scale(${el.parentElement!.getBoundingClientRect().width / spec.width})`;
-      send({ type: "hover", point: null });
-    };
-    resize();
-    const watch = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(resize);
-    watch?.observe(el.parentElement!);
-    return () => watch?.disconnect();
-  }, [spec]);
+  useScaled(frame, spec.width, () => send({ type: "hover", point: null }));
 
   useLayoutEffect(() => {
     if (loaded) send({ type: "seek", t: time, seq: ++seq.current });
@@ -208,7 +216,7 @@ export function ResultFrame({ preview, time, selection, select, pause, capture, 
   }
 
   return <>
-    <div className={`absolute inset-0 touch-pan-y overflow-hidden ${move ? "cursor-crosshair" : "cursor-default"} ${pending ? "opacity-0" : ""} ${inactive ? "pointer-events-none" : ""}`}
+    <div className={`absolute inset-0 touch-pan-y overflow-hidden ${move ? "cursor-crosshair" : "cursor-default"} ${pending ? "opacity-0" : ""} ${inactive ? "pointer-events-none" : ""} ${hidden ? "invisible" : ""}`}
       aria-hidden={inactive} data-testid={inactive ? undefined : "motion-surface"}
       onPointerDown={e => {
         if (e.button !== 0 || e.isPrimary === false) return;
@@ -222,7 +230,7 @@ export function ResultFrame({ preview, time, selection, select, pause, capture, 
       onPointerMove={e => pointer(e, false)} onPointerUp={e => pointer(e, true)}
       onPointerCancel={restore}
       onPointerLeave={() => send({ type: "hover", point: null })}>
-      <iframe ref={frame} aria-label={inactive ? undefined : "Running component"} sandbox="allow-scripts" tabIndex={-1}
+      <iframe ref={frame} aria-label={inactive ? undefined : "Running component"} sandbox={SANDBOX} tabIndex={-1}
         width={spec.width} height={spec.height} srcDoc={preview.html}
         className="pointer-events-none absolute left-0 top-0 max-w-none origin-top-left border-0 scheme-light"
         onLoad={() => {

@@ -53,6 +53,8 @@ it("plays the videos on screen in the picker, and none off screen or with reduce
   click("From your library");
   await screen.findByRole("button", { name: "Card slide" });
   const playing = () => (screen.queryAllByTestId("card-player") as HTMLVideoElement[]).map(p => p.getAttribute("src"));
+  // The tiles are in the page a moment before their effects run and watch them.
+  await waitFor(() => expect(seen.size).toBe(2));
   expect(playing()).toEqual([]);
   act(() => { for (const report of seen.values()) report(true); });
   expect(playing()).toEqual(["/media/store/uploads/u_1.mp4", "/media/store/uploads/u_2.mp4"]);

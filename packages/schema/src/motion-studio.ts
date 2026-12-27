@@ -9,7 +9,7 @@ import { MediaRefSchema } from "./primitives";
 export const MOTION_STUDIO_LIMITS = {
   maxBytes: 524_288, maxHtmlChars: 200_000, minSide: 16, maxSide: 4096, minDurationMs: 100, maxDurationMs: 120_000,
   maxParts: 1500, maxTracks: 3000, maxKeys: 400, maxSlots: 200, maxTextChars: 4000, maxScenes: 60, maxMarkers: 200,
-  maxInteractions: 60, maxTokens: 40, maxFontFiles: 12, maxShadows: 3, maxMembers: 400, maxStretched: 200, maxEmpty: 60,
+  maxInteractions: 60, maxOwns: 64, maxTokens: 40, maxFontFiles: 12, maxShadows: 3, maxMembers: 400, maxStretched: 200, maxEmpty: 60,
 } as const;
 const L = MOTION_STUDIO_LIMITS;
 
@@ -249,9 +249,13 @@ export const MOTION_STUDIO_TRIGGERS = ["load", "loop", "hover", "press", "click"
  * `returns` sends the playhead back to `from` when the act ends (leave, release, second click, out of view). It is on
  * by default for hover, press and click, off for inview. `scroll` ties the playhead to the scroll position.
  * With no interactions at all the piece plays once on load.
+ * `owns` names parts that the interaction moves on a time of their own, so their state does not replace another's.
  */
-export const MotionStudioInteractionSchema = z.strictObject({ id: MotionStudioIdSchema, trigger: z.enum(MOTION_STUDIO_TRIGGERS), part: MotionStudioIdSchema.optional(), from: MotionStudioIdSchema, to: MotionStudioIdSchema, returns: z.boolean().optional() })
+export const MotionStudioInteractionSchema = z.strictObject({ id: MotionStudioIdSchema, trigger: z.enum(MOTION_STUDIO_TRIGGERS), part: MotionStudioIdSchema.optional(), from: MotionStudioIdSchema, to: MotionStudioIdSchema, returns: z.boolean().optional(), owns: z.array(MotionStudioIdSchema).min(1).max(L.maxOwns, `owns can name ${L.maxOwns} parts at most; own the part around them`).optional() })
   .superRefine((i, ctx) => {
+    const twice = i.owns?.find((p, n) => i.owns!.indexOf(p) !== n);
+    if (twice !== undefined) ctx.addIssue({ code: "custom", path: ["owns"], message: `owns names "${twice}" twice; name it once` });
+    if (i.owns && (!i.part || !["hover", "press", "click"].includes(i.trigger))) ctx.addIssue({ code: "custom", path: ["owns"], message: "owns is only for a hover, press or click with a part; remove it, or add the part the visitor acts on" });
     if (i.from === i.to) ctx.addIssue({ code: "custom", message: "from and to must be two different markers" });
     if (i.returns !== undefined && ["load", "loop", "scroll"].includes(i.trigger)) ctx.addIssue({ code: "custom", path: ["returns"], message: `returns does not apply to ${i.trigger}; remove it` });
     if (i.part && ["load", "loop", "scroll"].includes(i.trigger)) ctx.addIssue({ code: "custom", path: ["part"], message: `part does not apply to ${i.trigger}; remove it` });

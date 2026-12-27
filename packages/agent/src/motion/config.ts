@@ -1,7 +1,7 @@
 import { lstatSync, readFileSync } from "node:fs";
-import { MOTION_TOOL_NAMES, MotionRunIdSchema, type MotionToolName } from "@stash/schema";
+import { MOTION_TOOL_NAMES, MotionRunIdSchema, type MotionMode, type MotionToolName } from "@stash/schema";
 
-export interface MotionMcpConfig { api: string; runId: string; credential: string; tools: MotionToolName[]; /** How many the run may make. */ calls: number }
+export interface MotionMcpConfig { api: string; runId: string; credential: string; tools: MotionToolName[]; /** How many the run may make. */ calls: number; /** Set only for an Original project: without it the run recreates the video. */ mode?: MotionMode }
 
 /** The runner starts this server with a loopback address, the run's id, a private credential file, the run's tools and how many calls it may make. */
 export function readMotionConfig(settings: Record<string, string | undefined> = process.env): MotionMcpConfig {
@@ -19,5 +19,5 @@ export function readMotionConfig(settings: Record<string, string | undefined> = 
     credential = readFileSync(file, "utf8");
     if (!/^[A-Za-z0-9_-]{43}$/.test(credential)) throw Error();
   } catch { throw new Error("stash-motion-mcp: run credential unavailable"); }
-  return { api, runId, credential, tools, calls };
+  return { api, runId, credential, tools, calls, ...(settings.STASH_MOTION_MODE === "original" ? { mode: "original" as const } : {}) };
 }

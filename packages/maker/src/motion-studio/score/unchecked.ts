@@ -13,8 +13,9 @@ const MOST = 6, /** Less than this share of all that a value changes by is an ov
 /** What no measuring says anything about, also when everything that was measured is right. For the eye, and never a reason against a match. */
 export function uncheckedOf(spec: MotionStudioSpec, markup: MotionMarkup, tree: SpecTree, rows: readonly ScoreRow[]): string[] {
   const timed = rows.flatMap((r) => { const part = /^[\w.-]+(?=$|: |, piece )/.exec(r.part)?.[0]; return r.what && part !== undefined && (r.status === "pass" || r.status === "miss") ? [{ part: wholeOf(part), from: r.listedMs[0], to: r.listedMs[1] }] : []; });
-  const loose = new Map<string, { from: number; to: number }>();
+  const loose = new Map<string, { from: number; to: number }>(), own = new Set(spec.interactions.flatMap((i) => i.owns ?? []));
   for (const [id, props] of Object.entries(planMotion(compileMotion(spec, markup), memberCounts(spec, markup)))) {
+    if (own.has(id) || own.has(wholeOf(id))) continue;
     const part = wholeOf(id), near = timed.filter((r) => r.part === part || tree.holders(r.part).includes(part));
     for (const [prop, lists] of Object.entries(props)) if (!COLOURS.has(prop)) for (const { keys, delay } of lists) {
       const v = keys.map((k) => k.v), range = Math.max(...v.map(Number)) - Math.min(...v.map(Number)), steps: { from: number; to: number; by: number; small: boolean }[] = [], spans: { from: number; to: number }[] = [];
@@ -27,5 +28,6 @@ export function uncheckedOf(spec: MotionStudioSpec, markup: MotionMarkup, tree: 
   }
   const all = [...loose].sort(([, a], [, b]) => b.to - b.from - a.to + a.from), named = all.slice(0, MOST).map(([part, s]) => `${part} (${Math.round(s.from)} to ${Math.round(s.to)} ms)`);
   // Writing may also be inside a picture.
-  return [...(tree.parts.some(tree.text) || spec.slots.some((s) => s.kind === "image" || s.kind === "video") ? [WORDS] : []), ...(all.length ? [`Not timed, as they are too small or too short: moves of ${named.join(", ")}${all.length > MOST ? ` and ${all.length - MOST} more parts` : ""}. They can come early or late without being told. Compare them frame by frame.`] : [])];
+  const states = own.size ? [`Interactive states are not checked by measuring, and no frame of the timeline shows them: ${[...own].slice(0, MOST).join(", ")}${own.size > MOST ? ` and ${own.size - MOST} more parts` : ""}. They are shown at rest.`] : [];
+  return [...states, ...(tree.parts.some(tree.text) || spec.slots.some((s) => s.kind === "image" || s.kind === "video") ? [WORDS] : []), ...(all.length ? [`Not timed, as they are too small or too short: moves of ${named.join(", ")}${all.length > MOST ? ` and ${all.length - MOST} more parts` : ""}. They can come early or late without being told. Compare them frame by frame.`] : [])];
 }

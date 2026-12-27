@@ -1,7 +1,7 @@
 export { originalsLeft, validateMotionSpec, type MotionValidation } from "./validate";
 export { partsWithin, readMotionMarkup, type MotionEl, type MotionIssue, type MotionMarkup, type MotionNode, type MotionPartInfo } from "./markup";
-export { alreadyShown, memberCounts, motionAssets, motionLandings, renderMotion, type MotionAssetKind, type MotionAssetNeed, type MotionAssetUrls, type MotionLanding, type MotionRender } from "./compile";
-export { easeAt, motionAt, mountMotion, planMotion, springAt, type MotionDoc, type MotionHandle, type MotionOptions, type MotionPlan, type MotionState } from "./runtime";
+export { alreadyShown, compileMotion, memberCounts, motionAssets, motionLandings, renderMotion, type MotionAssetKind, type MotionAssetNeed, type MotionAssetUrls, type MotionLanding, type MotionRender } from "./compile";
+export { easeAt, motionAt, mountMotion, planMotion, sceneShows, springAt, type MotionDoc, type MotionHandle, type MotionOptions, type MotionPlan, type MotionState } from "./runtime";
 export { MOTION_FONTS, licenceKey, motionFonts, type MotionFont, type MotionFontNeed } from "./fonts";
 export { motionPage, type MotionPageApi } from "./page";
 export { brandOf } from "./brand";

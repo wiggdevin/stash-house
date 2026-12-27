@@ -18,6 +18,16 @@ CREATE TABLE IF NOT EXISTS motion_projects (
 );
 CREATE INDEX IF NOT EXISTS motion_projects_recent ON motion_projects(workspace_id, updated_at);
 
+-- What a project is for, set once when it is made. Only an Original project has a row: one without is Recreate, as every project made before this table is.
+CREATE TABLE IF NOT EXISTS motion_project_modes (
+  workspace_id TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  mode TEXT NOT NULL CHECK (mode = 'original'),
+  PRIMARY KEY (workspace_id, project_id),
+  FOREIGN KEY (workspace_id, project_id) REFERENCES motion_projects(workspace_id, id) ON DELETE CASCADE
+);
+CREATE TRIGGER IF NOT EXISTS motion_project_modes_immutable BEFORE UPDATE ON motion_project_modes BEGIN SELECT RAISE(ABORT, 'a motion project keeps the kind it was made as'); END;
+
 CREATE TABLE IF NOT EXISTS motion_measurements (
   workspace_id TEXT NOT NULL,
   project_id TEXT NOT NULL,
@@ -105,8 +115,18 @@ CREATE TABLE IF NOT EXISTS motion_runs (
   FOREIGN KEY (workspace_id, project_id) REFERENCES motion_projects(workspace_id, id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS motion_runs_project ON motion_runs(workspace_id, project_id, created_at);
+
+-- How often a maker may work on what its auditor finds. Only a loop that was given more than one round has a row, as none made before this table has.
+CREATE TABLE IF NOT EXISTS motion_run_rounds (
+  workspace_id TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  loop_id TEXT NOT NULL,
+  fix_rounds INTEGER NOT NULL CHECK (fix_rounds > 1),
+  PRIMARY KEY (workspace_id, project_id, loop_id),
+  FOREIGN KEY (workspace_id, project_id) REFERENCES motion_projects(workspace_id, id) ON DELETE CASCADE
+);
 `;
-const TABLES = ["motion_projects", "motion_measurements", "motion_looks", "motion_versions", "motion_scores", "motion_runs"] as const;
+const TABLES = ["motion_projects", "motion_project_modes", "motion_measurements", "motion_looks", "motion_versions", "motion_scores", "motion_runs", "motion_run_rounds"] as const;
 /** A table as its columns: name, type, whether it may be empty, and its place in the key. */
 const columns = (db: DatabaseSync, table: string) => new Map((db.prepare(`PRAGMA table_info(${table})`).all() as { name: string; type: string; notnull: number; pk: number }[]).map((c) => [c.name, `${c.type} ${c.notnull} ${c.pk}`]));
 let expected: Map<string, Map<string, string>> | null = null;

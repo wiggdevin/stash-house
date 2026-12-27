@@ -213,6 +213,51 @@ function check(spec: MotionStudioSpec, markup: MotionMarkup): { errors: MotionIs
       if (b.to >= longest.to) longest = b;
     }
   }
+  // Parts that an interaction owns run on a clock of their own, over its stretch of the timeline and no other.
+  const marks = new Map(spec.markers.map((m) => [m.id, m.t])), taken: { name: string; clock: string }[] = [];
+  const clocks = new Map<string, { at: number; from: number; to: number }[]>();
+  spec.interactions.forEach((x, at) => {
+    if (!x.owns) return;
+    const key = [...x.owns].sort().join(), a = marks.get(x.from) ?? 0, b = marks.get(x.to) ?? 0, span = { at, from: Math.min(a, b), to: Math.max(a, b) }, list = clocks.get(key);
+    if (list) list.push(span); else clocks.set(key, [span]);
+  });
+  const around = (ref: string) => chain(ref.replace(/\.\d+$/, ""));
+  for (const [clock, spans] of clocks) {
+    const lo = Math.min(...spans.map((s) => s.from)), hi = Math.max(...spans.map((s) => s.to)), path = `interactions.${spans[0]!.at}.owns`;
+    for (const name of spec.interactions[spans[0]!.at]!.owns!) {
+      if (!known(name, path)) continue;
+      const other = taken.find((t) => t.clock !== clock && (t.name === name || around(t.name).includes(name) || around(name).includes(t.name)));
+      if (other) bad(path, name, `it cannot be owned apart from "${other.name}", as one is, holds or is inside the other; give both interactions the same owns list, or own parts that are apart`);
+      taken.push({ name, clock });
+      const info = parts.get(name);
+      if (info && partsWithin(info.el).some((p) => parts.get(p)?.el.tag === "video")) bad(path, name, "it holds footage, which keeps time with the playhead of the piece; leave the video out of owns");
+      // A split with no words now has no letters to move. Its track is there for the next ones, and is checked as for the first of them.
+      const wordless = Object.hasOwn(splits, name) && !members(name).length;
+      let seen = false;
+      const late = new Map<string, { part: string; at: number }>(), missed = new Set<string>();
+      for (const k of spec.tracks) for (const { part, delay } of "group" in k.target && k.target.group === name && wordless ? [{ part: name, delay: 0 }] : moversOf(k, members)) {
+        const base = part.replace(/\.\d+$/, ""), mine = part === name || base === name, list = spec.interactions[spans[0]!.at]!.owns!;
+        // What lies in an owned part and is left out of the list stays on the playhead of the piece, so the visitor never moves it.
+        const left = !mine && !list.includes(part) && !list.includes(base) && around(base).slice(1).includes(name);
+        if (!mine && !left) continue;
+        k.keys.forEach((key, j) => {
+          const was = k.keys[j - 1];
+          if (!was || JSON.stringify(was.v) === JSON.stringify(key.v)) return;
+          const end = key.t, start = key.ease === "hold" || k.prop === "text" || k.prop === "order" ? end : was.t, to = end + delay, from = start + delay, during = spans.some((s) => to > s.from && from <= s.to);
+          if (left) { if (spans.some((s) => to > s.from && (to <= s.to || from < s.to))) missed.add(base); return; }
+          // A stagger may push later members past the end, as longer copy does. That is a remark, as it is for a staggered track anywhere.
+          if (start < lo || end > hi) bad(path, part, `track "${k.id}" changes ${k.prop} from ${start} to ${end} ms, and an owned part changes only inside its states, ${lo} to ${hi} ms; put that move on a part around it`);
+          else if (to > hi) late.set(k.id, { part: name, at: Math.max(to, late.get(k.id)?.at ?? 0) });
+          if (during) seen = true;
+        });
+      }
+      for (const part of missed) warn(path, part, `it is inside "${name}" and moves during its states, but owns does not name it, so using the control never moves it; add it to owns`);
+      for (const [id, { part, at }] of late) warn(path, part, `the last members of track "${id}" finish at ${Math.round(at)} ms, after its states end at ${hi} ms; shorten the copy or the stagger`);
+      if (!seen) bad(path, name, "it is owned but no track changes it between the markers of its interaction; give it a move there, or leave it out of owns");
+    }
+    const holds = spec.interactions.find((x) => (x.trigger === "hover" || x.trigger === "press") && x.owns && [...x.owns].sort().join() === clock);
+    if (holds && spans.some((s) => spec.interactions[s.at]!.trigger === "click")) warn(path, undefined, `a click keeps its state, and a ${holds.trigger} with the same owns list throws it away; put the ${holds.trigger} on a part around this one, without owns`);
+  }
   for (const land of motionLandings(spec, markup, members)) {
     const scene = sceneOf.get(Object.hasOwn(splits, land.group) ? land.group : (groups[land.group]?.[0] ?? "")), end = scene?.endMs ?? spec.durationMs;
     if (land.lastMs > end + 0.5) warn(`tracks.${land.track}`, land.group, `the last of its ${land.members} members finishes at ${Math.round(land.lastMs)} ms, after ${scene ? `scene "${scene.name}"` : "the piece"} ends at ${end} ms; shorten the copy or the stagger`);

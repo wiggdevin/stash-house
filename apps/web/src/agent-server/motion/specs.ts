@@ -66,6 +66,10 @@ export function checkEdit(base: MotionStudioSpec, edit: MotionStudioEdit): Check
   return done.ok ? { ok: true, spec: done.spec, draft: draftOf(done.spec, [...words(done.warnings), ...(edit.op === "offset" ? cutOffNotes(base, done.spec) : [])]) } : { ok: false, problems: done.error.split("\n") };
 }
 
+/** The slots that want a picture or footage out of the video. An original piece may have none. */
+export const takenFromVideo = (spec: MotionStudioSpec): string[] =>
+  spec.slots.flatMap((s) => (s.kind !== "text" && s.kind !== "audio" && s.provenance.from === "reference" ? [`slot "${s.id}" asks for a picture out of the video, which an original piece never takes; send it with media null and provenance {"from":"user"}`] : []));
+
 /** Where the preview frame loads each file from, by the asset keys of the engine. The frame has no login, so the addresses are signed. */
 export const mediaUrls = (spec: MotionStudioSpec, scope: StoreScope, expires: number): Record<string, string> =>
   Object.fromEntries(motionAssets(spec).flatMap((a) => (a.media.root === "store" ? [[a.key, signedMediaUrl(scope, a.media.path, expires)]] : [])));

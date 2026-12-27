@@ -81,8 +81,16 @@ export function compileMotion(spec: MotionStudioSpec, markup: MotionMarkup = rea
     if (stretch) for (const p of ["width", "height"] as const) { const v = style[p]; if (typeof v === "number") own[p] = v; }
     if (Object.keys(own).length) rest[part] = own;
   }
+  // Interactions that own the same parts share one clock. It rests where the earliest of their states starts.
+  const clocks: { rest: number; owns: string[] }[] = [];
+  const clockFor = (owns: string[], from: number): number => {
+    const key = [...owns].sort().join(), known = clocks.findIndex((c) => [...c.owns].sort().join() === key);
+    if (known < 0) return clocks.push({ rest: from, owns }) - 1;
+    clocks[known]!.rest = Math.min(clocks[known]!.rest, from);
+    return known;
+  };
   const interactions = spec.interactions.length
-    ? spec.interactions.map((i) => ({ trigger: i.trigger, ...(i.part === undefined ? {} : { part: i.part }), from: at(i.from), to: at(i.to), returns: i.returns ?? ["hover", "press", "click"].includes(i.trigger) }))
+    ? spec.interactions.map((i) => ({ trigger: i.trigger, ...(i.part === undefined ? {} : { part: i.part }), from: at(i.from), to: at(i.to), returns: i.returns ?? ["hover", "press", "click"].includes(i.trigger), ...(i.owns ? { clock: clockFor(i.owns, at(i.from)) } : {}) }))
     : [{ trigger: "load", from: 0, to: spec.durationMs, returns: false }];
   const ends = interactions.find((i) => i.trigger === "load") ?? interactions.find((i) => i.trigger === "inview") ?? interactions.find((i) => i.trigger === "scroll"), loop = interactions.find((i) => i.trigger === "loop");
   const audio = spec.slots.find((s) => s.kind === "audio");
@@ -93,7 +101,7 @@ export function compileMotion(spec: MotionStudioSpec, markup: MotionMarkup = rea
   }
   return {
     scope, width: spec.width, height: spec.height, durationMs: spec.durationMs,
-    stillMs: spec.stillAt ? at(spec.stillAt) : ends ? ends.to : loop ? (loop.from + loop.to) / 2 : (interactions[0]?.from ?? 0),
+    stillMs: spec.stillAt ? at(spec.stillAt) : ends ? ends.to : loop ? (loop.from + loop.to) / 2 : ((interactions.find((i) => !("clock" in i)) ?? interactions[0])?.from ?? 0),
     tracks: spec.tracks.map((k): MotionDocTrack => ({
       ...("part" in k.target ? { part: k.target.part } : { group: k.target.group, ...(k.target.except?.length ? { except: k.target.except } : {}) }), prop: k.prop,
       keys: k.keys.map((key) => ({ t: key.t, v: typeof key.v === "object" ? colorOf(spec, key.v) : k.prop === "text" ? brandText(spec, String(key.v)) : key.v, ...(key.ease === undefined ? {} : { ease: key.ease }) })),
@@ -102,6 +110,7 @@ export function compileMotion(spec: MotionStudioSpec, markup: MotionMarkup = rea
     groups: { ...markup.groups }, splits: Object.fromEntries(Object.entries(spec.splits ?? {}).map(([part, s]) => [part, s.by])),
     rest, fit: spec.fit, scenes: (spec.scenes ?? []).map((s) => ({ startMs: s.startMs, endMs: s.endMs, parts: s.parts })), crops, videos,
     ...(audio?.kind === "audio" ? { audio: { startMs: audio.startMs ?? 0, inMs: audio.inMs ?? 0, volume: audio.volume ?? 1 } } : {}), ...(Object.keys(covered).length ? { covered } : {}), interactions,
+    ...(clocks.length ? { clocks } : {}),
   };
 }
 

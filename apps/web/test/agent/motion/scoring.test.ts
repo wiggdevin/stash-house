@@ -8,7 +8,7 @@ import { resolveChromium } from "@stash/maker/export";
 import type { MotionStudioSpec } from "@stash/schema";
 import { scoreWait } from "@/agent-server/motion/calls";
 import { BRIEF_PAGE_BYTES, briefPages } from "@/agent-server/motion/brief";
-import type { MotionRunEvent } from "@/agent-server/motion/follow";
+import { MotionRunLog, type MotionRunEvent } from "@/agent-server/motion/follow";
 import { fontFiles } from "@/agent-server/motion/fonts";
 import * as jobsModule from "@/agent-server/motion/jobs";
 import { editProject, openProject, undoProject } from "@/agent-server/motion/projects";
@@ -73,7 +73,7 @@ describe.skipIf(!resolveFfmpeg())("scoring what a maker stores", () => {
   }, 60_000);
 
   it("answers in time when the score is late, and gives it with the frames the maker asks for next", async () => {
-    const p = measured(), dir = plan("claude", { calls: [...make, look, look] });
+    const p = measured(), dir = plan("claude", { runs: [{ calls: [...make, look, look] }] }); // The fix round after the miss does nothing.
     let give!: () => void; const ready = new Promise<void>((ok) => { give = ok; });
     fake.work = async () => { await ready; return miss; };
     // Only the answer to the hand-in may not wait: it comes in while nothing is stored.
@@ -186,6 +186,119 @@ describe.skipIf(!resolveFfmpeg())("scoring what a maker stores", () => {
       expect([await working, motion().score(q.projectId, 1), jobs.busy, jobs.kill.size, jobs.live.size]).toEqual([null, null, false, 0, 0]);
     }
   }, 120_000);
+});
+
+/** A spec with a hover state after its entrance, so the piece outlasts the one second video. */
+const stretched = () => spec({ durationMs: 1500, markers: [{ id: "start", t: 0, label: "Start" }, { id: "rest", t: 1000, label: "At rest" }, { id: "up", t: 1500, label: "Up" }], interactions: [{ id: "over", trigger: "hover", part: "card", from: "rest", to: "up" }] });
+const makers = (id: string) => motion().loopRuns(motion().lastRun(id)!.loopId);
+const fix = { calls: [...read, look, patch(1)] };
+
+describe.skipIf(!resolveFfmpeg())("a fix round with no auditor", () => {
+  it("gives a measured miss one more maker turn, and only one", async () => {
+    const p = measured(), dir = plan("claude", { runs: [{ calls: make }, fix] }); fake.work = async () => miss;
+    const events = await lines(await begin(p.id));
+    expect(story(events)).toEqual(["maker Working", "version 1 null", "version 1 miss", "maker Done", "maker Working", "version 2 null", "version 2 miss", "maker Done", "done null"]);
+    const [, again] = makers(p.id), said = heard(dir).join("\n");
+    expect([makers(p.id).length, again!.role, again!.given, again!.auditor, again!.tools.includes("motion_answer_findings")]).toEqual([2, "maker", null, null, false]);
+    expect(said).toContain("A FIX ROUND"); expect(said).toContain(`- ${miss.corrections[0]}`);
+    expect(openProject(scope(), p.id).versions.map((v) => v.check)).toEqual([null, null]);
+    for (const l of motionGlobals().loops.values()) await l.settled; motionGlobals().loops.clear();
+    expect(story(await lines(await watch(p.id)))).toEqual(["maker Done", "version 1 miss", "maker Done", "version 2 miss", "done null"]);
+  }, 60_000);
+
+  it.each([
+    ["a pass", pass, spec()],
+    ["a score that is not full", open, spec()],
+    ["a miss with nothing but unread checks", { ...miss, corrections: [], unread: [{ kind: "check", part: "card", move: null, startMs: 0, endMs: 500, why: "it is hidden" }] }, spec()],
+  ])("gives none for %s", async (_, score, made) => {
+    const p = measured(); plan("claude", { calls: [...make.slice(0, -1), ["motion_submit_spec", { baseRevision: 0, spec: made }]] }); fake.work = async () => score;
+    expect(story(await lines(await begin(p.id))).slice(-2)).toEqual(["maker Done", "done null"]);
+    expect([makers(p.id).length, scoreOf(scope(), p.id, 1)?.verdict]).toEqual([1, score.verdict]);
+  }, 60_000);
+
+  const long = (over: Partial<MotionStudioSpec>) => spec({ durationMs: 1500, ...over });
+  const marks = (rest: number) => [{ id: "start", t: 0, label: "Start" }, { id: "rest", t: rest, label: "At rest" }, { id: "up", t: 1500, label: "Up" }];
+  it.each([
+    ["a loop", long({ markers: marks(1000), interactions: [{ id: "round", trigger: "loop", from: "start", to: "rest" }] })],
+    ["an entrance longer than the video, with a state after it", long({ markers: marks(1400), interactions: [{ id: "in", trigger: "load", from: "start", to: "rest" }, { id: "over", trigger: "hover", part: "card", from: "rest", to: "up" }] })],
+    ["an entrance on view longer than the video", long({ markers: marks(1400), interactions: [{ id: "seen", trigger: "inview", from: "start", to: "rest" }] })],
+  ])("gives one for the length of %s", async (_, made) => {
+    const p = measured(), dir = plan("claude", { runs: [{ calls: [...make.slice(0, -1), ["motion_submit_spec", { baseRevision: 0, spec: made }]] }, fix] });
+    const line = "The spec runs 1500 ms and the reference 1000 ms. Set durationMs to that."; fake.work = async () => ({ ...miss, corrections: [line] });
+    await lines(await begin(p.id));
+    expect([makers(p.id).length, heard(dir).join("\n").includes(`- ${line}`)]).toEqual([2, true]);
+  }, 60_000);
+
+  it.skipIf(!resolveChromium())("gives none when the real scorer finds a piece right that only its states make longer, and says that they were not measured", async () => {
+    const files = await jobsModule.withMotionJob(new AbortController().signal, () => {}, (dir) => writeFileSync(join(dir, "s.json"), JSON.stringify(spec())), async (dir, go) => {
+      await go({ kind: "mp4", spec: join(dir, "s.json"), media: fontFiles(spec()).map((f) => ({ key: f.key, file: f.file, type: f.mime })), sourceFps: 30, out: join(dir, "v.mp4"), timeoutMs: 60_000 });
+      await go({ kind: "measure", file: join(dir, "v.mp4"), out: join(dir, "m.json"), maxDurationMs: 5000, timeoutMs: 60_000 });
+      return { video: readFileSync(join(dir, "v.mp4")), measurement: readFileSync(join(dir, "m.json"), "utf8") };
+    });
+    const p = measured(files.measurement, { width: 640, height: 360, durationMs: 1000, fps: 30, file: saveUpload(files.video, getStore(scope())).path }), made = stretched();
+    made.tracks.push({ id: "card-up", target: { part: "card" }, prop: "scale", keys: [{ t: 1000, v: 1 }, { t: 1500, v: 1.1, ease: "ease-out" }], source: { status: "estimated" } });
+    plan("claude", { calls: [...make.slice(0, -1), ["motion_submit_spec", { baseRevision: 0, spec: made }]] });
+    const events = await lines(await begin(p.id));
+    const score = scoreOf(scope(), p.id, 1)!; expect([story(events).slice(-2), makers(p.id).length, score.verdict]).toEqual([["maker Done", "done null"], 1, "pass"]);
+    expect(score.notes.join("\n")).toMatch(/states were not measured: over \(hover, 1000 to 1500 ms\)/);
+  }, 120_000);
+
+  it("gives none when nothing was measured", async () => {
+    const p = measured(); plan("claude", { calls: make }); fake.work = async () => { throw new jobsModule.MotionJobError("failed", "no"); };
+    expect(story(await lines(await begin(p.id))).at(-1)).toBe("done null"); expect(makers(p.id).length).toBe(1);
+  }, 60_000);
+
+  it("on a selection, acts only on corrections about its parts, and never on a missing interaction", async () => {
+    const go = async (corrections: string[]) => {
+      const p = measured(); stored(p.id); plan("claude", { calls: [...read, look, patch(1)] }); fake.work = async () => ({ ...miss, corrections });
+      await lines(await begin(p.id, { baseRevision: 1, selection: ["card"], instruction: "Add a hover." }));
+      // The fix seat holds no whole-spec tool, and is not told to use one.
+      if (makers(p.id).length > 1) expect(briefPages(motion().project(p.id)!, makers(p.id)[1]!, () => motion().base(p.id, 1)).join("\n")).toContain("A FIX ROUND"), expect(briefPages(motion().project(p.id)!, makers(p.id)[1]!, () => motion().base(p.id, 1)).join("\n")).not.toContain("takes the whole spec");
+      return makers(p.id).length;
+    };
+    expect([await go([miss.corrections[1]]), await go([miss.corrections[0]])]).toEqual([1, 2]);
+  }, 60_000);
+
+  it("gives one for an asked interaction that is missing, measured or not", async () => {
+    fake.work = async () => pass;
+    const asked = { lineup: [{ model: "claude-opus-5-6", role: "maker" }], instruction: "Add a hover." };
+    for (const p of [measured(), motion().createProject({ title: "Clip", request: "", source: clip(), brief: ["one"] })]) {
+      const dir = plan("claude", { calls: [...make, patch(1)] });
+      expect(story(await lines(await begin(p.id, asked))).filter((s) => s === "maker Working").length).toBe(2);
+      expect([makers(p.id).length, heard(dir).join("\n").includes("A hover interaction was asked for, but the piece has none.")]).toEqual([2, true]);
+    }
+  }, 60_000);
+
+  it("keeps the first version and says so when the fix round changes nothing", async () => {
+    const p = measured(); plan("claude", { runs: [{ calls: make }, { calls: read }] }); fake.work = async () => miss;
+    const events = await lines(await begin(p.id));
+    expect(events.at(-1)).toMatchObject({ type: "done", check: null, note: expect.stringMatching(/^The fix round changed nothing\./) });
+    expect([makers(p.id).length, motion().project(p.id)!.revision]).toEqual([2, 1]);
+  }, 60_000);
+
+  it("waits with its end for the score of the fix round", async () => {
+    const p = measured(); plan("claude", { runs: [{ calls: make }, fix] }); scoreWait.ms = 50;
+    fake.work = async () => { await sleep(600); return miss; };
+    expect(story(await lines(await begin(p.id))).slice(-7)).toEqual(["maker Done", "version 1 miss", "maker Working", "version 2 null", "maker Done", "version 2 miss", "done null"]);
+  }, 60_000);
+
+  it("is stopped like any turn", async () => {
+    const p = measured(), dir = plan("claude", { runs: [{ calls: make }, { calls: [read[0]], hang: true }] }); fake.work = async () => miss;
+    const all = lines(await begin(p.id));
+    await until(() => makers(p.id).length === 2 && motion().run(makers(p.id)[1]!.id)!.pagesRead.length > 0);
+    expect(await (await end(p.id)).json()).toEqual({ stopped: true });
+    expect(story(await all).slice(-2)).toEqual(["maker Stopped", "error stopped"]);
+    expect([makers(p.id).map((r) => r.status), motion().project(p.id)!.revision, readFileSync(join(dir, "runs.txt"), "utf8")]).toEqual([["done", "stopped"], 1, "xx"]);
+    for (const l of motionGlobals().loops.values()) await l.settled; motionGlobals().loops.clear();
+    expect(story(await lines(await watch(p.id))).at(-1)).toBe("error stopped");
+  }, 60_000);
+
+  it("does not start on a project a person has changed", async () => {
+    const p = measured(), emit = MotionRunLog.prototype.emit; plan("claude", { calls: make }); fake.work = async () => miss;
+    vi.spyOn(MotionRunLog.prototype, "emit").mockImplementation(function (this: MotionRunLog, e) { emit.call(this, e); if (e.type === "seat" && e.status === "Done") editProject(scope(), p.id, 1, { op: "copy", target: { slot: "words" }, value: "Mine" }); });
+    expect(story(await lines(await begin(p.id))).slice(-2)).toEqual(["maker Done", "error stale"]);
+    expect(makers(p.id).length).toBe(1);
+  }, 60_000);
 });
 
 describe("what is said of a score", () => {

@@ -22,7 +22,8 @@ const LOOKS = 16, wrap = (p: string) => p.replace(/\.\d+$/, "");
 /** The part of the spec behind one letter or word of a split. */
 export const wholeOf = wrap;
 export function treeOf(spec: MotionStudioSpec, markup: MotionMarkup): SpecTree {
-  const members = membersIn(spec, markup), movers = new Set(spec.tracks.flatMap((t) => moversOf(t, members).flatMap((m) => [m.part, wrap(m.part)])));
+  // What an interaction owns moves only for a visitor, so no video is expected to show it moving.
+  const members = membersIn(spec, markup), own = new Set(spec.interactions.flatMap((i) => i.owns ?? [])), movers = new Set(spec.tracks.flatMap((t) => moversOf(t, members).flatMap((m) => (own.has(m.part) || own.has(wrap(m.part)) ? [] : [m.part, wrap(m.part)]))));
   const drawn = (part: string) => { const id = wrap(part), s = spec.styles[id], el = markup.parts.get(id); return !!el?.text || el?.el.slot !== undefined || (!!s && [s.background, s.borderWidth, s.borderTopWidth, s.borderRightWidth, s.borderBottomWidth, s.borderLeftWidth, s.shadows?.length].some((v) => v !== undefined && v !== 0 && v !== "transparent")) || spec.tracks.some((t) => t.prop === "background" && ("part" in t.target ? t.target.part : t.target.group) === id); };
   const grouped = new Map<string, string>(); for (const t of spec.tracks) if ("group" in t.target) for (const m of moversOf(t, members)) if (!grouped.has(m.part)) grouped.set(m.part, t.target.group);
   return {

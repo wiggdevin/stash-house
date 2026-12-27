@@ -3,26 +3,27 @@
  * change is a new version; a stored one is never rewritten.
  */
 import { deleteUploads, getStore, MotionRunError, motionMovedOn, saveUpload, uploadTitle, type MotionChangeOrigin, type MotionDraft, type MotionMeasured, type MotionProject, type MotionSource, type MotionStore, type MotionVersion, type MotionVersionInfo } from "@stash/data";
-import { MOTION_MODEL_REGISTRY, mediaUrl, type MotionAnswer, type MotionFinding, type MotionRole, type MotionStudioEdit, type MotionStudioMediaSwap, type MotionStudioSpec, type StoreScope } from "@stash/schema";
+import { MOTION_MODEL_REGISTRY, mediaUrl, type MotionAnswer, type MotionMode, type MotionFinding, type MotionRole, type MotionStudioEdit, type MotionStudioMediaSwap, type MotionStudioSpec, type StoreScope } from "@stash/schema";
 import { signedMediaEnd } from "@/lib/auth/signed-media";
 import type { MotionCheck } from "./follow";
 import { auditsOf, endStaleRuns, liveLoopOf } from "./loop";
 import { scoreOf, type MotionScore } from "./score";
 import { fontUrls } from "./fonts";
-import { checkEdit, draftOf, mediaUrls, readSpec } from "./specs";
+import { interactionWarnings } from "./calls";
+import { checkEdit, draftOf, mediaUrls, readSpec, takenFromVideo } from "./specs";
 import { checkLook } from "./sources";
 import { openMotionStore } from "./state";
 
 export type { MotionScore };
 /** What another model found when it compared a version with the video. `n` is the number of a finding, from 1. `answers` is what the maker did with them, once it has worked on them. */
-export interface MotionAuditView { model: string; verdict: "pass" | "fix"; summary: string; findings: (MotionFinding & { n: number })[]; answers: MotionAnswer[] | null }
+export interface MotionAuditView { model: string; verdict: "pass" | "fix"; summary: string; findings: (MotionFinding & { n: number })[]; answers: MotionAnswer[] | null; /** Only the parts selected for the run were checked. */ selected?: boolean }
 export interface MotionVersionView { revision: number; maker: string; score: MotionScore; canUndo: boolean; warnings: string[]; /** The share of the piece, by area and time, that is footage cut from the video: 0 to 1. The server works it out. */ originalFootage: number; /** How the check by a second model ended for this very version. Null: none was asked for, or it is still at work. */ check: MotionCheck | null; audit: MotionAuditView | null }
 /** `id` names it for Stop, `input` is what the run was started with, `startedAt` the time in milliseconds. */
 export interface MotionLiveRun { id: string; input: { baseRevision: number; lineup: { model: string; role: MotionRole }[]; instruction: string; selection: string[] | null; /** How often the maker may work on what the auditor finds. */ fixRounds: number }; startedAt: number }
 export interface MotionLookView { id: string; name: string; url: string }
 /** `name` is what the video was called where it came from: text to show, written by others. `poster` is a still of it. Older projects have neither. */
 export interface MotionPreviewView { url: string; name?: string; poster: string | null; durationMs: number }
-export interface MotionProjectSummary { id: string; title: string; revision: number; request: string; /** Null when what was stored about the video can't be read. */ source: MotionPreviewView | null }
+export interface MotionProjectSummary { id: string; title: string; revision: number; request: string; mode: MotionMode; /** Null when what was stored about the video can't be read. */ source: MotionPreviewView | null }
 export interface MotionProjectView extends MotionProjectSummary {
   source: MotionPreviewView & { width: number; height: number; fps: number };
   shots: MotionMeasured["shots"]; /** What the measuring could not read in the video. */ unmeasured: MotionMeasured["unmeasured"]; versions: MotionVersionView[];
@@ -30,6 +31,8 @@ export interface MotionProjectView extends MotionProjectSummary {
   looks: MotionLookView[];
   /** The run that is at work on it now. */
   run: MotionLiveRun | null;
+  /** Who worked in the person's newest run on it, also when that is over. */
+  last: Pick<MotionLiveRun["input"], "lineup" | "fixRounds"> | null;
 }
 
 const refuse = (message: string): never => { throw new MotionRunError("refused", message); };
@@ -43,16 +46,22 @@ function view(v: MotionVersionInfo, scope: StoreScope, audits: ReturnType<typeof
   const { origin } = v, { check, audit, answers } = audits(v.revision), said = audit?.audit, maker = origin.kind === "run" ? labelOf(origin.model) : v.createdBy === scope.userId ? "You" : "Another person";
   return {
     revision: v.revision, maker, score: scoreOf(scope, v.projectId, v.revision), canUndo: standsFor(v) > 1, warnings: v.warnings, originalFootage: v.originalFootage,
-    check, audit: said ? { model: labelOf(audit.model), verdict: said.verdict, summary: said.summary, findings: said.findings.map((f, i) => ({ n: i + 1, ...f })), answers } : null,
+    check, audit: said ? { model: labelOf(audit.model), verdict: said.verdict, summary: said.summary, findings: said.findings.map((f, i) => ({ n: i + 1, ...f })), answers, ...(audit.selection && { selected: true }) } : null,
   };
 }
 
 /** The same for the whole of it, whichever seat is at work: what the person asked for, and when. */
+const lineupOf = (maker: string, auditor: string | null): MotionLiveRun["input"]["lineup"] => [{ model: maker, role: "maker" }, ...(auditor ? [{ model: auditor, role: "auditor" as const }] : [])];
 function runOf(scope: StoreScope, id: string): MotionLiveRun | null {
   const live = liveLoopOf(scope, id);
   if (!live) return null;
   const { baseRevision, maker, auditor, instruction, selection, fixRounds = 1 } = live.input;
-  return { id: live.id, input: { baseRevision, lineup: [{ model: maker, role: "maker" }, ...(auditor ? [{ model: auditor, role: "auditor" as const }] : [])], instruction, selection, fixRounds }, startedAt: live.startedAt };
+  return { id: live.id, input: { baseRevision, lineup: lineupOf(maker, auditor), instruction, selection, fixRounds }, startedAt: live.startedAt };
+}
+/** Null as long as the person has started none. */
+function lastOf(store: MotionStore, id: string): MotionProjectView["last"] {
+  const maker = store.lastRun(id);
+  return maker ? { lineup: lineupOf(maker.model, maker.auditor), fixRounds: store.fixRounds(maker.loopId) } : null;
 }
 
 const sourceView = ({ file, poster, ...facts }: MotionSource, scope: StoreScope): MotionProjectView["source"] =>
@@ -64,7 +73,7 @@ export const listProjects = (scope: StoreScope): MotionProjectSummary[] => openM
 });
 export function openProject(scope: StoreScope, id: string): MotionProjectView {
   const store = openMotionStore(scope), p = projectOf(store, id), { shots, unmeasured } = store.measured(id) ?? { shots: [], unmeasured: [] }, audits = auditsOf(store, id);
-  return { id: p.id, title: p.title, revision: p.revision, request: p.request, source: sourceView(p.source, scope), shots, unmeasured, versions: store.versions(id).map((v) => view(v, scope, audits)), looks: looksOf(store, scope, id), run: runOf(scope, id) };
+  return { id: p.id, title: p.title, revision: p.revision, request: p.request, mode: p.mode, source: sourceView(p.source, scope), shots, unmeasured, versions: store.versions(id).map((v) => view(v, scope, audits)), looks: looksOf(store, scope, id), run: runOf(scope, id), last: lastOf(store, id) };
 }
 const looksOf = (store: MotionStore, scope: StoreScope, id: string): MotionLookView[] => store.looks(id).map((l) => ({ id: l.id, name: l.name, url: mediaUrl({ root: "store", path: l.file }, scope) }));
 /** A picture for the look. The next run gets it; one that is at work keeps what it was given. */
@@ -98,6 +107,12 @@ function currentOf(store: MotionStore, id: string, base: number): MotionVersion 
 function again(v: MotionVersion): MotionDraft {
   return { ...draftOf(readSpec(v.specJson, v.revision), v.warnings), specJson: v.specJson };
 }
+/** The same for a version that comes back. In an original piece, one from before it had its rules comes back only when it keeps them, and calls nothing reused. */
+function back(store: MotionStore, id: string, revision: number): MotionDraft {
+  const old = versionOf(store, id, revision), spec = projectOf(store, id).mode === "original" ? readSpec(old.specJson, old.revision) : null, taken = spec ? takenFromVideo(spec) : [];
+  if (taken.length) return refuse(taken.join("\n"));
+  return spec?.report?.reused.length ? draftOf({ ...spec, report: { ...spec.report, reused: [] } }, old.warnings) : again(old);
+}
 /** A person's change goes first. Runs that were at work on the older version are ended, with the reason in their report. */
 function change(scope: StoreScope, store: MotionStore, id: string, base: number, origin: MotionChangeOrigin, draft: MotionDraft): MotionVersionView {
   const v = store.commitChange(id, base, origin, draft);
@@ -116,22 +131,26 @@ function described(scope: StoreScope, edit: MotionStudioEdit): MotionStudioEdit 
 }
 export function editProject(scope: StoreScope, id: string, baseRevision: number, edit: MotionStudioEdit): MotionVersionView {
   const store = openMotionStore(scope), base = currentOf(store, id, baseRevision), done = checkEdit(readSpec(base.specJson, base.revision), described(scope, edit));
-  return done.ok ? change(scope, store, id, baseRevision, { kind: "edit", op: edit.op }, done.draft) : refuse(done.problems.join("\n"));
+  if (!done.ok) return refuse(done.problems.join("\n"));
+  const { mode, request } = projectOf(store, id), taken = mode === "original" ? takenFromVideo(done.spec) : [];
+  if (taken.length) return refuse(taken.join("\n"));
+  // What was asked for and is still missing is told with every version.
+  const warnings = [...new Set([...interactionWarnings([request, ...store.instructions(id)], done.spec).notes, ...(done.draft.warnings ?? [])])];
+  return change(scope, store, id, baseRevision, { kind: "edit", op: edit.op }, { ...done.draft, warnings });
 }
 /**
  * Takes back the last change that still stands, as a new version, so it goes one step further back each time and never
- * brings back what it took away. The new version holds the older one's spec, byte for byte. A restore is a change too.
+ * brings back what it took away. The new version holds the older one's spec, byte for byte, unless `back` has to change it. A restore is a change too.
  */
 export function undoProject(scope: StoreScope, id: string, baseRevision: number): MotionVersionView {
   const store = openMotionStore(scope), now = currentOf(store, id, baseRevision), of = standsFor(now);
   if (of <= 1) return refuse("There is nothing left to undo.");
   const to = standsFor(versionOf(store, id, of - 1));
-  return change(scope, store, id, baseRevision, { kind: "undo", of, to }, again(versionOf(store, id, to)));
+  return change(scope, store, id, baseRevision, { kind: "undo", of, to }, back(store, id, to));
 }
 /** Brings an older version back as a new one. Without `baseRevision` it goes on top of whatever is there. */
 export function restoreProject(scope: StoreScope, id: string, revision: number, baseRevision?: number): MotionVersionView {
   const store = openMotionStore(scope), base = baseRevision ?? projectOf(store, id).revision;
   currentOf(store, id, base);
-  const old = versionOf(store, id, revision);
-  return change(scope, store, id, base, { kind: "restore", from: revision }, again(old));
+  return change(scope, store, id, base, { kind: "restore", from: revision }, back(store, id, revision));
 }

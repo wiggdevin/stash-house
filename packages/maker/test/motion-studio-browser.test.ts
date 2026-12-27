@@ -12,7 +12,7 @@ import { testChromium, testFfmpeg } from "./render-tools";
 import { applyMotionEdit, applyMotionUndo, exportMotionHtml, exportMotionReact, motionPage, validateMotionSpec, type MotionExport, type MotionHandle, type MotionPageApi } from "../src/motion-studio";
 import { exportMp4 } from "../src/motion-studio/frames";
 import { openVideo, streamFrames } from "../src/motion-studio/measure/decode";
-import { COLOUR_CLIP, HALVES, ad, card, tone } from "./fixtures/motion-studio";
+import { COLOUR_CLIP, HALVES, ad, card, toggles, tone } from "./fixtures/motion-studio";
 import { launchSiteBrowser, tmpDir } from "./site-browser";
 
 declare const document: any, window: any, getComputedStyle: any;
@@ -53,6 +53,19 @@ describe.skipIf(!testChromium())("Motion Studio in a browser", { timeout: 60_000
     for (const i of [7, 2, 9, 0, 4, 1, 8, 3, 6, 5]) expect(await at(page, times[i]!)).toEqual(first[i]);
     expect(await page.evaluate(() => window.__motion.durationMs)).toBe(6000);
     await page.close(); clean();
+  });
+
+  it("shows one interaction at a time of its own, with the rest of the piece at rest", async () => {
+    const page = await capture(good(toggles())), show = async (ms: number, of?: number) => { await page.evaluate(([t, n]) => (window.__motion as MotionPageApi).seek(t!, n), [ms, of] as const); const b = await page.evaluate(readBoxes, ".sm-stage"); return [b.one!.x, b.two!.x, b.three!.x, b.panel!.opacity]; };
+    expect(await show(1400, 2)).toEqual([10, 60, 10, "1"]);
+    expect(await show(1700, 2)).toEqual([10, 110, 10, "1"]);
+    // Two that share a clock are told apart, and a time outside the stretch is the nearest end of it.
+    expect([await show(1900, 3), await show(2100, 4), await show(0, 4)]).toEqual([[10, 10, 20, "1"], [10, 10, 14, "1"], [10, 10, 10, "1"]]);
+    expect([await show(1400), await show(0)]).toEqual([[10, 10, 10, "1"], [10, 10, 10, "0"]]);
+    const shared = toggles(); shared.interactions = shared.interactions.map(({ owns: _, ...i }) => i);
+    const other = await capture(good(shared)); await other.evaluate(() => (window.__motion as MotionPageApi).seek(1400, 2));
+    expect((await other.evaluate(readBoxes, ".sm-stage")).two!.x).toBe(60);
+    await page.close(); await other.close(); clean();
   });
 
   it("runs the HTML file from disk with no requests and the same boxes as the preview", async () => {
@@ -181,6 +194,234 @@ describe.skipIf(!testChromium())("Motion Studio in a browser", { timeout: 60_000
     ({ page } = await fromDisk(make({ trigger: "scroll" }))); await page.evaluate(() => { document.body.style.cssText = "display:block;align-content:start;height:3000px;padding-top:1000px"; window.scrollTo(0, 0); window.dispatchEvent(new window.Event("resize")); }); await settled(page, 0); await page.evaluate(() => window.scrollTo(0, 900)); await page.waitForFunction(() => player.currentMs() > 60 && player.currentMs() < 190); await page.evaluate(() => window.scrollTo(0, 2000)); await settled(page, 200); await page.close();
     clean();
   }, 30_000);
+
+  const lefts = (page: Page, root = ".sm-stage") => page.evaluate((r) => ["one", "two", "three"].map((p) => Math.round(document.querySelector(`${r} [data-part="${p}"]`).getBoundingClientRect().x - document.querySelector(r).getBoundingClientRect().x)), root);
+  const reach = (page: Page, want: number[], root?: string) => expect.poll(() => lefts(page, root), { timeout: 5000 }).toEqual(want);
+  /** Drives two toggles and a hover with a press, the same way in any export, and returns every place it came to rest. */
+  async function useToggles(page: Page, root: string) {
+    const part = (p: string) => page.locator(`${root} [data-part="${p}"]`), seen: number[][] = [];
+    const come = async (want: number[]) => { await reach(page, want, root); seen.push(await lefts(page, root)); };
+    await come([10, 10, 10]);
+    await part("one").click(); await part("two").click(); await come([110, 110, 10]);
+    await part("three").hover(); await come([110, 110, 20]);
+    await page.mouse.down(); await come([110, 110, 14]); await page.mouse.up(); await come([110, 110, 20]);
+    await page.mouse.move(690, 490); await come([110, 110, 10]); await part("one").click(); await come([10, 110, 10]);
+    return seen;
+  }
+
+  it("holds the states of owned parts apart, and reverses one without moving another", async () => {
+    const { page } = await fromDisk(exportMotionHtml(good(toggles())));
+    await page.waitForFunction(() => player.currentMs() === 400 && !player.playing());
+    await useToggles(page, ".sm-stage"); expect(await page.evaluate(() => [player.currentMs(), player.playing()])).toEqual([400, false]);
+    // Slowed down, so that it can be turned round on the way.
+    await page.evaluate(() => player.setSpeed(0.25)); await page.click('[data-part="one"]'); await expect.poll(async () => (await lefts(page))[0]).toBeGreaterThan(30);
+    await page.evaluate(() => document.querySelector('[data-part="one"]').click()); const turned = (await lefts(page))[0]!; expect(turned).toBeLessThan(100);
+    await expect.poll(async () => (await lefts(page))[0]).toBeLessThan(turned - 5); expect((await lefts(page))[1]).toBe(110);
+    await page.evaluate(() => player.setSpeed(1)); await reach(page, [10, 110, 10]);
+    await page.close(); clean();
+  });
+
+  it("puts owned parts at rest on a seek, so that any time looks the same before and after a visit", async () => {
+    const { page } = await fromDisk(exportMotionHtml(good(toggles())));
+    let n = 7; const times = Array.from({ length: 12 }, () => (n = (n * 48271) % 2147483647) % 3001);
+    const shown = async () => { const out: Boxes[] = []; for (const t of times) { await page.evaluate((ms) => player.seek(ms), t); out.push(await page.evaluate(readBoxes, ".sm-stage")); } return out; };
+    await page.evaluate(() => player.ready()); const before = await shown();
+    await page.evaluate(() => player.seek(400)); await page.click('[data-part="one"]'); await reach(page, [110, 10, 10]);
+    await page.evaluate(() => player.setSpeed(0.2)); await page.click('[data-part="two"]'); await page.hover('[data-part="three"]'); await expect.poll(async () => (await lefts(page))[1]).toBeGreaterThan(15);
+    expect(await shown()).toEqual(before); expect(await lefts(page)).toEqual([10, 10, 10]);
+    // What was held or on the way is over: nothing moves again, and leaving does nothing.
+    await page.mouse.move(690, 490); await page.waitForTimeout(150); expect(await lefts(page)).toEqual([10, 10, 10]);
+    await page.evaluate(() => player.setSpeed(1)); await page.click('[data-part="one"]'); await reach(page, [110, 10, 10]);
+    await page.close(); clean();
+  });
+
+  it("jumps between owned states for reduced motion", async () => {
+    const { page } = await fromDisk(exportMotionHtml(good(toggles())), { reducedMotion: "reduce" });
+    await page.click('[data-part="one"]'); expect(await lefts(page)).toEqual([110, 10, 10]);
+    await page.click('[data-part="two"]'); expect(await lefts(page)).toEqual([110, 110, 10]);
+    await page.click('[data-part="one"]'); expect(await lefts(page)).toEqual([10, 110, 10]);
+    expect(await page.evaluate(() => [player.currentMs(), player.playing()])).toEqual([400, false]); await page.close(); clean();
+  });
+
+  /** The three toggles, each marked by its author in another way, with a panel that the first one opens. */
+  const told = () => {
+    const s = toggles(); s.html = '<div data-part="panel"><div data-part="one"></div><button data-part="two" role="switch" aria-label="Two" aria-checked="true"></button><button data-part="three" aria-label="Three" aria-expanded="false"></button><button data-part="four" aria-label="Four"></button><div data-part="more"><p data-part="words" data-slot="words"></p></div></div>';
+    s.styles.four = { ...s.styles.three!, left: 200 }; s.styles.more = { position: "absolute", left: 200, top: 10, width: 80, height: 40 }; s.styles.words = { width: 80, height: 20 }; s.fit.words = { mode: "shrink" }; s.slots.push({ id: "words", kind: "text", value: "Open now" });
+    s.tracks[3]!.keys.splice(2); s.tracks.push({ id: "more-in", target: { part: "more" }, prop: "opacity", keys: [{ t: 500, v: 0 }, { t: 700, v: 1, ease: "linear" }], source: { status: "estimated" } });
+    s.interactions = [s.interactions[0]!, { ...s.interactions[1]!, owns: ["one", "more"] }, s.interactions[2]!, { id: "three-toggle", trigger: "click", part: "three", from: "c", to: "d", owns: ["three"] }, { id: "four-hover", trigger: "hover", part: "four", from: "ready", to: "a" }];
+    return s;
+  };
+  it.each([["no-preference"], ["reduce"]] as const)("tells a screen reader which toggles are on, and puts back what was there (%s)", async (reducedMotion) => {
+    const { page } = await fromDisk(exportMotionHtml(good(told())), { reducedMotion });
+    const says = () => page.evaluate(() => [["one", "aria-pressed"], ["two", "aria-checked"], ["three", "aria-expanded"], ["more", "inert"]].map(([p, name]) => document.querySelector(`[data-part="${p}"]`).getAttribute(name)));
+    const none = () => page.evaluate(() => [...document.querySelectorAll('[data-part="two"][aria-pressed],[data-part="three"][aria-pressed],[data-part="four"][aria-pressed],[data-part="panel"][aria-pressed]')].length);
+    await page.waitForFunction(() => !player.playing()); expect(await says()).toEqual(["false", "true", "false", ""]);
+    // The switch was on when nothing had been clicked, so a click turns it off. It is told at once, not when the move is over.
+    for (const p of ["one", "two", "three"]) await page.click(`[data-part="${p}"]`);
+    expect((await says()).slice(0, 3)).toEqual(["true", "false", "true"]); await expect.poll(async () => (await says())[3]).toBeNull();
+    await page.evaluate(() => player.refresh()); expect(await says()).toEqual(["true", "false", "true", null]);
+    // Another element in its place is told too, with the toggle still on.
+    await page.evaluate(() => { const el = document.querySelector('[data-part="one"]'), other = el.cloneNode(); other.removeAttribute("aria-pressed"); el.replaceWith(other); player.refresh(); }); expect((await says())[0]).toBe("true");
+    await page.click('[data-part="one"]'); expect((await says())[0]).toBe("false"); await expect.poll(async () => (await says())[3]).toBe("");
+    await page.emulateMedia({ reducedMotion: reducedMotion === "reduce" ? "no-preference" : "reduce" }); await expect.poll(says).toEqual(["false", "true", "false", ""]);
+    await page.click('[data-part="two"]'); expect((await says())[1]).toBe("false"); expect(await none()).toBe(0);
+    await page.evaluate(() => player.destroy()); expect(await says()).toEqual([null, "true", "false", null]);
+    await page.close(); clean();
+  });
+
+  it("behaves the same in the React export as in the HTML file", async () => {
+    const s = toggles(); s.html = s.html.replace('data-part="panel">', 'data-part="panel"><p data-part="note" data-slot="note"></p>'); s.styles.note = { position: "absolute", left: 200, top: 10, width: 80, height: 20 }; s.fit.note = { mode: "shrink" }; s.slots.push({ id: "note", kind: "text", value: "Hello" });
+    const spec = good(s), html = await fromDisk(exportMotionHtml(spec)), react = await hydrated(exportMotionReact(spec), "Toggles", [{}]);
+    const want = await useToggles(html.page, ".sm-stage");
+    expect(await useToggles(react.page, "#n0 .sm-stage")).toEqual(want); expect(await react.page.evaluate(() => window.errors)).toEqual([]);
+    // New copy reads the page again, and a toggle that is on stays on.
+    await react.page.evaluate(() => window.draw([{ note: "Changed" }])); await react.page.waitForFunction(() => document.querySelector('[data-part="note"]').textContent === "Changed"); await react.page.waitForTimeout(100);
+    expect(await lefts(react.page, "#n0 .sm-stage")).toEqual([10, 110, 10]);
+    await html.page.close(); await react.page.close(); clean();
+  }, 60_000);
+
+  it("keeps a hold on a touch screen from selecting text or moving the page, and lets a finger that passes scroll it", async () => {
+    const s = toggles(); s.html = s.html.replace('aria-label="Three"></button>', '>Keep a finger here</button>'); s.fit.three = { mode: "shrink" };
+    const { page } = await fromDisk(exportMotionHtml(good(s)), { hasTouch: true, isMobile: true }), cdp = await page.context().newCDPSession(page), third = async () => (await lefts(page))[2];
+    await page.evaluate(() => { document.body.style.minHeight = "3000px"; document.body.style.placeContent = "start"; }); await page.waitForFunction(() => !player.playing());
+    const box = (await page.locator('[data-part="three"]').boundingBox())!, x = box.x + 20, y = box.y + 15, touch = (type: string, ...touchPoints: object[]) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints } as never);
+    const drag = async (wait: number) => { await touch("touchStart", { x, y }); await page.waitForTimeout(wait); for (let d = 4; d <= 80; d += 4) { await touch("touchMove", { x, y: y - d }); await page.waitForTimeout(8); } };
+    await drag(700); await page.waitForTimeout(250);
+    expect([await page.evaluate(() => [scrollY, String(getSelection())]), await third()]).toEqual([[0, ""], 14]);
+    await touch("touchEnd"); await expect.poll(third).toBe(10);
+    expect(await page.evaluate(() => { const c = getComputedStyle(document.querySelector('[data-part="three"]')), o = getComputedStyle(document.querySelector('[data-part="one"]')); return [c.touchAction, c.userSelect, o.touchAction, o.userSelect]; })).toEqual(["manipulation", "none", "auto", "auto"]);
+    await drag(0); await touch("touchEnd"); await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(30); await expect.poll(third).toBe(10);
+    await page.evaluate(() => player.destroy()); expect(await page.evaluate(() => getComputedStyle(document.querySelector('[data-part="three"]')).userSelect)).toBe("auto");
+    await page.close(); clean();
+  });
+
+  it("tells of a toggle only what its click did, and keeps what its author said until then", async () => {
+    const s = toggles(); s.html = s.html.replace('aria-label="Two"', 'aria-label="Two" role="checkbox" aria-checked="mixed"');
+    // A hover that ends where the click would, on the same clock.
+    s.interactions.splice(1, 0, { id: "one-hover", trigger: "hover", part: "one", from: "a", to: "b", owns: ["one"] });
+    const { page } = await fromDisk(exportMotionHtml(good(s))), says = () => page.evaluate(() => [document.querySelector('[data-part="one"]').getAttribute("aria-pressed"), document.querySelector('[data-part="two"]').getAttribute("aria-checked")]);
+    const click = (p: string) => page.evaluate((q) => document.querySelector(`[data-part="${q}"]`).click(), p);
+    await page.waitForFunction(() => !player.playing()); expect(await says()).toEqual(["false", "mixed"]);
+    await page.hover('[data-part="one"]'); await expect.poll(async () => (await lefts(page))[0]).toBe(110); expect(await says()).toEqual(["false", "mixed"]);
+    await page.mouse.move(690, 490); await expect.poll(async () => (await lefts(page))[0]).toBe(10); await page.evaluate(() => player.refresh()); expect(await says()).toEqual(["false", "mixed"]);
+    await click("one"); await click("two"); expect(await says()).toEqual(["true", "true"]); await expect.poll(() => lefts(page)).toEqual([110, 110, 10]);
+    await page.evaluate(() => player.refresh()); await click("one"); await click("two"); expect(await says()).toEqual(["false", "false"]); await expect.poll(() => lefts(page)).toEqual([10, 10, 10]);
+    await page.evaluate(() => player.refresh()); expect(await says()).toEqual(["false", "false"]);
+    await page.evaluate(() => player.destroy()); expect(await says()).toEqual([null, "mixed"]);
+    await page.close(); clean();
+  });
+
+  it("keeps the keyboard and a screen reader out of what a click has yet to open, unless what opens it is inside", async () => {
+    const s = toggles(), fade = (id: string, target: { part: string } | { group: string }, t: number) => ({ id, target, prop: "opacity" as const, keys: [{ t, v: 0 }, { t: t + 200, v: 1, ease: "linear" as const }], source: { status: "estimated" as const } });
+    s.html = '<div data-part="panel"><button data-part="one" aria-label="One"></button><button data-part="two" aria-label="Two"></button><button data-part="three" aria-label="Three"></button><div data-part="more"><button data-part="shut" aria-label="Shut"></button></div><p data-part="words" data-slot="words"></p></div>';
+    s.styles.more = { position: "absolute", left: 200, top: 10, width: 80, height: 40 }; s.styles.shut = { width: 40, height: 20 }; s.styles.words = { position: "absolute", left: 200, top: 100, width: 90, height: 20 }; s.fit.words = { mode: "shrink" }; s.splits = { words: { by: "words" } }; s.slots.push({ id: "words", kind: "text", value: "Open now" });
+    s.tracks.push(fade("more-in", { part: "more" }, 500), fade("words-in", { group: "words" }, 500), fade("two-in", { part: "two" }, 1100));
+    const owns = ["one", "more", "words"]; s.interactions[1]!.owns = owns; s.interactions.splice(2, 0, { id: "shut", trigger: "click", part: "shut", from: "b", to: "a", returns: false, owns });
+    const { page } = await fromDisk(exportMotionHtml(good(s))), inert = () => page.evaluate(() => [...document.querySelectorAll("[inert]")].map((el: any) => el.dataset.part)), focus = () => page.evaluate(() => document.activeElement.dataset.part ?? "");
+    const round = async () => { await page.evaluate(() => document.activeElement.blur()); const seen = new Set<string>(); for (let n = 0; n < 6; n++) { await page.keyboard.press("Tab"); seen.add(await focus()); } seen.delete(""); return [...seen].sort(); };
+    await page.waitForFunction(() => !player.playing()); expect(await inert()).toEqual(["more", "words"]); expect(await round()).toEqual(["one", "three", "two"]);
+    await page.click('[data-part="one"]'); await expect.poll(inert).toEqual([]); expect(await round()).toEqual(["one", "shut", "three", "two"]);
+    // Shut from the inside, with the focus there: it does not stay on what nobody can see.
+    await page.focus('[data-part="shut"]'); await page.keyboard.press("Enter"); await expect.poll(inert).toEqual(["more", "words"]); await expect.poll(focus).toBe(""); expect(await page.evaluate(() => document.querySelector('[data-part="one"]').getAttribute("aria-pressed"))).toBe("false");
+    await page.click('[data-part="one"]'); await expect.poll(inert).toEqual([]); await page.click('[data-part="one"]'); await expect.poll(inert).toEqual(["more", "words"]);
+    await page.evaluate(() => player.destroy()); expect(await inert()).toEqual([]);
+    await page.close(); clean();
+  });
+
+  it("counts how long each finger has stayed, and switches on a press that stays on only when it was no swipe", async () => {
+    const s = toggles(); s.interactions = [s.interactions[0]!, { ...s.interactions[4]!, returns: false }]; s.tracks[3]!.keys.splice(0, 2);
+    const { page } = await fromDisk(exportMotionHtml(good(s)), { hasTouch: true, isMobile: true }), cdp = await page.context().newCDPSession(page), third = async () => (await lefts(page))[2], scrolled = () => page.evaluate(() => scrollY);
+    await page.evaluate(() => { document.body.style.minHeight = "3000px"; document.body.style.placeContent = "start"; }); await page.waitForFunction(() => !player.playing());
+    const box = (await page.locator('[data-part="three"]').boundingBox())!, x = box.x + 10, y = box.y + 15, touch = (type: string, ...touchPoints: object[]) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints } as never);
+    const swipe = async (then: () => Promise<unknown> = async () => {}) => { await touch("touchStart", { x, y }); await then(); for (let d = 4; d <= 80; d += 4) { await touch("touchMove", { x, y: y - d }); await page.waitForTimeout(8); } await touch("touchEnd"); await page.waitForTimeout(400); };
+    await swipe(); expect(await scrolled()).toBeGreaterThan(30); expect(await third()).toBe(10);
+    // The page is read again while the finger is on its way.
+    await page.evaluate(() => scrollTo(0, 0)); await swipe(() => page.evaluate(() => player.refresh())); expect(await scrolled()).toBeGreaterThan(30); expect(await third()).toBe(10);
+    // A tap switches it on, and so does a finger that stays.
+    await page.evaluate(() => scrollTo(0, 0)); await touch("touchStart", { x, y }); await touch("touchEnd"); await expect.poll(third).toBe(14);
+    await page.evaluate(() => { void player.seek(400); }); await expect.poll(third).toBe(10); await touch("touchStart", { x, y }); await expect.poll(third).toBe(14); await touch("touchEnd");
+    await page.close(); clean();
+  });
+
+  it("lets go of a press only for the pointer or key that began it, and for a cancel or a lost focus", async () => {
+    const { page } = await fromDisk(exportMotionHtml(good(toggles())), { hasTouch: true }), cdp = await page.context().newCDPSession(page), box = (await page.locator('[data-part="three"]').boundingBox())!;
+    const button = { x: box.x + 20, y: box.y + 15, id: 1 }, other = { x: box.x + 200, y: box.y + 15, id: 2 }, touch = (type: string, ...touchPoints: object[]) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints } as never), third = async () => (await lefts(page))[2];
+    const holds = async () => { await page.waitForTimeout(250); expect(await third()).toBe(14); }, comes = (x: number) => expect.poll(third, { timeout: 5000 }).toBe(x);
+    await page.waitForFunction(() => !player.playing());
+    // Two fingers: the second one comes and goes beside the button. A tap leaves no hover behind.
+    await touch("touchStart", button); await comes(14); await touch("touchStart", button, other); await touch("touchMove", button); await holds(); await touch("touchEnd"); await comes(10); await page.waitForTimeout(500); expect(await third()).toBe(10);
+    await touch("touchStart", button); await comes(14); await touch("touchCancel"); await comes(10); await page.waitForTimeout(500); expect(await third()).toBe(10);
+    // Keyboard: another key, or the mouse beside it.
+    await page.focus('[data-part="two"]'); await page.keyboard.press("Tab"); await comes(20);
+    await page.keyboard.down(" "); await comes(14); await page.keyboard.press("Shift"); await holds();
+    await page.evaluate(() => window.dispatchEvent(new window.PointerEvent("pointerup", { pointerId: 1 }))); await holds(); await page.keyboard.up(" "); await comes(20);
+    await page.keyboard.down("Enter"); await comes(14); await page.evaluate(() => document.activeElement.blur()); await comes(10); await page.keyboard.up("Enter");
+    // Mouse and pen: a key that is let go meanwhile.
+    for (const pointerType of ["mouse", "pen"]) {
+      const at = (type: string, p: { x: number; y: number }) => cdp.send("Input.dispatchMouseEvent", { type, x: p.x, y: p.y, button: type === "mouseMoved" ? "none" : "left", clickCount: 1, pointerType } as never);
+      await at("mouseMoved", button); await comes(20); await at("mousePressed", button); await comes(14); await page.keyboard.press("Shift"); await holds();
+      await at("mouseReleased", button); await comes(20); await at("mouseMoved", { x: 690, y: 490 }); await comes(10);
+    }
+    await page.close(); clean();
+  }, 60_000);
+
+  it.each(["owned", "shared"])("shows the hover again after a press on it, and rest after leaving (parts: %s)", async (kind) => {
+    const s = toggles(); if (kind === "shared") { s.interactions = s.interactions.slice(3).map(({ owns: _, ...i }) => i); }
+    // Where the press starts does not look like rest here, and leaving still does.
+    s.tracks.at(-1)!.keys[2]!.v = 6;
+    for (const reducedMotion of [undefined, "reduce"] as const) {
+      const { page } = await fromDisk(exportMotionHtml(good(s)), reducedMotion && { reducedMotion }), third = async () => (await lefts(page))[2], comes = async (x: number) => { await expect.poll(third, { timeout: 5000 }).toBe(x); await page.waitForTimeout(200); expect(await third()).toBe(x); };
+      const over = () => page.hover('[data-part="three"]'), away = () => page.mouse.move(690, 490);
+      for (let n = 0; n < 2; n++) { await over(); await comes(20); await page.mouse.down(); await comes(14); await page.mouse.up(); await comes(20); await away(); await comes(10); }
+      await over(); await page.mouse.down(); await comes(14); await away(); await comes(14); await page.mouse.up(); await comes(10);
+      // Leaving while the press is still on its way back.
+      await over(); await page.mouse.down(); await comes(14); await page.mouse.up(); await away(); await comes(10);
+      // A time that was set stays, whatever is let go after it.
+      await over(); await page.mouse.down(); await comes(14); await page.evaluate(() => player.seek(400)); await page.mouse.up(); await page.waitForTimeout(300); expect(await page.evaluate(() => player.currentMs())).toBe(400);
+      await page.close();
+    }
+    // A finger never hovers, so nothing comes back after it.
+    const { page } = await fromDisk(exportMotionHtml(good(s)), { hasTouch: true }), third = async () => (await lefts(page))[2], box = (await page.locator('[data-part="three"]').boundingBox())!, cdp = await page.context().newCDPSession(page);
+    const touch = (type: string, ...touchPoints: object[]) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints } as never);
+    for (let n = 0; n < 2; n++) {
+      await touch("touchStart", { x: box.x + 20, y: box.y + 15 }); await expect.poll(third, { timeout: 5000 }).toBe(14); await touch("touchEnd");
+      await expect.poll(third, { timeout: 5000 }).not.toBe(14); await page.waitForTimeout(700); expect(await third()).toBe(10);
+    }
+    await page.close();
+    clean();
+  }, 60_000);
+
+  it("keeps a press through new copy in the component, and lets go of it after", async () => {
+    const s = toggles(); s.html = s.html.replace('data-part="panel">', 'data-part="panel"><p data-part="note" data-slot="note"></p>'); s.styles.note = { position: "absolute", left: 200, top: 10, width: 80, height: 20 }; s.fit.note = { mode: "shrink" }; s.slots.push({ id: "note", kind: "text", value: "Hello" });
+    const { page } = await hydrated(exportMotionReact(good(s)), "Toggles", [{}]), third = async () => (await lefts(page, "#n0 .sm-stage"))[2], comes = (x: number) => expect.poll(third, { timeout: 5000 }).toBe(x);
+    const redraw = async (note: string) => { await page.evaluate((n) => window.draw([{ note: n }]), note); await page.waitForFunction((n) => document.querySelector('[data-part="note"]').textContent === n, note); await page.waitForTimeout(100); };
+    await page.hover('#n0 [data-part="three"]'); await comes(20); await page.mouse.down(); await comes(14); await redraw("One"); expect(await third()).toBe(14); await page.mouse.up(); await comes(20); await page.mouse.move(690, 490); await comes(10);
+    await page.focus('#n0 [data-part="three"]'); await page.keyboard.down("Enter"); await comes(14); await redraw("Two"); await page.keyboard.press("Shift"); await page.waitForTimeout(200); expect(await third()).toBe(14); await page.keyboard.up("Enter"); await expect.poll(third, { timeout: 5000 }).not.toBe(14);
+    expect(await page.evaluate(() => window.errors)).toEqual([]); await page.close(); clean();
+  }, 60_000);
+
+  const make = (...interactions: object[]) => exportMotionHtml(good({ ...card(), markers: marks(["a", 0], ["b", 200], ["c", 400]), interactions })), click = { id: "c", trigger: "click", part: "card", from: "a", to: "b" };
+  const hold = (page: Page, part: string, key: string) => page.evaluate(([p, k]) => { const el = document.querySelector(`[data-part="${p}"]`); el.focus(); return [false, true, true].map((repeat) => !el.dispatchEvent(new window.KeyboardEvent("keydown", { key: k, repeat, bubbles: true, cancelable: true }))); }, [part, key]);
+  it("answers a key that is kept down once, and never scrolls the page with it", async () => {
+    const { page } = await fromDisk(make(click)), settled = (ms: number) => page.waitForFunction((t) => player.currentMs() === t && !player.playing(), ms, { timeout: 3000 });
+    expect(await hold(page, "card", " ")).toEqual([true, true, true]); await settled(200); expect(await hold(page, "card", "Enter")).toEqual([true, true, true]); await settled(0); await page.close();
+    // A button repeats Enter by itself.
+    const native = await fromDisk(make({ ...click, part: "add" })); await native.page.focus('[data-part="add"]'); for (let i = 0; i < 4; i++) await native.page.keyboard.down("Enter"); await native.page.keyboard.up("Enter"); await native.page.waitForFunction(() => player.currentMs() === 200 && !player.playing(), undefined, { timeout: 3000 }); await native.page.close();
+    clean();
+  });
+  it("does not scroll the page while a part that is no button is pressed with Space", async () => {
+    const press = await fromDisk(make({ ...click, trigger: "press" })); expect(await hold(press.page, "card", " ")).toEqual([true, true, true]); await press.page.waitForFunction(() => player.currentMs() === 200); await press.page.close(); clean();
+  });
+
+  it("names a part that is clicked or pressed a button, whatever else it reacts to", async () => {
+    const hover = { id: "h", trigger: "hover", part: "card", from: "a", to: "b" }, act = (trigger: string) => ({ id: "x", trigger, part: "card", from: "b", to: "c" }), look = (page: Page) => page.evaluate(() => { const el = document.querySelector('[data-part="card"]'); return [el.getAttribute("role"), el.getAttribute("tabindex")]; });
+    const plain = card(); plain.html = plain.html.replace('role="group" ', "");
+    for (const [html, role, ...interactions] of [[plain.html, "button", hover, act("click")], [plain.html, "button", act("press"), hover], [plain.html, null, hover], [card().html, "group", hover, act("click")]] as const) {
+      const { page } = await fromDisk(exportMotionHtml(good({ ...plain, html, markers: marks(["a", 0], ["b", 200], ["c", 400]), interactions })));
+      expect(await look(page)).toEqual([role, "0"]); await page.evaluate(() => player.refresh()); expect(await look(page)).toEqual([role, "0"]); await page.evaluate(() => player.destroy()); expect(await look(page)).toEqual([role === "group" ? "group" : null, null]); await page.close();
+    }
+    clean();
+  });
 
   /** A font that comes with Next.js, so that none is kept here. */
   const testFont = () => { const dir = join(dirname(need.resolve("next/package.json")), "dist/compiled/@vercel/og"); return readFileSync(join(dir, readdirSync(dir).find((f) => f.endsWith(".ttf"))!)); };

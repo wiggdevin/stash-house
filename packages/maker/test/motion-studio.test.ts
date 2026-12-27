@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -9,10 +10,12 @@ import { MOTION_STUDIO_LIMITS, MotionStudioEditSchema, MotionStudioSpecSchema, c
 import { applyMotionEdit, applyMotionUndo, brandOf, exportMotionHtml, exportMotionReact, memberCounts, motionAssets, originalsLeft, motionPage, readMotionMarkup, renderMotion, validateMotionSpec } from "../src/motion-studio";
 import { motionCss } from "../src/motion-studio/compile";
 import { motionFonts } from "../src/motion-studio/fonts";
-import { easeAt, mixColor, motionAt, motionStyle, planMotion, splitText, springAt, staggerDelay, stretchMatrix, valueAt } from "../src/motion-studio/runtime";
+import { easeAt, mixColor, motionAt, motionStyle, planMotion, splitText, springAt, staggerDelay, startMs, stretchMatrix, valueAt } from "../src/motion-studio/runtime";
 import * as embedded from "../src/motion-studio/runtime.generated";
 import { EMBED_FILE, buildEmbed } from "../scripts/embed-motion-runtime";
-import { HALVES, ad, card } from "./fixtures/motion-studio";
+import { HALVES, ad, card, toggles } from "./fixtures/motion-studio";
+import { treeOf } from "../src/motion-studio/score/names";
+import { uncheckedOf } from "../src/motion-studio/score/unchecked";
 
 const good = (spec: unknown): MotionStudioSpec => { const r = validateMotionSpec(spec); if (!r.ok) throw new Error(r.errors.map((e) => e.message).join("\n")); return r.spec; };
 const errorsOf = (spec: unknown): string => { const r = validateMotionSpec(spec); return r.ok ? "" : r.errors.map((e) => e.message).join("\n"); };
@@ -22,6 +25,134 @@ const refusal = (spec: MotionStudioSpec, edit: MotionStudioEdit): string => { co
 const states = (spec: MotionStudioSpec, times: number[]) => { const { doc } = renderMotion(spec, {}), plan = planMotion(doc, memberCounts(spec, readMotionMarkup(spec.html).markup)); return times.map((t) => motionAt(doc, plan, t)); };
 const track = (spec: MotionStudioSpec, id: string): MotionStudioTrack => spec.tracks.find((k) => k.id === id)!;
 const patched = (patch: Extract<MotionStudioEdit, { op: "patch" }>["patch"], parts = ["row-b"]): MotionStudioEdit => ({ op: "patch", parts, patch });
+
+describe("parts with states of their own", () => {
+  it("leaves a spec without owns byte for byte as it was", () => {
+    const hash = (spec: MotionStudioSpec) => createHash("sha256").update(JSON.stringify(renderMotion(good(spec), {}))).digest("hex");
+    expect([hash(ad()), hash(card())]).toEqual(["d3fe89244396608678e1b2465227539904ab72d4831b709a8b40ca6b6893e112", "876149212bdfe47294d8e1cb20597063d0a3fd175fbe86fef5bb7b297dcf37c0"]);
+  });
+
+  it("gives each owns list a clock that rests where its earliest state starts, and shows it at rest at any time", () => {
+    const spec = good(toggles()), { doc, css } = renderMotion(spec, {}), { markup } = readMotionMarkup(spec.html), plan = planMotion(doc, memberCounts(spec, markup));
+    expect(doc.clocks).toEqual([{ rest: 500, owns: ["one"] }, { rest: 1100, owns: ["two"] }, { rest: 1700, owns: ["three"] }]);
+    expect(doc.interactions.map((i) => i.clock)).toEqual([undefined, 0, 1, 2, 2]); expect(css).not.toContain("translate(100px");
+    for (const ms of [0, 800, 2100, 3000]) expect([motionAt(doc, plan, ms).one!.x, motionAt(doc, plan, ms).three!.x]).toEqual([0, 0]);
+    expect(motionAt(doc, plan, 400, [1100, 1400, 2100])).toMatchObject({ one: { x: 100 }, two: { x: 50 }, three: { x: 4 }, panel: { opacity: 1 } });
+    const tree = treeOf(spec, markup); expect([tree.moves("panel"), tree.moves("one")]).toEqual([true, false]);
+  });
+
+  it("says with a score that owned states were not checked", () => {
+    const notes = (spec: MotionStudioSpec) => { const { markup } = readMotionMarkup(spec.html); return uncheckedOf(spec, markup, treeOf(spec, markup), []).join("\n"); };
+    expect(notes(good(toggles()))).toContain("Interactive states are not checked by measuring, and no frame of the timeline shows them: one, two, three.");
+    expect(notes(good(card()))).not.toContain("Interactive states");
+  });
+
+  it("covers the letters of an owned split part", () => {
+    const s = toggles(); s.html = s.html.replace('aria-label="One"></button>', 'aria-label="One"></button><p data-part="word">on</p>');
+    s.splits = { word: { by: "characters" } }; s.fit = { word: { mode: "shrink" } }; s.styles.word = { width: 60, height: 20 };
+    s.tracks.push({ id: "word-up", target: { group: "word" }, prop: "y", keys: [{ t: 500, v: 0 }, { t: 900, v: -8 }], source: { status: "estimated" } }); s.interactions[1]!.owns = ["one", "word"];
+    const spec = good(s), { doc } = renderMotion(spec, {}), plan = planMotion(doc, memberCounts(spec, readMotionMarkup(spec.html).markup));
+    expect(motionAt(doc, plan, 900)["word.1"]!.y).toBe(0); expect(motionAt(doc, plan, 0, [900])["word.1"]!.y).toBe(-8);
+  });
+
+  it("takes longer copy on an owned staggered split, and says which letters come late", () => {
+    const s = toggles(); s.html = s.html.replace('aria-label="One"></button>', 'aria-label="One"></button><p data-part="word" data-slot="word"></p>');
+    s.splits = { word: { by: "characters" } }; s.fit = { word: { mode: "shrink" } }; s.styles.word = { width: 60, height: 20 }; s.slots.push({ id: "word", kind: "text", value: "on" });
+    s.tracks.push({ id: "word-up", target: { group: "word" }, prop: "y", keys: [{ t: 500, v: 0 }, { t: 900, v: -8 }], stagger: { eachMs: 60 }, source: { status: "estimated" } }); s.interactions[1]!.owns = ["one", "word"];
+    const { spec } = apply(good(s), { op: "copy", target: { slot: "word" }, value: "a much longer word" }), r = validateMotionSpec(spec);
+    expect(r.ok && r.warnings.map((w) => w.message)).toContain('word: the last members of track "word-up" finish at 1740 ms, after its states end at 1100 ms; shorten the copy or the stagger');
+  });
+
+  it("remarks on a part left out of owns that moves with the control, and on a click that shares its list with a hover", () => {
+    const warnings = (s: MotionStudioSpec) => { const r = validateMotionSpec(s); expect(r.ok).toBe(true); return r.warnings.map((w) => w.message).join("\n"); };
+    expect(warnings(toggles())).toBe("");
+    const knob = toggles(); knob.html = knob.html.replace('aria-label="One"></button>', 'aria-label="One"><span data-part="knob"></span></button>'); knob.styles.knob = { width: 8, height: 8 };
+    const slide = { id: "knob-on", target: { part: "knob" }, prop: "x" as const, keys: [{ t: 500, v: 0 }, { t: 700, v: 4 }, { t: 900, v: 8 }], source: { status: "estimated" as const } };
+    knob.tracks.push(slide);
+    expect(warnings(knob)).toBe('knob: it is inside "one" and moves during its states, but owns does not name it, so using the control never moves it; add it to owns');
+    slide.keys = [{ t: 0, v: 0 }, { t: 400, v: 8 }]; expect(warnings(knob)).toBe("");
+    const shared = toggles(); shared.interactions[3]!.trigger = "click";
+    expect(warnings(shared)).toContain("a click keeps its state, and a press with the same owns list throws it away");
+  });
+
+  it("does not let the order of the interactions choose where the piece waits", () => {
+    const s = toggles(); delete s.stillAt; s.interactions = [s.interactions[3]!, { id: "start", trigger: "click", part: "panel", from: "ready", to: "a" }];
+    s.tracks = s.tracks.filter((t) => t.id === "three-states"); s.tracks[0]!.keys.length = 2; s.tracks.push({ id: "panel-go", target: { part: "panel" }, prop: "x", keys: [{ t: 400, v: 0 }, { t: 500, v: 5 }], source: { status: "estimated" } });
+    const { doc } = renderMotion(good(s), {});
+    expect([startMs(doc), doc.stillMs]).toEqual([400, 400]);
+  });
+
+  it("refuses owns that names nothing, moves nothing, moves at other times, or is owned twice", () => {
+    const change = (fn: (s: MotionStudioSpec) => void) => { const s = toggles(); fn(s); return errorsOf(s); };
+    expect(change((s) => { s.interactions[1]!.owns = ["gone"]; })).toContain('no element with data-part="gone"');
+    expect(change((s) => { s.interactions[1]!.owns = ["one", "panel"]; })).toContain("apart from");
+    expect(change((s) => { s.interactions[2]!.owns = ["one", "two"]; })).toContain("apart from");
+    expect(change((s) => { s.tracks = s.tracks.filter((k) => k.id !== "one-on"); })).toContain("no track changes it");
+    expect(change((s) => { s.tracks.push({ id: "one-in", target: { part: "one" }, prop: "opacity", keys: [{ t: 0, v: 0 }, { t: 300, v: 1 }], source: { status: "estimated" } }); })).toContain("changes only inside its states, 500 to 1100 ms");
+    expect(change((s) => { delete s.interactions[1]!.part; })).toContain("owns is only for");
+    expect(change((s) => { s.interactions[0]!.owns = ["panel"]; })).toContain("owns is only for");
+    expect(change((s) => { s.html = s.html.replace('aria-label="One"></button>', 'aria-label="One"><video data-part="film" data-slot="film"></video></button>'); s.styles.film = { width: 10, height: 10 }; s.slots.push({ id: "film", kind: "video", media: null, alt: "Film", provenance: { from: "user" } }); })).toContain("holds footage");
+  });
+
+  it("refuses owns that names a part twice, or more parts than one control moves", () => {
+    const owning = (owns: string[]) => { const s = toggles(); s.interactions[1]!.owns = owns; return errorsOf(s); }, many = (n: number) => Array.from({ length: n }, (_, i) => `p${i}`);
+    expect(owning(["one", "one"])).toContain('owns names "one" twice');
+    expect(owning(many(65))).toContain("owns can name 64 parts at most"); expect(owning(many(64))).not.toContain("at most");
+  });
+
+  it("remarks on a part left out of owns that changes at the very end of its states, and not on one that starts there", () => {
+    const warnings = (keys: MotionStudioTrack["keys"], prop: "text" | "x" = "x") => {
+      const s = toggles(); s.html = s.html.replace('aria-label="One"></button>', 'aria-label="One"><span data-part="knob">Off</span></button>'); s.styles.knob = { width: 20, height: 8 }; s.fit = { knob: { mode: "shrink" } };
+      s.tracks.push({ id: "knob-on", target: { part: "knob" }, prop, keys, source: { status: "estimated" } }); const r = validateMotionSpec(s); return r.ok ? r.warnings.map((w) => w.message).join("\n") : r.errors.map((e) => e.message).join("\n");
+    };
+    expect(warnings([{ t: 0, v: "Off" }, { t: 1100, v: "On" }], "text")).toContain("owns does not name it"); expect(warnings([{ t: 0, v: 0 }, { t: 1100, v: 4, ease: "hold" }])).toContain("owns does not name it");
+    expect(warnings([{ t: 1100, v: 0 }, { t: 1300, v: 4 }])).not.toContain("owns does not name it"); expect(warnings([{ t: 0, v: 0 }, { t: 500, v: 4, ease: "hold" }])).not.toContain("owns does not name it");
+  });
+
+  it("lets the words of an owned split part be cleared, and typed again", () => {
+    const s = toggles(); s.html = s.html.replace('aria-label="One"></button>', 'aria-label="One"></button><p data-part="word" data-slot="word"></p>');
+    s.splits = { word: { by: "characters" } }; s.fit = { word: { mode: "shrink" } }; s.styles.word = { width: 60, height: 20 }; s.slots.push({ id: "word", kind: "text", value: "on" });
+    s.tracks.push({ id: "word-up", target: { group: "word" }, prop: "y", keys: [{ t: 500, v: 0 }, { t: 900, v: -8 }], source: { status: "estimated" } }); s.interactions[1]!.owns = ["one", "word"];
+    const empty = apply(good(s), { op: "copy", target: { slot: "word" }, value: "" }).spec; expect(apply(empty, { op: "copy", target: { slot: "word" }, value: "off" }).spec.slots[0]).toMatchObject({ value: "off" });
+    s.tracks.pop(); expect(errorsOf(s)).toContain("no track changes it"); s.slots[0] = { id: "word", kind: "text", value: "" }; expect(errorsOf(s)).toContain("no track changes it");
+  });
+
+  it("checks where the track of an owned split without words changes", () => {
+    const s = toggles(); s.html = s.html.replace('aria-label="One"></button>', 'aria-label="One"></button><p data-part="word" data-slot="word"></p>');
+    s.splits = { word: { by: "characters" } }; s.fit = { word: { mode: "shrink" } }; s.styles.word = { width: 60, height: 20 }; s.interactions[1]!.owns = ["one", "word"];
+    const keys = (from: number, to: number, v: number) => { s.tracks = [...s.tracks.filter((k) => k.id !== "word-up"), { id: "word-up", target: { group: "word" }, prop: "y", keys: [{ t: from, v: 0 }, { t: to, v }], stagger: { eachMs: 40, from: "first" }, source: { status: "estimated" } }]; };
+    for (const value of ["on", ""]) {
+      s.slots = [{ id: "word", kind: "text", value }];
+      keys(100, 900, -8); expect(errorsOf(s), value).toContain('track "word-up" changes y from 100 to 900 ms'); keys(500, 900, 0); expect(errorsOf(s), value).toContain("no track changes it"); keys(500, 900, -8); good(s);
+    }
+  });
+
+  it("asks nothing new of a split without words that no interaction owns", () => {
+    const s = toggles(); s.html = s.html.replace('aria-label="One"></button>', 'aria-label="One"></button><p data-part="word" data-slot="word"></p>');
+    s.splits = { word: { by: "characters" } }; s.fit = { word: { mode: "shrink" } }; s.styles.word = { width: 60, height: 20 }; s.slots.push({ id: "word", kind: "text", value: "" });
+    s.tracks.push({ id: "word-up", target: { group: "word" }, prop: "y", keys: [{ t: 100, v: 0 }, { t: 900, v: 0 }], stagger: { eachMs: 40, from: "first" }, source: { status: "estimated" } });
+    good(s); s.interactions[1]!.owns = ["one", "word"]; expect(errorsOf(s)).toContain("no track changes it");
+    // Every spec stored before there was owns is one without it.
+    for (const i of s.interactions) delete i.owns; good(s);
+  });
+
+  it("edits the colour and the words of an owned part as they show, at rest, whatever the time", () => {
+    const s = toggles(); s.html = s.html.replace('aria-label="One"></button>', 'aria-label="One"></button><p data-part="word">Off</p>'); s.styles.word = { width: 60, height: 20 }; s.fit = { word: { mode: "shrink" } };
+    s.tracks.push({ id: "paint", target: { part: "one" }, prop: "background", keys: [{ t: 500, v: "#2563eb" }, { t: 1100, v: "#111111", ease: "linear" }], source: { status: "estimated" } }, { id: "say", target: { part: "word" }, prop: "text", keys: [{ t: 0, v: "Off" }, { t: 800, v: "On" }], source: { status: "estimated" } });
+    s.interactions[1]!.owns = ["one", "word"]; const spec = good(s), values = (r: MotionStudioSpec, id: string) => track(r, id).keys.map((k) => k.v);
+    expect(states(spec, [1100])[0]).toMatchObject({ word: { text: "Off" } });
+    expect(values(apply(spec, { op: "color", parts: ["one"], prop: "background", value: "#00aa00", atMs: 1100 }).spec, "paint")).toEqual(["#00aa00", "#111111"]);
+    expect(values(apply(spec, { op: "copy", target: { part: "word" }, value: "No", atMs: 1100 }).spec, "say")).toEqual(["No", "On"]);
+  });
+
+  it("renames what is owned with a new brand, and a patch cannot take an owned part away", () => {
+    const branded = toggles(); branded.brand = { name: "Orla", colors: {}, fonts: {} };
+    const named = good(JSON.parse(JSON.stringify(branded).replaceAll('"one"', '"orla-one"').replaceAll('data-part=\\"one\\"', 'data-part=\\"orla-one\\"'))), renamed = apply(named, { op: "rebrand", name: "Marl" }).spec;
+    expect(renamed.interactions[1]!.part).not.toContain("orla"); expect(renamed.interactions[1]!.owns).toEqual([renamed.interactions[1]!.part]);
+    const spec = good(toggles());
+    expect(refusal(spec, patched({ html: { panel: '<div data-part="panel"></div>' } }, ["panel"]))).toContain('data-part="one"');
+  });
+});
 
 describe("the player's values", () => {
   it("gives the same picture whatever was shown before", () => {

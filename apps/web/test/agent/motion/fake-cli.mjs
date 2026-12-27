@@ -64,5 +64,5 @@ async function work(codex) {
     writeFileSync(join(files, "pids.tmp"), JSON.stringify([process.pid, child.pid, mcp.pid])); renameSync(join(files, "pids.tmp"), join(files, "pids.json"));
     setInterval(() => {}, 1000);
   } else if (plan.cutOff) process.exit(0); // gone without saying it is done
-  else { out(codex ? { type: "turn.completed" } : { type: "result", subtype: "success", is_error: false, result: "Done." }); mcp.stdin.end(); process.exitCode = plan.exit ?? 0; }
+  else { out(codex ? { type: "turn.completed" } : { type: "result", subtype: "success", is_error: false, result: "Done." }); mcp.stdin.end(); process.exitCode = plan.exit ?? 0; if (plan.lingerMs) setTimeout(() => {}, plan.lingerMs); }
 }

@@ -29,6 +29,13 @@ describe("motion MCP server", () => {
     }
     expect((await connect(() => Response.json({}))).getInstructions()).toBe(motionInstructions(config.tools));
   });
+  it("tells an original run nothing about getting the video back", async () => {
+    const all = MOTION_TOOL_NAMES, mine = await connect(() => Response.json({}), { ...config, tools: [...all], mode: "original" });
+    const text = `${mine.getInstructions()} ${JSON.stringify((await mine.listTools()).tools)}`.replace(/\b(?:notRecreated|recreated)\b/g, "");
+    expect(mine.getInstructions()).toBe(motionInstructions([...all], "original"));
+    expect(text).not.toMatch(/\brecreat|rebuil|reconstruct|replicat|similarit|side by side|\b(?:match\w*|compar\w*|differ\w*)\b[^.]{0,60}\bvideo|\bvideo\b[^.]{0,60}\b(?:match\w*|compar\w*)/i);
+    expect(motionInstructions([...all])).toMatch(/recreat|reference video/i);
+  });
   it("tells a call that never arrived from one without a readable answer, and has the model look before it sends work again", async () => {
     const all = { ...config, tools: ["motion_get_brief", "motion_view_frames", "motion_submit_spec", "motion_report_audit"] as MotionMcpConfig["tools"] };
     const said = async (reply: () => Response, name = "motion_submit_spec") => {
@@ -72,6 +79,7 @@ describe("motion MCP server", () => {
     for (const bad of [{ STASH_API: "http://example.com/api" }, { STASH_MOTION_RUN: `r_${"a".repeat(32)}` }, { STASH_MOTION_TOOLS: "motion_get_brief,search_library" }, { STASH_MOTION_CREDENTIAL_FILE: "/nonexistent" }, { STASH_MOTION_CALLS: "" }, { STASH_MOTION_CALLS: "0" }, { STASH_MOTION_CALLS: "many" }])
       expect(() => readMotionConfig({ ...env, ...bad })).toThrow();
     const open = join(temp(), "credential"); writeFileSync(open, config.credential, { mode: 0o644 });
+    expect([readMotionConfig(env)!.mode, readMotionConfig({ ...env, STASH_MOTION_MODE: "original" })!.mode]).toEqual([undefined, "original"]);
     expect(() => readMotionConfig({ ...env, STASH_MOTION_CREDENTIAL_FILE: open })).toThrow(/credential/);
   });
   it("is out of reach for chat and for outside pairings", () => {

@@ -5,6 +5,9 @@ import { MOTION_STUDIO_LIMITS, MotionStudioPartRefSchema } from "./motion-studio
 export const MOTION_MCP_NAME = "stash_motion";
 export const MotionRoleSchema = z.enum(["maker", "auditor"]);
 export type MotionRole = z.infer<typeof MotionRoleSchema>;
+/** Recreate the video, or make something original with the video as a motion reference. */
+export const MotionModeSchema = z.enum(["recreate", "original"]);
+export type MotionMode = z.infer<typeof MotionModeSchema>;
 
 export interface MotionModelEntry {
   readonly id: string; readonly label: string; readonly provider: "claude" | "gpt" | "gemini" | "deepseek";
@@ -49,7 +52,8 @@ export const MOTION_SHEET_FRAMES_MAX = 9, MOTION_FINDINGS_MAX = 60;
 /** `spec` and `patch` stay loose here: the server checks them and answers with the few places that are wrong, not with a schema dump. */
 export const MOTION_TOOL_INPUTS = {
   motion_get_brief: z.object({ page: z.number().int().min(1).max(2000).default(1).describe("page number, from 1; page 1 says how many there are") }),
-  motion_view_frames: z.object({ timesMs: z.array(z.number().min(0).max(120_000)).min(1).max(MOTION_SHEET_FRAMES_MAX).describe(`1 to ${MOTION_SHEET_FRAMES_MAX} times in milliseconds; they come back labelled with their number and time`) }),
+  motion_view_frames: z.object({ timesMs: z.array(z.number().min(0).max(120_000)).min(1).max(MOTION_SHEET_FRAMES_MAX).describe(`1 to ${MOTION_SHEET_FRAMES_MAX} times in milliseconds; they come back labelled with their number and time`),
+    interaction: z.string().min(1).max(80).optional().describe("the id of an interaction in the stored spec: shows the stored piece alone at these times, which lie between its two markers, with everything else at rest when it owns parts") }),
   motion_submit_spec: z.object({ baseRevision: revision.describe("the revision your work started from"), spec: z.looseObject({}).describe("the whole motion spec, as the brief describes it") }),
   motion_patch_spec: z.object({
     baseRevision: revision.describe("the revision your work started from"),
@@ -71,6 +75,12 @@ export const MOTION_TOOL_INPUTS = {
   }),
 } as const;
 export type MotionToolName = keyof typeof MOTION_TOOL_INPUTS;
+/** What the model is shown of a tool's input. An Original project has no video to differ from, so its auditor is asked in other words for the same report. */
+export function motionToolInput(tool: MotionToolName, mode: MotionMode) {
+  if (mode !== "original" || tool !== "motion_report_audit") return MOTION_TOOL_INPUTS[tool];
+  const report = MOTION_TOOL_INPUTS.motion_report_audit, finding = report.shape.findings.element;
+  return report.extend({ findings: z.array(finding.extend({ issue: finding.shape.issue.describe("what is wrong, and what you saw that shows it"), part: finding.shape.part.describe("the part of the spec it is about; for something the request asks for and the piece lacks, the part it should be in or beside") })).max(MOTION_FINDINGS_MAX) });
+}
 export const MOTION_TOOL_NAMES = Object.keys(MOTION_TOOL_INPUTS) as MotionToolName[];
 /** A tool name as a stored run keeps it, for the same reason as StoredMotionModelSchema. */
 export const StoredMotionToolSchema = z.string().regex(/^motion_[a-z_]{1,60}$/);
