@@ -37,8 +37,9 @@ Code is the source; this note holds the rules it must keep.
   never owned. Stagger may push late members past the states; that, an unlisted part moving inside an owned one and a
   click that shares its list with a hover or press are stored as warnings. `seek` puts every clock back to rest, so the
   timeline, plain stills, MP4 and score show owned parts at rest. Their states are never measured, as `unchecked` says.
-  Models look at them with `motion_view_frames` and the id of an interaction, which draws the stored piece alone at rest
-  with that one at the times asked for (`seek(ms, of)`). It does not count as a look at the video.
+  Models look at them with `motion_view_frames` and the id of an interaction, which draws the stored piece alone at the
+  times asked for (`seek(ms, of)`), with everything else at rest when it owns parts. It does not count as a look at the
+  video. An auditor is told how many looks it has, and to keep some for plain frames.
 - The player keeps plain facts of what a visitor holds (which pointer is over or pressed a part, which key did, whether
   the focus is in it) and works out from them what each clock shows: the newest that is held, else rest. A hover goes
   under a press on the same part or inside it, and of parts in each other the inner one is on top. Everything that ends
@@ -66,8 +67,9 @@ Code is the source; this note holds the rules it must keep.
   not measured. States here are not load, loop, scroll, the view that begins a piece or anything that plays from the
   start; they begin no later than the video ends, one goes past it, and the timeline ends with the last of them. What plays
   by itself has ended with the video, and a loop not before it. Else the whole timeline is rendered and the length fails.
-- A project opens with the maker, auditor and fix rounds of the person's newest run (`last` in `projects.ts`; more than one
-  round is a row in `motion_run_rounds`). One that is gone is named, and never replaced without a word.
+- A project opens with the maker, auditor and fix rounds of the person's newest run that made something (`last` in
+  `projects.ts`; more than one round is a row in `motion_run_rounds`), or of the run it follows. One that is gone is
+  named, for a followed run once that is over, and never replaced without a word.
 - With no auditor, the maker gets one fix round (`loop.ts`) when its stored version is a measured miss with a correction
   the run can act on, or (for a run on the whole piece) has an interaction warning, which starts it whatever the score
   says. The measured score alone starts none for a pass or a score that is missing or not full. It is an
@@ -78,7 +80,8 @@ Code is the source; this note holds the rules it must keep.
 - A project is made as a recreation of its video or as an original piece, and never changes. Only an original one has a
   row (`motion_project_modes`), so every older project is a recreation. An original one needs a request, and its video is
   a motion reference: it has no scoring job and no score (a stored number is not read), takes no picture or footage from
-  the video, and copies no logo, brand, words or characters. Its makers get no word of getting the video back, only the
+  the video, and copies no logo, brand, words or characters. An older version that breaks this comes back neither by
+  Restore nor by Undo. Its makers get no word of getting the video back, only the
   measurement as facts about its movement. Its auditor judges the piece against the request and sees the piece alone,
   so it can't tell what was copied; without one the screen says "Not audited". A maker's fix round, after findings or
   with no auditor, also sees its own piece in place of the video. The spec's report keeps its field names,

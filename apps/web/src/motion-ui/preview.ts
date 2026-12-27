@@ -7,12 +7,18 @@ export function copyText(spec: MotionStudioSpec, el: import("@stash/maker/motion
   return text.replaceAll("{brand.name}", () => spec.brand?.name ?? "");
 }
 
+/** What a picture or video shows, in the words kept with its slot. */
+function altOf(spec: MotionStudioSpec, el: import("@stash/maker/motion-studio").MotionEl) {
+  const slot = spec.slots.find(s => s.id === el.slot);
+  return slot && "alt" in slot ? slot.alt.trim() : "";
+}
+
 /** All words a visitor reads in a part, on one line. Words of parts next to each other are kept apart. */
 function wordsIn(spec: MotionStudioSpec, el: import("@stash/maker/motion-studio").MotionEl): string {
   const inside = (e: typeof el): string => {
-    const own = e === el ? "" : e.attrs.find(([key]) => key === "aria-label" || key === "alt")?.[1].trim();
+    const own = e === el ? "" : e.attrs.find(([key]) => key === "aria-label")?.[1].trim();
     if (e.attrs.some(([key, value]) => key === "aria-hidden" && value === "true")) return "";
-    const text = own || (e.slot ? copyText(spec, e) : e.children.map(c => typeof c === "string" ? c : c.tag === "br" ? " " : inside(c)).join(""));
+    const text = own || (e.slot ? altOf(spec, e) || copyText(spec, e) : e.children.map(c => typeof c === "string" ? c : c.tag === "br" ? " " : inside(c)).join(""));
     return e.part ? ` ${text} ` : text;
   };
   return inside(el).replaceAll("{brand.name}", () => spec.brand?.name ?? "").replace(/\s+/g, " ").trim();

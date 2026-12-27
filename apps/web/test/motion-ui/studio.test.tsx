@@ -1441,6 +1441,29 @@ it.each([
   change(role === "maker" ? "Maker" : "Auditor", "antigravity"); expect(screen.queryByRole("alert")).toBeNull(); expect(button("Ask").disabled).toBe(false);
 });
 
+it.each([
+  ["maker", "Codex", /Codex made the last run and is no longer available.*Choose a maker/, "before"],
+  ["auditor", "Claude", /Claude checked the last run and is no longer available.*no auditor/, "before"],
+  ["auditor", "Claude", /Claude checked the last run and is no longer available.*no auditor/, "after"],
+] as const)("says that the %s of a run it followed is gone, %s, %s, with the models %s the run", async (role, label, said, when) => {
+  const client = memoryClient(), { id } = await client.create({ source: { file: video() }, request: "Match it" }, () => {}, signal()), read = client.open;
+  await client.run(id, initial, () => {}, signal());
+  const input: RunInput = { ...initial, baseRevision: 1, fixRounds: 2, lineup: [{ model: "codex", role: "maker" }, { model: "claude", role: "auditor" }] };
+  const rows = (await client.models()).map(m => m.label === label ? { ...m, available: false, reason: "Sign in first" } : m);
+  let live = true, end!: () => void, give!: () => void; const over = new Promise<void>(r => { end = r; }), given = new Promise<void>(r => { give = r; });
+  client.open = async at => ({ ...await read(at), run: live ? { id: "loop1", input, startedAt: Date.now() } : null });
+  client.models = async () => { if (when === "after") await given; return rows; };
+  client.follow = async (_, __, on, s) => { on({ ...working, model: "codex" }); await over; live = false; await client.run(id, input, on, s); };
+  renderUI(<MotionStudio id={id} client={client} />);
+  await screen.findByRole("button", { name: "Stop" }); await act(async () => give());
+  // It is still at work, so nothing is said about a next run.
+  expect(screen.queryByRole("alert")).toBeNull();
+  await act(async () => end()); await version(2);
+  expect((await screen.findByRole("alert")).textContent).toMatch(said);
+  change(ask, "Slower"); expect(button("Ask").disabled).toBe(role === "maker");
+  click(/Lineup/); expect([value("Maker"), value("Auditor")]).toEqual(role === "maker" ? ["", "claude"] : ["codex", ""]);
+});
+
 const checking = { type: "seat", role: "auditor", model: "codex", status: "Working" } as const;
 const stored = { type: "version", revision: 2, score: null } as const;
 const difference = { type: "finding", revision: 2, n: 1, part: "title", t: 420, issue: "Too low", fix: "Move up" } as const;
@@ -2651,7 +2674,7 @@ it("names a part by its words when its label is only spaces", () => {
 it("names a part by the words inside it, however deep they are", () => {
   const spec = card(), { doc } = buildPreview({ spec, urls: {} });
   const line = (html: string) => interactionsLine({
-    spec: { ...spec, slots: [{ id: "go", kind: "text", value: "Start\n free", label: "Button text" }] }, markup: readMotionMarkup(html).markup,
+    spec: { ...spec, slots: [{ id: "go", kind: "text", value: "Start\n free", label: "Button text" }, { id: "cup", kind: "image", media: null, alt: "A red cup", provenance: { from: "user" } }] }, markup: readMotionMarkup(html).markup,
     doc: { ...doc, interactions: [{ ...doc.interactions[0]!, trigger: "hover", part: "primary" }] },
   }, false);
   const said = (inside: string) => line(`<button data-part="primary">${inside}</button>`).match(/hover “(.*?)”/)?.[1];
@@ -2659,6 +2682,7 @@ it("names a part by the words inside it, however deep they are", () => {
   expect(said('<span aria-hidden="true">x</span><span data-part="a">Save</span><span data-part="b">2<b>4</b></span>')).toBe("Save 24");
   expect(said('<span data-part="icon" aria-label="Close"></span>')).toBe("Close");
   expect(said('<span data-part="icon"></span>')).toBe("primary");
+  expect(said('<img data-part="pic" data-slot="cup">')).toBe("A red cup");
 });
 
 it("names a part by its aria-label when the label of its slot is only spaces", () => {

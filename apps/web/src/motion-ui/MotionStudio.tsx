@@ -36,7 +36,7 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
   const opener = useRef<HTMLButtonElement | null>(null);
   const [renewal, setRenewal] = useState({ generation: 0, delay: 1000 });
   const startOnOpen = useRef(false);
-  const launched = useRef(false), restored = useRef(false);
+  const launched = useRef(false), restored = useRef<Pick<RunInput, "lineup" | "fixRounds"> | true>(undefined);
   const controls = useRef<HTMLDivElement>(null);
   const selectedVersion = useRef<HTMLButtonElement>(null);
   const measurementButton = useRef<HTMLButtonElement>(null);
@@ -47,6 +47,7 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
   const [makerId, setMakerId] = useState("");
   const [auditorId, setAuditorId] = useState("");
   const [fixRounds, setRounds] = useState(1);
+  const [followed, setFollowed] = useState<Pick<RunInput, "lineup" | "fixRounds">>();
   const [drafts, setDrafts] = useDrafts<string>(`${id} instructions`);
   const [pendingScores, setPendingScores] = useState<number[]>([]);
   const [moveNotice, setMoveNotice] = useState<{ revision: number; text: string }>();
@@ -142,12 +143,12 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
     };
   }, [client, id]);
 
-  // The lineup of the last run, once. A run that is still at work brings its own, and nobody takes the place of one that is gone.
+  // The lineup of the last run, once, and of each run that is followed. Nobody takes the place of one that is gone.
   useLayoutEffect(() => {
-    if (!view || !models || restored.current) return;
-    restored.current = true;
-    if (launched.current || makerId || watched.run || view.project.run) return;
-    const { last } = view.project;
+    if (!view || !models || restored.current === (followed ?? true)) return;
+    restored.current = followed ?? true;
+    if (!followed && (launched.current || makerId || watched.run || view.project.run)) return;
+    const last = followed ?? view.project.last;
     const seat = (role: Role) => {
       const id = last?.lineup.find(s => s.role === role)?.model;
       if (!id) return;
@@ -163,7 +164,7 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
     setAuditorId(check?.id ?? "");
     setRounds(last?.fixRounds ?? 1);
     setModelError(said.join(" "));
-  }, [view, models]);
+  }, [view, models, followed]);
 
   const maker = models?.find(m => m.id === makerId && m.available && eligible(m, "maker"));
   const auditor = models?.find(m => m.id === auditorId && m.available && eligible(m, "auditor") && m.id !== makerId);
@@ -383,9 +384,7 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
     const launch = startOnOpen.current;
     startOnOpen.current = false;
     if (live && !error && !failure && !historical) {
-      setRounds(live.input.fixRounds);
-      setMakerId(live.input.lineup.find(s => s.role === "maker")?.model ?? "");
-      setAuditorId(live.input.lineup.find(s => s.role === "auditor")?.model ?? "");
+      setFollowed(live.input);
       const parts = live.input.selection ?? [];
       select(parts.filter(p => view.preview?.parents.has(p)));
       void run(live.input, live.id);
@@ -483,6 +482,8 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
   const hidden = inspecting && preview ? selection.map(id => visibility(preview, id, playhead.current)).find(t => t !== undefined) : undefined;
   const title = panel ? { parts: "Parts", brand: "Brand", lineup: "Lineup", report: original ? "Report" : "Recreation report", score: `Measurement · V${revision}`, look: "Pictures for the look", progress: "Progress", audit: `Audit · V${revision}` }[panel] :
     inspecting ? name : "Progress";
+  // Who is gone matters to the next run, so it is said once this one is over.
+  const lineupError = running && followed ? "" : modelError;
   const progress = running || error || unsure || failure || retry || modelError;
   const showingProgress = panel === "progress" || (!panel && !inspecting && !collapsed && !!progress);
   const showPanel = panel || inspecting || showingProgress;
@@ -570,7 +571,7 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
             {running && <p className="mb-stack text-xs text-muted-foreground">Editing is paused</p>}
             {!running && !phase && loop.version && <p className="mb-stack text-sm text-muted-foreground">Version {loop.version.revision} stored</p>}
           </>}
-          {(error || unsure || failure || modelError) && <p role="alert" className="mb-float text-sm leading-relaxed text-destructive">{[unsure, error].filter(Boolean).join(" ") || failure || modelError}
+          {(error || unsure || failure || lineupError) && <p role="alert" className="mb-float text-sm leading-relaxed text-destructive">{[unsure, error].filter(Boolean).join(" ") || [failure, lineupError].filter(Boolean).join(" ")}
             {(error || unsure) && <Button size="lg" variant="quiet" onClick={() => load()}>Reload</Button>}</p>}
           {retryMissing && retry && <Field as="textarea" label="The original parts are gone. Select new parts to reuse this instruction." readOnly value={retry.instruction} />}
           {retry && !retryMissing && !sameRetry && <Button size="lg" variant="secondary" disabled={blocked || !!unsure || looking || !maker}
