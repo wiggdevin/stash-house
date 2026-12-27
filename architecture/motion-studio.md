@@ -45,6 +45,10 @@ Code is the source; this note holds the rules it must keep.
   left and a change of reduced motion, takes facts away in one function (`drop`). One that ends plays back before the
   next is shown. `test/motion-studio-holds*.test.ts` in the maker package compare the player with a plain model of this
   over random sequences; `HOLDS_SEED` runs one seed.
+- A click that returns is told to a screen reader by the player: `aria-pressed` on the part that takes the click, or
+  `aria-checked` where its role is switch or checkbox, or the author's own `aria-expanded`. What the author wrote there is
+  the value at rest. A part that a click owns is `aria-hidden` while its opacity is 0, unless it is a control or holds one.
+  `destroy` puts back what was there.
 - A requested hover, click or
   press that a hand-in lacks, or that changes nothing, is stored as a warning (`interactionWarnings` in `calls.ts`). It reads the
   request and what every run was told, oldest first; the last word counts, and quoted text is copy. The stored words are

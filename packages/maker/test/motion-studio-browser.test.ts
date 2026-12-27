@@ -243,6 +243,32 @@ describe.skipIf(!testChromium())("Motion Studio in a browser", { timeout: 60_000
     expect(await page.evaluate(() => [player.currentMs(), player.playing()])).toEqual([400, false]); await page.close(); clean();
   });
 
+  /** The three toggles, each marked by its author in another way, with a panel that the first one opens. */
+  const told = () => {
+    const s = toggles(); s.html = '<div data-part="panel"><div data-part="one"></div><button data-part="two" role="switch" aria-label="Two" aria-checked="true"></button><button data-part="three" aria-label="Three" aria-expanded="false"></button><button data-part="four" aria-label="Four"></button><div data-part="more"><p data-part="words" data-slot="words"></p></div></div>';
+    s.styles.four = { ...s.styles.three!, left: 200 }; s.styles.more = { position: "absolute", left: 200, top: 10, width: 80, height: 40 }; s.styles.words = { width: 80, height: 20 }; s.fit.words = { mode: "shrink" }; s.slots.push({ id: "words", kind: "text", value: "Open now" });
+    s.tracks[3]!.keys.splice(2); s.tracks.push({ id: "more-in", target: { part: "more" }, prop: "opacity", keys: [{ t: 500, v: 0 }, { t: 700, v: 1, ease: "linear" }], source: { status: "estimated" } });
+    s.interactions = [s.interactions[0]!, { ...s.interactions[1]!, owns: ["one", "more"] }, s.interactions[2]!, { id: "three-toggle", trigger: "click", part: "three", from: "c", to: "d", owns: ["three"] }, { id: "four-hover", trigger: "hover", part: "four", from: "ready", to: "a" }];
+    return s;
+  };
+  it.each([["no-preference"], ["reduce"]] as const)("tells a screen reader which toggles are on, and puts back what was there (%s)", async (reducedMotion) => {
+    const { page } = await fromDisk(exportMotionHtml(good(told())), { reducedMotion });
+    const says = () => page.evaluate(() => [["one", "aria-pressed"], ["two", "aria-checked"], ["three", "aria-expanded"], ["more", "aria-hidden"]].map(([p, name]) => document.querySelector(`[data-part="${p}"]`).getAttribute(name)));
+    const none = () => page.evaluate(() => [...document.querySelectorAll('[data-part="two"][aria-pressed],[data-part="three"][aria-pressed],[data-part="four"][aria-pressed],[data-part="panel"][aria-pressed]')].length);
+    await page.waitForFunction(() => !player.playing()); expect(await says()).toEqual(["false", "true", "false", "true"]);
+    // The switch was on when nothing had been clicked, so a click turns it off. It is told at once, not when the move is over.
+    for (const p of ["one", "two", "three"]) await page.click(`[data-part="${p}"]`);
+    expect((await says()).slice(0, 3)).toEqual(["true", "false", "true"]); await expect.poll(async () => (await says())[3]).toBeNull();
+    await page.evaluate(() => player.refresh()); expect(await says()).toEqual(["true", "false", "true", null]);
+    // Another element in its place is told too, with the toggle still on.
+    await page.evaluate(() => { const el = document.querySelector('[data-part="one"]'), other = el.cloneNode(); other.removeAttribute("aria-pressed"); el.replaceWith(other); player.refresh(); }); expect((await says())[0]).toBe("true");
+    await page.click('[data-part="one"]'); expect((await says())[0]).toBe("false"); await expect.poll(async () => (await says())[3]).toBe("true");
+    await page.emulateMedia({ reducedMotion: reducedMotion === "reduce" ? "no-preference" : "reduce" }); await expect.poll(says).toEqual(["false", "true", "false", "true"]);
+    await page.click('[data-part="two"]'); expect((await says())[1]).toBe("false"); expect(await none()).toBe(0);
+    await page.evaluate(() => player.destroy()); expect(await says()).toEqual([null, "true", "false", null]);
+    await page.close(); clean();
+  });
+
   it("behaves the same in the React export as in the HTML file", async () => {
     const s = toggles(); s.html = s.html.replace('data-part="panel">', 'data-part="panel"><p data-part="note" data-slot="note"></p>'); s.styles.note = { position: "absolute", left: 200, top: 10, width: 80, height: 20 }; s.fit.note = { mode: "shrink" }; s.slots.push({ id: "note", kind: "text", value: "Hello" });
     const spec = good(s), html = await fromDisk(exportMotionHtml(spec)), react = await hydrated(exportMotionReact(spec), "Toggles", [{}]);

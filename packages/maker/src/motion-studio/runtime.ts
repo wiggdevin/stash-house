@@ -428,6 +428,7 @@ export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOp
     for (const [part, el] of parts) { const mode = Object.hasOwn(doc.fit, part) ? doc.fit[part]?.mode : undefined; if (mode && mode !== "stretch") fitText(part, el, mode); }
     for (const m of media) crop(m.slot, m.el);
     for (const el of drawn.keys()) if (!onShow(el)) drawn.delete(el);
+    tell();
     options.onTime?.(head);
   }
 
@@ -595,13 +596,26 @@ export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOp
     stand(i.clock).on = undefined;
     if (c) {
       if (jump) c.head = i.from;
-      if (reduced) { c.head = to; c.goal = null; render(head); } else { c.goal = to; schedule(); }
+      if (reduced) { c.head = to; c.goal = null; render(head); } else { c.goal = to; schedule(); tell(); }
       return;
     }
     manual = false; loop = null;
     if (reduced) { halt(); render(to); void settleVideos(); return; }
     if (jump) head = i.from;
-    go(to);
+    go(to); tell();
+  }
+
+  // For a screen reader: which toggles are on, and what a click has yet to bring in. `given` keeps what was there before.
+  const given = new Map<HTMLElement, Record<string, string | null>>();
+  let toggles: { el: HTMLElement; name: string; mine: MotionDocInteraction[]; /** On before anything is clicked, as its author said. */ on: boolean }[] = [], unseen: HTMLElement[] = [];
+  function attr(el: HTMLElement, name: string, value: string | null) {
+    const was = given.get(el) ?? {}; given.set(el, was); if (!(name in was)) was[name] = el.getAttribute(name);
+    if (el.getAttribute(name) !== value) { if (value === null) el.removeAttribute(name); else el.setAttribute(name, value); }
+  }
+  const authored = (el: HTMLElement, name: string) => { const was = given.get(el); return was && name in was ? was[name]! : el.getAttribute(name); };
+  function tell() {
+    for (const { el, name, mine, on } of toggles) attr(el, name, String(mine.some((i) => aim(i) === i.to) !== on));
+    for (const el of unseen) attr(el, "aria-hidden", el.style.opacity === "0" ? "true" : null);
   }
 
   // What is held, oldest first: which pointer is over a part or pressed it, which key did, whether the focus is in it, whether it is in view.
@@ -663,7 +677,7 @@ export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOp
       if (!el) continue;
       if (["hover", "press", "click"].includes(i.trigger) && !el.matches("button")) {
         // They stay until the end: an element that loses its tabindex for a moment loses the focus.
-        const give = (name: string, value: string) => { if (!el.hasAttribute(name)) { el.setAttribute(name, value); cleanups.push(() => el.removeAttribute(name)); } };
+        const give = (name: string, value: string) => { if (!el.hasAttribute(name)) attr(el, name, value); };
         give("tabindex", "0"); if (el !== root && i.trigger !== "hover") give("role", "button");
       }
       if (i.trigger === "press" || i.trigger === "click") used.add(el);
@@ -689,6 +703,14 @@ export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOp
         listen(view, "scroll", follow, { capture: true, passive: true }); listen(view, "resize", follow); if (!main.on) follow();
       }
     }
+    toggles = [...clicks].flatMap(([el, all]) => {
+      const mine = all.filter((i) => i.returns), role = el.getAttribute("role") ?? (el.matches("button") ? "button" : ""), name = authored(el, "aria-expanded") !== null ? "aria-expanded" : /^(switch|checkbox)$/.test(role) ? "aria-checked" : role === "button" ? "aria-pressed" : "";
+      return mine.length && name ? [{ el, name, mine, on: authored(el, name) === "true" }] : [];
+    });
+    // Only what a click owns, and nothing that can be reached by itself.
+    const reach = "button,a,input,[tabindex]", own = new Set(doc.interactions.flatMap((i) => (i.trigger === "click" && clockOf(i) ? doc.clocks![i.clock!]!.owns : [])));
+    unseen = [...own].flatMap((id) => { const el = parts.get(id); return el && authored(el, "aria-hidden") === null && !el.matches(reach) && !el.querySelector(reach) ? [el] : []; });
+    tell();
     const click = (from: EventTarget | null) => {
       for (let el = from instanceof view.Element ? from : null; el; el = el === root ? null : el.parentElement) {
         const list = el instanceof view.HTMLElement ? clicks.get(el) : undefined;
@@ -806,6 +828,7 @@ export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOp
     destroy() {
       dead = true; drop(() => true); dropWaits(removed); for (const stop of [...loads]) stop(); clocks = []; halt(); stopListening();
       for (const fn of cleanups) fn();
+      toggles = unseen = []; for (const [el, was] of given) for (const [name, value] of Object.entries(was)) if (value === null) el.removeAttribute(name); else el.setAttribute(name, value);
       for (const m of media) if (m.el instanceof view.HTMLMediaElement) m.el.pause();
       for (const [el, text] of originalText) if (el.isConnected && el.textContent !== text) el.textContent = text;
       for (const [el, style] of saved) if (style === null) el.removeAttribute("style"); else el.setAttribute("style", style);
