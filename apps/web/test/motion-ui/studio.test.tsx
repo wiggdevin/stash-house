@@ -1464,6 +1464,16 @@ it.each([
   click(/Lineup/); expect([value("Maker"), value("Auditor")]).toEqual(role === "maker" ? ["", "claude"] : ["codex", ""]);
 });
 
+it("says that the lineup could not be loaded while it follows a run", async () => {
+  const client = memoryClient(); await client.create({ source: { file: video() }, request: "Match it" }, () => {}, signal());
+  const read = client.open; client.open = async id => ({ ...await read(id), run: { id: "loop1", input: initial, startedAt: Date.now() } });
+  client.models = async () => { throw new Error("Offline."); };
+  client.follow = async () => new Promise(() => {});
+  renderUI(<MotionStudio id="1" client={client} />);
+  await screen.findByRole("button", { name: "Stop" });
+  expect((await screen.findByRole("alert")).textContent).toContain("Couldn’t load the lineup");
+});
+
 const checking = { type: "seat", role: "auditor", model: "codex", status: "Working" } as const;
 const stored = { type: "version", revision: 2, score: null } as const;
 const difference = { type: "finding", revision: 2, n: 1, part: "title", t: 420, issue: "Too low", fix: "Move up" } as const;

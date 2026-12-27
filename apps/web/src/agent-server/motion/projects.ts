@@ -140,7 +140,7 @@ export function editProject(scope: StoreScope, id: string, baseRevision: number,
 }
 /**
  * Takes back the last change that still stands, as a new version, so it goes one step further back each time and never
- * brings back what it took away. The new version holds the older one's spec, byte for byte. A restore is a change too.
+ * brings back what it took away. The new version holds the older one's spec, byte for byte, unless `back` has to change it. A restore is a change too.
  */
 export function undoProject(scope: StoreScope, id: string, baseRevision: number): MotionVersionView {
   const store = openMotionStore(scope), now = currentOf(store, id, baseRevision), of = standsFor(now);

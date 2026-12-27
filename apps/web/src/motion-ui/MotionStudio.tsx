@@ -483,7 +483,7 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
   const title = panel ? { parts: "Parts", brand: "Brand", lineup: "Lineup", report: original ? "Report" : "Recreation report", score: `Measurement · V${revision}`, look: "Pictures for the look", progress: "Progress", audit: `Audit · V${revision}` }[panel] :
     inspecting ? name : "Progress";
   // Who is gone matters to the next run, so it is said once this one is over.
-  const lineupError = running && followed ? "" : modelError;
+  const lineupError = running && followed && models ? "" : modelError;
   const progress = running || error || unsure || failure || retry || modelError;
   const showingProgress = panel === "progress" || (!panel && !inspecting && !collapsed && !!progress);
   const showPanel = panel || inspecting || showingProgress;
