@@ -13,7 +13,7 @@ import { briefPagesNeeded, ORIGINAL_EXAMPLE } from "@/agent-server/motion/brief"
 import { systemRules } from "@/agent-server/motion/runner";
 import { motionDrivers } from "@/agent-server/motion/surfaces";
 import { canScore } from "@/agent-server/motion/scoring";
-import { editProject, openProject, restoreProject } from "@/agent-server/motion/projects";
+import { editProject, openProject, restoreProject, undoProject } from "@/agent-server/motion/projects";
 import { POST as create } from "@/app/api/motion/projects/route";
 import { POST as restore } from "@/app/api/motion/projects/[id]/restore/route";
 import { GET as exportVersion } from "@/app/api/motion/projects/[id]/versions/[revision]/export/route";
@@ -167,6 +167,14 @@ describe.skipIf(!resolveFfmpeg() || !resolveChromium())("an original project", {
     const claims = { ...piece, report: { ...piece.report, reused } }; put(0, { ...claims, slots: piece.slots.map((s) => (s.id === "photo" ? photo : s)) }); put(1, claims); put(2, piece);
     expect(() => restoreProject(scope(), p.id, 1, 3)).toThrow(/an original piece never takes/); expect(motion().project(p.id)!.revision).toBe(3);
     const back = restoreProject(scope(), p.id, 2, 3); expect((JSON.parse(motion().version(p.id, back.revision)!.specJson) as typeof piece).report.reused).toEqual([]);
+  });
+
+  it("holds an older version that an undo brings back to the same rules", async () => {
+    const p = await made("original"), photo = { id: "photo", kind: "image" as const, media: null, alt: "A cup", provenance: { from: "reference" as const, frameMs: 0, region: { x: 0, y: 0, width: 0.5, height: 0.5 } } };
+    const put = (base: number, s: object) => motion().commitChange(p.id, base, { kind: "edit", op: "patch" }, { originalFootage: 0, specJson: JSON.stringify(s) } as never), stored = (n: number) => JSON.parse(motion().version(p.id, n)!.specJson) as typeof piece;
+    const claims = { ...piece, report: { ...piece.report, reused: [{ slot: "title-text", what: "The title of the video" }] } }; put(0, { ...claims, slots: piece.slots.map((s) => (s.id === "photo" ? photo : s)) }); put(1, claims); put(2, piece);
+    expect(stored(undoProject(scope(), p.id, 3).revision).report.reused).toEqual([]);
+    expect(() => undoProject(scope(), p.id, 4)).toThrow(/an original piece never takes/); expect(motion().project(p.id)!.revision).toBe(4);
   });
 
   it("leaves a recreated video measured as before", async () => {

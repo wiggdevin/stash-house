@@ -127,6 +127,15 @@ describe("parts with states of their own", () => {
     }
   });
 
+  it("asks nothing new of a split without words that no interaction owns", () => {
+    const s = toggles(); s.html = s.html.replace('aria-label="One"></button>', 'aria-label="One"></button><p data-part="word" data-slot="word"></p>');
+    s.splits = { word: { by: "characters" } }; s.fit = { word: { mode: "shrink" } }; s.styles.word = { width: 60, height: 20 }; s.slots.push({ id: "word", kind: "text", value: "" });
+    s.tracks.push({ id: "word-up", target: { group: "word" }, prop: "y", keys: [{ t: 100, v: 0 }, { t: 900, v: 0 }], stagger: { eachMs: 40, from: "first" }, source: { status: "estimated" } });
+    good(s); s.interactions[1]!.owns = ["one", "word"]; expect(errorsOf(s)).toContain("no track changes it");
+    // Every spec stored before there was owns is one without it.
+    for (const i of s.interactions) delete i.owns; good(s);
+  });
+
   it("edits the colour and the words of an owned part as they show, at rest, whatever the time", () => {
     const s = toggles(); s.html = s.html.replace('aria-label="One"></button>', 'aria-label="One"></button><p data-part="word">Off</p>'); s.styles.word = { width: 60, height: 20 }; s.fit = { word: { mode: "shrink" } };
     s.tracks.push({ id: "paint", target: { part: "one" }, prop: "background", keys: [{ t: 500, v: "#2563eb" }, { t: 1100, v: "#111111", ease: "linear" }], source: { status: "estimated" } }, { id: "say", target: { part: "word" }, prop: "text", keys: [{ t: 0, v: "Off" }, { t: 800, v: "On" }], source: { status: "estimated" } });

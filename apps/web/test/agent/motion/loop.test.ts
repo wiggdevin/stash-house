@@ -67,6 +67,12 @@ describe.skipIf(!resolveFfmpeg() || !resolveChromium())("a maker and its auditor
   }, 120_000);
 });
 
+it("keeps one fix round for a run that nobody checks, whatever was asked", async () => {
+  const p = project(); plan("deepseek", { runs: [{ calls: [] }] });
+  const all = lines(await begin(p.id, { lineup: [lineup[0]], fixRounds: 2 })); expect(openProject(scope(), p.id).run!.input.fixRounds).toBe(1); await all;
+  expect(openProject(scope(), p.id).last).toEqual({ lineup: [lineup[0]], fixRounds: 1 });
+}, 60_000);
+
 describe.skipIf(!resolveFfmpeg() || !resolveChromium())("DeepSeek's 20 minutes", () => {
   const MIN = 60_000, emit = MotionRunLog.prototype.emit, now = Date.now;
   afterEach(() => { vi.restoreAllMocks(); });

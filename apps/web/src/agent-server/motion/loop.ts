@@ -27,7 +27,7 @@ export interface LiveMotionLoop { /** The id of its first run. */ id: string; sc
 
 /** Starts the maker at once, so that what is wrong with the request is thrown here. */
 export function startMotionLoop(scope: StoreScope, input: MotionLoopInput, opts: { apiBase: string }): LiveMotionLoop {
-  const g = motionGlobals(), { projectId, maker, auditor } = input, startedAt = Date.now(), log = new MotionRunLog(startedAt), rounds = Math.min(MOTION_FIX_ROUNDS_MAX, input.fixRounds ?? 1);
+  const g = motionGlobals(), { projectId, maker, auditor } = input, startedAt = Date.now(), log = new MotionRunLog(startedAt), rounds = auditor ? Math.min(MOTION_FIX_ROUNDS_MAX, input.fixRounds ?? 1) : 1;
   if (liveLoopOf(scope, projectId) || liveRunOf(scope, projectId)) throw new AgentHttpError(409, "A run is already at work on this project. Stop it, or wait until it is done.", null, { code: "busy" });
   if (liveSeats() >= MAX_LIVE) throw new AgentHttpError(429, `at most ${MAX_LIVE} motion runs can work at once`);
   if (auditor) {

@@ -254,18 +254,18 @@ export class MotionStore {
     const r = this.store.prepare(`SELECT * FROM ${OWN_RUN}`).get(id);
     return r ? toRun(r) : null;
   }
-  /** The person's newest run on a project. */
+  /** The person's newest run on a project that made something, and so says who worked on it. A check on its own does not. */
   lastRun(projectId: string): MotionRun | null {
-    const r = this.store.prepare(`SELECT * FROM motion_runs WHERE ${OWN} AND user_id = :actor AND project_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1`).get(projectId);
+    const r = this.store.prepare(`SELECT * FROM motion_runs WHERE ${OWN} AND user_id = :actor AND project_id = ? AND role = 'maker' ORDER BY created_at DESC, rowid DESC LIMIT 1`).get(projectId);
     return r ? toRun(r) : null;
   }
   /** The runs of one loop, in order. */
   loopRuns(loopId: string): MotionRun[] {
     return this.store.prepare(`SELECT * FROM motion_runs WHERE ${OWN} AND user_id = :actor AND loop_id = ? ORDER BY rowid`).all(loopId).map(toRun);
   }
-  /** How often the maker of a loop could work on findings. */
+  /** How often the maker of a loop could work on findings. Told, like its runs, to the person who started it. */
   fixRounds(loopId: string): number {
-    return Number(this.store.prepare(`SELECT fix_rounds FROM motion_run_rounds WHERE ${OWN} AND loop_id = ?`).get(loopId)?.fix_rounds ?? 1);
+    return Number(this.store.prepare(`SELECT fix_rounds FROM motion_run_rounds WHERE ${OWN} AND loop_id = ? AND (project_id, loop_id) IN (SELECT project_id, loop_id FROM motion_runs WHERE ${OWN} AND user_id = :actor)`).get(loopId)?.fix_rounds ?? 1);
   }
   /** What each run on a project was told beyond the request, oldest first. */
   instructions(projectId: string): string[] {

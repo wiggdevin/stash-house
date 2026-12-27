@@ -77,6 +77,13 @@ describe("the score of a version", () => {
     store.db.exec("DROP TABLE motion_run_rounds"); ensureMotionTables(store.db);
     const id = start().run.id; expect(motion.fixRounds(id)).toBe(1);
   });
+  it("tells how many fix rounds a run had only to who started it, and who made the last lineup even after a check on its own", () => {
+    submit(informed()); const seat = { auditor: "gpt-6.3-astra" as const, fixRounds: 2 }, made = motion.startRun({ projectId, model: "claude-opus-5-6", role: "maker", baseRevision: 1, selection: null, instruction: "" }, limits, () => NEED, seat).run.id;
+    const other = new MotionStore(fixtureMember(store, "someone"), () => now);
+    expect([motion.fixRounds(made), other.fixRounds(made), other.loopRuns(made)]).toEqual([2, 1, []]);
+    now += 1; const check = start({ role: "auditor", model: "gpt-6.3-astra", baseRevision: 1 }).run.id; expect(motion.run(check)!.role).toBe("auditor");
+    expect(motion.lastRun(projectId)!.id).toBe(made);
+  });
   it("gets its table in a database from before there were scores, and nothing else changes there", () => {
     submit(informed(), 0, '{"a":1}');
     store.db.exec("DROP TABLE motion_scores");

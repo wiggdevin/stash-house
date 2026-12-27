@@ -60,7 +60,7 @@ function runOf(scope: StoreScope, id: string): MotionLiveRun | null {
 }
 /** Null as long as the person has started none. */
 function lastOf(store: MotionStore, id: string): MotionProjectView["last"] {
-  const loop = store.lastRun(id)?.loopId, maker = loop ? store.loopRuns(loop).find((r) => r.role === "maker") : undefined;
+  const maker = store.lastRun(id);
   return maker ? { lineup: lineupOf(maker.model, maker.auditor), fixRounds: store.fixRounds(maker.loopId) } : null;
 }
 
@@ -107,6 +107,12 @@ function currentOf(store: MotionStore, id: string, base: number): MotionVersion 
 function again(v: MotionVersion): MotionDraft {
   return { ...draftOf(readSpec(v.specJson, v.revision), v.warnings), specJson: v.specJson };
 }
+/** The same for a version that comes back. In an original piece, one from before it had its rules comes back only when it keeps them, and calls nothing reused. */
+function back(store: MotionStore, id: string, revision: number): MotionDraft {
+  const old = versionOf(store, id, revision), spec = projectOf(store, id).mode === "original" ? readSpec(old.specJson, old.revision) : null, taken = spec ? takenFromVideo(spec) : [];
+  if (taken.length) return refuse(taken.join("\n"));
+  return spec?.report?.reused.length ? draftOf({ ...spec, report: { ...spec.report, reused: [] } }, old.warnings) : again(old);
+}
 /** A person's change goes first. Runs that were at work on the older version are ended, with the reason in their report. */
 function change(scope: StoreScope, store: MotionStore, id: string, base: number, origin: MotionChangeOrigin, draft: MotionDraft): MotionVersionView {
   const v = store.commitChange(id, base, origin, draft);
@@ -140,15 +146,11 @@ export function undoProject(scope: StoreScope, id: string, baseRevision: number)
   const store = openMotionStore(scope), now = currentOf(store, id, baseRevision), of = standsFor(now);
   if (of <= 1) return refuse("There is nothing left to undo.");
   const to = standsFor(versionOf(store, id, of - 1));
-  return change(scope, store, id, baseRevision, { kind: "undo", of, to }, again(versionOf(store, id, to)));
+  return change(scope, store, id, baseRevision, { kind: "undo", of, to }, back(store, id, to));
 }
 /** Brings an older version back as a new one. Without `baseRevision` it goes on top of whatever is there. */
 export function restoreProject(scope: StoreScope, id: string, revision: number, baseRevision?: number): MotionVersionView {
   const store = openMotionStore(scope), base = baseRevision ?? projectOf(store, id).revision;
   currentOf(store, id, base);
-  const old = versionOf(store, id, revision);
-  // One from before an original piece had its rules comes back only when it keeps them.
-  const spec = projectOf(store, id).mode === "original" ? readSpec(old.specJson, old.revision) : null, taken = spec ? takenFromVideo(spec) : [];
-  if (taken.length) return refuse(taken.join("\n"));
-  return change(scope, store, id, base, { kind: "restore", from: revision }, spec?.report?.reused.length ? draftOf({ ...spec, report: { ...spec.report, reused: [] } }, old.warnings) : again(old));
+  return change(scope, store, id, base, { kind: "restore", from: revision }, back(store, id, revision));
 }
