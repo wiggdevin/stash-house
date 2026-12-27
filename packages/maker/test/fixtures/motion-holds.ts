@@ -6,19 +6,19 @@ export type Kind = (typeof KINDS)[number];
 type Held = { id: string; trigger: "hover" | "press"; part: string; from: number; to: number; clock: string };
 const source = { status: "estimated" as const };
 /** Where the knob is at each time: every state has a place of its own. */
-const APART = [[1000, 0], [1200, 20], [1300, 30], [1400, 50], [1500, 60], [1600, 80], [1700, 90], [1800, 110]] as const, CHAIN = [[1000, 0], [1200, 20], [1400, 40], [1600, 60], [1800, 80]] as const;
+const APART = [[1000, 0], [1200, 20], [1300, 30], [1400, 50], [1500, 60], [1600, 80], [1700, 90], [1800, 110], [1900, 120], [2000, 140]] as const, CHAIN = [[1000, 0], [1200, 20], [1400, 40], [1600, 60], [1800, 80], [2000, 100]] as const;
 
-/** A card with a hover and, in it, a button with a hover and a press. Beside it a part with a press. */
+/** A card with a hover and a press and, in it, a button with both. Beside it a part with a press. */
 export function holds(kind: Kind) {
   const places: readonly (readonly [number, number])[] = kind === "chained" ? CHAIN : APART, own = kind === "owned", box = (left: number, top: number, width: number, height: number) => ({ position: "absolute" as const, left, top, width, height, background: "#2563eb" });
-  const t = kind === "chained" ? [[1000, 1200], [1200, 1400], [1400, 1600], [1600, 1800]] : [[1000, 1200], [1300, 1400], [1500, 1600], [1700, 1800]];
-  const held: Held[] = ([["over", "hover", "card"], ["near", "hover", "btn"], ["push", "press", "btn"], ["lean", "press", "lone"]] as const).map(([id, trigger, part], i) => ({ id, trigger, part, from: t[i]![0]!, to: t[i]![1]!, clock: own && id === "lean" ? "mark" : "knob" }));
+  const t = kind === "chained" ? [[1000, 1200], [1200, 1400], [1400, 1600], [1600, 1800], [1800, 2000]] : [[1000, 1200], [1300, 1400], [1500, 1600], [1700, 1800], [1900, 2000]];
+  const held: Held[] = ([["over", "hover", "card"], ["near", "hover", "btn"], ["push", "press", "btn"], ["lean", "press", "lone"], ["grip", "press", "card"]] as const).map(([id, trigger, part], i) => ({ id, trigger, part, from: t[i]![0]!, to: t[i]![1]!, clock: own && id === "lean" ? "mark" : "knob" }));
   const spec: MotionStudioSpec = {
     version: 2, title: "Holds", width: 400, height: 300, durationMs: 3000, background: "#ffffff",
     html: '<div data-part="card" role="group" aria-label="Card"><button data-part="btn" aria-label="Push"></button></div><div data-part="lone" aria-label="Lean"></div><div data-part="knob"></div><div data-part="mark"></div>',
     styles: { card: box(10, 10, 180, 180), btn: box(60, 60, 60, 60), lone: box(220, 10, 100, 100), knob: { ...box(10, 220, 10, 10), pointerEvents: "none" }, mark: { ...box(10, 250, 10, 10), pointerEvents: "none" } }, fit: {},
     tracks: [
-      { id: "knob-x", target: { part: "knob" }, prop: "x", source, keys: places.slice(0, own ? 6 : undefined).map(([at, v], i) => ({ t: at, v, ease: kind !== "chained" && i % 2 === 0 ? ("hold" as const) : ("linear" as const) })) },
+      { id: "knob-x", target: { part: "knob" }, prop: "x", source, keys: places.filter(([at]) => !own || at < 1700 || at > 1800).map(([at, v], i) => ({ t: at, v, ease: kind !== "chained" && i % 2 === 0 ? ("hold" as const) : ("linear" as const) })) },
       ...(own ? [{ id: "mark-x", target: { part: "mark" }, prop: "x" as const, source, keys: [{ t: 1700, v: 90 }, { t: 1800, v: 110, ease: "linear" as const }] }] : []),
     ],
     offsets: {}, slots: [], markers: [...new Set([...t.flat(), 1100])].map((at) => ({ id: `m${at}`, t: at, label: `At ${at}` })),
@@ -34,6 +34,7 @@ export const seeded = (seed: number) => { let n = (seed * 2654435761) >>> 0 || 1
 /**
  * What should show, from plain facts. Of the interactions of a clock the one shown is the newest that is held, but a hover
  * goes under a press on the same part or inside it, as a hand that comes back to a button it holds down must not hide the press.
+ * Of parts in each other that one event takes, the inner one is on top.
  * With nothing held a clock of its own is at rest, and the playhead of the piece where the first one began.
  */
 export function model({ held, places, rests }: ReturnType<typeof holds>) {
@@ -43,8 +44,7 @@ export function model({ held, places, rests }: ReturnType<typeof holds>) {
   return {
     held,
     take(trigger: Held["trigger"], parts: readonly string[], by: string) {
-      // An event goes up through the parts, and a pointer comes in from the outside.
-      const hit = held.filter((i) => i.trigger === trigger && parts.includes(i.part)).sort((a, b) => parts.indexOf(a.part) - parts.indexOf(b.part));
+      const hit = held.filter((i) => i.trigger === trigger && parts.includes(i.part)).sort((a, b) => parts.indexOf(b.part) - parts.indexOf(a.part));
       for (const i of hit) {
         const was = is(i); facts.get(i.id)!.add(by); if (was) continue;
         if (!of(i.clock).length) first.set(i.clock, i);

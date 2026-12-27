@@ -253,17 +253,17 @@ describe.skipIf(!testChromium())("Motion Studio in a browser", { timeout: 60_000
   };
   it.each([["no-preference"], ["reduce"]] as const)("tells a screen reader which toggles are on, and puts back what was there (%s)", async (reducedMotion) => {
     const { page } = await fromDisk(exportMotionHtml(good(told())), { reducedMotion });
-    const says = () => page.evaluate(() => [["one", "aria-pressed"], ["two", "aria-checked"], ["three", "aria-expanded"], ["more", "aria-hidden"]].map(([p, name]) => document.querySelector(`[data-part="${p}"]`).getAttribute(name)));
+    const says = () => page.evaluate(() => [["one", "aria-pressed"], ["two", "aria-checked"], ["three", "aria-expanded"], ["more", "inert"]].map(([p, name]) => document.querySelector(`[data-part="${p}"]`).getAttribute(name)));
     const none = () => page.evaluate(() => [...document.querySelectorAll('[data-part="two"][aria-pressed],[data-part="three"][aria-pressed],[data-part="four"][aria-pressed],[data-part="panel"][aria-pressed]')].length);
-    await page.waitForFunction(() => !player.playing()); expect(await says()).toEqual(["false", "true", "false", "true"]);
+    await page.waitForFunction(() => !player.playing()); expect(await says()).toEqual(["false", "true", "false", ""]);
     // The switch was on when nothing had been clicked, so a click turns it off. It is told at once, not when the move is over.
     for (const p of ["one", "two", "three"]) await page.click(`[data-part="${p}"]`);
     expect((await says()).slice(0, 3)).toEqual(["true", "false", "true"]); await expect.poll(async () => (await says())[3]).toBeNull();
     await page.evaluate(() => player.refresh()); expect(await says()).toEqual(["true", "false", "true", null]);
     // Another element in its place is told too, with the toggle still on.
     await page.evaluate(() => { const el = document.querySelector('[data-part="one"]'), other = el.cloneNode(); other.removeAttribute("aria-pressed"); el.replaceWith(other); player.refresh(); }); expect((await says())[0]).toBe("true");
-    await page.click('[data-part="one"]'); expect((await says())[0]).toBe("false"); await expect.poll(async () => (await says())[3]).toBe("true");
-    await page.emulateMedia({ reducedMotion: reducedMotion === "reduce" ? "no-preference" : "reduce" }); await expect.poll(says).toEqual(["false", "true", "false", "true"]);
+    await page.click('[data-part="one"]'); expect((await says())[0]).toBe("false"); await expect.poll(async () => (await says())[3]).toBe("");
+    await page.emulateMedia({ reducedMotion: reducedMotion === "reduce" ? "no-preference" : "reduce" }); await expect.poll(says).toEqual(["false", "true", "false", ""]);
     await page.click('[data-part="two"]'); expect((await says())[1]).toBe("false"); expect(await none()).toBe(0);
     await page.evaluate(() => player.destroy()); expect(await says()).toEqual([null, "true", "false", null]);
     await page.close(); clean();
@@ -292,6 +292,54 @@ describe.skipIf(!testChromium())("Motion Studio in a browser", { timeout: 60_000
     expect(await page.evaluate(() => { const c = getComputedStyle(document.querySelector('[data-part="three"]')), o = getComputedStyle(document.querySelector('[data-part="one"]')); return [c.touchAction, c.userSelect, o.touchAction, o.userSelect]; })).toEqual(["manipulation", "none", "auto", "auto"]);
     await drag(0); await touch("touchEnd"); await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(30); await expect.poll(third).toBe(10);
     await page.evaluate(() => player.destroy()); expect(await page.evaluate(() => getComputedStyle(document.querySelector('[data-part="three"]')).userSelect)).toBe("auto");
+    await page.close(); clean();
+  });
+
+  it("tells of a toggle only what its click did, and keeps what its author said until then", async () => {
+    const s = toggles(); s.html = s.html.replace('aria-label="Two"', 'aria-label="Two" role="checkbox" aria-checked="mixed"');
+    // A hover that ends where the click would, on the same clock.
+    s.interactions.splice(1, 0, { id: "one-hover", trigger: "hover", part: "one", from: "a", to: "b", owns: ["one"] });
+    const { page } = await fromDisk(exportMotionHtml(good(s))), says = () => page.evaluate(() => [document.querySelector('[data-part="one"]').getAttribute("aria-pressed"), document.querySelector('[data-part="two"]').getAttribute("aria-checked")]);
+    const click = (p: string) => page.evaluate((q) => document.querySelector(`[data-part="${q}"]`).click(), p);
+    await page.waitForFunction(() => !player.playing()); expect(await says()).toEqual(["false", "mixed"]);
+    await page.hover('[data-part="one"]'); await expect.poll(async () => (await lefts(page))[0]).toBe(110); expect(await says()).toEqual(["false", "mixed"]);
+    await page.mouse.move(690, 490); await expect.poll(async () => (await lefts(page))[0]).toBe(10); await page.evaluate(() => player.refresh()); expect(await says()).toEqual(["false", "mixed"]);
+    await click("one"); await click("two"); expect(await says()).toEqual(["true", "true"]); await expect.poll(() => lefts(page)).toEqual([110, 110, 10]);
+    await page.evaluate(() => player.refresh()); await click("one"); await click("two"); expect(await says()).toEqual(["false", "false"]); await expect.poll(() => lefts(page)).toEqual([10, 10, 10]);
+    await page.evaluate(() => player.refresh()); expect(await says()).toEqual(["false", "false"]);
+    await page.evaluate(() => player.destroy()); expect(await says()).toEqual([null, "mixed"]);
+    await page.close(); clean();
+  });
+
+  it("keeps the keyboard and a screen reader out of what a click has yet to open, unless what opens it is inside", async () => {
+    const s = toggles(), fade = (id: string, target: { part: string } | { group: string }, t: number) => ({ id, target, prop: "opacity" as const, keys: [{ t, v: 0 }, { t: t + 200, v: 1, ease: "linear" as const }], source: { status: "estimated" as const } });
+    s.html = '<div data-part="panel"><button data-part="one" aria-label="One"></button><button data-part="two" aria-label="Two"></button><button data-part="three" aria-label="Three"></button><div data-part="more"><button data-part="shut" aria-label="Shut"></button></div><p data-part="words" data-slot="words"></p></div>';
+    s.styles.more = { position: "absolute", left: 200, top: 10, width: 80, height: 40 }; s.styles.shut = { width: 40, height: 20 }; s.styles.words = { position: "absolute", left: 200, top: 100, width: 90, height: 20 }; s.fit.words = { mode: "shrink" }; s.splits = { words: { by: "words" } }; s.slots.push({ id: "words", kind: "text", value: "Open now" });
+    s.tracks.push(fade("more-in", { part: "more" }, 500), fade("words-in", { group: "words" }, 500), fade("two-in", { part: "two" }, 1100));
+    const owns = ["one", "more", "words"]; s.interactions[1]!.owns = owns; s.interactions.splice(2, 0, { id: "shut", trigger: "click", part: "shut", from: "b", to: "a", returns: false, owns });
+    const { page } = await fromDisk(exportMotionHtml(good(s))), inert = () => page.evaluate(() => [...document.querySelectorAll("[inert]")].map((el: any) => el.dataset.part)), focus = () => page.evaluate(() => document.activeElement.dataset.part ?? "");
+    const round = async () => { await page.evaluate(() => document.activeElement.blur()); const seen = new Set<string>(); for (let n = 0; n < 6; n++) { await page.keyboard.press("Tab"); seen.add(await focus()); } seen.delete(""); return [...seen].sort(); };
+    await page.waitForFunction(() => !player.playing()); expect(await inert()).toEqual(["more", "words"]); expect(await round()).toEqual(["one", "three", "two"]);
+    await page.click('[data-part="one"]'); await expect.poll(inert).toEqual([]); expect(await round()).toEqual(["one", "shut", "three", "two"]);
+    // Shut from the inside, with the focus there: it does not stay on what nobody can see.
+    await page.focus('[data-part="shut"]'); await page.keyboard.press("Enter"); await expect.poll(inert).toEqual(["more", "words"]); await expect.poll(focus).toBe(""); expect(await page.evaluate(() => document.querySelector('[data-part="one"]').getAttribute("aria-pressed"))).toBe("false");
+    await page.click('[data-part="one"]'); await expect.poll(inert).toEqual([]); await page.click('[data-part="one"]'); await expect.poll(inert).toEqual(["more", "words"]);
+    await page.evaluate(() => player.destroy()); expect(await inert()).toEqual([]);
+    await page.close(); clean();
+  });
+
+  it("counts how long each finger has stayed, and switches on a press that stays on only when it was no swipe", async () => {
+    const s = toggles(); s.interactions = [s.interactions[0]!, { ...s.interactions[4]!, returns: false }]; s.tracks[3]!.keys.splice(0, 2);
+    const { page } = await fromDisk(exportMotionHtml(good(s)), { hasTouch: true, isMobile: true }), cdp = await page.context().newCDPSession(page), third = async () => (await lefts(page))[2], scrolled = () => page.evaluate(() => scrollY);
+    await page.evaluate(() => { document.body.style.minHeight = "3000px"; document.body.style.placeContent = "start"; }); await page.waitForFunction(() => !player.playing());
+    const box = (await page.locator('[data-part="three"]').boundingBox())!, x = box.x + 10, y = box.y + 15, touch = (type: string, ...touchPoints: object[]) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints } as never);
+    const swipe = async (then: () => Promise<unknown> = async () => {}) => { await touch("touchStart", { x, y }); await then(); for (let d = 4; d <= 80; d += 4) { await touch("touchMove", { x, y: y - d }); await page.waitForTimeout(8); } await touch("touchEnd"); await page.waitForTimeout(400); };
+    await swipe(); expect(await scrolled()).toBeGreaterThan(30); expect(await third()).toBe(10);
+    // The page is read again while the finger is on its way.
+    await page.evaluate(() => scrollTo(0, 0)); await swipe(() => page.evaluate(() => player.refresh())); expect(await scrolled()).toBeGreaterThan(30); expect(await third()).toBe(10);
+    // A tap switches it on, and so does a finger that stays.
+    await page.evaluate(() => scrollTo(0, 0)); await touch("touchStart", { x, y }); await touch("touchEnd"); await expect.poll(third).toBe(14);
+    await page.evaluate(() => { void player.seek(400); }); await expect.poll(third).toBe(10); await touch("touchStart", { x, y }); await expect.poll(third).toBe(14); await touch("touchEnd");
     await page.close(); clean();
   });
 

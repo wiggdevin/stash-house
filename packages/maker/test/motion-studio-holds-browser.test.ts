@@ -27,7 +27,7 @@ describe.skipIf(!testChromium())("what is held on a piece in a browser", { timeo
   it.each(KINDS)("shows the newest that is held, else rest, whatever a visitor does (%s)", async (kind: Kind) => {
     const setup = holds(kind), page = await open(setup.spec); let still = false;
     // The page says where the focus went and whether it can be seen, which the browser decides.
-    await page.evaluate(() => { window.__seen = 0; window.__left = 0; window.addEventListener("blur", () => { window.__left++; }); window.__btn = document.querySelector('[data-part="btn"]'); document.addEventListener("focusin", (e: any) => { window.__seen++; window.__shown = e.target.matches(":focus-visible"); }, true); });
+    await page.evaluate(() => { window.__seen = 0; window.__left = 0; window.addEventListener("blur", () => { window.__left++; }); window.__btn = document.querySelector('[data-part="btn"]'); for (const type of ["pointerup", "pointercancel", "keyup"]) document.addEventListener(type, (e: any) => { if (window.__hush) e.stopPropagation(); }, true); document.addEventListener("focusin", (e: any) => { window.__seen++; window.__shown = e.target.matches(":focus-visible"); }, true); });
     const only = Number(process.env.HOLDS_SEED) || 0;
     for (let n = 0; n < (only ? 1 : 60); n++) {
       const seed = only || KINDS.indexOf(kind) + KINDS.length * (n + 1); if (seed % KINDS.length !== KINDS.indexOf(kind)) break;
@@ -35,6 +35,7 @@ describe.skipIf(!testChromium())("what is held on a piece in a browser", { timeo
       let at = "out", down = false, there = true, seen = await page.evaluate(() => window.__seen), left = await page.evaluate(() => window.__left), focus: string[] = [], jog = 0;
       const chain = (p: string) => (p === "btn" ? (there ? ["btn", "card"] : ["card"]) : p === "out" ? [] : [p]);
       const over = () => { const now = chain(at); m.drop((i, by) => by === "over" && !now.includes(i.part)); for (const p of [...now].reverse()) m.take("hover", [p], "over"); };
+      const spot = (): [number, number] => { const [a, b] = SPOT[at]!; return [a + jog, b]; };
       const move = async (to: string) => { at = to; const [a, b] = SPOT[to]!; await page.mouse.move(a + (jog = 1 - jog), b); over(); };
       /** Tells the model what the focus did. */
       const looked = async () => {
@@ -53,6 +54,8 @@ describe.skipIf(!testChromium())("what is held on a piece in a browser", { timeo
         out: () => move("out"), card: () => move("card"), btn: () => move("btn"), lone: () => move("lone"),
         down: async () => { if (down) return; down = true; m.take("press", chain(at), "pointer"); await page.mouse.down(); await looked(); },
         up: async () => { if (!down) return; down = false; m.drop((_, by) => by === "pointer"); await page.mouse.up(); await looked(); },
+        right: async () => { if (down) return; await page.mouse.click(...spot(), { button: "right" }); await looked(); }, middle: async () => { if (down) return; await page.mouse.click(...spot(), { button: "middle" }); await looked(); },
+        hush: () => page.evaluate(() => { window.__hush = !window.__hush; }),
         tab: async () => { await page.keyboard.press("Tab"); await looked(); },
         focus: async () => { const p = one(["card", "btn", "lone"]); await page.evaluate((q) => document.querySelector(`[data-part="${q}"]`)?.focus(), p); await looked(); },
         blur: async () => { await page.evaluate(() => document.activeElement.blur()); await looked(); },

@@ -41,16 +41,21 @@ Code is the source; this note holds the rules it must keep.
   with that one at the times asked for (`seek(ms, of)`). It does not count as a look at the video.
 - The player keeps plain facts of what a visitor holds (which pointer is over or pressed a part, which key did, whether
   the focus is in it) and works out from them what each clock shows: the newest that is held, else rest. A hover goes
-  under a press on the same part or inside it. Everything that ends one, also a part that is replaced, a window that is
-  left and a change of reduced motion, takes facts away in one function (`drop`). One that ends plays back before the
-  next is shown. `test/motion-studio-holds*.test.ts` in the maker package compare the player with a plain model of this
+  under a press on the same part or inside it, and of parts in each other the inner one is on top. Everything that ends
+  one, also a part that is replaced, a window that is left and a change of reduced motion, takes facts away in one
+  function (`drop`), and `seek` forgets them all. One that ends plays back before the next is shown. `test/motion-studio-holds*.test.ts` in the maker package compare the player with a plain model of this
   over random sequences; `HOLDS_SEED` runs one seed.
 - A click that returns is told to a screen reader by the player: `aria-pressed` on the part that takes the click, or
-  `aria-checked` where its role is switch or checkbox, or the author's own `aria-expanded`. What the author wrote there is
-  the value at rest. A part that a click owns is `aria-hidden` while its opacity is 0, unless it is a control or holds one.
-  `destroy` puts back what was there.
+  `aria-checked` where its role is switch or checkbox, or the author's own `aria-expanded`. What the author wrote there
+  stays until the first click, and only a click switches it on. A part that a click owns is `inert` while its opacity is 0,
+  or that of all its letters, unless the click that opens it is inside. `destroy` puts back what was there, of the inline
+  styles only those that the player changed.
 - A part with a press takes a finger that rests on it for 200 ms as a hold: its text is not selected and the page does not
-  scroll under it. A finger that moves on sooner scrolls the page. Checked with emulated touch in Chromium only.
+  scroll under it. A finger that moves on sooner scrolls the page, and does not switch on a press with `returns: false`. Checked with
+  emulated touch in Chromium only.
+- Known and left: a hover stays when scrolling moves its part away; an open toggle closes when the system's motion setting
+  changes; Space on a hover-only child also works the click around it; an element put to another use after mounting keeps
+  its old role; opacity 0 that is set only in a style closes nothing; a Stop while measuring can be answered twice.
 - A requested hover, click or
   press that a hand-in lacks, or that changes nothing, is stored as a warning (`interactionWarnings` in `calls.ts`). It reads the
   request and what every run was told, oldest first; the last word counts, and quoted text is copy. The stored words are
