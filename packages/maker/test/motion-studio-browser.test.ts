@@ -280,6 +280,21 @@ describe.skipIf(!testChromium())("Motion Studio in a browser", { timeout: 60_000
     await html.page.close(); await react.page.close(); clean();
   }, 60_000);
 
+  it("keeps a hold on a touch screen from selecting text or moving the page, and lets a finger that passes scroll it", async () => {
+    const s = toggles(); s.html = s.html.replace('aria-label="Three"></button>', '>Keep a finger here</button>'); s.fit.three = { mode: "shrink" };
+    const { page } = await fromDisk(exportMotionHtml(good(s)), { hasTouch: true, isMobile: true }), cdp = await page.context().newCDPSession(page), third = async () => (await lefts(page))[2];
+    await page.evaluate(() => { document.body.style.minHeight = "3000px"; document.body.style.placeContent = "start"; }); await page.waitForFunction(() => !player.playing());
+    const box = (await page.locator('[data-part="three"]').boundingBox())!, x = box.x + 20, y = box.y + 15, touch = (type: string, ...touchPoints: object[]) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints } as never);
+    const drag = async (wait: number) => { await touch("touchStart", { x, y }); await page.waitForTimeout(wait); for (let d = 4; d <= 80; d += 4) { await touch("touchMove", { x, y: y - d }); await page.waitForTimeout(8); } };
+    await drag(700); await page.waitForTimeout(250);
+    expect([await page.evaluate(() => [scrollY, String(getSelection())]), await third()]).toEqual([[0, ""], 14]);
+    await touch("touchEnd"); await expect.poll(third).toBe(10);
+    expect(await page.evaluate(() => { const c = getComputedStyle(document.querySelector('[data-part="three"]')), o = getComputedStyle(document.querySelector('[data-part="one"]')); return [c.touchAction, c.userSelect, o.touchAction, o.userSelect]; })).toEqual(["manipulation", "none", "auto", "auto"]);
+    await drag(0); await touch("touchEnd"); await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(30); await expect.poll(third).toBe(10);
+    await page.evaluate(() => player.destroy()); expect(await page.evaluate(() => getComputedStyle(document.querySelector('[data-part="three"]')).userSelect)).toBe("auto");
+    await page.close(); clean();
+  });
+
   it("lets go of a press only for the pointer or key that began it, and for a cancel or a lost focus", async () => {
     const { page } = await fromDisk(exportMotionHtml(good(toggles())), { hasTouch: true }), cdp = await page.context().newCDPSession(page), box = (await page.locator('[data-part="three"]').boundingBox())!;
     const button = { x: box.x + 20, y: box.y + 15, id: 1 }, other = { x: box.x + 200, y: box.y + 15, id: 2 }, touch = (type: string, ...touchPoints: object[]) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints } as never), third = async () => (await lefts(page))[2];

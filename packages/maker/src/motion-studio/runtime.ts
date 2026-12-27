@@ -685,6 +685,10 @@ export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOp
         listen(el, "pointerenter", (e) => take(i, `over ${idOf(e)}`)); listen(el, "pointerleave", (e) => drop((f) => f.i === i && f.by === `over ${idOf(e)}`));
         listen(el, "focusin", (e) => { if (e.target instanceof view.Element && e.target.matches(":focus-visible")) take(i, "focus"); else drop((f) => f.i === i && f.by === "focus"); });
       } else if (i.trigger === "press") {
+        // A finger that rests here holds the part: no text is selected and no menu opens. One that moves on at once scrolls the page, one that has stayed does not.
+        for (const [prop, value] of [["touch-action", "manipulation"], ["user-select", "none"], ["-webkit-user-select", "none"], ["-webkit-touch-callout", "none"]] as const) put(el, prop, value);
+        let since = 0; listen(el, "touchstart", (e) => { since = e.timeStamp; }, { passive: true });
+        listen(el, "touchmove", (e) => { if (e.cancelable && e.timeStamp - since > 200) e.preventDefault(); }, { passive: false });
         listen(el, "pointerdown", (e) => take(i, `pointer ${idOf(e)}`));
         listen(el, "keydown", (e) => { if (isKey(e) && !e.repeat) take(i, keyOf(e)); });
       } else if (i.trigger === "click") clicks.set(el, [...(clicks.get(el) ?? []), i]);

@@ -49,6 +49,8 @@ Code is the source; this note holds the rules it must keep.
   `aria-checked` where its role is switch or checkbox, or the author's own `aria-expanded`. What the author wrote there is
   the value at rest. A part that a click owns is `aria-hidden` while its opacity is 0, unless it is a control or holds one.
   `destroy` puts back what was there.
+- A part with a press takes a finger that rests on it for 200 ms as a hold: its text is not selected and the page does not
+  scroll under it. A finger that moves on sooner scrolls the page. Checked with emulated touch in Chromium only.
 - A requested hover, click or
   press that a hand-in lacks, or that changes nothing, is stored as a warning (`interactionWarnings` in `calls.ts`). It reads the
   request and what every run was told, oldest first; the last word counts, and quoted text is copy. The stored words are
