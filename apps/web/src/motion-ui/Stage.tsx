@@ -1,4 +1,4 @@
-import { useEffect, useImperativeHandle, useMemo, useRef, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useImperativeHandle, useMemo, useRef, useState, type RefObject } from "react";
 import { ChevronDown, Diamond, Hand, Pause, Play, Repeat, RotateCcw, StepBack, StepForward } from "lucide-react";
 import { appPath, type MotionStudioEdit } from "@stash/schema";
 import { Button, IconButton, focusRing } from "@/ui";
@@ -133,7 +133,7 @@ export function Stage({ project, preview: incoming, revision, running, selection
     if (selection.length) { setPlaying(false); setPane("component"); setTrying(false); }
   }, [selection]);
   const gone = !preview;
-  useEffect(() => { setTrying(false); }, [revision, gone]);
+  useLayoutEffect(() => { setTrying(false); }, [revision, gone]);
   useEffect(() => { if (running) setTrying(false); }, [running]);
 
   useEffect(() => {
