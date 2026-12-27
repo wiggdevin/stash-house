@@ -52,7 +52,8 @@ export const MOTION_SHEET_FRAMES_MAX = 9, MOTION_FINDINGS_MAX = 60;
 /** `spec` and `patch` stay loose here: the server checks them and answers with the few places that are wrong, not with a schema dump. */
 export const MOTION_TOOL_INPUTS = {
   motion_get_brief: z.object({ page: z.number().int().min(1).max(2000).default(1).describe("page number, from 1; page 1 says how many there are") }),
-  motion_view_frames: z.object({ timesMs: z.array(z.number().min(0).max(120_000)).min(1).max(MOTION_SHEET_FRAMES_MAX).describe(`1 to ${MOTION_SHEET_FRAMES_MAX} times in milliseconds; they come back labelled with their number and time`) }),
+  motion_view_frames: z.object({ timesMs: z.array(z.number().min(0).max(120_000)).min(1).max(MOTION_SHEET_FRAMES_MAX).describe(`1 to ${MOTION_SHEET_FRAMES_MAX} times in milliseconds; they come back labelled with their number and time`),
+    interaction: z.string().min(1).max(80).optional().describe("the id of an interaction in the stored spec: shows the stored piece alone, at rest except for that interaction at these times, which lie between its two markers") }),
   motion_submit_spec: z.object({ baseRevision: revision.describe("the revision your work started from"), spec: z.looseObject({}).describe("the whole motion spec, as the brief describes it") }),
   motion_patch_spec: z.object({
     baseRevision: revision.describe("the revision your work started from"),

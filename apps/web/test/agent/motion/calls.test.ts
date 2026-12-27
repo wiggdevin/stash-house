@@ -292,7 +292,10 @@ describe("interactions", () => {
     const pages = (over = {}) => briefPages(motion().project(p.id)!, run(p.id, { baseRevision: 1, ...over }).run, () => motion().base(p.id, 1)).join("\n");
     expect(pages()).toContain("that is a requirement");
     const auditor = run(p.id, { model: "gpt-6.3-astra", role: "auditor", baseRevision: 1 });
-    expect(briefPages(motion().project(p.id)!, auditor.run, () => motion().base(p.id, 1)).join("\n")).toContain("Interactions the request asks for must be in the stored spec");
+    const audited = briefPages(motion().project(p.id)!, auditor.run, () => motion().base(p.id, 1)).join("\n");
+    expect(audited).toContain("Interactions the request asks for must be in the stored spec");
+    // Both look at every state as it is drawn, and at what has to move with a part.
+    for (const told of [pages(), audited]) { expect(told).toContain('"interaction":"'); expect(told).toMatch(/halfway[^.]*end/); expect(told).toContain("shadow, outline and backing"); expect(told).not.toContain("judge those from the stored spec"); }
     expect(systemRules(auditor.run)).toContain("nobody asked for");
   });
   it.skipIf(!resolveFfmpeg() || !resolveChromium())("shows an auditor the states that come after the video's end", async () => {
@@ -305,6 +308,31 @@ describe("interactions", () => {
     const right = (row: number) => [...data.subarray((Math.round(info.height * row) * info.width + Math.round(info.width * 0.85)) * info.channels).subarray(0, 3)];
     const [early, after] = [right(0.3), right(0.8)];
     expect([early[1]! > 200, after[0]! > 200, after[1]! < 60]).toEqual([true, true, true]);
+  });
+});
+
+describe("the states of an interaction", () => {
+  const own = (): MotionStudioSpec => { const s = toggles(); s.styles.panel = { ...s.styles.panel!, background: "#ffffff" }; return s; }, look = (interaction: string, ...timesMs: number[]) => ["motion_view_frames", { timesMs, interaction }] as const;
+  it("can be asked for by name once a spec is stored, and only by a name that is in it", async () => {
+    const p = project(), r = informed(p.id);
+    expect(await send(r, ...look("two-toggle", 1400))).toMatchObject({ status: 409, error: expect.stringContaining("no stored spec") });
+    await send(r, "motion_submit_spec", { baseRevision: 0, spec: own() });
+    expect(await send(r, ...look("two-togle", 1400))).toMatchObject({ status: 422, error: expect.stringContaining("one-toggle, two-toggle, three-hover, three-press") });
+    expect((await send(r, ...look("two-toggle", ...Array.from({ length: 10 }, (_, i) => 1100 + i)))).status).toBe(400);
+  });
+  it.skipIf(!resolveChromium())("are drawn from the piece alone, for the maker and the auditor, and are no look at the video", async () => {
+    const p = project(), r = informed(p.id);
+    await send(r, "motion_submit_spec", { baseRevision: 0, spec: own() });
+    const auditor = informed(p.id, { model: "gpt-6.3-astra", role: "auditor", baseRevision: 1 });
+    for (const who of [r, auditor]) {
+      const before = motion().run(who.run.id)!.framesSeen.length, seen = await send(who, ...look("two-toggle", 1100, 1400, 9000));
+      expect(seen.text).toContain("two-toggle"); expect(seen.text).toContain("1 = 1100 ms, 2 = 1400 ms, 3 = 1700 ms"); expect(seen.text).toContain("click on two");
+      expect(seen.images).toHaveLength(1); expect(motion().run(who.run.id)!.framesSeen).toHaveLength(before);
+      const { data, info } = await sharp(Buffer.from(seen.images![0]!.data, "base64")).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+      const cell = (info.width - 12) / 3, blue = (col: number, x: number, y: number) => { const k = (cell - 12) / 300, at = (Math.round(info.height - 12 - (200 - y) * k) * info.width + Math.round(12 + col * cell + x * k)) * info.channels; return data[at + 2]! > 150 && data[at]! < 120; };
+      // The second toggle runs from 10 to 110; the others stay where they are at rest.
+      expect([0, 1, 2].map((c) => [blue(c, 30, 25), blue(c, 15, 75), blue(c, 80, 75), blue(c, 140, 75)])).toEqual([[true, true, false, false], [true, false, true, false], [true, false, false, true]]);
+    }
   });
 });
 

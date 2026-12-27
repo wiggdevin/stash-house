@@ -4,8 +4,8 @@ import { chromiumEnv, resolveChromium } from "../../export/chromium";
 export type CaptureReason = "unavailable" | "bad_page" | "bad_input" | "cancelled" | "timeout" | "failed";
 export class CaptureError extends Error { constructor(message: string, readonly reason: CaptureReason) { super(message); } }
 
-/** What a page must put on `window.__motion`. `seek` may return a promise. `only([])` hides every part, `only(null)` shows all. */
-export interface MotionPage { ready(): Promise<void>; seek(ms: number): void | Promise<void>; durationMs: number; only(partIds: string[] | null): void | Promise<void> }
+/** What a page must put on `window.__motion`. `seek` may return a promise; `of` is the place of an interaction in the spec, shown at that time with the rest of the piece at rest. `only([])` hides every part, `only(null)` shows all. */
+export interface MotionPage { ready(): Promise<void>; seek(ms: number, of?: number): void | Promise<void>; durationMs: number; only(partIds: string[] | null): void | Promise<void> }
 export interface PageSource {
   html: string;
   /** Files the page asks for by relative path. Everything else is refused. */
@@ -35,7 +35,7 @@ export interface OpenMotion {
   durationMs: number;
   /** Requests that were refused, shortened. */
   blocked: string[];
-  seek(ms: number): Promise<void>;
+  seek(ms: number, of?: number): Promise<void>;
   only(ids: string[] | null): Promise<void>;
   /** Draws the parts without their shadows, on this colour wherever `only` has hidden the page's own background. For reading boxes: the box of a thing does not take in its shadow. */
   bare(ground: string): Promise<void>;
@@ -116,7 +116,7 @@ export async function withMotionPages<T>(source: PageSource, size: { width: numb
     const cdp = await context.newCDPSession(page);
     return {
       durationMs, blocked,
-      async seek(ms) { stopped(); await page.evaluate(async (t) => { await (globalThis as unknown as Win).__motion!.seek(t); }, Math.min(ms, source.holdMs ?? Infinity)); await settled(); },
+      async seek(ms, of) { stopped(); await page.evaluate(async ([t, n]) => { await (globalThis as unknown as Win).__motion!.seek(t, n); }, [Math.min(ms, source.holdMs ?? Infinity), of] as const); await settled(); },
       async only(ids) { stopped(); await page.evaluate(async (v) => { await (globalThis as unknown as Win).__motion!.only(v); }, ids); },
       async bare(ground) {
         stopped(); await page.evaluate((v) => {

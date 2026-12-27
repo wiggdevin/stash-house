@@ -55,6 +55,19 @@ describe.skipIf(!testChromium())("Motion Studio in a browser", { timeout: 60_000
     await page.close(); clean();
   });
 
+  it("shows one interaction at a time of its own, with the rest of the piece at rest", async () => {
+    const page = await capture(good(toggles())), show = async (ms: number, of?: number) => { await page.evaluate(([t, n]) => (window.__motion as MotionPageApi).seek(t!, n), [ms, of] as const); const b = await page.evaluate(readBoxes, ".sm-stage"); return [b.one!.x, b.two!.x, b.three!.x, b.panel!.opacity]; };
+    expect(await show(1400, 2)).toEqual([10, 60, 10, "1"]);
+    expect(await show(1700, 2)).toEqual([10, 110, 10, "1"]);
+    // Two that share a clock are told apart, and a time outside the stretch is the nearest end of it.
+    expect([await show(1900, 3), await show(2100, 4), await show(0, 4)]).toEqual([[10, 10, 20, "1"], [10, 10, 14, "1"], [10, 10, 10, "1"]]);
+    expect([await show(1400), await show(0)]).toEqual([[10, 10, 10, "1"], [10, 10, 10, "0"]]);
+    const shared = toggles(); shared.interactions = shared.interactions.map(({ owns: _, ...i }) => i);
+    const other = await capture(good(shared)); await other.evaluate(() => (window.__motion as MotionPageApi).seek(1400, 2));
+    expect((await other.evaluate(readBoxes, ".sm-stage")).two!.x).toBe(60);
+    await page.close(); await other.close(); clean();
+  });
+
   it("runs the HTML file from disk with no requests and the same boxes as the preview", async () => {
     const spec = good(card()), { page, requests } = await fromDisk(exportMotionHtml(spec)), preview = await capture(spec);
     await page.evaluate(() => player.ready());

@@ -6,7 +6,7 @@ import type { MotionOptions } from "./runtime";
 import { RUNTIME_JS } from "./runtime.generated";
 
 /** What `motionPage` puts on `window.__motion`. */
-export interface MotionPageApi { ready(): Promise<void>; seek(ms: number): Promise<void>; durationMs: number; only(partIds: readonly string[] | null): void }
+export interface MotionPageApi { ready(): Promise<void>; /** `of` is the place of an interaction in the spec: the piece at rest with that one at this time. */ seek(ms: number, of?: number): Promise<void>; durationMs: number; only(partIds: readonly string[] | null): void }
 
 const scriptJson = (value: unknown): string => JSON.stringify(value).replace(/[<>&\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
 
@@ -48,6 +48,6 @@ export function motionPage(spec: MotionStudioSpec, assets: MotionAssetUrls, opti
   const r = renderMotion(spec, assets, { sound: false });
   return pageAround(r, {
     title: spec.title ?? "Motion", sources: ["data:", "blob:", ...origins].join(" "), css: `html,body{margin:0;background:transparent}body>.${r.className}{width:${spec.width}px}`,
-    options: options.interactive ? { interactive: true } : { interactive: false, reducedMotion: "ignore" }, script: "window.__motion = { ready: () => player.ready(), seek: (ms) => player.seek(ms), durationMs: player.durationMs, only: (ids) => player.only(ids) };",
+    options: options.interactive ? { interactive: true } : { interactive: false, reducedMotion: "ignore" }, script: "window.__motion = { ready: () => player.ready(), seek: (ms, of) => player.seek(ms, of), durationMs: player.durationMs, only: (ids) => player.only(ids) };",
   });
 }

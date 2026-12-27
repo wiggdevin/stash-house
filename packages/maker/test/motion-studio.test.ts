@@ -43,7 +43,7 @@ describe("parts with states of their own", () => {
 
   it("says with a score that owned states were not checked", () => {
     const notes = (spec: MotionStudioSpec) => { const { markup } = readMotionMarkup(spec.html); return uncheckedOf(spec, markup, treeOf(spec, markup), []).join("\n"); };
-    expect(notes(good(toggles()))).toContain("Interactive states are not checked by measuring, and no frame shows them: one, two, three.");
+    expect(notes(good(toggles()))).toContain("Interactive states are not checked by measuring, and no frame of the timeline shows them: one, two, three.");
     expect(notes(good(card()))).not.toContain("Interactive states");
   });
 

@@ -28,6 +28,6 @@ export function uncheckedOf(spec: MotionStudioSpec, markup: MotionMarkup, tree: 
   }
   const all = [...loose].sort(([, a], [, b]) => b.to - b.from - a.to + a.from), named = all.slice(0, MOST).map(([part, s]) => `${part} (${Math.round(s.from)} to ${Math.round(s.to)} ms)`);
   // Writing may also be inside a picture.
-  const states = own.size ? [`Interactive states are not checked by measuring, and no frame shows them: ${[...own].slice(0, MOST).join(", ")}${own.size > MOST ? ` and ${own.size - MOST} more parts` : ""}. They are shown at rest.`] : [];
+  const states = own.size ? [`Interactive states are not checked by measuring, and no frame of the timeline shows them: ${[...own].slice(0, MOST).join(", ")}${own.size > MOST ? ` and ${own.size - MOST} more parts` : ""}. They are shown at rest.`] : [];
   return [...states, ...(tree.parts.some(tree.text) || spec.slots.some((s) => s.kind === "image" || s.kind === "video") ? [WORDS] : []), ...(all.length ? [`Not timed, as they are too small or too short: moves of ${named.join(", ")}${all.length > MOST ? ` and ${all.length - MOST} more parts` : ""}. They can come early or late without being told. Compare them frame by frame.`] : [])];
 }

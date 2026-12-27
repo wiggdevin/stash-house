@@ -36,7 +36,9 @@ Code is the source; this note holds the rules it must keep.
   same bytes. An owned part changes only inside its states, no two clocks own parts that hold each other, and footage is
   never owned. Stagger may push late members past the states; that, an unlisted part moving inside an owned one and a
   click that shares its list with a hover or press are stored as warnings. `seek` puts every clock back to rest, so the
-  timeline, stills, MP4 and score show owned parts at rest. Their states are therefore never measured or drawn for an auditor; `unchecked` and the brief say so.
+  timeline, plain stills, MP4 and score show owned parts at rest. Their states are never measured, as `unchecked` says.
+  Models look at them with `motion_view_frames` and the id of an interaction, which draws the stored piece alone at rest
+  with that one at the times asked for (`seek(ms, of)`). It does not count as a look at the video.
 - The player keeps plain facts of what a visitor holds (which pointer is over or pressed a part, which key did, whether
   the focus is in it) and works out from them what each clock shows: the newest that is held, else rest. A hover goes
   under a press on the same part or inside it. Everything that ends one, also a part that is replaced, a window that is

@@ -20,9 +20,9 @@ function layout(pairs: number, s: Pick<MotionSource, "width" | "height">): { col
   return { columns: best!.columns, w: Math.max(16, Math.round(s.width * best!.scale)), h: Math.max(16, Math.round(s.height * best!.scale)) };
 }
 /** The piece drawn at each time, one PNG for each, at full size. */
-const stills = <T>(scope: StoreScope, spec: MotionStudioSpec, timesMs: readonly number[], stop: AbortSignal, take: (pngs: Buffer[]) => Promise<T>): Promise<T> =>
+const stills = <T>(scope: StoreScope, spec: MotionStudioSpec, timesMs: readonly number[], stop: AbortSignal, take: (pngs: Buffer[]) => Promise<T>, interaction?: string): Promise<T> =>
   withMotionJob(stop, () => {}, (dir) => writeFileSync(join(dir, "spec.json"), JSON.stringify(spec), { mode: 0o600 }), async (dir, run) => {
-    await run({ kind: "stills", spec: join(dir, "spec.json"), media: [...mediaFiles(scope, spec), ...fontFiles(spec)].map((m) => ({ key: m.key, file: m.file, type: m.mime })), timesMs: [...timesMs], out: dir, timeoutMs: PAIR_MS });
+    await run({ kind: "stills", spec: join(dir, "spec.json"), media: [...mediaFiles(scope, spec), ...fontFiles(spec)].map((m) => ({ key: m.key, file: m.file, type: m.mime })), timesMs: [...timesMs], ...(interaction === undefined ? {} : { interaction }), out: dir, timeoutMs: PAIR_MS });
     return take(timesMs.map((_, i) => readFileSync(join(dir, `${i}.png`))));
   });
 const groupsOf = (n: number) => Array.from({ length: Math.ceil(n / PAIRS_ON_A_SHEET) }, (_, i) => Array.from({ length: Math.min(PAIRS_ON_A_SHEET, n - i * PAIRS_ON_A_SHEET) }, (_, j) => i * PAIRS_ON_A_SHEET + j));
@@ -32,14 +32,14 @@ function undrawn(e: unknown, late: AbortSignal, signal: AbortSignal): never {
   if (e instanceof MotionJobError && !signal.aborted) throw new AgentHttpError(e.reason === "busy" ? 429 : 422, `The piece could not be drawn: ${e.message}`);
   throw e;
 }
-/** The piece alone, at the times asked for and no later than its end. */
-export async function pieceSheets(scope: StoreScope, spec: MotionStudioSpec, timesMs: readonly number[], signal: AbortSignal): Promise<{ jpegs: Buffer[]; atMs: number[] }> {
-  const late = AbortSignal.timeout(PAIR_MS), stop = AbortSignal.any([signal, late]), atMs = timesMs.map((ms) => Math.min(ms, spec.durationMs));
+/** The piece alone, at the times asked for and no later than its end. With an interaction it is at rest but for that one, at times between its two markers. */
+export async function pieceSheets(scope: StoreScope, spec: MotionStudioSpec, timesMs: readonly number[], signal: AbortSignal, state?: { id: string; from: number; to: number }): Promise<{ jpegs: Buffer[]; atMs: number[] }> {
+  const late = AbortSignal.timeout(PAIR_MS), stop = AbortSignal.any([signal, late]), atMs = timesMs.map((ms) => (state ? Math.min(Math.max(ms, Math.min(state.from, state.to)), Math.max(state.from, state.to)) : Math.min(ms, spec.durationMs)));
   const columns = Math.min(PAIRS_ON_A_SHEET, atMs.length), scale = sheetScale(columns, 1, spec), w = Math.max(16, Math.round(spec.width * scale)), h = Math.max(16, Math.round(spec.height * scale));
   try {
-    const piece = await stills(scope, spec, atMs, stop, (pngs) => Promise.all(pngs.map((png) => sharp(png).resize(w, h, { fit: "contain", background: "#808080" }).flatten({ background: "#808080" }).png().toBuffer())));
+    const piece = await stills(scope, spec, atMs, stop, (pngs) => Promise.all(pngs.map((png) => sharp(png).resize(w, h, { fit: "contain", background: "#808080" }).flatten({ background: "#808080" }).png().toBuffer())), state?.id);
     const jpegs: Buffer[] = [];
-    for (const g of groupsOf(atMs.length)) jpegs.push(await labelled(g.map((i) => ({ label: `${i + 1}  ${atMs[i]} ms`, picture: { input: piece[i]! } })), w, h, columns));
+    for (const g of groupsOf(atMs.length)) jpegs.push(await labelled(g.map((i) => ({ label: `${i + 1}  ${state ? `${state.id}  ` : ""}${atMs[i]} ms`, picture: { input: piece[i]! } })), w, h, columns));
     return { jpegs, atMs };
   } catch (e) { return undrawn(e, late, signal); }
 }

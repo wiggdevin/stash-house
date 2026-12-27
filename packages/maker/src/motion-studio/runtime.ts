@@ -50,8 +50,9 @@ export interface MotionHandle {
   /**
    * Shows the piece at a time and stops there. The page is updated before it returns. The promise resolves once every video
    * shows its own frame of that time, and rejects when one cannot, when a later move replaced this one, or after `destroy`.
+   * With `of`, the place of an interaction in the list, it shows the piece at rest with that one at the time, kept between its ends.
    */
-  seek(ms: number): Promise<void>;
+  seek(ms: number, of?: number): Promise<void>;
   play(range?: { fromMs?: number; toMs?: number; loop?: boolean }): void;
   pause(): void;
   currentMs(): number;
@@ -214,6 +215,8 @@ export function startMs(doc: Pick<MotionDoc, "interactions">): number {
   for (const trigger of ["load", "loop", "inview", "scroll"]) { const i = doc.interactions.find((x) => x.trigger === trigger); if (i) return i.from; }
   return (doc.interactions.find((x) => x.clock === undefined) ?? doc.interactions[0])?.from ?? 0;
 }
+/** Where it stands once what plays by itself is over. */
+const restMs = (doc: MotionDoc): number => ["load", "inview", "scroll"].flatMap((t) => doc.interactions.find((x) => x.trigger === t) ?? [])[0]?.to ?? startMs(doc);
 
 const coveredParts = (doc: Pick<MotionDoc, "covered">): string[] => Object.values(doc.covered ?? {}).flat();
 
@@ -766,9 +769,12 @@ export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOp
       redraw();
       if (!moving) await settleVideos().catch((why: unknown) => { if (why !== replaced && why !== removed) throw why; });
     },
-    seek(ms) {
+    seek(ms, of) {
       if (dead) return Promise.reject(removed);
-      manual = true; loop = null; resetClocks(); halt(); render(ms); followSound();
+      manual = true; loop = null; resetClocks(); halt();
+      const i = of === undefined ? undefined : doc.interactions[of], c = i && clockOf(i), at = i ? clamp(ms, Math.min(i.from, i.to), Math.max(i.from, i.to)) : ms;
+      if (c) c.head = at;
+      render(c ? restMs(doc) : at); followSound();
       return settleVideos();
     },
     play(range = {}) {
