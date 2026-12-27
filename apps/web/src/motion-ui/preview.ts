@@ -7,6 +7,17 @@ export function copyText(spec: MotionStudioSpec, el: import("@stash/maker/motion
   return text.replaceAll("{brand.name}", () => spec.brand?.name ?? "");
 }
 
+/** All words a visitor reads in a part, on one line. Words of parts next to each other are kept apart. */
+function wordsIn(spec: MotionStudioSpec, el: import("@stash/maker/motion-studio").MotionEl): string {
+  const inside = (e: typeof el): string => {
+    const own = e === el ? "" : e.attrs.find(([key]) => key === "aria-label" || key === "alt")?.[1].trim();
+    if (e.attrs.some(([key, value]) => key === "aria-hidden" && value === "true")) return "";
+    const text = own || (e.slot ? copyText(spec, e) : e.children.map(c => typeof c === "string" ? c : c.tag === "br" ? " " : inside(c)).join(""));
+    return e.part ? ` ${text} ` : text;
+  };
+  return inside(el).replaceAll("{brand.name}", () => spec.brand?.name ?? "").replace(/\s+/g, " ").trim();
+}
+
 /** The label people gave a part. One of only spaces is none. */
 const labelOf = (spec: MotionStudioSpec, el: import("@stash/maker/motion-studio").MotionEl) =>
   spec.slots.find(s => s.id === el.slot)?.label?.trim() || el.attrs.find(([key]) => key === "aria-label")?.[1].trim();
@@ -76,7 +87,7 @@ export function interactionsLine({ spec, doc, markup }: Pick<Preview, "spec" | "
     const el = markup.parts.get(id)!.el;
     const label = labelOf(spec, el);
     // A part with no label goes by its words, and those can be a paragraph.
-    const words = Array.from(label || copyText(spec, el).trim() || id);
+    const words = Array.from(label || wordsIn(spec, el) || id);
     return `“${words.length > 40 ? `${words.slice(0, 39).join("").trimEnd()}…` : words.join("")}”`;
   };
   const acts = [...new Set(doc.interactions.filter(i => Object.hasOwn(ACTS, i.trigger))

@@ -2648,6 +2648,19 @@ it("names a part by its words when its label is only spaces", () => {
   expect(preview.names.get("title")).toBe("title");
 });
 
+it("names a part by the words inside it, however deep they are", () => {
+  const spec = card(), { doc } = buildPreview({ spec, urls: {} });
+  const line = (html: string) => interactionsLine({
+    spec: { ...spec, slots: [{ id: "go", kind: "text", value: "Start\n free", label: "Button text" }] }, markup: readMotionMarkup(html).markup,
+    doc: { ...doc, interactions: [{ ...doc.interactions[0]!, trigger: "hover", part: "primary" }] },
+  }, false);
+  const said = (inside: string) => line(`<button data-part="primary">${inside}</button>`).match(/hover “(.*?)”/)?.[1];
+  expect(said('<span data-part="shade"></span><span data-part="face"><span data-part="label" data-slot="go"></span></span>')).toBe("Start free");
+  expect(said('<span aria-hidden="true">x</span><span data-part="a">Save</span><span data-part="b">2<b>4</b></span>')).toBe("Save 24");
+  expect(said('<span data-part="icon" aria-label="Close"></span>')).toBe("Close");
+  expect(said('<span data-part="icon"></span>')).toBe("primary");
+});
+
 it("names a part by its aria-label when the label of its slot is only spaces", () => {
   const spec = card(), slot = readMotionMarkup(spec.html).markup.parts.get("photo")!.el.slot;
   const preview = buildPreview({ spec: { ...spec, html: spec.html.replace('data-part="photo"', 'data-part="photo" aria-label="A lake"'), slots: spec.slots.map(s => s.id === slot ? { ...s, label: "  " } : s) }, urls: {} });
