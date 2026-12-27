@@ -104,9 +104,11 @@ function wander(seed: number, long: number) {
 }
 
 describe("what is held on a piece", () => {
-  it.each(KINDS)("is shown as the newest that is held, else rest, whatever a visitor does (%s)", (kind) => {
+  it.each(KINDS)("is shown as the newest that is held, else rest, whatever a visitor does (%s)", async (kind) => {
     const failed: string[] = [], only = Number(process.env.HOLDS_SEED) || 0, from = KINDS.indexOf(kind) + KINDS.length;
-    for (let n = 0; n < (only ? 1 : 750); n++) { const seed = only || from + n * KINDS.length; if (only && seed % KINDS.length !== KINDS.indexOf(kind)) break; try { wander(seed, 4 + (n % 22)); } catch (e) { failed.push(String((e as Error).message)); } }
+    for (let n = 0; n < (only ? 1 : 750); n++) { const seed = only || from + n * KINDS.length; if (only && seed % KINDS.length !== KINDS.indexOf(kind)) break; try { wander(seed, 4 + (n % 22)); } catch (e) { failed.push(String((e as Error).message)); }
+      // Vitest gives up on a file that does not let it report for a minute, and says so as an error of the whole run.
+      await new Promise((done) => setImmediate(done)); }
     // The shortest one says the most. HOLDS_SEED runs one seed alone.
     expect(failed.length, failed.sort((a, b) => a.length - b.length)[0]).toBe(0);
   }, 120_000);
