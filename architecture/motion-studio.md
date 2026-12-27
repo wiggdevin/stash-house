@@ -61,6 +61,8 @@ Code is the source; this note holds the rules it must keep.
   not measured. States here are not load, loop, scroll, the view that begins a piece or anything that plays from the
   start; they begin no later than the video ends, one goes past it, and the timeline ends with the last of them. What plays
   by itself has ended with the video, and a loop not before it. Else the whole timeline is rendered and the length fails.
+- A project opens with the maker, auditor and fix rounds of the person's newest run (`last` in `projects.ts`; more than one
+  round is a row in `motion_run_rounds`). One that is gone is named, and never replaced without a word.
 - With no auditor, the maker gets one fix round (`loop.ts`) when its stored version is a measured miss with a correction
   the run can act on, or (for a run on the whole piece) has an interaction warning, which starts it whatever the score
   says. The measured score alone starts none for a pass or a score that is missing or not full. It is an

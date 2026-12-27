@@ -1413,6 +1413,34 @@ function checkedRun(client: MotionStudioClient) {
 }
 
 const working = { type: "seat", role: "maker", model: "claude", status: "Working" } as const;
+it("comes back after a reload with the lineup of the last run", async () => {
+  const client = memoryClient(), { id } = await client.create({ source: { file: video() }, request: "Match it" }, () => {}, signal());
+  const both: RunInput = { ...initial, fixRounds: 2, lineup: [{ model: "codex", role: "maker" }, { model: "claude", role: "auditor" }] };
+  await client.run(id, both, () => {}, signal());
+  const run = vi.spyOn(client, "run");
+  renderUI(<MotionStudio id={id} client={client} />);
+  await screen.findByRole("button", { name: /Codex \+ Claude · Lineup/ });
+  click(/Lineup/); expect(button("Allow a second fix round").getAttribute("aria-pressed")).toBe("true");
+  expect(run).not.toHaveBeenCalled();
+  change(ask, "Slower"); click("Ask"); await version(2);
+  expect(run.mock.calls[0]?.[1]).toMatchObject({ lineup: both.lineup, fixRounds: 2 });
+});
+
+it.each([
+  ["maker", "Codex", /Codex made the last run and is no longer available.*Choose a maker/],
+  ["auditor", "Claude", /Claude checked the last run and is no longer available.*no auditor/],
+] as const)("says that the %s of the last run is gone, and puts no other in its place", async (role, label, said) => {
+  const client = memoryClient(), { id } = await client.create({ source: { file: video() }, request: "Match it" }, () => {}, signal());
+  await client.run(id, { ...initial, lineup: [{ model: "codex", role: "maker" }, { model: "claude", role: "auditor" }] }, () => {}, signal());
+  const rows = (await client.models()).map(m => m.label === label ? { ...m, available: false, reason: "Sign in first" } : m);
+  client.models = async () => rows;
+  renderUI(<MotionStudio id={id} client={client} />);
+  expect((await screen.findByRole("alert")).textContent).toMatch(said);
+  change(ask, "Slower"); expect(button("Ask").disabled).toBe(role === "maker");
+  click(/Lineup/); expect([value("Maker"), value("Auditor")]).toEqual(role === "maker" ? ["", "claude"] : ["codex", ""]);
+  change(role === "maker" ? "Maker" : "Auditor", "antigravity"); expect(screen.queryByRole("alert")).toBeNull(); expect(button("Ask").disabled).toBe(false);
+});
+
 const checking = { type: "seat", role: "auditor", model: "codex", status: "Working" } as const;
 const stored = { type: "version", revision: 2, score: null } as const;
 const difference = { type: "finding", revision: 2, n: 1, part: "title", t: 420, issue: "Too low", fix: "Move up" } as const;

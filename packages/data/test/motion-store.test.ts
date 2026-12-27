@@ -73,6 +73,10 @@ describe("the score of a version", () => {
     expect([motion.project(projectId)!.mode, motion.projects().map((p) => p.mode), motion.version(projectId, 1)!.specJson]).toEqual(["recreate", ["recreate"], '{"a":1}']);
     expect([motion.saveScore(projectId, 1, score), motion.score(projectId, 1)]).toEqual([true, score]);
   });
+  it("opens a database from before fix rounds were kept, where every run had one", () => {
+    store.db.exec("DROP TABLE motion_run_rounds"); ensureMotionTables(store.db);
+    const id = start().run.id; expect(motion.fixRounds(id)).toBe(1);
+  });
   it("gets its table in a database from before there were scores, and nothing else changes there", () => {
     submit(informed(), 0, '{"a":1}');
     store.db.exec("DROP TABLE motion_scores");

@@ -31,6 +31,8 @@ export interface MotionProjectView extends MotionProjectSummary {
   looks: MotionLookView[];
   /** The run that is at work on it now. */
   run: MotionLiveRun | null;
+  /** Who worked in the person's newest run on it, also when that is over. */
+  last: Pick<MotionLiveRun["input"], "lineup" | "fixRounds"> | null;
 }
 
 const refuse = (message: string): never => { throw new MotionRunError("refused", message); };
@@ -49,11 +51,17 @@ function view(v: MotionVersionInfo, scope: StoreScope, audits: ReturnType<typeof
 }
 
 /** The same for the whole of it, whichever seat is at work: what the person asked for, and when. */
+const lineupOf = (maker: string, auditor: string | null): MotionLiveRun["input"]["lineup"] => [{ model: maker, role: "maker" }, ...(auditor ? [{ model: auditor, role: "auditor" as const }] : [])];
 function runOf(scope: StoreScope, id: string): MotionLiveRun | null {
   const live = liveLoopOf(scope, id);
   if (!live) return null;
   const { baseRevision, maker, auditor, instruction, selection, fixRounds = 1 } = live.input;
-  return { id: live.id, input: { baseRevision, lineup: [{ model: maker, role: "maker" }, ...(auditor ? [{ model: auditor, role: "auditor" as const }] : [])], instruction, selection, fixRounds }, startedAt: live.startedAt };
+  return { id: live.id, input: { baseRevision, lineup: lineupOf(maker, auditor), instruction, selection, fixRounds }, startedAt: live.startedAt };
+}
+/** Null as long as the person has started none. */
+function lastOf(store: MotionStore, id: string): MotionProjectView["last"] {
+  const loop = store.lastRun(id)?.loopId, maker = loop ? store.loopRuns(loop).find((r) => r.role === "maker") : undefined;
+  return maker ? { lineup: lineupOf(maker.model, maker.auditor), fixRounds: store.fixRounds(maker.loopId) } : null;
 }
 
 const sourceView = ({ file, poster, ...facts }: MotionSource, scope: StoreScope): MotionProjectView["source"] =>
@@ -65,7 +73,7 @@ export const listProjects = (scope: StoreScope): MotionProjectSummary[] => openM
 });
 export function openProject(scope: StoreScope, id: string): MotionProjectView {
   const store = openMotionStore(scope), p = projectOf(store, id), { shots, unmeasured } = store.measured(id) ?? { shots: [], unmeasured: [] }, audits = auditsOf(store, id);
-  return { id: p.id, title: p.title, revision: p.revision, request: p.request, mode: p.mode, source: sourceView(p.source, scope), shots, unmeasured, versions: store.versions(id).map((v) => view(v, scope, audits)), looks: looksOf(store, scope, id), run: runOf(scope, id) };
+  return { id: p.id, title: p.title, revision: p.revision, request: p.request, mode: p.mode, source: sourceView(p.source, scope), shots, unmeasured, versions: store.versions(id).map((v) => view(v, scope, audits)), looks: looksOf(store, scope, id), run: runOf(scope, id), last: lastOf(store, id) };
 }
 const looksOf = (store: MotionStore, scope: StoreScope, id: string): MotionLookView[] => store.looks(id).map((l) => ({ id: l.id, name: l.name, url: mediaUrl({ root: "store", path: l.file }, scope) }));
 /** A picture for the look. The next run gets it; one that is at work keeps what it was given. */

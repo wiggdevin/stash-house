@@ -64,7 +64,7 @@ export interface MotionRun {
 /** What a run gets from the runs before it: an audit, for the maker to work on (`answers` null), or for the next auditor to check again. */
 export interface MotionGiven { auditRunId: string; findings: MotionFinding[]; answers: MotionAnswer[] | null }
 /** The place of a run in its loop. */
-export interface MotionSeat { loopId?: string; auditor?: MotionModel | null; given?: MotionGiven | null }
+export interface MotionSeat { loopId?: string; auditor?: MotionModel | null; given?: MotionGiven | null; /** How often the maker may work on findings, told with the first run of a loop. */ fixRounds?: number }
 /** The brief pages a run must have been given before anything it hands in is stored. Numbers are those of the revision it starts from. */
 export type MotionPagesNeeded = (project: MotionProject, run: MotionRun, base: MotionBase | null) => number[];
 /** What a brief takes from the version a run starts from. */
@@ -245,6 +245,7 @@ export class MotionStore {
         VALUES (?, :workspace, :actor, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
         .run(id, req.projectId, req.baseRevision, req.baseRevision, req.role, req.model, req.selection ? JSON.stringify(req.selection) : null, req.instruction, JSON.stringify(tools), sha256(token), now, deadline, limits.calls, limits.views, limits.writes, seat.loopId ?? id, auditor, seat.given ? JSON.stringify(seat.given) : null);
       this.store.prepare(`UPDATE motion_runs SET pages_needed = ? WHERE ${OWN} AND id = ?`).run(JSON.stringify(pagesNeeded(project, this.run(id)!, given)), id);
+      if (!seat.loopId && (seat.fixRounds ?? 1) > 1) this.store.prepare("INSERT INTO motion_run_rounds (workspace_id, project_id, loop_id, fix_rounds) VALUES (:workspace, ?, ?, ?)").run(req.projectId, id, seat.fixRounds!);
       return { run: this.run(id)!, token };
     });
   }
@@ -261,6 +262,10 @@ export class MotionStore {
   /** The runs of one loop, in order. */
   loopRuns(loopId: string): MotionRun[] {
     return this.store.prepare(`SELECT * FROM motion_runs WHERE ${OWN} AND user_id = :actor AND loop_id = ? ORDER BY rowid`).all(loopId).map(toRun);
+  }
+  /** How often the maker of a loop could work on findings. */
+  fixRounds(loopId: string): number {
+    return Number(this.store.prepare(`SELECT fix_rounds FROM motion_run_rounds WHERE ${OWN} AND loop_id = ?`).get(loopId)?.fix_rounds ?? 1);
   }
   /** What each run on a project was told beyond the request, oldest first. */
   instructions(projectId: string): string[] {

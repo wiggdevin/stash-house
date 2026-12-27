@@ -6,7 +6,7 @@ import { MOTION_MODEL_REGISTRY } from "@stash/schema";
 import { ArrowLeft, ArrowUp, ListChecks, History, Images, RotateCcw, Square, ListTree, Palette, X, SlidersHorizontal, ChevronDown, Undo2 } from "lucide-react";
 import { isInteractionNote } from "@/agent-server/motion/notes";
 import { Button, Field, FilterRow, IconButton, Surface } from "@/ui";
-import { isStale, motionClient, problem, scoreCounts, scoreText, scoreVerdict, type Look, type Model, type MotionStudioClient, type RunEvent, type RunInput } from "./client";
+import { isStale, motionClient, problem, scoreCounts, scoreText, scoreVerdict, type Look, type Model, type MotionStudioClient, type Role, type RunEvent, type RunInput } from "./client";
 import { Brand, brandFields, checkedEdit, Inspector, Parts, type Draft, type Save } from "./Inspector";
 import { defaultMaker, eligible, Lineup } from "./Lineup";
 import { Export } from "./Export";
@@ -36,6 +36,7 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
   const opener = useRef<HTMLButtonElement | null>(null);
   const [renewal, setRenewal] = useState({ generation: 0, delay: 1000 });
   const startOnOpen = useRef(false);
+  const launched = useRef(false), restored = useRef(false);
   const controls = useRef<HTMLDivElement>(null);
   const selectedVersion = useRef<HTMLButtonElement>(null);
   const measurementButton = useRef<HTMLButtonElement>(null);
@@ -102,6 +103,7 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
     function ready(rows: Model[] | null, error?: unknown) {
       if (!current) return;
       const launch = takeLaunch(id);
+      launched.current = !!launch;
       if (!rows) {
         if (!launch) {
           setModelError(`Couldn’t load the lineup. ${problem(error)} Reload to try again.`);
@@ -114,24 +116,24 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
         if (launch.auditor) rows.push(launch.auditor);
       }
       setModels(rows);
+      // Without a launch, the project says who worked on it last.
+      if (!launch) return;
       const first = defaultMaker(rows);
       if (!first) return setModelError("No maker is available. Check the lineup and reconnect a maker.");
-      const selected = launch?.maker;
+      const selected = launch.maker;
       if (selected && !rows.some(m => m.id === selected.id && m.available && eligible(m, "maker"))) {
         showFailure(`${selected.label} is no longer available. Choose another maker in Lineup.`);
         return;
       }
       setMakerId(current => current || selected?.id || first.id);
-      const check = launch?.auditor;
+      const check = launch.auditor;
       if (check && !rows.some(m => m.id === check.id && m.available && eligible(m, "auditor") && m.id !== (selected ?? first).id)) {
         showFailure(`${check.label} can’t audit this run. Review the lineup before starting.`);
         return;
       }
-      if (launch) {
-        setAuditorId(launch.auditor?.id ?? "");
-        setRounds(launch.fixRounds);
-        startOnOpen.current = true;
-      }
+      setAuditorId(launch.auditor?.id ?? "");
+      setRounds(launch.fixRounds);
+      startOnOpen.current = true;
     }
     client.models().then(rows => ready(rows), e => ready(null, e));
     return () => {
@@ -139,6 +141,29 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
       active.current?.controller.abort(); active.current = null;
     };
   }, [client, id]);
+
+  // The lineup of the last run, once. A run that is still at work brings its own, and nobody takes the place of one that is gone.
+  useLayoutEffect(() => {
+    if (!view || !models || restored.current) return;
+    restored.current = true;
+    if (launched.current || makerId || watched.run || view.project.run) return;
+    const { last } = view.project;
+    const seat = (role: Role) => {
+      const id = last?.lineup.find(s => s.role === role)?.model;
+      if (!id) return;
+      const found = models.find(m => m.id === id);
+      return { id: found?.available && eligible(found, role) ? id : "", label: found?.label ?? id };
+    };
+    const was = seat("maker"), check = seat("auditor"), said: string[] = [];
+    const next = was ? was.id : defaultMaker(models)?.id ?? "";
+    if (!defaultMaker(models)) said.push("No maker is available. Check the lineup and reconnect a maker.");
+    else if (!next) said.push(`${was!.label} made the last run and is no longer available. Choose a maker in Lineup.`);
+    if (check && !check.id) said.push(`${check.label} checked the last run and is no longer available. The next run has no auditor unless you choose one in Lineup.`);
+    setMakerId(next);
+    setAuditorId(check?.id ?? "");
+    setRounds(last?.fixRounds ?? 1);
+    setModelError(said.join(" "));
+  }, [view, models]);
 
   const maker = models?.find(m => m.id === makerId && m.available && eligible(m, "maker"));
   const auditor = models?.find(m => m.id === auditorId && m.available && eligible(m, "auditor") && m.id !== makerId);
@@ -579,6 +604,7 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
           {panel === "parts" && preview && <Parts preview={preview} selection={selection} select={choose} />}
           {panel === "brand" && spec && <Brand spec={spec} {...form} />}
           {panel === "lineup" && <fieldset disabled={busy}><Lineup fixRounds={fixRounds} setRounds={setRounds} maker={maker} auditor={auditor} models={models ?? []} change={(role, next) => {
+            setModelError("");
             if (role === "maker") { setMakerId(next); if (auditorId === next) setAuditorId(""); }
             else setAuditorId(next);
           }} /></fieldset>}

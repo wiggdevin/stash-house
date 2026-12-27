@@ -47,7 +47,7 @@ export function startMotionLoop(scope: StoreScope, input: MotionLoopInput, opts:
     const model = role === "maker" ? maker : auditor!;
     const deadlineMs = role === "maker" ? timeLeft() : undefined;
     current = startMotionRun(scope, { projectId, model, role, baseRevision, selection: input.selection, instruction: input.instruction }, {
-      apiBase: opts.apiBase, deadlineMs, looks, tell: (e) => log.emit(e), seat: { ...(current && { loopId: loop.id }), auditor: role === "maker" ? auditor : null, given },
+      apiBase: opts.apiBase, deadlineMs, looks, tell: (e) => log.emit(e), seat: { ...(current && { loopId: loop.id }), auditor: role === "maker" ? auditor : null, given, fixRounds: rounds },
     });
     if (role === "maker") made.push(current.report);
     return current;

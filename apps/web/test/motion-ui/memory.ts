@@ -63,7 +63,7 @@ export function memoryClient(input = card()): MotionStudioClient {
       const { width, height, durationMs } = initial;
       const file = "file" in source ? source.file : new File([], "item" in source ? source.item : source.url);
       const url = URL.createObjectURL?.(file) ?? `blob:reference-${id}`;
-      const project: Project = { run: null, id, title: file.name, request, mode, revision: 0, versions: [], unmeasured: [],
+      const project: Project = { run: null, last: null, id, title: file.name, request, mode, revision: 0, versions: [], unmeasured: [],
         looks: looks.map((l, i) => ({ id: `look${i}`, name: l.name, url: `blob:look-${i}` })),
         shots: [{ startMs: 0, endMs: durationMs, label: "Shot 1" }], source: { width, height, durationMs, fps: 25, url, name: file.name, poster: null } };
       on({ phase: "measure", ratio: 1 });
@@ -99,7 +99,7 @@ export function memoryClient(input = card()): MotionStudioClient {
       const job: Live = { events: [], listeners: new Set(), done: Promise.resolve() };
       running.set(id, job);
       const loop = `loop${e.project.revision + 1}`;
-      e.project = { ...e.project, run: { id: loop, input, startedAt: Date.now() } };
+      e.project = { ...e.project, run: { id: loop, input, startedAt: Date.now() }, last: { lineup: input.lineup, fixRounds: input.fixRounds } };
       runs.set(loop, job);
       started?.(loop);
       const emit = (event: RunEvent) => { job.events.push(event); job.listeners.forEach(fn => fn(event)); };

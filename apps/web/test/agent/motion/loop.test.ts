@@ -63,6 +63,7 @@ describe.skipIf(!resolveFfmpeg() || !resolveChromium())("a maker and its auditor
     const events = await lines(await begin(p.id, { lineup, fixRounds: 2 }));
     expect(story(events).filter((s) => /^(audit of|answer|done|version)/.test(s))).toEqual(["version 1", "audit of 1: fix", "answer 1: left", "audit of 1: fix", "answer 1: left", "audit of 1: fix", "done: open"]);
     expect([views(p.id), motion().project(p.id)!.revision, runsOf(p.id).length]).toEqual([[[1, "open", "fix"]], 1, 6]);
+    expect(openProject(scope(), p.id).last).toEqual({ lineup, fixRounds: 2 }); expect(openProject(scope(), project().id).last).toBeNull();
   }, 120_000);
 });
 
