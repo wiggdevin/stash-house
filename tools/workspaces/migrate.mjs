@@ -742,9 +742,9 @@ async function generationSchemaPhase(args) {
     "generation-approval": [GENERATION_APPROVAL_VERSION, GENERATION_APPROVAL_DIGEST, applyGenerationApprovalSchema, verifyGenerationApprovalSchema, [GENERATION_FOLLOW_VERSION]],
     // Additive: a table for derived insights plus an AFTER DELETE trigger on items that older releases leave alone.
     "item-insights": [ITEM_INSIGHTS_VERSION, ITEM_INSIGHTS_DIGEST, applyItemInsightsSchema, verifyItemInsightsSchema, [GENERATION_FOLLOW_VERSION, GENERATION_APPROVAL_VERSION]],
-    // Additive: one new table nothing else refers to.
+    // Additive: one new table each, that nothing else refers to. Restyle rows are ordinary approved generations.
     "inspiration": [INSPIRATION_VERSION, INSPIRATION_DIGEST, applyInspirationSchema, verifyInspirationSchema, []],
-    "restyle": [RESTYLE_VERSION, RESTYLE_DIGEST, applyRestyleSchema, verifyRestyleSchema, []],
+    "restyle": [RESTYLE_VERSION, RESTYLE_DIGEST, applyRestyleSchema, verifyRestyleSchema, [GENERATION_FOLLOW_VERSION, GENERATION_APPROVAL_VERSION]],
   }[phase];
   const prereqs = [TABLES_PHASE_VERSION, STORE_PHASE_VERSION, CANVAS_PHASE_VERSION, ...after];
   const path = databasePath(args.data), dataPrefix = join(args.data, sep), out = args.receipt ? safePath(args.receipt, "receipt") : null;

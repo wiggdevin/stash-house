@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { getStore, type Store } from "@stash/data";
+import { getStore, keepItem, type Store } from "@stash/data";
 import {
   GenProviderSchema, isFinalGenStatus, PAID_RUN_OFF_MESSAGE, RESTYLE_ID, RestyleQuoteItemSchema, RestyleRowSchema, RestyleSetSchema,
   type CreateRestyleInput, type GenErrorCode, type GenJob, type GenSource, type RestyleQuote, type RestyleRow, type RestyleSet, type RestyleSummary, type RetryRestyleInput, type StartRestyleInput, type StoreScope,
@@ -9,7 +9,7 @@ import { agentServerConfig, paidRunAllowed } from "@/agent-server/config";
 import { localDay } from "@/agent-server/costs";
 import { AgentHttpError } from "@/agent-server/errors";
 import { jobForApprovalKey, MAX_OPEN_JOBS, nameFromPrompt, recoverOpenJobs, startJob } from "@/agent-server/jobs";
-import { resolveSource } from "@/agent-server/sources";
+import { resolveSource, snapshotSources } from "@/agent-server/sources";
 import { agentGlobals, agentStore } from "@/agent-server/state";
 import { JUDGE_SHARING, judgeEnabled } from "./judge";
 import { priceRows, requestFor, settingsFor, type StoredQuote } from "./quote";
@@ -23,11 +23,11 @@ import { scoreRestyle } from "./score";
  * Work for a set is listed in `live`; a set with unfinished rows and no live work was cut off by a restart (`settle`).
  */
 const LIST_MAX = 200, SLOT_WAIT_MS = 2_000, EPS = 1e-6;
-const KeyedItem = RestyleQuoteItemSchema.extend({ key: z.string().nullable() });
+const KeyedItem = RestyleQuoteItemSchema.extend({ key: z.string().nullable(), digests: z.tuple([z.string(), z.string()]).nullable().default(null) });
 const StoredSchema = RestyleSetSchema.omit({ quote: true, approval: true, active: true }).extend({
   provider: GenProviderSchema, rows: z.array(RestyleRowSchema),
   quote: z.object({ id: z.string(), createdAt: z.string(), expiresAt: z.string(), notes: z.string().nullable(), judge: z.boolean(), total: z.number(), items: z.array(KeyedItem) }).nullable(),
-  /** `used`: credits held by rows already sent, at their price or at what the provider charged if that is more. */
+  /** `used`: credits of rows already sent: their price while they run, then what the provider charged. */
   approval: z.object({ quoteId: z.string(), total: z.number(), approvedAt: z.string(), notes: z.string().nullable(), judge: z.boolean(), items: z.array(KeyedItem.extend({ used: z.number() })) }).nullable(),
 });
 type Stored = z.infer<typeof StoredSchema>;
@@ -97,9 +97,9 @@ function fits(scope: StoreScope, total: number): boolean {
 function publicQuote(scope: StoreScope, s: Stored, q: StoredQuote): RestyleQuote {
   const cfg = agentServerConfig();
   return {
-    id: q.id, createdAt: q.createdAt, expiresAt: q.expiresAt, notes: q.notes, total: q.total, items: q.items.map(({ key: _key, ...i }) => i),
+    id: q.id, createdAt: q.createdAt, expiresAt: q.expiresAt, notes: q.notes, total: q.total, items: q.items.map(({ key: _key, digests: _digests, ...i }) => i),
     spentToday: agentStore(scope).spentOn(localDay()), dailyCap: cfg.dailyCap, fits: fits(scope, q.total), paidRuns: paidRunAllowed(cfg), blocked: hold(scope, s, q)?.reason ?? null,
-    sharing: { provider: s.provider === "mock" ? "Nothing is sent to an image provider: this is the built-in stand-in." : `Each layout and the style are sent to ${s.provider}, the image provider.`, judge: q.judge ? JUDGE_SHARING : null },
+    sharing: { provider: s.provider === "mock" ? "Nothing is sent to an image provider: this is the built-in stand-in." : `Each layout, the style and the instructions, with your notes, are sent to ${s.provider}, the image provider${s.provider === "kie" ? ", through its upload service kieai.redpandaai.co" : ""}. Asking for this price may already have sent it the instructions and notes.`, judge: q.judge ? JUDGE_SHARING : null },
   };
 }
 function view(scope: StoreScope, s: Stored): RestyleSet {
@@ -124,6 +124,11 @@ export async function createRestyle(scope: StoreScope, input: CreateRestyleInput
   const rows = input.layouts.map((l, index): RestyleRow => ({
     index, layout: { ...named(l), title: titles.getItem(l.itemId)?.title ?? "" }, state: "quoted", reason: null, credits: null, jobId: null, resultItemId: null, earlier: [], notes: null, scores: null,
   }));
+  // The schema compares references; two different ones can still name the same picture, such as an item and its cover.
+  const fileOf = (r: GenSource) => { try { return resolveSource(scope, r).file; } catch { return null; } };
+  const files = input.layouts.map(fileOf).filter((f) => f !== null), styleFile = fileOf(input.style);
+  if (new Set(files).size !== files.length) throw new AgentHttpError(400, "each layout may be picked once");
+  if (styleFile && files.includes(styleFile)) throw new AgentHttpError(400, "the style cannot also be a layout");
   for (const r of rows) if (!r.layout.title) try { r.layout.title = resolveSource(scope, refOf(r.layout)).title; } catch { r.layout.title = r.layout.itemId; }
   const quote = await priceRows(scope, settings, input.style, input.layouts.map((layout, index) => ({ index, layout })), notes), now = new Date().toISOString();
   return view(scope, save(scope, { id: `rs_${randomBytes(8).toString("hex")}`, createdAt: now, updatedAt: now, style, notes, ...settings, rows, quote, approval: null }));
@@ -135,7 +140,12 @@ export async function retryRestyle(scope: StoreScope, id: string, input: RetryRe
   if (active(s)) throw new AgentHttpError(409, BUSY);
   const rows = input.rows.map((index) => { const r = rowOf(s, index); if (!r) throw new AgentHttpError(422, `this set has no row ${index}`); return { index, layout: refOf(r.layout) }; });
   const quote = await priceRows(scope, s, refOf(s.style), rows, input.notes === undefined ? s.notes : input.notes || null);
-  const next = change(scope, id, (now) => { if (active(now)) throw new AgentHttpError(409, BUSY); now.quote = quote; });
+  const next = change(scope, id, (now) => {
+    if (active(now)) throw new AgentHttpError(409, BUSY);
+    // Another request priced or started this set while this one waited for its prices: the newer one stands.
+    if (now.quote?.id !== s.quote?.id || now.approval?.quoteId !== s.approval?.quoteId) throw new AgentHttpError(409, "This set was priced again in the meantime. Read it again.", "estimate_changed");
+    now.quote = quote;
+  });
   if (!next) throw new AgentHttpError(404, "unknown restyle set");
   return view(scope, next);
 }
@@ -184,6 +194,9 @@ async function aSlot(): Promise<void> {
   clearTimeout(timer);
 }
 
+/** The row was deleted, paused or priced out while its start was being prepared. */
+class Withdrawn extends Error {}
+
 async function pump(scope: StoreScope, id: string, quoteId: string): Promise<void> {
   for (;;) {
     if (!slotFree()) { await aSlot(); continue; }
@@ -192,19 +205,28 @@ async function pump(scope: StoreScope, id: string, quoteId: string): Promise<voi
     const item = a.items.find((i) => i.key && rowOf(s, i.index)?.state === "queued");
     if (!item) return;
     const { index } = item, credits = item.credits!, row = rowOf(s, index)!;
-    // Each row was priced inside the total; this holds even if the provider charged more than it quoted for an earlier one.
+    // Each row was priced inside the total. This also stops the rest once a finished row was charged more than its price;
+    // rows that are already with the provider by then cannot be called back.
     if (used(s) + credits > a.total + EPS) {
       change(scope, id, (now) => pauseQueued(now, `An earlier picture cost more than its price, so sending this one would go over the ${a.total} credits you approved. ${AGAIN}`));
       return;
     }
     const size = { width: item.width!, height: item.height! };
+    // Pricing again and copying the pictures takes a while, so the row is checked once more, and marked as sent, in the
+    // same transaction that reserves its credits.
+    const onReserve = (made: GenJob) => {
+      const now = load(scope, id);
+      if (!now || now.approval?.quoteId !== quoteId || rowOf(now, index)?.state !== "queued" || used(now) + credits > now.approval.total + EPS) throw new Withdrawn();
+      change(scope, id, (n) => sent(n, index, made));
+    };
     let job: GenJob;
     try {
       job = await startJob(scope, {
         ...requestFor(s, refOf(row.layout), refOf(s.style), a.notes, size), maxCredits: credits, provider: s.provider,
         approved: { provider: s.provider, model: s.model, resolution: s.resolution, quality: s.quality, aspect: item.aspect!, sourceCount: 2, credits, key: item.key! },
-      }, { requestedBy: "user" });
+      }, { requestedBy: "user", onReserve });
     } catch (e) {
+      if (e instanceof Withdrawn) continue;
       // startJob throws only before it has reserved credits or sent anything.
       const known = e instanceof AgentHttpError ? e : null;
       if (known?.status === 429) { await aSlot(); continue; }
@@ -216,7 +238,9 @@ async function pump(scope: StoreScope, id: string, quoteId: string): Promise<voi
       });
       continue;
     }
-    if (change(scope, id, (now) => sent(now, index, job))) work(scope, id, () => follow(scope, id, index, job.id));
+    // A job this approval had already started comes back without a new reservation.
+    change(scope, id, (now) => { if (now.approval?.quoteId === quoteId && rowOf(now, index)?.state === "queued") sent(now, index, job); });
+    work(scope, id, () => follow(scope, id, index, job.id));
   }
 }
 
@@ -249,10 +273,12 @@ async function follow(scope: StoreScope, id: string, index: number, jobId: strin
   await agentGlobals().jobs.get(jobId);
   const job = agentStore(scope).getJob(jobId);
   if (!job || !isFinalGenStatus(job.status)) { mine((_s, r) => Object.assign(r, { state: "failed", reason: "Its result could not be followed. It may have been charged." })); return; }
+  // It was paid for and asked for by name, so it goes into the library, even if its set has been deleted.
+  if (job.status === "success") try { keepItem(getStore(scope), job.itemId); } catch (e) { console.warn("[restyle] could not keep a result:", e instanceof Error ? e.name : "error"); }
   const held = agentStore(scope).spendOf(jobId), credits = job.chargedCredits ?? (job.status === "success" ? job.credits : held);
   const after = mine((s, r) => {
     const i = approvedItem(s, index);
-    if (i) i.used = Math.max(i.used, credits);
+    if (i) i.used = credits;
     if (job.status === "success") Object.assign(r, { state: "scoring", credits, resultItemId: job.itemId });
     else {
       Object.assign(r, { state: "failed", credits, reason: failure(job, held) });
@@ -262,12 +288,17 @@ async function follow(scope: StoreScope, id: string, index: number, jobId: strin
   const row = after && rowOf(after, index);
   if (!after || row?.state !== "scoring" || row.jobId !== jobId) return;
   name(scope, job, row.layout.title, after.style.title);
-  let scores: RestyleRow["scores"] = null;
+  const unchecked = (note: string) => ({ colour: null, layout: null, look: null, matches: false, judge: null, note });
+  let scores: RestyleRow["scores"] = null, copy: Awaited<ReturnType<typeof snapshotSources>> | undefined;
   try {
-    const file = (r: GenSource) => resolveSource(scope, r).file;
-    // Pictures go to the scoring service only if the approved price said they would.
-    scores = await scoreRestyle({ layout: file(refOf(row.layout)), style: file(refOf(after.style)), result: file({ itemId: job.itemId }) }, after.approval?.judge === true && judgeEnabled());
-  } catch { scores = { colour: null, layout: null, look: null, matches: false, judge: null, note: "Not checked: the layout, the style or the result is no longer in the library." }; }
+    const result = resolveSource(scope, { itemId: job.itemId }).file, approved = approvedItem(after, index)?.digests;
+    copy = await snapshotSources([resolveSource(scope, refOf(row.layout)), resolveSource(scope, refOf(after.style))]);
+    const [layout, style] = copy.sources;
+    // Only the pictures that were priced are scored, and they go to the scoring service only if the approved price said so.
+    scores = approved && copy.digests.every((d, i) => d === approved[i])
+      ? await scoreRestyle({ layout: layout!.file, style: style!.file, result }, after.approval?.judge === true && judgeEnabled())
+      : unchecked("Not checked: the layout or the style has changed since it was priced.");
+  } catch { scores = unchecked("Not checked: the layout, the style or the result is no longer in the library."); } finally { await copy?.cleanup(); }
   mine((_s, r) => Object.assign(r, { state: "done", scores }));
 }
 
@@ -299,5 +330,5 @@ function settle(scope: StoreScope, s: Stored): Stored {
 export function recoverRestyles(scope: StoreScope): void {
   const store = getStore(scope);
   if (!store.hasRestyle()) return;
-  for (const body of store.listRestyleSets(LIST_MAX)) { const s = parse(body); if (s) settle(scope, s); }
+  for (const body of store.listRestyleSets(-1)) { const s = parse(body); if (s) settle(scope, s); }
 }

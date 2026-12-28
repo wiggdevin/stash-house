@@ -389,7 +389,7 @@ export class Store {
   deleteInspiration(id: string): boolean {
     return Number(this.prepare("DELETE FROM inspiration_collections WHERE workspace_id=:workspace AND user_id=:actor AND id=?").run(id).changes) > 0;
   }
-  /** One person's restyle sets, newest change first, as stored JSON. */
+  /** One person's restyle sets, newest change first, as stored JSON. A limit of -1 is all of them. */
   listRestyleSets(limit: number): string[] {
     return this.prepare("SELECT body FROM restyle_sets WHERE workspace_id=:workspace AND user_id=:actor ORDER BY updated_at DESC,id DESC LIMIT ?").all(limit).map((r) => String(r.body));
   }

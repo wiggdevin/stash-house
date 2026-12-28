@@ -15,7 +15,11 @@ import type { GenChoice } from "./providers/options";
 import { providerCopies, resolveSource, snapshotSources, sourceApproval, sourceDigests, type ResolvedSource } from "./sources";
 import { agentGlobals, agentStore, liveRun, type LiveRun } from "./state";
 
-interface StartJobOptions { requestedBy: string; runId?: string; }
+interface StartJobOptions {
+  requestedBy: string; runId?: string;
+  /** Runs in the transaction that reserves the credits and records the job. A throw undoes all of it, so nothing is spent or sent. */
+  onReserve?: (job: GenJob) => void;
+}
 type EstimateRouteArgs = Parameters<typeof estimateWithSources>[1] & { canvas?: GenEstimateRequest["canvas"] };
 export const MAX_OPEN_JOBS = 4;
 
@@ -395,6 +399,7 @@ async function startClaimed(storeScope: StoreScope, req: GenerateRequest, opts: 
         if (previous) return previous;
         if (!store.reserveSpend(job.id, job.provider, job.credits, localDay(), cap)) throw err(402, "daily cap reached", "cap_exceeded", { estimate: { ...estimate, allowed: false } });
         store.putJob(job); store.putFollowContext(job.id, context);
+        opts.onReserve?.(job);
         return null;
       });
       if (existing) return existing;

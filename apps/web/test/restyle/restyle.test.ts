@@ -14,7 +14,7 @@ vi.mock("@/insights-server/pixels", async (original) => ({ ...(await original<ob
 const dir = tempStore("restyle");
 emptyLibrary();
 const { DatabaseSync } = await import("node:sqlite");
-const { getStore } = await import("@stash/data");
+const { getStore, isDraft } = await import("@stash/data");
 const { mockProvider, solidPng } = await import("@/agent-server/providers/mock");
 const { ProviderError } = await import("@/agent-server/providers/types");
 const { agentGlobals, agentStore, settleJobs } = await import("@/agent-server/state");
@@ -104,6 +104,22 @@ describe("price and approval", () => {
   });
 });
 
+describe("pictures that cannot be used", () => {
+  it("refuses an unreadable style before any layout is priced", async () => {
+    const style = picture("Broken style"), estimate = vi.spyOn(mockProvider, "estimate");
+    writeFileSync(resolveSource(scope, { itemId: style }).file, "not a picture");
+    expect(await create(pictures(2), { style: { itemId: style } })).toMatchObject({ status: 422, code: "source_not_image" });
+    expect(estimate).not.toHaveBeenCalled();
+  });
+
+  it("takes one picture once, however it is named", async () => {
+    const a = picture("Same"), b = picture("Other"), body = (layouts: object[], style: object) => root.POST(post("/api/restyle", { style, layouts }));
+    expect(resolveSource(scope, { itemId: a, part: "cover" }).file).toBe(resolveSource(scope, { itemId: a }).file);
+    expect((await body([{ itemId: a }, { itemId: a, part: "cover" }], { itemId: b })).status).toBe(400);
+    expect((await body([{ itemId: a, part: "cover" }], { itemId: a })).status).toBe(400);
+  });
+});
+
 describe("spending", () => {
   it("refuses a total over the daily cap, and pauses the rest when the day fills up while it runs", async () => {
     const base = spent();
@@ -175,7 +191,58 @@ describe("spending", () => {
     await start(set);
     const done = await finished(set.id);
     expect([...states(done)].sort()).toEqual(["done", "done", "done", "done", "done", "failed"]);
+    expect(done.approval!.committed).toBe(5);
     expect(done.rows.find((r) => r.state === "failed")).toMatchObject({ credits: 0, resultItemId: null, reason: expect.stringMatching(/refused this picture.*Nothing was spent/) });
+  });
+});
+
+describe("what can change while a row is being prepared", () => {
+  /** Holds the first new pricing of a start open, so a test can act while the row waits for it. */
+  const heldStart = async (count: number) => {
+    const { set } = await create(pictures(count)), real = mockProvider.estimate.bind(mockProvider), before = spent();
+    let go!: () => void, entered!: () => void;
+    const gate = new Promise<void>((r) => { go = r; }), waiting = new Promise<void>((r) => { entered = r; });
+    vi.spyOn(mockProvider, "estimate").mockImplementationOnce(async (i) => { entered(); await gate; return real(i); });
+    const submit = vi.spyOn(mockProvider, "submit");
+    await start(set); await waiting;
+    return { set, go, before, submit };
+  };
+
+  it("sends and spends nothing when the set is deleted meanwhile", async () => {
+    const { set, go, before, submit } = await heldStart(2);
+    expect(deleteRestyle(scope, set.id)).toEqual({ deleted: true, running: 0 });
+    go(); await settleRestyles(); await settleJobs();
+    expect([submit.mock.calls.length, spent() - before]).toEqual([0, 0]);
+  });
+
+  it("does not send a row that was paused meanwhile, so a new approval cannot pay for it twice", async () => {
+    const { set, go, before, submit } = await heldStart(1), store = getStore(scope), body = JSON.parse(store.readRestyleSet(set.id)!);
+    Object.assign(body.rows[0], { state: "paused", reason: "The image provider account is out of credits." });
+    store.writeRestyleSet({ id: body.id, createdAt: body.createdAt, updatedAt: body.updatedAt, body: JSON.stringify(body) });
+    const again = await retry(set.id, { rows: [0] });
+    go(); await start(again.set);
+    expect([states(await finished(set.id)), submit.mock.calls.length, spent() - before]).toEqual([["done"], 1, 1]);
+  });
+
+  it("does not send a row when an earlier one has used up the total meanwhile", async () => {
+    const { set, go, submit } = await heldStart(1), store = getStore(scope), body = JSON.parse(store.readRestyleSet(set.id)!);
+    body.approval.items[0].used = 1;
+    store.writeRestyleSet({ id: body.id, createdAt: body.createdAt, updatedAt: body.updatedAt, body: JSON.stringify(body) });
+    go();
+    expect([states(await finished(set.id)), submit.mock.calls.length]).toEqual([["paused"], 0]);
+  });
+
+  it("keeps the newer price when two are asked for at once", async () => {
+    const { set } = await create(pictures(1)), real = mockProvider.estimate.bind(mockProvider);
+    await start(set); await finished(set.id);
+    let go!: () => void;
+    const gate = new Promise<void>((r) => { go = r; });
+    vi.spyOn(mockProvider, "estimate").mockImplementationOnce(async (i) => { await gate; return real(i); });
+    const slow = retry(set.id, { rows: [0], notes: "Older." });
+    await sleep(20);
+    const quick = await retry(set.id, { rows: [0], notes: "Newer." });
+    go();
+    expect([quick.status, (await slow).status, (await read(set.id)).set.quote!.notes]).toEqual([200, 409, "Newer."]);
   });
 });
 
@@ -258,7 +325,10 @@ describe("restart and delete", () => {
     expect(await res.json()).toEqual({ deleted: true, running: 4 });
     await settleRestyles(); await settleJobs();
     expect([(await read(set.id)).status, submit.mock.calls.length]).toEqual([404, 4]);
-    for (const id of jobs) expect(getStore(scope).getItem(agentStore(scope).getJob(id)!.itemId)).toBeTruthy();
+    for (const id of jobs) {
+      const { itemId } = agentStore(scope).getJob(id)!;
+      expect([!!getStore(scope).getItem(itemId), isDraft(getStore(scope), itemId)]).toEqual([true, false]);
+    }
   });
 });
 
@@ -322,6 +392,14 @@ describe("scoring", () => {
     const failed = (await made()).row;
     expect(failed.scores).toMatchObject({ layout: null, matches: false });
     expect(JSON.stringify([failed, warn.mock.calls])).not.toContain("fixture-key");
+  });
+
+  it("sends the scorer nothing when the layout or the style was replaced while the picture was being made", async () => {
+    const fetch = jev(4, 4), layout = picture("Replaced"), { set } = await create([layout]), real = mockProvider.follow.bind(mockProvider);
+    vi.spyOn(mockProvider, "follow").mockImplementation(async (id, input) => { writeFileSync(resolveSource(scope, { itemId: layout }).file, solidPng(640, 480, [7, 7, 7])); return real(id, input); });
+    await start(set);
+    expect((await finished(set.id)).rows[0]).toMatchObject({ state: "done", scores: { colour: null, layout: null, look: null, matches: false, note: expect.stringContaining("has changed since it was priced") } });
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it("sends no picture to the scorer when the approved price did not say so", async () => {

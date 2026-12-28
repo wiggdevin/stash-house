@@ -6,7 +6,7 @@ import { AgentHttpError } from "@/agent-server/errors";
 import { estimateForRequest } from "@/agent-server/jobs";
 import { getProvider } from "@/agent-server/providers";
 import { findModel, frameFit, pixelSize, type GenChoice } from "@/agent-server/providers/options";
-import { resolveSource, sourceShape, type ResolvedSource } from "@/agent-server/sources";
+import { resolveSource, sourceDigests, sourceShape, type ResolvedSource } from "@/agent-server/sources";
 import { judgeEnabled } from "./judge";
 
 /** Measured: this model at this size kept layouts best, at the lowest price. */
@@ -17,7 +17,8 @@ export const restylePrompt = (notes: string | null) => `${PROMPT}${notes ? `\n\n
 
 const EXPIRES_MS = 23 * 60 * 60_000, AT_ONCE = 4;
 export interface Settings { provider: GenProvider; model: string; resolution: string | null; quality: string | null }
-export interface PricedItem extends RestyleQuoteItem { key: string | null }
+/** `digests`: the layout and the style as they were priced, so that only those pictures are ever scored. */
+export interface PricedItem extends RestyleQuoteItem { key: string | null; digests: [string, string] | null }
 export interface StoredQuote { id: string; createdAt: string; expiresAt: string; notes: string | null; judge: boolean; total: number; items: PricedItem[] }
 
 const optional = (s: Pick<Settings, "resolution" | "quality">) => ({ ...(s.resolution ? { resolution: s.resolution } : {}), ...(s.quality ? { quality: s.quality } : {}) });
@@ -56,18 +57,20 @@ const round = (n: number) => Math.round(n * 1e6) / 1e6;
 /** Prices each layout with its own approval key. A layout that cannot be made is listed with its reason and costs nothing. */
 export async function priceRows(scope: StoreScope, s: Settings, style: GenSource, rows: ReadonlyArray<{ index: number; layout: GenSource }>, notes: string | null): Promise<StoredQuote> {
   // A style that cannot be converted would refuse every layout, so it is refused once, before any is priced.
-  await sourceShape(resolveSource(scope, style));
+  const styleSource = resolveSource(scope, style);
+  await sizeOf(styleSource);
+  const styleDigest = (await sourceDigests([styleSource]))[0]!;
   const table = getProvider(s.provider).table, items: PricedItem[] = [], refusals: AgentHttpError[] = [], queue = [...rows], judged = judgeEnabled();
   const price = async ({ index, layout }: { index: number; layout: GenSource }): Promise<PricedItem> => {
     try {
-      const size = await sizeOf(resolveSource(scope, layout)), choice = choiceFor({ mode: "remix", sourceCount: 2, model: s.model, ...optional(s), ...size }), px = pixelSize(table, choice);
+      const source = resolveSource(scope, layout), size = await sizeOf(source), digest = (await sourceDigests([source]))[0]!, choice = choiceFor({ mode: "remix", sourceCount: 2, model: s.model, ...optional(s), ...size }), px = pixelSize(table, choice);
       const e = await estimateForRequest(scope, requestFor(s, layout, style, notes, px));
       if (!e.approvalKey || e.provider !== s.provider) throw new AgentHttpError(409, "the image provider changed; ask for the price again", "estimate_changed");
-      return { index, credits: e.credits, key: e.approvalKey, refused: null, aspect: e.aspect ?? choice.aspect, ...px, shapeNote: shapeNote(size, choice) };
+      return { index, credits: e.credits, key: e.approvalKey, digests: [digest, styleDigest], refused: null, aspect: e.aspect ?? choice.aspect, ...px, shapeNote: shapeNote(size, choice) };
     } catch (e) {
       if (!(e instanceof AgentHttpError)) throw e;
       refusals.push(e);
-      return { index, credits: null, key: null, refused: e.message.slice(0, 500), aspect: null, width: null, height: null, shapeNote: null };
+      return { index, credits: null, key: null, digests: null, refused: e.message.slice(0, 500), aspect: null, width: null, height: null, shapeNote: null };
     }
   };
   await Promise.all(Array.from({ length: AT_ONCE }, async () => { for (let r = queue.shift(); r; r = queue.shift()) items.push(await price(r)); }));

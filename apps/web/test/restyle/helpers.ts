@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { afterAll } from "vitest";
 import { buildUserItem, getStore, saveUpload } from "@stash/data";
 import { CreateItemInputSchema, type StashItem, type StoreScope } from "@stash/schema";
 
@@ -10,6 +11,7 @@ export function emptyLibrary(): void {
   const home = mkdtempSync(join(tmpdir(), "stash-empty-library-"));
   writeFileSync(join(home, "library.json"), JSON.stringify({ version: 1, generated: "fixture", boards: [], items: [] }));
   process.env.STASH_DATA_HOME = home;
+  afterAll(() => rmSync(home, { recursive: true, force: true }));
 }
 
 /** One saved image item from bytes made in the test. */
